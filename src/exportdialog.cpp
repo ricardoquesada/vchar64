@@ -106,10 +106,11 @@ ExportDialog::ExportDialog(State* state, QWidget* parent)
         ui->spinBox_mapAddress->setEnabled(toggled);
     });
 
-    _checkBox_clicked = static_cast<int>(export_properties.features & State::EXPORT_FEATURE_ALL);
+    _checkBox_clicked = static_cast<int>(export_properties.features & State::EXPORT_FEATURE_SELECTABLE_MASK);
     ui->checkBox_charset->setChecked((_checkBox_clicked & State::EXPORT_FEATURE_CHARSET) != 0);
     ui->checkBox_map->setChecked((_checkBox_clicked & State::EXPORT_FEATURE_MAP) != 0);
     ui->checkBox_tileColors->setChecked((_checkBox_clicked & State::EXPORT_FEATURE_COLORS) != 0);
+    ui->checkBox_charColors->setChecked((_checkBox_clicked & State::EXPORT_FEATURE_CHAR_COLORS) != 0);
 
     const bool export_full_ecm_charset = (export_properties.features & State::EXPORT_FEATURE_ECM_FULL_CHARSET) != 0U;
     ui->widget_ecmCharsetSize->setVisible(_state->isExtendedColorMode());
@@ -236,6 +237,16 @@ void ExportDialog::on_checkBox_tileColors_toggled(bool checked)
     updateButtons();
 }
 
+void ExportDialog::on_checkBox_charColors_toggled(bool checked)
+{
+    if (checked) {
+        _checkBox_clicked |= State::EXPORT_FEATURE_CHAR_COLORS;
+    } else {
+        _checkBox_clicked &= ~State::EXPORT_FEATURE_CHAR_COLORS;
+    }
+    updateButtons();
+}
+
 void ExportDialog::accept()
 {
     const QString filename = ui->editFilename->text();
@@ -248,6 +259,9 @@ void ExportDialog::accept()
     }
     if (ui->checkBox_tileColors->isChecked()) {
         feature_mask = static_cast<uint8_t>(feature_mask | State::EXPORT_FEATURE_COLORS);
+    }
+    if (ui->checkBox_charColors->isChecked()) {
+        feature_mask = static_cast<uint8_t>(feature_mask | State::EXPORT_FEATURE_CHAR_COLORS);
     }
     if (ui->checkBox_charset->isChecked()) {
         feature_mask = static_cast<uint8_t>(feature_mask | State::EXPORT_FEATURE_CHARSET);
@@ -304,8 +318,8 @@ void ExportDialog::accept()
 
 void ExportDialog::updateButtons()
 {
-    ui->widget_mapExportScope->setEnabled(ui->checkBox_map->isChecked());
+    ui->widget_mapExportScope->setEnabled(ui->checkBox_map->isChecked() || ui->checkBox_charColors->isChecked());
     ui->widget_ecmCharsetSize->setEnabled(ui->checkBox_charset->isChecked());
     ui->buttonBox->button(QDialogButtonBox::Save)
-        ->setEnabled((_checkBox_clicked & State::EXPORT_FEATURE_ALL) != 0);
+        ->setEnabled((_checkBox_clicked & State::EXPORT_FEATURE_SELECTABLE_MASK) != 0);
 }
