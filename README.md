@@ -29,7 +29,9 @@ Tailored for my own needs, but feel free to send patches, to open bugs, etc.
 - Tile support:
   - From 1x1 to 8x8
   - Custom Distance in chars between tiles
-- Map support
+- Map support:
+  - Multiple maps (levels/rooms) per project (`.vchar64proj` v5), sharing one charset and tile properties
+  - Export all maps or only the active map
 - Imports CharPad 1.8 and 2.0 projects
 - Imports Koala image files: [Demo Video](https://www.youtube.com/watch?v=wIBTINBCngs)
 - Imports VICE snapshot images
