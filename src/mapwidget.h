@@ -25,6 +25,7 @@ limitations under the License.
 
 #include <QPoint>
 #include <QPointer>
+#include <QRect>
 #include <QSize>
 #include <QWidget>
 
@@ -61,6 +62,8 @@ public:
     [[nodiscard]] MapMode getMode() const noexcept { return _mode; }
     void setZoomLevel(int zoomLevel);
 
+    /** @brief Returns the normalized map cell rectangle covered by the current cursor or selection. */
+    [[nodiscard]] QRect selectedCellRect() const noexcept;
     /** @brief Populates `copyRange` (`CopyRange::MAP`) for the current cursor or rectangular selection. */
     void getSelectionRange(State::CopyRange* copyRange) const;
     /** @brief Returns the linear row-major map cell index (`y * mapWidth + x`) at the top-left of the selection. */

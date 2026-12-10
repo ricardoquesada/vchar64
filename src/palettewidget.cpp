@@ -122,20 +122,15 @@ void PaletteWidget::mousePressEvent(QMouseEvent* event)
 {
     event->accept();
 
-    State* state = _activeState.data();
+    const State* const state = _activeState.data();
     if (state == nullptr) {
         return;
     }
 
     const int color_index = ColorIndexAtPosition(event->pos(), _pixelSize);
-    const int tile_index = state->getTileIndex();
     const int selected_pen = state->getSelectedPen();
-    const int old_color = state->getColorForPen(selected_pen, tile_index);
-
-    if (old_color != color_index) {
-        state->setColorForPen(selected_pen, color_index, tile_index);
-        update();
-    }
+    MainWindow::getInstance()->applyPaletteColor(selected_pen, color_index);
+    update();
 }
 
 void PaletteWidget::mouseMoveEvent(QMouseEvent* event)

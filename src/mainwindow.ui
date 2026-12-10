@@ -385,6 +385,16 @@
           </property>
          </widget>
         </item>
+        <item>
+         <widget class="QRadioButton" name="radioButton_charColorPerMapCell">
+          <property name="toolTip">
+           <string>Each map cell has its own color, like the C64 color RAM ($D800)</string>
+          </property>
+          <property name="text">
+           <string>One Per Char</string>
+          </property>
+         </widget>
+        </item>
        </layout>
       </widget>
      </item>
@@ -1301,6 +1311,7 @@
   <tabstop>radioButton_modeExtendedColor</tabstop>
   <tabstop>radioButton_charColorGlobal</tabstop>
   <tabstop>radioButton_charColorPerChar</tabstop>
+  <tabstop>radioButton_charColorPerMapCell</tabstop>
   <tabstop>spinBox_tileIndex</tabstop>
   <tabstop>scrollArea_tileset</tabstop>
   <tabstop>scrollArea_map</tabstop>

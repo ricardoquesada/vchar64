@@ -129,6 +129,12 @@ public:
 
     void openDefaultDocument();
     void readSettings();
+    /**
+     * @brief Applies a palette swatch click to the active pen and, when `MapWidget`
+     *        is focused in `SELECT_MODE` under `FOREGROUND_COLOR_PER_CHAR`, recolors
+     *        the selected map cells in a single undo macro.
+     */
+    void applyPaletteColor(int pen, int color);
 
 public slots:
     void serverConnected();
@@ -283,6 +289,7 @@ private slots:
 
     void on_radioButton_charColorGlobal_toggled(bool checked);
     void on_radioButton_charColorPerChar_toggled(bool checked);
+    void on_radioButton_charColorPerMapCell_toggled(bool checked);
 
     void on_actionMap_Properties_triggered();
     /** @brief Appends a blank map via `State::mapAdd()` and raises `dockWidget_map`. */

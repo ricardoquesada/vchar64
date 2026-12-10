@@ -19,7 +19,9 @@ limitations under the License.
 #include "mapwidget.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
 
 #include <QByteArray>
 #include <QColor>
@@ -31,6 +33,7 @@ limitations under the License.
 #include <QPainter>
 #include <QPen>
 #include <QPointF>
+#include <QRect>
 #include <QRectF>
 #include <QString>
 
@@ -46,13 +49,24 @@ namespace {
 constexpr qreal kBaseZoomLevel = 2.0;
 constexpr int kOffset = 0;
 
-// Formats status-bar text for a map cell, e.g. "x: 12, y: 5 | Tile: 17 ($11)".
+// Formats status-bar text for a map cell, e.g. "x: 12, y: 5 | Tile: 17 ($11)"
+// or "x: 12, y: 5 | Tile: 17 ($11) | Color: 2 ($02)" in One Per Char mode.
 [[nodiscard]] QString MapCellStatusMessage(const State& state, const QPoint& cell)
 {
+    const int tile_index = state.getTileIndexFromMap(cell);
+    if (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR) {
+        const int cell_color = state.getColorFromMap(cell);
+        return MapWidget::tr("x: %1, y: %2 | Tile: %3 | Color: %4")
+            .arg(cell.x())
+            .arg(cell.y())
+            .arg(vchar64::formatIndexDecHex(tile_index))
+            .arg(vchar64::formatIndexDecHex(cell_color));
+    }
+
     return MapWidget::tr("x: %1, y: %2 | Tile: %3")
         .arg(cell.x())
         .arg(cell.y())
-        .arg(vchar64::formatIndexDecHex(state.getTileIndexFromMap(cell)));
+        .arg(vchar64::formatIndexDecHex(tile_index));
 }
 
 // Translates an ASCII character to a map screen code, preserving the currently
@@ -119,10 +133,8 @@ void MapWidget::setZoomLevel(int zoom_level)
     update();
 }
 
-void MapWidget::getSelectionRange(State::CopyRange* copy_range) const
+QRect MapWidget::selectedCellRect() const noexcept
 {
-    Q_ASSERT(copy_range != nullptr);
-
     QPoint normalized_origin = _cursorPos;
     QSize normalized_size = _selecting ? _selectingSize : QSize(1, 1);
 
@@ -135,10 +147,18 @@ void MapWidget::getSelectionRange(State::CopyRange* copy_range) const
         normalized_size.setHeight(-normalized_size.height() + 1);
     }
 
-    copy_range->offset = normalized_origin.y() * _mapSize.width() + normalized_origin.x();
-    copy_range->blockSize = normalized_size.width();
-    copy_range->count = normalized_size.height();
-    copy_range->skip = _mapSize.width() - normalized_size.width();
+    return QRect(normalized_origin, normalized_size);
+}
+
+void MapWidget::getSelectionRange(State::CopyRange* copy_range) const
+{
+    Q_ASSERT(copy_range != nullptr);
+
+    const QRect selected_rect = selectedCellRect();
+    copy_range->offset = selected_rect.y() * _mapSize.width() + selected_rect.x();
+    copy_range->blockSize = selected_rect.width();
+    copy_range->count = selected_rect.height();
+    copy_range->skip = _mapSize.width() - selected_rect.width();
     copy_range->sourceRowWidth = _mapSize.width();
     copy_range->type = State::CopyRange::MAP;
     copy_range->tileProperties.size = { -1, -1 };
@@ -253,7 +273,15 @@ void MapWidget::onMulticolorModeToggled(bool enabled)
 
 void MapWidget::onColorPropertiesUpdated(int pen)
 {
-    Q_UNUSED(pen)
+    const State* const state = _activeState.data();
+    // In `One Per Char` mode, the 16 per-color map sheets ignore `PEN_FOREGROUND`,
+    // so picking a new foreground brush color only needs a repaint.
+    if (pen == State::PEN_FOREGROUND && state != nullptr
+        && state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR) {
+        update();
+        return;
+    }
+
     _atlasCache.markAllDirty();
     update();
 }
@@ -345,16 +373,30 @@ void MapWidget::paintEvent(QPaintEvent* event)
         0,
         map_size.height());
 
-    const QImage& atlas = _atlasCache.atlasImage();
+    // Cache each accessed C64 color sheet for the duration of this paintEvent so
+    // `atlasImageForColor` runs context validation at most 16 times per repaint.
+    const bool use_per_char_colors = (state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
+    const QImage& base_atlas = _atlasCache.atlasImage();
+    std::array<const QImage*, 16> color_atlases { };
     for (int row = start_row; row < end_row; ++row) {
         for (int col = start_col; col < end_col; ++col) {
-            const int tile_index = state->getTileIndexFromMap(QPoint(col, row));
+            const QPoint cell(col, row);
+            const int tile_index = state->getTileIndexFromMap(cell);
+            const QImage* atlas = &base_atlas;
+            if (use_per_char_colors) {
+                const size_t color_index = static_cast<size_t>(
+                    static_cast<unsigned int>(state->getColorFromMap(cell)) & 0x0FU);
+                if (color_atlases[color_index] == nullptr) {
+                    color_atlases[color_index] = &_atlasCache.atlasImageForColor(*state, static_cast<int>(color_index));
+                }
+                atlas = color_atlases[color_index];
+            }
             const QRectF dest_rect(
                 static_cast<qreal>(col * tile_pixel_width + kOffset),
                 static_cast<qreal>(row * tile_pixel_height + kOffset),
                 static_cast<qreal>(tile_pixel_width),
                 static_cast<qreal>(tile_pixel_height));
-            painter.drawImage(dest_rect, atlas, _atlasCache.sourceRectForTile(tile_index));
+            painter.drawImage(dest_rect, *atlas, _atlasCache.sourceRectForTile(tile_index));
         }
     }
 

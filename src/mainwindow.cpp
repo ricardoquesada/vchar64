@@ -71,6 +71,7 @@ limitations under the License.
 #include <QObject>
 #include <QPoint>
 #include <QRadioButton>
+#include <QRect>
 #include <QScreen>
 #include <QSignalBlocker>
 #include <QSize>
@@ -446,6 +447,63 @@ void MainWindow::readSettings()
     actions[static_cast<size_t>(palette_index)]->trigger();
 }
 
+void MainWindow::applyPaletteColor(int pen, int color)
+{
+    State* const state = getState();
+    if (state == nullptr) {
+        return;
+    }
+
+    const int masked_color = static_cast<int>(static_cast<unsigned int>(color) & 0x0FU);
+    // Only recolor map cells when clicking a foreground swatch while MapWidget
+    // is the active editor in selection mode under `One Per Char`.
+    const bool can_recolor_map_cells = (pen == State::PEN_FOREGROUND)
+        && (state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR)
+        && (_lastFocusedEditorWidget == _ui->mapWidget)
+        && (_ui->mapWidget->getMode() == MapWidget::SELECT_MODE);
+
+    if (!can_recolor_map_cells) {
+        const int tile_index = state->getTileIndex();
+        if (state->getColorForPen(pen, tile_index) != masked_color) {
+            state->setColorForPen(pen, masked_color, tile_index);
+        }
+        return;
+    }
+
+    const QRect rect = _ui->mapWidget->selectedCellRect();
+    const QRect map_bounds(0, 0, state->getMapSize().width(), state->getMapSize().height());
+    const QRect clipped = rect.normalized().intersected(map_bounds);
+    const bool pen_changed = (state->getGlobalColorForPen(State::PEN_FOREGROUND) != masked_color);
+
+    bool any_cell_differs = false;
+    for (int y = clipped.top(); y <= clipped.bottom() && !any_cell_differs; ++y) {
+        for (int x = clipped.left(); x <= clipped.right(); ++x) {
+            if (state->getColorFromMap(QPoint(x, y)) != masked_color) {
+                any_cell_differs = true;
+                break;
+            }
+        }
+    }
+
+    // Guard against pushing an empty undo macro when both the active pen and
+    // every selected cell already hold `masked_color`.
+    if (!pen_changed && !any_cell_differs) {
+        return;
+    }
+
+    // Group the foreground pen update and cell-color paint into one undo entry
+    // so a single Ctrl+Z reverts both.
+    QUndoStack* const undo_stack = state->getUndoStack();
+    undo_stack->beginMacro(tr("Set Cell Color"));
+    if (pen_changed) {
+        state->setColorForPen(State::PEN_FOREGROUND, masked_color);
+    }
+    if (any_cell_differs) {
+        state->colorMapPaint(clipped, masked_color);
+    }
+    undo_stack->endMacro();
+}
+
 void MainWindow::serverConnected()
 {
     _ui->actionServerConnection->setText(tr("Disconnect"));
@@ -711,10 +769,14 @@ void MainWindow::onColorPropertiesUpdated(int pen)
         tr("Color: %1 (%2)").arg(Palette::colorName(displayed_color)).arg(raw_color_number));
 
     {
-        const QSignalBlocker per_char_blocker(_ui->radioButton_charColorPerChar);
         const QSignalBlocker global_blocker(_ui->radioButton_charColorGlobal);
-        if (state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_TILE) {
+        const QSignalBlocker per_tile_blocker(_ui->radioButton_charColorPerChar);
+        const QSignalBlocker per_char_blocker(_ui->radioButton_charColorPerMapCell);
+        const State::ForegroundColorMode fg_mode = state->getForegroundColorMode();
+        if (fg_mode == State::FOREGROUND_COLOR_PER_TILE) {
             _ui->radioButton_charColorPerChar->setChecked(true);
+        } else if (fg_mode == State::FOREGROUND_COLOR_PER_CHAR) {
+            _ui->radioButton_charColorPerMapCell->setChecked(true);
         } else {
             _ui->radioButton_charColorGlobal->setChecked(true);
         }
@@ -2108,7 +2170,11 @@ void MainWindow::on_actionPaste_triggered()
         if (payload.mapCells.empty()) {
             return;
         }
-        state->paste(_ui->mapWidget->getCursorPos(), range, payload.mapCells.data());
+        state->paste(
+            _ui->mapWidget->getCursorPos(),
+            range,
+            payload.mapCells.data(),
+            payload.mapColors.empty() ? nullptr : payload.mapColors.data());
         return;
     }
 
@@ -2452,6 +2518,19 @@ void MainWindow::on_radioButton_charColorPerChar_toggled(bool checked)
     if (State* const state = getState()) {
         if (state->getForegroundColorMode() != State::FOREGROUND_COLOR_PER_TILE) {
             state->setForegroundColorMode(State::FOREGROUND_COLOR_PER_TILE);
+        }
+    }
+}
+
+void MainWindow::on_radioButton_charColorPerMapCell_toggled(bool checked)
+{
+    if (!checked) {
+        return;
+    }
+
+    if (State* const state = getState()) {
+        if (state->getForegroundColorMode() != State::FOREGROUND_COLOR_PER_CHAR) {
+            state->setForegroundColorMode(State::FOREGROUND_COLOR_PER_CHAR);
         }
     }
 }
