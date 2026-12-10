@@ -49,12 +49,13 @@ class StateExport {
 public:
     /**
      * @brief Serializes `state` into an unconditional v5 `.vchar64proj` file
-     *        (`32`-byte little-endian header + charset + colors + `1..255` sequential map buffers).
+     *        (`32`-byte little-endian header + charset + colors + `1..255` sequential map
+     *        buffers + `1..255` sequential masked `$D800` color-map buffers).
      *
      * Validates map dimensions, map count (`1..State::kMaxMaps`), aggregate cell budget
-     * (`<= State::kMaxTotalMapCells`), and per-map buffer lengths before opening `QSaveFile`.
-     * Zero-initializes `VChar64Header` so uninitialized stack bytes never leak into saved
-     * project files.
+     * (`<= State::kMaxTotalMapCells` per plane), and per-map / per-color-map buffer lengths
+     * before opening `QSaveFile`. Zero-initializes `VChar64Header` so uninitialized stack
+     * bytes never leak into saved project files.
      *
      * @return Total bytes written on success, or `ErrorCode` on validation/I/O failure.
      */

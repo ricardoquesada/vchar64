@@ -440,20 +440,26 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
     staged_colors.fill(State::TILE_COLORS_DEFAULT);
     QSize staged_map_size(40, 25);
     std::vector<State::MapBuffer> staged_maps;
+    std::vector<State::MapBuffer> staged_color_maps;
     staged_maps.emplace_back(
         (state.mapSize() == QSize(40, 25) && state.map().size() == 40U * 25U)
             ? state.map()
             : State::MapBuffer(40U * 25U, 0x20U));
 
     if (header.version >= 2U) {
-        if (header.color_mode > 1U) {
+        const uint8_t max_color_mode = (header.version >= 5U) ? 2U : 1U;
+        if (header.color_mode > max_color_mode) {
             return vchar64::Result<vchar64::ImportReport>::err(
                 vchar64::ErrorCode::HeaderOutOfBounds,
                 QStringLiteral("Invalid VChar64 color mode %1").arg(header.color_mode));
         }
-        staged_fg_mode = (header.color_mode == 1U)
-            ? State::FOREGROUND_COLOR_PER_TILE
-            : State::FOREGROUND_COLOR_GLOBAL;
+        if (header.color_mode == 2U) {
+            staged_fg_mode = State::FOREGROUND_COLOR_PER_CHAR;
+        } else if (header.color_mode == 1U) {
+            staged_fg_mode = State::FOREGROUND_COLOR_PER_TILE;
+        } else {
+            staged_fg_mode = State::FOREGROUND_COLOR_GLOBAL;
+        }
 
         const int map_width = static_cast<int>(qFromLittleEndian<quint16>(header.map_width));
         const int map_height = static_cast<int>(qFromLittleEndian<quint16>(header.map_height));
@@ -490,11 +496,15 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
             color_entry &= 0x0FU;
         }
 
-        // Verify remaining device bytes before allocating staged_maps so a
-        // crafted 32-byte header cannot trigger multi-gigabyte allocations.
+        // Verify remaining device bytes before allocating staged_maps (and
+        // staged_color_maps for v5) so a crafted 32-byte header cannot trigger
+        // multi-gigabyte allocations.
+        const uint64_t required_payload_bytes = (header.version >= 5U)
+            ? (2ULL * total_map_bytes)
+            : total_map_bytes;
         if (!device.isSequential()) {
             const qint64 map_bytes_available = device.size() - device.pos();
-            if (map_bytes_available < static_cast<qint64>(total_map_bytes)) {
+            if (map_bytes_available < static_cast<qint64>(required_payload_bytes)) {
                 return vchar64::Result<vchar64::ImportReport>::err(
                     vchar64::ErrorCode::FileReadFailed,
                     QStringLiteral("Truncated VChar64 map payload"));
@@ -515,6 +525,23 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
             }
             staged_maps.push_back(std::move(map_buf));
             bytes_consumed += per_map_qint64;
+        }
+
+        if (header.version >= 5U) {
+            staged_color_maps.reserve(static_cast<size_t>(num_maps));
+            for (uint8_t map_idx = 0U; map_idx < num_maps; ++map_idx) {
+                State::MapBuffer color_map_buf(per_map_bytes, 0U);
+                if (!ReadExactBytes(device, color_map_buf.data(), per_map_qint64)) {
+                    return vchar64::Result<vchar64::ImportReport>::err(
+                        vchar64::ErrorCode::FileReadFailed,
+                        QStringLiteral("Truncated VChar64 color map payload"));
+                }
+                for (uint8_t& color_entry : color_map_buf) {
+                    color_entry &= 0x0FU;
+                }
+                staged_color_maps.push_back(std::move(color_map_buf));
+                bytes_consumed += per_map_qint64;
+            }
         }
     }
 
@@ -557,7 +584,8 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
             staged_charset,
             staged_colors,
             staged_map_size,
-            std::move(staged_maps))) {
+            std::move(staged_maps),
+            std::move(staged_color_maps))) {
         return vchar64::Result<vchar64::ImportReport>::err(
             vchar64::ErrorCode::InvalidDimensions,
             QStringLiteral("Failed to commit VChar64 buffers into State"));

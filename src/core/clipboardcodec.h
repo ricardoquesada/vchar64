@@ -21,8 +21,9 @@ limitations under the License.
  * @brief Endian-safe, bounds-validated clipboard serialization for charset, tile, and map selections.
  *
  * Replaces raw `reinterpret_cast<State::CopyRange*>` MIME dumps with a versioned
- * `"VC64CLIP"` v2 little-endian `QDataStream` envelope (`application/x-vchar64-clip-v2`)
- * so untrusted or malformed system clipboard bytes cannot trigger out-of-bounds reads.
+ * `"VC64CLIP"` v3 little-endian `QDataStream` envelope (`application/x-vchar64-clip-v2`)
+ * (read-compatible with v2) so untrusted or malformed system clipboard bytes cannot
+ * trigger out-of-bounds reads.
  */
 
 #include <cstdint>
@@ -39,7 +40,9 @@ limitations under the License.
  * For `CHARS` and `TILES`, `charset` (`2,048` bytes) and `tileColors` (`256` 4-bit entries)
  * carry a full document snapshot indexed by `offset`, `blockSize`, `skip`, and `count`.
  * For `MAP`, `mapCells` stores either a tight `blockSize * count` subgrid (`offset == 0`, `skip == 0`)
- * or a strided slice bounded by `State::kMaxMapCells`.
+ * or a strided slice bounded by `State::kMaxMapCells`, and `mapColors` stores matching
+ * `& 0x0FU`-masked `$D800` cell colors when copied from `State::FOREGROUND_COLOR_PER_CHAR` mode
+ * (or remains empty otherwise).
  */
 struct ClipboardPayload {
     State::CopyRange::BufferType type = State::CopyRange::CHARS;
@@ -53,6 +56,7 @@ struct ClipboardPayload {
     State::CharsetBuffer charset { };
     State::TileColorsBuffer tileColors { };
     std::vector<uint8_t> mapCells;
+    std::vector<uint8_t> mapColors;
 
     /**
      * @brief Reconstructs a `State::CopyRange` descriptor matching this payload's buffer layout.
@@ -66,19 +70,19 @@ struct ClipboardPayload {
 class ClipboardCodec {
 public:
     static constexpr const char* kMimeType = "application/x-vchar64-clip-v2";
-    static constexpr uint32_t kFormatVersion = 2U;
+    static constexpr uint32_t kFormatVersion = 3U;
 
     /**
-     * @brief Encodes `payload` into a `"VC64CLIP"` v2 little-endian byte stream.
+     * @brief Encodes `payload` into a `"VC64CLIP"` v3 little-endian byte stream.
      * @param payload Validated selection data to write to `QMimeData`.
-     * @return Serialized byte buffer (52-byte header plus `2,304` char/color bytes or `mapCells.size()` map bytes).
+     * @return Serialized byte buffer (52-byte header plus `2,304` char/color bytes or map cells plus v3 color-map trailer).
      */
     [[nodiscard]] static QByteArray serialize(const ClipboardPayload& payload);
 
     /**
      * @brief Parses and validates untrusted system clipboard bytes from `kMimeType`.
      *
-     * Verifies the 8-byte `"VC64CLIP"` magic, format version `2`, exact byte length,
+     * Verifies the 8-byte `"VC64CLIP"` magic, format version `2` or `3`, exact byte length,
      * 64-bit overflow-checked selection spans, `1 <= tw, th <= 8` tile geometry, and
      * `& 0x0FU` 4-bit C64 Color RAM masking before returning a `ClipboardPayload`.
      *
@@ -92,7 +96,9 @@ public:
      *
      * For `MAP` selections, packs the selected rectangle into a tight `blockSize * count`
      * row-major subgrid (`offset = 0`, `skip = 0`) so cross-document pastes into maps
-     * of different widths use clean destination-stride addressing.
+     * of different widths use clean destination-stride addressing. Populates `mapColors`
+     * only when `state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR`,
+     * leaving `mapColors` empty in `GLOBAL` and `PER_TILE` modes.
      */
     [[nodiscard]] static ClipboardPayload fromStateSelection(
         const State& state,

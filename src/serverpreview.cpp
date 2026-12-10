@@ -754,7 +754,7 @@ void ServerPreview::enqueueForegroundColorPackets()
         return;
     }
 
-    if (_activeState->getForegroundColorMode() == State::FOREGROUND_COLOR_GLOBAL) {
+    if (_activeState->getForegroundColorMode() != State::FOREGROUND_COLOR_PER_TILE) {
         const uint8_t fg_color = MaskedGlobalPenColor(*_activeState, State::PEN_FOREGROUND);
         protoFill(kC64ColorRamBase, fg_color, static_cast<quint16>(vchar64::kC64ScreenBytes));
         return;

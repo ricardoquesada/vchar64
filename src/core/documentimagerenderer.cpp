@@ -71,7 +71,8 @@ void DrawCharToImage(
     int dest_pixel_y,
     int char_index,
     int tile_index,
-    bool transparent_background)
+    bool transparent_background,
+    int forced_foreground_color = -1)
 {
     if (char_index < 0 || char_index >= 256) {
         return;
@@ -79,13 +80,17 @@ void DrawCharToImage(
 
     const State::CharsetBuffer& charset = state.charset();
     const bool is_ecm = state.isExtendedColorMode();
-    const bool is_multicolor = state.shouldBeDisplayedInMulticolor2(tile_index);
+    const int raw_foreground = (forced_foreground_color >= 0)
+        ? static_cast<int>(static_cast<unsigned int>(forced_foreground_color) & 0x0FU)
+        : state.getColorForPen(State::PEN_FOREGROUND, tile_index);
+    const bool is_multicolor = (forced_foreground_color >= 0)
+        ? (state.isMulticolorMode() && (raw_foreground >= 8))
+        : state.shouldBeDisplayedInMulticolor2(tile_index);
 
     const QRgb background_rgb = ResolveCharBackgroundRgb(state, char_index, transparent_background);
     const QRgb multicolor1_rgb = Palette::getColor(state.getGlobalColorForPen(State::PEN_MULTICOLOR1)).rgba();
     const QRgb multicolor2_rgb = Palette::getColor(state.getGlobalColorForPen(State::PEN_MULTICOLOR2)).rgba();
 
-    const int raw_foreground = state.getColorForPen(State::PEN_FOREGROUND, tile_index);
     const QRgb foreground_hires_rgb = Palette::getColor(raw_foreground).rgba();
     // VIC-II multicolor character mode restricts foreground Color RAM to pens 0..7.
     const QRgb foreground_multicolor_rgb = Palette::getColor(static_cast<int>(static_cast<unsigned int>(raw_foreground) & 0x07U)).rgba();
@@ -133,7 +138,8 @@ void DrawTileToImage(
     int tile_width,
     int tile_height,
     int interleaved,
-    bool transparent_background)
+    bool transparent_background,
+    int forced_foreground_color = -1)
 {
     int char_index = (interleaved == 1) ? (tile_index * tile_width * tile_height) : tile_index;
     const int sub_char_count = tile_width * tile_height;
@@ -148,7 +154,8 @@ void DrawTileToImage(
             dest_pixel_y + sub_y,
             char_index,
             tile_index,
-            transparent_background);
+            transparent_background,
+            forced_foreground_color);
         char_index += interleaved;
     }
 }
@@ -221,9 +228,16 @@ QImage DocumentImageRenderer::renderMap(const State& state, int map_index, bool 
     QImage image(map_width * tile_pixel_width, map_height * tile_pixel_height, QImage::Format_ARGB32);
     image.fill(ResolveBackgroundRgb(state, transparent_background));
 
+    const int clamped_map_index = std::clamp(map_index, 0, state.getMapCount() - 1);
+    const bool is_per_char = (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
+
     for (int map_y = 0; map_y < map_height; ++map_y) {
         for (int map_x = 0; map_x < map_width; ++map_x) {
-            const int tile_index = state.getTileIndexFromMap(map_index, QPoint(map_x, map_y));
+            const QPoint cell_coord(map_x, map_y);
+            const int tile_index = state.getTileIndexFromMap(clamped_map_index, cell_coord);
+            const int forced_foreground = is_per_char
+                ? state.getColorFromMap(clamped_map_index, cell_coord)
+                : -1;
             DrawTileToImage(
                 state,
                 image,
@@ -233,7 +247,8 @@ QImage DocumentImageRenderer::renderMap(const State& state, int map_index, bool 
                 tile_width,
                 tile_height,
                 interleaved,
-                transparent_background);
+                transparent_background,
+                forced_foreground);
         }
     }
     return image;

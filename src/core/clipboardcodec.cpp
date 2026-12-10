@@ -14,16 +14,18 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Implements the "VC64CLIP" v2 little-endian clipboard wire format.
+// Implements the "VC64CLIP" v3 (with v2 read compatibility) little-endian clipboard wire format.
 //
 // Wire layout (all integers little-endian QDataStream::Qt_6_0):
 // - Bytes [0..7]:   ASCII magic "VC64CLIP" (8 bytes).
-// - Bytes [8..11]:  uint32_t format version (2).
+// - Bytes [8..11]:  uint32_t format version (2 or 3).
 // - Bytes [12..47]: Nine int32_t geometry fields (type, offset, blockSize,
 //                   skip, count, sourceRowWidth, tw, th, interleaved).
 // - Bytes [48..51]: uint32_t payload byte_count.
 // - Bytes [52..]:   For CHARS/TILES, 2,304 contiguous bytes (2,048 B charset +
-//                   256 B tile colors); for MAP, byte_count tile-index bytes.
+//                   256 B tile colors); for MAP, byte_count tile-index bytes,
+//                   followed in v3 by uint32_t color_bytes (0 or byte_count)
+//                   and color_bytes masked ($D800 & 0x0FU) cell color bytes.
 
 #include "core/clipboardcodec.h"
 
@@ -196,6 +198,19 @@ QByteArray ClipboardCodec::serialize(const ClipboardPayload& payload)
                 reinterpret_cast<const char*>(payload.mapCells.data()),
                 static_cast<int>(byte_count));
         }
+        const bool has_matching_colors = (byte_count > 0U)
+            && (payload.mapColors.size() == static_cast<size_t>(byte_count));
+        const quint32 color_bytes = has_matching_colors ? byte_count : 0U;
+        stream << color_bytes;
+        if (color_bytes > 0U) {
+            std::vector<uint8_t> masked_colors(static_cast<size_t>(color_bytes));
+            for (size_t i = 0U; i < masked_colors.size(); ++i) {
+                masked_colors[i] = static_cast<uint8_t>(payload.mapColors[i] & 0x0FU);
+            }
+            stream.writeRawData(
+                reinterpret_cast<const char*>(masked_colors.data()),
+                static_cast<int>(color_bytes));
+        }
     } else {
         stream << static_cast<quint32>(kCharsetAndColorsBytes);
         stream.writeRawData(
@@ -252,7 +267,7 @@ vchar64::Result<ClipboardPayload> ClipboardCodec::deserialize(const QByteArray& 
             QStringLiteral("Failed reading clipboard header fields"));
     }
 
-    if (version != kFormatVersion) {
+    if (version != 2U && version != kFormatVersion) {
         return vchar64::Result<ClipboardPayload>::err(
             vchar64::ErrorCode::UnsupportedVersion,
             QStringLiteral("Unsupported clipboard payload version %1").arg(version));
@@ -290,11 +305,24 @@ vchar64::Result<ClipboardPayload> ClipboardCodec::deserialize(const QByteArray& 
             QStringLiteral("Invalid tile properties in clipboard payload"));
     }
 
-    // Require an exact match between declared byte_count and remaining stream bytes
-    // before allocating payload vectors (prevents OOM from forged 4 GiB byte_count headers).
+    // Require an exact match between declared byte_count (plus v3 MAP color trailer)
+    // and remaining stream bytes before allocating payload vectors (prevents OOM from
+    // forged 4 GiB byte_count headers).
     const qint64 stream_pos = stream.device()->pos();
     const qint64 remaining_bytes = static_cast<qint64>(raw_data.size()) - stream_pos;
-    if (remaining_bytes < 0 || static_cast<quint64>(remaining_bytes) != static_cast<quint64>(byte_count)) {
+    if (remaining_bytes < 0) {
+        return vchar64::Result<ClipboardPayload>::err(
+            vchar64::ErrorCode::FileTooSmall,
+            QStringLiteral("Clipboard payload byte length mismatch"));
+    }
+    const bool is_v3_map = (version >= 3U && raw_type == static_cast<qint32>(State::CopyRange::MAP));
+    if (is_v3_map) {
+        if (static_cast<quint64>(remaining_bytes) < static_cast<quint64>(byte_count) + 4ULL) {
+            return vchar64::Result<ClipboardPayload>::err(
+                vchar64::ErrorCode::FileTooSmall,
+                QStringLiteral("Clipboard v3 map payload truncated before color trailer"));
+        }
+    } else if (static_cast<quint64>(remaining_bytes) != static_cast<quint64>(byte_count)) {
         return vchar64::Result<ClipboardPayload>::err(
             vchar64::ErrorCode::FileTooSmall,
             QStringLiteral("Clipboard payload byte length mismatch"));
@@ -319,6 +347,42 @@ vchar64::Result<ClipboardPayload> ClipboardCodec::deserialize(const QByteArray& 
         return vchar64::Result<ClipboardPayload>::err(
             payload_result.error().code,
             payload_result.error().detail);
+    }
+
+    if (is_v3_map) {
+        quint32 color_bytes = 0;
+        stream >> color_bytes;
+        if (stream.status() != QDataStream::Ok) {
+            return vchar64::Result<ClipboardPayload>::err(
+                vchar64::ErrorCode::FileReadFailed,
+                QStringLiteral("Failed reading clipboard map color byte count"));
+        }
+        if (color_bytes != 0U && color_bytes != byte_count) {
+            return vchar64::Result<ClipboardPayload>::err(
+                vchar64::ErrorCode::HeaderOutOfBounds,
+                QStringLiteral("Clipboard map color byte count mismatch"));
+        }
+        const qint64 remaining_after_header = static_cast<qint64>(raw_data.size()) - stream.device()->pos();
+        if (remaining_after_header < 0
+            || static_cast<quint64>(remaining_after_header) != static_cast<quint64>(color_bytes)) {
+            return vchar64::Result<ClipboardPayload>::err(
+                vchar64::ErrorCode::FileTooSmall,
+                QStringLiteral("Clipboard map color payload byte length mismatch"));
+        }
+        if (color_bytes > 0U) {
+            payload.mapColors.resize(static_cast<size_t>(color_bytes));
+            const qint64 colors_read = stream.readRawData(
+                reinterpret_cast<char*>(payload.mapColors.data()),
+                static_cast<int>(color_bytes));
+            if (colors_read != static_cast<qint64>(color_bytes)) {
+                return vchar64::Result<ClipboardPayload>::err(
+                    vchar64::ErrorCode::FileReadFailed,
+                    QStringLiteral("Failed reading clipboard map colors"));
+            }
+            for (uint8_t& color_entry : payload.mapColors) {
+                color_entry &= 0x0FU;
+            }
+        }
     }
 
     return vchar64::Result<ClipboardPayload>::ok(std::move(payload));
@@ -373,7 +437,16 @@ ClipboardPayload ClipboardCodec::fromStateSelection(
         return payload;
     }
 
+    // Copy per-cell `$D800` colors only from `FOREGROUND_COLOR_PER_CHAR` maps
+    // so pasting from `GLOBAL` or `PER_TILE` documents leaves destination cell
+    // colors intact.
+    const bool include_map_colors = (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
+    const State::MapBuffer& color_map_buffer = state.colorMap();
+
     payload.mapCells.assign(total_cells, 0U);
+    if (include_map_colors) {
+        payload.mapColors.assign(total_cells, State::TILE_COLORS_DEFAULT);
+    }
     for (int row = 0; row < copy_range.count; ++row) {
         const size_t source_offset = static_cast<size_t>(copy_range.offset)
             + static_cast<size_t>(row) * static_cast<size_t>(source_stride);
@@ -383,10 +456,20 @@ ClipboardPayload ClipboardCodec::fromStateSelection(
         const size_t available_bytes = std::min(
             static_cast<size_t>(copy_range.blockSize),
             map_buffer.size() - source_offset);
+        const size_t dst_row_offset = static_cast<size_t>(row) * static_cast<size_t>(copy_range.blockSize);
         std::copy_n(
             map_buffer.data() + source_offset,
             available_bytes,
-            payload.mapCells.data() + static_cast<size_t>(row) * static_cast<size_t>(copy_range.blockSize));
+            payload.mapCells.data() + dst_row_offset);
+        if (include_map_colors && source_offset < color_map_buffer.size()) {
+            const size_t available_color_bytes = std::min(
+                static_cast<size_t>(copy_range.blockSize),
+                color_map_buffer.size() - source_offset);
+            for (size_t col = 0U; col < available_color_bytes; ++col) {
+                payload.mapColors[dst_row_offset + col] = static_cast<uint8_t>(
+                    color_map_buffer[source_offset + col] & 0x0FU);
+            }
+        }
     }
 
     // Tight extracted subgrid has zero inter-row skip and zero offset inside mapCells.

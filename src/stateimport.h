@@ -121,8 +121,9 @@ public:
      *
      * Enforces explicit `qFromLittleEndian` conversion on all 16-bit header fields,
      * validates tile geometry (`W * H <= 256`, `interleaved == 1` or `256 / (W * H)`),
-     * validates v5 `num_maps` (`1..255`) and aggregate `kMaxTotalMapCells` bounds before
-     * allocating map buffers, and clamps character counts exceeding `256`.
+     * validates v5 `num_maps` (`1..255`), `color_mode` (`0..1` for v2–v4, `0..2` for v5),
+     * and aggregate `kMaxTotalMapCells` bounds before allocating map/color-map buffers,
+     * and clamps character counts exceeding `256`.
      */
     [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadVChar64(
         State& state,
@@ -195,7 +196,7 @@ public:
     /** @brief Packed 32-byte native `.vchar64proj` file header (versions 1 through 5). */
     struct VChar64Header {
         char id[5]; // "VChar"
-        uint8_t version; // 1..5 (4 adds ECM vic_res=2 and bg_color_3; 5 adds num_maps)
+        uint8_t version; // 1..5 (4 adds ECM vic_res=2 and bg_color_3; 5 adds num_maps and v5 color_maps)
         uint8_t colors[4]; // BGR ($D021), MC1/BG1 ($D022), MC2/BG2 ($D023), RAM ($D800)
         uint8_t vic_res; // 0 = Hi-Res, 1 = Multicolour, 2 = Extended Color Mode
         uint16_t num_chars; // 16-bit LE number of chars (typically 256)
@@ -204,7 +205,7 @@ public:
         uint8_t char_interleaved; // 1-128
 
         // v2+ fields
-        uint8_t color_mode; // 0 = Global, 1 = Per Tile
+        uint8_t color_mode; // 0 = Global, 1 = Per Tile, 2 = Per Char (v5+)
         uint16_t map_width; // 16-bit LE Map width
         uint16_t map_height; // 16-bit LE Map height
 
@@ -212,7 +213,7 @@ public:
         uint16_t address_charset; // 16-bit LE Charset export address
         uint16_t address_map; // 16-bit LE Map export address
         uint16_t address_attribs; // 16-bit LE Attribs/Colors export address
-        uint8_t export_features; // bitmask: charset(1<<0), map(1<<1), colors(1<<2), ecm_full_charset(1<<3), current_map_only(1<<4)
+        uint8_t export_features; // bitmask: charset(1<<0), map(1<<1), colors(1<<2), ecm_full_charset(1<<3), current_map_only(1<<4), char_colors(1<<5)
         uint8_t export_format; // 0: RAW, 1: PRG, 2: ASM, 3: C
         uint8_t keyboard_mapping; // 0: C64 screen code, 1: Atari 8-bit
 

@@ -70,10 +70,11 @@ struct StartupBanner {
     size_t length;
 };
 
-constexpr std::array<QLatin1String, 3> kFeatureSuffixes = {
+constexpr std::array<QLatin1String, 4> kFeatureSuffixes = {
     QLatin1String("-charset"),
     QLatin1String("-map"),
     QLatin1String("-colors"),
+    QLatin1String("-char-colors"),
 };
 
 constexpr std::array<uint8_t, 8> kMulticolorMasks = {
@@ -118,9 +119,15 @@ constexpr std::array<StartupBanner, 2> kStartupBanners = { {
         && properties.interleaved >= 1 && properties.interleaved <= 256;
 }
 
-// Returns true when `size` and `maps` satisfy map dimension bounds, map count
-// limits, per-map and aggregate cell caps, and exact per-buffer byte lengths.
-[[nodiscard]] bool AreValidMapBuffers(const QSize& size, const std::vector<State::MapBuffer>& maps) noexcept
+// Returns true when `size`, `maps`, and `color_maps` satisfy map dimension
+// bounds, map count limits, per-plane cell caps, and exact buffer lengths.
+// When `require_color_maps` is false, an empty `color_maps` vector is accepted
+// so callers can default-fill per-cell colors to `TILE_COLORS_DEFAULT`.
+[[nodiscard]] bool AreValidMapBuffers(
+    const QSize& size,
+    const std::vector<State::MapBuffer>& maps,
+    const std::vector<State::MapBuffer>& color_maps,
+    bool require_color_maps) noexcept
 {
     const int map_width = size.width();
     const int map_height = size.height();
@@ -149,6 +156,17 @@ constexpr std::array<StartupBanner, 2> kStartupBanners = { {
             return false;
         }
     }
+
+    if (require_color_maps || !color_maps.empty()) {
+        if (color_maps.size() != maps.size()) {
+            return false;
+        }
+        for (const State::MapBuffer& color_buf : color_maps) {
+            if (color_buf.size() != expected_cells) {
+                return false;
+            }
+        }
+    }
     return true;
 }
 
@@ -160,20 +178,22 @@ constexpr std::array<StartupBanner, 2> kStartupBanners = { {
     return vchar64::Result<void>::ok();
 }
 
-// Returns the ASM/C identifier for `map_index`: "map" for single-map or
-// current-map exports, or zero-padded "map01".."map255" for multi-map exports.
-[[nodiscard]] QString MapExportLabel(int map_index, int map_count)
+// Returns the ASM/C identifier for `map_index`: `base_label` (e.g. "map" or
+// "char_colors") for single-map or current-map exports, or zero-padded
+// "<base_label>01".."<base_label>255" for multi-map exports.
+[[nodiscard]] QString MapExportLabel(int map_index, int map_count, QLatin1String base_label)
 {
     if (map_count <= 1 || map_index < 0) {
-        return QStringLiteral("map");
+        return QString(base_label);
     }
-    return QStringLiteral("map%1").arg(map_index + 1, 2, 10, QLatin1Char('0'));
+    return QStringLiteral("%1%2").arg(base_label).arg(map_index + 1, 2, 10, QLatin1Char('0'));
 }
 
-// Returns `filename` with "-charset", "-map", "-colors", or "-map01".."-map255"
-// inserted before the file extension. Preserves multi-dot stems, "/" root
-// paths, extensionless files inside dotted directories, and non-map trailing
-// digits (e.g., "level01").
+// Returns `filename` with "-charset", "-map", "-colors", "-char-colors", or
+// zero-padded "-map01".."-map255" / "-char-colors01".."-char-colors255" inserted
+// before the file extension. Preserves multi-dot stems, "/" root paths,
+// extensionless files inside dotted directories, and non-map trailing digits
+// (e.g., "level01") or "-char" stems (e.g., "my-char.raw").
 [[nodiscard]] QString BuildSuffixedFilename(
     const QString& filename,
     State::ExportFeature suffix,
@@ -185,27 +205,32 @@ constexpr std::array<StartupBanner, 2> kStartupBanners = { {
     const QString directory_path = info.path();
     QString base_name = info.completeBaseName();
 
-    // Strip trailing "-map" followed by optional digits (e.g., "-map01"),
-    // without stripping trailing digits from non-map user stems like "level01".
+    // Strip longest/numbered suffixes first ("-char-colors\d*" before "-colors"
+    // and "-map\d*") so "level-char-colors.bin" never leaves a dangling "-char"
+    // stem, while preserving non-map trailing digits and user "-char" stems.
     qsizetype stem_end = base_name.size();
     while (stem_end > 0 && base_name.at(stem_end - 1).isDigit()) {
         --stem_end;
     }
-    if (base_name.first(stem_end).endsWith(kFeatureSuffixes[1])) {
+    if (base_name.first(stem_end).endsWith(kFeatureSuffixes[3])) {
+        base_name.truncate(stem_end - static_cast<qsizetype>(kFeatureSuffixes[3].size()));
+    } else if (base_name.first(stem_end).endsWith(kFeatureSuffixes[1])) {
         base_name.truncate(stem_end - static_cast<qsizetype>(kFeatureSuffixes[1].size()));
-    } else {
-        for (const QLatin1String known_suffix : kFeatureSuffixes) {
-            if (base_name.endsWith(known_suffix)) {
-                base_name.chop(known_suffix.size());
-                break;
-            }
-        }
+    } else if (base_name.endsWith(kFeatureSuffixes[0])) {
+        base_name.chop(static_cast<qsizetype>(kFeatureSuffixes[0].size()));
+    } else if (base_name.endsWith(kFeatureSuffixes[2])) {
+        base_name.chop(static_cast<qsizetype>(kFeatureSuffixes[2].size()));
     }
 
     if (suffix == State::EXPORT_FEATURE_CHARSET) {
         base_name.append(kFeatureSuffixes[0]);
     } else if (suffix == State::EXPORT_FEATURE_MAP) {
         base_name.append(kFeatureSuffixes[1]);
+        if (map_count > 1 && map_index >= 0) {
+            base_name.append(QStringLiteral("%1").arg(map_index + 1, 2, 10, QLatin1Char('0')));
+        }
+    } else if (suffix == State::EXPORT_FEATURE_CHAR_COLORS) {
+        base_name.append(kFeatureSuffixes[3]);
         if (map_count > 1 && map_index >= 0) {
             base_name.append(QStringLiteral("%1").arg(map_index + 1, 2, 10, QLatin1Char('0')));
         }
@@ -230,13 +255,17 @@ constexpr std::array<StartupBanner, 2> kStartupBanners = { {
     return prefix + base_name + QLatin1Char('.') + extension;
 }
 
-// Exports either the active map or every map buffer in `maps`, forwarding each
-// target filename, byte buffer, and ASM/C label to `save_fn`. Stops on the
-// first failing write and returns that error, or ok() when all writes succeed.
+// Exports either the active plane or every plane in `maps`, forwarding each
+// target filename, byte pointer, byte count, ASM/C label, and PRG load address
+// to `save_fn`. Stops on the first failing write and returns that error, or
+// ok() when all writes succeed.
 template <typename SaveFn>
 [[nodiscard]] vchar64::Result<void> ExportMapBuffers(
     const QString& filename,
     const State::ExportProperties& properties,
+    State::ExportFeature suffix,
+    QLatin1String base_label,
+    uint16_t load_address,
     const std::vector<State::MapBuffer>& maps,
     const State::MapBuffer& active_map,
     const SaveFn& save_fn)
@@ -246,21 +275,130 @@ template <typename SaveFn>
         || ((properties.features & State::EXPORT_FEATURE_CURRENT_MAP_ONLY) != 0U);
     if (current_only) {
         return ToVoidResult(save_fn(
-            State::filenameFixSuffix(filename, State::EXPORT_FEATURE_MAP),
-            active_map,
-            QStringLiteral("map")));
+            State::filenameFixSuffix(filename, suffix),
+            active_map.data(),
+            active_map.size(),
+            QString(base_label),
+            load_address));
     }
 
     for (int map_idx = 0; map_idx < map_count; ++map_idx) {
+        const State::MapBuffer& map_buffer = maps[static_cast<size_t>(map_idx)];
         const vchar64::Result<void> status = ToVoidResult(save_fn(
-            State::mapFilenameFixSuffix(filename, map_idx, map_count),
-            maps[static_cast<size_t>(map_idx)],
-            MapExportLabel(map_idx, map_count)));
+            State::mapFilenameFixSuffix(filename, map_idx, map_count, suffix),
+            map_buffer.data(),
+            map_buffer.size(),
+            MapExportLabel(map_idx, map_count, base_label),
+            load_address));
         if (!status.isOk()) {
             return status;
         }
     }
     return vchar64::Result<void>::ok();
+}
+
+// Exports all enabled feature sections (charset, map, tile colors, and per-char
+// cell colors) using `save_fn`. Both `Tile Colors` and `Char Colors` share
+// `properties.addresses[2]` as their default PRG load address ($D800). Updates
+// `_exportedFilename` and `_exportProperties` and returns `ok()` only when every
+// enabled section succeeds; otherwise returns the first failing write error.
+template <typename SaveFn>
+[[nodiscard]] vchar64::Result<void> ExportAssets(
+    State& state,
+    const QString& filename,
+    const State::ExportProperties& properties,
+    State::ExportFormat format,
+    const SaveFn& save_fn)
+{
+    if ((properties.features & State::EXPORT_FEATURE_CHARSET) != 0U) {
+        const vchar64::Result<void> status = ToVoidResult(save_fn(
+            State::filenameFixSuffix(filename, State::EXPORT_FEATURE_CHARSET),
+            state.charset().data(),
+            state.exportCharsetByteCount(properties),
+            QStringLiteral("charset"),
+            properties.addresses[0]));
+        if (!status.isOk()) {
+            return status;
+        }
+    }
+
+    if ((properties.features & State::EXPORT_FEATURE_MAP) != 0U) {
+        const vchar64::Result<void> status = ExportMapBuffers(
+            filename,
+            properties,
+            State::EXPORT_FEATURE_MAP,
+            QLatin1String("map"),
+            properties.addresses[1],
+            state.maps(),
+            state.map(),
+            save_fn);
+        if (!status.isOk()) {
+            return status;
+        }
+    }
+
+    if ((properties.features & State::EXPORT_FEATURE_COLORS) != 0U) {
+        const vchar64::Result<void> status = ToVoidResult(save_fn(
+            State::filenameFixSuffix(filename, State::EXPORT_FEATURE_COLORS),
+            state.tileColors().data(),
+            state.tileColors().size(),
+            QStringLiteral("colors"),
+            properties.addresses[2]));
+        if (!status.isOk()) {
+            return status;
+        }
+    }
+
+    if ((properties.features & State::EXPORT_FEATURE_CHAR_COLORS) != 0U) {
+        const vchar64::Result<void> status = ExportMapBuffers(
+            filename,
+            properties,
+            State::EXPORT_FEATURE_CHAR_COLORS,
+            QLatin1String("char_colors"),
+            properties.addresses[2],
+            state.colorMaps(),
+            state.colorMap(),
+            save_fn);
+        if (!status.isOk()) {
+            return status;
+        }
+    }
+
+    state.setExportedFilenameDirect(filename);
+    State::ExportProperties updated_props = properties;
+    updated_props.format = format;
+    state.setExportProperties(updated_props);
+    return vchar64::Result<void>::ok();
+}
+
+// Resizes every plane in `planes` from `old_size` to `new_size`, copying the
+// overlapping top-left rectangle and padding newly exposed cells with `fill_value`.
+void ResizeMapPlanes(
+    std::vector<State::MapBuffer>& planes,
+    const QSize& old_size,
+    const QSize& new_size,
+    uint8_t fill_value)
+{
+    const size_t new_cell_count = static_cast<size_t>(new_size.width())
+        * static_cast<size_t>(new_size.height());
+    const int rows_to_copy = std::min(new_size.height(), old_size.height());
+    const int cols_to_copy = std::min(new_size.width(), old_size.width());
+
+    std::vector<State::MapBuffer> resized;
+    resized.reserve(planes.size());
+    for (const State::MapBuffer& old_plane : planes) {
+        State::MapBuffer new_plane(new_cell_count, fill_value);
+        for (int row = 0; row < rows_to_copy; ++row) {
+            const size_t src_row_offset = static_cast<size_t>(row) * static_cast<size_t>(old_size.width());
+            const size_t dst_row_offset = static_cast<size_t>(row) * static_cast<size_t>(new_size.width());
+            std::copy_n(
+                old_plane.data() + src_row_offset,
+                static_cast<size_t>(cols_to_copy),
+                new_plane.data() + dst_row_offset);
+        }
+        resized.push_back(std::move(new_plane));
+    }
+    planes = std::move(resized);
 }
 
 // Writes one pixel (1 bit in Hi-Res/ECM, 2-bit pair in Multicolor) for `position`
@@ -335,8 +473,10 @@ State::State(const QString& filename, const QSize& map_size)
     const size_t cell_count = static_cast<size_t>(_mapSize.width())
         * static_cast<size_t>(_mapSize.height());
     _maps.resize(1U);
+    _colorMaps.resize(1U);
     _mapIndex = 0;
     _maps[0].assign(cell_count, 0x20U);
+    _colorMaps[0].assign(cell_count, TILE_COLORS_DEFAULT);
     setupDefaultMap();
 
     _charset.fill(0U);
@@ -375,9 +515,17 @@ void State::copyState(const State& other)
         const size_t cell_count = static_cast<size_t>(_mapSize.width())
             * static_cast<size_t>(_mapSize.height());
         _maps.assign(1U, MapBuffer(cell_count, 0U));
+        _colorMaps.assign(1U, MapBuffer(cell_count, TILE_COLORS_DEFAULT));
         _mapIndex = 0;
     } else {
         _maps = other._maps;
+        const size_t expected_cells = static_cast<size_t>(_mapSize.width())
+            * static_cast<size_t>(_mapSize.height());
+        if (AreValidMapBuffers(_mapSize, _maps, other._colorMaps, /*require_color_maps=*/true)) {
+            _colorMaps = other._colorMaps;
+        } else {
+            _colorMaps.assign(_maps.size(), MapBuffer(expected_cells, TILE_COLORS_DEFAULT));
+        }
         _mapIndex = std::clamp(other._mapIndex, 0, static_cast<int>(_maps.size()) - 1);
     }
 }
@@ -403,8 +551,10 @@ void State::reset()
     const size_t cell_count = static_cast<size_t>(_mapSize.width())
         * static_cast<size_t>(_mapSize.height());
     _maps.resize(1U);
+    _colorMaps.resize(1U);
     _mapIndex = 0;
     _maps[0].assign(cell_count, 0U);
+    _colorMaps[0].assign(cell_count, TILE_COLORS_DEFAULT);
     _undoStack->clear();
 }
 
@@ -499,184 +649,50 @@ vchar64::Result<void> State::saveProject(const QString& filename)
 
 vchar64::Result<void> State::exportRaw(const QString& filename, const ExportProperties& properties)
 {
-    if ((properties.features & EXPORT_FEATURE_CHARSET) != 0U) {
-        const vchar64::Result<void> status = ToVoidResult(StateExport::saveRaw(
-            filenameFixSuffix(filename, EXPORT_FEATURE_CHARSET),
-            _charset.data(),
-            exportCharsetByteCount(properties)));
-        if (!status.isOk()) {
-            return status;
-        }
-    }
-
-    if ((properties.features & EXPORT_FEATURE_MAP) != 0U) {
-        const vchar64::Result<void> status = ExportMapBuffers(
-            filename,
-            properties,
-            _maps,
-            _currentMap(),
-            [](const QString& target_filename, const MapBuffer& buffer, const QString& /*label*/) {
-                return StateExport::saveRaw(target_filename, buffer.data(), buffer.size());
-            });
-        if (!status.isOk()) {
-            return status;
-        }
-    }
-
-    if ((properties.features & EXPORT_FEATURE_COLORS) != 0U) {
-        const vchar64::Result<void> status = ToVoidResult(StateExport::saveRaw(
-            filenameFixSuffix(filename, EXPORT_FEATURE_COLORS),
-            _tileColors.data(),
-            _tileColors.size()));
-        if (!status.isOk()) {
-            return status;
-        }
-    }
-
-    _exportedFilename = filename;
-    ExportProperties updated_props = properties;
-    updated_props.format = EXPORT_FORMAT_RAW;
-    setExportProperties(updated_props);
-    return vchar64::Result<void>::ok();
+    return ExportAssets(
+        *this,
+        filename,
+        properties,
+        EXPORT_FORMAT_RAW,
+        [](const QString& target_filename, const uint8_t* data, size_t size, const QString& /*label*/, uint16_t /*address*/) {
+            return StateExport::saveRaw(target_filename, data, size);
+        });
 }
 
 vchar64::Result<void> State::exportPRG(const QString& filename, const ExportProperties& properties)
 {
-    if ((properties.features & EXPORT_FEATURE_CHARSET) != 0U) {
-        const vchar64::Result<void> status = ToVoidResult(StateExport::savePRG(
-            filenameFixSuffix(filename, EXPORT_FEATURE_CHARSET),
-            _charset.data(),
-            exportCharsetByteCount(properties),
-            properties.addresses[0]));
-        if (!status.isOk()) {
-            return status;
-        }
-    }
-
-    if ((properties.features & EXPORT_FEATURE_MAP) != 0U) {
-        const vchar64::Result<void> status = ExportMapBuffers(
-            filename,
-            properties,
-            _maps,
-            _currentMap(),
-            [&properties](const QString& target_filename, const MapBuffer& buffer, const QString& /*label*/) {
-                return StateExport::savePRG(
-                    target_filename,
-                    buffer.data(),
-                    buffer.size(),
-                    properties.addresses[1]);
-            });
-        if (!status.isOk()) {
-            return status;
-        }
-    }
-
-    if ((properties.features & EXPORT_FEATURE_COLORS) != 0U) {
-        const vchar64::Result<void> status = ToVoidResult(StateExport::savePRG(
-            filenameFixSuffix(filename, EXPORT_FEATURE_COLORS),
-            _tileColors.data(),
-            _tileColors.size(),
-            properties.addresses[2]));
-        if (!status.isOk()) {
-            return status;
-        }
-    }
-
-    _exportedFilename = filename;
-    ExportProperties updated_props = properties;
-    updated_props.format = EXPORT_FORMAT_PRG;
-    setExportProperties(updated_props);
-    return vchar64::Result<void>::ok();
+    return ExportAssets(
+        *this,
+        filename,
+        properties,
+        EXPORT_FORMAT_PRG,
+        [](const QString& target_filename, const uint8_t* data, size_t size, const QString& /*label*/, uint16_t address) {
+            return StateExport::savePRG(target_filename, data, size, address);
+        });
 }
 
 vchar64::Result<void> State::exportAsm(const QString& filename, const ExportProperties& properties)
 {
-    if ((properties.features & EXPORT_FEATURE_CHARSET) != 0U) {
-        const vchar64::Result<void> status = ToVoidResult(StateExport::saveAsm(
-            filenameFixSuffix(filename, EXPORT_FEATURE_CHARSET),
-            _charset.data(),
-            exportCharsetByteCount(properties),
-            QStringLiteral("charset")));
-        if (!status.isOk()) {
-            return status;
-        }
-    }
-
-    if ((properties.features & EXPORT_FEATURE_MAP) != 0U) {
-        const vchar64::Result<void> status = ExportMapBuffers(
-            filename,
-            properties,
-            _maps,
-            _currentMap(),
-            [](const QString& target_filename, const MapBuffer& buffer, const QString& label) {
-                return StateExport::saveAsm(target_filename, buffer.data(), buffer.size(), label);
-            });
-        if (!status.isOk()) {
-            return status;
-        }
-    }
-
-    if ((properties.features & EXPORT_FEATURE_COLORS) != 0U) {
-        const vchar64::Result<void> status = ToVoidResult(StateExport::saveAsm(
-            filenameFixSuffix(filename, EXPORT_FEATURE_COLORS),
-            _tileColors.data(),
-            _tileColors.size(),
-            QStringLiteral("colors")));
-        if (!status.isOk()) {
-            return status;
-        }
-    }
-
-    _exportedFilename = filename;
-    ExportProperties updated_props = properties;
-    updated_props.format = EXPORT_FORMAT_ASM;
-    setExportProperties(updated_props);
-    return vchar64::Result<void>::ok();
+    return ExportAssets(
+        *this,
+        filename,
+        properties,
+        EXPORT_FORMAT_ASM,
+        [](const QString& target_filename, const uint8_t* data, size_t size, const QString& label, uint16_t /*address*/) {
+            return StateExport::saveAsm(target_filename, data, size, label);
+        });
 }
 
 vchar64::Result<void> State::exportC(const QString& filename, const ExportProperties& properties)
 {
-    if ((properties.features & EXPORT_FEATURE_CHARSET) != 0U) {
-        const vchar64::Result<void> status = ToVoidResult(StateExport::saveC(
-            filenameFixSuffix(filename, EXPORT_FEATURE_CHARSET),
-            _charset.data(),
-            exportCharsetByteCount(properties),
-            QStringLiteral("charset")));
-        if (!status.isOk()) {
-            return status;
-        }
-    }
-
-    if ((properties.features & EXPORT_FEATURE_MAP) != 0U) {
-        const vchar64::Result<void> status = ExportMapBuffers(
-            filename,
-            properties,
-            _maps,
-            _currentMap(),
-            [](const QString& target_filename, const MapBuffer& buffer, const QString& label) {
-                return StateExport::saveC(target_filename, buffer.data(), buffer.size(), label);
-            });
-        if (!status.isOk()) {
-            return status;
-        }
-    }
-
-    if ((properties.features & EXPORT_FEATURE_COLORS) != 0U) {
-        const vchar64::Result<void> status = ToVoidResult(StateExport::saveC(
-            filenameFixSuffix(filename, EXPORT_FEATURE_COLORS),
-            _tileColors.data(),
-            _tileColors.size(),
-            QStringLiteral("colors")));
-        if (!status.isOk()) {
-            return status;
-        }
-    }
-
-    _exportedFilename = filename;
-    ExportProperties updated_props = properties;
-    updated_props.format = EXPORT_FORMAT_C;
-    setExportProperties(updated_props);
-    return vchar64::Result<void>::ok();
+    return ExportAssets(
+        *this,
+        filename,
+        properties,
+        EXPORT_FORMAT_C,
+        [](const QString& target_filename, const uint8_t* data, size_t size, const QString& label, uint16_t /*address*/) {
+            return StateExport::saveC(target_filename, data, size, label);
+        });
 }
 
 vchar64::Result<void> State::exportPNG(
@@ -759,12 +775,16 @@ QString State::filenameFixSuffix(const QString& filename, ExportFeature suffix)
     return BuildSuffixedFilename(filename, suffix, -1, 1);
 }
 
-QString State::mapFilenameFixSuffix(const QString& filename, int map_index, int map_count)
+QString State::mapFilenameFixSuffix(
+    const QString& filename,
+    int map_index,
+    int map_count,
+    ExportFeature suffix)
 {
     const int safe_index = (map_count > 1)
         ? std::clamp(map_index, 0, map_count - 1)
         : 0;
-    return BuildSuffixedFilename(filename, EXPORT_FEATURE_MAP, safe_index, map_count);
+    return BuildSuffixedFilename(filename, suffix, safe_index, map_count);
 }
 
 int State::getColorForPen(int pen, int tile_index) const
@@ -883,7 +903,7 @@ bool State::shouldBeDisplayedInMulticolor2(int tile_index) const noexcept
     if (_characterMode != CHARACTER_MODE_MULTICOLOR) {
         return false;
     }
-    if (_foregroundColorMode == FOREGROUND_COLOR_GLOBAL) {
+    if (_foregroundColorMode != FOREGROUND_COLOR_PER_TILE) {
         return (_penColors[PEN_FOREGROUND] & 0x0FU) >= 8U;
     }
     const int resolved_index = (tile_index >= 0 && tile_index < TILE_COLORS_BUFFER_SIZE)
@@ -979,6 +999,24 @@ int State::getTileIndexFromMap(const QPoint& map_coord) const
     return getTileIndexFromMap(_mapIndex, map_coord);
 }
 
+int State::getColorFromMap(int map_index, const QPoint& map_coord) const
+{
+    if (map_index < 0 || map_index >= static_cast<int>(_colorMaps.size()) || !isValidMapCoord(map_coord)) {
+        return static_cast<int>(TILE_COLORS_DEFAULT);
+    }
+    const size_t cell_index = MapLinearIndex(map_coord.x(), map_coord.y(), _mapSize.width());
+    const MapBuffer& target_color_map = _colorMaps[static_cast<size_t>(map_index)];
+    if (cell_index >= target_color_map.size()) {
+        return static_cast<int>(TILE_COLORS_DEFAULT);
+    }
+    return static_cast<int>(target_color_map[cell_index] & 0x0FU);
+}
+
+int State::getColorFromMap(const QPoint& map_coord) const
+{
+    return getColorFromMap(_mapIndex, map_coord);
+}
+
 void State::mapAdd()
 {
     if (!canAddMap()) {
@@ -997,6 +1035,7 @@ void State::mapDuplicate()
         this,
         insert_index,
         _currentMap(),
+        _currentColorMap(),
         QObject::tr("Duplicate Map #%1").arg(insert_index)));
 }
 
@@ -1095,6 +1134,44 @@ void State::mapPaint(const QPoint& coord, int tile_index, bool mergeable)
 void State::mapClear(int tile_index)
 {
     _undoStack->push(new ClearMapCommand(this, tile_index));
+}
+
+void State::colorMapPaint(const QPoint& coord, int color)
+{
+    if (!isValidMapCoord(coord)) {
+        return;
+    }
+    colorMapPaint(QRect(coord, QSize(1, 1)), color);
+}
+
+void State::colorMapPaint(const QRect& region, int color)
+{
+    const QRect map_bounds(0, 0, _mapSize.width(), _mapSize.height());
+    const QRect clipped = region.normalized().intersected(map_bounds);
+    if (clipped.isEmpty()) {
+        return;
+    }
+
+    // Skip pushing a no-op undo command when every cell in `clipped` already
+    // holds `masked_color`.
+    const uint8_t masked_color = static_cast<uint8_t>(static_cast<unsigned int>(color) & 0x0FU);
+    const MapBuffer& active_color_map = _currentColorMap();
+    const int map_width = _mapSize.width();
+    bool any_differs = false;
+    for (int y = clipped.top(); y <= clipped.bottom() && !any_differs; ++y) {
+        const size_t row_base = MapLinearIndex(clipped.left(), y, map_width);
+        for (int x = 0; x < clipped.width(); ++x) {
+            if ((active_color_map[row_base + static_cast<size_t>(x)] & 0x0FU) != masked_color) {
+                any_differs = true;
+                break;
+            }
+        }
+    }
+    if (!any_differs) {
+        return;
+    }
+
+    _undoStack->push(new PaintColorMapCommand(this, clipped, static_cast<int>(masked_color)));
 }
 
 bool State::isModified() const
@@ -1268,6 +1345,12 @@ const State::MapBuffer& State::mapAt(int map_index) const
     return _maps[static_cast<size_t>(clamped_index)];
 }
 
+const State::MapBuffer& State::colorMapAt(int map_index) const
+{
+    const int clamped_index = std::clamp(map_index, 0, static_cast<int>(_colorMaps.size()) - 1);
+    return _colorMaps[static_cast<size_t>(clamped_index)];
+}
+
 void State::resetCharsetBuffer() noexcept
 {
     _charset.fill(0U);
@@ -1277,20 +1360,31 @@ bool State::assignImportedBuffers(
     const CharsetBuffer& charset_buf,
     const TileColorsBuffer& tile_colors_buf,
     const QSize& new_map_size,
-    std::vector<uint8_t> map_cells)
+    std::vector<uint8_t> map_cells,
+    std::vector<uint8_t> new_color_cells)
 {
     std::vector<MapBuffer> single_map;
     single_map.push_back(std::move(map_cells));
-    return assignImportedBuffers(charset_buf, tile_colors_buf, new_map_size, std::move(single_map));
+    std::vector<MapBuffer> single_color_map;
+    if (!new_color_cells.empty()) {
+        single_color_map.push_back(std::move(new_color_cells));
+    }
+    return assignImportedBuffers(
+        charset_buf,
+        tile_colors_buf,
+        new_map_size,
+        std::move(single_map),
+        std::move(single_color_map));
 }
 
 bool State::assignImportedBuffers(
     const CharsetBuffer& charset_buf,
     const TileColorsBuffer& tile_colors_buf,
     const QSize& new_map_size,
-    std::vector<MapBuffer> maps)
+    std::vector<MapBuffer> maps,
+    std::vector<MapBuffer> new_color_maps)
 {
-    if (!replaceMaps(new_map_size, std::move(maps))) {
+    if (!replaceMaps(new_map_size, std::move(maps), std::move(new_color_maps))) {
         return false;
     }
     _charset = charset_buf;
@@ -1300,21 +1394,45 @@ bool State::assignImportedBuffers(
     return true;
 }
 
-bool State::replaceMap(const QSize& size, std::vector<uint8_t> cells)
+bool State::replaceMap(
+    const QSize& size,
+    std::vector<uint8_t> cells,
+    std::vector<uint8_t> new_color_cells)
 {
     std::vector<MapBuffer> single_map;
     single_map.push_back(std::move(cells));
-    return replaceMaps(size, std::move(single_map));
+    std::vector<MapBuffer> single_color_map;
+    if (!new_color_cells.empty()) {
+        single_color_map.push_back(std::move(new_color_cells));
+    }
+    return replaceMaps(size, std::move(single_map), std::move(single_color_map));
 }
 
-bool State::replaceMaps(const QSize& size, std::vector<MapBuffer> maps)
+bool State::replaceMaps(
+    const QSize& size,
+    std::vector<MapBuffer> maps,
+    std::vector<MapBuffer> new_color_maps)
 {
-    if (!AreValidMapBuffers(size, maps)) {
+    if (!AreValidMapBuffers(size, maps, new_color_maps, /*require_color_maps=*/false)) {
         return false;
+    }
+
+    // Default-fill `_colorMaps` when callers pass an empty vector; otherwise mask
+    // caller-supplied entries to 4-bit C64 Color RAM values.
+    const size_t expected_cells = static_cast<size_t>(size.width()) * static_cast<size_t>(size.height());
+    if (new_color_maps.empty()) {
+        new_color_maps.assign(maps.size(), MapBuffer(expected_cells, TILE_COLORS_DEFAULT));
+    } else {
+        for (MapBuffer& color_buf : new_color_maps) {
+            for (uint8_t& color_entry : color_buf) {
+                color_entry &= 0x0FU;
+            }
+        }
     }
 
     _mapSize = size;
     _maps = std::move(maps);
+    _colorMaps = std::move(new_color_maps);
     _mapIndex = 0;
     return true;
 }
@@ -1369,7 +1487,11 @@ bool State::setTilePropertiesDirect(const TileProperties& properties) noexcept
     return true;
 }
 
-void State::paste(int offset, const CopyRange& copy_range, const uint8_t* orig_buffer)
+void State::paste(
+    int offset,
+    const CopyRange& copy_range,
+    const uint8_t* orig_buffer,
+    const uint8_t* color_buffer)
 {
     if (orig_buffer == nullptr || copy_range.count <= 0 || copy_range.blockSize <= 0) {
         return;
@@ -1379,7 +1501,7 @@ void State::paste(int offset, const CopyRange& copy_range, const uint8_t* orig_b
                    << copy_range.tileProperties.size << "vs" << _tileProperties.size;
         return;
     }
-    _undoStack->push(new PasteCommand(this, offset, copy_range, orig_buffer));
+    _undoStack->push(new PasteCommand(this, offset, copy_range, orig_buffer, color_buffer));
 }
 
 void State::cut(const CopyRange& copy_range)
@@ -1561,14 +1683,17 @@ State::MapRegionPatch State::captureMapPatch(const QRect& bounds) const
     const size_t patch_width = static_cast<size_t>(clipped.width());
     const size_t patch_height = static_cast<size_t>(clipped.height());
     patch.cells.resize(patch_width * patch_height);
+    patch.colorCells.resize(patch_width * patch_height);
 
     const MapBuffer& active_map = _currentMap();
+    const MapBuffer& active_color_map = _currentColorMap();
     const size_t map_width = static_cast<size_t>(_mapSize.width());
     for (int row = 0; row < clipped.height(); ++row) {
         const size_t src_offset = static_cast<size_t>(clipped.top() + row) * map_width
             + static_cast<size_t>(clipped.left());
         const size_t dst_offset = static_cast<size_t>(row) * patch_width;
         std::copy_n(active_map.data() + src_offset, patch_width, patch.cells.data() + dst_offset);
+        std::copy_n(active_color_map.data() + src_offset, patch_width, patch.colorCells.data() + dst_offset);
     }
     return patch;
 }
@@ -1584,17 +1709,28 @@ void State::restoreMapPatch(const MapRegionPatch& patch)
     }
     const size_t patch_width = static_cast<size_t>(patch.bounds.width());
     const size_t patch_height = static_cast<size_t>(patch.bounds.height());
-    if (patch.cells.size() != patch_width * patch_height) {
+    const size_t expected_cells = patch_width * patch_height;
+    if (patch.cells.size() != expected_cells) {
+        return;
+    }
+    if (!patch.colorCells.empty() && patch.colorCells.size() != expected_cells) {
         return;
     }
 
     MapBuffer& active_map = _currentMap();
+    MapBuffer& active_color_map = _currentColorMap();
     const size_t map_width = static_cast<size_t>(_mapSize.width());
     for (int row = 0; row < patch.bounds.height(); ++row) {
         const size_t src_offset = static_cast<size_t>(row) * patch_width;
         const size_t dst_offset = static_cast<size_t>(patch.bounds.top() + row) * map_width
             + static_cast<size_t>(patch.bounds.left());
         std::copy_n(patch.cells.data() + src_offset, patch_width, active_map.data() + dst_offset);
+        if (!patch.colorCells.empty()) {
+            for (size_t col = 0U; col < patch_width; ++col) {
+                active_color_map[dst_offset + col] = static_cast<uint8_t>(
+                    patch.colorCells[src_offset + col] & 0x0FU);
+            }
+        }
     }
 
     emit mapContentUpdated();
@@ -1711,6 +1847,18 @@ const State::MapBuffer& State::_currentMap() const noexcept
     return _maps[index];
 }
 
+State::MapBuffer& State::_currentColorMap() noexcept
+{
+    const size_t index = static_cast<size_t>(std::clamp(_mapIndex, 0, static_cast<int>(_colorMaps.size()) - 1));
+    return _colorMaps[index];
+}
+
+const State::MapBuffer& State::_currentColorMap() const noexcept
+{
+    const size_t index = static_cast<size_t>(std::clamp(_mapIndex, 0, static_cast<int>(_colorMaps.size()) - 1));
+    return _colorMaps[index];
+}
+
 void State::_setCharIndex(int char_index)
 {
     if (_charIndex != char_index) {
@@ -1756,6 +1904,7 @@ void State::_mapDelete(int map_index, int next_map_index)
     }
 
     _maps.erase(_maps.begin() + static_cast<std::ptrdiff_t>(map_index));
+    _colorMaps.erase(_colorMaps.begin() + static_cast<std::ptrdiff_t>(map_index));
     const int new_count = getMapCount();
     // Honor an explicit next_map_index (used by AddMapCommand::undo() to return
     // to the map active prior to add/duplicate) before clamping to valid bounds.
@@ -1767,7 +1916,7 @@ void State::_mapDelete(int map_index, int next_map_index)
     emit contentsChanged();
 }
 
-void State::_mapInsert(int map_index, const MapBuffer& map_cells)
+void State::_mapInsert(int map_index, const MapBuffer& map_cells, const MapBuffer& color_cells)
 {
     const int count = getMapCount();
     if (count >= kMaxMaps) {
@@ -1778,15 +1927,29 @@ void State::_mapInsert(int map_index, const MapBuffer& map_cells)
     if (map_cells.size() != expected_cells) {
         return;
     }
-    // Guard against exceeding the 64 MiB aggregate cell cap across all maps.
+    if (!color_cells.empty() && color_cells.size() != expected_cells) {
+        return;
+    }
+    // Guard against exceeding the 64 MiB per-plane aggregate cell cap across all maps.
     const uint64_t total_after_insert = static_cast<uint64_t>(count + 1)
         * static_cast<uint64_t>(expected_cells);
     if (total_after_insert > static_cast<uint64_t>(kMaxTotalMapCells)) {
         return;
     }
 
+    MapBuffer inserted_colors;
+    if (color_cells.empty()) {
+        inserted_colors.assign(expected_cells, TILE_COLORS_DEFAULT);
+    } else {
+        inserted_colors = color_cells;
+        for (uint8_t& color_entry : inserted_colors) {
+            color_entry &= 0x0FU;
+        }
+    }
+
     const int clamped_index = std::clamp(map_index, 0, count);
     _maps.insert(_maps.begin() + static_cast<std::ptrdiff_t>(clamped_index), map_cells);
+    _colorMaps.insert(_colorMaps.begin() + static_cast<std::ptrdiff_t>(clamped_index), std::move(inserted_colors));
     _mapIndex = clamped_index;
 
     emit mapIndexUpdated(_mapIndex);
@@ -1794,15 +1957,24 @@ void State::_mapInsert(int map_index, const MapBuffer& map_cells)
     emit contentsChanged();
 }
 
-void State::_restoreMaps(const std::vector<MapBuffer>& maps, const QSize& size)
+void State::_restoreMaps(
+    const std::vector<MapBuffer>& maps,
+    const std::vector<MapBuffer>& color_maps,
+    const QSize& size)
 {
-    if (!AreValidMapBuffers(size, maps)) {
+    if (!AreValidMapBuffers(size, maps, color_maps, /*require_color_maps=*/true)) {
         return;
     }
 
-    // Restore all map buffers and shared dimensions in one pass so
+    // Restore all map buffers, color-map buffers, and shared dimensions in one pass so
     // SetMapSizeCommand::undo() avoids double reallocation and duplicate signals.
     _maps = maps;
+    _colorMaps = color_maps;
+    for (MapBuffer& color_buf : _colorMaps) {
+        for (uint8_t& color_entry : color_buf) {
+            color_entry &= 0x0FU;
+        }
+    }
     _mapSize = size;
     _mapIndex = std::clamp(_mapIndex, 0, static_cast<int>(_maps.size()) - 1);
 
@@ -1947,7 +2119,11 @@ void State::_pasteTiles(int char_index, const CopyRange& copy_range, const uint8
     }
 }
 
-void State::_pasteMap(int dst_offset, const CopyRange& copy_range, const uint8_t* orig_buffer)
+void State::_pasteMap(
+    int dst_offset,
+    const CopyRange& copy_range,
+    const uint8_t* orig_buffer,
+    const uint8_t* color_buffer)
 {
     const int dst_width = _mapSize.width();
     const int dst_height = _mapSize.height();
@@ -1987,6 +2163,8 @@ void State::_pasteMap(int dst_offset, const CopyRange& copy_range, const uint8_t
                   ? copy_range.blockSize
                   : (copy_range.blockSize + std::max(0, copy_range.skip)));
 
+    MapBuffer& active_map = _currentMap();
+    MapBuffer& active_color_map = _currentColorMap();
     for (int row = 0; row < rows_to_copy; ++row) {
         const uint64_t src_row_offset = static_cast<uint64_t>(copy_range.offset)
             + static_cast<uint64_t>(row) * static_cast<uint64_t>(src_stride);
@@ -2004,15 +2182,25 @@ void State::_pasteMap(int dst_offset, const CopyRange& copy_range, const uint8_t
 
         const size_t dst_row_offset = MapLinearIndex(dst_x, dst_y + row, dst_width);
         std::memcpy(
-            _currentMap().data() + dst_row_offset,
+            active_map.data() + dst_row_offset,
             orig_buffer + static_cast<size_t>(src_row_offset),
             static_cast<size_t>(valid_cols));
+        if (color_buffer != nullptr) {
+            for (int col = 0; col < valid_cols; ++col) {
+                active_color_map[dst_row_offset + static_cast<size_t>(col)] = static_cast<uint8_t>(
+                    color_buffer[static_cast<size_t>(src_row_offset) + static_cast<size_t>(col)] & 0x0FU);
+            }
+        }
     }
 
     emit mapContentUpdated();
 }
 
-void State::_paste(int offset, const CopyRange& copy_range, const uint8_t* orig_buffer)
+void State::_paste(
+    int offset,
+    const CopyRange& copy_range,
+    const uint8_t* orig_buffer,
+    const uint8_t* color_buffer)
 {
     if (copy_range.count <= 0 || copy_range.blockSize <= 0 || orig_buffer == nullptr) {
         return;
@@ -2026,7 +2214,7 @@ void State::_paste(int offset, const CopyRange& copy_range, const uint8_t* orig_
         _pasteTiles(offset, copy_range, orig_buffer);
         break;
     case CopyRange::MAP:
-        _pasteMap(offset, copy_range, orig_buffer);
+        _pasteMap(offset, copy_range, orig_buffer, color_buffer);
         break;
     }
 
@@ -2559,27 +2747,8 @@ void State::_setMapSize(const QSize& map_size)
         return;
     }
 
-    const size_t new_cell_count = static_cast<size_t>(map_size.width())
-        * static_cast<size_t>(map_size.height());
-    const int rows_to_copy = std::min(map_size.height(), _mapSize.height());
-    const int cols_to_copy = std::min(map_size.width(), _mapSize.width());
-
-    std::vector<MapBuffer> resized_maps;
-    resized_maps.reserve(_maps.size());
-    for (const MapBuffer& old_map : _maps) {
-        MapBuffer new_map(new_cell_count, 0U);
-        for (int row = 0; row < rows_to_copy; ++row) {
-            const size_t src_row_offset = static_cast<size_t>(row) * static_cast<size_t>(_mapSize.width());
-            const size_t dst_row_offset = static_cast<size_t>(row) * static_cast<size_t>(map_size.width());
-            std::copy_n(
-                old_map.data() + src_row_offset,
-                static_cast<size_t>(cols_to_copy),
-                new_map.data() + dst_row_offset);
-        }
-        resized_maps.push_back(std::move(new_map));
-    }
-
-    _maps = std::move(resized_maps);
+    ResizeMapPlanes(_maps, _mapSize, map_size, 0U);
+    ResizeMapPlanes(_colorMaps, _mapSize, map_size, TILE_COLORS_DEFAULT);
     _mapSize = map_size;
 
     emit mapSizeUpdated();
@@ -2600,11 +2769,33 @@ void State::_setMap(const std::vector<uint8_t>& map_cells, const QSize& size)
     emit contentsChanged();
 }
 
-void State::_mapClear(int tile_index)
+void State::_setColorMap(const MapBuffer& color_cells, const QSize& size)
+{
+    if (_mapSize != size) {
+        return;
+    }
+    const size_t expected_cells = static_cast<size_t>(size.width()) * static_cast<size_t>(size.height());
+    if (color_cells.size() != expected_cells) {
+        return;
+    }
+    MapBuffer& active_color_map = _currentColorMap();
+    for (size_t i = 0; i < expected_cells; ++i) {
+        active_color_map[i] = static_cast<uint8_t>(color_cells[i] & 0x0FU);
+    }
+    emit mapContentUpdated();
+    emit contentsChanged();
+}
+
+void State::_mapClear(int tile_index, bool apply_color, uint8_t fg_color)
 {
     const uint8_t fill_value = static_cast<uint8_t>(static_cast<unsigned int>(tile_index) & 0xFFU);
     MapBuffer& active_map = _currentMap();
     std::fill(active_map.begin(), active_map.end(), fill_value);
+    if (apply_color) {
+        const uint8_t masked_color = static_cast<uint8_t>(fg_color & 0x0FU);
+        MapBuffer& active_color_map = _currentColorMap();
+        std::fill(active_color_map.begin(), active_color_map.end(), masked_color);
+    }
     emit mapContentUpdated();
     emit contentsChanged();
 }
@@ -2620,16 +2811,54 @@ void State::_mapPaint(const QPoint& coord, int tile_index)
     emit contentsChanged();
 }
 
-void State::_applyMapPoints(const QList<QPoint>& coords, uint8_t tile_index)
+void State::_colorMapPaint(const QRect& region, int color)
+{
+    const QRect map_bounds(0, 0, _mapSize.width(), _mapSize.height());
+    const QRect clipped = region.normalized().intersected(map_bounds);
+    if (clipped.isEmpty()) {
+        return;
+    }
+
+    const uint8_t masked_color = static_cast<uint8_t>(static_cast<unsigned int>(color) & 0x0FU);
+    const int map_width = _mapSize.width();
+    MapBuffer& active_color_map = _currentColorMap();
+    bool any_changed = false;
+    for (int y = clipped.top(); y <= clipped.bottom(); ++y) {
+        const size_t row_base = MapLinearIndex(clipped.left(), y, map_width);
+        for (int x = 0; x < clipped.width(); ++x) {
+            uint8_t& cell = active_color_map[row_base + static_cast<size_t>(x)];
+            if (cell != masked_color) {
+                cell = masked_color;
+                any_changed = true;
+            }
+        }
+    }
+    if (any_changed) {
+        emit mapContentUpdated();
+        emit contentsChanged();
+    }
+}
+
+void State::_applyMapPoints(
+    const QList<QPoint>& coords,
+    uint8_t tile_index,
+    bool apply_color,
+    uint8_t fg_color)
 {
     bool any_written = false;
     const int map_width = _mapSize.width();
+    const uint8_t masked_color = static_cast<uint8_t>(fg_color & 0x0FU);
     MapBuffer& active_map = _currentMap();
+    MapBuffer& active_color_map = _currentColorMap();
     for (const QPoint& coord : coords) {
         if (!isValidMapCoord(coord)) {
             continue;
         }
-        active_map[MapLinearIndex(coord.x(), coord.y(), map_width)] = tile_index;
+        const size_t cell_index = MapLinearIndex(coord.x(), coord.y(), map_width);
+        active_map[cell_index] = tile_index;
+        if (apply_color) {
+            active_color_map[cell_index] = masked_color;
+        }
         any_written = true;
     }
     if (any_written) {
@@ -2638,24 +2867,38 @@ void State::_applyMapPoints(const QList<QPoint>& coords, uint8_t tile_index)
     }
 }
 
-void State::_applyFloodFillCoords(const std::vector<QPoint>& coords, uint8_t replacement_tile)
+void State::_applyFloodFillCoords(
+    const std::vector<QPoint>& coords,
+    uint8_t replacement_tile,
+    bool apply_color,
+    uint8_t fg_color)
 {
     if (coords.empty()) {
         return;
     }
     const int map_width = _mapSize.width();
+    const uint8_t masked_color = static_cast<uint8_t>(fg_color & 0x0FU);
     MapBuffer& active_map = _currentMap();
+    MapBuffer& active_color_map = _currentColorMap();
     for (const QPoint& coord : coords) {
         if (!isValidMapCoord(coord)) {
             continue;
         }
-        active_map[MapLinearIndex(coord.x(), coord.y(), map_width)] = replacement_tile;
+        const size_t cell_index = MapLinearIndex(coord.x(), coord.y(), map_width);
+        active_map[cell_index] = replacement_tile;
+        if (apply_color) {
+            active_color_map[cell_index] = masked_color;
+        }
     }
     emit mapContentUpdated();
     emit contentsChanged();
 }
 
-void State::_fillMapRect(const QRect& bounds, uint8_t value)
+void State::_fillMapRect(
+    const QRect& bounds,
+    uint8_t value,
+    bool apply_color,
+    uint8_t color_value)
 {
     const QRect map_bounds(0, 0, _mapSize.width(), _mapSize.height());
     const QRect clipped = bounds.intersected(map_bounds);
@@ -2664,10 +2907,18 @@ void State::_fillMapRect(const QRect& bounds, uint8_t value)
     }
 
     const int map_width = _mapSize.width();
+    const uint8_t masked_color = static_cast<uint8_t>(color_value & 0x0FU);
     MapBuffer& active_map = _currentMap();
+    MapBuffer& active_color_map = _currentColorMap();
     for (int y = clipped.top(); y <= clipped.bottom(); ++y) {
         const size_t row_base = MapLinearIndex(clipped.left(), y, map_width);
         std::fill_n(active_map.data() + row_base, static_cast<size_t>(clipped.width()), value);
+        if (apply_color) {
+            std::fill_n(
+                active_color_map.data() + row_base,
+                static_cast<size_t>(clipped.width()),
+                masked_color);
+        }
     }
     emit mapContentUpdated();
     emit contentsChanged();

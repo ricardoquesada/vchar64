@@ -201,9 +201,12 @@ private slots:
     void testCtm5ZeroTileWidthClampAndMapCellOver255Warning();
     void testColorNibbleMasking0xFFAcrossAllImporters();
     void testVChar64InvalidHeadersAndMapDimensionOverflow();
+    void testVChar64ColorModeAndVersionBoundaryRejections();
     void testVChar64V4EcmImportAndValidation();
     void testVChar64V5MultiMapImportHiResMulticolorAndEcm();
+    void testVChar64V5PerCharImportAndNonDestructiveColorMaps();
     void testVChar64V5ErrorHandlingOomBombAndTruncation();
+    void testVChar64V5ColorTailOomAndTruncation();
     void testLoadingSingleMapFormatResetsMultiMapState();
     void testKoalaBoundaryLengthsRejection();
     void testViceSnapshotZeroModuleLengthInfiniteLoopRegression();
@@ -259,6 +262,11 @@ void StateImportTest::testGoldenVChar64ExamplesCorpus()
         QCOMPARE(
             loaded.map().size(),
             static_cast<size_t>(loaded.mapSize().width()) * static_cast<size_t>(loaded.mapSize().height()));
+        QCOMPARE(loaded.colorMaps().size(), static_cast<size_t>(1));
+        QCOMPARE(loaded.colorMap().size(), loaded.map().size());
+        for (const uint8_t c : loaded.colorMap()) {
+            QCOMPARE(c, State::TILE_COLORS_DEFAULT);
+        }
         for (const uint8_t c : loaded.tileColors()) {
             QVERIFY(c <= 0x0FU);
         }
@@ -280,6 +288,7 @@ void StateImportTest::testGoldenVChar64ExamplesCorpus()
         QCOMPARE(reloaded.tileColors(), loaded.tileColors());
         QCOMPARE(reloaded.mapSize(), loaded.mapSize());
         QCOMPARE(reloaded.map(), loaded.map());
+        QCOMPARE(reloaded.colorMaps(), loaded.colorMaps());
         QCOMPARE(reloaded.tileProperties(), loaded.tileProperties());
         QCOMPARE(reloaded.isMulticolorMode(), loaded.isMulticolorMode());
         QCOMPARE(reloaded.getForegroundColorMode(), loaded.getForegroundColorMode());
@@ -829,6 +838,43 @@ void StateImportTest::testColorNibbleMasking0xFFAcrossAllImporters()
             QCOMPARE(c, static_cast<uint8_t>(0x0FU));
         }
     }
+
+    // 5. VChar64 v5 with 0xFF / 0x8E / 0xF0 / 0xFD dirty high nibbles in _colorMaps
+    {
+        StateImport::VChar64Header hdr { };
+        std::memcpy(hdr.id, "VChar", 5);
+        hdr.version = 5U;
+        for (size_t i = 0; i < 4U; ++i) {
+            hdr.colors[i] = kDirtyColors[i];
+        }
+        hdr.vic_res = 0U;
+        hdr.num_chars = qToLittleEndian<quint16>(256U);
+        hdr.tile_width = 1U;
+        hdr.tile_height = 1U;
+        hdr.char_interleaved = 1U;
+        hdr.color_mode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_CHAR);
+        hdr.map_width = qToLittleEndian<quint16>(2U);
+        hdr.map_height = qToLittleEndian<quint16>(2U);
+        hdr.bg_color_3 = 0xABU;
+        hdr.num_maps = 1U;
+
+        QByteArray raw;
+        raw.append(reinterpret_cast<const char*>(&hdr), static_cast<qsizetype>(sizeof(hdr)));
+        raw.append(2048, '\x11');
+        raw.append(256, static_cast<char>(0x8EU));
+        raw.append(4, '\x01'); // tile map
+        for (const uint8_t dirty : kDirtyColors) {
+            raw.append(static_cast<char>(dirty)); // color map
+        }
+
+        QBuffer buf(&raw);
+        State st;
+        QVERIFY(StateImport::loadVChar64(st, buf).isOk());
+        verifyStateColorsBounded(st);
+        QCOMPARE(st.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR);
+        const std::vector<uint8_t> expectedColorMap = { 0x0FU, 0x0EU, 0x00U, 0x0DU };
+        QCOMPARE(st.colorMap(), expectedColorMap);
+    }
 }
 
 void StateImportTest::testVChar64InvalidHeadersAndMapDimensionOverflow()
@@ -905,6 +951,134 @@ void StateImportTest::testVChar64InvalidHeadersAndMapDimensionOverflow()
         raw.append(256, '\x0B'); // tile colors
         raw.append(8, '\x20'); // only 8 of 16 map bytes!
         runExpectErr(raw, vchar64::ErrorCode::FileReadFailed);
+    }
+}
+
+void StateImportTest::testVChar64ColorModeAndVersionBoundaryRejections()
+{
+    const auto seedMultiMapPerCharState = [](State& state) {
+        std::vector<State::MapBuffer> maps = {
+            State::MapBuffer(6U, 0x12U),
+            State::MapBuffer(6U, 0x34U),
+        };
+        std::vector<State::MapBuffer> colorMaps = {
+            State::MapBuffer(6U, 0x03U),
+            State::MapBuffer(6U, 0x09U),
+        };
+        QVERIFY(state.replaceMaps(QSize(3, 2), std::move(maps), std::move(colorMaps)));
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+    };
+
+    const auto verifySeededUntouched = [](const State& state) {
+        QCOMPARE(state.getMapCount(), 2);
+        QCOMPARE(state.mapSize(), QSize(3, 2));
+        QCOMPARE(state.mapAt(0), State::MapBuffer(6U, 0x12U));
+        QCOMPARE(state.mapAt(1), State::MapBuffer(6U, 0x34U));
+        QCOMPARE(state.colorMapAt(0), State::MapBuffer(6U, 0x03U));
+        QCOMPARE(state.colorMapAt(1), State::MapBuffer(6U, 0x09U));
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR);
+    };
+
+    // 1. version == 6 -> UnsupportedVersion
+    {
+        State state;
+        seedMultiMapPerCharState(state);
+        StateImport::VChar64Header hdr { };
+        std::memcpy(hdr.id, "VChar", 5);
+        hdr.version = 6U;
+        hdr.num_chars = qToLittleEndian<quint16>(256U);
+        hdr.tile_width = 1U;
+        hdr.tile_height = 1U;
+        hdr.char_interleaved = 1U;
+        hdr.num_maps = 1U;
+        QByteArray raw(reinterpret_cast<const char*>(&hdr), static_cast<qsizetype>(sizeof(hdr)));
+        QBuffer buf(&raw);
+        const auto res = StateImport::loadVChar64(state, buf);
+        QVERIFY(!res.isOk());
+        QCOMPARE(res.error().code, vchar64::ErrorCode::UnsupportedVersion);
+        verifySeededUntouched(state);
+    }
+
+    // 2. color_mode == 2 rejected with HeaderOutOfBounds on v2, v3, v4
+    for (const uint8_t ver : { static_cast<uint8_t>(2U), static_cast<uint8_t>(3U), static_cast<uint8_t>(4U) }) {
+        State state;
+        seedMultiMapPerCharState(state);
+        StateImport::VChar64Header hdr { };
+        std::memcpy(hdr.id, "VChar", 5);
+        hdr.version = ver;
+        hdr.num_chars = qToLittleEndian<quint16>(256U);
+        hdr.tile_width = 1U;
+        hdr.tile_height = 1U;
+        hdr.char_interleaved = 1U;
+        hdr.color_mode = 2U;
+        hdr.map_width = qToLittleEndian<quint16>(3U);
+        hdr.map_height = qToLittleEndian<quint16>(2U);
+
+        QByteArray raw(reinterpret_cast<const char*>(&hdr), static_cast<qsizetype>(sizeof(hdr)));
+        raw.append(2048, '\x00');
+        raw.append(256, '\x0B');
+        raw.append(6, '\x20');
+        QBuffer buf(&raw);
+
+        const auto res = StateImport::loadVChar64(state, buf);
+        QVERIFY(!res.isOk());
+        QCOMPARE(res.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
+        verifySeededUntouched(state);
+    }
+
+    // 3. v1 ignores byte 16 (color_mode) just like legacy v1 files (e.g. caren_1x2_v1.vchar64proj has 0x33)
+    {
+        State state;
+        seedMultiMapPerCharState(state);
+        StateImport::VChar64Header hdr { };
+        std::memcpy(hdr.id, "VChar", 5);
+        hdr.version = 1U;
+        hdr.num_chars = qToLittleEndian<quint16>(256U);
+        hdr.tile_width = 1U;
+        hdr.tile_height = 1U;
+        hdr.char_interleaved = 1U;
+        hdr.color_mode = 2U;
+
+        QByteArray raw(reinterpret_cast<const char*>(&hdr), static_cast<qsizetype>(sizeof(hdr)));
+        raw.append(2048, '\x1A');
+        QBuffer buf(&raw);
+
+        const auto res = StateImport::loadVChar64(state, buf);
+        QVERIFY(res.isOk());
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_GLOBAL);
+        QCOMPARE(state.getMapCount(), 1);
+        QCOMPARE(state.colorMaps().size(), static_cast<size_t>(1));
+        for (const uint8_t c : state.colorMap()) {
+            QCOMPARE(c, State::TILE_COLORS_DEFAULT);
+        }
+    }
+
+    // 4. v5 rejects color_mode >= 3 (3U, 255U) with HeaderOutOfBounds
+    for (const uint8_t badColorMode : { static_cast<uint8_t>(3U), static_cast<uint8_t>(255U) }) {
+        State state;
+        seedMultiMapPerCharState(state);
+        StateImport::VChar64Header hdr { };
+        std::memcpy(hdr.id, "VChar", 5);
+        hdr.version = 5U;
+        hdr.num_chars = qToLittleEndian<quint16>(256U);
+        hdr.tile_width = 1U;
+        hdr.tile_height = 1U;
+        hdr.char_interleaved = 1U;
+        hdr.color_mode = badColorMode;
+        hdr.map_width = qToLittleEndian<quint16>(3U);
+        hdr.map_height = qToLittleEndian<quint16>(2U);
+        hdr.num_maps = 1U;
+
+        QByteArray raw(reinterpret_cast<const char*>(&hdr), static_cast<qsizetype>(sizeof(hdr)));
+        raw.append(2048, '\x00');
+        raw.append(256, '\x0B');
+        raw.append(12, '\x20');
+        QBuffer buf(&raw);
+
+        const auto res = StateImport::loadVChar64(state, buf);
+        QVERIFY(!res.isOk());
+        QCOMPARE(res.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
+        verifySeededUntouched(state);
     }
 }
 
@@ -1093,7 +1267,12 @@ void StateImportTest::testVChar64V4EcmImportAndValidation()
 
 void StateImportTest::testVChar64V5MultiMapImportHiResMulticolorAndEcm()
 {
-    auto buildV5Payload = [](uint8_t vicRes, uint8_t bgColor3, uint8_t exportFeatures, uint8_t numMaps) {
+    auto buildV5Payload = [](
+                              uint8_t vicRes,
+                              uint8_t colorMode,
+                              uint8_t bgColor3,
+                              uint8_t exportFeatures,
+                              uint8_t numMaps) {
         StateImport::VChar64Header hdr { };
         std::memcpy(hdr.id, "VChar", 5);
         hdr.version = 5U;
@@ -1106,7 +1285,7 @@ void StateImportTest::testVChar64V5MultiMapImportHiResMulticolorAndEcm()
         hdr.tile_width = 1U;
         hdr.tile_height = 1U;
         hdr.char_interleaved = 1U;
-        hdr.color_mode = 1U;
+        hdr.color_mode = colorMode;
         hdr.map_width = qToLittleEndian<quint16>(4U);
         hdr.map_height = qToLittleEndian<quint16>(3U);
         hdr.address_charset = qToLittleEndian<quint16>(0x2000U);
@@ -1128,6 +1307,14 @@ void StateImportTest::testVChar64V5MultiMapImportHiResMulticolorAndEcm()
                 raw.append(static_cast<char>(static_cast<uint8_t>((mapIdx * 0x30U) + static_cast<uint8_t>(cell))));
             }
         }
+        for (uint8_t mapIdx = 0U; mapIdx < numMaps; ++mapIdx) {
+            for (int cell = 0; cell < 12; ++cell) {
+                // Include high-nibble dirt on odd cells to verify & 0x0FU masking.
+                const uint8_t nibble = static_cast<uint8_t>((static_cast<unsigned int>(mapIdx) * 5U + static_cast<unsigned int>(cell)) & 0x0FU);
+                const uint8_t encoded = ((cell % 2) == 1) ? static_cast<uint8_t>(0xA0U | nibble) : nibble;
+                raw.append(static_cast<char>(encoded));
+            }
+        }
         return raw;
     };
 
@@ -1135,13 +1322,19 @@ void StateImportTest::testVChar64V5MultiMapImportHiResMulticolorAndEcm()
         QCOMPARE(state.getMapCount(), 3);
         QCOMPARE(state.getMapIndex(), 0);
         QCOMPARE(state.mapSize(), QSize(4, 3));
+        QCOMPARE(state.colorMaps().size(), static_cast<size_t>(3));
         for (int mapIdx = 0; mapIdx < 3; ++mapIdx) {
             const State::MapBuffer& buf = state.mapAt(mapIdx);
+            const State::MapBuffer& colorBuf = state.colorMapAt(mapIdx);
             QCOMPARE(buf.size(), static_cast<size_t>(12));
+            QCOMPARE(colorBuf.size(), static_cast<size_t>(12));
             for (size_t cell = 0; cell < 12U; ++cell) {
                 QCOMPARE(
                     buf[cell],
                     static_cast<uint8_t>(static_cast<unsigned int>(mapIdx) * 0x30U + static_cast<unsigned int>(cell)));
+                QCOMPARE(
+                    colorBuf[cell],
+                    static_cast<uint8_t>((static_cast<unsigned int>(mapIdx) * 5U + static_cast<unsigned int>(cell)) & 0x0FU));
             }
         }
     };
@@ -1150,6 +1343,7 @@ void StateImportTest::testVChar64V5MultiMapImportHiResMulticolorAndEcm()
     {
         QByteArray payload = buildV5Payload(
             0U,
+            1U,
             6U,
             static_cast<uint8_t>(State::EXPORT_FEATURE_ALL | State::EXPORT_FEATURE_CURRENT_MAP_ONLY),
             3U);
@@ -1166,7 +1360,7 @@ void StateImportTest::testVChar64V5MultiMapImportHiResMulticolorAndEcm()
 
     // Case B: Multicolor (vic_res = 1)
     {
-        QByteArray payload = buildV5Payload(1U, 6U, State::EXPORT_FEATURE_ALL, 3U);
+        QByteArray payload = buildV5Payload(1U, 1U, 6U, State::EXPORT_FEATURE_ALL, 3U);
         QBuffer buf(&payload);
         State state;
         const auto res = StateImport::loadVChar64(state, buf);
@@ -1178,7 +1372,7 @@ void StateImportTest::testVChar64V5MultiMapImportHiResMulticolorAndEcm()
 
     // Case C: ECM (vic_res = 2, bg_color_3 = 0x29 -> 9, EXPORT_FEATURE_VALID_MASK)
     {
-        QByteArray payload = buildV5Payload(2U, 0x29U, State::EXPORT_FEATURE_VALID_MASK, 3U);
+        QByteArray payload = buildV5Payload(2U, 1U, 0x29U, State::EXPORT_FEATURE_VALID_MASK, 3U);
         QBuffer buf(&payload);
         State state;
         const auto res = StateImport::loadVChar64(state, buf);
@@ -1191,7 +1385,8 @@ void StateImportTest::testVChar64V5MultiMapImportHiResMulticolorAndEcm()
         verifyMapsMatch(state);
     }
 
-    // Legacy v1-v4 non-zero garbage in byte 31 (0xFF) MUST be ignored and load 1 map.
+    // Legacy v1-v4 non-zero garbage in byte 31 (0xFF) MUST be ignored, load 1 map,
+    // and initialize _colorMaps to TILE_COLORS_DEFAULT.
     for (const uint8_t legacyVer : {
              static_cast<uint8_t>(1U),
              static_cast<uint8_t>(2U),
@@ -1223,10 +1418,101 @@ void StateImportTest::testVChar64V5MultiMapImportHiResMulticolorAndEcm()
             qPrintable(QStringLiteral("v%1 failed: %2").arg(legacyVer).arg(res.isOk() ? QString() : res.error().detail)));
         QCOMPARE(state.getMapCount(), 1);
         QCOMPARE(state.getMapIndex(), 0);
+        QCOMPARE(state.colorMaps().size(), static_cast<size_t>(1));
+        for (const uint8_t c : state.colorMapAt(0)) {
+            QCOMPARE(c, State::TILE_COLORS_DEFAULT);
+        }
         if (legacyVer >= 2U) {
             QCOMPARE(state.mapSize(), QSize(4, 3));
             QCOMPARE(state.mapAt(0)[0], static_cast<uint8_t>(0x2AU));
         }
+    }
+}
+
+void StateImportTest::testVChar64V5PerCharImportAndNonDestructiveColorMaps()
+{
+    const auto makePayload = [](uint8_t vicRes, uint8_t colorMode, uint8_t bgColor3, uint8_t exportFeatures) {
+        StateImport::VChar64Header hdr { };
+        std::memcpy(hdr.id, "VChar", 5);
+        hdr.version = 5U;
+        hdr.colors[0] = 0U;
+        hdr.colors[1] = 1U;
+        hdr.colors[2] = 2U;
+        hdr.colors[3] = 3U;
+        hdr.vic_res = vicRes;
+        hdr.num_chars = qToLittleEndian<quint16>(256U);
+        hdr.tile_width = 1U;
+        hdr.tile_height = 1U;
+        hdr.char_interleaved = 1U;
+        hdr.color_mode = colorMode;
+        hdr.map_width = qToLittleEndian<quint16>(4U);
+        hdr.map_height = qToLittleEndian<quint16>(3U);
+        hdr.export_features = exportFeatures;
+        hdr.bg_color_3 = bgColor3;
+        hdr.num_maps = 3U;
+
+        QByteArray raw(reinterpret_cast<const char*>(&hdr), static_cast<qsizetype>(sizeof(hdr)));
+        raw.append(2048, '\x42');
+        raw.append(256, '\x0B');
+        for (int m = 0; m < 3; ++m) {
+            for (int c = 0; c < 12; ++c) {
+                raw.append(static_cast<char>(static_cast<uint8_t>(m * 16 + c)));
+            }
+        }
+        // Color maps with high-nibble dirt on specific entries (0xFF -> 0x0F, 0x8E -> 0x0E, 0xF0 -> 0x00)
+        for (int m = 0; m < 3; ++m) {
+            for (int c = 0; c < 12; ++c) {
+                if (m == 0 && c == 0) {
+                    raw.append(static_cast<char>(0xFFU));
+                } else if (m == 0 && c == 1) {
+                    raw.append(static_cast<char>(0x8EU));
+                } else if (m == 0 && c == 2) {
+                    raw.append(static_cast<char>(0xF0U));
+                } else {
+                    raw.append(static_cast<char>(static_cast<uint8_t>(0x03U + static_cast<unsigned int>((m * 3 + c) % 12))));
+                }
+            }
+        }
+        return raw;
+    };
+
+    const std::vector<State::MapBuffer> kExpectedColorMaps = {
+        { 0x0FU, 0x0EU, 0x00U, 0x06U, 0x07U, 0x08U, 0x09U, 0x0AU, 0x0BU, 0x0CU, 0x0DU, 0x0EU },
+        { 0x06U, 0x07U, 0x08U, 0x09U, 0x0AU, 0x0BU, 0x0CU, 0x0DU, 0x0EU, 0x03U, 0x04U, 0x05U },
+        { 0x09U, 0x0AU, 0x0BU, 0x0CU, 0x0DU, 0x0EU, 0x03U, 0x04U, 0x05U, 0x06U, 0x07U, 0x08U },
+    };
+
+    // 1. color_mode = 2 (FOREGROUND_COLOR_PER_CHAR) across Hi-Res, Multicolor, ECM
+    for (const uint8_t vicRes : { static_cast<uint8_t>(0U), static_cast<uint8_t>(1U), static_cast<uint8_t>(2U) }) {
+        QByteArray payload = makePayload(
+            vicRes,
+            static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_CHAR),
+            10U,
+            State::EXPORT_FEATURE_CHAR_COLORS);
+        QBuffer buf(&payload);
+        State state;
+        const auto res = StateImport::loadVChar64(state, buf);
+        QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.error().detail));
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR);
+        QCOMPARE(state.characterMode(), static_cast<State::CharacterMode>(vicRes));
+        QCOMPARE(state.exportProperties().features, static_cast<uint8_t>(State::EXPORT_FEATURE_CHAR_COLORS));
+        QCOMPARE(state.colorMaps(), kExpectedColorMaps);
+        QCOMPARE(
+            res.value().bytesRead,
+            static_cast<qint64>(sizeof(StateImport::VChar64Header)) + 2048LL + 256LL + 72LL);
+    }
+
+    // 2. color_mode = 0 (GLOBAL) and 1 (PER_TILE) preserve non-default _colorMaps on load
+    for (const uint8_t nonPerCharMode : {
+             static_cast<uint8_t>(State::FOREGROUND_COLOR_GLOBAL),
+             static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_TILE) }) {
+        QByteArray payload = makePayload(0U, nonPerCharMode, 6U, State::EXPORT_FEATURE_ALL);
+        QBuffer buf(&payload);
+        State state;
+        const auto res = StateImport::loadVChar64(state, buf);
+        QVERIFY(res.isOk());
+        QCOMPARE(state.getForegroundColorMode(), static_cast<State::ForegroundColorMode>(nonPerCharMode));
+        QCOMPARE(state.colorMaps(), kExpectedColorMaps);
     }
 }
 
@@ -1270,7 +1556,11 @@ void StateImportTest::testVChar64V5ErrorHandlingOomBombAndTruncation()
             State::MapBuffer(20U, 0x11U),
             State::MapBuffer(20U, 0x22U),
         };
-        QVERIFY(state.replaceMaps(QSize(5, 4), std::move(seedMaps)));
+        std::vector<State::MapBuffer> seedColorMaps = {
+            State::MapBuffer(20U, 0x05U),
+            State::MapBuffer(20U, 0x0AU),
+        };
+        QVERIFY(state.replaceMaps(QSize(5, 4), std::move(seedMaps), std::move(seedColorMaps)));
         state.setPenColorDirect(State::PEN_BACKGROUND3, 11U);
     };
 
@@ -1280,6 +1570,8 @@ void StateImportTest::testVChar64V5ErrorHandlingOomBombAndTruncation()
         QCOMPARE(state.mapSize(), QSize(5, 4));
         QCOMPARE(state.mapAt(0), State::MapBuffer(20U, 0x11U));
         QCOMPARE(state.mapAt(1), State::MapBuffer(20U, 0x22U));
+        QCOMPARE(state.colorMapAt(0), State::MapBuffer(20U, 0x05U));
+        QCOMPARE(state.colorMapAt(1), State::MapBuffer(20U, 0x0AU));
         QCOMPARE(state.getGlobalColorForPen(State::PEN_BACKGROUND3), 11);
     };
 
@@ -1353,7 +1645,7 @@ void StateImportTest::testVChar64V5ErrorHandlingOomBombAndTruncation()
         QByteArray raw(reinterpret_cast<const char*>(&hdr), static_cast<qsizetype>(sizeof(hdr)));
         raw.append(2048, '\x00');
         raw.append(256, '\x07');
-        raw.append(25000, '\x11'); // 2.5 maps instead of 40,000 bytes
+        raw.append(25000, '\x11'); // 25,000 bytes instead of 80,000 bytes (4*100*100*2)
         QBuffer buf(&raw);
 
         const auto res = StateImport::loadVChar64(state, buf);
@@ -1370,7 +1662,182 @@ void StateImportTest::testVChar64V5ErrorHandlingOomBombAndTruncation()
         QByteArray raw(reinterpret_cast<const char*>(&hdr), static_cast<qsizetype>(sizeof(hdr)));
         raw.append(2048, '\x00');
         raw.append(256, '\x07');
-        raw.append(24, '\x33'); // 1.5 maps of 16 bytes
+        raw.append(24, '\x33'); // 24 bytes instead of 96 bytes (3*16*2)
+        SequentialBufferDevice seq(raw);
+        QVERIFY(seq.isSequential());
+
+        const auto res = StateImport::loadVChar64(state, seq);
+        QVERIFY(!res.isOk());
+        QCOMPARE(res.error().code, vchar64::ErrorCode::FileReadFailed);
+        verifySeededUntouched(state);
+    }
+}
+
+void StateImportTest::testVChar64V5ColorTailOomAndTruncation()
+{
+    class FakeSizedDevice final : public QIODevice {
+    public:
+        FakeSizedDevice(QByteArray prefixData, qint64 declaredTotalSize)
+            : _prefix(std::move(prefixData))
+            , _declaredSize(declaredTotalSize)
+        {
+        }
+
+        bool isSequential() const override { return false; }
+        qint64 size() const override { return _declaredSize; }
+
+    protected:
+        qint64 readData(char* dst, qint64 max_len) override
+        {
+            const qint64 cur = pos();
+            if (cur >= _prefix.size() || max_len <= 0) {
+                return 0;
+            }
+            const qint64 avail = _prefix.size() - cur;
+            const qint64 to_read = std::min(avail, max_len);
+            std::memcpy(dst, _prefix.constData() + cur, static_cast<size_t>(to_read));
+            return to_read;
+        }
+
+        qint64 writeData(const char*, qint64) override { return -1; }
+
+    private:
+        QByteArray _prefix;
+        qint64 _declaredSize = 0;
+    };
+
+    class SequentialBufferDevice final : public QIODevice {
+    public:
+        explicit SequentialBufferDevice(QByteArray data)
+            : _data(std::move(data))
+        {
+        }
+
+        bool isSequential() const override { return true; }
+        qint64 bytesAvailable() const override
+        {
+            return (_data.size() - _offset) + QIODevice::bytesAvailable();
+        }
+
+    protected:
+        qint64 readData(char* dst, qint64 max_len) override
+        {
+            const qint64 avail = _data.size() - _offset;
+            if (avail <= 0 || max_len <= 0) {
+                return 0;
+            }
+            const qint64 to_read = std::min(avail, max_len);
+            std::memcpy(dst, _data.constData() + _offset, static_cast<size_t>(to_read));
+            _offset += to_read;
+            return to_read;
+        }
+
+        qint64 writeData(const char*, qint64) override { return -1; }
+
+    private:
+        QByteArray _data;
+        qsizetype _offset = 0;
+    };
+
+    const auto seedState = [](State& state) {
+        std::vector<State::MapBuffer> seedMaps = {
+            State::MapBuffer(12U, 0x41U),
+            State::MapBuffer(12U, 0x42U),
+        };
+        std::vector<State::MapBuffer> seedColors = {
+            State::MapBuffer(12U, 0x03U),
+            State::MapBuffer(12U, 0x07U),
+        };
+        QVERIFY(state.replaceMaps(QSize(4, 3), std::move(seedMaps), std::move(seedColors)));
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+    };
+
+    const auto verifySeededUntouched = [](const State& state) {
+        QCOMPARE(state.getMapCount(), 2);
+        QCOMPARE(state.mapSize(), QSize(4, 3));
+        QCOMPARE(state.mapAt(0), State::MapBuffer(12U, 0x41U));
+        QCOMPARE(state.mapAt(1), State::MapBuffer(12U, 0x42U));
+        QCOMPARE(state.colorMapAt(0), State::MapBuffer(12U, 0x03U));
+        QCOMPARE(state.colorMapAt(1), State::MapBuffer(12U, 0x07U));
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR);
+    };
+
+    const auto makeV5Header = [](uint8_t numMaps, uint16_t width, uint16_t height) {
+        StateImport::VChar64Header hdr { };
+        std::memcpy(hdr.id, "VChar", 5);
+        hdr.version = 5U;
+        hdr.num_chars = qToLittleEndian<quint16>(256U);
+        hdr.tile_width = 1U;
+        hdr.tile_height = 1U;
+        hdr.char_interleaved = 1U;
+        hdr.color_mode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_CHAR);
+        hdr.map_width = qToLittleEndian<quint16>(width);
+        hdr.map_height = qToLittleEndian<quint16>(height);
+        hdr.num_maps = numMaps;
+        return hdr;
+    };
+
+    // 1. OOM guard for 2 * total_map_bytes: 5x4096x4096 -> InvalidDimensions;
+    //    4x4096x4096 reporting only 1 * 64 MiB payload -> FileReadFailed pre-allocation in < 50 ms
+    {
+        State state;
+        seedState(state);
+        const auto hdr = makeV5Header(5U, 4096U, 4096U);
+        QByteArray raw(reinterpret_cast<const char*>(&hdr), static_cast<qsizetype>(sizeof(hdr)));
+        raw.append(2048 + 256, '\x00');
+        QBuffer buf(&raw);
+        const auto res = StateImport::loadVChar64(state, buf);
+        QVERIFY(!res.isOk());
+        QCOMPARE(res.error().code, vchar64::ErrorCode::InvalidDimensions);
+        verifySeededUntouched(state);
+    }
+    {
+        State state;
+        seedState(state);
+        const auto hdr = makeV5Header(4U, 4096U, 4096U);
+        QByteArray prefix(reinterpret_cast<const char*>(&hdr), static_cast<qsizetype>(sizeof(hdr)));
+        prefix.append(2048, '\x00');
+        prefix.append(256, '\x0B');
+        const qint64 onlyOnePlaneSize = static_cast<qint64>(prefix.size()) + static_cast<qint64>(64ULL * 1024ULL * 1024ULL);
+        FakeSizedDevice dev(prefix, onlyOnePlaneSize);
+
+        QElapsedTimer timer;
+        timer.start();
+        const auto res = StateImport::loadVChar64(state, dev);
+        QVERIFY(timer.elapsed() < 50);
+        QVERIFY(!res.isOk());
+        QCOMPARE(res.error().code, vchar64::ErrorCode::FileReadFailed);
+        verifySeededUntouched(state);
+    }
+
+    // 2. Random-access color-tail truncation: full 40,000 tile bytes + 39,999 color bytes (1 short) -> FileReadFailed
+    {
+        State state;
+        seedState(state);
+        const auto hdr = makeV5Header(4U, 100U, 100U);
+        QByteArray raw(reinterpret_cast<const char*>(&hdr), static_cast<qsizetype>(sizeof(hdr)));
+        raw.append(2048, '\x00');
+        raw.append(256, '\x07');
+        raw.append(40000, '\x11');
+        raw.append(39999, '\x02');
+        QBuffer buf(&raw);
+
+        const auto res = StateImport::loadVChar64(state, buf);
+        QVERIFY(!res.isOk());
+        QCOMPARE(res.error().code, vchar64::ErrorCode::FileReadFailed);
+        verifySeededUntouched(state);
+    }
+
+    // 3. Sequential color-tail truncation: full 48 tile bytes + 24 color bytes (1.5 color maps) -> FileReadFailed
+    {
+        State state;
+        seedState(state);
+        const auto hdr = makeV5Header(3U, 4U, 4U);
+        QByteArray raw(reinterpret_cast<const char*>(&hdr), static_cast<qsizetype>(sizeof(hdr)));
+        raw.append(2048, '\x00');
+        raw.append(256, '\x07');
+        raw.append(48, '\x33');
+        raw.append(24, '\x04');
         SequentialBufferDevice seq(raw);
         QVERIFY(seq.isSequential());
 
@@ -1385,12 +1852,23 @@ void StateImportTest::testLoadingSingleMapFormatResetsMultiMapState()
 {
     const auto seedFourMaps = [](State& state) {
         state.reset();
-        state.mapAdd();
-        state.mapAdd();
-        state.mapAdd();
+        std::vector<State::MapBuffer> maps(4U, State::MapBuffer(1000U, 0x20U));
+        std::vector<State::MapBuffer> colorMaps(4U, State::MapBuffer(1000U, 0x05U));
+        QVERIFY(state.replaceMaps(QSize(40, 25), std::move(maps), std::move(colorMaps)));
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
         state.setMapIndex(3);
         QCOMPARE(state.getMapCount(), 4);
         QCOMPARE(state.getMapIndex(), 3);
+    };
+
+    const auto verifySingleDefaultColorMap = [](const State& state) {
+        QCOMPARE(state.colorMaps().size(), static_cast<size_t>(1));
+        QCOMPARE(
+            state.colorMap().size(),
+            static_cast<size_t>(state.mapSize().width()) * static_cast<size_t>(state.mapSize().height()));
+        for (const uint8_t c : state.colorMap()) {
+            QCOMPARE(c, State::TILE_COLORS_DEFAULT);
+        }
     };
 
     // (a) Legacy .vchar64proj v3
@@ -1418,6 +1896,7 @@ void StateImportTest::testLoadingSingleMapFormatResetsMultiMapState()
         QCOMPARE(state.getMapCount(), 1);
         QCOMPARE(state.getMapIndex(), 0);
         QCOMPARE(state.maps().size(), static_cast<size_t>(1));
+        verifySingleDefaultColorMap(state);
     }
 
     // (b) Synthetic CTM v4
@@ -1433,6 +1912,7 @@ void StateImportTest::testLoadingSingleMapFormatResetsMultiMapState()
         QCOMPARE(state.getMapCount(), 1);
         QCOMPARE(state.getMapIndex(), 0);
         QCOMPARE(state.maps().size(), static_cast<size_t>(1));
+        verifySingleDefaultColorMap(state);
     }
 
     // (c) Synthetic CTM v5
@@ -1448,6 +1928,7 @@ void StateImportTest::testLoadingSingleMapFormatResetsMultiMapState()
         QCOMPARE(state.getMapCount(), 1);
         QCOMPARE(state.getMapIndex(), 0);
         QCOMPARE(state.maps().size(), static_cast<size_t>(1));
+        verifySingleDefaultColorMap(state);
     }
 }
 

@@ -150,6 +150,12 @@ private slots:
     void testCrossMapUndoRedoAndPaintMapMergeGuard();
     void testSetMapSizeCommandMultiMapUndoRedo();
     void testDocumentImageRendererAndExportPngMultiMap();
+    void testColorMapsMultiMapLifecycleAndValidation();
+    void testSetMapSizeCommandColorMapGrowthAndShrink();
+    void testMapPaintFillAndClearDeterministicPenRedo();
+    void testPaintColorMapCommandRectangularAndCrossMapUndoRedo();
+    void testTileAtlasCachePerCharLayersAndGlobalFgIsolation();
+    void testDocumentImageRendererPerCharHiResMulticolorAndEcm();
 };
 
 void TestStateAndCommands::initTestCase()
@@ -172,6 +178,12 @@ void TestStateAndCommands::initTestCase()
     QCOMPARE(state.getMapIndex(), 0);
     QCOMPARE(state.maps().size(), static_cast<size_t>(1));
     QCOMPARE(state.map(), state.mapAt(0));
+    QCOMPARE(state.colorMaps().size(), static_cast<size_t>(1));
+    QCOMPARE(state.colorMap().size(), static_cast<size_t>(1000));
+    QCOMPARE(state.colorMap(), state.colorMapAt(0));
+    for (const uint8_t color : state.colorMap()) {
+        QCOMPARE(color, static_cast<uint8_t>(State::TILE_COLORS_DEFAULT));
+    }
     QVERIFY(state.canAddMap());
 }
 
@@ -204,6 +216,12 @@ void TestStateAndCommands::testPaintTileCommandHiResAndMerge()
     QCOMPARE(state.getMapIndex(), 0);
     QCOMPARE(state.maps().size(), static_cast<size_t>(1));
     QCOMPARE(state.map(), state.mapAt(0));
+    QCOMPARE(state.colorMaps().size(), static_cast<size_t>(1));
+    QCOMPARE(state.colorMap().size(), static_cast<size_t>(1000));
+    QCOMPARE(state.colorMap(), state.colorMapAt(0));
+    for (const uint8_t color : state.colorMap()) {
+        QCOMPARE(color, static_cast<uint8_t>(State::TILE_COLORS_DEFAULT));
+    }
     QVERIFY(state.canAddMap());
 }
 
@@ -1137,6 +1155,28 @@ void TestStateAndCommands::testSetColorMulticolorAndForegroundModeCommands()
 
     state.undo();
     QCOMPARE(state.getColorForPen(State::PEN_BACKGROUND), 1);
+
+    // FOREGROUND_COLOR_PER_CHAR undo/redo & shouldBeDisplayedInMulticolor2(int) parity with GLOBAL.
+    state.setMulticolorMode(true);
+    state.setColorForPen(State::PEN_FOREGROUND, 12); // >= 8
+    state.setTileColorDirect(0, 3U); // < 8 (PER_TILE would be Hi-Res)
+    QVERIFY(state.shouldBeDisplayedInMulticolor2(0));
+    state.setForegroundColorMode(State::FOREGROUND_COLOR_PER_TILE);
+    QVERIFY(!state.shouldBeDisplayedInMulticolor2(0));
+
+    spyMc.clear();
+    state.setForegroundColorMode(State::FOREGROUND_COLOR_PER_CHAR);
+    QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR);
+    QVERIFY(state.shouldBeDisplayedInMulticolor2(0));
+    QCOMPARE(spyMc.count(), 1);
+    QCOMPARE(spyMc.takeFirst().at(0).toBool(), true);
+
+    state.undo();
+    QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_TILE);
+    QVERIFY(!state.shouldBeDisplayedInMulticolor2(0));
+    state.redo();
+    QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR);
+    QVERIFY(state.shouldBeDisplayedInMulticolor2(0));
 }
 
 void TestStateAndCommands::testPaletteColodoreOobMaskingAndRuntimeTr()
@@ -2597,6 +2637,8 @@ void TestStateAndCommands::testMultiMapCapacityLimits255And64MiB()
         state.clearUndoStack();
 
         QCOMPARE(state.getMapCount(), 4);
+        QCOMPARE(state.colorMaps().size(), static_cast<size_t>(4));
+        QCOMPARE(state.colorMapAt(0).size(), perMapCells);
         QVERIFY(!state.canAddMap());
         QVERIFY(state.canResizeMapsTo(QSize(4096, 4096)));
         QVERIFY(!state.canResizeMapsTo(QSize(4096, 4097)));
@@ -2628,6 +2670,9 @@ void TestStateAndCommands::testMultiMapCapacityLimits255And64MiB()
         QCOMPARE(state.mapSize(), QSize(1024, 1024));
         QCOMPARE(state.undoStack()->count(), 0);
         QCOMPARE(state.mapAt(0)[0], static_cast<uint8_t>(0x05U));
+        QCOMPARE(state.colorMaps().size(), static_cast<size_t>(5));
+        QCOMPARE(state.colorMapAt(0).size(), cells1024);
+        QCOMPARE(state.colorMapAt(0)[0], static_cast<uint8_t>(State::TILE_COLORS_DEFAULT));
     }
 }
 
@@ -2889,12 +2934,12 @@ void TestStateAndCommands::testDocumentImageRendererAndExportPngMultiMap()
     QVERIFY(img0 != img2);
     QCOMPARE(imgActive, img1);
 
-    // Out-of-range mapIndex renders safely without crash/UB.
+    // Out-of-range mapIndex clamps cleanly to [0, getMapCount() - 1] without crash/UB.
     const QImage imgOobHigh = DocumentImageRenderer::renderMap(state, 99, false);
     const QImage imgOobLow = DocumentImageRenderer::renderMap(state, -1, false);
     QCOMPARE(imgOobHigh.size(), QSize(16, 16));
     QCOMPARE(imgOobLow.size(), QSize(16, 16));
-    QCOMPARE(imgOobHigh, img0);
+    QCOMPARE(imgOobHigh, img2);
     QCOMPARE(imgOobLow, img0);
 
     // exportAllMaps = true writes world-charset.png + world-map01..03.png (and NOT world-map.png).
@@ -2941,6 +2986,502 @@ void TestStateAndCommands::testDocumentImageRendererAndExportPngMultiMap()
         QVERIFY(singleMapState.exportPNG(base, /*exportTileset=*/false, /*exportMap=*/true, /*transparent=*/false, /*exportAllMaps=*/true).isOk());
         QVERIFY(QFileInfo::exists(dir.filePath(QStringLiteral("one-map.png"))));
         QVERIFY(!QFileInfo::exists(dir.filePath(QStringLiteral("one-map01.png"))));
+    }
+
+    Palette::setActivePalette(savedPalette);
+}
+
+void TestStateAndCommands::testColorMapsMultiMapLifecycleAndValidation()
+{
+    State state(QString(), QSize(3, 2));
+
+    // Default color map initialization + accessor/OOB semantics.
+    QCOMPARE(state.colorMaps().size(), static_cast<size_t>(1));
+    QCOMPARE(state.colorMap(), state.getColorMapBuffer());
+    QCOMPARE(state.colorMapAt(-5), state.colorMapAt(0));
+    QCOMPARE(state.colorMapAt(999), state.colorMapAt(0));
+    QCOMPARE(state.getColorFromMap(QPoint(-1, 0)), static_cast<int>(State::TILE_COLORS_DEFAULT));
+    QCOMPARE(state.getColorFromMap(99, QPoint(0, 0)), static_cast<int>(State::TILE_COLORS_DEFAULT));
+
+    // Explicit replaceMap masks & 0x0FU and rejects mismatched non-empty color buffer atomically.
+    std::vector<uint8_t> tiles0 = { 1U, 2U, 3U, 4U, 5U, 6U };
+    std::vector<uint8_t> colors0 = { 0xF1U, 0x82U, 0x03U, 0x14U, 0x0EU, 0xFFU };
+    QVERIFY(state.replaceMap(QSize(3, 2), tiles0, colors0));
+    QCOMPARE(state.getColorFromMap(QPoint(0, 0)), 1);
+    QCOMPARE(state.getColorFromMap(QPoint(1, 0)), 2);
+    QCOMPARE(state.getColorFromMap(QPoint(2, 1)), 15);
+    QVERIFY(!state.replaceMap(QSize(3, 2), tiles0, std::vector<uint8_t>(5U, 1U)));
+    QCOMPARE(state.getColorFromMap(QPoint(0, 0)), 1);
+
+    // Multi-map replaceMaps + assignImportedBuffers: default empty synthesizes TILE_COLORS_DEFAULT,
+    // mismatched color count/size fails atomically without mutating state.
+    QVERIFY(state.replaceMaps(
+        QSize(3, 2),
+        { tiles0, std::vector<uint8_t>(6U, 9U) },
+        { colors0, std::vector<uint8_t> { 0U, 1U, 2U, 3U, 4U, 5U } }));
+    QCOMPARE(state.getMapCount(), 2);
+    QCOMPARE(state.colorMapAt(0)[5], static_cast<uint8_t>(15U));
+    QCOMPARE(state.colorMapAt(1)[0], static_cast<uint8_t>(0U));
+    QVERIFY(!state.replaceMaps(
+        QSize(3, 2),
+        { tiles0, std::vector<uint8_t>(6U, 9U) },
+        { colors0 })); // 1 color map for 2 tile maps rejected
+    QCOMPARE(state.getMapCount(), 2);
+    QCOMPARE(state.colorMapAt(1)[0], static_cast<uint8_t>(0U));
+
+    State::CharsetBuffer charset { };
+    State::TileColorsBuffer tileColors { };
+    tileColors.fill(State::TILE_COLORS_DEFAULT);
+    QVERIFY(state.assignImportedBuffers(charset, tileColors, QSize(3, 2), tiles0));
+    QCOMPARE(state.getMapCount(), 1);
+    QCOMPARE(state.colorMap(), std::vector<uint8_t>(6U, State::TILE_COLORS_DEFAULT));
+
+    // mapAdd appends TILE_COLORS_DEFAULT, mapDuplicate clones exact _colorMaps[src], mapDelete erases both.
+    QVERIFY(state.replaceMap(QSize(3, 2), tiles0, colors0));
+    state.clearUndoStack();
+    state.mapAdd();
+    QCOMPARE(state.getMapCount(), 2);
+    QCOMPARE(state.getMapIndex(), 1);
+    QCOMPARE(state.colorMapAt(1), std::vector<uint8_t>(6U, State::TILE_COLORS_DEFAULT));
+
+    state.setMapIndex(0);
+    state.mapDuplicate();
+    QCOMPARE(state.getMapCount(), 3);
+    QCOMPARE(state.getMapIndex(), 1);
+    QCOMPARE(state.colorMapAt(1), state.colorMapAt(0));
+
+    state.mapDelete();
+    QCOMPARE(state.getMapCount(), 2);
+    QCOMPARE(state.colorMapAt(0), (std::vector<uint8_t> { 1U, 2U, 3U, 4U, 14U, 15U }));
+
+    // Undo Delete -> Duplicate -> Add restores _colorMaps and _mapIndex identically.
+    state.undo();
+    QCOMPARE(state.getMapCount(), 3);
+    QCOMPARE(state.getMapIndex(), 1);
+    QCOMPARE(state.colorMapAt(1), state.colorMapAt(0));
+
+    state.undo();
+    QCOMPARE(state.getMapCount(), 2);
+    QCOMPARE(state.getMapIndex(), 0);
+
+    state.undo();
+    QCOMPARE(state.getMapCount(), 1);
+    QCOMPARE(state.getMapIndex(), 0);
+
+    state.redo();
+    state.redo();
+    QCOMPARE(state.getMapCount(), 3);
+    QCOMPARE(state.colorMapAt(1), state.colorMapAt(0));
+
+    // copyState deep-copies _colorMaps; reset() resets _colorMaps to 1 TILE_COLORS_DEFAULT buffer.
+    State copy;
+    copy.copyState(state);
+    QCOMPARE(copy.colorMaps(), state.colorMaps());
+    copy.reset();
+    QCOMPARE(copy.colorMaps().size(), static_cast<size_t>(1));
+    QCOMPARE(copy.colorMap(), std::vector<uint8_t>(6U, State::TILE_COLORS_DEFAULT));
+}
+
+void TestStateAndCommands::testSetMapSizeCommandColorMapGrowthAndShrink()
+{
+    State state(QString(), QSize(4, 3));
+    std::vector<State::MapBuffer> origMaps(3U, State::MapBuffer(12U, 0U));
+    std::vector<State::MapBuffer> origColorMaps(3U, State::MapBuffer(12U, 0U));
+    for (size_t m = 0U; m < 3U; ++m) {
+        for (size_t i = 0U; i < 12U; ++i) {
+            origMaps[m][i] = static_cast<uint8_t>((m * 20U + i + 1U) & 0xFFU);
+            origColorMaps[m][i] = static_cast<uint8_t>((m * 5U + i) & 0x0FU);
+        }
+    }
+    QVERIFY(state.replaceMaps(QSize(4, 3), origMaps, origColorMaps));
+    state.setMapIndex(1);
+    state.clearUndoStack();
+
+    // Grow 4x3 -> 6x5: newly grown color cells MUST be TILE_COLORS_DEFAULT (11U), never 0U.
+    state.setMapSize(QSize(6, 5));
+    QCOMPARE(state.mapSize(), QSize(6, 5));
+    for (int m = 0; m < 3; ++m) {
+        const State::MapBuffer& colorBuf = state.colorMapAt(m);
+        QCOMPARE(colorBuf.size(), static_cast<size_t>(30));
+        for (int y = 0; y < 5; ++y) {
+            for (int x = 0; x < 6; ++x) {
+                const uint8_t expectedColor = (x < 4 && y < 3)
+                    ? origColorMaps[static_cast<size_t>(m)][static_cast<size_t>(y * 4 + x)]
+                    : State::TILE_COLORS_DEFAULT;
+                QCOMPARE(colorBuf[static_cast<size_t>(y * 6 + x)], expectedColor);
+            }
+        }
+    }
+    const std::vector<State::MapBuffer> grownColorMaps = state.colorMaps();
+
+    // Shrink 6x5 -> 2x2: crops color cells cleanly.
+    state.setMapSize(QSize(2, 2));
+    for (int m = 0; m < 3; ++m) {
+        QCOMPARE(state.colorMapAt(m).size(), static_cast<size_t>(4));
+    }
+    const std::vector<State::MapBuffer> shrunkColorMaps = state.colorMaps();
+
+    // Undo twice restores grown 6x5 and original 4x3 cropped colors bit-identically.
+    state.undo();
+    QCOMPARE(state.colorMaps(), grownColorMaps);
+    state.undo();
+    QCOMPARE(state.colorMaps(), origColorMaps);
+
+    // Redo twice returns to 2x2 cropped colors.
+    state.redo();
+    QCOMPARE(state.colorMaps(), grownColorMaps);
+    state.redo();
+    QCOMPARE(state.colorMaps(), shrunkColorMaps);
+}
+
+void TestStateAndCommands::testMapPaintFillAndClearDeterministicPenRedo()
+{
+    State state(QString(), QSize(6, 5));
+    std::vector<uint8_t> initTiles(30U, 0x01U);
+    // Vertical wall of tile 0x09 at x == 3 separating left (0..2) from right (4..5).
+    for (int y = 0; y < 5; ++y) {
+        initTiles[static_cast<size_t>(y * 6 + 3)] = 0x09U;
+    }
+    const std::vector<uint8_t> initColors(30U, 2U);
+    QVERIFY(state.replaceMap(QSize(6, 5), initTiles, initColors));
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+    state.setPenColorDirect(State::PEN_FOREGROUND, 4U);
+    state.clearUndoStack();
+
+    // 1. Mergeable PaintMapCommand stroke (1,1) -> (2,1) -> (1,1): writes tiles & color 4U.
+    state.mapPaint(QPoint(1, 1), 0x10, true);
+    state.mapPaint(QPoint(2, 1), 0x10, true);
+    state.mapPaint(QPoint(1, 1), 0x10, true);
+    QCOMPARE(state.undoStack()->count(), 1);
+    QCOMPARE(state.getColorFromMap(QPoint(1, 1)), 4);
+    QCOMPARE(state.getColorFromMap(QPoint(2, 1)), 4);
+    QCOMPARE(state.getColorFromMap(QPoint(0, 0)), 2);
+
+    // Merge guard: refuses when PEN_FOREGROUND changes (4 -> 7) or mode changes (PER_CHAR -> GLOBAL).
+    state.setPenColorDirect(State::PEN_FOREGROUND, 7U);
+    state.mapPaint(QPoint(2, 2), 0x10, true);
+    QCOMPARE(state.undoStack()->count(), 2);
+    state.undo();
+    state.setPenColorDirect(State::PEN_FOREGROUND, 4U);
+    QCOMPARE(state.undoStack()->index(), 1);
+
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
+    state.mapPaint(QPoint(2, 2), 0x10, true);
+    QCOMPARE(state.undoStack()->count(), 2);
+    state.undo();
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+    QCOMPARE(state.undoStack()->index(), 1);
+
+    // 2. FillMapCommand at (0, 0) with 0x05: fills left side to 4U, leaves wall & right side at 2U.
+    state.mapFill(QPoint(0, 0), 0x05);
+    QCOMPARE(state.undoStack()->count(), 2);
+    QCOMPARE(state.getColorFromMap(QPoint(0, 0)), 4);
+    QCOMPARE(state.getColorFromMap(QPoint(3, 0)), 2); // wall untouched
+    QCOMPARE(state.getColorFromMap(QPoint(4, 0)), 2); // right side untouched
+    const State::MapBuffer colorsAfterFill = state.colorMap();
+
+    // 3. ClearMapCommand(0x20): fills all tiles with 0x20 and all colors with 4U.
+    state.mapClear(0x20);
+    QCOMPARE(state.undoStack()->count(), 3);
+    QCOMPARE(state.colorMap(), std::vector<uint8_t>(30U, 4U));
+
+    // Deterministic Undo -> Change Pen (4U -> 13U) -> Redo: MUST replay 4U, never 13U!
+    state.undo();
+    QCOMPARE(state.colorMap(), colorsAfterFill);
+    state.undo();
+    QCOMPARE(state.getColorFromMap(QPoint(0, 0)), 2);
+    QCOMPARE(state.getColorFromMap(QPoint(1, 1)), 4);
+    state.undo();
+    QCOMPARE(state.colorMap(), initColors);
+
+    state.setPenColorDirect(State::PEN_FOREGROUND, 13U);
+
+    state.redo();
+    QCOMPARE(state.getColorFromMap(QPoint(1, 1)), 4);
+    QCOMPARE(state.getColorFromMap(QPoint(2, 1)), 4);
+    state.redo();
+    QCOMPARE(state.colorMap(), colorsAfterFill);
+    state.redo();
+    QCOMPARE(state.colorMap(), std::vector<uint8_t>(30U, 4U));
+
+    // 4. Repeat in FOREGROUND_COLOR_GLOBAL: _colorMaps MUST remain untouched even if switched to PER_CHAR before redo().
+    QVERIFY(state.replaceMap(QSize(6, 5), initTiles, initColors));
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
+    state.setPenColorDirect(State::PEN_FOREGROUND, 14U);
+    state.clearUndoStack();
+
+    state.mapPaint(QPoint(1, 1), 0x10, true);
+    state.mapFill(QPoint(0, 0), 0x05);
+    state.mapClear(0x20);
+    QCOMPARE(state.colorMap(), initColors);
+
+    state.undo();
+    state.undo();
+    state.undo();
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+    state.redo();
+    state.redo();
+    state.redo();
+    QCOMPARE(state.colorMap(), initColors);
+}
+
+void TestStateAndCommands::testPaintColorMapCommandRectangularAndCrossMapUndoRedo()
+{
+    State state(QString(), QSize(8, 6));
+    const std::vector<uint8_t> map0Tiles(48U, 0x01U);
+    const std::vector<uint8_t> map1Tiles(48U, 0x07U);
+    const std::vector<uint8_t> map0Colors(48U, 3U);
+    const std::vector<uint8_t> map1Colors(48U, 5U);
+    QVERIFY(state.replaceMaps(QSize(8, 6), { map0Tiles, map1Tiles }, { map0Colors, map1Colors }));
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+    state.setMapIndex(1);
+    state.clearUndoStack();
+
+    QSignalSpy spyContent(&state, &State::mapContentUpdated);
+    QSignalSpy spyChanged(&state, &State::contentsChanged);
+
+    // Inverted QRect(6, 5, -4, -4) normalizes via QRect::normalized() to (2..5, 1..4) and masks 0x1E -> 14.
+    state.colorMapPaint(QRect(6, 5, -4, -4), 0x1E);
+    QCOMPARE(state.undoStack()->count(), 1);
+    QCOMPARE(spyContent.count(), 1);
+    QCOMPARE(spyChanged.count(), 1);
+    for (int y = 0; y < 6; ++y) {
+        for (int x = 0; x < 8; ++x) {
+            const int expected = (x >= 2 && x <= 5 && y >= 1 && y <= 4) ? 14 : 5;
+            QCOMPARE(state.getColorFromMap(1, QPoint(x, y)), expected);
+        }
+    }
+
+    // Completely OOB or already-matching color regions push ZERO undo commands.
+    state.colorMapPaint(QRect(-5, -5, 2, 2), 9);
+    state.colorMapPaint(QPoint(-1, 0), 9);
+    state.colorMapPaint(QRect(2, 1, 4, 4), 14);
+    QCOMPARE(state.undoStack()->count(), 1);
+
+    // Partially OOB rect clamps cleanly to map bounds.
+    state.colorMapPaint(QRect(6, 4, 10, 10), 8);
+    QCOMPARE(state.undoStack()->count(), 2);
+    QCOMPARE(state.getColorFromMap(1, QPoint(6, 4)), 8);
+    QCOMPARE(state.getColorFromMap(1, QPoint(7, 5)), 8);
+
+    // Successive single-cell clicks with different colors do NOT merge.
+    state.colorMapPaint(QPoint(0, 0), 1);
+    state.colorMapPaint(QPoint(0, 0), 2);
+    QCOMPARE(state.undoStack()->count(), 4);
+    QCOMPARE(state.getColorFromMap(1, QPoint(0, 0)), 2);
+
+    // Cross-map undo/redo: switch to Map 0, undo all 4 commands -> switches back to Map 1, restores colors, leaves tiles untouched.
+    state.setMapIndex(0);
+    spyContent.clear();
+    spyChanged.clear();
+    state.undo();
+    QCOMPARE(state.getMapIndex(), 1);
+    QCOMPARE(state.getColorFromMap(1, QPoint(0, 0)), 1);
+    QCOMPARE(spyContent.count(), 1);
+    QCOMPARE(spyChanged.count(), 1);
+    state.undo();
+    state.undo();
+    state.undo();
+    QCOMPARE(state.colorMapAt(1), map1Colors);
+    QCOMPARE(state.colorMapAt(0), map0Colors);
+    QCOMPARE(state.mapAt(1), map1Tiles);
+
+    // Switch to Map 0, redo -> switches back to Map 1 and re-applies.
+    state.setMapIndex(0);
+    state.redo();
+    QCOMPARE(state.getMapIndex(), 1);
+    QCOMPARE(state.getColorFromMap(1, QPoint(2, 1)), 14);
+    QCOMPARE(state.getColorFromMap(1, QPoint(5, 4)), 14);
+    QCOMPARE(state.colorMapAt(0), map0Colors);
+}
+
+void TestStateAndCommands::testTileAtlasCachePerCharLayersAndGlobalFgIsolation()
+{
+    const int savedPalette = Palette::activePalette();
+    Palette::setActivePalette(Palette::PEPTO);
+
+    State state;
+    state.resetCharsetBuffer();
+    state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+    state.setPenColorDirect(State::PEN_BACKGROUND, 0U); // Black
+    state.setPenColorDirect(State::PEN_MULTICOLOR1, 3U); // Cyan
+    state.setPenColorDirect(State::PEN_MULTICOLOR2, 4U); // Purple
+    state.setPenColorDirect(State::PEN_FOREGROUND, 1U); // White
+
+    // Glyph 1 & tile 5: solid foreground pixels (0xFF).
+    for (int y = 0; y < 8; ++y) {
+        for (int x = 0; x < 8; ++x) {
+            state.tilePaint(1, QPoint(x, y), State::PEN_FOREGROUND, true);
+            state.tilePaint(5, QPoint(x, y), State::PEN_FOREGROUND, true);
+        }
+    }
+
+    TileAtlasCache cache;
+    cache.sync(state);
+
+    // sync(state) must NOT eagerly allocate any of the 16 per-color layers.
+    for (int c = 0; c < 16; ++c) {
+        QVERIFY(!cache.isColorLayerInitialized(c));
+    }
+
+    // Requesting layer 2 materializes ONLY layer 2 with exact Pepto Red foreground pixels.
+    const QImage& layer2 = cache.atlasImageForColor(state, 2);
+    QVERIFY(cache.isColorLayerInitialized(2));
+    for (int c = 0; c < 16; ++c) {
+        if (c != 2) {
+            QVERIFY(!cache.isColorLayerInitialized(c));
+        }
+    }
+    const QRect tile5Rect = cache.sourceRectForTile(5);
+    QCOMPARE(layer2.pixelColor(tile5Rect.topLeft()), Palette::getColor(2));
+
+    // OOB color args mask & 0x0F (-1 -> 15, 18 -> 2).
+    const QImage& layer15 = cache.atlasImageForColor(state, -1);
+    QVERIFY(cache.isColorLayerInitialized(15));
+    QCOMPARE(layer15.pixelColor(tile5Rect.topLeft()), Palette::getColor(15));
+    QCOMPARE(cache.atlasImageForColor(state, 18).cacheKey(), layer2.cacheKey());
+
+    // Multicolor bit-3 (< 8 vs >= 8) in layer 10 (Light Red, bit3=1 -> 2bpp) vs layer 4 (bit3=0 -> Hi-Res).
+    state.setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
+    state.setPenColorDirect(State::PEN_FOREGROUND, 9U); // >= 8 so tilePaint writes 2bpp MC pairs
+    state.tilePaint(2, QPoint(0, 0), State::PEN_MULTICOLOR1, false); // bit-pair 01 at x=0..1
+    state.tilePaint(2, QPoint(2, 0), State::PEN_FOREGROUND, false); // bit-pair 11 at x=2..3
+    state.setPenColorDirect(State::PEN_FOREGROUND, 1U); // restore White before sync()
+    cache.markTileDirty(2);
+    cache.sync(state);
+    const QImage& layer10 = cache.atlasImageForColor(state, 10);
+    const QImage& layer4 = cache.atlasImageForColor(state, 4);
+    const QRect tile2Rect = cache.sourceRectForTile(2);
+    QCOMPARE(layer10.pixelColor(tile2Rect.topLeft()), Palette::getColor(3)); // MC1 Cyan
+    QCOMPARE(layer10.pixelColor(tile2Rect.topLeft() + QPoint(2, 0)), Palette::getColor(2)); // 10 & 7 == 2
+    QCOMPARE(layer4.pixelColor(tile2Rect.topLeft()), Palette::getColor(0)); // < 8 -> Hi-Res bit-pair 01 => bit1=0 (x=0), bit0=1 (x=1)
+    QCOMPARE(layer4.pixelColor(tile2Rect.topLeft() + QPoint(1, 0)), Palette::getColor(4));
+
+    // Critical PEN_FOREGROUND isolation: changing PEN_FOREGROUND updates base atlasImage()
+    // WITHOUT invalidating or re-rasterizing already-cached color layer 2!
+    const QImage layer2Snapshot = cache.atlasImageForColor(state, 2);
+    const qint64 layer2KeyBefore = layer2Snapshot.cacheKey();
+    state.setPenColorDirect(State::PEN_FOREGROUND, 7U); // Yellow
+    cache.sync(state);
+    QCOMPARE(cache.lastSyncedTileCount(), 256);
+    QCOMPARE(cache.atlasImage().pixelColor(tile5Rect.topLeft()), Palette::getColor(7));
+    QCOMPARE(cache.atlasImageForColor(state, 2).cacheKey(), layer2KeyBefore);
+
+    // Painting tile 1 in ECM propagates dirty bit to ECM alias tile 65 inside initialized layer 2.
+    state.setCharacterModeDirect(State::CHARACTER_MODE_EXTENDED_COLOR);
+    cache.sync(state);
+    QCOMPARE(cache.atlasImageForColor(state, 2).pixelColor(cache.sourceRectForTile(65).topLeft()), Palette::getColor(2));
+    state.tilePaint(1, QPoint(0, 0), State::PEN_BACKGROUND, false);
+    cache.markTileDirty(1);
+    cache.sync(state);
+    QCOMPARE(cache.atlasImageForColor(state, 2).pixelColor(cache.sourceRectForTile(65).topLeft()), Palette::getColor(3)); // bank 1 BG = PEN_MULTICOLOR1 (3)
+
+    // Exiting PER_CHAR mode frees all 16 per-color layers cleanly.
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
+    cache.sync(state);
+    for (int c = 0; c < 16; ++c) {
+        QVERIFY(!cache.isColorLayerInitialized(c));
+    }
+
+    Palette::setActivePalette(savedPalette);
+}
+
+void TestStateAndCommands::testDocumentImageRendererPerCharHiResMulticolorAndEcm()
+{
+    const int savedPalette = Palette::activePalette();
+    Palette::setActivePalette(Palette::PEPTO);
+
+    // 1. Hi-Res 1x1 & 2x2: same tile rendered with different per-cell colors,
+    //    while renderTileset() / renderCharset() continue using PEN_FOREGROUND.
+    {
+        State state(QString(), QSize(2, 1));
+        state.resetCharsetBuffer();
+        state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+        state.setPenColorDirect(State::PEN_BACKGROUND, 0U);
+        state.setPenColorDirect(State::PEN_FOREGROUND, 7U); // Yellow for charset/tileset
+
+        QVERIFY(state.setTilePropertiesDirect({ QSize(2, 2), 1 }));
+        for (int y = 0; y < 16; ++y) {
+            for (int x = 0; x < 16; ++x) {
+                state.tilePaint(1, QPoint(x, y), State::PEN_FOREGROUND, true);
+            }
+        }
+        QVERIFY(state.replaceMap(QSize(2, 1), { 1U, 1U }, { 1U, 2U }));
+
+        const QImage mapImg = DocumentImageRenderer::renderMap(state, false);
+        QCOMPARE(mapImg.size(), QSize(32, 16));
+        QCOMPARE(mapImg.pixelColor(0, 0), Palette::getColor(1));
+        QCOMPARE(mapImg.pixelColor(15, 15), Palette::getColor(1));
+        QCOMPARE(mapImg.pixelColor(16, 0), Palette::getColor(2));
+        QCOMPARE(mapImg.pixelColor(31, 15), Palette::getColor(2));
+
+        const QImage tilesetImg = DocumentImageRenderer::renderTileset(state, false);
+        QCOMPARE(tilesetImg.pixelColor(16, 0), Palette::getColor(7));
+        const QImage charsetImg = DocumentImageRenderer::renderCharset(state, false);
+        QCOMPARE(charsetImg.pixelColor(4 * 8, 0), Palette::getColor(7));
+    }
+
+    // 2. Multicolor bit-3 per-cell mixing with byte 0xE4 (11 10 01 00):
+    //    (0,0) color 5 (<8 -> Hi-Res 1bpp), (1,0) color 13 (>=8 -> MC 2bpp, fg = 13 & 7 = 5).
+    {
+        State state(QString(), QSize(2, 1));
+        state.resetCharsetBuffer();
+        state.setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+        state.setPenColorDirect(State::PEN_BACKGROUND, 0U);
+        state.setPenColorDirect(State::PEN_MULTICOLOR1, 3U);
+        state.setPenColorDirect(State::PEN_MULTICOLOR2, 4U);
+        State::CharsetBuffer charset { };
+        charset[0] = 0xE4U; // bits: 1 1 1 0 0 1 0 0 -> MC pairs: 11, 10, 01, 00
+        state.setCharsetBytes(charset.data(), charset.size());
+        QVERIFY(state.replaceMap(QSize(2, 1), { 0U, 0U }, { 5U, 13U }));
+
+        const QImage img = DocumentImageRenderer::renderMap(state, false);
+        // Cell (0,0) Hi-Res 1bpp with color 5: bits 7,6,5,2 set -> fg=5, others bg=0.
+        QCOMPARE(img.pixelColor(0, 0), Palette::getColor(5));
+        QCOMPARE(img.pixelColor(3, 0), Palette::getColor(0));
+        QCOMPARE(img.pixelColor(5, 0), Palette::getColor(5));
+        // Cell (1,0) Multicolor 2bpp with color 13 (fg=5):
+        QCOMPARE(img.pixelColor(8 + 0, 0), Palette::getColor(5)); // pair 11 -> fg (5)
+        QCOMPARE(img.pixelColor(8 + 2, 0), Palette::getColor(4)); // pair 10 -> MC2 (4)
+        QCOMPARE(img.pixelColor(8 + 4, 0), Palette::getColor(3)); // pair 01 -> MC1 (3)
+        QCOMPARE(img.pixelColor(8 + 6, 0), Palette::getColor(0)); // pair 00 -> BG (0)
+    }
+
+    // 3. Extended Color Mode (ECM) + multi-map PNG export parity.
+    {
+        State state(QString(), QSize(2, 1));
+        state.resetCharsetBuffer();
+        state.setCharacterModeDirect(State::CHARACTER_MODE_EXTENDED_COLOR);
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+        state.setPenColorDirect(State::PEN_BG0, 1U);
+        state.setPenColorDirect(State::PEN_BG1, 2U);
+        state.setPenColorDirect(State::PEN_BG2, 3U);
+        state.setPenColorDirect(State::PEN_BG3, 4U);
+
+        // Glyph 1: pixel (0,0) = FG, pixel (1,0) = BG.
+        state.tilePaint(1, QPoint(0, 0), State::PEN_FOREGROUND, false);
+        QVERIFY(state.replaceMaps(
+            QSize(2, 1),
+            { { 65U, 193U }, { 193U, 65U } },
+            { { 7U, 10U }, { 12U, 6U } }));
+
+        const QImage map0Img = DocumentImageRenderer::renderMap(state, 0, false);
+        QCOMPARE(map0Img.pixelColor(0, 0), Palette::getColor(7)); // char 65 FG = 7
+        QCOMPARE(map0Img.pixelColor(1, 0), Palette::getColor(2)); // char 65 bank 1 BG = 2
+        QCOMPARE(map0Img.pixelColor(8, 0), Palette::getColor(10)); // char 193 FG = 10
+        QCOMPARE(map0Img.pixelColor(9, 0), Palette::getColor(4)); // char 193 bank 3 BG = 4
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(state.exportPNG(dir.filePath(QStringLiteral("world.png")), false, true, false, true).isOk());
+        for (int i = 0; i < 2; ++i) {
+            QImage loaded;
+            QVERIFY(loaded.load(dir.filePath(QStringLiteral("world-map0%1.png").arg(i + 1))));
+            QCOMPARE(loaded, DocumentImageRenderer::renderMap(state, i, false));
+        }
     }
 
     Palette::setActivePalette(savedPalette);

@@ -342,6 +342,11 @@ private slots:
     void cleanupTestCase();
 
     void testClipboardCodecRoundTripsCharsTilesAndMap();
+    void testClipboardCodecV3MapColorsAndV2BackwardsCompat();
+    void testClipboardCodecFromStateSelectionPerCharOnly();
+    void testClipboardCodecV3MalformedAndTruncatedRejection();
+    void testCutAndPasteCommandsDualPlaneUndoRedo();
+    void testC64PreviewColorRamInPerCharMode();
     void testClipboardCodecEcmBankMirroring();
     void testClipboardCodecCrossMapCopyPaste();
     void testClipboardCodecAdversarialFuzzRejection();
@@ -393,7 +398,7 @@ void TestClipboardAndNetwork::testClipboardCodecRoundTripsCharsTilesAndMap()
     QCOMPARE(
         QString::fromUtf8(ClipboardCodec::kMimeType),
         QStringLiteral("application/x-vchar64-clip-v2"));
-    QCOMPARE(ClipboardCodec::kFormatVersion, 2U);
+    QCOMPARE(ClipboardCodec::kFormatVersion, 3U);
 
     // (A) CHARS round-trip (offset=5, blockSize=8, skip=8, count=4)
     {
@@ -427,6 +432,7 @@ void TestClipboardAndNetwork::testClipboardCodecRoundTripsCharsTilesAndMap()
         QCOMPARE(decoded.charset, charsPayload.charset);
         QCOMPARE(decoded.tileColors, charsPayload.tileColors);
         QVERIFY(decoded.mapCells.empty());
+        QVERIFY(decoded.mapColors.empty());
     }
 
     // (B) TILES round-trip (tw=3, th=2, interleaved=42, non-black tileColors)
@@ -462,6 +468,7 @@ void TestClipboardAndNetwork::testClipboardCodecRoundTripsCharsTilesAndMap()
         QCOMPARE(decoded.charset, tilesPayload.charset);
         QCOMPARE(decoded.tileColors, tilesPayload.tileColors);
         QVERIFY(decoded.mapCells.empty());
+        QVERIFY(decoded.mapColors.empty());
     }
 
     // (C) MAP round-trip (sourceRowWidth=12, blockSize=12, skip=28, count=5, 60 map bytes)
@@ -500,6 +507,280 @@ void TestClipboardAndNetwork::testClipboardCodecRoundTripsCharsTilesAndMap()
             QCOMPARE(decoded.sourceRowWidth, 12);
             QCOMPARE(decoded.tileProperties, candidate.tileProperties);
             QCOMPARE(decoded.mapCells, candidate.mapCells);
+            QVERIFY(decoded.mapColors.empty());
+        }
+    }
+}
+
+void TestClipboardAndNetwork::testClipboardCodecV3MapColorsAndV2BackwardsCompat()
+{
+    // 1. v3 MAP with mapColors carrying dirty high-nibble values -> masked & 0x0FU.
+    {
+        ClipboardPayload payload;
+        payload.type = State::CopyRange::MAP;
+        payload.offset = 0;
+        payload.blockSize = 4;
+        payload.skip = 0;
+        payload.count = 3;
+        payload.sourceRowWidth = 4;
+        payload.tileProperties = State::TileProperties { QSize(1, 1), 1 };
+        payload.mapCells = { 0U, 1U, 2U, 3U, 4U, 5U, 6U, 7U, 8U, 9U, 10U, 11U };
+        payload.mapColors = { 0xA5U, 0xFFU, 0x10U, 0x01U, 0x22U, 0x33U, 0x44U, 0x55U, 0x66U, 0x77U, 0x88U, 0x99U };
+
+        const QByteArray raw = ClipboardCodec::serialize(payload);
+        const auto decodedRes = ClipboardCodec::deserialize(raw);
+        QVERIFY2(decodedRes.isOk(), qPrintable(decodedRes.errorMessage()));
+        const ClipboardPayload& decoded = decodedRes.value();
+        QCOMPARE(decoded.mapCells, payload.mapCells);
+        QCOMPARE(decoded.mapColors.size(), static_cast<size_t>(12));
+        QCOMPARE(decoded.mapColors[0], static_cast<uint8_t>(0x05U));
+        QCOMPARE(decoded.mapColors[1], static_cast<uint8_t>(0x0FU));
+        QCOMPARE(decoded.mapColors[2], static_cast<uint8_t>(0x00U));
+        for (const uint8_t color : decoded.mapColors) {
+            QVERIFY(color <= 0x0FU);
+        }
+    }
+
+    // 2. v3 MAP with empty mapColors (color_bytes == 0U).
+    {
+        ClipboardPayload payload;
+        payload.type = State::CopyRange::MAP;
+        payload.blockSize = 2;
+        payload.count = 2;
+        payload.sourceRowWidth = 2;
+        payload.mapCells = { 1U, 2U, 3U, 4U };
+
+        const auto decodedRes = ClipboardCodec::deserialize(ClipboardCodec::serialize(payload));
+        QVERIFY2(decodedRes.isOk(), qPrintable(decodedRes.errorMessage()));
+        QCOMPARE(decodedRes.value().mapCells, payload.mapCells);
+        QVERIFY(decodedRes.value().mapColors.empty());
+    }
+
+    // 3. v2 backwards compatibility for MAP and CHARS payloads.
+    {
+        QByteArray v2MapBody;
+        QDataStream s(&v2MapBody, QIODevice::WriteOnly);
+        s.setByteOrder(QDataStream::LittleEndian);
+        s.setVersion(QDataStream::Qt_6_0);
+        s << static_cast<uint32_t>(4U);
+        v2MapBody.append(QByteArray::fromHex("01020304"));
+        const QByteArray v2Map = buildRawClipEnvelope(
+            kClipMagic, 2U, 2, 0, 2, 0, 2, 2, 1, 1, 1, v2MapBody);
+        const auto decodedMap = ClipboardCodec::deserialize(v2Map);
+        QVERIFY2(decodedMap.isOk(), qPrintable(decodedMap.errorMessage()));
+        QCOMPARE(decodedMap.value().mapCells, (std::vector<uint8_t> { 1U, 2U, 3U, 4U }));
+        QVERIFY(decodedMap.value().mapColors.empty());
+
+        QByteArray v2CharsBody;
+        QDataStream cs(&v2CharsBody, QIODevice::WriteOnly);
+        cs.setByteOrder(QDataStream::LittleEndian);
+        cs.setVersion(QDataStream::Qt_6_0);
+        cs << static_cast<uint32_t>(State::CHAR_BUFFER_SIZE + State::TILE_COLORS_BUFFER_SIZE);
+        v2CharsBody.append(QByteArray(State::CHAR_BUFFER_SIZE, '\x33'));
+        v2CharsBody.append(QByteArray(State::TILE_COLORS_BUFFER_SIZE, '\x07'));
+        const QByteArray v2Chars = buildRawClipEnvelope(
+            kClipMagic, 2U, 0, 0, 4, 0, 1, 32, 1, 1, 1, v2CharsBody);
+        const auto decodedChars = ClipboardCodec::deserialize(v2Chars);
+        QVERIFY2(decodedChars.isOk(), qPrintable(decodedChars.errorMessage()));
+        QVERIFY(decodedChars.value().mapColors.empty());
+    }
+}
+
+void TestClipboardAndNetwork::testClipboardCodecFromStateSelectionPerCharOnly()
+{
+    State state(QString(), QSize(5, 4));
+    std::vector<uint8_t> tiles(20U);
+    std::vector<uint8_t> colors(20U);
+    for (size_t i = 0U; i < 20U; ++i) {
+        tiles[i] = static_cast<uint8_t>(i + 1U);
+        colors[i] = static_cast<uint8_t>((i * 3U + 1U) & 0x0FU);
+    }
+    QVERIFY(state.replaceMap(QSize(5, 4), tiles, colors));
+
+    State::CopyRange sel { };
+    sel.type = State::CopyRange::MAP;
+    sel.offset = 1 * 5 + 1; // (1, 1)
+    sel.blockSize = 3;
+    sel.skip = 2;
+    sel.count = 2;
+    sel.sourceRowWidth = 5;
+
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
+    QVERIFY(ClipboardCodec::fromStateSelection(state, sel).mapColors.empty());
+
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+    QVERIFY(ClipboardCodec::fromStateSelection(state, sel).mapColors.empty());
+
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+    const ClipboardPayload perCharPayload = ClipboardCodec::fromStateSelection(state, sel);
+    const std::vector<uint8_t> expectedColors = {
+        colors[6],
+        colors[7],
+        colors[8],
+        colors[11],
+        colors[12],
+        colors[13],
+    };
+    QCOMPARE(perCharPayload.mapColors, expectedColors);
+}
+
+void TestClipboardAndNetwork::testClipboardCodecV3MalformedAndTruncatedRejection()
+{
+    auto makeMapEnvelope = [](uint32_t byteCount, const QByteArray& trailer) {
+        QByteArray body;
+        QDataStream s(&body, QIODevice::WriteOnly);
+        s.setByteOrder(QDataStream::LittleEndian);
+        s.setVersion(QDataStream::Qt_6_0);
+        s << byteCount;
+        body.append(QByteArray(static_cast<qsizetype>(byteCount), '\x11'));
+        body.append(trailer);
+        return buildRawClipEnvelope(kClipMagic, 3U, 2, 0, 2, 0, 2, 2, 1, 1, 1, body);
+    };
+
+    // 1. Missing 4-byte color_bytes trailer.
+    QVERIFY(!ClipboardCodec::deserialize(makeMapEnvelope(4U, QByteArray { })).isOk());
+
+    // 2. color_bytes != 0 && color_bytes != byte_count.
+    {
+        QByteArray trailer;
+        QDataStream ts(&trailer, QIODevice::WriteOnly);
+        ts.setByteOrder(QDataStream::LittleEndian);
+        ts.setVersion(QDataStream::Qt_6_0);
+        ts << static_cast<uint32_t>(3U);
+        trailer.append(QByteArray(3, '\x05'));
+        QVERIFY(!ClipboardCodec::deserialize(makeMapEnvelope(4U, trailer)).isOk());
+    }
+
+    // 3. Truncated mapColors (color_bytes == 4, only 2 bytes present).
+    {
+        QByteArray trailer;
+        QDataStream ts(&trailer, QIODevice::WriteOnly);
+        ts.setByteOrder(QDataStream::LittleEndian);
+        ts.setVersion(QDataStream::Qt_6_0);
+        ts << static_cast<uint32_t>(4U);
+        trailer.append(QByteArray(2, '\x05'));
+        QVERIFY(!ClipboardCodec::deserialize(makeMapEnvelope(4U, trailer)).isOk());
+    }
+
+    // 4. Extra trailing bytes after mapColors.
+    {
+        QByteArray trailer;
+        QDataStream ts(&trailer, QIODevice::WriteOnly);
+        ts.setByteOrder(QDataStream::LittleEndian);
+        ts.setVersion(QDataStream::Qt_6_0);
+        ts << static_cast<uint32_t>(4U);
+        trailer.append(QByteArray(5, '\x05'));
+        QVERIFY(!ClipboardCodec::deserialize(makeMapEnvelope(4U, trailer)).isOk());
+    }
+
+    // 5. Extra trailing bytes on v3 CHARS/TILES.
+    {
+        QByteArray body;
+        QDataStream s(&body, QIODevice::WriteOnly);
+        s.setByteOrder(QDataStream::LittleEndian);
+        s.setVersion(QDataStream::Qt_6_0);
+        s << static_cast<uint32_t>(State::CHAR_BUFFER_SIZE + State::TILE_COLORS_BUFFER_SIZE);
+        body.append(QByteArray(State::CHAR_BUFFER_SIZE + State::TILE_COLORS_BUFFER_SIZE, '\x22'));
+        body.append('\x00');
+        const QByteArray extraChars = buildRawClipEnvelope(
+            kClipMagic, 3U, 0, 0, 4, 0, 1, 32, 1, 1, 1, body);
+        QVERIFY(!ClipboardCodec::deserialize(extraChars).isOk());
+    }
+}
+
+void TestClipboardAndNetwork::testCutAndPasteCommandsDualPlaneUndoRedo()
+{
+    State state(QString(), QSize(6, 4));
+    const std::vector<uint8_t> map0Tiles(24U, 0x05U);
+    const std::vector<uint8_t> map0Colors(24U, 0x03U);
+    std::vector<uint8_t> map1Tiles(24U, 0x40U);
+    std::vector<uint8_t> map1Colors(24U, 0x09U);
+    for (size_t i = 0U; i < 24U; ++i) {
+        map1Tiles[i] = static_cast<uint8_t>(0x40U + i);
+        map1Colors[i] = static_cast<uint8_t>((i + 1U) & 0x0FU);
+    }
+    QVERIFY(state.replaceMaps(QSize(6, 4), { map0Tiles, map1Tiles }, { map0Colors, map1Colors }));
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+    state.clearUndoStack();
+
+    // 1. Cross-map paste with mapColors from Map 1 (1,1) 2x2 onto Map 0 (2,1).
+    State::CopyRange sel { };
+    sel.type = State::CopyRange::MAP;
+    sel.offset = 1 * 6 + 1;
+    sel.blockSize = 2;
+    sel.skip = 4;
+    sel.count = 2;
+    sel.sourceRowWidth = 6;
+    state.setMapIndex(1);
+    const ClipboardPayload clip = ClipboardCodec::fromStateSelection(state, sel);
+    QCOMPARE(clip.mapColors.size(), static_cast<size_t>(4));
+
+    state.setMapIndex(0);
+    state.paste(1 * 6 + 2, clip.toCopyRange(), clip.mapCells.data(), clip.mapColors.data());
+    QCOMPARE(state.getTileIndexFromMap(0, QPoint(2, 1)), static_cast<int>(map1Tiles[7]));
+    QCOMPARE(state.getColorFromMap(0, QPoint(2, 1)), static_cast<int>(map1Colors[7]));
+    QCOMPARE(state.getColorFromMap(0, QPoint(3, 2)), static_cast<int>(map1Colors[14]));
+    QCOMPARE(state.getColorFromMap(0, QPoint(0, 0)), 3);
+
+    // Undo/redo restores both planes cleanly.
+    state.undo();
+    QCOMPARE(state.mapAt(0), map0Tiles);
+    QCOMPARE(state.colorMapAt(0), map0Colors);
+    state.redo();
+    QCOMPARE(state.getColorFromMap(0, QPoint(2, 1)), static_cast<int>(map1Colors[7]));
+
+    // 2. Tile-only paste (colorBuffer == nullptr) leaves target _colorMaps untouched.
+    const State::MapBuffer colorsBeforeTileOnly = state.colorMapAt(0);
+    state.paste(0, clip.toCopyRange(), clip.mapCells.data(), nullptr);
+    QCOMPARE(state.getTileIndexFromMap(0, QPoint(0, 0)), static_cast<int>(map1Tiles[7]));
+    QCOMPARE(state.colorMapAt(0), colorsBeforeTileOnly);
+
+    // 3. CutCommand in PER_CHAR clears tiles to 0U and resets colors to TILE_COLORS_DEFAULT.
+    const State::MapBuffer tilesBeforeCut = state.mapAt(0);
+    const State::MapBuffer colorsBeforeCut = state.colorMapAt(0);
+    State::CopyRange cutSel { };
+    cutSel.type = State::CopyRange::MAP;
+    cutSel.offset = 1 * 6 + 2;
+    cutSel.blockSize = 2;
+    cutSel.skip = 4;
+    cutSel.count = 2;
+    cutSel.sourceRowWidth = 6;
+    state.cut(cutSel);
+    for (int y = 1; y <= 2; ++y) {
+        for (int x = 2; x <= 3; ++x) {
+            QCOMPARE(state.getTileIndexFromMap(0, QPoint(x, y)), 0);
+            QCOMPARE(state.getColorFromMap(0, QPoint(x, y)), static_cast<int>(State::TILE_COLORS_DEFAULT));
+        }
+    }
+    state.undo();
+    QCOMPARE(state.mapAt(0), tilesBeforeCut);
+    QCOMPARE(state.colorMapAt(0), colorsBeforeCut);
+    state.redo();
+    QCOMPARE(state.getTileIndexFromMap(0, QPoint(2, 1)), 0);
+    QCOMPARE(state.getColorFromMap(0, QPoint(2, 1)), static_cast<int>(State::TILE_COLORS_DEFAULT));
+}
+
+void TestClipboardAndNetwork::testC64PreviewColorRamInPerCharMode()
+{
+    State state;
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+    state.setPenColorDirect(State::PEN_FOREGROUND, 7U); // Yellow
+    for (int t = 0; t < State::TILE_COLORS_BUFFER_SIZE; ++t) {
+        state.setTileColorDirect(t, 2U); // Stale PER_TILE Red must be ignored
+    }
+
+    const std::array<QSize, 4> tileSizes = {
+        QSize(1, 1),
+        QSize(2, 2),
+        QSize(7, 4),
+        QSize(7, 7),
+    };
+    for (const QSize& tileSize : tileSizes) {
+        QVERIFY(state.setTilePropertiesDirect(State::TileProperties { tileSize, 1 }));
+        const auto colorRam = vchar64::buildC64PreviewColorRam(state);
+        QCOMPARE(colorRam.size(), static_cast<size_t>(1000));
+        for (size_t idx = 0U; idx < 1000U; ++idx) {
+            QCOMPARE(colorRam[idx], static_cast<uint8_t>(7U));
         }
     }
 }

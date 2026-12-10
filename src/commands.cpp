@@ -155,10 +155,11 @@ void NormalizeMapCopyBuffer(
 }
 
 // Expands `before` to cover the union with `incoming_before`, preferring
-// already-captured cells in `before` over `incoming_before` and `current_map`
-// so pre-stroke values survive self-overlapping drag strokes.
+// already-captured cells in `before` over `incoming_before` and current maps
+// so pre-stroke tile and color values survive self-overlapping drag strokes.
 void MergeBeforePatch(
     const State::MapBuffer& current_map,
+    const State::MapBuffer& current_color_map,
     const QSize& map_size,
     const MapRegionPatch& incoming_before,
     MapRegionPatch& before,
@@ -180,38 +181,60 @@ void MergeBeforePatch(
         return;
     }
 
-    std::vector<uint8_t> merged_cells(
-        static_cast<size_t>(united.width()) * static_cast<size_t>(united.height()),
-        0U);
+    const size_t united_cells = static_cast<size_t>(united.width()) * static_cast<size_t>(united.height());
+    std::vector<uint8_t> merged_cells(united_cells, 0U);
+    std::vector<uint8_t> merged_color_cells(united_cells, State::TILE_COLORS_DEFAULT);
     const int map_width = map_size.width();
     const int map_height = map_size.height();
 
     for (int y = united.top(); y <= united.bottom(); ++y) {
         for (int x = united.left(); x <= united.right(); ++x) {
             uint8_t original_value = 0U;
+            uint8_t original_color = State::TILE_COLORS_DEFAULT;
+            const bool in_map_bounds = (x >= 0 && x < map_width && y >= 0 && y < map_height);
+            const size_t map_linear_index = in_map_bounds
+                ? (static_cast<size_t>(y) * static_cast<size_t>(map_width) + static_cast<size_t>(x))
+                : 0U;
+
             if (first_bounds.contains(x, y)) {
                 const size_t first_index = static_cast<size_t>(y - first_bounds.top())
                         * static_cast<size_t>(first_bounds.width())
                     + static_cast<size_t>(x - first_bounds.left());
                 original_value = before.cells[first_index];
+                if (first_index < before.colorCells.size()) {
+                    original_color = before.colorCells[first_index];
+                } else if (in_map_bounds && map_linear_index < current_color_map.size()) {
+                    original_color = current_color_map[map_linear_index];
+                }
             } else if (second_bounds.contains(x, y)) {
                 const size_t second_index = static_cast<size_t>(y - second_bounds.top())
                         * static_cast<size_t>(second_bounds.width())
                     + static_cast<size_t>(x - second_bounds.left());
                 original_value = incoming_before.cells[second_index];
-            } else if (x >= 0 && x < map_width && y >= 0 && y < map_height) {
-                original_value = current_map[static_cast<size_t>(y) * static_cast<size_t>(map_width)
-                    + static_cast<size_t>(x)];
+                if (second_index < incoming_before.colorCells.size()) {
+                    original_color = incoming_before.colorCells[second_index];
+                } else if (in_map_bounds && map_linear_index < current_color_map.size()) {
+                    original_color = current_color_map[map_linear_index];
+                }
+            } else if (in_map_bounds) {
+                if (map_linear_index < current_map.size()) {
+                    original_value = current_map[map_linear_index];
+                }
+                if (map_linear_index < current_color_map.size()) {
+                    original_color = current_color_map[map_linear_index];
+                }
             }
             const size_t dst_index = static_cast<size_t>(y - united.top())
                     * static_cast<size_t>(united.width())
                 + static_cast<size_t>(x - united.left());
             merged_cells[dst_index] = original_value;
+            merged_color_cells[dst_index] = static_cast<uint8_t>(original_color & 0x0FU);
         }
     }
 
     before.bounds = united;
     before.cells = std::move(merged_cells);
+    before.colorCells = std::move(merged_color_cells);
 }
 
 } // namespace
@@ -274,6 +297,7 @@ PasteCommand::PasteCommand(
     int offset,
     const State::CopyRange& copy_range,
     const uint8_t* buffer,
+    const uint8_t* color_buffer,
     QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
@@ -291,7 +315,17 @@ PasteCommand::PasteCommand(
         }
         _copyRange.bufferSize = static_cast<int>(kCharsetAndColorBytes);
     } else {
+        // Save the unmutated CopyRange before NormalizeMapCopyBuffer overwrites
+        // offset/skip/sourceRowWidth/bufferSize so color_buffer slices identically.
+        const State::CopyRange original_range = _copyRange;
         NormalizeMapCopyBuffer(buffer, _copyRange, _copyBuffer);
+        if (color_buffer != nullptr) {
+            State::CopyRange color_range = original_range;
+            NormalizeMapCopyBuffer(color_buffer, color_range, _copyColorBuffer);
+            for (uint8_t& color_entry : _copyColorBuffer) {
+                color_entry &= 0x0FU;
+            }
+        }
     }
 
     setText(QObject::tr("Paste %1").arg(CopyBufferTypeLabel(_copyRange.type)));
@@ -329,7 +363,8 @@ void PasteCommand::redo()
             }
             _captured = true;
         }
-        _state->_paste(_offset, _copyRange, _copyBuffer.data());
+        const uint8_t* const color_ptr = _copyColorBuffer.empty() ? nullptr : _copyColorBuffer.data();
+        _state->_paste(_offset, _copyRange, _copyBuffer.data(), color_ptr);
         return;
     }
 
@@ -389,13 +424,14 @@ void CutCommand::redo()
             _copyRange.blockSize,
             _copyRange.count);
         if (!_captured) {
+            _applyColor = (_state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
             if (!affected.isEmpty()) {
                 _beforeMap = _state->captureMapPatch(affected);
             }
             _captured = true;
         }
         if (!affected.isEmpty()) {
-            _state->_fillMapRect(affected, 0U);
+            _state->_fillMapRect(affected, 0U, _applyColor, State::TILE_COLORS_DEFAULT);
         }
         return;
     }
@@ -785,17 +821,18 @@ SetMapSizeCommand::SetMapSizeCommand(State* state, const QSize& map_size, QUndoC
 void SetMapSizeCommand::undo()
 {
     if (_captured) {
-        // Atomically restore all map buffers and dimensions in a single pass.
-        _state->_restoreMaps(_oldMaps, _old);
+        // Atomically restore all map buffers, color-map buffers, and dimensions in a single pass.
+        _state->_restoreMaps(_oldMaps, _oldColorMaps, _old);
     }
 }
 
 void SetMapSizeCommand::redo()
 {
     if (!_captured) {
-        // Lazily snapshot every map buffer on initial redo() before cropping.
+        // Lazily snapshot every map and color-map buffer on initial redo() before cropping.
         _old = _state->getMapSize();
         _oldMaps = _state->maps();
+        _oldColorMaps = _state->colorMaps();
         _captured = true;
     }
     _state->_setMapSize(_new);
@@ -857,15 +894,17 @@ void FillMapCommand::redo()
         return;
     }
 
-    // Capture _before from the untouched active map BEFORE writing _plan.coords so
-    // pre-existing _tileIdx obstacle walls and enclosed pockets inside
-    // _plan.bounds remain bit-exact across undo()/redo().
+    // Capture _before, _applyColor, and _fgColor from the untouched active map
+    // BEFORE writing _plan.coords so pre-existing obstacle walls and colors
+    // inside _plan.bounds remain bit-exact across undo()/redo().
     if (!_captured) {
+        _applyColor = (_state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
+        _fgColor = static_cast<uint8_t>(_state->getGlobalColorForPen(State::PEN_FOREGROUND));
         _before = _state->captureMapPatch(_plan.bounds);
         _captured = true;
     }
 
-    _state->_applyFloodFillCoords(_plan.coords, _tileIdx);
+    _state->_applyFloodFillCoords(_plan.coords, _tileIdx, _applyColor, _fgColor);
 }
 
 PaintMapCommand::PaintMapCommand(
@@ -897,12 +936,16 @@ void PaintMapCommand::redo()
 {
     _state->_setMapIndex(_mapIndex);
 
+    // Capture `_applyColor` and `_fgColor` on initial redo() so undoing, changing
+    // the foreground pen, and redoing deterministically stamps the original color.
     if (!_captured && !_points.isEmpty() && _state->isValidMapCoord(_points.first())) {
+        _applyColor = (_state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
+        _fgColor = static_cast<uint8_t>(_state->getGlobalColorForPen(State::PEN_FOREGROUND));
         _before = _state->captureMapPatch(QRect(_points.first(), QSize(1, 1)));
         _captured = true;
     }
 
-    _state->_applyMapPoints(_points, _tileIdx);
+    _state->_applyMapPoints(_points, _tileIdx, _applyColor, _fgColor);
 }
 
 bool PaintMapCommand::mergeWith(const QUndoCommand* other)
@@ -912,20 +955,70 @@ bool PaintMapCommand::mergeWith(const QUndoCommand* other)
     }
 
     const PaintMapCommand* const other_cmd = dynamic_cast<const PaintMapCommand*>(other);
-    // Never coalesce drag strokes across different maps, tiles, or sizes.
+    // Never coalesce drag strokes across different maps, tiles, sizes, or foreground modes/colors.
     if (other_cmd == nullptr
         || _state != other_cmd->_state
         || _mapIndex != other_cmd->_mapIndex
         || _tileIdx != other_cmd->_tileIdx
+        || _applyColor != other_cmd->_applyColor
+        || (_applyColor && _fgColor != other_cmd->_fgColor)
         || !other_cmd->_mergeable
         || _mapSize != other_cmd->_mapSize
         || _state->mapSize() != _mapSize) {
         return false;
     }
 
-    MergeBeforePatch(_state->mapAt(_mapIndex), _mapSize, other_cmd->_before, _before, _captured);
+    MergeBeforePatch(
+        _state->mapAt(_mapIndex),
+        _state->colorMapAt(_mapIndex),
+        _mapSize,
+        other_cmd->_before,
+        _before,
+        _captured);
     _points.append(other_cmd->_points);
     return true;
+}
+
+PaintColorMapCommand::PaintColorMapCommand(
+    State* state,
+    const QRect& region,
+    int color,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _mapIndex(state->getMapIndex())
+    , _region(region.normalized())
+    , _newColor(static_cast<uint8_t>(static_cast<unsigned int>(color) & 0x0FU))
+{
+    setText(QObject::tr("Paint Map Color"));
+}
+
+void PaintColorMapCommand::undo()
+{
+    if (_captured && !_before.bounds.isEmpty()) {
+        _state->_setMapIndex(_mapIndex);
+        _state->restoreMapPatch(_before);
+    }
+}
+
+void PaintColorMapCommand::redo()
+{
+    _state->_setMapIndex(_mapIndex);
+
+    const QRect map_bounds(0, 0, _state->mapSize().width(), _state->mapSize().height());
+    const QRect clipped = _region.normalized().intersected(map_bounds);
+    if (clipped.isEmpty()) {
+        return;
+    }
+
+    // Snapshot pre-edit tiles and colors over `clipped` once before painting so
+    // undo() restores the exact rectangle on `_mapIndex`.
+    if (!_captured) {
+        _before = _state->captureMapPatch(clipped);
+        _captured = true;
+    }
+
+    _state->_colorMapPaint(clipped, static_cast<int>(_newColor));
 }
 
 ClearMapCommand::ClearMapCommand(State* state, int tile_index, QUndoCommand* parent)
@@ -942,18 +1035,26 @@ void ClearMapCommand::undo()
     if (_captured) {
         _state->_setMapIndex(_mapIndex);
         _state->_setMap(_oldMap, _mapSize);
+        if (_applyColor) {
+            _state->_setColorMap(_oldColorMap, _mapSize);
+        }
     }
 }
 
 void ClearMapCommand::redo()
 {
     _state->_setMapIndex(_mapIndex);
+    // Snapshot both tile and color planes plus active mode/pen on initial redo()
+    // so undo()/redo() remains deterministic after subsequent mode or pen changes.
     if (!_captured) {
         _mapSize = _state->getMapSize();
         _oldMap = _state->getMapBuffer();
+        _oldColorMap = _state->getColorMapBuffer();
+        _applyColor = (_state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
+        _fgColor = static_cast<uint8_t>(_state->getGlobalColorForPen(State::PEN_FOREGROUND));
         _captured = true;
     }
-    _state->_mapClear(_tileIdx);
+    _state->_mapClear(_tileIdx, _applyColor, _fgColor);
 }
 
 AddMapCommand::AddMapCommand(State* state, QUndoCommand* parent)
@@ -967,12 +1068,14 @@ AddMapCommand::AddMapCommand(
     State* state,
     int insert_index,
     State::MapBuffer initial_map,
+    State::MapBuffer initial_color_map,
     const QString& text,
     QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
     , _insertIndex(insert_index)
     , _initialMap(std::move(initial_map))
+    , _initialColorMap(std::move(initial_color_map))
     , _isDuplicate(true)
 {
     setText(text);
@@ -1001,12 +1104,13 @@ void AddMapCommand::redo()
             const size_t cell_count = static_cast<size_t>(map_size.width())
                 * static_cast<size_t>(map_size.height());
             _initialMap.assign(cell_count, 0U);
+            _initialColorMap.assign(cell_count, State::TILE_COLORS_DEFAULT);
         } else {
             _insertIndex = std::clamp(_insertIndex, 0, _state->getMapCount());
         }
         _captured = true;
     }
-    _state->_mapInsert(_insertIndex, _initialMap);
+    _state->_mapInsert(_insertIndex, _initialMap, _initialColorMap);
 }
 
 DeleteMapCommand::DeleteMapCommand(State* state, QUndoCommand* parent)
@@ -1020,7 +1124,7 @@ DeleteMapCommand::DeleteMapCommand(State* state, QUndoCommand* parent)
 void DeleteMapCommand::undo()
 {
     if (_captured) {
-        _state->_mapInsert(_mapIndex, _oldMap);
+        _state->_mapInsert(_mapIndex, _oldMap, _oldColorMap);
     }
 }
 
@@ -1030,9 +1134,10 @@ void DeleteMapCommand::redo()
         if (_state->getMapCount() <= 1) {
             return;
         }
-        // Snapshot the deleted map once so undo() can reinsert it at _mapIndex.
+        // Snapshot the deleted map and color map once so undo() reinserts both at _mapIndex.
         _mapIndex = std::clamp(_mapIndex, 0, _state->getMapCount() - 1);
         _oldMap = _state->mapAt(_mapIndex);
+        _oldColorMap = _state->colorMapAt(_mapIndex);
         _captured = true;
     }
     _state->_mapDelete(_mapIndex);

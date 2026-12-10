@@ -34,6 +34,7 @@ limitations under the License.
 #include <QList>
 #include <QObject>
 #include <QPoint>
+#include <QRect>
 #include <QSize>
 #include <QString>
 #include <QUndoCommand>
@@ -86,8 +87,9 @@ private:
  * For `CHARS` and `TILES`, snapshots the full `2,304`-byte `CharsetColorSnapshot`
  * before pasting so `undo()` restores both glyph bytes and `_tileColors` intact.
  * For `MAP`, captures a tight `MapRegionPatch` covering only the destination
- * sub-grid intersected with `_mapSize`, and records `_mapIndex` so `undo()`/`redo()`
- * switch back to the edited map.
+ * sub-grid intersected with `_mapSize`, slices optional `colorBuffer` per-cell
+ * `$D800` colors using the pre-normalization `CopyRange`, and records `_mapIndex`
+ * so `undo()`/`redo()` switch back to the edited map.
  */
 class PasteCommand : public QUndoCommand {
 public:
@@ -96,6 +98,7 @@ public:
         int offset,
         const State::CopyRange& copyRange,
         const uint8_t* buffer,
+        const uint8_t* colorBuffer = nullptr,
         QUndoCommand* parent = nullptr);
     void undo() override;
     void redo() override;
@@ -106,6 +109,7 @@ private:
     int _mapIndex = 0;
     State::CopyRange _copyRange;
     std::vector<uint8_t> _copyBuffer;
+    std::vector<uint8_t> _copyColorBuffer;
     CharsetColorSnapshot _beforeChars { };
     MapRegionPatch _beforeMap { };
     bool _captured = false;
@@ -118,7 +122,9 @@ private:
  * `CHARS`/`TILES` so cutting glyphs zeroes only `_charset` bytes without wiping
  * `_tileColors` entries to `0x00` (Black, Hi-Res) and without `std::back_inserter`
  * memory growth across repeated redo cycles. For `MAP`, targets the `_mapIndex`
- * active at construction on both `undo()` and `redo()`.
+ * active at construction on both `undo()` and `redo()`, and in `FOREGROUND_COLOR_PER_CHAR`
+ * mode also resets cut cells' colors to `TILE_COLORS_DEFAULT` and restores pre-cut
+ * colors via `MapRegionPatch`.
  */
 class CutCommand : public QUndoCommand {
 public:
@@ -136,6 +142,7 @@ private:
     State::CopyRange _copyRange;
     CharsetColorSnapshot _beforeChars { };
     MapRegionPatch _beforeMap { };
+    bool _applyColor = false;
     bool _captured = false;
 };
 
@@ -365,7 +372,7 @@ private:
 
 using SetForegroundColorModeCommand = SetForegroundColorMode;
 
-/** @brief Resizes all project maps while lazily snapshotting `_oldMaps` so `undo()` recovers cropped cells. */
+/** @brief Resizes all project maps while lazily snapshotting `_oldMaps` and `_oldColorMaps` so `undo()` recovers cropped cells. */
 class SetMapSizeCommand : public QUndoCommand {
 public:
     SetMapSizeCommand(State* state, const QSize& mapSize, QUndoCommand* parent = nullptr);
@@ -377,6 +384,7 @@ private:
     QSize _new;
     QSize _old { };
     std::vector<State::MapBuffer> _oldMaps;
+    std::vector<State::MapBuffer> _oldColorMaps;
     bool _captured = false;
 };
 
@@ -385,10 +393,11 @@ using ResizeMapCommand = SetMapSizeCommand;
 /**
  * @brief Flood-fills a 4-connected map region while preserving non-filled interior obstacles on `undo()`.
  *
- * Captures `MapRegionPatch` over `_plan.bounds` on `_mapIndex` *before* writing
+ * Captures `MapRegionPatch` over `_plan.bounds` on `_mapIndex` (plus the active
+ * `PEN_FOREGROUND` color in `FOREGROUND_COLOR_PER_CHAR` mode) *before* writing
  * `_tileIdx` into `_plan.coords`. Restoring `_before` on `undo()` switches back to
- * `_mapIndex` and preserves any interior wall tiles or enclosed pockets inside
- * the bounding box that had a different tile index than the flood-fill target.
+ * `_mapIndex` and preserves any interior wall tiles, enclosed pockets, and cell
+ * colors inside the bounding box.
  */
 class FillMapCommand : public QUndoCommand {
 public:
@@ -412,6 +421,8 @@ private:
     uint8_t _tileIdx = 0U;
     State::FloodFillPlan _plan { };
     MapRegionPatch _before { };
+    bool _applyColor = false;
+    uint8_t _fgColor = State::TILE_COLORS_DEFAULT;
     bool _planReady = false;
     bool _captured = false;
 };
@@ -419,10 +430,13 @@ private:
 /**
  * @brief Paints one or more map cells during click or continuous brush-drag strokes.
  *
+ * In `FOREGROUND_COLOR_PER_CHAR` mode, captures the active `PEN_FOREGROUND` color on
+ * initial `redo()` and refuses to coalesce strokes across mode or color changes.
  * When consecutive drag steps on the same `_mapIndex` coalesce in `mergeWith()`,
  * `_before` expands to the union bounding box by sampling current `_state->mapAt(_mapIndex)`
- * first and overlaying the already-captured `_before` (`b1`) on top, ensuring cells
- * painted earlier in the same stroke retain their true pre-stroke tile indices.
+ * and `_state->colorMapAt(_mapIndex)` first and overlaying the already-captured `_before`
+ * on top, ensuring cells painted earlier in the stroke retain their true pre-stroke
+ * tiles and colors.
  */
 class PaintMapCommand : public QUndoCommand {
 public:
@@ -445,10 +459,37 @@ private:
     QList<QPoint> _points;
     MapRegionPatch _before { };
     QSize _mapSize { };
+    bool _applyColor = false;
+    uint8_t _fgColor = State::TILE_COLORS_DEFAULT;
     bool _captured = false;
 };
 
-/** @brief Fills the entire active map with `tileIdx` after snapshotting `_oldMap` for `undo()`. */
+/**
+ * @brief Paints a normalized rectangular region of per-cell `$D800` colors on `_mapIndex`.
+ *
+ * Does not merge consecutive commands so discrete swatch clicks and cell-color
+ * strokes remain individually undoable.
+ */
+class PaintColorMapCommand : public QUndoCommand {
+public:
+    PaintColorMapCommand(
+        State* state,
+        const QRect& region,
+        int color,
+        QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    int _mapIndex = 0;
+    QRect _region { };
+    uint8_t _newColor = State::TILE_COLORS_DEFAULT;
+    MapRegionPatch _before { };
+    bool _captured = false;
+};
+
+/** @brief Fills the entire active map with `tileIdx` (and captured pen color in `PER_CHAR` mode) after snapshotting for `undo()`. */
 class ClearMapCommand : public QUndoCommand {
 public:
     ClearMapCommand(State* state, int tileIdx, QUndoCommand* parent = nullptr);
@@ -460,20 +501,24 @@ private:
     int _mapIndex = 0;
     int _tileIdx;
     std::vector<uint8_t> _oldMap;
+    std::vector<uint8_t> _oldColorMap;
     QSize _mapSize { };
+    bool _applyColor = false;
+    uint8_t _fgColor = State::TILE_COLORS_DEFAULT;
     bool _captured = false;
 };
 
 /** @brief Appends a blank map or inserts a duplicated map at `_insertIndex`, restoring `_previousMapIndex` on `undo()`. */
 class AddMapCommand : public QUndoCommand {
 public:
-    /** @brief Creates a command that appends a blank zero-filled map at the end of `_maps`. */
+    /** @brief Creates a command that appends a blank zero-filled map with `TILE_COLORS_DEFAULT` colors at the end of `_maps`. */
     explicit AddMapCommand(State* state, QUndoCommand* parent = nullptr);
-    /** @brief Creates a command that inserts `initialMap` at `insertIndex` (used for map duplication). */
+    /** @brief Creates a command that inserts `initialMap` and `initialColorMap` at `insertIndex` (used for map duplication). */
     AddMapCommand(
         State* state,
         int insertIndex,
         State::MapBuffer initialMap,
+        State::MapBuffer initialColorMap,
         const QString& text,
         QUndoCommand* parent = nullptr);
     void undo() override;
@@ -484,11 +529,12 @@ private:
     int _insertIndex = -1;
     int _previousMapIndex = 0;
     State::MapBuffer _initialMap;
+    State::MapBuffer _initialColorMap;
     bool _isDuplicate = false;
     bool _captured = false;
 };
 
-/** @brief Deletes the active map after lazily snapshotting `_oldMap`, restoring it at `_mapIndex` on `undo()`. */
+/** @brief Deletes the active map after lazily snapshotting `_oldMap` and `_oldColorMap`, restoring both at `_mapIndex` on `undo()`. */
 class DeleteMapCommand : public QUndoCommand {
 public:
     explicit DeleteMapCommand(State* state, QUndoCommand* parent = nullptr);
@@ -499,5 +545,6 @@ private:
     State* _state;
     int _mapIndex = 0;
     State::MapBuffer _oldMap;
+    State::MapBuffer _oldColorMap;
     bool _captured = false;
 };

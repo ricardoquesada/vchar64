@@ -88,13 +88,13 @@ constexpr std::array<uint8_t, 128> kAsciiToPetscii = {
         if (is_multicolor) {
             return state.getColorForPen(State::PEN_MULTICOLOR1);
         }
-        return (state.getForegroundColorMode() == State::FOREGROUND_COLOR_GLOBAL)
+        return (state.getForegroundColorMode() != State::FOREGROUND_COLOR_PER_TILE)
             ? state.getColorForPen(State::PEN_FOREGROUND)
             : static_cast<int>(tile_colors[safe_tile_index] & 0x0FU);
     case 0x2U:
         return state.getColorForPen(State::PEN_MULTICOLOR2);
     case 0x3U: {
-        const int raw_foreground = (state.getForegroundColorMode() == State::FOREGROUND_COLOR_GLOBAL)
+        const int raw_foreground = (state.getForegroundColorMode() != State::FOREGROUND_COLOR_PER_TILE)
             ? state.getColorForPen(State::PEN_FOREGROUND)
             : static_cast<int>(tile_colors[safe_tile_index] & 0x0FU);
         return static_cast<int>(static_cast<unsigned int>(raw_foreground) & 0x07U);

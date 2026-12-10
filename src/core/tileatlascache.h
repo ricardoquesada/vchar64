@@ -25,6 +25,7 @@ limitations under the License.
  * `QImage::Format_ARGB32_Premultiplied` sprite sheet backed by a 256-bit dirty set.
  */
 
+#include <array>
 #include <bitset>
 
 #include <QImage>
@@ -66,6 +67,15 @@ public:
     }
 
     /**
+     * @brief Returns a lazily initialized premultiplied ARGB32 sprite sheet forced to C64 color `color & 0x0F`.
+     *
+     * Calls `sync(state)` if the bound document or shared rendering context changed.
+     * Used in `State::FOREGROUND_COLOR_PER_CHAR` mode so `MapWidget` and `ImportVICEScreenRAMWidget`
+     * can blit per-cell foreground colors (`0..15`) without thrashing the base `_atlas`.
+     */
+    [[nodiscard]] const QImage& atlasImageForColor(const State& state, int color);
+
+    /**
      * @brief Returns the pixel sub-rectangle inside `atlasImage()` for `tileIndex`
      *        (clamped safely to `[0, maxTiles - 1]`).
      */
@@ -74,6 +84,9 @@ public:
     /** @brief Returns `true` if `tileIndex` is scheduled for re-rasterization on the next `sync()`. */
     [[nodiscard]] bool isTileDirty(int tileIndex) const noexcept;
 
+    /** @brief Returns `true` if the lazy per-color layer for `color & 0x0F` has been allocated. */
+    [[nodiscard]] bool isColorLayerInitialized(int color) const noexcept;
+
     /** @brief Returns the number of tiles rasterized during the most recent `sync()` call (for testing). */
     [[nodiscard]] int lastSyncedTileCount() const noexcept
     {
@@ -81,9 +94,25 @@ public:
     }
 
 private:
-    void rasterizeTile(const State& state, int tileIndex, int tw, int th, int interleaved);
+    struct ColorLayer {
+        QImage atlas;
+        std::bitset<kMaxTiles> dirty_tiles { };
+        bool initialized = false;
+    };
+
+    [[nodiscard]] bool hasContextChanged(const State& state) const noexcept;
+    void clearColorLayers() noexcept;
+    void rasterizeTile(
+        const State& state,
+        QImage& targetAtlas,
+        int tileIndex,
+        int tw,
+        int th,
+        int interleaved,
+        int forcedForegroundColor = -1);
 
     QImage _atlas;
+    std::array<ColorLayer, 16> _colorLayers { };
     std::bitset<kMaxTiles> _dirtyTiles { };
     bool _allDirty = true;
 

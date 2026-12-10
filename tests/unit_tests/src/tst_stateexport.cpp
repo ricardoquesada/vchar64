@@ -95,6 +95,9 @@ private slots:
     void testSaveVChar64ZeroedReservedEndiannessAndRoundTrip();
     void testSaveVChar64V4EcmRoundTripAndNonDestructiveCharset();
     void testSaveVChar64V5MultiMapRoundTripAndValidation();
+    void testSaveVChar64V5NonDestructiveColorMapsAcrossModesAndMasking();
+    void testExportFeatureCharColorsRawPrgAsmCAllMapsAndCurrentMapOnly();
+    void testCharColorsVsColorsSuffixStrippingNoRegression();
     void testEcmExportsEmit512ByteCharsetAcrossRawPrgAsmC();
     void testSaveRawExactBytes();
     void testSavePrgLittleEndianLoadAddress();
@@ -157,7 +160,7 @@ void TestStateExport::testSaveVChar64ZeroedReservedEndiannessAndRoundTrip()
     const auto saveRes = StateExport::saveVChar64(state, path);
     QVERIFY(saveRes.isOk());
 
-    constexpr qint64 kExpectedBytes = 32LL + 2048LL + 256LL + (37LL * 19LL); // 3,039 bytes
+    constexpr qint64 kExpectedBytes = 32LL + 2048LL + 256LL + (2LL * 37LL * 19LL); // 3,742 bytes
     QCOMPARE(saveRes.value(), kExpectedBytes);
 
     const QByteArray raw = readWholeFile(path);
@@ -210,6 +213,8 @@ void TestStateExport::testSaveVChar64ZeroedReservedEndiannessAndRoundTrip()
     QCOMPARE(reloaded.tileColors(), state.tileColors());
     QCOMPARE(reloaded.mapSize(), state.mapSize());
     QCOMPARE(reloaded.map(), state.map());
+    QCOMPARE(reloaded.colorMaps(), state.colorMaps());
+    QCOMPARE(reloaded.colorMap(), state.colorMap());
     QCOMPARE(reloaded.tileProperties(), state.tileProperties());
     QCOMPARE(reloaded.isMulticolorMode(), state.isMulticolorMode());
     QCOMPARE(reloaded.getForegroundColorMode(), state.getForegroundColorMode());
@@ -262,7 +267,7 @@ void TestStateExport::testSaveVChar64V4EcmRoundTripAndNonDestructiveCharset()
     dirtyCallStack();
     const auto saveRes = StateExport::saveVChar64(state, path);
     QVERIFY(saveRes.isOk());
-    constexpr qint64 kExpectedBytes = 32LL + 2048LL + 256LL + 80LL; // 2,416 bytes
+    constexpr qint64 kExpectedBytes = 32LL + 2048LL + 256LL + (2LL * 80LL); // 2,496 bytes
     QCOMPARE(saveRes.value(), kExpectedBytes);
 
     const QByteArray raw = readWholeFile(path);
@@ -283,6 +288,7 @@ void TestStateExport::testSaveVChar64V4EcmRoundTripAndNonDestructiveCharset()
     QCOMPARE(reloaded.tileColors(), state.tileColors());
     QCOMPARE(reloaded.mapSize(), state.mapSize());
     QCOMPARE(reloaded.map(), state.map());
+    QCOMPARE(reloaded.colorMaps(), state.colorMaps());
     QCOMPARE(reloaded.tileProperties(), state.tileProperties());
     QCOMPARE(reloaded.getForegroundColorMode(), state.getForegroundColorMode());
     QCOMPARE(reloaded.exportProperties(), state.exportProperties());
@@ -328,16 +334,19 @@ void TestStateExport::testSaveVChar64V5MultiMapRoundTripAndValidation()
     }
 
     std::vector<State::MapBuffer> maps(3U, State::MapBuffer(20U, 0U));
+    std::vector<State::MapBuffer> colorMaps(3U, State::MapBuffer(20U, 0U));
     for (size_t mapIdx = 0; mapIdx < maps.size(); ++mapIdx) {
         for (size_t cell = 0; cell < maps[mapIdx].size(); ++cell) {
             maps[mapIdx][cell] = static_cast<uint8_t>(mapIdx * 0x40U + cell);
+            colorMaps[mapIdx][cell] = static_cast<uint8_t>((mapIdx * 5U + cell) & 0x0FU);
         }
     }
 
-    QVERIFY(state.assignImportedBuffers(charset, colors, QSize(5, 4), maps));
+    QVERIFY(state.assignImportedBuffers(charset, colors, QSize(5, 4), maps, colorMaps));
     state.setMapIndex(2);
     state.setCharacterModeDirect(State::CHARACTER_MODE_EXTENDED_COLOR);
     state.setPenColorDirect(State::PEN_BACKGROUND3, 12U);
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
 
     State::ExportProperties exportProps { };
     exportProps.addresses[0] = 0x2000U;
@@ -354,13 +363,14 @@ void TestStateExport::testSaveVChar64V5MultiMapRoundTripAndValidation()
     dirtyCallStack();
     const auto saveRes = StateExport::saveVChar64(state, path);
     QVERIFY(saveRes.isOk());
-    constexpr qint64 kExpectedBytes = 32LL + 2048LL + 256LL + (3LL * 20LL); // 2,396 bytes
+    constexpr qint64 kExpectedBytes = 32LL + 2048LL + 256LL + (2LL * 3LL * 20LL); // 2,456 bytes
     QCOMPARE(saveRes.value(), kExpectedBytes);
 
     const QByteArray raw = readWholeFile(path);
     QCOMPARE(raw.size(), static_cast<qsizetype>(kExpectedBytes));
     QCOMPARE(static_cast<uint8_t>(raw.at(5)), static_cast<uint8_t>(5U));
     QCOMPARE(static_cast<uint8_t>(raw.at(10)), static_cast<uint8_t>(2U));
+    QCOMPARE(static_cast<uint8_t>(raw.at(16)), static_cast<uint8_t>(2U));
     QCOMPARE(static_cast<uint8_t>(raw.at(27)), static_cast<uint8_t>(State::EXPORT_FEATURE_VALID_MASK));
     QCOMPARE(static_cast<uint8_t>(raw.at(30)), static_cast<uint8_t>(12U));
     QCOMPARE(static_cast<uint8_t>(raw.at(31)), static_cast<uint8_t>(3U));
@@ -370,6 +380,8 @@ void TestStateExport::testSaveVChar64V5MultiMapRoundTripAndValidation()
     QCOMPARE(reloaded.getMapCount(), 3);
     QCOMPARE(reloaded.getMapIndex(), 0);
     QCOMPARE(reloaded.maps(), state.maps());
+    QCOMPARE(reloaded.colorMaps(), state.colorMaps());
+    QCOMPARE(reloaded.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR);
     QCOMPARE(reloaded.characterMode(), State::CHARACTER_MODE_EXTENDED_COLOR);
     QCOMPARE(reloaded.getGlobalColorForPen(State::PEN_BACKGROUND3), 12);
     QCOMPARE(reloaded.exportProperties(), state.exportProperties());
@@ -378,20 +390,24 @@ void TestStateExport::testSaveVChar64V5MultiMapRoundTripAndValidation()
     std::vector<State::MapBuffer> maxMaps(
         static_cast<size_t>(State::kMaxMaps),
         State::MapBuffer(4U, 0U));
+    std::vector<State::MapBuffer> maxColorMaps(
+        static_cast<size_t>(State::kMaxMaps),
+        State::MapBuffer(4U, 0U));
     for (size_t mapIdx = 0; mapIdx < maxMaps.size(); ++mapIdx) {
         for (size_t cell = 0; cell < 4U; ++cell) {
             maxMaps[mapIdx][cell] = static_cast<uint8_t>((mapIdx + cell * 3U) & 0xFFU);
+            maxColorMaps[mapIdx][cell] = static_cast<uint8_t>((mapIdx * 7U + cell) & 0x0FU);
         }
     }
 
     State maxState;
-    QVERIFY(maxState.assignImportedBuffers(charset, colors, QSize(2, 2), maxMaps));
+    QVERIFY(maxState.assignImportedBuffers(charset, colors, QSize(2, 2), maxMaps, maxColorMaps));
     const QString maxPath = tempDir.filePath(QStringLiteral("multimap_255.vchar64proj"));
 
     dirtyCallStack();
     const auto saveMaxRes = StateExport::saveVChar64(maxState, maxPath);
     QVERIFY(saveMaxRes.isOk());
-    constexpr qint64 kExpectedMaxBytes = 32LL + 2048LL + 256LL + (255LL * 4LL); // 3,356 bytes
+    constexpr qint64 kExpectedMaxBytes = 32LL + 2048LL + 256LL + (2LL * 255LL * 4LL); // 4,376 bytes
     QCOMPARE(saveMaxRes.value(), kExpectedMaxBytes);
 
     const QByteArray maxRaw = readWholeFile(maxPath);
@@ -401,6 +417,287 @@ void TestStateExport::testSaveVChar64V5MultiMapRoundTripAndValidation()
     QVERIFY(StateImport::loadVChar64(reloadedMax, maxPath).isOk());
     QCOMPARE(reloadedMax.getMapCount(), 255);
     QCOMPARE(reloadedMax.maps(), maxState.maps());
+    QCOMPARE(reloadedMax.colorMaps(), maxState.colorMaps());
+}
+
+void TestStateExport::testSaveVChar64V5NonDestructiveColorMapsAcrossModesAndMasking()
+{
+    State state;
+    std::vector<State::MapBuffer> maps = {
+        State::MapBuffer(20U, 0x20U),
+        State::MapBuffer(20U, 0x21U),
+    };
+    std::vector<State::MapBuffer> expectedColorMaps = {
+        State::MapBuffer(20U, 0U),
+        State::MapBuffer(20U, 0U),
+    };
+    for (size_t cell = 0; cell < 20U; ++cell) {
+        expectedColorMaps[0][cell] = static_cast<uint8_t>((cell + 1U) & 0x0FU);
+        expectedColorMaps[1][cell] = static_cast<uint8_t>((15U - (cell % 15U)) & 0x0FU);
+    }
+
+    QVERIFY(state.replaceMaps(QSize(5, 4), maps, expectedColorMaps));
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    const auto verifyDiskColorTailMasked = [](const QByteArray& raw, qsizetype expectedTailBytes) {
+        QCOMPARE(raw.size(), static_cast<qsizetype>(32 + 2048 + 256) + expectedTailBytes * 2);
+        const qsizetype tailStart = raw.size() - expectedTailBytes;
+        for (qsizetype i = tailStart; i < raw.size(); ++i) {
+            QVERIFY(static_cast<uint8_t>(raw.at(i)) <= 0x0FU);
+        }
+    };
+
+    // 1. Switch temporarily to FOREGROUND_COLOR_GLOBAL and save -> reload -> colorMaps preserved!
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
+    const QString globalPath = tempDir.filePath(QStringLiteral("nondestructive_global.vchar64proj"));
+    QVERIFY(StateExport::saveVChar64(state, globalPath).isOk());
+    verifyDiskColorTailMasked(readWholeFile(globalPath), 40);
+
+    State reloadedGlobal;
+    QVERIFY(StateImport::loadVChar64(reloadedGlobal, globalPath).isOk());
+    QCOMPARE(reloadedGlobal.getForegroundColorMode(), State::FOREGROUND_COLOR_GLOBAL);
+    QCOMPARE(reloadedGlobal.colorMaps(), expectedColorMaps);
+
+    // 2. Switch to FOREGROUND_COLOR_PER_TILE, save -> reload -> colorMaps still intact,
+    //    and switching back to FOREGROUND_COLOR_PER_CHAR restores exact cell colors.
+    reloadedGlobal.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+    const QString perTilePath = tempDir.filePath(QStringLiteral("nondestructive_pertile.vchar64proj"));
+    QVERIFY(StateExport::saveVChar64(reloadedGlobal, perTilePath).isOk());
+    verifyDiskColorTailMasked(readWholeFile(perTilePath), 40);
+
+    State reloadedPerTile;
+    QVERIFY(StateImport::loadVChar64(reloadedPerTile, perTilePath).isOk());
+    QCOMPARE(reloadedPerTile.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_TILE);
+    QCOMPARE(reloadedPerTile.colorMaps(), expectedColorMaps);
+
+    reloadedPerTile.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+    QCOMPARE(reloadedPerTile.colorMaps(), expectedColorMaps);
+}
+
+void TestStateExport::testExportFeatureCharColorsRawPrgAsmCAllMapsAndCurrentMapOnly()
+{
+    State state;
+    State::TileColorsBuffer tileColors { };
+    tileColors.fill(11U);
+    state.setTileColorsDirect(tileColors.data(), tileColors.size());
+
+    std::vector<State::MapBuffer> maps = {
+        { 0x10U, 0x11U, 0x12U, 0x13U, 0x14U, 0x15U },
+        { 0x20U, 0x21U, 0x22U, 0x23U, 0x24U, 0x25U },
+        { 0x30U, 0x31U, 0x32U, 0x33U, 0x34U, 0x35U },
+    };
+    std::vector<State::MapBuffer> colorMaps = {
+        { 0x01U, 0x02U, 0x03U, 0x04U, 0x05U, 0x06U },
+        { 0x07U, 0x08U, 0x09U, 0x0AU, 0x0BU, 0x0CU },
+        { 0x0DU, 0x0EU, 0x0FU, 0x01U, 0x02U, 0x03U },
+    };
+    QVERIFY(state.replaceMaps(QSize(3, 2), maps, colorMaps));
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+    state.setMapIndex(1);
+
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    const auto expectedBytes = [](const State::MapBuffer& buf) {
+        return QByteArray(reinterpret_cast<const char*>(buf.data()), static_cast<qsizetype>(buf.size()));
+    };
+
+    // 1. All maps (EXPORT_FEATURE_ALL | EXPORT_FEATURE_CHAR_COLORS, bit 4 clear)
+    {
+        State::ExportProperties props { };
+        props.addresses[0] = 0x3800U;
+        props.addresses[1] = 0x4400U;
+        props.addresses[2] = 0xD800U;
+        props.features = State::EXPORT_FEATURE_ALL | State::EXPORT_FEATURE_CHAR_COLORS;
+
+        // RAW
+        props.format = State::EXPORT_FORMAT_RAW;
+        QVERIFY(state.exportRaw(tempDir.filePath(QStringLiteral("game.raw")), props).isOk());
+        QVERIFY(QFileInfo::exists(tempDir.filePath(QStringLiteral("game-charset.raw"))));
+        QCOMPARE(readWholeFile(tempDir.filePath(QStringLiteral("game-colors.raw"))).size(), 256);
+        QVERIFY(!QFileInfo::exists(tempDir.filePath(QStringLiteral("game-char-colors.raw"))));
+        for (int i = 0; i < 3; ++i) {
+            const QString mapPath = tempDir.filePath(QStringLiteral("game-map0%1.raw").arg(i + 1));
+            const QString ccPath = tempDir.filePath(QStringLiteral("game-char-colors0%1.raw").arg(i + 1));
+            QVERIFY(QFileInfo::exists(mapPath));
+            QVERIFY(QFileInfo::exists(ccPath));
+            QCOMPARE(readWholeFile(ccPath), expectedBytes(state.colorMapAt(i)));
+        }
+
+        // PRG
+        props.format = State::EXPORT_FORMAT_PRG;
+        QVERIFY(state.exportPRG(tempDir.filePath(QStringLiteral("game.prg")), props).isOk());
+        QCOMPARE(readWholeFile(tempDir.filePath(QStringLiteral("game-colors.prg"))).size(), 258);
+        QVERIFY(!QFileInfo::exists(tempDir.filePath(QStringLiteral("game-char-colors.prg"))));
+        for (int i = 0; i < 3; ++i) {
+            const QString ccPath = tempDir.filePath(QStringLiteral("game-char-colors0%1.prg").arg(i + 1));
+            const QByteArray raw = readWholeFile(ccPath);
+            QCOMPARE(raw.size(), static_cast<qsizetype>(8));
+            QCOMPARE(static_cast<uint8_t>(raw.at(0)), static_cast<uint8_t>(0x00U));
+            QCOMPARE(static_cast<uint8_t>(raw.at(1)), static_cast<uint8_t>(0xD8U));
+            QCOMPARE(raw.mid(2), expectedBytes(state.colorMapAt(i)));
+        }
+
+        // ASM
+        props.format = State::EXPORT_FORMAT_ASM;
+        QVERIFY(state.exportAsm(tempDir.filePath(QStringLiteral("game.s")), props).isOk());
+        QVERIFY(!QFileInfo::exists(tempDir.filePath(QStringLiteral("game-char-colors.s"))));
+        for (int i = 0; i < 3; ++i) {
+            const QString ccPath = tempDir.filePath(QStringLiteral("game-char-colors0%1.s").arg(i + 1));
+            const QString text = QString::fromUtf8(readWholeFile(ccPath));
+            QVERIFY(text.contains(QStringLiteral("char_colors0%1:").arg(i + 1)));
+            QVERIFY(text.contains(QStringLiteral("CHAR_COLORS0%1_COUNT = 6").arg(i + 1)));
+        }
+
+        // C (including strict C17 syntax compile check)
+        props.format = State::EXPORT_FORMAT_C;
+        QVERIFY(state.exportC(tempDir.filePath(QStringLiteral("game.c")), props).isOk());
+        QVERIFY(!QFileInfo::exists(tempDir.filePath(QStringLiteral("game-char-colors.c"))));
+        const QString compiler = findC17Compiler();
+        for (int i = 0; i < 3; ++i) {
+            const QString ccPath = tempDir.filePath(QStringLiteral("game-char-colors0%1.c").arg(i + 1));
+            const QString text = QString::fromUtf8(readWholeFile(ccPath));
+            QVERIFY(text.contains(QStringLiteral("const uint8_t char_colors0%1[6]").arg(i + 1)));
+            QVERIFY(text.contains(QStringLiteral("#define CHAR_COLORS0%1_COUNT 6").arg(i + 1)));
+            if (!compiler.isEmpty()) {
+                QProcess cc;
+                cc.start(compiler, {
+                                       QStringLiteral("-std=c17"),
+                                       QStringLiteral("-Wall"),
+                                       QStringLiteral("-Wextra"),
+                                       QStringLiteral("-Wpedantic"),
+                                       QStringLiteral("-Werror"),
+                                       QStringLiteral("-fsyntax-only"),
+                                       ccPath,
+                                   });
+                QVERIFY(cc.waitForFinished(10000));
+                QCOMPARE(cc.exitStatus(), QProcess::NormalExit);
+                QCOMPARE(cc.exitCode(), 0);
+            }
+        }
+    }
+
+    // 2. Current map only (EXPORT_FEATURE_CHAR_COLORS | EXPORT_FEATURE_CURRENT_MAP_ONLY, active mapIndex = 1)
+    {
+        State::ExportProperties props { };
+        props.addresses[2] = 0xD800U;
+        props.features = State::EXPORT_FEATURE_CHAR_COLORS | State::EXPORT_FEATURE_CURRENT_MAP_ONLY;
+
+        // RAW
+        props.format = State::EXPORT_FORMAT_RAW;
+        QVERIFY(state.exportRaw(tempDir.filePath(QStringLiteral("cur.raw")), props).isOk());
+        QVERIFY(QFileInfo::exists(tempDir.filePath(QStringLiteral("cur-char-colors.raw"))));
+        QVERIFY(!QFileInfo::exists(tempDir.filePath(QStringLiteral("cur-char-colors01.raw"))));
+        QCOMPARE(readWholeFile(tempDir.filePath(QStringLiteral("cur-char-colors.raw"))), expectedBytes(state.colorMapAt(1)));
+
+        // PRG
+        props.format = State::EXPORT_FORMAT_PRG;
+        QVERIFY(state.exportPRG(tempDir.filePath(QStringLiteral("cur.prg")), props).isOk());
+        QVERIFY(QFileInfo::exists(tempDir.filePath(QStringLiteral("cur-char-colors.prg"))));
+        QVERIFY(!QFileInfo::exists(tempDir.filePath(QStringLiteral("cur-char-colors01.prg"))));
+        const QByteArray curPrg = readWholeFile(tempDir.filePath(QStringLiteral("cur-char-colors.prg")));
+        QCOMPARE(static_cast<uint8_t>(curPrg.at(0)), static_cast<uint8_t>(0x00U));
+        QCOMPARE(static_cast<uint8_t>(curPrg.at(1)), static_cast<uint8_t>(0xD8U));
+        QCOMPARE(curPrg.mid(2), expectedBytes(state.colorMapAt(1)));
+
+        // ASM
+        props.format = State::EXPORT_FORMAT_ASM;
+        QVERIFY(state.exportAsm(tempDir.filePath(QStringLiteral("cur.s")), props).isOk());
+        QVERIFY(QFileInfo::exists(tempDir.filePath(QStringLiteral("cur-char-colors.s"))));
+        QVERIFY(!QFileInfo::exists(tempDir.filePath(QStringLiteral("cur-char-colors01.s"))));
+        const QString asmText = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("cur-char-colors.s"))));
+        QVERIFY(asmText.contains(QStringLiteral("char_colors:")));
+        QVERIFY(asmText.contains(QStringLiteral("CHAR_COLORS_COUNT = 6")));
+
+        // C
+        props.format = State::EXPORT_FORMAT_C;
+        QVERIFY(state.exportC(tempDir.filePath(QStringLiteral("cur.c")), props).isOk());
+        const QString curCPath = tempDir.filePath(QStringLiteral("cur-char-colors.c"));
+        QVERIFY(QFileInfo::exists(curCPath));
+        QVERIFY(!QFileInfo::exists(tempDir.filePath(QStringLiteral("cur-char-colors01.c"))));
+        const QString cText = QString::fromUtf8(readWholeFile(curCPath));
+        QVERIFY(cText.contains(QStringLiteral("const uint8_t char_colors[6]")));
+        QVERIFY(cText.contains(QStringLiteral("#define CHAR_COLORS_COUNT 6")));
+        const QString compiler = findC17Compiler();
+        if (!compiler.isEmpty()) {
+            QProcess cc;
+            cc.start(compiler, {
+                                   QStringLiteral("-std=c17"),
+                                   QStringLiteral("-Wall"),
+                                   QStringLiteral("-Wextra"),
+                                   QStringLiteral("-Wpedantic"),
+                                   QStringLiteral("-Werror"),
+                                   QStringLiteral("-fsyntax-only"),
+                                   curCPath,
+                               });
+            QVERIFY(cc.waitForFinished(10000));
+            QCOMPARE(cc.exitStatus(), QProcess::NormalExit);
+            QCOMPARE(cc.exitCode(), 0);
+        }
+    }
+
+    // 3. Quick Export (State::export_()) updates cur-map / cur-char-colors when active map changes
+    {
+        State::ExportProperties props { };
+        props.format = State::EXPORT_FORMAT_RAW;
+        props.features = State::EXPORT_FEATURE_CHAR_COLORS | State::EXPORT_FEATURE_CURRENT_MAP_ONLY;
+        state.setExportPropertiesDirect(props);
+
+        QVERIFY(state.exportRaw(tempDir.filePath(QStringLiteral("quick.raw")), props).isOk());
+        QVERIFY(QFile::remove(tempDir.filePath(QStringLiteral("quick-char-colors.raw"))));
+
+        state.setMapIndex(2);
+        QVERIFY(state.export_().isOk());
+        QVERIFY(QFileInfo::exists(tempDir.filePath(QStringLiteral("quick-char-colors.raw"))));
+        QVERIFY(!QFileInfo::exists(tempDir.filePath(QStringLiteral("quick-char-colors01.raw"))));
+        QCOMPARE(readWholeFile(tempDir.filePath(QStringLiteral("quick-char-colors.raw"))), expectedBytes(state.colorMapAt(2)));
+    }
+}
+
+void TestStateExport::testCharColorsVsColorsSuffixStrippingNoRegression()
+{
+    QCOMPARE(
+        State::filenameFixSuffix(QStringLiteral("level.raw"), State::EXPORT_FEATURE_CHAR_COLORS),
+        QStringLiteral("level-char-colors.raw"));
+    QCOMPARE(
+        State::filenameFixSuffix(QStringLiteral("level.raw"), State::EXPORT_FEATURE_COLORS),
+        QStringLiteral("level-colors.raw"));
+    QCOMPARE(
+        State::filenameFixSuffix(QStringLiteral("level-char-colors.bin"), State::EXPORT_FEATURE_MAP),
+        QStringLiteral("level-map.bin"));
+    QCOMPARE(
+        State::filenameFixSuffix(QStringLiteral("level-char-colors.bin"), State::EXPORT_FEATURE_COLORS),
+        QStringLiteral("level-colors.bin"));
+    QCOMPARE(
+        State::filenameFixSuffix(QStringLiteral("level-colors.bin"), State::EXPORT_FEATURE_CHAR_COLORS),
+        QStringLiteral("level-char-colors.bin"));
+    QCOMPARE(
+        State::filenameFixSuffix(QStringLiteral("/tmp/dir.v1/level.v2-char-colors03.s"), State::EXPORT_FEATURE_CHARSET),
+        QStringLiteral("/tmp/dir.v1/level.v2-charset.s"));
+    QCOMPARE(
+        State::filenameFixSuffix(QStringLiteral("/tmp/dir.v1/level-char-colors100"), State::EXPORT_FEATURE_CHAR_COLORS),
+        QStringLiteral("/tmp/dir.v1/level-char-colors"));
+    // Regression guard: user's "-char" stem must NOT be stripped!
+    QCOMPARE(
+        State::filenameFixSuffix(QStringLiteral("my-char.raw"), State::EXPORT_FEATURE_MAP),
+        QStringLiteral("my-char-map.raw"));
+
+    // mapFilenameFixSuffix for both EXPORT_FEATURE_MAP and EXPORT_FEATURE_CHAR_COLORS
+    QCOMPARE(
+        State::mapFilenameFixSuffix(QStringLiteral("/tmp/dir.v1/level.v2.bin"), 0, 3, State::EXPORT_FEATURE_MAP),
+        QStringLiteral("/tmp/dir.v1/level.v2-map01.bin"));
+    QCOMPARE(
+        State::mapFilenameFixSuffix(QStringLiteral("/tmp/dir.v1/level.v2.bin"), 0, 3, State::EXPORT_FEATURE_CHAR_COLORS),
+        QStringLiteral("/tmp/dir.v1/level.v2-char-colors01.bin"));
+    QCOMPARE(
+        State::mapFilenameFixSuffix(QStringLiteral("/tmp/dir.v1/level.v2-char-colors02.bin"), 2, 3, State::EXPORT_FEATURE_CHAR_COLORS),
+        QStringLiteral("/tmp/dir.v1/level.v2-char-colors03.bin"));
+    QCOMPARE(
+        State::mapFilenameFixSuffix(QStringLiteral("level-char-colors02.bin"), 1, 3, State::EXPORT_FEATURE_MAP),
+        QStringLiteral("level-map02.bin"));
 }
 
 void TestStateExport::testEcmExportsEmit512ByteCharsetAcrossRawPrgAsmC()

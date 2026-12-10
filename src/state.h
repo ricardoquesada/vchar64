@@ -73,6 +73,7 @@ class PaintMapCommand;
 class FillMapCommand;
 class AddMapCommand;
 class DeleteMapCommand;
+class PaintColorMapCommand;
 
 /**
  * @brief Headless VIC-II / C64 character, tile, color, and map document model.
@@ -110,6 +111,7 @@ class State : public QObject {
     friend class FillMapCommand;
     friend class AddMapCommand;
     friend class DeleteMapCommand;
+    friend class PaintColorMapCommand;
 
 public:
     /** @brief Size in bytes of one 256-glyph C64 character set (`256 * 8 = 2,048`). */
@@ -184,10 +186,11 @@ public:
         PEN_BG3 = PEN_BACKGROUND3,
     };
 
-    /** @brief Selects whether `PEN_FOREGROUND` reads a single global register or per-tile Color RAM. */
+    /** @brief Selects whether `PEN_FOREGROUND` reads a global register, per-tile Color RAM, or per-cell Color RAM. */
     enum ForegroundColorMode {
         FOREGROUND_COLOR_GLOBAL = 0,
-        FOREGROUND_COLOR_PER_TILE = 1
+        FOREGROUND_COLOR_PER_TILE = 1,
+        FOREGROUND_COLOR_PER_CHAR = 2 /**< One 4-bit C64 `$D800` Color RAM entry per map cell (`_colorMaps`). */
     };
 
     /** @brief Bitmask flags selecting which asset sections and options an export writes. */
@@ -198,10 +201,12 @@ public:
         EXPORT_FEATURE_COLORS = 1 << 2,
         EXPORT_FEATURE_ECM_FULL_CHARSET = 1 << 3, /**< Export all 256 ECM chars instead of the active 64. */
         EXPORT_FEATURE_CURRENT_MAP_ONLY = 1 << 4, /**< Export only the active map instead of all project maps. */
+        EXPORT_FEATURE_CHAR_COLORS = 1 << 5, /**< Export per-map `$D800` cell color planes (`_colorMaps`). */
 
         EXPORT_FEATURE_ALL = (EXPORT_FEATURE_CHARSET | EXPORT_FEATURE_MAP | EXPORT_FEATURE_COLORS),
+        EXPORT_FEATURE_SELECTABLE_MASK = (EXPORT_FEATURE_ALL | EXPORT_FEATURE_CHAR_COLORS), /**< User-selectable export sections (`0x27`). */
         EXPORT_FEATURE_V4_VALID_MASK = (EXPORT_FEATURE_ALL | EXPORT_FEATURE_ECM_FULL_CHARSET), /**< Legacy v4 export-feature mask. */
-        EXPORT_FEATURE_VALID_MASK = (EXPORT_FEATURE_V4_VALID_MASK | EXPORT_FEATURE_CURRENT_MAP_ONLY) /**< Full v5 export-feature mask. */
+        EXPORT_FEATURE_VALID_MASK = (EXPORT_FEATURE_V4_VALID_MASK | EXPORT_FEATURE_CURRENT_MAP_ONLY | EXPORT_FEATURE_CHAR_COLORS) /**< Full v5 export-feature mask (`0x3F`). */
     };
 
     /** @brief Target file encoding for binary and source-code asset exports. */
@@ -310,13 +315,14 @@ public:
     /**
      * @brief Bounded rectangular map snapshot used by map undo commands.
      *
-     * Stores the original tile indices inside `bounds` (`width * height` bytes) prior to
-     * mutation so `undo()` restores interior untouched cells (such as flood-fill obstacle
-     * islands or non-painted stroke gaps) cleanly.
+     * Stores the original tile indices and optional per-cell `$D800` colors inside `bounds`
+     * (`width * height` bytes each, or empty `colorCells` on tile-only patches) prior to
+     * mutation so `undo()` restores interior untouched cells cleanly.
      */
     struct MapRegionPatch {
         QRect bounds;
         std::vector<uint8_t> cells;
+        std::vector<uint8_t> colorCells;
     };
 
     State(const QString& filename, const QSize& mapSize);
@@ -377,10 +383,14 @@ public:
         return exportCharsetByteCount(_exportProperties);
     }
 
-    /** @brief Inserts `-charset`, `-map`, or `-colors` before the file extension when exporting multi-file formats. */
+    /** @brief Inserts `-charset`, `-map`, `-colors`, or `-char-colors` before the file extension when exporting multi-file formats. */
     [[nodiscard]] static QString filenameFixSuffix(const QString& filename, ExportFeature suffix);
-    /** @brief Inserts `-map` (when `mapCount <= 1`) or zero-padded `-map01`..`-map255` before the file extension. */
-    [[nodiscard]] static QString mapFilenameFixSuffix(const QString& filename, int mapIndex, int mapCount);
+    /** @brief Inserts `-map` / `-char-colors` (when `mapCount <= 1`) or zero-padded `-map01`..`-map255` / `-char-colors01`..`-char-colors255` before the file extension. */
+    [[nodiscard]] static QString mapFilenameFixSuffix(
+        const QString& filename,
+        int mapIndex,
+        int mapCount,
+        ExportFeature suffix = EXPORT_FEATURE_MAP);
 
     /**
      * @brief Resolves the C64 color index (`0..15`, or `0..7` for Multicolor `PEN_FOREGROUND`) for `pen` on `tileIdx`.
@@ -471,6 +481,10 @@ public:
     [[nodiscard]] int getTileIndexFromMap(int mapIndex, const QPoint& mapCoord) const;
     /** @brief Returns the clamped tile index at `mapCoord` in the active map (`0` if out of bounds). */
     [[nodiscard]] int getTileIndexFromMap(const QPoint& mapCoord) const;
+    /** @brief Returns the 4-bit C64 `$D800` color at `mapCoord` in `mapIndex` (`TILE_COLORS_DEFAULT` if `mapIndex` or `mapCoord` is out of bounds). */
+    [[nodiscard]] int getColorFromMap(int mapIndex, const QPoint& mapCoord) const;
+    /** @brief Returns the 4-bit C64 `$D800` color at `mapCoord` in the active map (`TILE_COLORS_DEFAULT` if `mapCoord` is out of bounds). */
+    [[nodiscard]] int getColorFromMap(const QPoint& mapCoord) const;
 
     /** @brief Pushes an undoable command appending a zero-filled map and selecting it. */
     void mapAdd();
@@ -493,6 +507,10 @@ public:
     void mapFill(const QPoint& coord, int tileIdx);
     void mapPaint(const QPoint& coord, int tileIdx, bool mergeable);
     void mapClear(int tileIdx);
+    /** @brief Pushes an undoable `PaintColorMapCommand` setting a single cell's `$D800` color in the active color map. */
+    void colorMapPaint(const QPoint& coord, int color);
+    /** @brief Pushes an undoable `PaintColorMapCommand` setting `$D800` colors over normalized, clamped `region`. */
+    void colorMapPaint(const QRect& region, int color);
 
     [[nodiscard]] bool isModified() const;
     void undo();
@@ -523,6 +541,14 @@ public:
     [[nodiscard]] const std::vector<MapBuffer>& maps() const noexcept { return _maps; }
     /** @brief Returns the map buffer at `mapIndex`, clamped to `[0, getMapCount() - 1]`. */
     [[nodiscard]] const MapBuffer& mapAt(int mapIndex) const;
+    /** @brief Returns the active map's parallel `$D800` color plane. */
+    [[nodiscard]] const MapBuffer& colorMap() const noexcept { return _currentColorMap(); }
+    /** @brief Returns the active map's parallel `$D800` color plane. */
+    [[nodiscard]] const MapBuffer& getColorMapBuffer() const noexcept { return _currentColorMap(); }
+    /** @brief Returns all project per-cell `$D800` color-map planes (`1..kMaxMaps`) in tab order. */
+    [[nodiscard]] const std::vector<MapBuffer>& colorMaps() const noexcept { return _colorMaps; }
+    /** @brief Returns the per-cell color-map buffer at `mapIndex`, clamped to `[0, getMapCount() - 1]`. */
+    [[nodiscard]] const MapBuffer& colorMapAt(int mapIndex) const;
     /** @brief Returns the zero-based index of the active map (`0..getMapCount() - 1`). */
     [[nodiscard]] int getMapIndex() const noexcept { return _mapIndex; }
     /** @brief Returns the total number of maps in the project (`1..kMaxMaps`). */
@@ -533,30 +559,52 @@ public:
     void resetCharsetBuffer() noexcept;
 
     /**
-     * @brief Atomically replaces `_charset`, `_tileColors`, `_mapSize`, and `_maps` from validated single-map buffers.
+     * @brief Atomically replaces `_charset`, `_tileColors`, `_mapSize`, `_maps`, and `_colorMaps` from validated single-map buffers.
      *
-     * Delegates to the multi-map overload, resetting `_maps` to 1 map and `_mapIndex = 0`.
+     * Delegates to the multi-map overload, resetting `_maps` and `_colorMaps` to 1 map and
+     * `_mapIndex = 0`. Passing empty `newColorCells` fills `_colorMaps[0]` with `TILE_COLORS_DEFAULT`;
+     * non-empty `newColorCells` is validated for exact cell count and masked `& 0x0FU`.
      */
     [[nodiscard]] bool assignImportedBuffers(
         const CharsetBuffer& charsetBuf,
         const TileColorsBuffer& tileColorsBuf,
         const QSize& newMapSize,
-        std::vector<uint8_t> mapCells);
+        std::vector<uint8_t> mapCells,
+        std::vector<uint8_t> newColorCells = { });
     /**
-     * @brief Atomically replaces `_charset`, `_tileColors`, `_mapSize`, and `_maps` from validated multi-map buffers.
+     * @brief Atomically replaces `_charset`, `_tileColors`, `_mapSize`, `_maps`, and `_colorMaps` from validated multi-map buffers.
      *
      * Rejects empty/oversized map counts (`1..kMaxMaps`), out-of-range dimensions (`1..kMaxMapDim`),
-     * mismatched buffer sizes, or aggregate totals exceeding `kMaxTotalMapCells` without mutating state.
+     * mismatched buffer sizes, or aggregate totals exceeding `kMaxTotalMapCells` per plane without
+     * mutating state. Passing empty `newColorMaps` fills each plane with `TILE_COLORS_DEFAULT`;
+     * non-empty `newColorMaps` must match `maps` in count and dimensions and is masked `& 0x0FU`.
      */
     [[nodiscard]] bool assignImportedBuffers(
         const CharsetBuffer& charsetBuf,
         const TileColorsBuffer& tileColorsBuf,
         const QSize& newMapSize,
-        std::vector<MapBuffer> maps);
-    /** @brief Replaces `_mapSize` and `_maps` with a single map at index 0; returns `false` on dimension mismatch. */
-    [[nodiscard]] bool replaceMap(const QSize& size, std::vector<uint8_t> cells);
-    /** @brief Replaces `_mapSize` and `_maps` with validated multi-map buffers at index 0; returns `false` on error. */
-    [[nodiscard]] bool replaceMaps(const QSize& size, std::vector<MapBuffer> maps);
+        std::vector<MapBuffer> maps,
+        std::vector<MapBuffer> newColorMaps = { });
+    /**
+     * @brief Replaces `_mapSize`, `_maps`, and `_colorMaps` with a single map at index 0; returns `false` on dimension mismatch.
+     *
+     * Passing empty `newColorCells` fills `_colorMaps[0]` with `TILE_COLORS_DEFAULT`; non-empty
+     * `newColorCells` must match `cells.size()` and is masked `& 0x0FU`.
+     */
+    [[nodiscard]] bool replaceMap(
+        const QSize& size,
+        std::vector<uint8_t> cells,
+        std::vector<uint8_t> newColorCells = { });
+    /**
+     * @brief Replaces `_mapSize`, `_maps`, and `_colorMaps` with validated multi-map buffers at index 0; returns `false` on error.
+     *
+     * Passing empty `newColorMaps` fills each plane with `TILE_COLORS_DEFAULT`; non-empty
+     * `newColorMaps` must match `maps` in count and dimensions and is masked `& 0x0FU`.
+     */
+    [[nodiscard]] bool replaceMaps(
+        const QSize& size,
+        std::vector<MapBuffer> maps,
+        std::vector<MapBuffer> newColorMaps = { });
     /** @brief Copies up to `CHAR_BUFFER_SIZE` bytes into `_charset` and zero-pads any trailing bytes. */
     void setCharsetBytes(const uint8_t* data, size_t byteCount) noexcept;
     /** @brief Copies up to `TILE_COLORS_BUFFER_SIZE` bytes into `_tileColors` (4-bit masked) and fills remainder with `TILE_COLORS_DEFAULT`. */
@@ -575,7 +623,17 @@ public:
     void setExportPropertiesDirect(const ExportProperties& properties) noexcept { _exportProperties = properties; }
     void setKeyboardMappingDirect(KeyboardMapping mapping) noexcept { _keyboardMapping = mapping; }
 
-    void paste(int offset, const CopyRange& copyRange, const uint8_t* origBuffer);
+    /**
+     * @brief Pushes an undoable `PasteCommand` writing `copyRange` from `origBuffer` at `offset`.
+     *
+     * When `colorBuffer` is non-null on `CopyRange::MAP` selections, also writes `& 0x0FU`-masked
+     * per-cell `$D800` colors into `_colorMaps`; passing `nullptr` leaves `_colorMaps` untouched.
+     */
+    void paste(
+        int offset,
+        const CopyRange& copyRange,
+        const uint8_t* origBuffer,
+        const uint8_t* colorBuffer = nullptr);
     void cut(const CopyRange& copyRange);
 
     /**
@@ -656,6 +714,10 @@ protected:
     [[nodiscard]] MapBuffer& _currentMap() noexcept;
     /** @brief Returns a const reference to the active map buffer, clamped within `_maps`. */
     [[nodiscard]] const MapBuffer& _currentMap() const noexcept;
+    /** @brief Returns a mutable reference to the active color-map buffer, clamped within `_colorMaps`. */
+    [[nodiscard]] MapBuffer& _currentColorMap() noexcept;
+    /** @brief Returns a const reference to the active color-map buffer, clamped within `_colorMaps`. */
+    [[nodiscard]] const MapBuffer& _currentColorMap() const noexcept;
 
     void _setCharIndex(int charIndex);
     void _setTileIndex(int tileIndex);
@@ -663,15 +725,26 @@ protected:
     void _setMapIndex(int mapIndex);
     /** @brief Removes map `mapIndex` (keeping at least one map), selects `nextMapIndex` (or `mapIndex`), and emits map/content signals once. */
     void _mapDelete(int mapIndex, int nextMapIndex = -1);
-    /** @brief Inserts `map` at clamped `mapIndex` (within `kMaxMaps` and `kMaxTotalMapCells`), selects it, and emits map/content signals once. */
-    void _mapInsert(int mapIndex, const MapBuffer& map);
-    /** @brief Atomically restores all `_maps` and `_mapSize` for `SetMapSizeCommand::undo()` and emits size/content signals once. */
-    void _restoreMaps(const std::vector<MapBuffer>& maps, const QSize& size);
+    /** @brief Inserts `map` and optional `colorCells` at clamped `mapIndex` (within `kMaxMaps` and `kMaxTotalMapCells`), selects it, and emits map/content signals once. */
+    void _mapInsert(int mapIndex, const MapBuffer& map, const MapBuffer& colorCells = { });
+    /** @brief Atomically restores all `_maps`, `_colorMaps`, and `_mapSize` for `SetMapSizeCommand::undo()` and emits size/content signals once. */
+    void _restoreMaps(
+        const std::vector<MapBuffer>& maps,
+        const std::vector<MapBuffer>& colorMaps,
+        const QSize& size);
 
     void _pasteChars(int charIndex, const CopyRange& copyRange, const uint8_t* origBuffer);
     void _pasteTiles(int charIndex, const CopyRange& copyRange, const uint8_t* origBuffer);
-    void _pasteMap(int dstOffset, const CopyRange& copyRange, const uint8_t* origBuffer);
-    void _paste(int offset, const CopyRange& copyRange, const uint8_t* origBuffer);
+    void _pasteMap(
+        int dstOffset,
+        const CopyRange& copyRange,
+        const uint8_t* origBuffer,
+        const uint8_t* colorBuffer = nullptr);
+    void _paste(
+        int offset,
+        const CopyRange& copyRange,
+        const uint8_t* origBuffer,
+        const uint8_t* colorBuffer = nullptr);
 
     void _tileInvert(int tileIndex);
     void _tileClear(int tileIndex);
@@ -693,17 +766,34 @@ protected:
 
     void _setMapSize(const QSize& mapSize);
     void _setMap(const std::vector<uint8_t>& mapCells, const QSize& size);
-    void _mapClear(int tileIdx);
+    /** @brief Replaces the active map's `$D800` color plane with `& 0x0FU`-masked `colorCells` when `size == _mapSize`. */
+    void _setColorMap(const MapBuffer& colorCells, const QSize& size);
+    void _mapClear(int tileIdx, bool applyColor = false, uint8_t fgColor = TILE_COLORS_DEFAULT);
     void _mapPaint(const QPoint& coord, int tileIdx);
-    void _applyMapPoints(const QList<QPoint>& coords, uint8_t tileIdx);
-    void _applyFloodFillCoords(const std::vector<QPoint>& coords, uint8_t replacementTile);
-    void _fillMapRect(const QRect& bounds, uint8_t value);
+    /** @brief Writes `& 0x0FU`-masked `color` across `region` (normalized and clipped) in the active color map. */
+    void _colorMapPaint(const QRect& region, int color);
+    void _applyMapPoints(
+        const QList<QPoint>& coords,
+        uint8_t tileIdx,
+        bool applyColor = false,
+        uint8_t fgColor = TILE_COLORS_DEFAULT);
+    void _applyFloodFillCoords(
+        const std::vector<QPoint>& coords,
+        uint8_t replacementTile,
+        bool applyColor = false,
+        uint8_t fgColor = TILE_COLORS_DEFAULT);
+    void _fillMapRect(
+        const QRect& bounds,
+        uint8_t value,
+        bool applyColor = false,
+        uint8_t colorValue = TILE_COLORS_DEFAULT);
 
     int _totalChars = 0;
 
     CharsetBuffer _charset { };
     TileColorsBuffer _tileColors { };
     std::vector<MapBuffer> _maps; // 1..kMaxMaps shared-dimension map buffers.
+    std::vector<MapBuffer> _colorMaps; // Parallel 4-bit C64 $D800 color planes (`_colorMaps.size() == _maps.size()`).
     int _mapIndex = 0; // Zero-based index of the active map in `_maps`.
     QSize _mapSize { 40, 25 };
 

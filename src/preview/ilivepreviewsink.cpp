@@ -104,7 +104,7 @@ C64ScreenBuffer buildC64PreviewColorRam(const State& state) noexcept
 {
     C64ScreenBuffer color_ram { };
 
-    if (state.getForegroundColorMode() == State::FOREGROUND_COLOR_GLOBAL) {
+    if (state.getForegroundColorMode() != State::FOREGROUND_COLOR_PER_TILE) {
         const uint8_t global_foreground = static_cast<uint8_t>(
             static_cast<unsigned int>(state.getGlobalColorForPen(State::PEN_FOREGROUND)) & 0x0FU);
         color_ram.fill(global_foreground);
