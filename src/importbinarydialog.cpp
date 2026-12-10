@@ -204,21 +204,41 @@ void ImportBinaryDialog::onImport()
         reinterpret_cast<const uint8_t*>(charset_data.constData()),
         static_cast<size_t>(charset_data.size()));
 
-    std::vector<uint8_t> map_cells(static_cast<size_t>(map_size.width() * map_size.height()), 0U);
+    const size_t expected_cells = static_cast<size_t>(map_size.width() * map_size.height());
+    std::vector<uint8_t> map_cells(expected_cells, 0U);
     const size_t copy_map_bytes = std::min(static_cast<size_t>(map_data.size()), map_cells.size());
     std::copy_n(reinterpret_cast<const uint8_t*>(map_data.constData()), copy_map_bytes, map_cells.begin());
-    (void)state->replaceMap(map_size, std::move(map_cells));
 
-    State::TileColorsBuffer colors { };
-    colors.fill(State::TILE_COLORS_DEFAULT);
-    const size_t copy_color_bytes = std::min(static_cast<size_t>(colors_data.size()), colors.size());
-    for (size_t i = 0U; i < copy_color_bytes; ++i) {
-        colors[i] = static_cast<uint8_t>(static_cast<uint8_t>(colors_data[static_cast<qsizetype>(i)]) & 0x0FU);
+    // Treat the optional colors file as a `$D800` per-cell color map only when
+    // it exceeds the 256-byte tile-color table and covers at least `map_data`;
+    // smaller files (such as 256-byte tile-color dumps on 40x5 maps) load as
+    // `One Per Tile` colors.
+    const bool is_per_char_colors = !colors_data.isEmpty()
+        && colors_data.size() >= map_data.size()
+        && static_cast<size_t>(colors_data.size()) > State::TILE_COLORS_BUFFER_SIZE;
+
+    if (is_per_char_colors) {
+        std::vector<uint8_t> color_cells(expected_cells, State::TILE_COLORS_DEFAULT);
+        const size_t copy_color_bytes = std::min(static_cast<size_t>(colors_data.size()), color_cells.size());
+        for (size_t i = 0U; i < copy_color_bytes; ++i) {
+            color_cells[i] = static_cast<uint8_t>(static_cast<uint8_t>(colors_data[static_cast<qsizetype>(i)]) & 0x0FU);
+        }
+        static_cast<void>(state->replaceMap(map_size, std::move(map_cells), std::move(color_cells)));
+        state->setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+    } else {
+        static_cast<void>(state->replaceMap(map_size, std::move(map_cells)));
+
+        State::TileColorsBuffer colors { };
+        colors.fill(State::TILE_COLORS_DEFAULT);
+        const size_t copy_color_bytes = std::min(static_cast<size_t>(colors_data.size()), colors.size());
+        for (size_t i = 0U; i < copy_color_bytes; ++i) {
+            colors[i] = static_cast<uint8_t>(static_cast<uint8_t>(colors_data[static_cast<qsizetype>(i)]) & 0x0FU);
+        }
+        state->setTileColorsDirect(colors.data(), colors.size());
+        state->setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
     }
-    state->setTileColorsDirect(colors.data(), colors.size());
 
     state->setMulticolorModeDirect(false);
-    state->setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
 
     MainWindow::getInstance()->adoptDocument(std::move(state));
     accept();
