@@ -68,6 +68,8 @@ public:
 
     /** @brief Exposes the pre-rasterized `TileAtlasCache` synchronized with `previewState()`. */
     [[nodiscard]] const TileAtlasCache& atlasCache() const noexcept { return _atlasCache; }
+    /** @brief Exposes mutable `TileAtlasCache` for lazy per-char color layer rendering. */
+    [[nodiscard]] TileAtlasCache& atlasCache() noexcept { return _atlasCache; }
 
 protected:
     bool validateVICEFile(const QString& filepath);
@@ -84,7 +86,7 @@ private slots:
     void on_spinBoxCharset_valueChanged(int address);
     void on_spinBoxScreenRAM_valueChanged(int address);
     void on_comboBoxCharMode_currentIndexChanged(int index);
-    void on_checkBoxGuessColors_toggled(bool checked);
+    void on_comboBoxForegroundColor_currentIndexChanged(int index);
     void on_checkBoxDisplayGrid_toggled(bool checked);
     void on_checkBoxInvalidAddresses_toggled(bool checked);
 

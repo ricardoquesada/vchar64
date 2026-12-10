@@ -21,6 +21,9 @@ limitations under the License.
 
 #include "importvicescreenramwidget.h"
 
+#include <array>
+#include <cstddef>
+
 #include <QColor>
 #include <QImage>
 #include <QPaintEvent>
@@ -79,17 +82,31 @@ void ImportVICEScreenRAMWidget::paintEvent(QPaintEvent* event)
     painter.setBrush(QColor(0, 0, 0));
     painter.setPen(Qt::NoPen);
 
-    const TileAtlasCache& atlas_cache = _parentDialog->atlasCache();
-    const QImage& atlas = atlas_cache.atlasImage();
+    // Cache each accessed C64 color sheet for the duration of this paintEvent so
+    // `atlasImageForColor` validates context at most 16 times per repaint.
+    TileAtlasCache& atlas_cache = _parentDialog->atlasCache();
+    const bool use_per_char_colors = (state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
+    const QImage& base_atlas = atlas_cache.atlasImage();
+    std::array<const QImage*, 16> color_atlases { };
     for (int row = 0; row < kRows; ++row) {
         for (int col = 0; col < kColumns; ++col) {
-            const int tile_index = state->getTileIndexFromMap(QPoint(col, row));
+            const QPoint cell(col, row);
+            const int tile_index = state->getTileIndexFromMap(cell);
+            const QImage* atlas = &base_atlas;
+            if (use_per_char_colors) {
+                const size_t color_index = static_cast<size_t>(
+                    static_cast<unsigned int>(state->getColorFromMap(cell)) & 0x0FU);
+                if (color_atlases[color_index] == nullptr) {
+                    color_atlases[color_index] = &atlas_cache.atlasImageForColor(*state, static_cast<int>(color_index));
+                }
+                atlas = color_atlases[color_index];
+            }
             const QRectF dest_rect(
                 static_cast<qreal>(col * 8 + kOffset),
                 static_cast<qreal>(row * 8 + kOffset),
                 8.0,
                 8.0);
-            painter.drawImage(dest_rect, atlas, QRectF(atlas_cache.sourceRectForTile(tile_index)));
+            painter.drawImage(dest_rect, *atlas, QRectF(atlas_cache.sourceRectForTile(tile_index)));
         }
     }
 

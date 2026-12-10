@@ -56,6 +56,20 @@ constexpr size_t kRamSizeBytes = 64U * 1024U;
 constexpr int kMaxCharsetOffset = 0xF800; // 65536 - 2048
 constexpr int kMaxScreenRamOffset = 0xFC00; // 65536 - 1024
 
+// Maps the foreground-color combo-box index (0: One Per Char, 1: One Per Tile,
+// 2: Global) to its `State::ForegroundColorMode` enumerator.
+[[nodiscard]] constexpr State::ForegroundColorMode ForegroundModeForComboIndex(int index) noexcept
+{
+    switch (index) {
+    case 0:
+        return State::FOREGROUND_COLOR_PER_CHAR;
+    case 1:
+        return State::FOREGROUND_COLOR_PER_TILE;
+    default:
+        return State::FOREGROUND_COLOR_GLOBAL;
+    }
+}
+
 } // namespace
 
 ImportVICEDialog::ImportVICEDialog(QWidget* parent)
@@ -67,9 +81,7 @@ ImportVICEDialog::ImportVICEDialog(QWidget* parent)
     ui->setupUi(this);
 
     _previewState->setForegroundColorModeDirect(
-        ui->checkBoxGuessColors->checkState() == Qt::CheckState::Checked
-            ? State::FOREGROUND_COLOR_PER_TILE
-            : State::FOREGROUND_COLOR_GLOBAL);
+        ForegroundModeForComboIndex(ui->comboBoxForegroundColor->currentIndex()));
 
     syncPreviewAtlas();
 
@@ -182,7 +194,7 @@ void ImportVICEDialog::updateWidgets()
 {
     const std::array<QWidget*, 7> widgets = {
         ui->comboBoxCharMode,
-        ui->checkBoxGuessColors,
+        ui->comboBoxForegroundColor,
         ui->checkBoxDisplayGrid,
         ui->checkBoxInvalidAddresses,
         ui->spinBoxCharset,
@@ -299,12 +311,22 @@ void ImportVICEDialog::on_spinBoxScreenRAM_valueChanged(int address)
 
     const uint8_t* screen_base = _memoryRAM.data() + static_cast<size_t>(address);
     std::vector<uint8_t> map_cells(screen_base, screen_base + (40 * 25));
-    (void)_previewState->replaceMap(QSize(40, 25), std::move(map_cells));
+    // Populate both exact `$D800` per-cell colors and reverse-scanned guessed
+    // tile colors so switching between `One Per Char` and `One Per Tile` previews
+    // updates immediately without re-reading RAM.
+    std::vector<uint8_t> color_cells(40 * 25, State::TILE_COLORS_DEFAULT);
+    for (size_t offset = 0U; offset < color_cells.size(); ++offset) {
+        color_cells[offset] = static_cast<uint8_t>(_colorRAM[offset] & 0x0FU);
+    }
+    static_cast<void>(_previewState->replaceMap(
+        QSize(40, 25),
+        std::move(map_cells),
+        std::move(color_cells)));
 
     const State::MapBuffer& map_buffer = _previewState->map();
     for (int cell_index = 40 * 25 - 1; cell_index >= 0; --cell_index) {
         const size_t offset = static_cast<size_t>(cell_index);
-        const uint8_t tile_color = _colorRAM[offset];
+        const uint8_t tile_color = static_cast<uint8_t>(_colorRAM[offset] & 0x0FU);
         const uint8_t tile_index = map_buffer[offset];
         _previewState->setTileColorDirect(tile_index, tile_color);
     }
@@ -333,21 +355,25 @@ void ImportVICEDialog::on_comboBoxCharMode_currentIndexChanged(int index)
     ui->widgetScreenRAM->update();
 }
 
-void ImportVICEDialog::on_checkBoxGuessColors_toggled(bool checked)
+void ImportVICEDialog::on_comboBoxForegroundColor_currentIndexChanged(int index)
 {
     if (!_previewState) {
         return;
     }
 
-    _previewState->setForegroundColorModeDirect(
-        checked ? State::FOREGROUND_COLOR_PER_TILE : State::FOREGROUND_COLOR_GLOBAL);
+    const State::ForegroundColorMode prev_mode = _previewState->getForegroundColorMode();
+    const State::ForegroundColorMode next_mode = ForegroundModeForComboIndex(index);
+    if (prev_mode == next_mode) {
+        return;
+    }
 
-    if (checked) {
-        _previewState->setPenColorDirect(State::PEN_BACKGROUND, _vicColorsBackup[0]);
-        _previewState->setPenColorDirect(State::PEN_MULTICOLOR1, _vicColorsBackup[1]);
-        _previewState->setPenColorDirect(State::PEN_MULTICOLOR2, _vicColorsBackup[2]);
-        _previewState->setPenColorDirect(State::PEN_BACKGROUND3, _vicColorsBackup[3]);
-    } else {
+    _previewState->setForegroundColorModeDirect(next_mode);
+
+    // Only back up or restore the snapshot's VIC background/multicolor registers
+    // when crossing between `Global` and a per-color mode (`One Per Char` /
+    // `One Per Tile`); switching between the two non-global modes leaves those
+    // registers untouched so `_vicColorsBackup` is not overwritten with defaults.
+    if (prev_mode != State::FOREGROUND_COLOR_GLOBAL && next_mode == State::FOREGROUND_COLOR_GLOBAL) {
         _vicColorsBackup[0] = static_cast<uint8_t>(_previewState->getGlobalColorForPen(State::PEN_BACKGROUND));
         _vicColorsBackup[1] = static_cast<uint8_t>(_previewState->getGlobalColorForPen(State::PEN_MULTICOLOR1));
         _vicColorsBackup[2] = static_cast<uint8_t>(_previewState->getGlobalColorForPen(State::PEN_MULTICOLOR2));
@@ -358,6 +384,11 @@ void ImportVICEDialog::on_checkBoxGuessColors_toggled(bool checked)
         _previewState->setPenColorDirect(State::PEN_MULTICOLOR2, 7U);
         _previewState->setPenColorDirect(State::PEN_FOREGROUND, 11U);
         _previewState->setPenColorDirect(State::PEN_BACKGROUND3, 6U);
+    } else if (prev_mode == State::FOREGROUND_COLOR_GLOBAL && next_mode != State::FOREGROUND_COLOR_GLOBAL) {
+        _previewState->setPenColorDirect(State::PEN_BACKGROUND, _vicColorsBackup[0]);
+        _previewState->setPenColorDirect(State::PEN_MULTICOLOR1, _vicColorsBackup[1]);
+        _previewState->setPenColorDirect(State::PEN_MULTICOLOR2, _vicColorsBackup[2]);
+        _previewState->setPenColorDirect(State::PEN_BACKGROUND3, _vicColorsBackup[3]);
     }
 
     syncPreviewAtlas();
