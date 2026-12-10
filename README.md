@@ -18,6 +18,10 @@ Tailored for my own needs, but feel free to send patches, to open bugs, etc.
   - Hi-Res
   - Multicolor
   - Extended Color Mode
+- Foreground color modes:
+  - Global
+  - One Per Tile
+  - One Per Char (per-cell `$D800` Color RAM)
 - Char editing:
   - Cut, Copy & Paste
   - Clear
@@ -31,11 +35,13 @@ Tailored for my own needs, but feel free to send patches, to open bugs, etc.
   - Custom Distance in chars between tiles
 - Map support:
   - Multiple maps (levels/rooms) per project (`.vchar64proj` v5), sharing one charset and tile properties
+  - Per-map `$D800` char color planes in `.vchar64proj` v5
   - Export all maps or only the active map
 - Imports CharPad 1.8 and 2.0 projects
 - Imports Koala image files: [Demo Video](https://www.youtube.com/watch?v=wIBTINBCngs)
-- Imports VICE snapshot images
-- Exports to Assembly, C (`const uint8_t[]`), Raw, PRG, and PNG
+- Imports VICE snapshot images (including `$D800` Color RAM)
+- Imports raw binary charset, map, and tile/char color dumps
+- Exports Charset, Map, Tile Colors, and Char Colors to Assembly, C (`const uint8_t[]`), Raw, PRG, and PNG
 - Emulates different palettes: Pepto, VICE, Colodore, Frodo, CCS64, etc.
 - Live Preview mode:
   - [TCP/IP server](https://github.com/ricardoquesada/vchar64/blob/master/server/README.md) support. [Demo Video](https://www.youtube.com/watch?v=yNCK_wZbo40)
@@ -46,7 +52,6 @@ Tailored for my own needs, but feel free to send patches, to open bugs, etc.
 In no particular order:
 
 - Convert to PETSCII
-- Tile: add Color Per Char (currently it supports Color Per Tile or Global)
 - Tile: arbitrary composition of tiles
 - Character / Tile animation support
 - Sprite
