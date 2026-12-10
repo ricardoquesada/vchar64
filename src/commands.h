@@ -32,8 +32,10 @@ limitations under the License.
 #include <vector>
 
 #include <QList>
+#include <QObject>
 #include <QPoint>
 #include <QSize>
+#include <QString>
 #include <QUndoCommand>
 
 #include "state.h"
@@ -84,7 +86,8 @@ private:
  * For `CHARS` and `TILES`, snapshots the full `2,304`-byte `CharsetColorSnapshot`
  * before pasting so `undo()` restores both glyph bytes and `_tileColors` intact.
  * For `MAP`, captures a tight `MapRegionPatch` covering only the destination
- * sub-grid intersected with `_mapSize`.
+ * sub-grid intersected with `_mapSize`, and records `_mapIndex` so `undo()`/`redo()`
+ * switch back to the edited map.
  */
 class PasteCommand : public QUndoCommand {
 public:
@@ -100,6 +103,7 @@ public:
 private:
     State* _state;
     int _offset;
+    int _mapIndex = 0;
     State::CopyRange _copyRange;
     std::vector<uint8_t> _copyBuffer;
     CharsetColorSnapshot _beforeChars { };
@@ -113,7 +117,8 @@ private:
  * Uses `CharsetColorSnapshot` (instead of a zero-filled `PasteCommand` buffer) for
  * `CHARS`/`TILES` so cutting glyphs zeroes only `_charset` bytes without wiping
  * `_tileColors` entries to `0x00` (Black, Hi-Res) and without `std::back_inserter`
- * memory growth across repeated redo cycles.
+ * memory growth across repeated redo cycles. For `MAP`, targets the `_mapIndex`
+ * active at construction on both `undo()` and `redo()`.
  */
 class CutCommand : public QUndoCommand {
 public:
@@ -127,6 +132,7 @@ public:
 private:
     State* _state;
     int _offset = 0;
+    int _mapIndex = 0;
     State::CopyRange _copyRange;
     CharsetColorSnapshot _beforeChars { };
     MapRegionPatch _beforeMap { };
@@ -359,7 +365,7 @@ private:
 
 using SetForegroundColorModeCommand = SetForegroundColorMode;
 
-/** @brief Resizes the map grid while snapshotting `_oldMap` so `undo()` recovers cropped cells. */
+/** @brief Resizes all project maps while lazily snapshotting `_oldMaps` so `undo()` recovers cropped cells. */
 class SetMapSizeCommand : public QUndoCommand {
 public:
     SetMapSizeCommand(State* state, const QSize& mapSize, QUndoCommand* parent = nullptr);
@@ -369,8 +375,9 @@ public:
 private:
     State* _state;
     QSize _new;
-    QSize _old;
-    std::vector<uint8_t> _oldMap;
+    QSize _old { };
+    std::vector<State::MapBuffer> _oldMaps;
+    bool _captured = false;
 };
 
 using ResizeMapCommand = SetMapSizeCommand;
@@ -378,8 +385,9 @@ using ResizeMapCommand = SetMapSizeCommand;
 /**
  * @brief Flood-fills a 4-connected map region while preserving non-filled interior obstacles on `undo()`.
  *
- * Captures `MapRegionPatch` over `_plan.bounds` *before* writing `_tileIdx` into `_plan.coords`.
- * Restoring `_before` on `undo()` preserves any interior wall tiles or enclosed pockets inside
+ * Captures `MapRegionPatch` over `_plan.bounds` on `_mapIndex` *before* writing
+ * `_tileIdx` into `_plan.coords`. Restoring `_before` on `undo()` switches back to
+ * `_mapIndex` and preserves any interior wall tiles or enclosed pockets inside
  * the bounding box that had a different tile index than the flood-fill target.
  */
 class FillMapCommand : public QUndoCommand {
@@ -399,6 +407,7 @@ public:
 
 private:
     State* _state;
+    int _mapIndex = 0;
     QPoint _coord { };
     uint8_t _tileIdx = 0U;
     State::FloodFillPlan _plan { };
@@ -410,10 +419,10 @@ private:
 /**
  * @brief Paints one or more map cells during click or continuous brush-drag strokes.
  *
- * When consecutive drag steps coalesce in `mergeWith()`, `_before` expands to the
- * union bounding box by sampling current `_state->map()` first and overlaying the
- * already-captured `_before` (`b1`) on top, ensuring cells painted earlier in the
- * same stroke retain their true pre-stroke tile indices.
+ * When consecutive drag steps on the same `_mapIndex` coalesce in `mergeWith()`,
+ * `_before` expands to the union bounding box by sampling current `_state->mapAt(_mapIndex)`
+ * first and overlaying the already-captured `_before` (`b1`) on top, ensuring cells
+ * painted earlier in the same stroke retain their true pre-stroke tile indices.
  */
 class PaintMapCommand : public QUndoCommand {
 public:
@@ -430,6 +439,7 @@ public:
 
 private:
     State* _state;
+    int _mapIndex = 0;
     uint8_t _tileIdx;
     bool _mergeable;
     QList<QPoint> _points;
@@ -438,7 +448,7 @@ private:
     bool _captured = false;
 };
 
-/** @brief Fills the entire map with `tileIdx` after snapshotting `_oldMap` for `undo()`. */
+/** @brief Fills the entire active map with `tileIdx` after snapshotting `_oldMap` for `undo()`. */
 class ClearMapCommand : public QUndoCommand {
 public:
     ClearMapCommand(State* state, int tileIdx, QUndoCommand* parent = nullptr);
@@ -447,8 +457,47 @@ public:
 
 private:
     State* _state;
+    int _mapIndex = 0;
     int _tileIdx;
     std::vector<uint8_t> _oldMap;
     QSize _mapSize { };
+    bool _captured = false;
+};
+
+/** @brief Appends a blank map or inserts a duplicated map at `_insertIndex`, restoring `_previousMapIndex` on `undo()`. */
+class AddMapCommand : public QUndoCommand {
+public:
+    /** @brief Creates a command that appends a blank zero-filled map at the end of `_maps`. */
+    explicit AddMapCommand(State* state, QUndoCommand* parent = nullptr);
+    /** @brief Creates a command that inserts `initialMap` at `insertIndex` (used for map duplication). */
+    AddMapCommand(
+        State* state,
+        int insertIndex,
+        State::MapBuffer initialMap,
+        const QString& text,
+        QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    int _insertIndex = -1;
+    int _previousMapIndex = 0;
+    State::MapBuffer _initialMap;
+    bool _isDuplicate = false;
+    bool _captured = false;
+};
+
+/** @brief Deletes the active map after lazily snapshotting `_oldMap`, restoring it at `_mapIndex` on `undo()`. */
+class DeleteMapCommand : public QUndoCommand {
+public:
+    explicit DeleteMapCommand(State* state, QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    int _mapIndex = 0;
+    State::MapBuffer _oldMap;
     bool _captured = false;
 };

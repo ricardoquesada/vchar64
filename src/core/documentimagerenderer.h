@@ -49,7 +49,15 @@ public:
     [[nodiscard]] static QImage renderTileset(const State& state, bool transparentBackground = false);
 
     /**
-     * @brief Renders the full 2D level map at `(mapWidth * tw * 8) x (mapHeight * th * 8)` pixels.
+     * @brief Renders map `mapIndex` at `(mapWidth * tw * 8) x (mapHeight * th * 8)` pixels.
+     * @param state Source document providing map cells, tileset geometry, and VIC-II pens.
+     * @param mapIndex Zero-based index of the map to rasterize.
+     * @param transparentBackground When `true`, background pen pixels emit `alpha == 0`.
+     */
+    [[nodiscard]] static QImage renderMap(const State& state, int mapIndex, bool transparentBackground = false);
+
+    /**
+     * @brief Renders the active map at `(mapWidth * tw * 8) x (mapHeight * th * 8)` pixels.
      * @param state Source document providing map cells, tileset geometry, and VIC-II pens.
      * @param transparentBackground When `true`, background pen pixels emit `alpha == 0`.
      */

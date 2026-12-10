@@ -278,6 +278,7 @@ PasteCommand::PasteCommand(
     : QUndoCommand(parent)
     , _state(state)
     , _offset(offset)
+    , _mapIndex(state->getMapIndex())
     , _copyRange(copy_range)
 {
     if (copy_range.type == State::CopyRange::CHARS || copy_range.type == State::CopyRange::TILES) {
@@ -303,6 +304,9 @@ void PasteCommand::undo()
     }
 
     if (_copyRange.type == State::CopyRange::MAP) {
+        // Switch back to the edited map before restoring its patch; CHARS and
+        // TILES edits share one charset and must never switch active maps.
+        _state->_setMapIndex(_mapIndex);
         _state->restoreMapPatch(_beforeMap);
     } else {
         _state->restoreCharsetAndColors(_beforeChars.charset, _beforeChars.tileColors);
@@ -312,6 +316,8 @@ void PasteCommand::undo()
 void PasteCommand::redo()
 {
     if (_copyRange.type == State::CopyRange::MAP) {
+        // Target the map that was active when this paste command was created.
+        _state->_setMapIndex(_mapIndex);
         if (!_captured) {
             const QRect affected = ComputeClippedMapRect(
                 _state->mapSize(),
@@ -341,6 +347,7 @@ CutCommand::CutCommand(
     QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
+    , _mapIndex(state->getMapIndex())
     , _copyRange(copy_range)
 {
     if (_copyRange.type == State::CopyRange::TILES && _copyRange.tileProperties.interleaved == 1) {
@@ -362,6 +369,9 @@ void CutCommand::undo()
     }
 
     if (_copyRange.type == State::CopyRange::MAP) {
+        // Switch back to the edited map before restoring its patch; CHARS and
+        // TILES edits share one charset and must never switch active maps.
+        _state->_setMapIndex(_mapIndex);
         _state->restoreMapPatch(_beforeMap);
     } else {
         _state->restoreCharsetAndColors(_beforeChars.charset, _beforeChars.tileColors);
@@ -371,6 +381,8 @@ void CutCommand::undo()
 void CutCommand::redo()
 {
     if (_copyRange.type == State::CopyRange::MAP) {
+        // Target the map that was active when this cut command was created.
+        _state->_setMapIndex(_mapIndex);
         const QRect affected = ComputeClippedMapRect(
             _state->mapSize(),
             _offset,
@@ -764,8 +776,6 @@ SetMapSizeCommand::SetMapSizeCommand(State* state, const QSize& map_size, QUndoC
     : QUndoCommand(parent)
     , _state(state)
     , _new(map_size)
-    , _old(state->getMapSize())
-    , _oldMap(state->getMapBuffer())
 {
     setText(QObject::tr("Map Size %1x%2")
             .arg(map_size.width())
@@ -774,12 +784,20 @@ SetMapSizeCommand::SetMapSizeCommand(State* state, const QSize& map_size, QUndoC
 
 void SetMapSizeCommand::undo()
 {
-    _state->_setMapSize(_old);
-    _state->_setMap(_oldMap, _old);
+    if (_captured) {
+        // Atomically restore all map buffers and dimensions in a single pass.
+        _state->_restoreMaps(_oldMaps, _old);
+    }
 }
 
 void SetMapSizeCommand::redo()
 {
+    if (!_captured) {
+        // Lazily snapshot every map buffer on initial redo() before cropping.
+        _old = _state->getMapSize();
+        _oldMaps = _state->maps();
+        _captured = true;
+    }
     _state->_setMapSize(_new);
 }
 
@@ -790,6 +808,7 @@ FillMapCommand::FillMapCommand(
     QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
+    , _mapIndex(state->getMapIndex())
     , _coord(coord)
     , _tileIdx(static_cast<uint8_t>(static_cast<unsigned int>(tile_index) & 0xFFU))
 {
@@ -803,6 +822,7 @@ FillMapCommand::FillMapCommand(
     QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
+    , _mapIndex(state->getMapIndex())
     , _tileIdx(replacement_tile)
     , _plan(std::move(plan))
     , _planReady(true)
@@ -813,12 +833,15 @@ FillMapCommand::FillMapCommand(
 void FillMapCommand::undo()
 {
     if (_captured && !_before.bounds.isEmpty()) {
+        _state->_setMapIndex(_mapIndex);
         _state->restoreMapPatch(_before);
     }
 }
 
 void FillMapCommand::redo()
 {
+    _state->_setMapIndex(_mapIndex);
+
     if (!_planReady) {
         if (_state->isValidMapCoord(_coord)) {
             const size_t start_index = static_cast<size_t>(_coord.y())
@@ -834,7 +857,7 @@ void FillMapCommand::redo()
         return;
     }
 
-    // Capture _before from the untouched _map BEFORE writing _plan.coords so
+    // Capture _before from the untouched active map BEFORE writing _plan.coords so
     // pre-existing _tileIdx obstacle walls and enclosed pockets inside
     // _plan.bounds remain bit-exact across undo()/redo().
     if (!_captured) {
@@ -853,6 +876,7 @@ PaintMapCommand::PaintMapCommand(
     QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
+    , _mapIndex(state->getMapIndex())
     , _tileIdx(static_cast<uint8_t>(static_cast<unsigned int>(tile_index) & 0xFFU))
     , _mergeable(mergeable)
     , _mapSize(state->getMapSize())
@@ -864,12 +888,15 @@ PaintMapCommand::PaintMapCommand(
 void PaintMapCommand::undo()
 {
     if (_captured && !_before.bounds.isEmpty()) {
+        _state->_setMapIndex(_mapIndex);
         _state->restoreMapPatch(_before);
     }
 }
 
 void PaintMapCommand::redo()
 {
+    _state->_setMapIndex(_mapIndex);
+
     if (!_captured && !_points.isEmpty() && _state->isValidMapCoord(_points.first())) {
         _before = _state->captureMapPatch(QRect(_points.first(), QSize(1, 1)));
         _captured = true;
@@ -885,8 +912,10 @@ bool PaintMapCommand::mergeWith(const QUndoCommand* other)
     }
 
     const PaintMapCommand* const other_cmd = dynamic_cast<const PaintMapCommand*>(other);
+    // Never coalesce drag strokes across different maps, tiles, or sizes.
     if (other_cmd == nullptr
         || _state != other_cmd->_state
+        || _mapIndex != other_cmd->_mapIndex
         || _tileIdx != other_cmd->_tileIdx
         || !other_cmd->_mergeable
         || _mapSize != other_cmd->_mapSize
@@ -894,7 +923,7 @@ bool PaintMapCommand::mergeWith(const QUndoCommand* other)
         return false;
     }
 
-    MergeBeforePatch(_state->map(), _mapSize, other_cmd->_before, _before, _captured);
+    MergeBeforePatch(_state->mapAt(_mapIndex), _mapSize, other_cmd->_before, _before, _captured);
     _points.append(other_cmd->_points);
     return true;
 }
@@ -902,6 +931,7 @@ bool PaintMapCommand::mergeWith(const QUndoCommand* other)
 ClearMapCommand::ClearMapCommand(State* state, int tile_index, QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
+    , _mapIndex(state->getMapIndex())
     , _tileIdx(tile_index)
 {
     setText(QObject::tr("Map Clear"));
@@ -910,16 +940,100 @@ ClearMapCommand::ClearMapCommand(State* state, int tile_index, QUndoCommand* par
 void ClearMapCommand::undo()
 {
     if (_captured) {
+        _state->_setMapIndex(_mapIndex);
         _state->_setMap(_oldMap, _mapSize);
     }
 }
 
 void ClearMapCommand::redo()
 {
+    _state->_setMapIndex(_mapIndex);
     if (!_captured) {
         _mapSize = _state->getMapSize();
         _oldMap = _state->getMapBuffer();
         _captured = true;
     }
     _state->_mapClear(_tileIdx);
+}
+
+AddMapCommand::AddMapCommand(State* state, QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+{
+    setText(QObject::tr("Add Map"));
+}
+
+AddMapCommand::AddMapCommand(
+    State* state,
+    int insert_index,
+    State::MapBuffer initial_map,
+    const QString& text,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _insertIndex(insert_index)
+    , _initialMap(std::move(initial_map))
+    , _isDuplicate(true)
+{
+    setText(text);
+}
+
+void AddMapCommand::undo()
+{
+    if (_captured) {
+        // Remove the inserted map and restore the previously viewed map index.
+        _state->_mapDelete(_insertIndex, _previousMapIndex);
+    }
+}
+
+void AddMapCommand::redo()
+{
+    if (!_captured) {
+        if (!_state->canAddMap()) {
+            return;
+        }
+        // Record the caller's active map so undo() returns to it instead of
+        // jumping to the end of the map list.
+        _previousMapIndex = _state->getMapIndex();
+        if (!_isDuplicate) {
+            _insertIndex = _state->getMapCount();
+            const QSize map_size = _state->getMapSize();
+            const size_t cell_count = static_cast<size_t>(map_size.width())
+                * static_cast<size_t>(map_size.height());
+            _initialMap.assign(cell_count, 0U);
+        } else {
+            _insertIndex = std::clamp(_insertIndex, 0, _state->getMapCount());
+        }
+        _captured = true;
+    }
+    _state->_mapInsert(_insertIndex, _initialMap);
+}
+
+DeleteMapCommand::DeleteMapCommand(State* state, QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _mapIndex(state->getMapIndex())
+{
+    setText(QObject::tr("Delete Map #%1").arg(_mapIndex + 1));
+}
+
+void DeleteMapCommand::undo()
+{
+    if (_captured) {
+        _state->_mapInsert(_mapIndex, _oldMap);
+    }
+}
+
+void DeleteMapCommand::redo()
+{
+    if (!_captured) {
+        if (_state->getMapCount() <= 1) {
+            return;
+        }
+        // Snapshot the deleted map once so undo() can reinsert it at _mapIndex.
+        _mapIndex = std::clamp(_mapIndex, 0, _state->getMapCount() - 1);
+        _oldMap = _state->mapAt(_mapIndex);
+        _captured = true;
+    }
+    _state->_mapDelete(_mapIndex);
 }

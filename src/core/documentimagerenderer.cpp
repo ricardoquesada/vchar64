@@ -205,7 +205,7 @@ QImage DocumentImageRenderer::renderTileset(const State& state, bool transparent
     return image;
 }
 
-QImage DocumentImageRenderer::renderMap(const State& state, bool transparent_background)
+QImage DocumentImageRenderer::renderMap(const State& state, int map_index, bool transparent_background)
 {
     const QSize map_size = state.getMapSize();
     const int map_width = std::max(1, map_size.width());
@@ -223,7 +223,7 @@ QImage DocumentImageRenderer::renderMap(const State& state, bool transparent_bac
 
     for (int map_y = 0; map_y < map_height; ++map_y) {
         for (int map_x = 0; map_x < map_width; ++map_x) {
-            const int tile_index = state.getTileIndexFromMap(QPoint(map_x, map_y));
+            const int tile_index = state.getTileIndexFromMap(map_index, QPoint(map_x, map_y));
             DrawTileToImage(
                 state,
                 image,
@@ -237,4 +237,9 @@ QImage DocumentImageRenderer::renderMap(const State& state, bool transparent_bac
         }
     }
     return image;
+}
+
+QImage DocumentImageRenderer::renderMap(const State& state, bool transparent_background)
+{
+    return renderMap(state, state.getMapIndex(), transparent_background);
 }

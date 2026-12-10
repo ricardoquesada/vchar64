@@ -46,7 +46,7 @@ void ActiveDocumentRelay::setActiveState(State* next_state)
         return;
     }
 
-    _activeConnections.reserve(19);
+    _activeConnections.reserve(20);
 
     _activeConnections.push_back(
         connect(next_state, &State::fileLoaded, this, &ActiveDocumentRelay::fileLoaded));
@@ -76,6 +76,8 @@ void ActiveDocumentRelay::setActiveState(State* next_state)
         connect(next_state, &State::charIndexUpdated, this, &ActiveDocumentRelay::charIndexUpdated));
     _activeConnections.push_back(
         connect(next_state, &State::tileIndexUpdated, this, &ActiveDocumentRelay::tileIndexUpdated));
+    _activeConnections.push_back(
+        connect(next_state, &State::mapIndexUpdated, this, &ActiveDocumentRelay::mapIndexUpdated));
 
     if (QUndoStack* undo_stack = next_state->getUndoStack()) {
         _activeConnections.push_back(

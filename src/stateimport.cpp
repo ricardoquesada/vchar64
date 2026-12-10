@@ -361,11 +361,13 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
             QStringLiteral("Failed to open VChar64 project device for reading"));
     }
 
-    const qint64 remaining = device.size() - device.pos();
-    if (remaining < static_cast<qint64>(sizeof(VChar64Header))) {
-        return vchar64::Result<vchar64::ImportReport>::err(
-            vchar64::ErrorCode::FileTooSmall,
-            QStringLiteral("VChar64 file smaller than 32-byte header (%1 bytes)").arg(remaining));
+    if (!device.isSequential()) {
+        const qint64 remaining = device.size() - device.pos();
+        if (remaining < static_cast<qint64>(sizeof(VChar64Header))) {
+            return vchar64::Result<vchar64::ImportReport>::err(
+                vchar64::ErrorCode::FileTooSmall,
+                QStringLiteral("VChar64 file smaller than 32-byte header (%1 bytes)").arg(remaining));
+        }
     }
 
     VChar64Header header { };
@@ -381,7 +383,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
             QStringLiteral("Missing 'VChar' magic header"));
     }
 
-    if (header.version < 1U || header.version > 4U) {
+    if (header.version < 1U || header.version > 5U) {
         return vchar64::Result<vchar64::ImportReport>::err(
             vchar64::ErrorCode::UnsupportedVersion,
             QStringLiteral("Unsupported VChar64 version %1").arg(header.version));
@@ -392,6 +394,17 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
         return vchar64::Result<vchar64::ImportReport>::err(
             vchar64::ErrorCode::HeaderOutOfBounds,
             QStringLiteral("Invalid VChar64 character mode %1").arg(header.vic_res));
+    }
+
+    // Legacy v1..v4 files ignore byte 31 (num_maps) and always contain 1 map.
+    uint8_t num_maps = 1U;
+    if (header.version >= 5U) {
+        if (header.num_maps == 0U) {
+            return vchar64::Result<vchar64::ImportReport>::err(
+                vchar64::ErrorCode::HeaderOutOfBounds,
+                QStringLiteral("Invalid VChar64 map count 0 in v5 header"));
+        }
+        num_maps = header.num_maps;
     }
 
     const int tile_width = static_cast<int>(header.tile_width);
@@ -426,9 +439,11 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
     State::TileColorsBuffer staged_colors { };
     staged_colors.fill(State::TILE_COLORS_DEFAULT);
     QSize staged_map_size(40, 25);
-    std::vector<uint8_t> staged_map = (state.mapSize() == QSize(40, 25) && state.map().size() == 40U * 25U)
-        ? state.map()
-        : std::vector<uint8_t>(40U * 25U, 0x20U);
+    std::vector<State::MapBuffer> staged_maps;
+    staged_maps.emplace_back(
+        (state.mapSize() == QSize(40, 25) && state.map().size() == 40U * 25U)
+            ? state.map()
+            : State::MapBuffer(40U * 25U, 0x20U));
 
     if (header.version >= 2U) {
         if (header.color_mode > 1U) {
@@ -451,11 +466,18 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                     .arg(map_height));
         }
 
-        const size_t map_cell_count = static_cast<size_t>(map_width) * static_cast<size_t>(map_height);
-        if (map_cell_count > State::kMaxMapCells) {
+        const uint64_t map_cell_count = static_cast<uint64_t>(map_width) * static_cast<uint64_t>(map_height);
+        if (map_cell_count > static_cast<uint64_t>(State::kMaxMapCells)) {
             return vchar64::Result<vchar64::ImportReport>::err(
                 vchar64::ErrorCode::InvalidDimensions,
                 QStringLiteral("VChar64 map cell count exceeds maximum"));
+        }
+
+        const uint64_t total_map_bytes = static_cast<uint64_t>(num_maps) * map_cell_count;
+        if (total_map_bytes > static_cast<uint64_t>(State::kMaxTotalMapCells)) {
+            return vchar64::Result<vchar64::ImportReport>::err(
+                vchar64::ErrorCode::InvalidDimensions,
+                QStringLiteral("VChar64 aggregate map cell count exceeds maximum"));
         }
 
         if (!ReadExactBytes(device, staged_colors.data(), static_cast<qint64>(staged_colors.size()))) {
@@ -468,14 +490,32 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
             color_entry &= 0x0FU;
         }
 
-        staged_map_size = QSize(map_width, map_height);
-        staged_map.assign(map_cell_count, 0U);
-        if (!ReadExactBytes(device, staged_map.data(), static_cast<qint64>(map_cell_count))) {
-            return vchar64::Result<vchar64::ImportReport>::err(
-                vchar64::ErrorCode::FileReadFailed,
-                QStringLiteral("Truncated VChar64 map payload"));
+        // Verify remaining device bytes before allocating staged_maps so a
+        // crafted 32-byte header cannot trigger multi-gigabyte allocations.
+        if (!device.isSequential()) {
+            const qint64 map_bytes_available = device.size() - device.pos();
+            if (map_bytes_available < static_cast<qint64>(total_map_bytes)) {
+                return vchar64::Result<vchar64::ImportReport>::err(
+                    vchar64::ErrorCode::FileReadFailed,
+                    QStringLiteral("Truncated VChar64 map payload"));
+            }
         }
-        bytes_consumed += static_cast<qint64>(map_cell_count);
+
+        staged_map_size = QSize(map_width, map_height);
+        staged_maps.clear();
+        staged_maps.reserve(static_cast<size_t>(num_maps));
+        const size_t per_map_bytes = static_cast<size_t>(map_cell_count);
+        const qint64 per_map_qint64 = static_cast<qint64>(map_cell_count);
+        for (uint8_t map_idx = 0U; map_idx < num_maps; ++map_idx) {
+            State::MapBuffer map_buf(per_map_bytes, 0U);
+            if (!ReadExactBytes(device, map_buf.data(), per_map_qint64)) {
+                return vchar64::Result<vchar64::ImportReport>::err(
+                    vchar64::ErrorCode::FileReadFailed,
+                    QStringLiteral("Truncated VChar64 map payload"));
+            }
+            staged_maps.push_back(std::move(map_buf));
+            bytes_consumed += per_map_qint64;
+        }
     }
 
     State::ExportProperties staged_export_props { };
@@ -492,9 +532,12 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
         staged_export_props.addresses[1] = qFromLittleEndian<quint16>(header.address_map);
         staged_export_props.addresses[2] = qFromLittleEndian<quint16>(header.address_attribs);
         staged_export_props.format = static_cast<State::ExportFormat>(header.export_format);
-        const uint8_t valid_feature_mask = header.version >= 4U
-            ? static_cast<uint8_t>(State::EXPORT_FEATURE_VALID_MASK)
-            : static_cast<uint8_t>(State::EXPORT_FEATURE_ALL);
+        uint8_t valid_feature_mask = static_cast<uint8_t>(State::EXPORT_FEATURE_ALL);
+        if (header.version >= 5U) {
+            valid_feature_mask = static_cast<uint8_t>(State::EXPORT_FEATURE_VALID_MASK);
+        } else if (header.version == 4U) {
+            valid_feature_mask = static_cast<uint8_t>(State::EXPORT_FEATURE_V4_VALID_MASK);
+        }
         staged_export_props.features = static_cast<uint8_t>(
             header.export_features & valid_feature_mask);
 
@@ -514,7 +557,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
             staged_charset,
             staged_colors,
             staged_map_size,
-            std::move(staged_map))) {
+            std::move(staged_maps))) {
         return vchar64::Result<vchar64::ImportReport>::err(
             vchar64::ErrorCode::InvalidDimensions,
             QStringLiteral("Failed to commit VChar64 buffers into State"));

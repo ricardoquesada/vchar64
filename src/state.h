@@ -24,11 +24,11 @@ limitations under the License.
  *   (`64` unique glyphs / `512` bytes in Extended Color Mode).
  * - **Tile Colors (`_tileColors`):** Fixed `256`-byte 4-bit Color RAM (`$D800`
  *   nibble semantics where bit 3 gates per-tile Multicolor decoding).
- * - **Map (`_map`):** Dynamically sized (`1..4096 x 1..4096`) tile-index grid.
+ * - **Maps (`_maps`):** 1..255 shared-dimension (`1..4096 x 1..4096`) tile-index grids.
  *
  * All interactive edits route through `QUndoCommand` friends onto `_undoStack`,
  * while binary importers and preview dialogs mutate validated state directly via
- * `*Direct`, `assignImportedBuffers()`, and `replaceMap()`.
+ * `*Direct`, `assignImportedBuffers()`, `replaceMap()`, and `replaceMaps()`.
  */
 
 #pragma once
@@ -71,6 +71,8 @@ class SetForegroundColorMode;
 class ClearMapCommand;
 class PaintMapCommand;
 class FillMapCommand;
+class AddMapCommand;
+class DeleteMapCommand;
 
 /**
  * @brief Headless VIC-II / C64 character, tile, color, and map document model.
@@ -106,6 +108,8 @@ class State : public QObject {
     friend class ClearMapCommand;
     friend class PaintMapCommand;
     friend class FillMapCommand;
+    friend class AddMapCommand;
+    friend class DeleteMapCommand;
 
 public:
     /** @brief Size in bytes of one 256-glyph C64 character set (`256 * 8 = 2,048`). */
@@ -126,8 +130,12 @@ public:
 
     /** @brief Hard upper bound on map width or height (`4,096` cells) to prevent OOM allocations. */
     static constexpr int kMaxMapDim = 4096;
-    /** @brief Maximum total map cell count (`4,096 * 4,096 = 16,777,216` bytes). */
+    /** @brief Maximum total cell count per single map (`4,096 * 4,096 = 16,777,216` bytes). */
     static constexpr size_t kMaxMapCells = 4096ULL * 4096ULL;
+    /** @brief Maximum number of maps (levels/rooms) per project (`255`). */
+    static constexpr int kMaxMaps = 255;
+    /** @brief Maximum aggregate map cells across all maps (`64 MiB = 67,108,864` bytes). */
+    static constexpr size_t kMaxTotalMapCells = 64ULL * 1024ULL * 1024ULL;
     /** @brief Maximum depth of `_undoStack` (`128` commands) to bound snapshot memory per document. */
     static constexpr int kDefaultUndoLimit = 128;
 
@@ -188,10 +196,12 @@ public:
         EXPORT_FEATURE_CHARSET = 1 << 0,
         EXPORT_FEATURE_MAP = 1 << 1,
         EXPORT_FEATURE_COLORS = 1 << 2,
-        EXPORT_FEATURE_ECM_FULL_CHARSET = 1 << 3,
+        EXPORT_FEATURE_ECM_FULL_CHARSET = 1 << 3, /**< Export all 256 ECM chars instead of the active 64. */
+        EXPORT_FEATURE_CURRENT_MAP_ONLY = 1 << 4, /**< Export only the active map instead of all project maps. */
 
         EXPORT_FEATURE_ALL = (EXPORT_FEATURE_CHARSET | EXPORT_FEATURE_MAP | EXPORT_FEATURE_COLORS),
-        EXPORT_FEATURE_VALID_MASK = (EXPORT_FEATURE_ALL | EXPORT_FEATURE_ECM_FULL_CHARSET)
+        EXPORT_FEATURE_V4_VALID_MASK = (EXPORT_FEATURE_ALL | EXPORT_FEATURE_ECM_FULL_CHARSET), /**< Legacy v4 export-feature mask. */
+        EXPORT_FEATURE_VALID_MASK = (EXPORT_FEATURE_V4_VALID_MASK | EXPORT_FEATURE_CURRENT_MAP_ONLY) /**< Full v5 export-feature mask. */
     };
 
     /** @brief Target file encoding for binary and source-code asset exports. */
@@ -323,7 +333,7 @@ public:
 
     /** @brief Auto-detects format by extension (`.vchar64proj`, `.ctm`, `.prg`/`.64c`, or raw) and loads `filename`. */
     vchar64::Result<vchar64::ImportReport> openFile(const QString& filename);
-    /** @brief Atomically writes a v3 (Hi-Res/Multicolor) or v4 (Extended Color Mode) `.vchar64proj` project file to `filename` and marks `_undoStack` clean. */
+    /** @brief Atomically writes a v5 `.vchar64proj` project file (1..255 maps, Hi-Res/Multicolor/ECM) to `filename` and marks `_undoStack` clean. */
     vchar64::Result<void> saveProject(const QString& filename);
     /** @brief Exports selected sections (`CHARSET`, `MAP`, `COLORS`) as raw headerless binary files. */
     vchar64::Result<void> exportRaw(const QString& filename, const ExportProperties& properties);
@@ -333,12 +343,18 @@ public:
     vchar64::Result<void> exportAsm(const QString& filename, const ExportProperties& properties);
     /** @brief Exports selected sections into a single ISO C17 `.c` source file (`const uint8_t <id>[<N>]`). */
     vchar64::Result<void> exportC(const QString& filename, const ExportProperties& properties);
-    /** @brief Renders and atomically saves the tileset and/or map as PNG image(s). */
+    /**
+     * @brief Renders and atomically saves the tileset and/or map(s) as PNG image(s).
+     *
+     * When `exportAllMaps` is `true` and multiple maps exist, writes one `-mapNN.png`
+     * file per map; otherwise writes a single `-map.png` for the active map.
+     */
     vchar64::Result<void> exportPNG(
         const QString& filename,
         bool exportTileset = true,
         bool exportMap = true,
-        bool transparentBackground = true);
+        bool transparentBackground = true,
+        bool exportAllMaps = true);
     /** @brief Re-runs the most recent export using `_exportedFilename` and `_exportProperties`. */
     vchar64::Result<void> export_();
     /**
@@ -363,6 +379,8 @@ public:
 
     /** @brief Inserts `-charset`, `-map`, or `-colors` before the file extension when exporting multi-file formats. */
     [[nodiscard]] static QString filenameFixSuffix(const QString& filename, ExportFeature suffix);
+    /** @brief Inserts `-map` (when `mapCount <= 1`) or zero-padded `-map01`..`-map255` before the file extension. */
+    [[nodiscard]] static QString mapFilenameFixSuffix(const QString& filename, int mapIndex, int mapCount);
 
     /**
      * @brief Resolves the C64 color index (`0..15`, or `0..7` for Multicolor `PEN_FOREGROUND`) for `pen` on `tileIdx`.
@@ -443,9 +461,23 @@ public:
     void setMapSize(const QSize& mapSize);
     [[nodiscard]] const QSize& getMapSize() const noexcept { return _mapSize; }
     [[nodiscard]] const QSize& mapSize() const noexcept { return _mapSize; }
+    /** @brief Returns true if adding another map respects `kMaxMaps` and `kMaxTotalMapCells`. */
+    [[nodiscard]] bool canAddMap() const noexcept;
+    /** @brief Returns true if resizing all maps to `mapSize` respects `kMaxMapDim`, `kMaxMapCells`, and `kMaxTotalMapCells`. */
+    [[nodiscard]] bool canResizeMapsTo(const QSize& mapSize) const noexcept;
 
     [[nodiscard]] bool isValidMapCoord(const QPoint& pt) const noexcept;
+    /** @brief Returns the clamped tile index at `mapCoord` in `mapIndex` (`0` if out of bounds). */
+    [[nodiscard]] int getTileIndexFromMap(int mapIndex, const QPoint& mapCoord) const;
+    /** @brief Returns the clamped tile index at `mapCoord` in the active map (`0` if out of bounds). */
     [[nodiscard]] int getTileIndexFromMap(const QPoint& mapCoord) const;
+
+    /** @brief Pushes an undoable command appending a zero-filled map and selecting it. */
+    void mapAdd();
+    /** @brief Pushes an undoable command duplicating the active map immediately after `_mapIndex` and selecting it. */
+    void mapDuplicate();
+    /** @brief Pushes an undoable command deleting the active map (no-op if `getMapCount() <= 1`). */
+    void mapDelete();
 
     /**
      * @brief Computes a 4-connected flood-fill region via iterative breadth-first search (BFS).
@@ -485,26 +517,46 @@ public:
 
     [[nodiscard]] const CharsetBuffer& charset() const noexcept { return _charset; }
     [[nodiscard]] const CharsetBuffer& getCharsetBuffer() const noexcept { return _charset; }
-    [[nodiscard]] const MapBuffer& map() const noexcept { return _map; }
-    [[nodiscard]] const MapBuffer& getMapBuffer() const noexcept { return _map; }
+    [[nodiscard]] const MapBuffer& map() const noexcept { return _currentMap(); }
+    [[nodiscard]] const MapBuffer& getMapBuffer() const noexcept { return _currentMap(); }
+    /** @brief Returns all project map buffers (`1..kMaxMaps`) in tab order. */
+    [[nodiscard]] const std::vector<MapBuffer>& maps() const noexcept { return _maps; }
+    /** @brief Returns the map buffer at `mapIndex`, clamped to `[0, getMapCount() - 1]`. */
+    [[nodiscard]] const MapBuffer& mapAt(int mapIndex) const;
+    /** @brief Returns the zero-based index of the active map (`0..getMapCount() - 1`). */
+    [[nodiscard]] int getMapIndex() const noexcept { return _mapIndex; }
+    /** @brief Returns the total number of maps in the project (`1..kMaxMaps`). */
+    [[nodiscard]] int getMapCount() const noexcept { return static_cast<int>(_maps.size()); }
     [[nodiscard]] const TileColorsBuffer& tileColors() const noexcept { return _tileColors; }
     [[nodiscard]] const TileColorsBuffer& getTileColors() const noexcept { return _tileColors; }
 
     void resetCharsetBuffer() noexcept;
 
     /**
-     * @brief Atomically replaces `_charset`, `_tileColors`, `_mapSize`, and `_map` from validated importer buffers.
+     * @brief Atomically replaces `_charset`, `_tileColors`, `_mapSize`, and `_maps` from validated single-map buffers.
      *
-     * Rejects out-of-range dimensions (`<= 0`, `> kMaxMapDim`, or `mapCells.size() != W * H`)
-     * without mutating existing state. Masks every Color RAM entry to 4 bits (`& 0x0F`).
+     * Delegates to the multi-map overload, resetting `_maps` to 1 map and `_mapIndex = 0`.
      */
     [[nodiscard]] bool assignImportedBuffers(
         const CharsetBuffer& charsetBuf,
         const TileColorsBuffer& tileColorsBuf,
         const QSize& newMapSize,
         std::vector<uint8_t> mapCells);
-    /** @brief Replaces `_mapSize` and `_map` directly without pushing an undo command; returns `false` on dimension mismatch. */
+    /**
+     * @brief Atomically replaces `_charset`, `_tileColors`, `_mapSize`, and `_maps` from validated multi-map buffers.
+     *
+     * Rejects empty/oversized map counts (`1..kMaxMaps`), out-of-range dimensions (`1..kMaxMapDim`),
+     * mismatched buffer sizes, or aggregate totals exceeding `kMaxTotalMapCells` without mutating state.
+     */
+    [[nodiscard]] bool assignImportedBuffers(
+        const CharsetBuffer& charsetBuf,
+        const TileColorsBuffer& tileColorsBuf,
+        const QSize& newMapSize,
+        std::vector<MapBuffer> maps);
+    /** @brief Replaces `_mapSize` and `_maps` with a single map at index 0; returns `false` on dimension mismatch. */
     [[nodiscard]] bool replaceMap(const QSize& size, std::vector<uint8_t> cells);
+    /** @brief Replaces `_mapSize` and `_maps` with validated multi-map buffers at index 0; returns `false` on error. */
+    [[nodiscard]] bool replaceMaps(const QSize& size, std::vector<MapBuffer> maps);
     /** @brief Copies up to `CHAR_BUFFER_SIZE` bytes into `_charset` and zero-pads any trailing bytes. */
     void setCharsetBytes(const uint8_t* data, size_t byteCount) noexcept;
     /** @brief Copies up to `TILE_COLORS_BUFFER_SIZE` bytes into `_tileColors` (4-bit masked) and fills remainder with `TILE_COLORS_DEFAULT`. */
@@ -560,9 +612,9 @@ public:
     [[nodiscard]] int getCharIndex() const noexcept { return _charIndex; }
     [[nodiscard]] KeyboardMapping getKeyboardMapping() const noexcept { return _keyboardMapping; }
 
-    /** @brief Captures a clamped rectangular sub-grid of `_map` for undo restoration. */
+    /** @brief Captures a clamped rectangular sub-grid of `_currentMap()` for undo restoration. */
     [[nodiscard]] MapRegionPatch captureMapPatch(const QRect& bounds) const;
-    /** @brief Writes a previously captured `MapRegionPatch` back into `_map`. */
+    /** @brief Writes a previously captured `MapRegionPatch` back into `_currentMap()`. */
     void restoreMapPatch(const MapRegionPatch& patch);
     /** @brief Restores `_charset` and 4-bit-masked `_tileColors` from a pre-mutation snapshot. */
     void restoreCharsetAndColors(const CharsetBuffer& charsetBuf, const TileColorsBuffer& tileColorsBuf);
@@ -584,10 +636,14 @@ signals:
     void contentsChanged();
     void charIndexUpdated(int charIndex);
     void tileIndexUpdated(int tileIndex);
+    /** @brief Emitted when the active map index changes via view switch, map add/delete, or cross-map undo/redo. */
+    void mapIndexUpdated(int mapIndex);
 
 public slots:
     void setCharIndex(int charIndex);
     void setTileIndex(int tileIndex);
+    /** @brief Switches the active map to clamped `mapIndex` without pushing an undo command or marking modified. */
+    void setMapIndex(int mapIndex);
 
 protected:
     [[nodiscard]] uint8_t* mutableCharAtIndex(int charIndex);
@@ -596,8 +652,21 @@ protected:
 
     void setupDefaultMap();
 
+    /** @brief Returns a mutable reference to the active map buffer, clamped within `_maps`. */
+    [[nodiscard]] MapBuffer& _currentMap() noexcept;
+    /** @brief Returns a const reference to the active map buffer, clamped within `_maps`. */
+    [[nodiscard]] const MapBuffer& _currentMap() const noexcept;
+
     void _setCharIndex(int charIndex);
     void _setTileIndex(int tileIndex);
+    /** @brief Updates `_mapIndex` to clamped `mapIndex` and emits `mapIndexUpdated()` without triggering `mapContentUpdated()`. */
+    void _setMapIndex(int mapIndex);
+    /** @brief Removes map `mapIndex` (keeping at least one map), selects `nextMapIndex` (or `mapIndex`), and emits map/content signals once. */
+    void _mapDelete(int mapIndex, int nextMapIndex = -1);
+    /** @brief Inserts `map` at clamped `mapIndex` (within `kMaxMaps` and `kMaxTotalMapCells`), selects it, and emits map/content signals once. */
+    void _mapInsert(int mapIndex, const MapBuffer& map);
+    /** @brief Atomically restores all `_maps` and `_mapSize` for `SetMapSizeCommand::undo()` and emits size/content signals once. */
+    void _restoreMaps(const std::vector<MapBuffer>& maps, const QSize& size);
 
     void _pasteChars(int charIndex, const CopyRange& copyRange, const uint8_t* origBuffer);
     void _pasteTiles(int charIndex, const CopyRange& copyRange, const uint8_t* origBuffer);
@@ -634,7 +703,8 @@ protected:
 
     CharsetBuffer _charset { };
     TileColorsBuffer _tileColors { };
-    MapBuffer _map;
+    std::vector<MapBuffer> _maps; // 1..kMaxMaps shared-dimension map buffers.
+    int _mapIndex = 0; // Zero-based index of the active map in `_maps`.
     QSize _mapSize { 40, 25 };
 
     CharacterMode _characterMode = CHARACTER_MODE_HIRES;

@@ -27,6 +27,7 @@ limitations under the License.
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <vector>
 
 #include <QCoreApplication>
 #include <QFileDevice>
@@ -81,11 +82,36 @@ vchar64::Result<qint64> StateExport::saveVChar64(
     const QString& filename)
 {
     const QSize map_dims = state.mapSize();
+    const std::vector<State::MapBuffer>& maps = state.maps();
     if (map_dims.width() < 1 || map_dims.width() > State::kMaxMapDim
-        || map_dims.height() < 1 || map_dims.height() > State::kMaxMapDim) {
+        || map_dims.height() < 1 || map_dims.height() > State::kMaxMapDim
+        || maps.empty()
+        || maps.size() > static_cast<size_t>(State::kMaxMaps)) {
         return vchar64::Result<qint64>::err(
             vchar64::ErrorCode::InvalidDimensions,
-            QStringLiteral("Map dimensions out of exportable VChar64 range"));
+            QStringLiteral("Map dimensions or map count out of exportable VChar64 range"));
+    }
+
+    const uint64_t expected_map_bytes = static_cast<uint64_t>(map_dims.width()) * static_cast<uint64_t>(map_dims.height());
+    if (expected_map_bytes > static_cast<uint64_t>(State::kMaxMapCells)) {
+        return vchar64::Result<qint64>::err(
+            vchar64::ErrorCode::InvalidDimensions,
+            QStringLiteral("Map cell count exceeds exportable VChar64 maximum"));
+    }
+
+    const uint64_t total_map_bytes = static_cast<uint64_t>(maps.size()) * expected_map_bytes;
+    if (total_map_bytes > static_cast<uint64_t>(State::kMaxTotalMapCells)) {
+        return vchar64::Result<qint64>::err(
+            vchar64::ErrorCode::InvalidDimensions,
+            QStringLiteral("Aggregate map cell count exceeds exportable VChar64 maximum"));
+    }
+
+    for (const State::MapBuffer& map_buf : maps) {
+        if (static_cast<uint64_t>(map_buf.size()) != expected_map_bytes) {
+            return vchar64::Result<qint64>::err(
+                vchar64::ErrorCode::InvalidDimensions,
+                QStringLiteral("Map buffer length does not match project map dimensions"));
+        }
     }
 
     QSaveFile save_file(filename);
@@ -96,11 +122,12 @@ vchar64::Result<qint64> StateExport::saveVChar64(
                 .arg(filename, save_file.errorString()));
     }
 
-    // Value-initialize to guarantee zero stack-padding leak in bg_color_3 / reserved.
+    // Value-initialize to guarantee zero uninitialized stack-padding leaks.
+    // Save all projects unconditionally as v5 so single-map and multi-map files
+    // share one header layout ($D024, num_maps, and EXPORT_FEATURE_CURRENT_MAP_ONLY).
     StateImport::VChar64Header header { };
     std::memcpy(header.id, "VChar", 5);
-    const bool is_ecm = state.isExtendedColorMode();
-    header.version = is_ecm ? 4U : 3U;
+    header.version = 5U;
 
     for (int pen = 0; pen < 4; ++pen) {
         header.colors[pen] = static_cast<uint8_t>(
@@ -123,25 +150,30 @@ vchar64::Result<qint64> StateExport::saveVChar64(
     header.address_charset = qToLittleEndian<quint16>(export_props.addresses[0]);
     header.address_map = qToLittleEndian<quint16>(export_props.addresses[1]);
     header.address_attribs = qToLittleEndian<quint16>(export_props.addresses[2]);
-    const uint8_t valid_feature_mask = is_ecm
-        ? static_cast<uint8_t>(State::EXPORT_FEATURE_VALID_MASK)
-        : static_cast<uint8_t>(State::EXPORT_FEATURE_ALL);
-    header.export_features = static_cast<uint8_t>(export_props.features & valid_feature_mask);
+    header.export_features = static_cast<uint8_t>(
+        export_props.features & State::EXPORT_FEATURE_VALID_MASK);
     header.export_format = static_cast<uint8_t>(export_props.format);
     header.keyboard_mapping = static_cast<uint8_t>(state.getKeyboardMapping());
-    header.bg_color_3 = is_ecm
-        ? static_cast<uint8_t>(static_cast<unsigned int>(state.getGlobalColorForPen(State::PEN_BACKGROUND3)) & 0x0FU)
-        : 0U;
-    header.reserved = 0U;
+    header.bg_color_3 = static_cast<uint8_t>(
+        static_cast<unsigned int>(state.getGlobalColorForPen(State::PEN_BACKGROUND3)) & 0x0FU);
+    header.num_maps = static_cast<uint8_t>(maps.size());
 
     const State::CharsetBuffer& charset_buf = state.charset();
     const State::TileColorsBuffer& colors_buf = state.tileColors();
-    const State::MapBuffer& map_buf = state.map();
 
-    if (!WriteAllBytes(save_file, &header, sizeof(header))
-        || !WriteAllBytes(save_file, charset_buf.data(), charset_buf.size())
-        || !WriteAllBytes(save_file, colors_buf.data(), colors_buf.size())
-        || !WriteAllBytes(save_file, map_buf.data(), map_buf.size())) {
+    bool write_ok = WriteAllBytes(save_file, &header, sizeof(header))
+        && WriteAllBytes(save_file, charset_buf.data(), charset_buf.size())
+        && WriteAllBytes(save_file, colors_buf.data(), colors_buf.size());
+    if (write_ok) {
+        for (const State::MapBuffer& map_buf : maps) {
+            if (!WriteAllBytes(save_file, map_buf.data(), map_buf.size())) {
+                write_ok = false;
+                break;
+            }
+        }
+    }
+
+    if (!write_ok) {
         const QString error_message = save_file.errorString();
         save_file.cancelWriting();
         return vchar64::Result<qint64>::err(
@@ -150,7 +182,8 @@ vchar64::Result<qint64> StateExport::saveVChar64(
     }
 
     const qint64 total_bytes = static_cast<qint64>(
-        sizeof(header) + charset_buf.size() + colors_buf.size() + map_buf.size());
+        sizeof(header) + charset_buf.size() + colors_buf.size()
+        + static_cast<size_t>(total_map_bytes));
 
     if (!save_file.commit()) {
         return vchar64::Result<qint64>::err(

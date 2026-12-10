@@ -144,6 +144,12 @@ private slots:
     void testTileAtlasCacheEcmCrossBankDirtyAndContextInvalidation();
     void testDocumentImageRendererAndCharsetCacheEcm();
     void testActiveDocumentRelayCharacterModeChanged();
+    void testMultiMapNavigationInvariantsAndCopyReset();
+    void testAddDuplicateAndDeleteMapCommandsUndoRedo();
+    void testMultiMapCapacityLimits255And64MiB();
+    void testCrossMapUndoRedoAndPaintMapMergeGuard();
+    void testSetMapSizeCommandMultiMapUndoRedo();
+    void testDocumentImageRendererAndExportPngMultiMap();
 };
 
 void TestStateAndCommands::initTestCase()
@@ -162,6 +168,11 @@ void TestStateAndCommands::initTestCase()
     QCOMPARE(State::kDefaultUndoLimit, 128);
     QVERIFY(state.getUndoStack()->isClean());
     QVERIFY(!state.isModified());
+    QCOMPARE(state.getMapCount(), 1);
+    QCOMPARE(state.getMapIndex(), 0);
+    QCOMPARE(state.maps().size(), static_cast<size_t>(1));
+    QCOMPARE(state.map(), state.mapAt(0));
+    QVERIFY(state.canAddMap());
 }
 
 void TestStateAndCommands::testPaintTileCommandHiResAndMerge()
@@ -189,6 +200,11 @@ void TestStateAndCommands::testPaintTileCommandHiResAndMerge()
     QCOMPARE(state.charset(), originalCharset);
     QVERIFY(state.getUndoStack()->isClean());
     QVERIFY(!state.isModified());
+    QCOMPARE(state.getMapCount(), 1);
+    QCOMPARE(state.getMapIndex(), 0);
+    QCOMPARE(state.maps().size(), static_cast<size_t>(1));
+    QCOMPARE(state.map(), state.mapAt(0));
+    QVERIFY(state.canAddMap());
 }
 
 void TestStateAndCommands::testPaintTileCommandMulticolorBitPairs()
@@ -1410,6 +1426,7 @@ void TestStateAndCommands::testActiveDocumentRelayIsolationAndLifecycle()
     QSignalSpy spyMulticolor(&relay, &ActiveDocumentRelay::multicolorModeToggled);
     QSignalSpy spyContents(&relay, &ActiveDocumentRelay::contentsChanged);
     QSignalSpy spyTileIndex(&relay, &ActiveDocumentRelay::tileIndexUpdated);
+    QSignalSpy spyMapIndex(&relay, &ActiveDocumentRelay::mapIndexUpdated);
     QSignalSpy spyCanUndo(&relay, &ActiveDocumentRelay::canUndoChanged);
     QSignalSpy spyUndoIndex(&relay, &ActiveDocumentRelay::undoIndexChanged);
     QSignalSpy spyUndoClean(&relay, &ActiveDocumentRelay::undoCleanChanged);
@@ -1421,6 +1438,7 @@ void TestStateAndCommands::testActiveDocumentRelayIsolationAndLifecycle()
         spyMulticolor.clear();
         spyContents.clear();
         spyTileIndex.clear();
+        spyMapIndex.clear();
         spyCanUndo.clear();
         spyUndoIndex.clear();
         spyUndoClean.clear();
@@ -1447,6 +1465,8 @@ void TestStateAndCommands::testActiveDocumentRelayIsolationAndLifecycle()
     docA->setColorForPen(State::PEN_BACKGROUND, 6);
     docA->setMulticolorMode(true);
     docA->setTileIndex(7);
+    docA->mapAdd();
+    docA->setMapIndex(0);
     QVERIFY(spyTileUpdated.count() >= 1);
     QVERIFY(spyBytesUpdated.count() >= 1);
     QVERIFY(spyColorUpdated.count() >= 1);
@@ -1454,6 +1474,9 @@ void TestStateAndCommands::testActiveDocumentRelayIsolationAndLifecycle()
     QVERIFY(spyContents.count() >= 1);
     QCOMPARE(spyTileIndex.count(), 1);
     QCOMPARE(spyTileIndex.first().at(0).toInt(), 7);
+    QCOMPARE(spyMapIndex.count(), 2);
+    QCOMPARE(spyMapIndex.at(0).at(0).toInt(), 1);
+    QCOMPARE(spyMapIndex.at(1).at(0).toInt(), 0);
     QVERIFY(spyCanUndo.count() >= 1);
     QCOMPARE(spyCanUndo.last().at(0).toBool(), true);
     QVERIFY(spyUndoIndex.count() >= 4);
@@ -1467,6 +1490,8 @@ void TestStateAndCommands::testActiveDocumentRelayIsolationAndLifecycle()
     docB->setColorForPen(State::PEN_FOREGROUND, 14);
     docB->setMulticolorMode(true);
     docB->setTileIndex(12);
+    docB->mapAdd();
+    docB->setMapIndex(0);
     docB->undo();
     QCOMPARE(spyTileUpdated.count(), 0);
     QCOMPARE(spyBytesUpdated.count(), 0);
@@ -1474,6 +1499,7 @@ void TestStateAndCommands::testActiveDocumentRelayIsolationAndLifecycle()
     QCOMPARE(spyMulticolor.count(), 0);
     QCOMPARE(spyContents.count(), 0);
     QCOMPARE(spyTileIndex.count(), 0);
+    QCOMPARE(spyMapIndex.count(), 0);
     QCOMPARE(spyCanUndo.count(), 0);
     QCOMPARE(spyUndoIndex.count(), 0);
     QCOMPARE(spyUndoClean.count(), 0);
@@ -1486,14 +1512,20 @@ void TestStateAndCommands::testActiveDocumentRelayIsolationAndLifecycle()
     clearAllSpies();
 
     docA->tilePaint(3, QPoint(0, 0), State::PEN_FOREGROUND, false);
+    docA->setMapIndex(1);
     docA->undo();
     QCOMPARE(spyTileUpdated.count(), 0);
     QCOMPARE(spyContents.count(), 0);
+    QCOMPARE(spyMapIndex.count(), 0);
     QCOMPARE(spyUndoIndex.count(), 0);
 
     docB->tileInvert(4);
+    QVERIFY(docB->replaceMaps(docB->mapSize(), { docB->map(), docB->map() }));
+    docB->setMapIndex(1);
     QCOMPARE(spyTileUpdated.count(), 1);
     QCOMPARE(spyTileUpdated.first().at(0).toInt(), 4);
+    QCOMPARE(spyMapIndex.count(), 1);
+    QCOMPARE(spyMapIndex.first().at(0).toInt(), 1);
     QVERIFY(spyContents.count() >= 1);
     QCOMPARE(spyUndoIndex.count(), 1);
 
@@ -2340,6 +2372,578 @@ void TestStateAndCommands::testActiveDocumentRelayCharacterModeChanged()
     QCOMPARE(
         spyCharMode.first().at(0).value<State::CharacterMode>(),
         State::CHARACTER_MODE_EXTENDED_COLOR);
+}
+
+void TestStateAndCommands::testMultiMapNavigationInvariantsAndCopyReset()
+{
+    State state(QString(), QSize(4, 3));
+    std::vector<State::MapBuffer> initialMaps = {
+        State::MapBuffer(12U, 0x11U),
+        State::MapBuffer(12U, 0x22U),
+        State::MapBuffer(12U, 0x33U),
+    };
+    initialMaps[0][5] = 0x1AU;
+    initialMaps[1][6] = 0x2BU;
+    initialMaps[2][7] = 0x3CU;
+    QVERIFY(state.replaceMaps(QSize(4, 3), initialMaps));
+    state.clearUndoStack();
+    QCOMPARE(state.getMapCount(), 3);
+    QCOMPARE(state.getMapIndex(), 0);
+
+    QSignalSpy spyIdx(&state, &State::mapIndexUpdated);
+    QSignalSpy spyContent(&state, &State::mapContentUpdated);
+    QSignalSpy spyDirty(&state, &State::contentsChanged);
+
+    // Switching tabs is view state only (no dirty flag / undo entry).
+    state.setMapIndex(1);
+    QCOMPARE(state.getMapIndex(), 1);
+    QCOMPARE(spyIdx.count(), 1);
+    QCOMPARE(spyIdx.first().at(0).toInt(), 1);
+    QCOMPARE(spyContent.count(), 1);
+    QCOMPARE(spyDirty.count(), 0);
+    QVERIFY(!state.isModified());
+    QVERIFY(state.undoStack()->isClean());
+    QCOMPARE(state.map(), state.mapAt(1));
+
+    // Idempotent no-op emits zero signals.
+    state.setMapIndex(1);
+    QCOMPARE(spyIdx.count(), 1);
+    QCOMPARE(spyContent.count(), 1);
+
+    // Clamping on setMapIndex, mapAt, and getTileIndexFromMap.
+    state.setMapIndex(-5);
+    QCOMPARE(state.getMapIndex(), 0);
+    state.setMapIndex(999);
+    QCOMPARE(state.getMapIndex(), 2);
+    QCOMPARE(state.mapAt(-1), state.mapAt(0));
+    QCOMPARE(state.mapAt(999), state.mapAt(2));
+
+    QCOMPARE(state.getTileIndexFromMap(0, QPoint(1, 1)), static_cast<int>(0x1AU));
+    QCOMPARE(state.getTileIndexFromMap(1, QPoint(2, 1)), static_cast<int>(0x2BU));
+    QCOMPARE(state.getTileIndexFromMap(2, QPoint(3, 1)), static_cast<int>(0x3CU));
+    QCOMPARE(state.getTileIndexFromMap(-1, QPoint(0, 0)), 0);
+    QCOMPARE(state.getTileIndexFromMap(3, QPoint(0, 0)), 0);
+    QCOMPARE(state.getTileIndexFromMap(0, QPoint(4, 0)), 0);
+    QCOMPARE(state.getTileIndexFromMap(0, QPoint(0, -1)), 0);
+
+    // copyState() preserves all maps and clamped _mapIndex.
+    State copy;
+    copy.copyState(state);
+    QCOMPARE(copy.getMapCount(), 3);
+    QCOMPARE(copy.getMapIndex(), 2);
+    QCOMPARE(copy.maps(), state.maps());
+
+    // reset() resets to 1 zero-filled map at index 0 while preserving _mapSize.
+    copy.reset();
+    QCOMPARE(copy.getMapCount(), 1);
+    QCOMPARE(copy.getMapIndex(), 0);
+    QCOMPARE(copy.mapSize(), state.mapSize());
+    QCOMPARE(copy.map(), State::MapBuffer(12U, 0x00U));
+
+    // replaceMap() resets a multi-map State back to 1 map at index 0.
+    QVERIFY(state.replaceMap(QSize(2, 2), State::MapBuffer { 1U, 2U, 3U, 4U }));
+    QCOMPARE(state.getMapCount(), 1);
+    QCOMPARE(state.getMapIndex(), 0);
+    QCOMPARE(state.mapSize(), QSize(2, 2));
+
+    // replaceMaps() validates inner buffer sizes and non-empty vector atomically.
+    const std::vector<State::MapBuffer> twoMaps = {
+        State::MapBuffer(16U, 0x41U),
+        State::MapBuffer(16U, 0x42U),
+    };
+    QVERIFY(!state.replaceMaps(QSize(4, 4), std::vector<State::MapBuffer> { }));
+    QCOMPARE(state.getMapCount(), 1);
+    QVERIFY(!state.replaceMaps(QSize(4, 4), { State::MapBuffer(16U, 0x01U), State::MapBuffer(15U, 0x02U) }));
+    QCOMPARE(state.getMapCount(), 1);
+    QVERIFY(state.replaceMaps(QSize(4, 4), twoMaps));
+    QCOMPARE(state.getMapCount(), 2);
+    QCOMPARE(state.getMapIndex(), 0);
+    QCOMPARE(state.maps(), twoMaps);
+}
+
+void TestStateAndCommands::testAddDuplicateAndDeleteMapCommandsUndoRedo()
+{
+    State state(QString(), QSize(4, 3));
+    QVERIFY(state.replaceMap(QSize(4, 3), State::MapBuffer(12U, 0x11U)));
+    state.mapPaint(QPoint(1, 1), 0x22, false);
+    state.clearUndoStack();
+
+    QSignalSpy spyIdx(&state, &State::mapIndexUpdated);
+    QSignalSpy spyContent(&state, &State::mapContentUpdated);
+    QSignalSpy spyDirty(&state, &State::contentsChanged);
+
+    // 1. mapAdd() appends zero-filled Map 1 and selects it.
+    state.mapAdd();
+    QCOMPARE(state.getMapCount(), 2);
+    QCOMPARE(state.getMapIndex(), 1);
+    QCOMPARE(state.mapAt(1), State::MapBuffer(12U, 0x00U));
+    QCOMPARE(state.getTileIndexFromMap(0, QPoint(0, 0)), static_cast<int>(0x11U));
+    QCOMPARE(state.getTileIndexFromMap(0, QPoint(1, 1)), static_cast<int>(0x22U));
+    QCOMPARE(spyIdx.count(), 1);
+    QCOMPARE(spyIdx.first().at(0).toInt(), 1);
+    QCOMPARE(spyContent.count(), 1);
+    QCOMPARE(spyDirty.count(), 1);
+    QVERIFY(state.isModified());
+
+    // Paint Map 1, switch back to Map 0, and add Map 2 from Map 0.
+    state.mapPaint(QPoint(0, 0), 0x33, false);
+    state.setMapIndex(0);
+    state.mapAdd();
+    QCOMPARE(state.getMapCount(), 3);
+    QCOMPARE(state.getMapIndex(), 2);
+
+    // Undo mapAdd() -> restores _previousMapIndex (0), NOT count - 1!
+    state.undo();
+    QCOMPARE(state.getMapCount(), 2);
+    QCOMPARE(state.getMapIndex(), 0);
+
+    // Redo mapAdd() -> restores Map 2 at index 2 and selects it.
+    state.redo();
+    QCOMPARE(state.getMapCount(), 3);
+    QCOMPARE(state.getMapIndex(), 2);
+
+    // 2. mapDuplicate() from Map 0 inserts exact clone at index 1 and shifts old Map 1 to index 2.
+    state.setMapIndex(0);
+    state.mapDuplicate();
+    QCOMPARE(state.getMapCount(), 4);
+    QCOMPARE(state.getMapIndex(), 1);
+    QCOMPARE(state.mapAt(1), state.mapAt(0));
+    QCOMPARE(state.getTileIndexFromMap(1, QPoint(1, 1)), static_cast<int>(0x22U));
+    QCOMPARE(state.getTileIndexFromMap(2, QPoint(0, 0)), static_cast<int>(0x33U));
+
+    state.undo();
+    QCOMPARE(state.getMapCount(), 3);
+    QCOMPARE(state.getMapIndex(), 0);
+    QCOMPARE(state.getTileIndexFromMap(1, QPoint(0, 0)), static_cast<int>(0x33U));
+
+    state.redo();
+    QCOMPARE(state.getMapCount(), 4);
+    QCOMPARE(state.getMapIndex(), 1);
+    QCOMPARE(state.mapAt(1), state.mapAt(0));
+
+    // 3. mapDelete() on cloned Map 1 after mutating it, then on last map.
+    state.mapPaint(QPoint(2, 2), 0x44, false);
+    const State::MapBuffer deletedMiddleMap = state.mapAt(1);
+    state.mapDelete();
+    QCOMPARE(state.getMapCount(), 3);
+    QCOMPARE(state.getMapIndex(), 1);
+    QCOMPARE(state.getTileIndexFromMap(1, QPoint(0, 0)), static_cast<int>(0x33U));
+
+    state.setMapIndex(2);
+    const State::MapBuffer deletedLastMap = state.mapAt(2);
+    state.mapDelete();
+    QCOMPARE(state.getMapCount(), 2);
+    QCOMPARE(state.getMapIndex(), 1);
+
+    // Undo both deletions -> exact buffers restored at original indices and selected.
+    state.undo();
+    QCOMPARE(state.getMapCount(), 3);
+    QCOMPARE(state.getMapIndex(), 2);
+    QCOMPARE(state.mapAt(2), deletedLastMap);
+
+    state.undo();
+    QCOMPARE(state.getMapCount(), 4);
+    QCOMPARE(state.getMapIndex(), 1);
+    QCOMPARE(state.mapAt(1), deletedMiddleMap);
+
+    // Deleting when only 1 map remains is a complete no-op.
+    State singleState;
+    singleState.clearUndoStack();
+    QSignalSpy spySingleIdx(&singleState, &State::mapIndexUpdated);
+    QSignalSpy spySingleContent(&singleState, &State::mapContentUpdated);
+    QSignalSpy spySingleDirty(&singleState, &State::contentsChanged);
+    singleState.mapDelete();
+    QCOMPARE(singleState.getMapCount(), 1);
+    QCOMPARE(singleState.undoStack()->count(), 0);
+    QCOMPARE(spySingleIdx.count(), 0);
+    QCOMPARE(spySingleContent.count(), 0);
+    QCOMPARE(spySingleDirty.count(), 0);
+}
+
+void TestStateAndCommands::testMultiMapCapacityLimits255And64MiB()
+{
+    // 1. kMaxMaps = 255 enforcement.
+    {
+        State state;
+        std::vector<State::MapBuffer> maxMaps(
+            static_cast<size_t>(State::kMaxMaps),
+            State::MapBuffer(16U, 0x01U));
+        QVERIFY(state.replaceMaps(QSize(4, 4), std::move(maxMaps)));
+        state.clearUndoStack();
+
+        QCOMPARE(state.getMapCount(), 255);
+        QVERIFY(!state.canAddMap());
+        state.mapAdd();
+        state.mapDuplicate();
+        QCOMPARE(state.getMapCount(), 255);
+        QCOMPARE(state.undoStack()->count(), 0);
+
+        // 256 maps rejected atomically without mutating existing state.
+        std::vector<State::MapBuffer> tooManyMaps(256U, State::MapBuffer(16U, 0x02U));
+        QVERIFY(!state.replaceMaps(QSize(4, 4), std::move(tooManyMaps)));
+        QCOMPARE(state.getMapCount(), 255);
+        QCOMPARE(state.mapAt(0)[0], static_cast<uint8_t>(0x01U));
+
+        // 255 * 4096 * 4096 overflows INT32_MAX if computed in 32-bit int; must return false cleanly.
+        QVERIFY(!state.canResizeMapsTo(QSize(4096, 4096)));
+    }
+
+    // 2. kMaxTotalMapCells = 64 MiB exact boundary with 4 x 4096 x 4096 maps.
+    {
+        State state;
+        const size_t perMapCells = static_cast<size_t>(4096) * static_cast<size_t>(4096);
+        std::vector<State::MapBuffer> fourHugeMaps(4U, State::MapBuffer(perMapCells, 0x00U));
+        QVERIFY(state.replaceMaps(QSize(4096, 4096), std::move(fourHugeMaps)));
+        state.clearUndoStack();
+
+        QCOMPARE(state.getMapCount(), 4);
+        QVERIFY(!state.canAddMap());
+        QVERIFY(state.canResizeMapsTo(QSize(4096, 4096)));
+        QVERIFY(!state.canResizeMapsTo(QSize(4096, 4097)));
+
+        state.mapAdd();
+        state.mapDuplicate();
+        QCOMPARE(state.getMapCount(), 4);
+        QCOMPARE(state.undoStack()->count(), 0);
+    }
+
+    // 3. Resize boundary checks (3 x 2048x4096 -> 4096x4096 allowed vs 5 x 1024x1024 -> 4096x4096 rejected).
+    {
+        State state;
+        const size_t cells2048x4096 = static_cast<size_t>(2048) * static_cast<size_t>(4096);
+        std::vector<State::MapBuffer> threeMaps(3U, State::MapBuffer(cells2048x4096, 0x03U));
+        QVERIFY(state.replaceMaps(QSize(2048, 4096), std::move(threeMaps)));
+        QVERIFY(state.canResizeMapsTo(QSize(4096, 4096)));
+    }
+
+    {
+        State state;
+        const size_t cells1024 = static_cast<size_t>(1024) * static_cast<size_t>(1024);
+        std::vector<State::MapBuffer> fiveMaps(5U, State::MapBuffer(cells1024, 0x05U));
+        QVERIFY(state.replaceMaps(QSize(1024, 1024), std::move(fiveMaps)));
+        state.clearUndoStack();
+
+        QVERIFY(!state.canResizeMapsTo(QSize(4096, 4096)));
+        state.setMapSize(QSize(4096, 4096));
+        QCOMPARE(state.mapSize(), QSize(1024, 1024));
+        QCOMPARE(state.undoStack()->count(), 0);
+        QCOMPARE(state.mapAt(0)[0], static_cast<uint8_t>(0x05U));
+    }
+}
+
+void TestStateAndCommands::testCrossMapUndoRedoAndPaintMapMergeGuard()
+{
+    State state(QString(), QSize(8, 8));
+    QVERIFY(state.replaceMaps(
+        QSize(8, 8),
+        {
+            State::MapBuffer(64U, 0x01U),
+            State::MapBuffer(64U, 0x02U),
+        }));
+    state.clearUndoStack();
+
+    // 1. PaintMapCommand::mergeWith() coalesces on same map, refuses across different _mapIndex.
+    state.setMapIndex(0);
+    state.mapPaint(QPoint(1, 1), 0x10, true);
+    state.mapPaint(QPoint(2, 1), 0x10, true);
+    QCOMPARE(state.undoStack()->count(), 1);
+
+    state.setMapIndex(1);
+    state.mapPaint(QPoint(1, 1), 0x10, true);
+    QCOMPARE(state.undoStack()->count(), 2);
+
+    // 2. FillMapCommand (Map 0), ClearMapCommand (Map 1), PasteCommand(MAP -> Map 1), PasteCommand(CHARS).
+    state.setMapIndex(0);
+    state.mapFill(QPoint(0, 0), 0x20); // fills Map 0 connected 0x01 cells with 0x20 (except (1,1) and (2,1) which are 0x10)
+    const State::MapBuffer map0AfterFill = state.mapAt(0);
+
+    state.setMapIndex(1);
+    state.mapClear(0x30);
+    const State::MapBuffer map1AfterClear = state.mapAt(1);
+
+    const std::array<uint8_t, 4> pasteBlock = { 0x41U, 0x42U, 0x43U, 0x44U };
+    State::CopyRange mapCopyRange { };
+    mapCopyRange.type = State::CopyRange::MAP;
+    mapCopyRange.offset = 0;
+    mapCopyRange.blockSize = 2;
+    mapCopyRange.skip = 0;
+    mapCopyRange.count = 2;
+    mapCopyRange.sourceRowWidth = 2;
+    mapCopyRange.bufferSize = 4;
+    state.paste(3 * 8 + 4, mapCopyRange, pasteBlock.data()); // paste at (4, 3) on Map 1
+    const State::MapBuffer map1AfterPaste = state.mapAt(1);
+
+    State::CharsetBuffer tmpCharset = state.charset();
+    tmpCharset[0] = 0xAAU;
+    const auto combinedChars = buildCombinedCharsAndColorsPayload(tmpCharset, state.tileColors());
+    State::CopyRange charsCopyRange { };
+    charsCopyRange.type = State::CopyRange::CHARS;
+    charsCopyRange.offset = 0;
+    charsCopyRange.blockSize = 1;
+    charsCopyRange.skip = 0;
+    charsCopyRange.count = 1;
+    charsCopyRange.sourceRowWidth = 16;
+    state.paste(5, charsCopyRange, combinedChars.data());
+
+    QCOMPARE(state.undoStack()->count(), 6);
+
+    // Switch to Map 0 and undo step by step.
+    state.setMapIndex(0);
+
+    // Undo PasteCommand(CHARS) -> MUST NOT switch _mapIndex away from 0.
+    state.undo();
+    QCOMPARE(state.getMapIndex(), 0);
+    QCOMPARE(state.charset()[5U * 8U], static_cast<uint8_t>(0x00U));
+
+    // Undo PasteCommand(MAP) -> MUST switch to Map 1 and restore map1AfterClear.
+    state.undo();
+    QCOMPARE(state.getMapIndex(), 1);
+    QCOMPARE(state.mapAt(1), map1AfterClear);
+    QCOMPARE(state.mapAt(0), map0AfterFill);
+
+    // Undo ClearMapCommand (Map 1) while viewing Map 0.
+    state.setMapIndex(0);
+    state.undo();
+    QCOMPARE(state.getMapIndex(), 1);
+    QCOMPARE(state.getTileIndexFromMap(1, QPoint(1, 1)), static_cast<int>(0x10U));
+    QCOMPARE(state.getTileIndexFromMap(1, QPoint(0, 0)), static_cast<int>(0x02U));
+
+    // Undo FillMapCommand (Map 0) while viewing Map 1.
+    state.undo();
+    QCOMPARE(state.getMapIndex(), 0);
+    QCOMPARE(state.getTileIndexFromMap(0, QPoint(0, 0)), static_cast<int>(0x01U));
+    QCOMPARE(state.getTileIndexFromMap(0, QPoint(1, 1)), static_cast<int>(0x10U));
+
+    // Undo PaintMapCommand (Map 1) while viewing Map 0.
+    state.undo();
+    QCOMPARE(state.getMapIndex(), 1);
+    QCOMPARE(state.mapAt(1), State::MapBuffer(64U, 0x02U));
+
+    // Undo PaintMapCommand (Map 0) while viewing Map 1.
+    state.undo();
+    QCOMPARE(state.getMapIndex(), 0);
+    QCOMPARE(state.mapAt(0), State::MapBuffer(64U, 0x01U));
+
+    // Redo all 6 commands and verify exact cross-map restoration.
+    state.setMapIndex(1);
+    state.redo(); // PaintMapCommand (Map 0)
+    QCOMPARE(state.getMapIndex(), 0);
+    state.setMapIndex(0);
+    state.redo(); // PaintMapCommand (Map 1)
+    QCOMPARE(state.getMapIndex(), 1);
+    state.redo(); // FillMapCommand (Map 0)
+    QCOMPARE(state.getMapIndex(), 0);
+    QCOMPARE(state.mapAt(0), map0AfterFill);
+    state.redo(); // ClearMapCommand (Map 1)
+    QCOMPARE(state.getMapIndex(), 1);
+    QCOMPARE(state.mapAt(1), map1AfterClear);
+    state.setMapIndex(0);
+    state.redo(); // PasteCommand(MAP -> Map 1)
+    QCOMPARE(state.getMapIndex(), 1);
+    QCOMPARE(state.mapAt(1), map1AfterPaste);
+    state.setMapIndex(0);
+    state.redo(); // PasteCommand(CHARS)
+    QCOMPARE(state.getMapIndex(), 0);
+    QCOMPARE(state.charset()[5U * 8U], static_cast<uint8_t>(0xAAU));
+
+    // 3. CutCommand (MAP vs CHARS) cross-map check.
+    state.clearUndoStack();
+    state.setMapIndex(1);
+    State::CopyRange mapCutRange { };
+    mapCutRange.type = State::CopyRange::MAP;
+    mapCutRange.offset = 3 * 8 + 4;
+    mapCutRange.blockSize = 2;
+    mapCutRange.skip = 6;
+    mapCutRange.count = 2;
+    mapCutRange.sourceRowWidth = 8;
+    state.cut(mapCutRange);
+
+    state.setMapIndex(0);
+    State::CopyRange charCutRange { };
+    charCutRange.type = State::CopyRange::CHARS;
+    charCutRange.offset = 5;
+    charCutRange.blockSize = 1;
+    charCutRange.skip = 0;
+    charCutRange.count = 1;
+    charCutRange.sourceRowWidth = 16;
+    state.cut(charCutRange);
+
+    // Undo CutCommand(CHARS) while viewing Map 1 -> stays on Map 1.
+    state.setMapIndex(1);
+    state.undo();
+    QCOMPARE(state.getMapIndex(), 1);
+    QCOMPARE(state.charset()[5U * 8U], static_cast<uint8_t>(0xAAU));
+
+    // Undo CutCommand(MAP) while viewing Map 0 -> switches to Map 1 and restores Map 1.
+    state.setMapIndex(0);
+    state.undo();
+    QCOMPARE(state.getMapIndex(), 1);
+    QCOMPARE(state.mapAt(1), map1AfterPaste);
+}
+
+void TestStateAndCommands::testSetMapSizeCommandMultiMapUndoRedo()
+{
+    State state(QString(), QSize(4, 3));
+    std::vector<State::MapBuffer> origMaps(3U, State::MapBuffer(12U, 0U));
+    for (size_t m = 0; m < 3U; ++m) {
+        for (size_t i = 0; i < 12U; ++i) {
+            origMaps[m][i] = static_cast<uint8_t>((m + 1U) * 16U + i);
+        }
+    }
+    QVERIFY(state.replaceMaps(QSize(4, 3), origMaps));
+    state.setMapIndex(1);
+    state.clearUndoStack();
+
+    QSignalSpy spySize(&state, &State::mapSizeUpdated);
+    QSignalSpy spyDirty(&state, &State::contentsChanged);
+
+    // Grow 4x3 -> 6x5.
+    state.setMapSize(QSize(6, 5));
+    QCOMPARE(state.mapSize(), QSize(6, 5));
+    QCOMPARE(state.getMapIndex(), 1);
+    QCOMPARE(spySize.count(), 1);
+    QCOMPARE(spyDirty.count(), 1);
+    for (int m = 0; m < 3; ++m) {
+        const State::MapBuffer& buf = state.mapAt(m);
+        QCOMPARE(buf.size(), static_cast<size_t>(30));
+        for (int y = 0; y < 5; ++y) {
+            for (int x = 0; x < 6; ++x) {
+                const uint8_t expected = (x < 4 && y < 3)
+                    ? origMaps[static_cast<size_t>(m)][static_cast<size_t>(y * 4 + x)]
+                    : uint8_t { 0x00U };
+                QCOMPARE(buf[static_cast<size_t>(y * 6 + x)], expected);
+            }
+        }
+    }
+    const std::vector<State::MapBuffer> grownMaps = state.maps();
+
+    // Shrink 6x5 -> 2x2.
+    state.setMapSize(QSize(2, 2));
+    QCOMPARE(state.mapSize(), QSize(2, 2));
+    for (int m = 0; m < 3; ++m) {
+        QCOMPARE(state.mapAt(m).size(), static_cast<size_t>(4));
+    }
+    const std::vector<State::MapBuffer> shrunkMaps = state.maps();
+
+    // Undo shrink -> restores 6x5 bit-identically across all 3 maps.
+    spySize.clear();
+    spyDirty.clear();
+    state.undo();
+    QCOMPARE(state.mapSize(), QSize(6, 5));
+    QCOMPARE(state.maps(), grownMaps);
+    QCOMPARE(spySize.count(), 1);
+    QCOMPARE(spyDirty.count(), 1);
+
+    // Undo grow -> restores original 4x3 including cropped cells.
+    spySize.clear();
+    spyDirty.clear();
+    state.undo();
+    QCOMPARE(state.mapSize(), QSize(4, 3));
+    QCOMPARE(state.maps(), origMaps);
+    QCOMPARE(spySize.count(), 1);
+    QCOMPARE(spyDirty.count(), 1);
+
+    // Redo twice -> back to cropped 2x2 across all 3 maps.
+    state.redo();
+    state.redo();
+    QCOMPARE(state.mapSize(), QSize(2, 2));
+    QCOMPARE(state.maps(), shrunkMaps);
+}
+
+void TestStateAndCommands::testDocumentImageRendererAndExportPngMultiMap()
+{
+    const int savedPalette = Palette::activePalette();
+    Palette::setActivePalette(Palette::PEPTO);
+
+    State state(QString(), QSize(2, 2));
+    state.resetCharsetBuffer();
+    QVERIFY(state.setTilePropertiesDirect({ QSize(1, 1), 1 }));
+    state.setPenColorDirect(State::PEN_BACKGROUND, 6U); // Pepto Blue
+    state.setPenColorDirect(State::PEN_FOREGROUND, 1U); // Pepto White
+
+    // Tile 0: only pixel (0,0) foreground; Tile 1: solid foreground; Tile 2: only pixel (1,0) foreground.
+    state.tilePaint(0, QPoint(0, 0), State::PEN_FOREGROUND, false);
+    for (int y = 0; y < 8; ++y) {
+        for (int x = 0; x < 8; ++x) {
+            state.tilePaint(1, QPoint(x, y), State::PEN_FOREGROUND, true);
+        }
+    }
+    state.tilePaint(2, QPoint(1, 0), State::PEN_FOREGROUND, false);
+
+    QVERIFY(state.replaceMaps(
+        QSize(2, 2),
+        {
+            State::MapBuffer(4U, 0U),
+            State::MapBuffer(4U, 1U),
+            State::MapBuffer(4U, 2U),
+        }));
+    state.setMapIndex(1);
+
+    const QImage img0 = DocumentImageRenderer::renderMap(state, 0, false);
+    const QImage img1 = DocumentImageRenderer::renderMap(state, 1, false);
+    const QImage img2 = DocumentImageRenderer::renderMap(state, 2, false);
+    const QImage imgActive = DocumentImageRenderer::renderMap(state, false);
+
+    QVERIFY(img0 != img1);
+    QVERIFY(img1 != img2);
+    QVERIFY(img0 != img2);
+    QCOMPARE(imgActive, img1);
+
+    // Out-of-range mapIndex renders safely without crash/UB.
+    const QImage imgOobHigh = DocumentImageRenderer::renderMap(state, 99, false);
+    const QImage imgOobLow = DocumentImageRenderer::renderMap(state, -1, false);
+    QCOMPARE(imgOobHigh.size(), QSize(16, 16));
+    QCOMPARE(imgOobLow.size(), QSize(16, 16));
+    QCOMPARE(imgOobHigh, img0);
+    QCOMPARE(imgOobLow, img0);
+
+    // exportAllMaps = true writes world-charset.png + world-map01..03.png (and NOT world-map.png).
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString base = dir.filePath(QStringLiteral("world.png"));
+        QVERIFY(state.exportPNG(base, /*exportTileset=*/true, /*exportMap=*/true, /*transparent=*/false, /*exportAllMaps=*/true).isOk());
+
+        QVERIFY(QFileInfo::exists(dir.filePath(QStringLiteral("world-charset.png"))));
+        QVERIFY(!QFileInfo::exists(dir.filePath(QStringLiteral("world-map.png"))));
+        for (int i = 0; i < 3; ++i) {
+            const QString mapPath = dir.filePath(QStringLiteral("world-map0%1.png").arg(i + 1));
+            QVERIFY(QFileInfo::exists(mapPath));
+            QImage loaded;
+            QVERIFY(loaded.load(mapPath));
+            QCOMPARE(loaded, DocumentImageRenderer::renderMap(state, i, false));
+        }
+    }
+
+    // exportAllMaps = false writes ONLY single-map.png matching active map index 1.
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString base = dir.filePath(QStringLiteral("single.png"));
+        QVERIFY(state.exportPNG(base, /*exportTileset=*/false, /*exportMap=*/true, /*transparent=*/true, /*exportAllMaps=*/false).isOk());
+
+        QVERIFY(QFileInfo::exists(dir.filePath(QStringLiteral("single-map.png"))));
+        QVERIFY(!QFileInfo::exists(dir.filePath(QStringLiteral("single-map01.png"))));
+        QVERIFY(!QFileInfo::exists(dir.filePath(QStringLiteral("single-map02.png"))));
+        QVERIFY(!QFileInfo::exists(dir.filePath(QStringLiteral("single-map03.png"))));
+
+        QImage loaded;
+        QVERIFY(loaded.load(dir.filePath(QStringLiteral("single-map.png"))));
+        QCOMPARE(loaded, DocumentImageRenderer::renderMap(state, 1, true));
+    }
+
+    // Single-map State with exportAllMaps = true writes one-map.png (NOT one-map01.png).
+    {
+        State singleMapState;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString base = dir.filePath(QStringLiteral("one.png"));
+        QVERIFY(singleMapState.exportPNG(base, /*exportTileset=*/false, /*exportMap=*/true, /*transparent=*/false, /*exportAllMaps=*/true).isOk());
+        QVERIFY(QFileInfo::exists(dir.filePath(QStringLiteral("one-map.png"))));
+        QVERIFY(!QFileInfo::exists(dir.filePath(QStringLiteral("one-map01.png"))));
+    }
+
+    Palette::setActivePalette(savedPalette);
 }
 
 QTEST_GUILESS_MAIN(TestStateAndCommands)

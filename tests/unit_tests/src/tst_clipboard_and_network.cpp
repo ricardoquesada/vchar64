@@ -343,6 +343,7 @@ private slots:
 
     void testClipboardCodecRoundTripsCharsTilesAndMap();
     void testClipboardCodecEcmBankMirroring();
+    void testClipboardCodecCrossMapCopyPaste();
     void testClipboardCodecAdversarialFuzzRejection();
     void testC64PreviewBuildersAll64TileSizesAnd7x4_7x7Regressions();
     void testServerPreviewAsyncConnectAnd1400BytePingPongBarrier();
@@ -1631,6 +1632,65 @@ void TestClipboardAndNetwork::testClipboardCodecEcmBankMirroring()
         QCOMPARE(encoded.mapCells[1], uint8_t { 0x85U });
         QCOMPARE(encoded.mapCells[2], uint8_t { 0xFFU });
     }
+}
+
+void TestClipboardAndNetwork::testClipboardCodecCrossMapCopyPaste()
+{
+    State state(QString(), QSize(10, 6));
+    State::MapBuffer map0(60U, 0U);
+    for (size_t i = 0; i < 60U; ++i) {
+        map0[i] = static_cast<uint8_t>(0x10U + i);
+    }
+    const State::MapBuffer map1(60U, 0xAAU);
+    QVERIFY(state.replaceMaps(QSize(10, 6), { map0, map1 }));
+    state.clearUndoStack();
+
+    State::CopyRange sel { };
+    sel.type = State::CopyRange::MAP;
+    sel.offset = 1 * 10 + 2; // (2, 1) on Map 0
+    sel.blockSize = 3;
+    sel.skip = 7;
+    sel.count = 2;
+    sel.sourceRowWidth = 10;
+
+    const ClipboardPayload encoded = ClipboardCodec::fromStateSelection(state, sel);
+    const QByteArray wire = ClipboardCodec::serialize(encoded);
+    const auto decodedRes = ClipboardCodec::deserialize(wire);
+    QVERIFY2(decodedRes.isOk(), qPrintable(decodedRes.errorMessage()));
+    const ClipboardPayload& decoded = decodedRes.value();
+
+    // Switch to Map 1 and paste at (4, 2) -> offset 24.
+    state.setMapIndex(1);
+    state.paste(4 + 2 * 10, decoded.toCopyRange(), decoded.mapCells.data());
+
+    // Map 0 untouched; Map 1 updated only in (4..6, 2..3).
+    QCOMPARE(state.mapAt(0), map0);
+    for (int y = 0; y < 6; ++y) {
+        for (int x = 0; x < 10; ++x) {
+            const uint8_t actual = state.mapAt(1)[static_cast<size_t>(y * 10 + x)];
+            if (x >= 4 && x <= 6 && y >= 2 && y <= 3) {
+                const int srcX = (x - 4) + 2;
+                const int srcY = (y - 2) + 1;
+                QCOMPARE(actual, map0[static_cast<size_t>(srcY * 10 + srcX)]);
+            } else {
+                QCOMPARE(actual, static_cast<uint8_t>(0xAAU));
+            }
+        }
+    }
+
+    // Undo restores Map 1 to all 0xAA and keeps _mapIndex == 1.
+    state.undo();
+    QCOMPARE(state.getMapIndex(), 1);
+    QCOMPARE(state.mapAt(1), map1);
+
+    // Switch to Map 0 and redo -> switches _mapIndex back to 1 and re-applies paste.
+    state.setMapIndex(0);
+    state.redo();
+    QCOMPARE(state.getMapIndex(), 1);
+    QCOMPARE(state.mapAt(0), map0);
+    QCOMPARE(state.getTileIndexFromMap(1, QPoint(4, 2)), static_cast<int>(map0[12]));
+    QCOMPARE(state.getTileIndexFromMap(1, QPoint(6, 3)), static_cast<int>(map0[24]));
+    QCOMPARE(state.getTileIndexFromMap(1, QPoint(3, 2)), static_cast<int>(0xAAU));
 }
 
 QTEST_GUILESS_MAIN(TestClipboardAndNetwork)
