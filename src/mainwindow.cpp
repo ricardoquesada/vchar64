@@ -58,15 +58,18 @@ limitations under the License.
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QLayout>
 #include <QList>
 #include <QMdiArea>
 #include <QMdiSubWindow>
+#include <QMenu>
 #include <QMessageBox>
 #include <QMetaObject>
 #include <QMimeData>
 #include <QObject>
+#include <QPoint>
 #include <QRadioButton>
 #include <QScreen>
 #include <QSignalBlocker>
@@ -77,8 +80,10 @@ limitations under the License.
 #include <QString>
 #include <QStringList>
 #include <QStyle>
+#include <QTabBar>
 #include <QTimer>
 #include <QToolBar>
+#include <QToolButton>
 #include <QUndoStack>
 #include <QUndoView>
 #include <QUrl>
@@ -544,6 +549,23 @@ void MainWindow::onTileIndexUpdated(int tile_index)
     updateTileTransformActions(state);
 }
 
+void MainWindow::onMapIndexUpdated(int map_index)
+{
+    syncMapTabs();
+    updateMapActions();
+
+    // Intentionally do not raise dockWidget_map here so undo/redo on a map
+    // while editing in Charset or Tileset does not steal the active dock tab.
+    const State* const state = getState();
+    if (state == nullptr) {
+        return;
+    }
+
+    statusBar()->showMessage(
+        tr("Map %1 of %2").arg(map_index + 1).arg(state->getMapCount()),
+        2000);
+}
+
 void MainWindow::onCharacterModeChanged(State::CharacterMode mode)
 {
     Q_UNUSED(mode)
@@ -791,6 +813,8 @@ void MainWindow::refresh()
 
     onCharacterModeChanged(state->characterMode());
     onMapSizeUpdated();
+    syncMapTabs();
+    updateMapActions();
 
     if (_undoView != nullptr) {
         _undoView->setStack(state->getUndoStack());
@@ -1058,6 +1082,8 @@ void MainWindow::wireActiveDocumentRelay()
 
     connect(relay, &ActiveDocumentRelay::mapSizeUpdated, _ui->mapWidget, &MapWidget::onMapSizeUpdated);
     connect(relay, &ActiveDocumentRelay::mapSizeUpdated, this, &MainWindow::onMapSizeUpdated);
+    connect(relay, &ActiveDocumentRelay::mapIndexUpdated, _ui->mapWidget, &MapWidget::onMapIndexUpdated);
+    connect(relay, &ActiveDocumentRelay::mapIndexUpdated, this, &MainWindow::onMapIndexUpdated);
     connect(relay, &ActiveDocumentRelay::mapContentUpdated, _ui->mapWidget, &MapWidget::onMapContentUpdated);
 
     connect(relay, &ActiveDocumentRelay::bytesUpdated, _ui->charsetWidget, &CharsetWidget::onBytesUpdated);
@@ -1210,6 +1236,71 @@ void MainWindow::setupTilesetDock()
 
 void MainWindow::setupMapDock()
 {
+    _mapTabBarContainer = new QWidget(this);
+    auto* tab_layout = new QHBoxLayout(_mapTabBarContainer);
+    tab_layout->setContentsMargins(2, 2, 2, 0);
+    tab_layout->setSpacing(2);
+
+    // Use Qt::NoFocus on the tab bar and '+' button so clicking a map tab never
+    // steals keyboard focus from MapWidget or clears _lastFocusedEditorWidget.
+    _mapTabBar = new QTabBar(_mapTabBarContainer);
+    _mapTabBar->setDocumentMode(true);
+    _mapTabBar->setExpanding(false);
+    _mapTabBar->setUsesScrollButtons(true);
+    _mapTabBar->setDrawBase(false);
+    _mapTabBar->setFocusPolicy(Qt::NoFocus);
+    _mapTabBar->setContextMenuPolicy(Qt::CustomContextMenu);
+
+    auto* add_map_button = new QToolButton(_mapTabBarContainer);
+    add_map_button->setText(QStringLiteral("+"));
+    add_map_button->setToolTip(_ui->actionAdd_Map->toolTip());
+    add_map_button->setAutoRaise(true);
+    add_map_button->setFocusPolicy(Qt::NoFocus);
+    add_map_button->setEnabled(_ui->actionAdd_Map->isEnabled());
+    connect(add_map_button, &QToolButton::clicked, _ui->actionAdd_Map, &QAction::trigger);
+    connect(_ui->actionAdd_Map, &QAction::changed, add_map_button, [add_map_button, add_action = _ui->actionAdd_Map]() {
+        add_map_button->setEnabled(add_action->isEnabled());
+    });
+
+    tab_layout->addWidget(_mapTabBar, 1);
+    tab_layout->addWidget(add_map_button, 0);
+    _mapTabBarContainer->setVisible(false);
+    _ui->verticalLayout_map->insertWidget(0, _mapTabBarContainer);
+
+    connect(_mapTabBar, &QTabBar::currentChanged, this, [this](int index) {
+        if (State* const state = getState()) {
+            state->setMapIndex(index);
+        }
+    });
+    connect(_mapTabBar, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+        State* const state = getState();
+        if (state == nullptr || _mapTabBar == nullptr) {
+            return;
+        }
+
+        const int tab_idx = _mapTabBar->tabAt(pos);
+        if (tab_idx >= 0) {
+            state->setMapIndex(tab_idx);
+        }
+
+        // Build ephemeral menu actions instead of mutating _ui->action*, and
+        // only select/duplicate/delete when right-clicking an actual tab.
+        QMenu menu(this);
+        QAction* const add_action = menu.addAction(_ui->actionAdd_Map->text());
+        add_action->setEnabled(state->canAddMap());
+        connect(add_action, &QAction::triggered, this, &MainWindow::on_actionAdd_Map_triggered);
+
+        QAction* const duplicate_action = menu.addAction(_ui->actionDuplicate_Map->text());
+        duplicate_action->setEnabled(tab_idx >= 0 && state->canAddMap());
+        connect(duplicate_action, &QAction::triggered, this, &MainWindow::on_actionDuplicate_Map_triggered);
+
+        QAction* const delete_action = menu.addAction(_ui->actionDelete_Map->text());
+        delete_action->setEnabled(tab_idx >= 0 && state->getMapCount() > 1);
+        connect(delete_action, &QAction::triggered, this, &MainWindow::on_actionDelete_Map_triggered);
+
+        menu.exec(_mapTabBar->mapToGlobal(pos));
+    });
+
     auto* toolbar = new QToolBar(this);
     toolbar->setIconSize(QSize(16, 16));
     _ui->verticalLayout_map->addWidget(toolbar);
@@ -1244,6 +1335,52 @@ void MainWindow::setupMapDock()
     AddExpandingToolbarSpacer(toolbar, toolbar);
 
     _comboBoxMapZoom = CreateZoomComboBox(this, _ui->mapWidget, toolbar);
+}
+
+void MainWindow::syncMapTabs()
+{
+    if (_mapTabBar == nullptr || _mapTabBarContainer == nullptr) {
+        return;
+    }
+
+    // Block QTabBar signals before adding, removing, or selecting tabs so
+    // intermediate index changes never feed back into State::setMapIndex().
+    const QSignalBlocker blocker(_mapTabBar);
+    const State* const state = getState();
+    if (state == nullptr) {
+        while (_mapTabBar->count() > 0) {
+            _mapTabBar->removeTab(_mapTabBar->count() - 1);
+        }
+        _mapTabBarContainer->setVisible(false);
+        return;
+    }
+
+    const int map_count = state->getMapCount();
+    while (_mapTabBar->count() < map_count) {
+        const int index = _mapTabBar->count();
+        _mapTabBar->addTab(tr("Map %1").arg(index + 1));
+    }
+    while (_mapTabBar->count() > map_count) {
+        _mapTabBar->removeTab(_mapTabBar->count() - 1);
+    }
+
+    _mapTabBar->setCurrentIndex(state->getMapIndex());
+    _mapTabBarContainer->setVisible(map_count > 1);
+}
+
+void MainWindow::updateMapActions()
+{
+    const State* const state = getState();
+    const bool has_state = (state != nullptr);
+    const int map_count = has_state ? state->getMapCount() : 0;
+    const bool can_add = has_state && state->canAddMap();
+    const bool has_multiple = map_count > 1;
+
+    _ui->actionAdd_Map->setEnabled(can_add);
+    _ui->actionDuplicate_Map->setEnabled(can_add);
+    _ui->actionDelete_Map->setEnabled(has_multiple);
+    _ui->actionNext_Map->setEnabled(has_multiple);
+    _ui->actionPrevious_Map->setEnabled(has_multiple);
 }
 
 void MainWindow::checkForUpdates()
@@ -1461,6 +1598,7 @@ void MainWindow::updateMenus()
 
     _ui->menuEdit->setEnabled(has_documents);
     _ui->menuTile->setEnabled(has_documents);
+    _ui->menuMap->setEnabled(has_documents);
     _ui->menuColors->setEnabled(has_documents);
 
     if (_spinBoxMapX != nullptr) {
@@ -1490,6 +1628,8 @@ void MainWindow::updateMenus()
     if (!has_documents) {
         updateTileTransformActions(nullptr);
     }
+    syncMapTabs();
+    updateMapActions();
 }
 
 void MainWindow::updateWindowModifiedFlag()
@@ -2324,6 +2464,83 @@ void MainWindow::on_actionMap_Properties_triggered()
     }
 }
 
+void MainWindow::on_actionAdd_Map_triggered()
+{
+    State* const state = getState();
+    if (state == nullptr) {
+        return;
+    }
+    if (!state->canAddMap()) {
+        statusBar()->showMessage(
+            tr("Cannot add map: limit of %1 maps or 64 MiB total cells reached.").arg(State::kMaxMaps),
+            4000);
+        return;
+    }
+
+    state->mapAdd();
+    _ui->dockWidget_map->raise();
+}
+
+void MainWindow::on_actionDuplicate_Map_triggered()
+{
+    State* const state = getState();
+    if (state == nullptr) {
+        return;
+    }
+    if (!state->canAddMap()) {
+        statusBar()->showMessage(
+            tr("Cannot duplicate map: limit of %1 maps or 64 MiB total cells reached.").arg(State::kMaxMaps),
+            4000);
+        return;
+    }
+
+    state->mapDuplicate();
+    _ui->dockWidget_map->raise();
+}
+
+void MainWindow::on_actionDelete_Map_triggered()
+{
+    State* const state = getState();
+    if (state == nullptr || state->getMapCount() <= 1) {
+        return;
+    }
+
+    state->mapDelete();
+    _ui->dockWidget_map->raise();
+}
+
+void MainWindow::on_actionNext_Map_triggered()
+{
+    State* const state = getState();
+    if (state == nullptr) {
+        return;
+    }
+
+    const int map_count = state->getMapCount();
+    if (map_count <= 1) {
+        return;
+    }
+
+    state->setMapIndex((state->getMapIndex() + 1) % map_count);
+    _ui->dockWidget_map->raise();
+}
+
+void MainWindow::on_actionPrevious_Map_triggered()
+{
+    State* const state = getState();
+    if (state == nullptr) {
+        return;
+    }
+
+    const int map_count = state->getMapCount();
+    if (map_count <= 1) {
+        return;
+    }
+
+    state->setMapIndex((state->getMapIndex() + map_count - 1) % map_count);
+    _ui->dockWidget_map->raise();
+}
+
 void MainWindow::onSpinBoxMapSizeX_valueChanged(int new_value)
 {
     if (State* const state = getState()) {
@@ -2331,6 +2548,13 @@ void MainWindow::onSpinBoxMapSizeX_valueChanged(int new_value)
         const QSize new_size(new_value, current_size.height());
         if (new_size != current_size) {
             state->setMapSize(new_size);
+            if (state->getMapSize() != new_size) {
+                // Snap the spinbox back when canResizeMapsTo() rejects the resize.
+                onMapSizeUpdated();
+                statusBar()->showMessage(
+                    tr("Cannot resize maps: total cells across all maps would exceed 64 MiB."),
+                    4000);
+            }
         }
     }
 }
@@ -2342,6 +2566,13 @@ void MainWindow::onSpinBoxMapSizeY_valueChanged(int new_value)
         const QSize new_size(current_size.width(), new_value);
         if (new_size != current_size) {
             state->setMapSize(new_size);
+            if (state->getMapSize() != new_size) {
+                // Snap the spinbox back when canResizeMapsTo() rejects the resize.
+                onMapSizeUpdated();
+                statusBar()->showMessage(
+                    tr("Cannot resize maps: total cells across all maps would exceed 64 MiB."),
+                    4000);
+            }
         }
     }
 }
@@ -2349,15 +2580,20 @@ void MainWindow::onSpinBoxMapSizeY_valueChanged(int new_value)
 void MainWindow::onMapSizeUpdated()
 {
     const State* const state = getState();
-    if (state == nullptr || _spinBoxMapX == nullptr || _spinBoxMapY == nullptr) {
+    if (state == nullptr) {
+        updateMapActions();
         return;
     }
 
-    const QSize map_size = state->getMapSize();
-    const QSignalBlocker block_x(_spinBoxMapX);
-    const QSignalBlocker block_y(_spinBoxMapY);
-    _spinBoxMapX->setValue(map_size.width());
-    _spinBoxMapY->setValue(map_size.height());
+    if (_spinBoxMapX != nullptr && _spinBoxMapY != nullptr) {
+        const QSize map_size = state->getMapSize();
+        const QSignalBlocker block_x(_spinBoxMapX);
+        const QSignalBlocker block_y(_spinBoxMapY);
+        _spinBoxMapX->setValue(map_size.width());
+        _spinBoxMapY->setValue(map_size.height());
+    }
+
+    updateMapActions();
 }
 
 void MainWindow::on_actionFill_Map_triggered()

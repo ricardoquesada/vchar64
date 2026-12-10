@@ -75,6 +75,8 @@ public slots:
     void setActiveState(State* state);
     void onTilePropertiesUpdated();
     void onMapSizeUpdated();
+    /** @brief Clears transient drag/selection state and repaints for `mapIndex` without invalidating `_atlasCache`. */
+    void onMapIndexUpdated(int mapIndex);
     void onMapContentUpdated();
     void onCharacterModeChanged(State::CharacterMode mode);
     void onMulticolorModeToggled(bool enabled);

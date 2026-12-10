@@ -220,6 +220,18 @@ void MapWidget::onMapSizeUpdated()
     update();
 }
 
+void MapWidget::onMapIndexUpdated(int map_index)
+{
+    Q_UNUSED(map_index)
+    // Reset transient drag/selection state on map switch, but keep _atlasCache
+    // intact because all maps share the same charset, tile size, and colors.
+    _commandMergeable = false;
+    _altValue = -1;
+    _selecting = false;
+    _selectingSize = { 1, 1 };
+    update();
+}
+
 void MapWidget::onMapContentUpdated()
 {
     update();

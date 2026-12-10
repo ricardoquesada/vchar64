@@ -14,10 +14,10 @@ public:
     explicit MapPropertiesDialog(State* state, QWidget* parent = nullptr);
     virtual ~MapPropertiesDialog() override;
 
-private slots:
-    void on_buttonBox_accepted();
-
 private:
+    /** @brief Validates the aggregate cell budget across all maps via `State::canResizeMapsTo()` before accepting. */
+    void accept() override;
+
     Ui::MapPropertiesDialog* ui;
 
     State* _state;

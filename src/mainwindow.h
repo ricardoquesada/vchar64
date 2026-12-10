@@ -44,6 +44,7 @@ class QLabel;
 class QMdiSubWindow;
 class QSpinBox;
 class QComboBox;
+class QTabBar;
 class QEvent;
 class QCloseEvent;
 class QDragEnterEvent;
@@ -140,6 +141,8 @@ public slots:
     void onActiveStateChanged(State* state);
     void onCharIndexUpdated(int charIndex);
     void onTileIndexUpdated(int tileIndex);
+    /** @brief Synchronizes map tabs, map menu actions, and the status bar when the active map changes. */
+    void onMapIndexUpdated(int mapIndex);
     /** @brief Synchronizes mode controls, pen labels/enables, status bar, and tile transforms with `mode`. */
     void onCharacterModeChanged(State::CharacterMode mode);
     /** @brief Refreshes pen enables, tile transforms, and color UI when Multicolor status changes. */
@@ -170,6 +173,10 @@ protected:
     void setupCharsetDock();
     void setupTilesetDock();
     void setupMapDock();
+    /** @brief Updates `_mapTabBar` tab count and selection from `State` with signals blocked, hiding the strip for single-map projects. */
+    void syncMapTabs();
+    /** @brief Enables or disables map add, duplicate, delete, and navigation actions for the active document. */
+    void updateMapActions();
     void checkForUpdates();
 
     void updateRecentFiles();
@@ -278,6 +285,16 @@ private slots:
     void on_radioButton_charColorPerChar_toggled(bool checked);
 
     void on_actionMap_Properties_triggered();
+    /** @brief Appends a blank map via `State::mapAdd()` and raises `dockWidget_map`. */
+    void on_actionAdd_Map_triggered();
+    /** @brief Duplicates the active map via `State::mapDuplicate()` and raises `dockWidget_map`. */
+    void on_actionDuplicate_Map_triggered();
+    /** @brief Deletes the active map via `State::mapDelete()` and raises `dockWidget_map`. */
+    void on_actionDelete_Map_triggered();
+    /** @brief Advances to the next map (wrapping around) and raises `dockWidget_map`. */
+    void on_actionNext_Map_triggered();
+    /** @brief Moves to the previous map (wrapping around) and raises `dockWidget_map`. */
+    void on_actionPrevious_Map_triggered();
 
     void onSpinBoxMapSizeX_valueChanged(int newValue);
     void onSpinBoxMapSizeY_valueChanged(int newValue);
@@ -328,6 +345,8 @@ private:
     QComboBox* _comboBoxMapZoom = nullptr;
     QComboBox* _comboBoxCharsetZoom = nullptr;
     QComboBox* _comboBoxTilesetZoom = nullptr;
+    QWidget* _mapTabBarContainer = nullptr; // Holds `_mapTabBar` and '+'; hidden when `getMapCount() <= 1`.
+    QTabBar* _mapTabBar = nullptr; // In-dock tab strip for switching between project maps.
 
     QWidget* _lastFocusedEditorWidget = nullptr;
 };
