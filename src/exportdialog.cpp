@@ -116,6 +116,11 @@ ExportDialog::ExportDialog(State* state, QWidget* parent)
     ui->radioButton_ecm256Chars->setChecked(export_full_ecm_charset);
     ui->radioButton_ecm64Chars->setChecked(!export_full_ecm_charset);
 
+    const bool export_current_map_only = (export_properties.features & State::EXPORT_FEATURE_CURRENT_MAP_ONLY) != 0U;
+    ui->widget_mapExportScope->setVisible(_state->getMapCount() > 1);
+    ui->radioButton_exportCurrentMap->setChecked(export_current_map_only);
+    ui->radioButton_exportAllMaps->setChecked(!export_current_map_only);
+
     // Must honor the order from State::ExportFormat.
     const std::array<QRadioButton*, 4> format_radios = {
         ui->radioButton_raw,
@@ -253,6 +258,14 @@ void ExportDialog::accept()
     if (keep_full_ecm_charset) {
         feature_mask = static_cast<uint8_t>(feature_mask | State::EXPORT_FEATURE_ECM_FULL_CHARSET);
     }
+    // Preserve any stored EXPORT_FEATURE_CURRENT_MAP_ONLY preference when the
+    // scope radio buttons are hidden for a single-map project.
+    const bool keep_current_map_only = (_state->getMapCount() > 1)
+        ? ui->radioButton_exportCurrentMap->isChecked()
+        : ((properties.features & State::EXPORT_FEATURE_CURRENT_MAP_ONLY) != 0U);
+    if (keep_current_map_only) {
+        feature_mask = static_cast<uint8_t>(feature_mask | State::EXPORT_FEATURE_CURRENT_MAP_ONLY);
+    }
     properties.features = feature_mask;
 
     vchar64::Result<void> result = vchar64::Result<void>::err(
@@ -291,6 +304,7 @@ void ExportDialog::accept()
 
 void ExportDialog::updateButtons()
 {
+    ui->widget_mapExportScope->setEnabled(ui->checkBox_map->isChecked());
     ui->widget_ecmCharsetSize->setEnabled(ui->checkBox_charset->isChecked());
     ui->buttonBox->button(QDialogButtonBox::Save)
         ->setEnabled((_checkBox_clicked & State::EXPORT_FEATURE_ALL) != 0);

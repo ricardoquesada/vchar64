@@ -78,6 +78,48 @@
        </layout>
       </item>
       <item>
+       <widget class="QWidget" name="widget_mapExportScope" native="true">
+        <layout class="QHBoxLayout" name="horizontalLayout_mapExportScope">
+         <property name="leftMargin">
+          <number>0</number>
+         </property>
+         <property name="topMargin">
+          <number>0</number>
+         </property>
+         <property name="rightMargin">
+          <number>0</number>
+         </property>
+         <property name="bottomMargin">
+          <number>0</number>
+         </property>
+         <item>
+          <widget class="QLabel" name="label_mapExportScope">
+           <property name="text">
+            <string>Maps:</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QRadioButton" name="radioButton_exportAllMaps">
+           <property name="text">
+            <string>All maps</string>
+           </property>
+           <property name="checked">
+            <bool>true</bool>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QRadioButton" name="radioButton_exportCurrentMap">
+           <property name="text">
+            <string>Current map</string>
+           </property>
+          </widget>
+         </item>
+        </layout>
+       </widget>
+      </item>
+      <item>
        <widget class="QWidget" name="widget_ecmCharsetSize" native="true">
         <layout class="QHBoxLayout" name="horizontalLayout_ecmCharsetSize">
          <property name="leftMargin">
@@ -274,6 +316,8 @@
   <tabstop>checkBox_charset</tabstop>
   <tabstop>checkBox_map</tabstop>
   <tabstop>checkBox_tileColors</tabstop>
+  <tabstop>radioButton_exportAllMaps</tabstop>
+  <tabstop>radioButton_exportCurrentMap</tabstop>
   <tabstop>radioButton_ecm64Chars</tabstop>
   <tabstop>radioButton_ecm256Chars</tabstop>
   <tabstop>radioButton_asm</tabstop>

@@ -60,6 +60,48 @@
        </widget>
       </item>
       <item>
+       <widget class="QWidget" name="widget_mapExportScope" native="true">
+        <layout class="QHBoxLayout" name="horizontalLayout_mapExportScope">
+         <property name="leftMargin">
+          <number>0</number>
+         </property>
+         <property name="topMargin">
+          <number>0</number>
+         </property>
+         <property name="rightMargin">
+          <number>0</number>
+         </property>
+         <property name="bottomMargin">
+          <number>0</number>
+         </property>
+         <item>
+          <widget class="QLabel" name="label_mapExportScope">
+           <property name="text">
+            <string>Maps:</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QRadioButton" name="radioButton_exportAllMaps">
+           <property name="text">
+            <string>All maps</string>
+           </property>
+           <property name="checked">
+            <bool>true</bool>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QRadioButton" name="radioButton_exportCurrentMap">
+           <property name="text">
+            <string>Current map</string>
+           </property>
+          </widget>
+         </item>
+        </layout>
+       </widget>
+      </item>
+      <item>
        <widget class="QCheckBox" name="checkBox_tileset">
         <property name="text">
          <string>Tileset</string>

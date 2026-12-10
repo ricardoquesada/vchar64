@@ -29,6 +29,7 @@ limitations under the License.
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QLineEdit>
+#include <QRadioButton>
 #include <QStatusBar>
 #include <QString>
 #include <QWidget>
@@ -60,6 +61,10 @@ ExportImageDialog::ExportImageDialog(State* state, QWidget* parent)
     }
 
     ui->editFilename->setText(initial_filename);
+
+    ui->widget_mapExportScope->setVisible(_state->getMapCount() > 1);
+    ui->widget_mapExportScope->setEnabled(ui->checkBox_map->isChecked());
+    connect(ui->checkBox_map, &QCheckBox::toggled, ui->widget_mapExportScope, &QWidget::setEnabled);
 }
 
 ExportImageDialog::~ExportImageDialog()
@@ -92,7 +97,9 @@ void ExportImageDialog::accept()
     const vchar64::Result<void> result = _state->exportPNG(
         filename,
         ui->checkBox_tileset->isChecked(),
-        ui->checkBox_map->isChecked());
+        ui->checkBox_map->isChecked(),
+        true,
+        ui->radioButton_exportAllMaps->isChecked());
 
     if (result.isOk()) {
         const QFileInfo file_info(filename);
