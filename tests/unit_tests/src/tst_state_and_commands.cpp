@@ -156,6 +156,7 @@ private slots:
     void testPaintColorMapCommandRectangularAndCrossMapUndoRedo();
     void testTileAtlasCachePerCharLayersAndGlobalFgIsolation();
     void testDocumentImageRendererPerCharHiResMulticolorAndEcm();
+    void testFillMapRectCommandUndoRedoAndMultiMap();
 };
 
 void TestStateAndCommands::initTestCase()
@@ -1470,6 +1471,8 @@ void TestStateAndCommands::testActiveDocumentRelayIsolationAndLifecycle()
     QSignalSpy spyCanUndo(&relay, &ActiveDocumentRelay::canUndoChanged);
     QSignalSpy spyUndoIndex(&relay, &ActiveDocumentRelay::undoIndexChanged);
     QSignalSpy spyUndoClean(&relay, &ActiveDocumentRelay::undoCleanChanged);
+    QSignalSpy spyUndoText(&relay, &ActiveDocumentRelay::undoTextChanged);
+    QSignalSpy spyRedoText(&relay, &ActiveDocumentRelay::redoTextChanged);
 
     auto clearAllSpies = [&]() {
         spyTileUpdated.clear();
@@ -1482,6 +1485,8 @@ void TestStateAndCommands::testActiveDocumentRelayIsolationAndLifecycle()
         spyCanUndo.clear();
         spyUndoIndex.clear();
         spyUndoClean.clear();
+        spyUndoText.clear();
+        spyRedoText.clear();
     };
 
     // 1. Bind docA (and verify idempotent re-bind does not re-emit activeStateChanged).
@@ -1522,6 +1527,11 @@ void TestStateAndCommands::testActiveDocumentRelayIsolationAndLifecycle()
     QVERIFY(spyUndoIndex.count() >= 4);
     QVERIFY(spyUndoClean.count() >= 1);
     QCOMPARE(spyUndoClean.last().at(0).toBool(), false);
+    QVERIFY(spyUndoText.count() >= 1);
+    QCOMPARE(spyUndoText.last().at(0).toString(), QStringLiteral("Add Map"));
+    docA->undo();
+    QVERIFY(spyRedoText.count() >= 1);
+    QCOMPARE(spyRedoText.last().at(0).toString(), QStringLiteral("Add Map"));
 
     // 2. Mutate inactive docB while docA is active -> ZERO relay signals may fire!
     clearAllSpies();
@@ -1543,6 +1553,8 @@ void TestStateAndCommands::testActiveDocumentRelayIsolationAndLifecycle()
     QCOMPARE(spyCanUndo.count(), 0);
     QCOMPARE(spyUndoIndex.count(), 0);
     QCOMPARE(spyUndoClean.count(), 0);
+    QCOMPARE(spyUndoText.count(), 0);
+    QCOMPARE(spyRedoText.count(), 0);
 
     // 3. Switch active state to docB -> docA becomes completely isolated; docB forwards cleanly.
     relay.setActiveState(docB.get());
@@ -3485,6 +3497,64 @@ void TestStateAndCommands::testDocumentImageRendererPerCharHiResMulticolorAndEcm
     }
 
     Palette::setActivePalette(savedPalette);
+}
+
+void TestStateAndCommands::testFillMapRectCommandUndoRedoAndMultiMap()
+{
+    State state(QString(), QSize(5, 4));
+    state.resetCharsetBuffer();
+
+    std::vector<uint8_t> map0(20U, 1U);
+    std::vector<uint8_t> map1(20U, 2U);
+    std::vector<uint8_t> color0(20U, 3U);
+    std::vector<uint8_t> color1(20U, 4U);
+    QVERIFY(state.replaceMaps(QSize(5, 4), { map0, map1 }, { color0, color1 }));
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+    state.setPenColorDirect(State::PEN_FOREGROUND, 7U);
+    state.clearUndoStack();
+
+    // Out-of-bounds region is a complete no-op and pushes no undo entry.
+    state.mapFillRect(QRect(10, 10, 2, 2), 0x20);
+    QCOMPARE(state.undoStack()->count(), 0);
+
+    // Unnormalized & partially out-of-bounds rectangle on map 1 should clip cleanly.
+    state.setMapIndex(1);
+    state.mapFillRect(QRect(QPoint(3, 2), QPoint(6, 5)), 0x20);
+    QCOMPARE(state.undoStack()->count(), 1);
+    QCOMPARE(state.undoStack()->undoText(), QStringLiteral("Clear Map Region"));
+
+    // Inside clipped [3..4] x [2..3]: tile = 0x20, color = 7. Outside: untouched.
+    QCOMPARE(state.getTileIndexFromMap(1, QPoint(2, 2)), 2);
+    QCOMPARE(state.getColorFromMap(1, QPoint(2, 2)), 4);
+    QCOMPARE(state.getTileIndexFromMap(1, QPoint(3, 1)), 2);
+    QCOMPARE(state.getTileIndexFromMap(1, QPoint(3, 2)), 0x20);
+    QCOMPARE(state.getColorFromMap(1, QPoint(3, 2)), 7);
+    QCOMPARE(state.getTileIndexFromMap(1, QPoint(4, 3)), 0x20);
+    QCOMPARE(state.getColorFromMap(1, QPoint(4, 3)), 7);
+
+    // Switch to map 0 and change foreground pen, then undo -> must switch back to map 1
+    // and restore original tiles and colors without touching map 0.
+    state.setMapIndex(0);
+    state.setPenColorDirect(State::PEN_FOREGROUND, 12U);
+    state.undo();
+    QCOMPARE(state.getMapIndex(), 1);
+    QCOMPARE(state.getTileIndexFromMap(1, QPoint(3, 2)), 2);
+    QCOMPARE(state.getColorFromMap(1, QPoint(3, 2)), 4);
+    QCOMPARE(state.getTileIndexFromMap(1, QPoint(4, 3)), 2);
+    QCOMPARE(state.getColorFromMap(1, QPoint(4, 3)), 4);
+    QCOMPARE(state.getTileIndexFromMap(0, QPoint(3, 2)), 1);
+
+    // Redo must re-apply the captured foreground color (7) rather than the later pen (12).
+    state.setMapIndex(0);
+    state.redo();
+    QCOMPARE(state.getMapIndex(), 1);
+    QCOMPARE(state.getTileIndexFromMap(1, QPoint(3, 2)), 0x20);
+    QCOMPARE(state.getColorFromMap(1, QPoint(3, 2)), 7);
+
+    // Repeating mapFillRect with identical tile and active pen color on map 1 is a no-op.
+    state.setPenColorDirect(State::PEN_FOREGROUND, 7U);
+    state.mapFillRect(QRect(3, 2, 2, 2), 0x20);
+    QCOMPARE(state.undoStack()->count(), 1);
 }
 
 QTEST_GUILESS_MAIN(TestStateAndCommands)

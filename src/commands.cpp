@@ -1021,6 +1021,48 @@ void PaintColorMapCommand::redo()
     _state->_colorMapPaint(clipped, static_cast<int>(_newColor));
 }
 
+FillMapRectCommand::FillMapRectCommand(
+    State* state,
+    const QRect& region,
+    int tile_index,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _mapIndex(state->getMapIndex())
+    , _region(region.normalized())
+    , _tileIdx(static_cast<uint8_t>(static_cast<unsigned int>(tile_index) & 0xFFU))
+{
+    setText(QObject::tr("Clear Map Region"));
+}
+
+void FillMapRectCommand::undo()
+{
+    if (_captured && !_before.bounds.isEmpty()) {
+        _state->_setMapIndex(_mapIndex);
+        _state->restoreMapPatch(_before);
+    }
+}
+
+void FillMapRectCommand::redo()
+{
+    _state->_setMapIndex(_mapIndex);
+
+    const QRect map_bounds(0, 0, _state->mapSize().width(), _state->mapSize().height());
+    const QRect clipped = _region.normalized().intersected(map_bounds);
+    if (clipped.isEmpty()) {
+        return;
+    }
+
+    if (!_captured) {
+        _applyColor = (_state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
+        _fgColor = static_cast<uint8_t>(_state->getGlobalColorForPen(State::PEN_FOREGROUND));
+        _before = _state->captureMapPatch(clipped);
+        _captured = true;
+    }
+
+    _state->_fillMapRect(clipped, _tileIdx, _applyColor, _fgColor);
+}
+
 ClearMapCommand::ClearMapCommand(State* state, int tile_index, QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)

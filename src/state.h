@@ -109,6 +109,7 @@ class State : public QObject {
     friend class ClearMapCommand;
     friend class PaintMapCommand;
     friend class FillMapCommand;
+    friend class FillMapRectCommand;
     friend class AddMapCommand;
     friend class DeleteMapCommand;
     friend class PaintColorMapCommand;
@@ -506,6 +507,8 @@ public:
 
     void mapFill(const QPoint& coord, int tileIdx);
     void mapPaint(const QPoint& coord, int tileIdx, bool mergeable);
+    /** @brief Pushes an undoable `FillMapRectCommand` setting `tileIdx` (and pen color in `PER_CHAR` mode) over normalized, clamped `region`. */
+    void mapFillRect(const QRect& region, int tileIdx);
     void mapClear(int tileIdx);
     /** @brief Pushes an undoable `PaintColorMapCommand` setting a single cell's `$D800` color in the active color map. */
     void colorMapPaint(const QPoint& coord, int color);

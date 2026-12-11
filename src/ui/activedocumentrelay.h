@@ -82,6 +82,8 @@ signals:
     void canUndoChanged(bool canUndo);
     void canRedoChanged(bool canRedo);
     void undoIndexChanged(int idx);
+    void undoTextChanged(const QString& undoText);
+    void redoTextChanged(const QString& redoText);
 
 private:
     void detachConnections() noexcept;

@@ -489,6 +489,28 @@ private:
     bool _captured = false;
 };
 
+/** @brief Fills a normalized rectangular map region with `tileIdx` (and captured pen color in `PER_CHAR` mode) after snapshotting for `undo()`. */
+class FillMapRectCommand : public QUndoCommand {
+public:
+    FillMapRectCommand(
+        State* state,
+        const QRect& region,
+        int tileIdx,
+        QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    int _mapIndex = 0;
+    QRect _region { };
+    uint8_t _tileIdx = 0U;
+    MapRegionPatch _before { };
+    bool _applyColor = false;
+    uint8_t _fgColor = State::TILE_COLORS_DEFAULT;
+    bool _captured = false;
+};
+
 /** @brief Fills the entire active map with `tileIdx` (and captured pen color in `PER_CHAR` mode) after snapshotting for `undo()`. */
 class ClearMapCommand : public QUndoCommand {
 public:

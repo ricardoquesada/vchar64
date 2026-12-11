@@ -1131,6 +1131,41 @@ void State::mapPaint(const QPoint& coord, int tile_index, bool mergeable)
     _undoStack->push(new PaintMapCommand(this, coord, tile_index, mergeable));
 }
 
+void State::mapFillRect(const QRect& region, int tile_index)
+{
+    const QRect map_bounds(0, 0, _mapSize.width(), _mapSize.height());
+    const QRect clipped = region.normalized().intersected(map_bounds);
+    if (clipped.isEmpty()) {
+        return;
+    }
+
+    // Skip pushing a no-op undo command when every cell in `clipped` already
+    // holds `target_tile` (and `target_color` when `One Per Char` is active).
+    const uint8_t target_tile = static_cast<uint8_t>(static_cast<unsigned int>(tile_index) & 0xFFU);
+    const bool check_color = (_foregroundColorMode == FOREGROUND_COLOR_PER_CHAR);
+    const uint8_t target_color = static_cast<uint8_t>(getGlobalColorForPen(PEN_FOREGROUND));
+    const MapBuffer& active_map = _currentMap();
+    const MapBuffer& active_color_map = _currentColorMap();
+    const int map_width = _mapSize.width();
+    bool any_differs = false;
+    for (int y = clipped.top(); y <= clipped.bottom() && !any_differs; ++y) {
+        const size_t row_base = MapLinearIndex(clipped.left(), y, map_width);
+        for (int x = 0; x < clipped.width(); ++x) {
+            const size_t cell_index = row_base + static_cast<size_t>(x);
+            if (active_map[cell_index] != target_tile
+                || (check_color && (active_color_map[cell_index] & 0x0FU) != target_color)) {
+                any_differs = true;
+                break;
+            }
+        }
+    }
+    if (!any_differs) {
+        return;
+    }
+
+    _undoStack->push(new FillMapRectCommand(this, clipped, tile_index));
+}
+
 void State::mapClear(int tile_index)
 {
     _undoStack->push(new ClearMapCommand(this, tile_index));

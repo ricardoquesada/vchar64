@@ -46,7 +46,7 @@ void ActiveDocumentRelay::setActiveState(State* next_state)
         return;
     }
 
-    _activeConnections.reserve(20);
+    _activeConnections.reserve(22);
 
     _activeConnections.push_back(
         connect(next_state, &State::fileLoaded, this, &ActiveDocumentRelay::fileLoaded));
@@ -88,6 +88,10 @@ void ActiveDocumentRelay::setActiveState(State* next_state)
             connect(undo_stack, &QUndoStack::canRedoChanged, this, &ActiveDocumentRelay::canRedoChanged));
         _activeConnections.push_back(
             connect(undo_stack, &QUndoStack::indexChanged, this, &ActiveDocumentRelay::undoIndexChanged));
+        _activeConnections.push_back(
+            connect(undo_stack, &QUndoStack::undoTextChanged, this, &ActiveDocumentRelay::undoTextChanged));
+        _activeConnections.push_back(
+            connect(undo_stack, &QUndoStack::redoTextChanged, this, &ActiveDocumentRelay::redoTextChanged));
     }
 
     // Compare against _boundRawState because QPointer clears its internal weak reference
