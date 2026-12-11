@@ -21,6 +21,8 @@ set(VCHAR64_CORE_SOURCES
     core/clipboardcodec.h
     core/documentimagerenderer.cpp
     core/documentimagerenderer.h
+    core/imageconverter.cpp
+    core/imageconverter.h
     core/indexformat.h
     core/result.h
     core/tileatlascache.cpp
@@ -97,8 +99,8 @@ set(VCHAR64_UI_SOURCES
     exportdialog.cpp exportdialog.h
     exportimagedialog.cpp exportimagedialog.h
     importbinarydialog.cpp importbinarydialog.h
-    importkoalabitmapwidget.cpp importkoalabitmapwidget.h
-    importkoalacharsetwidget.cpp importkoalacharsetwidget.h
+    importimagedialog.cpp importimagedialog.h
+    importimagepreviewwidget.cpp importimagepreviewwidget.h
     importkoaladialog.cpp importkoaladialog.h
     importvicecharsetwidget.cpp importvicecharsetwidget.h
     importvicedialog.cpp importvicedialog.h
@@ -124,6 +126,7 @@ set(UI_FORMS
     aboutdialog.ui
     exportdialog.ui
     exportimagedialog.ui
+    importimagedialog.ui
     importkoaladialog.ui
     importvicedialog.ui
     mainwindow.ui

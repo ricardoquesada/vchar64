@@ -1,0 +1,859 @@
+/****************************************************************************
+Copyright 2026 Ricardo Quesada
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+****************************************************************************/
+
+// Interactive modal PNG/BMP/JPG/GIF/WEBP image-to-charset/tilemap converter dialog.
+//
+// Hosts synchronized dual ImportImagePreviewWidget panes (Pass 0 adjusted source
+// vs. DocumentImageRenderer::renderMap()), 40ms debounced slider controls,
+// VIC-II/foreground/tile/scale/dither/register selectors, and gated lossy
+// deduplication limits backed by headless vchar64::ImageConverter.
+
+#include "importimagedialog.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDoubleSpinBox>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QImageReader>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMouseEvent>
+#include <QPoint>
+#include <QPushButton>
+#include <QSignalBlocker>
+#include <QSize>
+#include <QSlider>
+#include <QSpinBox>
+#include <QTimer>
+
+#include "colorrectwidget.h"
+#include "core/documentimagerenderer.h"
+#include "core/result.h"
+#include "importimagepreviewwidget.h"
+#include "preferences.h"
+#include "selectcolordialog.h"
+#include "state.h"
+#include "ui_importimagedialog.h"
+
+namespace {
+
+constexpr int kConversionDebounceMs = 40;
+constexpr int kCharPixelDimension = 8;
+
+// Maps UI combo box indices onto domain enums.
+[[nodiscard]] State::CharacterMode CharacterModeForIndex(int index) noexcept
+{
+    switch (index) {
+    case 0:
+        return State::CHARACTER_MODE_HIRES;
+    case 2:
+        return State::CHARACTER_MODE_EXTENDED_COLOR;
+    default:
+        return State::CHARACTER_MODE_MULTICOLOR;
+    }
+}
+
+[[nodiscard]] State::ForegroundColorMode ForegroundModeForIndex(int index) noexcept
+{
+    switch (index) {
+    case 1:
+        return State::FOREGROUND_COLOR_PER_TILE;
+    case 2:
+        return State::FOREGROUND_COLOR_GLOBAL;
+    default:
+        return State::FOREGROUND_COLOR_PER_CHAR;
+    }
+}
+
+[[nodiscard]] vchar64::ImageScaleMode ScaleModeForIndex(int index) noexcept
+{
+    switch (index) {
+    case 0:
+        return vchar64::ImageScaleMode::kOriginal;
+    case 2:
+        return vchar64::ImageScaleMode::kCustomChars;
+    default:
+        return vchar64::ImageScaleMode::kFitC64Screen;
+    }
+}
+
+[[nodiscard]] vchar64::ImageDitherMode DitherModeForIndex(int index) noexcept
+{
+    switch (index) {
+    case 1:
+        return vchar64::ImageDitherMode::kFloydSteinberg;
+    case 2:
+        return vchar64::ImageDitherMode::kBayer2x2;
+    case 3:
+        return vchar64::ImageDitherMode::kBayer4x4;
+    default:
+        return vchar64::ImageDitherMode::kNone;
+    }
+}
+
+[[nodiscard]] vchar64::ColorDistanceMetric ColorMetricForIndex(int index) noexcept
+{
+    switch (index) {
+    case 1:
+        return vchar64::ColorDistanceMetric::kWeightedRgb;
+    case 2:
+        return vchar64::ColorDistanceMetric::kLuminance;
+    default:
+        return vchar64::ColorDistanceMetric::kPerceptualLab;
+    }
+}
+
+[[nodiscard]] vchar64::RegisterSelectionMode RegisterModeForIndex(int index) noexcept
+{
+    switch (index) {
+    case 1:
+        return vchar64::RegisterSelectionMode::kAutoMostUsedHigh;
+    case 2:
+        return vchar64::RegisterSelectionMode::kManual;
+    default:
+        return vchar64::RegisterSelectionMode::kAutoMostUsed;
+    }
+}
+
+// Updates a ColorRectWidget swatch index and reapplies the pointing-hand cursor
+// when interactive, compensating for ColorRectWidget::setColorIndex() calling unsetCursor().
+void ApplySwatchDisplay(ColorRectWidget* widget, uint8_t color_index)
+{
+    const int clamped_color = static_cast<int>(color_index & 0x0FU);
+    widget->setColorIndex(clamped_color);
+    widget->setCursor(widget->isEnabled() ? Qt::PointingHandCursor : Qt::ArrowCursor);
+}
+
+} // namespace
+
+ImportImageDialog::ImportImageDialog(QWidget* parent)
+    : QDialog(parent)
+    , ui(std::make_unique<Ui::ImportImageDialog>())
+    , _debounceTimer(new QTimer(this))
+{
+    ui->setupUi(this);
+
+    {
+        // Set initial combo defaults without triggering redundant conversions before connections exist.
+        const QSignalBlocker block_char_mode(ui->comboCharacterMode);
+        const QSignalBlocker block_fg_mode(ui->comboForegroundMode);
+        const QSignalBlocker block_scale_mode(ui->comboScaleMode);
+        ui->comboCharacterMode->setCurrentIndex(1);
+        ui->comboForegroundMode->setCurrentIndex(0);
+        ui->comboScaleMode->setCurrentIndex(1);
+    }
+
+    ui->widgetSource->setSelectionEnabled(true);
+    ui->widgetConverted->setSelectionEnabled(false);
+
+    const QString last_dir = Preferences::getInstance().getLastUsedDirectory();
+    ui->lineEditFilename->setText(last_dir);
+
+    _debounceTimer->setSingleShot(true);
+    _debounceTimer->setInterval(kConversionDebounceMs);
+
+    setupConnections();
+    updateControlStates();
+    updateSwatchDisplay();
+    updateSelectionLabel();
+    updateStatsDisplay();
+}
+
+ImportImageDialog::~ImportImageDialog() = default;
+
+const QString& ImportImageDialog::getFilepath() const noexcept
+{
+    return _filepath;
+}
+
+void ImportImageDialog::setFilepath(const QString& filepath)
+{
+    if (filepath.isEmpty() || filepath == _filepath) {
+        return;
+    }
+    loadImageFile(filepath);
+}
+
+std::unique_ptr<State> ImportImageDialog::takeImportedState() noexcept
+{
+    return std::move(_importedState);
+}
+
+void ImportImageDialog::mousePressEvent(QMouseEvent* event)
+{
+    if (event->button() != Qt::LeftButton) {
+        QDialog::mousePressEvent(event);
+        return;
+    }
+
+    if (ui->widgetAlphaMatte->isEnabled()) {
+        const QPoint local_pos = ui->widgetAlphaMatte->mapFrom(this, event->pos());
+        if (ui->widgetAlphaMatte->rect().contains(local_pos)) {
+            const uint8_t previous_color = _alphaMatteColor;
+            SelectColorDialog color_dialog(this);
+            color_dialog.setCurrentColor(static_cast<int>(previous_color));
+
+            connect(&color_dialog, &SelectColorDialog::colorSelected, this, [this](int color_index) {
+                _alphaMatteColor = static_cast<uint8_t>(color_index & 0x0F);
+                updateSwatchDisplay();
+                runConversionNow();
+            });
+
+            if (color_dialog.exec() == QDialog::Accepted) {
+                _alphaMatteColor = static_cast<uint8_t>(color_dialog.getSelectedColor() & 0x0F);
+            } else {
+                _alphaMatteColor = previous_color;
+            }
+            updateSwatchDisplay();
+            runConversionNow();
+            event->accept();
+            return;
+        }
+    }
+
+    const std::array<ColorRectWidget*, 5> register_swatches = {
+        ui->widgetD021,
+        ui->widgetD022,
+        ui->widgetD023,
+        ui->widgetD024,
+        ui->widgetGlobalFg,
+    };
+
+    for (size_t swatch_index = 0U; swatch_index < register_swatches.size(); ++swatch_index) {
+        ColorRectWidget* const widget = register_swatches[swatch_index];
+        const QPoint local_pos = widget->mapFrom(this, event->pos());
+        if (!widget->isEnabled() || !widget->rect().contains(local_pos)) {
+            continue;
+        }
+
+        // Switch to Manual register mode during picking so live preview reflects the chosen swatch;
+        // canceling restores both the prior color and prior register selection mode.
+        const int previous_register_index = ui->comboRegisterMode->currentIndex();
+        const uint8_t previous_color = (swatch_index < 4U)
+            ? _manualBgColors[swatch_index]
+            : _manualGlobalFg;
+
+        {
+            const QSignalBlocker block_reg(ui->comboRegisterMode);
+            ui->comboRegisterMode->setCurrentIndex(2);
+        }
+
+        SelectColorDialog color_dialog(this);
+        color_dialog.setCurrentColor(static_cast<int>(previous_color));
+
+        connect(
+            &color_dialog,
+            &SelectColorDialog::colorSelected,
+            this,
+            [this, swatch_index](int color_index) {
+                const uint8_t clamped = static_cast<uint8_t>(color_index & 0x0F);
+                if (swatch_index < 4U) {
+                    _manualBgColors[swatch_index] = clamped;
+                } else {
+                    _manualGlobalFg = clamped;
+                }
+                updateSwatchDisplay();
+                runConversionNow();
+            });
+
+        if (color_dialog.exec() == QDialog::Accepted) {
+            const uint8_t chosen = static_cast<uint8_t>(color_dialog.getSelectedColor() & 0x0F);
+            if (swatch_index < 4U) {
+                _manualBgColors[swatch_index] = chosen;
+            } else {
+                _manualGlobalFg = chosen;
+            }
+        } else {
+            if (swatch_index < 4U) {
+                _manualBgColors[swatch_index] = previous_color;
+            } else {
+                _manualGlobalFg = previous_color;
+            }
+            const QSignalBlocker block_reg(ui->comboRegisterMode);
+            ui->comboRegisterMode->setCurrentIndex(previous_register_index);
+        }
+
+        updateSwatchDisplay();
+        runConversionNow();
+        event->accept();
+        return;
+    }
+
+    QDialog::mousePressEvent(event);
+}
+
+void ImportImageDialog::setupConnections()
+{
+    connect(_debounceTimer, &QTimer::timeout, this, &ImportImageDialog::runConversionNow);
+
+    connect(ui->pushButtonBrowse, &QPushButton::clicked, this, &ImportImageDialog::onBrowseClicked);
+    connect(ui->lineEditFilename, &QLineEdit::editingFinished, this, &ImportImageDialog::onFilenameEditingFinished);
+    connect(ui->pushButtonCancel, &QPushButton::clicked, this, &ImportImageDialog::reject);
+    connect(ui->pushButtonImport, &QPushButton::clicked, this, &ImportImageDialog::onImportClicked);
+
+    connect(ui->checkBoxGrid, &QCheckBox::toggled, this, [this](bool checked) {
+        ui->widgetSource->enableGrid(checked);
+        ui->widgetConverted->enableGrid(checked);
+    });
+    connect(ui->pushButtonClearSelection, &QPushButton::clicked, this, [this]() {
+        ui->widgetSource->clearSelection();
+    });
+    connect(
+        ui->widgetSource,
+        &ImportImagePreviewWidget::selectedRegionUpdated,
+        this,
+        [this](const QRect& region) {
+            _selectedCharRegion = region;
+            updateSelectionLabel();
+            updateControlStates();
+            runConversionNow();
+        });
+
+    // Slider and spinbox changes debounce for 40ms; discrete combo/checkbox edits run immediately.
+    connect(ui->comboCharacterMode, &QComboBox::currentIndexChanged, this, [this](int) {
+        runConversionNow();
+    });
+    connect(ui->comboForegroundMode, &QComboBox::currentIndexChanged, this, [this](int) {
+        runConversionNow();
+    });
+    connect(ui->spinTileWidth, &QSpinBox::valueChanged, this, [this](int) {
+        runConversionNow();
+    });
+    connect(ui->spinTileHeight, &QSpinBox::valueChanged, this, [this](int) {
+        runConversionNow();
+    });
+    connect(ui->comboScaleMode, &QComboBox::currentIndexChanged, this, [this](int) {
+        _selectedCharRegion = QRect();
+        ui->widgetSource->setSelectedRegion(QRect());
+        updateSelectionLabel();
+        runConversionNow();
+    });
+    connect(ui->spinCustomCharsW, &QSpinBox::valueChanged, this, [this](int) {
+        scheduleConversion();
+    });
+    connect(ui->spinCustomCharsH, &QSpinBox::valueChanged, this, [this](int) {
+        scheduleConversion();
+    });
+    connect(ui->checkBoxSmoothScaling, &QCheckBox::toggled, this, [this](bool) {
+        runConversionNow();
+    });
+    connect(ui->checkBoxDoubleWideMc, &QCheckBox::toggled, this, [this](bool) {
+        _selectedCharRegion = QRect();
+        ui->widgetSource->setSelectedRegion(QRect());
+        updateSelectionLabel();
+        runConversionNow();
+    });
+
+    connect(ui->sliderBrightness, &QSlider::valueChanged, this, [this](int value) {
+        {
+            const QSignalBlocker block_spin(ui->spinBrightness);
+            ui->spinBrightness->setValue(value);
+        }
+        scheduleConversion();
+    });
+    connect(ui->spinBrightness, &QSpinBox::valueChanged, this, [this](int value) {
+        {
+            const QSignalBlocker block_slider(ui->sliderBrightness);
+            ui->sliderBrightness->setValue(value);
+        }
+        scheduleConversion();
+    });
+
+    connect(ui->sliderContrast, &QSlider::valueChanged, this, [this](int value) {
+        {
+            const QSignalBlocker block_spin(ui->spinContrast);
+            ui->spinContrast->setValue(value);
+        }
+        scheduleConversion();
+    });
+    connect(ui->spinContrast, &QSpinBox::valueChanged, this, [this](int value) {
+        {
+            const QSignalBlocker block_slider(ui->sliderContrast);
+            ui->sliderContrast->setValue(value);
+        }
+        scheduleConversion();
+    });
+
+    connect(ui->sliderSaturation, &QSlider::valueChanged, this, [this](int value) {
+        {
+            const QSignalBlocker block_spin(ui->spinSaturation);
+            ui->spinSaturation->setValue(value);
+        }
+        scheduleConversion();
+    });
+    connect(ui->spinSaturation, &QSpinBox::valueChanged, this, [this](int value) {
+        {
+            const QSignalBlocker block_slider(ui->sliderSaturation);
+            ui->sliderSaturation->setValue(value);
+        }
+        scheduleConversion();
+    });
+
+    connect(ui->sliderGamma, &QSlider::valueChanged, this, [this](int value) {
+        {
+            const QSignalBlocker block_spin(ui->doubleSpinGamma);
+            ui->doubleSpinGamma->setValue(static_cast<double>(value) / 100.0);
+        }
+        scheduleConversion();
+    });
+    connect(ui->doubleSpinGamma, &QDoubleSpinBox::valueChanged, this, [this](double value) {
+        {
+            const QSignalBlocker block_slider(ui->sliderGamma);
+            ui->sliderGamma->setValue(static_cast<int>(std::lround(value * 100.0)));
+        }
+        scheduleConversion();
+    });
+
+    connect(ui->pushButtonResetColor, &QPushButton::clicked, this, &ImportImageDialog::resetColorAdjustments);
+
+    connect(ui->comboDitherMode, &QComboBox::currentIndexChanged, this, [this](int) {
+        runConversionNow();
+    });
+    connect(ui->sliderDitherStrength, &QSlider::valueChanged, this, [this](int value) {
+        {
+            const QSignalBlocker block_spin(ui->spinDitherStrength);
+            ui->spinDitherStrength->setValue(value);
+        }
+        scheduleConversion();
+    });
+    connect(ui->spinDitherStrength, &QSpinBox::valueChanged, this, [this](int value) {
+        {
+            const QSignalBlocker block_slider(ui->sliderDitherStrength);
+            ui->sliderDitherStrength->setValue(value);
+        }
+        scheduleConversion();
+    });
+    connect(ui->comboColorMetric, &QComboBox::currentIndexChanged, this, [this](int) {
+        runConversionNow();
+    });
+    connect(ui->comboRegisterMode, &QComboBox::currentIndexChanged, this, [this](int) {
+        runConversionNow();
+    });
+
+    connect(ui->checkBoxDedupChars, &QCheckBox::toggled, this, [this](bool) {
+        runConversionNow();
+    });
+    connect(ui->checkBoxForceFitChars, &QCheckBox::toggled, this, [this](bool) {
+        runConversionNow();
+    });
+    connect(ui->spinMaxChars, &QSpinBox::valueChanged, this, [this](int) {
+        scheduleConversion();
+    });
+    connect(ui->checkBoxDedupTiles, &QCheckBox::toggled, this, [this](bool) {
+        runConversionNow();
+    });
+    connect(ui->checkBoxForceFitTiles, &QCheckBox::toggled, this, [this](bool) {
+        runConversionNow();
+    });
+}
+
+void ImportImageDialog::loadImageFile(const QString& filepath)
+{
+    _filepath = filepath;
+    {
+        const QSignalBlocker block_edit(ui->lineEditFilename);
+        ui->lineEditFilename->setText(filepath);
+    }
+
+    _selectedCharRegion = QRect();
+    {
+        const QSignalBlocker block_preview(ui->widgetSource);
+        ui->widgetSource->setSelectedRegion(QRect());
+    }
+    updateSelectionLabel();
+
+    const QFileInfo info(filepath);
+    if (!info.exists() || !info.isFile()) {
+        _sourceImage = QImage();
+        _imageLoaded = false;
+        _output = { };
+        ui->widgetSource->clearImage();
+        ui->widgetConverted->clearImage();
+        updateControlStates();
+        updateStatsDisplay();
+        if (!filepath.isEmpty()) {
+            ui->labelWarning->setStyleSheet(QStringLiteral("QLabel { color: red; }"));
+            ui->labelWarning->setText(tr("File does not exist."));
+        } else {
+            ui->labelWarning->setStyleSheet(QString());
+            ui->labelWarning->setText(QString());
+        }
+        return;
+    }
+
+    // Apply EXIF orientation metadata automatically when loading JPEG/PNG/WEBP sources.
+    QImageReader reader(filepath);
+    reader.setAutoTransform(true);
+    const QImage loaded = reader.read();
+    if (loaded.isNull()) {
+        _sourceImage = QImage();
+        _imageLoaded = false;
+        _output = { };
+        ui->widgetSource->clearImage();
+        ui->widgetConverted->clearImage();
+        updateControlStates();
+        updateStatsDisplay();
+        ui->labelWarning->setStyleSheet(QStringLiteral("QLabel { color: red; }"));
+        ui->labelWarning->setText(tr("Failed to load image: %1").arg(reader.errorString()));
+        return;
+    }
+
+    _sourceImage = loaded;
+    _imageLoaded = true;
+    runConversionNow();
+}
+
+void ImportImageDialog::scheduleConversion()
+{
+    _debounceTimer->start();
+}
+
+void ImportImageDialog::runConversionNow()
+{
+    _debounceTimer->stop();
+    updateControlStates();
+
+    if (!_imageLoaded || _sourceImage.isNull()) {
+        ui->widgetSource->clearImage();
+        ui->widgetConverted->clearImage();
+        _output = { };
+        updateStatsDisplay();
+        return;
+    }
+
+    vchar64::ImageConversionOptions options = buildConversionOptions();
+
+    ui->widgetSource->setDoubleWideMulticolor(options.doubleWideSourcePixels);
+    ui->widgetSource->setCellPixelSize(QSize(kCharPixelDimension, kCharPixelDimension));
+    const vchar64::Result<QImage> source_preview = vchar64::prepareSourcePreviewImage(_sourceImage, options);
+    if (!source_preview.isOk()) {
+        _output = { };
+        ui->widgetSource->clearImage();
+        ui->widgetConverted->clearImage();
+        updateStatsDisplay();
+        ui->labelWarning->setStyleSheet(QStringLiteral("QLabel { color: red; }"));
+        ui->labelWarning->setText(source_preview.error().detail);
+        return;
+    }
+
+    ui->widgetSource->setImage(source_preview.value());
+    if (!_selectedCharRegion.isEmpty() && ui->widgetSource->selectedRegion() != _selectedCharRegion) {
+        _selectedCharRegion = ui->widgetSource->selectedRegion();
+        options.sourceCharRegion = _selectedCharRegion;
+        updateSelectionLabel();
+        updateControlStates();
+    }
+
+    // Reuse the already composited, scaled, and color-adjusted preview canvas so
+    // large sources are not processed through Pass 0 twice per update.
+    vchar64::ImageConversionOptions canvas_options = options;
+    canvas_options.scaleMode = vchar64::ImageScaleMode::kOriginal;
+    canvas_options.adjustments = { };
+    vchar64::Result<vchar64::ImageConversionOutput> conversion = vchar64::convertImageToState(
+        source_preview.value(),
+        canvas_options,
+        _filepath);
+    if (!conversion.isOk()) {
+        _output = { };
+        ui->widgetConverted->clearImage();
+        updateStatsDisplay();
+        ui->labelWarning->setStyleSheet(QStringLiteral("QLabel { color: red; }"));
+        ui->labelWarning->setText(conversion.error().detail);
+        return;
+    }
+
+    _output = std::move(conversion).value();
+    // Mirror auto-selected registers back into manual swatches so switching to Manual starts from them.
+    if (options.registerMode != vchar64::RegisterSelectionMode::kManual) {
+        _manualBgColors = _output.stats.resolvedBgColors;
+        _manualGlobalFg = _output.stats.resolvedGlobalForeground;
+    }
+
+    updateSwatchDisplay();
+
+    const QImage map_preview = DocumentImageRenderer::renderMap(*_output.state, 0, false);
+    ui->widgetConverted->setDoubleWideMulticolor(false);
+    ui->widgetConverted->setCellPixelSize(QSize(
+        options.tileSize.width() * kCharPixelDimension,
+        options.tileSize.height() * kCharPixelDimension));
+    ui->widgetConverted->setImage(map_preview);
+
+    updateStatsDisplay();
+}
+
+void ImportImageDialog::updateControlStates()
+{
+    const State::CharacterMode char_mode = CharacterModeForIndex(ui->comboCharacterMode->currentIndex());
+    const State::ForegroundColorMode fg_mode = ForegroundModeForIndex(ui->comboForegroundMode->currentIndex());
+    const vchar64::ImageScaleMode scale_mode = ScaleModeForIndex(ui->comboScaleMode->currentIndex());
+    const vchar64::ImageDitherMode dither_mode = DitherModeForIndex(ui->comboDitherMode->currentIndex());
+
+    const bool is_mc = (char_mode == State::CHARACTER_MODE_MULTICOLOR);
+    const bool is_ecm = (char_mode == State::CHARACTER_MODE_EXTENDED_COLOR);
+    const bool is_global_fg = (fg_mode == State::FOREGROUND_COLOR_GLOBAL);
+
+    ui->spinCustomCharsW->setEnabled(scale_mode == vchar64::ImageScaleMode::kCustomChars);
+    ui->spinCustomCharsH->setEnabled(scale_mode == vchar64::ImageScaleMode::kCustomChars);
+    ui->checkBoxDoubleWideMc->setEnabled(is_mc && scale_mode == vchar64::ImageScaleMode::kOriginal);
+
+    const bool dither_enabled = (dither_mode != vchar64::ImageDitherMode::kNone);
+    ui->sliderDitherStrength->setEnabled(dither_enabled);
+    ui->spinDitherStrength->setEnabled(dither_enabled);
+
+    ui->widgetD021->setEnabled(true);
+    ui->widgetD022->setEnabled(is_mc || is_ecm);
+    ui->widgetD023->setEnabled(is_mc || is_ecm);
+    ui->widgetD024->setEnabled(is_ecm);
+    ui->widgetGlobalFg->setEnabled(is_global_fg);
+    ui->widgetAlphaMatte->setEnabled(true);
+
+    // Clamp spinMaxChars to ECM's 64-char hardware limit (or 256 in Hi-Res/MC), preserving "at max".
+    const int new_max_chars = is_ecm ? State::ECM_CHAR_COUNT : 256;
+    if (ui->spinMaxChars->maximum() != new_max_chars) {
+        const QSignalBlocker block_max(ui->spinMaxChars);
+        const bool was_at_max = (ui->spinMaxChars->value() == ui->spinMaxChars->maximum());
+        ui->spinMaxChars->setMaximum(new_max_chars);
+        if (was_at_max) {
+            ui->spinMaxChars->setValue(new_max_chars);
+        }
+    }
+
+    const bool dedup_chars = ui->checkBoxDedupChars->isChecked();
+    ui->checkBoxForceFitChars->setEnabled(dedup_chars);
+    ui->spinMaxChars->setEnabled(dedup_chars);
+
+    const bool dedup_tiles = ui->checkBoxDedupTiles->isChecked();
+    ui->checkBoxForceFitTiles->setEnabled(dedup_tiles);
+
+    ui->pushButtonClearSelection->setEnabled(!_selectedCharRegion.isEmpty());
+    updateSwatchDisplay();
+}
+
+void ImportImageDialog::updateSwatchDisplay()
+{
+    const bool is_mc = (CharacterModeForIndex(ui->comboCharacterMode->currentIndex())
+        == State::CHARACTER_MODE_MULTICOLOR);
+    const bool use_resolved = (_imageLoaded
+        && _output.state != nullptr
+        && RegisterModeForIndex(ui->comboRegisterMode->currentIndex()) != vchar64::RegisterSelectionMode::kManual);
+
+    const std::array<uint8_t, 4>& bg_colors = use_resolved
+        ? _output.stats.resolvedBgColors
+        : _manualBgColors;
+    const uint8_t raw_global_fg = use_resolved
+        ? _output.stats.resolvedGlobalForeground
+        : _manualGlobalFg;
+    const uint8_t display_global_fg = is_mc
+        ? static_cast<uint8_t>(raw_global_fg & 0x07U)
+        : static_cast<uint8_t>(raw_global_fg & 0x0FU);
+
+    ApplySwatchDisplay(ui->widgetD021, bg_colors[0]);
+    ApplySwatchDisplay(ui->widgetD022, bg_colors[1]);
+    ApplySwatchDisplay(ui->widgetD023, bg_colors[2]);
+    ApplySwatchDisplay(ui->widgetD024, bg_colors[3]);
+    ApplySwatchDisplay(ui->widgetGlobalFg, display_global_fg);
+    ApplySwatchDisplay(ui->widgetAlphaMatte, _alphaMatteColor);
+}
+
+void ImportImageDialog::updateStatsDisplay()
+{
+    const bool is_ecm = (CharacterModeForIndex(ui->comboCharacterMode->currentIndex())
+        == State::CHARACTER_MODE_EXTENDED_COLOR);
+    const int fallback_limit = std::clamp(
+        ui->spinMaxChars->value(),
+        1,
+        is_ecm ? State::ECM_CHAR_COUNT : 256);
+
+    if (!_imageLoaded || _output.state == nullptr) {
+        ui->labelCharStats->setText(tr("Chars: 0 / %1 (0 merged)").arg(fallback_limit));
+        ui->labelTileStats->setText(tr("Tiles: 0 / 1,024 (0 merged)"));
+        ui->labelWarning->setStyleSheet(QString());
+        ui->labelWarning->setText(QString());
+        ui->pushButtonImport->setEnabled(false);
+        return;
+    }
+
+    const vchar64::ImageConversionStats& stats = _output.stats;
+    ui->labelCharStats->setText(
+        tr("Chars: %1 / %2 (%3 merged)")
+            .arg(stats.finalCharCount)
+            .arg(stats.charLimit)
+            .arg(stats.mergedCharsCount));
+    ui->labelTileStats->setText(
+        tr("Tiles: %1 / 1,024 (%2 merged)")
+            .arg(stats.finalTileCount)
+            .arg(stats.mergedTilesCount));
+
+    if (stats.exceededCharLimit || stats.exceededTileLimit) {
+        ui->labelWarning->setStyleSheet(QStringLiteral("QLabel { color: red; }"));
+        if (stats.exceededCharLimit && stats.exceededTileLimit) {
+            ui->labelWarning->setText(
+                tr("Exceeded character (%1 / %2) and tile (%3 / 1,024) limits. Enable Force fit or crop a smaller region.")
+                    .arg(stats.uniqueCharsBeforeMerge)
+                    .arg(stats.charLimit)
+                    .arg(stats.uniqueTilesBeforeMerge));
+        } else if (stats.exceededCharLimit) {
+            ui->labelWarning->setText(
+                tr("Exceeded character limit (%1 / %2). Enable Force fit <= Limit or crop a smaller region.")
+                    .arg(stats.uniqueCharsBeforeMerge)
+                    .arg(stats.charLimit));
+        } else {
+            ui->labelWarning->setText(
+                tr("Exceeded tile limit (%1 / 1,024). Enable Force fit <= 1,024 tiles or crop a smaller region.")
+                    .arg(stats.uniqueTilesBeforeMerge));
+        }
+        ui->pushButtonImport->setEnabled(false);
+        return;
+    }
+
+    ui->labelWarning->setStyleSheet(QString());
+    ui->labelWarning->setText(QString());
+    ui->pushButtonImport->setEnabled(true);
+}
+
+void ImportImageDialog::updateSelectionLabel()
+{
+    if (_selectedCharRegion.isEmpty()) {
+        ui->labelSelectionInfo->setText(tr("Selection: Full canvas"));
+        return;
+    }
+
+    ui->labelSelectionInfo->setText(
+        tr("Selection: %1x%2 chars at (%3, %4)")
+            .arg(_selectedCharRegion.width())
+            .arg(_selectedCharRegion.height())
+            .arg(_selectedCharRegion.x())
+            .arg(_selectedCharRegion.y()));
+}
+
+void ImportImageDialog::resetColorAdjustments()
+{
+    {
+        const QSignalBlocker block_b_slider(ui->sliderBrightness);
+        const QSignalBlocker block_b_spin(ui->spinBrightness);
+        const QSignalBlocker block_c_slider(ui->sliderContrast);
+        const QSignalBlocker block_c_spin(ui->spinContrast);
+        const QSignalBlocker block_s_slider(ui->sliderSaturation);
+        const QSignalBlocker block_s_spin(ui->spinSaturation);
+        const QSignalBlocker block_g_slider(ui->sliderGamma);
+        const QSignalBlocker block_g_spin(ui->doubleSpinGamma);
+
+        ui->sliderBrightness->setValue(0);
+        ui->spinBrightness->setValue(0);
+        ui->sliderContrast->setValue(0);
+        ui->spinContrast->setValue(0);
+        ui->sliderSaturation->setValue(0);
+        ui->spinSaturation->setValue(0);
+        ui->sliderGamma->setValue(100);
+        ui->doubleSpinGamma->setValue(1.0);
+    }
+    runConversionNow();
+}
+
+void ImportImageDialog::onBrowseClicked()
+{
+    QString filter = tr("Image files (*.png *.bmp *.jpg *.jpeg *.gif *.webp)");
+    const QString initial_path = ui->lineEditFilename->text().isEmpty()
+        ? Preferences::getInstance().getLastUsedDirectory()
+        : ui->lineEditFilename->text();
+
+    const QString selected_file = QFileDialog::getOpenFileName(
+        this,
+        tr("Select Image File"),
+        initial_path,
+        tr("Image files (*.png *.bmp *.jpg *.jpeg *.gif *.webp);;All files (*)"),
+        &filter);
+
+    if (!selected_file.isEmpty()) {
+        loadImageFile(selected_file);
+    }
+}
+
+void ImportImageDialog::onFilenameEditingFinished()
+{
+    const QString typed_path = ui->lineEditFilename->text().trimmed();
+    if (typed_path.isEmpty() || typed_path == _filepath) {
+        return;
+    }
+    if (_filepath.isEmpty() && QFileInfo(typed_path).isDir()) {
+        return;
+    }
+    loadImageFile(typed_path);
+}
+
+void ImportImageDialog::onImportClicked()
+{
+    if (!_imageLoaded || _output.state == nullptr
+        || _output.stats.exceededCharLimit || _output.stats.exceededTileLimit) {
+        return;
+    }
+
+    const QFileInfo info(_filepath);
+    if (!info.absolutePath().isEmpty()) {
+        Preferences::getInstance().setLastUsedDirectory(info.absolutePath());
+    }
+
+    _importedState = std::move(_output.state);
+    accept();
+}
+
+vchar64::ImageConversionOptions ImportImageDialog::buildConversionOptions() const
+{
+    vchar64::ImageConversionOptions options;
+    options.characterMode = CharacterModeForIndex(ui->comboCharacterMode->currentIndex());
+    options.foregroundColorMode = ForegroundModeForIndex(ui->comboForegroundMode->currentIndex());
+    options.tileSize = QSize(ui->spinTileWidth->value(), ui->spinTileHeight->value());
+    options.scaleMode = ScaleModeForIndex(ui->comboScaleMode->currentIndex());
+    options.customCharSize = QSize(ui->spinCustomCharsW->value(), ui->spinCustomCharsH->value());
+    options.smoothScaling = ui->checkBoxSmoothScaling->isChecked();
+    options.doubleWideSourcePixels = (options.characterMode == State::CHARACTER_MODE_MULTICOLOR
+        && options.scaleMode == vchar64::ImageScaleMode::kOriginal
+        && ui->checkBoxDoubleWideMc->isChecked());
+    // Always crop to the selected region (preserveFullCanvasMap is reserved for fixed 40x25 Koala imports).
+    options.sourceCharRegion = _selectedCharRegion;
+    options.preserveFullCanvasMap = false;
+
+    options.adjustments.brightness = ui->spinBrightness->value();
+    options.adjustments.contrast = ui->spinContrast->value();
+    options.adjustments.saturation = ui->spinSaturation->value();
+    options.adjustments.gamma = ui->doubleSpinGamma->value();
+
+    options.ditherMode = DitherModeForIndex(ui->comboDitherMode->currentIndex());
+    options.ditherStrength = ui->spinDitherStrength->value();
+    options.colorMetric = ColorMetricForIndex(ui->comboColorMetric->currentIndex());
+    options.registerMode = RegisterModeForIndex(ui->comboRegisterMode->currentIndex());
+    options.manualBgColors = _manualBgColors;
+    options.manualGlobalForeground = _manualGlobalFg;
+    options.alphaMatteColor = _alphaMatteColor;
+
+    const bool dedup_chars = ui->checkBoxDedupChars->isChecked();
+    const bool dedup_tiles = ui->checkBoxDedupTiles->isChecked();
+    const bool is_ecm = (options.characterMode == State::CHARACTER_MODE_EXTENDED_COLOR);
+    options.deduplicateChars = dedup_chars;
+    options.deduplicateTiles = dedup_tiles;
+    options.forceFitCharLimit = dedup_chars && ui->checkBoxForceFitChars->isChecked();
+    options.maxChars = dedup_chars ? ui->spinMaxChars->value() : (is_ecm ? State::ECM_CHAR_COUNT : 256);
+    options.forceFitTileLimit = dedup_tiles && ui->checkBoxForceFitTiles->isChecked();
+    return options;
+}

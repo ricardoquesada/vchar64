@@ -6,8 +6,8 @@
    <rect>
     <x>0</x>
     <y>0</y>
-    <width>676</width>
-    <height>540</height>
+    <width>684</width>
+    <height>580</height>
    </rect>
   </property>
   <property name="windowTitle">
@@ -46,7 +46,7 @@
    <item>
     <layout class="QHBoxLayout" name="horizontalLayout_4">
      <item>
-      <widget class="ImportKoalaBitmapWidget" name="widgetKoala" native="true">
+      <widget class="ImportImagePreviewWidget" name="widgetKoala" native="true">
        <property name="minimumSize">
         <size>
          <width>320</width>
@@ -56,7 +56,7 @@
       </widget>
      </item>
      <item>
-      <widget class="ImportKoalaCharsetWidget" name="widgetCharset" native="true">
+      <widget class="ImportImagePreviewWidget" name="widgetCharset" native="true">
        <property name="minimumSize">
         <size>
          <width>320</width>
@@ -68,16 +68,33 @@
     </layout>
    </item>
    <item>
-    <widget class="QCheckBox" name="checkBoxGrid">
-     <property name="text">
-      <string>Show grid</string>
-     </property>
-    </widget>
+    <layout class="QHBoxLayout" name="horizontalLayoutGrid">
+     <item>
+      <widget class="QCheckBox" name="checkBoxGrid">
+       <property name="text">
+        <string>Show grid</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <spacer name="horizontalSpacerGrid">
+       <property name="orientation">
+        <enum>Qt::Horizontal</enum>
+       </property>
+       <property name="sizeHint" stdset="0">
+        <size>
+         <width>40</width>
+         <height>20</height>
+        </size>
+       </property>
+      </spacer>
+     </item>
+    </layout>
    </item>
    <item>
     <layout class="QGridLayout" name="gridLayout_3">
      <property name="verticalSpacing">
-      <number>0</number>
+      <number>4</number>
      </property>
      <item row="0" column="0">
       <widget class="QGroupBox" name="groupBox">
@@ -121,7 +138,7 @@
      <item row="1" column="0">
       <layout class="QHBoxLayout" name="horizontalLayout_5">
        <property name="spacing">
-        <number>1</number>
+        <number>2</number>
        </property>
        <item>
         <widget class="ColorRectWidget" name="widgetD021" native="true">
@@ -232,6 +249,38 @@
        </layout>
       </widget>
      </item>
+     <item row="0" column="3" rowspan="2">
+      <widget class="QGroupBox" name="groupBoxForegroundMode">
+       <property name="title">
+        <string>Foreground Mode</string>
+       </property>
+       <layout class="QVBoxLayout" name="verticalLayoutForegroundMode">
+        <property name="topMargin">
+         <number>5</number>
+        </property>
+        <property name="bottomMargin">
+         <number>5</number>
+        </property>
+        <item>
+         <widget class="QRadioButton" name="radioForegroundPerTile">
+          <property name="text">
+           <string>Per Tile</string>
+          </property>
+          <property name="checked">
+           <bool>true</bool>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QRadioButton" name="radioForegroundPerCell">
+          <property name="text">
+           <string>Per Map Cell ($D800)</string>
+          </property>
+         </widget>
+        </item>
+       </layout>
+      </widget>
+     </item>
     </layout>
    </item>
    <item>
@@ -250,7 +299,7 @@
       <widget class="QLineEdit" name="lineEditUnique">
        <property name="maximumSize">
         <size>
-         <width>40</width>
+         <width>48</width>
          <height>16777215</height>
         </size>
        </property>
@@ -269,6 +318,20 @@
       <widget class="QLabel" name="label_2">
        <property name="text">
         <string>(out of 256)</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QLabel" name="labelMergedInfo">
+       <property name="text">
+        <string/>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QCheckBox" name="checkBoxForceFit">
+       <property name="text">
+        <string>Force fit &lt;= 256 chars</string>
        </property>
       </widget>
      </item>
@@ -293,19 +356,6 @@
       <string/>
      </property>
     </widget>
-   </item>
-   <item>
-    <spacer name="verticalSpacer">
-     <property name="orientation">
-      <enum>Qt::Vertical</enum>
-     </property>
-     <property name="sizeHint" stdset="0">
-      <size>
-       <width>20</width>
-       <height>40</height>
-      </size>
-     </property>
-    </spacer>
    </item>
    <item>
     <layout class="QHBoxLayout" name="horizontalLayout_3">
@@ -351,15 +401,9 @@
    <container>1</container>
   </customwidget>
   <customwidget>
-   <class>ImportKoalaBitmapWidget</class>
+   <class>ImportImagePreviewWidget</class>
    <extends>QWidget</extends>
-   <header>importkoalabitmapwidget.h</header>
-   <container>1</container>
-  </customwidget>
-  <customwidget>
-   <class>ImportKoalaCharsetWidget</class>
-   <extends>QWidget</extends>
-   <header>importkoalacharsetwidget.h</header>
+   <header>importimagepreviewwidget.h</header>
    <container>1</container>
   </customwidget>
  </customwidgets>
@@ -375,7 +419,10 @@
   <tabstop>radioButtonLuminance</tabstop>
   <tabstop>radioButtonPalette</tabstop>
   <tabstop>radioButtonNeighbor</tabstop>
+  <tabstop>radioForegroundPerTile</tabstop>
+  <tabstop>radioForegroundPerCell</tabstop>
   <tabstop>lineEditUnique</tabstop>
+  <tabstop>checkBoxForceFit</tabstop>
   <tabstop>pushButtonCancel</tabstop>
   <tabstop>pushButtonImport</tabstop>
  </tabstops>

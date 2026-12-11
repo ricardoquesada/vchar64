@@ -1,5 +1,5 @@
 /****************************************************************************
-Copyright 2016 Ricardo Quesada
+Copyright 2016-2026 Ricardo Quesada
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -14,31 +14,46 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
+/**
+ * @file importkoaladialog.h
+ * @brief Interactive C64 Koala Painter import dialog backed by `vchar64::ImageConverter`.
+ */
+
 #pragma once
 
-#include <QDialog>
-#include <QMouseEvent>
-#include <QString>
-#include <QWidget>
-#include <qtypes.h>
-
 #include <array>
+#include <cstdint>
 #include <memory>
-#include <unordered_map>
-#include <vector>
+
+#include <QDialog>
+#include <QRect>
+#include <QString>
+
+#include "core/imageconverter.h"
+
+class QMouseEvent;
 
 namespace Ui {
 class ImportKoalaDialog;
 }
 
+/**
+ * @brief Modal importer for `10,002`- and `10,003`-byte Koala Painter multicolor bitmaps.
+ *
+ * Decodes Koala files via `StateImport::loadKoala()` and `vchar64::decodeKoalaToIndexed()`,
+ * converts via `vchar64::convertIndexedToState()` (with `preserveFullCanvasMap = true` so
+ * cropped regions keep the full `40x25` map layout), previews both panes in
+ * `ImportImagePreviewWidget` using `DocumentImageRenderer::renderMap()`, and adopts
+ * the resulting `State` into `MainWindow`.
+ */
 class ImportKoalaDialog : public QDialog {
     Q_OBJECT
 
 public:
     explicit ImportKoalaDialog(QWidget* parent = nullptr);
-    virtual ~ImportKoalaDialog() override;
+    ~ImportKoalaDialog() override;
 
-    const QString& getFilepath() const;
+    [[nodiscard]] const QString& getFilepath() const noexcept;
     /**
      * @brief Loads and validates @p filepath exactly as if it had been picked with Browse.
      *
@@ -50,52 +65,25 @@ public:
 protected:
     void mousePressEvent(QMouseEvent* event) override;
 
-    void validateKoalaFile(const QString& filepath);
-    bool processChardef(const std::string& key, std::array<quint8, 8>& outKey, quint8& outColorRAM);
-
-    int findColorRAM(const std::vector<std::pair<int, int>>& usedColors, int& outHiColor);
-
-    void normalizeKey(std::array<char, 32>& key, int hiColorRAM);
-    void normalizeWithColorStrategy(std::array<char, 32>& key, int hiColorRAM);
-    void normalizeWithNeighborStrategy(std::array<char, 32>& key, int hiColorRAM);
-    bool tryChangeKey(int x, int y, std::array<char, 32>& key, quint8 mask, int hiColorRAM);
-    int getColorByLuminanceProximity(int colorIndex, const std::vector<int>& colorsToFind);
-    int getColorByPaletteProximity(int colorIndex, const std::vector<int>& colorsToFind);
-
-    bool convert();
-    void updateWidgets();
-
-private slots:
-    void on_radioD02xManual_toggled(bool checked);
-    void on_radioD02xMostUsed_toggled(bool checked);
-    void on_radioD02xMostUsedHi_toggled(bool checked);
-    void on_radioForegroundMostUsed_toggled(bool checked);
-    void on_radioForegroundMostUsedLow_toggled(bool checked);
-    void on_radioButtonLuminance_toggled(bool checked);
-    void on_radioButtonPalette_toggled(bool checked);
-    void on_radioButtonNeighbor_toggled(bool checked);
-
-    void on_checkBoxGrid_toggled(bool checked);
-
-    // browse directories
-    void on_pushButtonBrowse_clicked();
-    void on_lineEdit_editingFinished();
-
-    void on_pushButtonImport_clicked();
-    void on_pushButtonCancel_clicked();
-
-    void onSelectedRegionUpdated(const QRect& region);
-
 private:
-    int _colorRAM = -1;
+    void setupConnections();
+    void validateKoalaFile(const QString& filepath);
+    void clearInvalidKoalaState(const QString& warningText);
+    [[nodiscard]] bool convert();
+    void updateWidgets();
+    void updateSwatchDisplay();
+    void onBrowseClicked();
+    void onFilenameEditingFinished();
+    void onImportClicked();
+    void onSelectedRegionUpdated(const QRect& region);
+    [[nodiscard]] vchar64::ImageConversionOptions buildConversionOptions() const;
+
     std::unique_ptr<Ui::ImportKoalaDialog> ui;
     bool _validKoalaFile = false;
     bool _koaLoaded = false;
     QString _filepath;
-
-    // the difference between bitmap->uniqueCells and this one
-    // is that _uniqueCells is about "bitmaps" unique cells.
-    // and where is about the converted chars, which is usually less
-    // since it could have more duplicates
-    std::unordered_map<std::string, std::vector<std::pair<int, int>>> _uniqueChars;
+    QRect _selectedCharRegion;
+    std::array<uint8_t, 4> _manualBgColors { 0U, 11U, 12U, 0U };
+    vchar64::IndexedC64Image _indexedKoala;
+    vchar64::ImageConversionOutput _output;
 };

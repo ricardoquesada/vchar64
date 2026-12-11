@@ -1,0 +1,990 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>ImportImageDialog</class>
+ <widget class="QDialog" name="ImportImageDialog">
+  <property name="geometry">
+   <rect>
+    <x>0</x>
+    <y>0</y>
+    <width>920</width>
+    <height>740</height>
+   </rect>
+  </property>
+  <property name="windowTitle">
+   <string>Import Image</string>
+  </property>
+  <layout class="QVBoxLayout" name="verticalLayoutMain">
+   <item>
+    <widget class="QFrame" name="frameFile">
+     <property name="frameShape">
+      <enum>QFrame::StyledPanel</enum>
+     </property>
+     <property name="frameShadow">
+      <enum>QFrame::Raised</enum>
+     </property>
+     <layout class="QHBoxLayout" name="horizontalLayoutFile">
+      <item>
+       <widget class="QLabel" name="labelFilename">
+        <property name="text">
+         <string>Filename:</string>
+        </property>
+        <property name="buddy">
+         <cstring>lineEditFilename</cstring>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QLineEdit" name="lineEditFilename"/>
+      </item>
+      <item>
+       <widget class="QPushButton" name="pushButtonBrowse">
+        <property name="text">
+         <string>Browse...</string>
+        </property>
+       </widget>
+      </item>
+     </layout>
+    </widget>
+   </item>
+   <item>
+    <layout class="QHBoxLayout" name="horizontalLayoutPreviews">
+     <item>
+      <layout class="QVBoxLayout" name="verticalLayoutSourcePane">
+       <item>
+        <widget class="QLabel" name="labelSourceTitle">
+         <property name="text">
+          <string>Source (Drag to crop region)</string>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <widget class="ImportImagePreviewWidget" name="widgetSource" native="true">
+         <property name="minimumSize">
+          <size>
+           <width>320</width>
+           <height>200</height>
+          </size>
+         </property>
+        </widget>
+       </item>
+      </layout>
+     </item>
+     <item>
+      <layout class="QVBoxLayout" name="verticalLayoutConvertedPane">
+       <item>
+        <widget class="QLabel" name="labelConvertedTitle">
+         <property name="text">
+          <string>Converted C64 Preview</string>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <widget class="ImportImagePreviewWidget" name="widgetConverted" native="true">
+         <property name="minimumSize">
+          <size>
+           <width>320</width>
+           <height>200</height>
+          </size>
+         </property>
+        </widget>
+       </item>
+      </layout>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <layout class="QHBoxLayout" name="horizontalLayoutPreviewTools">
+     <item>
+      <widget class="QCheckBox" name="checkBoxGrid">
+       <property name="text">
+        <string>Show grid</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QLabel" name="labelSelectionInfo">
+       <property name="text">
+        <string>Selection: Full canvas</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="pushButtonClearSelection">
+       <property name="enabled">
+        <bool>false</bool>
+       </property>
+       <property name="text">
+        <string>Clear Selection</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <spacer name="horizontalSpacerPreviewTools">
+       <property name="orientation">
+        <enum>Qt::Horizontal</enum>
+       </property>
+       <property name="sizeHint" stdset="0">
+        <size>
+         <width>40</width>
+         <height>20</height>
+        </size>
+       </property>
+      </spacer>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <layout class="QGridLayout" name="gridLayoutControls">
+     <item row="0" column="0">
+      <widget class="QGroupBox" name="groupGeometry">
+       <property name="title">
+        <string>VIC-II &amp;&amp; Geometry</string>
+       </property>
+       <layout class="QGridLayout" name="gridLayoutGeometry">
+        <item row="0" column="0">
+         <widget class="QLabel" name="labelCharacterMode">
+          <property name="text">
+           <string>VIC-II Mode:</string>
+          </property>
+         </widget>
+        </item>
+        <item row="0" column="1">
+         <widget class="QComboBox" name="comboCharacterMode">
+          <item>
+           <property name="text">
+            <string>Hi-Res (8x8, 2 colors/cell)</string>
+           </property>
+          </item>
+          <item>
+           <property name="text">
+            <string>Multicolor (4x8, 4 colors/cell)</string>
+           </property>
+          </item>
+          <item>
+           <property name="text">
+            <string>Extended Color (ECM, 64 chars)</string>
+           </property>
+          </item>
+         </widget>
+        </item>
+        <item row="1" column="0">
+         <widget class="QLabel" name="labelForegroundMode">
+          <property name="text">
+           <string>Foreground:</string>
+          </property>
+         </widget>
+        </item>
+        <item row="1" column="1">
+         <widget class="QComboBox" name="comboForegroundMode">
+          <item>
+           <property name="text">
+            <string>Per Map Cell ($D800)</string>
+           </property>
+          </item>
+          <item>
+           <property name="text">
+            <string>Per Tile</string>
+           </property>
+          </item>
+          <item>
+           <property name="text">
+            <string>Global</string>
+           </property>
+          </item>
+         </widget>
+        </item>
+        <item row="2" column="0">
+         <widget class="QLabel" name="labelTileSize">
+          <property name="text">
+           <string>Tile Size:</string>
+          </property>
+         </widget>
+        </item>
+        <item row="2" column="1">
+         <layout class="QHBoxLayout" name="horizontalLayoutTileSize">
+          <item>
+           <widget class="QSpinBox" name="spinTileWidth">
+            <property name="minimum">
+             <number>1</number>
+            </property>
+            <property name="maximum">
+             <number>8</number>
+            </property>
+            <property name="value">
+             <number>1</number>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QLabel" name="labelTileX">
+            <property name="text">
+             <string>x</string>
+            </property>
+            <property name="alignment">
+             <set>Qt::AlignCenter</set>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QSpinBox" name="spinTileHeight">
+            <property name="minimum">
+             <number>1</number>
+            </property>
+            <property name="maximum">
+             <number>8</number>
+            </property>
+            <property name="value">
+             <number>1</number>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <spacer name="horizontalSpacerTileSize">
+            <property name="orientation">
+             <enum>Qt::Horizontal</enum>
+            </property>
+            <property name="sizeHint" stdset="0">
+             <size>
+              <width>20</width>
+              <height>20</height>
+             </size>
+            </property>
+           </spacer>
+          </item>
+         </layout>
+        </item>
+        <item row="3" column="0">
+         <widget class="QLabel" name="labelScaleMode">
+          <property name="text">
+           <string>Scale Mode:</string>
+          </property>
+         </widget>
+        </item>
+        <item row="3" column="1">
+         <widget class="QComboBox" name="comboScaleMode">
+          <item>
+           <property name="text">
+            <string>Original (1:1)</string>
+           </property>
+          </item>
+          <item>
+           <property name="text">
+            <string>Fit 40x25 (C64 Screen)</string>
+           </property>
+          </item>
+          <item>
+           <property name="text">
+            <string>Custom Chars</string>
+           </property>
+          </item>
+         </widget>
+        </item>
+        <item row="4" column="0">
+         <widget class="QLabel" name="labelCustomChars">
+          <property name="text">
+           <string>Custom Chars:</string>
+          </property>
+         </widget>
+        </item>
+        <item row="4" column="1">
+         <layout class="QHBoxLayout" name="horizontalLayoutCustomChars">
+          <item>
+           <widget class="QSpinBox" name="spinCustomCharsW">
+            <property name="minimum">
+             <number>1</number>
+            </property>
+            <property name="maximum">
+             <number>512</number>
+            </property>
+            <property name="value">
+             <number>40</number>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QLabel" name="labelCustomX">
+            <property name="text">
+             <string>x</string>
+            </property>
+            <property name="alignment">
+             <set>Qt::AlignCenter</set>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QSpinBox" name="spinCustomCharsH">
+            <property name="minimum">
+             <number>1</number>
+            </property>
+            <property name="maximum">
+             <number>512</number>
+            </property>
+            <property name="value">
+             <number>25</number>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <spacer name="horizontalSpacerCustomChars">
+            <property name="orientation">
+             <enum>Qt::Horizontal</enum>
+            </property>
+            <property name="sizeHint" stdset="0">
+             <size>
+              <width>20</width>
+              <height>20</height>
+             </size>
+            </property>
+           </spacer>
+          </item>
+         </layout>
+        </item>
+        <item row="5" column="0" colspan="2">
+         <layout class="QHBoxLayout" name="horizontalLayoutScaleFlags">
+          <item>
+           <widget class="QCheckBox" name="checkBoxSmoothScaling">
+            <property name="text">
+             <string>Smooth scaling</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QCheckBox" name="checkBoxDoubleWideMc">
+            <property name="text">
+             <string>Double-Wide MC (4 px/char)</string>
+            </property>
+           </widget>
+          </item>
+         </layout>
+        </item>
+       </layout>
+      </widget>
+     </item>
+     <item row="0" column="1">
+      <widget class="QGroupBox" name="groupColorAdjust">
+       <property name="title">
+        <string>Color Adjustments</string>
+       </property>
+       <layout class="QGridLayout" name="gridLayoutColorAdjust">
+        <item row="0" column="0">
+         <widget class="QLabel" name="labelBrightness">
+          <property name="text">
+           <string>Brightness:</string>
+          </property>
+         </widget>
+        </item>
+        <item row="0" column="1">
+         <widget class="QSlider" name="sliderBrightness">
+          <property name="minimum">
+           <number>-100</number>
+          </property>
+          <property name="maximum">
+           <number>100</number>
+          </property>
+          <property name="orientation">
+           <enum>Qt::Horizontal</enum>
+          </property>
+         </widget>
+        </item>
+        <item row="0" column="2">
+         <widget class="QSpinBox" name="spinBrightness">
+          <property name="minimum">
+           <number>-100</number>
+          </property>
+          <property name="maximum">
+           <number>100</number>
+          </property>
+         </widget>
+        </item>
+        <item row="1" column="0">
+         <widget class="QLabel" name="labelContrast">
+          <property name="text">
+           <string>Contrast:</string>
+          </property>
+         </widget>
+        </item>
+        <item row="1" column="1">
+         <widget class="QSlider" name="sliderContrast">
+          <property name="minimum">
+           <number>-100</number>
+          </property>
+          <property name="maximum">
+           <number>100</number>
+          </property>
+          <property name="orientation">
+           <enum>Qt::Horizontal</enum>
+          </property>
+         </widget>
+        </item>
+        <item row="1" column="2">
+         <widget class="QSpinBox" name="spinContrast">
+          <property name="minimum">
+           <number>-100</number>
+          </property>
+          <property name="maximum">
+           <number>100</number>
+          </property>
+         </widget>
+        </item>
+        <item row="2" column="0">
+         <widget class="QLabel" name="labelSaturation">
+          <property name="text">
+           <string>Saturation:</string>
+          </property>
+         </widget>
+        </item>
+        <item row="2" column="1">
+         <widget class="QSlider" name="sliderSaturation">
+          <property name="minimum">
+           <number>-100</number>
+          </property>
+          <property name="maximum">
+           <number>100</number>
+          </property>
+          <property name="orientation">
+           <enum>Qt::Horizontal</enum>
+          </property>
+         </widget>
+        </item>
+        <item row="2" column="2">
+         <widget class="QSpinBox" name="spinSaturation">
+          <property name="minimum">
+           <number>-100</number>
+          </property>
+          <property name="maximum">
+           <number>100</number>
+          </property>
+         </widget>
+        </item>
+        <item row="3" column="0">
+         <widget class="QLabel" name="labelGamma">
+          <property name="text">
+           <string>Gamma:</string>
+          </property>
+         </widget>
+        </item>
+        <item row="3" column="1">
+         <widget class="QSlider" name="sliderGamma">
+          <property name="minimum">
+           <number>20</number>
+          </property>
+          <property name="maximum">
+           <number>300</number>
+          </property>
+          <property name="value">
+           <number>100</number>
+          </property>
+          <property name="orientation">
+           <enum>Qt::Horizontal</enum>
+          </property>
+         </widget>
+        </item>
+        <item row="3" column="2">
+         <widget class="QDoubleSpinBox" name="doubleSpinGamma">
+          <property name="decimals">
+           <number>2</number>
+          </property>
+          <property name="minimum">
+           <double>0.200000000000000</double>
+          </property>
+          <property name="maximum">
+           <double>3.000000000000000</double>
+          </property>
+          <property name="singleStep">
+           <double>0.050000000000000</double>
+          </property>
+          <property name="value">
+           <double>1.000000000000000</double>
+          </property>
+         </widget>
+        </item>
+        <item row="4" column="0" colspan="3">
+         <layout class="QHBoxLayout" name="horizontalLayoutResetColor">
+          <item>
+           <spacer name="horizontalSpacerResetColor">
+            <property name="orientation">
+             <enum>Qt::Horizontal</enum>
+            </property>
+            <property name="sizeHint" stdset="0">
+             <size>
+              <width>40</width>
+              <height>20</height>
+             </size>
+            </property>
+           </spacer>
+          </item>
+          <item>
+           <widget class="QPushButton" name="pushButtonResetColor">
+            <property name="text">
+             <string>Reset</string>
+            </property>
+           </widget>
+          </item>
+         </layout>
+        </item>
+       </layout>
+      </widget>
+     </item>
+     <item row="1" column="0">
+      <widget class="QGroupBox" name="groupQuantization">
+       <property name="title">
+        <string>Quantization &amp;&amp; Registers</string>
+       </property>
+       <layout class="QGridLayout" name="gridLayoutQuantization">
+        <item row="0" column="0">
+         <widget class="QLabel" name="labelDither">
+          <property name="text">
+           <string>Dither:</string>
+          </property>
+         </widget>
+        </item>
+        <item row="0" column="1" colspan="2">
+         <widget class="QComboBox" name="comboDitherMode">
+          <item>
+           <property name="text">
+            <string>None</string>
+           </property>
+          </item>
+          <item>
+           <property name="text">
+            <string>Floyd-Steinberg</string>
+           </property>
+          </item>
+          <item>
+           <property name="text">
+            <string>Bayer 2x2</string>
+           </property>
+          </item>
+          <item>
+           <property name="text">
+            <string>Bayer 4x4</string>
+           </property>
+          </item>
+         </widget>
+        </item>
+        <item row="1" column="0">
+         <widget class="QLabel" name="labelDitherStrength">
+          <property name="text">
+           <string>Strength:</string>
+          </property>
+         </widget>
+        </item>
+        <item row="1" column="1">
+         <widget class="QSlider" name="sliderDitherStrength">
+          <property name="minimum">
+           <number>0</number>
+          </property>
+          <property name="maximum">
+           <number>100</number>
+          </property>
+          <property name="value">
+           <number>100</number>
+          </property>
+          <property name="orientation">
+           <enum>Qt::Horizontal</enum>
+          </property>
+         </widget>
+        </item>
+        <item row="1" column="2">
+         <widget class="QSpinBox" name="spinDitherStrength">
+          <property name="suffix">
+           <string>%</string>
+          </property>
+          <property name="minimum">
+           <number>0</number>
+          </property>
+          <property name="maximum">
+           <number>100</number>
+          </property>
+          <property name="value">
+           <number>100</number>
+          </property>
+         </widget>
+        </item>
+        <item row="2" column="0">
+         <widget class="QLabel" name="labelColorMetric">
+          <property name="text">
+           <string>Color Metric:</string>
+          </property>
+         </widget>
+        </item>
+        <item row="2" column="1" colspan="2">
+         <widget class="QComboBox" name="comboColorMetric">
+          <item>
+           <property name="text">
+            <string>Perceptual CIELAB</string>
+           </property>
+          </item>
+          <item>
+           <property name="text">
+            <string>Weighted RGB</string>
+           </property>
+          </item>
+          <item>
+           <property name="text">
+            <string>Luminance</string>
+           </property>
+          </item>
+         </widget>
+        </item>
+        <item row="3" column="0">
+         <widget class="QLabel" name="labelRegisterMode">
+          <property name="text">
+           <string>Register Selection:</string>
+          </property>
+         </widget>
+        </item>
+        <item row="3" column="1" colspan="2">
+         <widget class="QComboBox" name="comboRegisterMode">
+          <item>
+           <property name="text">
+            <string>Auto Most Used</string>
+           </property>
+          </item>
+          <item>
+           <property name="text">
+            <string>Auto &gt;= 8</string>
+           </property>
+          </item>
+          <item>
+           <property name="text">
+            <string>Manual</string>
+           </property>
+          </item>
+         </widget>
+        </item>
+        <item row="4" column="0" colspan="3">
+         <layout class="QGridLayout" name="gridLayoutSwatches">
+          <item row="0" column="0">
+           <widget class="QLabel" name="labelD021">
+            <property name="text">
+             <string>$D021</string>
+            </property>
+            <property name="alignment">
+             <set>Qt::AlignCenter</set>
+            </property>
+           </widget>
+          </item>
+          <item row="0" column="1">
+           <widget class="QLabel" name="labelD022">
+            <property name="text">
+             <string>$D022</string>
+            </property>
+            <property name="alignment">
+             <set>Qt::AlignCenter</set>
+            </property>
+           </widget>
+          </item>
+          <item row="0" column="2">
+           <widget class="QLabel" name="labelD023">
+            <property name="text">
+             <string>$D023</string>
+            </property>
+            <property name="alignment">
+             <set>Qt::AlignCenter</set>
+            </property>
+           </widget>
+          </item>
+          <item row="0" column="3">
+           <widget class="QLabel" name="labelD024">
+            <property name="text">
+             <string>$D024</string>
+            </property>
+            <property name="alignment">
+             <set>Qt::AlignCenter</set>
+            </property>
+           </widget>
+          </item>
+          <item row="0" column="4">
+           <widget class="QLabel" name="labelGlobalFg">
+            <property name="text">
+             <string>Global FG</string>
+            </property>
+            <property name="alignment">
+             <set>Qt::AlignCenter</set>
+            </property>
+           </widget>
+          </item>
+          <item row="0" column="5">
+           <widget class="QLabel" name="labelAlphaMatte">
+            <property name="text">
+             <string>Alpha Matte</string>
+            </property>
+            <property name="alignment">
+             <set>Qt::AlignCenter</set>
+            </property>
+           </widget>
+          </item>
+          <item row="1" column="0">
+           <widget class="ColorRectWidget" name="widgetD021" native="true">
+            <property name="minimumSize">
+             <size>
+              <width>28</width>
+              <height>20</height>
+             </size>
+            </property>
+           </widget>
+          </item>
+          <item row="1" column="1">
+           <widget class="ColorRectWidget" name="widgetD022" native="true">
+            <property name="minimumSize">
+             <size>
+              <width>28</width>
+              <height>20</height>
+             </size>
+            </property>
+           </widget>
+          </item>
+          <item row="1" column="2">
+           <widget class="ColorRectWidget" name="widgetD023" native="true">
+            <property name="minimumSize">
+             <size>
+              <width>28</width>
+              <height>20</height>
+             </size>
+            </property>
+           </widget>
+          </item>
+          <item row="1" column="3">
+           <widget class="ColorRectWidget" name="widgetD024" native="true">
+            <property name="minimumSize">
+             <size>
+              <width>28</width>
+              <height>20</height>
+             </size>
+            </property>
+           </widget>
+          </item>
+          <item row="1" column="4">
+           <widget class="ColorRectWidget" name="widgetGlobalFg" native="true">
+            <property name="minimumSize">
+             <size>
+              <width>28</width>
+              <height>20</height>
+             </size>
+            </property>
+           </widget>
+          </item>
+          <item row="1" column="5">
+           <widget class="ColorRectWidget" name="widgetAlphaMatte" native="true">
+            <property name="minimumSize">
+             <size>
+              <width>28</width>
+              <height>20</height>
+             </size>
+            </property>
+           </widget>
+          </item>
+         </layout>
+        </item>
+       </layout>
+      </widget>
+     </item>
+     <item row="1" column="1">
+      <widget class="QGroupBox" name="groupDeduplication">
+       <property name="title">
+        <string>Deduplication &amp;&amp; Limits</string>
+       </property>
+       <layout class="QVBoxLayout" name="verticalLayoutDeduplication">
+        <item>
+         <widget class="QCheckBox" name="checkBoxDedupChars">
+          <property name="text">
+           <string>Deduplicate Chars</string>
+          </property>
+          <property name="checked">
+           <bool>true</bool>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <layout class="QHBoxLayout" name="horizontalLayoutForceChars">
+          <item>
+           <widget class="QCheckBox" name="checkBoxForceFitChars">
+            <property name="text">
+             <string>Force fit &lt;= Limit</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QLabel" name="labelMaxChars">
+            <property name="text">
+             <string>Max Chars:</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QSpinBox" name="spinMaxChars">
+            <property name="minimum">
+             <number>1</number>
+            </property>
+            <property name="maximum">
+             <number>256</number>
+            </property>
+            <property name="value">
+             <number>256</number>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <spacer name="horizontalSpacerForceChars">
+            <property name="orientation">
+             <enum>Qt::Horizontal</enum>
+            </property>
+            <property name="sizeHint" stdset="0">
+             <size>
+              <width>20</width>
+              <height>20</height>
+             </size>
+            </property>
+           </spacer>
+          </item>
+         </layout>
+        </item>
+        <item>
+         <widget class="QCheckBox" name="checkBoxDedupTiles">
+          <property name="text">
+           <string>Deduplicate Tiles</string>
+          </property>
+          <property name="checked">
+           <bool>true</bool>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QCheckBox" name="checkBoxForceFitTiles">
+          <property name="text">
+           <string>Force fit &lt;= 1,024 tiles</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QLabel" name="labelCharStats">
+          <property name="text">
+           <string>Chars: 0 / 256 (0 merged)</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QLabel" name="labelTileStats">
+          <property name="text">
+           <string>Tiles: 0 / 1,024 (0 merged)</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <spacer name="verticalSpacerDedup">
+          <property name="orientation">
+           <enum>Qt::Vertical</enum>
+          </property>
+          <property name="sizeHint" stdset="0">
+           <size>
+            <width>20</width>
+            <height>10</height>
+           </size>
+          </property>
+         </spacer>
+        </item>
+       </layout>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <widget class="QLabel" name="labelWarning">
+     <property name="text">
+      <string/>
+     </property>
+    </widget>
+   </item>
+   <item>
+    <layout class="QHBoxLayout" name="horizontalLayoutButtons">
+     <item>
+      <spacer name="horizontalSpacerButtons">
+       <property name="orientation">
+        <enum>Qt::Horizontal</enum>
+       </property>
+       <property name="sizeHint" stdset="0">
+        <size>
+         <width>40</width>
+         <height>20</height>
+        </size>
+       </property>
+      </spacer>
+     </item>
+     <item>
+      <widget class="QPushButton" name="pushButtonCancel">
+       <property name="text">
+        <string>Cancel</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="pushButtonImport">
+       <property name="enabled">
+        <bool>false</bool>
+       </property>
+       <property name="text">
+        <string>Import</string>
+       </property>
+       <property name="default">
+        <bool>true</bool>
+       </property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+  </layout>
+ </widget>
+ <customwidgets>
+  <customwidget>
+   <class>ColorRectWidget</class>
+   <extends>QWidget</extends>
+   <header>colorrectwidget.h</header>
+   <container>1</container>
+  </customwidget>
+  <customwidget>
+   <class>ImportImagePreviewWidget</class>
+   <extends>QWidget</extends>
+   <header>importimagepreviewwidget.h</header>
+   <container>1</container>
+  </customwidget>
+ </customwidgets>
+ <tabstops>
+  <tabstop>lineEditFilename</tabstop>
+  <tabstop>pushButtonBrowse</tabstop>
+  <tabstop>checkBoxGrid</tabstop>
+  <tabstop>pushButtonClearSelection</tabstop>
+  <tabstop>comboCharacterMode</tabstop>
+  <tabstop>comboForegroundMode</tabstop>
+  <tabstop>spinTileWidth</tabstop>
+  <tabstop>spinTileHeight</tabstop>
+  <tabstop>comboScaleMode</tabstop>
+  <tabstop>spinCustomCharsW</tabstop>
+  <tabstop>spinCustomCharsH</tabstop>
+  <tabstop>checkBoxSmoothScaling</tabstop>
+  <tabstop>checkBoxDoubleWideMc</tabstop>
+  <tabstop>sliderBrightness</tabstop>
+  <tabstop>spinBrightness</tabstop>
+  <tabstop>sliderContrast</tabstop>
+  <tabstop>spinContrast</tabstop>
+  <tabstop>sliderSaturation</tabstop>
+  <tabstop>spinSaturation</tabstop>
+  <tabstop>sliderGamma</tabstop>
+  <tabstop>doubleSpinGamma</tabstop>
+  <tabstop>pushButtonResetColor</tabstop>
+  <tabstop>comboDitherMode</tabstop>
+  <tabstop>sliderDitherStrength</tabstop>
+  <tabstop>spinDitherStrength</tabstop>
+  <tabstop>comboColorMetric</tabstop>
+  <tabstop>comboRegisterMode</tabstop>
+  <tabstop>checkBoxDedupChars</tabstop>
+  <tabstop>checkBoxForceFitChars</tabstop>
+  <tabstop>spinMaxChars</tabstop>
+  <tabstop>checkBoxDedupTiles</tabstop>
+  <tabstop>checkBoxForceFitTiles</tabstop>
+  <tabstop>pushButtonCancel</tabstop>
+  <tabstop>pushButtonImport</tabstop>
+ </tabstops>
+ <resources/>
+ <connections/>
+</ui>
