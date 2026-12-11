@@ -139,6 +139,7 @@ private slots:
     void testRegisterSelectionAndManualPadding();
     void testGoldenKoalaEndToEndParity();
     void testEncodedPngBmpJpgRoundTrip();
+    void testRepositoryImageFixtures();
 
 private:
     int _savedPalette = Palette::PEPTO;
@@ -1354,6 +1355,161 @@ void TestImageConverter::testEncodedPngBmpJpgRoundTrip()
         QVERIFY(res.isOk());
         const QImage rendered = DocumentImageRenderer::renderMap(*res.value().state, 0, false);
         QCOMPARE(rendered.size(), QSize(32, 32));
+    }
+}
+
+void TestImageConverter::testRepositoryImageFixtures()
+{
+    const auto load_fixture = [](const QString& filename) -> QImage {
+        const QString full_path = QStringLiteral(SOURCE_DIR "/tests/") + filename;
+        QImageReader reader(full_path);
+        reader.setAutoTransform(true);
+        return reader.read();
+    };
+
+    // 1. Hi-Res 2x2 RGBA PNG tileset: verifies Per-Char tile deduplication and halo-free alpha matte.
+    {
+        const QImage img = load_fixture(QStringLiteral("test_hires_tileset_2x2.png"));
+        QVERIFY(!img.isNull());
+        QCOMPARE(img.size(), QSize(128, 64));
+        QVERIFY(img.hasAlphaChannel());
+
+        vchar64::ImageConversionOptions per_char_opts;
+        per_char_opts.characterMode = State::CHARACTER_MODE_HIRES;
+        per_char_opts.foregroundColorMode = State::FOREGROUND_COLOR_PER_CHAR;
+        per_char_opts.tileSize = QSize(2, 2);
+        per_char_opts.scaleMode = vchar64::ImageScaleMode::kOriginal;
+        per_char_opts.alphaMatteColor = 0U;
+
+        const vchar64::Result<vchar64::ImageConversionOutput> per_char_res = vchar64::convertImageToState(
+            img, per_char_opts, QStringLiteral("test_hires_tileset_2x2.png"));
+        QVERIFY(per_char_res.isOk());
+        QCOMPARE(per_char_res.value().stats.mapSizeTiles, QSize(8, 4));
+        QVERIFY(!per_char_res.value().stats.exceededCharLimit);
+        QVERIFY(per_char_res.value().stats.finalTileCount <= 4);
+
+        vchar64::ImageConversionOptions per_tile_opts = per_char_opts;
+        per_tile_opts.foregroundColorMode = State::FOREGROUND_COLOR_PER_TILE;
+        const vchar64::Result<vchar64::ImageConversionOutput> per_tile_res = vchar64::convertImageToState(
+            img, per_tile_opts, QStringLiteral("test_hires_tileset_2x2.png"));
+        QVERIFY(per_tile_res.isOk());
+        QVERIFY(per_char_res.value().stats.finalTileCount < per_tile_res.value().stats.finalTileCount);
+
+        vchar64::ImageConversionOptions matte_opts = per_char_opts;
+        matte_opts.smoothScaling = true;
+        matte_opts.scaleMode = vchar64::ImageScaleMode::kCustomChars;
+        matte_opts.customCharSize = QSize(16, 8);
+        matte_opts.alphaMatteColor = 1U;
+        const vchar64::Result<QImage> preview = vchar64::prepareSourcePreviewImage(img, matte_opts);
+        QVERIFY(preview.isOk());
+        QCOMPARE(preview.value().pixel(16, 0), Palette::getColor(1).rgba());
+    }
+
+    // 2. Native 160x200 double-wide Multicolor BMP scene: verifies 40x25 aspect and bit-3 flags.
+    {
+        const QImage img = load_fixture(QStringLiteral("test_multicolor_scene_160x200.bmp"));
+        QVERIFY(!img.isNull());
+        QCOMPARE(img.size(), QSize(160, 200));
+
+        vchar64::ImageConversionOptions opts;
+        opts.characterMode = State::CHARACTER_MODE_MULTICOLOR;
+        opts.foregroundColorMode = State::FOREGROUND_COLOR_PER_CHAR;
+        opts.scaleMode = vchar64::ImageScaleMode::kOriginal;
+        opts.doubleWideSourcePixels = true;
+        opts.registerMode = vchar64::RegisterSelectionMode::kAutoMostUsedHigh;
+        opts.forceFitCharLimit = true;
+
+        const vchar64::Result<vchar64::ImageConversionOutput> res = vchar64::convertImageToState(
+            img, opts, QStringLiteral("test_multicolor_scene_160x200.bmp"));
+        QVERIFY(res.isOk());
+        QCOMPARE(res.value().stats.mapSizeChars, QSize(40, 25));
+        QVERIFY(!res.value().stats.exceededCharLimit);
+        const State& state = *res.value().state;
+        QVERIFY((static_cast<unsigned>(state.getGlobalColorForPen(State::PEN_FOREGROUND)) & 0x0FU) >= 8U);
+        for (uint8_t color_entry : state.colorMap()) {
+            QVERIFY((color_entry & 0x0FU) >= 8U);
+        }
+        const QImage rendered = DocumentImageRenderer::renderMap(state, 0, false);
+        QCOMPARE(rendered.size(), QSize(320, 200));
+    }
+
+    // 3. Extended Color Mode 4-bank PNG: verifies <= 64 shared physical glyphs and all 4 0xC0 banks.
+    {
+        const QImage img = load_fixture(QStringLiteral("test_ecm_4bg_banks.png"));
+        QVERIFY(!img.isNull());
+        QCOMPARE(img.size(), QSize(128, 64));
+
+        vchar64::ImageConversionOptions opts;
+        opts.characterMode = State::CHARACTER_MODE_EXTENDED_COLOR;
+        opts.foregroundColorMode = State::FOREGROUND_COLOR_PER_CHAR;
+        opts.scaleMode = vchar64::ImageScaleMode::kOriginal;
+        opts.registerMode = vchar64::RegisterSelectionMode::kManual;
+        opts.manualBgColors = { 0U, 6U, 11U, 9U };
+
+        const vchar64::Result<vchar64::ImageConversionOutput> res = vchar64::convertImageToState(
+            img, opts, QStringLiteral("test_ecm_4bg_banks.png"));
+        QVERIFY(res.isOk());
+        QCOMPARE(res.value().stats.mapSizeChars, QSize(16, 8));
+        QVERIFY(!res.value().stats.exceededCharLimit);
+        QVERIFY(res.value().stats.finalCharCount <= 16);
+
+        std::array<bool, 4> banks_seen { false, false, false, false };
+        for (uint8_t entry : res.value().state->tileTable()) {
+            banks_seen[(entry >> 6U) & 0x03U] = true;
+            QVERIFY((entry & 0x3FU) < static_cast<uint8_t>(State::ECM_CHAR_COUNT));
+        }
+        QVERIFY(banks_seen[0] && banks_seen[1] && banks_seen[2] && banks_seen[3]);
+    }
+
+    // 4. Colorful gradient JPEG: verifies Floyd-Steinberg dithering, >256 overflow, and opt-in force-fit.
+    {
+        const QImage img = load_fixture(QStringLiteral("test_photo_dither_gradient.jpg"));
+        QVERIFY(!img.isNull());
+        QCOMPARE(img.size(), QSize(320, 200));
+
+        vchar64::ImageConversionOptions opts;
+        opts.characterMode = State::CHARACTER_MODE_MULTICOLOR;
+        opts.foregroundColorMode = State::FOREGROUND_COLOR_PER_CHAR;
+        opts.scaleMode = vchar64::ImageScaleMode::kFitC64Screen;
+        opts.ditherMode = vchar64::ImageDitherMode::kFloydSteinberg;
+        opts.ditherStrength = 80;
+        opts.forceFitCharLimit = false;
+
+        const vchar64::Result<vchar64::ImageConversionOutput> raw_res = vchar64::convertImageToState(
+            img, opts, QStringLiteral("test_photo_dither_gradient.jpg"));
+        QVERIFY(raw_res.isOk());
+        QVERIFY(raw_res.value().stats.exceededCharLimit);
+        QVERIFY(raw_res.value().stats.uniqueCharsBeforeMerge > 256);
+
+        opts.forceFitCharLimit = true;
+        const vchar64::Result<vchar64::ImageConversionOutput> fit_res = vchar64::convertImageToState(
+            img, opts, QStringLiteral("test_photo_dither_gradient.jpg"));
+        QVERIFY(fit_res.isOk());
+        QVERIFY(!fit_res.value().stats.exceededCharLimit);
+        QVERIFY(fit_res.value().stats.finalCharCount <= 256);
+        QVERIFY(fit_res.value().stats.mergedCharsCount > 0);
+    }
+
+    // 5. Oversized 640x400 PNG test card: verifies Fit 40x25 smooth downscaling cleanly.
+    {
+        const QImage img = load_fixture(QStringLiteral("test_oversized_640x400_smooth.png"));
+        QVERIFY(!img.isNull());
+        QCOMPARE(img.size(), QSize(640, 400));
+
+        vchar64::ImageConversionOptions opts;
+        opts.characterMode = State::CHARACTER_MODE_HIRES;
+        opts.foregroundColorMode = State::FOREGROUND_COLOR_PER_CHAR;
+        opts.scaleMode = vchar64::ImageScaleMode::kFitC64Screen;
+        opts.smoothScaling = true;
+        opts.forceFitCharLimit = true;
+
+        const vchar64::Result<vchar64::ImageConversionOutput> res = vchar64::convertImageToState(
+            img, opts, QStringLiteral("test_oversized_640x400_smooth.png"));
+        QVERIFY(res.isOk());
+        QCOMPARE(res.value().stats.mapSizeChars, QSize(40, 25));
+        QVERIFY(!res.value().stats.exceededCharLimit);
+        const QImage rendered = DocumentImageRenderer::renderMap(*res.value().state, 0, false);
+        QCOMPARE(rendered.size(), QSize(320, 200));
     }
 }
 
