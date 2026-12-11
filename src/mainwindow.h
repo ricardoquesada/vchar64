@@ -60,6 +60,10 @@ class BigCharWidget;
 class State;
 struct UpdateInfo;
 
+namespace vchar64 {
+struct AssetOptimizationOptions;
+}
+
 /**
  * @brief Primary MDI window owning open `DocumentSession` instances, docks, and actions.
  *
@@ -201,6 +205,10 @@ protected:
     void updateTileTransformActions(const State* state);
     /** @brief Enables or disables arbitrary tile composition management actions (`Add`, `Duplicate`, `Delete`, `Detach`). */
     void updateTileCompositionActions(const State* state);
+    /** @brief Enables or disables `Tools` menu actions (such as `Sort Tiles by Color`) for `state`. */
+    void updateToolsActions(const State* state);
+    /** @brief Applies lossless asset optimization options to the active document and updates the status bar. */
+    void applyOptimization(const vchar64::AssetOptimizationOptions& options, const QString& undoText);
     /** @brief Synchronizes `actionEditMode_Compose` checked/enabled state with the active document and editor. */
     void syncEditModeAction(const State* state);
     void activatePalette(int paletteIndex);
@@ -328,6 +336,12 @@ private slots:
     void on_actionCloneCurrentProject_triggered();
     void on_actionPreferences_triggered();
     void on_actionPalette_5_triggered();
+    void on_actionRemove_Duplicate_Chars_triggered();
+    void on_actionRemove_Duplicate_Tiles_triggered();
+    void on_actionRemove_Unused_Chars_triggered();
+    void on_actionRemove_Unused_Tiles_triggered();
+    void on_actionSort_Tiles_By_Color_triggered();
+    void on_actionOptimize_Compress_triggered();
 
 private:
     struct DocumentSession {

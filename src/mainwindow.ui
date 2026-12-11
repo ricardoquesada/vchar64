@@ -199,12 +199,26 @@
     <addaction name="actionNext_Map"/>
     <addaction name="actionPrevious_Map"/>
    </widget>
+   <widget class="QMenu" name="menuTools">
+    <property name="title">
+     <string>&amp;Tools</string>
+    </property>
+    <addaction name="actionRemove_Duplicate_Chars"/>
+    <addaction name="actionRemove_Duplicate_Tiles"/>
+    <addaction name="actionRemove_Unused_Chars"/>
+    <addaction name="actionRemove_Unused_Tiles"/>
+    <addaction name="separator"/>
+    <addaction name="actionSort_Tiles_By_Color"/>
+    <addaction name="separator"/>
+    <addaction name="actionOptimize_Compress"/>
+   </widget>
    <addaction name="menu_File"/>
    <addaction name="menuEdit"/>
    <addaction name="menuView"/>
    <addaction name="menuTile"/>
    <addaction name="menuMap"/>
    <addaction name="menuColors"/>
+   <addaction name="menuTools"/>
    <addaction name="menuPreview"/>
    <addaction name="menuHelp"/>
   </widget>
@@ -1338,6 +1352,54 @@
    </property>
    <property name="toolTip">
     <string>Clone shared characters in this tile into unused glyph slots</string>
+   </property>
+  </action>
+  <action name="actionRemove_Duplicate_Chars">
+   <property name="text">
+    <string>Remove Duplicate Chars</string>
+   </property>
+   <property name="toolTip">
+    <string>Merge identical 8x8 characters and remap tiles</string>
+   </property>
+  </action>
+  <action name="actionRemove_Duplicate_Tiles">
+   <property name="text">
+    <string>Remove Duplicate Tiles</string>
+   </property>
+   <property name="toolTip">
+    <string>Merge identical tiles and remap all maps</string>
+   </property>
+  </action>
+  <action name="actionRemove_Unused_Chars">
+   <property name="text">
+    <string>Remove Unused Chars</string>
+   </property>
+   <property name="toolTip">
+    <string>Remove characters not referenced by any tile</string>
+   </property>
+  </action>
+  <action name="actionRemove_Unused_Tiles">
+   <property name="text">
+    <string>Remove Unused Tiles</string>
+   </property>
+   <property name="toolTip">
+    <string>Remove tiles not used in any map</string>
+   </property>
+  </action>
+  <action name="actionSort_Tiles_By_Color">
+   <property name="text">
+    <string>Sort Tiles by Color</string>
+   </property>
+   <property name="toolTip">
+    <string>Sort tiles by Color RAM index (0..15)</string>
+   </property>
+  </action>
+  <action name="actionOptimize_Compress">
+   <property name="text">
+    <string>Optimize / Compress...</string>
+   </property>
+   <property name="toolTip">
+    <string>Configure and preview lossless charset and tileset optimization</string>
    </property>
   </action>
  </widget>

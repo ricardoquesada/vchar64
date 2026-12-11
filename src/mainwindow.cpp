@@ -98,6 +98,7 @@ limitations under the License.
 #include "bigcharwidget.h"
 #include "charsetwidget.h"
 #include "colorrectwidget.h"
+#include "core/assetoptimizer.h"
 #include "core/clipboardcodec.h"
 #include "core/indexformat.h"
 #include "core/result.h"
@@ -109,6 +110,7 @@ limitations under the License.
 #include "importvicedialog.h"
 #include "mappropertiesdialog.h"
 #include "mapwidget.h"
+#include "optimizedialog.h"
 #include "palette.h"
 #include "palettewidget.h"
 #include "preferences.h"
@@ -625,6 +627,7 @@ void MainWindow::onActiveStateChanged(State* state)
         updateUndoRedoActions(nullptr);
         updateTileTransformActions(nullptr);
         updateTileCompositionActions(nullptr);
+        updateToolsActions(nullptr);
         syncEditModeAction(nullptr);
         setWindowFilePath(QString());
         updateMenus();
@@ -831,11 +834,13 @@ void MainWindow::onColorPropertiesUpdated(int pen)
     State* const state = getState();
     if (state == nullptr) {
         updateTileTransformActions(nullptr);
+        updateToolsActions(nullptr);
         return;
     }
 
     const bool pen_fell_back = updatePenControls(state);
     updateTileTransformActions(state);
+    updateToolsActions(state);
     // Avoid overwriting the status label with the stale pre-fallback pen; setSelectedPen()
     // already emitted selectedPenChanged / triggered a fresh update if needed.
     if (pen_fell_back && pen != state->getSelectedPen()) {
@@ -1130,6 +1135,7 @@ void MainWindow::createActions()
 
     _ui->actionPreferences->setShortcut(QKeySequence::Preferences);
     _ui->menuTile->setToolTipsVisible(true);
+    _ui->menuTools->setToolTipsVisible(true);
 
     connect(&Preferences::getInstance(), &Preferences::gridColorChanged, this, [this](const QColor&) {
         _ui->charsetWidget->update();
@@ -1801,6 +1807,59 @@ void MainWindow::updateTileCompositionActions(const State* state)
     _ui->actionDetach_Shared_Chars->setEnabled(is_arbitrary);
 }
 
+void MainWindow::updateToolsActions(const State* state)
+{
+    // Color RAM sorting requires active per-tile foreground colors; in `GLOBAL` and
+    // `PER_CHAR` modes `_tileColors` is dormant.
+    const bool supports_tile_color_sort = (state != nullptr)
+        && (state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_TILE);
+
+    _ui->actionSort_Tiles_By_Color->setEnabled(supports_tile_color_sort);
+    if (supports_tile_color_sort) {
+        SetActionTips(_ui->actionSort_Tiles_By_Color, tr("Sort tiles by Color RAM index (0..15)"));
+    } else {
+        SetActionTips(_ui->actionSort_Tiles_By_Color, tr("Requires Per-Tile foreground color mode"));
+    }
+}
+
+void MainWindow::applyOptimization(const vchar64::AssetOptimizationOptions& options, const QString& undo_text)
+{
+    State* const state = getState();
+    if (state == nullptr) {
+        return;
+    }
+
+    const vchar64::AssetOptimizationStats stats = state->optimizeAssets(options, undo_text);
+    if (!stats.changed) {
+        showMessageOnStatusBar(tr("No changes needed."));
+        return;
+    }
+
+    // Summarize every mutation applied (removed tiles/chars, sort, and layout conversion).
+    QStringList parts;
+    if (stats.unusedTilesRemoved > 0) {
+        parts.append(tr("%1 unused tile(s) removed").arg(stats.unusedTilesRemoved));
+    }
+    if (stats.duplicateTilesRemoved > 0) {
+        parts.append(tr("%1 duplicate tile(s) removed").arg(stats.duplicateTilesRemoved));
+    }
+    if (stats.unusedCharsRemoved > 0) {
+        parts.append(tr("%1 unused char(s) removed").arg(stats.unusedCharsRemoved));
+    }
+    if (stats.duplicateCharsRemoved > 0) {
+        parts.append(tr("%1 duplicate char(s) removed").arg(stats.duplicateCharsRemoved));
+    }
+    if (stats.tilesReordered) {
+        parts.append(tr("tiles sorted"));
+    }
+    if (stats.convertedToArbitrary) {
+        parts.append(tr("converted to Arbitrary layout"));
+    }
+
+    showMessageOnStatusBar(
+        parts.isEmpty() ? tr("Optimization applied.") : parts.join(QStringLiteral(", ")));
+}
+
 void MainWindow::syncEditModeAction(const State* state)
 {
     const QSignalBlocker blocker(_ui->actionEditMode_Compose);
@@ -1859,6 +1918,7 @@ void MainWindow::updateMenus()
     _ui->menuTile->setEnabled(has_documents);
     _ui->menuMap->setEnabled(has_documents);
     _ui->menuColors->setEnabled(has_documents);
+    _ui->menuTools->setEnabled(has_documents);
 
     if (_spinBoxMapX != nullptr) {
         _spinBoxMapX->setEnabled(has_documents);
@@ -1888,10 +1948,12 @@ void MainWindow::updateMenus()
     if (!has_documents) {
         updateTileTransformActions(nullptr);
         updateTileCompositionActions(nullptr);
+        updateToolsActions(nullptr);
         syncEditModeAction(nullptr);
     } else {
         const State* const active_state = getState();
         updateTileCompositionActions(active_state);
+        updateToolsActions(active_state);
         syncEditModeAction(active_state);
     }
     syncMapTabs();
@@ -3052,6 +3114,54 @@ void MainWindow::on_actionPreferences_triggered()
 void MainWindow::on_actionPalette_5_triggered()
 {
     activatePalette(5);
+}
+
+void MainWindow::on_actionRemove_Duplicate_Chars_triggered()
+{
+    vchar64::AssetOptimizationOptions options;
+    options.removeDuplicateChars = true;
+    applyOptimization(options, tr("Remove Duplicate Chars"));
+}
+
+void MainWindow::on_actionRemove_Duplicate_Tiles_triggered()
+{
+    vchar64::AssetOptimizationOptions options;
+    options.removeDuplicateTiles = true;
+    applyOptimization(options, tr("Remove Duplicate Tiles"));
+}
+
+void MainWindow::on_actionRemove_Unused_Chars_triggered()
+{
+    vchar64::AssetOptimizationOptions options;
+    options.removeUnusedChars = true;
+    applyOptimization(options, tr("Remove Unused Chars"));
+}
+
+void MainWindow::on_actionRemove_Unused_Tiles_triggered()
+{
+    vchar64::AssetOptimizationOptions options;
+    options.removeUnusedTiles = true;
+    applyOptimization(options, tr("Remove Unused Tiles"));
+}
+
+void MainWindow::on_actionSort_Tiles_By_Color_triggered()
+{
+    vchar64::AssetOptimizationOptions options;
+    options.tileSortMode = vchar64::TileSortMode::kColorIndex;
+    applyOptimization(options, tr("Sort Tiles by Color"));
+}
+
+void MainWindow::on_actionOptimize_Compress_triggered()
+{
+    const State* const state = getState();
+    if (state == nullptr) {
+        return;
+    }
+
+    OptimizeDialog dialog(state, this);
+    if (dialog.exec() == QDialog::Accepted) {
+        applyOptimization(dialog.options(), tr("Optimize Assets"));
+    }
 }
 
 MainWindow::DocumentSession* MainWindow::findSessionByState(const State* target_state) noexcept
