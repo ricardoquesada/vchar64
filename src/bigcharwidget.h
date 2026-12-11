@@ -28,18 +28,34 @@ limitations under the License.
 
 #include "state.h"
 
+QT_BEGIN_NAMESPACE
+class QDragEnterEvent;
+class QDragLeaveEvent;
+class QDragMoveEvent;
+class QDropEvent;
+class QEvent;
+QT_END_NAMESPACE
+
 /**
- * @brief Per-subwindow MDI tile pixel editor view.
+ * @brief Per-subwindow MDI tile pixel and composition editor view.
  *
  * Holds a non-owning reference to its document `State` (owned via RAII inside
- * `MainWindow::DocumentSession`). Because each `BigCharWidget` binds directly
- * to its own `State`, side-by-side tiled MDI subwindows render their own
- * respective projects simultaneously.
+ * `MainWindow::DocumentSession`). Supports both pixel bitmap painting (`PIXEL_PAINT_MODE`)
+ * and Arbitrary tile sub-character stamping/drag-and-drop (`TILE_COMPOSE_MODE`).
  */
 class BigCharWidget : public QWidget {
     Q_OBJECT
 
 public:
+    /** @brief Interactive edit mode: per-pixel bitmap painting or arbitrary tile sub-char composition. */
+    enum EditMode {
+        PIXEL_PAINT_MODE = 0,
+        TILE_COMPOSE_MODE = 1,
+    };
+
+    /** @brief MIME type carrying a `0..255` char index (4-byte LE `qint32` or decimal ASCII) for drag-and-drop into `BigCharWidget`. */
+    static constexpr const char* kCharIndexMimeType = "application/x-vchar64-char-index";
+
     explicit BigCharWidget(State* state, QWidget* parent = nullptr);
     ~BigCharWidget() override;
 
@@ -50,9 +66,15 @@ public:
     /** @brief Returns the non-owning `State*` bound to this MDI subwindow (or `nullptr` after session teardown). */
     [[nodiscard]] State* getState() const noexcept;
 
+    /** @brief Switches between pixel painting and sub-char composition (`TILE_COMPOSE_MODE` requires Arbitrary layout). */
+    void setEditMode(EditMode mode);
+    /** @brief Returns the active edit mode (`PIXEL_PAINT_MODE` or `TILE_COMPOSE_MODE`). */
+    [[nodiscard]] EditMode editMode() const noexcept;
+
 public slots:
     void onTileIndexUpdated(int tileIndex);
     void onTilePropertiesUpdated();
+    void onTileCompositionUpdated(int tileIndex);
     void onTileUpdated(int tileIndex);
     void onCharacterModeChanged(State::CharacterMode mode);
     void onMulticolorModeToggled(bool enabled);
@@ -65,11 +87,18 @@ protected:
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
+    void leaveEvent(QEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
+    void dragEnterEvent(QDragEnterEvent* event) override;
+    void dragMoveEvent(QDragMoveEvent* event) override;
+    void dragLeaveEvent(QDragLeaveEvent* event) override;
+    void dropEvent(QDropEvent* event) override;
 
     void paintCursor(QPainter& painter);
+    void paintComposeOverlay(QPainter& painter);
+    void paintDropTarget(QPainter& painter);
     void paintSeparators(QPainter& painter);
     void paintFocus(QPainter& painter);
     void recalculatePixelSize() noexcept;
@@ -81,7 +110,11 @@ protected:
 
     int _tileIndex = 0;
     int _charIndex = 0;
+    EditMode _editMode = PIXEL_PAINT_MODE;
     QPoint _cursorPos { 0, 0 };
+    QPoint _cursorSubCell { 0, 0 };
+    QPoint _lastStampedSubCell { -1, -1 };
+    QPoint _dropTargetCell { -1, -1 };
 
     State::TileProperties _tileProperties { { 1, 1 }, 1 };
     QPointer<State> _state; // non-owning; owned by MainWindow::DocumentSession

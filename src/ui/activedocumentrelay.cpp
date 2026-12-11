@@ -46,12 +46,14 @@ void ActiveDocumentRelay::setActiveState(State* next_state)
         return;
     }
 
-    _activeConnections.reserve(22);
+    _activeConnections.reserve(23);
 
     _activeConnections.push_back(
         connect(next_state, &State::fileLoaded, this, &ActiveDocumentRelay::fileLoaded));
     _activeConnections.push_back(
         connect(next_state, &State::tilePropertiesUpdated, this, &ActiveDocumentRelay::tilePropertiesUpdated));
+    _activeConnections.push_back(
+        connect(next_state, &State::tileCompositionUpdated, this, &ActiveDocumentRelay::tileCompositionUpdated));
     _activeConnections.push_back(
         connect(next_state, &State::mapSizeUpdated, this, &ActiveDocumentRelay::mapSizeUpdated));
     _activeConnections.push_back(

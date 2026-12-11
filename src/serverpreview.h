@@ -102,6 +102,7 @@ public slots:
     void characterModeUpdated(State::CharacterMode mode);
     void multicolorModeUpdated(bool toggled);
     void tilePropertiesUpdated();
+    void tileCompositionUpdated(int tileIndex);
 
 private slots:
     void onConnected();

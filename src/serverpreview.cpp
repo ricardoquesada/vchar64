@@ -144,7 +144,7 @@ void ServerPreview::setActiveState(const State* state)
         return;
     }
 
-    _stateConnections.reserve(8);
+    _stateConnections.reserve(9);
     _stateConnections.push_back(
         QObject::connect(_activeState, &State::fileLoaded, this, &ServerPreview::fileLoaded));
     _stateConnections.push_back(
@@ -171,6 +171,12 @@ void ServerPreview::setActiveState(const State* state)
             &State::tilePropertiesUpdated,
             this,
             &ServerPreview::tilePropertiesUpdated));
+    _stateConnections.push_back(
+        QObject::connect(
+            _activeState,
+            &State::tileCompositionUpdated,
+            this,
+            &ServerPreview::tileCompositionUpdated));
     _stateConnections.push_back(
         QObject::connect(_activeState, &QObject::destroyed, this, [this, state]() {
             if (_activeState == state) {
@@ -295,35 +301,24 @@ void ServerPreview::tileUpdated(int tile_index)
     }
 
     const State::TileProperties props = _activeState->getTileProperties();
-    const int char_count = props.size.width() * props.size.height();
-    int char_index = _activeState->getCharIndexFromTileIndex(tile_index);
+    const int tile_width = props.size.width();
+    const int tile_height = props.size.height();
+    // Deduplicate physical glyph slots so self-aliased ECM or Arbitrary tiles emit each modified char once.
+    std::bitset<256> sent_chars;
 
-    if (_activeState->isExtendedColorMode()) {
-        std::bitset<State::ECM_CHAR_COUNT> sent_chars;
-        for (int i = 0; i < char_count; ++i) {
-            if (char_index >= 0 && char_index < 256) {
-                const int effective_char = static_cast<int>(
-                    static_cast<unsigned int>(char_index) & 0x3FU);
-                if (!sent_chars.test(static_cast<size_t>(effective_char))) {
-                    sent_chars.set(static_cast<size_t>(effective_char));
-                    protoSetChar(effective_char, _activeState->getCharAtIndex(effective_char));
-                }
+    for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
+        for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
+            const int char_index = _activeState->getTileCharIndex(tile_index, sub_x, sub_y);
+            if (char_index < 0 || char_index >= 256) {
+                continue;
             }
-            char_index += props.interleaved;
+            const int effective_char = _activeState->effectiveCharIndex(char_index);
+            const size_t bit_index = static_cast<size_t>(effective_char);
+            if (!sent_chars.test(bit_index)) {
+                sent_chars.set(bit_index);
+                protoSetChar(effective_char, _activeState->getCharAtIndex(effective_char));
+            }
         }
-        return;
-    }
-
-    if (props.interleaved == 1) {
-        protoSetChars(char_index, _activeState->getCharAtIndex(char_index), char_count);
-        return;
-    }
-
-    for (int i = 0; i < char_count; ++i) {
-        if (char_index >= 0 && char_index < 256) {
-            protoSetChar(char_index, _activeState->getCharAtIndex(char_index));
-        }
-        char_index += props.interleaved;
     }
 }
 
@@ -374,6 +369,16 @@ void ServerPreview::multicolorModeUpdated(bool toggled)
 
 void ServerPreview::tilePropertiesUpdated()
 {
+    if (!isConnected() || _activeState == nullptr) {
+        return;
+    }
+    enqueueTilesScreenPacket();
+    enqueueForegroundColorPackets();
+}
+
+void ServerPreview::tileCompositionUpdated(int tile_index)
+{
+    Q_UNUSED(tile_index);
     if (!isConnected() || _activeState == nullptr) {
         return;
     }

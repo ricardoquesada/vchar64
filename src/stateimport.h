@@ -108,6 +108,8 @@ public:
      *
      * Peeks only the 4-byte `"CTM"` + version prefix before dispatching to `loadCTM4()`
      * or `loadCTM5()`, avoiding cross-struct reinterpret-cast UB across differently sized headers.
+     * `loadCTM5()` supports both expanded (`Formulaic`) and unexpanded Tile System (`Arbitrary`,
+     * `1..1,024` tiles) files.
      */
     [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadCTM(
         State& state,
@@ -117,13 +119,15 @@ public:
         const QString& filename);
 
     /**
-     * @brief Loads a native `.vchar64proj` v1, v2, v3, v4, or v5 file into `state`.
+     * @brief Loads a native `.vchar64proj` v1, v2, v3, v4, or extended v5 file into `state`.
      *
      * Enforces explicit `qFromLittleEndian` conversion on all 16-bit header fields,
      * validates tile geometry (`W * H <= 256`, `interleaved == 1` or `256 / (W * H)`),
-     * validates v5 `num_maps` (`1..255`), `color_mode` (`0..1` for v2–v4, `0..2` for v5),
-     * and aggregate `kMaxTotalMapCells` bounds before allocating map/color-map buffers,
-     * and clamps character counts exceeding `256`.
+     * reads the v5 16-byte `VChar64V5ExtHeader` (layout mode, `1..1,024` tiles,
+     * Arbitrary `_tileTable`, and 8-bit or 16-bit LE map cells), validates v5 `num_maps`
+     * (`1..255`), `color_mode` (`0..1` for v2–v4, `0..2` for v5), and aggregate
+     * `kMaxTotalMapCells` bounds before allocating buffers, and clamps character counts
+     * exceeding `256`.
      */
     [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadVChar64(
         State& state,
@@ -213,7 +217,7 @@ public:
         uint16_t address_charset; // 16-bit LE Charset export address
         uint16_t address_map; // 16-bit LE Map export address
         uint16_t address_attribs; // 16-bit LE Attribs/Colors export address
-        uint8_t export_features; // bitmask: charset(1<<0), map(1<<1), colors(1<<2), ecm_full_charset(1<<3), current_map_only(1<<4), char_colors(1<<5)
+        uint8_t export_features; // bitmask: charset(1<<0), map(1<<1), colors(1<<2), ecm_full_charset(1<<3), current_map_only(1<<4), char_colors(1<<5), tiles(1<<6)
         uint8_t export_format; // 0: RAW, 1: PRG, 2: ASM, 3: C
         uint8_t keyboard_mapping; // 0: C64 screen code, 1: Atari 8-bit
 
@@ -222,6 +226,18 @@ public:
         uint8_t num_maps; // v5+: Number of maps (1..255); zeroed in legacy v3/v4, ignored in v1..v4
     };
     static_assert(sizeof(VChar64Header) == 32, "Invalid VChar64Header size");
+
+    /** @brief Packed 16-byte extension header immediately following `VChar64Header` in `.vchar64proj` v5. */
+    struct VChar64V5ExtHeader {
+        uint8_t tile_layout_mode; // 0 = Formulaic, 1 = Arbitrary
+        uint8_t map_cell_width; // 1 = uint8_t map cells (num_tiles <= 256), 2 = uint16_t LE map cells
+        uint16_t num_tiles; // 16-bit LE active tile count (1..1,024; 256/(W*H) in Formulaic)
+        uint16_t colors_count; // 16-bit LE tile-colors block size in bytes (num_tiles in Arbitrary, 256 in Formulaic)
+        uint16_t address_tiles; // 16-bit LE PRG export address for `-tiles` (default 0x4800)
+        uint8_t map_export_width; // 0 = Auto, 1 = 8-bit, 2 = 16-bit LE
+        uint8_t reserved[7]; // Zeroed for future v5 extensions
+    };
+    static_assert(sizeof(VChar64V5ExtHeader) == 16, "Invalid VChar64V5ExtHeader size");
 
     /** @brief Packed 37-byte top-level VICE `.vsf` file header. */
     struct VICESnapshotHeader {

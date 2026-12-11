@@ -154,6 +154,7 @@ public slots:
     /** @brief Refreshes pen enables, tile transforms, and color UI when Multicolor status changes. */
     void onMulticolorModeToggled(bool newvalue);
     void onTilePropertiesUpdated();
+    void onTileCompositionUpdated(int tileIndex);
     bool openFile(const QString& fileName);
     void showMessageOnStatusBar(const QString& message);
     void onColorPropertiesUpdated(int pen);
@@ -196,8 +197,12 @@ protected:
      * @return `true` if the selected pen fell back to `PEN_FOREGROUND`; `false` otherwise.
      */
     bool updatePenControls(State* state);
-    /** @brief Enables or disables tile rotation and spatial transform actions based on mode and ECM glyph aliasing. */
+    /** @brief Enables or disables tile rotation and spatial transform actions based on mode and ECM/arbitrary glyph aliasing. */
     void updateTileTransformActions(const State* state);
+    /** @brief Enables or disables arbitrary tile composition management actions (`Add`, `Duplicate`, `Delete`, `Detach`). */
+    void updateTileCompositionActions(const State* state);
+    /** @brief Synchronizes `actionEditMode_Compose` checked/enabled state with the active document and editor. */
+    void syncEditModeAction(const State* state);
     void activatePalette(int paletteIndex);
 
     void updateMenus();
@@ -252,6 +257,11 @@ private slots:
     void on_actionC64DefaultUppercase_triggered();
     void on_actionC64DefaultLowercase_triggered();
     void on_actionTilesProperties_triggered();
+    void on_actionEditMode_Compose_toggled(bool checked);
+    void on_actionAdd_Tile_triggered();
+    void on_actionDuplicate_Tile_triggered();
+    void on_actionDelete_Tile_triggered();
+    void on_actionDetach_Shared_Chars_triggered();
     void on_actionUndo_triggered();
     void on_actionRedo_triggered();
     void on_radioButton_background_toggled(bool checked);

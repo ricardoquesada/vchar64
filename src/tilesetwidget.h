@@ -33,11 +33,11 @@ limitations under the License.
 #include "state.h"
 
 /**
- * @brief Displays all addressable tiles (`1..256`) of the active document in a zoomable grid.
+ * @brief Displays all addressable tiles (`1..1,024`) of the active document in a zoomable grid.
  *
- * Uses `TileAtlasCache` to incrementally rasterize modified tiles into a `32 x 8` character
- * `QImage` sheet and blits visible tiles in `paintEvent()` rather than invoking per-pixel
- * `QPainter` draws on every expose event.
+ * Uses `TileAtlasCache` to incrementally rasterize modified tiles into a contiguous
+ * `QImage` sprite sheet and blits visible tiles in `paintEvent()` rather than invoking
+ * per-pixel `QPainter` draws on every expose event.
  */
 class TilesetWidget : public QWidget {
     Q_OBJECT
@@ -58,6 +58,7 @@ public slots:
     void setActiveState(State* state);
     void onTileIndexUpdated(int selectedTileIndex);
     void onTilePropertiesUpdated();
+    void onTileCompositionUpdated(int tileIndex);
     void onCharacterModeChanged(State::CharacterMode mode);
     void onMulticolorModeToggled(bool state);
     void onColorPropertiesUpdated(int pen);

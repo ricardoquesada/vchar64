@@ -25,7 +25,7 @@ namespace vchar64 {
 
 namespace {
 
-    // Returns true if `props` describes a non-degenerate 1..8 x 1..8 tile grid within 256 chars.
+    // Returns true if `props` describes a valid Formulaic or Arbitrary tile grid.
     [[nodiscard]] bool HasValidTileGeometry(const State::TileProperties& props) noexcept
     {
         const int tile_width = props.size.width();
@@ -38,7 +38,28 @@ namespace {
         if (chars_per_tile < 1 || chars_per_tile > 256) {
             return false;
         }
-        return props.interleaved >= 1 && props.interleaved <= 256;
+        if (props.layoutMode == State::TILE_LAYOUT_FORMULA) {
+            return props.interleaved >= 1 && props.interleaved <= 256;
+        }
+        if (props.layoutMode == State::TILE_LAYOUT_ARBITRARY) {
+            return props.interleaved == 1
+                && props.tileCount >= 1
+                && props.tileCount <= State::kMaxArbitraryTiles;
+        }
+        return false;
+    }
+
+    // Initializes Screen RAM with PETSCII spaces and fills rows 0..7 (cols 0..31) with chars 0..255.
+    void FillPreviewCharsetRows(C64ScreenBuffer& screen) noexcept
+    {
+        screen.fill(0x20U);
+        for (int row = 0; row < kC64CharsetRows; ++row) {
+            for (int col = 0; col < kC64CharsetCols; ++col) {
+                const uint8_t char_index = static_cast<uint8_t>(row * kC64CharsetCols + col);
+                const size_t offset = static_cast<size_t>(row * kC64ScreenCols + col);
+                screen[offset] = char_index;
+            }
+        }
     }
 
 } // namespace
@@ -46,18 +67,9 @@ namespace {
 C64ScreenBuffer buildC64PreviewScreen(const State::TileProperties& props) noexcept
 {
     C64ScreenBuffer screen { };
-    screen.fill(0x20U);
+    FillPreviewCharsetRows(screen);
 
-    // Top 8 rows (columns 0..31): raw 256-character set (0..255).
-    for (int row = 0; row < kC64CharsetRows; ++row) {
-        for (int col = 0; col < kC64CharsetCols; ++col) {
-            const uint8_t char_index = static_cast<uint8_t>(row * kC64CharsetCols + col);
-            const size_t offset = static_cast<size_t>(row * kC64ScreenCols + col);
-            screen[offset] = char_index;
-        }
-    }
-
-    if (!HasValidTileGeometry(props)) {
+    if (props.layoutMode != State::TILE_LAYOUT_FORMULA || !HasValidTileGeometry(props)) {
         return screen;
     }
 
@@ -97,7 +109,49 @@ C64ScreenBuffer buildC64PreviewScreen(const State::TileProperties& props) noexce
 
 C64ScreenBuffer buildC64PreviewScreen(const State& state) noexcept
 {
-    return buildC64PreviewScreen(state.getTileProperties());
+    const State::TileProperties tile_props = state.getTileProperties();
+    if (!state.isArbitraryTileLayout()) {
+        return buildC64PreviewScreen(tile_props);
+    }
+
+    C64ScreenBuffer screen { };
+    FillPreviewCharsetRows(screen);
+
+    if (!HasValidTileGeometry(tile_props)) {
+        return screen;
+    }
+
+    const int tile_width = tile_props.size.width();
+    const int tile_height = tile_props.size.height();
+    const int chars_per_tile = tile_width * tile_height;
+    const int max_tiles = state.maxTiles();
+
+    int col = 0;
+    int row = kC64TileStartRow;
+
+    for (int tile_index = 0; tile_index < max_tiles; ++tile_index) {
+        if (col + tile_width > kC64TileGridCols) {
+            col = 0;
+            row += tile_height;
+        }
+        if (col + tile_width > kC64ScreenCols || row + tile_height > kC64ScreenRows) {
+            break;
+        }
+
+        for (int cell = 0; cell < chars_per_tile; ++cell) {
+            const int sub_x = cell % tile_width;
+            const int sub_y = cell / tile_width;
+            const int char_index = state.getTileCharIndex(tile_index, sub_x, sub_y);
+            const size_t offset = static_cast<size_t>((row + sub_y) * kC64ScreenCols + (col + sub_x));
+            screen[offset] = (char_index >= 0)
+                ? static_cast<uint8_t>(static_cast<unsigned int>(char_index) & 0xFFU)
+                : uint8_t { 0x20U };
+        }
+
+        col += tile_width;
+    }
+
+    return screen;
 }
 
 C64ScreenBuffer buildC64PreviewColorRam(const State& state) noexcept
@@ -134,8 +188,7 @@ C64ScreenBuffer buildC64PreviewColorRam(const State& state) noexcept
 
     const int tile_width = tile_props.size.width();
     const int tile_height = tile_props.size.height();
-    const int chars_per_tile = tile_width * tile_height;
-    const int max_tiles = 256 / chars_per_tile;
+    const int max_tiles = state.maxTiles();
 
     int col = 0;
     int row = kC64TileStartRow;
@@ -149,6 +202,9 @@ C64ScreenBuffer buildC64PreviewColorRam(const State& state) noexcept
             break;
         }
 
+        if (tile_index >= static_cast<int>(tile_colors.size())) {
+            break;
+        }
         const uint8_t tile_color = static_cast<uint8_t>(
             tile_colors[static_cast<size_t>(tile_index)] & 0x0FU);
         for (int cell_y = 0; cell_y < tile_height; ++cell_y) {

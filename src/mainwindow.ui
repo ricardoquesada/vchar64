@@ -121,6 +121,12 @@
      <string>Tile</string>
     </property>
     <addaction name="actionTilesProperties"/>
+    <addaction name="actionEditMode_Compose"/>
+    <addaction name="separator"/>
+    <addaction name="actionAdd_Tile"/>
+    <addaction name="actionDuplicate_Tile"/>
+    <addaction name="actionDelete_Tile"/>
+    <addaction name="actionDetach_Shared_Chars"/>
     <addaction name="separator"/>
     <addaction name="actionNext_Tile"/>
     <addaction name="actionPrevious_Tile"/>
@@ -553,6 +559,8 @@
    <addaction name="separator"/>
    <addaction name="actionUndo"/>
    <addaction name="actionRedo"/>
+   <addaction name="separator"/>
+   <addaction name="actionEditMode_Compose"/>
   </widget>
   <action name="actionOpen">
    <property name="icon">
@@ -1272,6 +1280,64 @@
    </property>
    <property name="menuRole">
     <enum>QAction::MenuRole::TextHeuristicRole</enum>
+   </property>
+  </action>
+  <action name="actionEditMode_Compose">
+   <property name="checkable">
+    <bool>true</bool>
+   </property>
+   <property name="enabled">
+    <bool>false</bool>
+   </property>
+   <property name="text">
+    <string>Compose Tiles</string>
+   </property>
+   <property name="toolTip">
+    <string>Toggle between pixel painting and tile composition</string>
+   </property>
+  </action>
+  <action name="actionAdd_Tile">
+   <property name="enabled">
+    <bool>false</bool>
+   </property>
+   <property name="text">
+    <string>Add Tile</string>
+   </property>
+   <property name="toolTip">
+    <string>Append a new empty tile</string>
+   </property>
+  </action>
+  <action name="actionDuplicate_Tile">
+   <property name="enabled">
+    <bool>false</bool>
+   </property>
+   <property name="text">
+    <string>Duplicate Tile</string>
+   </property>
+   <property name="toolTip">
+    <string>Duplicate the current tile</string>
+   </property>
+  </action>
+  <action name="actionDelete_Tile">
+   <property name="enabled">
+    <bool>false</bool>
+   </property>
+   <property name="text">
+    <string>Delete Tile</string>
+   </property>
+   <property name="toolTip">
+    <string>Delete the current tile</string>
+   </property>
+  </action>
+  <action name="actionDetach_Shared_Chars">
+   <property name="enabled">
+    <bool>false</bool>
+   </property>
+   <property name="text">
+    <string>Detach Shared Chars</string>
+   </property>
+   <property name="toolTip">
+    <string>Clone shared characters in this tile into unused glyph slots</string>
    </property>
   </action>
  </widget>

@@ -42,8 +42,11 @@ limitations under the License.
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTextStream>
+#include <QtEndian>
 #include <QtTest>
 
+#include "core/documentimagerenderer.h"
+#include "palette.h"
 #include "state.h"
 #include "stateexport.h"
 #include "stateimport.h"
@@ -110,6 +113,10 @@ private slots:
     void testMultiMapExportsRawPrgAsmCAndCurrentMapOnlyFlag();
     void testQSaveFileFailurePropagationRootSafe();
     void testQSaveFileAtomicityPreservesExistingFileOnAbort();
+    void testExportFeatureColorsFormulaicVsArbitrary();
+    void testExportFeatureTilesAndFilenameSuffix();
+    void testMapExportWidthAuto8BitAnd16BitLe();
+    void testDocumentImageRenderer300TileArbitrary2x2();
 };
 
 void TestStateExport::initTestCase()
@@ -126,12 +133,13 @@ void TestStateExport::testSaveVChar64ZeroedReservedEndiannessAndRoundTrip()
         charset[i] = static_cast<uint8_t>((i * 29U + 7U) & 0xFFU);
     }
     State::TileColorsBuffer colors { };
-    for (size_t i = 0; i < colors.size(); ++i) {
+    colors.fill(11U);
+    for (size_t i = 0; i < State::kLegacyTileColorsCount; ++i) {
         colors[i] = static_cast<uint8_t>((i * 5U + 1U) & 0x0FU);
     }
-    std::vector<uint8_t> mapCells(37U * 19U, 0U);
+    State::MapBuffer mapCells(37U * 19U, 0U);
     for (size_t i = 0; i < mapCells.size(); ++i) {
-        mapCells[i] = static_cast<uint8_t>((i * 11U + 3U) & 0xFFU);
+        mapCells[i] = static_cast<uint16_t>((i * 11U + 3U) & 0xFFU);
     }
 
     QVERIFY(state.setTilePropertiesDirect({ QSize(2, 3), 42 }));
@@ -147,8 +155,10 @@ void TestStateExport::testSaveVChar64ZeroedReservedEndiannessAndRoundTrip()
     exportProps.addresses[0] = 0x3800U;
     exportProps.addresses[1] = 0x4400U;
     exportProps.addresses[2] = 0xD800U;
+    exportProps.addresses[3] = 0x4800U;
     exportProps.format = State::EXPORT_FORMAT_C;
     exportProps.features = State::EXPORT_FEATURE_ALL;
+    exportProps.mapWidth = State::MapExportWidth::kAuto;
     state.setExportPropertiesDirect(exportProps);
     state.setKeyboardMappingDirect(State::KEYBOARD_MAPPING_ATARI8);
 
@@ -160,7 +170,7 @@ void TestStateExport::testSaveVChar64ZeroedReservedEndiannessAndRoundTrip()
     const auto saveRes = StateExport::saveVChar64(state, path);
     QVERIFY(saveRes.isOk());
 
-    constexpr qint64 kExpectedBytes = 32LL + 2048LL + 256LL + (2LL * 37LL * 19LL); // 3,742 bytes
+    constexpr qint64 kExpectedBytes = 32LL + 16LL + 2048LL + 256LL + (2LL * 37LL * 19LL); // 3,758 bytes
     QCOMPARE(saveRes.value(), kExpectedBytes);
 
     const QByteArray raw = readWholeFile(path);
@@ -202,6 +212,19 @@ void TestStateExport::testSaveVChar64ZeroedReservedEndiannessAndRoundTrip()
     // Unconditional v5 writes default PEN_BACKGROUND3 (6U) at byte 30 and num_maps (1U) at byte 31.
     QCOMPARE(byteAt(30), static_cast<uint8_t>(6U));
     QCOMPARE(byteAt(31), static_cast<uint8_t>(1U));
+    // Bytes 32..47: VChar64V5ExtHeader (layout=0, width=1, num_tiles=42 LE, colors=256 LE, addr_tiles=0x4800 LE, map_width=0, 7 zero reserved).
+    QCOMPARE(byteAt(32), static_cast<uint8_t>(0U));
+    QCOMPARE(byteAt(33), static_cast<uint8_t>(1U));
+    QCOMPARE(byteAt(34), static_cast<uint8_t>(42U));
+    QCOMPARE(byteAt(35), static_cast<uint8_t>(0U));
+    QCOMPARE(byteAt(36), static_cast<uint8_t>(0x00U));
+    QCOMPARE(byteAt(37), static_cast<uint8_t>(0x01U));
+    QCOMPARE(byteAt(38), static_cast<uint8_t>(0x00U));
+    QCOMPARE(byteAt(39), static_cast<uint8_t>(0x48U));
+    QCOMPARE(byteAt(40), static_cast<uint8_t>(0U));
+    for (qsizetype idx = 41; idx < 48; ++idx) {
+        QCOMPARE(byteAt(idx), static_cast<uint8_t>(0U));
+    }
 
     State reloaded;
     const auto loadRes = StateImport::loadVChar64(reloaded, path);
@@ -233,12 +256,13 @@ void TestStateExport::testSaveVChar64V4EcmRoundTripAndNonDestructiveCharset()
         charset[i] = static_cast<uint8_t>((i * 41U + 13U) & 0xFFU);
     }
     State::TileColorsBuffer colors { };
-    for (size_t i = 0; i < colors.size(); ++i) {
+    colors.fill(11U);
+    for (size_t i = 0; i < State::kLegacyTileColorsCount; ++i) {
         colors[i] = static_cast<uint8_t>((i * 3U + 2U) & 0x0FU);
     }
-    std::vector<uint8_t> mapCells(10U * 8U, 0U);
+    State::MapBuffer mapCells(10U * 8U, 0U);
     for (size_t i = 0; i < mapCells.size(); ++i) {
-        mapCells[i] = static_cast<uint8_t>((i * 7U + 1U) & 0xFFU);
+        mapCells[i] = static_cast<uint16_t>((i * 7U + 1U) & 0xFFU);
     }
 
     QVERIFY(state.setTilePropertiesDirect({ QSize(2, 2), 1 }));
@@ -267,7 +291,7 @@ void TestStateExport::testSaveVChar64V4EcmRoundTripAndNonDestructiveCharset()
     dirtyCallStack();
     const auto saveRes = StateExport::saveVChar64(state, path);
     QVERIFY(saveRes.isOk());
-    constexpr qint64 kExpectedBytes = 32LL + 2048LL + 256LL + (2LL * 80LL); // 2,496 bytes
+    constexpr qint64 kExpectedBytes = 32LL + 16LL + 2048LL + 256LL + (2LL * 80LL); // 2,512 bytes
     QCOMPARE(saveRes.value(), kExpectedBytes);
 
     const QByteArray raw = readWholeFile(path);
@@ -334,10 +358,10 @@ void TestStateExport::testSaveVChar64V5MultiMapRoundTripAndValidation()
     }
 
     std::vector<State::MapBuffer> maps(3U, State::MapBuffer(20U, 0U));
-    std::vector<State::MapBuffer> colorMaps(3U, State::MapBuffer(20U, 0U));
+    std::vector<State::ColorMapBuffer> colorMaps(3U, State::ColorMapBuffer(20U, 0U));
     for (size_t mapIdx = 0; mapIdx < maps.size(); ++mapIdx) {
         for (size_t cell = 0; cell < maps[mapIdx].size(); ++cell) {
-            maps[mapIdx][cell] = static_cast<uint8_t>(mapIdx * 0x40U + cell);
+            maps[mapIdx][cell] = static_cast<uint16_t>(mapIdx * 0x40U + cell);
             colorMaps[mapIdx][cell] = static_cast<uint8_t>((mapIdx * 5U + cell) & 0x0FU);
         }
     }
@@ -363,7 +387,7 @@ void TestStateExport::testSaveVChar64V5MultiMapRoundTripAndValidation()
     dirtyCallStack();
     const auto saveRes = StateExport::saveVChar64(state, path);
     QVERIFY(saveRes.isOk());
-    constexpr qint64 kExpectedBytes = 32LL + 2048LL + 256LL + (2LL * 3LL * 20LL); // 2,456 bytes
+    constexpr qint64 kExpectedBytes = 32LL + 16LL + 2048LL + 256LL + (2LL * 3LL * 20LL); // 2,472 bytes
     QCOMPARE(saveRes.value(), kExpectedBytes);
 
     const QByteArray raw = readWholeFile(path);
@@ -390,12 +414,12 @@ void TestStateExport::testSaveVChar64V5MultiMapRoundTripAndValidation()
     std::vector<State::MapBuffer> maxMaps(
         static_cast<size_t>(State::kMaxMaps),
         State::MapBuffer(4U, 0U));
-    std::vector<State::MapBuffer> maxColorMaps(
+    std::vector<State::ColorMapBuffer> maxColorMaps(
         static_cast<size_t>(State::kMaxMaps),
-        State::MapBuffer(4U, 0U));
+        State::ColorMapBuffer(4U, 0U));
     for (size_t mapIdx = 0; mapIdx < maxMaps.size(); ++mapIdx) {
         for (size_t cell = 0; cell < 4U; ++cell) {
-            maxMaps[mapIdx][cell] = static_cast<uint8_t>((mapIdx + cell * 3U) & 0xFFU);
+            maxMaps[mapIdx][cell] = static_cast<uint16_t>((mapIdx + cell * 3U) & 0xFFU);
             maxColorMaps[mapIdx][cell] = static_cast<uint8_t>((mapIdx * 7U + cell) & 0x0FU);
         }
     }
@@ -407,7 +431,7 @@ void TestStateExport::testSaveVChar64V5MultiMapRoundTripAndValidation()
     dirtyCallStack();
     const auto saveMaxRes = StateExport::saveVChar64(maxState, maxPath);
     QVERIFY(saveMaxRes.isOk());
-    constexpr qint64 kExpectedMaxBytes = 32LL + 2048LL + 256LL + (2LL * 255LL * 4LL); // 4,376 bytes
+    constexpr qint64 kExpectedMaxBytes = 32LL + 16LL + 2048LL + 256LL + (2LL * 255LL * 4LL); // 4,392 bytes
     QCOMPARE(saveMaxRes.value(), kExpectedMaxBytes);
 
     const QByteArray maxRaw = readWholeFile(maxPath);
@@ -427,9 +451,9 @@ void TestStateExport::testSaveVChar64V5NonDestructiveColorMapsAcrossModesAndMask
         State::MapBuffer(20U, 0x20U),
         State::MapBuffer(20U, 0x21U),
     };
-    std::vector<State::MapBuffer> expectedColorMaps = {
-        State::MapBuffer(20U, 0U),
-        State::MapBuffer(20U, 0U),
+    std::vector<State::ColorMapBuffer> expectedColorMaps = {
+        State::ColorMapBuffer(20U, 0U),
+        State::ColorMapBuffer(20U, 0U),
     };
     for (size_t cell = 0; cell < 20U; ++cell) {
         expectedColorMaps[0][cell] = static_cast<uint8_t>((cell + 1U) & 0x0FU);
@@ -443,7 +467,7 @@ void TestStateExport::testSaveVChar64V5NonDestructiveColorMapsAcrossModesAndMask
     QVERIFY(tempDir.isValid());
 
     const auto verifyDiskColorTailMasked = [](const QByteArray& raw, qsizetype expectedTailBytes) {
-        QCOMPARE(raw.size(), static_cast<qsizetype>(32 + 2048 + 256) + expectedTailBytes * 2);
+        QCOMPARE(raw.size(), static_cast<qsizetype>(32 + 16 + 2048 + 256) + expectedTailBytes * 2);
         const qsizetype tailStart = raw.size() - expectedTailBytes;
         for (qsizetype i = tailStart; i < raw.size(); ++i) {
             QVERIFY(static_cast<uint8_t>(raw.at(i)) <= 0x0FU);
@@ -489,7 +513,7 @@ void TestStateExport::testExportFeatureCharColorsRawPrgAsmCAllMapsAndCurrentMapO
         { 0x20U, 0x21U, 0x22U, 0x23U, 0x24U, 0x25U },
         { 0x30U, 0x31U, 0x32U, 0x33U, 0x34U, 0x35U },
     };
-    std::vector<State::MapBuffer> colorMaps = {
+    std::vector<State::ColorMapBuffer> colorMaps = {
         { 0x01U, 0x02U, 0x03U, 0x04U, 0x05U, 0x06U },
         { 0x07U, 0x08U, 0x09U, 0x0AU, 0x0BU, 0x0CU },
         { 0x0DU, 0x0EU, 0x0FU, 0x01U, 0x02U, 0x03U },
@@ -501,7 +525,7 @@ void TestStateExport::testExportFeatureCharColorsRawPrgAsmCAllMapsAndCurrentMapO
     QTemporaryDir tempDir;
     QVERIFY(tempDir.isValid());
 
-    const auto expectedBytes = [](const State::MapBuffer& buf) {
+    const auto expectedBytes = [](const State::ColorMapBuffer& buf) {
         return QByteArray(reinterpret_cast<const char*>(buf.data()), static_cast<qsizetype>(buf.size()));
     };
 
@@ -806,7 +830,7 @@ void TestStateExport::testEcmExportsEmit512ByteCharsetAcrossRawPrgAsmC()
         const QByteArray mapRaw = readWholeFile(tempDir.filePath(QStringLiteral("ecm_mc-map.raw")));
         const QByteArray colorsRaw = readWholeFile(tempDir.filePath(QStringLiteral("ecm_mc-colors.raw")));
         QCOMPARE(mapRaw.size(), static_cast<qsizetype>(state.map().size()));
-        QCOMPARE(colorsRaw.size(), State::TILE_COLORS_BUFFER_SIZE);
+        QCOMPARE(colorsRaw.size(), State::kLegacyTileColorsCount);
     }
 
     // 6. Optional full 256-char (2,048-byte) ECM export for split-screen programs across RAW/PRG/ASM/C and Quick Export.
@@ -1186,7 +1210,12 @@ void TestStateExport::testMultiMapExportsRawPrgAsmCAndCurrentMapOnlyFlag()
     QVERIFY(tempDir.isValid());
 
     const auto expectedBytes = [](const State::MapBuffer& buf) {
-        return QByteArray(reinterpret_cast<const char*>(buf.data()), static_cast<qsizetype>(buf.size()));
+        QByteArray out;
+        out.reserve(static_cast<qsizetype>(buf.size()));
+        for (const uint16_t cell : buf) {
+            out.append(static_cast<char>(cell & 0xFFU));
+        }
+        return out;
     };
 
     // 1. "All maps" mode (EXPORT_FEATURE_ALL, bit 4 clear)
@@ -1423,6 +1452,322 @@ void TestStateExport::testQSaveFileAtomicityPreservesExistingFileOnAbort()
         QVERIFY(!abortedSave.commit());
     }
     QCOMPARE(readWholeFile(existingPath), kSentinel);
+}
+
+void TestStateExport::testExportFeatureColorsFormulaicVsArbitrary()
+{
+    // 1. Verify exportTileColorsByteCount() across Formulaic and Arbitrary tile counts.
+    {
+        State state;
+        QCOMPARE(state.exportTileColorsByteCount(), static_cast<size_t>(State::kLegacyTileColorsCount));
+        QVERIFY(state.setTilePropertiesDirect({ QSize(2, 2), 1 }));
+        QCOMPARE(state.exportTileColorsByteCount(), static_cast<size_t>(State::kLegacyTileColorsCount));
+
+        QVERIFY(state.setTilePropertiesDirect({ QSize(5, 5), 1, State::TILE_LAYOUT_ARBITRARY, 194 }));
+        QCOMPARE(state.exportTileColorsByteCount(), static_cast<size_t>(194));
+        QVERIFY(state.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 300 }));
+        QCOMPARE(state.exportTileColorsByteCount(), static_cast<size_t>(300));
+        QVERIFY(state.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 1024 }));
+        QCOMPARE(state.exportTileColorsByteCount(), static_cast<size_t>(1024));
+    }
+
+    // 2. Export EXPORT_FEATURE_COLORS for 300-tile Arbitrary state across RAW, PRG, ASM, and C.
+    State arbState;
+    QVERIFY(arbState.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 300 }));
+    for (int t = 0; t < 300; ++t) {
+        arbState.setTileColorDirect(t, static_cast<uint8_t>((t + 3) & 0x0F));
+    }
+
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    const QString base = tempDir.filePath(QStringLiteral("arb300.bin"));
+
+    State::ExportProperties props { };
+    props.features = State::EXPORT_FEATURE_COLORS;
+    props.addresses[2] = 0xD800U;
+
+    QVERIFY(arbState.exportRaw(base, props).isOk());
+    const QByteArray rawColors = readWholeFile(tempDir.filePath(QStringLiteral("arb300-colors.bin")));
+    QCOMPARE(rawColors.size(), static_cast<qsizetype>(300));
+    QCOMPARE(static_cast<uint8_t>(rawColors.at(299)), static_cast<uint8_t>((299 + 3) & 0x0F));
+
+    QVERIFY(arbState.exportPRG(base, props).isOk());
+    const QByteArray prgColors = readWholeFile(tempDir.filePath(QStringLiteral("arb300-colors.bin")));
+    QCOMPARE(prgColors.size(), static_cast<qsizetype>(302));
+    QCOMPARE(static_cast<uint8_t>(prgColors.at(0)), static_cast<uint8_t>(0x00U));
+    QCOMPARE(static_cast<uint8_t>(prgColors.at(1)), static_cast<uint8_t>(0xD8U));
+
+    QVERIFY(arbState.exportAsm(base, props).isOk());
+    const QString asmText = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("arb300-colors.bin"))));
+    QVERIFY(asmText.contains(QStringLiteral("COLORS_COUNT = 300\n")));
+
+    const QString cPath = tempDir.filePath(QStringLiteral("arb300_c.c"));
+    QVERIFY(arbState.exportC(cPath, props).isOk());
+    const QString cText = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("arb300_c-colors.c"))));
+    QVERIFY(cText.contains(QStringLiteral("#define COLORS_COUNT 300\n")));
+    QVERIFY(cText.contains(QStringLiteral("const uint8_t colors[300] = {")));
+    const QString cCompiler = findC17Compiler();
+    if (!cCompiler.isEmpty()) {
+        QProcess proc;
+        proc.start(
+            cCompiler,
+            { QStringLiteral("-std=c17"),
+                QStringLiteral("-Wall"),
+                QStringLiteral("-Wextra"),
+                QStringLiteral("-Wpedantic"),
+                QStringLiteral("-Werror"),
+                QStringLiteral("-xc"),
+                QStringLiteral("-fsyntax-only"),
+                tempDir.filePath(QStringLiteral("arb300_c-colors.c")) });
+        QVERIFY(proc.waitForFinished(10000));
+        QCOMPARE(proc.exitCode(), 0);
+    }
+}
+
+void TestStateExport::testExportFeatureTilesAndFilenameSuffix()
+{
+    // 1. Suffix generation & stripping idempotency.
+    QCOMPARE(
+        State::filenameFixSuffix(QStringLiteral("level-tiles.bin"), State::EXPORT_FEATURE_MAP),
+        QStringLiteral("level-map.bin"));
+    QCOMPARE(
+        State::filenameFixSuffix(QStringLiteral("level.v2-map01.bin"), State::EXPORT_FEATURE_TILES),
+        QStringLiteral("level.v2-tiles.bin"));
+    QCOMPARE(
+        State::filenameFixSuffix(QStringLiteral("level-char-colors.bin"), State::EXPORT_FEATURE_TILES),
+        QStringLiteral("level-tiles.bin"));
+    QCOMPARE(
+        State::filenameFixSuffix(QStringLiteral("my-tile.raw"), State::EXPORT_FEATURE_TILES),
+        QStringLiteral("my-tile-tiles.raw"));
+
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    // 2. Formulaic synthesis (2x2, interleaved=64 -> 64 * 4 = 256 bytes).
+    {
+        State formulaState;
+        QVERIFY(formulaState.setTilePropertiesDirect({ QSize(2, 2), 64 }));
+        State::ExportProperties props { };
+        props.features = State::EXPORT_FEATURE_TILES;
+        const QString path = tempDir.filePath(QStringLiteral("formula.bin"));
+        QVERIFY(formulaState.exportRaw(path, props).isOk());
+        const QByteArray raw = readWholeFile(tempDir.filePath(QStringLiteral("formula-tiles.bin")));
+        QCOMPARE(raw.size(), static_cast<qsizetype>(256));
+        // Tile 3: chars { 3, 67, 131, 195 }
+        QCOMPARE(static_cast<uint8_t>(raw.at(12)), static_cast<uint8_t>(3U));
+        QCOMPARE(static_cast<uint8_t>(raw.at(13)), static_cast<uint8_t>(67U));
+        QCOMPARE(static_cast<uint8_t>(raw.at(14)), static_cast<uint8_t>(131U));
+        QCOMPARE(static_cast<uint8_t>(raw.at(15)), static_cast<uint8_t>(195U));
+    }
+
+    // 3. Arbitrary 300 2x2 tiles -> 1,200 bytes across RAW, PRG ($4800), ASM, and C17.
+    {
+        State arbState;
+        QVERIFY(arbState.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 300 }));
+        for (int t = 0; t < 300; ++t) {
+            arbState.setTileCharIndex(t, 0, 0, (t * 3 + 1) & 0xFF, false);
+            arbState.setTileCharIndex(t, 1, 0, (t * 3 + 2) & 0xFF, false);
+            arbState.setTileCharIndex(t, 0, 1, (t * 3 + 3) & 0xFF, false);
+            arbState.setTileCharIndex(t, 1, 1, (t * 3 + 4) & 0xFF, false);
+        }
+
+        State::ExportProperties props { };
+        props.features = State::EXPORT_FEATURE_TILES;
+        props.addresses[3] = 0x4800U;
+
+        const QString rawBase = tempDir.filePath(QStringLiteral("arb.raw"));
+        QVERIFY(arbState.exportRaw(rawBase, props).isOk());
+        const QByteArray rawTiles = readWholeFile(tempDir.filePath(QStringLiteral("arb-tiles.raw")));
+        QCOMPARE(rawTiles.size(), static_cast<qsizetype>(1200));
+        QCOMPARE(rawTiles, QByteArray(reinterpret_cast<const char*>(arbState.tileTable().data()), 1200));
+
+        const QString prgBase = tempDir.filePath(QStringLiteral("arb.prg"));
+        QVERIFY(arbState.exportPRG(prgBase, props).isOk());
+        const QByteArray prgTiles = readWholeFile(tempDir.filePath(QStringLiteral("arb-tiles.prg")));
+        QCOMPARE(prgTiles.size(), static_cast<qsizetype>(1202));
+        QCOMPARE(static_cast<uint8_t>(prgTiles.at(0)), static_cast<uint8_t>(0x00U));
+        QCOMPARE(static_cast<uint8_t>(prgTiles.at(1)), static_cast<uint8_t>(0x48U));
+
+        const QString asmBase = tempDir.filePath(QStringLiteral("arb.s"));
+        QVERIFY(arbState.exportAsm(asmBase, props).isOk());
+        const QString asmTiles = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("arb-tiles.s"))));
+        QVERIFY(asmTiles.contains(QStringLiteral("tiles:\n")));
+        QVERIFY(asmTiles.contains(QStringLiteral("TILES_COUNT = 1200\n")));
+
+        const QString cBase = tempDir.filePath(QStringLiteral("arb.c"));
+        QVERIFY(arbState.exportC(cBase, props).isOk());
+        const QString cTilesPath = tempDir.filePath(QStringLiteral("arb-tiles.c"));
+        const QString cTiles = QString::fromUtf8(readWholeFile(cTilesPath));
+        QVERIFY(cTiles.contains(QStringLiteral("#define TILES_COUNT 1200\n")));
+        QVERIFY(cTiles.contains(QStringLiteral("const uint8_t tiles[1200] = {")));
+
+        const QString cCompiler = findC17Compiler();
+        if (!cCompiler.isEmpty()) {
+            QProcess proc;
+            proc.start(
+                cCompiler,
+                { QStringLiteral("-std=c17"),
+                    QStringLiteral("-Wall"),
+                    QStringLiteral("-Wextra"),
+                    QStringLiteral("-Wpedantic"),
+                    QStringLiteral("-Werror"),
+                    QStringLiteral("-xc"),
+                    QStringLiteral("-fsyntax-only"),
+                    cTilesPath });
+            QVERIFY(proc.waitForFinished(10000));
+            QCOMPARE(proc.exitCode(), 0);
+        }
+    }
+}
+
+void TestStateExport::testMapExportWidthAuto8BitAnd16BitLe()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    // 1. <= 256 tiles with kAuto -> 8-bit map export.
+    {
+        State state256;
+        QVERIFY(state256.replaceMap(QSize(3, 1), State::MapBuffer { 1U, 2U, 255U }));
+        State::ExportProperties props { };
+        props.features = State::EXPORT_FEATURE_MAP;
+        props.mapWidth = State::MapExportWidth::kAuto;
+
+        QVERIFY(state256.exportRaw(tempDir.filePath(QStringLiteral("m256.raw")), props).isOk());
+        QCOMPARE(readWholeFile(tempDir.filePath(QStringLiteral("m256-map.raw"))), QByteArray::fromHex("0102ff"));
+
+        QVERIFY(state256.exportAsm(tempDir.filePath(QStringLiteral("m256.s")), props).isOk());
+        const QString asm256 = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("m256-map.s"))));
+        QVERIFY(asm256.contains(QStringLiteral(".byte ")));
+        QVERIFY(!asm256.contains(QStringLiteral(".word ")));
+
+        QVERIFY(state256.exportC(tempDir.filePath(QStringLiteral("m256.c")), props).isOk());
+        const QString c256 = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("m256-map.c"))));
+        QVERIFY(c256.contains(QStringLiteral("const uint8_t map[3] = {")));
+    }
+
+    // 2. > 256 tiles (1,024 tiles) with kAuto -> 16-bit LE map export, plus explicit k16Bit on <= 256 tiles.
+    {
+        State state1024;
+        QVERIFY(state1024.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 1024 }));
+        QVERIFY(state1024.replaceMap(QSize(3, 1), State::MapBuffer { 0x0001U, 0x012BU, 0x03FFU }));
+
+        State::ExportProperties props { };
+        props.features = State::EXPORT_FEATURE_MAP;
+        props.addresses[1] = 0x4200U;
+        props.mapWidth = State::MapExportWidth::kAuto;
+
+        QVERIFY(state1024.exportRaw(tempDir.filePath(QStringLiteral("m1024.raw")), props).isOk());
+        QCOMPARE(
+            readWholeFile(tempDir.filePath(QStringLiteral("m1024-map.raw"))),
+            QByteArray::fromHex("01002b01ff03"));
+
+        QVERIFY(state1024.exportPRG(tempDir.filePath(QStringLiteral("m1024.prg")), props).isOk());
+        QCOMPARE(
+            readWholeFile(tempDir.filePath(QStringLiteral("m1024-map.prg"))),
+            QByteArray::fromHex("004201002b01ff03"));
+
+        QVERIFY(state1024.exportAsm(tempDir.filePath(QStringLiteral("m1024.s")), props).isOk());
+        const QString asm1024 = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("m1024-map.s"))));
+        QVERIFY(asm1024.contains(QStringLiteral(".word $0001,$012b,$03ff")));
+        QVERIFY(asm1024.contains(QStringLiteral("MAP_COUNT = 3\n")));
+
+        const QString c1024Path = tempDir.filePath(QStringLiteral("m1024-map.c"));
+        QVERIFY(state1024.exportC(tempDir.filePath(QStringLiteral("m1024.c")), props).isOk());
+        const QString c1024 = QString::fromUtf8(readWholeFile(c1024Path));
+        QVERIFY(c1024.contains(QStringLiteral("#define MAP_COUNT 3\n")));
+        QVERIFY(c1024.contains(QStringLiteral("const uint16_t map[3] = {")));
+        QVERIFY(c1024.contains(QStringLiteral("0x0001, 0x012b, 0x03ff")));
+
+        const QString cCompiler = findC17Compiler();
+        if (!cCompiler.isEmpty()) {
+            QProcess proc;
+            proc.start(
+                cCompiler,
+                { QStringLiteral("-std=c17"),
+                    QStringLiteral("-Wall"),
+                    QStringLiteral("-Wextra"),
+                    QStringLiteral("-Wpedantic"),
+                    QStringLiteral("-Werror"),
+                    QStringLiteral("-xc"),
+                    QStringLiteral("-fsyntax-only"),
+                    c1024Path });
+            QVERIFY(proc.waitForFinished(10000));
+            QCOMPARE(proc.exitCode(), 0);
+        }
+
+        // Verify 8 words/line wrapping on a 10-cell map.
+        QVERIFY(state1024.replaceMap(QSize(10, 1), State::MapBuffer { 0U, 1U, 2U, 3U, 4U, 5U, 6U, 7U, 8U, 9U }));
+        QVERIFY(state1024.exportAsm(tempDir.filePath(QStringLiteral("wrap10.s")), props).isOk());
+        const QString asmWrap = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("wrap10-map.s"))));
+        QCOMPARE(asmWrap.count(QStringLiteral(".word ")), 2);
+
+        // Explicit k8Bit override emits 1 byte per cell (& 0xFFU) even on > 256 tiles.
+        QVERIFY(state1024.replaceMap(QSize(3, 1), State::MapBuffer { 0x0001U, 0x012BU, 0x03FFU }));
+        props.mapWidth = State::MapExportWidth::k8Bit;
+        QVERIFY(state1024.exportRaw(tempDir.filePath(QStringLiteral("force8.raw")), props).isOk());
+        QCOMPARE(readWholeFile(tempDir.filePath(QStringLiteral("force8-map.raw"))), QByteArray::fromHex("012bff"));
+
+        // Explicit k16Bit override emits 16-bit LE even on <= 256 tiles.
+        State stateSmall;
+        QVERIFY(stateSmall.replaceMap(QSize(2, 1), State::MapBuffer { 5U, 10U }));
+        props.mapWidth = State::MapExportWidth::k16Bit;
+        QVERIFY(stateSmall.exportRaw(tempDir.filePath(QStringLiteral("force16.raw")), props).isOk());
+        QCOMPARE(readWholeFile(tempDir.filePath(QStringLiteral("force16-map.raw"))), QByteArray::fromHex("05000a00"));
+    }
+}
+
+void TestStateExport::testDocumentImageRenderer300TileArbitrary2x2()
+{
+    const int savedPalette = Palette::activePalette();
+    Palette::setActivePalette(Palette::PEPTO);
+
+    State state;
+    QVERIFY(state.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 300 }));
+    state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+    state.setPenColorDirect(State::PEN_BACKGROUND, 0U);
+
+    // Fill glyphs 0..15 with solid 0xFF foreground pixels so tile sub-cell color is deterministic.
+    std::array<uint8_t, 2048> charset { };
+    std::fill_n(charset.data(), 16U * 8U, uint8_t { 0xFFU });
+    state.setCharsetBytes(charset.data(), charset.size());
+
+    for (int t = 0; t < 300; ++t) {
+        for (int y = 0; y < 2; ++y) {
+            for (int x = 0; x < 2; ++x) {
+                state.setTileCharIndex(t, x, y, (t + x + y) % 16, false);
+            }
+        }
+        state.setTileColorDirect(t, static_cast<uint8_t>(t % 16));
+    }
+    state.setTileCharIndex(299, 0, 0, 5, false);
+    state.setTileColorDirect(299, 7U); // Pepto Yellow
+
+    QVERIFY(state.replaceMap(QSize(2, 1), State::MapBuffer { 0U, 299U }));
+
+    const QImage tilesetImg = DocumentImageRenderer::renderTileset(state, false);
+    // tile_columns = 32 / 2 = 16; tile_rows = ceil(300 / 16) = 19 -> 256 x 304 px.
+    QCOMPARE(tilesetImg.size(), QSize(256, 304));
+    // Tile 299 is at col = 299 % 16 = 11, row = 299 / 16 = 18 -> pixel (176, 288).
+    QCOMPARE(tilesetImg.pixelColor(11 * 16, 18 * 16), Palette::getColor(7));
+
+    const QImage mapImg = DocumentImageRenderer::renderMap(state, false);
+    QCOMPARE(mapImg.size(), QSize(32, 16));
+    QCOMPARE(mapImg.pixelColor(16, 0), Palette::getColor(7));
+
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    const QString pngBase = tempDir.filePath(QStringLiteral("arb300.png"));
+    QVERIFY(state.exportPNG(pngBase, true, true, false, false).isOk());
+    const QImage reloadedTileset(tempDir.filePath(QStringLiteral("arb300-charset.png")));
+    const QImage reloadedMap(tempDir.filePath(QStringLiteral("arb300-map.png")));
+    QCOMPARE(reloadedTileset.size(), QSize(256, 304));
+    QCOMPARE(reloadedMap.size(), QSize(32, 16));
+    QCOMPARE(reloadedTileset.pixelColor(11 * 16, 18 * 16), Palette::getColor(7));
+    QCOMPARE(reloadedMap.pixelColor(16, 0), Palette::getColor(7));
+
+    Palette::setActivePalette(savedPalette);
 }
 
 QTEST_GUILESS_MAIN(TestStateExport)

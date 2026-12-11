@@ -183,9 +183,10 @@ void TilesetWidget::onTileIndexUpdated(int selected_tile_index)
         _selectingSize = { 1, 1 };
     }
 
+    const int clamped_index = std::clamp(selected_tile_index, 0, std::max(0, _maxTiles - 1));
     const int safe_columns = std::max(1, _tileColumns);
-    const int col = selected_tile_index % safe_columns;
-    const int row = selected_tile_index / safe_columns;
+    const int col = clamped_index % safe_columns;
+    const int row = clamped_index / safe_columns;
     if (_cursorPos != QPoint(col, row)) {
         _cursorPos = QPoint(col, row);
         update();
@@ -206,23 +207,35 @@ void TilesetWidget::onTilePropertiesUpdated()
     _columns = (kColumns / tile_width) * tile_width;
     _tileColumns = std::max(1, _columns / tile_width);
 
-    _tileRows = std::max(
-        1,
-        static_cast<int>(std::ceil((256.0 / static_cast<double>(_columns)) / static_cast<double>(tile_height))));
+    _maxTiles = std::max(1, state->maxTiles());
+    _tileRows = std::max(1, (_maxTiles + _tileColumns - 1) / _tileColumns);
     _rows = _tileRows * tile_height;
-
-    _maxTiles = 256 / (tile_width * tile_height);
-    _cursorPos = QPoint(
-        std::clamp(_cursorPos.x(), 0, _tileColumns - 1),
-        std::clamp(_cursorPos.y(), 0, _tileRows - 1));
-    const int clamped_tile_index = _cursorPos.y() * _tileColumns + _cursorPos.x();
-    if (clamped_tile_index >= _maxTiles && _maxTiles > 0) {
-        const int valid_tile_index = _maxTiles - 1;
-        _cursorPos = QPoint(valid_tile_index % _tileColumns, valid_tile_index / _tileColumns);
+    if (!_selecting) {
+        const int synced_tile_index = std::clamp(state->getTileIndex(), 0, _maxTiles - 1);
+        _cursorPos = QPoint(synced_tile_index % _tileColumns, synced_tile_index / _tileColumns);
+    } else {
+        _cursorPos = QPoint(
+            std::clamp(_cursorPos.x(), 0, _tileColumns - 1),
+            std::clamp(_cursorPos.y(), 0, _tileRows - 1));
+        const int clamped_tile_index = _cursorPos.y() * _tileColumns + _cursorPos.x();
+        if (clamped_tile_index >= _maxTiles && _maxTiles > 0) {
+            const int valid_tile_index = _maxTiles - 1;
+            _cursorPos = QPoint(valid_tile_index % _tileColumns, valid_tile_index / _tileColumns);
+        }
     }
 
     _atlasCache.markAllDirty();
     updateGeometryMetrics();
+    update();
+}
+
+void TilesetWidget::onTileCompositionUpdated(int tile_index)
+{
+    if (tile_index < 0) {
+        _atlasCache.markAllDirty();
+    } else {
+        _atlasCache.markTileDirty(tile_index);
+    }
     update();
 }
 
@@ -262,13 +275,7 @@ void TilesetWidget::onBytesUpdated(int pos, int count)
 
     const int first_char = std::clamp(pos / 8, 0, 255);
     const int last_char = std::clamp((pos + count - 1) / 8, 0, 255);
-    if ((last_char - first_char) >= 32) {
-        _atlasCache.markAllDirty();
-    } else {
-        for (int char_index = first_char; char_index <= last_char; ++char_index) {
-            _atlasCache.markTileDirty(state->getTileIndexFromCharIndex(char_index));
-        }
-    }
+    _atlasCache.markTilesDirtyForChars(first_char, last_char - first_char + 1, *state);
     update();
 }
 
@@ -308,7 +315,7 @@ void TilesetWidget::paintEvent(QPaintEvent* event)
     const int tile_height = std::max(1, tile_properties.size.height());
     const int tile_pixel_width = tile_width * 8;
     const int tile_pixel_height = tile_height * 8;
-    const int max_tiles = 256 / (tile_width * tile_height);
+    const int max_tiles = state->maxTiles();
 
     const QImage& atlas = _atlasCache.atlasImage();
     for (int tile_index = 0; tile_index < max_tiles; ++tile_index) {

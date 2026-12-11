@@ -37,6 +37,25 @@ QT_END_NAMESPACE
 class State;
 
 /**
+ * @brief Paints a single `8x8` character glyph (`0..255`) for an explicit tile onto a `QPainter`.
+ * @param state     Source document supplying charset bits, pen colors, and multicolor mode.
+ * @param painter   Destination `QPainter` (brush is mutated per pixel).
+ * @param pixelSize Logical pixel dimensions (e.g., zoomed `BigCharWidget` cell size).
+ * @param offset    Device/logical origin offset in pixels.
+ * @param orig      Sub-character grid coordinate within a multi-char tile (`(0, 0)` for `1x1`).
+ * @param tileIdx   Owning tile index (`0..maxTiles() - 1`) resolving per-tile color/multicolor mode.
+ * @param charIdx   Character index (`0..255`) in the 2 KiB charset buffer.
+ */
+void utilsDrawCharInPainterForTile(
+    const State* state,
+    QPainter* painter,
+    const QSizeF& pixelSize,
+    const QPoint& offset,
+    const QPoint& orig,
+    int tileIdx,
+    int charIdx);
+
+/**
  * @brief Paints a single `8x8` character glyph (`0..255`) onto a `QPainter` at arbitrary pixel scale.
  * @param state     Source document supplying charset bits, pen colors, and multicolor mode.
  * @param painter   Destination `QPainter` (brush is mutated per pixel).
@@ -51,6 +70,16 @@ void utilsDrawCharInPainter(
     const QSizeF& pixelSize,
     const QPoint& offset,
     const QPoint& orig,
+    int charIdx);
+
+/**
+ * @brief Rasterizes a single `8x8` character glyph (`0..255`) for an explicit tile at `1:1` scale into a `QImage`.
+ */
+void utilsDrawCharInImageForTile(
+    const State* state,
+    QImage* image,
+    const QPoint& offset,
+    int tileIdx,
     int charIdx);
 
 /**

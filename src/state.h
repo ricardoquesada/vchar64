@@ -37,6 +37,7 @@ limitations under the License.
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include <QList>
@@ -48,6 +49,8 @@ limitations under the License.
 #include <QUndoStack>
 
 #include "core/result.h"
+
+struct ClipboardPayload;
 
 class PaintTileCommand;
 class PasteCommand;
@@ -61,6 +64,10 @@ class ShiftRightTileCommand;
 class RotateTileCommand;
 class InvertTileCommand;
 class ClearTileCommand;
+class SetTileCharCommand;
+class AddTileCommand;
+class DeleteTileCommand;
+class DetachSharedTileCharsCommand;
 class SetCharacterModeCommand;
 class SetMulticolorModeCommand;
 class SetTilePropertiesCommand;
@@ -99,6 +106,10 @@ class State : public QObject {
     friend class RotateTileCommand;
     friend class InvertTileCommand;
     friend class ClearTileCommand;
+    friend class SetTileCharCommand;
+    friend class AddTileCommand;
+    friend class DeleteTileCommand;
+    friend class DetachSharedTileCharsCommand;
     friend class SetCharacterModeCommand;
     friend class SetMulticolorModeCommand;
     friend class SetTilePropertiesCommand;
@@ -121,8 +132,12 @@ public:
     static constexpr int ECM_CHAR_COUNT = 64;
     /** @brief Size in bytes of an ECM 64-glyph character set (`64 * 8 = 512`). */
     static constexpr int ECM_CHAR_BUFFER_SIZE = 8 * ECM_CHAR_COUNT;
-    /** @brief Maximum number of addressable tiles and per-tile Color RAM entries (`256`). */
-    static constexpr int TILE_COLORS_BUFFER_SIZE = 256;
+    /** @brief Maximum number of tiles supported in Arbitrary Composition mode (`1,024`). */
+    static constexpr int kMaxArbitraryTiles = 1024;
+    /** @brief Legacy 256-entry tile-color table length used by Formulaic exports and `.vchar64proj` v2–v4. */
+    static constexpr int kLegacyTileColorsCount = 256;
+    /** @brief Maximum number of per-tile Color RAM entries (`1,024`). */
+    static constexpr int TILE_COLORS_BUFFER_SIZE = kMaxArbitraryTiles;
     /** @brief Default 4-bit C64 foreground color index (`11` = Dark Grey, Multicolor bit 3 set). */
     static constexpr uint8_t TILE_COLORS_DEFAULT = 11U;
 
@@ -144,7 +159,8 @@ public:
 
     using CharsetBuffer = std::array<uint8_t, CHAR_BUFFER_SIZE>;
     using TileColorsBuffer = std::array<uint8_t, TILE_COLORS_BUFFER_SIZE>;
-    using MapBuffer = std::vector<uint8_t>;
+    using MapBuffer = std::vector<uint16_t>; /**< 16-bit tile indices (`0..kMaxArbitraryTiles - 1`). */
+    using ColorMapBuffer = std::vector<uint8_t>; /**< 4-bit C64 `$D800` Color RAM nibbles (`& 0x0FU`). */
     using CharGlyph = std::array<uint8_t, 8>;
 
     using charset_t = CharsetBuffer;
@@ -194,6 +210,20 @@ public:
         FOREGROUND_COLOR_PER_CHAR = 2 /**< One 4-bit C64 `$D800` Color RAM entry per map cell (`_colorMaps`). */
     };
 
+    /** @brief Selects whether tile sub-characters follow arithmetic progression or an explicit `_tileTable`. */
+    enum TileLayoutMode : uint8_t {
+        TILE_LAYOUT_FORMULA = 0, /**< Formulaic Linear (`interleaved == 1`) or Interleaved progression. */
+        TILE_LAYOUT_ARBITRARY = 1, /**< Explicit `_tileTable[tile * W * H + y * W + x]` lookup (`1..1,024` tiles). */
+    };
+    Q_ENUM(TileLayoutMode)
+
+    /** @brief Controls whether exported map tile indices use 8-bit or 16-bit little-endian cells. */
+    enum class MapExportWidth : uint8_t {
+        kAuto = 0, /**< Emits 16-bit LE when `maxTiles() > 256`, otherwise 8-bit bytes. */
+        k8Bit = 1, /**< Forces 8-bit map cells (`& 0xFFU`). */
+        k16Bit = 2, /**< Forces 16-bit little-endian words (`.word` in ASM, `uint16_t` in C). */
+    };
+
     /** @brief Bitmask flags selecting which asset sections and options an export writes. */
     enum ExportFeature {
         EXPORT_FEATURE_NONE = 0,
@@ -203,11 +233,12 @@ public:
         EXPORT_FEATURE_ECM_FULL_CHARSET = 1 << 3, /**< Export all 256 ECM chars instead of the active 64. */
         EXPORT_FEATURE_CURRENT_MAP_ONLY = 1 << 4, /**< Export only the active map instead of all project maps. */
         EXPORT_FEATURE_CHAR_COLORS = 1 << 5, /**< Export per-map `$D800` cell color planes (`_colorMaps`). */
+        EXPORT_FEATURE_TILES = 1 << 6, /**< Export explicit tile-composition lookup table (`-tiles`). */
 
         EXPORT_FEATURE_ALL = (EXPORT_FEATURE_CHARSET | EXPORT_FEATURE_MAP | EXPORT_FEATURE_COLORS),
-        EXPORT_FEATURE_SELECTABLE_MASK = (EXPORT_FEATURE_ALL | EXPORT_FEATURE_CHAR_COLORS), /**< User-selectable export sections (`0x27`). */
+        EXPORT_FEATURE_SELECTABLE_MASK = (EXPORT_FEATURE_ALL | EXPORT_FEATURE_CHAR_COLORS | EXPORT_FEATURE_TILES), /**< User-selectable export sections (`0x67`). */
         EXPORT_FEATURE_V4_VALID_MASK = (EXPORT_FEATURE_ALL | EXPORT_FEATURE_ECM_FULL_CHARSET), /**< Legacy v4 export-feature mask. */
-        EXPORT_FEATURE_VALID_MASK = (EXPORT_FEATURE_V4_VALID_MASK | EXPORT_FEATURE_CURRENT_MAP_ONLY | EXPORT_FEATURE_CHAR_COLORS) /**< Full v5 export-feature mask (`0x3F`). */
+        EXPORT_FEATURE_VALID_MASK = (EXPORT_FEATURE_V4_VALID_MASK | EXPORT_FEATURE_CURRENT_MAP_ONLY | EXPORT_FEATURE_CHAR_COLORS | EXPORT_FEATURE_TILES) /**< Full v5 export-feature mask (`0x7F`). */
     };
 
     /** @brief Target file encoding for binary and source-code asset exports. */
@@ -225,19 +256,26 @@ public:
     };
 
     /**
-     * @brief Multi-character tile dimensions (`1..8 x 1..8`) and character memory stride.
+     * @brief Multi-character tile dimensions (`1..8 x 1..8`), interleave stride, and layout mode.
      *
-     * When `interleaved == 1`, a tile's `W * H` constituent characters occupy contiguous
-     * indices `[tileIdx * W * H .. + W * H - 1]`. When `interleaved > 1` (must equal
-     * `256 / (W * H)`), constituent characters step across charset banks by `interleaved`.
+     * In `TILE_LAYOUT_FORMULA`, when `interleaved == 1`, a tile's `W * H` constituent
+     * characters occupy contiguous indices `[tileIdx * W * H .. + W * H - 1]`; when
+     * `interleaved > 1`, constituent characters step across charset banks by `interleaved`.
+     * In `TILE_LAYOUT_ARBITRARY`, `interleaved` must be `1` and `tileCount` (`1..1,024`)
+     * indexes `_tileTable`.
      */
     struct TileProperties {
         QSize size { 1, 1 };
         int interleaved = 1;
+        TileLayoutMode layoutMode = TILE_LAYOUT_FORMULA;
+        int tileCount = 0; /**< Active tile count in `TILE_LAYOUT_ARBITRARY` (`1..kMaxArbitraryTiles`); ignored in `FORMULA`. */
 
         [[nodiscard]] bool operator==(const TileProperties& other) const noexcept
         {
-            return size == other.size && interleaved == other.interleaved;
+            if (size != other.size || interleaved != other.interleaved || layoutMode != other.layoutMode) {
+                return false;
+            }
+            return (layoutMode == TILE_LAYOUT_FORMULA) || (tileCount == other.tileCount);
         }
 
         [[nodiscard]] bool operator!=(const TileProperties& other) const noexcept
@@ -247,23 +285,26 @@ public:
     };
 
     /**
-     * @brief Persisted export configuration (16-bit PRG load addresses, format, and section mask).
+     * @brief Persisted export configuration (16-bit PRG load addresses, format, map width, and section mask).
      *
      * Uses explicit field-wise equality instead of `memcmp` so compiler-inserted struct
      * padding bytes never trigger undefined behavior or spurious undo entries.
      */
     struct ExportProperties {
-        uint16_t addresses[3] { 0x3800U, 0x4000U, 0x4400U }; // 0: CHARSET, 1: MAP, 2: COLORS
+        uint16_t addresses[4] { 0x3800U, 0x4000U, 0x4400U, 0x4800U }; // 0: CHARSET, 1: MAP, 2: COLORS, 3: TILES
         ExportFormat format = EXPORT_FORMAT_RAW;
         uint8_t features = EXPORT_FEATURE_CHARSET;
+        MapExportWidth mapWidth = MapExportWidth::kAuto;
 
         [[nodiscard]] bool operator==(const ExportProperties& other) const noexcept
         {
             return addresses[0] == other.addresses[0]
                 && addresses[1] == other.addresses[1]
                 && addresses[2] == other.addresses[2]
+                && addresses[3] == other.addresses[3]
                 && format == other.format
-                && features == other.features;
+                && features == other.features
+                && mapWidth == other.mapWidth;
         }
 
         [[nodiscard]] bool operator!=(const ExportProperties& other) const noexcept
@@ -303,27 +344,29 @@ public:
     };
 
     /**
-     * @brief Fixed-size (`2,304`-byte) pre-mutation snapshot of `_charset` and `_tileColors`.
+     * @brief Pre-mutation snapshot of `_charset`, `_tileColors`, and optional `_tileTable`.
      *
-     * Used by `PasteCommand` and `CutCommand` to restore exact glyph and color state in `O(1)`
-     * space without dynamic heap growth.
+     * Used by `PasteCommand` and `CutCommand` to restore exact glyph, color, and
+     * arbitrary composition state atomically on `undo()`.
      */
     struct CharsetColorSnapshot {
         CharsetBuffer charset { };
         TileColorsBuffer tileColors { };
+        std::vector<uint8_t> tileTable;
     };
 
     /**
      * @brief Bounded rectangular map snapshot used by map undo commands.
      *
-     * Stores the original tile indices and optional per-cell `$D800` colors inside `bounds`
-     * (`width * height` bytes each, or empty `colorCells` on tile-only patches) prior to
-     * mutation so `undo()` restores interior untouched cells cleanly.
+     * Stores the original 16-bit tile indices and optional per-cell `$D800` colors
+     * inside `bounds` (`width * height` elements each, or empty `colorCells` on
+     * tile-only patches) prior to mutation so `undo()` restores interior untouched
+     * cells cleanly.
      */
     struct MapRegionPatch {
         QRect bounds;
-        std::vector<uint8_t> cells;
-        std::vector<uint8_t> colorCells;
+        MapBuffer cells;
+        ColorMapBuffer colorCells;
     };
 
     State(const QString& filename, const QSize& mapSize);
@@ -383,8 +426,15 @@ public:
     {
         return exportCharsetByteCount(_exportProperties);
     }
+    /** @brief Returns the tile-colors byte count (`256` in `Formulaic`, `maxTiles()` in `Arbitrary`). */
+    [[nodiscard]] size_t exportTileColorsByteCount() const noexcept
+    {
+        return isArbitraryTileLayout()
+            ? static_cast<size_t>(maxTiles())
+            : static_cast<size_t>(kLegacyTileColorsCount);
+    }
 
-    /** @brief Inserts `-charset`, `-map`, `-colors`, or `-char-colors` before the file extension when exporting multi-file formats. */
+    /** @brief Inserts `-charset`, `-map`, `-colors`, `-char-colors`, or `-tiles` before the file extension when exporting multi-file formats. */
     [[nodiscard]] static QString filenameFixSuffix(const QString& filename, ExportFeature suffix);
     /** @brief Inserts `-map` / `-char-colors` (when `mapCount <= 1`) or zero-padded `-map01`..`-map255` / `-char-colors01`..`-char-colors255` before the file extension. */
     [[nodiscard]] static QString mapFilenameFixSuffix(
@@ -502,8 +552,8 @@ public:
      */
     [[nodiscard]] FloodFillPlan collectFloodFillRegion(
         const QPoint& startCoord,
-        uint8_t targetTile,
-        uint8_t replacementTile) const;
+        uint16_t targetTile,
+        uint16_t replacementTile) const;
 
     void mapFill(const QPoint& coord, int tileIdx);
     void mapPaint(const QPoint& coord, int tileIdx, bool mergeable);
@@ -522,14 +572,31 @@ public:
     [[nodiscard]] QUndoStack* undoStack() const noexcept { return _undoStack.get(); }
     void clearUndoStack();
 
-    /** @brief Returns the number of addressable tiles (`256 / (tileWidth * tileHeight)`). */
+    /** @brief Returns the number of addressable tiles (`1..1,024` in `Arbitrary`, `256 / (W * H)` in `Formulaic`). */
     [[nodiscard]] int maxTiles() const noexcept;
+    /** @brief Returns `true` when explicit Arbitrary Tile Composition mode is active. */
+    [[nodiscard]] bool isArbitraryTileLayout() const noexcept
+    {
+        return _tileProperties.layoutMode == TILE_LAYOUT_ARBITRARY;
+    }
     [[nodiscard]] bool isValidTileIndex(int tileIndex) const noexcept;
+    /** @brief Resolves the character index (`0..255`, or `-1` if out of bounds) at `(subX, subY)` within `tileIndex`. */
+    [[nodiscard]] int getTileCharIndex(int tileIndex, int subX, int subY) const noexcept;
+    /** @brief Returns sorted unique tile indices (`0..maxTiles() - 1`) referencing `charIndex` (matching physical slot in ECM). */
+    [[nodiscard]] std::vector<int> tilesReferencingChar(int charIndex) const;
+    /** @brief Returns total sub-cell occurrences referencing `charIndex` across all active tiles. */
+    [[nodiscard]] int charUsageCount(int charIndex) const noexcept;
+    /** @brief Returns the explicit row-major composition table (empty in `TILE_LAYOUT_FORMULA`). */
+    [[nodiscard]] const std::vector<uint8_t>& tileTable() const noexcept { return _tileTable; }
+    /** @brief Returns the monotonically incremented revision counter for `_tileTable` and tile layout changes. */
+    [[nodiscard]] uint64_t tileTableRevision() const noexcept { return _tileTableRevision; }
+    /** @brief Returns the top-left `(0, 0)` character index (`0..255`) for `tileIndex`, clamped to `>= 0`. */
     [[nodiscard]] int getCharIndexFromTileIndex(int tileIndex) const noexcept;
+    /** @brief Returns the owning tile index for `charIndex` (lowest referencing tile in `Arbitrary`, `0` if unused). */
     [[nodiscard]] int getTileIndexFromCharIndex(int charIndex) const noexcept;
     /** @brief Maps logical `charIndex` (`0..255`) to its physical glyph slot (`0..63` in ECM, `0..255` otherwise). */
     [[nodiscard]] int effectiveCharIndex(int charIndex) const noexcept;
-    /** @brief Returns true in ECM if two sub-characters of `tileIndex` alias the same physical glyph (`0..63`). */
+    /** @brief Returns true when two sub-characters of `tileIndex` alias the same physical glyph slot. */
     [[nodiscard]] bool hasAliasedSubChars(int tileIndex) const noexcept;
     [[nodiscard]] const uint8_t* getCharAtIndex(int charIndex) const;
 
@@ -545,13 +612,13 @@ public:
     /** @brief Returns the map buffer at `mapIndex`, clamped to `[0, getMapCount() - 1]`. */
     [[nodiscard]] const MapBuffer& mapAt(int mapIndex) const;
     /** @brief Returns the active map's parallel `$D800` color plane. */
-    [[nodiscard]] const MapBuffer& colorMap() const noexcept { return _currentColorMap(); }
+    [[nodiscard]] const ColorMapBuffer& colorMap() const noexcept { return _currentColorMap(); }
     /** @brief Returns the active map's parallel `$D800` color plane. */
-    [[nodiscard]] const MapBuffer& getColorMapBuffer() const noexcept { return _currentColorMap(); }
+    [[nodiscard]] const ColorMapBuffer& getColorMapBuffer() const noexcept { return _currentColorMap(); }
     /** @brief Returns all project per-cell `$D800` color-map planes (`1..kMaxMaps`) in tab order. */
-    [[nodiscard]] const std::vector<MapBuffer>& colorMaps() const noexcept { return _colorMaps; }
+    [[nodiscard]] const std::vector<ColorMapBuffer>& colorMaps() const noexcept { return _colorMaps; }
     /** @brief Returns the per-cell color-map buffer at `mapIndex`, clamped to `[0, getMapCount() - 1]`. */
-    [[nodiscard]] const MapBuffer& colorMapAt(int mapIndex) const;
+    [[nodiscard]] const ColorMapBuffer& colorMapAt(int mapIndex) const;
     /** @brief Returns the zero-based index of the active map (`0..getMapCount() - 1`). */
     [[nodiscard]] int getMapIndex() const noexcept { return _mapIndex; }
     /** @brief Returns the total number of maps in the project (`1..kMaxMaps`). */
@@ -572,8 +639,8 @@ public:
         const CharsetBuffer& charsetBuf,
         const TileColorsBuffer& tileColorsBuf,
         const QSize& newMapSize,
-        std::vector<uint8_t> mapCells,
-        std::vector<uint8_t> newColorCells = { });
+        MapBuffer mapCells,
+        ColorMapBuffer newColorCells = { });
     /**
      * @brief Atomically replaces `_charset`, `_tileColors`, `_mapSize`, `_maps`, and `_colorMaps` from validated multi-map buffers.
      *
@@ -587,7 +654,21 @@ public:
         const TileColorsBuffer& tileColorsBuf,
         const QSize& newMapSize,
         std::vector<MapBuffer> maps,
-        std::vector<MapBuffer> newColorMaps = { });
+        std::vector<ColorMapBuffer> newColorMaps = { });
+    /**
+     * @brief Atomically replaces tile properties, `_tileTable`, `_charset`, `_tileColors`, `_mapSize`, `_maps`, and `_colorMaps`.
+     *
+     * Validates `tileProperties`, `tileTable` length (`tileCount * W * H` in Arbitrary mode), and
+     * all map/color-map buffers before mutating any field on `State`.
+     */
+    [[nodiscard]] bool assignImportedBuffers(
+        const CharsetBuffer& charsetBuf,
+        const TileColorsBuffer& tileColorsBuf,
+        const QSize& newMapSize,
+        std::vector<MapBuffer> maps,
+        std::vector<ColorMapBuffer> newColorMaps,
+        const TileProperties& tileProperties,
+        std::vector<uint8_t> tileTable);
     /**
      * @brief Replaces `_mapSize`, `_maps`, and `_colorMaps` with a single map at index 0; returns `false` on dimension mismatch.
      *
@@ -596,8 +677,8 @@ public:
      */
     [[nodiscard]] bool replaceMap(
         const QSize& size,
-        std::vector<uint8_t> cells,
-        std::vector<uint8_t> newColorCells = { });
+        MapBuffer cells,
+        ColorMapBuffer newColorCells = { });
     /**
      * @brief Replaces `_mapSize`, `_maps`, and `_colorMaps` with validated multi-map buffers at index 0; returns `false` on error.
      *
@@ -607,7 +688,7 @@ public:
     [[nodiscard]] bool replaceMaps(
         const QSize& size,
         std::vector<MapBuffer> maps,
-        std::vector<MapBuffer> newColorMaps = { });
+        std::vector<ColorMapBuffer> newColorMaps = { });
     /** @brief Copies up to `CHAR_BUFFER_SIZE` bytes into `_charset` and zero-pads any trailing bytes. */
     void setCharsetBytes(const uint8_t* data, size_t byteCount) noexcept;
     /** @brief Copies up to `TILE_COLORS_BUFFER_SIZE` bytes into `_tileColors` (4-bit masked) and fills remainder with `TILE_COLORS_DEFAULT`. */
@@ -637,7 +718,28 @@ public:
         const CopyRange& copyRange,
         const uint8_t* origBuffer,
         const uint8_t* colorBuffer = nullptr);
+    /**
+     * @brief Pushes an undoable `PasteCommand` from a typed `ClipboardPayload`.
+     *
+     * For `CopyRange::TILES`, `offset` is treated unconditionally as an explicit
+     * destination `tileIndex` in both `Formulaic` and `Arbitrary` modes.
+     */
+    void paste(int offset, const ClipboardPayload& payload);
     void cut(const CopyRange& copyRange);
+
+    /** @brief Assigns `charIndex` (`0..255`) to sub-cell `(subX, subY)` of `tileIndex` in `Arbitrary` mode via `SetTileCharCommand`. */
+    void setTileCharIndex(int tileIndex, int subX, int subY, int charIndex, bool mergeable = false);
+    /** @brief Appends a zero-filled tile at `maxTiles()` in `Arbitrary` mode via `AddTileCommand`. */
+    void tileAdd();
+    /** @brief Inserts a duplicate of `tileIndex` at `tileIndex + 1` in `Arbitrary` mode via `AddTileCommand`. */
+    void tileDuplicate(int tileIndex);
+    /** @brief Deletes `tileIndex` (when `maxTiles() > 1`) in `Arbitrary` mode via `DeleteTileCommand`. */
+    void tileDelete(int tileIndex);
+    /**
+     * @brief Clones shared/self-aliased glyphs in `tileIndex` into unused charset slots via `DetachSharedTileCharsCommand`.
+     * @return Number of detached sub-cells (`0` if unshared or if no free charset slots remain).
+     */
+    int tileDetachSharedChars(int tileIndex);
 
     /**
      * @brief Checks whether `tileIndex` supports lossless 90-degree clockwise rotation.
@@ -677,12 +779,17 @@ public:
     [[nodiscard]] MapRegionPatch captureMapPatch(const QRect& bounds) const;
     /** @brief Writes a previously captured `MapRegionPatch` back into `_currentMap()`. */
     void restoreMapPatch(const MapRegionPatch& patch);
-    /** @brief Restores `_charset` and 4-bit-masked `_tileColors` from a pre-mutation snapshot. */
-    void restoreCharsetAndColors(const CharsetBuffer& charsetBuf, const TileColorsBuffer& tileColorsBuf);
+    /** @brief Restores `_charset`, 4-bit-masked `_tileColors`, and optional `_tileTable` from a pre-mutation snapshot. */
+    void restoreCharsetAndColors(
+        const CharsetBuffer& charsetBuf,
+        const TileColorsBuffer& tileColorsBuf,
+        const std::vector<uint8_t>* tileTable = nullptr);
 
 signals:
     void fileLoaded();
     void tilePropertiesUpdated();
+    /** @brief Emitted when `_tileTable` changes (`tileIndex >= 0` for single-tile cell edit, `-1` for bulk/layout change). */
+    void tileCompositionUpdated(int tileIndex);
     void mapSizeUpdated();
     void mapContentUpdated();
     void bytesUpdated(int pos, int count);
@@ -701,6 +808,7 @@ signals:
     void mapIndexUpdated(int mapIndex);
 
 public slots:
+    /** @brief Selects `charIndex` (`0..255`); updates `_tileIndex` in `Formulaic` mode, or preserves `_tileIndex` in `Arbitrary` mode. */
     void setCharIndex(int charIndex);
     void setTileIndex(int tileIndex);
     /** @brief Switches the active map to clamped `mapIndex` without pushing an undo command or marking modified. */
@@ -718,9 +826,9 @@ protected:
     /** @brief Returns a const reference to the active map buffer, clamped within `_maps`. */
     [[nodiscard]] const MapBuffer& _currentMap() const noexcept;
     /** @brief Returns a mutable reference to the active color-map buffer, clamped within `_colorMaps`. */
-    [[nodiscard]] MapBuffer& _currentColorMap() noexcept;
+    [[nodiscard]] ColorMapBuffer& _currentColorMap() noexcept;
     /** @brief Returns a const reference to the active color-map buffer, clamped within `_colorMaps`. */
-    [[nodiscard]] const MapBuffer& _currentColorMap() const noexcept;
+    [[nodiscard]] const ColorMapBuffer& _currentColorMap() const noexcept;
 
     void _setCharIndex(int charIndex);
     void _setTileIndex(int tileIndex);
@@ -729,25 +837,47 @@ protected:
     /** @brief Removes map `mapIndex` (keeping at least one map), selects `nextMapIndex` (or `mapIndex`), and emits map/content signals once. */
     void _mapDelete(int mapIndex, int nextMapIndex = -1);
     /** @brief Inserts `map` and optional `colorCells` at clamped `mapIndex` (within `kMaxMaps` and `kMaxTotalMapCells`), selects it, and emits map/content signals once. */
-    void _mapInsert(int mapIndex, const MapBuffer& map, const MapBuffer& colorCells = { });
+    void _mapInsert(int mapIndex, const MapBuffer& map, const ColorMapBuffer& colorCells = { });
     /** @brief Atomically restores all `_maps`, `_colorMaps`, and `_mapSize` for `SetMapSizeCommand::undo()` and emits size/content signals once. */
     void _restoreMaps(
         const std::vector<MapBuffer>& maps,
-        const std::vector<MapBuffer>& colorMaps,
+        const std::vector<ColorMapBuffer>& colorMaps,
         const QSize& size);
 
     void _pasteChars(int charIndex, const CopyRange& copyRange, const uint8_t* origBuffer);
     void _pasteTiles(int charIndex, const CopyRange& copyRange, const uint8_t* origBuffer);
+    void _pasteTilesPayload(int dstTileIndex, const ClipboardPayload& payload);
     void _pasteMap(
         int dstOffset,
         const CopyRange& copyRange,
-        const uint8_t* origBuffer,
+        const uint16_t* origBuffer,
         const uint8_t* colorBuffer = nullptr);
     void _paste(
         int offset,
         const CopyRange& copyRange,
-        const uint8_t* origBuffer,
-        const uint8_t* colorBuffer = nullptr);
+        const uint8_t* origBuffer);
+    void _cutTiles(const CopyRange& copyRange);
+    void _setTileCharIndex(int tileIndex, int subX, int subY, uint8_t charIndex);
+    void _setTileTableRow(int tileIndex, const std::vector<uint8_t>& chars);
+    void _tileInsert(
+        int insertIndex,
+        const std::vector<uint8_t>& tileChars,
+        uint8_t tileColor,
+        const std::vector<MapBuffer>* restoreMaps = nullptr,
+        int selectTileIndex = -1);
+    void _tileRemove(
+        int removeIndex,
+        int nextTileIndex,
+        const std::vector<MapBuffer>* restoreMaps = nullptr);
+    void _tileDeleteWithRemap(int tileIndex);
+    void _applyDetachTileChars(
+        int tileIndex,
+        const std::vector<uint8_t>& rowChars,
+        const std::vector<std::pair<uint8_t, CharGlyph>>& slotUpdates);
+    void _restoreTileProperties(
+        const TileProperties& properties,
+        const std::vector<uint8_t>& tileTable,
+        const std::vector<MapBuffer>& maps);
 
     void _tileInvert(int tileIndex);
     void _tileClear(int tileIndex);
@@ -768,26 +898,26 @@ protected:
     void _setExportProperties(const ExportProperties& properties);
 
     void _setMapSize(const QSize& mapSize);
-    void _setMap(const std::vector<uint8_t>& mapCells, const QSize& size);
+    void _setMap(const MapBuffer& mapCells, const QSize& size);
     /** @brief Replaces the active map's `$D800` color plane with `& 0x0FU`-masked `colorCells` when `size == _mapSize`. */
-    void _setColorMap(const MapBuffer& colorCells, const QSize& size);
+    void _setColorMap(const ColorMapBuffer& colorCells, const QSize& size);
     void _mapClear(int tileIdx, bool applyColor = false, uint8_t fgColor = TILE_COLORS_DEFAULT);
     void _mapPaint(const QPoint& coord, int tileIdx);
     /** @brief Writes `& 0x0FU`-masked `color` across `region` (normalized and clipped) in the active color map. */
     void _colorMapPaint(const QRect& region, int color);
     void _applyMapPoints(
         const QList<QPoint>& coords,
-        uint8_t tileIdx,
+        uint16_t tileIdx,
         bool applyColor = false,
         uint8_t fgColor = TILE_COLORS_DEFAULT);
     void _applyFloodFillCoords(
         const std::vector<QPoint>& coords,
-        uint8_t replacementTile,
+        uint16_t replacementTile,
         bool applyColor = false,
         uint8_t fgColor = TILE_COLORS_DEFAULT);
     void _fillMapRect(
         const QRect& bounds,
-        uint8_t value,
+        uint16_t value,
         bool applyColor = false,
         uint8_t colorValue = TILE_COLORS_DEFAULT);
 
@@ -795,8 +925,10 @@ protected:
 
     CharsetBuffer _charset { };
     TileColorsBuffer _tileColors { };
-    std::vector<MapBuffer> _maps; // 1..kMaxMaps shared-dimension map buffers.
-    std::vector<MapBuffer> _colorMaps; // Parallel 4-bit C64 $D800 color planes (`_colorMaps.size() == _maps.size()`).
+    std::vector<MapBuffer> _maps; // 1..kMaxMaps shared-dimension 16-bit map buffers.
+    std::vector<ColorMapBuffer> _colorMaps; // Parallel 4-bit C64 $D800 color planes (`_colorMaps.size() == _maps.size()`).
+    std::vector<uint8_t> _tileTable; // Row-major `tileCount * W * H` character indices (`0..255`) in Arbitrary mode.
+    uint64_t _tileTableRevision = 0ULL; // Monotonic counter bumped on `_tileTable` or layout mutations for cache invalidation.
     int _mapIndex = 0; // Zero-based index of the active map in `_maps`.
     QSize _mapSize { 40, 25 };
 

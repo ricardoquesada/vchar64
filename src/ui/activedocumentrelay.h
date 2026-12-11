@@ -52,7 +52,7 @@ public:
 
 public slots:
     /**
-     * @brief Detaches all 20 signal forwarders from the previous document and attaches to `nextState`.
+     * @brief Detaches all 22 signal forwarders from the previous document and attaches to `nextState`.
      *
      * Passing `nullptr` detaches all connections cleanly and emits `activeStateChanged(nullptr)`
      * so docks, actions, and `ILivePreviewSink` enter their disabled empty-workspace state.
@@ -64,6 +64,7 @@ signals:
 
     void fileLoaded();
     void tilePropertiesUpdated();
+    void tileCompositionUpdated(int tileIndex);
     void mapSizeUpdated();
     void mapContentUpdated();
     void bytesUpdated(int pos, int count);

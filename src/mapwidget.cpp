@@ -76,7 +76,8 @@ constexpr int kOffset = 0;
 {
     quint8 screen_code = utilsAsciiToScreenCode(&state, ascii_code);
     if (state.isExtendedColorMode()) {
-        const quint8 bg_bank_bits = static_cast<quint8>(static_cast<unsigned int>(state.getTileIndex()) & 0xC0U);
+        const int bank_source = state.isArbitraryTileLayout() ? state.getCharIndex() : state.getTileIndex();
+        const quint8 bg_bank_bits = static_cast<quint8>(static_cast<unsigned int>(bank_source) & 0xC0U);
         screen_code = static_cast<quint8>((screen_code & 0x3FU) | bg_bank_bits);
     }
     return screen_code;
@@ -240,6 +241,16 @@ void MapWidget::onTilePropertiesUpdated()
     update();
 }
 
+void MapWidget::onTileCompositionUpdated(int tile_index)
+{
+    if (tile_index < 0) {
+        _atlasCache.markAllDirty();
+    } else {
+        _atlasCache.markTileDirty(tile_index);
+    }
+    update();
+}
+
 void MapWidget::onMapSizeUpdated()
 {
     State* state = _activeState.data();
@@ -320,13 +331,7 @@ void MapWidget::onBytesUpdated(int pos, int count)
 
     const int first_char = std::clamp(pos / 8, 0, 255);
     const int last_char = std::clamp((pos + count - 1) / 8, 0, 255);
-    if ((last_char - first_char) >= 32) {
-        _atlasCache.markAllDirty();
-    } else {
-        for (int char_index = first_char; char_index <= last_char; ++char_index) {
-            _atlasCache.markTileDirty(state->getTileIndexFromCharIndex(char_index));
-        }
-    }
+    _atlasCache.markTilesDirtyForChars(first_char, last_char - first_char + 1, *state);
     update();
 }
 

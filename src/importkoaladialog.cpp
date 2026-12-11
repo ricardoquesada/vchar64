@@ -784,7 +784,7 @@ void ImportKoalaDialog::on_pushButtonImport_clicked()
         std::data(ui->widgetCharset->_colorRAMForChars),
         std::size(ui->widgetCharset->_colorRAMForChars));
 
-    std::vector<uint8_t> map_cells(
+    State::MapBuffer map_cells(
         std::begin(ui->widgetCharset->_screenRAM),
         std::end(ui->widgetCharset->_screenRAM));
     static_cast<void>(state->replaceMap(QSize(kScreenColumns, kScreenRows), std::move(map_cells)));

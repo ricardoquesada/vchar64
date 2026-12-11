@@ -25,21 +25,68 @@ limitations under the License.
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <optional>
 
+#include <QByteArray>
 #include <QCloseEvent>
 #include <QColor>
+#include <QDragEnterEvent>
+#include <QDragLeaveEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
+#include <QEvent>
 #include <QFileInfo>
+#include <QFont>
+#include <QFontMetrics>
 #include <QKeyEvent>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPen>
+#include <QRect>
 #include <QSizeF>
+#include <QString>
+#include <QtEndian>
 
+#include "core/indexformat.h"
 #include "mainwindow.h"
 #include "state.h"
 #include "utils.h"
+
+namespace {
+
+// Decodes a dragged character index (`0..255`) from `"application/x-vchar64-char-index"`.
+// Supports both 4-byte little-endian `qint32` payloads (emitted by `CharsetWidget`) and
+// decimal ASCII strings (`"0".."255"`), returning `std::nullopt` on invalid payloads.
+[[nodiscard]] std::optional<int> DecodeCharIndexMime(const QMimeData* mime_data)
+{
+    if (mime_data == nullptr) {
+        return std::nullopt;
+    }
+    const QString mime_type = QString::fromLatin1(BigCharWidget::kCharIndexMimeType);
+    if (!mime_data->hasFormat(mime_type)) {
+        return std::nullopt;
+    }
+
+    const QByteArray bytes = mime_data->data(mime_type);
+    if (bytes.size() == static_cast<qsizetype>(sizeof(qint32))) {
+        const qint32 raw_le = qFromLittleEndian<qint32>(bytes.constData());
+        if (raw_le >= 0 && raw_le < State::kLegacyTileColorsCount) {
+            return static_cast<int>(raw_le);
+        }
+    }
+
+    bool ok = false;
+    const int parsed = bytes.trimmed().toInt(&ok, 10);
+    if (ok && parsed >= 0 && parsed < State::kLegacyTileColorsCount) {
+        return parsed;
+    }
+    return std::nullopt;
+}
+
+} // namespace
 
 BigCharWidget::BigCharWidget(State* state, QWidget* parent)
     : QWidget(parent)
@@ -53,6 +100,7 @@ BigCharWidget::BigCharWidget(State* state, QWidget* parent)
 
     setFocusPolicy(Qt::StrongFocus);
     setMouseTracking(true);
+    setAcceptDrops(true);
 }
 
 BigCharWidget::~BigCharWidget() = default;
@@ -72,6 +120,32 @@ State* BigCharWidget::getState() const noexcept
     return _state.data();
 }
 
+void BigCharWidget::setEditMode(EditMode mode)
+{
+    const bool can_compose = (_state != nullptr) && _state->isArbitraryTileLayout();
+    const EditMode resolved_mode = (mode == TILE_COMPOSE_MODE && can_compose)
+        ? TILE_COMPOSE_MODE
+        : PIXEL_PAINT_MODE;
+
+    if (_editMode == resolved_mode) {
+        return;
+    }
+
+    _editMode = resolved_mode;
+    _commandMergeable = false;
+    _lastStampedSubCell = QPoint(-1, -1);
+    _dropTargetCell = QPoint(-1, -1);
+    _cursorSubCell = QPoint(
+        std::clamp(_cursorSubCell.x(), 0, std::max(0, _tileProperties.size.width() - 1)),
+        std::clamp(_cursorSubCell.y(), 0, std::max(0, _tileProperties.size.height() - 1)));
+    update();
+}
+
+BigCharWidget::EditMode BigCharWidget::editMode() const noexcept
+{
+    return _editMode;
+}
+
 void BigCharWidget::onTileIndexUpdated(int tile_index)
 {
     if (_state == nullptr) {
@@ -80,6 +154,8 @@ void BigCharWidget::onTileIndexUpdated(int tile_index)
     if (_tileIndex != tile_index) {
         _tileIndex = tile_index;
         _charIndex = _state->getCharIndexFromTileIndex(_tileIndex);
+        _lastStampedSubCell = QPoint(-1, -1);
+        _commandMergeable = false;
         update();
     }
 }
@@ -92,8 +168,31 @@ void BigCharWidget::onTilePropertiesUpdated()
     _tileProperties = _state->getTileProperties();
     _tileIndex = _state->getTileIndex();
     _charIndex = _state->getCharIndexFromTileIndex(_tileIndex);
+    if (!_state->isArbitraryTileLayout()) {
+        _editMode = PIXEL_PAINT_MODE;
+    }
+    _cursorPos = QPoint(
+        std::clamp(_cursorPos.x(), 0, std::max(0, 8 * _tileProperties.size.width() - 1)),
+        std::clamp(_cursorPos.y(), 0, std::max(0, 8 * _tileProperties.size.height() - 1)));
+    _cursorSubCell = QPoint(
+        std::clamp(_cursorSubCell.x(), 0, std::max(0, _tileProperties.size.width() - 1)),
+        std::clamp(_cursorSubCell.y(), 0, std::max(0, _tileProperties.size.height() - 1)));
+    _lastStampedSubCell = QPoint(-1, -1);
+    _dropTargetCell = QPoint(-1, -1);
+    _commandMergeable = false;
     recalculatePixelSize();
     update();
+}
+
+void BigCharWidget::onTileCompositionUpdated(int tile_index)
+{
+    if (_state == nullptr) {
+        return;
+    }
+    if (tile_index == -1 || tile_index == _tileIndex) {
+        _charIndex = _state->getCharIndexFromTileIndex(_tileIndex);
+        update();
+    }
 }
 
 void BigCharWidget::onTileUpdated(int tile_index)
@@ -145,27 +244,32 @@ void BigCharWidget::paintEvent(QPaintEvent* event)
     border_pen.setStyle(Qt::SolidLine);
     painter.setPen(border_pen);
 
-    int char_index = _charIndex;
     const QSizeF pixel_size_f(
         static_cast<qreal>(_pixelSize.width()),
         static_cast<qreal>(_pixelSize.height()));
 
     for (int row = 0; row < _tileProperties.size.height(); ++row) {
         for (int col = 0; col < _tileProperties.size.width(); ++col) {
+            const int char_index = _state->getTileCharIndex(_tileIndex, col, row);
             if (char_index >= 0 && char_index < 256) {
-                utilsDrawCharInPainter(
+                utilsDrawCharInPainterForTile(
                     _state.data(),
                     &painter,
                     pixel_size_f,
                     QPoint(0, 0),
                     QPoint(col, row),
+                    _tileIndex,
                     char_index);
             }
-            char_index += _tileProperties.interleaved;
         }
     }
 
-    paintCursor(painter);
+    if (_editMode == TILE_COMPOSE_MODE && _state->isArbitraryTileLayout()) {
+        paintComposeOverlay(painter);
+    } else {
+        paintCursor(painter);
+    }
+    paintDropTarget(painter);
     paintSeparators(painter);
     paintFocus(painter);
 }
@@ -182,6 +286,43 @@ void BigCharWidget::mousePressEvent(QMouseEvent* event)
     const int pixel_y = pos.y() / std::max(1, _pixelSize.height());
     if (pixel_x < 0 || pixel_x >= 8 * _tileProperties.size.width()
         || pixel_y < 0 || pixel_y >= 8 * _tileProperties.size.height()) {
+        return;
+    }
+
+    if (_editMode == TILE_COMPOSE_MODE && _state->isArbitraryTileLayout()) {
+        const int sub_x = pixel_x / 8;
+        const int sub_y = pixel_y / 8;
+        _cursorSubCell = QPoint(sub_x, sub_y);
+
+        if (event->button() == Qt::LeftButton) {
+            const int target_char = _state->getCharIndex();
+            const bool will_change = (_state->getTileCharIndex(_tileIndex, sub_x, sub_y) != target_char);
+            if (will_change) {
+                _state->setTileCharIndex(_tileIndex, sub_x, sub_y, target_char, false);
+            }
+            _lastStampedSubCell = _cursorSubCell;
+            // Only merge subsequent drag cells if this press pushed a non-mergeable head command;
+            // otherwise the first changed drag cell starts a fresh undo step.
+            _commandMergeable = will_change;
+        } else if (event->button() == Qt::RightButton) {
+            _commandMergeable = false;
+            const int picked_char = _state->getTileCharIndex(_tileIndex, sub_x, sub_y);
+            if (picked_char >= 0 && picked_char < 256) {
+                _state->setCharIndex(picked_char);
+            }
+        }
+
+        const int active_sub_char = _state->getTileCharIndex(_tileIndex, sub_x, sub_y);
+        const int usage_count = (active_sub_char >= 0) ? _state->charUsageCount(active_sub_char) : 0;
+        MainWindow::getInstance()->showMessageOnStatusBar(
+            tr("x: %1, y: %2 | Cell: (%3, %4) | Char: %5 [shared: %6x]")
+                .arg(pixel_x)
+                .arg(pixel_y)
+                .arg(sub_x)
+                .arg(sub_y)
+                .arg(vchar64::formatIndexDecHex(active_sub_char))
+                .arg(usage_count));
+        update();
         return;
     }
 
@@ -213,9 +354,53 @@ void BigCharWidget::mouseMoveEvent(QMouseEvent* event)
         pos.y() / std::max(1, _pixelSize.height()),
         0,
         8 * _tileProperties.size.height() - 1);
+    const int sub_x = pixel_x / 8;
+    const int sub_y = pixel_y / 8;
 
     if (event->buttons() == Qt::NoButton) {
-        MainWindow::getInstance()->showMessageOnStatusBar(tr("x: %1, y: %2").arg(pixel_x).arg(pixel_y));
+        if (_editMode == TILE_COMPOSE_MODE && _state->isArbitraryTileLayout()) {
+            const int sub_char = _state->getTileCharIndex(_tileIndex, sub_x, sub_y);
+            const int usage_count = (sub_char >= 0) ? _state->charUsageCount(sub_char) : 0;
+            MainWindow::getInstance()->showMessageOnStatusBar(
+                tr("x: %1, y: %2 | Cell: (%3, %4) | Char: %5 [shared: %6x]")
+                    .arg(pixel_x)
+                    .arg(pixel_y)
+                    .arg(sub_x)
+                    .arg(sub_y)
+                    .arg(vchar64::formatIndexDecHex(sub_char))
+                    .arg(usage_count));
+        } else {
+            MainWindow::getInstance()->showMessageOnStatusBar(tr("x: %1, y: %2").arg(pixel_x).arg(pixel_y));
+        }
+        return;
+    }
+
+    if (_editMode == TILE_COMPOSE_MODE && _state->isArbitraryTileLayout()) {
+        const QPoint sub_cell(sub_x, sub_y);
+        _cursorSubCell = sub_cell;
+        const Qt::MouseButtons buttons = event->buttons();
+        if (buttons == Qt::LeftButton) {
+            if (sub_cell != _lastStampedSubCell) {
+                const int target_char = _state->getCharIndex();
+                const bool will_change = (_state->getTileCharIndex(_tileIndex, sub_x, sub_y) != target_char);
+                if (will_change) {
+                    _state->setTileCharIndex(
+                        _tileIndex,
+                        sub_x,
+                        sub_y,
+                        target_char,
+                        _commandMergeable);
+                    _commandMergeable = true;
+                }
+                _lastStampedSubCell = sub_cell;
+            }
+        } else if (buttons == Qt::RightButton) {
+            const int picked_char = _state->getTileCharIndex(_tileIndex, sub_x, sub_y);
+            if (picked_char >= 0 && picked_char < 256) {
+                _state->setCharIndex(picked_char);
+            }
+        }
+        update();
         return;
     }
 
@@ -235,12 +420,75 @@ void BigCharWidget::mouseReleaseEvent(QMouseEvent* event)
 {
     event->accept();
     _commandMergeable = false;
+    _lastStampedSubCell = QPoint(-1, -1);
+}
+
+void BigCharWidget::leaveEvent(QEvent* event)
+{
+    _lastStampedSubCell = QPoint(-1, -1);
+    QWidget::leaveEvent(event);
 }
 
 void BigCharWidget::keyPressEvent(QKeyEvent* event)
 {
     event->accept();
     if (_state == nullptr) {
+        return;
+    }
+
+    if (_editMode == TILE_COMPOSE_MODE && _state->isArbitraryTileLayout()) {
+        bool compose_updated = false;
+        const QPoint old_sub_cell = _cursorSubCell;
+
+        switch (event->key()) {
+        case Qt::Key_Left:
+            _cursorSubCell += { -1, 0 };
+            break;
+        case Qt::Key_Right:
+            _cursorSubCell += { +1, 0 };
+            break;
+        case Qt::Key_Up:
+            _cursorSubCell += { 0, -1 };
+            break;
+        case Qt::Key_Down:
+            _cursorSubCell += { 0, +1 };
+            break;
+        case Qt::Key_Space:
+        case Qt::Key_Return:
+        case Qt::Key_Enter:
+            _state->setTileCharIndex(
+                _tileIndex,
+                _cursorSubCell.x(),
+                _cursorSubCell.y(),
+                _state->getCharIndex(),
+                false);
+            compose_updated = true;
+            break;
+        default:
+            QWidget::keyPressEvent(event);
+            return;
+        }
+
+        _cursorSubCell = QPoint(
+            std::clamp(_cursorSubCell.x(), 0, std::max(0, _tileProperties.size.width() - 1)),
+            std::clamp(_cursorSubCell.y(), 0, std::max(0, _tileProperties.size.height() - 1)));
+        if (old_sub_cell != _cursorSubCell) {
+            compose_updated = true;
+        }
+
+        if (compose_updated) {
+            const int sub_char = _state->getTileCharIndex(_tileIndex, _cursorSubCell.x(), _cursorSubCell.y());
+            const int usage_count = (sub_char >= 0) ? _state->charUsageCount(sub_char) : 0;
+            MainWindow::getInstance()->showMessageOnStatusBar(
+                tr("x: %1, y: %2 | Cell: (%3, %4) | Char: %5 [shared: %6x]")
+                    .arg(_cursorSubCell.x() * 8)
+                    .arg(_cursorSubCell.y() * 8)
+                    .arg(_cursorSubCell.x())
+                    .arg(_cursorSubCell.y())
+                    .arg(vchar64::formatIndexDecHex(sub_char))
+                    .arg(usage_count));
+            update();
+        }
         return;
     }
 
@@ -332,6 +580,88 @@ void BigCharWidget::closeEvent(QCloseEvent* event)
     event->accept();
 }
 
+void BigCharWidget::dragEnterEvent(QDragEnterEvent* event)
+{
+    // Ignore non-char drags (e.g., OS file drops) so they bubble up to MainWindow.
+    if (_state == nullptr || !_state->isArbitraryTileLayout() || !DecodeCharIndexMime(event->mimeData()).has_value()) {
+        event->ignore();
+        return;
+    }
+    event->acceptProposedAction();
+}
+
+void BigCharWidget::dragMoveEvent(QDragMoveEvent* event)
+{
+    if (_state == nullptr || !_state->isArbitraryTileLayout() || !DecodeCharIndexMime(event->mimeData()).has_value()) {
+        if (_dropTargetCell != QPoint(-1, -1)) {
+            _dropTargetCell = QPoint(-1, -1);
+            update();
+        }
+        event->ignore();
+        return;
+    }
+
+    const QPoint pos = event->position().toPoint();
+    const int sub_cell_width = std::max(1, _pixelSize.width()) * 8;
+    const int sub_cell_height = std::max(1, _pixelSize.height()) * 8;
+    const int sub_x = pos.x() / sub_cell_width;
+    const int sub_y = pos.y() / sub_cell_height;
+
+    if (sub_x < 0 || sub_x >= _tileProperties.size.width()
+        || sub_y < 0 || sub_y >= _tileProperties.size.height()) {
+        if (_dropTargetCell != QPoint(-1, -1)) {
+            _dropTargetCell = QPoint(-1, -1);
+            update();
+        }
+        event->ignore();
+        return;
+    }
+
+    const QPoint next_cell(sub_x, sub_y);
+    if (_dropTargetCell != next_cell) {
+        _dropTargetCell = next_cell;
+        update();
+    }
+    event->acceptProposedAction();
+}
+
+void BigCharWidget::dragLeaveEvent(QDragLeaveEvent* event)
+{
+    _dropTargetCell = QPoint(-1, -1);
+    event->accept();
+    update();
+}
+
+void BigCharWidget::dropEvent(QDropEvent* event)
+{
+    const std::optional<int> dropped_char = DecodeCharIndexMime(event->mimeData());
+    if (_state == nullptr || !_state->isArbitraryTileLayout() || !dropped_char.has_value()) {
+        _dropTargetCell = QPoint(-1, -1);
+        event->ignore();
+        update();
+        return;
+    }
+
+    const QPoint pos = event->position().toPoint();
+    const int sub_cell_width = std::max(1, _pixelSize.width()) * 8;
+    const int sub_cell_height = std::max(1, _pixelSize.height()) * 8;
+    const int sub_x = pos.x() / sub_cell_width;
+    const int sub_y = pos.y() / sub_cell_height;
+
+    _dropTargetCell = QPoint(-1, -1);
+    if (sub_x < 0 || sub_x >= _tileProperties.size.width()
+        || sub_y < 0 || sub_y >= _tileProperties.size.height()) {
+        event->ignore();
+        update();
+        return;
+    }
+
+    _cursorSubCell = QPoint(sub_x, sub_y);
+    _state->setTileCharIndex(_tileIndex, sub_x, sub_y, *dropped_char, false);
+    event->acceptProposedAction();
+    update();
+}
+
 void BigCharWidget::paintCursor(QPainter& painter)
 {
     if (_state == nullptr) {
@@ -357,6 +687,95 @@ void BigCharWidget::paintCursor(QPainter& painter)
         _cursorPos.y() * _pixelSize.height(),
         _pixelSize.width() * bit_width,
         _pixelSize.height());
+}
+
+void BigCharWidget::paintComposeOverlay(QPainter& painter)
+{
+    if (_state == nullptr) {
+        return;
+    }
+
+    const int sub_cell_width = _pixelSize.width() * 8;
+    const int sub_cell_height = _pixelSize.height() * 8;
+
+    if (sub_cell_width >= 24 && sub_cell_height >= 24) {
+        QFont badge_font = painter.font();
+        const int font_px = std::clamp(std::min(sub_cell_width, sub_cell_height) / 4, 9, 13);
+        badge_font.setPixelSize(font_px);
+        badge_font.setBold(true);
+        painter.setFont(badge_font);
+        const QFontMetrics metrics(badge_font);
+
+        for (int row = 0; row < _tileProperties.size.height(); ++row) {
+            for (int col = 0; col < _tileProperties.size.width(); ++col) {
+                const int char_index = _state->getTileCharIndex(_tileIndex, col, row);
+                if (char_index < 0 || char_index >= 256) {
+                    continue;
+                }
+
+                const QString badge_text = QStringLiteral("$%1")
+                                               .arg(char_index, 2, 16, QLatin1Char('0'))
+                                               .toUpper();
+                const int text_width = metrics.horizontalAdvance(badge_text);
+                const int text_height = metrics.height();
+                const int pad_x = 3;
+                const int pad_y = 1;
+                const int box_width = text_width + pad_x * 2;
+                const int box_height = text_height + pad_y * 2;
+                const int cell_right = (col + 1) * sub_cell_width;
+                const int cell_bottom = (row + 1) * sub_cell_height;
+                const QRect badge_rect(
+                    cell_right - box_width - 2,
+                    cell_bottom - box_height - 2,
+                    box_width,
+                    box_height);
+
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(QColor(0, 0, 0, 185));
+                painter.drawRoundedRect(badge_rect, 2.0, 2.0);
+                painter.setPen(QColor(255, 255, 255, 245));
+                painter.drawText(badge_rect, Qt::AlignCenter, badge_text);
+            }
+        }
+    }
+
+    const int cursor_col = std::clamp(_cursorSubCell.x(), 0, std::max(0, _tileProperties.size.width() - 1));
+    const int cursor_row = std::clamp(_cursorSubCell.y(), 0, std::max(0, _tileProperties.size.height() - 1));
+    QPen compose_pen;
+    compose_pen.setColor(QColor(255, 210, 64, 240));
+    compose_pen.setStyle(Qt::SolidLine);
+    compose_pen.setWidth(hasFocus() ? 3 : 2);
+    painter.setPen(compose_pen);
+    painter.setBrush(QColor(255, 210, 64, 42));
+    painter.drawRect(
+        cursor_col * sub_cell_width,
+        cursor_row * sub_cell_height,
+        sub_cell_width,
+        sub_cell_height);
+}
+
+void BigCharWidget::paintDropTarget(QPainter& painter)
+{
+    if (_dropTargetCell.x() < 0
+        || _dropTargetCell.y() < 0
+        || _dropTargetCell.x() >= _tileProperties.size.width()
+        || _dropTargetCell.y() >= _tileProperties.size.height()) {
+        return;
+    }
+
+    const int sub_cell_width = _pixelSize.width() * 8;
+    const int sub_cell_height = _pixelSize.height() * 8;
+    QPen drop_pen;
+    drop_pen.setColor(QColor(80, 220, 255, 245));
+    drop_pen.setStyle(Qt::DashLine);
+    drop_pen.setWidth(3);
+    painter.setPen(drop_pen);
+    painter.setBrush(QColor(80, 220, 255, 56));
+    painter.drawRect(
+        _dropTargetCell.x() * sub_cell_width,
+        _dropTargetCell.y() * sub_cell_height,
+        sub_cell_width,
+        sub_cell_height);
 }
 
 void BigCharWidget::paintSeparators(QPainter& painter)

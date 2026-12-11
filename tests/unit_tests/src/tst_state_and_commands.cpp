@@ -157,6 +157,13 @@ private slots:
     void testTileAtlasCachePerCharLayersAndGlobalFgIsolation();
     void testDocumentImageRendererPerCharHiResMulticolorAndEcm();
     void testFillMapRectCommandUndoRedoAndMultiMap();
+    void testTileLayoutModeTransitionsAndSetTilePropertiesUndoRedo();
+    void testSetTileCharCommandCoalescingAndReverseUndo();
+    void testAddDuplicateAndDeleteTileCommandsUndoRedo();
+    void testDetachSharedTileCharsCommandHiResAndEcm();
+    void testArbitrarySharedGlyphInvariantsCutClearInvertAndSetCharIndex();
+    void testMap16BitOperations256To1023();
+    void testTileAtlasCache1024TilesAndReverseCharInvalidation();
 };
 
 void TestStateAndCommands::initTestCase()
@@ -381,7 +388,7 @@ void TestStateAndCommands::testPasteCommandUndoPreservesTileColorsAndSignals()
     for (int cycle = 0; cycle < 10; ++cycle) {
         state.redo();
         QCOMPARE(state.tileColors()[5], static_cast<uint8_t>(14U));
-        QCOMPARE(state.tileColors().size(), static_cast<size_t>(256));
+        QCOMPARE(state.tileColors().size(), static_cast<size_t>(State::TILE_COLORS_BUFFER_SIZE));
         state.undo();
         QCOMPARE(state.tileColors(), initialColors);
         QCOMPARE(state.charset(), initialCharset);
@@ -405,7 +412,7 @@ void TestStateAndCommands::testPasteCommandCrossWidthMapStrideAndClipping()
     range.bufferSize = static_cast<int>(srcMap.size());
 
     State dst;
-    std::vector<uint8_t> initialDstMap(40U * 25U, 0xFEU);
+    State::MapBuffer initialDstMap(40U * 25U, 0xFEU);
     QVERIFY(dst.replaceMap(QSize(40, 25), initialDstMap));
     dst.clearUndoStack();
 
@@ -444,9 +451,9 @@ void TestStateAndCommands::testCutCommandCharsTilesAndMapUndoRedo()
     for (size_t i = 0; i < seededColors.size(); ++i) {
         seededColors[i] = static_cast<uint8_t>((i % 15U) + 1U); // No 0s!
     }
-    std::vector<uint8_t> seededMap(16U * 16U, 0U);
+    State::MapBuffer seededMap(16U * 16U, 0U);
     for (size_t i = 0; i < seededMap.size(); ++i) {
-        seededMap[i] = static_cast<uint8_t>((i % 200U) + 5U);
+        seededMap[i] = static_cast<uint16_t>((i % 200U) + 5U);
     }
 
     QVERIFY(state.setTilePropertiesDirect({ QSize(2, 2), 1 }));
@@ -850,7 +857,7 @@ void TestStateAndCommands::testInvertTileCommand()
 void TestStateAndCommands::testPaintMapCommandMergeAndBoundedPatch()
 {
     State state;
-    std::vector<uint8_t> zeroMap(128U * 128U, 0x00U);
+    State::MapBuffer zeroMap(128U * 128U, 0x00U);
     QVERIFY(state.replaceMap(QSize(128, 128), zeroMap));
     state.clearUndoStack();
 
@@ -879,7 +886,7 @@ void TestStateAndCommands::testFloodFill1024x1024StackSafety()
 {
     State state;
     constexpr size_t kTotalCells = 1024U * 1024U;
-    QVERIFY(state.replaceMap(QSize(1024, 1024), std::vector<uint8_t>(kTotalCells, 0x00U)));
+    QVERIFY(state.replaceMap(QSize(1024, 1024), State::MapBuffer(kTotalCells, 0x00U)));
     state.clearUndoStack();
 
     QElapsedTimer timer;
@@ -889,14 +896,14 @@ void TestStateAndCommands::testFloodFill1024x1024StackSafety()
     // Under Debug + ASan/UBSan allow generous headroom, while guaranteeing iterative completion.
     QVERIFY2(elapsedMs < 5000, qPrintable(QStringLiteral("Flood fill took %1 ms").arg(elapsedMs)));
 
-    for (const uint8_t cell : state.map()) {
+    for (const uint16_t cell : state.map()) {
         if (cell != 0x07U) {
             QFAIL("Expected all 1,048,576 cells to equal 0x07 after flood fill");
         }
     }
 
     state.undo();
-    for (const uint8_t cell : state.map()) {
+    for (const uint16_t cell : state.map()) {
         if (cell != 0x00U) {
             QFAIL("Expected all 1,048,576 cells to restore to 0x00 after undo");
         }
@@ -906,7 +913,7 @@ void TestStateAndCommands::testFloodFill1024x1024StackSafety()
 void TestStateAndCommands::testFloodFillPreservesObstacleWallsOnUndo()
 {
     // 10x10 map filled with 0x01; 3x3 ring of 0x09 at (4..6, 4..6) enclosing pocket (5, 5) == 0x01.
-    std::vector<uint8_t> initialMap(100U, 0x01U);
+    State::MapBuffer initialMap(100U, 0x01U);
     for (int y = 4; y <= 6; ++y) {
         for (int x = 4; x <= 6; ++x) {
             initialMap[static_cast<size_t>(y * 10 + x)] = 0x09U;
@@ -938,7 +945,7 @@ void TestStateAndCommands::testFloodFillPreservesObstacleWallsOnUndo()
 void TestStateAndCommands::testFloodFillNegativeOobAndSameTileNoOp()
 {
     State state;
-    const std::vector<uint8_t> initialMap(64U, 0x03U);
+    const State::MapBuffer initialMap(64U, 0x03U);
     QVERIFY(state.replaceMap(QSize(8, 8), initialMap));
     state.clearUndoStack();
 
@@ -968,18 +975,18 @@ void TestStateAndCommands::testFloodFillNegativeOobAndSameTileNoOp()
 void TestStateAndCommands::testClearMapCommandUndoRedo()
 {
     State state;
-    std::vector<uint8_t> patterned(20U * 15U, 0U);
+    State::MapBuffer patterned(20U * 15U, 0U);
     for (int y = 0; y < 15; ++y) {
         for (int x = 0; x < 20; ++x) {
-            patterned[static_cast<size_t>(y * 20 + x)] = static_cast<uint8_t>((x + y * 20) & 0xFF);
+            patterned[static_cast<size_t>(y * 20 + x)] = static_cast<uint16_t>((x + y * 20) & 0xFF);
         }
     }
     QVERIFY(state.replaceMap(QSize(20, 15), patterned));
     state.clearUndoStack();
 
     state.mapClear(0x20);
-    for (const uint8_t cell : state.map()) {
-        QCOMPARE(cell, static_cast<uint8_t>(0x20U));
+    for (const uint16_t cell : state.map()) {
+        QCOMPARE(cell, static_cast<uint16_t>(0x20U));
     }
 
     state.undo();
@@ -988,7 +995,7 @@ void TestStateAndCommands::testClearMapCommandUndoRedo()
 
 void TestStateAndCommands::testResizeMapCommandGrowShrinkAndBounds()
 {
-    const std::vector<uint8_t> initial = {
+    const State::MapBuffer initial = {
         1U, 2U, 3U, 4U,
         5U, 6U, 7U, 8U,
         9U, 10U, 11U, 12U
@@ -1015,7 +1022,7 @@ void TestStateAndCommands::testResizeMapCommandGrowShrinkAndBounds()
     // (B) Shrink to 2x2: crops to {{1, 2}, {5, 6}}; undo restores full 4x3!
     state.setMapSize(QSize(2, 2));
     QCOMPARE(state.mapSize(), QSize(2, 2));
-    const std::vector<uint8_t> expectedCropped = { 1U, 2U, 5U, 6U };
+    const State::MapBuffer expectedCropped = { 1U, 2U, 5U, 6U };
     QCOMPARE(state.map(), expectedCropped);
 
     state.undo();
@@ -1069,14 +1076,18 @@ void TestStateAndCommands::testSetExportPropertiesCommandEquality()
     propsA->addresses[0] = 0x2000U;
     propsA->addresses[1] = 0x2800U;
     propsA->addresses[2] = 0xD800U;
+    propsA->addresses[3] = 0x4800U;
     propsA->format = State::EXPORT_FORMAT_ASM;
     propsA->features = State::EXPORT_FEATURE_ALL;
+    propsA->mapWidth = State::MapExportWidth::kAuto;
 
     propsB->addresses[0] = 0x2000U;
     propsB->addresses[1] = 0x2800U;
     propsB->addresses[2] = 0xD800U;
+    propsB->addresses[3] = 0x4800U;
     propsB->format = State::EXPORT_FORMAT_ASM;
     propsB->features = State::EXPORT_FEATURE_ALL;
+    propsB->mapWidth = State::MapExportWidth::kAuto;
 
     QVERIFY(*propsA == *propsB);
     QVERIFY(!(*propsA != *propsB));
@@ -1089,7 +1100,7 @@ void TestStateAndCommands::testSetExportPropertiesCommandEquality()
     state.setExportProperties(*propsB);
     QCOMPARE(state.getUndoStack()->count(), 0);
 
-    // Changing format pushes SetExportPropertiesCommand and round-trips undo/redo.
+    // Changing format, addresses[3], or mapWidth pushes SetExportPropertiesCommand and round-trips undo/redo.
     propsB->format = State::EXPORT_FORMAT_C;
     state.setExportProperties(*propsB);
     QCOMPARE(state.getUndoStack()->count(), 1);
@@ -1099,6 +1110,21 @@ void TestStateAndCommands::testSetExportPropertiesCommandEquality()
     QCOMPARE(state.exportProperties().format, State::EXPORT_FORMAT_ASM);
     state.redo();
     QCOMPARE(state.exportProperties().format, State::EXPORT_FORMAT_C);
+
+    propsB->addresses[3] = 0x5000U;
+    state.setExportProperties(*propsB);
+    QCOMPARE(state.getUndoStack()->count(), 2);
+    QCOMPARE(state.exportProperties().addresses[3], static_cast<uint16_t>(0x5000U));
+    state.undo();
+    QCOMPARE(state.exportProperties().addresses[3], static_cast<uint16_t>(0x4800U));
+
+    propsB->addresses[3] = 0x4800U;
+    propsB->mapWidth = State::MapExportWidth::k16Bit;
+    state.setExportProperties(*propsB);
+    QCOMPARE(state.getUndoStack()->count(), 2);
+    QCOMPARE(state.exportProperties().mapWidth, State::MapExportWidth::k16Bit);
+    state.undo();
+    QCOMPARE(state.exportProperties().mapWidth, State::MapExportWidth::kAuto);
 }
 
 void TestStateAndCommands::testSetColorMulticolorAndForegroundModeCommands()
@@ -1341,7 +1367,7 @@ void TestStateAndCommands::testDocumentImageRendererAndExportPngSelectiveFlags()
 
     // Paint top-left pixel (0, 0) of tile 0 with foreground pen 1; leave (1, 0) as background pen 6.
     state.tilePaint(0, QPoint(0, 0), State::PEN_FOREGROUND, false);
-    QVERIFY(state.replaceMap(QSize(4, 3), std::vector<uint8_t>(12U, 0U)));
+    QVERIFY(state.replaceMap(QSize(4, 3), State::MapBuffer(12U, 0U)));
 
     // (A) Verify QImage dimensions and transparent vs opaque background alpha.
     const QImage charsetOpaque = DocumentImageRenderer::renderCharset(state, false);
@@ -1410,9 +1436,9 @@ void TestStateAndCommands::testClipboardCodecRoundTripAndAdversarialRejection()
     for (size_t i = 0; i < seededColors.size(); ++i) {
         seededColors[i] = static_cast<uint8_t>(i & 0x0FU);
     }
-    std::vector<uint8_t> seededMap(12U * 8U, 0U);
+    State::MapBuffer seededMap(12U * 8U, 0U);
     for (size_t i = 0; i < seededMap.size(); ++i) {
-        seededMap[i] = static_cast<uint8_t>(i + 1U);
+        seededMap[i] = static_cast<uint16_t>(i + 1U);
     }
     QVERIFY(state.assignImportedBuffers(seededCharset, seededColors, QSize(12, 8), seededMap));
 
@@ -2318,7 +2344,7 @@ void TestStateAndCommands::testDocumentImageRendererAndCharsetCacheEcm()
 
     // Paint glyph 1 pixel (0, 0) = 1; (1, 0) = 0.
     state.tilePaint(1, QPoint(0, 0), State::PEN_FOREGROUND, false);
-    QVERIFY(state.replaceMap(QSize(4, 1), std::vector<uint8_t> { 1U, 65U, 129U, 193U }));
+    QVERIFY(state.replaceMap(QSize(4, 1), State::MapBuffer { 1U, 65U, 129U, 193U }));
 
     const QImage charsetOpaque = DocumentImageRenderer::renderCharset(state, false);
     QCOMPARE(charsetOpaque.format(), QImage::Format_ARGB32);
@@ -2634,7 +2660,7 @@ void TestStateAndCommands::testMultiMapCapacityLimits255And64MiB()
         std::vector<State::MapBuffer> tooManyMaps(256U, State::MapBuffer(16U, 0x02U));
         QVERIFY(!state.replaceMaps(QSize(4, 4), std::move(tooManyMaps)));
         QCOMPARE(state.getMapCount(), 255);
-        QCOMPARE(state.mapAt(0)[0], static_cast<uint8_t>(0x01U));
+        QCOMPARE(state.mapAt(0)[0], static_cast<uint16_t>(0x01U));
 
         // 255 * 4096 * 4096 overflows INT32_MAX if computed in 32-bit int; must return false cleanly.
         QVERIFY(!state.canResizeMapsTo(QSize(4096, 4096)));
@@ -2681,7 +2707,7 @@ void TestStateAndCommands::testMultiMapCapacityLimits255And64MiB()
         state.setMapSize(QSize(4096, 4096));
         QCOMPARE(state.mapSize(), QSize(1024, 1024));
         QCOMPARE(state.undoStack()->count(), 0);
-        QCOMPARE(state.mapAt(0)[0], static_cast<uint8_t>(0x05U));
+        QCOMPARE(state.mapAt(0)[0], static_cast<uint16_t>(0x05U));
         QCOMPARE(state.colorMaps().size(), static_cast<size_t>(5));
         QCOMPARE(state.colorMapAt(0).size(), cells1024);
         QCOMPARE(state.colorMapAt(0)[0], static_cast<uint8_t>(State::TILE_COLORS_DEFAULT));
@@ -2865,9 +2891,9 @@ void TestStateAndCommands::testSetMapSizeCommandMultiMapUndoRedo()
         QCOMPARE(buf.size(), static_cast<size_t>(30));
         for (int y = 0; y < 5; ++y) {
             for (int x = 0; x < 6; ++x) {
-                const uint8_t expected = (x < 4 && y < 3)
+                const uint16_t expected = (x < 4 && y < 3)
                     ? origMaps[static_cast<size_t>(m)][static_cast<size_t>(y * 4 + x)]
-                    : uint8_t { 0x00U };
+                    : uint16_t { 0x00U };
                 QCOMPARE(buf[static_cast<size_t>(y * 6 + x)], expected);
             }
         }
@@ -3016,27 +3042,27 @@ void TestStateAndCommands::testColorMapsMultiMapLifecycleAndValidation()
     QCOMPARE(state.getColorFromMap(99, QPoint(0, 0)), static_cast<int>(State::TILE_COLORS_DEFAULT));
 
     // Explicit replaceMap masks & 0x0FU and rejects mismatched non-empty color buffer atomically.
-    std::vector<uint8_t> tiles0 = { 1U, 2U, 3U, 4U, 5U, 6U };
-    std::vector<uint8_t> colors0 = { 0xF1U, 0x82U, 0x03U, 0x14U, 0x0EU, 0xFFU };
+    State::MapBuffer tiles0 = { 1U, 2U, 3U, 4U, 5U, 6U };
+    State::ColorMapBuffer colors0 = { 0xF1U, 0x82U, 0x03U, 0x14U, 0x0EU, 0xFFU };
     QVERIFY(state.replaceMap(QSize(3, 2), tiles0, colors0));
     QCOMPARE(state.getColorFromMap(QPoint(0, 0)), 1);
     QCOMPARE(state.getColorFromMap(QPoint(1, 0)), 2);
     QCOMPARE(state.getColorFromMap(QPoint(2, 1)), 15);
-    QVERIFY(!state.replaceMap(QSize(3, 2), tiles0, std::vector<uint8_t>(5U, 1U)));
+    QVERIFY(!state.replaceMap(QSize(3, 2), tiles0, State::ColorMapBuffer(5U, 1U)));
     QCOMPARE(state.getColorFromMap(QPoint(0, 0)), 1);
 
     // Multi-map replaceMaps + assignImportedBuffers: default empty synthesizes TILE_COLORS_DEFAULT,
     // mismatched color count/size fails atomically without mutating state.
     QVERIFY(state.replaceMaps(
         QSize(3, 2),
-        { tiles0, std::vector<uint8_t>(6U, 9U) },
-        { colors0, std::vector<uint8_t> { 0U, 1U, 2U, 3U, 4U, 5U } }));
+        { tiles0, State::MapBuffer(6U, 9U) },
+        { colors0, State::ColorMapBuffer { 0U, 1U, 2U, 3U, 4U, 5U } }));
     QCOMPARE(state.getMapCount(), 2);
     QCOMPARE(state.colorMapAt(0)[5], static_cast<uint8_t>(15U));
     QCOMPARE(state.colorMapAt(1)[0], static_cast<uint8_t>(0U));
     QVERIFY(!state.replaceMaps(
         QSize(3, 2),
-        { tiles0, std::vector<uint8_t>(6U, 9U) },
+        { tiles0, State::MapBuffer(6U, 9U) },
         { colors0 })); // 1 color map for 2 tile maps rejected
     QCOMPARE(state.getMapCount(), 2);
     QCOMPARE(state.colorMapAt(1)[0], static_cast<uint8_t>(0U));
@@ -3046,7 +3072,7 @@ void TestStateAndCommands::testColorMapsMultiMapLifecycleAndValidation()
     tileColors.fill(State::TILE_COLORS_DEFAULT);
     QVERIFY(state.assignImportedBuffers(charset, tileColors, QSize(3, 2), tiles0));
     QCOMPARE(state.getMapCount(), 1);
-    QCOMPARE(state.colorMap(), std::vector<uint8_t>(6U, State::TILE_COLORS_DEFAULT));
+    QCOMPARE(state.colorMap(), State::ColorMapBuffer(6U, State::TILE_COLORS_DEFAULT));
 
     // mapAdd appends TILE_COLORS_DEFAULT, mapDuplicate clones exact _colorMaps[src], mapDelete erases both.
     QVERIFY(state.replaceMap(QSize(3, 2), tiles0, colors0));
@@ -3054,7 +3080,7 @@ void TestStateAndCommands::testColorMapsMultiMapLifecycleAndValidation()
     state.mapAdd();
     QCOMPARE(state.getMapCount(), 2);
     QCOMPARE(state.getMapIndex(), 1);
-    QCOMPARE(state.colorMapAt(1), std::vector<uint8_t>(6U, State::TILE_COLORS_DEFAULT));
+    QCOMPARE(state.colorMapAt(1), State::ColorMapBuffer(6U, State::TILE_COLORS_DEFAULT));
 
     state.setMapIndex(0);
     state.mapDuplicate();
@@ -3064,7 +3090,7 @@ void TestStateAndCommands::testColorMapsMultiMapLifecycleAndValidation()
 
     state.mapDelete();
     QCOMPARE(state.getMapCount(), 2);
-    QCOMPARE(state.colorMapAt(0), (std::vector<uint8_t> { 1U, 2U, 3U, 4U, 14U, 15U }));
+    QCOMPARE(state.colorMapAt(0), (State::ColorMapBuffer { 1U, 2U, 3U, 4U, 14U, 15U }));
 
     // Undo Delete -> Duplicate -> Add restores _colorMaps and _mapIndex identically.
     state.undo();
@@ -3091,17 +3117,17 @@ void TestStateAndCommands::testColorMapsMultiMapLifecycleAndValidation()
     QCOMPARE(copy.colorMaps(), state.colorMaps());
     copy.reset();
     QCOMPARE(copy.colorMaps().size(), static_cast<size_t>(1));
-    QCOMPARE(copy.colorMap(), std::vector<uint8_t>(6U, State::TILE_COLORS_DEFAULT));
+    QCOMPARE(copy.colorMap(), State::ColorMapBuffer(6U, State::TILE_COLORS_DEFAULT));
 }
 
 void TestStateAndCommands::testSetMapSizeCommandColorMapGrowthAndShrink()
 {
     State state(QString(), QSize(4, 3));
     std::vector<State::MapBuffer> origMaps(3U, State::MapBuffer(12U, 0U));
-    std::vector<State::MapBuffer> origColorMaps(3U, State::MapBuffer(12U, 0U));
+    std::vector<State::ColorMapBuffer> origColorMaps(3U, State::ColorMapBuffer(12U, 0U));
     for (size_t m = 0U; m < 3U; ++m) {
         for (size_t i = 0U; i < 12U; ++i) {
-            origMaps[m][i] = static_cast<uint8_t>((m * 20U + i + 1U) & 0xFFU);
+            origMaps[m][i] = static_cast<uint16_t>((m * 20U + i + 1U) & 0xFFU);
             origColorMaps[m][i] = static_cast<uint8_t>((m * 5U + i) & 0x0FU);
         }
     }
@@ -3113,7 +3139,7 @@ void TestStateAndCommands::testSetMapSizeCommandColorMapGrowthAndShrink()
     state.setMapSize(QSize(6, 5));
     QCOMPARE(state.mapSize(), QSize(6, 5));
     for (int m = 0; m < 3; ++m) {
-        const State::MapBuffer& colorBuf = state.colorMapAt(m);
+        const State::ColorMapBuffer& colorBuf = state.colorMapAt(m);
         QCOMPARE(colorBuf.size(), static_cast<size_t>(30));
         for (int y = 0; y < 5; ++y) {
             for (int x = 0; x < 6; ++x) {
@@ -3124,14 +3150,14 @@ void TestStateAndCommands::testSetMapSizeCommandColorMapGrowthAndShrink()
             }
         }
     }
-    const std::vector<State::MapBuffer> grownColorMaps = state.colorMaps();
+    const std::vector<State::ColorMapBuffer> grownColorMaps = state.colorMaps();
 
     // Shrink 6x5 -> 2x2: crops color cells cleanly.
     state.setMapSize(QSize(2, 2));
     for (int m = 0; m < 3; ++m) {
         QCOMPARE(state.colorMapAt(m).size(), static_cast<size_t>(4));
     }
-    const std::vector<State::MapBuffer> shrunkColorMaps = state.colorMaps();
+    const std::vector<State::ColorMapBuffer> shrunkColorMaps = state.colorMaps();
 
     // Undo twice restores grown 6x5 and original 4x3 cropped colors bit-identically.
     state.undo();
@@ -3149,12 +3175,12 @@ void TestStateAndCommands::testSetMapSizeCommandColorMapGrowthAndShrink()
 void TestStateAndCommands::testMapPaintFillAndClearDeterministicPenRedo()
 {
     State state(QString(), QSize(6, 5));
-    std::vector<uint8_t> initTiles(30U, 0x01U);
+    State::MapBuffer initTiles(30U, 0x01U);
     // Vertical wall of tile 0x09 at x == 3 separating left (0..2) from right (4..5).
     for (int y = 0; y < 5; ++y) {
         initTiles[static_cast<size_t>(y * 6 + 3)] = 0x09U;
     }
-    const std::vector<uint8_t> initColors(30U, 2U);
+    const State::ColorMapBuffer initColors(30U, 2U);
     QVERIFY(state.replaceMap(QSize(6, 5), initTiles, initColors));
     state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
     state.setPenColorDirect(State::PEN_FOREGROUND, 4U);
@@ -3190,12 +3216,12 @@ void TestStateAndCommands::testMapPaintFillAndClearDeterministicPenRedo()
     QCOMPARE(state.getColorFromMap(QPoint(0, 0)), 4);
     QCOMPARE(state.getColorFromMap(QPoint(3, 0)), 2); // wall untouched
     QCOMPARE(state.getColorFromMap(QPoint(4, 0)), 2); // right side untouched
-    const State::MapBuffer colorsAfterFill = state.colorMap();
+    const State::ColorMapBuffer colorsAfterFill = state.colorMap();
 
     // 3. ClearMapCommand(0x20): fills all tiles with 0x20 and all colors with 4U.
     state.mapClear(0x20);
     QCOMPARE(state.undoStack()->count(), 3);
-    QCOMPARE(state.colorMap(), std::vector<uint8_t>(30U, 4U));
+    QCOMPARE(state.colorMap(), State::ColorMapBuffer(30U, 4U));
 
     // Deterministic Undo -> Change Pen (4U -> 13U) -> Redo: MUST replay 4U, never 13U!
     state.undo();
@@ -3214,7 +3240,7 @@ void TestStateAndCommands::testMapPaintFillAndClearDeterministicPenRedo()
     state.redo();
     QCOMPARE(state.colorMap(), colorsAfterFill);
     state.redo();
-    QCOMPARE(state.colorMap(), std::vector<uint8_t>(30U, 4U));
+    QCOMPARE(state.colorMap(), State::ColorMapBuffer(30U, 4U));
 
     // 4. Repeat in FOREGROUND_COLOR_GLOBAL: _colorMaps MUST remain untouched even if switched to PER_CHAR before redo().
     QVERIFY(state.replaceMap(QSize(6, 5), initTiles, initColors));
@@ -3240,10 +3266,10 @@ void TestStateAndCommands::testMapPaintFillAndClearDeterministicPenRedo()
 void TestStateAndCommands::testPaintColorMapCommandRectangularAndCrossMapUndoRedo()
 {
     State state(QString(), QSize(8, 6));
-    const std::vector<uint8_t> map0Tiles(48U, 0x01U);
-    const std::vector<uint8_t> map1Tiles(48U, 0x07U);
-    const std::vector<uint8_t> map0Colors(48U, 3U);
-    const std::vector<uint8_t> map1Colors(48U, 5U);
+    const State::MapBuffer map0Tiles(48U, 0x01U);
+    const State::MapBuffer map1Tiles(48U, 0x07U);
+    const State::ColorMapBuffer map0Colors(48U, 3U);
+    const State::ColorMapBuffer map1Colors(48U, 5U);
     QVERIFY(state.replaceMaps(QSize(8, 6), { map0Tiles, map1Tiles }, { map0Colors, map1Colors }));
     state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
     state.setMapIndex(1);
@@ -3504,10 +3530,10 @@ void TestStateAndCommands::testFillMapRectCommandUndoRedoAndMultiMap()
     State state(QString(), QSize(5, 4));
     state.resetCharsetBuffer();
 
-    std::vector<uint8_t> map0(20U, 1U);
-    std::vector<uint8_t> map1(20U, 2U);
-    std::vector<uint8_t> color0(20U, 3U);
-    std::vector<uint8_t> color1(20U, 4U);
+    State::MapBuffer map0(20U, 1U);
+    State::MapBuffer map1(20U, 2U);
+    State::ColorMapBuffer color0(20U, 3U);
+    State::ColorMapBuffer color1(20U, 4U);
     QVERIFY(state.replaceMaps(QSize(5, 4), { map0, map1 }, { color0, color1 }));
     state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
     state.setPenColorDirect(State::PEN_FOREGROUND, 7U);
@@ -3555,6 +3581,736 @@ void TestStateAndCommands::testFillMapRectCommandUndoRedoAndMultiMap()
     state.setPenColorDirect(State::PEN_FOREGROUND, 7U);
     state.mapFillRect(QRect(3, 2, 2, 2), 0x20);
     QCOMPARE(state.undoStack()->count(), 1);
+}
+
+void TestStateAndCommands::testTileLayoutModeTransitionsAndSetTilePropertiesUndoRedo()
+{
+    // 1. Validation rejections for Arbitrary & invalid layoutMode.
+    {
+        State state;
+        QVERIFY(!state.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 0 }));
+        QVERIFY(!state.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 1025 }));
+        QVERIFY(!state.setTilePropertiesDirect({ QSize(2, 2), 2, State::TILE_LAYOUT_ARBITRARY, 10 }));
+        QVERIFY(!state.setTilePropertiesDirect(
+            { QSize(2, 2), 1, static_cast<State::TileLayoutMode>(2), 10 }));
+        QVERIFY(!state.isArbitraryTileLayout());
+        QCOMPARE(state.maxTiles(), 256);
+    }
+
+    // 2. Formula (2x2, interleaved=1) -> Arbitrary (2x2, 300): seeds 0..63 & zero-pads 64..299.
+    State state(QString(), QSize(4, 1));
+    QVERIFY(state.setTilePropertiesDirect({ QSize(2, 2), 1 }));
+    QVERIFY(state.replaceMap(QSize(4, 1), State::MapBuffer { 0U, 10U, 50U, 63U }));
+    state.clearUndoStack();
+
+    const uint64_t revBefore = state.tileTableRevision();
+    state.setTileProperties({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 300 });
+    QVERIFY(state.isArbitraryTileLayout());
+    QCOMPARE(state.maxTiles(), 300);
+    QCOMPARE(state.tileTable().size(), static_cast<size_t>(300 * 4));
+    QVERIFY(state.tileTableRevision() > revBefore);
+
+    for (int t = 0; t < 64; ++t) {
+        QCOMPARE(state.getTileCharIndex(t, 0, 0), t * 4 + 0);
+        QCOMPARE(state.getTileCharIndex(t, 1, 0), t * 4 + 1);
+        QCOMPARE(state.getTileCharIndex(t, 0, 1), t * 4 + 2);
+        QCOMPARE(state.getTileCharIndex(t, 1, 1), t * 4 + 3);
+    }
+    for (int t = 64; t < 300; ++t) {
+        QCOMPARE(state.getTileCharIndex(t, 0, 0), 0);
+        QCOMPARE(state.getTileCharIndex(t, 1, 1), 0);
+    }
+
+    // 3. Arbitrary (2x2, 300) -> Arbitrary (3x3, 400): re-strides top-left 2x2 overlap and zero-pads new cells.
+    const std::vector<uint8_t> table2x2_300 = state.tileTable();
+    state.setTileProperties({ QSize(3, 3), 1, State::TILE_LAYOUT_ARBITRARY, 400 });
+    QCOMPARE(state.maxTiles(), 400);
+    QCOMPARE(state.tileTable().size(), static_cast<size_t>(400 * 9));
+    QCOMPARE(state.getTileCharIndex(5, 0, 0), 20);
+    QCOMPARE(state.getTileCharIndex(5, 1, 0), 21);
+    QCOMPARE(state.getTileCharIndex(5, 0, 1), 22);
+    QCOMPARE(state.getTileCharIndex(5, 1, 1), 23);
+    QCOMPARE(state.getTileCharIndex(5, 2, 0), 0);
+    QCOMPARE(state.getTileCharIndex(5, 0, 2), 0);
+    QCOMPARE(state.getTileCharIndex(5, 2, 2), 0);
+    QCOMPARE(state.getTileCharIndex(399, 0, 0), 0);
+
+    state.undo();
+    QCOMPARE(state.tileProperties().size, QSize(2, 2));
+    QCOMPARE(state.maxTiles(), 300);
+    QCOMPARE(state.tileTable(), table2x2_300);
+
+    // 4. Shrinking Arbitrary (300 -> 200) clamps map cells >= 200 and undo restores high cells + table.
+    QVERIFY(state.replaceMap(QSize(4, 1), State::MapBuffer { 0U, 255U, 256U, 299U }));
+    state.clearUndoStack();
+    {
+        QSignalSpy spyMap(&state, &State::mapContentUpdated);
+        state.setTileProperties({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 200 });
+        QCOMPARE(state.maxTiles(), 200);
+        QCOMPARE(state.map(), (State::MapBuffer { 0U, 199U, 199U, 199U }));
+        QVERIFY(spyMap.count() >= 1);
+
+        state.undo();
+        QCOMPARE(state.maxTiles(), 300);
+        QCOMPARE(state.map(), (State::MapBuffer { 0U, 255U, 256U, 299U }));
+        QCOMPARE(state.tileTable(), table2x2_300);
+    }
+
+    // 5. Arbitrary (2x2, 300) -> Formula (2x2, interleaved=1): clamps map cells >= 64 to 63, clears _tileTable, undo restores both!
+    {
+        QSignalSpy spyMap(&state, &State::mapContentUpdated);
+        state.setTileProperties({ QSize(2, 2), 1, State::TILE_LAYOUT_FORMULA, 0 });
+        QVERIFY(!state.isArbitraryTileLayout());
+        QCOMPARE(state.maxTiles(), 64);
+        QVERIFY(state.tileTable().empty());
+        QCOMPARE(state.map(), (State::MapBuffer { 0U, 63U, 63U, 63U }));
+        QVERIFY(spyMap.count() >= 1);
+
+        state.undo();
+        QVERIFY(state.isArbitraryTileLayout());
+        QCOMPARE(state.maxTiles(), 300);
+        QCOMPARE(state.tileTable(), table2x2_300);
+        QCOMPARE(state.map(), (State::MapBuffer { 0U, 255U, 256U, 299U }));
+    }
+}
+
+void TestStateAndCommands::testSetTileCharCommandCoalescingAndReverseUndo()
+{
+    State state;
+    QVERIFY(state.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 10 }));
+    state.clearUndoStack();
+
+    const int tileIdx = 3;
+    state.setTileCharIndex(tileIdx, 0, 0, 0x05, false);
+    state.clearUndoStack();
+    QCOMPARE(state.getTileCharIndex(tileIdx, 0, 0), 0x05);
+
+    // No-op when setting identical char or out-of-bounds tile/subcell/char.
+    state.setTileCharIndex(tileIdx, 0, 0, 0x05, false);
+    state.setTileCharIndex(-1, 0, 0, 0x10, false);
+    state.setTileCharIndex(10, 0, 0, 0x10, false);
+    state.setTileCharIndex(tileIdx, 2, 0, 0x10, false);
+    state.setTileCharIndex(tileIdx, 0, 2, 0x10, false);
+    state.setTileCharIndex(tileIdx, 0, 0, 256, false);
+    QCOMPARE(state.undoStack()->count(), 0);
+
+    QSignalSpy spyComp(&state, &State::tileCompositionUpdated);
+    const uint64_t rev0 = state.tileTableRevision();
+
+    // Coalesced stroke revisiting (0, 0): 0x05 -> 0x10 -> (1,0)=0x11 -> (0,0)=0x22.
+    state.setTileCharIndex(tileIdx, 0, 0, 0x10, false);
+    const uint64_t rev1 = state.tileTableRevision();
+    QVERIFY(rev1 > rev0);
+    state.setTileCharIndex(tileIdx, 1, 0, 0x11, true);
+    const uint64_t rev2 = state.tileTableRevision();
+    QVERIFY(rev2 > rev1);
+    state.setTileCharIndex(tileIdx, 0, 0, 0x22, true);
+    const uint64_t rev3 = state.tileTableRevision();
+    QVERIFY(rev3 > rev2);
+
+    QCOMPARE(state.undoStack()->count(), 1);
+    QCOMPARE(state.getTileCharIndex(tileIdx, 0, 0), 0x22);
+    QCOMPARE(state.getTileCharIndex(tileIdx, 1, 0), 0x11);
+    QCOMPARE(spyComp.count(), 3);
+    QCOMPARE(spyComp.at(0).at(0).toInt(), tileIdx);
+
+    // Reverse-order undo MUST restore (0, 0) to 0x05 (NOT intermediate 0x10!) and (1, 0) to 0x00.
+    state.undo();
+    QCOMPARE(state.getTileCharIndex(tileIdx, 0, 0), 0x05);
+    QCOMPARE(state.getTileCharIndex(tileIdx, 1, 0), 0x00);
+
+    state.redo();
+    QCOMPARE(state.getTileCharIndex(tileIdx, 0, 0), 0x22);
+    QCOMPARE(state.getTileCharIndex(tileIdx, 1, 0), 0x11);
+
+    // Subsequent discrete click (mergeable=false) does NOT merge into prior drag command.
+    state.setTileCharIndex(tileIdx, 0, 1, 0x33, false);
+    QCOMPARE(state.undoStack()->count(), 2);
+}
+
+void TestStateAndCommands::testAddDuplicateAndDeleteTileCommandsUndoRedo()
+{
+    State state(QString(), QSize(6, 1));
+    QVERIFY(state.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 3 }));
+    state.setTileCharIndex(0, 0, 0, 10, false);
+    state.setTileCharIndex(1, 0, 0, 20, false);
+    state.setTileCharIndex(1, 1, 1, 23, false);
+    state.setTileCharIndex(2, 0, 0, 30, false);
+    state.setTileColorDirect(0, 2U);
+    state.setTileColorDirect(1, 5U);
+    state.setTileColorDirect(2, 9U);
+    QVERIFY(state.replaceMap(QSize(6, 1), State::MapBuffer { 0U, 1U, 2U, 1U, 2U, 0U }));
+    state.setTileIndex(1);
+    state.clearUndoStack();
+
+    // 1. tileAdd() appends 0-filled tile 3, selects it, leaves map untouched.
+    state.tileAdd();
+    QCOMPARE(state.maxTiles(), 4);
+    QCOMPARE(state.getTileIndex(), 3);
+    QCOMPARE(state.getTileCharIndex(3, 0, 0), 0);
+    QCOMPARE(state.getTileCharIndex(3, 1, 1), 0);
+    QCOMPARE(state.map(), (State::MapBuffer { 0U, 1U, 2U, 1U, 2U, 0U }));
+
+    state.undo();
+    QCOMPARE(state.maxTiles(), 3);
+    QCOMPARE(state.getTileIndex(), 1);
+
+    // 2. tileDuplicate(1) inserts duplicate at index 2, shifts _tileColors and map cells >= 2.
+    state.tileDuplicate(1);
+    QCOMPARE(state.maxTiles(), 4);
+    QCOMPARE(state.getTileIndex(), 2);
+    QCOMPARE(state.getTileCharIndex(2, 0, 0), 20);
+    QCOMPARE(state.getTileCharIndex(2, 1, 1), 23);
+    QCOMPARE(state.tileColors()[0], static_cast<uint8_t>(2U));
+    QCOMPARE(state.tileColors()[1], static_cast<uint8_t>(5U));
+    QCOMPARE(state.tileColors()[2], static_cast<uint8_t>(5U));
+    QCOMPARE(state.tileColors()[3], static_cast<uint8_t>(9U));
+    QCOMPARE(state.map(), (State::MapBuffer { 0U, 1U, 3U, 1U, 3U, 0U }));
+
+    state.undo();
+    QCOMPARE(state.maxTiles(), 3);
+    QCOMPARE(state.getTileIndex(), 1);
+    QCOMPARE(state.tileColors()[2], static_cast<uint8_t>(9U));
+    QCOMPARE(state.map(), (State::MapBuffer { 0U, 1U, 2U, 1U, 2U, 0U }));
+
+    state.redo();
+    QCOMPARE(state.maxTiles(), 4);
+    QCOMPARE(state.getTileIndex(), 2);
+    QCOMPARE(state.map(), (State::MapBuffer { 0U, 1U, 3U, 1U, 3U, 0U }));
+
+    // 3. tileDelete(1): remap cell == 1 -> 0, cell > 1 -> cell - 1, shift _tileColors down.
+    state.setTileColorDirect(2, 7U);
+    QVERIFY(state.replaceMap(QSize(4, 1), State::MapBuffer { 0U, 1U, 2U, 3U }));
+    state.clearUndoStack();
+
+    state.tileDelete(1);
+    QCOMPARE(state.maxTiles(), 3);
+    QCOMPARE(state.map(), (State::MapBuffer { 0U, 0U, 1U, 2U }));
+    QCOMPARE(state.tileColors()[0], static_cast<uint8_t>(2U));
+    QCOMPARE(state.tileColors()[1], static_cast<uint8_t>(7U));
+    QCOMPARE(state.tileColors()[2], static_cast<uint8_t>(9U));
+    QCOMPARE(state.getTileCharIndex(1, 0, 0), 20);
+    QCOMPARE(state.getTileCharIndex(2, 0, 0), 30);
+
+    state.undo();
+    QCOMPARE(state.maxTiles(), 4);
+    QCOMPARE(state.map(), (State::MapBuffer { 0U, 1U, 2U, 3U }));
+    QCOMPARE(state.tileColors()[1], static_cast<uint8_t>(5U));
+    QCOMPARE(state.tileColors()[2], static_cast<uint8_t>(7U));
+    QCOMPARE(state.getTileCharIndex(1, 0, 0), 20);
+    QCOMPARE(state.getTileCharIndex(1, 1, 1), 23);
+
+    // 4. Guardrails: 1,024 cap on add/duplicate, 1-tile floor on delete, no-op in Formulaic.
+    State maxCapState;
+    QVERIFY(maxCapState.setTilePropertiesDirect(
+        { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, State::kMaxArbitraryTiles }));
+    maxCapState.clearUndoStack();
+    maxCapState.tileAdd();
+    maxCapState.tileDuplicate(0);
+    QCOMPARE(maxCapState.maxTiles(), State::kMaxArbitraryTiles);
+    QCOMPARE(maxCapState.undoStack()->count(), 0);
+
+    State minFloorState;
+    QVERIFY(minFloorState.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 1 }));
+    minFloorState.clearUndoStack();
+    minFloorState.tileDelete(0);
+    QCOMPARE(minFloorState.maxTiles(), 1);
+    QCOMPARE(minFloorState.undoStack()->count(), 0);
+
+    State formulaState;
+    formulaState.tileAdd();
+    formulaState.tileDuplicate(0);
+    formulaState.tileDelete(0);
+    QCOMPARE(formulaState.undoStack()->count(), 0);
+
+    // 5. Signal ordering regression: tilePropertiesUpdated must emit BEFORE tileIndexUpdated
+    //    with updated maxTiles() on tileAdd(), tileDuplicate() at end, and DeleteTileCommand::undo().
+    {
+        State sigState;
+        QVERIFY(sigState.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 3 }));
+        sigState.setTileIndex(2);
+        sigState.clearUndoStack();
+
+        struct SignalTraceEntry {
+            QString signal;
+            int maxTilesAtEmit = 0;
+            int tileIndexArg = -1;
+        };
+        std::vector<SignalTraceEntry> trace;
+        QObject::connect(&sigState, &State::tilePropertiesUpdated, &sigState, [&]() {
+            trace.push_back({ QStringLiteral("props"), sigState.maxTiles(), sigState.getTileIndex() });
+        });
+        QObject::connect(&sigState, &State::tileIndexUpdated, &sigState, [&](int idx) {
+            trace.push_back({ QStringLiteral("index"), sigState.maxTiles(), idx });
+        });
+
+        // 5a. tileAdd() -> 4 tiles, selects index 3
+        trace.clear();
+        sigState.tileAdd();
+        QCOMPARE(trace.size(), static_cast<size_t>(2));
+        QCOMPARE(trace[0].signal, QStringLiteral("props"));
+        QCOMPARE(trace[0].maxTilesAtEmit, 4);
+        QCOMPARE(trace[1].signal, QStringLiteral("index"));
+        QCOMPARE(trace[1].maxTilesAtEmit, 4);
+        QCOMPARE(trace[1].tileIndexArg, 3);
+
+        // 5b. tileDuplicate(3) at end -> 5 tiles, selects index 4
+        trace.clear();
+        sigState.tileDuplicate(3);
+        QCOMPARE(trace.size(), static_cast<size_t>(2));
+        QCOMPARE(trace[0].signal, QStringLiteral("props"));
+        QCOMPARE(trace[0].maxTilesAtEmit, 5);
+        QCOMPARE(trace[1].signal, QStringLiteral("index"));
+        QCOMPARE(trace[1].maxTilesAtEmit, 5);
+        QCOMPARE(trace[1].tileIndexArg, 4);
+
+        // 5c. tileDelete(4) -> 4 tiles, selects 3; then undo() (DeleteTileCommand::undo()) -> 5 tiles, selects 4
+        trace.clear();
+        sigState.tileDelete(4);
+        QCOMPARE(trace.size(), static_cast<size_t>(2));
+        QCOMPARE(trace[0].signal, QStringLiteral("props"));
+        QCOMPARE(trace[0].maxTilesAtEmit, 4);
+        QCOMPARE(trace[1].signal, QStringLiteral("index"));
+        QCOMPARE(trace[1].maxTilesAtEmit, 4);
+        QCOMPARE(trace[1].tileIndexArg, 3);
+
+        trace.clear();
+        sigState.undo();
+        QCOMPARE(trace.size(), static_cast<size_t>(2));
+        QCOMPARE(trace[0].signal, QStringLiteral("props"));
+        QCOMPARE(trace[0].maxTilesAtEmit, 5);
+        QCOMPARE(trace[1].signal, QStringLiteral("index"));
+        QCOMPARE(trace[1].maxTilesAtEmit, 5);
+        QCOMPARE(trace[1].tileIndexArg, 4);
+    }
+}
+
+void TestStateAndCommands::testDetachSharedTileCharsCommandHiResAndEcm()
+{
+    // 1. Hi-Res / Multicolor: Tile 0 = {1, 2, 2, 3} where 1 is shared with Tile 1 and 2 repeats internally.
+    {
+        State state;
+        state.resetCharsetBuffer();
+        State::CharsetBuffer seeded { };
+        for (int c = 0; c <= 10; ++c) {
+            seeded[static_cast<size_t>(c) * 8U] = static_cast<uint8_t>(0xA0U + static_cast<unsigned int>(c));
+        }
+        state.setCharsetBytes(seeded.data(), seeded.size());
+        QVERIFY(state.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 4 }));
+
+        state.setTileCharIndex(0, 0, 0, 1, false);
+        state.setTileCharIndex(0, 1, 0, 2, false);
+        state.setTileCharIndex(0, 0, 1, 2, false);
+        state.setTileCharIndex(0, 1, 1, 3, false);
+
+        state.setTileCharIndex(1, 0, 0, 1, false);
+        state.setTileCharIndex(1, 1, 0, 4, false);
+        state.setTileCharIndex(1, 0, 1, 5, false);
+        state.setTileCharIndex(1, 1, 1, 6, false);
+
+        state.setTileCharIndex(2, 0, 0, 0, false);
+        state.setTileCharIndex(2, 1, 0, 7, false);
+        state.setTileCharIndex(2, 0, 1, 8, false);
+        state.setTileCharIndex(2, 1, 1, 9, false);
+
+        state.setTileCharIndex(3, 0, 0, 10, false);
+        state.setTileCharIndex(3, 1, 0, 0, false);
+        state.setTileCharIndex(3, 0, 1, 0, false);
+        state.setTileCharIndex(3, 1, 1, 0, false);
+        state.clearUndoStack();
+
+        QCOMPARE(state.charUsageCount(11), 0);
+        QVERIFY(state.hasAliasedSubChars(0));
+
+        const int detached = state.tileDetachSharedChars(0);
+        QCOMPARE(detached, 2);
+        QCOMPARE(state.undoStack()->count(), 1);
+        QVERIFY(!state.hasAliasedSubChars(0));
+
+        // 0x01 -> 11, first 0x02 kept, second 0x02 -> 12, unique 0x03 kept.
+        QCOMPARE(state.getTileCharIndex(0, 0, 0), 11);
+        QCOMPARE(state.getTileCharIndex(0, 1, 0), 2);
+        QCOMPARE(state.getTileCharIndex(0, 0, 1), 12);
+        QCOMPARE(state.getTileCharIndex(0, 1, 1), 3);
+        QCOMPARE(state.charset()[11U * 8U], static_cast<uint8_t>(0xA1U));
+        QCOMPARE(state.charset()[12U * 8U], static_cast<uint8_t>(0xA2U));
+        // Tile 1 still references char 1.
+        QCOMPARE(state.getTileCharIndex(1, 0, 0), 1);
+
+        // Detaching again when nothing is shared is a 0-return no-op.
+        QCOMPARE(state.tileDetachSharedChars(0), 0);
+        QCOMPARE(state.undoStack()->count(), 1);
+
+        state.undo();
+        QCOMPARE(state.getTileCharIndex(0, 0, 0), 1);
+        QCOMPARE(state.getTileCharIndex(0, 1, 0), 2);
+        QCOMPARE(state.getTileCharIndex(0, 0, 1), 2);
+        QCOMPARE(state.getTileCharIndex(0, 1, 1), 3);
+        QCOMPARE(state.charset()[11U * 8U], static_cast<uint8_t>(0U));
+        QCOMPARE(state.charset()[12U * 8U], static_cast<uint8_t>(0U));
+
+        state.redo();
+        QCOMPARE(state.getTileCharIndex(0, 0, 0), 11);
+        QCOMPARE(state.getTileCharIndex(0, 0, 1), 12);
+        QCOMPARE(state.charset()[11U * 8U], static_cast<uint8_t>(0xA1U));
+    }
+
+    // 2. Graceful truncation when fewer free slots remain than shared cells.
+    {
+        State state;
+        QVERIFY(state.setTilePropertiesDirect({ QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 256 }));
+        for (int t = 0; t < 255; ++t) {
+            state.setTileCharIndex(t, 0, 0, t, false);
+        }
+        // Only slot 255 is free; Tile 255 shares char 1 with Tile 1.
+        state.setTileCharIndex(255, 0, 0, 1, false);
+        QCOMPARE(state.charUsageCount(255), 0);
+
+        State twoCellState;
+        QVERIFY(twoCellState.setTilePropertiesDirect({ QSize(2, 1), 1, State::TILE_LAYOUT_ARBITRARY, 129 }));
+        for (int t = 0; t < 127; ++t) {
+            twoCellState.setTileCharIndex(t, 0, 0, t * 2, false);
+            twoCellState.setTileCharIndex(t, 1, 0, t * 2 + 1, false);
+        }
+        // Used: 0..253. Free: 254, 255 (2 slots). Tile 127 uses {0, 1} (both shared), Tile 128 uses {2, 254}.
+        twoCellState.setTileCharIndex(127, 0, 0, 0, false);
+        twoCellState.setTileCharIndex(127, 1, 0, 1, false);
+        twoCellState.setTileCharIndex(128, 0, 0, 2, false);
+        twoCellState.setTileCharIndex(128, 1, 0, 254, false);
+        // Now ONLY slot 255 is free, while Tile 127 has 2 shared cells.
+        twoCellState.clearUndoStack();
+        QCOMPARE(twoCellState.tileDetachSharedChars(127), 1);
+        QCOMPARE(twoCellState.getTileCharIndex(127, 0, 0), 255);
+        QCOMPARE(twoCellState.getTileCharIndex(127, 1, 0), 1);
+    }
+
+    // 3. ECM bank bit preservation: {65, 193} both physically slot 1 (banks 1 and 3).
+    {
+        State state;
+        state.resetCharsetBuffer();
+        state.setCharacterModeDirect(State::CHARACTER_MODE_EXTENDED_COLOR);
+        State::CharsetBuffer seeded { };
+        seeded[1U * 8U] = 0x5AU;
+        state.setCharsetBytes(seeded.data(), seeded.size());
+        QVERIFY(state.setTilePropertiesDirect({ QSize(2, 1), 1, State::TILE_LAYOUT_ARBITRARY, 2 }));
+
+        // Mark physical slot 0 used in Tile 1 so free slot must be in 2..63.
+        state.setTileCharIndex(1, 0, 0, 0, false);
+        state.setTileCharIndex(1, 1, 0, 0, false);
+        state.setTileCharIndex(0, 0, 0, 65, false); // bank 1, phys 1
+        state.setTileCharIndex(0, 1, 0, 193, false); // bank 3, phys 1
+        state.clearUndoStack();
+
+        const int detached = state.tileDetachSharedChars(0);
+        QCOMPARE(detached, 1);
+        QCOMPARE(state.getTileCharIndex(0, 0, 0), 65);
+        const int newChar = state.getTileCharIndex(0, 1, 0);
+        QCOMPARE(newChar & 0xC0, 0xC0); // bank 3 preserved!
+        const int freePhys = newChar & 0x3F;
+        QVERIFY(freePhys >= 2 && freePhys < 64);
+        QCOMPARE(state.charset()[static_cast<size_t>(freePhys) * 8U], static_cast<uint8_t>(0x5AU));
+        QVERIFY(!state.hasAliasedSubChars(0));
+
+        state.undo();
+        QCOMPARE(state.getTileCharIndex(0, 1, 0), 193);
+        QCOMPARE(state.charset()[static_cast<size_t>(freePhys) * 8U], static_cast<uint8_t>(0U));
+    }
+}
+
+void TestStateAndCommands::testArbitrarySharedGlyphInvariantsCutClearInvertAndSetCharIndex()
+{
+    State state;
+    state.resetCharsetBuffer();
+    State::CharsetBuffer seeded { };
+    seeded[5U * 8U] = 0xF0U;
+    seeded[6U * 8U] = 0x0FU;
+    seeded[7U * 8U] = 0xAAU;
+    seeded[8U * 8U] = 0x55U;
+    state.setCharsetBytes(seeded.data(), seeded.size());
+    QVERIFY(state.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 50 }));
+
+    // Tile 0: self-aliased {5, 6, 5, 7}.
+    state.setTileCharIndex(0, 0, 0, 5, false);
+    state.setTileCharIndex(0, 1, 0, 6, false);
+    state.setTileCharIndex(0, 0, 1, 5, false);
+    state.setTileCharIndex(0, 1, 1, 7, false);
+
+    // Tile 1: non-self-aliased {5, 6, 7, 8} (shares glyphs with Tile 0).
+    state.setTileCharIndex(1, 0, 0, 5, false);
+    state.setTileCharIndex(1, 1, 0, 6, false);
+    state.setTileCharIndex(1, 0, 1, 7, false);
+    state.setTileCharIndex(1, 1, 1, 8, false);
+
+    // Tile 2: all-identical {5, 5, 5, 5} for invert deduplication.
+    for (int y = 0; y < 2; ++y) {
+        for (int x = 0; x < 2; ++x) {
+            state.setTileCharIndex(2, x, y, 5, false);
+        }
+    }
+
+    // Tile 3: holds char 17 for setCharIndex() preservation test.
+    state.setTileCharIndex(3, 0, 0, 17, false);
+    // Clear tile 5's legacy 1x1 transition seed so only tiles 0..2 reference char 5.
+    state.setTileCharIndex(5, 0, 0, 0, false);
+    state.clearUndoStack();
+
+    // 1. hasAliasedSubChars() & transform guards.
+    QVERIFY(state.hasAliasedSubChars(0));
+    QVERIFY(!state.canRotateTile(0));
+    state.tileFlipHorizontally(0);
+    state.tileFlipVertically(0);
+    state.tileRotate(0);
+    state.tileShiftLeft(0);
+    state.tileShiftRight(0);
+    state.tileShiftUp(0);
+    state.tileShiftDown(0);
+    QCOMPARE(state.undoStack()->count(), 0);
+
+    QVERIFY(!state.hasAliasedSubChars(1));
+    QVERIFY(state.canRotateTile(1));
+    state.tileFlipHorizontally(1);
+    QCOMPARE(state.undoStack()->count(), 1);
+    state.undo();
+    QCOMPARE(state.charset()[5U * 8U], static_cast<uint8_t>(0xF0U));
+
+    // 2. Self-inverse tileInvert() flips glyph 5 once even on {5, 5, 5, 5}.
+    state.clearUndoStack();
+    state.tileInvert(2);
+    QCOMPARE(state.charset()[5U * 8U], static_cast<uint8_t>(0x0FU));
+    state.undo();
+    QCOMPARE(state.charset()[5U * 8U], static_cast<uint8_t>(0xF0U));
+    state.redo();
+    QCOMPARE(state.charset()[5U * 8U], static_cast<uint8_t>(0x0FU));
+    state.undo();
+
+    // 3. Non-destructive tileClear() & CutCommand in Arbitrary mode.
+    state.clearUndoStack();
+    state.tileClear(0);
+    for (int y = 0; y < 2; ++y) {
+        for (int x = 0; x < 2; ++x) {
+            QCOMPARE(state.getTileCharIndex(0, x, y), 0);
+        }
+    }
+    QCOMPARE(state.charset()[5U * 8U], static_cast<uint8_t>(0xF0U));
+    QCOMPARE(state.getTileCharIndex(1, 0, 0), 5);
+    state.undo();
+    QCOMPARE(state.getTileCharIndex(0, 0, 0), 5);
+    QCOMPARE(state.getTileCharIndex(0, 1, 1), 7);
+
+    State::CopyRange tileCut { };
+    tileCut.type = State::CopyRange::TILES;
+    tileCut.offset = 0;
+    tileCut.blockSize = 1;
+    tileCut.count = 1;
+    tileCut.tileProperties = state.tileProperties();
+    state.cut(tileCut);
+    QCOMPARE(state.getTileCharIndex(0, 0, 0), 0);
+    QCOMPARE(state.getTileCharIndex(0, 1, 1), 0);
+    QCOMPARE(state.charset()[5U * 8U], static_cast<uint8_t>(0xF0U));
+    state.undo();
+    QCOMPARE(state.getTileCharIndex(0, 0, 0), 5);
+    QCOMPARE(state.getTileCharIndex(0, 1, 1), 7);
+    state.redo();
+    QCOMPARE(state.getTileCharIndex(0, 0, 0), 0);
+    state.undo();
+
+    // 4. setCharIndex() preserves _tileIndex in Arbitrary mode, syncs in Formulaic mode.
+    state.setTileIndex(42);
+    state.setCharIndex(17);
+    QCOMPARE(state.getCharIndex(), 17);
+    QCOMPARE(state.getTileIndex(), 42);
+
+    // 5. tilesReferencingChar(), charUsageCount(), exportTileColorsByteCount(), suffix & ActiveDocumentRelay.
+    QCOMPARE(state.tilesReferencingChar(5), (std::vector<int> { 0, 1, 2 }));
+    QCOMPARE(state.charUsageCount(5), 7); // 2 in tile 0 + 1 in tile 1 + 4 in tile 2
+    QCOMPARE(state.exportTileColorsByteCount(), static_cast<size_t>(50));
+    QCOMPARE(
+        State::filenameFixSuffix(QStringLiteral("level.raw"), State::EXPORT_FEATURE_TILES),
+        QStringLiteral("level-tiles.raw"));
+    QCOMPARE(
+        State::filenameFixSuffix(QStringLiteral("level-tiles.bin"), State::EXPORT_FEATURE_MAP),
+        QStringLiteral("level-map.bin"));
+    QCOMPARE(
+        State::filenameFixSuffix(QStringLiteral("my-tile.raw"), State::EXPORT_FEATURE_TILES),
+        QStringLiteral("my-tile-tiles.raw"));
+
+    ActiveDocumentRelay relay;
+    State inactive;
+    QVERIFY(inactive.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 4 }));
+    relay.setActiveState(&state);
+    QSignalSpy spyRelay(&relay, &ActiveDocumentRelay::tileCompositionUpdated);
+    inactive.setTileCharIndex(0, 0, 0, 99, false);
+    QCOMPARE(spyRelay.count(), 0);
+    state.setTileCharIndex(4, 0, 0, 88, false);
+    QCOMPARE(spyRelay.count(), 1);
+    QCOMPARE(spyRelay.first().at(0).toInt(), 4);
+
+    // 6. copyState() increments _tileTableRevision; reset() clears _tileTable and resets ExportProperties.
+    State dst;
+    dst.copyState(state);
+    QCOMPARE(dst.tileTable(), state.tileTable());
+    QVERIFY(dst.tileTableRevision() != state.tileTableRevision());
+
+    dst.reset();
+    QVERIFY(!dst.isArbitraryTileLayout());
+    QVERIFY(dst.tileTable().empty());
+    QCOMPARE(dst.tileProperties().size, QSize(1, 1));
+    QCOMPARE(dst.exportProperties().addresses[3], static_cast<uint16_t>(0x4800U));
+    QCOMPARE(dst.exportProperties().mapWidth, State::MapExportWidth::kAuto);
+    QCOMPARE(dst.exportTileColorsByteCount(), static_cast<size_t>(State::kLegacyTileColorsCount));
+
+    // Contrast: Formulaic setCharIndex() continues syncing _tileIndex.
+    QVERIFY(dst.setTilePropertiesDirect({ QSize(2, 2), 1 }));
+    dst.setTileIndex(0);
+    dst.setCharIndex(12);
+    QCOMPARE(dst.getTileIndex(), 3);
+}
+
+void TestStateAndCommands::testMap16BitOperations256To1023()
+{
+    State state(QString(), QSize(16, 16));
+    QVERIFY(state.setTilePropertiesDirect(
+        { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, State::kMaxArbitraryTiles }));
+    QVERIFY(state.replaceMap(QSize(16, 16), State::MapBuffer(256U, 300U)));
+    state.clearUndoStack();
+
+    // Build a 1023 wall enclosure around (0..3, 0..3) leaving (1,1) and (2,2) at 300.
+    for (int x = 0; x <= 4; ++x) {
+        state.mapPaint(QPoint(x, 4), 1023, false);
+    }
+    for (int y = 0; y <= 4; ++y) {
+        state.mapPaint(QPoint(4, y), 1023, false);
+    }
+    QCOMPARE(state.getTileIndexFromMap(QPoint(4, 4)), 1023);
+    QCOMPARE(state.getTileIndexFromMap(QPoint(1, 1)), 300);
+
+    // Flood-fill interior (1, 1) from 300 -> 777 without crossing 1023 wall.
+    state.mapFill(QPoint(1, 1), 777);
+    QCOMPARE(state.getTileIndexFromMap(QPoint(0, 0)), 777);
+    QCOMPARE(state.getTileIndexFromMap(QPoint(3, 3)), 777);
+    QCOMPARE(state.getTileIndexFromMap(QPoint(4, 4)), 1023);
+    QCOMPARE(state.getTileIndexFromMap(QPoint(5, 5)), 300);
+
+    state.undo();
+    QCOMPARE(state.getTileIndexFromMap(QPoint(0, 0)), 300);
+    state.redo();
+    QCOMPARE(state.getTileIndexFromMap(QPoint(0, 0)), 777);
+
+    // mapFillRect with 900.
+    state.mapFillRect(QRect(6, 6, 3, 3), 900);
+    QCOMPARE(state.getTileIndexFromMap(QPoint(6, 6)), 900);
+    QCOMPARE(state.getTileIndexFromMap(QPoint(8, 8)), 900);
+    state.undo();
+    QCOMPARE(state.getTileIndexFromMap(QPoint(6, 6)), 300);
+
+    // mapClear(500).
+    state.mapClear(500);
+    for (const uint16_t cell : state.map()) {
+        QCOMPARE(cell, static_cast<uint16_t>(500U));
+    }
+    state.undo();
+    QCOMPARE(state.getTileIndexFromMap(QPoint(4, 4)), 1023);
+
+    // setMapSize grow & shrink preserving 16-bit indices > 255.
+    state.setMapSize(QSize(20, 20));
+    QCOMPARE(state.getTileIndexFromMap(QPoint(4, 4)), 1023);
+    QCOMPARE(state.getTileIndexFromMap(QPoint(0, 0)), 777);
+    QCOMPARE(state.getTileIndexFromMap(QPoint(19, 19)), 0);
+    state.setMapSize(QSize(5, 5));
+    QCOMPARE(state.getTileIndexFromMap(QPoint(4, 4)), 1023);
+    state.undo();
+    QCOMPARE(state.mapSize(), QSize(20, 20));
+    state.undo();
+    QCOMPARE(state.mapSize(), QSize(16, 16));
+    QCOMPARE(state.getTileIndexFromMap(QPoint(4, 4)), 1023);
+}
+
+void TestStateAndCommands::testTileAtlasCache1024TilesAndReverseCharInvalidation()
+{
+    const int savedPalette = Palette::activePalette();
+    Palette::setActivePalette(Palette::PEPTO);
+
+    State state;
+    state.resetCharsetBuffer();
+    state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+    state.setPenColorDirect(State::PEN_BACKGROUND, 0U); // Black
+    state.setPenColorDirect(State::PEN_FOREGROUND, 1U); // White
+
+    TileAtlasCache cache;
+
+    // 1. 300 2x2 Arbitrary tiles -> columns() == 32, rows = ceil(300 / 32) = 10 -> 512 x 160 px.
+    QVERIFY(state.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 300 }));
+    cache.sync(state);
+    QCOMPARE(cache.columns(), 32);
+    QCOMPARE(cache.atlasImage().size(), QSize(32 * 16, 10 * 16));
+    QCOMPARE(cache.lastSyncedTileCount(), 300);
+
+    const QRect rect0_300 = cache.sourceRectForTile(0);
+    const QRect rect299_300 = cache.sourceRectForTile(299);
+    QVERIFY(cache.atlasImage().rect().contains(rect0_300));
+    QVERIFY(cache.atlasImage().rect().contains(rect299_300));
+    QVERIFY(!rect0_300.intersects(rect299_300));
+
+    // 2. 1,024 2x2 Arbitrary tiles -> columns() == 32, rows = 32 -> 512 x 512 px.
+    QVERIFY(state.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, State::kMaxArbitraryTiles }));
+    cache.sync(state);
+    QCOMPARE(cache.columns(), 32);
+    QCOMPARE(cache.atlasImage().size(), QSize(32 * 16, 32 * 16));
+    QCOMPARE(cache.lastSyncedTileCount(), State::kMaxArbitraryTiles);
+
+    const QRect rect0 = cache.sourceRectForTile(0);
+    const QRect rect299 = cache.sourceRectForTile(299);
+    const QRect rect1023 = cache.sourceRectForTile(1023);
+    QVERIFY(cache.atlasImage().rect().contains(rect0));
+    QVERIFY(cache.atlasImage().rect().contains(rect299));
+    QVERIFY(cache.atlasImage().rect().contains(rect1023));
+    QVERIFY(!rect0.intersects(rect299));
+    QVERIFY(!rect299.intersects(rect1023));
+    QVERIFY(!rect0.intersects(rect1023));
+
+    // 3. Assign char 42 to tiles {3, 150, 299}, leave tile 4 referencing char 10 only.
+    for (int t = 0; t < State::kMaxArbitraryTiles; ++t) {
+        state.setTileCharIndex(t, 0, 0, 0, false);
+        state.setTileCharIndex(t, 1, 0, 0, false);
+        state.setTileCharIndex(t, 0, 1, 0, false);
+        state.setTileCharIndex(t, 1, 1, 0, false);
+    }
+    state.setTileCharIndex(3, 0, 0, 42, false);
+    state.setTileCharIndex(150, 0, 0, 42, false);
+    state.setTileCharIndex(299, 0, 0, 42, false);
+    state.setTileCharIndex(4, 0, 0, 10, false);
+
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+    cache.sync(state);
+    const QImage& layer2 = cache.atlasImageForColor(state, 2); // Red
+    QCOMPARE(layer2.pixelColor(cache.sourceRectForTile(3).topLeft()), Palette::getColor(0));
+
+    // Paint pixel (0, 0) of char 42 via tile 3 and mark ONLY char 42 dirty.
+    state.tilePaint(3, QPoint(0, 0), State::PEN_FOREGROUND, false);
+    cache.markTilesDirtyForChars(42, 1, state);
+    cache.sync(state);
+    QCOMPARE(cache.lastSyncedTileCount(), 3);
+
+    for (const int tileIdx : { 3, 150, 299 }) {
+        const QRect r = cache.sourceRectForTile(tileIdx);
+        QCOMPARE(cache.atlasImage().pixelColor(r.topLeft()), Palette::getColor(1));
+        QCOMPARE(cache.atlasImageForColor(state, 2).pixelColor(r.topLeft()), Palette::getColor(2));
+    }
+    const QRect r4 = cache.sourceRectForTile(4);
+    QCOMPARE(cache.atlasImage().pixelColor(r4.topLeft()), Palette::getColor(0));
+    QCOMPARE(cache.atlasImageForColor(state, 2).pixelColor(r4.topLeft()), Palette::getColor(0));
+
+    // 4. Stale _cachedTileTableRevision check: add char 42 to tile 7 without calling sync() first,
+    //    then call markTilesDirtyForChars(42, 1, state) -> must rebuild _charToTiles and include tile 7.
+    state.setTileCharIndex(7, 0, 0, 42, false);
+    state.tilePaint(7, QPoint(1, 0), State::PEN_FOREGROUND, false);
+    cache.markTilesDirtyForChars(42, 1, state);
+    cache.sync(state);
+    QCOMPARE(cache.lastSyncedTileCount(), 4);
+    QCOMPARE(cache.atlasImage().pixelColor(cache.sourceRectForTile(7).topLeft() + QPoint(1, 0)), Palette::getColor(1));
+    QCOMPARE(cache.atlasImageForColor(state, 2).pixelColor(cache.sourceRectForTile(7).topLeft() + QPoint(1, 0)), Palette::getColor(2));
+
+    Palette::setActivePalette(savedPalette);
 }
 
 QTEST_GUILESS_MAIN(TestStateAndCommands)

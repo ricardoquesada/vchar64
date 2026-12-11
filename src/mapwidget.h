@@ -77,6 +77,7 @@ public slots:
     /** @brief Switches the observed `State` document (or `nullptr`) and invalidates `_atlasCache`. */
     void setActiveState(State* state);
     void onTilePropertiesUpdated();
+    void onTileCompositionUpdated(int tileIndex);
     void onMapSizeUpdated();
     /** @brief Clears transient drag/selection state and repaints for `mapIndex` without invalidating `_atlasCache`. */
     void onMapIndexUpdated(int mapIndex);

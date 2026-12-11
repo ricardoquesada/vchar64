@@ -69,7 +69,10 @@ using C64ScreenBuffer = std::array<uint8_t, kC64ScreenBytes>;
 [[nodiscard]] C64ScreenBuffer buildC64PreviewScreen(const State::TileProperties& props) noexcept;
 
 /**
- * @brief Convenience overload extracting `TileProperties` from `state`.
+ * @brief Builds a bounds-checked 1,000-byte (40 x 25) C64 Screen RAM buffer from `state`.
+ *
+ * Supports both `TILE_LAYOUT_FORMULA` and `TILE_LAYOUT_ARBITRARY` (`state.maxTiles()` up to
+ * `1,024` tiles via `state.getTileCharIndex()`), stopping cleanly at the row-24 fit guard.
  */
 [[nodiscard]] C64ScreenBuffer buildC64PreviewScreen(const State& state) noexcept;
 

@@ -20,13 +20,15 @@ limitations under the License.
  * @file tileatlascache.h
  * @brief Dirty-tracked contiguous `QImage` tile sheet cache for O(1) viewport blitting.
  *
- * Replaces legacy `QImage* _tileImages[256]` arrays (which previously reallocated and
- * re-rasterized 256 heap `QImage`s on every `MapWidget::paintEvent`) with a single
- * `QImage::Format_ARGB32_Premultiplied` sprite sheet backed by a 256-bit dirty set.
+ * Replaces legacy per-tile `QImage` arrays with a single
+ * `QImage::Format_ARGB32_Premultiplied` sprite sheet backed by a 1,024-bit dirty set
+ * and a reverse `char -> tiles` lookup index (`_charToTiles`).
  */
 
 #include <array>
 #include <bitset>
+#include <cstdint>
+#include <vector>
 
 #include <QImage>
 #include <QRect>
@@ -35,23 +37,34 @@ limitations under the License.
 #include "state.h"
 
 /**
- * @brief Dirty-tracked 16-column `QImage` tile sheet cache for headless and UI tile rendering.
+ * @brief Dirty-tracked `QImage` tile sheet cache (`16` or `32` columns) for headless and UI tile rendering.
  *
- * Automatically invalidates all 256 tile slots whenever the bound `const State*` pointer
- * (MDI active-document switch), global `Palette::activePalette()`, tile dimensions or
- * interleaving, or global VIC-II color/mode registers change.
+ * Automatically invalidates all tile slots (up to `kMaxTiles = 1024`) whenever the bound
+ * `const State*` pointer (MDI active-document switch), global `Palette::activePalette()`,
+ * tile dimensions, layout mode, tile count, interleaving, or global VIC-II color/mode
+ * registers change.
  */
 class TileAtlasCache {
 public:
-    static constexpr int kColumns = 16;
-    static constexpr int kMaxTiles = 256;
+    static constexpr int kMaxTiles = State::kMaxArbitraryTiles;
 
     TileAtlasCache() = default;
 
-    /** @brief Marks a single tile slot (`0..255`) for re-rasterization on the next `sync()`. */
+    /** @brief Marks a single tile slot (`0..kMaxTiles - 1`) for re-rasterization on the next `sync()`. */
     void markTileDirty(int tileIndex) noexcept;
 
-    /** @brief Marks all 256 tile slots dirty after bulk charset, color, or mode updates. */
+    /** @brief Marks every tile referencing `effectiveChar` dirty using the cached reverse index. */
+    void markCharDirty(int effectiveChar) noexcept;
+
+    /**
+     * @brief Marks all tiles referencing any character in `[firstChar, firstChar + charCount)` dirty.
+     *
+     * Rebuilds `_charToTiles` if `_cachedTileTableRevision != state.tileTableRevision()` before
+     * resolving dirty tile indices, or falls back to `markAllDirty()` if unbound/all-dirty.
+     */
+    void markTilesDirtyForChars(int firstChar, int charCount, const State& state) noexcept;
+
+    /** @brief Marks all tile slots dirty after bulk charset, color, or mode updates. */
     void markAllDirty() noexcept;
 
     /**
@@ -81,6 +94,12 @@ public:
      */
     [[nodiscard]] QRect sourceRectForTile(int tileIndex) const noexcept;
 
+    /** @brief Returns the active atlas grid column count (`16` for `<= 256` tiles, `32` for `> 256` tiles). */
+    [[nodiscard]] int columns() const noexcept
+    {
+        return _columns;
+    }
+
     /** @brief Returns `true` if `tileIndex` is scheduled for re-rasterization on the next `sync()`. */
     [[nodiscard]] bool isTileDirty(int tileIndex) const noexcept;
 
@@ -94,13 +113,40 @@ public:
     }
 
 private:
+    struct AtlasContext {
+        const State* state = nullptr;
+        int paletteIndex = -1;
+        QSize tileSize { 0, 0 };
+        int interleaved = 0;
+        State::TileLayoutMode layoutMode = State::TILE_LAYOUT_FORMULA;
+        int tileCount = 0;
+        State::CharacterMode characterMode = State::CHARACTER_MODE_HIRES;
+        State::ForegroundColorMode fgMode = State::FOREGROUND_COLOR_GLOBAL;
+        int bgColor = -1;
+        int mc1Color = -1;
+        int mc2Color = -1;
+        int bg3Color = -1;
+        int globalFgColor = -1;
+
+        [[nodiscard]] bool operator==(const AtlasContext&) const = default;
+    };
+
     struct ColorLayer {
         QImage atlas;
         std::bitset<kMaxTiles> dirty_tiles { };
         bool initialized = false;
     };
 
+    [[nodiscard]] static AtlasContext captureAtlasContext(const State& state) noexcept;
+    [[nodiscard]] static bool hasSharedContextChanged(
+        const AtlasContext& cached,
+        const AtlasContext& current) noexcept;
+    [[nodiscard]] static bool hasGlobalForegroundChanged(
+        const AtlasContext& cached,
+        const AtlasContext& current) noexcept;
+
     [[nodiscard]] bool hasContextChanged(const State& state) const noexcept;
+    void rebuildReverseIndex(const State& state);
     void clearColorLayers() noexcept;
     void rasterizeTile(
         const State& state,
@@ -108,26 +154,19 @@ private:
         int tileIndex,
         int tw,
         int th,
-        int interleaved,
         int forcedForegroundColor = -1);
 
     QImage _atlas;
     std::array<ColorLayer, 16> _colorLayers { };
     std::bitset<kMaxTiles> _dirtyTiles { };
+    std::bitset<kMaxTiles> _tilesToExpandChars { };
+    std::array<std::vector<uint16_t>, 256> _charToTiles { };
     bool _allDirty = true;
 
-    const State* _cachedState = nullptr;
-    int _cachedPaletteIndex = -1;
-    QSize _cachedTileSize { 0, 0 };
-    int _cachedInterleaved = 0;
-    State::CharacterMode _cachedCharacterMode = State::CHARACTER_MODE_HIRES;
-    State::ForegroundColorMode _cachedFgMode = State::FOREGROUND_COLOR_GLOBAL;
-    int _cachedBgColor = -1;
-    int _cachedMc1Color = -1;
-    int _cachedMc2Color = -1;
-    int _cachedBg3Color = -1;
-    int _cachedGlobalFgColor = -1;
+    AtlasContext _cachedContext { };
+    uint64_t _cachedTileTableRevision = 0ULL;
 
+    int _columns = 16;
     int _maxTiles = kMaxTiles;
     int _tilePixelWidth = 8;
     int _tilePixelHeight = 8;

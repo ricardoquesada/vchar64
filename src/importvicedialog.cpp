@@ -310,11 +310,11 @@ void ImportVICEDialog::on_spinBoxScreenRAM_valueChanged(int address)
     }
 
     const uint8_t* screen_base = _memoryRAM.data() + static_cast<size_t>(address);
-    std::vector<uint8_t> map_cells(screen_base, screen_base + (40 * 25));
+    State::MapBuffer map_cells(screen_base, screen_base + (40 * 25));
     // Populate both exact `$D800` per-cell colors and reverse-scanned guessed
     // tile colors so switching between `One Per Char` and `One Per Tile` previews
     // updates immediately without re-reading RAM.
-    std::vector<uint8_t> color_cells(40 * 25, State::TILE_COLORS_DEFAULT);
+    State::ColorMapBuffer color_cells(40 * 25, State::TILE_COLORS_DEFAULT);
     for (size_t offset = 0U; offset < color_cells.size(); ++offset) {
         color_cells[offset] = static_cast<uint8_t>(_colorRAM[offset] & 0x0FU);
     }
@@ -327,7 +327,7 @@ void ImportVICEDialog::on_spinBoxScreenRAM_valueChanged(int address)
     for (int cell_index = 40 * 25 - 1; cell_index >= 0; --cell_index) {
         const size_t offset = static_cast<size_t>(cell_index);
         const uint8_t tile_color = static_cast<uint8_t>(_colorRAM[offset] & 0x0FU);
-        const uint8_t tile_index = map_buffer[offset];
+        const int tile_index = static_cast<int>(map_buffer[offset]);
         _previewState->setTileColorDirect(tile_index, tile_color);
     }
 

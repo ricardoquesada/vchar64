@@ -258,6 +258,12 @@ BigCharWidget* MainWindow::adoptDocument(std::unique_ptr<State> state)
             &State::tilePropertiesUpdated,
             bigchar_widget,
             &BigCharWidget::onTilePropertiesUpdated));
+    connections.push_back(
+        connect(
+            raw_state,
+            &State::tileCompositionUpdated,
+            bigchar_widget,
+            &BigCharWidget::onTileCompositionUpdated));
     connections.push_back(connect(raw_state, &State::tileUpdated, bigchar_widget, &BigCharWidget::onTileUpdated));
     connections.push_back(
         connect(raw_state, &State::charsetUpdated, bigchar_widget, &BigCharWidget::onCharsetUpdated));
@@ -618,6 +624,8 @@ void MainWindow::onActiveStateChanged(State* state)
         }
         updateUndoRedoActions(nullptr);
         updateTileTransformActions(nullptr);
+        updateTileCompositionActions(nullptr);
+        syncEditModeAction(nullptr);
         setWindowFilePath(QString());
         updateMenus();
         updateWindowModifiedFlag();
@@ -630,6 +638,7 @@ void MainWindow::onActiveStateChanged(State* state)
     syncPenSelectionControls(state);
     documentWasModified();
     updateMenus();
+    syncEditModeAction(getState());
 }
 
 void MainWindow::onCharIndexUpdated(int char_index)
@@ -651,16 +660,22 @@ void MainWindow::onCharIndexUpdated(int char_index)
         _labelCharIdx->setText(tr("Char: %1").arg(vchar64::formatIndexDecHex(char_index)));
     }
 
-    const int tile_index = state->getTileIndexFromCharIndex(char_index);
-    _labelTileIdx->setText(tr("Tile: %1").arg(vchar64::formatIndexDecHex(tile_index)));
+    if (!state->isArbitraryTileLayout()) {
+        const int tile_index = state->getTileIndexFromCharIndex(char_index);
+        _labelTileIdx->setText(tr("Tile: %1").arg(vchar64::formatIndexDecHex(tile_index)));
+    }
 }
 
 void MainWindow::onTileIndexUpdated(int tile_index)
 {
     const State* const state = getState();
-    const QSignalBlocker blocker(_ui->spinBox_tileIndex);
-    _ui->spinBox_tileIndex->setValue(tile_index);
+    {
+        const QSignalBlocker blocker(_ui->spinBox_tileIndex);
+        _ui->spinBox_tileIndex->setValue(tile_index);
+    }
+    _labelTileIdx->setText(tr("Tile: %1").arg(vchar64::formatIndexDecHex(tile_index)));
     updateTileTransformActions(state);
+    updateTileCompositionActions(state);
 }
 
 void MainWindow::onMapIndexUpdated(int map_index)
@@ -758,15 +773,29 @@ void MainWindow::onTilePropertiesUpdated()
     const State* const state = getState();
     if (state == nullptr) {
         updateTileTransformActions(nullptr);
+        updateTileCompositionActions(nullptr);
+        syncEditModeAction(nullptr);
         return;
     }
 
-    const QSize tile_size = state->getTileProperties().size;
-    const int tile_width = std::max(1, tile_size.width());
-    const int tile_height = std::max(1, tile_size.height());
-    _ui->spinBox_tileIndex->setMaximum(std::max(0, (256 / (tile_width * tile_height)) - 1));
+    {
+        const QSignalBlocker blocker(_ui->spinBox_tileIndex);
+        _ui->spinBox_tileIndex->setMaximum(std::max(0, state->maxTiles() - 1));
+        _ui->spinBox_tileIndex->setValue(
+            std::clamp(state->getTileIndex(), 0, std::max(0, state->maxTiles() - 1)));
+    }
 
     updateTileTransformActions(state);
+    updateTileCompositionActions(state);
+    syncEditModeAction(state);
+}
+
+void MainWindow::onTileCompositionUpdated(int tile_index)
+{
+    Q_UNUSED(tile_index)
+    const State* const state = getState();
+    updateTileTransformActions(state);
+    updateTileCompositionActions(state);
 }
 
 bool MainWindow::openFile(const QString& file_name)
@@ -886,6 +915,7 @@ void MainWindow::onSubWindowActivated(QMdiSubWindow* subwindow)
     }
 
     updateMenus();
+    syncEditModeAction(getState());
 }
 
 void MainWindow::onSpinBoxValueChanged(int tile_index)
@@ -968,6 +998,7 @@ MainWindow::MainWindow(QWidget* parent)
     _ui->mapWidget->installEventFilter(this);
 
     updateMenus();
+    syncEditModeAction(getState());
 }
 
 MainWindow::~MainWindow()
@@ -1229,6 +1260,17 @@ void MainWindow::wireActiveDocumentRelay()
         &ActiveDocumentRelay::tilePropertiesUpdated,
         _ui->charsetWidget,
         &CharsetWidget::onTilePropertiesUpdated);
+    connect(relay, &ActiveDocumentRelay::tileCompositionUpdated, this, &MainWindow::onTileCompositionUpdated);
+    connect(
+        relay,
+        &ActiveDocumentRelay::tileCompositionUpdated,
+        _ui->tilesetWidget,
+        &TilesetWidget::onTileCompositionUpdated);
+    connect(
+        relay,
+        &ActiveDocumentRelay::tileCompositionUpdated,
+        _ui->mapWidget,
+        &MapWidget::onTileCompositionUpdated);
 
     connect(relay, &ActiveDocumentRelay::mapSizeUpdated, _ui->mapWidget, &MapWidget::onMapSizeUpdated);
     connect(relay, &ActiveDocumentRelay::mapSizeUpdated, this, &MainWindow::onMapSizeUpdated);
@@ -1721,7 +1763,7 @@ void MainWindow::updateTileTransformActions(const State* state)
         action->setEnabled(can_spatial_transform);
     }
 
-    const QString aliased_tip = tr("Disabled: tile shares aliased glyphs in Extended Color Mode");
+    const QString aliased_tip = tr("Disabled: tile reuses the same character in multiple cells");
     if (can_rotate) {
         SetActionTips(_ui->actionRotate, tr("Rotate Character 90 degrees"));
     } else if (has_aliased_sub_chars) {
@@ -1746,6 +1788,30 @@ void MainWindow::updateTileTransformActions(const State* state)
             SetActionTips(action, aliased_tip);
         }
     }
+}
+
+void MainWindow::updateTileCompositionActions(const State* state)
+{
+    const bool is_arbitrary = (state != nullptr) && state->isArbitraryTileLayout();
+    const int tile_count = (state != nullptr) ? state->maxTiles() : 0;
+
+    _ui->actionAdd_Tile->setEnabled(is_arbitrary && tile_count < State::kMaxArbitraryTiles);
+    _ui->actionDuplicate_Tile->setEnabled(is_arbitrary && tile_count < State::kMaxArbitraryTiles);
+    _ui->actionDelete_Tile->setEnabled(is_arbitrary && tile_count > 1);
+    _ui->actionDetach_Shared_Chars->setEnabled(is_arbitrary);
+}
+
+void MainWindow::syncEditModeAction(const State* state)
+{
+    const QSignalBlocker blocker(_ui->actionEditMode_Compose);
+    const bool is_arbitrary = (state != nullptr) && state->isArbitraryTileLayout();
+    BigCharWidget* const editor = getBigcharWidget();
+    if (!is_arbitrary && editor != nullptr && editor->editMode() != BigCharWidget::PIXEL_PAINT_MODE) {
+        editor->setEditMode(BigCharWidget::PIXEL_PAINT_MODE);
+    }
+    _ui->actionEditMode_Compose->setEnabled(is_arbitrary);
+    _ui->actionEditMode_Compose->setChecked(
+        is_arbitrary && editor != nullptr && editor->editMode() == BigCharWidget::TILE_COMPOSE_MODE);
 }
 
 void MainWindow::activatePalette(int palette_index)
@@ -1821,6 +1887,12 @@ void MainWindow::updateMenus()
     updateUndoRedoActions(getState());
     if (!has_documents) {
         updateTileTransformActions(nullptr);
+        updateTileCompositionActions(nullptr);
+        syncEditModeAction(nullptr);
+    } else {
+        const State* const active_state = getState();
+        updateTileCompositionActions(active_state);
+        syncEditModeAction(active_state);
     }
     syncMapTabs();
     updateMapActions();
@@ -2352,24 +2424,19 @@ void MainWindow::on_actionPaste_triggered()
         if (payload.mapCells.empty()) {
             return;
         }
-        state->paste(
-            _ui->mapWidget->getCursorPos(),
-            range,
-            payload.mapCells.data(),
-            payload.mapColors.empty() ? nullptr : payload.mapColors.data());
+        state->paste(_ui->mapWidget->getCursorPos(), payload);
         return;
     }
 
-    std::array<uint8_t, State::CHAR_BUFFER_SIZE + State::TILE_COLORS_BUFFER_SIZE> combined_buffer { };
-    std::copy(payload.charset.begin(), payload.charset.end(), combined_buffer.begin());
-    std::copy(
-        payload.tileColors.begin(),
-        payload.tileColors.end(),
-        combined_buffer.begin() + State::CHAR_BUFFER_SIZE);
+    if (range.type == State::CopyRange::TILES) {
+        state->paste(state->getTileIndex(), payload);
+        return;
+    }
+
     const int paste_char_pos = (_lastFocusedEditorWidget == _ui->charsetWidget)
         ? _ui->charsetWidget->getCursorPos()
         : state->getCharIndex();
-    state->paste(paste_char_pos, range, combined_buffer.data());
+    state->paste(paste_char_pos, payload);
 }
 
 void MainWindow::on_actionReportBug_triggered()
@@ -2444,6 +2511,54 @@ void MainWindow::on_actionTilesProperties_triggered()
     if (State* const state = getState()) {
         TilePropertiesDialog dialog(state, this);
         dialog.exec();
+    }
+}
+
+void MainWindow::on_actionEditMode_Compose_toggled(bool checked)
+{
+    const State* const state = getState();
+    BigCharWidget* const editor = getBigcharWidget();
+    if (editor == nullptr) {
+        return;
+    }
+
+    const bool can_compose = (state != nullptr) && state->isArbitraryTileLayout();
+    editor->setEditMode(
+        (checked && can_compose)
+            ? BigCharWidget::TILE_COMPOSE_MODE
+            : BigCharWidget::PIXEL_PAINT_MODE);
+}
+
+void MainWindow::on_actionAdd_Tile_triggered()
+{
+    if (State* const state = getState()) {
+        state->tileAdd();
+    }
+}
+
+void MainWindow::on_actionDuplicate_Tile_triggered()
+{
+    if (State* const state = getState()) {
+        state->tileDuplicate(state->getTileIndex());
+    }
+}
+
+void MainWindow::on_actionDelete_Tile_triggered()
+{
+    if (State* const state = getState()) {
+        state->tileDelete(state->getTileIndex());
+    }
+}
+
+void MainWindow::on_actionDetach_Shared_Chars_triggered()
+{
+    if (State* const state = getState()) {
+        const int detached_count = state->tileDetachSharedChars(state->getTileIndex());
+        if (detached_count > 0) {
+            showMessageOnStatusBar(tr("Detached %1 shared character(s)").arg(detached_count));
+        } else {
+            showMessageOnStatusBar(tr("No shared characters to detach"));
+        }
     }
 }
 

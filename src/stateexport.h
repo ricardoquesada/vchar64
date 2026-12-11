@@ -18,10 +18,10 @@ limitations under the License.
  * @file stateexport.h
  * @brief Headless, atomic (`QSaveFile`) asset exporters for `vchar64_core`.
  *
- * Implements native v5 `.vchar64proj` serialization alongside RAW binary,
- * C64 2-byte load-address `.prg`, 6502 `.byte` assembly, flat ISO C17
- * `const uint8_t[]` (`cc65` / `clang-mos` / `oscar64` compatible), and PNG
- * image writers.
+ * Implements native extended v5 `.vchar64proj` serialization alongside RAW binary,
+ * C64 2-byte load-address `.prg`, 6502 `.byte`/`.word` assembly, flat ISO C17
+ * `const uint8_t[]`/`const uint16_t[]` (`cc65` / `clang-mos` / `oscar64` compatible),
+ * and PNG image writers.
  */
 
 #pragma once
@@ -39,7 +39,7 @@ class State;
 
 /**
  * @brief Headless, atomic (`QSaveFile`) exporters for `.vchar64proj`, RAW,
- *        C64 PRG, 6502 Assembly, ISO C17 `const uint8_t[]`, and PNG images.
+ *        C64 PRG, 6502 Assembly, ISO C17 `uint8_t`/`uint16_t` arrays, and PNG images.
  *
  * Resides in `vchar64_core` with zero `Qt6::Widgets` coupling. Every disk
  * writer validates inputs before touching the filesystem and commits through
@@ -48,14 +48,15 @@ class State;
 class StateExport {
 public:
     /**
-     * @brief Serializes `state` into an unconditional v5 `.vchar64proj` file
-     *        (`32`-byte little-endian header + charset + colors + `1..255` sequential map
+     * @brief Serializes `state` into an unconditional extended v5 `.vchar64proj` file
+     *        (`32`-byte header + `16`-byte `VChar64V5ExtHeader` + charset + colors +
+     *        optional Arbitrary `_tileTable` + `1..255` sequential 8-bit or 16-bit LE map
      *        buffers + `1..255` sequential masked `$D800` color-map buffers).
      *
      * Validates map dimensions, map count (`1..State::kMaxMaps`), aggregate cell budget
-     * (`<= State::kMaxTotalMapCells` per plane), and per-map / per-color-map buffer lengths
-     * before opening `QSaveFile`. Zero-initializes `VChar64Header` so uninitialized stack
-     * bytes never leak into saved project files.
+     * (`<= State::kMaxTotalMapCells` per plane), tile-table size, and per-map / per-color-map
+     * buffer lengths before opening `QSaveFile`. Zero-initializes both headers so uninitialized
+     * stack bytes never leak into saved project files.
      *
      * @return Total bytes written on success, or `ErrorCode` on validation/I/O failure.
      */
@@ -69,6 +70,12 @@ public:
         const uint8_t* buffer,
         size_t bufferSize);
 
+    /** @brief Atomically writes `wordCount` 16-bit little-endian words as a headerless raw binary file. */
+    [[nodiscard]] static vchar64::Result<qint64> saveRaw16(
+        const QString& filename,
+        const uint16_t* buffer,
+        size_t wordCount);
+
     /** @brief Atomically writes a 2-byte little-endian `address` header followed by `bufferSize` payload bytes. */
     [[nodiscard]] static vchar64::Result<qint64> savePRG(
         const QString& filename,
@@ -76,11 +83,25 @@ public:
         size_t bufferSize,
         uint16_t address);
 
+    /** @brief Atomically writes a 2-byte little-endian `address` header followed by `wordCount` 16-bit LE words. */
+    [[nodiscard]] static vchar64::Result<qint64> savePRG16(
+        const QString& filename,
+        const uint16_t* buffer,
+        size_t wordCount,
+        uint16_t address);
+
     /** @brief Atomically writes `buffer` as 16-byte-per-line `.byte $xx,...` 6502 assembly under sanitized `label`. */
     [[nodiscard]] static vchar64::Result<qint64> saveAsm(
         const QString& filename,
         const uint8_t* buffer,
         size_t bufferSize,
+        const QString& label);
+
+    /** @brief Atomically writes `wordCount` 16-bit words as 8-word-per-line `.word $xxxx,...` 6502 assembly. */
+    [[nodiscard]] static vchar64::Result<qint64> saveAsm16(
+        const QString& filename,
+        const uint16_t* buffer,
+        size_t wordCount,
         const QString& label);
 
     /**
@@ -108,6 +129,20 @@ public:
         const QString& filename,
         const uint8_t* buffer,
         size_t bufferSize,
+        const QString& label);
+
+    /** @brief Appends one flat `const uint16_t <id>[<N>] = { ... };` array definition to `out`. */
+    [[nodiscard]] static vchar64::Result<qint64> saveCSection16(
+        QTextStream& out,
+        const uint16_t* buffer,
+        size_t wordCount,
+        const QString& rawIdentifier);
+
+    /** @brief Atomically writes `#include <stdint.h>` and a single `const uint16_t` array to `filename`. */
+    [[nodiscard]] static vchar64::Result<qint64> saveC16(
+        const QString& filename,
+        const uint16_t* buffer,
+        size_t wordCount,
         const QString& label);
 
     /** @brief Atomically encodes `image` as a PNG file via `QSaveFile` (rejects null `QImage` before opening disk). */

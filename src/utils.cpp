@@ -106,12 +106,13 @@ constexpr std::array<uint8_t, 128> kAsciiToPetscii = {
 
 } // namespace
 
-void utilsDrawCharInPainter(
+void utilsDrawCharInPainterForTile(
     const State* state,
     QPainter* painter,
     const QSizeF& pixel_size,
     const QPoint& offset,
     const QPoint& sub_char_origin,
+    int tile_index,
     int char_index)
 {
     if (state == nullptr || painter == nullptr || char_index < 0 || char_index >= 256) {
@@ -119,7 +120,6 @@ void utilsDrawCharInPainter(
     }
 
     const State::CharsetBuffer& charset = state->getCharsetBuffer();
-    const int tile_index = state->getTileIndexFromCharIndex(char_index);
     const bool is_multicolor = state->shouldBeDisplayedInMulticolor2(tile_index);
     const int physical_char = state->effectiveCharIndex(char_index);
 
@@ -153,10 +153,32 @@ void utilsDrawCharInPainter(
     }
 }
 
-void utilsDrawCharInImage(
+void utilsDrawCharInPainter(
+    const State* state,
+    QPainter* painter,
+    const QSizeF& pixel_size,
+    const QPoint& offset,
+    const QPoint& sub_char_origin,
+    int char_index)
+{
+    if (state == nullptr) {
+        return;
+    }
+    utilsDrawCharInPainterForTile(
+        state,
+        painter,
+        pixel_size,
+        offset,
+        sub_char_origin,
+        state->getTileIndexFromCharIndex(char_index),
+        char_index);
+}
+
+void utilsDrawCharInImageForTile(
     const State* state,
     QImage* image,
     const QPoint& offset,
+    int tile_index,
     int char_index)
 {
     if (state == nullptr || image == nullptr || char_index < 0 || char_index >= 256) {
@@ -164,7 +186,6 @@ void utilsDrawCharInImage(
     }
 
     const State::CharsetBuffer& charset = state->getCharsetBuffer();
-    const int tile_index = state->getTileIndexFromCharIndex(char_index);
     const bool is_multicolor = state->shouldBeDisplayedInMulticolor2(tile_index);
     const int physical_char = state->effectiveCharIndex(char_index);
 
@@ -194,6 +215,23 @@ void utilsDrawCharInImage(
             }
         }
     }
+}
+
+void utilsDrawCharInImage(
+    const State* state,
+    QImage* image,
+    const QPoint& offset,
+    int char_index)
+{
+    if (state == nullptr) {
+        return;
+    }
+    utilsDrawCharInImageForTile(
+        state,
+        image,
+        offset,
+        state->getTileIndexFromCharIndex(char_index),
+        char_index);
 }
 
 quint8 utilsAsciiToScreenCode(const State* state, quint8 ascii)

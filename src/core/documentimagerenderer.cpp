@@ -128,7 +128,8 @@ void DrawCharToImage(
 }
 
 // Rasterizes all `tile_width x tile_height` sub-characters of `tile_index` into `image`
-// starting at pixel coordinates `(dest_pixel_x, dest_pixel_y)`.
+// starting at pixel coordinates `(dest_pixel_x, dest_pixel_y)`, resolving each
+// sub-cell through `state.getTileCharIndex()`.
 void DrawTileToImage(
     const State& state,
     QImage& image,
@@ -137,26 +138,22 @@ void DrawTileToImage(
     int tile_index,
     int tile_width,
     int tile_height,
-    int interleaved,
     bool transparent_background,
     int forced_foreground_color = -1)
 {
-    int char_index = (interleaved == 1) ? (tile_index * tile_width * tile_height) : tile_index;
-    const int sub_char_count = tile_width * tile_height;
-
-    for (int sub_index = 0; sub_index < sub_char_count; ++sub_index) {
-        const int sub_x = (sub_index % tile_width) * 8;
-        const int sub_y = (sub_index / tile_width) * 8;
-        DrawCharToImage(
-            state,
-            image,
-            dest_pixel_x + sub_x,
-            dest_pixel_y + sub_y,
-            char_index,
-            tile_index,
-            transparent_background,
-            forced_foreground_color);
-        char_index += interleaved;
+    for (int sub_y_idx = 0; sub_y_idx < tile_height; ++sub_y_idx) {
+        for (int sub_x_idx = 0; sub_x_idx < tile_width; ++sub_x_idx) {
+            const int char_index = state.getTileCharIndex(tile_index, sub_x_idx, sub_y_idx);
+            DrawCharToImage(
+                state,
+                image,
+                dest_pixel_x + sub_x_idx * 8,
+                dest_pixel_y + sub_y_idx * 8,
+                char_index,
+                tile_index,
+                transparent_background,
+                forced_foreground_color);
+        }
     }
 }
 
@@ -186,10 +183,9 @@ QImage DocumentImageRenderer::renderTileset(const State& state, bool transparent
     const State::TileProperties tile_props = state.getTileProperties();
     const int tile_width = std::clamp(tile_props.size.width(), 1, State::MAX_TILE_WIDTH);
     const int tile_height = std::clamp(tile_props.size.height(), 1, State::MAX_TILE_HEIGHT);
-    const int interleaved = std::clamp(tile_props.interleaved, 1, 256);
 
     const int tile_columns = std::max(1, kBaseCharColumns / tile_width);
-    const int max_tiles = std::max(1, 256 / (tile_width * tile_height));
+    const int max_tiles = std::max(1, state.maxTiles());
     const int tile_rows = std::max(1, (max_tiles + tile_columns - 1) / tile_columns);
 
     QImage image(tile_columns * tile_width * 8, tile_rows * tile_height * 8, QImage::Format_ARGB32);
@@ -206,7 +202,6 @@ QImage DocumentImageRenderer::renderTileset(const State& state, bool transparent
             tile_index,
             tile_width,
             tile_height,
-            interleaved,
             transparent_background);
     }
     return image;
@@ -221,7 +216,6 @@ QImage DocumentImageRenderer::renderMap(const State& state, int map_index, bool 
     const State::TileProperties tile_props = state.getTileProperties();
     const int tile_width = std::clamp(tile_props.size.width(), 1, State::MAX_TILE_WIDTH);
     const int tile_height = std::clamp(tile_props.size.height(), 1, State::MAX_TILE_HEIGHT);
-    const int interleaved = std::clamp(tile_props.interleaved, 1, 256);
     const int tile_pixel_width = tile_width * 8;
     const int tile_pixel_height = tile_height * 8;
 
@@ -246,7 +240,6 @@ QImage DocumentImageRenderer::renderMap(const State& state, int map_index, bool 
                 tile_index,
                 tile_width,
                 tile_height,
-                interleaved,
                 transparent_background,
                 forced_foreground);
         }

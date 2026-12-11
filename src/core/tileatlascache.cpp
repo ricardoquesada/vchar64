@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// CPU scanline rasterizer for the dirty-tracked 16-column VIC-II tile sheet cache.
+// CPU scanline rasterizer for the dirty-tracked VIC-II tile sheet cache.
 
 #include "core/tileatlascache.h"
 
@@ -28,80 +28,64 @@ limitations under the License.
 
 #include "palette.h"
 
-namespace {
-
-struct AtlasContext {
-    const State* state = nullptr;
-    int palette_index = -1;
-    QSize tile_size { 0, 0 };
-    int interleaved = 0;
-    State::CharacterMode character_mode = State::CHARACTER_MODE_HIRES;
-    State::ForegroundColorMode fg_mode = State::FOREGROUND_COLOR_GLOBAL;
-    int bg_color = -1;
-    int mc1_color = -1;
-    int mc2_color = -1;
-    int bg3_color = -1;
-    int global_fg_color = -1;
-};
-
-// Captures the clamped geometry and VIC-II color/mode snapshot from `state`
-// and the active palette for atlas invalidation checks.
-[[nodiscard]] AtlasContext CaptureAtlasContext(const State& state) noexcept
-{
-    const State::TileProperties tile_props = state.getTileProperties();
-    const int tile_width = std::clamp(tile_props.size.width(), 1, State::MAX_TILE_WIDTH);
-    const int tile_height = std::clamp(tile_props.size.height(), 1, State::MAX_TILE_HEIGHT);
-    return AtlasContext {
-        &state,
-        Palette::activePalette(),
-        QSize(tile_width, tile_height),
-        std::clamp(tile_props.interleaved, 1, 256),
-        state.characterMode(),
-        state.getForegroundColorMode(),
-        state.getGlobalColorForPen(State::PEN_BACKGROUND),
-        state.getGlobalColorForPen(State::PEN_MULTICOLOR1),
-        state.getGlobalColorForPen(State::PEN_MULTICOLOR2),
-        state.getGlobalColorForPen(State::PEN_BACKGROUND3),
-        state.getColorForPen(State::PEN_FOREGROUND),
-    };
-}
-
-// Returns true when the bound document pointer, global palette, tile geometry,
-// character/foreground mode, or shared background/multicolor pens changed.
-[[nodiscard]] bool HasSharedContextChanged(
-    const AtlasContext& cached,
-    const AtlasContext& current) noexcept
-{
-    return (cached.state != current.state)
-        || (cached.palette_index != current.palette_index)
-        || (cached.tile_size != current.tile_size)
-        || (cached.interleaved != current.interleaved)
-        || (cached.character_mode != current.character_mode)
-        || (cached.fg_mode != current.fg_mode)
-        || (cached.bg_color != current.bg_color)
-        || (cached.mc1_color != current.mc1_color)
-        || (cached.mc2_color != current.mc2_color)
-        || (cached.bg3_color != current.bg3_color);
-}
-
-// Returns true when the global foreground pen changed outside per-tile color
-// mode. In `FOREGROUND_COLOR_GLOBAL` and `FOREGROUND_COLOR_PER_CHAR`, the base
-// charset/tileset atlas displays `PEN_FOREGROUND`, whereas `PER_TILE` reads
-// per-tile entries from `_tileColors`.
-[[nodiscard]] bool HasGlobalForegroundChanged(
-    const AtlasContext& cached,
-    const AtlasContext& current) noexcept
-{
-    return (current.fg_mode != State::FOREGROUND_COLOR_PER_TILE)
-        && (cached.global_fg_color != current.global_fg_color);
-}
-
-} // namespace
-
 void TileAtlasCache::markTileDirty(int tile_index) noexcept
 {
     if (tile_index >= 0 && tile_index < kMaxTiles) {
-        _dirtyTiles.set(static_cast<size_t>(tile_index));
+        const size_t idx = static_cast<size_t>(tile_index);
+        _dirtyTiles.set(idx);
+        _tilesToExpandChars.set(idx);
+    }
+}
+
+void TileAtlasCache::markCharDirty(int effective_char) noexcept
+{
+    if (_allDirty || effective_char < 0 || effective_char >= 256) {
+        return;
+    }
+    const std::vector<uint16_t>& referencing_tiles = _charToTiles[static_cast<size_t>(effective_char)];
+    for (const uint16_t tile_id : referencing_tiles) {
+        if (static_cast<int>(tile_id) < kMaxTiles) {
+            _dirtyTiles.set(static_cast<size_t>(tile_id));
+        }
+    }
+}
+
+void TileAtlasCache::markTilesDirtyForChars(int first_char, int char_count, const State& state) noexcept
+{
+    if (_allDirty || _cachedContext.state != &state) {
+        markAllDirty();
+        return;
+    }
+    if (char_count <= 0) {
+        return;
+    }
+
+    const State::TileProperties tile_props = state.getTileProperties();
+    const int active_tile_count = std::clamp(state.maxTiles(), 1, kMaxTiles);
+    if (_cachedTileTableRevision != state.tileTableRevision()
+        || _cachedContext.characterMode != state.characterMode()
+        || _cachedContext.layoutMode != tile_props.layoutMode
+        || _cachedContext.tileCount != active_tile_count
+        || _cachedContext.tileSize != tile_props.size
+        || _cachedContext.interleaved != std::clamp(tile_props.interleaved, 1, 256)) {
+        rebuildReverseIndex(state);
+    }
+
+    std::bitset<256> visited_chars { };
+    for (int offset = 0; offset < char_count; ++offset) {
+        const int raw_char = first_char + offset;
+        if (raw_char < 0 || raw_char >= 256) {
+            continue;
+        }
+        const int effective_char = state.effectiveCharIndex(raw_char);
+        if (effective_char < 0 || effective_char >= 256) {
+            continue;
+        }
+        const size_t effective_idx = static_cast<size_t>(effective_char);
+        if (!visited_chars.test(effective_idx)) {
+            visited_chars.set(effective_idx);
+            markCharDirty(effective_char);
+        }
     }
 }
 
@@ -109,42 +93,31 @@ void TileAtlasCache::markAllDirty() noexcept
 {
     _allDirty = true;
     _dirtyTiles.set();
+    _tilesToExpandChars.reset();
 }
 
 void TileAtlasCache::sync(const State& state)
 {
-    const AtlasContext cached {
-        _cachedState,
-        _cachedPaletteIndex,
-        _cachedTileSize,
-        _cachedInterleaved,
-        _cachedCharacterMode,
-        _cachedFgMode,
-        _cachedBgColor,
-        _cachedMc1Color,
-        _cachedMc2Color,
-        _cachedBg3Color,
-        _cachedGlobalFgColor,
-    };
-    const AtlasContext current = CaptureAtlasContext(state);
-    const int tile_width = current.tile_size.width();
-    const int tile_height = current.tile_size.height();
-    const int interleaved = current.interleaved;
-    const int max_tiles = std::max(1, 256 / (tile_width * tile_height));
+    const AtlasContext current = captureAtlasContext(state);
+    const int tile_width = current.tileSize.width();
+    const int tile_height = current.tileSize.height();
+    const int max_tiles = current.tileCount;
+    const int columns = (max_tiles > 256) ? 32 : 16;
 
-    // Detect MDI active-document switches (`_cachedState != &state`), global VIC-II palette
-    // switches (`_cachedPaletteIndex != active_palette`), and shared geometry/register changes
-    // separately from global foreground pen changes so picking a foreground swatch in
-    // PER_CHAR mode updates base `_atlas` without invalidating any of the 16 per-color layers.
-    const bool shared_context_changed = HasSharedContextChanged(cached, current);
-    const bool global_fg_changed = HasGlobalForegroundChanged(cached, current);
+    // Detect MDI active-document switches (`_cachedContext.state != &state`), global VIC-II
+    // palette switches (`_cachedContext.paletteIndex != active_palette`), and shared geometry /
+    // register changes separately from global foreground pen changes so picking a foreground
+    // swatch in PER_CHAR mode updates base `_atlas` without invalidating any of the 16 per-color layers.
+    const bool shared_context_changed = hasSharedContextChanged(_cachedContext, current);
+    const bool global_fg_changed = hasGlobalForegroundChanged(_cachedContext, current);
 
+    _columns = columns;
     _tilePixelWidth = tile_width * 8;
     _tilePixelHeight = tile_height * 8;
     _maxTiles = max_tiles;
 
-    const int sheet_rows = std::max(1, (max_tiles + kColumns - 1) / kColumns);
-    const QSize required_atlas_size(kColumns * _tilePixelWidth, sheet_rows * _tilePixelHeight);
+    const int sheet_rows = std::max(1, (max_tiles + _columns - 1) / _columns);
+    const QSize required_atlas_size(_columns * _tilePixelWidth, sheet_rows * _tilePixelHeight);
 
     // Use Format_ARGB32_Premultiplied so Qt's raster paint engine blits sub-rectangles
     // directly without per-pixel format conversion during QPainter::drawImage().
@@ -154,48 +127,51 @@ void TileAtlasCache::sync(const State& state)
         _allDirty = true;
     }
 
-    // 1. In ECM, tiles across all 4 background banks share the 64 physical glyphs (0..63), so
-    // editing one tile invalidates every other tile referencing the same physical glyph(s).
-    if (!_allDirty && !shared_context_changed && state.isExtendedColorMode() && _dirtyTiles.any()) {
-        const int total_sub_chars = tile_width * tile_height;
-        std::bitset<State::ECM_CHAR_COUNT> dirty_physical_chars { };
+    if (_cachedContext.state != &state || shared_context_changed || _cachedTileTableRevision != state.tileTableRevision()) {
+        rebuildReverseIndex(state);
+    }
+
+    // 1. Expand per-tile dirty flags (`markTileDirty()`) across sibling tiles sharing any
+    // referenced physical glyph in ECM or Arbitrary layout mode. `markTilesDirtyForChars()`
+    // already resolves exact tiles via `_charToTiles` and leaves `_tilesToExpandChars` clear.
+    if (!_allDirty && !shared_context_changed
+        && (state.isExtendedColorMode() || state.isArbitraryTileLayout())
+        && _tilesToExpandChars.any()) {
+        std::bitset<256> dirty_effective_chars { };
         for (int tile_index = 0; tile_index < max_tiles; ++tile_index) {
-            if (!_dirtyTiles.test(static_cast<size_t>(tile_index))) {
+            if (!_tilesToExpandChars.test(static_cast<size_t>(tile_index))) {
                 continue;
             }
-            int raw_char = (interleaved == 1) ? (tile_index * total_sub_chars) : tile_index;
-            for (int sub_index = 0; sub_index < total_sub_chars; ++sub_index) {
-                if (raw_char >= 0 && raw_char < 256) {
-                    const size_t physical_char = static_cast<size_t>(static_cast<unsigned int>(raw_char) & 0x3FU);
-                    dirty_physical_chars.set(physical_char);
-                }
-                raw_char += interleaved;
-            }
-        }
-        if (dirty_physical_chars.any()) {
-            for (int tile_index = 0; tile_index < max_tiles; ++tile_index) {
-                if (_dirtyTiles.test(static_cast<size_t>(tile_index))) {
-                    continue;
-                }
-                int raw_char = (interleaved == 1) ? (tile_index * total_sub_chars) : tile_index;
-                for (int sub_index = 0; sub_index < total_sub_chars; ++sub_index) {
+            for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
+                for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
+                    const int raw_char = state.getTileCharIndex(tile_index, sub_x, sub_y);
                     if (raw_char >= 0 && raw_char < 256) {
-                        const size_t physical_char = static_cast<size_t>(static_cast<unsigned int>(raw_char) & 0x3FU);
-                        if (dirty_physical_chars.test(physical_char)) {
-                            _dirtyTiles.set(static_cast<size_t>(tile_index));
-                            break;
+                        const int eff_char = state.effectiveCharIndex(raw_char);
+                        if (eff_char >= 0 && eff_char < 256) {
+                            dirty_effective_chars.set(static_cast<size_t>(eff_char));
                         }
                     }
-                    raw_char += interleaved;
+                }
+            }
+        }
+        if (dirty_effective_chars.any()) {
+            for (size_t eff_char = 0U; eff_char < 256U; ++eff_char) {
+                if (!dirty_effective_chars.test(eff_char)) {
+                    continue;
+                }
+                for (const uint16_t sibling_tile : _charToTiles[eff_char]) {
+                    if (static_cast<int>(sibling_tile) < max_tiles) {
+                        _dirtyTiles.set(static_cast<size_t>(sibling_tile));
+                    }
                 }
             }
         }
     }
 
-    // 2. Propagate ECM-expanded partial _dirtyTiles (or shared context invalidation)
+    // 2. Propagate expanded partial _dirtyTiles (or shared context invalidation)
     // to initialized per-color layers BEFORE global_fg_changed sets all _dirtyTiles bits.
     if (_allDirty || shared_context_changed) {
-        if (current.fg_mode != State::FOREGROUND_COLOR_PER_CHAR) {
+        if (current.fgMode != State::FOREGROUND_COLOR_PER_CHAR) {
             clearColorLayers();
         } else {
             for (ColorLayer& layer : _colorLayers) {
@@ -216,17 +192,7 @@ void TileAtlasCache::sync(const State& state)
     if (_allDirty || shared_context_changed || global_fg_changed) {
         _dirtyTiles.set();
         _allDirty = false;
-        _cachedState = current.state;
-        _cachedPaletteIndex = current.palette_index;
-        _cachedTileSize = current.tile_size;
-        _cachedInterleaved = current.interleaved;
-        _cachedCharacterMode = current.character_mode;
-        _cachedFgMode = current.fg_mode;
-        _cachedBgColor = current.bg_color;
-        _cachedMc1Color = current.mc1_color;
-        _cachedMc2Color = current.mc2_color;
-        _cachedBg3Color = current.bg3_color;
-        _cachedGlobalFgColor = current.global_fg_color;
+        _cachedContext = current;
     }
 
     // 4. Rasterize dirty tiles into base _atlas (using forced_foreground_color = -1).
@@ -236,12 +202,13 @@ void TileAtlasCache::sync(const State& state)
             if (!_dirtyTiles.test(static_cast<size_t>(tile_index))) {
                 continue;
             }
-            rasterizeTile(state, _atlas, tile_index, tile_width, tile_height, interleaved, -1);
+            rasterizeTile(state, _atlas, tile_index, tile_width, tile_height, -1);
             _dirtyTiles.reset(static_cast<size_t>(tile_index));
             ++synced_count;
         }
     }
     _dirtyTiles.reset();
+    _tilesToExpandChars.reset();
     _lastSyncedTileCount = synced_count;
 }
 
@@ -251,12 +218,14 @@ const QImage& TileAtlasCache::atlasImageForColor(const State& state, int color)
     // sheet so unused colors consume zero memory and foreground pen changes only
     // rebuild the base atlas.
     const size_t color_idx = static_cast<size_t>(static_cast<unsigned int>(color) & 0x0FU);
-    if (_cachedState != &state || _allDirty || _dirtyTiles.any() || hasContextChanged(state)) {
+    if (_cachedContext.state != &state || _allDirty || _dirtyTiles.any()
+        || _cachedTileTableRevision != state.tileTableRevision()
+        || hasContextChanged(state)) {
         sync(state);
     }
 
-    const int sheet_rows = std::max(1, (_maxTiles + kColumns - 1) / kColumns);
-    const QSize required_atlas_size(kColumns * _tilePixelWidth, sheet_rows * _tilePixelHeight);
+    const int sheet_rows = std::max(1, (_maxTiles + _columns - 1) / _columns);
+    const QSize required_atlas_size(_columns * _tilePixelWidth, sheet_rows * _tilePixelHeight);
 
     ColorLayer& layer = _colorLayers[color_idx];
     if (!layer.initialized
@@ -272,7 +241,6 @@ const QImage& TileAtlasCache::atlasImageForColor(const State& state, int color)
         const State::TileProperties tile_props = state.getTileProperties();
         const int tile_width = std::clamp(tile_props.size.width(), 1, State::MAX_TILE_WIDTH);
         const int tile_height = std::clamp(tile_props.size.height(), 1, State::MAX_TILE_HEIGHT);
-        const int interleaved = std::clamp(tile_props.interleaved, 1, 256);
 
         for (int tile_index = 0; tile_index < _maxTiles; ++tile_index) {
             if (!layer.dirty_tiles.test(static_cast<size_t>(tile_index))) {
@@ -284,7 +252,6 @@ const QImage& TileAtlasCache::atlasImageForColor(const State& state, int color)
                 tile_index,
                 tile_width,
                 tile_height,
-                interleaved,
                 static_cast<int>(color_idx));
         }
         layer.dirty_tiles.reset();
@@ -297,8 +264,8 @@ QRect TileAtlasCache::sourceRectForTile(int tile_index) const noexcept
 {
     const int safe_max_tiles = std::max(1, _maxTiles);
     const int clamped_tile_index = std::clamp(tile_index, 0, safe_max_tiles - 1);
-    const int column = clamped_tile_index % kColumns;
-    const int row = clamped_tile_index / kColumns;
+    const int column = clamped_tile_index % _columns;
+    const int row = clamped_tile_index / _columns;
     return QRect(column * _tilePixelWidth, row * _tilePixelHeight, _tilePixelWidth, _tilePixelHeight);
 }
 
@@ -319,23 +286,94 @@ bool TileAtlasCache::isColorLayerInitialized(int color) const noexcept
     return _colorLayers[color_idx].initialized;
 }
 
+TileAtlasCache::AtlasContext TileAtlasCache::captureAtlasContext(const State& state) noexcept
+{
+    const State::TileProperties tile_props = state.getTileProperties();
+    const int tile_width = std::clamp(tile_props.size.width(), 1, State::MAX_TILE_WIDTH);
+    const int tile_height = std::clamp(tile_props.size.height(), 1, State::MAX_TILE_HEIGHT);
+    const int active_tile_count = std::clamp(state.maxTiles(), 1, kMaxTiles);
+    return AtlasContext {
+        &state,
+        Palette::activePalette(),
+        QSize(tile_width, tile_height),
+        std::clamp(tile_props.interleaved, 1, 256),
+        tile_props.layoutMode,
+        active_tile_count,
+        state.characterMode(),
+        state.getForegroundColorMode(),
+        state.getGlobalColorForPen(State::PEN_BACKGROUND),
+        state.getGlobalColorForPen(State::PEN_MULTICOLOR1),
+        state.getGlobalColorForPen(State::PEN_MULTICOLOR2),
+        state.getGlobalColorForPen(State::PEN_BACKGROUND3),
+        state.getColorForPen(State::PEN_FOREGROUND),
+    };
+}
+
+bool TileAtlasCache::hasSharedContextChanged(
+    const AtlasContext& cached,
+    const AtlasContext& current) noexcept
+{
+    return (cached.state != current.state)
+        || (cached.paletteIndex != current.paletteIndex)
+        || (cached.tileSize != current.tileSize)
+        || (cached.interleaved != current.interleaved)
+        || (cached.layoutMode != current.layoutMode)
+        || (cached.tileCount != current.tileCount)
+        || (cached.characterMode != current.characterMode)
+        || (cached.fgMode != current.fgMode)
+        || (cached.bgColor != current.bgColor)
+        || (cached.mc1Color != current.mc1Color)
+        || (cached.mc2Color != current.mc2Color)
+        || (cached.bg3Color != current.bg3Color);
+}
+
+bool TileAtlasCache::hasGlobalForegroundChanged(
+    const AtlasContext& cached,
+    const AtlasContext& current) noexcept
+{
+    return (current.fgMode != State::FOREGROUND_COLOR_PER_TILE)
+        && (cached.globalFgColor != current.globalFgColor);
+}
+
 bool TileAtlasCache::hasContextChanged(const State& state) const noexcept
 {
-    const AtlasContext cached {
-        _cachedState,
-        _cachedPaletteIndex,
-        _cachedTileSize,
-        _cachedInterleaved,
-        _cachedCharacterMode,
-        _cachedFgMode,
-        _cachedBgColor,
-        _cachedMc1Color,
-        _cachedMc2Color,
-        _cachedBg3Color,
-        _cachedGlobalFgColor,
-    };
-    const AtlasContext current = CaptureAtlasContext(state);
-    return HasSharedContextChanged(cached, current) || HasGlobalForegroundChanged(cached, current);
+    const AtlasContext current = captureAtlasContext(state);
+    return hasSharedContextChanged(_cachedContext, current)
+        || hasGlobalForegroundChanged(_cachedContext, current);
+}
+
+void TileAtlasCache::rebuildReverseIndex(const State& state)
+{
+    for (std::vector<uint16_t>& bucket : _charToTiles) {
+        bucket.clear();
+    }
+
+    const State::TileProperties tile_props = state.getTileProperties();
+    const int tile_width = std::clamp(tile_props.size.width(), 1, State::MAX_TILE_WIDTH);
+    const int tile_height = std::clamp(tile_props.size.height(), 1, State::MAX_TILE_HEIGHT);
+    const int max_tiles = std::clamp(state.maxTiles(), 1, kMaxTiles);
+
+    for (int tile_index = 0; tile_index < max_tiles; ++tile_index) {
+        const uint16_t tile_u16 = static_cast<uint16_t>(tile_index);
+        for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
+            for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
+                const int raw_char = state.getTileCharIndex(tile_index, sub_x, sub_y);
+                if (raw_char < 0 || raw_char >= 256) {
+                    continue;
+                }
+                const int eff_char = state.effectiveCharIndex(raw_char);
+                if (eff_char < 0 || eff_char >= 256) {
+                    continue;
+                }
+                std::vector<uint16_t>& bucket = _charToTiles[static_cast<size_t>(eff_char)];
+                if (bucket.empty() || bucket.back() != tile_u16) {
+                    bucket.push_back(tile_u16);
+                }
+            }
+        }
+    }
+
+    _cachedTileTableRevision = state.tileTableRevision();
 }
 
 void TileAtlasCache::clearColorLayers() noexcept
@@ -353,7 +391,6 @@ void TileAtlasCache::rasterizeTile(
     int tile_index,
     int tile_width,
     int tile_height,
-    int interleaved,
     int forced_foreground_color)
 {
     const State::CharsetBuffer& charset = state.charset();
@@ -394,53 +431,50 @@ void TileAtlasCache::rasterizeTile(
         background3_rgb,
     };
 
-    const int base_origin_x = (tile_index % kColumns) * _tilePixelWidth;
-    const int base_origin_y = (tile_index / kColumns) * _tilePixelHeight;
+    const int base_origin_x = (tile_index % _columns) * _tilePixelWidth;
+    const int base_origin_y = (tile_index / _columns) * _tilePixelHeight;
 
-    int char_index = (interleaved == 1) ? (tile_index * tile_width * tile_height) : tile_index;
-    const int total_sub_chars = tile_width * tile_height;
+    for (int sub_y_idx = 0; sub_y_idx < tile_height; ++sub_y_idx) {
+        for (int sub_x_idx = 0; sub_x_idx < tile_width; ++sub_x_idx) {
+            const int char_index = state.getTileCharIndex(tile_index, sub_x_idx, sub_y_idx);
+            if (char_index < 0 || char_index >= 256) {
+                continue;
+            }
 
-    for (int sub_index = 0; sub_index < total_sub_chars; ++sub_index) {
-        if (char_index < 0 || char_index >= 256) {
-            char_index += interleaved;
-            continue;
-        }
+            const int physical_char = is_ecm
+                ? static_cast<int>(static_cast<unsigned int>(char_index) & 0x3FU)
+                : char_index;
+            const QRgb sub_bg_rgb = is_ecm
+                ? ecm_backgrounds[static_cast<size_t>((static_cast<unsigned int>(char_index) >> 6U) & 0x03U)]
+                : background_rgb;
 
-        const int physical_char = is_ecm
-            ? static_cast<int>(static_cast<unsigned int>(char_index) & 0x3FU)
-            : char_index;
-        const QRgb sub_bg_rgb = is_ecm
-            ? ecm_backgrounds[static_cast<size_t>((static_cast<unsigned int>(char_index) >> 6U) & 0x03U)]
-            : background_rgb;
+            const int sub_x = sub_x_idx * 8;
+            const int sub_y = sub_y_idx * 8;
+            const size_t char_byte_base = static_cast<size_t>(physical_char) * 8U;
 
-        const int sub_x = (sub_index % tile_width) * 8;
-        const int sub_y = (sub_index / tile_width) * 8;
-        const size_t char_byte_base = static_cast<size_t>(physical_char) * 8U;
+            for (int row = 0; row < 8; ++row) {
+                const uint8_t row_byte = charset[char_byte_base + static_cast<size_t>(row)];
+                QRgb* const scanline = static_cast<QRgb*>(
+                    static_cast<void*>(target_atlas.scanLine(base_origin_y + sub_y + row)));
+                QRgb* dest_pixels = scanline + base_origin_x + sub_x;
 
-        for (int row = 0; row < 8; ++row) {
-            const uint8_t row_byte = charset[char_byte_base + static_cast<size_t>(row)];
-            QRgb* const scanline = static_cast<QRgb*>(
-                static_cast<void*>(target_atlas.scanLine(base_origin_y + sub_y + row)));
-            QRgb* dest_pixels = scanline + base_origin_x + sub_x;
-
-            if (is_multicolor) {
-                // Multicolor row: 4 double-wide 2-bit pixels [b7b6 | b5b4 | b3b2 | b1b0].
-                for (unsigned int pair_index = 0; pair_index < 4U; ++pair_index) {
-                    const unsigned int shift = 6U - (pair_index * 2U);
-                    const size_t pen_bits = static_cast<size_t>((row_byte >> shift) & 0x03U);
-                    const QRgb pixel_rgb = multicolor_palette[pen_bits];
-                    dest_pixels[pair_index * 2U] = pixel_rgb;
-                    dest_pixels[pair_index * 2U + 1U] = pixel_rgb;
-                }
-            } else {
-                // Hi-Res / ECM row: 8 single-wide 1-bit pixels [b7 .. b0].
-                for (unsigned int bit = 0; bit < 8U; ++bit) {
-                    const bool is_pixel_set = ((row_byte >> (7U - bit)) & 0x01U) != 0U;
-                    dest_pixels[bit] = is_pixel_set ? foreground_hires_rgb : sub_bg_rgb;
+                if (is_multicolor) {
+                    // Multicolor row: 4 double-wide 2-bit pixels [b7b6 | b5b4 | b3b2 | b1b0].
+                    for (unsigned int pair_index = 0; pair_index < 4U; ++pair_index) {
+                        const unsigned int shift = 6U - (pair_index * 2U);
+                        const size_t pen_bits = static_cast<size_t>((row_byte >> shift) & 0x03U);
+                        const QRgb pixel_rgb = multicolor_palette[pen_bits];
+                        dest_pixels[pair_index * 2U] = pixel_rgb;
+                        dest_pixels[pair_index * 2U + 1U] = pixel_rgb;
+                    }
+                } else {
+                    // Hi-Res / ECM row: 8 single-wide 1-bit pixels [b7 .. b0].
+                    for (unsigned int bit = 0; bit < 8U; ++bit) {
+                        const bool is_pixel_set = ((row_byte >> (7U - bit)) & 0x01U) != 0U;
+                        dest_pixels[bit] = is_pixel_set ? foreground_hires_rgb : sub_bg_rgb;
+                    }
                 }
             }
         }
-
-        char_index += interleaved;
     }
 }
