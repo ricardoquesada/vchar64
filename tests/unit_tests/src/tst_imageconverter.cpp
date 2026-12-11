@@ -1511,6 +1511,108 @@ void TestImageConverter::testRepositoryImageFixtures()
         const QImage rendered = DocumentImageRenderer::renderMap(*res.value().state, 0, false);
         QCOMPARE(rendered.size(), QSize(320, 200));
     }
+
+    // 6. Amiga OCS 32-color 12-bit copper + Boing sphere PNG: verifies Multicolor 2x2 Bayer dithering & force-fit.
+    {
+        const QImage img = load_fixture(QStringLiteral("test_amiga_ocs_copper_320x200.png"));
+        QVERIFY(!img.isNull());
+        QCOMPARE(img.size(), QSize(320, 200));
+
+        vchar64::ImageConversionOptions opts;
+        opts.characterMode = State::CHARACTER_MODE_MULTICOLOR;
+        opts.foregroundColorMode = State::FOREGROUND_COLOR_PER_CHAR;
+        opts.tileSize = QSize(2, 2);
+        opts.scaleMode = vchar64::ImageScaleMode::kOriginal;
+        opts.ditherMode = vchar64::ImageDitherMode::kBayer4x4;
+        opts.ditherStrength = 60;
+        opts.forceFitCharLimit = true;
+
+        const vchar64::Result<vchar64::ImageConversionOutput> res = vchar64::convertImageToState(
+            img, opts, QStringLiteral("test_amiga_ocs_copper_320x200.png"));
+        QVERIFY(res.isOk());
+        QCOMPARE(res.value().stats.mapSizeTiles, QSize(20, 13));
+        QVERIFY(!res.value().stats.exceededCharLimit);
+        QVERIFY(res.value().stats.finalCharCount <= 256);
+        QVERIFY((static_cast<unsigned>(res.value().state->getGlobalColorForPen(State::PEN_FOREGROUND)) & 0x0FU) >= 8U);
+    }
+
+    // 7. DOS EGA 16-color RGBI platformer BMP: verifies CIELAB vs Weighted RGB matching and 2x2 tile dedup.
+    {
+        const QImage img = load_fixture(QStringLiteral("test_dos_ega_platformer_320x200.bmp"));
+        QVERIFY(!img.isNull());
+        QCOMPARE(img.size(), QSize(320, 200));
+
+        vchar64::ImageConversionOptions opts;
+        opts.characterMode = State::CHARACTER_MODE_MULTICOLOR;
+        opts.foregroundColorMode = State::FOREGROUND_COLOR_PER_CHAR;
+        opts.tileSize = QSize(2, 2);
+        opts.scaleMode = vchar64::ImageScaleMode::kOriginal;
+        opts.colorMetric = vchar64::ColorDistanceMetric::kPerceptualLab;
+        opts.forceFitCharLimit = true;
+
+        const vchar64::Result<vchar64::ImageConversionOutput> lab_res = vchar64::convertImageToState(
+            img, opts, QStringLiteral("test_dos_ega_platformer_320x200.bmp"));
+        QVERIFY(lab_res.isOk());
+        QVERIFY(!lab_res.value().stats.exceededCharLimit);
+        QVERIFY(lab_res.value().stats.finalTileCount < (20 * 13));
+
+        opts.colorMetric = vchar64::ColorDistanceMetric::kWeightedRgb;
+        const vchar64::Result<vchar64::ImageConversionOutput> rgb_res = vchar64::convertImageToState(
+            img, opts, QStringLiteral("test_dos_ega_platformer_320x200.bmp"));
+        QVERIFY(rgb_res.isOk());
+        QVERIFY(!rgb_res.value().stats.exceededCharLimit);
+    }
+
+    // 8. Atari ST 16-color 9-bit RPG tilemap PNG: verifies 2x2 tile dedup over cropped 20x12 RPG playfield.
+    {
+        const QImage img = load_fixture(QStringLiteral("test_atari_st_rpg_tileset_320x200.png"));
+        QVERIFY(!img.isNull());
+        QCOMPARE(img.size(), QSize(320, 200));
+
+        vchar64::ImageConversionOptions opts;
+        opts.characterMode = State::CHARACTER_MODE_MULTICOLOR;
+        opts.foregroundColorMode = State::FOREGROUND_COLOR_PER_CHAR;
+        opts.tileSize = QSize(2, 2);
+        opts.scaleMode = vchar64::ImageScaleMode::kOriginal;
+        opts.sourceCharRegion = QRect(0, 1, 40, 24);
+        opts.forceFitCharLimit = true;
+
+        const vchar64::Result<vchar64::ImageConversionOutput> res = vchar64::convertImageToState(
+            img, opts, QStringLiteral("test_atari_st_rpg_tileset_320x200.png"));
+        QVERIFY(res.isOk());
+        QCOMPARE(res.value().stats.mapSizeTiles, QSize(20, 12));
+        QVERIFY(!res.value().stats.exceededCharLimit);
+        QVERIFY(res.value().stats.finalTileCount < 64);
+    }
+
+    // 9. DOS VGA Mode 13h 256-color corridor JPEG: verifies >256 overflow gating & opt-in force-fit.
+    {
+        const QImage img = load_fixture(QStringLiteral("test_dos_vga_mode13h_320x200.jpg"));
+        QVERIFY(!img.isNull());
+        QCOMPARE(img.size(), QSize(320, 200));
+
+        vchar64::ImageConversionOptions opts;
+        opts.characterMode = State::CHARACTER_MODE_MULTICOLOR;
+        opts.foregroundColorMode = State::FOREGROUND_COLOR_PER_CHAR;
+        opts.scaleMode = vchar64::ImageScaleMode::kFitC64Screen;
+        opts.ditherMode = vchar64::ImageDitherMode::kFloydSteinberg;
+        opts.ditherStrength = 75;
+        opts.forceFitCharLimit = false;
+
+        const vchar64::Result<vchar64::ImageConversionOutput> raw_res = vchar64::convertImageToState(
+            img, opts, QStringLiteral("test_dos_vga_mode13h_320x200.jpg"));
+        QVERIFY(raw_res.isOk());
+        QVERIFY(raw_res.value().stats.exceededCharLimit);
+        QVERIFY(raw_res.value().stats.uniqueCharsBeforeMerge > 256);
+
+        opts.forceFitCharLimit = true;
+        const vchar64::Result<vchar64::ImageConversionOutput> fit_res = vchar64::convertImageToState(
+            img, opts, QStringLiteral("test_dos_vga_mode13h_320x200.jpg"));
+        QVERIFY(fit_res.isOk());
+        QVERIFY(!fit_res.value().stats.exceededCharLimit);
+        QVERIFY(fit_res.value().stats.finalCharCount <= 256);
+        QVERIFY(fit_res.value().stats.mergedCharsCount > 0);
+    }
 }
 
 QTEST_GUILESS_MAIN(TestImageConverter)
