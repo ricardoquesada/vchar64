@@ -201,6 +201,7 @@ protected:
     void activatePalette(int paletteIndex);
 
     void updateMenus();
+    void updateUndoRedoActions(const State* state);
     void updateWindowModifiedFlag();
 
     void closeEvent(QCloseEvent* event) override;
@@ -355,5 +356,5 @@ private:
     QWidget* _mapTabBarContainer = nullptr; // Holds `_mapTabBar` and '+'; hidden when `getMapCount() <= 1`.
     QTabBar* _mapTabBar = nullptr; // In-dock tab strip for switching between project maps.
 
-    QWidget* _lastFocusedEditorWidget = nullptr;
+    QPointer<QWidget> _lastFocusedEditorWidget;
 };

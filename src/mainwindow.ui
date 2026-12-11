@@ -287,7 +287,7 @@
         <item row="2" column="0">
          <widget class="QRadioButton" name="radioButton_foreground">
           <property name="text">
-           <string>Foreground </string>
+           <string>Foreground</string>
           </property>
           <property name="checked">
            <bool>true</bool>
@@ -574,7 +574,7 @@
     <iconset theme="application-exit"/>
    </property>
    <property name="text">
-    <string notr="true">Exit</string>
+    <string>Exit</string>
    </property>
    <property name="toolTip">
     <string>Exit</string>
@@ -763,7 +763,7 @@
     <iconset theme="help-about"/>
    </property>
    <property name="text">
-    <string notr="true">About</string>
+    <string>About</string>
    </property>
    <property name="toolTip">
     <string>Show the application's About box</string>
@@ -906,7 +906,7 @@
     <bool>false</bool>
    </property>
    <property name="text">
-    <string>Multi Color #1</string>
+    <string>Multicolor #1</string>
    </property>
    <property name="shortcut">
     <string>Ctrl+3</string>
@@ -920,7 +920,7 @@
     <bool>false</bool>
    </property>
    <property name="text">
-    <string>Multi Color #2</string>
+    <string>Multicolor #2</string>
    </property>
    <property name="shortcut">
     <string>Ctrl+4</string>
@@ -949,6 +949,9 @@
    </property>
    <property name="text">
     <string>Hi-Res</string>
+   </property>
+   <property name="shortcut">
+    <string>Ctrl+Shift+H</string>
    </property>
   </action>
   <action name="actionMode_Multicolor">
@@ -1155,7 +1158,10 @@
     <string>Fill Map</string>
    </property>
    <property name="toolTip">
-    <string>Flood Fill Tool</string>
+    <string>Flood Fill Tool (Ctrl+F)</string>
+   </property>
+   <property name="shortcut">
+    <string>Ctrl+F</string>
    </property>
   </action>
   <action name="actionPaint_Mode">
@@ -1170,7 +1176,10 @@
     <string>Paint Mode</string>
    </property>
    <property name="toolTip">
-    <string>Paint Tool</string>
+    <string>Paint Tool (Ctrl+B)</string>
+   </property>
+   <property name="shortcut">
+    <string>Ctrl+B</string>
    </property>
   </action>
   <action name="actionSelect_Mode">
@@ -1185,7 +1194,10 @@
     <string>Select Mode</string>
    </property>
    <property name="toolTip">
-    <string>Rectangular Select Tool</string>
+    <string>Rectangular Select Tool (Ctrl+R)</string>
+   </property>
+   <property name="shortcut">
+    <string>Ctrl+R</string>
    </property>
   </action>
   <action name="actionToggle_MapGrid">
@@ -1256,7 +1268,7 @@
     <string>Export As Image...</string>
    </property>
    <property name="toolTip">
-    <string>Export map and/or tilset as a PNG image</string>
+    <string>Export map and/or tileset as a PNG image</string>
    </property>
    <property name="menuRole">
     <enum>QAction::MenuRole::TextHeuristicRole</enum>

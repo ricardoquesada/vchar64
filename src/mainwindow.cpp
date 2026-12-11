@@ -45,6 +45,7 @@ limitations under the License.
 #include <QByteArray>
 #include <QClipboard>
 #include <QCloseEvent>
+#include <QColor>
 #include <QComboBox>
 #include <QDateTime>
 #include <QDebug>
@@ -59,6 +60,7 @@ limitations under the License.
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QKeySequence>
 #include <QLabel>
 #include <QLayout>
 #include <QList>
@@ -97,6 +99,7 @@ limitations under the License.
 #include "charsetwidget.h"
 #include "colorrectwidget.h"
 #include "core/clipboardcodec.h"
+#include "core/indexformat.h"
 #include "core/result.h"
 #include "exportdialog.h"
 #include "exportimagedialog.h"
@@ -149,7 +152,51 @@ QComboBox* CreateZoomComboBox(QWidget* parent, TargetWidget* target_widget, QToo
         const QVariant zoom_value = combo_box->itemData(index);
         target_widget->setZoomLevel(zoom_value.toInt());
     });
+    QObject::connect(
+        target_widget,
+        &TargetWidget::zoomStepRequested,
+        parent,
+        [combo_box, target_widget](int delta) {
+            const int next_index = std::clamp(
+                combo_box->currentIndex() + ((delta > 0) ? -1 : 1),
+                0,
+                combo_box->count() - 1);
+            if (next_index != combo_box->currentIndex()) {
+                combo_box->setCurrentIndex(next_index);
+                target_widget->setZoomLevel(combo_box->itemData(next_index).toInt());
+            }
+        });
     return combo_box;
+}
+
+// Selects the matching percentage entry in `combo_box` without re-emitting
+// `activated` and applies it to `target_widget`.
+template <typename TargetWidget>
+void ApplySavedZoomPercentage(QComboBox* combo_box, TargetWidget* target_widget, int percentage)
+{
+    if (combo_box == nullptr || target_widget == nullptr) {
+        return;
+    }
+
+    const int index = combo_box->findData(QVariant(percentage));
+    if (index >= 0) {
+        const QSignalBlocker blocker(combo_box);
+        combo_box->setCurrentIndex(index);
+        target_widget->setZoomLevel(percentage);
+    }
+}
+
+// Updates both the tooltip and status-bar tip on `action` to `tip`.
+void SetActionTips(QAction* action, const QString& tip)
+{
+    action->setToolTip(tip);
+    action->setStatusTip(tip);
+}
+
+// Returns `title` with Qt's `[*]` dirty-indicator placeholder appended once.
+[[nodiscard]] QString FormatSubWindowTitle(const QString& title)
+{
+    return title.endsWith(QLatin1String("[*]")) ? title : (title + QStringLiteral("[*]"));
 }
 
 void ApplySubWindowPathAndTitle(
@@ -161,7 +208,7 @@ void ApplySubWindowPathAndTitle(
     window->setWindowFilePath(file_path);
     if (sub_window != nullptr) {
         sub_window->setWindowFilePath(file_path);
-        sub_window->setWindowTitle(title);
+        sub_window->setWindowTitle(FormatSubWindowTitle(title));
     }
 }
 
@@ -193,6 +240,7 @@ BigCharWidget* MainWindow::adoptDocument(std::unique_ptr<State> state)
     raw_state->clearUndoStack();
 
     BigCharWidget* const bigchar_widget = new BigCharWidget(raw_state, this);
+    bigchar_widget->installEventFilter(this);
     QMdiSubWindow* const sub_window = _ui->mdiArea->addSubWindow(bigchar_widget, Qt::Widget);
     sub_window->setAttribute(Qt::WA_DeleteOnClose);
 
@@ -256,6 +304,7 @@ BigCharWidget* MainWindow::adoptDocument(std::unique_ptr<State> state)
         _activeRelay->setActiveState(raw_state);
     }
     updateMenus();
+    updateWindowModifiedFlag();
 
     return bigchar_widget;
 }
@@ -338,7 +387,7 @@ bool MainWindow::saveAsDocument(State* target_state)
     if (DocumentSession* const session = findSessionByState(target_state)) {
         if (session->subWindow != nullptr) {
             session->subWindow->setWindowFilePath(saved_info.filePath());
-            session->subWindow->setWindowTitle(saved_info.baseName());
+            session->subWindow->setWindowTitle(FormatSubWindowTitle(saved_info.baseName()));
         }
     }
     if (target_state == getState()) {
@@ -445,6 +494,22 @@ void MainWindow::readSettings()
     };
     const int palette_index = std::clamp(preferences.getPalette(), 0, Palette::kPaletteCount - 1);
     actions[static_cast<size_t>(palette_index)]->trigger();
+
+    const bool charset_grid = preferences.getCharsetGridVisible();
+    _ui->actionToggle_CharsetGrid->setChecked(charset_grid);
+    _ui->charsetWidget->enableGrid(charset_grid);
+
+    const bool tileset_grid = preferences.getTilesetGridVisible();
+    _ui->actionToggle_TilesetGrid->setChecked(tileset_grid);
+    _ui->tilesetWidget->enableGrid(tileset_grid);
+
+    const bool map_grid = preferences.getMapGridVisible();
+    _ui->actionToggle_MapGrid->setChecked(map_grid);
+    _ui->mapWidget->enableGrid(map_grid);
+
+    ApplySavedZoomPercentage(_comboBoxCharsetZoom, _ui->charsetWidget, preferences.getCharsetZoom());
+    ApplySavedZoomPercentage(_comboBoxTilesetZoom, _ui->tilesetWidget, preferences.getTilesetZoom());
+    ApplySavedZoomPercentage(_comboBoxMapZoom, _ui->mapWidget, preferences.getMapZoom());
 }
 
 void MainWindow::applyPaletteColor(int pen, int color)
@@ -542,15 +607,7 @@ void MainWindow::onUpdateCheckFailed(const QString& reason)
 void MainWindow::documentWasModified()
 {
     updateWindowModifiedFlag();
-
-    State* const state = getState();
-    if (state != nullptr) {
-        _ui->actionUndo->setEnabled(state->getUndoStack()->canUndo());
-        _ui->actionRedo->setEnabled(state->getUndoStack()->canRedo());
-    } else {
-        _ui->actionUndo->setEnabled(false);
-        _ui->actionRedo->setEnabled(false);
-    }
+    updateUndoRedoActions(getState());
 }
 
 void MainWindow::onActiveStateChanged(State* state)
@@ -559,8 +616,7 @@ void MainWindow::onActiveStateChanged(State* state)
         if (_undoView != nullptr) {
             _undoView->setStack(nullptr);
         }
-        _ui->actionUndo->setEnabled(false);
-        _ui->actionRedo->setEnabled(false);
+        updateUndoRedoActions(nullptr);
         updateTileTransformActions(nullptr);
         setWindowFilePath(QString());
         updateMenus();
@@ -588,15 +644,15 @@ void MainWindow::onCharIndexUpdated(int char_index)
         const int bg_bank = static_cast<int>((static_cast<unsigned int>(char_index) >> 6U) & 0x03U);
         _labelCharIdx->setText(
             tr("Char: %1 (G:%2 BG#%3)")
-                .arg(char_index, 3, 10, QLatin1Char(' '))
+                .arg(vchar64::formatIndexDecHex(char_index))
                 .arg(physical_glyph)
                 .arg(bg_bank));
     } else {
-        _labelCharIdx->setText(tr("Char: %1").arg(char_index, 3, 10, QLatin1Char(' ')));
+        _labelCharIdx->setText(tr("Char: %1").arg(vchar64::formatIndexDecHex(char_index)));
     }
 
     const int tile_index = state->getTileIndexFromCharIndex(char_index);
-    _labelTileIdx->setText(tr("Tile: %1").arg(tile_index, 3, 10, QLatin1Char(' ')));
+    _labelTileIdx->setText(tr("Tile: %1").arg(vchar64::formatIndexDecHex(tile_index)));
 }
 
 void MainWindow::onTileIndexUpdated(int tile_index)
@@ -670,8 +726,8 @@ void MainWindow::onCharacterModeChanged(State::CharacterMode mode)
         _ui->radioButton_background3->setText(tr("Background #3"));
 
         _ui->actionBackground->setText(tr("Background"));
-        _ui->actionMulti_Color_1->setText(tr("Multi Color #1"));
-        _ui->actionMulti_Color_2->setText(tr("Multi Color #2"));
+        _ui->actionMulti_Color_1->setText(tr("Multicolor #1"));
+        _ui->actionMulti_Color_2->setText(tr("Multicolor #2"));
         _ui->actionBackground_3->setText(tr("Background #3"));
     }
 
@@ -766,7 +822,7 @@ void MainWindow::onColorPropertiesUpdated(int pen)
     }
 
     _labelSelectedColor->setText(
-        tr("Color: %1 (%2)").arg(Palette::colorName(displayed_color)).arg(raw_color_number));
+        tr("Color: %1 %2").arg(Palette::colorName(displayed_color), vchar64::formatIndexDecHex(raw_color_number)));
 
     {
         const QSignalBlocker global_blocker(_ui->radioButton_charColorGlobal);
@@ -997,6 +1053,18 @@ void MainWindow::saveSettings()
     preferences.setMainWindowGeometry(saveGeometry());
     preferences.setMainWindowState(saveState(kStateVersion));
     preferences.setPalette(Palette::getActivePalette());
+    preferences.setCharsetGridVisible(_ui->actionToggle_CharsetGrid->isChecked());
+    preferences.setTilesetGridVisible(_ui->actionToggle_TilesetGrid->isChecked());
+    preferences.setMapGridVisible(_ui->actionToggle_MapGrid->isChecked());
+    if (_comboBoxCharsetZoom != nullptr) {
+        preferences.setCharsetZoom(_comboBoxCharsetZoom->currentData().toInt());
+    }
+    if (_comboBoxTilesetZoom != nullptr) {
+        preferences.setTilesetZoom(_comboBoxTilesetZoom->currentData().toInt());
+    }
+    if (_comboBoxMapZoom != nullptr) {
+        preferences.setMapZoom(_comboBoxMapZoom->currentData().toInt());
+    }
 }
 
 void MainWindow::createActions()
@@ -1017,6 +1085,26 @@ void MainWindow::createActions()
     _ui->colorRectWidget_2->setPen(State::PEN_MULTICOLOR1);
     _ui->colorRectWidget_3->setPen(State::PEN_MULTICOLOR2);
     _ui->colorRectWidget_4->setPen(State::PEN_BACKGROUND3);
+
+    const std::array<ColorRectWidget*, State::PEN_MAX> color_swatches = {
+        _ui->colorRectWidget_0,
+        _ui->colorRectWidget_1,
+        _ui->colorRectWidget_2,
+        _ui->colorRectWidget_3,
+        _ui->colorRectWidget_4,
+    };
+    for (ColorRectWidget* swatch : color_swatches) {
+        connect(swatch, &ColorRectWidget::penClicked, this, &MainWindow::activateRadioButtonIndex);
+    }
+
+    _ui->actionPreferences->setShortcut(QKeySequence::Preferences);
+    _ui->menuTile->setToolTipsVisible(true);
+
+    connect(&Preferences::getInstance(), &Preferences::gridColorChanged, this, [this](const QColor&) {
+        _ui->charsetWidget->update();
+        _ui->tilesetWidget->update();
+        _ui->mapWidget->update();
+    });
 
     auto* mode_action_group = new QActionGroup(this);
     mode_action_group->setExclusive(true);
@@ -1252,17 +1340,23 @@ void MainWindow::wireActiveDocumentRelay()
     connect(relay, &ActiveDocumentRelay::canRedoChanged, this, [this](bool) {
         documentWasModified();
     });
+    connect(relay, &ActiveDocumentRelay::undoTextChanged, this, [this](const QString&) {
+        documentWasModified();
+    });
+    connect(relay, &ActiveDocumentRelay::redoTextChanged, this, [this](const QString&) {
+        documentWasModified();
+    });
 }
 
 void MainWindow::setupStatusBar()
 {
-    _labelSelectedColor = new QLabel(tr("Color: Black (0)"), this);
+    _labelSelectedColor = new QLabel(tr("Color: Black 0 ($00)"), this);
     statusBar()->addPermanentWidget(_labelSelectedColor);
 
-    _labelCharIdx = new QLabel(tr("Char: 000"), this);
+    _labelCharIdx = new QLabel(tr("Char: 0 ($00)"), this);
     statusBar()->addPermanentWidget(_labelCharIdx);
 
-    _labelTileIdx = new QLabel(tr("Tile: 000"), this);
+    _labelTileIdx = new QLabel(tr("Tile: 0 ($00)"), this);
     statusBar()->addPermanentWidget(_labelTileIdx);
 
     if (const State* const state = getState()) {
@@ -1572,10 +1666,13 @@ bool MainWindow::updatePenControls(State* state)
 
     _ui->radioButton_multicolor1->setEnabled(enable_mc_or_ecm_pens);
     _ui->radioButton_multicolor2->setEnabled(enable_mc_or_ecm_pens);
+    _ui->colorRectWidget_2->setEnabled(enable_mc_or_ecm_pens);
+    _ui->colorRectWidget_3->setEnabled(enable_mc_or_ecm_pens);
     _ui->actionMulti_Color_1->setEnabled(enable_mc_or_ecm_pens);
     _ui->actionMulti_Color_2->setEnabled(enable_mc_or_ecm_pens);
 
     _ui->radioButton_background3->setEnabled(is_ecm);
+    _ui->colorRectWidget_4->setEnabled(is_ecm);
     _ui->actionBackground_3->setEnabled(is_ecm);
 
     const int selected_pen = state->getSelectedPen();
@@ -1594,26 +1691,61 @@ bool MainWindow::updatePenControls(State* state)
 
 void MainWindow::updateTileTransformActions(const State* state)
 {
+    const std::array<QAction*, 6> spatial_actions = {
+        _ui->actionFlipHorizontally,
+        _ui->actionFlipVertically,
+        _ui->actionShiftLeft,
+        _ui->actionShiftRight,
+        _ui->actionShiftUp,
+        _ui->actionShiftDown,
+    };
+
     if (state == nullptr) {
         _ui->actionRotate->setEnabled(false);
-        _ui->actionFlipHorizontally->setEnabled(false);
-        _ui->actionFlipVertically->setEnabled(false);
-        _ui->actionShiftLeft->setEnabled(false);
-        _ui->actionShiftRight->setEnabled(false);
-        _ui->actionShiftUp->setEnabled(false);
-        _ui->actionShiftDown->setEnabled(false);
+        const QString no_doc_tip = tr("Open a project to transform tiles");
+        SetActionTips(_ui->actionRotate, no_doc_tip);
+        for (QAction* action : spatial_actions) {
+            action->setEnabled(false);
+            SetActionTips(action, no_doc_tip);
+        }
         return;
     }
 
     const int tile_index = state->getTileIndex();
-    const bool can_spatial_transform = !state->hasAliasedSubChars(tile_index);
-    _ui->actionRotate->setEnabled(state->canRotateTile(tile_index));
-    _ui->actionFlipHorizontally->setEnabled(can_spatial_transform);
-    _ui->actionFlipVertically->setEnabled(can_spatial_transform);
-    _ui->actionShiftLeft->setEnabled(can_spatial_transform);
-    _ui->actionShiftRight->setEnabled(can_spatial_transform);
-    _ui->actionShiftUp->setEnabled(can_spatial_transform);
-    _ui->actionShiftDown->setEnabled(can_spatial_transform);
+    const bool has_aliased_sub_chars = state->hasAliasedSubChars(tile_index);
+    const bool can_spatial_transform = !has_aliased_sub_chars;
+    const bool can_rotate = state->canRotateTile(tile_index);
+
+    _ui->actionRotate->setEnabled(can_rotate);
+    for (QAction* action : spatial_actions) {
+        action->setEnabled(can_spatial_transform);
+    }
+
+    const QString aliased_tip = tr("Disabled: tile shares aliased glyphs in Extended Color Mode");
+    if (can_rotate) {
+        SetActionTips(_ui->actionRotate, tr("Rotate Character 90 degrees"));
+    } else if (has_aliased_sub_chars) {
+        SetActionTips(_ui->actionRotate, aliased_tip);
+    } else if (state->getTileProperties().size.width() != state->getTileProperties().size.height()) {
+        SetActionTips(_ui->actionRotate, tr("Disabled: Rotate requires a square tile"));
+    } else if (state->shouldBeDisplayedInMulticolor2(tile_index)) {
+        SetActionTips(_ui->actionRotate, tr("Disabled: Rotate is unavailable in Multicolor mode (2:1 pixels)"));
+    } else {
+        SetActionTips(_ui->actionRotate, tr("Disabled: Rotate is unavailable for this tile"));
+    }
+
+    if (can_spatial_transform) {
+        SetActionTips(_ui->actionFlipHorizontally, tr("Flip Character horizontally"));
+        SetActionTips(_ui->actionFlipVertically, tr("Flip character vertically"));
+        SetActionTips(_ui->actionShiftLeft, tr("Shift one bit to the left"));
+        SetActionTips(_ui->actionShiftRight, tr("Shift one bit to the right"));
+        SetActionTips(_ui->actionShiftUp, tr("Shift Character Up"));
+        SetActionTips(_ui->actionShiftDown, tr("Shift Character Down"));
+    } else {
+        for (QAction* action : spatial_actions) {
+            SetActionTips(action, aliased_tip);
+        }
+    }
 }
 
 void MainWindow::activatePalette(int palette_index)
@@ -1658,7 +1790,6 @@ void MainWindow::updateMenus()
         _undoView->setEnabled(has_documents);
     }
 
-    _ui->menuEdit->setEnabled(has_documents);
     _ui->menuTile->setEnabled(has_documents);
     _ui->menuMap->setEnabled(has_documents);
     _ui->menuColors->setEnabled(has_documents);
@@ -1687,6 +1818,7 @@ void MainWindow::updateMenus()
     }
 
     _ui->actionPaste->setEnabled(has_documents && hasValidClipboardPayload());
+    updateUndoRedoActions(getState());
     if (!has_documents) {
         updateTileTransformActions(nullptr);
     }
@@ -1694,13 +1826,40 @@ void MainWindow::updateMenus()
     updateMapActions();
 }
 
+void MainWindow::updateUndoRedoActions(const State* state)
+{
+    const QUndoStack* const undo_stack = (state != nullptr) ? state->getUndoStack() : nullptr;
+    const bool can_undo = (undo_stack != nullptr) && undo_stack->canUndo();
+    const bool can_redo = (undo_stack != nullptr) && undo_stack->canRedo();
+
+    _ui->actionUndo->setEnabled(can_undo);
+    _ui->actionRedo->setEnabled(can_redo);
+
+    const QString undo_text = can_undo ? undo_stack->undoText() : QString();
+    const QString redo_text = can_redo ? undo_stack->redoText() : QString();
+
+    const QString undo_label = undo_text.isEmpty() ? tr("Undo") : tr("Undo %1").arg(undo_text);
+    const QString redo_label = redo_text.isEmpty() ? tr("Redo") : tr("Redo %1").arg(redo_text);
+
+    _ui->actionUndo->setText(undo_label);
+    _ui->actionUndo->setToolTip(undo_label);
+    _ui->actionRedo->setText(redo_label);
+    _ui->actionRedo->setToolTip(redo_label);
+}
+
 void MainWindow::updateWindowModifiedFlag()
 {
     bool any_modified = false;
     for (const DocumentSession& session : _sessions) {
-        if (!session.isClosing && session.state != nullptr && session.state->isModified()) {
+        if (session.isClosing || session.state == nullptr) {
+            continue;
+        }
+        const bool is_modified = session.state->isModified();
+        if (session.subWindow != nullptr) {
+            session.subWindow->setWindowModified(is_modified);
+        }
+        if (is_modified) {
             any_modified = true;
-            break;
         }
     }
     setWindowModified(any_modified);
@@ -1803,7 +1962,8 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
     if (event->type() == QEvent::FocusIn
         && (watched == _ui->charsetWidget
             || watched == _ui->tilesetWidget
-            || watched == _ui->mapWidget)) {
+            || watched == _ui->mapWidget
+            || qobject_cast<BigCharWidget*>(watched) != nullptr)) {
         _lastFocusedEditorWidget = qobject_cast<QWidget*>(watched);
     }
     return QMainWindow::eventFilter(watched, event);
@@ -1862,7 +2022,14 @@ State::CopyRange MainWindow::copySelectionToClipboard(const State* state)
     } else if (_lastFocusedEditorWidget == _ui->mapWidget) {
         _ui->mapWidget->getSelectionRange(&copy_range);
     } else {
-        return copy_range;
+        copy_range.offset = state->getTileIndex();
+        copy_range.blockSize = 1;
+        copy_range.count = 1;
+        copy_range.skip = 0;
+        copy_range.sourceRowWidth = 1;
+        copy_range.type = State::CopyRange::TILES;
+        copy_range.tileProperties = state->getTileProperties();
+        copy_range.bufferSize = State::CHAR_BUFFER_SIZE + State::TILE_COLORS_BUFFER_SIZE;
     }
 
     const ClipboardPayload payload = ClipboardCodec::fromStateSelection(*state, copy_range);
@@ -1940,18 +2107,24 @@ void MainWindow::on_actionExit_triggered()
 void MainWindow::on_actionOpen_triggered()
 {
     Preferences& preferences = Preferences::getInstance();
+    const QString filters = tr(
+        "All supported files (*.vchar64proj *.raw *.bin *.fnt *.prg *.64c *.ctm);;"
+        "VChar64 Project (*.vchar64proj);;"
+        "Raw (*.raw *.bin *.fnt);;"
+        "PRG (*.prg *.64c);;"
+        "CharPad (*.ctm);;"
+        "All files (*)");
+    const QStringList filter_list = filters.split(QStringLiteral(";;"));
     QString filter = preferences.getLastUsedOpenFilter();
+    if (!filter_list.contains(filter)) {
+        filter = filter_list.first();
+    }
+
     const QString selected_file = QFileDialog::getOpenFileName(
         this,
         tr("Select File"),
         preferences.getLastUsedDirectory(),
-        tr(
-            "All files (*);;"
-            "All supported files (*.vchar64proj *.raw *.bin *.fnt *.prg *.64c *.ctm);;"
-            "VChar64 Project (*.vchar64proj);;"
-            "Raw (*.raw *.bin *.fnt);;"
-            "PRG (*.prg *.64c);;"
-            "CharPad (*.ctm);;"),
+        filters,
         &filter);
 
     if (!selected_file.isEmpty()) {
@@ -2126,6 +2299,7 @@ void MainWindow::on_actionPaste_triggered()
     const QMimeData* const mime_data = (clipboard != nullptr) ? clipboard->mimeData() : nullptr;
     if (mime_data == nullptr || !mime_data->hasFormat(QString::fromLatin1(ClipboardCodec::kMimeType))) {
         QApplication::beep();
+        showMessageOnStatusBar(tr("Clipboard does not contain valid VChar64 data"));
         return;
     }
 
@@ -2134,20 +2308,28 @@ void MainWindow::on_actionPaste_triggered()
     if (!decoded.isOk()) {
         qWarning() << "Rejected clipboard payload:" << decoded.errorMessage();
         QApplication::beep();
+        showMessageOnStatusBar(tr("Clipboard does not contain valid VChar64 data"));
         return;
     }
 
     const ClipboardPayload& payload = decoded.value();
     const State::CopyRange range = payload.toCopyRange();
 
-    const bool target_accepts_chars_or_tiles = (_lastFocusedEditorWidget == _ui->charsetWidget
-        || _lastFocusedEditorWidget == _ui->tilesetWidget);
+    const bool target_accepts_chars_or_tiles = (_lastFocusedEditorWidget == nullptr
+        || _lastFocusedEditorWidget == _ui->charsetWidget
+        || _lastFocusedEditorWidget == _ui->tilesetWidget
+        || qobject_cast<BigCharWidget*>(_lastFocusedEditorWidget.data()) != nullptr);
     const bool target_accepts_map = (_lastFocusedEditorWidget == _ui->mapWidget);
     const bool compatible_destination = ((range.type == State::CopyRange::CHARS || range.type == State::CopyRange::TILES)
                                             && target_accepts_chars_or_tiles)
         || (range.type == State::CopyRange::MAP && target_accepts_map);
     if (!compatible_destination) {
         QApplication::beep();
+        if (range.type == State::CopyRange::MAP) {
+            showMessageOnStatusBar(tr("Cannot paste map cells outside the Map view"));
+        } else {
+            showMessageOnStatusBar(tr("Cannot paste chars/tiles into the Map view"));
+        }
         return;
     }
 
@@ -2184,7 +2366,10 @@ void MainWindow::on_actionPaste_triggered()
         payload.tileColors.begin(),
         payload.tileColors.end(),
         combined_buffer.begin() + State::CHAR_BUFFER_SIZE);
-    state->paste(_ui->charsetWidget->getCursorPos(), range, combined_buffer.data());
+    const int paste_char_pos = (_lastFocusedEditorWidget == _ui->charsetWidget)
+        ? _ui->charsetWidget->getCursorPos()
+        : state->getCharIndex();
+    state->paste(paste_char_pos, range, combined_buffer.data());
 }
 
 void MainWindow::on_actionReportBug_triggered()
