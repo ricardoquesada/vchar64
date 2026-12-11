@@ -30,6 +30,7 @@ limitations under the License.
 #include <QPen>
 #include <QPointF>
 #include <QString>
+#include <QWheelEvent>
 
 #include "core/indexformat.h"
 #include "mainwindow.h"
@@ -392,6 +393,17 @@ void CharsetWidget::keyPressEvent(QKeyEvent* event)
 
     _selecting = is_selecting;
     update();
+}
+
+void CharsetWidget::wheelEvent(QWheelEvent* event)
+{
+    if ((event->modifiers() & Qt::ControlModifier) != 0 && event->angleDelta().y() != 0) {
+        emit zoomStepRequested((event->angleDelta().y() > 0) ? 1 : -1);
+        event->accept();
+        return;
+    }
+
+    QWidget::wheelEvent(event);
 }
 
 QSize CharsetWidget::sizeHint() const

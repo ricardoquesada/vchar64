@@ -36,6 +36,7 @@ limitations under the License.
 #include <QRect>
 #include <QRectF>
 #include <QString>
+#include <QWheelEvent>
 
 #include "core/documentimagerenderer.h"
 #include "core/indexformat.h"
@@ -109,6 +110,7 @@ MapWidget::MapWidget(QWidget* parent)
 {
     updateGeometryMetrics();
     setMouseTracking(true);
+    setCursor(Qt::ArrowCursor);
 }
 
 void MapWidget::enableGrid(bool enabled)
@@ -123,6 +125,23 @@ void MapWidget::setMode(MapMode mode)
 {
     if (_mode != mode) {
         _mode = mode;
+        if (_mode != SELECT_MODE && _selecting) {
+            _selecting = false;
+            _selectingSize = { 1, 1 };
+            update();
+        }
+    }
+
+    switch (_mode) {
+    case PAINT_MODE:
+        setCursor(Qt::CrossCursor);
+        break;
+    case FILL_MODE:
+        setCursor(Qt::PointingHandCursor);
+        break;
+    case SELECT_MODE:
+        setCursor(Qt::ArrowCursor);
+        break;
     }
 }
 
@@ -532,6 +551,7 @@ void MapWidget::keyPressEvent(QKeyEvent* event)
     const QSize old_selecting_size = _selectingSize;
     bool space_pressed = false;
     bool is_typing = false;
+    bool cleared_selection = false;
 
     QPoint cursor_delta;
     switch (event->key()) {
@@ -548,10 +568,19 @@ void MapWidget::keyPressEvent(QKeyEvent* event)
         cursor_delta = { 0, -1 };
         break;
     case Qt::Key_Backspace:
-    case Qt::Key_Delete:
-        state->mapPaint(_cursorPos, static_cast<int>(ResolveTypedMapScreenCode(*state, 0x20U)), false);
-        cursor_delta = { -1, 0 };
+    case Qt::Key_Delete: {
+        const int space_code = static_cast<int>(ResolveTypedMapScreenCode(*state, 0x20U));
+        if (_selecting) {
+            state->mapFillRect(selectedCellRect(), space_code);
+            cleared_selection = true;
+        } else {
+            state->mapPaint(_cursorPos, space_code, false);
+            if (event->key() == Qt::Key_Backspace) {
+                cursor_delta = { -1, 0 };
+            }
+        }
         break;
+    }
     case Qt::Key_Enter:
     case Qt::Key_Return:
         cursor_delta = { -_cursorPos.x(), +1 };
@@ -595,7 +624,7 @@ void MapWidget::keyPressEvent(QKeyEvent* event)
 
     bool is_selecting = false;
     if (_mode == SELECT_MODE) {
-        is_selecting = ((event->modifiers() & Qt::ShiftModifier) != 0) && !is_typing;
+        is_selecting = ((event->modifiers() & Qt::ShiftModifier) != 0) && !is_typing && !cleared_selection;
     }
 
     if (_selecting && !is_selecting) {
@@ -651,6 +680,17 @@ void MapWidget::keyReleaseEvent(QKeyEvent* event)
         }
         _altValue = -1;
     }
+}
+
+void MapWidget::wheelEvent(QWheelEvent* event)
+{
+    if ((event->modifiers() & Qt::ControlModifier) != 0 && event->angleDelta().y() != 0) {
+        emit zoomStepRequested((event->angleDelta().y() > 0) ? 1 : -1);
+        event->accept();
+        return;
+    }
+
+    QWidget::wheelEvent(event);
 }
 
 QSize MapWidget::sizeHint() const

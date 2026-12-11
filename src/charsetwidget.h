@@ -61,11 +61,16 @@ public slots:
     void enableGrid(bool enabled);
     void setZoomLevel(int zoomLevel);
 
+signals:
+    /** @brief Emitted on Ctrl/Cmd+Wheel (`+1` zoom in, `-1` zoom out). */
+    void zoomStepRequested(int delta);
+
 protected:
     void paintEvent(QPaintEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
+    void wheelEvent(QWheelEvent* event) override;
     [[nodiscard]] QSize sizeHint() const override;
 
     void updateCharIndex(int charIndex);

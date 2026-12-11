@@ -19,6 +19,7 @@ limitations under the License.
 #include "colorrectwidget.h"
 
 #include <QColor>
+#include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPen>
@@ -37,6 +38,7 @@ ColorRectWidget::~ColorRectWidget() = default;
 void ColorRectWidget::setPen(int pen)
 {
     Q_ASSERT(pen >= 0 && pen < State::PEN_MAX && "Invalid pen");
+    setCursor(Qt::PointingHandCursor);
     if (_pen != pen || _mode != SHOW_PEN_MODE) {
         _pen = pen;
         _mode = SHOW_PEN_MODE;
@@ -52,6 +54,7 @@ int ColorRectWidget::getPen() const noexcept
 void ColorRectWidget::setColorIndex(int color_index)
 {
     Q_ASSERT(color_index >= 0 && color_index < 16 && "Invalid color");
+    unsetCursor();
     if (_colorIndex != color_index || _mode != SHOW_COLORINDEX_MODE) {
         _colorIndex = color_index;
         _mode = SHOW_COLORINDEX_MODE;
@@ -102,4 +105,15 @@ void ColorRectWidget::paintEvent(QPaintEvent* event)
         painter.setPen(border_pen);
         painter.drawRect(0, 0, width() - 1, height() - 1);
     }
+}
+
+void ColorRectWidget::mousePressEvent(QMouseEvent* event)
+{
+    if (_mode == SHOW_PEN_MODE && event->button() == Qt::LeftButton) {
+        emit penClicked(_pen);
+        event->accept();
+        return;
+    }
+
+    QWidget::mousePressEvent(event);
 }

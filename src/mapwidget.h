@@ -89,6 +89,10 @@ public slots:
     void onCharsetUpdated();
     void onFileLoaded();
 
+signals:
+    /** @brief Emitted on Ctrl/Cmd+Wheel (`+1` zoom in, `-1` zoom out). */
+    void zoomStepRequested(int delta);
+
 protected:
     void paintEvent(QPaintEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
@@ -96,6 +100,7 @@ protected:
     void mouseReleaseEvent(QMouseEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
     void keyReleaseEvent(QKeyEvent* event) override;
+    void wheelEvent(QWheelEvent* event) override;
     [[nodiscard]] QSize sizeHint() const override;
 
 private:

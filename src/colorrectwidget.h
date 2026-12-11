@@ -56,8 +56,13 @@ public slots:
     /** @brief Rebinds `SHOW_PEN_MODE` swatches to the active MDI `State` (or `nullptr`). */
     void setActiveState(State* state);
 
+signals:
+    /** @brief Emitted when a live pen swatch (`SHOW_PEN_MODE`) is clicked with the left mouse button. */
+    void penClicked(int pen);
+
 protected:
     void paintEvent(QPaintEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
 
 private:
     QPointer<State> _activeState;
