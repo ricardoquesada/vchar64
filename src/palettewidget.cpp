@@ -21,14 +21,17 @@ limitations under the License.
 #include <algorithm>
 
 #include <QColor>
+#include <QFont>
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPen>
 #include <QPoint>
+#include <QRect>
 #include <QResizeEvent>
 #include <QWidget>
 
+#include "core/indexformat.h"
 #include "mainwindow.h"
 #include "palette.h"
 #include "state.h"
@@ -91,6 +94,15 @@ void PaletteWidget::paintEvent(QPaintEvent* event)
     selection_pen.setWidth(3);
     selection_pen.setStyle(Qt::PenStyle::DotLine);
 
+    const bool show_mc_fg_hint = (selected_pen == State::PEN_FOREGROUND && state != nullptr && state->isMulticolorMode());
+
+    QFont label_font;
+    if (show_mc_fg_hint) {
+        label_font = painter.font();
+        label_font.setPixelSize(std::clamp(_pixelSize.height() - 5, 7, 11));
+        label_font.setBold(true);
+    }
+
     for (int row = 0; row < kRows; ++row) {
         for (int col = 0; col < kColumns; ++col) {
             const int swatch_color = kColumns * row + col;
@@ -104,17 +116,33 @@ void PaletteWidget::paintEvent(QPaintEvent* event)
             // In VIC-II Multicolor mode, Color RAM bit 3 selects Multicolor (8..15) vs Hi-Res (0..7)
             // while bits 0..2 select the actual foreground color (0..7).
             int displayed_color = swatch_color;
-            if (selected_pen == State::PEN_FOREGROUND && state != nullptr && state->isMulticolorMode()) {
+            if (show_mc_fg_hint) {
                 displayed_color %= 8;
             }
-            painter.setBrush(Palette::getColor(displayed_color));
+            const QColor swatch_rgb = Palette::getColor(displayed_color);
+            painter.setBrush(swatch_rgb);
 
-            painter.drawRect(
+            const QRect swatch_rect(
                 col * _pixelSize.width(),
                 row * _pixelSize.height(),
                 _pixelSize.width() - 1,
                 _pixelSize.height() - 1);
+            painter.drawRect(swatch_rect);
+
+            if (show_mc_fg_hint) {
+                painter.setFont(label_font);
+                painter.setPen(qGray(swatch_rgb.rgb()) > 128 ? Qt::black : Qt::white);
+                painter.drawText(swatch_rect, Qt::AlignCenter, (row == 0) ? QStringLiteral("H") : QStringLiteral("M"));
+            }
         }
+    }
+
+    if (show_mc_fg_hint) {
+        QPen divider_pen(QWidget::palette().color(QWidget::foregroundRole()));
+        divider_pen.setWidth(1);
+        painter.setPen(divider_pen);
+        const int divider_y = _pixelSize.height() - 1;
+        painter.drawLine(0, divider_y, kColumns * _pixelSize.width() - 1, divider_y);
     }
 }
 
@@ -142,8 +170,22 @@ void PaletteWidget::mouseMoveEvent(QMouseEvent* event)
     }
 
     const int color_index = ColorIndexAtPosition(event->pos(), _pixelSize);
+    const State* const state = _activeState.data();
+    if (state != nullptr && state->getSelectedPen() == State::PEN_FOREGROUND && state->isMulticolorMode()) {
+        const int displayed_color = color_index % 8;
+        const QString mode_label = (color_index >= 8) ? tr("Multicolor") : tr("Hi-Res");
+        MainWindow::getInstance()->showMessageOnStatusBar(
+            tr("%1 %2 [%3]")
+                .arg(Palette::colorName(displayed_color))
+                .arg(vchar64::formatIndexDecHex(color_index))
+                .arg(mode_label));
+        return;
+    }
+
     MainWindow::getInstance()->showMessageOnStatusBar(
-        tr("%1 (%2)").arg(Palette::colorName(color_index)).arg(color_index));
+        tr("%1 %2")
+            .arg(Palette::colorName(color_index))
+            .arg(vchar64::formatIndexDecHex(color_index)));
 }
 
 QSize PaletteWidget::sizeHint() const
