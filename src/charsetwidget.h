@@ -32,7 +32,8 @@ limitations under the License.
 /**
  * @brief Displays all 256 raw 8x8 glyphs (`0..255`) of the active document in a `32 x 8` grid.
  *
- * Binds exclusively to the currently active `State` via `ActiveDocumentRelay::setActiveState()`.
+ * Binds exclusively to the currently active `State` via `ActiveDocumentRelay::setActiveState()`
+ * and supports single-glyph drag-out (`BigCharWidget::kCharIndexMimeType`) in Arbitrary layout mode.
  */
 class CharsetWidget : public QWidget {
     Q_OBJECT
@@ -69,6 +70,8 @@ protected:
     void paintEvent(QPaintEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+    void leaveEvent(QEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
     [[nodiscard]] QSize sizeHint() const override;
@@ -85,6 +88,8 @@ private:
 
     QPointer<State> _activeState;
     QPoint _cursorPos { 0, 0 };
+    QPoint _dragStartPos { 0, 0 };
+    int _dragCandidateChar = -1;
     bool _selecting = false;
     QSize _selectingSize { 1, 1 };
     int _charIndex = -1;

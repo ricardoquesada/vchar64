@@ -21,17 +21,26 @@ limitations under the License.
 #include <algorithm>
 #include <cmath>
 
+#include <QApplication>
+#include <QByteArray>
 #include <QColor>
+#include <QDrag>
+#include <QEvent>
 #include <QGuiApplication>
+#include <QImage>
 #include <QKeyEvent>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPen>
+#include <QPixmap>
 #include <QPointF>
 #include <QString>
 #include <QWheelEvent>
+#include <QtEndian>
 
+#include "bigcharwidget.h"
 #include "core/indexformat.h"
 #include "mainwindow.h"
 #include "preferences.h"
@@ -121,6 +130,7 @@ void CharsetWidget::setActiveState(State* state)
 
     _activeState = state;
     _imageCache.invalidate();
+    _dragCandidateChar = -1;
     _selecting = false;
     _selectingSize = { 1, 1 };
 
@@ -296,6 +306,7 @@ void CharsetWidget::mousePressEvent(QMouseEvent* event)
     event->accept();
 
     if (_activeState == nullptr || event->button() != Qt::LeftButton) {
+        _dragCandidateChar = -1;
         return;
     }
 
@@ -305,11 +316,14 @@ void CharsetWidget::mousePressEvent(QMouseEvent* event)
     if ((QGuiApplication::keyboardModifiers() & Qt::ShiftModifier) != 0) {
         _selecting = true;
         _selectingSize = ComputeDragSelectionSize(_cursorPos, cell);
+        _dragCandidateChar = -1;
     } else {
         if (_selecting) {
             _selecting = false;
             _selectingSize = { 1, 1 };
         }
+        _dragStartPos = event->pos();
+        _dragCandidateChar = char_index;
         updateCharIndex(char_index);
     }
 
@@ -328,11 +342,66 @@ void CharsetWidget::mouseMoveEvent(QMouseEvent* event)
 
     if (event->buttons() == Qt::NoButton) {
         MainWindow::getInstance()->showMessageOnStatusBar(cellStatusMessage(cell));
-    } else if (event->buttons() == Qt::LeftButton) {
-        _selectingSize = ComputeDragSelectionSize(_cursorPos, cell);
-        _selecting = true;
-        update();
+        return;
     }
+
+    if (event->buttons() == Qt::LeftButton) {
+        const int drag_distance = (event->pos() - _dragStartPos).manhattanLength();
+        const bool alt_drag = (event->modifiers() & Qt::AltModifier) != 0
+            && drag_distance >= QApplication::startDragDistance();
+        const bool outside_drag = !rect().contains(event->pos())
+            && drag_distance >= QApplication::startDragDistance();
+
+        if (_activeState->isArbitraryTileLayout()
+            && _dragCandidateChar >= 0
+            && (alt_drag || outside_drag)) {
+            // Clear drag/selection state before QDrag::exec() enters its nested event loop.
+            const int drag_char = _dragCandidateChar;
+            _dragCandidateChar = -1;
+            _selecting = false;
+            _selectingSize = { 1, 1 };
+            update();
+
+            QByteArray payload_bytes(static_cast<qsizetype>(sizeof(qint32)), '\0');
+            qToLittleEndian<qint32>(static_cast<qint32>(drag_char), payload_bytes.data());
+
+            auto* mime_data = new QMimeData();
+            mime_data->setData(QString::fromLatin1(BigCharWidget::kCharIndexMimeType), payload_bytes);
+
+            auto* drag = new QDrag(this);
+            drag->setMimeData(mime_data);
+
+            const QImage& sheet = _imageCache.sync(*_activeState);
+            const QImage glyph = sheet.copy((drag_char % kColumns) * 8, (drag_char / kColumns) * 8, 8, 8);
+            const QPixmap preview = QPixmap::fromImage(glyph.scaled(16, 16, Qt::KeepAspectRatio, Qt::FastTransformation));
+            drag->setPixmap(preview);
+            drag->setHotSpot(QPoint(preview.width() / 2, preview.height() / 2));
+            drag->exec(Qt::CopyAction);
+            return;
+        }
+
+        if (_selecting
+            || (event->modifiers() & Qt::ShiftModifier) != 0
+            || drag_distance >= QApplication::startDragDistance()) {
+            _selectingSize = ComputeDragSelectionSize(_cursorPos, cell);
+            _selecting = true;
+            update();
+        }
+    }
+}
+
+void CharsetWidget::mouseReleaseEvent(QMouseEvent* event)
+{
+    _dragCandidateChar = -1;
+    QWidget::mouseReleaseEvent(event);
+}
+
+void CharsetWidget::leaveEvent(QEvent* event)
+{
+    if (QGuiApplication::mouseButtons() == Qt::NoButton) {
+        _dragCandidateChar = -1;
+    }
+    QWidget::leaveEvent(event);
 }
 
 void CharsetWidget::keyPressEvent(QKeyEvent* event)
