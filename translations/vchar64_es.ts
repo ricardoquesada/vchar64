@@ -506,6 +506,400 @@ Do you want to save your changes?</source>
     </message>
 </context>
 <context>
+    <name>ImportImageDialog</name>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="14"/>
+        <source>Import Image</source>
+        <translation>Importar imagen</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="29"/>
+        <source>Filename:</source>
+        <translation>Archivo:</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="42"/>
+        <source>Browse...</source>
+        <translation>Explorar...</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="56"/>
+        <source>Source (Drag to crop region)</source>
+        <translation>Origen (arrastre para recortar región)</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="77"/>
+        <source>Converted C64 Preview</source>
+        <translation>Vista previa C64 convertida</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="100"/>
+        <source>Show grid</source>
+        <translation>Mostrar grilla</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="107"/>
+        <location filename="../src/importimagedialog.cpp" line="719"/>
+        <source>Selection: Full canvas</source>
+        <translation>Selección: Lienzo completo</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="117"/>
+        <source>Clear Selection</source>
+        <translation>Limpiar selección</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="141"/>
+        <source>VIC-II &amp;&amp; Geometry</source>
+        <translation>VIC-II y geometría</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="147"/>
+        <source>VIC-II Mode:</source>
+        <translation>Modo VIC-II:</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="155"/>
+        <source>Hi-Res (8x8, 2 colors/cell)</source>
+        <translation>Hi-Res (8x8, 2 colores/celda)</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="160"/>
+        <source>Multicolor (4x8, 4 colors/cell)</source>
+        <translation>Multicolor (4x8, 4 colores/celda)</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="165"/>
+        <source>Extended Color (ECM, 64 chars)</source>
+        <translation>Color extendido (ECM, 64 caracteres)</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="173"/>
+        <source>Foreground:</source>
+        <translation>Primer plano:</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="181"/>
+        <source>Per Map Cell ($D800)</source>
+        <translation>Por celda de mapa ($D800)</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="186"/>
+        <source>Per Tile</source>
+        <translation>Por mosaico</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="191"/>
+        <source>Global</source>
+        <translation>Global</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="199"/>
+        <source>Tile Size:</source>
+        <translation>Tamaño de mosaico:</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="221"/>
+        <location filename="../src/importimagedialog.ui" line="307"/>
+        <source>x</source>
+        <translation>x</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="259"/>
+        <source>Scale Mode:</source>
+        <translation>Modo de escala:</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="267"/>
+        <source>Original (1:1)</source>
+        <translation>Original (1:1)</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="272"/>
+        <source>Fit 40x25 (C64 Screen)</source>
+        <translation>Ajustar a 40x25 (pantalla C64)</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="277"/>
+        <source>Custom Chars</source>
+        <translation>Caracteres personalizados</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="285"/>
+        <source>Custom Chars:</source>
+        <translation>Caracteres pers.:</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="347"/>
+        <source>Smooth scaling</source>
+        <translation>Escalado suave</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="354"/>
+        <source>Double-Wide MC (4 px/char)</source>
+        <translation>MC doble ancho (4 px/carácter)</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="366"/>
+        <source>Color Adjustments</source>
+        <translation>Ajustes de color</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="372"/>
+        <source>Brightness:</source>
+        <translation>Brillo:</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="402"/>
+        <source>Contrast:</source>
+        <translation>Contraste:</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="432"/>
+        <source>Saturation:</source>
+        <translation>Saturación:</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="462"/>
+        <source>Gamma:</source>
+        <translation>Gamma:</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="519"/>
+        <source>Reset</source>
+        <translation>Restablecer</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="531"/>
+        <source>Quantization &amp;&amp; Registers</source>
+        <translation>Cuantización y registros</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="537"/>
+        <source>Dither:</source>
+        <translation>Tramado:</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="545"/>
+        <source>None</source>
+        <translation>Ninguno</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="550"/>
+        <source>Floyd-Steinberg</source>
+        <translation>Floyd-Steinberg</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="555"/>
+        <source>Bayer 2x2</source>
+        <translation>Bayer 2x2</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="560"/>
+        <source>Bayer 4x4</source>
+        <translation>Bayer 4x4</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="568"/>
+        <source>Strength:</source>
+        <translation>Intensidad:</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="591"/>
+        <source>%</source>
+        <translation>%</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="607"/>
+        <source>Color Metric:</source>
+        <translation>Métrica de color:</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="615"/>
+        <source>Perceptual CIELAB</source>
+        <translation>CIELAB perceptual</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="620"/>
+        <source>Weighted RGB</source>
+        <translation>RGB ponderado</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="625"/>
+        <source>Luminance</source>
+        <translation>Luminancia</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="633"/>
+        <source>Register Selection:</source>
+        <translation>Selección de registros:</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="641"/>
+        <source>Auto Most Used</source>
+        <translation>Auto más usados</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="646"/>
+        <source>Auto &gt;= 8</source>
+        <translation>Auto &gt;= 8</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="651"/>
+        <source>Manual</source>
+        <translation>Manual</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="661"/>
+        <source>$D021</source>
+        <translation>$D021</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="671"/>
+        <source>$D022</source>
+        <translation>$D022</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="681"/>
+        <source>$D023</source>
+        <translation>$D023</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="691"/>
+        <source>$D024</source>
+        <translation>$D024</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="701"/>
+        <source>Global FG</source>
+        <translation>Primer plano global</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="711"/>
+        <source>Alpha Matte</source>
+        <translation>Fondo alfa</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="786"/>
+        <source>Deduplication &amp;&amp; Limits</source>
+        <translation>Deduplicación y límites</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="792"/>
+        <source>Deduplicate Chars</source>
+        <translation>Deduplicar caracteres</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="804"/>
+        <source>Force fit &lt;= Limit</source>
+        <translation>Forzar ajuste &lt;= Límite</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="811"/>
+        <source>Max Chars:</source>
+        <translation>Máx. caracteres:</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="846"/>
+        <source>Deduplicate Tiles</source>
+        <translation>Deduplicar mosaicos</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="856"/>
+        <source>Force fit &lt;= 1,024 tiles</source>
+        <translation>Forzar ajuste &lt;= 1,024 mosaicos</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="863"/>
+        <source>Chars: 0 / 256 (0 merged)</source>
+        <translation>Caracteres: 0 / 256 (0 fusionados)</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="870"/>
+        <location filename="../src/importimagedialog.cpp" line="671"/>
+        <source>Tiles: 0 / 1,024 (0 merged)</source>
+        <translation>Mosaicos: 0 / 1,024 (0 fusionados)</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="917"/>
+        <source>Cancel</source>
+        <translation>Cancelar</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.ui" line="927"/>
+        <source>Import</source>
+        <translation>Importar</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.cpp" line="492"/>
+        <source>File does not exist.</source>
+        <translation>El archivo no existe.</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.cpp" line="512"/>
+        <source>Failed to load image: %1</source>
+        <translation>Error al cargar la imagen: %1</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.cpp" line="670"/>
+        <source>Chars: 0 / %1 (0 merged)</source>
+        <translation>Caracteres: 0 / %1 (0 fusionados)</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.cpp" line="680"/>
+        <source>Chars: %1 / %2 (%3 merged)</source>
+        <translation>Caracteres: %1 / %2 (%3 fusionados)</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.cpp" line="685"/>
+        <source>Tiles: %1 / 1,024 (%2 merged)</source>
+        <translation>Mosaicos: %1 / 1,024 (%2 fusionados)</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.cpp" line="693"/>
+        <source>Exceeded character (%1 / %2) and tile (%3 / 1,024) limits. Enable Force fit or crop a smaller region.</source>
+        <translation>Se superaron los límites de caracteres (%1 / %2) y mosaicos (%3 / 1,024). Active Forzar ajuste o recorte una región más pequeña.</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.cpp" line="699"/>
+        <source>Exceeded character limit (%1 / %2). Enable Force fit &lt;= Limit or crop a smaller region.</source>
+        <translation>Se superó el límite de caracteres (%1 / %2). Active Forzar ajuste &lt;= Límite o recorte una región más pequeña.</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.cpp" line="704"/>
+        <source>Exceeded tile limit (%1 / 1,024). Enable Force fit &lt;= 1,024 tiles or crop a smaller region.</source>
+        <translation>Se superó el límite de mosaicos (%1 / 1,024). Active Forzar ajuste &lt;= 1,024 mosaicos o recorte una región más pequeña.</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.cpp" line="724"/>
+        <source>Selection: %1x%2 chars at (%3, %4)</source>
+        <translation>Selección: %1x%2 caracteres en (%3, %4)</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.cpp" line="757"/>
+        <source>Image files (*.png *.bmp *.jpg *.jpeg *.gif *.webp)</source>
+        <translation>Archivos de imagen (*.png *.bmp *.jpg *.jpeg *.gif *.webp)</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.cpp" line="764"/>
+        <source>Select Image File</source>
+        <translation>Seleccionar archivo de imagen</translation>
+    </message>
+    <message>
+        <location filename="../src/importimagedialog.cpp" line="766"/>
+        <source>Image files (*.png *.bmp *.jpg *.jpeg *.gif *.webp);;All files (*)</source>
+        <translation>Archivos de imagen (*.png *.bmp *.jpg *.jpeg *.gif *.webp);;Todos los archivos (*)</translation>
+    </message>
+</context>
+<context>
+    <name>ImportImagePreviewWidget</name>
+    <message>
+        <location filename="../src/importimagepreviewwidget.cpp" line="328"/>
+        <source>Clear Selection</source>
+        <translation>Limpiar selección</translation>
+    </message>
+</context>
+<context>
     <name>ImportKoalaDialog</name>
     <message>
         <location filename="../src/importkoaladialog.ui" line="14"/>
@@ -523,109 +917,148 @@ Do you want to save your changes?</source>
         <translation>Explorar...</translation>
     </message>
     <message>
-        <location filename="../src/importkoaladialog.ui" line="73"/>
+        <location filename="../src/importkoaladialog.ui" line="75"/>
         <source>Show grid</source>
         <translation>Mostrar grilla</translation>
     </message>
     <message>
-        <location filename="../src/importkoaladialog.ui" line="85"/>
+        <location filename="../src/importkoaladialog.ui" line="102"/>
         <source>Global Colors ($D021, $D022 &amp; $D023)</source>
         <translation>Colores globales ($D021, $D022, $D023)</translation>
     </message>
     <message>
-        <location filename="../src/importkoaladialog.ui" line="97"/>
+        <location filename="../src/importkoaladialog.ui" line="114"/>
         <source>+ Used Colors</source>
         <translation>+ Colores usados</translation>
     </message>
     <message>
-        <location filename="../src/importkoaladialog.ui" line="107"/>
+        <location filename="../src/importkoaladialog.ui" line="124"/>
         <source>+ Used colors &gt;= 8</source>
         <translation>+ Colores usados &gt;= 8</translation>
     </message>
     <message>
-        <location filename="../src/importkoaladialog.ui" line="114"/>
+        <location filename="../src/importkoaladialog.ui" line="131"/>
         <source>Manual</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/importkoaladialog.ui" line="161"/>
+        <location filename="../src/importkoaladialog.ui" line="178"/>
         <source>Color RAM ($D800...)</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/importkoaladialog.ui" line="173"/>
+        <location filename="../src/importkoaladialog.ui" line="190"/>
         <source>+ Used Color</source>
         <translation>+ Color Usado</translation>
     </message>
     <message>
-        <location filename="../src/importkoaladialog.ui" line="183"/>
+        <location filename="../src/importkoaladialog.ui" line="200"/>
         <source>+ Used color &lt; 8</source>
         <translation>+ Color usado &lt; 8</translation>
     </message>
     <message>
-        <location filename="../src/importkoaladialog.ui" line="193"/>
+        <location filename="../src/importkoaladialog.ui" line="210"/>
         <source>Invalid Colors</source>
         <translation>Colores inválidos</translation>
     </message>
     <message>
-        <location filename="../src/importkoaladialog.ui" line="205"/>
+        <location filename="../src/importkoaladialog.ui" line="222"/>
         <source>Luminance proximity</source>
         <translation>Por Luminancia</translation>
     </message>
     <message>
-        <location filename="../src/importkoaladialog.ui" line="215"/>
+        <location filename="../src/importkoaladialog.ui" line="232"/>
         <source>Palette proximity</source>
         <translation>Por paleta</translation>
     </message>
     <message>
-        <location filename="../src/importkoaladialog.ui" line="225"/>
+        <location filename="../src/importkoaladialog.ui" line="242"/>
         <source>Neighbor proximity</source>
         <translation>Por proximidad</translation>
     </message>
     <message>
-        <location filename="../src/importkoaladialog.ui" line="242"/>
+        <location filename="../src/importkoaladialog.ui" line="255"/>
+        <source>Foreground Mode</source>
+        <translation>Modo de primer plano</translation>
+    </message>
+    <message>
+        <location filename="../src/importkoaladialog.ui" line="267"/>
+        <source>Per Tile</source>
+        <translation>Por mosaico</translation>
+    </message>
+    <message>
+        <location filename="../src/importkoaladialog.ui" line="277"/>
+        <source>Per Map Cell ($D800)</source>
+        <translation>Por celda de mapa ($D800)</translation>
+    </message>
+    <message>
+        <location filename="../src/importkoaladialog.ui" line="291"/>
         <source>Unique Chars:</source>
         <translation>Caracteres únicos:</translation>
     </message>
     <message>
-        <location filename="../src/importkoaladialog.ui" line="258"/>
+        <location filename="../src/importkoaladialog.ui" line="307"/>
         <source>0</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/importkoaladialog.ui" line="271"/>
+        <location filename="../src/importkoaladialog.ui" line="320"/>
         <source>(out of 256)</source>
         <translation>(de un total de 256)</translation>
     </message>
     <message>
-        <location filename="../src/importkoaladialog.ui" line="328"/>
+        <location filename="../src/importkoaladialog.ui" line="334"/>
+        <source>Force fit &lt;= 256 chars</source>
+        <translation>Forzar ajuste &lt;= 256 caracteres</translation>
+    </message>
+    <message>
+        <location filename="../src/importkoaladialog.ui" line="378"/>
         <source>Cancel</source>
         <translation>Cancelar</translation>
     </message>
     <message>
-        <location filename="../src/importkoaladialog.ui" line="335"/>
+        <location filename="../src/importkoaladialog.ui" line="385"/>
         <source>Import</source>
         <translation>Importar</translation>
     </message>
     <message>
-        <location filename="../src/importkoaladialog.cpp" line="755"/>
+        <location filename="../src/importkoaladialog.cpp" line="241"/>
+        <source>Koala file does not exist.</source>
+        <translation>El archivo Koala no existe.</translation>
+    </message>
+    <message>
+        <location filename="../src/importkoaladialog.cpp" line="243"/>
+        <source>Invalid Koala file size (expected 10,002 or 10,003 bytes).</source>
+        <translation>Tamaño de archivo Koala inválido (se esperan 10,002 o 10,003 bytes).</translation>
+    </message>
+    <message>
+        <location filename="../src/importkoaladialog.cpp" line="330"/>
+        <source>(%1 merged)</source>
+        <translation>(%1 fusionados)</translation>
+    </message>
+    <message>
+        <location filename="../src/importkoaladialog.cpp" line="343"/>
+        <source>Exceeded %1 unique chars (limit 256). Select a smaller region or enable Force fit &lt;= 256.</source>
+        <translation>Se superaron los %1 caracteres únicos (límite 256). Seleccione una región más pequeña o active Forzar ajuste &lt;= 256.</translation>
+    </message>
+    <message>
+        <location filename="../src/importkoaladialog.cpp" line="392"/>
         <source>Koala files</source>
         <translation>Archivos Koala</translation>
     </message>
     <message>
-        <location filename="../src/importkoaladialog.cpp" line="758"/>
+        <location filename="../src/importkoaladialog.cpp" line="395"/>
         <source>Select Koala File</source>
         <translation>Seleccionar archivo Koala</translation>
     </message>
     <message>
-        <location filename="../src/importkoaladialog.cpp" line="760"/>
+        <location filename="../src/importkoaladialog.cpp" line="397"/>
         <source>All files (*);;Koala files (*.koa *.kla);;</source>
         <translation>Todos los archivos (*);; Archivos Koala (*.koa *.kla);;</translation>
     </message>
     <message>
-        <location filename="../src/importkoaladialog.cpp" line="633"/>
         <source>Select an smaller region using mouse</source>
-        <translation>Seleccionar región más chica con el ratón</translation>
+        <translation type="vanished">Seleccionar región más chica con el ratón</translation>
     </message>
 </context>
 <context>
@@ -781,33 +1214,33 @@ Do you want to save your changes?</source>
         <translation>Nuevo</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="98"/>
+        <location filename="../src/mainwindow.ui" line="99"/>
         <source>Edit</source>
         <translation>Editar</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="111"/>
+        <location filename="../src/mainwindow.ui" line="112"/>
         <source>&amp;Help</source>
         <translation>&amp;Ayuda</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="121"/>
+        <location filename="../src/mainwindow.ui" line="122"/>
         <source>Tile</source>
         <translatorcomment>Not sure what is the best translation for this</translatorcomment>
         <translation>Mosaico</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="146"/>
+        <location filename="../src/mainwindow.ui" line="147"/>
         <source>Preview</source>
         <translation>Vista Preliminar</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="150"/>
+        <location filename="../src/mainwindow.ui" line="151"/>
         <source>TCP/IP Server</source>
         <translation>Servidor TCP/IP</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="158"/>
+        <location filename="../src/mainwindow.ui" line="159"/>
         <source>View</source>
         <translation>Vista</translation>
     </message>
@@ -816,62 +1249,62 @@ Do you want to save your changes?</source>
         <translation type="vanished">Vistas</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="164"/>
-        <location filename="../src/mainwindow.ui" line="271"/>
+        <location filename="../src/mainwindow.ui" line="165"/>
+        <location filename="../src/mainwindow.ui" line="272"/>
         <source>Colors</source>
         <translation>Colores</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="168"/>
+        <location filename="../src/mainwindow.ui" line="169"/>
         <source>Palette</source>
         <translation>Paleta</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="204"/>
+        <location filename="../src/mainwindow.ui" line="205"/>
         <source>&amp;Tools</source>
         <translation>&amp;Herramientas</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="227"/>
+        <location filename="../src/mainwindow.ui" line="228"/>
         <source>Charset</source>
         <translation>Caracteres</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="339"/>
-        <location filename="../src/mainwindow.ui" line="959"/>
-        <location filename="../src/mainwindow.cpp" line="734"/>
-        <location filename="../src/mainwindow.cpp" line="739"/>
-        <location filename="../src/mainwindow.cpp" line="744"/>
-        <location filename="../src/mainwindow.cpp" line="749"/>
+        <location filename="../src/mainwindow.ui" line="340"/>
+        <location filename="../src/mainwindow.ui" line="960"/>
+        <location filename="../src/mainwindow.cpp" line="735"/>
+        <location filename="../src/mainwindow.cpp" line="740"/>
+        <location filename="../src/mainwindow.cpp" line="745"/>
+        <location filename="../src/mainwindow.cpp" line="750"/>
         <source>Background #3</source>
         <translation>Color fondo #3</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="355"/>
+        <location filename="../src/mainwindow.ui" line="356"/>
         <source>Character Mode</source>
         <translation>Modo de caracteres</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="361"/>
-        <location filename="../src/mainwindow.ui" line="973"/>
+        <location filename="../src/mainwindow.ui" line="362"/>
+        <location filename="../src/mainwindow.ui" line="974"/>
         <source>Hi-Res</source>
         <translation>Hi-Res</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="371"/>
-        <location filename="../src/mainwindow.ui" line="984"/>
+        <location filename="../src/mainwindow.ui" line="372"/>
+        <location filename="../src/mainwindow.ui" line="985"/>
         <source>Multicolor</source>
         <translation>Multicolor</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="378"/>
-        <location filename="../src/mainwindow.ui" line="995"/>
+        <location filename="../src/mainwindow.ui" line="379"/>
+        <location filename="../src/mainwindow.ui" line="996"/>
         <source>Extended Color</source>
         <translation>Color extendido</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="310"/>
-        <location filename="../src/mainwindow.ui" line="917"/>
+        <location filename="../src/mainwindow.ui" line="311"/>
+        <location filename="../src/mainwindow.ui" line="918"/>
         <source>Foreground</source>
         <translation>Color primario</translation>
     </message>
@@ -884,10 +1317,10 @@ Do you want to save your changes?</source>
         <translation type="vanished">Multicolor #2</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="303"/>
-        <location filename="../src/mainwindow.ui" line="903"/>
-        <location filename="../src/mainwindow.cpp" line="741"/>
-        <location filename="../src/mainwindow.cpp" line="746"/>
+        <location filename="../src/mainwindow.ui" line="304"/>
+        <location filename="../src/mainwindow.ui" line="904"/>
+        <location filename="../src/mainwindow.cpp" line="742"/>
+        <location filename="../src/mainwindow.cpp" line="747"/>
         <source>Background</source>
         <translation>Color fondo</translation>
     </message>
@@ -896,555 +1329,560 @@ Do you want to save your changes?</source>
         <translation type="vanished">Modo Multicolor</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="426"/>
-        <location filename="../src/mainwindow.ui" line="436"/>
+        <location filename="../src/mainwindow.ui" line="427"/>
+        <location filename="../src/mainwindow.ui" line="437"/>
         <source>Tile Index</source>
         <translation>Indice de Mosaico</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="471"/>
+        <location filename="../src/mainwindow.ui" line="472"/>
         <source>Tileset</source>
         <translation>Mosaicos</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="585"/>
+        <location filename="../src/mainwindow.ui" line="586"/>
         <source>Open File or Project...</source>
         <translation>Abrir Archivo o Proyecto...</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="588"/>
+        <location filename="../src/mainwindow.ui" line="589"/>
         <source>Open VChar64 project</source>
         <translation>Abrir proyecto VChar64</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="591"/>
+        <location filename="../src/mainwindow.ui" line="592"/>
         <source>Ctrl+O</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="599"/>
-        <location filename="../src/mainwindow.ui" line="602"/>
+        <location filename="../src/mainwindow.ui" line="600"/>
+        <location filename="../src/mainwindow.ui" line="603"/>
         <source>Exit</source>
         <translation>Salir</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="605"/>
+        <location filename="../src/mainwindow.ui" line="606"/>
         <source>Ctrl+Q</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="610"/>
+        <location filename="../src/mainwindow.ui" line="611"/>
         <source>Export As...</source>
         <translation>Exportar Como...</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="613"/>
+        <location filename="../src/mainwindow.ui" line="614"/>
         <source>Export As</source>
         <translation>Export como</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="616"/>
+        <location filename="../src/mainwindow.ui" line="617"/>
         <source>Ctrl+Shift+E</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="625"/>
-        <location filename="../src/mainwindow.cpp" line="375"/>
+        <location filename="../src/mainwindow.ui" line="626"/>
+        <location filename="../src/mainwindow.cpp" line="376"/>
         <source>Save Project</source>
         <translation>Guardar Proyecto</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="628"/>
+        <location filename="../src/mainwindow.ui" line="629"/>
         <source>Save VChar64 project</source>
         <translation>Guardar Proyecto VChar64</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="631"/>
+        <location filename="../src/mainwindow.ui" line="632"/>
         <source>Ctrl+S</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="640"/>
-        <location filename="../src/mainwindow.ui" line="643"/>
+        <location filename="../src/mainwindow.ui" line="641"/>
+        <location filename="../src/mainwindow.ui" line="644"/>
         <source>Copy</source>
         <translation>Copiar</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="646"/>
+        <location filename="../src/mainwindow.ui" line="647"/>
         <source>Ctrl+C</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="655"/>
-        <location filename="../src/mainwindow.ui" line="658"/>
+        <location filename="../src/mainwindow.ui" line="656"/>
+        <location filename="../src/mainwindow.ui" line="659"/>
         <source>Paste</source>
         <translation>Pegar</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="661"/>
+        <location filename="../src/mainwindow.ui" line="662"/>
         <source>Ctrl+V</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="670"/>
+        <location filename="../src/mainwindow.ui" line="671"/>
         <source>Save Project As...</source>
         <translation>Guardar Proyecto como...</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="673"/>
+        <location filename="../src/mainwindow.ui" line="674"/>
         <source>Save VChar64 Project As</source>
         <translation>Guardar Proyecto VChar64 como</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="676"/>
+        <location filename="../src/mainwindow.ui" line="677"/>
         <source>Ctrl+Shift+S</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="681"/>
+        <location filename="../src/mainwindow.ui" line="682"/>
         <source>Invert</source>
         <translation>Invertir</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="684"/>
+        <location filename="../src/mainwindow.ui" line="685"/>
         <source>Invert character</source>
         <translation>Invertir caracter</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="687"/>
+        <location filename="../src/mainwindow.ui" line="688"/>
         <source>Ctrl+Shift+I</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="692"/>
+        <location filename="../src/mainwindow.ui" line="693"/>
         <source>Flip Horizontally</source>
         <translation>Dar vuelta horizontalmente</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="695"/>
-        <location filename="../src/mainwindow.cpp" line="1786"/>
+        <location filename="../src/mainwindow.ui" line="696"/>
+        <location filename="../src/mainwindow.cpp" line="1791"/>
         <source>Flip Character horizontally</source>
         <translation>Dar vuelta horizontalmente</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="698"/>
+        <location filename="../src/mainwindow.ui" line="699"/>
         <source>Ctrl+Shift+X</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="703"/>
+        <location filename="../src/mainwindow.ui" line="704"/>
         <source>Flip Vertically</source>
         <translation>Dar vuelta verticalmente</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="706"/>
-        <location filename="../src/mainwindow.cpp" line="1787"/>
+        <location filename="../src/mainwindow.ui" line="707"/>
+        <location filename="../src/mainwindow.cpp" line="1792"/>
         <source>Flip character vertically</source>
         <translation>Dar vuelta horizontalmente</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="709"/>
+        <location filename="../src/mainwindow.ui" line="710"/>
         <source>Ctrl+Shift+Y</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="714"/>
+        <location filename="../src/mainwindow.ui" line="715"/>
         <source>Rotate</source>
         <translation>Rotar</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="717"/>
-        <location filename="../src/mainwindow.cpp" line="1774"/>
+        <location filename="../src/mainwindow.ui" line="718"/>
+        <location filename="../src/mainwindow.cpp" line="1779"/>
         <source>Rotate Character 90 degrees</source>
         <translation>Rotar 90 grados el caracter</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="720"/>
+        <location filename="../src/mainwindow.ui" line="721"/>
         <source>Ctrl+Shift+R</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="725"/>
+        <location filename="../src/mainwindow.ui" line="726"/>
         <source>Clear</source>
         <translation>Limpiar</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="728"/>
+        <location filename="../src/mainwindow.ui" line="729"/>
         <source>Clear Character</source>
         <translation>Limpiar caracter</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="731"/>
+        <location filename="../src/mainwindow.ui" line="732"/>
         <source>Ctrl+Shift+C</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="736"/>
+        <location filename="../src/mainwindow.ui" line="737"/>
         <source>Shift Left</source>
         <translation>Mover a la izquierda</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="739"/>
-        <location filename="../src/mainwindow.cpp" line="1788"/>
+        <location filename="../src/mainwindow.ui" line="740"/>
+        <location filename="../src/mainwindow.cpp" line="1793"/>
         <source>Shift one bit to the left</source>
         <translation>Mover un bit hacia la izquierda</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="742"/>
+        <location filename="../src/mainwindow.ui" line="743"/>
         <source>Ctrl+Shift+Left</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="747"/>
+        <location filename="../src/mainwindow.ui" line="748"/>
         <source>Shift Right</source>
         <translation>Mover a la derecha</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="750"/>
-        <location filename="../src/mainwindow.cpp" line="1789"/>
+        <location filename="../src/mainwindow.ui" line="751"/>
+        <location filename="../src/mainwindow.cpp" line="1794"/>
         <source>Shift one bit to the right</source>
         <translation>Mover un bit hacia la derecha</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="753"/>
+        <location filename="../src/mainwindow.ui" line="754"/>
         <source>Ctrl+Shift+Right</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="758"/>
+        <location filename="../src/mainwindow.ui" line="759"/>
         <source>Shift Up</source>
         <translation>Mover hacia arriba</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="761"/>
-        <location filename="../src/mainwindow.cpp" line="1790"/>
+        <location filename="../src/mainwindow.ui" line="762"/>
+        <location filename="../src/mainwindow.cpp" line="1795"/>
         <source>Shift Character Up</source>
         <translation>Mover una fila hacia arriba</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="764"/>
+        <location filename="../src/mainwindow.ui" line="765"/>
         <source>Ctrl+Shift+Up</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="769"/>
+        <location filename="../src/mainwindow.ui" line="770"/>
         <source>Shift Down</source>
         <translation>Mover hacia abajo</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="772"/>
-        <location filename="../src/mainwindow.cpp" line="1791"/>
+        <location filename="../src/mainwindow.ui" line="773"/>
+        <location filename="../src/mainwindow.cpp" line="1796"/>
         <source>Shift Character Down</source>
         <translation>Mover una fila hacia abajo</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="775"/>
+        <location filename="../src/mainwindow.ui" line="776"/>
         <source>Ctrl+Shift+Down</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="780"/>
+        <location filename="../src/mainwindow.ui" line="781"/>
         <source>Report Bug</source>
         <translation>Reportar un defecto</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="828"/>
+        <location filename="../src/mainwindow.ui" line="829"/>
         <source>Ctrl+Shift+N</source>
         <translation>Ctrl+Shift+N</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="833"/>
+        <location filename="../src/mainwindow.ui" line="834"/>
         <source>Tile Properties</source>
         <translation>Propiedades del mosaico</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="855"/>
+        <location filename="../src/mainwindow.ui" line="856"/>
         <source>Meta+Ctrl+N</source>
         <translation>Meta+Ctrl+N</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="962"/>
+        <location filename="../src/mainwindow.ui" line="963"/>
         <source>Ctrl+5</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="976"/>
+        <location filename="../src/mainwindow.ui" line="977"/>
         <source>Ctrl+Shift+H</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="998"/>
+        <location filename="../src/mainwindow.ui" line="999"/>
         <source>Ctrl+Shift+M</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1051"/>
+        <location filename="../src/mainwindow.ui" line="1052"/>
         <source>Import VICE Snapshot...</source>
         <translation>Importar Snapshot de VICE...</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1060"/>
+        <location filename="../src/mainwindow.ui" line="1061"/>
         <source>Cut</source>
         <translation>Cortar</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1063"/>
+        <location filename="../src/mainwindow.ui" line="1064"/>
         <source>Ctrl+X</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1068"/>
+        <location filename="../src/mainwindow.ui" line="1069"/>
         <source>Reset Layout</source>
         <translation>Resetear ventanas</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1076"/>
+        <location filename="../src/mainwindow.ui" line="1077"/>
         <source>Close</source>
         <translation>Cerrar</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1079"/>
+        <location filename="../src/mainwindow.ui" line="1080"/>
         <source>Ctrl+W</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1084"/>
+        <location filename="../src/mainwindow.ui" line="1085"/>
         <source>Close All</source>
         <translation>Cerrar todas</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1087"/>
+        <location filename="../src/mainwindow.ui" line="1088"/>
         <source>Ctrl+Shift+W</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1097"/>
+        <location filename="../src/mainwindow.ui" line="1098"/>
         <source>Import Koala Image...</source>
         <translation>Importar imágen Koala...</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1102"/>
+        <location filename="../src/mainwindow.ui" line="1103"/>
+        <source>Import Image (PNG/BMP/JPG)...</source>
+        <translation>Importar imagen (PNG/BMP/JPG)...</translation>
+    </message>
+    <message>
+        <location filename="../src/mainwindow.ui" line="1108"/>
         <source>Import Binary...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1112"/>
+        <location filename="../src/mainwindow.ui" line="1118"/>
         <source>Add Map</source>
         <translation>Agregar mapa</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1115"/>
+        <location filename="../src/mainwindow.ui" line="1121"/>
         <source>Add a new map</source>
         <translation>Agregar un mapa nuevo</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1120"/>
+        <location filename="../src/mainwindow.ui" line="1126"/>
         <source>Duplicate Map</source>
         <translation>Duplicar mapa</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1123"/>
+        <location filename="../src/mainwindow.ui" line="1129"/>
         <source>Duplicate the current map</source>
         <translation>Duplicar el mapa actual</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1131"/>
+        <location filename="../src/mainwindow.ui" line="1137"/>
         <source>Delete Map</source>
         <translation>Eliminar mapa</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1134"/>
+        <location filename="../src/mainwindow.ui" line="1140"/>
         <source>Delete the current map</source>
         <translation>Eliminar el mapa actual</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1142"/>
+        <location filename="../src/mainwindow.ui" line="1148"/>
         <source>Next Map</source>
         <translation>Siguiente mapa</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1145"/>
+        <location filename="../src/mainwindow.ui" line="1151"/>
         <source>Ctrl+Shift+PgDown</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1153"/>
+        <location filename="../src/mainwindow.ui" line="1159"/>
         <source>Previous Map</source>
         <translation>Mapa anterior</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1156"/>
+        <location filename="../src/mainwindow.ui" line="1162"/>
         <source>Ctrl+Shift+PgUp</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1183"/>
+        <location filename="../src/mainwindow.ui" line="1189"/>
         <source>Flood Fill Tool (Ctrl+F)</source>
         <translation>Herramienta de llenado (Ctrl+F)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1186"/>
+        <location filename="../src/mainwindow.ui" line="1192"/>
         <source>Ctrl+F</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1201"/>
+        <location filename="../src/mainwindow.ui" line="1207"/>
         <source>Paint Tool (Ctrl+B)</source>
         <translation>Herramienta de pintar (Ctrl+B)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1204"/>
+        <location filename="../src/mainwindow.ui" line="1210"/>
         <source>Ctrl+B</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1219"/>
+        <location filename="../src/mainwindow.ui" line="1225"/>
         <source>Rectangular Select Tool (Ctrl+R)</source>
         <translation>Seleccionar rectángulo (Ctrl+R)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1222"/>
+        <location filename="../src/mainwindow.ui" line="1228"/>
         <source>Ctrl+R</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1272"/>
+        <location filename="../src/mainwindow.ui" line="1278"/>
         <source>Clone Current Project</source>
         <translation>Clonar Proyecto Actual</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1277"/>
+        <location filename="../src/mainwindow.ui" line="1283"/>
         <source>Preferences</source>
         <translation>Preferencias</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1285"/>
+        <location filename="../src/mainwindow.ui" line="1291"/>
         <source>Colodore</source>
         <translation>Colodore</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1290"/>
+        <location filename="../src/mainwindow.ui" line="1296"/>
         <source>Export As Image...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1293"/>
+        <location filename="../src/mainwindow.ui" line="1299"/>
         <source>Export map and/or tileset as a PNG image</source>
         <translation>Exportar mapa y/o mosaicos como imagen PNG</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1307"/>
+        <location filename="../src/mainwindow.ui" line="1313"/>
         <source>Compose Tiles</source>
         <translation>Componer mosaicos</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1310"/>
+        <location filename="../src/mainwindow.ui" line="1316"/>
         <source>Toggle between pixel painting and tile composition</source>
         <translation>Alternar entre pintado de píxeles y composición de mosaicos</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1318"/>
+        <location filename="../src/mainwindow.ui" line="1324"/>
         <source>Add Tile</source>
         <translation>Agregar mosaico</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1321"/>
+        <location filename="../src/mainwindow.ui" line="1327"/>
         <source>Append a new empty tile</source>
         <translation>Agregar un nuevo mosaico vacío</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1329"/>
+        <location filename="../src/mainwindow.ui" line="1335"/>
         <source>Duplicate Tile</source>
         <translation>Duplicar mosaico</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1332"/>
+        <location filename="../src/mainwindow.ui" line="1338"/>
         <source>Duplicate the current tile</source>
         <translation>Duplicar el mosaico actual</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1340"/>
+        <location filename="../src/mainwindow.ui" line="1346"/>
         <source>Delete Tile</source>
         <translation>Eliminar mosaico</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1343"/>
+        <location filename="../src/mainwindow.ui" line="1349"/>
         <source>Delete the current tile</source>
         <translation>Eliminar el mosaico actual</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1351"/>
+        <location filename="../src/mainwindow.ui" line="1357"/>
         <source>Detach Shared Chars</source>
         <translation>Separar caracteres compartidos</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1354"/>
+        <location filename="../src/mainwindow.ui" line="1360"/>
         <source>Clone shared characters in this tile into unused glyph slots</source>
         <translation>Clonar caracteres compartidos de este mosaico en ranuras de glifos sin uso</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1359"/>
-        <location filename="../src/mainwindow.cpp" line="3120"/>
+        <location filename="../src/mainwindow.ui" line="1365"/>
+        <location filename="../src/mainwindow.cpp" line="3152"/>
         <source>Remove Duplicate Chars</source>
         <translation>Eliminar caracteres duplicados</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1362"/>
+        <location filename="../src/mainwindow.ui" line="1368"/>
         <source>Merge identical 8x8 characters and remap tiles</source>
         <translation>Fusionar caracteres 8x8 idénticos y reasignar mosaicos</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1367"/>
-        <location filename="../src/mainwindow.cpp" line="3127"/>
+        <location filename="../src/mainwindow.ui" line="1373"/>
+        <location filename="../src/mainwindow.cpp" line="3159"/>
         <source>Remove Duplicate Tiles</source>
         <translation>Eliminar mosaicos duplicados</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1370"/>
+        <location filename="../src/mainwindow.ui" line="1376"/>
         <source>Merge identical tiles and remap all maps</source>
         <translation>Fusionar mosaicos idénticos y reasignar todos los mapas</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1375"/>
-        <location filename="../src/mainwindow.cpp" line="3134"/>
+        <location filename="../src/mainwindow.ui" line="1381"/>
+        <location filename="../src/mainwindow.cpp" line="3166"/>
         <source>Remove Unused Chars</source>
         <translation>Eliminar caracteres sin uso</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1378"/>
+        <location filename="../src/mainwindow.ui" line="1384"/>
         <source>Remove characters not referenced by any tile</source>
         <translation>Eliminar caracteres no referenciados por ningún mosaico</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1383"/>
-        <location filename="../src/mainwindow.cpp" line="3141"/>
+        <location filename="../src/mainwindow.ui" line="1389"/>
+        <location filename="../src/mainwindow.cpp" line="3173"/>
         <source>Remove Unused Tiles</source>
         <translation>Eliminar mosaicos sin uso</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1386"/>
+        <location filename="../src/mainwindow.ui" line="1392"/>
         <source>Remove tiles not used in any map</source>
         <translation>Eliminar mosaicos no usados en ningún mapa</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1391"/>
-        <location filename="../src/mainwindow.cpp" line="3148"/>
+        <location filename="../src/mainwindow.ui" line="1397"/>
+        <location filename="../src/mainwindow.cpp" line="3180"/>
         <source>Sort Tiles by Color</source>
         <translation>Ordenar mosaicos por color</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1394"/>
-        <location filename="../src/mainwindow.cpp" line="1817"/>
+        <location filename="../src/mainwindow.ui" line="1400"/>
+        <location filename="../src/mainwindow.cpp" line="1824"/>
         <source>Sort tiles by Color RAM index (0..15)</source>
         <translation>Ordenar mosaicos por índice de Color RAM (0..15)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1399"/>
+        <location filename="../src/mainwindow.ui" line="1405"/>
         <source>Optimize / Compress...</source>
         <translation>Optimizar / Comprimir...</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1402"/>
+        <location filename="../src/mainwindow.ui" line="1408"/>
         <source>Configure and preview lossless charset and tileset optimization</source>
         <translation>Configurar y previsualizar la optimización sin pérdida de caracteres y mosaicos</translation>
     </message>
@@ -1453,22 +1891,22 @@ Do you want to save your changes?</source>
         <translation type="vanished">Importar imágen Koala...</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1107"/>
+        <location filename="../src/mainwindow.ui" line="1113"/>
         <source>Map Properties</source>
         <translation>Propiedades del mapa</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1165"/>
+        <location filename="../src/mainwindow.ui" line="1171"/>
         <source>Clear Map</source>
         <translation>Limpiar mapa</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1168"/>
+        <location filename="../src/mainwindow.ui" line="1174"/>
         <source>Clear map with selected tile</source>
         <translation>Limpiar mapa con el mosaico seleccionado</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1180"/>
+        <location filename="../src/mainwindow.ui" line="1186"/>
         <source>Fill Map</source>
         <translation>LLenar mapa</translation>
     </message>
@@ -1477,7 +1915,7 @@ Do you want to save your changes?</source>
         <translation type="vanished">Herramienta de llenado</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1198"/>
+        <location filename="../src/mainwindow.ui" line="1204"/>
         <source>Paint Mode</source>
         <translation>Modo pintar</translation>
     </message>
@@ -1486,7 +1924,7 @@ Do you want to save your changes?</source>
         <translation type="vanished">Herramienta de pintar</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1216"/>
+        <location filename="../src/mainwindow.ui" line="1222"/>
         <source>Select Mode</source>
         <translation>Seccionar modo</translation>
     </message>
@@ -1495,56 +1933,56 @@ Do you want to save your changes?</source>
         <translation type="vanished">Seleccionar rectángulo</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1234"/>
-        <location filename="../src/mainwindow.ui" line="1249"/>
-        <location filename="../src/mainwindow.ui" line="1264"/>
+        <location filename="../src/mainwindow.ui" line="1240"/>
+        <location filename="../src/mainwindow.ui" line="1255"/>
+        <location filename="../src/mainwindow.ui" line="1270"/>
         <source>Toggle Grid</source>
         <translation>Prende/Apaga grilla</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1237"/>
-        <location filename="../src/mainwindow.ui" line="1252"/>
-        <location filename="../src/mainwindow.ui" line="1267"/>
+        <location filename="../src/mainwindow.ui" line="1243"/>
+        <location filename="../src/mainwindow.ui" line="1258"/>
+        <location filename="../src/mainwindow.ui" line="1273"/>
         <source>Enables / Disables Grid</source>
         <translation>Prende / Apaga grilla</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="788"/>
+        <location filename="../src/mainwindow.ui" line="789"/>
         <source>About</source>
         <translation>Acerca de</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="791"/>
+        <location filename="../src/mainwindow.ui" line="792"/>
         <source>Show the application&apos;s About box</source>
         <translation>Mostrar el diálogo de Acerca de</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="796"/>
+        <location filename="../src/mainwindow.ui" line="797"/>
         <source>About Qt</source>
         <translation>Acerca de Qt</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="799"/>
+        <location filename="../src/mainwindow.ui" line="800"/>
         <source>Show the Qt library&apos;s About box</source>
         <translation>Mostrar el diálogo de Acerca de Qt</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="808"/>
+        <location filename="../src/mainwindow.ui" line="809"/>
         <source>Clear Recent Files</source>
         <translation>Limpiar Archivos Recientes</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="817"/>
+        <location filename="../src/mainwindow.ui" line="818"/>
         <source>Empty Project</source>
         <translation>Proyecto vacio</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="820"/>
+        <location filename="../src/mainwindow.ui" line="821"/>
         <source>Ctrl+N</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="825"/>
+        <location filename="../src/mainwindow.ui" line="826"/>
         <source>C64 Default Uppercase Charset</source>
         <translation>Caracteres en mayúscula de la C64</translation>
     </message>
@@ -1553,49 +1991,49 @@ Do you want to save your changes?</source>
         <translation type="vanished">Propiedades de los mosaicos</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="836"/>
+        <location filename="../src/mainwindow.ui" line="837"/>
         <source>Ctrl+T</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="841"/>
+        <location filename="../src/mainwindow.ui" line="842"/>
         <source>Export</source>
         <translation>Exportar</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="844"/>
+        <location filename="../src/mainwindow.ui" line="845"/>
         <source>Ctrl+E</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1092"/>
-        <location filename="../src/mainwindow.cpp" line="588"/>
-        <location filename="../src/mainwindow.cpp" line="594"/>
+        <location filename="../src/mainwindow.ui" line="1093"/>
+        <location filename="../src/mainwindow.cpp" line="589"/>
+        <location filename="../src/mainwindow.cpp" line="595"/>
         <source>Connect</source>
         <translation>Conectar</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="849"/>
-        <location filename="../src/mainwindow.ui" line="852"/>
+        <location filename="../src/mainwindow.ui" line="850"/>
+        <location filename="../src/mainwindow.ui" line="853"/>
         <source>C64 Default Lowercase Charset</source>
         <translation>Caracteres en minúscula de la C64</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="191"/>
-        <location filename="../src/mainwindow.ui" line="515"/>
+        <location filename="../src/mainwindow.ui" line="192"/>
+        <location filename="../src/mainwindow.ui" line="516"/>
         <source>Map</source>
         <translation>Mapa</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="281"/>
+        <location filename="../src/mainwindow.ui" line="282"/>
         <source>Pen</source>
         <translation>Lápiz</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="296"/>
-        <location filename="../src/mainwindow.ui" line="945"/>
-        <location filename="../src/mainwindow.cpp" line="743"/>
-        <location filename="../src/mainwindow.cpp" line="748"/>
+        <location filename="../src/mainwindow.ui" line="297"/>
+        <location filename="../src/mainwindow.ui" line="946"/>
+        <location filename="../src/mainwindow.cpp" line="744"/>
+        <location filename="../src/mainwindow.cpp" line="749"/>
         <source>Multicolor #2</source>
         <translation></translation>
     </message>
@@ -1604,10 +2042,10 @@ Do you want to save your changes?</source>
         <translation type="vanished">Primer plano</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="323"/>
-        <location filename="../src/mainwindow.ui" line="931"/>
-        <location filename="../src/mainwindow.cpp" line="742"/>
-        <location filename="../src/mainwindow.cpp" line="747"/>
+        <location filename="../src/mainwindow.ui" line="324"/>
+        <location filename="../src/mainwindow.ui" line="932"/>
+        <location filename="../src/mainwindow.cpp" line="743"/>
+        <location filename="../src/mainwindow.cpp" line="748"/>
         <source>Multicolor #1</source>
         <translation></translation>
     </message>
@@ -1616,79 +2054,79 @@ Do you want to save your changes?</source>
         <translation type="vanished">Modo multicolor</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="388"/>
+        <location filename="../src/mainwindow.ui" line="389"/>
         <source>Foreground Color Mode</source>
         <translation>Modo de color del primer plano</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="394"/>
+        <location filename="../src/mainwindow.ui" line="395"/>
         <source>Global</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="404"/>
+        <location filename="../src/mainwindow.ui" line="405"/>
         <source>One Per Tile</source>
         <translation>Uno por mosaico</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="411"/>
+        <location filename="../src/mainwindow.ui" line="412"/>
         <source>Each map cell has its own color, like the C64 color RAM ($D800)</source>
         <translation>Cada celda del mapa tiene su propio color, como la RAM de color del C64 ($D800)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="414"/>
+        <location filename="../src/mainwindow.ui" line="415"/>
         <source>One Per Char</source>
         <translation>Uno por carácter</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="864"/>
-        <location filename="../src/mainwindow.cpp" line="1972"/>
+        <location filename="../src/mainwindow.ui" line="865"/>
+        <location filename="../src/mainwindow.cpp" line="1980"/>
         <source>Undo</source>
         <translation>Deshacer</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="867"/>
+        <location filename="../src/mainwindow.ui" line="868"/>
         <source>Ctrl+Z</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="876"/>
-        <location filename="../src/mainwindow.cpp" line="1973"/>
+        <location filename="../src/mainwindow.ui" line="877"/>
+        <location filename="../src/mainwindow.cpp" line="1981"/>
         <source>Redo</source>
         <translation>Rehacer</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="879"/>
+        <location filename="../src/mainwindow.ui" line="880"/>
         <source>Ctrl+Shift+Z</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="887"/>
+        <location filename="../src/mainwindow.ui" line="888"/>
         <source>Pepto</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="895"/>
+        <location filename="../src/mainwindow.ui" line="896"/>
         <source>VICE</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="906"/>
+        <location filename="../src/mainwindow.ui" line="907"/>
         <source>Ctrl+1</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="920"/>
+        <location filename="../src/mainwindow.ui" line="921"/>
         <source>Ctrl+2</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="934"/>
+        <location filename="../src/mainwindow.ui" line="935"/>
         <source>Ctrl+3</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="948"/>
+        <location filename="../src/mainwindow.ui" line="949"/>
         <source>Ctrl+4</source>
         <translation></translation>
     </message>
@@ -1697,47 +2135,47 @@ Do you want to save your changes?</source>
         <translation type="vanished">Habilitar multicolor</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="987"/>
+        <location filename="../src/mainwindow.ui" line="988"/>
         <source>Ctrl+M</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1006"/>
+        <location filename="../src/mainwindow.ui" line="1007"/>
         <source>Grayscale</source>
         <translation>Paleta de grises</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1014"/>
+        <location filename="../src/mainwindow.ui" line="1015"/>
         <source>Frodo</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1022"/>
+        <location filename="../src/mainwindow.ui" line="1023"/>
         <source>CCS64</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1030"/>
+        <location filename="../src/mainwindow.ui" line="1031"/>
         <source>Documentation</source>
         <translation>Documentación</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1035"/>
+        <location filename="../src/mainwindow.ui" line="1036"/>
         <source>Next Tile</source>
         <translation>Siguiente Mosaico</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1038"/>
+        <location filename="../src/mainwindow.ui" line="1039"/>
         <source>Ctrl+Right</source>
         <translation></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1043"/>
+        <location filename="../src/mainwindow.ui" line="1044"/>
         <source>Previous Tile</source>
         <translation>Previo Mosacio</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.ui" line="1046"/>
+        <location filename="../src/mainwindow.ui" line="1047"/>
         <source>Ctrl+Left</source>
         <translation></translation>
     </message>
@@ -1746,7 +2184,7 @@ Do you want to save your changes?</source>
         <translation type="vanished">Importar snapshot de VICE...</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="582"/>
+        <location filename="../src/mainwindow.cpp" line="583"/>
         <source>Disconnect</source>
         <translation>Desconectar</translation>
     </message>
@@ -1815,12 +2253,12 @@ Do you want to save your changes?</source>
         <translation type="vanished">Gris claro</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1188"/>
+        <location filename="../src/mainwindow.cpp" line="1193"/>
         <source>Undo List</source>
         <translation>Lista de Deshacer</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1512"/>
+        <location filename="../src/mainwindow.cpp" line="1517"/>
         <source>Map Size</source>
         <translation>Tamaño del mapa</translation>
     </message>
@@ -1845,10 +2283,10 @@ Do you want to save your changes?</source>
         <translation type="vanished">Mosaico: %1 $%2</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2528"/>
-        <location filename="../src/mainwindow.cpp" line="2544"/>
         <location filename="../src/mainwindow.cpp" line="2560"/>
-        <location filename="../src/mainwindow.cpp" line="3097"/>
+        <location filename="../src/mainwindow.cpp" line="2576"/>
+        <location filename="../src/mainwindow.cpp" line="2592"/>
+        <location filename="../src/mainwindow.cpp" line="3129"/>
         <source>(untitled)</source>
         <translation>(sin_título)</translation>
     </message>
@@ -1865,11 +2303,11 @@ Do you want to save your changes?</source>
         <translation type="vanished">[sin_titulo]</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="341"/>
-        <location filename="../src/mainwindow.cpp" line="386"/>
-        <location filename="../src/mainwindow.cpp" line="817"/>
-        <location filename="../src/mainwindow.cpp" line="2293"/>
-        <location filename="../src/mainwindow.cpp" line="2472"/>
+        <location filename="../src/mainwindow.cpp" line="342"/>
+        <location filename="../src/mainwindow.cpp" line="387"/>
+        <location filename="../src/mainwindow.cpp" line="818"/>
+        <location filename="../src/mainwindow.cpp" line="2325"/>
+        <location filename="../src/mainwindow.cpp" line="2504"/>
         <source>Application</source>
         <translation>Aplicación</translation>
     </message>
@@ -1884,17 +2322,17 @@ Do you want to save your changes?</source>
 ¿Desea guardas los cambios?</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="583"/>
+        <location filename="../src/mainwindow.cpp" line="584"/>
         <source>Connected to live preview server</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="589"/>
+        <location filename="../src/mainwindow.cpp" line="590"/>
         <source>Disconnected from live preview server</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="595"/>
+        <location filename="../src/mainwindow.cpp" line="596"/>
         <source>Live preview error: %1</source>
         <translation type="unfinished"></translation>
     </message>
@@ -1907,81 +2345,81 @@ Do you want to save your changes?</source>
         <translation type="vanished">Mosaico: 000</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="663"/>
+        <location filename="../src/mainwindow.cpp" line="664"/>
         <source>Char: %1</source>
         <translation>Caracter: %1</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="570"/>
+        <location filename="../src/mainwindow.cpp" line="571"/>
         <source>Set Cell Color</source>
         <translation>Definir color de celda</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="658"/>
+        <location filename="../src/mainwindow.cpp" line="659"/>
         <source>Char: %1 (G:%2 BG#%3)</source>
         <translation>Caracter: %1 (G:%2 Fondo#%3)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="668"/>
-        <location filename="../src/mainwindow.cpp" line="679"/>
+        <location filename="../src/mainwindow.cpp" line="669"/>
+        <location filename="../src/mainwindow.cpp" line="680"/>
         <source>Tile: %1</source>
         <translation>Mosaico: %1</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="697"/>
+        <location filename="../src/mainwindow.cpp" line="698"/>
         <source>Map %1 of %2</source>
         <translation>Mapa %1 de %2</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="731"/>
-        <location filename="../src/mainwindow.cpp" line="736"/>
+        <location filename="../src/mainwindow.cpp" line="732"/>
+        <location filename="../src/mainwindow.cpp" line="737"/>
         <source>Background #0</source>
         <translation>Color fondo #0</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="732"/>
-        <location filename="../src/mainwindow.cpp" line="737"/>
+        <location filename="../src/mainwindow.cpp" line="733"/>
+        <location filename="../src/mainwindow.cpp" line="738"/>
         <source>Background #1</source>
         <translation>Color fondo #1</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="733"/>
-        <location filename="../src/mainwindow.cpp" line="738"/>
+        <location filename="../src/mainwindow.cpp" line="734"/>
+        <location filename="../src/mainwindow.cpp" line="739"/>
         <source>Background #2</source>
         <translation>Color fondo #2</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="818"/>
+        <location filename="../src/mainwindow.cpp" line="819"/>
         <source>Error loading &apos;</source>
         <translation>Error al cargar &apos;</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="859"/>
+        <location filename="../src/mainwindow.cpp" line="860"/>
         <source>Color: %1 %2</source>
         <translation>Color: %1 %2</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1401"/>
+        <location filename="../src/mainwindow.cpp" line="1406"/>
         <source>Color: Black 0 ($00)</source>
         <translation>Color: Negro 0 ($00)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1404"/>
+        <location filename="../src/mainwindow.cpp" line="1409"/>
         <source>Char: 0 ($00)</source>
         <translation>Carácter: 0 ($00)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1407"/>
+        <location filename="../src/mainwindow.cpp" line="1412"/>
         <source>Tile: 0 ($00)</source>
         <translation>Mosaico: 0 ($00)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1565"/>
+        <location filename="../src/mainwindow.cpp" line="1570"/>
         <source>Map %1</source>
         <translation>Mapa %1</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1753"/>
+        <location filename="../src/mainwindow.cpp" line="1758"/>
         <source>Open a project to transform tiles</source>
         <translation>Abra un proyecto para transformar mosaicos</translation>
     </message>
@@ -1990,27 +2428,27 @@ Do you want to save your changes?</source>
         <translation type="vanished">Deshabilitado: el mosaico comparte glifos en modo Color Extendido</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1778"/>
+        <location filename="../src/mainwindow.cpp" line="1783"/>
         <source>Disabled: Rotate requires a square tile</source>
         <translation>Deshabilitado: Rotar requiere un mosaico cuadrado</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1780"/>
+        <location filename="../src/mainwindow.cpp" line="1785"/>
         <source>Disabled: Rotate is unavailable in Multicolor mode (2:1 pixels)</source>
         <translation>Deshabilitado: Rotar no está disponible en modo Multicolor (píxeles 2:1)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1782"/>
+        <location filename="../src/mainwindow.cpp" line="1787"/>
         <source>Disabled: Rotate is unavailable for this tile</source>
         <translation>Deshabilitado: Rotar no está disponible para este mosaico</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1972"/>
+        <location filename="../src/mainwindow.cpp" line="1980"/>
         <source>Undo %1</source>
         <translation>Deshacer %1</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1973"/>
+        <location filename="../src/mainwindow.cpp" line="1981"/>
         <source>Redo %1</source>
         <translation>Rehacer %1</translation>
     </message>
@@ -2019,124 +2457,124 @@ Do you want to save your changes?</source>
         <translation type="vanished">Todos los archivos soportados (*.vchar64proj *.raw *.bin *.fnt *.prg *.64c *.ctm)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2256"/>
+        <location filename="../src/mainwindow.cpp" line="2288"/>
         <source>Select File</source>
         <translation>Seleccionar Archivo</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2241"/>
+        <location filename="../src/mainwindow.cpp" line="2273"/>
         <source>All supported files (*.vchar64proj *.raw *.bin *.fnt *.prg *.64c *.ctm);;VChar64 Project (*.vchar64proj);;Raw (*.raw *.bin *.fnt);;PRG (*.prg *.64c);;CharPad (*.ctm);;All files (*)</source>
         <translation>Todos los archivos soportados (*.vchar64proj *.raw *.bin *.fnt *.prg *.64c *.ctm);;Proyecto VChar64 (*.vchar64proj);;Raw (*.raw *.bin *.fnt);;PRG (*.prg *.64c);;CharPad (*.ctm);;Todos los archivos (*)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1772"/>
+        <location filename="../src/mainwindow.cpp" line="1777"/>
         <source>Disabled: tile reuses the same character in multiple cells</source>
         <translation>Deshabilitado: el mosaico reutiliza el mismo carácter en múltiples celdas</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1819"/>
+        <location filename="../src/mainwindow.cpp" line="1826"/>
         <source>Requires Per-Tile foreground color mode</source>
         <translation>Requiere el modo de color del primer plano «Uno por mosaico»</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1832"/>
+        <location filename="../src/mainwindow.cpp" line="1839"/>
         <source>No changes needed.</source>
         <translation>No se necesitan cambios.</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1838"/>
+        <location filename="../src/mainwindow.cpp" line="1846"/>
         <source>%1 unused tile(s) removed</source>
         <translation>%1 mosaico(s) sin uso eliminado(s)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1841"/>
+        <location filename="../src/mainwindow.cpp" line="1849"/>
         <source>%1 duplicate tile(s) removed</source>
         <translation>%1 mosaico(s) duplicado(s) eliminado(s)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1844"/>
+        <location filename="../src/mainwindow.cpp" line="1852"/>
         <source>%1 unused char(s) removed</source>
         <translation>%1 carácter(es) sin uso eliminado(s)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1847"/>
+        <location filename="../src/mainwindow.cpp" line="1855"/>
         <source>%1 duplicate char(s) removed</source>
         <translation>%1 carácter(es) duplicado(s) eliminado(s)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1850"/>
+        <location filename="../src/mainwindow.cpp" line="1858"/>
         <source>tiles sorted</source>
         <translation>mosaicos ordenados</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1853"/>
+        <location filename="../src/mainwindow.cpp" line="1861"/>
         <source>converted to Arbitrary layout</source>
         <translation>convertido a disposición arbitraria</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1857"/>
+        <location filename="../src/mainwindow.cpp" line="1865"/>
         <source>Optimization applied.</source>
         <translation>Optimización aplicada.</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2287"/>
+        <location filename="../src/mainwindow.cpp" line="2319"/>
         <source>Export: Ok</source>
         <translation type="unfinished">Exportar: Ok</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2289"/>
+        <location filename="../src/mainwindow.cpp" line="2321"/>
         <source>Export: Error</source>
         <translation type="unfinished">Exportar: Error</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2433"/>
-        <location filename="../src/mainwindow.cpp" line="2442"/>
+        <location filename="../src/mainwindow.cpp" line="2465"/>
+        <location filename="../src/mainwindow.cpp" line="2474"/>
         <source>Clipboard does not contain valid VChar64 data</source>
         <translation>El portapapeles no contiene datos válidos de VChar64</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2460"/>
+        <location filename="../src/mainwindow.cpp" line="2492"/>
         <source>Cannot paste map cells outside the Map view</source>
         <translation>No se pueden pegar celdas de mapa fuera de la vista Mapa</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2462"/>
+        <location filename="../src/mainwindow.cpp" line="2494"/>
         <source>Cannot paste chars/tiles into the Map view</source>
         <translation>No se pueden pegar caracteres/mosaicos en la vista Mapa</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2617"/>
+        <location filename="../src/mainwindow.cpp" line="2649"/>
         <source>Detached %1 shared character(s)</source>
         <translation>Se separaron %1 carácter(es) compartido(s)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2619"/>
+        <location filename="../src/mainwindow.cpp" line="2651"/>
         <source>No shared characters to detach</source>
         <translation>No hay caracteres compartidos para separar</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2842"/>
+        <location filename="../src/mainwindow.cpp" line="2874"/>
         <source>Connecting to %1...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2913"/>
+        <location filename="../src/mainwindow.cpp" line="2945"/>
         <source>Cannot add map: limit of %1 maps or 64 MiB total cells reached.</source>
         <translation>No se puede agregar mapa: se alcanzó el límite de %1 mapas o 64 MiB de celdas en total.</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2930"/>
+        <location filename="../src/mainwindow.cpp" line="2962"/>
         <source>Cannot duplicate map: limit of %1 maps or 64 MiB total cells reached.</source>
         <translation>No se puede duplicar mapa: se alcanzó el límite de %1 mapas o 64 MiB de celdas en total.</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2993"/>
-        <location filename="../src/mainwindow.cpp" line="3011"/>
+        <location filename="../src/mainwindow.cpp" line="3025"/>
+        <location filename="../src/mainwindow.cpp" line="3043"/>
         <source>Cannot resize maps: total cells across all maps would exceed 64 MiB.</source>
         <translation>No se puede redimensionar los mapas: el total de celdas superaría los 64 MiB.</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="3160"/>
+        <location filename="../src/mainwindow.cpp" line="3192"/>
         <source>Optimize Assets</source>
         <translation>Optimizar recursos</translation>
     </message>
@@ -2145,23 +2583,23 @@ Do you want to save your changes?</source>
         <translation type="vanished">Todos los archivos (*);;Todos los archivos soportados (*.vchar64proj *.raw *.bin *.prg *.64c *.ctm);;Proyectos VChar64 (*.vchar64proj);;Raw (*.raw *.bin);;PRG (*.prg *.64c);;CharPad (*.ctm);;</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="377"/>
+        <location filename="../src/mainwindow.cpp" line="378"/>
         <source>VChar64 project(*.vchar64proj)</source>
         <translation>Proyecto VChar64 (*.vchar64proj)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="347"/>
+        <location filename="../src/mainwindow.cpp" line="348"/>
         <source>File saved to %1</source>
         <translation>Archivo guardado en %1</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="338"/>
+        <location filename="../src/mainwindow.cpp" line="339"/>
         <source>Error saving file</source>
         <translation>Error ar guardar archivo</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="342"/>
-        <location filename="../src/mainwindow.cpp" line="387"/>
+        <location filename="../src/mainwindow.cpp" line="343"/>
+        <location filename="../src/mainwindow.cpp" line="388"/>
         <source>Error saving project file: </source>
         <translation>Error al guardar el archivo de proyecto:</translation>
     </message>
@@ -2174,12 +2612,12 @@ Do you want to save your changes?</source>
         <translation type="vanished">Error al exportar archivo</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2294"/>
+        <location filename="../src/mainwindow.cpp" line="2326"/>
         <source>Error exporting file: </source>
         <translation>Error al exportar el archivo:</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2473"/>
+        <location filename="../src/mainwindow.cpp" line="2505"/>
         <source>Could not paste tiles when their sizes are different. Change the tile properties to {%1, %2}</source>
         <translation>No se pudo pegar. Cambie las propiedades del mosaico a {%1, %2}</translation>
     </message>
@@ -2273,63 +2711,63 @@ Do you want to save your changes?</source>
         <translation>Vista previa de impacto</translation>
     </message>
     <message>
-        <location filename="../src/optimizedialog.cpp" line="101"/>
+        <location filename="../src/optimizedialog.cpp" line="103"/>
         <source>Requires Per-Tile foreground color mode</source>
         <translation>Requiere el modo de color del primer plano «Uno por mosaico»</translation>
     </message>
     <message>
-        <location filename="../src/optimizedialog.cpp" line="105"/>
+        <location filename="../src/optimizedialog.cpp" line="107"/>
         <source>None</source>
         <translation>Ninguno</translation>
     </message>
     <message>
-        <location filename="../src/optimizedialog.cpp" line="111"/>
+        <location filename="../src/optimizedialog.cpp" line="113"/>
         <source>Color RAM (0..15)</source>
         <translation>Color RAM (0..15)</translation>
     </message>
     <message>
-        <location filename="../src/optimizedialog.cpp" line="117"/>
+        <location filename="../src/optimizedialog.cpp" line="119"/>
         <source>Palette Luminance</source>
         <translation>Luminancia de paleta</translation>
     </message>
     <message>
-        <location filename="../src/optimizedialog.cpp" line="123"/>
+        <location filename="../src/optimizedialog.cpp" line="125"/>
         <source>Map Usage (most used first)</source>
         <translation>Uso en el mapa (más usados primero)</translation>
     </message>
     <message>
-        <location filename="../src/optimizedialog.cpp" line="185"/>
-        <location filename="../src/optimizedialog.cpp" line="243"/>
+        <location filename="../src/optimizedialog.cpp" line="187"/>
+        <location filename="../src/optimizedialog.cpp" line="245"/>
         <source>No optimization changes with current options</source>
         <translation>Sin cambios de optimización con las opciones actuales</translation>
     </message>
     <message>
-        <location filename="../src/optimizedialog.cpp" line="195"/>
+        <location filename="../src/optimizedialog.cpp" line="197"/>
         <source>Chars: %1 -&gt; %2 (-%3 freed: %4 duplicate, %5 unused)</source>
         <translation>Caracteres: %1 -&gt; %2 (-%3 liberados: %4 duplicados, %5 sin uso)</translation>
     </message>
     <message>
-        <location filename="../src/optimizedialog.cpp" line="203"/>
+        <location filename="../src/optimizedialog.cpp" line="205"/>
         <source>Chars: %1 -&gt; %2 (0 freed)</source>
         <translation>Caracteres: %1 -&gt; %2 (0 liberados)</translation>
     </message>
     <message>
-        <location filename="../src/optimizedialog.cpp" line="211"/>
+        <location filename="../src/optimizedialog.cpp" line="213"/>
         <source>Tiles: %1 -&gt; %2 (-%3 removed: %4 duplicate, %5 unused)</source>
         <translation>Mosaicos: %1 -&gt; %2 (-%3 eliminados: %4 duplicados, %5 sin uso)</translation>
     </message>
     <message>
-        <location filename="../src/optimizedialog.cpp" line="219"/>
+        <location filename="../src/optimizedialog.cpp" line="221"/>
         <source>Tiles: %1 -&gt; %2 (reordered)</source>
         <translation>Mosaicos: %1 -&gt; %2 (reordenados)</translation>
     </message>
     <message>
-        <location filename="../src/optimizedialog.cpp" line="224"/>
+        <location filename="../src/optimizedialog.cpp" line="226"/>
         <source>Tiles: %1 -&gt; %2 (0 removed)</source>
         <translation>Mosaicos: %1 -&gt; %2 (0 eliminados)</translation>
     </message>
     <message>
-        <location filename="../src/optimizedialog.cpp" line="231"/>
+        <location filename="../src/optimizedialog.cpp" line="233"/>
         <source>Note: Converts tile layout from Formula to Arbitrary (undoable).</source>
         <translation>Nota: Convierte la disposición de mosaicos de Por fórmula a Arbitraria (se puede deshacer).</translation>
     </message>
@@ -2921,7 +3359,7 @@ Do you want to save your changes?</source>
         <translation type="vanished">Error. Mosaico de tamaño distinto</translation>
     </message>
     <message>
-        <location filename="../src/state.cpp" line="2036"/>
+        <location filename="../src/state.cpp" line="2037"/>
         <source>Optimize Assets</source>
         <translation>Optimizar recursos</translation>
     </message>
