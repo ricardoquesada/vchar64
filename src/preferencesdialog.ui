@@ -91,10 +91,13 @@
         <item>
          <widget class="QLabel" name="labelLastCheck">
           <property name="enabled">
-           <bool>false</bool>
+           <bool>true</bool>
           </property>
           <property name="text">
            <string>Last Checked:</string>
+          </property>
+          <property name="wordWrap">
+           <bool>true</bool>
           </property>
          </widget>
         </item>

@@ -34,6 +34,14 @@ limitations under the License.
 
 #include "palette.h"
 
+namespace {
+
+constexpr int kMinZoomPercent = 25;
+constexpr int kDefaultZoomPercent = 100;
+constexpr int kMaxZoomPercent = 200;
+
+} // namespace
+
 Preferences& Preferences::getInstance()
 {
     static Preferences instance;
@@ -57,8 +65,12 @@ void Preferences::readSettings()
 
 void Preferences::setGridColor(const QColor& color)
 {
+    if (getGridColor() == color) {
+        return;
+    }
     const QVariant variant_color = color;
     _settings.setValue(QLatin1String("UI/gridColor"), variant_color);
+    emit gridColorChanged(color);
 }
 
 QColor Preferences::getGridColor() const
@@ -105,6 +117,11 @@ int Preferences::getLastTimeUpdateCheck() const
     const QDateTime last_check_time = getLastUpdateCheckDate();
     const qint64 days_elapsed = last_check_time.daysTo(now);
     return static_cast<int>(std::clamp<qint64>(days_elapsed, 0, 36500));
+}
+
+bool Preferences::hasCheckedForUpdates() const
+{
+    return _settings.contains(QLatin1String("Install/LastUpdateCheckDate"));
 }
 
 void Preferences::setMainWindowDefaultGeometry(const QByteArray& geometry)
@@ -196,7 +213,7 @@ void Preferences::setLastUsedOpenFilter(const QString& filter)
 
 QString Preferences::getLastUsedOpenFilter() const
 {
-    return _settings.value(QLatin1String("dir/lastUsedOpenFilter"), tr("All supported files")).toString();
+    return _settings.value(QLatin1String("dir/lastUsedOpenFilter")).toString();
 }
 
 void Preferences::setServerIPAddress(const QString& ip_address)
@@ -207,4 +224,73 @@ void Preferences::setServerIPAddress(const QString& ip_address)
 QString Preferences::getServerIPAddress() const
 {
     return _settings.value(QLatin1String("server/ipaddress"), QStringLiteral("10.0.1.64")).toString();
+}
+
+void Preferences::setCharsetGridVisible(bool visible)
+{
+    _settings.setValue(QLatin1String("UI/charsetGrid"), visible);
+}
+
+bool Preferences::getCharsetGridVisible() const
+{
+    return _settings.value(QLatin1String("UI/charsetGrid"), false).toBool();
+}
+
+void Preferences::setTilesetGridVisible(bool visible)
+{
+    _settings.setValue(QLatin1String("UI/tilesetGrid"), visible);
+}
+
+bool Preferences::getTilesetGridVisible() const
+{
+    return _settings.value(QLatin1String("UI/tilesetGrid"), false).toBool();
+}
+
+void Preferences::setMapGridVisible(bool visible)
+{
+    _settings.setValue(QLatin1String("UI/mapGrid"), visible);
+}
+
+bool Preferences::getMapGridVisible() const
+{
+    return _settings.value(QLatin1String("UI/mapGrid"), false).toBool();
+}
+
+void Preferences::setCharsetZoom(int zoom)
+{
+    _settings.setValue(QLatin1String("UI/charsetZoom"), std::clamp(zoom, kMinZoomPercent, kMaxZoomPercent));
+}
+
+int Preferences::getCharsetZoom() const
+{
+    return std::clamp(
+        _settings.value(QLatin1String("UI/charsetZoom"), kDefaultZoomPercent).toInt(),
+        kMinZoomPercent,
+        kMaxZoomPercent);
+}
+
+void Preferences::setTilesetZoom(int zoom)
+{
+    _settings.setValue(QLatin1String("UI/tilesetZoom"), std::clamp(zoom, kMinZoomPercent, kMaxZoomPercent));
+}
+
+int Preferences::getTilesetZoom() const
+{
+    return std::clamp(
+        _settings.value(QLatin1String("UI/tilesetZoom"), kDefaultZoomPercent).toInt(),
+        kMinZoomPercent,
+        kMaxZoomPercent);
+}
+
+void Preferences::setMapZoom(int zoom)
+{
+    _settings.setValue(QLatin1String("UI/mapZoom"), std::clamp(zoom, kMinZoomPercent, kMaxZoomPercent));
+}
+
+int Preferences::getMapZoom() const
+{
+    return std::clamp(
+        _settings.value(QLatin1String("UI/mapZoom"), kDefaultZoomPercent).toInt(),
+        kMinZoomPercent,
+        kMaxZoomPercent);
 }

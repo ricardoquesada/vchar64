@@ -22,7 +22,9 @@ limitations under the License.
 #include <QCheckBox>
 #include <QColor>
 #include <QColorDialog>
+#include <QCoreApplication>
 #include <QDateTime>
+#include <QLocale>
 #include <QPixmap>
 #include <QPushButton>
 #include <QSize>
@@ -42,13 +44,21 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
     connect(ui->checkBoxStartupFiles, &QCheckBox::toggled, this, &PreferencesDialog::onStartUpFiles);
     connect(ui->checkBoxAutoCheck, &QCheckBox::toggled, this, &PreferencesDialog::onAutoCheckUpdates);
     AutoUpdater& updater = AutoUpdater::getInstance();
+    connect(&updater, &AutoUpdater::updateAvailable, this, &PreferencesDialog::onUpdateAvailable);
+    connect(&updater, &AutoUpdater::upToDate, this, &PreferencesDialog::onUpdateUpToDate);
+    connect(&updater, &AutoUpdater::checkFailed, this, &PreferencesDialog::onUpdateCheckFailed);
     connect(&updater, &AutoUpdater::updateCheckFinished, this, &PreferencesDialog::onUpdateCheckFinished);
 
     setGridColor(Preferences::getInstance().getGridColor());
     ui->checkBoxStartupFiles->setChecked(Preferences::getInstance().getOpenLastFiles());
     ui->checkBoxAutoCheck->setChecked(Preferences::getInstance().getCheckUpdates());
 
-    onUpdateCheckFinished();
+    if (updater.isInProgress()) {
+        ui->pushButtonCheckNow->setEnabled(false);
+        ui->labelLastCheck->setText(tr("Checking for updates..."));
+    } else {
+        onUpdateCheckFinished();
+    }
 }
 
 PreferencesDialog::~PreferencesDialog()
@@ -58,7 +68,10 @@ PreferencesDialog::~PreferencesDialog()
 
 void PreferencesDialog::onSelectColor()
 {
-    const QColor color = QColorDialog::getColor();
+    const QColor color = QColorDialog::getColor(
+        Preferences::getInstance().getGridColor(),
+        this,
+        tr("Select Grid Color"));
     if (color.isValid()) {
         setGridColor(color);
     }
@@ -76,14 +89,57 @@ void PreferencesDialog::onAutoCheckUpdates(bool checked)
 
 void PreferencesDialog::onUpdateNow()
 {
-    AutoUpdater::getInstance().checkUpdate();
+    AutoUpdater& updater = AutoUpdater::getInstance();
+    if (updater.isInProgress()) {
+        return;
+    }
+
+    _manualCheckPending = true;
+    ui->pushButtonCheckNow->setEnabled(false);
+    ui->labelLastCheck->setText(tr("Checking for updates..."));
+    updater.checkUpdate();
+}
+
+void PreferencesDialog::onUpdateAvailable()
+{
+    ui->pushButtonCheckNow->setEnabled(true);
+    _manualCheckPending = false;
+}
+
+void PreferencesDialog::onUpdateUpToDate()
+{
+    ui->pushButtonCheckNow->setEnabled(true);
+    if (_manualCheckPending) {
+        ui->labelLastCheck->setText(
+            tr("You are up to date (v%1).").arg(QCoreApplication::applicationVersion()));
+    }
+}
+
+void PreferencesDialog::onUpdateCheckFailed(const QString& reason)
+{
+    ui->pushButtonCheckNow->setEnabled(true);
+    if (_manualCheckPending) {
+        ui->labelLastCheck->setText(tr("Update check failed: %1").arg(reason));
+    }
 }
 
 void PreferencesDialog::onUpdateCheckFinished()
 {
-    const QDateTime last_check = Preferences::getInstance().getLastUpdateCheckDate();
+    ui->pushButtonCheckNow->setEnabled(true);
+    if (_manualCheckPending) {
+        _manualCheckPending = false;
+        return;
+    }
+
+    const Preferences& preferences = Preferences::getInstance();
+    if (!preferences.hasCheckedForUpdates()) {
+        ui->labelLastCheck->setText(tr("Last check: Never"));
+        return;
+    }
+
+    const QDateTime last_check = preferences.getLastUpdateCheckDate();
     ui->labelLastCheck->setText(
-        tr("Last check: %1").arg(last_check.toString("ddd MMMM d yyyy - hh:mm:ss ap")));
+        tr("Last check: %1").arg(QLocale::system().toString(last_check, QLocale::ShortFormat)));
 }
 
 // Color swatch icon recipe adapted from http://stackoverflow.com/a/15081186.

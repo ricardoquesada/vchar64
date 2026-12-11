@@ -26,6 +26,7 @@ limitations under the License.
 
 #pragma once
 
+#include <QColor>
 #include <QDateTime>
 #include <QObject>
 #include <QSettings>
@@ -58,6 +59,7 @@ public:
     void setLastUpdateCheckDate(const QDateTime& date);
     [[nodiscard]] QDateTime getLastUpdateCheckDate() const;
     [[nodiscard]] int getLastTimeUpdateCheck() const;
+    [[nodiscard]] bool hasCheckedForUpdates() const;
 
     void setMainWindowDefaultGeometry(const QByteArray& geometry);
     [[nodiscard]] QByteArray getMainWindowDefaultGeometry() const;
@@ -86,6 +88,23 @@ public:
 
     void setServerIPAddress(const QString& ipaddress);
     [[nodiscard]] QString getServerIPAddress() const;
+
+    void setCharsetGridVisible(bool visible);
+    [[nodiscard]] bool getCharsetGridVisible() const;
+    void setTilesetGridVisible(bool visible);
+    [[nodiscard]] bool getTilesetGridVisible() const;
+    void setMapGridVisible(bool visible);
+    [[nodiscard]] bool getMapGridVisible() const;
+
+    void setCharsetZoom(int zoom);
+    [[nodiscard]] int getCharsetZoom() const;
+    void setTilesetZoom(int zoom);
+    [[nodiscard]] int getTilesetZoom() const;
+    void setMapZoom(int zoom);
+    [[nodiscard]] int getMapZoom() const;
+
+signals:
+    void gridColorChanged(const QColor& color);
 
 private:
     Preferences();

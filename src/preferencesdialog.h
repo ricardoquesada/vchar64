@@ -35,12 +35,16 @@ private slots:
     void onStartUpFiles(bool checked);
     void onAutoCheckUpdates(bool checked);
     void onUpdateNow();
+    void onUpdateAvailable();
+    void onUpdateUpToDate();
+    void onUpdateCheckFailed(const QString& reason);
     void onUpdateCheckFinished();
 
 private:
     void setGridColor(const QColor& color);
 
     Ui::PreferencesDialog* ui;
+    bool _manualCheckPending = false;
 };
 
 #endif // PREFERENCESDIALOG_H
