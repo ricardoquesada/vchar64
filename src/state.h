@@ -81,6 +81,12 @@ class FillMapCommand;
 class AddMapCommand;
 class DeleteMapCommand;
 class PaintColorMapCommand;
+class OptimizeAssetsCommand;
+
+namespace vchar64 {
+struct AssetOptimizationOptions;
+struct AssetOptimizationStats;
+} // namespace vchar64
 
 /**
  * @brief Headless VIC-II / C64 character, tile, color, and map document model.
@@ -124,6 +130,7 @@ class State : public QObject {
     friend class AddMapCommand;
     friend class DeleteMapCommand;
     friend class PaintColorMapCommand;
+    friend class OptimizeAssetsCommand;
 
 public:
     /** @brief Size in bytes of one 256-glyph C64 character set (`256 * 8 = 2,048`). */
@@ -367,6 +374,22 @@ public:
         QRect bounds;
         MapBuffer cells;
         ColorMapBuffer colorCells;
+    };
+
+    /**
+     * @brief Atomic pre-/post-optimization snapshot used by `OptimizeAssetsCommand`.
+     *
+     * Captures `_charset`, `_tileColors`, `_tileProperties`, `_tileTable`, `_maps`, and
+     * cursor indices so optimization and `undo()`/`redo()` replay deterministically.
+     */
+    struct AssetOptimizationSnapshot {
+        CharsetBuffer charset { };
+        TileColorsBuffer tileColors { };
+        TileProperties tileProperties { };
+        std::vector<uint8_t> tileTable;
+        std::vector<MapBuffer> maps;
+        int charIndex = 0;
+        int tileIndex = 0;
     };
 
     State(const QString& filename, const QSize& mapSize);
@@ -740,6 +763,15 @@ public:
      * @return Number of detached sub-cells (`0` if unshared or if no free charset slots remain).
      */
     int tileDetachSharedChars(int tileIndex);
+    /**
+     * @brief Plans and applies lossless asset optimization in one undoable command.
+     * @param options Optimization stages, tile sort mode, and index-0 pinning policy.
+     * @param undoText Optional `QUndoCommand` description (defaults to `"Optimize Assets"` when empty).
+     * @return Computed statistics; pushes nothing onto `_undoStack` when `stats.changed == false`.
+     */
+    vchar64::AssetOptimizationStats optimizeAssets(
+        const vchar64::AssetOptimizationOptions& options,
+        const QString& undoText = { });
 
     /**
      * @brief Checks whether `tileIndex` supports lossless 90-degree clockwise rotation.
@@ -878,6 +910,14 @@ protected:
         const TileProperties& properties,
         const std::vector<uint8_t>& tileTable,
         const std::vector<MapBuffer>& maps);
+    /**
+     * @brief Atomically applies an `AssetOptimizationSnapshot` and emits model/view refresh signals.
+     *
+     * Materializes any missing Arbitrary `_tileTable` against the prior layout before updating
+     * `_tileProperties`, clamps `_tileIndex`/`_charIndex` prior to `tilePropertiesUpdated()`,
+     * and emits cursor/mode signals unconditionally so views refresh even if numeric indices match.
+     */
+    void _applyOptimizationSnapshot(const AssetOptimizationSnapshot& snapshot);
 
     void _tileInvert(int tileIndex);
     void _tileClear(int tileIndex);

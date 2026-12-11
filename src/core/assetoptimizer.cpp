@@ -1,0 +1,1162 @@
+/****************************************************************************
+Copyright 2026 Ricardo Quesada
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+****************************************************************************/
+
+// Stateless 5-stage asset optimization planner for VChar64:
+//   1. Remove Unused Tiles
+//   2. Remove Duplicate Tiles
+//   3. Remove Unused Chars
+//   4. Remove Duplicate Chars
+//   5. Sort Tiles (Color RAM, Palette Luminance, or Map Usage)
+//
+// Preserves VIC-II hardware semantics across Hi-Res, Multicolor (bit-3 1bpp/2bpp
+// split in FOREGROUND_COLOR_PER_TILE), Extended Color Mode (0..63 glyph pool,
+// 0xC0 bank bits, and split-screen bytes 512..2047), and Formulaic/Arbitrary
+// layout conversions.
+
+#include "core/assetoptimizer.h"
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <numeric>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include <QColor>
+#include <QSize>
+
+#include "palette.h"
+
+namespace {
+
+constexpr unsigned int kEcmPhysMask = 0x3FU;
+constexpr unsigned int kEcmBankMask = 0xC0U;
+constexpr unsigned int kColorNibbleMask = 0x0FU;
+constexpr unsigned int kMulticolorColorMask = 0x07U;
+
+// Mutable scratchpad holding intermediate asset buffers, dimensions, and
+// cursor indices across the five planning stages.
+struct WorkingState {
+    State::CharsetBuffer charset { };
+    State::TileColorsBuffer tile_colors { };
+    State::TileProperties props { };
+    std::vector<uint8_t> tile_table;
+    std::vector<State::MapBuffer> maps;
+    int tile_count = 0;
+    int tile_width = 1;
+    int tile_height = 1;
+    int tile_area = 1;
+    int char_index = 0;
+    int tile_index = 0;
+    bool is_ecm = false;
+    bool converted_to_arbitrary = false;
+};
+
+// Returns true when any of the 8 glyph bytes at `phys_slot` is non-zero.
+[[nodiscard]] bool IsPhysGlyphNonZero(
+    const State::CharsetBuffer& charset,
+    int phys_slot) noexcept
+{
+    const size_t base = static_cast<size_t>(phys_slot) * 8U;
+    for (size_t row = 0U; row < 8U; ++row) {
+        if (charset[base + row] != 0U) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Reads the 8-byte glyph at `phys_slot` into an exact comparable 64-bit key.
+[[nodiscard]] uint64_t ReadGlyphKey(
+    const State::CharsetBuffer& charset,
+    int phys_slot) noexcept
+{
+    uint64_t key = 0ULL;
+    const size_t base = static_cast<size_t>(phys_slot) * 8U;
+    std::memcpy(&key, charset.data() + base, sizeof(uint64_t));
+    return key;
+}
+
+// Resolves the character index (`0..255`, or `-1` if out of bounds) at `(sub_x, sub_y)`
+// within `tile_index` on `work`.
+[[nodiscard]] int GetTileCellChar(
+    const WorkingState& work,
+    int tile_index,
+    int sub_x,
+    int sub_y) noexcept
+{
+    if (tile_index < 0 || tile_index >= work.tile_count
+        || sub_x < 0 || sub_x >= work.tile_width
+        || sub_y < 0 || sub_y >= work.tile_height) {
+        return -1;
+    }
+
+    if (work.props.layoutMode == State::TILE_LAYOUT_ARBITRARY) {
+        const size_t offset = (static_cast<size_t>(tile_index) * static_cast<size_t>(work.tile_height)
+                                  + static_cast<size_t>(sub_y))
+                * static_cast<size_t>(work.tile_width)
+            + static_cast<size_t>(sub_x);
+        if (offset >= work.tile_table.size()) {
+            return -1;
+        }
+        return static_cast<int>(work.tile_table[offset]);
+    }
+
+    const int base_char = (work.props.interleaved == 1)
+        ? (tile_index * work.tile_area)
+        : tile_index;
+    const int char_index = base_char
+        + (sub_y * work.tile_width + sub_x) * work.props.interleaved;
+    if (char_index < 0 || char_index >= 256) {
+        return -1;
+    }
+    return char_index;
+}
+
+// Marks physical glyph slots (`0..pool_size - 1`) that are either referenced by
+// active tiles (or `_maps` in `1x1` non-ECM Formulaic), hold non-zero bytes, or
+// are slot `0` pinned by `keep_index_zero`.
+void MarkActivePhysSlots(
+    const WorkingState& work,
+    bool is_ecm,
+    bool keep_index_zero,
+    std::array<bool, 256>& out_active) noexcept
+{
+    out_active.fill(false);
+    const int pool_size = is_ecm ? State::ECM_CHAR_COUNT : 256;
+    const unsigned int phys_mask = is_ecm ? kEcmPhysMask : 0xFFU;
+
+    const bool is_one_by_one_formula = (work.props.layoutMode == State::TILE_LAYOUT_FORMULA)
+        && (work.tile_area == 1)
+        && !is_ecm;
+
+    if (is_one_by_one_formula) {
+        for (const State::MapBuffer& map_buf : work.maps) {
+            for (const uint16_t cell : map_buf) {
+                if (cell < 256U) {
+                    out_active[static_cast<size_t>(cell)] = true;
+                }
+            }
+        }
+    } else {
+        for (int tile_index = 0; tile_index < work.tile_count; ++tile_index) {
+            for (int sub_y = 0; sub_y < work.tile_height; ++sub_y) {
+                for (int sub_x = 0; sub_x < work.tile_width; ++sub_x) {
+                    const int char_index = GetTileCellChar(work, tile_index, sub_x, sub_y);
+                    if (char_index >= 0 && char_index < 256) {
+                        const unsigned int phys = static_cast<unsigned int>(char_index) & phys_mask;
+                        out_active[static_cast<size_t>(phys)] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    for (int phys = 0; phys < pool_size; ++phys) {
+        if (!out_active[static_cast<size_t>(phys)] && IsPhysGlyphNonZero(work.charset, phys)) {
+            out_active[static_cast<size_t>(phys)] = true;
+        }
+    }
+
+    if (keep_index_zero) {
+        out_active[0] = true;
+    }
+}
+
+// Returns the number of active physical glyph slots in `0..pool_size - 1`,
+// matching the active-slot definition in `MarkActivePhysSlots`.
+[[nodiscard]] int CountActivePhysSlots(
+    const WorkingState& work,
+    bool is_ecm,
+    bool keep_index_zero) noexcept
+{
+    std::array<bool, 256> active { };
+    MarkActivePhysSlots(work, is_ecm, keep_index_zero, active);
+    const int pool_size = is_ecm ? State::ECM_CHAR_COUNT : 256;
+    int active_count = 0;
+    for (int phys = 0; phys < pool_size; ++phys) {
+        if (active[static_cast<size_t>(phys)]) {
+            ++active_count;
+        }
+    }
+    return active_count;
+}
+
+// Returns a blank (`0x00`) physical glyph slot to represent out-of-range
+// Formulaic cells (`char_index < 0 || char_index >= 256`) after converting to
+// Arbitrary layout, preferring bank 0 (`0..63`) in ECM to preserve transparency.
+[[nodiscard]] uint8_t FindBlankGlyphFallbackSlot(
+    const WorkingState& work,
+    bool is_ecm) noexcept
+{
+    const int pool_limit = is_ecm ? State::ECM_CHAR_COUNT : 256;
+    for (int slot = 0; slot < pool_limit; ++slot) {
+        if (!IsPhysGlyphNonZero(work.charset, slot)) {
+            return static_cast<uint8_t>(slot);
+        }
+    }
+    return 0U;
+}
+
+// Materializes a `Formulaic` WorkingState into `TILE_LAYOUT_ARBITRARY` (`interleaved = 1`).
+// Out-of-range Formulaic cells (`char_index < 0 || char_index >= 256`) previously rendered
+// blank, so they are seeded with a verified `0x00` slot rather than blindly writing `0U`
+// (which would corrupt those cells if physical slot 0 contains non-zero pixels).
+void ConvertToArbitrary(WorkingState& work)
+{
+    if (work.props.layoutMode == State::TILE_LAYOUT_ARBITRARY) {
+        return;
+    }
+
+    const int clamped_count = std::clamp(work.tile_count, 1, State::kMaxArbitraryTiles);
+    const size_t table_size = static_cast<size_t>(clamped_count)
+        * static_cast<size_t>(work.tile_area);
+    const uint8_t blank_fallback = FindBlankGlyphFallbackSlot(work, work.is_ecm);
+    std::vector<uint8_t> table(table_size, blank_fallback);
+
+    for (int tile_index = 0; tile_index < clamped_count; ++tile_index) {
+        for (int sub_y = 0; sub_y < work.tile_height; ++sub_y) {
+            for (int sub_x = 0; sub_x < work.tile_width; ++sub_x) {
+                const int char_index = GetTileCellChar(work, tile_index, sub_x, sub_y);
+                if (char_index >= 0 && char_index < 256) {
+                    const size_t dst = (static_cast<size_t>(tile_index) * static_cast<size_t>(work.tile_height)
+                                           + static_cast<size_t>(sub_y))
+                            * static_cast<size_t>(work.tile_width)
+                        + static_cast<size_t>(sub_x);
+                    table[dst] = static_cast<uint8_t>(char_index);
+                }
+            }
+        }
+    }
+
+    work.props.layoutMode = State::TILE_LAYOUT_ARBITRARY;
+    work.props.interleaved = 1;
+    work.props.tileCount = clamped_count;
+    work.tile_count = clamped_count;
+    work.tile_table = std::move(table);
+    work.converted_to_arbitrary = true;
+}
+
+// Builds a binary canonical key capturing every sub-cell's ECM bank + 8-byte physical
+// glyph and the tile's gated 4-bit Color RAM nibble.
+// Dormant `_tileColors` entries in `GLOBAL`/`PER_CHAR` modes are masked to `0` so they do
+// not block deduplication, whereas `PER_TILE` retains all 4 bits (including bit 3 MC toggle).
+[[nodiscard]] std::string BuildTileKey(
+    const WorkingState& work,
+    int tile_index,
+    bool is_ecm,
+    State::ForegroundColorMode fg_mode)
+{
+    const size_t key_bytes = static_cast<size_t>(work.tile_area) * 9U + 1U;
+    std::string key;
+    key.resize(key_bytes, '\0');
+
+    size_t write_pos = 0U;
+    for (int sub_y = 0; sub_y < work.tile_height; ++sub_y) {
+        for (int sub_x = 0; sub_x < work.tile_width; ++sub_x) {
+            const int char_index = GetTileCellChar(work, tile_index, sub_x, sub_y);
+            if (char_index >= 0 && char_index < 256) {
+                const uint8_t bank = is_ecm
+                    ? static_cast<uint8_t>(static_cast<unsigned int>(char_index) & kEcmBankMask)
+                    : 0U;
+                const int phys = is_ecm
+                    ? static_cast<int>(static_cast<unsigned int>(char_index) & kEcmPhysMask)
+                    : char_index;
+                key[write_pos++] = static_cast<char>(bank);
+                const size_t glyph_base = static_cast<size_t>(phys) * 8U;
+                std::memcpy(key.data() + write_pos, work.charset.data() + glyph_base, 8U);
+                write_pos += 8U;
+            } else {
+                write_pos += 9U;
+            }
+        }
+    }
+
+    const uint8_t color_key = (fg_mode == State::FOREGROUND_COLOR_PER_TILE)
+        ? static_cast<uint8_t>(static_cast<unsigned int>(work.tile_colors[static_cast<size_t>(tile_index)]) & kColorNibbleMask)
+        : 0U;
+    key[write_pos] = static_cast<char>(color_key);
+    return key;
+}
+
+// Rewrites all map cells across `maps` through `tile_remap`.
+void RemapMaps(
+    std::vector<State::MapBuffer>& maps,
+    const std::vector<int>& tile_remap,
+    int old_tile_count) noexcept
+{
+    for (State::MapBuffer& map_buf : maps) {
+        for (uint16_t& cell : map_buf) {
+            if (cell < static_cast<uint16_t>(old_tile_count)) {
+                const int mapped = tile_remap[static_cast<size_t>(cell)];
+                cell = (mapped >= 0) ? static_cast<uint16_t>(mapped) : 0U;
+            } else {
+                cell = 0U;
+            }
+        }
+    }
+}
+
+// Compacts `work.tile_table`, `work.tile_colors`, `work.maps`, and `work.tile_index`
+// to contain only the tile indices listed in `survivors` in order.
+void CompactSurvivingTiles(
+    WorkingState& work,
+    const std::vector<int>& survivors,
+    const std::vector<int>& tile_remap)
+{
+    const int old_count = work.tile_count;
+    const int new_count = static_cast<int>(survivors.size());
+
+    if (work.props.layoutMode == State::TILE_LAYOUT_FORMULA) {
+        ConvertToArbitrary(work);
+    }
+
+    const size_t area_sz = static_cast<size_t>(work.tile_area);
+    std::vector<uint8_t> new_table(static_cast<size_t>(new_count) * area_sz, 0U);
+    State::TileColorsBuffer new_colors { };
+    new_colors.fill(State::TILE_COLORS_DEFAULT);
+
+    for (int new_idx = 0; new_idx < new_count; ++new_idx) {
+        const int old_idx = survivors[static_cast<size_t>(new_idx)];
+        const size_t src_offset = static_cast<size_t>(old_idx) * area_sz;
+        const size_t dst_offset = static_cast<size_t>(new_idx) * area_sz;
+        std::copy_n(work.tile_table.data() + src_offset, area_sz, new_table.data() + dst_offset);
+        new_colors[static_cast<size_t>(new_idx)] = work.tile_colors[static_cast<size_t>(old_idx)];
+    }
+
+    RemapMaps(work.maps, tile_remap, old_count);
+
+    if (work.tile_index >= 0 && work.tile_index < old_count
+        && tile_remap[static_cast<size_t>(work.tile_index)] >= 0) {
+        work.tile_index = tile_remap[static_cast<size_t>(work.tile_index)];
+    } else {
+        work.tile_index = 0;
+    }
+
+    work.tile_count = new_count;
+    work.props.tileCount = new_count;
+    work.tile_table = std::move(new_table);
+    work.tile_colors = new_colors;
+}
+
+// Stage 1: Removes tiles never referenced in any map `_maps[0..N-1]`.
+void ApplyUnusedTilesStage(
+    WorkingState& work,
+    bool keep_index_zero,
+    vchar64::AssetOptimizationStats& stats)
+{
+    const int old_count = work.tile_count;
+    if (old_count <= 1) {
+        return;
+    }
+
+    std::vector<bool> used(static_cast<size_t>(old_count), false);
+    for (const State::MapBuffer& map_buf : work.maps) {
+        for (const uint16_t cell : map_buf) {
+            if (cell < static_cast<uint16_t>(old_count)) {
+                used[static_cast<size_t>(cell)] = true;
+            }
+        }
+    }
+
+    if (keep_index_zero) {
+        used[0] = true;
+    }
+
+    std::vector<int> survivors;
+    survivors.reserve(static_cast<size_t>(old_count));
+    std::vector<int> tile_remap(static_cast<size_t>(old_count), -1);
+
+    for (int tile_index = 0; tile_index < old_count; ++tile_index) {
+        if (used[static_cast<size_t>(tile_index)]) {
+            tile_remap[static_cast<size_t>(tile_index)] = static_cast<int>(survivors.size());
+            survivors.push_back(tile_index);
+        }
+    }
+
+    // Never allow tile count to drop to zero even if maps held out-of-range cells.
+    if (survivors.empty()) {
+        tile_remap[0] = 0;
+        survivors.push_back(0);
+    }
+
+    const int removed = old_count - static_cast<int>(survivors.size());
+    if (removed <= 0) {
+        return;
+    }
+
+    stats.unusedTilesRemoved += removed;
+    CompactSurvivingTiles(work, survivors, tile_remap);
+}
+
+// Stage 2: Collapses visually identical tiles into their lowest-index representative.
+void ApplyDuplicateTilesStage(
+    WorkingState& work,
+    bool is_ecm,
+    State::ForegroundColorMode fg_mode,
+    vchar64::AssetOptimizationStats& stats)
+{
+    const int old_count = work.tile_count;
+    if (old_count <= 1) {
+        return;
+    }
+
+    std::unordered_map<std::string, int> seen_keys;
+    seen_keys.reserve(static_cast<size_t>(old_count));
+    std::vector<int> survivors;
+    survivors.reserve(static_cast<size_t>(old_count));
+    std::vector<int> tile_remap(static_cast<size_t>(old_count), 0);
+
+    for (int tile_index = 0; tile_index < old_count; ++tile_index) {
+        const std::string key = BuildTileKey(work, tile_index, is_ecm, fg_mode);
+        const auto existing = seen_keys.find(key);
+        if (existing != seen_keys.end()) {
+            tile_remap[static_cast<size_t>(tile_index)] = existing->second;
+        } else {
+            const int new_idx = static_cast<int>(survivors.size());
+            seen_keys.emplace(key, new_idx);
+            survivors.push_back(tile_index);
+            tile_remap[static_cast<size_t>(tile_index)] = new_idx;
+        }
+    }
+
+    const int removed = old_count - static_cast<int>(survivors.size());
+    if (removed <= 0) {
+        return;
+    }
+
+    stats.duplicateTilesRemoved += removed;
+    CompactSurvivingTiles(work, survivors, tile_remap);
+}
+
+// Remaps physical character indices across `tile_table` via `phys_remap`.
+// In Extended Color Mode, bits 7..6 (`0xC0`) select the per-cell background color register
+// (`$D021..$D024`) while bits 5..0 (`0x3F`) index the 64-glyph pool; preserving `0xC0` keeps
+// each cell's ECM background bank intact when physical glyphs move.
+void RemapTileTablePhysChars(
+    std::vector<uint8_t>& tile_table,
+    const std::vector<int>& phys_remap,
+    bool is_ecm) noexcept
+{
+    for (uint8_t& ch : tile_table) {
+        const int old_phys = is_ecm
+            ? static_cast<int>(static_cast<unsigned int>(ch) & kEcmPhysMask)
+            : static_cast<int>(ch);
+        if (old_phys < 0 || static_cast<size_t>(old_phys) >= phys_remap.size()) {
+            continue;
+        }
+        const int new_phys = phys_remap[static_cast<size_t>(old_phys)];
+        if (new_phys < 0) {
+            continue;
+        }
+        if (is_ecm) {
+            const unsigned int bank = static_cast<unsigned int>(ch) & kEcmBankMask;
+            ch = static_cast<uint8_t>(bank | (static_cast<unsigned int>(new_phys) & kEcmPhysMask));
+        } else {
+            ch = static_cast<uint8_t>(new_phys);
+        }
+    }
+}
+
+// Updates `work.char_index` across a physical-char remap (`phys_remap`), preserving
+// ECM bank bits when the slot survived and resetting to `0` if stripped.
+void RemapCursorCharIndex(
+    WorkingState& work,
+    const std::vector<int>& phys_remap,
+    bool is_ecm) noexcept
+{
+    const int old_phys = is_ecm
+        ? static_cast<int>(static_cast<unsigned int>(work.char_index) & kEcmPhysMask)
+        : std::clamp(work.char_index, 0, 255);
+    const int new_phys = phys_remap[static_cast<size_t>(old_phys)];
+    if (new_phys < 0) {
+        work.char_index = 0;
+        return;
+    }
+    if (is_ecm) {
+        const unsigned int bank = static_cast<unsigned int>(work.char_index) & kEcmBankMask;
+        work.char_index = static_cast<int>(bank | (static_cast<unsigned int>(new_phys) & kEcmPhysMask));
+    } else {
+        work.char_index = new_phys;
+    }
+}
+
+// Stage 3: Strips physical glyphs not referenced by active tiles (or `_maps` in
+// `1x1` non-ECM Formulaic) and packs surviving physical glyphs contiguously.
+// In `1x1` non-ECM Formulaic, `_tileTable` is empty and tile `i` maps directly to char `i`,
+// so inspecting `_maps` lets us compact `_charset`, `_tileColors`, and `_maps` in place
+// while preserving `TILE_LAYOUT_FORMULA`.
+void ApplyUnusedCharsStage(
+    WorkingState& work,
+    bool is_ecm,
+    bool keep_index_zero,
+    vchar64::AssetOptimizationStats& stats)
+{
+    const int pool_size = is_ecm ? State::ECM_CHAR_COUNT : 256;
+    const unsigned int phys_mask = is_ecm ? kEcmPhysMask : 0xFFU;
+    const bool is_one_by_one_formula = (work.props.layoutMode == State::TILE_LAYOUT_FORMULA)
+        && (work.tile_area == 1)
+        && !is_ecm;
+
+    std::array<bool, 256> referenced { };
+    if (is_one_by_one_formula) {
+        for (const State::MapBuffer& map_buf : work.maps) {
+            for (const uint16_t cell : map_buf) {
+                if (cell < 256U) {
+                    referenced[static_cast<size_t>(cell)] = true;
+                }
+            }
+        }
+    } else {
+        for (const uint8_t ch : work.tile_table) {
+            const unsigned int phys = static_cast<unsigned int>(ch) & phys_mask;
+            referenced[static_cast<size_t>(phys)] = true;
+        }
+    }
+
+    std::array<bool, 256> before_active { };
+    std::array<bool, 256> survive { };
+    bool any_survive = false;
+    for (int phys = 0; phys < pool_size; ++phys) {
+        const size_t slot = static_cast<size_t>(phys);
+        before_active[slot] = referenced[slot] || IsPhysGlyphNonZero(work.charset, phys);
+        survive[slot] = referenced[slot] || (keep_index_zero && phys == 0);
+        if (survive[slot]) {
+            any_survive = true;
+        }
+    }
+
+    if (!any_survive) {
+        survive[0] = true;
+    }
+
+    std::vector<int> phys_remap(static_cast<size_t>(pool_size), -1);
+    int next_slot = 0;
+    const int loop_start = keep_index_zero ? 1 : 0;
+    if (keep_index_zero) {
+        phys_remap[0] = 0;
+        next_slot = 1;
+    }
+    for (int phys = loop_start; phys < pool_size; ++phys) {
+        if (survive[static_cast<size_t>(phys)]) {
+            phys_remap[static_cast<size_t>(phys)] = next_slot++;
+        }
+    }
+
+    int removed_active = 0;
+    bool any_moved = false;
+    for (int phys = 0; phys < pool_size; ++phys) {
+        const size_t slot = static_cast<size_t>(phys);
+        if (before_active[slot] && !survive[slot]) {
+            ++removed_active;
+        }
+        if (survive[slot] && phys_remap[slot] != phys) {
+            any_moved = true;
+        }
+    }
+
+    if (removed_active == 0 && !any_moved) {
+        return;
+    }
+
+    stats.unusedCharsRemoved += removed_active;
+
+    // Preserve ECM split-screen bytes [512..2047] by starting from a copy of `work.charset`
+    // and zeroing only the active pool [0 .. pool_size * 8 - 1].
+    State::CharsetBuffer new_charset = work.charset;
+    std::fill_n(new_charset.begin(), static_cast<size_t>(pool_size) * 8U, uint8_t { 0U });
+    for (int phys = 0; phys < pool_size; ++phys) {
+        const int dst_phys = phys_remap[static_cast<size_t>(phys)];
+        if (dst_phys >= 0) {
+            std::copy_n(
+                work.charset.data() + static_cast<size_t>(phys) * 8U,
+                8U,
+                new_charset.data() + static_cast<size_t>(dst_phys) * 8U);
+        }
+    }
+    work.charset = new_charset;
+
+    if (is_one_by_one_formula) {
+        State::TileColorsBuffer new_colors = work.tile_colors;
+        std::fill_n(new_colors.begin(), 256U, State::TILE_COLORS_DEFAULT);
+        for (int ch = 0; ch < 256; ++ch) {
+            const int dst = phys_remap[static_cast<size_t>(ch)];
+            if (dst >= 0) {
+                new_colors[static_cast<size_t>(dst)] = work.tile_colors[static_cast<size_t>(ch)];
+            }
+        }
+        work.tile_colors = new_colors;
+
+        RemapMaps(work.maps, phys_remap, 256);
+
+        if (work.tile_index >= 0 && work.tile_index < 256
+            && phys_remap[static_cast<size_t>(work.tile_index)] >= 0) {
+            work.tile_index = phys_remap[static_cast<size_t>(work.tile_index)];
+        } else {
+            work.tile_index = 0;
+        }
+        work.char_index = work.tile_index;
+        return;
+    }
+
+    RemapTileTablePhysChars(work.tile_table, phys_remap, is_ecm);
+
+    RemapCursorCharIndex(work, phys_remap, is_ecm);
+}
+
+// Returns true when `1x1` non-ECM Formulaic in `FOREGROUND_COLOR_PER_TILE` mode has
+// two active duplicate glyphs with differing 4-bit tile colors.
+[[nodiscard]] bool HasPerTileDuplicateColorConflict(
+    const WorkingState& work,
+    const std::array<bool, 256>& active)
+{
+    std::unordered_map<uint64_t, uint8_t> seen_colors;
+    seen_colors.reserve(256U);
+    for (int ch = 0; ch < 256; ++ch) {
+        if (!active[static_cast<size_t>(ch)]) {
+            continue;
+        }
+        const uint64_t key = ReadGlyphKey(work.charset, ch);
+        const uint8_t color = static_cast<uint8_t>(
+            static_cast<unsigned int>(work.tile_colors[static_cast<size_t>(ch)]) & kColorNibbleMask);
+        const auto existing = seen_colors.find(key);
+        if (existing != seen_colors.end()) {
+            if (existing->second != color) {
+                return true;
+            }
+        } else {
+            seen_colors.emplace(key, color);
+        }
+    }
+    return false;
+}
+
+// Stage 4: Deduplicates active physical `8x8` glyphs while ignoring unreferenced
+// trailing `0x00` blank capacity.
+void ApplyDuplicateCharsStage(
+    WorkingState& work,
+    bool is_ecm,
+    State::ForegroundColorMode fg_mode,
+    bool keep_index_zero,
+    vchar64::AssetOptimizationStats& stats)
+{
+    const int pool_size = is_ecm ? State::ECM_CHAR_COUNT : 256;
+    std::array<bool, 256> active { };
+    MarkActivePhysSlots(work, is_ecm, keep_index_zero, active);
+
+    const bool was_one_by_one_formula = (work.props.layoutMode == State::TILE_LAYOUT_FORMULA)
+        && (work.tile_area == 1)
+        && !is_ecm;
+    bool converted_conflict_here = false;
+    std::array<bool, 256> pre_conflict_active = active;
+
+    // In `1x1` non-ECM Formulaic `PER_TILE` mode, tile `i` is locked to char `i`. If two
+    // duplicate glyphs carry different tile colors, collapsing them onto one physical char
+    // requires `Arbitrary` layout so each tile keeps its own `_tileColors` entry.
+    if (was_one_by_one_formula && fg_mode == State::FOREGROUND_COLOR_PER_TILE) {
+        if (HasPerTileDuplicateColorConflict(work, active)) {
+            ConvertToArbitrary(work);
+            converted_conflict_here = true;
+        }
+    }
+
+    const std::array<bool, 256>& dedup_active = converted_conflict_here
+        ? pre_conflict_active
+        : active;
+
+    std::vector<int> phys_remap(static_cast<size_t>(pool_size), -1);
+    std::array<bool, 256> is_survivor { };
+    std::unordered_map<uint64_t, int> seen_glyphs;
+    seen_glyphs.reserve(static_cast<size_t>(pool_size));
+
+    int dup_removed = 0;
+    int next_slot = 0;
+    const int loop_start = keep_index_zero ? 1 : 0;
+
+    if (keep_index_zero) {
+        phys_remap[0] = 0;
+        is_survivor[0] = true;
+        next_slot = 1;
+        if (dedup_active[0]) {
+            seen_glyphs.emplace(ReadGlyphKey(work.charset, 0), 0);
+        }
+    }
+
+    for (int phys = loop_start; phys < pool_size; ++phys) {
+        const size_t slot = static_cast<size_t>(phys);
+        if (!dedup_active[slot]) {
+            continue;
+        }
+        const uint64_t key = ReadGlyphKey(work.charset, phys);
+        const auto existing = seen_glyphs.find(key);
+        if (existing != seen_glyphs.end()) {
+            phys_remap[slot] = existing->second;
+            ++dup_removed;
+        } else {
+            phys_remap[slot] = next_slot;
+            is_survivor[slot] = true;
+            seen_glyphs.emplace(key, next_slot);
+            ++next_slot;
+        }
+    }
+
+    if (next_slot == 0) {
+        phys_remap[0] = 0;
+        is_survivor[0] = true;
+        next_slot = 1;
+    }
+
+    bool any_moved = false;
+    for (int phys = 0; phys < pool_size; ++phys) {
+        const size_t slot = static_cast<size_t>(phys);
+        if (dedup_active[slot] && phys_remap[slot] != phys) {
+            any_moved = true;
+            break;
+        }
+    }
+
+    if (dup_removed == 0 && !any_moved && !converted_conflict_here) {
+        return;
+    }
+
+    stats.duplicateCharsRemoved += dup_removed;
+
+    // Compact surviving physical glyphs while preserving ECM split-screen bytes [512..2047].
+    State::CharsetBuffer new_charset = work.charset;
+    std::fill_n(new_charset.begin(), static_cast<size_t>(pool_size) * 8U, uint8_t { 0U });
+    for (int phys = 0; phys < pool_size; ++phys) {
+        const size_t slot = static_cast<size_t>(phys);
+        if (is_survivor[slot]) {
+            const int dst_phys = phys_remap[slot];
+            std::copy_n(
+                work.charset.data() + slot * 8U,
+                8U,
+                new_charset.data() + static_cast<size_t>(dst_phys) * 8U);
+        }
+    }
+    work.charset = new_charset;
+
+    if (work.props.layoutMode == State::TILE_LAYOUT_FORMULA) {
+        // Stay 1x1 non-ECM Formulaic when colors matched or FG mode is non-PER_TILE.
+        State::TileColorsBuffer new_colors = work.tile_colors;
+        std::fill_n(new_colors.begin(), 256U, State::TILE_COLORS_DEFAULT);
+        for (int ch = 0; ch < 256; ++ch) {
+            const size_t slot = static_cast<size_t>(ch);
+            if (is_survivor[slot]) {
+                new_colors[static_cast<size_t>(phys_remap[slot])] = work.tile_colors[slot];
+            }
+        }
+        work.tile_colors = new_colors;
+
+        for (State::MapBuffer& map_buf : work.maps) {
+            for (uint16_t& cell : map_buf) {
+                if (cell < 256U && phys_remap[static_cast<size_t>(cell)] >= 0) {
+                    cell = static_cast<uint16_t>(phys_remap[static_cast<size_t>(cell)]);
+                } else {
+                    cell = 0U;
+                }
+            }
+        }
+
+        if (work.tile_index >= 0 && work.tile_index < 256
+            && phys_remap[static_cast<size_t>(work.tile_index)] >= 0) {
+            work.tile_index = phys_remap[static_cast<size_t>(work.tile_index)];
+        } else {
+            work.tile_index = 0;
+        }
+        work.char_index = work.tile_index;
+        return;
+    }
+
+    if (converted_conflict_here) {
+        int fallback_slot = -1;
+        int first_active_slot = -1;
+        for (int phys = 0; phys < 256; ++phys) {
+            const size_t slot = static_cast<size_t>(phys);
+            if (!dedup_active[slot]) {
+                continue;
+            }
+            const int mapped = phys_remap[slot];
+            if (first_active_slot < 0) {
+                first_active_slot = mapped;
+            }
+            if (ReadGlyphKey(new_charset, mapped) == 0ULL) {
+                fallback_slot = mapped;
+                break;
+            }
+        }
+        if (fallback_slot < 0) {
+            fallback_slot = (first_active_slot >= 0) ? first_active_slot : 0;
+        }
+
+        for (int tile_index = 0; tile_index < 256; ++tile_index) {
+            const size_t slot = static_cast<size_t>(tile_index);
+            if (dedup_active[slot]) {
+                work.tile_table[slot] = static_cast<uint8_t>(phys_remap[slot]);
+            } else if (keep_index_zero && tile_index == 0) {
+                // Keep unplaced Tile 0 pinned to blank slot 0 when `keep_index_zero` is set;
+                // otherwise `fallback_slot` (which may hold a non-blank glyph) would overwrite it.
+                work.tile_table[0] = 0U;
+            } else {
+                work.tile_table[slot] = static_cast<uint8_t>(fallback_slot);
+            }
+        }
+        RemapCursorCharIndex(work, phys_remap, false);
+        return;
+    }
+
+    RemapTileTablePhysChars(work.tile_table, phys_remap, is_ecm);
+
+    RemapCursorCharIndex(work, phys_remap, is_ecm);
+}
+
+// Stage 5: Reorders active tiles (`[sort_start .. tile_count)`) using `std::stable_sort`.
+// Color-based modes (`kColorIndex`, `kPaletteLuminance`) require `FOREGROUND_COLOR_PER_TILE`
+// because `_tileColors` is dormant in `GLOBAL` and `PER_CHAR` modes.
+void ApplySortTilesStage(
+    WorkingState& work,
+    State::CharacterMode char_mode,
+    State::ForegroundColorMode fg_mode,
+    vchar64::TileSortMode sort_mode,
+    bool keep_index_zero,
+    vchar64::AssetOptimizationStats& stats)
+{
+    if (sort_mode == vchar64::TileSortMode::kNone) {
+        return;
+    }
+    if ((sort_mode == vchar64::TileSortMode::kColorIndex
+            || sort_mode == vchar64::TileSortMode::kPaletteLuminance)
+        && fg_mode != State::FOREGROUND_COLOR_PER_TILE) {
+        return;
+    }
+
+    const int count = work.tile_count;
+    const int sort_start = (keep_index_zero && count > 1) ? 1 : 0;
+    if (count - sort_start <= 1) {
+        return;
+    }
+
+    std::vector<uint64_t> usage;
+    if (sort_mode == vchar64::TileSortMode::kMapUsageDescending) {
+        usage.assign(static_cast<size_t>(count), 0ULL);
+        for (const State::MapBuffer& map_buf : work.maps) {
+            for (const uint16_t cell : map_buf) {
+                if (cell < static_cast<uint16_t>(count)) {
+                    ++usage[static_cast<size_t>(cell)];
+                }
+            }
+        }
+    }
+
+    std::array<int, Palette::kColorCount> luma_table { };
+    if (sort_mode == vchar64::TileSortMode::kPaletteLuminance) {
+        for (int color_idx = 0; color_idx < Palette::kColorCount; ++color_idx) {
+            const QColor& color = Palette::getColor(color_idx);
+            luma_table[static_cast<size_t>(color_idx)] = 2126 * color.red()
+                + 7152 * color.green()
+                + 722 * color.blue();
+        }
+    }
+
+    std::vector<int> order(static_cast<size_t>(count));
+    std::iota(order.begin(), order.end(), 0);
+
+    std::stable_sort(
+        order.begin() + static_cast<std::ptrdiff_t>(sort_start),
+        order.end(),
+        [&](int lhs, int rhs) {
+            switch (sort_mode) {
+            case vchar64::TileSortMode::kColorIndex: {
+                const uint8_t lhs_color = static_cast<uint8_t>(
+                    static_cast<unsigned int>(work.tile_colors[static_cast<size_t>(lhs)]) & kColorNibbleMask);
+                const uint8_t rhs_color = static_cast<uint8_t>(
+                    static_cast<unsigned int>(work.tile_colors[static_cast<size_t>(rhs)]) & kColorNibbleMask);
+                return lhs_color < rhs_color;
+            }
+            case vchar64::TileSortMode::kPaletteLuminance: {
+                const unsigned int lhs_c4 = static_cast<unsigned int>(work.tile_colors[static_cast<size_t>(lhs)]) & kColorNibbleMask;
+                const unsigned int rhs_c4 = static_cast<unsigned int>(work.tile_colors[static_cast<size_t>(rhs)]) & kColorNibbleMask;
+                if (char_mode == State::CHARACTER_MODE_MULTICOLOR) {
+                    // Group Hi-Res tiles (`0..7`) before Multicolor tiles (`8..15`); in 2bpp
+                    // Multicolor mode, bits 2..0 select the palette color while bit 3 toggles 2bpp.
+                    const int lhs_mc = (lhs_c4 >= 8U) ? 1 : 0;
+                    const int rhs_mc = (rhs_c4 >= 8U) ? 1 : 0;
+                    if (lhs_mc != rhs_mc) {
+                        return lhs_mc < rhs_mc;
+                    }
+                    const unsigned int lhs_lookup = (lhs_mc != 0) ? (lhs_c4 & kMulticolorColorMask) : lhs_c4;
+                    const unsigned int rhs_lookup = (rhs_mc != 0) ? (rhs_c4 & kMulticolorColorMask) : rhs_c4;
+                    const int lhs_luma = luma_table[static_cast<size_t>(lhs_lookup)];
+                    const int rhs_luma = luma_table[static_cast<size_t>(rhs_lookup)];
+                    if (lhs_luma != rhs_luma) {
+                        return lhs_luma < rhs_luma;
+                    }
+                    return lhs_c4 < rhs_c4;
+                }
+                const int lhs_luma = luma_table[static_cast<size_t>(lhs_c4)];
+                const int rhs_luma = luma_table[static_cast<size_t>(rhs_c4)];
+                if (lhs_luma != rhs_luma) {
+                    return lhs_luma < rhs_luma;
+                }
+                return lhs_c4 < rhs_c4;
+            }
+            case vchar64::TileSortMode::kMapUsageDescending:
+                return usage[static_cast<size_t>(lhs)] > usage[static_cast<size_t>(rhs)];
+            case vchar64::TileSortMode::kNone:
+                return false;
+            }
+            return false;
+        });
+
+    bool any_reordered = false;
+    for (int tile_index = 0; tile_index < count; ++tile_index) {
+        if (order[static_cast<size_t>(tile_index)] != tile_index) {
+            any_reordered = true;
+            break;
+        }
+    }
+    if (!any_reordered) {
+        return;
+    }
+
+    stats.tilesReordered = true;
+
+    std::vector<int> old_to_new(static_cast<size_t>(count), 0);
+    for (int new_idx = 0; new_idx < count; ++new_idx) {
+        old_to_new[static_cast<size_t>(order[static_cast<size_t>(new_idx)])] = new_idx;
+    }
+
+    State::TileColorsBuffer new_colors = work.tile_colors;
+    for (int new_idx = 0; new_idx < count; ++new_idx) {
+        new_colors[static_cast<size_t>(new_idx)] = work.tile_colors[static_cast<size_t>(order[static_cast<size_t>(new_idx)])];
+    }
+    work.tile_colors = new_colors;
+
+    if (work.props.layoutMode == State::TILE_LAYOUT_ARBITRARY) {
+        const size_t area_sz = static_cast<size_t>(work.tile_area);
+        std::vector<uint8_t> new_table(static_cast<size_t>(count) * area_sz, 0U);
+        for (int new_idx = 0; new_idx < count; ++new_idx) {
+            const int old_idx = order[static_cast<size_t>(new_idx)];
+            std::copy_n(
+                work.tile_table.data() + static_cast<size_t>(old_idx) * area_sz,
+                area_sz,
+                new_table.data() + static_cast<size_t>(new_idx) * area_sz);
+        }
+        work.tile_table = std::move(new_table);
+    } else {
+        // Disjoint Formulaic tiles (`interleaved == 1` or `>= maxTiles()`) own non-overlapping
+        // glyph blocks, so permuting `_charset` slots alongside `_tileColors` and `_maps`
+        // preserves `TILE_LAYOUT_FORMULA` without converting to `Arbitrary`.
+        State::CharsetBuffer new_charset = work.charset;
+        for (int new_idx = 0; new_idx < count; ++new_idx) {
+            const int old_idx = order[static_cast<size_t>(new_idx)];
+            for (int cell = 0; cell < work.tile_area; ++cell) {
+                const int old_char = (work.props.interleaved == 1)
+                    ? (old_idx * work.tile_area + cell)
+                    : (old_idx + cell * work.props.interleaved);
+                const int new_char = (work.props.interleaved == 1)
+                    ? (new_idx * work.tile_area + cell)
+                    : (new_idx + cell * work.props.interleaved);
+                if (old_char >= 0 && old_char < 256 && new_char >= 0 && new_char < 256) {
+                    std::copy_n(
+                        work.charset.data() + static_cast<size_t>(old_char) * 8U,
+                        8U,
+                        new_charset.data() + static_cast<size_t>(new_char) * 8U);
+                } else if (new_char >= 0 && new_char < 256) {
+                    std::fill_n(
+                        new_charset.data() + static_cast<size_t>(new_char) * 8U,
+                        8U,
+                        uint8_t { 0U });
+                }
+            }
+        }
+        work.charset = new_charset;
+    }
+
+    RemapMaps(work.maps, old_to_new, count);
+    work.tile_index = old_to_new[static_cast<size_t>(work.tile_index)];
+
+    if (work.props.layoutMode == State::TILE_LAYOUT_FORMULA) {
+        const int top_left_char = (work.props.interleaved == 1)
+            ? (work.tile_index * work.tile_area)
+            : work.tile_index;
+        work.char_index = std::clamp(top_left_char, 0, 255);
+    }
+}
+
+} // namespace
+
+namespace vchar64 {
+
+std::vector<uint8_t> materializeArbitraryTileTable(
+    const State& state,
+    const State::TileProperties& new_props)
+{
+    if (new_props.layoutMode != State::TILE_LAYOUT_ARBITRARY) {
+        return { };
+    }
+
+    const int new_width = new_props.size.width();
+    const int new_height = new_props.size.height();
+    if (new_width < 1 || new_height < 1) {
+        return { };
+    }
+
+    const int new_count = std::clamp(new_props.tileCount, 1, State::kMaxArbitraryTiles);
+    const size_t new_table_size = static_cast<size_t>(new_count)
+        * static_cast<size_t>(new_width)
+        * static_cast<size_t>(new_height);
+    std::vector<uint8_t> new_table(new_table_size, 0U);
+
+    const State::TileProperties old_props = state.tileProperties();
+    const int copy_tiles = std::min(state.maxTiles(), new_count);
+    const int copy_width = std::min(old_props.size.width(), new_width);
+    const int copy_height = std::min(old_props.size.height(), new_height);
+
+    for (int tile_index = 0; tile_index < copy_tiles; ++tile_index) {
+        for (int sub_y = 0; sub_y < copy_height; ++sub_y) {
+            for (int sub_x = 0; sub_x < copy_width; ++sub_x) {
+                const int char_index = state.getTileCharIndex(tile_index, sub_x, sub_y);
+                if (char_index >= 0 && char_index < 256) {
+                    const size_t dst_offset = (static_cast<size_t>(tile_index) * static_cast<size_t>(new_height)
+                                                  + static_cast<size_t>(sub_y))
+                            * static_cast<size_t>(new_width)
+                        + static_cast<size_t>(sub_x);
+                    new_table[dst_offset] = static_cast<uint8_t>(char_index);
+                }
+            }
+        }
+    }
+
+    return new_table;
+}
+
+AssetOptimizationPlan planAssetOptimization(
+    const State& state,
+    const AssetOptimizationOptions& options)
+{
+    AssetOptimizationPlan plan;
+
+    const State::CharacterMode char_mode = state.characterMode();
+    const State::ForegroundColorMode fg_mode = state.getForegroundColorMode();
+    const bool is_ecm = (char_mode == State::CHARACTER_MODE_EXTENDED_COLOR);
+    const State::TileProperties orig_props = state.tileProperties();
+    const int tiles_before = std::max(1, state.maxTiles());
+
+    WorkingState work;
+    work.charset = state.charset();
+    work.tile_colors = state.tileColors();
+    work.props = orig_props;
+    work.tile_table = state.tileTable();
+    work.maps = state.maps();
+    work.tile_count = tiles_before;
+    work.tile_width = std::max(1, orig_props.size.width());
+    work.tile_height = std::max(1, orig_props.size.height());
+    work.tile_area = work.tile_width * work.tile_height;
+    work.char_index = std::clamp(state.getCharIndex(), 0, 255);
+    work.tile_index = std::clamp(state.getTileIndex(), 0, tiles_before - 1);
+    work.is_ecm = is_ecm;
+
+    const bool any_op_requested = options.removeUnusedTiles
+        || options.removeDuplicateTiles
+        || options.removeUnusedChars
+        || options.removeDuplicateChars
+        || (options.tileSortMode != TileSortMode::kNone
+            && (options.tileSortMode == TileSortMode::kMapUsageDescending
+                || fg_mode == State::FOREGROUND_COLOR_PER_TILE));
+
+    // Convert Formulaic -> Arbitrary up front when required by:
+    // - VIC-II ECM banks (`0..63` physical pool + `0xC0` bank bits),
+    // - overlapping interleaved strides (`1 < interleaved < maxTiles()`),
+    // - char-pool-overflowing interleaved strides (where trailing cells exceed 255), or
+    // - multi-char compaction (`area > 1` with unused/duplicate char stripping).
+    if (any_op_requested && work.props.layoutMode == State::TILE_LAYOUT_FORMULA) {
+        const bool is_overlapping_interleave = (work.tile_area > 1)
+            && (work.props.interleaved > 1)
+            && (work.props.interleaved < tiles_before);
+        const bool overflows_char_pool = (work.tile_area > 1)
+            && (work.props.interleaved > 1)
+            && ((tiles_before - 1) + (work.tile_area - 1) * work.props.interleaved >= 256);
+        const bool is_multi_char_op = (work.tile_area > 1)
+            && (options.removeUnusedChars || options.removeDuplicateChars);
+        if (is_ecm || is_overlapping_interleave || overflows_char_pool || is_multi_char_op) {
+            ConvertToArbitrary(work);
+        }
+    }
+
+    plan.stats.activeCharsBefore = CountActivePhysSlots(work, is_ecm, options.keepIndexZero);
+    plan.stats.tilesBefore = tiles_before;
+
+    if (any_op_requested) {
+        if (options.removeUnusedTiles) {
+            ApplyUnusedTilesStage(work, options.keepIndexZero, plan.stats);
+        }
+        if (options.removeDuplicateTiles) {
+            ApplyDuplicateTilesStage(work, is_ecm, fg_mode, plan.stats);
+        }
+        if (options.removeUnusedChars) {
+            ApplyUnusedCharsStage(work, is_ecm, options.keepIndexZero, plan.stats);
+        }
+        if (options.removeDuplicateChars) {
+            ApplyDuplicateCharsStage(work, is_ecm, fg_mode, options.keepIndexZero, plan.stats);
+        }
+        if (options.tileSortMode != TileSortMode::kNone) {
+            ApplySortTilesStage(
+                work,
+                char_mode,
+                fg_mode,
+                options.tileSortMode,
+                options.keepIndexZero,
+                plan.stats);
+        }
+    }
+
+    plan.stats.activeCharsAfter = CountActivePhysSlots(work, is_ecm, options.keepIndexZero);
+    plan.stats.tilesAfter = work.tile_count;
+    plan.stats.convertedToArbitrary = work.converted_to_arbitrary;
+    plan.stats.changed = plan.stats.convertedToArbitrary
+        || (work.charset != state.charset())
+        || (work.tile_colors != state.tileColors())
+        || (work.props != state.tileProperties())
+        || (work.tile_table != state.tileTable())
+        || (work.maps != state.maps());
+
+    if (plan.stats.changed) {
+        plan.afterSnapshot.charset = work.charset;
+        plan.afterSnapshot.tileColors = work.tile_colors;
+        plan.afterSnapshot.tileProperties = work.props;
+        plan.afterSnapshot.tileTable = std::move(work.tile_table);
+        plan.afterSnapshot.maps = std::move(work.maps);
+        plan.afterSnapshot.charIndex = std::clamp(work.char_index, 0, 255);
+        plan.afterSnapshot.tileIndex = std::clamp(work.tile_index, 0, std::max(1, work.tile_count) - 1);
+    } else {
+        plan.afterSnapshot.charset = state.charset();
+        plan.afterSnapshot.tileColors = state.tileColors();
+        plan.afterSnapshot.tileProperties = state.tileProperties();
+        plan.afterSnapshot.tileTable = state.tileTable();
+        plan.afterSnapshot.maps = state.maps();
+        plan.afterSnapshot.charIndex = state.getCharIndex();
+        plan.afterSnapshot.tileIndex = state.getTileIndex();
+    }
+
+    return plan;
+}
+
+} // namespace vchar64

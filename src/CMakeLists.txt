@@ -13,6 +13,8 @@
 set(VCHAR64_CORE_SOURCES
     commands.cpp
     commands.h
+    core/assetoptimizer.cpp
+    core/assetoptimizer.h
     core/charsetimagecache.cpp
     core/charsetimagecache.h
     core/clipboardcodec.cpp
@@ -105,6 +107,7 @@ set(VCHAR64_UI_SOURCES
     mainwindow.cpp mainwindow.h
     mappropertiesdialog.cpp mappropertiesdialog.h
     mapwidget.cpp mapwidget.h
+    optimizedialog.cpp optimizedialog.h
     palettewidget.cpp palettewidget.h
     preferences.cpp preferences.h
     preferencesdialog.cpp preferencesdialog.h
@@ -125,6 +128,7 @@ set(UI_FORMS
     importvicedialog.ui
     mainwindow.ui
     mappropertiesdialog.ui
+    optimizedialog.ui
     preferencesdialog.ui
     selectcolordialog.ui
     serverconnectdialog.ui

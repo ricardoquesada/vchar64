@@ -1522,3 +1522,39 @@ void DeleteMapCommand::redo()
     }
     _state->_mapDelete(_mapIndex);
 }
+
+OptimizeAssetsCommand::OptimizeAssetsCommand(
+    State* state,
+    State::AssetOptimizationSnapshot after_snapshot,
+    const QString& text,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _after(std::move(after_snapshot))
+{
+    setText(text.isEmpty() ? QObject::tr("Optimize Assets") : text);
+}
+
+void OptimizeAssetsCommand::undo()
+{
+    if (_captured) {
+        _state->_applyOptimizationSnapshot(_before);
+    }
+}
+
+void OptimizeAssetsCommand::redo()
+{
+    // Lazily snapshot `_before` on first execution, then replay immutable `_after`
+    // deterministically on initial push and every subsequent `redo()`.
+    if (!_captured) {
+        _before.charset = _state->charset();
+        _before.tileColors = _state->tileColors();
+        _before.tileProperties = _state->tileProperties();
+        _before.tileTable = _state->tileTable();
+        _before.maps = _state->maps();
+        _before.charIndex = _state->getCharIndex();
+        _before.tileIndex = _state->getTileIndex();
+        _captured = true;
+    }
+    _state->_applyOptimizationSnapshot(_after);
+}

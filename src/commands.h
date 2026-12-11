@@ -685,3 +685,27 @@ private:
     State::ColorMapBuffer _oldColorMap;
     bool _captured = false;
 };
+
+/**
+ * @brief Atomically applies a pre-computed `AssetOptimizationSnapshot` and restores `_before` on `undo()`.
+ *
+ * Storing the pre-computed `_after` snapshot rather than re-planning on `redo()` keeps
+ * `undo()`/`redo()` deterministic even if global state (such as active `Palette`) changes.
+ */
+class OptimizeAssetsCommand : public QUndoCommand {
+public:
+    /** @brief Creates a command applying `afterSnapshot` with undo label `text` (or `"Optimize Assets"`). */
+    OptimizeAssetsCommand(
+        State* state,
+        State::AssetOptimizationSnapshot afterSnapshot,
+        const QString& text,
+        QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    State::AssetOptimizationSnapshot _before { };
+    State::AssetOptimizationSnapshot _after;
+    bool _captured = false;
+};

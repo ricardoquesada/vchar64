@@ -51,6 +51,7 @@ limitations under the License.
 #include <QtGlobal>
 
 #include "commands.h"
+#include "core/assetoptimizer.h"
 #include "core/clipboardcodec.h"
 #include "core/documentimagerenderer.h"
 #include "core/result.h"
@@ -559,39 +560,7 @@ bool WriteTilePixelPen(
     const State& state,
     const State::TileProperties& new_props)
 {
-    if (new_props.layoutMode != State::TILE_LAYOUT_ARBITRARY) {
-        return { };
-    }
-
-    const int new_width = new_props.size.width();
-    const int new_height = new_props.size.height();
-    const int new_count = std::clamp(new_props.tileCount, 1, State::kMaxArbitraryTiles);
-    const size_t new_table_size = static_cast<size_t>(new_count)
-        * static_cast<size_t>(new_width)
-        * static_cast<size_t>(new_height);
-    std::vector<uint8_t> new_table(new_table_size, 0U);
-
-    const State::TileProperties old_props = state.tileProperties();
-    const int copy_tiles = std::min(state.maxTiles(), new_count);
-    const int copy_width = std::min(old_props.size.width(), new_width);
-    const int copy_height = std::min(old_props.size.height(), new_height);
-
-    for (int tile_idx = 0; tile_idx < copy_tiles; ++tile_idx) {
-        for (int sub_y = 0; sub_y < copy_height; ++sub_y) {
-            for (int sub_x = 0; sub_x < copy_width; ++sub_x) {
-                const int char_index = state.getTileCharIndex(tile_idx, sub_x, sub_y);
-                if (char_index >= 0 && char_index < 256) {
-                    const size_t dst_offset = (static_cast<size_t>(tile_idx) * static_cast<size_t>(new_height)
-                                                  + static_cast<size_t>(sub_y))
-                            * static_cast<size_t>(new_width)
-                        + static_cast<size_t>(sub_x);
-                    new_table[dst_offset] = static_cast<uint8_t>(char_index);
-                }
-            }
-        }
-    }
-
-    return new_table;
+    return vchar64::materializeArbitraryTileTable(state, new_props);
 }
 
 // Clamps all map cells across `maps` that exceed `max_tiles - 1`. Returns true
@@ -2054,6 +2023,23 @@ int State::tileDetachSharedChars(int tile_index)
     return detached_count;
 }
 
+vchar64::AssetOptimizationStats State::optimizeAssets(
+    const vchar64::AssetOptimizationOptions& options,
+    const QString& undo_text)
+{
+    vchar64::AssetOptimizationPlan plan = vchar64::planAssetOptimization(*this, options);
+    // Skip pushing onto the undo stack when the plan produces zero changes.
+    if (!plan.stats.changed) {
+        return plan.stats;
+    }
+
+    const QString command_text = undo_text.isEmpty()
+        ? tr("Optimize Assets")
+        : undo_text;
+    _undoStack->push(new OptimizeAssetsCommand(this, std::move(plan.afterSnapshot), command_text));
+    return plan.stats;
+}
+
 bool State::canRotateTile(int tile_index) const noexcept
 {
     if (!isValidTileIndex(tile_index)) {
@@ -3210,6 +3196,62 @@ void State::_restoreTileProperties(
     if (map_changed) {
         emit mapContentUpdated();
     }
+    emit contentsChanged();
+}
+
+void State::_applyOptimizationSnapshot(const AssetOptimizationSnapshot& snapshot)
+{
+    if (!IsValidTileProperties(snapshot.tileProperties)) {
+        return;
+    }
+
+    _charset = snapshot.charset;
+    for (size_t i = 0U; i < _tileColors.size(); ++i) {
+        _tileColors[i] = static_cast<uint8_t>(snapshot.tileColors[i] & 0x0FU);
+    }
+
+    // Materialize `next_tile_table` before overwriting `_tileProperties` so any
+    // fallback call reads the prior layout dimensions rather than the new properties.
+    std::vector<uint8_t> next_tile_table;
+    if (snapshot.tileProperties.layoutMode == TILE_LAYOUT_ARBITRARY) {
+        const int target_tile_count = std::clamp(snapshot.tileProperties.tileCount, 1, kMaxArbitraryTiles);
+        const size_t expected_table_size = static_cast<size_t>(target_tile_count)
+            * static_cast<size_t>(std::max(1, snapshot.tileProperties.size.width()))
+            * static_cast<size_t>(std::max(1, snapshot.tileProperties.size.height()));
+        if (snapshot.tileTable.size() == expected_table_size) {
+            next_tile_table = snapshot.tileTable;
+        } else {
+            next_tile_table = vchar64::materializeArbitraryTileTable(*this, snapshot.tileProperties);
+        }
+    }
+
+    _tileProperties = snapshot.tileProperties;
+    _tileTable = std::move(next_tile_table);
+    ++_tileTableRevision;
+
+    if (snapshot.maps.size() == _maps.size()) {
+        for (size_t i = 0U; i < _maps.size(); ++i) {
+            if (_maps[i].size() == snapshot.maps[i].size()) {
+                _maps[i] = snapshot.maps[i];
+            }
+        }
+    }
+
+    // Clamp cursors before emitting tilePropertiesUpdated() so BigCharWidget
+    // and TilesetWidget never observe an out-of-range _tileIndex.
+    _tileIndex = std::clamp(snapshot.tileIndex, 0, maxTiles() - 1);
+    _charIndex = std::clamp(snapshot.charIndex, 0, 255);
+
+    // Emit tileIndexUpdated, charIndexUpdated, and multicolorModeToggled unconditionally
+    // because tile composition or color attributes at an unchanged numeric index may differ.
+    emit tilePropertiesUpdated();
+    emit tileIndexUpdated(_tileIndex);
+    emit charIndexUpdated(_charIndex);
+    emit charsetUpdated();
+    emit tileCompositionUpdated(-1);
+    emit mapContentUpdated();
+    emit colorPropertiesUpdated(PEN_FOREGROUND);
+    emit multicolorModeToggled(shouldBeDisplayedInMulticolor2(_tileIndex));
     emit contentsChanged();
 }
 
