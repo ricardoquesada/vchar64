@@ -19,7 +19,7 @@ limitations under the License.
  * @brief Headless binary file parsers and packed wire headers for `vchar64_core`.
  *
  * Defines `KoalaBitmapData`, `StateImport`, and `#pragma pack(push, 1)` on-disk
- * header structures for VChar64 projects (v1–v5), CharPad CTM (v4 and v5),
+ * header structures for VChar64 projects (v1–v5), CharPad CTM (v4, v5, and v9),
  * Koala Painter multicolor bitmaps, C64 PRG/raw charsets, and VICE emulator
  * `.vsf` machine snapshots (`C64` and `C128`).
  */
@@ -104,12 +104,13 @@ public:
         quint16* outAddress = nullptr);
 
     /**
-     * @brief Loads a CharPad `.ctm` v4 (`24`-byte header) or v5 (`20`-byte header) project.
+     * @brief Loads a CharPad `.ctm` v4 (`24`-byte header), v5 (`20`-byte header), or v9 (`19`-byte header) project.
      *
-     * Peeks only the 4-byte `"CTM"` + version prefix before dispatching to `loadCTM4()`
-     * or `loadCTM5()`, avoiding cross-struct reinterpret-cast UB across differently sized headers.
-     * `loadCTM5()` supports both expanded (`Formulaic`) and unexpanded Tile System (`Arbitrary`,
-     * `1..1,024` tiles) files.
+     * Peeks only the 4-byte `"CTM"` + version prefix before dispatching to `loadCTM4()`,
+     * `loadCTM5()`, or `loadCTM9()`, avoiding cross-struct reinterpret-cast UB across differently
+     * sized headers. `loadCTM5()` supports both expanded (`Formulaic`) and unexpanded Tile System
+     * (`Arbitrary`, `1..1,024` tiles) files; `loadCTM9()` supports `Text_HR`, `Text_MC`, and
+     * `Text_EC` display modes with block-framed `$DA $Bn` payloads and rejects Bitmap modes.
      */
     [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadCTM(
         State& state,
@@ -196,6 +197,21 @@ public:
         uint16_t map_height; // 16-bit LE Map height
     };
     static_assert(sizeof(CTMHeader5) == 20, "Invalid CTMHeader5 size");
+
+    /** @brief Packed 19-byte CharPad Pro v9 file header (`"CTM\x09"`). */
+    struct CTMHeader9 {
+        char id[3]; // "CTM"
+        uint8_t version; // 9
+        uint8_t display_mode; // 0 = Text_HR, 1 = Text_MC, 2 = Text_EC, 3 = Bitmap_HR, 4 = Bitmap_MC
+        uint8_t color_method; // 0 = Per-project, 1 = Per-tile, 2 = Per-char
+        uint8_t keymap_and_flags; // High nybble: key map (0..10); bit 0: Tile System enable
+        uint16_t flexi_grid_width; // 16-bit LE map flexi-grid width
+        uint16_t flexi_grid_height; // 16-bit LE map flexi-grid height
+        uint8_t flexi_grid_config; // ETUx:xxCC flexi-grid flags
+        uint8_t bg_colors[4]; // VIC Bg0 ($D021), Bg1 ($D022), Bg2 ($D023), Bg3 ($D024)
+        uint8_t proj_colors[3]; // Per-project colors: [0]=CmxLo, [1]=VmxLo, [2]=VmxHi
+    };
+    static_assert(sizeof(CTMHeader9) == 19, "Invalid CTMHeader9 size");
 
     /** @brief Packed 32-byte native `.vchar64proj` file header (versions 1 through 5). */
     struct VChar64Header {
@@ -346,6 +362,9 @@ private:
         State& state,
         QIODevice& device);
     [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadCTM5(
+        State& state,
+        QIODevice& device);
+    [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadCTM9(
         State& state,
         QIODevice& device);
 };
