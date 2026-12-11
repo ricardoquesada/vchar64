@@ -28,6 +28,7 @@ limitations under the License.
 
 #include <QCloseEvent>
 #include <QColor>
+#include <QFileInfo>
 #include <QKeyEvent>
 #include <QMessageBox>
 #include <QMouseEvent>
@@ -414,11 +415,20 @@ bool BigCharWidget::maybeSave()
         return true;
     }
 
+    QString doc_path = _state->getSavedFilename();
+    if (doc_path.isEmpty()) {
+        doc_path = _state->getLoadedFilename();
+    }
+    const QString doc_name = (!doc_path.isEmpty()
+                                 && doc_path != QLatin1String("untitled")
+                                 && !doc_path.startsWith(QLatin1String(":/")))
+        ? QFileInfo(doc_path).fileName()
+        : tr("(untitled)");
+
     const QMessageBox::StandardButton button_choice = QMessageBox::warning(
         this,
-        tr("Application"),
-        tr("There are unsaved changes.\n"
-           "Do you want to save your changes?"),
+        tr("Unsaved Changes"),
+        tr("'%1' has unsaved changes.\nDo you want to save your changes?").arg(doc_name),
         QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
 
     if (button_choice == QMessageBox::Save) {
