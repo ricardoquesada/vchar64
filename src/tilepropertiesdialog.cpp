@@ -20,18 +20,56 @@ limitations under the License.
 #include "ui_tilepropertiesdialog.h"
 
 #include <algorithm>
+#include <cstdint>
 
+#include <QComboBox>
+#include <QLabel>
+#include <QSignalBlocker>
 #include <QSize>
 #include <QSpinBox>
+#include <QVariant>
 
 #include "state.h"
+
+namespace {
+
+// Returns the highest tile index referenced in any project map, or 0 if empty.
+[[nodiscard]] int ComputeMaxMapTileIndex(const State* state) noexcept
+{
+    if (state == nullptr) {
+        return 0;
+    }
+
+    uint16_t max_tile = 0U;
+    for (const State::MapBuffer& map_plane : state->maps()) {
+        for (const uint16_t cell : map_plane) {
+            if (cell > max_tile) {
+                max_tile = cell;
+                if (max_tile >= static_cast<uint16_t>(State::kMaxArbitraryTiles - 1)) {
+                    return static_cast<int>(max_tile);
+                }
+            }
+        }
+    }
+    return static_cast<int>(max_tile);
+}
+
+} // namespace
 
 TilePropertiesDialog::TilePropertiesDialog(State* state, QWidget* parent)
     : QDialog(parent)
     , ui(new Ui::TilePropertiesDialog)
     , _state(state)
+    , _maxUsedMapTile(ComputeMaxMapTileIndex(state))
 {
     ui->setupUi(this);
+
+    ui->comboBoxLayoutMode->addItem(
+        tr("Formulaic (Linear / Interleaved)"),
+        QVariant(static_cast<int>(State::TILE_LAYOUT_FORMULA)));
+    ui->comboBoxLayoutMode->addItem(
+        tr("Arbitrary Composition"),
+        QVariant(static_cast<int>(State::TILE_LAYOUT_ARBITRARY)));
 
     const State::TileProperties properties = _state->getTileProperties();
     ui->spinBoxSizeX->setValue(properties.size.width());
@@ -39,11 +77,28 @@ TilePropertiesDialog::TilePropertiesDialog(State* state, QWidget* parent)
     updateInterleavedMax();
     ui->spinBoxInterleaved->setValue(properties.interleaved);
 
+    const int mode_index = ui->comboBoxLayoutMode->findData(QVariant(static_cast<int>(properties.layoutMode)));
+    if (mode_index >= 0) {
+        ui->comboBoxLayoutMode->setCurrentIndex(mode_index);
+    }
+
+    ui->spinBoxTileCount->setMinimum(1);
+    ui->spinBoxTileCount->setMaximum(State::kMaxArbitraryTiles);
+    ui->spinBoxTileCount->setValue(std::clamp(_state->maxTiles(), 1, State::kMaxArbitraryTiles));
+
+    updateModeControls();
+
     connect(ui->spinBoxSizeX, &QSpinBox::valueChanged, this, [this](int) {
-        updateInterleavedMax();
+        updateModeControls();
     });
     connect(ui->spinBoxSizeY, &QSpinBox::valueChanged, this, [this](int) {
-        updateInterleavedMax();
+        updateModeControls();
+    });
+    connect(ui->comboBoxLayoutMode, &QComboBox::currentIndexChanged, this, [this](int) {
+        updateModeControls();
+    });
+    connect(ui->spinBoxTileCount, &QSpinBox::valueChanged, this, [this](int) {
+        updateModeControls();
     });
 }
 
@@ -56,23 +111,31 @@ void TilePropertiesDialog::on_buttonBox_accepted()
 {
     const int tile_width = ui->spinBoxSizeX->value();
     const int tile_height = ui->spinBoxSizeY->value();
-    const int interleaved = ui->spinBoxInterleaved->value();
+    const auto layout_mode = static_cast<State::TileLayoutMode>(ui->comboBoxLayoutMode->currentData().toInt());
 
     State::TileProperties properties;
     properties.size = QSize(tile_width, tile_height);
-    properties.interleaved = interleaved;
+    properties.layoutMode = layout_mode;
+    if (layout_mode == State::TILE_LAYOUT_ARBITRARY) {
+        // Force interleaved = 1 because the disabled spinbox may retain an earlier > 1 stride.
+        properties.interleaved = 1;
+        properties.tileCount = ui->spinBoxTileCount->value();
+    } else {
+        properties.interleaved = ui->spinBoxInterleaved->value();
+        properties.tileCount = 0;
+    }
 
     _state->setTileProperties(properties);
 }
 
 void TilePropertiesDialog::on_spinBoxSizeX_editingFinished()
 {
-    updateInterleavedMax();
+    updateModeControls();
 }
 
 void TilePropertiesDialog::on_spinBoxSizeY_editingFinished()
 {
-    updateInterleavedMax();
+    updateModeControls();
 }
 
 void TilePropertiesDialog::updateInterleavedMax()
@@ -83,4 +146,49 @@ void TilePropertiesDialog::updateInterleavedMax()
         ? State::ECM_CHAR_COUNT
         : 256;
     ui->spinBoxInterleaved->setMaximum(std::max(1, char_budget / (tile_width * tile_height)));
+}
+
+void TilePropertiesDialog::updateModeControls()
+{
+    const int tile_width = std::max(1, ui->spinBoxSizeX->value());
+    const int tile_height = std::max(1, ui->spinBoxSizeY->value());
+    const auto layout_mode = static_cast<State::TileLayoutMode>(ui->comboBoxLayoutMode->currentData().toInt());
+    const bool is_arbitrary = (layout_mode == State::TILE_LAYOUT_ARBITRARY);
+
+    ui->spinBoxInterleaved->setEnabled(!is_arbitrary);
+    ui->spinBoxTileCount->setEnabled(is_arbitrary);
+    ui->spinBoxTileCount->setReadOnly(!is_arbitrary);
+
+    const int formula_tiles = std::max(1, 256 / (tile_width * tile_height));
+    if (!is_arbitrary) {
+        const QSignalBlocker blocker(ui->spinBoxTileCount);
+        ui->spinBoxTileCount->setValue(formula_tiles);
+    }
+
+    updateInterleavedMax();
+
+    const int target_max_tiles = is_arbitrary ? ui->spinBoxTileCount->value() : formula_tiles;
+    const bool drops_arbitrary = (_state != nullptr && _state->isArbitraryTileLayout() && !is_arbitrary);
+    const bool clamps_maps = (_maxUsedMapTile >= target_max_tiles);
+
+    if (drops_arbitrary && clamps_maps) {
+        ui->labelClampWarning->setText(
+            tr("Warning: Switching to Formulaic mode drops custom tile composition and clamps map indices >= %1 to %2 (Undo restores both).")
+                .arg(target_max_tiles)
+                .arg(target_max_tiles - 1));
+        ui->labelClampWarning->setVisible(true);
+    } else if (drops_arbitrary) {
+        ui->labelClampWarning->setText(
+            tr("Warning: Switching to Formulaic mode drops custom tile composition (Undo restores it)."));
+        ui->labelClampWarning->setVisible(true);
+    } else if (clamps_maps) {
+        ui->labelClampWarning->setText(
+            tr("Warning: Reducing tile count to %1 will clamp map indices >= %1 to %2 (Undo restores them).")
+                .arg(target_max_tiles)
+                .arg(target_max_tiles - 1));
+        ui->labelClampWarning->setVisible(true);
+    } else {
+        ui->labelClampWarning->clear();
+        ui->labelClampWarning->setVisible(false);
+    }
 }

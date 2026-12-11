@@ -41,7 +41,10 @@ private slots:
 private:
     /** @brief Clamps `spinBoxInterleaved` maximum to the active glyph budget (`64` in ECM, `256` otherwise). */
     void updateInterleavedMax();
+    /** @brief Updates enabled/read-only state of interleave/tile-count controls and the clamp warning label. */
+    void updateModeControls();
 
     Ui::TilePropertiesDialog* ui;
     State* _state; // weak ref
+    int _maxUsedMapTile = 0;
 };
