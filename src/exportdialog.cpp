@@ -29,6 +29,7 @@ limitations under the License.
 #include <cstdint>
 
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QFileDialog>
@@ -40,6 +41,7 @@ limitations under the License.
 #include <QSpinBox>
 #include <QStatusBar>
 #include <QString>
+#include <QVariant>
 #include <QWidget>
 
 #include "core/result.h"
@@ -104,6 +106,7 @@ ExportDialog::ExportDialog(State* state, QWidget* parent)
         ui->spinBox_attribAddress->setEnabled(toggled);
         ui->spinBox_charsetAddress->setEnabled(toggled);
         ui->spinBox_mapAddress->setEnabled(toggled);
+        ui->spinBox_tilesAddress->setEnabled(toggled);
     });
 
     _checkBox_clicked = static_cast<int>(export_properties.features & State::EXPORT_FEATURE_SELECTABLE_MASK);
@@ -111,6 +114,16 @@ ExportDialog::ExportDialog(State* state, QWidget* parent)
     ui->checkBox_map->setChecked((_checkBox_clicked & State::EXPORT_FEATURE_MAP) != 0);
     ui->checkBox_tileColors->setChecked((_checkBox_clicked & State::EXPORT_FEATURE_COLORS) != 0);
     ui->checkBox_charColors->setChecked((_checkBox_clicked & State::EXPORT_FEATURE_CHAR_COLORS) != 0);
+    ui->checkBox_tiles->setChecked((_checkBox_clicked & State::EXPORT_FEATURE_TILES) != 0);
+
+    ui->comboBox_mapWidth->addItem(tr("Auto"), QVariant(static_cast<int>(State::MapExportWidth::kAuto)));
+    ui->comboBox_mapWidth->addItem(tr("8-bit"), QVariant(static_cast<int>(State::MapExportWidth::k8Bit)));
+    ui->comboBox_mapWidth->addItem(tr("16-bit LE"), QVariant(static_cast<int>(State::MapExportWidth::k16Bit)));
+    const int map_width_index = ui->comboBox_mapWidth->findData(
+        QVariant(static_cast<int>(export_properties.mapWidth)));
+    if (map_width_index >= 0) {
+        ui->comboBox_mapWidth->setCurrentIndex(map_width_index);
+    }
 
     const bool export_full_ecm_charset = (export_properties.features & State::EXPORT_FEATURE_ECM_FULL_CHARSET) != 0U;
     ui->widget_ecmCharsetSize->setVisible(_state->isExtendedColorMode());
@@ -134,6 +147,7 @@ ExportDialog::ExportDialog(State* state, QWidget* parent)
     ui->spinBox_charsetAddress->setValue(static_cast<int>(export_properties.addresses[0]));
     ui->spinBox_mapAddress->setValue(static_cast<int>(export_properties.addresses[1]));
     ui->spinBox_attribAddress->setValue(static_cast<int>(export_properties.addresses[2]));
+    ui->spinBox_tilesAddress->setValue(static_cast<int>(export_properties.addresses[3]));
     updateButtons();
 }
 
@@ -247,6 +261,16 @@ void ExportDialog::on_checkBox_charColors_toggled(bool checked)
     updateButtons();
 }
 
+void ExportDialog::on_checkBox_tiles_toggled(bool checked)
+{
+    if (checked) {
+        _checkBox_clicked |= State::EXPORT_FEATURE_TILES;
+    } else {
+        _checkBox_clicked &= ~State::EXPORT_FEATURE_TILES;
+    }
+    updateButtons();
+}
+
 void ExportDialog::accept()
 {
     const QString filename = ui->editFilename->text();
@@ -266,6 +290,10 @@ void ExportDialog::accept()
     if (ui->checkBox_charset->isChecked()) {
         feature_mask = static_cast<uint8_t>(feature_mask | State::EXPORT_FEATURE_CHARSET);
     }
+    if (ui->checkBox_tiles->isChecked()) {
+        feature_mask = static_cast<uint8_t>(feature_mask | State::EXPORT_FEATURE_TILES);
+    }
+    properties.mapWidth = static_cast<State::MapExportWidth>(ui->comboBox_mapWidth->currentData().toInt());
     const bool keep_full_ecm_charset = _state->isExtendedColorMode()
         ? ui->radioButton_ecm256Chars->isChecked()
         : ((properties.features & State::EXPORT_FEATURE_ECM_FULL_CHARSET) != 0U);
@@ -292,6 +320,7 @@ void ExportDialog::accept()
         properties.addresses[0] = static_cast<quint16>(ui->spinBox_charsetAddress->value());
         properties.addresses[1] = static_cast<quint16>(ui->spinBox_mapAddress->value());
         properties.addresses[2] = static_cast<quint16>(ui->spinBox_attribAddress->value());
+        properties.addresses[3] = static_cast<quint16>(ui->spinBox_tilesAddress->value());
         result = _state->exportPRG(filename, properties);
     } else if (ui->radioButton_asm->isChecked()) {
         result = _state->exportAsm(filename, properties);
@@ -318,6 +347,7 @@ void ExportDialog::accept()
 
 void ExportDialog::updateButtons()
 {
+    ui->widget_mapWidth->setEnabled(ui->checkBox_map->isChecked());
     ui->widget_mapExportScope->setEnabled(ui->checkBox_map->isChecked() || ui->checkBox_charColors->isChecked());
     ui->widget_ecmCharsetSize->setEnabled(ui->checkBox_charset->isChecked());
     ui->buttonBox->button(QDialogButtonBox::Save)
