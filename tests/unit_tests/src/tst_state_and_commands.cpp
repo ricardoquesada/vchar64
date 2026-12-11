@@ -1682,35 +1682,61 @@ void TestStateAndCommands::testFileUtilsClassifyDroppedFiles()
     const QString prgUpper = touch(QStringLiteral("FONT.PRG"));
     const QString klaUpper = touch(QStringLiteral("TITLE.KLA"));
     const QString project = touch(QStringLiteral("hero.v2.vchar64proj"));
+    const QString png = touch(QStringLiteral("sprite.png"));
+    const QString bmp = touch(QStringLiteral("tile.bmp"));
+    const QString jpg = touch(QStringLiteral("photo.jpg"));
+    const QString jpegUpper = touch(QStringLiteral("COVER.JPEG"));
+    const QString gif = touch(QStringLiteral("anim.gif"));
+    const QString webp = touch(QStringLiteral("icon.webp"));
     const QString text = touch(QStringLiteral("notes.txt"));
     const QString noSuffix = touch(QStringLiteral("README"));
-    for (const QString& p : { koala, ctm, vsf, prgUpper, klaUpper, project, text, noSuffix }) {
+    for (const QString& p :
+        { koala, ctm, vsf, prgUpper, klaUpper, project, png, bmp, jpg, jpegUpper, gif, webp, text, noSuffix }) {
         QVERIFY(!p.isEmpty());
     }
     QVERIFY(QDir(dir.path()).mkdir(QStringLiteral("folder.bin")));
 
     const QList<QUrl> urls = {
         QUrl::fromLocalFile(koala), // import, dropped first
+        QUrl::fromLocalFile(png), // image import, interleaved
         QUrl::fromLocalFile(ctm),
         QUrl(QStringLiteral("https://example.com/remote.prg")), // not local
         QUrl::fromLocalFile(vsf),
+        QUrl::fromLocalFile(bmp),
         QUrl::fromLocalFile(text), // unsupported: would load as raw bytes
         QUrl::fromLocalFile(prgUpper), // uppercase suffix
+        QUrl::fromLocalFile(jpg),
         QUrl::fromLocalFile(dir.filePath(QStringLiteral("missing.bin"))), // does not exist
         QUrl::fromLocalFile(dir.filePath(QStringLiteral("folder.bin"))), // directory
         QUrl::fromLocalFile(klaUpper), // uppercase Koala suffix
+        QUrl::fromLocalFile(jpegUpper), // uppercase JPEG suffix
+        QUrl::fromLocalFile(png), // duplicate image
         QUrl::fromLocalFile(noSuffix), // no suffix
         QUrl::fromLocalFile(ctm), // duplicate
+        QUrl::fromLocalFile(gif),
         QUrl::fromLocalFile(project), // multi-dot stem
+        QUrl::fromLocalFile(webp),
     };
 
     // Render as "action|path" strings so a failure prints a readable diff.
     const auto describe = [](const QList<FileUtils::DroppedFile>& files) {
         QStringList out;
         for (const FileUtils::DroppedFile& f : files) {
-            const char* action = f.action == FileUtils::DropAction::Open ? "open"
-                : f.action == FileUtils::DropAction::ImportKoala         ? "koala"
-                                                                         : "vice";
+            const char* action = "";
+            switch (f.action) {
+            case FileUtils::DropAction::Open:
+                action = "open";
+                break;
+            case FileUtils::DropAction::ImportKoala:
+                action = "koala";
+                break;
+            case FileUtils::DropAction::ImportViceSnapshot:
+                action = "vice";
+                break;
+            case FileUtils::DropAction::ImportImage:
+                action = "image";
+                break;
+            }
             out.append(QStringLiteral("%1|%2").arg(QLatin1String(action), f.path));
         }
         return out;
@@ -1722,8 +1748,14 @@ void TestStateAndCommands::testFileUtilsClassifyDroppedFiles()
         QStringLiteral("open|") + prgUpper,
         QStringLiteral("open|") + project,
         QStringLiteral("koala|") + koala,
+        QStringLiteral("image|") + png,
         QStringLiteral("vice|") + vsf,
+        QStringLiteral("image|") + bmp,
+        QStringLiteral("image|") + jpg,
         QStringLiteral("koala|") + klaUpper,
+        QStringLiteral("image|") + jpegUpper,
+        QStringLiteral("image|") + gif,
+        QStringLiteral("image|") + webp,
     };
     QCOMPARE(describe(FileUtils::classifyDroppedFiles(urls)), expected);
 

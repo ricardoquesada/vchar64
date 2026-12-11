@@ -27,6 +27,7 @@ vchar64_add_core_unit_test(tst_state_and_commands src/tst_state_and_commands.cpp
 vchar64_add_core_unit_test(tst_stateimport src/tst_stateimport.cpp)
 vchar64_add_core_unit_test(tst_stateexport src/tst_stateexport.cpp)
 vchar64_add_core_unit_test(tst_assetoptimizer src/tst_assetoptimizer.cpp)
+vchar64_add_core_unit_test(tst_imageconverter src/tst_imageconverter.cpp)
 
 # Links vchar64_net (transitively pulling vchar64_core + Qt6::Network) to test
 # ClipboardCodec, C64 screen/color builders, async ServerPreview, and AutoUpdater.
