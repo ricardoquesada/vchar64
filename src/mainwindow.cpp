@@ -106,6 +106,7 @@ limitations under the License.
 #include "exportimagedialog.h"
 #include "fileutils.h"
 #include "importbinarydialog.h"
+#include "importimagedialog.h"
 #include "importkoaladialog.h"
 #include "importvicedialog.h"
 #include "mappropertiesdialog.h"
@@ -1174,6 +1175,10 @@ void MainWindow::createActions()
 
     _ui->mdiArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     _ui->mdiArea->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+
+    connect(_ui->actionImportImage, &QAction::triggered, this, [this]() {
+        runImportImageDialog(QString());
+    });
 }
 
 void MainWindow::createDefaults()
@@ -2061,6 +2066,9 @@ void MainWindow::processDroppedFiles(const QList<FileUtils::DroppedFile>& files)
         case FileUtils::DropAction::ImportViceSnapshot:
             runImportVICEDialog(file.path);
             break;
+        case FileUtils::DropAction::ImportImage:
+            runImportImageDialog(file.path);
+            break;
         }
     }
 }
@@ -2089,6 +2097,30 @@ void MainWindow::runImportKoalaDialog(const QString& preselected_path)
             dialog.getFilepath(),
             QFileInfo(dialog.getFilepath()).baseName());
     }
+}
+
+// Opens ImportImageDialog modally (optionally pre-loaded via drag-and-drop), transfers
+// ownership of the converted State into an MDI DocumentSession on accept, and syncs
+// the subwindow path and title from the imported image filename.
+void MainWindow::runImportImageDialog(const QString& preselected_path)
+{
+    ImportImageDialog dialog(this);
+    dialog.setFilepath(preselected_path);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    std::unique_ptr<State> imported_state = dialog.takeImportedState();
+    if (adoptDocument(std::move(imported_state)) == nullptr) {
+        return;
+    }
+
+    const QString filepath = dialog.getFilepath();
+    ApplySubWindowPathAndTitle(
+        this,
+        _ui->mdiArea->currentSubWindow(),
+        filepath,
+        QFileInfo(filepath).baseName());
 }
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event)

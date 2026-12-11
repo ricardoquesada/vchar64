@@ -37,8 +37,8 @@ struct SuffixActionEntry {
 };
 
 // Keep in sync with the file filters of MainWindow::on_actionOpen_triggered(),
-// ImportKoalaDialog::on_pushButtonBrowse_clicked(), and ImportVICEDialog::on_pushButtonBrowse_clicked().
-constexpr std::array<SuffixActionEntry, 10> kActionBySuffix = { {
+// ImportKoalaDialog, ImportVICEDialog, and ImportImageDialog.
+constexpr std::array<SuffixActionEntry, 16> kActionBySuffix = { {
     { "vchar64proj", FileUtils::DropAction::Open },
     { "raw", FileUtils::DropAction::Open },
     { "bin", FileUtils::DropAction::Open },
@@ -49,6 +49,12 @@ constexpr std::array<SuffixActionEntry, 10> kActionBySuffix = { {
     { "koa", FileUtils::DropAction::ImportKoala },
     { "kla", FileUtils::DropAction::ImportKoala },
     { "vsf", FileUtils::DropAction::ImportViceSnapshot },
+    { "png", FileUtils::DropAction::ImportImage },
+    { "bmp", FileUtils::DropAction::ImportImage },
+    { "jpg", FileUtils::DropAction::ImportImage },
+    { "jpeg", FileUtils::DropAction::ImportImage },
+    { "gif", FileUtils::DropAction::ImportImage },
+    { "webp", FileUtils::DropAction::ImportImage },
 } };
 
 #ifdef Q_OS_UNIX

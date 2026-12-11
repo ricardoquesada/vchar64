@@ -79,6 +79,7 @@
     <addaction name="actionCloneCurrentProject"/>
     <addaction name="actionImportVICESnapshot"/>
     <addaction name="actionImportKoalaImage"/>
+    <addaction name="actionImportImage"/>
     <addaction name="actionImportBinary"/>
 
     <addaction name="separator"/>
@@ -1095,6 +1096,11 @@
   <action name="actionImportKoalaImage">
    <property name="text">
     <string>Import Koala Image...</string>
+   </property>
+  </action>
+  <action name="actionImportImage">
+   <property name="text">
+    <string>Import Image (PNG/BMP/JPG)...</string>
    </property>
   </action>
   <action name="actionImportBinary">

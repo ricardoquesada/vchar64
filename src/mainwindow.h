@@ -228,6 +228,11 @@ protected:
     void runImportVICEDialog(const QString& preselectedPath);
     /** @brief Runs the Koala import dialog, pre-loaded with @p preselectedPath if non-empty. */
     void runImportKoalaDialog(const QString& preselectedPath);
+    /**
+     * @brief Runs the modal image import dialog, optionally pre-loaded with @p preselectedPath,
+     *        and adopts the resulting `State` into a new MDI document on acceptance.
+     */
+    void runImportImageDialog(const QString& preselectedPath = QString());
     bool eventFilter(QObject* watched, QEvent* event) override;
 
     [[nodiscard]] BigCharWidget* getBigcharWidget() const;
