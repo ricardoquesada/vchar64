@@ -25,10 +25,13 @@ limitations under the License.
 
 #include <QCheckBox>
 #include <QDebug>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QLineEdit>
+#include <QMessageBox>
+#include <QPushButton>
 #include <QRadioButton>
 #include <QStatusBar>
 #include <QString>
@@ -63,8 +66,13 @@ ExportImageDialog::ExportImageDialog(State* state, QWidget* parent)
     ui->editFilename->setText(initial_filename);
 
     ui->widget_mapExportScope->setVisible(_state->getMapCount() > 1);
-    ui->widget_mapExportScope->setEnabled(ui->checkBox_map->isChecked());
-    connect(ui->checkBox_map, &QCheckBox::toggled, ui->widget_mapExportScope, &QWidget::setEnabled);
+    connect(ui->checkBox_map, &QCheckBox::toggled, this, [this](bool) {
+        updateButtons();
+    });
+    connect(ui->checkBox_tileset, &QCheckBox::toggled, this, [this](bool) {
+        updateButtons();
+    });
+    updateButtons();
 }
 
 ExportImageDialog::~ExportImageDialog()
@@ -101,22 +109,26 @@ void ExportImageDialog::accept()
         true,
         ui->radioButton_exportAllMaps->isChecked());
 
-    if (result.isOk()) {
-        const QFileInfo file_info(filename);
-        Preferences::getInstance().setLastUsedDirectory(file_info.absolutePath());
-        if (main_window != nullptr) {
-            main_window->statusBar()->showMessage(
-                tr("File exported to %1").arg(_state->getExportedFilename()),
-                2000);
-        }
-    } else {
-        if (main_window != nullptr) {
-            main_window->statusBar()->showMessage(
-                tr("Export failed: %1").arg(result.errorMessage()),
-                3000);
-        }
+    if (!result.isOk()) {
+        // Keep the dialog open so the user can fix the target path or options and retry.
         qDebug() << "Error saving file:" << filename << result.errorMessage();
+        QMessageBox::warning(this, tr("Export Failed"), result.errorMessage());
+        return;
+    }
+
+    const QFileInfo file_info(filename);
+    Preferences::getInstance().setLastUsedDirectory(file_info.absolutePath());
+    if (main_window != nullptr) {
+        main_window->statusBar()->showMessage(tr("File exported to %1").arg(filename), 2000);
     }
 
     QDialog::accept();
+}
+
+void ExportImageDialog::updateButtons()
+{
+    const bool map_checked = ui->checkBox_map->isChecked();
+    const bool tileset_checked = ui->checkBox_tileset->isChecked();
+    ui->widget_mapExportScope->setEnabled(map_checked);
+    ui->buttonBox->button(QDialogButtonBox::Save)->setEnabled(map_checked || tileset_checked);
 }

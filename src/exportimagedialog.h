@@ -36,6 +36,7 @@ private slots:
 
 private:
     void accept() override;
+    void updateButtons();
 
     Ui::ExportImageDialog* ui;
     State* _state; // weak ref
