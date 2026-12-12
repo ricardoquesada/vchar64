@@ -53,7 +53,7 @@ public:
         TILE_COMPOSE_MODE = 1,
     };
 
-    /** @brief MIME type carrying a `0..255` char index (4-byte LE `qint32` or decimal ASCII) for drag-and-drop into `BigCharWidget`. */
+    /** @brief MIME type carrying a `0..4095` char index (4-byte LE `qint32` or decimal ASCII) for drag-and-drop into `BigCharWidget`. */
     static constexpr const char* kCharIndexMimeType = "application/x-vchar64-char-index";
 
     explicit BigCharWidget(State* state, QWidget* parent = nullptr);

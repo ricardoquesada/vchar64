@@ -129,7 +129,13 @@ void TilesetWidget::getSelectionRange(State::CopyRange* copy_range) const
     copy_range->sourceRowWidth = _tileColumns;
     copy_range->type = State::CopyRange::TILES;
     copy_range->tileProperties = tile_properties;
-    copy_range->bufferSize = State::CHAR_BUFFER_SIZE + State::TILE_COLORS_BUFFER_SIZE;
+    const int char_bytes = (state != nullptr)
+        ? static_cast<int>(state->getCharsetBuffer().size())
+        : State::CHAR_BUFFER_SIZE;
+    const int color_bytes = (state != nullptr)
+        ? static_cast<int>(state->getTileColors().size())
+        : State::TILE_COLORS_BUFFER_SIZE;
+    copy_range->bufferSize = char_bytes + color_bytes;
 }
 
 void TilesetWidget::enableGrid(bool enabled)
@@ -273,8 +279,9 @@ void TilesetWidget::onBytesUpdated(int pos, int count)
         return;
     }
 
-    const int first_char = std::clamp(pos / 8, 0, 255);
-    const int last_char = std::clamp((pos + count - 1) / 8, 0, 255);
+    const int max_char = std::max(0, state->activeCharCount() - 1);
+    const int first_char = std::clamp(pos / 8, 0, max_char);
+    const int last_char = std::clamp((pos + count - 1) / 8, 0, max_char);
     _atlasCache.markTilesDirtyForChars(first_char, last_char - first_char + 1, *state);
     update();
 }

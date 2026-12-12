@@ -23,6 +23,7 @@ limitations under the License.
 
 #include <memory>
 
+#include <QImage>
 #include <QPoint>
 #include <QPointer>
 #include <QRect>
@@ -110,6 +111,7 @@ private:
 
     QPointer<State> _activeState;
     TileAtlasCache _atlasCache;
+    QImage _bitmapViewportBuffer;
 
     bool _displayGrid = false;
     QSize _sizeHint { 640, 400 };

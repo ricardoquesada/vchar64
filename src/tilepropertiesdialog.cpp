@@ -40,12 +40,13 @@ namespace {
         return 0;
     }
 
+    const uint16_t max_allowed_index = static_cast<uint16_t>(std::max(1, state->maxAllowedTiles()) - 1);
     uint16_t max_tile = 0U;
     for (const State::MapBuffer& map_plane : state->maps()) {
         for (const uint16_t cell : map_plane) {
             if (cell > max_tile) {
                 max_tile = cell;
-                if (max_tile >= static_cast<uint16_t>(State::kMaxArbitraryTiles - 1)) {
+                if (max_tile >= max_allowed_index) {
                     return static_cast<int>(max_tile);
                 }
             }
@@ -82,9 +83,10 @@ TilePropertiesDialog::TilePropertiesDialog(State* state, QWidget* parent)
         ui->comboBoxLayoutMode->setCurrentIndex(mode_index);
     }
 
+    const int max_allowed_tiles = (_state != nullptr) ? _state->maxAllowedTiles() : State::kMaxArbitraryTiles;
     ui->spinBoxTileCount->setMinimum(1);
-    ui->spinBoxTileCount->setMaximum(State::kMaxArbitraryTiles);
-    ui->spinBoxTileCount->setValue(std::clamp(_state->maxTiles(), 1, State::kMaxArbitraryTiles));
+    ui->spinBoxTileCount->setMaximum(max_allowed_tiles);
+    ui->spinBoxTileCount->setValue(std::clamp(_state->maxTiles(), 1, max_allowed_tiles));
 
     updateModeControls();
 
@@ -142,10 +144,14 @@ void TilePropertiesDialog::updateInterleavedMax()
 {
     const int tile_width = std::max(1, ui->spinBoxSizeX->value());
     const int tile_height = std::max(1, ui->spinBoxSizeY->value());
-    const int char_budget = (_state != nullptr && _state->isExtendedColorMode())
-        ? State::ECM_CHAR_COUNT
+    const int char_budget = (_state != nullptr)
+        ? (_state->isExtendedColorMode() ? State::ECM_CHAR_COUNT : _state->activeCharCount())
         : 256;
-    ui->spinBoxInterleaved->setMaximum(std::max(1, char_budget / (tile_width * tile_height)));
+    const int max_interleaved = std::clamp(
+        char_budget / (tile_width * tile_height),
+        1,
+        State::kMaxInterleaved);
+    ui->spinBoxInterleaved->setMaximum(max_interleaved);
 }
 
 void TilePropertiesDialog::updateModeControls()
@@ -159,7 +165,8 @@ void TilePropertiesDialog::updateModeControls()
     ui->spinBoxTileCount->setEnabled(is_arbitrary);
     ui->spinBoxTileCount->setReadOnly(!is_arbitrary);
 
-    const int formula_tiles = std::max(1, 256 / (tile_width * tile_height));
+    const int active_chars = (_state != nullptr) ? _state->activeCharCount() : 256;
+    const int formula_tiles = std::max(1, active_chars / (tile_width * tile_height));
     if (!is_arbitrary) {
         const QSignalBlocker blocker(ui->spinBoxTileCount);
         ui->spinBoxTileCount->setValue(formula_tiles);

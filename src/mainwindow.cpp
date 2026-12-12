@@ -529,9 +529,11 @@ void MainWindow::applyPaletteColor(int pen, int color)
     }
 
     const int masked_color = static_cast<int>(static_cast<unsigned int>(color) & 0x0FU);
-    // Only recolor map cells when clicking a foreground swatch while MapWidget
+    // Only recolor map cells when clicking a per-cell pen swatch while MapWidget
     // is the active editor in selection mode under `One Per Char`.
-    const bool can_recolor_map_cells = (pen == State::PEN_FOREGROUND)
+    const bool is_bitmap_screen_pen = state->isBitmapMode()
+        && (pen == State::PEN_MULTICOLOR1 || pen == State::PEN_MULTICOLOR2);
+    const bool can_recolor_map_cells = (pen == State::PEN_FOREGROUND || is_bitmap_screen_pen)
         && (state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR)
         && (_lastFocusedEditorWidget == _ui->mapWidget)
         && (_ui->mapWidget->getMode() == MapWidget::SELECT_MODE);
@@ -547,12 +549,22 @@ void MainWindow::applyPaletteColor(int pen, int color)
     const QRect rect = _ui->mapWidget->selectedCellRect();
     const QRect map_bounds(0, 0, state->getMapSize().width(), state->getMapSize().height());
     const QRect clipped = rect.normalized().intersected(map_bounds);
-    const bool pen_changed = (state->getGlobalColorForPen(State::PEN_FOREGROUND) != masked_color);
+    const bool pen_changed = (state->getGlobalColorForPen(pen) != masked_color);
 
     bool any_cell_differs = false;
     for (int y = clipped.top(); y <= clipped.bottom() && !any_cell_differs; ++y) {
         for (int x = clipped.left(); x <= clipped.right(); ++x) {
-            if (state->getColorFromMap(QPoint(x, y)) != masked_color) {
+            const QPoint cell(x, y);
+            if (is_bitmap_screen_pen) {
+                const uint8_t current_screen = static_cast<uint8_t>(state->getScreenColorFromMap(cell));
+                const int current_nibble = (pen == State::PEN_MULTICOLOR1)
+                    ? static_cast<int>((current_screen >> 4U) & 0x0FU)
+                    : static_cast<int>(current_screen & 0x0FU);
+                if (current_nibble != masked_color) {
+                    any_cell_differs = true;
+                    break;
+                }
+            } else if (state->getColorFromMap(cell) != masked_color) {
                 any_cell_differs = true;
                 break;
             }
@@ -565,15 +577,23 @@ void MainWindow::applyPaletteColor(int pen, int color)
         return;
     }
 
-    // Group the foreground pen update and cell-color paint into one undo entry
+    // Group the pen update and cell-color paint into one undo entry
     // so a single Ctrl+Z reverts both.
     QUndoStack* const undo_stack = state->getUndoStack();
     undo_stack->beginMacro(tr("Set Cell Color"));
     if (pen_changed) {
-        state->setColorForPen(State::PEN_FOREGROUND, masked_color);
+        state->setColorForPen(pen, masked_color);
     }
     if (any_cell_differs) {
-        state->colorMapPaint(clipped, masked_color);
+        if (is_bitmap_screen_pen) {
+            const uint8_t nibble_mask = (pen == State::PEN_MULTICOLOR1) ? 0xF0U : 0x0FU;
+            const uint8_t masked_value = (pen == State::PEN_MULTICOLOR1)
+                ? static_cast<uint8_t>(static_cast<unsigned int>(masked_color) << 4U)
+                : static_cast<uint8_t>(masked_color);
+            state->screenColorMapPaint(clipped, masked_value, nibble_mask);
+        } else {
+            state->colorMapPaint(clipped, masked_color);
+        }
     }
     undo_stack->endMacro();
 }
@@ -714,37 +734,72 @@ void MainWindow::onCharacterModeChanged(State::CharacterMode mode)
         const QSignalBlocker hires_radio_blocker(_ui->radioButton_modeHiRes);
         const QSignalBlocker mcm_radio_blocker(_ui->radioButton_modeMulticolor);
         const QSignalBlocker ecm_radio_blocker(_ui->radioButton_modeExtendedColor);
+        const QSignalBlocker bhr_radio_blocker(_ui->radioButton_modeBitmapHiRes);
+        const QSignalBlocker bmc_radio_blocker(_ui->radioButton_modeBitmapMulticolor);
         const QSignalBlocker hires_action_blocker(_ui->actionMode_HiRes);
         const QSignalBlocker mcm_action_blocker(_ui->actionMode_Multicolor);
         const QSignalBlocker ecm_action_blocker(_ui->actionMode_ExtendedColor);
+        const QSignalBlocker bhr_action_blocker(_ui->actionMode_BitmapHiRes);
+        const QSignalBlocker bmc_action_blocker(_ui->actionMode_BitmapMulticolor);
 
         _ui->radioButton_modeHiRes->setChecked(active_mode == State::CHARACTER_MODE_HIRES);
         _ui->radioButton_modeMulticolor->setChecked(active_mode == State::CHARACTER_MODE_MULTICOLOR);
         _ui->radioButton_modeExtendedColor->setChecked(active_mode == State::CHARACTER_MODE_EXTENDED_COLOR);
+        _ui->radioButton_modeBitmapHiRes->setChecked(active_mode == State::CHARACTER_MODE_BITMAP_HIRES);
+        _ui->radioButton_modeBitmapMulticolor->setChecked(active_mode == State::CHARACTER_MODE_BITMAP_MULTICOLOR);
 
         _ui->actionMode_HiRes->setChecked(active_mode == State::CHARACTER_MODE_HIRES);
         _ui->actionMode_Multicolor->setChecked(active_mode == State::CHARACTER_MODE_MULTICOLOR);
         _ui->actionMode_ExtendedColor->setChecked(active_mode == State::CHARACTER_MODE_EXTENDED_COLOR);
+        _ui->actionMode_BitmapHiRes->setChecked(active_mode == State::CHARACTER_MODE_BITMAP_HIRES);
+        _ui->actionMode_BitmapMulticolor->setChecked(active_mode == State::CHARACTER_MODE_BITMAP_MULTICOLOR);
     }
 
-    const bool is_ecm = state->isExtendedColorMode();
-    if (is_ecm) {
+    if (active_mode == State::CHARACTER_MODE_BITMAP_HIRES) {
+        _ui->radioButton_background->setText(tr("Background"));
+        _ui->radioButton_foreground->setText(tr("Foreground"));
+        _ui->radioButton_multicolor1->setText(tr("FG (VmxHi)"));
+        _ui->radioButton_multicolor2->setText(tr("BG (VmxLo)"));
+        _ui->radioButton_background3->setText(tr("Background #3"));
+
+        _ui->actionBackground->setText(tr("Background"));
+        _ui->actionForeground->setText(tr("Foreground"));
+        _ui->actionMulti_Color_1->setText(tr("FG (VmxHi)"));
+        _ui->actionMulti_Color_2->setText(tr("BG (VmxLo)"));
+        _ui->actionBackground_3->setText(tr("Background #3"));
+    } else if (active_mode == State::CHARACTER_MODE_BITMAP_MULTICOLOR) {
+        _ui->radioButton_background->setText(tr("BG ($D021)"));
+        _ui->radioButton_foreground->setText(tr("CmxLo (11)"));
+        _ui->radioButton_multicolor1->setText(tr("VmxHi (01)"));
+        _ui->radioButton_multicolor2->setText(tr("VmxLo (10)"));
+        _ui->radioButton_background3->setText(tr("Background #3"));
+
+        _ui->actionBackground->setText(tr("BG ($D021)"));
+        _ui->actionForeground->setText(tr("CmxLo (11)"));
+        _ui->actionMulti_Color_1->setText(tr("VmxHi (01)"));
+        _ui->actionMulti_Color_2->setText(tr("VmxLo (10)"));
+        _ui->actionBackground_3->setText(tr("Background #3"));
+    } else if (active_mode == State::CHARACTER_MODE_EXTENDED_COLOR) {
         _ui->radioButton_background->setText(tr("Background #0"));
+        _ui->radioButton_foreground->setText(tr("Foreground"));
         _ui->radioButton_multicolor1->setText(tr("Background #1"));
         _ui->radioButton_multicolor2->setText(tr("Background #2"));
         _ui->radioButton_background3->setText(tr("Background #3"));
 
         _ui->actionBackground->setText(tr("Background #0"));
+        _ui->actionForeground->setText(tr("Foreground"));
         _ui->actionMulti_Color_1->setText(tr("Background #1"));
         _ui->actionMulti_Color_2->setText(tr("Background #2"));
         _ui->actionBackground_3->setText(tr("Background #3"));
     } else {
         _ui->radioButton_background->setText(tr("Background"));
+        _ui->radioButton_foreground->setText(tr("Foreground"));
         _ui->radioButton_multicolor1->setText(tr("Multicolor #1"));
         _ui->radioButton_multicolor2->setText(tr("Multicolor #2"));
         _ui->radioButton_background3->setText(tr("Background #3"));
 
         _ui->actionBackground->setText(tr("Background"));
+        _ui->actionForeground->setText(tr("Foreground"));
         _ui->actionMulti_Color_1->setText(tr("Multicolor #1"));
         _ui->actionMulti_Color_2->setText(tr("Multicolor #2"));
         _ui->actionBackground_3->setText(tr("Background #3"));
@@ -851,8 +906,9 @@ void MainWindow::onColorPropertiesUpdated(int pen)
     const int tile_index = state->getTileIndex();
     int displayed_color = state->getColorForPen(pen, tile_index);
     const int raw_color_number = displayed_color;
-    const bool multicolor_enabled = state->shouldBeDisplayedInMulticolor2(tile_index);
-    if (multicolor_enabled && pen == State::PEN_FOREGROUND) {
+    const bool text_multicolor_enabled = state->isMulticolorMode()
+        && state->shouldBeDisplayedInMulticolor2(tile_index);
+    if (text_multicolor_enabled && pen == State::PEN_FOREGROUND) {
         displayed_color %= 8;
     }
 
@@ -1149,6 +1205,8 @@ void MainWindow::createActions()
     mode_action_group->addAction(_ui->actionMode_HiRes);
     mode_action_group->addAction(_ui->actionMode_Multicolor);
     mode_action_group->addAction(_ui->actionMode_ExtendedColor);
+    mode_action_group->addAction(_ui->actionMode_BitmapHiRes);
+    mode_action_group->addAction(_ui->actionMode_BitmapMulticolor);
 
     ServerPreview* const server_preview = ServerPreview::getInstance();
     connect(server_preview, &ILivePreviewSink::previewConnected, this, &MainWindow::serverConnected);
@@ -1715,27 +1773,51 @@ bool MainWindow::updatePenControls(State* state)
 
     const int tile_index = state->getTileIndex();
     const bool is_ecm = state->isExtendedColorMode();
-    const bool enable_mc_or_ecm_pens = state->shouldBeDisplayedInMulticolor2(tile_index) || is_ecm;
+    const bool is_bitmap = state->isBitmapMode();
+    const bool is_bitmap_hr = state->isBitmapHiResMode();
+    const bool enable_bg_and_fg = !is_bitmap_hr;
+    const bool enable_mc_or_ecm_pens = state->shouldBeDisplayedInMulticolor2(tile_index) || is_ecm || is_bitmap_hr;
+    const bool show_bg3 = !is_bitmap;
 
+    _ui->radioButton_background->setVisible(enable_bg_and_fg);
+    _ui->radioButton_background->setEnabled(enable_bg_and_fg);
+    _ui->colorRectWidget_0->setVisible(enable_bg_and_fg);
+    _ui->colorRectWidget_0->setEnabled(enable_bg_and_fg);
+    _ui->actionBackground->setEnabled(enable_bg_and_fg);
+
+    _ui->radioButton_foreground->setVisible(enable_bg_and_fg);
+    _ui->radioButton_foreground->setEnabled(enable_bg_and_fg);
+    _ui->colorRectWidget_1->setVisible(enable_bg_and_fg);
+    _ui->colorRectWidget_1->setEnabled(enable_bg_and_fg);
+    _ui->actionForeground->setEnabled(enable_bg_and_fg);
+
+    _ui->radioButton_multicolor1->setVisible(true);
     _ui->radioButton_multicolor1->setEnabled(enable_mc_or_ecm_pens);
+    _ui->radioButton_multicolor2->setVisible(true);
     _ui->radioButton_multicolor2->setEnabled(enable_mc_or_ecm_pens);
+    _ui->colorRectWidget_2->setVisible(true);
     _ui->colorRectWidget_2->setEnabled(enable_mc_or_ecm_pens);
+    _ui->colorRectWidget_3->setVisible(true);
     _ui->colorRectWidget_3->setEnabled(enable_mc_or_ecm_pens);
     _ui->actionMulti_Color_1->setEnabled(enable_mc_or_ecm_pens);
     _ui->actionMulti_Color_2->setEnabled(enable_mc_or_ecm_pens);
 
+    _ui->radioButton_background3->setVisible(show_bg3);
     _ui->radioButton_background3->setEnabled(is_ecm);
+    _ui->colorRectWidget_4->setVisible(show_bg3);
     _ui->colorRectWidget_4->setEnabled(is_ecm);
     _ui->actionBackground_3->setEnabled(is_ecm);
 
     const int selected_pen = state->getSelectedPen();
     const bool selected_pen_invalid = ((selected_pen == State::PEN_MULTICOLOR1 || selected_pen == State::PEN_MULTICOLOR2)
                                           && !enable_mc_or_ecm_pens)
-        || (selected_pen == State::PEN_BACKGROUND3 && !is_ecm);
+        || (selected_pen == State::PEN_BACKGROUND3 && !is_ecm)
+        || (is_bitmap_hr && (selected_pen == State::PEN_BACKGROUND || selected_pen == State::PEN_FOREGROUND));
 
     bool fell_back = false;
     if (selected_pen_invalid) {
-        state->setSelectedPen(State::PEN_FOREGROUND);
+        const int fallback_pen = is_bitmap_hr ? State::PEN_MULTICOLOR1 : State::PEN_FOREGROUND;
+        state->setSelectedPen(fallback_pen);
         fell_back = true;
     }
     syncPenSelectionControls(state);
@@ -1805,9 +1887,10 @@ void MainWindow::updateTileCompositionActions(const State* state)
 {
     const bool is_arbitrary = (state != nullptr) && state->isArbitraryTileLayout();
     const int tile_count = (state != nullptr) ? state->maxTiles() : 0;
+    const int max_allowed = (state != nullptr) ? state->maxAllowedTiles() : State::kMaxArbitraryTiles;
 
-    _ui->actionAdd_Tile->setEnabled(is_arbitrary && tile_count < State::kMaxArbitraryTiles);
-    _ui->actionDuplicate_Tile->setEnabled(is_arbitrary && tile_count < State::kMaxArbitraryTiles);
+    _ui->actionAdd_Tile->setEnabled(is_arbitrary && tile_count < max_allowed);
+    _ui->actionDuplicate_Tile->setEnabled(is_arbitrary && tile_count < max_allowed);
     _ui->actionDelete_Tile->setEnabled(is_arbitrary && tile_count > 1);
     _ui->actionDetach_Shared_Chars->setEnabled(is_arbitrary);
 }
@@ -2195,7 +2278,8 @@ State::CopyRange MainWindow::copySelectionToClipboard(const State* state)
         copy_range.sourceRowWidth = 1;
         copy_range.type = State::CopyRange::TILES;
         copy_range.tileProperties = state->getTileProperties();
-        copy_range.bufferSize = State::CHAR_BUFFER_SIZE + State::TILE_COLORS_BUFFER_SIZE;
+        copy_range.bufferSize = static_cast<int>(state->getCharsetBuffer().size())
+            + static_cast<int>(state->getTileColors().size());
     }
 
     const ClipboardPayload payload = ClipboardCodec::fromStateSelection(*state, copy_range);
@@ -2765,6 +2849,26 @@ void MainWindow::on_radioButton_modeExtendedColor_toggled(bool checked)
     }
 }
 
+void MainWindow::on_radioButton_modeBitmapHiRes_toggled(bool checked)
+{
+    if (!checked) {
+        return;
+    }
+    if (State* const state = getState()) {
+        state->setCharacterMode(State::CHARACTER_MODE_BITMAP_HIRES);
+    }
+}
+
+void MainWindow::on_radioButton_modeBitmapMulticolor_toggled(bool checked)
+{
+    if (!checked) {
+        return;
+    }
+    if (State* const state = getState()) {
+        state->setCharacterMode(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+    }
+}
+
 void MainWindow::on_actionMode_HiRes_triggered()
 {
     if (State* const state = getState()) {
@@ -2783,6 +2887,20 @@ void MainWindow::on_actionMode_ExtendedColor_triggered()
 {
     if (State* const state = getState()) {
         state->setCharacterMode(State::CHARACTER_MODE_EXTENDED_COLOR);
+    }
+}
+
+void MainWindow::on_actionMode_BitmapHiRes_triggered()
+{
+    if (State* const state = getState()) {
+        state->setCharacterMode(State::CHARACTER_MODE_BITMAP_HIRES);
+    }
+}
+
+void MainWindow::on_actionMode_BitmapMulticolor_triggered()
+{
+    if (State* const state = getState()) {
+        state->setCharacterMode(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
     }
 }
 

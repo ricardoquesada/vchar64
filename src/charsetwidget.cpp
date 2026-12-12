@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// CharsetWidget implementation for 256-glyph rendering, zoom scaling, and selection.
+// CharsetWidget implementation for dynamic glyph-sheet rendering, zoom scaling, and selection.
 
 #include "charsetwidget.h"
 
@@ -49,13 +49,16 @@ limitations under the License.
 namespace {
 
 constexpr int kColumns = 32;
-constexpr int kRows = 8;
+constexpr int kDefaultCharCount = 256;
 constexpr int kOffset = 2;
 constexpr qreal kBaseZoomLevel = 2.0;
 
 // Computes a signed rectangular selection size spanning from `cursor_pos` to `target_cell`,
-// inclusive of `cursor_pos`, clamped within the `kColumns x kRows` charset grid.
-[[nodiscard]] QSize ComputeDragSelectionSize(const QPoint& cursor_pos, const QPoint& target_cell) noexcept
+// inclusive of `cursor_pos`, clamped within the `kColumns x row_count` charset grid.
+[[nodiscard]] QSize ComputeDragSelectionSize(
+    const QPoint& cursor_pos,
+    const QPoint& target_cell,
+    int row_count) noexcept
 {
     int end_col = target_cell.x();
     int end_row = target_cell.y();
@@ -68,7 +71,7 @@ constexpr qreal kBaseZoomLevel = 2.0;
 
     return QSize(
         std::clamp(end_col - cursor_pos.x(), -cursor_pos.x(), kColumns - cursor_pos.x()),
-        std::clamp(end_row - cursor_pos.y(), -cursor_pos.y(), kRows - cursor_pos.y()));
+        std::clamp(end_row - cursor_pos.y(), -cursor_pos.y(), row_count - cursor_pos.y()));
 }
 
 } // namespace
@@ -77,10 +80,7 @@ CharsetWidget::CharsetWidget(QWidget* parent)
     : QWidget(parent)
     , _zoomLevel(kBaseZoomLevel)
 {
-    _sizeHint = QSize(
-        static_cast<int>((kColumns * 8 + kOffset) * kBaseZoomLevel + 1.0),
-        static_cast<int>((kRows * 8 + kOffset) * kBaseZoomLevel + 1.0));
-    setMinimumSize(_sizeHint);
+    updateGeometryMetrics();
     setMouseTracking(true);
 }
 
@@ -114,7 +114,13 @@ void CharsetWidget::getSelectionRange(State::CopyRange* copy_range) const
     copy_range->type = State::CopyRange::CHARS;
     copy_range->tileProperties.size = { -1, -1 };
     copy_range->tileProperties.interleaved = -1;
-    copy_range->bufferSize = State::CHAR_BUFFER_SIZE + State::TILE_COLORS_BUFFER_SIZE;
+    const int char_bytes = (_activeState != nullptr)
+        ? static_cast<int>(_activeState->getCharsetBuffer().size())
+        : State::CHAR_BUFFER_SIZE;
+    const int color_bytes = (_activeState != nullptr)
+        ? static_cast<int>(_activeState->getTileColors().size())
+        : State::TILE_COLORS_BUFFER_SIZE;
+    copy_range->bufferSize = char_bytes + color_bytes;
 }
 
 int CharsetWidget::getCursorPos() const noexcept
@@ -133,6 +139,7 @@ void CharsetWidget::setActiveState(State* state)
     _dragCandidateChar = -1;
     _selecting = false;
     _selectingSize = { 1, 1 };
+    updateGeometryMetrics();
 
     if (state != nullptr) {
         onCharIndexUpdated(state->getCharIndex());
@@ -150,7 +157,8 @@ void CharsetWidget::onCharIndexUpdated(int char_index)
         _selectingSize = { 1, 1 };
     }
 
-    const int clamped_char_index = std::clamp(char_index, 0, 255);
+    const int max_char = std::max(0, activeCharCount() - 1);
+    const int clamped_char_index = std::clamp(char_index, 0, max_char);
     _cursorPos.setX(clamped_char_index % kColumns);
     _cursorPos.setY(clamped_char_index / kColumns);
     _charIndex = clamped_char_index;
@@ -160,6 +168,7 @@ void CharsetWidget::onCharIndexUpdated(int char_index)
 void CharsetWidget::onCharacterModeChanged(State::CharacterMode mode)
 {
     Q_UNUSED(mode)
+    updateGeometryMetrics();
     invalidateCharsetImage();
 }
 
@@ -190,11 +199,13 @@ void CharsetWidget::onBytesUpdated(int pos, int count)
 
 void CharsetWidget::onCharsetUpdated()
 {
+    updateGeometryMetrics();
     invalidateCharsetImage();
 }
 
 void CharsetWidget::onTilePropertiesUpdated()
 {
+    updateGeometryMetrics();
     invalidateCharsetImage();
 }
 
@@ -209,12 +220,7 @@ void CharsetWidget::enableGrid(bool enabled)
 void CharsetWidget::setZoomLevel(int zoom_level)
 {
     _zoomLevel = static_cast<qreal>(std::max(1, zoom_level)) * kBaseZoomLevel / 100.0;
-
-    _sizeHint = QSize(
-        static_cast<int>(std::ceil(static_cast<qreal>(kColumns * 8 + kOffset) * _zoomLevel + 1.0)),
-        static_cast<int>(std::ceil(static_cast<qreal>(kRows * 8 + kOffset) * _zoomLevel + 1.0)));
-
-    setMinimumSize(_sizeHint);
+    updateGeometryMetrics();
     update();
 }
 
@@ -232,7 +238,7 @@ void CharsetWidget::paintEvent(QPaintEvent* event)
 
     painter.scale(_zoomLevel, _zoomLevel);
 
-    // One blit of the cached 256x64 glyph sheet replaces 256 per-glyph rasterizations per repaint.
+    // One blit of the cached glyph sheet replaces per-glyph rasterizations per repaint.
     painter.drawImage(
         QPointF(static_cast<qreal>(kOffset), static_cast<qreal>(kOffset)),
         _imageCache.sync(*state));
@@ -241,13 +247,14 @@ void CharsetWidget::paintEvent(QPaintEvent* event)
     painter.setPen(Qt::NoPen);
 
     if (_displayGrid) {
+        const int rows = rowCount();
         QPen grid_pen = painter.pen();
         grid_pen.setColor(Preferences::getInstance().getGridColor());
         grid_pen.setStyle(Qt::DashLine);
         grid_pen.setWidthF(1.0 / _zoomLevel);
         painter.setPen(grid_pen);
 
-        for (int row = 0; row <= kRows; ++row) {
+        for (int row = 0; row <= rows; ++row) {
             painter.drawLine(
                 QPointF(static_cast<qreal>(kOffset), static_cast<qreal>(row * 8 + kOffset)),
                 QPointF(static_cast<qreal>(kColumns * 8 + kOffset), static_cast<qreal>(row * 8 + kOffset)));
@@ -256,7 +263,7 @@ void CharsetWidget::paintEvent(QPaintEvent* event)
         for (int col = 0; col <= kColumns; ++col) {
             painter.drawLine(
                 QPointF(static_cast<qreal>(col * 8 + kOffset), static_cast<qreal>(kOffset)),
-                QPointF(static_cast<qreal>(col * 8 + kOffset), static_cast<qreal>(kRows * 8 + kOffset)));
+                QPointF(static_cast<qreal>(col * 8 + kOffset), static_cast<qreal>(rows * 8 + kOffset)));
         }
     }
 
@@ -311,11 +318,12 @@ void CharsetWidget::mousePressEvent(QMouseEvent* event)
     }
 
     const QPoint cell = mapMousePositionToCell(event->pos());
-    const int char_index = cell.x() + cell.y() * kColumns;
+    const int max_char = std::max(0, activeCharCount() - 1);
+    const int char_index = std::min(cell.x() + cell.y() * kColumns, max_char);
 
     if ((QGuiApplication::keyboardModifiers() & Qt::ShiftModifier) != 0) {
         _selecting = true;
-        _selectingSize = ComputeDragSelectionSize(_cursorPos, cell);
+        _selectingSize = ComputeDragSelectionSize(_cursorPos, cell, rowCount());
         _dragCandidateChar = -1;
     } else {
         if (_selecting) {
@@ -383,7 +391,7 @@ void CharsetWidget::mouseMoveEvent(QMouseEvent* event)
         if (_selecting
             || (event->modifiers() & Qt::ShiftModifier) != 0
             || drag_distance >= QApplication::startDragDistance()) {
-            _selectingSize = ComputeDragSelectionSize(_cursorPos, cell);
+            _selectingSize = ComputeDragSelectionSize(_cursorPos, cell, rowCount());
             _selecting = true;
             update();
         }
@@ -431,6 +439,8 @@ void CharsetWidget::keyPressEvent(QKeyEvent* event)
         return;
     }
 
+    const int rows = rowCount();
+    const int max_char = std::max(0, activeCharCount() - 1);
     const bool is_selecting = (event->modifiers() & Qt::ShiftModifier) != 0;
 
     if (_selecting && !is_selecting) {
@@ -447,14 +457,15 @@ void CharsetWidget::keyPressEvent(QKeyEvent* event)
 
         _selectingSize = QSize(
             std::clamp(_selectingSize.width(), -_cursorPos.x(), kColumns - _cursorPos.x()),
-            std::clamp(_selectingSize.height(), -_cursorPos.y(), kRows - _cursorPos.y()));
+            std::clamp(_selectingSize.height(), -_cursorPos.y(), rows - _cursorPos.y()));
     } else {
         _cursorPos += cursor_delta;
         _cursorPos = QPoint(
             std::clamp(_cursorPos.x(), 0, kColumns - 1),
-            std::clamp(_cursorPos.y(), 0, kRows - 1));
+            std::clamp(_cursorPos.y(), 0, rows - 1));
 
-        const int char_index = _cursorPos.x() + _cursorPos.y() * kColumns;
+        const int char_index = std::min(_cursorPos.x() + _cursorPos.y() * kColumns, max_char);
+        _cursorPos = QPoint(char_index % kColumns, char_index / kColumns);
         updateCharIndex(char_index);
 
         MainWindow::getInstance()->showMessageOnStatusBar(cellStatusMessage(_cursorPos));
@@ -487,7 +498,7 @@ void CharsetWidget::updateCharIndex(int char_index)
         return;
     }
 
-    if (_charIndex != char_index && char_index >= 0 && char_index < 256) {
+    if (_charIndex != char_index && char_index >= 0 && char_index < activeCharCount()) {
         _charIndex = char_index;
         state->setCharIndex(char_index);
     }
@@ -499,16 +510,43 @@ void CharsetWidget::paintFocus(QPainter& painter)
         return;
     }
 
+    const int rows = rowCount();
     QPen focus_pen;
     focus_pen.setColor({ 149, 195, 244, 255 });
     focus_pen.setWidthF(3.0 / _zoomLevel);
     focus_pen.setStyle(Qt::PenStyle::SolidLine);
     painter.setPen(focus_pen);
 
-    painter.drawLine(kOffset - 1, kOffset - 1, kOffset - 1, kRows * 8 + kOffset);
-    painter.drawLine(kColumns * 8 + kOffset, kOffset - 1, kColumns * 8 + kOffset, kRows * 8 + 1);
+    painter.drawLine(kOffset - 1, kOffset - 1, kOffset - 1, rows * 8 + kOffset);
+    painter.drawLine(kColumns * 8 + kOffset, kOffset - 1, kColumns * 8 + kOffset, rows * 8 + 1);
     painter.drawLine(kOffset - 1, kOffset - 1, kColumns * 8 + 1, kOffset - 1);
-    painter.drawLine(kOffset - 1, kRows * 8 + kOffset, kColumns * 8 + kOffset, kRows * 8 + kOffset);
+    painter.drawLine(kOffset - 1, rows * 8 + kOffset, kColumns * 8 + kOffset, rows * 8 + kOffset);
+}
+
+int CharsetWidget::activeCharCount() const noexcept
+{
+    return (_activeState != nullptr)
+        ? std::max(1, _activeState->activeCharCount())
+        : kDefaultCharCount;
+}
+
+int CharsetWidget::rowCount() const noexcept
+{
+    return std::max(1, (activeCharCount() + kColumns - 1) / kColumns);
+}
+
+void CharsetWidget::updateGeometryMetrics()
+{
+    const int rows = rowCount();
+    const QSize next_size(
+        static_cast<int>(std::ceil(static_cast<qreal>(kColumns * 8 + kOffset) * _zoomLevel + 1.0)),
+        static_cast<int>(std::ceil(static_cast<qreal>(rows * 8 + kOffset) * _zoomLevel + 1.0)));
+
+    if (_sizeHint != next_size) {
+        _sizeHint = next_size;
+        setMinimumSize(_sizeHint);
+        updateGeometry();
+    }
 }
 
 QPoint CharsetWidget::mapMousePositionToCell(const QPoint& pos) const noexcept
@@ -521,12 +559,16 @@ QPoint CharsetWidget::mapMousePositionToCell(const QPoint& pos) const noexcept
 
     return QPoint(
         std::clamp(raw_col, 0, kColumns - 1),
-        std::clamp(raw_row, 0, kRows - 1));
+        std::clamp(raw_row, 0, rowCount() - 1));
 }
 
 QString CharsetWidget::cellStatusMessage(const QPoint& cell) const
 {
     const int char_index = cell.y() * kColumns + cell.x();
+    if (char_index < 0 || char_index >= activeCharCount()) {
+        return tr("x: %1, y: %2").arg(cell.x()).arg(cell.y());
+    }
+
     if (_activeState != nullptr && _activeState->isExtendedColorMode()) {
         const int physical_glyph = _activeState->effectiveCharIndex(char_index);
         const int bg_bank = static_cast<int>((static_cast<unsigned int>(char_index) >> 6U) & 0x03U);

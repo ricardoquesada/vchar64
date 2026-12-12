@@ -290,9 +290,13 @@ private slots:
     void on_radioButton_modeHiRes_toggled(bool checked);
     void on_radioButton_modeMulticolor_toggled(bool checked);
     void on_radioButton_modeExtendedColor_toggled(bool checked);
+    void on_radioButton_modeBitmapHiRes_toggled(bool checked);
+    void on_radioButton_modeBitmapMulticolor_toggled(bool checked);
     void on_actionMode_HiRes_triggered();
     void on_actionMode_Multicolor_triggered();
     void on_actionMode_ExtendedColor_triggered();
+    void on_actionMode_BitmapHiRes_triggered();
+    void on_actionMode_BitmapMulticolor_triggered();
     void on_actionPalette_0_triggered();
     void on_actionPalette_1_triggered();
     void on_actionPalette_2_triggered();

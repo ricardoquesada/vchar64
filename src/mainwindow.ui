@@ -186,6 +186,8 @@
     <addaction name="actionMode_HiRes"/>
     <addaction name="actionMode_Multicolor"/>
     <addaction name="actionMode_ExtendedColor"/>
+    <addaction name="actionMode_BitmapHiRes"/>
+    <addaction name="actionMode_BitmapMulticolor"/>
    </widget>
    <widget class="QMenu" name="menuMap">
     <property name="title">
@@ -377,6 +379,20 @@
          <widget class="QRadioButton" name="radioButton_modeExtendedColor">
           <property name="text">
            <string>Extended Color</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QRadioButton" name="radioButton_modeBitmapHiRes">
+          <property name="text">
+           <string>Bitmap Hi-Res</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QRadioButton" name="radioButton_modeBitmapMulticolor">
+          <property name="text">
+           <string>Bitmap Multicolor</string>
           </property>
          </widget>
         </item>
@@ -999,6 +1015,22 @@
     <string>Ctrl+Shift+M</string>
    </property>
   </action>
+  <action name="actionMode_BitmapHiRes">
+   <property name="checkable">
+    <bool>true</bool>
+   </property>
+   <property name="text">
+    <string>Bitmap Hi-Res</string>
+   </property>
+  </action>
+  <action name="actionMode_BitmapMulticolor">
+   <property name="checkable">
+    <bool>true</bool>
+   </property>
+   <property name="text">
+    <string>Bitmap Multicolor</string>
+   </property>
+  </action>
   <action name="actionPalette_4">
    <property name="checkable">
     <bool>true</bool>
@@ -1455,6 +1487,8 @@
   <tabstop>radioButton_modeHiRes</tabstop>
   <tabstop>radioButton_modeMulticolor</tabstop>
   <tabstop>radioButton_modeExtendedColor</tabstop>
+  <tabstop>radioButton_modeBitmapHiRes</tabstop>
+  <tabstop>radioButton_modeBitmapMulticolor</tabstop>
   <tabstop>radioButton_charColorGlobal</tabstop>
   <tabstop>radioButton_charColorPerChar</tabstop>
   <tabstop>radioButton_charColorPerMapCell</tabstop>

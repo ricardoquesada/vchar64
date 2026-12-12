@@ -41,6 +41,7 @@ limitations under the License.
 #include "core/documentimagerenderer.h"
 #include "core/indexformat.h"
 #include "mainwindow.h"
+#include "palette.h"
 #include "preferences.h"
 #include "state.h"
 #include "utils.h"
@@ -50,11 +51,51 @@ namespace {
 constexpr qreal kBaseZoomLevel = 2.0;
 constexpr int kOffset = 0;
 
-// Formats status-bar text for a map cell, e.g. "x: 12, y: 5 | Tile: 17 ($11)"
-// or "x: 12, y: 5 | Tile: 17 ($11) | Color: 2 ($02)" in One Per Char mode.
+// Formats status-bar text for a map cell, e.g. "x: 12, y: 5 | Tile: 17 ($11)",
+// "x: 12, y: 5 | Tile: 17 ($11) | Color: 2 ($02)" in Text One Per Char mode,
+// or VmxHi/VmxLo(/CmxLo) cell colors in Bitmap Hi-Res and Bitmap Multicolor modes.
 [[nodiscard]] QString MapCellStatusMessage(const State& state, const QPoint& cell)
 {
     const int tile_index = state.getTileIndexFromMap(cell);
+    if (state.isBitmapMode()) {
+        int vmx_hi = 0;
+        int vmx_lo = 0;
+        int cmx_lo = 0;
+        const State::ForegroundColorMode fg_mode = state.getForegroundColorMode();
+        if (fg_mode == State::FOREGROUND_COLOR_PER_CHAR) {
+            const int screen_color = state.getScreenColorFromMap(cell);
+            vmx_hi = static_cast<int>((static_cast<unsigned int>(screen_color) >> 4U) & 0x0FU);
+            vmx_lo = static_cast<int>(static_cast<unsigned int>(screen_color) & 0x0FU);
+            cmx_lo = state.getColorFromMap(cell);
+        } else if (fg_mode == State::FOREGROUND_COLOR_PER_TILE) {
+            const uint8_t screen_color = state.getScreenColorForTile(tile_index);
+            vmx_hi = static_cast<int>((static_cast<unsigned int>(screen_color) >> 4U) & 0x0FU);
+            vmx_lo = static_cast<int>(static_cast<unsigned int>(screen_color) & 0x0FU);
+            cmx_lo = state.getColorForPen(State::PEN_FOREGROUND, tile_index);
+        } else {
+            vmx_hi = state.getColorForPen(State::PEN_MULTICOLOR1);
+            vmx_lo = state.getColorForPen(State::PEN_MULTICOLOR2);
+            cmx_lo = state.getColorForPen(State::PEN_FOREGROUND);
+        }
+
+        if (state.isBitmapMulticolorMode()) {
+            return MapWidget::tr("x: %1, y: %2 | Tile: %3 | VmxHi: %4, VmxLo: %5, CmxLo: %6")
+                .arg(cell.x())
+                .arg(cell.y())
+                .arg(vchar64::formatIndexDecHex(tile_index))
+                .arg(vchar64::formatIndexDecHex(vmx_hi))
+                .arg(vchar64::formatIndexDecHex(vmx_lo))
+                .arg(vchar64::formatIndexDecHex(cmx_lo));
+        }
+
+        return MapWidget::tr("x: %1, y: %2 | Tile: %3 | VmxHi: %4, VmxLo: %5")
+            .arg(cell.x())
+            .arg(cell.y())
+            .arg(vchar64::formatIndexDecHex(tile_index))
+            .arg(vchar64::formatIndexDecHex(vmx_hi))
+            .arg(vchar64::formatIndexDecHex(vmx_lo));
+    }
+
     if (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR) {
         const int cell_color = state.getColorFromMap(cell);
         return MapWidget::tr("x: %1, y: %2 | Tile: %3 | Color: %4")
@@ -329,8 +370,9 @@ void MapWidget::onBytesUpdated(int pos, int count)
         return;
     }
 
-    const int first_char = std::clamp(pos / 8, 0, 255);
-    const int last_char = std::clamp((pos + count - 1) / 8, 0, 255);
+    const int max_char = std::max(0, state->activeCharCount() - 1);
+    const int first_char = std::clamp(pos / 8, 0, max_char);
+    const int last_char = std::clamp((pos + count - 1) / 8, 0, max_char);
     _atlasCache.markTilesDirtyForChars(first_char, last_char - first_char + 1, *state);
     update();
 }
@@ -361,7 +403,11 @@ void MapWidget::paintEvent(QPaintEvent* event)
         return;
     }
 
-    _atlasCache.sync(*state);
+    const bool use_per_char_colors = (state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
+    const bool use_bitmap_per_char = state->isBitmapMode() && use_per_char_colors;
+    if (!use_bitmap_per_char) {
+        _atlasCache.sync(*state);
+    }
 
     const QSize map_size = state->getMapSize();
     _mapSize = map_size;
@@ -397,30 +443,71 @@ void MapWidget::paintEvent(QPaintEvent* event)
         0,
         map_size.height());
 
-    // Cache each accessed C64 color sheet for the duration of this paintEvent so
-    // `atlasImageForColor` runs context validation at most 16 times per repaint.
-    const bool use_per_char_colors = (state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
-    const QImage& base_atlas = _atlasCache.atlasImage();
-    std::array<const QImage*, 16> color_atlases { };
-    for (int row = start_row; row < end_row; ++row) {
-        for (int col = start_col; col < end_col; ++col) {
-            const QPoint cell(col, row);
-            const int tile_index = state->getTileIndexFromMap(cell);
-            const QImage* atlas = &base_atlas;
-            if (use_per_char_colors) {
-                const size_t color_index = static_cast<size_t>(
-                    static_cast<unsigned int>(state->getColorFromMap(cell)) & 0x0FU);
-                if (color_atlases[color_index] == nullptr) {
-                    color_atlases[color_index] = &_atlasCache.atlasImageForColor(*state, static_cast<int>(color_index));
-                }
-                atlas = color_atlases[color_index];
+    if (use_bitmap_per_char) {
+        if (start_col < end_col && start_row < end_row) {
+            const int viewport_width = (end_col - start_col) * tile_pixel_width;
+            const int viewport_height = (end_row - start_row) * tile_pixel_height;
+            if (_bitmapViewportBuffer.width() != viewport_width
+                || _bitmapViewportBuffer.height() != viewport_height
+                || _bitmapViewportBuffer.format() != QImage::Format_ARGB32) {
+                _bitmapViewportBuffer = QImage(viewport_width, viewport_height, QImage::Format_ARGB32);
             }
+            _bitmapViewportBuffer.fill(
+                Palette::getColor(state->getColorForPen(State::PEN_BACKGROUND)).rgb());
+
+            for (int row = start_row; row < end_row; ++row) {
+                const int dest_y = (row - start_row) * tile_pixel_height;
+                for (int col = start_col; col < end_col; ++col) {
+                    const QPoint cell(col, row);
+                    const int tile_index = state->getTileIndexFromMap(cell);
+                    const int cell_fg_color = state->getColorFromMap(cell);
+                    const int cell_screen_color = state->getScreenColorFromMap(cell);
+                    DocumentImageRenderer::drawTileToImage(
+                        *state,
+                        _bitmapViewportBuffer,
+                        (col - start_col) * tile_pixel_width,
+                        dest_y,
+                        tile_index,
+                        tile_width,
+                        tile_height,
+                        false,
+                        cell_fg_color,
+                        cell_screen_color);
+                }
+            }
+
             const QRectF dest_rect(
-                static_cast<qreal>(col * tile_pixel_width + kOffset),
-                static_cast<qreal>(row * tile_pixel_height + kOffset),
-                static_cast<qreal>(tile_pixel_width),
-                static_cast<qreal>(tile_pixel_height));
-            painter.drawImage(dest_rect, *atlas, _atlasCache.sourceRectForTile(tile_index));
+                static_cast<qreal>(start_col * tile_pixel_width + kOffset),
+                static_cast<qreal>(start_row * tile_pixel_height + kOffset),
+                static_cast<qreal>(viewport_width),
+                static_cast<qreal>(viewport_height));
+            painter.drawImage(dest_rect, _bitmapViewportBuffer);
+        }
+    } else {
+        // Cache each accessed C64 color sheet for the duration of this paintEvent so
+        // `atlasImageForColor` runs context validation at most 16 times per repaint.
+        const QImage& base_atlas = _atlasCache.atlasImage();
+        std::array<const QImage*, 16> color_atlases { };
+        for (int row = start_row; row < end_row; ++row) {
+            for (int col = start_col; col < end_col; ++col) {
+                const QPoint cell(col, row);
+                const int tile_index = state->getTileIndexFromMap(cell);
+                const QImage* atlas = &base_atlas;
+                if (use_per_char_colors) {
+                    const size_t color_index = static_cast<size_t>(
+                        static_cast<unsigned int>(state->getColorFromMap(cell)) & 0x0FU);
+                    if (color_atlases[color_index] == nullptr) {
+                        color_atlases[color_index] = &_atlasCache.atlasImageForColor(*state, static_cast<int>(color_index));
+                    }
+                    atlas = color_atlases[color_index];
+                }
+                const QRectF dest_rect(
+                    static_cast<qreal>(col * tile_pixel_width + kOffset),
+                    static_cast<qreal>(row * tile_pixel_height + kOffset),
+                    static_cast<qreal>(tile_pixel_width),
+                    static_cast<qreal>(tile_pixel_height));
+                painter.drawImage(dest_rect, *atlas, _atlasCache.sourceRectForTile(tile_index));
+            }
         }
     }
 

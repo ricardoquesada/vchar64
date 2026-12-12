@@ -57,9 +57,9 @@ limitations under the License.
 
 namespace {
 
-// Decodes a dragged character index (`0..255`) from `"application/x-vchar64-char-index"`.
+// Decodes a dragged character index (`0..4095`) from `"application/x-vchar64-char-index"`.
 // Supports both 4-byte little-endian `qint32` payloads (emitted by `CharsetWidget`) and
-// decimal ASCII strings (`"0".."255"`), returning `std::nullopt` on invalid payloads.
+// decimal ASCII strings (`"0".."4095"`), returning `std::nullopt` on invalid payloads.
 [[nodiscard]] std::optional<int> DecodeCharIndexMime(const QMimeData* mime_data)
 {
     if (mime_data == nullptr) {
@@ -73,14 +73,14 @@ namespace {
     const QByteArray bytes = mime_data->data(mime_type);
     if (bytes.size() == static_cast<qsizetype>(sizeof(qint32))) {
         const qint32 raw_le = qFromLittleEndian<qint32>(bytes.constData());
-        if (raw_le >= 0 && raw_le < State::kLegacyTileColorsCount) {
+        if (raw_le >= 0 && raw_le < State::kMaxBitmapChars) {
             return static_cast<int>(raw_le);
         }
     }
 
     bool ok = false;
     const int parsed = bytes.trimmed().toInt(&ok, 10);
-    if (ok && parsed >= 0 && parsed < State::kLegacyTileColorsCount) {
+    if (ok && parsed >= 0 && parsed < State::kMaxBitmapChars) {
         return parsed;
     }
     return std::nullopt;
@@ -248,10 +248,11 @@ void BigCharWidget::paintEvent(QPaintEvent* event)
         static_cast<qreal>(_pixelSize.width()),
         static_cast<qreal>(_pixelSize.height()));
 
+    const int active_char_count = _state->activeCharCount();
     for (int row = 0; row < _tileProperties.size.height(); ++row) {
         for (int col = 0; col < _tileProperties.size.width(); ++col) {
             const int char_index = _state->getTileCharIndex(_tileIndex, col, row);
-            if (char_index >= 0 && char_index < 256) {
+            if (char_index >= 0 && char_index < active_char_count) {
                 utilsDrawCharInPainterForTile(
                     _state.data(),
                     &painter,
@@ -307,7 +308,7 @@ void BigCharWidget::mousePressEvent(QMouseEvent* event)
         } else if (event->button() == Qt::RightButton) {
             _commandMergeable = false;
             const int picked_char = _state->getTileCharIndex(_tileIndex, sub_x, sub_y);
-            if (picked_char >= 0 && picked_char < 256) {
+            if (picked_char >= 0 && picked_char < _state->activeCharCount()) {
                 _state->setCharIndex(picked_char);
             }
         }
@@ -396,7 +397,7 @@ void BigCharWidget::mouseMoveEvent(QMouseEvent* event)
             }
         } else if (buttons == Qt::RightButton) {
             const int picked_char = _state->getTileCharIndex(_tileIndex, sub_x, sub_y);
-            if (picked_char >= 0 && picked_char < 256) {
+            if (picked_char >= 0 && picked_char < _state->activeCharCount()) {
                 _state->setCharIndex(picked_char);
             }
         }
@@ -495,6 +496,7 @@ void BigCharWidget::keyPressEvent(QKeyEvent* event)
     bool needs_update = false;
     const bool is_multicolor = _state->shouldBeDisplayedInMulticolor2(_tileIndex);
     const bool is_ecm = _state->isExtendedColorMode();
+    const bool is_bitmap_hires = _state->isBitmapHiResMode();
     const QPoint old_cursor_pos = _cursorPos;
     const int step_x = is_multicolor ? 2 : 1;
 
@@ -512,21 +514,27 @@ void BigCharWidget::keyPressEvent(QKeyEvent* event)
         _cursorPos += { 0, -1 };
         break;
     case Qt::Key_1:
-        paintPixel(_cursorPos.x(), _cursorPos.y(), State::PEN_BACKGROUND);
+        paintPixel(
+            _cursorPos.x(),
+            _cursorPos.y(),
+            is_bitmap_hires ? State::PEN_MULTICOLOR2 : State::PEN_BACKGROUND);
         needs_update = true;
         break;
     case Qt::Key_2:
-        paintPixel(_cursorPos.x(), _cursorPos.y(), State::PEN_FOREGROUND);
+        paintPixel(
+            _cursorPos.x(),
+            _cursorPos.y(),
+            is_bitmap_hires ? State::PEN_MULTICOLOR1 : State::PEN_FOREGROUND);
         needs_update = true;
         break;
     case Qt::Key_3:
-        if (is_multicolor || is_ecm) {
+        if (is_multicolor || is_ecm || is_bitmap_hires) {
             paintPixel(_cursorPos.x(), _cursorPos.y(), State::PEN_MULTICOLOR1);
             needs_update = true;
         }
         break;
     case Qt::Key_4:
-        if (is_multicolor || is_ecm) {
+        if (is_multicolor || is_ecm || is_bitmap_hires) {
             paintPixel(_cursorPos.x(), _cursorPos.y(), State::PEN_MULTICOLOR2);
             needs_update = true;
         }
@@ -583,7 +591,11 @@ void BigCharWidget::closeEvent(QCloseEvent* event)
 void BigCharWidget::dragEnterEvent(QDragEnterEvent* event)
 {
     // Ignore non-char drags (e.g., OS file drops) so they bubble up to MainWindow.
-    if (_state == nullptr || !_state->isArbitraryTileLayout() || !DecodeCharIndexMime(event->mimeData()).has_value()) {
+    const std::optional<int> dragged_char = DecodeCharIndexMime(event->mimeData());
+    if (_state == nullptr
+        || !_state->isArbitraryTileLayout()
+        || !dragged_char.has_value()
+        || *dragged_char >= _state->activeCharCount()) {
         event->ignore();
         return;
     }
@@ -592,7 +604,11 @@ void BigCharWidget::dragEnterEvent(QDragEnterEvent* event)
 
 void BigCharWidget::dragMoveEvent(QDragMoveEvent* event)
 {
-    if (_state == nullptr || !_state->isArbitraryTileLayout() || !DecodeCharIndexMime(event->mimeData()).has_value()) {
+    const std::optional<int> dragged_char = DecodeCharIndexMime(event->mimeData());
+    if (_state == nullptr
+        || !_state->isArbitraryTileLayout()
+        || !dragged_char.has_value()
+        || *dragged_char >= _state->activeCharCount()) {
         if (_dropTargetCell != QPoint(-1, -1)) {
             _dropTargetCell = QPoint(-1, -1);
             update();
@@ -635,7 +651,10 @@ void BigCharWidget::dragLeaveEvent(QDragLeaveEvent* event)
 void BigCharWidget::dropEvent(QDropEvent* event)
 {
     const std::optional<int> dropped_char = DecodeCharIndexMime(event->mimeData());
-    if (_state == nullptr || !_state->isArbitraryTileLayout() || !dropped_char.has_value()) {
+    if (_state == nullptr
+        || !_state->isArbitraryTileLayout()
+        || !dropped_char.has_value()
+        || *dropped_char >= _state->activeCharCount()) {
         _dropTargetCell = QPoint(-1, -1);
         event->ignore();
         update();
@@ -706,15 +725,17 @@ void BigCharWidget::paintComposeOverlay(QPainter& painter)
         painter.setFont(badge_font);
         const QFontMetrics metrics(badge_font);
 
+        const int active_char_count = _state->activeCharCount();
         for (int row = 0; row < _tileProperties.size.height(); ++row) {
             for (int col = 0; col < _tileProperties.size.width(); ++col) {
                 const int char_index = _state->getTileCharIndex(_tileIndex, col, row);
-                if (char_index < 0 || char_index >= 256) {
+                if (char_index < 0 || char_index >= active_char_count) {
                     continue;
                 }
 
+                const int hex_width = (char_index >= 256) ? 3 : 2;
                 const QString badge_text = QStringLiteral("$%1")
-                                               .arg(char_index, 2, 16, QLatin1Char('0'))
+                                               .arg(char_index, hex_width, 16, QLatin1Char('0'))
                                                .toUpper();
                 const int text_width = metrics.horizontalAdvance(badge_text);
                 const int text_height = metrics.height();

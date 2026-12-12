@@ -16,7 +16,7 @@ limitations under the License.
 
 /**
  * @file charsetwidget.h
- * @brief `32 x 8` C64 character-set dock canvas and rectangular glyph selector (`vchar64`).
+ * @brief Dynamic 32-column C64 character-set dock canvas and rectangular glyph selector (`vchar64`).
  */
 
 #pragma once
@@ -30,7 +30,7 @@ limitations under the License.
 #include "state.h"
 
 /**
- * @brief Displays all 256 raw 8x8 glyphs (`0..255`) of the active document in a `32 x 8` grid.
+ * @brief Displays all active raw 8x8 glyphs (`0..activeCharCount() - 1`) of the active document in a 32-column grid.
  *
  * Binds exclusively to the currently active `State` via `ActiveDocumentRelay::setActiveState()`
  * and supports single-glyph drag-out (`BigCharWidget::kCharIndexMimeType`) in Arbitrary layout mode.
@@ -44,7 +44,7 @@ public:
     [[nodiscard]] bool hasSelection() const noexcept;
     /** @brief Populates `copyRange` (`CopyRange::CHARS`) for the active glyph or Shift-drag selection. */
     void getSelectionRange(State::CopyRange* copyRange) const;
-    /** @brief Returns the linear character index (`0..255`) at the top-left corner of the current selection. */
+    /** @brief Returns the linear character index (`0..activeCharCount() - 1`) at the top-left corner of the current selection. */
     [[nodiscard]] int getCursorPos() const noexcept;
 
 public slots:
@@ -80,6 +80,9 @@ protected:
     void paintFocus(QPainter& painter);
 
 private:
+    [[nodiscard]] int activeCharCount() const noexcept;
+    [[nodiscard]] int rowCount() const noexcept;
+    void updateGeometryMetrics();
     [[nodiscard]] QPoint mapMousePositionToCell(const QPoint& pos) const noexcept;
     /** @brief Status-bar text for a glyph cell, e.g. `"x: 2, y: 2 | Char: 66 ($42)"`. */
     [[nodiscard]] QString cellStatusMessage(const QPoint& cell) const;
