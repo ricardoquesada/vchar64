@@ -14,7 +14,10 @@
    <enum>Qt::FocusPolicy::WheelFocus</enum>
   </property>
   <widget class="QWidget" name="centralWidget">
-   <layout class="QVBoxLayout" name="verticalLayout">
+   <layout class="QVBoxLayout" name="verticalLayout_map">
+    <property name="spacing">
+     <number>0</number>
+    </property>
     <property name="leftMargin">
      <number>0</number>
     </property>
@@ -28,18 +31,9 @@
      <number>0</number>
     </property>
     <item>
-     <widget class="QMdiArea" name="mdiArea">
-      <property name="viewMode">
-       <enum>QMdiArea::ViewMode::TabbedView</enum>
-      </property>
-      <property name="documentMode">
-       <bool>true</bool>
-      </property>
-      <property name="tabsClosable">
-       <bool>true</bool>
-      </property>
-      <property name="tabsMovable">
-       <bool>true</bool>
+     <widget class="MapWidget" name="mapWidget">
+      <property name="focusPolicy">
+       <enum>Qt::FocusPolicy::StrongFocus</enum>
       </property>
      </widget>
     </item>
@@ -487,15 +481,15 @@
     </layout>
    </widget>
   </widget>
-  <widget class="QDockWidget" name="dockWidget_map">
+  <widget class="QDockWidget" name="dockWidget_tileEditor">
    <property name="windowTitle">
-    <string>Map</string>
+    <string>Tile Inspector</string>
    </property>
    <attribute name="dockWidgetArea">
-    <number>1</number>
+    <number>2</number>
    </attribute>
-   <widget class="QWidget" name="dockWidgetContents_map">
-    <layout class="QVBoxLayout" name="verticalLayout_map">
+   <widget class="QWidget" name="dockWidgetContents_tileEditor">
+    <layout class="QVBoxLayout" name="verticalLayout_tileEditor">
      <property name="leftMargin">
       <number>1</number>
      </property>
@@ -509,7 +503,7 @@
       <number>0</number>
      </property>
      <item>
-      <widget class="MapWidget" name="mapWidget">
+      <widget class="BigCharWidget" name="tileEditorWidget">
        <property name="focusPolicy">
         <enum>Qt::FocusPolicy::StrongFocus</enum>
        </property>
@@ -1450,6 +1444,12 @@
    <header>mapwidget.h</header>
    <container>1</container>
   </customwidget>
+  <customwidget>
+   <class>BigCharWidget</class>
+   <extends>QWidget</extends>
+   <header>bigcharwidget.h</header>
+   <container>1</container>
+  </customwidget>
  </customwidgets>
  <tabstops>
   <tabstop>radioButton_background</tabstop>
@@ -1467,6 +1467,7 @@
   <tabstop>radioButton_charColorPerMapCell</tabstop>
   <tabstop>scrollArea_tileset</tabstop>
   <tabstop>mapWidget</tabstop>
+  <tabstop>tileEditorWidget</tabstop>
  </tabstops>
  <resources>
   <include location="resources.qrc"/>

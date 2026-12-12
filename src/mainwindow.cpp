@@ -60,12 +60,12 @@ limitations under the License.
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QKeySequence>
 #include <QLabel>
 #include <QLayout>
+#include <QLineEdit>
 #include <QList>
-#include <QMdiArea>
-#include <QMdiSubWindow>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMetaObject>
@@ -129,12 +129,18 @@ limitations under the License.
 
 namespace {
 
-// Bumped to 12 when the Tile Index dock was removed and the docks were
-// untabified, so stale saved layouts are rejected by `restoreState()`.
-constexpr int kStateVersion = 12;
+// Bumped to 13 when Map moved to the central workspace and Tile Inspector became a dock.
+constexpr int kStateVersion = 13;
 // Default dock extents (logical px) for the 1280x800 default window.
-constexpr int kDefaultMapDockWidth = 560;
+constexpr int kDefaultRightDockWidth = 340;
 constexpr int kDefaultBottomDockHeight = 220;
+constexpr int kTilePresetRightWidth = 520;
+constexpr int kCharsetPresetBottomHeight = 360;
+
+// Built-in workspace layout preset indices.
+constexpr int kLayoutPresetMapEditing = 0;
+constexpr int kLayoutPresetTileDesign = 1;
+constexpr int kLayoutPresetCharsetDesign = 2;
 
 // Zoom presets (percent of one logical px per C64 px) offered by the dock zoom menus.
 constexpr std::array<int, 5> kZoomPresetPercentages = { 50, 100, 200, 400, 800 };
@@ -199,23 +205,16 @@ void SetActionTips(QAction* action, const QString& tip)
     action->setStatusTip(tip);
 }
 
-// Returns `title` with Qt's `[*]` dirty-indicator placeholder appended once.
-[[nodiscard]] QString FormatSubWindowTitle(const QString& title)
+// Returns the focused `QLineEdit` (including a `QSpinBox`'s internal editor)
+// when text input has keyboard focus, so Cut/Copy/Paste act on the text field
+// instead of mutating the C64 document.
+[[nodiscard]] QLineEdit* FocusedTextInput()
 {
-    return title.endsWith(QLatin1String("[*]")) ? title : (title + QStringLiteral("[*]"));
-}
-
-void ApplySubWindowPathAndTitle(
-    MainWindow* window,
-    QMdiSubWindow* sub_window,
-    const QString& file_path,
-    const QString& title)
-{
-    window->setWindowFilePath(file_path);
-    if (sub_window != nullptr) {
-        sub_window->setWindowFilePath(file_path);
-        sub_window->setWindowTitle(FormatSubWindowTitle(title));
+    QWidget* const focused = QApplication::focusWidget();
+    if (auto* const line_edit = qobject_cast<QLineEdit*>(focused)) {
+        return line_edit;
     }
+    return nullptr;
 }
 
 } // namespace
@@ -245,82 +244,25 @@ BigCharWidget* MainWindow::adoptDocument(std::unique_ptr<State> state)
     State* const raw_state = state.get();
     raw_state->clearUndoStack();
 
-    BigCharWidget* const bigchar_widget = new BigCharWidget(raw_state, this);
-    bigchar_widget->installEventFilter(this);
-    QMdiSubWindow* const sub_window = _ui->mdiArea->addSubWindow(bigchar_widget, Qt::Widget);
-    sub_window->setAttribute(Qt::WA_DeleteOnClose);
-
     DocumentSession session;
     session.state = std::move(state);
-    session.subWindow = sub_window;
-    session.rawSubWindow = sub_window;
-    session.editorWidget = bigchar_widget;
-
-    std::vector<QMetaObject::Connection>& connections = session.sessionConnections;
-    connections.push_back(connect(raw_state, &State::fileLoaded, bigchar_widget, &BigCharWidget::onFileLoaded));
-    connections.push_back(
-        connect(
-            raw_state,
-            &State::tilePropertiesUpdated,
-            bigchar_widget,
-            &BigCharWidget::onTilePropertiesUpdated));
-    connections.push_back(
-        connect(
-            raw_state,
-            &State::tileCompositionUpdated,
-            bigchar_widget,
-            &BigCharWidget::onTileCompositionUpdated));
-    connections.push_back(connect(raw_state, &State::tileUpdated, bigchar_widget, &BigCharWidget::onTileUpdated));
-    connections.push_back(
-        connect(raw_state, &State::charsetUpdated, bigchar_widget, &BigCharWidget::onCharsetUpdated));
-    connections.push_back(connect(raw_state, &State::bytesUpdated, bigchar_widget, [bigchar_widget](int, int) {
-        bigchar_widget->update();
-    }));
-    connections.push_back(
-        connect(
-            raw_state,
-            &State::colorPropertiesUpdated,
-            bigchar_widget,
-            &BigCharWidget::onColorPropertiesUpdated));
-    connections.push_back(
-        connect(
-            raw_state,
-            &State::characterModeChanged,
-            bigchar_widget,
-            &BigCharWidget::onCharacterModeChanged));
-    connections.push_back(
-        connect(
-            raw_state,
-            &State::multicolorModeToggled,
-            bigchar_widget,
-            &BigCharWidget::onMulticolorModeToggled));
-    connections.push_back(
-        connect(raw_state, &State::tileIndexUpdated, bigchar_widget, &BigCharWidget::onTileIndexUpdated));
-    connections.push_back(
-        connect(bigchar_widget, &BigCharWidget::zoomChanged, this, &MainWindow::updateZoomStatus));
-    connections.push_back(connect(raw_state->getUndoStack(), &QUndoStack::cleanChanged, this, [this](bool) {
-        updateWindowModifiedFlag();
-    }));
-    connections.push_back(
-        connect(sub_window, &QObject::destroyed, this, &MainWindow::teardownSessionForSubWindow));
+    session.title = tr("(untitled)");
+    session.sessionConnections.push_back(
+        connect(raw_state->getUndoStack(), &QUndoStack::cleanChanged, this, [this](bool) {
+            updateWindowModifiedFlag();
+        }));
 
     _sessions.push_back(std::move(session));
+    const int new_index = static_cast<int>(_sessions.size()) - 1;
 
-    sub_window->showMaximized();
-    if (sub_window->layout() != nullptr) {
-        sub_window->layout()->setContentsMargins(2, 2, 2, 2);
+    if (_documentTabBar != nullptr) {
+        const QSignalBlocker blocker(_documentTabBar);
+        _documentTabBar->addTab(_sessions.back().title);
+        _documentTabBar->setCurrentIndex(new_index);
     }
-    _ui->mdiArea->setActiveSubWindow(sub_window);
 
-    // Ensure relay binds immediately even if QMdiArea coalesced
-    // subWindowActivated in headless/test runs.
-    if (_activeRelay->activeState() != raw_state) {
-        _activeRelay->setActiveState(raw_state);
-    }
-    updateMenus();
-    updateWindowModifiedFlag();
-
-    return bigchar_widget;
+    activateDocumentIndex(new_index);
+    return _ui->tileEditorWidget;
 }
 
 BigCharWidget* MainWindow::createDocument(State* state)
@@ -397,76 +339,72 @@ bool MainWindow::saveAsDocument(State* target_state)
 
     const QFileInfo saved_info(filename);
     Preferences::getInstance().setLastUsedDirectory(saved_info.absolutePath());
-
-    if (DocumentSession* const session = findSessionByState(target_state)) {
-        if (session->subWindow != nullptr) {
-            session->subWindow->setWindowFilePath(saved_info.filePath());
-            session->subWindow->setWindowTitle(FormatSubWindowTitle(saved_info.baseName()));
-        }
-    }
-    if (target_state == getState()) {
-        setWindowFilePath(saved_info.filePath());
-    }
+    setDocumentPathAndTitle(target_state, saved_info.filePath(), saved_info.baseName());
 
     setRecentFile(filename);
     updateWindowModifiedFlag();
     return true;
 }
 
-void MainWindow::notifyEditorClosing(BigCharWidget* editor)
+bool MainWindow::closeDocument(int index)
 {
-    if (_isShuttingDown || editor == nullptr) {
-        return;
+    if (_isShuttingDown || index < 0 || index >= static_cast<int>(_sessions.size())) {
+        return false;
     }
 
-    DocumentSession* const closing_session = findSessionByEditor(editor);
-    if (closing_session == nullptr || closing_session->isClosing) {
-        return;
+    State* const closing_state = _sessions[static_cast<size_t>(index)].state.get();
+    if (!maybeSaveDocument(closing_state)) {
+        return false;
     }
 
-    closing_session->isClosing = true;
+    // Re-locate by pointer in case saveAsDocument() or another event reordered tabs.
+    const int current_index = findSessionIndexByState(closing_state);
+    if (current_index < 0) {
+        return true;
+    }
 
-    if (_activeRelay->activeState() == closing_session->state.get()) {
-        State* fallback_state = nullptr;
-        QMdiSubWindow* fallback_sub_window = nullptr;
-        const QList<QMdiSubWindow*> history = _ui->mdiArea->subWindowList(QMdiArea::ActivationHistoryOrder);
-        for (auto it = history.crbegin(); it != history.crend(); ++it) {
-            DocumentSession* const candidate = findSessionBySubWindow(*it);
-            if (candidate != nullptr && !candidate->isClosing && candidate->state != nullptr) {
-                fallback_state = candidate->state.get();
-                fallback_sub_window = candidate->subWindow.data();
-                break;
-            }
+    DocumentSession& session = _sessions[static_cast<size_t>(current_index)];
+    const bool was_active = (_activeRelay->activeState() == session.state.get());
+    for (const QMetaObject::Connection& conn : session.sessionConnections) {
+        QObject::disconnect(conn);
+    }
+    session.sessionConnections.clear();
+
+    if (was_active) {
+        _activeRelay->setActiveState(nullptr);
+    }
+
+    _sessions.erase(_sessions.begin() + current_index);
+
+    if (_documentTabBar != nullptr) {
+        const QSignalBlocker blocker(_documentTabBar);
+        _documentTabBar->removeTab(current_index);
+    }
+
+    if (_sessions.empty()) {
+        activateDocumentIndex(-1);
+    } else if (was_active) {
+        const int next_index = std::min(current_index, static_cast<int>(_sessions.size()) - 1);
+        if (_documentTabBar != nullptr) {
+            const QSignalBlocker blocker(_documentTabBar);
+            _documentTabBar->setCurrentIndex(next_index);
         }
-
-        if (fallback_sub_window != nullptr) {
-            setWindowFilePath(fallback_sub_window->windowFilePath());
-        } else {
-            setWindowFilePath(QString());
-        }
-        _activeRelay->setActiveState(fallback_state);
+        activateDocumentIndex(next_index);
+    } else {
+        updateMenus();
+        updateWindowModifiedFlag();
     }
-
-    updateMenus();
-    updateWindowModifiedFlag();
+    return true;
 }
 
 bool MainWindow::closeAllDocuments()
 {
-    const QList<QMdiSubWindow*> sub_windows = _ui->mdiArea->subWindowList(QMdiArea::CreationOrder);
-    for (QMdiSubWindow* sub_window : sub_windows) {
-        if (sub_window == nullptr) {
-            continue;
-        }
-        const DocumentSession* const session = findSessionBySubWindow(sub_window);
-        if (session == nullptr || session->isClosing) {
-            continue;
-        }
-        if (!sub_window->close()) {
+    while (!_sessions.empty()) {
+        if (!closeDocument(0)) {
             return false;
         }
     }
-    return !hasOpenDocuments();
+    return true;
 }
 
 void MainWindow::openDefaultDocument()
@@ -953,39 +891,6 @@ void MainWindow::onOpenRecentFileTriggered()
     }
 }
 
-void MainWindow::onSubWindowActivated(QMdiSubWindow* subwindow)
-{
-    if (_isShuttingDown) {
-        return;
-    }
-
-    DocumentSession* session = findSessionBySubWindow(subwindow);
-    if (session == nullptr) {
-        // Fallback to most recent non-closing session if any remain open.
-        const QList<QMdiSubWindow*> history = _ui->mdiArea->subWindowList(QMdiArea::ActivationHistoryOrder);
-        for (auto it = history.crbegin(); it != history.crend(); ++it) {
-            DocumentSession* const candidate = findSessionBySubWindow(*it);
-            if (candidate != nullptr && !candidate->isClosing && candidate->state != nullptr) {
-                session = candidate;
-                break;
-            }
-        }
-    }
-
-    if (session != nullptr && session->state != nullptr) {
-        if (session->subWindow != nullptr) {
-            setWindowFilePath(session->subWindow->windowFilePath());
-        }
-        _activeRelay->setActiveState(session->state.get());
-    } else {
-        setWindowFilePath(QString());
-        _activeRelay->setActiveState(nullptr);
-    }
-
-    updateMenus();
-    syncEditModeAction(getState());
-}
-
 void MainWindow::onSpinBoxValueChanged(int tile_index)
 {
     State* const state = getState();
@@ -1056,13 +961,15 @@ MainWindow::MainWindow(QWidget* parent)
     createUndoView();
     setupCharsetDock();
     setupTilesetDock();
-    setupMapDock();
+    setupTileEditorDock();
+    setupMapWorkspace();
     setupStatusBar();
     wireActiveDocumentRelay();
     checkForUpdates();
 
     _ui->charsetWidget->installEventFilter(this);
     _ui->tilesetWidget->installEventFilter(this);
+    _ui->tileEditorWidget->installEventFilter(this);
     _ui->mapWidget->installEventFilter(this);
 
     updateMenus();
@@ -1071,8 +978,6 @@ MainWindow::MainWindow(QWidget* parent)
 
 MainWindow::~MainWindow()
 {
-    // Latch _isShuttingDown first so child QMdiSubWindow::destroyed signals
-    // fired during delete _ui cannot re-enter teardownSessionForSubWindow().
     _isShuttingDown = true;
 
     if (_activeRelay) {
@@ -1083,8 +988,8 @@ MainWindow::~MainWindow()
         _undoView->setStack(nullptr);
     }
 
-    if (_ui != nullptr && _ui->mdiArea != nullptr) {
-        _ui->mdiArea->disconnect(this);
+    if (_documentTabBar != nullptr) {
+        _documentTabBar->disconnect(this);
     }
 
     for (DocumentSession& session : _sessions) {
@@ -1109,14 +1014,10 @@ bool MainWindow::_openFile(const QString& file_name)
         return false;
     }
 
+    State* const raw_state = state.get();
     adoptDocument(std::move(state));
     setRecentFile(file_name);
-
-    ApplySubWindowPathAndTitle(
-        this,
-        _ui->mdiArea->currentSubWindow(),
-        info.filePath(),
-        info.baseName());
+    setDocumentPathAndTitle(raw_state, info.filePath(), info.baseName());
 
     if (!result.value().warnings.isEmpty()) {
         statusBar()->showMessage(result.value().warnings.join(QStringLiteral("; ")), 5000);
@@ -1130,16 +1031,21 @@ bool MainWindow::activateIfAlreadyOpen(const QString& file_name)
         return false;
     }
 
-    for (const DocumentSession& session : _sessions) {
-        if (session.isClosing || session.state == nullptr || session.subWindow == nullptr) {
+    for (int index = 0; index < static_cast<int>(_sessions.size()); ++index) {
+        const DocumentSession& session = _sessions[static_cast<size_t>(index)];
+        if (session.state == nullptr) {
             continue;
         }
         const QString loaded_canonical = QFileInfo(session.state->getLoadedFilename()).canonicalFilePath();
         const QString saved_canonical = QFileInfo(session.state->getSavedFilename()).canonicalFilePath();
         if ((!loaded_canonical.isEmpty() && file_name == loaded_canonical)
             || (!saved_canonical.isEmpty() && file_name == saved_canonical)) {
-            _ui->mdiArea->setActiveSubWindow(session.subWindow.data());
-            session.subWindow->setFocus();
+            if (_documentTabBar != nullptr) {
+                const QSignalBlocker blocker(_documentTabBar);
+                _documentTabBar->setCurrentIndex(index);
+            }
+            activateDocumentIndex(index);
+            _ui->mapWidget->setFocus();
             return true;
         }
     }
@@ -1221,18 +1127,18 @@ void MainWindow::createActions()
     connect(&auto_updater, &AutoUpdater::upToDate, this, &MainWindow::onUpdateUpToDate);
     connect(&auto_updater, &AutoUpdater::checkFailed, this, &MainWindow::onUpdateCheckFailed);
 
-    connect(_ui->mdiArea, &QMdiArea::subWindowActivated, this, &MainWindow::onSubWindowActivated);
     if (QClipboard* const clipboard = QApplication::clipboard()) {
         connect(clipboard, &QClipboard::dataChanged, this, &MainWindow::onClipboardDataChanged);
     }
 
     _ui->menuView->insertAction(_ui->actionReset_Layout, _ui->dockWidget_charset->toggleViewAction());
     _ui->menuView->insertAction(_ui->actionReset_Layout, _ui->dockWidget_tileset->toggleViewAction());
-    _ui->menuView->insertAction(_ui->actionReset_Layout, _ui->dockWidget_map->toggleViewAction());
+    _ui->menuView->insertAction(_ui->actionReset_Layout, _ui->dockWidget_tileEditor->toggleViewAction());
     _ui->menuView->insertAction(_ui->actionReset_Layout, _ui->dockWidget_colors->toggleViewAction());
 
-    _ui->mdiArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    _ui->mdiArea->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    _menuLayouts = new QMenu(tr("Layouts"), this);
+    _ui->menuView->insertMenu(_ui->actionReset_Layout, _menuLayouts);
+    rebuildLayoutsMenu();
 
     connect(_ui->actionImportImage, &QAction::triggered, this, [this]() {
         runImportImageDialog(QString());
@@ -1241,20 +1147,7 @@ void MainWindow::createActions()
 
 void MainWindow::createDefaults()
 {
-    // Default "level editor" layout: Map on the left, Tileset and Charset side by
-    // side along the bottom, Colors on the right, and the tile editor (MDI) in the
-    // center. The docks used to be tabified into one stack, which made it
-    // impossible to see the map and the tileset at the same time.
-    addDockWidget(Qt::LeftDockWidgetArea, _ui->dockWidget_map);
-    addDockWidget(Qt::BottomDockWidgetArea, _ui->dockWidget_tileset);
-    splitDockWidget(_ui->dockWidget_tileset, _ui->dockWidget_charset, Qt::Horizontal);
-    addDockWidget(Qt::RightDockWidgetArea, _ui->dockWidget_colors);
-
-    resizeDocks({ _ui->dockWidget_map }, { kDefaultMapDockWidth }, Qt::Horizontal);
-    resizeDocks(
-        { _ui->dockWidget_tileset, _ui->dockWidget_charset },
-        { kDefaultBottomDockHeight, kDefaultBottomDockHeight },
-        Qt::Vertical);
+    applyLayoutPreset(kLayoutPresetMapEditing);
 }
 
 void MainWindow::createUndoView()
@@ -1290,6 +1183,7 @@ void MainWindow::wireActiveDocumentRelay()
         &ILivePreviewSink::setActiveState);
     connect(relay, &ActiveDocumentRelay::activeStateChanged, _ui->charsetWidget, &CharsetWidget::setActiveState);
     connect(relay, &ActiveDocumentRelay::activeStateChanged, _ui->tilesetWidget, &TilesetWidget::setActiveState);
+    connect(relay, &ActiveDocumentRelay::activeStateChanged, _ui->tileEditorWidget, &BigCharWidget::setActiveState);
     connect(relay, &ActiveDocumentRelay::activeStateChanged, _ui->mapWidget, &MapWidget::setActiveState);
     connect(relay, &ActiveDocumentRelay::activeStateChanged, _ui->paletteWidget, &PaletteWidget::setActiveState);
     connect(
@@ -1321,6 +1215,7 @@ void MainWindow::wireActiveDocumentRelay()
 
     connect(relay, &ActiveDocumentRelay::fileLoaded, this, &MainWindow::refresh);
     connect(relay, &ActiveDocumentRelay::fileLoaded, _ui->tilesetWidget, &TilesetWidget::onFileLoaded);
+    connect(relay, &ActiveDocumentRelay::fileLoaded, _ui->tileEditorWidget, &BigCharWidget::onFileLoaded);
     connect(relay, &ActiveDocumentRelay::fileLoaded, _ui->charsetWidget, &CharsetWidget::onCharsetUpdated);
     connect(relay, &ActiveDocumentRelay::fileLoaded, _ui->mapWidget, &MapWidget::onFileLoaded);
 
@@ -1330,6 +1225,11 @@ void MainWindow::wireActiveDocumentRelay()
         &ActiveDocumentRelay::tilePropertiesUpdated,
         _ui->tilesetWidget,
         &TilesetWidget::onTilePropertiesUpdated);
+    connect(
+        relay,
+        &ActiveDocumentRelay::tilePropertiesUpdated,
+        _ui->tileEditorWidget,
+        &BigCharWidget::onTilePropertiesUpdated);
     connect(
         relay,
         &ActiveDocumentRelay::tilePropertiesUpdated,
@@ -1349,6 +1249,11 @@ void MainWindow::wireActiveDocumentRelay()
     connect(
         relay,
         &ActiveDocumentRelay::tileCompositionUpdated,
+        _ui->tileEditorWidget,
+        &BigCharWidget::onTileCompositionUpdated);
+    connect(
+        relay,
+        &ActiveDocumentRelay::tileCompositionUpdated,
         _ui->mapWidget,
         &MapWidget::onTileCompositionUpdated);
 
@@ -1360,20 +1265,26 @@ void MainWindow::wireActiveDocumentRelay()
 
     connect(relay, &ActiveDocumentRelay::bytesUpdated, _ui->charsetWidget, &CharsetWidget::onBytesUpdated);
     connect(relay, &ActiveDocumentRelay::bytesUpdated, _ui->tilesetWidget, &TilesetWidget::onBytesUpdated);
+    connect(relay, &ActiveDocumentRelay::bytesUpdated, _ui->tileEditorWidget, [this](int, int) {
+        _ui->tileEditorWidget->update();
+    });
     connect(relay, &ActiveDocumentRelay::bytesUpdated, _ui->mapWidget, &MapWidget::onBytesUpdated);
 
     connect(relay, &ActiveDocumentRelay::tileUpdated, _ui->charsetWidget, &CharsetWidget::onTileUpdated);
     connect(relay, &ActiveDocumentRelay::tileUpdated, _ui->tilesetWidget, &TilesetWidget::onTileUpdated);
+    connect(relay, &ActiveDocumentRelay::tileUpdated, _ui->tileEditorWidget, &BigCharWidget::onTileUpdated);
     connect(relay, &ActiveDocumentRelay::tileUpdated, _ui->mapWidget, &MapWidget::onTileUpdated);
 
     connect(relay, &ActiveDocumentRelay::charsetUpdated, _ui->charsetWidget, &CharsetWidget::onCharsetUpdated);
     connect(relay, &ActiveDocumentRelay::charsetUpdated, _ui->tilesetWidget, &TilesetWidget::onCharsetUpdated);
+    connect(relay, &ActiveDocumentRelay::charsetUpdated, _ui->tileEditorWidget, &BigCharWidget::onCharsetUpdated);
     connect(relay, &ActiveDocumentRelay::charsetUpdated, _ui->mapWidget, &MapWidget::onCharsetUpdated);
 
     connect(relay, &ActiveDocumentRelay::charIndexUpdated, this, &MainWindow::onCharIndexUpdated);
     connect(relay, &ActiveDocumentRelay::charIndexUpdated, _ui->charsetWidget, &CharsetWidget::onCharIndexUpdated);
 
     connect(relay, &ActiveDocumentRelay::tileIndexUpdated, _ui->tilesetWidget, &TilesetWidget::onTileIndexUpdated);
+    connect(relay, &ActiveDocumentRelay::tileIndexUpdated, _ui->tileEditorWidget, &BigCharWidget::onTileIndexUpdated);
     connect(relay, &ActiveDocumentRelay::tileIndexUpdated, this, &MainWindow::onTileIndexUpdated);
 
     connect(relay, &ActiveDocumentRelay::colorPropertiesUpdated, this, &MainWindow::onColorPropertiesUpdated);
@@ -1387,6 +1298,11 @@ void MainWindow::wireActiveDocumentRelay()
         &ActiveDocumentRelay::colorPropertiesUpdated,
         _ui->tilesetWidget,
         &TilesetWidget::onColorPropertiesUpdated);
+    connect(
+        relay,
+        &ActiveDocumentRelay::colorPropertiesUpdated,
+        _ui->tileEditorWidget,
+        &BigCharWidget::onColorPropertiesUpdated);
     connect(
         relay,
         &ActiveDocumentRelay::colorPropertiesUpdated,
@@ -1421,6 +1337,11 @@ void MainWindow::wireActiveDocumentRelay()
     connect(
         relay,
         &ActiveDocumentRelay::characterModeChanged,
+        _ui->tileEditorWidget,
+        &BigCharWidget::onCharacterModeChanged);
+    connect(
+        relay,
+        &ActiveDocumentRelay::characterModeChanged,
         _ui->mapWidget,
         &MapWidget::onCharacterModeChanged);
     connect(
@@ -1446,6 +1367,11 @@ void MainWindow::wireActiveDocumentRelay()
         &ActiveDocumentRelay::multicolorModeToggled,
         _ui->tilesetWidget,
         &TilesetWidget::onMulticolorModeToggled);
+    connect(
+        relay,
+        &ActiveDocumentRelay::multicolorModeToggled,
+        _ui->tileEditorWidget,
+        &BigCharWidget::onMulticolorModeToggled);
     connect(relay, &ActiveDocumentRelay::multicolorModeToggled, _ui->mapWidget, &MapWidget::onMulticolorModeToggled);
     connect(relay, &ActiveDocumentRelay::multicolorModeToggled, this, &MainWindow::onMulticolorModeToggled);
 
@@ -1535,8 +1461,44 @@ void MainWindow::setupTilesetDock()
     connect(_ui->tilesetWidget, &TilesetWidget::zoomChanged, this, &MainWindow::updateZoomStatus);
 }
 
-void MainWindow::setupMapDock()
+void MainWindow::setupTileEditorDock()
 {
+    auto* toolbar = new QToolBar(this);
+    toolbar->setIconSize(QSize(16, 16));
+    _ui->verticalLayout_tileEditor->addWidget(toolbar);
+
+    toolbar->addAction(_ui->actionEditMode_Compose);
+    AddExpandingToolbarSpacer(toolbar, toolbar);
+
+    CreateZoomButton(this, _ui->tileEditorWidget, toolbar);
+    connect(_ui->tileEditorWidget, &BigCharWidget::zoomChanged, this, &MainWindow::updateZoomStatus);
+}
+
+void MainWindow::setupMapWorkspace()
+{
+    _documentTabBar = new QTabBar(this);
+    _documentTabBar->setDocumentMode(true);
+    _documentTabBar->setTabsClosable(true);
+    _documentTabBar->setMovable(true);
+    _documentTabBar->setExpanding(false);
+    _documentTabBar->setUsesScrollButtons(true);
+    _documentTabBar->setElideMode(Qt::ElideRight);
+    _documentTabBar->setFocusPolicy(Qt::NoFocus);
+    _ui->verticalLayout_map->insertWidget(0, _documentTabBar);
+
+    connect(_documentTabBar, &QTabBar::currentChanged, this, &MainWindow::activateDocumentIndex);
+    connect(_documentTabBar, &QTabBar::tabCloseRequested, this, &MainWindow::closeDocument);
+    connect(_documentTabBar, &QTabBar::tabMoved, this, [this](int from, int to) {
+        if (from < 0 || to < 0 || from == to
+            || from >= static_cast<int>(_sessions.size())
+            || to >= static_cast<int>(_sessions.size())) {
+            return;
+        }
+        DocumentSession moved = std::move(_sessions[static_cast<size_t>(from)]);
+        _sessions.erase(_sessions.begin() + from);
+        _sessions.insert(_sessions.begin() + to, std::move(moved));
+    });
+
     _mapTabBarContainer = new QWidget(this);
     auto* tab_layout = new QHBoxLayout(_mapTabBarContainer);
     tab_layout->setContentsMargins(2, 2, 2, 0);
@@ -1566,7 +1528,7 @@ void MainWindow::setupMapDock()
     tab_layout->addWidget(_mapTabBar, 1);
     tab_layout->addWidget(add_map_button, 0);
     _mapTabBarContainer->setVisible(false);
-    _ui->verticalLayout_map->insertWidget(0, _mapTabBarContainer);
+    _ui->verticalLayout_map->insertWidget(1, _mapTabBarContainer);
 
     connect(_mapTabBar, &QTabBar::currentChanged, this, [this](int index) {
         if (State* const state = getState()) {
@@ -1638,6 +1600,195 @@ void MainWindow::setupMapDock()
     CreateZoomButton(this, _ui->mapWidget, toolbar);
     connect(_ui->mapWidget, &MapWidget::zoomChanged, this, &MainWindow::updateZoomStatus);
     connect(_ui->mapWidget, &MapWidget::selectionSizeChanged, this, &MainWindow::onMapSelectionSizeChanged);
+}
+
+void MainWindow::rebuildLayoutsMenu()
+{
+    if (_menuLayouts == nullptr) {
+        return;
+    }
+
+    _menuLayouts->clear();
+
+    connect(_menuLayouts->addAction(tr("Map Editing")), &QAction::triggered, this, [this]() {
+        applyLayoutPreset(kLayoutPresetMapEditing);
+    });
+    connect(_menuLayouts->addAction(tr("Tile Design")), &QAction::triggered, this, [this]() {
+        applyLayoutPreset(kLayoutPresetTileDesign);
+    });
+    connect(_menuLayouts->addAction(tr("Charset Design")), &QAction::triggered, this, [this]() {
+        applyLayoutPreset(kLayoutPresetCharsetDesign);
+    });
+
+    const QStringList saved_names = Preferences::getInstance().getSavedLayoutNames();
+    if (!saved_names.isEmpty()) {
+        _menuLayouts->addSeparator();
+        for (const QString& layout_name : saved_names) {
+            connect(_menuLayouts->addAction(layout_name), &QAction::triggered, this, [this, layout_name]() {
+                const QByteArray saved_state = Preferences::getInstance().getNamedLayout(layout_name);
+                if (!saved_state.isEmpty()) {
+                    restoreState(saved_state, kStateVersion);
+                }
+            });
+        }
+    }
+
+    _menuLayouts->addSeparator();
+    connect(_menuLayouts->addAction(tr("Save Layout As...")), &QAction::triggered, this, [this]() {
+        bool accepted = false;
+        const QString name = QInputDialog::getText(
+            this,
+            tr("Save Layout"),
+            tr("Layout name:"),
+            QLineEdit::Normal,
+            QString(),
+            &accepted)
+                                 .trimmed();
+        if (!accepted || name.isEmpty()) {
+            return;
+        }
+        Preferences::getInstance().saveNamedLayout(name, saveState(kStateVersion));
+        rebuildLayoutsMenu();
+    });
+
+    QAction* const delete_action = _menuLayouts->addAction(tr("Delete Layout..."));
+    delete_action->setEnabled(!saved_names.isEmpty());
+    connect(delete_action, &QAction::triggered, this, [this]() {
+        const QStringList names = Preferences::getInstance().getSavedLayoutNames();
+        if (names.isEmpty()) {
+            return;
+        }
+        bool accepted = false;
+        const QString chosen = QInputDialog::getItem(
+            this,
+            tr("Delete Layout"),
+            tr("Select layout to delete:"),
+            names,
+            0,
+            false,
+            &accepted);
+        if (!accepted || chosen.isEmpty()) {
+            return;
+        }
+        Preferences::getInstance().deleteNamedLayout(chosen);
+        rebuildLayoutsMenu();
+    });
+}
+
+void MainWindow::applyLayoutPreset(int preset_index)
+{
+    const std::array<QDockWidget*, 4> docks = {
+        _ui->dockWidget_tileEditor,
+        _ui->dockWidget_colors,
+        _ui->dockWidget_tileset,
+        _ui->dockWidget_charset,
+    };
+    for (QDockWidget* const dock : docks) {
+        dock->setFloating(false);
+        dock->show();
+    }
+
+    // Map occupies the central workspace. Tileset and Charset sit side by side
+    // along the bottom; Tile Inspector and Colors stack on the right.
+    addDockWidget(Qt::RightDockWidgetArea, _ui->dockWidget_tileEditor);
+    splitDockWidget(_ui->dockWidget_tileEditor, _ui->dockWidget_colors, Qt::Vertical);
+    addDockWidget(Qt::BottomDockWidgetArea, _ui->dockWidget_tileset);
+    splitDockWidget(_ui->dockWidget_tileset, _ui->dockWidget_charset, Qt::Horizontal);
+
+    if (preset_index == kLayoutPresetTileDesign) {
+        resizeDocks({ _ui->dockWidget_tileEditor, _ui->dockWidget_colors }, { kTilePresetRightWidth, kTilePresetRightWidth }, Qt::Horizontal);
+        resizeDocks({ _ui->dockWidget_tileset, _ui->dockWidget_charset }, { kDefaultBottomDockHeight, kDefaultBottomDockHeight }, Qt::Vertical);
+        return;
+    }
+
+    if (preset_index == kLayoutPresetCharsetDesign) {
+        resizeDocks({ _ui->dockWidget_tileEditor, _ui->dockWidget_colors }, { kDefaultRightDockWidth, kDefaultRightDockWidth }, Qt::Horizontal);
+        resizeDocks({ _ui->dockWidget_tileset, _ui->dockWidget_charset }, { kCharsetPresetBottomHeight, kCharsetPresetBottomHeight }, Qt::Vertical);
+        return;
+    }
+
+    resizeDocks({ _ui->dockWidget_tileEditor, _ui->dockWidget_colors }, { kDefaultRightDockWidth, kDefaultRightDockWidth }, Qt::Horizontal);
+    resizeDocks({ _ui->dockWidget_tileset, _ui->dockWidget_charset }, { kDefaultBottomDockHeight, kDefaultBottomDockHeight }, Qt::Vertical);
+}
+
+bool MainWindow::maybeSaveDocument(State* state)
+{
+    if (state == nullptr || !state->isModified()) {
+        return true;
+    }
+
+    QString doc_path = state->getSavedFilename();
+    if (doc_path.isEmpty()) {
+        doc_path = state->getLoadedFilename();
+    }
+    const QString doc_name = (!doc_path.isEmpty()
+                                 && doc_path != QLatin1String("untitled")
+                                 && !doc_path.startsWith(QLatin1String(":/")))
+        ? QFileInfo(doc_path).fileName()
+        : tr("(untitled)");
+
+    const QMessageBox::StandardButton choice = QMessageBox::warning(
+        this,
+        tr("Unsaved Changes"),
+        tr("'%1' has unsaved changes.\nDo you want to save your changes?").arg(doc_name),
+        QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
+
+    if (choice == QMessageBox::Save) {
+        return saveDocument(state);
+    }
+    return choice != QMessageBox::Cancel;
+}
+
+void MainWindow::activateDocumentIndex(int index)
+{
+    if (_isShuttingDown) {
+        return;
+    }
+
+    if (index >= 0 && index < static_cast<int>(_sessions.size())) {
+        const DocumentSession& session = _sessions[static_cast<size_t>(index)];
+        setWindowFilePath(session.filePath);
+        _activeRelay->setActiveState(session.state.get());
+    } else {
+        setWindowFilePath(QString());
+        _activeRelay->setActiveState(nullptr);
+    }
+
+    updateMenus();
+    syncEditModeAction(getState());
+    updateWindowModifiedFlag();
+    updateZoomStatus();
+}
+
+void MainWindow::setDocumentPathAndTitle(State* target_state, const QString& file_path, const QString& title)
+{
+    DocumentSession* const session = findSessionByState(target_state);
+    if (session == nullptr) {
+        return;
+    }
+
+    session->filePath = file_path;
+    session->title = title.isEmpty() ? tr("(untitled)") : title;
+    if (target_state == getState()) {
+        setWindowFilePath(file_path);
+    }
+    syncDocumentTabs();
+}
+
+void MainWindow::syncDocumentTabs()
+{
+    if (_documentTabBar == nullptr) {
+        return;
+    }
+
+    const QSignalBlocker blocker(_documentTabBar);
+    for (int index = 0; index < static_cast<int>(_sessions.size()) && index < _documentTabBar->count(); ++index) {
+        const DocumentSession& session = _sessions[static_cast<size_t>(index)];
+        const bool is_modified = (session.state != nullptr) && session.state->isModified();
+        const QString tab_label = is_modified ? (session.title + QStringLiteral(" *")) : session.title;
+        _documentTabBar->setTabText(index, tab_label);
+        _documentTabBar->setTabToolTip(index, session.filePath.isEmpty() ? session.title : session.filePath);
+    }
 }
 
 void MainWindow::syncMapTabs()
@@ -1734,17 +1885,14 @@ void MainWindow::setRecentFile(const QString& file_name)
 void MainWindow::setSessionFiles()
 {
     QStringList file_list;
-    const QList<QMdiSubWindow*> mdi_list = _ui->mdiArea->subWindowList(
-        QMdiArea::WindowOrder::StackingOrder);
-    for (QMdiSubWindow* sub_window : mdi_list) {
-        const DocumentSession* const session = findSessionBySubWindow(sub_window);
-        if (session == nullptr || session->isClosing || session->state == nullptr) {
+    for (const DocumentSession& session : _sessions) {
+        if (session.state == nullptr) {
             continue;
         }
 
-        QString filename = session->state->getSavedFilename();
+        QString filename = session.state->getSavedFilename();
         if (filename.isEmpty()) {
-            filename = session->state->getLoadedFilename();
+            filename = session.state->getLoadedFilename();
         }
         if (!filename.isEmpty()
             && filename != QLatin1String("untitled")
@@ -2018,12 +2166,8 @@ void MainWindow::activatePalette(int palette_index)
     _ui->dockWidget_colors->update();
     _ui->tilesetWidget->update();
     _ui->charsetWidget->update();
+    _ui->tileEditorWidget->update();
     _ui->mapWidget->update();
-    for (const DocumentSession& session : _sessions) {
-        if (!session.isClosing && session.editorWidget != nullptr) {
-            session.editorWidget->update();
-        }
-    }
 }
 
 void MainWindow::updateMenus()
@@ -2033,7 +2177,8 @@ void MainWindow::updateMenus()
     _ui->dockWidget_colors->setEnabled(has_documents);
     _ui->dockWidget_charset->setEnabled(has_documents);
     _ui->dockWidget_tileset->setEnabled(has_documents);
-    _ui->dockWidget_map->setEnabled(has_documents);
+    _ui->dockWidget_tileEditor->setEnabled(has_documents);
+    _ui->centralWidget->setEnabled(has_documents);
     const std::array<QAction*, 4> zoom_actions = {
         _ui->actionZoom_In,
         _ui->actionZoom_Out,
@@ -2117,17 +2262,12 @@ void MainWindow::updateWindowModifiedFlag()
 {
     bool any_modified = false;
     for (const DocumentSession& session : _sessions) {
-        if (session.isClosing || session.state == nullptr) {
-            continue;
-        }
-        const bool is_modified = session.state->isModified();
-        if (session.subWindow != nullptr) {
-            session.subWindow->setWindowModified(is_modified);
-        }
-        if (is_modified) {
+        if (session.state != nullptr && session.state->isModified()) {
             any_modified = true;
+            break;
         }
     }
+    syncDocumentTabs();
     setWindowModified(any_modified);
 }
 
@@ -2223,11 +2363,8 @@ void MainWindow::runImportVICEDialog(const QString& preselected_path)
     ImportVICEDialog dialog(this);
     dialog.setFilepath(preselected_path);
     if (dialog.exec() == QDialog::Accepted) {
-        ApplySubWindowPathAndTitle(
-            this,
-            _ui->mdiArea->currentSubWindow(),
-            dialog.getFilepath(),
-            QFileInfo(dialog.getFilepath()).baseName());
+        const QString filepath = dialog.getFilepath();
+        setDocumentPathAndTitle(getState(), filepath, QFileInfo(filepath).baseName());
     }
 }
 
@@ -2236,17 +2373,14 @@ void MainWindow::runImportKoalaDialog(const QString& preselected_path)
     ImportKoalaDialog dialog(this);
     dialog.setFilepath(preselected_path);
     if (dialog.exec() == QDialog::Accepted) {
-        ApplySubWindowPathAndTitle(
-            this,
-            _ui->mdiArea->currentSubWindow(),
-            dialog.getFilepath(),
-            QFileInfo(dialog.getFilepath()).baseName());
+        const QString filepath = dialog.getFilepath();
+        setDocumentPathAndTitle(getState(), filepath, QFileInfo(filepath).baseName());
     }
 }
 
 // Opens ImportImageDialog modally (optionally pre-loaded via drag-and-drop), transfers
-// ownership of the converted State into an MDI DocumentSession on accept, and syncs
-// the subwindow path and title from the imported image filename.
+// ownership of the converted State into a DocumentSession on accept, and syncs
+// the tab path and title from the imported image filename.
 void MainWindow::runImportImageDialog(const QString& preselected_path)
 {
     ImportImageDialog dialog(this);
@@ -2256,16 +2390,13 @@ void MainWindow::runImportImageDialog(const QString& preselected_path)
     }
 
     std::unique_ptr<State> imported_state = dialog.takeImportedState();
+    State* const raw_state = imported_state.get();
     if (adoptDocument(std::move(imported_state)) == nullptr) {
         return;
     }
 
     const QString filepath = dialog.getFilepath();
-    ApplySubWindowPathAndTitle(
-        this,
-        _ui->mdiArea->currentSubWindow(),
-        filepath,
-        QFileInfo(filepath).baseName());
+    setDocumentPathAndTitle(raw_state, filepath, QFileInfo(filepath).baseName());
 }
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event)
@@ -2273,8 +2404,8 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
     if (event->type() == QEvent::FocusIn
         && (watched == _ui->charsetWidget
             || watched == _ui->tilesetWidget
-            || watched == _ui->mapWidget
-            || qobject_cast<BigCharWidget*>(watched) != nullptr)) {
+            || watched == _ui->tileEditorWidget
+            || watched == _ui->mapWidget)) {
         _lastFocusedEditorWidget = qobject_cast<QWidget*>(watched);
         updateZoomStatus();
     }
@@ -2283,38 +2414,19 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
 
 BigCharWidget* MainWindow::getBigcharWidget() const
 {
-    if (_activeRelay != nullptr && _activeRelay->activeState() != nullptr) {
-        if (const DocumentSession* const session = findSessionByState(_activeRelay->activeState())) {
-            if (!session->isClosing && session->editorWidget != nullptr) {
-                return session->editorWidget.data();
-            }
-        }
-    }
-
-    const QList<QMdiSubWindow*> history = _ui->mdiArea->subWindowList(
-        QMdiArea::WindowOrder::ActivationHistoryOrder);
-    for (auto it = history.crbegin(); it != history.crend(); ++it) {
-        const DocumentSession* const session = findSessionBySubWindow(*it);
-        if (session != nullptr && !session->isClosing && session->editorWidget != nullptr) {
-            return session->editorWidget.data();
-        }
-    }
-
-    return nullptr;
+    return hasOpenDocuments() ? _ui->tileEditorWidget : nullptr;
 }
 
 State* MainWindow::getState() const
 {
     if (_activeRelay != nullptr && _activeRelay->activeState() != nullptr) {
-        if (const DocumentSession* const session = findSessionByState(_activeRelay->activeState())) {
-            if (!session->isClosing) {
-                return session->state.get();
-            }
+        if (findSessionByState(_activeRelay->activeState()) != nullptr) {
+            return _activeRelay->activeState();
         }
     }
 
-    if (BigCharWidget* const editor = getBigcharWidget()) {
-        return editor->getState();
+    if (!_sessions.empty()) {
+        return _sessions.back().state.get();
     }
     return nullptr;
 }
@@ -2370,42 +2482,6 @@ bool MainWindow::hasValidClipboardPayload() const
     const QMimeData* const mime_data = clipboard->mimeData();
     return mime_data != nullptr
         && mime_data->hasFormat(QString::fromLatin1(ClipboardCodec::kMimeType));
-}
-
-void MainWindow::teardownSessionForSubWindow(QObject* sub_window_obj)
-{
-    if (_isShuttingDown || sub_window_obj == nullptr) {
-        return;
-    }
-
-    const auto it = std::find_if(
-        _sessions.begin(),
-        _sessions.end(),
-        [sub_window_obj](const DocumentSession& session) {
-            return static_cast<const QObject*>(session.rawSubWindow) == sub_window_obj;
-        });
-    if (it == _sessions.end()) {
-        return;
-    }
-
-    const bool was_active = (_activeRelay->activeState() == it->state.get());
-    for (const QMetaObject::Connection& conn : it->sessionConnections) {
-        QObject::disconnect(conn);
-    }
-    it->sessionConnections.clear();
-
-    if (was_active) {
-        _activeRelay->setActiveState(nullptr);
-    }
-
-    _sessions.erase(it);
-
-    if (was_active) {
-        onSubWindowActivated(_ui->mdiArea->currentSubWindow());
-    } else {
-        updateMenus();
-        updateWindowModifiedFlag();
-    }
 }
 
 void MainWindow::on_actionExit_triggered()
@@ -2581,6 +2657,11 @@ void MainWindow::on_actionShiftDown_triggered()
 
 void MainWindow::on_actionCut_triggered()
 {
+    if (QLineEdit* const text_input = FocusedTextInput()) {
+        text_input->cut();
+        return;
+    }
+
     State* const state = getState();
     if (state == nullptr) {
         return;
@@ -2594,6 +2675,11 @@ void MainWindow::on_actionCut_triggered()
 
 void MainWindow::on_actionCopy_triggered()
 {
+    if (QLineEdit* const text_input = FocusedTextInput()) {
+        text_input->copy();
+        return;
+    }
+
     State* const state = getState();
     if (state == nullptr) {
         return;
@@ -2603,6 +2689,11 @@ void MainWindow::on_actionCopy_triggered()
 
 void MainWindow::on_actionPaste_triggered()
 {
+    if (QLineEdit* const text_input = FocusedTextInput()) {
+        text_input->paste();
+        return;
+    }
+
     State* const state = getState();
     if (state == nullptr) {
         return;
@@ -2705,14 +2796,11 @@ void MainWindow::on_actionClearRecentFiles_triggered()
 void MainWindow::on_actionEmptyProject_triggered()
 {
     auto state = std::make_unique<State>();
+    State* const raw_state = state.get();
     adoptDocument(std::move(state));
 
     const QString untitled_title = tr("(untitled)");
-    ApplySubWindowPathAndTitle(
-        this,
-        _ui->mdiArea->currentSubWindow(),
-        untitled_title,
-        untitled_title);
+    setDocumentPathAndTitle(raw_state, untitled_title, untitled_title);
 }
 
 void MainWindow::on_actionC64DefaultUppercase_triggered()
@@ -2722,13 +2810,10 @@ void MainWindow::on_actionC64DefaultUppercase_triggered()
         return;
     }
 
+    State* const raw_state = state.get();
     adoptDocument(std::move(state));
     const QString untitled_title = tr("(untitled)");
-    ApplySubWindowPathAndTitle(
-        this,
-        _ui->mdiArea->currentSubWindow(),
-        untitled_title,
-        untitled_title);
+    setDocumentPathAndTitle(raw_state, untitled_title, untitled_title);
 }
 
 void MainWindow::on_actionC64DefaultLowercase_triggered()
@@ -2738,13 +2823,10 @@ void MainWindow::on_actionC64DefaultLowercase_triggered()
         return;
     }
 
+    State* const raw_state = state.get();
     adoptDocument(std::move(state));
     const QString untitled_title = tr("(untitled)");
-    ApplySubWindowPathAndTitle(
-        this,
-        _ui->mdiArea->currentSubWindow(),
-        untitled_title,
-        untitled_title);
+    setDocumentPathAndTitle(raw_state, untitled_title, untitled_title);
 }
 
 void MainWindow::on_actionTilesProperties_triggered()
@@ -3077,7 +3159,9 @@ void MainWindow::onMapSelectionSizeChanged(QSize selection_size)
 
 void MainWindow::on_actionClose_triggered()
 {
-    _ui->mdiArea->closeActiveSubWindow();
+    if (_documentTabBar != nullptr) {
+        static_cast<void>(closeDocument(_documentTabBar->currentIndex()));
+    }
 }
 
 void MainWindow::on_actionClose_All_triggered()
@@ -3174,7 +3258,6 @@ void MainWindow::on_actionAdd_Map_triggered()
     }
 
     state->mapAdd();
-    _ui->dockWidget_map->raise();
 }
 
 void MainWindow::on_actionDuplicate_Map_triggered()
@@ -3191,7 +3274,6 @@ void MainWindow::on_actionDuplicate_Map_triggered()
     }
 
     state->mapDuplicate();
-    _ui->dockWidget_map->raise();
 }
 
 void MainWindow::on_actionDelete_Map_triggered()
@@ -3202,7 +3284,6 @@ void MainWindow::on_actionDelete_Map_triggered()
     }
 
     state->mapDelete();
-    _ui->dockWidget_map->raise();
 }
 
 void MainWindow::on_actionNext_Map_triggered()
@@ -3218,7 +3299,6 @@ void MainWindow::on_actionNext_Map_triggered()
     }
 
     state->setMapIndex((state->getMapIndex() + 1) % map_count);
-    _ui->dockWidget_map->raise();
 }
 
 void MainWindow::on_actionPrevious_Map_triggered()
@@ -3234,7 +3314,6 @@ void MainWindow::on_actionPrevious_Map_triggered()
     }
 
     state->setMapIndex((state->getMapIndex() + map_count - 1) % map_count);
-    _ui->dockWidget_map->raise();
 }
 
 void MainWindow::onSpinBoxMapSizeX_valueChanged(int new_value)
@@ -3350,14 +3429,11 @@ void MainWindow::on_actionCloneCurrentProject_triggered()
 
     auto new_state = std::make_unique<State>();
     new_state->copyState(*current_state);
+    State* const raw_state = new_state.get();
     adoptDocument(std::move(new_state));
 
     const QString untitled_title = tr("(untitled)");
-    ApplySubWindowPathAndTitle(
-        this,
-        _ui->mdiArea->currentSubWindow(),
-        untitled_title,
-        untitled_title);
+    setDocumentPathAndTitle(raw_state, untitled_title, untitled_title);
 }
 
 void MainWindow::on_actionPreferences_triggered()
@@ -3448,56 +3524,21 @@ const MainWindow::DocumentSession* MainWindow::findSessionByState(
     return nullptr;
 }
 
-MainWindow::DocumentSession* MainWindow::findSessionBySubWindow(
-    const QMdiSubWindow* sub_window) noexcept
+int MainWindow::findSessionIndexByState(const State* target_state) const noexcept
 {
-    if (sub_window == nullptr) {
-        return nullptr;
+    if (target_state == nullptr) {
+        return -1;
     }
 
-    for (DocumentSession& session : _sessions) {
-        if (session.rawSubWindow == sub_window && !session.isClosing) {
-            return &session;
+    for (int index = 0; index < static_cast<int>(_sessions.size()); ++index) {
+        if (_sessions[static_cast<size_t>(index)].state.get() == target_state) {
+            return index;
         }
     }
-    return nullptr;
-}
-
-const MainWindow::DocumentSession* MainWindow::findSessionBySubWindow(
-    const QMdiSubWindow* sub_window) const noexcept
-{
-    if (sub_window == nullptr) {
-        return nullptr;
-    }
-
-    for (const DocumentSession& session : _sessions) {
-        if (session.rawSubWindow == sub_window && !session.isClosing) {
-            return &session;
-        }
-    }
-    return nullptr;
-}
-
-MainWindow::DocumentSession* MainWindow::findSessionByEditor(const BigCharWidget* editor) noexcept
-{
-    if (editor == nullptr) {
-        return nullptr;
-    }
-
-    for (DocumentSession& session : _sessions) {
-        if (session.editorWidget.data() == editor) {
-            return &session;
-        }
-    }
-    return nullptr;
+    return -1;
 }
 
 bool MainWindow::hasOpenDocuments() const noexcept
 {
-    for (const DocumentSession& session : _sessions) {
-        if (!session.isClosing && session.state != nullptr) {
-            return true;
-        }
-    }
-    return false;
+    return !_sessions.empty();
 }

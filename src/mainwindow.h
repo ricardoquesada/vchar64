@@ -16,12 +16,13 @@ limitations under the License.
 
 /**
  * @file mainwindow.h
- * @brief Top-level MDI application shell and `DocumentSession` RAII owner (`vchar64` GUI target).
+ * @brief Top-level desktop application shell and `DocumentSession` RAII owner (`vchar64` GUI target).
  *
- * Orchestrates multiple concurrent `State` documents inside `QMdiArea`, routes active-tab
- * signals exclusively through `ActiveDocumentRelay` (`O(1)` connections regardless of open
- * tab count), wires `ClipboardCodec` MIME Copy/Cut/Paste, and manages target-explicit save
- * and close lifecycles.
+ * Orchestrates multiple concurrent `State` documents via a central document tab bar
+ * above the primary `MapWidget` canvas, routes active-document signals exclusively
+ * through `ActiveDocumentRelay` (`O(1)` connections regardless of open tab count),
+ * wires `ClipboardCodec` MIME Copy/Cut/Paste, and manages target-explicit save and
+ * close lifecycles.
  */
 
 #pragma once
@@ -42,7 +43,7 @@ limitations under the License.
 QT_BEGIN_NAMESPACE
 class QUndoView;
 class QLabel;
-class QMdiSubWindow;
+class QMenu;
 class QSpinBox;
 class QTabBar;
 class QEvent;
@@ -66,15 +67,15 @@ struct AssetOptimizationOptions;
 }
 
 /**
- * @brief Primary MDI window owning open `DocumentSession` instances, docks, and actions.
+ * @brief Primary application window owning open `DocumentSession` instances, docks, and actions.
  *
  * Ownership model:
  *
- * - Each open project lives in a `DocumentSession` owning `std::unique_ptr<State>`.
- * - `BigCharWidget` holds a non-owning `QPointer<State>` so widget destruction order
- *   (`Qt::WA_DeleteOnClose` / `DeferredDelete`) never double-frees or dangles `State`.
- * - `_isShuttingDown` short-circuits `QMdiSubWindow::destroyed` callbacks during
- *   `~MainWindow()` teardown to prevent half-destructed re-entry.
+ * - Each open project lives in a `DocumentSession` owning `std::unique_ptr<State>`,
+ *   indexed 1:1 with `_documentTabBar`.
+ * - The central `MapWidget` and all dock canvases (`BigCharWidget`, `CharsetWidget`,
+ *   `TilesetWidget`, `PaletteWidget`) observe the active document exclusively through
+ *   `ActiveDocumentRelay` using non-owning `QPointer<State>` references.
  */
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -115,15 +116,15 @@ public:
     bool saveAsDocument(State* targetState);
 
     /**
-     * @brief Notifies MainWindow that @p editor accepted its closeEvent so closing
-     *        subwindows are immediately excluded before Qt's DeferredDelete runs.
+     * @brief Prompts to save @p targetState if modified, then closes its tab and destroys its session.
+     * @return true if the document closed cleanly; false if the user canceled or saving failed.
      */
-    void notifyEditorClosing(BigCharWidget* editor);
+    bool closeDocument(int index);
 
     /**
-     * @brief Iteratively closes all open MDI document subwindows, stopping immediately
-     *        if any dirty subwindow cancels or fails its save prompt.
-     * @return true if all documents closed cleanly; false if any subwindow remained open.
+     * @brief Iteratively closes all open document tabs, stopping immediately
+     *        if any dirty document cancels or fails its save prompt.
+     * @return true if all documents closed cleanly; false if any document remained open.
      */
     bool closeAllDocuments();
 
@@ -164,7 +165,6 @@ public slots:
     void showMessageOnStatusBar(const QString& message);
     void onColorPropertiesUpdated(int pen);
     void onOpenRecentFileTriggered();
-    void onSubWindowActivated(QMdiSubWindow* subwindow);
     void onSpinBoxValueChanged(int tileIndex);
     void onClipboardDataChanged();
     bool on_actionSave_triggered();
@@ -184,7 +184,20 @@ protected:
     void setupStatusBar();
     void setupCharsetDock();
     void setupTilesetDock();
-    void setupMapDock();
+    void setupTileEditorDock();
+    void setupMapWorkspace();
+    /** @brief Rebuilds `View -> Layouts` with built-in presets and user-saved layouts. */
+    void rebuildLayoutsMenu();
+    /** @brief Applies one of the built-in workspace layout presets (`Map`, `Tile`, `Charset`). */
+    void applyLayoutPreset(int presetIndex);
+    /** @brief Prompts before discarding unsaved edits on `state`. Returns true if closing may proceed. */
+    [[nodiscard]] bool maybeSaveDocument(State* state);
+    /** @brief Activates the document at `index` in `_sessions` (or clears the relay when `-1`). */
+    void activateDocumentIndex(int index);
+    /** @brief Updates the active session's file path, display title, and tab label/tooltip. */
+    void setDocumentPathAndTitle(State* targetState, const QString& filePath, const QString& title);
+    /** @brief Refreshes tab titles (`*` dirty suffix) and tooltips from `_sessions`. */
+    void syncDocumentTabs();
     /** @brief Updates `_mapTabBar` tab count and selection from `State` with signals blocked, hiding the strip for single-map projects. */
     void syncMapTabs();
     /** @brief Enables or disables map add, duplicate, delete, and navigation actions for the active document. */
@@ -247,8 +260,6 @@ protected:
     [[nodiscard]] bool hasValidClipboardPayload() const;
 
 private slots:
-    void teardownSessionForSubWindow(QObject* subWindowObj);
-
     void on_actionExit_triggered();
     void on_actionOpen_triggered();
     bool on_actionSaveAs_triggered();
@@ -335,15 +346,15 @@ private slots:
     void on_radioButton_charColorPerMapCell_toggled(bool checked);
 
     void on_actionMap_Properties_triggered();
-    /** @brief Appends a blank map via `State::mapAdd()` and raises `dockWidget_map`. */
+    /** @brief Appends a blank map via `State::mapAdd()`. */
     void on_actionAdd_Map_triggered();
-    /** @brief Duplicates the active map via `State::mapDuplicate()` and raises `dockWidget_map`. */
+    /** @brief Duplicates the active map via `State::mapDuplicate()`. */
     void on_actionDuplicate_Map_triggered();
-    /** @brief Deletes the active map via `State::mapDelete()` and raises `dockWidget_map`. */
+    /** @brief Deletes the active map via `State::mapDelete()`. */
     void on_actionDelete_Map_triggered();
-    /** @brief Advances to the next map (wrapping around) and raises `dockWidget_map`. */
+    /** @brief Advances to the next map (wrapping around). */
     void on_actionNext_Map_triggered();
-    /** @brief Moves to the previous map (wrapping around) and raises `dockWidget_map`. */
+    /** @brief Moves to the previous map (wrapping around). */
     void on_actionPrevious_Map_triggered();
 
     void onSpinBoxMapSizeX_valueChanged(int newValue);
@@ -370,18 +381,14 @@ private slots:
 private:
     struct DocumentSession {
         std::unique_ptr<State> state;
-        QPointer<QMdiSubWindow> subWindow;
-        QMdiSubWindow* rawSubWindow = nullptr;
-        QPointer<BigCharWidget> editorWidget;
+        QString filePath;
+        QString title;
         std::vector<QMetaObject::Connection> sessionConnections;
-        bool isClosing = false;
     };
 
     [[nodiscard]] DocumentSession* findSessionByState(const State* targetState) noexcept;
     [[nodiscard]] const DocumentSession* findSessionByState(const State* targetState) const noexcept;
-    [[nodiscard]] DocumentSession* findSessionBySubWindow(const QMdiSubWindow* subWindow) noexcept;
-    [[nodiscard]] const DocumentSession* findSessionBySubWindow(const QMdiSubWindow* subWindow) const noexcept;
-    [[nodiscard]] DocumentSession* findSessionByEditor(const BigCharWidget* editor) noexcept;
+    [[nodiscard]] int findSessionIndexByState(const State* targetState) const noexcept;
     [[nodiscard]] bool hasOpenDocuments() const noexcept;
 
     std::unique_ptr<ActiveDocumentRelay> _activeRelay;
@@ -397,12 +404,14 @@ private:
     QLabel* _labelSelection = nullptr; // Map selection size; hidden when nothing is selected.
     QLabel* _labelZoom = nullptr; // Zoom of `activeZoomableView()`.
     QUndoView* _undoView = nullptr;
+    QMenu* _menuLayouts = nullptr; // `View -> Layouts` presets and user-saved layouts.
 
+    QTabBar* _documentTabBar = nullptr; // Top-of-central-area open document tabs (1:1 with `_sessions`).
     QSpinBox* _spinBoxMapX = nullptr;
     QSpinBox* _spinBoxMapY = nullptr;
     QSpinBox* _spinBoxTileIndex = nullptr; // Tileset dock toolbar; mirrors `State::getTileIndex()`.
     QWidget* _mapTabBarContainer = nullptr; // Holds `_mapTabBar` and '+'; hidden when `getMapCount() <= 1`.
-    QTabBar* _mapTabBar = nullptr; // In-dock tab strip for switching between project maps.
+    QTabBar* _mapTabBar = nullptr; // In-workspace tab strip for switching between project maps.
 
     QPointer<QWidget> _lastFocusedEditorWidget;
 };

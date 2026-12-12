@@ -16,7 +16,7 @@ limitations under the License.
 
 /**
  * @file bigcharwidget.h
- * @brief Per-document MDI subwindow magnified tile pixel editor (`vchar64` GUI target).
+ * @brief Tile Inspector magnified pixel and composition editor dock canvas (`vchar64` GUI target).
  */
 
 #pragma once
@@ -41,13 +41,13 @@ class QEvent;
 QT_END_NAMESPACE
 
 /**
- * @brief Per-subwindow MDI tile pixel and composition editor view.
+ * @brief Magnified tile pixel and composition editor dock canvas.
  *
- * Holds a non-owning reference to its document `State` (owned via RAII inside
- * `MainWindow::DocumentSession`). Supports both pixel bitmap painting (`PIXEL_PAINT_MODE`)
- * and Arbitrary tile sub-character stamping/drag-and-drop (`TILE_COMPOSE_MODE`).
- * Pan and zoom come from `ViewportCanvas`: the tile auto-fits the window until the
- * user pinches, `Cmd`+scrolls, or pans, after which the view stays where they put it.
+ * Binds exclusively to the active document via `ActiveDocumentRelay::setActiveState()`.
+ * Supports both pixel bitmap painting (`PIXEL_PAINT_MODE`) and Arbitrary tile
+ * sub-character stamping/drag-and-drop (`TILE_COMPOSE_MODE`). Pan and zoom come from
+ * `ViewportCanvas`: the tile auto-fits the dock until the user pinches, `Cmd`+scrolls,
+ * or pans, after which the view stays where they put it.
  */
 class BigCharWidget : public ViewportCanvas {
     Q_OBJECT
@@ -62,14 +62,14 @@ public:
     /** @brief MIME type carrying a `0..4095` char index (4-byte LE `qint32` or decimal ASCII) for drag-and-drop into `BigCharWidget`. */
     static constexpr const char* kCharIndexMimeType = "application/x-vchar64-char-index";
 
-    explicit BigCharWidget(State* state, QWidget* parent = nullptr);
+    explicit BigCharWidget(QWidget* parent = nullptr);
     ~BigCharWidget() override;
 
-    /** @brief Returns the tile index (`0 .. maxTiles() - 1`) currently magnified in this subwindow. */
+    /** @brief Returns the tile index (`0 .. maxTiles() - 1`) currently magnified in this inspector. */
     [[nodiscard]] int getTileIndex() const noexcept;
     /** @brief Returns the cached `[width x height]` character dimensions of a single tile. */
     [[nodiscard]] QSize getTileSize() const noexcept;
-    /** @brief Returns the non-owning `State*` bound to this MDI subwindow (or `nullptr` after session teardown). */
+    /** @brief Returns the non-owning `State*` bound to this inspector (or `nullptr` when no document is open). */
     [[nodiscard]] State* getState() const noexcept;
 
     /** @brief Switches between pixel painting and sub-char composition (`TILE_COMPOSE_MODE` requires Arbitrary layout). */
@@ -78,6 +78,8 @@ public:
     [[nodiscard]] EditMode editMode() const noexcept;
 
 public slots:
+    /** @brief Rebinds the inspector to `state` (or `nullptr` when all documents close). */
+    void setActiveState(State* state);
     void onTileIndexUpdated(int tileIndex);
     void onTilePropertiesUpdated();
     void onTileCompositionUpdated(int tileIndex);
@@ -97,7 +99,6 @@ protected:
     void mouseReleaseEvent(QMouseEvent* event) override;
     void leaveEvent(QEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
-    void closeEvent(QCloseEvent* event) override;
     void dragEnterEvent(QDragEnterEvent* event) override;
     void dragMoveEvent(QDragMoveEvent* event) override;
     void dragLeaveEvent(QDragLeaveEvent* event) override;
@@ -116,8 +117,6 @@ protected:
     [[nodiscard]] QPoint clampedPixelAt(const QPointF& pos) const;
     /** @brief Tile sub-char cell under `pos`, or `std::nullopt` outside the tile. */
     [[nodiscard]] std::optional<QPoint> subCellAt(const QPointF& pos) const;
-
-    [[nodiscard]] bool maybeSave();
 
     void paintPixel(int x, int y, int pen);
     void cyclePixel(int x, int y);

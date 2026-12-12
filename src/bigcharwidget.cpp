@@ -14,11 +14,10 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Interactive zoomed pixel-grid canvas and MDI document lifecycle implementation.
+// Interactive zoomed pixel-grid canvas for the Tile Inspector dock.
 //
 // Implements VIC-II Hi-Res (8x8) and Multicolor (4x8 double-wide) pixel hit-testing,
-// keyboard cursor navigation, undoable PaintTileCommand stroke submission, and the
-// QMdiSubWindow close/save confirmation prompt (maybeSave()).
+// keyboard cursor navigation, and undoable PaintTileCommand stroke submission.
 
 #include "bigcharwidget.h"
 
@@ -29,18 +28,15 @@ limitations under the License.
 #include <optional>
 
 #include <QByteArray>
-#include <QCloseEvent>
 #include <QColor>
 #include <QDragEnterEvent>
 #include <QDragLeaveEvent>
 #include <QDragMoveEvent>
 #include <QDropEvent>
 #include <QEvent>
-#include <QFileInfo>
 #include <QFont>
 #include <QFontMetrics>
 #include <QKeyEvent>
-#include <QMessageBox>
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPaintEvent>
@@ -95,19 +91,12 @@ constexpr qreal kMinPixelGridZoom = 4.0;
 
 } // namespace
 
-BigCharWidget::BigCharWidget(State* state, QWidget* parent)
+BigCharWidget::BigCharWidget(QWidget* parent)
     : ViewportCanvas(parent)
-    , _state(state)
 {
-    Q_ASSERT(state != nullptr && "Invalid State");
-
-    _tileProperties = _state->getTileProperties();
-    _tileIndex = _state->getTileIndex();
-    _charIndex = _state->getCharIndexFromTileIndex(_tileIndex);
-
     setFocusPolicy(Qt::StrongFocus);
     setAcceptDrops(true);
-    // Fit the tile to the window (and keep re-fitting on resize) until the user
+    // Fit the tile to the dock (and keep re-fitting on resize) until the user
     // zooms or pans manually; this preserves the classic auto-sized editor.
     setAutoFitPreferred(true);
 }
@@ -153,6 +142,40 @@ void BigCharWidget::setEditMode(EditMode mode)
 BigCharWidget::EditMode BigCharWidget::editMode() const noexcept
 {
     return _editMode;
+}
+
+void BigCharWidget::setActiveState(State* state)
+{
+    if (_state == state) {
+        return;
+    }
+
+    _state = state;
+    _lastStampedSubCell = QPoint(-1, -1);
+    _dropTargetCell = QPoint(-1, -1);
+    _commandMergeable = false;
+
+    if (state != nullptr) {
+        _tileProperties = state->getTileProperties();
+        _tileIndex = state->getTileIndex();
+        _charIndex = state->getCharIndexFromTileIndex(_tileIndex);
+        if (!state->isArbitraryTileLayout()) {
+            _editMode = PIXEL_PAINT_MODE;
+        }
+        _cursorPos = QPoint(
+            std::clamp(_cursorPos.x(), 0, std::max(0, 8 * _tileProperties.size.width() - 1)),
+            std::clamp(_cursorPos.y(), 0, std::max(0, 8 * _tileProperties.size.height() - 1)));
+        _cursorSubCell = QPoint(
+            std::clamp(_cursorSubCell.x(), 0, std::max(0, _tileProperties.size.width() - 1)),
+            std::clamp(_cursorSubCell.y(), 0, std::max(0, _tileProperties.size.height() - 1)));
+        zoomToFit();
+    } else {
+        _tileIndex = 0;
+        _charIndex = 0;
+        _editMode = PIXEL_PAINT_MODE;
+    }
+
+    update();
 }
 
 void BigCharWidget::onTileIndexUpdated(int tile_index)
@@ -240,6 +263,9 @@ void BigCharWidget::onFileLoaded()
 
 QSizeF BigCharWidget::contentSize() const
 {
+    if (_state == nullptr) {
+        return QSizeF();
+    }
     return QSizeF(
         static_cast<qreal>(8 * std::max(1, _tileProperties.size.width())),
         static_cast<qreal>(8 * std::max(1, _tileProperties.size.height())));
@@ -598,19 +624,6 @@ void BigCharWidget::keyPressEvent(QKeyEvent* event)
     }
 }
 
-void BigCharWidget::closeEvent(QCloseEvent* event)
-{
-    if (!maybeSave()) {
-        event->ignore();
-        return;
-    }
-
-    // Mark the owning DocumentSession as closing immediately so MainWindow
-    // excludes this subwindow before Qt's deferred WA_DeleteOnClose runs.
-    MainWindow::getInstance()->notifyEditorClosing(this);
-    event->accept();
-}
-
 void BigCharWidget::dragEnterEvent(QDragEnterEvent* event)
 {
     // Ignore non-char drags (e.g., OS file drops) so they bubble up to MainWindow.
@@ -881,39 +894,6 @@ std::optional<QPoint> BigCharWidget::subCellAt(const QPointF& pos) const
     }
     const QPoint pixel = clampedPixelAt(pos);
     return QPoint(pixel.x() / 8, pixel.y() / 8);
-}
-
-bool BigCharWidget::maybeSave()
-{
-    if (_state == nullptr || !_state->isModified()) {
-        return true;
-    }
-
-    QString doc_path = _state->getSavedFilename();
-    if (doc_path.isEmpty()) {
-        doc_path = _state->getLoadedFilename();
-    }
-    const QString doc_name = (!doc_path.isEmpty()
-                                 && doc_path != QLatin1String("untitled")
-                                 && !doc_path.startsWith(QLatin1String(":/")))
-        ? QFileInfo(doc_path).fileName()
-        : tr("(untitled)");
-
-    const QMessageBox::StandardButton button_choice = QMessageBox::warning(
-        this,
-        tr("Unsaved Changes"),
-        tr("'%1' has unsaved changes.\nDo you want to save your changes?").arg(doc_name),
-        QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
-
-    if (button_choice == QMessageBox::Save) {
-        // Pass _state.data() explicitly rather than relying on activeSubWindow() so
-        // closing a background MDI tab never saves the wrong project.
-        return MainWindow::getInstance()->saveDocument(_state.data());
-    }
-    if (button_choice == QMessageBox::Cancel) {
-        return false;
-    }
-    return true;
 }
 
 void BigCharWidget::paintPixel(int pixel_x, int pixel_y, int pen)
