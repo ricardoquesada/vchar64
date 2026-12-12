@@ -52,6 +52,7 @@ constexpr QLatin1StringView kLegacyCharsetZoomKey("UI/charsetZoom");
 constexpr QLatin1StringView kLegacyTilesetZoomKey("UI/tilesetZoom");
 constexpr QLatin1StringView kLegacyMapZoomKey("UI/mapZoom");
 constexpr QLatin1StringView kSnapZoomToPixelsKey("UI/snapZoomToPixels");
+constexpr QLatin1StringView kSavedLayoutsGroup("UI/layouts");
 
 // Clamps `zoom` to the camera range, mapping non-finite values to the default.
 [[nodiscard]] double SanitizeZoomFactor(double zoom)
@@ -339,4 +340,39 @@ void Preferences::setSnapZoomToPixels(bool enabled)
 bool Preferences::getSnapZoomToPixels() const
 {
     return _settings.value(kSnapZoomToPixelsKey, true).toBool();
+}
+
+QStringList Preferences::getSavedLayoutNames() const
+{
+    _settings.beginGroup(kSavedLayoutsGroup);
+    QStringList names = _settings.childKeys();
+    _settings.endGroup();
+    names.sort(Qt::CaseInsensitive);
+    return names;
+}
+
+void Preferences::saveNamedLayout(const QString& name, const QByteArray& state)
+{
+    const QString trimmed = name.trimmed();
+    if (trimmed.isEmpty()) {
+        return;
+    }
+    _settings.beginGroup(kSavedLayoutsGroup);
+    _settings.setValue(trimmed, state);
+    _settings.endGroup();
+}
+
+QByteArray Preferences::getNamedLayout(const QString& name) const
+{
+    _settings.beginGroup(kSavedLayoutsGroup);
+    const QByteArray state = _settings.value(name).toByteArray();
+    _settings.endGroup();
+    return state;
+}
+
+void Preferences::deleteNamedLayout(const QString& name)
+{
+    _settings.beginGroup(kSavedLayoutsGroup);
+    _settings.remove(name);
+    _settings.endGroup();
 }

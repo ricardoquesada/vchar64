@@ -110,6 +110,15 @@ public:
     void setSnapZoomToPixels(bool enabled);
     [[nodiscard]] bool getSnapZoomToPixels() const;
 
+    /** @brief Returns sorted names of user-saved dock layouts stored in `QSettings`. */
+    [[nodiscard]] QStringList getSavedLayoutNames() const;
+    /** @brief Saves a `QMainWindow::saveState()` blob under `name`. */
+    void saveNamedLayout(const QString& name, const QByteArray& state);
+    /** @brief Loads the `QMainWindow::saveState()` blob saved under `name` (empty if absent). */
+    [[nodiscard]] QByteArray getNamedLayout(const QString& name) const;
+    /** @brief Deletes the saved layout `name` from `QSettings`. */
+    void deleteNamedLayout(const QString& name);
+
 signals:
     void gridColorChanged(const QColor& color);
     /** @brief Emitted by `setSnapZoomToPixels()` when the value actually changes. */
@@ -119,6 +128,6 @@ private:
     Preferences();
     ~Preferences() override;
 
-    QSettings _settings;
+    mutable QSettings _settings;
     int _palette = 0;
 };
