@@ -117,6 +117,7 @@ set(VCHAR64_UI_SOURCES
     palettewidget.cpp palettewidget.h
     preferences.cpp preferences.h
     preferencesdialog.cpp preferencesdialog.h
+    scrollareazoomcontroller.cpp scrollareazoomcontroller.h
     selectcolordialog.cpp selectcolordialog.h
     serverconnectdialog.cpp serverconnectdialog.h
     tilepropertiesdialog.cpp tilepropertiesdialog.h
@@ -124,6 +125,9 @@ set(VCHAR64_UI_SOURCES
     updatedialog.cpp updatedialog.h
     utils.cpp utils.h
     vchar64application.cpp vchar64application.h
+    viewportcanvas.cpp viewportcanvas.h
+    viewportnavigator.cpp viewportnavigator.h
+    zoomableview.h
 )
 
 set(UI_FORMS

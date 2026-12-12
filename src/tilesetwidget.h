@@ -22,24 +22,28 @@ limitations under the License.
 #pragma once
 
 #include <memory>
+#include <optional>
 
 #include <QImage>
 #include <QPoint>
+#include <QPointF>
 #include <QPointer>
 #include <QSize>
 #include <QWidget>
 
 #include "core/tileatlascache.h"
 #include "state.h"
+#include "zoomableview.h"
 
 /**
  * @brief Displays all addressable tiles (`1..1,024`) of the active document in a zoomable grid.
  *
  * Uses `TileAtlasCache` to incrementally rasterize modified tiles into a contiguous
  * `QImage` sprite sheet and blits visible tiles in `paintEvent()` rather than invoking
- * per-pixel `QPainter` draws on every expose event.
+ * per-pixel `QPainter` draws on every expose event. Hosted inside a `QScrollArea`;
+ * pinch and `Cmd`+scroll zoom are routed through a `ScrollAreaZoomController`.
  */
-class TilesetWidget : public QWidget {
+class TilesetWidget : public QWidget, public ZoomableView {
     Q_OBJECT
 
 public:
@@ -49,7 +53,11 @@ public:
     /** @brief Populates `copyRange` (`CopyRange::TILES`) for the active tile or Shift-drag selection. */
     void getSelectionRange(State::CopyRange* copyRange) const;
     void enableGrid(bool enabled);
-    void setZoomLevel(int zoomLevel);
+    [[nodiscard]] qreal zoomFactor() const override { return _zoomLevel; }
+    /** @brief Clamps to `ScrollAreaZoomController` browser limits and compensates scrollbars around `anchorPx`. */
+    void setZoomFactor(qreal zoom, std::optional<QPointF> anchorPx) override;
+    /** @brief Fits the tile sheet width to the scroll-area viewport width. */
+    void zoomToFit() override;
     /** @brief Renders the full tileset sheet at 1:1 pixel scale via `DocumentImageRenderer::renderTileset()`. */
     [[nodiscard]] std::unique_ptr<QImage> renderToQImage();
 
@@ -68,15 +76,14 @@ public slots:
     void onFileLoaded();
 
 signals:
-    /** @brief Emitted on Ctrl/Cmd+Wheel (`+1` zoom in, `-1` zoom out). */
-    void zoomStepRequested(int delta);
+    /** @brief Emitted after the magnification changes (logical px per C64 px). */
+    void zoomChanged(qreal zoom);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
-    void wheelEvent(QWheelEvent* event) override;
     [[nodiscard]] QSize sizeHint() const override;
 
     void paintFocus(QPainter& painter);

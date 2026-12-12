@@ -37,13 +37,13 @@ limitations under the License.
 #include <QPixmap>
 #include <QPointF>
 #include <QString>
-#include <QWheelEvent>
 #include <QtEndian>
 
 #include "bigcharwidget.h"
 #include "core/indexformat.h"
 #include "mainwindow.h"
 #include "preferences.h"
+#include "scrollareazoomcontroller.h"
 #include "state.h"
 
 namespace {
@@ -51,7 +51,8 @@ namespace {
 constexpr int kColumns = 32;
 constexpr int kDefaultCharCount = 256;
 constexpr int kOffset = 2;
-constexpr qreal kBaseZoomLevel = 2.0;
+// Zoom changes smaller than this are treated as no-ops.
+constexpr qreal kZoomEpsilon = 1e-9;
 
 // Computes a signed rectangular selection size spanning from `cursor_pos` to `target_cell`,
 // inclusive of `cursor_pos`, clamped within the `kColumns x row_count` charset grid.
@@ -78,7 +79,6 @@ constexpr qreal kBaseZoomLevel = 2.0;
 
 CharsetWidget::CharsetWidget(QWidget* parent)
     : QWidget(parent)
-    , _zoomLevel(kBaseZoomLevel)
 {
     updateGeometryMetrics();
     setMouseTracking(true);
@@ -126,6 +126,31 @@ void CharsetWidget::getSelectionRange(State::CopyRange* copy_range) const
 int CharsetWidget::getCursorPos() const noexcept
 {
     return _cursorPos.y() * kColumns + _cursorPos.x();
+}
+
+void CharsetWidget::setZoomFactor(qreal zoom, std::optional<QPointF> anchor_px)
+{
+    const std::optional<qreal> clamped_zoom = ScrollAreaZoomController::clampBrowserZoom(zoom);
+    if (!clamped_zoom.has_value() || std::abs(*clamped_zoom - _zoomLevel) < kZoomEpsilon) {
+        return;
+    }
+
+    const qreal new_zoom = *clamped_zoom;
+    ScrollAreaZoomController::rescaleAnchored(this, _zoomLevel, new_zoom, anchor_px, [this, new_zoom]() {
+        _zoomLevel = new_zoom;
+        updateGeometryMetrics();
+        update();
+    });
+    emit zoomChanged(_zoomLevel);
+}
+
+void CharsetWidget::zoomToFit()
+{
+    const std::optional<qreal> fit_zoom = ScrollAreaZoomController::fitWidthZoom(
+        this, static_cast<qreal>(kColumns * 8 + kOffset));
+    if (fit_zoom.has_value()) {
+        setZoomFactor(*fit_zoom, std::nullopt);
+    }
 }
 
 void CharsetWidget::setActiveState(State* state)
@@ -217,13 +242,6 @@ void CharsetWidget::enableGrid(bool enabled)
     }
 }
 
-void CharsetWidget::setZoomLevel(int zoom_level)
-{
-    _zoomLevel = static_cast<qreal>(std::max(1, zoom_level)) * kBaseZoomLevel / 100.0;
-    updateGeometryMetrics();
-    update();
-}
-
 void CharsetWidget::paintEvent(QPaintEvent* event)
 {
     QPainter painter(this);
@@ -251,7 +269,7 @@ void CharsetWidget::paintEvent(QPaintEvent* event)
         QPen grid_pen = painter.pen();
         grid_pen.setColor(Preferences::getInstance().getGridColor());
         grid_pen.setStyle(Qt::DashLine);
-        grid_pen.setWidthF(1.0 / _zoomLevel);
+        grid_pen.setCosmetic(true);
         painter.setPen(grid_pen);
 
         for (int row = 0; row <= rows; ++row) {
@@ -272,7 +290,7 @@ void CharsetWidget::paintEvent(QPaintEvent* event)
         QPen divider_pen;
         divider_pen.setColor(QColor(220, 220, 220, 180));
         divider_pen.setStyle(Qt::SolidLine);
-        divider_pen.setWidthF(1.0 / _zoomLevel);
+        divider_pen.setCosmetic(true);
         painter.setPen(divider_pen);
 
         for (const int row : { 2, 4, 6 }) {
@@ -285,7 +303,8 @@ void CharsetWidget::paintEvent(QPaintEvent* event)
 
     QPen selection_pen;
     selection_pen.setColor({ 149, 195, 244, 255 });
-    selection_pen.setWidthF(2.0 / _zoomLevel);
+    selection_pen.setWidthF(2.0);
+    selection_pen.setCosmetic(true);
     selection_pen.setStyle(Qt::PenStyle::SolidLine);
     painter.setPen(selection_pen);
 
@@ -475,17 +494,6 @@ void CharsetWidget::keyPressEvent(QKeyEvent* event)
     update();
 }
 
-void CharsetWidget::wheelEvent(QWheelEvent* event)
-{
-    if ((event->modifiers() & Qt::ControlModifier) != 0 && event->angleDelta().y() != 0) {
-        emit zoomStepRequested((event->angleDelta().y() > 0) ? 1 : -1);
-        event->accept();
-        return;
-    }
-
-    QWidget::wheelEvent(event);
-}
-
 QSize CharsetWidget::sizeHint() const
 {
     return _sizeHint;
@@ -513,7 +521,8 @@ void CharsetWidget::paintFocus(QPainter& painter)
     const int rows = rowCount();
     QPen focus_pen;
     focus_pen.setColor({ 149, 195, 244, 255 });
-    focus_pen.setWidthF(3.0 / _zoomLevel);
+    focus_pen.setWidthF(3.0);
+    focus_pen.setCosmetic(true);
     focus_pen.setStyle(Qt::PenStyle::SolidLine);
     painter.setPen(focus_pen);
 

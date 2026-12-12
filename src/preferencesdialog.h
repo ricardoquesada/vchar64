@@ -32,6 +32,7 @@ public:
 
 private slots:
     void onSelectColor();
+    void onSnapZoomToPixels(bool checked);
     void onStartUpFiles(bool checked);
     void onAutoCheckUpdates(bool checked);
     void onUpdateNow();

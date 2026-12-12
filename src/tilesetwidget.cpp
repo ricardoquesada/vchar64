@@ -31,12 +31,12 @@ limitations under the License.
 #include <QPointF>
 #include <QRectF>
 #include <QString>
-#include <QWheelEvent>
 
 #include "core/documentimagerenderer.h"
 #include "core/indexformat.h"
 #include "mainwindow.h"
 #include "preferences.h"
+#include "scrollareazoomcontroller.h"
 #include "state.h"
 
 namespace {
@@ -44,7 +44,8 @@ namespace {
 constexpr int kColumns = 32;
 constexpr int kRows = 8;
 constexpr int kOffset = 2;
-constexpr qreal kBaseZoomLevel = 2.0;
+// Zoom changes smaller than this are treated as no-ops.
+constexpr qreal kZoomEpsilon = 1e-9;
 
 // Formats status-bar text for a tileset cell, e.g. "x: 1, y: 0 | Tile: 17 ($11)".
 // Cells beyond the last valid tile (a partially filled final row) show coordinates only.
@@ -89,7 +90,6 @@ TilesetWidget::TilesetWidget(QWidget* parent)
     , _tileColumns(kColumns)
     , _rows(kRows)
     , _tileRows(kRows)
-    , _zoomLevel(kBaseZoomLevel)
 {
     updateGeometryMetrics();
     setMouseTracking(true);
@@ -146,11 +146,29 @@ void TilesetWidget::enableGrid(bool enabled)
     }
 }
 
-void TilesetWidget::setZoomLevel(int zoom_level)
+void TilesetWidget::setZoomFactor(qreal zoom, std::optional<QPointF> anchor_px)
 {
-    _zoomLevel = static_cast<qreal>(std::max(1, zoom_level)) * kBaseZoomLevel / 100.0;
-    updateGeometryMetrics();
-    update();
+    const std::optional<qreal> clamped_zoom = ScrollAreaZoomController::clampBrowserZoom(zoom);
+    if (!clamped_zoom.has_value() || std::abs(*clamped_zoom - _zoomLevel) < kZoomEpsilon) {
+        return;
+    }
+
+    const qreal new_zoom = *clamped_zoom;
+    ScrollAreaZoomController::rescaleAnchored(this, _zoomLevel, new_zoom, anchor_px, [this, new_zoom]() {
+        _zoomLevel = new_zoom;
+        updateGeometryMetrics();
+        update();
+    });
+    emit zoomChanged(_zoomLevel);
+}
+
+void TilesetWidget::zoomToFit()
+{
+    const std::optional<qreal> fit_zoom = ScrollAreaZoomController::fitWidthZoom(
+        this, static_cast<qreal>(_columns * 8 + kOffset * 2));
+    if (fit_zoom.has_value()) {
+        setZoomFactor(*fit_zoom, std::nullopt);
+    }
 }
 
 std::unique_ptr<QImage> TilesetWidget::renderToQImage()
@@ -340,7 +358,7 @@ void TilesetWidget::paintEvent(QPaintEvent* event)
         QPen grid_pen = painter.pen();
         grid_pen.setColor(Preferences::getInstance().getGridColor());
         grid_pen.setStyle(Qt::DashLine);
-        grid_pen.setWidthF(1.0 / _zoomLevel);
+        grid_pen.setCosmetic(true);
         painter.setPen(grid_pen);
 
         for (int row = 0; row <= _tileRows; ++row) {
@@ -502,17 +520,6 @@ void TilesetWidget::keyPressEvent(QKeyEvent* event)
     update();
 }
 
-void TilesetWidget::wheelEvent(QWheelEvent* event)
-{
-    if ((event->modifiers() & Qt::ControlModifier) != 0 && event->angleDelta().y() != 0) {
-        emit zoomStepRequested((event->angleDelta().y() > 0) ? 1 : -1);
-        event->accept();
-        return;
-    }
-
-    QWidget::wheelEvent(event);
-}
-
 QSize TilesetWidget::sizeHint() const
 {
     return _sizeHint;
@@ -526,7 +533,8 @@ void TilesetWidget::paintFocus(QPainter& painter)
 
     QPen focus_pen;
     focus_pen.setColor({ 149, 195, 244, 255 });
-    focus_pen.setWidthF(3.0 / _zoomLevel);
+    focus_pen.setWidthF(3.0);
+    focus_pen.setCosmetic(true);
     focus_pen.setStyle(Qt::PenStyle::SolidLine);
     painter.setPen(focus_pen);
 
@@ -548,7 +556,8 @@ void TilesetWidget::paintSelectedTile(QPainter& painter)
     const int tile_height = std::max(1, tile_properties.size.height());
 
     QPen selection_pen;
-    selection_pen.setWidthF(2.0 / _zoomLevel);
+    selection_pen.setWidthF(2.0);
+    selection_pen.setCosmetic(true);
     selection_pen.setColor({ 149, 195, 244, 255 });
     selection_pen.setStyle(Qt::PenStyle::SolidLine);
     painter.setPen(selection_pen);

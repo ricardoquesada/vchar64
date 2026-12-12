@@ -22,16 +22,21 @@ limitations under the License.
 #pragma once
 
 #include <memory>
+#include <optional>
 
+#include <QHash>
 #include <QImage>
 #include <QPoint>
+#include <QPointF>
 #include <QPointer>
 #include <QRect>
+#include <QRectF>
 #include <QSize>
-#include <QWidget>
+#include <QSizeF>
 
 #include "core/tileatlascache.h"
 #include "state.h"
+#include "viewportcanvas.h"
 
 QT_BEGIN_NAMESPACE
 class QImage;
@@ -42,10 +47,11 @@ QT_END_NAMESPACE
  *
  * Binds exclusively to the active document via `ActiveDocumentRelay`, synchronizes
  * a private `TileAtlasCache` in `O(dirty_tiles)`, and restricts `paintEvent()` tile
- * blits and grid lines to the exposed `QScrollArea` viewport (`O(visible_cells)` even
- * on `4096 x 4096` maps).
+ * blits and grid lines to the exposed viewport (`O(visible_cells)` even on
+ * `4096 x 4096` maps). Pan and zoom come from `ViewportCanvas` (free camera with
+ * trackpad gestures); each open document remembers its own camera position.
  */
-class MapWidget : public QWidget {
+class MapWidget : public ViewportCanvas {
     Q_OBJECT
 
 public:
@@ -61,7 +67,6 @@ public:
     void enableGrid(bool enabled);
     void setMode(MapMode mode);
     [[nodiscard]] MapMode getMode() const noexcept { return _mode; }
-    void setZoomLevel(int zoomLevel);
 
     /** @brief Returns the normalized map cell rectangle covered by the current cursor or selection. */
     [[nodiscard]] QRect selectedCellRect() const noexcept;
@@ -92,36 +97,42 @@ public slots:
     void onFileLoaded();
 
 signals:
-    /** @brief Emitted on Ctrl/Cmd+Wheel (`+1` zoom in, `-1` zoom out). */
-    void zoomStepRequested(int delta);
+    /** @brief Emitted when the rectangular selection size changes; `QSize()` when nothing is selected. */
+    void selectionSizeChanged(QSize size);
 
 protected:
+    [[nodiscard]] QSizeF contentSize() const override;
     void paintEvent(QPaintEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
     void keyReleaseEvent(QKeyEvent* event) override;
-    void wheelEvent(QWheelEvent* event) override;
-    [[nodiscard]] QSize sizeHint() const override;
 
 private:
-    void updateGeometryMetrics();
-    [[nodiscard]] QPoint mapMousePositionToCell(const QPoint& pos) const noexcept;
+    /** @brief Map cell under `pos`, or `std::nullopt` over the desk area outside the map. */
+    [[nodiscard]] std::optional<QPoint> cellAt(const QPointF& pos) const;
+    /** @brief Map cell under `pos`, clamped to the map edges (drag continuation). */
+    [[nodiscard]] QPoint clampedCellAt(const QPointF& pos) const;
+    /** @brief Content-space (C64 px) rectangle of map cell `cell`. */
+    [[nodiscard]] QRectF cellContentRect(const QPoint& cell) const;
+    /** @brief Emits `selectionSizeChanged()` if the visible selection size differs from the last report. */
+    void reportSelectionSize();
 
     QPointer<State> _activeState;
     TileAtlasCache _atlasCache;
     QImage _bitmapViewportBuffer;
+    // Per-document camera memory so switching documents restores each view.
+    QHash<const State*, CameraState> _cameraMemory;
 
     bool _displayGrid = false;
-    QSize _sizeHint { 640, 400 };
     bool _selecting = false;
     QSize _selectingSize { 1, 1 };
+    QSize _reportedSelectionSize;
     QPoint _cursorPos { 0, 0 };
     QSize _mapSize { 40, 25 };
     QSize _tileSize { 1, 1 };
     MapMode _mode = SELECT_MODE;
     bool _commandMergeable = false;
-    qreal _zoomLevel = 2.0;
     int _altValue = -1;
 };

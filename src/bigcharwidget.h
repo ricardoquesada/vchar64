@@ -21,12 +21,16 @@ limitations under the License.
 
 #pragma once
 
+#include <optional>
+
 #include <QPoint>
+#include <QPointF>
 #include <QPointer>
 #include <QSize>
-#include <QWidget>
+#include <QSizeF>
 
 #include "state.h"
+#include "viewportcanvas.h"
 
 QT_BEGIN_NAMESPACE
 class QDragEnterEvent;
@@ -42,8 +46,10 @@ QT_END_NAMESPACE
  * Holds a non-owning reference to its document `State` (owned via RAII inside
  * `MainWindow::DocumentSession`). Supports both pixel bitmap painting (`PIXEL_PAINT_MODE`)
  * and Arbitrary tile sub-character stamping/drag-and-drop (`TILE_COMPOSE_MODE`).
+ * Pan and zoom come from `ViewportCanvas`: the tile auto-fits the window until the
+ * user pinches, `Cmd`+scrolls, or pans, after which the view stays where they put it.
  */
-class BigCharWidget : public QWidget {
+class BigCharWidget : public ViewportCanvas {
     Q_OBJECT
 
 public:
@@ -83,25 +89,33 @@ public slots:
     void onFileLoaded();
 
 protected:
+    /** @brief The magnified tile in C64 pixels: `(8 * width) x (8 * height)`. */
+    [[nodiscard]] QSizeF contentSize() const override;
     void paintEvent(QPaintEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
     void leaveEvent(QEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
-    void resizeEvent(QResizeEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
     void dragEnterEvent(QDragEnterEvent* event) override;
     void dragMoveEvent(QDragMoveEvent* event) override;
     void dragLeaveEvent(QDragLeaveEvent* event) override;
     void dropEvent(QDropEvent* event) override;
 
+    // Content-space painters (run under the camera transform).
     void paintCursor(QPainter& painter);
     void paintComposeOverlay(QPainter& painter);
     void paintDropTarget(QPainter& painter);
     void paintSeparators(QPainter& painter);
     void paintFocus(QPainter& painter);
-    void recalculatePixelSize() noexcept;
+    /** @brief Screen-space `$XX` char badges, so their font stays readable at any zoom. */
+    void paintComposeBadges(QPainter& painter);
+
+    /** @brief C64 pixel under `pos`, clamped to the tile (drag continuation). */
+    [[nodiscard]] QPoint clampedPixelAt(const QPointF& pos) const;
+    /** @brief Tile sub-char cell under `pos`, or `std::nullopt` outside the tile. */
+    [[nodiscard]] std::optional<QPoint> subCellAt(const QPointF& pos) const;
 
     [[nodiscard]] bool maybeSave();
 
@@ -119,6 +133,5 @@ protected:
     State::TileProperties _tileProperties { { 1, 1 }, 1 };
     QPointer<State> _state; // non-owning; owned by MainWindow::DocumentSession
 
-    QSize _pixelSize { 32, 32 };
     bool _commandMergeable = false;
 };

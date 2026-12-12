@@ -40,6 +40,7 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
     ui->setupUi(this);
 
     connect(ui->toolButtonSelectColor, &QToolButton::clicked, this, &PreferencesDialog::onSelectColor);
+    connect(ui->checkBoxSnapZoom, &QCheckBox::toggled, this, &PreferencesDialog::onSnapZoomToPixels);
     connect(ui->pushButtonCheckNow, &QPushButton::clicked, this, &PreferencesDialog::onUpdateNow);
     connect(ui->checkBoxStartupFiles, &QCheckBox::toggled, this, &PreferencesDialog::onStartUpFiles);
     connect(ui->checkBoxAutoCheck, &QCheckBox::toggled, this, &PreferencesDialog::onAutoCheckUpdates);
@@ -50,6 +51,7 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
     connect(&updater, &AutoUpdater::updateCheckFinished, this, &PreferencesDialog::onUpdateCheckFinished);
 
     setGridColor(Preferences::getInstance().getGridColor());
+    ui->checkBoxSnapZoom->setChecked(Preferences::getInstance().getSnapZoomToPixels());
     ui->checkBoxStartupFiles->setChecked(Preferences::getInstance().getOpenLastFiles());
     ui->checkBoxAutoCheck->setChecked(Preferences::getInstance().getCheckUpdates());
 
@@ -75,6 +77,11 @@ void PreferencesDialog::onSelectColor()
     if (color.isValid()) {
         setGridColor(color);
     }
+}
+
+void PreferencesDialog::onSnapZoomToPixels(bool checked)
+{
+    Preferences::getInstance().setSnapZoomToPixels(checked);
 }
 
 void PreferencesDialog::onStartUpFiles(bool checked)

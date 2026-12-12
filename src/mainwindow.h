@@ -32,6 +32,7 @@ limitations under the License.
 #include <QMainWindow>
 #include <QMetaObject>
 #include <QPointer>
+#include <QSize>
 #include <QString>
 #include <QVector>
 
@@ -43,7 +44,6 @@ class QUndoView;
 class QLabel;
 class QMdiSubWindow;
 class QSpinBox;
-class QComboBox;
 class QTabBar;
 class QEvent;
 class QCloseEvent;
@@ -58,6 +58,7 @@ class MainWindow;
 class ActiveDocumentRelay;
 class BigCharWidget;
 class State;
+class ZoomableView;
 struct UpdateInfo;
 
 namespace vchar64 {
@@ -216,6 +217,10 @@ protected:
     void updateMenus();
     void updateUndoRedoActions(const State* state);
     void updateWindowModifiedFlag();
+    /** @brief Returns the last-focused canvas as a `ZoomableView`, falling back to the map. */
+    [[nodiscard]] ZoomableView* activeZoomableView() const;
+    /** @brief Refreshes the status-bar zoom label from `activeZoomableView()`. */
+    void updateZoomStatus();
 
     void closeEvent(QCloseEvent* event) override;
     /** @brief Accepts drags carrying at least one file `FileUtils::classifyDroppedFiles()` allows. */
@@ -307,6 +312,16 @@ private slots:
     void on_actionPrevious_Tile_triggered();
     void on_actionImportVICESnapshot_triggered();
     void on_actionReset_Layout_triggered();
+    /** @brief Zooms the last-focused canvas in by one 1.25x step. */
+    void on_actionZoom_In_triggered();
+    /** @brief Zooms the last-focused canvas out by one 1.25x step. */
+    void on_actionZoom_Out_triggered();
+    /** @brief Fits the last-focused canvas's content into its visible area. */
+    void on_actionZoom_To_Fit_triggered();
+    /** @brief Resets the last-focused canvas to one logical px per C64 px (100%). */
+    void on_actionZoom_Actual_Size_triggered();
+    /** @brief Shows `Selection: WxH` in the status bar for multi-cell map selections. */
+    void onMapSelectionSizeChanged(QSize selectionSize);
     void on_actionClose_triggered();
     void on_actionClose_All_triggered();
 
@@ -379,13 +394,13 @@ private:
     QLabel* _labelCharIdx = nullptr;
     QLabel* _labelTileIdx = nullptr;
     QLabel* _labelSelectedColor = nullptr;
+    QLabel* _labelSelection = nullptr; // Map selection size; hidden when nothing is selected.
+    QLabel* _labelZoom = nullptr; // Zoom of `activeZoomableView()`.
     QUndoView* _undoView = nullptr;
 
     QSpinBox* _spinBoxMapX = nullptr;
     QSpinBox* _spinBoxMapY = nullptr;
-    QComboBox* _comboBoxMapZoom = nullptr;
-    QComboBox* _comboBoxCharsetZoom = nullptr;
-    QComboBox* _comboBoxTilesetZoom = nullptr;
+    QSpinBox* _spinBoxTileIndex = nullptr; // Tileset dock toolbar; mirrors `State::getTileIndex()`.
     QWidget* _mapTabBarContainer = nullptr; // Holds `_mapTabBar` and '+'; hidden when `getMapCount() <= 1`.
     QTabBar* _mapTabBar = nullptr; // In-dock tab strip for switching between project maps.
 

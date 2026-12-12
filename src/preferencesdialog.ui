@@ -70,6 +70,13 @@
         </item>
        </layout>
       </item>
+      <item>
+       <widget class="QCheckBox" name="checkBoxSnapZoom">
+        <property name="text">
+         <string>Snap zoom to whole pixels</string>
+        </property>
+       </widget>
+      </item>
      </layout>
     </widget>
    </item>
@@ -154,6 +161,7 @@
  <tabstops>
   <tabstop>checkBoxStartupFiles</tabstop>
   <tabstop>toolButtonSelectColor</tabstop>
+  <tabstop>checkBoxSnapZoom</tabstop>
   <tabstop>checkBoxAutoCheck</tabstop>
   <tabstop>pushButtonCheckNow</tabstop>
  </tabstops>

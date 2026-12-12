@@ -22,6 +22,7 @@ limitations under the License.
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <optional>
 
 #include <QByteArray>
 #include <QColor>
@@ -35,8 +36,8 @@ limitations under the License.
 #include <QPointF>
 #include <QRect>
 #include <QRectF>
+#include <QSizeF>
 #include <QString>
-#include <QWheelEvent>
 
 #include "core/documentimagerenderer.h"
 #include "core/indexformat.h"
@@ -48,7 +49,6 @@ limitations under the License.
 
 namespace {
 
-constexpr qreal kBaseZoomLevel = 2.0;
 constexpr int kOffset = 0;
 
 // Formats status-bar text for a map cell, e.g. "x: 12, y: 5 | Tile: 17 ($11)",
@@ -148,10 +148,8 @@ constexpr int kOffset = 0;
 } // namespace
 
 MapWidget::MapWidget(QWidget* parent)
-    : QWidget(parent)
+    : ViewportCanvas(parent)
 {
-    updateGeometryMetrics();
-    setMouseTracking(true);
     setCursor(Qt::ArrowCursor);
 }
 
@@ -185,13 +183,7 @@ void MapWidget::setMode(MapMode mode)
         setCursor(Qt::ArrowCursor);
         break;
     }
-}
-
-void MapWidget::setZoomLevel(int zoom_level)
-{
-    _zoomLevel = static_cast<qreal>(std::max(1, zoom_level)) * kBaseZoomLevel / 100.0;
-    updateGeometryMetrics();
-    update();
+    reportSelectionSize();
 }
 
 QRect MapWidget::selectedCellRect() const noexcept
@@ -248,6 +240,11 @@ void MapWidget::setActiveState(State* state)
         return;
     }
 
+    // Remember the outgoing document's camera so switching back restores it.
+    if (const State* const previous_state = _activeState.data()) {
+        _cameraMemory.insert(previous_state, cameraState());
+    }
+
     _activeState = state;
     _atlasCache.markAllDirty();
     _commandMergeable = false;
@@ -263,9 +260,22 @@ void MapWidget::setActiveState(State* state)
             _selecting = false;
             _selectingSize = { 1, 1 };
         }
-        updateGeometryMetrics();
+
+        const auto remembered_camera = _cameraMemory.constFind(state);
+        if (remembered_camera != _cameraMemory.constEnd()) {
+            setCameraState(*remembered_camera);
+        } else {
+            // Prune the entry when the document closes; the key is only compared,
+            // never dereferenced, so a dangling pointer value is harmless here.
+            connect(state, &QObject::destroyed, this, [this, state]() {
+                _cameraMemory.remove(state);
+            });
+            notifyContentSizeChanged();
+            centerContent();
+        }
     }
 
+    reportSelectionSize();
     update();
 }
 
@@ -278,7 +288,7 @@ void MapWidget::onTilePropertiesUpdated()
 
     _tileSize = state->getTileProperties().size;
     _atlasCache.markAllDirty();
-    updateGeometryMetrics();
+    notifyContentSizeChanged();
     update();
 }
 
@@ -307,7 +317,8 @@ void MapWidget::onMapSizeUpdated()
         _selecting = false;
         _selectingSize = { 1, 1 };
     }
-    updateGeometryMetrics();
+    notifyContentSizeChanged();
+    reportSelectionSize();
     update();
 }
 
@@ -320,6 +331,7 @@ void MapWidget::onMapIndexUpdated(int map_index)
     _altValue = -1;
     _selecting = false;
     _selectingSize = { 1, 1 };
+    reportSelectionSize();
     update();
 }
 
@@ -390,13 +402,20 @@ void MapWidget::onFileLoaded()
     onMapSizeUpdated();
 }
 
+QSizeF MapWidget::contentSize() const
+{
+    if (_activeState == nullptr) {
+        return QSizeF();
+    }
+    return QSizeF(
+        static_cast<qreal>(_mapSize.width() * std::max(1, _tileSize.width()) * 8),
+        static_cast<qreal>(_mapSize.height() * std::max(1, _tileSize.height()) * 8));
+}
+
 void MapWidget::paintEvent(QPaintEvent* event)
 {
     QPainter painter(this);
-
-    // Fill the exposed device-coordinate rectangle before applying zoom scaling
-    // so zoomed-out views (_zoomLevel < 1.0) clear the entire viewport cleanly.
-    painter.fillRect(event->rect(), QWidget::palette().color(QWidget::backgroundRole()));
+    paintBackdrop(painter, event->rect());
 
     State* state = _activeState.data();
     if (state == nullptr) {
@@ -419,12 +438,11 @@ void MapWidget::paintEvent(QPaintEvent* event)
     const int tile_pixel_width = tile_width * 8;
     const int tile_pixel_height = tile_height * 8;
 
-    painter.scale(_zoomLevel, _zoomLevel);
+    // Apply the camera transform, then clip both tile blits and grid lines to the
+    // exposed content-space bounds.
+    const QRectF exposed_logical = beginContentPaint(painter, event->rect());
     painter.setBrush(QColor(0, 0, 0));
     painter.setPen(Qt::NoPen);
-
-    // Compute visible logical coordinate bounds and clip both tile blits and grid lines.
-    const QRectF exposed_logical = painter.transform().inverted().mapRect(QRectF(event->rect()));
 
     const int start_col = std::clamp(
         static_cast<int>(std::floor(exposed_logical.left() / static_cast<qreal>(tile_pixel_width))),
@@ -514,8 +532,8 @@ void MapWidget::paintEvent(QPaintEvent* event)
     if (_displayGrid) {
         QPen grid_pen(Preferences::getInstance().getGridColor());
         grid_pen.setStyle(Qt::DashLine);
-        // Compensate for painter.scale(_zoomLevel, _zoomLevel) so grid lines remain 1 device pixel wide.
-        grid_pen.setWidthF(1.0 / _zoomLevel);
+        // Cosmetic pens stay 1 device pixel wide regardless of the camera zoom.
+        grid_pen.setCosmetic(true);
         painter.setPen(grid_pen);
 
         const qreal line_start_x = static_cast<qreal>(start_col * tile_pixel_width + kOffset);
@@ -535,7 +553,8 @@ void MapWidget::paintEvent(QPaintEvent* event)
 
     QPen cursor_pen;
     cursor_pen.setColor({ 149, 195, 244, 255 });
-    cursor_pen.setWidthF((hasFocus() ? 3.0 : 1.0) / _zoomLevel);
+    cursor_pen.setWidthF(hasFocus() ? 3.0 : 1.0);
+    cursor_pen.setCosmetic(true);
     cursor_pen.setStyle(Qt::SolidLine);
     painter.setPen(cursor_pen);
 
@@ -569,7 +588,13 @@ void MapWidget::mousePressEvent(QMouseEvent* event)
         return;
     }
 
-    const QPoint cell = mapMousePositionToCell(event->pos());
+    // Clicks on the desk area around the map (reachable through overscroll) must
+    // never paint, fill, or move the cursor to an edge cell.
+    const std::optional<QPoint> pressed_cell = cellAt(event->position());
+    if (!pressed_cell.has_value()) {
+        return;
+    }
+    const QPoint cell = *pressed_cell;
 
     if ((event->button() == Qt::LeftButton && _mode == SELECT_MODE)
         || event->button() == Qt::RightButton) {
@@ -584,6 +609,7 @@ void MapWidget::mousePressEvent(QMouseEvent* event)
             _cursorPos = cell;
             state->setTileIndex(state->getTileIndexFromMap(_cursorPos));
         }
+        reportSelectionSize();
         update();
     } else if (event->button() == Qt::LeftButton && _mode == PAINT_MODE) {
         _cursorPos = cell;
@@ -604,17 +630,21 @@ void MapWidget::mouseMoveEvent(QMouseEvent* event)
         return;
     }
 
-    const QPoint cell = mapMousePositionToCell(event->pos());
-
     if (event->buttons() == Qt::NoButton) {
-        MainWindow::getInstance()->showMessageOnStatusBar(MapCellStatusMessage(*state, cell));
+        const std::optional<QPoint> hovered_cell = cellAt(event->position());
+        if (hovered_cell.has_value()) {
+            MainWindow::getInstance()->showMessageOnStatusBar(MapCellStatusMessage(*state, *hovered_cell));
+        }
         return;
     }
+
+    const QPoint cell = clampedCellAt(event->position());
 
     if ((event->buttons() == Qt::LeftButton && _mode == SELECT_MODE)
         || event->buttons() == Qt::RightButton) {
         _selectingSize = ComputeDragSelectionSize(_cursorPos, cell, _mapSize);
         _selecting = true;
+        reportSelectionSize();
         update();
     } else if (event->buttons() == Qt::LeftButton && _mode == PAINT_MODE) {
         _cursorPos = cell;
@@ -748,6 +778,8 @@ void MapWidget::keyPressEvent(QKeyEvent* event)
     }
 
     if (_cursorPos != old_cursor_pos || _selecting != old_selecting || _selectingSize != old_selecting_size) {
+        ensureContentVisible(cellContentRect(_cursorPos));
+        reportSelectionSize();
         update();
     }
 
@@ -769,54 +801,52 @@ void MapWidget::keyReleaseEvent(QKeyEvent* event)
             _cursorPos = QPoint(
                 std::clamp(_cursorPos.x(), 0, std::max(0, _mapSize.width() - 1)),
                 std::clamp(_cursorPos.y(), 0, std::max(0, _mapSize.height() - 1)));
+            ensureContentVisible(cellContentRect(_cursorPos));
         }
         _altValue = -1;
     }
 }
 
-void MapWidget::wheelEvent(QWheelEvent* event)
+std::optional<QPoint> MapWidget::cellAt(const QPointF& pos) const
 {
-    if ((event->modifiers() & Qt::ControlModifier) != 0 && event->angleDelta().y() != 0) {
-        emit zoomStepRequested((event->angleDelta().y() > 0) ? 1 : -1);
-        event->accept();
-        return;
+    if (!isInsideContent(pos)) {
+        return std::nullopt;
     }
-
-    QWidget::wheelEvent(event);
+    return clampedCellAt(pos);
 }
 
-QSize MapWidget::sizeHint() const
+QPoint MapWidget::clampedCellAt(const QPointF& pos) const
 {
-    return _sizeHint;
-}
-
-void MapWidget::updateGeometryMetrics()
-{
-    const qreal width_px = static_cast<qreal>(_mapSize.width())
-        * static_cast<qreal>(_tileSize.width())
-        * _zoomLevel * 8.0;
-    const qreal height_px = static_cast<qreal>(_mapSize.height())
-        * static_cast<qreal>(_tileSize.height())
-        * _zoomLevel * 8.0;
-
-    _sizeHint = QSize(
-        std::max(1, static_cast<int>(std::ceil(width_px))),
-        std::max(1, static_cast<int>(std::ceil(height_px))));
-    setMinimumSize(_sizeHint);
-}
-
-QPoint MapWidget::mapMousePositionToCell(const QPoint& pos) const noexcept
-{
-    const qreal safe_zoom = (_zoomLevel > 0.0) ? _zoomLevel : 1.0;
+    const QPointF content_point = contentPointAt(pos);
     const qreal tile_pixel_width = static_cast<qreal>(std::max(1, _tileSize.width())) * 8.0;
     const qreal tile_pixel_height = static_cast<qreal>(std::max(1, _tileSize.height())) * 8.0;
 
-    const int raw_col = static_cast<int>(
-        std::floor((static_cast<qreal>(pos.x() - kOffset) / safe_zoom) / tile_pixel_width));
-    const int raw_row = static_cast<int>(
-        std::floor((static_cast<qreal>(pos.y() - kOffset) / safe_zoom) / tile_pixel_height));
+    const int raw_col = static_cast<int>(std::floor((content_point.x() - kOffset) / tile_pixel_width));
+    const int raw_row = static_cast<int>(std::floor((content_point.y() - kOffset) / tile_pixel_height));
 
     return QPoint(
         std::clamp(raw_col, 0, std::max(0, _mapSize.width() - 1)),
         std::clamp(raw_row, 0, std::max(0, _mapSize.height() - 1)));
+}
+
+QRectF MapWidget::cellContentRect(const QPoint& cell) const
+{
+    const qreal tile_pixel_width = static_cast<qreal>(std::max(1, _tileSize.width())) * 8.0;
+    const qreal tile_pixel_height = static_cast<qreal>(std::max(1, _tileSize.height())) * 8.0;
+    return QRectF(
+        static_cast<qreal>(cell.x()) * tile_pixel_width + kOffset,
+        static_cast<qreal>(cell.y()) * tile_pixel_height + kOffset,
+        tile_pixel_width,
+        tile_pixel_height);
+}
+
+void MapWidget::reportSelectionSize()
+{
+    // A 1x1 "selection" is just the cursor; report it as no selection.
+    const QSize selection_size = _selecting ? selectedCellRect().size() : QSize();
+    if (selection_size == _reportedSelectionSize) {
+        return;
+    }
+    _reportedSelectionSize = selection_size;
+    emit selectionSizeChanged(selection_size);
 }

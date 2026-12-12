@@ -96,15 +96,24 @@ public:
     void setMapGridVisible(bool visible);
     [[nodiscard]] bool getMapGridVisible() const;
 
-    void setCharsetZoom(int zoom);
-    [[nodiscard]] int getCharsetZoom() const;
-    void setTilesetZoom(int zoom);
-    [[nodiscard]] int getTilesetZoom() const;
-    void setMapZoom(int zoom);
-    [[nodiscard]] int getMapZoom() const;
+    /** @brief Charset dock magnification (logical px per C64 px); migrates legacy `UI/charsetZoom` percentages. */
+    void setCharsetZoomFactor(double zoom);
+    [[nodiscard]] double getCharsetZoomFactor() const;
+    /** @brief Tileset dock magnification (logical px per C64 px); migrates legacy `UI/tilesetZoom` percentages. */
+    void setTilesetZoomFactor(double zoom);
+    [[nodiscard]] double getTilesetZoomFactor() const;
+    /** @brief Map canvas magnification (logical px per C64 px); migrates legacy `UI/mapZoom` percentages. */
+    void setMapZoomFactor(double zoom);
+    [[nodiscard]] double getMapZoomFactor() const;
+
+    /** @brief Whether zoom snaps to whole device pixels after a gesture ends (default `true`). */
+    void setSnapZoomToPixels(bool enabled);
+    [[nodiscard]] bool getSnapZoomToPixels() const;
 
 signals:
     void gridColorChanged(const QColor& color);
+    /** @brief Emitted by `setSnapZoomToPixels()` when the value actually changes. */
+    void snapZoomToPixelsChanged(bool enabled);
 
 private:
     Preferences();

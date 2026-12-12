@@ -6,8 +6,8 @@
    <rect>
     <x>0</x>
     <y>0</y>
-    <width>566</width>
-    <height>621</height>
+    <width>1280</width>
+    <height>800</height>
    </rect>
   </property>
   <property name="focusPolicy">
@@ -158,6 +158,11 @@
     <property name="title">
      <string>View</string>
     </property>
+    <addaction name="actionZoom_In"/>
+    <addaction name="actionZoom_Out"/>
+    <addaction name="actionZoom_To_Fit"/>
+    <addaction name="actionZoom_Actual_Size"/>
+    <addaction name="separator"/>
     <addaction name="actionReset_Layout"/>
    </widget>
    <widget class="QMenu" name="menuColors">
@@ -438,51 +443,6 @@
     </layout>
    </widget>
   </widget>
-  <widget class="QDockWidget" name="dockWidget_tileIndex">
-   <property name="windowTitle">
-    <string>Tile Index</string>
-   </property>
-   <attribute name="dockWidgetArea">
-    <number>2</number>
-   </attribute>
-   <widget class="QWidget" name="dockWidgetContents_tileIndex">
-    <layout class="QHBoxLayout" name="horizontalLayout">
-     <item>
-      <widget class="QLabel" name="label_tileIndex">
-       <property name="text">
-        <string>Tile Index</string>
-       </property>
-       <property name="buddy">
-        <cstring>spinBox_tileIndex</cstring>
-       </property>
-      </widget>
-     </item>
-     <item>
-      <spacer name="horizontalSpacer">
-       <property name="orientation">
-        <enum>Qt::Orientation::Horizontal</enum>
-       </property>
-       <property name="sizeHint" stdset="0">
-        <size>
-         <width>0</width>
-         <height>0</height>
-        </size>
-       </property>
-      </spacer>
-     </item>
-     <item>
-      <widget class="QSpinBox" name="spinBox_tileIndex">
-       <property name="maximum">
-        <number>255</number>
-       </property>
-       <property name="displayIntegerBase">
-        <number>10</number>
-       </property>
-      </widget>
-     </item>
-    </layout>
-   </widget>
-  </widget>
   <widget class="QDockWidget" name="dockWidget_tileset">
    <property name="windowTitle">
     <string>Tileset</string>
@@ -549,23 +509,10 @@
       <number>0</number>
      </property>
      <item>
-      <widget class="QScrollArea" name="scrollArea_map">
-       <property name="widgetResizable">
-        <bool>true</bool>
+      <widget class="MapWidget" name="mapWidget">
+       <property name="focusPolicy">
+        <enum>Qt::FocusPolicy::StrongFocus</enum>
        </property>
-       <widget class="MapWidget" name="mapWidget">
-        <property name="geometry">
-         <rect>
-          <x>0</x>
-          <y>0</y>
-          <width>72</width>
-          <height>190</height>
-         </rect>
-        </property>
-        <property name="focusPolicy">
-         <enum>Qt::FocusPolicy::StrongFocus</enum>
-        </property>
-       </widget>
       </widget>
      </item>
     </layout>
@@ -1101,6 +1048,32 @@
     <string>Reset Layout</string>
    </property>
   </action>
+  <action name="actionZoom_In">
+   <property name="text">
+    <string>Zoom In</string>
+   </property>
+  </action>
+  <action name="actionZoom_Out">
+   <property name="text">
+    <string>Zoom Out</string>
+   </property>
+  </action>
+  <action name="actionZoom_To_Fit">
+   <property name="text">
+    <string>Zoom to Fit</string>
+   </property>
+   <property name="shortcut">
+    <string>Ctrl+0</string>
+   </property>
+  </action>
+  <action name="actionZoom_Actual_Size">
+   <property name="text">
+    <string>Actual Size</string>
+   </property>
+   <property name="shortcut">
+    <string>Ctrl+Alt+0</string>
+   </property>
+  </action>
   <action name="actionClose">
    <property name="icon">
     <iconset theme="window-close"/>
@@ -1492,9 +1465,8 @@
   <tabstop>radioButton_charColorGlobal</tabstop>
   <tabstop>radioButton_charColorPerChar</tabstop>
   <tabstop>radioButton_charColorPerMapCell</tabstop>
-  <tabstop>spinBox_tileIndex</tabstop>
   <tabstop>scrollArea_tileset</tabstop>
-  <tabstop>scrollArea_map</tabstop>
+  <tabstop>mapWidget</tabstop>
  </tabstops>
  <resources>
   <include location="resources.qrc"/>

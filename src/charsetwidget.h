@@ -21,21 +21,27 @@ limitations under the License.
 
 #pragma once
 
+#include <optional>
+
 #include <QPoint>
+#include <QPointF>
 #include <QPointer>
 #include <QSize>
 #include <QWidget>
 
 #include "core/charsetimagecache.h"
 #include "state.h"
+#include "zoomableview.h"
 
 /**
  * @brief Displays all active raw 8x8 glyphs (`0..activeCharCount() - 1`) of the active document in a 32-column grid.
  *
  * Binds exclusively to the currently active `State` via `ActiveDocumentRelay::setActiveState()`
  * and supports single-glyph drag-out (`BigCharWidget::kCharIndexMimeType`) in Arbitrary layout mode.
+ * Hosted inside a `QScrollArea`; pinch and `Cmd`+scroll zoom are routed through a
+ * `ScrollAreaZoomController` that keeps the hovered glyph fixed on screen.
  */
-class CharsetWidget : public QWidget {
+class CharsetWidget : public QWidget, public ZoomableView {
     Q_OBJECT
 
 public:
@@ -46,6 +52,12 @@ public:
     void getSelectionRange(State::CopyRange* copyRange) const;
     /** @brief Returns the linear character index (`0..activeCharCount() - 1`) at the top-left corner of the current selection. */
     [[nodiscard]] int getCursorPos() const noexcept;
+
+    [[nodiscard]] qreal zoomFactor() const override { return _zoomLevel; }
+    /** @brief Clamps to `ScrollAreaZoomController` browser limits and compensates scrollbars around `anchorPx`. */
+    void setZoomFactor(qreal zoom, std::optional<QPointF> anchorPx) override;
+    /** @brief Fits the 32-column sheet width to the scroll-area viewport width. */
+    void zoomToFit() override;
 
 public slots:
     /** @brief Rebinds the dock to `state` (or `nullptr` when all MDI subwindows close). */
@@ -60,11 +72,10 @@ public slots:
     /** @brief Invalidates the glyph cache: tile size/interleave changes remap per-char tile colors and modes. */
     void onTilePropertiesUpdated();
     void enableGrid(bool enabled);
-    void setZoomLevel(int zoomLevel);
 
 signals:
-    /** @brief Emitted on Ctrl/Cmd+Wheel (`+1` zoom in, `-1` zoom out). */
-    void zoomStepRequested(int delta);
+    /** @brief Emitted after the magnification changes (logical px per C64 px). */
+    void zoomChanged(qreal zoom);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -73,7 +84,6 @@ protected:
     void mouseReleaseEvent(QMouseEvent* event) override;
     void leaveEvent(QEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
-    void wheelEvent(QWheelEvent* event) override;
     [[nodiscard]] QSize sizeHint() const override;
 
     void updateCharIndex(int charIndex);

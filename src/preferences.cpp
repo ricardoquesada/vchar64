@@ -22,6 +22,7 @@ limitations under the License.
 #include "preferences.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include <QColor>
 #include <QDate>
@@ -29,16 +30,56 @@ limitations under the License.
 #include <QDebug>
 #include <QDir>
 #include <QLatin1String>
+#include <QLatin1StringView>
+#include <QSettings>
 #include <QTime>
 #include <QVariant>
 
+#include "core/viewportcamera.h"
 #include "palette.h"
 
 namespace {
 
-constexpr int kMinZoomPercent = 25;
-constexpr int kDefaultZoomPercent = 100;
-constexpr int kMaxZoomPercent = 200;
+// Zoom factors are logical screen px per C64 px (1.0 == "100%"). The legacy
+// int keys stored percentages where 100 meant a 2.0 scale.
+constexpr double kDefaultZoomFactor = 2.0;
+constexpr double kLegacyPercentToFactor = 2.0 / 100.0;
+
+constexpr QLatin1StringView kCharsetZoomFactorKey("UI/charsetZoomFactor");
+constexpr QLatin1StringView kTilesetZoomFactorKey("UI/tilesetZoomFactor");
+constexpr QLatin1StringView kMapZoomFactorKey("UI/mapZoomFactor");
+constexpr QLatin1StringView kLegacyCharsetZoomKey("UI/charsetZoom");
+constexpr QLatin1StringView kLegacyTilesetZoomKey("UI/tilesetZoom");
+constexpr QLatin1StringView kLegacyMapZoomKey("UI/mapZoom");
+constexpr QLatin1StringView kSnapZoomToPixelsKey("UI/snapZoomToPixels");
+
+// Clamps `zoom` to the camera range, mapping non-finite values to the default.
+[[nodiscard]] double SanitizeZoomFactor(double zoom)
+{
+    if (!std::isfinite(zoom)) {
+        return kDefaultZoomFactor;
+    }
+    return std::clamp(zoom, ViewportCamera::kMinZoom, ViewportCamera::kMaxZoom);
+}
+
+// Reads a zoom factor, migrating a legacy percentage key (e.g. `UI/mapZoom = 100`
+// becomes `2.0`) when the factor key has never been written.
+[[nodiscard]] double ReadZoomFactor(const QSettings& settings, QLatin1StringView factor_key, QLatin1StringView legacy_key)
+{
+    if (settings.contains(factor_key)) {
+        return SanitizeZoomFactor(settings.value(factor_key).toDouble());
+    }
+    if (settings.contains(legacy_key)) {
+        return SanitizeZoomFactor(settings.value(legacy_key).toDouble() * kLegacyPercentToFactor);
+    }
+    return kDefaultZoomFactor;
+}
+
+// Persists a sanitized zoom factor under `factor_key`.
+void WriteZoomFactor(QSettings& settings, QLatin1StringView factor_key, double zoom)
+{
+    settings.setValue(factor_key, SanitizeZoomFactor(zoom));
+}
 
 } // namespace
 
@@ -256,41 +297,46 @@ bool Preferences::getMapGridVisible() const
     return _settings.value(QLatin1String("UI/mapGrid"), false).toBool();
 }
 
-void Preferences::setCharsetZoom(int zoom)
+void Preferences::setCharsetZoomFactor(double zoom)
 {
-    _settings.setValue(QLatin1String("UI/charsetZoom"), std::clamp(zoom, kMinZoomPercent, kMaxZoomPercent));
+    WriteZoomFactor(_settings, kCharsetZoomFactorKey, zoom);
 }
 
-int Preferences::getCharsetZoom() const
+double Preferences::getCharsetZoomFactor() const
 {
-    return std::clamp(
-        _settings.value(QLatin1String("UI/charsetZoom"), kDefaultZoomPercent).toInt(),
-        kMinZoomPercent,
-        kMaxZoomPercent);
+    return ReadZoomFactor(_settings, kCharsetZoomFactorKey, kLegacyCharsetZoomKey);
 }
 
-void Preferences::setTilesetZoom(int zoom)
+void Preferences::setTilesetZoomFactor(double zoom)
 {
-    _settings.setValue(QLatin1String("UI/tilesetZoom"), std::clamp(zoom, kMinZoomPercent, kMaxZoomPercent));
+    WriteZoomFactor(_settings, kTilesetZoomFactorKey, zoom);
 }
 
-int Preferences::getTilesetZoom() const
+double Preferences::getTilesetZoomFactor() const
 {
-    return std::clamp(
-        _settings.value(QLatin1String("UI/tilesetZoom"), kDefaultZoomPercent).toInt(),
-        kMinZoomPercent,
-        kMaxZoomPercent);
+    return ReadZoomFactor(_settings, kTilesetZoomFactorKey, kLegacyTilesetZoomKey);
 }
 
-void Preferences::setMapZoom(int zoom)
+void Preferences::setMapZoomFactor(double zoom)
 {
-    _settings.setValue(QLatin1String("UI/mapZoom"), std::clamp(zoom, kMinZoomPercent, kMaxZoomPercent));
+    WriteZoomFactor(_settings, kMapZoomFactorKey, zoom);
 }
 
-int Preferences::getMapZoom() const
+double Preferences::getMapZoomFactor() const
 {
-    return std::clamp(
-        _settings.value(QLatin1String("UI/mapZoom"), kDefaultZoomPercent).toInt(),
-        kMinZoomPercent,
-        kMaxZoomPercent);
+    return ReadZoomFactor(_settings, kMapZoomFactorKey, kLegacyMapZoomKey);
+}
+
+void Preferences::setSnapZoomToPixels(bool enabled)
+{
+    if (getSnapZoomToPixels() == enabled) {
+        return;
+    }
+    _settings.setValue(kSnapZoomToPixelsKey, enabled);
+    emit snapZoomToPixelsChanged(enabled);
+}
+
+bool Preferences::getSnapZoomToPixels() const
+{
+    return _settings.value(kSnapZoomToPixelsKey, true).toBool();
 }

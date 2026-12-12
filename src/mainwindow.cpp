@@ -36,6 +36,7 @@ limitations under the License.
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -46,7 +47,6 @@ limitations under the License.
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QColor>
-#include <QComboBox>
 #include <QDateTime>
 #include <QDebug>
 #include <QDesktopServices>
@@ -117,6 +117,7 @@ limitations under the License.
 #include "preferences.h"
 #include "preferencesdialog.h"
 #include "preview/ilivepreviewsink.h"
+#include "scrollareazoomcontroller.h"
 #include "serverconnectdialog.h"
 #include "serverpreview.h"
 #include "state.h"
@@ -128,11 +129,21 @@ limitations under the License.
 
 namespace {
 
-constexpr int kStateVersion = 11;
-constexpr int kDefaultZoomIndex = 4;
-constexpr std::array<int, 8> kZoomPercentages = {
-    200, 175, 150, 125, 100, 75, 50, 25
-};
+// Bumped to 12 when the Tile Index dock was removed and the docks were
+// untabified, so stale saved layouts are rejected by `restoreState()`.
+constexpr int kStateVersion = 12;
+// Default dock extents (logical px) for the 1280x800 default window.
+constexpr int kDefaultMapDockWidth = 560;
+constexpr int kDefaultBottomDockHeight = 220;
+
+// Zoom presets (percent of one logical px per C64 px) offered by the dock zoom menus.
+constexpr std::array<int, 5> kZoomPresetPercentages = { 50, 100, 200, 400, 800 };
+
+// Formats a magnification as a whole percentage, e.g. `2.0` -> `"200%"`.
+[[nodiscard]] QString FormatZoomPercentage(qreal zoom)
+{
+    return QStringLiteral("%1%").arg(qRound(zoom * 100.0));
+}
 
 void AddExpandingToolbarSpacer(QWidget* parent, QToolBar* toolbar)
 {
@@ -141,52 +152,44 @@ void AddExpandingToolbarSpacer(QWidget* parent, QToolBar* toolbar)
     toolbar->addWidget(spacer);
 }
 
-template <typename TargetWidget>
-QComboBox* CreateZoomComboBox(QWidget* parent, TargetWidget* target_widget, QToolBar* toolbar)
+// Adds a compact zoom button (e.g. "200%") to `toolbar` whose menu offers zoom
+// in/out, fit, actual size, and presets for `view`. The label tracks the view's
+// `zoomChanged(qreal)` signal, so pinch and Cmd+scroll changes show up live.
+template <typename ViewWidget>
+QToolButton* CreateZoomButton(QWidget* parent, ViewWidget* view, QToolBar* toolbar)
 {
-    QComboBox* const combo_box = new QComboBox(parent);
-    for (const int percentage : kZoomPercentages) {
-        combo_box->addItem(QStringLiteral("%1%").arg(percentage), QVariant(percentage));
-    }
-    combo_box->setCurrentIndex(kDefaultZoomIndex);
-    toolbar->addWidget(combo_box);
+    auto* const button = new QToolButton(parent);
+    button->setPopupMode(QToolButton::InstantPopup);
+    button->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    button->setText(FormatZoomPercentage(view->zoomFactor()));
 
-    QObject::connect(combo_box, &QComboBox::activated, parent, [combo_box, target_widget](int index) {
-        const QVariant zoom_value = combo_box->itemData(index);
-        target_widget->setZoomLevel(zoom_value.toInt());
+    auto* const menu = new QMenu(button);
+    QObject::connect(menu->addAction(MainWindow::tr("Zoom In")), &QAction::triggered, view, [view]() {
+        view->zoomIn();
     });
-    QObject::connect(
-        target_widget,
-        &TargetWidget::zoomStepRequested,
-        parent,
-        [combo_box, target_widget](int delta) {
-            const int next_index = std::clamp(
-                combo_box->currentIndex() + ((delta > 0) ? -1 : 1),
-                0,
-                combo_box->count() - 1);
-            if (next_index != combo_box->currentIndex()) {
-                combo_box->setCurrentIndex(next_index);
-                target_widget->setZoomLevel(combo_box->itemData(next_index).toInt());
-            }
+    QObject::connect(menu->addAction(MainWindow::tr("Zoom Out")), &QAction::triggered, view, [view]() {
+        view->zoomOut();
+    });
+    QObject::connect(menu->addAction(MainWindow::tr("Zoom to Fit")), &QAction::triggered, view, [view]() {
+        view->zoomToFit();
+    });
+    QObject::connect(menu->addAction(MainWindow::tr("Actual Size")), &QAction::triggered, view, [view]() {
+        view->zoomToActualSize();
+    });
+    menu->addSeparator();
+    for (const int percentage : kZoomPresetPercentages) {
+        QAction* const preset_action = menu->addAction(QStringLiteral("%1%").arg(percentage));
+        QObject::connect(preset_action, &QAction::triggered, view, [view, percentage]() {
+            view->setZoomFactor(static_cast<qreal>(percentage) / 100.0, std::nullopt);
         });
-    return combo_box;
-}
-
-// Selects the matching percentage entry in `combo_box` without re-emitting
-// `activated` and applies it to `target_widget`.
-template <typename TargetWidget>
-void ApplySavedZoomPercentage(QComboBox* combo_box, TargetWidget* target_widget, int percentage)
-{
-    if (combo_box == nullptr || target_widget == nullptr) {
-        return;
     }
+    button->setMenu(menu);
 
-    const int index = combo_box->findData(QVariant(percentage));
-    if (index >= 0) {
-        const QSignalBlocker blocker(combo_box);
-        combo_box->setCurrentIndex(index);
-        target_widget->setZoomLevel(percentage);
-    }
+    QObject::connect(view, &ViewWidget::zoomChanged, button, [button](qreal zoom) {
+        button->setText(FormatZoomPercentage(zoom));
+    });
+    toolbar->addWidget(button);
+    return button;
 }
 
 // Updates both the tooltip and status-bar tip on `action` to `tip`.
@@ -293,6 +296,8 @@ BigCharWidget* MainWindow::adoptDocument(std::unique_ptr<State> state)
             &BigCharWidget::onMulticolorModeToggled));
     connections.push_back(
         connect(raw_state, &State::tileIndexUpdated, bigchar_widget, &BigCharWidget::onTileIndexUpdated));
+    connections.push_back(
+        connect(bigchar_widget, &BigCharWidget::zoomChanged, this, &MainWindow::updateZoomStatus));
     connections.push_back(connect(raw_state->getUndoStack(), &QUndoStack::cleanChanged, this, [this](bool) {
         updateWindowModifiedFlag();
     }));
@@ -516,9 +521,10 @@ void MainWindow::readSettings()
     _ui->actionToggle_MapGrid->setChecked(map_grid);
     _ui->mapWidget->enableGrid(map_grid);
 
-    ApplySavedZoomPercentage(_comboBoxCharsetZoom, _ui->charsetWidget, preferences.getCharsetZoom());
-    ApplySavedZoomPercentage(_comboBoxTilesetZoom, _ui->tilesetWidget, preferences.getTilesetZoom());
-    ApplySavedZoomPercentage(_comboBoxMapZoom, _ui->mapWidget, preferences.getMapZoom());
+    _ui->charsetWidget->setZoomFactor(preferences.getCharsetZoomFactor(), std::nullopt);
+    _ui->tilesetWidget->setZoomFactor(preferences.getTilesetZoomFactor(), std::nullopt);
+    _ui->mapWidget->setZoomFactor(preferences.getMapZoomFactor(), std::nullopt);
+    updateZoomStatus();
 }
 
 void MainWindow::applyPaletteColor(int pen, int color)
@@ -694,8 +700,8 @@ void MainWindow::onTileIndexUpdated(int tile_index)
 {
     const State* const state = getState();
     {
-        const QSignalBlocker blocker(_ui->spinBox_tileIndex);
-        _ui->spinBox_tileIndex->setValue(tile_index);
+        const QSignalBlocker blocker(_spinBoxTileIndex);
+        _spinBoxTileIndex->setValue(tile_index);
     }
     _labelTileIdx->setText(tr("Tile: %1").arg(vchar64::formatIndexDecHex(tile_index)));
     updateTileTransformActions(state);
@@ -838,9 +844,9 @@ void MainWindow::onTilePropertiesUpdated()
     }
 
     {
-        const QSignalBlocker blocker(_ui->spinBox_tileIndex);
-        _ui->spinBox_tileIndex->setMaximum(std::max(0, state->maxTiles() - 1));
-        _ui->spinBox_tileIndex->setValue(
+        const QSignalBlocker blocker(_spinBoxTileIndex);
+        _spinBoxTileIndex->setMaximum(std::max(0, state->maxTiles() - 1));
+        _spinBoxTileIndex->setValue(
             std::clamp(state->getTileIndex(), 0, std::max(0, state->maxTiles() - 1)));
     }
 
@@ -1149,15 +1155,9 @@ void MainWindow::saveSettings()
     preferences.setCharsetGridVisible(_ui->actionToggle_CharsetGrid->isChecked());
     preferences.setTilesetGridVisible(_ui->actionToggle_TilesetGrid->isChecked());
     preferences.setMapGridVisible(_ui->actionToggle_MapGrid->isChecked());
-    if (_comboBoxCharsetZoom != nullptr) {
-        preferences.setCharsetZoom(_comboBoxCharsetZoom->currentData().toInt());
-    }
-    if (_comboBoxTilesetZoom != nullptr) {
-        preferences.setTilesetZoom(_comboBoxTilesetZoom->currentData().toInt());
-    }
-    if (_comboBoxMapZoom != nullptr) {
-        preferences.setMapZoom(_comboBoxMapZoom->currentData().toInt());
-    }
+    preferences.setCharsetZoomFactor(_ui->charsetWidget->zoomFactor());
+    preferences.setTilesetZoomFactor(_ui->tilesetWidget->zoomFactor());
+    preferences.setMapZoomFactor(_ui->mapWidget->zoomFactor());
 }
 
 void MainWindow::createActions()
@@ -1191,6 +1191,9 @@ void MainWindow::createActions()
     }
 
     _ui->actionPreferences->setShortcut(QKeySequence::Preferences);
+    // Platform zoom keys plus Ctrl/Cmd+= so zooming in does not require Shift.
+    _ui->actionZoom_In->setShortcuts({ QKeySequence(QKeySequence::ZoomIn), QKeySequence(Qt::CTRL | Qt::Key_Equal) });
+    _ui->actionZoom_Out->setShortcuts(QKeySequence::ZoomOut);
     _ui->menuTile->setToolTipsVisible(true);
     _ui->menuTools->setToolTipsVisible(true);
 
@@ -1219,8 +1222,6 @@ void MainWindow::createActions()
     connect(&auto_updater, &AutoUpdater::checkFailed, this, &MainWindow::onUpdateCheckFailed);
 
     connect(_ui->mdiArea, &QMdiArea::subWindowActivated, this, &MainWindow::onSubWindowActivated);
-    connect(_ui->spinBox_tileIndex, &QSpinBox::valueChanged, this, &MainWindow::onSpinBoxValueChanged);
-
     if (QClipboard* const clipboard = QApplication::clipboard()) {
         connect(clipboard, &QClipboard::dataChanged, this, &MainWindow::onClipboardDataChanged);
     }
@@ -1229,7 +1230,6 @@ void MainWindow::createActions()
     _ui->menuView->insertAction(_ui->actionReset_Layout, _ui->dockWidget_tileset->toggleViewAction());
     _ui->menuView->insertAction(_ui->actionReset_Layout, _ui->dockWidget_map->toggleViewAction());
     _ui->menuView->insertAction(_ui->actionReset_Layout, _ui->dockWidget_colors->toggleViewAction());
-    _ui->menuView->insertAction(_ui->actionReset_Layout, _ui->dockWidget_tileIndex->toggleViewAction());
 
     _ui->mdiArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     _ui->mdiArea->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
@@ -1241,9 +1241,20 @@ void MainWindow::createActions()
 
 void MainWindow::createDefaults()
 {
-    tabifyDockWidget(_ui->dockWidget_charset, _ui->dockWidget_tileset);
-    tabifyDockWidget(_ui->dockWidget_charset, _ui->dockWidget_map);
-    _ui->dockWidget_charset->raise();
+    // Default "level editor" layout: Map on the left, Tileset and Charset side by
+    // side along the bottom, Colors on the right, and the tile editor (MDI) in the
+    // center. The docks used to be tabified into one stack, which made it
+    // impossible to see the map and the tileset at the same time.
+    addDockWidget(Qt::LeftDockWidgetArea, _ui->dockWidget_map);
+    addDockWidget(Qt::BottomDockWidgetArea, _ui->dockWidget_tileset);
+    splitDockWidget(_ui->dockWidget_tileset, _ui->dockWidget_charset, Qt::Horizontal);
+    addDockWidget(Qt::RightDockWidgetArea, _ui->dockWidget_colors);
+
+    resizeDocks({ _ui->dockWidget_map }, { kDefaultMapDockWidth }, Qt::Horizontal);
+    resizeDocks(
+        { _ui->dockWidget_tileset, _ui->dockWidget_charset },
+        { kDefaultBottomDockHeight, kDefaultBottomDockHeight },
+        Qt::Vertical);
 }
 
 void MainWindow::createUndoView()
@@ -1470,6 +1481,13 @@ void MainWindow::setupStatusBar()
     _labelTileIdx = new QLabel(tr("Tile: 0 ($00)"), this);
     statusBar()->addPermanentWidget(_labelTileIdx);
 
+    _labelSelection = new QLabel(this);
+    _labelSelection->setVisible(false);
+    statusBar()->addPermanentWidget(_labelSelection);
+
+    _labelZoom = new QLabel(this);
+    statusBar()->addPermanentWidget(_labelZoom);
+
     if (const State* const state = getState()) {
         onColorPropertiesUpdated(state->getSelectedPen());
     }
@@ -1485,7 +1503,9 @@ void MainWindow::setupCharsetDock()
     toolbar->addSeparator();
     AddExpandingToolbarSpacer(toolbar, toolbar);
 
-    _comboBoxCharsetZoom = CreateZoomComboBox(this, _ui->charsetWidget, toolbar);
+    new ScrollAreaZoomController(_ui->charsetWidget, _ui->charsetWidget);
+    CreateZoomButton(this, _ui->charsetWidget, toolbar);
+    connect(_ui->charsetWidget, &CharsetWidget::zoomChanged, this, &MainWindow::updateZoomStatus);
 }
 
 void MainWindow::setupTilesetDock()
@@ -1496,9 +1516,23 @@ void MainWindow::setupTilesetDock()
 
     toolbar->addAction(_ui->actionToggle_TilesetGrid);
     toolbar->addSeparator();
+
+    // The tile index spin box lives in the Tileset toolbar (it used to own a
+    // dedicated "Tile Index" dock that held nothing else).
+    auto* tile_index_label = new QLabel(tr("Tile"), toolbar);
+    toolbar->addWidget(tile_index_label);
+    _spinBoxTileIndex = new QSpinBox(toolbar);
+    // `refresh()` re-applies `State::maxTiles() - 1` once a document is active.
+    _spinBoxTileIndex->setMaximum(255);
+    tile_index_label->setBuddy(_spinBoxTileIndex);
+    toolbar->addWidget(_spinBoxTileIndex);
+    connect(_spinBoxTileIndex, &QSpinBox::valueChanged, this, &MainWindow::onSpinBoxValueChanged);
+
     AddExpandingToolbarSpacer(toolbar, toolbar);
 
-    _comboBoxTilesetZoom = CreateZoomComboBox(this, _ui->tilesetWidget, toolbar);
+    new ScrollAreaZoomController(_ui->tilesetWidget, _ui->tilesetWidget);
+    CreateZoomButton(this, _ui->tilesetWidget, toolbar);
+    connect(_ui->tilesetWidget, &TilesetWidget::zoomChanged, this, &MainWindow::updateZoomStatus);
 }
 
 void MainWindow::setupMapDock()
@@ -1601,7 +1635,9 @@ void MainWindow::setupMapDock()
 
     AddExpandingToolbarSpacer(toolbar, toolbar);
 
-    _comboBoxMapZoom = CreateZoomComboBox(this, _ui->mapWidget, toolbar);
+    CreateZoomButton(this, _ui->mapWidget, toolbar);
+    connect(_ui->mapWidget, &MapWidget::zoomChanged, this, &MainWindow::updateZoomStatus);
+    connect(_ui->mapWidget, &MapWidget::selectionSizeChanged, this, &MainWindow::onMapSelectionSizeChanged);
 }
 
 void MainWindow::syncMapTabs()
@@ -1998,7 +2034,15 @@ void MainWindow::updateMenus()
     _ui->dockWidget_charset->setEnabled(has_documents);
     _ui->dockWidget_tileset->setEnabled(has_documents);
     _ui->dockWidget_map->setEnabled(has_documents);
-    _ui->dockWidget_tileIndex->setEnabled(has_documents);
+    const std::array<QAction*, 4> zoom_actions = {
+        _ui->actionZoom_In,
+        _ui->actionZoom_Out,
+        _ui->actionZoom_To_Fit,
+        _ui->actionZoom_Actual_Size,
+    };
+    for (QAction* const zoom_action : zoom_actions) {
+        zoom_action->setEnabled(has_documents);
+    }
     if (_undoView != nullptr) {
         _undoView->setEnabled(has_documents);
     }
@@ -2085,6 +2129,24 @@ void MainWindow::updateWindowModifiedFlag()
         }
     }
     setWindowModified(any_modified);
+}
+
+ZoomableView* MainWindow::activeZoomableView() const
+{
+    if (auto* const focused_view = dynamic_cast<ZoomableView*>(_lastFocusedEditorWidget.data())) {
+        return focused_view;
+    }
+    // Nothing focused yet: the map is the primary canvas.
+    return _ui->mapWidget;
+}
+
+void MainWindow::updateZoomStatus()
+{
+    if (_labelZoom == nullptr) {
+        return;
+    }
+    const ZoomableView* const view = activeZoomableView();
+    _labelZoom->setText(tr("Zoom: %1%").arg(qRound(view->zoomFactor() * 100.0)));
 }
 
 void MainWindow::closeEvent(QCloseEvent* event)
@@ -2214,6 +2276,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
             || watched == _ui->mapWidget
             || qobject_cast<BigCharWidget*>(watched) != nullptr)) {
         _lastFocusedEditorWidget = qobject_cast<QWidget*>(watched);
+        updateZoomStatus();
     }
     return QMainWindow::eventFilter(watched, event);
 }
@@ -2936,20 +2999,20 @@ void MainWindow::on_actionDocumentation_triggered()
 
 void MainWindow::on_actionNext_Tile_triggered()
 {
-    int value = _ui->spinBox_tileIndex->value() + 1;
-    if (value > _ui->spinBox_tileIndex->maximum()) {
+    int value = _spinBoxTileIndex->value() + 1;
+    if (value > _spinBoxTileIndex->maximum()) {
         value = 0;
     }
-    _ui->spinBox_tileIndex->setValue(value);
+    _spinBoxTileIndex->setValue(value);
 }
 
 void MainWindow::on_actionPrevious_Tile_triggered()
 {
-    int value = _ui->spinBox_tileIndex->value() - 1;
+    int value = _spinBoxTileIndex->value() - 1;
     if (value < 0) {
-        value = _ui->spinBox_tileIndex->maximum();
+        value = _spinBoxTileIndex->maximum();
     }
-    _ui->spinBox_tileIndex->setValue(value);
+    _spinBoxTileIndex->setValue(value);
 }
 
 void MainWindow::on_actionImportVICESnapshot_triggered()
@@ -2967,6 +3030,48 @@ void MainWindow::on_actionReset_Layout_triggered()
 
     if (const QScreen* const screen = QGuiApplication::primaryScreen()) {
         setGeometry(QStyle::alignedRect(Qt::LeftToRight, Qt::AlignCenter, size(), screen->geometry()));
+    }
+}
+
+void MainWindow::on_actionZoom_In_triggered()
+{
+    if (ZoomableView* const view = activeZoomableView()) {
+        view->zoomIn();
+    }
+}
+
+void MainWindow::on_actionZoom_Out_triggered()
+{
+    if (ZoomableView* const view = activeZoomableView()) {
+        view->zoomOut();
+    }
+}
+
+void MainWindow::on_actionZoom_To_Fit_triggered()
+{
+    if (ZoomableView* const view = activeZoomableView()) {
+        view->zoomToFit();
+    }
+}
+
+void MainWindow::on_actionZoom_Actual_Size_triggered()
+{
+    if (ZoomableView* const view = activeZoomableView()) {
+        view->zoomToActualSize();
+    }
+}
+
+void MainWindow::onMapSelectionSizeChanged(QSize selection_size)
+{
+    if (_labelSelection == nullptr) {
+        return;
+    }
+    // Only multi-cell selections are interesting; a single cell is just the cursor.
+    const bool show_selection = selection_size.isValid()
+        && (selection_size.width() > 1 || selection_size.height() > 1);
+    _labelSelection->setVisible(show_selection);
+    if (show_selection) {
+        _labelSelection->setText(tr("Selection: %1×%2").arg(selection_size.width()).arg(selection_size.height()));
     }
 }
 
