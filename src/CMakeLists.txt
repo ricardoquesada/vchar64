@@ -24,9 +24,13 @@ set(VCHAR64_CORE_SOURCES
     core/imageconverter.cpp
     core/imageconverter.h
     core/indexformat.h
+    core/navigationinput.cpp
+    core/navigationinput.h
     core/result.h
     core/tileatlascache.cpp
     core/tileatlascache.h
+    core/viewportcamera.cpp
+    core/viewportcamera.h
     fileutils.cpp
     fileutils.h
     palette.cpp

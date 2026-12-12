@@ -25,7 +25,7 @@ All library, executable, and test targets link privately against `vchar64_warnin
 ## Directory Structure
 
 - `src/`: Application source code (`src/core/`, `src/preview/`, `src/ui/`, widgets, and dialogs).
-- `tests/unit_tests/`: Headless Qt Test suites (`tst_state_and_commands`, `tst_stateimport`, `tst_stateexport`, `tst_clipboard_and_network`).
+- `tests/unit_tests/`: Headless Qt Test suites (`tst_state_and_commands`, `tst_stateimport`, `tst_stateexport`, `tst_assetoptimizer`, `tst_imageconverter`, `tst_viewport_navigation`, `tst_clipboard_and_network`).
 - `translations/`: Qt Linguist translation catalogs (`vchar64_es.ts`).
 - `server/`: Commodore 64 / Contiki TCP/IP live-preview receiver.
 - `cmake/`: Shared compiler warning, sanitizer, and macOS SDK CMake modules.
