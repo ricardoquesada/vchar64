@@ -28,6 +28,9 @@ limitations under the License.
 // - Explicit little-endian wire encoding: serializes all 16-bit C64 addresses
 //   and counts byte-by-byte via AppendUint16LE() rather than dumping host
 //   structs containing pointers.
+// - Bitmap mode guard: Contiki vchar64d supports C64 text modes only, so all
+//   sync/update slots short-circuit safely (and clear pending queues on mode
+//   switch) whenever the active State is in Bitmap Hi-Res or Bitmap Multicolor.
 
 #include "serverpreview.h"
 
@@ -264,7 +267,7 @@ void ServerPreview::fileLoaded()
 
 void ServerPreview::charsetUpdated()
 {
-    if (!isConnected() || _activeState == nullptr) {
+    if (!isConnected() || _activeState == nullptr || _activeState->isBitmapMode()) {
         return;
     }
     enqueueCharsetPackets();
@@ -272,7 +275,7 @@ void ServerPreview::charsetUpdated()
 
 void ServerPreview::bytesUpdated(int pos, int count)
 {
-    if (!isConnected() || _activeState == nullptr) {
+    if (!isConnected() || _activeState == nullptr || _activeState->isBitmapMode()) {
         return;
     }
 
@@ -296,7 +299,10 @@ void ServerPreview::bytesUpdated(int pos, int count)
 
 void ServerPreview::tileUpdated(int tile_index)
 {
-    if (!isConnected() || _activeState == nullptr || !_activeState->isValidTileIndex(tile_index)) {
+    if (!isConnected()
+        || _activeState == nullptr
+        || _activeState->isBitmapMode()
+        || !_activeState->isValidTileIndex(tile_index)) {
         return;
     }
 
@@ -324,7 +330,7 @@ void ServerPreview::tileUpdated(int tile_index)
 
 void ServerPreview::colorPropertiesUpdated(int pen)
 {
-    if (!isConnected() || _activeState == nullptr) {
+    if (!isConnected() || _activeState == nullptr || _activeState->isBitmapMode()) {
         return;
     }
 
@@ -355,6 +361,12 @@ void ServerPreview::characterModeUpdated(State::CharacterMode mode)
     if (!isConnected() || _activeState == nullptr) {
         return;
     }
+    if (_activeState->isBitmapMode()) {
+        _txQueue.clear();
+        _queuedBytes = 0;
+        _fullSyncPending = false;
+        return;
+    }
     enqueueColorModePacket();
 }
 
@@ -364,12 +376,18 @@ void ServerPreview::multicolorModeUpdated(bool toggled)
     if (!isConnected() || _activeState == nullptr) {
         return;
     }
+    if (_activeState->isBitmapMode()) {
+        _txQueue.clear();
+        _queuedBytes = 0;
+        _fullSyncPending = false;
+        return;
+    }
     enqueueColorModePacket();
 }
 
 void ServerPreview::tilePropertiesUpdated()
 {
-    if (!isConnected() || _activeState == nullptr) {
+    if (!isConnected() || _activeState == nullptr || _activeState->isBitmapMode()) {
         return;
     }
     enqueueTilesScreenPacket();
@@ -379,7 +397,7 @@ void ServerPreview::tilePropertiesUpdated()
 void ServerPreview::tileCompositionUpdated(int tile_index)
 {
     Q_UNUSED(tile_index);
-    if (!isConnected() || _activeState == nullptr) {
+    if (!isConnected() || _activeState == nullptr || _activeState->isBitmapMode()) {
         return;
     }
     enqueueTilesScreenPacket();
@@ -391,7 +409,7 @@ void ServerPreview::onConnected()
     resetTransportState();
     emit previewConnected();
 
-    if (_activeState != nullptr) {
+    if (_activeState != nullptr && !_activeState->isBitmapMode()) {
         enqueueFullSyncPackets();
         drainTxQueue();
     }
@@ -480,6 +498,11 @@ void ServerPreview::requestFullSync()
     _txQueue.clear();
     _queuedBytes = 0;
 
+    if (_activeState->isBitmapMode()) {
+        _fullSyncPending = false;
+        return;
+    }
+
     if (_awaitingPong) {
         _fullSyncPending = true;
         return;
@@ -492,7 +515,7 @@ void ServerPreview::requestFullSync()
 
 void ServerPreview::enqueueFullSyncPackets()
 {
-    if (_activeState == nullptr) {
+    if (_activeState == nullptr || _activeState->isBitmapMode()) {
         return;
     }
 
@@ -778,7 +801,7 @@ void ServerPreview::enqueueForegroundColorPackets()
 
 void ServerPreview::enqueueColorModePacket()
 {
-    if (_activeState == nullptr) {
+    if (_activeState == nullptr || _activeState->isBitmapMode()) {
         return;
     }
 
@@ -795,6 +818,9 @@ void ServerPreview::enqueueColorModePacket()
         protoPoke(kVicControlReg1, kVicControl1Standard);
         protoPoke(kVicControlReg2, kVicControlMulticolor40Col);
         break;
+    case State::CHARACTER_MODE_BITMAP_HIRES:
+    case State::CHARACTER_MODE_BITMAP_MULTICOLOR:
+        return;
     case State::CHARACTER_MODE_HIRES:
     default:
         protoPoke(kVicControlReg2, kVicControlHiRes40Col);

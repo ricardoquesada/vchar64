@@ -19,9 +19,10 @@ limitations under the License.
  * @brief Headless RGB/Koala image-to-charset/tilemap conversion engine (`vchar64_core`).
  *
  * Implements a pure display-server-free C64 VIC-II conversion pipeline supporting
- * Hi-Res, Multicolor, and Extended Color modes, arbitrary `WxH` tiles, pre-quantization
- * color adjustments, alpha-matte compositing, cell-aware dithering, Koala Painter
- * heuristics, exact deduplication, and opt-in `O(U^2)` lossy budget fitting.
+ * Hi-Res, Multicolor, Extended Color, Bitmap Hi-Res, and Bitmap Multicolor modes,
+ * arbitrary `WxH` tiles, pre-quantization color adjustments, alpha-matte compositing,
+ * cell-aware dithering, Koala Painter heuristics, exact deduplication, and opt-in
+ * `O(U^2)` lossy budget fitting.
  */
 
 #pragma once
@@ -94,23 +95,23 @@ struct ImageConversionOptions {
     ImageScaleMode scaleMode = ImageScaleMode::kFitC64Screen;
     QSize customCharSize { 40, 25 }; /**< Target char grid used when `scaleMode == ImageScaleMode::kCustomChars`. */
     bool smoothScaling = false; /**< `true` for bilinear (`Qt::SmoothTransformation`); `false` for nearest-neighbor. */
-    bool doubleWideSourcePixels = false; /**< In MC: `false` = 8 display px/char (`320x200`), `true` = 4 native px/char (`160x200`). */
+    bool doubleWideSourcePixels = false; /**< In MC / Bitmap MC: `false` = 8 display px/char (`320x200`), `true` = 4 native px/char (`160x200`). */
     QRect sourceCharRegion; /**< Empty = full canvas; non-empty = crop in char coords, intersected with canvas bounds. */
-    bool preserveFullCanvasMap = false; /**< When `true` with `sourceCharRegion`, keeps full map size and reserves tile `0` as blank `$D021`. */
+    bool preserveFullCanvasMap = false; /**< When `true` with `sourceCharRegion`, keeps full map size and reserves tile `0` as blank (`$D021` or `alphaMatteColor` in `Bitmap_HR`). */
     ImageColorAdjustments adjustments { };
     ImageDitherMode ditherMode = ImageDitherMode::kNone;
     int ditherStrength = 100; /**< `[0, 100]` %. */
     ColorDistanceMetric colorMetric = ColorDistanceMetric::kPerceptualLab;
     RegisterSelectionMode registerMode = RegisterSelectionMode::kAutoMostUsed;
-    std::array<uint8_t, 4> manualBgColors { 0U, 11U, 12U, 15U }; /**< Manual `$D021`–`$D024` indices (`0..15`). */
-    uint8_t manualGlobalForeground = 1U; /**< Manual global foreground index (`0..15`; Multicolor applies `(fg & 0x07U) | 0x08U`). */
+    std::array<uint8_t, 4> manualBgColors { 0U, 11U, 12U, 15U }; /**< Manual `$D021`–`$D024` indices (`0..15`; in Bitmap `GLOBAL`, `[1]` = `VmxHi`, `[2]` = `VmxLo`). */
+    uint8_t manualGlobalForeground = 1U; /**< Manual global foreground index (`0..15`; Text Multicolor applies `(fg & 0x07U) | 0x08U`; Bitmap Multicolor uses full 4-bit `0..15`). */
     bool preferLowForeground = false; /**< Koala Color RAM heuristic: prefer `< 8` (`0..7`) before proximity mapping. */
     uint8_t alphaMatteColor = 0U; /**< Active `Palette` index (`0..15`) used to composite transparent alpha. */
     bool deduplicateChars = true;
     bool deduplicateTiles = true;
     bool forceFitCharLimit = false; /**< Opt-in weighted pixel merge down to `maxChars` (requires `deduplicateChars`). */
-    int maxChars = 256; /**< Clamped `[1, State::ECM_CHAR_COUNT]` (`[1, 64]`) in ECM, `[1, 256]` otherwise. */
-    bool forceFitTileLimit = false; /**< Opt-in tile merge down to `State::kMaxArbitraryTiles` (requires `deduplicateTiles`). */
+    int maxChars = 256; /**< Clamped `[1, State::ECM_CHAR_COUNT]` in ECM, `[1, State::kMaxBitmapChars]` (`[1, 4096]`) in Bitmap modes, `[1, 256]` otherwise. */
+    bool forceFitTileLimit = false; /**< Opt-in tile merge down to `State::maxAllowedTiles(characterMode)` (`1,024` Text/ECM, `4,096` Bitmap; requires `deduplicateTiles`). */
 };
 
 /** @brief Row-major C64 color-index (`0..15`) bitmap buffer used by Koala and indexed conversion paths. */
@@ -133,7 +134,7 @@ struct ImageConversionStats {
     int finalTileCount = 0;
     int mergedTilesCount = 0;
     std::array<uint8_t, 4> resolvedBgColors { }; /**< Always valid `0..15` entries (`$D021`–`$D024`). */
-    uint8_t resolvedGlobalForeground = 1U; /**< Encoded with `| 0x08U` (`8..15`) in Multicolor mode, `0..15` otherwise. */
+    uint8_t resolvedGlobalForeground = 1U; /**< Encoded with `| 0x08U` (`8..15`) in Text Multicolor mode, full 4-bit `0..15` otherwise (including Bitmap Multicolor). */
     bool exceededCharLimit = false;
     bool exceededTileLimit = false;
 };
@@ -180,11 +181,13 @@ struct ImageConversionOutput {
 /**
  * @brief Converts an arbitrary RGB/RGBA `QImage` into a `TILE_LAYOUT_ARBITRARY` `State` and conversion statistics.
  *
- * Enforces C64 VIC-II hardware encodings: Multicolor `colorMap()`, `tileColors()`, and
- * `PEN_FOREGROUND` carry bit-3 (`| 0x08U`, range `8..15`), while Extended Color Mode
- * `tileTable()` entries pack the 2-bit background bank (`0xC0`) with the `0..63` physical
- * glyph index (`0x3F`). When `preserveFullCanvasMap` is `true` with `sourceCharRegion`,
- * full map dimensions are preserved and unselected tiles remain blank tile `0`.
+ * Enforces C64 VIC-II hardware encodings: Text Multicolor `colorMap()`, `tileColors()`, and
+ * `PEN_FOREGROUND` carry bit-3 (`| 0x08U`, range `8..15`), Extended Color Mode `tileTable()`
+ * entries pack the 2-bit background bank (`0xC0`) with the `0..63` physical glyph index (`0x3F`),
+ * Bitmap Hi-Res packs per-region `(VmxHi << 4) | VmxLo` into Screen RAM planes, and Bitmap
+ * Multicolor packs `(VmxHi << 4) | VmxLo` alongside full 4-bit (`0..15`) `CmxLo` Color RAM.
+ * When `preserveFullCanvasMap` is `true` with `sourceCharRegion`, full map dimensions are
+ * preserved and unselected tiles remain blank tile `0`.
  *
  * @param source Source RGB/RGBA `QImage` (non-null with positive dimensions).
  * @param options Conversion parameters (mode, scaling, crop, adjustments, dither, and budgets).

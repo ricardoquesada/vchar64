@@ -117,6 +117,8 @@ private slots:
     void testExportFeatureTilesAndFilenameSuffix();
     void testMapExportWidthAuto8BitAnd16BitLe();
     void testDocumentImageRenderer300TileArbitrary2x2();
+    void testSaveVChar64V6BitmapRoundTripAndV5BackwardsCompat();
+    void testBitmapExportsCharset16BitTilesAndScreenColorsRawPrgAsmC();
 };
 
 void TestStateExport::initTestCase()
@@ -128,12 +130,11 @@ void TestStateExport::initTestCase()
 void TestStateExport::testSaveVChar64ZeroedReservedEndiannessAndRoundTrip()
 {
     State state;
-    State::CharsetBuffer charset { };
+    State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
     for (size_t i = 0; i < charset.size(); ++i) {
         charset[i] = static_cast<uint8_t>((i * 29U + 7U) & 0xFFU);
     }
-    State::TileColorsBuffer colors { };
-    colors.fill(11U);
+    State::TileColorsBuffer colors = State::makeDefaultTileColorsBuffer();
     for (size_t i = 0; i < State::kLegacyTileColorsCount; ++i) {
         colors[i] = static_cast<uint8_t>((i * 5U + 1U) & 0x0FU);
     }
@@ -251,12 +252,11 @@ void TestStateExport::testSaveVChar64ZeroedReservedEndiannessAndRoundTrip()
 void TestStateExport::testSaveVChar64V4EcmRoundTripAndNonDestructiveCharset()
 {
     State state;
-    State::CharsetBuffer charset { };
+    State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
     for (size_t i = 0; i < charset.size(); ++i) {
         charset[i] = static_cast<uint8_t>((i * 41U + 13U) & 0xFFU);
     }
-    State::TileColorsBuffer colors { };
-    colors.fill(11U);
+    State::TileColorsBuffer colors = State::makeDefaultTileColorsBuffer();
     for (size_t i = 0; i < State::kLegacyTileColorsCount; ++i) {
         colors[i] = static_cast<uint8_t>((i * 3U + 2U) & 0x0FU);
     }
@@ -320,17 +320,17 @@ void TestStateExport::testSaveVChar64V4EcmRoundTripAndNonDestructiveCharset()
 
     // Setting EXPORT_FEATURE_ECM_FULL_CHARSET (bit 3) and EXPORT_FEATURE_CURRENT_MAP_ONLY (bit 4)
     // persists in unconditional v5 across mode switches.
-    exportProps.features = State::EXPORT_FEATURE_VALID_MASK;
+    exportProps.features = State::EXPORT_FEATURE_V5_VALID_MASK;
     state.setExportPropertiesDirect(exportProps);
     const QString fullEcmPath = tempDir.filePath(QStringLiteral("ecm_full_flag.vchar64proj"));
     dirtyCallStack();
     QVERIFY(StateExport::saveVChar64(state, fullEcmPath).isOk());
     const QByteArray fullEcmRaw = readWholeFile(fullEcmPath);
-    QCOMPARE(static_cast<uint8_t>(fullEcmRaw.at(27)), static_cast<uint8_t>(State::EXPORT_FEATURE_VALID_MASK));
+    QCOMPARE(static_cast<uint8_t>(fullEcmRaw.at(27)), static_cast<uint8_t>(State::EXPORT_FEATURE_V5_VALID_MASK));
 
     State reloadedFullEcm;
     QVERIFY(StateImport::loadVChar64(reloadedFullEcm, fullEcmPath).isOk());
-    QCOMPARE(reloadedFullEcm.exportProperties().features, static_cast<uint8_t>(State::EXPORT_FEATURE_VALID_MASK));
+    QCOMPARE(reloadedFullEcm.exportProperties().features, static_cast<uint8_t>(State::EXPORT_FEATURE_V5_VALID_MASK));
 
     // Switching back to Hi-Res still emits v5, preserving $D024 (7U), num_maps (1U), and bit 3/4 flags.
     state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
@@ -340,7 +340,7 @@ void TestStateExport::testSaveVChar64V4EcmRoundTripAndNonDestructiveCharset()
     const QByteArray v5HiresRaw = readWholeFile(v5HiresPath);
     QCOMPARE(static_cast<uint8_t>(v5HiresRaw.at(5)), static_cast<uint8_t>(5U));
     QCOMPARE(static_cast<uint8_t>(v5HiresRaw.at(10)), static_cast<uint8_t>(0U));
-    QCOMPARE(static_cast<uint8_t>(v5HiresRaw.at(27)), static_cast<uint8_t>(State::EXPORT_FEATURE_VALID_MASK));
+    QCOMPARE(static_cast<uint8_t>(v5HiresRaw.at(27)), static_cast<uint8_t>(State::EXPORT_FEATURE_V5_VALID_MASK));
     QCOMPARE(static_cast<uint8_t>(v5HiresRaw.at(30)), static_cast<uint8_t>(7U));
     QCOMPARE(static_cast<uint8_t>(v5HiresRaw.at(31)), static_cast<uint8_t>(1U));
 }
@@ -348,11 +348,11 @@ void TestStateExport::testSaveVChar64V4EcmRoundTripAndNonDestructiveCharset()
 void TestStateExport::testSaveVChar64V5MultiMapRoundTripAndValidation()
 {
     State state;
-    State::CharsetBuffer charset { };
+    State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
     for (size_t i = 0; i < charset.size(); ++i) {
         charset[i] = static_cast<uint8_t>((i * 17U + 9U) & 0xFFU);
     }
-    State::TileColorsBuffer colors { };
+    State::TileColorsBuffer colors = State::makeDefaultTileColorsBuffer();
     for (size_t i = 0; i < colors.size(); ++i) {
         colors[i] = static_cast<uint8_t>((i * 7U + 2U) & 0x0FU);
     }
@@ -377,7 +377,7 @@ void TestStateExport::testSaveVChar64V5MultiMapRoundTripAndValidation()
     exportProps.addresses[1] = 0x4000U;
     exportProps.addresses[2] = 0xD800U;
     exportProps.format = State::EXPORT_FORMAT_ASM;
-    exportProps.features = State::EXPORT_FEATURE_VALID_MASK;
+    exportProps.features = State::EXPORT_FEATURE_V5_VALID_MASK;
     state.setExportPropertiesDirect(exportProps);
 
     QTemporaryDir tempDir;
@@ -395,7 +395,7 @@ void TestStateExport::testSaveVChar64V5MultiMapRoundTripAndValidation()
     QCOMPARE(static_cast<uint8_t>(raw.at(5)), static_cast<uint8_t>(5U));
     QCOMPARE(static_cast<uint8_t>(raw.at(10)), static_cast<uint8_t>(2U));
     QCOMPARE(static_cast<uint8_t>(raw.at(16)), static_cast<uint8_t>(2U));
-    QCOMPARE(static_cast<uint8_t>(raw.at(27)), static_cast<uint8_t>(State::EXPORT_FEATURE_VALID_MASK));
+    QCOMPARE(static_cast<uint8_t>(raw.at(27)), static_cast<uint8_t>(State::EXPORT_FEATURE_V5_VALID_MASK));
     QCOMPARE(static_cast<uint8_t>(raw.at(30)), static_cast<uint8_t>(12U));
     QCOMPARE(static_cast<uint8_t>(raw.at(31)), static_cast<uint8_t>(3U));
 
@@ -504,8 +504,7 @@ void TestStateExport::testSaveVChar64V5NonDestructiveColorMapsAcrossModesAndMask
 void TestStateExport::testExportFeatureCharColorsRawPrgAsmCAllMapsAndCurrentMapOnly()
 {
     State state;
-    State::TileColorsBuffer tileColors { };
-    tileColors.fill(11U);
+    State::TileColorsBuffer tileColors = State::makeDefaultTileColorsBuffer();
     state.setTileColorsDirect(tileColors.data(), tileColors.size());
 
     std::vector<State::MapBuffer> maps = {
@@ -727,7 +726,7 @@ void TestStateExport::testCharColorsVsColorsSuffixStrippingNoRegression()
 void TestStateExport::testEcmExportsEmit512ByteCharsetAcrossRawPrgAsmC()
 {
     State state;
-    State::CharsetBuffer charset { };
+    State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
     for (size_t i = 0; i < static_cast<size_t>(State::ECM_CHAR_BUFFER_SIZE); ++i) {
         charset[i] = static_cast<uint8_t>((i * 13U + 5U) & 0xFFU);
     }
@@ -1579,7 +1578,11 @@ void TestStateExport::testExportFeatureTilesAndFilenameSuffix()
         QVERIFY(arbState.exportRaw(rawBase, props).isOk());
         const QByteArray rawTiles = readWholeFile(tempDir.filePath(QStringLiteral("arb-tiles.raw")));
         QCOMPARE(rawTiles.size(), static_cast<qsizetype>(1200));
-        QCOMPARE(rawTiles, QByteArray(reinterpret_cast<const char*>(arbState.tileTable().data()), 1200));
+        QByteArray expectedRawTiles(1200, '\0');
+        for (int i = 0; i < 1200; ++i) {
+            expectedRawTiles[i] = static_cast<char>(arbState.tileTable()[static_cast<size_t>(i)] & 0xFFU);
+        }
+        QCOMPARE(rawTiles, expectedRawTiles);
 
         const QString prgBase = tempDir.filePath(QStringLiteral("arb.prg"));
         QVERIFY(arbState.exportPRG(prgBase, props).isOk());
@@ -1768,6 +1771,223 @@ void TestStateExport::testDocumentImageRenderer300TileArbitrary2x2()
     QCOMPARE(reloadedMap.pixelColor(16, 0), Palette::getColor(7));
 
     Palette::setActivePalette(savedPalette);
+}
+
+void TestStateExport::testSaveVChar64V6BitmapRoundTripAndV5BackwardsCompat()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    // 1. Standard Text/ECM project still emits v5 with zeroed reserved bytes.
+    {
+        State textState;
+        textState.setCharacterModeDirect(State::CHARACTER_MODE_EXTENDED_COLOR);
+        const QString v5Path = tempDir.filePath(QStringLiteral("compat_v5.vchar64proj"));
+        const auto saveRes = StateExport::saveVChar64(textState, v5Path);
+        QVERIFY(saveRes.isOk());
+        const QByteArray raw = readWholeFile(v5Path);
+        QVERIFY(raw.size() >= static_cast<qsizetype>(sizeof(StateImport::VChar64Header) + sizeof(StateImport::VChar64V5ExtHeader)));
+        StateImport::VChar64Header hdr { };
+        StateImport::VChar64V5ExtHeader ext { };
+        std::memcpy(&hdr, raw.constData(), sizeof(hdr));
+        std::memcpy(&ext, raw.constData() + sizeof(hdr), sizeof(ext));
+        QCOMPARE(hdr.version, uint8_t { 5U });
+        for (const uint8_t b : ext.reserved) {
+            QCOMPARE(b, uint8_t { 0U });
+        }
+    }
+
+    // 2. Bitmap_HR Formulaic 1,000-char round-trip (v6, 16-bit map cells, Screen RAM colors).
+    {
+        State src;
+        State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(1000);
+        charset[999U * 8U + 7U] = 0x5AU;
+        State::TileColorsBuffer tileColors = State::makeDefaultTileColorsBuffer(1000);
+        State::TileScreenColorsBuffer tileScreenColors = State::makeDefaultTileScreenColorsBuffer(1000);
+        tileScreenColors[999] = 0xE3U;
+        State::MapBuffer map(40U * 25U, uint16_t { 0U });
+        map[999] = 999U;
+        State::ScreenColorMapBuffer screenMap(40U * 25U, uint8_t { 0x10U });
+        screenMap[999] = 0xA6U;
+
+        QVERIFY(src.assignImportedBuffers(
+            charset,
+            tileColors,
+            QSize(40, 25),
+            { map },
+            { },
+            State::TileProperties { QSize(1, 1), 1 },
+            { },
+            State::CHARACTER_MODE_BITMAP_HIRES,
+            tileScreenColors,
+            { screenMap }));
+        src.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+        State::ExportProperties ep = src.exportProperties();
+        ep.features = static_cast<uint8_t>(State::EXPORT_FEATURE_CHARSET | State::EXPORT_FEATURE_SCREEN_COLORS);
+        ep.addresses[4] = 0x5200U;
+        src.setExportPropertiesDirect(ep);
+
+        const QString v6Path = tempDir.filePath(QStringLiteral("bitmap_hr_v6.vchar64proj"));
+        const auto saveRes = StateExport::saveVChar64(src, v6Path);
+        QVERIFY2(saveRes.isOk(), qPrintable(saveRes.isOk() ? QString() : saveRes.error().detail));
+        const QByteArray raw = readWholeFile(v6Path);
+        QCOMPARE(static_cast<qint64>(raw.size()), saveRes.value());
+        QCOMPARE(static_cast<uint8_t>(raw[5]), uint8_t { 6U });
+
+        State dst;
+        const auto loadRes = StateImport::loadVChar64(dst, v6Path);
+        QVERIFY2(loadRes.isOk(), qPrintable(loadRes.isOk() ? QString() : loadRes.error().detail));
+        QCOMPARE(loadRes.value().bytesRead, static_cast<qint64>(raw.size()));
+        QCOMPARE(dst.characterMode(), State::CHARACTER_MODE_BITMAP_HIRES);
+        QCOMPARE(dst.activeCharCount(), 1000);
+        QCOMPARE(dst.charset()[999U * 8U + 7U], uint8_t { 0x5AU });
+        QCOMPARE(dst.getTileIndexFromMap(QPoint(39, 24)), 999);
+        QCOMPARE(dst.getScreenColorForTile(999), uint8_t { 0xE3U });
+        QCOMPARE(dst.getScreenColorFromMap(0, QPoint(39, 24)), 0xA6);
+        QCOMPARE(dst.exportProperties().addresses[4], uint16_t { 0x5200U });
+        QCOMPARE(dst.exportProperties().features, ep.features);
+    }
+
+    // 3. Bitmap_MC Arbitrary 1,200 tiles, 16-bit _tileTable, multi-map round-trip.
+    {
+        State src;
+        State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(1200);
+        charset[1199U * 8U] = 0xE4U;
+        State::TileColorsBuffer tileColors = State::makeDefaultTileColorsBuffer(1200);
+        tileColors[1199] = 15U;
+        State::TileScreenColorsBuffer tileScreenColors = State::makeDefaultTileScreenColorsBuffer(1200);
+        tileScreenColors[1199] = 0x8CU;
+        std::vector<uint16_t> tileTable(1200U, uint16_t { 0U });
+        for (size_t i = 0U; i < 1200U; ++i) {
+            tileTable[i] = static_cast<uint16_t>(1199U - i);
+        }
+        State::MapBuffer map0 = { 0U, 1199U };
+        State::MapBuffer map1 = { 1199U, 500U };
+        State::ColorMapBuffer cm0 = { 14U, 15U };
+        State::ColorMapBuffer cm1 = { 9U, 10U };
+        State::ScreenColorMapBuffer scm0 = { 0x12U, 0x34U };
+        State::ScreenColorMapBuffer scm1 = { 0x56U, 0x78U };
+
+        QVERIFY(src.assignImportedBuffers(
+            charset,
+            tileColors,
+            QSize(2, 1),
+            { map0, map1 },
+            { cm0, cm1 },
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 1200 },
+            tileTable,
+            State::CHARACTER_MODE_BITMAP_MULTICOLOR,
+            tileScreenColors,
+            { scm0, scm1 }));
+
+        const QString v6Path = tempDir.filePath(QStringLiteral("bitmap_mc_v6.vchar64proj"));
+        const auto saveRes = StateExport::saveVChar64(src, v6Path);
+        QVERIFY(saveRes.isOk());
+
+        State dst;
+        const auto loadRes = StateImport::loadVChar64(dst, v6Path);
+        QVERIFY2(loadRes.isOk(), qPrintable(loadRes.isOk() ? QString() : loadRes.error().detail));
+        QCOMPARE(dst.characterMode(), State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+        QCOMPARE(dst.maxTiles(), 1200);
+        QCOMPARE(dst.getTileCharIndex(0, 0, 0), 1199);
+        QCOMPARE(dst.getTileCharIndex(1199, 0, 0), 0);
+        QCOMPARE(dst.tileColors()[1199], uint8_t { 15U });
+        QCOMPARE(dst.getScreenColorForTile(1199), uint8_t { 0x8CU });
+        QCOMPARE(dst.getMapCount(), 2);
+        QCOMPARE(dst.getScreenColorFromMap(1, QPoint(1, 0)), 0x78);
+    }
+}
+
+void TestStateExport::testBitmapExportsCharset16BitTilesAndScreenColorsRawPrgAsmC()
+{
+    QCOMPARE(
+        State::filenameFixSuffix(QStringLiteral("/tmp/pic-screen-colors01.bin"), State::EXPORT_FEATURE_CHARSET),
+        QStringLiteral("/tmp/pic-charset.bin"));
+    QCOMPARE(
+        State::mapFilenameFixSuffix(QStringLiteral("/tmp/pic.bin"), 1, 2, State::EXPORT_FEATURE_SCREEN_COLORS),
+        QStringLiteral("/tmp/pic-screen-colors02.bin"));
+
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    State state;
+    State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(300);
+    charset[299U * 8U] = 0xAAU;
+    State::TileColorsBuffer tileColors = State::makeDefaultTileColorsBuffer(300);
+    State::TileScreenColorsBuffer tileScreenColors = State::makeDefaultTileScreenColorsBuffer(300);
+    tileScreenColors[0] = 0x21U;
+    tileScreenColors[1] = 0x43U;
+    std::vector<uint16_t> tileTable = { 299U, 256U };
+    State::MapBuffer map0 = { 0U, 1U };
+    State::MapBuffer map1 = { 1U, 0U };
+    State::ScreenColorMapBuffer scm0 = { 0x65U, 0x87U };
+    State::ScreenColorMapBuffer scm1 = { 0xA9U, 0xCBU };
+
+    QVERIFY(state.assignImportedBuffers(
+        charset,
+        tileColors,
+        QSize(2, 1),
+        { map0, map1 },
+        { },
+        State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 2 },
+        tileTable,
+        State::CHARACTER_MODE_BITMAP_MULTICOLOR,
+        tileScreenColors,
+        { scm0, scm1 }));
+    QCOMPARE(state.exportCharsetByteCount(), static_cast<size_t>(300U * 8U));
+
+    // PER_TILE: single -screen-colors (2 bytes), 16-bit -tiles (2 words = 4 bytes), 2,400-byte -charset.
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+    State::ExportProperties ep = state.exportProperties();
+    ep.features = static_cast<uint8_t>(
+        State::EXPORT_FEATURE_CHARSET | State::EXPORT_FEATURE_TILES | State::EXPORT_FEATURE_SCREEN_COLORS);
+    ep.addresses[0] = 0x2000U;
+    ep.addresses[3] = 0x4800U;
+    ep.addresses[4] = 0x4C00U;
+
+    const QString rawBase = tempDir.filePath(QStringLiteral("bm.bin"));
+    QVERIFY(state.exportRaw(rawBase, ep).isOk());
+    QCOMPARE(readWholeFile(tempDir.filePath(QStringLiteral("bm-charset.bin"))).size(), 2400);
+    const QByteArray rawTiles = readWholeFile(tempDir.filePath(QStringLiteral("bm-tiles.bin")));
+    QCOMPARE(rawTiles.size(), 4);
+    QCOMPARE(qFromLittleEndian<quint16>(reinterpret_cast<const uchar*>(rawTiles.constData())), quint16 { 299U });
+    QCOMPARE(qFromLittleEndian<quint16>(reinterpret_cast<const uchar*>(rawTiles.constData() + 2)), quint16 { 256U });
+    const QByteArray rawScr = readWholeFile(tempDir.filePath(QStringLiteral("bm-screen-colors.bin")));
+    QCOMPARE(rawScr, QByteArray("\x21\x43", 2));
+
+    // PER_CHAR multi-map: PRG / ASM / C emit -screen-colors01..02 with load address $4C00.
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+    const QString prgBase = tempDir.filePath(QStringLiteral("bm.prg"));
+    QVERIFY(state.exportPRG(prgBase, ep).isOk());
+    const QByteArray prgScr2 = readWholeFile(tempDir.filePath(QStringLiteral("bm-screen-colors02.prg")));
+    QCOMPARE(prgScr2.size(), 4);
+    QCOMPARE(qFromLittleEndian<quint16>(reinterpret_cast<const uchar*>(prgScr2.constData())), quint16 { 0x4C00U });
+    QCOMPARE(static_cast<uint8_t>(prgScr2[2]), uint8_t { 0xA9U });
+    QCOMPARE(static_cast<uint8_t>(prgScr2[3]), uint8_t { 0xCBU });
+
+    const QString asmBase = tempDir.filePath(QStringLiteral("bm.s"));
+    QVERIFY(state.exportAsm(asmBase, ep).isOk());
+    const QString asmTiles = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("bm-tiles.s"))));
+    QVERIFY(asmTiles.contains(QStringLiteral(".word $012b,$0100")));
+    const QString asmScr1 = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("bm-screen-colors01.s"))));
+    QVERIFY(asmScr1.contains(QStringLiteral("screen_colors01:")));
+    QVERIFY(asmScr1.contains(QStringLiteral(".byte $65,$87")));
+
+    const QString cBase = tempDir.filePath(QStringLiteral("bm.c"));
+    QVERIFY(state.exportC(cBase, ep).isOk());
+    const QString cTiles = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("bm-tiles.c"))));
+    QVERIFY(cTiles.contains(QStringLiteral("const uint16_t tiles[2]")));
+    QVERIFY(cTiles.contains(QStringLiteral("0x012b")));
+    const QString cScr2 = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("bm-screen-colors02.c"))));
+    QVERIFY(cScr2.contains(QStringLiteral("const uint8_t screen_colors02[2]")));
+    QVERIFY(cScr2.contains(QStringLiteral("0xa9, 0xcb")));
+
+    // PNG export in Bitmap mode.
+    const QString pngBase = tempDir.filePath(QStringLiteral("bm.png"));
+    QVERIFY(state.exportPNG(pngBase, true, true, false, true).isOk());
+    QVERIFY(QFileInfo::exists(tempDir.filePath(QStringLiteral("bm-charset.png"))));
+    QVERIFY(QFileInfo::exists(tempDir.filePath(QStringLiteral("bm-map01.png"))));
+    QVERIFY(QFileInfo::exists(tempDir.filePath(QStringLiteral("bm-map02.png"))));
 }
 
 QTEST_GUILESS_MAIN(TestStateExport)

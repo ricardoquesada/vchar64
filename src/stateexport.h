@@ -18,10 +18,10 @@ limitations under the License.
  * @file stateexport.h
  * @brief Headless, atomic (`QSaveFile`) asset exporters for `vchar64_core`.
  *
- * Implements native extended v5 `.vchar64proj` serialization alongside RAW binary,
+ * Implements native extended v5/v6 `.vchar64proj` serialization alongside RAW binary,
  * C64 2-byte load-address `.prg`, 6502 `.byte`/`.word` assembly, flat ISO C17
  * `const uint8_t[]`/`const uint16_t[]` (`cc65` / `clang-mos` / `oscar64` compatible),
- * and PNG image writers.
+ * and PNG image writers (including Bitmap Screen RAM `-screen-colors` outputs).
  */
 
 #pragma once
@@ -48,15 +48,16 @@ class State;
 class StateExport {
 public:
     /**
-     * @brief Serializes `state` into an unconditional extended v5 `.vchar64proj` file
+     * @brief Serializes `state` into an extended v5 or v6 `.vchar64proj` file
      *        (`32`-byte header + `16`-byte `VChar64V5ExtHeader` + charset + colors +
      *        optional Arbitrary `_tileTable` + `1..255` sequential 8-bit or 16-bit LE map
-     *        buffers + `1..255` sequential masked `$D800` color-map buffers).
+     *        buffers + `1..255` sequential masked `$D800` color-map buffers + optional
+     *        v6 Screen RAM color planes).
      *
-     * Validates map dimensions, map count (`1..State::kMaxMaps`), aggregate cell budget
-     * (`<= State::kMaxTotalMapCells` per plane), tile-table size, and per-map / per-color-map
-     * buffer lengths before opening `QSaveFile`. Zero-initializes both headers so uninitialized
-     * stack bytes never leak into saved project files.
+     * Emits v5 for standard Text/ECM projects (`!isBitmapMode()`, `activeCharCount() <= 256`,
+     * empty `_screenColorMaps`, and `EXPORT_FEATURE_SCREEN_COLORS` unset) for 100% backwards
+     * compatibility, and v6 otherwise. Zero-initializes both headers so uninitialized stack
+     * bytes never leak into saved project files.
      *
      * @return Total bytes written on success, or `ErrorCode` on validation/I/O failure.
      */

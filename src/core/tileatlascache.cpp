@@ -39,7 +39,8 @@ void TileAtlasCache::markTileDirty(int tile_index) noexcept
 
 void TileAtlasCache::markCharDirty(int effective_char) noexcept
 {
-    if (_allDirty || effective_char < 0 || effective_char >= 256) {
+    if (_allDirty || effective_char < 0
+        || static_cast<size_t>(effective_char) >= _charToTiles.size()) {
         return;
     }
     const std::vector<uint16_t>& referencing_tiles = _charToTiles[static_cast<size_t>(effective_char)];
@@ -62,23 +63,25 @@ void TileAtlasCache::markTilesDirtyForChars(int first_char, int char_count, cons
 
     const State::TileProperties tile_props = state.getTileProperties();
     const int active_tile_count = std::clamp(state.maxTiles(), 1, kMaxTiles);
+    const int active_char_count = std::clamp(state.activeCharCount(), 1, State::kMaxBitmapChars);
     if (_cachedTileTableRevision != state.tileTableRevision()
         || _cachedContext.characterMode != state.characterMode()
         || _cachedContext.layoutMode != tile_props.layoutMode
         || _cachedContext.tileCount != active_tile_count
+        || _cachedContext.activeCharCount != active_char_count
         || _cachedContext.tileSize != tile_props.size
-        || _cachedContext.interleaved != std::clamp(tile_props.interleaved, 1, 256)) {
+        || _cachedContext.interleaved != std::clamp(tile_props.interleaved, 1, State::kMaxBitmapChars)) {
         rebuildReverseIndex(state);
     }
 
-    std::bitset<256> visited_chars { };
+    std::bitset<State::kMaxBitmapChars> visited_chars { };
     for (int offset = 0; offset < char_count; ++offset) {
         const int raw_char = first_char + offset;
-        if (raw_char < 0 || raw_char >= 256) {
+        if (raw_char < 0 || raw_char >= active_char_count) {
             continue;
         }
         const int effective_char = state.effectiveCharIndex(raw_char);
-        if (effective_char < 0 || effective_char >= 256) {
+        if (effective_char < 0 || effective_char >= active_char_count) {
             continue;
         }
         const size_t effective_idx = static_cast<size_t>(effective_char);
@@ -102,7 +105,7 @@ void TileAtlasCache::sync(const State& state)
     const int tile_width = current.tileSize.width();
     const int tile_height = current.tileSize.height();
     const int max_tiles = current.tileCount;
-    const int columns = (max_tiles > 256) ? 32 : 16;
+    const int columns = (max_tiles > 1024) ? 64 : ((max_tiles > 256) ? 32 : 16);
 
     // Detect MDI active-document switches (`_cachedContext.state != &state`), global VIC-II
     // palette switches (`_cachedContext.paletteIndex != active_palette`), and shared geometry /
@@ -137,7 +140,10 @@ void TileAtlasCache::sync(const State& state)
     if (!_allDirty && !shared_context_changed
         && (state.isExtendedColorMode() || state.isArbitraryTileLayout())
         && _tilesToExpandChars.any()) {
-        std::bitset<256> dirty_effective_chars { };
+        const int active_chars = std::min(
+            current.activeCharCount,
+            static_cast<int>(_charToTiles.size()));
+        std::bitset<State::kMaxBitmapChars> dirty_effective_chars { };
         for (int tile_index = 0; tile_index < max_tiles; ++tile_index) {
             if (!_tilesToExpandChars.test(static_cast<size_t>(tile_index))) {
                 continue;
@@ -145,9 +151,9 @@ void TileAtlasCache::sync(const State& state)
             for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
                 for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
                     const int raw_char = state.getTileCharIndex(tile_index, sub_x, sub_y);
-                    if (raw_char >= 0 && raw_char < 256) {
+                    if (raw_char >= 0 && raw_char < active_chars) {
                         const int eff_char = state.effectiveCharIndex(raw_char);
-                        if (eff_char >= 0 && eff_char < 256) {
+                        if (eff_char >= 0 && eff_char < active_chars) {
                             dirty_effective_chars.set(static_cast<size_t>(eff_char));
                         }
                     }
@@ -155,7 +161,7 @@ void TileAtlasCache::sync(const State& state)
             }
         }
         if (dirty_effective_chars.any()) {
-            for (size_t eff_char = 0U; eff_char < 256U; ++eff_char) {
+            for (size_t eff_char = 0U; eff_char < static_cast<size_t>(active_chars); ++eff_char) {
                 if (!dirty_effective_chars.test(eff_char)) {
                     continue;
                 }
@@ -170,7 +176,10 @@ void TileAtlasCache::sync(const State& state)
 
     // 2. Propagate expanded partial _dirtyTiles (or shared context invalidation)
     // to initialized per-color layers BEFORE global_fg_changed sets all _dirtyTiles bits.
-    if (_allDirty || shared_context_changed) {
+    // Bitmap modes never allocate _colorLayers because Bitmap PER_CHAR renders directly.
+    if (state.isBitmapMode()) {
+        clearColorLayers();
+    } else if (_allDirty || shared_context_changed) {
         if (current.fgMode != State::FOREGROUND_COLOR_PER_CHAR) {
             clearColorLayers();
         } else {
@@ -222,6 +231,9 @@ const QImage& TileAtlasCache::atlasImageForColor(const State& state, int color)
         || _cachedTileTableRevision != state.tileTableRevision()
         || hasContextChanged(state)) {
         sync(state);
+    }
+    if (state.isBitmapMode()) {
+        return _atlas;
     }
 
     const int sheet_rows = std::max(1, (_maxTiles + _columns - 1) / _columns);
@@ -292,13 +304,15 @@ TileAtlasCache::AtlasContext TileAtlasCache::captureAtlasContext(const State& st
     const int tile_width = std::clamp(tile_props.size.width(), 1, State::MAX_TILE_WIDTH);
     const int tile_height = std::clamp(tile_props.size.height(), 1, State::MAX_TILE_HEIGHT);
     const int active_tile_count = std::clamp(state.maxTiles(), 1, kMaxTiles);
+    const int active_char_count = std::clamp(state.activeCharCount(), 1, State::kMaxBitmapChars);
     return AtlasContext {
         &state,
         Palette::activePalette(),
         QSize(tile_width, tile_height),
-        std::clamp(tile_props.interleaved, 1, 256),
+        std::clamp(tile_props.interleaved, 1, State::kMaxBitmapChars),
         tile_props.layoutMode,
         active_tile_count,
+        active_char_count,
         state.characterMode(),
         state.getForegroundColorMode(),
         state.getGlobalColorForPen(State::PEN_BACKGROUND),
@@ -319,6 +333,7 @@ bool TileAtlasCache::hasSharedContextChanged(
         || (cached.interleaved != current.interleaved)
         || (cached.layoutMode != current.layoutMode)
         || (cached.tileCount != current.tileCount)
+        || (cached.activeCharCount != current.activeCharCount)
         || (cached.characterMode != current.characterMode)
         || (cached.fgMode != current.fgMode)
         || (cached.bgColor != current.bgColor)
@@ -344,6 +359,8 @@ bool TileAtlasCache::hasContextChanged(const State& state) const noexcept
 
 void TileAtlasCache::rebuildReverseIndex(const State& state)
 {
+    const int active_chars = std::clamp(state.activeCharCount(), 1, State::kMaxBitmapChars);
+    _charToTiles.resize(static_cast<size_t>(active_chars));
     for (std::vector<uint16_t>& bucket : _charToTiles) {
         bucket.clear();
     }
@@ -358,11 +375,11 @@ void TileAtlasCache::rebuildReverseIndex(const State& state)
         for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
             for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
                 const int raw_char = state.getTileCharIndex(tile_index, sub_x, sub_y);
-                if (raw_char < 0 || raw_char >= 256) {
+                if (raw_char < 0 || raw_char >= active_chars) {
                     continue;
                 }
                 const int eff_char = state.effectiveCharIndex(raw_char);
-                if (eff_char < 0 || eff_char >= 256) {
+                if (eff_char < 0 || eff_char >= active_chars) {
                     continue;
                 }
                 std::vector<uint16_t>& bucket = _charToTiles[static_cast<size_t>(eff_char)];
@@ -394,42 +411,72 @@ void TileAtlasCache::rasterizeTile(
     int forced_foreground_color)
 {
     const State::CharsetBuffer& charset = state.charset();
+    const int active_chars = state.activeCharCount();
     const bool is_ecm = state.isExtendedColorMode();
-    // When `forced_foreground_color >= 0`, override both the foreground color and
-    // the VIC-II Multicolor bit-3 check (`raw_foreground >= 8`) for per-cell
-    // rendering; otherwise read `PEN_FOREGROUND` / `_tileColors` for the base atlas.
-    const int raw_foreground = (forced_foreground_color >= 0)
-        ? static_cast<int>(static_cast<unsigned int>(forced_foreground_color) & 0x0FU)
-        : state.getColorForPen(State::PEN_FOREGROUND, tile_index);
-    const bool is_multicolor = (forced_foreground_color >= 0)
-        ? (state.isMulticolorMode() && (raw_foreground >= 8))
-        : state.shouldBeDisplayedInMulticolor2(tile_index);
+    const bool is_bitmap_hires = state.isBitmapHiResMode();
+    const bool is_bitmap_multicolor = state.isBitmapMulticolorMode();
 
-    const QRgb background_rgb = qPremultiply(
+    bool is_multicolor = false;
+    QRgb background_rgb = qPremultiply(
         Palette::getColor(state.getGlobalColorForPen(State::PEN_BACKGROUND)).rgba());
-    const QRgb multicolor1_rgb = qPremultiply(
-        Palette::getColor(state.getGlobalColorForPen(State::PEN_MULTICOLOR1)).rgba());
-    const QRgb multicolor2_rgb = qPremultiply(
-        Palette::getColor(state.getGlobalColorForPen(State::PEN_MULTICOLOR2)).rgba());
-    const QRgb background3_rgb = qPremultiply(
-        Palette::getColor(state.getGlobalColorForPen(State::PEN_BACKGROUND3)).rgba());
-    const QRgb foreground_hires_rgb = qPremultiply(Palette::getColor(raw_foreground).rgba());
-    // In VIC-II multicolor character mode ($D016 bit 4 == 1 and Color RAM bit 3 == 1),
-    // bits 0..2 of Color RAM select one of the lower 8 foreground colors (0..7).
-    const QRgb foreground_multicolor_rgb = qPremultiply(
-        Palette::getColor(static_cast<int>(static_cast<unsigned int>(raw_foreground) & 0x07U)).rgba());
-    const std::array<QRgb, 4> multicolor_palette = {
-        background_rgb,
-        multicolor1_rgb,
-        multicolor2_rgb,
-        foreground_multicolor_rgb,
-    };
-    const std::array<QRgb, 4> ecm_backgrounds = {
-        background_rgb,
-        multicolor1_rgb,
-        multicolor2_rgb,
-        background3_rgb,
-    };
+    QRgb foreground_hires_rgb = qPremultiply(Palette::getColor(0).rgba());
+    std::array<QRgb, 4> multicolor_palette { };
+    std::array<QRgb, 4> ecm_backgrounds { };
+
+    if (is_bitmap_hires) {
+        const int vmx_hi = state.getColorForPen(State::PEN_MULTICOLOR1, tile_index);
+        const int vmx_lo = state.getColorForPen(State::PEN_MULTICOLOR2, tile_index);
+        background_rgb = qPremultiply(Palette::getColor(vmx_lo).rgba());
+        foreground_hires_rgb = qPremultiply(Palette::getColor(vmx_hi).rgba());
+    } else if (is_bitmap_multicolor) {
+        is_multicolor = true;
+        const int vmx_hi = state.getColorForPen(State::PEN_MULTICOLOR1, tile_index);
+        const int vmx_lo = state.getColorForPen(State::PEN_MULTICOLOR2, tile_index);
+        // Bitmap Multicolor uses full 4-bit Color RAM (0..15) with no bit-3 gating.
+        const int cmx_lo = (forced_foreground_color >= 0)
+            ? static_cast<int>(static_cast<unsigned int>(forced_foreground_color) & 0x0FU)
+            : state.getColorForPen(State::PEN_FOREGROUND, tile_index);
+        multicolor_palette = {
+            background_rgb,
+            qPremultiply(Palette::getColor(vmx_hi).rgba()),
+            qPremultiply(Palette::getColor(vmx_lo).rgba()),
+            qPremultiply(Palette::getColor(cmx_lo).rgba()),
+        };
+    } else {
+        // When `forced_foreground_color >= 0`, override both the foreground color and
+        // the VIC-II Multicolor bit-3 check (`raw_foreground >= 8`) for per-cell
+        // rendering; otherwise read `PEN_FOREGROUND` / `_tileColors` for the base atlas.
+        const int raw_foreground = (forced_foreground_color >= 0)
+            ? static_cast<int>(static_cast<unsigned int>(forced_foreground_color) & 0x0FU)
+            : state.getColorForPen(State::PEN_FOREGROUND, tile_index);
+        is_multicolor = (forced_foreground_color >= 0)
+            ? (state.isMulticolorMode() && (raw_foreground >= 8))
+            : state.shouldBeDisplayedInMulticolor2(tile_index);
+
+        const QRgb multicolor1_rgb = qPremultiply(
+            Palette::getColor(state.getGlobalColorForPen(State::PEN_MULTICOLOR1)).rgba());
+        const QRgb multicolor2_rgb = qPremultiply(
+            Palette::getColor(state.getGlobalColorForPen(State::PEN_MULTICOLOR2)).rgba());
+        const QRgb background3_rgb = qPremultiply(
+            Palette::getColor(state.getGlobalColorForPen(State::PEN_BACKGROUND3)).rgba());
+        foreground_hires_rgb = qPremultiply(Palette::getColor(raw_foreground).rgba());
+        // In VIC-II multicolor character mode ($D016 bit 4 == 1 and Color RAM bit 3 == 1),
+        // bits 0..2 of Color RAM select one of the lower 8 foreground colors (0..7).
+        const QRgb foreground_multicolor_rgb = qPremultiply(
+            Palette::getColor(static_cast<int>(static_cast<unsigned int>(raw_foreground) & 0x07U)).rgba());
+        multicolor_palette = {
+            background_rgb,
+            multicolor1_rgb,
+            multicolor2_rgb,
+            foreground_multicolor_rgb,
+        };
+        ecm_backgrounds = {
+            background_rgb,
+            multicolor1_rgb,
+            multicolor2_rgb,
+            background3_rgb,
+        };
+    }
 
     const int base_origin_x = (tile_index % _columns) * _tilePixelWidth;
     const int base_origin_y = (tile_index / _columns) * _tilePixelHeight;
@@ -437,20 +484,24 @@ void TileAtlasCache::rasterizeTile(
     for (int sub_y_idx = 0; sub_y_idx < tile_height; ++sub_y_idx) {
         for (int sub_x_idx = 0; sub_x_idx < tile_width; ++sub_x_idx) {
             const int char_index = state.getTileCharIndex(tile_index, sub_x_idx, sub_y_idx);
-            if (char_index < 0 || char_index >= 256) {
+            if (char_index < 0 || char_index >= active_chars) {
                 continue;
             }
 
             const int physical_char = is_ecm
                 ? static_cast<int>(static_cast<unsigned int>(char_index) & 0x3FU)
                 : char_index;
+            const size_t char_byte_base = static_cast<size_t>(physical_char) * 8U;
+            if (char_byte_base + 8U > charset.size()) {
+                continue;
+            }
+
             const QRgb sub_bg_rgb = is_ecm
                 ? ecm_backgrounds[static_cast<size_t>((static_cast<unsigned int>(char_index) >> 6U) & 0x03U)]
                 : background_rgb;
 
             const int sub_x = sub_x_idx * 8;
             const int sub_y = sub_y_idx * 8;
-            const size_t char_byte_base = static_cast<size_t>(physical_char) * 8U;
 
             for (int row = 0; row < 8; ++row) {
                 const uint8_t row_byte = charset[char_byte_base + static_cast<size_t>(row)];
@@ -468,7 +519,7 @@ void TileAtlasCache::rasterizeTile(
                         dest_pixels[pair_index * 2U + 1U] = pixel_rgb;
                     }
                 } else {
-                    // Hi-Res / ECM row: 8 single-wide 1-bit pixels [b7 .. b0].
+                    // Hi-Res / ECM / Bitmap Hi-Res row: 8 single-wide 1-bit pixels [b7 .. b0].
                     for (unsigned int bit = 0; bit < 8U; ++bit) {
                         const bool is_pixel_set = ((row_byte >> (7U - bit)) & 0x01U) != 0U;
                         dest_pixels[bit] = is_pixel_set ? foreground_hires_rgb : sub_bg_rgb;

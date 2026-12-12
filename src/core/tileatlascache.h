@@ -21,8 +21,8 @@ limitations under the License.
  * @brief Dirty-tracked contiguous `QImage` tile sheet cache for O(1) viewport blitting.
  *
  * Replaces legacy per-tile `QImage` arrays with a single
- * `QImage::Format_ARGB32_Premultiplied` sprite sheet backed by a 1,024-bit dirty set
- * and a reverse `char -> tiles` lookup index (`_charToTiles`).
+ * `QImage::Format_ARGB32_Premultiplied` sprite sheet backed by a 4,096-bit dirty set
+ * and a dynamic reverse `char -> tiles` lookup index (`_charToTiles`).
  */
 
 #include <array>
@@ -37,16 +37,16 @@ limitations under the License.
 #include "state.h"
 
 /**
- * @brief Dirty-tracked `QImage` tile sheet cache (`16` or `32` columns) for headless and UI tile rendering.
+ * @brief Dirty-tracked `QImage` tile sheet cache (`16`, `32`, or `64` columns) for headless and UI tile rendering.
  *
- * Automatically invalidates all tile slots (up to `kMaxTiles = 1024`) whenever the bound
+ * Automatically invalidates all tile slots (up to `kMaxTiles = 4096`) whenever the bound
  * `const State*` pointer (MDI active-document switch), global `Palette::activePalette()`,
- * tile dimensions, layout mode, tile count, interleaving, or global VIC-II color/mode
- * registers change.
+ * tile dimensions, layout mode, tile count, active charset capacity, interleaving, or global
+ * VIC-II color/mode registers change.
  */
 class TileAtlasCache {
 public:
-    static constexpr int kMaxTiles = State::kMaxArbitraryTiles;
+    static constexpr int kMaxTiles = State::kMaxBitmapTiles;
 
     TileAtlasCache() = default;
 
@@ -83,8 +83,10 @@ public:
      * @brief Returns a lazily initialized premultiplied ARGB32 sprite sheet forced to C64 color `color & 0x0F`.
      *
      * Calls `sync(state)` if the bound document or shared rendering context changed.
-     * Used in `State::FOREGROUND_COLOR_PER_CHAR` mode so `MapWidget` and `ImportVICEScreenRAMWidget`
-     * can blit per-cell foreground colors (`0..15`) without thrashing the base `_atlas`.
+     * Used in Text/ECM `State::FOREGROUND_COLOR_PER_CHAR` mode so `MapWidget` and
+     * `ImportVICEScreenRAMWidget` can blit per-cell foreground colors (`0..15`)
+     * without thrashing the base `_atlas`. Bitmap `PER_CHAR` mode bypasses color layers
+     * and rasterizes visible cells directly via `DocumentImageRenderer::drawTileToImage()`.
      */
     [[nodiscard]] const QImage& atlasImageForColor(const State& state, int color);
 
@@ -94,7 +96,7 @@ public:
      */
     [[nodiscard]] QRect sourceRectForTile(int tileIndex) const noexcept;
 
-    /** @brief Returns the active atlas grid column count (`16` for `<= 256` tiles, `32` for `> 256` tiles). */
+    /** @brief Returns the active atlas grid column count (`16` for `<= 256`, `32` for `<= 1,024`, `64` for `> 1,024` tiles). */
     [[nodiscard]] int columns() const noexcept
     {
         return _columns;
@@ -120,6 +122,7 @@ private:
         int interleaved = 0;
         State::TileLayoutMode layoutMode = State::TILE_LAYOUT_FORMULA;
         int tileCount = 0;
+        int activeCharCount = 256;
         State::CharacterMode characterMode = State::CHARACTER_MODE_HIRES;
         State::ForegroundColorMode fgMode = State::FOREGROUND_COLOR_GLOBAL;
         int bgColor = -1;
@@ -160,7 +163,7 @@ private:
     std::array<ColorLayer, 16> _colorLayers { };
     std::bitset<kMaxTiles> _dirtyTiles { };
     std::bitset<kMaxTiles> _tilesToExpandChars { };
-    std::array<std::vector<uint16_t>, 256> _charToTiles { };
+    std::vector<std::vector<uint16_t>> _charToTiles;
     bool _allDirty = true;
 
     AtlasContext _cachedContext { };

@@ -405,6 +405,10 @@ private slots:
     void testAutoUpdaterOfflineHttpsSchemeEnforcement();
     void testAutoUpdaterOffline64KiBStreamingCap();
     void testAutoUpdaterHtmlSanitizationStrictHttpsUrlAndSignals();
+    void testClipboardCodecV5BitmapCharset16BitTilesAndScreenColors();
+    void testClipboardCodecInterleavedMax255Enforcement();
+    void testServerPreviewBitmapModeGuardNoWirePackets();
+    void testServerPreviewFlushesQueuedTextPacketsWhenEnteringBitmapMode();
 
 private:
     QTemporaryDir _tempSettingsDir;
@@ -444,7 +448,7 @@ void TestClipboardAndNetwork::testClipboardCodecRoundTripsCharsTilesAndMap()
     QCOMPARE(
         QString::fromUtf8(ClipboardCodec::kMimeType),
         QStringLiteral("application/x-vchar64-clip-v2"));
-    QCOMPARE(ClipboardCodec::kFormatVersion, 4U);
+    QCOMPARE(ClipboardCodec::kFormatVersion, 5U);
 
     // (A) CHARS round-trip (offset=5, blockSize=8, skip=8, count=4)
     {
@@ -459,7 +463,7 @@ void TestClipboardAndNetwork::testClipboardCodecRoundTripsCharsTilesAndMap()
         for (size_t i = 0; i < charsPayload.charset.size(); ++i) {
             charsPayload.charset[i] = static_cast<uint8_t>((i * 29U + 7U) & 0xFFU);
         }
-        charsPayload.tileColors.fill(11U);
+        charsPayload.tileColors = State::makeDefaultTileColorsBuffer();
         for (size_t i = 0; i < State::kLegacyTileColorsCount; ++i) {
             charsPayload.tileColors[i] = static_cast<uint8_t>((i + 3U) & 0x0FU);
         }
@@ -495,7 +499,7 @@ void TestClipboardAndNetwork::testClipboardCodecRoundTripsCharsTilesAndMap()
         for (size_t i = 0; i < tilesPayload.charset.size(); ++i) {
             tilesPayload.charset[i] = static_cast<uint8_t>((255U - (i & 0xFFU)) ^ 0x5AU);
         }
-        tilesPayload.tileColors.fill(11U);
+        tilesPayload.tileColors = State::makeDefaultTileColorsBuffer();
         for (size_t i = 0; i < State::kLegacyTileColorsCount; ++i) {
             tilesPayload.tileColors[i] = static_cast<uint8_t>(1U + (i % 15U));
         }
@@ -976,8 +980,8 @@ void TestClipboardAndNetwork::testC64PreviewBuildersAll64TileSizesAnd7x4_7x7Regr
     // Sweep all 64 tile sizes (1x1..8x8) x interleaved in {1, maxTiles} x {GLOBAL, PER_TILE}
     for (int tw = 1; tw <= 8; ++tw) {
         for (int th = 1; th <= 8; ++th) {
-            const int maxTiles = 256 / (tw * th);
-            const std::array<int, 2> interleaves { 1, maxTiles };
+            const int maxInterleaved = std::min(256 / (tw * th), State::kMaxInterleaved);
+            const std::array<int, 2> interleaves { 1, maxInterleaved };
 
             for (const int interleaved : interleaves) {
                 const State::TileProperties props { QSize(tw, th), interleaved };
@@ -1093,7 +1097,7 @@ void TestClipboardAndNetwork::testServerPreviewAsyncConnectAnd1400BytePingPongBa
     state.setPenColorDirect(State::PEN_MULTICOLOR1, 9U);
     state.setPenColorDirect(State::PEN_MULTICOLOR2, 10U);
 
-    State::CharsetBuffer customCharset { };
+    State::CharsetBuffer customCharset = State::makeDefaultCharsetBuffer();
     for (size_t i = 0; i < customCharset.size(); ++i) {
         customCharset[i] = static_cast<uint8_t>((i * 19U + 5U) & 0xFFU);
     }
@@ -1415,7 +1419,7 @@ void TestClipboardAndNetwork::testServerPreviewEcmSafeModeTransitionsAndD024Poke
     state.setPenColorDirect(State::PEN_MULTICOLOR2, 5U);
     state.setPenColorDirect(State::PEN_BACKGROUND3, 7U);
 
-    State::CharsetBuffer customCharset { };
+    State::CharsetBuffer customCharset = State::makeDefaultCharsetBuffer();
     for (size_t i = 0; i < customCharset.size(); ++i) {
         customCharset[i] = static_cast<uint8_t>((i * 13U + 3U) & 0xFFU);
     }
@@ -1579,7 +1583,7 @@ void TestClipboardAndNetwork::testServerPreviewEcmTileUpdatedDedupAndBytesUpdate
     state.setCharacterModeDirect(State::CHARACTER_MODE_EXTENDED_COLOR);
     QVERIFY(state.setTilePropertiesDirect(State::TileProperties { QSize(1, 1), 1 }));
 
-    State::CharsetBuffer charset { };
+    State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
     for (int g = 0; g < State::ECM_CHAR_COUNT; ++g) {
         std::fill_n(charset.data() + static_cast<size_t>(g) * 8U, 8U, static_cast<uint8_t>(g + 0x10));
     }
@@ -1854,7 +1858,7 @@ void TestClipboardAndNetwork::testClipboardCodecEcmBankMirroring()
     QVERIFY(ecmState.setTilePropertiesDirect(State::TileProperties { QSize(1, 1), 1 }));
 
     // Seed physical glyphs 0..63 with distinct patterns while keeping bytes 512..2047 zeroed.
-    State::CharsetBuffer charset { };
+    State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
     for (int g = 0; g < State::ECM_CHAR_COUNT; ++g) {
         std::fill_n(charset.data() + static_cast<size_t>(g) * 8U, 8U, static_cast<uint8_t>(g + 1));
     }
@@ -2026,7 +2030,7 @@ void TestClipboardAndNetwork::testClipboardCodecCrossMapCopyPaste()
 
 void TestClipboardAndNetwork::testClipboardCodecV4ArbitraryTilesAnd16BitMapRoundTrip()
 {
-    QCOMPARE(ClipboardCodec::kFormatVersion, 4U);
+    QCOMPARE(ClipboardCodec::kFormatVersion, 5U);
 
     // 1. v4 TILES (300 2x2 Arbitrary tiles) round-trip.
     {
@@ -2046,7 +2050,7 @@ void TestClipboardAndNetwork::testClipboardCodecV4ArbitraryTilesAnd16BitMapRound
         for (size_t i = 0U; i < tilesPayload.charset.size(); ++i) {
             tilesPayload.charset[i] = static_cast<uint8_t>((i * 13U + 5U) & 0xFFU);
         }
-        tilesPayload.tileColors.fill(State::TILE_COLORS_DEFAULT);
+        tilesPayload.tileColors = State::makeDefaultTileColorsBuffer();
         for (size_t t = 0U; t < 300U; ++t) {
             tilesPayload.tileColors[t] = static_cast<uint8_t>((t * 7U + 1U) & 0x0FU);
         }
@@ -2208,7 +2212,7 @@ void TestClipboardAndNetwork::testClipboardCodecV4ArbitraryTilesAnd16BitMapRound
         State state;
         QVERIFY(state.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 4 }));
         state.resetCharsetBuffer();
-        State::CharsetBuffer seededCharset { };
+        State::CharsetBuffer seededCharset = State::makeDefaultCharsetBuffer();
         seededCharset[10U * 8U] = 0xAAU;
         seededCharset[11U * 8U] = 0xBBU;
         seededCharset[12U * 8U] = 0xCCU;
@@ -2292,7 +2296,7 @@ void TestClipboardAndNetwork::testPasteLegacyCharOffsetVsExplicitTileIndexPayloa
         src.setTileCharIndex(5, 1, 1, 12, false);
         src.setTileColorDirect(5, 14U);
 
-        State::CharsetBuffer srcCharset { };
+        State::CharsetBuffer srcCharset = State::makeDefaultCharsetBuffer();
         srcCharset[10U * 8U] = 0xA1U;
         srcCharset[11U * 8U] = 0xB2U;
         srcCharset[12U * 8U] = 0xC3U;
@@ -2311,8 +2315,7 @@ void TestClipboardAndNetwork::testPasteLegacyCharOffsetVsExplicitTileIndexPayloa
 
         State dst;
         QVERIFY(dst.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 300 }));
-        State::CharsetBuffer dstSeed { };
-        dstSeed.fill(0x55U);
+        State::CharsetBuffer dstSeed(static_cast<size_t>(State::CHAR_BUFFER_SIZE), uint8_t { 0x55U });
         dst.setCharsetBytes(dstSeed.data(), dstSeed.size());
         dst.setTileCharIndex(290, 0, 0, 1, false);
         dst.setTileColorDirect(290, 3U);
@@ -2348,7 +2351,7 @@ void TestClipboardAndNetwork::testPasteLegacyCharOffsetVsExplicitTileIndexPayloa
     {
         State formulaSrc;
         QVERIFY(formulaSrc.setTilePropertiesDirect({ QSize(2, 2), 1 }));
-        State::CharsetBuffer fCharset { };
+        State::CharsetBuffer fCharset = State::makeDefaultCharsetBuffer();
         fCharset[4U * 8U] = 0x11U;
         fCharset[5U * 8U] = 0x22U;
         fCharset[6U * 8U] = 0x33U;
@@ -2385,7 +2388,7 @@ void TestClipboardAndNetwork::testPasteLegacyCharOffsetVsExplicitTileIndexPayloa
         aSrc.setTileCharIndex(0, 0, 1, 22, false);
         aSrc.setTileCharIndex(0, 1, 1, 23, false);
         aSrc.setTileColorDirect(0, 9U);
-        State::CharsetBuffer aCharset { };
+        State::CharsetBuffer aCharset = State::makeDefaultCharsetBuffer();
         aCharset[20U * 8U] = 0x99U;
         aCharset[23U * 8U] = 0x77U;
         aSrc.setCharsetBytes(aCharset.data(), aCharset.size());
@@ -2415,7 +2418,7 @@ void TestClipboardAndNetwork::testPasteLegacyCharOffsetVsExplicitTileIndexPayloa
         QVERIFY(src.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 300 }));
         src.resetCharsetBuffer();
 
-        State::CharsetBuffer srcCharset { };
+        State::CharsetBuffer srcCharset = State::makeDefaultCharsetBuffer();
         for (uint8_t g = 1U; g <= 16U; ++g) {
             srcCharset[static_cast<size_t>(g) * 8U] = static_cast<uint8_t>(0xA0U + g);
         }
@@ -2452,8 +2455,7 @@ void TestClipboardAndNetwork::testPasteLegacyCharOffsetVsExplicitTileIndexPayloa
         // Row 1 (+16 stride) -> dst tile 19 (from src 16); dst tile 20 (src 17) is clipped.
         State dst;
         QVERIFY(dst.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 20 }));
-        State::CharsetBuffer dstSeed { };
-        dstSeed.fill(0x55U);
+        State::CharsetBuffer dstSeed(static_cast<size_t>(State::CHAR_BUFFER_SIZE), uint8_t { 0x55U });
         dst.setCharsetBytes(dstSeed.data(), dstSeed.size());
         for (int t = 0; t < 20; ++t) {
             for (int y = 0; y < 2; ++y) {
@@ -2689,7 +2691,7 @@ void TestClipboardAndNetwork::testServerPreviewArbitraryTileUpdatedAndCompositio
     state.setTileCharIndex(1, 0, 1, 7, false);
     state.setTileCharIndex(1, 1, 1, 8, false);
 
-    State::CharsetBuffer charset { };
+    State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
     std::fill_n(charset.data() + 5U * 8U, 8U, uint8_t { 0xA5U });
     std::fill_n(charset.data() + 6U * 8U, 8U, uint8_t { 0xB6U });
     std::fill_n(charset.data() + 7U * 8U, 8U, uint8_t { 0xC7U });
@@ -2810,6 +2812,285 @@ void TestClipboardAndNetwork::testServerPreviewArbitraryTileUpdatedAndCompositio
         }
     }
     QVERIFY(sawAddedTileA5E0);
+
+    preview.disconnectPreview();
+}
+
+void TestClipboardAndNetwork::testClipboardCodecV5BitmapCharset16BitTilesAndScreenColors()
+{
+    QCOMPARE(ClipboardCodec::kFormatVersion, 5U);
+
+    // 1. v5 TILES round-trip: 1,000-char Bitmap charset (8,000 B), 16-bit LE tileTable (chars >= 256),
+    //    and per-tile Screen RAM colors.
+    {
+        ClipboardPayload tilesPayload;
+        tilesPayload.type = State::CopyRange::TILES;
+        tilesPayload.offset = 0;
+        tilesPayload.blockSize = 300;
+        tilesPayload.skip = 0;
+        tilesPayload.count = 1;
+        tilesPayload.sourceRowWidth = 300;
+        tilesPayload.tileProperties = State::TileProperties {
+            QSize(2, 1),
+            1,
+            State::TILE_LAYOUT_ARBITRARY,
+            300
+        };
+        tilesPayload.charset = State::makeDefaultCharsetBuffer(1000);
+        tilesPayload.charset[999U * 8U + 7U] = 0xC3U;
+        tilesPayload.tileColors = State::makeDefaultTileColorsBuffer(300);
+        tilesPayload.tileColors[299] = 0x0EU;
+        tilesPayload.tileScreenColors = State::makeDefaultTileScreenColorsBuffer(300);
+        tilesPayload.tileScreenColors[299] = 0x7AU;
+        tilesPayload.tileTable.resize(300U * 2U, uint16_t { 0U });
+        tilesPayload.tileTable[299U * 2U + 0U] = 512U;
+        tilesPayload.tileTable[299U * 2U + 1U] = 999U;
+
+        const QByteArray encoded = ClipboardCodec::serialize(tilesPayload);
+        const vchar64::Result<ClipboardPayload> decoded = ClipboardCodec::deserialize(encoded);
+        QVERIFY2(decoded.isOk(), decoded.isOk() ? "" : qPrintable(decoded.error().detail));
+        QCOMPARE(decoded.value().charset.size(), static_cast<size_t>(1000 * 8));
+        QCOMPARE(decoded.value().charset[999U * 8U + 7U], uint8_t { 0xC3U });
+        QCOMPARE(decoded.value().tileColors[299], uint8_t { 0x0EU });
+        QCOMPARE(decoded.value().tileScreenColors.size(), static_cast<size_t>(300));
+        QCOMPARE(decoded.value().tileScreenColors[299], uint8_t { 0x7AU });
+        QCOMPARE(decoded.value().tileTable[299U * 2U + 0U], uint16_t { 512U });
+        QCOMPARE(decoded.value().tileTable[299U * 2U + 1U], uint16_t { 999U });
+
+        // Truncated v5 TILES payload must fail cleanly.
+        const QByteArray truncated = encoded.left(encoded.size() - 5);
+        QVERIFY(!ClipboardCodec::deserialize(truncated).isOk());
+    }
+
+    // 2. v5 MAP round-trip with 16-bit tiles + $D800 mapColors + Screen RAM mapScreenColors.
+    {
+        ClipboardPayload mapPayload;
+        mapPayload.type = State::CopyRange::MAP;
+        mapPayload.offset = 0;
+        mapPayload.blockSize = 3;
+        mapPayload.skip = 0;
+        mapPayload.count = 2;
+        mapPayload.sourceRowWidth = 3;
+        mapPayload.mapCells = { 10U, 500U, 1500U, 2000U, 3000U, 4095U };
+        mapPayload.mapColors = { 1U, 2U, 3U, 13U, 14U, 15U };
+        mapPayload.mapScreenColors = { 0x10U, 0x23U, 0x45U, 0x67U, 0x89U, 0xABU };
+
+        const QByteArray encoded = ClipboardCodec::serialize(mapPayload);
+        const vchar64::Result<ClipboardPayload> decoded = ClipboardCodec::deserialize(encoded);
+        QVERIFY2(decoded.isOk(), decoded.isOk() ? "" : qPrintable(decoded.error().detail));
+        QCOMPARE(decoded.value().mapCells, mapPayload.mapCells);
+        QCOMPARE(decoded.value().mapColors, mapPayload.mapColors);
+        QCOMPARE(decoded.value().mapScreenColors, mapPayload.mapScreenColors);
+
+        // Truncated before screen-color trailer must fail cleanly.
+        const QByteArray truncated = encoded.left(encoded.size() - 3);
+        QVERIFY(!ClipboardCodec::deserialize(truncated).isOk());
+    }
+
+    // 3. v5 CHARS round-trip with >2,048 B charset + tileScreenColors.
+    {
+        ClipboardPayload charsPayload;
+        charsPayload.type = State::CopyRange::CHARS;
+        charsPayload.offset = 300;
+        charsPayload.blockSize = 16;
+        charsPayload.skip = 0;
+        charsPayload.count = 1;
+        charsPayload.sourceRowWidth = 32;
+        charsPayload.charset = State::makeDefaultCharsetBuffer(512);
+        charsPayload.charset[315U * 8U] = 0x99U;
+        charsPayload.tileColors = State::makeDefaultTileColorsBuffer(512);
+        charsPayload.tileColors[315] = 0x0BU;
+        charsPayload.tileScreenColors = State::makeDefaultTileScreenColorsBuffer(512);
+        charsPayload.tileScreenColors[315] = 0xE2U;
+
+        const QByteArray encoded = ClipboardCodec::serialize(charsPayload);
+        const vchar64::Result<ClipboardPayload> decoded = ClipboardCodec::deserialize(encoded);
+        QVERIFY2(decoded.isOk(), decoded.isOk() ? "" : qPrintable(decoded.error().detail));
+        QCOMPARE(decoded.value().charset.size(), static_cast<size_t>(512 * 8));
+        QCOMPARE(decoded.value().charset[315U * 8U], uint8_t { 0x99U });
+        QCOMPARE(decoded.value().tileScreenColors[315], uint8_t { 0xE2U });
+    }
+}
+
+void TestClipboardAndNetwork::testServerPreviewBitmapModeGuardNoWirePackets()
+{
+    QTcpServer server;
+    QVERIFY2(server.listen(QHostAddress::LocalHost, 0), qPrintable(server.errorString()));
+
+    State state;
+    State::CharsetBuffer bitmapCharset = State::makeDefaultCharsetBuffer(1000);
+    bitmapCharset[0] = 0xAAU;
+    bitmapCharset[999U * 8U] = 0x55U;
+    State::TileColorsBuffer tileColors = State::makeDefaultTileColorsBuffer(1000);
+    State::TileScreenColorsBuffer screenColors = State::makeDefaultTileScreenColorsBuffer(1000);
+    const State::TileProperties props { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 1000 };
+    const State::MapBuffer map(40U * 25U, uint16_t { 0U });
+    QVERIFY(state.assignImportedBuffers(
+        bitmapCharset,
+        tileColors,
+        QSize(40, 25),
+        { map },
+        { },
+        props,
+        { },
+        State::CHARACTER_MODE_BITMAP_HIRES,
+        screenColors,
+        { }));
+    QVERIFY(state.isBitmapHiResMode());
+
+    ServerPreview preview;
+    preview.setActiveState(&state);
+
+    QSignalSpy connectedSpy(&preview, &ILivePreviewSink::previewConnected);
+    preview.connectPreview(QStringLiteral("127.0.0.1"), server.serverPort());
+    QTRY_VERIFY(connectedSpy.count() == 1 && server.hasPendingConnections());
+
+    QTcpSocket* serverSock = server.nextPendingConnection();
+    QVERIFY(serverSock != nullptr);
+    MockContikiPreviewServer contiki(serverSock, true, &server);
+
+    // 1. onConnected() in Bitmap Hi-Res must transmit zero bytes.
+    QTest::qWait(50);
+    QVERIFY2(contiki.parseError().isEmpty(), qPrintable(contiki.parseError()));
+    QCOMPARE(contiki.packets().size(), static_cast<size_t>(0));
+    QCOMPARE(preview.queuedBytes(), static_cast<size_t>(0));
+
+    // 2. Incremental updates and explicit sync slots in Bitmap Hi-Res must transmit zero bytes.
+    state.tilePaint(0, QPoint(0, 0), State::PEN_MULTICOLOR1);
+    state.setColorForPen(State::PEN_MULTICOLOR1, 7);
+    preview.fileLoaded();
+    preview.charsetUpdated();
+    preview.bytesUpdated(0, 16);
+    preview.tilePropertiesUpdated();
+    preview.tileCompositionUpdated(0);
+    preview.multicolorModeUpdated(true);
+    QTest::qWait(50);
+    QCOMPARE(contiki.packets().size(), static_cast<size_t>(0));
+    QCOMPARE(preview.queuedBytes(), static_cast<size_t>(0));
+
+    // 3. Switching to Bitmap Multicolor and editing must also transmit zero bytes.
+    state.setCharacterMode(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+    QVERIFY(state.isBitmapMulticolorMode());
+    state.tilePaint(1, QPoint(2, 1), State::PEN_FOREGROUND);
+    state.setColorForPen(State::PEN_FOREGROUND, 14);
+    state.setColorForPen(State::PEN_BACKGROUND, 6);
+    preview.fileLoaded();
+    preview.charsetUpdated();
+    preview.bytesUpdated(0, 32);
+    QTest::qWait(50);
+    QCOMPARE(contiki.packets().size(), static_cast<size_t>(0));
+    QCOMPARE(preview.queuedBytes(), static_cast<size_t>(0));
+
+    // 4. Switching back to Text Hi-Res resumes normal wire transmission without overflow.
+    state.setCharacterMode(State::CHARACTER_MODE_HIRES);
+    QVERIFY(!state.isBitmapMode());
+    QTRY_VERIFY(
+        !preview.isAwaitingPong()
+        && preview.queuedBytes() == 0U
+        && contiki.hasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD011U)
+        && contiki.hasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD016U));
+
+    contiki.clearRecordedPackets();
+    preview.fileLoaded();
+    QTRY_VERIFY(
+        !preview.isAwaitingPong()
+        && preview.queuedBytes() == 0U
+        && contiki.hasPacket(static_cast<uint8_t>(TYPE_SET_CHARS), 0U)
+        && contiki.hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
+    QVERIFY2(contiki.parseError().isEmpty(), qPrintable(contiki.parseError()));
+    QVERIFY(contiki.maxObservedWindowBytes() <= VCHAR64_SERVER_BUFFER_SIZE);
+
+    preview.disconnectPreview();
+}
+
+void TestClipboardAndNetwork::testClipboardCodecInterleavedMax255Enforcement()
+{
+    ClipboardPayload validPayload;
+    validPayload.type = State::CopyRange::TILES;
+    validPayload.offset = 0;
+    validPayload.blockSize = 1;
+    validPayload.skip = 0;
+    validPayload.count = 1;
+    validPayload.sourceRowWidth = 1;
+    validPayload.tileProperties = State::TileProperties { QSize(2, 1), 255, State::TILE_LAYOUT_FORMULA, 0 };
+    validPayload.charset = State::makeDefaultCharsetBuffer(512);
+    validPayload.tileColors = State::makeDefaultTileColorsBuffer(512);
+    validPayload.tileScreenColors = State::makeDefaultTileScreenColorsBuffer(512);
+
+    const QByteArray encodedValid = ClipboardCodec::serialize(validPayload);
+    const vchar64::Result<ClipboardPayload> decodedValid = ClipboardCodec::deserialize(encodedValid);
+    QVERIFY2(decodedValid.isOk(), decodedValid.isOk() ? "" : qPrintable(decodedValid.error().detail));
+    QCOMPARE(decodedValid.value().tileProperties.interleaved, 255);
+
+    ClipboardPayload invalidPayload = validPayload;
+    invalidPayload.tileProperties.interleaved = 256;
+    const QByteArray encodedInvalid = ClipboardCodec::serialize(invalidPayload);
+    const vchar64::Result<ClipboardPayload> decodedInvalid = ClipboardCodec::deserialize(encodedInvalid);
+    QVERIFY(!decodedInvalid.isOk());
+    QCOMPARE(decodedInvalid.error().code, vchar64::ErrorCode::InvalidDimensions);
+}
+
+void TestClipboardAndNetwork::testServerPreviewFlushesQueuedTextPacketsWhenEnteringBitmapMode()
+{
+    QTcpServer server;
+    QVERIFY2(server.listen(QHostAddress::LocalHost, 0), qPrintable(server.errorString()));
+
+    State state;
+    QCOMPARE(state.characterMode(), State::CHARACTER_MODE_HIRES);
+
+    ServerPreview preview;
+    preview.setActiveState(&state);
+
+    QSignalSpy connectedSpy(&preview, &ILivePreviewSink::previewConnected);
+    preview.connectPreview(QStringLiteral("127.0.0.1"), server.serverPort());
+    QTRY_VERIFY(connectedSpy.count() == 1 && server.hasPendingConnections());
+
+    QTcpSocket* serverSock = server.nextPendingConnection();
+    QVERIFY(serverSock != nullptr);
+    // Manual PONG mode holds backpressure so Text packets accumulate in _txQueue.
+    MockContikiPreviewServer contiki(serverSock, /*autoPong=*/false, &server);
+
+    QTRY_VERIFY(preview.isAwaitingPong() && !contiki.pendingPongTokens().empty());
+    // Queue additional Text updates while awaiting PONG.
+    preview.charsetUpdated();
+    preview.tilePropertiesUpdated();
+    QVERIFY(preview.queuedBytes() > 0U);
+
+    // 1. Switching to Bitmap Hi-Res via characterModeChanged must flush _txQueue and _fullSyncPending.
+    state.setCharacterMode(State::CHARACTER_MODE_BITMAP_HIRES);
+    QVERIFY(state.isBitmapHiResMode());
+    QCOMPARE(preview.queuedBytes(), static_cast<size_t>(0));
+    QVERIFY(!preview.isFullSyncPending());
+
+    // Acknowledge the in-flight PING from before the mode switch; zero stale Text packets may drain.
+    contiki.clearRecordedPackets();
+    for (const uint8_t token : contiki.pendingPongTokens()) {
+        contiki.sendPong(token);
+    }
+    QTest::qWait(50);
+    QVERIFY2(contiki.parseError().isEmpty(), qPrintable(contiki.parseError()));
+    QCOMPARE(contiki.packets().size(), static_cast<size_t>(0));
+    QCOMPARE(preview.queuedBytes(), static_cast<size_t>(0));
+
+    // 2. Return to Text Hi-Res (layout_or_buffers_changed queues charset/screen packets and triggers PING),
+    //    call fileLoaded() while awaiting PONG to set _fullSyncPending = true,
+    //    then transition directly to Bitmap Multicolor and invoke fileLoaded().
+    const size_t priorPings = contiki.pendingPongTokens().size();
+    state.setCharacterMode(State::CHARACTER_MODE_HIRES);
+    QTRY_VERIFY(preview.isAwaitingPong() && contiki.pendingPongTokens().size() > priorPings);
+    preview.fileLoaded();
+    QVERIFY(preview.isFullSyncPending());
+
+    state.setCharacterModeDirect(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+    preview.fileLoaded();
+    QCOMPARE(preview.queuedBytes(), static_cast<size_t>(0));
+    QVERIFY(!preview.isFullSyncPending());
+
+    contiki.clearRecordedPackets();
+    contiki.sendPong(contiki.pendingPongTokens().back());
+    QTest::qWait(50);
+    QVERIFY2(contiki.parseError().isEmpty(), qPrintable(contiki.parseError()));
+    QCOMPARE(contiki.packets().size(), static_cast<size_t>(0));
 
     preview.disconnectPreview();
 }

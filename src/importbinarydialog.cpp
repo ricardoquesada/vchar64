@@ -230,8 +230,7 @@ void ImportBinaryDialog::onImport()
     } else {
         static_cast<void>(state->replaceMap(map_size, std::move(map_cells)));
 
-        State::TileColorsBuffer colors { };
-        colors.fill(State::TILE_COLORS_DEFAULT);
+        State::TileColorsBuffer colors = State::makeDefaultTileColorsBuffer();
         const size_t copy_color_bytes = std::min(
             static_cast<size_t>(colors_data.size()),
             static_cast<size_t>(State::kLegacyTileColorsCount));

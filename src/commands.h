@@ -121,8 +121,10 @@ private:
     std::vector<uint8_t> _copyBuffer;
     State::MapBuffer _copyMapBuffer;
     State::ColorMapBuffer _copyColorBuffer;
-    State::TileColorsBuffer _copyTileColors { };
-    std::vector<uint8_t> _copyTileTable;
+    State::ScreenColorMapBuffer _copyScreenColorBuffer;
+    State::TileColorsBuffer _copyTileColors;
+    State::TileScreenColorsBuffer _copyTileScreenColors;
+    std::vector<uint16_t> _copyTileTable;
     State::TileProperties _copyTileProperties { };
     bool _usePayload = false;
     CharsetColorSnapshot _beforeChars { };
@@ -159,6 +161,7 @@ private:
     CharsetColorSnapshot _beforeChars { };
     MapRegionPatch _beforeMap { };
     bool _applyColor = false;
+    bool _applyScreenColor = false;
     bool _captured = false;
 };
 
@@ -277,7 +280,7 @@ private:
     State* _state;
     int _tileIndex;
     std::array<uint8_t, State::MAX_TILE_HEIGHT * State::MAX_TILE_WIDTH * 8> _buffer { };
-    std::vector<uint8_t> _oldTileRow;
+    std::vector<uint16_t> _oldTileRow;
     bool _wasArbitrary = false;
     bool _captured = false;
 };
@@ -288,8 +291,8 @@ public:
     struct CellPatch {
         int subX = 0;
         int subY = 0;
-        uint8_t oldChar = 0U;
-        uint8_t newChar = 0U;
+        uint16_t oldChar = 0U;
+        uint16_t newChar = 0U;
     };
 
     SetTileCharCommand(
@@ -297,7 +300,7 @@ public:
         int tileIndex,
         int subX,
         int subY,
-        uint8_t newChar,
+        uint16_t newChar,
         bool mergeable,
         QUndoCommand* parent = nullptr);
     void undo() override;
@@ -326,8 +329,9 @@ private:
     int _sourceTileIndex = -1;
     int _insertIndex = -1;
     int _previousTileIndex = 0;
-    std::vector<uint8_t> _tileChars;
+    std::vector<uint16_t> _tileChars;
     uint8_t _tileColor = State::TILE_COLORS_DEFAULT;
+    uint8_t _tileScreenColor = State::kDefaultScreenColor;
     std::vector<State::MapBuffer> _oldMaps;
     bool _isDuplicate = false;
     bool _captured = false;
@@ -344,8 +348,9 @@ private:
     State* _state;
     int _tileIndex;
     int _previousTileIndex = 0;
-    std::vector<uint8_t> _deletedChars;
+    std::vector<uint16_t> _deletedChars;
     uint8_t _deletedColor = State::TILE_COLORS_DEFAULT;
+    uint8_t _deletedScreenColor = State::kDefaultScreenColor;
     std::vector<State::MapBuffer> _oldMaps;
     bool _captured = false;
 };
@@ -354,7 +359,7 @@ private:
 class DetachSharedTileCharsCommand : public QUndoCommand {
 public:
     struct SlotPatch {
-        uint8_t physicalChar = 0U;
+        uint16_t physicalChar = 0U;
         State::CharGlyph before { };
         State::CharGlyph after { };
     };
@@ -362,7 +367,7 @@ public:
     DetachSharedTileCharsCommand(
         State* state,
         int tileIndex,
-        std::vector<uint8_t> newRow,
+        std::vector<uint16_t> newRow,
         std::vector<SlotPatch> slotPatches,
         QUndoCommand* parent = nullptr);
     void undo() override;
@@ -371,8 +376,8 @@ public:
 private:
     State* _state;
     int _tileIndex;
-    std::vector<uint8_t> _oldRow;
-    std::vector<uint8_t> _newRow;
+    std::vector<uint16_t> _oldRow;
+    std::vector<uint16_t> _newRow;
     std::vector<SlotPatch> _slots;
     bool _captured = false;
 };
@@ -391,7 +396,7 @@ private:
     State* _state;
     State::TileProperties _new;
     State::TileProperties _old { };
-    std::vector<uint8_t> _oldTileTable;
+    std::vector<uint16_t> _oldTileTable;
     std::vector<State::MapBuffer> _oldMaps;
     bool _captured = false;
 };
@@ -427,24 +432,26 @@ private:
     State* _state;
     State::CharacterMode _old = State::CHARACTER_MODE_HIRES;
     State::CharacterMode _new;
+    bool _hasBitmapSnapshot = false;
+    State::CharsetBuffer _oldCharset;
+    State::TileColorsBuffer _oldTileColors;
+    State::TileScreenColorsBuffer _oldTileScreenColors;
+    std::vector<State::ScreenColorMapBuffer> _oldScreenColorMaps;
+    std::vector<uint16_t> _oldTileTable;
+    State::TileProperties _oldTileProperties { };
+    std::vector<State::MapBuffer> _oldMaps;
+    int _oldCharIndex = 0;
+    int _oldTileIndex = 0;
     bool _captured = false;
 };
 
-/** @brief Compatibility command toggling Multicolor (`$D016` bit 4) while restoring the prior `CharacterMode` on `undo()`. */
-class SetMulticolorModeCommand : public QUndoCommand {
+/** @brief Compatibility command toggling Multicolor (`$D016` bit 4) while restoring the prior `CharacterMode` (including Bitmap state) on `undo()`. */
+class SetMulticolorModeCommand : public SetCharacterModeCommand {
 public:
     SetMulticolorModeCommand(
         State* state,
         bool multicolorEnabled,
         QUndoCommand* parent = nullptr);
-    void undo() override;
-    void redo() override;
-
-private:
-    State* _state;
-    State::CharacterMode _oldMode = State::CHARACTER_MODE_HIRES;
-    State::CharacterMode _newMode;
-    bool _captured = false;
 };
 
 /** @brief Sets the 4-bit C64 color (`0..15`) for a global pen or a specific tile's Color RAM entry. */
@@ -500,6 +507,7 @@ private:
     QSize _old { };
     std::vector<State::MapBuffer> _oldMaps;
     std::vector<State::ColorMapBuffer> _oldColorMaps;
+    std::vector<State::ScreenColorMapBuffer> _oldScreenColorMaps;
     bool _captured = false;
 };
 
@@ -538,6 +546,8 @@ private:
     MapRegionPatch _before { };
     bool _applyColor = false;
     uint8_t _fgColor = State::TILE_COLORS_DEFAULT;
+    bool _applyScreenColor = false;
+    uint8_t _screenColor = State::kDefaultScreenColor;
     bool _planReady = false;
     bool _captured = false;
 };
@@ -576,6 +586,8 @@ private:
     QSize _mapSize { };
     bool _applyColor = false;
     uint8_t _fgColor = State::TILE_COLORS_DEFAULT;
+    bool _applyScreenColor = false;
+    uint8_t _screenColor = State::kDefaultScreenColor;
     bool _captured = false;
 };
 
@@ -592,6 +604,13 @@ public:
         const QRect& region,
         int color,
         QUndoCommand* parent = nullptr);
+    PaintColorMapCommand(
+        State* state,
+        const QRect& region,
+        uint8_t screenColor,
+        bool isScreenColor,
+        uint8_t nibbleMask = 0xFFU,
+        QUndoCommand* parent = nullptr);
     void undo() override;
     void redo() override;
 
@@ -600,6 +619,8 @@ private:
     int _mapIndex = 0;
     QRect _region { };
     uint8_t _newColor = State::TILE_COLORS_DEFAULT;
+    uint8_t _nibbleMask = 0xFFU;
+    bool _isScreenColor = false;
     MapRegionPatch _before { };
     bool _captured = false;
 };
@@ -623,6 +644,8 @@ private:
     MapRegionPatch _before { };
     bool _applyColor = false;
     uint8_t _fgColor = State::TILE_COLORS_DEFAULT;
+    bool _applyScreenColor = false;
+    uint8_t _screenColor = State::kDefaultScreenColor;
     bool _captured = false;
 };
 
@@ -639,9 +662,12 @@ private:
     int _tileIdx;
     State::MapBuffer _oldMap;
     State::ColorMapBuffer _oldColorMap;
+    State::ScreenColorMapBuffer _oldScreenColorMap;
     QSize _mapSize { };
     bool _applyColor = false;
     uint8_t _fgColor = State::TILE_COLORS_DEFAULT;
+    bool _applyScreenColor = false;
+    uint8_t _screenColor = State::kDefaultScreenColor;
     bool _captured = false;
 };
 
@@ -657,7 +683,8 @@ public:
         State::MapBuffer initialMap,
         State::ColorMapBuffer initialColorMap,
         const QString& text,
-        QUndoCommand* parent = nullptr);
+        QUndoCommand* parent = nullptr,
+        State::ScreenColorMapBuffer initialScreenColorMap = { });
     void undo() override;
     void redo() override;
 
@@ -667,6 +694,7 @@ private:
     int _previousMapIndex = 0;
     State::MapBuffer _initialMap;
     State::ColorMapBuffer _initialColorMap;
+    State::ScreenColorMapBuffer _initialScreenColorMap;
     bool _isDuplicate = false;
     bool _captured = false;
 };
@@ -683,6 +711,7 @@ private:
     int _mapIndex = 0;
     State::MapBuffer _oldMap;
     State::ColorMapBuffer _oldColorMap;
+    State::ScreenColorMapBuffer _oldScreenColorMap;
     bool _captured = false;
 };
 

@@ -17,8 +17,9 @@ limitations under the License.
 // VIC-II character-cell rasterizers and 8-bit screen-code lookup tables.
 //
 // Uses std::ceil QRectF geometry in utilsDrawCharInPainter() so fractional BigCharWidget
-// zoom scales leave zero hairline gaps between adjacent pixels, and masks multicolor 0b11
-// foreground pens to 3 bits (& 0x07U) to match hardware VIC-II Color RAM behavior.
+// zoom scales leave zero hairline gaps between adjacent pixels. Masks Text Multicolor 0b11
+// foreground pens to 3 bits (& 0x07U) while preserving full 4-bit Color RAM (0..15) and
+// Screen RAM (VmxHi:VmxLo) pens in Bitmap Hi-Res and Bitmap Multicolor modes.
 
 #include "utils.h"
 
@@ -66,10 +67,11 @@ constexpr std::array<uint8_t, 128> kAsciiToPetscii = {
 };
 // clang-format on
 
-// Resolves a pixel bit pattern (`0..1` in Hi-Res/ECM, `0..3` in Multicolor) for
-// `char_index` and `tile_index` to its 4-bit C64 palette color index (`0..15`),
-// applying 2-bit ECM background bank selection and 3-bit hardware Color RAM masking
-// for Multicolor foreground (`0x3U`) pixels.
+// Resolves a pixel bit pattern (`0..1` in Hi-Res/ECM/Bitmap Hi-Res, `0..3` in Multicolor/
+// Bitmap Multicolor) for `char_index` and `tile_index` to its 4-bit C64 palette color index
+// (`0..15`), applying 2-bit ECM background bank selection, Screen RAM (`VmxHi`/`VmxLo`)
+// lookups in Bitmap modes, and 3-bit hardware Color RAM masking for Text Multicolor
+// foreground (`0x3U`) pixels.
 [[nodiscard]] int ResolveCharPixelColorIndex(
     const State& state,
     int char_index,
@@ -77,9 +79,26 @@ constexpr std::array<uint8_t, 128> kAsciiToPetscii = {
     bool is_multicolor,
     uint8_t pixel_bits)
 {
-    const State::TileColorsBuffer& tile_colors = state.getTileColors();
-    const size_t safe_tile_index = static_cast<size_t>(
-        std::clamp(tile_index, 0, State::TILE_COLORS_BUFFER_SIZE - 1));
+    if (state.isBitmapHiResMode()) {
+        return (pixel_bits != 0U)
+            ? state.getColorForPen(State::PEN_MULTICOLOR1, tile_index)
+            : state.getColorForPen(State::PEN_MULTICOLOR2, tile_index);
+    }
+
+    if (state.isBitmapMulticolorMode()) {
+        switch (pixel_bits) {
+        case 0x0U:
+            return state.getColorForPen(State::PEN_BACKGROUND, tile_index);
+        case 0x1U:
+            return state.getColorForPen(State::PEN_MULTICOLOR1, tile_index);
+        case 0x2U:
+            return state.getColorForPen(State::PEN_MULTICOLOR2, tile_index);
+        case 0x3U:
+            return state.getColorForPen(State::PEN_FOREGROUND, tile_index);
+        default:
+            return 0;
+        }
+    }
 
     switch (pixel_bits) {
     case 0x0U:
@@ -88,15 +107,11 @@ constexpr std::array<uint8_t, 128> kAsciiToPetscii = {
         if (is_multicolor) {
             return state.getColorForPen(State::PEN_MULTICOLOR1);
         }
-        return (state.getForegroundColorMode() != State::FOREGROUND_COLOR_PER_TILE)
-            ? state.getColorForPen(State::PEN_FOREGROUND)
-            : static_cast<int>(tile_colors[safe_tile_index] & 0x0FU);
+        return state.getColorForPen(State::PEN_FOREGROUND, tile_index);
     case 0x2U:
         return state.getColorForPen(State::PEN_MULTICOLOR2);
     case 0x3U: {
-        const int raw_foreground = (state.getForegroundColorMode() != State::FOREGROUND_COLOR_PER_TILE)
-            ? state.getColorForPen(State::PEN_FOREGROUND)
-            : static_cast<int>(tile_colors[safe_tile_index] & 0x0FU);
+        const int raw_foreground = state.getColorForPen(State::PEN_FOREGROUND, tile_index);
         return static_cast<int>(static_cast<unsigned int>(raw_foreground) & 0x07U);
     }
     default:
@@ -115,13 +130,16 @@ void utilsDrawCharInPainterForTile(
     int tile_index,
     int char_index)
 {
-    if (state == nullptr || painter == nullptr || char_index < 0 || char_index >= 256) {
+    if (state == nullptr || painter == nullptr || char_index < 0 || char_index >= state->activeCharCount()) {
         return;
     }
 
     const State::CharsetBuffer& charset = state->getCharsetBuffer();
     const bool is_multicolor = state->shouldBeDisplayedInMulticolor2(tile_index);
     const int physical_char = state->effectiveCharIndex(char_index);
+    if (physical_char < 0 || (static_cast<size_t>(physical_char) + 1U) * 8U > charset.size()) {
+        return;
+    }
 
     const uint8_t* char_bytes = &charset[static_cast<size_t>(physical_char) * 8U];
     const int char_width = is_multicolor ? 4 : 8;
@@ -181,13 +199,16 @@ void utilsDrawCharInImageForTile(
     int tile_index,
     int char_index)
 {
-    if (state == nullptr || image == nullptr || char_index < 0 || char_index >= 256) {
+    if (state == nullptr || image == nullptr || char_index < 0 || char_index >= state->activeCharCount()) {
         return;
     }
 
     const State::CharsetBuffer& charset = state->getCharsetBuffer();
     const bool is_multicolor = state->shouldBeDisplayedInMulticolor2(tile_index);
     const int physical_char = state->effectiveCharIndex(char_index);
+    if (physical_char < 0 || (static_cast<size_t>(physical_char) + 1U) * 8U > charset.size()) {
+        return;
+    }
 
     const uint8_t* char_bytes = &charset[static_cast<size_t>(physical_char) * 8U];
     const int char_width = is_multicolor ? 4 : 8;

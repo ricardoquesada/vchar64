@@ -35,7 +35,8 @@ class State;
 class DocumentImageRenderer {
 public:
     /**
-     * @brief Renders all 256 charset glyphs as a `32 x 8` character sheet (`256 x 64` pixels).
+     * @brief Renders all active charset glyphs as a `32`-column character sheet
+     *        (`256 x (ceil(activeCharCount() / 32) * 8)` pixels).
      * @param state Source document providing charset bytes and VIC-II color modes.
      * @param transparentBackground When `true`, background pen (`00` / `0`) pixels emit `alpha == 0`.
      */
@@ -62,6 +63,27 @@ public:
      * @param transparentBackground When `true`, background pen pixels emit `alpha == 0`.
      */
     [[nodiscard]] static QImage renderMap(const State& state, bool transparentBackground = false);
+
+    /**
+     * @brief Rasterizes all `tileWidth x tileHeight` sub-characters of `tileIndex` into `image`
+     *        starting at pixel coordinates `(destPixelX, destPixelY)`.
+     *
+     * Supports all 5 VIC-II modes (`Hi-Res`, `Multicolor`, `Extended Color`, `Bitmap Hi-Res`,
+     * and `Bitmap Multicolor`). When `forcedForegroundColor >= 0`, overrides the 4-bit `$D800`
+     * Color RAM nibble; when `forcedScreenColor >= 0`, overrides the packed `(VmxHi << 4) | VmxLo`
+     * Screen RAM byte in Bitmap modes. Used by `MapWidget` for direct Bitmap `PER_CHAR` rendering.
+     */
+    static void drawTileToImage(
+        const State& state,
+        QImage& image,
+        int destPixelX,
+        int destPixelY,
+        int tileIndex,
+        int tileWidth,
+        int tileHeight,
+        bool transparentBackground = false,
+        int forcedForegroundColor = -1,
+        int forcedScreenColor = -1);
 };
 
 namespace vchar64 {

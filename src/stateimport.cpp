@@ -19,10 +19,10 @@ limitations under the License.
 // Security and correctness invariants enforced across all parsers:
 // - Bounded clamping with stream seeks: CharPad CTM v4/v5/v9 and VChar64 files
 //   can declare up to 65,536 characters or tiles. ReadClampedCharset() and
-//   ReadClampedTileColors() store at most 256 (or 1,024 for unexpanded CTM5 and
-//   Tile System CTM9) entries and seek() past excess records so subsequent map
-//   blocks remain stream-aligned without overflowing _charset (2,048 B) or
-//   _tileColors (1,024 B).
+//   ReadClampedTileColors() store at most 256 chars (2,048 B) and 1,024 tiles
+//   in Text/ECM modes, or up to 4,096 chars (32,768 B) and 4,096 tiles in
+//   Bitmap CTM v9 / VChar64 v6 files, and seek() past excess records so
+//   subsequent map blocks remain stream-aligned without buffer overflow.
 // - Separate CTM header structs: loadCTM() peeks only the 4-byte "CTM" +
 //   version prefix before reading CTMHeader4 (24 B), CTMHeader5 (20 B), or
 //   CTMHeader9 (19 B) separately, avoiding cross-struct pointer aliasing UB.
@@ -136,21 +136,27 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
     return device.seek(target_pos);
 }
 
-// Reads up to 256 8-byte glyphs into `dst_charset` and seeks past any excess
-// characters (> 256), recording a non-fatal warning on truncation.
+// Reads up to `max_chars` 8-byte glyphs into `dst_charset` and seeks past any
+// excess characters (> `max_chars`), recording a non-fatal warning on truncation.
+// When `preserve_exact_count` is false (Text/ECM), `dst_charset` is always
+// allocated to `max_chars * 8` bytes (2,048 B); when true (Bitmap), it is sized
+// to `max(1, min(num_chars_in_file, max_chars)) * 8` bytes.
 [[nodiscard]] bool ReadClampedCharset(
     QIODevice& device,
     int num_chars_in_file,
     State::CharsetBuffer& dst_charset,
     vchar64::ImportReport& report,
-    qint64& total_bytes_consumed)
+    qint64& total_bytes_consumed,
+    int max_chars = State::CHAR_BUFFER_SIZE / 8,
+    bool preserve_exact_count = false)
 {
-    if (num_chars_in_file < 0) {
+    if (num_chars_in_file < 0 || max_chars < 1 || max_chars > State::kMaxBitmapChars) {
         return false;
     }
 
-    dst_charset.fill(0U);
-    const int chars_stored = std::min(num_chars_in_file, State::CHAR_BUFFER_SIZE / 8);
+    const int chars_stored = std::min(num_chars_in_file, max_chars);
+    const int buffer_chars = preserve_exact_count ? std::max(1, chars_stored) : max_chars;
+    dst_charset = State::makeDefaultCharsetBuffer(buffer_chars);
     const qint64 bytes_to_read = static_cast<qint64>(chars_stored) * 8LL;
     if (!ReadExactBytes(device, dst_charset.data(), bytes_to_read)) {
         return false;
@@ -164,8 +170,9 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
         }
         total_bytes_consumed += excess_bytes;
         report.warnings.append(
-            QStringLiteral("Charset clamped from %1 characters to 256 characters.")
-                .arg(num_chars_in_file));
+            QStringLiteral("Charset clamped from %1 characters to %2 characters.")
+                .arg(num_chars_in_file)
+                .arg(max_chars));
     }
 
     return true;
@@ -205,6 +212,77 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
             return false;
         }
         total_bytes_consumed += excess;
+        report.warnings.append(
+            QStringLiteral("Clamped %1 block from %2 entries to %3 entries.")
+                .arg(label)
+                .arg(count_in_file)
+                .arg(stored));
+    }
+
+    return true;
+}
+
+// Reads up to `max_stored` CTM v9 Bitmap color tuples (`stride == 2` for
+// `Bitmap_HR`: `[VmxLo, VmxHi]`; `stride == 3` for `Bitmap_MC`:
+// `[CmxLo, VmxLo, VmxHi]`) into `dst_colors` (`CmxLo`) and `dst_screen_colors`
+// (`(VmxHi << 4) | VmxLo`), seeking past any excess entries with a warning.
+[[nodiscard]] bool ReadClampedCtm9BitmapColors(
+    QIODevice& device,
+    int count_in_file,
+    int stride,
+    State::TileColorsBuffer& dst_colors,
+    State::TileScreenColorsBuffer& dst_screen_colors,
+    vchar64::ImportReport& report,
+    const QString& label,
+    qint64& total_bytes_consumed,
+    int max_stored)
+{
+    if (count_in_file < 0 || (stride != 2 && stride != 3) || max_stored < 0
+        || static_cast<size_t>(max_stored) > dst_colors.size()
+        || static_cast<size_t>(max_stored) > dst_screen_colors.size()) {
+        return false;
+    }
+
+    const uint64_t total_required_bytes = static_cast<uint64_t>(count_in_file)
+        * static_cast<uint64_t>(stride);
+    if (!device.isSequential()) {
+        const qint64 available = device.size() - device.pos();
+        if (available < 0 || static_cast<uint64_t>(available) < total_required_bytes) {
+            return false;
+        }
+    }
+
+    const int stored = std::min(count_in_file, max_stored);
+    const size_t stored_bytes = static_cast<size_t>(stored) * static_cast<size_t>(stride);
+    std::vector<uint8_t> raw_attrs(stored_bytes, 0U);
+    if (!ReadExactBytes(device, raw_attrs.data(), static_cast<qint64>(stored_bytes))) {
+        return false;
+    }
+    total_bytes_consumed += static_cast<qint64>(stored_bytes);
+
+    for (int i = 0; i < stored; ++i) {
+        const size_t idx = static_cast<size_t>(i);
+        const size_t base = idx * static_cast<size_t>(stride);
+        if (stride == 2) {
+            const uint8_t vmx_lo = static_cast<uint8_t>(raw_attrs[base] & 0x0FU);
+            const uint8_t vmx_hi = static_cast<uint8_t>(raw_attrs[base + 1U] & 0x0FU);
+            dst_screen_colors[idx] = static_cast<uint8_t>((vmx_hi << 4U) | vmx_lo);
+        } else {
+            const uint8_t cmx_lo = static_cast<uint8_t>(raw_attrs[base] & 0x0FU);
+            const uint8_t vmx_lo = static_cast<uint8_t>(raw_attrs[base + 1U] & 0x0FU);
+            const uint8_t vmx_hi = static_cast<uint8_t>(raw_attrs[base + 2U] & 0x0FU);
+            dst_colors[idx] = cmx_lo;
+            dst_screen_colors[idx] = static_cast<uint8_t>((vmx_hi << 4U) | vmx_lo);
+        }
+    }
+
+    if (count_in_file > stored) {
+        const qint64 excess_bytes = static_cast<qint64>(count_in_file - stored)
+            * static_cast<qint64>(stride);
+        if (!SkipExactBytes(device, excess_bytes)) {
+            return false;
+        }
+        total_bytes_consumed += excess_bytes;
         report.warnings.append(
             QStringLiteral("Clamped %1 block from %2 entries to %3 entries.")
                 .arg(label)
@@ -308,23 +386,25 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
     int tile_index,
     size_t tile_area,
     bool is_ecm,
-    const std::vector<uint8_t>& tile_table,
+    const std::vector<uint16_t>& tile_table,
     const State::CharsetBuffer& charset,
     const State::TileColorsBuffer& char_colors,
     bool& had_mixed_colors)
 {
     const size_t base_offset = static_cast<size_t>(tile_index) * tile_area;
-    const uint8_t top_left_code = tile_table[base_offset];
-    const uint8_t fallback_color = static_cast<uint8_t>(
-        char_colors[static_cast<size_t>(top_left_code)] & 0x0FU);
+    const uint16_t top_left_code = tile_table[base_offset];
+    const uint8_t fallback_color = (static_cast<size_t>(top_left_code) < char_colors.size())
+        ? static_cast<uint8_t>(char_colors[static_cast<size_t>(top_left_code)] & 0x0FU)
+        : State::TILE_COLORS_DEFAULT;
 
     std::array<size_t, 16> non_blank_hist { };
     bool has_non_blank = false;
 
     for (size_t cell = 0U; cell < tile_area; ++cell) {
-        const uint8_t screen_code = tile_table[base_offset + cell];
-        const uint8_t cell_color = static_cast<uint8_t>(
-            char_colors[static_cast<size_t>(screen_code)] & 0x0FU);
+        const uint16_t screen_code = tile_table[base_offset + cell];
+        const uint8_t cell_color = (static_cast<size_t>(screen_code) < char_colors.size())
+            ? static_cast<uint8_t>(char_colors[static_cast<size_t>(screen_code)] & 0x0FU)
+            : fallback_color;
         if (cell_color != fallback_color) {
             had_mixed_colors = true;
         }
@@ -332,13 +412,15 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
         // In ECM mode, bits 6..7 select the background bank while bits 0..5
         // address the 64 physical character glyphs.
         const size_t glyph_index = static_cast<size_t>(
-            is_ecm ? static_cast<uint8_t>(screen_code & 0x3FU) : screen_code);
+            is_ecm ? static_cast<uint16_t>(screen_code & 0x3FU) : screen_code);
         const size_t glyph_offset = glyph_index * 8U;
         bool is_non_blank = false;
-        for (size_t row = 0U; row < 8U; ++row) {
-            if (charset[glyph_offset + row] != 0U) {
-                is_non_blank = true;
-                break;
+        if (glyph_offset + 8U <= charset.size()) {
+            for (size_t row = 0U; row < 8U; ++row) {
+                if (charset[glyph_offset + row] != 0U) {
+                    is_non_blank = true;
+                    break;
+                }
             }
         }
         if (is_non_blank) {
@@ -360,6 +442,95 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
         }
     }
     return best_color;
+}
+
+// Selects the dominant `(CmxLo, (VmxHi << 4) | VmxLo)` color tuple among
+// non-blank sub-characters of a multi-character CTM v9 Bitmap tile, falling
+// back to the top-left sub-character when all sub-characters are blank.
+[[nodiscard]] std::pair<uint8_t, uint8_t> ResolveDominantBitmapTileColor(
+    int tile_index,
+    size_t tile_area,
+    bool is_bitmap_hires,
+    const std::vector<uint16_t>& tile_table,
+    const State::CharsetBuffer& charset,
+    const State::TileColorsBuffer& char_colors,
+    const State::TileScreenColorsBuffer& char_screen_colors,
+    bool& had_mixed_colors)
+{
+    const size_t base_offset = static_cast<size_t>(tile_index) * tile_area;
+    const uint16_t top_left_code = tile_table[base_offset];
+    const uint8_t fallback_cmx = (static_cast<size_t>(top_left_code) < char_colors.size())
+        ? static_cast<uint8_t>(char_colors[static_cast<size_t>(top_left_code)] & 0x0FU)
+        : State::TILE_COLORS_DEFAULT;
+    const uint8_t fallback_scr = (static_cast<size_t>(top_left_code) < char_screen_colors.size())
+        ? char_screen_colors[static_cast<size_t>(top_left_code)]
+        : State::kDefaultScreenColor;
+    const uint16_t fallback_key = is_bitmap_hires
+        ? static_cast<uint16_t>(fallback_scr)
+        : static_cast<uint16_t>((static_cast<uint16_t>(fallback_cmx) << 8U) | fallback_scr);
+
+    std::array<std::pair<uint16_t, size_t>, 64> counts { };
+    size_t distinct_count = 0U;
+    bool has_non_blank = false;
+
+    for (size_t cell = 0U; cell < tile_area; ++cell) {
+        const uint16_t screen_code = tile_table[base_offset + cell];
+        const uint8_t cell_cmx = (static_cast<size_t>(screen_code) < char_colors.size())
+            ? static_cast<uint8_t>(char_colors[static_cast<size_t>(screen_code)] & 0x0FU)
+            : fallback_cmx;
+        const uint8_t cell_scr = (static_cast<size_t>(screen_code) < char_screen_colors.size())
+            ? char_screen_colors[static_cast<size_t>(screen_code)]
+            : fallback_scr;
+        const uint16_t cell_key = is_bitmap_hires
+            ? static_cast<uint16_t>(cell_scr)
+            : static_cast<uint16_t>((static_cast<uint16_t>(cell_cmx) << 8U) | cell_scr);
+        if (cell_key != fallback_key) {
+            had_mixed_colors = true;
+        }
+
+        const size_t glyph_offset = static_cast<size_t>(screen_code) * 8U;
+        bool is_non_blank = false;
+        if (glyph_offset + 8U <= charset.size()) {
+            for (size_t row = 0U; row < 8U; ++row) {
+                if (charset[glyph_offset + row] != 0U) {
+                    is_non_blank = true;
+                    break;
+                }
+            }
+        }
+        if (is_non_blank) {
+            has_non_blank = true;
+            bool found = false;
+            for (size_t k = 0U; k < distinct_count; ++k) {
+                if (counts[k].first == cell_key) {
+                    ++counts[k].second;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found && distinct_count < counts.size()) {
+                counts[distinct_count++] = { cell_key, 1U };
+            }
+        }
+    }
+
+    if (!has_non_blank || distinct_count == 0U) {
+        return { fallback_cmx, fallback_scr };
+    }
+
+    size_t best_count = 0U;
+    uint16_t best_key = fallback_key;
+    for (size_t k = 0U; k < distinct_count; ++k) {
+        if (counts[k].second > best_count) {
+            best_count = counts[k].second;
+            best_key = counts[k].first;
+        }
+    }
+    const uint8_t best_cmx = is_bitmap_hires
+        ? fallback_cmx
+        : static_cast<uint8_t>((best_key >> 8U) & 0x0FU);
+    const uint8_t best_scr = static_cast<uint8_t>(best_key & 0xFFU);
+    return { best_cmx, best_scr };
 }
 
 } // namespace
@@ -397,7 +568,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadRaw(State& state, QIODev
     }
 
     const qint64 bytes_to_read = std::min<qint64>(remaining, State::CHAR_BUFFER_SIZE);
-    State::CharsetBuffer staged_charset { };
+    State::CharsetBuffer staged_charset = State::makeDefaultCharsetBuffer(256);
     if (!ReadExactBytes(device, staged_charset.data(), bytes_to_read)) {
         return vchar64::Result<vchar64::ImportReport>::err(
             vchar64::ErrorCode::FileReadFailed,
@@ -550,18 +721,26 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
             QStringLiteral("Missing 'VChar' magic header"));
     }
 
-    if (header.version < 1U || header.version > 5U) {
+    if (header.version < 1U || header.version > 6U) {
         return vchar64::Result<vchar64::ImportReport>::err(
             vchar64::ErrorCode::UnsupportedVersion,
             QStringLiteral("Unsupported VChar64 version %1").arg(header.version));
     }
 
-    if (header.version >= 4U
-        && header.vic_res > static_cast<uint8_t>(State::CHARACTER_MODE_EXTENDED_COLOR)) {
+    const uint8_t max_vic_res = (header.version >= 6U)
+        ? static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_MULTICOLOR)
+        : static_cast<uint8_t>(State::CHARACTER_MODE_EXTENDED_COLOR);
+    if (header.version >= 4U && header.vic_res > max_vic_res) {
         return vchar64::Result<vchar64::ImportReport>::err(
             vchar64::ErrorCode::HeaderOutOfBounds,
             QStringLiteral("Invalid VChar64 character mode %1").arg(header.vic_res));
     }
+
+    const State::CharacterMode target_mode = (header.version >= 4U)
+        ? static_cast<State::CharacterMode>(header.vic_res)
+        : ((header.vic_res != 0U) ? State::CHARACTER_MODE_MULTICOLOR : State::CHARACTER_MODE_HIRES);
+    const bool is_v6 = (header.version >= 6U);
+    const bool is_bitmap_target = State::isBitmapMode(target_mode);
 
     // Legacy v1..v4 files ignore byte 31 (num_maps) and always contain 1 map.
     uint8_t num_maps = 1U;
@@ -569,10 +748,24 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
         if (header.num_maps == 0U) {
             return vchar64::Result<vchar64::ImportReport>::err(
                 vchar64::ErrorCode::HeaderOutOfBounds,
-                QStringLiteral("Invalid VChar64 map count 0 in v5 header"));
+                QStringLiteral("Invalid VChar64 map count 0 in v%1 header").arg(header.version));
         }
         num_maps = header.num_maps;
     }
+
+    const int num_chars = static_cast<int>(qFromLittleEndian<quint16>(header.num_chars));
+    const int max_chars = is_v6 ? State::maxChars(target_mode) : 256;
+    if (is_v6 && num_chars < 1) {
+        return vchar64::Result<vchar64::ImportReport>::err(
+            vchar64::ErrorCode::HeaderOutOfBounds,
+            QStringLiteral("Invalid VChar64 v6 num_chars %1").arg(num_chars));
+    }
+    const int effective_chars = (is_v6 && is_bitmap_target)
+        ? std::clamp(num_chars, 1, max_chars)
+        : 256;
+    const int max_allowed_tiles = is_v6
+        ? State::maxAllowedTiles(target_mode)
+        : State::kMaxArbitraryTiles;
 
     const int tile_width = static_cast<int>(header.tile_width);
     const int tile_height = static_cast<int>(header.tile_height);
@@ -582,7 +775,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
     if (tile_width < 1 || tile_width > State::MAX_TILE_WIDTH
         || tile_height < 1 || tile_height > State::MAX_TILE_HEIGHT
         || (tile_width * tile_height) > 256
-        || interleaved < 1 || interleaved > 256) {
+        || interleaved < 1 || interleaved > State::kMaxInterleaved) {
         return vchar64::Result<vchar64::ImportReport>::err(
             vchar64::ErrorCode::InvalidDimensions,
             QStringLiteral("Invalid VChar64 tile properties %1x%2 (interleaved=%3)")
@@ -596,7 +789,10 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
 
     State::TileLayoutMode staged_layout_mode = State::TILE_LAYOUT_FORMULA;
     uint8_t v5_map_cell_width = 1U;
-    int v5_num_tiles = std::max(1, 256 / (tile_width * tile_height));
+    uint8_t v6_tile_table_cell_width = 1U;
+    bool v6_has_screen_colors = false;
+    uint16_t v6_address_screen_colors = 0x4C00U;
+    int v5_num_tiles = std::max(1, effective_chars / (tile_width * tile_height));
     int v5_colors_count = State::kLegacyTileColorsCount;
     uint16_t v5_address_tiles = 0x4800U;
     State::MapExportWidth v5_map_export_width = State::MapExportWidth::kAuto;
@@ -607,7 +803,8 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
             if (remaining < static_cast<qint64>(sizeof(VChar64V5ExtHeader))) {
                 return vchar64::Result<vchar64::ImportReport>::err(
                     vchar64::ErrorCode::FileTooSmall,
-                    QStringLiteral("VChar64 v5 file truncated before 16-byte extension header"));
+                    QStringLiteral("VChar64 v%1 file truncated before 16-byte extension header")
+                        .arg(header.version));
             }
         }
 
@@ -615,14 +812,15 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
         if (!ReadExactBytes(device, &ext_header, static_cast<qint64>(sizeof(ext_header)))) {
             return vchar64::Result<vchar64::ImportReport>::err(
                 vchar64::ErrorCode::FileReadFailed,
-                QStringLiteral("Failed to read VChar64 v5 extension header"));
+                QStringLiteral("Failed to read VChar64 v%1 extension header").arg(header.version));
         }
         bytes_consumed += static_cast<qint64>(sizeof(ext_header));
 
         if (ext_header.tile_layout_mode > static_cast<uint8_t>(State::TILE_LAYOUT_ARBITRARY)) {
             return vchar64::Result<vchar64::ImportReport>::err(
                 vchar64::ErrorCode::HeaderOutOfBounds,
-                QStringLiteral("Invalid VChar64 v5 tile_layout_mode %1")
+                QStringLiteral("Invalid VChar64 v%1 tile_layout_mode %2")
+                    .arg(header.version)
                     .arg(ext_header.tile_layout_mode));
         }
         staged_layout_mode = static_cast<State::TileLayoutMode>(ext_header.tile_layout_mode);
@@ -630,45 +828,51 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
         if (ext_header.map_cell_width != 1U && ext_header.map_cell_width != 2U) {
             return vchar64::Result<vchar64::ImportReport>::err(
                 vchar64::ErrorCode::HeaderOutOfBounds,
-                QStringLiteral("Invalid VChar64 v5 map_cell_width %1")
+                QStringLiteral("Invalid VChar64 v%1 map_cell_width %2")
+                    .arg(header.version)
                     .arg(ext_header.map_cell_width));
         }
         v5_map_cell_width = ext_header.map_cell_width;
 
         v5_num_tiles = static_cast<int>(qFromLittleEndian<quint16>(ext_header.num_tiles));
-        if (v5_num_tiles < 1 || v5_num_tiles > State::kMaxArbitraryTiles) {
+        if (v5_num_tiles < 1 || v5_num_tiles > max_allowed_tiles) {
             return vchar64::Result<vchar64::ImportReport>::err(
                 vchar64::ErrorCode::HeaderOutOfBounds,
-                QStringLiteral("Invalid VChar64 v5 num_tiles %1").arg(v5_num_tiles));
+                QStringLiteral("Invalid VChar64 v%1 num_tiles %2")
+                    .arg(header.version)
+                    .arg(v5_num_tiles));
         }
         if (staged_layout_mode == State::TILE_LAYOUT_FORMULA) {
-            const int expected_formula_tiles = std::max(1, 256 / (tile_width * tile_height));
+            const int expected_formula_tiles = std::max(1, effective_chars / (tile_width * tile_height));
             if (v5_num_tiles != expected_formula_tiles) {
                 return vchar64::Result<vchar64::ImportReport>::err(
                     vchar64::ErrorCode::HeaderOutOfBounds,
-                    QStringLiteral("Mismatched VChar64 v5 Formulaic num_tiles %1 (expected %2)")
+                    QStringLiteral("Mismatched VChar64 v%1 Formulaic num_tiles %2 (expected %3)")
+                        .arg(header.version)
                         .arg(v5_num_tiles)
                         .arg(expected_formula_tiles));
             }
-        } else {
-            if (interleaved != 1) {
-                return vchar64::Result<vchar64::ImportReport>::err(
-                    vchar64::ErrorCode::HeaderOutOfBounds,
-                    QStringLiteral("Arbitrary VChar64 v5 layout requires char_interleaved == 1"));
-            }
-            if (v5_num_tiles > 256 && v5_map_cell_width == 1U) {
-                return vchar64::Result<vchar64::ImportReport>::err(
-                    vchar64::ErrorCode::HeaderOutOfBounds,
-                    QStringLiteral("VChar64 v5 file with %1 tiles requires 16-bit map cells")
-                        .arg(v5_num_tiles));
-            }
+        } else if (interleaved != 1) {
+            return vchar64::Result<vchar64::ImportReport>::err(
+                vchar64::ErrorCode::HeaderOutOfBounds,
+                QStringLiteral("Arbitrary VChar64 v%1 layout requires char_interleaved == 1")
+                    .arg(header.version));
+        }
+        if (v5_num_tiles > 256 && v5_map_cell_width == 1U) {
+            return vchar64::Result<vchar64::ImportReport>::err(
+                vchar64::ErrorCode::HeaderOutOfBounds,
+                QStringLiteral("VChar64 v%1 file with %2 tiles requires 16-bit map cells")
+                    .arg(header.version)
+                    .arg(v5_num_tiles));
         }
 
         v5_colors_count = static_cast<int>(qFromLittleEndian<quint16>(ext_header.colors_count));
-        if (v5_colors_count < 1 || v5_colors_count > State::kMaxArbitraryTiles) {
+        if (v5_colors_count < 1 || v5_colors_count > max_allowed_tiles) {
             return vchar64::Result<vchar64::ImportReport>::err(
                 vchar64::ErrorCode::HeaderOutOfBounds,
-                QStringLiteral("Invalid VChar64 v5 colors_count %1").arg(v5_colors_count));
+                QStringLiteral("Invalid VChar64 v%1 colors_count %2")
+                    .arg(header.version)
+                    .arg(v5_colors_count));
         }
 
         v5_address_tiles = qFromLittleEndian<quint16>(ext_header.address_tiles);
@@ -680,23 +884,49 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
         } else {
             v5_map_export_width = static_cast<State::MapExportWidth>(ext_header.map_export_width);
         }
+
+        if (is_v6) {
+            if (ext_header.reserved[0] != 1U && ext_header.reserved[0] != 2U) {
+                return vchar64::Result<vchar64::ImportReport>::err(
+                    vchar64::ErrorCode::HeaderOutOfBounds,
+                    QStringLiteral("Invalid VChar64 v6 tile_table_cell_width %1")
+                        .arg(ext_header.reserved[0]));
+            }
+            if (ext_header.reserved[1] > 1U) {
+                return vchar64::Result<vchar64::ImportReport>::err(
+                    vchar64::ErrorCode::HeaderOutOfBounds,
+                    QStringLiteral("Invalid VChar64 v6 has_screen_colors flag %1")
+                        .arg(ext_header.reserved[1]));
+            }
+            v6_tile_table_cell_width = ext_header.reserved[0];
+            v6_has_screen_colors = (ext_header.reserved[1] == 1U);
+            v6_address_screen_colors = qFromLittleEndian<quint16>(&ext_header.reserved[2]);
+        }
     }
 
-    const int num_chars = static_cast<int>(qFromLittleEndian<quint16>(header.num_chars));
     State::CharsetBuffer staged_charset { };
-    if (!ReadClampedCharset(device, num_chars, staged_charset, report, bytes_consumed)) {
+    if (!ReadClampedCharset(
+            device,
+            num_chars,
+            staged_charset,
+            report,
+            bytes_consumed,
+            max_chars,
+            is_v6 && is_bitmap_target)) {
         return vchar64::Result<vchar64::ImportReport>::err(
             vchar64::ErrorCode::FileReadFailed,
             QStringLiteral("Truncated VChar64 charset payload"));
     }
 
     State::ForegroundColorMode staged_fg_mode = State::FOREGROUND_COLOR_GLOBAL;
-    State::TileColorsBuffer staged_colors { };
-    staged_colors.fill(State::TILE_COLORS_DEFAULT);
+    const int color_buffer_capacity = std::max(max_allowed_tiles, v5_colors_count);
+    State::TileColorsBuffer staged_colors = State::makeDefaultTileColorsBuffer(color_buffer_capacity);
+    State::TileScreenColorsBuffer staged_tile_screen_colors = State::makeDefaultTileScreenColorsBuffer(color_buffer_capacity);
     QSize staged_map_size(40, 25);
     std::vector<State::MapBuffer> staged_maps;
     std::vector<State::ColorMapBuffer> staged_color_maps;
-    std::vector<uint8_t> staged_tile_table;
+    std::vector<State::ScreenColorMapBuffer> staged_screen_color_maps;
+    std::vector<uint16_t> staged_tile_table;
     // Initialize v1 maps fresh with space ($20) so high Arbitrary cells never leak
     // from a previously open document.
     staged_maps.emplace_back(State::MapBuffer(40U * 25U, uint16_t { 0x20U }));
@@ -754,17 +984,24 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
             staged_colors[static_cast<size_t>(i)] &= 0x0FU;
         }
 
-        const uint64_t tile_table_bytes = (header.version >= 5U && staged_layout_mode == State::TILE_LAYOUT_ARBITRARY)
+        const uint64_t tile_table_entries = (header.version >= 5U && staged_layout_mode == State::TILE_LAYOUT_ARBITRARY)
             ? (static_cast<uint64_t>(v5_num_tiles)
                   * static_cast<uint64_t>(tile_width)
                   * static_cast<uint64_t>(tile_height))
             : 0ULL;
+        const uint64_t tile_table_bytes = tile_table_entries
+            * static_cast<uint64_t>(v6_tile_table_cell_width);
+        const uint64_t screen_colors_bytes = v6_has_screen_colors
+            ? (static_cast<uint64_t>(v5_colors_count) + total_map_cells)
+            : 0ULL;
 
         // Verify remaining device bytes before allocating staged_tile_table,
-        // staged_maps, or staged_color_maps so a crafted header cannot trigger
-        // multi-gigabyte allocations.
+        // staged_maps, staged_color_maps, or staged_screen_color_maps so a
+        // crafted header cannot trigger multi-gigabyte allocations.
         const uint64_t required_payload_bytes = (header.version >= 5U)
-            ? (tile_table_bytes + (static_cast<uint64_t>(v5_map_cell_width) + 1ULL) * total_map_cells)
+            ? (tile_table_bytes
+                  + (static_cast<uint64_t>(v5_map_cell_width) + 1ULL) * total_map_cells
+                  + screen_colors_bytes)
             : total_map_cells;
         if (!device.isSequential()) {
             const qint64 map_bytes_available = device.size() - device.pos();
@@ -772,18 +1009,52 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                 || static_cast<uint64_t>(map_bytes_available) < required_payload_bytes) {
                 return vchar64::Result<vchar64::ImportReport>::err(
                     vchar64::ErrorCode::FileReadFailed,
-                    QStringLiteral("Truncated VChar64 map or tile-table payload"));
+                    QStringLiteral("Truncated VChar64 map, tile-table, or screen-color payload"));
             }
         }
 
-        if (tile_table_bytes > 0ULL) {
-            staged_tile_table.resize(static_cast<size_t>(tile_table_bytes));
-            if (!ReadExactBytes(device, staged_tile_table.data(), static_cast<qint64>(tile_table_bytes))) {
-                return vchar64::Result<vchar64::ImportReport>::err(
-                    vchar64::ErrorCode::FileReadFailed,
-                    QStringLiteral("Truncated VChar64 arbitrary tile table"));
+        if (tile_table_entries > 0ULL) {
+            staged_tile_table.resize(static_cast<size_t>(tile_table_entries), uint16_t { 0U });
+            size_t clamped_tile_chars = 0U;
+            const uint16_t max_valid_char = static_cast<uint16_t>(effective_chars - 1);
+            if (v6_tile_table_cell_width == 2U) {
+                std::vector<uint8_t> raw_le_table(static_cast<size_t>(tile_table_bytes), 0U);
+                if (!ReadExactBytes(device, raw_le_table.data(), static_cast<qint64>(tile_table_bytes))) {
+                    return vchar64::Result<vchar64::ImportReport>::err(
+                        vchar64::ErrorCode::FileReadFailed,
+                        QStringLiteral("Truncated VChar64 16-bit arbitrary tile table"));
+                }
+                for (size_t i = 0U; i < static_cast<size_t>(tile_table_entries); ++i) {
+                    uint16_t char_idx = qFromLittleEndian<quint16>(raw_le_table.data() + i * 2U);
+                    if (char_idx > max_valid_char) {
+                        char_idx = max_valid_char;
+                        ++clamped_tile_chars;
+                    }
+                    staged_tile_table[i] = char_idx;
+                }
+            } else {
+                std::vector<uint8_t> raw_table(static_cast<size_t>(tile_table_entries), 0U);
+                if (!ReadExactBytes(device, raw_table.data(), static_cast<qint64>(tile_table_entries))) {
+                    return vchar64::Result<vchar64::ImportReport>::err(
+                        vchar64::ErrorCode::FileReadFailed,
+                        QStringLiteral("Truncated VChar64 arbitrary tile table"));
+                }
+                for (size_t i = 0U; i < static_cast<size_t>(tile_table_entries); ++i) {
+                    uint16_t char_idx = raw_table[i];
+                    if (char_idx > max_valid_char) {
+                        char_idx = max_valid_char;
+                        ++clamped_tile_chars;
+                    }
+                    staged_tile_table[i] = char_idx;
+                }
             }
             bytes_consumed += static_cast<qint64>(tile_table_bytes);
+            if (clamped_tile_chars > 0U) {
+                report.warnings.append(
+                    QStringLiteral("Clamped %1 VChar64 tile sub-char index(es) exceeding %2.")
+                        .arg(clamped_tile_chars)
+                        .arg(max_valid_char));
+            }
         }
 
         staged_map_size = QSize(map_width, map_height);
@@ -792,6 +1063,8 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
         const size_t per_map_cells = static_cast<size_t>(map_cell_count);
         const qint64 per_map_qint64 = static_cast<qint64>(map_cell_count);
         const bool is_16bit_map = (header.version >= 5U && v5_map_cell_width == 2U);
+        const bool clamp_to_num_tiles = (header.version >= 5U)
+            && (staged_layout_mode == State::TILE_LAYOUT_ARBITRARY || is_v6);
         size_t clamped_map_cells = 0U;
 
         for (uint8_t map_idx = 0U; map_idx < num_maps; ++map_idx) {
@@ -806,8 +1079,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                 State::MapBuffer decoded_map(per_map_cells, uint16_t { 0U });
                 for (size_t cell = 0U; cell < per_map_cells; ++cell) {
                     uint16_t tile_idx = qFromLittleEndian<quint16>(raw_le_map.data() + cell * 2U);
-                    if (staged_layout_mode == State::TILE_LAYOUT_ARBITRARY
-                        && tile_idx >= static_cast<uint16_t>(v5_num_tiles)) {
+                    if (clamp_to_num_tiles && tile_idx >= static_cast<uint16_t>(v5_num_tiles)) {
                         tile_idx = static_cast<uint16_t>(v5_num_tiles - 1);
                         ++clamped_map_cells;
                     }
@@ -823,7 +1095,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                         QStringLiteral("Truncated VChar64 map payload"));
                 }
                 State::MapBuffer decoded_map(raw_map.begin(), raw_map.end());
-                if (header.version >= 5U && staged_layout_mode == State::TILE_LAYOUT_ARBITRARY) {
+                if (clamp_to_num_tiles) {
                     for (uint16_t& tile_idx : decoded_map) {
                         if (tile_idx >= static_cast<uint16_t>(v5_num_tiles)) {
                             tile_idx = static_cast<uint16_t>(v5_num_tiles - 1);
@@ -837,8 +1109,9 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
         }
         if (clamped_map_cells > 0U) {
             report.warnings.append(
-                QStringLiteral("Clamped %1 VChar64 v5 map cell(s) exceeding tile count %2.")
+                QStringLiteral("Clamped %1 VChar64 v%2 map cell(s) exceeding tile count %3.")
                     .arg(clamped_map_cells)
+                    .arg(header.version)
                     .arg(v5_num_tiles));
         }
 
@@ -858,6 +1131,30 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                 bytes_consumed += per_map_qint64;
             }
         }
+
+        if (v6_has_screen_colors) {
+            if (!ReadExactBytes(
+                    device,
+                    staged_tile_screen_colors.data(),
+                    static_cast<qint64>(v5_colors_count))) {
+                return vchar64::Result<vchar64::ImportReport>::err(
+                    vchar64::ErrorCode::FileReadFailed,
+                    QStringLiteral("Truncated VChar64 v6 tile screen-colors payload"));
+            }
+            bytes_consumed += static_cast<qint64>(v5_colors_count);
+
+            staged_screen_color_maps.reserve(static_cast<size_t>(num_maps));
+            for (uint8_t map_idx = 0U; map_idx < num_maps; ++map_idx) {
+                State::ScreenColorMapBuffer screen_map_buf(per_map_cells, State::kDefaultScreenColor);
+                if (!ReadExactBytes(device, screen_map_buf.data(), per_map_qint64)) {
+                    return vchar64::Result<vchar64::ImportReport>::err(
+                        vchar64::ErrorCode::FileReadFailed,
+                        QStringLiteral("Truncated VChar64 v6 screen-color map payload"));
+                }
+                staged_screen_color_maps.push_back(std::move(screen_map_buf));
+                bytes_consumed += per_map_qint64;
+            }
+        }
     }
 
     State::ExportProperties staged_export_props { };
@@ -874,13 +1171,16 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
         staged_export_props.addresses[1] = qFromLittleEndian<quint16>(header.address_map);
         staged_export_props.addresses[2] = qFromLittleEndian<quint16>(header.address_attribs);
         staged_export_props.addresses[3] = (header.version >= 5U) ? v5_address_tiles : uint16_t { 0x4800U };
+        staged_export_props.addresses[4] = is_v6 ? v6_address_screen_colors : uint16_t { 0x4C00U };
         staged_export_props.format = static_cast<State::ExportFormat>(header.export_format);
         staged_export_props.mapWidth = (header.version >= 5U)
             ? v5_map_export_width
             : State::MapExportWidth::kAuto;
         uint8_t valid_feature_mask = static_cast<uint8_t>(State::EXPORT_FEATURE_ALL);
-        if (header.version >= 5U) {
-            valid_feature_mask = static_cast<uint8_t>(State::EXPORT_FEATURE_VALID_MASK);
+        if (is_v6) {
+            valid_feature_mask = static_cast<uint8_t>(State::EXPORT_FEATURE_V6_VALID_MASK);
+        } else if (header.version == 5U) {
+            valid_feature_mask = static_cast<uint8_t>(State::EXPORT_FEATURE_V5_VALID_MASK);
         } else if (header.version == 4U) {
             valid_feature_mask = static_cast<uint8_t>(State::EXPORT_FEATURE_V4_VALID_MASK);
         }
@@ -907,7 +1207,10 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
             std::move(staged_maps),
             std::move(staged_color_maps),
             tile_props,
-            std::move(staged_tile_table))) {
+            std::move(staged_tile_table),
+            target_mode,
+            std::move(staged_tile_screen_colors),
+            std::move(staged_screen_color_maps))) {
         return vchar64::Result<vchar64::ImportReport>::err(
             vchar64::ErrorCode::InvalidDimensions,
             QStringLiteral("Failed to commit VChar64 buffers into State"));
@@ -920,10 +1223,8 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
         state.setPenColorDirect(
             State::PEN_BACKGROUND3,
             static_cast<uint8_t>(header.bg_color_3 & 0x0FU));
-        state.setCharacterModeDirect(static_cast<State::CharacterMode>(header.vic_res));
     } else {
         state.setPenColorDirect(State::PEN_BACKGROUND3, 6U);
-        state.setMulticolorModeDirect(header.vic_res != 0U);
     }
     state.setForegroundColorModeDirect(staged_fg_mode);
     state.setExportPropertiesDirect(staged_export_props);
@@ -1325,8 +1626,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM4(State& state, QIODe
             QStringLiteral("Truncated CTM v4 character data"));
     }
 
-    State::TileColorsBuffer staged_colors { };
-    staged_colors.fill(State::TILE_COLORS_DEFAULT);
+    State::TileColorsBuffer staged_colors = State::makeDefaultTileColorsBuffer();
 
     const qint64 cell_attribs_size = static_cast<qint64>(num_tiles)
         * static_cast<qint64>(tile_width)
@@ -1389,6 +1689,9 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM4(State& state, QIODe
     bytes_consumed += static_cast<qint64>(map_cell_count);
     State::MapBuffer staged_map(raw_map.begin(), raw_map.end());
 
+    const State::CharacterMode target_mode = (header.vic_res != 0U)
+        ? State::CHARACTER_MODE_MULTICOLOR
+        : State::CHARACTER_MODE_HIRES;
     const State::TileProperties tile_props { QSize(tile_width, tile_height), 1 };
     if (!state.assignImportedBuffers(
             staged_charset,
@@ -1397,7 +1700,8 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM4(State& state, QIODe
             { std::move(staged_map) },
             { },
             tile_props,
-            { })) {
+            std::vector<uint16_t> { },
+            target_mode)) {
         return vchar64::Result<vchar64::ImportReport>::err(
             vchar64::ErrorCode::InvalidDimensions,
             QStringLiteral("Failed to commit CTM v4 buffers into State"));
@@ -1407,7 +1711,6 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM4(State& state, QIODe
         state.setPenColorDirect(pen, static_cast<uint8_t>(header.colors[pen] & 0x0FU));
     }
     state.setPenColorDirect(State::PEN_BACKGROUND3, 6U);
-    state.setMulticolorModeDirect(header.vic_res != 0U);
     state.setForegroundColorModeDirect(
         header.color_mode != 0U ? State::FOREGROUND_COLOR_PER_TILE : State::FOREGROUND_COLOR_GLOBAL);
 
@@ -1499,10 +1802,8 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM5(State& state, QIODe
             QStringLiteral("Truncated CTM v5 character data"));
     }
 
-    State::TileColorsBuffer staged_colors { };
-    staged_colors.fill(State::TILE_COLORS_DEFAULT);
-    State::TileColorsBuffer staged_char_attribs { };
-    staged_char_attribs.fill(State::TILE_COLORS_DEFAULT);
+    State::TileColorsBuffer staged_colors = State::makeDefaultTileColorsBuffer();
+    State::TileColorsBuffer staged_char_attribs = State::makeDefaultTileColorsBuffer();
 
     // Read or skip char_attribs (num_chars bytes) before tile_data / tile_colors.
     if (header.color_mode == 2U) {
@@ -1651,6 +1952,9 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM5(State& state, QIODe
         }
     }
 
+    const State::CharacterMode target_mode = ((header.flags & 0x04U) != 0U)
+        ? State::CHARACTER_MODE_MULTICOLOR
+        : State::CHARACTER_MODE_HIRES;
     const State::TileProperties tile_props = is_unexpanded_tiles
         ? State::TileProperties { QSize(tile_width, tile_height), 1, State::TILE_LAYOUT_ARBITRARY, effective_tiles }
         : State::TileProperties { QSize(tile_width, tile_height), 1 };
@@ -1661,7 +1965,8 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM5(State& state, QIODe
             { std::move(staged_map) },
             { },
             tile_props,
-            std::move(staged_tile_table))) {
+            std::vector<uint16_t>(staged_tile_table.begin(), staged_tile_table.end()),
+            target_mode)) {
         return vchar64::Result<vchar64::ImportReport>::err(
             vchar64::ErrorCode::InvalidDimensions,
             QStringLiteral("Failed to commit CTM v5 buffers into State"));
@@ -1671,7 +1976,6 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM5(State& state, QIODe
         state.setPenColorDirect(pen, static_cast<uint8_t>(header.colors[pen] & 0x0FU));
     }
     state.setPenColorDirect(State::PEN_BACKGROUND3, 6U);
-    state.setMulticolorModeDirect((header.flags & 0x04U) != 0U);
     state.setForegroundColorModeDirect(
         header.color_mode != 0U ? State::FOREGROUND_COLOR_PER_TILE : State::FOREGROUND_COLOR_GLOBAL);
 
@@ -1697,16 +2001,6 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM9(State& state, QIODe
             QStringLiteral("Failed to read CTM v9 header"));
     }
 
-    if (header.display_mode == static_cast<uint8_t>(Ctm9DisplayMode::kBitmapHr)) {
-        return vchar64::Result<vchar64::ImportReport>::err(
-            vchar64::ErrorCode::HeaderOutOfBounds,
-            QStringLiteral("CTM v9 Bitmap Hi-Res mode is not supported yet"));
-    }
-    if (header.display_mode == static_cast<uint8_t>(Ctm9DisplayMode::kBitmapMc)) {
-        return vchar64::Result<vchar64::ImportReport>::err(
-            vchar64::ErrorCode::HeaderOutOfBounds,
-            QStringLiteral("CTM v9 Bitmap Multicolor mode is not supported yet"));
-    }
     if (header.display_mode > static_cast<uint8_t>(Ctm9DisplayMode::kBitmapMc)) {
         return vchar64::Result<vchar64::ImportReport>::err(
             vchar64::ErrorCode::HeaderOutOfBounds,
@@ -1714,6 +2008,12 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM9(State& state, QIODe
     }
 
     const Ctm9DisplayMode display_mode = static_cast<Ctm9DisplayMode>(header.display_mode);
+    const bool is_bitmap_hires = (display_mode == Ctm9DisplayMode::kBitmapHr);
+    const bool is_bitmap_mc = (display_mode == Ctm9DisplayMode::kBitmapMc);
+    const bool is_bitmap = is_bitmap_hires || is_bitmap_mc;
+    const int bitmap_color_stride = is_bitmap_hires ? 2 : 3;
+    const int max_chars = is_bitmap ? State::kMaxBitmapChars : 256;
+    const int max_allowed_tiles = is_bitmap ? State::kMaxBitmapTiles : State::kMaxArbitraryTiles;
     const bool has_tile_system = (header.keymap_and_flags & 0x01U) != 0U;
 
     if (header.color_method > 2U) {
@@ -1750,9 +2050,17 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM9(State& state, QIODe
     }
     bytes_consumed += static_cast<qint64>(raw_char_count.size());
     const int num_chars = static_cast<int>(qFromLittleEndian<quint16>(raw_char_count.data())) + 1;
+    const int effective_chars = is_bitmap ? std::clamp(num_chars, 1, max_chars) : 256;
 
     State::CharsetBuffer staged_charset { };
-    if (!ReadClampedCharset(device, num_chars, staged_charset, report, bytes_consumed)) {
+    if (!ReadClampedCharset(
+            device,
+            num_chars,
+            staged_charset,
+            report,
+            bytes_consumed,
+            max_chars,
+            is_bitmap)) {
         return vchar64::Result<vchar64::ImportReport>::err(
             vchar64::ErrorCode::FileReadFailed,
             QStringLiteral("Truncated CTM v9 charset payload"));
@@ -1775,10 +2083,10 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM9(State& state, QIODe
     }
     bytes_consumed += static_cast<qint64>(num_chars);
 
-    State::TileColorsBuffer staged_colors { };
-    staged_colors.fill(State::TILE_COLORS_DEFAULT);
-    State::TileColorsBuffer staged_char_colors { };
-    staged_char_colors.fill(State::TILE_COLORS_DEFAULT);
+    State::TileColorsBuffer staged_colors = State::makeDefaultTileColorsBuffer(max_allowed_tiles);
+    State::TileColorsBuffer staged_char_colors = State::makeDefaultTileColorsBuffer(max_allowed_tiles);
+    State::TileScreenColorsBuffer staged_screen_colors = State::makeDefaultTileScreenColorsBuffer(max_allowed_tiles);
+    State::TileScreenColorsBuffer staged_char_screen_colors = State::makeDefaultTileScreenColorsBuffer(max_allowed_tiles);
 
     // Optional Block: Charset colours (present only when color_method == 2).
     if (header.color_method == 2U) {
@@ -1795,14 +2103,32 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM9(State& state, QIODe
         State::TileColorsBuffer& char_colors_target = has_tile_system
             ? staged_char_colors
             : staged_colors;
-        if (!ReadClampedTileColors(
-                device,
-                num_chars,
-                char_colors_target,
-                report,
-                QStringLiteral("CTM v9 charset color"),
-                bytes_consumed,
-                State::kLegacyTileColorsCount)) {
+        if (is_bitmap) {
+            State::TileScreenColorsBuffer& char_screen_target = has_tile_system
+                ? staged_char_screen_colors
+                : staged_screen_colors;
+            if (!ReadClampedCtm9BitmapColors(
+                    device,
+                    num_chars,
+                    bitmap_color_stride,
+                    char_colors_target,
+                    char_screen_target,
+                    report,
+                    QStringLiteral("CTM v9 charset color"),
+                    bytes_consumed,
+                    effective_chars)) {
+                return vchar64::Result<vchar64::ImportReport>::err(
+                    vchar64::ErrorCode::FileReadFailed,
+                    QStringLiteral("Truncated CTM v9 charset color block"));
+            }
+        } else if (!ReadClampedTileColors(
+                       device,
+                       num_chars,
+                       char_colors_target,
+                       report,
+                       QStringLiteral("CTM v9 charset color"),
+                       bytes_consumed,
+                       State::kLegacyTileColorsCount)) {
             return vchar64::Result<vchar64::ImportReport>::err(
                 vchar64::ErrorCode::FileReadFailed,
                 QStringLiteral("Truncated CTM v9 charset color block"));
@@ -1812,7 +2138,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM9(State& state, QIODe
     int tile_width = 1;
     int tile_height = 1;
     int effective_tiles = 0;
-    std::vector<uint8_t> staged_tile_table;
+    std::vector<uint16_t> staged_tile_table;
 
     // Optional Tile System blocks: tile data, optional tile colours, tile tags,
     // and NUL-terminated tile names.
@@ -1848,12 +2174,12 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM9(State& state, QIODe
                     .arg(tile_height));
         }
 
-        effective_tiles = std::min(num_tiles, State::kMaxArbitraryTiles);
-        if (num_tiles > State::kMaxArbitraryTiles) {
+        effective_tiles = std::min(num_tiles, max_allowed_tiles);
+        if (num_tiles > max_allowed_tiles) {
             report.warnings.append(
                 QStringLiteral("Clamped CTM v9 tile count from %1 to %2.")
                     .arg(num_tiles)
-                    .arg(State::kMaxArbitraryTiles));
+                    .arg(max_allowed_tiles));
         }
 
         const uint64_t total_tile_bytes = static_cast<uint64_t>(num_tiles)
@@ -1882,21 +2208,23 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM9(State& state, QIODe
         }
         bytes_consumed += tile_data_bytes;
 
-        staged_tile_table.resize(tile_table_cells, uint8_t { 0U });
+        staged_tile_table.resize(tile_table_cells, uint16_t { 0U });
+        const uint16_t max_valid_char = static_cast<uint16_t>(effective_chars - 1);
         size_t clamped_tile_chars = 0U;
         for (size_t cell_offset = 0U; cell_offset < tile_table_cells; ++cell_offset) {
             const uint16_t raw_char = qFromLittleEndian<quint16>(raw_tile_data[cell_offset]);
-            if (raw_char > 255U) {
+            if (raw_char > max_valid_char) {
                 ++clamped_tile_chars;
-                staged_tile_table[cell_offset] = uint8_t { 255U };
+                staged_tile_table[cell_offset] = max_valid_char;
             } else {
-                staged_tile_table[cell_offset] = static_cast<uint8_t>(raw_char);
+                staged_tile_table[cell_offset] = raw_char;
             }
         }
         if (clamped_tile_chars > 0U) {
             report.warnings.append(
-                QStringLiteral("Clamped %1 CTM v9 tile sub-char index(es) exceeding 255.")
-                    .arg(clamped_tile_chars));
+                QStringLiteral("Clamped %1 CTM v9 tile sub-char index(es) exceeding %2.")
+                    .arg(clamped_tile_chars)
+                    .arg(max_valid_char));
         }
 
         if (num_tiles > effective_tiles) {
@@ -1924,14 +2252,29 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM9(State& state, QIODe
                     tile_colors_marker.error().detail);
             }
 
-            if (!ReadClampedTileColors(
-                    device,
-                    num_tiles,
-                    staged_colors,
-                    report,
-                    QStringLiteral("CTM v9 tile color"),
-                    bytes_consumed,
-                    State::kMaxArbitraryTiles)) {
+            if (is_bitmap) {
+                if (!ReadClampedCtm9BitmapColors(
+                        device,
+                        num_tiles,
+                        bitmap_color_stride,
+                        staged_colors,
+                        staged_screen_colors,
+                        report,
+                        QStringLiteral("CTM v9 tile color"),
+                        bytes_consumed,
+                        max_allowed_tiles)) {
+                    return vchar64::Result<vchar64::ImportReport>::err(
+                        vchar64::ErrorCode::FileReadFailed,
+                        QStringLiteral("Truncated CTM v9 tile color block"));
+                }
+            } else if (!ReadClampedTileColors(
+                           device,
+                           num_tiles,
+                           staged_colors,
+                           report,
+                           QStringLiteral("CTM v9 tile color"),
+                           bytes_consumed,
+                           State::kMaxArbitraryTiles)) {
                 return vchar64::Result<vchar64::ImportReport>::err(
                     vchar64::ErrorCode::FileReadFailed,
                     QStringLiteral("Truncated CTM v9 tile color block"));
@@ -2030,7 +2373,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM9(State& state, QIODe
     bytes_consumed += static_cast<qint64>(required_map_bytes);
 
     const uint16_t max_valid_index = static_cast<uint16_t>(
-        has_tile_system ? effective_tiles : 256);
+        has_tile_system ? effective_tiles : effective_chars);
     size_t clamped_map_cells = 0U;
     for (uint16_t& cell : staged_map) {
         uint16_t decoded_index = qFromLittleEndian<quint16>(cell);
@@ -2047,29 +2390,64 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM9(State& state, QIODe
                 .arg(max_valid_index));
     }
 
-    // VChar64 stores one Color RAM nibble per tile in FOREGROUND_COLOR_PER_TILE
+    // VChar64 stores one color entry per tile in FOREGROUND_COLOR_PER_TILE
     // mode, so collapse per-character colors on multi-character tiles to each
     // tile's dominant non-blank sub-character color.
     if (has_tile_system && header.color_method == 2U) {
-        const bool is_ecm = (display_mode == Ctm9DisplayMode::kTextEc);
         const size_t tile_area = static_cast<size_t>(tile_width)
             * static_cast<size_t>(tile_height);
         bool had_mixed_tile_colors = false;
-        for (int tile_index = 0; tile_index < effective_tiles; ++tile_index) {
-            staged_colors[static_cast<size_t>(tile_index)] = ResolveDominantTileColor(
-                tile_index,
-                tile_area,
-                is_ecm,
-                staged_tile_table,
-                staged_charset,
-                staged_char_colors,
-                had_mixed_tile_colors);
+        if (is_bitmap) {
+            for (int tile_index = 0; tile_index < effective_tiles; ++tile_index) {
+                const auto [dominant_cmx, dominant_scr] = ResolveDominantBitmapTileColor(
+                    tile_index,
+                    tile_area,
+                    is_bitmap_hires,
+                    staged_tile_table,
+                    staged_charset,
+                    staged_char_colors,
+                    staged_char_screen_colors,
+                    had_mixed_tile_colors);
+                staged_colors[static_cast<size_t>(tile_index)] = dominant_cmx;
+                staged_screen_colors[static_cast<size_t>(tile_index)] = dominant_scr;
+            }
+        } else {
+            const bool is_ecm = (display_mode == Ctm9DisplayMode::kTextEc);
+            for (int tile_index = 0; tile_index < effective_tiles; ++tile_index) {
+                staged_colors[static_cast<size_t>(tile_index)] = ResolveDominantTileColor(
+                    tile_index,
+                    tile_area,
+                    is_ecm,
+                    staged_tile_table,
+                    staged_charset,
+                    staged_char_colors,
+                    had_mixed_tile_colors);
+            }
         }
         if (had_mixed_tile_colors) {
             report.warnings.append(
                 QStringLiteral("Collapsed mixed per-character colors inside multi-character tiles "
                                "to each tile's dominant non-blank sub-character color."));
         }
+    }
+
+    State::CharacterMode target_character_mode = State::CHARACTER_MODE_HIRES;
+    switch (display_mode) {
+    case Ctm9DisplayMode::kTextHr:
+        target_character_mode = State::CHARACTER_MODE_HIRES;
+        break;
+    case Ctm9DisplayMode::kTextMc:
+        target_character_mode = State::CHARACTER_MODE_MULTICOLOR;
+        break;
+    case Ctm9DisplayMode::kTextEc:
+        target_character_mode = State::CHARACTER_MODE_EXTENDED_COLOR;
+        break;
+    case Ctm9DisplayMode::kBitmapHr:
+        target_character_mode = State::CHARACTER_MODE_BITMAP_HIRES;
+        break;
+    case Ctm9DisplayMode::kBitmapMc:
+        target_character_mode = State::CHARACTER_MODE_BITMAP_MULTICOLOR;
+        break;
     }
 
     const State::TileProperties tile_props = has_tile_system
@@ -2082,7 +2460,10 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM9(State& state, QIODe
             { std::move(staged_map) },
             { },
             tile_props,
-            std::move(staged_tile_table))) {
+            std::move(staged_tile_table),
+            target_character_mode,
+            std::move(staged_screen_colors),
+            { })) {
         return vchar64::Result<vchar64::ImportReport>::err(
             vchar64::ErrorCode::InvalidDimensions,
             QStringLiteral("Failed to commit CTM v9 buffers into State"));
@@ -2091,12 +2472,21 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM9(State& state, QIODe
     state.setPenColorDirect(
         State::PEN_BACKGROUND,
         static_cast<uint8_t>(header.bg_colors[0] & 0x0FU));
-    state.setPenColorDirect(
-        State::PEN_MULTICOLOR1,
-        static_cast<uint8_t>(header.bg_colors[1] & 0x0FU));
-    state.setPenColorDirect(
-        State::PEN_MULTICOLOR2,
-        static_cast<uint8_t>(header.bg_colors[2] & 0x0FU));
+    if (is_bitmap) {
+        state.setPenColorDirect(
+            State::PEN_MULTICOLOR1,
+            static_cast<uint8_t>(header.proj_colors[2] & 0x0FU));
+        state.setPenColorDirect(
+            State::PEN_MULTICOLOR2,
+            static_cast<uint8_t>(header.proj_colors[1] & 0x0FU));
+    } else {
+        state.setPenColorDirect(
+            State::PEN_MULTICOLOR1,
+            static_cast<uint8_t>(header.bg_colors[1] & 0x0FU));
+        state.setPenColorDirect(
+            State::PEN_MULTICOLOR2,
+            static_cast<uint8_t>(header.bg_colors[2] & 0x0FU));
+    }
     state.setPenColorDirect(
         State::PEN_BACKGROUND3,
         static_cast<uint8_t>(header.bg_colors[3] & 0x0FU));
@@ -2104,13 +2494,6 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM9(State& state, QIODe
         State::PEN_FOREGROUND,
         static_cast<uint8_t>(header.proj_colors[0] & 0x0FU));
 
-    State::CharacterMode character_mode = State::CHARACTER_MODE_HIRES;
-    if (display_mode == Ctm9DisplayMode::kTextMc) {
-        character_mode = State::CHARACTER_MODE_MULTICOLOR;
-    } else if (display_mode == Ctm9DisplayMode::kTextEc) {
-        character_mode = State::CHARACTER_MODE_EXTENDED_COLOR;
-    }
-    state.setCharacterModeDirect(character_mode);
     state.setForegroundColorModeDirect(
         header.color_method == 0U
             ? State::FOREGROUND_COLOR_GLOBAL

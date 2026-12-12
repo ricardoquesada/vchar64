@@ -164,6 +164,13 @@ private slots:
     void testArbitrarySharedGlyphInvariantsCutClearInvertAndSetCharIndex();
     void testMap16BitOperations256To1023();
     void testTileAtlasCache1024TilesAndReverseCharInvalidation();
+    void testBitmapModePredicatesCapacityAndColorPlanes();
+    void testBitmapPenColorsAndScreenColorMapMutations();
+    void testBitmapModeSwitchAnd16BitTileCommandsUndoRedo();
+    void testDocumentImageRendererAndTileAtlasCacheBitmapModes();
+    void testSmallBitmapToTextAndEcmNormalizesBuffersAndUndoRestoresLosslessly();
+    void testInterleavedMaxCeiling255EnforcementAndRoundTrip();
+    void testScreenColorMapPaintMaskedNibblesSingleCommandUndoRedo();
 };
 
 void TestStateAndCommands::initTestCase()
@@ -277,7 +284,7 @@ void TestStateAndCommands::testPaintTileCommandMulticolorBitPairs()
 
 void TestStateAndCommands::testClearTileCommandInterleavedAndContiguous()
 {
-    State::CharsetBuffer seeded { };
+    State::CharsetBuffer seeded = State::makeDefaultCharsetBuffer();
     for (size_t i = 0; i < seeded.size(); ++i) {
         seeded[i] = static_cast<uint8_t>((i & 0xFFU) ^ 0x5AU);
     }
@@ -328,7 +335,7 @@ void TestStateAndCommands::testPasteCommandUndoPreservesTileColorsAndSignals()
     state.setMulticolorModeDirect(true);
     state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
 
-    State::TileColorsBuffer initialColors { };
+    State::TileColorsBuffer initialColors = State::makeDefaultTileColorsBuffer();
     for (size_t i = 0; i < initialColors.size(); ++i) {
         initialColors[i] = static_cast<uint8_t>((i % 15U) + 1U); // Strictly 1..15 (never 0 / Black!)
     }
@@ -340,8 +347,7 @@ void TestStateAndCommands::testPasteCommandUndoPreservesTileColorsAndSignals()
     const auto initialCharset = state.charset();
     QVERIFY(!state.shouldBeDisplayedInMulticolor2(5));
 
-    State::CharsetBuffer srcCharset { };
-    srcCharset.fill(0xAAU);
+    State::CharsetBuffer srcCharset(static_cast<size_t>(State::CHAR_BUFFER_SIZE), uint8_t { 0xAAU });
     State::TileColorsBuffer srcColors = initialColors;
     srcColors[0] = 14U; // >= 8 -> Multicolor when pasted onto tile 5!
     const auto payload = buildCombinedCharsAndColorsPayload(srcCharset, srcColors);
@@ -443,11 +449,11 @@ void TestStateAndCommands::testPasteCommandCrossWidthMapStrideAndClipping()
 void TestStateAndCommands::testCutCommandCharsTilesAndMapUndoRedo()
 {
     State state;
-    State::CharsetBuffer seededCharset { };
+    State::CharsetBuffer seededCharset = State::makeDefaultCharsetBuffer();
     for (size_t i = 0; i < seededCharset.size(); ++i) {
         seededCharset[i] = static_cast<uint8_t>((i % 251U) + 1U);
     }
-    State::TileColorsBuffer seededColors { };
+    State::TileColorsBuffer seededColors = State::makeDefaultTileColorsBuffer();
     for (size_t i = 0; i < seededColors.size(); ++i) {
         seededColors[i] = static_cast<uint8_t>((i % 15U) + 1U); // No 0s!
     }
@@ -577,7 +583,7 @@ void TestStateAndCommands::testFlipTileHorizontallyHiResVsMulticolor()
 
         // 2x2 multicolor tile swaps left/right character columns AND reverses 2-bit pairs.
         QVERIFY(state.setTilePropertiesDirect({ QSize(2, 2), 1 }));
-        buf.fill(0U);
+        std::fill(buf.begin(), buf.end(), uint8_t { 0U });
         buf[0] = kSeed; // top-left char row 0
         buf[8] = 0x30U; // top-right char row 0 (0b00'11'00'00 -> 2-bit rev 0b00'00'11'00 = 0x0C)
         state.setCharsetBytes(buf.data(), buf.size());
@@ -596,7 +602,7 @@ void TestStateAndCommands::testFlipTileVerticallySingleAndMultiChar()
 {
     State state;
     QVERIFY(state.setTilePropertiesDirect({ QSize(2, 3), 1 }));
-    State::CharsetBuffer buf { };
+    State::CharsetBuffer buf = State::makeDefaultCharsetBuffer();
     // 2x3 tile 0 spans 6 chars: (x=0,y=0)->0, (x=1,y=0)->1, (x=0,y=1)->2, (x=1,y=1)->3, (x=0,y=2)->4, (x=1,y=2)->5
     for (int yChar = 0; yChar < 3; ++yChar) {
         for (int row = 0; row < 8; ++row) {
@@ -633,7 +639,7 @@ void TestStateAndCommands::testShiftTileLeftAndRightHiResAndMulticolor()
         State state;
         QVERIFY(state.setTilePropertiesDirect({ QSize(2, 1), 1 }));
         state.setMulticolorModeDirect(false);
-        State::CharsetBuffer buf { };
+        State::CharsetBuffer buf = State::makeDefaultCharsetBuffer();
         buf[0] = 0x80U;
         buf[8] = 0x01U;
         state.setCharsetBytes(buf.data(), buf.size());
@@ -662,7 +668,7 @@ void TestStateAndCommands::testShiftTileLeftAndRightHiResAndMulticolor()
         state.setMulticolorModeDirect(true);
         state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
         state.setPenColorDirect(State::PEN_FOREGROUND, 12U);
-        State::CharsetBuffer buf { };
+        State::CharsetBuffer buf = State::makeDefaultCharsetBuffer();
         buf[0] = 0xC0U;
         buf[8] = 0x1BU;
         state.setCharsetBytes(buf.data(), buf.size());
@@ -690,7 +696,7 @@ void TestStateAndCommands::testShiftTileUpAndDownMultiChar()
 {
     State state;
     QVERIFY(state.setTilePropertiesDirect({ QSize(2, 2), 1 }));
-    State::CharsetBuffer buf { };
+    State::CharsetBuffer buf = State::makeDefaultCharsetBuffer();
     for (int scanline = 0; scanline < 16; ++scanline) {
         const int yChar = scanline / 8;
         const int row = scanline % 8;
@@ -777,7 +783,7 @@ void TestStateAndCommands::testRotateTileSquareHiResUndoRedo()
 
 void TestStateAndCommands::testRotateTileDisabledOnNonSquareAndMulticolorNoOp()
 {
-    State::CharsetBuffer seeded { };
+    State::CharsetBuffer seeded = State::makeDefaultCharsetBuffer();
     for (size_t i = 0; i < seeded.size(); ++i) {
         seeded[i] = static_cast<uint8_t>((i * 37U + 13U) & 0xFFU);
     }
@@ -835,7 +841,7 @@ void TestStateAndCommands::testInvertTileCommand()
 {
     State state;
     QVERIFY(state.setTilePropertiesDirect({ QSize(2, 2), 1 }));
-    State::CharsetBuffer seeded { };
+    State::CharsetBuffer seeded = State::makeDefaultCharsetBuffer();
     const std::array<uint8_t, 4> kPattern = { 0x00U, 0xFFU, 0xAAU, 0x55U };
     for (size_t i = 0; i < 32U; ++i) {
         seeded[i] = kPattern[i % kPattern.size()];
@@ -1428,11 +1434,11 @@ void TestStateAndCommands::testClipboardCodecRoundTripAndAdversarialRejection()
 
     State state;
     QVERIFY(state.setTilePropertiesDirect({ QSize(2, 2), 1 }));
-    State::CharsetBuffer seededCharset { };
+    State::CharsetBuffer seededCharset = State::makeDefaultCharsetBuffer();
     for (size_t i = 0; i < seededCharset.size(); ++i) {
         seededCharset[i] = static_cast<uint8_t>((i * 17U) & 0xFFU);
     }
-    State::TileColorsBuffer seededColors { };
+    State::TileColorsBuffer seededColors = State::makeDefaultTileColorsBuffer();
     for (size_t i = 0; i < seededColors.size(); ++i) {
         seededColors[i] = static_cast<uint8_t>(i & 0x0FU);
     }
@@ -1901,7 +1907,7 @@ void TestStateAndCommands::testSetCharacterModeAndMulticolorUndoFromEcm()
 
     // Non-destructive mode switching & Multicolor display gating.
     state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
-    State::CharsetBuffer sentinel { };
+    State::CharsetBuffer sentinel = State::makeDefaultCharsetBuffer();
     for (size_t i = 0; i < sentinel.size(); ++i) {
         sentinel[i] = static_cast<uint8_t>((i * 37U + 11U) & 0xFFU);
     }
@@ -1942,17 +1948,17 @@ void TestStateAndCommands::testEcmGlyphAliasingAndWriteTilePixelPenBgClearing()
     QCOMPARE(state.effectiveCharIndex(256), 63);
 
     // Out-of-range char_index >= 256 must be rejected BEFORE effectiveCharIndex() wraps it.
-    State::CharsetBuffer seeded { };
+    State::CharsetBuffer seeded = State::makeDefaultCharsetBuffer();
     std::fill_n(seeded.data(), 16U, uint8_t { 0xFFU }); // glyphs 0 and 1 all-ones
     state.setCharsetBytes(seeded.data(), seeded.size());
-    QVERIFY(state.setTilePropertiesDirect(State::TileProperties { QSize(2, 2), 256 }));
-    // Tile 0 sub-char (0, 0) -> 0 (valid), sub-char (1, 0) -> 256 (OOB: must NOT wrap to 0!).
-    QCOMPARE(state.tileGetPen(0, QPoint(0, 0)), 1);
-    QCOMPARE(state.tileGetPen(0, QPoint(8, 0)), 0);
-    const State::CharGlyph oobGlyph = state.getCharFromTile(0, 1, 0);
+    QVERIFY(state.setTilePropertiesDirect(State::TileProperties { QSize(2, 2), State::kMaxInterleaved }));
+    // Tile 1 sub-char (0, 0) -> 1 (valid), sub-char (1, 0) -> 1 + 255 = 256 (OOB: must NOT wrap to 0!).
+    QCOMPARE(state.tileGetPen(1, QPoint(0, 0)), 1);
+    QCOMPARE(state.tileGetPen(1, QPoint(8, 0)), 0);
+    const State::CharGlyph oobGlyph = state.getCharFromTile(1, 1, 0);
     QCOMPARE(oobGlyph, (State::CharGlyph { }));
     const State::CharGlyph zeroed { };
-    state.setCharForTile(0, 1, 0, zeroed);
+    state.setCharForTile(1, 1, 0, zeroed);
     QCOMPARE(state.charset()[0], static_cast<uint8_t>(0xFFU));
 
     // Reset to 1x1 blank ECM state for aliasing and pen-clearing tests.
@@ -2019,7 +2025,7 @@ void TestStateAndCommands::testEcmBankWrap63To64AcrossCopyPasteClearRotateAndShi
 
     // 1. Contiguous 3x3 tile 7 straddles chars 63..71 -> physical glyphs {63, 0, 1, 2, 3, 4, 5, 6, 7}.
     QVERIFY(state.setTilePropertiesDirect(State::TileProperties { QSize(3, 3), 1 }));
-    State::CharsetBuffer seed { };
+    State::CharsetBuffer seed = State::makeDefaultCharsetBuffer();
     for (size_t g = 0U; g < 8U; ++g) {
         for (size_t row = 0U; row < 8U; ++row) {
             seed[g * 8U + row] = static_cast<uint8_t>(0x10U + g * 8U + row);
@@ -2123,9 +2129,8 @@ void TestStateAndCommands::testEcmBankWrap63To64AcrossCopyPasteClearRotateAndShi
     QVERIFY(state.setTilePropertiesDirect(State::TileProperties { QSize(1, 1), 1 }));
     state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
 
-    State::CharsetBuffer pasteCharsSrc { };
-    State::TileColorsBuffer pasteColorsSrc { };
-    pasteColorsSrc.fill(1U);
+    State::CharsetBuffer pasteCharsSrc = State::makeDefaultCharsetBuffer();
+    State::TileColorsBuffer pasteColorsSrc(static_cast<size_t>(State::kMaxArbitraryTiles), uint8_t { 1U });
     for (size_t c = 0U; c < 4U; ++c) {
         std::fill_n(pasteCharsSrc.data() + c * 8U, 8U, static_cast<uint8_t>(0x30U + c));
         pasteColorsSrc[c] = static_cast<uint8_t>(10U + c);
@@ -2185,11 +2190,11 @@ void TestStateAndCommands::testEcmBankWrap63To64AcrossCopyPasteClearRotateAndShi
 
     // 4. _pasteTiles for 3x3 tile 7 straddling 63..71 -> physical {63, 0..7}.
     QVERIFY(state.setTilePropertiesDirect(State::TileProperties { QSize(3, 3), 1 }));
-    State::CharsetBuffer tilePasteSrc { };
+    State::CharsetBuffer tilePasteSrc = State::makeDefaultCharsetBuffer();
     for (size_t g = 0U; g < 9U; ++g) {
         std::fill_n(tilePasteSrc.data() + g * 8U, 8U, static_cast<uint8_t>(0xC0U + g));
     }
-    State::TileColorsBuffer tilePasteColors { };
+    State::TileColorsBuffer tilePasteColors = State::makeDefaultTileColorsBuffer();
     tilePasteColors[0] = 9U;
     state.setTileColorDirect(7, 2U);
     const std::vector<uint8_t> combinedTiles = buildCombinedCharsAndColorsPayload(tilePasteSrc, tilePasteColors);
@@ -2244,7 +2249,7 @@ void TestStateAndCommands::testEcmSelfAliasedTileGuardAndInvertDeduplication()
     QVERIFY(!state.canRotateTile(0));
 
     const State::CharGlyph initialGlyph { 0xAAU, 0x55U, 0x0FU, 0xF0U, 0x01U, 0x80U, 0x00U, 0xFFU };
-    State::CharsetBuffer buf { };
+    State::CharsetBuffer buf = State::makeDefaultCharsetBuffer();
     std::copy_n(initialGlyph.data(), 8U, buf.data());
     state.setCharsetBytes(buf.data(), buf.size());
     state.clearUndoStack();
@@ -3099,9 +3104,8 @@ void TestStateAndCommands::testColorMapsMultiMapLifecycleAndValidation()
     QCOMPARE(state.getMapCount(), 2);
     QCOMPARE(state.colorMapAt(1)[0], static_cast<uint8_t>(0U));
 
-    State::CharsetBuffer charset { };
-    State::TileColorsBuffer tileColors { };
-    tileColors.fill(State::TILE_COLORS_DEFAULT);
+    State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
+    State::TileColorsBuffer tileColors = State::makeDefaultTileColorsBuffer();
     QVERIFY(state.assignImportedBuffers(charset, tileColors, QSize(3, 2), tiles0));
     QCOMPARE(state.getMapCount(), 1);
     QCOMPARE(state.colorMap(), State::ColorMapBuffer(6U, State::TILE_COLORS_DEFAULT));
@@ -3503,7 +3507,7 @@ void TestStateAndCommands::testDocumentImageRendererPerCharHiResMulticolorAndEcm
         state.setPenColorDirect(State::PEN_BACKGROUND, 0U);
         state.setPenColorDirect(State::PEN_MULTICOLOR1, 3U);
         state.setPenColorDirect(State::PEN_MULTICOLOR2, 4U);
-        State::CharsetBuffer charset { };
+        State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
         charset[0] = 0xE4U; // bits: 1 1 1 0 0 1 0 0 -> MC pairs: 11, 10, 01, 00
         state.setCharsetBytes(charset.data(), charset.size());
         QVERIFY(state.replaceMap(QSize(2, 1), { 0U, 0U }, { 5U, 13U }));
@@ -3654,7 +3658,7 @@ void TestStateAndCommands::testTileLayoutModeTransitionsAndSetTilePropertiesUndo
     }
 
     // 3. Arbitrary (2x2, 300) -> Arbitrary (3x3, 400): re-strides top-left 2x2 overlap and zero-pads new cells.
-    const std::vector<uint8_t> table2x2_300 = state.tileTable();
+    const std::vector<uint16_t> table2x2_300 = state.tileTable();
     state.setTileProperties({ QSize(3, 3), 1, State::TILE_LAYOUT_ARBITRARY, 400 });
     QCOMPARE(state.maxTiles(), 400);
     QCOMPARE(state.tileTable().size(), static_cast<size_t>(400 * 9));
@@ -3923,7 +3927,7 @@ void TestStateAndCommands::testDetachSharedTileCharsCommandHiResAndEcm()
     {
         State state;
         state.resetCharsetBuffer();
-        State::CharsetBuffer seeded { };
+        State::CharsetBuffer seeded = State::makeDefaultCharsetBuffer();
         for (int c = 0; c <= 10; ++c) {
             seeded[static_cast<size_t>(c) * 8U] = static_cast<uint8_t>(0xA0U + static_cast<unsigned int>(c));
         }
@@ -4021,7 +4025,7 @@ void TestStateAndCommands::testDetachSharedTileCharsCommandHiResAndEcm()
         State state;
         state.resetCharsetBuffer();
         state.setCharacterModeDirect(State::CHARACTER_MODE_EXTENDED_COLOR);
-        State::CharsetBuffer seeded { };
+        State::CharsetBuffer seeded = State::makeDefaultCharsetBuffer();
         seeded[1U * 8U] = 0x5AU;
         state.setCharsetBytes(seeded.data(), seeded.size());
         QVERIFY(state.setTilePropertiesDirect({ QSize(2, 1), 1, State::TILE_LAYOUT_ARBITRARY, 2 }));
@@ -4053,7 +4057,7 @@ void TestStateAndCommands::testArbitrarySharedGlyphInvariantsCutClearInvertAndSe
 {
     State state;
     state.resetCharsetBuffer();
-    State::CharsetBuffer seeded { };
+    State::CharsetBuffer seeded = State::makeDefaultCharsetBuffer();
     seeded[5U * 8U] = 0xF0U;
     seeded[6U * 8U] = 0x0FU;
     seeded[7U * 8U] = 0xAAU;
@@ -4343,6 +4347,796 @@ void TestStateAndCommands::testTileAtlasCache1024TilesAndReverseCharInvalidation
     QCOMPARE(cache.atlasImageForColor(state, 2).pixelColor(cache.sourceRectForTile(7).topLeft() + QPoint(1, 0)), Palette::getColor(2));
 
     Palette::setActivePalette(savedPalette);
+}
+
+void TestStateAndCommands::testBitmapModePredicatesCapacityAndColorPlanes()
+{
+    State state;
+
+    // 1. Default factory helpers & lazy-empty _screenColorMaps in Text/ECM.
+    QCOMPARE(State::makeDefaultCharsetBuffer().size(), static_cast<size_t>(256 * 8));
+    QCOMPARE(State::makeDefaultCharsetBuffer(1000).size(), static_cast<size_t>(1000 * 8));
+    QCOMPARE(State::makeDefaultTileColorsBuffer().size(), static_cast<size_t>(State::kMaxArbitraryTiles));
+    QCOMPARE(State::makeDefaultTileScreenColorsBuffer().size(), static_cast<size_t>(State::kMaxArbitraryTiles));
+    QCOMPARE(State::makeDefaultTileScreenColorsBuffer(2000).size(), static_cast<size_t>(2000));
+    QCOMPARE(State::makeDefaultTileScreenColorsBuffer()[0], State::kDefaultScreenColor);
+    QVERIFY(state.screenColorMaps().empty());
+    QCOMPARE(state.screenColorMapAt(0), nullptr);
+
+    // 2. All 5 CharacterMode predicates, capacities, and shouldBeDisplayedInMulticolor2.
+    state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+    QVERIFY(!state.isBitmapMode());
+    QVERIFY(!state.isBitmapHiResMode());
+    QVERIFY(!state.isBitmapMulticolorMode());
+    QVERIFY(!state.isMulticolorMode());
+    QVERIFY(!state.isAnyMulticolorMode());
+    QCOMPARE(state.maxChars(), 256);
+    QCOMPARE(state.activeCharCount(), 256);
+    QCOMPARE(state.maxAllowedTiles(), State::kMaxArbitraryTiles);
+    QVERIFY(!state.shouldBeDisplayedInMulticolor2(0));
+
+    state.setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
+    state.setPenColorDirect(State::PEN_FOREGROUND, 3U);
+    QVERIFY(state.isMulticolorMode());
+    QVERIFY(state.isAnyMulticolorMode());
+    QVERIFY(!state.isBitmapMode());
+    QVERIFY(!state.shouldBeDisplayedInMulticolor2(0));
+    state.setPenColorDirect(State::PEN_FOREGROUND, 11U);
+    QVERIFY(state.shouldBeDisplayedInMulticolor2(0));
+
+    state.setCharacterModeDirect(State::CHARACTER_MODE_EXTENDED_COLOR);
+    QVERIFY(state.isExtendedColorMode());
+    QVERIFY(!state.isBitmapMode());
+    QVERIFY(!state.isMulticolorMode());
+    QVERIFY(!state.isAnyMulticolorMode());
+    QCOMPARE(state.maxChars(), 256);
+    QVERIFY(!state.shouldBeDisplayedInMulticolor2(0));
+
+    state.setCharacterModeDirect(State::CHARACTER_MODE_BITMAP_HIRES);
+    QVERIFY(state.isBitmapMode());
+    QVERIFY(state.isBitmapHiResMode());
+    QVERIFY(!state.isBitmapMulticolorMode());
+    QVERIFY(!state.isMulticolorMode());
+    QVERIFY(!state.isAnyMulticolorMode());
+    QCOMPARE(state.maxChars(), State::kMaxBitmapChars);
+    QCOMPARE(state.maxAllowedTiles(), State::kMaxBitmapTiles);
+    QVERIFY(!state.shouldBeDisplayedInMulticolor2(0));
+
+    state.setCharacterModeDirect(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+    state.setPenColorDirect(State::PEN_FOREGROUND, 2U); // bit 3 cleared -> STILL 2bpp in Bitmap MC!
+    QVERIFY(state.isBitmapMode());
+    QVERIFY(!state.isBitmapHiResMode());
+    QVERIFY(state.isBitmapMulticolorMode());
+    QVERIFY(!state.isMulticolorMode());
+    QVERIFY(state.isAnyMulticolorMode());
+    QVERIFY(state.shouldBeDisplayedInMulticolor());
+    QVERIFY(state.shouldBeDisplayedInMulticolor2(0));
+
+    // 3. Atomic assignImportedBuffers(..., targetMode, ...) validates before mutating.
+    State::CharsetBuffer bmCharset = State::makeDefaultCharsetBuffer(1000);
+    bmCharset[999U * 8U] = 0xA5U;
+    State::TileColorsBuffer bmColors = State::makeDefaultTileColorsBuffer(1500);
+    bmColors[1200] = 0x0EU;
+    State::TileScreenColorsBuffer bmScreenColors = State::makeDefaultTileScreenColorsBuffer(1500);
+    bmScreenColors[1200] = 0x72U;
+    State::TileProperties bmProps { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 1500 };
+    std::vector<uint16_t> bmTable(1500U, uint16_t { 0U });
+    bmTable[1200] = 999U;
+    State::MapBuffer bmMap(40U * 25U, uint16_t { 1200U });
+    State::ScreenColorMapBuffer bmScreenMap(40U * 25U, uint8_t { 0x3AU });
+
+    // Reject 1000-char charset for Text mode without mutating existing state.
+    State atomicState;
+    QVERIFY(!atomicState.assignImportedBuffers(
+        bmCharset,
+        bmColors,
+        QSize(40, 25),
+        { bmMap },
+        { },
+        bmProps,
+        bmTable,
+        State::CHARACTER_MODE_HIRES,
+        bmScreenColors,
+        { bmScreenMap }));
+    QCOMPARE(atomicState.characterMode(), State::CHARACTER_MODE_HIRES);
+    QCOMPARE(atomicState.activeCharCount(), 256);
+    QVERIFY(atomicState.screenColorMaps().empty());
+
+    // Reject out-of-range tileTable char index (>= 1000) without mutating.
+    std::vector<uint16_t> badTable = bmTable;
+    badTable[10] = 1000U;
+    QVERIFY(!atomicState.assignImportedBuffers(
+        bmCharset,
+        bmColors,
+        QSize(40, 25),
+        { bmMap },
+        { },
+        bmProps,
+        badTable,
+        State::CHARACTER_MODE_BITMAP_MULTICOLOR,
+        bmScreenColors,
+        { bmScreenMap }));
+    QCOMPARE(atomicState.characterMode(), State::CHARACTER_MODE_HIRES);
+
+    // Valid Bitmap commit succeeds atomically.
+    QVERIFY(atomicState.assignImportedBuffers(
+        bmCharset,
+        bmColors,
+        QSize(40, 25),
+        { bmMap },
+        { },
+        bmProps,
+        bmTable,
+        State::CHARACTER_MODE_BITMAP_MULTICOLOR,
+        bmScreenColors,
+        { bmScreenMap }));
+    QCOMPARE(atomicState.characterMode(), State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+    QCOMPARE(atomicState.activeCharCount(), 1000);
+    QCOMPARE(atomicState.maxTiles(), 1500);
+    QCOMPARE(atomicState.getTileCharIndex(1200, 0, 0), 999);
+    QCOMPARE(atomicState.charset()[999U * 8U], uint8_t { 0xA5U });
+    QCOMPARE(atomicState.getScreenColorForTile(1200), uint8_t { 0x72U });
+    QCOMPARE(atomicState.getScreenColorFromMap(0, QPoint(5, 5)), static_cast<int>(0x3AU));
+
+    // ExportProperties 5th address & feature masks.
+    QCOMPARE(atomicState.exportProperties().addresses[4], uint16_t { 0x4C00U });
+    QCOMPARE(static_cast<int>(State::EXPORT_FEATURE_V5_VALID_MASK), 0x7F);
+    QCOMPARE(static_cast<int>(State::EXPORT_FEATURE_V6_VALID_MASK), 0xFF);
+    QVERIFY((State::EXPORT_FEATURE_SELECTABLE_MASK & State::EXPORT_FEATURE_SCREEN_COLORS) != 0);
+}
+
+void TestStateAndCommands::testBitmapPenColorsAndScreenColorMapMutations()
+{
+    State state(QString(), QSize(6, 4));
+    state.setCharacterMode(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+    state.setForegroundColorMode(State::FOREGROUND_COLOR_PER_TILE);
+
+    // 1. Per-tile getColorForPen / setColorForPen for VmxHi, VmxLo, and full 4-bit CmxLo.
+    state.setColorForPen(State::PEN_MULTICOLOR1, 0x0DU, 3);
+    state.setColorForPen(State::PEN_MULTICOLOR2, 0x04U, 3);
+    state.setColorForPen(State::PEN_FOREGROUND, 0x0FU, 3); // full 4-bit 15 (no & 7 mask!)
+    QCOMPARE(state.getColorForPen(State::PEN_MULTICOLOR1, 3), 0x0D);
+    QCOMPARE(state.getColorForPen(State::PEN_MULTICOLOR2, 3), 0x04);
+    QCOMPARE(state.getColorForPen(State::PEN_FOREGROUND, 3), 0x0F);
+    QCOMPARE(state.getScreenColorForTile(3), uint8_t { 0xD4U });
+
+    state.undo();
+    QCOMPARE(state.getColorForPen(State::PEN_FOREGROUND, 3), static_cast<int>(State::TILE_COLORS_DEFAULT));
+    state.redo();
+    QCOMPARE(state.getColorForPen(State::PEN_FOREGROUND, 3), 0x0F);
+
+    // 2. PER_CHAR screenColorMapPaint + PaintMapCommand + FillMapRectCommand + CutCommand + PasteCommand.
+    state.setForegroundColorMode(State::FOREGROUND_COLOR_PER_CHAR);
+    state.setPenColorDirect(State::PEN_MULTICOLOR1, 0x0AU);
+    state.setPenColorDirect(State::PEN_MULTICOLOR2, 0x02U);
+    state.setPenColorDirect(State::PEN_FOREGROUND, 0x0CU);
+
+    state.screenColorMapPaint(QPoint(1, 1), uint8_t { 0x95U });
+    QCOMPARE(state.getScreenColorFromMap(QPoint(1, 1)), 0x95);
+    state.undo();
+    QVERIFY(state.getScreenColorFromMap(QPoint(1, 1)) != 0x95);
+    state.redo();
+    QCOMPARE(state.getScreenColorFromMap(QPoint(1, 1)), 0x95);
+
+    state.mapPaint(QPoint(2, 1), 7, false);
+    QCOMPARE(state.getTileIndexFromMap(QPoint(2, 1)), 7);
+    QCOMPARE(state.getColorFromMap(QPoint(2, 1)), 0x0C);
+    QCOMPARE(state.getScreenColorFromMap(QPoint(2, 1)), 0xA2);
+    state.undo();
+    QVERIFY(state.getScreenColorFromMap(QPoint(2, 1)) != 0xA2);
+    state.redo();
+    QCOMPARE(state.getScreenColorFromMap(QPoint(2, 1)), 0xA2);
+
+    state.setPenColorDirect(State::PEN_MULTICOLOR1, 0x06U);
+    state.setPenColorDirect(State::PEN_MULTICOLOR2, 0x0EU);
+    state.mapFillRect(QRect(0, 0, 2, 2), 9);
+    QCOMPARE(state.getScreenColorFromMap(QPoint(0, 0)), 0x6E);
+    QCOMPARE(state.getScreenColorFromMap(QPoint(1, 1)), 0x6E);
+    state.undo();
+    QCOMPARE(state.getScreenColorFromMap(QPoint(1, 1)), 0x95);
+    state.redo();
+    QCOMPARE(state.getScreenColorFromMap(QPoint(1, 1)), 0x6E);
+
+    // Cut resets screen color to kDefaultScreenColor; undo restores 0x6E.
+    State::CopyRange mapRange { };
+    mapRange.type = State::CopyRange::MAP;
+    mapRange.offset = 0;
+    mapRange.blockSize = 2;
+    mapRange.skip = 4;
+    mapRange.count = 2;
+    const ClipboardPayload copied = ClipboardCodec::fromStateSelection(state, mapRange);
+    QCOMPARE(copied.mapScreenColors.size(), static_cast<size_t>(4));
+    QCOMPARE(copied.mapScreenColors[0], uint8_t { 0x6EU });
+
+    state.cut(mapRange);
+    QCOMPARE(state.getScreenColorFromMap(QPoint(0, 0)), static_cast<int>(State::kDefaultScreenColor));
+    state.undo();
+    QCOMPARE(state.getScreenColorFromMap(QPoint(0, 0)), 0x6E);
+
+    // Paste copies screen colors into destination cells and undoes cleanly.
+    state.paste(3, copied);
+    QCOMPARE(state.getScreenColorFromMap(QPoint(3, 0)), 0x6E);
+    QCOMPARE(state.getScreenColorFromMap(QPoint(4, 1)), 0x6E);
+    state.undo();
+    QVERIFY(state.getScreenColorFromMap(QPoint(3, 0)) != 0x6E);
+
+    // 3. Multi-map AddMap / Duplicate / Delete / SetMapSize keep _screenColorMaps synchronized.
+    state.mapDuplicate();
+    QCOMPARE(state.getMapCount(), 2);
+    QCOMPARE(static_cast<int>(state.screenColorMaps().size()), 2);
+    QCOMPARE(state.getScreenColorFromMap(1, QPoint(0, 0)), 0x6E);
+
+    state.setMapSize(QSize(3, 2));
+    QCOMPARE(state.screenColorMapAt(1)->size(), static_cast<size_t>(6));
+    state.undo();
+    QCOMPARE(state.screenColorMapAt(1)->size(), static_cast<size_t>(24));
+    QCOMPARE(state.getScreenColorFromMap(1, QPoint(0, 0)), 0x6E);
+
+    state.mapDelete();
+    QCOMPARE(state.getMapCount(), 1);
+    QCOMPARE(static_cast<int>(state.screenColorMaps().size()), 1);
+    state.undo();
+    QCOMPARE(state.getMapCount(), 2);
+    QCOMPARE(static_cast<int>(state.screenColorMaps().size()), 2);
+    QCOMPARE(state.getScreenColorFromMap(1, QPoint(0, 0)), 0x6E);
+}
+
+void TestStateAndCommands::testBitmapModeSwitchAnd16BitTileCommandsUndoRedo()
+{
+    // 1. Text -> Bitmap -> Undo restores empty _screenColorMaps and Hi-Res mode.
+    {
+        State state(QString(), QSize(4, 4));
+        QVERIFY(state.screenColorMaps().empty());
+        state.setCharacterMode(State::CHARACTER_MODE_BITMAP_HIRES);
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_BITMAP_HIRES);
+        QCOMPARE(state.screenColorMaps().size(), static_cast<size_t>(1));
+        state.undo();
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_HIRES);
+        QVERIFY(state.screenColorMaps().empty());
+    }
+
+    // 2. Bitmap (1000 chars, 16-bit _tileTable) -> Text -> Undo -> Redo is 100% lossless!
+    State state;
+    State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(1000);
+    charset[700U * 8U] = 0xAAU;
+    charset[999U * 8U] = 0x55U;
+    State::TileColorsBuffer colors = State::makeDefaultTileColorsBuffer(400);
+    colors[350] = 0x0DU;
+    State::TileScreenColorsBuffer screenColors = State::makeDefaultTileScreenColorsBuffer(400);
+    screenColors[350] = 0xB3U;
+    State::TileProperties props { QSize(2, 1), 1, State::TILE_LAYOUT_ARBITRARY, 400 };
+    std::vector<uint16_t> table(400U * 2U, uint16_t { 0U });
+    table[350U * 2U + 0U] = 700U;
+    table[350U * 2U + 1U] = 999U;
+    State::MapBuffer map(4U * 4U, uint16_t { 350U });
+    State::ScreenColorMapBuffer screenMap(4U * 4U, uint8_t { 0x4CU });
+
+    QVERIFY(state.assignImportedBuffers(
+        charset,
+        colors,
+        QSize(4, 4),
+        { map },
+        { },
+        props,
+        table,
+        State::CHARACTER_MODE_BITMAP_MULTICOLOR,
+        screenColors,
+        { screenMap }));
+
+    state.setCharacterMode(State::CHARACTER_MODE_HIRES);
+    QCOMPARE(state.characterMode(), State::CHARACTER_MODE_HIRES);
+    QCOMPARE(state.activeCharCount(), 256);
+    QVERIFY(state.screenColorMaps().empty());
+
+    state.undo();
+    QCOMPARE(state.characterMode(), State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+    QCOMPARE(state.activeCharCount(), 1000);
+    QCOMPARE(state.charset()[999U * 8U], uint8_t { 0x55U });
+    QCOMPARE(state.getTileCharIndex(350, 0, 0), 700);
+    QCOMPARE(state.getTileCharIndex(350, 1, 0), 999);
+    QCOMPARE(state.getScreenColorForTile(350), uint8_t { 0xB3U });
+    QCOMPARE(state.getScreenColorFromMap(0, QPoint(0, 0)), 0x4C);
+
+    state.redo();
+    QCOMPARE(state.characterMode(), State::CHARACTER_MODE_HIRES);
+    state.undo();
+    QCOMPARE(state.characterMode(), State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+
+    // 3. 16-bit tile commands on char indices >= 256: SetTileChar, hasAliasedSubChars,
+    //    PaintTile, DetachSharedTileChars, AddTile/Duplicate, DeleteTile, ClearTile.
+    state.setTileCharIndex(10, 0, 0, 700, false);
+    state.setTileCharIndex(10, 1, 0, 700, false);
+    QCOMPARE(state.getTileCharIndex(10, 0, 0), 700);
+    QVERIFY(state.hasAliasedSubChars(10));
+
+    state.tilePaint(350, QPoint(0, 0), State::PEN_FOREGROUND, false);
+    QCOMPARE(state.tileGetPen(350, QPoint(0, 0)), State::PEN_FOREGROUND);
+    state.undo();
+    QCOMPARE(state.charset()[700U * 8U], uint8_t { 0xAAU });
+
+    const int detached = state.tileDetachSharedChars(10);
+    QVERIFY(detached >= 1);
+    QVERIFY(!state.hasAliasedSubChars(10));
+    state.undo();
+    QVERIFY(state.hasAliasedSubChars(10));
+
+    state.tileDuplicate(350);
+    QCOMPARE(state.maxTiles(), 401);
+    QCOMPARE(state.getTileCharIndex(351, 0, 0), 700);
+    QCOMPARE(state.getTileCharIndex(351, 1, 0), 999);
+    QCOMPARE(state.getScreenColorForTile(351), uint8_t { 0xB3U });
+    state.undo();
+    QCOMPARE(state.maxTiles(), 400);
+
+    state.tileDelete(350);
+    QCOMPARE(state.maxTiles(), 399);
+    state.undo();
+    QCOMPARE(state.maxTiles(), 400);
+    QCOMPARE(state.getTileCharIndex(350, 1, 0), 999);
+    QCOMPARE(state.getScreenColorForTile(350), uint8_t { 0xB3U });
+
+    state.tileClear(350);
+    QCOMPARE(state.getTileCharIndex(350, 0, 0), 0);
+    state.undo();
+    QCOMPARE(state.getTileCharIndex(350, 0, 0), 700);
+    QCOMPARE(state.getTileCharIndex(350, 1, 0), 999);
+
+    // 4. CHARS copy/paste/cut + undo/redo at offset >= 256 in Bitmap mode (preserving tileScreenColors).
+    state.setTileScreenColorDirect(700, uint8_t { 0xE5U });
+    State::CopyRange charsRange { };
+    charsRange.type = State::CopyRange::CHARS;
+    charsRange.offset = 700;
+    charsRange.blockSize = 1;
+    charsRange.skip = 0;
+    charsRange.count = 1;
+    const ClipboardPayload copiedChar = ClipboardCodec::fromStateSelection(state, charsRange);
+    state.paste(800, copiedChar);
+    QCOMPARE(state.charset()[800U * 8U], uint8_t { 0xAAU });
+    QCOMPARE(state.getScreenColorForTile(800), uint8_t { 0xE5U });
+    state.undo();
+    QCOMPARE(state.charset()[800U * 8U], uint8_t { 0x00U });
+    state.redo();
+    QCOMPARE(state.charset()[800U * 8U], uint8_t { 0xAAU });
+    QCOMPARE(state.getScreenColorForTile(800), uint8_t { 0xE5U });
+
+    State::CopyRange cutCharRange = charsRange;
+    cutCharRange.offset = 800;
+    state.cut(cutCharRange);
+    QCOMPARE(state.charset()[800U * 8U], uint8_t { 0x00U });
+    state.undo();
+    QCOMPARE(state.charset()[800U * 8U], uint8_t { 0xAAU });
+
+    // 5. setMulticolorMode(false) from Bitmap mode -> undo() restores full 1000-char Bitmap state losslessly.
+    state.setMulticolorMode(false);
+    QCOMPARE(state.characterMode(), State::CHARACTER_MODE_HIRES);
+    QCOMPARE(state.activeCharCount(), 256);
+    QVERIFY(state.screenColorMaps().empty());
+    state.undo();
+    QCOMPARE(state.characterMode(), State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+    QCOMPARE(state.activeCharCount(), 1000);
+    QCOMPARE(state.charset()[999U * 8U], uint8_t { 0x55U });
+    QCOMPARE(state.getTileCharIndex(350, 1, 0), 999);
+    QCOMPARE(state.getScreenColorFromMap(0, QPoint(0, 0)), 0x4C);
+
+    // 6. assignImportedBuffers with Text targetMode always keeps _screenColorMaps empty even if caller passed one.
+    {
+        State textState;
+        State::CharsetBuffer textCharset = State::makeDefaultCharsetBuffer(256);
+        State::TileColorsBuffer textColors = State::makeDefaultTileColorsBuffer();
+        State::MapBuffer textMap(4U * 4U, uint16_t { 0U });
+        State::ScreenColorMapBuffer extraScreenMap(4U * 4U, uint8_t { 0xABU });
+        QVERIFY(textState.assignImportedBuffers(
+            textCharset,
+            textColors,
+            QSize(4, 4),
+            { textMap },
+            { },
+            State::TileProperties { QSize(1, 1), 1 },
+            { },
+            State::CHARACTER_MODE_HIRES,
+            { },
+            { extraScreenMap }));
+        QVERIFY(textState.screenColorMaps().empty());
+    }
+
+    // 7. Growing >1024 Arbitrary tiles after setCharacterModeDirect(BITMAP_MULTICOLOR) safely resizes color buffers.
+    {
+        State directBm;
+        directBm.setCharacterModeDirect(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+        QVERIFY(directBm.setTilePropertiesDirect(
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 1500 }));
+        QCOMPARE(directBm.maxTiles(), 1500);
+        directBm.tileDuplicate(1499);
+        QCOMPARE(directBm.maxTiles(), 1501);
+        directBm.tileDelete(1500);
+        QCOMPARE(directBm.maxTiles(), 1500);
+    }
+}
+
+void TestStateAndCommands::testDocumentImageRendererAndTileAtlasCacheBitmapModes()
+{
+    const int savedPalette = Palette::activePalette();
+    Palette::setActivePalette(0);
+
+    // 1. Bitmap Hi-Res: 300 chars (10 charset rows -> 256x80), GLOBAL / PER_TILE / PER_CHAR + transparent bg.
+    {
+        State state;
+        State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(300);
+        // Char 299: row 0 = 0xAA (10101010 -> bit7=1 VmxHi, bit6=0 VmxLo).
+        charset[299U * 8U + 0U] = 0xAAU;
+        State::TileColorsBuffer tileColors = State::makeDefaultTileColorsBuffer(300);
+        State::TileScreenColorsBuffer tileScreenColors = State::makeDefaultTileScreenColorsBuffer(300);
+        tileScreenColors[299] = 0x72U; // VmxHi = 7 (Yellow), VmxLo = 2 (Red)
+        State::MapBuffer map(2U, uint16_t { 299U });
+        State::ScreenColorMapBuffer screenMap = { 0xE6U, 0x3AU }; // cell0: 14/6, cell1: 3/10
+
+        QVERIFY(state.assignImportedBuffers(
+            charset,
+            tileColors,
+            QSize(2, 1),
+            { map },
+            { },
+            State::TileProperties { QSize(1, 1), 1 },
+            { },
+            State::CHARACTER_MODE_BITMAP_HIRES,
+            tileScreenColors,
+            { screenMap }));
+        state.setPenColorDirect(State::PEN_MULTICOLOR1, 1U); // Global VmxHi = 1
+        state.setPenColorDirect(State::PEN_MULTICOLOR2, 0U); // Global VmxLo = 0
+
+        // GLOBAL mode: renderCharset dynamic rows = ceil(300/32) = 10 -> 256x80.
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
+        const QImage csImg = DocumentImageRenderer::renderCharset(state, false);
+        QCOMPARE(csImg.size(), QSize(256, 80));
+        // Char 299 is at col = 299 % 32 = 11, row = 299 / 32 = 9.
+        QCOMPARE(csImg.pixelColor(11 * 8 + 0, 9 * 8 + 0), Palette::getColor(1));
+        QCOMPARE(csImg.pixelColor(11 * 8 + 1, 9 * 8 + 0), Palette::getColor(0));
+
+        // PER_TILE mode: renderTileset uses tileScreenColors[299] = 0x72.
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+        const QImage tsImg = DocumentImageRenderer::renderTileset(state, false);
+        QCOMPARE(tsImg.pixelColor(11 * 8 + 0, 9 * 8 + 0), Palette::getColor(7));
+        QCOMPARE(tsImg.pixelColor(11 * 8 + 1, 9 * 8 + 0), Palette::getColor(2));
+
+        // PER_CHAR mode: renderMap uses screenColorMaps per cell; transparentBackground clears bit 0.
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+        const QImage mapImg = DocumentImageRenderer::renderMap(state, false);
+        QCOMPARE(mapImg.size(), QSize(16, 8));
+        QCOMPARE(mapImg.pixelColor(0, 0), Palette::getColor(14));
+        QCOMPARE(mapImg.pixelColor(1, 0), Palette::getColor(6));
+        QCOMPARE(mapImg.pixelColor(8, 0), Palette::getColor(3));
+        QCOMPARE(mapImg.pixelColor(9, 0), Palette::getColor(10));
+
+        const QImage mapTrans = DocumentImageRenderer::renderMap(state, true);
+        QCOMPARE(mapTrans.pixelColor(0, 0), Palette::getColor(14));
+        QCOMPARE(mapTrans.pixelColor(1, 0).alpha(), 0);
+
+        // Direct drawTileToImage helper with forcedScreenColor.
+        QImage direct(8, 8, QImage::Format_ARGB32);
+        direct.fill(0U);
+        DocumentImageRenderer::drawTileToImage(state, direct, 0, 0, 299, 1, 1, false, -1, 0x5BU);
+        QCOMPARE(direct.pixelColor(0, 0), Palette::getColor(5));
+        QCOMPARE(direct.pixelColor(1, 0), Palette::getColor(11));
+    }
+
+    // 2. Bitmap Multicolor: full 4-bit CmxLo (0..15, no & 7 mask), TileAtlasCache >1024 tiles (64 cols),
+    //    reverse index for char >= 256, and zero _colorLayers allocation.
+    {
+        State state;
+        constexpr int kTiles = 1200;
+        State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(kTiles);
+        // Char 1199: row 0 = 0x1B = 00 01 10 11 -> $D021, VmxHi, VmxLo, CmxLo.
+        charset[1199U * 8U + 0U] = 0x1BU;
+        State::TileColorsBuffer tileColors = State::makeDefaultTileColorsBuffer(kTiles);
+        tileColors[1199] = 14U; // Light Blue (> 7, MUST NOT be masked to 6!)
+        State::TileScreenColorsBuffer tileScreenColors = State::makeDefaultTileScreenColorsBuffer(kTiles);
+        tileScreenColors[1199] = 0x5CU; // VmxHi = 5, VmxLo = 12
+        std::vector<uint16_t> tileTable(static_cast<size_t>(kTiles), uint16_t { 0U });
+        for (int i = 0; i < kTiles; ++i) {
+            tileTable[static_cast<size_t>(i)] = static_cast<uint16_t>(i);
+        }
+        State::MapBuffer map = { 1199U };
+        State::ColorMapBuffer colorMap = { 13U }; // Light Green (> 7!)
+        State::ScreenColorMapBuffer screenMap = { 0x89U }; // VmxHi = 8, VmxLo = 9
+
+        QVERIFY(state.assignImportedBuffers(
+            charset,
+            tileColors,
+            QSize(1, 1),
+            { map },
+            { colorMap },
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, kTiles },
+            tileTable,
+            State::CHARACTER_MODE_BITMAP_MULTICOLOR,
+            tileScreenColors,
+            { screenMap }));
+        state.setPenColorDirect(State::PEN_BACKGROUND, 2U); // $D021 = Red
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+
+        // DocumentImageRenderer PER_TILE check (full 4-bit CmxLo = 14).
+        const QImage mapPerTile = DocumentImageRenderer::renderMap(state, false);
+        QCOMPARE(mapPerTile.pixelColor(0, 0), Palette::getColor(2)); // 00 -> $D021
+        QCOMPARE(mapPerTile.pixelColor(2, 0), Palette::getColor(5)); // 01 -> VmxHi
+        QCOMPARE(mapPerTile.pixelColor(4, 0), Palette::getColor(12)); // 10 -> VmxLo
+        QCOMPARE(mapPerTile.pixelColor(6, 0), Palette::getColor(14)); // 11 -> CmxLo (14, not 6!)
+
+        // TileAtlasCache: 1200 tiles -> 64 columns, pixel parity, reverse index for char 1199.
+        TileAtlasCache cache;
+        cache.sync(state);
+        QCOMPARE(cache.columns(), 64);
+        QCOMPARE(cache.lastSyncedTileCount(), kTiles);
+        const QRect rect1199 = cache.sourceRectForTile(1199);
+        QCOMPARE(rect1199, QRect((1199 % 64) * 8, (1199 / 64) * 8, 8, 8));
+        QCOMPARE(cache.atlasImage().pixelColor(rect1199.x() + 0, rect1199.y()), Palette::getColor(2));
+        QCOMPARE(cache.atlasImage().pixelColor(rect1199.x() + 2, rect1199.y()), Palette::getColor(5));
+        QCOMPARE(cache.atlasImage().pixelColor(rect1199.x() + 4, rect1199.y()), Palette::getColor(12));
+        QCOMPARE(cache.atlasImage().pixelColor(rect1199.x() + 6, rect1199.y()), Palette::getColor(14));
+
+        // Partial invalidation via reverse index for char >= 256.
+        cache.markTilesDirtyForChars(1199, 1, state);
+        QVERIFY(cache.isTileDirty(1199));
+        QVERIFY(!cache.isTileDirty(0));
+        cache.sync(state);
+        QCOMPARE(cache.lastSyncedTileCount(), 1);
+
+        // PER_CHAR mode: DocumentImageRenderer uses full 4-bit colorMap (13) + screenMap (0x89),
+        // and TileAtlasCache never allocates _colorLayers in Bitmap modes.
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+        const QImage mapPerChar = DocumentImageRenderer::renderMap(state, false);
+        QCOMPARE(mapPerChar.pixelColor(0, 0), Palette::getColor(2));
+        QCOMPARE(mapPerChar.pixelColor(2, 0), Palette::getColor(8));
+        QCOMPARE(mapPerChar.pixelColor(4, 0), Palette::getColor(9));
+        QCOMPARE(mapPerChar.pixelColor(6, 0), Palette::getColor(13));
+
+        const QImage& fallbackAtlas = cache.atlasImageForColor(state, 13);
+        QCOMPARE(fallbackAtlas.size(), cache.atlasImage().size());
+        for (int c = 0; c < 16; ++c) {
+            QVERIFY(!cache.isColorLayerInitialized(c));
+        }
+    }
+
+    Palette::setActivePalette(savedPalette);
+}
+
+void TestStateAndCommands::testSmallBitmapToTextAndEcmNormalizesBuffersAndUndoRestoresLosslessly()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    constexpr int kSmallChars = 52;
+    State::CharsetBuffer smallCharset(static_cast<size_t>(kSmallChars * 8), uint8_t { 0U });
+    for (size_t i = 0U; i < smallCharset.size(); ++i) {
+        smallCharset[i] = static_cast<uint8_t>((i * 29U + 7U) & 0xFFU);
+    }
+    State::TileColorsBuffer smallTileColors(static_cast<size_t>(kSmallChars), uint8_t { 5U });
+    smallTileColors[0] = 3U;
+    smallTileColors[51] = 14U;
+    State::TileScreenColorsBuffer smallScreenColors(static_cast<size_t>(kSmallChars), uint8_t { 0x62U });
+    smallScreenColors[0] = 0xE6U;
+    smallScreenColors[51] = 0x10U;
+    const State::MapBuffer map(40U * 25U, uint16_t { 0U });
+
+    State state;
+    QVERIFY(state.assignImportedBuffers(
+        smallCharset,
+        smallTileColors,
+        QSize(40, 25),
+        { map },
+        { },
+        State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 },
+        { },
+        State::CHARACTER_MODE_BITMAP_HIRES,
+        smallScreenColors,
+        { }));
+    state.clearUndoStack();
+
+    QVERIFY(state.isBitmapHiResMode());
+    QCOMPARE(state.charset().size(), static_cast<size_t>(kSmallChars * 8));
+    QCOMPARE(state.tileColors().size(), static_cast<size_t>(State::kMaxBitmapTiles));
+    QCOMPARE(state.tileScreenColors().size(), static_cast<size_t>(State::kMaxBitmapTiles));
+
+    const State::CharsetBuffer origCharset = state.charset();
+    const State::TileColorsBuffer origTileColors = state.tileColors();
+    const State::TileScreenColorsBuffer origTileScreenColors = state.tileScreenColors();
+    const std::vector<State::ScreenColorMapBuffer> origScreenColorMaps = state.screenColorMaps();
+
+    // 1. Switch 52-char Bitmap Hi-Res -> Text Hi-Res: buffers must normalize to 2048 B / 1024 entries.
+    state.setCharacterMode(State::CHARACTER_MODE_HIRES);
+    QCOMPARE(state.characterMode(), State::CHARACTER_MODE_HIRES);
+    QCOMPARE(state.charset().size(), static_cast<size_t>(State::CHAR_BUFFER_SIZE));
+    QCOMPARE(state.tileColors().size(), static_cast<size_t>(State::kMaxArbitraryTiles));
+    QCOMPARE(state.tileScreenColors().size(), static_cast<size_t>(State::kMaxArbitraryTiles));
+    QCOMPARE(std::memcmp(state.charset().data(), origCharset.data(), origCharset.size()), 0);
+    for (size_t i = origCharset.size(); i < state.charset().size(); ++i) {
+        QCOMPARE(state.charset()[i], uint8_t { 0U });
+    }
+    QCOMPARE(state.tileColors()[0], uint8_t { 3U });
+    QCOMPARE(state.tileColors()[51], uint8_t { 14U });
+    QCOMPARE(state.tileColors()[52], State::TILE_COLORS_DEFAULT);
+    QCOMPARE(state.tileColors()[State::kMaxArbitraryTiles - 1], State::TILE_COLORS_DEFAULT);
+    QCOMPARE(state.tileScreenColors()[0], uint8_t { 0xE6U });
+    QCOMPARE(state.tileScreenColors()[52], State::kDefaultScreenColor);
+    QCOMPARE(state.tileScreenColors()[State::kMaxArbitraryTiles - 1], State::kDefaultScreenColor);
+
+    // Save v5 project and reload into a fresh State.
+    const QString hiresPath = tempDir.filePath(QStringLiteral("small_bitmap_to_hires.vchar64proj"));
+    const vchar64::Result<void> saveHires = state.saveProject(hiresPath);
+    QVERIFY2(saveHires.isOk(), saveHires.isOk() ? "" : qPrintable(saveHires.error().detail));
+
+    State reloadedHires;
+    const vchar64::Result<vchar64::ImportReport> loadHires = reloadedHires.openFile(hiresPath);
+    QVERIFY2(loadHires.isOk(), loadHires.isOk() ? "" : qPrintable(loadHires.error().detail));
+    QCOMPARE(reloadedHires.characterMode(), State::CHARACTER_MODE_HIRES);
+    QCOMPARE(reloadedHires.charset().size(), static_cast<size_t>(State::CHAR_BUFFER_SIZE));
+    QCOMPARE(reloadedHires.charset(), state.charset());
+
+    // Undo must restore the exact 52-char Bitmap buffer losslessly.
+    state.undo();
+    QVERIFY(state.isBitmapHiResMode());
+    QCOMPARE(state.charset(), origCharset);
+    QCOMPARE(state.tileColors(), origTileColors);
+    QCOMPARE(state.tileScreenColors(), origTileScreenColors);
+    QCOMPARE(state.screenColorMaps(), origScreenColorMaps);
+
+    // 2. Switch 52-char Bitmap Hi-Res -> ECM: buffers must normalize to 2048 B (>= 512 B ECM export).
+    state.setCharacterMode(State::CHARACTER_MODE_EXTENDED_COLOR);
+    QCOMPARE(state.characterMode(), State::CHARACTER_MODE_EXTENDED_COLOR);
+    QCOMPARE(state.charset().size(), static_cast<size_t>(State::CHAR_BUFFER_SIZE));
+    QCOMPARE(state.exportCharsetByteCount(), static_cast<size_t>(State::ECM_CHAR_BUFFER_SIZE));
+    QVERIFY(state.exportCharsetByteCount() <= state.charset().size());
+    QCOMPARE(state.tileColors().size(), static_cast<size_t>(State::kMaxArbitraryTiles));
+    QCOMPARE(state.tileScreenColors().size(), static_cast<size_t>(State::kMaxArbitraryTiles));
+
+    const QString ecmPath = tempDir.filePath(QStringLiteral("small_bitmap_to_ecm.vchar64proj"));
+    const vchar64::Result<void> saveEcm = state.saveProject(ecmPath);
+    QVERIFY2(saveEcm.isOk(), saveEcm.isOk() ? "" : qPrintable(saveEcm.error().detail));
+
+    State reloadedEcm;
+    const vchar64::Result<vchar64::ImportReport> loadEcm = reloadedEcm.openFile(ecmPath);
+    QVERIFY2(loadEcm.isOk(), loadEcm.isOk() ? "" : qPrintable(loadEcm.error().detail));
+    QCOMPARE(reloadedEcm.characterMode(), State::CHARACTER_MODE_EXTENDED_COLOR);
+    QCOMPARE(reloadedEcm.charset().size(), static_cast<size_t>(State::CHAR_BUFFER_SIZE));
+
+    // Undo again restores the exact 52-char Bitmap buffer losslessly.
+    state.undo();
+    QVERIFY(state.isBitmapHiResMode());
+    QCOMPARE(state.charset(), origCharset);
+    QCOMPARE(state.tileColors(), origTileColors);
+    QCOMPARE(state.tileScreenColors(), origTileScreenColors);
+    QCOMPARE(state.screenColorMaps(), origScreenColorMaps);
+}
+
+void TestStateAndCommands::testInterleavedMaxCeiling255EnforcementAndRoundTrip()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    QCOMPARE(State::kMaxInterleaved, 255);
+
+    // 1. Text Hi-Res: interleaved == 256 must be rejected; interleaved == 255 must round-trip via v5.
+    {
+        State textState;
+        QVERIFY(!textState.setTilePropertiesDirect(
+            State::TileProperties { QSize(1, 1), 256, State::TILE_LAYOUT_FORMULA, 0 }));
+        QVERIFY(textState.setTilePropertiesDirect(
+            State::TileProperties { QSize(1, 1), 255, State::TILE_LAYOUT_FORMULA, 0 }));
+        QCOMPARE(textState.tileProperties().interleaved, 255);
+
+        const QString textPath = tempDir.filePath(QStringLiteral("interleaved_255_text.vchar64proj"));
+        const vchar64::Result<void> saveRes = textState.saveProject(textPath);
+        QVERIFY2(saveRes.isOk(), saveRes.isOk() ? "" : qPrintable(saveRes.error().detail));
+
+        State reloaded;
+        const vchar64::Result<vchar64::ImportReport> loadRes = reloaded.openFile(textPath);
+        QVERIFY2(loadRes.isOk(), loadRes.isOk() ? "" : qPrintable(loadRes.error().detail));
+        QCOMPARE(reloaded.tileProperties().interleaved, 255);
+    }
+
+    // 2. Bitmap Hi-Res (1,000 chars): interleaved == 256 and 500 must be rejected; 255 must round-trip via v6.
+    {
+        State bitmapState;
+        constexpr int kChars = 1000;
+        const State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(kChars);
+        const State::TileColorsBuffer tileColors = State::makeDefaultTileColorsBuffer(kChars);
+        const State::TileScreenColorsBuffer screenColors = State::makeDefaultTileScreenColorsBuffer(kChars);
+        const State::MapBuffer map(40U * 25U, uint16_t { 0U });
+        QVERIFY(bitmapState.assignImportedBuffers(
+            charset,
+            tileColors,
+            QSize(40, 25),
+            { map },
+            { },
+            State::TileProperties { QSize(2, 1), 1, State::TILE_LAYOUT_FORMULA, 0 },
+            { },
+            State::CHARACTER_MODE_BITMAP_HIRES,
+            screenColors,
+            { }));
+
+        QVERIFY(!bitmapState.setTilePropertiesDirect(
+            State::TileProperties { QSize(2, 1), 256, State::TILE_LAYOUT_FORMULA, 0 }));
+        QVERIFY(!bitmapState.setTilePropertiesDirect(
+            State::TileProperties { QSize(2, 1), 500, State::TILE_LAYOUT_FORMULA, 0 }));
+        QVERIFY(bitmapState.setTilePropertiesDirect(
+            State::TileProperties { QSize(2, 1), 255, State::TILE_LAYOUT_FORMULA, 0 }));
+        QCOMPARE(bitmapState.tileProperties().interleaved, 255);
+
+        const QString bitmapPath = tempDir.filePath(QStringLiteral("interleaved_255_bitmap.vchar64proj"));
+        const vchar64::Result<void> saveRes = bitmapState.saveProject(bitmapPath);
+        QVERIFY2(saveRes.isOk(), saveRes.isOk() ? "" : qPrintable(saveRes.error().detail));
+
+        State reloaded;
+        const vchar64::Result<vchar64::ImportReport> loadRes = reloaded.openFile(bitmapPath);
+        QVERIFY2(loadRes.isOk(), loadRes.isOk() ? "" : qPrintable(loadRes.error().detail));
+        QVERIFY(reloaded.isBitmapHiResMode());
+        QCOMPARE(reloaded.tileProperties().size, QSize(2, 1));
+        QCOMPARE(reloaded.tileProperties().interleaved, 255);
+    }
+}
+
+void TestStateAndCommands::testScreenColorMapPaintMaskedNibblesSingleCommandUndoRedo()
+{
+    State state;
+    state.setCharacterMode(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+    state.setMapSize(QSize(4, 4));
+    state.setForegroundColorMode(State::FOREGROUND_COLOR_PER_CHAR);
+
+    // Seed a 2x2 interior rectangle with distinct VmxHi/VmxLo nibbles.
+    state.screenColorMapPaint(QPoint(1, 1), uint8_t { 0x12U });
+    state.screenColorMapPaint(QPoint(2, 1), uint8_t { 0x34U });
+    state.screenColorMapPaint(QPoint(1, 2), uint8_t { 0x56U });
+    state.screenColorMapPaint(QPoint(2, 2), uint8_t { 0x78U });
+    const int outsideBefore = state.getScreenColorFromMap(QPoint(0, 0));
+    state.clearUndoStack();
+
+    QSignalSpy mapSpy(&state, &State::mapContentUpdated);
+
+    // Paint VmxHi (0xF0U mask) over the 2x2 rect in a single command.
+    const QRect rect(1, 1, 2, 2);
+    state.screenColorMapPaint(rect, uint8_t { 0xA0U }, uint8_t { 0xF0U });
+    QCOMPARE(state.getUndoStack()->count(), 1);
+    QCOMPARE(mapSpy.count(), 1);
+    QCOMPARE(state.getScreenColorFromMap(QPoint(1, 1)), 0xA2);
+    QCOMPARE(state.getScreenColorFromMap(QPoint(2, 1)), 0xA4);
+    QCOMPARE(state.getScreenColorFromMap(QPoint(1, 2)), 0xA6);
+    QCOMPARE(state.getScreenColorFromMap(QPoint(2, 2)), 0xA8);
+    QCOMPARE(state.getScreenColorFromMap(QPoint(0, 0)), outsideBefore);
+
+    // Paint VmxLo (0x0FU mask) over the same 2x2 rect in a single command.
+    state.screenColorMapPaint(rect, uint8_t { 0x0BU }, uint8_t { 0x0FU });
+    QCOMPARE(state.getUndoStack()->count(), 2);
+    QCOMPARE(mapSpy.count(), 2);
+    QCOMPARE(state.getScreenColorFromMap(QPoint(1, 1)), 0xAB);
+    QCOMPARE(state.getScreenColorFromMap(QPoint(2, 1)), 0xAB);
+    QCOMPARE(state.getScreenColorFromMap(QPoint(1, 2)), 0xAB);
+    QCOMPARE(state.getScreenColorFromMap(QPoint(2, 2)), 0xAB);
+    QCOMPARE(state.getScreenColorFromMap(QPoint(0, 0)), outsideBefore);
+
+    // No-op masked paints (already matching or zero mask) push nothing.
+    state.screenColorMapPaint(rect, uint8_t { 0x0BU }, uint8_t { 0x0FU });
+    state.screenColorMapPaint(rect, uint8_t { 0xFFU }, uint8_t { 0x00U });
+    QCOMPARE(state.getUndoStack()->count(), 2);
+    QCOMPARE(mapSpy.count(), 2);
+
+    // Undo VmxLo paint -> restores per-cell low nibbles while keeping VmxHi = 0xA.
+    state.undo();
+    QCOMPARE(state.getScreenColorFromMap(QPoint(1, 1)), 0xA2);
+    QCOMPARE(state.getScreenColorFromMap(QPoint(2, 1)), 0xA4);
+    QCOMPARE(state.getScreenColorFromMap(QPoint(1, 2)), 0xA6);
+    QCOMPARE(state.getScreenColorFromMap(QPoint(2, 2)), 0xA8);
+
+    // Undo VmxHi paint -> restores all original bytes.
+    state.undo();
+    QCOMPARE(state.getScreenColorFromMap(QPoint(1, 1)), 0x12);
+    QCOMPARE(state.getScreenColorFromMap(QPoint(2, 1)), 0x34);
+    QCOMPARE(state.getScreenColorFromMap(QPoint(1, 2)), 0x56);
+    QCOMPARE(state.getScreenColorFromMap(QPoint(2, 2)), 0x78);
+
+    // Redo both commands -> back to 0xAB across the rectangle.
+    state.redo();
+    state.redo();
+    QCOMPARE(state.getScreenColorFromMap(QPoint(1, 1)), 0xAB);
+    QCOMPARE(state.getScreenColorFromMap(QPoint(2, 1)), 0xAB);
+    QCOMPARE(state.getScreenColorFromMap(QPoint(1, 2)), 0xAB);
+    QCOMPARE(state.getScreenColorFromMap(QPoint(2, 2)), 0xAB);
 }
 
 QTEST_GUILESS_MAIN(TestStateAndCommands)

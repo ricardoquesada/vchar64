@@ -16,9 +16,10 @@ limitations under the License.
 
 // Headless `QTest` suite verifying `vchar64::ImageConverter` (`decodeKoalaToIndexed`,
 // `prepareSourcePreviewImage`, `renderIndexedPreviewImage`, `convertImageToState`,
-// and `convertIndexedToState`) across VIC-II Hi-Res, Multicolor, and Extended Color
-// modes, `WxH` Arbitrary tiles, alpha-matte compositing, color adjustments, cell-aware
-// dithering, opt-in `O(U^2)` lossy budget fitting, and Golden Koala `.koa` parity.
+// and `convertIndexedToState`) across VIC-II Hi-Res, Multicolor, Extended Color,
+// Bitmap Hi-Res, and Bitmap Multicolor modes, `WxH` Arbitrary tiles, alpha-matte
+// compositing, color adjustments, cell-aware dithering, opt-in `O(U^2)` lossy budget
+// fitting, and Golden Koala `.koa` parity.
 
 #include <algorithm>
 #include <array>
@@ -140,6 +141,9 @@ private slots:
     void testGoldenKoalaEndToEndParity();
     void testEncodedPngBmpJpgRoundTrip();
     void testRepositoryImageFixtures();
+    void testBitmapHiResConversionAllColorModesAndDithering();
+    void testBitmapMulticolorConversionFull4BitCmxLoAndDoubleWide();
+    void testBitmapFullScreen1000CellsForceFitAndRepoFixtures();
 
 private:
     int _savedPalette = Palette::PEPTO;
@@ -892,9 +896,9 @@ void TestImageConverter::testEcmBankEncodingAnd64CharCap()
         QVERIFY(res.value().stats.finalCharCount <= 2);
         QVERIFY(res.value().stats.finalTileCount >= 4);
 
-        const std::vector<uint8_t>& table = res.value().state->tileTable();
+        const std::vector<uint16_t>& table = res.value().state->tileTable();
         std::array<bool, 4> seen_banks { };
-        for (const uint8_t entry : table) {
+        for (const uint16_t entry : table) {
             seen_banks[(static_cast<unsigned int>(entry) >> 6U) & 0x03U] = true;
         }
         QVERIFY(seen_banks[0] && seen_banks[1] && seen_banks[2] && seen_banks[3]);
@@ -913,7 +917,7 @@ void TestImageConverter::testEcmBankEncodingAnd64CharCap()
         QCOMPARE(over.value().stats.charLimit, 64);
         QVERIFY(over.value().stats.exceededCharLimit);
         QCOMPARE(over.value().stats.finalCharCount, 64);
-        for (const uint8_t entry : over.value().state->tileTable()) {
+        for (const uint16_t entry : over.value().state->tileTable()) {
             QVERIFY((entry & 0x3FU) < 64U);
         }
 
@@ -1454,9 +1458,9 @@ void TestImageConverter::testRepositoryImageFixtures()
         QVERIFY(res.value().stats.finalCharCount <= 16);
 
         std::array<bool, 4> banks_seen { false, false, false, false };
-        for (uint8_t entry : res.value().state->tileTable()) {
+        for (const uint16_t entry : res.value().state->tileTable()) {
             banks_seen[(entry >> 6U) & 0x03U] = true;
-            QVERIFY((entry & 0x3FU) < static_cast<uint8_t>(State::ECM_CHAR_COUNT));
+            QVERIFY((entry & 0x3FU) < static_cast<uint16_t>(State::ECM_CHAR_COUNT));
         }
         QVERIFY(banks_seen[0] && banks_seen[1] && banks_seen[2] && banks_seen[3]);
     }
@@ -1612,6 +1616,590 @@ void TestImageConverter::testRepositoryImageFixtures()
         QVERIFY(!fit_res.value().stats.exceededCharLimit);
         QVERIFY(fit_res.value().stats.finalCharCount <= 256);
         QVERIFY(fit_res.value().stats.mergedCharsCount > 0);
+    }
+}
+
+void TestImageConverter::testBitmapHiResConversionAllColorModesAndDithering()
+{
+    // 1. PER_CHAR: Two adjacent 8x8 cells with disjoint 2-color pairs:
+    // Cell (0,0): Blue (6) & Yellow (7); Cell (1,0): Green (5) & Light Red (10).
+    // Verify lossless pixel match and canonical VmxLo < VmxHi polarity.
+    {
+        QImage src(16, 8, QImage::Format_ARGB32);
+        for (int y = 0; y < 8; ++y) {
+            for (int x = 0; x < 8; ++x) {
+                const bool pattern = ((x + y) & 1) != 0;
+                src.setPixelColor(x, y, Palette::getColor(pattern ? 7 : 6));
+                src.setPixelColor(x + 8, y, Palette::getColor(pattern ? 10 : 5));
+            }
+        }
+
+        vchar64::ImageConversionOptions opts;
+        opts.characterMode = State::CHARACTER_MODE_BITMAP_HIRES;
+        opts.foregroundColorMode = State::FOREGROUND_COLOR_PER_CHAR;
+        opts.scaleMode = vchar64::ImageScaleMode::kOriginal;
+        opts.maxChars = 1000;
+
+        const vchar64::Result<vchar64::ImageConversionOutput> res = vchar64::convertImageToState(src, opts);
+        QVERIFY2(res.isOk(), qPrintable(res.errorMessage()));
+        const State& state = *res.value().state;
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_BITMAP_HIRES);
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR);
+        QCOMPARE(state.mapSize(), QSize(2, 1));
+        QCOMPARE(state.screenColorMaps().size(), size_t { 1U });
+        QCOMPARE(state.screenColorMaps()[0].size(), size_t { 2U });
+
+        for (const uint8_t sc : state.screenColorMaps()[0]) {
+            const uint8_t vmx_lo = static_cast<uint8_t>(sc & 0x0FU);
+            const uint8_t vmx_hi = static_cast<uint8_t>((sc >> 4U) & 0x0FU);
+            QVERIFY(vmx_lo < vmx_hi);
+        }
+        QCOMPARE(state.screenColorMaps()[0][0], uint8_t { 0x76U });
+        QCOMPARE(state.screenColorMaps()[0][1], uint8_t { 0xA5U });
+
+        // Both cells share the exact same canonical checkerboard glyph, so dedup yields 1 char!
+        QCOMPARE(res.value().stats.finalCharCount, 1);
+
+        const QImage rendered = DocumentImageRenderer::renderMap(state, 0, false);
+        QCOMPARE(rendered.size(), src.size());
+        for (int y = 0; y < 8; ++y) {
+            for (int x = 0; x < 16; ++x) {
+                QCOMPARE(rendered.pixel(x, y), src.pixel(x, y));
+            }
+        }
+    }
+
+    // 2. PER_TILE: Two 2x2 tiles with identical glyph geometry but distinct screen colors.
+    // Verify gated_screen_color keeps them distinct in tile_to_id dedup and renders losslessly.
+    {
+        QImage src(32, 16, QImage::Format_ARGB32);
+        for (int y = 0; y < 16; ++y) {
+            for (int x = 0; x < 16; ++x) {
+                const bool pattern = ((x + y) & 1) != 0;
+                src.setPixelColor(x, y, Palette::getColor(pattern ? 14 : 6));
+                src.setPixelColor(x + 16, y, Palette::getColor(pattern ? 13 : 5));
+            }
+        }
+
+        vchar64::ImageConversionOptions opts;
+        opts.characterMode = State::CHARACTER_MODE_BITMAP_HIRES;
+        opts.foregroundColorMode = State::FOREGROUND_COLOR_PER_TILE;
+        opts.tileSize = QSize(2, 2);
+        opts.scaleMode = vchar64::ImageScaleMode::kOriginal;
+        opts.maxChars = 1000;
+
+        const vchar64::Result<vchar64::ImageConversionOutput> res = vchar64::convertImageToState(src, opts);
+        QVERIFY2(res.isOk(), qPrintable(res.errorMessage()));
+        const State& state = *res.value().state;
+        QCOMPARE(state.mapSize(), QSize(2, 1));
+        QCOMPARE(res.value().stats.finalTileCount, 2);
+        QCOMPARE(state.getScreenColorForTile(0), uint8_t { 0xE6U });
+        QCOMPARE(state.getScreenColorForTile(1), uint8_t { 0xD5U });
+
+        const QImage rendered = DocumentImageRenderer::renderMap(state, 0, false);
+        for (int y = 0; y < 16; ++y) {
+            for (int x = 0; x < 32; ++x) {
+                QCOMPARE(rendered.pixel(x, y), src.pixel(x, y));
+            }
+        }
+    }
+
+    // 3. GLOBAL: Auto (canonical VmxLo < VmxHi) and Manual (manualBgColors[1]=VmxHi, [2]=VmxLo).
+    {
+        QImage src(16, 8, QImage::Format_ARGB32);
+        for (int y = 0; y < 8; ++y) {
+            for (int x = 0; x < 16; ++x) {
+                src.setPixelColor(x, y, Palette::getColor((x < 8) ? 2 : 7));
+            }
+        }
+
+        vchar64::ImageConversionOptions auto_opts;
+        auto_opts.characterMode = State::CHARACTER_MODE_BITMAP_HIRES;
+        auto_opts.foregroundColorMode = State::FOREGROUND_COLOR_GLOBAL;
+        auto_opts.scaleMode = vchar64::ImageScaleMode::kOriginal;
+        auto_opts.registerMode = vchar64::RegisterSelectionMode::kAutoMostUsed;
+        const vchar64::Result<vchar64::ImageConversionOutput> auto_res = vchar64::convertImageToState(src, auto_opts);
+        QVERIFY2(auto_res.isOk(), qPrintable(auto_res.errorMessage()));
+        QCOMPARE(auto_res.value().stats.resolvedBgColors[1], uint8_t { 7U }); // VmxHi
+        QCOMPARE(auto_res.value().stats.resolvedBgColors[2], uint8_t { 2U }); // VmxLo
+        QCOMPARE(auto_res.value().state->getGlobalColorForPen(State::PEN_MULTICOLOR1), 7);
+        QCOMPARE(auto_res.value().state->getGlobalColorForPen(State::PEN_MULTICOLOR2), 2);
+
+        vchar64::ImageConversionOptions manual_opts = auto_opts;
+        manual_opts.registerMode = vchar64::RegisterSelectionMode::kManual;
+        manual_opts.manualBgColors = { 0U, 14U, 6U, 0U }; // VmxHi = 14, VmxLo = 6
+        const vchar64::Result<vchar64::ImageConversionOutput> manual_res = vchar64::convertImageToState(src, manual_opts);
+        QVERIFY2(manual_res.isOk(), qPrintable(manual_res.errorMessage()));
+        QCOMPARE(manual_res.value().state->getGlobalColorForPen(State::PEN_MULTICOLOR1), 14);
+        QCOMPARE(manual_res.value().state->getGlobalColorForPen(State::PEN_MULTICOLOR2), 6);
+    }
+
+    // 4. Dithering (None, FloydSteinberg, Bayer2x2, Bayer4x4) + ditherStrength == 0 parity.
+    {
+        QImage grad(8, 8, QImage::Format_ARGB32);
+        for (int y = 0; y < 8; ++y) {
+            for (int x = 0; x < 8; ++x) {
+                const int v = 90 + (((y * 8) + x) / 2);
+                grad.setPixelColor(x, y, QColor(v, v, v));
+            }
+        }
+
+        vchar64::ImageConversionOptions base_opts;
+        base_opts.characterMode = State::CHARACTER_MODE_BITMAP_HIRES;
+        base_opts.foregroundColorMode = State::FOREGROUND_COLOR_GLOBAL;
+        base_opts.scaleMode = vchar64::ImageScaleMode::kOriginal;
+        base_opts.registerMode = vchar64::RegisterSelectionMode::kManual;
+        base_opts.manualBgColors = { 0U, 1U, 0U, 0U }; // White on Black
+        base_opts.ditherMode = vchar64::ImageDitherMode::kNone;
+
+        const vchar64::Result<vchar64::ImageConversionOutput> none_res = vchar64::convertImageToState(grad, base_opts);
+        QVERIFY(none_res.isOk());
+
+        for (const vchar64::ImageDitherMode mode : {
+                 vchar64::ImageDitherMode::kFloydSteinberg,
+                 vchar64::ImageDitherMode::kBayer2x2,
+                 vchar64::ImageDitherMode::kBayer4x4,
+             }) {
+            vchar64::ImageConversionOptions zero_opts = base_opts;
+            zero_opts.ditherMode = mode;
+            zero_opts.ditherStrength = 0;
+            const vchar64::Result<vchar64::ImageConversionOutput> zero_res = vchar64::convertImageToState(grad, zero_opts);
+            QVERIFY(zero_res.isOk());
+            AssertBuffersMatch(*zero_res.value().state, *none_res.value().state);
+
+            vchar64::ImageConversionOptions full_opts = base_opts;
+            full_opts.ditherMode = mode;
+            full_opts.ditherStrength = 100;
+            const vchar64::Result<vchar64::ImageConversionOutput> full_res = vchar64::convertImageToState(grad, full_opts);
+            QVERIFY(full_res.isOk());
+            bool has_mixed = false;
+            for (int row = 0; row < 8; ++row) {
+                const uint8_t b = full_res.value().state->charset()[static_cast<size_t>(row)];
+                if (b != 0x00U && b != 0xFFU) {
+                    has_mixed = true;
+                }
+            }
+            QVERIFY(has_mixed);
+        }
+    }
+
+    // 5. preserveFullCanvasMap == true: inactive cells get (alphaMatteColor << 4) | alphaMatteColor.
+    {
+        QImage src(32, 16, QImage::Format_ARGB32);
+        src.fill(Palette::getColor(1).rgba());
+        vchar64::ImageConversionOptions opts;
+        opts.characterMode = State::CHARACTER_MODE_BITMAP_HIRES;
+        opts.foregroundColorMode = State::FOREGROUND_COLOR_PER_CHAR;
+        opts.scaleMode = vchar64::ImageScaleMode::kOriginal;
+        opts.sourceCharRegion = QRect(1, 0, 2, 1);
+        opts.preserveFullCanvasMap = true;
+        opts.alphaMatteColor = 6U; // Blue
+
+        const vchar64::Result<vchar64::ImageConversionOutput> res = vchar64::convertImageToState(src, opts);
+        QVERIFY2(res.isOk(), qPrintable(res.errorMessage()));
+        const State& state = *res.value().state;
+        QCOMPARE(state.mapSize(), QSize(4, 2));
+        QCOMPARE(state.screenColorMaps()[0][0], uint8_t { 0x66U });
+        QCOMPARE(state.screenColorMaps()[0][7], uint8_t { 0x66U });
+
+        const QImage rendered = DocumentImageRenderer::renderMap(state, 0, false);
+        QCOMPARE(rendered.pixel(0, 0), Palette::getColor(6).rgba());
+        QCOMPARE(rendered.pixel(31, 15), Palette::getColor(6).rgba());
+        QCOMPARE(rendered.pixel(8, 0), Palette::getColor(1).rgba());
+    }
+}
+
+void TestImageConverter::testBitmapMulticolorConversionFull4BitCmxLoAndDoubleWide()
+{
+    // 1. convertImageToState with doubleWideSourcePixels == true (160x200 -> 40x25)
+    // and full 4-bit CmxLo (both < 8 without | 0x08U and >= 8 without truncation).
+    {
+        QImage src(8, 8, QImage::Format_ARGB32); // 2x1 cells in double-wide 4x8 native px
+        // Cell 0: $D021=0, plus 11, 14, 15 (all >= 8 -> canonical VmxHi=11, VmxLo=14, CmxLo=15).
+        // Cell 1: $D021=0, plus 1, 2, 3 (all < 8 -> canonical VmxHi=1, VmxLo=2, CmxLo=3, NO | 0x08U!).
+        for (int y = 0; y < 8; ++y) {
+            src.setPixelColor(0, y, Palette::getColor(0));
+            src.setPixelColor(1, y, Palette::getColor(11));
+            src.setPixelColor(2, y, Palette::getColor(14));
+            src.setPixelColor(3, y, Palette::getColor(15));
+
+            src.setPixelColor(4, y, Palette::getColor(0));
+            src.setPixelColor(5, y, Palette::getColor(1));
+            src.setPixelColor(6, y, Palette::getColor(2));
+            src.setPixelColor(7, y, Palette::getColor(3));
+        }
+
+        vchar64::ImageConversionOptions opts;
+        opts.characterMode = State::CHARACTER_MODE_BITMAP_MULTICOLOR;
+        opts.foregroundColorMode = State::FOREGROUND_COLOR_PER_CHAR;
+        opts.scaleMode = vchar64::ImageScaleMode::kOriginal;
+        opts.doubleWideSourcePixels = true;
+        opts.registerMode = vchar64::RegisterSelectionMode::kManual;
+        opts.manualBgColors = { 0U, 0U, 0U, 0U };
+        opts.maxChars = 1000;
+
+        const vchar64::Result<QImage> prev = vchar64::prepareSourcePreviewImage(src, opts);
+        QVERIFY(prev.isOk());
+        QCOMPARE(prev.value().size(), QSize(8, 8));
+
+        const vchar64::Result<vchar64::ImageConversionOutput> res = vchar64::convertImageToState(src, opts);
+        QVERIFY2(res.isOk(), qPrintable(res.errorMessage()));
+        const State& state = *res.value().state;
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+        QCOMPARE(state.mapSize(), QSize(2, 1));
+        QCOMPARE(state.getGlobalColorForPen(State::PEN_BACKGROUND), 0);
+
+        // Verify canonical VmxHi <= VmxLo <= CmxLo and full 4-bit CmxLo (no | 0x08U).
+        QCOMPARE(state.screenColorMaps()[0][0], uint8_t { 0xBEU }); // VmxHi=11(B), VmxLo=14(E)
+        QCOMPARE(state.colorMap()[0], uint8_t { 15U }); // CmxLo=15
+        QCOMPARE(state.screenColorMaps()[0][1], uint8_t { 0x12U }); // VmxHi=1, VmxLo=2
+        QCOMPARE(state.colorMap()[1], uint8_t { 3U }); // CmxLo=3 (NOT 3|8=11!)
+
+        // Both cells have identical canonical 00 01 10 11 bit patterns -> 1 deduplicated char!
+        QCOMPARE(res.value().stats.finalCharCount, 1);
+
+        const QImage rendered = DocumentImageRenderer::renderMap(state, 0, false);
+        QCOMPARE(rendered.size(), QSize(16, 8));
+        for (int y = 0; y < 8; ++y) {
+            QCOMPARE(rendered.pixel(0, y), Palette::getColor(0).rgba());
+            QCOMPARE(rendered.pixel(1, y), Palette::getColor(0).rgba());
+            QCOMPARE(rendered.pixel(2, y), Palette::getColor(11).rgba());
+            QCOMPARE(rendered.pixel(4, y), Palette::getColor(14).rgba());
+            QCOMPARE(rendered.pixel(6, y), Palette::getColor(15).rgba());
+
+            QCOMPARE(rendered.pixel(8, y), Palette::getColor(0).rgba());
+            QCOMPARE(rendered.pixel(10, y), Palette::getColor(1).rgba());
+            QCOMPARE(rendered.pixel(12, y), Palette::getColor(2).rgba());
+            QCOMPARE(rendered.pixel(14, y), Palette::getColor(3).rgba());
+        }
+    }
+
+    // 2. convertIndexedToState with ColorDistanceMetric::kNeighbor (must NOT trigger Text MC Koala path!).
+    {
+        vchar64::IndexedC64Image indexed;
+        indexed.width = 8;
+        indexed.height = 8;
+        indexed.doubleWidePixels = true;
+        indexed.pixels.assign(64U, 0U);
+        for (int y = 0; y < 8; ++y) {
+            indexed.pixels[static_cast<size_t>((y * 8) + 0)] = 0U;
+            indexed.pixels[static_cast<size_t>((y * 8) + 1)] = 10U;
+            indexed.pixels[static_cast<size_t>((y * 8) + 2)] = 12U;
+            indexed.pixels[static_cast<size_t>((y * 8) + 3)] = 15U;
+
+            indexed.pixels[static_cast<size_t>((y * 8) + 4)] = 0U;
+            indexed.pixels[static_cast<size_t>((y * 8) + 5)] = 2U;
+            indexed.pixels[static_cast<size_t>((y * 8) + 6)] = 4U;
+            indexed.pixels[static_cast<size_t>((y * 8) + 7)] = 6U;
+        }
+
+        vchar64::ImageConversionOptions opts;
+        opts.characterMode = State::CHARACTER_MODE_BITMAP_MULTICOLOR;
+        opts.foregroundColorMode = State::FOREGROUND_COLOR_PER_CHAR;
+        opts.colorMetric = vchar64::ColorDistanceMetric::kNeighbor;
+        opts.registerMode = vchar64::RegisterSelectionMode::kAutoMostUsed;
+        opts.maxChars = 1000;
+
+        const vchar64::Result<vchar64::ImageConversionOutput> res = vchar64::convertIndexedToState(indexed, opts);
+        QVERIFY2(res.isOk(), qPrintable(res.errorMessage()));
+        const State& state = *res.value().state;
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+        QCOMPARE(state.screenColorMaps()[0][0], uint8_t { 0xACU }); // 10, 12
+        QCOMPARE(state.colorMap()[0], uint8_t { 15U });
+        QCOMPARE(state.screenColorMaps()[0][1], uint8_t { 0x24U }); // 2, 4
+        QCOMPARE(state.colorMap()[1], uint8_t { 6U }); // Full 4-bit (< 8, no | 0x08U)
+    }
+
+    // 3. Double-wide false (320x200 display px) vs true (160x200 native px) on kFitC64Screen.
+    {
+        QImage base(32, 16, QImage::Format_ARGB32);
+        base.fill(Palette::getColor(0).rgba());
+        vchar64::ImageConversionOptions opts;
+        opts.characterMode = State::CHARACTER_MODE_BITMAP_MULTICOLOR;
+        opts.scaleMode = vchar64::ImageScaleMode::kFitC64Screen;
+        opts.doubleWideSourcePixels = true;
+        const vchar64::Result<QImage> prev_dw = vchar64::prepareSourcePreviewImage(base, opts);
+        QVERIFY(prev_dw.isOk());
+        QCOMPARE(prev_dw.value().size(), QSize(160, 200));
+
+        opts.doubleWideSourcePixels = false;
+        const vchar64::Result<QImage> prev_disp = vchar64::prepareSourcePreviewImage(base, opts);
+        QVERIFY(prev_disp.isOk());
+        QCOMPARE(prev_disp.value().size(), QSize(320, 200));
+    }
+
+    // 4. Regression check: 2-color bright cell ($D021=1 White + 15 Light Grey) must NOT
+    // inject phantom Black (0) into unused triplet slots (keeps them at bg0=1).
+    {
+        QImage bright_cell(4, 8, QImage::Format_ARGB32);
+        for (int y = 0; y < 8; ++y) {
+            bright_cell.setPixelColor(0, y, Palette::getColor(1));
+            bright_cell.setPixelColor(1, y, Palette::getColor(1));
+            bright_cell.setPixelColor(2, y, Palette::getColor(15));
+            bright_cell.setPixelColor(3, y, Palette::getColor(15));
+        }
+
+        vchar64::ImageConversionOptions opts;
+        opts.characterMode = State::CHARACTER_MODE_BITMAP_MULTICOLOR;
+        opts.foregroundColorMode = State::FOREGROUND_COLOR_PER_CHAR;
+        opts.scaleMode = vchar64::ImageScaleMode::kOriginal;
+        opts.doubleWideSourcePixels = true;
+        opts.registerMode = vchar64::RegisterSelectionMode::kManual;
+        opts.manualBgColors = { 1U, 0U, 0U, 0U }; // $D021 = White (1)
+        opts.ditherMode = vchar64::ImageDitherMode::kFloydSteinberg;
+        opts.ditherStrength = 100;
+
+        const vchar64::Result<vchar64::ImageConversionOutput> res = vchar64::convertImageToState(bright_cell, opts);
+        QVERIFY2(res.isOk(), qPrintable(res.errorMessage()));
+        const State& state = *res.value().state;
+        // Unused triplet slots stay at $D021 (1), sorted -> VmxHi=1, VmxLo=1, CmxLo=15 (no phantom 0!).
+        QCOMPARE(state.screenColorMaps()[0][0], uint8_t { 0x11U });
+        QCOMPARE(state.colorMap()[0], uint8_t { 15U });
+    }
+
+    // 5. FOREGROUND_COLOR_GLOBAL (auto and manual $D021/VmxHi/VmxLo/CmxLo).
+    {
+        QImage src(4, 8, QImage::Format_ARGB32);
+        for (int y = 0; y < 8; ++y) {
+            src.setPixelColor(0, y, Palette::getColor(0));
+            src.setPixelColor(1, y, Palette::getColor(5));
+            src.setPixelColor(2, y, Palette::getColor(10));
+            src.setPixelColor(3, y, Palette::getColor(14));
+        }
+
+        vchar64::ImageConversionOptions auto_opts;
+        auto_opts.characterMode = State::CHARACTER_MODE_BITMAP_MULTICOLOR;
+        auto_opts.foregroundColorMode = State::FOREGROUND_COLOR_GLOBAL;
+        auto_opts.scaleMode = vchar64::ImageScaleMode::kOriginal;
+        auto_opts.doubleWideSourcePixels = true;
+        auto_opts.registerMode = vchar64::RegisterSelectionMode::kManual;
+        auto_opts.manualBgColors = { 0U, 5U, 10U, 0U };
+        auto_opts.manualGlobalForeground = 14U;
+
+        const vchar64::Result<vchar64::ImageConversionOutput> manual_res = vchar64::convertImageToState(src, auto_opts);
+        QVERIFY2(manual_res.isOk(), qPrintable(manual_res.errorMessage()));
+        const State& manual_state = *manual_res.value().state;
+        QCOMPARE(manual_state.getGlobalColorForPen(State::PEN_BACKGROUND), 0);
+        QCOMPARE(manual_state.getGlobalColorForPen(State::PEN_MULTICOLOR1), 5);
+        QCOMPARE(manual_state.getGlobalColorForPen(State::PEN_MULTICOLOR2), 10);
+        QCOMPARE(manual_state.getGlobalColorForPen(State::PEN_FOREGROUND), 14);
+
+        auto_opts.registerMode = vchar64::RegisterSelectionMode::kAutoMostUsed;
+        const vchar64::Result<vchar64::ImageConversionOutput> auto_res = vchar64::convertImageToState(src, auto_opts);
+        QVERIFY2(auto_res.isOk(), qPrintable(auto_res.errorMessage()));
+        const State& auto_state = *auto_res.value().state;
+        const QImage rendered = DocumentImageRenderer::renderMap(auto_state, 0, false);
+        QCOMPARE(rendered.size(), QSize(8, 8));
+        QCOMPARE(rendered.pixel(0, 0), Palette::getColor(0).rgba());
+        QCOMPARE(rendered.pixel(2, 0), Palette::getColor(5).rgba());
+        QCOMPARE(rendered.pixel(4, 0), Palette::getColor(10).rgba());
+        QCOMPARE(rendered.pixel(6, 0), Palette::getColor(14).rgba());
+    }
+
+    // 6. FOREGROUND_COLOR_PER_TILE: two 2x2 tiles with identical geometry but distinct
+    // screen colors verify gated_screen_color keeps them separate (finalTileCount == 2) and lossless.
+    {
+        QImage src(16, 16, QImage::Format_ARGB32); // 4x2 chars in double-wide 4x8 native px -> two 2x2 tiles
+        for (int y = 0; y < 16; ++y) {
+            for (int x = 0; x < 8; ++x) {
+                const int lane = x % 4;
+                const std::array<int, 4> tile0_colors = { 0, 2, 5, 11 };
+                const std::array<int, 4> tile1_colors = { 0, 6, 10, 14 };
+                src.setPixelColor(x, y, Palette::getColor(tile0_colors[static_cast<size_t>(lane)]));
+                src.setPixelColor(x + 8, y, Palette::getColor(tile1_colors[static_cast<size_t>(lane)]));
+            }
+        }
+
+        vchar64::ImageConversionOptions opts;
+        opts.characterMode = State::CHARACTER_MODE_BITMAP_MULTICOLOR;
+        opts.foregroundColorMode = State::FOREGROUND_COLOR_PER_TILE;
+        opts.tileSize = QSize(2, 2);
+        opts.scaleMode = vchar64::ImageScaleMode::kOriginal;
+        opts.doubleWideSourcePixels = true;
+        opts.registerMode = vchar64::RegisterSelectionMode::kManual;
+        opts.manualBgColors = { 0U, 0U, 0U, 0U };
+
+        const vchar64::Result<vchar64::ImageConversionOutput> res = vchar64::convertImageToState(src, opts);
+        QVERIFY2(res.isOk(), qPrintable(res.errorMessage()));
+        const State& state = *res.value().state;
+        QCOMPARE(state.mapSize(), QSize(2, 1));
+        QCOMPARE(res.value().stats.finalTileCount, 2);
+        QCOMPARE(state.getScreenColorForTile(0), uint8_t { 0x25U });
+        QCOMPARE(state.getColorForPen(State::PEN_FOREGROUND, 0), 11);
+        QCOMPARE(state.getScreenColorForTile(1), uint8_t { 0x6AU });
+        QCOMPARE(state.getColorForPen(State::PEN_FOREGROUND, 1), 14);
+
+        const QImage rendered = DocumentImageRenderer::renderMap(state, 0, false);
+        QCOMPARE(rendered.size(), QSize(32, 16));
+        for (int y = 0; y < 16; ++y) {
+            QCOMPARE(rendered.pixel(0, y), Palette::getColor(0).rgba());
+            QCOMPARE(rendered.pixel(2, y), Palette::getColor(2).rgba());
+            QCOMPARE(rendered.pixel(4, y), Palette::getColor(5).rgba());
+            QCOMPARE(rendered.pixel(6, y), Palette::getColor(11).rgba());
+
+            QCOMPARE(rendered.pixel(16, y), Palette::getColor(0).rgba());
+            QCOMPARE(rendered.pixel(18, y), Palette::getColor(6).rgba());
+            QCOMPARE(rendered.pixel(20, y), Palette::getColor(10).rgba());
+            QCOMPARE(rendered.pixel(22, y), Palette::getColor(14).rgba());
+        }
+    }
+}
+
+void TestImageConverter::testBitmapFullScreen1000CellsForceFitAndRepoFixtures()
+{
+    const auto load_fixture = [](const QString& filename) -> QImage {
+        const QString full_path = QStringLiteral(SOURCE_DIR "/tests/") + filename;
+        QImageReader reader(full_path);
+        reader.setAutoTransform(true);
+        return reader.read();
+    };
+
+    // 1. Lossless full-screen 40x25 (1,000 distinct 8x8 cells) in Bitmap Hi-Res.
+    {
+        const QImage full_1000 = MakeSolidBlockPatternImage(40, 25, 8, 8);
+        vchar64::ImageConversionOptions opts;
+        opts.characterMode = State::CHARACTER_MODE_BITMAP_HIRES;
+        opts.foregroundColorMode = State::FOREGROUND_COLOR_PER_CHAR;
+        opts.scaleMode = vchar64::ImageScaleMode::kOriginal;
+        opts.maxChars = 1000;
+
+        const vchar64::Result<vchar64::ImageConversionOutput> res = vchar64::convertImageToState(full_1000, opts);
+        QVERIFY2(res.isOk(), qPrintable(res.errorMessage()));
+        const State& state = *res.value().state;
+        QCOMPARE(res.value().stats.finalCharCount, 1000);
+        QCOMPARE(res.value().stats.finalTileCount, 1000);
+        QVERIFY(!res.value().stats.exceededCharLimit);
+        QVERIFY(!res.value().stats.exceededTileLimit);
+        QCOMPARE(state.activeCharCount(), 1000);
+        QCOMPARE(state.charset().size(), size_t { 8000U });
+        QCOMPARE(state.tileTable().size(), size_t { 1000U });
+        QCOMPARE(state.tileTable()[999], uint16_t { 999U });
+
+        // Force-fit down to 64 chars in Bitmap Hi-Res.
+        opts.maxChars = 64;
+        opts.forceFitCharLimit = true;
+        const vchar64::Result<vchar64::ImageConversionOutput> fit_res = vchar64::convertImageToState(full_1000, opts);
+        QVERIFY2(fit_res.isOk(), qPrintable(fit_res.errorMessage()));
+        QVERIFY(!fit_res.value().stats.exceededCharLimit);
+        QCOMPARE(fit_res.value().stats.finalCharCount, 64);
+        QCOMPARE(fit_res.value().stats.mergedCharsCount, 936);
+        QCOMPARE(DocumentImageRenderer::renderMap(*fit_res.value().state, 0, false).size(), QSize(320, 200));
+    }
+
+    // 2. Repository fixtures (test_photo_dither_gradient.jpg & test_amiga_ocs_copper_320x200.png)
+    // in both Bitmap Hi-Res and Bitmap Multicolor: lossless <= 1,000 chars and force-fit <= 256.
+    for (const QString& fixture_name : {
+             QStringLiteral("test_photo_dither_gradient.jpg"),
+             QStringLiteral("test_amiga_ocs_copper_320x200.png"),
+         }) {
+        const QImage img = load_fixture(fixture_name);
+        QVERIFY(!img.isNull());
+
+        for (const State::CharacterMode mode : {
+                 State::CHARACTER_MODE_BITMAP_HIRES,
+                 State::CHARACTER_MODE_BITMAP_MULTICOLOR,
+             }) {
+            vchar64::ImageConversionOptions opts;
+            opts.characterMode = mode;
+            opts.foregroundColorMode = State::FOREGROUND_COLOR_PER_CHAR;
+            opts.scaleMode = vchar64::ImageScaleMode::kFitC64Screen;
+            opts.ditherMode = vchar64::ImageDitherMode::kFloydSteinberg;
+            opts.ditherStrength = 80;
+            opts.maxChars = 1000;
+            opts.forceFitCharLimit = false;
+
+            const vchar64::Result<vchar64::ImageConversionOutput> full_res = vchar64::convertImageToState(
+                img, opts, fixture_name);
+            QVERIFY2(full_res.isOk(), qPrintable(full_res.errorMessage()));
+            QVERIFY(!full_res.value().stats.exceededCharLimit);
+            QVERIFY(!full_res.value().stats.exceededTileLimit);
+            QVERIFY(full_res.value().stats.finalCharCount <= 1000);
+            const QImage rendered = DocumentImageRenderer::renderMap(*full_res.value().state, 0, false);
+            QCOMPARE(rendered.size(), QSize(320, 200));
+
+            // Also verify opt-in forceFitCharLimit down to 256 chars works cleanly.
+            opts.maxChars = 256;
+            opts.forceFitCharLimit = true;
+            const vchar64::Result<vchar64::ImageConversionOutput> fit_res = vchar64::convertImageToState(
+                img, opts, fixture_name);
+            QVERIFY2(fit_res.isOk(), qPrintable(fit_res.errorMessage()));
+            QVERIFY(!fit_res.value().stats.exceededCharLimit);
+            QVERIFY(fit_res.value().stats.finalCharCount <= 256);
+        }
+    }
+
+    // 3. Bitmap forceFitTileLimit (> 4,096 unique tiles) exercises RenderTilePixels()
+    // in Bitmap Hi-Res and Bitmap Multicolor and verifies both overflow gating and fast fitting.
+    for (const State::CharacterMode mode : {
+             State::CHARACTER_MODE_BITMAP_HIRES,
+             State::CHARACTER_MODE_BITMAP_MULTICOLOR,
+         }) {
+        const bool is_bmc = (mode == State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+        const int cell_w = is_bmc ? 4 : 8;
+        constexpr int kCols = 65;
+        constexpr int kRows = 64; // 65 * 64 = 4,160 (> 4,096)
+        QImage tile_grid(kCols * cell_w, kRows * 8, QImage::Format_ARGB32);
+        tile_grid.fill(Palette::getColor(0).rgba());
+
+        // Construct 4,160 unique (glyph_pattern, screen_color) tiles using 40 distinct
+        // 1-row patterns x 105 canonical color pairs so unique_tile_count == 4,160 > 4,096.
+        for (int cy = 0; cy < kRows; ++cy) {
+            for (int cx = 0; cx < kCols; ++cx) {
+                const int idx = (cy * kCols) + cx;
+                const int pattern = (idx % 40) + 1;
+                const int color_pair_idx = idx / 40; // 0..103 (< 105 pairs for c0 in 1..14, c1 in c0+1..15)
+                int c0 = 1;
+                int c1 = 2;
+                int rem = color_pair_idx;
+                for (int a = 1; a < 15; ++a) {
+                    const int span = 15 - a;
+                    if (rem < span) {
+                        c0 = a;
+                        c1 = a + 1 + rem;
+                        break;
+                    }
+                    rem -= span;
+                }
+                const QRgb rgb0 = Palette::getColor(c0).rgba();
+                const QRgb rgb1 = Palette::getColor(c1).rgba();
+                for (int ly = 0; ly < 8; ++ly) {
+                    QRgb* const line = static_cast<QRgb*>(static_cast<void*>(tile_grid.scanLine((cy * 8) + ly)));
+                    for (int lx = 0; lx < cell_w; ++lx) {
+                        const bool use_c1 = (ly == 0)
+                            ? (((pattern >> lx) & 1) != 0)
+                            : ((ly == 1) && (((pattern >> (lx + 2)) & 1) != 0));
+                        line[(cx * cell_w) + lx] = use_c1 ? rgb1 : rgb0;
+                    }
+                }
+            }
+        }
+
+        vchar64::ImageConversionOptions tile_opts;
+        tile_opts.characterMode = mode;
+        tile_opts.foregroundColorMode = State::FOREGROUND_COLOR_PER_TILE;
+        tile_opts.scaleMode = vchar64::ImageScaleMode::kOriginal;
+        tile_opts.doubleWideSourcePixels = is_bmc;
+        tile_opts.registerMode = vchar64::RegisterSelectionMode::kManual;
+        tile_opts.manualBgColors = { 0U, 0U, 0U, 0U };
+        tile_opts.maxChars = State::kMaxBitmapChars;
+        tile_opts.deduplicateChars = true;
+        tile_opts.deduplicateTiles = true;
+        tile_opts.forceFitTileLimit = false;
+
+        const vchar64::Result<vchar64::ImageConversionOutput> over_res = vchar64::convertImageToState(tile_grid, tile_opts);
+        QVERIFY2(over_res.isOk(), qPrintable(over_res.errorMessage()));
+        QVERIFY(over_res.value().stats.exceededTileLimit);
+        QVERIFY(over_res.value().stats.uniqueTilesBeforeMerge > State::kMaxBitmapTiles);
+        QCOMPARE(over_res.value().stats.finalTileCount, State::kMaxBitmapTiles);
+
+        tile_opts.forceFitTileLimit = true;
+        const vchar64::Result<vchar64::ImageConversionOutput> fit_res = vchar64::convertImageToState(tile_grid, tile_opts);
+        QVERIFY2(fit_res.isOk(), qPrintable(fit_res.errorMessage()));
+        QVERIFY(!fit_res.value().stats.exceededTileLimit);
+        QVERIFY(fit_res.value().stats.finalTileCount <= State::kMaxBitmapTiles);
+        QVERIFY(fit_res.value().stats.mergedTilesCount > 0);
+        const QImage rendered = DocumentImageRenderer::renderMap(*fit_res.value().state, 0, false);
+        QCOMPARE(rendered.size(), QSize(kCols * 8, kRows * 8));
     }
 }
 

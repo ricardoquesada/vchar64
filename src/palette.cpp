@@ -172,9 +172,12 @@ const QColor& Palette::getColorForPen(const State* state, int pen)
         const int tile_index = state->getTileIndex();
         color_index = state->getColorForPen(clamped_pen, tile_index);
 
-        // In VIC-II multicolor character mode, foreground Color RAM bit 3 selects
+        // In VIC-II multicolor character mode (text), foreground Color RAM bit 3 selects
         // multicolor mode while bits 0..2 select the displayed foreground color (0..7).
-        if (clamped_pen == State::PEN_FOREGROUND && state->shouldBeDisplayedInMulticolor2(tile_index)) {
+        // Bitmap Multicolor uses full 4-bit CmxLo (0..15).
+        if (clamped_pen == State::PEN_FOREGROUND
+            && state->isMulticolorMode()
+            && state->shouldBeDisplayedInMulticolor2(tile_index)) {
             color_index = static_cast<int>(static_cast<unsigned int>(color_index) & 0x07U);
         }
     }

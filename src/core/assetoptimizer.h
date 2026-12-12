@@ -21,7 +21,7 @@ limitations under the License.
  * Provides a 5-stage deterministic dry-run and execution planner
  * (`Unused Tiles -> Duplicate Tiles -> Unused Chars -> Duplicate Chars -> Sort Tiles`)
  * that preserves all project map pixels losslessly under VIC-II Hi-Res, Multicolor,
- * and Extended Color hardware rules.
+ * Extended Color, Bitmap Hi-Res, and Bitmap Multicolor hardware rules.
  */
 
 #pragma once
@@ -89,7 +89,7 @@ struct AssetOptimizationPlan {
  * @return Row-major character index table, or empty if `newProps.layoutMode != State::TILE_LAYOUT_ARBITRARY`
  *     or `newProps.size` has non-positive dimensions.
  */
-[[nodiscard]] std::vector<uint8_t> materializeArbitraryTileTable(
+[[nodiscard]] std::vector<uint16_t> materializeArbitraryTileTable(
     const State& state,
     const State::TileProperties& newProps);
 

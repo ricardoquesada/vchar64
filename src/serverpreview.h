@@ -52,7 +52,9 @@ QT_END_NAMESPACE
  * Enforces Contiki's 1,400-byte uIP receive window via 2-byte `TYPE_PING` /
  * `TYPE_PONG` barriers, splits `TYPE_SET_CHARS` transfers into `<= 128`-glyph
  * packets, and bounds queued delta memory to `256 KiB` under stalled-modem
- * backpressure by coalescing into `_fullSyncPending`.
+ * backpressure by coalescing into `_fullSyncPending`. Because `vchar64d`
+ * supports C64 text modes only, Bitmap modes (`CHARACTER_MODE_BITMAP_HIRES` /
+ * `CHARACTER_MODE_BITMAP_MULTICOLOR`) are safely treated as guarded no-ops.
  */
 class ServerPreview : public ILivePreviewSink {
     Q_OBJECT
@@ -98,7 +100,7 @@ public slots:
     void bytesUpdated(int pos, int count);
     void tileUpdated(int tileIndex);
     void colorPropertiesUpdated(int pen);
-    /** @brief Sends VIC-II `$D011`/`$D016` mode pokes in hardware-safe order on character mode changes. */
+    /** @brief Sends VIC-II `$D011`/`$D016` mode pokes in hardware-safe order on text mode changes (clears queues as a guarded no-op in Bitmap modes). */
     void characterModeUpdated(State::CharacterMode mode);
     void multicolorModeUpdated(bool toggled);
     void tilePropertiesUpdated();

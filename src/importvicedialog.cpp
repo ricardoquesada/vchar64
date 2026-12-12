@@ -148,8 +148,7 @@ bool ImportVICEDialog::validateVICEFile(const QString& filepath)
     _vicColorsBackup[2] = static_cast<uint8_t>(vic_registers[0x23U] & 0x0FU);
     _vicColorsBackup[3] = static_cast<uint8_t>(vic_registers[0x24U] & 0x0FU);
 
-    State::TileColorsBuffer default_colors { };
-    default_colors.fill(State::TILE_COLORS_DEFAULT);
+    State::TileColorsBuffer default_colors = State::makeDefaultTileColorsBuffer();
     _previewState->setTileColorsDirect(default_colors.data(), default_colors.size());
 
     const int old_charset = ui->spinBoxCharset->value();

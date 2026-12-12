@@ -401,30 +401,65 @@ vchar64::Result<qint64> StateExport::saveVChar64(
     const State::TileProperties tile_props = state.tileProperties();
     const bool is_arbitrary = (tile_props.layoutMode == State::TILE_LAYOUT_ARBITRARY);
     const int num_tiles = state.maxTiles();
+    const int active_chars = state.activeCharCount();
+    const int max_allowed_tiles = state.maxAllowedTiles();
     if (tile_props.size.width() < 1 || tile_props.size.width() > State::MAX_TILE_WIDTH
         || tile_props.size.height() < 1 || tile_props.size.height() > State::MAX_TILE_HEIGHT
-        || num_tiles < 1 || num_tiles > State::kMaxArbitraryTiles) {
+        || num_tiles < 1 || num_tiles > max_allowed_tiles
+        || active_chars < 1 || active_chars > state.maxChars()) {
         return vchar64::Result<qint64>::err(
             vchar64::ErrorCode::InvalidDimensions,
-            QStringLiteral("Tile properties out of exportable VChar64 range"));
+            QStringLiteral("Tile properties or charset size out of exportable VChar64 range"));
     }
 
-    const std::vector<uint8_t>& tile_table = state.tileTable();
-    const size_t expected_table_bytes = is_arbitrary
+    const State::CharsetBuffer& charset_buf = state.charset();
+    if (charset_buf.size() != static_cast<size_t>(active_chars) * 8U) {
+        return vchar64::Result<qint64>::err(
+            vchar64::ErrorCode::InvalidDimensions,
+            QStringLiteral("Charset buffer length does not match active character count"));
+    }
+
+    const std::vector<State::ScreenColorMapBuffer>& screen_color_maps = state.screenColorMaps();
+    if (!screen_color_maps.empty()) {
+        if (screen_color_maps.size() != maps.size()) {
+            return vchar64::Result<qint64>::err(
+                vchar64::ErrorCode::InvalidDimensions,
+                QStringLiteral("Screen-color map count does not match project map count"));
+        }
+        for (size_t i = 0U; i < screen_color_maps.size(); ++i) {
+            if (static_cast<uint64_t>(screen_color_maps[i].size()) != expected_map_bytes) {
+                return vchar64::Result<qint64>::err(
+                    vchar64::ErrorCode::InvalidDimensions,
+                    QStringLiteral("Screen-color map buffer length does not match project map dimensions"));
+            }
+        }
+    }
+
+    const std::vector<uint16_t>& tile_table = state.tileTable();
+    const size_t expected_table_entries = is_arbitrary
         ? (static_cast<size_t>(num_tiles)
               * static_cast<size_t>(tile_props.size.width())
               * static_cast<size_t>(tile_props.size.height()))
         : 0U;
-    if (is_arbitrary && tile_table.size() != expected_table_bytes) {
+    if (is_arbitrary && tile_table.size() != expected_table_entries) {
         return vchar64::Result<qint64>::err(
             vchar64::ErrorCode::InvalidDimensions,
             QStringLiteral("Arbitrary tile table length does not match tile properties"));
     }
 
-    const uint8_t map_cell_width = (is_arbitrary && num_tiles > 256) ? 2U : 1U;
+    const State::ExportProperties export_props = state.exportProperties();
+    const bool needs_v6 = state.isBitmapMode()
+        || active_chars > 256
+        || !screen_color_maps.empty()
+        || ((export_props.features & State::EXPORT_FEATURE_SCREEN_COLORS) != 0U);
+    const uint8_t target_version = needs_v6 ? 6U : 5U;
+    const uint8_t map_cell_width = (num_tiles > 256) ? 2U : 1U;
+    const uint8_t tile_table_cell_width = (target_version >= 6U && active_chars > 256) ? 2U : 1U;
+    const bool has_screen_colors = (target_version >= 6U)
+        && (state.isBitmapMode() || !screen_color_maps.empty());
     const uint16_t colors_count = is_arbitrary
         ? static_cast<uint16_t>(num_tiles)
-        : static_cast<uint16_t>(State::kLegacyTileColorsCount);
+        : static_cast<uint16_t>(std::max(State::kLegacyTileColorsCount, num_tiles));
 
     QSaveFile save_file(filename);
     if (!save_file.open(QIODevice::WriteOnly)) {
@@ -435,19 +470,18 @@ vchar64::Result<qint64> StateExport::saveVChar64(
     }
 
     // Value-initialize to guarantee zero uninitialized stack-padding leaks.
-    // Save all projects unconditionally as extended v5 (32-byte VChar64Header +
-    // 16-byte VChar64V5ExtHeader).
+    // Emit v5 for standard Text/ECM projects and v6 when Bitmap modes, >256 chars,
+    // or Screen RAM color planes are present.
     StateImport::VChar64Header header { };
     std::memcpy(header.id, "VChar", 5);
-    header.version = 5U;
+    header.version = target_version;
 
     for (int pen = 0; pen < 4; ++pen) {
         header.colors[pen] = static_cast<uint8_t>(
             static_cast<unsigned int>(state.getGlobalColorForPen(pen)) & 0x0FU);
     }
 
-    header.num_chars = qToLittleEndian<quint16>(
-        static_cast<quint16>(State::CHAR_BUFFER_SIZE / 8));
+    header.num_chars = qToLittleEndian<quint16>(static_cast<quint16>(active_chars));
 
     header.tile_width = static_cast<uint8_t>(tile_props.size.width());
     header.tile_height = static_cast<uint8_t>(tile_props.size.height());
@@ -457,12 +491,13 @@ vchar64::Result<qint64> StateExport::saveVChar64(
     header.map_width = qToLittleEndian<quint16>(static_cast<quint16>(map_dims.width()));
     header.map_height = qToLittleEndian<quint16>(static_cast<quint16>(map_dims.height()));
 
-    const State::ExportProperties export_props = state.exportProperties();
     header.address_charset = qToLittleEndian<quint16>(export_props.addresses[0]);
     header.address_map = qToLittleEndian<quint16>(export_props.addresses[1]);
     header.address_attribs = qToLittleEndian<quint16>(export_props.addresses[2]);
-    header.export_features = static_cast<uint8_t>(
-        export_props.features & State::EXPORT_FEATURE_VALID_MASK);
+    const uint8_t valid_feature_mask = (target_version >= 6U)
+        ? static_cast<uint8_t>(State::EXPORT_FEATURE_V6_VALID_MASK)
+        : static_cast<uint8_t>(State::EXPORT_FEATURE_V5_VALID_MASK);
+    header.export_features = static_cast<uint8_t>(export_props.features & valid_feature_mask);
     header.export_format = static_cast<uint8_t>(export_props.format);
     header.keyboard_mapping = static_cast<uint8_t>(state.getKeyboardMapping());
     header.bg_color_3 = static_cast<uint8_t>(
@@ -476,11 +511,16 @@ vchar64::Result<qint64> StateExport::saveVChar64(
     ext_header.colors_count = qToLittleEndian<quint16>(colors_count);
     ext_header.address_tiles = qToLittleEndian<quint16>(export_props.addresses[3]);
     ext_header.map_export_width = static_cast<uint8_t>(export_props.mapWidth);
+    if (target_version >= 6U) {
+        ext_header.reserved[0] = tile_table_cell_width;
+        ext_header.reserved[1] = has_screen_colors ? 1U : 0U;
+        qToLittleEndian<quint16>(export_props.addresses[4], &ext_header.reserved[2]);
+    }
 
-    const State::CharsetBuffer& charset_buf = state.charset();
     const State::TileColorsBuffer& colors_buf = state.tileColors();
-    std::vector<uint8_t> masked_tile_colors(static_cast<size_t>(colors_count), 0U);
-    for (size_t i = 0U; i < masked_tile_colors.size(); ++i) {
+    std::vector<uint8_t> masked_tile_colors(static_cast<size_t>(colors_count), State::TILE_COLORS_DEFAULT);
+    const size_t color_copy_count = std::min(masked_tile_colors.size(), colors_buf.size());
+    for (size_t i = 0U; i < color_copy_count; ++i) {
         masked_tile_colors[i] = static_cast<uint8_t>(colors_buf[i] & 0x0FU);
     }
 
@@ -488,8 +528,16 @@ vchar64::Result<qint64> StateExport::saveVChar64(
         && WriteAllBytes(save_file, &ext_header, sizeof(ext_header))
         && WriteAllBytes(save_file, charset_buf.data(), charset_buf.size())
         && WriteAllBytes(save_file, masked_tile_colors.data(), masked_tile_colors.size());
-    if (write_ok && expected_table_bytes > 0U) {
-        write_ok = WriteAllBytes(save_file, tile_table.data(), expected_table_bytes);
+    if (write_ok && expected_table_entries > 0U) {
+        if (tile_table_cell_width == 2U) {
+            write_ok = WriteLittleEndianWords(save_file, tile_table.data(), expected_table_entries);
+        } else {
+            std::vector<uint8_t> narrow_table(expected_table_entries, 0U);
+            for (size_t i = 0U; i < expected_table_entries; ++i) {
+                narrow_table[i] = static_cast<uint8_t>(tile_table[i] & 0xFFU);
+            }
+            write_ok = WriteAllBytes(save_file, narrow_table.data(), expected_table_entries);
+        }
     }
     if (write_ok) {
         if (map_cell_width == 2U) {
@@ -540,6 +588,38 @@ vchar64::Result<qint64> StateExport::saveVChar64(
             }
         }
     }
+    if (write_ok && has_screen_colors) {
+        const State::TileScreenColorsBuffer& tile_screen_colors = state.tileScreenColors();
+        std::vector<uint8_t> staged_tile_screen_colors(
+            static_cast<size_t>(colors_count),
+            State::kDefaultScreenColor);
+        const size_t screen_copy_count = std::min(staged_tile_screen_colors.size(), tile_screen_colors.size());
+        std::copy_n(tile_screen_colors.begin(), screen_copy_count, staged_tile_screen_colors.begin());
+        write_ok = WriteAllBytes(
+            save_file,
+            staged_tile_screen_colors.data(),
+            staged_tile_screen_colors.size());
+        if (write_ok) {
+            if (!screen_color_maps.empty()) {
+                for (const State::ScreenColorMapBuffer& screen_buf : screen_color_maps) {
+                    if (!WriteAllBytes(save_file, screen_buf.data(), screen_buf.size())) {
+                        write_ok = false;
+                        break;
+                    }
+                }
+            } else {
+                const std::vector<uint8_t> default_screen_plane(
+                    static_cast<size_t>(expected_map_bytes),
+                    State::kDefaultScreenColor);
+                for (size_t i = 0U; i < maps.size(); ++i) {
+                    if (!WriteAllBytes(save_file, default_screen_plane.data(), default_screen_plane.size())) {
+                        write_ok = false;
+                        break;
+                    }
+                }
+            }
+        }
+    }
 
     if (!write_ok) {
         const QString error_message = save_file.errorString();
@@ -549,12 +629,18 @@ vchar64::Result<qint64> StateExport::saveVChar64(
             QStringLiteral("Failed while writing '%1': %2").arg(filename, error_message));
     }
 
+    const uint64_t tile_table_bytes = static_cast<uint64_t>(expected_table_entries)
+        * static_cast<uint64_t>(tile_table_cell_width);
+    const uint64_t screen_colors_bytes = has_screen_colors
+        ? (static_cast<uint64_t>(colors_count) + total_map_bytes)
+        : 0ULL;
     const uint64_t total_written = static_cast<uint64_t>(sizeof(header))
         + static_cast<uint64_t>(sizeof(ext_header))
         + static_cast<uint64_t>(charset_buf.size())
         + static_cast<uint64_t>(colors_count)
-        + static_cast<uint64_t>(expected_table_bytes)
-        + (static_cast<uint64_t>(map_cell_width) + 1ULL) * total_map_bytes;
+        + tile_table_bytes
+        + (static_cast<uint64_t>(map_cell_width) + 1ULL) * total_map_bytes
+        + screen_colors_bytes;
     const qint64 total_bytes = static_cast<qint64>(total_written);
 
     if (!save_file.commit()) {
