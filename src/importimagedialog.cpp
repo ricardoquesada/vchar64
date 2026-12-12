@@ -60,6 +60,7 @@ namespace {
 
 constexpr int kConversionDebounceMs = 40;
 constexpr int kCharPixelDimension = 8;
+constexpr int kDefaultBitmapMaxChars = 1000;
 
 // Maps UI combo box indices onto domain enums.
 [[nodiscard]] State::CharacterMode CharacterModeForIndex(int index) noexcept
@@ -69,6 +70,10 @@ constexpr int kCharPixelDimension = 8;
         return State::CHARACTER_MODE_HIRES;
     case 2:
         return State::CHARACTER_MODE_EXTENDED_COLOR;
+    case 3:
+        return State::CHARACTER_MODE_BITMAP_HIRES;
+    case 4:
+        return State::CHARACTER_MODE_BITMAP_MULTICOLOR;
     default:
         return State::CHARACTER_MODE_MULTICOLOR;
     }
@@ -134,6 +139,19 @@ constexpr int kCharPixelDimension = 8;
     default:
         return vchar64::RegisterSelectionMode::kAutoMostUsed;
     }
+}
+
+// Returns the maximum physical glyph budget for a VIC-II character mode
+// (64 in ECM, 4,096 in Bitmap modes, 256 in Text Hi-Res/Multicolor).
+[[nodiscard]] int MaxCharsForMode(State::CharacterMode char_mode) noexcept
+{
+    if (char_mode == State::CHARACTER_MODE_EXTENDED_COLOR) {
+        return State::ECM_CHAR_COUNT;
+    }
+    if (State::isBitmapMode(char_mode)) {
+        return State::kMaxBitmapChars;
+    }
+    return 256;
 }
 
 // Updates a ColorRectWidget swatch index and reapplies the pointing-hand cursor
@@ -609,32 +627,41 @@ void ImportImageDialog::updateControlStates()
     const vchar64::ImageScaleMode scale_mode = ScaleModeForIndex(ui->comboScaleMode->currentIndex());
     const vchar64::ImageDitherMode dither_mode = DitherModeForIndex(ui->comboDitherMode->currentIndex());
 
-    const bool is_mc = (char_mode == State::CHARACTER_MODE_MULTICOLOR);
+    const bool is_text_mc = (char_mode == State::CHARACTER_MODE_MULTICOLOR);
     const bool is_ecm = (char_mode == State::CHARACTER_MODE_EXTENDED_COLOR);
+    const bool is_bitmap_hr = (char_mode == State::CHARACTER_MODE_BITMAP_HIRES);
+    const bool is_bitmap_mc = (char_mode == State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+    const bool is_bitmap = is_bitmap_hr || is_bitmap_mc;
+    const bool is_mc_geometry = is_text_mc || is_bitmap_mc;
     const bool is_global_fg = (fg_mode == State::FOREGROUND_COLOR_GLOBAL);
 
     ui->spinCustomCharsW->setEnabled(scale_mode == vchar64::ImageScaleMode::kCustomChars);
     ui->spinCustomCharsH->setEnabled(scale_mode == vchar64::ImageScaleMode::kCustomChars);
-    ui->checkBoxDoubleWideMc->setEnabled(is_mc && scale_mode == vchar64::ImageScaleMode::kOriginal);
+    ui->checkBoxDoubleWideMc->setEnabled(is_mc_geometry && scale_mode == vchar64::ImageScaleMode::kOriginal);
 
     const bool dither_enabled = (dither_mode != vchar64::ImageDitherMode::kNone);
     ui->sliderDitherStrength->setEnabled(dither_enabled);
     ui->spinDitherStrength->setEnabled(dither_enabled);
 
-    ui->widgetD021->setEnabled(true);
-    ui->widgetD022->setEnabled(is_mc || is_ecm);
-    ui->widgetD023->setEnabled(is_mc || is_ecm);
+    ui->widgetD021->setEnabled(!is_bitmap_hr);
+    ui->widgetD022->setEnabled(is_text_mc || is_ecm || (is_bitmap && is_global_fg));
+    ui->widgetD023->setEnabled(is_text_mc || is_ecm || (is_bitmap && is_global_fg));
     ui->widgetD024->setEnabled(is_ecm);
-    ui->widgetGlobalFg->setEnabled(is_global_fg);
+    ui->widgetGlobalFg->setEnabled(is_global_fg && !is_bitmap_hr);
     ui->widgetAlphaMatte->setEnabled(true);
 
-    // Clamp spinMaxChars to ECM's 64-char hardware limit (or 256 in Hi-Res/MC), preserving "at max".
-    const int new_max_chars = is_ecm ? State::ECM_CHAR_COUNT : 256;
+    // Update spinMaxChars ceiling (64 in ECM, 4,096 in Bitmap, 256 in Text HR/MC).
+    // Entering a Bitmap mode from <= 256 defaults to 1,000 (full 40x25 C64 bitmap screen).
+    const int new_max_chars = MaxCharsForMode(char_mode);
     if (ui->spinMaxChars->maximum() != new_max_chars) {
         const QSignalBlocker block_max(ui->spinMaxChars);
-        const bool was_at_max = (ui->spinMaxChars->value() == ui->spinMaxChars->maximum());
+        const int previous_max = ui->spinMaxChars->maximum();
+        const int previous_val = ui->spinMaxChars->value();
+        const bool was_at_max = (previous_val == previous_max);
         ui->spinMaxChars->setMaximum(new_max_chars);
-        if (was_at_max) {
+        if (is_bitmap && previous_val <= 256) {
+            ui->spinMaxChars->setValue(kDefaultBitmapMaxChars);
+        } else if (was_at_max) {
             ui->spinMaxChars->setValue(new_max_chars);
         }
     }
@@ -645,6 +672,8 @@ void ImportImageDialog::updateControlStates()
 
     const bool dedup_tiles = ui->checkBoxDedupTiles->isChecked();
     ui->checkBoxForceFitTiles->setEnabled(dedup_tiles);
+    ui->checkBoxForceFitTiles->setText(
+        tr("Force fit <= %1 tiles").arg(State::maxAllowedTiles(char_mode)));
 
     ui->pushButtonClearSelection->setEnabled(!_selectedCharRegion.isEmpty());
     updateSwatchDisplay();
@@ -652,7 +681,7 @@ void ImportImageDialog::updateControlStates()
 
 void ImportImageDialog::updateSwatchDisplay()
 {
-    const bool is_mc = (CharacterModeForIndex(ui->comboCharacterMode->currentIndex())
+    const bool is_text_mc = (CharacterModeForIndex(ui->comboCharacterMode->currentIndex())
         == State::CHARACTER_MODE_MULTICOLOR);
     const bool use_resolved = (_imageLoaded
         && _output.state != nullptr
@@ -664,7 +693,7 @@ void ImportImageDialog::updateSwatchDisplay()
     const uint8_t raw_global_fg = use_resolved
         ? _output.stats.resolvedGlobalForeground
         : _manualGlobalFg;
-    const uint8_t display_global_fg = is_mc
+    const uint8_t display_global_fg = is_text_mc
         ? static_cast<uint8_t>(raw_global_fg & 0x07U)
         : static_cast<uint8_t>(raw_global_fg & 0x0FU);
 
@@ -678,16 +707,16 @@ void ImportImageDialog::updateSwatchDisplay()
 
 void ImportImageDialog::updateStatsDisplay()
 {
-    const bool is_ecm = (CharacterModeForIndex(ui->comboCharacterMode->currentIndex())
-        == State::CHARACTER_MODE_EXTENDED_COLOR);
+    const State::CharacterMode char_mode = CharacterModeForIndex(ui->comboCharacterMode->currentIndex());
     const int fallback_limit = std::clamp(
         ui->spinMaxChars->value(),
         1,
-        is_ecm ? State::ECM_CHAR_COUNT : 256);
+        MaxCharsForMode(char_mode));
+    const int max_tiles = State::maxAllowedTiles(char_mode);
 
     if (!_imageLoaded || _output.state == nullptr) {
         ui->labelCharStats->setText(tr("Chars: 0 / %1 (0 merged)").arg(fallback_limit));
-        ui->labelTileStats->setText(tr("Tiles: 0 / 1,024 (0 merged)"));
+        ui->labelTileStats->setText(tr("Tiles: 0 / %1 (0 merged)").arg(max_tiles));
         ui->labelWarning->setStyleSheet(QString());
         ui->labelWarning->setText(QString());
         ui->pushButtonImport->setEnabled(false);
@@ -701,18 +730,20 @@ void ImportImageDialog::updateStatsDisplay()
             .arg(stats.charLimit)
             .arg(stats.mergedCharsCount));
     ui->labelTileStats->setText(
-        tr("Tiles: %1 / 1,024 (%2 merged)")
+        tr("Tiles: %1 / %2 (%3 merged)")
             .arg(stats.finalTileCount)
+            .arg(max_tiles)
             .arg(stats.mergedTilesCount));
 
     if (stats.exceededCharLimit || stats.exceededTileLimit) {
         ui->labelWarning->setStyleSheet(QStringLiteral("QLabel { color: red; }"));
         if (stats.exceededCharLimit && stats.exceededTileLimit) {
             ui->labelWarning->setText(
-                tr("Exceeded character (%1 / %2) and tile (%3 / 1,024) limits. Enable Force fit or crop a smaller region.")
+                tr("Exceeded character (%1 / %2) and tile (%3 / %4) limits. Enable Force fit or crop a smaller region.")
                     .arg(stats.uniqueCharsBeforeMerge)
                     .arg(stats.charLimit)
-                    .arg(stats.uniqueTilesBeforeMerge));
+                    .arg(stats.uniqueTilesBeforeMerge)
+                    .arg(max_tiles));
         } else if (stats.exceededCharLimit) {
             ui->labelWarning->setText(
                 tr("Exceeded character limit (%1 / %2). Enable Force fit <= Limit or crop a smaller region.")
@@ -720,8 +751,9 @@ void ImportImageDialog::updateStatsDisplay()
                     .arg(stats.charLimit));
         } else {
             ui->labelWarning->setText(
-                tr("Exceeded tile limit (%1 / 1,024). Enable Force fit <= 1,024 tiles or crop a smaller region.")
-                    .arg(stats.uniqueTilesBeforeMerge));
+                tr("Exceeded tile limit (%1 / %2). Enable Force fit tiles or crop a smaller region.")
+                    .arg(stats.uniqueTilesBeforeMerge)
+                    .arg(max_tiles));
         }
         ui->pushButtonImport->setEnabled(false);
         return;
@@ -827,7 +859,9 @@ vchar64::ImageConversionOptions ImportImageDialog::buildConversionOptions() cons
     options.scaleMode = ScaleModeForIndex(ui->comboScaleMode->currentIndex());
     options.customCharSize = QSize(ui->spinCustomCharsW->value(), ui->spinCustomCharsH->value());
     options.smoothScaling = ui->checkBoxSmoothScaling->isChecked();
-    options.doubleWideSourcePixels = (options.characterMode == State::CHARACTER_MODE_MULTICOLOR
+    const bool is_mc_geometry = (options.characterMode == State::CHARACTER_MODE_MULTICOLOR
+        || options.characterMode == State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+    options.doubleWideSourcePixels = (is_mc_geometry
         && options.scaleMode == vchar64::ImageScaleMode::kOriginal
         && ui->checkBoxDoubleWideMc->isChecked());
     // Always crop to the selected region (preserveFullCanvasMap is reserved for fixed 40x25 Koala imports).
@@ -849,11 +883,10 @@ vchar64::ImageConversionOptions ImportImageDialog::buildConversionOptions() cons
 
     const bool dedup_chars = ui->checkBoxDedupChars->isChecked();
     const bool dedup_tiles = ui->checkBoxDedupTiles->isChecked();
-    const bool is_ecm = (options.characterMode == State::CHARACTER_MODE_EXTENDED_COLOR);
     options.deduplicateChars = dedup_chars;
     options.deduplicateTiles = dedup_tiles;
     options.forceFitCharLimit = dedup_chars && ui->checkBoxForceFitChars->isChecked();
-    options.maxChars = dedup_chars ? ui->spinMaxChars->value() : (is_ecm ? State::ECM_CHAR_COUNT : 256);
+    options.maxChars = dedup_chars ? ui->spinMaxChars->value() : MaxCharsForMode(options.characterMode);
     options.forceFitTileLimit = dedup_tiles && ui->checkBoxForceFitTiles->isChecked();
     return options;
 }

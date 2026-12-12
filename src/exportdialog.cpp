@@ -107,14 +107,22 @@ ExportDialog::ExportDialog(State* state, QWidget* parent)
         ui->spinBox_charsetAddress->setEnabled(toggled);
         ui->spinBox_mapAddress->setEnabled(toggled);
         ui->spinBox_tilesAddress->setEnabled(toggled);
+        ui->spinBox_screenColorsAddress->setEnabled(toggled && _state->isBitmapMode());
     });
 
+    const bool is_bitmap_mode = _state->isBitmapMode();
     _checkBox_clicked = static_cast<int>(export_properties.features & State::EXPORT_FEATURE_SELECTABLE_MASK);
+    if (!is_bitmap_mode) {
+        _checkBox_clicked &= ~static_cast<int>(State::EXPORT_FEATURE_SCREEN_COLORS);
+    }
     ui->checkBox_charset->setChecked((_checkBox_clicked & State::EXPORT_FEATURE_CHARSET) != 0);
     ui->checkBox_map->setChecked((_checkBox_clicked & State::EXPORT_FEATURE_MAP) != 0);
     ui->checkBox_tileColors->setChecked((_checkBox_clicked & State::EXPORT_FEATURE_COLORS) != 0);
     ui->checkBox_charColors->setChecked((_checkBox_clicked & State::EXPORT_FEATURE_CHAR_COLORS) != 0);
     ui->checkBox_tiles->setChecked((_checkBox_clicked & State::EXPORT_FEATURE_TILES) != 0);
+    ui->checkBox_screenColors->setEnabled(is_bitmap_mode);
+    ui->checkBox_screenColors->setChecked(
+        is_bitmap_mode && ((_checkBox_clicked & State::EXPORT_FEATURE_SCREEN_COLORS) != 0));
 
     ui->comboBox_mapWidth->addItem(tr("Auto"), QVariant(static_cast<int>(State::MapExportWidth::kAuto)));
     ui->comboBox_mapWidth->addItem(tr("8-bit"), QVariant(static_cast<int>(State::MapExportWidth::k8Bit)));
@@ -148,6 +156,8 @@ ExportDialog::ExportDialog(State* state, QWidget* parent)
     ui->spinBox_mapAddress->setValue(static_cast<int>(export_properties.addresses[1]));
     ui->spinBox_attribAddress->setValue(static_cast<int>(export_properties.addresses[2]));
     ui->spinBox_tilesAddress->setValue(static_cast<int>(export_properties.addresses[3]));
+    ui->spinBox_screenColorsAddress->setValue(static_cast<int>(export_properties.addresses[4]));
+    ui->spinBox_screenColorsAddress->setEnabled(ui->radioButton_prg->isChecked() && is_bitmap_mode);
     updateButtons();
 }
 
@@ -271,6 +281,16 @@ void ExportDialog::on_checkBox_tiles_toggled(bool checked)
     updateButtons();
 }
 
+void ExportDialog::on_checkBox_screenColors_toggled(bool checked)
+{
+    if (checked) {
+        _checkBox_clicked |= State::EXPORT_FEATURE_SCREEN_COLORS;
+    } else {
+        _checkBox_clicked &= ~static_cast<int>(State::EXPORT_FEATURE_SCREEN_COLORS);
+    }
+    updateButtons();
+}
+
 void ExportDialog::accept()
 {
     const QString filename = ui->editFilename->text();
@@ -292,6 +312,9 @@ void ExportDialog::accept()
     }
     if (ui->checkBox_tiles->isChecked()) {
         feature_mask = static_cast<uint8_t>(feature_mask | State::EXPORT_FEATURE_TILES);
+    }
+    if (ui->checkBox_screenColors->isEnabled() && ui->checkBox_screenColors->isChecked()) {
+        feature_mask = static_cast<uint8_t>(feature_mask | State::EXPORT_FEATURE_SCREEN_COLORS);
     }
     properties.mapWidth = static_cast<State::MapExportWidth>(ui->comboBox_mapWidth->currentData().toInt());
     const bool keep_full_ecm_charset = _state->isExtendedColorMode()
@@ -321,6 +344,7 @@ void ExportDialog::accept()
         properties.addresses[1] = static_cast<quint16>(ui->spinBox_mapAddress->value());
         properties.addresses[2] = static_cast<quint16>(ui->spinBox_attribAddress->value());
         properties.addresses[3] = static_cast<quint16>(ui->spinBox_tilesAddress->value());
+        properties.addresses[4] = static_cast<quint16>(ui->spinBox_screenColorsAddress->value());
         result = _state->exportPRG(filename, properties);
     } else if (ui->radioButton_asm->isChecked()) {
         result = _state->exportAsm(filename, properties);
@@ -348,7 +372,10 @@ void ExportDialog::accept()
 void ExportDialog::updateButtons()
 {
     ui->widget_mapWidth->setEnabled(ui->checkBox_map->isChecked());
-    ui->widget_mapExportScope->setEnabled(ui->checkBox_map->isChecked() || ui->checkBox_charColors->isChecked());
+    ui->widget_mapExportScope->setEnabled(
+        ui->checkBox_map->isChecked()
+        || ui->checkBox_charColors->isChecked()
+        || (ui->checkBox_screenColors->isEnabled() && ui->checkBox_screenColors->isChecked()));
     ui->widget_ecmCharsetSize->setEnabled(ui->checkBox_charset->isChecked());
     ui->buttonBox->button(QDialogButtonBox::Save)
         ->setEnabled((_checkBox_clicked & State::EXPORT_FEATURE_SELECTABLE_MASK) != 0);

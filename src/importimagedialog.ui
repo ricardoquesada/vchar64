@@ -165,6 +165,16 @@
             <string>Extended Color (ECM, 64 chars)</string>
            </property>
           </item>
+          <item>
+           <property name="text">
+            <string>Bitmap Hi-Res (8x8, 2 colors/cell)</string>
+           </property>
+          </item>
+          <item>
+           <property name="text">
+            <string>Bitmap Multicolor (4x8, 4 colors/cell)</string>
+           </property>
+          </item>
          </widget>
         </item>
         <item row="1" column="0">

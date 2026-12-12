@@ -92,6 +92,13 @@
        </layout>
       </item>
       <item>
+       <widget class="QCheckBox" name="checkBox_screenColors">
+        <property name="text">
+         <string>Screen RAM Colors (-screen-colors)</string>
+        </property>
+       </widget>
+      </item>
+      <item>
        <widget class="QWidget" name="widget_mapWidth" native="true">
         <layout class="QHBoxLayout" name="horizontalLayout_mapWidth">
          <property name="leftMargin">
@@ -363,6 +370,32 @@
         </property>
        </widget>
       </item>
+      <item row="8" column="1">
+       <widget class="QSpinBox" name="spinBox_screenColorsAddress">
+        <property name="enabled">
+         <bool>false</bool>
+        </property>
+        <property name="prefix">
+         <string>$</string>
+        </property>
+        <property name="maximum">
+         <number>65535</number>
+        </property>
+        <property name="value">
+         <number>19456</number>
+        </property>
+        <property name="displayIntegerBase">
+         <number>16</number>
+        </property>
+       </widget>
+      </item>
+      <item row="8" column="2">
+       <widget class="QLabel" name="label_screenColorsAddress">
+        <property name="text">
+         <string>Screen Colors Addr.</string>
+        </property>
+       </widget>
+      </item>
      </layout>
     </widget>
    </item>
@@ -402,6 +435,7 @@
   <tabstop>checkBox_tileColors</tabstop>
   <tabstop>checkBox_charColors</tabstop>
   <tabstop>checkBox_tiles</tabstop>
+  <tabstop>checkBox_screenColors</tabstop>
   <tabstop>comboBox_mapWidth</tabstop>
   <tabstop>radioButton_exportAllMaps</tabstop>
   <tabstop>radioButton_exportCurrentMap</tabstop>
@@ -415,6 +449,7 @@
   <tabstop>spinBox_mapAddress</tabstop>
   <tabstop>spinBox_attribAddress</tabstop>
   <tabstop>spinBox_tilesAddress</tabstop>
+  <tabstop>spinBox_screenColorsAddress</tabstop>
  </tabstops>
  <resources/>
  <connections>
