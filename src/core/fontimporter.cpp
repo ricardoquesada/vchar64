@@ -53,6 +53,7 @@ limitations under the License.
 #include <QtGlobal>
 
 #include "core/budgetmerger.h"
+#include "core/fontkerning.h"
 #include "core/result.h"
 #include "state.h"
 
@@ -266,6 +267,110 @@ constexpr unsigned int kMcBit3Flag = 0x08U;
     const int cols = std::min(glyph_count, preferred_cols);
     const int rows = (glyph_count + cols - 1) / cols;
     return QSize(cols, rows);
+}
+
+// Extracts native TrueType left bearings, horizontal advances, and sparse
+// kerning pairs into result using a kerning-enabled copy of raster_font.
+// Disables standard and contextual ligatures on Qt >= 6.7 so ligature
+// substitution cannot distort separate-tile pair deltas.
+void ExtractNativeTrueTypeKerning(
+    const QFont& raster_font,
+    const QImage& metric_device,
+    const std::vector<QString>& glyph_strings,
+    const std::vector<QRectF>& glyph_rects,
+    int tile_pixel_width,
+    vchar64::RasterizedFontSet& result)
+{
+    QFont kern_font = raster_font;
+    kern_font.setKerning(true);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+    kern_font.setFeature(QFont::Tag("liga"), 0U);
+    kern_font.setFeature(QFont::Tag("clig"), 0U);
+#endif
+    const QFontMetricsF kern_metrics(kern_font, &metric_device);
+
+    const size_t glyph_count = glyph_strings.size();
+    result.nativeLeftBearingsPx.assign(glyph_count, 0);
+    result.nativeAdvancesPx.assign(glyph_count, 0);
+    result.nativeKerningPairs.clear();
+    result.nativePairSearchTruncated = false;
+
+    std::vector<qreal> raw_advances(glyph_count, 0.0);
+    std::vector<bool> raw_advance_valid(glyph_count, false);
+    std::vector<size_t> nonblank_indices;
+    nonblank_indices.reserve(std::min<size_t>(
+        glyph_count,
+        static_cast<size_t>(vchar64::FontKerningTable::kMaxTrueTypePairGlyphs)));
+
+    for (size_t index = 0U; index < glyph_count; ++index) {
+        const QRectF& rect = glyph_rects[index];
+        if (!rect.isEmpty()) {
+            if (std::isfinite(rect.left())) {
+                const qreal clamped_lsb = std::clamp(
+                    rect.left(),
+                    static_cast<qreal>(-vchar64::FontKerningTable::kMaxDeltaPx),
+                    static_cast<qreal>(vchar64::FontKerningTable::kMaxDeltaPx));
+                result.nativeLeftBearingsPx[index] = qRound(clamped_lsb);
+            }
+            if (static_cast<int>(nonblank_indices.size())
+                < vchar64::FontKerningTable::kMaxTrueTypePairGlyphs) {
+                nonblank_indices.push_back(index);
+            } else {
+                result.nativePairSearchTruncated = true;
+            }
+        }
+
+        const qreal raw_adv = kern_metrics.horizontalAdvance(glyph_strings[index]);
+        if (std::isfinite(raw_adv)) {
+            raw_advances[index] = raw_adv;
+            raw_advance_valid[index] = true;
+            const qreal clamped_adv = std::clamp(
+                raw_adv,
+                qreal { 0.0 },
+                static_cast<qreal>(vchar64::FontKerningTable::kMaxAdvancePx));
+            result.nativeAdvancesPx[index] = qRound(clamped_adv);
+        } else {
+            result.nativeAdvancesPx[index] = std::clamp(
+                tile_pixel_width,
+                1,
+                vchar64::FontKerningTable::kMaxAdvancePx);
+        }
+    }
+
+    // Compute pair deltas from unrounded qreal single-glyph advances so double
+    // rounding cannot introduce spurious +/-1 px errors.
+    for (const size_t left_idx : nonblank_indices) {
+        if (!raw_advance_valid[left_idx]) {
+            continue;
+        }
+        const QString& left_str = glyph_strings[left_idx];
+        const qreal left_adv = raw_advances[left_idx];
+        for (const size_t right_idx : nonblank_indices) {
+            if (!raw_advance_valid[right_idx]) {
+                continue;
+            }
+            const qreal right_adv = raw_advances[right_idx];
+            const qreal pair_adv = kern_metrics.horizontalAdvance(left_str + glyph_strings[right_idx]);
+            if (!std::isfinite(pair_adv)) {
+                continue;
+            }
+            const qreal raw_delta = pair_adv - left_adv - right_adv;
+            if (!std::isfinite(raw_delta)) {
+                continue;
+            }
+            const qreal clamped_delta = std::clamp(
+                raw_delta,
+                static_cast<qreal>(-vchar64::FontKerningTable::kMaxDeltaPx),
+                static_cast<qreal>(vchar64::FontKerningTable::kMaxDeltaPx));
+            const int rounded_delta = qRound(clamped_delta);
+            if (rounded_delta != 0) {
+                result.nativeKerningPairs.push_back(vchar64::KerningPair {
+                    static_cast<uint16_t>(left_idx),
+                    static_cast<uint16_t>(right_idx),
+                    static_cast<int16_t>(rounded_delta) });
+            }
+        }
+    }
 }
 
 } // namespace
@@ -523,6 +628,16 @@ Result<RasterizedFontSet> rasterizeFontGlyphs(
             std::move(coverage),
             clipped,
         });
+    }
+
+    if (options.kerningAlgorithm == FontKerningAlgorithm::kTrueType) {
+        ExtractNativeTrueTypeKerning(
+            font,
+            metric_device,
+            glyph_strings,
+            glyph_rects,
+            tile_pixel_width,
+            result);
     }
 
     return Result<RasterizedFontSet>::ok(std::move(result));
@@ -818,11 +933,80 @@ Result<FontImportOutput> convertRasterizedFontToState(
     state->setPenColorDirect(State::PEN_MULTICOLOR2, pen_mc2);
     state->setPenColorDirect(State::PEN_FOREGROUND, pen_fg);
 
+    // Run optical kerning after pen setup so shouldBeDisplayedInMulticolor2()
+    // reads the committed Text Multicolor foreground color bit 3.
+    std::vector<char32_t> code_points;
+    code_points.reserve(static_cast<size_t>(glyph_count));
+    for (const RasterizedGlyphBitmap& glyph : rasterized.glyphs) {
+        code_points.push_back(glyph.codePoint);
+    }
+
+    const int tile_pixel_width = tile_w * 8;
+    const size_t glyph_count_sz = static_cast<size_t>(glyph_count);
+    const bool apply_truetype_override = (options.kerningAlgorithm == FontKerningAlgorithm::kTrueType)
+        && (rasterized.nativeAdvancesPx.size() == glyph_count_sz);
+
+    OpticalKerningOptions optical_options;
+    optical_options.trackingPx = std::clamp(options.paddingPx, 0, FontKerningTable::kMaxTrackingPx);
+    // Skip optical pairwise fitting when TrueType Native overrides advances and
+    // pairs so Stage-2 slider updates compute per-glyph ink bounds only.
+    optical_options.computePairs = !apply_truetype_override;
+    OpticalKerningResult optical_result = computeOpticalFontKerning(*state, optical_options, &code_points);
+
+    FontKerningTable kerning_table = std::move(optical_result.table);
+    bool pair_search_truncated = optical_result.pairSearchTruncated;
+
+    if (apply_truetype_override) {
+        const std::vector<uint16_t>& committed_tile_table = state->tileTable();
+        const size_t tile_area_sz = static_cast<size_t>(tile_area);
+        const bool has_left_bearings = (rasterized.nativeLeftBearingsPx.size() == glyph_count_sz);
+        for (size_t index = 0U; index < glyph_count_sz; ++index) {
+            const size_t tile_base = index * tile_area_sz;
+            // Check pinned blank glyph slot 0U instead of leftMargin == 0 so non-blank
+            // italic glyphs touching x == 0 still apply 0 - native_lsb.
+            bool tile_is_blank = true;
+            for (size_t sub = 0U; sub < tile_area_sz; ++sub) {
+                if (committed_tile_table[tile_base + sub] != 0U) {
+                    tile_is_blank = false;
+                    break;
+                }
+            }
+
+            if (tile_is_blank) {
+                kerning_table.glyphs[index].leftMargin = 0;
+            } else {
+                const int optical_ink_min_x = static_cast<int>(kerning_table.glyphs[index].leftMargin);
+                const int native_lsb = has_left_bearings ? rasterized.nativeLeftBearingsPx[index] : 0;
+                const int clamped_left_margin = std::clamp(
+                    optical_ink_min_x - native_lsb,
+                    -tile_pixel_width,
+                    tile_pixel_width);
+                kerning_table.glyphs[index].leftMargin = static_cast<int16_t>(clamped_left_margin);
+            }
+
+            const int clamped_advance = std::clamp(
+                rasterized.nativeAdvancesPx[index],
+                1,
+                FontKerningTable::kMaxAdvancePx);
+            kerning_table.glyphs[index].advanceWidth = static_cast<uint16_t>(clamped_advance);
+        }
+
+        kerning_table.pairs = rasterized.nativeKerningPairs;
+        kerning_table.normalize(glyph_count, tile_pixel_width);
+        pair_search_truncated = rasterized.nativePairSearchTruncated;
+    }
+
+    state->setFontKerningDirect(kerning_table);
+    stats.kerningGlyphCount = static_cast<int>(state->fontKerning().glyphs.size());
+    stats.kerningPairCount = static_cast<int>(state->fontKerning().pairs.size());
+    stats.kerningPairSearchTruncated = pair_search_truncated;
+
     State::ExportProperties export_props = state->exportProperties();
-    export_props.features = static_cast<uint8_t>(
+    export_props.features = static_cast<uint16_t>(
         State::EXPORT_FEATURE_CHARSET
         | State::EXPORT_FEATURE_TILES
         | State::EXPORT_FEATURE_MAP
+        | State::EXPORT_FEATURE_KERNING
         | (is_bitmap ? State::EXPORT_FEATURE_SCREEN_COLORS : 0U));
     state->setExportPropertiesDirect(export_props);
     state->clearUndoStack();

@@ -24,7 +24,8 @@ limitations under the License.
  *   clamped padding, and Rec. 601 luma extraction (with 2:1 box-averaging in Multicolor modes).
  * - **Stage 2 (`convertRasterizedFontToState`):** Runs pure CPU (`QCoreApplication`-safe) 1bpp/2bpp
  *   quantization, exact deduplication with pinned blank slot `0`, overflow clamping or opt-in
- *   `vchar64::mergeItemsToBudget()` reduction, 1:1 Arbitrary tile creation, and atomic `State` commit.
+ *   `vchar64::mergeItemsToBudget()` reduction, 1:1 Arbitrary tile creation, kerning assembly,
+ *   and atomic `State` commit.
  */
 
 #pragma once
@@ -38,6 +39,7 @@ limitations under the License.
 #include <QSize>
 #include <QString>
 
+#include "core/fontkerning.h"
 #include "core/result.h"
 #include "state.h"
 
@@ -83,6 +85,7 @@ struct FontImportOptions {
     uint8_t foregroundColor = 1U; /**< `$D800` or `VmxHi` color (Text Multicolor masks to `0..7` and sets `| 0x08`). */
     uint8_t multicolor1Color = 11U; /**< 2bpp shade 1 (`$D022` in Text Multicolor, `VmxHi` in Bitmap Multicolor). */
     uint8_t multicolor2Color = 12U; /**< 2bpp shade 2 (`$D023` in Text Multicolor, `VmxLo` in Bitmap Multicolor). */
+    FontKerningAlgorithm kerningAlgorithm = FontKerningAlgorithm::kOptical; /**< Auto-kerning algorithm for Stage 1 and Stage 2. */
 };
 
 /** @brief Single rasterized glyph coverage bitmap produced by Stage 1. */
@@ -101,6 +104,10 @@ struct RasterizedFontSet {
     int resolvedPixelSize = 8;
     int clippedGlyphCount = 0;
     std::vector<RasterizedGlyphBitmap> glyphs;
+    std::vector<int> nativeLeftBearingsPx; /**< Native left bearings in px (`0` for blank glyphs). Populated only for `kTrueType`. */
+    std::vector<int> nativeAdvancesPx; /**< Shaped horizontal advances in px. Populated only for `kTrueType`. */
+    std::vector<KerningPair> nativeKerningPairs; /**< Sorted native kerning pairs. Populated only for `kTrueType`. */
+    bool nativePairSearchTruncated = false; /**< True when non-blank glyphs exceed `kMaxTrueTypePairGlyphs` (128). */
 };
 
 /** @brief Diagnostic counts, resolved dimensions, and char-budget status for UI feedback. */
@@ -116,6 +123,9 @@ struct FontImportStats {
     int charLimit = 256;
     int mergedCharsCount = 0;
     bool exceededCharLimit = false;
+    int kerningGlyphCount = 0;
+    int kerningPairCount = 0;
+    bool kerningPairSearchTruncated = false;
 };
 
 /** @brief Output of `convertRasterizedFontToState()` and `importFontToState()`. */

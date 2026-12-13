@@ -41,6 +41,7 @@ limitations under the License.
 #include "core/budgetmerger.h"
 #include "core/documentimagerenderer.h"
 #include "core/fontimporter.h"
+#include "core/fontkerning.h"
 #include "core/result.h"
 #include "palette.h"
 #include "state.h"
@@ -200,6 +201,17 @@ void StampTwoBppCell(
     return static_cast<double>(std::popcount((diff | (diff >> 1U)) & 0x5555555555555555ULL));
 }
 
+// Fills an inclusive rectangle `[x0..x1] x [y0..y1]` in a `Format_Grayscale8` coverage image.
+void FillCoverageRect(QImage& coverage, int x0, int y0, int x1, int y1, uint8_t value = 255U)
+{
+    for (int y = y0; y <= y1; ++y) {
+        uint8_t* const row = coverage.scanLine(y);
+        for (int x = x0; x <= x1; ++x) {
+            row[x] = value;
+        }
+    }
+}
+
 } // namespace
 
 class TestFontImporter : public QObject {
@@ -216,6 +228,7 @@ private slots:
     void testBudgetMergerEdgeCasesAndLowerBoundEquivalence();
     void testHuge32x32TilesSpecimenScrollerMapsAndV6RoundTrip();
     void testErrorHandlingAndInputValidation();
+    void testOpticalAndTrueTypeKerningAssembly();
 
 private:
     int _savedPalette = Palette::PEPTO;
@@ -881,13 +894,14 @@ void TestFontImporter::testHuge32x32TilesSpecimenScrollerMapsAndV6RoundTrip()
     QCOMPARE(spec_state.map()[10], uint16_t { 3U });
     QCOMPARE(spec_state.map()[11], uint16_t { 3U });
 
-    // Bitmap ExportProperties default: CHARSET | TILES | MAP | SCREEN_COLORS (0xC3).
-    const uint8_t expected_bm_features = static_cast<uint8_t>(
+    // Bitmap ExportProperties default: CHARSET | TILES | MAP | SCREEN_COLORS | KERNING (0x01C3).
+    const uint16_t expected_bm_features = static_cast<uint16_t>(
         State::EXPORT_FEATURE_CHARSET
         | State::EXPORT_FEATURE_TILES
         | State::EXPORT_FEATURE_MAP
-        | State::EXPORT_FEATURE_SCREEN_COLORS);
-    QCOMPARE(expected_bm_features, uint8_t { 0xC3U });
+        | State::EXPORT_FEATURE_SCREEN_COLORS
+        | State::EXPORT_FEATURE_KERNING);
+    QCOMPARE(expected_bm_features, uint16_t { 0x01C3U });
     QCOMPARE(spec_state.exportProperties().features, expected_bm_features);
 
     // Repeat with NO Space codePoint in glyphs: trailing cells fall back to 0.
@@ -929,12 +943,13 @@ void TestFontImporter::testHuge32x32TilesSpecimenScrollerMapsAndV6RoundTrip()
         QCOMPARE(alnum_res.value().state->map()[48], uint16_t { 5U });
         QCOMPARE(alnum_res.value().state->map()[49], uint16_t { 5U });
 
-        // Text ExportProperties default: CHARSET | TILES | MAP (0x43).
-        const uint8_t expected_text_features = static_cast<uint8_t>(
+        // Text ExportProperties default: CHARSET | TILES | MAP | KERNING (0x0143).
+        const uint16_t expected_text_features = static_cast<uint16_t>(
             State::EXPORT_FEATURE_CHARSET
             | State::EXPORT_FEATURE_TILES
-            | State::EXPORT_FEATURE_MAP);
-        QCOMPARE(expected_text_features, uint8_t { 0x43U });
+            | State::EXPORT_FEATURE_MAP
+            | State::EXPORT_FEATURE_KERNING);
+        QCOMPARE(expected_text_features, uint16_t { 0x0143U });
         QCOMPARE(alnum_res.value().state->exportProperties().features, expected_text_features);
     }
 
@@ -973,6 +988,7 @@ void TestFontImporter::testHuge32x32TilesSpecimenScrollerMapsAndV6RoundTrip()
         QCOMPARE(reloaded.map(), spec_state.map());
         QCOMPARE(reloaded.screenColorMaps(), spec_state.screenColorMaps());
         QCOMPARE(reloaded.exportProperties(), spec_state.exportProperties());
+        QCOMPARE(reloaded.fontKerning(), spec_state.fontKerning());
     }
 }
 
@@ -1108,6 +1124,260 @@ void TestFontImporter::testErrorHandlingAndInputValidation()
         for (const uint16_t entry : res.value().state->tileTable()) {
             QCOMPARE(entry, uint16_t { 0U });
         }
+    }
+}
+
+void TestFontImporter::testOpticalAndTrueTypeKerningAssembly()
+{
+    // 1. Optical auto-kerning (`kOptical`) on 4x4 (32x32 px) Hi-Res synthetic " AVITo".
+    {
+        vchar64::RasterizedFontSet set;
+        set.tileWidthChars = 4;
+        set.tileHeightChars = 4;
+        set.cellPixelWidth = 8;
+        set.autoTileWidthChars = 4;
+        set.resolvedPixelSize = 28;
+
+        // Tile 0: ' ' (blank)
+        vchar64::RasterizedGlyphBitmap g_space = MakeSyntheticRasterizedGlyph(U' ', 4, 4, 8);
+
+        // Tile 1: 'A' (diagonal A spanning x = 3..28, y = 2..29 -> ink 26, leftMargin 3)
+        vchar64::RasterizedGlyphBitmap g_a = MakeSyntheticRasterizedGlyph(U'A', 4, 4, 8);
+        for (int y = 2; y <= 29; ++y) {
+            const int inset = ((29 - y) * 10) / 27;
+            FillCoverageRect(g_a.coverage, 3 + inset, y, 28 - inset, y);
+        }
+
+        // Tile 2: 'V' (inverted diagonal V spanning x = 3..28, y = 2..29 -> ink 26, leftMargin 3)
+        vchar64::RasterizedGlyphBitmap g_v = MakeSyntheticRasterizedGlyph(U'V', 4, 4, 8);
+        for (int y = 2; y <= 29; ++y) {
+            const int inset = ((y - 2) * 10) / 27;
+            FillCoverageRect(g_v.coverage, 3 + inset, y, 28 - inset, y);
+        }
+
+        // Tile 3: 'I' (narrow vertical bar x = 13..18, y = 2..29 -> ink 6, leftMargin 13)
+        vchar64::RasterizedGlyphBitmap g_i = MakeSyntheticRasterizedGlyph(U'I', 4, 4, 8);
+        FillCoverageRect(g_i.coverage, 13, 2, 18, 29);
+
+        // Tile 4: 'T' (crossbar x = 2..29 y = 2..6 + stem x = 13..18 y = 7..29 -> ink 28, leftMargin 2)
+        vchar64::RasterizedGlyphBitmap g_t = MakeSyntheticRasterizedGlyph(U'T', 4, 4, 8);
+        FillCoverageRect(g_t.coverage, 2, 2, 29, 6);
+        FillCoverageRect(g_t.coverage, 13, 7, 18, 29);
+
+        // Tile 5: 'o' (lowercase body x = 7..24, y = 14..29 -> ink 18, leftMargin 7)
+        vchar64::RasterizedGlyphBitmap g_o = MakeSyntheticRasterizedGlyph(U'o', 4, 4, 8);
+        FillCoverageRect(g_o.coverage, 7, 14, 24, 29);
+
+        set.glyphs.push_back(std::move(g_space));
+        set.glyphs.push_back(std::move(g_a));
+        set.glyphs.push_back(std::move(g_v));
+        set.glyphs.push_back(std::move(g_i));
+        set.glyphs.push_back(std::move(g_t));
+        set.glyphs.push_back(std::move(g_o));
+
+        vchar64::FontImportOptions opts;
+        opts.characterMode = State::CHARACTER_MODE_HIRES;
+        opts.kerningAlgorithm = vchar64::FontKerningAlgorithm::kOptical;
+        opts.paddingPx = 2;
+
+        const vchar64::Result<vchar64::FontImportOutput> res = vchar64::convertRasterizedFontToState(set, opts);
+        QVERIFY2(res.isOk(), qPrintable(res.errorMessage()));
+
+        const State& state = *res.value().state;
+        const vchar64::FontImportStats& stats = res.value().stats;
+        QVERIFY(state.hasFontKerning());
+        const vchar64::FontKerningTable& table = state.fontKerning();
+        QCOMPARE(table.glyphs.size(), size_t { 6U });
+        QCOMPARE(table.defaultTrackingPx, uint8_t { 2U });
+        QCOMPARE(table.glyphs[0].codePoint, char32_t { U' ' });
+        QCOMPARE(table.glyphs[1].codePoint, char32_t { U'A' });
+        QCOMPARE(table.glyphs[2].codePoint, char32_t { U'V' });
+        QCOMPARE(table.glyphs[3].codePoint, char32_t { U'I' });
+        QCOMPARE(table.glyphs[4].codePoint, char32_t { U'T' });
+        QCOMPARE(table.glyphs[5].codePoint, char32_t { U'o' });
+
+        QCOMPARE(table.glyphs[1].leftMargin, int16_t { 3 });
+        QCOMPARE(table.glyphs[1].advanceWidth, uint16_t { 28U });
+        QCOMPARE(table.glyphs[3].leftMargin, int16_t { 13 });
+        QCOMPARE(table.glyphs[3].advanceWidth, uint16_t { 8U });
+        QVERIFY(table.glyphs[3].advanceWidth < table.glyphs[1].advanceWidth);
+        QVERIFY(table.pairDelta(1U, 2U) < 0); // 'A' + 'V'
+        QVERIFY(table.pairDelta(4U, 5U) < 0); // 'T' + 'o'
+
+        QCOMPARE(stats.kerningGlyphCount, 6);
+        QCOMPARE(stats.kerningPairCount, static_cast<int>(table.pairs.size()));
+        QVERIFY(!stats.kerningPairSearchTruncated);
+
+        // Default EXPORT_FEATURE_KERNING + addresses[5] == 0x5000.
+        QVERIFY((state.exportProperties().features & State::EXPORT_FEATURE_KERNING) != 0U);
+        QCOMPARE(state.exportProperties().addresses[5], uint16_t { 0x5000U });
+
+        // paddingPx == 0 yields defaultTrackingPx == 0 and flush optical advances (advance == inkWidth).
+        vchar64::FontImportOptions flush_opts = opts;
+        flush_opts.paddingPx = 0;
+        const vchar64::Result<vchar64::FontImportOutput> flush_res = vchar64::convertRasterizedFontToState(set, flush_opts);
+        QVERIFY2(flush_res.isOk(), qPrintable(flush_res.errorMessage()));
+        const vchar64::FontKerningTable& flush_tbl = flush_res.value().state->fontKerning();
+        QCOMPARE(flush_tbl.defaultTrackingPx, uint8_t { 0U });
+        QCOMPARE(flush_tbl.glyphs[1].advanceWidth, uint16_t { 26U });
+        QCOMPARE(flush_tbl.glyphs[3].advanceWidth, uint16_t { 6U });
+    }
+
+    // 2. Text Multicolor ordering guard: computeOpticalFontKerning() MUST run AFTER pen_fg = (fg & 7) | 8!
+    {
+        vchar64::RasterizedFontSet mc_set;
+        mc_set.tileWidthChars = 4;
+        mc_set.tileHeightChars = 4;
+        mc_set.cellPixelWidth = 4; // 16 multicolor pixels wide (32 display px)
+        mc_set.autoTileWidthChars = 4;
+        mc_set.resolvedPixelSize = 28;
+
+        // Tile 0: 'T' in MC coords (mx 1..14 -> display x 2..29, ink = 28 display px; stem mx 6..9).
+        vchar64::RasterizedGlyphBitmap g_t = MakeSyntheticRasterizedGlyph(U'T', 4, 4, 4);
+        FillCoverageRect(g_t.coverage, 1, 2, 14, 6, 240U);
+        FillCoverageRect(g_t.coverage, 6, 7, 9, 29, 240U);
+
+        // Tile 1: 'o' in MC coords (mx 3..11 -> display x 6..23, y 14..29 -> tucks under 'T').
+        vchar64::RasterizedGlyphBitmap g_o = MakeSyntheticRasterizedGlyph(U'o', 4, 4, 4);
+        FillCoverageRect(g_o.coverage, 3, 14, 11, 29, 240U);
+
+        mc_set.glyphs.push_back(std::move(g_t));
+        mc_set.glyphs.push_back(std::move(g_o));
+
+        vchar64::FontImportOptions mc_opts;
+        mc_opts.characterMode = State::CHARACTER_MODE_MULTICOLOR;
+        mc_opts.foregroundColor = 1U; // < 8; Stage 2 upgrades to (1 & 7) | 8 = 9.
+        mc_opts.paddingPx = 1; // Odd tracking -> snaps up to even (2) ONLY if MC pen bit 3 is committed first!
+        mc_opts.kerningAlgorithm = vchar64::FontKerningAlgorithm::kOptical;
+
+        const vchar64::Result<vchar64::FontImportOutput> mc_res = vchar64::convertRasterizedFontToState(mc_set, mc_opts);
+        QVERIFY2(mc_res.isOk(), qPrintable(mc_res.errorMessage()));
+
+        const State& mc_state = *mc_res.value().state;
+        QVERIFY(mc_state.shouldBeDisplayedInMulticolor2(0));
+        QVERIFY(mc_state.shouldBeDisplayedInMulticolor2(1));
+        const vchar64::FontKerningTable& mc_kern = mc_state.fontKerning();
+        // 'T' ink is 28 px; odd tracking 1 snaps to 2 in MC -> advanceWidth == 30 (NOT 29).
+        QCOMPARE(mc_kern.glyphs[0].advanceWidth, uint16_t { 30U });
+        const int16_t to_delta = mc_kern.pairDelta(0U, 1U);
+        QVERIFY(to_delta < 0);
+        QCOMPARE(static_cast<int>(to_delta) % 2, 0);
+    }
+
+    // 3. TrueType Native (`kTrueType`): monospaced "AIA" alignment invariance across kLeft, kCenter, kRight.
+    {
+        struct AlignmentFixture {
+            vchar64::FontHorizontalAlignment alignment;
+            std::array<int, 3> ink_min_x;
+        };
+        const std::array<AlignmentFixture, 3> fixtures = { {
+            { vchar64::FontHorizontalAlignment::kLeft, { 0, 0, 0 } },
+            { vchar64::FontHorizontalAlignment::kCenter, { 3, 13, 3 } },
+            { vchar64::FontHorizontalAlignment::kRight, { 6, 26, 6 } },
+        } };
+        const std::array<int, 3> ink_widths = { 16, 6, 16 };
+        const std::array<int, 3> native_lsb = { 2, 7, 2 };
+        const std::array<int, 3> native_adv = { 20, 20, 20 };
+        const std::array<char32_t, 3> cps = { U'A', U'I', U'A' };
+
+        for (const AlignmentFixture& fx : fixtures) {
+            vchar64::RasterizedFontSet set;
+            set.tileWidthChars = 4;
+            set.tileHeightChars = 4;
+            set.cellPixelWidth = 8;
+            set.nativeLeftBearingsPx.assign(native_lsb.begin(), native_lsb.end());
+            set.nativeAdvancesPx.assign(native_adv.begin(), native_adv.end());
+
+            for (size_t i = 0U; i < 3U; ++i) {
+                vchar64::RasterizedGlyphBitmap g = MakeSyntheticRasterizedGlyph(cps[i], 4, 4, 8);
+                FillCoverageRect(g.coverage, fx.ink_min_x[i], 4, fx.ink_min_x[i] + ink_widths[i] - 1, 27);
+                set.glyphs.push_back(std::move(g));
+            }
+
+            vchar64::FontImportOptions opts;
+            opts.characterMode = State::CHARACTER_MODE_HIRES;
+            opts.alignment = fx.alignment;
+            opts.kerningAlgorithm = vchar64::FontKerningAlgorithm::kTrueType;
+
+            const vchar64::Result<vchar64::FontImportOutput> res = vchar64::convertRasterizedFontToState(set, opts);
+            QVERIFY2(res.isOk(), qPrintable(res.errorMessage()));
+
+            const vchar64::FontKerningTable& tbl = res.value().state->fontKerning();
+            QCOMPARE(tbl.glyphs.size(), size_t { 3U });
+            int cursor_x = 0;
+            for (size_t i = 0U; i < 3U; ++i) {
+                const int expected_lm = fx.ink_min_x[i] - native_lsb[i];
+                QCOMPARE(tbl.glyphs[i].leftMargin, static_cast<int16_t>(expected_lm));
+                QCOMPARE(tbl.glyphs[i].advanceWidth, uint16_t { 20U });
+                // Rendered ink position `(cursor_x - leftMargin) + inkMinX` == `cursor_x + nativeLeftBearing`.
+                const int rendered_ink_x = (cursor_x - static_cast<int>(tbl.glyphs[i].leftMargin)) + fx.ink_min_x[i];
+                QCOMPARE(rendered_ink_x, cursor_x + native_lsb[i]);
+                cursor_x += static_cast<int>(tbl.glyphs[i].advanceWidth);
+            }
+            if (fx.alignment == vchar64::FontHorizontalAlignment::kLeft) {
+                // Explicitly confirm negative signed leftMargins under kLeft!
+                QCOMPARE(tbl.glyphs[0].leftMargin, int16_t { -2 });
+                QCOMPARE(tbl.glyphs[1].leftMargin, int16_t { -7 });
+            }
+        }
+    }
+
+    // 4. TrueType Native (`kTrueType`): italic negative-lsb 'f' touching x==0 + blank Space via pinned slot 0 + native pairs + truncation flag.
+    {
+        vchar64::RasterizedFontSet set;
+        set.tileWidthChars = 4;
+        set.tileHeightChars = 4;
+        set.cellPixelWidth = 8;
+
+        // Tile 0: Blank Space (all pixels 0 -> all tileTable entries == 0U).
+        vchar64::RasterizedGlyphBitmap g_space = MakeSyntheticRasterizedGlyph(U' ', 4, 4, 8);
+        // Tile 1: Italic 'f' touching left edge x == 0 (optical_ink_min_x == 0, non-blank tileTable != 0U).
+        vchar64::RasterizedGlyphBitmap g_italic_f = MakeSyntheticRasterizedGlyph(U'f', 4, 4, 8);
+        FillCoverageRect(g_italic_f.coverage, 0, 2, 10, 29);
+
+        set.glyphs.push_back(std::move(g_space));
+        set.glyphs.push_back(std::move(g_italic_f));
+        set.nativeLeftBearingsPx = { -4, -3 };
+        set.nativeAdvancesPx = { 10, 12 };
+        // Unsorted pairs including valid positive/negative, a 0-delta pair, and an out-of-range pair.
+        set.nativeKerningPairs = {
+            vchar64::KerningPair { 1U, 0U, 2 },
+            vchar64::KerningPair { 0U, 0U, 0 },
+            vchar64::KerningPair { 0U, 99U, -5 },
+            vchar64::KerningPair { 0U, 1U, -4 },
+        };
+        set.nativePairSearchTruncated = true;
+
+        vchar64::FontImportOptions opts;
+        opts.characterMode = State::CHARACTER_MODE_BITMAP_HIRES;
+        opts.kerningAlgorithm = vchar64::FontKerningAlgorithm::kTrueType;
+
+        const vchar64::Result<vchar64::FontImportOutput> res = vchar64::convertRasterizedFontToState(set, opts);
+        QVERIFY2(res.isOk(), qPrintable(res.errorMessage()));
+
+        const State& state = *res.value().state;
+        const vchar64::FontImportStats& stats = res.value().stats;
+        const vchar64::FontKerningTable& tbl = state.fontKerning();
+
+        // Blank Space (Tile 0): leftMargin == 0 (ignoring native lsb -4), advanceWidth == 10.
+        QCOMPARE(tbl.glyphs[0].leftMargin, int16_t { 0 });
+        QCOMPARE(tbl.glyphs[0].advanceWidth, uint16_t { 10U });
+
+        // Italic 'f' (Tile 1, ink at x == 0): NOT misclassified as blank -> leftMargin == 0 - (-3) == +3, advance == 12!
+        QCOMPARE(tbl.glyphs[1].leftMargin, int16_t { 3 });
+        QCOMPARE(tbl.glyphs[1].advanceWidth, uint16_t { 12U });
+
+        // Native pairs normalized, sorted canonically, invalid/zero-delta dropped, truncation propagated.
+        QCOMPARE(tbl.pairs.size(), size_t { 2U });
+        QCOMPARE(tbl.pairs[0], (vchar64::KerningPair { 0U, 1U, -4 }));
+        QCOMPARE(tbl.pairs[1], (vchar64::KerningPair { 1U, 0U, 2 }));
+        QCOMPARE(stats.kerningGlyphCount, 2);
+        QCOMPARE(stats.kerningPairCount, 2);
+        QVERIFY(stats.kerningPairSearchTruncated);
+
+        // Bitmap default ExportProperties includes EXPORT_FEATURE_KERNING and addresses[5] == 0x5000.
+        QVERIFY((state.exportProperties().features & State::EXPORT_FEATURE_KERNING) != 0U);
+        QCOMPARE(state.exportProperties().addresses[5], uint16_t { 0x5000U });
     }
 }
 
