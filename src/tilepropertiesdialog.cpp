@@ -24,9 +24,11 @@ limitations under the License.
 
 #include <QComboBox>
 #include <QLabel>
+#include <QLatin1Char>
 #include <QSignalBlocker>
 #include <QSize>
 #include <QSpinBox>
+#include <QString>
 #include <QVariant>
 
 #include "state.h"
@@ -71,6 +73,10 @@ TilePropertiesDialog::TilePropertiesDialog(State* state, QWidget* parent)
     ui->comboBoxLayoutMode->addItem(
         tr("Arbitrary Composition"),
         QVariant(static_cast<int>(State::TILE_LAYOUT_ARBITRARY)));
+
+    // Synchronize spinbox maxima with core limits so UI forms and model stay aligned.
+    ui->spinBoxSizeX->setMaximum(State::MAX_TILE_WIDTH);
+    ui->spinBoxSizeY->setMaximum(State::MAX_TILE_HEIGHT);
 
     const State::TileProperties properties = _state->getTileProperties();
     ui->spinBoxSizeX->setValue(properties.size.width());
@@ -166,7 +172,8 @@ void TilePropertiesDialog::updateModeControls()
     ui->spinBoxTileCount->setReadOnly(!is_arbitrary);
 
     const int active_chars = (_state != nullptr) ? _state->activeCharCount() : 256;
-    const int formula_tiles = std::max(1, active_chars / (tile_width * tile_height));
+    const int tile_area = tile_width * tile_height;
+    const int formula_tiles = std::max(1, active_chars / tile_area);
     if (!is_arbitrary) {
         const QSignalBlocker blocker(ui->spinBoxTileCount);
         ui->spinBoxTileCount->setValue(formula_tiles);
@@ -177,22 +184,35 @@ void TilePropertiesDialog::updateModeControls()
     const int target_max_tiles = is_arbitrary ? ui->spinBoxTileCount->value() : formula_tiles;
     const bool drops_arbitrary = (_state != nullptr && _state->isArbitraryTileLayout() && !is_arbitrary);
     const bool clamps_maps = (_maxUsedMapTile >= target_max_tiles);
+    const bool exceeds_formula_chars = (!is_arbitrary && tile_area > active_chars);
 
+    QString warning_text;
     if (drops_arbitrary && clamps_maps) {
-        ui->labelClampWarning->setText(
-            tr("Warning: Switching to Formulaic mode drops custom tile composition and clamps map indices >= %1 to %2 (Undo restores both).")
-                .arg(target_max_tiles)
-                .arg(target_max_tiles - 1));
-        ui->labelClampWarning->setVisible(true);
+        warning_text = tr("Warning: Switching to Formulaic mode drops custom tile composition and clamps map indices >= %1 to %2 (Undo restores both).")
+                           .arg(target_max_tiles)
+                           .arg(target_max_tiles - 1);
     } else if (drops_arbitrary) {
-        ui->labelClampWarning->setText(
-            tr("Warning: Switching to Formulaic mode drops custom tile composition (Undo restores it)."));
-        ui->labelClampWarning->setVisible(true);
+        warning_text = tr("Warning: Switching to Formulaic mode drops custom tile composition (Undo restores it).");
     } else if (clamps_maps) {
-        ui->labelClampWarning->setText(
-            tr("Warning: Reducing tile count to %1 will clamp map indices >= %1 to %2 (Undo restores them).")
-                .arg(target_max_tiles)
-                .arg(target_max_tiles - 1));
+        warning_text = tr("Warning: Reducing tile count to %1 will clamp map indices >= %1 to %2 (Undo restores them).")
+                           .arg(target_max_tiles)
+                           .arg(target_max_tiles - 1);
+    }
+
+    if (exceeds_formula_chars) {
+        const QString overflow_warning = tr("Warning: A %1x%2 tile requires %3 chars, exceeding the %4-char active charset in Formulaic mode. Switch to Arbitrary Composition to reuse characters.")
+                                             .arg(tile_width)
+                                             .arg(tile_height)
+                                             .arg(tile_area)
+                                             .arg(active_chars);
+        if (!warning_text.isEmpty()) {
+            warning_text += QLatin1Char('\n');
+        }
+        warning_text += overflow_warning;
+    }
+
+    if (!warning_text.isEmpty()) {
+        ui->labelClampWarning->setText(warning_text);
         ui->labelClampWarning->setVisible(true);
     } else {
         ui->labelClampWarning->clear();

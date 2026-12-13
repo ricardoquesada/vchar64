@@ -172,6 +172,9 @@ ImportImageDialog::ImportImageDialog(QWidget* parent)
 {
     ui->setupUi(this);
 
+    ui->spinTileWidth->setMaximum(State::MAX_TILE_WIDTH);
+    ui->spinTileHeight->setMaximum(State::MAX_TILE_HEIGHT);
+
     {
         // Set initial combo defaults without triggering redundant conversions before connections exist.
         const QSignalBlocker block_char_mode(ui->comboCharacterMode);

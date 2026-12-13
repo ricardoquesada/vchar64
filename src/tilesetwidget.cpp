@@ -23,18 +23,23 @@ limitations under the License.
 
 #include <QColor>
 #include <QGuiApplication>
+#include <QImage>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPen>
 #include <QPointF>
+#include <QRect>
 #include <QRectF>
+#include <QRgb>
 #include <QString>
 
 #include "core/documentimagerenderer.h"
 #include "core/indexformat.h"
+#include "core/tileatlascache.h"
 #include "mainwindow.h"
+#include "palette.h"
 #include "preferences.h"
 #include "scrollareazoomcontroller.h"
 #include "state.h"
@@ -149,11 +154,15 @@ void TilesetWidget::enableGrid(bool enabled)
 void TilesetWidget::setZoomFactor(qreal zoom, std::optional<QPointF> anchor_px)
 {
     const std::optional<qreal> clamped_zoom = ScrollAreaZoomController::clampBrowserZoom(zoom);
-    if (!clamped_zoom.has_value() || std::abs(*clamped_zoom - _zoomLevel) < kZoomEpsilon) {
+    if (!clamped_zoom.has_value()) {
         return;
     }
 
-    const qreal new_zoom = *clamped_zoom;
+    const qreal new_zoom = std::min(*clamped_zoom, maxSafeZoom());
+    if (std::abs(new_zoom - _zoomLevel) < kZoomEpsilon) {
+        return;
+    }
+
     ScrollAreaZoomController::rescaleAnchored(this, _zoomLevel, new_zoom, anchor_px, [this, new_zoom]() {
         _zoomLevel = new_zoom;
         updateGeometryMetrics();
@@ -188,7 +197,11 @@ void TilesetWidget::setActiveState(State* state)
     }
 
     _activeState = state;
-    _atlasCache.markAllDirty();
+    if (state == nullptr) {
+        _atlasCache.clear();
+    } else {
+        _atlasCache.markAllDirty();
+    }
     _selecting = false;
     _selectingSize = { 1, 1 };
 
@@ -228,7 +241,8 @@ void TilesetWidget::onTilePropertiesUpdated()
     const int tile_width = std::max(1, properties.size.width());
     const int tile_height = std::max(1, properties.size.height());
 
-    _columns = (kColumns / tile_width) * tile_width;
+    // Keep at least one tile column even when tile_width equals or exceeds kColumns.
+    _columns = std::max(1, kColumns / tile_width) * tile_width;
     _tileColumns = std::max(1, _columns / tile_width);
 
     _maxTiles = std::max(1, state->maxTiles());
@@ -248,8 +262,17 @@ void TilesetWidget::onTilePropertiesUpdated()
         }
     }
 
+    const qreal safe_zoom = std::min(_zoomLevel, maxSafeZoom());
+    const bool zoom_clamped = std::abs(safe_zoom - _zoomLevel) >= kZoomEpsilon;
+    if (zoom_clamped) {
+        _zoomLevel = safe_zoom;
+    }
+
     _atlasCache.markAllDirty();
     updateGeometryMetrics();
+    if (zoom_clamped) {
+        emit zoomChanged(_zoomLevel);
+    }
     update();
 }
 
@@ -329,7 +352,10 @@ void TilesetWidget::paintEvent(QPaintEvent* event)
         return;
     }
 
+    // Sync unconditionally so over-cap states release any previous document's cached
+    // atlas in O(1) without allocating before falling back to single-tile blitting.
     _atlasCache.sync(*state);
+    const bool use_atlas = !_atlasCache.atlasImage().isNull();
 
     painter.scale(_zoomLevel, _zoomLevel);
     painter.setBrush(QColor(0, 0, 0));
@@ -341,40 +367,100 @@ void TilesetWidget::paintEvent(QPaintEvent* event)
     const int tile_pixel_width = tile_width * 8;
     const int tile_pixel_height = tile_height * 8;
     const int max_tiles = state->maxTiles();
+    const int tile_columns = std::max(1, _tileColumns);
+    const int tile_rows = std::max(1, _tileRows);
 
-    const QImage& atlas = _atlasCache.atlasImage();
-    for (int tile_index = 0; tile_index < max_tiles; ++tile_index) {
-        const int col = tile_index % _tileColumns;
-        const int row = tile_index / _tileColumns;
-        const QRectF dest_rect(
-            static_cast<qreal>(col * tile_pixel_width + kOffset),
-            static_cast<qreal>(row * tile_pixel_height + kOffset),
-            static_cast<qreal>(tile_pixel_width),
-            static_cast<qreal>(tile_pixel_height));
-        painter.drawImage(dest_rect, atlas, QRectF(_atlasCache.sourceRectForTile(tile_index)));
+    // Compute visible tile rows using exclusive bottom (`top + height`) so bottom rows
+    // never clip by 1 pixel when scrolling or zooming large 32x32 tilesets.
+    const QRect exposed = event->rect();
+    const qreal safe_zoom = (_zoomLevel > 0.0) ? _zoomLevel : 1.0;
+    const qreal exposed_top = static_cast<qreal>(exposed.top()) / safe_zoom;
+    const qreal exposed_bottom = static_cast<qreal>(exposed.top() + exposed.height()) / safe_zoom;
+    const int start_row = std::clamp(
+        static_cast<int>(std::floor((exposed_top - static_cast<qreal>(kOffset)) / static_cast<qreal>(tile_pixel_height))),
+        0,
+        tile_rows);
+    const int end_row = std::clamp(
+        static_cast<int>(std::ceil((exposed_bottom - static_cast<qreal>(kOffset)) / static_cast<qreal>(tile_pixel_height))),
+        0,
+        tile_rows);
+    const int first_tile = start_row * tile_columns;
+    const int last_tile = std::min(max_tiles, end_row * tile_columns);
+
+    if (use_atlas) {
+        const QImage& atlas = _atlasCache.atlasImage();
+        for (int tile_index = first_tile; tile_index < last_tile; ++tile_index) {
+            const int col = tile_index % tile_columns;
+            const int row = tile_index / tile_columns;
+            const QRectF dest_rect(
+                static_cast<qreal>(col * tile_pixel_width + kOffset),
+                static_cast<qreal>(row * tile_pixel_height + kOffset),
+                static_cast<qreal>(tile_pixel_width),
+                static_cast<qreal>(tile_pixel_height));
+            painter.drawImage(dest_rect, atlas, QRectF(_atlasCache.sourceRectForTile(tile_index)));
+        }
+    } else if (first_tile < last_tile) {
+        // Fall back to a reusable <= 256 KiB single-tile buffer for over-cap sheets.
+        if (_tileScratchBuffer.width() != tile_pixel_width
+            || _tileScratchBuffer.height() != tile_pixel_height
+            || _tileScratchBuffer.format() != QImage::Format_ARGB32_Premultiplied) {
+            _tileScratchBuffer = QImage(
+                tile_pixel_width,
+                tile_pixel_height,
+                QImage::Format_ARGB32_Premultiplied);
+        }
+        if (!_tileScratchBuffer.isNull()) {
+            const QRgb background_rgba = Palette::getColor(
+                state->getGlobalColorForPen(State::PEN_BACKGROUND))
+                                             .rgba();
+            for (int tile_index = first_tile; tile_index < last_tile; ++tile_index) {
+                const int col = tile_index % tile_columns;
+                const int row = tile_index / tile_columns;
+                _tileScratchBuffer.fill(background_rgba);
+                DocumentImageRenderer::drawTileToImage(
+                    *state,
+                    _tileScratchBuffer,
+                    0,
+                    0,
+                    tile_index,
+                    tile_width,
+                    tile_height,
+                    false);
+                const QRectF dest_rect(
+                    static_cast<qreal>(col * tile_pixel_width + kOffset),
+                    static_cast<qreal>(row * tile_pixel_height + kOffset),
+                    static_cast<qreal>(tile_pixel_width),
+                    static_cast<qreal>(tile_pixel_height));
+                painter.drawImage(dest_rect, _tileScratchBuffer);
+            }
+        }
     }
 
-    if (_displayGrid) {
-        QPen grid_pen = painter.pen();
-        grid_pen.setColor(Preferences::getInstance().getGridColor());
-        grid_pen.setStyle(Qt::DashLine);
-        grid_pen.setCosmetic(true);
-        painter.setPen(grid_pen);
+    if (_displayGrid && start_row <= end_row) {
+        const qreal content_top = static_cast<qreal>(kOffset);
+        const qreal content_bottom = static_cast<qreal>(tile_rows * tile_pixel_height + kOffset);
+        if (exposed_bottom >= content_top && exposed_top <= content_bottom) {
+            QPen grid_pen = painter.pen();
+            grid_pen.setColor(Preferences::getInstance().getGridColor());
+            grid_pen.setStyle(Qt::DashLine);
+            grid_pen.setCosmetic(true);
+            painter.setPen(grid_pen);
 
-        for (int row = 0; row <= _tileRows; ++row) {
-            painter.drawLine(
-                QPointF(static_cast<qreal>(kOffset), static_cast<qreal>(row * tile_pixel_height + kOffset)),
-                QPointF(
-                    static_cast<qreal>(_tileColumns * tile_pixel_width + kOffset),
-                    static_cast<qreal>(row * tile_pixel_height + kOffset)));
-        }
+            const qreal grid_left = static_cast<qreal>(kOffset);
+            const qreal grid_right = static_cast<qreal>(tile_columns * tile_pixel_width + kOffset);
+            for (int row = start_row; row <= end_row; ++row) {
+                const qreal line_y = static_cast<qreal>(row * tile_pixel_height + kOffset);
+                painter.drawLine(QPointF(grid_left, line_y), QPointF(grid_right, line_y));
+            }
 
-        for (int col = 0; col <= _tileColumns; ++col) {
-            painter.drawLine(
-                QPointF(static_cast<qreal>(col * tile_pixel_width + kOffset), static_cast<qreal>(kOffset)),
-                QPointF(
-                    static_cast<qreal>(col * tile_pixel_width + kOffset),
-                    static_cast<qreal>(_tileRows * tile_pixel_height + kOffset)));
+            if (start_row < end_row) {
+                const qreal grid_top = static_cast<qreal>(start_row * tile_pixel_height + kOffset);
+                const qreal grid_bottom = static_cast<qreal>(end_row * tile_pixel_height + kOffset);
+                for (int col = 0; col <= tile_columns; ++col) {
+                    const qreal line_x = static_cast<qreal>(col * tile_pixel_width + kOffset);
+                    painter.drawLine(QPointF(line_x, grid_top), QPointF(line_x, grid_bottom));
+                }
+            }
         }
     }
 
@@ -583,14 +669,37 @@ void TilesetWidget::paintSelectedTile(QPainter& painter)
     }
 }
 
+// Computes the largest browser zoom that keeps widget dimensions safely under
+// QWIDGETSIZE_MAX - 1024 so 4,096 x 32x32 sheets never overflow Qt widget bounds.
+qreal TilesetWidget::maxSafeZoom() const noexcept
+{
+    const qreal logical_width = static_cast<qreal>(std::max(1, _columns)) * 8.0
+        + static_cast<qreal>(kOffset * 2);
+    const qreal logical_height = static_cast<qreal>(std::max(1, _rows)) * 8.0
+        + static_cast<qreal>(kOffset * 2);
+    const qreal max_logical = std::max(1.0, std::max(logical_width, logical_height));
+    const qreal max_widget_px = static_cast<qreal>(QWIDGETSIZE_MAX - 1024);
+    const qreal safe_zoom = std::floor((max_widget_px / max_logical) * 100.0) / 100.0;
+    return std::clamp(
+        safe_zoom,
+        ScrollAreaZoomController::kMinBrowserZoom,
+        ScrollAreaZoomController::kMaxBrowserZoom);
+}
+
 void TilesetWidget::updateGeometryMetrics()
 {
-    const qreal width_px = static_cast<qreal>(_columns * 8 + kOffset * 2) * _zoomLevel;
-    const qreal height_px = static_cast<qreal>(_rows * 8 + kOffset * 2) * _zoomLevel;
-    _sizeHint = QSize(
-        std::max(1, static_cast<int>(std::ceil(width_px))),
-        std::max(1, static_cast<int>(std::ceil(height_px))));
+    const qreal max_widget_px = static_cast<qreal>(QWIDGETSIZE_MAX);
+    const qreal width_px = std::clamp(
+        std::ceil(static_cast<qreal>(_columns * 8 + kOffset * 2) * _zoomLevel),
+        1.0,
+        max_widget_px);
+    const qreal height_px = std::clamp(
+        std::ceil(static_cast<qreal>(_rows * 8 + kOffset * 2) * _zoomLevel),
+        1.0,
+        max_widget_px);
+    _sizeHint = QSize(static_cast<int>(width_px), static_cast<int>(height_px));
     setMinimumSize(_sizeHint);
+    updateGeometry();
 }
 
 QPoint TilesetWidget::mapMousePositionToCell(const QPoint& pos, int tile_width, int tile_height) const noexcept

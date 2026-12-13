@@ -14,35 +14,16 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// VIC-II character-cell rasterizers and 8-bit screen-code lookup tables.
-//
-// Uses std::ceil QRectF geometry in utilsDrawCharInPainter() so fractional BigCharWidget
-// zoom scales leave zero hairline gaps between adjacent pixels. Masks Text Multicolor 0b11
-// foreground pens to 3 bits (& 0x07U) while preserving full 4-bit Color RAM (0..15) and
-// Screen RAM (VmxHi:VmxLo) pens in Bitmap Hi-Res and Bitmap Multicolor modes.
+// 8-bit ASCII-to-screen-code lookup tables for Commodore PETSCII and Atari ATASCII.
 
 #include "utils.h"
 
-#include <algorithm>
 #include <array>
-#include <cmath>
-#include <cstddef>
 #include <cstdint>
 
-#include <QColor>
-#include <QImage>
-#include <QPainter>
-#include <QPoint>
-#include <QRectF>
-#include <QSizeF>
-
-#include "palette.h"
 #include "state.h"
 
 namespace {
-
-constexpr std::array<uint8_t, 4> kMulticolorMasks = { 192U, 48U, 12U, 3U };
-constexpr std::array<uint8_t, 8> kHiResMasks = { 128U, 64U, 32U, 16U, 8U, 4U, 2U, 1U };
 
 // Table taken from Contiki OS:
 // https://github.com/contiki-os/contiki/blob/master/core/lib/petsciiconv.c
@@ -67,193 +48,7 @@ constexpr std::array<uint8_t, 128> kAsciiToPetscii = {
 };
 // clang-format on
 
-// Resolves a pixel bit pattern (`0..1` in Hi-Res/ECM/Bitmap Hi-Res, `0..3` in Multicolor/
-// Bitmap Multicolor) for `char_index` and `tile_index` to its 4-bit C64 palette color index
-// (`0..15`), applying 2-bit ECM background bank selection, Screen RAM (`VmxHi`/`VmxLo`)
-// lookups in Bitmap modes, and 3-bit hardware Color RAM masking for Text Multicolor
-// foreground (`0x3U`) pixels.
-[[nodiscard]] int ResolveCharPixelColorIndex(
-    const State& state,
-    int char_index,
-    int tile_index,
-    bool is_multicolor,
-    uint8_t pixel_bits)
-{
-    if (state.isBitmapHiResMode()) {
-        return (pixel_bits != 0U)
-            ? state.getColorForPen(State::PEN_MULTICOLOR1, tile_index)
-            : state.getColorForPen(State::PEN_MULTICOLOR2, tile_index);
-    }
-
-    if (state.isBitmapMulticolorMode()) {
-        switch (pixel_bits) {
-        case 0x0U:
-            return state.getColorForPen(State::PEN_BACKGROUND, tile_index);
-        case 0x1U:
-            return state.getColorForPen(State::PEN_MULTICOLOR1, tile_index);
-        case 0x2U:
-            return state.getColorForPen(State::PEN_MULTICOLOR2, tile_index);
-        case 0x3U:
-            return state.getColorForPen(State::PEN_FOREGROUND, tile_index);
-        default:
-            return 0;
-        }
-    }
-
-    switch (pixel_bits) {
-    case 0x0U:
-        return state.getBackgroundColorForChar(char_index);
-    case 0x1U:
-        if (is_multicolor) {
-            return state.getColorForPen(State::PEN_MULTICOLOR1);
-        }
-        return state.getColorForPen(State::PEN_FOREGROUND, tile_index);
-    case 0x2U:
-        return state.getColorForPen(State::PEN_MULTICOLOR2);
-    case 0x3U: {
-        const int raw_foreground = state.getColorForPen(State::PEN_FOREGROUND, tile_index);
-        return static_cast<int>(static_cast<unsigned int>(raw_foreground) & 0x07U);
-    }
-    default:
-        return 0;
-    }
-}
-
 } // namespace
-
-void utilsDrawCharInPainterForTile(
-    const State* state,
-    QPainter* painter,
-    const QSizeF& pixel_size,
-    const QPoint& offset,
-    const QPoint& sub_char_origin,
-    int tile_index,
-    int char_index)
-{
-    if (state == nullptr || painter == nullptr || char_index < 0 || char_index >= state->activeCharCount()) {
-        return;
-    }
-
-    const State::CharsetBuffer& charset = state->getCharsetBuffer();
-    const bool is_multicolor = state->shouldBeDisplayedInMulticolor2(tile_index);
-    const int physical_char = state->effectiveCharIndex(char_index);
-    if (physical_char < 0 || (static_cast<size_t>(physical_char) + 1U) * 8U > charset.size()) {
-        return;
-    }
-
-    const uint8_t* char_bytes = &charset[static_cast<size_t>(physical_char) * 8U];
-    const int char_width = is_multicolor ? 4 : 8;
-    const int bit_width = is_multicolor ? 2 : 1;
-    const uint8_t* masks = is_multicolor ? kMulticolorMasks.data() : kHiResMasks.data();
-
-    for (int row = 0; row < 8; ++row) {
-        const uint8_t row_byte = char_bytes[row];
-        for (int col = 0; col < char_width; ++col) {
-            const unsigned int shift = static_cast<unsigned int>((8 - bit_width) - col * bit_width);
-            const uint8_t pixel_bits = static_cast<uint8_t>((row_byte & masks[col]) >> shift);
-            const int color_index = ResolveCharPixelColorIndex(
-                *state,
-                char_index,
-                tile_index,
-                is_multicolor,
-                pixel_bits);
-
-            painter->setBrush(Palette::getColor(color_index));
-            const QRectF rect(
-                static_cast<qreal>(sub_char_origin.x() * 8 + col * bit_width) * pixel_size.width()
-                    + static_cast<qreal>(offset.x()),
-                static_cast<qreal>(sub_char_origin.y() * 8 + row) * pixel_size.height()
-                    + static_cast<qreal>(offset.y()),
-                std::ceil(pixel_size.width() * static_cast<qreal>(bit_width)),
-                std::ceil(pixel_size.height()));
-            painter->drawRect(rect);
-        }
-    }
-}
-
-void utilsDrawCharInPainter(
-    const State* state,
-    QPainter* painter,
-    const QSizeF& pixel_size,
-    const QPoint& offset,
-    const QPoint& sub_char_origin,
-    int char_index)
-{
-    if (state == nullptr) {
-        return;
-    }
-    utilsDrawCharInPainterForTile(
-        state,
-        painter,
-        pixel_size,
-        offset,
-        sub_char_origin,
-        state->getTileIndexFromCharIndex(char_index),
-        char_index);
-}
-
-void utilsDrawCharInImageForTile(
-    const State* state,
-    QImage* image,
-    const QPoint& offset,
-    int tile_index,
-    int char_index)
-{
-    if (state == nullptr || image == nullptr || char_index < 0 || char_index >= state->activeCharCount()) {
-        return;
-    }
-
-    const State::CharsetBuffer& charset = state->getCharsetBuffer();
-    const bool is_multicolor = state->shouldBeDisplayedInMulticolor2(tile_index);
-    const int physical_char = state->effectiveCharIndex(char_index);
-    if (physical_char < 0 || (static_cast<size_t>(physical_char) + 1U) * 8U > charset.size()) {
-        return;
-    }
-
-    const uint8_t* char_bytes = &charset[static_cast<size_t>(physical_char) * 8U];
-    const int char_width = is_multicolor ? 4 : 8;
-    const int bit_width = is_multicolor ? 2 : 1;
-    const uint8_t* masks = is_multicolor ? kMulticolorMasks.data() : kHiResMasks.data();
-
-    for (int row = 0; row < 8; ++row) {
-        const uint8_t row_byte = char_bytes[row];
-        for (int col = 0; col < char_width; ++col) {
-            const unsigned int shift = static_cast<unsigned int>((8 - bit_width) - col * bit_width);
-            const uint8_t pixel_bits = static_cast<uint8_t>((row_byte & masks[col]) >> shift);
-            const int color_index = ResolveCharPixelColorIndex(
-                *state,
-                char_index,
-                tile_index,
-                is_multicolor,
-                pixel_bits);
-            const QRgb rgb = Palette::getColor(color_index).rgb();
-
-            if (is_multicolor) {
-                image->setPixel(col * 2 + offset.x(), row + offset.y(), rgb);
-                image->setPixel(col * 2 + 1 + offset.x(), row + offset.y(), rgb);
-            } else {
-                image->setPixel(col + offset.x(), row + offset.y(), rgb);
-            }
-        }
-    }
-}
-
-void utilsDrawCharInImage(
-    const State* state,
-    QImage* image,
-    const QPoint& offset,
-    int char_index)
-{
-    if (state == nullptr) {
-        return;
-    }
-    utilsDrawCharInImageForTile(
-        state,
-        image,
-        offset,
-        state->getTileIndexFromCharIndex(char_index),
-        char_index);
-}
 
 quint8 utilsAsciiToScreenCode(const State* state, quint8 ascii)
 {

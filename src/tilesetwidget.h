@@ -36,12 +36,12 @@ limitations under the License.
 #include "zoomableview.h"
 
 /**
- * @brief Displays all addressable tiles (`1..1,024`) of the active document in a zoomable grid.
+ * @brief Displays all addressable tiles (`1..4,096`) of the active document in a zoomable grid.
  *
- * Uses `TileAtlasCache` to incrementally rasterize modified tiles into a contiguous
- * `QImage` sprite sheet and blits visible tiles in `paintEvent()` rather than invoking
- * per-pixel `QPainter` draws on every expose event. Hosted inside a `QScrollArea`;
- * pinch and `Cmd`+scroll zoom are routed through a `ScrollAreaZoomController`.
+ * Uses `TileAtlasCache` when the sheet fits within the `64 MiB` cap, or falls back to
+ * a reusable single-tile scratch buffer (`<= 256 KiB`) while clipping tiles and grid lines
+ * to exposed rows. Hosted inside a `QScrollArea`, with pinch and `Cmd`+scroll zoom routed
+ * through `ScrollAreaZoomController` and capped below `QWIDGETSIZE_MAX`.
  */
 class TilesetWidget : public QWidget, public ZoomableView {
     Q_OBJECT
@@ -54,7 +54,7 @@ public:
     void getSelectionRange(State::CopyRange* copyRange) const;
     void enableGrid(bool enabled);
     [[nodiscard]] qreal zoomFactor() const override { return _zoomLevel; }
-    /** @brief Clamps to `ScrollAreaZoomController` browser limits and compensates scrollbars around `anchorPx`. */
+    /** @brief Clamps to browser limits and `maxSafeZoom()`, compensating scrollbars around `anchorPx`. */
     void setZoomFactor(qreal zoom, std::optional<QPointF> anchorPx) override;
     /** @brief Fits the tile sheet width to the scroll-area viewport width. */
     void zoomToFit() override;
@@ -90,11 +90,15 @@ protected:
     void paintSelectedTile(QPainter& painter);
 
 private:
+    /** @brief Maximum zoom factor that keeps widget dimensions safely below `QWIDGETSIZE_MAX`. */
+    [[nodiscard]] qreal maxSafeZoom() const noexcept;
     void updateGeometryMetrics();
     [[nodiscard]] QPoint mapMousePositionToCell(const QPoint& pos, int tw, int th) const noexcept;
 
     QPointer<State> _activeState;
     TileAtlasCache _atlasCache;
+    // Reusable <= 256 KiB single-tile buffer used when the sheet exceeds TileAtlasCache limits.
+    QImage _tileScratchBuffer;
 
     QPoint _cursorPos { 0, 0 };
     bool _selecting = false;

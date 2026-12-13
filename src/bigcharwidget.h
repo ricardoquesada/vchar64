@@ -23,9 +23,11 @@ limitations under the License.
 
 #include <optional>
 
+#include <QImage>
 #include <QPoint>
 #include <QPointF>
 #include <QPointer>
+#include <QRectF>
 #include <QSize>
 #include <QSizeF>
 
@@ -108,10 +110,10 @@ protected:
     void paintCursor(QPainter& painter);
     void paintComposeOverlay(QPainter& painter);
     void paintDropTarget(QPainter& painter);
-    void paintSeparators(QPainter& painter);
+    void paintSeparators(QPainter& painter, const QRectF& exposedLogical);
     void paintFocus(QPainter& painter);
     /** @brief Screen-space `$XX` char badges, so their font stays readable at any zoom. */
-    void paintComposeBadges(QPainter& painter);
+    void paintComposeBadges(QPainter& painter, const QRectF& exposedLogical);
 
     /** @brief C64 pixel under `pos`, clamped to the tile (drag continuation). */
     [[nodiscard]] QPoint clampedPixelAt(const QPointF& pos) const;
@@ -131,6 +133,8 @@ protected:
 
     State::TileProperties _tileProperties { { 1, 1 }, 1 };
     QPointer<State> _state; // non-owning; owned by MainWindow::DocumentSession
+    // Reusable <= 256 KiB premultiplied tile buffer for single-blit painting.
+    QImage _tileBuffer;
 
     bool _commandMergeable = false;
 };

@@ -42,6 +42,9 @@ namespace {
 constexpr int kDefaultDisplayWidth = 320;
 constexpr int kDefaultDisplayHeight = 200;
 constexpr int kCharPixelSize = 8;
+// Suppress grid lines independently per axis when spacing drops below 4 screen pixels
+// so dense 32x32 font or image previews do not fill solidly with grid lines.
+constexpr qreal kMinGridStepScreenPx = 4.0;
 
 } // namespace
 
@@ -244,22 +247,30 @@ void ImportImagePreviewWidget::paintEvent(QPaintEvent* event)
     const qreal scale_y = draw_rect.height() / static_cast<qreal>(logical.height());
 
     if (_displayGrid) {
-        QPen grid_pen;
-        grid_pen.setColor(QColor(0, 128, 0));
-        grid_pen.setStyle(Qt::DotLine);
-        painter.setPen(grid_pen);
-
         const int step_x = std::max(1, _cellPixelSize.width());
         const int step_y = std::max(1, _cellPixelSize.height());
+        const bool draw_vertical = (static_cast<qreal>(step_x) * scale_x) >= kMinGridStepScreenPx;
+        const bool draw_horizontal = (static_cast<qreal>(step_y) * scale_y) >= kMinGridStepScreenPx;
 
-        for (int logical_x = 0; logical_x <= logical.width(); logical_x += step_x) {
-            const qreal px = draw_rect.left() + (static_cast<qreal>(logical_x) * scale_x);
-            painter.drawLine(QPointF(px, draw_rect.top()), QPointF(px, draw_rect.bottom()));
-        }
+        if (draw_vertical || draw_horizontal) {
+            QPen grid_pen;
+            grid_pen.setColor(QColor(0, 128, 0));
+            grid_pen.setStyle(Qt::DotLine);
+            painter.setPen(grid_pen);
 
-        for (int logical_y = 0; logical_y <= logical.height(); logical_y += step_y) {
-            const qreal py = draw_rect.top() + (static_cast<qreal>(logical_y) * scale_y);
-            painter.drawLine(QPointF(draw_rect.left(), py), QPointF(draw_rect.right(), py));
+            if (draw_vertical) {
+                for (int logical_x = 0; logical_x <= logical.width(); logical_x += step_x) {
+                    const qreal px = draw_rect.left() + (static_cast<qreal>(logical_x) * scale_x);
+                    painter.drawLine(QPointF(px, draw_rect.top()), QPointF(px, draw_rect.bottom()));
+                }
+            }
+
+            if (draw_horizontal) {
+                for (int logical_y = 0; logical_y <= logical.height(); logical_y += step_y) {
+                    const qreal py = draw_rect.top() + (static_cast<qreal>(logical_y) * scale_y);
+                    painter.drawLine(QPointF(draw_rect.left(), py), QPointF(draw_rect.right(), py));
+                }
+            }
         }
     }
 

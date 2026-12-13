@@ -16,8 +16,9 @@ limitations under the License.
 
 // Interactive zoomed pixel-grid canvas for the Tile Inspector dock.
 //
-// Implements VIC-II Hi-Res (8x8) and Multicolor (4x8 double-wide) pixel hit-testing,
-// keyboard cursor navigation, and undoable PaintTileCommand stroke submission.
+// Rasterizes the active tile (up to 32x32 chars) into a reusable <= 256 KiB
+// buffer for a single nearest-neighbor blit, clips pixel-grid and separator
+// overlays to the exposed viewport, and submits undoable PaintTileCommand strokes.
 
 #include "bigcharwidget.h"
 
@@ -36,6 +37,7 @@ limitations under the License.
 #include <QEvent>
 #include <QFont>
 #include <QFontMetrics>
+#include <QImage>
 #include <QKeyEvent>
 #include <QMimeData>
 #include <QMouseEvent>
@@ -49,10 +51,10 @@ limitations under the License.
 #include <QString>
 #include <QtEndian>
 
+#include "core/documentimagerenderer.h"
 #include "core/indexformat.h"
 #include "mainwindow.h"
 #include "state.h"
-#include "utils.h"
 
 namespace {
 
@@ -280,33 +282,72 @@ void BigCharWidget::paintEvent(QPaintEvent* event)
         return;
     }
 
-    painter.save();
-    beginContentPaint(painter, event->rect());
+    const int tile_width = std::max(1, _tileProperties.size.width());
+    const int tile_height = std::max(1, _tileProperties.size.height());
+    const int tile_pixel_width = tile_width * 8;
+    const int tile_pixel_height = tile_height * 8;
 
-    // Thin palette-colored lines between C64 pixels act as a pixel grid. They are
-    // dropped when pixels get too small, where they would swamp the artwork.
-    if (zoomFactor() >= kMinPixelGridZoom) {
-        QPen pixel_grid_pen(QWidget::palette().color(QWidget::backgroundRole()));
-        pixel_grid_pen.setCosmetic(true);
-        painter.setPen(pixel_grid_pen);
-    } else {
-        painter.setPen(Qt::NoPen);
+    painter.save();
+    const QRectF exposed_logical = beginContentPaint(painter, event->rect());
+
+    if (_tileBuffer.width() != tile_pixel_width
+        || _tileBuffer.height() != tile_pixel_height
+        || _tileBuffer.format() != QImage::Format_ARGB32_Premultiplied) {
+        _tileBuffer = QImage(
+            tile_pixel_width,
+            tile_pixel_height,
+            QImage::Format_ARGB32_Premultiplied);
     }
 
-    const QSizeF one_c64_pixel(1.0, 1.0);
-    const int active_char_count = _state->activeCharCount();
-    for (int row = 0; row < _tileProperties.size.height(); ++row) {
-        for (int col = 0; col < _tileProperties.size.width(); ++col) {
-            const int char_index = _state->getTileCharIndex(_tileIndex, col, row);
-            if (char_index >= 0 && char_index < active_char_count) {
-                utilsDrawCharInPainterForTile(
-                    _state.data(),
-                    &painter,
-                    one_c64_pixel,
-                    QPoint(0, 0),
-                    QPoint(col, row),
-                    _tileIndex,
-                    char_index);
+    const qreal total_width = static_cast<qreal>(tile_pixel_width);
+    const qreal total_height = static_cast<qreal>(tile_pixel_height);
+
+    if (!_tileBuffer.isNull()) {
+        // Clear to transparent so Formulaic overflow sub-cells (`char_index < 0`)
+        // show the ViewportCanvas backdrop cleanly instead of stale pixels.
+        _tileBuffer.fill(Qt::transparent);
+        DocumentImageRenderer::drawTileToImage(
+            *_state,
+            _tileBuffer,
+            0,
+            0,
+            _tileIndex,
+            tile_width,
+            tile_height,
+            false);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
+        painter.drawImage(QRectF(0.0, 0.0, total_width, total_height), _tileBuffer);
+    }
+
+    // Draw cosmetic pixel-grid lines only inside the exposed rect when zoomed in
+    // enough to keep pixels readable (step 2 px horizontally in Multicolor, 1 px in Hi-Res).
+    if (zoomFactor() >= kMinPixelGridZoom) {
+        const qreal clipped_left = std::max(0.0, exposed_logical.left());
+        const qreal clipped_right = std::min(total_width, exposed_logical.right());
+        const qreal clipped_top = std::max(0.0, exposed_logical.top());
+        const qreal clipped_bottom = std::min(total_height, exposed_logical.bottom());
+        if (clipped_left < clipped_right && clipped_top < clipped_bottom) {
+            QPen pixel_grid_pen(QWidget::palette().color(QWidget::backgroundRole()));
+            pixel_grid_pen.setCosmetic(true);
+            painter.setPen(pixel_grid_pen);
+
+            const int step_x = _state->shouldBeDisplayedInMulticolor2(_tileIndex) ? 2 : 1;
+            const int first_col_step = std::max(
+                1,
+                static_cast<int>(std::floor(clipped_left / static_cast<qreal>(step_x))));
+            const int last_col_step = std::min(
+                (tile_pixel_width / step_x) - 1,
+                static_cast<int>(std::ceil(clipped_right / static_cast<qreal>(step_x))));
+            for (int col_step = first_col_step; col_step <= last_col_step; ++col_step) {
+                const qreal line_x = static_cast<qreal>(col_step * step_x);
+                painter.drawLine(QPointF(line_x, clipped_top), QPointF(line_x, clipped_bottom));
+            }
+
+            const int first_row = std::max(1, static_cast<int>(std::floor(clipped_top)));
+            const int last_row = std::min(tile_pixel_height - 1, static_cast<int>(std::ceil(clipped_bottom)));
+            for (int row = first_row; row <= last_row; ++row) {
+                const qreal line_y = static_cast<qreal>(row);
+                painter.drawLine(QPointF(clipped_left, line_y), QPointF(clipped_right, line_y));
             }
         }
     }
@@ -318,12 +359,12 @@ void BigCharWidget::paintEvent(QPaintEvent* event)
         paintCursor(painter);
     }
     paintDropTarget(painter);
-    paintSeparators(painter);
+    paintSeparators(painter, exposed_logical);
     paintFocus(painter);
     painter.restore();
 
     if (is_composing) {
-        paintComposeBadges(painter);
+        paintComposeBadges(painter, exposed_logical);
     }
 }
 
@@ -777,8 +818,21 @@ void BigCharWidget::paintDropTarget(QPainter& painter)
         8.0));
 }
 
-void BigCharWidget::paintSeparators(QPainter& painter)
+void BigCharWidget::paintSeparators(QPainter& painter, const QRectF& exposed_logical)
 {
+    const int tile_width = std::max(1, _tileProperties.size.width());
+    const int tile_height = std::max(1, _tileProperties.size.height());
+    const qreal total_width = static_cast<qreal>(tile_width * 8);
+    const qreal total_height = static_cast<qreal>(tile_height * 8);
+
+    const qreal clipped_left = std::max(0.0, exposed_logical.left());
+    const qreal clipped_right = std::min(total_width, exposed_logical.right());
+    const qreal clipped_top = std::max(0.0, exposed_logical.top());
+    const qreal clipped_bottom = std::min(total_height, exposed_logical.bottom());
+    if (clipped_left >= clipped_right || clipped_top >= clipped_bottom) {
+        return;
+    }
+
     QPen separator_pen;
     separator_pen.setColor({ 128, 128, 128, 196 });
     separator_pen.setWidth(2);
@@ -786,16 +840,19 @@ void BigCharWidget::paintSeparators(QPainter& painter)
     separator_pen.setCosmetic(true);
     painter.setPen(separator_pen);
 
-    const qreal total_width = static_cast<qreal>(_tileProperties.size.width() * 8);
-    const qreal total_height = static_cast<qreal>(_tileProperties.size.height() * 8);
-
-    for (int col = 1; col < _tileProperties.size.width(); ++col) {
+    // Include boundary separators straddling the exposed clip edges so 2 px cosmetic lines stay intact.
+    const int first_col = std::max(1, static_cast<int>(std::floor(clipped_left / 8.0)));
+    const int last_col = std::min(tile_width - 1, static_cast<int>(std::ceil(clipped_right / 8.0)));
+    for (int col = first_col; col <= last_col; ++col) {
         const qreal line_x = static_cast<qreal>(col * 8);
-        painter.drawLine(QPointF(line_x, 0.0), QPointF(line_x, total_height));
+        painter.drawLine(QPointF(line_x, clipped_top), QPointF(line_x, clipped_bottom));
     }
-    for (int row = 1; row < _tileProperties.size.height(); ++row) {
+
+    const int first_row = std::max(1, static_cast<int>(std::floor(clipped_top / 8.0)));
+    const int last_row = std::min(tile_height - 1, static_cast<int>(std::ceil(clipped_bottom / 8.0)));
+    for (int row = first_row; row <= last_row; ++row) {
         const qreal line_y = static_cast<qreal>(row * 8);
-        painter.drawLine(QPointF(0.0, line_y), QPointF(total_width, line_y));
+        painter.drawLine(QPointF(clipped_left, line_y), QPointF(clipped_right, line_y));
     }
 }
 
@@ -818,7 +875,7 @@ void BigCharWidget::paintFocus(QPainter& painter)
     painter.drawRect(QRectF(0.0, 0.0, total_width, total_height));
 }
 
-void BigCharWidget::paintComposeBadges(QPainter& painter)
+void BigCharWidget::paintComposeBadges(QPainter& painter, const QRectF& exposed_logical)
 {
     if (_state == nullptr) {
         return;
@@ -831,6 +888,28 @@ void BigCharWidget::paintComposeBadges(QPainter& painter)
         return;
     }
 
+    const int tile_width = std::max(1, _tileProperties.size.width());
+    const int tile_height = std::max(1, _tileProperties.size.height());
+    const int start_col = std::clamp(
+        static_cast<int>(std::floor(exposed_logical.left() / 8.0)),
+        0,
+        tile_width);
+    const int end_col = std::clamp(
+        static_cast<int>(std::ceil(exposed_logical.right() / 8.0)),
+        0,
+        tile_width);
+    const int start_row = std::clamp(
+        static_cast<int>(std::floor(exposed_logical.top() / 8.0)),
+        0,
+        tile_height);
+    const int end_row = std::clamp(
+        static_cast<int>(std::ceil(exposed_logical.bottom() / 8.0)),
+        0,
+        tile_height);
+    if (start_col >= end_col || start_row >= end_row) {
+        return;
+    }
+
     QFont badge_font = painter.font();
     const int font_px = std::clamp(sub_cell_px / 4, 9, 13);
     badge_font.setPixelSize(font_px);
@@ -839,8 +918,8 @@ void BigCharWidget::paintComposeBadges(QPainter& painter)
     const QFontMetrics metrics(badge_font);
 
     const int active_char_count = _state->activeCharCount();
-    for (int row = 0; row < _tileProperties.size.height(); ++row) {
-        for (int col = 0; col < _tileProperties.size.width(); ++col) {
+    for (int row = start_row; row < end_row; ++row) {
+        for (int col = start_col; col < end_col; ++col) {
             const int char_index = _state->getTileCharIndex(_tileIndex, col, row);
             if (char_index < 0 || char_index >= active_char_count) {
                 continue;

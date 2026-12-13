@@ -218,7 +218,7 @@
              <number>1</number>
             </property>
             <property name="maximum">
-             <number>8</number>
+             <number>32</number>
             </property>
             <property name="value">
              <number>1</number>
@@ -241,7 +241,7 @@
              <number>1</number>
             </property>
             <property name="maximum">
-             <number>8</number>
+             <number>32</number>
             </property>
             <property name="value">
              <number>1</number>

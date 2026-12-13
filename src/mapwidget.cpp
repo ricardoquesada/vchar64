@@ -22,6 +22,7 @@ limitations under the License.
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 
 #include <QByteArray>
@@ -37,11 +38,13 @@ limitations under the License.
 #include <QPointF>
 #include <QRect>
 #include <QRectF>
+#include <QRgb>
 #include <QSizeF>
 #include <QString>
 
 #include "core/documentimagerenderer.h"
 #include "core/indexformat.h"
+#include "core/tileatlascache.h"
 #include "mainwindow.h"
 #include "palette.h"
 #include "preferences.h"
@@ -134,7 +137,8 @@ constexpr int kMinimapMinCanvasHeight = 200;
 }
 
 // Translates an ASCII character to a map screen code, preserving the currently
-// selected tile's 2-bit background bank (bits 7..6) when ECM is active.
+// selected tile's 2-bit background bank (bits 7..6) when ECM is active and
+// folding uppercase C64 screen codes (65..90) onto 1..26 for compact <= 64-tile fonts.
 [[nodiscard]] quint8 ResolveTypedMapScreenCode(const State& state, quint8 ascii_code)
 {
     quint8 screen_code = utilsAsciiToScreenCode(&state, ascii_code);
@@ -142,8 +146,207 @@ constexpr int kMinimapMinCanvasHeight = 200;
         const int bank_source = state.isArbitraryTileLayout() ? state.getCharIndex() : state.getTileIndex();
         const quint8 bg_bank_bits = static_cast<quint8>(static_cast<unsigned int>(bank_source) & 0xC0U);
         screen_code = static_cast<quint8>((screen_code & 0x3FU) | bg_bank_bits);
+    } else if (state.getKeyboardMapping() == State::KEYBOARD_MAPPING_C64
+        && state.maxTiles() <= 64
+        && screen_code >= 65U && screen_code <= 90U) {
+        screen_code = static_cast<quint8>(screen_code - 64U);
     }
     return screen_code;
+}
+
+// Resizes a reusable 1-tile premultiplied scratch buffer (`<= 256 KiB` at 32x32)
+// only when its dimensions or format change. Returns true when usable.
+[[nodiscard]] bool EnsureTileScratchBuffer(QImage& buffer, int pixel_width, int pixel_height)
+{
+    if (pixel_width <= 0 || pixel_height <= 0) {
+        return false;
+    }
+    if (buffer.width() != pixel_width
+        || buffer.height() != pixel_height
+        || buffer.format() != QImage::Format_ARGB32_Premultiplied) {
+        buffer = QImage(pixel_width, pixel_height, QImage::Format_ARGB32_Premultiplied);
+    }
+    return !buffer.isNull();
+}
+
+// Pre-resolved VIC-II pen colors for sampling representative sub-character pixels
+// of a single tile/cell across all five VIC-II modes without allocating a tile atlas.
+struct ResolvedTileSampleColors {
+    bool is_multicolor = false;
+    bool is_ecm = false;
+    QRgb bg_rgb = 0U;
+    QRgb fg_rgb = 0U;
+    std::array<QRgb, 4> mc_palette { };
+    std::array<QRgb, 4> ecm_backgrounds { };
+};
+
+// Resolves all active VIC-II pen RGB colors for one tile (with optional per-cell
+// Color RAM `forced_fg` and Bitmap Screen RAM `forced_screen` overrides).
+[[nodiscard]] ResolvedTileSampleColors ResolveTileSampleColors(
+    const State& state,
+    int tile_index,
+    int forced_fg,
+    int forced_screen,
+    QRgb global_bg_rgb)
+{
+    ResolvedTileSampleColors colors;
+    colors.bg_rgb = global_bg_rgb;
+
+    if (state.isBitmapHiResMode()) {
+        const int vmx_hi = (forced_screen >= 0)
+            ? static_cast<int>((static_cast<unsigned int>(forced_screen) >> 4U) & 0x0FU)
+            : state.getColorForPen(State::PEN_MULTICOLOR1, tile_index);
+        const int vmx_lo = (forced_screen >= 0)
+            ? static_cast<int>(static_cast<unsigned int>(forced_screen) & 0x0FU)
+            : state.getColorForPen(State::PEN_MULTICOLOR2, tile_index);
+        colors.bg_rgb = Palette::getColor(vmx_lo).rgb();
+        colors.fg_rgb = Palette::getColor(vmx_hi).rgb();
+        return colors;
+    }
+
+    if (state.isBitmapMulticolorMode()) {
+        const int vmx_hi = (forced_screen >= 0)
+            ? static_cast<int>((static_cast<unsigned int>(forced_screen) >> 4U) & 0x0FU)
+            : state.getColorForPen(State::PEN_MULTICOLOR1, tile_index);
+        const int vmx_lo = (forced_screen >= 0)
+            ? static_cast<int>(static_cast<unsigned int>(forced_screen) & 0x0FU)
+            : state.getColorForPen(State::PEN_MULTICOLOR2, tile_index);
+        const int cmx_lo = (forced_fg >= 0)
+            ? static_cast<int>(static_cast<unsigned int>(forced_fg) & 0x0FU)
+            : state.getColorForPen(State::PEN_FOREGROUND, tile_index);
+        colors.is_multicolor = true;
+        colors.mc_palette = {
+            global_bg_rgb,
+            Palette::getColor(vmx_hi).rgb(),
+            Palette::getColor(vmx_lo).rgb(),
+            Palette::getColor(cmx_lo).rgb(),
+        };
+        return colors;
+    }
+
+    const int raw_fg = (forced_fg >= 0)
+        ? static_cast<int>(static_cast<unsigned int>(forced_fg) & 0x0FU)
+        : state.getColorForPen(State::PEN_FOREGROUND, tile_index);
+    colors.is_multicolor = (forced_fg >= 0)
+        ? (state.isMulticolorMode() && (raw_fg >= 8))
+        : state.shouldBeDisplayedInMulticolor2(tile_index);
+
+    if (colors.is_multicolor) {
+        colors.mc_palette = {
+            global_bg_rgb,
+            Palette::getColor(state.getGlobalColorForPen(State::PEN_MULTICOLOR1)).rgb(),
+            Palette::getColor(state.getGlobalColorForPen(State::PEN_MULTICOLOR2)).rgb(),
+            Palette::getColor(static_cast<int>(static_cast<unsigned int>(raw_fg) & 0x07U)).rgb(),
+        };
+        return colors;
+    }
+
+    colors.fg_rgb = Palette::getColor(raw_fg).rgb();
+    colors.is_ecm = state.isExtendedColorMode();
+    if (colors.is_ecm) {
+        colors.ecm_backgrounds = {
+            global_bg_rgb,
+            Palette::getColor(state.getGlobalColorForPen(State::PEN_MULTICOLOR1)).rgb(),
+            Palette::getColor(state.getGlobalColorForPen(State::PEN_MULTICOLOR2)).rgb(),
+            Palette::getColor(state.getGlobalColorForPen(State::PEN_BACKGROUND3)).rgb(),
+        };
+    }
+    return colors;
+}
+
+// Samples representative pixel `(4, 4)` of `char_index` using pre-resolved VIC-II
+// `colors`, falling back to `overflow_bg_rgb` when `char_index` is out of bounds.
+[[nodiscard]] QRgb SampleCharCenterPixel(
+    const State& state,
+    int char_index,
+    const ResolvedTileSampleColors& colors,
+    QRgb overflow_bg_rgb)
+{
+    if (char_index < 0 || char_index >= state.activeCharCount()) {
+        return overflow_bg_rgb;
+    }
+
+    const int physical_char = state.effectiveCharIndex(char_index);
+    const State::CharsetBuffer& charset = state.charset();
+    const size_t char_byte_base = static_cast<size_t>(physical_char) * 8U;
+    if (physical_char < 0 || char_byte_base + 8U > charset.size()) {
+        return overflow_bg_rgb;
+    }
+
+    const uint8_t row_byte = charset[char_byte_base + 4U];
+    if (colors.is_multicolor) {
+        const size_t pen_bits = static_cast<size_t>((static_cast<unsigned int>(row_byte) >> 2U) & 0x03U);
+        return colors.mc_palette[pen_bits];
+    }
+
+    const bool is_set = ((row_byte >> 3U) & 0x01U) != 0U;
+    if (is_set) {
+        return colors.fg_rgb;
+    }
+    if (colors.is_ecm) {
+        const size_t bank = static_cast<size_t>((static_cast<unsigned int>(char_index) >> 6U) & 0x03U);
+        return colors.ecm_backgrounds[bank];
+    }
+    return colors.bg_rgb;
+}
+
+// Samples pixel `(4, 4)` of the center sub-character `(tile_w / 2, tile_h / 2)`
+// of `tile_index` at map `cell` across all 5 VIC-II modes without allocating a tile atlas.
+// Falls back to `bg_rgb` when `char_index < 0` or out of bounds.
+[[nodiscard]] QRgb SampleTileCenterPixel(
+    const State& state,
+    int tile_index,
+    const QPoint& cell,
+    bool use_per_char_colors,
+    QRgb bg_rgb)
+{
+    const QSize tile_size = state.getTileProperties().size;
+    const int tile_width = std::max(1, tile_size.width());
+    const int tile_height = std::max(1, tile_size.height());
+    const int char_index = state.getTileCharIndex(tile_index, tile_width / 2, tile_height / 2);
+    if (char_index < 0 || char_index >= state.activeCharCount()) {
+        return bg_rgb;
+    }
+
+    const int forced_fg = use_per_char_colors ? state.getColorFromMap(cell) : -1;
+    const int forced_screen = (use_per_char_colors && state.isBitmapMode())
+        ? state.getScreenColorFromMap(cell)
+        : -1;
+    const ResolvedTileSampleColors colors = ResolveTileSampleColors(
+        state,
+        tile_index,
+        forced_fg,
+        forced_screen,
+        bg_rgb);
+    return SampleCharCenterPixel(state, char_index, colors, bg_rgb);
+}
+
+// Rasterizes a 1-pixel-per-sub-character (`tile_width x tile_height`, `<= 32x32` px)
+// micro-thumbnail into `micro_buffer` when each 8x8 character shrinks to `<= 1` screen pixel,
+// writing 64x fewer pixels than full `DocumentImageRenderer::drawTileToImage()`.
+void RasterizeTileMicroThumbnail(
+    const State& state,
+    QImage& micro_buffer,
+    int tile_index,
+    int tile_width,
+    int tile_height,
+    int forced_fg,
+    int forced_screen,
+    QRgb global_bg_rgb)
+{
+    const ResolvedTileSampleColors colors = ResolveTileSampleColors(
+        state,
+        tile_index,
+        forced_fg,
+        forced_screen,
+        global_bg_rgb);
+    for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
+        QRgb* const scanline = static_cast<QRgb*>(static_cast<void*>(micro_buffer.scanLine(sub_y)));
+        for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
+            const int char_index = state.getTileCharIndex(tile_index, sub_x, sub_y);
+            scanline[sub_x] = SampleCharCenterPixel(state, char_index, colors, global_bg_rgb);
+        }
+    }
 }
 
 // Computes a signed rectangular selection size spanning from `cursor_pos` to `target_cell`,
@@ -291,7 +494,13 @@ void MapWidget::setActiveState(State* state)
     }
 
     _activeState = state;
-    _atlasCache.markAllDirty();
+    if (state == nullptr) {
+        _atlasCache.clear();
+        _tileScratchBuffer = QImage { };
+        _tileMicroScratchBuffer = QImage { };
+    } else {
+        _atlasCache.markAllDirty();
+    }
     _minimapDirty = true;
     _draggingMinimap = false;
     _hoverCell.reset();
@@ -492,8 +701,16 @@ void MapWidget::paintEvent(QPaintEvent* event)
 
     const bool use_per_char_colors = (state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
     const bool use_bitmap_per_char = state->isBitmapMode() && use_per_char_colors;
-    if (!use_bitmap_per_char) {
+    bool use_direct_viewport = use_bitmap_per_char
+        || !TileAtlasCache::canCacheAtlas(*state, use_per_char_colors);
+    if (!use_direct_viewport) {
         _atlasCache.sync(*state);
+        if (_atlasCache.atlasImage().isNull()) {
+            use_direct_viewport = true;
+        }
+    } else {
+        // Direct viewport and minimap both bypass the atlas; reclaim any stale buffers.
+        _atlasCache.clear();
     }
 
     const QSize map_size = state->getMapSize();
@@ -530,45 +747,78 @@ void MapWidget::paintEvent(QPaintEvent* event)
         0,
         map_size.height());
 
-    if (use_bitmap_per_char) {
-        if (start_col < end_col && start_row < end_row) {
-            const int viewport_width = (end_col - start_col) * tile_pixel_width;
-            const int viewport_height = (end_row - start_row) * tile_pixel_height;
-            if (_bitmapViewportBuffer.width() != viewport_width
-                || _bitmapViewportBuffer.height() != viewport_height
-                || _bitmapViewportBuffer.format() != QImage::Format_ARGB32) {
-                _bitmapViewportBuffer = QImage(viewport_width, viewport_height, QImage::Format_ARGB32);
-            }
-            _bitmapViewportBuffer.fill(
-                Palette::getColor(state->getColorForPen(State::PEN_BACKGROUND)).rgb());
+    // Switch to a <= 32x32 px micro-thumbnail (1 px per sub-char, 64x fewer pixel writes)
+    // once an 8x8 character shrinks to at most 1 screen pixel on screen.
+    const bool use_micro_thumbnail = (8.0 * zoomFactor() <= 1.0);
+    if (use_direct_viewport) {
+        QImage& scratch_buffer = use_micro_thumbnail ? _tileMicroScratchBuffer : _tileScratchBuffer;
+        const int scratch_width = use_micro_thumbnail ? tile_width : tile_pixel_width;
+        const int scratch_height = use_micro_thumbnail ? tile_height : tile_pixel_height;
+        if (start_col < end_col && start_row < end_row
+            && EnsureTileScratchBuffer(scratch_buffer, scratch_width, scratch_height)) {
+            const QRgb background_rgba = Palette::getColor(
+                state->getGlobalColorForPen(State::PEN_BACKGROUND))
+                                             .rgba();
+            const bool is_bitmap_mode = state->isBitmapMode();
+
+            bool has_cached_cell = false;
+            int cached_tile_index = -1;
+            int cached_forced_fg = -1;
+            int cached_forced_screen = -1;
 
             for (int row = start_row; row < end_row; ++row) {
-                const int dest_y = (row - start_row) * tile_pixel_height;
+                const qreal dest_y = static_cast<qreal>(row * tile_pixel_height + kOffset);
                 for (int col = start_col; col < end_col; ++col) {
                     const QPoint cell(col, row);
                     const int tile_index = state->getTileIndexFromMap(cell);
-                    const int cell_fg_color = state->getColorFromMap(cell);
-                    const int cell_screen_color = state->getScreenColorFromMap(cell);
-                    DocumentImageRenderer::drawTileToImage(
-                        *state,
-                        _bitmapViewportBuffer,
-                        (col - start_col) * tile_pixel_width,
+                    const int forced_fg = use_per_char_colors ? state->getColorFromMap(cell) : -1;
+                    const int forced_screen = (use_per_char_colors && is_bitmap_mode)
+                        ? state->getScreenColorFromMap(cell)
+                        : -1;
+                    // Reuse the scratch image across consecutive identical cells (such as blank runs).
+                    if (!has_cached_cell
+                        || tile_index != cached_tile_index
+                        || forced_fg != cached_forced_fg
+                        || forced_screen != cached_forced_screen) {
+                        if (use_micro_thumbnail) {
+                            RasterizeTileMicroThumbnail(
+                                *state,
+                                scratch_buffer,
+                                tile_index,
+                                tile_width,
+                                tile_height,
+                                forced_fg,
+                                forced_screen,
+                                background_rgba);
+                        } else {
+                            // Clear every tile so Formulaic overflow sub-cells (`char_index < 0`)
+                            // never retain pixels from the previously drawn cell.
+                            scratch_buffer.fill(background_rgba);
+                            DocumentImageRenderer::drawTileToImage(
+                                *state,
+                                scratch_buffer,
+                                0,
+                                0,
+                                tile_index,
+                                tile_width,
+                                tile_height,
+                                false,
+                                forced_fg,
+                                forced_screen);
+                        }
+                        has_cached_cell = true;
+                        cached_tile_index = tile_index;
+                        cached_forced_fg = forced_fg;
+                        cached_forced_screen = forced_screen;
+                    }
+                    const QRectF dest_rect(
+                        static_cast<qreal>(col * tile_pixel_width + kOffset),
                         dest_y,
-                        tile_index,
-                        tile_width,
-                        tile_height,
-                        false,
-                        cell_fg_color,
-                        cell_screen_color);
+                        static_cast<qreal>(tile_pixel_width),
+                        static_cast<qreal>(tile_pixel_height));
+                    painter.drawImage(dest_rect, scratch_buffer);
                 }
             }
-
-            const QRectF dest_rect(
-                static_cast<qreal>(start_col * tile_pixel_width + kOffset),
-                static_cast<qreal>(start_row * tile_pixel_height + kOffset),
-                static_cast<qreal>(viewport_width),
-                static_cast<qreal>(viewport_height));
-            painter.drawImage(dest_rect, _bitmapViewportBuffer);
         }
     } else {
         // Cache each accessed C64 color sheet for the duration of this paintEvent so
@@ -588,12 +838,14 @@ void MapWidget::paintEvent(QPaintEvent* event)
                     }
                     atlas = color_atlases[color_index];
                 }
-                const QRectF dest_rect(
-                    static_cast<qreal>(col * tile_pixel_width + kOffset),
-                    static_cast<qreal>(row * tile_pixel_height + kOffset),
-                    static_cast<qreal>(tile_pixel_width),
-                    static_cast<qreal>(tile_pixel_height));
-                painter.drawImage(dest_rect, *atlas, _atlasCache.sourceRectForTile(tile_index));
+                if (atlas != nullptr && !atlas->isNull()) {
+                    const QRectF dest_rect(
+                        static_cast<qreal>(col * tile_pixel_width + kOffset),
+                        static_cast<qreal>(row * tile_pixel_height + kOffset),
+                        static_cast<qreal>(tile_pixel_width),
+                        static_cast<qreal>(tile_pixel_height));
+                    painter.drawImage(dest_rect, *atlas, _atlasCache.sourceRectForTile(tile_index));
+                }
             }
         }
     }
@@ -655,17 +907,66 @@ void MapWidget::paintEvent(QPaintEvent* event)
             static_cast<qreal>(_hoverCell->y() * tile_pixel_height + kOffset),
             static_cast<qreal>(tile_pixel_width),
             static_cast<qreal>(tile_pixel_height));
-        if (_mode == PAINT_MODE && !use_bitmap_per_char) {
+        if (_mode == PAINT_MODE) {
             const int brush_tile = state->getTileIndex();
-            const QImage* brush_atlas = &_atlasCache.atlasImage();
-            if (use_per_char_colors) {
-                const int fg_color = state->getGlobalColorForPen(State::PEN_FOREGROUND);
-                brush_atlas = &_atlasCache.atlasImageForColor(*state, fg_color);
+            if (use_direct_viewport) {
+                QImage& brush_buffer = use_micro_thumbnail ? _tileMicroScratchBuffer : _tileScratchBuffer;
+                const int brush_width = use_micro_thumbnail ? tile_width : tile_pixel_width;
+                const int brush_height = use_micro_thumbnail ? tile_height : tile_pixel_height;
+                if (EnsureTileScratchBuffer(brush_buffer, brush_width, brush_height)) {
+                    const int brush_fg = use_per_char_colors
+                        ? state->getGlobalColorForPen(State::PEN_FOREGROUND)
+                        : -1;
+                    const int brush_screen = (use_per_char_colors && state->isBitmapMode())
+                        ? static_cast<int>(
+                              ((static_cast<unsigned int>(state->getGlobalColorForPen(State::PEN_MULTICOLOR1)) & 0x0FU) << 4U)
+                              | (static_cast<unsigned int>(state->getGlobalColorForPen(State::PEN_MULTICOLOR2)) & 0x0FU))
+                        : -1;
+                    const QRgb background_rgba = Palette::getColor(
+                        state->getGlobalColorForPen(State::PEN_BACKGROUND))
+                                                     .rgba();
+                    if (use_micro_thumbnail) {
+                        RasterizeTileMicroThumbnail(
+                            *state,
+                            brush_buffer,
+                            brush_tile,
+                            tile_width,
+                            tile_height,
+                            brush_fg,
+                            brush_screen,
+                            background_rgba);
+                    } else {
+                        brush_buffer.fill(background_rgba);
+                        DocumentImageRenderer::drawTileToImage(
+                            *state,
+                            brush_buffer,
+                            0,
+                            0,
+                            brush_tile,
+                            tile_width,
+                            tile_height,
+                            false,
+                            brush_fg,
+                            brush_screen);
+                    }
+                    painter.save();
+                    painter.setOpacity(0.55);
+                    painter.drawImage(hover_rect, brush_buffer);
+                    painter.restore();
+                }
+            } else {
+                const QImage* brush_atlas = &_atlasCache.atlasImage();
+                if (use_per_char_colors) {
+                    const int fg_color = state->getGlobalColorForPen(State::PEN_FOREGROUND);
+                    brush_atlas = &_atlasCache.atlasImageForColor(*state, fg_color);
+                }
+                if (brush_atlas != nullptr && !brush_atlas->isNull()) {
+                    painter.save();
+                    painter.setOpacity(0.55);
+                    painter.drawImage(hover_rect, *brush_atlas, _atlasCache.sourceRectForTile(brush_tile));
+                    painter.restore();
+                }
             }
-            painter.save();
-            painter.setOpacity(0.55);
-            painter.drawImage(hover_rect, *brush_atlas, _atlasCache.sourceRectForTile(brush_tile));
-            painter.restore();
         }
         QPen hover_pen(QColor(255, 255, 255, 130));
         hover_pen.setCosmetic(true);
@@ -1117,33 +1418,25 @@ void MapWidget::syncMinimapImage(const State& state)
         return;
     }
 
-    _atlasCache.sync(state);
-    const QImage& base_atlas = _atlasCache.atlasImage();
     _minimapImage = QImage(thumb_w, thumb_h, QImage::Format_ARGB32);
+    if (_minimapImage.isNull()) {
+        return;
+    }
 
     const bool use_per_char_colors = (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
-    const QRgb bg_rgb = Palette::getColor(state.getColorForPen(State::PEN_BACKGROUND)).rgb();
+    const QRgb bg_rgb = Palette::getColor(state.getGlobalColorForPen(State::PEN_BACKGROUND)).rgb();
 
     // Sample one representative pixel per minimap pixel in O(thumb_w * thumb_h)
-    // so even 4096x4096 maps rebuild in under a millisecond.
+    // without allocating or touching `_atlasCache`, preserving exact VIC-II colors
+    // across all five display modes (including Bitmap PER_CHAR).
     for (int ty = 0; ty < thumb_h; ++ty) {
         const int cell_y = std::clamp((ty * map_h) / thumb_h, 0, map_h - 1);
-        QRgb* const scanline = reinterpret_cast<QRgb*>(_minimapImage.scanLine(ty));
+        QRgb* const scanline = static_cast<QRgb*>(static_cast<void*>(_minimapImage.scanLine(ty)));
         for (int tx = 0; tx < thumb_w; ++tx) {
             const int cell_x = std::clamp((tx * map_w) / thumb_w, 0, map_w - 1);
             const QPoint cell(cell_x, cell_y);
             const int tile_index = state.getTileIndexFromMap(cell);
-            const QRect src = _atlasCache.sourceRectForTile(tile_index);
-            if (!base_atlas.isNull() && src.isValid()) {
-                const QRgb sampled = base_atlas.pixel(src.center());
-                if (use_per_char_colors && sampled != bg_rgb) {
-                    scanline[tx] = Palette::getColor(state.getColorFromMap(cell)).rgb();
-                } else {
-                    scanline[tx] = sampled;
-                }
-            } else {
-                scanline[tx] = bg_rgb;
-            }
+            scanline[tx] = SampleTileCenterPixel(state, tile_index, cell, use_per_char_colors, bg_rgb);
         }
     }
     _minimapDirty = false;

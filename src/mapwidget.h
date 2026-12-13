@@ -45,11 +45,11 @@ QT_END_NAMESPACE
 /**
  * @brief Viewport-clipped, dirty-atlas-backed C64 tile map editor widget.
  *
- * Binds exclusively to the active document via `ActiveDocumentRelay`, synchronizes
- * a private `TileAtlasCache` in `O(dirty_tiles)`, and restricts `paintEvent()` tile
- * blits and grid lines to the exposed viewport (`O(visible_cells)` even on
- * `4096 x 4096` maps). Pan and zoom come from `ViewportCanvas` (free camera with
- * trackpad gestures); each open document remembers its own camera position.
+ * Binds to the active document via `ActiveDocumentRelay` and restricts `paintEvent()`
+ * blits and grid lines to the exposed viewport (`O(visible_cells)` on `4096 x 4096` maps).
+ * Uses `TileAtlasCache` when the sheet fits within memory caps, or falls back to reusable
+ * single-tile and 1-pixel-per-sub-char micro-thumbnail scratch buffers without allocating
+ * an atlas. Pan and zoom come from `ViewportCanvas`, with per-document camera memory.
  */
 class MapWidget : public ViewportCanvas {
     Q_OBJECT
@@ -131,7 +131,7 @@ private:
     void reportSelectionSize();
     /** @brief Returns the screen-space rectangle of the corner minimap overlay (empty when hidden/too small). */
     [[nodiscard]] QRectF minimapRect() const;
-    /** @brief Rebuilds the cached sampled minimap thumbnail in `O(minimap_pixels)` when `_minimapDirty` is true. */
+    /** @brief Rebuilds the corner minimap in `O(minimap_pixels)` via zero-alloc direct pixel sampling. */
     void syncMinimapImage(const State& state);
     /** @brief Draws the corner minimap overlay and current viewport indicator in screen space. */
     void paintMinimap(QPainter& painter, const State& state);
@@ -140,7 +140,10 @@ private:
 
     QPointer<State> _activeState;
     TileAtlasCache _atlasCache;
-    QImage _bitmapViewportBuffer;
+    // Reusable <= 256 KiB single-tile buffer for direct-viewport rendering.
+    QImage _tileScratchBuffer;
+    // Reusable <= 4 KiB (<= 32x32 px) micro-thumbnail buffer when 8 * zoom <= 1 px.
+    QImage _tileMicroScratchBuffer;
     QImage _minimapImage;
     bool _minimapDirty = true;
     // Per-document camera memory so switching documents restores each view.
