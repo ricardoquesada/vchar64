@@ -109,6 +109,7 @@ public:
         State* state,
         int offset,
         const ClipboardPayload& payload,
+        bool tileRefsOnly = false,
         QUndoCommand* parent = nullptr);
     void undo() override;
     void redo() override;
@@ -127,6 +128,7 @@ private:
     std::vector<uint16_t> _copyTileTable;
     State::TileProperties _copyTileProperties { };
     bool _usePayload = false;
+    bool _tileRefsOnly = false;
     CharsetColorSnapshot _beforeChars { };
     MapRegionPatch _beforeMap { };
     bool _captured = false;
@@ -766,6 +768,19 @@ private:
     State::ColorMapBuffer _oldColorMap;
     State::ScreenColorMapBuffer _oldScreenColorMap;
     bool _captured = false;
+};
+
+/** @brief Reorders a project map (and its `$D800` and Screen RAM color planes) from `fromIndex` to `toIndex`. */
+class MoveMapCommand : public QUndoCommand {
+public:
+    MoveMapCommand(State* state, int fromIndex, int toIndex, QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    int _fromIndex = 0;
+    int _toIndex = 0;
 };
 
 /**

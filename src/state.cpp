@@ -1454,6 +1454,17 @@ void State::mapDelete()
     _undoStack->push(new DeleteMapCommand(this));
 }
 
+void State::mapMove(int from_index, int to_index)
+{
+    const int count = getMapCount();
+    if (count <= 1 || from_index == to_index
+        || from_index < 0 || from_index >= count
+        || to_index < 0 || to_index >= count) {
+        return;
+    }
+    _undoStack->push(new MoveMapCommand(this, from_index, to_index));
+}
+
 State::FloodFillPlan State::collectFloodFillRegion(
     const QPoint& start_coord,
     uint16_t target_tile,
@@ -2336,7 +2347,7 @@ void State::paste(
     _undoStack->push(new PasteCommand(this, offset, copy_range, orig_buffer, color_buffer));
 }
 
-void State::paste(int offset, const ClipboardPayload& payload)
+void State::paste(int offset, const ClipboardPayload& payload, bool tile_refs_only)
 {
     if (payload.count <= 0 || payload.blockSize <= 0) {
         return;
@@ -2349,7 +2360,7 @@ void State::paste(int offset, const ClipboardPayload& payload)
     if (payload.type == CopyRange::MAP && payload.mapCells.empty()) {
         return;
     }
-    _undoStack->push(new PasteCommand(this, offset, payload));
+    _undoStack->push(new PasteCommand(this, offset, payload, tile_refs_only));
 }
 
 void State::cut(const CopyRange& copy_range)
@@ -2983,6 +2994,43 @@ void State::_mapDelete(int map_index, int next_map_index)
     emit contentsChanged();
 }
 
+void State::_mapMove(int from_index, int to_index)
+{
+    const int count = getMapCount();
+    if (count <= 1 || from_index == to_index
+        || from_index < 0 || from_index >= count
+        || to_index < 0 || to_index >= count) {
+        return;
+    }
+
+    auto move_element = [from_index, to_index](auto& vec) {
+        if (from_index >= static_cast<int>(vec.size()) || to_index >= static_cast<int>(vec.size())) {
+            return;
+        }
+        auto item = std::move(vec[static_cast<size_t>(from_index)]);
+        vec.erase(vec.begin() + static_cast<std::ptrdiff_t>(from_index));
+        vec.insert(vec.begin() + static_cast<std::ptrdiff_t>(to_index), std::move(item));
+    };
+
+    move_element(_maps);
+    move_element(_colorMaps);
+    if (!_screenColorMaps.empty()) {
+        move_element(_screenColorMaps);
+    }
+
+    if (_mapIndex == from_index) {
+        _mapIndex = to_index;
+    } else if (from_index < _mapIndex && _mapIndex <= to_index) {
+        --_mapIndex;
+    } else if (to_index <= _mapIndex && _mapIndex < from_index) {
+        ++_mapIndex;
+    }
+
+    emit mapIndexUpdated(_mapIndex);
+    emit mapContentUpdated();
+    emit contentsChanged();
+}
+
 void State::_mapInsert(
     int map_index,
     const MapBuffer& map_cells,
@@ -3290,7 +3338,7 @@ void State::_pasteTiles(int char_index, const CopyRange& copy_range, const uint8
     }
 }
 
-void State::_pasteTilesPayload(int dst_tile_start, const ClipboardPayload& payload)
+void State::_pasteTilesPayload(int dst_tile_start, const ClipboardPayload& payload, bool tile_refs_only)
 {
     if (payload.type != CopyRange::TILES
         || dst_tile_start < 0 || dst_tile_start >= maxTiles()
@@ -3371,7 +3419,8 @@ void State::_pasteTilesPayload(int dst_tile_start, const ClipboardPayload& paylo
                             _tileTable[dst_off] = resolved_char;
                             any_table_updated = true;
                         }
-                        if (src_char_idx >= 0 && src_char_idx < src_char_count && src_char_idx < dst_char_count) {
+                        if (!tile_refs_only
+                            && src_char_idx >= 0 && src_char_idx < src_char_count && src_char_idx < dst_char_count) {
                             const int eff_char = effectiveCharIndex(src_char_idx);
                             if (!copied_effective_chars.test(static_cast<size_t>(eff_char))) {
                                 copied_effective_chars.set(static_cast<size_t>(eff_char));

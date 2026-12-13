@@ -372,6 +372,7 @@ PasteCommand::PasteCommand(
     State* state,
     int offset,
     const ClipboardPayload& payload,
+    bool tile_refs_only,
     QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
@@ -379,6 +380,7 @@ PasteCommand::PasteCommand(
     , _mapIndex(state->getMapIndex())
     , _copyRange(payload.toCopyRange())
     , _usePayload(true)
+    , _tileRefsOnly(tile_refs_only)
 {
     if (payload.type == State::CopyRange::MAP) {
         const State::CopyRange original_range = _copyRange;
@@ -471,7 +473,7 @@ void PasteCommand::redo()
         payload.tileScreenColors = _copyTileScreenColors;
         payload.tileTable = _copyTileTable;
         if (_copyRange.type == State::CopyRange::TILES) {
-            _state->_pasteTilesPayload(_offset, payload);
+            _state->_pasteTilesPayload(_offset, payload, _tileRefsOnly);
         } else {
             _state->_pasteCharsPayload(_offset, payload);
         }
@@ -1747,6 +1749,25 @@ void DeleteMapCommand::redo()
         _captured = true;
     }
     _state->_mapDelete(_mapIndex);
+}
+
+MoveMapCommand::MoveMapCommand(State* state, int from_index, int to_index, QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _fromIndex(from_index)
+    , _toIndex(to_index)
+{
+    setText(QObject::tr("Move Map"));
+}
+
+void MoveMapCommand::undo()
+{
+    _state->_mapMove(_toIndex, _fromIndex);
+}
+
+void MoveMapCommand::redo()
+{
+    _state->_mapMove(_fromIndex, _toIndex);
 }
 
 OptimizeAssetsCommand::OptimizeAssetsCommand(

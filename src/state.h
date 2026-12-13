@@ -138,6 +138,7 @@ class State : public QObject {
     friend class ModifyMapRowColCommand;
     friend class AddMapCommand;
     friend class DeleteMapCommand;
+    friend class MoveMapCommand;
     friend class PaintColorMapCommand;
     friend class OptimizeAssetsCommand;
 
@@ -646,6 +647,8 @@ public:
     void mapDuplicate();
     /** @brief Pushes an undoable command deleting the active map (no-op if `getMapCount() <= 1`). */
     void mapDelete();
+    /** @brief Pushes an undoable command moving map `fromIndex` to `toIndex` across all map and color planes. */
+    void mapMove(int fromIndex, int toIndex);
 
     /**
      * @brief Computes a 4-connected flood-fill region via iterative breadth-first search (BFS).
@@ -868,7 +871,12 @@ public:
      * For `CopyRange::TILES`, `offset` is treated unconditionally as an explicit
      * destination `tileIndex` in both `Formulaic` and `Arbitrary` modes.
      */
-    void paste(int offset, const ClipboardPayload& payload);
+    /**
+     * @brief Pushes an undoable `PasteCommand` from a validated `ClipboardPayload`.
+     * @param tileRefsOnly When `true` in Arbitrary tile layout, pastes only tile char-index
+     *        references and tile colors without overwriting destination charset pixels.
+     */
+    void paste(int offset, const ClipboardPayload& payload, bool tileRefsOnly = false);
     void cut(const CopyRange& copyRange);
 
     /** @brief Assigns `charIndex` (`0..activeCharCount() - 1`) to sub-cell `(subX, subY)` of `tileIndex` in `Arbitrary` mode via `SetTileCharCommand`. */
@@ -990,6 +998,7 @@ protected:
     void _setMapIndex(int mapIndex);
     /** @brief Removes map `mapIndex` (keeping at least one map), selects `nextMapIndex` (or `mapIndex`), and emits map/content signals once. */
     void _mapDelete(int mapIndex, int nextMapIndex = -1);
+    void _mapMove(int fromIndex, int toIndex);
     /** @brief Inserts `map`, optional `colorCells`, and optional `screenColorCells` at clamped `mapIndex`, selects it, and emits map/content signals once. */
     void _mapInsert(
         int mapIndex,
@@ -1006,7 +1015,7 @@ protected:
     void _pasteChars(int charIndex, const CopyRange& copyRange, const uint8_t* origBuffer);
     void _pasteCharsPayload(int dstCharStart, const ClipboardPayload& payload);
     void _pasteTiles(int charIndex, const CopyRange& copyRange, const uint8_t* origBuffer);
-    void _pasteTilesPayload(int dstTileIndex, const ClipboardPayload& payload);
+    void _pasteTilesPayload(int dstTileIndex, const ClipboardPayload& payload, bool tileRefsOnly = false);
     void _pasteMap(
         int dstOffset,
         const CopyRange& copyRange,

@@ -173,6 +173,8 @@ private slots:
     void testScreenColorMapPaintMaskedNibblesSingleCommandUndoRedo();
     void testFillMapRectIncrementalUndoRedoAndWrap();
     void testInsertDeleteMapRowColumnMultiMapUndoRedo();
+    void testMoveMapCommandUndoRedoAndColorPlanes();
+    void testPasteTileReferencesOnlyPreservesCharsetPixels();
 };
 
 void TestStateAndCommands::initTestCase()
@@ -5227,6 +5229,94 @@ void TestStateAndCommands::testInsertDeleteMapRowColumnMultiMapUndoRedo()
     state.setMapIndex(0);
     QCOMPARE(state.getTileIndexFromMap(QPoint(2, 1)), 42);
     QCOMPARE(state.getColorFromMap(QPoint(2, 1)), 5);
+}
+
+void TestStateAndCommands::testMoveMapCommandUndoRedoAndColorPlanes()
+{
+    State state;
+    state.setMapSize(QSize(2, 2));
+    state.setForegroundColorMode(State::FOREGROUND_COLOR_PER_CHAR);
+    state.mapAdd();
+    state.mapAdd();
+    QCOMPARE(state.getMapCount(), 3);
+
+    // Stamp a distinctive tile and color on each of the 3 maps.
+    for (int idx = 0; idx < 3; ++idx) {
+        state.setMapIndex(idx);
+        state.setColorForPen(State::PEN_FOREGROUND, idx + 1);
+        state.mapPaint(QPoint(0, 0), 10 + idx, false);
+    }
+    state.setMapIndex(0);
+    state.clearUndoStack();
+
+    // Move map 0 -> 2: order becomes [1, 2, 0], active index follows to 2.
+    state.mapMove(0, 2);
+    QCOMPARE(state.getMapIndex(), 2);
+    QCOMPARE(state.getTileIndexFromMap(QPoint(0, 0)), 10);
+    QCOMPARE(state.getColorFromMap(QPoint(0, 0)), 1);
+
+    state.setMapIndex(0);
+    QCOMPARE(state.getTileIndexFromMap(QPoint(0, 0)), 11);
+    QCOMPARE(state.getColorFromMap(QPoint(0, 0)), 2);
+
+    state.setMapIndex(1);
+    QCOMPARE(state.getTileIndexFromMap(QPoint(0, 0)), 12);
+    QCOMPARE(state.getColorFromMap(QPoint(0, 0)), 3);
+
+    // Undo restores [0, 1, 2].
+    state.undo();
+    state.setMapIndex(0);
+    QCOMPARE(state.getTileIndexFromMap(QPoint(0, 0)), 10);
+    state.setMapIndex(2);
+    QCOMPARE(state.getTileIndexFromMap(QPoint(0, 0)), 12);
+
+    // Redo moves back to [1, 2, 0].
+    state.redo();
+    state.setMapIndex(2);
+    QCOMPARE(state.getTileIndexFromMap(QPoint(0, 0)), 10);
+}
+
+void TestStateAndCommands::testPasteTileReferencesOnlyPreservesCharsetPixels()
+{
+    State src;
+    State::TileProperties props { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 8 };
+    src.setTileProperties(props);
+    src.setTileCharIndex(0, 0, 0, 5, false);
+    src.setTileCharIndex(0, 1, 0, 6, false);
+    src.setTileCharIndex(0, 0, 1, 7, false);
+    src.setTileCharIndex(0, 1, 1, 8, false);
+    src.tilePaint(0, QPoint(0, 0), State::PEN_FOREGROUND, false); // writes into char 5
+
+    State::CopyRange copy_range { };
+    copy_range.offset = 0;
+    copy_range.blockSize = 1;
+    copy_range.count = 1;
+    copy_range.skip = 0;
+    copy_range.sourceRowWidth = 1;
+    copy_range.type = State::CopyRange::TILES;
+    copy_range.tileProperties = src.getTileProperties();
+    const ClipboardPayload payload = ClipboardCodec::fromStateSelection(src, copy_range);
+
+    State dst;
+    dst.setTileProperties(props);
+    // Give char 5 in dst a distinct pixel pattern that must NOT be overwritten.
+    dst.setTileCharIndex(2, 0, 0, 5, false);
+    dst.tilePaint(2, QPoint(7, 7), State::PEN_FOREGROUND, false);
+    const QByteArray dst_char5_before(reinterpret_cast<const char*>(dst.getCharAtIndex(5)), 8);
+    dst.clearUndoStack();
+
+    dst.paste(1, payload, /*tileRefsOnly=*/true);
+    QCOMPARE(dst.getTileCharIndex(1, 0, 0), 5);
+    QCOMPARE(dst.getTileCharIndex(1, 1, 0), 6);
+    QCOMPARE(dst.getTileCharIndex(1, 0, 1), 7);
+    QCOMPARE(dst.getTileCharIndex(1, 1, 1), 8);
+    // Destination char 5 pixels must remain completely untouched.
+    const QByteArray dst_char5_after(reinterpret_cast<const char*>(dst.getCharAtIndex(5)), 8);
+    QCOMPARE(dst_char5_after, dst_char5_before);
+
+    // Undo restores tile 1's prior char references.
+    dst.undo();
+    QVERIFY(dst.getTileCharIndex(1, 0, 0) != 5);
 }
 
 QTEST_GUILESS_MAIN(TestStateAndCommands)
