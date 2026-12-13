@@ -767,6 +767,7 @@ private:
     State::MapBuffer _oldMap;
     State::ColorMapBuffer _oldColorMap;
     State::ScreenColorMapBuffer _oldScreenColorMap;
+    QString _oldMapName;
     bool _captured = false;
 };
 
@@ -781,6 +782,21 @@ private:
     State* _state;
     int _fromIndex = 0;
     int _toIndex = 0;
+};
+
+/** @brief Renames map `_mapIndex` to `_newName` (empty string resets to default `Map N`), restoring `_oldName` on `undo()`. */
+class RenameMapCommand : public QUndoCommand {
+public:
+    RenameMapCommand(State* state, int mapIndex, QString newName, QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    int _mapIndex = 0;
+    QString _oldName;
+    QString _newName;
+    bool _captured = false;
 };
 
 /**

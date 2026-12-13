@@ -87,6 +87,8 @@ class PaintMapCommand;
 class FillMapCommand;
 class AddMapCommand;
 class DeleteMapCommand;
+class MoveMapCommand;
+class RenameMapCommand;
 class PaintColorMapCommand;
 class OptimizeAssetsCommand;
 
@@ -139,6 +141,7 @@ class State : public QObject {
     friend class AddMapCommand;
     friend class DeleteMapCommand;
     friend class MoveMapCommand;
+    friend class RenameMapCommand;
     friend class PaintColorMapCommand;
     friend class OptimizeAssetsCommand;
 
@@ -641,6 +644,9 @@ public:
     /** @brief Returns the 4-bit C64 `$D800` color at `mapCoord` in the active map (`TILE_COLORS_DEFAULT` if `mapCoord` is out of bounds). */
     [[nodiscard]] int getColorFromMap(const QPoint& mapCoord) const;
 
+    /** @brief Maximum UTF-16 character length stored for a custom map name. */
+    static constexpr int kMaxMapNameLength = 64;
+
     /** @brief Pushes an undoable command appending a zero-filled map and selecting it. */
     void mapAdd();
     /** @brief Pushes an undoable command duplicating the active map immediately after `_mapIndex` and selecting it. */
@@ -649,6 +655,8 @@ public:
     void mapDelete();
     /** @brief Pushes an undoable command moving map `fromIndex` to `toIndex` across all map and color planes. */
     void mapMove(int fromIndex, int toIndex);
+    /** @brief Pushes an undoable command renaming map `mapIndex` (empty string resets to default `Map N`). */
+    void mapRename(int mapIndex, const QString& name);
 
     /**
      * @brief Computes a 4-connected flood-fill region via iterative breadth-first search (BFS).
@@ -743,6 +751,14 @@ public:
     [[nodiscard]] int getMapIndex() const noexcept { return _mapIndex; }
     /** @brief Returns the total number of maps in the project (`1..kMaxMaps`). */
     [[nodiscard]] int getMapCount() const noexcept { return static_cast<int>(_maps.size()); }
+    /** @brief Returns all per-map custom names (empty strings mean default `Map N`) in tab order. */
+    [[nodiscard]] const std::vector<QString>& mapNames() const noexcept { return _mapNames; }
+    /** @brief Returns the custom name for `mapIndex`, or an empty string if unnamed or out of range. */
+    [[nodiscard]] QString getMapName(int mapIndex) const;
+    /** @brief Returns `true` when at least one map has a non-empty custom name. */
+    [[nodiscard]] bool hasCustomMapNames() const noexcept;
+    /** @brief Sets the custom name of `mapIndex` directly during file import without pushing an undo command. */
+    void setMapNameDirect(int mapIndex, const QString& name);
     [[nodiscard]] const TileColorsBuffer& tileColors() const noexcept { return _tileColors; }
     [[nodiscard]] const TileColorsBuffer& getTileColors() const noexcept { return _tileColors; }
     /** @brief Returns the per-tile packed Screen RAM color table `(VmxHi << 4) | VmxLo`. */
@@ -968,6 +984,8 @@ signals:
     void tileIndexUpdated(int tileIndex);
     /** @brief Emitted when the active map index changes via view switch, map add/delete, or cross-map undo/redo. */
     void mapIndexUpdated(int mapIndex);
+    /** @brief Emitted when any custom map name changes via rename or undo/redo. */
+    void mapNamesUpdated();
 
 public slots:
     /** @brief Selects `charIndex` (`0..activeCharCount() - 1`); updates `_tileIndex` in `Formulaic` mode, or preserves `_tileIndex` in `Arbitrary` mode. */
@@ -999,12 +1017,15 @@ protected:
     /** @brief Removes map `mapIndex` (keeping at least one map), selects `nextMapIndex` (or `mapIndex`), and emits map/content signals once. */
     void _mapDelete(int mapIndex, int nextMapIndex = -1);
     void _mapMove(int fromIndex, int toIndex);
-    /** @brief Inserts `map`, optional `colorCells`, and optional `screenColorCells` at clamped `mapIndex`, selects it, and emits map/content signals once. */
+    /** @brief Updates map `mapIndex`'s custom name and emits `mapNamesUpdated()` + `contentsChanged()`. */
+    void _setMapName(int mapIndex, const QString& name);
+    /** @brief Inserts `map`, optional `colorCells`, optional `screenColorCells`, and optional `mapName` at clamped `mapIndex`, selects it, and emits map/content signals once. */
     void _mapInsert(
         int mapIndex,
         const MapBuffer& map,
         const ColorMapBuffer& colorCells = { },
-        const ScreenColorMapBuffer& screenColorCells = { });
+        const ScreenColorMapBuffer& screenColorCells = { },
+        const QString& mapName = QString());
     /** @brief Atomically restores all `_maps`, `_colorMaps`, optional `_screenColorMaps`, and `_mapSize` for `SetMapSizeCommand::undo()`. */
     void _restoreMaps(
         const std::vector<MapBuffer>& maps,
@@ -1149,6 +1170,7 @@ protected:
     std::vector<MapBuffer> _maps; // 1..kMaxMaps shared-dimension 16-bit map buffers.
     std::vector<ColorMapBuffer> _colorMaps; // Parallel 4-bit C64 $D800 color planes (`_colorMaps.size() == _maps.size()`).
     std::vector<ScreenColorMapBuffer> _screenColorMaps; // Parallel Screen RAM color planes (empty in Text/ECM; matches `_maps` in Bitmap).
+    std::vector<QString> _mapNames; // Parallel custom map names (empty string = default `Map N`).
     std::vector<uint16_t> _tileTable; // Row-major `tileCount * W * H` character indices (`0..maxChars() - 1`) in Arbitrary mode.
     uint64_t _tileTableRevision = 0ULL; // Monotonic counter bumped on `_tileTable` or layout mutations for cache invalidation.
     int _mapIndex = 0; // Zero-based index of the active map in `_maps`.

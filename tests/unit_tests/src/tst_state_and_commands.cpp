@@ -174,6 +174,7 @@ private slots:
     void testFillMapRectIncrementalUndoRedoAndWrap();
     void testInsertDeleteMapRowColumnMultiMapUndoRedo();
     void testMoveMapCommandUndoRedoAndColorPlanes();
+    void testRenameMapUndoRedoMoveAndDelete();
     void testPasteTileReferencesOnlyPreservesCharsetPixels();
 };
 
@@ -5274,6 +5275,51 @@ void TestStateAndCommands::testMoveMapCommandUndoRedoAndColorPlanes()
     state.redo();
     state.setMapIndex(2);
     QCOMPARE(state.getTileIndexFromMap(QPoint(0, 0)), 10);
+}
+
+void TestStateAndCommands::testRenameMapUndoRedoMoveAndDelete()
+{
+    State state;
+    state.mapAdd();
+    state.mapAdd();
+    state.clearUndoStack();
+
+    QVERIFY(!state.hasCustomMapNames());
+    QCOMPARE(state.getMapName(0), QString());
+
+    state.mapRename(0, QStringLiteral("  Title Screen  "));
+    state.mapRename(2, QStringLiteral("Boss Arena"));
+    QVERIFY(state.hasCustomMapNames());
+    QCOMPARE(state.getMapName(0), QStringLiteral("Title Screen"));
+    QCOMPARE(state.getMapName(1), QString());
+    QCOMPARE(state.getMapName(2), QStringLiteral("Boss Arena"));
+
+    // Moving map 0 -> 2 keeps its custom name attached.
+    state.mapMove(0, 2);
+    QCOMPARE(state.getMapName(0), QString());
+    QCOMPARE(state.getMapName(1), QStringLiteral("Boss Arena"));
+    QCOMPARE(state.getMapName(2), QStringLiteral("Title Screen"));
+
+    // Deleting a named map and undoing restores its exact custom name.
+    state.setMapIndex(1);
+    state.mapDelete();
+    QCOMPARE(state.getMapCount(), 2);
+    QCOMPARE(state.getMapName(1), QStringLiteral("Title Screen"));
+    state.undo();
+    QCOMPARE(state.getMapCount(), 3);
+    QCOMPARE(state.getMapName(1), QStringLiteral("Boss Arena"));
+
+    // Cloning via copyState preserves custom map names.
+    State cloned;
+    cloned.copyState(state);
+    QCOMPARE(cloned.getMapName(1), QStringLiteral("Boss Arena"));
+    QCOMPARE(cloned.getMapName(2), QStringLiteral("Title Screen"));
+
+    // Undo move + both renames restores unnamed state.
+    state.undo();
+    state.undo();
+    state.undo();
+    QVERIFY(!state.hasCustomMapNames());
 }
 
 void TestStateAndCommands::testPasteTileReferencesOnlyPreservesCharsetPixels()

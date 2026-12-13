@@ -1728,7 +1728,7 @@ DeleteMapCommand::DeleteMapCommand(State* state, QUndoCommand* parent)
 void DeleteMapCommand::undo()
 {
     if (_captured) {
-        _state->_mapInsert(_mapIndex, _oldMap, _oldColorMap, _oldScreenColorMap);
+        _state->_mapInsert(_mapIndex, _oldMap, _oldColorMap, _oldScreenColorMap, _oldMapName);
     }
 }
 
@@ -1738,10 +1738,11 @@ void DeleteMapCommand::redo()
         if (_state->getMapCount() <= 1) {
             return;
         }
-        // Snapshot the deleted map, color map, and screen-color map once so undo() reinserts all at _mapIndex.
+        // Snapshot the deleted map, color map, screen-color map, and name once so undo() reinserts all at _mapIndex.
         _mapIndex = std::clamp(_mapIndex, 0, _state->getMapCount() - 1);
         _oldMap = _state->mapAt(_mapIndex);
         _oldColorMap = _state->colorMapAt(_mapIndex);
+        _oldMapName = _state->getMapName(_mapIndex);
         if (const State::ScreenColorMapBuffer* const active_screen = _state->screenColorMapAt(_mapIndex);
             active_screen != nullptr) {
             _oldScreenColorMap = *active_screen;
@@ -1768,6 +1769,31 @@ void MoveMapCommand::undo()
 void MoveMapCommand::redo()
 {
     _state->_mapMove(_fromIndex, _toIndex);
+}
+
+RenameMapCommand::RenameMapCommand(State* state, int map_index, QString new_name, QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _mapIndex(map_index)
+    , _newName(std::move(new_name))
+{
+    setText(QObject::tr("Rename Map #%1").arg(map_index + 1));
+}
+
+void RenameMapCommand::undo()
+{
+    if (_captured) {
+        _state->_setMapName(_mapIndex, _oldName);
+    }
+}
+
+void RenameMapCommand::redo()
+{
+    if (!_captured) {
+        _oldName = _state->getMapName(_mapIndex);
+        _captured = true;
+    }
+    _state->_setMapName(_mapIndex, _newName);
 }
 
 OptimizeAssetsCommand::OptimizeAssetsCommand(

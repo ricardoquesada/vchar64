@@ -779,6 +779,7 @@ State::State(const QString& filename, const QSize& map_size)
         * static_cast<size_t>(_mapSize.height());
     _maps.resize(1U);
     _colorMaps.resize(1U);
+    _mapNames.assign(1U, QString());
     _mapIndex = 0;
     _maps[0].assign(cell_count, uint16_t { 0x20U });
     _colorMaps[0].assign(cell_count, TILE_COLORS_DEFAULT);
@@ -822,6 +823,7 @@ void State::copyState(const State& other)
             * static_cast<size_t>(_mapSize.height());
         _maps.assign(1U, MapBuffer(cell_count, uint16_t { 0U }));
         _colorMaps.assign(1U, ColorMapBuffer(cell_count, TILE_COLORS_DEFAULT));
+        _mapNames.assign(1U, QString());
         if (isBitmapMode()) {
             _screenColorMaps.assign(1U, ScreenColorMapBuffer(cell_count, kDefaultScreenColor));
         } else {
@@ -830,6 +832,8 @@ void State::copyState(const State& other)
         _mapIndex = 0;
     } else {
         _maps = other._maps;
+        _mapNames = other._mapNames;
+        _mapNames.resize(_maps.size());
         const size_t expected_cells = static_cast<size_t>(_mapSize.width())
             * static_cast<size_t>(_mapSize.height());
         if (AreValidMapBuffers(_mapSize, _maps, other._colorMaps, /*require_color_maps=*/true)) {
@@ -881,6 +885,7 @@ void State::reset()
         * static_cast<size_t>(_mapSize.height());
     _maps.resize(1U);
     _colorMaps.resize(1U);
+    _mapNames.assign(1U, QString());
     _mapIndex = 0;
     _maps[0].assign(cell_count, uint16_t { 0U });
     _colorMaps[0].assign(cell_count, TILE_COLORS_DEFAULT);
@@ -1465,6 +1470,19 @@ void State::mapMove(int from_index, int to_index)
     _undoStack->push(new MoveMapCommand(this, from_index, to_index));
 }
 
+void State::mapRename(int map_index, const QString& name)
+{
+    const int count = getMapCount();
+    if (map_index < 0 || map_index >= count) {
+        return;
+    }
+    const QString normalized = name.trimmed().left(kMaxMapNameLength);
+    if (getMapName(map_index) == normalized) {
+        return;
+    }
+    _undoStack->push(new RenameMapCommand(this, map_index, normalized));
+}
+
 State::FloodFillPlan State::collectFloodFillRegion(
     const QPoint& start_coord,
     uint16_t target_tile,
@@ -2021,6 +2039,32 @@ const State::ScreenColorMapBuffer* State::screenColorMapAt(int map_index) const 
     return &_screenColorMaps[static_cast<size_t>(clamped_index)];
 }
 
+QString State::getMapName(int map_index) const
+{
+    if (map_index < 0 || map_index >= static_cast<int>(_mapNames.size())) {
+        return QString();
+    }
+    return _mapNames[static_cast<size_t>(map_index)];
+}
+
+bool State::hasCustomMapNames() const noexcept
+{
+    return std::any_of(_mapNames.begin(), _mapNames.end(), [](const QString& name) {
+        return !name.isEmpty();
+    });
+}
+
+void State::setMapNameDirect(int map_index, const QString& name)
+{
+    if (map_index < 0 || map_index >= getMapCount()) {
+        return;
+    }
+    if (_mapNames.size() != _maps.size()) {
+        _mapNames.resize(_maps.size());
+    }
+    _mapNames[static_cast<size_t>(map_index)] = name.trimmed().left(kMaxMapNameLength);
+}
+
 void State::resetCharsetBuffer() noexcept
 {
     std::fill(_charset.begin(), _charset.end(), uint8_t { 0U });
@@ -2186,6 +2230,7 @@ bool State::assignImportedBuffers(
     _maps = std::move(maps);
     _colorMaps = std::move(new_color_maps);
     _screenColorMaps = std::move(new_screen_color_maps);
+    _mapNames.assign(_maps.size(), QString());
     _mapIndex = 0;
 
     const int limit = maxTiles();
@@ -2238,6 +2283,7 @@ bool State::replaceMaps(
     _mapSize = size;
     _maps = std::move(maps);
     _colorMaps = std::move(new_color_maps);
+    _mapNames.assign(_maps.size(), QString());
     if (isBitmapMode()) {
         _screenColorMaps.assign(_maps.size(), ScreenColorMapBuffer(expected_cells, kDefaultScreenColor));
     } else {
@@ -2983,6 +3029,9 @@ void State::_mapDelete(int map_index, int next_map_index)
     if (map_index < static_cast<int>(_screenColorMaps.size())) {
         _screenColorMaps.erase(_screenColorMaps.begin() + static_cast<std::ptrdiff_t>(map_index));
     }
+    if (map_index < static_cast<int>(_mapNames.size())) {
+        _mapNames.erase(_mapNames.begin() + static_cast<std::ptrdiff_t>(map_index));
+    }
     const int new_count = getMapCount();
     // Honor an explicit next_map_index (used by AddMapCommand::undo() to return
     // to the map active prior to add/duplicate) before clamping to valid bounds.
@@ -3017,6 +3066,10 @@ void State::_mapMove(int from_index, int to_index)
     if (!_screenColorMaps.empty()) {
         move_element(_screenColorMaps);
     }
+    if (_mapNames.size() != _maps.size()) {
+        _mapNames.resize(_maps.size());
+    }
+    move_element(_mapNames);
 
     if (_mapIndex == from_index) {
         _mapIndex = to_index;
@@ -3031,11 +3084,29 @@ void State::_mapMove(int from_index, int to_index)
     emit contentsChanged();
 }
 
+void State::_setMapName(int map_index, const QString& name)
+{
+    if (map_index < 0 || map_index >= getMapCount()) {
+        return;
+    }
+    if (_mapNames.size() != _maps.size()) {
+        _mapNames.resize(_maps.size());
+    }
+    const QString normalized = name.trimmed().left(kMaxMapNameLength);
+    if (_mapNames[static_cast<size_t>(map_index)] == normalized) {
+        return;
+    }
+    _mapNames[static_cast<size_t>(map_index)] = normalized;
+    emit mapNamesUpdated();
+    emit contentsChanged();
+}
+
 void State::_mapInsert(
     int map_index,
     const MapBuffer& map_cells,
     const ColorMapBuffer& color_cells,
-    const ScreenColorMapBuffer& screen_color_cells)
+    const ScreenColorMapBuffer& screen_color_cells,
+    const QString& map_name)
 {
     const int count = getMapCount();
     if (count >= kMaxMaps) {
@@ -3072,6 +3143,12 @@ void State::_mapInsert(
     const int clamped_index = std::clamp(map_index, 0, count);
     _maps.insert(_maps.begin() + static_cast<std::ptrdiff_t>(clamped_index), map_cells);
     _colorMaps.insert(_colorMaps.begin() + static_cast<std::ptrdiff_t>(clamped_index), std::move(inserted_colors));
+    if (_mapNames.size() != static_cast<size_t>(count)) {
+        _mapNames.resize(static_cast<size_t>(count));
+    }
+    _mapNames.insert(
+        _mapNames.begin() + static_cast<std::ptrdiff_t>(clamped_index),
+        map_name.trimmed().left(kMaxMapNameLength));
     if (!_screenColorMaps.empty()) {
         ScreenColorMapBuffer inserted_screen_colors = screen_color_cells.empty()
             ? ScreenColorMapBuffer(expected_cells, kDefaultScreenColor)
@@ -3107,6 +3184,7 @@ void State::_restoreMaps(
     // SetMapSizeCommand::undo() avoids double reallocation and duplicate signals.
     _maps = maps;
     _colorMaps = color_maps;
+    _mapNames.resize(_maps.size());
     for (ColorMapBuffer& color_buf : _colorMaps) {
         for (uint8_t& color_entry : color_buf) {
             color_entry &= 0x0FU;
