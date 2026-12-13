@@ -151,13 +151,28 @@ void ShortcutsDialog::populateShortcuts()
 
     // Map Editing.
     QTreeWidgetItem* const map_editing = AddCategoryItem(_treeWidget, tr("Map Editing"));
-    AddShortcutRow(map_editing, tr("Paint Mode"), NativeShortcut(QStringLiteral("Ctrl+B")));
-    AddShortcutRow(map_editing, tr("Select Mode"), NativeShortcut(QStringLiteral("Ctrl+R")));
-    AddShortcutRow(map_editing, tr("Fill Mode"), NativeShortcut(QStringLiteral("Ctrl+F")));
+    AddShortcutRow(
+        map_editing,
+        tr("Select Mode"),
+        tr("V / %1").arg(NativeShortcut(QStringLiteral("Ctrl+R"))));
+    AddShortcutRow(
+        map_editing,
+        tr("Paint Mode"),
+        tr("B / %1").arg(NativeShortcut(QStringLiteral("Ctrl+B"))));
+    AddShortcutRow(
+        map_editing,
+        tr("Fill Mode"),
+        tr("G / %1").arg(NativeShortcut(QStringLiteral("Ctrl+F"))));
+    AddShortcutRow(
+        map_editing,
+        tr("Text Mode"),
+        tr("T / %1").arg(NativeShortcut(QStringLiteral("Ctrl+Shift+T"))));
+    AddShortcutRow(map_editing, tr("Exit Text Mode / Clear Selection"), tr("Esc"));
+    AddShortcutRow(map_editing, tr("Select Word (Text Mode)"), tr("Double-click"));
     AddShortcutRow(map_editing, tr("Eyedropper (Pick Tile & Color)"), tr("Right-click"));
-    AddShortcutRow(map_editing, tr("Extend Selection (Select Mode)"), tr("Shift + Click / Shift + Arrow keys"));
-    AddShortcutRow(map_editing, tr("Stamp Active Tile (Select Mode)"), tr("Space"));
-    AddShortcutRow(map_editing, tr("Enter Tile Index (Select Mode)"), tr("Alt + Digits"));
+    AddShortcutRow(map_editing, tr("Extend Selection (Select / Text Mode)"), tr("Shift + Click / Shift + Arrow keys"));
+    AddShortcutRow(map_editing, tr("Stamp Active Tile (Select / Paint Mode)"), tr("Space"));
+    AddShortcutRow(map_editing, tr("Enter Tile Index (Select / Text Mode)"), tr("Alt + Digits"));
     AddShortcutRow(map_editing, tr("Next Map"), NativeShortcut(QStringLiteral("Ctrl+Shift+PgDown")));
     AddShortcutRow(map_editing, tr("Previous Map"), NativeShortcut(QStringLiteral("Ctrl+Shift+PgUp")));
 

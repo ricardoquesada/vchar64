@@ -38,6 +38,7 @@ limitations under the License.
 #include <QVector>
 
 #include "fileutils.h"
+#include "mapwidget.h"
 #include "state.h"
 
 QT_BEGIN_NAMESPACE
@@ -51,7 +52,10 @@ class QToolButton;
 class QEvent;
 class QCloseEvent;
 class QDragEnterEvent;
+class QDragLeaveEvent;
 class QDropEvent;
+class QKeyEvent;
+class QResizeEvent;
 QT_END_NAMESPACE
 
 namespace Ui {
@@ -240,14 +244,24 @@ protected:
     /** @brief Refreshes the status-bar zoom label from `activeZoomableView()`. */
     void updateZoomStatus();
 
+    /** @brief Switches the active map tool and synchronizes menu/toolbar check states. */
+    void setMapMode(MapWidget::MapMode mode);
     void closeEvent(QCloseEvent* event) override;
     void changeEvent(QEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
     /** @brief Applies crisp HiDPI palette-tinted vector icons to toolbar and menu actions. */
     void applySymbolicIcons();
     /** @brief Accepts drags carrying at least one file `FileUtils::classifyDroppedFiles()` allows. */
     void dragEnterEvent(QDragEnterEvent* event) override;
+    /** @brief Hides the drag-and-drop overlay when a drag leaves the window. */
+    void dragLeaveEvent(QDragLeaveEvent* event) override;
     /** @brief Accepts the drop and queues `processDroppedFiles()` so modal UI never runs inside the drop. */
     void dropEvent(QDropEvent* event) override;
+    /** @brief Displays a translucent drop-target overlay describing what the dragged files will do. */
+    void showDropOverlay(const QList<FileUtils::DroppedFile>& files);
+    /** @brief Hides the drag-and-drop overlay. */
+    void hideDropOverlay();
     /** @brief Opens or imports each classified dropped file, in order. */
     void processDroppedFiles(const QList<FileUtils::DroppedFile>& files);
     /** @brief Runs the VICE snapshot import dialog, pre-loaded with @p preselectedPath if non-empty. */
@@ -423,7 +437,9 @@ private:
     QStackedWidget* _centralStack = nullptr; // Switches between `_welcomeWidget` and `_mapWorkspaceWidget`.
     WelcomeWidget* _welcomeWidget = nullptr;
     QWidget* _mapWorkspaceWidget = nullptr;
+    QLabel* _dropOverlay = nullptr;
     QAction* _actionPasteTileRefsOnly = nullptr;
+    QAction* _actionTextMode = nullptr;
     QAction* _actionToggleMapScreenGrid = nullptr;
     QAction* _actionToggleMapMinimap = nullptr;
     QAction* _actionIncrementalFillMap = nullptr;

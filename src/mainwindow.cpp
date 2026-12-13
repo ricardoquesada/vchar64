@@ -54,6 +54,7 @@ limitations under the License.
 #include <QDir>
 #include <QDockWidget>
 #include <QDragEnterEvent>
+#include <QDragLeaveEvent>
 #include <QDropEvent>
 #include <QEvent>
 #include <QFileDialog>
@@ -61,6 +62,7 @@ limitations under the License.
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QInputDialog>
+#include <QKeyEvent>
 #include <QKeySequence>
 #include <QLabel>
 #include <QLayout>
@@ -74,6 +76,7 @@ limitations under the License.
 #include <QPoint>
 #include <QRadioButton>
 #include <QRect>
+#include <QResizeEvent>
 #include <QSignalBlocker>
 #include <QSize>
 #include <QSizePolicy>
@@ -318,7 +321,7 @@ bool MainWindow::saveAsDocument(State* target_state)
             suggested_path = FileUtils::replaceExtension(suggested_path, QStringLiteral("vchar64proj"));
         }
     } else {
-        suggested_path = QDir(Preferences::getInstance().getLastUsedDirectory())
+        suggested_path = QDir(Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Project))
                              .filePath(QStringLiteral("untitled.vchar64proj"));
     }
 
@@ -342,7 +345,7 @@ bool MainWindow::saveAsDocument(State* target_state)
     }
 
     const QFileInfo saved_info(filename);
-    Preferences::getInstance().setLastUsedDirectory(saved_info.absolutePath());
+    Preferences::getInstance().setLastDirectory(Preferences::FileDialogKind::Project, saved_info.absolutePath());
     setDocumentPathAndTitle(target_state, saved_info.filePath(), saved_info.baseName());
 
     setRecentFile(filename);
@@ -824,7 +827,7 @@ void MainWindow::onTileCompositionUpdated(int tile_index)
 bool MainWindow::openFile(const QString& file_name)
 {
     const QFileInfo info(file_name);
-    Preferences::getInstance().setLastUsedDirectory(info.absolutePath());
+    Preferences::getInstance().setLastDirectory(Preferences::FileDialogKind::Project, info.absolutePath());
 
     if (activateIfAlreadyOpen(info.canonicalFilePath())) {
         return true;
@@ -1206,6 +1209,27 @@ void MainWindow::createActions()
         _ui->mapWidget->enableMinimap(checked);
     });
     _ui->menuView->insertAction(_ui->actionReset_Layout, _actionToggleMapMinimap);
+
+    // Map editing tools: explicit Text mode alongside Select/Paint/Fill.
+    _ui->actionSelect_Mode->setToolTip(tr("Select map cells (V)"));
+    _ui->actionPaint_Mode->setToolTip(tr("Paint active tile onto the map (B)"));
+    _ui->actionFill_Map->setToolTip(tr("Flood-fill contiguous map cells (G)"));
+
+    _actionTextMode = new QAction(tr("Text Mode"), this);
+    _actionTextMode->setCheckable(true);
+    _actionTextMode->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T));
+    _actionTextMode->setToolTip(tr("Type characters directly onto the map (T)"));
+    const QList<QAction*> map_actions = _ui->menuMap->actions();
+    const qsizetype fill_idx = map_actions.indexOf(_ui->actionFill_Map);
+    if (fill_idx >= 0 && fill_idx + 1 < map_actions.size()) {
+        _ui->menuMap->insertAction(map_actions.at(fill_idx + 1), _actionTextMode);
+    } else {
+        _ui->menuMap->addAction(_actionTextMode);
+    }
+    connect(_actionTextMode, &QAction::triggered, this, [this]() {
+        setMapMode(MapWidget::TEXT_MODE);
+        _ui->mapWidget->setFocus();
+    });
 
     // Map editing power actions: incremental fill and row/column insertion/deletion.
     _ui->menuMap->addSeparator();
@@ -1780,7 +1804,9 @@ void MainWindow::setupMapWorkspace()
     toolbar->addAction(_ui->actionSelect_Mode);
     toolbar->addAction(_ui->actionPaint_Mode);
     toolbar->addAction(_ui->actionFill_Map);
+    toolbar->addAction(_actionTextMode);
     _ui->actionSelect_Mode->setChecked(true);
+    connect(_ui->mapWidget, &MapWidget::modeChangeRequested, this, &MainWindow::setMapMode);
 
     toolbar->addSeparator();
     toolbar->addAction(_ui->actionClear_Map);
@@ -2532,6 +2558,17 @@ void MainWindow::updateZoomStatus()
     _labelZoom->setText(tr("Zoom: %1%").arg(qRound(view->zoomFactor() * 100.0)));
 }
 
+void MainWindow::setMapMode(MapWidget::MapMode mode)
+{
+    _ui->actionSelect_Mode->setChecked(mode == MapWidget::SELECT_MODE);
+    _ui->actionPaint_Mode->setChecked(mode == MapWidget::PAINT_MODE);
+    _ui->actionFill_Map->setChecked(mode == MapWidget::FILL_MODE);
+    if (_actionTextMode != nullptr) {
+        _actionTextMode->setChecked(mode == MapWidget::TEXT_MODE);
+    }
+    _ui->mapWidget->setMode(mode);
+}
+
 void MainWindow::closeEvent(QCloseEvent* event)
 {
     setSessionFiles();
@@ -2551,6 +2588,44 @@ void MainWindow::changeEvent(QEvent* event)
         && (event->type() == QEvent::PaletteChange || event->type() == QEvent::ApplicationPaletteChange)) {
         applySymbolicIcons();
     }
+}
+
+void MainWindow::resizeEvent(QResizeEvent* event)
+{
+    QMainWindow::resizeEvent(event);
+    if (_dropOverlay != nullptr && _dropOverlay->isVisible()) {
+        _dropOverlay->setGeometry(rect());
+    }
+}
+
+void MainWindow::keyPressEvent(QKeyEvent* event)
+{
+    if (event != nullptr && hasOpenDocuments() && FocusedTextInput() == nullptr
+        && _ui->mapWidget->getMode() != MapWidget::TEXT_MODE
+        && (event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier | Qt::ShiftModifier)) == 0) {
+        switch (event->key()) {
+        case Qt::Key_V:
+            setMapMode(MapWidget::SELECT_MODE);
+            event->accept();
+            return;
+        case Qt::Key_B:
+            setMapMode(MapWidget::PAINT_MODE);
+            event->accept();
+            return;
+        case Qt::Key_G:
+            setMapMode(MapWidget::FILL_MODE);
+            event->accept();
+            return;
+        case Qt::Key_T:
+            setMapMode(MapWidget::TEXT_MODE);
+            _ui->mapWidget->setFocus();
+            event->accept();
+            return;
+        default:
+            break;
+        }
+    }
+    QMainWindow::keyPressEvent(event);
 }
 
 void MainWindow::applySymbolicIcons()
@@ -2575,6 +2650,9 @@ void MainWindow::applySymbolicIcons()
     _ui->actionSelect_Mode->setIcon(CreateSymbolicIcon(Glyph::SelectRect, current_palette));
     _ui->actionPaint_Mode->setIcon(CreateSymbolicIcon(Glyph::PaintBrush, current_palette));
     _ui->actionFill_Map->setIcon(CreateSymbolicIcon(Glyph::BucketFill, current_palette));
+    if (_actionTextMode != nullptr) {
+        _actionTextMode->setIcon(CreateSymbolicIcon(Glyph::TextCursor, current_palette));
+    }
     _ui->actionToggle_MapGrid->setIcon(CreateSymbolicIcon(Glyph::Grid, current_palette));
     _ui->actionToggle_CharsetGrid->setIcon(CreateSymbolicIcon(Glyph::Grid, current_palette));
     _ui->actionToggle_TilesetGrid->setIcon(CreateSymbolicIcon(Glyph::Grid, current_palette));
@@ -2589,18 +2667,29 @@ void MainWindow::applySymbolicIcons()
 
 void MainWindow::dragEnterEvent(QDragEnterEvent* event)
 {
-    // Only show the "copy" drop cursor when at least one dragged file can be
-    // opened or imported.
-    if (event->mimeData()->hasUrls()
-        && !FileUtils::classifyDroppedFiles(event->mimeData()->urls()).isEmpty()) {
-        event->acceptProposedAction();
-        return;
+    // Only show the "copy" drop cursor and overlay when at least one dragged file
+    // can be opened or imported.
+    if (event->mimeData()->hasUrls()) {
+        const QList<FileUtils::DroppedFile> files = FileUtils::classifyDroppedFiles(event->mimeData()->urls());
+        if (!files.isEmpty()) {
+            showDropOverlay(files);
+            event->acceptProposedAction();
+            return;
+        }
     }
+    hideDropOverlay();
     event->ignore();
+}
+
+void MainWindow::dragLeaveEvent(QDragLeaveEvent* event)
+{
+    hideDropOverlay();
+    QMainWindow::dragLeaveEvent(event);
 }
 
 void MainWindow::dropEvent(QDropEvent* event)
 {
+    hideDropOverlay();
     const QList<FileUtils::DroppedFile> files = FileUtils::classifyDroppedFiles(
         event->mimeData()->urls());
     if (files.isEmpty()) {
@@ -2615,6 +2704,71 @@ void MainWindow::dropEvent(QDropEvent* event)
     QTimer::singleShot(0, this, [this, files]() {
         processDroppedFiles(files);
     });
+}
+
+void MainWindow::showDropOverlay(const QList<FileUtils::DroppedFile>& files)
+{
+    if (_dropOverlay == nullptr) {
+        _dropOverlay = new QLabel(this);
+        _dropOverlay->setAlignment(Qt::AlignCenter);
+        _dropOverlay->setAttribute(Qt::WA_TransparentForMouseEvents);
+        _dropOverlay->setWordWrap(true);
+        _dropOverlay->setStyleSheet(QStringLiteral(
+            "QLabel {"
+            "  background-color: rgba(20, 24, 32, 205);"
+            "  color: #f0f4fa;"
+            "  border: 2px dashed #95c3f4;"
+            "  border-radius: 10px;"
+            "  margin: 16px;"
+            "  padding: 24px;"
+            "  font-size: 16px;"
+            "  font-weight: 600;"
+            "}"));
+    }
+
+    QString summary;
+    if (files.size() == 1) {
+        const FileUtils::DroppedFile& file = files.first();
+        const QString file_name = QFileInfo(file.path).fileName();
+        switch (file.action) {
+        case FileUtils::DropAction::Open:
+            summary = tr("Drop to open file:\n%1").arg(file_name);
+            break;
+        case FileUtils::DropAction::ImportKoala:
+            summary = tr("Drop to import Koala image:\n%1").arg(file_name);
+            break;
+        case FileUtils::DropAction::ImportViceSnapshot:
+            summary = tr("Drop to import VICE snapshot:\n%1").arg(file_name);
+            break;
+        case FileUtils::DropAction::ImportImage:
+            summary = tr("Drop to import image:\n%1").arg(file_name);
+            break;
+        }
+    } else {
+        QStringList preview_names;
+        const qsizetype limit = std::min<qsizetype>(files.size(), 3);
+        for (qsizetype i = 0; i < limit; ++i) {
+            preview_names.append(QFileInfo(files.at(i).path).fileName());
+        }
+        if (files.size() > limit) {
+            preview_names.append(tr("...and %1 more").arg(files.size() - limit));
+        }
+        summary = tr("Drop to open or import %1 files:\n%2")
+                      .arg(files.size())
+                      .arg(preview_names.join(QStringLiteral("\n")));
+    }
+
+    _dropOverlay->setText(summary);
+    _dropOverlay->setGeometry(rect());
+    _dropOverlay->raise();
+    _dropOverlay->show();
+}
+
+void MainWindow::hideDropOverlay()
+{
+    if (_dropOverlay != nullptr) {
+        _dropOverlay->hide();
+    }
 }
 
 void MainWindow::processDroppedFiles(const QList<FileUtils::DroppedFile>& files)
@@ -2907,7 +3061,7 @@ void MainWindow::on_actionOpen_triggered()
     const QString selected_file = QFileDialog::getOpenFileName(
         this,
         tr("Select File"),
-        preferences.getLastUsedDirectory(),
+        preferences.getLastDirectory(Preferences::FileDialogKind::Project),
         filters,
         &filter);
 
@@ -3688,29 +3842,17 @@ void MainWindow::onMapSizeUpdated()
 
 void MainWindow::on_actionFill_Map_triggered()
 {
-    _ui->actionPaint_Mode->setChecked(false);
-    _ui->actionFill_Map->setChecked(true);
-    _ui->actionSelect_Mode->setChecked(false);
-
-    _ui->mapWidget->setMode(MapWidget::FILL_MODE);
+    setMapMode(MapWidget::FILL_MODE);
 }
 
 void MainWindow::on_actionPaint_Mode_triggered()
 {
-    _ui->actionPaint_Mode->setChecked(true);
-    _ui->actionFill_Map->setChecked(false);
-    _ui->actionSelect_Mode->setChecked(false);
-
-    _ui->mapWidget->setMode(MapWidget::PAINT_MODE);
+    setMapMode(MapWidget::PAINT_MODE);
 }
 
 void MainWindow::on_actionSelect_Mode_triggered()
 {
-    _ui->actionPaint_Mode->setChecked(false);
-    _ui->actionFill_Map->setChecked(false);
-    _ui->actionSelect_Mode->setChecked(true);
-
-    _ui->mapWidget->setMode(MapWidget::SELECT_MODE);
+    setMapMode(MapWidget::SELECT_MODE);
 }
 
 void MainWindow::on_actionClear_Map_triggered()
