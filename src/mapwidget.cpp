@@ -26,6 +26,7 @@ limitations under the License.
 
 #include <QByteArray>
 #include <QColor>
+#include <QEvent>
 #include <QGuiApplication>
 #include <QImage>
 #include <QKeyEvent>
@@ -197,8 +198,8 @@ void MapWidget::setMode(MapMode mode)
         if (_mode != SELECT_MODE && _selecting) {
             _selecting = false;
             _selectingSize = { 1, 1 };
-            update();
         }
+        update();
     }
 
     switch (_mode) {
@@ -278,6 +279,7 @@ void MapWidget::setActiveState(State* state)
     _atlasCache.markAllDirty();
     _minimapDirty = true;
     _draggingMinimap = false;
+    _hoverCell.reset();
     _commandMergeable = false;
     _altValue = -1;
 
@@ -413,6 +415,14 @@ void MapWidget::onTileUpdated(int tile_index)
     _atlasCache.markTileDirty(tile_index);
     _minimapDirty = true;
     update();
+}
+
+void MapWidget::onTileIndexUpdated(int tile_index)
+{
+    Q_UNUSED(tile_index)
+    if (_mode == PAINT_MODE && _hoverCell.has_value()) {
+        update();
+    }
 }
 
 void MapWidget::onBytesUpdated(int pos, int count)
@@ -622,6 +632,33 @@ void MapWidget::paintEvent(QPaintEvent* event)
         }
     }
 
+    if (_hoverCell.has_value()
+        && _hoverCell->x() >= 0 && _hoverCell->x() < map_size.width()
+        && _hoverCell->y() >= 0 && _hoverCell->y() < map_size.height()) {
+        const QRectF hover_rect(
+            static_cast<qreal>(_hoverCell->x() * tile_pixel_width + kOffset),
+            static_cast<qreal>(_hoverCell->y() * tile_pixel_height + kOffset),
+            static_cast<qreal>(tile_pixel_width),
+            static_cast<qreal>(tile_pixel_height));
+        if (_mode == PAINT_MODE && !use_bitmap_per_char) {
+            const int brush_tile = state->getTileIndex();
+            const QImage* brush_atlas = &_atlasCache.atlasImage();
+            if (use_per_char_colors) {
+                const int fg_color = state->getGlobalColorForPen(State::PEN_FOREGROUND);
+                brush_atlas = &_atlasCache.atlasImageForColor(*state, fg_color);
+            }
+            painter.save();
+            painter.setOpacity(0.55);
+            painter.drawImage(hover_rect, *brush_atlas, _atlasCache.sourceRectForTile(brush_tile));
+            painter.restore();
+        }
+        QPen hover_pen(QColor(255, 255, 255, 130));
+        hover_pen.setCosmetic(true);
+        painter.setPen(hover_pen);
+        painter.setBrush((_mode == PAINT_MODE) ? Qt::NoBrush : QColor(255, 255, 255, 28));
+        painter.drawRect(hover_rect);
+    }
+
     QPen cursor_pen;
     cursor_pen.setColor({ 149, 195, 244, 255 });
     cursor_pen.setWidthF(hasFocus() ? 3.0 : 1.0);
@@ -725,7 +762,13 @@ void MapWidget::mouseMoveEvent(QMouseEvent* event)
     }
 
     if (event->buttons() == Qt::NoButton) {
-        const std::optional<QPoint> hovered_cell = cellAt(event->position());
+        const QRectF mini = minimapRect();
+        const bool over_minimap = _displayMinimap && !mini.isEmpty() && mini.contains(event->position());
+        const std::optional<QPoint> hovered_cell = over_minimap ? std::nullopt : cellAt(event->position());
+        if (hovered_cell != _hoverCell) {
+            _hoverCell = hovered_cell;
+            update();
+        }
         if (hovered_cell.has_value()) {
             MainWindow::getInstance()->showMessageOnStatusBar(MapCellStatusMessage(*state, *hovered_cell));
         }
@@ -752,6 +795,15 @@ void MapWidget::mouseReleaseEvent(QMouseEvent* event)
     event->accept();
     _commandMergeable = false;
     _draggingMinimap = false;
+}
+
+void MapWidget::leaveEvent(QEvent* event)
+{
+    if (_hoverCell.has_value()) {
+        _hoverCell.reset();
+        update();
+    }
+    ViewportCanvas::leaveEvent(event);
 }
 
 void MapWidget::keyPressEvent(QKeyEvent* event)

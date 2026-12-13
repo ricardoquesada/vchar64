@@ -96,6 +96,8 @@ public slots:
     void onMulticolorModeToggled(bool enabled);
     void onColorPropertiesUpdated(int pen);
     void onTileUpdated(int tileIndex);
+    /** @brief Repaints the ghost paint brush preview when the active tile changes while hovering. */
+    void onTileIndexUpdated(int tileIndex);
     void onBytesUpdated(int pos, int count);
     void onCharsetUpdated();
     void onFileLoaded();
@@ -110,6 +112,7 @@ protected:
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
+    void leaveEvent(QEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
     void keyReleaseEvent(QKeyEvent* event) override;
 
@@ -146,6 +149,7 @@ private:
     bool _selecting = false;
     QSize _selectingSize { 1, 1 };
     QSize _reportedSelectionSize;
+    std::optional<QPoint> _hoverCell;
     QPoint _cursorPos { 0, 0 };
     QSize _mapSize { 40, 25 };
     QSize _tileSize { 1, 1 };
