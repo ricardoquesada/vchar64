@@ -7,7 +7,7 @@
     <x>0</x>
     <y>0</y>
     <width>490</width>
-    <height>495</height>
+    <height>545</height>
    </rect>
   </property>
   <property name="windowTitle">
@@ -95,6 +95,13 @@
        <widget class="QCheckBox" name="checkBox_screenColors">
         <property name="text">
          <string>Screen RAM Colors (-screen-colors)</string>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QCheckBox" name="checkBox_kerning">
+        <property name="text">
+         <string>Kerning (-kerning)</string>
         </property>
        </widget>
       </item>
@@ -396,6 +403,32 @@
         </property>
        </widget>
       </item>
+      <item row="9" column="1">
+       <widget class="QSpinBox" name="spinBox_kerningAddress">
+        <property name="enabled">
+         <bool>false</bool>
+        </property>
+        <property name="prefix">
+         <string>$</string>
+        </property>
+        <property name="maximum">
+         <number>65535</number>
+        </property>
+        <property name="value">
+         <number>20480</number>
+        </property>
+        <property name="displayIntegerBase">
+         <number>16</number>
+        </property>
+       </widget>
+      </item>
+      <item row="9" column="2">
+       <widget class="QLabel" name="label_kerningAddress">
+        <property name="text">
+         <string>Kerning Addr.</string>
+        </property>
+       </widget>
+      </item>
      </layout>
     </widget>
    </item>
@@ -436,6 +469,7 @@
   <tabstop>checkBox_charColors</tabstop>
   <tabstop>checkBox_tiles</tabstop>
   <tabstop>checkBox_screenColors</tabstop>
+  <tabstop>checkBox_kerning</tabstop>
   <tabstop>comboBox_mapWidth</tabstop>
   <tabstop>radioButton_exportAllMaps</tabstop>
   <tabstop>radioButton_exportCurrentMap</tabstop>
@@ -450,6 +484,7 @@
   <tabstop>spinBox_attribAddress</tabstop>
   <tabstop>spinBox_tilesAddress</tabstop>
   <tabstop>spinBox_screenColorsAddress</tabstop>
+  <tabstop>spinBox_kerningAddress</tabstop>
  </tabstops>
  <resources/>
  <connections>

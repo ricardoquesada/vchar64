@@ -48,6 +48,7 @@ private slots:
     void on_checkBox_charColors_toggled(bool checked);
     void on_checkBox_tiles_toggled(bool checked);
     void on_checkBox_screenColors_toggled(bool checked);
+    void on_checkBox_kerning_toggled(bool checked);
 
 private:
     void accept() override;
