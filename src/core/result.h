@@ -50,6 +50,7 @@ enum class ErrorCode {
     CorruptViceSnapshot,
     InvalidDimensions,
     InvalidExportFormat,
+    UnsupportedFormat,
 };
 
 /**

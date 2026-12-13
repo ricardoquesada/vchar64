@@ -15,12 +15,15 @@ set(VCHAR64_CORE_SOURCES
     commands.h
     core/assetoptimizer.cpp
     core/assetoptimizer.h
+    core/budgetmerger.h
     core/charsetimagecache.cpp
     core/charsetimagecache.h
     core/clipboardcodec.cpp
     core/clipboardcodec.h
     core/documentimagerenderer.cpp
     core/documentimagerenderer.h
+    core/fontimporter.cpp
+    core/fontimporter.h
     core/imageconverter.cpp
     core/imageconverter.h
     core/indexformat.h
