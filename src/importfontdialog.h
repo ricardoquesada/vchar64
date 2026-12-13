@@ -29,6 +29,7 @@ limitations under the License.
 #include <QString>
 
 #include "core/fontimporter.h"
+#include "core/fontkerning.h"
 
 class QMouseEvent;
 class QTimer;
@@ -40,10 +41,11 @@ class ImportFontDialog;
 
 /**
  * @brief Interactive two-pane dialog converting system or external `.ttf`/`.otf` fonts
- *        into C64 charsets, multi-character Arbitrary tiles, and specimen/scroller maps.
+ *        into C64 charsets, multi-character Arbitrary tiles, specimen/scroller maps,
+ *        and proportional font kerning tables.
  *
  * Caches Stage 1 `vchar64::rasterizeFontGlyphs()` bitmaps up to `64 MiB` so Stage 2
- * threshold, color swatch, map layout, and Force Fit changes update instantaneously via
+ * threshold, color swatch, map layout, and Force Fit updates run immediately via
  * `vchar64::convertRasterizedFontToState()`.
  */
 class ImportFontDialog : public QDialog {
@@ -85,6 +87,7 @@ private:
         int fontScalePercent = 100;
         int paddingPx = 0;
         vchar64::FontHorizontalAlignment alignment = vchar64::FontHorizontalAlignment::kCenter;
+        vchar64::FontKerningAlgorithm kerningAlgorithm = vchar64::FontKerningAlgorithm::kOptical;
         QString characters;
 
         [[nodiscard]] bool operator==(const RasterCacheKey&) const = default;
@@ -97,6 +100,7 @@ private:
     bool loadExternalFontFile(const QString& filepath);
     void clearExternalFont();
     void applyPreset(vchar64::FontCharacterPreset preset);
+    void updateDefaultKerningSample(vchar64::FontCharacterPreset preset);
     void scheduleConversion();
     void runConversionNow();
     void updateControlStates();
@@ -121,6 +125,7 @@ private:
     uint8_t _multicolor1Color = 11U;
     uint8_t _multicolor2Color = 12U;
     bool _hasCachedRasterSet = false;
+    bool _kerningSampleUserEdited = false;
     RasterCacheKey _cachedRasterKey;
     vchar64::RasterizedFontSet _cachedRasterSet;
     vchar64::FontImportOutput _output;

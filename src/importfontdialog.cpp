@@ -59,8 +59,10 @@ limitations under the License.
 
 #include "colorrectwidget.h"
 #include "core/documentimagerenderer.h"
+#include "core/fontkerning.h"
 #include "core/result.h"
 #include "importimagepreviewwidget.h"
+#include "kerningpreviewwidget.h"
 #include "palette.h"
 #include "preferences.h"
 #include "selectcolordialog.h"
@@ -79,6 +81,7 @@ constexpr uint64_t kMaxCachedRasterBytes = 64ULL * 1024ULL * 1024ULL;
 constexpr int kGridModeOff = 0;
 constexpr int kGridModeTile = 1;
 constexpr int kGridModeChar = 2;
+constexpr int kMaxCustomSampleCodePoints = 12;
 
 // RAII guard restoring the wait cursor on scope exit so early returns never strand it.
 class ScopedWaitCursor {
@@ -141,6 +144,34 @@ private:
     return (index == 1)
         ? vchar64::FontMapLayout::kSingleScrollerRow
         : vchar64::FontMapLayout::kSpecimenGrid;
+}
+
+// Maps the Kerning combo box index onto vchar64::FontKerningAlgorithm.
+[[nodiscard]] vchar64::FontKerningAlgorithm KerningAlgorithmForIndex(int index) noexcept
+{
+    return (index == 1)
+        ? vchar64::FontKerningAlgorithm::kTrueType
+        : vchar64::FontKerningAlgorithm::kOptical;
+}
+
+// Returns a representative kerned preview sample whose characters exist in `preset`.
+[[nodiscard]] QString DefaultKerningSampleForPreset(
+    vchar64::FontCharacterPreset preset,
+    const QString& custom_characters)
+{
+    switch (preset) {
+    case vchar64::FontCharacterPreset::kUppercaseAZ:
+        return QStringLiteral("AVATAR WAVE");
+    case vchar64::FontCharacterPreset::kAlphanumeric:
+        return QStringLiteral("AVATAR WAVE!");
+    case vchar64::FontCharacterPreset::kC64ScreenCodes:
+        return QStringLiteral("AVATAR WAVE");
+    case vchar64::FontCharacterPreset::kPrintableAscii:
+        return QStringLiteral("AVATAR To WAVE!");
+    case vchar64::FontCharacterPreset::kCustom:
+        return KerningPreviewWidget::clampSampleText(custom_characters, kMaxCustomSampleCodePoints);
+    }
+    return QStringLiteral("AVATAR WAVE");
 }
 
 // Maps the Mode combo box index onto State::CharacterMode.
@@ -259,6 +290,15 @@ ImportFontDialog::ImportFontDialog(QWidget* parent)
     ui->widgetPreview->setDoubleWideMulticolor(false);
     ui->widgetPreview->setSelectionEnabled(false);
 
+    ui->widgetKerningPreview->setAutoFit(true);
+    ui->widgetKerningPreview->setInteractive(false);
+    ui->widgetKerningPreview->setShowGuides(false);
+    ui->widgetKerningPreview->setScrolling(false);
+    ui->lineEditKerningSample->setMaxLength(KerningPreviewWidget::kMaxSampleLength);
+    ui->comboKerningAlgorithm->setToolTip(
+        tr("Optical computes proportional widths and pair deltas from quantized C64 tile silhouettes. "
+           "TrueType Native extracts HarfBuzz shaping metrics directly from the font file."));
+
     ui->widgetBg->setInteractive(true);
     ui->widgetFg->setInteractive(true);
     ui->widgetMc1->setInteractive(true);
@@ -274,9 +314,17 @@ ImportFontDialog::ImportFontDialog(QWidget* parent)
         const QSignalBlocker block_preset(ui->comboPreset);
         const QSignalBlocker block_chars(ui->lineEditCharacters);
         const QSignalBlocker block_grid(ui->comboGridMode);
+        const QSignalBlocker block_kerning(ui->comboKerningAlgorithm);
+        const QSignalBlocker block_sample(ui->lineEditKerningSample);
         ui->comboPreset->setCurrentIndex(static_cast<int>(vchar64::FontCharacterPreset::kUppercaseAZ));
         ui->lineEditCharacters->setText(vchar64::fontPresetCharacters(vchar64::FontCharacterPreset::kUppercaseAZ));
         ui->comboGridMode->setCurrentIndex(kGridModeTile);
+        ui->comboKerningAlgorithm->setCurrentIndex(0);
+        const QString initial_sample = DefaultKerningSampleForPreset(
+            vchar64::FontCharacterPreset::kUppercaseAZ,
+            ui->lineEditCharacters->text());
+        ui->lineEditKerningSample->setText(initial_sample);
+        ui->widgetKerningPreview->setSampleText(initial_sample);
     }
 
     populateSystemFonts();
@@ -440,6 +488,7 @@ void ImportFontDialog::setupConnections()
             const QSignalBlocker block_preset(ui->comboPreset);
             ui->comboPreset->setCurrentIndex(static_cast<int>(vchar64::FontCharacterPreset::kCustom));
         }
+        updateDefaultKerningSample(vchar64::FontCharacterPreset::kCustom);
         scheduleConversion();
     });
 
@@ -467,6 +516,9 @@ void ImportFontDialog::setupConnections()
     connect(ui->comboMapLayout, &QComboBox::currentIndexChanged, this, [this](int) {
         runConversionNow();
     });
+    connect(ui->comboKerningAlgorithm, &QComboBox::currentIndexChanged, this, [this](int) {
+        runConversionNow();
+    });
 
     connect(ui->comboCharacterMode, &QComboBox::currentIndexChanged, this, [this](int) {
         updateControlStates();
@@ -481,6 +533,12 @@ void ImportFontDialog::setupConnections()
     });
     connect(ui->comboGridMode, &QComboBox::currentIndexChanged, this, [this](int) {
         updatePreviewGrid();
+    });
+    connect(ui->lineEditKerningSample, &QLineEdit::textEdited, this, [this](const QString&) {
+        _kerningSampleUserEdited = true;
+    });
+    connect(ui->lineEditKerningSample, &QLineEdit::textChanged, this, [this](const QString& text) {
+        ui->widgetKerningPreview->setSampleText(text);
     });
 }
 
@@ -598,6 +656,7 @@ void ImportFontDialog::clearExternalFont()
 void ImportFontDialog::applyPreset(vchar64::FontCharacterPreset preset)
 {
     if (preset == vchar64::FontCharacterPreset::kCustom) {
+        updateDefaultKerningSample(preset);
         return;
     }
 
@@ -605,7 +664,22 @@ void ImportFontDialog::applyPreset(vchar64::FontCharacterPreset preset)
         const QSignalBlocker block_chars(ui->lineEditCharacters);
         ui->lineEditCharacters->setText(vchar64::fontPresetCharacters(preset));
     }
+    updateDefaultKerningSample(preset);
     runConversionNow();
+}
+
+void ImportFontDialog::updateDefaultKerningSample(vchar64::FontCharacterPreset preset)
+{
+    if (_kerningSampleUserEdited) {
+        return;
+    }
+
+    const QString default_sample = DefaultKerningSampleForPreset(preset, ui->lineEditCharacters->text());
+    {
+        const QSignalBlocker block_sample(ui->lineEditKerningSample);
+        ui->lineEditKerningSample->setText(default_sample);
+    }
+    ui->widgetKerningPreview->setSampleText(default_sample);
 }
 
 void ImportFontDialog::scheduleConversion()
@@ -626,17 +700,22 @@ void ImportFontDialog::runConversionNow()
         clearRasterCache();
         _output = { };
         ui->widgetPreview->clearImage();
+        ui->widgetKerningPreview->setState(nullptr);
         updatePreviewGrid();
         updateStatsDisplay();
         return;
     }
 
     const RasterCacheKey cache_key = buildRasterCacheKey(options);
+    const bool cache_hit = _hasCachedRasterSet && (_cachedRasterKey == cache_key);
     vchar64::Result<vchar64::FontImportOutput> conversion = [&]() -> vchar64::Result<vchar64::FontImportOutput> {
-        const ScopedWaitCursor wait_cursor(options.forceFitCharLimit);
+        // Show a wait cursor during Force Fit or uncached Stage-1 TrueType shaping.
+        const ScopedWaitCursor wait_cursor(
+            options.forceFitCharLimit
+            || (!cache_hit && options.kerningAlgorithm == vchar64::FontKerningAlgorithm::kTrueType));
         // Reuse Stage 1 bitmaps when only Stage 2 controls (threshold, colors, layout,
         // or Force Fit) changed, and cache new sets only while <= 64 MiB.
-        if (_hasCachedRasterSet && _cachedRasterKey == cache_key) {
+        if (cache_hit) {
             return vchar64::convertRasterizedFontToState(_cachedRasterSet, options);
         }
 
@@ -665,6 +744,7 @@ void ImportFontDialog::runConversionNow()
         _output = { };
         _conversionError = conversion.errorMessage();
         ui->widgetPreview->clearImage();
+        ui->widgetKerningPreview->setState(nullptr);
         updatePreviewGrid();
         updateStatsDisplay();
         return;
@@ -685,6 +765,8 @@ void ImportFontDialog::runConversionNow()
     ui->widgetPreview->setDoubleWideMulticolor(false);
     ui->widgetPreview->setSelectionEnabled(false);
     ui->widgetPreview->setImage(preview_image);
+    ui->widgetKerningPreview->setSampleText(ui->lineEditKerningSample->text());
+    ui->widgetKerningPreview->setState(_output.state.get());
     updatePreviewGrid();
     updateStatsDisplay();
 }
@@ -762,10 +844,16 @@ void ImportFontDialog::updateStatsDisplay()
 {
     const State::CharacterMode mode = CharacterModeForIndex(ui->comboCharacterMode->currentIndex());
     const int char_limit = CharLimitForMode(mode);
+    const vchar64::FontKerningAlgorithm kerning_algo = KerningAlgorithmForIndex(
+        ui->comboKerningAlgorithm->currentIndex());
+    const QString kerning_mode_label = (kerning_algo == vchar64::FontKerningAlgorithm::kTrueType)
+        ? tr("TrueType")
+        : tr("Optical");
 
     if (ui->lineEditCharacters->text().isEmpty()) {
         ui->labelTileStats->setText(tr("Tile: - | 0 tiles"));
         ui->labelCharStats->setText(tr("Chars: 0 / %1 (0 merged)").arg(char_limit));
+        ui->labelKerningStats->setText(tr("Kerning: 0 glyphs, 0 pairs (%1)").arg(kerning_mode_label));
         if (!_fontLoadError.isEmpty()) {
             ui->labelWarning->setStyleSheet(QStringLiteral("QLabel { color: red; }"));
             ui->labelWarning->setText(_fontLoadError);
@@ -780,6 +868,7 @@ void ImportFontDialog::updateStatsDisplay()
     if (_output.state == nullptr) {
         ui->labelTileStats->setText(tr("Tile: - | 0 tiles"));
         ui->labelCharStats->setText(tr("Chars: 0 / %1 (0 merged)").arg(char_limit));
+        ui->labelKerningStats->setText(tr("Kerning: 0 glyphs, 0 pairs (%1)").arg(kerning_mode_label));
         const QString error_text = !_fontLoadError.isEmpty() ? _fontLoadError : _conversionError;
         if (!error_text.isEmpty()) {
             ui->labelWarning->setStyleSheet(QStringLiteral("QLabel { color: red; }"));
@@ -811,9 +900,16 @@ void ImportFontDialog::updateStatsDisplay()
             .arg(displayed_chars)
             .arg(stats.charLimit)
             .arg(stats.mergedCharsCount));
+    ui->labelKerningStats->setText(
+        tr("Kerning: %1 glyphs, %2 pairs (%3)")
+            .arg(stats.kerningGlyphCount)
+            .arg(stats.kerningPairCount)
+            .arg(kerning_mode_label));
 
     QStringList messages;
-    if (!_fontLoadError.isEmpty()) {
+    const bool has_error = !_fontLoadError.isEmpty();
+    const bool has_warning = stats.exceededCharLimit || (stats.clippedGlyphCount > 0);
+    if (has_error) {
         messages.append(_fontLoadError);
     }
     if (stats.exceededCharLimit) {
@@ -827,12 +923,27 @@ void ImportFontDialog::updateStatsDisplay()
             tr("%1 glyph(s) clipped at current tile size/scale. Increase Width, reduce Scale, or enable Auto Width.")
                 .arg(stats.clippedGlyphCount));
     }
+    if (kerning_algo == vchar64::FontKerningAlgorithm::kTrueType && stats.kerningPairCount == 0) {
+        messages.append(
+            tr("Info: TrueType Native found 0 kerning pairs (this font may lack native kern tables). Switch to Optical (Pixel Silhouette) for automatic contour kerning."));
+    }
+    if (stats.kerningPairSearchTruncated) {
+        const int max_pair_glyphs = (kerning_algo == vchar64::FontKerningAlgorithm::kTrueType)
+            ? vchar64::FontKerningTable::kMaxTrueTypePairGlyphs
+            : vchar64::FontKerningTable::kMaxOpticalPairGlyphs;
+        messages.append(
+            tr("Info: Pairwise kerning search was capped at the first %1 non-blank glyphs (all per-glyph widths were computed).")
+                .arg(max_pair_glyphs));
+    }
 
     if (!messages.isEmpty()) {
-        ui->labelWarning->setStyleSheet(
-            !_fontLoadError.isEmpty()
-                ? QStringLiteral("QLabel { color: red; }")
-                : QStringLiteral("QLabel { color: #b45309; }"));
+        if (has_error) {
+            ui->labelWarning->setStyleSheet(QStringLiteral("QLabel { color: red; }"));
+        } else if (has_warning) {
+            ui->labelWarning->setStyleSheet(QStringLiteral("QLabel { color: #b45309; }"));
+        } else {
+            ui->labelWarning->setStyleSheet(QString());
+        }
         ui->labelWarning->setText(messages.join(QLatin1Char('\n')));
     } else {
         ui->labelWarning->setStyleSheet(QString());
@@ -891,6 +1002,8 @@ void ImportFontDialog::onImportClicked()
         }
     }
 
+    // Detach the preview widget before transferring ownership of _output.state.
+    ui->widgetKerningPreview->setState(nullptr);
     _importedState = std::move(_output.state);
     clearRasterCache();
     accept();
@@ -919,6 +1032,7 @@ vchar64::FontImportOptions ImportFontDialog::buildImportOptions() const
     options.paddingPx = ui->spinPaddingPx->value();
     options.alignment = AlignmentForIndex(ui->comboAlignment->currentIndex());
     options.mapLayout = MapLayoutForIndex(ui->comboMapLayout->currentIndex());
+    options.kerningAlgorithm = KerningAlgorithmForIndex(ui->comboKerningAlgorithm->currentIndex());
     options.antialias = ui->checkBoxAntialias->isChecked();
     options.threshold = ui->sliderThreshold->value();
     options.forceFitCharLimit = ui->checkBoxForceFit->isChecked();
@@ -956,6 +1070,7 @@ ImportFontDialog::RasterCacheKey ImportFontDialog::buildRasterCacheKey(
     key.fontScalePercent = options.fontScalePercent;
     key.paddingPx = options.paddingPx;
     key.alignment = options.alignment;
+    key.kerningAlgorithm = options.kerningAlgorithm;
     key.characters = options.characters;
     return key;
 }

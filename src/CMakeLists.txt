@@ -118,6 +118,7 @@ set(VCHAR64_UI_SOURCES
     importvicecharsetwidget.cpp importvicecharsetwidget.h
     importvicedialog.cpp importvicedialog.h
     importvicescreenramwidget.cpp importvicescreenramwidget.h
+    kerningpreviewwidget.cpp kerningpreviewwidget.h
     main.cpp
     mainwindow.cpp mainwindow.h
     mappropertiesdialog.cpp mappropertiesdialog.h

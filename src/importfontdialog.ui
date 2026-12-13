@@ -7,7 +7,7 @@
     <x>0</x>
     <y>0</y>
     <width>940</width>
-    <height>680</height>
+    <height>720</height>
    </rect>
   </property>
   <property name="windowTitle">
@@ -391,6 +391,30 @@
             </item>
            </widget>
           </item>
+          <item row="5" column="0">
+           <widget class="QLabel" name="labelKerning">
+            <property name="text">
+             <string>Kerning:</string>
+            </property>
+            <property name="buddy">
+             <cstring>comboKerningAlgorithm</cstring>
+            </property>
+           </widget>
+          </item>
+          <item row="5" column="1" colspan="2">
+           <widget class="QComboBox" name="comboKerningAlgorithm">
+            <item>
+             <property name="text">
+              <string>Optical (Pixel Silhouette)</string>
+             </property>
+            </item>
+            <item>
+             <property name="text">
+              <string>TrueType Native (TTF)</string>
+             </property>
+            </item>
+           </widget>
+          </item>
          </layout>
         </widget>
        </item>
@@ -612,7 +636,7 @@
          <property name="minimumSize">
           <size>
            <width>420</width>
-           <height>360</height>
+           <height>260</height>
           </size>
          </property>
         </widget>
@@ -664,6 +688,52 @@
         </layout>
        </item>
        <item>
+        <layout class="QHBoxLayout" name="horizontalLayoutKerningSample">
+         <item>
+          <widget class="QLabel" name="labelKerningSample">
+           <property name="text">
+            <string>Kerned Preview:</string>
+           </property>
+           <property name="buddy">
+            <cstring>lineEditKerningSample</cstring>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QLineEdit" name="lineEditKerningSample">
+           <property name="maxLength">
+            <number>128</number>
+           </property>
+           <property name="placeholderText">
+            <string>Sample text...</string>
+           </property>
+          </widget>
+         </item>
+        </layout>
+       </item>
+       <item>
+        <widget class="KerningPreviewWidget" name="widgetKerningPreview" native="true">
+         <property name="sizePolicy">
+          <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
+           <horstretch>1</horstretch>
+           <verstretch>0</verstretch>
+          </sizepolicy>
+         </property>
+         <property name="minimumSize">
+          <size>
+           <width>420</width>
+           <height>76</height>
+          </size>
+         </property>
+         <property name="maximumSize">
+          <size>
+           <width>16777215</width>
+           <height>96</height>
+          </size>
+         </property>
+        </widget>
+       </item>
+       <item>
         <widget class="QLabel" name="labelTileStats">
          <property name="text">
           <string/>
@@ -672,6 +742,13 @@
        </item>
        <item>
         <widget class="QLabel" name="labelCharStats">
+         <property name="text">
+          <string/>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <widget class="QLabel" name="labelKerningStats">
          <property name="text">
           <string/>
          </property>
@@ -743,6 +820,12 @@
    <header>importimagepreviewwidget.h</header>
    <container>1</container>
   </customwidget>
+  <customwidget>
+   <class>KerningPreviewWidget</class>
+   <extends>QWidget</extends>
+   <header>kerningpreviewwidget.h</header>
+   <container>1</container>
+  </customwidget>
  </customwidgets>
  <tabstops>
   <tabstop>comboSystemFont</tabstop>
@@ -761,10 +844,12 @@
   <tabstop>spinPaddingPx</tabstop>
   <tabstop>comboAlignment</tabstop>
   <tabstop>comboMapLayout</tabstop>
+  <tabstop>comboKerningAlgorithm</tabstop>
   <tabstop>comboCharacterMode</tabstop>
   <tabstop>sliderThreshold</tabstop>
   <tabstop>checkBoxForceFit</tabstop>
   <tabstop>comboGridMode</tabstop>
+  <tabstop>lineEditKerningSample</tabstop>
   <tabstop>pushButtonCancel</tabstop>
   <tabstop>pushButtonImport</tabstop>
  </tabstops>
