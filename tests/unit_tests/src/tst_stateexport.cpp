@@ -118,6 +118,7 @@ private slots:
     void testMapExportWidthAuto8BitAnd16BitLe();
     void testDocumentImageRenderer300TileArbitrary2x2();
     void testSaveVChar64V6BitmapRoundTripAndV5BackwardsCompat();
+    void testSaveVChar64V6MapNamesChunkRoundTripAndUnknownChunkSkip();
     void testBitmapExportsCharset16BitTilesAndScreenColorsRawPrgAsmC();
 };
 
@@ -1988,6 +1989,70 @@ void TestStateExport::testBitmapExportsCharset16BitTilesAndScreenColorsRawPrgAsm
     QVERIFY(QFileInfo::exists(tempDir.filePath(QStringLiteral("bm-charset.png"))));
     QVERIFY(QFileInfo::exists(tempDir.filePath(QStringLiteral("bm-map01.png"))));
     QVERIFY(QFileInfo::exists(tempDir.filePath(QStringLiteral("bm-map02.png"))));
+}
+
+void TestStateExport::testSaveVChar64V6MapNamesChunkRoundTripAndUnknownChunkSkip()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    // Unnamed multi-map project stays v5 with zero metadata chunk overhead.
+    State unnamed;
+    unnamed.mapAdd();
+    const QString v5Path = tempDir.filePath(QStringLiteral("unnamed.vchar64proj"));
+    QVERIFY(StateExport::saveVChar64(unnamed, v5Path).isOk());
+    const QByteArray v5Bytes = readWholeFile(v5Path);
+    QCOMPARE(static_cast<uint8_t>(v5Bytes[5]), uint8_t { 5U });
+
+    // Named multi-map project emits v6 with kV6FlagHasMetadataChunks and MNAM chunk.
+    State named;
+    named.mapAdd();
+    named.mapAdd();
+    named.mapRename(0, QStringLiteral("Overworld"));
+    named.mapRename(2, QStringLiteral("Cavern — B2"));
+    const QString v6Path = tempDir.filePath(QStringLiteral("named.vchar64proj"));
+    const auto saveRes = StateExport::saveVChar64(named, v6Path);
+    QVERIFY(saveRes.isOk());
+    const QByteArray v6Bytes = readWholeFile(v6Path);
+    QCOMPARE(static_cast<qint64>(v6Bytes.size()), saveRes.value());
+    QCOMPARE(static_cast<uint8_t>(v6Bytes[5]), uint8_t { 6U });
+    QCOMPARE(
+        static_cast<uint8_t>(v6Bytes[sizeof(StateImport::VChar64Header) + 13])
+            & StateImport::kV6FlagHasMetadataChunks,
+        StateImport::kV6FlagHasMetadataChunks);
+
+    // Reload and verify UTF-8 names + empty middle map round-trip accurately.
+    State reloaded;
+    const auto loadRes = StateImport::loadVChar64(reloaded, v6Path);
+    QVERIFY(loadRes.isOk());
+    QCOMPARE(loadRes.value().bytesRead, static_cast<qint64>(v6Bytes.size()));
+    QCOMPARE(reloaded.getMapCount(), 3);
+    QCOMPARE(reloaded.getMapName(0), QStringLiteral("Overworld"));
+    QCOMPARE(reloaded.getMapName(1), QString());
+    QCOMPARE(reloaded.getMapName(2), QStringLiteral("Cavern — B2"));
+
+    // Forward-compatibility: appending an unrecognized FourCC chunk loads cleanly with a warning.
+    QByteArray withUnknownChunk = v6Bytes;
+    withUnknownChunk.append("TEST", 4);
+    withUnknownChunk.append("\x04\x00\x00\x00", 4);
+    withUnknownChunk.append("ABCD", 4);
+    QBuffer unknownBuf(&withUnknownChunk);
+    QVERIFY(unknownBuf.open(QIODevice::ReadOnly));
+    State loadedUnknown;
+    const auto unknownRes = StateImport::loadVChar64(loadedUnknown, unknownBuf);
+    QVERIFY(unknownRes.isOk());
+    QVERIFY(!unknownRes.value().warnings.isEmpty());
+    QCOMPARE(loadedUnknown.getMapName(0), QStringLiteral("Overworld"));
+    QCOMPARE(loadedUnknown.getMapName(2), QStringLiteral("Cavern — B2"));
+
+    // Truncated trailing chunk is rejected with FileReadFailed.
+    QByteArray truncated = v6Bytes.left(v6Bytes.size() - 3);
+    QBuffer truncBuf(&truncated);
+    QVERIFY(truncBuf.open(QIODevice::ReadOnly));
+    State loadedTrunc;
+    const auto truncRes = StateImport::loadVChar64(loadedTrunc, truncBuf);
+    QVERIFY(!truncRes.isOk());
+    QCOMPARE(truncRes.error().code, vchar64::ErrorCode::FileReadFailed);
 }
 
 QTEST_GUILESS_MAIN(TestStateExport)

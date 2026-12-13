@@ -251,9 +251,12 @@ public:
         uint16_t colors_count; // 16-bit LE tile-colors block size in bytes
         uint16_t address_tiles; // 16-bit LE PRG export address for `-tiles` (default 0x4800)
         uint8_t map_export_width; // 0 = Auto, 1 = 8-bit, 2 = 16-bit LE
-        uint8_t reserved[7]; // v5: zeroed; v6: [0]=tile_table_cell_width (1|2), [1]=has_screen_colors (0|1), [2..3]=LE address_screen_colors, [4..6]=0
+        uint8_t reserved[7]; // v5: zeroed; v6: [0]=tile_table_cell_width (1|2), [1]=has_screen_colors (0|1), [2..3]=LE address_screen_colors, [4]=v6_flags (bit 0: trailing FourCC metadata chunks), [5..6]=0
     };
     static_assert(sizeof(VChar64V5ExtHeader) == 16, "Invalid VChar64V5ExtHeader size");
+
+    /** @brief Bitmask flag in `VChar64V5ExtHeader::reserved[4]` indicating trailing v6 FourCC metadata chunks. */
+    static constexpr uint8_t kV6FlagHasMetadataChunks = 0x01U;
 
     /** @brief Packed 37-byte top-level VICE `.vsf` file header. */
     struct VICESnapshotHeader {

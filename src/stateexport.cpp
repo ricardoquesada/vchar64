@@ -28,8 +28,10 @@ limitations under the License.
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <string_view>
 #include <vector>
 
+#include <QByteArray>
 #include <QCoreApplication>
 #include <QFileDevice>
 #include <QIODevice>
@@ -90,6 +92,49 @@ namespace {
         offset += chunk_words;
     }
     return true;
+}
+
+// Encodes all project map names as the payload of a v6 "MNAM" metadata chunk:
+//   uint16 LE entry_count, followed by entry_count * (uint16 LE utf8_len + utf8 bytes).
+[[nodiscard]] QByteArray BuildMapNamesChunkPayload(const State& state)
+{
+    const int map_count = state.getMapCount();
+    QByteArray payload;
+    payload.reserve(2 + map_count * 16);
+
+    std::array<uint8_t, 2> count_bytes { };
+    qToLittleEndian<quint16>(static_cast<quint16>(map_count), count_bytes.data());
+    payload.append(reinterpret_cast<const char*>(count_bytes.data()), 2);
+
+    for (int i = 0; i < map_count; ++i) {
+        const QByteArray utf8 = state.getMapName(i).left(State::kMaxMapNameLength).toUtf8();
+        const quint16 byte_len = static_cast<quint16>(
+            std::min<qsizetype>(utf8.size(), std::numeric_limits<quint16>::max()));
+        std::array<uint8_t, 2> len_bytes { };
+        qToLittleEndian<quint16>(byte_len, len_bytes.data());
+        payload.append(reinterpret_cast<const char*>(len_bytes.data()), 2);
+        if (byte_len > 0U) {
+            payload.append(utf8.constData(), static_cast<qsizetype>(byte_len));
+        }
+    }
+    return payload;
+}
+
+// Writes one v6 trailing metadata chunk (`4-byte FourCC`, `uint32 LE byte_length`, `payload`).
+[[nodiscard]] bool WriteMetadataChunk(
+    QSaveFile& save_file,
+    std::string_view fourcc,
+    const QByteArray& payload)
+{
+    if (fourcc.size() != 4U
+        || payload.size() > static_cast<qsizetype>(std::numeric_limits<quint32>::max())) {
+        return false;
+    }
+    std::array<uint8_t, 4> length_bytes { };
+    qToLittleEndian<quint32>(static_cast<quint32>(payload.size()), length_bytes.data());
+    return WriteAllBytes(save_file, fourcc.data(), 4U)
+        && WriteAllBytes(save_file, length_bytes.data(), 4U)
+        && WriteAllBytes(save_file, payload.constData(), static_cast<size_t>(payload.size()));
 }
 
 // Resolves the application version string in both GUI and headless unit-test
@@ -448,10 +493,12 @@ vchar64::Result<qint64> StateExport::saveVChar64(
     }
 
     const State::ExportProperties export_props = state.exportProperties();
+    const bool has_custom_map_names = state.hasCustomMapNames();
     const bool needs_v6 = state.isBitmapMode()
         || active_chars > 256
         || !screen_color_maps.empty()
-        || ((export_props.features & State::EXPORT_FEATURE_SCREEN_COLORS) != 0U);
+        || ((export_props.features & State::EXPORT_FEATURE_SCREEN_COLORS) != 0U)
+        || has_custom_map_names;
     const uint8_t target_version = needs_v6 ? 6U : 5U;
     const uint8_t map_cell_width = (num_tiles > 256) ? 2U : 1U;
     const uint8_t tile_table_cell_width = (target_version >= 6U && active_chars > 256) ? 2U : 1U;
@@ -515,6 +562,7 @@ vchar64::Result<qint64> StateExport::saveVChar64(
         ext_header.reserved[0] = tile_table_cell_width;
         ext_header.reserved[1] = has_screen_colors ? 1U : 0U;
         qToLittleEndian<quint16>(export_props.addresses[4], &ext_header.reserved[2]);
+        ext_header.reserved[4] = has_custom_map_names ? StateImport::kV6FlagHasMetadataChunks : 0U;
     }
 
     const State::TileColorsBuffer& colors_buf = state.tileColors();
@@ -621,6 +669,13 @@ vchar64::Result<qint64> StateExport::saveVChar64(
         }
     }
 
+    uint64_t metadata_bytes = 0ULL;
+    if (write_ok && has_custom_map_names) {
+        const QByteArray map_names_payload = BuildMapNamesChunkPayload(state);
+        write_ok = WriteMetadataChunk(save_file, "MNAM", map_names_payload);
+        metadata_bytes = 8ULL + static_cast<uint64_t>(map_names_payload.size());
+    }
+
     if (!write_ok) {
         const QString error_message = save_file.errorString();
         save_file.cancelWriting();
@@ -640,7 +695,8 @@ vchar64::Result<qint64> StateExport::saveVChar64(
         + static_cast<uint64_t>(colors_count)
         + tile_table_bytes
         + (static_cast<uint64_t>(map_cell_width) + 1ULL) * total_map_bytes
-        + screen_colors_bytes;
+        + screen_colors_bytes
+        + metadata_bytes;
     const qint64 total_bytes = static_cast<qint64>(total_written);
 
     if (!save_file.commit()) {

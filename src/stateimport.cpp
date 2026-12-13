@@ -42,6 +42,7 @@ limitations under the License.
 #include <utility>
 #include <vector>
 
+#include <QByteArray>
 #include <QFile>
 #include <QIODevice>
 #include <QSize>
@@ -72,6 +73,46 @@ constexpr qint64 kMinCia2PayloadSize = static_cast<qint64>(
 // CharPad CTM v9 block markers use the 2-byte sequence $DA, ($B0 | block_index).
 constexpr uint8_t kCtm9BlockMagic = 0xDAU;
 constexpr uint8_t kCtm9BlockTagMask = 0xB0U;
+
+// Upper bound (1 MiB) for any single trailing v6 metadata chunk payload.
+constexpr uint32_t kMaxMetadataChunkBytes = 1024U * 1024U;
+
+// Parses a v6 "MNAM" chunk payload into `out_names` (sized to `map_count`).
+// Returns false if the chunk payload is truncated or malformed.
+[[nodiscard]] bool ParseMapNamesChunk(
+    const QByteArray& payload,
+    int map_count,
+    std::vector<QString>* out_names)
+{
+    if (out_names == nullptr || payload.size() < 2) {
+        return false;
+    }
+    const quint16 entry_count = qFromLittleEndian<quint16>(
+        reinterpret_cast<const uchar*>(payload.constData()));
+    qsizetype offset = 2;
+    out_names->assign(static_cast<size_t>(std::max(0, map_count)), QString());
+
+    for (quint16 i = 0U; i < entry_count; ++i) {
+        if (offset + 2 > payload.size()) {
+            return false;
+        }
+        const quint16 byte_len = qFromLittleEndian<quint16>(
+            reinterpret_cast<const uchar*>(payload.constData() + offset));
+        offset += 2;
+        if (offset + static_cast<qsizetype>(byte_len) > payload.size()) {
+            return false;
+        }
+        if (static_cast<int>(i) < map_count && byte_len > 0U) {
+            (*out_names)[static_cast<size_t>(i)] = QString::fromUtf8(
+                payload.constData() + offset,
+                static_cast<qsizetype>(byte_len))
+                                                       .trimmed()
+                                                       .left(State::kMaxMapNameLength);
+        }
+        offset += static_cast<qsizetype>(byte_len);
+    }
+    return true;
+}
 
 // CharPad CTM v9 header display_mode field values.
 enum class Ctm9DisplayMode : uint8_t {
@@ -791,6 +832,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
     uint8_t v5_map_cell_width = 1U;
     uint8_t v6_tile_table_cell_width = 1U;
     bool v6_has_screen_colors = false;
+    bool v6_has_metadata_chunks = false;
     uint16_t v6_address_screen_colors = 0x4C00U;
     int v5_num_tiles = std::max(1, effective_chars / (tile_width * tile_height));
     int v5_colors_count = State::kLegacyTileColorsCount;
@@ -901,6 +943,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
             v6_tile_table_cell_width = ext_header.reserved[0];
             v6_has_screen_colors = (ext_header.reserved[1] == 1U);
             v6_address_screen_colors = qFromLittleEndian<quint16>(&ext_header.reserved[2]);
+            v6_has_metadata_chunks = (ext_header.reserved[4] & kV6FlagHasMetadataChunks) != 0U;
         }
     }
 
@@ -1157,6 +1200,45 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
         }
     }
 
+    std::vector<QString> staged_map_names;
+    if (v6_has_metadata_chunks) {
+        while (!device.atEnd()) {
+            std::array<char, 8> chunk_header { };
+            if (!ReadExactBytes(device, chunk_header.data(), 8)) {
+                return vchar64::Result<vchar64::ImportReport>::err(
+                    vchar64::ErrorCode::FileReadFailed,
+                    QStringLiteral("Truncated VChar64 v6 metadata chunk header"));
+            }
+            const quint32 chunk_len = qFromLittleEndian<quint32>(
+                reinterpret_cast<const uchar*>(chunk_header.data() + 4));
+            if (chunk_len > kMaxMetadataChunkBytes) {
+                return vchar64::Result<vchar64::ImportReport>::err(
+                    vchar64::ErrorCode::HeaderOutOfBounds,
+                    QStringLiteral("VChar64 v6 metadata chunk exceeds maximum size (%1 bytes)")
+                        .arg(chunk_len));
+            }
+            QByteArray chunk_payload(static_cast<qsizetype>(chunk_len), '\0');
+            if (chunk_len > 0U
+                && !ReadExactBytes(device, chunk_payload.data(), static_cast<qint64>(chunk_len))) {
+                return vchar64::Result<vchar64::ImportReport>::err(
+                    vchar64::ErrorCode::FileReadFailed,
+                    QStringLiteral("Truncated VChar64 v6 metadata chunk payload"));
+            }
+            bytes_consumed += 8 + static_cast<qint64>(chunk_len);
+
+            if (std::memcmp(chunk_header.data(), "MNAM", 4) == 0) {
+                if (!ParseMapNamesChunk(chunk_payload, static_cast<int>(num_maps), &staged_map_names)) {
+                    return vchar64::Result<vchar64::ImportReport>::err(
+                        vchar64::ErrorCode::FileReadFailed,
+                        QStringLiteral("Malformed VChar64 v6 MNAM metadata chunk"));
+                }
+            } else {
+                report.warnings.append(
+                    QStringLiteral("Skipped unrecognized VChar64 v6 metadata chunk."));
+            }
+        }
+    }
+
     State::ExportProperties staged_export_props { };
     State::KeyboardMapping staged_keyboard_mapping = State::KEYBOARD_MAPPING_C64;
 
@@ -1229,6 +1311,9 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
     state.setForegroundColorModeDirect(staged_fg_mode);
     state.setExportPropertiesDirect(staged_export_props);
     state.setKeyboardMappingDirect(staged_keyboard_mapping);
+    for (size_t i = 0U; i < staged_map_names.size(); ++i) {
+        state.setMapNameDirect(static_cast<int>(i), staged_map_names[i]);
+    }
 
     report.bytesRead = bytes_consumed;
     return vchar64::Result<vchar64::ImportReport>::ok(std::move(report));
