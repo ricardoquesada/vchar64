@@ -121,6 +121,7 @@ set(VCHAR64_UI_SOURCES
     scrollareazoomcontroller.cpp scrollareazoomcontroller.h
     selectcolordialog.cpp selectcolordialog.h
     serverconnectdialog.cpp serverconnectdialog.h
+    shortcutsdialog.cpp shortcutsdialog.h
     tilepropertiesdialog.cpp tilepropertiesdialog.h
     tilesetwidget.cpp tilesetwidget.h
     updatedialog.cpp updatedialog.h

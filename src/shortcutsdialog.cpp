@@ -1,0 +1,214 @@
+/****************************************************************************
+Copyright 2026 Ricardo Quesada
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+****************************************************************************/
+
+// Filterable keyboard shortcut and gesture reference dialog implementation.
+
+#include "shortcutsdialog.h"
+
+#include <QDialogButtonBox>
+#include <QFont>
+#include <QHeaderView>
+#include <QKeySequence>
+#include <QLineEdit>
+#include <QList>
+#include <QString>
+#include <QTreeWidget>
+#include <QTreeWidgetItem>
+#include <QVBoxLayout>
+
+namespace {
+
+// Formats a Qt portable shortcut string (e.g. "Ctrl+Shift+V") using native platform symbols.
+[[nodiscard]] QString NativeShortcut(const QString& portable_sequence)
+{
+    return QKeySequence::fromString(portable_sequence, QKeySequence::PortableText)
+        .toString(QKeySequence::NativeText);
+}
+
+// Formats a standard key sequence using native platform symbols.
+[[nodiscard]] QString NativeStandardShortcut(QKeySequence::StandardKey standard_key)
+{
+    return QKeySequence(standard_key).toString(QKeySequence::NativeText);
+}
+
+// Returns the platform primary modifier label (e.g. "⌘" on macOS, "Ctrl" elsewhere).
+[[nodiscard]] QString PrimaryModifierLabel()
+{
+    QString label = QKeySequence(Qt::CTRL).toString(QKeySequence::NativeText);
+    if (label.endsWith(QLatin1Char('+'))) {
+        label.chop(1);
+    }
+    return label.isEmpty() ? ShortcutsDialog::tr("Ctrl") : label;
+}
+
+// Appends a bold top-level category header to `tree`.
+QTreeWidgetItem* AddCategoryItem(QTreeWidget* tree, const QString& title)
+{
+    auto* const category = new QTreeWidgetItem(tree);
+    category->setText(0, title);
+    category->setFirstColumnSpanned(true);
+    category->setFlags(Qt::ItemIsEnabled);
+
+    QFont bold_font = category->font(0);
+    bold_font.setBold(true);
+    category->setFont(0, bold_font);
+    return category;
+}
+
+// Appends a single action/shortcut row beneath `category`.
+void AddShortcutRow(QTreeWidgetItem* category, const QString& action, const QString& binding)
+{
+    auto* const row = new QTreeWidgetItem(category);
+    row->setText(0, action);
+    row->setText(1, binding);
+    row->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+}
+
+} // namespace
+
+ShortcutsDialog::ShortcutsDialog(QWidget* parent)
+    : QDialog(parent)
+{
+    setWindowTitle(tr("Keyboard Shortcuts & Gestures"));
+    resize(560, 560);
+
+    auto* const layout = new QVBoxLayout(this);
+
+    _filterEdit = new QLineEdit(this);
+    _filterEdit->setPlaceholderText(tr("Filter shortcuts or gestures..."));
+    _filterEdit->setClearButtonEnabled(true);
+    layout->addWidget(_filterEdit);
+
+    _treeWidget = new QTreeWidget(this);
+    _treeWidget->setColumnCount(2);
+    _treeWidget->setHeaderLabels({ tr("Action"), tr("Shortcut / Gesture") });
+    _treeWidget->setAlternatingRowColors(true);
+    _treeWidget->setRootIsDecorated(false);
+    _treeWidget->setUniformRowHeights(true);
+    _treeWidget->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    _treeWidget->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    _treeWidget->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    layout->addWidget(_treeWidget, 1);
+
+    auto* const button_box = new QDialogButtonBox(QDialogButtonBox::Close, this);
+    connect(button_box, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    layout->addWidget(button_box);
+
+    connect(_filterEdit, &QLineEdit::textChanged, this, &ShortcutsDialog::applyFilter);
+
+    populateShortcuts();
+    _treeWidget->expandAll();
+}
+
+void ShortcutsDialog::applyFilter(const QString& filter_text)
+{
+    const QString needle = filter_text.trimmed();
+    const int category_count = _treeWidget->topLevelItemCount();
+    for (int i = 0; i < category_count; ++i) {
+        QTreeWidgetItem* const category = _treeWidget->topLevelItem(i);
+        const bool category_matches = !needle.isEmpty()
+            && category->text(0).contains(needle, Qt::CaseInsensitive);
+        bool any_visible = false;
+
+        const int child_count = category->childCount();
+        for (int j = 0; j < child_count; ++j) {
+            QTreeWidgetItem* const row = category->child(j);
+            const bool matches = needle.isEmpty() || category_matches
+                || row->text(0).contains(needle, Qt::CaseInsensitive)
+                || row->text(1).contains(needle, Qt::CaseInsensitive);
+            row->setHidden(!matches);
+            if (matches) {
+                any_visible = true;
+            }
+        }
+        category->setHidden(!any_visible);
+    }
+}
+
+void ShortcutsDialog::populateShortcuts()
+{
+    // Navigation & Zoom.
+    QTreeWidgetItem* const navigation = AddCategoryItem(_treeWidget, tr("Navigation & Zoom"));
+    AddShortcutRow(navigation, tr("Pan Canvas"), tr("Two-finger drag / Middle-button drag"));
+    AddShortcutRow(navigation, tr("Zoom at Cursor"), tr("Pinch gesture / %1 + Scroll").arg(PrimaryModifierLabel()));
+    AddShortcutRow(navigation, tr("Zoom In"), NativeStandardShortcut(QKeySequence::ZoomIn));
+    AddShortcutRow(navigation, tr("Zoom Out"), NativeStandardShortcut(QKeySequence::ZoomOut));
+    AddShortcutRow(navigation, tr("Zoom to Fit"), NativeShortcut(QStringLiteral("Ctrl+0")));
+    AddShortcutRow(navigation, tr("Actual Size (100%)"), NativeShortcut(QStringLiteral("Ctrl+Alt+0")));
+
+    // Map Editing.
+    QTreeWidgetItem* const map_editing = AddCategoryItem(_treeWidget, tr("Map Editing"));
+    AddShortcutRow(map_editing, tr("Paint Mode"), NativeShortcut(QStringLiteral("Ctrl+B")));
+    AddShortcutRow(map_editing, tr("Select Mode"), NativeShortcut(QStringLiteral("Ctrl+R")));
+    AddShortcutRow(map_editing, tr("Fill Mode"), NativeShortcut(QStringLiteral("Ctrl+F")));
+    AddShortcutRow(map_editing, tr("Eyedropper (Pick Tile & Color)"), tr("Right-click"));
+    AddShortcutRow(map_editing, tr("Extend Selection (Select Mode)"), tr("Shift + Click / Shift + Arrow keys"));
+    AddShortcutRow(map_editing, tr("Stamp Active Tile (Select Mode)"), tr("Space"));
+    AddShortcutRow(map_editing, tr("Enter Tile Index (Select Mode)"), tr("Alt + Digits"));
+    AddShortcutRow(map_editing, tr("Next Map"), NativeShortcut(QStringLiteral("Ctrl+Shift+PgDown")));
+    AddShortcutRow(map_editing, tr("Previous Map"), NativeShortcut(QStringLiteral("Ctrl+Shift+PgUp")));
+
+    // Tile Inspector & Transforms.
+    QTreeWidgetItem* const tile_inspector = AddCategoryItem(_treeWidget, tr("Tile Inspector & Transforms"));
+    AddShortcutRow(tile_inspector, tr("Paint / Erase Pixel"), tr("Left-click / Right-click"));
+    AddShortcutRow(tile_inspector, tr("Move Cursor / Toggle Pixel"), tr("Arrow keys / Space"));
+    AddShortcutRow(tile_inspector, tr("Next Tile"), NativeShortcut(QStringLiteral("Ctrl+Right")));
+    AddShortcutRow(tile_inspector, tr("Previous Tile"), NativeShortcut(QStringLiteral("Ctrl+Left")));
+    AddShortcutRow(tile_inspector, tr("Tile Properties"), NativeShortcut(QStringLiteral("Ctrl+T")));
+    AddShortcutRow(tile_inspector, tr("Invert"), NativeShortcut(QStringLiteral("Ctrl+Shift+I")));
+    AddShortcutRow(tile_inspector, tr("Flip Horizontally"), NativeShortcut(QStringLiteral("Ctrl+Shift+X")));
+    AddShortcutRow(tile_inspector, tr("Flip Vertically"), NativeShortcut(QStringLiteral("Ctrl+Shift+Y")));
+    AddShortcutRow(tile_inspector, tr("Rotate 90\u00B0"), NativeShortcut(QStringLiteral("Ctrl+Shift+R")));
+    AddShortcutRow(tile_inspector, tr("Clear Tile"), NativeShortcut(QStringLiteral("Ctrl+Shift+C")));
+    AddShortcutRow(tile_inspector, tr("Shift Pixels (Left / Right / Up / Down)"),
+        tr("%1 / %2 / %3 / %4")
+            .arg(NativeShortcut(QStringLiteral("Ctrl+Shift+Left")),
+                NativeShortcut(QStringLiteral("Ctrl+Shift+Right")),
+                NativeShortcut(QStringLiteral("Ctrl+Shift+Up")),
+                NativeShortcut(QStringLiteral("Ctrl+Shift+Down"))));
+
+    // Colors & Video Modes.
+    QTreeWidgetItem* const colors_modes = AddCategoryItem(_treeWidget, tr("Colors & Video Modes"));
+    AddShortcutRow(colors_modes, tr("Background Pen"), NativeShortcut(QStringLiteral("Ctrl+1")));
+    AddShortcutRow(colors_modes, tr("Foreground Pen"), NativeShortcut(QStringLiteral("Ctrl+2")));
+    AddShortcutRow(colors_modes, tr("Multicolor #1 Pen"), NativeShortcut(QStringLiteral("Ctrl+3")));
+    AddShortcutRow(colors_modes, tr("Multicolor #2 Pen"), NativeShortcut(QStringLiteral("Ctrl+4")));
+    AddShortcutRow(colors_modes, tr("Background #3 Pen"), NativeShortcut(QStringLiteral("Ctrl+5")));
+    AddShortcutRow(colors_modes, tr("Hi-Res Mode"), NativeShortcut(QStringLiteral("Ctrl+Shift+H")));
+    AddShortcutRow(colors_modes, tr("Multicolor Mode"), NativeShortcut(QStringLiteral("Ctrl+M")));
+    AddShortcutRow(colors_modes, tr("Extended Color Mode"), NativeShortcut(QStringLiteral("Ctrl+Shift+M")));
+
+    // Project & Clipboard.
+    QTreeWidgetItem* const project_edit = AddCategoryItem(_treeWidget, tr("Project & Clipboard"));
+    AddShortcutRow(project_edit, tr("New Empty Project"), NativeShortcut(QStringLiteral("Ctrl+N")));
+    AddShortcutRow(project_edit, tr("New C64 Uppercase Project"), NativeShortcut(QStringLiteral("Ctrl+Shift+N")));
+    AddShortcutRow(project_edit, tr("Open File or Project"), NativeShortcut(QStringLiteral("Ctrl+O")));
+    AddShortcutRow(project_edit, tr("Save Project"), NativeShortcut(QStringLiteral("Ctrl+S")));
+    AddShortcutRow(project_edit, tr("Save Project As"), NativeShortcut(QStringLiteral("Ctrl+Shift+S")));
+    AddShortcutRow(project_edit, tr("Export / Export As"),
+        tr("%1 / %2").arg(NativeShortcut(QStringLiteral("Ctrl+E")), NativeShortcut(QStringLiteral("Ctrl+Shift+E"))));
+    AddShortcutRow(project_edit, tr("Undo / Redo"),
+        tr("%1 / %2").arg(NativeShortcut(QStringLiteral("Ctrl+Z")), NativeShortcut(QStringLiteral("Ctrl+Shift+Z"))));
+    AddShortcutRow(project_edit, tr("Cut / Copy / Paste"),
+        tr("%1 / %2 / %3")
+            .arg(NativeShortcut(QStringLiteral("Ctrl+X")),
+                NativeShortcut(QStringLiteral("Ctrl+C")),
+                NativeShortcut(QStringLiteral("Ctrl+V"))));
+    AddShortcutRow(project_edit, tr("Paste Tile References Only"), NativeShortcut(QStringLiteral("Ctrl+Shift+V")));
+    AddShortcutRow(project_edit, tr("Close / Close All"),
+        tr("%1 / %2").arg(NativeShortcut(QStringLiteral("Ctrl+W")), NativeShortcut(QStringLiteral("Ctrl+Shift+W"))));
+    AddShortcutRow(project_edit, tr("Preferences"), NativeStandardShortcut(QKeySequence::Preferences));
+}

@@ -120,6 +120,7 @@ limitations under the License.
 #include "scrollareazoomcontroller.h"
 #include "serverconnectdialog.h"
 #include "serverpreview.h"
+#include "shortcutsdialog.h"
 #include "state.h"
 #include "tilepropertiesdialog.h"
 #include "tilesetwidget.h"
@@ -809,6 +810,7 @@ void MainWindow::onTilePropertiesUpdated()
     updateTileTransformActions(state);
     updateTileCompositionActions(state);
     syncEditModeAction(state);
+    updatePasteActions();
 }
 
 void MainWindow::onTileCompositionUpdated(int tile_index)
@@ -926,7 +928,7 @@ void MainWindow::onSpinBoxValueChanged(int tile_index)
 
 void MainWindow::onClipboardDataChanged()
 {
-    _ui->actionPaste->setEnabled(hasOpenDocuments() && hasValidClipboardPayload());
+    updatePasteActions();
 }
 
 bool MainWindow::on_actionSave_triggered()
@@ -1126,6 +1128,30 @@ void MainWindow::createActions()
     _ui->actionZoom_Out->setShortcuts(QKeySequence::ZoomOut);
     _ui->menuTile->setToolTipsVisible(true);
     _ui->menuTools->setToolTipsVisible(true);
+
+    // Edit -> Paste Tile References Only (Arbitrary tile layout).
+    _actionPasteTileRefsOnly = new QAction(tr("Paste Tile References Only"), this);
+    _actionPasteTileRefsOnly->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_V));
+    _actionPasteTileRefsOnly->setToolTip(
+        tr("Paste copied tile character references and colors without modifying charset pixels"));
+    const QList<QAction*> edit_actions = _ui->menuEdit->actions();
+    const qsizetype paste_idx = edit_actions.indexOf(_ui->actionPaste);
+    if (paste_idx >= 0 && paste_idx + 1 < edit_actions.size()) {
+        _ui->menuEdit->insertAction(edit_actions.at(paste_idx + 1), _actionPasteTileRefsOnly);
+    } else {
+        _ui->menuEdit->addAction(_actionPasteTileRefsOnly);
+    }
+    connect(_actionPasteTileRefsOnly, &QAction::triggered, this, [this]() {
+        pasteFromClipboard(true);
+    });
+
+    // Help -> Keyboard Shortcuts reference dialog.
+    auto* const shortcuts_action = new QAction(tr("Keyboard Shortcuts..."), this);
+    _ui->menuHelp->insertAction(_ui->actionReportBug, shortcuts_action);
+    connect(shortcuts_action, &QAction::triggered, this, [this]() {
+        ShortcutsDialog dialog(this);
+        dialog.exec();
+    });
 
     connect(&Preferences::getInstance(), &Preferences::gridColorChanged, this, [this](const QColor&) {
         _ui->charsetWidget->update();
@@ -1365,6 +1391,7 @@ void MainWindow::wireActiveDocumentRelay()
 
     connect(relay, &ActiveDocumentRelay::tileIndexUpdated, _ui->tilesetWidget, &TilesetWidget::onTileIndexUpdated);
     connect(relay, &ActiveDocumentRelay::tileIndexUpdated, _ui->tileEditorWidget, &BigCharWidget::onTileIndexUpdated);
+    connect(relay, &ActiveDocumentRelay::tileIndexUpdated, _ui->mapWidget, &MapWidget::onTileIndexUpdated);
     connect(relay, &ActiveDocumentRelay::tileIndexUpdated, this, &MainWindow::onTileIndexUpdated);
 
     connect(relay, &ActiveDocumentRelay::colorPropertiesUpdated, this, &MainWindow::onColorPropertiesUpdated);
@@ -1614,15 +1641,46 @@ void MainWindow::setupMapWorkspace()
     tab_layout->setContentsMargins(2, 2, 2, 0);
     tab_layout->setSpacing(2);
 
-    // Use Qt::NoFocus on the tab bar and '+' button so clicking a map tab never
-    // steals keyboard focus from MapWidget or clears _lastFocusedEditorWidget.
+    // Use Qt::NoFocus on the tab bar, overflow menu, and '+' button so clicking a
+    // map tab never steals keyboard focus from MapWidget or clears _lastFocusedEditorWidget.
     _mapTabBar = new QTabBar(_mapTabBarContainer);
     _mapTabBar->setDocumentMode(true);
+    _mapTabBar->setMovable(true);
     _mapTabBar->setExpanding(false);
     _mapTabBar->setUsesScrollButtons(true);
     _mapTabBar->setDrawBase(false);
     _mapTabBar->setFocusPolicy(Qt::NoFocus);
     _mapTabBar->setContextMenuPolicy(Qt::CustomContextMenu);
+
+    _mapOverflowButton = new QToolButton(_mapTabBarContainer);
+    _mapOverflowButton->setText(QStringLiteral("\u25BE"));
+    _mapOverflowButton->setToolTip(tr("Jump to Map"));
+    _mapOverflowButton->setAutoRaise(true);
+    _mapOverflowButton->setFocusPolicy(Qt::NoFocus);
+    _mapOverflowButton->setPopupMode(QToolButton::InstantPopup);
+    _mapOverflowMenu = new QMenu(_mapOverflowButton);
+    _mapOverflowButton->setMenu(_mapOverflowMenu);
+    connect(_mapOverflowMenu, &QMenu::aboutToShow, this, [this]() {
+        _mapOverflowMenu->clear();
+        State* const state = getState();
+        if (state == nullptr) {
+            return;
+        }
+        const int map_count = state->getMapCount();
+        const int active_index = state->getMapIndex();
+        const QSize map_size = state->getMapSize();
+        for (int i = 0; i < map_count; ++i) {
+            QAction* const map_action = _mapOverflowMenu->addAction(
+                tr("Map %1 (%2x%3)").arg(i + 1).arg(map_size.width()).arg(map_size.height()));
+            map_action->setCheckable(true);
+            map_action->setChecked(i == active_index);
+            connect(map_action, &QAction::triggered, this, [this, i]() {
+                if (State* const current_state = getState()) {
+                    current_state->setMapIndex(i);
+                }
+            });
+        }
+    });
 
     auto* add_map_button = new QToolButton(_mapTabBarContainer);
     add_map_button->setText(QStringLiteral("+"));
@@ -1636,6 +1694,7 @@ void MainWindow::setupMapWorkspace()
     });
 
     tab_layout->addWidget(_mapTabBar, 1);
+    tab_layout->addWidget(_mapOverflowButton, 0);
     tab_layout->addWidget(add_map_button, 0);
     _mapTabBarContainer->setVisible(false);
     workspace_layout->addWidget(_mapTabBarContainer);
@@ -1645,9 +1704,25 @@ void MainWindow::setupMapWorkspace()
     workspace_layout->addWidget(_ui->mapWidget, 1);
 
     connect(_mapTabBar, &QTabBar::currentChanged, this, [this](int index) {
+        if (_reorderingMapTab) {
+            return;
+        }
         if (State* const state = getState()) {
             state->setMapIndex(index);
         }
+    });
+    connect(_mapTabBar, &QTabBar::tabMoved, this, [this](int from, int to) {
+        if (_reorderingMapTab || from == to) {
+            return;
+        }
+        State* const state = getState();
+        if (state == nullptr) {
+            return;
+        }
+        _reorderingMapTab = true;
+        state->mapMove(from, to);
+        _reorderingMapTab = false;
+        syncMapTabs();
     });
     connect(_mapTabBar, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
         State* const state = getState();
@@ -1942,11 +2017,23 @@ void MainWindow::syncMapTabs()
 
     const int map_count = state->getMapCount();
     while (_mapTabBar->count() < map_count) {
-        const int index = _mapTabBar->count();
-        _mapTabBar->addTab(tr("Map %1").arg(index + 1));
+        _mapTabBar->addTab(QString());
     }
     while (_mapTabBar->count() > map_count) {
         _mapTabBar->removeTab(_mapTabBar->count() - 1);
+    }
+
+    const QSize map_size = state->getMapSize();
+    const int total_cells = map_size.width() * map_size.height();
+    for (int i = 0; i < map_count; ++i) {
+        _mapTabBar->setTabText(i, tr("Map %1").arg(i + 1));
+        _mapTabBar->setTabToolTip(
+            i,
+            tr("Map %1 \u2014 %2x%3 (%4 cells)")
+                .arg(i + 1)
+                .arg(map_size.width())
+                .arg(map_size.height())
+                .arg(total_cells));
     }
 
     _mapTabBar->setCurrentIndex(state->getMapIndex());
@@ -2376,7 +2463,7 @@ void MainWindow::updateMenus()
         action->setEnabled(has_documents);
     }
 
-    _ui->actionPaste->setEnabled(has_documents && hasValidClipboardPayload());
+    updatePasteActions();
     updateUndoRedoActions(getState());
     if (!has_documents) {
         updateTileTransformActions(nullptr);
@@ -2683,6 +2770,115 @@ bool MainWindow::hasValidClipboardPayload() const
         && mime_data->hasFormat(QString::fromLatin1(ClipboardCodec::kMimeType));
 }
 
+void MainWindow::pasteFromClipboard(bool tile_refs_only)
+{
+    if (QLineEdit* const text_input = FocusedTextInput()) {
+        if (!tile_refs_only) {
+            text_input->paste();
+        }
+        return;
+    }
+
+    State* const state = getState();
+    if (state == nullptr) {
+        return;
+    }
+
+    const QClipboard* const clipboard = QApplication::clipboard();
+    const QMimeData* const mime_data = (clipboard != nullptr) ? clipboard->mimeData() : nullptr;
+    if (mime_data == nullptr || !mime_data->hasFormat(QString::fromLatin1(ClipboardCodec::kMimeType))) {
+        QApplication::beep();
+        showMessageOnStatusBar(tr("Clipboard does not contain valid VChar64 data"));
+        return;
+    }
+
+    const QByteArray raw_bytes = mime_data->data(QString::fromLatin1(ClipboardCodec::kMimeType));
+    const vchar64::Result<ClipboardPayload> decoded = ClipboardCodec::deserialize(raw_bytes);
+    if (!decoded.isOk()) {
+        qWarning() << "Rejected clipboard payload:" << decoded.errorMessage();
+        QApplication::beep();
+        showMessageOnStatusBar(tr("Clipboard does not contain valid VChar64 data"));
+        return;
+    }
+
+    const ClipboardPayload& payload = decoded.value();
+    const State::CopyRange range = payload.toCopyRange();
+
+    if (tile_refs_only) {
+        if (range.type != State::CopyRange::TILES) {
+            QApplication::beep();
+            showMessageOnStatusBar(tr("Paste Tile References Only requires copied tiles"));
+            return;
+        }
+        if (!state->isArbitraryTileLayout()) {
+            QApplication::beep();
+            showMessageOnStatusBar(tr("Paste Tile References Only is only available in Arbitrary tile layout"));
+            return;
+        }
+    }
+
+    const bool target_accepts_chars_or_tiles = (_lastFocusedEditorWidget == nullptr
+        || _lastFocusedEditorWidget == _ui->charsetWidget
+        || _lastFocusedEditorWidget == _ui->tilesetWidget
+        || qobject_cast<BigCharWidget*>(_lastFocusedEditorWidget.data()) != nullptr);
+    const bool target_accepts_map = (_lastFocusedEditorWidget == _ui->mapWidget);
+    const bool compatible_destination = ((range.type == State::CopyRange::CHARS || range.type == State::CopyRange::TILES)
+                                            && target_accepts_chars_or_tiles)
+        || (range.type == State::CopyRange::MAP && target_accepts_map);
+    if (!compatible_destination) {
+        QApplication::beep();
+        if (range.type == State::CopyRange::MAP) {
+            showMessageOnStatusBar(tr("Cannot paste map cells outside the Map view"));
+        } else {
+            showMessageOnStatusBar(tr("Cannot paste chars/tiles into the Map view"));
+        }
+        return;
+    }
+
+    if (range.type == State::CopyRange::TILES
+        && state->getTileProperties().size != range.tileProperties.size) {
+        QApplication::beep();
+        QMessageBox warning_box(
+            QMessageBox::Warning,
+            tr("Application"),
+            tr("Could not paste tiles when their sizes are different. Change the tile properties to {%1, %2}")
+                .arg(range.tileProperties.size.width())
+                .arg(range.tileProperties.size.height()),
+            QMessageBox::Ok,
+            this);
+        warning_box.exec();
+        return;
+    }
+
+    if (range.type == State::CopyRange::MAP) {
+        if (payload.mapCells.empty()) {
+            return;
+        }
+        state->paste(_ui->mapWidget->getCursorPos(), payload);
+        return;
+    }
+
+    if (range.type == State::CopyRange::TILES) {
+        state->paste(state->getTileIndex(), payload, tile_refs_only);
+        return;
+    }
+
+    const int paste_char_pos = (_lastFocusedEditorWidget == _ui->charsetWidget)
+        ? _ui->charsetWidget->getCursorPos()
+        : state->getCharIndex();
+    state->paste(paste_char_pos, payload);
+}
+
+void MainWindow::updatePasteActions()
+{
+    const bool has_payload = hasOpenDocuments() && hasValidClipboardPayload();
+    _ui->actionPaste->setEnabled(has_payload);
+    if (_actionPasteTileRefsOnly != nullptr) {
+        const State* const state = getState();
+        _actionPasteTileRefsOnly->setEnabled(has_payload && state != nullptr && state->isArbitraryTileLayout());
+    }
+}
+
 void MainWindow::on_actionExit_triggered()
 {
     setSessionFiles();
@@ -2888,86 +3084,7 @@ void MainWindow::on_actionCopy_triggered()
 
 void MainWindow::on_actionPaste_triggered()
 {
-    if (QLineEdit* const text_input = FocusedTextInput()) {
-        text_input->paste();
-        return;
-    }
-
-    State* const state = getState();
-    if (state == nullptr) {
-        return;
-    }
-
-    const QClipboard* const clipboard = QApplication::clipboard();
-    const QMimeData* const mime_data = (clipboard != nullptr) ? clipboard->mimeData() : nullptr;
-    if (mime_data == nullptr || !mime_data->hasFormat(QString::fromLatin1(ClipboardCodec::kMimeType))) {
-        QApplication::beep();
-        showMessageOnStatusBar(tr("Clipboard does not contain valid VChar64 data"));
-        return;
-    }
-
-    const QByteArray raw_bytes = mime_data->data(QString::fromLatin1(ClipboardCodec::kMimeType));
-    const vchar64::Result<ClipboardPayload> decoded = ClipboardCodec::deserialize(raw_bytes);
-    if (!decoded.isOk()) {
-        qWarning() << "Rejected clipboard payload:" << decoded.errorMessage();
-        QApplication::beep();
-        showMessageOnStatusBar(tr("Clipboard does not contain valid VChar64 data"));
-        return;
-    }
-
-    const ClipboardPayload& payload = decoded.value();
-    const State::CopyRange range = payload.toCopyRange();
-
-    const bool target_accepts_chars_or_tiles = (_lastFocusedEditorWidget == nullptr
-        || _lastFocusedEditorWidget == _ui->charsetWidget
-        || _lastFocusedEditorWidget == _ui->tilesetWidget
-        || qobject_cast<BigCharWidget*>(_lastFocusedEditorWidget.data()) != nullptr);
-    const bool target_accepts_map = (_lastFocusedEditorWidget == _ui->mapWidget);
-    const bool compatible_destination = ((range.type == State::CopyRange::CHARS || range.type == State::CopyRange::TILES)
-                                            && target_accepts_chars_or_tiles)
-        || (range.type == State::CopyRange::MAP && target_accepts_map);
-    if (!compatible_destination) {
-        QApplication::beep();
-        if (range.type == State::CopyRange::MAP) {
-            showMessageOnStatusBar(tr("Cannot paste map cells outside the Map view"));
-        } else {
-            showMessageOnStatusBar(tr("Cannot paste chars/tiles into the Map view"));
-        }
-        return;
-    }
-
-    if (range.type == State::CopyRange::TILES
-        && state->getTileProperties().size != range.tileProperties.size) {
-        QApplication::beep();
-        QMessageBox warning_box(
-            QMessageBox::Warning,
-            tr("Application"),
-            tr("Could not paste tiles when their sizes are different. Change the tile properties to {%1, %2}")
-                .arg(range.tileProperties.size.width())
-                .arg(range.tileProperties.size.height()),
-            QMessageBox::Ok,
-            this);
-        warning_box.exec();
-        return;
-    }
-
-    if (range.type == State::CopyRange::MAP) {
-        if (payload.mapCells.empty()) {
-            return;
-        }
-        state->paste(_ui->mapWidget->getCursorPos(), payload);
-        return;
-    }
-
-    if (range.type == State::CopyRange::TILES) {
-        state->paste(state->getTileIndex(), payload);
-        return;
-    }
-
-    const int paste_char_pos = (_lastFocusedEditorWidget == _ui->charsetWidget)
-        ? _ui->charsetWidget->getCursorPos()
-        : state->getCharIndex();
-    state->paste(paste_char_pos, payload);
+    pasteFromClipboard(false);
 }
 
 void MainWindow::on_actionReportBug_triggered()
@@ -3565,6 +3682,7 @@ void MainWindow::onMapSizeUpdated()
         _spinBoxMapY->setValue(map_size.height());
     }
 
+    syncMapTabs();
     updateMapActions();
 }
 

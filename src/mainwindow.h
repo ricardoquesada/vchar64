@@ -47,6 +47,7 @@ class QMenu;
 class QSpinBox;
 class QStackedWidget;
 class QTabBar;
+class QToolButton;
 class QEvent;
 class QCloseEvent;
 class QDragEnterEvent;
@@ -265,6 +266,10 @@ protected:
 
     [[nodiscard]] State::CopyRange copySelectionToClipboard(const State* state);
     [[nodiscard]] bool hasValidClipboardPayload() const;
+    /** @brief Pastes VChar64 clipboard data; when `tileRefsOnly` is true, pastes only tile char references/colors. */
+    void pasteFromClipboard(bool tileRefsOnly);
+    /** @brief Synchronizes enabled state of `Paste` and `Paste Tile References Only`. */
+    void updatePasteActions();
 
 private slots:
     void on_actionExit_triggered();
@@ -418,6 +423,7 @@ private:
     QStackedWidget* _centralStack = nullptr; // Switches between `_welcomeWidget` and `_mapWorkspaceWidget`.
     WelcomeWidget* _welcomeWidget = nullptr;
     QWidget* _mapWorkspaceWidget = nullptr;
+    QAction* _actionPasteTileRefsOnly = nullptr;
     QAction* _actionToggleMapScreenGrid = nullptr;
     QAction* _actionToggleMapMinimap = nullptr;
     QAction* _actionIncrementalFillMap = nullptr;
@@ -428,8 +434,11 @@ private:
     QSpinBox* _spinBoxMapX = nullptr;
     QSpinBox* _spinBoxMapY = nullptr;
     QSpinBox* _spinBoxTileIndex = nullptr; // Tileset dock toolbar; mirrors `State::getTileIndex()`.
-    QWidget* _mapTabBarContainer = nullptr; // Holds `_mapTabBar` and '+'; hidden when `getMapCount() <= 1`.
-    QTabBar* _mapTabBar = nullptr; // In-workspace tab strip for switching between project maps.
+    QWidget* _mapTabBarContainer = nullptr; // Holds `_mapTabBar`, overflow picker, and '+'; hidden when `getMapCount() <= 1`.
+    QTabBar* _mapTabBar = nullptr; // In-workspace tab strip for switching and reordering project maps.
+    QToolButton* _mapOverflowButton = nullptr; // Dropdown listing all maps when the project has many maps.
+    QMenu* _mapOverflowMenu = nullptr;
+    bool _reorderingMapTab = false;
 
     QPointer<QWidget> _lastFocusedEditorWidget;
 };
