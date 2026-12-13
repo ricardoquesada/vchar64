@@ -207,8 +207,10 @@ protected:
     void setDocumentPathAndTitle(State* targetState, const QString& filePath, const QString& title);
     /** @brief Refreshes tab titles (`*` dirty suffix) and tooltips from `_sessions`. */
     void syncDocumentTabs();
-    /** @brief Updates `_mapTabBar` tab count and selection from `State` with signals blocked, hiding the strip for single-map projects. */
+    /** @brief Updates `_mapTabBar` tab count, custom names, tooltips, and selection from `State` with signals blocked. */
     void syncMapTabs();
+    /** @brief Prompts to rename map `mapIndex` (clearing the input resets to the default `Map N` label). */
+    void promptRenameMap(int mapIndex);
     /** @brief Enables or disables map add, duplicate, delete, and navigation actions for the active document. */
     void updateMapActions();
     void checkForUpdates();
@@ -442,6 +444,7 @@ private:
     QAction* _actionTextMode = nullptr;
     QAction* _actionToggleMapScreenGrid = nullptr;
     QAction* _actionToggleMapMinimap = nullptr;
+    QAction* _actionRenameMap = nullptr;
     QAction* _actionIncrementalFillMap = nullptr;
     QAction* _actionInsertMapRow = nullptr;
     QAction* _actionDeleteMapRow = nullptr;

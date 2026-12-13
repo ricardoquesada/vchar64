@@ -1231,7 +1231,21 @@ void MainWindow::createActions()
         _ui->mapWidget->setFocus();
     });
 
-    // Map editing power actions: incremental fill and row/column insertion/deletion.
+    // Map editing power actions: rename, incremental fill, and row/column insertion/deletion.
+    _actionRenameMap = new QAction(tr("Rename Map..."), this);
+    const QList<QAction*> map_menu_actions = _ui->menuMap->actions();
+    const qsizetype delete_map_idx = map_menu_actions.indexOf(_ui->actionDelete_Map);
+    if (delete_map_idx >= 0 && delete_map_idx + 1 < map_menu_actions.size()) {
+        _ui->menuMap->insertAction(map_menu_actions.at(delete_map_idx + 1), _actionRenameMap);
+    } else {
+        _ui->menuMap->addAction(_actionRenameMap);
+    }
+    connect(_actionRenameMap, &QAction::triggered, this, [this]() {
+        if (const State* const state = getState()) {
+            promptRenameMap(state->getMapIndex());
+        }
+    });
+
     _ui->menuMap->addSeparator();
     _actionIncrementalFillMap = _ui->menuMap->addAction(tr("Incremental Fill Selection"));
     connect(_actionIncrementalFillMap, &QAction::triggered, this, [this]() {
@@ -1391,6 +1405,7 @@ void MainWindow::wireActiveDocumentRelay()
     connect(relay, &ActiveDocumentRelay::mapSizeUpdated, this, &MainWindow::onMapSizeUpdated);
     connect(relay, &ActiveDocumentRelay::mapIndexUpdated, _ui->mapWidget, &MapWidget::onMapIndexUpdated);
     connect(relay, &ActiveDocumentRelay::mapIndexUpdated, this, &MainWindow::onMapIndexUpdated);
+    connect(relay, &ActiveDocumentRelay::mapNamesUpdated, this, &MainWindow::syncMapTabs);
     connect(relay, &ActiveDocumentRelay::mapContentUpdated, _ui->mapWidget, &MapWidget::onMapContentUpdated);
 
     connect(relay, &ActiveDocumentRelay::bytesUpdated, _ui->charsetWidget, &CharsetWidget::onBytesUpdated);
@@ -1694,8 +1709,15 @@ void MainWindow::setupMapWorkspace()
         const int active_index = state->getMapIndex();
         const QSize map_size = state->getMapSize();
         for (int i = 0; i < map_count; ++i) {
-            QAction* const map_action = _mapOverflowMenu->addAction(
-                tr("Map %1 (%2x%3)").arg(i + 1).arg(map_size.width()).arg(map_size.height()));
+            const QString custom_name = state->getMapName(i);
+            const QString label = custom_name.isEmpty()
+                ? tr("Map %1 (%2x%3)").arg(i + 1).arg(map_size.width()).arg(map_size.height())
+                : tr("%1 \u2014 Map %2 (%3x%4)")
+                      .arg(custom_name)
+                      .arg(i + 1)
+                      .arg(map_size.width())
+                      .arg(map_size.height());
+            QAction* const map_action = _mapOverflowMenu->addAction(label);
             map_action->setCheckable(true);
             map_action->setChecked(i == active_index);
             connect(map_action, &QAction::triggered, this, [this, i]() {
@@ -1748,6 +1770,11 @@ void MainWindow::setupMapWorkspace()
         _reorderingMapTab = false;
         syncMapTabs();
     });
+    connect(_mapTabBar, &QTabBar::tabBarDoubleClicked, this, [this](int index) {
+        if (index >= 0) {
+            promptRenameMap(index);
+        }
+    });
     connect(_mapTabBar, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
         State* const state = getState();
         if (state == nullptr || _mapTabBar == nullptr) {
@@ -1760,11 +1787,17 @@ void MainWindow::setupMapWorkspace()
         }
 
         // Build ephemeral menu actions instead of mutating _ui->action*, and
-        // only select/duplicate/delete when right-clicking an actual tab.
+        // only select/rename/duplicate/delete when right-clicking an actual tab.
         QMenu menu(this);
         QAction* const add_action = menu.addAction(_ui->actionAdd_Map->text());
         add_action->setEnabled(state->canAddMap());
         connect(add_action, &QAction::triggered, this, &MainWindow::on_actionAdd_Map_triggered);
+
+        QAction* const rename_action = menu.addAction(tr("Rename Map..."));
+        rename_action->setEnabled(tab_idx >= 0);
+        connect(rename_action, &QAction::triggered, this, [this, tab_idx]() {
+            promptRenameMap(tab_idx);
+        });
 
         QAction* const duplicate_action = menu.addAction(_ui->actionDuplicate_Map->text());
         duplicate_action->setEnabled(tab_idx >= 0 && state->canAddMap());
@@ -2052,18 +2085,48 @@ void MainWindow::syncMapTabs()
     const QSize map_size = state->getMapSize();
     const int total_cells = map_size.width() * map_size.height();
     for (int i = 0; i < map_count; ++i) {
-        _mapTabBar->setTabText(i, tr("Map %1").arg(i + 1));
-        _mapTabBar->setTabToolTip(
-            i,
-            tr("Map %1 \u2014 %2x%3 (%4 cells)")
-                .arg(i + 1)
-                .arg(map_size.width())
-                .arg(map_size.height())
-                .arg(total_cells));
+        const QString custom_name = state->getMapName(i);
+        const QString tab_text = custom_name.isEmpty() ? tr("Map %1").arg(i + 1) : custom_name;
+        const QString tooltip = custom_name.isEmpty()
+            ? tr("Map %1 \u2014 %2x%3 (%4 cells)")
+                  .arg(i + 1)
+                  .arg(map_size.width())
+                  .arg(map_size.height())
+                  .arg(total_cells)
+            : tr("%1 (Map %2) \u2014 %3x%4 (%5 cells)")
+                  .arg(custom_name)
+                  .arg(i + 1)
+                  .arg(map_size.width())
+                  .arg(map_size.height())
+                  .arg(total_cells);
+        _mapTabBar->setTabText(i, tab_text);
+        _mapTabBar->setTabToolTip(i, tooltip);
     }
 
     _mapTabBar->setCurrentIndex(state->getMapIndex());
-    _mapTabBarContainer->setVisible(map_count > 1);
+    _mapTabBarContainer->setVisible(map_count > 1 || state->hasCustomMapNames());
+}
+
+void MainWindow::promptRenameMap(int map_index)
+{
+    State* const state = getState();
+    if (state == nullptr || map_index < 0 || map_index >= state->getMapCount()) {
+        return;
+    }
+
+    bool accepted = false;
+    const QString current_name = state->getMapName(map_index);
+    const QString new_name = QInputDialog::getText(
+        this,
+        tr("Rename Map %1").arg(map_index + 1),
+        tr("Map name (leave empty for default \"Map %1\"):").arg(map_index + 1),
+        QLineEdit::Normal,
+        current_name,
+        &accepted);
+    if (!accepted) {
+        return;
+    }
+    state->mapRename(map_index, new_name);
 }
 
 void MainWindow::updateMapActions()
@@ -2079,6 +2142,9 @@ void MainWindow::updateMapActions()
     _ui->actionDelete_Map->setEnabled(has_multiple);
     _ui->actionNext_Map->setEnabled(has_multiple);
     _ui->actionPrevious_Map->setEnabled(has_multiple);
+    if (_actionRenameMap != nullptr) {
+        _actionRenameMap->setEnabled(has_state);
+    }
 
     const QSize map_size = has_state ? state->getMapSize() : QSize(0, 0);
     if (_actionIncrementalFillMap != nullptr) {
