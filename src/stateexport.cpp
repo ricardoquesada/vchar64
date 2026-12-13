@@ -32,21 +32,31 @@ limitations under the License.
 #include <vector>
 
 #include <QByteArray>
+#include <QChar>
 #include <QCoreApplication>
 #include <QFileDevice>
 #include <QIODevice>
 #include <QImage>
+#include <QLatin1Char>
 #include <QSaveFile>
 #include <QSize>
 #include <QString>
 #include <QTextStream>
 #include <QtEndian>
 
+#include "core/fontkerning.h"
 #include "core/result.h"
 #include "state.h"
 #include "stateimport.h"
 
 namespace {
+
+constexpr uint8_t kKernChunkVersion = 1U;
+constexpr uint8_t kKernFlagEnabled = 0x01U;
+constexpr uint8_t kKernFlagExportChecked = 0x02U;
+constexpr uint8_t kKerningBinaryFlagIndexWidth16 = 0x01U;
+constexpr uint8_t kKerningBinaryFlagMetricWidth16 = 0x02U;
+constexpr size_t kMaxKerningGlyphCount = 65535U;
 
 // Writes `byte_count` bytes from `src` to `save_file`, returning false on short
 // writes or qint64 overflow.
@@ -118,6 +128,172 @@ namespace {
         }
     }
     return payload;
+}
+
+// Encodes the normalized kerning table and kerning export preferences into a
+// v6 "KERN" metadata chunk payload. Returns the packed little-endian layout:
+//   [0] version (1), [1] flags (bit 0 = enabled, bit 1 = export checked),
+//   [2] default_tracking_px, [3] reserved (0), [4..5] uint16 LE address,
+//   [6..7] uint16 LE glyph_count, [8..9] uint16 LE pair_count,
+//   glyph_count * (int16 LE leftMargin, uint16 LE advanceWidth, uint32 LE cp),
+//   pair_count * (uint16 LE leftTile, uint16 LE rightTile, int16 LE deltaPx).
+[[nodiscard]] QByteArray BuildFontKerningChunkPayload(
+    const State& state,
+    const State::ExportProperties& export_props)
+{
+    vchar64::FontKerningTable normalized = state.fontKerning();
+    normalized.normalize(state.maxTiles(), state.tileProperties().size.width() * 8);
+
+    const bool kerning_enabled = normalized.enabled && !normalized.glyphs.empty();
+    const bool export_checked = (export_props.features & State::EXPORT_FEATURE_KERNING) != 0U;
+    const uint8_t flags = static_cast<uint8_t>(
+        (kerning_enabled ? kKernFlagEnabled : 0U)
+        | (export_checked ? kKernFlagExportChecked : 0U));
+    const uint16_t glyph_count = kerning_enabled
+        ? static_cast<uint16_t>(std::min<size_t>(normalized.glyphs.size(), kMaxKerningGlyphCount))
+        : uint16_t { 0U };
+    const uint16_t pair_count = kerning_enabled
+        ? static_cast<uint16_t>(std::min<size_t>(
+              normalized.pairs.size(),
+              static_cast<size_t>(vchar64::FontKerningTable::kMaxPairs)))
+        : uint16_t { 0U };
+
+    const size_t total_size = 10U
+        + static_cast<size_t>(glyph_count) * 8U
+        + static_cast<size_t>(pair_count) * 6U;
+    QByteArray payload(static_cast<qsizetype>(total_size), '\0');
+    uchar* const dst = reinterpret_cast<uchar*>(payload.data());
+
+    dst[0] = kKernChunkVersion;
+    dst[1] = flags;
+    dst[2] = normalized.defaultTrackingPx;
+    dst[3] = 0U;
+    qToLittleEndian<quint16>(export_props.addresses[5], dst + 4);
+    qToLittleEndian<quint16>(glyph_count, dst + 6);
+    qToLittleEndian<quint16>(pair_count, dst + 8);
+
+    size_t offset = 10U;
+    for (size_t i = 0U; i < static_cast<size_t>(glyph_count); ++i) {
+        const vchar64::GlyphSpacingMetric& glyph = normalized.glyphs[i];
+        qToLittleEndian<quint16>(static_cast<quint16>(glyph.leftMargin), dst + offset);
+        qToLittleEndian<quint16>(glyph.advanceWidth, dst + offset + 2U);
+        qToLittleEndian<quint32>(static_cast<quint32>(glyph.codePoint), dst + offset + 4U);
+        offset += 8U;
+    }
+
+    for (size_t i = 0U; i < static_cast<size_t>(pair_count); ++i) {
+        const vchar64::KerningPair& pair = normalized.pairs[i];
+        qToLittleEndian<quint16>(pair.leftTile, dst + offset);
+        qToLittleEndian<quint16>(pair.rightTile, dst + offset + 2U);
+        qToLittleEndian<quint16>(static_cast<quint16>(pair.deltaPx), dst + offset + 4U);
+        offset += 6U;
+    }
+
+    return payload;
+}
+
+// Holds the normalized kerning table, adaptive width flags, and serialized
+// bytes shared by the RAW, PRG, ASM, and ISO C17 kerning exporters.
+struct PreparedKerningExport {
+    vchar64::FontKerningTable table;
+    std::vector<uint8_t> binary;
+    bool index_width_16 = false;
+    bool metric_width_16 = false;
+};
+
+// Validates kerning export inputs before touching disk. Returns a normalized
+// table, binary wire bytes, and adaptive width flags, or InvalidDimensions.
+[[nodiscard]] vchar64::Result<PreparedKerningExport> PrepareKerningExport(
+    const vchar64::FontKerningTable& table,
+    int tile_width_chars,
+    int tile_height_chars)
+{
+    if (!table.enabled || table.glyphs.empty()) {
+        return vchar64::Result<PreparedKerningExport>::err(
+            vchar64::ErrorCode::InvalidDimensions,
+            QStringLiteral("Cannot export empty or disabled font kerning table"));
+    }
+    if (tile_width_chars < 1 || tile_width_chars > State::MAX_TILE_WIDTH
+        || tile_height_chars < 1 || tile_height_chars > State::MAX_TILE_HEIGHT) {
+        return vchar64::Result<PreparedKerningExport>::err(
+            vchar64::ErrorCode::InvalidDimensions,
+            QStringLiteral("Kerning export tile dimensions %1x%2 out of range [1..%3]")
+                .arg(tile_width_chars)
+                .arg(tile_height_chars)
+                .arg(State::MAX_TILE_WIDTH));
+    }
+
+    PreparedKerningExport prepared;
+    prepared.table = table;
+    const int glyph_count = static_cast<int>(
+        std::min<size_t>(prepared.table.glyphs.size(), kMaxKerningGlyphCount));
+    prepared.table.normalize(glyph_count, tile_width_chars * 8);
+    if (!prepared.table.enabled || prepared.table.glyphs.empty()) {
+        return vchar64::Result<PreparedKerningExport>::err(
+            vchar64::ErrorCode::InvalidDimensions,
+            QStringLiteral("Cannot export empty or disabled font kerning table"));
+    }
+
+    prepared.binary = vchar64::serializeKerningBinary(
+        prepared.table,
+        tile_width_chars,
+        tile_height_chars);
+    if (prepared.binary.size() < 8U) {
+        return vchar64::Result<PreparedKerningExport>::err(
+            vchar64::ErrorCode::InvalidDimensions,
+            QStringLiteral("Failed to serialize font kerning table"));
+    }
+
+    const uint8_t flags = prepared.binary[4];
+    prepared.index_width_16 = (flags & kKerningBinaryFlagIndexWidth16) != 0U;
+    prepared.metric_width_16 = (flags & kKerningBinaryFlagMetricWidth16) != 0U;
+    return vchar64::Result<PreparedKerningExport>::ok(std::move(prepared));
+}
+
+// Formats code_point for single-line comments in 6502 ASM or ISO C output.
+// Escapes control characters, quotes, backslashes, and C comment delimiters
+// ('*' and '/') as U+XXXX to prevent line injection or comment breakouts.
+[[nodiscard]] QString FormatKerningCodePointLabel(char32_t code_point, bool is_c_comment)
+{
+    if (code_point == 0U) {
+        return QString();
+    }
+    const bool is_safe_ascii = (code_point >= 0x20U && code_point <= 0x7EU)
+        && code_point != U'\''
+        && code_point != U'\\'
+        && (!is_c_comment || (code_point != U'*' && code_point != U'/'));
+    if (is_safe_ascii) {
+        return QStringLiteral("'%1'").arg(QChar(static_cast<char16_t>(code_point)));
+    }
+    const QString hex = QString::number(static_cast<quint32>(code_point), 16)
+                            .toUpper()
+                            .rightJustified(4, QLatin1Char('0'));
+    return QStringLiteral("U+%1").arg(hex);
+}
+
+// Formats "tile <index>" with an optional sanitized code-point annotation.
+[[nodiscard]] QString FormatKerningTileAnnotation(
+    uint16_t tile_index,
+    char32_t code_point,
+    bool is_c_comment)
+{
+    const QString label = FormatKerningCodePointLabel(code_point, is_c_comment);
+    if (label.isEmpty()) {
+        return QStringLiteral("tile %1").arg(tile_index);
+    }
+    return QStringLiteral("tile %1 (%2)").arg(tile_index).arg(label);
+}
+
+// Formats an unsigned 8-bit value as a lowercase 6502 $xx hex literal.
+[[nodiscard]] QString FormatAsmHexByte(uint8_t value)
+{
+    return QStringLiteral("$%1").arg(static_cast<unsigned int>(value), 2, 16, QLatin1Char('0'));
+}
+
+// Formats an unsigned 16-bit value as a lowercase 6502 $xxxx hex literal.
+[[nodiscard]] QString FormatAsmHexWord(uint16_t value)
+{
+    return QStringLiteral("$%1").arg(static_cast<unsigned int>(value), 4, 16, QLatin1Char('0'));
 }
 
 // Writes one v6 trailing metadata chunk (`4-byte FourCC`, `uint32 LE byte_length`, `payload`).
@@ -494,11 +670,15 @@ vchar64::Result<qint64> StateExport::saveVChar64(
 
     const State::ExportProperties export_props = state.exportProperties();
     const bool has_custom_map_names = state.hasCustomMapNames();
+    // Gate "KERN" emission on hasFontKerning() so disabled projects omit the
+    // chunk completely and remain byte-identical v5/v6 files.
+    const bool has_kerning_chunk = state.hasFontKerning();
+    const bool has_metadata_chunks = has_custom_map_names || has_kerning_chunk;
     const bool needs_v6 = state.isBitmapMode()
         || active_chars > 256
         || !screen_color_maps.empty()
         || ((export_props.features & State::EXPORT_FEATURE_SCREEN_COLORS) != 0U)
-        || has_custom_map_names;
+        || has_metadata_chunks;
     const uint8_t target_version = needs_v6 ? 6U : 5U;
     const uint8_t map_cell_width = (num_tiles > 256) ? 2U : 1U;
     const uint8_t tile_table_cell_width = (target_version >= 6U && active_chars > 256) ? 2U : 1U;
@@ -562,7 +742,7 @@ vchar64::Result<qint64> StateExport::saveVChar64(
         ext_header.reserved[0] = tile_table_cell_width;
         ext_header.reserved[1] = has_screen_colors ? 1U : 0U;
         qToLittleEndian<quint16>(export_props.addresses[4], &ext_header.reserved[2]);
-        ext_header.reserved[4] = has_custom_map_names ? StateImport::kV6FlagHasMetadataChunks : 0U;
+        ext_header.reserved[4] = has_metadata_chunks ? StateImport::kV6FlagHasMetadataChunks : 0U;
     }
 
     const State::TileColorsBuffer& colors_buf = state.tileColors();
@@ -673,7 +853,12 @@ vchar64::Result<qint64> StateExport::saveVChar64(
     if (write_ok && has_custom_map_names) {
         const QByteArray map_names_payload = BuildMapNamesChunkPayload(state);
         write_ok = WriteMetadataChunk(save_file, "MNAM", map_names_payload);
-        metadata_bytes = 8ULL + static_cast<uint64_t>(map_names_payload.size());
+        metadata_bytes += 8ULL + static_cast<uint64_t>(map_names_payload.size());
+    }
+    if (write_ok && has_kerning_chunk) {
+        const QByteArray kerning_payload = BuildFontKerningChunkPayload(state, export_props);
+        write_ok = WriteMetadataChunk(save_file, "KERN", kerning_payload);
+        metadata_bytes += 8ULL + static_cast<uint64_t>(kerning_payload.size());
     }
 
     if (!write_ok) {
@@ -919,6 +1104,329 @@ vchar64::Result<qint64> StateExport::savePNG(
         return vchar64::Result<qint64>::err(
             vchar64::ErrorCode::FileCommitFailed,
             QStringLiteral("Failed to commit PNG '%1': %2")
+                .arg(filename, save_file.errorString()));
+    }
+
+    return vchar64::Result<qint64>::ok(bytes_written);
+}
+
+vchar64::Result<qint64> StateExport::saveKerningRaw(
+    const QString& filename,
+    const vchar64::FontKerningTable& table,
+    int tile_width_chars,
+    int tile_height_chars)
+{
+    const vchar64::Result<PreparedKerningExport> prepared = PrepareKerningExport(
+        table,
+        tile_width_chars,
+        tile_height_chars);
+    if (!prepared.isOk()) {
+        return vchar64::Result<qint64>::err(prepared.error().code, prepared.error().detail);
+    }
+    const std::vector<uint8_t>& binary = prepared.value().binary;
+    return saveRaw(filename, binary.data(), binary.size());
+}
+
+vchar64::Result<qint64> StateExport::saveKerningPRG(
+    const QString& filename,
+    const vchar64::FontKerningTable& table,
+    int tile_width_chars,
+    int tile_height_chars,
+    uint16_t address)
+{
+    const vchar64::Result<PreparedKerningExport> prepared = PrepareKerningExport(
+        table,
+        tile_width_chars,
+        tile_height_chars);
+    if (!prepared.isOk()) {
+        return vchar64::Result<qint64>::err(prepared.error().code, prepared.error().detail);
+    }
+    const std::vector<uint8_t>& binary = prepared.value().binary;
+    return savePRG(filename, binary.data(), binary.size(), address);
+}
+
+vchar64::Result<qint64> StateExport::saveKerningAsm(
+    const QString& filename,
+    const vchar64::FontKerningTable& table,
+    int tile_width_chars,
+    int tile_height_chars)
+{
+    const vchar64::Result<PreparedKerningExport> prepared_res = PrepareKerningExport(
+        table,
+        tile_width_chars,
+        tile_height_chars);
+    if (!prepared_res.isOk()) {
+        return vchar64::Result<qint64>::err(prepared_res.error().code, prepared_res.error().detail);
+    }
+
+    QSaveFile save_file(filename);
+    if (!save_file.open(QIODevice::WriteOnly)) {
+        return vchar64::Result<qint64>::err(
+            vchar64::ErrorCode::FileOpenFailed,
+            QStringLiteral("Failed to open '%1' for kerning ASM export: %2")
+                .arg(filename, save_file.errorString()));
+    }
+
+    const PreparedKerningExport& prepared = prepared_res.value();
+    const vchar64::FontKerningTable& norm = prepared.table;
+    const size_t glyph_count = norm.glyphs.size();
+    const size_t pair_count = norm.pairs.size();
+    const bool index_16 = prepared.index_width_16;
+    const bool metric_16 = prepared.metric_width_16;
+
+    QTextStream out(&save_file);
+    out << "; Exported using VChar64 v" << EffectiveAppVersion() << "\n";
+    out << "; Kerning: " << glyph_count << " glyphs, " << pair_count << " pairs, "
+        << tile_width_chars << "x" << tile_height_chars << " chars, tracking "
+        << static_cast<unsigned int>(norm.defaultTrackingPx) << " px ("
+        << (index_16 ? "16-bit" : "8-bit") << " indices, "
+        << (metric_16 ? "16-bit" : "8-bit") << " metrics)\n";
+
+    out << "kerning_header:\n.byte ";
+    for (size_t i = 0U; i < 8U; ++i) {
+        if (i != 0U) {
+            out << ",";
+        }
+        out << FormatAsmHexByte(prepared.binary[i]);
+    }
+    out << "\n";
+
+    const size_t metric_cols = metric_16 ? 8U : 16U;
+    const char* const metric_directive = metric_16 ? ".word " : ".byte ";
+
+    // Emit unsigned two's-complement hex ($fa or $fffa) so all 6502 assemblers
+    // produce bytes identical to serializeKerningBinary().
+    out << "kerning_left_margins:\n";
+    for (size_t offset = 0U; offset < glyph_count;) {
+        out << metric_directive;
+        size_t col = 0U;
+        for (; col < metric_cols && offset < glyph_count; ++col, ++offset) {
+            if (col != 0U) {
+                out << ",";
+            }
+            const int16_t left_margin = norm.glyphs[offset].leftMargin;
+            if (metric_16) {
+                out << FormatAsmHexWord(static_cast<uint16_t>(left_margin));
+            } else {
+                out << FormatAsmHexByte(static_cast<uint8_t>(static_cast<int8_t>(left_margin)));
+            }
+        }
+        out << "\t; " << (offset - col) << "\n";
+    }
+
+    out << "kerning_advance_widths:\n";
+    for (size_t offset = 0U; offset < glyph_count;) {
+        out << metric_directive;
+        size_t col = 0U;
+        for (; col < metric_cols && offset < glyph_count; ++col, ++offset) {
+            if (col != 0U) {
+                out << ",";
+            }
+            const uint16_t advance_width = norm.glyphs[offset].advanceWidth;
+            if (metric_16) {
+                out << FormatAsmHexWord(advance_width);
+            } else {
+                out << FormatAsmHexByte(static_cast<uint8_t>(advance_width & 0xFFU));
+            }
+        }
+        out << "\t; " << (offset - col) << "\n";
+    }
+
+    out << "kerning_pairs:\n";
+    if (pair_count == 0U) {
+        out << "; (none)\n";
+    } else {
+        for (const vchar64::KerningPair& pair : norm.pairs) {
+            const char32_t left_cp = norm.glyphs[pair.leftTile].codePoint;
+            const char32_t right_cp = norm.glyphs[pair.rightTile].codePoint;
+            const QString comment = QStringLiteral("; %1 + %2 -> %3 px")
+                                        .arg(
+                                            FormatKerningTileAnnotation(pair.leftTile, left_cp, false),
+                                            FormatKerningTileAnnotation(pair.rightTile, right_cp, false))
+                                        .arg(pair.deltaPx);
+            if (!index_16 && !metric_16) {
+                out << ".byte "
+                    << FormatAsmHexByte(static_cast<uint8_t>(pair.leftTile & 0xFFU)) << ","
+                    << FormatAsmHexByte(static_cast<uint8_t>(pair.rightTile & 0xFFU)) << ","
+                    << FormatAsmHexByte(static_cast<uint8_t>(static_cast<int8_t>(pair.deltaPx)))
+                    << " " << comment << "\n";
+            } else if (!index_16 && metric_16) {
+                out << ".byte "
+                    << FormatAsmHexByte(static_cast<uint8_t>(pair.leftTile & 0xFFU)) << ","
+                    << FormatAsmHexByte(static_cast<uint8_t>(pair.rightTile & 0xFFU))
+                    << " " << comment << "\n";
+                out << ".word " << FormatAsmHexWord(static_cast<uint16_t>(pair.deltaPx)) << "\n";
+            } else if (index_16 && !metric_16) {
+                out << ".word "
+                    << FormatAsmHexWord(pair.leftTile) << ","
+                    << FormatAsmHexWord(pair.rightTile)
+                    << " " << comment << "\n";
+                out << ".byte "
+                    << FormatAsmHexByte(static_cast<uint8_t>(static_cast<int8_t>(pair.deltaPx)))
+                    << "\n";
+            } else {
+                out << ".word "
+                    << FormatAsmHexWord(pair.leftTile) << ","
+                    << FormatAsmHexWord(pair.rightTile) << ","
+                    << FormatAsmHexWord(static_cast<uint16_t>(pair.deltaPx))
+                    << " " << comment << "\n";
+            }
+        }
+    }
+
+    out << "KERNING_GLYPH_COUNT = " << glyph_count << "\n";
+    out << "KERNING_PAIR_COUNT = " << pair_count << "\n";
+    out.flush();
+
+    if (out.status() != QTextStream::Ok || save_file.error() != QFileDevice::NoError) {
+        const QString error_message = save_file.errorString();
+        save_file.cancelWriting();
+        return vchar64::Result<qint64>::err(
+            vchar64::ErrorCode::FileWriteFailed,
+            QStringLiteral("Stream error while writing kerning ASM file '%1': %2")
+                .arg(filename, error_message));
+    }
+
+    const qint64 bytes_written = save_file.pos();
+    if (!save_file.commit()) {
+        return vchar64::Result<qint64>::err(
+            vchar64::ErrorCode::FileCommitFailed,
+            QStringLiteral("Failed to commit kerning ASM file '%1': %2")
+                .arg(filename, save_file.errorString()));
+    }
+
+    return vchar64::Result<qint64>::ok(bytes_written);
+}
+
+vchar64::Result<qint64> StateExport::saveKerningC(
+    const QString& filename,
+    const vchar64::FontKerningTable& table,
+    int tile_width_chars,
+    int tile_height_chars)
+{
+    const vchar64::Result<PreparedKerningExport> prepared_res = PrepareKerningExport(
+        table,
+        tile_width_chars,
+        tile_height_chars);
+    if (!prepared_res.isOk()) {
+        return vchar64::Result<qint64>::err(prepared_res.error().code, prepared_res.error().detail);
+    }
+
+    QSaveFile save_file(filename);
+    if (!save_file.open(QIODevice::WriteOnly)) {
+        return vchar64::Result<qint64>::err(
+            vchar64::ErrorCode::FileOpenFailed,
+            QStringLiteral("Failed to open '%1' for kerning C export: %2")
+                .arg(filename, save_file.errorString()));
+    }
+
+    const PreparedKerningExport& prepared = prepared_res.value();
+    const vchar64::FontKerningTable& norm = prepared.table;
+    const size_t glyph_count = norm.glyphs.size();
+    const size_t pair_count = norm.pairs.size();
+    const bool index_16 = prepared.index_width_16;
+    const bool metric_16 = prepared.metric_width_16;
+    const char* const index_type = index_16 ? "uint16_t" : "uint8_t";
+    const char* const margin_type = metric_16 ? "int16_t" : "int8_t";
+    const char* const advance_type = metric_16 ? "uint16_t" : "uint8_t";
+    const char* const delta_type = metric_16 ? "int16_t" : "int8_t";
+
+    QTextStream out(&save_file);
+    out << "/* Exported using VChar64 v" << EffectiveAppVersion() << " */\n";
+    out << "/* Kerning: " << glyph_count << " glyphs, " << pair_count << " pairs, "
+        << tile_width_chars << "x" << tile_height_chars << " chars, tracking "
+        << static_cast<unsigned int>(norm.defaultTrackingPx) << " px ("
+        << (index_16 ? "16-bit" : "8-bit") << " indices, "
+        << (metric_16 ? "16-bit" : "8-bit") << " metrics) */\n";
+    out << "#include <stdint.h>\n\n";
+
+    out << "#define KERNING_GLYPH_COUNT " << glyph_count << "\n";
+    out << "#define KERNING_PAIR_COUNT " << pair_count << "\n";
+    out << "#define KERNING_DEFAULT_TRACKING " << static_cast<unsigned int>(norm.defaultTrackingPx) << "\n";
+    out << "#define KERNING_TILE_WIDTH_CHARS " << tile_width_chars << "\n";
+    out << "#define KERNING_TILE_HEIGHT_CHARS " << tile_height_chars << "\n\n";
+
+    out << "const uint8_t kerning_header[8] = {\n    ";
+    for (size_t i = 0U; i < 8U; ++i) {
+        if (i != 0U) {
+            out << ", ";
+        }
+        out << QStringLiteral("0x%1").arg(static_cast<unsigned int>(prepared.binary[i]), 2, 16, QLatin1Char('0'));
+    }
+    out << "\n};\n\n";
+
+    constexpr size_t kCColumns = 16U;
+    out << "const " << margin_type << " kerning_left_margins[" << glyph_count << "] = {\n";
+    for (size_t i = 0U; i < glyph_count; ++i) {
+        if ((i % kCColumns) == 0U) {
+            out << "    ";
+        }
+        out << norm.glyphs[i].leftMargin;
+        if ((i + 1U) < glyph_count) {
+            out << (((i % kCColumns) == (kCColumns - 1U)) ? ",\n" : ", ");
+        } else {
+            out << "\n";
+        }
+    }
+    out << "};\n\n";
+
+    out << "const " << advance_type << " kerning_advance_widths[" << glyph_count << "] = {\n";
+    for (size_t i = 0U; i < glyph_count; ++i) {
+        if ((i % kCColumns) == 0U) {
+            out << "    ";
+        }
+        out << norm.glyphs[i].advanceWidth;
+        if ((i + 1U) < glyph_count) {
+            out << (((i % kCColumns) == (kCColumns - 1U)) ? ",\n" : ", ");
+        } else {
+            out << "\n";
+        }
+    }
+    out << "};\n\n";
+
+    out << "typedef struct {\n"
+        << "    " << index_type << " left;\n"
+        << "    " << index_type << " right;\n"
+        << "    " << delta_type << " delta;\n"
+        << "} kerning_pair_t;\n\n";
+
+    if (pair_count == 0U) {
+        out << "/* No kerning pairs (KERNING_PAIR_COUNT == 0); kerning_pairs array omitted for ISO C compliance. */\n";
+    } else {
+        out << "const kerning_pair_t kerning_pairs[" << pair_count << "] = {\n";
+        for (size_t i = 0U; i < pair_count; ++i) {
+            const vchar64::KerningPair& pair = norm.pairs[i];
+            const char32_t left_cp = norm.glyphs[pair.leftTile].codePoint;
+            const char32_t right_cp = norm.glyphs[pair.rightTile].codePoint;
+            out << "    { " << pair.leftTile << ", " << pair.rightTile << ", " << pair.deltaPx << " }";
+            if ((i + 1U) < pair_count) {
+                out << ",";
+            }
+            out << " /* "
+                << FormatKerningTileAnnotation(pair.leftTile, left_cp, true)
+                << " + "
+                << FormatKerningTileAnnotation(pair.rightTile, right_cp, true)
+                << " */\n";
+        }
+        out << "};\n";
+    }
+
+    out.flush();
+
+    if (out.status() != QTextStream::Ok || save_file.error() != QFileDevice::NoError) {
+        const QString error_message = save_file.errorString();
+        save_file.cancelWriting();
+        return vchar64::Result<qint64>::err(
+            vchar64::ErrorCode::FileWriteFailed,
+            QStringLiteral("Stream error while writing kerning C file '%1': %2")
+                .arg(filename, error_message));
+    }
+
+    const qint64 bytes_written = save_file.pos();
+    if (!save_file.commit()) {
+        return vchar64::Result<qint64>::err(
+            vchar64::ErrorCode::FileCommitFailed,
+            QStringLiteral("Failed to commit kerning C file '%1': %2")
                 .arg(filename, save_file.errorString()));
     }
 

@@ -72,13 +72,14 @@ struct StartupBanner {
     size_t length;
 };
 
-constexpr std::array<QLatin1String, 6> kFeatureSuffixes = {
+constexpr std::array<QLatin1String, 7> kFeatureSuffixes = {
     QLatin1String("-charset"),
     QLatin1String("-map"),
     QLatin1String("-colors"),
     QLatin1String("-char-colors"),
     QLatin1String("-tiles"),
     QLatin1String("-screen-colors"),
+    QLatin1String("-kerning"),
 };
 
 constexpr std::array<uint8_t, 8> kMulticolorMasks = {
@@ -321,6 +322,8 @@ constexpr std::array<StartupBanner, 2> kStartupBanners = { {
         base_name.chop(static_cast<qsizetype>(kFeatureSuffixes[2].size()));
     } else if (base_name.endsWith(kFeatureSuffixes[4])) {
         base_name.chop(static_cast<qsizetype>(kFeatureSuffixes[4].size()));
+    } else if (base_name.endsWith(kFeatureSuffixes[6])) {
+        base_name.chop(static_cast<qsizetype>(kFeatureSuffixes[6].size()));
     }
 
     if (suffix == State::EXPORT_FEATURE_CHARSET) {
@@ -342,6 +345,8 @@ constexpr std::array<StartupBanner, 2> kStartupBanners = { {
         }
     } else if (suffix == State::EXPORT_FEATURE_TILES) {
         base_name.append(kFeatureSuffixes[4]);
+    } else if (suffix == State::EXPORT_FEATURE_KERNING) {
+        base_name.append(kFeatureSuffixes[6]);
     } else {
         base_name.append(kFeatureSuffixes[2]);
     }
@@ -437,11 +442,13 @@ template <typename BufferT, typename Save8Fn, typename Save16Fn>
 }
 
 // Exports all enabled feature sections (charset, map, tile colors, per-char
-// cell colors, and tile composition table) using `save_8_fn` / `save_16_fn`.
-// Both `Tile Colors` and `Char Colors` share `properties.addresses[2]` as
-// their default PRG load address ($D800), and `Tiles` uses `properties.addresses[3]`
-// ($4800). Updates `_exportedFilename` and `_exportProperties` and returns `ok()`
-// only when every enabled section succeeds.
+// cell colors, tile composition table, screen colors, and font kerning) using
+// save_8_fn / save_16_fn and StateExport::saveKerning*(). Tile Colors and
+// Char Colors share properties.addresses[2] ($4400/$D800). Tiles uses
+// addresses[3] ($4800), Screen Colors uses addresses[4] ($4C00), and Kerning
+// uses addresses[5] ($5000). Fails fast before writing any file if
+// EXPORT_FEATURE_KERNING is requested without a kerning table. Updates
+// _exportedFilename and _exportProperties and returns ok() when all succeed.
 template <typename Save8Fn, typename Save16Fn>
 [[nodiscard]] vchar64::Result<void> ExportAssets(
     State& state,
@@ -451,6 +458,13 @@ template <typename Save8Fn, typename Save16Fn>
     const Save8Fn& save_8_fn,
     const Save16Fn& save_16_fn)
 {
+    if ((properties.features & State::EXPORT_FEATURE_KERNING) != 0U
+        && !state.hasFontKerning()) {
+        return vchar64::Result<void>::err(
+            vchar64::ErrorCode::InvalidDimensions,
+            QStringLiteral("Cannot export kerning: document has no font kerning table"));
+    }
+
     if ((properties.features & State::EXPORT_FEATURE_CHARSET) != 0U) {
         const vchar64::Result<void> status = ToVoidResult(save_8_fn(
             State::filenameFixSuffix(filename, State::EXPORT_FEATURE_CHARSET),
@@ -594,6 +608,53 @@ template <typename Save8Fn, typename Save16Fn>
                 QStringLiteral("screen_colors"),
                 properties.addresses[4]));
         }
+        if (!status.isOk()) {
+            return status;
+        }
+    }
+
+    if ((properties.features & State::EXPORT_FEATURE_KERNING) != 0U) {
+        const QString kerning_filename = State::filenameFixSuffix(
+            filename,
+            State::EXPORT_FEATURE_KERNING);
+        const State::TileProperties tile_props = state.tileProperties();
+        const int tile_width_chars = tile_props.size.width();
+        const int tile_height_chars = tile_props.size.height();
+        vchar64::Result<qint64> kerning_result = vchar64::Result<qint64>::err(
+            vchar64::ErrorCode::UnsupportedVersion,
+            QStringLiteral("Unknown export format"));
+        switch (format) {
+        case State::EXPORT_FORMAT_RAW:
+            kerning_result = StateExport::saveKerningRaw(
+                kerning_filename,
+                state.fontKerning(),
+                tile_width_chars,
+                tile_height_chars);
+            break;
+        case State::EXPORT_FORMAT_PRG:
+            kerning_result = StateExport::saveKerningPRG(
+                kerning_filename,
+                state.fontKerning(),
+                tile_width_chars,
+                tile_height_chars,
+                properties.addresses[5]);
+            break;
+        case State::EXPORT_FORMAT_ASM:
+            kerning_result = StateExport::saveKerningAsm(
+                kerning_filename,
+                state.fontKerning(),
+                tile_width_chars,
+                tile_height_chars);
+            break;
+        case State::EXPORT_FORMAT_C:
+            kerning_result = StateExport::saveKerningC(
+                kerning_filename,
+                state.fontKerning(),
+                tile_width_chars,
+                tile_height_chars);
+            break;
+        }
+        const vchar64::Result<void> status = ToVoidResult(kerning_result);
         if (!status.isOk()) {
             return status;
         }
@@ -809,6 +870,7 @@ void State::copyState(const State& other)
     _charIndex = other._charIndex;
     _tileIndex = other._tileIndex;
     _exportProperties = other._exportProperties;
+    _fontKerning = other._fontKerning;
     _keyboardMapping = other._keyboardMapping;
 
     _penColors = other._penColors;
@@ -869,12 +931,8 @@ void State::reset()
     _loadedFilename = QStringLiteral("untitled");
     _savedFilename.clear();
     _exportedFilename.clear();
-    _exportProperties = {
-        { 0x3800U, 0x4000U, 0x4400U, 0x4800U, 0x4C00U },
-        EXPORT_FORMAT_RAW,
-        EXPORT_FEATURE_CHARSET,
-        MapExportWidth::kAuto
-    };
+    _exportProperties = { };
+    _fontKerning = { };
     _keyboardMapping = KEYBOARD_MAPPING_C64;
 
     _charset = makeDefaultCharsetBuffer();
@@ -1330,6 +1388,16 @@ void State::setExportProperties(const ExportProperties& properties)
     if (_exportProperties != properties) {
         _undoStack->push(new SetExportPropertiesCommand(this, properties));
     }
+}
+
+void State::setFontKerning(const vchar64::FontKerningTable& kerning)
+{
+    vchar64::FontKerningTable normalized = kerning;
+    normalized.normalize(maxTiles(), _tileProperties.size.width() * 8);
+    if (_fontKerning == normalized) {
+        return;
+    }
+    _undoStack->push(new SetFontKerningCommand(this, std::move(normalized)));
 }
 
 void State::setMapSize(const QSize& map_size)
@@ -2234,6 +2302,7 @@ bool State::assignImportedBuffers(
     _colorMaps = std::move(new_color_maps);
     _screenColorMaps = std::move(new_screen_color_maps);
     _mapNames.assign(_maps.size(), QString());
+    _fontKerning = { };
     _mapIndex = 0;
 
     const int limit = maxTiles();
@@ -2370,6 +2439,7 @@ bool State::setTilePropertiesDirect(const TileProperties& properties) noexcept
     ++_tileTableRevision;
 
     const int limit = maxTiles();
+    _fontKerning.normalize(limit, _tileProperties.size.width() * 8);
     if (_tileIndex >= limit) {
         _tileIndex = limit - 1;
         if (!isArbitraryTileLayout()) {
@@ -2377,6 +2447,12 @@ bool State::setTilePropertiesDirect(const TileProperties& properties) noexcept
         }
     }
     return true;
+}
+
+void State::setFontKerningDirect(const vchar64::FontKerningTable& kerning)
+{
+    _fontKerning = kerning;
+    _fontKerning.normalize(maxTiles(), _tileProperties.size.width() * 8);
 }
 
 void State::paste(
@@ -3807,7 +3883,9 @@ void State::_tileInsert(
     uint8_t tile_color,
     const std::vector<MapBuffer>* restore_maps,
     int select_tile_index,
-    uint8_t tile_screen_color)
+    uint8_t tile_screen_color,
+    const vchar64::GlyphSpacingMetric* inserted_metric,
+    const vchar64::FontKerningTable* restore_kerning)
 {
     if (!isArbitraryTileLayout()) {
         return;
@@ -3863,6 +3941,22 @@ void State::_tileInsert(
         }
     }
 
+    bool kerning_changed = false;
+    if (restore_kerning != nullptr) {
+        vchar64::FontKerningTable restored = *restore_kerning;
+        restored.normalize(maxTiles(), tile_width * 8);
+        if (_fontKerning != restored) {
+            _fontKerning = std::move(restored);
+            kerning_changed = true;
+        }
+    } else if (_fontKerning.enabled) {
+        const vchar64::GlyphSpacingMetric metric = (inserted_metric != nullptr)
+            ? *inserted_metric
+            : vchar64::GlyphSpacingMetric { 0, static_cast<uint16_t>(tile_width * 8), 0U };
+        _fontKerning.onTileInserted(clamped_insert, metric, maxTiles());
+        kerning_changed = true;
+    }
+
     // Emit tilePropertiesUpdated() before updating _tileIndex so TilesetWidget refreshes _maxTiles prior to clamping its cursor.
     emit tilePropertiesUpdated();
     const int target_tile = (select_tile_index >= 0) ? select_tile_index : clamped_insert;
@@ -3875,13 +3969,17 @@ void State::_tileInsert(
         emit colorPropertiesUpdated(PEN_MULTICOLOR1);
         emit colorPropertiesUpdated(PEN_MULTICOLOR2);
     }
+    if (kerning_changed) {
+        emit fontKerningUpdated();
+    }
     emit contentsChanged();
 }
 
 void State::_tileRemove(
     int remove_index,
     int next_tile_index,
-    const std::vector<MapBuffer>* restore_maps)
+    const std::vector<MapBuffer>* restore_maps,
+    const vchar64::FontKerningTable* restore_kerning)
 {
     if (!isArbitraryTileLayout()) {
         return;
@@ -3923,6 +4021,19 @@ void State::_tileRemove(
         _maps = *restore_maps;
     }
 
+    bool kerning_changed = false;
+    if (restore_kerning != nullptr) {
+        vchar64::FontKerningTable restored = *restore_kerning;
+        restored.normalize(maxTiles(), tile_width * 8);
+        if (_fontKerning != restored) {
+            _fontKerning = std::move(restored);
+            kerning_changed = true;
+        }
+    } else if (_fontKerning.enabled) {
+        _fontKerning.onTileRemoved(remove_index, maxTiles());
+        kerning_changed = true;
+    }
+
     // Emit tilePropertiesUpdated() before updating _tileIndex so TilesetWidget refreshes _maxTiles prior to clamping its cursor.
     emit tilePropertiesUpdated();
     _setTileIndex(std::clamp(next_tile_index, 0, maxTiles() - 1));
@@ -3933,6 +4044,9 @@ void State::_tileRemove(
     if (isBitmapMode()) {
         emit colorPropertiesUpdated(PEN_MULTICOLOR1);
         emit colorPropertiesUpdated(PEN_MULTICOLOR2);
+    }
+    if (kerning_changed) {
+        emit fontKerningUpdated();
     }
     emit contentsChanged();
 }
@@ -3986,6 +4100,12 @@ void State::_tileDeleteWithRemap(int tile_index)
         }
     }
 
+    bool kerning_changed = false;
+    if (_fontKerning.enabled) {
+        _fontKerning.onTileRemoved(tile_index, maxTiles());
+        kerning_changed = true;
+    }
+
     // Emit tilePropertiesUpdated() before clamping _tileIndex so TilesetWidget refreshes _maxTiles first.
     emit tilePropertiesUpdated();
     const int clamped_tile = std::clamp(_tileIndex, 0, maxTiles() - 1);
@@ -4000,6 +4120,9 @@ void State::_tileDeleteWithRemap(int tile_index)
     if (isBitmapMode()) {
         emit colorPropertiesUpdated(PEN_MULTICOLOR1);
         emit colorPropertiesUpdated(PEN_MULTICOLOR2);
+    }
+    if (kerning_changed) {
+        emit fontKerningUpdated();
     }
     emit contentsChanged();
 }
@@ -4041,7 +4164,8 @@ void State::_applyDetachTileChars(
 void State::_restoreTileProperties(
     const TileProperties& properties,
     const std::vector<uint16_t>& tile_table,
-    const std::vector<MapBuffer>& maps)
+    const std::vector<MapBuffer>& maps,
+    const vchar64::FontKerningTable* restore_kerning)
 {
     if (!IsValidTileProperties(properties, _characterMode)) {
         return;
@@ -4066,6 +4190,20 @@ void State::_restoreTileProperties(
     }
 
     const int limit = maxTiles();
+    bool kerning_changed = false;
+    if (restore_kerning != nullptr) {
+        vchar64::FontKerningTable restored = *restore_kerning;
+        restored.normalize(limit, _tileProperties.size.width() * 8);
+        if (_fontKerning != restored) {
+            _fontKerning = std::move(restored);
+            kerning_changed = true;
+        }
+    } else if (_fontKerning.enabled) {
+        const vchar64::FontKerningTable before_kerning = _fontKerning;
+        _fontKerning.normalize(limit, _tileProperties.size.width() * 8);
+        kerning_changed = (_fontKerning != before_kerning);
+    }
+
     if (_tileIndex >= limit) {
         _setTileIndex(limit - 1);
         if (!isArbitraryTileLayout()) {
@@ -4080,6 +4218,9 @@ void State::_restoreTileProperties(
     if (map_changed) {
         emit mapContentUpdated();
     }
+    if (kerning_changed) {
+        emit fontKerningUpdated();
+    }
     emit contentsChanged();
 }
 
@@ -4093,7 +4234,8 @@ void State::_restoreCharacterModeSnapshot(
     const TileProperties& tile_properties,
     const std::vector<MapBuffer>& maps,
     int char_index,
-    int tile_index)
+    int tile_index,
+    const vchar64::FontKerningTable* restore_kerning)
 {
     if (!IsValidCharacterMode(mode)) {
         return;
@@ -4123,7 +4265,22 @@ void State::_restoreCharacterModeSnapshot(
         }
     }
 
-    _tileIndex = std::clamp(tile_index, 0, maxTiles() - 1);
+    const int limit = maxTiles();
+    bool kerning_changed = false;
+    if (restore_kerning != nullptr) {
+        vchar64::FontKerningTable restored = *restore_kerning;
+        restored.normalize(limit, _tileProperties.size.width() * 8);
+        if (_fontKerning != restored) {
+            _fontKerning = std::move(restored);
+            kerning_changed = true;
+        }
+    } else if (_fontKerning.enabled) {
+        const vchar64::FontKerningTable before_kerning = _fontKerning;
+        _fontKerning.normalize(limit, _tileProperties.size.width() * 8);
+        kerning_changed = (_fontKerning != before_kerning);
+    }
+
+    _tileIndex = std::clamp(tile_index, 0, limit - 1);
     _charIndex = std::clamp(char_index, 0, activeCharCount() - 1);
 
     emit characterModeChanged(mode);
@@ -4140,6 +4297,9 @@ void State::_restoreCharacterModeSnapshot(
     emit colorPropertiesUpdated(PEN_FOREGROUND);
     emit colorPropertiesUpdated(PEN_MULTICOLOR1);
     emit colorPropertiesUpdated(PEN_MULTICOLOR2);
+    if (kerning_changed) {
+        emit fontKerningUpdated();
+    }
     emit contentsChanged();
 }
 
@@ -4188,6 +4348,11 @@ void State::_applyOptimizationSnapshot(const AssetOptimizationSnapshot& snapshot
         }
     }
 
+    vchar64::FontKerningTable next_kerning = snapshot.fontKerning;
+    next_kerning.normalize(maxTiles(), _tileProperties.size.width() * 8);
+    const bool kerning_changed = (_fontKerning != next_kerning);
+    _fontKerning = std::move(next_kerning);
+
     // Clamp cursors before emitting tilePropertiesUpdated() so BigCharWidget
     // and TilesetWidget never observe an out-of-range _tileIndex.
     _tileIndex = std::clamp(snapshot.tileIndex, 0, maxTiles() - 1);
@@ -4207,6 +4372,9 @@ void State::_applyOptimizationSnapshot(const AssetOptimizationSnapshot& snapshot
         emit colorPropertiesUpdated(PEN_MULTICOLOR2);
     }
     emit multicolorModeToggled(shouldBeDisplayedInMulticolor2(_tileIndex));
+    if (kerning_changed) {
+        emit fontKerningUpdated();
+    }
     emit contentsChanged();
 }
 
@@ -4667,6 +4835,7 @@ void State::_setCharacterMode(CharacterMode mode)
 
     bool layout_or_buffers_changed = false;
     bool map_changed = false;
+    bool kerning_changed = false;
 
     if (!was_bitmap && now_bitmap) {
         const uint8_t init_screen = (mode == CHARACTER_MODE_BITMAP_HIRES)
@@ -4713,6 +4882,11 @@ void State::_setCharacterMode(CharacterMode mode)
 
         const int limit = maxTiles();
         map_changed = ClampMapsToMaxTiles(_maps, limit);
+        if (_fontKerning.enabled) {
+            const vchar64::FontKerningTable before_kerning = _fontKerning;
+            _fontKerning.normalize(limit, _tileProperties.size.width() * 8);
+            kerning_changed = (_fontKerning != before_kerning);
+        }
         _tileIndex = std::clamp(_tileIndex, 0, limit - 1);
         _charIndex = std::clamp(_charIndex, 0, activeCharCount() - 1);
         layout_or_buffers_changed = true;
@@ -4741,6 +4915,9 @@ void State::_setCharacterMode(CharacterMode mode)
     }
     if (map_changed || layout_or_buffers_changed) {
         emit mapContentUpdated();
+    }
+    if (kerning_changed) {
+        emit fontKerningUpdated();
     }
 
     emit contentsChanged();
@@ -4855,6 +5032,13 @@ void State::_setTileProperties(const TileProperties& properties)
         any_map_clamped = ClampMapsToMaxTiles(_maps, limit);
     }
 
+    bool kerning_changed = false;
+    if (_fontKerning.enabled) {
+        const vchar64::FontKerningTable before_kerning = _fontKerning;
+        _fontKerning.normalize(limit, _tileProperties.size.width() * 8);
+        kerning_changed = (_fontKerning != before_kerning);
+    }
+
     if (_tileIndex >= limit) {
         _setTileIndex(limit - 1);
         if (!isArbitraryTileLayout()) {
@@ -4869,6 +5053,9 @@ void State::_setTileProperties(const TileProperties& properties)
     if (any_map_clamped) {
         emit mapContentUpdated();
     }
+    if (kerning_changed) {
+        emit fontKerningUpdated();
+    }
     emit contentsChanged();
 }
 
@@ -4878,6 +5065,18 @@ void State::_setExportProperties(const ExportProperties& properties)
         return;
     }
     _exportProperties = properties;
+    emit contentsChanged();
+}
+
+void State::_setFontKerning(const vchar64::FontKerningTable& kerning)
+{
+    vchar64::FontKerningTable normalized = kerning;
+    normalized.normalize(maxTiles(), _tileProperties.size.width() * 8);
+    if (_fontKerning == normalized) {
+        return;
+    }
+    _fontKerning = std::move(normalized);
+    emit fontKerningUpdated();
     emit contentsChanged();
 }
 

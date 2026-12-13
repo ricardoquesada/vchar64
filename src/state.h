@@ -55,6 +55,7 @@ limitations under the License.
 #include <QString>
 #include <QUndoStack>
 
+#include "core/fontkerning.h"
 #include "core/result.h"
 
 struct ClipboardPayload;
@@ -91,6 +92,7 @@ class MoveMapCommand;
 class RenameMapCommand;
 class PaintColorMapCommand;
 class OptimizeAssetsCommand;
+class SetFontKerningCommand;
 
 namespace vchar64 {
 struct AssetOptimizationOptions;
@@ -144,6 +146,7 @@ class State : public QObject {
     friend class RenameMapCommand;
     friend class PaintColorMapCommand;
     friend class OptimizeAssetsCommand;
+    friend class SetFontKerningCommand;
 
 public:
     /** @brief Size in bytes of one 256-glyph C64 character set (`256 * 8 = 2,048`). */
@@ -276,13 +279,14 @@ public:
         EXPORT_FEATURE_CHAR_COLORS = 1 << 5, /**< Export per-map `$D800` cell color planes (`_colorMaps`). */
         EXPORT_FEATURE_TILES = 1 << 6, /**< Export explicit tile-composition lookup table (`-tiles`). */
         EXPORT_FEATURE_SCREEN_COLORS = 1 << 7, /**< Export VIC-II Screen RAM color plane (`-screen-colors`). */
+        EXPORT_FEATURE_KERNING = 1 << 8, /**< Export proportional glyph metrics and sparse kerning table (`-kerning`). */
 
         EXPORT_FEATURE_ALL = (EXPORT_FEATURE_CHARSET | EXPORT_FEATURE_MAP | EXPORT_FEATURE_COLORS),
-        EXPORT_FEATURE_SELECTABLE_MASK = (EXPORT_FEATURE_ALL | EXPORT_FEATURE_CHAR_COLORS | EXPORT_FEATURE_TILES | EXPORT_FEATURE_SCREEN_COLORS), /**< User-selectable export sections (`0xE7`). */
+        EXPORT_FEATURE_SELECTABLE_MASK = (EXPORT_FEATURE_ALL | EXPORT_FEATURE_CHAR_COLORS | EXPORT_FEATURE_TILES | EXPORT_FEATURE_SCREEN_COLORS | EXPORT_FEATURE_KERNING), /**< User-selectable export sections (`0x01E7`). */
         EXPORT_FEATURE_V4_VALID_MASK = (EXPORT_FEATURE_ALL | EXPORT_FEATURE_ECM_FULL_CHARSET), /**< Legacy v4 export-feature mask. */
         EXPORT_FEATURE_V5_VALID_MASK = (EXPORT_FEATURE_V4_VALID_MASK | EXPORT_FEATURE_CURRENT_MAP_ONLY | EXPORT_FEATURE_CHAR_COLORS | EXPORT_FEATURE_TILES), /**< v5 export-feature mask (`0x7F`). */
-        EXPORT_FEATURE_V6_VALID_MASK = (EXPORT_FEATURE_V5_VALID_MASK | EXPORT_FEATURE_SCREEN_COLORS), /**< Full v6 export-feature mask (`0xFF`). */
-        EXPORT_FEATURE_VALID_MASK = EXPORT_FEATURE_V6_VALID_MASK /**< Alias for latest valid export-feature mask (`0xFF`). */
+        EXPORT_FEATURE_V6_VALID_MASK = (EXPORT_FEATURE_V5_VALID_MASK | EXPORT_FEATURE_SCREEN_COLORS), /**< 8-bit v6 header export-feature mask (`0xFF`). */
+        EXPORT_FEATURE_VALID_MASK = (EXPORT_FEATURE_V6_VALID_MASK | EXPORT_FEATURE_KERNING) /**< Alias for latest valid export-feature mask (`0x01FF`). */
     };
 
     /** @brief Target file encoding for binary and source-code asset exports. */
@@ -335,9 +339,9 @@ public:
      * padding bytes never trigger undefined behavior or spurious undo entries.
      */
     struct ExportProperties {
-        uint16_t addresses[5] { 0x3800U, 0x4000U, 0x4400U, 0x4800U, 0x4C00U }; // 0: CHARSET, 1: MAP, 2: COLORS, 3: TILES, 4: SCREEN_COLORS
+        uint16_t addresses[6] { 0x3800U, 0x4000U, 0x4400U, 0x4800U, 0x4C00U, 0x5000U }; // 0: CHARSET, 1: MAP, 2: COLORS, 3: TILES, 4: SCREEN_COLORS, 5: KERNING
         ExportFormat format = EXPORT_FORMAT_RAW;
-        uint8_t features = EXPORT_FEATURE_CHARSET;
+        uint16_t features = EXPORT_FEATURE_CHARSET;
         MapExportWidth mapWidth = MapExportWidth::kAuto;
 
         [[nodiscard]] bool operator==(const ExportProperties& other) const noexcept
@@ -347,6 +351,7 @@ public:
                 && addresses[2] == other.addresses[2]
                 && addresses[3] == other.addresses[3]
                 && addresses[4] == other.addresses[4]
+                && addresses[5] == other.addresses[5]
                 && format == other.format
                 && features == other.features
                 && mapWidth == other.mapWidth;
@@ -430,6 +435,7 @@ public:
         TileProperties tileProperties { };
         std::vector<uint16_t> tileTable;
         std::vector<MapBuffer> maps;
+        vchar64::FontKerningTable fontKerning;
         int charIndex = 0;
         int tileIndex = 0;
     };
@@ -501,7 +507,7 @@ public:
         return static_cast<size_t>(std::max(kLegacyTileColorsCount, maxTiles()));
     }
 
-    /** @brief Inserts `-charset`, `-map`, `-colors`, `-char-colors`, `-tiles`, or `-screen-colors` before the file extension when exporting multi-file formats. */
+    /** @brief Inserts `-charset`, `-map`, `-colors`, `-char-colors`, `-tiles`, `-screen-colors`, or `-kerning` before the file extension when exporting multi-file formats. */
     [[nodiscard]] static QString filenameFixSuffix(const QString& filename, ExportFeature suffix);
     /** @brief Inserts `-map` / `-char-colors` / `-screen-colors` (when `mapCount <= 1`) or zero-padded `01`..`255` variants before the file extension. */
     [[nodiscard]] static QString mapFilenameFixSuffix(
@@ -627,6 +633,13 @@ public:
     void setExportProperties(const ExportProperties& properties);
     [[nodiscard]] ExportProperties getExportProperties() const noexcept { return _exportProperties; }
     [[nodiscard]] ExportProperties exportProperties() const noexcept { return _exportProperties; }
+
+    /** @brief Returns the document's proportional glyph spacing and sparse kerning table. */
+    [[nodiscard]] const vchar64::FontKerningTable& fontKerning() const noexcept { return _fontKerning; }
+    /** @brief Returns `true` when the document holds an active `FontKerningTable`. */
+    [[nodiscard]] bool hasFontKerning() const noexcept { return !_fontKerning.isEmpty(); }
+    /** @brief Pushes an undoable `SetFontKerningCommand` if the normalized table differs from `_fontKerning`. */
+    void setFontKerning(const vchar64::FontKerningTable& kerning);
 
     void setMapSize(const QSize& mapSize);
     [[nodiscard]] const QSize& getMapSize() const noexcept { return _mapSize; }
@@ -870,6 +883,8 @@ public:
     void setForegroundColorModeDirect(ForegroundColorMode mode) noexcept { _foregroundColorMode = mode; }
     [[nodiscard]] bool setTilePropertiesDirect(const TileProperties& properties) noexcept;
     void setExportPropertiesDirect(const ExportProperties& properties) noexcept { _exportProperties = properties; }
+    /** @brief Directly sets and normalizes `_fontKerning` without undo or signals (for importers and tests). */
+    void setFontKerningDirect(const vchar64::FontKerningTable& kerning);
     void setKeyboardMappingDirect(KeyboardMapping mapping) noexcept { _keyboardMapping = mapping; }
 
     /**
@@ -988,6 +1003,8 @@ signals:
     void mapIndexUpdated(int mapIndex);
     /** @brief Emitted when any custom map name changes via rename or undo/redo. */
     void mapNamesUpdated();
+    /** @brief Emitted when `_fontKerning` changes via command, tile edit, optimization, or undo/redo. */
+    void fontKerningUpdated();
 
 public slots:
     /** @brief Selects `charIndex` (`0..activeCharCount() - 1`); updates `_tileIndex` in `Formulaic` mode, or preserves `_tileIndex` in `Arbitrary` mode. */
@@ -1059,11 +1076,14 @@ protected:
         uint8_t tileColor,
         const std::vector<MapBuffer>* restoreMaps = nullptr,
         int selectTileIndex = -1,
-        uint8_t tileScreenColor = kDefaultScreenColor);
+        uint8_t tileScreenColor = kDefaultScreenColor,
+        const vchar64::GlyphSpacingMetric* insertedMetric = nullptr,
+        const vchar64::FontKerningTable* restoreKerning = nullptr);
     void _tileRemove(
         int removeIndex,
         int nextTileIndex,
-        const std::vector<MapBuffer>* restoreMaps = nullptr);
+        const std::vector<MapBuffer>* restoreMaps = nullptr,
+        const vchar64::FontKerningTable* restoreKerning = nullptr);
     void _tileDeleteWithRemap(int tileIndex);
     void _applyDetachTileChars(
         int tileIndex,
@@ -1072,7 +1092,8 @@ protected:
     void _restoreTileProperties(
         const TileProperties& properties,
         const std::vector<uint16_t>& tileTable,
-        const std::vector<MapBuffer>& maps);
+        const std::vector<MapBuffer>& maps,
+        const vchar64::FontKerningTable* restoreKerning = nullptr);
     /**
      * @brief Atomically restores full document state after undoing a Bitmap/Text mode switch.
      */
@@ -1086,7 +1107,8 @@ protected:
         const TileProperties& tileProperties,
         const std::vector<MapBuffer>& maps,
         int charIndex,
-        int tileIndex);
+        int tileIndex,
+        const vchar64::FontKerningTable* restoreKerning = nullptr);
     /**
      * @brief Atomically applies an `AssetOptimizationSnapshot` and emits model/view refresh signals.
      *
@@ -1113,6 +1135,7 @@ protected:
     void _setColorForPen(int pen, int color, int tileIdx);
     void _setTileProperties(const TileProperties& properties);
     void _setExportProperties(const ExportProperties& properties);
+    void _setFontKerning(const vchar64::FontKerningTable& kerning);
 
     void _setMapSize(const QSize& mapSize);
     void _setMap(const MapBuffer& mapCells, const QSize& size);
@@ -1194,6 +1217,7 @@ protected:
     QString _exportedFilename;
 
     ExportProperties _exportProperties { };
+    vchar64::FontKerningTable _fontKerning;
 
     std::unique_ptr<QUndoStack> _undoStack;
 

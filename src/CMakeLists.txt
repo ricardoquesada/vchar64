@@ -24,6 +24,8 @@ set(VCHAR64_CORE_SOURCES
     core/documentimagerenderer.h
     core/fontimporter.cpp
     core/fontimporter.h
+    core/fontkerning.cpp
+    core/fontkerning.h
     core/imageconverter.cpp
     core/imageconverter.h
     core/indexformat.h
@@ -46,6 +48,8 @@ set(VCHAR64_CORE_SOURCES
     stateimport.h
     ui/activedocumentrelay.cpp
     ui/activedocumentrelay.h
+    utils.cpp
+    utils.h
 )
 
 qt_add_library(vchar64_core STATIC
@@ -129,7 +133,6 @@ set(VCHAR64_UI_SOURCES
     tilepropertiesdialog.cpp tilepropertiesdialog.h
     tilesetwidget.cpp tilesetwidget.h
     updatedialog.cpp updatedialog.h
-    utils.cpp utils.h
     vchar64application.cpp vchar64application.h
     viewportcanvas.cpp viewportcanvas.h
     viewportnavigator.cpp viewportnavigator.h

@@ -1391,7 +1391,7 @@ void StateImportTest::testVChar64V4EcmImportAndValidation()
         QCOMPARE(state.exportProperties().addresses[0], static_cast<uint16_t>(0x3000U));
         QCOMPARE(state.exportProperties().addresses[1], static_cast<uint16_t>(0x4000U));
         QCOMPARE(state.exportProperties().addresses[2], static_cast<uint16_t>(0xD800U));
-        QCOMPARE(state.exportProperties().features, static_cast<uint8_t>(State::EXPORT_FEATURE_ALL));
+        QCOMPARE(state.exportProperties().features, static_cast<uint16_t>(State::EXPORT_FEATURE_ALL));
         QCOMPARE(state.exportProperties().format, State::EXPORT_FORMAT_ASM);
         QCOMPARE(state.getKeyboardMapping(), State::KEYBOARD_MAPPING_ATARI8);
         // Non-destructive 2,048-byte charset storage: bytes 512..2047 preserved.
@@ -1403,18 +1403,18 @@ void StateImportTest::testVChar64V4EcmImportAndValidation()
     //     whereas v3 strips bits 3 and 4 to EXPORT_FEATURE_ALL.
     {
         QByteArray v4Full = buildV4Payload(4U, 2U, 0x0DU);
-        v4Full[27] = static_cast<char>(State::EXPORT_FEATURE_VALID_MASK);
+        v4Full[27] = static_cast<char>(State::EXPORT_FEATURE_V6_VALID_MASK);
         QBuffer v4Buf(&v4Full);
         State v4State;
         QVERIFY(StateImport::loadVChar64(v4State, v4Buf).isOk());
-        QCOMPARE(v4State.exportProperties().features, static_cast<uint8_t>(State::EXPORT_FEATURE_V4_VALID_MASK));
+        QCOMPARE(v4State.exportProperties().features, static_cast<uint16_t>(State::EXPORT_FEATURE_V4_VALID_MASK));
 
         QByteArray v3Masked = buildV4Payload(3U, 0U, 0x00U);
-        v3Masked[27] = static_cast<char>(State::EXPORT_FEATURE_VALID_MASK);
+        v3Masked[27] = static_cast<char>(State::EXPORT_FEATURE_V6_VALID_MASK);
         QBuffer v3Buf(&v3Masked);
         State v3State;
         QVERIFY(StateImport::loadVChar64(v3State, v3Buf).isOk());
-        QCOMPARE(v3State.exportProperties().features, static_cast<uint8_t>(State::EXPORT_FEATURE_ALL));
+        QCOMPARE(v3State.exportProperties().features, static_cast<uint16_t>(State::EXPORT_FEATURE_ALL));
     }
 
     // 2. vic_res > 2 in v4 -> HeaderOutOfBounds, preserving prior state transactionally.
@@ -1614,7 +1614,7 @@ void StateImportTest::testVChar64V5MultiMapImportHiResMulticolorAndEcm()
         QCOMPARE(state.characterMode(), State::CHARACTER_MODE_HIRES);
         QCOMPARE(
             state.exportProperties().features,
-            static_cast<uint8_t>(State::EXPORT_FEATURE_ALL | State::EXPORT_FEATURE_CURRENT_MAP_ONLY));
+            static_cast<uint16_t>(State::EXPORT_FEATURE_ALL | State::EXPORT_FEATURE_CURRENT_MAP_ONLY));
         verifyMapsMatch(state);
     }
 
@@ -1639,7 +1639,7 @@ void StateImportTest::testVChar64V5MultiMapImportHiResMulticolorAndEcm()
         QVERIFY(res.isOk());
         QVERIFY(state.isExtendedColorMode());
         QCOMPARE(state.getGlobalColorForPen(State::PEN_BACKGROUND3), 9);
-        QCOMPARE(state.exportProperties().features, static_cast<uint8_t>(State::EXPORT_FEATURE_V5_VALID_MASK));
+        QCOMPARE(state.exportProperties().features, static_cast<uint16_t>(State::EXPORT_FEATURE_V5_VALID_MASK));
         QCOMPARE(state.charset()[512], static_cast<uint8_t>((512U * 23U + 5U) & 0xFFU));
         QCOMPARE(state.charset()[2047], static_cast<uint8_t>((2047U * 23U + 5U) & 0xFFU));
         verifyMapsMatch(state);
@@ -1756,7 +1756,7 @@ void StateImportTest::testVChar64V5PerCharImportAndNonDestructiveColorMaps()
         QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.error().detail));
         QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR);
         QCOMPARE(state.characterMode(), static_cast<State::CharacterMode>(vicRes));
-        QCOMPARE(state.exportProperties().features, static_cast<uint8_t>(State::EXPORT_FEATURE_CHAR_COLORS));
+        QCOMPARE(state.exportProperties().features, static_cast<uint16_t>(State::EXPORT_FEATURE_CHAR_COLORS));
         QCOMPARE(state.colorMaps(), kExpectedColorMaps);
         QCOMPARE(
             res.value().bytesRead,
@@ -3497,7 +3497,7 @@ void StateImportTest::testVChar64V6BitmapImportValidationAndAdversarialRejection
         QBuffer okBuf(&okV5);
         const auto okRes = StateImport::loadVChar64(state, okBuf);
         QVERIFY(okRes.isOk());
-        QCOMPARE(state.exportProperties().features, static_cast<uint8_t>(State::EXPORT_FEATURE_V5_VALID_MASK));
+        QCOMPARE(state.exportProperties().features, static_cast<uint16_t>(State::EXPORT_FEATURE_V5_VALID_MASK));
     }
 
     // 2. v6 Formulaic Bitmap_HR with 1,000 chars, 16-bit map cells, has_screen_colors=1, feature 0xFF.
@@ -3511,7 +3511,7 @@ void StateImportTest::testVChar64V6BitmapImportValidationAndAdversarialRejection
         QCOMPARE(state.characterMode(), State::CHARACTER_MODE_BITMAP_HIRES);
         QCOMPARE(state.activeCharCount(), 1000);
         QCOMPARE(state.maxTiles(), 1000);
-        QCOMPARE(state.exportProperties().features, static_cast<uint8_t>(State::EXPORT_FEATURE_V6_VALID_MASK));
+        QCOMPARE(state.exportProperties().features, static_cast<uint16_t>(State::EXPORT_FEATURE_V6_VALID_MASK));
         QCOMPARE(state.exportProperties().addresses[4], uint16_t { 0x4E00U });
         QCOMPARE(state.getScreenColorForTile(999), uint8_t { 0x74U });
         QCOMPARE(state.getScreenColorFromMap(0, QPoint(0, 0)), 0x93);

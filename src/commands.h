@@ -334,6 +334,8 @@ private:
     uint8_t _tileColor = State::TILE_COLORS_DEFAULT;
     uint8_t _tileScreenColor = State::kDefaultScreenColor;
     std::vector<State::MapBuffer> _oldMaps;
+    vchar64::FontKerningTable _beforeKerning;
+    vchar64::GlyphSpacingMetric _insertedMetric;
     bool _isDuplicate = false;
     bool _captured = false;
 };
@@ -353,6 +355,7 @@ private:
     uint8_t _deletedColor = State::TILE_COLORS_DEFAULT;
     uint8_t _deletedScreenColor = State::kDefaultScreenColor;
     std::vector<State::MapBuffer> _oldMaps;
+    vchar64::FontKerningTable _beforeKerning;
     bool _captured = false;
 };
 
@@ -399,6 +402,7 @@ private:
     State::TileProperties _old { };
     std::vector<uint16_t> _oldTileTable;
     std::vector<State::MapBuffer> _oldMaps;
+    vchar64::FontKerningTable _oldFontKerning;
     bool _captured = false;
 };
 
@@ -441,6 +445,7 @@ private:
     std::vector<uint16_t> _oldTileTable;
     State::TileProperties _oldTileProperties { };
     std::vector<State::MapBuffer> _oldMaps;
+    vchar64::FontKerningTable _oldFontKerning;
     int _oldCharIndex = 0;
     int _oldTileIndex = 0;
     bool _captured = false;
@@ -819,5 +824,22 @@ private:
     State* _state;
     State::AssetOptimizationSnapshot _before { };
     State::AssetOptimizationSnapshot _after;
+    bool _captured = false;
+};
+
+/** @brief Atomically replaces `State::_fontKerning` with a normalized `FontKerningTable` and restores `_before` on `undo()`. */
+class SetFontKerningCommand : public QUndoCommand {
+public:
+    SetFontKerningCommand(
+        State* state,
+        vchar64::FontKerningTable afterKerning,
+        QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    vchar64::FontKerningTable _before;
+    vchar64::FontKerningTable _after;
     bool _captured = false;
 };

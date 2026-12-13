@@ -33,6 +33,7 @@ limitations under the License.
 #include <QString>
 #include <QTextStream>
 
+#include "core/fontkerning.h"
 #include "core/result.h"
 
 class State;
@@ -55,9 +56,10 @@ public:
      *        v6 Screen RAM color planes).
      *
      * Emits v5 for standard Text/ECM projects (`!isBitmapMode()`, `activeCharCount() <= 256`,
-     * empty `_screenColorMaps`, and `EXPORT_FEATURE_SCREEN_COLORS` unset) for 100% backwards
-     * compatibility, and v6 otherwise. Zero-initializes both headers so uninitialized stack
-     * bytes never leak into saved project files.
+     * empty `_screenColorMaps`, `EXPORT_FEATURE_SCREEN_COLORS` unset, no custom map names, and
+     * no font kerning) for 100% backwards compatibility, and v6 otherwise (emitting optional
+     * `"MNAM"` and `"KERN"` trailing FourCC metadata chunks). Zero-initializes both headers so
+     * uninitialized stack bytes never leak into saved project files.
      *
      * @return Total bytes written on success, or `ErrorCode` on validation/I/O failure.
      */
@@ -150,4 +152,51 @@ public:
     [[nodiscard]] static vchar64::Result<qint64> savePNG(
         const QString& filename,
         const QImage& image);
+
+    /**
+     * @brief Atomically writes `table` in VChar64's compact adaptive-width binary kerning wire format.
+     *
+     * Validates `table.enabled && !table.glyphs.empty()` and tile dimensions `[1..32]` before touching disk.
+     */
+    [[nodiscard]] static vchar64::Result<qint64> saveKerningRaw(
+        const QString& filename,
+        const vchar64::FontKerningTable& table,
+        int tileWidthChars,
+        int tileHeightChars);
+
+    /**
+     * @brief Atomically writes a 2-byte LE `address` header followed by `serializeKerningBinary()` bytes.
+     *
+     * Validates `table.enabled && !table.glyphs.empty()` and tile dimensions `[1..32]` before touching disk.
+     */
+    [[nodiscard]] static vchar64::Result<qint64> saveKerningPRG(
+        const QString& filename,
+        const vchar64::FontKerningTable& table,
+        int tileWidthChars,
+        int tileHeightChars,
+        uint16_t address);
+
+    /**
+     * @brief Atomically writes `table` as 6502 `.byte`/`.word` assembly matching `serializeKerningBinary()` byte-for-byte.
+     *
+     * Emits unsigned two's-complement hex literals (`$fa`/`$fffa`) across all four adaptive `(index, metric)`
+     * width layouts and sanitizes inline Unicode code-point annotations.
+     */
+    [[nodiscard]] static vchar64::Result<qint64> saveKerningAsm(
+        const QString& filename,
+        const vchar64::FontKerningTable& table,
+        int tileWidthChars,
+        int tileHeightChars);
+
+    /**
+     * @brief Atomically writes `table` as strict ISO C17 `stdint.h` arrays (`kerning_header`,
+     *        `kerning_left_margins`, `kerning_advance_widths`, `kerning_pair_t`, and `kerning_pairs`).
+     *
+     * Omits `kerning_pairs[]` with a comment when `pair_count == 0` to avoid illegal zero-length C arrays.
+     */
+    [[nodiscard]] static vchar64::Result<qint64> saveKerningC(
+        const QString& filename,
+        const vchar64::FontKerningTable& table,
+        int tileWidthChars,
+        int tileHeightChars);
 };

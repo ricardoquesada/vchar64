@@ -332,7 +332,7 @@ void TestStateExport::testSaveVChar64V4EcmRoundTripAndNonDestructiveCharset()
 
     State reloadedFullEcm;
     QVERIFY(StateImport::loadVChar64(reloadedFullEcm, fullEcmPath).isOk());
-    QCOMPARE(reloadedFullEcm.exportProperties().features, static_cast<uint8_t>(State::EXPORT_FEATURE_V5_VALID_MASK));
+    QCOMPARE(reloadedFullEcm.exportProperties().features, static_cast<uint16_t>(State::EXPORT_FEATURE_V5_VALID_MASK));
 
     // Switching back to Hi-Res still emits v5, preserving $D024 (7U), num_maps (1U), and bit 3/4 flags.
     state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
@@ -1825,7 +1825,7 @@ void TestStateExport::testSaveVChar64V6BitmapRoundTripAndV5BackwardsCompat()
             { screenMap }));
         src.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
         State::ExportProperties ep = src.exportProperties();
-        ep.features = static_cast<uint8_t>(State::EXPORT_FEATURE_CHARSET | State::EXPORT_FEATURE_SCREEN_COLORS);
+        ep.features = static_cast<uint16_t>(State::EXPORT_FEATURE_CHARSET | State::EXPORT_FEATURE_SCREEN_COLORS);
         ep.addresses[4] = 0x5200U;
         src.setExportPropertiesDirect(ep);
 
@@ -1941,7 +1941,7 @@ void TestStateExport::testBitmapExportsCharset16BitTilesAndScreenColorsRawPrgAsm
     // PER_TILE: single -screen-colors (2 bytes), 16-bit -tiles (2 words = 4 bytes), 2,400-byte -charset.
     state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
     State::ExportProperties ep = state.exportProperties();
-    ep.features = static_cast<uint8_t>(
+    ep.features = static_cast<uint16_t>(
         State::EXPORT_FEATURE_CHARSET | State::EXPORT_FEATURE_TILES | State::EXPORT_FEATURE_SCREEN_COLORS);
     ep.addresses[0] = 0x2000U;
     ep.addresses[3] = 0x4800U;
@@ -2094,7 +2094,7 @@ void TestStateExport::test32x32ArbitraryV6SaveAndTilesExportRawAsmC()
             { State::ScreenColorMapBuffer { 0x10U, 0x21U, 0x32U, 0x43U } }));
 
         State::ExportProperties ep = state.exportProperties();
-        ep.features = static_cast<uint8_t>(
+        ep.features = static_cast<uint16_t>(
             State::EXPORT_FEATURE_CHARSET
             | State::EXPORT_FEATURE_TILES
             | State::EXPORT_FEATURE_MAP
@@ -2197,7 +2197,7 @@ void TestStateExport::test32x32ArbitraryV6SaveAndTilesExportRawAsmC()
             State::CHARACTER_MODE_HIRES));
 
         State::ExportProperties ep = textState.exportProperties();
-        ep.features = static_cast<uint8_t>(State::EXPORT_FEATURE_TILES);
+        ep.features = static_cast<uint16_t>(State::EXPORT_FEATURE_TILES);
         QVERIFY(textState.exportRaw(tempDir.filePath(QStringLiteral("text32.bin")), ep).isOk());
         const QByteArray rawTextTiles = readWholeFile(tempDir.filePath(QStringLiteral("text32-tiles.bin")));
         QCOMPARE(rawTextTiles.size(), 2048);

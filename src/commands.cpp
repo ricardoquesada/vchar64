@@ -876,7 +876,8 @@ void AddTileCommand::undo()
         _state->_tileRemove(
             _insertIndex,
             _previousTileIndex,
-            _isDuplicate ? &_oldMaps : nullptr);
+            _isDuplicate ? &_oldMaps : nullptr,
+            &_beforeKerning);
     }
 }
 
@@ -891,12 +892,15 @@ void AddTileCommand::redo()
         const int tile_height = props.size.height();
         const size_t tile_area = static_cast<size_t>(tile_width * tile_height);
         _previousTileIndex = _state->getTileIndex();
+        _beforeKerning = _state->fontKerning();
+        const uint16_t default_advance = static_cast<uint16_t>(tile_width * 8);
 
         if (!_isDuplicate) {
             _insertIndex = _state->maxTiles();
             _tileChars.assign(tile_area, uint16_t { 0U });
             _tileColor = State::TILE_COLORS_DEFAULT;
             _tileScreenColor = State::kDefaultScreenColor;
+            _insertedMetric = vchar64::GlyphSpacingMetric { 0, default_advance, 0U };
         } else {
             if (!_state->isValidTileIndex(_sourceTileIndex)) {
                 return;
@@ -917,10 +921,31 @@ void AddTileCommand::redo()
                 : State::TILE_COLORS_DEFAULT;
             _tileScreenColor = _state->getScreenColorForTile(_sourceTileIndex);
             _oldMaps = _state->maps();
+            // Copy spacing metrics from the source tile but clear codePoint so
+            // duplicate tiles do not claim the original character label.
+            if (_beforeKerning.enabled
+                && static_cast<size_t>(_sourceTileIndex) < _beforeKerning.glyphs.size()) {
+                const vchar64::GlyphSpacingMetric& src_metric = _beforeKerning.glyphs[static_cast<size_t>(_sourceTileIndex)];
+                _insertedMetric = vchar64::GlyphSpacingMetric {
+                    src_metric.leftMargin,
+                    src_metric.advanceWidth,
+                    0U
+                };
+            } else {
+                _insertedMetric = vchar64::GlyphSpacingMetric { 0, default_advance, 0U };
+            }
         }
         _captured = true;
     }
-    _state->_tileInsert(_insertIndex, _tileChars, _tileColor, nullptr, -1, _tileScreenColor);
+    _state->_tileInsert(
+        _insertIndex,
+        _tileChars,
+        _tileColor,
+        nullptr,
+        -1,
+        _tileScreenColor,
+        &_insertedMetric,
+        nullptr);
 }
 
 DeleteTileCommand::DeleteTileCommand(State* state, int tile_index, QUndoCommand* parent)
@@ -940,7 +965,9 @@ void DeleteTileCommand::undo()
             _deletedColor,
             &_oldMaps,
             _previousTileIndex,
-            _deletedScreenColor);
+            _deletedScreenColor,
+            nullptr,
+            &_beforeKerning);
     }
 }
 
@@ -971,6 +998,7 @@ void DeleteTileCommand::redo()
             : State::TILE_COLORS_DEFAULT;
         _deletedScreenColor = _state->getScreenColorForTile(_tileIndex);
         _oldMaps = _state->maps();
+        _beforeKerning = _state->fontKerning();
         _captured = true;
     }
     _state->_tileDeleteWithRemap(_tileIndex);
@@ -1049,7 +1077,7 @@ SetTilePropertiesCommand::SetTilePropertiesCommand(
 void SetTilePropertiesCommand::undo()
 {
     if (_captured) {
-        _state->_restoreTileProperties(_old, _oldTileTable, _oldMaps);
+        _state->_restoreTileProperties(_old, _oldTileTable, _oldMaps, &_oldFontKerning);
     }
 }
 
@@ -1059,6 +1087,7 @@ void SetTilePropertiesCommand::redo()
         _old = _state->getTileProperties();
         _oldTileTable = _state->tileTable();
         _oldMaps = _state->maps();
+        _oldFontKerning = _state->fontKerning();
         _captured = true;
     }
     _state->_setTileProperties(_new);
@@ -1134,7 +1163,8 @@ void SetCharacterModeCommand::undo()
             _oldTileProperties,
             _oldMaps,
             _oldCharIndex,
-            _oldTileIndex);
+            _oldTileIndex,
+            &_oldFontKerning);
         return;
     }
     _state->_setCharacterMode(_old);
@@ -1153,6 +1183,7 @@ void SetCharacterModeCommand::redo()
             _oldTileTable = _state->tileTable();
             _oldTileProperties = _state->tileProperties();
             _oldMaps = _state->maps();
+            _oldFontKerning = _state->fontKerning();
             _oldCharIndex = _state->getCharIndex();
             _oldTileIndex = _state->getTileIndex();
         }
@@ -1843,9 +1874,37 @@ void OptimizeAssetsCommand::redo()
         _before.tileProperties = _state->tileProperties();
         _before.tileTable = _state->tileTable();
         _before.maps = _state->maps();
+        _before.fontKerning = _state->fontKerning();
         _before.charIndex = _state->getCharIndex();
         _before.tileIndex = _state->getTileIndex();
         _captured = true;
     }
     _state->_applyOptimizationSnapshot(_after);
+}
+
+SetFontKerningCommand::SetFontKerningCommand(
+    State* state,
+    vchar64::FontKerningTable after_kerning,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _after(std::move(after_kerning))
+{
+    setText(_after.isEmpty() ? QObject::tr("Disable Font Kerning") : QObject::tr("Edit Font Kerning"));
+}
+
+void SetFontKerningCommand::undo()
+{
+    if (_captured) {
+        _state->_setFontKerning(_before);
+    }
+}
+
+void SetFontKerningCommand::redo()
+{
+    if (!_captured) {
+        _before = _state->fontKerning();
+        _captured = true;
+    }
+    _state->_setFontKerning(_after);
 }

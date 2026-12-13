@@ -50,6 +50,7 @@ limitations under the License.
 #include <QString>
 #include <QtEndian>
 
+#include "core/fontkerning.h"
 #include "core/result.h"
 #include "state.h"
 
@@ -112,6 +113,115 @@ constexpr uint32_t kMaxMetadataChunkBytes = 1024U * 1024U;
         }
         offset += static_cast<qsizetype>(byte_len);
     }
+    return true;
+}
+
+constexpr uint8_t kKernChunkVersion = 1U;
+constexpr uint8_t kKernFlagEnabled = 0x01U;
+constexpr uint8_t kKernFlagExportChecked = 0x02U;
+constexpr uint8_t kKernValidFlagsMask = kKernFlagEnabled | kKernFlagExportChecked;
+
+// Holds staged kerning metrics and export settings decoded from a v6 "KERN" chunk.
+struct ParsedKerningChunk {
+    bool export_kerning_checked = false;
+    uint16_t address_kerning = 0x5000U;
+    vchar64::FontKerningTable table;
+};
+
+// Parses and validates a v6 "KERN" metadata chunk payload into out_chunk.
+// Checks uint64_t byte bounds, version 1, flag/count consistency, tile index
+// bounds, and UTF-32 code-point validity. Returns false on any malformed input.
+[[nodiscard]] bool ParseFontKerningChunk(
+    const QByteArray& payload,
+    int max_tiles,
+    int tile_pixel_width,
+    ParsedKerningChunk* out_chunk)
+{
+    if (out_chunk == nullptr || max_tiles < 1 || payload.size() < 10) {
+        return false;
+    }
+
+    const uchar* const bytes = reinterpret_cast<const uchar*>(payload.constData());
+    const uint8_t chunk_version = bytes[0];
+    const uint8_t flags = bytes[1];
+    const uint8_t default_tracking_px = bytes[2];
+    const uint16_t address_kerning = qFromLittleEndian<quint16>(bytes + 4);
+    const uint16_t glyph_count = qFromLittleEndian<quint16>(bytes + 6);
+    const uint16_t pair_count = qFromLittleEndian<quint16>(bytes + 8);
+
+    if (chunk_version != kKernChunkVersion || (flags & static_cast<uint8_t>(~kKernValidFlagsMask)) != 0U) {
+        return false;
+    }
+
+    const bool kerning_enabled = (flags & kKernFlagEnabled) != 0U;
+    const bool export_kerning_checked = (flags & kKernFlagExportChecked) != 0U;
+
+    if (!kerning_enabled) {
+        if (glyph_count != 0U || pair_count != 0U) {
+            return false;
+        }
+    } else {
+        if (glyph_count == 0U || static_cast<int>(glyph_count) > max_tiles) {
+            return false;
+        }
+    }
+    if (static_cast<int>(pair_count) > vchar64::FontKerningTable::kMaxPairs) {
+        return false;
+    }
+
+    const uint64_t expected_bytes = 10ULL
+        + static_cast<uint64_t>(glyph_count) * 8ULL
+        + static_cast<uint64_t>(pair_count) * 6ULL;
+    if (expected_bytes != static_cast<uint64_t>(payload.size())) {
+        return false;
+    }
+
+    ParsedKerningChunk parsed;
+    parsed.export_kerning_checked = export_kerning_checked;
+    parsed.address_kerning = address_kerning;
+    parsed.table.enabled = kerning_enabled;
+    parsed.table.defaultTrackingPx = static_cast<uint8_t>(
+        std::min<int>(static_cast<int>(default_tracking_px), vchar64::FontKerningTable::kMaxTrackingPx));
+
+    if (kerning_enabled) {
+        parsed.table.glyphs.reserve(static_cast<size_t>(glyph_count));
+        size_t offset = 10U;
+        for (uint16_t i = 0U; i < glyph_count; ++i) {
+            const int16_t left_margin = static_cast<int16_t>(
+                qFromLittleEndian<quint16>(bytes + offset));
+            const uint16_t advance_width = qFromLittleEndian<quint16>(bytes + offset + 2U);
+            const uint32_t raw_cp = qFromLittleEndian<quint32>(bytes + offset + 4U);
+            const char32_t sanitized_cp = (raw_cp <= 0x10FFFFU
+                                              && (raw_cp < 0xD800U || raw_cp > 0xDFFFU))
+                ? static_cast<char32_t>(raw_cp)
+                : char32_t { 0U };
+            parsed.table.glyphs.push_back(vchar64::GlyphSpacingMetric {
+                left_margin,
+                advance_width,
+                sanitized_cp });
+            offset += 8U;
+        }
+
+        parsed.table.pairs.reserve(static_cast<size_t>(pair_count));
+        for (uint16_t i = 0U; i < pair_count; ++i) {
+            const uint16_t left_tile = qFromLittleEndian<quint16>(bytes + offset);
+            const uint16_t right_tile = qFromLittleEndian<quint16>(bytes + offset + 2U);
+            const int16_t delta_px = static_cast<int16_t>(
+                qFromLittleEndian<quint16>(bytes + offset + 4U));
+            if (left_tile >= glyph_count || right_tile >= glyph_count) {
+                return false;
+            }
+            parsed.table.pairs.push_back(vchar64::KerningPair {
+                left_tile,
+                right_tile,
+                delta_px });
+            offset += 6U;
+        }
+
+        parsed.table.normalize(max_tiles, tile_pixel_width);
+    }
+
+    *out_chunk = std::move(parsed);
     return true;
 }
 
@@ -608,6 +718,8 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadRaw(State& state, QIODev
     }
 
     state.setCharsetBytes(staged_charset.data(), staged_charset.size());
+    // Clear stale kerning so raw and PRG charset loads start cleanly.
+    state.setFontKerningDirect({ });
     report.bytesRead = bytes_to_read;
     return vchar64::Result<vchar64::ImportReport>::ok(std::move(report));
 }
@@ -1192,6 +1304,8 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
     }
 
     std::vector<QString> staged_map_names;
+    bool has_staged_kerning_chunk = false;
+    ParsedKerningChunk staged_kerning_chunk;
     if (v6_has_metadata_chunks) {
         while (!device.atEnd()) {
             std::array<char, 8> chunk_header { };
@@ -1223,6 +1337,17 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                         vchar64::ErrorCode::FileReadFailed,
                         QStringLiteral("Malformed VChar64 v6 MNAM metadata chunk"));
                 }
+            } else if (std::memcmp(chunk_header.data(), "KERN", 4) == 0) {
+                if (!ParseFontKerningChunk(
+                        chunk_payload,
+                        v5_num_tiles,
+                        tile_width * 8,
+                        &staged_kerning_chunk)) {
+                    return vchar64::Result<vchar64::ImportReport>::err(
+                        vchar64::ErrorCode::FileReadFailed,
+                        QStringLiteral("Malformed VChar64 v6 KERN metadata chunk"));
+                }
+                has_staged_kerning_chunk = true;
             } else {
                 report.warnings.append(
                     QStringLiteral("Skipped unrecognized VChar64 v6 metadata chunk."));
@@ -1270,6 +1395,16 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
         }
     }
 
+    // Merge staged "KERN" export preferences after VChar64Header populates
+    // staged_export_props so header decoding cannot overwrite bit 8 or addresses[5].
+    if (has_staged_kerning_chunk) {
+        staged_export_props.addresses[5] = staged_kerning_chunk.address_kerning;
+        if (staged_kerning_chunk.export_kerning_checked) {
+            staged_export_props.features = static_cast<uint16_t>(
+                staged_export_props.features | State::EXPORT_FEATURE_KERNING);
+        }
+    }
+
     const State::TileProperties tile_props = (header.version >= 5U && staged_layout_mode == State::TILE_LAYOUT_ARBITRARY)
         ? State::TileProperties { QSize(tile_width, tile_height), 1, State::TILE_LAYOUT_ARBITRARY, v5_num_tiles }
         : State::TileProperties { QSize(tile_width, tile_height), interleaved, State::TILE_LAYOUT_FORMULA, 0 };
@@ -1304,6 +1439,11 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
     state.setKeyboardMappingDirect(staged_keyboard_mapping);
     for (size_t i = 0U; i < staged_map_names.size(); ++i) {
         state.setMapNameDirect(static_cast<int>(i), staged_map_names[i]);
+    }
+    // Commit staged kerning after assignImportedBuffers(), which clears prior
+    // kerning as part of its atomic buffer reset.
+    if (has_staged_kerning_chunk) {
+        state.setFontKerningDirect(staged_kerning_chunk.table);
     }
 
     report.bytesRead = bytes_consumed;

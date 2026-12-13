@@ -61,6 +61,7 @@ struct WorkingState {
     State::TileProperties props { };
     std::vector<uint16_t> tile_table;
     std::vector<State::MapBuffer> maps;
+    vchar64::FontKerningTable font_kerning;
     int tile_count = 0;
     int tile_width = 1;
     int tile_height = 1;
@@ -364,6 +365,7 @@ void CompactSurvivingTiles(
     }
 
     RemapMaps(work.maps, tile_remap, old_count);
+    work.font_kerning.remapTilesFromSurvivors(survivors, new_count, work.tile_width * 8);
 
     if (work.tile_index >= 0 && work.tile_index < old_count
         && tile_remap[static_cast<size_t>(work.tile_index)] >= 0) {
@@ -646,6 +648,16 @@ void ApplyUnusedCharsStage(
 
         RemapMaps(work.maps, phys_remap, pool_size);
 
+        // Remap 1x1 Formulaic kerning metrics to the compacted character slots.
+        std::vector<int> new_to_old(static_cast<size_t>(work.tile_count), -1);
+        for (int ch = 0; ch < pool_size; ++ch) {
+            const int dst = phys_remap[static_cast<size_t>(ch)];
+            if (dst >= 0 && dst < work.tile_count) {
+                new_to_old[static_cast<size_t>(dst)] = ch;
+            }
+        }
+        work.font_kerning.remapTilesFromSurvivors(new_to_old, work.tile_count, work.tile_width * 8);
+
         if (work.tile_index >= 0 && work.tile_index < pool_size
             && phys_remap[static_cast<size_t>(work.tile_index)] >= 0) {
             work.tile_index = phys_remap[static_cast<size_t>(work.tile_index)];
@@ -837,6 +849,20 @@ void ApplyDuplicateCharsStage(
                 }
             }
         }
+
+        // Map only surviving character slots into new_to_old so dropped duplicate
+        // slots never overwrite survivor kerning metrics or pairs.
+        std::vector<int> new_to_old(static_cast<size_t>(work.tile_count), -1);
+        for (int ch = 0; ch < pool_size; ++ch) {
+            const size_t slot = static_cast<size_t>(ch);
+            if (is_survivor[slot]) {
+                const int dst = phys_remap[slot];
+                if (dst >= 0 && dst < work.tile_count) {
+                    new_to_old[static_cast<size_t>(dst)] = ch;
+                }
+            }
+        }
+        work.font_kerning.remapTilesFromSurvivors(new_to_old, work.tile_count, work.tile_width * 8);
 
         if (work.tile_index >= 0 && work.tile_index < pool_size
             && phys_remap[static_cast<size_t>(work.tile_index)] >= 0) {
@@ -1079,6 +1105,7 @@ void ApplySortTilesStage(
     }
 
     RemapMaps(work.maps, old_to_new, count);
+    work.font_kerning.remapTilesFromSurvivors(order, count, work.tile_width * 8);
     work.tile_index = old_to_new[static_cast<size_t>(work.tile_index)];
 
     if (work.props.layoutMode == State::TILE_LAYOUT_FORMULA) {
@@ -1159,6 +1186,7 @@ AssetOptimizationPlan planAssetOptimization(
     work.props = orig_props;
     work.tile_table = state.tileTable();
     work.maps = state.maps();
+    work.font_kerning = state.fontKerning();
     work.tile_count = tiles_before;
     work.tile_width = std::max(1, orig_props.size.width());
     work.tile_height = std::max(1, orig_props.size.height());
@@ -1234,7 +1262,8 @@ AssetOptimizationPlan planAssetOptimization(
         || (work.tile_screen_colors != state.tileScreenColors())
         || (work.props != state.tileProperties())
         || (work.tile_table != state.tileTable())
-        || (work.maps != state.maps());
+        || (work.maps != state.maps())
+        || (work.font_kerning != state.fontKerning());
 
     if (plan.stats.changed) {
         plan.afterSnapshot.charset = std::move(work.charset);
@@ -1243,6 +1272,7 @@ AssetOptimizationPlan planAssetOptimization(
         plan.afterSnapshot.tileProperties = work.props;
         plan.afterSnapshot.tileTable = std::move(work.tile_table);
         plan.afterSnapshot.maps = std::move(work.maps);
+        plan.afterSnapshot.fontKerning = std::move(work.font_kerning);
         plan.afterSnapshot.charIndex = std::clamp(work.char_index, 0, char_count - 1);
         plan.afterSnapshot.tileIndex = std::clamp(work.tile_index, 0, std::max(1, work.tile_count) - 1);
     } else {
@@ -1252,6 +1282,7 @@ AssetOptimizationPlan planAssetOptimization(
         plan.afterSnapshot.tileProperties = state.tileProperties();
         plan.afterSnapshot.tileTable = state.tileTable();
         plan.afterSnapshot.maps = state.maps();
+        plan.afterSnapshot.fontKerning = state.fontKerning();
         plan.afterSnapshot.charIndex = state.getCharIndex();
         plan.afterSnapshot.tileIndex = state.getTileIndex();
     }
