@@ -1505,6 +1505,110 @@ void FillMapRectCommand::redo()
     _state->_fillMapRect(clipped, _tileIdx, _applyColor, _fgColor, _applyScreenColor, _screenColor);
 }
 
+FillMapRectIncrementalCommand::FillMapRectIncrementalCommand(
+    State* state,
+    const QRect& region,
+    int start_tile_index,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _mapIndex(state->getMapIndex())
+    , _region(region.normalized())
+    , _startTileIdx(static_cast<uint16_t>(std::clamp(start_tile_index, 0, state->maxTiles() - 1)))
+{
+    setText(QObject::tr("Incremental Fill Map Region"));
+}
+
+void FillMapRectIncrementalCommand::undo()
+{
+    if (_captured && !_before.bounds.isEmpty()) {
+        _state->_setMapIndex(_mapIndex);
+        _state->restoreMapPatch(_before);
+    }
+}
+
+void FillMapRectIncrementalCommand::redo()
+{
+    _state->_setMapIndex(_mapIndex);
+
+    const QRect map_bounds(0, 0, _state->mapSize().width(), _state->mapSize().height());
+    const QRect clipped = _region.normalized().intersected(map_bounds);
+    if (clipped.isEmpty()) {
+        return;
+    }
+
+    if (!_captured) {
+        _applyColor = (_state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
+        _fgColor = static_cast<uint8_t>(_state->getGlobalColorForPen(State::PEN_FOREGROUND));
+        _applyScreenColor = _applyColor && !_state->screenColorMaps().empty();
+        _screenColor = ActiveGlobalScreenColor(*_state);
+        _before = _state->captureMapPatch(clipped);
+        _captured = true;
+    }
+
+    _state->_fillMapRectIncremental(
+        clipped, _startTileIdx, _applyColor, _fgColor, _applyScreenColor, _screenColor);
+}
+
+ModifyMapRowColCommand::ModifyMapRowColCommand(
+    State* state,
+    Operation operation,
+    int index,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _operation(operation)
+    , _index(index)
+{
+    switch (_operation) {
+    case Operation::InsertRow:
+        setText(QObject::tr("Insert Map Row"));
+        break;
+    case Operation::DeleteRow:
+        setText(QObject::tr("Delete Map Row"));
+        break;
+    case Operation::InsertColumn:
+        setText(QObject::tr("Insert Map Column"));
+        break;
+    case Operation::DeleteColumn:
+        setText(QObject::tr("Delete Map Column"));
+        break;
+    }
+}
+
+void ModifyMapRowColCommand::undo()
+{
+    if (_captured) {
+        _state->_restoreMaps(_oldMaps, _oldColorMaps, _oldSize, &_oldScreenColorMaps);
+    }
+}
+
+void ModifyMapRowColCommand::redo()
+{
+    if (!_captured) {
+        _oldSize = _state->getMapSize();
+        _oldMaps = _state->maps();
+        _oldColorMaps = _state->colorMaps();
+        _oldScreenColorMaps = _state->screenColorMaps();
+        _captured = true;
+    }
+
+    switch (_operation) {
+    case Operation::InsertRow:
+        _state->_insertMapRow(_index);
+        break;
+    case Operation::DeleteRow:
+        _state->_deleteMapRow(_index);
+        break;
+    case Operation::InsertColumn:
+        _state->_insertMapColumn(_index);
+        break;
+    case Operation::DeleteColumn:
+        _state->_deleteMapColumn(_index);
+        break;
+    }
+}
+
 ClearMapCommand::ClearMapCommand(State* state, int tile_index, QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)

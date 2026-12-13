@@ -171,6 +171,8 @@ private slots:
     void testSmallBitmapToTextAndEcmNormalizesBuffersAndUndoRestoresLosslessly();
     void testInterleavedMaxCeiling255EnforcementAndRoundTrip();
     void testScreenColorMapPaintMaskedNibblesSingleCommandUndoRedo();
+    void testFillMapRectIncrementalUndoRedoAndWrap();
+    void testInsertDeleteMapRowColumnMultiMapUndoRedo();
 };
 
 void TestStateAndCommands::initTestCase()
@@ -5137,6 +5139,94 @@ void TestStateAndCommands::testScreenColorMapPaintMaskedNibblesSingleCommandUndo
     QCOMPARE(state.getScreenColorFromMap(QPoint(2, 1)), 0xAB);
     QCOMPARE(state.getScreenColorFromMap(QPoint(1, 2)), 0xAB);
     QCOMPARE(state.getScreenColorFromMap(QPoint(2, 2)), 0xAB);
+}
+
+void TestStateAndCommands::testFillMapRectIncrementalUndoRedoAndWrap()
+{
+    State state;
+    state.setMapSize(QSize(4, 3));
+    state.mapClear(0);
+    state.setForegroundColorMode(State::FOREGROUND_COLOR_PER_CHAR);
+    state.setColorForPen(State::PEN_FOREGROUND, 7);
+    state.clearUndoStack();
+
+    // Fill a 3x2 region starting at maxTiles() - 2 to verify wrap-around + color write.
+    const int start_tile = state.maxTiles() - 2;
+    state.mapFillRectIncremental(QRect(1, 1, 3, 2), start_tile);
+
+    QCOMPARE(state.getTileIndexFromMap(QPoint(1, 1)), start_tile);
+    QCOMPARE(state.getTileIndexFromMap(QPoint(2, 1)), start_tile + 1);
+    QCOMPARE(state.getTileIndexFromMap(QPoint(3, 1)), 0);
+    QCOMPARE(state.getTileIndexFromMap(QPoint(1, 2)), 1);
+    QCOMPARE(state.getTileIndexFromMap(QPoint(2, 2)), 2);
+    QCOMPARE(state.getTileIndexFromMap(QPoint(3, 2)), 3);
+    QCOMPARE(state.getColorFromMap(QPoint(2, 2)), 7);
+    // Cells outside the rectangle remain untouched.
+    QCOMPARE(state.getTileIndexFromMap(QPoint(0, 0)), 0);
+
+    state.undo();
+    QCOMPARE(state.getTileIndexFromMap(QPoint(1, 1)), 0);
+    QCOMPARE(state.getTileIndexFromMap(QPoint(3, 2)), 0);
+    QCOMPARE(state.getColorFromMap(QPoint(2, 2)), static_cast<int>(State::TILE_COLORS_DEFAULT));
+
+    state.redo();
+    QCOMPARE(state.getTileIndexFromMap(QPoint(1, 1)), start_tile);
+    QCOMPARE(state.getTileIndexFromMap(QPoint(3, 2)), 3);
+    QCOMPARE(state.getColorFromMap(QPoint(2, 2)), 7);
+}
+
+void TestStateAndCommands::testInsertDeleteMapRowColumnMultiMapUndoRedo()
+{
+    State state;
+    state.setMapSize(QSize(3, 2));
+    state.setForegroundColorMode(State::FOREGROUND_COLOR_PER_CHAR);
+    state.mapAdd();
+    state.setMapIndex(0);
+    state.setColorForPen(State::PEN_FOREGROUND, 5);
+    state.mapPaint(QPoint(2, 1), 42, false);
+    state.setMapIndex(1);
+    state.setColorForPen(State::PEN_FOREGROUND, 9);
+    state.mapPaint(QPoint(1, 0), 77, false);
+    state.clearUndoStack();
+
+    // Insert row at 1: cell (2,1) in map 0 shifts to (2,2); new row 1 is blank.
+    state.mapInsertRow(1);
+    QCOMPARE(state.getMapSize(), QSize(3, 3));
+    state.setMapIndex(0);
+    QCOMPARE(state.getTileIndexFromMap(QPoint(2, 1)), 0);
+    QCOMPARE(state.getTileIndexFromMap(QPoint(2, 2)), 42);
+    QCOMPARE(state.getColorFromMap(QPoint(2, 2)), 5);
+    state.setMapIndex(1);
+    QCOMPARE(state.getTileIndexFromMap(QPoint(1, 0)), 77);
+
+    // Insert column at 1: (2,2) in map 0 -> (3,2), (1,0) in map 1 -> (2,0).
+    state.mapInsertColumn(1);
+    QCOMPARE(state.getMapSize(), QSize(4, 3));
+    state.setMapIndex(0);
+    QCOMPARE(state.getTileIndexFromMap(QPoint(3, 2)), 42);
+    QCOMPARE(state.getColorFromMap(QPoint(3, 2)), 5);
+    state.setMapIndex(1);
+    QCOMPARE(state.getTileIndexFromMap(QPoint(2, 0)), 77);
+    QCOMPARE(state.getColorFromMap(QPoint(2, 0)), 9);
+
+    // Delete inserted column and row -> restores original positions.
+    state.mapDeleteColumn(1);
+    state.mapDeleteRow(1);
+    QCOMPARE(state.getMapSize(), QSize(3, 2));
+    state.setMapIndex(0);
+    QCOMPARE(state.getTileIndexFromMap(QPoint(2, 1)), 42);
+    state.setMapIndex(1);
+    QCOMPARE(state.getTileIndexFromMap(QPoint(1, 0)), 77);
+
+    // Undo all four operations cleanly.
+    state.undo();
+    state.undo();
+    state.undo();
+    state.undo();
+    QCOMPARE(state.getMapSize(), QSize(3, 2));
+    state.setMapIndex(0);
+    QCOMPARE(state.getTileIndexFromMap(QPoint(2, 1)), 42);
+    QCOMPARE(state.getColorFromMap(QPoint(2, 1)), 5);
 }
 
 QTEST_GUILESS_MAIN(TestStateAndCommands)

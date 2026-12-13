@@ -134,6 +134,8 @@ class State : public QObject {
     friend class PaintMapCommand;
     friend class FillMapCommand;
     friend class FillMapRectCommand;
+    friend class FillMapRectIncrementalCommand;
+    friend class ModifyMapRowColCommand;
     friend class AddMapCommand;
     friend class DeleteMapCommand;
     friend class PaintColorMapCommand;
@@ -660,6 +662,16 @@ public:
     void mapPaint(const QPoint& coord, int tileIdx, bool mergeable);
     /** @brief Pushes an undoable `FillMapRectCommand` setting `tileIdx` (and pen color in `PER_CHAR` mode) over normalized, clamped `region`. */
     void mapFillRect(const QRect& region, int tileIdx);
+    /** @brief Pushes an undoable `FillMapRectIncrementalCommand` filling `region` row-major with `startTileIdx, startTileIdx+1, ...` (wrapping at `maxTiles()`). */
+    void mapFillRectIncremental(const QRect& region, int startTileIdx);
+    /** @brief Inserts a blank row at `row` across all project maps and color planes (undoable). */
+    void mapInsertRow(int row);
+    /** @brief Deletes row `row` across all project maps and color planes when height > 1 (undoable). */
+    void mapDeleteRow(int row);
+    /** @brief Inserts a blank column at `col` across all project maps and color planes (undoable). */
+    void mapInsertColumn(int col);
+    /** @brief Deletes column `col` across all project maps and color planes when width > 1 (undoable). */
+    void mapDeleteColumn(int col);
     void mapClear(int tileIdx);
     /** @brief Pushes an undoable `PaintColorMapCommand` setting a single cell's `$D800` color in the active color map. */
     void colorMapPaint(const QPoint& coord, int color);
@@ -1108,6 +1120,17 @@ protected:
         uint8_t colorValue = TILE_COLORS_DEFAULT,
         bool applyScreenColor = false,
         uint8_t screenColorValue = kDefaultScreenColor);
+    void _fillMapRectIncremental(
+        const QRect& bounds,
+        uint16_t startTileIdx,
+        bool applyColor = false,
+        uint8_t colorValue = TILE_COLORS_DEFAULT,
+        bool applyScreenColor = false,
+        uint8_t screenColorValue = kDefaultScreenColor);
+    void _insertMapRow(int row);
+    void _deleteMapRow(int row);
+    void _insertMapColumn(int col);
+    void _deleteMapColumn(int col);
 
     int _totalChars = 0;
 

@@ -92,6 +92,64 @@ constexpr std::array<QPoint, 4> kFloodFillNeighbors = {
     QPoint { 0, 1 },
 };
 
+// Inserts a single row filled with `fill_value` at `row` (`0..height`) in a
+// row-major `width x height` map/color buffer.
+template <typename T>
+void InsertPlaneRow(std::vector<T>& plane, int width, int height, int row, T fill_value)
+{
+    const size_t insert_offset = static_cast<size_t>(row) * static_cast<size_t>(width);
+    plane.insert(plane.begin() + static_cast<std::ptrdiff_t>(insert_offset), static_cast<size_t>(width), fill_value);
+    Q_UNUSED(height)
+}
+
+// Deletes row `row` (`0..height - 1`) from a row-major `width x height` buffer.
+template <typename T>
+void DeletePlaneRow(std::vector<T>& plane, int width, int height, int row)
+{
+    const size_t erase_offset = static_cast<size_t>(row) * static_cast<size_t>(width);
+    plane.erase(
+        plane.begin() + static_cast<std::ptrdiff_t>(erase_offset),
+        plane.begin() + static_cast<std::ptrdiff_t>(erase_offset + static_cast<size_t>(width)));
+    Q_UNUSED(height)
+}
+
+// Inserts a single column filled with `fill_value` at `col` (`0..width`) in a
+// row-major `width x height` buffer.
+template <typename T>
+void InsertPlaneColumn(std::vector<T>& plane, int width, int height, int col, T fill_value)
+{
+    const int new_width = width + 1;
+    std::vector<T> resized(static_cast<size_t>(new_width) * static_cast<size_t>(height), fill_value);
+    for (int row = 0; row < height; ++row) {
+        const size_t src_row = static_cast<size_t>(row) * static_cast<size_t>(width);
+        const size_t dst_row = static_cast<size_t>(row) * static_cast<size_t>(new_width);
+        std::copy_n(plane.data() + src_row, static_cast<size_t>(col), resized.data() + dst_row);
+        std::copy_n(
+            plane.data() + src_row + static_cast<size_t>(col),
+            static_cast<size_t>(width - col),
+            resized.data() + dst_row + static_cast<size_t>(col + 1));
+    }
+    plane = std::move(resized);
+}
+
+// Deletes column `col` (`0..width - 1`) from a row-major `width x height` buffer.
+template <typename T>
+void DeletePlaneColumn(std::vector<T>& plane, int width, int height, int col)
+{
+    const int new_width = width - 1;
+    std::vector<T> resized(static_cast<size_t>(new_width) * static_cast<size_t>(height));
+    for (int row = 0; row < height; ++row) {
+        const size_t src_row = static_cast<size_t>(row) * static_cast<size_t>(width);
+        const size_t dst_row = static_cast<size_t>(row) * static_cast<size_t>(new_width);
+        std::copy_n(plane.data() + src_row, static_cast<size_t>(col), resized.data() + dst_row);
+        std::copy_n(
+            plane.data() + src_row + static_cast<size_t>(col + 1),
+            static_cast<size_t>(width - col - 1),
+            resized.data() + dst_row + static_cast<size_t>(col));
+    }
+    plane = std::move(resized);
+}
+
 constexpr char kHello64[] = "                                        "
                             "    **** COMMODORE 64 BASIC V2 ****     "
                             "                                        "
@@ -1520,6 +1578,55 @@ void State::mapFillRect(const QRect& region, int tile_index)
     }
 
     _undoStack->push(new FillMapRectCommand(this, clipped, static_cast<int>(target_tile)));
+}
+
+void State::mapFillRectIncremental(const QRect& region, int start_tile_index)
+{
+    const QRect map_bounds(0, 0, _mapSize.width(), _mapSize.height());
+    const QRect clipped = region.normalized().intersected(map_bounds);
+    if (clipped.isEmpty()) {
+        return;
+    }
+    const int clamped_start = std::clamp(start_tile_index, 0, maxTiles() - 1);
+    _undoStack->push(new FillMapRectIncrementalCommand(this, clipped, clamped_start));
+}
+
+void State::mapInsertRow(int row)
+{
+    const QSize new_size(_mapSize.width(), _mapSize.height() + 1);
+    if (!canResizeMapsTo(new_size)) {
+        return;
+    }
+    const int clamped_row = std::clamp(row, 0, _mapSize.height());
+    _undoStack->push(new ModifyMapRowColCommand(this, ModifyMapRowColCommand::Operation::InsertRow, clamped_row));
+}
+
+void State::mapDeleteRow(int row)
+{
+    if (_mapSize.height() <= 1) {
+        return;
+    }
+    const int clamped_row = std::clamp(row, 0, _mapSize.height() - 1);
+    _undoStack->push(new ModifyMapRowColCommand(this, ModifyMapRowColCommand::Operation::DeleteRow, clamped_row));
+}
+
+void State::mapInsertColumn(int col)
+{
+    const QSize new_size(_mapSize.width() + 1, _mapSize.height());
+    if (!canResizeMapsTo(new_size)) {
+        return;
+    }
+    const int clamped_col = std::clamp(col, 0, _mapSize.width());
+    _undoStack->push(new ModifyMapRowColCommand(this, ModifyMapRowColCommand::Operation::InsertColumn, clamped_col));
+}
+
+void State::mapDeleteColumn(int col)
+{
+    if (_mapSize.width() <= 1) {
+        return;
+    }
+    const int clamped_col = std::clamp(col, 0, _mapSize.width() - 1);
+    _undoStack->push(new ModifyMapRowColCommand(this, ModifyMapRowColCommand::Operation::DeleteColumn, clamped_col));
 }
 
 void State::mapClear(int tile_index)
@@ -4892,6 +4999,134 @@ void State::_fillMapRect(
                 screen_color_value);
         }
     }
+    emit mapContentUpdated();
+    emit contentsChanged();
+}
+
+void State::_fillMapRectIncremental(
+    const QRect& bounds,
+    uint16_t start_tile_index,
+    bool apply_color,
+    uint8_t color_value,
+    bool apply_screen_color,
+    uint8_t screen_color_value)
+{
+    const QRect map_bounds(0, 0, _mapSize.width(), _mapSize.height());
+    const QRect clipped = bounds.intersected(map_bounds);
+    if (clipped.isEmpty()) {
+        return;
+    }
+
+    const int tile_limit = std::max(1, maxTiles());
+    const int map_width = _mapSize.width();
+    const uint8_t masked_color = static_cast<uint8_t>(color_value & 0x0FU);
+    MapBuffer& active_map = _currentMap();
+    ColorMapBuffer& active_color_map = _currentColorMap();
+    ScreenColorMapBuffer* const active_screen_map = (apply_screen_color && !_screenColorMaps.empty())
+        ? &_screenColorMaps[static_cast<size_t>(std::clamp(_mapIndex, 0, static_cast<int>(_screenColorMaps.size()) - 1))]
+        : nullptr;
+
+    int step = 0;
+    for (int y = clipped.top(); y <= clipped.bottom(); ++y) {
+        for (int x = clipped.left(); x <= clipped.right(); ++x) {
+            const size_t linear = MapLinearIndex(x, y, map_width);
+            active_map[linear] = static_cast<uint16_t>((static_cast<int>(start_tile_index) + step) % tile_limit);
+            if (apply_color) {
+                active_color_map[linear] = masked_color;
+            }
+            if (active_screen_map != nullptr) {
+                (*active_screen_map)[linear] = screen_color_value;
+            }
+            ++step;
+        }
+    }
+
+    emit mapContentUpdated();
+    emit contentsChanged();
+}
+
+void State::_insertMapRow(int row)
+{
+    const QSize new_size(_mapSize.width(), _mapSize.height() + 1);
+    if (!canResizeMapsTo(new_size)) {
+        return;
+    }
+    const int clamped_row = std::clamp(row, 0, _mapSize.height());
+    for (MapBuffer& map_buf : _maps) {
+        InsertPlaneRow(map_buf, _mapSize.width(), _mapSize.height(), clamped_row, static_cast<uint16_t>(0U));
+    }
+    for (ColorMapBuffer& color_buf : _colorMaps) {
+        InsertPlaneRow(color_buf, _mapSize.width(), _mapSize.height(), clamped_row, TILE_COLORS_DEFAULT);
+    }
+    for (ScreenColorMapBuffer& screen_buf : _screenColorMaps) {
+        InsertPlaneRow(screen_buf, _mapSize.width(), _mapSize.height(), clamped_row, kDefaultScreenColor);
+    }
+    _mapSize = new_size;
+    emit mapSizeUpdated();
+    emit mapContentUpdated();
+    emit contentsChanged();
+}
+
+void State::_deleteMapRow(int row)
+{
+    if (_mapSize.height() <= 1) {
+        return;
+    }
+    const int clamped_row = std::clamp(row, 0, _mapSize.height() - 1);
+    for (MapBuffer& map_buf : _maps) {
+        DeletePlaneRow(map_buf, _mapSize.width(), _mapSize.height(), clamped_row);
+    }
+    for (ColorMapBuffer& color_buf : _colorMaps) {
+        DeletePlaneRow(color_buf, _mapSize.width(), _mapSize.height(), clamped_row);
+    }
+    for (ScreenColorMapBuffer& screen_buf : _screenColorMaps) {
+        DeletePlaneRow(screen_buf, _mapSize.width(), _mapSize.height(), clamped_row);
+    }
+    _mapSize.setHeight(_mapSize.height() - 1);
+    emit mapSizeUpdated();
+    emit mapContentUpdated();
+    emit contentsChanged();
+}
+
+void State::_insertMapColumn(int col)
+{
+    const QSize new_size(_mapSize.width() + 1, _mapSize.height());
+    if (!canResizeMapsTo(new_size)) {
+        return;
+    }
+    const int clamped_col = std::clamp(col, 0, _mapSize.width());
+    for (MapBuffer& map_buf : _maps) {
+        InsertPlaneColumn(map_buf, _mapSize.width(), _mapSize.height(), clamped_col, static_cast<uint16_t>(0U));
+    }
+    for (ColorMapBuffer& color_buf : _colorMaps) {
+        InsertPlaneColumn(color_buf, _mapSize.width(), _mapSize.height(), clamped_col, TILE_COLORS_DEFAULT);
+    }
+    for (ScreenColorMapBuffer& screen_buf : _screenColorMaps) {
+        InsertPlaneColumn(screen_buf, _mapSize.width(), _mapSize.height(), clamped_col, kDefaultScreenColor);
+    }
+    _mapSize = new_size;
+    emit mapSizeUpdated();
+    emit mapContentUpdated();
+    emit contentsChanged();
+}
+
+void State::_deleteMapColumn(int col)
+{
+    if (_mapSize.width() <= 1) {
+        return;
+    }
+    const int clamped_col = std::clamp(col, 0, _mapSize.width() - 1);
+    for (MapBuffer& map_buf : _maps) {
+        DeletePlaneColumn(map_buf, _mapSize.width(), _mapSize.height(), clamped_col);
+    }
+    for (ColorMapBuffer& color_buf : _colorMaps) {
+        DeletePlaneColumn(color_buf, _mapSize.width(), _mapSize.height(), clamped_col);
+    }
+    for (ScreenColorMapBuffer& screen_buf : _screenColorMaps) {
+        DeletePlaneColumn(screen_buf, _mapSize.width(), _mapSize.height(), clamped_col);
+    }
+    _mapSize.setWidth(_mapSize.width() - 1);
+    emit mapSizeUpdated();
     emit mapContentUpdated();
     emit contentsChanged();
 }

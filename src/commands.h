@@ -649,6 +649,59 @@ private:
     bool _captured = false;
 };
 
+/** @brief Fills a normalized rectangular map region row-major with `startTileIdx, startTileIdx+1, ...` (wrapping at `maxTiles()`). */
+class FillMapRectIncrementalCommand : public QUndoCommand {
+public:
+    FillMapRectIncrementalCommand(
+        State* state,
+        const QRect& region,
+        int startTileIdx,
+        QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    int _mapIndex = 0;
+    QRect _region { };
+    uint16_t _startTileIdx = 0U;
+    MapRegionPatch _before { };
+    bool _applyColor = false;
+    uint8_t _fgColor = State::TILE_COLORS_DEFAULT;
+    bool _applyScreenColor = false;
+    uint8_t _screenColor = State::kDefaultScreenColor;
+    bool _captured = false;
+};
+
+/** @brief Inserts or deletes a single row or column across all project maps and color planes. */
+class ModifyMapRowColCommand : public QUndoCommand {
+public:
+    enum class Operation {
+        InsertRow,
+        DeleteRow,
+        InsertColumn,
+        DeleteColumn,
+    };
+
+    ModifyMapRowColCommand(
+        State* state,
+        Operation operation,
+        int index,
+        QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    Operation _operation;
+    int _index = 0;
+    QSize _oldSize { };
+    std::vector<State::MapBuffer> _oldMaps;
+    std::vector<State::ColorMapBuffer> _oldColorMaps;
+    std::vector<State::ScreenColorMapBuffer> _oldScreenColorMaps;
+    bool _captured = false;
+};
+
 /** @brief Fills the entire active map with `tileIdx` (and captured pen color in `PER_CHAR` mode) after snapshotting for `undo()`. */
 class ClearMapCommand : public QUndoCommand {
 public:
