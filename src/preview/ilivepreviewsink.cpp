@@ -35,7 +35,7 @@ namespace {
             return false;
         }
         const int chars_per_tile = tile_width * tile_height;
-        if (chars_per_tile < 1 || chars_per_tile > 256) {
+        if (chars_per_tile < 1 || chars_per_tile > State::kMaxTileArea) {
             return false;
         }
         if (props.layoutMode == State::TILE_LAYOUT_FORMULA) {

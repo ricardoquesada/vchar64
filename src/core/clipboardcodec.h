@@ -87,7 +87,7 @@ public:
      * @brief Parses and validates untrusted system clipboard bytes from `kMimeType`.
      *
      * Verifies the 8-byte `"VC64CLIP"` magic, format version `2`, `3`, `4`, or `5`, exact byte length,
-     * 64-bit overflow-checked selection spans, `1 <= tw, th <= 8` tile geometry, Arbitrary tile
+     * 64-bit overflow-checked selection spans, `1 <= tw, th <= 32` tile geometry, Arbitrary tile
      * composition bounds, and `& 0x0FU` 4-bit C64 Color RAM masking before returning a `ClipboardPayload`.
      *
      * @param rawData Raw MIME payload retrieved from `QClipboard`.

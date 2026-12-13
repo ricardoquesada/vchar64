@@ -173,8 +173,8 @@ public:
         uint8_t vic_res; // 0 = Hi Resolution, 1 = Multicolour
         uint16_t num_chars; // 16-bit LE, Number of chars - 1
         uint8_t num_tiles; // Number of tiles - 1
-        uint8_t tile_width; // Tile Width (1-8)
-        uint8_t tile_height; // Tile Height (1-8)
+        uint8_t tile_width; // Tile Width (1-32)
+        uint8_t tile_height; // Tile Height (1-32)
         uint16_t map_width; // 16-bit LE Map width
         uint16_t map_height; // 16-bit LE Map height
         uint8_t expanded; // 1 = Expanded form
@@ -191,8 +191,8 @@ public:
         uint8_t flags; // bit 0: Tile System, bit 1: Expanded, bit 2: Multicolour
         uint16_t num_chars; // 16-bit LE, Number of chars - 1
         uint16_t num_tiles; // 16-bit LE, Number of tiles - 1
-        uint8_t tile_width; // Tile Width (1-8, or 0 when Tile System disabled)
-        uint8_t tile_height; // Tile Height (1-8, or 0 when Tile System disabled)
+        uint8_t tile_width; // Tile Width (1-32, or 0 when Tile System disabled)
+        uint8_t tile_height; // Tile Height (1-32, or 0 when Tile System disabled)
         uint16_t map_width; // 16-bit LE Map width
         uint16_t map_height; // 16-bit LE Map height
     };
@@ -220,8 +220,8 @@ public:
         uint8_t colors[4]; // BGR ($D021), MC1/BG1/VmxHi ($D022), MC2/BG2/VmxLo ($D023), RAM/CmxLo ($D800)
         uint8_t vic_res; // 0 = Hi-Res, 1 = Multicolour, 2 = ECM, 3 = Bitmap Hi-Res (v6), 4 = Bitmap Multicolor (v6)
         uint16_t num_chars; // 16-bit LE number of chars (256 in v1..v5; 1..4,096 in v6)
-        uint8_t tile_width; // 1-8
-        uint8_t tile_height; // 1-8
+        uint8_t tile_width; // 1-32
+        uint8_t tile_height; // 1-32
         uint8_t char_interleaved; // 1-128
 
         // v2+ fields

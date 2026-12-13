@@ -39,6 +39,7 @@ limitations under the License.
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -486,8 +487,9 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
 }
 
 // Selects the dominant `(CmxLo, (VmxHi << 4) | VmxLo)` color tuple among
-// non-blank sub-characters of a multi-character CTM v9 Bitmap tile, falling
-// back to the top-left sub-character when all sub-characters are blank.
+// non-blank sub-characters of a CTM v9 Bitmap tile, breaking ties by lowest key.
+// Uses an unbounded map so 32x32 tiles with > 64 distinct colors count accurately,
+// and falls back to the top-left sub-character when all sub-characters are blank.
 [[nodiscard]] std::pair<uint8_t, uint8_t> ResolveDominantBitmapTileColor(
     int tile_index,
     size_t tile_area,
@@ -510,8 +512,7 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
         ? static_cast<uint16_t>(fallback_scr)
         : static_cast<uint16_t>((static_cast<uint16_t>(fallback_cmx) << 8U) | fallback_scr);
 
-    std::array<std::pair<uint16_t, size_t>, 64> counts { };
-    size_t distinct_count = 0U;
+    std::unordered_map<uint16_t, size_t> counts;
     bool has_non_blank = false;
 
     for (size_t cell = 0U; cell < tile_area; ++cell) {
@@ -541,30 +542,20 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
         }
         if (is_non_blank) {
             has_non_blank = true;
-            bool found = false;
-            for (size_t k = 0U; k < distinct_count; ++k) {
-                if (counts[k].first == cell_key) {
-                    ++counts[k].second;
-                    found = true;
-                    break;
-                }
-            }
-            if (!found && distinct_count < counts.size()) {
-                counts[distinct_count++] = { cell_key, 1U };
-            }
+            ++counts[cell_key];
         }
     }
 
-    if (!has_non_blank || distinct_count == 0U) {
+    if (!has_non_blank || counts.empty()) {
         return { fallback_cmx, fallback_scr };
     }
 
     size_t best_count = 0U;
     uint16_t best_key = fallback_key;
-    for (size_t k = 0U; k < distinct_count; ++k) {
-        if (counts[k].second > best_count) {
-            best_count = counts[k].second;
-            best_key = counts[k].first;
+    for (const auto& [cell_key, count] : counts) {
+        if (count > best_count || (count == best_count && cell_key < best_key)) {
+            best_count = count;
+            best_key = cell_key;
         }
     }
     const uint8_t best_cmx = is_bitmap_hires
@@ -815,7 +806,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
         : static_cast<int>(header.char_interleaved);
     if (tile_width < 1 || tile_width > State::MAX_TILE_WIDTH
         || tile_height < 1 || tile_height > State::MAX_TILE_HEIGHT
-        || (tile_width * tile_height) > 256
+        || (tile_width * tile_height) > State::kMaxTileArea
         || interleaved < 1 || interleaved > State::kMaxInterleaved) {
         return vchar64::Result<vchar64::ImportReport>::err(
             vchar64::ErrorCode::InvalidDimensions,
@@ -1674,7 +1665,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM4(State& state, QIODe
     const int tile_height = static_cast<int>(header.tile_height);
     if (tile_width < 1 || tile_width > State::MAX_TILE_WIDTH
         || tile_height < 1 || tile_height > State::MAX_TILE_HEIGHT
-        || (tile_width * tile_height) > 256) {
+        || (tile_width * tile_height) > State::kMaxTileArea) {
         return vchar64::Result<vchar64::ImportReport>::err(
             vchar64::ErrorCode::InvalidDimensions,
             QStringLiteral("Invalid CTM v4 tile dimensions %1x%2")
@@ -1840,7 +1831,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM5(State& state, QIODe
     const int tile_height = std::max<int>(static_cast<int>(header.tile_height), 1);
     if (tile_width > State::MAX_TILE_WIDTH
         || tile_height > State::MAX_TILE_HEIGHT
-        || (tile_width * tile_height) > 256) {
+        || (tile_width * tile_height) > State::kMaxTileArea) {
         return vchar64::Result<vchar64::ImportReport>::err(
             vchar64::ErrorCode::InvalidDimensions,
             QStringLiteral("Invalid CTM v5 tile dimensions %1x%2")
@@ -2251,7 +2242,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM9(State& state, QIODe
         tile_height = static_cast<int>(tile_header[3]);
         if (tile_width < 1 || tile_width > State::MAX_TILE_WIDTH
             || tile_height < 1 || tile_height > State::MAX_TILE_HEIGHT
-            || (tile_width * tile_height) > 256) {
+            || (tile_width * tile_height) > State::kMaxTileArea) {
             return vchar64::Result<vchar64::ImportReport>::err(
                 vchar64::ErrorCode::InvalidDimensions,
                 QStringLiteral("Invalid CTM v9 tile dimensions %1x%2")

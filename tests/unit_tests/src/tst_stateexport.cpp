@@ -120,6 +120,7 @@ private slots:
     void testSaveVChar64V6BitmapRoundTripAndV5BackwardsCompat();
     void testSaveVChar64V6MapNamesChunkRoundTripAndUnknownChunkSkip();
     void testBitmapExportsCharset16BitTilesAndScreenColorsRawPrgAsmC();
+    void test32x32ArbitraryV6SaveAndTilesExportRawAsmC();
 };
 
 void TestStateExport::initTestCase()
@@ -2053,6 +2054,157 @@ void TestStateExport::testSaveVChar64V6MapNamesChunkRoundTripAndUnknownChunkSkip
     const auto truncRes = StateImport::loadVChar64(loadedTrunc, truncBuf);
     QVERIFY(!truncRes.isOk());
     QCOMPARE(truncRes.error().code, vchar64::ErrorCode::FileReadFailed);
+}
+
+void TestStateExport::test32x32ArbitraryV6SaveAndTilesExportRawAsmC()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    // 1. 32x32 Arbitrary Bitmap Hi-Res (4 tiles, 1,024 chars -> 4,096 16-bit tile entries).
+    {
+        State state;
+        State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(1024);
+        for (size_t i = 0U; i < charset.size(); ++i) {
+            charset[i] = static_cast<uint8_t>((i * 19U + 7U) & 0xFFU);
+        }
+        State::TileColorsBuffer tileColors = State::makeDefaultTileColorsBuffer(4);
+        State::TileScreenColorsBuffer tileScreenColors = State::makeDefaultTileScreenColorsBuffer(4);
+        tileScreenColors = { 0x10U, 0x21U, 0x32U, 0x43U };
+
+        constexpr size_t kArea = 32U * 32U;
+        std::vector<uint16_t> tileTable(4U * kArea, uint16_t { 0U });
+        // Distinct corner values across tile 0 including indices >= 256.
+        tileTable[0U] = 0x0101U; // (0, 0)
+        tileTable[31U] = 0x0222U; // (31, 0)
+        tileTable[31U * 32U] = 0x0333U; // (0, 31)
+        tileTable[31U * 32U + 31U] = 0x03FFU; // (31, 31)
+        tileTable[3U * kArea + 31U * 32U + 31U] = 0x03FEU; // last entry of tile 3
+
+        QVERIFY(state.assignImportedBuffers(
+            charset,
+            tileColors,
+            QSize(4, 1),
+            { State::MapBuffer { 0U, 1U, 2U, 3U } },
+            { },
+            State::TileProperties { QSize(32, 32), 1, State::TILE_LAYOUT_ARBITRARY, 4 },
+            tileTable,
+            State::CHARACTER_MODE_BITMAP_HIRES,
+            tileScreenColors,
+            { State::ScreenColorMapBuffer { 0x10U, 0x21U, 0x32U, 0x43U } }));
+
+        State::ExportProperties ep = state.exportProperties();
+        ep.features = static_cast<uint8_t>(
+            State::EXPORT_FEATURE_CHARSET
+            | State::EXPORT_FEATURE_TILES
+            | State::EXPORT_FEATURE_MAP
+            | State::EXPORT_FEATURE_SCREEN_COLORS);
+        ep.addresses[3] = 0x4800U;
+        state.setExportPropertiesDirect(ep);
+
+        // (1) v6 save + reload round-trip.
+        const QString projPath = tempDir.filePath(QStringLiteral("huge32.vchar64proj"));
+        const auto saveRes = StateExport::saveVChar64(state, projPath);
+        QVERIFY2(saveRes.isOk(), qPrintable(saveRes.isOk() ? QString() : saveRes.error().detail));
+        const QByteArray projBytes = readWholeFile(projPath);
+        QCOMPARE(static_cast<uint8_t>(projBytes[5]), uint8_t { 6U });
+
+        State reloaded;
+        const auto loadRes = StateImport::loadVChar64(reloaded, projPath);
+        QVERIFY2(loadRes.isOk(), qPrintable(loadRes.isOk() ? QString() : loadRes.error().detail));
+        QCOMPARE(reloaded.tileProperties(), state.tileProperties());
+        QCOMPARE(reloaded.tileTable(), state.tileTable());
+        QCOMPARE(reloaded.charset(), state.charset());
+
+        // (2) RAW export: 4,096 16-bit LE words = 8,192 bytes.
+        QVERIFY(state.exportRaw(tempDir.filePath(QStringLiteral("huge.bin")), ep).isOk());
+        QCOMPARE(readWholeFile(tempDir.filePath(QStringLiteral("huge-charset.bin"))).size(), 8192);
+        QCOMPARE(readWholeFile(tempDir.filePath(QStringLiteral("huge-map.bin"))).size(), 4);
+        QVERIFY(QFileInfo::exists(tempDir.filePath(QStringLiteral("huge-screen-colors.bin"))));
+
+        const QByteArray rawTiles = readWholeFile(tempDir.filePath(QStringLiteral("huge-tiles.bin")));
+        QCOMPARE(rawTiles.size(), 8192);
+        auto readWordAt = [&rawTiles](size_t index) {
+            return qFromLittleEndian<quint16>(
+                reinterpret_cast<const uchar*>(rawTiles.constData() + index * 2U));
+        };
+        QCOMPARE(readWordAt(0U), quint16 { 0x0101U });
+        QCOMPARE(readWordAt(31U), quint16 { 0x0222U });
+        QCOMPARE(readWordAt(31U * 32U), quint16 { 0x0333U });
+        QCOMPARE(readWordAt(31U * 32U + 31U), quint16 { 0x03FFU });
+        QCOMPARE(readWordAt(3U * kArea + 31U * 32U + 31U), quint16 { 0x03FEU });
+
+        // (3) PRG export: 2-byte LE load address ($4800) + 8,192 bytes = 8,194 bytes.
+        QVERIFY(state.exportPRG(tempDir.filePath(QStringLiteral("huge.prg")), ep).isOk());
+        const QByteArray prgTiles = readWholeFile(tempDir.filePath(QStringLiteral("huge-tiles.prg")));
+        QCOMPARE(prgTiles.size(), 8194);
+        QCOMPARE(
+            qFromLittleEndian<quint16>(reinterpret_cast<const uchar*>(prgTiles.constData())),
+            quint16 { 0x4800U });
+        QCOMPARE(prgTiles.mid(2), rawTiles);
+
+        // (4) ASM export: `.word` entries contain the corner 16-bit indices.
+        QVERIFY(state.exportAsm(tempDir.filePath(QStringLiteral("huge.s")), ep).isOk());
+        const QString asmTiles = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("huge-tiles.s"))));
+        QVERIFY(asmTiles.contains(QStringLiteral(".word")));
+        QVERIFY(asmTiles.contains(QStringLiteral("$0101")));
+        QVERIFY(asmTiles.contains(QStringLiteral("$0222")));
+        QVERIFY(asmTiles.contains(QStringLiteral("$0333")));
+        QVERIFY(asmTiles.contains(QStringLiteral("$03ff")));
+        QVERIFY(asmTiles.contains(QStringLiteral("$03fe")));
+
+        // (5) C export: valid C17 `const uint16_t tiles[4096]`, syntax-checked via host compiler.
+        QVERIFY(state.exportC(tempDir.filePath(QStringLiteral("huge.c")), ep).isOk());
+        const QString cTilesPath = tempDir.filePath(QStringLiteral("huge-tiles.c"));
+        const QString cTiles = QString::fromUtf8(readWholeFile(cTilesPath));
+        QVERIFY(cTiles.contains(QStringLiteral("const uint16_t tiles[4096]")));
+        QVERIFY(cTiles.contains(QStringLiteral("0x0101")));
+        QVERIFY(cTiles.contains(QStringLiteral("0x03ff")));
+
+        const QString cCompiler = findC17Compiler();
+        if (!cCompiler.isEmpty()) {
+            QProcess proc;
+            proc.start(
+                cCompiler,
+                { QStringLiteral("-std=c17"),
+                    QStringLiteral("-Wall"),
+                    QStringLiteral("-Wextra"),
+                    QStringLiteral("-Wpedantic"),
+                    QStringLiteral("-Werror"),
+                    QStringLiteral("-xc"),
+                    QStringLiteral("-fsyntax-only"),
+                    cTilesPath });
+            QVERIFY(proc.waitForFinished(10000));
+            QCOMPARE(proc.exitCode(), 0);
+        }
+    }
+
+    // 2. 32x32 Arbitrary Text Hi-Res (2 tiles, 256 chars -> 8-bit `-tiles.bin` of 2,048 bytes).
+    {
+        State textState;
+        std::vector<uint16_t> tileTable(2U * 1024U, uint16_t { 0U });
+        tileTable[0U] = 0x41U;
+        tileTable[1023U] = 0xFEU;
+        tileTable[1024U + 1023U] = 0xFFU;
+        QVERIFY(textState.assignImportedBuffers(
+            State::makeDefaultCharsetBuffer(256),
+            State::makeDefaultTileColorsBuffer(),
+            QSize(2, 1),
+            { State::MapBuffer { 0U, 1U } },
+            { },
+            State::TileProperties { QSize(32, 32), 1, State::TILE_LAYOUT_ARBITRARY, 2 },
+            tileTable,
+            State::CHARACTER_MODE_HIRES));
+
+        State::ExportProperties ep = textState.exportProperties();
+        ep.features = static_cast<uint8_t>(State::EXPORT_FEATURE_TILES);
+        QVERIFY(textState.exportRaw(tempDir.filePath(QStringLiteral("text32.bin")), ep).isOk());
+        const QByteArray rawTextTiles = readWholeFile(tempDir.filePath(QStringLiteral("text32-tiles.bin")));
+        QCOMPARE(rawTextTiles.size(), 2048);
+        QCOMPARE(static_cast<uint8_t>(rawTextTiles[0]), uint8_t { 0x41U });
+        QCOMPARE(static_cast<uint8_t>(rawTextTiles[1023]), uint8_t { 0xFEU });
+        QCOMPARE(static_cast<uint8_t>(rawTextTiles[2047]), uint8_t { 0xFFU });
+    }
 }
 
 QTEST_GUILESS_MAIN(TestStateExport)

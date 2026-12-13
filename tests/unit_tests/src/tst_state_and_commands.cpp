@@ -176,6 +176,11 @@ private slots:
     void testMoveMapCommandUndoRedoAndColorPlanes();
     void testRenameMapUndoRedoMoveAndDelete();
     void testPasteTileReferencesOnlyPreservesCharsetPixels();
+    void test32x32ArbitraryTilesAndCommandsUndoRedo();
+    void testFormulaicOverflowTileShiftUndoRedo();
+    void testEcmHasAliasedSubCharsAbove8x8();
+    void testTileAtlasCacheMemoryCapsAndNoAllocSync();
+    void testDocumentImageRenderer64BitOverflowGuard();
 };
 
 void TestStateAndCommands::initTestCase()
@@ -5363,6 +5368,650 @@ void TestStateAndCommands::testPasteTileReferencesOnlyPreservesCharsetPixels()
     // Undo restores tile 1's prior char references.
     dst.undo();
     QVERIFY(dst.getTileCharIndex(1, 0, 0) != 5);
+}
+
+void TestStateAndCommands::test32x32ArbitraryTilesAndCommandsUndoRedo()
+{
+    QCOMPARE(State::MAX_TILE_WIDTH, 32);
+    QCOMPARE(State::MAX_TILE_HEIGHT, 32);
+    QCOMPARE(State::kMaxTileArea, 1024);
+
+    // 1. Validate tile dimension boundary checks (1..32 x 1..32 accepted; 0 or 33 rejected).
+    {
+        State boundsState;
+        QVERIFY(boundsState.setTilePropertiesDirect(State::TileProperties { QSize(32, 32), 1 }));
+        QVERIFY(boundsState.setTilePropertiesDirect(State::TileProperties { QSize(16, 25), 1 }));
+        QVERIFY(boundsState.setTilePropertiesDirect(State::TileProperties { QSize(32, 1), 1 }));
+        QVERIFY(boundsState.setTilePropertiesDirect(State::TileProperties { QSize(1, 32), 1 }));
+        QVERIFY(!boundsState.setTilePropertiesDirect(State::TileProperties { QSize(33, 1), 1 }));
+        QVERIFY(!boundsState.setTilePropertiesDirect(State::TileProperties { QSize(1, 33), 1 }));
+        QVERIFY(!boundsState.setTilePropertiesDirect(State::TileProperties { QSize(0, 32), 1 }));
+        QVERIFY(!boundsState.setTilePropertiesDirect(State::TileProperties { QSize(32, 0), 1 }));
+    }
+
+    // 2. 32x32 Arbitrary Bitmap Hi-Res: PaintTileCommand (mergeable), RotateTileCommand, and ClearTileCommand.
+    {
+        State state;
+        State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(1024);
+        State::TileColorsBuffer tileColors = State::makeDefaultTileColorsBuffer(2);
+        State::TileScreenColorsBuffer tileScreenColors = State::makeDefaultTileScreenColorsBuffer(2);
+        std::vector<uint16_t> tileTable(2U * 1024U, uint16_t { 0U });
+        for (size_t cell = 0U; cell < 1024U; ++cell) {
+            tileTable[cell] = static_cast<uint16_t>(cell);
+            tileTable[1024U + cell] = static_cast<uint16_t>(1023U - cell);
+        }
+        QVERIFY(state.assignImportedBuffers(
+            charset,
+            tileColors,
+            QSize(2, 1),
+            { State::MapBuffer { 0U, 1U } },
+            { },
+            State::TileProperties { QSize(32, 32), 1, State::TILE_LAYOUT_ARBITRARY, 2 },
+            tileTable,
+            State::CHARACTER_MODE_BITMAP_HIRES,
+            tileScreenColors,
+            { State::ScreenColorMapBuffer(2U, State::kDefaultScreenColor) }));
+        state.clearUndoStack();
+
+        const State::CharsetBuffer baselineCharset = state.charset();
+
+        // PaintTileCommand: mergeable stroke at top-left (0, 0) and bottom-right (255, 255).
+        state.tilePaint(0, QPoint(0, 0), State::PEN_FOREGROUND, true);
+        state.tilePaint(0, QPoint(255, 255), State::PEN_FOREGROUND, true);
+        QCOMPARE(state.getUndoStack()->count(), 1);
+        QCOMPARE(state.charset()[0U], uint8_t { 0x80U });
+        QCOMPARE(state.charset()[1023U * 8U + 7U], uint8_t { 0x01U });
+
+        state.undo();
+        QCOMPARE(state.charset(), baselineCharset);
+        state.redo();
+        QCOMPARE(state.charset()[0U], uint8_t { 0x80U });
+        QCOMPARE(state.charset()[1023U * 8U + 7U], uint8_t { 0x01U });
+
+        // Reset to a single top-left pixel (0, 0) and verify RotateTileCommand 90 deg CW twice.
+        state.undo();
+        state.clearUndoStack();
+        state.tilePaint(0, QPoint(0, 0), State::PEN_FOREGROUND, false);
+        const State::CharsetBuffer beforeRotate = state.charset();
+        QVERIFY(state.canRotateTile(0));
+
+        state.tileRotate(0);
+        // (0, 0) -> (255, 0): sub-cell (31, 0) == char 31, row 0, bit 0 (0x01).
+        QCOMPARE(state.charset()[0U], uint8_t { 0x00U });
+        QCOMPARE(state.charset()[31U * 8U + 0U], uint8_t { 0x01U });
+        const State::CharsetBuffer afterRotate1 = state.charset();
+
+        state.tileRotate(0);
+        // (255, 0) -> (255, 255): sub-cell (31, 31) == char 1023, row 7, bit 0 (0x01).
+        QCOMPARE(state.charset()[31U * 8U + 0U], uint8_t { 0x00U });
+        QCOMPARE(state.charset()[1023U * 8U + 7U], uint8_t { 0x01U });
+
+        state.undo();
+        QCOMPARE(state.charset(), afterRotate1);
+        state.undo();
+        QCOMPARE(state.charset(), beforeRotate);
+        state.redo();
+        QCOMPARE(state.charset(), afterRotate1);
+
+        // ClearTileCommand in Arbitrary mode zeroes tile 0's 1,024-entry _tileTable row and restores on undo.
+        const std::vector<uint16_t> beforeClearTable = state.tileTable();
+        state.tileClear(0);
+        for (size_t cell = 0U; cell < 1024U; ++cell) {
+            QCOMPARE(state.tileTable()[cell], uint16_t { 0U });
+            QCOMPARE(state.tileTable()[1024U + cell], static_cast<uint16_t>(1023U - cell));
+        }
+        state.undo();
+        QCOMPARE(state.tileTable(), beforeClearTable);
+        state.redo();
+        for (size_t cell = 0U; cell < 1024U; ++cell) {
+            QCOMPARE(state.tileTable()[cell], uint16_t { 0U });
+        }
+    }
+
+    // 3. 32x32 Formulaic Bitmap Hi-Res ClearTileCommand: captures full 8,192-byte vectorized _buffer.
+    {
+        State state;
+        State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(1024);
+        for (size_t i = 0U; i < charset.size(); ++i) {
+            charset[i] = static_cast<uint8_t>((i * 17U + 3U) & 0xFFU);
+        }
+        QVERIFY(state.assignImportedBuffers(
+            charset,
+            State::makeDefaultTileColorsBuffer(1),
+            QSize(1, 1),
+            { State::MapBuffer { 0U } },
+            { },
+            State::TileProperties { QSize(32, 32), 1, State::TILE_LAYOUT_FORMULA, 0 },
+            { },
+            State::CHARACTER_MODE_BITMAP_HIRES,
+            State::makeDefaultTileScreenColorsBuffer(1),
+            { State::ScreenColorMapBuffer(1U, State::kDefaultScreenColor) }));
+        state.clearUndoStack();
+
+        const State::CharsetBuffer seeded = state.charset();
+        state.tileClear(0);
+        for (const uint8_t byte : state.charset()) {
+            QCOMPARE(byte, uint8_t { 0U });
+        }
+        state.undo();
+        QCOMPARE(state.charset(), seeded);
+        state.redo();
+        for (const uint8_t byte : state.charset()) {
+            QCOMPARE(byte, uint8_t { 0U });
+        }
+    }
+
+    // 4. Formulaic Text Hi-Res 32x32 overflow (1,024 cells > 256 active chars):
+    //    verifies CaptureTileBuffer() zero-initialization across Paint, Rotate, and Clear + undo/redo.
+    {
+        State state;
+        QVERIFY(state.setTilePropertiesDirect(State::TileProperties { QSize(32, 32), 1, State::TILE_LAYOUT_FORMULA, 0 }));
+        State::CharsetBuffer seeded(static_cast<size_t>(State::CHAR_BUFFER_SIZE), uint8_t { 0U });
+        for (size_t i = 0U; i < seeded.size(); ++i) {
+            seeded[i] = static_cast<uint8_t>((i * 31U + 5U) & 0xFFU);
+        }
+        state.setCharsetBytes(seeded.data(), seeded.size());
+        state.clearUndoStack();
+
+        // PaintTileCommand on valid top-left cell (0, 0) + undo/redo.
+        state.tilePaint(0, QPoint(0, 0), State::PEN_FOREGROUND, false);
+        const State::CharsetBuffer afterPaint = state.charset();
+        QCOMPARE(static_cast<uint8_t>(afterPaint[0U] & 0x80U), uint8_t { 0x80U });
+        state.undo();
+        QCOMPARE(state.charset(), seeded);
+        state.redo();
+        QCOMPARE(state.charset(), afterPaint);
+        state.undo();
+        QCOMPARE(state.charset(), seeded);
+
+        // RotateTileCommand on 32x32 Formulaic Text tile (cells 256..1023 return -1) + undo/redo.
+        QVERIFY(state.canRotateTile(0));
+        state.tileRotate(0);
+        const State::CharsetBuffer afterRotate = state.charset();
+        state.undo();
+        QCOMPARE(state.charset(), seeded);
+        state.redo();
+        QCOMPARE(state.charset(), afterRotate);
+        state.undo();
+        QCOMPARE(state.charset(), seeded);
+
+        // ClearTileCommand zeroes all 2,048 active charset bytes and undo restores exact seeded snapshot.
+        state.tileClear(0);
+        for (const uint8_t byte : state.charset()) {
+            QCOMPARE(byte, uint8_t { 0U });
+        }
+        state.undo();
+        QCOMPARE(state.charset(), seeded);
+        state.redo();
+        for (const uint8_t byte : state.charset()) {
+            QCOMPARE(byte, uint8_t { 0U });
+        }
+    }
+}
+
+void TestStateAndCommands::testFormulaicOverflowTileShiftUndoRedo()
+{
+    // Build a deterministic non-periodic 2 KiB charset where every byte has asymmetric
+    // high/low bits so single-bit, 2-bit, and vertical byte shifts always mutate the buffer.
+    State::CharsetBuffer seeded(static_cast<size_t>(State::CHAR_BUFFER_SIZE), uint8_t { 0U });
+    for (size_t i = 0U; i < seeded.size(); ++i) {
+        seeded[i] = static_cast<uint8_t>(((i * 53U + 19U) ^ (i >> 3U)) & 0xFFU);
+    }
+    // Ensure partial row 14 cells in 18x15 (chars 252..255) have opposite MSB/LSB bits
+    // so horizontal wrap-around unambiguously distinguishes cross-cell vs self wrap,
+    // and scanline 1 of char 255 has MSB=1, LSB=1 to test single-cell wrap in 17x16.
+    seeded[252U * 8U + 0U] = 0x80U;
+    seeded[255U * 8U + 0U] = 0x03U;
+    seeded[255U * 8U + 1U] = 0x81U;
+
+    auto verifyAllFourShiftsLossless = [&](const QSize& tile_size, bool multicolor) {
+        State state;
+        QVERIFY(state.setTilePropertiesDirect(
+            State::TileProperties { tile_size, 1, State::TILE_LAYOUT_FORMULA, 0 }));
+        if (multicolor) {
+            state.setMulticolorModeDirect(true);
+            state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
+            state.setPenColorDirect(State::PEN_FOREGROUND, 12U);
+            QVERIFY(state.shouldBeDisplayedInMulticolor2(0));
+        } else {
+            state.setMulticolorModeDirect(false);
+            QVERIFY(!state.shouldBeDisplayedInMulticolor2(0));
+        }
+        state.setCharsetBytes(seeded.data(), seeded.size());
+        state.clearUndoStack();
+
+        auto checkDirection = [&](auto shift_fn) {
+            shift_fn(state);
+            const State::CharsetBuffer after_shift = state.charset();
+            QVERIFY(after_shift != seeded);
+
+            state.undo();
+            QCOMPARE(state.charset(), seeded);
+
+            state.redo();
+            QCOMPARE(state.charset(), after_shift);
+
+            state.undo();
+            QCOMPARE(state.charset(), seeded);
+        };
+
+        checkDirection([](State& target) { target.tileShiftLeft(0); });
+        checkDirection([](State& target) { target.tileShiftRight(0); });
+        checkDirection([](State& target) { target.tileShiftUp(0); });
+        checkDirection([](State& target) { target.tileShiftDown(0); });
+    };
+
+    // (1) 17x16 Formulaic Text Hi-Res: 17 * 15 = 255, so row 15 has a single valid cell (0, 15) == char 255
+    //     and columns 1..16 have 15 valid cells (y = 0..14) while column 0 has 16 valid cells (y = 0..15).
+    verifyAllFourShiftsLossless(QSize(17, 16), false);
+    {
+        State state;
+        QVERIFY(state.setTilePropertiesDirect(
+            State::TileProperties { QSize(17, 16), 1, State::TILE_LAYOUT_FORMULA, 0 }));
+        state.setCharsetBytes(seeded.data(), seeded.size());
+        state.clearUndoStack();
+
+        // Single-cell row 15 (char 255, scanline 1 == 0x81): ShiftLeft rotates cyclically -> 0x03.
+        state.tileShiftLeft(0);
+        QCOMPARE(state.charset()[255U * 8U + 1U], uint8_t { 0x03U });
+        state.undo();
+        QCOMPARE(state.charset(), seeded);
+
+        // Single-cell row 15 (char 255, scanline 1 == 0x81): ShiftRight rotates cyclically -> 0xC0.
+        state.tileShiftRight(0);
+        QCOMPARE(state.charset()[255U * 8U + 1U], uint8_t { 0xC0U });
+        state.undo();
+        QCOMPARE(state.charset(), seeded);
+
+        // Column 1 has valid cells y = 0..14 (chars 1, 18, ..., 239): ShiftUp wraps char 1 top -> char 239 bottom.
+        state.tileShiftUp(0);
+        QCOMPARE(state.charset()[239U * 8U + 7U], seeded[1U * 8U + 0U]);
+        QCOMPARE(state.charset()[255U * 8U + 7U], seeded[0U * 8U + 0U]);
+        state.undo();
+        QCOMPARE(state.charset(), seeded);
+
+        // ShiftDown wraps char 239 bottom -> char 1 top, and char 255 bottom -> char 0 top.
+        state.tileShiftDown(0);
+        QCOMPARE(state.charset()[1U * 8U + 0U], seeded[239U * 8U + 7U]);
+        QCOMPARE(state.charset()[0U * 8U + 0U], seeded[255U * 8U + 7U]);
+        state.undo();
+        QCOMPARE(state.charset(), seeded);
+    }
+
+    // (2) 18x15 Formulaic Text (Hi-Res & Multicolor): 18 * 14 = 252, so row 14 has 4 valid cells
+    //     (chars 252..255) and 14 invalid cells; horizontal shifts must wrap across chars 252..255.
+    verifyAllFourShiftsLossless(QSize(18, 15), false);
+    verifyAllFourShiftsLossless(QSize(18, 15), true);
+    {
+        State state;
+        QVERIFY(state.setTilePropertiesDirect(
+            State::TileProperties { QSize(18, 15), 1, State::TILE_LAYOUT_FORMULA, 0 }));
+        state.setCharsetBytes(seeded.data(), seeded.size());
+        state.clearUndoStack();
+
+        // Row 14, scanline 0: char 252 == 0x80 (MSB=1, LSB=0), char 255 == 0x03 (MSB=0, LSB=1).
+        // ShiftLeft wraps char 252's MSB into char 255's LSB: (0x03 << 1) | 1 == 0x07.
+        state.tileShiftLeft(0);
+        QCOMPARE(state.charset()[255U * 8U + 0U], uint8_t { 0x07U });
+        state.undo();
+        QCOMPARE(state.charset(), seeded);
+
+        // ShiftRight wraps char 255's LSB into char 252's MSB: (0x80 >> 1) | 0x80 == 0xC0.
+        state.tileShiftRight(0);
+        QCOMPARE(state.charset()[252U * 8U + 0U], uint8_t { 0xC0U });
+        state.undo();
+        QCOMPARE(state.charset(), seeded);
+    }
+
+    // (3) 32x32 Formulaic Text Hi-Res: rows 0..7 are full valid rows, rows 8..31 are completely empty,
+    //     and every column x has 8 valid cells y = 0..7 (chars x .. 224 + x).
+    verifyAllFourShiftsLossless(QSize(32, 32), false);
+    {
+        State state;
+        QVERIFY(state.setTilePropertiesDirect(
+            State::TileProperties { QSize(32, 32), 1, State::TILE_LAYOUT_FORMULA, 0 }));
+        state.setCharsetBytes(seeded.data(), seeded.size());
+        state.clearUndoStack();
+
+        state.tileShiftUp(0);
+        for (int col = 0; col < 32; ++col) {
+            const size_t top_char = static_cast<size_t>(col);
+            const size_t bottom_char = static_cast<size_t>(7 * 32 + col);
+            QCOMPARE(state.charset()[bottom_char * 8U + 7U], seeded[top_char * 8U + 0U]);
+        }
+        state.undo();
+        QCOMPARE(state.charset(), seeded);
+
+        state.tileShiftDown(0);
+        for (int col = 0; col < 32; ++col) {
+            const size_t top_char = static_cast<size_t>(col);
+            const size_t bottom_char = static_cast<size_t>(7 * 32 + col);
+            QCOMPARE(state.charset()[top_char * 8U + 0U], seeded[bottom_char * 8U + 7U]);
+        }
+        state.undo();
+        QCOMPARE(state.charset(), seeded);
+    }
+}
+
+void TestStateAndCommands::testEcmHasAliasedSubCharsAbove8x8()
+{
+    // 1. ECM + Formulaic interleaved == 1: 8x8 (64 chars) is non-aliased; 9x8 (72) and 10x10 (100) alias!
+    {
+        State state;
+        state.setCharacterModeDirect(State::CHARACTER_MODE_EXTENDED_COLOR);
+        QVERIFY(state.setTilePropertiesDirect(State::TileProperties { QSize(8, 8), 1, State::TILE_LAYOUT_FORMULA, 0 }));
+        QVERIFY(!state.hasAliasedSubChars(0));
+        QVERIFY(state.canRotateTile(0));
+
+        QVERIFY(state.setTilePropertiesDirect(State::TileProperties { QSize(9, 8), 1, State::TILE_LAYOUT_FORMULA, 0 }));
+        QVERIFY(state.hasAliasedSubChars(0));
+        QVERIFY(!state.canRotateTile(0));
+
+        QVERIFY(state.setTilePropertiesDirect(State::TileProperties { QSize(10, 10), 1, State::TILE_LAYOUT_FORMULA, 0 }));
+        QVERIFY(state.hasAliasedSubChars(0));
+        QVERIFY(!state.canRotateTile(0));
+
+        // Char 0 and char 64 alias physical glyph slot 0; tileInvert must invert slot 0 ONCE (not twice!).
+        State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(256);
+        std::fill_n(charset.data(), 8U, uint8_t { 0xAAU });
+        state.setCharsetBytes(charset.data(), charset.size());
+        state.clearUndoStack();
+
+        state.tileInvert(0);
+        for (size_t row = 0U; row < 8U; ++row) {
+            QCOMPARE(state.charset()[row], uint8_t { 0x55U });
+        }
+        state.undo();
+        for (size_t row = 0U; row < 8U; ++row) {
+            QCOMPARE(state.charset()[row], uint8_t { 0xAAU });
+        }
+        state.redo();
+        for (size_t row = 0U; row < 8U; ++row) {
+            QCOMPARE(state.charset()[row], uint8_t { 0x55U });
+        }
+    }
+
+    // 2. Contrast: 10x10 Formulaic Hi-Res has 256 unique physical glyphs, so 100 chars never alias.
+    {
+        State hiresState;
+        hiresState.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        QVERIFY(hiresState.setTilePropertiesDirect(State::TileProperties { QSize(10, 10), 1, State::TILE_LAYOUT_FORMULA, 0 }));
+        QVERIFY(!hiresState.hasAliasedSubChars(0));
+        QVERIFY(hiresState.canRotateTile(0));
+    }
+}
+
+void TestStateAndCommands::testTileAtlasCacheMemoryCapsAndNoAllocSync()
+{
+    QCOMPARE(TileAtlasCache::kMaxAtlasPixels, 16ULL * 1024ULL * 1024ULL);
+    QCOMPARE(TileAtlasCache::kMaxColorLayerPixels, 4ULL * 1024ULL * 1024ULL);
+
+    const int savedPalette = Palette::activePalette();
+    Palette::setActivePalette(0);
+
+    auto configureArbitraryState = [](
+                                       State& state,
+                                       State::CharacterMode mode,
+                                       int tile_width,
+                                       int tile_height,
+                                       int tile_count) {
+        const int char_count = State::isBitmapMode(mode) ? 16 : 256;
+        State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(char_count);
+        std::fill_n(charset.data(), 8U, uint8_t { 0xFFU });
+        State::TileColorsBuffer tile_colors = State::makeDefaultTileColorsBuffer(
+            State::isBitmapMode(mode) ? tile_count : State::TILE_COLORS_BUFFER_SIZE);
+        std::vector<uint16_t> tile_table(
+            static_cast<size_t>(tile_count) * static_cast<size_t>(tile_width * tile_height),
+            uint16_t { 0U });
+        State::TileScreenColorsBuffer tile_screen_colors;
+        std::vector<State::ScreenColorMapBuffer> screen_maps;
+        if (State::isBitmapMode(mode)) {
+            tile_screen_colors = State::makeDefaultTileScreenColorsBuffer(tile_count);
+            screen_maps.emplace_back(1U, State::kDefaultScreenColor);
+        }
+        return state.assignImportedBuffers(
+            charset,
+            tile_colors,
+            QSize(1, 1),
+            { State::MapBuffer { 0U } },
+            { },
+            State::TileProperties { QSize(tile_width, tile_height), 1, State::TILE_LAYOUT_ARBITRARY, tile_count },
+            std::move(tile_table),
+            mode,
+            std::move(tile_screen_colors),
+            std::move(screen_maps));
+    };
+
+    TileAtlasCache cache;
+    State state;
+
+    // (1) Exact 16 MiB color-layer boundary: 64 tiles of 32x32 -> 4096x1024 = 4M px (both caps pass).
+    QVERIFY(configureArbitraryState(state, State::CHARACTER_MODE_HIRES, 32, 32, 64));
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+    QVERIFY(TileAtlasCache::canCacheAtlas(state, false));
+    QVERIFY(TileAtlasCache::canCacheAtlas(state, true));
+    cache.sync(state);
+    QVERIFY(!cache.atlasImage().isNull());
+    QCOMPARE(cache.atlasImage().size(), QSize(4096, 1024));
+    QCOMPARE(cache.lastSyncedTileCount(), 64);
+
+    const QImage& layer64 = cache.atlasImageForColor(state, 2);
+    QVERIFY(!layer64.isNull());
+    QCOMPARE(layer64.size(), QSize(4096, 1024));
+    QVERIFY(cache.isColorLayerInitialized(2));
+
+    // (2) Just over 16 MiB color-layer cap (65 tiles of 32x32 -> 4096x1280 = 5M px):
+    //     atlasImageForColor() clears color layers and returns null WITHOUT rebuilding base _atlas.
+    QVERIFY(configureArbitraryState(state, State::CHARACTER_MODE_HIRES, 32, 32, 65));
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+    QVERIFY(TileAtlasCache::canCacheAtlas(state, false));
+    QVERIFY(!TileAtlasCache::canCacheAtlas(state, true));
+    const QImage& layer65 = cache.atlasImageForColor(state, 2);
+    QVERIFY(layer65.isNull());
+    QVERIFY(!cache.isColorLayerInitialized(2));
+    // Base _atlas was NOT rebuilt by atlasImageForColor() (still 4096x1024 from step 1).
+    QCOMPARE(cache.atlasImage().size(), QSize(4096, 1024));
+    QCOMPARE(cache.lastSyncedTileCount(), 64);
+
+    // Explicit sync() builds the 20 MiB base _atlas cleanly.
+    cache.sync(state);
+    QCOMPARE(cache.atlasImage().size(), QSize(4096, 1280));
+    QCOMPARE(cache.lastSyncedTileCount(), 65);
+
+    // (2b) Growing from 64 to 65 tiles of 32x32 in Text PER_CHAR and calling sync() directly
+    //      (without calling atlasImageForColor()) must immediately release stale _colorLayers.
+    QVERIFY(configureArbitraryState(state, State::CHARACTER_MODE_HIRES, 32, 32, 64));
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+    cache.sync(state);
+    QVERIFY(!cache.atlasImageForColor(state, 2).isNull());
+    QVERIFY(cache.isColorLayerInitialized(2));
+
+    QVERIFY(configureArbitraryState(state, State::CHARACTER_MODE_HIRES, 32, 32, 65));
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+    QVERIFY(TileAtlasCache::canCacheAtlas(state, false));
+    QVERIFY(!TileAtlasCache::canCacheAtlas(state, true));
+    cache.sync(state);
+    QVERIFY(!cache.isColorLayerInitialized(2));
+    QCOMPARE(cache.atlasImage().size(), QSize(4096, 1280));
+    QCOMPARE(cache.lastSyncedTileCount(), 65);
+
+    // (2c) Public clearColorLayers() releases only color layers while preserving base _atlas;
+    //      public clear() releases both base _atlas and color layers and marks all tiles dirty.
+    QVERIFY(configureArbitraryState(state, State::CHARACTER_MODE_HIRES, 32, 32, 64));
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+    cache.sync(state);
+    QVERIFY(!cache.atlasImageForColor(state, 2).isNull());
+    QVERIFY(cache.isColorLayerInitialized(2));
+
+    cache.clearColorLayers();
+    QVERIFY(!cache.isColorLayerInitialized(2));
+    QVERIFY(!cache.atlasImage().isNull());
+
+    QVERIFY(!cache.atlasImageForColor(state, 2).isNull());
+    QVERIFY(cache.isColorLayerInitialized(2));
+    cache.clear();
+    QVERIFY(!cache.isColorLayerInitialized(2));
+    QVERIFY(cache.atlasImage().isNull());
+    QVERIFY(cache.isTileDirty(0));
+    QCOMPARE(cache.lastSyncedTileCount(), 0);
+
+    // (3) Exact 64 MiB base-atlas boundary: 256 tiles of 32x32 -> 4096x4096 = 16M px.
+    QVERIFY(configureArbitraryState(state, State::CHARACTER_MODE_HIRES, 32, 32, 256));
+    QVERIFY(TileAtlasCache::canCacheAtlas(state, false));
+    QVERIFY(!TileAtlasCache::canCacheAtlas(state, true));
+
+    // (4) Over 64 MiB base-atlas cap: 257 tiles (72 MiB), 1,024 Text PER_CHAR tiles (256 MiB),
+    //     and 4,096 Bitmap tiles (1 GiB) must release _atlas and complete without allocating.
+    QVERIFY(configureArbitraryState(state, State::CHARACTER_MODE_HIRES, 32, 32, 257));
+    QVERIFY(!TileAtlasCache::canCacheAtlas(state, false));
+    QVERIFY(!TileAtlasCache::canCacheAtlas(state, true));
+    cache.sync(state);
+    QVERIFY(cache.atlasImage().isNull());
+    QCOMPARE(cache.lastSyncedTileCount(), 0);
+    QVERIFY(!cache.isTileDirty(0));
+    QVERIFY(cache.atlasImageForColor(state, 5).isNull());
+
+    QVERIFY(configureArbitraryState(state, State::CHARACTER_MODE_HIRES, 32, 32, 1024));
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+    QVERIFY(!TileAtlasCache::canCacheAtlas(state, false));
+    QVERIFY(!TileAtlasCache::canCacheAtlas(state, true));
+    cache.sync(state);
+    QVERIFY(cache.atlasImage().isNull());
+    QCOMPARE(cache.lastSyncedTileCount(), 0);
+    QVERIFY(cache.atlasImageForColor(state, 5).isNull());
+
+    QVERIFY(configureArbitraryState(state, State::CHARACTER_MODE_BITMAP_HIRES, 32, 32, 4096));
+    QVERIFY(!TileAtlasCache::canCacheAtlas(state, false));
+    QVERIFY(!TileAtlasCache::canCacheAtlas(state, true));
+    cache.sync(state);
+    QVERIFY(cache.atlasImage().isNull());
+    QCOMPARE(cache.lastSyncedTileCount(), 0);
+    QVERIFY(!cache.isTileDirty(0));
+    QVERIFY(cache.atlasImageForColor(state, 5).isNull());
+
+    // (5) Shrinking back to 2x2 (4 tiles) resumes normal atlas caching and reverse-index
+    //     sibling invalidation on next sync().
+    QVERIFY(configureArbitraryState(state, State::CHARACTER_MODE_HIRES, 2, 2, 4));
+    QVERIFY(TileAtlasCache::canCacheAtlas(state, false));
+    QVERIFY(TileAtlasCache::canCacheAtlas(state, true));
+    cache.sync(state);
+    QVERIFY(!cache.atlasImage().isNull());
+    QCOMPARE(cache.lastSyncedTileCount(), 4);
+    cache.markTileDirty(0);
+    cache.sync(state);
+    QCOMPARE(cache.lastSyncedTileCount(), 4);
+    cache.markTilesDirtyForChars(0, 1, state);
+    cache.sync(state);
+    QCOMPARE(cache.lastSyncedTileCount(), 4);
+
+    // (6) rasterizeTile() clears Formulaic overflow sub-cells (char_index < 0) with background_rgb
+    //     rather than leaking stale foreground pixels from a reused atlas buffer.
+    {
+        State overflowState;
+        TileAtlasCache overflowCache;
+        QVERIFY(configureArbitraryState(overflowState, State::CHARACTER_MODE_HIRES, 17, 16, 1));
+        overflowState.setPenColorDirect(State::PEN_BACKGROUND, 6U);
+        overflowState.setPenColorDirect(State::PEN_FOREGROUND, 1U);
+        overflowCache.sync(overflowState);
+        QVERIFY(!overflowCache.atlasImage().isNull());
+        const QSize reusedSize = overflowCache.atlasImage().size();
+
+        // In Arbitrary mode, sub-cell (16, 15) references char 0 (all 0xFF = foreground color 1).
+        const QRgb fgRgb = qPremultiply(Palette::getColor(1).rgba());
+        const QRgb bg6Rgb = qPremultiply(Palette::getColor(6).rgba());
+        const QRgb bg2Rgb = qPremultiply(Palette::getColor(2).rgba());
+        QCOMPARE(overflowCache.atlasImage().pixel(16 * 8 + 4, 15 * 8 + 4), fgRgb);
+
+        // Switch to Formulaic 17x16 (same atlas dimensions -> buffer reused in place!):
+        // sub-cells 0..255 are valid, while sub-cells 256..271 (including (16, 15)) return -1.
+        QVERIFY(overflowState.setTilePropertiesDirect(
+            State::TileProperties { QSize(17, 16), 1, State::TILE_LAYOUT_FORMULA, 0 }));
+        State::CharsetBuffer fullChars(static_cast<size_t>(State::CHAR_BUFFER_SIZE), uint8_t { 0xFFU });
+        overflowState.setCharsetBytes(fullChars.data(), fullChars.size());
+        overflowCache.sync(overflowState);
+        QCOMPARE(overflowCache.atlasImage().size(), reusedSize);
+        QCOMPARE(overflowCache.atlasImage().pixel(4, 4), fgRgb);
+        QCOMPARE(overflowCache.atlasImage().pixel(16 * 8 + 4, 15 * 8 + 4), bg6Rgb);
+
+        // Mutating background pen to color 2 and re-syncing must update overflow cells cleanly.
+        overflowState.setPenColorDirect(State::PEN_BACKGROUND, 2U);
+        overflowCache.sync(overflowState);
+        QCOMPARE(overflowCache.atlasImage().pixel(4, 4), fgRgb);
+        QCOMPARE(overflowCache.atlasImage().pixel(16 * 8 + 4, 15 * 8 + 4), bg2Rgb);
+    }
+
+    Palette::setActivePalette(savedPalette);
+}
+
+void TestStateAndCommands::testDocumentImageRenderer64BitOverflowGuard()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    // (1) 4096x4096 map with 32x32 tiles -> 1,048,576 x 1,048,576 px (overflows 32-bit int):
+    //     renderMap() returns null QImage and exportPNG() returns ErrorCode::InvalidDimensions.
+    {
+        State state;
+        QVERIFY(state.setTilePropertiesDirect(
+            State::TileProperties { QSize(32, 32), 1, State::TILE_LAYOUT_ARBITRARY, 1 }));
+        QVERIFY(state.replaceMap(QSize(4096, 4096), State::MapBuffer(4096U * 4096U, uint16_t { 0U })));
+
+        const QImage overflowMap = DocumentImageRenderer::renderMap(state, false);
+        QVERIFY(overflowMap.isNull());
+
+        const QString pngPath = tempDir.filePath(QStringLiteral("huge_map.png"));
+        const vchar64::Result<void> pngRes = state.exportPNG(
+            pngPath,
+            /*exportTileset=*/false,
+            /*exportMap=*/true,
+            /*transparentBackground=*/false,
+            /*exportAllMaps=*/false);
+        QVERIFY(!pngRes.isOk());
+        QCOMPARE(pngRes.error().code, vchar64::ErrorCode::InvalidDimensions);
+    }
+
+    // (2) 40x40 map with 32x32 tiles -> 10,240 x 10,240 x 4 = 400 MiB > 256 MiB cap: returns null.
+    {
+        State state;
+        QVERIFY(state.setTilePropertiesDirect(
+            State::TileProperties { QSize(32, 32), 1, State::TILE_LAYOUT_ARBITRARY, 1 }));
+        QVERIFY(state.replaceMap(QSize(40, 40), State::MapBuffer(40U * 40U, uint16_t { 0U })));
+        QVERIFY(DocumentImageRenderer::renderMap(state, false).isNull());
+    }
+
+    // (3) renderTileset() on 4,096 tiles (1 GiB) and 1,025 tiles (256.25 MiB) of 32x32: returns null.
+    auto configureBitmapTilesState = [](State& target, int tile_count) {
+        return target.assignImportedBuffers(
+            State::makeDefaultCharsetBuffer(1),
+            State::makeDefaultTileColorsBuffer(tile_count),
+            QSize(1, 1),
+            { State::MapBuffer { 0U } },
+            { },
+            State::TileProperties { QSize(32, 32), 1, State::TILE_LAYOUT_ARBITRARY, tile_count },
+            std::vector<uint16_t>(static_cast<size_t>(tile_count) * 1024U, uint16_t { 0U }),
+            State::CHARACTER_MODE_BITMAP_HIRES,
+            State::makeDefaultTileScreenColorsBuffer(tile_count),
+            { State::ScreenColorMapBuffer(1U, State::kDefaultScreenColor) });
+    };
+
+    {
+        State state4096;
+        QVERIFY(configureBitmapTilesState(state4096, 4096));
+        QVERIFY(DocumentImageRenderer::renderTileset(state4096, false).isNull());
+
+        State state1025;
+        QVERIFY(configureBitmapTilesState(state1025, 1025));
+        QVERIFY(DocumentImageRenderer::renderTileset(state1025, false).isNull());
+    }
+
+    // (4) Under cap: 64 tiles of 32x32 -> 256 x 16,384 (16 MiB) succeeds cleanly.
+    {
+        State state64;
+        QVERIFY(configureBitmapTilesState(state64, 64));
+        const QImage tilesetImg = DocumentImageRenderer::renderTileset(state64, false);
+        QVERIFY(!tilesetImg.isNull());
+        QCOMPARE(tilesetImg.size(), QSize(256, 16384));
+    }
 }
 
 QTEST_GUILESS_MAIN(TestStateAndCommands)

@@ -26,6 +26,7 @@ limitations under the License.
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 
 #include <QColor>
 #include <QPoint>
@@ -36,6 +37,21 @@ limitations under the License.
 #include "state.h"
 
 namespace {
+
+// Hard 256 MiB memory ceiling for headless PNG rasterization (renderTileset and renderMap).
+constexpr uint64_t kMaxRenderedImageBytes = 256ULL * 1024ULL * 1024ULL;
+
+// Checks ARGB32 image dimensions in 64-bit division form to prevent 32-bit int
+// overflow and enforce the 256 MiB headless render cap.
+[[nodiscard]] bool IsWithinImageBudget(uint64_t width_px, uint64_t height_px) noexcept
+{
+    const uint64_t max_int = static_cast<uint64_t>(std::numeric_limits<int>::max());
+    if (width_px == 0ULL || height_px == 0ULL
+        || width_px > max_int || height_px > max_int) {
+        return false;
+    }
+    return (width_px * 4ULL) <= (kMaxRenderedImageBytes / height_px);
+}
 
 // Returns the straight ARGB32 fill color for pen 00 (transparent black or the state background).
 [[nodiscard]] QRgb ResolveBackgroundRgb(const State& state, bool transparent_background)
@@ -187,6 +203,9 @@ QImage DocumentImageRenderer::renderCharset(const State& state, bool transparent
     const int rows = std::max(1, (active_chars + kColumns - 1) / kColumns);
 
     QImage image(kColumns * 8, rows * 8, QImage::Format_ARGB32);
+    if (image.isNull()) {
+        return QImage { };
+    }
     image.fill(ResolveBackgroundRgb(state, transparent_background));
 
     for (int char_index = 0; char_index < active_chars; ++char_index) {
@@ -209,7 +228,23 @@ QImage DocumentImageRenderer::renderTileset(const State& state, bool transparent
     const int max_tiles = std::max(1, state.maxTiles());
     const int tile_rows = std::max(1, (max_tiles + tile_columns - 1) / tile_columns);
 
-    QImage image(tile_columns * tile_width * 8, tile_rows * tile_height * 8, QImage::Format_ARGB32);
+    const uint64_t width_u64 = static_cast<uint64_t>(tile_columns)
+        * static_cast<uint64_t>(tile_width)
+        * 8ULL;
+    const uint64_t height_u64 = static_cast<uint64_t>(tile_rows)
+        * static_cast<uint64_t>(tile_height)
+        * 8ULL;
+    if (!IsWithinImageBudget(width_u64, height_u64)) {
+        return QImage { };
+    }
+
+    QImage image(
+        static_cast<int>(width_u64),
+        static_cast<int>(height_u64),
+        QImage::Format_ARGB32);
+    if (image.isNull()) {
+        return QImage { };
+    }
     image.fill(ResolveBackgroundRgb(state, transparent_background));
 
     for (int tile_index = 0; tile_index < max_tiles; ++tile_index) {
@@ -240,7 +275,21 @@ QImage DocumentImageRenderer::renderMap(const State& state, int map_index, bool 
     const int tile_pixel_width = tile_width * 8;
     const int tile_pixel_height = tile_height * 8;
 
-    QImage image(map_width * tile_pixel_width, map_height * tile_pixel_height, QImage::Format_ARGB32);
+    const uint64_t width_u64 = static_cast<uint64_t>(map_width)
+        * static_cast<uint64_t>(tile_pixel_width);
+    const uint64_t height_u64 = static_cast<uint64_t>(map_height)
+        * static_cast<uint64_t>(tile_pixel_height);
+    if (!IsWithinImageBudget(width_u64, height_u64)) {
+        return QImage { };
+    }
+
+    QImage image(
+        static_cast<int>(width_u64),
+        static_cast<int>(height_u64),
+        QImage::Format_ARGB32);
+    if (image.isNull()) {
+        return QImage { };
+    }
     image.fill(ResolveBackgroundRgb(state, transparent_background));
 
     const int clamped_map_index = std::clamp(map_index, 0, state.getMapCount() - 1);

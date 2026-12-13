@@ -167,10 +167,12 @@ public:
     /** @brief Default packed VIC-II Screen RAM byte (`(VmxHi << 4) | VmxLo`: white `1` on black `0`). */
     static constexpr uint8_t kDefaultScreenColor = 0x10U;
 
-    /** @brief Maximum tile width in 8x8 characters (`8`). */
-    static constexpr int MAX_TILE_WIDTH = 8;
-    /** @brief Maximum tile height in 8x8 characters (`8`). */
-    static constexpr int MAX_TILE_HEIGHT = 8;
+    /** @brief Maximum tile width in 8x8 characters (`32`). */
+    static constexpr int MAX_TILE_WIDTH = 32;
+    /** @brief Maximum tile height in 8x8 characters (`32`). */
+    static constexpr int MAX_TILE_HEIGHT = 32;
+    /** @brief Maximum sub-character area of a single tile (`32 * 32 = 1,024`). */
+    static constexpr int kMaxTileArea = MAX_TILE_WIDTH * MAX_TILE_HEIGHT;
     /** @brief Maximum Formulaic character interleave stride (`255`, bounded by `VChar64Header::char_interleaved`). */
     static constexpr int kMaxInterleaved = 255;
 
@@ -298,7 +300,7 @@ public:
     };
 
     /**
-     * @brief Multi-character tile dimensions (`1..8 x 1..8`), interleave stride, and layout mode.
+     * @brief Multi-character tile dimensions (`1..32 x 1..32`), interleave stride, and layout mode.
      *
      * In `TILE_LAYOUT_FORMULA`, when `interleaved == 1`, a tile's `W * H` constituent
      * characters occupy contiguous indices `[tileIdx * W * H .. + W * H - 1]`; when

@@ -30,7 +30,6 @@ limitations under the License.
 #include "commands.h"
 
 #include <algorithm>
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <utility>
@@ -274,6 +273,24 @@ void MergeBeforePatch(
     before.screenColorCells = std::move(merged_screen_cells);
 }
 
+// Lazily allocates and zero-fills `out_buffer` to `W * H * 8` bytes before
+// capturing `tile_index`. Zero-filling prevents uninitialized tail reads on
+// Formulaic tiles whose area exceeds `activeCharCount()`.
+void CaptureTileBuffer(
+    const State& state,
+    int tile_index,
+    std::vector<uint8_t>& out_buffer)
+{
+    const State::TileProperties props = state.tileProperties();
+    const int tile_width = std::clamp(props.size.width(), 1, State::MAX_TILE_WIDTH);
+    const int tile_height = std::clamp(props.size.height(), 1, State::MAX_TILE_HEIGHT);
+    const size_t required_bytes = static_cast<size_t>(tile_width)
+        * static_cast<size_t>(tile_height)
+        * 8U;
+    out_buffer.assign(required_bytes, uint8_t { 0U });
+    state.copyTileFromIndex(tile_index, out_buffer.data(), static_cast<int>(out_buffer.size()));
+}
+
 } // namespace
 
 PaintTileCommand::PaintTileCommand(
@@ -295,7 +312,7 @@ PaintTileCommand::PaintTileCommand(
 
 void PaintTileCommand::undo()
 {
-    if (_captured) {
+    if (_captured && !_buffer.empty()) {
         _state->copyTileToIndex(_tileIndex, _buffer.data(), static_cast<int>(_buffer.size()));
     }
 }
@@ -303,7 +320,7 @@ void PaintTileCommand::undo()
 void PaintTileCommand::redo()
 {
     if (!_captured && _state->isValidTileIndex(_tileIndex)) {
-        _state->copyTileFromIndex(_tileIndex, _buffer.data(), static_cast<int>(_buffer.size()));
+        CaptureTileBuffer(*_state, _tileIndex, _buffer);
         _captured = true;
     }
 
@@ -680,7 +697,7 @@ RotateTileCommand::RotateTileCommand(State* state, int tile_index, QUndoCommand*
 
 void RotateTileCommand::undo()
 {
-    if (_captured) {
+    if (_captured && !_buffer.empty()) {
         _state->copyTileToIndex(_tileIndex, _buffer.data(), static_cast<int>(_buffer.size()));
     }
 }
@@ -691,7 +708,7 @@ void RotateTileCommand::redo()
         return;
     }
     if (!_captured) {
-        _state->copyTileFromIndex(_tileIndex, _buffer.data(), static_cast<int>(_buffer.size()));
+        CaptureTileBuffer(*_state, _tileIndex, _buffer);
         _captured = true;
     }
     _state->_tileRotate(_tileIndex);
@@ -730,7 +747,7 @@ void ClearTileCommand::undo()
     }
     if (_wasArbitrary) {
         _state->_setTileTableRow(_tileIndex, _oldTileRow);
-    } else {
+    } else if (!_buffer.empty()) {
         _state->copyTileToIndex(_tileIndex, _buffer.data(), static_cast<int>(_buffer.size()));
     }
 }
@@ -753,7 +770,7 @@ void ClearTileCommand::redo()
                 }
             }
         } else {
-            _state->copyTileFromIndex(_tileIndex, _buffer.data(), static_cast<int>(_buffer.size()));
+            CaptureTileBuffer(*_state, _tileIndex, _buffer);
         }
         _captured = true;
     }

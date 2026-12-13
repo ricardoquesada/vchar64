@@ -28,6 +28,33 @@ limitations under the License.
 
 #include "palette.h"
 
+// Checks the contiguous tile-sheet pixel count in 64-bit division form to prevent
+// integer overflow while enforcing the 64 MiB base-atlas and 16 MiB color-layer caps.
+bool TileAtlasCache::canCacheAtlas(const State& state, bool for_color_layer) noexcept
+{
+    const State::TileProperties tile_props = state.getTileProperties();
+    const int tile_width = std::clamp(tile_props.size.width(), 1, State::MAX_TILE_WIDTH);
+    const int tile_height = std::clamp(tile_props.size.height(), 1, State::MAX_TILE_HEIGHT);
+    const int max_tiles = std::clamp(state.maxTiles(), 1, kMaxTiles);
+    const int columns = (max_tiles > 1024) ? 64 : ((max_tiles > 256) ? 32 : 16);
+    const int sheet_rows = std::max(1, (max_tiles + columns - 1) / columns);
+
+    const uint64_t width_px = static_cast<uint64_t>(columns)
+        * static_cast<uint64_t>(tile_width)
+        * 8ULL;
+    const uint64_t height_px = static_cast<uint64_t>(sheet_rows)
+        * static_cast<uint64_t>(tile_height)
+        * 8ULL;
+    if (width_px == 0ULL || height_px == 0ULL) {
+        return false;
+    }
+
+    const uint64_t limit_px = for_color_layer
+        ? static_cast<uint64_t>(kMaxColorLayerPixels)
+        : static_cast<uint64_t>(kMaxAtlasPixels);
+    return width_px <= (limit_px / height_px);
+}
+
 void TileAtlasCache::markTileDirty(int tile_index) noexcept
 {
     if (tile_index >= 0 && tile_index < kMaxTiles) {
@@ -57,7 +84,7 @@ void TileAtlasCache::markTilesDirtyForChars(int first_char, int char_count, cons
         markAllDirty();
         return;
     }
-    if (char_count <= 0) {
+    if (char_count <= 0 || !canCacheAtlas(state, false)) {
         return;
     }
 
@@ -70,7 +97,8 @@ void TileAtlasCache::markTilesDirtyForChars(int first_char, int char_count, cons
         || _cachedContext.tileCount != active_tile_count
         || _cachedContext.activeCharCount != active_char_count
         || _cachedContext.tileSize != tile_props.size
-        || _cachedContext.interleaved != std::clamp(tile_props.interleaved, 1, State::kMaxBitmapChars)) {
+        || _cachedContext.interleaved != std::clamp(tile_props.interleaved, 1, State::kMaxBitmapChars)
+        || _charToTiles.empty()) {
         rebuildReverseIndex(state);
     }
 
@@ -99,6 +127,32 @@ void TileAtlasCache::markAllDirty() noexcept
     _tilesToExpandChars.reset();
 }
 
+void TileAtlasCache::clearColorLayers() noexcept
+{
+    for (ColorLayer& layer : _colorLayers) {
+        layer.atlas = QImage { };
+        layer.dirty_tiles.reset();
+        layer.initialized = false;
+    }
+}
+
+void TileAtlasCache::clear() noexcept
+{
+    _atlas = QImage { };
+    clearColorLayers();
+    std::vector<std::vector<uint16_t>>().swap(_charToTiles);
+    _cachedContext = AtlasContext { };
+    _cachedTileTableRevision = 0ULL;
+    _allDirty = true;
+    _dirtyTiles.set();
+    _tilesToExpandChars.reset();
+    _columns = 16;
+    _maxTiles = kMaxTiles;
+    _tilePixelWidth = 8;
+    _tilePixelHeight = 8;
+    _lastSyncedTileCount = 0;
+}
+
 void TileAtlasCache::sync(const State& state)
 {
     const AtlasContext current = captureAtlasContext(state);
@@ -119,6 +173,21 @@ void TileAtlasCache::sync(const State& state)
     _tilePixelHeight = tile_height * 8;
     _maxTiles = max_tiles;
 
+    // Release cached sheets and skip `_charToTiles` before allocating when the tile sheet
+    // exceeds the 64 MiB base-atlas cap (for example, 4,096 tiles at 32x32 characters).
+    if (!canCacheAtlas(state, false)) {
+        _atlas = QImage { };
+        clearColorLayers();
+        _charToTiles.clear();
+        _cachedContext = current;
+        _cachedTileTableRevision = state.tileTableRevision();
+        _allDirty = false;
+        _dirtyTiles.reset();
+        _tilesToExpandChars.reset();
+        _lastSyncedTileCount = 0;
+        return;
+    }
+
     const int sheet_rows = std::max(1, (max_tiles + _columns - 1) / _columns);
     const QSize required_atlas_size(_columns * _tilePixelWidth, sheet_rows * _tilePixelHeight);
 
@@ -126,11 +195,27 @@ void TileAtlasCache::sync(const State& state)
     // directly without per-pixel format conversion during QPainter::drawImage().
     if (_atlas.size() != required_atlas_size || _atlas.format() != QImage::Format_ARGB32_Premultiplied) {
         _atlas = QImage(required_atlas_size, QImage::Format_ARGB32_Premultiplied);
+        if (_atlas.isNull()) {
+            // Reset cached context and revision on allocation failure so a later
+            // successful sync() rebuilds `_charToTiles` and restores sibling-tile updates.
+            clearColorLayers();
+            _charToTiles.clear();
+            _cachedContext = AtlasContext { };
+            _cachedTileTableRevision = 0ULL;
+            _allDirty = true;
+            _dirtyTiles.set();
+            _tilesToExpandChars.reset();
+            _lastSyncedTileCount = 0;
+            return;
+        }
         _atlas.fill(0U);
         _allDirty = true;
     }
 
-    if (_cachedContext.state != &state || shared_context_changed || _cachedTileTableRevision != state.tileTableRevision()) {
+    if (_cachedContext.state != &state
+        || shared_context_changed
+        || _cachedTileTableRevision != state.tileTableRevision()
+        || _charToTiles.empty()) {
         rebuildReverseIndex(state);
     }
 
@@ -176,17 +261,16 @@ void TileAtlasCache::sync(const State& state)
 
     // 2. Propagate expanded partial _dirtyTiles (or shared context invalidation)
     // to initialized per-color layers BEFORE global_fg_changed sets all _dirtyTiles bits.
-    // Bitmap modes never allocate _colorLayers because Bitmap PER_CHAR renders directly.
-    if (state.isBitmapMode()) {
+    // Bitmap modes, non-PER_CHAR modes, and over-budget sheets never retain _colorLayers
+    // because callers use the base atlas or direct single-tile scratch buffers.
+    if (state.isBitmapMode()
+        || current.fgMode != State::FOREGROUND_COLOR_PER_CHAR
+        || !canCacheAtlas(state, true)) {
         clearColorLayers();
     } else if (_allDirty || shared_context_changed) {
-        if (current.fgMode != State::FOREGROUND_COLOR_PER_CHAR) {
-            clearColorLayers();
-        } else {
-            for (ColorLayer& layer : _colorLayers) {
-                if (layer.initialized) {
-                    layer.dirty_tiles.set();
-                }
+        for (ColorLayer& layer : _colorLayers) {
+            if (layer.initialized) {
+                layer.dirty_tiles.set();
             }
         }
     } else if (_dirtyTiles.any()) {
@@ -223,6 +307,13 @@ void TileAtlasCache::sync(const State& state)
 
 const QImage& TileAtlasCache::atlasImageForColor(const State& state, int color)
 {
+    // Bail out before syncing base `_atlas` when per-color sheets exceed the
+    // 16 MiB color-layer budget so callers fall back to single-tile rendering.
+    if (!canCacheAtlas(state, true)) {
+        clearColorLayers();
+        return _nullAtlas;
+    }
+
     // Mask to 4 bits and lazily allocate/rasterize only the requested C64 color
     // sheet so unused colors consume zero memory and foreground pen changes only
     // rebuild the base atlas.
@@ -244,6 +335,11 @@ const QImage& TileAtlasCache::atlasImageForColor(const State& state, int color)
         || layer.atlas.size() != required_atlas_size
         || layer.atlas.format() != QImage::Format_ARGB32_Premultiplied) {
         layer.atlas = QImage(required_atlas_size, QImage::Format_ARGB32_Premultiplied);
+        if (layer.atlas.isNull()) {
+            layer.dirty_tiles.reset();
+            layer.initialized = false;
+            return _nullAtlas;
+        }
         layer.atlas.fill(0U);
         layer.dirty_tiles.set();
         layer.initialized = true;
@@ -393,15 +489,6 @@ void TileAtlasCache::rebuildReverseIndex(const State& state)
     _cachedTileTableRevision = state.tileTableRevision();
 }
 
-void TileAtlasCache::clearColorLayers() noexcept
-{
-    for (ColorLayer& layer : _colorLayers) {
-        layer.atlas = QImage { };
-        layer.dirty_tiles.reset();
-        layer.initialized = false;
-    }
-}
-
 void TileAtlasCache::rasterizeTile(
     const State& state,
     QImage& target_atlas,
@@ -410,6 +497,10 @@ void TileAtlasCache::rasterizeTile(
     int tile_height,
     int forced_foreground_color)
 {
+    if (target_atlas.isNull()) {
+        return;
+    }
+
     const State::CharsetBuffer& charset = state.charset();
     const int active_chars = state.activeCharCount();
     const bool is_ecm = state.isExtendedColorMode();
@@ -484,7 +575,16 @@ void TileAtlasCache::rasterizeTile(
     for (int sub_y_idx = 0; sub_y_idx < tile_height; ++sub_y_idx) {
         for (int sub_x_idx = 0; sub_x_idx < tile_width; ++sub_x_idx) {
             const int char_index = state.getTileCharIndex(tile_index, sub_x_idx, sub_y_idx);
+            const int sub_x = sub_x_idx * 8;
+            const int sub_y = sub_y_idx * 8;
             if (char_index < 0 || char_index >= active_chars) {
+                // Fill Formulaic overflow sub-cells with background so reused atlas
+                // slots never leak stale pixels from previous tiles.
+                for (int row = 0; row < 8; ++row) {
+                    QRgb* const scanline = static_cast<QRgb*>(
+                        static_cast<void*>(target_atlas.scanLine(base_origin_y + sub_y + row)));
+                    std::fill_n(scanline + base_origin_x + sub_x, 8, background_rgb);
+                }
                 continue;
             }
 
@@ -493,15 +593,17 @@ void TileAtlasCache::rasterizeTile(
                 : char_index;
             const size_t char_byte_base = static_cast<size_t>(physical_char) * 8U;
             if (char_byte_base + 8U > charset.size()) {
+                for (int row = 0; row < 8; ++row) {
+                    QRgb* const scanline = static_cast<QRgb*>(
+                        static_cast<void*>(target_atlas.scanLine(base_origin_y + sub_y + row)));
+                    std::fill_n(scanline + base_origin_x + sub_x, 8, background_rgb);
+                }
                 continue;
             }
 
             const QRgb sub_bg_rgb = is_ecm
                 ? ecm_backgrounds[static_cast<size_t>((static_cast<unsigned int>(char_index) >> 6U) & 0x03U)]
                 : background_rgb;
-
-            const int sub_x = sub_x_idx * 8;
-            const int sub_y = sub_y_idx * 8;
 
             for (int row = 0; row < 8; ++row) {
                 const uint8_t row_byte = charset[char_byte_base + static_cast<size_t>(row)];

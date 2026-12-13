@@ -20,14 +20,13 @@ limitations under the License.
  *
  * Every interactive mutation in VChar64 pushes one of these command objects onto
  * `State::_undoStack`. Commands capture minimal, bounded pre-mutation snapshots
- * (`CharsetColorSnapshot`, `MapRegionPatch`, or fixed `512`-byte tile buffers)
+ * (`CharsetColorSnapshot`, `MapRegionPatch`, or lazily sized `W * H * 8`-byte tile buffers)
  * lazily during their initial `redo()` execution and invoke `State`'s protected
  * direct-mutation helpers so undo/redo transitions never re-enter `_undoStack`.
  */
 
 #pragma once
 
-#include <array>
 #include <cstdint>
 #include <vector>
 
@@ -78,7 +77,7 @@ private:
     State* _state;
     int _tileIndex;
     int _pen;
-    std::array<uint8_t, State::MAX_TILE_HEIGHT * State::MAX_TILE_WIDTH * 8> _buffer { };
+    std::vector<uint8_t> _buffer;
     QList<QPoint> _points;
     bool _mergeable;
     bool _captured = false;
@@ -242,7 +241,7 @@ private:
 /**
  * @brief Rotates a square Hi-Res tile 90 degrees clockwise.
  *
- * Snapshots the pre-rotation tile buffer (`<= 512` bytes) on initial `redo()` so
+ * Snapshots the pre-rotation tile buffer (`W * H * 8` bytes) on initial `redo()` so
  * `undo()` restores the original glyph bytes in `O(1)` rather than running three
  * sequential 90-degree rotations.
  */
@@ -255,7 +254,7 @@ public:
 private:
     State* _state;
     int _tileIndex;
-    std::array<uint8_t, State::MAX_TILE_HEIGHT * State::MAX_TILE_WIDTH * 8> _buffer { };
+    std::vector<uint8_t> _buffer;
     bool _captured = false;
 };
 
@@ -281,7 +280,7 @@ public:
 private:
     State* _state;
     int _tileIndex;
-    std::array<uint8_t, State::MAX_TILE_HEIGHT * State::MAX_TILE_WIDTH * 8> _buffer { };
+    std::vector<uint8_t> _buffer;
     std::vector<uint16_t> _oldTileRow;
     bool _wasArbitrary = false;
     bool _captured = false;
@@ -384,7 +383,7 @@ private:
     bool _captured = false;
 };
 
-/** @brief Updates tile dimensions (`1..8 x 1..8`), interleave factor, layout mode, and arbitrary tile count. */
+/** @brief Updates tile dimensions (`1..32 x 1..32`), interleave factor, layout mode, and arbitrary tile count. */
 class SetTilePropertiesCommand : public QUndoCommand {
 public:
     SetTilePropertiesCommand(

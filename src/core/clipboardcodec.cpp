@@ -566,7 +566,7 @@ vchar64::Result<ClipboardPayload> ClipboardCodec::deserialize(const QByteArray& 
 
     if (tile_width < 1 || tile_width > State::MAX_TILE_WIDTH
         || tile_height < 1 || tile_height > State::MAX_TILE_HEIGHT
-        || (tile_width * tile_height) > 256
+        || (tile_width * tile_height) > State::kMaxTileArea
         || interleaved < 1 || interleaved > State::kMaxInterleaved) {
         return vchar64::Result<ClipboardPayload>::err(
             vchar64::ErrorCode::InvalidDimensions,

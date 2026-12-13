@@ -192,7 +192,7 @@ constexpr std::array<StartupBanner, 2> kStartupBanners = { {
     const int tile_height = properties.size.height();
     if (tile_width < 1 || tile_width > State::MAX_TILE_WIDTH
         || tile_height < 1 || tile_height > State::MAX_TILE_HEIGHT
-        || (tile_width * tile_height) > 256) {
+        || (tile_width * tile_height) > State::kMaxTileArea) {
         return false;
     }
 
@@ -1910,9 +1910,12 @@ bool State::hasAliasedSubChars(int tile_index) const noexcept
         return false;
     }
     if (!isArbitraryTileLayout()
-        && (_characterMode != CHARACTER_MODE_EXTENDED_COLOR || _tileProperties.interleaved == 1)) {
+        && (_characterMode != CHARACTER_MODE_EXTENDED_COLOR
+            || (_tileProperties.interleaved == 1
+                && (_tileProperties.size.width() * _tileProperties.size.height()) <= ECM_CHAR_COUNT))) {
         // Contiguous Formulaic tiles (and non-ECM interleaved Formulaic tiles)
-        // never repeat a physical glyph slot within one tile.
+        // never repeat a physical glyph slot within one tile, provided an ECM
+        // tile does not wrap past 64 physical glyphs.
         return false;
     }
 
@@ -3357,7 +3360,7 @@ void State::_pasteTiles(int char_index, const CopyRange& copy_range, const uint8
     const uint8_t* colors_buffer = orig_buffer + CHAR_BUFFER_SIZE;
 
     const int tile_area = copy_range.tileProperties.size.width() * copy_range.tileProperties.size.height();
-    if (tile_area <= 0 || tile_area > 256) {
+    if (tile_area <= 0 || tile_area > kMaxTileArea) {
         return;
     }
 
@@ -3433,7 +3436,7 @@ void State::_pasteTilesPayload(int dst_tile_start, const ClipboardPayload& paylo
     const int tile_width = _tileProperties.size.width();
     const int tile_height = _tileProperties.size.height();
     const int tile_area = tile_width * tile_height;
-    if (tile_area <= 0 || tile_area > 256) {
+    if (tile_area <= 0 || tile_area > kMaxTileArea) {
         return;
     }
 
@@ -4431,11 +4434,15 @@ void State::_tileShiftLeft(int tile_index)
             for (size_t row = 0U; row < 8U; ++row) {
                 uint8_t left_bit = 0U;
                 uint8_t prev_left_bit = 0U;
+                int rightmost_valid_char = -1;
 
                 for (int x = tile_width - 1; x >= 0; --x) {
                     const int char_index = getTileCharIndex(tile_index, x, y);
                     if (char_index < 0 || char_index >= char_limit) {
                         continue;
+                    }
+                    if (rightmost_valid_char < 0) {
+                        rightmost_valid_char = char_index;
                     }
                     uint8_t& cell = _charset[static_cast<size_t>(effectiveCharIndex(char_index)) * 8U + row];
                     left_bit = static_cast<uint8_t>((static_cast<unsigned int>(cell) >> 7U) & 0x01U);
@@ -4445,9 +4452,10 @@ void State::_tileShiftLeft(int tile_index)
                     prev_left_bit = left_bit;
                 }
 
-                const int rightmost_char = getTileCharIndex(tile_index, tile_width - 1, y);
-                if (rightmost_char >= 0 && rightmost_char < char_limit) {
-                    uint8_t& cell = _charset[static_cast<size_t>(effectiveCharIndex(rightmost_char)) * 8U + row];
+                // Wrap into the actual rightmost valid cell so partial Formulaic rows
+                // (W * H > activeCharCount()) stay cyclic and lossless under Undo/Redo.
+                if (rightmost_valid_char >= 0) {
+                    uint8_t& cell = _charset[static_cast<size_t>(effectiveCharIndex(rightmost_valid_char)) * 8U + row];
                     cell = static_cast<uint8_t>(
                         (static_cast<unsigned int>(cell) & 0xFEU)
                         | static_cast<unsigned int>(left_bit));
@@ -4476,11 +4484,15 @@ void State::_tileShiftRight(int tile_index)
             for (size_t row = 0U; row < 8U; ++row) {
                 uint8_t right_bit = 0U;
                 uint8_t prev_right_bit = 0U;
+                int leftmost_valid_char = -1;
 
                 for (int x = 0; x < tile_width; ++x) {
                     const int char_index = getTileCharIndex(tile_index, x, y);
                     if (char_index < 0 || char_index >= char_limit) {
                         continue;
+                    }
+                    if (leftmost_valid_char < 0) {
+                        leftmost_valid_char = char_index;
                     }
                     uint8_t& cell = _charset[static_cast<size_t>(effectiveCharIndex(char_index)) * 8U + row];
                     right_bit = static_cast<uint8_t>(static_cast<unsigned int>(cell) & 0x01U);
@@ -4490,9 +4502,10 @@ void State::_tileShiftRight(int tile_index)
                     prev_right_bit = right_bit;
                 }
 
-                const int leftmost_char = getTileCharIndex(tile_index, 0, y);
-                if (leftmost_char >= 0 && leftmost_char < char_limit) {
-                    uint8_t& cell = _charset[static_cast<size_t>(effectiveCharIndex(leftmost_char)) * 8U + row];
+                // Wrap into the actual leftmost valid cell so _tileShiftRight is the
+                // exact mathematical inverse of _tileShiftLeft for lossless Undo/Redo.
+                if (leftmost_valid_char >= 0) {
+                    uint8_t& cell = _charset[static_cast<size_t>(effectiveCharIndex(leftmost_valid_char)) * 8U + row];
                     cell = static_cast<uint8_t>(
                         (static_cast<unsigned int>(cell) & 0x7FU)
                         | (static_cast<unsigned int>(right_bit) << 7U));
@@ -4517,11 +4530,15 @@ void State::_tileShiftUp(int tile_index)
 
     for (int x = 0; x < tile_width; ++x) {
         uint8_t prev_top_byte = 0U;
+        int bottommost_valid_char = -1;
 
         for (int y = tile_height - 1; y >= 0; --y) {
             const int char_index = getTileCharIndex(tile_index, x, y);
             if (char_index < 0 || char_index >= char_limit) {
                 continue;
+            }
+            if (bottommost_valid_char < 0) {
+                bottommost_valid_char = char_index;
             }
             const size_t char_base = static_cast<size_t>(effectiveCharIndex(char_index)) * 8U;
             const uint8_t top_byte = _charset[char_base];
@@ -4534,9 +4551,10 @@ void State::_tileShiftUp(int tile_index)
             prev_top_byte = top_byte;
         }
 
-        const int bottom_char = getTileCharIndex(tile_index, x, tile_height - 1);
-        if (bottom_char >= 0 && bottom_char < char_limit) {
-            _charset[static_cast<size_t>(effectiveCharIndex(bottom_char)) * 8U + 7U] = prev_top_byte;
+        // Wrap into the actual bottommost valid cell so partial Formulaic columns
+        // (W * H > activeCharCount()) stay cyclic and lossless under Undo/Redo.
+        if (bottommost_valid_char >= 0) {
+            _charset[static_cast<size_t>(effectiveCharIndex(bottommost_valid_char)) * 8U + 7U] = prev_top_byte;
         }
     }
 
@@ -4556,11 +4574,15 @@ void State::_tileShiftDown(int tile_index)
 
     for (int x = 0; x < tile_width; ++x) {
         uint8_t prev_bottom_byte = 0U;
+        int topmost_valid_char = -1;
 
         for (int y = 0; y < tile_height; ++y) {
             const int char_index = getTileCharIndex(tile_index, x, y);
             if (char_index < 0 || char_index >= char_limit) {
                 continue;
+            }
+            if (topmost_valid_char < 0) {
+                topmost_valid_char = char_index;
             }
             const size_t char_base = static_cast<size_t>(effectiveCharIndex(char_index)) * 8U;
             const uint8_t bottom_byte = _charset[char_base + 7U];
@@ -4573,9 +4595,10 @@ void State::_tileShiftDown(int tile_index)
             prev_bottom_byte = bottom_byte;
         }
 
-        const int top_char = getTileCharIndex(tile_index, x, 0);
-        if (top_char >= 0 && top_char < char_limit) {
-            _charset[static_cast<size_t>(effectiveCharIndex(top_char)) * 8U] = prev_bottom_byte;
+        // Wrap into the actual topmost valid cell so _tileShiftDown is the
+        // exact mathematical inverse of _tileShiftUp for lossless Undo/Redo.
+        if (topmost_valid_char >= 0) {
+            _charset[static_cast<size_t>(effectiveCharIndex(topmost_valid_char)) * 8U] = prev_bottom_byte;
         }
     }
 
