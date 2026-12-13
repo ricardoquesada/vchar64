@@ -32,7 +32,7 @@ class QListWidgetItem;
 QT_END_NAMESPACE
 
 /**
- * @brief Centered start screen offering New, Open, Import Image, and Recent Files.
+ * @brief Centered start screen offering New, Open, Import Image, Import Font, and Recent Files.
  *
  * Displayed inside the central `QStackedWidget` whenever `MainWindow` has zero open
  * documents, and hidden automatically as soon as any document tab is opened.
@@ -52,6 +52,7 @@ signals:
     void newLowercaseProjectRequested();
     void openFileRequested();
     void importImageRequested();
+    void importFontRequested();
     void recentFileSelected(const QString& filePath);
 
 private slots:

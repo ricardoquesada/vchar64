@@ -84,10 +84,13 @@ WelcomeWidget::WelcomeWidget(QWidget* parent)
     auto* actions_row_1 = new QHBoxLayout();
     auto* btn_open = new QPushButton(tr("Open Project..."), card);
     auto* btn_import_img = new QPushButton(tr("Import Image..."), card);
+    auto* btn_import_font = new QPushButton(tr("Import Font..."), card);
     connect(btn_open, &QPushButton::clicked, this, &WelcomeWidget::openFileRequested);
     connect(btn_import_img, &QPushButton::clicked, this, &WelcomeWidget::importImageRequested);
+    connect(btn_import_font, &QPushButton::clicked, this, &WelcomeWidget::importFontRequested);
     actions_row_1->addWidget(btn_open);
     actions_row_1->addWidget(btn_import_img);
+    actions_row_1->addWidget(btn_import_font);
     card_layout->addLayout(actions_row_1);
 
     auto* actions_row_2 = new QHBoxLayout();

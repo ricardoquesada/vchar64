@@ -70,6 +70,8 @@ constexpr QLatin1StringView kSavedLayoutsGroup("UI/layouts");
         return QStringLiteral("dir/snapshot");
     case Preferences::FileDialogKind::Koala:
         return QStringLiteral("dir/koala");
+    case Preferences::FileDialogKind::Font:
+        return QStringLiteral("dir/font");
     }
     return QStringLiteral("dir/lastdir");
 }

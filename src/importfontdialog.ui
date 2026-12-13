@@ -1,0 +1,773 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>ImportFontDialog</class>
+ <widget class="QDialog" name="ImportFontDialog">
+  <property name="geometry">
+   <rect>
+    <x>0</x>
+    <y>0</y>
+    <width>940</width>
+    <height>680</height>
+   </rect>
+  </property>
+  <property name="windowTitle">
+   <string>Import TTF Font</string>
+  </property>
+  <layout class="QVBoxLayout" name="verticalLayoutMain">
+   <item>
+    <layout class="QHBoxLayout" name="horizontalLayoutPanes" stretch="0,1">
+     <property name="spacing">
+      <number>12</number>
+     </property>
+     <item>
+      <layout class="QVBoxLayout" name="verticalLayoutLeftPane">
+       <property name="spacing">
+        <number>8</number>
+       </property>
+       <item>
+        <widget class="QGroupBox" name="groupBoxFontSource">
+         <property name="title">
+          <string>Font Source</string>
+         </property>
+         <layout class="QVBoxLayout" name="verticalLayoutFontSource">
+          <item>
+           <layout class="QHBoxLayout" name="horizontalLayoutSystemFont">
+            <item>
+             <widget class="QComboBox" name="comboSystemFont">
+              <property name="sizePolicy">
+               <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
+                <horstretch>1</horstretch>
+                <verstretch>0</verstretch>
+               </sizepolicy>
+              </property>
+              <property name="sizeAdjustPolicy">
+               <enum>QComboBox::AdjustToMinimumContentsLengthWithIcon</enum>
+              </property>
+              <property name="minimumContentsLength">
+               <number>18</number>
+              </property>
+             </widget>
+            </item>
+            <item>
+             <widget class="QPushButton" name="pushButtonLoadFontFile">
+              <property name="text">
+               <string>Load TTF/OTF File...</string>
+              </property>
+             </widget>
+            </item>
+           </layout>
+          </item>
+          <item>
+           <widget class="QCheckBox" name="checkBoxMonospacedOnly">
+            <property name="text">
+             <string>Monospaced only</string>
+            </property>
+            <property name="checked">
+             <bool>true</bool>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QWidget" name="widgetExternalFontRow" native="true">
+            <layout class="QHBoxLayout" name="horizontalLayoutExternalFont">
+             <property name="leftMargin">
+              <number>0</number>
+             </property>
+             <property name="topMargin">
+              <number>0</number>
+             </property>
+             <property name="rightMargin">
+              <number>0</number>
+             </property>
+             <property name="bottomMargin">
+              <number>0</number>
+             </property>
+             <item>
+              <widget class="QLabel" name="labelExternalFontFile">
+               <property name="sizePolicy">
+                <sizepolicy hsizetype="Expanding" vsizetype="Preferred">
+                 <horstretch>1</horstretch>
+                 <verstretch>0</verstretch>
+                </sizepolicy>
+               </property>
+               <property name="text">
+                <string/>
+               </property>
+               <property name="wordWrap">
+                <bool>true</bool>
+               </property>
+              </widget>
+             </item>
+             <item>
+              <widget class="QPushButton" name="pushButtonUseSystemFont">
+               <property name="text">
+                <string>Use System Font</string>
+               </property>
+              </widget>
+             </item>
+            </layout>
+           </widget>
+          </item>
+          <item>
+           <layout class="QHBoxLayout" name="horizontalLayoutFontStyle">
+            <item>
+             <widget class="QCheckBox" name="checkBoxBold">
+              <property name="text">
+               <string>Bold</string>
+              </property>
+             </widget>
+            </item>
+            <item>
+             <widget class="QCheckBox" name="checkBoxItalic">
+              <property name="text">
+               <string>Italic</string>
+              </property>
+             </widget>
+            </item>
+            <item>
+             <widget class="QCheckBox" name="checkBoxAntialias">
+              <property name="text">
+               <string>Antialias</string>
+              </property>
+              <property name="checked">
+               <bool>true</bool>
+              </property>
+             </widget>
+            </item>
+            <item>
+             <spacer name="horizontalSpacerFontStyle">
+              <property name="orientation">
+               <enum>Qt::Horizontal</enum>
+              </property>
+              <property name="sizeHint" stdset="0">
+               <size>
+                <width>20</width>
+                <height>20</height>
+               </size>
+              </property>
+             </spacer>
+            </item>
+           </layout>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <widget class="QGroupBox" name="groupBoxCharacters">
+         <property name="title">
+          <string>Characters</string>
+         </property>
+         <layout class="QGridLayout" name="gridLayoutCharacters">
+          <item row="0" column="0">
+           <widget class="QLabel" name="labelPreset">
+            <property name="text">
+             <string>Preset:</string>
+            </property>
+            <property name="buddy">
+             <cstring>comboPreset</cstring>
+            </property>
+           </widget>
+          </item>
+          <item row="0" column="1">
+           <widget class="QComboBox" name="comboPreset">
+            <item>
+             <property name="text">
+              <string>Uppercase (Space, A-Z)</string>
+             </property>
+            </item>
+            <item>
+             <property name="text">
+              <string>Alphanumeric</string>
+             </property>
+            </item>
+            <item>
+             <property name="text">
+              <string>C64 Screen Codes (0-63)</string>
+             </property>
+            </item>
+            <item>
+             <property name="text">
+              <string>Printable ASCII (32-126)</string>
+             </property>
+            </item>
+            <item>
+             <property name="text">
+              <string>Custom</string>
+             </property>
+            </item>
+           </widget>
+          </item>
+          <item row="1" column="0">
+           <widget class="QLabel" name="labelCharacters">
+            <property name="text">
+             <string>Chars:</string>
+            </property>
+            <property name="buddy">
+             <cstring>lineEditCharacters</cstring>
+            </property>
+           </widget>
+          </item>
+          <item row="1" column="1">
+           <widget class="QLineEdit" name="lineEditCharacters"/>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <widget class="QGroupBox" name="groupBoxSizeLayout">
+         <property name="title">
+          <string>Size &amp;&amp; Layout</string>
+         </property>
+         <layout class="QGridLayout" name="gridLayoutSizeLayout">
+          <item row="0" column="0">
+           <widget class="QLabel" name="labelTileHeight">
+            <property name="text">
+             <string>Height (chars):</string>
+            </property>
+            <property name="buddy">
+             <cstring>spinTileHeight</cstring>
+            </property>
+           </widget>
+          </item>
+          <item row="0" column="1">
+           <widget class="QSpinBox" name="spinTileHeight">
+            <property name="minimum">
+             <number>1</number>
+            </property>
+            <property name="maximum">
+             <number>32</number>
+            </property>
+            <property name="value">
+             <number>4</number>
+            </property>
+           </widget>
+          </item>
+          <item row="0" column="2">
+           <widget class="QLabel" name="labelTileHeightPx">
+            <property name="text">
+             <string>32 px</string>
+            </property>
+           </widget>
+          </item>
+          <item row="1" column="0">
+           <widget class="QCheckBox" name="checkBoxAutoWidth">
+            <property name="text">
+             <string>Auto Width</string>
+            </property>
+            <property name="checked">
+             <bool>true</bool>
+            </property>
+           </widget>
+          </item>
+          <item row="1" column="1">
+           <widget class="QSpinBox" name="spinTileWidth">
+            <property name="enabled">
+             <bool>false</bool>
+            </property>
+            <property name="minimum">
+             <number>1</number>
+            </property>
+            <property name="maximum">
+             <number>32</number>
+            </property>
+            <property name="value">
+             <number>4</number>
+            </property>
+           </widget>
+          </item>
+          <item row="1" column="2">
+           <widget class="QLabel" name="labelTileWidthPx">
+            <property name="text">
+             <string>32 px</string>
+            </property>
+           </widget>
+          </item>
+          <item row="2" column="0">
+           <widget class="QLabel" name="labelScalePercent">
+            <property name="text">
+             <string>Scale (%):</string>
+            </property>
+            <property name="buddy">
+             <cstring>spinScalePercent</cstring>
+            </property>
+           </widget>
+          </item>
+          <item row="2" column="1">
+           <widget class="QSpinBox" name="spinScalePercent">
+            <property name="suffix">
+             <string>%</string>
+            </property>
+            <property name="minimum">
+             <number>50</number>
+            </property>
+            <property name="maximum">
+             <number>120</number>
+            </property>
+            <property name="value">
+             <number>100</number>
+            </property>
+           </widget>
+          </item>
+          <item row="2" column="2">
+           <layout class="QHBoxLayout" name="horizontalLayoutPadding">
+            <item>
+             <widget class="QLabel" name="labelPaddingPx">
+              <property name="text">
+               <string>Padding:</string>
+              </property>
+              <property name="buddy">
+               <cstring>spinPaddingPx</cstring>
+              </property>
+             </widget>
+            </item>
+            <item>
+             <widget class="QSpinBox" name="spinPaddingPx">
+              <property name="suffix">
+               <string> px</string>
+              </property>
+              <property name="minimum">
+               <number>0</number>
+              </property>
+              <property name="maximum">
+               <number>16</number>
+              </property>
+              <property name="value">
+               <number>1</number>
+              </property>
+             </widget>
+            </item>
+           </layout>
+          </item>
+          <item row="3" column="0">
+           <widget class="QLabel" name="labelAlignment">
+            <property name="text">
+             <string>Alignment:</string>
+            </property>
+            <property name="buddy">
+             <cstring>comboAlignment</cstring>
+            </property>
+           </widget>
+          </item>
+          <item row="3" column="1" colspan="2">
+           <widget class="QComboBox" name="comboAlignment">
+            <item>
+             <property name="text">
+              <string>Center</string>
+             </property>
+            </item>
+            <item>
+             <property name="text">
+              <string>Left</string>
+             </property>
+            </item>
+            <item>
+             <property name="text">
+              <string>Right</string>
+             </property>
+            </item>
+           </widget>
+          </item>
+          <item row="4" column="0">
+           <widget class="QLabel" name="labelMapLayout">
+            <property name="text">
+             <string>Map Layout:</string>
+            </property>
+            <property name="buddy">
+             <cstring>comboMapLayout</cstring>
+            </property>
+           </widget>
+          </item>
+          <item row="4" column="1" colspan="2">
+           <widget class="QComboBox" name="comboMapLayout">
+            <item>
+             <property name="text">
+              <string>Specimen Grid</string>
+             </property>
+            </item>
+            <item>
+             <property name="text">
+              <string>Single Scroller Row</string>
+             </property>
+            </item>
+           </widget>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <widget class="QGroupBox" name="groupBoxVicMode">
+         <property name="title">
+          <string>VIC-II Mode &amp;&amp; Colors</string>
+         </property>
+         <layout class="QVBoxLayout" name="verticalLayoutVicMode">
+          <item>
+           <layout class="QGridLayout" name="gridLayoutVicMode">
+            <item row="0" column="0">
+             <widget class="QLabel" name="labelCharacterMode">
+              <property name="text">
+               <string>Mode:</string>
+              </property>
+              <property name="buddy">
+               <cstring>comboCharacterMode</cstring>
+              </property>
+             </widget>
+            </item>
+            <item row="0" column="1" colspan="2">
+             <widget class="QComboBox" name="comboCharacterMode">
+              <item>
+               <property name="text">
+                <string>Hi-Res</string>
+               </property>
+              </item>
+              <item>
+               <property name="text">
+                <string>Bitmap Hi-Res</string>
+               </property>
+              </item>
+              <item>
+               <property name="text">
+                <string>Multicolor</string>
+               </property>
+              </item>
+              <item>
+               <property name="text">
+                <string>Bitmap Multicolor</string>
+               </property>
+              </item>
+             </widget>
+            </item>
+            <item row="1" column="0">
+             <widget class="QLabel" name="labelThreshold">
+              <property name="text">
+               <string>Threshold:</string>
+              </property>
+              <property name="buddy">
+               <cstring>sliderThreshold</cstring>
+              </property>
+             </widget>
+            </item>
+            <item row="1" column="1">
+             <widget class="QSlider" name="sliderThreshold">
+              <property name="minimum">
+               <number>1</number>
+              </property>
+              <property name="maximum">
+               <number>255</number>
+              </property>
+              <property name="value">
+               <number>128</number>
+              </property>
+              <property name="orientation">
+               <enum>Qt::Horizontal</enum>
+              </property>
+             </widget>
+            </item>
+            <item row="1" column="2">
+             <widget class="QLabel" name="labelThresholdValue">
+              <property name="minimumSize">
+               <size>
+                <width>30</width>
+                <height>0</height>
+               </size>
+              </property>
+              <property name="text">
+               <string>128</string>
+              </property>
+              <property name="alignment">
+               <set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set>
+              </property>
+             </widget>
+            </item>
+           </layout>
+          </item>
+          <item>
+           <layout class="QGridLayout" name="gridLayoutSwatches">
+            <item row="0" column="0">
+             <widget class="QLabel" name="labelBg">
+              <property name="text">
+               <string>BG</string>
+              </property>
+              <property name="alignment">
+               <set>Qt::AlignCenter</set>
+              </property>
+             </widget>
+            </item>
+            <item row="0" column="1">
+             <widget class="QLabel" name="labelFg">
+              <property name="text">
+               <string>FG</string>
+              </property>
+              <property name="alignment">
+               <set>Qt::AlignCenter</set>
+              </property>
+             </widget>
+            </item>
+            <item row="0" column="2">
+             <widget class="QLabel" name="labelMc1">
+              <property name="text">
+               <string>MC1</string>
+              </property>
+              <property name="alignment">
+               <set>Qt::AlignCenter</set>
+              </property>
+             </widget>
+            </item>
+            <item row="0" column="3">
+             <widget class="QLabel" name="labelMc2">
+              <property name="text">
+               <string>MC2</string>
+              </property>
+              <property name="alignment">
+               <set>Qt::AlignCenter</set>
+              </property>
+             </widget>
+            </item>
+            <item row="1" column="0">
+             <widget class="ColorRectWidget" name="widgetBg" native="true">
+              <property name="minimumSize">
+               <size>
+                <width>36</width>
+                <height>22</height>
+               </size>
+              </property>
+             </widget>
+            </item>
+            <item row="1" column="1">
+             <widget class="ColorRectWidget" name="widgetFg" native="true">
+              <property name="minimumSize">
+               <size>
+                <width>36</width>
+                <height>22</height>
+               </size>
+              </property>
+             </widget>
+            </item>
+            <item row="1" column="2">
+             <widget class="ColorRectWidget" name="widgetMc1" native="true">
+              <property name="minimumSize">
+               <size>
+                <width>36</width>
+                <height>22</height>
+               </size>
+              </property>
+             </widget>
+            </item>
+            <item row="1" column="3">
+             <widget class="ColorRectWidget" name="widgetMc2" native="true">
+              <property name="minimumSize">
+               <size>
+                <width>36</width>
+                <height>22</height>
+               </size>
+              </property>
+             </widget>
+            </item>
+           </layout>
+          </item>
+          <item>
+           <widget class="QCheckBox" name="checkBoxForceFit">
+            <property name="text">
+             <string>Force fit to char limit</string>
+            </property>
+           </widget>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <spacer name="verticalSpacerLeftPane">
+         <property name="orientation">
+          <enum>Qt::Vertical</enum>
+         </property>
+         <property name="sizeHint" stdset="0">
+          <size>
+           <width>20</width>
+           <height>12</height>
+          </size>
+         </property>
+        </spacer>
+       </item>
+      </layout>
+     </item>
+     <item>
+      <layout class="QVBoxLayout" name="verticalLayoutRightPane">
+       <property name="spacing">
+        <number>6</number>
+       </property>
+       <item>
+        <widget class="QLabel" name="labelPreviewTitle">
+         <property name="text">
+          <string>Live C64 Preview</string>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <widget class="ImportImagePreviewWidget" name="widgetPreview" native="true">
+         <property name="sizePolicy">
+          <sizepolicy hsizetype="Expanding" vsizetype="Expanding">
+           <horstretch>1</horstretch>
+           <verstretch>1</verstretch>
+          </sizepolicy>
+         </property>
+         <property name="minimumSize">
+          <size>
+           <width>420</width>
+           <height>360</height>
+          </size>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <layout class="QHBoxLayout" name="horizontalLayoutGridBar">
+         <item>
+          <widget class="QLabel" name="labelGridMode">
+           <property name="text">
+            <string>Grid:</string>
+           </property>
+           <property name="buddy">
+            <cstring>comboGridMode</cstring>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QComboBox" name="comboGridMode">
+           <item>
+            <property name="text">
+             <string>Off</string>
+            </property>
+           </item>
+           <item>
+            <property name="text">
+             <string>Tile Grid</string>
+            </property>
+           </item>
+           <item>
+            <property name="text">
+             <string>Char Grid (8x8)</string>
+            </property>
+           </item>
+          </widget>
+         </item>
+         <item>
+          <spacer name="horizontalSpacerGridBar">
+           <property name="orientation">
+            <enum>Qt::Horizontal</enum>
+           </property>
+           <property name="sizeHint" stdset="0">
+            <size>
+             <width>40</width>
+             <height>20</height>
+            </size>
+           </property>
+          </spacer>
+         </item>
+        </layout>
+       </item>
+       <item>
+        <widget class="QLabel" name="labelTileStats">
+         <property name="text">
+          <string/>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <widget class="QLabel" name="labelCharStats">
+         <property name="text">
+          <string/>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <widget class="QLabel" name="labelWarning">
+         <property name="text">
+          <string/>
+         </property>
+         <property name="wordWrap">
+          <bool>true</bool>
+         </property>
+        </widget>
+       </item>
+      </layout>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <layout class="QHBoxLayout" name="horizontalLayoutButtons">
+     <item>
+      <spacer name="horizontalSpacerButtons">
+       <property name="orientation">
+        <enum>Qt::Horizontal</enum>
+       </property>
+       <property name="sizeHint" stdset="0">
+        <size>
+         <width>40</width>
+         <height>20</height>
+        </size>
+       </property>
+      </spacer>
+     </item>
+     <item>
+      <widget class="QPushButton" name="pushButtonCancel">
+       <property name="text">
+        <string>Cancel</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="pushButtonImport">
+       <property name="enabled">
+        <bool>false</bool>
+       </property>
+       <property name="text">
+        <string>Import</string>
+       </property>
+       <property name="default">
+        <bool>true</bool>
+       </property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+  </layout>
+ </widget>
+ <customwidgets>
+  <customwidget>
+   <class>ColorRectWidget</class>
+   <extends>QWidget</extends>
+   <header>colorrectwidget.h</header>
+   <container>1</container>
+  </customwidget>
+  <customwidget>
+   <class>ImportImagePreviewWidget</class>
+   <extends>QWidget</extends>
+   <header>importimagepreviewwidget.h</header>
+   <container>1</container>
+  </customwidget>
+ </customwidgets>
+ <tabstops>
+  <tabstop>comboSystemFont</tabstop>
+  <tabstop>pushButtonLoadFontFile</tabstop>
+  <tabstop>checkBoxMonospacedOnly</tabstop>
+  <tabstop>pushButtonUseSystemFont</tabstop>
+  <tabstop>checkBoxBold</tabstop>
+  <tabstop>checkBoxItalic</tabstop>
+  <tabstop>checkBoxAntialias</tabstop>
+  <tabstop>comboPreset</tabstop>
+  <tabstop>lineEditCharacters</tabstop>
+  <tabstop>spinTileHeight</tabstop>
+  <tabstop>checkBoxAutoWidth</tabstop>
+  <tabstop>spinTileWidth</tabstop>
+  <tabstop>spinScalePercent</tabstop>
+  <tabstop>spinPaddingPx</tabstop>
+  <tabstop>comboAlignment</tabstop>
+  <tabstop>comboMapLayout</tabstop>
+  <tabstop>comboCharacterMode</tabstop>
+  <tabstop>sliderThreshold</tabstop>
+  <tabstop>checkBoxForceFit</tabstop>
+  <tabstop>comboGridMode</tabstop>
+  <tabstop>pushButtonCancel</tabstop>
+  <tabstop>pushButtonImport</tabstop>
+ </tabstops>
+ <resources/>
+ <connections/>
+</ui>

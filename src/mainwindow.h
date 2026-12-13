@@ -275,6 +275,11 @@ protected:
      *        and adopts the resulting `State` into a new MDI document on acceptance.
      */
     void runImportImageDialog(const QString& preselectedPath = QString());
+    /**
+     * @brief Runs the modal TTF/OTF font import dialog, optionally pre-loaded with @p preselectedPath,
+     *        and adopts the resulting untitled `State` into a new MDI document on acceptance.
+     */
+    void runImportFontDialog(const QString& preselectedPath = QString());
     bool eventFilter(QObject* watched, QEvent* event) override;
 
     [[nodiscard]] BigCharWidget* getBigcharWidget() const;

@@ -57,6 +57,7 @@ public:
         ImportKoala, ///< Open the Koala import dialog pre-loaded with the file.
         ImportViceSnapshot, ///< Open the VICE snapshot import dialog pre-loaded with the file.
         ImportImage, ///< Open the image import dialog pre-loaded with the file.
+        ImportFont, ///< Open the TTF/OTF font import dialog pre-loaded with the file.
     };
 
     /** @brief A dropped local file and the action chosen for it. */
@@ -74,6 +75,7 @@ public:
      * - ImportKoala: `.koa`, `.kla` (the Koala import dialog's formats).
      * - ImportViceSnapshot: `.vsf` (the VICE import dialog's format).
      * - ImportImage: `.png`, `.bmp`, `.jpg`, `.jpeg`, `.gif`, `.webp` (the Image import dialog's formats).
+     * - ImportFont: `.ttf`, `.otf` (the TTF Font import dialog's formats).
      *
      * Any other extension is rejected, because `State::openFile()` would silently load it as raw
      * bytes. Non-local URLs, directories, missing files, and duplicates are dropped too.

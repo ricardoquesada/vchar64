@@ -109,6 +109,7 @@ limitations under the License.
 #include "fileutils.h"
 #include "iconfactory.h"
 #include "importbinarydialog.h"
+#include "importfontdialog.h"
 #include "importimagedialog.h"
 #include "importkoaladialog.h"
 #include "importvicedialog.h"
@@ -1287,6 +1288,9 @@ void MainWindow::createActions()
     connect(_ui->actionImportImage, &QAction::triggered, this, [this]() {
         runImportImageDialog(QString());
     });
+    connect(_ui->actionImportTTFFont, &QAction::triggered, this, [this]() {
+        runImportFontDialog(QString());
+    });
 }
 
 void MainWindow::createDefaults()
@@ -1641,6 +1645,9 @@ void MainWindow::setupMapWorkspace()
     connect(_welcomeWidget, &WelcomeWidget::openFileRequested, this, &MainWindow::on_actionOpen_triggered);
     connect(_welcomeWidget, &WelcomeWidget::importImageRequested, this, [this]() {
         runImportImageDialog(QString());
+    });
+    connect(_welcomeWidget, &WelcomeWidget::importFontRequested, this, [this]() {
+        runImportFontDialog(QString());
     });
     connect(_welcomeWidget, &WelcomeWidget::recentFileSelected, this, [this](const QString& path) {
         static_cast<void>(openFile(path));
@@ -2809,6 +2816,9 @@ void MainWindow::showDropOverlay(const QList<FileUtils::DroppedFile>& files)
         case FileUtils::DropAction::ImportImage:
             summary = tr("Drop to import image:\n%1").arg(file_name);
             break;
+        case FileUtils::DropAction::ImportFont:
+            summary = tr("Drop to import font:\n%1").arg(file_name);
+            break;
         }
     } else {
         QStringList preview_names;
@@ -2860,6 +2870,9 @@ void MainWindow::processDroppedFiles(const QList<FileUtils::DroppedFile>& files)
         case FileUtils::DropAction::ImportImage:
             runImportImageDialog(file.path);
             break;
+        case FileUtils::DropAction::ImportFont:
+            runImportFontDialog(file.path);
+            break;
         }
     }
 }
@@ -2903,6 +2916,28 @@ void MainWindow::runImportImageDialog(const QString& preselected_path)
 
     const QString filepath = dialog.getFilepath();
     setDocumentPathAndTitle(raw_state, filepath, QFileInfo(filepath).baseName());
+}
+
+// Runs ImportFontDialog modally (optionally pre-loaded via drag-and-drop) and adopts
+// the converted State into an untitled DocumentSession. Leaves both State::_loadedFilename
+// and session->filePath empty so session restore and Save As never reference a .ttf/.otf path.
+void MainWindow::runImportFontDialog(const QString& preselected_path)
+{
+    ImportFontDialog dialog(this);
+    if (!preselected_path.isEmpty()) {
+        dialog.setFontFilepath(preselected_path);
+    }
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    std::unique_ptr<State> imported_state = dialog.takeImportedState();
+    State* const raw_state = imported_state.get();
+    if (adoptDocument(std::move(imported_state)) == nullptr) {
+        return;
+    }
+
+    setDocumentPathAndTitle(raw_state, QString(), dialog.documentTitle());
 }
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event)

@@ -74,6 +74,7 @@
     <addaction name="actionImportVICESnapshot"/>
     <addaction name="actionImportKoalaImage"/>
     <addaction name="actionImportImage"/>
+    <addaction name="actionImportTTFFont"/>
     <addaction name="actionImportBinary"/>
 
     <addaction name="separator"/>
@@ -1150,6 +1151,11 @@
   <action name="actionImportImage">
    <property name="text">
     <string>Import Image (PNG/BMP/JPG)...</string>
+   </property>
+  </action>
+  <action name="actionImportTTFFont">
+   <property name="text">
+    <string>Import TTF Font...</string>
    </property>
   </action>
   <action name="actionImportBinary">

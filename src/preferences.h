@@ -88,6 +88,7 @@ public:
         Binary,
         Snapshot,
         Koala,
+        Font,
     };
 
     void setLastUsedDirectory(const QString& path);

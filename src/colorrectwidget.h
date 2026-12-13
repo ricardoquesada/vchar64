@@ -27,8 +27,8 @@ limitations under the License.
 class State;
 
 /**
- * @brief Displays either the color associated with a VIC-II pen on the active State
- *        or a fixed C64 color index (used in Import Koala and Select Color dialogs).
+ * @brief Displays either the color of a live VIC-II pen on the active `State` or a fixed
+ *        C64 color index (used in Import Koala, Import Image, Import Font, and Select Color dialogs).
  */
 class ColorRectWidget : public QWidget {
     Q_OBJECT
@@ -51,6 +51,8 @@ public:
 
     /** @brief Draws a highlighted red border around the swatch when `selected` is true. */
     void setSelected(bool selected);
+    /** @brief Preserves `Qt::PointingHandCursor` across `setColorIndex()` calls when `enabled` is true. */
+    void setInteractive(bool enabled);
 
 public slots:
     /** @brief Rebinds `SHOW_PEN_MODE` swatches to the active MDI `State` (or `nullptr`). */
@@ -70,4 +72,5 @@ private:
     int _pen = 0;
     int _colorIndex = -1;
     bool _selected = false;
+    bool _interactive = false;
 };

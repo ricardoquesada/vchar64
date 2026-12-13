@@ -1704,10 +1704,13 @@ void TestStateAndCommands::testFileUtilsClassifyDroppedFiles()
     const QString jpegUpper = touch(QStringLiteral("COVER.JPEG"));
     const QString gif = touch(QStringLiteral("anim.gif"));
     const QString webp = touch(QStringLiteral("icon.webp"));
+    const QString ttf = touch(QStringLiteral("demo.ttf"));
+    const QString otfUpper = touch(QStringLiteral("UPPER.OTF"));
     const QString text = touch(QStringLiteral("notes.txt"));
     const QString noSuffix = touch(QStringLiteral("README"));
     for (const QString& p :
-        { koala, ctm, vsf, prgUpper, klaUpper, project, png, bmp, jpg, jpegUpper, gif, webp, text, noSuffix }) {
+        { koala, ctm, vsf, prgUpper, klaUpper, project, png, bmp, jpg, jpegUpper, gif, webp, ttf, otfUpper, text,
+            noSuffix }) {
         QVERIFY(!p.isEmpty());
     }
     QVERIFY(QDir(dir.path()).mkdir(QStringLiteral("folder.bin")));
@@ -1732,6 +1735,9 @@ void TestStateAndCommands::testFileUtilsClassifyDroppedFiles()
         QUrl::fromLocalFile(gif),
         QUrl::fromLocalFile(project), // multi-dot stem
         QUrl::fromLocalFile(webp),
+        QUrl::fromLocalFile(ttf), // TrueType font import
+        QUrl::fromLocalFile(otfUpper), // uppercase OpenType font suffix
+        QUrl::fromLocalFile(ttf), // duplicate font
     };
 
     // Render as "action|path" strings so a failure prints a readable diff.
@@ -1751,6 +1757,9 @@ void TestStateAndCommands::testFileUtilsClassifyDroppedFiles()
                 break;
             case FileUtils::DropAction::ImportImage:
                 action = "image";
+                break;
+            case FileUtils::DropAction::ImportFont:
+                action = "font";
                 break;
             }
             out.append(QStringLiteral("%1|%2").arg(QLatin1String(action), f.path));
@@ -1772,6 +1781,8 @@ void TestStateAndCommands::testFileUtilsClassifyDroppedFiles()
         QStringLiteral("image|") + jpegUpper,
         QStringLiteral("image|") + gif,
         QStringLiteral("image|") + webp,
+        QStringLiteral("font|") + ttf,
+        QStringLiteral("font|") + otfUpper,
     };
     QCOMPARE(describe(FileUtils::classifyDroppedFiles(urls)), expected);
 

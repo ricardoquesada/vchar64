@@ -54,7 +54,11 @@ int ColorRectWidget::getPen() const noexcept
 void ColorRectWidget::setColorIndex(int color_index)
 {
     Q_ASSERT(color_index >= 0 && color_index < 16 && "Invalid color");
-    unsetCursor();
+    if (_interactive) {
+        setCursor(Qt::PointingHandCursor);
+    } else {
+        unsetCursor();
+    }
     if (_colorIndex != color_index || _mode != SHOW_COLORINDEX_MODE) {
         _colorIndex = color_index;
         _mode = SHOW_COLORINDEX_MODE;
@@ -72,6 +76,16 @@ void ColorRectWidget::setSelected(bool selected)
     if (_selected != selected) {
         _selected = selected;
         update();
+    }
+}
+
+void ColorRectWidget::setInteractive(bool enabled)
+{
+    _interactive = enabled;
+    if (_interactive || _mode == SHOW_PEN_MODE) {
+        setCursor(Qt::PointingHandCursor);
+    } else {
+        unsetCursor();
     }
 }
 

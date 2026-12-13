@@ -107,6 +107,7 @@ set(VCHAR64_UI_SOURCES
     exportimagedialog.cpp exportimagedialog.h
     iconfactory.cpp iconfactory.h
     importbinarydialog.cpp importbinarydialog.h
+    importfontdialog.cpp importfontdialog.h
     importimagedialog.cpp importimagedialog.h
     importimagepreviewwidget.cpp importimagepreviewwidget.h
     importkoaladialog.cpp importkoaladialog.h
@@ -140,6 +141,7 @@ set(UI_FORMS
     aboutdialog.ui
     exportdialog.ui
     exportimagedialog.ui
+    importfontdialog.ui
     importimagedialog.ui
     importkoaladialog.ui
     importvicedialog.ui
