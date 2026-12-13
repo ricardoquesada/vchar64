@@ -185,7 +185,7 @@ ImportImageDialog::ImportImageDialog(QWidget* parent)
     ui->widgetSource->setSelectionEnabled(true);
     ui->widgetConverted->setSelectionEnabled(false);
 
-    const QString last_dir = Preferences::getInstance().getLastUsedDirectory();
+    const QString last_dir = Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Image);
     ui->lineEditFilename->setText(last_dir);
 
     _debounceTimer->setSingleShot(true);
@@ -807,7 +807,7 @@ void ImportImageDialog::onBrowseClicked()
 {
     QString filter = tr("Image files (*.png *.bmp *.jpg *.jpeg *.gif *.webp)");
     const QString initial_path = ui->lineEditFilename->text().isEmpty()
-        ? Preferences::getInstance().getLastUsedDirectory()
+        ? Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Image)
         : ui->lineEditFilename->text();
 
     const QString selected_file = QFileDialog::getOpenFileName(
@@ -843,7 +843,7 @@ void ImportImageDialog::onImportClicked()
 
     const QFileInfo info(_filepath);
     if (!info.absolutePath().isEmpty()) {
-        Preferences::getInstance().setLastUsedDirectory(info.absolutePath());
+        Preferences::getInstance().setLastDirectory(Preferences::FileDialogKind::Image, info.absolutePath());
     }
 
     _importedState = std::move(_output.state);

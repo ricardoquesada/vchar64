@@ -77,7 +77,7 @@ ImportKoalaDialog::ImportKoalaDialog(QWidget* parent)
 {
     ui->setupUi(this);
 
-    const QString last_dir = Preferences::getInstance().getLastUsedDirectory();
+    const QString last_dir = Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Koala);
     ui->lineEdit->setText(last_dir);
 
     ui->widgetKoala->setDoubleWideMulticolor(true);
@@ -431,7 +431,7 @@ void ImportKoalaDialog::onImportClicked()
 
     const QFileInfo info(_filepath);
     if (!info.absolutePath().isEmpty()) {
-        Preferences::getInstance().setLastUsedDirectory(info.absolutePath());
+        Preferences::getInstance().setLastDirectory(Preferences::FileDialogKind::Koala, info.absolutePath());
     }
 
     MainWindow::getInstance()->adoptDocument(std::move(_output.state));

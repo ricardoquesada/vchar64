@@ -80,8 +80,22 @@ public:
     void setSessionFiles(const QStringList& filenames);
     [[nodiscard]] QStringList getSessionFiles() const;
 
+    /** @brief File dialog category for independent last-visited folder persistence. */
+    enum class FileDialogKind {
+        Project,
+        Export,
+        Image,
+        Binary,
+        Snapshot,
+        Koala,
+    };
+
     void setLastUsedDirectory(const QString& path);
     [[nodiscard]] QString getLastUsedDirectory() const;
+    /** @brief Persists the last directory for `kind` (and updates the general fallback directory). */
+    void setLastDirectory(FileDialogKind kind, const QString& path);
+    /** @brief Returns the last directory for `kind`, falling back to `getLastUsedDirectory()`. */
+    [[nodiscard]] QString getLastDirectory(FileDialogKind kind) const;
 
     void setLastUsedOpenFilter(const QString& filter);
     [[nodiscard]] QString getLastUsedOpenFilter() const;

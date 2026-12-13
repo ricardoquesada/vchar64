@@ -84,7 +84,7 @@ void BrowseFileIntoLineEdit(
     const QString selected_filename = QFileDialog::getOpenFileName(
         parent,
         dialog_title,
-        Preferences::getInstance().getLastUsedDirectory(),
+        Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Binary),
         file_filter);
     if (!selected_filename.isEmpty()) {
         target_edit->setText(selected_filename);
@@ -188,7 +188,7 @@ void ImportBinaryDialog::onImport()
     }
 
     const QFileInfo file_info(_lineEditCharset->text());
-    Preferences::getInstance().setLastUsedDirectory(file_info.absolutePath());
+    Preferences::getInstance().setLastDirectory(Preferences::FileDialogKind::Binary, file_info.absolutePath());
 
     // Compute ceiling row count so trailing map bytes are preserved and clamp against kMaxMapDim.
     const int rows = std::clamp(

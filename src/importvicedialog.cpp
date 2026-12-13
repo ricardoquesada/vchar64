@@ -88,7 +88,7 @@ ImportVICEDialog::ImportVICEDialog(QWidget* parent)
     ui->widgetCharset->setParentDialog(this);
     ui->widgetScreenRAM->setParentDialog(this);
 
-    const QString last_dir = Preferences::getInstance().getLastUsedDirectory();
+    const QString last_dir = Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Snapshot);
     ui->lineEdit->setText(last_dir);
     updateWidgets();
 
@@ -221,7 +221,7 @@ void ImportVICEDialog::on_pushButtonImport_clicked()
     }
 
     const QFileInfo file_info(ui->lineEdit->text());
-    Preferences::getInstance().setLastUsedDirectory(file_info.absolutePath());
+    Preferences::getInstance().setLastDirectory(Preferences::FileDialogKind::Snapshot, file_info.absolutePath());
     accept();
 }
 

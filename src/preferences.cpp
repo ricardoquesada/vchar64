@@ -54,6 +54,26 @@ constexpr QLatin1StringView kLegacyMapZoomKey("UI/mapZoom");
 constexpr QLatin1StringView kSnapZoomToPixelsKey("UI/snapZoomToPixels");
 constexpr QLatin1StringView kSavedLayoutsGroup("UI/layouts");
 
+// Returns the QSettings key storing the last-used folder for `kind`.
+[[nodiscard]] QString DirectoryKeyForKind(Preferences::FileDialogKind kind)
+{
+    switch (kind) {
+    case Preferences::FileDialogKind::Project:
+        return QStringLiteral("dir/project");
+    case Preferences::FileDialogKind::Export:
+        return QStringLiteral("dir/export");
+    case Preferences::FileDialogKind::Image:
+        return QStringLiteral("dir/image");
+    case Preferences::FileDialogKind::Binary:
+        return QStringLiteral("dir/binary");
+    case Preferences::FileDialogKind::Snapshot:
+        return QStringLiteral("dir/snapshot");
+    case Preferences::FileDialogKind::Koala:
+        return QStringLiteral("dir/koala");
+    }
+    return QStringLiteral("dir/lastdir");
+}
+
 // Clamps `zoom` to the camera range, mapping non-finite values to the default.
 [[nodiscard]] double SanitizeZoomFactor(double zoom)
 {
@@ -246,6 +266,21 @@ void Preferences::setLastUsedDirectory(const QString& path)
 QString Preferences::getLastUsedDirectory() const
 {
     return _settings.value(QLatin1String("dir/lastdir"), QDir::homePath()).toString();
+}
+
+void Preferences::setLastDirectory(FileDialogKind kind, const QString& path)
+{
+    if (path.isEmpty()) {
+        return;
+    }
+    _settings.setValue(DirectoryKeyForKind(kind), path);
+    setLastUsedDirectory(path);
+}
+
+QString Preferences::getLastDirectory(FileDialogKind kind) const
+{
+    const QString specific = _settings.value(DirectoryKeyForKind(kind)).toString();
+    return specific.isEmpty() ? getLastUsedDirectory() : specific;
 }
 
 void Preferences::setLastUsedOpenFilter(const QString& filter)

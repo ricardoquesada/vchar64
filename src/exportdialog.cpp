@@ -79,7 +79,7 @@ ExportDialog::ExportDialog(State* state, QWidget* parent)
 {
     ui->setupUi(this);
 
-    const QString last_dir = Preferences::getInstance().getLastUsedDirectory();
+    const QString last_dir = Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Export);
     const State::ExportProperties export_properties = _state->getExportProperties();
     const int format = std::clamp(static_cast<int>(export_properties.format), 0, 3);
     const QString default_extension = ExtensionForFormat(format);
@@ -359,7 +359,7 @@ void ExportDialog::accept()
     }
 
     const QFileInfo file_info(filename);
-    Preferences::getInstance().setLastUsedDirectory(file_info.absolutePath());
+    Preferences::getInstance().setLastDirectory(Preferences::FileDialogKind::Export, file_info.absolutePath());
     if (main_window != nullptr) {
         main_window->statusBar()->showMessage(
             tr("File exported to %1").arg(_state->getExportedFilename()),

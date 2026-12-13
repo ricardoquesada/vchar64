@@ -50,7 +50,7 @@ ExportImageDialog::ExportImageDialog(State* state, QWidget* parent)
 {
     ui->setupUi(this);
 
-    const QString last_dir = Preferences::getInstance().getLastUsedDirectory();
+    const QString last_dir = Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Image);
 
     QString initial_filename = _state->getExportedFilename();
     if (initial_filename.isEmpty()) {
@@ -117,7 +117,7 @@ void ExportImageDialog::accept()
     }
 
     const QFileInfo file_info(filename);
-    Preferences::getInstance().setLastUsedDirectory(file_info.absolutePath());
+    Preferences::getInstance().setLastDirectory(Preferences::FileDialogKind::Image, file_info.absolutePath());
     if (main_window != nullptr) {
         main_window->statusBar()->showMessage(tr("File exported to %1").arg(filename), 2000);
     }
