@@ -50,6 +50,15 @@ limitations under the License.
 namespace {
 
 constexpr int kOffset = 0;
+// Standard C64 screen dimensions in C64 pixels (40x25 characters).
+constexpr qreal kC64ScreenWidthPx = 320.0;
+constexpr qreal kC64ScreenHeightPx = 200.0;
+// Minimap overlay sizing (logical px).
+constexpr qreal kMinimapMaxWidth = 180.0;
+constexpr qreal kMinimapMaxHeight = 120.0;
+constexpr qreal kMinimapMarginPx = 12.0;
+constexpr int kMinimapMinCanvasWidth = 280;
+constexpr int kMinimapMinCanvasHeight = 200;
 
 // Formats status-bar text for a map cell, e.g. "x: 12, y: 5 | Tile: 17 ($11)",
 // "x: 12, y: 5 | Tile: 17 ($11) | Color: 2 ($02)" in Text One Per Char mode,
@@ -161,6 +170,26 @@ void MapWidget::enableGrid(bool enabled)
     }
 }
 
+void MapWidget::enableScreenGrid(bool enabled)
+{
+    if (_displayScreenGrid != enabled) {
+        _displayScreenGrid = enabled;
+        update();
+    }
+}
+
+void MapWidget::enableMinimap(bool enabled)
+{
+    if (_displayMinimap != enabled) {
+        _displayMinimap = enabled;
+        _draggingMinimap = false;
+        if (_displayMinimap) {
+            _minimapDirty = true;
+        }
+        update();
+    }
+}
+
 void MapWidget::setMode(MapMode mode)
 {
     if (_mode != mode) {
@@ -247,6 +276,8 @@ void MapWidget::setActiveState(State* state)
 
     _activeState = state;
     _atlasCache.markAllDirty();
+    _minimapDirty = true;
+    _draggingMinimap = false;
     _commandMergeable = false;
     _altValue = -1;
 
@@ -288,6 +319,7 @@ void MapWidget::onTilePropertiesUpdated()
 
     _tileSize = state->getTileProperties().size;
     _atlasCache.markAllDirty();
+    _minimapDirty = true;
     notifyContentSizeChanged();
     update();
 }
@@ -299,6 +331,7 @@ void MapWidget::onTileCompositionUpdated(int tile_index)
     } else {
         _atlasCache.markTileDirty(tile_index);
     }
+    _minimapDirty = true;
     update();
 }
 
@@ -317,6 +350,7 @@ void MapWidget::onMapSizeUpdated()
         _selecting = false;
         _selectingSize = { 1, 1 };
     }
+    _minimapDirty = true;
     notifyContentSizeChanged();
     reportSelectionSize();
     update();
@@ -331,12 +365,14 @@ void MapWidget::onMapIndexUpdated(int map_index)
     _altValue = -1;
     _selecting = false;
     _selectingSize = { 1, 1 };
+    _minimapDirty = true;
     reportSelectionSize();
     update();
 }
 
 void MapWidget::onMapContentUpdated()
 {
+    _minimapDirty = true;
     update();
 }
 
@@ -344,6 +380,7 @@ void MapWidget::onCharacterModeChanged(State::CharacterMode mode)
 {
     Q_UNUSED(mode)
     _atlasCache.markAllDirty();
+    _minimapDirty = true;
     update();
 }
 
@@ -351,6 +388,7 @@ void MapWidget::onMulticolorModeToggled(bool enabled)
 {
     Q_UNUSED(enabled)
     _atlasCache.markAllDirty();
+    _minimapDirty = true;
     update();
 }
 
@@ -366,12 +404,14 @@ void MapWidget::onColorPropertiesUpdated(int pen)
     }
 
     _atlasCache.markAllDirty();
+    _minimapDirty = true;
     update();
 }
 
 void MapWidget::onTileUpdated(int tile_index)
 {
     _atlasCache.markTileDirty(tile_index);
+    _minimapDirty = true;
     update();
 }
 
@@ -386,18 +426,21 @@ void MapWidget::onBytesUpdated(int pos, int count)
     const int first_char = std::clamp(pos / 8, 0, max_char);
     const int last_char = std::clamp((pos + count - 1) / 8, 0, max_char);
     _atlasCache.markTilesDirtyForChars(first_char, last_char - first_char + 1, *state);
+    _minimapDirty = true;
     update();
 }
 
 void MapWidget::onCharsetUpdated()
 {
     _atlasCache.markAllDirty();
+    _minimapDirty = true;
     update();
 }
 
 void MapWidget::onFileLoaded()
 {
     _atlasCache.markAllDirty();
+    _minimapDirty = true;
     onTilePropertiesUpdated();
     onMapSizeUpdated();
 }
@@ -440,6 +483,7 @@ void MapWidget::paintEvent(QPaintEvent* event)
 
     // Apply the camera transform, then clip both tile blits and grid lines to the
     // exposed content-space bounds.
+    painter.save();
     const QRectF exposed_logical = beginContentPaint(painter, event->rect());
     painter.setBrush(QColor(0, 0, 0));
     painter.setPen(Qt::NoPen);
@@ -551,6 +595,33 @@ void MapWidget::paintEvent(QPaintEvent* event)
         }
     }
 
+    if (_displayScreenGrid) {
+        // Draw 40x25-character (320x200 px) C64 screen boundaries clipped to the map.
+        const qreal map_width_px = static_cast<qreal>(map_size.width() * tile_pixel_width);
+        const qreal map_height_px = static_cast<qreal>(map_size.height() * tile_pixel_height);
+        QPen screen_pen(QColor(255, 200, 64, 185));
+        screen_pen.setWidthF(2.0);
+        screen_pen.setCosmetic(true);
+        screen_pen.setStyle(Qt::SolidLine);
+        painter.setPen(screen_pen);
+
+        const qreal min_x = std::max(0.0, exposed_logical.left());
+        const qreal max_x = std::min(map_width_px, exposed_logical.right());
+        const qreal min_y = std::max(0.0, exposed_logical.top());
+        const qreal max_y = std::min(map_height_px, exposed_logical.bottom());
+
+        for (qreal line_x = kC64ScreenWidthPx; line_x < map_width_px; line_x += kC64ScreenWidthPx) {
+            if (line_x >= min_x && line_x <= max_x) {
+                painter.drawLine(QPointF(line_x, min_y), QPointF(line_x, max_y));
+            }
+        }
+        for (qreal line_y = kC64ScreenHeightPx; line_y < map_height_px; line_y += kC64ScreenHeightPx) {
+            if (line_y >= min_y && line_y <= max_y) {
+                painter.drawLine(QPointF(min_x, line_y), QPointF(max_x, line_y));
+            }
+        }
+    }
+
     QPen cursor_pen;
     cursor_pen.setColor({ 149, 195, 244, 255 });
     cursor_pen.setWidthF(hasFocus() ? 3.0 : 1.0);
@@ -577,6 +648,11 @@ void MapWidget::paintEvent(QPaintEvent* event)
             static_cast<qreal>(tile_pixel_width),
             static_cast<qreal>(tile_pixel_height)));
     }
+
+    painter.restore();
+    if (_displayMinimap) {
+        paintMinimap(painter, *state);
+    }
 }
 
 void MapWidget::mousePressEvent(QMouseEvent* event)
@@ -586,6 +662,15 @@ void MapWidget::mousePressEvent(QMouseEvent* event)
     State* state = _activeState.data();
     if (state == nullptr) {
         return;
+    }
+
+    if (event->button() == Qt::LeftButton && _displayMinimap) {
+        const QRectF mini = minimapRect();
+        if (!mini.isEmpty() && mini.contains(event->position())) {
+            _draggingMinimap = true;
+            panToMinimapPos(event->position());
+            return;
+        }
     }
 
     // Clicks on the desk area around the map (reachable through overscroll) must
@@ -630,6 +715,15 @@ void MapWidget::mouseMoveEvent(QMouseEvent* event)
         return;
     }
 
+    if (_draggingMinimap) {
+        if ((event->buttons() & Qt::LeftButton) != 0) {
+            panToMinimapPos(event->position());
+        } else {
+            _draggingMinimap = false;
+        }
+        return;
+    }
+
     if (event->buttons() == Qt::NoButton) {
         const std::optional<QPoint> hovered_cell = cellAt(event->position());
         if (hovered_cell.has_value()) {
@@ -657,6 +751,7 @@ void MapWidget::mouseReleaseEvent(QMouseEvent* event)
 {
     event->accept();
     _commandMergeable = false;
+    _draggingMinimap = false;
 }
 
 void MapWidget::keyPressEvent(QKeyEvent* event)
@@ -849,4 +944,124 @@ void MapWidget::reportSelectionSize()
     }
     _reportedSelectionSize = selection_size;
     emit selectionSizeChanged(selection_size);
+}
+
+QRectF MapWidget::minimapRect() const
+{
+    const QSizeF content = contentSize();
+    if (!_displayMinimap || content.isEmpty()
+        || width() < kMinimapMinCanvasWidth || height() < kMinimapMinCanvasHeight) {
+        return QRectF();
+    }
+
+    const qreal scale = std::min(kMinimapMaxWidth / content.width(), kMinimapMaxHeight / content.height());
+    const qreal mini_w = std::max(24.0, content.width() * scale);
+    const qreal mini_h = std::max(16.0, content.height() * scale);
+    return QRectF(
+        static_cast<qreal>(width()) - mini_w - kMinimapMarginPx,
+        static_cast<qreal>(height()) - mini_h - kMinimapMarginPx,
+        mini_w,
+        mini_h);
+}
+
+void MapWidget::syncMinimapImage(const State& state)
+{
+    const int map_w = std::max(1, _mapSize.width());
+    const int map_h = std::max(1, _mapSize.height());
+    const int thumb_w = std::min(map_w, static_cast<int>(kMinimapMaxWidth));
+    const int thumb_h = std::min(map_h, static_cast<int>(kMinimapMaxHeight));
+    if (!_minimapDirty && _minimapImage.width() == thumb_w && _minimapImage.height() == thumb_h) {
+        return;
+    }
+
+    _atlasCache.sync(state);
+    const QImage& base_atlas = _atlasCache.atlasImage();
+    _minimapImage = QImage(thumb_w, thumb_h, QImage::Format_ARGB32);
+
+    const bool use_per_char_colors = (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
+    const QRgb bg_rgb = Palette::getColor(state.getColorForPen(State::PEN_BACKGROUND)).rgb();
+
+    // Sample one representative pixel per minimap pixel in O(thumb_w * thumb_h)
+    // so even 4096x4096 maps rebuild in under a millisecond.
+    for (int ty = 0; ty < thumb_h; ++ty) {
+        const int cell_y = std::clamp((ty * map_h) / thumb_h, 0, map_h - 1);
+        QRgb* const scanline = reinterpret_cast<QRgb*>(_minimapImage.scanLine(ty));
+        for (int tx = 0; tx < thumb_w; ++tx) {
+            const int cell_x = std::clamp((tx * map_w) / thumb_w, 0, map_w - 1);
+            const QPoint cell(cell_x, cell_y);
+            const int tile_index = state.getTileIndexFromMap(cell);
+            const QRect src = _atlasCache.sourceRectForTile(tile_index);
+            if (!base_atlas.isNull() && src.isValid()) {
+                const QRgb sampled = base_atlas.pixel(src.center());
+                if (use_per_char_colors && sampled != bg_rgb) {
+                    scanline[tx] = Palette::getColor(state.getColorFromMap(cell)).rgb();
+                } else {
+                    scanline[tx] = sampled;
+                }
+            } else {
+                scanline[tx] = bg_rgb;
+            }
+        }
+    }
+    _minimapDirty = false;
+}
+
+void MapWidget::paintMinimap(QPainter& painter, const State& state)
+{
+    const QRectF mini = minimapRect();
+    const QSizeF content = contentSize();
+    if (mini.isEmpty() || content.isEmpty()) {
+        return;
+    }
+
+    syncMinimapImage(state);
+
+    painter.save();
+    // Backdrop frame around the minimap.
+    painter.setPen(QPen(QColor(255, 255, 255, 90), 1.0));
+    painter.setBrush(QColor(16, 16, 20, 210));
+    painter.drawRoundedRect(mini.adjusted(-3.0, -3.0, 3.0, 3.0), 3.0, 3.0);
+
+    painter.drawImage(mini, _minimapImage);
+
+    // Draw screen-grid dividers inside the minimap when enabled.
+    if (_displayScreenGrid) {
+        painter.setPen(QPen(QColor(255, 200, 64, 150), 1.0));
+        for (qreal sx = kC64ScreenWidthPx; sx < content.width(); sx += kC64ScreenWidthPx) {
+            const qreal px = mini.left() + (sx / content.width()) * mini.width();
+            painter.drawLine(QPointF(px, mini.top()), QPointF(px, mini.bottom()));
+        }
+        for (qreal sy = kC64ScreenHeightPx; sy < content.height(); sy += kC64ScreenHeightPx) {
+            const qreal py = mini.top() + (sy / content.height()) * mini.height();
+            painter.drawLine(QPointF(mini.left(), py), QPointF(mini.right(), py));
+        }
+    }
+
+    // Highlight the visible viewport rectangle clipped to the minimap bounds.
+    const QRectF visible = visibleContentRect();
+    const QRectF view_mini(
+        mini.left() + (visible.left() / content.width()) * mini.width(),
+        mini.top() + (visible.top() / content.height()) * mini.height(),
+        (visible.width() / content.width()) * mini.width(),
+        (visible.height() / content.height()) * mini.height());
+    const QRectF clipped_view = view_mini.intersected(mini);
+    if (!clipped_view.isEmpty()) {
+        painter.setPen(QPen(QColor(149, 195, 244, 245), 1.5));
+        painter.setBrush(QColor(149, 195, 244, 48));
+        painter.drawRect(clipped_view);
+    }
+    painter.restore();
+}
+
+void MapWidget::panToMinimapPos(const QPointF& screen_pos)
+{
+    const QRectF mini = minimapRect();
+    const QSizeF content = contentSize();
+    if (mini.isEmpty() || content.isEmpty()) {
+        return;
+    }
+
+    const qreal norm_x = std::clamp((screen_pos.x() - mini.left()) / mini.width(), 0.0, 1.0);
+    const qreal norm_y = std::clamp((screen_pos.y() - mini.top()) / mini.height(), 0.0, 1.0);
+    centerOnContentPoint(QPointF(norm_x * content.width(), norm_y * content.height()));
 }

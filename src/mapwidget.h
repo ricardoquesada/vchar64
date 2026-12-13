@@ -65,6 +65,10 @@ public:
     explicit MapWidget(QWidget* parent = nullptr);
 
     void enableGrid(bool enabled);
+    /** @brief Toggles the C64 40x25-character (320x200 px) screen-boundary overlay. */
+    void enableScreenGrid(bool enabled);
+    /** @brief Toggles the interactive corner minimap overlay. */
+    void enableMinimap(bool enabled);
     void setMode(MapMode mode);
     [[nodiscard]] MapMode getMode() const noexcept { return _mode; }
 
@@ -118,14 +122,27 @@ private:
     [[nodiscard]] QRectF cellContentRect(const QPoint& cell) const;
     /** @brief Emits `selectionSizeChanged()` if the visible selection size differs from the last report. */
     void reportSelectionSize();
+    /** @brief Returns the screen-space rectangle of the corner minimap overlay (empty when hidden/too small). */
+    [[nodiscard]] QRectF minimapRect() const;
+    /** @brief Rebuilds the cached sampled minimap thumbnail in `O(minimap_pixels)` when `_minimapDirty` is true. */
+    void syncMinimapImage(const State& state);
+    /** @brief Draws the corner minimap overlay and current viewport indicator in screen space. */
+    void paintMinimap(QPainter& painter, const State& state);
+    /** @brief Pans the camera so the content point corresponding to `screenPos` inside the minimap is centered. */
+    void panToMinimapPos(const QPointF& screenPos);
 
     QPointer<State> _activeState;
     TileAtlasCache _atlasCache;
     QImage _bitmapViewportBuffer;
+    QImage _minimapImage;
+    bool _minimapDirty = true;
     // Per-document camera memory so switching documents restores each view.
     QHash<const State*, CameraState> _cameraMemory;
 
     bool _displayGrid = false;
+    bool _displayScreenGrid = false;
+    bool _displayMinimap = true;
+    bool _draggingMinimap = false;
     bool _selecting = false;
     QSize _selectingSize { 1, 1 };
     QSize _reportedSelectionSize;

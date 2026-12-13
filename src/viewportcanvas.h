@@ -103,6 +103,10 @@ protected:
 
     /** @brief Centers the content without changing the zoom. */
     void centerContent();
+    /** @brief Centers the viewport on `contentPoint` (C64 px) and disables auto-fit. */
+    void centerOnContentPoint(const QPointF& contentPoint);
+    /** @brief Returns the content-space rectangle currently covered by the viewport. */
+    [[nodiscard]] QRectF visibleContentRect() const;
 
     /** @brief Fills `exposed` with the desk color and draws the artboard border. */
     void paintBackdrop(QPainter& painter, const QRect& exposed) const;

@@ -298,6 +298,26 @@ bool Preferences::getMapGridVisible() const
     return _settings.value(QLatin1String("UI/mapGrid"), false).toBool();
 }
 
+void Preferences::setMapScreenGridVisible(bool visible)
+{
+    _settings.setValue(QLatin1String("UI/mapScreenGrid"), visible);
+}
+
+bool Preferences::getMapScreenGridVisible() const
+{
+    return _settings.value(QLatin1String("UI/mapScreenGrid"), false).toBool();
+}
+
+void Preferences::setMapMinimapVisible(bool visible)
+{
+    _settings.setValue(QLatin1String("UI/mapMinimap"), visible);
+}
+
+bool Preferences::getMapMinimapVisible() const
+{
+    return _settings.value(QLatin1String("UI/mapMinimap"), true).toBool();
+}
+
 void Preferences::setCharsetZoomFactor(double zoom)
 {
     WriteZoomFactor(_settings, kCharsetZoomFactorKey, zoom);

@@ -95,6 +95,10 @@ public:
     [[nodiscard]] bool getTilesetGridVisible() const;
     void setMapGridVisible(bool visible);
     [[nodiscard]] bool getMapGridVisible() const;
+    void setMapScreenGridVisible(bool visible);
+    [[nodiscard]] bool getMapScreenGridVisible() const;
+    void setMapMinimapVisible(bool visible);
+    [[nodiscard]] bool getMapMinimapVisible() const;
 
     /** @brief Charset dock magnification (logical px per C64 px); migrates legacy `UI/charsetZoom` percentages. */
     void setCharsetZoomFactor(double zoom);

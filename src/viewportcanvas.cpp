@@ -140,6 +140,20 @@ void ViewportCanvas::centerContent()
     update();
 }
 
+void ViewportCanvas::centerOnContentPoint(const QPointF& content_point)
+{
+    stopSnapAnimation();
+    if (_camera.setViewCenter(content_point, contentSize())) {
+        _autoFitActive = false;
+        update();
+    }
+}
+
+QRectF ViewportCanvas::visibleContentRect() const
+{
+    return _camera.visibleContentRect(viewportSize());
+}
+
 void ViewportCanvas::paintBackdrop(QPainter& painter, const QRect& exposed) const
 {
     const bool is_dark = palette().color(QPalette::Window).lightness() < kDarkPaletteLightness;
