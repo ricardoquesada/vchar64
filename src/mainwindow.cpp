@@ -107,6 +107,7 @@ limitations under the License.
 #include "exportdialog.h"
 #include "exportimagedialog.h"
 #include "fileutils.h"
+#include "fontkerningdialog.h"
 #include "iconfactory.h"
 #include "importbinarydialog.h"
 #include "importfontdialog.h"
@@ -2535,6 +2536,7 @@ void MainWindow::updateMenus()
     }
 
     _ui->menuTile->setEnabled(has_documents);
+    _ui->actionFontKerning->setEnabled(has_documents);
     _ui->menuMap->setEnabled(has_documents);
     _ui->menuColors->setEnabled(has_documents);
     _ui->menuTools->setEnabled(has_documents);
@@ -3404,6 +3406,14 @@ void MainWindow::on_actionTilesProperties_triggered()
 {
     if (State* const state = getState()) {
         TilePropertiesDialog dialog(state, this);
+        dialog.exec();
+    }
+}
+
+void MainWindow::on_actionFontKerning_triggered()
+{
+    if (State* const state = getState()) {
+        FontKerningDialog dialog(state, this);
         dialog.exec();
     }
 }

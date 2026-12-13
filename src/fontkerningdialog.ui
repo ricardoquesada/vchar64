@@ -1,0 +1,442 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>FontKerningDialog</class>
+ <widget class="QDialog" name="FontKerningDialog">
+  <property name="geometry">
+   <rect>
+    <x>0</x>
+    <y>0</y>
+    <width>900</width>
+    <height>640</height>
+   </rect>
+  </property>
+  <property name="windowTitle">
+   <string>Font Kerning</string>
+  </property>
+  <layout class="QVBoxLayout" name="verticalLayoutMain">
+   <property name="spacing">
+    <number>8</number>
+   </property>
+   <item>
+    <layout class="QHBoxLayout" name="horizontalLayoutPreviewControls">
+     <item>
+      <widget class="QLabel" name="labelSampleText">
+       <property name="text">
+        <string>Sample:</string>
+       </property>
+       <property name="buddy">
+        <cstring>lineEditSampleText</cstring>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QLineEdit" name="lineEditSampleText">
+       <property name="maxLength">
+        <number>128</number>
+       </property>
+       <property name="placeholderText">
+        <string>Type sample text to preview kerning...</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QLabel" name="labelZoom">
+       <property name="text">
+        <string>Zoom:</string>
+       </property>
+       <property name="buddy">
+        <cstring>comboZoom</cstring>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QComboBox" name="comboZoom"/>
+     </item>
+     <item>
+      <widget class="QCheckBox" name="checkBoxShowGuides">
+       <property name="text">
+        <string>Show Guides</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QCheckBox" name="checkBoxScroll">
+       <property name="text">
+        <string>Scroll</string>
+       </property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <widget class="KerningPreviewWidget" name="widgetPreview" native="true">
+     <property name="sizePolicy">
+      <sizepolicy hsizetype="Expanding" vsizetype="Preferred">
+       <horstretch>1</horstretch>
+       <verstretch>0</verstretch>
+      </sizepolicy>
+     </property>
+     <property name="minimumSize">
+      <size>
+       <width>480</width>
+       <height>96</height>
+      </size>
+     </property>
+     <property name="toolTip">
+      <string>Click between two glyphs to select a pair; press Left/Right (Shift for +/-4 px) to nudge.</string>
+     </property>
+    </widget>
+   </item>
+   <item>
+    <layout class="QHBoxLayout" name="horizontalLayoutToolbar">
+     <item>
+      <widget class="QLabel" name="labelTracking">
+       <property name="text">
+        <string>Tracking (px):</string>
+       </property>
+       <property name="buddy">
+        <cstring>spinBoxTracking</cstring>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QSpinBox" name="spinBoxTracking">
+       <property name="toolTip">
+        <string>Target display-pixel gap used by Auto-Calculate (Optical) and stored as default tracking.</string>
+       </property>
+       <property name="minimum">
+        <number>0</number>
+       </property>
+       <property name="maximum">
+        <number>64</number>
+       </property>
+       <property name="value">
+        <number>1</number>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QLabel" name="labelMinDelta">
+       <property name="text">
+        <string>Min Delta (px):</string>
+       </property>
+       <property name="buddy">
+        <cstring>spinBoxMinDelta</cstring>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QSpinBox" name="spinBoxMinDelta">
+       <property name="toolTip">
+        <string>Minimum absolute kerning delta kept by Auto-Calculate (Optical).</string>
+       </property>
+       <property name="minimum">
+        <number>1</number>
+       </property>
+       <property name="maximum">
+        <number>16</number>
+       </property>
+       <property name="value">
+        <number>1</number>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="pushButtonAutoCalculate">
+       <property name="toolTip">
+        <string>Recompute proportional glyph metrics and optical silhouette kerning pairs from current tile pixels while preserving character labels.</string>
+       </property>
+       <property name="text">
+        <string>Auto-Calculate (Optical)</string>
+       </property>
+       <property name="autoDefault">
+        <bool>false</bool>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="pushButtonClearPairs">
+       <property name="toolTip">
+        <string>Remove all pairwise kerning overrides while keeping per-glyph margins and advances.</string>
+       </property>
+       <property name="text">
+        <string>Clear Pairs</string>
+       </property>
+       <property name="autoDefault">
+        <bool>false</bool>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="pushButtonDisableKerning">
+       <property name="toolTip">
+        <string>Disable kerning completely so saving emits zero KERN metadata bytes.</string>
+       </property>
+       <property name="text">
+        <string>Disable Kerning</string>
+       </property>
+       <property name="autoDefault">
+        <bool>false</bool>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <spacer name="horizontalSpacerToolbar">
+       <property name="orientation">
+        <enum>Qt::Orientation::Horizontal</enum>
+       </property>
+       <property name="sizeHint" stdset="0">
+        <size>
+         <width>20</width>
+         <height>20</height>
+        </size>
+       </property>
+      </spacer>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <widget class="QLabel" name="labelStatus">
+     <property name="text">
+      <string/>
+     </property>
+     <property name="wordWrap">
+      <bool>true</bool>
+     </property>
+    </widget>
+   </item>
+   <item>
+    <widget class="QSplitter" name="splitterTables">
+     <property name="sizePolicy">
+      <sizepolicy hsizetype="Expanding" vsizetype="Expanding">
+       <horstretch>1</horstretch>
+       <verstretch>1</verstretch>
+      </sizepolicy>
+     </property>
+     <property name="orientation">
+      <enum>Qt::Orientation::Horizontal</enum>
+     </property>
+     <property name="childrenCollapsible">
+      <bool>false</bool>
+     </property>
+     <widget class="QWidget" name="widgetGlyphsPane">
+      <layout class="QVBoxLayout" name="verticalLayoutGlyphsPane">
+       <property name="leftMargin">
+        <number>0</number>
+       </property>
+       <property name="topMargin">
+        <number>0</number>
+       </property>
+       <property name="rightMargin">
+        <number>0</number>
+       </property>
+       <property name="bottomMargin">
+        <number>0</number>
+       </property>
+       <item>
+        <widget class="QLabel" name="labelGlyphsTitle">
+         <property name="text">
+          <string>Glyph Metrics</string>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <widget class="QTableView" name="tableViewGlyphs">
+         <property name="alternatingRowColors">
+          <bool>true</bool>
+         </property>
+         <property name="selectionMode">
+          <enum>QAbstractItemView::SelectionMode::SingleSelection</enum>
+         </property>
+         <property name="selectionBehavior">
+          <enum>QAbstractItemView::SelectionBehavior::SelectRows</enum>
+         </property>
+        </widget>
+       </item>
+      </layout>
+     </widget>
+     <widget class="QWidget" name="widgetPairsPane">
+      <layout class="QVBoxLayout" name="verticalLayoutPairsPane">
+       <property name="leftMargin">
+        <number>0</number>
+       </property>
+       <property name="topMargin">
+        <number>0</number>
+       </property>
+       <property name="rightMargin">
+        <number>0</number>
+       </property>
+       <property name="bottomMargin">
+        <number>0</number>
+       </property>
+       <item>
+        <layout class="QHBoxLayout" name="horizontalLayoutPairsHeader">
+         <item>
+          <widget class="QLabel" name="labelPairsTitle">
+           <property name="text">
+            <string>Kerning Pairs</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QLineEdit" name="lineEditPairFilter">
+           <property name="placeholderText">
+            <string>Filter by tile # or char (e.g. A, AV, 1 22)...</string>
+           </property>
+           <property name="clearButtonEnabled">
+            <bool>true</bool>
+           </property>
+          </widget>
+         </item>
+        </layout>
+       </item>
+       <item>
+        <widget class="QTableView" name="tableViewPairs">
+         <property name="alternatingRowColors">
+          <bool>true</bool>
+         </property>
+         <property name="selectionMode">
+          <enum>QAbstractItemView::SelectionMode::SingleSelection</enum>
+         </property>
+         <property name="selectionBehavior">
+          <enum>QAbstractItemView::SelectionBehavior::SelectRows</enum>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <layout class="QHBoxLayout" name="horizontalLayoutQuickPair">
+         <item>
+          <widget class="QLabel" name="labelLeftTile">
+           <property name="text">
+            <string>Left:</string>
+           </property>
+           <property name="buddy">
+            <cstring>comboLeftTile</cstring>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QComboBox" name="comboLeftTile">
+           <property name="sizePolicy">
+            <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
+             <horstretch>1</horstretch>
+             <verstretch>0</verstretch>
+            </sizepolicy>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QLabel" name="labelRightTile">
+           <property name="text">
+            <string>Right:</string>
+           </property>
+           <property name="buddy">
+            <cstring>comboRightTile</cstring>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QComboBox" name="comboRightTile">
+           <property name="sizePolicy">
+            <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
+             <horstretch>1</horstretch>
+             <verstretch>0</verstretch>
+            </sizepolicy>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QLabel" name="labelPairDelta">
+           <property name="text">
+            <string>Delta (px):</string>
+           </property>
+           <property name="buddy">
+            <cstring>spinBoxPairDelta</cstring>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QSpinBox" name="spinBoxPairDelta">
+           <property name="minimum">
+            <number>-256</number>
+           </property>
+           <property name="maximum">
+            <number>256</number>
+           </property>
+           <property name="value">
+            <number>0</number>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QPushButton" name="pushButtonDeletePair">
+           <property name="text">
+            <string>Delete Pair</string>
+           </property>
+           <property name="autoDefault">
+            <bool>false</bool>
+           </property>
+          </widget>
+         </item>
+        </layout>
+       </item>
+      </layout>
+     </widget>
+    </widget>
+   </item>
+   <item>
+    <widget class="QDialogButtonBox" name="buttonBox">
+     <property name="orientation">
+      <enum>Qt::Orientation::Horizontal</enum>
+     </property>
+     <property name="standardButtons">
+      <set>QDialogButtonBox::StandardButton::Cancel|QDialogButtonBox::StandardButton::Ok</set>
+     </property>
+    </widget>
+   </item>
+  </layout>
+ </widget>
+ <customwidgets>
+  <customwidget>
+   <class>KerningPreviewWidget</class>
+   <extends>QWidget</extends>
+   <header>kerningpreviewwidget.h</header>
+   <container>1</container>
+  </customwidget>
+ </customwidgets>
+ <tabstops>
+  <tabstop>lineEditSampleText</tabstop>
+  <tabstop>comboZoom</tabstop>
+  <tabstop>checkBoxShowGuides</tabstop>
+  <tabstop>checkBoxScroll</tabstop>
+  <tabstop>widgetPreview</tabstop>
+  <tabstop>spinBoxTracking</tabstop>
+  <tabstop>spinBoxMinDelta</tabstop>
+  <tabstop>pushButtonAutoCalculate</tabstop>
+  <tabstop>pushButtonClearPairs</tabstop>
+  <tabstop>pushButtonDisableKerning</tabstop>
+  <tabstop>tableViewGlyphs</tabstop>
+  <tabstop>lineEditPairFilter</tabstop>
+  <tabstop>tableViewPairs</tabstop>
+  <tabstop>comboLeftTile</tabstop>
+  <tabstop>comboRightTile</tabstop>
+  <tabstop>spinBoxPairDelta</tabstop>
+  <tabstop>pushButtonDeletePair</tabstop>
+  <tabstop>buttonBox</tabstop>
+ </tabstops>
+ <resources/>
+ <connections>
+  <connection>
+   <sender>buttonBox</sender>
+   <signal>accepted()</signal>
+   <receiver>FontKerningDialog</receiver>
+   <slot>accept()</slot>
+  </connection>
+  <connection>
+   <sender>buttonBox</sender>
+   <signal>rejected()</signal>
+   <receiver>FontKerningDialog</receiver>
+   <slot>reject()</slot>
+  </connection>
+ </connections>
+</ui>

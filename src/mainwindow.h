@@ -319,6 +319,7 @@ private slots:
     void on_actionC64DefaultUppercase_triggered();
     void on_actionC64DefaultLowercase_triggered();
     void on_actionTilesProperties_triggered();
+    void on_actionFontKerning_triggered();
     void on_actionEditMode_Compose_toggled(bool checked);
     void on_actionAdd_Tile_triggered();
     void on_actionDuplicate_Tile_triggered();

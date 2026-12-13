@@ -109,6 +109,7 @@ set(VCHAR64_UI_SOURCES
     colorrectwidget.cpp colorrectwidget.h
     exportdialog.cpp exportdialog.h
     exportimagedialog.cpp exportimagedialog.h
+    fontkerningdialog.cpp fontkerningdialog.h
     iconfactory.cpp iconfactory.h
     importbinarydialog.cpp importbinarydialog.h
     importfontdialog.cpp importfontdialog.h
@@ -145,6 +146,7 @@ set(UI_FORMS
     aboutdialog.ui
     exportdialog.ui
     exportimagedialog.ui
+    fontkerningdialog.ui
     importfontdialog.ui
     importimagedialog.ui
     importkoaladialog.ui

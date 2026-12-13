@@ -117,6 +117,7 @@
      <string>Tile</string>
     </property>
     <addaction name="actionTilesProperties"/>
+    <addaction name="actionFontKerning"/>
     <addaction name="actionEditMode_Compose"/>
     <addaction name="separator"/>
     <addaction name="actionAdd_Tile"/>
@@ -843,6 +844,14 @@
    </property>
    <property name="shortcut">
     <string>Ctrl+T</string>
+   </property>
+  </action>
+  <action name="actionFontKerning">
+   <property name="text">
+    <string>Font Kerning...</string>
+   </property>
+   <property name="toolTip">
+    <string>Edit proportional glyph metrics and pairwise font kerning</string>
    </property>
   </action>
   <action name="actionExport">
