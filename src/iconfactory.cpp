@@ -162,6 +162,14 @@ void DrawGlyph(QPainter& painter, Glyph glyph, const QColor& color)
         painter.drawPath(drop);
         break;
     }
+    case Glyph::TextCursor: {
+        painter.drawLine(QPointF(5, 5), QPointF(19, 5));
+        painter.drawLine(QPointF(5, 5), QPointF(5, 7.5));
+        painter.drawLine(QPointF(19, 5), QPointF(19, 7.5));
+        painter.drawLine(QPointF(12, 5), QPointF(12, 19));
+        painter.drawLine(QPointF(9, 19), QPointF(15, 19));
+        break;
+    }
     case Glyph::Grid: {
         painter.drawRect(QRectF(4, 4, 16, 16));
         painter.drawLine(QPointF(9.3, 4), QPointF(9.3, 20));

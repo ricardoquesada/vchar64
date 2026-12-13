@@ -55,11 +55,12 @@ class MapWidget : public ViewportCanvas {
     Q_OBJECT
 
 public:
-    /** @brief Interactive mouse tool active on the map canvas. */
+    /** @brief Interactive mouse/keyboard tool active on the map canvas. */
     enum MapMode {
         PAINT_MODE,
         SELECT_MODE,
         FILL_MODE,
+        TEXT_MODE,
     };
 
     explicit MapWidget(QWidget* parent = nullptr);
@@ -105,11 +106,14 @@ public slots:
 signals:
     /** @brief Emitted when the rectangular selection size changes; `QSize()` when nothing is selected. */
     void selectionSizeChanged(QSize size);
+    /** @brief Emitted when an in-canvas shortcut (e.g. Escape in Text mode) requests switching tools. */
+    void modeChangeRequested(MapWidget::MapMode mode);
 
 protected:
     [[nodiscard]] QSizeF contentSize() const override;
     void paintEvent(QPaintEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
+    void mouseDoubleClickEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
     void leaveEvent(QEvent* event) override;

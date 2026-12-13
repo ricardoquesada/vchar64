@@ -44,6 +44,7 @@ enum class Glyph {
     SelectRect,
     PaintBrush,
     BucketFill,
+    TextCursor,
     Grid,
     ScreenGrid,
     Minimap,

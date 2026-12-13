@@ -62,10 +62,18 @@ constexpr int kMinimapMinCanvasWidth = 280;
 constexpr int kMinimapMinCanvasHeight = 200;
 
 // Formats status-bar text for a map cell, e.g. "x: 12, y: 5 | Tile: 17 ($11)",
-// "x: 12, y: 5 | Tile: 17 ($11) | Color: 2 ($02)" in Text One Per Char mode,
-// or VmxHi/VmxLo(/CmxLo) cell colors in Bitmap Hi-Res and Bitmap Multicolor modes.
-[[nodiscard]] QString MapCellStatusMessage(const State& state, const QPoint& cell)
+// optionally prefixed with "Screen (sx, sy) | " when the 40x25 Screen Grid is visible,
+// plus Color in Text One Per Char mode or VmxHi/VmxLo(/CmxLo) in Bitmap modes.
+[[nodiscard]] QString MapCellStatusMessage(const State& state, const QPoint& cell, bool include_screen_coords)
 {
+    QString prefix;
+    if (include_screen_coords) {
+        const QSize tile_size = state.getTileProperties().size;
+        const int char_x = cell.x() * std::max(1, tile_size.width());
+        const int char_y = cell.y() * std::max(1, tile_size.height());
+        prefix = MapWidget::tr("Screen (%1, %2) | ").arg(char_x / 40).arg(char_y / 25);
+    }
+
     const int tile_index = state.getTileIndexFromMap(cell);
     if (state.isBitmapMode()) {
         int vmx_hi = 0;
@@ -89,36 +97,40 @@ constexpr int kMinimapMinCanvasHeight = 200;
         }
 
         if (state.isBitmapMulticolorMode()) {
-            return MapWidget::tr("x: %1, y: %2 | Tile: %3 | VmxHi: %4, VmxLo: %5, CmxLo: %6")
-                .arg(cell.x())
-                .arg(cell.y())
-                .arg(vchar64::formatIndexDecHex(tile_index))
-                .arg(vchar64::formatIndexDecHex(vmx_hi))
-                .arg(vchar64::formatIndexDecHex(vmx_lo))
-                .arg(vchar64::formatIndexDecHex(cmx_lo));
+            return prefix
+                + MapWidget::tr("x: %1, y: %2 | Tile: %3 | VmxHi: %4, VmxLo: %5, CmxLo: %6")
+                      .arg(cell.x())
+                      .arg(cell.y())
+                      .arg(vchar64::formatIndexDecHex(tile_index))
+                      .arg(vchar64::formatIndexDecHex(vmx_hi))
+                      .arg(vchar64::formatIndexDecHex(vmx_lo))
+                      .arg(vchar64::formatIndexDecHex(cmx_lo));
         }
 
-        return MapWidget::tr("x: %1, y: %2 | Tile: %3 | VmxHi: %4, VmxLo: %5")
-            .arg(cell.x())
-            .arg(cell.y())
-            .arg(vchar64::formatIndexDecHex(tile_index))
-            .arg(vchar64::formatIndexDecHex(vmx_hi))
-            .arg(vchar64::formatIndexDecHex(vmx_lo));
+        return prefix
+            + MapWidget::tr("x: %1, y: %2 | Tile: %3 | VmxHi: %4, VmxLo: %5")
+                  .arg(cell.x())
+                  .arg(cell.y())
+                  .arg(vchar64::formatIndexDecHex(tile_index))
+                  .arg(vchar64::formatIndexDecHex(vmx_hi))
+                  .arg(vchar64::formatIndexDecHex(vmx_lo));
     }
 
     if (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR) {
         const int cell_color = state.getColorFromMap(cell);
-        return MapWidget::tr("x: %1, y: %2 | Tile: %3 | Color: %4")
-            .arg(cell.x())
-            .arg(cell.y())
-            .arg(vchar64::formatIndexDecHex(tile_index))
-            .arg(vchar64::formatIndexDecHex(cell_color));
+        return prefix
+            + MapWidget::tr("x: %1, y: %2 | Tile: %3 | Color: %4")
+                  .arg(cell.x())
+                  .arg(cell.y())
+                  .arg(vchar64::formatIndexDecHex(tile_index))
+                  .arg(vchar64::formatIndexDecHex(cell_color));
     }
 
-    return MapWidget::tr("x: %1, y: %2 | Tile: %3")
-        .arg(cell.x())
-        .arg(cell.y())
-        .arg(vchar64::formatIndexDecHex(tile_index));
+    return prefix
+        + MapWidget::tr("x: %1, y: %2 | Tile: %3")
+              .arg(cell.x())
+              .arg(cell.y())
+              .arg(vchar64::formatIndexDecHex(tile_index));
 }
 
 // Translates an ASCII character to a map screen code, preserving the currently
@@ -195,7 +207,7 @@ void MapWidget::setMode(MapMode mode)
 {
     if (_mode != mode) {
         _mode = mode;
-        if (_mode != SELECT_MODE && _selecting) {
+        if (_mode != SELECT_MODE && _mode != TEXT_MODE && _selecting) {
             _selecting = false;
             _selectingSize = { 1, 1 };
         }
@@ -211,6 +223,9 @@ void MapWidget::setMode(MapMode mode)
         break;
     case SELECT_MODE:
         setCursor(Qt::ArrowCursor);
+        break;
+    case TEXT_MODE:
+        setCursor(Qt::IBeamCursor);
         break;
     }
     reportSelectionSize();
@@ -678,12 +693,29 @@ void MapWidget::paintEvent(QPaintEvent* event)
             static_cast<qreal>((_selectingSize.width() - cursor_adjust_x) * tile_pixel_width),
             static_cast<qreal>((_selectingSize.height() - cursor_adjust_y) * tile_pixel_height)));
     } else {
-        painter.setBrush(QColor(128, 0, 0, 0));
-        painter.drawRect(QRectF(
+        const QRectF cursor_rect(
             static_cast<qreal>(_cursorPos.x() * tile_pixel_width + kOffset),
             static_cast<qreal>(_cursorPos.y() * tile_pixel_height + kOffset),
             static_cast<qreal>(tile_pixel_width),
-            static_cast<qreal>(tile_pixel_height)));
+            static_cast<qreal>(tile_pixel_height));
+        if (_mode == TEXT_MODE) {
+            // Draw a subtle box plus a prominent left-edge text caret so active text entry is unmistakable.
+            QPen caret_box_pen(QColor(255, 200, 64, hasFocus() ? 220 : 120));
+            caret_box_pen.setWidthF(1.0);
+            caret_box_pen.setCosmetic(true);
+            painter.setPen(caret_box_pen);
+            painter.setBrush(QColor(255, 200, 64, hasFocus() ? 36 : 18));
+            painter.drawRect(cursor_rect);
+
+            QPen caret_bar_pen(QColor(255, 210, 64, 255));
+            caret_bar_pen.setWidthF(hasFocus() ? 3.0 : 1.5);
+            caret_bar_pen.setCosmetic(true);
+            painter.setPen(caret_bar_pen);
+            painter.drawLine(cursor_rect.topLeft(), cursor_rect.bottomLeft());
+        } else {
+            painter.setBrush(QColor(128, 0, 0, 0));
+            painter.drawRect(cursor_rect);
+        }
     }
 
     painter.restore();
@@ -718,7 +750,7 @@ void MapWidget::mousePressEvent(QMouseEvent* event)
     }
     const QPoint cell = *pressed_cell;
 
-    if ((event->button() == Qt::LeftButton && _mode == SELECT_MODE)
+    if ((event->button() == Qt::LeftButton && (_mode == SELECT_MODE || _mode == TEXT_MODE))
         || event->button() == Qt::RightButton) {
         if ((QGuiApplication::keyboardModifiers() & Qt::ShiftModifier) != 0) {
             _selecting = true;
@@ -729,7 +761,9 @@ void MapWidget::mousePressEvent(QMouseEvent* event)
                 _selectingSize = { 1, 1 };
             }
             _cursorPos = cell;
-            state->setTileIndex(state->getTileIndexFromMap(_cursorPos));
+            if (_mode != TEXT_MODE || event->button() == Qt::RightButton) {
+                state->setTileIndex(state->getTileIndexFromMap(_cursorPos));
+            }
         }
         reportSelectionSize();
         update();
@@ -741,6 +775,49 @@ void MapWidget::mousePressEvent(QMouseEvent* event)
         _cursorPos = cell;
         state->mapFill(cell, state->getTileIndex());
     }
+}
+
+void MapWidget::mouseDoubleClickEvent(QMouseEvent* event)
+{
+    State* const state = _activeState.data();
+    if (state == nullptr || _mode != TEXT_MODE || event->button() != Qt::LeftButton) {
+        ViewportCanvas::mouseDoubleClickEvent(event);
+        return;
+    }
+
+    const std::optional<QPoint> clicked_cell = cellAt(event->position());
+    if (!clicked_cell.has_value()) {
+        return;
+    }
+
+    const QPoint cell = *clicked_cell;
+    const int space_code = static_cast<int>(ResolveTypedMapScreenCode(*state, 0x20U));
+    if (state->getTileIndexFromMap(cell) == space_code) {
+        _cursorPos = cell;
+        _selecting = false;
+        _selectingSize = { 1, 1 };
+        reportSelectionSize();
+        update();
+        return;
+    }
+
+    // Select the contiguous non-space word on the clicked row.
+    int start_x = cell.x();
+    while (start_x > 0 && state->getTileIndexFromMap(QPoint(start_x - 1, cell.y())) != space_code) {
+        --start_x;
+    }
+    int end_x = cell.x();
+    while (end_x + 1 < _mapSize.width()
+        && state->getTileIndexFromMap(QPoint(end_x + 1, cell.y())) != space_code) {
+        ++end_x;
+    }
+
+    _cursorPos = QPoint(start_x, cell.y());
+    _selecting = (end_x > start_x);
+    _selectingSize = QSize(end_x - start_x + 1, 1);
+    reportSelectionSize();
+    update();
+    event->accept();
 }
 
 void MapWidget::mouseMoveEvent(QMouseEvent* event)
@@ -770,14 +847,15 @@ void MapWidget::mouseMoveEvent(QMouseEvent* event)
             update();
         }
         if (hovered_cell.has_value()) {
-            MainWindow::getInstance()->showMessageOnStatusBar(MapCellStatusMessage(*state, *hovered_cell));
+            MainWindow::getInstance()->showMessageOnStatusBar(
+                MapCellStatusMessage(*state, *hovered_cell, _displayScreenGrid));
         }
         return;
     }
 
     const QPoint cell = clampedCellAt(event->position());
 
-    if ((event->buttons() == Qt::LeftButton && _mode == SELECT_MODE)
+    if ((event->buttons() == Qt::LeftButton && (_mode == SELECT_MODE || _mode == TEXT_MODE))
         || event->buttons() == Qt::RightButton) {
         _selectingSize = ComputeDragSelectionSize(_cursorPos, cell, _mapSize);
         _selecting = true;
@@ -850,22 +928,31 @@ void MapWidget::keyPressEvent(QKeyEvent* event)
         }
         break;
     }
+    case Qt::Key_Escape:
+        if (_mode == TEXT_MODE) {
+            emit modeChangeRequested(SELECT_MODE);
+            return;
+        }
+        if (_selecting) {
+            _selecting = false;
+            _selectingSize = { 1, 1 };
+            reportSelectionSize();
+            update();
+            return;
+        }
+        QWidget::keyPressEvent(event);
+        return;
     case Qt::Key_Enter:
     case Qt::Key_Return:
         cursor_delta = { -_cursorPos.x(), +1 };
         break;
     case Qt::Key_Space:
         space_pressed = true;
-        if (_mode != SELECT_MODE) {
+        if (_mode != TEXT_MODE) {
             break;
         }
         Q_FALLTHROUGH();
     default: {
-        if (event->text().isEmpty()) {
-            QWidget::keyPressEvent(event);
-            return;
-        }
-
         if ((event->modifiers() & Qt::AltModifier) != 0
             && event->key() >= Qt::Key_0 && event->key() <= Qt::Key_9) {
             const int digit_value = event->key() - Qt::Key_0;
@@ -873,7 +960,10 @@ void MapWidget::keyPressEvent(QKeyEvent* event)
             break;
         }
 
-        if ((event->modifiers() & (Qt::ControlModifier | Qt::AltModifier)) != 0) {
+        // Only Text mode accepts printable characters onto the map; other modes
+        // let unmodified single letters bubble up to MainWindow tool shortcuts.
+        if (_mode != TEXT_MODE || event->text().isEmpty()
+            || (event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) != 0) {
             QWidget::keyPressEvent(event);
             return;
         }
@@ -892,7 +982,7 @@ void MapWidget::keyPressEvent(QKeyEvent* event)
     }
 
     bool is_selecting = false;
-    if (_mode == SELECT_MODE) {
+    if (_mode == SELECT_MODE || _mode == TEXT_MODE) {
         is_selecting = ((event->modifiers() & Qt::ShiftModifier) != 0) && !is_typing && !cleared_selection;
     }
 
@@ -916,7 +1006,8 @@ void MapWidget::keyPressEvent(QKeyEvent* event)
             std::clamp(_cursorPos.x(), 0, std::max(0, _mapSize.width() - 1)),
             std::clamp(_cursorPos.y(), 0, std::max(0, _mapSize.height() - 1)));
 
-        MainWindow::getInstance()->showMessageOnStatusBar(MapCellStatusMessage(*state, _cursorPos));
+        MainWindow::getInstance()->showMessageOnStatusBar(
+            MapCellStatusMessage(*state, _cursorPos, _displayScreenGrid));
     }
     _selecting = is_selecting;
 
@@ -930,7 +1021,7 @@ void MapWidget::keyPressEvent(QKeyEvent* event)
         update();
     }
 
-    if (_mode == PAINT_MODE && space_pressed) {
+    if ((_mode == PAINT_MODE || _mode == SELECT_MODE) && space_pressed) {
         state->mapPaint(_cursorPos, state->getTileIndex(), false);
     } else if (_mode == FILL_MODE && space_pressed) {
         state->mapFill(_cursorPos, state->getTileIndex());
