@@ -102,6 +102,7 @@ set(VCHAR64_UI_SOURCES
     colorrectwidget.cpp colorrectwidget.h
     exportdialog.cpp exportdialog.h
     exportimagedialog.cpp exportimagedialog.h
+    iconfactory.cpp iconfactory.h
     importbinarydialog.cpp importbinarydialog.h
     importimagedialog.cpp importimagedialog.h
     importimagepreviewwidget.cpp importimagepreviewwidget.h
@@ -127,6 +128,7 @@ set(VCHAR64_UI_SOURCES
     vchar64application.cpp vchar64application.h
     viewportcanvas.cpp viewportcanvas.h
     viewportnavigator.cpp viewportnavigator.h
+    welcomewidget.cpp welcomewidget.h
     zoomableview.h
 )
 

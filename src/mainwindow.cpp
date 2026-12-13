@@ -74,15 +74,14 @@ limitations under the License.
 #include <QPoint>
 #include <QRadioButton>
 #include <QRect>
-#include <QScreen>
 #include <QSignalBlocker>
 #include <QSize>
 #include <QSizePolicy>
 #include <QSpinBox>
+#include <QStackedWidget>
 #include <QStatusBar>
 #include <QString>
 #include <QStringList>
-#include <QStyle>
 #include <QTabBar>
 #include <QTimer>
 #include <QToolBar>
@@ -105,6 +104,7 @@ limitations under the License.
 #include "exportdialog.h"
 #include "exportimagedialog.h"
 #include "fileutils.h"
+#include "iconfactory.h"
 #include "importbinarydialog.h"
 #include "importimagedialog.h"
 #include "importkoaladialog.h"
@@ -126,15 +126,18 @@ limitations under the License.
 #include "ui/activedocumentrelay.h"
 #include "ui_mainwindow.h"
 #include "updatedialog.h"
+#include "welcomewidget.h"
 
 namespace {
 
-// Bumped to 13 when Map moved to the central workspace and Tile Inspector became a dock.
-constexpr int kStateVersion = 13;
-// Default dock extents (logical px) for the 1280x800 default window.
-constexpr int kDefaultRightDockWidth = 340;
+// Bumped to 14 when Tile Inspector moved to the left dock (Colors on the right,
+// Tileset + Charset across the bottom) and windows default to maximized.
+constexpr int kStateVersion = 14;
+// Default dock extents (logical px).
+constexpr int kDefaultTileDockWidth = 380;
+constexpr int kDefaultColorsDockWidth = 260;
 constexpr int kDefaultBottomDockHeight = 220;
-constexpr int kTilePresetRightWidth = 520;
+constexpr int kTilePresetLeftWidth = 540;
 constexpr int kCharsetPresetBottomHeight = 360;
 
 // Built-in workspace layout preset indices.
@@ -433,8 +436,11 @@ void MainWindow::readSettings()
     const QByteArray geometry = preferences.getMainWindowGeometry();
     const QByteArray window_state = preferences.getMainWindowState();
 
-    restoreState(window_state, kStateVersion);
-    restoreGeometry(geometry);
+    const bool has_saved_geometry = !geometry.isEmpty() && restoreGeometry(geometry);
+    _startMaximized = !has_saved_geometry || isMaximized();
+    if (!window_state.isEmpty()) {
+        restoreState(window_state, kStateVersion);
+    }
 
     const std::array<QAction*, Palette::kPaletteCount> actions = {
         _ui->actionPalette_0,
@@ -458,6 +464,18 @@ void MainWindow::readSettings()
     const bool map_grid = preferences.getMapGridVisible();
     _ui->actionToggle_MapGrid->setChecked(map_grid);
     _ui->mapWidget->enableGrid(map_grid);
+
+    const bool map_screen_grid = preferences.getMapScreenGridVisible();
+    if (_actionToggleMapScreenGrid != nullptr) {
+        _actionToggleMapScreenGrid->setChecked(map_screen_grid);
+    }
+    _ui->mapWidget->enableScreenGrid(map_screen_grid);
+
+    const bool map_minimap = preferences.getMapMinimapVisible();
+    if (_actionToggleMapMinimap != nullptr) {
+        _actionToggleMapMinimap->setChecked(map_minimap);
+    }
+    _ui->mapWidget->enableMinimap(map_minimap);
 
     _ui->charsetWidget->setZoomFactor(preferences.getCharsetZoomFactor(), std::nullopt);
     _ui->tilesetWidget->setZoomFactor(preferences.getTilesetZoomFactor(), std::nullopt);
@@ -1061,6 +1079,12 @@ void MainWindow::saveSettings()
     preferences.setCharsetGridVisible(_ui->actionToggle_CharsetGrid->isChecked());
     preferences.setTilesetGridVisible(_ui->actionToggle_TilesetGrid->isChecked());
     preferences.setMapGridVisible(_ui->actionToggle_MapGrid->isChecked());
+    if (_actionToggleMapScreenGrid != nullptr) {
+        preferences.setMapScreenGridVisible(_actionToggleMapScreenGrid->isChecked());
+    }
+    if (_actionToggleMapMinimap != nullptr) {
+        preferences.setMapMinimapVisible(_actionToggleMapMinimap->isChecked());
+    }
     preferences.setCharsetZoomFactor(_ui->charsetWidget->zoomFactor());
     preferences.setTilesetZoomFactor(_ui->tilesetWidget->zoomFactor());
     preferences.setMapZoomFactor(_ui->mapWidget->zoomFactor());
@@ -1139,6 +1163,62 @@ void MainWindow::createActions()
     _menuLayouts = new QMenu(tr("Layouts"), this);
     _ui->menuView->insertMenu(_ui->actionReset_Layout, _menuLayouts);
     rebuildLayoutsMenu();
+
+    _actionToggleMapScreenGrid = new QAction(tr("Show Screen Grid (40x25)"), this);
+    _actionToggleMapScreenGrid->setCheckable(true);
+    _actionToggleMapScreenGrid->setToolTip(tr("Show 40x25 character C64 screen boundaries on the map"));
+    connect(_actionToggleMapScreenGrid, &QAction::toggled, this, [this](bool checked) {
+        _ui->mapWidget->enableScreenGrid(checked);
+    });
+    _ui->menuView->insertAction(_ui->actionReset_Layout, _actionToggleMapScreenGrid);
+
+    _actionToggleMapMinimap = new QAction(tr("Show Map Minimap"), this);
+    _actionToggleMapMinimap->setCheckable(true);
+    _actionToggleMapMinimap->setChecked(true);
+    _actionToggleMapMinimap->setToolTip(tr("Show interactive minimap overlay on the map canvas"));
+    connect(_actionToggleMapMinimap, &QAction::toggled, this, [this](bool checked) {
+        _ui->mapWidget->enableMinimap(checked);
+    });
+    _ui->menuView->insertAction(_ui->actionReset_Layout, _actionToggleMapMinimap);
+
+    // Map editing power actions: incremental fill and row/column insertion/deletion.
+    _ui->menuMap->addSeparator();
+    _actionIncrementalFillMap = _ui->menuMap->addAction(tr("Incremental Fill Selection"));
+    connect(_actionIncrementalFillMap, &QAction::triggered, this, [this]() {
+        State* const state = getState();
+        if (state == nullptr) {
+            return;
+        }
+        state->mapFillRectIncremental(_ui->mapWidget->selectedCellRect(), state->getTileIndex());
+    });
+
+    _ui->menuMap->addSeparator();
+    _actionInsertMapRow = _ui->menuMap->addAction(tr("Insert Row"));
+    connect(_actionInsertMapRow, &QAction::triggered, this, [this]() {
+        if (State* const state = getState()) {
+            state->mapInsertRow(_ui->mapWidget->getCursorCoord().y());
+        }
+    });
+    _actionDeleteMapRow = _ui->menuMap->addAction(tr("Delete Row"));
+    connect(_actionDeleteMapRow, &QAction::triggered, this, [this]() {
+        if (State* const state = getState()) {
+            state->mapDeleteRow(_ui->mapWidget->getCursorCoord().y());
+        }
+    });
+    _actionInsertMapColumn = _ui->menuMap->addAction(tr("Insert Column"));
+    connect(_actionInsertMapColumn, &QAction::triggered, this, [this]() {
+        if (State* const state = getState()) {
+            state->mapInsertColumn(_ui->mapWidget->getCursorCoord().x());
+        }
+    });
+    _actionDeleteMapColumn = _ui->menuMap->addAction(tr("Delete Column"));
+    connect(_actionDeleteMapColumn, &QAction::triggered, this, [this]() {
+        if (State* const state = getState()) {
+            state->mapDeleteColumn(_ui->mapWidget->getCursorCoord().x());
+        }
+    });
+
+    applySymbolicIcons();
 
     connect(_ui->actionImportImage, &QAction::triggered, this, [this]() {
         runImportImageDialog(QString());
@@ -1422,7 +1502,7 @@ void MainWindow::setupStatusBar()
 void MainWindow::setupCharsetDock()
 {
     auto* toolbar = new QToolBar(this);
-    toolbar->setIconSize(QSize(16, 16));
+    toolbar->setIconSize(QSize(18, 18));
     _ui->verticalLayout_charset->addWidget(toolbar);
 
     toolbar->addAction(_ui->actionToggle_CharsetGrid);
@@ -1437,7 +1517,7 @@ void MainWindow::setupCharsetDock()
 void MainWindow::setupTilesetDock()
 {
     auto* toolbar = new QToolBar(this);
-    toolbar->setIconSize(QSize(16, 16));
+    toolbar->setIconSize(QSize(18, 18));
     _ui->verticalLayout_tileset->addWidget(toolbar);
 
     toolbar->addAction(_ui->actionToggle_TilesetGrid);
@@ -1464,7 +1544,7 @@ void MainWindow::setupTilesetDock()
 void MainWindow::setupTileEditorDock()
 {
     auto* toolbar = new QToolBar(this);
-    toolbar->setIconSize(QSize(16, 16));
+    toolbar->setIconSize(QSize(18, 18));
     _ui->verticalLayout_tileEditor->addWidget(toolbar);
 
     toolbar->addAction(_ui->actionEditMode_Compose);
@@ -1476,7 +1556,37 @@ void MainWindow::setupTileEditorDock()
 
 void MainWindow::setupMapWorkspace()
 {
-    _documentTabBar = new QTabBar(this);
+    // Wrap the map workspace and the empty-state WelcomeWidget in a QStackedWidget
+    // inside centralWidget so closing all documents reveals the welcome screen.
+    _centralStack = new QStackedWidget(_ui->centralWidget);
+
+    _welcomeWidget = new WelcomeWidget(_centralStack);
+    connect(_welcomeWidget, &WelcomeWidget::newEmptyProjectRequested, this, &MainWindow::on_actionEmptyProject_triggered);
+    connect(
+        _welcomeWidget,
+        &WelcomeWidget::newUppercaseProjectRequested,
+        this,
+        &MainWindow::on_actionC64DefaultUppercase_triggered);
+    connect(
+        _welcomeWidget,
+        &WelcomeWidget::newLowercaseProjectRequested,
+        this,
+        &MainWindow::on_actionC64DefaultLowercase_triggered);
+    connect(_welcomeWidget, &WelcomeWidget::openFileRequested, this, &MainWindow::on_actionOpen_triggered);
+    connect(_welcomeWidget, &WelcomeWidget::importImageRequested, this, [this]() {
+        runImportImageDialog(QString());
+    });
+    connect(_welcomeWidget, &WelcomeWidget::recentFileSelected, this, [this](const QString& path) {
+        static_cast<void>(openFile(path));
+    });
+    _welcomeWidget->setRecentFiles(Preferences::getInstance().getRecentFiles());
+
+    _mapWorkspaceWidget = new QWidget(_centralStack);
+    auto* workspace_layout = new QVBoxLayout(_mapWorkspaceWidget);
+    workspace_layout->setContentsMargins(0, 0, 0, 0);
+    workspace_layout->setSpacing(0);
+
+    _documentTabBar = new QTabBar(_mapWorkspaceWidget);
     _documentTabBar->setDocumentMode(true);
     _documentTabBar->setTabsClosable(true);
     _documentTabBar->setMovable(true);
@@ -1484,7 +1594,7 @@ void MainWindow::setupMapWorkspace()
     _documentTabBar->setUsesScrollButtons(true);
     _documentTabBar->setElideMode(Qt::ElideRight);
     _documentTabBar->setFocusPolicy(Qt::NoFocus);
-    _ui->verticalLayout_map->insertWidget(0, _documentTabBar);
+    workspace_layout->addWidget(_documentTabBar);
 
     connect(_documentTabBar, &QTabBar::currentChanged, this, &MainWindow::activateDocumentIndex);
     connect(_documentTabBar, &QTabBar::tabCloseRequested, this, &MainWindow::closeDocument);
@@ -1499,7 +1609,7 @@ void MainWindow::setupMapWorkspace()
         _sessions.insert(_sessions.begin() + to, std::move(moved));
     });
 
-    _mapTabBarContainer = new QWidget(this);
+    _mapTabBarContainer = new QWidget(_mapWorkspaceWidget);
     auto* tab_layout = new QHBoxLayout(_mapTabBarContainer);
     tab_layout->setContentsMargins(2, 2, 2, 0);
     tab_layout->setSpacing(2);
@@ -1528,7 +1638,11 @@ void MainWindow::setupMapWorkspace()
     tab_layout->addWidget(_mapTabBar, 1);
     tab_layout->addWidget(add_map_button, 0);
     _mapTabBarContainer->setVisible(false);
-    _ui->verticalLayout_map->insertWidget(1, _mapTabBarContainer);
+    workspace_layout->addWidget(_mapTabBarContainer);
+
+    _ui->verticalLayout_map->removeWidget(_ui->mapWidget);
+    _ui->mapWidget->setParent(_mapWorkspaceWidget);
+    workspace_layout->addWidget(_ui->mapWidget, 1);
 
     connect(_mapTabBar, &QTabBar::currentChanged, this, [this](int index) {
         if (State* const state = getState()) {
@@ -1564,9 +1678,9 @@ void MainWindow::setupMapWorkspace()
         menu.exec(_mapTabBar->mapToGlobal(pos));
     });
 
-    auto* toolbar = new QToolBar(this);
-    toolbar->setIconSize(QSize(16, 16));
-    _ui->verticalLayout_map->addWidget(toolbar);
+    auto* toolbar = new QToolBar(_mapWorkspaceWidget);
+    toolbar->setIconSize(QSize(18, 18));
+    workspace_layout->addWidget(toolbar);
 
     auto* label = new QLabel(tr("Map Size"), this);
     toolbar->addWidget(label);
@@ -1584,6 +1698,8 @@ void MainWindow::setupMapWorkspace()
 
     toolbar->addSeparator();
     toolbar->addAction(_ui->actionToggle_MapGrid);
+    toolbar->addAction(_actionToggleMapScreenGrid);
+    toolbar->addAction(_actionToggleMapMinimap);
     toolbar->addSeparator();
 
     toolbar->addAction(_ui->actionSelect_Mode);
@@ -1600,6 +1716,10 @@ void MainWindow::setupMapWorkspace()
     CreateZoomButton(this, _ui->mapWidget, toolbar);
     connect(_ui->mapWidget, &MapWidget::zoomChanged, this, &MainWindow::updateZoomStatus);
     connect(_ui->mapWidget, &MapWidget::selectionSizeChanged, this, &MainWindow::onMapSelectionSizeChanged);
+
+    _centralStack->addWidget(_welcomeWidget);
+    _centralStack->addWidget(_mapWorkspaceWidget);
+    _ui->verticalLayout_map->addWidget(_centralStack);
 }
 
 void MainWindow::rebuildLayoutsMenu()
@@ -1688,27 +1808,38 @@ void MainWindow::applyLayoutPreset(int preset_index)
         dock->show();
     }
 
-    // Map occupies the central workspace. Tileset and Charset sit side by side
-    // along the bottom; Tile Inspector and Colors stack on the right.
-    addDockWidget(Qt::RightDockWidgetArea, _ui->dockWidget_tileEditor);
-    splitDockWidget(_ui->dockWidget_tileEditor, _ui->dockWidget_colors, Qt::Vertical);
+    // Corner policy: Tileset and Charset span the full bottom row from left edge
+    // to right edge, sitting beneath Tile Inspector, Map, and Colors.
+    setCorner(Qt::BottomLeftCorner, Qt::BottomDockWidgetArea);
+    setCorner(Qt::BottomRightCorner, Qt::BottomDockWidgetArea);
+
+    // Map occupies the central workspace, Tile Inspector sits on the left,
+    // Colors sits on the right, and Tileset + Charset sit side by side along the bottom.
+    addDockWidget(Qt::LeftDockWidgetArea, _ui->dockWidget_tileEditor);
+    addDockWidget(Qt::RightDockWidgetArea, _ui->dockWidget_colors);
     addDockWidget(Qt::BottomDockWidgetArea, _ui->dockWidget_tileset);
     splitDockWidget(_ui->dockWidget_tileset, _ui->dockWidget_charset, Qt::Horizontal);
 
     if (preset_index == kLayoutPresetTileDesign) {
-        resizeDocks({ _ui->dockWidget_tileEditor, _ui->dockWidget_colors }, { kTilePresetRightWidth, kTilePresetRightWidth }, Qt::Horizontal);
+        resizeDocks({ _ui->dockWidget_tileEditor }, { kTilePresetLeftWidth }, Qt::Horizontal);
+        resizeDocks({ _ui->dockWidget_colors }, { kDefaultColorsDockWidth }, Qt::Horizontal);
         resizeDocks({ _ui->dockWidget_tileset, _ui->dockWidget_charset }, { kDefaultBottomDockHeight, kDefaultBottomDockHeight }, Qt::Vertical);
+        _ui->tileEditorWidget->zoomToFit();
         return;
     }
 
     if (preset_index == kLayoutPresetCharsetDesign) {
-        resizeDocks({ _ui->dockWidget_tileEditor, _ui->dockWidget_colors }, { kDefaultRightDockWidth, kDefaultRightDockWidth }, Qt::Horizontal);
+        resizeDocks({ _ui->dockWidget_tileEditor }, { kDefaultTileDockWidth }, Qt::Horizontal);
+        resizeDocks({ _ui->dockWidget_colors }, { kDefaultColorsDockWidth }, Qt::Horizontal);
         resizeDocks({ _ui->dockWidget_tileset, _ui->dockWidget_charset }, { kCharsetPresetBottomHeight, kCharsetPresetBottomHeight }, Qt::Vertical);
+        _ui->tileEditorWidget->zoomToFit();
         return;
     }
 
-    resizeDocks({ _ui->dockWidget_tileEditor, _ui->dockWidget_colors }, { kDefaultRightDockWidth, kDefaultRightDockWidth }, Qt::Horizontal);
+    resizeDocks({ _ui->dockWidget_tileEditor }, { kDefaultTileDockWidth }, Qt::Horizontal);
+    resizeDocks({ _ui->dockWidget_colors }, { kDefaultColorsDockWidth }, Qt::Horizontal);
     resizeDocks({ _ui->dockWidget_tileset, _ui->dockWidget_charset }, { kDefaultBottomDockHeight, kDefaultBottomDockHeight }, Qt::Vertical);
+    _ui->tileEditorWidget->zoomToFit();
 }
 
 bool MainWindow::maybeSaveDocument(State* state)
@@ -1835,6 +1966,23 @@ void MainWindow::updateMapActions()
     _ui->actionDelete_Map->setEnabled(has_multiple);
     _ui->actionNext_Map->setEnabled(has_multiple);
     _ui->actionPrevious_Map->setEnabled(has_multiple);
+
+    const QSize map_size = has_state ? state->getMapSize() : QSize(0, 0);
+    if (_actionIncrementalFillMap != nullptr) {
+        _actionIncrementalFillMap->setEnabled(has_state);
+    }
+    if (_actionInsertMapRow != nullptr) {
+        _actionInsertMapRow->setEnabled(has_state && state->canResizeMapsTo(QSize(map_size.width(), map_size.height() + 1)));
+    }
+    if (_actionDeleteMapRow != nullptr) {
+        _actionDeleteMapRow->setEnabled(has_state && map_size.height() > 1);
+    }
+    if (_actionInsertMapColumn != nullptr) {
+        _actionInsertMapColumn->setEnabled(has_state && state->canResizeMapsTo(QSize(map_size.width() + 1, map_size.height())));
+    }
+    if (_actionDeleteMapColumn != nullptr) {
+        _actionDeleteMapColumn->setEnabled(has_state && map_size.width() > 1);
+    }
 }
 
 void MainWindow::checkForUpdates()
@@ -1861,6 +2009,9 @@ void MainWindow::updateRecentFiles()
         _recentFiles[static_cast<qsizetype>(j)]->setVisible(false);
     }
     _ui->menuRecentFiles->setEnabled(num_recent_files > 0);
+    if (_welcomeWidget != nullptr) {
+        _welcomeWidget->setRecentFiles(files);
+    }
 }
 
 void MainWindow::setRecentFile(const QString& file_name)
@@ -2178,7 +2329,12 @@ void MainWindow::updateMenus()
     _ui->dockWidget_charset->setEnabled(has_documents);
     _ui->dockWidget_tileset->setEnabled(has_documents);
     _ui->dockWidget_tileEditor->setEnabled(has_documents);
-    _ui->centralWidget->setEnabled(has_documents);
+    if (_mapWorkspaceWidget != nullptr) {
+        _mapWorkspaceWidget->setEnabled(has_documents);
+    }
+    if (_centralStack != nullptr && _welcomeWidget != nullptr && _mapWorkspaceWidget != nullptr) {
+        _centralStack->setCurrentWidget(has_documents ? _mapWorkspaceWidget : _welcomeWidget);
+    }
     const std::array<QAction*, 4> zoom_actions = {
         _ui->actionZoom_In,
         _ui->actionZoom_Out,
@@ -2299,6 +2455,49 @@ void MainWindow::closeEvent(QCloseEvent* event)
 
     event->accept();
     saveSettings();
+}
+
+void MainWindow::changeEvent(QEvent* event)
+{
+    QMainWindow::changeEvent(event);
+    if (event != nullptr
+        && (event->type() == QEvent::PaletteChange || event->type() == QEvent::ApplicationPaletteChange)) {
+        applySymbolicIcons();
+    }
+}
+
+void MainWindow::applySymbolicIcons()
+{
+    using vchar64::icons::CreateSymbolicIcon;
+    using vchar64::icons::Glyph;
+
+    const QPalette current_palette = palette();
+    _ui->mainToolBar->setIconSize(QSize(18, 18));
+
+    _ui->actionEmptyProject->setIcon(CreateSymbolicIcon(Glyph::NewDocument, current_palette));
+    _ui->actionOpen->setIcon(CreateSymbolicIcon(Glyph::OpenDocument, current_palette));
+    _ui->actionSave->setIcon(CreateSymbolicIcon(Glyph::SaveDocument, current_palette));
+    _ui->actionSaveAs->setIcon(CreateSymbolicIcon(Glyph::SaveDocument, current_palette));
+    _ui->actionUndo->setIcon(CreateSymbolicIcon(Glyph::Undo, current_palette));
+    _ui->actionRedo->setIcon(CreateSymbolicIcon(Glyph::Redo, current_palette));
+    _ui->actionCut->setIcon(CreateSymbolicIcon(Glyph::Cut, current_palette));
+    _ui->actionCopy->setIcon(CreateSymbolicIcon(Glyph::Copy, current_palette));
+    _ui->actionPaste->setIcon(CreateSymbolicIcon(Glyph::Paste, current_palette));
+    _ui->actionClearCharacter->setIcon(CreateSymbolicIcon(Glyph::Clear, current_palette));
+    _ui->actionClear_Map->setIcon(CreateSymbolicIcon(Glyph::Clear, current_palette));
+    _ui->actionSelect_Mode->setIcon(CreateSymbolicIcon(Glyph::SelectRect, current_palette));
+    _ui->actionPaint_Mode->setIcon(CreateSymbolicIcon(Glyph::PaintBrush, current_palette));
+    _ui->actionFill_Map->setIcon(CreateSymbolicIcon(Glyph::BucketFill, current_palette));
+    _ui->actionToggle_MapGrid->setIcon(CreateSymbolicIcon(Glyph::Grid, current_palette));
+    _ui->actionToggle_CharsetGrid->setIcon(CreateSymbolicIcon(Glyph::Grid, current_palette));
+    _ui->actionToggle_TilesetGrid->setIcon(CreateSymbolicIcon(Glyph::Grid, current_palette));
+    _ui->actionEditMode_Compose->setIcon(CreateSymbolicIcon(Glyph::ComposeTile, current_palette));
+    if (_actionToggleMapScreenGrid != nullptr) {
+        _actionToggleMapScreenGrid->setIcon(CreateSymbolicIcon(Glyph::ScreenGrid, current_palette));
+    }
+    if (_actionToggleMapMinimap != nullptr) {
+        _actionToggleMapMinimap->setIcon(CreateSymbolicIcon(Glyph::Minimap, current_palette));
+    }
 }
 
 void MainWindow::dragEnterEvent(QDragEnterEvent* event)
@@ -3104,15 +3303,13 @@ void MainWindow::on_actionImportVICESnapshot_triggered()
 
 void MainWindow::on_actionReset_Layout_triggered()
 {
-    Preferences& preferences = Preferences::getInstance();
-    const QByteArray geometry = preferences.getMainWindowDefaultGeometry();
-    const QByteArray window_state = preferences.getMainWindowDefaultState();
-    restoreState(window_state, kStateVersion);
-    restoreGeometry(geometry);
-
-    if (const QScreen* const screen = QGuiApplication::primaryScreen()) {
-        setGeometry(QStyle::alignedRect(Qt::LeftToRight, Qt::AlignCenter, size(), screen->geometry()));
-    }
+    showMaximized();
+    applyLayoutPreset(kLayoutPresetMapEditing);
+    // Re-apply dock proportions after the window finishes maximizing so the
+    // Tile Inspector auto-fits the full maximized height.
+    QTimer::singleShot(0, this, [this]() {
+        applyLayoutPreset(kLayoutPresetMapEditing);
+    });
 }
 
 void MainWindow::on_actionZoom_In_triggered()

@@ -45,6 +45,7 @@ class QUndoView;
 class QLabel;
 class QMenu;
 class QSpinBox;
+class QStackedWidget;
 class QTabBar;
 class QEvent;
 class QCloseEvent;
@@ -59,6 +60,7 @@ class MainWindow;
 class ActiveDocumentRelay;
 class BigCharWidget;
 class State;
+class WelcomeWidget;
 class ZoomableView;
 struct UpdateInfo;
 
@@ -135,6 +137,8 @@ public:
 
     void openDefaultDocument();
     void readSettings();
+    /** @brief Returns true when no persisted geometry exists or the restored window is maximized. */
+    [[nodiscard]] bool shouldStartMaximized() const noexcept { return _startMaximized; }
     /**
      * @brief Applies a palette swatch click to the active pen and, when `MapWidget`
      *        is focused in `SELECT_MODE` under `FOREGROUND_COLOR_PER_CHAR`, recolors
@@ -236,6 +240,9 @@ protected:
     void updateZoomStatus();
 
     void closeEvent(QCloseEvent* event) override;
+    void changeEvent(QEvent* event) override;
+    /** @brief Applies crisp HiDPI palette-tinted vector icons to toolbar and menu actions. */
+    void applySymbolicIcons();
     /** @brief Accepts drags carrying at least one file `FileUtils::classifyDroppedFiles()` allows. */
     void dragEnterEvent(QDragEnterEvent* event) override;
     /** @brief Accepts the drop and queues `processDroppedFiles()` so modal UI never runs inside the drop. */
@@ -394,6 +401,7 @@ private:
     std::unique_ptr<ActiveDocumentRelay> _activeRelay;
     std::vector<DocumentSession> _sessions;
     bool _isShuttingDown = false;
+    bool _startMaximized = true;
 
     QVector<QAction*> _recentFiles;
 
@@ -407,6 +415,16 @@ private:
     QMenu* _menuLayouts = nullptr; // `View -> Layouts` presets and user-saved layouts.
 
     QTabBar* _documentTabBar = nullptr; // Top-of-central-area open document tabs (1:1 with `_sessions`).
+    QStackedWidget* _centralStack = nullptr; // Switches between `_welcomeWidget` and `_mapWorkspaceWidget`.
+    WelcomeWidget* _welcomeWidget = nullptr;
+    QWidget* _mapWorkspaceWidget = nullptr;
+    QAction* _actionToggleMapScreenGrid = nullptr;
+    QAction* _actionToggleMapMinimap = nullptr;
+    QAction* _actionIncrementalFillMap = nullptr;
+    QAction* _actionInsertMapRow = nullptr;
+    QAction* _actionDeleteMapRow = nullptr;
+    QAction* _actionInsertMapColumn = nullptr;
+    QAction* _actionDeleteMapColumn = nullptr;
     QSpinBox* _spinBoxMapX = nullptr;
     QSpinBox* _spinBoxMapY = nullptr;
     QSpinBox* _spinBoxTileIndex = nullptr; // Tileset dock toolbar; mirrors `State::getTileIndex()`.

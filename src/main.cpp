@@ -78,7 +78,11 @@ int main(int argc, char* argv[])
     // Call readSettings() outside the constructor to avoid recursion when docks are floating.
     main_window->readSettings();
 
-    main_window->show();
+    if (main_window->shouldStartMaximized()) {
+        main_window->showMaximized();
+    } else {
+        main_window->show();
+    }
 
     QObject::connect(&app, &VChar64Application::fileOpenRequest, main_window, &MainWindow::openFile);
 
