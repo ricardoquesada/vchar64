@@ -1905,13 +1905,11 @@ void QuantizePlacementsToGlyphs(
             if (pa == pb) {
                 continue;
             }
-            if (grid.is_bitmap_mc) {
-                const double err_a = palette.lab_dist_sq[static_cast<size_t>(a_colors[pa])][static_cast<size_t>(a_colors[pb])];
-                const double err_b = palette.lab_dist_sq[static_cast<size_t>(b_colors[pb])][static_cast<size_t>(b_colors[pa])];
-                err += (0.5 * (err_a + err_b)) + 1.0;
-            } else {
-                err += palette.lab_dist_sq[static_cast<size_t>(a_colors[pa])][static_cast<size_t>(b_colors[pb])];
-            }
+            // Evaluate symmetric cross-palette substitution error for both Text and
+            // Bitmap Multicolor so contrasting pens never collapse to zero cost.
+            const double err_a = palette.lab_dist_sq[static_cast<size_t>(a_colors[pa])][static_cast<size_t>(a_colors[pb])];
+            const double err_b = palette.lab_dist_sq[static_cast<size_t>(b_colors[pb])][static_cast<size_t>(b_colors[pa])];
+            err += (0.5 * (err_a + err_b)) + 1.0;
         }
     }
     return err;
@@ -1950,8 +1948,12 @@ void QuantizePlacementsToGlyphs(
     int tile_area,
     const State::CharsetBuffer& charset,
     const SampleGrid& grid,
-    const std::array<uint8_t, 4>& resolved_bg)
+    const std::array<uint8_t, 4>& resolved_bg,
+    bool color_agnostic)
 {
+    static constexpr std::array<uint8_t, 4> kCanonicalMcPalette = { 0U, 2U, 5U, 1U };
+    static constexpr std::array<uint8_t, 4> kCanonicalEcmBgPalette = { 0U, 2U, 5U, 6U };
+
     const size_t pixels_per_cell = grid.is_mc_geometry ? 32U : 64U;
     std::vector<uint8_t> out(static_cast<size_t>(tile_area) * pixels_per_cell, 0U);
     const uint8_t fg_color = grid.is_text_mc
@@ -1964,8 +1966,12 @@ void QuantizePlacementsToGlyphs(
         const uint16_t raw_char = tile.row_chars[static_cast<size_t>(sub)];
         const int bank = grid.is_ecm ? static_cast<int>((static_cast<unsigned int>(raw_char) >> 6U) & 0x03U) : 0;
         const int phys = grid.is_ecm ? static_cast<int>(raw_char & kEcmPhysMask) : static_cast<int>(raw_char);
-        const uint8_t bg_color = grid.is_bitmap_hr ? vmx_lo : resolved_bg[static_cast<size_t>(bank)];
-        const uint8_t hires_fg_color = grid.is_bitmap_hr ? vmx_hi : fg_color;
+        const uint8_t bg_color = color_agnostic
+            ? (grid.is_ecm ? kCanonicalEcmBgPalette[static_cast<size_t>(bank)] : uint8_t { 0U })
+            : (grid.is_bitmap_hr ? vmx_lo : resolved_bg[static_cast<size_t>(bank)]);
+        const uint8_t hires_fg_color = color_agnostic
+            ? uint8_t { 1U }
+            : (grid.is_bitmap_hr ? vmx_hi : fg_color);
         const size_t glyph_base = static_cast<size_t>(phys) * 8U;
         if (glyph_base + 8U > charset.size()) {
             continue;
@@ -1975,9 +1981,11 @@ void QuantizePlacementsToGlyphs(
         for (size_t row = 0U; row < 8U; ++row) {
             const uint8_t byte_val = charset[glyph_base + row];
             if (grid.is_mc_geometry) {
-                const std::array<uint8_t, 4> mc_colors = grid.is_bitmap_mc
-                    ? std::array<uint8_t, 4> { resolved_bg[0], vmx_hi, vmx_lo, fg_color }
-                    : std::array<uint8_t, 4> { resolved_bg[0], resolved_bg[1], resolved_bg[2], fg_color };
+                const std::array<uint8_t, 4> mc_colors = color_agnostic
+                    ? kCanonicalMcPalette
+                    : (grid.is_bitmap_mc
+                              ? std::array<uint8_t, 4> { resolved_bg[0], vmx_hi, vmx_lo, fg_color }
+                              : std::array<uint8_t, 4> { resolved_bg[0], resolved_bg[1], resolved_bg[2], fg_color });
                 for (unsigned int pair = 0U; pair < 4U; ++pair) {
                     const unsigned int shift = 6U - (pair * 2U);
                     const unsigned int pen = (static_cast<unsigned int>(byte_val) >> shift) & 0x03U;
@@ -2018,6 +2026,7 @@ void QuantizePlacementsToGlyphs(
     const State::CharsetBuffer& charset,
     const SampleGrid& grid,
     const std::array<uint8_t, 4>& resolved_bg,
+    bool color_agnostic,
     const PaletteInfo& palette,
     std::vector<int>& out_survivors)
 {
@@ -2025,7 +2034,7 @@ void QuantizePlacementsToGlyphs(
     rendered.reserve(tiles.size());
     std::vector<int> weights(tiles.size(), 0);
     for (size_t tile_index = 0U; tile_index < tiles.size(); ++tile_index) {
-        rendered.push_back(RenderTilePixels(tiles[tile_index], tile_area, charset, grid, resolved_bg));
+        rendered.push_back(RenderTilePixels(tiles[tile_index], tile_area, charset, grid, resolved_bg, color_agnostic));
         weights[tile_index] = tiles[tile_index].weight;
     }
 
@@ -2440,6 +2449,7 @@ void QuantizePlacementsToGlyphs(
 
     if (unique_tile_count > max_allowed_tiles && options.deduplicateTiles && options.forceFitTileLimit) {
         std::vector<int> survivors;
+        const bool color_agnostic = (options.foregroundColorMode == State::FOREGROUND_COLOR_PER_CHAR);
         const std::vector<int> tid_remap = MergeTilesToBudget(
             unique_tiles,
             tile_area,
@@ -2447,6 +2457,7 @@ void QuantizePlacementsToGlyphs(
             charset,
             grid,
             resolved_bg,
+            color_agnostic,
             grid.palette,
             survivors);
         final_tile_count = static_cast<int>(survivors.size());

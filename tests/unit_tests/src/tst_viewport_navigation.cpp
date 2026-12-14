@@ -64,6 +64,7 @@ private slots:
     void cameraOverscrollBounds();
     void cameraEnsureVisibleMinimalPan();
     void cameraFitZoom();
+    void cameraEnsureVisibleNarrowViewportAndFitZoomRejectsNaN();
     void wheelZoomTrackpadEqualsOneNotch();
     void wheelZoomMultiplier();
     void wheelPanDelta();
@@ -209,6 +210,28 @@ void TestViewportNavigation::cameraFitZoom()
     const std::optional<qreal> huge_map = camera.fitZoom(QSizeF(100.0, 100.0), QSizeF(1e6, 1e6), 0.0);
     QVERIFY(huge_map.has_value());
     QVERIFY(NearlyEqual(*huge_map, ViewportCamera::kMinZoom));
+}
+
+void TestViewportNavigation::cameraEnsureVisibleNarrowViewportAndFitZoomRejectsNaN()
+{
+    const QSizeF content(320.0, 200.0);
+    const QSizeF narrow_viewport(10.0, 10.0);
+    ViewportCamera camera(1.0);
+    camera.centerOn(content);
+
+    // Margin 8.0 exceeds half of narrow_viewport (5.0): clamping keeps the target's
+    // leading edge at 5.0 (inside [0, 10]) rather than panning it near/past the edge.
+    QVERIFY(camera.ensureVisible(QRectF(20.0, 20.0, 4.0, 4.0), narrow_viewport, content, 8.0));
+    const QPointF screen_pos = camera.contentToScreen(QPointF(20.0, 20.0), narrow_viewport);
+    QVERIFY(screen_pos.x() >= 0.0 && screen_pos.x() <= narrow_viewport.width());
+    QVERIFY(screen_pos.y() >= 0.0 && screen_pos.y() <= narrow_viewport.height());
+    QVERIFY(NearlyEqualPoint(screen_pos, QPointF(5.0, 5.0)));
+
+    // fitZoom must reject NaN viewport, content, or margin instead of returning NaN.
+    const qreal nan_val = std::numeric_limits<qreal>::quiet_NaN();
+    QVERIFY(!camera.fitZoom(QSizeF(nan_val, 200.0), content, 0.0).has_value());
+    QVERIFY(!camera.fitZoom(QSizeF(320.0, 200.0), QSizeF(nan_val, 200.0), 0.0).has_value());
+    QVERIFY(!camera.fitZoom(QSizeF(320.0, 200.0), content, nan_val).has_value());
 }
 
 void TestViewportNavigation::wheelZoomTrackpadEqualsOneNotch()

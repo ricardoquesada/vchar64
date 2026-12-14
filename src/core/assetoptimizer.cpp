@@ -1458,6 +1458,7 @@ AssetOptimizationPlan planAssetOptimization(
     // - overlapping interleaved strides (`1 < interleaved < maxTiles()`),
     // - char-pool-overflowing interleaved strides (where trailing cells exceed `char_count - 1`), or
     // - multi-char compaction (`area > 1` with unused/duplicate char stripping).
+    bool preconverted_formulaic = false;
     if (any_op_requested && work.props.layoutMode == State::TILE_LAYOUT_FORMULA) {
         const bool is_overlapping_interleave = (work.tile_area > 1)
             && (work.props.interleaved > 1)
@@ -1469,6 +1470,7 @@ AssetOptimizationPlan planAssetOptimization(
             && (options.removeUnusedChars || options.removeDuplicateChars);
         if (is_ecm || is_overlapping_interleave || overflows_char_pool || is_multi_char_op) {
             ConvertToArbitrary(work);
+            preconverted_formulaic = true;
         }
     }
 
@@ -1499,11 +1501,12 @@ AssetOptimizationPlan planAssetOptimization(
         }
     }
 
-    plan.stats.activeCharsAfter = CountActivePhysSlots(work, is_ecm, options.keepIndexZero);
-    plan.stats.tilesAfter = work.tile_count;
-    plan.stats.convertedToArbitrary = work.converted_to_arbitrary;
-    plan.stats.changed = plan.stats.convertedToArbitrary
-        || (work.charset != state.charset())
+    const bool any_stage_effect = (plan.stats.unusedTilesRemoved > 0)
+        || (plan.stats.duplicateTilesRemoved > 0)
+        || (plan.stats.unusedCharsRemoved > 0)
+        || (plan.stats.duplicateCharsRemoved > 0)
+        || plan.stats.tilesReordered;
+    const bool content_changed = (work.charset != state.charset())
         || (work.tile_colors != state.tileColors())
         || (work.tile_screen_colors != state.tileScreenColors())
         || (work.char_colors != state.charColors())
@@ -1511,10 +1514,25 @@ AssetOptimizationPlan planAssetOptimization(
         || (work.char_materials != state.charMaterials())
         || (work.tile_tags != state.tileTags())
         || (work.tile_names != state.tileNames())
-        || (work.props != state.tileProperties())
-        || (work.tile_table != state.tileTable())
         || (work.maps != state.maps())
         || (work.font_kerning != state.fontKerning());
+
+    // Do not convert a Formulaic document to Arbitrary when all stages were a no-op.
+    if (preconverted_formulaic && !any_stage_effect && !content_changed) {
+        work.converted_to_arbitrary = false;
+        plan.stats.activeCharsAfter = plan.stats.activeCharsBefore;
+        plan.stats.tilesAfter = tiles_before;
+        plan.stats.convertedToArbitrary = false;
+        plan.stats.changed = false;
+    } else {
+        plan.stats.activeCharsAfter = CountActivePhysSlots(work, is_ecm, options.keepIndexZero);
+        plan.stats.tilesAfter = work.tile_count;
+        plan.stats.convertedToArbitrary = work.converted_to_arbitrary;
+        plan.stats.changed = plan.stats.convertedToArbitrary
+            || content_changed
+            || (work.props != state.tileProperties())
+            || (work.tile_table != state.tileTable());
+    }
 
     if (plan.stats.changed) {
         plan.afterSnapshot.charset = std::move(work.charset);

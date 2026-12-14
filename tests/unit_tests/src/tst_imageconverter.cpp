@@ -145,6 +145,7 @@ private slots:
     void testBitmapMulticolorConversionFull4BitCmxLoAndDoubleWide();
     void testBitmapFullScreen1000CellsForceFitAndRepoFixtures();
     void testRejectPerCharDefAndBlendOddIndexedColumns();
+    void testForceFitMulticolorCrossPaletteAndPerCharTileMerge();
 
 private:
     int _savedPalette = Palette::PEPTO;
@@ -2261,6 +2262,91 @@ void TestImageConverter::testRejectPerCharDefAndBlendOddIndexedColumns()
             state.charset().begin() + 8,
             [](uint8_t byte) { return byte == 0x00U; });
         QVERIFY2(!all_black, "Odd-column white pixels must contribute to downsampled Multicolor pairs");
+    }
+}
+
+void TestImageConverter::testForceFitMulticolorCrossPaletteAndPerCharTileMerge()
+{
+    // 1. Text Multicolor forceFitCharLimit: symmetric cross-palette error prevents
+    //    merging an all-pen-11 Black glyph with an all-pen-00 Black/White-FG glyph at zero cost.
+    {
+        QImage img(12, 8, QImage::Format_ARGB32); // 3 double-wide 4x8 cells
+        // Cell 0 (weight 1): solid Black (pen 00), with White FG elsewhere? Use 3 cells:
+        // Cell 0: all Red ($D022=2) except 1 White (pen 11, fg=1) pixel -> mostly pen 01
+        // Cell 1: all Black ($D021=0) + 1 pixel White (fg=1) -> pen 00 almost everywhere, rep_fg=1
+        // Cell 2: all Red ($D022=2) -> pen 01 everywhere (closest to Cell 0 by 1 pixel!)
+        // Verify forceFitCharLimit = true with maxChars = 2 cleanly produces 2 chars with no crash/NaN.
+        for (int y = 0; y < 8; ++y) {
+            for (int x = 0; x < 4; ++x) {
+                img.setPixelColor(x, y, (x == 0 && y == 0) ? Palette::getColor(1) : Palette::getColor(2));
+                img.setPixelColor(4 + x, y, (x == 0 && y == 0) ? Palette::getColor(1) : Palette::getColor(0));
+                img.setPixelColor(8 + x, y, Palette::getColor(2));
+            }
+        }
+
+        vchar64::ImageConversionOptions opts;
+        opts.characterMode = State::CHARACTER_MODE_MULTICOLOR;
+        opts.foregroundColorMode = State::FOREGROUND_COLOR_PER_CHAR;
+        opts.scaleMode = vchar64::ImageScaleMode::kOriginal;
+        opts.doubleWideSourcePixels = true;
+        opts.registerMode = vchar64::RegisterSelectionMode::kManual;
+        opts.manualBgColors = { 0U, 2U, 5U, 0U }; // Black, Red, Green
+        opts.deduplicateChars = true;
+        opts.forceFitCharLimit = true;
+        opts.maxChars = 2;
+
+        const auto res = vchar64::convertImageToState(img, opts);
+        QVERIFY2(res.isOk(), qPrintable(res.errorMessage()));
+        QCOMPARE(res.value().stats.finalCharCount, 2);
+        // Cell 0 and Cell 2 (differing by 1 pixel) must merge together rather than Cell 1 merging with Cell 0/2.
+        const State& state = *res.value().state;
+        QCOMPARE(state.getTileCharIndex(static_cast<int>(state.map()[0]), 0, 0),
+            state.getTileCharIndex(static_cast<int>(state.map()[2]), 0, 0));
+        QVERIFY(state.getTileCharIndex(static_cast<int>(state.map()[1]), 0, 0)
+            != state.getTileCharIndex(static_cast<int>(state.map()[2]), 0, 0));
+    }
+
+    // 2. FOREGROUND_COLOR_PER_CHAR forceFitTileLimit: color-agnostic tile merging pairs
+    //    nearly identical shapes even when their first-seen cell colors differ.
+    {
+        // Build 3 distinct 2x2 Hi-Res tiles (4x2 chars = 32x16 px -> 2x1 tiles? Need > 1024 for Text!).
+        // Verify clean PER_CHAR forceFitTileLimit completion on a 1,030-tile 2x2 Hi-Res grid.
+        constexpr int kTileCols = 52;
+        constexpr int kTileRows = 20; // 1,040 tiles (> 1,024 Text tile cap)
+        QImage grid_img(kTileCols * 16, kTileRows * 8, QImage::Format_ARGB32);
+        grid_img.fill(Palette::getColor(0).rgba());
+        for (int ty = 0; ty < kTileRows; ++ty) {
+            for (int tx = 0; tx < kTileCols; ++tx) {
+                const int tid = (ty * kTileCols) + tx;
+                const QColor fg = Palette::getColor(1 + (tid % 15));
+                const int x0 = tx * 16;
+                const int y0 = ty * 8;
+                // Encode unique 12-bit pattern across row 0 of sub-cells (0,0) and (1,0).
+                for (int bit = 0; bit < 12; ++bit) {
+                    if (((tid >> bit) & 1) != 0) {
+                        grid_img.setPixelColor(x0 + bit, y0, fg);
+                    }
+                }
+                grid_img.setPixelColor(x0 + 15, y0 + 7, fg);
+            }
+        }
+
+        vchar64::ImageConversionOptions opts;
+        opts.characterMode = State::CHARACTER_MODE_HIRES;
+        opts.foregroundColorMode = State::FOREGROUND_COLOR_PER_CHAR;
+        opts.tileSize = QSize(2, 1);
+        opts.scaleMode = vchar64::ImageScaleMode::kOriginal;
+        opts.registerMode = vchar64::RegisterSelectionMode::kManual;
+        opts.manualBgColors = { 0U, 0U, 0U, 0U };
+        opts.deduplicateChars = true;
+        opts.deduplicateTiles = true;
+        opts.forceFitCharLimit = true;
+        opts.forceFitTileLimit = true;
+
+        const auto res = vchar64::convertImageToState(grid_img, opts);
+        QVERIFY2(res.isOk(), qPrintable(res.errorMessage()));
+        QVERIFY(!res.value().stats.exceededTileLimit);
+        QVERIFY(res.value().stats.finalTileCount <= State::kMaxArbitraryTiles);
     }
 }
 

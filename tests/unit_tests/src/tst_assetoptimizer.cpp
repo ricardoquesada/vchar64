@@ -125,6 +125,7 @@ private slots:
     void testNoOpUndoStackAndSignalOrdering();
     void testBitmapModesOptimizationScreenColorsAnd16BitTileTable();
     void testPerCharDefAndMetadataPreservationAndConflictGuards();
+    void testFormulaicNoOpDoesNotConvertToArbitrary();
 
 private:
     int _savedPalette = Palette::PEPTO;
@@ -532,7 +533,7 @@ void TestAssetOptimizer::testExtendedColorModeBanksAndFormulaAutoConvert()
         tile_colors[1] = 10U;
         tile_colors[2] = 2U;
 
-        const std::vector<State::MapBuffer> maps = { { 1U, 2U, 2U, 1U } };
+        const std::vector<State::MapBuffer> maps = { { 1U, 2U, 2U, 2U } };
         QVERIFY(state.assignImportedBuffers(charset, tile_colors, QSize(4, 1), maps, { }, props, { }));
 
         const MapRenderSnapshot before_images = SnapshotMaps(state);
@@ -542,6 +543,7 @@ void TestAssetOptimizer::testExtendedColorModeBanksAndFormulaAutoConvert()
         const vchar64::AssetOptimizationStats stats = state.optimizeAssets(sort_opts);
 
         QVERIFY(stats.changed);
+        QVERIFY(stats.tilesReordered);
         QVERIFY(stats.convertedToArbitrary);
         QVERIFY(state.isArbitraryTileLayout());
         QCOMPARE(state.tileProperties().interleaved, 1);
@@ -1785,6 +1787,45 @@ void TestAssetOptimizer::testPerCharDefAndMetadataPreservationAndConflictGuards(
         QCOMPARE(state.charColors()[65], uint8_t { 7U });
         QCOMPARE(state.charColors()[66], uint8_t { 12U });
     }
+}
+
+void TestAssetOptimizer::testFormulaicNoOpDoesNotConvertToArbitrary()
+{
+    // 2x2 Formulaic project where all 256 chars are distinct (zero duplicates).
+    // Running removeDuplicateChars must report a clean no-op and stay TILE_LAYOUT_FORMULA.
+    State state;
+    State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(256);
+    for (int ch = 0; ch < 256; ++ch) {
+        State::CharGlyph glyph { };
+        glyph[0] = static_cast<uint8_t>(ch);
+        glyph[1] = static_cast<uint8_t>(static_cast<unsigned int>(ch) ^ 0xA5U);
+        glyph[2] = 0x01U;
+        WriteGlyph(charset, ch, glyph);
+    }
+    State::MapBuffer map(64U, uint16_t { 0U });
+    for (size_t i = 0U; i < 64U; ++i) {
+        map[i] = static_cast<uint16_t>(i);
+    }
+    QVERIFY(state.assignImportedBuffers(
+        charset,
+        State::makeDefaultTileColorsBuffer(),
+        QSize(8, 8),
+        { map },
+        { },
+        State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_FORMULA, 0 },
+        { },
+        State::CHARACTER_MODE_HIRES));
+    state.clearUndoStack();
+
+    vchar64::AssetOptimizationOptions opts;
+    opts.removeDuplicateChars = true;
+    opts.keepIndexZero = true;
+
+    const vchar64::AssetOptimizationPlan plan = vchar64::planAssetOptimization(state, opts);
+    QVERIFY(!plan.stats.changed);
+    QVERIFY(!plan.stats.convertedToArbitrary);
+    QCOMPARE(plan.afterSnapshot.tileProperties.layoutMode, State::TILE_LAYOUT_FORMULA);
+    QCOMPARE(state.getUndoStack()->count(), 0);
 }
 
 QTEST_GUILESS_MAIN(TestAssetOptimizer)

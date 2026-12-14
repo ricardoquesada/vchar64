@@ -41,8 +41,9 @@ constexpr qreal kZoomEpsilon = 1e-9;
 // movement. Segments larger than the available span align their leading edge.
 [[nodiscard]] qreal MinimalAxisPan(qreal start, qreal end, qreal extent, qreal margin) noexcept
 {
-    const qreal available_start = margin;
-    const qreal available_end = extent - margin;
+    const qreal clamped_margin = std::clamp(margin, 0.0, extent * 0.5);
+    const qreal available_start = clamped_margin;
+    const qreal available_end = extent - clamped_margin;
     if (end - start > available_end - available_start) {
         return available_start - start;
     }
@@ -156,11 +157,20 @@ bool ViewportCamera::ensureVisible(const QRectF& content_rect, const QSizeF& vie
 
 std::optional<qreal> ViewportCamera::fitZoom(const QSizeF& viewport, const QSizeF& content, qreal margin_px) const noexcept
 {
-    const qreal available_width = viewport.width() - 2.0 * margin_px;
-    const qreal available_height = viewport.height() - 2.0 * margin_px;
-    if (content.width() <= 0.0 || content.height() <= 0.0 || available_width <= 0.0 || available_height <= 0.0) {
+    if (!(viewport.width() > 0.0) || !(viewport.height() > 0.0)
+        || !(content.width() > 0.0) || !(content.height() > 0.0)
+        || !std::isfinite(margin_px)) {
+        return std::nullopt;
+    }
+    const qreal safe_margin = std::max(0.0, margin_px);
+    const qreal available_width = viewport.width() - 2.0 * safe_margin;
+    const qreal available_height = viewport.height() - 2.0 * safe_margin;
+    if (!(available_width > 0.0) || !(available_height > 0.0)) {
         return std::nullopt;
     }
     const qreal raw_zoom = std::min(available_width / content.width(), available_height / content.height());
+    if (!std::isfinite(raw_zoom) || !(raw_zoom > 0.0)) {
+        return std::nullopt;
+    }
     return std::clamp(raw_zoom, kMinZoom, kMaxZoom);
 }
