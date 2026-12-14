@@ -1268,19 +1268,25 @@ SetMapSizeCommand::SetMapSizeCommand(State* state, const QSize& map_size, QUndoC
 void SetMapSizeCommand::undo()
 {
     if (_captured) {
-        // Atomically restore all map buffers, color-map buffers, screen-color buffers, and dimensions in a single pass.
-        _state->_restoreMaps(_oldMaps, _oldColorMaps, _old, &_oldScreenColorMaps);
+        // Atomically restore all map buffers, color-map buffers, screen-color buffers, per-map dimensions, and entities.
+        _state->_restoreMapsVariable(
+            _oldMaps,
+            _oldColorMaps,
+            _oldMapSizes,
+            _oldScreenColorMaps.empty() ? nullptr : &_oldScreenColorMaps,
+            _oldEntityLayers);
     }
 }
 
 void SetMapSizeCommand::redo()
 {
     if (!_captured) {
-        // Lazily snapshot every map, color-map, and screen-color buffer on initial redo() before cropping.
-        _old = _state->getMapSize();
+        // Lazily snapshot every map, color-map, screen-color buffer, per-map size, and entity layer before resizing.
+        _oldMapSizes = _state->mapSizes();
         _oldMaps = _state->maps();
         _oldColorMaps = _state->colorMaps();
         _oldScreenColorMaps = _state->screenColorMaps();
+        _oldEntityLayers = _state->entityLayers();
         _captured = true;
     }
     _state->_setMapSize(_new);
@@ -2385,6 +2391,7 @@ void TransformMapRegionCommand::undo()
         _state->_setMapIndex(_mapIndex);
     }
     _state->restoreMapPatch(_before);
+    _state->_setMapEntityLayer(_mapIndex, _beforeEntityLayer);
 }
 
 void TransformMapRegionCommand::redo()
@@ -2394,6 +2401,7 @@ void TransformMapRegionCommand::redo()
     }
     if (!_captured) {
         _before = _state->captureMapPatch(_region);
+        _beforeEntityLayer = _state->entityLayer(_mapIndex);
         _captured = true;
     }
     _state->_transformMapRegion(_region, _transform);
@@ -2410,21 +2418,23 @@ CropMapCommand::CropMapCommand(State* state, const QRect& region, QUndoCommand* 
 void CropMapCommand::undo()
 {
     if (_captured) {
-        _state->_restoreMaps(
+        _state->_restoreMapsVariable(
             _oldMaps,
             _oldColorMaps,
-            _oldSize,
-            _oldScreenColorMaps.empty() ? nullptr : &_oldScreenColorMaps);
+            _oldMapSizes,
+            _oldScreenColorMaps.empty() ? nullptr : &_oldScreenColorMaps,
+            _oldEntityLayers);
     }
 }
 
 void CropMapCommand::redo()
 {
     if (!_captured) {
-        _oldSize = _state->getMapSize();
+        _oldMapSizes = _state->mapSizes();
         _oldMaps = _state->maps();
         _oldColorMaps = _state->colorMaps();
         _oldScreenColorMaps = _state->screenColorMaps();
+        _oldEntityLayers = _state->entityLayers();
         _captured = true;
     }
     _state->_cropMaps(_region);
@@ -2482,4 +2492,176 @@ void SetTerrainSetsCommand::redo()
         _captured = true;
     }
     _state->_setTerrainSets(_after);
+}
+
+SetActiveMapSizeCommand::SetActiveMapSizeCommand(
+    State* state,
+    int map_index,
+    const QSize& new_size,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _mapIndex(map_index)
+    , _newSize(new_size)
+{
+    setText(QObject::tr("Resize Map #%1 (%2x%3)")
+            .arg(_mapIndex + 1)
+            .arg(_newSize.width())
+            .arg(_newSize.height()));
+}
+
+void SetActiveMapSizeCommand::undo()
+{
+    if (!_captured) {
+        return;
+    }
+    if (_state->getMapIndex() != _mapIndex) {
+        _state->_setMapIndex(_mapIndex);
+    }
+    _state->_restoreSingleMap(
+        _mapIndex,
+        _oldSize,
+        _oldMap,
+        _oldColorMap,
+        _hasOldScreenColorMap ? &_oldScreenColorMap : nullptr,
+        _oldEntityLayer);
+}
+
+void SetActiveMapSizeCommand::redo()
+{
+    if (_state->getMapIndex() != _mapIndex) {
+        _state->_setMapIndex(_mapIndex);
+    }
+    if (!_captured) {
+        _oldSize = _state->getMapSize(_mapIndex);
+        _oldMap = _state->mapAt(_mapIndex);
+        _oldColorMap = _state->colorMapAt(_mapIndex);
+        if (const State::ScreenColorMapBuffer* const screen = _state->screenColorMapAt(_mapIndex)) {
+            _oldScreenColorMap = *screen;
+            _hasOldScreenColorMap = true;
+        }
+        _oldEntityLayer = _state->entityLayer(_mapIndex);
+        _captured = true;
+    }
+    _state->_setActiveMapSize(_newSize);
+}
+
+SetMapColorOverrideCommand::SetMapColorOverrideCommand(
+    State* state,
+    int map_index,
+    State::MapColorOverride after_override,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _mapIndex(map_index)
+    , _after(after_override)
+{
+    setText(QObject::tr("Map #%1 Color Override").arg(_mapIndex + 1));
+}
+
+void SetMapColorOverrideCommand::undo()
+{
+    if (_captured) {
+        _state->_setMapColorOverride(_mapIndex, _before);
+    }
+}
+
+void SetMapColorOverrideCommand::redo()
+{
+    if (!_captured) {
+        _before = _state->mapColorOverride(_mapIndex);
+        _captured = true;
+    }
+    _state->_setMapColorOverride(_mapIndex, _after);
+}
+
+SetFlexiGridCommand::SetFlexiGridCommand(
+    State* state,
+    State::FlexiGridConfig after_config,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _after(after_config)
+{
+    setText(QObject::tr("Update Flexi-Grid"));
+}
+
+void SetFlexiGridCommand::undo()
+{
+    if (_captured) {
+        _state->_setFlexiGrid(_before);
+    }
+}
+
+void SetFlexiGridCommand::redo()
+{
+    if (!_captured) {
+        _before = _state->flexiGrid();
+        _captured = true;
+    }
+    _state->_setFlexiGrid(_after);
+}
+
+SetEntityTypesCommand::SetEntityTypesCommand(
+    State* state,
+    std::vector<vchar64::EntityType> after_types,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _after(std::move(after_types))
+{
+    setText(QObject::tr("Edit Entity Types"));
+}
+
+void SetEntityTypesCommand::undo()
+{
+    if (_captured) {
+        _state->_setEntityTypes(_before);
+    }
+}
+
+void SetEntityTypesCommand::redo()
+{
+    if (!_captured) {
+        _before = _state->entityTypes();
+        _captured = true;
+    }
+    _state->_setEntityTypes(_after);
+}
+
+SetMapEntityLayerCommand::SetMapEntityLayerCommand(
+    State* state,
+    int map_index,
+    vchar64::MapEntityLayer after_layer,
+    const QString& text,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _mapIndex(map_index)
+    , _after(std::move(after_layer))
+{
+    setText(text.isEmpty() ? QObject::tr("Edit Map Entities") : text);
+}
+
+void SetMapEntityLayerCommand::undo()
+{
+    if (!_captured) {
+        return;
+    }
+    if (_state->getMapIndex() != _mapIndex) {
+        _state->_setMapIndex(_mapIndex);
+    }
+    _state->_setMapEntityLayer(_mapIndex, _before);
+}
+
+void SetMapEntityLayerCommand::redo()
+{
+    if (_state->getMapIndex() != _mapIndex) {
+        _state->_setMapIndex(_mapIndex);
+    }
+    if (!_captured) {
+        _before = _state->entityLayer(_mapIndex);
+        _captured = true;
+    }
+    _state->_setMapEntityLayer(_mapIndex, _after);
 }

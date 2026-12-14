@@ -60,6 +60,8 @@ limitations under the License.
 #include <QString>
 #include <QUndoStack>
 
+#include "core/asmdialect.h"
+#include "core/entitylayer.h"
 #include "core/fontkerning.h"
 #include "core/materialpalette.h"
 #include "core/result.h"
@@ -185,6 +187,11 @@ class State : public QObject {
     friend class CropMapCommand;
     friend class SetMaterialPaletteCommand;
     friend class SetTerrainSetsCommand;
+    friend class SetActiveMapSizeCommand;
+    friend class SetMapColorOverrideCommand;
+    friend class SetFlexiGridCommand;
+    friend class SetEntityTypesCommand;
+    friend class SetMapEntityLayerCommand;
 
 public:
     /** @brief Size in bytes of one 256-glyph C64 character set (`256 * 8 = 2,048`). */
@@ -329,6 +336,7 @@ public:
         EXPORT_FEATURE_KERNING = 1 << 8, /**< Export proportional glyph metrics and sparse kerning table (`-kerning`). */
         EXPORT_FEATURE_CHAR_MATERIALS = 1 << 9, /**< Export 4-bit per-character materials (`-materials`). */
         EXPORT_FEATURE_TILE_TAGS = 1 << 10, /**< Export 8-bit per-tile tags (`-tile-tags`). */
+        EXPORT_FEATURE_ENTITIES = 1 << 11, /**< Export per-map 8-bit entities & trigger zones (`-entities`). */
 
         EXPORT_FEATURE_ALL = (EXPORT_FEATURE_CHARSET | EXPORT_FEATURE_MAP | EXPORT_FEATURE_COLORS),
         EXPORT_FEATURE_SELECTABLE_MASK = (EXPORT_FEATURE_ALL | EXPORT_FEATURE_CHAR_COLORS | EXPORT_FEATURE_TILES | EXPORT_FEATURE_SCREEN_COLORS | EXPORT_FEATURE_KERNING | EXPORT_FEATURE_CHAR_MATERIALS | EXPORT_FEATURE_TILE_TAGS), /**< User-selectable export sections (`0x07E7`). */
@@ -389,9 +397,26 @@ public:
      */
     struct ExportProperties {
         uint16_t addresses[8] { 0x3800U, 0x4000U, 0x4400U, 0x4800U, 0x4C00U, 0x5000U, 0x5400U, 0x5800U }; // 0: CHARSET, 1: MAP, 2: COLORS, 3: TILES, 4: SCREEN_COLORS, 5: KERNING, 6: CHAR_MATERIALS, 7: TILE_TAGS
+        uint16_t entitiesAddress = 0x5C00U;
         ExportFormat format = EXPORT_FORMAT_RAW;
         uint16_t features = EXPORT_FEATURE_CHARSET;
         MapExportWidth mapWidth = MapExportWidth::kAuto;
+        vchar64::AsmDialect asmDialect = vchar64::AsmDialect::kDefault;
+        vchar64::MapExportOrder mapExportOrder = vchar64::MapExportOrder::kRowMajor;
+        bool rleCompressMap = false;
+        bool bundleSingleFile = false;
+        vchar64::EntitySortOrder entitySortOrder = vchar64::EntitySortOrder::kNone;
+
+        [[nodiscard]] bool hasExtendedExportOptions() const noexcept
+        {
+            return entitiesAddress != 0x5C00U
+                || asmDialect != vchar64::AsmDialect::kDefault
+                || mapExportOrder != vchar64::MapExportOrder::kRowMajor
+                || rleCompressMap
+                || bundleSingleFile
+                || entitySortOrder != vchar64::EntitySortOrder::kNone
+                || (features & EXPORT_FEATURE_ENTITIES) != 0U;
+        }
 
         [[nodiscard]] bool operator==(const ExportProperties& other) const noexcept
         {
@@ -403,12 +428,58 @@ public:
                 && addresses[5] == other.addresses[5]
                 && addresses[6] == other.addresses[6]
                 && addresses[7] == other.addresses[7]
+                && entitiesAddress == other.entitiesAddress
                 && format == other.format
                 && features == other.features
-                && mapWidth == other.mapWidth;
+                && mapWidth == other.mapWidth
+                && asmDialect == other.asmDialect
+                && mapExportOrder == other.mapExportOrder
+                && rleCompressMap == other.rleCompressMap
+                && bundleSingleFile == other.bundleSingleFile
+                && entitySortOrder == other.entitySortOrder;
         }
 
         [[nodiscard]] bool operator!=(const ExportProperties& other) const noexcept
+        {
+            return !(*this == other);
+        }
+    };
+
+    /** @brief Optional per-map VIC-II `$D021`–`$D024` (and global FG) register override. */
+    struct MapColorOverride {
+        bool enabled = false;
+        std::array<uint8_t, PEN_MAX> penColors { 1U, 5U, 7U, 11U, 6U };
+
+        [[nodiscard]] bool operator==(const MapColorOverride& other) const noexcept
+        {
+            return enabled == other.enabled && penColors == other.penColors;
+        }
+
+        [[nodiscard]] bool operator!=(const MapColorOverride& other) const noexcept
+        {
+            return !(*this == other);
+        }
+    };
+
+    /** @brief Flexi-Grid room slicing configuration for room overlays, room-sliced map export, and entity sorting. */
+    struct FlexiGridConfig {
+        bool enabled = false;
+        QSize roomSize { 20, 12 };
+        bool showRoomIndices = true;
+
+        [[nodiscard]] bool isDefault() const noexcept
+        {
+            return !enabled && roomSize == QSize(20, 12) && showRoomIndices;
+        }
+
+        [[nodiscard]] bool operator==(const FlexiGridConfig& other) const noexcept
+        {
+            return enabled == other.enabled
+                && roomSize == other.roomSize
+                && showRoomIndices == other.showRoomIndices;
+        }
+
+        [[nodiscard]] bool operator!=(const FlexiGridConfig& other) const noexcept
         {
             return !(*this == other);
         }
@@ -773,6 +844,57 @@ public:
     void setMapSize(const QSize& mapSize);
     [[nodiscard]] const QSize& getMapSize() const noexcept { return _mapSize; }
     [[nodiscard]] const QSize& mapSize() const noexcept { return _mapSize; }
+    /** @brief Returns the dimensions of map `mapIndex` (active map when `-1`). */
+    [[nodiscard]] QSize getMapSize(int mapIndex) const noexcept;
+    /** @brief Returns all per-map dimensions parallel to `maps()`. */
+    [[nodiscard]] const std::vector<QSize>& mapSizes() const noexcept { return _mapSizes; }
+    /** @brief Returns `true` when every project map shares identical dimensions. */
+    [[nodiscard]] bool hasUniformMapSizes() const noexcept;
+    /** @brief Returns `true` if resizing ONLY the active map to `mapSize` fits within `kMaxTotalMapCells`. */
+    [[nodiscard]] bool canResizeActiveMapTo(const QSize& mapSize) const noexcept;
+    /** @brief Resizes ONLY the active map (and its color planes) to `mapSize` (undoable). */
+    void setActiveMapSize(const QSize& mapSize);
+    /** @brief Returns the optional per-map `$D021`–`$D024` color override for `mapIndex` (active map when `-1`). */
+    [[nodiscard]] const MapColorOverride& mapColorOverride(int mapIndex = -1) const noexcept;
+    /** @brief Returns all per-map `$D021`–`$D024` overrides parallel to `maps()`. */
+    [[nodiscard]] const std::vector<MapColorOverride>& mapColorOverrides() const noexcept { return _mapColorOverrides; }
+    /** @brief Returns `true` when any map has an active `$D021`–`$D024` color override. */
+    [[nodiscard]] bool hasMapColorOverrides() const noexcept;
+    /** @brief Pushes an undoable command updating map `mapIndex`'s `$D021`–`$D024` override. */
+    void setMapColorOverride(int mapIndex, const MapColorOverride& overrideConfig);
+    /** @brief Directly sets map `mapIndex`'s color override without undo or signals (for importers/tests). */
+    void setMapColorOverrideDirect(int mapIndex, const MapColorOverride& overrideConfig);
+    /** @brief Returns the Flexi-Grid room slicing configuration. */
+    [[nodiscard]] const FlexiGridConfig& flexiGrid() const noexcept { return _flexiGrid; }
+    /** @brief Returns `true` when the Flexi-Grid configuration differs from defaults. */
+    [[nodiscard]] bool hasCustomFlexiGrid() const noexcept { return !_flexiGrid.isDefault(); }
+    /** @brief Pushes an undoable command updating the Flexi-Grid room configuration. */
+    void setFlexiGrid(const FlexiGridConfig& config);
+    /** @brief Directly sets `_flexiGrid` without undo or signals (for importers/tests). */
+    void setFlexiGridDirect(const FlexiGridConfig& config) noexcept;
+    /** @brief Returns all user-defined 8-bit Entity Types (`0..255`). */
+    [[nodiscard]] const std::vector<vchar64::EntityType>& entityTypes() const noexcept { return _entityTypes; }
+    /** @brief Finds an `EntityType` by `typeId`, or returns `nullptr` if undefined. */
+    [[nodiscard]] const vchar64::EntityType* findEntityType(uint8_t typeId) const noexcept;
+    /** @brief Returns the entity/trigger layer for `mapIndex` (active map when `-1`). */
+    [[nodiscard]] const vchar64::MapEntityLayer& entityLayer(int mapIndex = -1) const noexcept;
+    /** @brief Returns all per-map entity layers parallel to `maps()`. */
+    [[nodiscard]] const std::vector<vchar64::MapEntityLayer>& entityLayers() const noexcept { return _mapEntityLayers; }
+    /** @brief Returns `true` when any entity type, placed entity, or trigger zone is defined. */
+    [[nodiscard]] bool hasEntityData() const noexcept;
+    /** @brief Pushes an undoable command replacing `_entityTypes`. */
+    void setEntityTypes(const std::vector<vchar64::EntityType>& types);
+    /** @brief Pushes an undoable command replacing map `mapIndex`'s entity/trigger layer. */
+    void setMapEntityLayer(
+        int mapIndex,
+        const vchar64::MapEntityLayer& layer,
+        const QString& undoText = { });
+    /** @brief Directly replaces entity types and per-map layers without undo/signals (for importers/tests). */
+    void setEntityDataDirect(
+        std::vector<vchar64::EntityType> types,
+        std::vector<vchar64::MapEntityLayer> layers);
+    /** @brief Returns the raw project-level (non-overridden) pen color for `pen` (`0..4`). */
+    [[nodiscard]] uint8_t basePenColor(int pen) const noexcept;
     /** @brief Returns true if adding another map respects `kMaxMaps` and `kMaxTotalMapCells`. */
     [[nodiscard]] bool canAddMap() const noexcept;
     /** @brief Returns true if resizing all maps to `mapSize` respects `kMaxMapDim`, `kMaxMapCells`, and `kMaxTotalMapCells`. */
@@ -1040,6 +1162,18 @@ public:
         CharacterMode targetMode,
         TileScreenColorsBuffer tileScreenColors = { },
         std::vector<ScreenColorMapBuffer> newScreenColorMaps = { });
+    /** @brief Atomically validates and commits all buffers when maps have variable per-map dimensions (v6). */
+    [[nodiscard]] bool assignImportedBuffersVariableMaps(
+        const CharsetBuffer& charsetBuf,
+        const TileColorsBuffer& tileColorsBuf,
+        std::vector<QSize> mapSizes,
+        std::vector<MapBuffer> maps,
+        std::vector<ColorMapBuffer> newColorMaps,
+        const TileProperties& tileProperties,
+        std::vector<uint16_t> tileTable,
+        CharacterMode targetMode,
+        TileScreenColorsBuffer tileScreenColors = { },
+        std::vector<ScreenColorMapBuffer> newScreenColorMaps = { });
     /**
      * @brief Replaces `_mapSize`, `_maps`, and `_colorMaps` with a single map at index 0; returns `false` on dimension mismatch.
      *
@@ -1251,6 +1385,10 @@ signals:
     void materialPaletteUpdated();
     /** @brief Emitted when the project's Terrain Sets change. */
     void terrainSetsUpdated();
+    /** @brief Emitted when Flexi-Grid room settings change. */
+    void flexiGridUpdated();
+    /** @brief Emitted when entity types, placed entities, or trigger zones change. */
+    void entityLayerUpdated();
 
 public slots:
     /** @brief Selects `charIndex` (`0..activeCharCount() - 1`); updates `_tileIndex` in `Formulaic` mode, or preserves `_tileIndex` in `Arbitrary` mode. */
@@ -1382,6 +1520,24 @@ protected:
     void _charDeleteAt(int charIndex);
     void _setMaterialPalette(const vchar64::MaterialPalette& palette);
     void _setTerrainSets(const std::vector<vchar64::TerrainSet>& sets);
+    void _setActiveMapSize(const QSize& mapSize);
+    void _restoreSingleMap(
+        int mapIndex,
+        const QSize& mapSize,
+        const MapBuffer& mapCells,
+        const ColorMapBuffer& colorCells,
+        const ScreenColorMapBuffer* screenColorCells,
+        const vchar64::MapEntityLayer& entityLayer);
+    void _restoreMapsVariable(
+        const std::vector<MapBuffer>& maps,
+        const std::vector<ColorMapBuffer>& colorMaps,
+        const std::vector<QSize>& mapSizes,
+        const std::vector<ScreenColorMapBuffer>* screenColorMaps,
+        const std::vector<vchar64::MapEntityLayer>& entityLayers);
+    void _setMapColorOverride(int mapIndex, const MapColorOverride& overrideConfig);
+    void _setFlexiGrid(const FlexiGridConfig& config);
+    void _setEntityTypes(const std::vector<vchar64::EntityType>& types);
+    void _setMapEntityLayer(int mapIndex, const vchar64::MapEntityLayer& layer);
     void _applyMapCellEdits(const std::vector<MapCellEdit>& edits);
     void _transformMapRegion(const QRect& region, MapRegionTransform transform);
     void _cropMaps(const QRect& region);
@@ -1477,10 +1633,13 @@ protected:
     std::vector<uint8_t> _charMaterials; // Lazy per-character 4-bit material IDs (`0..15`, empty when all zero).
     std::vector<uint8_t> _tileTags; // Lazy per-tile 8-bit tags (`0..255`, empty when all zero).
     std::vector<QString> _tileNames; // Lazy per-tile sanitized ASCII names (`<= 32` chars, empty when all empty).
-    std::vector<MapBuffer> _maps; // 1..kMaxMaps shared-dimension 16-bit map buffers.
+    std::vector<MapBuffer> _maps; // 1..kMaxMaps 16-bit map buffers (`_maps[i]` has size `_mapSizes[i]`).
     std::vector<ColorMapBuffer> _colorMaps; // Parallel 4-bit C64 $D800 color planes (`_colorMaps.size() == _maps.size()`).
     std::vector<ScreenColorMapBuffer> _screenColorMaps; // Parallel Screen RAM color planes (empty in Text/ECM; matches `_maps` in Bitmap).
     std::vector<QString> _mapNames; // Parallel custom map names (empty string = default `Map N`).
+    std::vector<QSize> _mapSizes; // Parallel per-map dimensions (`_mapSizes[_mapIndex] == _mapSize`).
+    std::vector<MapColorOverride> _mapColorOverrides; // Parallel per-map `$D021`–`$D024` overrides.
+    std::vector<vchar64::MapEntityLayer> _mapEntityLayers; // Parallel per-map entity & trigger zone layers.
     std::vector<uint16_t> _tileTable; // Row-major `tileCount * W * H` character indices (`0..maxChars() - 1`) in Arbitrary mode.
     uint64_t _tileTableRevision = 0ULL; // Monotonic counter bumped on `_tileTable` or layout mutations for cache invalidation.
     int _mapIndex = 0; // Zero-based index of the active map in `_maps`.
@@ -1505,6 +1664,8 @@ protected:
     vchar64::FontKerningTable _fontKerning;
     vchar64::MaterialPalette _materialPalette;
     std::vector<vchar64::TerrainSet> _terrainSets;
+    FlexiGridConfig _flexiGrid;
+    std::vector<vchar64::EntityType> _entityTypes;
 
     std::unique_ptr<QUndoStack> _undoStack;
 

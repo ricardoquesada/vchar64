@@ -94,6 +94,10 @@ void ActiveDocumentRelay::setActiveState(State* next_state)
         connect(next_state, &State::materialPaletteUpdated, this, &ActiveDocumentRelay::materialPaletteUpdated));
     _activeConnections.push_back(
         connect(next_state, &State::terrainSetsUpdated, this, &ActiveDocumentRelay::terrainSetsUpdated));
+    _activeConnections.push_back(
+        connect(next_state, &State::flexiGridUpdated, this, &ActiveDocumentRelay::flexiGridUpdated));
+    _activeConnections.push_back(
+        connect(next_state, &State::entityLayerUpdated, this, &ActiveDocumentRelay::entityLayerUpdated));
 
     if (QUndoStack* undo_stack = next_state->getUndoStack()) {
         _activeConnections.push_back(

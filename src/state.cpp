@@ -73,7 +73,7 @@ struct StartupBanner {
     size_t length;
 };
 
-constexpr std::array<QLatin1String, 9> kFeatureSuffixes = {
+constexpr std::array<QLatin1String, 10> kFeatureSuffixes = {
     QLatin1String("-charset"),
     QLatin1String("-map"),
     QLatin1String("-colors"),
@@ -83,6 +83,7 @@ constexpr std::array<QLatin1String, 9> kFeatureSuffixes = {
     QLatin1String("-kerning"),
     QLatin1String("-materials"),
     QLatin1String("-tile-tags"),
+    QLatin1String("-entities"),
 };
 
 constexpr std::array<uint8_t, 8> kMulticolorMasks = {
@@ -319,6 +320,11 @@ constexpr std::array<StartupBanner, 2> kStartupBanners = { {
         base_name.append(kFeatureSuffixes[7]);
     } else if (suffix == State::EXPORT_FEATURE_TILE_TAGS) {
         base_name.append(kFeatureSuffixes[8]);
+    } else if (suffix == State::EXPORT_FEATURE_ENTITIES) {
+        base_name.append(kFeatureSuffixes[9]);
+        if (map_count > 1 && map_index >= 0) {
+            base_name.append(QStringLiteral("%1").arg(map_index + 1, 2, 10, QLatin1Char('0')));
+        }
     } else {
         base_name.append(kFeatureSuffixes[2]);
     }
@@ -343,8 +349,8 @@ constexpr std::array<StartupBanner, 2> kStartupBanners = { {
 // Resizes every plane in `planes` from `old_size` to `new_size`, copying the
 // overlapping top-left rectangle and padding newly exposed cells with `fill_value`.
 template <typename BufferT, typename FillT>
-void ResizeMapPlanes(
-    std::vector<BufferT>& planes,
+void ResizeSinglePlane(
+    BufferT& plane,
     const QSize& old_size,
     const QSize& new_size,
     FillT fill_value)
@@ -355,21 +361,44 @@ void ResizeMapPlanes(
     const int cols_to_copy = std::min(new_size.width(), old_size.width());
     const typename BufferT::value_type typed_fill = static_cast<typename BufferT::value_type>(fill_value);
 
-    std::vector<BufferT> resized;
-    resized.reserve(planes.size());
-    for (const BufferT& old_plane : planes) {
-        BufferT new_plane(new_cell_count, typed_fill);
-        for (int row = 0; row < rows_to_copy; ++row) {
-            const size_t src_row_offset = static_cast<size_t>(row) * static_cast<size_t>(old_size.width());
-            const size_t dst_row_offset = static_cast<size_t>(row) * static_cast<size_t>(new_size.width());
-            std::copy_n(
-                old_plane.data() + src_row_offset,
-                static_cast<size_t>(cols_to_copy),
-                new_plane.data() + dst_row_offset);
-        }
-        resized.push_back(std::move(new_plane));
+    BufferT new_plane(new_cell_count, typed_fill);
+    for (int row = 0; row < rows_to_copy; ++row) {
+        const size_t src_row_offset = static_cast<size_t>(row) * static_cast<size_t>(old_size.width());
+        const size_t dst_row_offset = static_cast<size_t>(row) * static_cast<size_t>(new_size.width());
+        std::copy_n(
+            plane.data() + src_row_offset,
+            static_cast<size_t>(cols_to_copy),
+            new_plane.data() + dst_row_offset);
     }
-    planes = std::move(resized);
+    plane = std::move(new_plane);
+}
+
+template <typename BufferT, typename FillT>
+void ResizeMapPlanesVariable(
+    std::vector<BufferT>& planes,
+    const std::vector<QSize>& old_sizes,
+    const QSize& fallback_old_size,
+    const QSize& new_size,
+    FillT fill_value)
+{
+    for (size_t i = 0U; i < planes.size(); ++i) {
+        const QSize old_size = (i < old_sizes.size() && old_sizes[i].isValid())
+            ? old_sizes[i]
+            : fallback_old_size;
+        ResizeSinglePlane(planes[i], old_size, new_size, fill_value);
+    }
+}
+
+template <typename BufferT, typename FillT>
+void ResizeMapPlanes(
+    std::vector<BufferT>& planes,
+    const QSize& old_size,
+    const QSize& new_size,
+    FillT fill_value)
+{
+    for (BufferT& plane : planes) {
+        ResizeSinglePlane(plane, old_size, new_size, fill_value);
+    }
 }
 
 // Writes one pixel (1 bit in Hi-Res/ECM, 2-bit pair in Multicolor) for `position`
@@ -532,6 +561,9 @@ State::State(const QString& filename, const QSize& map_size)
     _maps.resize(1U);
     _colorMaps.resize(1U);
     _mapNames.assign(1U, QString());
+    _mapSizes.assign(1U, _mapSize);
+    _mapColorOverrides.assign(1U, MapColorOverride { });
+    _mapEntityLayers.assign(1U, vchar64::MapEntityLayer { });
     _mapIndex = 0;
     _maps[0].assign(cell_count, uint16_t { 0x20U });
     _colorMaps[0].assign(cell_count, TILE_COLORS_DEFAULT);
@@ -563,6 +595,8 @@ void State::copyState(const State& other)
     _fontKerning = other._fontKerning;
     _materialPalette = other._materialPalette;
     _terrainSets = other._terrainSets;
+    _flexiGrid = other._flexiGrid;
+    _entityTypes = other._entityTypes;
     _keyboardMapping = other._keyboardMapping;
 
     _penColors = other._penColors;
@@ -583,6 +617,9 @@ void State::copyState(const State& other)
         _maps.assign(1U, MapBuffer(cell_count, uint16_t { 0U }));
         _colorMaps.assign(1U, ColorMapBuffer(cell_count, TILE_COLORS_DEFAULT));
         _mapNames.assign(1U, QString());
+        _mapSizes.assign(1U, _mapSize);
+        _mapColorOverrides.assign(1U, MapColorOverride { });
+        _mapEntityLayers.assign(1U, vchar64::MapEntityLayer { });
         if (isBitmapMode()) {
             _screenColorMaps.assign(1U, ScreenColorMapBuffer(cell_count, kDefaultScreenColor));
         } else {
@@ -593,23 +630,38 @@ void State::copyState(const State& other)
         _maps = other._maps;
         _mapNames = other._mapNames;
         _mapNames.resize(_maps.size());
-        const size_t expected_cells = static_cast<size_t>(_mapSize.width())
-            * static_cast<size_t>(_mapSize.height());
-        if (AreValidMapBuffers(_mapSize, _maps, other._colorMaps, /*require_color_maps=*/true)) {
+        _mapSizes = other._mapSizes;
+        if (_mapSizes.size() != _maps.size()) {
+            _mapSizes.assign(_maps.size(), _mapSize);
+        }
+        _mapColorOverrides = other._mapColorOverrides;
+        _mapColorOverrides.resize(_maps.size());
+        _mapEntityLayers = other._mapEntityLayers;
+        _mapEntityLayers.resize(_maps.size());
+        if (other._colorMaps.size() == _maps.size()) {
             _colorMaps = other._colorMaps;
         } else {
-            _colorMaps.assign(_maps.size(), ColorMapBuffer(expected_cells, TILE_COLORS_DEFAULT));
+            _colorMaps.clear();
+            _colorMaps.reserve(_maps.size());
+            for (const MapBuffer& m : _maps) {
+                _colorMaps.emplace_back(m.size(), TILE_COLORS_DEFAULT);
+            }
         }
         if (isBitmapMode()) {
-            if (AreValidMapBuffers(_mapSize, _maps, other._screenColorMaps, /*require_color_maps=*/true)) {
+            if (other._screenColorMaps.size() == _maps.size()) {
                 _screenColorMaps = other._screenColorMaps;
             } else {
-                _screenColorMaps.assign(_maps.size(), ScreenColorMapBuffer(expected_cells, kDefaultScreenColor));
+                _screenColorMaps.clear();
+                _screenColorMaps.reserve(_maps.size());
+                for (const MapBuffer& m : _maps) {
+                    _screenColorMaps.emplace_back(m.size(), kDefaultScreenColor);
+                }
             }
         } else {
             _screenColorMaps.clear();
         }
         _mapIndex = std::clamp(other._mapIndex, 0, static_cast<int>(_maps.size()) - 1);
+        _mapSize = _mapSizes[static_cast<size_t>(_mapIndex)];
     }
     _undoStack->clear();
 }
@@ -632,6 +684,8 @@ void State::reset()
     _fontKerning = { };
     _materialPalette = vchar64::MaterialPalette::makeDefault();
     _terrainSets.clear();
+    _flexiGrid = { };
+    _entityTypes.clear();
     _keyboardMapping = KEYBOARD_MAPPING_C64;
 
     _charset = makeDefaultCharsetBuffer();
@@ -648,6 +702,9 @@ void State::reset()
     _maps.resize(1U);
     _colorMaps.resize(1U);
     _mapNames.assign(1U, QString());
+    _mapSizes.assign(1U, _mapSize);
+    _mapColorOverrides.assign(1U, MapColorOverride { });
+    _mapEntityLayers.assign(1U, vchar64::MapEntityLayer { });
     _mapIndex = 0;
     _maps[0].assign(cell_count, uint16_t { 0U });
     _colorMaps[0].assign(cell_count, TILE_COLORS_DEFAULT);
@@ -912,6 +969,8 @@ QString State::stripExportSuffix(QString base_name)
         base_name.truncate(stem_end - static_cast<qsizetype>(kFeatureSuffixes[5].size()));
     } else if (prefix.endsWith(kFeatureSuffixes[3])) {
         base_name.truncate(stem_end - static_cast<qsizetype>(kFeatureSuffixes[3].size()));
+    } else if (prefix.endsWith(kFeatureSuffixes[9])) {
+        base_name.truncate(stem_end - static_cast<qsizetype>(kFeatureSuffixes[9].size()));
     } else if (prefix.endsWith(kFeatureSuffixes[1])) {
         base_name.truncate(stem_end - static_cast<qsizetype>(kFeatureSuffixes[1].size()));
     } else if (base_name.endsWith(kFeatureSuffixes[0])) {
@@ -958,6 +1017,11 @@ int State::getColorForPen(int pen, int tile_index) const
         return getColorForPenForChar(pen, _resolveLeadCharForTile(tile_index));
     }
 
+    if (_mapIndex >= 0 && static_cast<size_t>(_mapIndex) < _mapColorOverrides.size()
+        && _mapColorOverrides[static_cast<size_t>(_mapIndex)].enabled) {
+        return static_cast<int>(_mapColorOverrides[static_cast<size_t>(_mapIndex)].penColors[static_cast<size_t>(pen)] & 0x0FU);
+    }
+
     return static_cast<int>(_penColors[static_cast<size_t>(pen)] & 0x0FU);
 }
 
@@ -995,6 +1059,11 @@ int State::getColorForPenForChar(int pen, int char_index) const
         return getColorForPen(pen, getTileIndexFromCharIndex(resolved_char));
     }
 
+    if (_mapIndex >= 0 && static_cast<size_t>(_mapIndex) < _mapColorOverrides.size()
+        && _mapColorOverrides[static_cast<size_t>(_mapIndex)].enabled) {
+        return static_cast<int>(_mapColorOverrides[static_cast<size_t>(_mapIndex)].penColors[static_cast<size_t>(pen)] & 0x0FU);
+    }
+
     return static_cast<int>(_penColors[static_cast<size_t>(pen)] & 0x0FU);
 }
 
@@ -1003,6 +1072,11 @@ int State::getGlobalColorForPen(int pen) const noexcept
     if (pen < 0 || pen >= PEN_MAX) {
         return 0;
     }
+    if (_mapIndex >= 0 && static_cast<size_t>(_mapIndex) < _mapColorOverrides.size()
+        && _mapColorOverrides[static_cast<size_t>(_mapIndex)].enabled) {
+        return static_cast<int>(_mapColorOverrides[static_cast<size_t>(_mapIndex)].penColors[static_cast<size_t>(pen)] & 0x0FU);
+    }
+
     return static_cast<int>(_penColors[static_cast<size_t>(pen)] & 0x0FU);
 }
 
@@ -1128,10 +1202,15 @@ uint8_t State::getScreenColorForChar(int char_index) const noexcept
 
 int State::getScreenColorFromMap(int map_index, const QPoint& map_coord) const
 {
-    if (map_index < 0 || map_index >= static_cast<int>(_screenColorMaps.size()) || !isValidMapCoord(map_coord)) {
+    if (map_index < 0 || map_index >= static_cast<int>(_screenColorMaps.size())) {
         return static_cast<int>(kDefaultScreenColor);
     }
-    const size_t cell_index = MapLinearIndex(map_coord.x(), map_coord.y(), _mapSize.width());
+    const QSize target_size = getMapSize(map_index);
+    if (map_coord.x() < 0 || map_coord.x() >= target_size.width()
+        || map_coord.y() < 0 || map_coord.y() >= target_size.height()) {
+        return static_cast<int>(kDefaultScreenColor);
+    }
+    const size_t cell_index = MapLinearIndex(map_coord.x(), map_coord.y(), target_size.width());
     const ScreenColorMapBuffer& target_screen_map = _screenColorMaps[static_cast<size_t>(map_index)];
     if (cell_index >= target_screen_map.size()) {
         return static_cast<int>(kDefaultScreenColor);
@@ -1283,10 +1362,15 @@ bool State::isValidMapCoord(const QPoint& coord) const noexcept
 
 int State::getTileIndexFromMap(int map_index, const QPoint& map_coord) const
 {
-    if (map_index < 0 || map_index >= getMapCount() || !isValidMapCoord(map_coord)) {
+    if (map_index < 0 || map_index >= getMapCount()) {
         return 0;
     }
-    const size_t cell_index = MapLinearIndex(map_coord.x(), map_coord.y(), _mapSize.width());
+    const QSize target_size = getMapSize(map_index);
+    if (map_coord.x() < 0 || map_coord.x() >= target_size.width()
+        || map_coord.y() < 0 || map_coord.y() >= target_size.height()) {
+        return 0;
+    }
+    const size_t cell_index = MapLinearIndex(map_coord.x(), map_coord.y(), target_size.width());
     const MapBuffer& target_map = _maps[static_cast<size_t>(map_index)];
     if (cell_index >= target_map.size()) {
         return 0;
@@ -1302,10 +1386,15 @@ int State::getTileIndexFromMap(const QPoint& map_coord) const
 
 int State::getColorFromMap(int map_index, const QPoint& map_coord) const
 {
-    if (map_index < 0 || map_index >= static_cast<int>(_colorMaps.size()) || !isValidMapCoord(map_coord)) {
+    if (map_index < 0 || map_index >= static_cast<int>(_colorMaps.size())) {
         return static_cast<int>(TILE_COLORS_DEFAULT);
     }
-    const size_t cell_index = MapLinearIndex(map_coord.x(), map_coord.y(), _mapSize.width());
+    const QSize target_size = getMapSize(map_index);
+    if (map_coord.x() < 0 || map_coord.x() >= target_size.width()
+        || map_coord.y() < 0 || map_coord.y() >= target_size.height()) {
+        return static_cast<int>(TILE_COLORS_DEFAULT);
+    }
+    const size_t cell_index = MapLinearIndex(map_coord.x(), map_coord.y(), target_size.width());
     const ColorMapBuffer& target_color_map = _colorMaps[static_cast<size_t>(map_index)];
     if (cell_index >= target_color_map.size()) {
         return static_cast<int>(TILE_COLORS_DEFAULT);
@@ -1548,8 +1637,9 @@ std::vector<QPoint> State::findTileUsagesInMap(int tile_index, int map_index) co
         : std::clamp(_mapIndex, 0, static_cast<int>(_maps.size()) - 1);
     const MapBuffer& buf = _maps[static_cast<size_t>(resolved_map)];
     const uint16_t needle = static_cast<uint16_t>(tile_index);
-    const int width = _mapSize.width();
-    const int height = _mapSize.height();
+    const QSize target_size = getMapSize(resolved_map);
+    const int width = target_size.width();
+    const int height = target_size.height();
     for (int y = 0; y < height; ++y) {
         const size_t row_base = static_cast<size_t>(y) * static_cast<size_t>(width);
         for (int x = 0; x < width; ++x) {
@@ -1599,8 +1689,9 @@ std::vector<QPoint> State::findCharUsagesInMap(int char_index, int map_index) co
         ? map_index
         : std::clamp(_mapIndex, 0, static_cast<int>(_maps.size()) - 1);
     const MapBuffer& buf = _maps[static_cast<size_t>(resolved_map)];
-    const int width = _mapSize.width();
-    const int height = _mapSize.height();
+    const QSize target_size = getMapSize(resolved_map);
+    const int width = target_size.width();
+    const int height = target_size.height();
     for (int y = 0; y < height; ++y) {
         const size_t row_base = static_cast<size_t>(y) * static_cast<size_t>(width);
         for (int x = 0; x < width; ++x) {
@@ -2412,9 +2503,14 @@ bool State::assignImportedBuffers(
     _colorMaps = std::move(new_color_maps);
     _screenColorMaps = std::move(new_screen_color_maps);
     _mapNames.assign(_maps.size(), QString());
+    _mapSizes.assign(_maps.size(), _mapSize);
+    _mapColorOverrides.assign(_maps.size(), MapColorOverride { });
+    _mapEntityLayers.assign(_maps.size(), vchar64::MapEntityLayer { });
     _fontKerning = { };
     _materialPalette = vchar64::MaterialPalette::makeDefault();
     _terrainSets.clear();
+    _flexiGrid = { };
+    _entityTypes.clear();
     _mapIndex = 0;
 
     const int limit = maxTiles();
@@ -2468,6 +2564,9 @@ bool State::replaceMaps(
     _maps = std::move(maps);
     _colorMaps = std::move(new_color_maps);
     _mapNames.assign(_maps.size(), QString());
+    _mapSizes.assign(_maps.size(), _mapSize);
+    _mapColorOverrides.assign(_maps.size(), MapColorOverride { });
+    _mapEntityLayers.assign(_maps.size(), vchar64::MapEntityLayer { });
     if (isBitmapMode()) {
         _screenColorMaps.assign(_maps.size(), ScreenColorMapBuffer(expected_cells, kDefaultScreenColor));
     } else {
@@ -3673,10 +3772,26 @@ void State::_setMapIndex(int map_index)
     if (_mapIndex == clamped_index) {
         return;
     }
-    // Emit only mapIndexUpdated here; undo/redo callers emit mapContentUpdated
-    // immediately afterward when restoring or re-applying the map edit.
+    const QSize prev_size = _mapSize;
+    std::array<int, PEN_MAX> prev_colors { };
+    for (int p = 0; p < PEN_MAX; ++p) {
+        prev_colors[static_cast<size_t>(p)] = getGlobalColorForPen(p);
+    }
+
     _mapIndex = clamped_index;
+    if (static_cast<size_t>(_mapIndex) < _mapSizes.size() && _mapSizes[static_cast<size_t>(_mapIndex)].isValid()) {
+        _mapSize = _mapSizes[static_cast<size_t>(_mapIndex)];
+    }
+
     emit mapIndexUpdated(_mapIndex);
+    if (_mapSize != prev_size) {
+        emit mapSizeUpdated();
+    }
+    for (int p = 0; p < PEN_MAX; ++p) {
+        if (getGlobalColorForPen(p) != prev_colors[static_cast<size_t>(p)]) {
+            emit colorPropertiesUpdated(p);
+        }
+    }
 }
 
 void State::_mapDelete(int map_index, int next_map_index)
@@ -3686,6 +3801,7 @@ void State::_mapDelete(int map_index, int next_map_index)
         return;
     }
 
+    const QSize prev_size = _mapSize;
     _maps.erase(_maps.begin() + static_cast<std::ptrdiff_t>(map_index));
     _colorMaps.erase(_colorMaps.begin() + static_cast<std::ptrdiff_t>(map_index));
     if (map_index < static_cast<int>(_screenColorMaps.size())) {
@@ -3694,14 +3810,28 @@ void State::_mapDelete(int map_index, int next_map_index)
     if (map_index < static_cast<int>(_mapNames.size())) {
         _mapNames.erase(_mapNames.begin() + static_cast<std::ptrdiff_t>(map_index));
     }
+    if (map_index < static_cast<int>(_mapSizes.size())) {
+        _mapSizes.erase(_mapSizes.begin() + static_cast<std::ptrdiff_t>(map_index));
+    }
+    if (map_index < static_cast<int>(_mapColorOverrides.size())) {
+        _mapColorOverrides.erase(_mapColorOverrides.begin() + static_cast<std::ptrdiff_t>(map_index));
+    }
+    if (map_index < static_cast<int>(_mapEntityLayers.size())) {
+        _mapEntityLayers.erase(_mapEntityLayers.begin() + static_cast<std::ptrdiff_t>(map_index));
+    }
     const int new_count = getMapCount();
-    // Honor an explicit next_map_index (used by AddMapCommand::undo() to return
-    // to the map active prior to add/duplicate) before clamping to valid bounds.
     const int target_index = (next_map_index >= 0) ? next_map_index : map_index;
     _mapIndex = std::clamp(target_index, 0, new_count - 1);
+    if (static_cast<size_t>(_mapIndex) < _mapSizes.size() && _mapSizes[static_cast<size_t>(_mapIndex)].isValid()) {
+        _mapSize = _mapSizes[static_cast<size_t>(_mapIndex)];
+    }
 
     emit mapIndexUpdated(_mapIndex);
+    if (_mapSize != prev_size) {
+        emit mapSizeUpdated();
+    }
     emit mapContentUpdated();
+    emit entityLayerUpdated();
     emit contentsChanged();
 }
 
@@ -3732,6 +3862,18 @@ void State::_mapMove(int from_index, int to_index)
         _mapNames.resize(_maps.size());
     }
     move_element(_mapNames);
+    if (_mapSizes.size() != _maps.size()) {
+        _mapSizes.resize(_maps.size(), _mapSize);
+    }
+    move_element(_mapSizes);
+    if (_mapColorOverrides.size() != _maps.size()) {
+        _mapColorOverrides.resize(_maps.size());
+    }
+    move_element(_mapColorOverrides);
+    if (_mapEntityLayers.size() != _maps.size()) {
+        _mapEntityLayers.resize(_maps.size());
+    }
+    move_element(_mapEntityLayers);
 
     if (_mapIndex == from_index) {
         _mapIndex = to_index;
@@ -3740,9 +3882,11 @@ void State::_mapMove(int from_index, int to_index)
     } else if (to_index <= _mapIndex && _mapIndex < from_index) {
         ++_mapIndex;
     }
+    _mapSize = _mapSizes[static_cast<size_t>(_mapIndex)];
 
     emit mapIndexUpdated(_mapIndex);
     emit mapContentUpdated();
+    emit entityLayerUpdated();
     emit contentsChanged();
 }
 
@@ -3811,6 +3955,24 @@ void State::_mapInsert(
     _mapNames.insert(
         _mapNames.begin() + static_cast<std::ptrdiff_t>(clamped_index),
         map_name.trimmed().left(kMaxMapNameLength));
+    if (_mapSizes.size() != static_cast<size_t>(count)) {
+        _mapSizes.resize(static_cast<size_t>(count), _mapSize);
+    }
+    _mapSizes.insert(
+        _mapSizes.begin() + static_cast<std::ptrdiff_t>(clamped_index),
+        _mapSize);
+    if (_mapColorOverrides.size() != static_cast<size_t>(count)) {
+        _mapColorOverrides.resize(static_cast<size_t>(count));
+    }
+    _mapColorOverrides.insert(
+        _mapColorOverrides.begin() + static_cast<std::ptrdiff_t>(clamped_index),
+        MapColorOverride { });
+    if (_mapEntityLayers.size() != static_cast<size_t>(count)) {
+        _mapEntityLayers.resize(static_cast<size_t>(count));
+    }
+    _mapEntityLayers.insert(
+        _mapEntityLayers.begin() + static_cast<std::ptrdiff_t>(clamped_index),
+        vchar64::MapEntityLayer { });
     if (!_screenColorMaps.empty()) {
         ScreenColorMapBuffer inserted_screen_colors = screen_color_cells.empty()
             ? ScreenColorMapBuffer(expected_cells, kDefaultScreenColor)
@@ -3847,6 +4009,9 @@ void State::_restoreMaps(
     _maps = maps;
     _colorMaps = color_maps;
     _mapNames.resize(_maps.size());
+    _mapSizes.assign(_maps.size(), size);
+    _mapColorOverrides.resize(_maps.size());
+    _mapEntityLayers.resize(_maps.size());
     for (ColorMapBuffer& color_buf : _colorMaps) {
         for (uint8_t& color_entry : color_buf) {
             color_entry &= 0x0FU;
@@ -5579,9 +5744,16 @@ void State::_setColorForPen(int pen, int color, int tile_index)
         return;
     }
 
+    const bool use_map_override = !is_per_tile_foreground
+        && _mapIndex >= 0
+        && static_cast<size_t>(_mapIndex) < _mapColorOverrides.size()
+        && _mapColorOverrides[static_cast<size_t>(_mapIndex)].enabled;
+
     const uint8_t current_color = (is_per_tile_foreground && color_limit > 0)
         ? static_cast<uint8_t>(_tileColors[static_cast<size_t>(resolved_index)] & 0x0FU)
-        : static_cast<uint8_t>(_penColors[static_cast<size_t>(pen)] & 0x0FU);
+        : (use_map_override
+                  ? static_cast<uint8_t>(_mapColorOverrides[static_cast<size_t>(_mapIndex)].penColors[static_cast<size_t>(pen)] & 0x0FU)
+                  : static_cast<uint8_t>(_penColors[static_cast<size_t>(pen)] & 0x0FU));
     if (current_color == masked_color) {
         return;
     }
@@ -5589,6 +5761,8 @@ void State::_setColorForPen(int pen, int color, int tile_index)
     const bool was_multicolor = shouldBeDisplayedInMulticolor2(resolved_index);
     if (is_per_tile_foreground && color_limit > 0) {
         _tileColors[static_cast<size_t>(resolved_index)] = masked_color;
+    } else if (use_map_override) {
+        _mapColorOverrides[static_cast<size_t>(_mapIndex)].penColors[static_cast<size_t>(pen)] = masked_color;
     } else {
         _penColors[static_cast<size_t>(pen)] = masked_color;
     }
@@ -5803,18 +5977,23 @@ void State::_setFontKerning(const vchar64::FontKerningTable& kerning)
 
 void State::_setMapSize(const QSize& map_size)
 {
-    if (_mapSize == map_size || !canResizeMapsTo(map_size)) {
+    if ((hasUniformMapSizes() && _mapSize == map_size) || !canResizeMapsTo(map_size)) {
         return;
     }
 
-    ResizeMapPlanes(_maps, _mapSize, map_size, uint16_t { 0U });
-    ResizeMapPlanes(_colorMaps, _mapSize, map_size, TILE_COLORS_DEFAULT);
+    ResizeMapPlanesVariable(_maps, _mapSizes, _mapSize, map_size, uint16_t { 0U });
+    ResizeMapPlanesVariable(_colorMaps, _mapSizes, _mapSize, map_size, TILE_COLORS_DEFAULT);
     if (!_screenColorMaps.empty()) {
-        ResizeMapPlanes(_screenColorMaps, _mapSize, map_size, kDefaultScreenColor);
+        ResizeMapPlanesVariable(_screenColorMaps, _mapSizes, _mapSize, map_size, kDefaultScreenColor);
     }
+    _mapSizes.assign(_maps.size(), map_size);
     _mapSize = map_size;
+    for (vchar64::MapEntityLayer& layer : _mapEntityLayers) {
+        layer.clampToMapSize(map_size);
+    }
 
     emit mapSizeUpdated();
+    emit entityLayerUpdated();
     emit contentsChanged();
 }
 
@@ -6153,6 +6332,7 @@ void State::_insertMapRow(int row)
         InsertPlaneRow(screen_buf, _mapSize.width(), _mapSize.height(), clamped_row, kDefaultScreenColor);
     }
     _mapSize = new_size;
+    _mapSizes.assign(_maps.size(), _mapSize);
     emit mapSizeUpdated();
     emit mapContentUpdated();
     emit contentsChanged();
@@ -6174,6 +6354,7 @@ void State::_deleteMapRow(int row)
         DeletePlaneRow(screen_buf, _mapSize.width(), _mapSize.height(), clamped_row);
     }
     _mapSize.setHeight(_mapSize.height() - 1);
+    _mapSizes.assign(_maps.size(), _mapSize);
     emit mapSizeUpdated();
     emit mapContentUpdated();
     emit contentsChanged();
@@ -6213,6 +6394,7 @@ void State::_restoreMapRow(
     }
 
     _mapSize = new_size;
+    _mapSizes.assign(_maps.size(), _mapSize);
     emit mapSizeUpdated();
     emit mapContentUpdated();
     emit contentsChanged();
@@ -6235,6 +6417,7 @@ void State::_insertMapColumn(int col)
         InsertPlaneColumn(screen_buf, _mapSize.width(), _mapSize.height(), clamped_col, kDefaultScreenColor);
     }
     _mapSize = new_size;
+    _mapSizes.assign(_maps.size(), _mapSize);
     emit mapSizeUpdated();
     emit mapContentUpdated();
     emit contentsChanged();
@@ -6256,6 +6439,7 @@ void State::_deleteMapColumn(int col)
         DeletePlaneColumn(screen_buf, _mapSize.width(), _mapSize.height(), clamped_col);
     }
     _mapSize.setWidth(_mapSize.width() - 1);
+    _mapSizes.assign(_maps.size(), _mapSize);
     emit mapSizeUpdated();
     emit mapContentUpdated();
     emit contentsChanged();
@@ -6301,6 +6485,7 @@ void State::_restoreMapColumn(
     }
 
     _mapSize = new_size;
+    _mapSizes.assign(_maps.size(), _mapSize);
     emit mapSizeUpdated();
     emit mapContentUpdated();
     emit contentsChanged();
@@ -7049,7 +7234,32 @@ void State::_transformMapRegion(const QRect& region, MapRegionTransform transfor
         transform_plane(*active_screen_map);
     }
 
+    if (_mapIndex >= 0 && static_cast<size_t>(_mapIndex) < _mapEntityLayers.size()) {
+        vchar64::MapEntityLayer& layer = _mapEntityLayers[static_cast<size_t>(_mapIndex)];
+        switch (transform) {
+        case MapRegionTransform::kFlipH:
+            layer.flipHorizontally(clipped);
+            break;
+        case MapRegionTransform::kFlipV:
+            layer.flipVertically(clipped);
+            break;
+        case MapRegionTransform::kScrollLeft:
+            layer.scrollRegion(clipped, -1, 0);
+            break;
+        case MapRegionTransform::kScrollRight:
+            layer.scrollRegion(clipped, 1, 0);
+            break;
+        case MapRegionTransform::kScrollUp:
+            layer.scrollRegion(clipped, 0, -1);
+            break;
+        case MapRegionTransform::kScrollDown:
+            layer.scrollRegion(clipped, 0, 1);
+            break;
+        }
+    }
+
     emit mapContentUpdated();
+    emit entityLayerUpdated();
     emit contentsChanged();
 }
 
@@ -7067,26 +7277,478 @@ void State::_cropMaps(const QRect& region)
     const int left = clipped.left();
     const int top = clipped.top();
     const size_t new_cells = static_cast<size_t>(new_w) * static_cast<size_t>(new_h);
+    const QSize cropped_size(new_w, new_h);
 
-    const auto crop_plane_list = [&](auto& planes) {
-        for (auto& plane : planes) {
-            std::remove_reference_t<decltype(plane)> cropped(new_cells);
-            for (int y = 0; y < new_h; ++y) {
-                std::copy_n(
-                    plane.data() + MapLinearIndex(left, top + y, old_w),
-                    static_cast<size_t>(new_w),
-                    cropped.data() + static_cast<size_t>(y) * static_cast<size_t>(new_w));
-            }
-            plane = std::move(cropped);
+    const auto crop_single = [&](auto& plane) {
+        std::remove_reference_t<decltype(plane)> cropped(new_cells);
+        for (int y = 0; y < new_h; ++y) {
+            std::copy_n(
+                plane.data() + MapLinearIndex(left, top + y, old_w),
+                static_cast<size_t>(new_w),
+                cropped.data() + static_cast<size_t>(y) * static_cast<size_t>(new_w));
         }
+        plane = std::move(cropped);
     };
 
-    crop_plane_list(_maps);
-    crop_plane_list(_colorMaps);
-    crop_plane_list(_screenColorMaps);
-    _mapSize = QSize(new_w, new_h);
+    if (hasUniformMapSizes()) {
+        for (auto& plane : _maps) {
+            crop_single(plane);
+        }
+        for (auto& plane : _colorMaps) {
+            crop_single(plane);
+        }
+        for (auto& plane : _screenColorMaps) {
+            crop_single(plane);
+        }
+        _mapSizes.assign(_maps.size(), cropped_size);
+        for (vchar64::MapEntityLayer& layer : _mapEntityLayers) {
+            layer.cropToRect(clipped);
+        }
+    } else {
+        const size_t active = static_cast<size_t>(std::clamp(_mapIndex, 0, static_cast<int>(_maps.size()) - 1));
+        crop_single(_maps[active]);
+        crop_single(_colorMaps[active]);
+        if (active < _screenColorMaps.size()) {
+            crop_single(_screenColorMaps[active]);
+        }
+        if (active < _mapSizes.size()) {
+            _mapSizes[active] = cropped_size;
+        }
+        if (active < _mapEntityLayers.size()) {
+            _mapEntityLayers[active].cropToRect(clipped);
+        }
+    }
+    _mapSize = cropped_size;
 
     emit mapSizeUpdated();
     emit mapContentUpdated();
+    emit entityLayerUpdated();
+    emit contentsChanged();
+}
+
+QSize State::getMapSize(int map_index) const noexcept
+{
+    if (map_index < 0) {
+        return _mapSize;
+    }
+    if (static_cast<size_t>(map_index) < _mapSizes.size() && _mapSizes[static_cast<size_t>(map_index)].isValid()) {
+        return _mapSizes[static_cast<size_t>(map_index)];
+    }
+    return _mapSize;
+}
+
+bool State::hasUniformMapSizes() const noexcept
+{
+    if (_mapSizes.size() <= 1U) {
+        return true;
+    }
+    const QSize first = _mapSizes[0];
+    for (size_t i = 1U; i < _mapSizes.size(); ++i) {
+        if (_mapSizes[i] != first) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool State::canResizeActiveMapTo(const QSize& map_size) const noexcept
+{
+    if (map_size.width() < 1 || map_size.width() > kMaxMapDim
+        || map_size.height() < 1 || map_size.height() > kMaxMapDim) {
+        return false;
+    }
+    uint64_t total_cells = 0ULL;
+    for (size_t i = 0U; i < _maps.size(); ++i) {
+        const QSize sz = (static_cast<int>(i) == _mapIndex) ? map_size : getMapSize(static_cast<int>(i));
+        total_cells += static_cast<uint64_t>(sz.width()) * static_cast<uint64_t>(sz.height());
+        if (total_cells > static_cast<uint64_t>(kMaxTotalMapCells)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void State::setActiveMapSize(const QSize& map_size)
+{
+    if (map_size == _mapSize || !canResizeActiveMapTo(map_size)) {
+        return;
+    }
+    _undoStack->push(new SetActiveMapSizeCommand(this, _mapIndex, map_size));
+}
+
+const State::MapColorOverride& State::mapColorOverride(int map_index) const noexcept
+{
+    static constexpr MapColorOverride kDefaultOverride { };
+    const int resolved = (map_index < 0) ? _mapIndex : map_index;
+    if (resolved < 0 || static_cast<size_t>(resolved) >= _mapColorOverrides.size()) {
+        return kDefaultOverride;
+    }
+    return _mapColorOverrides[static_cast<size_t>(resolved)];
+}
+
+bool State::hasMapColorOverrides() const noexcept
+{
+    return std::any_of(
+        _mapColorOverrides.begin(),
+        _mapColorOverrides.end(),
+        [](const MapColorOverride& ov) { return ov.enabled; });
+}
+
+void State::setMapColorOverride(int map_index, const MapColorOverride& override_config)
+{
+    const int resolved = (map_index < 0) ? _mapIndex : map_index;
+    if (resolved < 0 || resolved >= getMapCount()) {
+        return;
+    }
+    MapColorOverride normalized = override_config;
+    for (uint8_t& c : normalized.penColors) {
+        c &= 0x0FU;
+    }
+    if (mapColorOverride(resolved) == normalized) {
+        return;
+    }
+    _undoStack->push(new SetMapColorOverrideCommand(this, resolved, normalized));
+}
+
+void State::setMapColorOverrideDirect(int map_index, const MapColorOverride& override_config)
+{
+    if (map_index < 0 || map_index >= getMapCount()) {
+        return;
+    }
+    if (_mapColorOverrides.size() != _maps.size()) {
+        _mapColorOverrides.resize(_maps.size());
+    }
+    MapColorOverride normalized = override_config;
+    for (uint8_t& c : normalized.penColors) {
+        c &= 0x0FU;
+    }
+    _mapColorOverrides[static_cast<size_t>(map_index)] = normalized;
+}
+
+void State::setFlexiGrid(const FlexiGridConfig& config)
+{
+    FlexiGridConfig normalized = config;
+    normalized.roomSize.setWidth(std::clamp(normalized.roomSize.width(), 1, kMaxMapDim));
+    normalized.roomSize.setHeight(std::clamp(normalized.roomSize.height(), 1, kMaxMapDim));
+    if (_flexiGrid == normalized) {
+        return;
+    }
+    _undoStack->push(new SetFlexiGridCommand(this, normalized));
+}
+
+void State::setFlexiGridDirect(const FlexiGridConfig& config) noexcept
+{
+    _flexiGrid = config;
+    _flexiGrid.roomSize.setWidth(std::clamp(_flexiGrid.roomSize.width(), 1, kMaxMapDim));
+    _flexiGrid.roomSize.setHeight(std::clamp(_flexiGrid.roomSize.height(), 1, kMaxMapDim));
+}
+
+const vchar64::EntityType* State::findEntityType(uint8_t type_id) const noexcept
+{
+    for (const vchar64::EntityType& type : _entityTypes) {
+        if (type.typeId == type_id) {
+            return &type;
+        }
+    }
+    return nullptr;
+}
+
+const vchar64::MapEntityLayer& State::entityLayer(int map_index) const noexcept
+{
+    static const vchar64::MapEntityLayer kEmptyLayer { };
+    const int resolved = (map_index < 0) ? _mapIndex : map_index;
+    if (resolved < 0 || static_cast<size_t>(resolved) >= _mapEntityLayers.size()) {
+        return kEmptyLayer;
+    }
+    return _mapEntityLayers[static_cast<size_t>(resolved)];
+}
+
+bool State::hasEntityData() const noexcept
+{
+    if (!_entityTypes.empty()) {
+        return true;
+    }
+    return std::any_of(
+        _mapEntityLayers.begin(),
+        _mapEntityLayers.end(),
+        [](const vchar64::MapEntityLayer& layer) { return !layer.isEmpty(); });
+}
+
+void State::setEntityTypes(const std::vector<vchar64::EntityType>& types)
+{
+    if (_entityTypes == types) {
+        return;
+    }
+    _undoStack->push(new SetEntityTypesCommand(this, types));
+}
+
+void State::setMapEntityLayer(
+    int map_index,
+    const vchar64::MapEntityLayer& layer,
+    const QString& undo_text)
+{
+    const int resolved = (map_index < 0) ? _mapIndex : map_index;
+    if (resolved < 0 || resolved >= getMapCount()) {
+        return;
+    }
+    vchar64::MapEntityLayer clamped = layer;
+    clamped.clampToMapSize(getMapSize(resolved));
+    if (entityLayer(resolved) == clamped) {
+        return;
+    }
+    _undoStack->push(new SetMapEntityLayerCommand(this, resolved, std::move(clamped), undo_text));
+}
+
+void State::setEntityDataDirect(
+    std::vector<vchar64::EntityType> types,
+    std::vector<vchar64::MapEntityLayer> layers)
+{
+    _entityTypes = std::move(types);
+    _mapEntityLayers = std::move(layers);
+    _mapEntityLayers.resize(_maps.size());
+    for (size_t i = 0U; i < _mapEntityLayers.size(); ++i) {
+        _mapEntityLayers[i].clampToMapSize(getMapSize(static_cast<int>(i)));
+    }
+}
+
+uint8_t State::basePenColor(int pen) const noexcept
+{
+    if (pen < 0 || pen >= PEN_MAX) {
+        return 0U;
+    }
+    return static_cast<uint8_t>(_penColors[static_cast<size_t>(pen)] & 0x0FU);
+}
+
+bool State::assignImportedBuffersVariableMaps(
+    const CharsetBuffer& charset_buf,
+    const TileColorsBuffer& tile_colors_buf,
+    std::vector<QSize> map_sizes,
+    std::vector<MapBuffer> maps,
+    std::vector<ColorMapBuffer> new_color_maps,
+    const TileProperties& tile_properties,
+    std::vector<uint16_t> tile_table,
+    CharacterMode target_mode,
+    TileScreenColorsBuffer tile_screen_colors,
+    std::vector<ScreenColorMapBuffer> new_screen_color_maps)
+{
+    if (maps.empty() || maps.size() > static_cast<size_t>(kMaxMaps)
+        || map_sizes.size() != maps.size()) {
+        return false;
+    }
+    if (!IsValidTileProperties(tile_properties, target_mode)) {
+        return false;
+    }
+    uint64_t total_cells = 0ULL;
+    for (size_t i = 0U; i < maps.size(); ++i) {
+        const QSize sz = map_sizes[i];
+        if (sz.width() < 1 || sz.width() > kMaxMapDim
+            || sz.height() < 1 || sz.height() > kMaxMapDim) {
+            return false;
+        }
+        const size_t expected = static_cast<size_t>(sz.width()) * static_cast<size_t>(sz.height());
+        if (maps[i].size() != expected) {
+            return false;
+        }
+        if (!new_color_maps.empty() && (new_color_maps.size() != maps.size() || new_color_maps[i].size() != expected)) {
+            return false;
+        }
+        if (!new_screen_color_maps.empty()
+            && (new_screen_color_maps.size() != maps.size() || new_screen_color_maps[i].size() != expected)) {
+            return false;
+        }
+        total_cells += static_cast<uint64_t>(expected);
+        if (total_cells > static_cast<uint64_t>(kMaxTotalMapCells)) {
+            return false;
+        }
+    }
+
+    std::vector<MapBuffer> first_map { maps[0] };
+    std::vector<ColorMapBuffer> first_color;
+    if (!new_color_maps.empty()) {
+        first_color.push_back(new_color_maps[0]);
+    }
+    std::vector<ScreenColorMapBuffer> first_screen;
+    if (!new_screen_color_maps.empty()) {
+        first_screen.push_back(new_screen_color_maps[0]);
+    }
+    if (!assignImportedBuffers(
+            charset_buf,
+            tile_colors_buf,
+            map_sizes[0],
+            std::move(first_map),
+            std::move(first_color),
+            tile_properties,
+            std::move(tile_table),
+            target_mode,
+            std::move(tile_screen_colors),
+            std::move(first_screen))) {
+        return false;
+    }
+
+    const bool target_is_bitmap = (target_mode == CHARACTER_MODE_BITMAP_HIRES)
+        || (target_mode == CHARACTER_MODE_BITMAP_MULTICOLOR);
+    if (new_color_maps.empty()) {
+        new_color_maps.reserve(maps.size());
+        for (const MapBuffer& m : maps) {
+            new_color_maps.emplace_back(m.size(), TILE_COLORS_DEFAULT);
+        }
+    } else {
+        for (ColorMapBuffer& cm : new_color_maps) {
+            for (uint8_t& c : cm) {
+                c &= 0x0FU;
+            }
+        }
+    }
+    if (target_is_bitmap && new_screen_color_maps.empty()) {
+        new_screen_color_maps.reserve(maps.size());
+        for (const MapBuffer& m : maps) {
+            new_screen_color_maps.emplace_back(m.size(), kDefaultScreenColor);
+        }
+    } else if (!target_is_bitmap) {
+        new_screen_color_maps.clear();
+    }
+
+    _maps = std::move(maps);
+    _colorMaps = std::move(new_color_maps);
+    _screenColorMaps = std::move(new_screen_color_maps);
+    _mapSizes = std::move(map_sizes);
+    _mapSize = _mapSizes[0];
+    _mapNames.assign(_maps.size(), QString());
+    _mapColorOverrides.assign(_maps.size(), MapColorOverride { });
+    _mapEntityLayers.assign(_maps.size(), vchar64::MapEntityLayer { });
+    _mapIndex = 0;
+    return true;
+}
+
+void State::_setActiveMapSize(const QSize& map_size)
+{
+    if (_mapSize == map_size || !canResizeActiveMapTo(map_size)) {
+        return;
+    }
+    const size_t active = static_cast<size_t>(std::clamp(_mapIndex, 0, static_cast<int>(_maps.size()) - 1));
+    ResizeSinglePlane(_maps[active], _mapSize, map_size, uint16_t { 0U });
+    ResizeSinglePlane(_colorMaps[active], _mapSize, map_size, TILE_COLORS_DEFAULT);
+    if (active < _screenColorMaps.size()) {
+        ResizeSinglePlane(_screenColorMaps[active], _mapSize, map_size, kDefaultScreenColor);
+    }
+    if (_mapSizes.size() != _maps.size()) {
+        _mapSizes.resize(_maps.size(), _mapSize);
+    }
+    _mapSizes[active] = map_size;
+    _mapSize = map_size;
+    if (active < _mapEntityLayers.size()) {
+        _mapEntityLayers[active].clampToMapSize(map_size);
+    }
+
+    emit mapSizeUpdated();
+    emit mapContentUpdated();
+    emit entityLayerUpdated();
+    emit contentsChanged();
+}
+
+void State::_restoreSingleMap(
+    int map_index,
+    const QSize& map_size,
+    const MapBuffer& map_cells,
+    const ColorMapBuffer& color_cells,
+    const ScreenColorMapBuffer* screen_color_cells,
+    const vchar64::MapEntityLayer& entity_layer)
+{
+    if (map_index < 0 || map_index >= getMapCount()) {
+        return;
+    }
+    const size_t idx = static_cast<size_t>(map_index);
+    _maps[idx] = map_cells;
+    _colorMaps[idx] = color_cells;
+    if (screen_color_cells != nullptr && idx < _screenColorMaps.size()) {
+        _screenColorMaps[idx] = *screen_color_cells;
+    }
+    if (_mapSizes.size() != _maps.size()) {
+        _mapSizes.resize(_maps.size(), _mapSize);
+    }
+    _mapSizes[idx] = map_size;
+    if (idx < _mapEntityLayers.size()) {
+        _mapEntityLayers[idx] = entity_layer;
+    }
+    if (_mapIndex == map_index) {
+        _mapSize = map_size;
+    }
+
+    emit mapSizeUpdated();
+    emit mapContentUpdated();
+    emit entityLayerUpdated();
+    emit contentsChanged();
+}
+
+void State::_restoreMapsVariable(
+    const std::vector<MapBuffer>& maps,
+    const std::vector<ColorMapBuffer>& color_maps,
+    const std::vector<QSize>& map_sizes,
+    const std::vector<ScreenColorMapBuffer>* screen_color_maps,
+    const std::vector<vchar64::MapEntityLayer>& entity_layers)
+{
+    if (maps.empty() || maps.size() != color_maps.size() || maps.size() != map_sizes.size()) {
+        return;
+    }
+    _maps = maps;
+    _colorMaps = color_maps;
+    _mapSizes = map_sizes;
+    _mapNames.resize(_maps.size());
+    _mapColorOverrides.resize(_maps.size());
+    _mapEntityLayers = entity_layers;
+    _mapEntityLayers.resize(_maps.size());
+    if (screen_color_maps != nullptr) {
+        _screenColorMaps = *screen_color_maps;
+    }
+    _mapIndex = std::clamp(_mapIndex, 0, static_cast<int>(_maps.size()) - 1);
+    _mapSize = _mapSizes[static_cast<size_t>(_mapIndex)];
+
+    emit mapSizeUpdated();
+    emit mapContentUpdated();
+    emit entityLayerUpdated();
+    emit contentsChanged();
+}
+
+void State::_setMapColorOverride(int map_index, const MapColorOverride& override_config)
+{
+    if (map_index < 0 || map_index >= getMapCount()) {
+        return;
+    }
+    if (_mapColorOverrides.size() != _maps.size()) {
+        _mapColorOverrides.resize(_maps.size());
+    }
+    _mapColorOverrides[static_cast<size_t>(map_index)] = override_config;
+    if (map_index == _mapIndex) {
+        for (int p = 0; p < PEN_MAX; ++p) {
+            emit colorPropertiesUpdated(p);
+        }
+    }
+    emit contentsChanged();
+}
+
+void State::_setFlexiGrid(const FlexiGridConfig& config)
+{
+    _flexiGrid = config;
+    emit flexiGridUpdated();
+    emit contentsChanged();
+}
+
+void State::_setEntityTypes(const std::vector<vchar64::EntityType>& types)
+{
+    _entityTypes = types;
+    emit entityLayerUpdated();
+    emit contentsChanged();
+}
+
+void State::_setMapEntityLayer(int map_index, const vchar64::MapEntityLayer& layer)
+{
+    if (map_index < 0 || map_index >= getMapCount()) {
+        return;
+    }
+    if (_mapEntityLayers.size() != _maps.size()) {
+        _mapEntityLayers.resize(_maps.size());
+    }
+    _mapEntityLayers[static_cast<size_t>(map_index)] = layer;
+    emit entityLayerUpdated();
     emit contentsChanged();
 }

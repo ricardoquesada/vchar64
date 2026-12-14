@@ -13,6 +13,8 @@
 set(VCHAR64_CORE_SOURCES
     commands.cpp
     commands.h
+    core/asmdialect.cpp
+    core/asmdialect.h
     core/assetoptimizer.cpp
     core/assetoptimizer.h
     core/budgetmerger.h
@@ -20,8 +22,12 @@ set(VCHAR64_CORE_SOURCES
     core/charsetimagecache.h
     core/clipboardcodec.cpp
     core/clipboardcodec.h
+    core/crtfilter.cpp
+    core/crtfilter.h
     core/documentimagerenderer.cpp
     core/documentimagerenderer.h
+    core/entitylayer.cpp
+    core/entitylayer.h
     core/fontimporter.cpp
     core/fontimporter.h
     core/fontkerning.cpp

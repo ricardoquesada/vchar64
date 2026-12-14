@@ -556,10 +556,11 @@ public:
 private:
     State* _state;
     QSize _new;
-    QSize _old { };
+    std::vector<QSize> _oldMapSizes;
     std::vector<State::MapBuffer> _oldMaps;
     std::vector<State::ColorMapBuffer> _oldColorMaps;
     std::vector<State::ScreenColorMapBuffer> _oldScreenColorMaps;
+    std::vector<vchar64::MapEntityLayer> _oldEntityLayers;
     bool _captured = false;
 };
 
@@ -1103,6 +1104,7 @@ private:
     QRect _region;
     State::MapRegionTransform _transform = State::MapRegionTransform::kFlipH;
     State::MapRegionPatch _before;
+    vchar64::MapEntityLayer _beforeEntityLayer;
     bool _captured = false;
 };
 
@@ -1116,10 +1118,11 @@ public:
 private:
     State* _state;
     QRect _region;
-    QSize _oldSize;
+    std::vector<QSize> _oldMapSizes;
     std::vector<State::MapBuffer> _oldMaps;
     std::vector<State::ColorMapBuffer> _oldColorMaps;
     std::vector<State::ScreenColorMapBuffer> _oldScreenColorMaps;
+    std::vector<vchar64::MapEntityLayer> _oldEntityLayers;
     bool _captured = false;
 };
 
@@ -1154,5 +1157,98 @@ private:
     State* _state;
     std::vector<vchar64::TerrainSet> _before;
     std::vector<vchar64::TerrainSet> _after;
+    bool _captured = false;
+};
+
+/** @brief Resizes ONLY `_mapIndex` to `_newSize` while leaving all other project maps untouched. */
+class SetActiveMapSizeCommand : public QUndoCommand {
+public:
+    SetActiveMapSizeCommand(State* state, int mapIndex, const QSize& newSize, QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    int _mapIndex = 0;
+    QSize _newSize;
+    QSize _oldSize;
+    State::MapBuffer _oldMap;
+    State::ColorMapBuffer _oldColorMap;
+    State::ScreenColorMapBuffer _oldScreenColorMap;
+    bool _hasOldScreenColorMap = false;
+    vchar64::MapEntityLayer _oldEntityLayer;
+    bool _captured = false;
+};
+
+/** @brief Updates a single map's optional `$D021`–`$D024` color register override. */
+class SetMapColorOverrideCommand : public QUndoCommand {
+public:
+    SetMapColorOverrideCommand(
+        State* state,
+        int mapIndex,
+        State::MapColorOverride afterOverride,
+        QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    int _mapIndex = 0;
+    State::MapColorOverride _before;
+    State::MapColorOverride _after;
+    bool _captured = false;
+};
+
+/** @brief Atomically replaces `State::_flexiGrid` and restores `_before` on `undo()`. */
+class SetFlexiGridCommand : public QUndoCommand {
+public:
+    SetFlexiGridCommand(
+        State* state,
+        State::FlexiGridConfig afterConfig,
+        QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    State::FlexiGridConfig _before;
+    State::FlexiGridConfig _after;
+    bool _captured = false;
+};
+
+/** @brief Atomically replaces `State::_entityTypes` and restores `_before` on `undo()`. */
+class SetEntityTypesCommand : public QUndoCommand {
+public:
+    SetEntityTypesCommand(
+        State* state,
+        std::vector<vchar64::EntityType> afterTypes,
+        QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    std::vector<vchar64::EntityType> _before;
+    std::vector<vchar64::EntityType> _after;
+    bool _captured = false;
+};
+
+/** @brief Replaces map `_mapIndex`'s entity and trigger zone layer and restores `_before` on `undo()`. */
+class SetMapEntityLayerCommand : public QUndoCommand {
+public:
+    SetMapEntityLayerCommand(
+        State* state,
+        int mapIndex,
+        vchar64::MapEntityLayer afterLayer,
+        const QString& text = { },
+        QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    int _mapIndex = 0;
+    vchar64::MapEntityLayer _before;
+    vchar64::MapEntityLayer _after;
     bool _captured = false;
 };

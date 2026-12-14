@@ -23,6 +23,8 @@ limitations under the License.
 #include <cstddef>
 
 #include <QCoreApplication>
+#include <QFile>
+#include <QStringList>
 
 #include "state.h"
 
@@ -155,9 +157,15 @@ constexpr std::array<std::array<QColor, Palette::kColorCount>, Palette::kPalette
 } // namespace
 
 int Palette::_paletteIndex = Palette::PEPTO;
+bool Palette::_useCustomPalette = false;
+int Palette::_customRevision = 0;
+std::array<QColor, Palette::kColorCount> Palette::_customColors = kPalettes[Palette::PEPTO];
 
 const QColor& Palette::getColor(int color_index)
 {
+    if (_useCustomPalette) {
+        return _customColors[MaskColorIndex(color_index)];
+    }
     const size_t active_index = static_cast<size_t>(std::clamp(_paletteIndex, 0, kPaletteCount - 1));
     return kPalettes[active_index][MaskColorIndex(color_index)];
 }
@@ -221,9 +229,112 @@ QString Palette::colorName(int color_index)
 void Palette::setActivePalette(int palette_index) noexcept
 {
     _paletteIndex = std::clamp(palette_index, 0, kPaletteCount - 1);
+    _useCustomPalette = false;
 }
 
 int Palette::activePalette() noexcept
 {
+    if (_useCustomPalette) {
+        return kPaletteCount + _customRevision;
+    }
     return _paletteIndex;
+}
+
+bool Palette::parseVpl(
+    const QByteArray& content,
+    std::array<QColor, kColorCount>* out_colors,
+    QString* out_error)
+{
+    if (out_colors == nullptr) {
+        if (out_error != nullptr) {
+            *out_error = QStringLiteral("Null output color array");
+        }
+        return false;
+    }
+
+    std::array<QColor, kColorCount> parsed { };
+    int parsed_count = 0;
+
+    const QList<QByteArray> lines = content.split('\n');
+    for (const QByteArray& raw_line : lines) {
+        QString line = QString::fromLatin1(raw_line).trimmed();
+        const qsizetype hash_pos = line.indexOf(QLatin1Char('#'));
+        if (hash_pos >= 0) {
+            line = line.left(hash_pos).trimmed();
+        }
+        if (line.isEmpty()) {
+            continue;
+        }
+        if (parsed_count >= kColorCount) {
+            break;
+        }
+
+        const QStringList tokens = line.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        if (tokens.size() < 3) {
+            if (out_error != nullptr) {
+                *out_error = QStringLiteral("Malformed VPL color line: '%1'").arg(line);
+            }
+            return false;
+        }
+
+        bool ok_r = false;
+        bool ok_g = false;
+        bool ok_b = false;
+        const int r = tokens[0].toInt(&ok_r, 16);
+        const int g = tokens[1].toInt(&ok_g, 16);
+        const int b = tokens[2].toInt(&ok_b, 16);
+        if (!ok_r || !ok_g || !ok_b || r < 0 || r > 255 || g < 0 || g > 255 || b < 0 || b > 255) {
+            if (out_error != nullptr) {
+                *out_error = QStringLiteral("Invalid hex RGB values in VPL line: '%1'").arg(line);
+            }
+            return false;
+        }
+        parsed[static_cast<size_t>(parsed_count)] = QColor(r, g, b);
+        ++parsed_count;
+    }
+
+    if (parsed_count < kColorCount) {
+        if (out_error != nullptr) {
+            *out_error = QStringLiteral("VPL palette requires 16 color entries (found %1)").arg(parsed_count);
+        }
+        return false;
+    }
+
+    *out_colors = parsed;
+    return true;
+}
+
+bool Palette::loadVplFile(const QString& filename, QString* out_error)
+{
+    QFile file(filename);
+    if (!file.open(QIODevice::ReadOnly)) {
+        if (out_error != nullptr) {
+            *out_error = QStringLiteral("Failed to open VPL file '%1': %2").arg(filename, file.errorString());
+        }
+        return false;
+    }
+    const QByteArray data = file.read(64 * 1024);
+    std::array<QColor, kColorCount> parsed { };
+    if (!parseVpl(data, &parsed, out_error)) {
+        return false;
+    }
+    setCustomPalette(parsed);
+    return true;
+}
+
+void Palette::setCustomPalette(const std::array<QColor, kColorCount>& colors) noexcept
+{
+    _customColors = colors;
+    _useCustomPalette = true;
+    ++_customRevision;
+}
+
+void Palette::clearCustomPalette() noexcept
+{
+    _useCustomPalette = false;
+}
+
+bool Palette::hasCustomPalette() noexcept
+{
+    return _useCustomPalette;
 }

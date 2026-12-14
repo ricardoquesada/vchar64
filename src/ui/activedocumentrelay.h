@@ -85,6 +85,8 @@ signals:
     void tileNameUpdated(int tileIndex);
     void materialPaletteUpdated();
     void terrainSetsUpdated();
+    void flexiGridUpdated();
+    void entityLayerUpdated();
 
     void undoCleanChanged(bool clean);
     void canUndoChanged(bool canUndo);
