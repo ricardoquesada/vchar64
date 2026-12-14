@@ -51,13 +51,44 @@ limitations under the License.
 #include "state.h"
 #include "stateexport.h"
 #include "stateimport.h"
+#include "test_helpers.h"
 
 namespace {
 
-[[nodiscard]] QString sourcePath(const QString& relativePath)
-{
-    return QDir(QStringLiteral(SOURCE_DIR)).filePath(relativePath);
-}
+using vchar64::test::SourcePath;
+
+class SequentialBufferDevice final : public QIODevice {
+public:
+    explicit SequentialBufferDevice(QByteArray data)
+        : _data(std::move(data))
+    {
+    }
+
+    bool isSequential() const override { return true; }
+    qint64 bytesAvailable() const override
+    {
+        return (_data.size() - _offset) + QIODevice::bytesAvailable();
+    }
+
+protected:
+    qint64 readData(char* dst, qint64 max_len) override
+    {
+        const qint64 avail = _data.size() - _offset;
+        if (avail <= 0 || max_len <= 0) {
+            return 0;
+        }
+        const qint64 to_read = std::min(avail, max_len);
+        std::memcpy(dst, _data.constData() + _offset, static_cast<size_t>(to_read));
+        _offset += to_read;
+        return to_read;
+    }
+
+    qint64 writeData(const char*, qint64) override { return -1; }
+
+private:
+    QByteArray _data;
+    qsizetype _offset = 0;
+};
 
 [[nodiscard]] QByteArray buildSyntheticCtm4(
     uint8_t expanded,
@@ -429,6 +460,8 @@ private slots:
     void testVChar64V6RoundTrip16x25And32x32Tiles();
     void testCtm9MetadataImportAndCtm4Ctm5MaterialExtraction();
     void testVChar64V6PerCharDefAndMetadataChunksValidationAndRejection();
+    void testCtm4AndCtm5MultiCharColorMode2PerCharDef();
+    void testPreAllocationEofGuardsRejectHugeTruncatedHeaders();
 };
 
 void StateImportTest::initTestCase()
@@ -465,7 +498,7 @@ void StateImportTest::testGoldenVChar64ExamplesCorpus()
 
     int idx = 0;
     for (const QString& relPath : kFixtures) {
-        const QString fullPath = sourcePath(relPath);
+        const QString fullPath = SourcePath(relPath);
         QVERIFY2(QFileInfo::exists(fullPath), qPrintable(fullPath));
 
         State loaded;
@@ -533,7 +566,7 @@ void StateImportTest::testGoldenCtmV4AndV5Corpus()
     };
 
     for (const QString& relPath : kExpandedFixtures) {
-        const QString fullPath = sourcePath(relPath);
+        const QString fullPath = SourcePath(relPath);
         QVERIFY2(QFileInfo::exists(fullPath), qPrintable(fullPath));
 
         State state;
@@ -551,8 +584,8 @@ void StateImportTest::testGoldenCtmV4AndV5Corpus()
     // Verify decoded header & payload properties of Gothic Bakery 3x3_v4.ctm (25x8) and 3x3_v5.ctm (25x6).
     State gothicV4;
     State gothicV5;
-    QVERIFY(StateImport::loadCTM(gothicV4, sourcePath(QStringLiteral("tests/Subchrist - Demo - Gothic Bakery - 3x3_v4.ctm"))).isOk());
-    QVERIFY(StateImport::loadCTM(gothicV5, sourcePath(QStringLiteral("tests/Subchrist - Demo - Gothic Bakery - 3x3_v5.ctm"))).isOk());
+    QVERIFY(StateImport::loadCTM(gothicV4, SourcePath(QStringLiteral("tests/Subchrist - Demo - Gothic Bakery - 3x3_v4.ctm"))).isOk());
+    QVERIFY(StateImport::loadCTM(gothicV5, SourcePath(QStringLiteral("tests/Subchrist - Demo - Gothic Bakery - 3x3_v5.ctm"))).isOk());
     QCOMPARE(gothicV4.tileProperties().size, QSize(3, 3));
     QCOMPARE(gothicV5.tileProperties().size, QSize(3, 3));
     QVERIFY(gothicV4.isMulticolorMode());
@@ -574,7 +607,7 @@ void StateImportTest::testGoldenCtmV4AndV5Corpus()
         State armalyte;
         const auto armalyteRes = StateImport::loadCTM(
             armalyte,
-            sourcePath(QStringLiteral("tests/Armalyte L1-unsuppported.ctm")));
+            SourcePath(QStringLiteral("tests/Armalyte L1-unsuppported.ctm")));
         QVERIFY2(armalyteRes.isOk(), qPrintable(armalyteRes.isOk() ? QString() : armalyteRes.error().detail));
         QVERIFY(armalyteRes.value().warnings.isEmpty());
         QVERIFY(armalyte.isArbitraryTileLayout());
@@ -637,7 +670,7 @@ void StateImportTest::testGoldenViceSnapshotC64AndC128Corpus()
     std::array<uint8_t, 64> vicRegs { };
 
     for (const QString& relPath : kSnapshots) {
-        const QString fullPath = sourcePath(relPath);
+        const QString fullPath = SourcePath(relPath);
         QVERIFY2(QFileInfo::exists(fullPath), qPrintable(fullPath));
 
         ram64k->fill(0U);
@@ -691,7 +724,7 @@ void StateImportTest::testGoldenKoala10002And10003Corpus()
     };
 
     for (const QString& relPath : kKoala10003) {
-        const QString fullPath = sourcePath(relPath);
+        const QString fullPath = SourcePath(relPath);
         QFile rawFile(fullPath);
         QVERIFY(rawFile.open(QIODevice::ReadOnly));
         const QByteArray rawBytes = rawFile.readAll();
@@ -707,7 +740,7 @@ void StateImportTest::testGoldenKoala10002And10003Corpus()
     }
 
     for (const QString& relPath : kKoala10002) {
-        const QString fullPath = sourcePath(relPath);
+        const QString fullPath = SourcePath(relPath);
         QCOMPARE(QFileInfo(fullPath).size(), 10002LL);
 
         const auto res = StateImport::loadKoala(fullPath);
@@ -725,7 +758,7 @@ void StateImportTest::testGoldenRawBinAndPrgCorpus()
     for (const QString& relBin : {
              QStringLiteral("src/res/c64-chargen-uppercase.bin"),
              QStringLiteral("src/res/c64-chargen-lowercase.bin") }) {
-        const QString fullPath = sourcePath(relBin);
+        const QString fullPath = SourcePath(relBin);
         QFile f(fullPath);
         QVERIFY(f.open(QIODevice::ReadOnly));
         const QByteArray expected = f.readAll();
@@ -740,7 +773,7 @@ void StateImportTest::testGoldenRawBinAndPrgCorpus()
 
     // 2. Short PRG: tests/issue_24.PRG (482 bytes = 2-byte address + 480-byte payload, trailing 1,568 bytes zeroed!)
     {
-        const QString prgPath = sourcePath(QStringLiteral("tests/issue_24.PRG"));
+        const QString prgPath = SourcePath(QStringLiteral("tests/issue_24.PRG"));
         QFile f(prgPath);
         QVERIFY(f.open(QIODevice::ReadOnly));
         const QByteArray raw = f.readAll();
@@ -765,7 +798,7 @@ void StateImportTest::testGoldenRawBinAndPrgCorpus()
 
     // 3. Oversized PRG: examples/c64_loader/loader.prg (3,455 bytes -> clamps cleanly to 2,048 bytes with warning)
     {
-        const QString prgPath = sourcePath(QStringLiteral("examples/c64_loader/loader.prg"));
+        const QString prgPath = SourcePath(QStringLiteral("examples/c64_loader/loader.prg"));
         State state;
         quint16 addr = 0;
         const auto res = StateImport::loadPRG(state, prgPath, &addr);
@@ -805,11 +838,9 @@ void StateImportTest::testCtm4AndCtm5NumChars4096StreamAlignment()
         for (const uint8_t b : state.charset()) {
             QCOMPARE(b, static_cast<uint8_t>(0xA5U));
         }
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR_DEF);
         for (int i = 0; i < State::kLegacyTileColorsCount; ++i) {
-            QCOMPARE(state.tileColors()[static_cast<size_t>(i)], static_cast<uint8_t>(0x03U)); // 0xF3 & 0x0F (NOT 0xEE & 0x0F!)
-        }
-        for (int i = State::kLegacyTileColorsCount; i < State::TILE_COLORS_BUFFER_SIZE; ++i) {
-            QCOMPARE(state.tileColors()[static_cast<size_t>(i)], State::TILE_COLORS_DEFAULT);
+            QCOMPARE(state.charColors()[static_cast<size_t>(i)], static_cast<uint8_t>(0x03U)); // 0xF3 & 0x0F (NOT 0xEE & 0x0F!)
         }
         QCOMPARE(state.mapSize(), QSize(4, 2));
         for (const uint16_t m : state.map()) {
@@ -843,11 +874,9 @@ void StateImportTest::testCtm4AndCtm5NumChars4096StreamAlignment()
         for (const uint8_t b : state.charset()) {
             QCOMPARE(b, static_cast<uint8_t>(0xA5U));
         }
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR_DEF);
         for (int i = 0; i < State::kLegacyTileColorsCount; ++i) {
-            QCOMPARE(state.tileColors()[static_cast<size_t>(i)], static_cast<uint8_t>(0x03U));
-        }
-        for (int i = State::kLegacyTileColorsCount; i < State::TILE_COLORS_BUFFER_SIZE; ++i) {
-            QCOMPARE(state.tileColors()[static_cast<size_t>(i)], State::TILE_COLORS_DEFAULT);
+            QCOMPARE(state.charColors()[static_cast<size_t>(i)], static_cast<uint8_t>(0x03U));
         }
         QCOMPARE(state.mapSize(), QSize(4, 2));
         for (const uint16_t m : state.map()) {
@@ -883,6 +912,7 @@ void StateImportTest::testCtm5NumTiles65535HeapOverflowRegression()
         const auto res = StateImport::loadCTM(state, buf);
         QVERIFY(res.isOk());
         QVERIFY(!res.value().warnings.isEmpty());
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_TILE);
         for (int i = 0; i < State::kLegacyTileColorsCount; ++i) {
             QCOMPARE(state.tileColors()[static_cast<size_t>(i)], static_cast<uint8_t>(0x0AU));
         }
@@ -914,8 +944,9 @@ void StateImportTest::testCtm5NumTiles65535HeapOverflowRegression()
         const auto res = StateImport::loadCTM(state, buf);
         QVERIFY(res.isOk());
         QVERIFY(res.value().warnings.size() >= 2);
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR_DEF);
         for (int i = 0; i < State::kLegacyTileColorsCount; ++i) {
-            QCOMPARE(state.tileColors()[static_cast<size_t>(i)], static_cast<uint8_t>(0x0AU));
+            QCOMPARE(state.charColors()[static_cast<size_t>(i)], static_cast<uint8_t>(0x0AU));
         }
         for (int i = State::kLegacyTileColorsCount; i < State::TILE_COLORS_BUFFER_SIZE; ++i) {
             QCOMPARE(state.tileColors()[static_cast<size_t>(i)], State::TILE_COLORS_DEFAULT);
@@ -1799,39 +1830,6 @@ void StateImportTest::testVChar64V5PerCharImportAndNonDestructiveColorMaps()
 
 void StateImportTest::testVChar64V5ErrorHandlingOomBombAndTruncation()
 {
-    class SequentialBufferDevice final : public QIODevice {
-    public:
-        explicit SequentialBufferDevice(QByteArray data)
-            : _data(std::move(data))
-        {
-        }
-
-        bool isSequential() const override { return true; }
-        qint64 bytesAvailable() const override
-        {
-            return (_data.size() - _offset) + QIODevice::bytesAvailable();
-        }
-
-    protected:
-        qint64 readData(char* dst, qint64 max_len) override
-        {
-            const qint64 avail = _data.size() - _offset;
-            if (avail <= 0 || max_len <= 0) {
-                return 0;
-            }
-            const qint64 to_read = std::min(avail, max_len);
-            std::memcpy(dst, _data.constData() + _offset, static_cast<size_t>(to_read));
-            _offset += to_read;
-            return to_read;
-        }
-
-        qint64 writeData(const char*, qint64) override { return -1; }
-
-    private:
-        QByteArray _data;
-        qsizetype _offset = 0;
-    };
-
     const auto seedState = [](State& state) {
         std::vector<State::MapBuffer> seedMaps = {
             State::MapBuffer(20U, 0x11U),
@@ -1990,39 +1988,6 @@ void StateImportTest::testVChar64V5ColorTailOomAndTruncation()
     private:
         QByteArray _prefix;
         qint64 _declaredSize = 0;
-    };
-
-    class SequentialBufferDevice final : public QIODevice {
-    public:
-        explicit SequentialBufferDevice(QByteArray data)
-            : _data(std::move(data))
-        {
-        }
-
-        bool isSequential() const override { return true; }
-        qint64 bytesAvailable() const override
-        {
-            return (_data.size() - _offset) + QIODevice::bytesAvailable();
-        }
-
-    protected:
-        qint64 readData(char* dst, qint64 max_len) override
-        {
-            const qint64 avail = _data.size() - _offset;
-            if (avail <= 0 || max_len <= 0) {
-                return 0;
-            }
-            const qint64 to_read = std::min(avail, max_len);
-            std::memcpy(dst, _data.constData() + _offset, static_cast<size_t>(to_read));
-            _offset += to_read;
-            return to_read;
-        }
-
-        qint64 writeData(const char*, qint64) override { return -1; }
-
-    private:
-        QByteArray _data;
-        qsizetype _offset = 0;
     };
 
     const auto seedState = [](State& state) {
@@ -2411,10 +2376,10 @@ void StateImportTest::testCtm5UnexpandedColorMode2AndClampWarnings()
         QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.error().detail));
         QVERIFY(state.isArbitraryTileLayout());
         QCOMPARE(state.maxTiles(), 4);
-        QCOMPARE(state.tileColors()[0], static_cast<uint8_t>(3U));
-        QCOMPARE(state.tileColors()[1], static_cast<uint8_t>(7U));
-        QCOMPARE(state.tileColors()[2], static_cast<uint8_t>(11U));
-        QCOMPARE(state.tileColors()[3], static_cast<uint8_t>(14U));
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        for (int c = 0; c < 16; ++c) {
+            QCOMPARE(state.charColors()[static_cast<size_t>(c)], static_cast<uint8_t>(c));
+        }
     }
 
     // 2. Unexpanded CTM v5 (flags == 0x05, color_mode == 1) with num_tiles = 1,030 (> 1,024),
@@ -2543,7 +2508,7 @@ void StateImportTest::testVChar64V5ArbitraryRoundTripAndLegacyIsolation()
         QVERIFY(state.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 300 }));
         QVERIFY(state.replaceMap(QSize(10, 10), State::MapBuffer(100U, uint16_t { 299U })));
 
-        const QString v1Path = sourcePath(QStringLiteral("tests/caren_1x2_v1.vchar64proj"));
+        const QString v1Path = SourcePath(QStringLiteral("tests/caren_1x2_v1.vchar64proj"));
         QVERIFY(QFileInfo::exists(v1Path));
         const auto res = StateImport::loadVChar64(state, v1Path);
         QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.error().detail));
@@ -4409,6 +4374,156 @@ void StateImportTest::testVChar64V6PerCharDefAndMetadataChunksValidationAndRejec
         p.append("ok", 2);
         p.append(static_cast<char>(0x00U)); // trailing byte
         assertChunkRejected("TLNM", p);
+    }
+}
+
+void StateImportTest::testCtm4AndCtm5MultiCharColorMode2PerCharDef()
+{
+    // 1. CTM v4 2x2 expanded tile with color_mode == 2: all 4 sub-chars of each tile have distinct colors.
+    {
+        StateImport::CTMHeader4 hdr { };
+        std::memcpy(hdr.id, "CTM", 3);
+        hdr.version = 4U;
+        hdr.colors[0] = 0U;
+        hdr.colors[1] = 11U;
+        hdr.colors[2] = 12U;
+        hdr.colors[3] = 1U;
+        hdr.color_mode = 2U; // Per-char foreground color
+        hdr.vic_res = 1U; // Multicolor
+        hdr.num_chars = qToLittleEndian<quint16>(7U); // 8 chars (2 tiles of 2x2)
+        hdr.num_tiles = 1U; // 2 tiles
+        hdr.tile_width = 2U;
+        hdr.tile_height = 2U;
+        hdr.map_width = qToLittleEndian<quint16>(2U);
+        hdr.map_height = qToLittleEndian<quint16>(1U);
+        hdr.expanded = 1U;
+
+        QByteArray raw;
+        raw.append(reinterpret_cast<const char*>(&hdr), static_cast<qsizetype>(sizeof(hdr)));
+        raw.append(8 * 8, static_cast<char>(0xAAU)); // 8 chars
+
+        // Char attributes: low nibble = color, high nibble = material.
+        const std::array<uint8_t, 8> char_attribs = { 0x12U, 0x25U, 0x3AU, 0x4EU, 0x53U, 0x67U, 0x79U, 0x8FU };
+        raw.append(reinterpret_cast<const char*>(char_attribs.data()), static_cast<qsizetype>(char_attribs.size()));
+        // Cell attributes (2 tiles * 2 * 2 = 8 bytes)
+        raw.append(8, static_cast<char>(0x00U));
+        // Map (2 bytes: tiles 0 and 1)
+        raw.append(static_cast<char>(0U));
+        raw.append(static_cast<char>(1U));
+
+        QBuffer buf(&raw);
+        State state;
+        const auto res = StateImport::loadCTM(state, buf);
+        QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.error().detail));
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        QCOMPARE(state.tileProperties().size, QSize(2, 2));
+        for (int c = 0; c < 8; ++c) {
+            QCOMPARE(state.charColors()[static_cast<size_t>(c)], static_cast<uint8_t>(char_attribs[static_cast<size_t>(c)] & 0x0FU));
+            QCOMPARE(state.getCharMaterial(c), static_cast<uint8_t>((char_attribs[static_cast<size_t>(c)] >> 4U) & 0x0FU));
+        }
+    }
+
+    // 2. CTM v5 2x2 expanded tile with color_mode == 2 preserves distinct per-char colors.
+    {
+        StateImport::CTMHeader5 hdr { };
+        std::memcpy(hdr.id, "CTM", 3);
+        hdr.version = 5U;
+        hdr.colors[0] = 0U;
+        hdr.colors[1] = 11U;
+        hdr.colors[2] = 12U;
+        hdr.colors[3] = 1U;
+        hdr.color_mode = 2U;
+        hdr.flags = 0x05U; // bit 0: tile system, bit 2: multicolor
+        hdr.num_chars = qToLittleEndian<quint16>(7U); // 8 chars
+        hdr.num_tiles = qToLittleEndian<quint16>(1U); // 2 tiles
+        hdr.tile_width = 2U;
+        hdr.tile_height = 2U;
+        hdr.map_width = qToLittleEndian<quint16>(2U);
+        hdr.map_height = qToLittleEndian<quint16>(1U);
+
+        QByteArray raw;
+        raw.append(reinterpret_cast<const char*>(&hdr), static_cast<qsizetype>(sizeof(hdr)));
+        raw.append(8 * 8, static_cast<char>(0x55U)); // 8 chars
+        const std::array<uint8_t, 8> char_attribs = { 0x11U, 0x24U, 0x38U, 0x4CU, 0x52U, 0x66U, 0x7AU, 0x8EU };
+        raw.append(reinterpret_cast<const char*>(char_attribs.data()), static_cast<qsizetype>(char_attribs.size()));
+        // Expanded tile data (2 tiles * 4 cells * 2B LE = 16 bytes)
+        for (uint16_t idx = 0U; idx < 8U; ++idx) {
+            appendCtm9Le16(raw, idx);
+        }
+        // Map (2 cells * 2B LE)
+        appendCtm9Le16(raw, 0U);
+        appendCtm9Le16(raw, 1U);
+
+        QBuffer buf(&raw);
+        State state;
+        const auto res = StateImport::loadCTM(state, buf);
+        QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.error().detail));
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        QCOMPARE(state.tileProperties().size, QSize(2, 2));
+        for (int c = 0; c < 8; ++c) {
+            QCOMPARE(state.charColors()[static_cast<size_t>(c)], static_cast<uint8_t>(char_attribs[static_cast<size_t>(c)] & 0x0FU));
+            QCOMPARE(state.getCharMaterial(c), static_cast<uint8_t>((char_attribs[static_cast<size_t>(c)] >> 4U) & 0x0FU));
+        }
+    }
+}
+
+void StateImportTest::testPreAllocationEofGuardsRejectHugeTruncatedHeaders()
+{
+    // 1. Tiny truncated CTM v4 claiming 4096x4096 map must fail immediately before allocating map buffer.
+    {
+        StateImport::CTMHeader4 hdr { };
+        std::memcpy(hdr.id, "CTM", 3);
+        hdr.version = 4U;
+        hdr.num_chars = qToLittleEndian<quint16>(0U); // 1 char
+        hdr.num_tiles = 0U; // 1 tile
+        hdr.tile_width = 1U;
+        hdr.tile_height = 1U;
+        hdr.map_width = qToLittleEndian<quint16>(4096U);
+        hdr.map_height = qToLittleEndian<quint16>(4096U);
+        hdr.expanded = 1U;
+
+        QByteArray raw(reinterpret_cast<const char*>(&hdr), static_cast<qsizetype>(sizeof(hdr)));
+        raw.append(8, '\x00'); // 1 char
+        raw.append(1, '\x01'); // 1 char attrib
+        raw.append(1, '\x00'); // 1 cell attrib
+        // Missing 16,777,216 map bytes!
+
+        QBuffer buf(&raw);
+        State state;
+        QElapsedTimer timer;
+        timer.start();
+        const auto res = StateImport::loadCTM(state, buf);
+        QVERIFY(timer.elapsed() < 50);
+        QVERIFY(!res.isOk());
+        QCOMPARE(res.error().code, vchar64::ErrorCode::FileReadFailed);
+    }
+
+    // 2. Tiny truncated CTM v5 claiming 4096x4096 map & 1024 tiles must fail before allocating buffers.
+    {
+        StateImport::CTMHeader5 hdr { };
+        std::memcpy(hdr.id, "CTM", 3);
+        hdr.version = 5U;
+        hdr.flags = 0x01U; // expanded tile system
+        hdr.num_chars = qToLittleEndian<quint16>(0U); // 1 char
+        hdr.num_tiles = qToLittleEndian<quint16>(1023U); // 1024 tiles
+        hdr.tile_width = 4U;
+        hdr.tile_height = 4U;
+        hdr.map_width = qToLittleEndian<quint16>(4096U);
+        hdr.map_height = qToLittleEndian<quint16>(4096U);
+
+        QByteArray raw(reinterpret_cast<const char*>(&hdr), static_cast<qsizetype>(sizeof(hdr)));
+        raw.append(8, '\x00'); // 1 char
+        raw.append(1, '\x01'); // 1 char attrib
+        // Missing tile data and 32 MiB map!
+
+        QBuffer buf(&raw);
+        State state;
+        QElapsedTimer timer;
+        timer.start();
+        const auto res = StateImport::loadCTM(state, buf);
+        QVERIFY(timer.elapsed() < 50);
+        QVERIFY(!res.isOk());
+        QCOMPARE(res.error().code, vchar64::ErrorCode::FileReadFailed);
     }
 }
 

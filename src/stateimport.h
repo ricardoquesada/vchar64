@@ -287,7 +287,6 @@ public:
         uint32_t length; // 32-bit LE total module size (including this 22-byte header)
     };
     static_assert(sizeof(VICESnapshotModule) == 22, "Invalid VICESnapshotModule size");
-    using VICESnapshoptModule = VICESnapshotModule;
 
     /** @brief Packed `C64MEM` module payload (4 CPU port bytes + 64 KiB system RAM; heap-allocated during parsing). */
     struct VICESnapshotC64Mem {
@@ -297,14 +296,12 @@ public:
         uint8_t game;
         uint8_t ram[65536];
     };
-    using VICESnapshoptC64Mem = VICESnapshotC64Mem;
 
     /** @brief Packed `C128MEM` module payload (11 MMU bytes + 256 KiB RAM across 4 banks; heap-allocated during parsing). */
     struct VICESnapshotC128Mem {
         uint8_t mmu[11];
         uint8_t ram[4 * 65536];
     };
-    using VICESnapshoptC128Mem = VICESnapshotC128Mem;
 
     /** @brief Packed `CIA2` module payload (`39` bytes in v1.1+; `ora & 0x03` selects the 16 KiB VIC-II bank). */
     struct VICESnapshotCIA2 {
@@ -341,7 +338,6 @@ public:
         uint16_t tastate;
         uint16_t tbstate;
     };
-    using VICESnapshoptCIA2 = VICESnapshotCIA2;
 
     /** @brief Packed `VIC-II` module payload providing 1 KiB Color RAM (`color_ram`) and 64 `$D000` registers (`registers`). */
     struct VICESnapshotVICII {
@@ -361,7 +357,6 @@ public:
         uint16_t raster_line;
         uint8_t registers[64];
     };
-    using VICESnapshoptVICII = VICESnapshotVICII;
 #pragma pack(pop)
 
 private:
