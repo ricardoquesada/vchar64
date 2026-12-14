@@ -22,6 +22,7 @@ limitations under the License.
 #pragma once
 
 #include <optional>
+#include <vector>
 
 #include <QPoint>
 #include <QPointF>
@@ -52,6 +53,8 @@ public:
     void getSelectionRange(State::CopyRange* copyRange) const;
     /** @brief Returns the linear character index (`0..activeCharCount() - 1`) at the top-left corner of the current selection. */
     [[nodiscard]] int getCursorPos() const noexcept;
+    /** @brief Returns all character indices covered by the current cursor or rectangular selection. */
+    [[nodiscard]] std::vector<int> selectedCharIndices() const;
 
     [[nodiscard]] qreal zoomFactor() const override { return _zoomLevel; }
     /** @brief Clamps to `ScrollAreaZoomController` browser limits and compensates scrollbars around `anchorPx`. */
@@ -67,6 +70,8 @@ public slots:
     void onMulticolorModeToggled(bool state);
     void onColorPropertiesUpdated(int pen);
     void onCharColorUpdated(int charIndex);
+    void onCharMaterialUpdated(int charIndex);
+    void onMaterialPaletteUpdated();
     void onTileUpdated(int tileIndex);
     void onBytesUpdated(int pos, int count);
     void onCharsetUpdated();
@@ -75,6 +80,7 @@ public slots:
     /** @brief Repaints when Arbitrary tile composition changes (updates `PER_TILE` glyph colors). */
     void onTileCompositionUpdated(int tileIndex);
     void enableGrid(bool enabled);
+    void enableMaterialVision(bool enabled);
 
 signals:
     /** @brief Emitted after the magnification changes (logical px per C64 px). */
@@ -111,5 +117,6 @@ private:
     QSize _sizeHint { 0, 0 };
     qreal _zoomLevel = 2.0;
     bool _displayGrid = false;
+    bool _displayMaterialVision = false;
     CharsetImageCache _imageCache;
 };

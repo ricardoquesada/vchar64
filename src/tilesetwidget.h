@@ -22,6 +22,7 @@ limitations under the License.
 #pragma once
 
 #include <optional>
+#include <vector>
 
 #include <QImage>
 #include <QPoint>
@@ -37,6 +38,7 @@ QT_END_NAMESPACE
 
 #include "core/gridselection.h"
 #include "core/tileatlascache.h"
+#include "core/tilestamp.h"
 #include "state.h"
 #include "zoomableview.h"
 
@@ -59,6 +61,10 @@ public:
     /** @brief Populates `copyRange` (`CopyRange::TILES`) for the active tile or Shift-drag selection. */
     void getSelectionRange(State::CopyRange* copyRange) const;
     void enableGrid(bool enabled);
+    void enableMaterialVision(bool enabled);
+    void setHighlightedTiles(std::vector<int> tileIndices);
+    void clearHighlightedTiles();
+    [[nodiscard]] vchar64::TileStamp buildStampFromSelection() const;
     [[nodiscard]] qreal zoomFactor() const override { return _zoomLevel; }
     /** @brief Clamps to browser limits and `maxSafeZoomForZoom()`, reflowing columns and anchoring scrollbars around `anchorPx`. */
     void setZoomFactor(qreal zoom, std::optional<QPointF> anchorPx) override;
@@ -75,6 +81,8 @@ public slots:
     void onMulticolorModeToggled(bool state);
     void onColorPropertiesUpdated(int pen);
     void onCharColorUpdated(int charIndex);
+    void onCharMaterialUpdated(int charIndex);
+    void onMaterialPaletteUpdated();
     void onTileUpdated(int tileIndex);
     void onBytesUpdated(int pos, int count);
     void onCharsetUpdated();
@@ -83,6 +91,8 @@ public slots:
 signals:
     /** @brief Emitted after the magnification changes (logical px per C64 px). */
     void zoomChanged(qreal zoom);
+    /** @brief Emitted when a multi-tile selection in the tileset defines a Map brush stamp. */
+    void stampSelected(const vchar64::TileStamp& stamp);
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -127,4 +137,6 @@ private:
     QSize _sizeHint { 0, 0 };
     qreal _zoomLevel = 2.0;
     bool _displayGrid = false;
+    bool _displayMaterialVision = false;
+    std::vector<int> _highlightedTiles;
 };

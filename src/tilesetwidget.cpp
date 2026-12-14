@@ -23,6 +23,7 @@ limitations under the License.
 
 #include <QColor>
 #include <QEvent>
+#include <QFont>
 #include <QGuiApplication>
 #include <QImage>
 #include <QKeyEvent>
@@ -137,6 +138,48 @@ void TilesetWidget::enableGrid(bool enabled)
         _displayGrid = enabled;
         update();
     }
+}
+
+void TilesetWidget::enableMaterialVision(bool enabled)
+{
+    if (_displayMaterialVision != enabled) {
+        _displayMaterialVision = enabled;
+        update();
+    }
+}
+
+void TilesetWidget::setHighlightedTiles(std::vector<int> tile_indices)
+{
+    _highlightedTiles = std::move(tile_indices);
+    update();
+}
+
+void TilesetWidget::clearHighlightedTiles()
+{
+    if (!_highlightedTiles.empty()) {
+        _highlightedTiles.clear();
+        update();
+    }
+}
+
+vchar64::TileStamp TilesetWidget::buildStampFromSelection() const
+{
+    const QRect sel_rect = _selection.normalizedRect(_cursorPos);
+    vchar64::TileStamp stamp;
+    stamp.width = std::max(1, sel_rect.width());
+    stamp.height = std::max(1, sel_rect.height());
+    stamp.tiles.resize(
+        static_cast<size_t>(stamp.width) * static_cast<size_t>(stamp.height),
+        uint16_t { 0U });
+    const int safe_max = std::max(1, _maxTiles);
+    size_t out_idx = 0U;
+    for (int row = sel_rect.top(); row <= sel_rect.bottom(); ++row) {
+        for (int col = sel_rect.left(); col <= sel_rect.right(); ++col) {
+            const int tile_idx = std::clamp(row * _tileColumns + col, 0, safe_max - 1);
+            stamp.tiles[out_idx++] = static_cast<uint16_t>(tile_idx);
+        }
+    }
+    return stamp;
 }
 
 void TilesetWidget::setZoomFactor(qreal zoom, std::optional<QPointF> anchor_px)
@@ -279,6 +322,7 @@ void TilesetWidget::setActiveState(State* state)
         _atlasCache.markAllDirty();
     }
     _selection.clear();
+    _highlightedTiles.clear();
 
     if (state != nullptr) {
         onTilePropertiesUpdated();
@@ -400,6 +444,21 @@ void TilesetWidget::onCharColorUpdated(int char_index)
         _atlasCache.markTilesDirtyForChars(char_index, 1, *state);
     }
     update();
+}
+
+void TilesetWidget::onCharMaterialUpdated(int char_index)
+{
+    Q_UNUSED(char_index)
+    if (_displayMaterialVision) {
+        update();
+    }
+}
+
+void TilesetWidget::onMaterialPaletteUpdated()
+{
+    if (_displayMaterialVision) {
+        update();
+    }
 }
 
 void TilesetWidget::onTileUpdated(int tile_index)
@@ -583,6 +642,74 @@ void TilesetWidget::paintEvent(QPaintEvent* event)
         }
     }
 
+    if (_displayMaterialVision) {
+        const vchar64::MaterialPalette& mat_palette = state->materialPalette();
+        const bool draw_labels = (_zoomLevel * 8.0) >= 14.0;
+        painter.save();
+        painter.setPen(Qt::NoPen);
+        QFont label_font = painter.font();
+        label_font.setPixelSize(6);
+        label_font.setBold(true);
+        painter.setFont(label_font);
+        for (int tile_idx = 0; tile_idx < _maxTiles; ++tile_idx) {
+            const int col = tile_idx % std::max(1, _tileColumns);
+            const int row = tile_idx / std::max(1, _tileColumns);
+            const int base_x = col * tile_width * 8 + kOffset;
+            const int base_y = row * tile_height * 8 + kOffset;
+            for (int sy = 0; sy < tile_height; ++sy) {
+                for (int sx = 0; sx < tile_width; ++sx) {
+                    const int char_idx = state->getTileCharIndex(tile_idx, sx, sy);
+                    if (char_idx < 0) {
+                        continue;
+                    }
+                    const uint8_t mat_id = state->getCharMaterial(char_idx);
+                    QColor overlay = mat_palette.colorForId(mat_id);
+                    if (overlay.alpha() == 0) {
+                        continue;
+                    }
+                    overlay.setAlpha(120);
+                    const QRectF char_rect(
+                        static_cast<qreal>(base_x + sx * 8),
+                        static_cast<qreal>(base_y + sy * 8),
+                        8.0,
+                        8.0);
+                    painter.fillRect(char_rect, overlay);
+                    if (draw_labels) {
+                        painter.setPen(QColor(255, 255, 255, 230));
+                        painter.drawText(
+                            char_rect,
+                            Qt::AlignCenter,
+                            QString::number(static_cast<int>(mat_id), 16).toUpper());
+                        painter.setPen(Qt::NoPen);
+                    }
+                }
+            }
+        }
+        painter.restore();
+    }
+
+    if (!_highlightedTiles.empty()) {
+        painter.save();
+        QPen highlight_pen(QColor(255, 210, 64, 240));
+        highlight_pen.setWidthF(2.0);
+        highlight_pen.setCosmetic(true);
+        painter.setPen(highlight_pen);
+        painter.setBrush(QColor(255, 196, 48, 72));
+        for (const int tile_idx : _highlightedTiles) {
+            if (tile_idx < 0 || tile_idx >= _maxTiles) {
+                continue;
+            }
+            const int col = tile_idx % std::max(1, _tileColumns);
+            const int row = tile_idx / std::max(1, _tileColumns);
+            painter.drawRect(
+                col * 8 * tile_width + kOffset,
+                row * 8 * tile_height + kOffset,
+                8 * tile_width,
+                8 * tile_height);
+        }
+        painter.restore();
+    }
+
     painter.setPen(Qt::NoPen);
 
     paintFocus(painter);
@@ -608,8 +735,24 @@ void TilesetWidget::mousePressEvent(QMouseEvent* event)
         return;
     }
 
-    if ((QGuiApplication::keyboardModifiers() & Qt::ShiftModifier) != 0) {
+    const Qt::KeyboardModifiers mods = QGuiApplication::keyboardModifiers();
+    if ((mods & Qt::ControlModifier) != 0 && (mods & Qt::ShiftModifier) == 0) {
+        const int from_tile = state->getTileIndex();
+        _selection.clear();
+        if (from_tile != tile_index) {
+            state->swapTiles(from_tile, tile_index);
+            MainWindow::getInstance()->showMessageOnStatusBar(
+                tr("Swapped Tiles %1 <-> %2")
+                    .arg(vchar64::formatIndexDecHex(from_tile))
+                    .arg(vchar64::formatIndexDecHex(tile_index)));
+        }
+        update();
+        return;
+    }
+
+    if ((mods & Qt::ShiftModifier) != 0) {
         _selection.dragTo(_cursorPos, cell, _tileColumns, _tileRows);
+        emit stampSelected(buildStampFromSelection());
         update();
         return;
     }
@@ -622,6 +765,7 @@ void TilesetWidget::mousePressEvent(QMouseEvent* event)
         state->setTileIndex(tile_index);
         update();
     } else if (had_selection) {
+        emit stampSelected(vchar64::TileStamp::fromSingleTile(static_cast<uint16_t>(tile_index)));
         update();
     }
 }
@@ -653,6 +797,9 @@ void TilesetWidget::mouseMoveEvent(QMouseEvent* event)
             return;
         }
         _selection.dragTo(_cursorPos, cell, _tileColumns, _tileRows);
+        if (_selection.active) {
+            emit stampSelected(buildStampFromSelection());
+        }
         update();
     }
 }

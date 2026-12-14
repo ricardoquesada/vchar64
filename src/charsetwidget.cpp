@@ -26,6 +26,7 @@ limitations under the License.
 #include <QColor>
 #include <QDrag>
 #include <QEvent>
+#include <QFont>
 #include <QGuiApplication>
 #include <QImage>
 #include <QKeyEvent>
@@ -89,6 +90,23 @@ void CharsetWidget::getSelectionRange(State::CopyRange* copy_range) const
 int CharsetWidget::getCursorPos() const noexcept
 {
     return _cursorPos.y() * kColumns + _cursorPos.x();
+}
+
+std::vector<int> CharsetWidget::selectedCharIndices() const
+{
+    std::vector<int> result;
+    const int count = activeCharCount();
+    const QRect sel_rect = _selection.normalizedRect(_cursorPos);
+    result.reserve(static_cast<size_t>(sel_rect.width()) * static_cast<size_t>(sel_rect.height()));
+    for (int row = sel_rect.top(); row <= sel_rect.bottom(); ++row) {
+        for (int col = sel_rect.left(); col <= sel_rect.right(); ++col) {
+            const int idx = row * kColumns + col;
+            if (idx >= 0 && idx < count) {
+                result.push_back(idx);
+            }
+        }
+    }
+    return result;
 }
 
 void CharsetWidget::setZoomFactor(qreal zoom, std::optional<QPointF> anchor_px)
@@ -178,6 +196,21 @@ void CharsetWidget::onCharColorUpdated(int char_index)
     update();
 }
 
+void CharsetWidget::onCharMaterialUpdated(int char_index)
+{
+    Q_UNUSED(char_index)
+    if (_displayMaterialVision) {
+        update();
+    }
+}
+
+void CharsetWidget::onMaterialPaletteUpdated()
+{
+    if (_displayMaterialVision) {
+        update();
+    }
+}
+
 void CharsetWidget::onTileUpdated(int tile_index)
 {
     if (_activeState == nullptr) {
@@ -219,6 +252,14 @@ void CharsetWidget::enableGrid(bool enabled)
 {
     if (_displayGrid != enabled) {
         _displayGrid = enabled;
+        update();
+    }
+}
+
+void CharsetWidget::enableMaterialVision(bool enabled)
+{
+    if (_displayMaterialVision != enabled) {
+        _displayMaterialVision = enabled;
         update();
     }
 }
@@ -282,6 +323,39 @@ void CharsetWidget::paintEvent(QPaintEvent* event)
         }
     }
 
+    if (_displayMaterialVision) {
+        const vchar64::MaterialPalette& mat_palette = state->materialPalette();
+        const int count = activeCharCount();
+        const bool draw_labels = (_zoomLevel * 8.0) >= 14.0;
+        painter.save();
+        QFont label_font = painter.font();
+        label_font.setPixelSize(6);
+        label_font.setBold(true);
+        painter.setFont(label_font);
+        for (int idx = 0; idx < count; ++idx) {
+            const uint8_t mat_id = state->getCharMaterial(idx);
+            QColor overlay = mat_palette.colorForId(mat_id);
+            if (overlay.alpha() == 0) {
+                continue;
+            }
+            overlay.setAlpha(120);
+            const QRectF cell_rect(
+                static_cast<qreal>((idx % kColumns) * 8 + kOffset),
+                static_cast<qreal>((idx / kColumns) * 8 + kOffset),
+                8.0,
+                8.0);
+            painter.fillRect(cell_rect, overlay);
+            if (draw_labels) {
+                painter.setPen(QColor(255, 255, 255, 230));
+                painter.drawText(
+                    cell_rect,
+                    Qt::AlignCenter,
+                    QString::number(static_cast<int>(mat_id), 16).toUpper());
+            }
+        }
+        painter.restore();
+    }
+
     QPen selection_pen;
     selection_pen.setColor({ 149, 195, 244, 255 });
     selection_pen.setWidthF(2.0);
@@ -318,7 +392,23 @@ void CharsetWidget::mousePressEvent(QMouseEvent* event)
     const int max_char = std::max(0, activeCharCount() - 1);
     const int char_index = std::min(cell.x() + cell.y() * kColumns, max_char);
 
-    if ((QGuiApplication::keyboardModifiers() & Qt::ShiftModifier) != 0) {
+    const Qt::KeyboardModifiers mods = QGuiApplication::keyboardModifiers();
+    if ((mods & Qt::ControlModifier) != 0 && (mods & Qt::ShiftModifier) == 0) {
+        const int from_char = _activeState->getCharIndex();
+        _dragCandidateChar = -1;
+        _selection.clear();
+        if (from_char != char_index) {
+            _activeState->swapChars(from_char, char_index);
+            MainWindow::getInstance()->showMessageOnStatusBar(
+                tr("Swapped Chars %1 <-> %2")
+                    .arg(vchar64::formatIndexDecHex(from_char))
+                    .arg(vchar64::formatIndexDecHex(char_index)));
+        }
+        update();
+        return;
+    }
+
+    if ((mods & Qt::ShiftModifier) != 0) {
         _selection.dragTo(_cursorPos, cell, kColumns, rowCount());
         _dragCandidateChar = -1;
     } else {

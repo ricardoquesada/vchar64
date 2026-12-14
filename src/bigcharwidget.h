@@ -55,10 +55,11 @@ class BigCharWidget : public ViewportCanvas {
     Q_OBJECT
 
 public:
-    /** @brief Interactive edit mode: per-pixel bitmap painting or arbitrary tile sub-char composition. */
+    /** @brief Interactive edit mode: pixel painting, pixel flood fill, or arbitrary tile composition. */
     enum EditMode {
         PIXEL_PAINT_MODE = 0,
         TILE_COMPOSE_MODE = 1,
+        PIXEL_FILL_MODE = 2,
     };
 
     /** @brief MIME type carrying a `0..4095` char index (4-byte LE `qint32` or decimal ASCII) for drag-and-drop into `BigCharWidget`. */
@@ -72,8 +73,11 @@ public:
 
     /** @brief Switches between pixel painting and sub-char composition (`TILE_COMPOSE_MODE` requires Arbitrary layout). */
     void setEditMode(EditMode mode);
-    /** @brief Returns the active edit mode (`PIXEL_PAINT_MODE` or `TILE_COMPOSE_MODE`). */
+    /** @brief Returns the active edit mode (`PIXEL_PAINT_MODE`, `PIXEL_FILL_MODE`, or `TILE_COMPOSE_MODE`). */
     [[nodiscard]] EditMode editMode() const noexcept;
+    /** @brief Sets the pixel brush size (`1` for 1x1 pixel, `2` for 2x2 pixel block). */
+    void setBrushSize(int size);
+    [[nodiscard]] int brushSize() const noexcept { return _brushSize; }
 
 public slots:
     /** @brief Rebinds the inspector to `state` (or `nullptr` when all documents close). */
@@ -123,6 +127,7 @@ protected:
 
     int _tileIndex = 0;
     EditMode _editMode = PIXEL_PAINT_MODE;
+    int _brushSize = 1;
     QPoint _cursorPos { 0, 0 };
     QPoint _cursorSubCell { 0, 0 };
     QPoint _lastStampedSubCell { -1, -1 };

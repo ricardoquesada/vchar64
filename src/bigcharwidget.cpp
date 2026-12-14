@@ -129,9 +129,10 @@ int BigCharWidget::getTileIndex() const noexcept
 void BigCharWidget::setEditMode(EditMode mode)
 {
     const bool can_compose = (_state != nullptr) && _state->isArbitraryTileLayout();
-    const EditMode resolved_mode = (mode == TILE_COMPOSE_MODE && can_compose)
-        ? TILE_COMPOSE_MODE
-        : PIXEL_PAINT_MODE;
+    EditMode resolved_mode = mode;
+    if (mode == TILE_COMPOSE_MODE && !can_compose) {
+        resolved_mode = PIXEL_PAINT_MODE;
+    }
 
     if (_editMode == resolved_mode) {
         return;
@@ -145,12 +146,26 @@ void BigCharWidget::setEditMode(EditMode mode)
     _cursorSubCell = QPoint(
         std::clamp(_cursorSubCell.x(), 0, std::max(0, _tileProperties.size.width() - 1)),
         std::clamp(_cursorSubCell.y(), 0, std::max(0, _tileProperties.size.height() - 1)));
+    if (_editMode == PIXEL_FILL_MODE) {
+        setCursor(Qt::PointingHandCursor);
+    } else {
+        unsetCursor();
+    }
     update();
 }
 
 BigCharWidget::EditMode BigCharWidget::editMode() const noexcept
 {
     return _editMode;
+}
+
+void BigCharWidget::setBrushSize(int size)
+{
+    const int clamped = std::clamp(size, 1, 2);
+    if (_brushSize != clamped) {
+        _brushSize = clamped;
+        update();
+    }
 }
 
 void BigCharWidget::setActiveState(State* state)
@@ -501,6 +516,18 @@ void BigCharWidget::mousePressEvent(QMouseEvent* event)
     }
     const int selected_pen = _state->getSelectedPen();
 
+    if (_editMode == PIXEL_FILL_MODE) {
+        if (event->button() == Qt::LeftButton) {
+            _state->tileFloodFill(_tileIndex, QPoint(pixel_x, pixel_y), selected_pen);
+        } else if (event->button() == Qt::RightButton) {
+            _state->tileFloodFill(_tileIndex, QPoint(pixel_x, pixel_y), State::PEN_BACKGROUND);
+        }
+        _commandMergeable = false;
+        _draggingContent = false;
+        update();
+        return;
+    }
+
     bool painted = false;
     if (event->button() == Qt::LeftButton) {
         painted = paintPixel(pixel_x, pixel_y, selected_pen, false);
@@ -581,6 +608,10 @@ void BigCharWidget::mouseMoveEvent(QMouseEvent* event)
         return;
     }
 
+    if (_editMode == PIXEL_FILL_MODE) {
+        return;
+    }
+
     _cursorPos = QPoint(pixel_x, pixel_y);
     if (_state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
         const int sub_char = _state->getTileCharIndex(_tileIndex, pixel_x / 8, pixel_y / 8);
@@ -620,11 +651,6 @@ void BigCharWidget::keyPressEvent(QKeyEvent* event)
 {
     event->accept();
     if (_state == nullptr) {
-        return;
-    }
-
-    // Ignore drags that started outside the tile (for example on the overscroll desk).
-    if (!_draggingContent) {
         return;
     }
 
@@ -883,11 +909,17 @@ void BigCharWidget::paintCursor(QPainter& painter)
         cursor_pixel_x = (cursor_pixel_x / 2) * 2;
     }
 
+    const int brush_span = (_editMode == PIXEL_PAINT_MODE) ? _brushSize : 1;
+    const int tile_pixel_width = _tileProperties.size.width() * 8;
+    const int tile_pixel_height = _tileProperties.size.height() * 8;
+    const int cursor_width = std::min(bit_width * brush_span, std::max(1, tile_pixel_width - cursor_pixel_x));
+    const int cursor_height = std::min(brush_span, std::max(1, tile_pixel_height - _cursorPos.y()));
+
     painter.drawRect(QRectF(
         static_cast<qreal>(cursor_pixel_x),
         static_cast<qreal>(_cursorPos.y()),
-        static_cast<qreal>(bit_width),
-        1.0));
+        static_cast<qreal>(cursor_width),
+        static_cast<qreal>(cursor_height)));
 }
 
 void BigCharWidget::paintComposeOverlay(QPainter& painter)
@@ -1098,23 +1130,51 @@ bool BigCharWidget::paintPixel(int pixel_x, int pixel_y, int pen, bool mergeable
         return false;
     }
 
-    int effective_pen = pen;
-    int target_tile_pen = pen;
-    if (!IsSubCellMulticolor(*_state, _tileIndex, pixel_x, pixel_y)) {
-        const bool is_bg = _state->isBackgroundPen(pen);
-        effective_pen = is_bg ? State::PEN_BACKGROUND : State::PEN_FOREGROUND;
-        // State::tileGetPen() returns raw 1-bit pixel values (0 or 1) in 1bpp modes.
-        target_tile_pen = is_bg ? 0 : 1;
+    const int px_width = _tileProperties.size.width() * 8;
+    const int px_height = _tileProperties.size.height() * 8;
+    const bool is_mc = IsSubCellMulticolor(*_state, _tileIndex, pixel_x, pixel_y);
+    const int step_x = is_mc ? 2 : 1;
+
+    if (_brushSize <= 1) {
+        int effective_pen = pen;
+        int target_tile_pen = pen;
+        if (!is_mc) {
+            const bool is_bg = _state->isBackgroundPen(pen);
+            effective_pen = is_bg ? State::PEN_BACKGROUND : State::PEN_FOREGROUND;
+            // State::tileGetPen() returns raw 1-bit pixel values (0 or 1) in 1bpp modes.
+            target_tile_pen = is_bg ? 0 : 1;
+        }
+
+        bool painted = false;
+        if (_state->tileGetPen(_tileIndex, QPoint(pixel_x, pixel_y)) != target_tile_pen) {
+            _state->tilePaint(_tileIndex, QPoint(pixel_x, pixel_y), effective_pen, mergeable);
+            painted = true;
+        }
+
+        update();
+        return painted;
     }
 
-    bool painted = false;
-    if (_state->tileGetPen(_tileIndex, QPoint(pixel_x, pixel_y)) != target_tile_pen) {
-        _state->tilePaint(_tileIndex, QPoint(pixel_x, pixel_y), effective_pen, mergeable);
-        painted = true;
+    QList<QPoint> points;
+    const int base_x = is_mc ? (pixel_x & ~1) : pixel_x;
+    for (int dy = 0; dy < _brushSize; ++dy) {
+        for (int dx = 0; dx < _brushSize; ++dx) {
+            const int tx = base_x + dx * step_x;
+            const int ty = pixel_y + dy;
+            if (tx >= 0 && tx < px_width && ty >= 0 && ty < px_height) {
+                points.append(QPoint(tx, ty));
+            }
+        }
     }
-
+    if (points.isEmpty()) {
+        return false;
+    }
+    const int effective_pen = is_mc
+        ? pen
+        : (_state->isBackgroundPen(pen) ? State::PEN_BACKGROUND : State::PEN_FOREGROUND);
+    _state->tilePaintPixels(_tileIndex, points, effective_pen, mergeable);
     update();
-    return painted;
+    return true;
 }
 
 void BigCharWidget::cyclePixel(int pixel_x, int pixel_y)
