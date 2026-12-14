@@ -157,25 +157,31 @@ void WriteUnsignedValue(
 
 // Scans every sub-cell of tile_index and fills row_left and row_right with
 // display-pixel foreground bounds, using -1 for blank rows. Skips out-of-range
-// Formulaic sub-cells and resolves ECM bank bits via effectiveCharIndex().
-// Returns true when the tile contains ink and writes tight out_min_x/out_max_x.
+// Extracts per-row left/right ink bounds for `tile_index` across Arbitrary or
+// Formulaic sub-cells, resolving ECM bank bits via effectiveCharIndex() and
+// per-character-definition multicolor flags when enabled. Returns true when
+// the tile contains ink and writes tight out_min_x/out_max_x and
+// out_tile_has_multicolor.
 [[nodiscard]] bool ExtractTileRowExtents(
     const State& state,
     int tile_index,
     int tile_width_chars,
     int tile_height_chars,
     int active_char_count,
-    bool is_multicolor,
+    bool is_per_char_def,
+    bool default_multicolor,
     std::vector<int>& row_left,
     std::vector<int>& row_right,
     int& out_min_x,
-    int& out_max_x) noexcept
+    int& out_max_x,
+    bool& out_tile_has_multicolor) noexcept
 {
     std::fill(row_left.begin(), row_left.end(), -1);
     std::fill(row_right.begin(), row_right.end(), -1);
 
     int min_x = tile_width_chars * 8;
     int max_x = -1;
+    out_tile_has_multicolor = is_per_char_def ? false : default_multicolor;
 
     for (int sub_y = 0; sub_y < tile_height_chars; ++sub_y) {
         const int base_y = sub_y * 8;
@@ -183,6 +189,12 @@ void WriteUnsignedValue(
             const int char_index = state.getTileCharIndex(tile_index, sub_x, sub_y);
             if (char_index < 0 || char_index >= active_char_count) {
                 continue;
+            }
+            const bool sub_is_multicolor = is_per_char_def
+                ? state.shouldBeDisplayedInMulticolorForChar(char_index)
+                : default_multicolor;
+            if (sub_is_multicolor) {
+                out_tile_has_multicolor = true;
             }
             const int effective_char = state.effectiveCharIndex(char_index);
             const uint8_t* const glyph_bytes = state.getCharAtIndex(effective_char);
@@ -197,7 +209,7 @@ void WriteUnsignedValue(
                     continue;
                 }
                 const size_t row_y = static_cast<size_t>(base_y + local_y);
-                if (is_multicolor) {
+                if (sub_is_multicolor) {
                     for (int mc_x = 0; mc_x < 4; ++mc_x) {
                         const unsigned int pair_bits = (static_cast<unsigned int>(row_byte)
                                                            >> static_cast<unsigned int>(6 - mc_x * 2))
@@ -611,10 +623,12 @@ OpticalKerningResult computeOpticalFontKerning(
     std::vector<int> row_left(static_cast<size_t>(tile_pixel_height), -1);
     std::vector<int> row_right(static_cast<size_t>(tile_pixel_height), -1);
 
+    const bool is_per_char_def = (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF);
+
     for (int tile_index = 0; tile_index < tile_count; ++tile_index) {
         const size_t tile_slot = static_cast<size_t>(tile_index);
-        const bool is_multicolor = state.shouldBeDisplayedInMulticolor2(tile_index);
-        tile_is_multicolor[tile_slot] = is_multicolor;
+        const bool default_multicolor = state.shouldBeDisplayedInMulticolor2(tile_index);
+        bool is_multicolor = default_multicolor;
 
         char32_t label = 0U;
         if (existing_labels != nullptr && tile_slot < existing_labels->size()) {
@@ -629,11 +643,14 @@ OpticalKerningResult computeOpticalFontKerning(
             tile_width_chars,
             tile_height_chars,
             active_char_count,
-            is_multicolor,
+            is_per_char_def,
+            default_multicolor,
             row_left,
             row_right,
             min_x,
-            max_x);
+            max_x,
+            is_multicolor);
+        tile_is_multicolor[tile_slot] = is_multicolor;
 
         if (!has_ink) {
             tile_is_blank[tile_slot] = true;

@@ -144,6 +144,7 @@ private slots:
     void testBitmapHiResConversionAllColorModesAndDithering();
     void testBitmapMulticolorConversionFull4BitCmxLoAndDoubleWide();
     void testBitmapFullScreen1000CellsForceFitAndRepoFixtures();
+    void testRejectPerCharDefAndBlendOddIndexedColumns();
 
 private:
     int _savedPalette = Palette::PEPTO;
@@ -2200,6 +2201,66 @@ void TestImageConverter::testBitmapFullScreen1000CellsForceFitAndRepoFixtures()
         QVERIFY(fit_res.value().stats.mergedTilesCount > 0);
         const QImage rendered = DocumentImageRenderer::renderMap(*fit_res.value().state, 0, false);
         QCOMPARE(rendered.size(), QSize(kCols * 8, kRows * 8));
+    }
+}
+
+void TestImageConverter::testRejectPerCharDefAndBlendOddIndexedColumns()
+{
+    // 1. FOREGROUND_COLOR_PER_CHAR_DEF is rejected cleanly by both RGB and indexed entrypoints.
+    {
+        QImage src(8, 8, QImage::Format_ARGB32);
+        src.fill(Palette::getColor(0).rgba());
+
+        vchar64::ImageConversionOptions opts;
+        opts.characterMode = State::CHARACTER_MODE_HIRES;
+        opts.foregroundColorMode = State::FOREGROUND_COLOR_PER_CHAR_DEF;
+        opts.scaleMode = vchar64::ImageScaleMode::kOriginal;
+
+        const auto rgb_res = vchar64::convertImageToState(src, opts);
+        QVERIFY(!rgb_res.isOk());
+        QCOMPARE(rgb_res.error().code, vchar64::ErrorCode::UnsupportedFormat);
+
+        vchar64::IndexedC64Image indexed;
+        indexed.width = 8;
+        indexed.height = 8;
+        indexed.pixels.assign(64U, 0U);
+        const auto idx_res = vchar64::convertIndexedToState(indexed, opts);
+        QVERIFY(!idx_res.isOk());
+        QCOMPARE(idx_res.error().code, vchar64::ErrorCode::UnsupportedFormat);
+    }
+
+    // 2. Non-double-wide indexed Multicolor conversion must blend (c0, c1) pairs instead of dropping odd columns.
+    {
+        vchar64::IndexedC64Image indexed;
+        indexed.width = 8;
+        indexed.height = 8;
+        indexed.pixels.resize(64U, 0U);
+        for (int y = 0; y < 8; ++y) {
+            for (int x = 0; x < 8; ++x) {
+                // Even columns are Black (0), odd columns are White (1) -> average is mid-grey (~12), never Black (0).
+                indexed.pixels[static_cast<size_t>((y * 8) + x)] = ((x & 1) != 0) ? 1U : 0U;
+            }
+        }
+
+        vchar64::ImageConversionOptions opts;
+        opts.characterMode = State::CHARACTER_MODE_MULTICOLOR;
+        opts.foregroundColorMode = State::FOREGROUND_COLOR_GLOBAL;
+        opts.scaleMode = vchar64::ImageScaleMode::kOriginal;
+        opts.doubleWideSourcePixels = false;
+        opts.registerMode = vchar64::RegisterSelectionMode::kManual;
+        opts.manualBgColors = { 0U, 12U, 15U, 0U }; // Black, Medium Grey, Light Grey
+        opts.manualGlobalForeground = 1U; // White
+
+        const auto res = vchar64::convertIndexedToState(indexed, opts);
+        QVERIFY2(res.isOk(), qPrintable(res.errorMessage()));
+
+        // If odd columns were dropped (keeping only c0 == 0), every glyph byte would be 0x00.
+        const State& state = *res.value().state;
+        const bool all_black = std::all_of(
+            state.charset().begin(),
+            state.charset().begin() + 8,
+            [](uint8_t byte) { return byte == 0x00U; });
+        QVERIFY2(!all_black, "Odd-column white pixels must contribute to downsampled Multicolor pairs");
     }
 }
 

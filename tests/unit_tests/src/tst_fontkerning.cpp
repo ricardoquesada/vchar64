@@ -299,6 +299,7 @@ private slots:
     void testStateCommandsLifecycleAndAssetOptimizerAllFiveStages();
     void testVChar64V6KernChunkRoundTripAndHardening();
     void testKerningExportersAllFourLayoutsAndFailFastErrors();
+    void testOpticalKerningMixedPerCharDefMulticolorSubCells();
 };
 
 void TestFontKerning::initTestCase()
@@ -2696,6 +2697,40 @@ void TestFontKerning::testKerningExportersAllFourLayoutsAndFailFastErrors()
             c17_compiler,
             QDir(ok_dir.path()).filePath(QStringLiteral("demo-kerning.c")));
     }
+}
+
+void TestFontKerning::testOpticalKerningMixedPerCharDefMulticolorSubCells()
+{
+    // 2x1 tile in CHARACTER_MODE_MULTICOLOR + FOREGROUND_COLOR_PER_CHAR_DEF:
+    // sub-cell (0, 0) uses char 0 with Hi-Res color 1 (1bpp ink at x=7 -> 0x01),
+    // sub-cell (1, 0) uses char 1 with Multicolor color 9 (2bpp pair `10` at x=8..9 -> 0x80).
+    // Even though lead sub-cell (0, 0) is Hi-Res, sub-cell (1, 0) must decode as 2bpp
+    // (spanning x=7..9 -> inkWidth=3) and snap odd trackingPx=1 up to 2 -> advanceWidth=5.
+    State state;
+    State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(256);
+    WriteCharGlyph(charset, 0, State::CharGlyph { 0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U });
+    WriteCharGlyph(charset, 1, State::CharGlyph { 0x80U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U });
+
+    const State::TileProperties props { QSize(2, 1), 1, State::TILE_LAYOUT_ARBITRARY, 1 };
+    QVERIFY(state.assignImportedBuffers(
+        charset,
+        State::makeDefaultTileColorsBuffer(),
+        QSize(1, 1),
+        { State::MapBuffer { 0U } },
+        { },
+        props,
+        BuildContiguousTileTable(1, 2, 1),
+        State::CHARACTER_MODE_MULTICOLOR));
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR_DEF);
+    state.setCharColorDirect(0, 1U); // Hi-Res (< 8)
+    state.setCharColorDirect(1, 9U); // Multicolor (>= 8)
+
+    vchar64::OpticalKerningOptions opts;
+    opts.trackingPx = 1;
+    const vchar64::OpticalKerningResult res = vchar64::computeOpticalFontKerning(state, opts);
+    QCOMPARE(res.table.glyphs.size(), size_t { 1U });
+    QCOMPARE(res.table.glyphs[0].leftMargin, int16_t { 7 });
+    QCOMPARE(res.table.glyphs[0].advanceWidth, uint16_t { 5U });
 }
 
 QTEST_GUILESS_MAIN(TestFontKerning)

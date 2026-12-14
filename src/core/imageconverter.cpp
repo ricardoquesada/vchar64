@@ -2554,6 +2554,12 @@ void QuantizePlacementsToGlyphs(
     const QString& document_name,
     const PaletteInfo& palette)
 {
+    if (options.foregroundColorMode == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
+        return vchar64::Result<vchar64::ImageConversionOutput>::err(
+            vchar64::ErrorCode::UnsupportedFormat,
+            QStringLiteral("Per-character-definition foreground color mode is not supported by image import"));
+    }
+
     const bool is_text_mc = (options.characterMode == State::CHARACTER_MODE_MULTICOLOR);
     const bool is_ecm = (options.characterMode == State::CHARACTER_MODE_EXTENDED_COLOR);
     const bool is_bitmap_hr = (options.characterMode == State::CHARACTER_MODE_BITMAP_HIRES);
@@ -2980,7 +2986,9 @@ Result<ImageConversionOutput> convertIndexedToState(
                     static_cast<uint8_t>((r0.b + r1.b + 1) / 2),
                 };
                 const size_t dst = static_cast<size_t>((row * grid_w) + col);
-                sample_indices[dst] = c0;
+                sample_indices[dst] = (c0 == c1)
+                    ? c0
+                    : FindClosestPaletteColor(avg, palette, options.colorMetric);
                 sample_rgb[dst] = avg;
             } else if (col < indexed.width) {
                 const uint8_t color_index = static_cast<uint8_t>(
