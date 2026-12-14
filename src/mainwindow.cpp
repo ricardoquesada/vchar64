@@ -281,6 +281,10 @@ bool MainWindow::saveDocument(State* target_state)
         return false;
     }
 
+    if (target_state == getState()) {
+        commitPendingMetadataEdits();
+    }
+
     const QString filename = target_state->getSavedFilename();
     if (filename.isEmpty()) {
         return saveAsDocument(target_state);
@@ -306,6 +310,10 @@ bool MainWindow::saveAsDocument(State* target_state)
 {
     if (target_state == nullptr) {
         return false;
+    }
+
+    if (target_state == getState()) {
+        commitPendingMetadataEdits();
     }
 
     QString suggested_path = target_state->getSavedFilename();
@@ -999,14 +1007,7 @@ void MainWindow::onOpenRecentFileTriggered()
         return;
     }
 
-    const QString path = action->data().toString();
-    if (!openFile(path)) {
-        Preferences& preferences = Preferences::getInstance();
-        QStringList files = preferences.getRecentFiles();
-        files.removeAll(path);
-        preferences.setRecentFiles(files);
-        updateRecentFiles();
-    }
+    openRecentFile(action->data().toString());
 }
 
 void MainWindow::onSpinBoxValueChanged(int tile_index)
@@ -2030,7 +2031,7 @@ void MainWindow::setupMapWorkspace()
         runImportFontDialog(QString());
     });
     connect(_welcomeWidget, &WelcomeWidget::recentFileSelected, this, [this](const QString& path) {
-        static_cast<void>(openFile(path));
+        openRecentFile(path);
     });
     _welcomeWidget->setRecentFiles(Preferences::getInstance().getRecentFiles());
 
@@ -2292,6 +2293,13 @@ void MainWindow::rebuildLayoutsMenu()
         if (!accepted || name.isEmpty()) {
             return;
         }
+        if (name.contains(QLatin1Char('/')) || name.contains(QLatin1Char('\\'))) {
+            QMessageBox::warning(
+                this,
+                tr("Save Layout"),
+                tr("Layout names cannot contain '/' or '\\' characters."));
+            return;
+        }
         Preferences::getInstance().saveNamedLayout(name, saveState(kStateVersion));
         rebuildLayoutsMenu();
     });
@@ -2360,6 +2368,9 @@ void MainWindow::applyLayoutPreset(int preset_index)
 
 bool MainWindow::maybeSaveDocument(State* state)
 {
+    if (state != nullptr && state == getState()) {
+        commitPendingMetadataEdits();
+    }
     if (state == nullptr || !state->isModified()) {
         return true;
     }
@@ -2504,6 +2515,8 @@ void MainWindow::activateDocumentIndex(int index)
     if (_isShuttingDown) {
         return;
     }
+
+    commitPendingMetadataEdits();
 
     if (index >= 0 && index < static_cast<int>(_sessions.size())) {
         const DocumentSession& session = _sessions[static_cast<size_t>(index)];
@@ -2705,6 +2718,33 @@ void MainWindow::setRecentFile(const QString& file_name)
 
     preferences.setRecentFiles(files);
     updateRecentFiles();
+}
+
+void MainWindow::openRecentFile(const QString& file_path)
+{
+    if (file_path.isEmpty()) {
+        return;
+    }
+    if (!openFile(file_path)) {
+        Preferences& preferences = Preferences::getInstance();
+        QStringList files = preferences.getRecentFiles();
+        files.removeAll(file_path);
+        preferences.setRecentFiles(files);
+        updateRecentFiles();
+    }
+}
+
+void MainWindow::commitPendingMetadataEdits()
+{
+    if (_lineEditTileName != nullptr && _lineEditTileName->hasFocus()) {
+        onTileNameEditingFinished();
+    }
+    if (_spinBoxTileTag != nullptr && _spinBoxTileTag->hasFocus()) {
+        _spinBoxTileTag->interpretText();
+    }
+    if (_spinBoxCharMaterial != nullptr && _spinBoxCharMaterial->hasFocus()) {
+        _spinBoxCharMaterial->interpretText();
+    }
 }
 
 void MainWindow::setSessionFiles()
@@ -3866,6 +3906,7 @@ void MainWindow::on_actionDocumentation_triggered()
 
 void MainWindow::on_actionNext_Tile_triggered()
 {
+    commitPendingMetadataEdits();
     int value = _spinBoxTileIndex->value() + 1;
     if (value > _spinBoxTileIndex->maximum()) {
         value = 0;
@@ -3875,6 +3916,7 @@ void MainWindow::on_actionNext_Tile_triggered()
 
 void MainWindow::on_actionPrevious_Tile_triggered()
 {
+    commitPendingMetadataEdits();
     int value = _spinBoxTileIndex->value() - 1;
     if (value < 0) {
         value = _spinBoxTileIndex->maximum();

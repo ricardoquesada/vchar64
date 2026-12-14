@@ -219,6 +219,8 @@ protected:
 
     void updateRecentFiles();
     void setRecentFile(const QString& fileName);
+    void openRecentFile(const QString& filePath);
+    void commitPendingMetadataEdits();
     void setSessionFiles();
 
     void activateRadioButtonIndex(int pen);

@@ -115,7 +115,6 @@ WelcomeWidget::WelcomeWidget(QWidget* parent)
     _recentList = new QListWidget(card);
     _recentList->setMaximumHeight(200);
     _recentList->setAlternatingRowColors(true);
-    connect(_recentList, &QListWidget::itemClicked, this, &WelcomeWidget::onRecentItemActivated);
     connect(_recentList, &QListWidget::itemActivated, this, &WelcomeWidget::onRecentItemActivated);
     card_layout->addWidget(_recentList);
 
@@ -140,6 +139,9 @@ void WelcomeWidget::setRecentFiles(const QStringList& file_paths)
         auto* item = new QListWidgetItem(info.fileName(), _recentList);
         item->setToolTip(path);
         item->setData(Qt::UserRole, path);
+        if (!info.exists() || !info.isFile()) {
+            item->setFlags(item->flags() & ~Qt::ItemIsEnabled);
+        }
         ++added;
     }
 

@@ -405,7 +405,9 @@ QStringList Preferences::getSavedLayoutNames() const
 void Preferences::saveNamedLayout(const QString& name, const QByteArray& state)
 {
     const QString trimmed = name.trimmed();
-    if (trimmed.isEmpty()) {
+    if (trimmed.isEmpty()
+        || trimmed.contains(QLatin1Char('/'))
+        || trimmed.contains(QLatin1Char('\\'))) {
         return;
     }
     _settings.beginGroup(kSavedLayoutsGroup);
@@ -415,6 +417,11 @@ void Preferences::saveNamedLayout(const QString& name, const QByteArray& state)
 
 QByteArray Preferences::getNamedLayout(const QString& name) const
 {
+    if (name.isEmpty()
+        || name.contains(QLatin1Char('/'))
+        || name.contains(QLatin1Char('\\'))) {
+        return { };
+    }
     _settings.beginGroup(kSavedLayoutsGroup);
     const QByteArray state = _settings.value(name).toByteArray();
     _settings.endGroup();
@@ -423,6 +430,11 @@ QByteArray Preferences::getNamedLayout(const QString& name) const
 
 void Preferences::deleteNamedLayout(const QString& name)
 {
+    if (name.isEmpty()
+        || name.contains(QLatin1Char('/'))
+        || name.contains(QLatin1Char('\\'))) {
+        return;
+    }
     _settings.beginGroup(kSavedLayoutsGroup);
     _settings.remove(name);
     _settings.endGroup();
