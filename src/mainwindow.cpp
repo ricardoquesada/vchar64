@@ -48,10 +48,12 @@ limitations under the License.
 #include <QCloseEvent>
 #include <QColor>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDebug>
 #include <QDesktopServices>
 #include <QDialog>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QDockWidget>
 #include <QDragEnterEvent>
@@ -75,7 +77,9 @@ limitations under the License.
 #include <QMetaObject>
 #include <QMimeData>
 #include <QObject>
+#include <QPlainTextEdit>
 #include <QPoint>
+#include <QProcess>
 #include <QRadioButton>
 #include <QRect>
 #include <QResizeEvent>
@@ -106,8 +110,10 @@ limitations under the License.
 #include "core/clipboardcodec.h"
 #include "core/indexformat.h"
 #include "core/result.h"
+#include "entityeditordialog.h"
 #include "exportdialog.h"
 #include "exportimagedialog.h"
+#include "externalcommandsdialog.h"
 #include "fileutils.h"
 #include "fontkerningdialog.h"
 #include "iconfactory.h"
@@ -124,11 +130,14 @@ limitations under the License.
 #include "palettewidget.h"
 #include "preferences.h"
 #include "preferencesdialog.h"
+#include "preview/vicemonitorpreview.h"
 #include "scrollareazoomcontroller.h"
 #include "serverconnectdialog.h"
 #include "serverpreview.h"
 #include "shortcutsdialog.h"
 #include "state.h"
+#include "stateexport.h"
+#include "stateimport.h"
 #include "swappensdialog.h"
 #include "terraineditordialog.h"
 #include "tilepropertiesdialog.h"
@@ -470,6 +479,30 @@ void MainWindow::readSettings()
     const int palette_index = std::clamp(preferences.getPalette(), 0, Palette::kPaletteCount - 1);
     actions[static_cast<size_t>(palette_index)]->trigger();
 
+    const bool luminance_order = preferences.getPaletteLuminanceOrder();
+    if (_actionPaletteLuminanceOrder != nullptr) {
+        const QSignalBlocker blocker(_actionPaletteLuminanceOrder);
+        _actionPaletteLuminanceOrder->setChecked(luminance_order);
+    }
+    _ui->paletteWidget->setLuminanceOrder(luminance_order);
+
+    const QString custom_vpl_path = preferences.getCustomVplPath();
+    if (!custom_vpl_path.isEmpty() && QFileInfo::exists(custom_vpl_path)) {
+        if (Palette::loadVplFile(custom_vpl_path)) {
+            for (QAction* const preset_action : actions) {
+                const QSignalBlocker blocker(preset_action);
+                preset_action->setChecked(false);
+            }
+        }
+    }
+
+    const bool crt_preview = preferences.getCrtPreviewEnabled();
+    if (_actionToggleCrtPreview != nullptr) {
+        const QSignalBlocker blocker(_actionToggleCrtPreview);
+        _actionToggleCrtPreview->setChecked(crt_preview);
+    }
+    _ui->mapWidget->enableCrtPreview(crt_preview);
+
     const bool charset_grid = preferences.getCharsetGridVisible();
     _ui->actionToggle_CharsetGrid->setChecked(charset_grid);
     _ui->charsetWidget->enableGrid(charset_grid);
@@ -608,6 +641,30 @@ void MainWindow::serverPreviewError(const QString& message)
     _previewErrorActive = true;
     _ui->actionServerConnection->setText(tr("Connect"));
     showMessageOnStatusBar(tr("Live preview error: %1").arg(message));
+}
+
+void MainWindow::viceMonitorConnected()
+{
+    if (_actionViceMonitorConnection != nullptr) {
+        _actionViceMonitorConnection->setText(tr("Disconnect VICE Binary Monitor"));
+    }
+    showMessageOnStatusBar(tr("Connected to VICE Binary Monitor"));
+}
+
+void MainWindow::viceMonitorDisconnected()
+{
+    if (_actionViceMonitorConnection != nullptr) {
+        _actionViceMonitorConnection->setText(tr("Connect VICE Binary Monitor..."));
+    }
+    showMessageOnStatusBar(tr("Disconnected from VICE Binary Monitor"));
+}
+
+void MainWindow::viceMonitorPreviewError(const QString& message)
+{
+    if (_actionViceMonitorConnection != nullptr) {
+        _actionViceMonitorConnection->setText(tr("Connect VICE Binary Monitor..."));
+    }
+    showMessageOnStatusBar(tr("VICE Binary Monitor error: %1").arg(message));
 }
 
 void MainWindow::onUpdateAvailable(const UpdateInfo& info)
@@ -1103,6 +1160,7 @@ MainWindow::~MainWindow()
         _activeRelay->setActiveState(nullptr);
     }
     ServerPreview::getInstance()->setActiveState(nullptr);
+    ViceMonitorPreview::getInstance()->setActiveState(nullptr);
     if (_undoView != nullptr) {
         _undoView->setStack(nullptr);
     }
@@ -1180,7 +1238,15 @@ void MainWindow::saveSettings()
     Preferences& preferences = Preferences::getInstance();
     preferences.setMainWindowGeometry(saveGeometry());
     preferences.setMainWindowState(saveState(kStateVersion));
-    preferences.setPalette(Palette::activePalette());
+    if (!Palette::hasCustomPalette()) {
+        preferences.setPalette(Palette::activePalette());
+    }
+    if (_actionPaletteLuminanceOrder != nullptr) {
+        preferences.setPaletteLuminanceOrder(_actionPaletteLuminanceOrder->isChecked());
+    }
+    if (_actionToggleCrtPreview != nullptr) {
+        preferences.setCrtPreviewEnabled(_actionToggleCrtPreview->isChecked());
+    }
     preferences.setCharsetGridVisible(_ui->actionToggle_CharsetGrid->isChecked());
     preferences.setTilesetGridVisible(_ui->actionToggle_TilesetGrid->isChecked());
     preferences.setMapGridVisible(_ui->actionToggle_MapGrid->isChecked());
@@ -1449,6 +1515,17 @@ void MainWindow::createActions()
     connect(server_preview, &ServerPreview::previewDisconnected, this, &MainWindow::serverDisconnected);
     connect(server_preview, &ServerPreview::previewError, this, &MainWindow::serverPreviewError);
 
+    ViceMonitorPreview* const vice_preview = ViceMonitorPreview::getInstance();
+    connect(vice_preview, &ViceMonitorPreview::previewConnected, this, &MainWindow::viceMonitorConnected);
+    connect(vice_preview, &ViceMonitorPreview::previewDisconnected, this, &MainWindow::viceMonitorDisconnected);
+    connect(vice_preview, &ViceMonitorPreview::previewError, this, &MainWindow::viceMonitorPreviewError);
+
+    _ui->menuPreview->addSeparator();
+    _actionViceMonitorConnection = _ui->menuPreview->addAction(tr("Connect VICE Binary Monitor..."));
+    _actionViceMonitorConnection->setToolTip(
+        tr("Live-stream VIC-II registers, Screen/Color RAM, and Charset/Bitmap into VICE (-binarymonitor, port 6502)"));
+    connect(_actionViceMonitorConnection, &QAction::triggered, this, &MainWindow::toggleViceMonitorConnection);
+
     AutoUpdater& auto_updater = AutoUpdater::getInstance();
     connect(&auto_updater, &AutoUpdater::updateAvailable, this, &MainWindow::onUpdateAvailable);
     connect(&auto_updater, &AutoUpdater::upToDate, this, &MainWindow::onUpdateUpToDate);
@@ -1483,6 +1560,24 @@ void MainWindow::createActions()
         _ui->mapWidget->enableMinimap(checked);
     });
     _ui->menuView->insertAction(_ui->actionReset_Layout, _actionToggleMapMinimap);
+
+    _actionToggleEntitiesOverlay = new QAction(tr("Show Entities && Trigger Zones"), this);
+    _actionToggleEntitiesOverlay->setCheckable(true);
+    _actionToggleEntitiesOverlay->setChecked(true);
+    _actionToggleEntitiesOverlay->setToolTip(tr("Display grid-aligned 8-bit entities and trigger zones on the map"));
+    connect(_actionToggleEntitiesOverlay, &QAction::toggled, this, [this](bool checked) {
+        _ui->mapWidget->enableDisplayEntities(checked);
+    });
+    _ui->menuView->insertAction(_ui->actionReset_Layout, _actionToggleEntitiesOverlay);
+
+    _actionToggleCrtPreview = new QAction(tr("CRT / PAL Preview"), this);
+    _actionToggleCrtPreview->setCheckable(true);
+    _actionToggleCrtPreview->setToolTip(tr("Apply PAL horizontal chroma bleed and CRT scanlines on the map canvas"));
+    connect(_actionToggleCrtPreview, &QAction::toggled, this, [this](bool checked) {
+        _ui->mapWidget->enableCrtPreview(checked);
+        Preferences::getInstance().setCrtPreviewEnabled(checked);
+    });
+    _ui->menuView->insertAction(_ui->actionReset_Layout, _actionToggleCrtPreview);
 
     // Map editing tools: explicit Text mode alongside Select/Paint/Fill.
     _ui->actionSelect_Mode->setToolTip(tr("Select map cells (V)"));
@@ -1571,6 +1666,13 @@ void MainWindow::createActions()
         setMapMode(MapWidget::TERRAIN_MODE);
     });
 
+    _actionEntityMode = new QAction(tr("Entities"), this);
+    _actionEntityMode->setCheckable(true);
+    _actionEntityMode->setToolTip(tr("Place 8-bit Entities (Click), Trigger Zones (Shift+Drag), or Delete (RMB) (N)"));
+    connect(_actionEntityMode, &QAction::triggered, this, [this]() {
+        setMapMode(MapWidget::ENTITY_MODE);
+    });
+
     _actionRandomStamp = new QAction(tr("Random"), this);
     _actionRandomStamp->setCheckable(true);
     _actionRandomStamp->setToolTip(tr("Pick a random tile from the active multi-tile stamp while painting/filling"));
@@ -1650,6 +1752,8 @@ void MainWindow::createActions()
     _ui->menuMap->addSeparator();
     _actionEditTerrainSets = _ui->menuMap->addAction(tr("Edit Terrain Sets..."));
     connect(_actionEditTerrainSets, &QAction::triggered, this, &MainWindow::runTerrainEditorDialog);
+    _actionEditEntities = _ui->menuMap->addAction(tr("Edit Entities && Trigger Zones..."));
+    connect(_actionEditEntities, &QAction::triggered, this, &MainWindow::runEntityEditorDialog);
 
     // Tile inspector pixel tools and charset slot actions.
     _actionPixelFillMode = new QAction(tr("Flood Fill"), this);
@@ -1710,6 +1814,62 @@ void MainWindow::createActions()
     _actionEditMaterials = _ui->menuColors->addAction(tr("Edit Material Definitions..."));
     connect(_actionEditMaterials, &QAction::triggered, this, &MainWindow::runMaterialPaletteDialog);
 
+    // Colors -> Palette: Luminance order + Custom VICE .vpl import.
+    _ui->menuPalette->addSeparator();
+    _actionPaletteLuminanceOrder = _ui->menuPalette->addAction(tr("Sort by Luminance (Ramp)"));
+    _actionPaletteLuminanceOrder->setCheckable(true);
+    _actionPaletteLuminanceOrder->setToolTip(
+        tr("Display C64 colors in perceptual dark-to-bright luminance ramp order"));
+    connect(_actionPaletteLuminanceOrder, &QAction::toggled, this, [this](bool checked) {
+        _ui->paletteWidget->setLuminanceOrder(checked);
+        Preferences::getInstance().setPaletteLuminanceOrder(checked);
+    });
+    _actionLoadVplPalette = _ui->menuPalette->addAction(tr("Load Custom VICE Palette (.vpl)..."));
+    connect(_actionLoadVplPalette, &QAction::triggered, this, &MainWindow::runLoadVplPaletteDialog);
+
+    // File -> Import OCP Art Studio and Export Native / Data formats.
+    _actionImportArtStudio = new QAction(tr("Import OCP Art Studio (.art / .ocp)..."), this);
+    _ui->menu_File->insertAction(_ui->actionImportImage, _actionImportArtStudio);
+    connect(_actionImportArtStudio, &QAction::triggered, this, &MainWindow::runImportArtStudioDialog);
+
+    auto* const export_native_menu = new QMenu(tr("Export Native / Data"), this);
+    _actionExportJson = export_native_menu->addAction(tr("Export JSON (.json)..."));
+    connect(_actionExportJson, &QAction::triggered, this, &MainWindow::runExportJsonDialog);
+    _actionExportKoala = export_native_menu->addAction(tr("Export Koala Painter (.koa)..."));
+    connect(_actionExportKoala, &QAction::triggered, this, &MainWindow::runExportKoalaDialog);
+    _actionExportArtStudioHires = export_native_menu->addAction(tr("Export OCP Art Studio Hi-Res (.art)..."));
+    connect(_actionExportArtStudioHires, &QAction::triggered, this, [this]() {
+        runExportArtStudioDialog(false);
+    });
+    _actionExportArtStudioAdvanced = export_native_menu->addAction(tr("Export Advanced Art Studio (.ocp)..."));
+    connect(_actionExportArtStudioAdvanced, &QAction::triggered, this, [this]() {
+        runExportArtStudioDialog(true);
+    });
+    _actionExportCTM9 = export_native_menu->addAction(tr("Export CharPad Pro CTM9 (.ctm)..."));
+    connect(_actionExportCTM9, &QAction::triggered, this, &MainWindow::runExportCTM9Dialog);
+
+    const QList<QAction*> file_actions = _ui->menu_File->actions();
+    const qsizetype export_img_idx = file_actions.indexOf(_ui->actionExportAsImage);
+    if (export_img_idx >= 0 && export_img_idx + 1 < file_actions.size()) {
+        _ui->menu_File->insertMenu(file_actions.at(export_img_idx + 1), export_native_menu);
+    } else {
+        _ui->menu_File->addMenu(export_native_menu);
+    }
+
+    // Tools -> External Build / Run Commands (F5).
+    _ui->menuTools->addSeparator();
+    _actionRunExternalCommand = _ui->menuTools->addAction(tr("Run External Command"));
+    _actionRunExternalCommand->setShortcut(QKeySequence(Qt::Key_F5));
+    _actionRunExternalCommand->setToolTip(
+        tr("Save/export and execute configured external assembler or emulator command (F5)"));
+    connect(_actionRunExternalCommand, &QAction::triggered, this, &MainWindow::runExternalCommand);
+    _actionConfigureExternalCommand = _ui->menuTools->addAction(tr("Configure External Command..."));
+    connect(
+        _actionConfigureExternalCommand,
+        &QAction::triggered,
+        this,
+        &MainWindow::runConfigureExternalCommandDialog);
+
     applySymbolicIcons();
 
     connect(_ui->actionImportImage, &QAction::triggered, this, [this]() {
@@ -1756,6 +1916,11 @@ void MainWindow::wireActiveDocumentRelay()
         &ActiveDocumentRelay::activeStateChanged,
         ServerPreview::getInstance(),
         &ServerPreview::setActiveState);
+    connect(
+        relay,
+        &ActiveDocumentRelay::activeStateChanged,
+        ViceMonitorPreview::getInstance(),
+        &ViceMonitorPreview::setActiveState);
     connect(relay, &ActiveDocumentRelay::activeStateChanged, _ui->charsetWidget, &CharsetWidget::setActiveState);
     connect(relay, &ActiveDocumentRelay::activeStateChanged, _ui->tilesetWidget, &TilesetWidget::setActiveState);
     connect(relay, &ActiveDocumentRelay::activeStateChanged, _ui->tileEditorWidget, &BigCharWidget::setActiveState);
@@ -1856,6 +2021,21 @@ void MainWindow::wireActiveDocumentRelay()
         &ActiveDocumentRelay::terrainSetsUpdated,
         this,
         [this]() { syncTerrainSelector(getState()); });
+    connect(
+        relay,
+        &ActiveDocumentRelay::flexiGridUpdated,
+        _ui->mapWidget,
+        &MapWidget::onFlexiGridUpdated);
+    connect(
+        relay,
+        &ActiveDocumentRelay::entityLayerUpdated,
+        _ui->mapWidget,
+        &MapWidget::onEntityLayerUpdated);
+    connect(
+        relay,
+        &ActiveDocumentRelay::entityLayerUpdated,
+        this,
+        [this]() { syncEntityTypeSelector(getState()); });
     connect(
         _ui->tilesetWidget,
         &TilesetWidget::stampSelected,
@@ -2260,6 +2440,418 @@ void MainWindow::runTerrainEditorDialog()
     }
 }
 
+void MainWindow::syncEntityTypeSelector(const State* state)
+{
+    if (_comboBoxEntityType == nullptr) {
+        return;
+    }
+
+    const QSignalBlocker blocker(_comboBoxEntityType);
+    _comboBoxEntityType->clear();
+    if (state == nullptr) {
+        _comboBoxEntityType->addItem(tr("(No Entities)"));
+        _comboBoxEntityType->setEnabled(false);
+        return;
+    }
+
+    const std::vector<vchar64::EntityType>& types = state->entityTypes();
+    if (types.empty()) {
+        const std::vector<vchar64::EntityType> defaults = vchar64::MakeDefaultEntityTypes();
+        for (const vchar64::EntityType& entry : defaults) {
+            _comboBoxEntityType->addItem(
+                QStringLiteral("%1: %2").arg(static_cast<int>(entry.typeId)).arg(entry.name),
+                static_cast<int>(entry.typeId));
+        }
+        _comboBoxEntityType->setEnabled(true);
+        _ui->mapWidget->setActiveEntityTypeId(defaults.front().typeId);
+        return;
+    }
+
+    const uint8_t current_id = _ui->mapWidget->activeEntityTypeId();
+    int restore_idx = 0;
+    for (size_t i = 0U; i < types.size(); ++i) {
+        const vchar64::EntityType& entry = types[i];
+        _comboBoxEntityType->addItem(
+            QStringLiteral("%1: %2").arg(static_cast<int>(entry.typeId)).arg(entry.name),
+            static_cast<int>(entry.typeId));
+        if (entry.typeId == current_id) {
+            restore_idx = static_cast<int>(i);
+        }
+    }
+    _comboBoxEntityType->setEnabled(true);
+    _comboBoxEntityType->setCurrentIndex(restore_idx);
+    _ui->mapWidget->setActiveEntityTypeId(static_cast<uint8_t>(_comboBoxEntityType->itemData(restore_idx).toInt()));
+}
+
+void MainWindow::runEntityEditorDialog()
+{
+    State* const state = getState();
+    if (state == nullptr) {
+        return;
+    }
+    EntityEditorDialog dialog(state, this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    const bool types_changed = (dialog.entityTypes() != state->entityTypes());
+    const bool layer_changed = (dialog.editedLayer() != state->entityLayer());
+    if (!types_changed && !layer_changed) {
+        return;
+    }
+
+    QUndoStack* const stack = state->getUndoStack();
+    if (types_changed && layer_changed && stack != nullptr) {
+        stack->beginMacro(tr("Edit Entities & Trigger Zones"));
+        state->setEntityTypes(dialog.entityTypes());
+        state->setMapEntityLayer(state->getMapIndex(), dialog.editedLayer());
+        stack->endMacro();
+    } else if (types_changed) {
+        state->setEntityTypes(dialog.entityTypes());
+    } else {
+        state->setMapEntityLayer(state->getMapIndex(), dialog.editedLayer());
+    }
+    syncEntityTypeSelector(state);
+}
+
+void MainWindow::runImportArtStudioDialog()
+{
+    const QString path = QFileDialog::getOpenFileName(
+        this,
+        tr("Import OCP Art Studio Image"),
+        Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Koala),
+        tr("OCP Art Studio (*.art *.ocp);;All files (*)"));
+    if (path.isEmpty()) {
+        return;
+    }
+
+    const vchar64::Result<ArtStudioImageData> parsed = StateImport::loadArtStudio(path);
+    if (!parsed.isOk()) {
+        QMessageBox::warning(this, tr("Import OCP Art Studio"), parsed.errorMessage());
+        return;
+    }
+
+    auto state = std::make_unique<State>();
+    const vchar64::Result<vchar64::ImportReport> imported = StateImport::importArtStudioIntoState(
+        *state, parsed.value());
+    if (!imported.isOk()) {
+        QMessageBox::warning(this, tr("Import OCP Art Studio"), imported.errorMessage());
+        return;
+    }
+
+    const QFileInfo info(path);
+    Preferences::getInstance().setLastDirectory(Preferences::FileDialogKind::Koala, info.absolutePath());
+    State* const raw_state = state.get();
+    adoptDocument(std::move(state));
+    setDocumentPathAndTitle(raw_state, QString(), info.baseName());
+    showMessageOnStatusBar(
+        tr("Imported OCP Art Studio %1 image (%2)")
+            .arg(parsed.value().multicolor ? tr("Advanced Multicolor") : tr("Hi-Res"))
+            .arg(info.fileName()));
+}
+
+void MainWindow::runExportJsonDialog()
+{
+    const State* const state = getState();
+    if (state == nullptr) {
+        return;
+    }
+    const QString suggested = QDir(Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Export))
+                                  .filePath(QStringLiteral("project.json"));
+    const QString path = QFileDialog::getSaveFileName(
+        this, tr("Export JSON"), suggested, tr("JSON files (*.json)"));
+    if (path.isEmpty()) {
+        return;
+    }
+    const vchar64::Result<qint64> res = StateExport::saveJson(*state, path);
+    if (!res.isOk()) {
+        QMessageBox::warning(this, tr("Export JSON"), res.errorMessage());
+        return;
+    }
+    Preferences::getInstance().setLastDirectory(Preferences::FileDialogKind::Export, QFileInfo(path).absolutePath());
+    showMessageOnStatusBar(tr("Exported JSON (%1 bytes)").arg(res.value()));
+}
+
+void MainWindow::runExportKoalaDialog()
+{
+    const State* const state = getState();
+    if (state == nullptr) {
+        return;
+    }
+    const QString suggested = QDir(Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Export))
+                                  .filePath(QStringLiteral("screen.koa"));
+    const QString path = QFileDialog::getSaveFileName(
+        this, tr("Export Koala Painter (.koa)"), suggested, tr("Koala Painter (*.koa *.kla)"));
+    if (path.isEmpty()) {
+        return;
+    }
+    const vchar64::Result<qint64> res = StateExport::saveKoala(*state, path);
+    if (!res.isOk()) {
+        QMessageBox::warning(this, tr("Export Koala Painter"), res.errorMessage());
+        return;
+    }
+    Preferences::getInstance().setLastDirectory(Preferences::FileDialogKind::Export, QFileInfo(path).absolutePath());
+    showMessageOnStatusBar(tr("Exported Koala Painter image (%1 bytes)").arg(res.value()));
+}
+
+void MainWindow::runExportArtStudioDialog(bool advanced_ocp)
+{
+    const State* const state = getState();
+    if (state == nullptr) {
+        return;
+    }
+    const QString ext = advanced_ocp ? QStringLiteral("ocp") : QStringLiteral("art");
+    const QString suggested = QDir(Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Export))
+                                  .filePath(QStringLiteral("screen.%1").arg(ext));
+    const QString filter = advanced_ocp
+        ? tr("Advanced Art Studio (*.ocp)")
+        : tr("OCP Art Studio Hi-Res (*.art)");
+    const QString path = QFileDialog::getSaveFileName(
+        this,
+        advanced_ocp ? tr("Export Advanced Art Studio (.ocp)") : tr("Export OCP Art Studio Hi-Res (.art)"),
+        suggested,
+        filter);
+    if (path.isEmpty()) {
+        return;
+    }
+    const vchar64::Result<qint64> res = StateExport::saveArtStudio(*state, path, advanced_ocp);
+    if (!res.isOk()) {
+        QMessageBox::warning(this, tr("Export OCP Art Studio"), res.errorMessage());
+        return;
+    }
+    Preferences::getInstance().setLastDirectory(Preferences::FileDialogKind::Export, QFileInfo(path).absolutePath());
+    showMessageOnStatusBar(tr("Exported OCP Art Studio image (%1 bytes)").arg(res.value()));
+}
+
+void MainWindow::runExportCTM9Dialog()
+{
+    const State* const state = getState();
+    if (state == nullptr) {
+        return;
+    }
+    const QString suggested = QDir(Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Export))
+                                  .filePath(QStringLiteral("project.ctm"));
+    const QString path = QFileDialog::getSaveFileName(
+        this, tr("Export CharPad Pro CTM9"), suggested, tr("CharPad Project (*.ctm)"));
+    if (path.isEmpty()) {
+        return;
+    }
+    const vchar64::Result<qint64> res = StateExport::saveCTM9(*state, path);
+    if (!res.isOk()) {
+        QMessageBox::warning(this, tr("Export CharPad CTM9"), res.errorMessage());
+        return;
+    }
+    Preferences::getInstance().setLastDirectory(Preferences::FileDialogKind::Export, QFileInfo(path).absolutePath());
+    showMessageOnStatusBar(tr("Exported CharPad Pro CTM9 (%1 bytes)").arg(res.value()));
+}
+
+void MainWindow::runLoadVplPaletteDialog()
+{
+    const QString path = QFileDialog::getOpenFileName(
+        this,
+        tr("Load VICE Palette (.vpl)"),
+        Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Project),
+        tr("VICE Palette (*.vpl);;All files (*)"));
+    if (path.isEmpty()) {
+        return;
+    }
+
+    QString err;
+    if (!Palette::loadVplFile(path, &err)) {
+        QMessageBox::warning(this, tr("Load VICE Palette"), err);
+        return;
+    }
+
+    Preferences::getInstance().setCustomVplPath(path);
+    const std::array<QAction*, Palette::kPaletteCount> actions = {
+        _ui->actionPalette_0,
+        _ui->actionPalette_1,
+        _ui->actionPalette_2,
+        _ui->actionPalette_3,
+        _ui->actionPalette_4,
+        _ui->actionPalette_5,
+    };
+    for (QAction* const action : actions) {
+        const QSignalBlocker blocker(action);
+        action->setChecked(false);
+    }
+
+    _ui->dockWidget_colors->update();
+    _ui->tilesetWidget->update();
+    _ui->charsetWidget->update();
+    _ui->tileEditorWidget->update();
+    _ui->mapWidget->update();
+    showMessageOnStatusBar(tr("Loaded custom VICE palette: %1").arg(QFileInfo(path).fileName()));
+}
+
+void MainWindow::runConfigureExternalCommandDialog()
+{
+    Preferences& prefs = Preferences::getInstance();
+    ExternalCommandConfig cfg;
+    cfg.name = prefs.getExternalCommandName();
+    cfg.commandLine = prefs.getExternalCommandLine();
+    cfg.workingDirectory = prefs.getExternalCommandWorkDir();
+    cfg.saveBeforeRun = prefs.getExternalCommandSaveBefore();
+    cfg.exportBeforeRun = prefs.getExternalCommandExportBefore();
+
+    ExternalCommandsDialog dialog(cfg, this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    const ExternalCommandConfig updated = dialog.commandConfig();
+    prefs.setExternalCommandName(updated.name);
+    prefs.setExternalCommandLine(updated.commandLine);
+    prefs.setExternalCommandWorkDir(updated.workingDirectory);
+    prefs.setExternalCommandSaveBefore(updated.saveBeforeRun);
+    prefs.setExternalCommandExportBefore(updated.exportBeforeRun);
+    showMessageOnStatusBar(tr("Saved external command: %1").arg(updated.name));
+}
+
+void MainWindow::runExternalCommand()
+{
+    Preferences& prefs = Preferences::getInstance();
+    if (prefs.getExternalCommandLine().trimmed().isEmpty()) {
+        runConfigureExternalCommandDialog();
+        if (prefs.getExternalCommandLine().trimmed().isEmpty()) {
+            return;
+        }
+    }
+
+    State* const state = getState();
+    if (state != nullptr && prefs.getExternalCommandSaveBefore() && state->isModified()) {
+        if (!saveDocument(state)) {
+            return;
+        }
+    }
+    if (state != nullptr && prefs.getExternalCommandExportBefore() && !state->getExportedFilename().isEmpty()) {
+        const vchar64::Result<void> export_res = state->export_();
+        if (!export_res.isOk()) {
+            QMessageBox::warning(this, tr("External Command Export Failed"), export_res.errorMessage());
+            return;
+        }
+    }
+
+    const QString project_file = (state != nullptr)
+        ? (!state->getSavedFilename().isEmpty() ? state->getSavedFilename() : state->getLoadedFilename())
+        : QString();
+    const QString export_file = (state != nullptr) ? state->getExportedFilename() : QString();
+#ifdef Q_OS_WIN
+    const QString cli_name = QStringLiteral("vchar64-cli.exe");
+#else
+    const QString cli_name = QStringLiteral("vchar64-cli");
+#endif
+    const QString cli_bin = QDir(QCoreApplication::applicationDirPath()).filePath(cli_name);
+
+    const QString expanded_cmd = ExternalCommandsDialog::expandMacros(
+        prefs.getExternalCommandLine(), project_file, export_file, cli_bin);
+    QString work_dir = ExternalCommandsDialog::expandMacros(
+        prefs.getExternalCommandWorkDir(), project_file, export_file, cli_bin);
+    if (work_dir.trimmed().isEmpty() && !project_file.isEmpty()) {
+        work_dir = QFileInfo(project_file).absolutePath();
+    }
+
+    QProcess proc;
+    if (!work_dir.trimmed().isEmpty()) {
+        proc.setWorkingDirectory(work_dir);
+    }
+    proc.setProcessChannelMode(QProcess::MergedChannels);
+#ifdef Q_OS_WIN
+    proc.start(QStringLiteral("cmd.exe"), { QStringLiteral("/C"), expanded_cmd });
+#else
+    proc.start(QStringLiteral("/bin/sh"), { QStringLiteral("-c"), expanded_cmd });
+#endif
+    if (!proc.waitForStarted(5000)) {
+        QMessageBox::warning(
+            this,
+            tr("External Command Error"),
+            tr("Failed to start command:\n%1\n\n%2").arg(expanded_cmd, proc.errorString()));
+        return;
+    }
+
+    constexpr int kTimeoutMs = 60000;
+    const bool finished = proc.waitForFinished(kTimeoutMs);
+    const QString output = QString::fromLocal8Bit(proc.readAllStandardOutput());
+    const int exit_code = finished ? proc.exitCode() : -1;
+
+    if (!finished) {
+        proc.kill();
+        QMessageBox::warning(
+            this,
+            tr("External Command Timed Out"),
+            tr("Command exceeded 60 seconds and was terminated:\n%1").arg(expanded_cmd));
+        return;
+    }
+
+    const QString summary = tr("%1 finished (exit code %2)").arg(prefs.getExternalCommandName()).arg(exit_code);
+    showMessageOnStatusBar(summary);
+
+    if (exit_code != 0 || !output.trimmed().isEmpty()) {
+        QDialog out_dialog(this);
+        out_dialog.setWindowTitle(summary);
+        out_dialog.resize(640, 360);
+        auto* const out_layout = new QVBoxLayout(&out_dialog);
+        auto* const cmd_label = new QLabel(QStringLiteral("$ ") + expanded_cmd, &out_dialog);
+        cmd_label->setWordWrap(true);
+        out_layout->addWidget(cmd_label);
+        auto* const text_view = new QPlainTextEdit(&out_dialog);
+        text_view->setReadOnly(true);
+        text_view->setPlainText(output.isEmpty() ? tr("(no output)") : output);
+        out_layout->addWidget(text_view, 1);
+        auto* const buttons = new QDialogButtonBox(QDialogButtonBox::Close, &out_dialog);
+        connect(buttons, &QDialogButtonBox::rejected, &out_dialog, &QDialog::reject);
+        out_layout->addWidget(buttons);
+        out_dialog.exec();
+    }
+}
+
+void MainWindow::toggleViceMonitorConnection()
+{
+    ViceMonitorPreview* const vice = ViceMonitorPreview::getInstance();
+    if (vice->isConnected() || vice->isConnecting()) {
+        vice->disconnectPreview();
+        return;
+    }
+
+    Preferences& prefs = Preferences::getInstance();
+    const QString current_endpoint = QStringLiteral("%1:%2")
+                                         .arg(prefs.getViceMonitorHost())
+                                         .arg(prefs.getViceMonitorPort());
+    bool accepted = false;
+    const QString endpoint = QInputDialog::getText(
+        this,
+        tr("Connect to VICE Binary Monitor"),
+        tr("Launch VICE with `-binarymonitor` (default `127.0.0.1:6502`)\nHost:Port:"),
+        QLineEdit::Normal,
+        current_endpoint,
+        &accepted)
+                                 .trimmed();
+    if (!accepted || endpoint.isEmpty()) {
+        return;
+    }
+
+    QString host = endpoint;
+    quint16 port = ViceMonitorPreview::kDefaultPort;
+    const qsizetype colon = endpoint.lastIndexOf(QLatin1Char(':'));
+    if (colon > 0) {
+        bool port_ok = false;
+        const int parsed_port = endpoint.mid(colon + 1).toInt(&port_ok);
+        if (port_ok && parsed_port > 0 && parsed_port <= 65535) {
+            host = endpoint.left(colon).trimmed();
+            port = static_cast<quint16>(parsed_port);
+        }
+    }
+
+    prefs.setViceMonitorHost(host);
+    prefs.setViceMonitorPort(static_cast<int>(port));
+    vice->setActiveState(getState());
+    if (_actionViceMonitorConnection != nullptr) {
+        _actionViceMonitorConnection->setText(tr("Cancel VICE Binary Monitor"));
+    }
+    showMessageOnStatusBar(tr("Connecting to VICE Binary Monitor at %1:%2...").arg(host).arg(port));
+    vice->connectPreview(host, port);
+}
+
 void MainWindow::runSwapPensDialog()
 {
     State* const state = getState();
@@ -2480,8 +3072,8 @@ void MainWindow::setupMapWorkspace()
         }
         const int map_count = state->getMapCount();
         const int active_index = state->getMapIndex();
-        const QSize map_size = state->getMapSize();
         for (int i = 0; i < map_count; ++i) {
+            const QSize map_size = state->getMapSize(i);
             const QString custom_name = state->getMapName(i);
             const QString label = custom_name.isEmpty()
                 ? tr("Map %1 (%2x%3)").arg(i + 1).arg(map_size.width()).arg(map_size.height())
@@ -2610,6 +3202,7 @@ void MainWindow::setupMapWorkspace()
     toolbar->addAction(_actionToggleMapScreenGrid);
     toolbar->addAction(_actionToggleMapMinimap);
     toolbar->addAction(_actionMaterialVision);
+    toolbar->addAction(_actionToggleCrtPreview);
     toolbar->addSeparator();
 
     toolbar->addAction(_ui->actionSelect_Mode);
@@ -2617,6 +3210,7 @@ void MainWindow::setupMapWorkspace()
     toolbar->addAction(_actionRectMode);
     toolbar->addAction(_ui->actionFill_Map);
     toolbar->addAction(_actionTerrainMode);
+    toolbar->addAction(_actionEntityMode);
     toolbar->addAction(_actionTextMode);
     toolbar->addSeparator();
     toolbar->addAction(_actionRandomStamp);
@@ -2632,6 +3226,20 @@ void MainWindow::setupMapWorkspace()
         }
         const int packed = _comboBoxTerrain->itemData(idx).toInt();
         _ui->mapWidget->setActiveTerrain(packed >> 8, static_cast<uint8_t>(packed & 0xFF));
+    });
+
+    _comboBoxEntityType = new QComboBox(toolbar);
+    _comboBoxEntityType->setMinimumWidth(100);
+    _comboBoxEntityType->setMaximumWidth(150);
+    _comboBoxEntityType->setFocusPolicy(Qt::NoFocus);
+    _comboBoxEntityType->setToolTip(tr("Active 8-bit Entity Type for Entity Mode (N)"));
+    toolbar->addWidget(_comboBoxEntityType);
+    connect(_comboBoxEntityType, &QComboBox::currentIndexChanged, this, [this](int idx) {
+        if (idx < 0 || !_comboBoxEntityType->isEnabled()) {
+            return;
+        }
+        _ui->mapWidget->setActiveEntityTypeId(
+            static_cast<uint8_t>(_comboBoxEntityType->itemData(idx).toInt() & 0xFF));
     });
     _ui->actionSelect_Mode->setChecked(true);
     connect(_ui->mapWidget, &MapWidget::modeChangeRequested, this, &MainWindow::setMapMode);
@@ -2993,9 +3601,9 @@ void MainWindow::syncMapTabs()
         _mapTabBar->removeTab(_mapTabBar->count() - 1);
     }
 
-    const QSize map_size = state->getMapSize();
-    const int total_cells = map_size.width() * map_size.height();
     for (int i = 0; i < map_count; ++i) {
+        const QSize map_size = state->getMapSize(i);
+        const int total_cells = map_size.width() * map_size.height();
         const QString custom_name = state->getMapName(i);
         const QString tab_text = custom_name.isEmpty() ? tr("Map %1").arg(i + 1) : custom_name;
         const QString tooltip = custom_name.isEmpty()
@@ -3461,6 +4069,7 @@ void MainWindow::activatePalette(int palette_index)
 
     const int clamped_index = std::clamp(palette_index, 0, Palette::kPaletteCount - 1);
     Palette::setActivePalette(clamped_index);
+    Preferences::getInstance().setCustomVplPath(QString());
 
     for (size_t i = 0U; i < actions.size(); ++i) {
         actions[i]->setChecked(static_cast<int>(i) == clamped_index);
@@ -3513,10 +4122,15 @@ void MainWindow::updateMenus()
         _spinBoxMapY->setEnabled(has_documents);
     }
 
-    const std::array<QAction*, 10> actions = {
+    const std::array<QAction*, 15> actions = {
         _ui->actionExport,
         _ui->actionExportAs,
         _ui->actionExportAsImage,
+        _actionExportJson,
+        _actionExportKoala,
+        _actionExportArtStudioHires,
+        _actionExportArtStudioAdvanced,
+        _actionExportCTM9,
         _ui->actionSave,
         _ui->actionSaveAs,
         _ui->actionClose,
@@ -3526,7 +4140,9 @@ void MainWindow::updateMenus()
         _ui->actionCut,
     };
     for (QAction* action : actions) {
-        action->setEnabled(has_documents);
+        if (action != nullptr) {
+            action->setEnabled(has_documents);
+        }
     }
 
     updatePasteActions();
@@ -3544,6 +4160,7 @@ void MainWindow::updateMenus()
     }
     syncMapTabs();
     syncTerrainSelector(getState());
+    syncEntityTypeSelector(getState());
     updateMapActions();
 }
 
@@ -3610,6 +4227,9 @@ void MainWindow::setMapMode(MapWidget::MapMode mode)
     if (_actionTerrainMode != nullptr) {
         _actionTerrainMode->setChecked(mode == MapWidget::TERRAIN_MODE);
     }
+    if (_actionEntityMode != nullptr) {
+        _actionEntityMode->setChecked(mode == MapWidget::ENTITY_MODE);
+    }
     if (_actionTextMode != nullptr) {
         _actionTextMode->setChecked(mode == MapWidget::TEXT_MODE);
     }
@@ -3673,6 +4293,10 @@ void MainWindow::keyPressEvent(QKeyEvent* event)
             return;
         case Qt::Key_A:
             setMapMode(MapWidget::TERRAIN_MODE);
+            event->accept();
+            return;
+        case Qt::Key_N:
+            setMapMode(MapWidget::ENTITY_MODE);
             event->accept();
             return;
         case Qt::Key_T:
@@ -3760,6 +4384,15 @@ void MainWindow::applySymbolicIcons()
     }
     if (_actionBrushSize2 != nullptr) {
         _actionBrushSize2->setIcon(CreateSymbolicIcon(Glyph::BrushSize2, current_palette));
+    }
+    if (_actionEntityMode != nullptr) {
+        _actionEntityMode->setIcon(CreateSymbolicIcon(Glyph::EntityPin, current_palette));
+    }
+    if (_actionToggleCrtPreview != nullptr) {
+        _actionToggleCrtPreview->setIcon(CreateSymbolicIcon(Glyph::CrtScreen, current_palette));
+    }
+    if (_actionRunExternalCommand != nullptr) {
+        _actionRunExternalCommand->setIcon(CreateSymbolicIcon(Glyph::PlayCommand, current_palette));
     }
 }
 
@@ -4655,6 +5288,7 @@ void MainWindow::onMapSizeUpdated()
 
     syncMapTabs();
     syncTerrainSelector(getState());
+    syncEntityTypeSelector(getState());
     updateMapActions();
 }
 
