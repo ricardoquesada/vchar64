@@ -956,6 +956,7 @@ vchar64::Result<qint64> StateExport::saveVChar64(
         || active_chars > 256
         || !screen_color_maps.empty()
         || ((export_props.features & State::EXPORT_FEATURE_SCREEN_COLORS) != 0U)
+        || (export_props.addresses[4] != 0x4C00U)
         || has_metadata_chunks;
     const uint8_t target_version = needs_v6 ? 6U : 5U;
     const uint8_t map_cell_width = (num_tiles > 256) ? 2U : 1U;

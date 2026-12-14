@@ -1976,9 +1976,6 @@ vchar64::Result<vchar64::ImportReport> StateImport::parseVICESnapshot(
     qint64 vic2_offset = -1;
     qint64 vic2_payload_size = 0;
 
-    *out_charset_address = 0U;
-    *out_screen_ram_address = 0x0400U;
-
     while (module_start_offset < file_size) {
         if (file_size - module_start_offset < static_cast<qint64>(sizeof(VICESnapshotModule))) {
             return vchar64::Result<vchar64::ImportReport>::err(
@@ -2044,44 +2041,34 @@ vchar64::Result<vchar64::ImportReport> StateImport::parseVICESnapshot(
             QStringLiteral("Missing required VICE C64MEM/C128MEM, CIA2, or VIC-II module"));
     }
 
-    // Heap-allocate the 64 KB / 256 KB RAM buffers only when needed so
-    // parseVICESnapshot never places 320 KB on the call stack.
+    // Validate all required module sizes before reading or touching caller output buffers.
     if (c64mem_offset != -1) {
-        if (c64mem_payload_size < static_cast<qint64>(sizeof(VICESnapshotC64Mem))
-            || !device.seek(c64mem_offset)) {
+        if (c64mem_payload_size < static_cast<qint64>(sizeof(VICESnapshotC64Mem))) {
             return vchar64::Result<vchar64::ImportReport>::err(
                 vchar64::ErrorCode::CorruptViceSnapshot,
                 QStringLiteral("Truncated VICE C64MEM module"));
         }
-        auto c64mem = std::make_unique<VICESnapshotC64Mem>();
-        if (!ReadExactBytes(device, c64mem.get(), static_cast<qint64>(sizeof(VICESnapshotC64Mem)))) {
-            return vchar64::Result<vchar64::ImportReport>::err(
-                vchar64::ErrorCode::CorruptViceSnapshot,
-                QStringLiteral("Failed to read VICE C64MEM payload"));
-        }
-        std::memcpy(buffer_64k, c64mem->ram, sizeof(c64mem->ram));
-    } else {
-        if (c128mem_payload_size < static_cast<qint64>(sizeof(VICESnapshotC128Mem))
-            || !device.seek(c128mem_offset)) {
-            return vchar64::Result<vchar64::ImportReport>::err(
-                vchar64::ErrorCode::CorruptViceSnapshot,
-                QStringLiteral("Truncated VICE C128MEM module"));
-        }
-        auto c128mem = std::make_unique<VICESnapshotC128Mem>();
-        if (!ReadExactBytes(device, c128mem.get(), static_cast<qint64>(sizeof(VICESnapshotC128Mem)))) {
-            return vchar64::Result<vchar64::ImportReport>::err(
-                vchar64::ErrorCode::CorruptViceSnapshot,
-                QStringLiteral("Failed to read VICE C128MEM payload"));
-        }
-        std::memcpy(buffer_64k, c128mem->ram, 65536U);
+    } else if (c128mem_payload_size < static_cast<qint64>(sizeof(VICESnapshotC128Mem))) {
+        return vchar64::Result<vchar64::ImportReport>::err(
+            vchar64::ErrorCode::CorruptViceSnapshot,
+            QStringLiteral("Truncated VICE C128MEM module"));
     }
-
-    // CIA2 port A (`ora`, byte 0 of CIA2 payload) controls the active 16 KB
-    // VIC-II bank ($DD00). Require at least the 35-byte v1.0 prefix.
-    if (cia2_payload_size < kMinCia2PayloadSize || !device.seek(cia2_offset)) {
+    if (cia2_payload_size < kMinCia2PayloadSize) {
         return vchar64::Result<vchar64::ImportReport>::err(
             vchar64::ErrorCode::CorruptViceSnapshot,
             QStringLiteral("Truncated VICE CIA2 module"));
+    }
+    if (vic2_payload_size < static_cast<qint64>(sizeof(VICESnapshotVICII))) {
+        return vchar64::Result<vchar64::ImportReport>::err(
+            vchar64::ErrorCode::CorruptViceSnapshot,
+            QStringLiteral("Truncated VICE VIC-II module"));
+    }
+
+    // Read small CIA2 and VIC-II payloads first before heap-allocating 64 KB / 256 KB RAM.
+    if (!device.seek(cia2_offset)) {
+        return vchar64::Result<vchar64::ImportReport>::err(
+            vchar64::ErrorCode::CorruptViceSnapshot,
+            QStringLiteral("Failed to seek to VICE CIA2 module"));
     }
     VICESnapshotCIA2 cia2 { };
     const qint64 cia2_bytes_to_read = std::min<qint64>(
@@ -2092,13 +2079,11 @@ vchar64::Result<vchar64::ImportReport> StateImport::parseVICESnapshot(
             vchar64::ErrorCode::CorruptViceSnapshot,
             QStringLiteral("Failed to read VICE CIA2 payload"));
     }
-    const uint16_t bank_addr = static_cast<uint16_t>((3U - (cia2.ora & 0x03U)) * 16384U);
 
-    if (vic2_payload_size < static_cast<qint64>(sizeof(VICESnapshotVICII))
-        || !device.seek(vic2_offset)) {
+    if (!device.seek(vic2_offset)) {
         return vchar64::Result<vchar64::ImportReport>::err(
             vchar64::ErrorCode::CorruptViceSnapshot,
-            QStringLiteral("Truncated VICE VIC-II module"));
+            QStringLiteral("Failed to seek to VICE VIC-II module"));
     }
     VICESnapshotVICII vic2 { };
     if (!ReadExactBytes(device, &vic2, static_cast<qint64>(sizeof(VICESnapshotVICII)))) {
@@ -2106,6 +2091,42 @@ vchar64::Result<vchar64::ImportReport> StateImport::parseVICESnapshot(
             vchar64::ErrorCode::CorruptViceSnapshot,
             QStringLiteral("Failed to read VICE VIC-II payload"));
     }
+
+    // Stage 64 KB RAM into a heap struct so caller buffers stay untouched on read failure.
+    std::unique_ptr<VICESnapshotC64Mem> c64mem;
+    std::unique_ptr<VICESnapshotC128Mem> c128mem;
+    const uint8_t* staged_ram = nullptr;
+    if (c64mem_offset != -1) {
+        if (!device.seek(c64mem_offset)) {
+            return vchar64::Result<vchar64::ImportReport>::err(
+                vchar64::ErrorCode::CorruptViceSnapshot,
+                QStringLiteral("Failed to seek to VICE C64MEM module"));
+        }
+        c64mem = std::make_unique<VICESnapshotC64Mem>();
+        if (!ReadExactBytes(device, c64mem.get(), static_cast<qint64>(sizeof(VICESnapshotC64Mem)))) {
+            return vchar64::Result<vchar64::ImportReport>::err(
+                vchar64::ErrorCode::CorruptViceSnapshot,
+                QStringLiteral("Failed to read VICE C64MEM payload"));
+        }
+        staged_ram = c64mem->ram;
+    } else {
+        if (!device.seek(c128mem_offset)) {
+            return vchar64::Result<vchar64::ImportReport>::err(
+                vchar64::ErrorCode::CorruptViceSnapshot,
+                QStringLiteral("Failed to seek to VICE C128MEM module"));
+        }
+        c128mem = std::make_unique<VICESnapshotC128Mem>();
+        if (!ReadExactBytes(device, c128mem.get(), static_cast<qint64>(sizeof(VICESnapshotC128Mem)))) {
+            return vchar64::Result<vchar64::ImportReport>::err(
+                vchar64::ErrorCode::CorruptViceSnapshot,
+                QStringLiteral("Failed to read VICE C128MEM payload"));
+        }
+        staged_ram = c128mem->ram;
+    }
+
+    // All required modules read cleanly: commit all caller output buffers atomically.
+    std::memcpy(buffer_64k, staged_ram, 65536U);
+    const uint16_t bank_addr = static_cast<uint16_t>((3U - (cia2.ora & 0x03U)) * 16384U);
 
     if (std::memcmp(kSeuckSignature, &buffer_64k[0x3FDC], sizeof(kSeuckSignature) - 1U) == 0) {
         *out_charset_address = 0xF800U;

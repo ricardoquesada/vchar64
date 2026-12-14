@@ -462,6 +462,7 @@ private slots:
     void testVChar64V6PerCharDefAndMetadataChunksValidationAndRejection();
     void testCtm4AndCtm5MultiCharColorMode2PerCharDef();
     void testPreAllocationEofGuardsRejectHugeTruncatedHeaders();
+    void testParseViceSnapshotTruncatedSecondModuleLeavesOutputsUnchanged();
 };
 
 void StateImportTest::initTestCase()
@@ -4525,6 +4526,73 @@ void StateImportTest::testPreAllocationEofGuardsRejectHugeTruncatedHeaders()
         QVERIFY(!res.isOk());
         QCOMPARE(res.error().code, vchar64::ErrorCode::FileReadFailed);
     }
+}
+
+void StateImportTest::testParseViceSnapshotTruncatedSecondModuleLeavesOutputsUnchanged()
+{
+    StateImport::VICESnapshotHeader hdr { };
+    std::memcpy(hdr.id, "VICE Snapshot File\032", sizeof(hdr.id));
+    hdr.major = 1U;
+    hdr.minor = 1U;
+    std::memcpy(hdr.machine, "C64", 3);
+
+    QByteArray snap;
+    snap.append(reinterpret_cast<const char*>(&hdr), static_cast<qsizetype>(sizeof(hdr)));
+
+    // 1. Valid C64MEM module filled with 0x55 so any premature write would be detectable.
+    {
+        StateImport::VICESnapshotModule mod { };
+        std::strncpy(mod.moduleName, "C64MEM", sizeof(mod.moduleName) - 1U);
+        const size_t payload_bytes = sizeof(StateImport::VICESnapshotC64Mem);
+        mod.length = qToLittleEndian<quint32>(static_cast<quint32>(sizeof(mod) + payload_bytes));
+        snap.append(reinterpret_cast<const char*>(&mod), static_cast<qsizetype>(sizeof(mod)));
+        snap.append(static_cast<qsizetype>(payload_bytes), '\x55');
+    }
+
+    // 2. Valid CIA2 module followed by a truncated VIC-II module (too small).
+    {
+        StateImport::VICESnapshotModule mod { };
+        std::strncpy(mod.moduleName, "CIA2", sizeof(mod.moduleName) - 1U);
+        const size_t payload_bytes = sizeof(StateImport::VICESnapshotCIA2);
+        mod.length = qToLittleEndian<quint32>(static_cast<quint32>(sizeof(mod) + payload_bytes));
+        snap.append(reinterpret_cast<const char*>(&mod), static_cast<qsizetype>(sizeof(mod)));
+        snap.append(static_cast<qsizetype>(payload_bytes), '\x03');
+    }
+    {
+        StateImport::VICESnapshotModule mod { };
+        std::strncpy(mod.moduleName, "VIC-II", sizeof(mod.moduleName) - 1U);
+        constexpr size_t kTruncatedPayload = 16U;
+        mod.length = qToLittleEndian<quint32>(static_cast<quint32>(sizeof(mod) + kTruncatedPayload));
+        snap.append(reinterpret_cast<const char*>(&mod), static_cast<qsizetype>(sizeof(mod)));
+        snap.append(static_cast<qsizetype>(kTruncatedPayload), '\x11');
+    }
+
+    auto ram64k = std::make_unique<std::array<uint8_t, 65536>>();
+    ram64k->fill(0xAAU);
+    std::array<uint8_t, 1024> color_ram { };
+    color_ram.fill(0x0CU);
+    std::array<uint8_t, 64> vic_regs { };
+    vic_regs.fill(0x77U);
+    uint16_t charset_addr = 0x2000U;
+    uint16_t screen_addr = 0x0400U;
+
+    QBuffer buf(&snap);
+    const auto res = StateImport::parseVICESnapshot(
+        buf,
+        ram64k->data(),
+        &charset_addr,
+        &screen_addr,
+        color_ram.data(),
+        vic_regs.data());
+    QVERIFY(!res.isOk());
+    QCOMPARE(res.error().code, vchar64::ErrorCode::CorruptViceSnapshot);
+
+    // Every caller output buffer/value must remain untouched on failure.
+    QCOMPARE(charset_addr, uint16_t { 0x2000U });
+    QCOMPARE(screen_addr, uint16_t { 0x0400U });
+    QVERIFY(std::all_of(ram64k->begin(), ram64k->end(), [](uint8_t b) { return b == 0xAAU; }));
+    QVERIFY(std::all_of(color_ram.begin(), color_ram.end(), [](uint8_t b) { return b == 0x0CU; }));
+    QVERIFY(std::all_of(vic_regs.begin(), vic_regs.end(), [](uint8_t b) { return b == 0x77U; }));
 }
 
 QTEST_GUILESS_MAIN(StateImportTest)

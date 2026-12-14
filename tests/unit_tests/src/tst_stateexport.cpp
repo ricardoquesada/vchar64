@@ -110,6 +110,7 @@ private slots:
     void test32x32ArbitraryV6SaveAndTilesExportRawAsmC();
     void testSaveVChar64V6PerCharDefAndMetadataRoundTripAndV5Compat();
     void testExportPerCharDefColorsMaterialsTileTagsAndNamedTileComments();
+    void testSaveVChar64PromotesToV6ForCustomAddresses4();
 };
 
 void TestStateExport::initTestCase()
@@ -2407,6 +2408,30 @@ void TestStateExport::testExportPerCharDefColorsMaterialsTileTagsAndNamedTileCom
         QCOMPARE(static_cast<uint8_t>(rawScr[0]), uint8_t { 0x24U });
         QCOMPARE(static_cast<uint8_t>(rawScr[299]), uint8_t { 0xD8U });
     }
+}
+
+void TestStateExport::testSaveVChar64PromotesToV6ForCustomAddresses4()
+{
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    State src;
+    State::ExportProperties ep = src.exportProperties();
+    ep.addresses[4] = 0x6000U;
+    src.setExportPropertiesDirect(ep);
+
+    const QString path = temp_dir.filePath(QStringLiteral("custom_addr4.vchar64proj"));
+    const auto save_res = StateExport::saveVChar64(src, path);
+    QVERIFY2(save_res.isOk(), qPrintable(save_res.isOk() ? QString() : save_res.error().detail));
+
+    const QByteArray raw = ReadWholeFile(path);
+    QVERIFY(raw.size() >= 6);
+    QCOMPARE(static_cast<uint8_t>(raw[5]), uint8_t { 6U });
+
+    State dst;
+    const auto load_res = StateImport::loadVChar64(dst, path);
+    QVERIFY2(load_res.isOk(), qPrintable(load_res.isOk() ? QString() : load_res.error().detail));
+    QCOMPARE(dst.exportProperties().addresses[4], uint16_t { 0x6000U });
 }
 
 QTEST_GUILESS_MAIN(TestStateExport)
