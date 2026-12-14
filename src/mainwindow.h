@@ -44,6 +44,7 @@ limitations under the License.
 
 QT_BEGIN_NAMESPACE
 class QUndoView;
+class QComboBox;
 class QLabel;
 class QLineEdit;
 class QMenu;
@@ -188,6 +189,14 @@ protected:
     void setupTilesetDock();
     void syncCharsetMetadataControls(const State* state);
     void syncTilesetMetadataControls(const State* state);
+    void syncTerrainSelector(const State* state);
+    void setMaterialVisionEnabled(bool enabled);
+    void runMaterialPaletteDialog();
+    void runTerrainEditorDialog();
+    void runSwapPensDialog();
+    void findCurrentTileInMap();
+    void findCurrentCharUsage();
+    void selectSameTileInMap();
     void setupTileEditorDock();
     void setupMapWorkspace();
     /** @brief Rebuilds `View -> Layouts` with built-in presets and user-saved layouts. */
@@ -411,8 +420,32 @@ private:
     QLabel* _dropOverlay = nullptr;
     QAction* _actionPasteTileRefsOnly = nullptr;
     QAction* _actionTextMode = nullptr;
+    QAction* _actionRectMode = nullptr;
+    QAction* _actionTerrainMode = nullptr;
+    QAction* _actionRandomStamp = nullptr;
+    QAction* _actionMaterialVision = nullptr;
+    QAction* _actionPixelFillMode = nullptr;
+    QAction* _actionBrushSize2 = nullptr;
+    QAction* _actionReflectH = nullptr;
+    QAction* _actionReflectV = nullptr;
+    QAction* _actionSwapPens = nullptr;
+    QAction* _actionInsertCharSlot = nullptr;
+    QAction* _actionDeleteCharSlot = nullptr;
+    QAction* _actionMapFlipH = nullptr;
+    QAction* _actionMapFlipV = nullptr;
+    QAction* _actionMapScrollLeft = nullptr;
+    QAction* _actionMapScrollRight = nullptr;
+    QAction* _actionMapScrollUp = nullptr;
+    QAction* _actionMapScrollDown = nullptr;
+    QAction* _actionMapCrop = nullptr;
+    QAction* _actionSelectSameTile = nullptr;
+    QAction* _actionFindTileInMap = nullptr;
+    QAction* _actionFindCharUsage = nullptr;
+    QAction* _actionEditTerrainSets = nullptr;
+    QAction* _actionEditMaterials = nullptr;
     QAction* _actionToggleMapScreenGrid = nullptr;
     QAction* _actionToggleMapMinimap = nullptr;
+    QComboBox* _comboBoxTerrain = nullptr;
     QAction* _actionRenameMap = nullptr;
     QAction* _actionIncrementalFillMap = nullptr;
     QAction* _actionInsertMapRow = nullptr;

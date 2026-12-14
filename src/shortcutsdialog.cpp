@@ -157,19 +157,26 @@ void ShortcutsDialog::populateShortcuts()
         tr("V / %1").arg(NativeShortcut(QStringLiteral("Ctrl+R"))));
     AddShortcutRow(
         map_editing,
-        tr("Paint Mode"),
+        tr("Paint Mode (Single or Multi-Tile Stamp)"),
         tr("B / %1").arg(NativeShortcut(QStringLiteral("Ctrl+B"))));
+    AddShortcutRow(map_editing, tr("Rectangle Shape Mode (Shift = Outline)"), tr("R"));
     AddShortcutRow(
         map_editing,
-        tr("Fill Mode"),
+        tr("Fill Mode (Supports Multi-Tile & Random Stamps)"),
         tr("G / %1").arg(NativeShortcut(QStringLiteral("Ctrl+F"))));
+    AddShortcutRow(map_editing, tr("Terrain / Autotile Brush (RMB = Erase)"), tr("A"));
     AddShortcutRow(
         map_editing,
         tr("Text Mode"),
         tr("T / %1").arg(NativeShortcut(QStringLiteral("Ctrl+Shift+T"))));
-    AddShortcutRow(map_editing, tr("Exit Text Mode / Clear Selection"), tr("Esc"));
+    AddShortcutRow(map_editing, tr("Toggle Material Vision Overlay"), tr("M"));
+    AddShortcutRow(map_editing, tr("Select Same Tile Across Map"), tr("S"));
+    AddShortcutRow(map_editing, tr("Exit Text Mode / Clear Selection or Highlights"), tr("Esc"));
     AddShortcutRow(map_editing, tr("Select Word (Text Mode)"), tr("Double-click"));
-    AddShortcutRow(map_editing, tr("Eyedropper (Pick Tile & Color)"), tr("Right-click"));
+    AddShortcutRow(map_editing, tr("Eyedropper / Capture Multi-Tile Stamp"), tr("Right-click / Right-drag"));
+    AddShortcutRow(map_editing, tr("Draw Straight Tile Line (Paint Mode)"), tr("Shift + Click"));
+    AddShortcutRow(map_editing, tr("Store Stamp Memory (Slots 1–9)"), tr("%1 + Alt + 1..9").arg(PrimaryModifierLabel()));
+    AddShortcutRow(map_editing, tr("Recall Stamp Memory (Slots 1–9)"), tr("1..9"));
     AddShortcutRow(map_editing, tr("Extend Selection (Select / Text Mode)"), tr("Shift + Click / Shift + Arrow keys"));
     AddShortcutRow(map_editing, tr("Stamp Active Tile (Select / Paint Mode)"), tr("Space"));
     AddShortcutRow(map_editing, tr("Enter Tile Index (Select / Text Mode)"), tr("Alt + Digits"));
@@ -179,6 +186,7 @@ void ShortcutsDialog::populateShortcuts()
     // Tile Inspector & Transforms.
     QTreeWidgetItem* const tile_inspector = AddCategoryItem(_treeWidget, tr("Tile Inspector & Transforms"));
     AddShortcutRow(tile_inspector, tr("Paint / Erase Pixel"), tr("Left-click / Right-click"));
+    AddShortcutRow(tile_inspector, tr("Reference-Corrected Swap Char / Tile"), tr("%1 + Click (Charset / Tileset)").arg(PrimaryModifierLabel()));
     AddShortcutRow(tile_inspector, tr("Move Cursor / Toggle Pixel"), tr("Arrow keys / Space"));
     AddShortcutRow(tile_inspector, tr("Next Tile"), NativeShortcut(QStringLiteral("Ctrl+Right")));
     AddShortcutRow(tile_inspector, tr("Previous Tile"), NativeShortcut(QStringLiteral("Ctrl+Left")));

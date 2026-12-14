@@ -205,6 +205,55 @@ void DrawGlyph(QPainter& painter, Glyph glyph, const QColor& color)
         painter.drawRect(QRectF(13.5, 13.5, 6.5, 6.5));
         break;
     }
+    case Glyph::RectShape: {
+        QColor fill = color;
+        fill.setAlpha(65);
+        painter.setBrush(fill);
+        painter.drawRect(QRectF(4, 5.5, 16, 13));
+        break;
+    }
+    case Glyph::TerrainBrush: {
+        painter.drawRect(QRectF(3.5, 12.5, 6, 6.5));
+        painter.drawRect(QRectF(9.5, 9, 6, 10));
+        QColor fill = color;
+        fill.setAlpha(90);
+        painter.setBrush(fill);
+        painter.drawRect(QRectF(15.5, 5.5, 5, 13.5));
+        break;
+    }
+    case Glyph::RandomDice: {
+        painter.drawRoundedRect(QRectF(4, 4, 16, 16), 2.5, 2.5);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(color);
+        painter.drawEllipse(QPointF(8.5, 8.5), 1.4, 1.4);
+        painter.drawEllipse(QPointF(15.5, 8.5), 1.4, 1.4);
+        painter.drawEllipse(QPointF(12.0, 12.0), 1.4, 1.4);
+        painter.drawEllipse(QPointF(8.5, 15.5), 1.4, 1.4);
+        painter.drawEllipse(QPointF(15.5, 15.5), 1.4, 1.4);
+        break;
+    }
+    case Glyph::MaterialVision: {
+        QPainterPath eye;
+        eye.moveTo(2.5, 12);
+        eye.quadTo(12, 4.5, 21.5, 12);
+        eye.quadTo(12, 19.5, 2.5, 12);
+        painter.drawPath(eye);
+        QColor fill = color;
+        fill.setAlpha(85);
+        painter.setBrush(fill);
+        painter.drawEllipse(QPointF(12, 12), 3.3, 3.3);
+        break;
+    }
+    case Glyph::BrushSize2: {
+        QColor fill = color;
+        fill.setAlpha(95);
+        painter.setBrush(fill);
+        painter.drawRect(QRectF(5, 5, 6.5, 6.5));
+        painter.drawRect(QRectF(12.5, 5, 6.5, 6.5));
+        painter.drawRect(QRectF(5, 12.5, 6.5, 6.5));
+        painter.drawRect(QRectF(12.5, 12.5, 6.5, 6.5));
+        break;
+    }
     }
 }
 

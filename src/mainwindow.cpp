@@ -47,6 +47,7 @@ limitations under the License.
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QColor>
+#include <QComboBox>
 #include <QDateTime>
 #include <QDebug>
 #include <QDesktopServices>
@@ -117,6 +118,7 @@ limitations under the License.
 #include "importvicedialog.h"
 #include "mappropertiesdialog.h"
 #include "mapwidget.h"
+#include "materialpalettedialog.h"
 #include "optimizedialog.h"
 #include "palette.h"
 #include "palettewidget.h"
@@ -127,6 +129,8 @@ limitations under the License.
 #include "serverpreview.h"
 #include "shortcutsdialog.h"
 #include "state.h"
+#include "swappensdialog.h"
+#include "terraineditordialog.h"
 #include "tilepropertiesdialog.h"
 #include "tilesetwidget.h"
 #include "ui/activedocumentrelay.h"
@@ -1552,6 +1556,160 @@ void MainWindow::createActions()
         }
     });
 
+    // Tier 1: Map shape, terrain, random stamp, transforms, find usage, and Material Vision.
+    _actionRectMode = new QAction(tr("Rectangle"), this);
+    _actionRectMode->setCheckable(true);
+    _actionRectMode->setToolTip(tr("Draw filled rectangle (hold Shift for hollow outline) (R)"));
+    connect(_actionRectMode, &QAction::triggered, this, [this]() {
+        setMapMode(MapWidget::RECT_MODE);
+    });
+
+    _actionTerrainMode = new QAction(tr("Terrain"), this);
+    _actionTerrainMode->setCheckable(true);
+    _actionTerrainMode->setToolTip(tr("Terrain / Autotile Brush (A) — Right-click erases"));
+    connect(_actionTerrainMode, &QAction::triggered, this, [this]() {
+        setMapMode(MapWidget::TERRAIN_MODE);
+    });
+
+    _actionRandomStamp = new QAction(tr("Random"), this);
+    _actionRandomStamp->setCheckable(true);
+    _actionRandomStamp->setToolTip(tr("Pick a random tile from the active multi-tile stamp while painting/filling"));
+    connect(_actionRandomStamp, &QAction::toggled, this, [this](bool checked) {
+        _ui->mapWidget->setRandomStampMode(checked);
+    });
+
+    _actionMaterialVision = new QAction(tr("Material Vision"), this);
+    _actionMaterialVision->setCheckable(true);
+    _actionMaterialVision->setToolTip(tr("Overlay 4-bit character collision materials across Map, Tileset, and Charset (M)"));
+    connect(_actionMaterialVision, &QAction::toggled, this, &MainWindow::setMaterialVisionEnabled);
+    _ui->menuView->insertAction(_ui->actionReset_Layout, _actionMaterialVision);
+
+    _ui->menuMap->addSeparator();
+    _actionMapFlipH = _ui->menuMap->addAction(tr("Flip Horizontally"));
+    connect(_actionMapFlipH, &QAction::triggered, this, [this]() {
+        if (State* const state = getState()) {
+            const QRect sel = _ui->mapWidget->selectedCellRect();
+            const QRect region = (sel.width() > 1 || sel.height() > 1) ? sel : QRect();
+            state->mapFlipHorizontally(region);
+        }
+    });
+    _actionMapFlipV = _ui->menuMap->addAction(tr("Flip Vertically"));
+    connect(_actionMapFlipV, &QAction::triggered, this, [this]() {
+        if (State* const state = getState()) {
+            const QRect sel = _ui->mapWidget->selectedCellRect();
+            const QRect region = (sel.width() > 1 || sel.height() > 1) ? sel : QRect();
+            state->mapFlipVertically(region);
+        }
+    });
+    _actionMapScrollLeft = _ui->menuMap->addAction(tr("Scroll Left"));
+    connect(_actionMapScrollLeft, &QAction::triggered, this, [this]() {
+        if (State* const state = getState()) {
+            const QRect sel = _ui->mapWidget->selectedCellRect();
+            const QRect region = (sel.width() > 1 || sel.height() > 1) ? sel : QRect();
+            state->mapScroll(region, -1, 0);
+        }
+    });
+    _actionMapScrollRight = _ui->menuMap->addAction(tr("Scroll Right"));
+    connect(_actionMapScrollRight, &QAction::triggered, this, [this]() {
+        if (State* const state = getState()) {
+            const QRect sel = _ui->mapWidget->selectedCellRect();
+            const QRect region = (sel.width() > 1 || sel.height() > 1) ? sel : QRect();
+            state->mapScroll(region, +1, 0);
+        }
+    });
+    _actionMapScrollUp = _ui->menuMap->addAction(tr("Scroll Up"));
+    connect(_actionMapScrollUp, &QAction::triggered, this, [this]() {
+        if (State* const state = getState()) {
+            const QRect sel = _ui->mapWidget->selectedCellRect();
+            const QRect region = (sel.width() > 1 || sel.height() > 1) ? sel : QRect();
+            state->mapScroll(region, 0, -1);
+        }
+    });
+    _actionMapScrollDown = _ui->menuMap->addAction(tr("Scroll Down"));
+    connect(_actionMapScrollDown, &QAction::triggered, this, [this]() {
+        if (State* const state = getState()) {
+            const QRect sel = _ui->mapWidget->selectedCellRect();
+            const QRect region = (sel.width() > 1 || sel.height() > 1) ? sel : QRect();
+            state->mapScroll(region, 0, +1);
+        }
+    });
+    _actionMapCrop = _ui->menuMap->addAction(tr("Crop to Selection"));
+    connect(_actionMapCrop, &QAction::triggered, this, [this]() {
+        if (State* const state = getState()) {
+            state->mapCrop(_ui->mapWidget->selectedCellRect());
+        }
+    });
+
+    _ui->menuMap->addSeparator();
+    _actionSelectSameTile = _ui->menuMap->addAction(tr("Select Same Tile"));
+    connect(_actionSelectSameTile, &QAction::triggered, this, &MainWindow::selectSameTileInMap);
+    _actionFindTileInMap = _ui->menuMap->addAction(tr("Find Current Tile in Map"));
+    connect(_actionFindTileInMap, &QAction::triggered, this, &MainWindow::findCurrentTileInMap);
+    _actionFindCharUsage = _ui->menuMap->addAction(tr("Find Current Char in Tileset && Map"));
+    connect(_actionFindCharUsage, &QAction::triggered, this, &MainWindow::findCurrentCharUsage);
+    _ui->menuMap->addSeparator();
+    _actionEditTerrainSets = _ui->menuMap->addAction(tr("Edit Terrain Sets..."));
+    connect(_actionEditTerrainSets, &QAction::triggered, this, &MainWindow::runTerrainEditorDialog);
+
+    // Tile inspector pixel tools and charset slot actions.
+    _actionPixelFillMode = new QAction(tr("Flood Fill"), this);
+    _actionPixelFillMode->setCheckable(true);
+    _actionPixelFillMode->setToolTip(tr("4-connected pixel flood fill in Tile Inspector"));
+    connect(_actionPixelFillMode, &QAction::toggled, this, [this](bool checked) {
+        BigCharWidget* const editor = getBigcharWidget();
+        if (editor == nullptr) {
+            return;
+        }
+        if (checked) {
+            editor->setEditMode(BigCharWidget::PIXEL_FILL_MODE);
+        } else if (editor->editMode() == BigCharWidget::PIXEL_FILL_MODE) {
+            editor->setEditMode(BigCharWidget::PIXEL_PAINT_MODE);
+        }
+        syncEditModeAction(getState());
+    });
+
+    _actionBrushSize2 = new QAction(tr("2x2 Brush"), this);
+    _actionBrushSize2->setCheckable(true);
+    _actionBrushSize2->setToolTip(tr("Toggle 2x2 pixel brush in Tile Inspector"));
+    connect(_actionBrushSize2, &QAction::toggled, this, [this](bool checked) {
+        if (BigCharWidget* const editor = getBigcharWidget()) {
+            editor->setBrushSize(checked ? 2 : 1);
+        }
+    });
+
+    _ui->menuTile->addSeparator();
+    _actionReflectH = _ui->menuTile->addAction(tr("Reflect Horizontally"));
+    connect(_actionReflectH, &QAction::triggered, this, [this]() {
+        if (State* const state = getState()) {
+            state->tileReflectHorizontally(state->getTileIndex());
+        }
+    });
+    _actionReflectV = _ui->menuTile->addAction(tr("Reflect Vertically"));
+    connect(_actionReflectV, &QAction::triggered, this, [this]() {
+        if (State* const state = getState()) {
+            state->tileReflectVertically(state->getTileIndex());
+        }
+    });
+    _actionSwapPens = _ui->menuTile->addAction(tr("Swap Pens..."));
+    connect(_actionSwapPens, &QAction::triggered, this, &MainWindow::runSwapPensDialog);
+    _ui->menuTile->addSeparator();
+    _actionInsertCharSlot = _ui->menuTile->addAction(tr("Insert Char Slot"));
+    connect(_actionInsertCharSlot, &QAction::triggered, this, [this]() {
+        if (State* const state = getState()) {
+            state->charInsertAt(state->getCharIndex());
+        }
+    });
+    _actionDeleteCharSlot = _ui->menuTile->addAction(tr("Delete Char Slot"));
+    connect(_actionDeleteCharSlot, &QAction::triggered, this, [this]() {
+        if (State* const state = getState()) {
+            state->charDeleteAt(state->getCharIndex());
+        }
+    });
+
+    _ui->menuColors->addSeparator();
+    _actionEditMaterials = _ui->menuColors->addAction(tr("Edit Material Definitions..."));
+    connect(_actionEditMaterials, &QAction::triggered, this, &MainWindow::runMaterialPaletteDialog);
+
     applySymbolicIcons();
 
     connect(_ui->actionImportImage, &QAction::triggered, this, [this]() {
@@ -1658,6 +1816,51 @@ void MainWindow::wireActiveDocumentRelay()
         _ui->charsetWidget,
         &CharsetWidget::onTilePropertiesUpdated);
     connect(relay, &ActiveDocumentRelay::tileCompositionUpdated, this, &MainWindow::onTileCompositionUpdated);
+    connect(
+        relay,
+        &ActiveDocumentRelay::charMaterialUpdated,
+        _ui->mapWidget,
+        &MapWidget::onCharMaterialUpdated);
+    connect(
+        relay,
+        &ActiveDocumentRelay::charMaterialUpdated,
+        _ui->charsetWidget,
+        &CharsetWidget::onCharMaterialUpdated);
+    connect(
+        relay,
+        &ActiveDocumentRelay::charMaterialUpdated,
+        _ui->tilesetWidget,
+        &TilesetWidget::onCharMaterialUpdated);
+    connect(
+        relay,
+        &ActiveDocumentRelay::materialPaletteUpdated,
+        _ui->mapWidget,
+        &MapWidget::onMaterialPaletteUpdated);
+    connect(
+        relay,
+        &ActiveDocumentRelay::materialPaletteUpdated,
+        _ui->charsetWidget,
+        &CharsetWidget::onMaterialPaletteUpdated);
+    connect(
+        relay,
+        &ActiveDocumentRelay::materialPaletteUpdated,
+        _ui->tilesetWidget,
+        &TilesetWidget::onMaterialPaletteUpdated);
+    connect(
+        relay,
+        &ActiveDocumentRelay::materialPaletteUpdated,
+        this,
+        [this]() { syncCharsetMetadataControls(getState()); });
+    connect(
+        relay,
+        &ActiveDocumentRelay::terrainSetsUpdated,
+        this,
+        [this]() { syncTerrainSelector(getState()); });
+    connect(
+        _ui->tilesetWidget,
+        &TilesetWidget::stampSelected,
+        _ui->mapWidget,
+        &MapWidget::setActiveStamp);
     connect(
         relay,
         &ActiveDocumentRelay::tileCompositionUpdated,
@@ -1882,6 +2085,13 @@ void MainWindow::setupCharsetDock()
         this,
         &MainWindow::onCharMaterialSpinBoxChanged);
 
+    auto* edit_mat_btn = new QToolButton(toolbar);
+    edit_mat_btn->setText(QStringLiteral("..."));
+    edit_mat_btn->setToolTip(tr("Edit Material Names & Colors (0–15)"));
+    edit_mat_btn->setAutoRaise(true);
+    toolbar->addWidget(edit_mat_btn);
+    connect(edit_mat_btn, &QToolButton::clicked, this, &MainWindow::runMaterialPaletteDialog);
+
     AddExpandingToolbarSpacer(toolbar, toolbar);
 
     new ScrollAreaZoomController(_ui->charsetWidget, _ui->charsetWidget);
@@ -1960,7 +2170,187 @@ void MainWindow::syncCharsetMetadataControls(const State* state)
     }
 
     _spinBoxCharMaterial->setEnabled(true);
-    _spinBoxCharMaterial->setValue(static_cast<int>(state->getCharMaterial(state->getCharIndex())));
+    const uint8_t mat_id = state->getCharMaterial(state->getCharIndex());
+    _spinBoxCharMaterial->setValue(static_cast<int>(mat_id));
+    const QString mat_name = state->materialPalette().nameForId(mat_id);
+    _spinBoxCharMaterial->setToolTip(
+        mat_name.isEmpty()
+            ? tr("Character material / collision ID (0–15)")
+            : tr("Character material: %1 (%2)").arg(static_cast<int>(mat_id)).arg(mat_name));
+}
+
+void MainWindow::syncTerrainSelector(const State* state)
+{
+    if (_comboBoxTerrain == nullptr) {
+        return;
+    }
+
+    const QSignalBlocker blocker(_comboBoxTerrain);
+    _comboBoxTerrain->clear();
+    if (state == nullptr || !state->hasTerrainSets()) {
+        _comboBoxTerrain->addItem(tr("(No Terrains)"));
+        _comboBoxTerrain->setEnabled(false);
+        return;
+    }
+
+    const std::vector<vchar64::TerrainSet>& sets = state->terrainSets();
+    int restore_index = -1;
+    const int cur_set = _ui->mapWidget->activeTerrainSetIndex();
+    const uint8_t cur_tid = _ui->mapWidget->activeTerrainId();
+
+    for (size_t s = 0U; s < sets.size(); ++s) {
+        const vchar64::TerrainSet& set = sets[s];
+        for (size_t t = 0U; t < set.terrains.size(); ++t) {
+            const uint8_t tid = static_cast<uint8_t>(t + 1U);
+            const QString label = QStringLiteral("%1: %2").arg(set.name, set.terrains[t].name);
+            const int packed = (static_cast<int>(s) << 8) | static_cast<int>(tid);
+            _comboBoxTerrain->addItem(label, packed);
+            if (static_cast<int>(s) == cur_set && tid == cur_tid) {
+                restore_index = _comboBoxTerrain->count() - 1;
+            }
+        }
+    }
+
+    if (_comboBoxTerrain->count() == 0) {
+        _comboBoxTerrain->addItem(tr("(Empty Set)"));
+        _comboBoxTerrain->setEnabled(false);
+        return;
+    }
+
+    _comboBoxTerrain->setEnabled(true);
+    const int chosen = (restore_index >= 0) ? restore_index : 0;
+    _comboBoxTerrain->setCurrentIndex(chosen);
+    const int packed = _comboBoxTerrain->itemData(chosen).toInt();
+    _ui->mapWidget->setActiveTerrain(packed >> 8, static_cast<uint8_t>(packed & 0xFF));
+}
+
+void MainWindow::setMaterialVisionEnabled(bool enabled)
+{
+    if (_actionMaterialVision != nullptr && _actionMaterialVision->isChecked() != enabled) {
+        const QSignalBlocker blocker(_actionMaterialVision);
+        _actionMaterialVision->setChecked(enabled);
+    }
+    _ui->mapWidget->enableMaterialVision(enabled);
+    _ui->charsetWidget->enableMaterialVision(enabled);
+    _ui->tilesetWidget->enableMaterialVision(enabled);
+}
+
+void MainWindow::runMaterialPaletteDialog()
+{
+    State* const state = getState();
+    if (state == nullptr) {
+        return;
+    }
+    MaterialPaletteDialog dialog(state->materialPalette(), this);
+    if (dialog.exec() == QDialog::Accepted) {
+        state->setMaterialPalette(dialog.resultPalette());
+    }
+}
+
+void MainWindow::runTerrainEditorDialog()
+{
+    State* const state = getState();
+    if (state == nullptr) {
+        return;
+    }
+    TerrainEditorDialog dialog(*state, this);
+    if (dialog.exec() == QDialog::Accepted) {
+        state->setTerrainSets(dialog.resultTerrainSets());
+        syncTerrainSelector(state);
+    }
+}
+
+void MainWindow::runSwapPensDialog()
+{
+    State* const state = getState();
+    if (state == nullptr) {
+        return;
+    }
+    const std::vector<int> selected_chars = _ui->charsetWidget->selectedCharIndices();
+    SwapPensDialog dialog(*state, selected_chars.size() > 1U, this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    const int pen_a = dialog.penA();
+    const int pen_b = dialog.penB();
+    if (pen_a == pen_b) {
+        return;
+    }
+    switch (dialog.scope()) {
+    case SwapPensDialog::Scope::kActiveTile:
+        state->tileSwapPens(state->getTileIndex(), pen_a, pen_b);
+        break;
+    case SwapPensDialog::Scope::kSelectedChars:
+        state->charsSwapPens(selected_chars, pen_a, pen_b);
+        break;
+    case SwapPensDialog::Scope::kAllChars: {
+        std::vector<int> all_chars;
+        const int count = state->isExtendedColorMode() ? State::ECM_CHAR_COUNT : state->activeCharCount();
+        all_chars.reserve(static_cast<size_t>(count));
+        for (int i = 0; i < count; ++i) {
+            all_chars.push_back(i);
+        }
+        state->charsSwapPens(all_chars, pen_a, pen_b);
+        break;
+    }
+    }
+}
+
+void MainWindow::findCurrentTileInMap()
+{
+    const State* const state = getState();
+    if (state == nullptr) {
+        return;
+    }
+    const int tile_idx = state->getTileIndex();
+    _ui->tilesetWidget->clearHighlightedTiles();
+    std::vector<QPoint> matches = state->findTileUsagesInMap(tile_idx);
+    const int in_map = static_cast<int>(matches.size());
+    const int total = state->countTileUsagesAcrossMaps(tile_idx);
+    _ui->mapWidget->setHighlightedCells(std::move(matches));
+    showMessageOnStatusBar(
+        tr("Tile %1: %2 occurrence(s) in current map (%3 across all maps) — Esc to clear")
+            .arg(vchar64::formatIndexDecHex(tile_idx))
+            .arg(in_map)
+            .arg(total));
+}
+
+void MainWindow::findCurrentCharUsage()
+{
+    const State* const state = getState();
+    if (state == nullptr) {
+        return;
+    }
+    const int char_idx = state->getCharIndex();
+    std::vector<int> tiles = state->tilesReferencingChar(char_idx);
+    const int tile_hits = static_cast<int>(tiles.size());
+    _ui->tilesetWidget->setHighlightedTiles(std::move(tiles));
+
+    std::vector<QPoint> map_cells = state->findCharUsagesInMap(char_idx);
+    const int map_hits = static_cast<int>(map_cells.size());
+    const int total_hits = state->countCharUsagesAcrossMaps(char_idx);
+    _ui->mapWidget->setHighlightedCells(std::move(map_cells));
+
+    showMessageOnStatusBar(
+        tr("Char %1: used in %2 tile(s), %3 cell(s) in current map (%4 across all maps) — Esc to clear")
+            .arg(vchar64::formatIndexDecHex(char_idx))
+            .arg(tile_hits)
+            .arg(map_hits)
+            .arg(total_hits));
+}
+
+void MainWindow::selectSameTileInMap()
+{
+    const State* const state = getState();
+    if (state == nullptr) {
+        return;
+    }
+    const int tile_idx = state->getTileIndex();
+    const int count = _ui->mapWidget->selectSameTile(tile_idx);
+    showMessageOnStatusBar(
+        tr("Selected %1 cell(s) matching Tile %2 — Space replaces with active tile, Esc clears")
+            .arg(count)
+            .arg(vchar64::formatIndexDecHex(tile_idx)));
 }
 
 void MainWindow::syncTilesetMetadataControls(const State* state)
@@ -1992,6 +2382,9 @@ void MainWindow::setupTileEditorDock()
     toolbar->setIconSize(QSize(18, 18));
     _ui->verticalLayout_tileEditor->addWidget(toolbar);
 
+    toolbar->addAction(_actionPixelFillMode);
+    toolbar->addAction(_actionBrushSize2);
+    toolbar->addSeparator();
     toolbar->addAction(_ui->actionEditMode_Compose);
     AddExpandingToolbarSpacer(toolbar, toolbar);
 
@@ -2216,12 +2609,30 @@ void MainWindow::setupMapWorkspace()
     toolbar->addAction(_ui->actionToggle_MapGrid);
     toolbar->addAction(_actionToggleMapScreenGrid);
     toolbar->addAction(_actionToggleMapMinimap);
+    toolbar->addAction(_actionMaterialVision);
     toolbar->addSeparator();
 
     toolbar->addAction(_ui->actionSelect_Mode);
     toolbar->addAction(_ui->actionPaint_Mode);
+    toolbar->addAction(_actionRectMode);
     toolbar->addAction(_ui->actionFill_Map);
+    toolbar->addAction(_actionTerrainMode);
     toolbar->addAction(_actionTextMode);
+    toolbar->addSeparator();
+    toolbar->addAction(_actionRandomStamp);
+    _comboBoxTerrain = new QComboBox(toolbar);
+    _comboBoxTerrain->setMinimumWidth(110);
+    _comboBoxTerrain->setMaximumWidth(170);
+    _comboBoxTerrain->setFocusPolicy(Qt::NoFocus);
+    _comboBoxTerrain->setToolTip(tr("Active Terrain for Terrain Brush (A)"));
+    toolbar->addWidget(_comboBoxTerrain);
+    connect(_comboBoxTerrain, &QComboBox::currentIndexChanged, this, [this](int idx) {
+        if (idx < 0 || !_comboBoxTerrain->isEnabled()) {
+            return;
+        }
+        const int packed = _comboBoxTerrain->itemData(idx).toInt();
+        _ui->mapWidget->setActiveTerrain(packed >> 8, static_cast<uint8_t>(packed & 0xFF));
+    });
     _ui->actionSelect_Mode->setChecked(true);
     connect(_ui->mapWidget, &MapWidget::modeChangeRequested, this, &MainWindow::setMapMode);
 
@@ -2869,13 +3280,15 @@ bool MainWindow::updatePenControls(State* state)
 
 void MainWindow::updateTileTransformActions(const State* state)
 {
-    const std::array<QAction*, 6> spatial_actions = {
+    const std::array<QAction*, 8> spatial_actions = {
         _ui->actionFlipHorizontally,
         _ui->actionFlipVertically,
         _ui->actionShiftLeft,
         _ui->actionShiftRight,
         _ui->actionShiftUp,
         _ui->actionShiftDown,
+        _actionReflectH,
+        _actionReflectV,
     };
 
     if (state == nullptr) {
@@ -2883,8 +3296,10 @@ void MainWindow::updateTileTransformActions(const State* state)
         const QString no_doc_tip = tr("Open a project to transform tiles");
         SetActionTips(_ui->actionRotate, no_doc_tip);
         for (QAction* action : spatial_actions) {
-            action->setEnabled(false);
-            SetActionTips(action, no_doc_tip);
+            if (action != nullptr) {
+                action->setEnabled(false);
+                SetActionTips(action, no_doc_tip);
+            }
         }
         return;
     }
@@ -2896,7 +3311,9 @@ void MainWindow::updateTileTransformActions(const State* state)
 
     _ui->actionRotate->setEnabled(can_rotate);
     for (QAction* action : spatial_actions) {
-        action->setEnabled(can_spatial_transform);
+        if (action != nullptr) {
+            action->setEnabled(can_spatial_transform);
+        }
     }
 
     const QString aliased_tip = tr("Disabled: tile reuses the same character in multiple cells");
@@ -2923,7 +3340,9 @@ void MainWindow::updateTileTransformActions(const State* state)
         SetActionTips(_ui->actionShiftDown, tr("Shift Character Down"));
     } else {
         for (QAction* action : spatial_actions) {
-            SetActionTips(action, aliased_tip);
+            if (action != nullptr) {
+                SetActionTips(action, aliased_tip);
+            }
         }
     }
 }
@@ -3012,12 +3431,21 @@ void MainWindow::syncEditModeAction(const State* state)
     const QSignalBlocker blocker(_ui->actionEditMode_Compose);
     const bool is_arbitrary = (state != nullptr) && state->isArbitraryTileLayout();
     BigCharWidget* const editor = getBigcharWidget();
-    if (!is_arbitrary && editor != nullptr && editor->editMode() != BigCharWidget::PIXEL_PAINT_MODE) {
+    if (!is_arbitrary && editor != nullptr && editor->editMode() == BigCharWidget::TILE_COMPOSE_MODE) {
         editor->setEditMode(BigCharWidget::PIXEL_PAINT_MODE);
     }
     _ui->actionEditMode_Compose->setEnabled(is_arbitrary);
     _ui->actionEditMode_Compose->setChecked(
         is_arbitrary && editor != nullptr && editor->editMode() == BigCharWidget::TILE_COMPOSE_MODE);
+    if (_actionPixelFillMode != nullptr) {
+        const QSignalBlocker fill_blocker(_actionPixelFillMode);
+        _actionPixelFillMode->setEnabled(state != nullptr);
+        _actionPixelFillMode->setChecked(
+            state != nullptr && editor != nullptr && editor->editMode() == BigCharWidget::PIXEL_FILL_MODE);
+    }
+    if (_actionBrushSize2 != nullptr) {
+        _actionBrushSize2->setEnabled(state != nullptr);
+    }
 }
 
 void MainWindow::activatePalette(int palette_index)
@@ -3115,6 +3543,7 @@ void MainWindow::updateMenus()
         syncEditModeAction(active_state);
     }
     syncMapTabs();
+    syncTerrainSelector(getState());
     updateMapActions();
 }
 
@@ -3175,6 +3604,12 @@ void MainWindow::setMapMode(MapWidget::MapMode mode)
     _ui->actionSelect_Mode->setChecked(mode == MapWidget::SELECT_MODE);
     _ui->actionPaint_Mode->setChecked(mode == MapWidget::PAINT_MODE);
     _ui->actionFill_Map->setChecked(mode == MapWidget::FILL_MODE);
+    if (_actionRectMode != nullptr) {
+        _actionRectMode->setChecked(mode == MapWidget::RECT_MODE);
+    }
+    if (_actionTerrainMode != nullptr) {
+        _actionTerrainMode->setChecked(mode == MapWidget::TERRAIN_MODE);
+    }
     if (_actionTextMode != nullptr) {
         _actionTextMode->setChecked(mode == MapWidget::TEXT_MODE);
     }
@@ -3228,13 +3663,29 @@ void MainWindow::keyPressEvent(QKeyEvent* event)
             setMapMode(MapWidget::PAINT_MODE);
             event->accept();
             return;
+        case Qt::Key_R:
+            setMapMode(MapWidget::RECT_MODE);
+            event->accept();
+            return;
         case Qt::Key_G:
             setMapMode(MapWidget::FILL_MODE);
+            event->accept();
+            return;
+        case Qt::Key_A:
+            setMapMode(MapWidget::TERRAIN_MODE);
             event->accept();
             return;
         case Qt::Key_T:
             setMapMode(MapWidget::TEXT_MODE);
             _ui->mapWidget->setFocus();
+            event->accept();
+            return;
+        case Qt::Key_M:
+            setMaterialVisionEnabled(!_ui->mapWidget->isMaterialVisionEnabled());
+            event->accept();
+            return;
+        case Qt::Key_S:
+            selectSameTileInMap();
             event->accept();
             return;
         default:
@@ -3291,6 +3742,24 @@ void MainWindow::applySymbolicIcons()
     }
     if (_actionToggleMapMinimap != nullptr) {
         _actionToggleMapMinimap->setIcon(CreateSymbolicIcon(Glyph::Minimap, current_palette));
+    }
+    if (_actionRectMode != nullptr) {
+        _actionRectMode->setIcon(CreateSymbolicIcon(Glyph::RectShape, current_palette));
+    }
+    if (_actionTerrainMode != nullptr) {
+        _actionTerrainMode->setIcon(CreateSymbolicIcon(Glyph::TerrainBrush, current_palette));
+    }
+    if (_actionRandomStamp != nullptr) {
+        _actionRandomStamp->setIcon(CreateSymbolicIcon(Glyph::RandomDice, current_palette));
+    }
+    if (_actionMaterialVision != nullptr) {
+        _actionMaterialVision->setIcon(CreateSymbolicIcon(Glyph::MaterialVision, current_palette));
+    }
+    if (_actionPixelFillMode != nullptr) {
+        _actionPixelFillMode->setIcon(CreateSymbolicIcon(Glyph::BucketFill, current_palette));
+    }
+    if (_actionBrushSize2 != nullptr) {
+        _actionBrushSize2->setIcon(CreateSymbolicIcon(Glyph::BrushSize2, current_palette));
     }
 }
 
@@ -3860,6 +4329,7 @@ void MainWindow::on_actionEditMode_Compose_toggled(bool checked)
         (checked && can_compose)
             ? BigCharWidget::TILE_COMPOSE_MODE
             : BigCharWidget::PIXEL_PAINT_MODE);
+    syncEditModeAction(state);
 }
 
 void MainWindow::on_actionAdd_Tile_triggered()
@@ -4184,6 +4654,7 @@ void MainWindow::onMapSizeUpdated()
     }
 
     syncMapTabs();
+    syncTerrainSelector(getState());
     updateMapActions();
 }
 

@@ -133,6 +133,7 @@ set(VCHAR64_UI_SOURCES
     mainwindow.cpp mainwindow.h
     mappropertiesdialog.cpp mappropertiesdialog.h
     mapwidget.cpp mapwidget.h
+    materialpalettedialog.cpp materialpalettedialog.h
     optimizedialog.cpp optimizedialog.h
     palettewidget.cpp palettewidget.h
     preferences.cpp preferences.h
@@ -141,6 +142,8 @@ set(VCHAR64_UI_SOURCES
     selectcolordialog.cpp selectcolordialog.h
     serverconnectdialog.cpp serverconnectdialog.h
     shortcutsdialog.cpp shortcutsdialog.h
+    swappensdialog.cpp swappensdialog.h
+    terraineditordialog.cpp terraineditordialog.h
     tilepropertiesdialog.cpp tilepropertiesdialog.h
     tilesetwidget.cpp tilesetwidget.h
     updatedialog.cpp updatedialog.h

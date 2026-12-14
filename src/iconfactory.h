@@ -49,6 +49,11 @@ enum class Glyph {
     ScreenGrid,
     Minimap,
     ComposeTile,
+    RectShape,
+    TerrainBrush,
+    RandomDice,
+    MaterialVision,
+    BrushSize2,
 };
 
 /**
