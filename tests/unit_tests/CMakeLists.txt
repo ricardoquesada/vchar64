@@ -34,6 +34,7 @@ set_tests_properties(tst_fontimporter_raster PROPERTIES
 )
 vchar64_add_core_unit_test(tst_fontkerning src/tst_fontkerning.cpp)
 vchar64_add_core_unit_test(tst_imageconverter src/tst_imageconverter.cpp)
+vchar64_add_core_unit_test(tst_tier1_features src/tst_tier1_features.cpp)
 vchar64_add_core_unit_test(tst_viewport_navigation src/tst_viewport_navigation.cpp)
 
 # Links vchar64_net (transitively pulling vchar64_core + Qt6::Network) to test
