@@ -455,6 +455,7 @@ private slots:
     void testClipboardCodecTightMapOffsetAndSkipRejection();
     void testServerPreviewErrorsTimeoutsFragmentationAndResync();
     void testServerPreviewSkipsIdenticalColorRamOnTileSelection();
+    void testClipboardCodecV5AdversarialRejection();
 
 private:
     QTemporaryDir _tempSettingsDir;
@@ -1278,8 +1279,19 @@ void TestClipboardAndNetwork::testServerPreviewAsyncConnectAnd1400BytePingPongBa
 
     contiki.clearRecordedPackets();
     state.setColorForPen(State::PEN_BACKGROUND, 3);
-    QTest::qWait(20);
-    QVERIFY(contiki.packets().empty());
+    // TCP ordering fence on active stateB: if detached `state` emitted any wire
+    // bytes, they would arrive ahead of stateB's $D021 poke.
+    stateB.setColorForPen(State::PEN_BACKGROUND, 11);
+    QTRY_VERIFY(
+        !preview.isAwaitingPong()
+        && preview.queuedBytes() == 0U
+        && contiki.hasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD021U));
+    // PEN_BACKGROUND emits exactly $D020 (border) and $D021 (background); zero packets from detached `state`.
+    QCOMPARE(contiki.packets().size(), static_cast<size_t>(2U));
+    QCOMPARE(contiki.packets()[0].addrOrIdx, static_cast<uint16_t>(0xD020U));
+    QCOMPARE(contiki.packets()[0].valueOrToken, static_cast<uint8_t>(11U));
+    QCOMPARE(contiki.packets()[1].addrOrIdx, static_cast<uint16_t>(0xD021U));
+    QCOMPARE(contiki.packets()[1].valueOrToken, static_cast<uint8_t>(11U));
 
     QSignalSpy disconnectedSpy(&preview, &ServerPreview::previewDisconnected);
     preview.disconnectPreview();
@@ -1668,11 +1680,11 @@ void TestClipboardAndNetwork::testServerPreviewEcmTileUpdatedDedupAndBytesUpdate
     contiki.clearRecordedPackets();
 
     preview.tileUpdated(0);
+    preview.colorPropertiesUpdated(State::PEN_BACKGROUND); // TCP ordering fence
     QTRY_VERIFY(
         !preview.isAwaitingPong()
         && preview.queuedBytes() == 0U
-        && contiki.hasPacket(static_cast<uint8_t>(TYPE_SET_CHAR), 0U));
-    QTest::qWait(20);
+        && contiki.hasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD021U));
     {
         int setCharCount = 0;
         for (const ParsedWirePacket& pkt : contiki.packets()) {
@@ -1706,8 +1718,15 @@ void TestClipboardAndNetwork::testServerPreviewEcmTileUpdatedDedupAndBytesUpdate
     contiki.clearRecordedPackets();
     preview.bytesUpdated(512, 8);
     preview.bytesUpdated(600, 16);
-    QTest::qWait(20);
-    QVERIFY(contiki.packets().empty());
+    preview.colorPropertiesUpdated(State::PEN_BACKGROUND); // TCP ordering fence
+    QTRY_VERIFY(
+        !preview.isAwaitingPong()
+        && preview.queuedBytes() == 0U
+        && contiki.hasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD021U));
+    // Only the two PEN_BACKGROUND fence pokes ($D020/$D021) arrived; zero SET_CHAR(S).
+    QCOMPARE(contiki.packets().size(), static_cast<size_t>(2U));
+    QCOMPARE(contiki.packets()[0].type, static_cast<uint8_t>(TYPE_POKE));
+    QCOMPARE(contiki.packets()[1].type, static_cast<uint8_t>(TYPE_POKE));
 
     preview.disconnectPreview();
 }
@@ -2712,11 +2731,11 @@ void TestClipboardAndNetwork::testServerPreviewArbitraryTileUpdatedAndCompositio
     // 1. tileUpdated(0) on { 5, 5, 5, 5 } must deduplicate to a single TYPE_SET_CHAR(5) packet.
     contiki.clearRecordedPackets();
     emit state.tileUpdated(0);
+    preview.colorPropertiesUpdated(State::PEN_BACKGROUND); // TCP ordering fence
     QTRY_VERIFY(
         !preview.isAwaitingPong()
         && preview.queuedBytes() == 0U
-        && contiki.hasPacket(static_cast<uint8_t>(TYPE_SET_CHAR), 5U));
-    QTest::qWait(20);
+        && contiki.hasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD021U));
     {
         int setCharCount = 0;
         for (const ParsedWirePacket& pkt : contiki.packets()) {
@@ -2732,11 +2751,11 @@ void TestClipboardAndNetwork::testServerPreviewArbitraryTileUpdatedAndCompositio
     // 2. tileUpdated(1) on { 5, 6, 7, 8 } emits 4 distinct TYPE_SET_CHAR packets.
     contiki.clearRecordedPackets();
     emit state.tileUpdated(1);
+    preview.colorPropertiesUpdated(State::PEN_BACKGROUND); // TCP ordering fence
     QTRY_VERIFY(
         !preview.isAwaitingPong()
         && preview.queuedBytes() == 0U
-        && contiki.hasPacket(static_cast<uint8_t>(TYPE_SET_CHAR), 8U));
-    QTest::qWait(20);
+        && contiki.hasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD021U));
     {
         std::set<uint16_t> sentSet;
         int setCharCount = 0;
@@ -2945,7 +2964,7 @@ void TestClipboardAndNetwork::testServerPreviewBitmapModeGuardNoWirePackets()
     MockContikiPreviewServer contiki(serverSock, true, &server);
 
     // 1. onConnected() in Bitmap Hi-Res must transmit zero bytes.
-    QTest::qWait(50);
+    QCoreApplication::processEvents();
     QVERIFY2(contiki.parseError().isEmpty(), qPrintable(contiki.parseError()));
     QCOMPARE(contiki.packets().size(), static_cast<size_t>(0));
     QCOMPARE(preview.queuedBytes(), static_cast<size_t>(0));
@@ -2959,7 +2978,7 @@ void TestClipboardAndNetwork::testServerPreviewBitmapModeGuardNoWirePackets()
     preview.tilePropertiesUpdated();
     preview.tileCompositionUpdated(0);
     preview.characterModeUpdated(State::CHARACTER_MODE_BITMAP_HIRES);
-    QTest::qWait(50);
+    QCoreApplication::processEvents();
     QCOMPARE(contiki.packets().size(), static_cast<size_t>(0));
     QCOMPARE(preview.queuedBytes(), static_cast<size_t>(0));
 
@@ -2972,11 +2991,12 @@ void TestClipboardAndNetwork::testServerPreviewBitmapModeGuardNoWirePackets()
     preview.fileLoaded();
     preview.charsetUpdated();
     preview.bytesUpdated(0, 32);
-    QTest::qWait(50);
+    QCoreApplication::processEvents();
     QCOMPARE(contiki.packets().size(), static_cast<size_t>(0));
     QCOMPARE(preview.queuedBytes(), static_cast<size_t>(0));
 
-    // 4. Switching back to Text Hi-Res resumes normal wire transmission without overflow.
+    // 4. Switching back to Text Hi-Res resumes normal wire transmission without overflow;
+    //    TCP FIFO ordering guarantees full-sync begins cleanly with TYPE_SET_CHARS(0) (zero stray Bitmap packets).
     state.setCharacterMode(State::CHARACTER_MODE_HIRES);
     QVERIFY(!state.isBitmapMode());
     QTRY_VERIFY(
@@ -2984,6 +3004,9 @@ void TestClipboardAndNetwork::testServerPreviewBitmapModeGuardNoWirePackets()
         && preview.queuedBytes() == 0U
         && contiki.hasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD011U)
         && contiki.hasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD016U));
+    QVERIFY(!contiki.packets().empty());
+    QCOMPARE(contiki.packets().front().type, static_cast<uint8_t>(TYPE_SET_CHARS));
+    QCOMPARE(contiki.packets().front().addrOrIdx, static_cast<uint16_t>(0U));
 
     contiki.clearRecordedPackets();
     preview.fileLoaded();
@@ -3062,7 +3085,7 @@ void TestClipboardAndNetwork::testServerPreviewFlushesQueuedTextPacketsWhenEnter
     for (const uint8_t token : contiki.pendingPongTokens()) {
         contiki.sendPong(token);
     }
-    QTest::qWait(50);
+    QTRY_VERIFY(!preview.isAwaitingPong());
     QVERIFY2(contiki.parseError().isEmpty(), qPrintable(contiki.parseError()));
     QCOMPARE(contiki.packets().size(), static_cast<size_t>(0));
     QCOMPARE(preview.queuedBytes(), static_cast<size_t>(0));
@@ -3073,6 +3096,9 @@ void TestClipboardAndNetwork::testServerPreviewFlushesQueuedTextPacketsWhenEnter
     const size_t priorPings = contiki.pendingPongTokens().size();
     state.setCharacterMode(State::CHARACTER_MODE_HIRES);
     QTRY_VERIFY(preview.isAwaitingPong() && contiki.pendingPongTokens().size() > priorPings);
+    QVERIFY(!contiki.packets().empty());
+    QCOMPARE(contiki.packets().front().type, static_cast<uint8_t>(TYPE_SET_CHARS));
+    QCOMPARE(contiki.packets().front().addrOrIdx, static_cast<uint16_t>(0U));
     preview.fileLoaded();
     QVERIFY(preview.isFullSyncPending());
 
@@ -3083,11 +3109,12 @@ void TestClipboardAndNetwork::testServerPreviewFlushesQueuedTextPacketsWhenEnter
 
     contiki.clearRecordedPackets();
     contiki.sendPong(contiki.pendingPongTokens().back());
-    QTest::qWait(50);
+    QTRY_VERIFY(!preview.isAwaitingPong());
+    // Graceful TCP FIN fence: peer observes disconnect only after every preceding byte is delivered.
+    preview.disconnectPreview();
+    QTRY_COMPARE(serverSock->state(), QAbstractSocket::UnconnectedState);
     QVERIFY2(contiki.parseError().isEmpty(), qPrintable(contiki.parseError()));
     QCOMPARE(contiki.packets().size(), static_cast<size_t>(0));
-
-    preview.disconnectPreview();
 }
 
 void TestClipboardAndNetwork::testClipboardCodec32x32ArbitraryRoundTripAndPaste()
@@ -3343,8 +3370,11 @@ void TestClipboardAndNetwork::testLivePreviewPerCharDefColorRamAndServerPackets(
 
     // Update char 2's color via undoable API -> emits charColorUpdated(2) -> sends exactly 2 $D800 TYPE_SET_MEM packets.
     state.setColorForPenForChar(State::PEN_FOREGROUND, 0x0EU, 2);
-    QTRY_VERIFY(mockServer.packets().size() >= 2);
-    QTest::qWait(50);
+    preview.colorPropertiesUpdated(State::PEN_BACKGROUND); // TCP ordering fence
+    QTRY_VERIFY(
+        !preview.isAwaitingPong()
+        && preview.queuedBytes() == 0U
+        && mockServer.hasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD021U));
 
     int charsetColorMemCount = 0;
     int tileColorMemCount = 0;
@@ -3563,16 +3593,24 @@ void TestClipboardAndNetwork::testServerPreviewErrorsTimeoutsFragmentationAndRes
         const uint8_t expected_token = harness.contiki->pendingPongTokens().front();
         // Send a stale/wrong token first -> must be ignored (still awaiting PONG).
         harness.contiki->sendPong(static_cast<uint8_t>(expected_token ^ 0xFFU));
-        QTest::qWait(30);
+        if (harness.serverSocket->bytesToWrite() > 0) {
+            QVERIFY(harness.serverSocket->waitForBytesWritten(1000));
+        }
+        QCoreApplication::processEvents();
         QVERIFY(harness.preview.isAwaitingPong());
+        QCOMPARE(harness.contiki->pendingPongTokens().size(), static_cast<size_t>(1U));
 
         // Send the real TYPE_PONG split across two 1-byte TCP writes.
         const char type_byte = static_cast<char>(TYPE_PONG);
         const char token_byte = static_cast<char>(expected_token);
         harness.serverSocket->write(&type_byte, 1);
         harness.serverSocket->flush();
-        QTest::qWait(20);
+        if (harness.serverSocket->bytesToWrite() > 0) {
+            QVERIFY(harness.serverSocket->waitForBytesWritten(1000));
+        }
+        QCoreApplication::processEvents();
         QVERIFY(harness.preview.isAwaitingPong());
+        QCOMPARE(harness.contiki->pendingPongTokens().size(), static_cast<size_t>(1U));
 
         harness.serverSocket->write(&token_byte, 1);
         harness.serverSocket->flush();
@@ -3632,9 +3670,10 @@ void TestClipboardAndNetwork::testServerPreviewErrorsTimeoutsFragmentationAndRes
         QCOMPARE(harness.preview.activeState(), nullptr);
         harness.preview.fileLoaded();
         harness.preview.charsetUpdated();
-        QTest::qWait(20);
-        QVERIFY(harness.contiki->packets().empty());
+        // Graceful TCP FIN fence guarantees zero bytes arrived prior to disconnect.
         harness.preview.disconnectPreview();
+        QTRY_COMPARE(harness.serverSocket->state(), QAbstractSocket::UnconnectedState);
+        QVERIFY(harness.contiki->packets().empty());
     }
 
     // 9. Leaving ECM -> Hi-Res AND leaving Bitmap -> Hi-Res both trigger a full resync (sending chars 128..255).
@@ -3659,7 +3698,7 @@ void TestClipboardAndNetwork::testServerPreviewErrorsTimeoutsFragmentationAndRes
         state.setCharacterModeDirect(State::CHARACTER_MODE_BITMAP_HIRES);
         LoopbackPreviewHarness harness;
         QVERIFY(harness.connectWithState(&state, /*auto_pong=*/true, /*wait_initial_sync=*/false));
-        QTest::qWait(30);
+        QCoreApplication::processEvents();
         QVERIFY(harness.contiki->packets().empty());
 
         state.setCharacterMode(State::CHARACTER_MODE_HIRES);
@@ -3669,6 +3708,9 @@ void TestClipboardAndNetwork::testServerPreviewErrorsTimeoutsFragmentationAndRes
             && harness.contiki->hasPacket(static_cast<uint8_t>(TYPE_SET_CHARS), 0U)
             && harness.contiki->hasPacket(static_cast<uint8_t>(TYPE_SET_CHARS), 128U)
             && harness.contiki->hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
+        QVERIFY(!harness.contiki->packets().empty());
+        QCOMPARE(harness.contiki->packets().front().type, static_cast<uint8_t>(TYPE_SET_CHARS));
+        QCOMPARE(harness.contiki->packets().front().addrOrIdx, static_cast<uint16_t>(0U));
         harness.preview.disconnectPreview();
     }
 }
@@ -3689,7 +3731,11 @@ void TestClipboardAndNetwork::testServerPreviewSkipsIdenticalColorRamOnTileSelec
     // for UI swatches, but Color RAM has not changed -> zero TYPE_SET_MEM packets transmitted.
     state.setTileIndex(1);
     state.setTileIndex(2);
-    QTest::qWait(25);
+    harness.preview.colorPropertiesUpdated(State::PEN_BACKGROUND); // TCP ordering fence
+    QTRY_VERIFY(
+        !harness.preview.isAwaitingPong()
+        && harness.preview.queuedBytes() == 0U
+        && harness.contiki->hasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD021U));
     QVERIFY(!harness.contiki->hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xD800U));
     QVERIFY(!harness.contiki->hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xD9E0U));
 
@@ -3700,6 +3746,140 @@ void TestClipboardAndNetwork::testServerPreviewSkipsIdenticalColorRamOnTileSelec
         && harness.preview.queuedBytes() == 0U
         && harness.contiki->hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xD800U));
     harness.preview.disconnectPreview();
+}
+
+void TestClipboardAndNetwork::testClipboardCodecV5AdversarialRejection()
+{
+    // Wire header layout for v5:
+    //   [0..7]   magic (8 B)
+    //   [8..11]  version = 5 (quint32 LE)
+    //   [12..47] type, offset, blockSize, skip, count, sourceRowWidth, tw, th, interleaved (9 x qint32 LE)
+    //   [48]     layout_mode (quint8)
+    //   [49]     flags (quint8)
+    //   [50..51] reserved1, reserved2
+    //   [52..55] wire_tile_count (quint32 LE)
+    //   [56..59] wire_charset_bytes (quint32 LE)
+    //   [60..63] byte_count (quint32 LE)
+    constexpr qsizetype kFlagsOffset = 49;
+    constexpr qsizetype kCharsetBytesOffset = 56;
+
+    // Build baseline valid v5 CHARS, Arbitrary TILES, and MAP payloads.
+    ClipboardPayload chars_payload;
+    chars_payload.type = State::CopyRange::CHARS;
+    chars_payload.offset = 0;
+    chars_payload.blockSize = 2;
+    chars_payload.skip = 0;
+    chars_payload.count = 1;
+    chars_payload.sourceRowWidth = 16;
+    chars_payload.tileProperties = State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 };
+    chars_payload.charset = State::makeDefaultCharsetBuffer(256);
+    chars_payload.tileColors = State::makeDefaultTileColorsBuffer(256);
+    const QByteArray valid_chars = ClipboardCodec::serialize(chars_payload);
+    QVERIFY(ClipboardCodec::deserialize(valid_chars).isOk());
+
+    ClipboardPayload tiles_payload;
+    tiles_payload.type = State::CopyRange::TILES;
+    tiles_payload.offset = 0;
+    tiles_payload.blockSize = 1;
+    tiles_payload.skip = 0;
+    tiles_payload.count = 1;
+    tiles_payload.sourceRowWidth = 1;
+    tiles_payload.tileProperties = State::TileProperties { QSize(2, 1), 1, State::TILE_LAYOUT_ARBITRARY, 2 };
+    tiles_payload.charset = State::makeDefaultCharsetBuffer(256);
+    tiles_payload.tileColors = State::makeDefaultTileColorsBuffer(2);
+    tiles_payload.tileTable = { 0U, 1U, 2U, 3U };
+    const QByteArray valid_tiles = ClipboardCodec::serialize(tiles_payload);
+    QVERIFY(ClipboardCodec::deserialize(valid_tiles).isOk());
+
+    ClipboardPayload map_payload;
+    map_payload.type = State::CopyRange::MAP;
+    map_payload.offset = 0;
+    map_payload.blockSize = 2;
+    map_payload.skip = 0;
+    map_payload.count = 2;
+    map_payload.sourceRowWidth = 2;
+    map_payload.tileProperties = State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 };
+    map_payload.mapCells = { 1U, 2U, 3U, 4U };
+    map_payload.mapColors = { 1U, 2U, 3U, 4U };
+    map_payload.mapScreenColors = { 0x12U, 0x34U, 0x56U, 0x78U };
+    const QByteArray valid_map = ClipboardCodec::serialize(map_payload);
+    QVERIFY(ClipboardCodec::deserialize(valid_map).isOk());
+
+    // 1. Unknown/unsupported flags bits rejected across CHARS, TILES, and MAP.
+    {
+        QByteArray bad = valid_chars;
+        bad[kFlagsOffset] = static_cast<char>(0x80U);
+        const auto res = ClipboardCodec::deserialize(bad);
+        QVERIFY(!res.isOk());
+        QCOMPARE(res.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
+    }
+    {
+        QByteArray bad = valid_tiles;
+        bad[kFlagsOffset] = static_cast<char>(0x02U); // CHAR_COLORS bit illegal on TILES
+        const auto res = ClipboardCodec::deserialize(bad);
+        QVERIFY(!res.isOk());
+        QCOMPARE(res.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
+    }
+    {
+        QByteArray bad = valid_map;
+        bad[kFlagsOffset] = static_cast<char>(0x01U); // SCREEN_COLORS flag illegal on MAP
+        const auto res = ClipboardCodec::deserialize(bad);
+        QVERIFY(!res.isOk());
+        QCOMPARE(res.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
+    }
+
+    // 2. Invalid wire_charset_bytes: != 0 on MAP; 0, non-multiple of 8, or > 32768 on CHARS/TILES.
+    {
+        QByteArray bad = valid_map;
+        qToLittleEndian<quint32>(8U, reinterpret_cast<uchar*>(bad.data() + kCharsetBytesOffset));
+        const auto res = ClipboardCodec::deserialize(bad);
+        QVERIFY(!res.isOk());
+        QCOMPARE(res.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
+    }
+    for (const quint32 bad_charset_bytes : { 0U, 13U, static_cast<quint32>(State::kMaxBitmapChars * 8 + 8) }) {
+        QByteArray bad = valid_chars;
+        qToLittleEndian<quint32>(bad_charset_bytes, reinterpret_cast<uchar*>(bad.data() + kCharsetBytesOffset));
+        const auto res = ClipboardCodec::deserialize(bad);
+        QVERIFY(!res.isOk());
+        QCOMPARE(res.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
+    }
+
+    // 3. Out-of-bounds 16-bit tileTable char index (>= char_count = 256) rejected.
+    {
+        QByteArray bad = valid_tiles;
+        // Last 2 bytes of valid_tiles hold tileTable[3] (16-bit LE).
+        qToLittleEndian<quint16>(256U, reinterpret_cast<uchar*>(bad.data() + bad.size() - 2));
+        const auto res = ClipboardCodec::deserialize(bad);
+        QVERIFY(!res.isOk());
+        QCOMPARE(res.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
+    }
+
+    // 4. Mismatched MAP screen_color_bytes (!= 0 && != expected_cell_count = 4) rejected.
+    {
+        QByteArray bad = valid_map;
+        // Trailer layout at end of valid_map: [screen_color_bytes:4B][screen_colors:4B]
+        const qsizetype screen_count_offset = bad.size() - 8;
+        qToLittleEndian<quint32>(3U, reinterpret_cast<uchar*>(bad.data() + screen_count_offset));
+        const auto res = ClipboardCodec::deserialize(bad);
+        QVERIFY(!res.isOk());
+        QCOMPARE(res.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
+    }
+
+    // 5. Trailing garbage byte appended to CHARS and MAP payloads rejected.
+    {
+        QByteArray bad = valid_chars;
+        bad.append('\xEE');
+        const auto res = ClipboardCodec::deserialize(bad);
+        QVERIFY(!res.isOk());
+        QCOMPARE(res.error().code, vchar64::ErrorCode::FileTooSmall);
+    }
+    {
+        QByteArray bad = valid_map;
+        bad.append('\xEE');
+        const auto res = ClipboardCodec::deserialize(bad);
+        QVERIFY(!res.isOk());
+        QCOMPARE(res.error().code, vchar64::ErrorCode::FileTooSmall);
+    }
 }
 
 QTEST_GUILESS_MAIN(TestClipboardAndNetwork)

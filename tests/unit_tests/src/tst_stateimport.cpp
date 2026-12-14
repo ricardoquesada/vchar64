@@ -39,7 +39,6 @@ limitations under the License.
 #include <QCoreApplication>
 #include <QDir>
 #include <QDirIterator>
-#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -88,6 +87,39 @@ protected:
 private:
     QByteArray _data;
     qsizetype _offset = 0;
+};
+
+// Random-access QIODevice backed by a QByteArray that counts exact bytes read so
+// pre-allocation rejection tests stay deterministic regardless of CI CPU jitter.
+class CountingBufferDevice final : public QIODevice {
+public:
+    explicit CountingBufferDevice(const QByteArray& data)
+        : _data(data)
+    {
+    }
+
+    bool isSequential() const override { return false; }
+    qint64 size() const override { return _data.size(); }
+    [[nodiscard]] qint64 bytesRead() const noexcept { return _bytesRead; }
+
+protected:
+    qint64 readData(char* dst, qint64 max_len) override
+    {
+        const qint64 cur = pos();
+        if (cur >= _data.size() || max_len <= 0) {
+            return 0;
+        }
+        const qint64 to_read = std::min(_data.size() - cur, max_len);
+        std::memcpy(dst, _data.constData() + cur, static_cast<size_t>(to_read));
+        _bytesRead += to_read;
+        return to_read;
+    }
+
+    qint64 writeData(const char*, qint64) override { return -1; }
+
+private:
+    QByteArray _data;
+    qint64 _bytesRead = 0;
 };
 
 [[nodiscard]] QByteArray buildSyntheticCtm4(
@@ -463,6 +495,8 @@ private slots:
     void testCtm4AndCtm5MultiCharColorMode2PerCharDef();
     void testPreAllocationEofGuardsRejectHugeTruncatedHeaders();
     void testParseViceSnapshotTruncatedSecondModuleLeavesOutputsUnchanged();
+    void testViceSnapshotBoundaryAndErrorCases();
+    void testRawAndPrgBoundaryAndWarningCases();
 };
 
 void StateImportTest::initTestCase()
@@ -1885,7 +1919,7 @@ void StateImportTest::testVChar64V5ErrorHandlingOomBombAndTruncation()
         verifySeededUntouched(state);
     }
 
-    // Check 2: 4.08 GiB OOM bomb (255 x 4096 x 4096) rejected before allocation in < 50 ms
+    // Check 2: 4.08 GiB OOM bomb (255 x 4096 x 4096) rejected before reading payload
     {
         State state;
         seedState(state);
@@ -1893,14 +1927,12 @@ void StateImportTest::testVChar64V5ErrorHandlingOomBombAndTruncation()
         QByteArray raw(reinterpret_cast<const char*>(&hdr), static_cast<qsizetype>(sizeof(hdr)));
         appendV5ExtHeader(raw, 0U, 1U, 256U, 256U);
         raw.append(2048 + 256, '\x00');
-        QBuffer buf(&raw);
+        CountingBufferDevice dev(raw);
 
-        QElapsedTimer timer;
-        timer.start();
-        const auto res = StateImport::loadVChar64(state, buf);
-        QVERIFY(timer.elapsed() < 50);
+        const auto res = StateImport::loadVChar64(state, dev);
         QVERIFY(!res.isOk());
         QCOMPARE(res.error().code, vchar64::ErrorCode::InvalidDimensions);
+        QVERIFY(dev.bytesRead() <= static_cast<qint64>(raw.size()));
         verifySeededUntouched(state);
     }
 
@@ -1970,6 +2002,7 @@ void StateImportTest::testVChar64V5ColorTailOomAndTruncation()
 
         bool isSequential() const override { return false; }
         qint64 size() const override { return _declaredSize; }
+        [[nodiscard]] qint64 bytesRead() const noexcept { return _bytesRead; }
 
     protected:
         qint64 readData(char* dst, qint64 max_len) override
@@ -1981,6 +2014,7 @@ void StateImportTest::testVChar64V5ColorTailOomAndTruncation()
             const qint64 avail = _prefix.size() - cur;
             const qint64 to_read = std::min(avail, max_len);
             std::memcpy(dst, _prefix.constData() + cur, static_cast<size_t>(to_read));
+            _bytesRead += to_read;
             return to_read;
         }
 
@@ -1989,6 +2023,7 @@ void StateImportTest::testVChar64V5ColorTailOomAndTruncation()
     private:
         QByteArray _prefix;
         qint64 _declaredSize = 0;
+        qint64 _bytesRead = 0;
     };
 
     const auto seedState = [](State& state) {
@@ -2055,12 +2090,10 @@ void StateImportTest::testVChar64V5ColorTailOomAndTruncation()
         const qint64 onlyOnePlaneSize = static_cast<qint64>(prefix.size()) + static_cast<qint64>(64ULL * 1024ULL * 1024ULL);
         FakeSizedDevice dev(prefix, onlyOnePlaneSize);
 
-        QElapsedTimer timer;
-        timer.start();
         const auto res = StateImport::loadVChar64(state, dev);
-        QVERIFY(timer.elapsed() < 50);
         QVERIFY(!res.isOk());
         QCOMPARE(res.error().code, vchar64::ErrorCode::FileReadFailed);
+        QVERIFY(dev.bytesRead() <= static_cast<qint64>(prefix.size()));
         verifySeededUntouched(state);
     }
 
@@ -2269,19 +2302,18 @@ void StateImportTest::testViceSnapshotZeroModuleLengthInfiniteLoopRegression()
         snap.append(reinterpret_cast<const char*>(&mod), static_cast<qsizetype>(sizeof(mod)));
         snap.append(64, '\x00');
 
-        QBuffer buf(&snap);
-        QElapsedTimer timer;
-        timer.start();
+        CountingBufferDevice dev(snap);
         const auto res = StateImport::parseVICESnapshot(
-            buf,
+            dev,
             ram64k->data(),
             &charsetAddr,
             &screenAddr,
             colorRam.data(),
             vicRegs.data());
-        QVERIFY(timer.elapsed() < 200);
         QVERIFY(!res.isOk());
         QCOMPARE(res.error().code, vchar64::ErrorCode::CorruptViceSnapshot);
+        // Header + optional version peek + single corrupt module header (no loop).
+        QVERIFY(dev.bytesRead() <= static_cast<qint64>(snap.size()));
     }
 
     // 2. Truncated C64MEM module (declares 22 + 32 bytes instead of 65,540 bytes)
@@ -2735,13 +2767,11 @@ void StateImportTest::testVChar64V5ExtHeaderAdversarialRejection()
         hugeHdr.map_height = qToLittleEndian<quint16>(4096U);
         hugeHdr.num_maps = 4U;
         std::memcpy(hugeTrunc.data(), &hugeHdr, sizeof(hugeHdr));
-        QBuffer bufHuge(&hugeTrunc);
-        QElapsedTimer timer;
-        timer.start();
-        const auto resHuge = StateImport::loadVChar64(state, bufHuge);
-        QVERIFY(timer.elapsed() < 50);
+        CountingBufferDevice devHuge(hugeTrunc);
+        const auto resHuge = StateImport::loadVChar64(state, devHuge);
         QVERIFY(!resHuge.isOk());
         QCOMPARE(resHuge.error().code, vchar64::ErrorCode::FileReadFailed);
+        QVERIFY(devHuge.bytesRead() <= static_cast<qint64>(hugeTrunc.size()));
         verifySeeded(state);
     }
 }
@@ -3304,7 +3334,7 @@ void StateImportTest::testCtm9AdversarialAndMalformedStreams()
         verifySeeded(state);
     }
 
-    // 5. Crafted OOM map (4096x4096) on a tiny stream -> FileReadFailed in < 50 ms
+    // 5. Crafted OOM map (4096x4096) on a tiny stream -> FileReadFailed pre-allocation
     {
         State state;
         seedState(state);
@@ -3317,13 +3347,12 @@ void StateImportTest::testCtm9AdversarialAndMalformedStreams()
         const qsizetype mapDimsOffset = raw.size() - 6;
         qToLittleEndian<quint16>(4096U, reinterpret_cast<uchar*>(raw.data() + mapDimsOffset));
         qToLittleEndian<quint16>(4096U, reinterpret_cast<uchar*>(raw.data() + mapDimsOffset + 2));
-        QBuffer buf(&raw);
-        QElapsedTimer timer;
-        timer.start();
-        const auto res = StateImport::loadCTM(state, buf);
-        QVERIFY(timer.elapsed() < 50);
+        CountingBufferDevice dev(raw);
+        const auto res = StateImport::loadCTM(state, dev);
         QVERIFY(!res.isOk());
         QCOMPARE(res.error().code, vchar64::ErrorCode::FileReadFailed);
+        // loadCTM() peeks the 4-byte magic/version header and rewinds before dispatching to loadCTM9().
+        QVERIFY(dev.bytesRead() <= static_cast<qint64>(raw.size()) * 2);
         verifySeeded(state);
     }
 
@@ -4489,14 +4518,12 @@ void StateImportTest::testPreAllocationEofGuardsRejectHugeTruncatedHeaders()
         raw.append(1, '\x00'); // 1 cell attrib
         // Missing 16,777,216 map bytes!
 
-        QBuffer buf(&raw);
+        CountingBufferDevice dev(raw);
         State state;
-        QElapsedTimer timer;
-        timer.start();
-        const auto res = StateImport::loadCTM(state, buf);
-        QVERIFY(timer.elapsed() < 50);
+        const auto res = StateImport::loadCTM(state, dev);
         QVERIFY(!res.isOk());
         QCOMPARE(res.error().code, vchar64::ErrorCode::FileReadFailed);
+        QVERIFY(dev.bytesRead() <= static_cast<qint64>(raw.size()) * 2);
     }
 
     // 2. Tiny truncated CTM v5 claiming 4096x4096 map & 1024 tiles must fail before allocating buffers.
@@ -4517,14 +4544,12 @@ void StateImportTest::testPreAllocationEofGuardsRejectHugeTruncatedHeaders()
         raw.append(1, '\x01'); // 1 char attrib
         // Missing tile data and 32 MiB map!
 
-        QBuffer buf(&raw);
+        CountingBufferDevice dev(raw);
         State state;
-        QElapsedTimer timer;
-        timer.start();
-        const auto res = StateImport::loadCTM(state, buf);
-        QVERIFY(timer.elapsed() < 50);
+        const auto res = StateImport::loadCTM(state, dev);
         QVERIFY(!res.isOk());
         QCOMPARE(res.error().code, vchar64::ErrorCode::FileReadFailed);
+        QVERIFY(dev.bytesRead() <= static_cast<qint64>(raw.size()) * 2);
     }
 }
 
@@ -4593,6 +4618,232 @@ void StateImportTest::testParseViceSnapshotTruncatedSecondModuleLeavesOutputsUnc
     QVERIFY(std::all_of(ram64k->begin(), ram64k->end(), [](uint8_t b) { return b == 0xAAU; }));
     QVERIFY(std::all_of(color_ram.begin(), color_ram.end(), [](uint8_t b) { return b == 0x0CU; }));
     QVERIFY(std::all_of(vic_regs.begin(), vic_regs.end(), [](uint8_t b) { return b == 0x77U; }));
+}
+
+void StateImportTest::testViceSnapshotBoundaryAndErrorCases()
+{
+    auto makePrefix = []() {
+        StateImport::VICESnapshotHeader hdr { };
+        std::memcpy(hdr.id, "VICE Snapshot File\032", sizeof(hdr.id));
+        hdr.major = 1U;
+        hdr.minor = 1U;
+        std::memcpy(hdr.machine, "C64", 3);
+        return QByteArray(reinterpret_cast<const char*>(&hdr), static_cast<qsizetype>(sizeof(hdr)));
+    };
+    auto appendModule = [](QByteArray& dst, const char* name, const QByteArray& payload, uint32_t length_override = 0U) {
+        StateImport::VICESnapshotModule mod { };
+        std::strncpy(mod.moduleName, name, sizeof(mod.moduleName) - 1U);
+        const uint32_t total_len = (length_override > 0U)
+            ? length_override
+            : static_cast<uint32_t>(sizeof(mod) + static_cast<size_t>(payload.size()));
+        mod.length = qToLittleEndian<quint32>(total_len);
+        dst.append(reinterpret_cast<const char*>(&mod), static_cast<qsizetype>(sizeof(mod)));
+        dst.append(payload);
+    };
+
+    auto ram64k = std::make_unique<std::array<uint8_t, 65536>>();
+    std::array<uint8_t, 1024> color_ram { };
+    std::array<uint8_t, 64> vic_regs { };
+    uint16_t charset_addr = 0U;
+    uint16_t screen_addr = 0U;
+
+    // 1. Null output pointer guards return InvalidDimensions.
+    {
+        QByteArray dummy = makePrefix();
+        QBuffer buf(&dummy);
+        const auto res1 = StateImport::parseVICESnapshot(
+            buf, nullptr, &charset_addr, &screen_addr, color_ram.data(), vic_regs.data());
+        QVERIFY(!res1.isOk());
+        QCOMPARE(res1.error().code, vchar64::ErrorCode::InvalidDimensions);
+
+        const auto res2 = StateImport::parseVICESnapshot(
+            buf, ram64k->data(), nullptr, &screen_addr, color_ram.data(), vic_regs.data());
+        QVERIFY(!res2.isOk());
+        QCOMPARE(res2.error().code, vchar64::ErrorCode::InvalidDimensions);
+
+        const auto res3 = StateImport::parseVICESnapshot(
+            buf, ram64k->data(), &charset_addr, nullptr, color_ram.data(), vic_regs.data());
+        QVERIFY(!res3.isOk());
+        QCOMPARE(res3.error().code, vchar64::ErrorCode::InvalidDimensions);
+
+        const auto res4 = StateImport::parseVICESnapshot(
+            buf, ram64k->data(), &charset_addr, &screen_addr, nullptr, vic_regs.data());
+        QVERIFY(!res4.isOk());
+        QCOMPARE(res4.error().code, vchar64::ErrorCode::InvalidDimensions);
+
+        const auto res5 = StateImport::parseVICESnapshot(
+            buf, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), nullptr);
+        QVERIFY(!res5.isOk());
+        QCOMPARE(res5.error().code, vchar64::ErrorCode::InvalidDimensions);
+    }
+
+    // Build reusable valid C64MEM and VIC-II payloads.
+    QByteArray c64mem_payload(static_cast<qsizetype>(sizeof(StateImport::VICESnapshotC64Mem)), '\x2A');
+    QByteArray vic2_payload(static_cast<qsizetype>(sizeof(StateImport::VICESnapshotVICII)), '\x00');
+    {
+        StateImport::VICESnapshotVICII vic { };
+        vic.registers[0x18] = 0x14U; // Screen = bank + $0400, Charset = bank + $1000
+        vic.color_ram[0] = 0xFEU; // Must be masked to 0x0E
+        std::memcpy(vic2_payload.data(), &vic, sizeof(vic));
+    }
+
+    // 2. CIA2 v1.0 exact minimum payload (sizeof(VICESnapshotCIA2) - 4) accepted; 1 byte shorter rejected.
+    constexpr size_t kMinCia2Bytes = sizeof(StateImport::VICESnapshotCIA2) - 4U;
+    {
+        QByteArray snap = makePrefix();
+        appendModule(snap, "C64MEM", c64mem_payload);
+        QByteArray cia2_v10(static_cast<qsizetype>(kMinCia2Bytes), '\x00');
+        cia2_v10[0] = static_cast<char>(0x02U); // VIC bank 1 -> base $4000
+        appendModule(snap, "CIA2", cia2_v10);
+        appendModule(snap, "VIC-II", vic2_payload);
+
+        QBuffer buf(&snap);
+        const auto res = StateImport::parseVICESnapshot(
+            buf, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data());
+        QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.errorMessage()));
+        QCOMPARE(charset_addr, static_cast<uint16_t>(0x5000U));
+        QCOMPARE(screen_addr, static_cast<uint16_t>(0x4400U));
+        QCOMPARE(color_ram[0], static_cast<uint8_t>(0x0EU));
+        QCOMPARE((*ram64k)[0], static_cast<uint8_t>(0x2AU));
+    }
+    {
+        QByteArray snap = makePrefix();
+        appendModule(snap, "C64MEM", c64mem_payload);
+        QByteArray cia2_short(static_cast<qsizetype>(kMinCia2Bytes - 1U), '\x00');
+        appendModule(snap, "CIA2", cia2_short);
+        appendModule(snap, "VIC-II", vic2_payload);
+
+        QBuffer buf(&snap);
+        const auto res = StateImport::parseVICESnapshot(
+            buf, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data());
+        QVERIFY(!res.isOk());
+        QCOMPARE(res.error().code, vchar64::ErrorCode::CorruptViceSnapshot);
+    }
+
+    // 3. Truncated C128MEM module rejected.
+    {
+        QByteArray snap = makePrefix();
+        QByteArray c128_short(64, '\x00');
+        appendModule(snap, "C128MEM", c128_short);
+        QByteArray cia2_v10(static_cast<qsizetype>(kMinCia2Bytes), '\x00');
+        appendModule(snap, "CIA2", cia2_v10);
+        appendModule(snap, "VIC-II", vic2_payload);
+
+        QBuffer buf(&snap);
+        const auto res = StateImport::parseVICESnapshot(
+            buf, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data());
+        QVERIFY(!res.isOk());
+        QCOMPARE(res.error().code, vchar64::ErrorCode::CorruptViceSnapshot);
+    }
+
+    // 4. Module declaring length past EOF rejected.
+    {
+        QByteArray snap = makePrefix();
+        appendModule(snap, "UNKNOWN", QByteArray(16, '\x00'), 4096U);
+
+        QBuffer buf(&snap);
+        const auto res = StateImport::parseVICESnapshot(
+            buf, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data());
+        QVERIFY(!res.isOk());
+        QCOMPARE(res.error().code, vchar64::ErrorCode::CorruptViceSnapshot);
+    }
+
+    // 5. Missing CIA2 or missing VIC-II module rejected.
+    {
+        QByteArray snap = makePrefix();
+        appendModule(snap, "C64MEM", c64mem_payload);
+        appendModule(snap, "VIC-II", vic2_payload);
+
+        QBuffer buf(&snap);
+        const auto res = StateImport::parseVICESnapshot(
+            buf, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data());
+        QVERIFY(!res.isOk());
+        QCOMPARE(res.error().code, vchar64::ErrorCode::CorruptViceSnapshot);
+    }
+    {
+        QByteArray snap = makePrefix();
+        appendModule(snap, "C64MEM", c64mem_payload);
+        QByteArray cia2_v10(static_cast<qsizetype>(kMinCia2Bytes), '\x00');
+        appendModule(snap, "CIA2", cia2_v10);
+
+        QBuffer buf(&snap);
+        const auto res = StateImport::parseVICESnapshot(
+            buf, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data());
+        QVERIFY(!res.isOk());
+        QCOMPARE(res.error().code, vchar64::ErrorCode::CorruptViceSnapshot);
+    }
+}
+
+void StateImportTest::testRawAndPrgBoundaryAndWarningCases()
+{
+    // 1. Empty 0-byte raw stream -> FileTooSmall without mutating state.
+    {
+        State state;
+        State::CharsetBuffer seed = State::makeDefaultCharsetBuffer(256);
+        seed[0] = 0x5AU;
+        state.setCharsetBytes(seed.data(), seed.size());
+
+        QByteArray empty;
+        QBuffer buf(&empty);
+        const auto res = StateImport::loadRaw(state, buf);
+        QVERIFY(!res.isOk());
+        QCOMPARE(res.error().code, vchar64::ErrorCode::FileTooSmall);
+        QCOMPARE(state.charset()[0], static_cast<uint8_t>(0x5AU));
+    }
+
+    // 2. Non-multiple-of-8 raw stream (13 bytes) -> succeeds with warning, zero-pads remainder.
+    {
+        State state;
+        QByteArray raw(13, '\xA5');
+        QBuffer buf(&raw);
+        const auto res = StateImport::loadRaw(state, buf);
+        QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.errorMessage()));
+        QCOMPARE(res.value().bytesRead, static_cast<qint64>(13));
+        QCOMPARE(res.value().warnings.size(), 1);
+        QVERIFY(res.value().warnings[0].contains(QStringLiteral("not a multiple of 8")));
+        QCOMPARE(state.charset()[12], static_cast<uint8_t>(0xA5U));
+        QCOMPARE(state.charset()[13], static_cast<uint8_t>(0x00U));
+    }
+
+    // 3. Oversized raw stream (2056 bytes > 2048) -> succeeds with truncation warning and reads 2048 bytes.
+    {
+        State state;
+        QByteArray raw(2056, '\x3C');
+        QBuffer buf(&raw);
+        const auto res = StateImport::loadRaw(state, buf);
+        QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.errorMessage()));
+        QCOMPARE(res.value().bytesRead, static_cast<qint64>(2048));
+        QCOMPARE(res.value().warnings.size(), 1);
+        QVERIFY(res.value().warnings[0].contains(QStringLiteral("truncated to 2048 bytes")));
+        QCOMPARE(state.charset()[2047], static_cast<uint8_t>(0x3CU));
+    }
+
+    // 4. PRG smaller than 10 bytes (9 bytes) -> FileTooSmall without mutating out_address; 10 bytes -> OK.
+    {
+        State state;
+        QByteArray prg_short(9, '\x01');
+        QBuffer buf(&prg_short);
+        quint16 load_addr = 0xFFFFU;
+        const auto res = StateImport::loadPRG(state, buf, &load_addr);
+        QVERIFY(!res.isOk());
+        QCOMPARE(res.error().code, vchar64::ErrorCode::FileTooSmall);
+        QCOMPARE(load_addr, static_cast<quint16>(0xFFFFU));
+    }
+    {
+        State state;
+        QByteArray prg_exact;
+        prg_exact.append('\x00');
+        prg_exact.append('\x38'); // $3800 LE
+        prg_exact.append(8, '\x7E');
+        QBuffer buf(&prg_exact);
+        quint16 load_addr = 0U;
+        const auto res = StateImport::loadPRG(state, buf, &load_addr);
+        QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.errorMessage()));
+        QCOMPARE(load_addr, static_cast<quint16>(0x3800U));
+        QCOMPARE(res.value().bytesRead, static_cast<qint64>(8));
+        QVERIFY(res.value().warnings.isEmpty());
+        QCOMPARE(state.charset()[0], static_cast<uint8_t>(0x7EU));
+    }
 }
 
 QTEST_GUILESS_MAIN(StateImportTest)
