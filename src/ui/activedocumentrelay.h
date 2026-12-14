@@ -83,6 +83,8 @@ signals:
     void charMaterialUpdated(int charIndex);
     void tileTagUpdated(int tileIndex);
     void tileNameUpdated(int tileIndex);
+    void materialPaletteUpdated();
+    void terrainSetsUpdated();
 
     void undoCleanChanged(bool clean);
     void canUndoChanged(bool canUndo);

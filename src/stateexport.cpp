@@ -47,7 +47,9 @@ limitations under the License.
 #include <QtEndian>
 
 #include "core/fontkerning.h"
+#include "core/materialpalette.h"
 #include "core/result.h"
+#include "core/terrainset.h"
 #include "state.h"
 #include "stateimport.h"
 
@@ -991,12 +993,16 @@ vchar64::Result<qint64> StateExport::saveVChar64(
         || ((export_props.features & State::EXPORT_FEATURE_TILE_TAGS) != 0U)
         || (export_props.addresses[7] != 0x5800U);
     const bool has_tile_names_chunk = state.hasNonDefaultTileNames();
+    const bool has_material_palette_chunk = state.hasCustomMaterialPalette();
+    const bool has_terrain_sets_chunk = state.hasTerrainSets();
     const bool has_metadata_chunks = has_custom_map_names
         || has_kerning_chunk
         || has_char_colors_chunk
         || has_char_materials_chunk
         || has_tile_tags_chunk
-        || has_tile_names_chunk;
+        || has_tile_names_chunk
+        || has_material_palette_chunk
+        || has_terrain_sets_chunk;
     const bool needs_v6 = state.isBitmapMode()
         || active_chars > 256
         || !screen_color_maps.empty()
@@ -1203,6 +1209,16 @@ vchar64::Result<qint64> StateExport::saveVChar64(
         const QByteArray tile_names_payload = BuildTileNamesChunkPayload(state);
         write_ok = WriteMetadataChunk(save_file, "TLNM", tile_names_payload);
         metadata_bytes += 8ULL + static_cast<uint64_t>(tile_names_payload.size());
+    }
+    if (write_ok && has_material_palette_chunk) {
+        const QByteArray material_palette_payload = state.materialPalette().serializeChunk();
+        write_ok = WriteMetadataChunk(save_file, "MTNM", material_palette_payload);
+        metadata_bytes += 8ULL + static_cast<uint64_t>(material_palette_payload.size());
+    }
+    if (write_ok && has_terrain_sets_chunk) {
+        const QByteArray terrain_sets_payload = vchar64::SerializeTerrainSetsChunk(state.terrainSets());
+        write_ok = WriteMetadataChunk(save_file, "TRRN", terrain_sets_payload);
+        metadata_bytes += 8ULL + static_cast<uint64_t>(terrain_sets_payload.size());
     }
 
     if (!write_ok) {
@@ -1459,6 +1475,166 @@ vchar64::Result<qint64> StateExport::saveTilesC16(
         QStringLiteral("Cannot export empty C word array"),
         tile_area,
         &tile_names);
+}
+
+vchar64::Result<qint64> StateExport::saveMaterialsAsm(
+    const QString& filename,
+    const uint8_t* buffer,
+    size_t buffer_size,
+    const vchar64::MaterialPalette& material_palette,
+    const QString& label)
+{
+    if (buffer == nullptr && buffer_size > 0U) {
+        return vchar64::Result<qint64>::err(
+            vchar64::ErrorCode::InvalidDimensions,
+            QStringLiteral("Null buffer passed to saveMaterialsAsm"));
+    }
+
+    QSaveFile save_file(filename);
+    if (!save_file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        return vchar64::Result<qint64>::err(
+            vchar64::ErrorCode::FileOpenFailed,
+            QStringLiteral("Failed to open ASM file '%1' for writing: %2")
+                .arg(filename, save_file.errorString()));
+    }
+
+    const QString clean_label = sanitizeCIdentifier(label);
+    QTextStream out(&save_file);
+    out << "; Exported using VChar64 v" << EffectiveAppVersion() << "\n";
+    out << "; Total bytes: " << buffer_size << "\n";
+
+    std::vector<QString> used_macros;
+    bool wrote_macro_header = false;
+    for (int id = 0; id < vchar64::MaterialPalette::kMaterialCount; ++id) {
+        QString macro = material_palette.macroIdentifier(id);
+        if (macro.isEmpty()) {
+            continue;
+        }
+        if (std::find(used_macros.begin(), used_macros.end(), macro) != used_macros.end()) {
+            macro += QStringLiteral("_%1").arg(id);
+        }
+        used_macros.push_back(macro);
+        if (!wrote_macro_header) {
+            out << "; Material IDs\n";
+            wrote_macro_header = true;
+        }
+        out << macro << " = $"
+            << QString::number(id, 16).rightJustified(2, QLatin1Char('0')) << "\n";
+    }
+    if (wrote_macro_header) {
+        out << "\n";
+    }
+
+    out << clean_label << ":\n";
+    std::array<char, 8> hex_buf { };
+    constexpr size_t kCols = 16U;
+    for (size_t offset = 0U; offset < buffer_size;) {
+        out << ".byte ";
+        size_t col = 0U;
+        for (; col < kCols && offset < buffer_size; ++col, ++offset) {
+            if (col != 0U) {
+                out << ",";
+            }
+            out << FormatHexLiteral(false, buffer[offset], hex_buf);
+        }
+        out << "\t; " << (offset - col) << "\n";
+    }
+    out << clean_label.toUpper() << "_COUNT = " << buffer_size << "\n";
+    out.flush();
+
+    if (out.status() != QTextStream::Ok || save_file.error() != QFileDevice::NoError) {
+        const QString err = save_file.errorString();
+        save_file.cancelWriting();
+        return vchar64::Result<qint64>::err(
+            vchar64::ErrorCode::FileWriteFailed,
+            QStringLiteral("Stream error while writing ASM file '%1': %2").arg(filename, err));
+    }
+    const qint64 bytes_written = save_file.pos();
+    if (!save_file.commit()) {
+        return vchar64::Result<qint64>::err(
+            vchar64::ErrorCode::FileCommitFailed,
+            QStringLiteral("Failed to commit ASM file '%1': %2").arg(filename, save_file.errorString()));
+    }
+    return vchar64::Result<qint64>::ok(bytes_written);
+}
+
+vchar64::Result<qint64> StateExport::saveMaterialsC(
+    const QString& filename,
+    const uint8_t* buffer,
+    size_t buffer_size,
+    const vchar64::MaterialPalette& material_palette,
+    const QString& label)
+{
+    if (buffer == nullptr && buffer_size > 0U) {
+        return vchar64::Result<qint64>::err(
+            vchar64::ErrorCode::InvalidDimensions,
+            QStringLiteral("Null buffer passed to saveMaterialsC"));
+    }
+
+    QSaveFile save_file(filename);
+    if (!save_file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        return vchar64::Result<qint64>::err(
+            vchar64::ErrorCode::FileOpenFailed,
+            QStringLiteral("Failed to open C file '%1' for writing: %2")
+                .arg(filename, save_file.errorString()));
+    }
+
+    QTextStream out(&save_file);
+    out << "/* Exported by VChar64 " << VCHAR64_VERSION << " */\n";
+    out << "#include <stdint.h>\n\n";
+
+    std::vector<QString> used_macros;
+    bool wrote_macro_header = false;
+    for (int id = 0; id < vchar64::MaterialPalette::kMaterialCount; ++id) {
+        QString macro = material_palette.macroIdentifier(id);
+        if (macro.isEmpty()) {
+            continue;
+        }
+        if (std::find(used_macros.begin(), used_macros.end(), macro) != used_macros.end()) {
+            macro += QStringLiteral("_%1").arg(id);
+        }
+        used_macros.push_back(macro);
+        if (!wrote_macro_header) {
+            out << "/* Material IDs */\n";
+            wrote_macro_header = true;
+        }
+        out << "#define " << macro << " " << id << "U\n";
+    }
+    if (wrote_macro_header) {
+        out << "\n";
+    }
+
+    const QString id_name = sanitizeCIdentifier(label);
+    out << "const uint8_t " << id_name << "[" << buffer_size << "] = {\n";
+    constexpr size_t kCols = 16U;
+    for (size_t offset = 0U; offset < buffer_size; offset += kCols) {
+        const size_t row_count = std::min(kCols, buffer_size - offset);
+        out << "    ";
+        for (size_t i = 0U; i < row_count; ++i) {
+            out << "0x" << QString::number(buffer[offset + i], 16).rightJustified(2, QLatin1Char('0'));
+            if (offset + i + 1U < buffer_size) {
+                out << ", ";
+            }
+        }
+        out << "\n";
+    }
+    out << "};\n";
+    out.flush();
+
+    if (out.status() != QTextStream::Ok || save_file.error() != QFileDevice::NoError) {
+        const QString err = save_file.errorString();
+        save_file.cancelWriting();
+        return vchar64::Result<qint64>::err(
+            vchar64::ErrorCode::FileWriteFailed,
+            QStringLiteral("Stream error while writing C file '%1': %2").arg(filename, err));
+    }
+    const qint64 bytes_written = save_file.pos();
+    if (!save_file.commit()) {
+        return vchar64::Result<qint64>::err(
+            vchar64::ErrorCode::FileCommitFailed,
+            QStringLiteral("Failed to commit C file '%1': %2").arg(filename, save_file.errorString()));
+    }
+    return vchar64::Result<qint64>::ok(bytes_written);
 }
 
 vchar64::Result<qint64> StateExport::savePNG(
@@ -2065,13 +2241,33 @@ vchar64::Result<void> StateExport::exportProjectAssets(
             materials_bytes[i] = static_cast<uint8_t>(
                 state.getCharMaterial(static_cast<int>(i)) & State::kMaxCharMaterial);
         }
-        const vchar64::Result<void> status = WriteSection8(
-            format,
-            State::filenameFixSuffix(filename, State::EXPORT_FEATURE_CHAR_MATERIALS),
-            materials_bytes.data(),
-            materials_bytes.size(),
-            QStringLiteral("materials"),
-            properties.addresses[6]);
+        const QString mat_filename = State::filenameFixSuffix(
+            filename,
+            State::EXPORT_FEATURE_CHAR_MATERIALS);
+        vchar64::Result<void> status = vchar64::Result<void>::ok();
+        if (format == State::EXPORT_FORMAT_ASM && state.materialPalette().hasAnyNamedMaterial()) {
+            status = ToVoidResult(saveMaterialsAsm(
+                mat_filename,
+                materials_bytes.data(),
+                materials_bytes.size(),
+                state.materialPalette(),
+                QStringLiteral("materials")));
+        } else if (format == State::EXPORT_FORMAT_C && state.materialPalette().hasAnyNamedMaterial()) {
+            status = ToVoidResult(saveMaterialsC(
+                mat_filename,
+                materials_bytes.data(),
+                materials_bytes.size(),
+                state.materialPalette(),
+                QStringLiteral("materials")));
+        } else {
+            status = WriteSection8(
+                format,
+                mat_filename,
+                materials_bytes.data(),
+                materials_bytes.size(),
+                QStringLiteral("materials"),
+                properties.addresses[6]);
+        }
         if (!status.isOk()) {
             return status;
         }

@@ -51,6 +51,7 @@ enum UndoCommands {
     Cmd_PaintTile = 1,
     Cmd_PaintMap = 2,
     Cmd_SetTileChar = 3,
+    Cmd_PaintMapCells = 4,
 };
 
 /**
@@ -66,6 +67,13 @@ public:
         State* state,
         int tileIndex,
         const QPoint& position,
+        int pen,
+        bool mergeable,
+        QUndoCommand* parent = nullptr);
+    PaintTileCommand(
+        State* state,
+        int tileIndex,
+        const QList<QPoint>& positions,
         int pen,
         bool mergeable,
         QUndoCommand* parent = nullptr);
@@ -930,5 +938,221 @@ private:
     int _tileIndex = 0;
     QString _old;
     QString _new;
+    bool _captured = false;
+};
+
+/** @brief Performs 4-connected pixel flood fill on `_tileIndex` and restores the tile buffer on `undo()`. */
+class FloodFillTileCommand : public QUndoCommand {
+public:
+    FloodFillTileCommand(
+        State* state,
+        int tileIndex,
+        const QPoint& pixelPos,
+        int pen,
+        QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    int _tileIndex = 0;
+    QPoint _pixelPos;
+    int _pen = 0;
+    std::vector<uint8_t> _buffer;
+    bool _captured = false;
+};
+
+/** @brief Mirrors the left half of `_tileIndex` horizontally onto the right half, restoring the tile buffer on `undo()`. */
+class ReflectTileHCommand : public QUndoCommand {
+public:
+    ReflectTileHCommand(State* state, int tileIndex, QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    int _tileIndex = 0;
+    std::vector<uint8_t> _buffer;
+    bool _captured = false;
+};
+
+/** @brief Mirrors the top half of `_tileIndex` vertically onto the bottom half, restoring the tile buffer on `undo()`. */
+class ReflectTileVCommand : public QUndoCommand {
+public:
+    ReflectTileVCommand(State* state, int tileIndex, QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    int _tileIndex = 0;
+    std::vector<uint8_t> _buffer;
+    bool _captured = false;
+};
+
+/** @brief Swaps pixel values between `_penA` and `_penB` across `_charIndices`, restoring `_beforeCharset` on `undo()`. */
+class SwapPensCommand : public QUndoCommand {
+public:
+    SwapPensCommand(
+        State* state,
+        std::vector<int> charIndices,
+        int penA,
+        int penB,
+        const QString& text = { },
+        QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    std::vector<int> _charIndices;
+    int _penA = 0;
+    int _penB = 0;
+    State::CharsetBuffer _beforeCharset;
+    bool _captured = false;
+};
+
+/** @brief Reference-auto-corrected swap of two character slots (`_charA` <-> `_charB`). */
+class SwapCharsCommand : public QUndoCommand {
+public:
+    SwapCharsCommand(State* state, int charA, int charB, QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    int _charA = 0;
+    int _charB = 0;
+    State::FullAssetSnapshot _before;
+    bool _captured = false;
+};
+
+/** @brief Reference-auto-corrected swap of two tile slots (`_tileA` <-> `_tileB`). */
+class SwapTilesCommand : public QUndoCommand {
+public:
+    SwapTilesCommand(State* state, int tileA, int tileB, QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    int _tileA = 0;
+    int _tileB = 0;
+    State::FullAssetSnapshot _before;
+    bool _captured = false;
+};
+
+/** @brief Reference-auto-corrected character slot insertion or deletion at `_charIndex`. */
+class ModifyCharSlotCommand : public QUndoCommand {
+public:
+    ModifyCharSlotCommand(
+        State* state,
+        int charIndex,
+        bool isInsert,
+        QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    int _charIndex = 0;
+    bool _isInsert = true;
+    State::FullAssetSnapshot _before;
+    bool _captured = false;
+};
+
+/** @brief Sparse, drag-coalescing batch map write command used by stamps, shapes, and terrains. */
+class PaintMapCellsCommand : public QUndoCommand {
+public:
+    PaintMapCellsCommand(
+        State* state,
+        std::vector<State::MapCellEdit> edits,
+        bool mergeable,
+        const QString& text = { },
+        QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+    [[nodiscard]] int id() const override { return Cmd_PaintMapCells; }
+    bool mergeWith(const QUndoCommand* other) override;
+
+private:
+    State* _state;
+    int _mapIndex = 0;
+    std::vector<State::MapCellEdit> _edits;
+    std::vector<State::SparseMapCell> _beforeCells;
+    std::unordered_set<uint32_t> _capturedIndices;
+    bool _mergeable = false;
+    bool _restoreScreenColors = false;
+    bool _captured = false;
+};
+
+/** @brief Applies Flip H/V or wrapping Scroll to `_region` on the active map (including color planes). */
+class TransformMapRegionCommand : public QUndoCommand {
+public:
+    TransformMapRegionCommand(
+        State* state,
+        const QRect& region,
+        State::MapRegionTransform transform,
+        QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    int _mapIndex = 0;
+    QRect _region;
+    State::MapRegionTransform _transform = State::MapRegionTransform::kFlipH;
+    State::MapRegionPatch _before;
+    bool _captured = false;
+};
+
+/** @brief Crops all project maps and color planes to `_region`, restoring full buffers on `undo()`. */
+class CropMapCommand : public QUndoCommand {
+public:
+    CropMapCommand(State* state, const QRect& region, QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    QRect _region;
+    QSize _oldSize;
+    std::vector<State::MapBuffer> _oldMaps;
+    std::vector<State::ColorMapBuffer> _oldColorMaps;
+    std::vector<State::ScreenColorMapBuffer> _oldScreenColorMaps;
+    bool _captured = false;
+};
+
+/** @brief Atomically replaces `State::_materialPalette` and restores `_before` on `undo()`. */
+class SetMaterialPaletteCommand : public QUndoCommand {
+public:
+    SetMaterialPaletteCommand(
+        State* state,
+        vchar64::MaterialPalette afterPalette,
+        QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    vchar64::MaterialPalette _before;
+    vchar64::MaterialPalette _after;
+    bool _captured = false;
+};
+
+/** @brief Atomically replaces `State::_terrainSets` and restores `_before` on `undo()`. */
+class SetTerrainSetsCommand : public QUndoCommand {
+public:
+    SetTerrainSetsCommand(
+        State* state,
+        std::vector<vchar64::TerrainSet> afterSets,
+        QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    std::vector<vchar64::TerrainSet> _before;
+    std::vector<vchar64::TerrainSet> _after;
     bool _captured = false;
 };

@@ -30,13 +30,19 @@ set(VCHAR64_CORE_SOURCES
     core/imageconverter.cpp
     core/imageconverter.h
     core/indexformat.h
+    core/materialpalette.cpp
+    core/materialpalette.h
     core/navigationinput.cpp
     core/navigationinput.h
     core/result.h
+    core/terrainset.cpp
+    core/terrainset.h
     core/tileatlascache.cpp
     core/tileatlascache.h
     core/tilesetgridlayout.cpp
     core/tilesetgridlayout.h
+    core/tilestamp.cpp
+    core/tilestamp.h
     core/viewportcamera.cpp
     core/viewportcamera.h
     fileutils.cpp

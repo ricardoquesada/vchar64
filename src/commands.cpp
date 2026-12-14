@@ -194,6 +194,23 @@ PaintTileCommand::PaintTileCommand(
     setText(QObject::tr("Paint Tile #%1").arg(_tileIndex));
 }
 
+PaintTileCommand::PaintTileCommand(
+    State* state,
+    int tile_index,
+    const QList<QPoint>& positions,
+    int pen,
+    bool mergeable,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _tileIndex(tile_index)
+    , _pen(pen)
+    , _points(positions)
+    , _mergeable(mergeable)
+{
+    setText(QObject::tr("Paint Tile #%1").arg(_tileIndex));
+}
+
 void PaintTileCommand::undo()
 {
     if (_captured && !_buffer.empty()) {
@@ -2056,4 +2073,413 @@ void SetTileNameCommand::redo()
         _captured = true;
     }
     _state->_setTileName(_tileIndex, _new);
+}
+
+FloodFillTileCommand::FloodFillTileCommand(
+    State* state,
+    int tile_index,
+    const QPoint& pixel_pos,
+    int pen,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _tileIndex(tile_index)
+    , _pixelPos(pixel_pos)
+    , _pen(pen)
+{
+    setText(QObject::tr("Flood Fill Tile #%1").arg(_tileIndex));
+}
+
+void FloodFillTileCommand::undo()
+{
+    if (_captured && !_buffer.empty()) {
+        _state->copyTileToIndex(_tileIndex, _buffer.data(), static_cast<int>(_buffer.size()));
+    }
+}
+
+void FloodFillTileCommand::redo()
+{
+    if (!_captured && _state->isValidTileIndex(_tileIndex)) {
+        CaptureTileBuffer(*_state, _tileIndex, _buffer);
+        _captured = true;
+    }
+    _state->_tileFloodFill(_tileIndex, _pixelPos, _pen);
+}
+
+ReflectTileHCommand::ReflectTileHCommand(State* state, int tile_index, QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _tileIndex(tile_index)
+{
+    setText(QObject::tr("Reflect Tile H #%1").arg(_tileIndex));
+}
+
+void ReflectTileHCommand::undo()
+{
+    if (_captured && !_buffer.empty()) {
+        _state->copyTileToIndex(_tileIndex, _buffer.data(), static_cast<int>(_buffer.size()));
+    }
+}
+
+void ReflectTileHCommand::redo()
+{
+    if (!_captured && _state->isValidTileIndex(_tileIndex)) {
+        CaptureTileBuffer(*_state, _tileIndex, _buffer);
+        _captured = true;
+    }
+    _state->_tileReflectHorizontally(_tileIndex);
+}
+
+ReflectTileVCommand::ReflectTileVCommand(State* state, int tile_index, QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _tileIndex(tile_index)
+{
+    setText(QObject::tr("Reflect Tile V #%1").arg(_tileIndex));
+}
+
+void ReflectTileVCommand::undo()
+{
+    if (_captured && !_buffer.empty()) {
+        _state->copyTileToIndex(_tileIndex, _buffer.data(), static_cast<int>(_buffer.size()));
+    }
+}
+
+void ReflectTileVCommand::redo()
+{
+    if (!_captured && _state->isValidTileIndex(_tileIndex)) {
+        CaptureTileBuffer(*_state, _tileIndex, _buffer);
+        _captured = true;
+    }
+    _state->_tileReflectVertically(_tileIndex);
+}
+
+SwapPensCommand::SwapPensCommand(
+    State* state,
+    std::vector<int> char_indices,
+    int pen_a,
+    int pen_b,
+    const QString& text,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _charIndices(std::move(char_indices))
+    , _penA(pen_a)
+    , _penB(pen_b)
+{
+    setText(text.isEmpty() ? QObject::tr("Swap Pens") : text);
+}
+
+void SwapPensCommand::undo()
+{
+    if (_captured) {
+        _state->setCharsetBytes(_beforeCharset.data(), _beforeCharset.size());
+        emit _state->charsetUpdated();
+        emit _state->contentsChanged();
+    }
+}
+
+void SwapPensCommand::redo()
+{
+    if (!_captured) {
+        _beforeCharset = _state->charset();
+        _captured = true;
+    }
+    _state->_charsSwapPens(_charIndices, _penA, _penB);
+}
+
+SwapCharsCommand::SwapCharsCommand(State* state, int char_a, int char_b, QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _charA(char_a)
+    , _charB(char_b)
+{
+    setText(QObject::tr("Swap Chars #%1 <-> #%2").arg(_charA).arg(_charB));
+}
+
+void SwapCharsCommand::undo()
+{
+    if (_captured) {
+        _state->_restoreFullAssetSnapshot(_before);
+    }
+}
+
+void SwapCharsCommand::redo()
+{
+    if (!_captured) {
+        _before = _state->_captureFullAssetSnapshot();
+        _captured = true;
+    }
+    _state->_swapChars(_charA, _charB);
+}
+
+SwapTilesCommand::SwapTilesCommand(State* state, int tile_a, int tile_b, QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _tileA(tile_a)
+    , _tileB(tile_b)
+{
+    setText(QObject::tr("Swap Tiles #%1 <-> #%2").arg(_tileA).arg(_tileB));
+}
+
+void SwapTilesCommand::undo()
+{
+    if (_captured) {
+        _state->_restoreFullAssetSnapshot(_before);
+    }
+}
+
+void SwapTilesCommand::redo()
+{
+    if (!_captured) {
+        _before = _state->_captureFullAssetSnapshot();
+        _captured = true;
+    }
+    _state->_swapTiles(_tileA, _tileB);
+}
+
+ModifyCharSlotCommand::ModifyCharSlotCommand(
+    State* state,
+    int char_index,
+    bool is_insert,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _charIndex(char_index)
+    , _isInsert(is_insert)
+{
+    setText(_isInsert
+            ? QObject::tr("Insert Char Slot #%1").arg(_charIndex)
+            : QObject::tr("Delete Char Slot #%1").arg(_charIndex));
+}
+
+void ModifyCharSlotCommand::undo()
+{
+    if (_captured) {
+        _state->_restoreFullAssetSnapshot(_before);
+    }
+}
+
+void ModifyCharSlotCommand::redo()
+{
+    if (!_captured) {
+        _before = _state->_captureFullAssetSnapshot();
+        _captured = true;
+    }
+    if (_isInsert) {
+        _state->_charInsertAt(_charIndex);
+    } else {
+        _state->_charDeleteAt(_charIndex);
+    }
+}
+
+PaintMapCellsCommand::PaintMapCellsCommand(
+    State* state,
+    std::vector<State::MapCellEdit> edits,
+    bool mergeable,
+    const QString& text,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _mapIndex(state->getMapIndex())
+    , _edits(std::move(edits))
+    , _mergeable(mergeable)
+    , _restoreScreenColors(state->isBitmapMode())
+{
+    setText(text.isEmpty() ? QObject::tr("Paint Map Cells") : text);
+}
+
+void PaintMapCellsCommand::undo()
+{
+    if (!_captured || _beforeCells.empty()) {
+        return;
+    }
+    if (_state->getMapIndex() != _mapIndex) {
+        _state->_setMapIndex(_mapIndex);
+    }
+    _state->restoreSparseMapCells(_beforeCells, _restoreScreenColors);
+}
+
+void PaintMapCellsCommand::redo()
+{
+    if (_state->getMapIndex() != _mapIndex) {
+        _state->_setMapIndex(_mapIndex);
+    }
+    if (!_captured) {
+        _beforeCells.reserve(_edits.size());
+        for (const State::MapCellEdit& edit : _edits) {
+            if (!_state->isValidMapCoord(edit.coord)) {
+                continue;
+            }
+            const State::SparseMapCell cell = _state->captureSparseMapCell(edit.coord);
+            if (_capturedIndices.insert(cell.linearIndex).second) {
+                _beforeCells.push_back(cell);
+            }
+        }
+        _captured = true;
+    }
+    _state->_applyMapCellEdits(_edits);
+}
+
+bool PaintMapCellsCommand::mergeWith(const QUndoCommand* other)
+{
+    if (other->id() != id()) {
+        return false;
+    }
+    const PaintMapCellsCommand* const other_cmd = dynamic_cast<const PaintMapCellsCommand*>(other);
+    if (other_cmd == nullptr
+        || _state != other_cmd->_state
+        || _mapIndex != other_cmd->_mapIndex
+        || !other_cmd->_mergeable) {
+        return false;
+    }
+
+    for (const State::SparseMapCell& cell : other_cmd->_beforeCells) {
+        if (_capturedIndices.insert(cell.linearIndex).second) {
+            _beforeCells.push_back(cell);
+        }
+    }
+    _edits.insert(_edits.end(), other_cmd->_edits.begin(), other_cmd->_edits.end());
+    return true;
+}
+
+TransformMapRegionCommand::TransformMapRegionCommand(
+    State* state,
+    const QRect& region,
+    State::MapRegionTransform transform,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _mapIndex(state->getMapIndex())
+    , _region(region)
+    , _transform(transform)
+{
+    switch (_transform) {
+    case State::MapRegionTransform::kFlipH:
+        setText(QObject::tr("Flip Map Horizontally"));
+        break;
+    case State::MapRegionTransform::kFlipV:
+        setText(QObject::tr("Flip Map Vertically"));
+        break;
+    case State::MapRegionTransform::kScrollLeft:
+        setText(QObject::tr("Scroll Map Left"));
+        break;
+    case State::MapRegionTransform::kScrollRight:
+        setText(QObject::tr("Scroll Map Right"));
+        break;
+    case State::MapRegionTransform::kScrollUp:
+        setText(QObject::tr("Scroll Map Up"));
+        break;
+    case State::MapRegionTransform::kScrollDown:
+        setText(QObject::tr("Scroll Map Down"));
+        break;
+    }
+}
+
+void TransformMapRegionCommand::undo()
+{
+    if (!_captured || _before.bounds.isEmpty()) {
+        return;
+    }
+    if (_state->getMapIndex() != _mapIndex) {
+        _state->_setMapIndex(_mapIndex);
+    }
+    _state->restoreMapPatch(_before);
+}
+
+void TransformMapRegionCommand::redo()
+{
+    if (_state->getMapIndex() != _mapIndex) {
+        _state->_setMapIndex(_mapIndex);
+    }
+    if (!_captured) {
+        _before = _state->captureMapPatch(_region);
+        _captured = true;
+    }
+    _state->_transformMapRegion(_region, _transform);
+}
+
+CropMapCommand::CropMapCommand(State* state, const QRect& region, QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _region(region)
+{
+    setText(QObject::tr("Crop Map to Selection"));
+}
+
+void CropMapCommand::undo()
+{
+    if (_captured) {
+        _state->_restoreMaps(
+            _oldMaps,
+            _oldColorMaps,
+            _oldSize,
+            _oldScreenColorMaps.empty() ? nullptr : &_oldScreenColorMaps);
+    }
+}
+
+void CropMapCommand::redo()
+{
+    if (!_captured) {
+        _oldSize = _state->getMapSize();
+        _oldMaps = _state->maps();
+        _oldColorMaps = _state->colorMaps();
+        _oldScreenColorMaps = _state->screenColorMaps();
+        _captured = true;
+    }
+    _state->_cropMaps(_region);
+}
+
+SetMaterialPaletteCommand::SetMaterialPaletteCommand(
+    State* state,
+    vchar64::MaterialPalette after_palette,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _after(std::move(after_palette))
+{
+    setText(QObject::tr("Edit Material Definitions"));
+}
+
+void SetMaterialPaletteCommand::undo()
+{
+    if (_captured) {
+        _state->_setMaterialPalette(_before);
+    }
+}
+
+void SetMaterialPaletteCommand::redo()
+{
+    if (!_captured) {
+        _before = _state->materialPalette();
+        _captured = true;
+    }
+    _state->_setMaterialPalette(_after);
+}
+
+SetTerrainSetsCommand::SetTerrainSetsCommand(
+    State* state,
+    std::vector<vchar64::TerrainSet> after_sets,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _after(std::move(after_sets))
+{
+    setText(QObject::tr("Edit Terrain Sets"));
+}
+
+void SetTerrainSetsCommand::undo()
+{
+    if (_captured) {
+        _state->_setTerrainSets(_before);
+    }
+}
+
+void SetTerrainSetsCommand::redo()
+{
+    if (!_captured) {
+        _before = _state->terrainSets();
+        _captured = true;
+    }
+    _state->_setTerrainSets(_after);
 }

@@ -181,6 +181,28 @@ public:
         const std::vector<QString>& tileNames,
         const QString& label);
 
+    /**
+     * @brief Atomically writes 4-bit character materials as 6502 assembly, prepending
+     *        `MAT_<NAME> = $XX` constants for all named entries in `materialPalette`.
+     */
+    [[nodiscard]] static vchar64::Result<qint64> saveMaterialsAsm(
+        const QString& filename,
+        const uint8_t* buffer,
+        size_t bufferSize,
+        const vchar64::MaterialPalette& materialPalette,
+        const QString& label);
+
+    /**
+     * @brief Atomically writes 4-bit character materials as ISO C17, prepending
+     *        `#define MAT_<NAME> NU` constants for all named entries in `materialPalette`.
+     */
+    [[nodiscard]] static vchar64::Result<qint64> saveMaterialsC(
+        const QString& filename,
+        const uint8_t* buffer,
+        size_t bufferSize,
+        const vchar64::MaterialPalette& materialPalette,
+        const QString& label);
+
     /** @brief Atomically encodes `image` as a PNG file via `QSaveFile` (rejects null `QImage` before opening disk). */
     [[nodiscard]] static vchar64::Result<qint64> savePNG(
         const QString& filename,

@@ -1599,6 +1599,10 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
     ParsedTileTagsChunk staged_tile_tags_chunk;
     bool has_staged_tile_names_chunk = false;
     std::vector<QString> staged_tile_names;
+    bool has_staged_material_palette_chunk = false;
+    vchar64::MaterialPalette staged_material_palette;
+    bool has_staged_terrain_sets_chunk = false;
+    std::vector<vchar64::TerrainSet> staged_terrain_sets;
     if (v6_has_metadata_chunks) {
         while (!device.atEnd()) {
             std::array<char, 8> chunk_header { };
@@ -1686,6 +1690,25 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                         QStringLiteral("Malformed VChar64 v6 TLNM metadata chunk"));
                 }
                 has_staged_tile_names_chunk = true;
+            } else if (std::memcmp(chunk_header.data(), "MTNM", 4) == 0) {
+                if (!vchar64::MaterialPalette::deserializeChunk(
+                        chunk_payload,
+                        &staged_material_palette)) {
+                    return vchar64::Result<vchar64::ImportReport>::err(
+                        vchar64::ErrorCode::FileReadFailed,
+                        QStringLiteral("Malformed VChar64 v6 MTNM metadata chunk"));
+                }
+                has_staged_material_palette_chunk = true;
+            } else if (std::memcmp(chunk_header.data(), "TRRN", 4) == 0) {
+                if (!vchar64::DeserializeTerrainSetsChunk(
+                        chunk_payload,
+                        v5_num_tiles,
+                        &staged_terrain_sets)) {
+                    return vchar64::Result<vchar64::ImportReport>::err(
+                        vchar64::ErrorCode::FileReadFailed,
+                        QStringLiteral("Malformed VChar64 v6 TRRN metadata chunk"));
+                }
+                has_staged_terrain_sets_chunk = true;
             } else {
                 report.warnings.append(
                     QStringLiteral("Skipped unrecognized VChar64 v6 metadata chunk."));
@@ -1821,6 +1844,12 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
     }
     if (has_staged_tile_names_chunk) {
         state.setTileNamesDirect(staged_tile_names);
+    }
+    if (has_staged_material_palette_chunk) {
+        state.setMaterialPaletteDirect(staged_material_palette);
+    }
+    if (has_staged_terrain_sets_chunk) {
+        state.setTerrainSetsDirect(staged_terrain_sets);
     }
 
     report.bytesRead = bytes_consumed;

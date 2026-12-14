@@ -61,7 +61,9 @@ limitations under the License.
 #include <QUndoStack>
 
 #include "core/fontkerning.h"
+#include "core/materialpalette.h"
 #include "core/result.h"
+#include "core/terrainset.h"
 
 struct ClipboardPayload;
 
@@ -101,6 +103,18 @@ class SetFontKerningCommand;
 class SetCharMaterialCommand;
 class SetTileTagCommand;
 class SetTileNameCommand;
+class FloodFillTileCommand;
+class ReflectTileHCommand;
+class ReflectTileVCommand;
+class SwapPensCommand;
+class SwapCharsCommand;
+class SwapTilesCommand;
+class ModifyCharSlotCommand;
+class PaintMapCellsCommand;
+class TransformMapRegionCommand;
+class CropMapCommand;
+class SetMaterialPaletteCommand;
+class SetTerrainSetsCommand;
 
 namespace vchar64 {
 struct AssetOptimizationOptions;
@@ -159,6 +173,18 @@ class State : public QObject {
     friend class SetCharMaterialCommand;
     friend class SetTileTagCommand;
     friend class SetTileNameCommand;
+    friend class FloodFillTileCommand;
+    friend class ReflectTileHCommand;
+    friend class ReflectTileVCommand;
+    friend class SwapPensCommand;
+    friend class SwapCharsCommand;
+    friend class SwapTilesCommand;
+    friend class ModifyCharSlotCommand;
+    friend class PaintMapCellsCommand;
+    friend class TransformMapRegionCommand;
+    friend class CropMapCommand;
+    friend class SetMaterialPaletteCommand;
+    friend class SetTerrainSetsCommand;
 
 public:
     /** @brief Size in bytes of one 256-glyph C64 character set (`256 * 8 = 2,048`). */
@@ -474,6 +500,44 @@ public:
         uint8_t screenColor = kDefaultScreenColor;
     };
 
+    /** @brief Single cell write specification for batch map painting (`PaintMapCellsCommand`). */
+    struct MapCellEdit {
+        QPoint coord;
+        uint16_t tile = 0U;
+        bool applyColor = false;
+        uint8_t color = TILE_COLORS_DEFAULT;
+        bool applyScreenColor = false;
+        uint8_t screenColor = kDefaultScreenColor;
+    };
+
+    /** @brief Region transform operation supported by `TransformMapRegionCommand`. */
+    enum class MapRegionTransform : uint8_t {
+        kFlipH = 0,
+        kFlipV = 1,
+        kScrollLeft = 2,
+        kScrollRight = 3,
+        kScrollUp = 4,
+        kScrollDown = 5,
+    };
+
+    /** @brief Atomic pre-/post-operation snapshot for reference-corrected char/tile swap and slot edits. */
+    struct FullAssetSnapshot {
+        CharsetBuffer charset;
+        TileColorsBuffer tileColors;
+        TileScreenColorsBuffer tileScreenColors;
+        CharColorsBuffer charColors;
+        CharScreenColorsBuffer charScreenColors;
+        std::vector<uint8_t> charMaterials;
+        std::vector<uint8_t> tileTags;
+        std::vector<QString> tileNames;
+        std::vector<uint16_t> tileTable;
+        std::vector<MapBuffer> maps;
+        vchar64::FontKerningTable fontKerning;
+        std::vector<vchar64::TerrainSet> terrainSets;
+        int charIndex = 0;
+        int tileIndex = 0;
+    };
+
     /**
      * @brief Atomic pre-/post-optimization snapshot used by `OptimizeAssetsCommand`.
      *
@@ -751,6 +815,27 @@ public:
 
     void mapFill(const QPoint& coord, int tileIdx);
     void mapPaint(const QPoint& coord, int tileIdx, bool mergeable);
+    /** @brief Pushes an undoable sparse batch write (`PaintMapCellsCommand`) for stamps, shapes, and terrains. */
+    void mapPaintCells(
+        const std::vector<MapCellEdit>& edits,
+        bool mergeable = false,
+        const QString& undoText = { });
+    /** @brief Flips `region` (or the entire active map if empty) horizontally, including color planes. */
+    void mapFlipHorizontally(const QRect& region = { });
+    /** @brief Flips `region` (or the entire active map if empty) vertically, including color planes. */
+    void mapFlipVertically(const QRect& region = { });
+    /** @brief Wraps `region` (or the entire active map if empty) by `(dx, dy)` cells, including color planes. */
+    void mapScroll(const QRect& region, int dx, int dy);
+    /** @brief Crops all project maps and color planes to normalized, clamped `region` (undoable). */
+    void mapCrop(const QRect& region);
+    /** @brief Returns all cell coordinates in `mapIndex` (active map when `-1`) equal to `tileIndex`. */
+    [[nodiscard]] std::vector<QPoint> findTileUsagesInMap(int tileIndex, int mapIndex = -1) const;
+    /** @brief Returns total occurrences of `tileIndex` across all project maps. */
+    [[nodiscard]] int countTileUsagesAcrossMaps(int tileIndex) const noexcept;
+    /** @brief Returns all cell coordinates in `mapIndex` (active map when `-1`) whose tile references `charIndex`. */
+    [[nodiscard]] std::vector<QPoint> findCharUsagesInMap(int charIndex, int mapIndex = -1) const;
+    /** @brief Returns total map cells across all project maps whose tile references `charIndex`. */
+    [[nodiscard]] int countCharUsagesAcrossMaps(int charIndex) const noexcept;
     /** @brief Pushes an undoable `FillMapRectCommand` setting `tileIdx` (and pen color in `PER_CHAR` mode) over normalized, clamped `region`. */
     void mapFillRect(const QRect& region, int tileIdx);
     /** @brief Pushes an undoable `FillMapRectIncrementalCommand` filling `region` row-major with `startTileIdx, startTileIdx+1, ...` (wrapping at `maxTiles()`). */
@@ -873,6 +958,22 @@ public:
     void setTileTag(int tileIndex, uint8_t tag);
     /** @brief Pushes an undoable `SetTileNameCommand` updating `tileIndex`'s sanitized ASCII name (`<= 32` chars). */
     void setTileName(int tileIndex, const QString& name);
+    /** @brief Returns the 16-entry named & color-coded Material Vision palette. */
+    [[nodiscard]] const vchar64::MaterialPalette& materialPalette() const noexcept { return _materialPalette; }
+    /** @brief Returns `true` when the project's material palette differs from defaults. */
+    [[nodiscard]] bool hasCustomMaterialPalette() const noexcept { return !_materialPalette.isDefault(); }
+    /** @brief Pushes an undoable `SetMaterialPaletteCommand` updating the 16-entry material palette. */
+    void setMaterialPalette(const vchar64::MaterialPalette& palette);
+    /** @brief Directly sets `_materialPalette` without undo or signals (for importers/tests). */
+    void setMaterialPaletteDirect(const vchar64::MaterialPalette& palette) { _materialPalette = palette; }
+    /** @brief Returns the project's editor-only C64 Terrain Sets for autotiling. */
+    [[nodiscard]] const std::vector<vchar64::TerrainSet>& terrainSets() const noexcept { return _terrainSets; }
+    /** @brief Returns `true` when the project defines at least one Terrain Set. */
+    [[nodiscard]] bool hasTerrainSets() const noexcept { return !_terrainSets.empty(); }
+    /** @brief Pushes an undoable `SetTerrainSetsCommand` replacing `_terrainSets`. */
+    void setTerrainSets(const std::vector<vchar64::TerrainSet>& sets);
+    /** @brief Directly sets `_terrainSets` without undo or signals (for importers/tests). */
+    void setTerrainSetsDirect(const std::vector<vchar64::TerrainSet>& sets);
     /** @brief Returns all project per-cell Screen RAM color planes (empty in Text/ECM modes; matches `_maps.size()` in Bitmap modes). */
     [[nodiscard]] const std::vector<ScreenColorMapBuffer>& screenColorMaps() const noexcept { return _screenColorMaps; }
     /** @brief Returns a pointer to the Screen RAM color plane at `mapIndex`, or `nullptr` when `_screenColorMaps` is empty. */
@@ -1059,6 +1160,26 @@ public:
     [[nodiscard]] static uint8_t reverseCharRowBits(uint8_t rowByte, bool isMulticolorTile) noexcept;
 
     void tilePaint(int tileIndex, const QPoint& point, int pen, bool mergeable = false);
+    /** @brief Paints multiple pixel points onto `tileIndex` in one undoable/mergeable command (e.g. 2x2 brush). */
+    void tilePaintPixels(int tileIndex, const QList<QPoint>& points, int pen, bool mergeable = false);
+    /** @brief Performs 4-connected pixel flood fill on `tileIndex` starting at `pixelPos` with `pen`. */
+    void tileFloodFill(int tileIndex, const QPoint& pixelPos, int pen);
+    /** @brief Mirrors the left half of `tileIndex` horizontally onto the right half (undoable). */
+    void tileReflectHorizontally(int tileIndex);
+    /** @brief Mirrors the top half of `tileIndex` vertically onto the bottom half (undoable). */
+    void tileReflectVertically(int tileIndex);
+    /** @brief Swaps pixel values between `penA` and `penB` across `tileIndex` (undoable). */
+    void tileSwapPens(int tileIndex, int penA, int penB);
+    /** @brief Swaps pixel values between `penA` and `penB` across `charIndices` (undoable). */
+    void charsSwapPens(const std::vector<int>& charIndices, int penA, int penB);
+    /** @brief Swaps `charA` and `charB` (glyphs, per-char colors, materials) and auto-corrects references (undoable). */
+    void swapChars(int charA, int charB);
+    /** @brief Swaps `tileA` and `tileB` (composition/glyphs, colors, tags, names, kerning, terrains) and remaps all maps (undoable). */
+    void swapTiles(int tileA, int tileB);
+    /** @brief Inserts a blank glyph slot at `charIndex`, shifting higher glyphs up and remapping references (undoable). */
+    void charInsertAt(int charIndex);
+    /** @brief Deletes glyph slot `charIndex`, shifting higher glyphs down and remapping references (undoable). */
+    void charDeleteAt(int charIndex);
     void tileInvert(int tileIndex);
     void tileClear(int tileIndex);
     void tileFlipHorizontally(int tileIndex);
@@ -1126,6 +1247,10 @@ signals:
     void tileTagUpdated(int tileIndex);
     /** @brief Emitted when a tile's name changes (`tileIndex >= 0` for one tile, `-1` for bulk). */
     void tileNameUpdated(int tileIndex);
+    /** @brief Emitted when the 16-entry Material Vision palette changes. */
+    void materialPaletteUpdated();
+    /** @brief Emitted when the project's Terrain Sets change. */
+    void terrainSetsUpdated();
 
 public slots:
     /** @brief Selects `charIndex` (`0..activeCharCount() - 1`); updates `_tileIndex` in `Formulaic` mode, or preserves `_tileIndex` in `Arbitrary` mode. */
@@ -1245,6 +1370,21 @@ protected:
     void _tileClear(int tileIndex);
     void _tileFlipHorizontally(int tileIndex);
     void _tileFlipVertically(int tileIndex);
+    void _tileReflectHorizontally(int tileIndex);
+    void _tileReflectVertically(int tileIndex);
+    void _tileFloodFill(int tileIndex, const QPoint& pixelPos, int pen);
+    void _charsSwapPens(const std::vector<int>& charIndices, int penA, int penB);
+    [[nodiscard]] FullAssetSnapshot _captureFullAssetSnapshot() const;
+    void _restoreFullAssetSnapshot(const FullAssetSnapshot& snapshot);
+    void _swapChars(int charA, int charB);
+    void _swapTiles(int tileA, int tileB);
+    void _charInsertAt(int charIndex);
+    void _charDeleteAt(int charIndex);
+    void _setMaterialPalette(const vchar64::MaterialPalette& palette);
+    void _setTerrainSets(const std::vector<vchar64::TerrainSet>& sets);
+    void _applyMapCellEdits(const std::vector<MapCellEdit>& edits);
+    void _transformMapRegion(const QRect& region, MapRegionTransform transform);
+    void _cropMaps(const QRect& region);
     void _tileRotate(int tileIndex);
     void _tileShiftLeft(int tileIndex);
     void _tileShiftRight(int tileIndex);
@@ -1363,6 +1503,8 @@ protected:
 
     ExportProperties _exportProperties { };
     vchar64::FontKerningTable _fontKerning;
+    vchar64::MaterialPalette _materialPalette;
+    std::vector<vchar64::TerrainSet> _terrainSets;
 
     std::unique_ptr<QUndoStack> _undoStack;
 
