@@ -1160,6 +1160,11 @@ void SetColorCommand::undo()
 void SetColorCommand::redo()
 {
     if (!_captured) {
+        // Pin negative default indices on first execution so later undo/redo
+        // targets the original tile/char even after the user changes selection.
+        if (_tileIdx < 0) {
+            _tileIdx = _isCharTarget ? _state->getCharIndex() : _state->getTileIndex();
+        }
         _old = _isCharTarget
             ? _state->getColorForPenForChar(_pen, _tileIdx)
             : _state->getColorForPen(_pen, _tileIdx);

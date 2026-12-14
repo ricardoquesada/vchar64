@@ -609,6 +609,7 @@ void State::copyState(const State& other)
         }
         _mapIndex = std::clamp(other._mapIndex, 0, static_cast<int>(_maps.size()) - 1);
     }
+    _undoStack->clear();
 }
 
 void State::reset()
@@ -1728,12 +1729,13 @@ int State::getTileIndexFromCharIndex(int char_index) const noexcept
         }
         return 0;
     }
+    const int max_tile_index = std::max(1, maxTiles()) - 1;
     if (_tileProperties.interleaved == 1) {
         const int area = std::max(1, _tileProperties.size.width() * _tileProperties.size.height());
-        return clamped_char / area;
+        return std::clamp(clamped_char / area, 0, max_tile_index);
     }
     const int step = std::max(1, _tileProperties.interleaved);
-    return clamped_char % step;
+    return std::clamp(clamped_char % step, 0, max_tile_index);
 }
 
 int State::effectiveCharIndex(int char_index) const noexcept
@@ -2723,16 +2725,25 @@ bool State::canRotateTile(int tile_index) const noexcept
     if (!isValidTileIndex(tile_index)) {
         return false;
     }
-    // 90-degree in-place rotation requires an N x N character grid.
-    if (_tileProperties.size.width() != _tileProperties.size.height()) {
+    // 90-degree in-place rotation requires an N x N character grid where every
+    // sub-cell maps to a valid character; rotating partial Formulaic tiles would
+    // drop valid glyphs into unmapped (-1) slots and overwrite live glyphs with 0.
+    const int tile_width = _tileProperties.size.width();
+    const int tile_height = _tileProperties.size.height();
+    if (tile_width != tile_height) {
         return false;
+    }
+    for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
+        for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
+            if (getTileCharIndex(tile_index, sub_x, sub_y) < 0) {
+                return false;
+            }
+        }
     }
     // VIC-II Multicolor glyphs are 4x8 double-wide pixels (2:1 aspect ratio);
     // rotating 4x8 into 8x4 cannot map losslessly back onto 2-bit pixel pairs.
     if (_foregroundColorMode == FOREGROUND_COLOR_PER_CHAR_DEF
         && _characterMode == CHARACTER_MODE_MULTICOLOR) {
-        const int tile_width = _tileProperties.size.width();
-        const int tile_height = _tileProperties.size.height();
         for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
             for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
                 const int sub_char = getTileCharIndex(tile_index, sub_x, sub_y);

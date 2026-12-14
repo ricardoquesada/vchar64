@@ -208,10 +208,16 @@ void TileAtlasCache::sync(const State& state)
     }
 
     // 1. Expand per-tile dirty flags (`markTileDirty()`) across sibling tiles sharing any
-    // referenced physical glyph in ECM or Arbitrary layout mode. `markTilesDirtyForChars()`
-    // already resolves exact tiles via `_charToTiles` and leaves `_tilesToExpandChars` clear.
+    // referenced physical glyph in ECM, Arbitrary layout, or overlapping Formulaic interleave
+    // modes (`interleaved < max_tiles`). `markTilesDirtyForChars()` already resolves exact
+    // tiles via `_charToTiles` and leaves `_tilesToExpandChars` clear.
+    const bool has_shared_chars = state.isExtendedColorMode()
+        || state.isArbitraryTileLayout()
+        || ((tile_width * tile_height > 1)
+            && (current.interleaved > 1)
+            && (current.interleaved < max_tiles));
     if (!_allDirty && !shared_context_changed
-        && (state.isExtendedColorMode() || state.isArbitraryTileLayout())
+        && has_shared_chars
         && _tilesToExpandChars.any()) {
         const int active_chars = std::min(
             current.activeCharCount,

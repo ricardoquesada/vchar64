@@ -184,6 +184,11 @@ private slots:
     void testPasteTilesEmptyCharsetAndMap16BitClamping();
     void testCharsetImageCacheIncrementalInvalidationAndTileTableRevision();
     void testGridSelectionDragShiftAndEdgeClamping();
+    void testSetColorCommandPinsDefaultTileIndexForUndoRedo();
+    void testCanRotateTileRejectsPartialFormulaicTiles();
+    void testGetTileIndexFromCharIndexClampsFormulaicOverflow();
+    void testCopyStateClearsUndoStack();
+    void testTileAtlasCacheSyncsOverlappingFormulaicInterleaves();
 };
 
 void TestStateAndCommands::initTestCase()
@@ -5537,16 +5542,15 @@ void TestStateAndCommands::test32x32ArbitraryTilesAndCommandsUndoRedo()
         state.undo();
         QCOMPARE(state.charset(), seeded);
 
-        // RotateTileCommand on 32x32 Formulaic Text tile (cells 256..1023 return -1) + undo/redo.
-        QVERIFY(state.canRotateTile(0));
+        // Rotate is refused on partial 32x32 Formulaic Text tiles (cells 256..1023 return -1)
+        // so rotating cannot silently drop valid glyphs into unmapped slots.
+        const int undo_count_before = state.getUndoStack()->count();
+        const int undo_index_before = state.getUndoStack()->index();
+        QVERIFY(!state.canRotateTile(0));
         state.tileRotate(0);
-        const State::CharsetBuffer afterRotate = state.charset();
-        state.undo();
         QCOMPARE(state.charset(), seeded);
-        state.redo();
-        QCOMPARE(state.charset(), afterRotate);
-        state.undo();
-        QCOMPARE(state.charset(), seeded);
+        QCOMPARE(state.getUndoStack()->count(), undo_count_before);
+        QCOMPARE(state.getUndoStack()->index(), undo_index_before);
 
         // ClearTileCommand zeroes all 2,048 active charset bytes and undo restores exact seeded snapshot.
         state.tileClear(0);
@@ -6756,6 +6760,139 @@ void TestStateAndCommands::testGridSelectionDragShiftAndEdgeClamping()
     selection.clampToGrid(QPoint(4, 3), 8, 6);
     QCOMPARE(selection.size, QSize(4, 3));
     QCOMPARE(selection.normalizedRect(QPoint(4, 3)), QRect(4, 3, 4, 3));
+}
+
+void TestStateAndCommands::testSetColorCommandPinsDefaultTileIndexForUndoRedo()
+{
+    // 1. PER_TILE mode: default tile_index (-1) must pin the tile active at push time.
+    {
+        State state;
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+        state.setTileColorDirect(3, 2U);
+        state.setTileColorDirect(5, 6U);
+        state.clearUndoStack();
+
+        state.setTileIndex(3);
+        state.setColorForPen(State::PEN_FOREGROUND, 7); // default tile_index == -1
+        QCOMPARE(state.tileColors()[3], uint8_t { 7U });
+        QCOMPARE(state.tileColors()[5], uint8_t { 6U });
+
+        state.setTileIndex(5);
+        state.getUndoStack()->undo();
+        QCOMPARE(state.tileColors()[3], uint8_t { 2U });
+        QCOMPARE(state.tileColors()[5], uint8_t { 6U });
+
+        state.getUndoStack()->redo();
+        QCOMPARE(state.tileColors()[3], uint8_t { 7U });
+        QCOMPARE(state.tileColors()[5], uint8_t { 6U });
+    }
+
+    // 2. Bitmap PER_TILE mode: screen-color pen with default tile_index (-1) pins active tile.
+    {
+        State state;
+        state.setCharacterModeDirect(State::CHARACTER_MODE_BITMAP_HIRES);
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+        state.setTileScreenColorDirect(1, 0x24U);
+        state.setTileScreenColorDirect(4, 0x9AU);
+        state.clearUndoStack();
+
+        state.setTileIndex(1);
+        state.setColorForPen(State::PEN_MULTICOLOR1, 13); // upper nibble of _tileScreenColors[1]
+        QCOMPARE(state.tileScreenColors()[1], uint8_t { 0xD4U });
+        QCOMPARE(state.tileScreenColors()[4], uint8_t { 0x9AU });
+
+        state.setTileIndex(4);
+        state.getUndoStack()->undo();
+        QCOMPARE(state.tileScreenColors()[1], uint8_t { 0x24U });
+        QCOMPARE(state.tileScreenColors()[4], uint8_t { 0x9AU });
+
+        state.getUndoStack()->redo();
+        QCOMPARE(state.tileScreenColors()[1], uint8_t { 0xD4U });
+        QCOMPARE(state.tileScreenColors()[4], uint8_t { 0x9AU });
+    }
+}
+
+void TestStateAndCommands::testCanRotateTileRejectsPartialFormulaicTiles()
+{
+    State state;
+    // 2x2 interleaved=128 in 256-char mode: sub-cells (0, 1) and (1, 1) are out of range (-1).
+    QVERIFY(state.setTilePropertiesDirect(State::TileProperties { QSize(2, 2), 128, State::TILE_LAYOUT_FORMULA, 0 }));
+    QCOMPARE(state.getTileCharIndex(0, 0, 1), -1);
+    QVERIFY(!state.canRotateTile(0));
+
+    // 17x17 interleaved=1 in 256-char mode: 289 sub-cells exceed 256 -> trailing sub-cells are -1.
+    QVERIFY(state.setTilePropertiesDirect(State::TileProperties { QSize(17, 17), 1, State::TILE_LAYOUT_FORMULA, 0 }));
+    QCOMPARE(state.getTileCharIndex(0, 16, 16), -1);
+    QVERIFY(!state.canRotateTile(0));
+
+    // Complete 2x2 interleaved=1 tile is still rotatable.
+    QVERIFY(state.setTilePropertiesDirect(State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_FORMULA, 0 }));
+    QVERIFY(state.canRotateTile(0));
+}
+
+void TestStateAndCommands::testGetTileIndexFromCharIndexClampsFormulaicOverflow()
+{
+    State state;
+
+    // 3x3 interleaved=1: maxTiles() == 256 / 9 == 28, valid tile indices are 0..27.
+    QVERIFY(state.setTilePropertiesDirect(State::TileProperties { QSize(3, 3), 1, State::TILE_LAYOUT_FORMULA, 0 }));
+    QCOMPARE(state.maxTiles(), 28);
+    for (int char_index = 252; char_index < 256; ++char_index) {
+        const int tile_index = state.getTileIndexFromCharIndex(char_index);
+        QVERIFY2(tile_index >= 0 && tile_index < state.maxTiles(), "Trailing char must clamp within maxTiles()");
+        QCOMPARE(tile_index, 27);
+    }
+
+    // 2x2 interleaved=128: maxTiles() == 64, valid tile indices are 0..63.
+    QVERIFY(state.setTilePropertiesDirect(State::TileProperties { QSize(2, 2), 128, State::TILE_LAYOUT_FORMULA, 0 }));
+    QCOMPARE(state.maxTiles(), 64);
+    const int interleaved_tile = state.getTileIndexFromCharIndex(100);
+    QVERIFY(interleaved_tile >= 0 && interleaved_tile < state.maxTiles());
+    QCOMPARE(interleaved_tile, 63);
+}
+
+void TestStateAndCommands::testCopyStateClearsUndoStack()
+{
+    State source;
+    source.tilePaint(0, QPoint(0, 0), State::PEN_FOREGROUND, false);
+    source.clearUndoStack();
+
+    State dest;
+    dest.tilePaint(1, QPoint(1, 1), State::PEN_FOREGROUND, false);
+    QVERIFY(dest.getUndoStack()->count() > 0);
+    QVERIFY(dest.isModified());
+
+    dest.copyState(source);
+    QCOMPARE(dest.getUndoStack()->count(), 0);
+    QVERIFY(!dest.isModified());
+}
+
+void TestStateAndCommands::testTileAtlasCacheSyncsOverlappingFormulaicInterleaves()
+{
+    const int saved_palette = Palette::activePalette();
+    Palette::setActivePalette(Palette::PEPTO);
+
+    State state;
+    state.resetCharsetBuffer();
+    // 2x2 interleaved=2 in 256-char mode: tile 0 references chars {0, 2, 4, 6}
+    // and tile 2 references chars {2, 4, 6, 8}, sharing chars 2, 4, and 6.
+    QVERIFY(state.setTilePropertiesDirect(State::TileProperties { QSize(2, 2), 2, State::TILE_LAYOUT_FORMULA, 0 }));
+    QCOMPARE(state.getTileCharIndex(0, 1, 0), 2);
+    QCOMPARE(state.getTileCharIndex(2, 0, 0), 2);
+
+    TileAtlasCache cache;
+    cache.sync(state);
+
+    // Paint pixel (8, 0) in tile 0 (sub-cell (1, 0) == char 2), which is also tile 2's (0, 0).
+    state.tilePaint(0, QPoint(8, 0), State::PEN_FOREGROUND, false);
+    cache.markTileDirty(0);
+    cache.sync(state);
+
+    const QRect rect_tile2 = cache.sourceRectForTile(2);
+    const QColor expected_fg = Palette::getColor(state.getGlobalColorForPen(State::PEN_FOREGROUND));
+    QCOMPARE(cache.atlasImage().pixelColor(rect_tile2.x(), rect_tile2.y()), expected_fg);
+
+    Palette::setActivePalette(saved_palette);
 }
 
 QTEST_GUILESS_MAIN(TestStateAndCommands)
