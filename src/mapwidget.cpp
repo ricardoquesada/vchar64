@@ -976,6 +976,14 @@ void MapWidget::mouseDoubleClickEvent(QMouseEvent* event)
         return;
     }
 
+    if (_displayMinimap) {
+        const QRectF mini = minimapRect();
+        if (!mini.isEmpty() && mini.contains(event->position())) {
+            event->accept();
+            return;
+        }
+    }
+
     const std::optional<QPoint> clicked_cell = cellAt(event->position());
     if (!clicked_cell.has_value()) {
         return;
@@ -1230,9 +1238,13 @@ void MapWidget::keyPressEvent(QKeyEvent* event)
 
 void MapWidget::keyReleaseEvent(QKeyEvent* event)
 {
-    event->accept();
+    if (_altValue == -1) {
+        ViewportCanvas::keyReleaseEvent(event);
+        return;
+    }
 
-    if (_altValue != -1 && (event->modifiers() & Qt::AltModifier) == 0) {
+    event->accept();
+    if ((event->modifiers() & Qt::AltModifier) == 0) {
         if (State* state = _activeState.data()) {
             state->mapPaint(_cursorPos, _altValue, false);
             _cursorPos += { +1, 0 };

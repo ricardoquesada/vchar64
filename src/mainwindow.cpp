@@ -61,6 +61,7 @@ limitations under the License.
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QKeySequence>
@@ -1044,13 +1045,6 @@ void MainWindow::refresh()
     }
 
     onTilePropertiesUpdated();
-    onColorPropertiesUpdated(State::PEN_BACKGROUND);
-    onColorPropertiesUpdated(State::PEN_FOREGROUND);
-    onColorPropertiesUpdated(State::PEN_MULTICOLOR1);
-    onColorPropertiesUpdated(State::PEN_MULTICOLOR2);
-    onColorPropertiesUpdated(State::PEN_BACKGROUND3);
-    onColorPropertiesUpdated(state->getSelectedPen());
-
     onCharacterModeChanged(state->characterMode());
     syncCharsetMetadataControls(state);
     syncTilesetMetadataControls(state);
@@ -1694,9 +1688,7 @@ void MainWindow::wireActiveDocumentRelay()
 
     connect(relay, &ActiveDocumentRelay::bytesUpdated, _ui->charsetWidget, &CharsetWidget::onBytesUpdated);
     connect(relay, &ActiveDocumentRelay::bytesUpdated, _ui->tilesetWidget, &TilesetWidget::onBytesUpdated);
-    connect(relay, &ActiveDocumentRelay::bytesUpdated, _ui->tileEditorWidget, [this](int, int) {
-        _ui->tileEditorWidget->update();
-    });
+    connect(relay, &ActiveDocumentRelay::bytesUpdated, _ui->tileEditorWidget, &BigCharWidget::onBytesUpdated);
     connect(relay, &ActiveDocumentRelay::bytesUpdated, _ui->mapWidget, &MapWidget::onBytesUpdated);
 
     connect(relay, &ActiveDocumentRelay::tileUpdated, _ui->charsetWidget, &CharsetWidget::onTileUpdated);
@@ -2970,7 +2962,21 @@ void MainWindow::applyOptimization(const vchar64::AssetOptimizationOptions& opti
         return;
     }
 
-    const vchar64::AssetOptimizationStats stats = state->optimizeAssets(options, undo_text);
+    reportOptimizationStats(state->optimizeAssets(options, undo_text));
+}
+
+void MainWindow::applyOptimizationPlan(vchar64::AssetOptimizationPlan plan, const QString& undo_text)
+{
+    State* const state = getState();
+    if (state == nullptr) {
+        return;
+    }
+
+    reportOptimizationStats(state->applyOptimizationPlan(std::move(plan), undo_text));
+}
+
+void MainWindow::reportOptimizationStats(const vchar64::AssetOptimizationStats& stats)
+{
     if (!stats.changed) {
         showMessageOnStatusBar(tr("No changes needed."));
         return;
@@ -3244,29 +3250,41 @@ void MainWindow::applySymbolicIcons()
     using vchar64::icons::Glyph;
 
     const QPalette current_palette = palette();
+    const QColor normal_color = current_palette.color(QPalette::Active, QPalette::WindowText);
+    const QColor disabled_color = current_palette.color(QPalette::Disabled, QPalette::WindowText);
+    if (_lastIconNormalColor == normal_color && _lastIconDisabledColor == disabled_color) {
+        return;
+    }
+    _lastIconNormalColor = normal_color;
+    _lastIconDisabledColor = disabled_color;
+
     _ui->mainToolBar->setIconSize(QSize(18, 18));
+
+    const QIcon save_icon = CreateSymbolicIcon(Glyph::SaveDocument, current_palette);
+    const QIcon clear_icon = CreateSymbolicIcon(Glyph::Clear, current_palette);
+    const QIcon grid_icon = CreateSymbolicIcon(Glyph::Grid, current_palette);
 
     _ui->actionEmptyProject->setIcon(CreateSymbolicIcon(Glyph::NewDocument, current_palette));
     _ui->actionOpen->setIcon(CreateSymbolicIcon(Glyph::OpenDocument, current_palette));
-    _ui->actionSave->setIcon(CreateSymbolicIcon(Glyph::SaveDocument, current_palette));
-    _ui->actionSaveAs->setIcon(CreateSymbolicIcon(Glyph::SaveDocument, current_palette));
+    _ui->actionSave->setIcon(save_icon);
+    _ui->actionSaveAs->setIcon(save_icon);
     _ui->actionUndo->setIcon(CreateSymbolicIcon(Glyph::Undo, current_palette));
     _ui->actionRedo->setIcon(CreateSymbolicIcon(Glyph::Redo, current_palette));
     _ui->actionCut->setIcon(CreateSymbolicIcon(Glyph::Cut, current_palette));
     _ui->actionCopy->setIcon(CreateSymbolicIcon(Glyph::Copy, current_palette));
     _ui->actionPaste->setIcon(CreateSymbolicIcon(Glyph::Paste, current_palette));
-    _ui->actionClearCharacter->setIcon(CreateSymbolicIcon(Glyph::Clear, current_palette));
-    _ui->actionClear_Map->setIcon(CreateSymbolicIcon(Glyph::Clear, current_palette));
-    _ui->actionClearRecentFiles->setIcon(CreateSymbolicIcon(Glyph::Clear, current_palette));
+    _ui->actionClearCharacter->setIcon(clear_icon);
+    _ui->actionClear_Map->setIcon(clear_icon);
+    _ui->actionClearRecentFiles->setIcon(clear_icon);
     _ui->actionSelect_Mode->setIcon(CreateSymbolicIcon(Glyph::SelectRect, current_palette));
     _ui->actionPaint_Mode->setIcon(CreateSymbolicIcon(Glyph::PaintBrush, current_palette));
     _ui->actionFill_Map->setIcon(CreateSymbolicIcon(Glyph::BucketFill, current_palette));
     if (_actionTextMode != nullptr) {
         _actionTextMode->setIcon(CreateSymbolicIcon(Glyph::TextCursor, current_palette));
     }
-    _ui->actionToggle_MapGrid->setIcon(CreateSymbolicIcon(Glyph::Grid, current_palette));
-    _ui->actionToggle_CharsetGrid->setIcon(CreateSymbolicIcon(Glyph::Grid, current_palette));
-    _ui->actionToggle_TilesetGrid->setIcon(CreateSymbolicIcon(Glyph::Grid, current_palette));
+    _ui->actionToggle_MapGrid->setIcon(grid_icon);
+    _ui->actionToggle_CharsetGrid->setIcon(grid_icon);
+    _ui->actionToggle_TilesetGrid->setIcon(grid_icon);
     _ui->actionEditMode_Compose->setIcon(CreateSymbolicIcon(Glyph::ComposeTile, current_palette));
     if (_actionToggleMapScreenGrid != nullptr) {
         _actionToggleMapScreenGrid->setIcon(CreateSymbolicIcon(Glyph::ScreenGrid, current_palette));
@@ -4205,7 +4223,12 @@ void MainWindow::on_actionOptimize_Compress_triggered()
 
     OptimizeDialog dialog(state, this);
     if (dialog.exec() == QDialog::Accepted) {
-        applyOptimization(dialog.options(), tr("Optimize Assets"));
+        if (std::optional<vchar64::AssetOptimizationPlan> plan = dialog.takePlannedResult();
+            plan.has_value()) {
+            applyOptimizationPlan(std::move(*plan), tr("Optimize Assets"));
+        } else {
+            applyOptimization(dialog.options(), tr("Optimize Assets"));
+        }
     }
 }
 

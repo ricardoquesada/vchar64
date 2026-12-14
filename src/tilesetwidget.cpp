@@ -290,13 +290,14 @@ void TilesetWidget::setActiveState(State* state)
 
 void TilesetWidget::onTileIndexUpdated(int selected_tile_index)
 {
+    const bool had_selection = _selection.active;
     _selection.clear();
 
     const int clamped_index = std::clamp(selected_tile_index, 0, std::max(0, _maxTiles - 1));
     const int safe_columns = std::max(1, _tileColumns);
     const int col = clamped_index % safe_columns;
     const int row = clamped_index / safe_columns;
-    if (_cursorPos != QPoint(col, row)) {
+    if (had_selection || _cursorPos != QPoint(col, row)) {
         _cursorPos = QPoint(col, row);
         update();
     }

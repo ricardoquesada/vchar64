@@ -150,6 +150,10 @@ void PaletteWidget::paintEvent(QPaintEvent* event)
 
 void PaletteWidget::mousePressEvent(QMouseEvent* event)
 {
+    if (event->button() != Qt::LeftButton) {
+        QWidget::mousePressEvent(event);
+        return;
+    }
     event->accept();
 
     const State* const state = _activeState.data();

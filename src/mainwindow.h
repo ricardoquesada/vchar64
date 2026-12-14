@@ -30,6 +30,7 @@ limitations under the License.
 #include <memory>
 #include <vector>
 
+#include <QColor>
 #include <QMainWindow>
 #include <QMetaObject>
 #include <QPointer>
@@ -72,6 +73,8 @@ struct UpdateInfo;
 
 namespace vchar64 {
 struct AssetOptimizationOptions;
+struct AssetOptimizationPlan;
+struct AssetOptimizationStats;
 }
 
 /**
@@ -238,6 +241,10 @@ protected:
     void updateToolsActions(const State* state);
     /** @brief Applies lossless asset optimization options to the active document and updates the status bar. */
     void applyOptimization(const vchar64::AssetOptimizationOptions& options, const QString& undoText);
+    /** @brief Applies a precomputed optimization plan to the active document and updates the status bar. */
+    void applyOptimizationPlan(vchar64::AssetOptimizationPlan plan, const QString& undoText);
+    /** @brief Displays a human-readable status-bar summary for completed asset optimization stats. */
+    void reportOptimizationStats(const vchar64::AssetOptimizationStats& stats);
     /** @brief Synchronizes `actionEditMode_Compose` checked/enabled state with the active document and editor. */
     void syncEditModeAction(const State* state);
     void activatePalette(int paletteIndex);
@@ -425,4 +432,6 @@ private:
     bool _reorderingMapTab = false;
 
     QPointer<QWidget> _lastFocusedEditorWidget;
+    QColor _lastIconNormalColor;
+    QColor _lastIconDisabledColor;
 };

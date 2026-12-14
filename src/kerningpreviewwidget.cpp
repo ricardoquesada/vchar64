@@ -413,8 +413,9 @@ void KerningPreviewWidget::paintEvent(QPaintEvent* event)
 
     const ViewportLayout layout = computeViewportLayout();
     const QSize scratch_size(layout.tilePixelWidth, layout.tilePixelHeight);
-    if (_tileScratch.size() != scratch_size || _tileScratch.format() != QImage::Format_ARGB32) {
-        _tileScratch = QImage(scratch_size, QImage::Format_ARGB32);
+    if (_tileScratch.size() != scratch_size
+        || _tileScratch.format() != QImage::Format_ARGB32_Premultiplied) {
+        _tileScratch = QImage(scratch_size, QImage::Format_ARGB32_Premultiplied);
         if (!_tileScratch.isNull()) {
             _tileScratch.setDevicePixelRatio(1.0);
         }

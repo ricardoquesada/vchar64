@@ -82,6 +82,7 @@ public slots:
     void onTilePropertiesUpdated();
     void onTileCompositionUpdated(int tileIndex);
     void onTileUpdated(int tileIndex);
+    void onBytesUpdated(int pos, int count);
     void onCharacterModeChanged(State::CharacterMode mode);
     void onMulticolorModeToggled(bool enabled);
     void onColorPropertiesUpdated(int pen);
@@ -131,6 +132,8 @@ protected:
     QPointer<State> _state; // non-owning; owned by MainWindow::DocumentSession
     // Reusable <= 256 KiB premultiplied tile buffer for single-blit painting.
     QImage _tileBuffer;
+    bool _tileBufferDirty = true;
+    int _tileBufferPaletteIndex = -1;
 
     bool _draggingContent = false;
     bool _commandMergeable = false;

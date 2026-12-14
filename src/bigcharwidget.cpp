@@ -54,6 +54,7 @@ limitations under the License.
 #include "core/documentimagerenderer.h"
 #include "core/indexformat.h"
 #include "mainwindow.h"
+#include "palette.h"
 #include "state.h"
 
 namespace {
@@ -159,6 +160,7 @@ void BigCharWidget::setActiveState(State* state)
     }
 
     _state = state;
+    _tileBufferDirty = true;
     _lastStampedSubCell = QPoint(-1, -1);
     _dropTargetCell = QPoint(-1, -1);
     _draggingContent = false;
@@ -192,6 +194,7 @@ void BigCharWidget::onTileIndexUpdated(int tile_index)
     }
     if (_tileIndex != tile_index) {
         _tileIndex = tile_index;
+        _tileBufferDirty = true;
         _lastStampedSubCell = QPoint(-1, -1);
         _commandMergeable = false;
         update();
@@ -205,6 +208,7 @@ void BigCharWidget::onTilePropertiesUpdated()
     }
     _tileProperties = _state->getTileProperties();
     _tileIndex = _state->getTileIndex();
+    _tileBufferDirty = true;
     if (!_state->isArbitraryTileLayout()) {
         _editMode = PIXEL_PAINT_MODE;
     }
@@ -227,6 +231,7 @@ void BigCharWidget::onTileCompositionUpdated(int tile_index)
         return;
     }
     if (tile_index == -1 || tile_index == _tileIndex) {
+        _tileBufferDirty = true;
         update();
     }
 }
@@ -234,35 +239,49 @@ void BigCharWidget::onTileCompositionUpdated(int tile_index)
 void BigCharWidget::onTileUpdated(int tile_index)
 {
     Q_UNUSED(tile_index)
+    _tileBufferDirty = true;
+    update();
+}
+
+void BigCharWidget::onBytesUpdated(int pos, int count)
+{
+    Q_UNUSED(pos)
+    Q_UNUSED(count)
+    _tileBufferDirty = true;
     update();
 }
 
 void BigCharWidget::onCharacterModeChanged(State::CharacterMode mode)
 {
     Q_UNUSED(mode)
+    _tileBufferDirty = true;
     update();
 }
 
 void BigCharWidget::onMulticolorModeToggled(bool enabled)
 {
     Q_UNUSED(enabled)
+    _tileBufferDirty = true;
     update();
 }
 
 void BigCharWidget::onColorPropertiesUpdated(int pen)
 {
     Q_UNUSED(pen)
+    _tileBufferDirty = true;
     update();
 }
 
 void BigCharWidget::onCharColorUpdated(int char_index)
 {
     Q_UNUSED(char_index)
+    _tileBufferDirty = true;
     update();
 }
 
 void BigCharWidget::onCharsetUpdated()
 {
+    _tileBufferDirty = true;
     update();
 }
 
@@ -298,9 +317,10 @@ void BigCharWidget::paintEvent(QPaintEvent* event)
     painter.save();
     const QRectF exposed_logical = beginContentPaint(painter, event->rect());
 
-    if (_tileBuffer.width() != tile_pixel_width
+    const bool needs_reallocate = _tileBuffer.width() != tile_pixel_width
         || _tileBuffer.height() != tile_pixel_height
-        || _tileBuffer.format() != QImage::Format_ARGB32_Premultiplied) {
+        || _tileBuffer.format() != QImage::Format_ARGB32_Premultiplied;
+    if (needs_reallocate) {
         _tileBuffer = QImage(
             tile_pixel_width,
             tile_pixel_height,
@@ -310,19 +330,24 @@ void BigCharWidget::paintEvent(QPaintEvent* event)
     const qreal total_width = static_cast<qreal>(tile_pixel_width);
     const qreal total_height = static_cast<qreal>(tile_pixel_height);
 
+    const int current_palette = Palette::activePalette();
     if (!_tileBuffer.isNull()) {
-        // Clear to transparent so Formulaic overflow sub-cells (`char_index < 0`)
-        // show the ViewportCanvas backdrop cleanly instead of stale pixels.
-        _tileBuffer.fill(Qt::transparent);
-        DocumentImageRenderer::drawTileToImage(
-            *_state,
-            _tileBuffer,
-            0,
-            0,
-            _tileIndex,
-            tile_width,
-            tile_height,
-            false);
+        if (needs_reallocate || _tileBufferDirty || _tileBufferPaletteIndex != current_palette) {
+            // Clear to transparent so Formulaic overflow sub-cells (`char_index < 0`)
+            // show the ViewportCanvas backdrop cleanly instead of stale pixels.
+            _tileBuffer.fill(Qt::transparent);
+            DocumentImageRenderer::drawTileToImage(
+                *_state,
+                _tileBuffer,
+                0,
+                0,
+                _tileIndex,
+                tile_width,
+                tile_height,
+                false);
+            _tileBufferDirty = false;
+            _tileBufferPaletteIndex = current_palette;
+        }
         painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
         painter.drawImage(QRectF(0.0, 0.0, total_width, total_height), _tileBuffer);
     }
