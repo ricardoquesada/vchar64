@@ -91,6 +91,21 @@ constexpr qreal kMinPixelGridZoom = 4.0;
     return std::nullopt;
 }
 
+// Returns true when pixel `(pixel_x, pixel_y)` inside `tile_index` should render
+// and edit in 2bpp Multicolor mode. Under `FOREGROUND_COLOR_PER_CHAR_DEF`, each 8x8
+// sub-character independently resolves Hi-Res (`0..7`) vs Multicolor (`8..15`).
+[[nodiscard]] bool IsSubCellMulticolor(const State& state, int tile_index, int pixel_x, int pixel_y) noexcept
+{
+    if (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
+        const int sub_char = state.getTileCharIndex(tile_index, pixel_x / 8, pixel_y / 8);
+        if (sub_char >= 0 && sub_char < state.activeCharCount()) {
+            return state.shouldBeDisplayedInMulticolorForChar(sub_char);
+        }
+        return false;
+    }
+    return state.shouldBeDisplayedInMulticolor2(tile_index);
+}
+
 } // namespace
 
 BigCharWidget::BigCharWidget(QWidget* parent)
@@ -253,6 +268,12 @@ void BigCharWidget::onColorPropertiesUpdated(int pen)
     update();
 }
 
+void BigCharWidget::onCharColorUpdated(int char_index)
+{
+    Q_UNUSED(char_index)
+    update();
+}
+
 void BigCharWidget::onCharsetUpdated()
 {
     update();
@@ -331,16 +352,56 @@ void BigCharWidget::paintEvent(QPaintEvent* event)
             pixel_grid_pen.setCosmetic(true);
             painter.setPen(pixel_grid_pen);
 
-            const int step_x = _state->shouldBeDisplayedInMulticolor2(_tileIndex) ? 2 : 1;
-            const int first_col_step = std::max(
-                1,
-                static_cast<int>(std::floor(clipped_left / static_cast<qreal>(step_x))));
-            const int last_col_step = std::min(
-                (tile_pixel_width / step_x) - 1,
-                static_cast<int>(std::ceil(clipped_right / static_cast<qreal>(step_x))));
-            for (int col_step = first_col_step; col_step <= last_col_step; ++col_step) {
-                const qreal line_x = static_cast<qreal>(col_step * step_x);
-                painter.drawLine(QPointF(line_x, clipped_top), QPointF(line_x, clipped_bottom));
+            if (_state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF
+                && _state->isMulticolorMode()) {
+                // Draw 1 px (Hi-Res) or 2 px (Multicolor) vertical pixel-grid lines per 8x8 sub-cell.
+                const int first_sub_col = std::clamp(
+                    static_cast<int>(std::floor(clipped_left / 8.0)),
+                    0,
+                    tile_width - 1);
+                const int last_sub_col = std::clamp(
+                    static_cast<int>(std::ceil(clipped_right / 8.0)) - 1,
+                    0,
+                    tile_width - 1);
+                const int first_sub_row = std::clamp(
+                    static_cast<int>(std::floor(clipped_top / 8.0)),
+                    0,
+                    tile_height - 1);
+                const int last_sub_row = std::clamp(
+                    static_cast<int>(std::ceil(clipped_bottom / 8.0)) - 1,
+                    0,
+                    tile_height - 1);
+
+                for (int sub_y = first_sub_row; sub_y <= last_sub_row; ++sub_y) {
+                    const qreal cell_top = std::max(clipped_top, static_cast<qreal>(sub_y * 8));
+                    const qreal cell_bottom = std::min(clipped_bottom, static_cast<qreal>((sub_y + 1) * 8));
+                    for (int sub_x = first_sub_col; sub_x <= last_sub_col; ++sub_x) {
+                        const int sub_char = _state->getTileCharIndex(_tileIndex, sub_x, sub_y);
+                        const int sub_step_x = (sub_char >= 0
+                                                   && sub_char < _state->activeCharCount()
+                                                   && _state->shouldBeDisplayedInMulticolorForChar(sub_char))
+                            ? 2
+                            : 1;
+                        for (int col_offset = sub_step_x; col_offset < 8; col_offset += sub_step_x) {
+                            const qreal line_x = static_cast<qreal>(sub_x * 8 + col_offset);
+                            if (line_x >= clipped_left && line_x <= clipped_right) {
+                                painter.drawLine(QPointF(line_x, cell_top), QPointF(line_x, cell_bottom));
+                            }
+                        }
+                    }
+                }
+            } else {
+                const int step_x = _state->shouldBeDisplayedInMulticolor2(_tileIndex) ? 2 : 1;
+                const int first_col_step = std::max(
+                    1,
+                    static_cast<int>(std::floor(clipped_left / static_cast<qreal>(step_x))));
+                const int last_col_step = std::min(
+                    (tile_pixel_width / step_x) - 1,
+                    static_cast<int>(std::ceil(clipped_right / static_cast<qreal>(step_x))));
+                for (int col_step = first_col_step; col_step <= last_col_step; ++col_step) {
+                    const qreal line_x = static_cast<qreal>(col_step * step_x);
+                    painter.drawLine(QPointF(line_x, clipped_top), QPointF(line_x, clipped_bottom));
+                }
             }
 
             const int first_row = std::max(1, static_cast<int>(std::floor(clipped_top)));
@@ -417,6 +478,12 @@ void BigCharWidget::mousePressEvent(QMouseEvent* event)
     }
 
     _cursorPos = QPoint(pixel_x, pixel_y);
+    if (_state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
+        const int sub_char = _state->getTileCharIndex(_tileIndex, pixel_x / 8, pixel_y / 8);
+        if (sub_char >= 0 && sub_char < _state->activeCharCount() && _state->getCharIndex() != sub_char) {
+            _state->setCharIndex(sub_char);
+        }
+    }
     const int selected_pen = _state->getSelectedPen();
 
     if (event->button() == Qt::LeftButton) {
@@ -492,6 +559,12 @@ void BigCharWidget::mouseMoveEvent(QMouseEvent* event)
     }
 
     _cursorPos = QPoint(pixel_x, pixel_y);
+    if (_state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
+        const int sub_char = _state->getTileCharIndex(_tileIndex, pixel_x / 8, pixel_y / 8);
+        if (sub_char >= 0 && sub_char < _state->activeCharCount() && _state->getCharIndex() != sub_char) {
+            _state->setCharIndex(sub_char);
+        }
+    }
     const int selected_pen = _state->getSelectedPen();
     const Qt::MouseButtons buttons = event->buttons();
     if (buttons == Qt::LeftButton) {
@@ -585,7 +658,7 @@ void BigCharWidget::keyPressEvent(QKeyEvent* event)
     }
 
     bool needs_update = false;
-    const bool is_multicolor = _state->shouldBeDisplayedInMulticolor2(_tileIndex);
+    const bool is_multicolor = IsSubCellMulticolor(*_state, _tileIndex, _cursorPos.x(), _cursorPos.y());
     const bool is_ecm = _state->isExtendedColorMode();
     const bool is_bitmap_hires = _state->isBitmapHiResMode();
     const QPoint old_cursor_pos = _cursorPos;
@@ -646,18 +719,28 @@ void BigCharWidget::keyPressEvent(QKeyEvent* event)
     }
 
     _cursorPos = QPoint(
-        std::clamp(_cursorPos.x(), 0, std::max(0, 8 * _tileProperties.size.width() - step_x)),
+        std::clamp(_cursorPos.x(), 0, std::max(0, 8 * _tileProperties.size.width() - 1)),
         std::clamp(_cursorPos.y(), 0, std::max(0, 8 * _tileProperties.size.height() - 1)));
+    const int dest_step_x = IsSubCellMulticolor(*_state, _tileIndex, _cursorPos.x(), _cursorPos.y()) ? 2 : 1;
+    if (dest_step_x == 2) {
+        _cursorPos.setX((_cursorPos.x() / 2) * 2);
+    }
 
     if (old_cursor_pos != _cursorPos) {
         needs_update = true;
+        if (_state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
+            const int sub_char = _state->getTileCharIndex(_tileIndex, _cursorPos.x() / 8, _cursorPos.y() / 8);
+            if (sub_char >= 0 && sub_char < _state->activeCharCount() && _state->getCharIndex() != sub_char) {
+                _state->setCharIndex(sub_char);
+            }
+        }
     }
 
     if (needs_update) {
         ensureContentVisible(QRectF(
             static_cast<qreal>(_cursorPos.x()),
             static_cast<qreal>(_cursorPos.y()),
-            static_cast<qreal>(step_x),
+            static_cast<qreal>(dest_step_x),
             1.0));
         update();
         MainWindow::getInstance()->showMessageOnStatusBar(
@@ -761,7 +844,7 @@ void BigCharWidget::paintCursor(QPainter& painter)
 
     int bit_width = 1;
     int cursor_pixel_x = _cursorPos.x();
-    if (_state->shouldBeDisplayedInMulticolor2(_tileIndex)) {
+    if (IsSubCellMulticolor(*_state, _tileIndex, _cursorPos.x(), _cursorPos.y())) {
         bit_width = 2;
         cursor_pixel_x = (cursor_pixel_x / 2) * 2;
     }
@@ -983,7 +1066,7 @@ void BigCharWidget::paintPixel(int pixel_x, int pixel_y, int pen)
 
     int effective_pen = pen;
     int target_tile_pen = pen;
-    if (!_state->shouldBeDisplayedInMulticolor2(_tileIndex)) {
+    if (!IsSubCellMulticolor(*_state, _tileIndex, pixel_x, pixel_y)) {
         const bool is_bg = _state->isBackgroundPen(pen);
         effective_pen = is_bg ? State::PEN_BACKGROUND : State::PEN_FOREGROUND;
         // State::tileGetPen() returns raw 1-bit pixel values (0 or 1) in 1bpp modes.
@@ -1016,7 +1099,7 @@ void BigCharWidget::cyclePixel(int pixel_x, int pixel_y)
         State::PEN_BACKGROUND,
     };
 
-    const int next_pen = _state->shouldBeDisplayedInMulticolor2(_tileIndex)
+    const int next_pen = IsSubCellMulticolor(*_state, _tileIndex, pixel_x, pixel_y)
         ? kNextPenMulticolor[static_cast<size_t>(current_pen)]
         : kNextPenHiRes[static_cast<size_t>(current_pen & 1)];
 

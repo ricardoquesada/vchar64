@@ -89,6 +89,7 @@ public slots:
     void onCharacterModeChanged(State::CharacterMode mode);
     void onMulticolorModeToggled(bool enabled);
     void onColorPropertiesUpdated(int pen);
+    void onCharColorUpdated(int charIndex);
     void onCharsetUpdated();
     void onFileLoaded();
 

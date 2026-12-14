@@ -63,17 +63,32 @@ constexpr int kMaxRelayoutDepth = 2;
 // Zoom changes smaller than this are treated as no-ops.
 constexpr qreal kZoomEpsilon = 1e-9;
 
-// Formats status-bar text for a tileset cell, e.g. "x: 1, y: 0 | Tile: 17 ($11)".
+// Formats status-bar text for a tileset cell, e.g. "x: 1, y: 0 | Tile: 17 ($11) \"Cactus\" | Tag: 5".
 // Cells beyond the last valid tile (a partially filled final row) show coordinates only.
-[[nodiscard]] QString TileCellStatusMessage(const QPoint& cell, int tile_index, int max_tiles)
+[[nodiscard]] QString TileCellStatusMessage(
+    const State* state,
+    const QPoint& cell,
+    int tile_index,
+    int max_tiles)
 {
     if (tile_index < 0 || tile_index >= max_tiles) {
         return TilesetWidget::tr("x: %1, y: %2").arg(cell.x()).arg(cell.y());
     }
-    return TilesetWidget::tr("x: %1, y: %2 | Tile: %3")
-        .arg(cell.x())
-        .arg(cell.y())
-        .arg(vchar64::formatIndexDecHex(tile_index));
+    QString message = TilesetWidget::tr("x: %1, y: %2 | Tile: %3")
+                          .arg(cell.x())
+                          .arg(cell.y())
+                          .arg(vchar64::formatIndexDecHex(tile_index));
+    if (state != nullptr) {
+        const QString tile_name = state->getTileName(tile_index);
+        if (!tile_name.isEmpty()) {
+            message += QStringLiteral(" \"%1\"").arg(tile_name);
+        }
+        const uint8_t tile_tag = state->getTileTag(tile_index);
+        if (tile_tag != 0U) {
+            message += TilesetWidget::tr(" | Tag: %1").arg(static_cast<int>(tile_tag));
+        }
+    }
+    return message;
 }
 
 // Computes a signed rectangular selection size spanning from `cursor_pos` to `target_cell`,
@@ -408,8 +423,34 @@ void TilesetWidget::onMulticolorModeToggled(bool state)
 
 void TilesetWidget::onColorPropertiesUpdated(int pen)
 {
-    Q_UNUSED(pen)
+    const State* const state = _activeState.data();
+    // In `One Per Char (Def)` mode, per-char pen edits already emit `charColorUpdated()`
+    // for targeted `markTilesDirtyForChars()` invalidation; skip full atlas thrashing.
+    if (state != nullptr
+        && state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF
+        && (pen == State::PEN_FOREGROUND
+            || (state->isBitmapMode()
+                && (pen == State::PEN_MULTICOLOR1 || pen == State::PEN_MULTICOLOR2)))) {
+        update();
+        return;
+    }
+
     _atlasCache.markAllDirty();
+    update();
+}
+
+void TilesetWidget::onCharColorUpdated(int char_index)
+{
+    const State* const state = _activeState.data();
+    if (state == nullptr) {
+        return;
+    }
+
+    if (char_index < 0) {
+        _atlasCache.markAllDirty();
+    } else {
+        _atlasCache.markTilesDirtyForChars(char_index, 1, *state);
+    }
     update();
 }
 
@@ -657,7 +698,7 @@ void TilesetWidget::mouseMoveEvent(QMouseEvent* event)
 
     if (event->buttons() == Qt::NoButton) {
         MainWindow::getInstance()->showMessageOnStatusBar(
-            TileCellStatusMessage(cell, tile_index, _maxTiles));
+            TileCellStatusMessage(state, cell, tile_index, _maxTiles));
         return;
     }
 
@@ -728,7 +769,7 @@ void TilesetWidget::keyPressEvent(QKeyEvent* event)
             state->setTileIndex(tile_index);
 
             MainWindow::getInstance()->showMessageOnStatusBar(
-                TileCellStatusMessage(_cursorPos, tile_index, _maxTiles));
+                TileCellStatusMessage(state, _cursorPos, tile_index, _maxTiles));
         }
     }
 

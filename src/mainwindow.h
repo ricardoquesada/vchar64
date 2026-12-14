@@ -44,6 +44,7 @@ limitations under the License.
 QT_BEGIN_NAMESPACE
 class QUndoView;
 class QLabel;
+class QLineEdit;
 class QMenu;
 class QSpinBox;
 class QStackedWidget;
@@ -173,6 +174,10 @@ public slots:
     bool openFile(const QString& fileName);
     void showMessageOnStatusBar(const QString& message);
     void onColorPropertiesUpdated(int pen);
+    void onCharColorUpdated(int charIndex);
+    void onCharMaterialUpdated(int charIndex);
+    void onTileTagUpdated(int tileIndex);
+    void onTileNameUpdated(int tileIndex);
     void onOpenRecentFileTriggered();
     void onSpinBoxValueChanged(int tileIndex);
     void onClipboardDataChanged();
@@ -193,6 +198,8 @@ protected:
     void setupStatusBar();
     void setupCharsetDock();
     void setupTilesetDock();
+    void syncCharsetMetadataControls(const State* state);
+    void syncTilesetMetadataControls(const State* state);
     void setupTileEditorDock();
     void setupMapWorkspace();
     /** @brief Rebuilds `View -> Layouts` with built-in presets and user-saved layouts. */
@@ -378,6 +385,10 @@ private slots:
     void on_radioButton_charColorGlobal_toggled(bool checked);
     void on_radioButton_charColorPerChar_toggled(bool checked);
     void on_radioButton_charColorPerMapCell_toggled(bool checked);
+    void on_radioButton_charColorPerCharDef_toggled(bool checked);
+    void onCharMaterialSpinBoxChanged(int material);
+    void onTileTagSpinBoxChanged(int tag);
+    void onTileNameEditingFinished();
 
     void on_actionMap_Properties_triggered();
     /** @brief Appends a blank map via `State::mapAdd()`. */
@@ -459,6 +470,9 @@ private:
     QSpinBox* _spinBoxMapX = nullptr;
     QSpinBox* _spinBoxMapY = nullptr;
     QSpinBox* _spinBoxTileIndex = nullptr; // Tileset dock toolbar; mirrors `State::getTileIndex()`.
+    QSpinBox* _spinBoxCharMaterial = nullptr; // Charset dock toolbar; edits `State::getCharMaterial()`.
+    QLineEdit* _lineEditTileName = nullptr; // Tileset dock inspector; edits `State::getTileName()`.
+    QSpinBox* _spinBoxTileTag = nullptr; // Tileset dock inspector; edits `State::getTileTag()`.
     QWidget* _mapTabBarContainer = nullptr; // Holds `_mapTabBar`, overflow picker, and '+'; hidden when `getMapCount() <= 1`.
     QTabBar* _mapTabBar = nullptr; // In-workspace tab strip for switching and reordering project maps.
     QToolButton* _mapOverflowButton = nullptr; // Dropdown listing all maps when the project has many maps.

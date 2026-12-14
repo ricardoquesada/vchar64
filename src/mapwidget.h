@@ -96,6 +96,7 @@ public slots:
     void onCharacterModeChanged(State::CharacterMode mode);
     void onMulticolorModeToggled(bool enabled);
     void onColorPropertiesUpdated(int pen);
+    void onCharColorUpdated(int charIndex);
     void onTileUpdated(int tileIndex);
     /** @brief Repaints the ghost paint brush preview when the active tile changes while hovering. */
     void onTileIndexUpdated(int tileIndex);

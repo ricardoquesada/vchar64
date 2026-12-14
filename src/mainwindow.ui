@@ -470,6 +470,16 @@
           </property>
          </widget>
         </item>
+        <item>
+         <widget class="QRadioButton" name="radioButton_charColorPerCharDef">
+          <property name="toolTip">
+           <string>Each charset character has its own color (independent per sub-character inside multi-char tiles)</string>
+          </property>
+          <property name="text">
+           <string>Per Char (Charset)</string>
+          </property>
+         </widget>
+        </item>
        </layout>
       </widget>
      </item>

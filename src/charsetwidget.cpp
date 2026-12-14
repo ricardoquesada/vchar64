@@ -209,6 +209,12 @@ void CharsetWidget::onColorPropertiesUpdated(int pen)
     invalidateCharsetImage();
 }
 
+void CharsetWidget::onCharColorUpdated(int char_index)
+{
+    Q_UNUSED(char_index)
+    invalidateCharsetImage();
+}
+
 void CharsetWidget::onTileUpdated(int tile_index)
 {
     Q_UNUSED(tile_index)
@@ -578,21 +584,30 @@ QString CharsetWidget::cellStatusMessage(const QPoint& cell) const
         return tr("x: %1, y: %2").arg(cell.x()).arg(cell.y());
     }
 
+    QString message;
     if (_activeState != nullptr && _activeState->isExtendedColorMode()) {
         const int physical_glyph = _activeState->effectiveCharIndex(char_index);
         const int bg_bank = static_cast<int>((static_cast<unsigned int>(char_index) >> 6U) & 0x03U);
-        return tr("x: %1, y: %2 | Char: %3 | Glyph: %4, BG #%5")
-            .arg(cell.x())
-            .arg(cell.y())
-            .arg(vchar64::formatIndexDecHex(char_index))
-            .arg(vchar64::formatIndexDecHex(physical_glyph))
-            .arg(bg_bank);
+        message = tr("x: %1, y: %2 | Char: %3 | Glyph: %4, BG #%5")
+                      .arg(cell.x())
+                      .arg(cell.y())
+                      .arg(vchar64::formatIndexDecHex(char_index))
+                      .arg(vchar64::formatIndexDecHex(physical_glyph))
+                      .arg(bg_bank);
+    } else {
+        message = tr("x: %1, y: %2 | Char: %3")
+                      .arg(cell.x())
+                      .arg(cell.y())
+                      .arg(vchar64::formatIndexDecHex(char_index));
     }
 
-    return tr("x: %1, y: %2 | Char: %3")
-        .arg(cell.x())
-        .arg(cell.y())
-        .arg(vchar64::formatIndexDecHex(char_index));
+    if (_activeState != nullptr) {
+        const uint8_t material = _activeState->getCharMaterial(char_index);
+        if (material != 0U) {
+            message += tr(" | Material: %1").arg(static_cast<int>(material));
+        }
+    }
+    return message;
 }
 
 void CharsetWidget::invalidateCharsetImage()

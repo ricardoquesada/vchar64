@@ -215,8 +215,8 @@ void SetActionTips(QAction* action, const QString& tip)
 }
 
 // Returns the focused `QLineEdit` (including a `QSpinBox`'s internal editor)
-// when text input has keyboard focus, so Cut/Copy/Paste act on the text field
-// instead of mutating the C64 document.
+// when text input has keyboard focus, so Cut/Copy/Paste/Undo/Redo act on the
+// text field instead of mutating the C64 document.
 [[nodiscard]] QLineEdit* FocusedTextInput()
 {
     QWidget* const focused = QApplication::focusWidget();
@@ -501,8 +501,18 @@ void MainWindow::applyPaletteColor(int pen, int color)
     // is the active editor in selection mode under `One Per Char`.
     const bool is_bitmap_screen_pen = state->isBitmapMode()
         && (pen == State::PEN_MULTICOLOR1 || pen == State::PEN_MULTICOLOR2);
+    const State::ForegroundColorMode fg_mode = state->getForegroundColorMode();
+    if (fg_mode == State::FOREGROUND_COLOR_PER_CHAR_DEF
+        && (pen == State::PEN_FOREGROUND || is_bitmap_screen_pen)) {
+        const int char_index = state->getCharIndex();
+        if (state->getColorForPenForChar(pen, char_index) != masked_color) {
+            state->setColorForPenForChar(pen, masked_color, char_index);
+        }
+        return;
+    }
+
     const bool can_recolor_map_cells = (pen == State::PEN_FOREGROUND || is_bitmap_screen_pen)
-        && (state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR)
+        && (fg_mode == State::FOREGROUND_COLOR_PER_CHAR)
         && (_lastFocusedEditorWidget == _ui->mapWidget)
         && (_ui->mapWidget->getMode() == MapWidget::SELECT_MODE);
 
@@ -618,6 +628,8 @@ void MainWindow::onActiveStateChanged(State* state)
         updateTileCompositionActions(nullptr);
         updateToolsActions(nullptr);
         syncEditModeAction(nullptr);
+        syncCharsetMetadataControls(nullptr);
+        syncTilesetMetadataControls(nullptr);
         setWindowFilePath(QString());
         updateMenus();
         updateWindowModifiedFlag();
@@ -656,6 +668,17 @@ void MainWindow::onCharIndexUpdated(int char_index)
         const int tile_index = state->getTileIndexFromCharIndex(char_index);
         _labelTileIdx->setText(tr("Tile: %1").arg(vchar64::formatIndexDecHex(tile_index)));
     }
+
+    syncCharsetMetadataControls(state);
+    if (state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
+        onColorPropertiesUpdated(state->getSelectedPen());
+        _ui->paletteWidget->update();
+        _ui->colorRectWidget_0->update();
+        _ui->colorRectWidget_1->update();
+        _ui->colorRectWidget_2->update();
+        _ui->colorRectWidget_3->update();
+        _ui->colorRectWidget_4->update();
+    }
 }
 
 void MainWindow::onTileIndexUpdated(int tile_index)
@@ -666,8 +689,18 @@ void MainWindow::onTileIndexUpdated(int tile_index)
         _spinBoxTileIndex->setValue(tile_index);
     }
     _labelTileIdx->setText(tr("Tile: %1").arg(vchar64::formatIndexDecHex(tile_index)));
+    syncTilesetMetadataControls(state);
     updateTileTransformActions(state);
     updateTileCompositionActions(state);
+    if (state != nullptr && state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
+        onColorPropertiesUpdated(state->getSelectedPen());
+        _ui->paletteWidget->update();
+        _ui->colorRectWidget_0->update();
+        _ui->colorRectWidget_1->update();
+        _ui->colorRectWidget_2->update();
+        _ui->colorRectWidget_3->update();
+        _ui->colorRectWidget_4->update();
+    }
 }
 
 void MainWindow::onMapIndexUpdated(int map_index)
@@ -802,6 +835,8 @@ void MainWindow::onTilePropertiesUpdated()
         updateTileTransformActions(nullptr);
         updateTileCompositionActions(nullptr);
         syncEditModeAction(nullptr);
+        syncCharsetMetadataControls(nullptr);
+        syncTilesetMetadataControls(nullptr);
         return;
     }
 
@@ -812,6 +847,8 @@ void MainWindow::onTilePropertiesUpdated()
             std::clamp(state->getTileIndex(), 0, std::max(0, state->maxTiles() - 1)));
     }
 
+    syncCharsetMetadataControls(state);
+    syncTilesetMetadataControls(state);
     updateTileTransformActions(state);
     updateTileCompositionActions(state);
     syncEditModeAction(state);
@@ -872,11 +909,17 @@ void MainWindow::onColorPropertiesUpdated(int pen)
         return;
     }
 
+    const bool is_per_char_def = (state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF);
     const int tile_index = state->getTileIndex();
-    int displayed_color = state->getColorForPen(pen, tile_index);
+    const int char_index = state->getCharIndex();
+    int displayed_color = is_per_char_def
+        ? state->getColorForPenForChar(pen, char_index)
+        : state->getColorForPen(pen, tile_index);
     const int raw_color_number = displayed_color;
     const bool text_multicolor_enabled = state->isMulticolorMode()
-        && state->shouldBeDisplayedInMulticolor2(tile_index);
+        && (is_per_char_def
+                ? state->shouldBeDisplayedInMulticolorForChar(char_index)
+                : state->shouldBeDisplayedInMulticolor2(tile_index));
     if (text_multicolor_enabled && pen == State::PEN_FOREGROUND) {
         displayed_color %= 8;
     }
@@ -888,14 +931,72 @@ void MainWindow::onColorPropertiesUpdated(int pen)
         const QSignalBlocker global_blocker(_ui->radioButton_charColorGlobal);
         const QSignalBlocker per_tile_blocker(_ui->radioButton_charColorPerChar);
         const QSignalBlocker per_char_blocker(_ui->radioButton_charColorPerMapCell);
+        const QSignalBlocker per_char_def_blocker(_ui->radioButton_charColorPerCharDef);
         const State::ForegroundColorMode fg_mode = state->getForegroundColorMode();
         if (fg_mode == State::FOREGROUND_COLOR_PER_TILE) {
             _ui->radioButton_charColorPerChar->setChecked(true);
         } else if (fg_mode == State::FOREGROUND_COLOR_PER_CHAR) {
             _ui->radioButton_charColorPerMapCell->setChecked(true);
+        } else if (fg_mode == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
+            _ui->radioButton_charColorPerCharDef->setChecked(true);
         } else {
             _ui->radioButton_charColorGlobal->setChecked(true);
         }
+    }
+}
+
+void MainWindow::onCharColorUpdated(int char_index)
+{
+    Q_UNUSED(char_index)
+
+    const State* const state = getState();
+    if (state == nullptr) {
+        updateTileTransformActions(nullptr);
+        return;
+    }
+
+    onColorPropertiesUpdated(state->getSelectedPen());
+    _ui->paletteWidget->update();
+    _ui->colorRectWidget_0->update();
+    _ui->colorRectWidget_1->update();
+    _ui->colorRectWidget_2->update();
+    _ui->colorRectWidget_3->update();
+    _ui->colorRectWidget_4->update();
+}
+
+void MainWindow::onCharMaterialUpdated(int char_index)
+{
+    const State* const state = getState();
+    if (state == nullptr) {
+        syncCharsetMetadataControls(nullptr);
+        return;
+    }
+    if (char_index < 0 || char_index == state->getCharIndex()) {
+        syncCharsetMetadataControls(state);
+    }
+}
+
+void MainWindow::onTileTagUpdated(int tile_index)
+{
+    const State* const state = getState();
+    if (state == nullptr) {
+        syncTilesetMetadataControls(nullptr);
+        return;
+    }
+    if (tile_index < 0 || tile_index == state->getTileIndex()) {
+        syncTilesetMetadataControls(state);
+    }
+}
+
+void MainWindow::onTileNameUpdated(int tile_index)
+{
+    const State* const state = getState();
+    if (state == nullptr) {
+        syncTilesetMetadataControls(nullptr);
+        return;
+    }
+    if (tile_index < 0 || tile_index == state->getTileIndex()) {
+        syncTilesetMetadataControls(state);
     }
 }
 
@@ -958,6 +1059,8 @@ void MainWindow::refresh()
     onColorPropertiesUpdated(state->getSelectedPen());
 
     onCharacterModeChanged(state->characterMode());
+    syncCharsetMetadataControls(state);
+    syncTilesetMetadataControls(state);
     onMapSizeUpdated();
     syncMapTabs();
     updateMapActions();
@@ -1429,6 +1532,9 @@ void MainWindow::wireActiveDocumentRelay()
     connect(relay, &ActiveDocumentRelay::charsetUpdated, _ui->tilesetWidget, &TilesetWidget::onCharsetUpdated);
     connect(relay, &ActiveDocumentRelay::charsetUpdated, _ui->tileEditorWidget, &BigCharWidget::onCharsetUpdated);
     connect(relay, &ActiveDocumentRelay::charsetUpdated, _ui->mapWidget, &MapWidget::onCharsetUpdated);
+    connect(relay, &ActiveDocumentRelay::charsetUpdated, this, [this]() {
+        syncCharsetMetadataControls(getState());
+    });
 
     connect(relay, &ActiveDocumentRelay::charIndexUpdated, this, &MainWindow::onCharIndexUpdated);
     connect(relay, &ActiveDocumentRelay::charIndexUpdated, _ui->charsetWidget, &CharsetWidget::onCharIndexUpdated);
@@ -1469,6 +1575,28 @@ void MainWindow::wireActiveDocumentRelay()
         _ui->colorRectWidget_3->update();
         _ui->colorRectWidget_4->update();
     });
+
+    connect(relay, &ActiveDocumentRelay::charColorUpdated, this, &MainWindow::onCharColorUpdated);
+    connect(
+        relay,
+        &ActiveDocumentRelay::charColorUpdated,
+        _ui->charsetWidget,
+        &CharsetWidget::onCharColorUpdated);
+    connect(
+        relay,
+        &ActiveDocumentRelay::charColorUpdated,
+        _ui->tilesetWidget,
+        &TilesetWidget::onCharColorUpdated);
+    connect(
+        relay,
+        &ActiveDocumentRelay::charColorUpdated,
+        _ui->tileEditorWidget,
+        &BigCharWidget::onCharColorUpdated);
+    connect(relay, &ActiveDocumentRelay::charColorUpdated, _ui->mapWidget, &MapWidget::onCharColorUpdated);
+
+    connect(relay, &ActiveDocumentRelay::charMaterialUpdated, this, &MainWindow::onCharMaterialUpdated);
+    connect(relay, &ActiveDocumentRelay::tileTagUpdated, this, &MainWindow::onTileTagUpdated);
+    connect(relay, &ActiveDocumentRelay::tileNameUpdated, this, &MainWindow::onTileNameUpdated);
 
     connect(relay, &ActiveDocumentRelay::selectedPenChanged, this, &MainWindow::onColorPropertiesUpdated);
     connect(relay, &ActiveDocumentRelay::selectedPenChanged, _ui->paletteWidget, [this](int) {
@@ -1578,6 +1706,21 @@ void MainWindow::setupCharsetDock()
 
     toolbar->addAction(_ui->actionToggle_CharsetGrid);
     toolbar->addSeparator();
+
+    auto* material_label = new QLabel(tr("Material:"), toolbar);
+    toolbar->addWidget(material_label);
+    _spinBoxCharMaterial = new QSpinBox(toolbar);
+    _spinBoxCharMaterial->setRange(0, static_cast<int>(State::kMaxCharMaterial));
+    _spinBoxCharMaterial->setKeyboardTracking(false);
+    _spinBoxCharMaterial->setToolTip(tr("Character material / collision ID (0–15)"));
+    material_label->setBuddy(_spinBoxCharMaterial);
+    toolbar->addWidget(_spinBoxCharMaterial);
+    connect(
+        _spinBoxCharMaterial,
+        &QSpinBox::valueChanged,
+        this,
+        &MainWindow::onCharMaterialSpinBoxChanged);
+
     AddExpandingToolbarSpacer(toolbar, toolbar);
 
     new ScrollAreaZoomController(_ui->charsetWidget, _ui->charsetWidget);
@@ -1610,6 +1753,76 @@ void MainWindow::setupTilesetDock()
     new ScrollAreaZoomController(_ui->tilesetWidget, _ui->tilesetWidget);
     CreateZoomButton(this, _ui->tilesetWidget, toolbar);
     connect(_ui->tilesetWidget, &TilesetWidget::zoomChanged, this, &MainWindow::updateZoomStatus);
+
+    // Compact metadata row below the toolbar so Name and Tag stay visible in narrow docks.
+    auto* metadata_row = new QWidget(_ui->dockWidgetContents_tileset);
+    auto* metadata_layout = new QHBoxLayout(metadata_row);
+    metadata_layout->setContentsMargins(4, 2, 4, 2);
+    metadata_layout->setSpacing(4);
+
+    auto* name_label = new QLabel(tr("Name:"), metadata_row);
+    _lineEditTileName = new QLineEdit(metadata_row);
+    _lineEditTileName->setMaxLength(State::kMaxTileNameLength);
+    _lineEditTileName->setPlaceholderText(tr("Tile name"));
+    _lineEditTileName->setClearButtonEnabled(true);
+    _lineEditTileName->setToolTip(tr("Tile name (up to 32 ASCII characters)"));
+    name_label->setBuddy(_lineEditTileName);
+
+    auto* tag_label = new QLabel(tr("Tag:"), metadata_row);
+    _spinBoxTileTag = new QSpinBox(metadata_row);
+    _spinBoxTileTag->setRange(0, 255);
+    _spinBoxTileTag->setKeyboardTracking(false);
+    _spinBoxTileTag->setToolTip(tr("Tile tag byte (0–255)"));
+    tag_label->setBuddy(_spinBoxTileTag);
+
+    metadata_layout->addWidget(name_label);
+    metadata_layout->addWidget(_lineEditTileName, 1);
+    metadata_layout->addWidget(tag_label);
+    metadata_layout->addWidget(_spinBoxTileTag);
+    _ui->verticalLayout_tileset->addWidget(metadata_row);
+
+    connect(_lineEditTileName, &QLineEdit::editingFinished, this, &MainWindow::onTileNameEditingFinished);
+    connect(_spinBoxTileTag, &QSpinBox::valueChanged, this, &MainWindow::onTileTagSpinBoxChanged);
+}
+
+void MainWindow::syncCharsetMetadataControls(const State* state)
+{
+    if (_spinBoxCharMaterial == nullptr) {
+        return;
+    }
+
+    const QSignalBlocker blocker(_spinBoxCharMaterial);
+    if (state == nullptr) {
+        _spinBoxCharMaterial->setValue(0);
+        _spinBoxCharMaterial->setEnabled(false);
+        return;
+    }
+
+    _spinBoxCharMaterial->setEnabled(true);
+    _spinBoxCharMaterial->setValue(static_cast<int>(state->getCharMaterial(state->getCharIndex())));
+}
+
+void MainWindow::syncTilesetMetadataControls(const State* state)
+{
+    if (_lineEditTileName == nullptr || _spinBoxTileTag == nullptr) {
+        return;
+    }
+
+    const QSignalBlocker name_blocker(_lineEditTileName);
+    const QSignalBlocker tag_blocker(_spinBoxTileTag);
+    if (state == nullptr) {
+        _lineEditTileName->clear();
+        _lineEditTileName->setEnabled(false);
+        _spinBoxTileTag->setValue(0);
+        _spinBoxTileTag->setEnabled(false);
+        return;
+    }
+
+    const int tile_index = state->getTileIndex();
+    _lineEditTileName->setEnabled(true);
+    _lineEditTileName->setText(state->getTileName(tile_index));
+    _spinBoxTileTag->setEnabled(true);
+    _spinBoxTileTag->setValue(static_cast<int>(state->getTileTag(tile_index)));
 }
 
 void MainWindow::setupTileEditorDock()
@@ -2293,12 +2506,16 @@ bool MainWindow::updatePenControls(State* state)
         return false;
     }
 
+    const bool is_per_char_def = (state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF);
     const int tile_index = state->getTileIndex();
     const bool is_ecm = state->isExtendedColorMode();
     const bool is_bitmap = state->isBitmapMode();
     const bool is_bitmap_hr = state->isBitmapHiResMode();
     const bool enable_bg_and_fg = !is_bitmap_hr;
-    const bool enable_mc_or_ecm_pens = state->shouldBeDisplayedInMulticolor2(tile_index) || is_ecm || is_bitmap_hr;
+    const bool is_displayed_multicolor = is_per_char_def
+        ? state->shouldBeDisplayedInMulticolorForChar(state->getCharIndex())
+        : state->shouldBeDisplayedInMulticolor2(tile_index);
+    const bool enable_mc_or_ecm_pens = is_displayed_multicolor || is_ecm || is_bitmap_hr;
     const bool show_bg3 = !is_bitmap;
 
     _ui->radioButton_background->setVisible(enable_bg_and_fg);
@@ -2385,7 +2602,9 @@ void MainWindow::updateTileTransformActions(const State* state)
         SetActionTips(_ui->actionRotate, aliased_tip);
     } else if (state->getTileProperties().size.width() != state->getTileProperties().size.height()) {
         SetActionTips(_ui->actionRotate, tr("Disabled: Rotate requires a square tile"));
-    } else if (state->shouldBeDisplayedInMulticolor2(tile_index)) {
+    } else if (state->shouldBeDisplayedInMulticolor2(tile_index)
+        || state->isMulticolorMode()
+        || state->isBitmapMulticolorMode()) {
         SetActionTips(_ui->actionRotate, tr("Disabled: Rotate is unavailable in Multicolor mode (2:1 pixels)"));
     } else {
         SetActionTips(_ui->actionRotate, tr("Disabled: Rotate is unavailable for this tile"));
@@ -3468,6 +3687,10 @@ void MainWindow::on_actionDetach_Shared_Chars_triggered()
 
 void MainWindow::on_actionUndo_triggered()
 {
+    if (QLineEdit* const text_input = FocusedTextInput(); text_input != nullptr && text_input->isUndoAvailable()) {
+        text_input->undo();
+        return;
+    }
     if (State* const state = getState()) {
         state->undo();
     }
@@ -3475,6 +3698,10 @@ void MainWindow::on_actionUndo_triggered()
 
 void MainWindow::on_actionRedo_triggered()
 {
+    if (QLineEdit* const text_input = FocusedTextInput(); text_input != nullptr && text_input->isRedoAvailable()) {
+        text_input->redo();
+        return;
+    }
     if (State* const state = getState()) {
         state->redo();
     }
@@ -3813,6 +4040,64 @@ void MainWindow::on_radioButton_charColorPerMapCell_toggled(bool checked)
             state->setForegroundColorMode(State::FOREGROUND_COLOR_PER_CHAR);
         }
     }
+}
+
+void MainWindow::on_radioButton_charColorPerCharDef_toggled(bool checked)
+{
+    if (!checked) {
+        return;
+    }
+
+    if (State* const state = getState()) {
+        if (state->getForegroundColorMode() != State::FOREGROUND_COLOR_PER_CHAR_DEF) {
+            state->setForegroundColorMode(State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        }
+    }
+}
+
+void MainWindow::onCharMaterialSpinBoxChanged(int material)
+{
+    State* const state = getState();
+    if (state == nullptr) {
+        return;
+    }
+
+    const int char_index = state->getCharIndex();
+    const uint8_t clamped_material = static_cast<uint8_t>(
+        std::clamp(material, 0, static_cast<int>(State::kMaxCharMaterial)));
+    if (state->getCharMaterial(char_index) != clamped_material) {
+        state->setCharMaterial(char_index, clamped_material);
+    }
+}
+
+void MainWindow::onTileTagSpinBoxChanged(int tag)
+{
+    State* const state = getState();
+    if (state == nullptr) {
+        return;
+    }
+
+    const int tile_index = state->getTileIndex();
+    const uint8_t clamped_tag = static_cast<uint8_t>(std::clamp(tag, 0, 255));
+    if (state->getTileTag(tile_index) != clamped_tag) {
+        state->setTileTag(tile_index, clamped_tag);
+    }
+}
+
+void MainWindow::onTileNameEditingFinished()
+{
+    State* const state = getState();
+    if (state == nullptr || _lineEditTileName == nullptr) {
+        return;
+    }
+
+    const int tile_index = state->getTileIndex();
+    const QString edited_name = _lineEditTileName->text();
+    if (state->getTileName(tile_index) != edited_name) {
+        state->setTileName(tile_index, edited_name);
+    }
+    // Re-sync in case State::setTileName() sanitized non-ASCII characters.
+    syncTilesetMetadataControls(state);
 }
 
 void MainWindow::on_actionMap_Properties_triggered()

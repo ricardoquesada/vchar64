@@ -86,7 +86,9 @@ void PaletteWidget::paintEvent(QPaintEvent* event)
     const State* state = _activeState.data();
     if (state != nullptr) {
         selected_pen = state->getSelectedPen();
-        current_color = state->getColorForPen(selected_pen, state->getTileIndex());
+        current_color = (state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF)
+            ? state->getColorForPenForChar(selected_pen, state->getCharIndex())
+            : state->getColorForPen(selected_pen, state->getTileIndex());
     }
 
     QPen selection_pen;

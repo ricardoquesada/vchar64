@@ -78,6 +78,16 @@ constexpr int kMinimapMinCanvasHeight = 200;
     }
 
     const int tile_index = state.getTileIndexFromMap(cell);
+    QString tile_label = vchar64::formatIndexDecHex(tile_index);
+    const QString tile_name = state.getTileName(tile_index);
+    if (!tile_name.isEmpty()) {
+        tile_label += QStringLiteral(" \"%1\"").arg(tile_name);
+    }
+    const uint8_t tile_tag = state.getTileTag(tile_index);
+    const QString tag_suffix = (tile_tag != 0U)
+        ? MapWidget::tr(" | Tag: %1").arg(static_cast<int>(tile_tag))
+        : QString();
+
     if (state.isBitmapMode()) {
         int vmx_hi = 0;
         int vmx_lo = 0;
@@ -93,6 +103,12 @@ constexpr int kMinimapMinCanvasHeight = 200;
             vmx_hi = static_cast<int>((static_cast<unsigned int>(screen_color) >> 4U) & 0x0FU);
             vmx_lo = static_cast<int>(static_cast<unsigned int>(screen_color) & 0x0FU);
             cmx_lo = state.getColorForPen(State::PEN_FOREGROUND, tile_index);
+        } else if (fg_mode == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
+            const int lead_char = state.getCharIndexFromTileIndex(tile_index);
+            const uint8_t screen_color = state.getScreenColorForChar(lead_char);
+            vmx_hi = static_cast<int>((static_cast<unsigned int>(screen_color) >> 4U) & 0x0FU);
+            vmx_lo = static_cast<int>(static_cast<unsigned int>(screen_color) & 0x0FU);
+            cmx_lo = state.getColorForPenForChar(State::PEN_FOREGROUND, lead_char);
         } else {
             vmx_hi = state.getColorForPen(State::PEN_MULTICOLOR1);
             vmx_lo = state.getColorForPen(State::PEN_MULTICOLOR2);
@@ -104,19 +120,21 @@ constexpr int kMinimapMinCanvasHeight = 200;
                 + MapWidget::tr("x: %1, y: %2 | Tile: %3 | VmxHi: %4, VmxLo: %5, CmxLo: %6")
                       .arg(cell.x())
                       .arg(cell.y())
-                      .arg(vchar64::formatIndexDecHex(tile_index))
+                      .arg(tile_label)
                       .arg(vchar64::formatIndexDecHex(vmx_hi))
                       .arg(vchar64::formatIndexDecHex(vmx_lo))
-                      .arg(vchar64::formatIndexDecHex(cmx_lo));
+                      .arg(vchar64::formatIndexDecHex(cmx_lo))
+                + tag_suffix;
         }
 
         return prefix
             + MapWidget::tr("x: %1, y: %2 | Tile: %3 | VmxHi: %4, VmxLo: %5")
                   .arg(cell.x())
                   .arg(cell.y())
-                  .arg(vchar64::formatIndexDecHex(tile_index))
+                  .arg(tile_label)
                   .arg(vchar64::formatIndexDecHex(vmx_hi))
-                  .arg(vchar64::formatIndexDecHex(vmx_lo));
+                  .arg(vchar64::formatIndexDecHex(vmx_lo))
+            + tag_suffix;
     }
 
     if (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR) {
@@ -125,15 +143,17 @@ constexpr int kMinimapMinCanvasHeight = 200;
             + MapWidget::tr("x: %1, y: %2 | Tile: %3 | Color: %4")
                   .arg(cell.x())
                   .arg(cell.y())
-                  .arg(vchar64::formatIndexDecHex(tile_index))
-                  .arg(vchar64::formatIndexDecHex(cell_color));
+                  .arg(tile_label)
+                  .arg(vchar64::formatIndexDecHex(cell_color))
+            + tag_suffix;
     }
 
     return prefix
         + MapWidget::tr("x: %1, y: %2 | Tile: %3")
               .arg(cell.x())
               .arg(cell.y())
-              .arg(vchar64::formatIndexDecHex(tile_index));
+              .arg(tile_label)
+        + tag_suffix;
 }
 
 // Translates an ASCII character to a map screen code, preserving the currently
@@ -180,40 +200,64 @@ struct ResolvedTileSampleColors {
     std::array<QRgb, 4> ecm_backgrounds { };
 };
 
-// Resolves all active VIC-II pen RGB colors for one tile (with optional per-cell
-// Color RAM `forced_fg` and Bitmap Screen RAM `forced_screen` overrides).
+// Resolves all active VIC-II pen RGB colors for one tile or sub-character (with optional
+// per-cell Color RAM `forced_fg`, Bitmap Screen RAM `forced_screen`, and `per_char_def_char`
+// overrides for `FOREGROUND_COLOR_PER_CHAR_DEF`).
 [[nodiscard]] ResolvedTileSampleColors ResolveTileSampleColors(
     const State& state,
     int tile_index,
     int forced_fg,
     int forced_screen,
-    QRgb global_bg_rgb)
+    QRgb global_bg_rgb,
+    int per_char_def_char = -1)
 {
     ResolvedTileSampleColors colors;
     colors.bg_rgb = global_bg_rgb;
+    const bool use_char_def = (per_char_def_char >= 0)
+        && (forced_fg < 0)
+        && (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF);
 
     if (state.isBitmapHiResMode()) {
-        const int vmx_hi = (forced_screen >= 0)
-            ? static_cast<int>((static_cast<unsigned int>(forced_screen) >> 4U) & 0x0FU)
-            : state.getColorForPen(State::PEN_MULTICOLOR1, tile_index);
-        const int vmx_lo = (forced_screen >= 0)
-            ? static_cast<int>(static_cast<unsigned int>(forced_screen) & 0x0FU)
-            : state.getColorForPen(State::PEN_MULTICOLOR2, tile_index);
+        int vmx_hi = 0;
+        int vmx_lo = 0;
+        if (forced_screen >= 0) {
+            vmx_hi = static_cast<int>((static_cast<unsigned int>(forced_screen) >> 4U) & 0x0FU);
+            vmx_lo = static_cast<int>(static_cast<unsigned int>(forced_screen) & 0x0FU);
+        } else if (use_char_def) {
+            const uint8_t screen_color = state.getScreenColorForChar(per_char_def_char);
+            vmx_hi = static_cast<int>((static_cast<unsigned int>(screen_color) >> 4U) & 0x0FU);
+            vmx_lo = static_cast<int>(static_cast<unsigned int>(screen_color) & 0x0FU);
+        } else {
+            vmx_hi = state.getColorForPen(State::PEN_MULTICOLOR1, tile_index);
+            vmx_lo = state.getColorForPen(State::PEN_MULTICOLOR2, tile_index);
+        }
         colors.bg_rgb = Palette::getColor(vmx_lo).rgb();
         colors.fg_rgb = Palette::getColor(vmx_hi).rgb();
         return colors;
     }
 
     if (state.isBitmapMulticolorMode()) {
-        const int vmx_hi = (forced_screen >= 0)
-            ? static_cast<int>((static_cast<unsigned int>(forced_screen) >> 4U) & 0x0FU)
-            : state.getColorForPen(State::PEN_MULTICOLOR1, tile_index);
-        const int vmx_lo = (forced_screen >= 0)
-            ? static_cast<int>(static_cast<unsigned int>(forced_screen) & 0x0FU)
-            : state.getColorForPen(State::PEN_MULTICOLOR2, tile_index);
-        const int cmx_lo = (forced_fg >= 0)
-            ? static_cast<int>(static_cast<unsigned int>(forced_fg) & 0x0FU)
-            : state.getColorForPen(State::PEN_FOREGROUND, tile_index);
+        int vmx_hi = 0;
+        int vmx_lo = 0;
+        int cmx_lo = 0;
+        if (forced_screen >= 0) {
+            vmx_hi = static_cast<int>((static_cast<unsigned int>(forced_screen) >> 4U) & 0x0FU);
+            vmx_lo = static_cast<int>(static_cast<unsigned int>(forced_screen) & 0x0FU);
+        } else if (use_char_def) {
+            const uint8_t screen_color = state.getScreenColorForChar(per_char_def_char);
+            vmx_hi = static_cast<int>((static_cast<unsigned int>(screen_color) >> 4U) & 0x0FU);
+            vmx_lo = static_cast<int>(static_cast<unsigned int>(screen_color) & 0x0FU);
+        } else {
+            vmx_hi = state.getColorForPen(State::PEN_MULTICOLOR1, tile_index);
+            vmx_lo = state.getColorForPen(State::PEN_MULTICOLOR2, tile_index);
+        }
+        if (forced_fg >= 0) {
+            cmx_lo = static_cast<int>(static_cast<unsigned int>(forced_fg) & 0x0FU);
+        } else if (use_char_def) {
+            cmx_lo = state.getColorForPenForChar(State::PEN_FOREGROUND, per_char_def_char);
+        } else {
+            cmx_lo = state.getColorForPen(State::PEN_FOREGROUND, tile_index);
+        }
         colors.is_multicolor = true;
         colors.mc_palette = {
             global_bg_rgb,
@@ -224,12 +268,21 @@ struct ResolvedTileSampleColors {
         return colors;
     }
 
-    const int raw_fg = (forced_fg >= 0)
-        ? static_cast<int>(static_cast<unsigned int>(forced_fg) & 0x0FU)
-        : state.getColorForPen(State::PEN_FOREGROUND, tile_index);
-    colors.is_multicolor = (forced_fg >= 0)
-        ? (state.isMulticolorMode() && (raw_fg >= 8))
-        : state.shouldBeDisplayedInMulticolor2(tile_index);
+    int raw_fg = 0;
+    if (forced_fg >= 0) {
+        raw_fg = static_cast<int>(static_cast<unsigned int>(forced_fg) & 0x0FU);
+    } else if (use_char_def) {
+        raw_fg = state.getColorForPenForChar(State::PEN_FOREGROUND, per_char_def_char);
+    } else {
+        raw_fg = state.getColorForPen(State::PEN_FOREGROUND, tile_index);
+    }
+    if (forced_fg >= 0) {
+        colors.is_multicolor = state.isMulticolorMode() && (raw_fg >= 8);
+    } else if (use_char_def) {
+        colors.is_multicolor = state.shouldBeDisplayedInMulticolorForChar(per_char_def_char);
+    } else {
+        colors.is_multicolor = state.shouldBeDisplayedInMulticolor2(tile_index);
+    }
 
     if (colors.is_multicolor) {
         colors.mc_palette = {
@@ -317,7 +370,8 @@ struct ResolvedTileSampleColors {
         tile_index,
         forced_fg,
         forced_screen,
-        bg_rgb);
+        bg_rgb,
+        char_index);
     return SampleCharCenterPixel(state, char_index, colors, bg_rgb);
 }
 
@@ -334,16 +388,29 @@ void RasterizeTileMicroThumbnail(
     int forced_screen,
     QRgb global_bg_rgb)
 {
-    const ResolvedTileSampleColors colors = ResolveTileSampleColors(
-        state,
-        tile_index,
-        forced_fg,
-        forced_screen,
-        global_bg_rgb);
+    const bool per_char_def = (forced_fg < 0)
+        && (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF);
+    const ResolvedTileSampleColors shared_colors = per_char_def
+        ? ResolvedTileSampleColors { }
+        : ResolveTileSampleColors(
+              state,
+              tile_index,
+              forced_fg,
+              forced_screen,
+              global_bg_rgb);
     for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
         QRgb* const scanline = static_cast<QRgb*>(static_cast<void*>(micro_buffer.scanLine(sub_y)));
         for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
             const int char_index = state.getTileCharIndex(tile_index, sub_x, sub_y);
+            const ResolvedTileSampleColors colors = per_char_def
+                ? ResolveTileSampleColors(
+                      state,
+                      tile_index,
+                      forced_fg,
+                      forced_screen,
+                      global_bg_rgb,
+                      char_index)
+                : shared_colors;
             scanline[sub_x] = SampleCharCenterPixel(state, char_index, colors, global_bg_rgb);
         }
     }
@@ -628,8 +695,34 @@ void MapWidget::onColorPropertiesUpdated(int pen)
         update();
         return;
     }
+    // In `One Per Char (Def)` mode, per-char pen edits already emit `charColorUpdated()`
+    // for targeted `markTilesDirtyForChars()` invalidation; skip full atlas thrashing.
+    if (state != nullptr
+        && state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF
+        && (pen == State::PEN_FOREGROUND
+            || (state->isBitmapMode()
+                && (pen == State::PEN_MULTICOLOR1 || pen == State::PEN_MULTICOLOR2)))) {
+        update();
+        return;
+    }
 
     _atlasCache.markAllDirty();
+    _minimapDirty = true;
+    update();
+}
+
+void MapWidget::onCharColorUpdated(int char_index)
+{
+    const State* const state = _activeState.data();
+    if (state == nullptr) {
+        return;
+    }
+
+    if (char_index < 0) {
+        _atlasCache.markAllDirty();
+    } else {
+        _atlasCache.markTilesDirtyForChars(char_index, 1, *state);
+    }
     _minimapDirty = true;
     update();
 }
