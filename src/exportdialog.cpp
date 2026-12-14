@@ -42,7 +42,6 @@ limitations under the License.
 #include <QFontMetrics>
 #include <QLabel>
 #include <QLatin1Char>
-#include <QLatin1StringView>
 #include <QLayout>
 #include <QLineEdit>
 #include <QLocale>
@@ -74,16 +73,6 @@ constexpr int kMaxTooltipFileEntries = 16;
 constexpr size_t kMaxKerningGlyphCount = 65535U;
 constexpr size_t kPrgHeaderBytes = 2U;
 
-constexpr std::array<QLatin1StringView, 7> kKnownExportSuffixes = {
-    QLatin1StringView("-charset"),
-    QLatin1StringView("-map"),
-    QLatin1StringView("-colors"),
-    QLatin1StringView("-char-colors"),
-    QLatin1StringView("-tiles"),
-    QLatin1StringView("-screen-colors"),
-    QLatin1StringView("-kerning"),
-};
-
 // Maps a State::ExportFormat enum value to its canonical filename extension (without leading dot).
 [[nodiscard]] QString ExtensionForFormat(int format)
 {
@@ -99,34 +88,6 @@ constexpr std::array<QLatin1StringView, 7> kKnownExportSuffixes = {
     default:
         return QStringLiteral("bin");
     }
-}
-
-// Strips any trailing VChar64 export feature suffix (including numbered map suffixes
-// such as "-map01", "-char-colors02", or "-screen-colors03") from `base_name`.
-[[nodiscard]] QString StripKnownExportSuffix(QString base_name)
-{
-    qsizetype stem_end = base_name.size();
-    while (stem_end > 0 && base_name.at(stem_end - 1).isDigit()) {
-        --stem_end;
-    }
-
-    const QStringView prefix = QStringView(base_name).first(stem_end);
-    if (prefix.endsWith(kKnownExportSuffixes[5])) {
-        base_name.truncate(stem_end - kKnownExportSuffixes[5].size());
-    } else if (prefix.endsWith(kKnownExportSuffixes[3])) {
-        base_name.truncate(stem_end - kKnownExportSuffixes[3].size());
-    } else if (prefix.endsWith(kKnownExportSuffixes[1])) {
-        base_name.truncate(stem_end - kKnownExportSuffixes[1].size());
-    } else if (base_name.endsWith(kKnownExportSuffixes[0])) {
-        base_name.chop(kKnownExportSuffixes[0].size());
-    } else if (base_name.endsWith(kKnownExportSuffixes[2])) {
-        base_name.chop(kKnownExportSuffixes[2].size());
-    } else if (base_name.endsWith(kKnownExportSuffixes[4])) {
-        base_name.chop(kKnownExportSuffixes[4].size());
-    } else if (base_name.endsWith(kKnownExportSuffixes[6])) {
-        base_name.chop(kKnownExportSuffixes[6].size());
-    }
-    return base_name;
 }
 
 // Expands a leading "~" or "~/" home shortcut into an absolute directory path.
@@ -267,6 +228,8 @@ constexpr std::array<QLatin1StringView, 7> kKnownExportSuffixes = {
         return ExportDialog::tr("One Per Tile");
     case State::FOREGROUND_COLOR_PER_CHAR:
         return ExportDialog::tr("One Per Char");
+    case State::FOREGROUND_COLOR_PER_CHAR_DEF:
+        return ExportDialog::tr("Per Char (Charset)");
     }
     return ExportDialog::tr("Global");
 }
@@ -426,7 +389,7 @@ ExportDialog::ExportDialog(State* state, QWidget* parent)
         if (!parent_dir.isEmpty()) {
             initial_folder = parent_dir;
         }
-        const QString cleaned_stem = StripKnownExportSuffix(initial_info.completeBaseName());
+        const QString cleaned_stem = State::stripExportSuffix(initial_info.completeBaseName());
         if (!cleaned_stem.isEmpty()) {
             initial_base_name = cleaned_stem;
         }
@@ -462,11 +425,16 @@ ExportDialog::ExportDialog(State* state, QWidget* parent)
         is_bitmap_mode && ((initial_features & State::EXPORT_FEATURE_SCREEN_COLORS) != 0U));
     ui->checkBox_kerning->setChecked(
         has_kerning && ((initial_features & State::EXPORT_FEATURE_KERNING) != 0U));
+    ui->checkBox_charMaterials->setChecked((initial_features & State::EXPORT_FEATURE_CHAR_MATERIALS) != 0U);
+    ui->checkBox_tileTags->setChecked((initial_features & State::EXPORT_FEATURE_TILE_TAGS) != 0U);
 
     // Contextual tooltips for color planes based on the document's active foreground color mode.
     const State::ForegroundColorMode fg_mode = _state->getForegroundColorMode();
     const QString active_mode_name = ForegroundModeDisplayName(fg_mode);
-    if (fg_mode == State::FOREGROUND_COLOR_PER_TILE) {
+    if (fg_mode == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
+        ui->checkBox_tileColors->setText(tr("Char Colors"));
+        ui->checkBox_tileColors->setToolTip(tr("Per-character foreground colors (active document color mode)"));
+    } else if (fg_mode == State::FOREGROUND_COLOR_PER_TILE) {
         ui->checkBox_tileColors->setToolTip(tr("Per-tile foreground colors (active document color mode)"));
     } else {
         ui->checkBox_tileColors->setToolTip(
@@ -478,6 +446,8 @@ ExportDialog::ExportDialog(State* state, QWidget* parent)
         ui->checkBox_charColors->setToolTip(
             tr("Per-map cell Color RAM ($D800) values (document currently uses %1 color mode)").arg(active_mode_name));
     }
+    ui->checkBox_charMaterials->setToolTip(tr("Per-character 4-bit material / collision IDs (0–15)"));
+    ui->checkBox_tileTags->setToolTip(tr("Per-tile 8-bit tag bytes (0–255)"));
 
     // Hide inapplicable rows so every conditional option follows one visibility rule.
     ui->checkBox_screenColors->setVisible(is_bitmap_mode);
@@ -518,6 +488,8 @@ ExportDialog::ExportDialog(State* state, QWidget* parent)
     ui->spinBox_tilesAddress->setValue(static_cast<int>(export_properties.addresses[3]));
     ui->spinBox_screenColorsAddress->setValue(static_cast<int>(export_properties.addresses[4]));
     ui->spinBox_kerningAddress->setValue(static_cast<int>(export_properties.addresses[5]));
+    ui->spinBox_charMaterialsAddress->setValue(static_cast<int>(export_properties.addresses[6]));
+    ui->spinBox_tileTagsAddress->setValue(static_cast<int>(export_properties.addresses[7]));
 
     // Must honor the order from State::ExportFormat.
     const int format = std::clamp(static_cast<int>(export_properties.format), 0, 3);
@@ -542,7 +514,7 @@ ExportDialog::ExportDialog(State* state, QWidget* parent)
         });
     }
 
-    const std::array<QCheckBox*, 7> asset_checkboxes = {
+    const std::array<QCheckBox*, 9> asset_checkboxes = {
         ui->checkBox_charset,
         ui->checkBox_map,
         ui->checkBox_tileColors,
@@ -550,6 +522,8 @@ ExportDialog::ExportDialog(State* state, QWidget* parent)
         ui->checkBox_tiles,
         ui->checkBox_screenColors,
         ui->checkBox_kerning,
+        ui->checkBox_charMaterials,
+        ui->checkBox_tileTags,
     };
     for (QCheckBox* check_box : asset_checkboxes) {
         connect(check_box, &QCheckBox::toggled, this, &ExportDialog::updatePreview);
@@ -574,12 +548,14 @@ ExportDialog::ExportDialog(State* state, QWidget* parent)
         this,
         &ExportDialog::onCharColorsAddressChanged);
 
-    const std::array<QSpinBox*, 5> independent_address_spins = {
+    const std::array<QSpinBox*, 7> independent_address_spins = {
         ui->spinBox_charsetAddress,
         ui->spinBox_mapAddress,
         ui->spinBox_tilesAddress,
         ui->spinBox_screenColorsAddress,
         ui->spinBox_kerningAddress,
+        ui->spinBox_charMaterialsAddress,
+        ui->spinBox_tileTagsAddress,
     };
     for (QSpinBox* spin_box : independent_address_spins) {
         connect(spin_box, &QSpinBox::valueChanged, this, &ExportDialog::updatePreview);
@@ -693,6 +669,12 @@ void ExportDialog::accept()
     if (_state->hasFontKerning() && ui->checkBox_kerning->isChecked()) {
         feature_mask = static_cast<uint16_t>(feature_mask | State::EXPORT_FEATURE_KERNING);
     }
+    if (ui->checkBox_charMaterials->isChecked()) {
+        feature_mask = static_cast<uint16_t>(feature_mask | State::EXPORT_FEATURE_CHAR_MATERIALS);
+    }
+    if (ui->checkBox_tileTags->isChecked()) {
+        feature_mask = static_cast<uint16_t>(feature_mask | State::EXPORT_FEATURE_TILE_TAGS);
+    }
 
     properties.mapWidth = static_cast<State::MapExportWidth>(ui->comboBox_mapWidth->currentData().toInt());
 
@@ -720,6 +702,8 @@ void ExportDialog::accept()
     properties.addresses[3] = static_cast<quint16>(ui->spinBox_tilesAddress->value());
     properties.addresses[4] = static_cast<quint16>(ui->spinBox_screenColorsAddress->value());
     properties.addresses[5] = static_cast<quint16>(ui->spinBox_kerningAddress->value());
+    properties.addresses[6] = static_cast<quint16>(ui->spinBox_charMaterialsAddress->value());
+    properties.addresses[7] = static_cast<quint16>(ui->spinBox_tileTagsAddress->value());
 
     vchar64::Result<void> result = vchar64::Result<void>::err(
         vchar64::ErrorCode::InvalidExportFormat,
@@ -790,6 +774,8 @@ void ExportDialog::updateAddressColumnVisibility(bool adjust_dialog_size)
     ui->spinBox_tilesAddress->setVisible(is_prg);
     ui->spinBox_screenColorsAddress->setVisible(is_prg && is_bitmap_mode);
     ui->spinBox_kerningAddress->setVisible(is_prg && has_kerning);
+    ui->spinBox_charMaterialsAddress->setVisible(is_prg);
+    ui->spinBox_tileTagsAddress->setVisible(is_prg);
 
     if (adjust_dialog_size) {
         if (layout() != nullptr) {
@@ -838,6 +824,11 @@ void ExportDialog::updatePreview()
     const bool use_16bit_map = (map_width == State::MapExportWidth::k16Bit)
         || (map_width == State::MapExportWidth::kAuto && _state->maxTiles() > 256);
 
+    const bool is_per_char_def = (_state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF);
+    const size_t colors_payload_bytes = is_per_char_def
+        ? static_cast<size_t>(_state->activeCharCount())
+        : _state->exportTileColorsByteCount();
+
     const bool screen_colors_per_map = is_bitmap_mode
         && (_state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR)
         && !_state->screenColorMaps().empty();
@@ -846,13 +837,15 @@ void ExportDialog::updatePreview()
         if (screen_colors_per_map) {
             const State::ScreenColorMapBuffer* active_screen_map = _state->screenColorMapAt(_state->getMapIndex());
             screen_colors_bytes = (active_screen_map != nullptr) ? active_screen_map->size() : 0U;
+        } else if (is_per_char_def) {
+            screen_colors_bytes = static_cast<size_t>(_state->activeCharCount());
         } else {
             screen_colors_bytes = _state->exportTileColorsByteCount();
         }
     }
 
     const QString shared_color_note = tr("Shared with Tile Colors / Char Colors in .vchar64proj");
-    const std::array<AssetRowPreview, 7> rows = { {
+    const std::array<AssetRowPreview, 9> rows = { {
         {
             ui->checkBox_charset,
             ui->label_charsetFile,
@@ -883,7 +876,7 @@ void ExportDialog::updatePreview()
             State::EXPORT_FEATURE_COLORS,
             true,
             false,
-            _state->exportTileColorsByteCount(),
+            colors_payload_bytes,
             shared_color_note,
         },
         {
@@ -928,6 +921,28 @@ void ExportDialog::updatePreview()
             has_kerning,
             false,
             _kerningPayloadBytes,
+            QString(),
+        },
+        {
+            ui->checkBox_charMaterials,
+            ui->label_charMaterialsFile,
+            ui->label_charMaterialsSize,
+            ui->spinBox_charMaterialsAddress,
+            State::EXPORT_FEATURE_CHAR_MATERIALS,
+            true,
+            false,
+            static_cast<size_t>(_state->activeCharCount()),
+            QString(),
+        },
+        {
+            ui->checkBox_tileTags,
+            ui->label_tileTagsFile,
+            ui->label_tileTagsSize,
+            ui->spinBox_tileTagsAddress,
+            State::EXPORT_FEATURE_TILE_TAGS,
+            true,
+            false,
+            static_cast<size_t>(_state->maxTiles()),
             QString(),
         },
     } };

@@ -456,6 +456,86 @@
           </property>
          </widget>
         </item>
+        <item row="8" column="0">
+         <widget class="QCheckBox" name="checkBox_charMaterials">
+          <property name="text">
+           <string>Char Materials</string>
+          </property>
+         </widget>
+        </item>
+        <item row="8" column="1">
+         <widget class="QLabel" name="label_charMaterialsFile">
+          <property name="text">
+           <string/>
+          </property>
+         </widget>
+        </item>
+        <item row="8" column="2">
+         <widget class="QLabel" name="label_charMaterialsSize">
+          <property name="text">
+           <string/>
+          </property>
+          <property name="alignment">
+           <set>Qt::AlignmentFlag::AlignRight|Qt::AlignmentFlag::AlignTrailing|Qt::AlignmentFlag::AlignVCenter</set>
+          </property>
+         </widget>
+        </item>
+        <item row="8" column="3">
+         <widget class="HexAddressSpinBox" name="spinBox_charMaterialsAddress">
+          <property name="prefix">
+           <string>$</string>
+          </property>
+          <property name="maximum">
+           <number>65535</number>
+          </property>
+          <property name="value">
+           <number>21504</number>
+          </property>
+          <property name="displayIntegerBase">
+           <number>16</number>
+          </property>
+         </widget>
+        </item>
+        <item row="9" column="0">
+         <widget class="QCheckBox" name="checkBox_tileTags">
+          <property name="text">
+           <string>Tile Tags</string>
+          </property>
+         </widget>
+        </item>
+        <item row="9" column="1">
+         <widget class="QLabel" name="label_tileTagsFile">
+          <property name="text">
+           <string/>
+          </property>
+         </widget>
+        </item>
+        <item row="9" column="2">
+         <widget class="QLabel" name="label_tileTagsSize">
+          <property name="text">
+           <string/>
+          </property>
+          <property name="alignment">
+           <set>Qt::AlignmentFlag::AlignRight|Qt::AlignmentFlag::AlignTrailing|Qt::AlignmentFlag::AlignVCenter</set>
+          </property>
+         </widget>
+        </item>
+        <item row="9" column="3">
+         <widget class="HexAddressSpinBox" name="spinBox_tileTagsAddress">
+          <property name="prefix">
+           <string>$</string>
+          </property>
+          <property name="maximum">
+           <number>65535</number>
+          </property>
+          <property name="value">
+           <number>22528</number>
+          </property>
+          <property name="displayIntegerBase">
+           <number>16</number>
+          </property>
+         </widget>
+        </item>
        </layout>
       </item>
       <item>
@@ -679,6 +759,10 @@
   <tabstop>spinBox_screenColorsAddress</tabstop>
   <tabstop>checkBox_kerning</tabstop>
   <tabstop>spinBox_kerningAddress</tabstop>
+  <tabstop>checkBox_charMaterials</tabstop>
+  <tabstop>spinBox_charMaterialsAddress</tabstop>
+  <tabstop>checkBox_tileTags</tabstop>
+  <tabstop>spinBox_tileTagsAddress</tabstop>
   <tabstop>comboBox_mapWidth</tabstop>
   <tabstop>radioButton_exportAllMaps</tabstop>
   <tabstop>radioButton_exportCurrentMap</tabstop>
