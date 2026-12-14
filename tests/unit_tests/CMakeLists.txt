@@ -96,3 +96,25 @@ target_link_libraries(tst_tier3_features PRIVATE
 )
 
 add_test(NAME tst_tier3_features COMMAND tst_tier3_features)
+
+# Offscreen Qt6::Widgets end-to-end GUI workflow tests (Materials, Terrains,
+# Sprites, Entities, Animations, Key Maps, Hardware Profiles, and VICE Ripper).
+qt_add_executable(tst_gui_workflows
+    src/tst_gui_workflows.cpp
+    ${CMAKE_SOURCE_DIR}/src/resources.qrc
+)
+
+target_compile_definitions(tst_gui_workflows PRIVATE
+    SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+)
+
+target_link_libraries(tst_gui_workflows PRIVATE
+    vchar64_ui
+    Qt6::Test
+    vchar64_warnings
+)
+
+add_test(NAME tst_gui_workflows COMMAND tst_gui_workflows)
+set_tests_properties(tst_gui_workflows PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+)

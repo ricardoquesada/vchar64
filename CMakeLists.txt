@@ -59,7 +59,7 @@ add_subdirectory(src)
 qt_add_translations(${PROJECT_NAME}
     TS_FILES translations/vchar64_es.ts
     RESOURCE_PREFIX "/i18n"
-    SOURCE_TARGETS vchar64_core vchar64_net vchar64
+    SOURCE_TARGETS vchar64_core vchar64_net vchar64_ui vchar64
 )
 
 enable_testing()

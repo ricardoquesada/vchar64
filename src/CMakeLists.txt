@@ -150,7 +150,6 @@ set(VCHAR64_UI_SOURCES
     importvicescreenramwidget.cpp importvicescreenramwidget.h
     kerningpreviewwidget.cpp kerningpreviewwidget.h
     keymapeditordialog.cpp keymapeditordialog.h
-    main.cpp
     mainwindow.cpp mainwindow.h
     mappropertiesdialog.cpp mappropertiesdialog.h
     mapwidget.cpp mapwidget.h
@@ -195,9 +194,34 @@ set(UI_FORMS
     updatedialog.ui
 )
 
-qt_add_executable(${PROJECT_NAME}
+add_library(vchar64_ui STATIC
     ${VCHAR64_UI_SOURCES}
     ${UI_FORMS}
+)
+
+set_target_properties(vchar64_ui PROPERTIES
+    AUTOUIC_SEARCH_PATHS "${CMAKE_CURRENT_SOURCE_DIR}"
+)
+
+target_include_directories(vchar64_ui
+    PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+)
+
+target_link_libraries(vchar64_ui
+    PUBLIC
+    vchar64_core
+    vchar64_net
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Network
+    Qt6::Widgets
+    PRIVATE
+    vchar64_warnings
+)
+
+qt_add_executable(${PROJECT_NAME}
+    main.cpp
     resources.qrc
 )
 
@@ -207,20 +231,10 @@ set_target_properties(${PROJECT_NAME} PROPERTIES
     AUTOUIC_SEARCH_PATHS "${CMAKE_CURRENT_SOURCE_DIR}"
 )
 
-target_include_directories(${PROJECT_NAME}
-    PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}"
-)
-
 target_link_libraries(${PROJECT_NAME}
     PRIVATE
-    vchar64_core
-    vchar64_net
+    vchar64_ui
     vchar64_warnings
-    Qt6::Core
-    Qt6::Gui
-    Qt6::Network
-    Qt6::Widgets
 )
 
 # ---------------------------------------------------------------------------
