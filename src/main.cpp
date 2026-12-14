@@ -29,9 +29,12 @@ limitations under the License.
 #include <QLibraryInfo>
 #include <QLocale>
 #include <QString>
+#include <QStringList>
 #include <QTranslator>
 
 #include "mainwindow.h"
+#include "preferences.h"
+#include "serverpreview.h"
 #include "vchar64application.h"
 
 int main(int argc, char* argv[])
@@ -78,27 +81,53 @@ int main(int argc, char* argv[])
     // Call readSettings() outside the constructor to avoid recursion when docks are floating.
     main_window->readSettings();
 
+    // Connect Finder file-open routing before showing the window so early macOS
+    // QEvent::FileOpen arrivals during startup are never dropped.
+    bool opened_external_file = false;
+    QObject::connect(
+        &app,
+        &VChar64Application::fileOpenRequest,
+        main_window,
+        [main_window, &opened_external_file](const QString& file_path) {
+            if (main_window->openFile(file_path)) {
+                opened_external_file = true;
+            }
+        });
+
     if (main_window->shouldStartMaximized()) {
         main_window->showMaximized();
     } else {
         main_window->show();
     }
 
-    QObject::connect(&app, &VChar64Application::fileOpenRequest, main_window, &MainWindow::openFile);
-
-    bool should_load_from_argv = false;
-    if (argc == 2) {
-        if (QFile::exists(argv[1])) {
-            should_load_from_argv = true;
-        } else {
-            qDebug() << "Invalid VChar project file: " << argv[1];
+    const QStringList pending_open_files = app.takePendingOpenFiles();
+    for (const QString& pending_path : pending_open_files) {
+        if (main_window->openFile(pending_path)) {
+            opened_external_file = true;
         }
     }
-    if (should_load_from_argv) {
-        main_window->openFile(argv[1]);
-    } else {
+
+    const QStringList cli_arguments = QCoreApplication::arguments().mid(1);
+    for (const QString& file_path : cli_arguments) {
+        if (QFile::exists(file_path)) {
+            if (main_window->openFile(file_path)) {
+                opened_external_file = true;
+            }
+        } else {
+            qDebug() << "Invalid VChar project file: " << file_path;
+        }
+    }
+
+    if (!opened_external_file) {
         main_window->openDefaultDocument();
     }
 
-    return app.exec();
+    const int exit_code = app.exec();
+
+    // Tear down process-wide QObject singletons before ~VChar64Application().
+    MainWindow::deleteInstance();
+    ServerPreview::deleteInstance();
+    Preferences::deleteInstance();
+
+    return exit_code;
 }

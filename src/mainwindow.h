@@ -92,6 +92,7 @@ class MainWindow : public QMainWindow {
 
 public:
     static MainWindow* getInstance();
+    static void deleteInstance();
 
     /**
      * @brief Adopts exclusive RAII ownership of @p state into an MDI DocumentSession.
@@ -374,6 +375,8 @@ private:
     [[nodiscard]] const DocumentSession* findSessionByState(const State* targetState) const noexcept;
     [[nodiscard]] int findSessionIndexByState(const State* targetState) const noexcept;
     [[nodiscard]] bool hasOpenDocuments() const noexcept;
+
+    static MainWindow* _instance;
 
     std::unique_ptr<ActiveDocumentRelay> _activeRelay;
     std::vector<DocumentSession> _sessions;

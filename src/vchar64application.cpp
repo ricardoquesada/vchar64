@@ -20,20 +20,40 @@ limitations under the License.
 
 #include <QEvent>
 #include <QFileOpenEvent>
+#include <QMetaMethod>
+#include <QString>
+#include <QStringList>
 
 VChar64Application::VChar64Application(int& argc, char** argv)
     : QApplication(argc, argv)
 {
 }
 
+QStringList VChar64Application::takePendingOpenFiles()
+{
+    QStringList pending;
+    pending.swap(_pendingOpenFiles);
+    return pending;
+}
+
 bool VChar64Application::event(QEvent* event)
 {
     // On macOS, double-clicking a .vchar64proj or .ctm file in Finder dispatches an
-    // AppleEvent translated by Qt into QEvent::FileOpen rather than argv[1].
+    // AppleEvent translated by Qt into QEvent::FileOpen rather than argv[1]. Queue
+    // early startup arrivals until MainWindow connects to fileOpenRequest().
     switch (event->type()) {
-    case QEvent::FileOpen:
-        emit fileOpenRequest(static_cast<QFileOpenEvent*>(event)->file());
+    case QEvent::FileOpen: {
+        const QString file_path = static_cast<QFileOpenEvent*>(event)->file();
+        if (!file_path.isEmpty()) {
+            const QMetaMethod signal = QMetaMethod::fromSignal(&VChar64Application::fileOpenRequest);
+            if (isSignalConnected(signal)) {
+                emit fileOpenRequest(file_path);
+            } else {
+                _pendingOpenFiles.append(file_path);
+            }
+        }
         return true;
+    }
     default:
         return QApplication::event(event);
     }

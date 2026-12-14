@@ -40,6 +40,8 @@ class Preferences : public QObject {
 
 public:
     static Preferences& getInstance();
+    /** @brief Destroys the singleton instance before `QCoreApplication` teardown. */
+    static void deleteInstance();
 
     Preferences(Preferences const&) = delete;
     void operator=(Preferences const&) = delete;
@@ -138,6 +140,8 @@ signals:
 private:
     Preferences();
     ~Preferences() override;
+
+    static Preferences* _instance;
 
     mutable QSettings _settings;
 };

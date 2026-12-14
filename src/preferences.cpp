@@ -25,6 +25,7 @@ limitations under the License.
 #include <cmath>
 
 #include <QColor>
+#include <QCoreApplication>
 #include <QDate>
 #include <QDateTime>
 #include <QDebug>
@@ -106,10 +107,25 @@ void WriteZoomFactor(QSettings& settings, QLatin1StringView factor_key, double z
 
 } // namespace
 
+Preferences* Preferences::_instance = nullptr;
+
 Preferences& Preferences::getInstance()
 {
-    static Preferences instance;
-    return instance;
+    if (_instance == nullptr) {
+        _instance = new Preferences();
+        static bool post_routine_registered = false;
+        if (!post_routine_registered) {
+            qAddPostRoutine(&Preferences::deleteInstance);
+            post_routine_registered = true;
+        }
+    }
+    return *_instance;
+}
+
+void Preferences::deleteInstance()
+{
+    delete _instance;
+    _instance = nullptr;
 }
 
 Preferences::Preferences()
@@ -118,7 +134,12 @@ Preferences::Preferences()
     qDebug() << _settings.fileName();
 }
 
-Preferences::~Preferences() = default;
+Preferences::~Preferences()
+{
+    if (_instance == this) {
+        _instance = nullptr;
+    }
+}
 
 void Preferences::setGridColor(const QColor& color)
 {

@@ -15,7 +15,9 @@ limitations under the License.
 ****************************************************************************/
 
 #pragma once
+
 #include <QApplication>
+#include <QStringList>
 
 class VChar64Application : public QApplication {
     Q_OBJECT
@@ -23,9 +25,15 @@ class VChar64Application : public QApplication {
 public:
     explicit VChar64Application(int& argc, char** argv);
 
+    /** @brief Drains macOS Finder file-open paths queued before `fileOpenRequest` was connected. */
+    [[nodiscard]] QStringList takePendingOpenFiles();
+
 protected:
     bool event(QEvent* event) override;
 
 signals:
     void fileOpenRequest(const QString& file);
+
+private:
+    QStringList _pendingOpenFiles;
 };

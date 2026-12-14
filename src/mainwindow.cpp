@@ -227,15 +227,22 @@ void SetActionTips(QAction* action, const QString& tip)
 
 } // namespace
 
+MainWindow* MainWindow::_instance = nullptr;
+
 MainWindow* MainWindow::getInstance()
 {
-    static MainWindow* instance = nullptr;
-    if (instance == nullptr) {
-        instance = new MainWindow;
+    if (_instance == nullptr) {
+        _instance = new MainWindow;
     }
 
-    Q_ASSERT(instance != nullptr);
-    return instance;
+    Q_ASSERT(_instance != nullptr);
+    return _instance;
+}
+
+void MainWindow::deleteInstance()
+{
+    delete _instance;
+    _instance = nullptr;
 }
 
 BigCharWidget* MainWindow::adoptDocument(std::unique_ptr<State> state)
@@ -361,23 +368,28 @@ bool MainWindow::closeDocument(int index)
         return true;
     }
 
-    DocumentSession& session = _sessions[static_cast<size_t>(current_index)];
-    const bool was_active = (_activeRelay->activeState() == session.state.get());
-    for (const QMetaObject::Connection& conn : session.sessionConnections) {
-        QObject::disconnect(conn);
-    }
-    session.sessionConnections.clear();
-
-    if (was_active) {
-        _activeRelay->setActiveState(nullptr);
-    }
-
+    // Move the closing session out of _sessions before emitting activeStateChanged(nullptr)
+    // so synchronous observers cannot see the dying session in _sessions while its State
+    // remains alive on the stack until observers finish detaching.
+    DocumentSession closing_session = std::move(_sessions[static_cast<size_t>(current_index)]);
+    const bool was_active = (_activeRelay->activeState() == closing_session.state.get());
     _sessions.erase(_sessions.begin() + current_index);
 
     if (_documentTabBar != nullptr) {
         const QSignalBlocker blocker(_documentTabBar);
         _documentTabBar->removeTab(current_index);
     }
+
+    for (const QMetaObject::Connection& conn : closing_session.sessionConnections) {
+        QObject::disconnect(conn);
+    }
+    closing_session.sessionConnections.clear();
+
+    if (was_active) {
+        _activeRelay->setActiveState(nullptr);
+    }
+
+    closing_session.state.reset();
 
     if (_sessions.empty()) {
         activateDocumentIndex(-1);
@@ -1110,6 +1122,10 @@ MainWindow::~MainWindow()
 
     delete _ui;
     _ui = nullptr;
+
+    if (_instance == this) {
+        _instance = nullptr;
+    }
 }
 
 bool MainWindow::_openFile(const QString& file_name)
@@ -2413,13 +2429,7 @@ bool MainWindow::confirmSaveAllDocuments()
 
 void MainWindow::closeAllDocumentsWithoutPrompt()
 {
-    _activeRelay->setActiveState(nullptr);
-    for (DocumentSession& session : _sessions) {
-        for (const QMetaObject::Connection& conn : session.sessionConnections) {
-            QObject::disconnect(conn);
-        }
-        session.sessionConnections.clear();
-    }
+    std::vector<DocumentSession> closing_sessions = std::move(_sessions);
     _sessions.clear();
 
     if (_documentTabBar != nullptr) {
@@ -2428,6 +2438,16 @@ void MainWindow::closeAllDocumentsWithoutPrompt()
             _documentTabBar->removeTab(_documentTabBar->count() - 1);
         }
     }
+
+    for (DocumentSession& session : closing_sessions) {
+        for (const QMetaObject::Connection& conn : session.sessionConnections) {
+            QObject::disconnect(conn);
+        }
+        session.sessionConnections.clear();
+    }
+
+    _activeRelay->setActiveState(nullptr);
+    closing_sessions.clear();
 
     activateDocumentIndex(-1);
 }
@@ -3442,10 +3462,6 @@ State* MainWindow::getState() const
         if (findSessionByState(_activeRelay->activeState()) != nullptr) {
             return _activeRelay->activeState();
         }
-    }
-
-    if (!_sessions.empty()) {
-        return _sessions.back().state.get();
     }
     return nullptr;
 }
