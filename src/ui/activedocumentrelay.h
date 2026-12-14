@@ -35,7 +35,7 @@ limitations under the License.
  * Maintains live Qt signal connections exclusively to the single currently
  * active `State` (and its `QUndoStack`). Inactive MDI documents have zero
  * live connections to global docks, toolbars, status bar labels,
- * `TileAtlasCache` instances, or `ILivePreviewSink` transports.
+ * `TileAtlasCache` instances, or `ServerPreview` transports.
  */
 class ActiveDocumentRelay : public QObject {
     Q_OBJECT
@@ -55,7 +55,7 @@ public slots:
      * @brief Detaches all 22 signal forwarders from the previous document and attaches to `nextState`.
      *
      * Passing `nullptr` detaches all connections cleanly and emits `activeStateChanged(nullptr)`
-     * so docks, actions, and `ILivePreviewSink` enter their disabled empty-workspace state.
+     * so docks, actions, and `ServerPreview` enter their disabled empty-workspace state.
      */
     void setActiveState(State* nextState);
 

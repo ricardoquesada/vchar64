@@ -92,22 +92,11 @@ class MainWindow : public QMainWindow {
 
 public:
     static MainWindow* getInstance();
-    static State* getCurrentState();
-
-    [[nodiscard]] Ui::MainWindow* getUi() const noexcept
-    {
-        return _ui;
-    }
 
     /**
      * @brief Adopts exclusive RAII ownership of @p state into an MDI DocumentSession.
      */
     BigCharWidget* adoptDocument(std::unique_ptr<State> state);
-
-    /**
-     * @brief Compatibility wrapper forwarding raw heap State* into adoptDocument.
-     */
-    BigCharWidget* createDocument(State* state);
 
     /**
      * @brief Saves @p targetState in place (or prompts Save As if never saved).
@@ -130,16 +119,11 @@ public:
     bool closeDocument(int index);
 
     /**
-     * @brief Iteratively closes all open document tabs, stopping immediately
-     *        if any dirty document cancels or fails its save prompt.
-     * @return true if all documents closed cleanly; false if any document remained open.
+     * @brief Prompts to save every dirty document before closing any tab; aborts with all
+     *        documents intact if any prompt is canceled or fails to save.
+     * @return true if all documents closed cleanly; false if closing was canceled.
      */
     bool closeAllDocuments();
-
-    [[nodiscard]] ActiveDocumentRelay* activeDocumentRelay() const noexcept
-    {
-        return _activeRelay.get();
-    }
 
     void openDefaultDocument();
     void readSettings();
@@ -208,6 +192,16 @@ protected:
     void applyLayoutPreset(int presetIndex);
     /** @brief Prompts before discarding unsaved edits on `state`. Returns true if closing may proceed. */
     [[nodiscard]] bool maybeSaveDocument(State* state);
+    /** @brief Confirms save/discard for every dirty session without closing any tab. */
+    [[nodiscard]] bool confirmSaveAllDocuments();
+    /** @brief Tears down all open sessions and tabs without prompting. */
+    void closeAllDocumentsWithoutPrompt();
+    /** @brief Opens an untitled project, optionally seeded from embedded resource @p resourcePath. */
+    void createUntitledProject(const QString& resourcePath = QString());
+    /** @brief Resizes the active document's map width (`isWidth == true`) or height and reverts spinboxes on rejection. */
+    void resizeMapDimension(bool isWidth, int newValue);
+    /** @brief Schedules repaints for the palette grid and all 5 pen color swatches. */
+    void repaintColorDock();
     /** @brief Activates the document at `index` in `_sessions` (or clears the relay when `-1`). */
     void activateDocumentIndex(int index);
     /** @brief Updates the active session's file path, display title, and tab label/tooltip. */
@@ -306,15 +300,6 @@ private slots:
     void on_actionExport_triggered();
     void on_actionExportAs_triggered();
     void on_actionExportAsImage_triggered();
-    void on_actionInvert_triggered();
-    void on_actionFlipHorizontally_triggered();
-    void on_actionFlipVertically_triggered();
-    void on_actionRotate_triggered();
-    void on_actionClearCharacter_triggered();
-    void on_actionShiftLeft_triggered();
-    void on_actionShiftRight_triggered();
-    void on_actionShiftUp_triggered();
-    void on_actionShiftDown_triggered();
     void on_actionCut_triggered();
     void on_actionCopy_triggered();
     void on_actionPaste_triggered();
@@ -322,9 +307,6 @@ private slots:
     void on_actionAbout_triggered();
     void on_actionAboutQt_triggered();
     void on_actionClearRecentFiles_triggered();
-    void on_actionEmptyProject_triggered();
-    void on_actionC64DefaultUppercase_triggered();
-    void on_actionC64DefaultLowercase_triggered();
     void on_actionTilesProperties_triggered();
     void on_actionFontKerning_triggered();
     void on_actionEditMode_Compose_toggled(bool checked);
@@ -334,31 +316,6 @@ private slots:
     void on_actionDetach_Shared_Chars_triggered();
     void on_actionUndo_triggered();
     void on_actionRedo_triggered();
-    void on_radioButton_background_toggled(bool checked);
-    void on_radioButton_foreground_toggled(bool checked);
-    void on_radioButton_multicolor1_toggled(bool checked);
-    void on_radioButton_multicolor2_toggled(bool checked);
-    void on_radioButton_background3_toggled(bool checked);
-    void on_actionBackground_triggered();
-    void on_actionForeground_triggered();
-    void on_actionMulti_Color_1_triggered();
-    void on_actionMulti_Color_2_triggered();
-    void on_actionBackground_3_triggered();
-    void on_radioButton_modeHiRes_toggled(bool checked);
-    void on_radioButton_modeMulticolor_toggled(bool checked);
-    void on_radioButton_modeExtendedColor_toggled(bool checked);
-    void on_radioButton_modeBitmapHiRes_toggled(bool checked);
-    void on_radioButton_modeBitmapMulticolor_toggled(bool checked);
-    void on_actionMode_HiRes_triggered();
-    void on_actionMode_Multicolor_triggered();
-    void on_actionMode_ExtendedColor_triggered();
-    void on_actionMode_BitmapHiRes_triggered();
-    void on_actionMode_BitmapMulticolor_triggered();
-    void on_actionPalette_0_triggered();
-    void on_actionPalette_1_triggered();
-    void on_actionPalette_2_triggered();
-    void on_actionPalette_3_triggered();
-    void on_actionPalette_4_triggered();
     void on_actionDocumentation_triggered();
     void on_actionNext_Tile_triggered();
     void on_actionPrevious_Tile_triggered();
@@ -382,10 +339,6 @@ private slots:
     void on_actionImportKoalaImage_triggered();
     void on_actionImportBinary_triggered();
 
-    void on_radioButton_charColorGlobal_toggled(bool checked);
-    void on_radioButton_charColorPerChar_toggled(bool checked);
-    void on_radioButton_charColorPerMapCell_toggled(bool checked);
-    void on_radioButton_charColorPerCharDef_toggled(bool checked);
     void onCharMaterialSpinBoxChanged(int material);
     void onTileTagSpinBoxChanged(int tag);
     void onTileNameEditingFinished();
@@ -402,25 +355,11 @@ private slots:
     /** @brief Moves to the previous map (wrapping around). */
     void on_actionPrevious_Map_triggered();
 
-    void onSpinBoxMapSizeX_valueChanged(int newValue);
-    void onSpinBoxMapSizeY_valueChanged(int newValue);
     void onMapSizeUpdated();
 
-    void on_actionFill_Map_triggered();
-    void on_actionPaint_Mode_triggered();
-    void on_actionSelect_Mode_triggered();
     void on_actionClear_Map_triggered();
-    void on_actionToggle_MapGrid_triggered();
-    void on_actionToggle_CharsetGrid_triggered();
-    void on_actionToggle_TilesetGrid_triggered();
     void on_actionCloneCurrentProject_triggered();
     void on_actionPreferences_triggered();
-    void on_actionPalette_5_triggered();
-    void on_actionRemove_Duplicate_Chars_triggered();
-    void on_actionRemove_Duplicate_Tiles_triggered();
-    void on_actionRemove_Unused_Chars_triggered();
-    void on_actionRemove_Unused_Tiles_triggered();
-    void on_actionSort_Tiles_By_Color_triggered();
     void on_actionOptimize_Compress_triggered();
 
 private:
@@ -440,6 +379,7 @@ private:
     std::vector<DocumentSession> _sessions;
     bool _isShuttingDown = false;
     bool _startMaximized = true;
+    bool _previewErrorActive = false;
 
     QVector<QAction*> _recentFiles;
 

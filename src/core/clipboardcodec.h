@@ -116,8 +116,3 @@ public:
         const State& state,
         const State::CopyRange& copyRange);
 };
-
-namespace vchar64 {
-using ::ClipboardCodec;
-using ::ClipboardPayload;
-} // namespace vchar64

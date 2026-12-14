@@ -28,6 +28,7 @@ limitations under the License.
 #pragma once
 
 #include <cstdint>
+#include <unordered_set>
 #include <vector>
 
 #include <QList>
@@ -89,22 +90,14 @@ private:
  * For `CHARS` and `TILES`, captures a `CharsetColorSnapshot` (`_charset`, `_tileColors`,
  * `_tileScreenColors`, `_charColors`, `_charScreenColors`, `_charMaterials`, and
  * `_tileTable`) before pasting so `undo()` restores glyphs, colors, character materials,
- * and arbitrary tile composition atomically. The `ClipboardPayload` overload treats `offset`
- * as an explicit destination `tileIndex` for `CopyRange::TILES` in both layout modes,
- * while the legacy raw-pointer overload preserves `charIndex` lookup in `Formulaic` mode.
+ * and arbitrary tile composition atomically. Treats `offset` as an explicit destination
+ * `tileIndex` for `CopyRange::TILES` in both layout modes.
  * For `MAP`, captures a tight `MapRegionPatch` covering only the destination sub-grid
  * intersected with `_mapSize`, slices optional `colorBuffer` per-cell `$D800` colors,
  * and records `_mapIndex` so `undo()`/`redo()` switch back to the edited map.
  */
 class PasteCommand : public QUndoCommand {
 public:
-    PasteCommand(
-        State* state,
-        int offset,
-        const State::CopyRange& copyRange,
-        const uint8_t* buffer,
-        const uint8_t* colorBuffer = nullptr,
-        QUndoCommand* parent = nullptr);
     PasteCommand(
         State* state,
         int offset,
@@ -130,7 +123,6 @@ private:
     std::vector<uint8_t> _copyCharMaterials;
     std::vector<uint16_t> _copyTileTable;
     State::TileProperties _copyTileProperties { };
-    bool _usePayload = false;
     bool _tileRefsOnly = false;
     CharsetColorSnapshot _beforeChars { };
     MapRegionPatch _beforeMap { };
@@ -546,8 +538,6 @@ private:
     bool _captured = false;
 };
 
-using SetForegroundColorModeCommand = SetForegroundColorMode;
-
 /** @brief Resizes all project maps while lazily snapshotting `_oldMaps` and `_oldColorMaps` so `undo()` recovers cropped cells. */
 class SetMapSizeCommand : public QUndoCommand {
 public:
@@ -565,8 +555,6 @@ private:
     bool _captured = false;
 };
 
-using ResizeMapCommand = SetMapSizeCommand;
-
 /**
  * @brief Flood-fills a 4-connected map region while preserving non-filled interior obstacles on `undo()`.
  *
@@ -580,11 +568,6 @@ class FillMapCommand : public QUndoCommand {
 public:
     FillMapCommand(
         State* state,
-        const QPoint& coord,
-        int tileIdx,
-        QUndoCommand* parent = nullptr);
-    FillMapCommand(
-        State* state,
         State::FloodFillPlan plan,
         uint16_t replacementTile,
         QUndoCommand* parent = nullptr);
@@ -594,7 +577,6 @@ public:
 private:
     State* _state;
     int _mapIndex = 0;
-    QPoint _coord { };
     uint16_t _tileIdx = 0U;
     State::FloodFillPlan _plan { };
     MapRegionPatch _before { };
@@ -602,7 +584,6 @@ private:
     uint8_t _fgColor = State::TILE_COLORS_DEFAULT;
     bool _applyScreenColor = false;
     uint8_t _screenColor = State::kDefaultScreenColor;
-    bool _planReady = false;
     bool _captured = false;
 };
 
@@ -611,11 +592,9 @@ private:
  *
  * In `FOREGROUND_COLOR_PER_CHAR` mode, captures the active `PEN_FOREGROUND` color on
  * initial `redo()` and refuses to coalesce strokes across mode or color changes.
- * When consecutive drag steps on the same `_mapIndex` coalesce in `mergeWith()`,
- * `_before` expands to the union bounding box by sampling current `_state->mapAt(_mapIndex)`
- * and `_state->colorMapAt(_mapIndex)` first and overlaying the already-captured `_before`
- * on top, ensuring cells painted earlier in the stroke retain their true pre-stroke
- * tiles and colors.
+ * Pre-stroke cells are stored sparsely (`_beforeCells`, deduplicated by `linearIndex`)
+ * so consecutive drag steps coalesce in O(1) amortized time and O(N) memory while
+ * preserving true pre-stroke values across self-overlapping strokes.
  */
 class PaintMapCommand : public QUndoCommand {
 public:
@@ -636,12 +615,14 @@ private:
     uint16_t _tileIdx;
     bool _mergeable;
     QList<QPoint> _points;
-    MapRegionPatch _before { };
+    std::vector<State::SparseMapCell> _beforeCells;
+    std::unordered_set<uint32_t> _seenBeforeIndices;
     QSize _mapSize { };
     bool _applyColor = false;
     uint8_t _fgColor = State::TILE_COLORS_DEFAULT;
     bool _applyScreenColor = false;
     uint8_t _screenColor = State::kDefaultScreenColor;
+    bool _hasScreenColors = false;
     bool _captured = false;
 };
 

@@ -44,9 +44,6 @@ public:
     Preferences(Preferences const&) = delete;
     void operator=(Preferences const&) = delete;
 
-    /** @brief Reloads persisted palette selection clamped to `[0, Palette::kPaletteCount - 1]`. */
-    void readSettings();
-
     void setGridColor(const QColor& color);
     [[nodiscard]] QColor getGridColor() const;
 
@@ -60,11 +57,6 @@ public:
     [[nodiscard]] QDateTime getLastUpdateCheckDate() const;
     [[nodiscard]] int getLastTimeUpdateCheck() const;
     [[nodiscard]] bool hasCheckedForUpdates() const;
-
-    void setMainWindowDefaultGeometry(const QByteArray& geometry);
-    [[nodiscard]] QByteArray getMainWindowDefaultGeometry() const;
-    void setMainWindowDefaultState(const QByteArray& state);
-    [[nodiscard]] QByteArray getMainWindowDefaultState() const;
 
     void setMainWindowGeometry(const QByteArray& geometry);
     [[nodiscard]] QByteArray getMainWindowGeometry() const;
@@ -148,5 +140,4 @@ private:
     ~Preferences() override;
 
     mutable QSettings _settings;
-    int _palette = 0;
 };

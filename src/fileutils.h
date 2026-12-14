@@ -23,6 +23,7 @@ limitations under the License.
 
 #include <QList>
 #include <QString>
+#include <QStringList>
 #include <QUrl>
 
 /**
@@ -90,4 +91,21 @@ public:
      * @return Files to process with their actions; empty if nothing in the drop is supported.
      */
     [[nodiscard]] static QList<DroppedFile> classifyDroppedFiles(const QList<QUrl>& urls);
+
+    /**
+     * @brief Returns `true` when `path` has a directly openable project/binary suffix
+     *        (`.vchar64proj`, `.raw`, `.bin`, `.fnt`, `.prg`, `.64c`, `.ctm`) and is not
+     *        an untitled placeholder or Qt resource (`:/...`).
+     *
+     * Used by session persistence and startup restore so raster images (`.png`/`.jpg`),
+     * Koala dumps (`.koa`/`.kla`), VICE snapshots (`.vsf`), and fonts (`.ttf`/`.otf`)
+     * are never fed to `State::openFile()` as raw charset bytes on next launch.
+     */
+    [[nodiscard]] static bool isDirectlyOpenablePath(const QString& path);
+
+    /**
+     * @brief Filters and deduplicates `paths` (preserving order) to only directly openable
+     *        project/charset paths accepted by `isDirectlyOpenablePath()`.
+     */
+    [[nodiscard]] static QStringList filterSessionRestorePaths(const QStringList& paths);
 };

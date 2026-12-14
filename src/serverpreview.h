@@ -35,10 +35,11 @@ limitations under the License.
 #include <QAbstractSocket>
 #include <QByteArray>
 #include <QMetaObject>
+#include <QObject>
 #include <QString>
 #include <QTimer>
 
-#include "preview/ilivepreviewsink.h"
+#include "preview/c64previewlayout.h"
 #include "serverprotocol.h"
 #include "state.h"
 
@@ -51,12 +52,13 @@ QT_END_NAMESPACE
  *
  * Enforces Contiki's 1,400-byte uIP receive window via 2-byte `TYPE_PING` /
  * `TYPE_PONG` barriers, splits `TYPE_SET_CHARS` transfers into `<= 128`-glyph
- * packets, and bounds queued delta memory to `256 KiB` under stalled-modem
- * backpressure by coalescing into `_fullSyncPending`. Because `vchar64d`
- * supports C64 text modes only, Bitmap modes (`CHARACTER_MODE_BITMAP_HIRES` /
- * `CHARACTER_MODE_BITMAP_MULTICOLOR`) are safely treated as guarded no-ops.
+ * packets, caps inbound receive buffering, enforces connection and PONG watchdogs,
+ * and bounds queued delta memory to `256 KiB` under stalled-modem backpressure by
+ * coalescing into `_fullSyncPending`. Because `vchar64d` supports C64 text modes
+ * only, Bitmap modes (`CHARACTER_MODE_BITMAP_HIRES` / `CHARACTER_MODE_BITMAP_MULTICOLOR`)
+ * are safely treated as guarded no-ops.
  */
-class ServerPreview : public ILivePreviewSink {
+class ServerPreview : public QObject {
     Q_OBJECT
 
 public:
@@ -68,8 +70,14 @@ public:
     static constexpr int kMaxCharsPerPacket = 128;
     /** @brief Maximum queued delta bytes (`256 KiB`) before pending edits coalesce into a single `_fullSyncPending`. */
     static constexpr size_t kMaxBackpressureBytes = 256U * 1024U;
-    /** @brief Watchdog timeout (`10,000` ms) waiting for `TYPE_PONG` before declaring the link stalled. */
+    /** @brief Default timeout (`10,000` ms) waiting for TCP connect handshake completion. */
+    static constexpr int kConnectTimeoutMs = 10000;
+    /** @brief Default watchdog timeout (`10,000` ms) waiting for `TYPE_PONG` before declaring the link stalled. */
     static constexpr int kPongTimeoutMs = 10000;
+    /** @brief Maximum bytes accepted into `_rxBuffer` before aborting a misbehaving peer. */
+    static constexpr qsizetype kMaxRxBufferBytes = 64;
+    /** @brief Socket read-buffer ceiling (`256` bytes) bounding kernel-to-Qt receive buffering. */
+    static constexpr qint64 kSocketReadBufferBytes = 256;
 
     static ServerPreview* getInstance();
     static void deleteInstance();
@@ -77,15 +85,20 @@ public:
     explicit ServerPreview(QObject* parent = nullptr);
     ~ServerPreview() override;
 
-    void setActiveState(const State* state) override;
-    [[nodiscard]] const State* activeState() const noexcept override { return _activeState; }
+    void setActiveState(const State* state);
+    [[nodiscard]] const State* activeState() const noexcept { return _activeState; }
 
     void connectPreview(
         const QString& host,
-        quint16 port = static_cast<quint16>(VCHAR64_SERVER_LISTEN_PORT)) override;
-    void disconnectPreview() override;
-    [[nodiscard]] bool isConnected() const override;
+        quint16 port = static_cast<quint16>(VCHAR64_SERVER_LISTEN_PORT));
+    void disconnectPreview();
+    [[nodiscard]] bool isConnected() const;
     [[nodiscard]] bool isConnecting() const;
+
+    /** @brief Overrides the TCP connect timeout in milliseconds (clamped to `>= 1` ms; for tests). */
+    void setConnectTimeoutMs(int timeoutMs) noexcept;
+    /** @brief Overrides the PONG watchdog timeout in milliseconds (clamped to `>= 1` ms; for tests). */
+    void setPongTimeoutMs(int timeoutMs) noexcept;
 
     /** @brief Returns total bytes currently buffered in `_txQueue` awaiting Contiki window credit. */
     [[nodiscard]] size_t queuedBytes() const noexcept { return _queuedBytes; }
@@ -94,6 +107,11 @@ public:
     /** @brief Returns `true` when backpressure dropped intermediate deltas in favor of a coalesced full sync. */
     [[nodiscard]] bool isFullSyncPending() const noexcept { return _fullSyncPending; }
 
+signals:
+    void previewConnected();
+    void previewDisconnected();
+    void previewError(const QString& message);
+
 public slots:
     void fileLoaded();
     void charsetUpdated();
@@ -101,9 +119,8 @@ public slots:
     void tileUpdated(int tileIndex);
     void colorPropertiesUpdated(int pen);
     void charColorUpdated(int charIndex);
-    /** @brief Sends VIC-II `$D011`/`$D016` mode pokes in hardware-safe order on text mode changes (clears queues as a guarded no-op in Bitmap modes). */
+    /** @brief Triggers a full text-mode resync on text mode transitions (clears queues as a guarded no-op in Bitmap modes). */
     void characterModeUpdated(State::CharacterMode mode);
-    void multicolorModeUpdated(bool toggled);
     void tilePropertiesUpdated();
     void tileCompositionUpdated(int tileIndex);
 
@@ -112,11 +129,13 @@ private slots:
     void onDisconnected();
     void onReadyRead();
     void onSocketError(QAbstractSocket::SocketError socketError);
+    void onConnectTimeout();
     void onPongTimeout();
 
 private:
     void detachStateConnections();
     void resetTransportState() noexcept;
+    void abortTransport(const QString& errorMessage);
     void requestFullSync();
     void enqueueFullSyncPackets();
 
@@ -129,7 +148,6 @@ private:
     [[nodiscard]] static QByteArray makePokePacket(quint16 addr, uint8_t value);
     [[nodiscard]] static QByteArray makeFillPacket(quint16 addr, uint8_t value, quint16 count);
     [[nodiscard]] static QByteArray makeSetMemPacket(quint16 addr, const uint8_t* data, quint16 count);
-    [[nodiscard]] static QByteArray makeSetBytePacket(quint16 idx, uint8_t value);
     [[nodiscard]] static QByteArray makeSetCharPacket(uint8_t charIdx, const uint8_t* charData8);
     [[nodiscard]] static QByteArray makeSetCharsChunkPacket(
         uint8_t charIdx,
@@ -139,7 +157,6 @@ private:
     void protoPoke(quint16 addr, uint8_t value);
     void protoFill(quint16 addr, uint8_t value, quint16 count);
     void protoSetMem(quint16 addr, const uint8_t* data, quint16 count);
-    void protoSetByte(quint16 idx, uint8_t value);
     void protoSetChar(int charIdx, const uint8_t* charBuf);
     void protoSetChars(int charIdx, const uint8_t* charBuf, int totalChars);
 
@@ -157,6 +174,7 @@ private:
     std::vector<QMetaObject::Connection> _stateConnections;
 
     std::unique_ptr<QTcpSocket> _socket;
+    QTimer _connectTimer;
     QTimer _pongTimer;
 
     std::deque<QByteArray> _txQueue;
@@ -167,6 +185,8 @@ private:
     bool _awaitingPong = false;
     bool _fullSyncPending = false;
     bool _enqueueingFullSync = false;
+    bool _hasSyncedMode = false;
+    State::CharacterMode _lastSyncedMode = State::CHARACTER_MODE_HIRES;
     uint8_t _expectedPongToken = 0;
     uint8_t _nextPingToken = 0;
 

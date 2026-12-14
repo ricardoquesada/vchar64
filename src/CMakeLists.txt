@@ -26,6 +26,7 @@ set(VCHAR64_CORE_SOURCES
     core/fontimporter.h
     core/fontkerning.cpp
     core/fontkerning.h
+    core/gridselection.h
     core/imageconverter.cpp
     core/imageconverter.h
     core/indexformat.h
@@ -77,8 +78,8 @@ target_link_libraries(vchar64_core
 set(VCHAR64_NET_SOURCES
     autoupdater.cpp
     autoupdater.h
-    preview/ilivepreviewsink.cpp
-    preview/ilivepreviewsink.h
+    preview/c64previewlayout.cpp
+    preview/c64previewlayout.h
     serverpreview.cpp
     serverpreview.h
     serverprotocol.h

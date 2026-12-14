@@ -32,26 +32,35 @@ limitations under the License.
 
 #include <QByteArray>
 #include <QCoreApplication>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
-#include <QProcess>
 #include <QRegularExpression>
-#include <QSaveFile>
-#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTextStream>
 #include <QtEndian>
 #include <QtTest>
 
+#ifdef Q_OS_UNIX
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 #include "core/documentimagerenderer.h"
+#include "core/fontkerning.h"
 #include "palette.h"
 #include "state.h"
 #include "stateexport.h"
 #include "stateimport.h"
+#include "test_helpers.h"
 
 namespace {
+
+using vchar64::test::FindC17Compiler;
+using vchar64::test::ReadWholeFile;
+using vchar64::test::VerifyC17SyntaxWithHostCompiler;
 
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
@@ -63,29 +72,6 @@ void dirtyCallStack()
         trash[i] = 0xCDU;
     }
     (void)trash[0];
-}
-
-[[nodiscard]] QByteArray readWholeFile(const QString& path)
-{
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) {
-        return { };
-    }
-    return file.readAll();
-}
-
-[[nodiscard]] QString findC17Compiler()
-{
-    for (const QString& candidate : {
-             QStringLiteral("cc"),
-             QStringLiteral("clang"),
-             QStringLiteral("gcc") }) {
-        const QString found = QStandardPaths::findExecutable(candidate);
-        if (!found.isEmpty()) {
-            return found;
-        }
-    }
-    return { };
 }
 
 } // namespace
@@ -105,6 +91,7 @@ private slots:
     void testSaveRawExactBytes();
     void testSavePrgLittleEndianLoadAddress();
     void testSaveAsmFormatAndCoreAppVersion();
+    void testSaveAsmLabelSanitization();
     void testSaveCEmptyBufferRejected();
     void testSaveCBoundarySizesAndIdentifierSanitization();
     void testQuickExportDispatchesExportFormatC();
@@ -178,7 +165,7 @@ void TestStateExport::testSaveVChar64ZeroedReservedEndiannessAndRoundTrip()
     constexpr qint64 kExpectedBytes = 32LL + 16LL + 2048LL + 256LL + (2LL * 37LL * 19LL); // 3,758 bytes
     QCOMPARE(saveRes.value(), kExpectedBytes);
 
-    const QByteArray raw = readWholeFile(path);
+    const QByteArray raw = ReadWholeFile(path);
     QCOMPARE(raw.size(), static_cast<qsizetype>(kExpectedBytes));
 
     const auto byteAt = [&](qsizetype idx) -> uint8_t {
@@ -298,7 +285,7 @@ void TestStateExport::testSaveVChar64V4EcmRoundTripAndNonDestructiveCharset()
     constexpr qint64 kExpectedBytes = 32LL + 16LL + 2048LL + 256LL + (2LL * 80LL); // 2,512 bytes
     QCOMPARE(saveRes.value(), kExpectedBytes);
 
-    const QByteArray raw = readWholeFile(path);
+    const QByteArray raw = ReadWholeFile(path);
     QCOMPARE(raw.size(), static_cast<qsizetype>(kExpectedBytes));
     QCOMPARE(static_cast<uint8_t>(raw.at(5)), static_cast<uint8_t>(5U));
     QCOMPARE(static_cast<uint8_t>(raw.at(10)), static_cast<uint8_t>(2U));
@@ -329,7 +316,7 @@ void TestStateExport::testSaveVChar64V4EcmRoundTripAndNonDestructiveCharset()
     const QString fullEcmPath = tempDir.filePath(QStringLiteral("ecm_full_flag.vchar64proj"));
     dirtyCallStack();
     QVERIFY(StateExport::saveVChar64(state, fullEcmPath).isOk());
-    const QByteArray fullEcmRaw = readWholeFile(fullEcmPath);
+    const QByteArray fullEcmRaw = ReadWholeFile(fullEcmPath);
     QCOMPARE(static_cast<uint8_t>(fullEcmRaw.at(27)), static_cast<uint8_t>(State::EXPORT_FEATURE_V5_VALID_MASK));
 
     State reloadedFullEcm;
@@ -341,7 +328,7 @@ void TestStateExport::testSaveVChar64V4EcmRoundTripAndNonDestructiveCharset()
     const QString v5HiresPath = tempDir.filePath(QStringLiteral("hires_again.vchar64proj"));
     dirtyCallStack();
     QVERIFY(StateExport::saveVChar64(state, v5HiresPath).isOk());
-    const QByteArray v5HiresRaw = readWholeFile(v5HiresPath);
+    const QByteArray v5HiresRaw = ReadWholeFile(v5HiresPath);
     QCOMPARE(static_cast<uint8_t>(v5HiresRaw.at(5)), static_cast<uint8_t>(5U));
     QCOMPARE(static_cast<uint8_t>(v5HiresRaw.at(10)), static_cast<uint8_t>(0U));
     QCOMPARE(static_cast<uint8_t>(v5HiresRaw.at(27)), static_cast<uint8_t>(State::EXPORT_FEATURE_V5_VALID_MASK));
@@ -394,7 +381,7 @@ void TestStateExport::testSaveVChar64V5MultiMapRoundTripAndValidation()
     constexpr qint64 kExpectedBytes = 32LL + 16LL + 2048LL + 256LL + (2LL * 3LL * 20LL); // 2,472 bytes
     QCOMPARE(saveRes.value(), kExpectedBytes);
 
-    const QByteArray raw = readWholeFile(path);
+    const QByteArray raw = ReadWholeFile(path);
     QCOMPARE(raw.size(), static_cast<qsizetype>(kExpectedBytes));
     QCOMPARE(static_cast<uint8_t>(raw.at(5)), static_cast<uint8_t>(5U));
     QCOMPARE(static_cast<uint8_t>(raw.at(10)), static_cast<uint8_t>(2U));
@@ -438,7 +425,7 @@ void TestStateExport::testSaveVChar64V5MultiMapRoundTripAndValidation()
     constexpr qint64 kExpectedMaxBytes = 32LL + 16LL + 2048LL + 256LL + (2LL * 255LL * 4LL); // 4,392 bytes
     QCOMPARE(saveMaxRes.value(), kExpectedMaxBytes);
 
-    const QByteArray maxRaw = readWholeFile(maxPath);
+    const QByteArray maxRaw = ReadWholeFile(maxPath);
     QCOMPARE(static_cast<uint8_t>(maxRaw.at(31)), static_cast<uint8_t>(255U));
 
     State reloadedMax;
@@ -482,7 +469,7 @@ void TestStateExport::testSaveVChar64V5NonDestructiveColorMapsAcrossModesAndMask
     state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
     const QString globalPath = tempDir.filePath(QStringLiteral("nondestructive_global.vchar64proj"));
     QVERIFY(StateExport::saveVChar64(state, globalPath).isOk());
-    verifyDiskColorTailMasked(readWholeFile(globalPath), 40);
+    verifyDiskColorTailMasked(ReadWholeFile(globalPath), 40);
 
     State reloadedGlobal;
     QVERIFY(StateImport::loadVChar64(reloadedGlobal, globalPath).isOk());
@@ -494,7 +481,7 @@ void TestStateExport::testSaveVChar64V5NonDestructiveColorMapsAcrossModesAndMask
     reloadedGlobal.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
     const QString perTilePath = tempDir.filePath(QStringLiteral("nondestructive_pertile.vchar64proj"));
     QVERIFY(StateExport::saveVChar64(reloadedGlobal, perTilePath).isOk());
-    verifyDiskColorTailMasked(readWholeFile(perTilePath), 40);
+    verifyDiskColorTailMasked(ReadWholeFile(perTilePath), 40);
 
     State reloadedPerTile;
     QVERIFY(StateImport::loadVChar64(reloadedPerTile, perTilePath).isOk());
@@ -544,24 +531,24 @@ void TestStateExport::testExportFeatureCharColorsRawPrgAsmCAllMapsAndCurrentMapO
         props.format = State::EXPORT_FORMAT_RAW;
         QVERIFY(state.exportRaw(tempDir.filePath(QStringLiteral("game.raw")), props).isOk());
         QVERIFY(QFileInfo::exists(tempDir.filePath(QStringLiteral("game-charset.raw"))));
-        QCOMPARE(readWholeFile(tempDir.filePath(QStringLiteral("game-colors.raw"))).size(), 256);
+        QCOMPARE(ReadWholeFile(tempDir.filePath(QStringLiteral("game-colors.raw"))).size(), 256);
         QVERIFY(!QFileInfo::exists(tempDir.filePath(QStringLiteral("game-char-colors.raw"))));
         for (int i = 0; i < 3; ++i) {
             const QString mapPath = tempDir.filePath(QStringLiteral("game-map0%1.raw").arg(i + 1));
             const QString ccPath = tempDir.filePath(QStringLiteral("game-char-colors0%1.raw").arg(i + 1));
             QVERIFY(QFileInfo::exists(mapPath));
             QVERIFY(QFileInfo::exists(ccPath));
-            QCOMPARE(readWholeFile(ccPath), expectedBytes(state.colorMapAt(i)));
+            QCOMPARE(ReadWholeFile(ccPath), expectedBytes(state.colorMapAt(i)));
         }
 
         // PRG
         props.format = State::EXPORT_FORMAT_PRG;
         QVERIFY(state.exportPRG(tempDir.filePath(QStringLiteral("game.prg")), props).isOk());
-        QCOMPARE(readWholeFile(tempDir.filePath(QStringLiteral("game-colors.prg"))).size(), 258);
+        QCOMPARE(ReadWholeFile(tempDir.filePath(QStringLiteral("game-colors.prg"))).size(), 258);
         QVERIFY(!QFileInfo::exists(tempDir.filePath(QStringLiteral("game-char-colors.prg"))));
         for (int i = 0; i < 3; ++i) {
             const QString ccPath = tempDir.filePath(QStringLiteral("game-char-colors0%1.prg").arg(i + 1));
-            const QByteArray raw = readWholeFile(ccPath);
+            const QByteArray raw = ReadWholeFile(ccPath);
             QCOMPARE(raw.size(), static_cast<qsizetype>(8));
             QCOMPARE(static_cast<uint8_t>(raw.at(0)), static_cast<uint8_t>(0x00U));
             QCOMPARE(static_cast<uint8_t>(raw.at(1)), static_cast<uint8_t>(0xD8U));
@@ -574,7 +561,7 @@ void TestStateExport::testExportFeatureCharColorsRawPrgAsmCAllMapsAndCurrentMapO
         QVERIFY(!QFileInfo::exists(tempDir.filePath(QStringLiteral("game-char-colors.s"))));
         for (int i = 0; i < 3; ++i) {
             const QString ccPath = tempDir.filePath(QStringLiteral("game-char-colors0%1.s").arg(i + 1));
-            const QString text = QString::fromUtf8(readWholeFile(ccPath));
+            const QString text = QString::fromUtf8(ReadWholeFile(ccPath));
             QVERIFY(text.contains(QStringLiteral("char_colors0%1:").arg(i + 1)));
             QVERIFY(text.contains(QStringLiteral("CHAR_COLORS0%1_COUNT = 6").arg(i + 1)));
         }
@@ -583,28 +570,16 @@ void TestStateExport::testExportFeatureCharColorsRawPrgAsmCAllMapsAndCurrentMapO
         props.format = State::EXPORT_FORMAT_C;
         QVERIFY(state.exportC(tempDir.filePath(QStringLiteral("game.c")), props).isOk());
         QVERIFY(!QFileInfo::exists(tempDir.filePath(QStringLiteral("game-char-colors.c"))));
-        const QString compiler = findC17Compiler();
+        const QString compiler = FindC17Compiler();
+        QStringList cPaths;
         for (int i = 0; i < 3; ++i) {
             const QString ccPath = tempDir.filePath(QStringLiteral("game-char-colors0%1.c").arg(i + 1));
-            const QString text = QString::fromUtf8(readWholeFile(ccPath));
+            const QString text = QString::fromUtf8(ReadWholeFile(ccPath));
             QVERIFY(text.contains(QStringLiteral("const uint8_t char_colors0%1[6]").arg(i + 1)));
             QVERIFY(text.contains(QStringLiteral("#define CHAR_COLORS0%1_COUNT 6").arg(i + 1)));
-            if (!compiler.isEmpty()) {
-                QProcess cc;
-                cc.start(compiler, {
-                                       QStringLiteral("-std=c17"),
-                                       QStringLiteral("-Wall"),
-                                       QStringLiteral("-Wextra"),
-                                       QStringLiteral("-Wpedantic"),
-                                       QStringLiteral("-Werror"),
-                                       QStringLiteral("-fsyntax-only"),
-                                       ccPath,
-                                   });
-                QVERIFY(cc.waitForFinished(10000));
-                QCOMPARE(cc.exitStatus(), QProcess::NormalExit);
-                QCOMPARE(cc.exitCode(), 0);
-            }
+            cPaths.append(ccPath);
         }
+        VerifyC17SyntaxWithHostCompiler(compiler, cPaths);
     }
 
     // 2. Current map only (EXPORT_FEATURE_CHAR_COLORS | EXPORT_FEATURE_CURRENT_MAP_ONLY, active mapIndex = 1)
@@ -618,14 +593,14 @@ void TestStateExport::testExportFeatureCharColorsRawPrgAsmCAllMapsAndCurrentMapO
         QVERIFY(state.exportRaw(tempDir.filePath(QStringLiteral("cur.raw")), props).isOk());
         QVERIFY(QFileInfo::exists(tempDir.filePath(QStringLiteral("cur-char-colors.raw"))));
         QVERIFY(!QFileInfo::exists(tempDir.filePath(QStringLiteral("cur-char-colors01.raw"))));
-        QCOMPARE(readWholeFile(tempDir.filePath(QStringLiteral("cur-char-colors.raw"))), expectedBytes(state.colorMapAt(1)));
+        QCOMPARE(ReadWholeFile(tempDir.filePath(QStringLiteral("cur-char-colors.raw"))), expectedBytes(state.colorMapAt(1)));
 
         // PRG
         props.format = State::EXPORT_FORMAT_PRG;
         QVERIFY(state.exportPRG(tempDir.filePath(QStringLiteral("cur.prg")), props).isOk());
         QVERIFY(QFileInfo::exists(tempDir.filePath(QStringLiteral("cur-char-colors.prg"))));
         QVERIFY(!QFileInfo::exists(tempDir.filePath(QStringLiteral("cur-char-colors01.prg"))));
-        const QByteArray curPrg = readWholeFile(tempDir.filePath(QStringLiteral("cur-char-colors.prg")));
+        const QByteArray curPrg = ReadWholeFile(tempDir.filePath(QStringLiteral("cur-char-colors.prg")));
         QCOMPARE(static_cast<uint8_t>(curPrg.at(0)), static_cast<uint8_t>(0x00U));
         QCOMPARE(static_cast<uint8_t>(curPrg.at(1)), static_cast<uint8_t>(0xD8U));
         QCOMPARE(curPrg.mid(2), expectedBytes(state.colorMapAt(1)));
@@ -635,7 +610,7 @@ void TestStateExport::testExportFeatureCharColorsRawPrgAsmCAllMapsAndCurrentMapO
         QVERIFY(state.exportAsm(tempDir.filePath(QStringLiteral("cur.s")), props).isOk());
         QVERIFY(QFileInfo::exists(tempDir.filePath(QStringLiteral("cur-char-colors.s"))));
         QVERIFY(!QFileInfo::exists(tempDir.filePath(QStringLiteral("cur-char-colors01.s"))));
-        const QString asmText = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("cur-char-colors.s"))));
+        const QString asmText = QString::fromUtf8(ReadWholeFile(tempDir.filePath(QStringLiteral("cur-char-colors.s"))));
         QVERIFY(asmText.contains(QStringLiteral("char_colors:")));
         QVERIFY(asmText.contains(QStringLiteral("CHAR_COLORS_COUNT = 6")));
 
@@ -645,25 +620,10 @@ void TestStateExport::testExportFeatureCharColorsRawPrgAsmCAllMapsAndCurrentMapO
         const QString curCPath = tempDir.filePath(QStringLiteral("cur-char-colors.c"));
         QVERIFY(QFileInfo::exists(curCPath));
         QVERIFY(!QFileInfo::exists(tempDir.filePath(QStringLiteral("cur-char-colors01.c"))));
-        const QString cText = QString::fromUtf8(readWholeFile(curCPath));
+        const QString cText = QString::fromUtf8(ReadWholeFile(curCPath));
         QVERIFY(cText.contains(QStringLiteral("const uint8_t char_colors[6]")));
         QVERIFY(cText.contains(QStringLiteral("#define CHAR_COLORS_COUNT 6")));
-        const QString compiler = findC17Compiler();
-        if (!compiler.isEmpty()) {
-            QProcess cc;
-            cc.start(compiler, {
-                                   QStringLiteral("-std=c17"),
-                                   QStringLiteral("-Wall"),
-                                   QStringLiteral("-Wextra"),
-                                   QStringLiteral("-Wpedantic"),
-                                   QStringLiteral("-Werror"),
-                                   QStringLiteral("-fsyntax-only"),
-                                   curCPath,
-                               });
-            QVERIFY(cc.waitForFinished(10000));
-            QCOMPARE(cc.exitStatus(), QProcess::NormalExit);
-            QCOMPARE(cc.exitCode(), 0);
-        }
+        VerifyC17SyntaxWithHostCompiler(FindC17Compiler(), curCPath);
     }
 
     // 3. Quick Export (State::export_()) updates cur-map / cur-char-colors when active map changes
@@ -680,7 +640,7 @@ void TestStateExport::testExportFeatureCharColorsRawPrgAsmCAllMapsAndCurrentMapO
         QVERIFY(state.export_().isOk());
         QVERIFY(QFileInfo::exists(tempDir.filePath(QStringLiteral("quick-char-colors.raw"))));
         QVERIFY(!QFileInfo::exists(tempDir.filePath(QStringLiteral("quick-char-colors01.raw"))));
-        QCOMPARE(readWholeFile(tempDir.filePath(QStringLiteral("quick-char-colors.raw"))), expectedBytes(state.colorMapAt(2)));
+        QCOMPARE(ReadWholeFile(tempDir.filePath(QStringLiteral("quick-char-colors.raw"))), expectedBytes(state.colorMapAt(2)));
     }
 }
 
@@ -758,7 +718,7 @@ void TestStateExport::testEcmExportsEmit512ByteCharsetAcrossRawPrgAsmC()
     {
         const QString basePath = tempDir.filePath(QStringLiteral("ecm.raw"));
         QVERIFY(state.exportRaw(basePath, props).isOk());
-        const QByteArray disk = readWholeFile(tempDir.filePath(QStringLiteral("ecm-charset.raw")));
+        const QByteArray disk = ReadWholeFile(tempDir.filePath(QStringLiteral("ecm-charset.raw")));
         QCOMPARE(disk.size(), 512);
         QVERIFY(std::memcmp(disk.constData(), charset.data(), 512U) == 0);
     }
@@ -767,7 +727,7 @@ void TestStateExport::testEcmExportsEmit512ByteCharsetAcrossRawPrgAsmC()
     {
         const QString basePath = tempDir.filePath(QStringLiteral("ecm.prg"));
         QVERIFY(state.exportPRG(basePath, props).isOk());
-        const QByteArray disk = readWholeFile(tempDir.filePath(QStringLiteral("ecm-charset.prg")));
+        const QByteArray disk = ReadWholeFile(tempDir.filePath(QStringLiteral("ecm-charset.prg")));
         QCOMPARE(disk.size(), 514);
         QCOMPARE(static_cast<uint8_t>(disk.at(0)), static_cast<uint8_t>(0x00U));
         QCOMPARE(static_cast<uint8_t>(disk.at(1)), static_cast<uint8_t>(0x20U));
@@ -778,7 +738,7 @@ void TestStateExport::testEcmExportsEmit512ByteCharsetAcrossRawPrgAsmC()
     {
         const QString basePath = tempDir.filePath(QStringLiteral("ecm.s"));
         QVERIFY(state.exportAsm(basePath, props).isOk());
-        const QString asmText = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("ecm-charset.s"))));
+        const QString asmText = QString::fromUtf8(ReadWholeFile(tempDir.filePath(QStringLiteral("ecm-charset.s"))));
         QVERIFY(asmText.contains(QStringLiteral("; Total bytes: 512")));
         QVERIFY(asmText.contains(QStringLiteral("CHARSET_COUNT = 512")));
 
@@ -800,28 +760,11 @@ void TestStateExport::testEcmExportsEmit512ByteCharsetAcrossRawPrgAsmC()
         const QString basePath = tempDir.filePath(QStringLiteral("ecm.c"));
         QVERIFY(state.exportC(basePath, props).isOk());
         const QString cFilePath = tempDir.filePath(QStringLiteral("ecm-charset.c"));
-        const QString cText = QString::fromUtf8(readWholeFile(cFilePath));
+        const QString cText = QString::fromUtf8(ReadWholeFile(cFilePath));
         QVERIFY(cText.contains(QStringLiteral("#define CHARSET_COUNT 512\n")));
         QVERIFY(cText.contains(QStringLiteral("const uint8_t charset[512] = {")));
 
-        const QString cCompiler = findC17Compiler();
-        if (!cCompiler.isEmpty()) {
-            QProcess proc;
-            proc.start(
-                cCompiler,
-                { QStringLiteral("-std=c17"),
-                    QStringLiteral("-Wall"),
-                    QStringLiteral("-Wextra"),
-                    QStringLiteral("-Wpedantic"),
-                    QStringLiteral("-Werror"),
-                    QStringLiteral("-xc"),
-                    QStringLiteral("-fsyntax-only"),
-                    cFilePath });
-            QVERIFY2(proc.waitForFinished(10000), "C17 compiler syntax check timed out");
-            QVERIFY2(
-                proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0,
-                qPrintable(QString::fromUtf8(proc.readAllStandardError())));
-        }
+        VerifyC17SyntaxWithHostCompiler(FindC17Compiler(), cFilePath);
     }
 
     // 5. Map & Colors exports remain full size (mapSize + 256 tile colors) in ECM.
@@ -830,8 +773,8 @@ void TestStateExport::testEcmExportsEmit512ByteCharsetAcrossRawPrgAsmC()
         mapAndColorProps.features = State::EXPORT_FEATURE_MAP | State::EXPORT_FEATURE_COLORS;
         const QString basePath = tempDir.filePath(QStringLiteral("ecm_mc.raw"));
         QVERIFY(state.exportRaw(basePath, mapAndColorProps).isOk());
-        const QByteArray mapRaw = readWholeFile(tempDir.filePath(QStringLiteral("ecm_mc-map.raw")));
-        const QByteArray colorsRaw = readWholeFile(tempDir.filePath(QStringLiteral("ecm_mc-colors.raw")));
+        const QByteArray mapRaw = ReadWholeFile(tempDir.filePath(QStringLiteral("ecm_mc-map.raw")));
+        const QByteArray colorsRaw = ReadWholeFile(tempDir.filePath(QStringLiteral("ecm_mc-colors.raw")));
         QCOMPARE(mapRaw.size(), static_cast<qsizetype>(state.map().size()));
         QCOMPARE(colorsRaw.size(), State::kLegacyTileColorsCount);
     }
@@ -844,26 +787,26 @@ void TestStateExport::testEcmExportsEmit512ByteCharsetAcrossRawPrgAsmC()
 
         const QString rawBase = tempDir.filePath(QStringLiteral("ecm_full.raw"));
         QVERIFY(state.exportRaw(rawBase, fullProps).isOk());
-        const QByteArray rawDisk = readWholeFile(tempDir.filePath(QStringLiteral("ecm_full-charset.raw")));
+        const QByteArray rawDisk = ReadWholeFile(tempDir.filePath(QStringLiteral("ecm_full-charset.raw")));
         QCOMPARE(rawDisk.size(), 2048);
         QVERIFY(std::memcmp(rawDisk.constData(), charset.data(), 2048U) == 0);
 
         const QString prgBase = tempDir.filePath(QStringLiteral("ecm_full.prg"));
         QVERIFY(state.exportPRG(prgBase, fullProps).isOk());
-        const QByteArray prgDisk = readWholeFile(tempDir.filePath(QStringLiteral("ecm_full-charset.prg")));
+        const QByteArray prgDisk = ReadWholeFile(tempDir.filePath(QStringLiteral("ecm_full-charset.prg")));
         QCOMPARE(prgDisk.size(), 2050);
         QVERIFY(std::memcmp(prgDisk.constData() + 2, charset.data(), 2048U) == 0);
 
         const QString asmBase = tempDir.filePath(QStringLiteral("ecm_full.s"));
         QVERIFY(state.exportAsm(asmBase, fullProps).isOk());
-        const QString asmText = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("ecm_full-charset.s"))));
+        const QString asmText = QString::fromUtf8(ReadWholeFile(tempDir.filePath(QStringLiteral("ecm_full-charset.s"))));
         QVERIFY(asmText.contains(QStringLiteral("; Total bytes: 2048")));
         QVERIFY(asmText.contains(QStringLiteral("CHARSET_COUNT = 2048")));
         QVERIFY(asmText.contains(QStringLiteral("$ee,$ee,$ee,$ee")));
 
         const QString cBase = tempDir.filePath(QStringLiteral("ecm_full.c"));
         QVERIFY(state.exportC(cBase, fullProps).isOk());
-        const QString cText = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("ecm_full-charset.c"))));
+        const QString cText = QString::fromUtf8(ReadWholeFile(tempDir.filePath(QStringLiteral("ecm_full-charset.c"))));
         QVERIFY(cText.contains(QStringLiteral("#define CHARSET_COUNT 2048\n")));
         QVERIFY(cText.contains(QStringLiteral("const uint8_t charset[2048] = {")));
 
@@ -875,7 +818,7 @@ void TestStateExport::testEcmExportsEmit512ByteCharsetAcrossRawPrgAsmC()
         QVERIFY(state.exportRaw(quickBase, fullProps).isOk());
         QVERIFY(QFile::remove(tempDir.filePath(QStringLiteral("ecm_quick-charset.raw"))));
         QVERIFY(state.export_().isOk());
-        const QByteArray quickDisk = readWholeFile(tempDir.filePath(QStringLiteral("ecm_quick-charset.raw")));
+        const QByteArray quickDisk = ReadWholeFile(tempDir.filePath(QStringLiteral("ecm_quick-charset.raw")));
         QCOMPARE(quickDisk.size(), 2048);
         QCOMPARE(static_cast<uint8_t>(quickDisk.at(2047)), static_cast<uint8_t>(0xEEU));
     }
@@ -896,7 +839,7 @@ void TestStateExport::testSaveRawExactBytes()
     QVERIFY(res.isOk());
     QCOMPARE(res.value(), 2048LL);
 
-    const QByteArray disk = readWholeFile(path);
+    const QByteArray disk = ReadWholeFile(path);
     QCOMPARE(disk.size(), static_cast<qsizetype>(input.size()));
     QVERIFY(std::memcmp(disk.constData(), input.data(), input.size()) == 0);
 }
@@ -916,7 +859,7 @@ void TestStateExport::testSavePrgLittleEndianLoadAddress()
     QVERIFY(res.isOk());
     QCOMPARE(res.value(), 258LL);
 
-    const QByteArray disk = readWholeFile(path);
+    const QByteArray disk = ReadWholeFile(path);
     QCOMPARE(disk.size(), static_cast<qsizetype>(258));
     QCOMPARE(static_cast<uint8_t>(disk[0]), static_cast<uint8_t>(0x01U));
     QCOMPARE(static_cast<uint8_t>(disk[1]), static_cast<uint8_t>(0xC8U));
@@ -948,7 +891,7 @@ void TestStateExport::testSaveAsmFormatAndCoreAppVersion()
     const auto res = StateExport::saveAsm(path, buf.data(), buf.size(), QStringLiteral("hero_chars"));
     QVERIFY(res.isOk());
 
-    const QString text = QString::fromUtf8(readWholeFile(path));
+    const QString text = QString::fromUtf8(ReadWholeFile(path));
     QVERIFY(text.contains(QStringLiteral("; Exported using VChar64 v1.0.0")));
     QVERIFY(text.contains(QStringLiteral("hero_chars:\n")));
     QVERIFY(text.contains(QStringLiteral(".byte $00,$01,$02,$03,$04,$05,$06,$07,$08,$09,$0a,$0b,$0c,$0d,$0e,$0f")));
@@ -958,17 +901,51 @@ void TestStateExport::testSaveAsmFormatAndCoreAppVersion()
     QCoreApplication::setApplicationVersion(previousVersion);
 }
 
+void TestStateExport::testSaveAsmLabelSanitization()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    const std::array<uint8_t, 4> bytes = { 0x11U, 0x22U, 0x33U, 0x44U };
+    const std::array<uint16_t, 2> words = { 0x0102U, 0x0304U };
+
+    // 1. saveAsm sanitizes leading digits, punctuation, and injected newlines.
+    const QString asmPath = tempDir.filePath(QStringLiteral("sanitized.s"));
+    QVERIFY(StateExport::saveAsm(asmPath, bytes.data(), bytes.size(), QStringLiteral("64.level-1")).isOk());
+    const QString asmText = QString::fromUtf8(ReadWholeFile(asmPath));
+    QVERIFY(asmText.contains(QStringLiteral("_64_level_1:\n")));
+    QVERIFY(asmText.contains(QStringLiteral("_64_LEVEL_1_COUNT = 4\n")));
+
+    // 2. Empty label falls back to vchar64_data, and newline injection cannot break out of label line.
+    const QString injectedPath = tempDir.filePath(QStringLiteral("injected.s"));
+    QVERIFY(StateExport::saveAsm16(
+        injectedPath,
+        words.data(),
+        words.size(),
+        QStringLiteral("tiles\n.org $1000"))
+            .isOk());
+    const QString injectedText = QString::fromUtf8(ReadWholeFile(injectedPath));
+    QVERIFY(injectedText.contains(QStringLiteral("tiles__org__1000:\n")));
+    QVERIFY(!injectedText.contains(QStringLiteral("\n.org $1000")));
+
+    // 3. saveTilesAsm also sanitizes the label while preserving per-tile name comments.
+    const QString tilesAsmPath = tempDir.filePath(QStringLiteral("named_tiles.s"));
+    QVERIFY(StateExport::saveTilesAsm(
+        tilesAsmPath,
+        bytes.data(),
+        bytes.size(),
+        2U,
+        { QStringLiteral("Hero"), QString() },
+        QStringLiteral("99-tiles"))
+            .isOk());
+    const QString tilesAsmText = QString::fromUtf8(ReadWholeFile(tilesAsmPath));
+    QVERIFY(tilesAsmText.contains(QStringLiteral("_99_tiles:\n")));
+    QVERIFY(tilesAsmText.contains(QStringLiteral("_99_TILES_COUNT = 4\n")));
+    QVERIFY(tilesAsmText.contains(QStringLiteral("; Tile 0: Hero\n")));
+}
+
 void TestStateExport::testSaveCEmptyBufferRejected()
 {
-    const std::array<uint8_t, 1> dummy = { 0x00U };
-    QString streamSink;
-    QTextStream out(&streamSink, QIODevice::WriteOnly);
-
-    const auto sectionRes = StateExport::saveCSection(out, dummy.data(), 0U, QStringLiteral("empty"));
-    QVERIFY(!sectionRes.isOk());
-    QCOMPARE(sectionRes.error().code, vchar64::ErrorCode::InvalidDimensions);
-    QVERIFY(streamSink.isEmpty());
-
     QTemporaryDir tempDir;
     QVERIFY(tempDir.isValid());
     const QString path = tempDir.filePath(QStringLiteral("should_not_exist.c"));
@@ -991,11 +968,12 @@ void TestStateExport::testSaveCBoundarySizesAndIdentifierSanitization()
         { QStringLiteral("charset$main"), QStringLiteral("charset_main") },
     } };
 
-    const QString cCompiler = findC17Compiler();
+    const QString cCompiler = FindC17Compiler();
     const QRegularExpression kHexTokenRe(QStringLiteral("^0x([0-9a-f]{2})$"));
 
     QTemporaryDir tempDir;
     QVERIFY(tempDir.isValid());
+    QStringList generatedCPaths;
 
     int caseCounter = 0;
     for (const size_t n : kSizes) {
@@ -1012,7 +990,7 @@ void TestStateExport::testSaveCBoundarySizesAndIdentifierSanitization()
             const auto res = StateExport::saveC(filePath, data.data(), data.size(), rawLabel);
             QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.error().detail));
 
-            const QString cText = QString::fromUtf8(readWholeFile(filePath));
+            const QString cText = QString::fromUtf8(ReadWholeFile(filePath));
             QVERIFY(cText.contains(QStringLiteral("#include <stdint.h>\n")));
             QVERIFY(!cText.contains(QStringLiteral("const char")));
             QVERIFY(!cText.contains(QStringLiteral("[][16]")));
@@ -1052,26 +1030,12 @@ void TestStateExport::testSaveCBoundarySizesAndIdentifierSanitization()
                 QCOMPARE(static_cast<uint8_t>(parsed), data[i]);
             }
 
-            // External strict ISO C17 compiler verification whenever cc/clang/gcc is installed.
-            if (!cCompiler.isEmpty()) {
-                QProcess proc;
-                proc.start(
-                    cCompiler,
-                    { QStringLiteral("-std=c17"),
-                        QStringLiteral("-Wall"),
-                        QStringLiteral("-Wextra"),
-                        QStringLiteral("-Wpedantic"),
-                        QStringLiteral("-Werror"),
-                        QStringLiteral("-xc"),
-                        QStringLiteral("-fsyntax-only"),
-                        filePath });
-                QVERIFY2(proc.waitForFinished(10000), "C17 compiler syntax check timed out");
-                QVERIFY2(
-                    proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0,
-                    qPrintable(QString::fromUtf8(proc.readAllStandardError())));
-            }
+            generatedCPaths.append(filePath);
         }
     }
+
+    // Batch strict ISO C17 syntax verification across all generated files in one invocation.
+    VerifyC17SyntaxWithHostCompiler(cCompiler, generatedCPaths);
 }
 
 void TestStateExport::testQuickExportDispatchesExportFormatC()
@@ -1108,13 +1072,13 @@ void TestStateExport::testQuickExportDispatchesExportFormatC()
 
     for (const QString& cFile : kGenerated) {
         QVERIFY2(QFileInfo::exists(cFile), qPrintable(cFile));
-        const QString content = QString::fromUtf8(readWholeFile(cFile));
+        const QString content = QString::fromUtf8(ReadWholeFile(cFile));
         QVERIFY(content.contains(QStringLiteral("#include <stdint.h>")));
         QVERIFY(content.contains(QStringLiteral("const uint8_t ")));
         QVERIFY(!content.contains(QStringLiteral(".byte $")));
     }
 
-    const QString charsetC = QString::fromUtf8(readWholeFile(kGenerated[0]));
+    const QString charsetC = QString::fromUtf8(ReadWholeFile(kGenerated[0]));
     QVERIFY(charsetC.contains(QStringLiteral("0x7e")));
 }
 
@@ -1238,7 +1202,7 @@ void TestStateExport::testMultiMapExportsRawPrgAsmCAndCurrentMapOnlyFlag()
         for (int i = 0; i < 3; ++i) {
             const QString path = tempDir.filePath(QStringLiteral("game-map0%1.raw").arg(i + 1));
             QVERIFY(QFileInfo::exists(path));
-            QCOMPARE(readWholeFile(path), expectedBytes(state.mapAt(i)));
+            QCOMPARE(ReadWholeFile(path), expectedBytes(state.mapAt(i)));
         }
 
         // PRG
@@ -1247,7 +1211,7 @@ void TestStateExport::testMultiMapExportsRawPrgAsmCAndCurrentMapOnlyFlag()
         QVERIFY(!QFileInfo::exists(tempDir.filePath(QStringLiteral("game-map.prg"))));
         for (int i = 0; i < 3; ++i) {
             const QString path = tempDir.filePath(QStringLiteral("game-map0%1.prg").arg(i + 1));
-            const QByteArray raw = readWholeFile(path);
+            const QByteArray raw = ReadWholeFile(path);
             QCOMPARE(raw.size(), static_cast<qsizetype>(8));
             QCOMPARE(static_cast<uint8_t>(raw.at(0)), static_cast<uint8_t>(0x00U));
             QCOMPARE(static_cast<uint8_t>(raw.at(1)), static_cast<uint8_t>(0x44U));
@@ -1260,7 +1224,7 @@ void TestStateExport::testMultiMapExportsRawPrgAsmCAndCurrentMapOnlyFlag()
         QVERIFY(!QFileInfo::exists(tempDir.filePath(QStringLiteral("game-map.s"))));
         for (int i = 0; i < 3; ++i) {
             const QString path = tempDir.filePath(QStringLiteral("game-map0%1.s").arg(i + 1));
-            const QString text = QString::fromUtf8(readWholeFile(path));
+            const QString text = QString::fromUtf8(ReadWholeFile(path));
             QVERIFY(text.contains(QStringLiteral("map0%1:").arg(i + 1)));
             QVERIFY(text.contains(QStringLiteral("MAP0%1_COUNT = 6").arg(i + 1)));
         }
@@ -1269,28 +1233,16 @@ void TestStateExport::testMultiMapExportsRawPrgAsmCAndCurrentMapOnlyFlag()
         props.format = State::EXPORT_FORMAT_C;
         QVERIFY(state.exportC(tempDir.filePath(QStringLiteral("game.c")), props).isOk());
         QVERIFY(!QFileInfo::exists(tempDir.filePath(QStringLiteral("game-map.c"))));
-        const QString compiler = findC17Compiler();
+        const QString compiler = FindC17Compiler();
+        QStringList mapCPaths;
         for (int i = 0; i < 3; ++i) {
             const QString path = tempDir.filePath(QStringLiteral("game-map0%1.c").arg(i + 1));
-            const QString text = QString::fromUtf8(readWholeFile(path));
+            const QString text = QString::fromUtf8(ReadWholeFile(path));
             QVERIFY(text.contains(QStringLiteral("const uint8_t map0%1[6]").arg(i + 1)));
             QVERIFY(text.contains(QStringLiteral("#define MAP0%1_COUNT 6").arg(i + 1)));
-            if (!compiler.isEmpty()) {
-                QProcess cc;
-                cc.start(compiler, {
-                                       QStringLiteral("-std=c17"),
-                                       QStringLiteral("-Wall"),
-                                       QStringLiteral("-Wextra"),
-                                       QStringLiteral("-Wpedantic"),
-                                       QStringLiteral("-Werror"),
-                                       QStringLiteral("-fsyntax-only"),
-                                       path,
-                                   });
-                QVERIFY(cc.waitForFinished(10000));
-                QCOMPARE(cc.exitStatus(), QProcess::NormalExit);
-                QCOMPARE(cc.exitCode(), 0);
-            }
+            mapCPaths.append(path);
         }
+        VerifyC17SyntaxWithHostCompiler(compiler, mapCPaths);
     }
 
     // 2. "Current map only" mode (EXPORT_FEATURE_MAP | EXPORT_FEATURE_CURRENT_MAP_ONLY, active mapIndex = 1)
@@ -1304,21 +1256,21 @@ void TestStateExport::testMultiMapExportsRawPrgAsmCAndCurrentMapOnlyFlag()
         QVERIFY(state.exportRaw(tempDir.filePath(QStringLiteral("cur.raw")), props).isOk());
         QVERIFY(QFileInfo::exists(tempDir.filePath(QStringLiteral("cur-map.raw"))));
         QVERIFY(!QFileInfo::exists(tempDir.filePath(QStringLiteral("cur-map01.raw"))));
-        QCOMPARE(readWholeFile(tempDir.filePath(QStringLiteral("cur-map.raw"))), expectedBytes(state.mapAt(1)));
+        QCOMPARE(ReadWholeFile(tempDir.filePath(QStringLiteral("cur-map.raw"))), expectedBytes(state.mapAt(1)));
 
         // PRG
         props.format = State::EXPORT_FORMAT_PRG;
         QVERIFY(state.exportPRG(tempDir.filePath(QStringLiteral("cur.prg")), props).isOk());
         QVERIFY(QFileInfo::exists(tempDir.filePath(QStringLiteral("cur-map.prg"))));
         QVERIFY(!QFileInfo::exists(tempDir.filePath(QStringLiteral("cur-map01.prg"))));
-        QCOMPARE(readWholeFile(tempDir.filePath(QStringLiteral("cur-map.prg"))).mid(2), expectedBytes(state.mapAt(1)));
+        QCOMPARE(ReadWholeFile(tempDir.filePath(QStringLiteral("cur-map.prg"))).mid(2), expectedBytes(state.mapAt(1)));
 
         // ASM
         props.format = State::EXPORT_FORMAT_ASM;
         QVERIFY(state.exportAsm(tempDir.filePath(QStringLiteral("cur.s")), props).isOk());
         QVERIFY(QFileInfo::exists(tempDir.filePath(QStringLiteral("cur-map.s"))));
         QVERIFY(!QFileInfo::exists(tempDir.filePath(QStringLiteral("cur-map01.s"))));
-        const QString asmText = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("cur-map.s"))));
+        const QString asmText = QString::fromUtf8(ReadWholeFile(tempDir.filePath(QStringLiteral("cur-map.s"))));
         QVERIFY(asmText.contains(QStringLiteral("map:")));
         QVERIFY(asmText.contains(QStringLiteral("MAP_COUNT = 6")));
 
@@ -1327,7 +1279,7 @@ void TestStateExport::testMultiMapExportsRawPrgAsmCAndCurrentMapOnlyFlag()
         QVERIFY(state.exportC(tempDir.filePath(QStringLiteral("cur.c")), props).isOk());
         QVERIFY(QFileInfo::exists(tempDir.filePath(QStringLiteral("cur-map.c"))));
         QVERIFY(!QFileInfo::exists(tempDir.filePath(QStringLiteral("cur-map01.c"))));
-        const QString cText = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("cur-map.c"))));
+        const QString cText = QString::fromUtf8(ReadWholeFile(tempDir.filePath(QStringLiteral("cur-map.c"))));
         QVERIFY(cText.contains(QStringLiteral("const uint8_t map[6]")));
         QVERIFY(cText.contains(QStringLiteral("#define MAP_COUNT 6")));
     }
@@ -1347,7 +1299,7 @@ void TestStateExport::testMultiMapExportsRawPrgAsmCAndCurrentMapOnlyFlag()
         QVERIFY(state.export_().isOk());
         QVERIFY(QFileInfo::exists(tempDir.filePath(QStringLiteral("quick-map.raw"))));
         QVERIFY(!QFileInfo::exists(tempDir.filePath(QStringLiteral("quick-map01.raw"))));
-        QCOMPARE(readWholeFile(tempDir.filePath(QStringLiteral("quick-map.raw"))), expectedBytes(state.mapAt(2)));
+        QCOMPARE(ReadWholeFile(tempDir.filePath(QStringLiteral("quick-map.raw"))), expectedBytes(state.mapAt(2)));
 
         // Clear EXPORT_FEATURE_CURRENT_MAP_ONLY and verify export_() writes all 3 maps.
         props.features = State::EXPORT_FEATURE_MAP;
@@ -1356,7 +1308,7 @@ void TestStateExport::testMultiMapExportsRawPrgAsmCAndCurrentMapOnlyFlag()
         for (int i = 0; i < 3; ++i) {
             const QString path = tempDir.filePath(QStringLiteral("quick-map0%1.raw").arg(i + 1));
             QVERIFY(QFileInfo::exists(path));
-            QCOMPARE(readWholeFile(path), expectedBytes(state.mapAt(i)));
+            QCOMPARE(ReadWholeFile(path), expectedBytes(state.mapAt(i)));
         }
     }
 }
@@ -1424,7 +1376,7 @@ void TestStateExport::testQSaveFileAtomicityPreservesExistingFileOnAbort()
     QTemporaryDir tempDir;
     QVERIFY(tempDir.isValid());
 
-    const QString existingPath = tempDir.filePath(QStringLiteral(" precious_project.vchar64proj"));
+    const QString existingPath = tempDir.filePath(QStringLiteral("precious_project.vchar64proj"));
     const QByteArray kSentinel("EXISTING_USER_PROJECT_KEEP_SAFE!");
     QCOMPARE(kSentinel.size(), static_cast<qsizetype>(32));
 
@@ -1436,25 +1388,62 @@ void TestStateExport::testQSaveFileAtomicityPreservesExistingFileOnAbort()
 
     const std::array<uint8_t, 4> buf = { 1U, 2U, 3U, 4U };
 
-    // 1. Pre-open validation failures targeting existingPath must leave existingPath untouched.
+    // 1. Pre-open validation failures across StateExport writers must leave existingPath untouched.
     QVERIFY(!StateExport::saveC(existingPath, buf.data(), 0U, QStringLiteral("id")).isOk());
-    QCOMPARE(readWholeFile(existingPath), kSentinel);
+    QCOMPARE(ReadWholeFile(existingPath), kSentinel);
 
     QVERIFY(!StateExport::savePNG(existingPath, QImage { }).isOk());
-    QCOMPARE(readWholeFile(existingPath), kSentinel);
+    QCOMPARE(ReadWholeFile(existingPath), kSentinel);
 
     QVERIFY(!StateExport::saveRaw(existingPath, nullptr, 16U).isOk());
-    QCOMPARE(readWholeFile(existingPath), kSentinel);
+    QCOMPARE(ReadWholeFile(existingPath), kSentinel);
 
-    // 2. Mid-stream QSaveFile write abort (cancelWriting before commit) leaves existingPath 100% intact.
-    {
-        QSaveFile abortedSave(existingPath);
-        QVERIFY(abortedSave.open(QIODevice::WriteOnly));
-        QVERIFY(abortedSave.write("TRUNCATED_PARTIAL_CORRUPTION") > 0);
-        abortedSave.cancelWriting();
-        QVERIFY(!abortedSave.commit());
+    QVERIFY(!StateExport::saveTilesAsm(existingPath, buf.data(), buf.size(), 0U, { }, QStringLiteral("tiles")).isOk());
+    QCOMPARE(ReadWholeFile(existingPath), kSentinel);
+
+    const vchar64::FontKerningTable disabledKerning;
+    QVERIFY(!StateExport::saveKerningRaw(existingPath, disabledKerning, 1, 1).isOk());
+    QCOMPARE(ReadWholeFile(existingPath), kSentinel);
+
+#ifdef Q_OS_UNIX
+    // 2. When the target file itself is writable (0644) inside a read-only directory (0555),
+    //    naive QFile(WriteOnly|Truncate) would clobber the file whereas atomic QSaveFile fails
+    //    creating its sibling temp file and preserves the original contents intact.
+    if (::geteuid() != 0) {
+        const QString lockedDir = tempDir.filePath(QStringLiteral("readonly_parent"));
+        QVERIFY(QDir().mkdir(lockedDir));
+        const QString lockedTarget = QDir(lockedDir).filePath(QStringLiteral("existing.vchar64proj"));
+        {
+            QFile seed(lockedTarget);
+            QVERIFY(seed.open(QIODevice::WriteOnly));
+            QCOMPARE(seed.write(kSentinel), static_cast<qint64>(kSentinel.size()));
+        }
+
+        const QByteArray nativeLockedDir = QFile::encodeName(lockedDir);
+        const QByteArray nativeLockedTarget = QFile::encodeName(lockedTarget);
+        QCOMPARE(::chmod(nativeLockedTarget.constData(), 0644), 0);
+        QCOMPARE(::chmod(nativeLockedDir.constData(), 0555), 0);
+
+        struct RestoreDirPermissions {
+            QByteArray dirPath;
+            ~RestoreDirPermissions()
+            {
+                ::chmod(dirPath.constData(), 0755);
+            }
+        } restoreGuard { nativeLockedDir };
+
+        const State state;
+        const auto saveProjRes = StateExport::saveVChar64(state, lockedTarget);
+        QVERIFY(!saveProjRes.isOk());
+        QCOMPARE(saveProjRes.error().code, vchar64::ErrorCode::FileOpenFailed);
+        QCOMPARE(ReadWholeFile(lockedTarget), kSentinel);
+
+        const auto saveRawRes = StateExport::saveRaw(lockedTarget, buf.data(), buf.size());
+        QVERIFY(!saveRawRes.isOk());
+        QCOMPARE(saveRawRes.error().code, vchar64::ErrorCode::FileOpenFailed);
+        QCOMPARE(ReadWholeFile(lockedTarget), kSentinel);
     }
-    QCOMPARE(readWholeFile(existingPath), kSentinel);
+#endif
 }
 
 void TestStateExport::testExportFeatureColorsFormulaicVsArbitrary()
@@ -1490,41 +1479,26 @@ void TestStateExport::testExportFeatureColorsFormulaicVsArbitrary()
     props.addresses[2] = 0xD800U;
 
     QVERIFY(arbState.exportRaw(base, props).isOk());
-    const QByteArray rawColors = readWholeFile(tempDir.filePath(QStringLiteral("arb300-colors.bin")));
+    const QByteArray rawColors = ReadWholeFile(tempDir.filePath(QStringLiteral("arb300-colors.bin")));
     QCOMPARE(rawColors.size(), static_cast<qsizetype>(300));
     QCOMPARE(static_cast<uint8_t>(rawColors.at(299)), static_cast<uint8_t>((299 + 3) & 0x0F));
 
     QVERIFY(arbState.exportPRG(base, props).isOk());
-    const QByteArray prgColors = readWholeFile(tempDir.filePath(QStringLiteral("arb300-colors.bin")));
+    const QByteArray prgColors = ReadWholeFile(tempDir.filePath(QStringLiteral("arb300-colors.bin")));
     QCOMPARE(prgColors.size(), static_cast<qsizetype>(302));
     QCOMPARE(static_cast<uint8_t>(prgColors.at(0)), static_cast<uint8_t>(0x00U));
     QCOMPARE(static_cast<uint8_t>(prgColors.at(1)), static_cast<uint8_t>(0xD8U));
 
     QVERIFY(arbState.exportAsm(base, props).isOk());
-    const QString asmText = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("arb300-colors.bin"))));
+    const QString asmText = QString::fromUtf8(ReadWholeFile(tempDir.filePath(QStringLiteral("arb300-colors.bin"))));
     QVERIFY(asmText.contains(QStringLiteral("COLORS_COUNT = 300\n")));
 
     const QString cPath = tempDir.filePath(QStringLiteral("arb300_c.c"));
     QVERIFY(arbState.exportC(cPath, props).isOk());
-    const QString cText = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("arb300_c-colors.c"))));
+    const QString cText = QString::fromUtf8(ReadWholeFile(tempDir.filePath(QStringLiteral("arb300_c-colors.c"))));
     QVERIFY(cText.contains(QStringLiteral("#define COLORS_COUNT 300\n")));
     QVERIFY(cText.contains(QStringLiteral("const uint8_t colors[300] = {")));
-    const QString cCompiler = findC17Compiler();
-    if (!cCompiler.isEmpty()) {
-        QProcess proc;
-        proc.start(
-            cCompiler,
-            { QStringLiteral("-std=c17"),
-                QStringLiteral("-Wall"),
-                QStringLiteral("-Wextra"),
-                QStringLiteral("-Wpedantic"),
-                QStringLiteral("-Werror"),
-                QStringLiteral("-xc"),
-                QStringLiteral("-fsyntax-only"),
-                tempDir.filePath(QStringLiteral("arb300_c-colors.c")) });
-        QVERIFY(proc.waitForFinished(10000));
-        QCOMPARE(proc.exitCode(), 0);
-    }
+    VerifyC17SyntaxWithHostCompiler(FindC17Compiler(), tempDir.filePath(QStringLiteral("arb300_c-colors.c")));
 }
 
 void TestStateExport::testExportFeatureTilesAndFilenameSuffix()
@@ -1554,7 +1528,7 @@ void TestStateExport::testExportFeatureTilesAndFilenameSuffix()
         props.features = State::EXPORT_FEATURE_TILES;
         const QString path = tempDir.filePath(QStringLiteral("formula.bin"));
         QVERIFY(formulaState.exportRaw(path, props).isOk());
-        const QByteArray raw = readWholeFile(tempDir.filePath(QStringLiteral("formula-tiles.bin")));
+        const QByteArray raw = ReadWholeFile(tempDir.filePath(QStringLiteral("formula-tiles.bin")));
         QCOMPARE(raw.size(), static_cast<qsizetype>(256));
         // Tile 3: chars { 3, 67, 131, 195 }
         QCOMPARE(static_cast<uint8_t>(raw.at(12)), static_cast<uint8_t>(3U));
@@ -1580,7 +1554,7 @@ void TestStateExport::testExportFeatureTilesAndFilenameSuffix()
 
         const QString rawBase = tempDir.filePath(QStringLiteral("arb.raw"));
         QVERIFY(arbState.exportRaw(rawBase, props).isOk());
-        const QByteArray rawTiles = readWholeFile(tempDir.filePath(QStringLiteral("arb-tiles.raw")));
+        const QByteArray rawTiles = ReadWholeFile(tempDir.filePath(QStringLiteral("arb-tiles.raw")));
         QCOMPARE(rawTiles.size(), static_cast<qsizetype>(1200));
         QByteArray expectedRawTiles(1200, '\0');
         for (int i = 0; i < 1200; ++i) {
@@ -1590,40 +1564,25 @@ void TestStateExport::testExportFeatureTilesAndFilenameSuffix()
 
         const QString prgBase = tempDir.filePath(QStringLiteral("arb.prg"));
         QVERIFY(arbState.exportPRG(prgBase, props).isOk());
-        const QByteArray prgTiles = readWholeFile(tempDir.filePath(QStringLiteral("arb-tiles.prg")));
+        const QByteArray prgTiles = ReadWholeFile(tempDir.filePath(QStringLiteral("arb-tiles.prg")));
         QCOMPARE(prgTiles.size(), static_cast<qsizetype>(1202));
         QCOMPARE(static_cast<uint8_t>(prgTiles.at(0)), static_cast<uint8_t>(0x00U));
         QCOMPARE(static_cast<uint8_t>(prgTiles.at(1)), static_cast<uint8_t>(0x48U));
 
         const QString asmBase = tempDir.filePath(QStringLiteral("arb.s"));
         QVERIFY(arbState.exportAsm(asmBase, props).isOk());
-        const QString asmTiles = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("arb-tiles.s"))));
+        const QString asmTiles = QString::fromUtf8(ReadWholeFile(tempDir.filePath(QStringLiteral("arb-tiles.s"))));
         QVERIFY(asmTiles.contains(QStringLiteral("tiles:\n")));
         QVERIFY(asmTiles.contains(QStringLiteral("TILES_COUNT = 1200\n")));
 
         const QString cBase = tempDir.filePath(QStringLiteral("arb.c"));
         QVERIFY(arbState.exportC(cBase, props).isOk());
         const QString cTilesPath = tempDir.filePath(QStringLiteral("arb-tiles.c"));
-        const QString cTiles = QString::fromUtf8(readWholeFile(cTilesPath));
+        const QString cTiles = QString::fromUtf8(ReadWholeFile(cTilesPath));
         QVERIFY(cTiles.contains(QStringLiteral("#define TILES_COUNT 1200\n")));
         QVERIFY(cTiles.contains(QStringLiteral("const uint8_t tiles[1200] = {")));
 
-        const QString cCompiler = findC17Compiler();
-        if (!cCompiler.isEmpty()) {
-            QProcess proc;
-            proc.start(
-                cCompiler,
-                { QStringLiteral("-std=c17"),
-                    QStringLiteral("-Wall"),
-                    QStringLiteral("-Wextra"),
-                    QStringLiteral("-Wpedantic"),
-                    QStringLiteral("-Werror"),
-                    QStringLiteral("-xc"),
-                    QStringLiteral("-fsyntax-only"),
-                    cTilesPath });
-            QVERIFY(proc.waitForFinished(10000));
-            QCOMPARE(proc.exitCode(), 0);
-        }
+        VerifyC17SyntaxWithHostCompiler(FindC17Compiler(), cTilesPath);
     }
 }
 
@@ -1641,15 +1600,15 @@ void TestStateExport::testMapExportWidthAuto8BitAnd16BitLe()
         props.mapWidth = State::MapExportWidth::kAuto;
 
         QVERIFY(state256.exportRaw(tempDir.filePath(QStringLiteral("m256.raw")), props).isOk());
-        QCOMPARE(readWholeFile(tempDir.filePath(QStringLiteral("m256-map.raw"))), QByteArray::fromHex("0102ff"));
+        QCOMPARE(ReadWholeFile(tempDir.filePath(QStringLiteral("m256-map.raw"))), QByteArray::fromHex("0102ff"));
 
         QVERIFY(state256.exportAsm(tempDir.filePath(QStringLiteral("m256.s")), props).isOk());
-        const QString asm256 = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("m256-map.s"))));
+        const QString asm256 = QString::fromUtf8(ReadWholeFile(tempDir.filePath(QStringLiteral("m256-map.s"))));
         QVERIFY(asm256.contains(QStringLiteral(".byte ")));
         QVERIFY(!asm256.contains(QStringLiteral(".word ")));
 
         QVERIFY(state256.exportC(tempDir.filePath(QStringLiteral("m256.c")), props).isOk());
-        const QString c256 = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("m256-map.c"))));
+        const QString c256 = QString::fromUtf8(ReadWholeFile(tempDir.filePath(QStringLiteral("m256-map.c"))));
         QVERIFY(c256.contains(QStringLiteral("const uint8_t map[3] = {")));
     }
 
@@ -1666,61 +1625,46 @@ void TestStateExport::testMapExportWidthAuto8BitAnd16BitLe()
 
         QVERIFY(state1024.exportRaw(tempDir.filePath(QStringLiteral("m1024.raw")), props).isOk());
         QCOMPARE(
-            readWholeFile(tempDir.filePath(QStringLiteral("m1024-map.raw"))),
+            ReadWholeFile(tempDir.filePath(QStringLiteral("m1024-map.raw"))),
             QByteArray::fromHex("01002b01ff03"));
 
         QVERIFY(state1024.exportPRG(tempDir.filePath(QStringLiteral("m1024.prg")), props).isOk());
         QCOMPARE(
-            readWholeFile(tempDir.filePath(QStringLiteral("m1024-map.prg"))),
+            ReadWholeFile(tempDir.filePath(QStringLiteral("m1024-map.prg"))),
             QByteArray::fromHex("004201002b01ff03"));
 
         QVERIFY(state1024.exportAsm(tempDir.filePath(QStringLiteral("m1024.s")), props).isOk());
-        const QString asm1024 = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("m1024-map.s"))));
+        const QString asm1024 = QString::fromUtf8(ReadWholeFile(tempDir.filePath(QStringLiteral("m1024-map.s"))));
         QVERIFY(asm1024.contains(QStringLiteral(".word $0001,$012b,$03ff")));
         QVERIFY(asm1024.contains(QStringLiteral("MAP_COUNT = 3\n")));
 
         const QString c1024Path = tempDir.filePath(QStringLiteral("m1024-map.c"));
         QVERIFY(state1024.exportC(tempDir.filePath(QStringLiteral("m1024.c")), props).isOk());
-        const QString c1024 = QString::fromUtf8(readWholeFile(c1024Path));
+        const QString c1024 = QString::fromUtf8(ReadWholeFile(c1024Path));
         QVERIFY(c1024.contains(QStringLiteral("#define MAP_COUNT 3\n")));
         QVERIFY(c1024.contains(QStringLiteral("const uint16_t map[3] = {")));
         QVERIFY(c1024.contains(QStringLiteral("0x0001, 0x012b, 0x03ff")));
 
-        const QString cCompiler = findC17Compiler();
-        if (!cCompiler.isEmpty()) {
-            QProcess proc;
-            proc.start(
-                cCompiler,
-                { QStringLiteral("-std=c17"),
-                    QStringLiteral("-Wall"),
-                    QStringLiteral("-Wextra"),
-                    QStringLiteral("-Wpedantic"),
-                    QStringLiteral("-Werror"),
-                    QStringLiteral("-xc"),
-                    QStringLiteral("-fsyntax-only"),
-                    c1024Path });
-            QVERIFY(proc.waitForFinished(10000));
-            QCOMPARE(proc.exitCode(), 0);
-        }
+        VerifyC17SyntaxWithHostCompiler(FindC17Compiler(), c1024Path);
 
         // Verify 8 words/line wrapping on a 10-cell map.
         QVERIFY(state1024.replaceMap(QSize(10, 1), State::MapBuffer { 0U, 1U, 2U, 3U, 4U, 5U, 6U, 7U, 8U, 9U }));
         QVERIFY(state1024.exportAsm(tempDir.filePath(QStringLiteral("wrap10.s")), props).isOk());
-        const QString asmWrap = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("wrap10-map.s"))));
+        const QString asmWrap = QString::fromUtf8(ReadWholeFile(tempDir.filePath(QStringLiteral("wrap10-map.s"))));
         QCOMPARE(asmWrap.count(QStringLiteral(".word ")), 2);
 
         // Explicit k8Bit override emits 1 byte per cell (& 0xFFU) even on > 256 tiles.
         QVERIFY(state1024.replaceMap(QSize(3, 1), State::MapBuffer { 0x0001U, 0x012BU, 0x03FFU }));
         props.mapWidth = State::MapExportWidth::k8Bit;
         QVERIFY(state1024.exportRaw(tempDir.filePath(QStringLiteral("force8.raw")), props).isOk());
-        QCOMPARE(readWholeFile(tempDir.filePath(QStringLiteral("force8-map.raw"))), QByteArray::fromHex("012bff"));
+        QCOMPARE(ReadWholeFile(tempDir.filePath(QStringLiteral("force8-map.raw"))), QByteArray::fromHex("012bff"));
 
         // Explicit k16Bit override emits 16-bit LE even on <= 256 tiles.
         State stateSmall;
         QVERIFY(stateSmall.replaceMap(QSize(2, 1), State::MapBuffer { 5U, 10U }));
         props.mapWidth = State::MapExportWidth::k16Bit;
         QVERIFY(stateSmall.exportRaw(tempDir.filePath(QStringLiteral("force16.raw")), props).isOk());
-        QCOMPARE(readWholeFile(tempDir.filePath(QStringLiteral("force16-map.raw"))), QByteArray::fromHex("05000a00"));
+        QCOMPARE(ReadWholeFile(tempDir.filePath(QStringLiteral("force16-map.raw"))), QByteArray::fromHex("05000a00"));
     }
 }
 
@@ -1789,7 +1733,7 @@ void TestStateExport::testSaveVChar64V6BitmapRoundTripAndV5BackwardsCompat()
         const QString v5Path = tempDir.filePath(QStringLiteral("compat_v5.vchar64proj"));
         const auto saveRes = StateExport::saveVChar64(textState, v5Path);
         QVERIFY(saveRes.isOk());
-        const QByteArray raw = readWholeFile(v5Path);
+        const QByteArray raw = ReadWholeFile(v5Path);
         QVERIFY(raw.size() >= static_cast<qsizetype>(sizeof(StateImport::VChar64Header) + sizeof(StateImport::VChar64V5ExtHeader)));
         StateImport::VChar64Header hdr { };
         StateImport::VChar64V5ExtHeader ext { };
@@ -1834,7 +1778,7 @@ void TestStateExport::testSaveVChar64V6BitmapRoundTripAndV5BackwardsCompat()
         const QString v6Path = tempDir.filePath(QStringLiteral("bitmap_hr_v6.vchar64proj"));
         const auto saveRes = StateExport::saveVChar64(src, v6Path);
         QVERIFY2(saveRes.isOk(), qPrintable(saveRes.isOk() ? QString() : saveRes.error().detail));
-        const QByteArray raw = readWholeFile(v6Path);
+        const QByteArray raw = ReadWholeFile(v6Path);
         QCOMPARE(static_cast<qint64>(raw.size()), saveRes.value());
         QCOMPARE(static_cast<uint8_t>(raw[5]), uint8_t { 6U });
 
@@ -1951,19 +1895,19 @@ void TestStateExport::testBitmapExportsCharset16BitTilesAndScreenColorsRawPrgAsm
 
     const QString rawBase = tempDir.filePath(QStringLiteral("bm.bin"));
     QVERIFY(state.exportRaw(rawBase, ep).isOk());
-    QCOMPARE(readWholeFile(tempDir.filePath(QStringLiteral("bm-charset.bin"))).size(), 2400);
-    const QByteArray rawTiles = readWholeFile(tempDir.filePath(QStringLiteral("bm-tiles.bin")));
+    QCOMPARE(ReadWholeFile(tempDir.filePath(QStringLiteral("bm-charset.bin"))).size(), 2400);
+    const QByteArray rawTiles = ReadWholeFile(tempDir.filePath(QStringLiteral("bm-tiles.bin")));
     QCOMPARE(rawTiles.size(), 4);
     QCOMPARE(qFromLittleEndian<quint16>(reinterpret_cast<const uchar*>(rawTiles.constData())), quint16 { 299U });
     QCOMPARE(qFromLittleEndian<quint16>(reinterpret_cast<const uchar*>(rawTiles.constData() + 2)), quint16 { 256U });
-    const QByteArray rawScr = readWholeFile(tempDir.filePath(QStringLiteral("bm-screen-colors.bin")));
+    const QByteArray rawScr = ReadWholeFile(tempDir.filePath(QStringLiteral("bm-screen-colors.bin")));
     QCOMPARE(rawScr, QByteArray("\x21\x43", 2));
 
     // PER_CHAR multi-map: PRG / ASM / C emit -screen-colors01..02 with load address $4C00.
     state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
     const QString prgBase = tempDir.filePath(QStringLiteral("bm.prg"));
     QVERIFY(state.exportPRG(prgBase, ep).isOk());
-    const QByteArray prgScr2 = readWholeFile(tempDir.filePath(QStringLiteral("bm-screen-colors02.prg")));
+    const QByteArray prgScr2 = ReadWholeFile(tempDir.filePath(QStringLiteral("bm-screen-colors02.prg")));
     QCOMPARE(prgScr2.size(), 4);
     QCOMPARE(qFromLittleEndian<quint16>(reinterpret_cast<const uchar*>(prgScr2.constData())), quint16 { 0x4C00U });
     QCOMPARE(static_cast<uint8_t>(prgScr2[2]), uint8_t { 0xA9U });
@@ -1971,18 +1915,18 @@ void TestStateExport::testBitmapExportsCharset16BitTilesAndScreenColorsRawPrgAsm
 
     const QString asmBase = tempDir.filePath(QStringLiteral("bm.s"));
     QVERIFY(state.exportAsm(asmBase, ep).isOk());
-    const QString asmTiles = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("bm-tiles.s"))));
+    const QString asmTiles = QString::fromUtf8(ReadWholeFile(tempDir.filePath(QStringLiteral("bm-tiles.s"))));
     QVERIFY(asmTiles.contains(QStringLiteral(".word $012b,$0100")));
-    const QString asmScr1 = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("bm-screen-colors01.s"))));
+    const QString asmScr1 = QString::fromUtf8(ReadWholeFile(tempDir.filePath(QStringLiteral("bm-screen-colors01.s"))));
     QVERIFY(asmScr1.contains(QStringLiteral("screen_colors01:")));
     QVERIFY(asmScr1.contains(QStringLiteral(".byte $65,$87")));
 
     const QString cBase = tempDir.filePath(QStringLiteral("bm.c"));
     QVERIFY(state.exportC(cBase, ep).isOk());
-    const QString cTiles = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("bm-tiles.c"))));
+    const QString cTiles = QString::fromUtf8(ReadWholeFile(tempDir.filePath(QStringLiteral("bm-tiles.c"))));
     QVERIFY(cTiles.contains(QStringLiteral("const uint16_t tiles[2]")));
     QVERIFY(cTiles.contains(QStringLiteral("0x012b")));
-    const QString cScr2 = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("bm-screen-colors02.c"))));
+    const QString cScr2 = QString::fromUtf8(ReadWholeFile(tempDir.filePath(QStringLiteral("bm-screen-colors02.c"))));
     QVERIFY(cScr2.contains(QStringLiteral("const uint8_t screen_colors02[2]")));
     QVERIFY(cScr2.contains(QStringLiteral("0xa9, 0xcb")));
 
@@ -2004,7 +1948,7 @@ void TestStateExport::testSaveVChar64V6MapNamesChunkRoundTripAndUnknownChunkSkip
     unnamed.mapAdd();
     const QString v5Path = tempDir.filePath(QStringLiteral("unnamed.vchar64proj"));
     QVERIFY(StateExport::saveVChar64(unnamed, v5Path).isOk());
-    const QByteArray v5Bytes = readWholeFile(v5Path);
+    const QByteArray v5Bytes = ReadWholeFile(v5Path);
     QCOMPARE(static_cast<uint8_t>(v5Bytes[5]), uint8_t { 5U });
 
     // Named multi-map project emits v6 with kV6FlagHasMetadataChunks and MNAM chunk.
@@ -2016,7 +1960,7 @@ void TestStateExport::testSaveVChar64V6MapNamesChunkRoundTripAndUnknownChunkSkip
     const QString v6Path = tempDir.filePath(QStringLiteral("named.vchar64proj"));
     const auto saveRes = StateExport::saveVChar64(named, v6Path);
     QVERIFY(saveRes.isOk());
-    const QByteArray v6Bytes = readWholeFile(v6Path);
+    const QByteArray v6Bytes = ReadWholeFile(v6Path);
     QCOMPARE(static_cast<qint64>(v6Bytes.size()), saveRes.value());
     QCOMPARE(static_cast<uint8_t>(v6Bytes[5]), uint8_t { 6U });
     QCOMPARE(
@@ -2108,7 +2052,7 @@ void TestStateExport::test32x32ArbitraryV6SaveAndTilesExportRawAsmC()
         const QString projPath = tempDir.filePath(QStringLiteral("huge32.vchar64proj"));
         const auto saveRes = StateExport::saveVChar64(state, projPath);
         QVERIFY2(saveRes.isOk(), qPrintable(saveRes.isOk() ? QString() : saveRes.error().detail));
-        const QByteArray projBytes = readWholeFile(projPath);
+        const QByteArray projBytes = ReadWholeFile(projPath);
         QCOMPARE(static_cast<uint8_t>(projBytes[5]), uint8_t { 6U });
 
         State reloaded;
@@ -2120,11 +2064,11 @@ void TestStateExport::test32x32ArbitraryV6SaveAndTilesExportRawAsmC()
 
         // (2) RAW export: 4,096 16-bit LE words = 8,192 bytes.
         QVERIFY(state.exportRaw(tempDir.filePath(QStringLiteral("huge.bin")), ep).isOk());
-        QCOMPARE(readWholeFile(tempDir.filePath(QStringLiteral("huge-charset.bin"))).size(), 8192);
-        QCOMPARE(readWholeFile(tempDir.filePath(QStringLiteral("huge-map.bin"))).size(), 4);
+        QCOMPARE(ReadWholeFile(tempDir.filePath(QStringLiteral("huge-charset.bin"))).size(), 8192);
+        QCOMPARE(ReadWholeFile(tempDir.filePath(QStringLiteral("huge-map.bin"))).size(), 4);
         QVERIFY(QFileInfo::exists(tempDir.filePath(QStringLiteral("huge-screen-colors.bin"))));
 
-        const QByteArray rawTiles = readWholeFile(tempDir.filePath(QStringLiteral("huge-tiles.bin")));
+        const QByteArray rawTiles = ReadWholeFile(tempDir.filePath(QStringLiteral("huge-tiles.bin")));
         QCOMPARE(rawTiles.size(), 8192);
         auto readWordAt = [&rawTiles](size_t index) {
             return qFromLittleEndian<quint16>(
@@ -2138,7 +2082,7 @@ void TestStateExport::test32x32ArbitraryV6SaveAndTilesExportRawAsmC()
 
         // (3) PRG export: 2-byte LE load address ($4800) + 8,192 bytes = 8,194 bytes.
         QVERIFY(state.exportPRG(tempDir.filePath(QStringLiteral("huge.prg")), ep).isOk());
-        const QByteArray prgTiles = readWholeFile(tempDir.filePath(QStringLiteral("huge-tiles.prg")));
+        const QByteArray prgTiles = ReadWholeFile(tempDir.filePath(QStringLiteral("huge-tiles.prg")));
         QCOMPARE(prgTiles.size(), 8194);
         QCOMPARE(
             qFromLittleEndian<quint16>(reinterpret_cast<const uchar*>(prgTiles.constData())),
@@ -2147,7 +2091,7 @@ void TestStateExport::test32x32ArbitraryV6SaveAndTilesExportRawAsmC()
 
         // (4) ASM export: `.word` entries contain the corner 16-bit indices.
         QVERIFY(state.exportAsm(tempDir.filePath(QStringLiteral("huge.s")), ep).isOk());
-        const QString asmTiles = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("huge-tiles.s"))));
+        const QString asmTiles = QString::fromUtf8(ReadWholeFile(tempDir.filePath(QStringLiteral("huge-tiles.s"))));
         QVERIFY(asmTiles.contains(QStringLiteral(".word")));
         QVERIFY(asmTiles.contains(QStringLiteral("$0101")));
         QVERIFY(asmTiles.contains(QStringLiteral("$0222")));
@@ -2158,27 +2102,12 @@ void TestStateExport::test32x32ArbitraryV6SaveAndTilesExportRawAsmC()
         // (5) C export: valid C17 `const uint16_t tiles[4096]`, syntax-checked via host compiler.
         QVERIFY(state.exportC(tempDir.filePath(QStringLiteral("huge.c")), ep).isOk());
         const QString cTilesPath = tempDir.filePath(QStringLiteral("huge-tiles.c"));
-        const QString cTiles = QString::fromUtf8(readWholeFile(cTilesPath));
+        const QString cTiles = QString::fromUtf8(ReadWholeFile(cTilesPath));
         QVERIFY(cTiles.contains(QStringLiteral("const uint16_t tiles[4096]")));
         QVERIFY(cTiles.contains(QStringLiteral("0x0101")));
         QVERIFY(cTiles.contains(QStringLiteral("0x03ff")));
 
-        const QString cCompiler = findC17Compiler();
-        if (!cCompiler.isEmpty()) {
-            QProcess proc;
-            proc.start(
-                cCompiler,
-                { QStringLiteral("-std=c17"),
-                    QStringLiteral("-Wall"),
-                    QStringLiteral("-Wextra"),
-                    QStringLiteral("-Wpedantic"),
-                    QStringLiteral("-Werror"),
-                    QStringLiteral("-xc"),
-                    QStringLiteral("-fsyntax-only"),
-                    cTilesPath });
-            QVERIFY(proc.waitForFinished(10000));
-            QCOMPARE(proc.exitCode(), 0);
-        }
+        VerifyC17SyntaxWithHostCompiler(FindC17Compiler(), cTilesPath);
     }
 
     // 2. 32x32 Arbitrary Text Hi-Res (2 tiles, 256 chars -> 8-bit `-tiles.bin` of 2,048 bytes).
@@ -2201,7 +2130,7 @@ void TestStateExport::test32x32ArbitraryV6SaveAndTilesExportRawAsmC()
         State::ExportProperties ep = textState.exportProperties();
         ep.features = static_cast<uint16_t>(State::EXPORT_FEATURE_TILES);
         QVERIFY(textState.exportRaw(tempDir.filePath(QStringLiteral("text32.bin")), ep).isOk());
-        const QByteArray rawTextTiles = readWholeFile(tempDir.filePath(QStringLiteral("text32-tiles.bin")));
+        const QByteArray rawTextTiles = ReadWholeFile(tempDir.filePath(QStringLiteral("text32-tiles.bin")));
         QCOMPARE(rawTextTiles.size(), 2048);
         QCOMPARE(static_cast<uint8_t>(rawTextTiles[0]), uint8_t { 0x41U });
         QCOMPARE(static_cast<uint8_t>(rawTextTiles[1023]), uint8_t { 0xFEU });
@@ -2222,7 +2151,7 @@ void TestStateExport::testSaveVChar64V6PerCharDefAndMetadataRoundTripAndV5Compat
         const QString v5Path = tempDir.filePath(QStringLiteral("plain_ecm_v5.vchar64proj"));
         const auto saveRes = StateExport::saveVChar64(plainState, v5Path);
         QVERIFY2(saveRes.isOk(), qPrintable(saveRes.isOk() ? QString() : saveRes.error().detail));
-        const QByteArray raw = readWholeFile(v5Path);
+        const QByteArray raw = ReadWholeFile(v5Path);
         QVERIFY(raw.size() >= static_cast<qsizetype>(sizeof(StateImport::VChar64Header) + sizeof(StateImport::VChar64V5ExtHeader)));
         StateImport::VChar64Header hdr { };
         std::memcpy(&hdr, raw.constData(), sizeof(hdr));
@@ -2272,7 +2201,7 @@ void TestStateExport::testSaveVChar64V6PerCharDefAndMetadataRoundTripAndV5Compat
         const QString v6Path = tempDir.filePath(QStringLiteral("full_meta_v6.vchar64proj"));
         const auto saveRes = StateExport::saveVChar64(src, v6Path);
         QVERIFY2(saveRes.isOk(), qPrintable(saveRes.isOk() ? QString() : saveRes.error().detail));
-        const QByteArray raw = readWholeFile(v6Path);
+        const QByteArray raw = ReadWholeFile(v6Path);
         QCOMPARE(static_cast<qint64>(raw.size()), saveRes.value());
 
         State dst;
@@ -2382,10 +2311,10 @@ void TestStateExport::testExportPerCharDefColorsMaterialsTileTagsAndNamedTileCom
         // Export unnamed RAW & PRG first to compare against named RAW & PRG below.
         const QString rawUnnamedBase = tempDir.filePath(QStringLiteral("ecm_unnamed.bin"));
         QVERIFY(ecm.exportRaw(rawUnnamedBase, ep).isOk());
-        const QByteArray rawColors = readWholeFile(tempDir.filePath(QStringLiteral("ecm_unnamed-colors.bin")));
-        const QByteArray rawMaterials = readWholeFile(tempDir.filePath(QStringLiteral("ecm_unnamed-materials.bin")));
-        const QByteArray rawTags = readWholeFile(tempDir.filePath(QStringLiteral("ecm_unnamed-tile-tags.bin")));
-        const QByteArray rawTilesUnnamed = readWholeFile(tempDir.filePath(QStringLiteral("ecm_unnamed-tiles.bin")));
+        const QByteArray rawColors = ReadWholeFile(tempDir.filePath(QStringLiteral("ecm_unnamed-colors.bin")));
+        const QByteArray rawMaterials = ReadWholeFile(tempDir.filePath(QStringLiteral("ecm_unnamed-materials.bin")));
+        const QByteArray rawTags = ReadWholeFile(tempDir.filePath(QStringLiteral("ecm_unnamed-tile-tags.bin")));
+        const QByteArray rawTilesUnnamed = ReadWholeFile(tempDir.filePath(QStringLiteral("ecm_unnamed-tiles.bin")));
 
         QCOMPARE(rawColors.size(), 256);
         QCOMPARE(static_cast<uint8_t>(rawColors[0x00]), uint8_t { 3U });
@@ -2400,9 +2329,9 @@ void TestStateExport::testExportPerCharDefColorsMaterialsTileTagsAndNamedTileCom
 
         const QString prgUnnamedBase = tempDir.filePath(QStringLiteral("ecm_unnamed.prg"));
         QVERIFY(ecm.exportPRG(prgUnnamedBase, ep).isOk());
-        const QByteArray prgMaterials = readWholeFile(tempDir.filePath(QStringLiteral("ecm_unnamed-materials.prg")));
-        const QByteArray prgTags = readWholeFile(tempDir.filePath(QStringLiteral("ecm_unnamed-tile-tags.prg")));
-        const QByteArray prgTilesUnnamed = readWholeFile(tempDir.filePath(QStringLiteral("ecm_unnamed-tiles.prg")));
+        const QByteArray prgMaterials = ReadWholeFile(tempDir.filePath(QStringLiteral("ecm_unnamed-materials.prg")));
+        const QByteArray prgTags = ReadWholeFile(tempDir.filePath(QStringLiteral("ecm_unnamed-tile-tags.prg")));
+        const QByteArray prgTilesUnnamed = ReadWholeFile(tempDir.filePath(QStringLiteral("ecm_unnamed-tiles.prg")));
         QCOMPARE(prgMaterials.size(), 2 + 256);
         QCOMPARE(qFromLittleEndian<quint16>(reinterpret_cast<const uchar*>(prgMaterials.constData())), quint16 { 0x5420U });
         QCOMPARE(static_cast<uint8_t>(prgMaterials[2 + 0xC3]), uint8_t { 11U });
@@ -2417,17 +2346,17 @@ void TestStateExport::testExportPerCharDefColorsMaterialsTileTagsAndNamedTileCom
 
         const QString rawNamedBase = tempDir.filePath(QStringLiteral("ecm_named.bin"));
         QVERIFY(ecm.exportRaw(rawNamedBase, ep).isOk());
-        QCOMPARE(readWholeFile(tempDir.filePath(QStringLiteral("ecm_named-tiles.bin"))), rawTilesUnnamed);
+        QCOMPARE(ReadWholeFile(tempDir.filePath(QStringLiteral("ecm_named-tiles.bin"))), rawTilesUnnamed);
 
         const QString prgNamedBase = tempDir.filePath(QStringLiteral("ecm_named.prg"));
         QVERIFY(ecm.exportPRG(prgNamedBase, ep).isOk());
-        QCOMPARE(readWholeFile(tempDir.filePath(QStringLiteral("ecm_named-tiles.prg"))), prgTilesUnnamed);
+        QCOMPARE(ReadWholeFile(tempDir.filePath(QStringLiteral("ecm_named-tiles.prg"))), prgTilesUnnamed);
 
         const QString asmBase = tempDir.filePath(QStringLiteral("ecm_named.asm"));
         QVERIFY(ecm.exportAsm(asmBase, ep).isOk());
-        const QString asmMaterials = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("ecm_named-materials.asm"))));
-        const QString asmTags = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("ecm_named-tile-tags.asm"))));
-        const QString asmTiles = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("ecm_named-tiles.asm"))));
+        const QString asmMaterials = QString::fromUtf8(ReadWholeFile(tempDir.filePath(QStringLiteral("ecm_named-materials.asm"))));
+        const QString asmTags = QString::fromUtf8(ReadWholeFile(tempDir.filePath(QStringLiteral("ecm_named-tile-tags.asm"))));
+        const QString asmTiles = QString::fromUtf8(ReadWholeFile(tempDir.filePath(QStringLiteral("ecm_named-tiles.asm"))));
         QVERIFY(asmMaterials.contains(QStringLiteral("MATERIALS_COUNT = 256")));
         QVERIFY(asmTags.contains(QStringLiteral("TILE_TAGS_COUNT = 3")));
         QVERIFY(asmTiles.contains(QStringLiteral("; Tile 0: Cactus\n")));
@@ -2437,10 +2366,10 @@ void TestStateExport::testExportPerCharDefColorsMaterialsTileTagsAndNamedTileCom
 
         const QString cBase = tempDir.filePath(QStringLiteral("ecm_named.c"));
         QVERIFY(ecm.exportC(cBase, ep).isOk());
-        const QString cMaterials = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("ecm_named-materials.c"))));
-        const QString cTags = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("ecm_named-tile-tags.c"))));
+        const QString cMaterials = QString::fromUtf8(ReadWholeFile(tempDir.filePath(QStringLiteral("ecm_named-materials.c"))));
+        const QString cTags = QString::fromUtf8(ReadWholeFile(tempDir.filePath(QStringLiteral("ecm_named-tile-tags.c"))));
         const QString cTilesPath = tempDir.filePath(QStringLiteral("ecm_named-tiles.c"));
-        const QString cTiles = QString::fromUtf8(readWholeFile(cTilesPath));
+        const QString cTiles = QString::fromUtf8(ReadWholeFile(cTilesPath));
         QVERIFY(cMaterials.contains(QStringLiteral("const uint8_t materials[256] = {")));
         QVERIFY(cTags.contains(QStringLiteral("const uint8_t tile_tags[3] = {")));
         QVERIFY(cTiles.contains(QStringLiteral("/* Tile 0: Cactus */\n")));
@@ -2448,21 +2377,7 @@ void TestStateExport::testExportPerCharDefColorsMaterialsTileTagsAndNamedTileCom
         QVERIFY(cTiles.contains(QStringLiteral("/* Tile 2: Foo_Bar_Baz */\n")));
         QVERIFY(!cTiles.contains(QStringLiteral("Foo*/")));
 
-        if (!QStandardPaths::findExecutable(QStringLiteral("cc")).isEmpty()) {
-            QProcess proc;
-            proc.start(
-                QStringLiteral("cc"),
-                { QStringLiteral("-std=c17"),
-                    QStringLiteral("-Wall"),
-                    QStringLiteral("-Wextra"),
-                    QStringLiteral("-Wpedantic"),
-                    QStringLiteral("-Werror"),
-                    QStringLiteral("-xc"),
-                    QStringLiteral("-fsyntax-only"),
-                    cTilesPath });
-            QVERIFY(proc.waitForFinished(10000));
-            QCOMPARE(proc.exitCode(), 0);
-        }
+        VerifyC17SyntaxWithHostCompiler(FindC17Compiler(), cTilesPath);
     }
 
     // 2. Bitmap_MC + PER_CHAR_DEF: `-screen-colors` exports activeCharCount() bytes of _charScreenColors.
@@ -2487,7 +2402,7 @@ void TestStateExport::testExportPerCharDefColorsMaterialsTileTagsAndNamedTileCom
         ep.features = static_cast<uint16_t>(State::EXPORT_FEATURE_SCREEN_COLORS);
         const QString bmpBase = tempDir.filePath(QStringLiteral("bmp_perchar.bin"));
         QVERIFY(bmp.exportRaw(bmpBase, ep).isOk());
-        const QByteArray rawScr = readWholeFile(tempDir.filePath(QStringLiteral("bmp_perchar-screen-colors.bin")));
+        const QByteArray rawScr = ReadWholeFile(tempDir.filePath(QStringLiteral("bmp_perchar-screen-colors.bin")));
         QCOMPARE(rawScr.size(), 300);
         QCOMPARE(static_cast<uint8_t>(rawScr[0]), uint8_t { 0x24U });
         QCOMPARE(static_cast<uint8_t>(rawScr[299]), uint8_t { 0xD8U });

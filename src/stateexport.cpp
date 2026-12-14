@@ -29,6 +29,7 @@ limitations under the License.
 #include <cstring>
 #include <limits>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 #include <QByteArray>
@@ -38,6 +39,7 @@ limitations under the License.
 #include <QIODevice>
 #include <QImage>
 #include <QLatin1Char>
+#include <QLatin1String>
 #include <QSaveFile>
 #include <QSize>
 #include <QString>
@@ -522,185 +524,6 @@ template <typename ElementT>
     return vchar64::Result<qint64>::ok(static_cast<qint64>(total_bytes));
 }
 
-// Atomically writes 8-bit (.byte, 16 per line) or 16-bit (.word, 8 per line)
-// 6502 assembly data tables via QSaveFile.
-template <typename ElementT>
-[[nodiscard]] vchar64::Result<qint64> SaveAsmImpl(
-    const QString& filename,
-    const ElementT* buffer,
-    size_t element_count,
-    const QString& label,
-    const QString& format_tag,
-    const QString& null_error_message)
-{
-    static_assert(sizeof(ElementT) == 1U || sizeof(ElementT) == 2U);
-
-    if (buffer == nullptr && element_count > 0U) {
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::InvalidDimensions,
-            null_error_message);
-    }
-
-    QSaveFile save_file(filename);
-    if (!save_file.open(QIODevice::WriteOnly)) {
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::FileOpenFailed,
-            QStringLiteral("Failed to open '%1' for %2 export: %3")
-                .arg(filename, format_tag, save_file.errorString()));
-    }
-
-    const QString clean_label = label.isEmpty() ? QStringLiteral("vchar64_data") : label;
-    constexpr size_t kColumns = (sizeof(ElementT) == 1U) ? 16U : 8U;
-    constexpr int kHexDigits = (sizeof(ElementT) == 1U) ? 2 : 4;
-    constexpr const char* kDirective = (sizeof(ElementT) == 1U) ? ".byte " : ".word ";
-
-    QTextStream out(&save_file);
-    out << "; Exported using VChar64 v" << EffectiveAppVersion() << "\n";
-    out << "; Total bytes: " << (element_count * sizeof(ElementT)) << "\n";
-    out << clean_label << ":\n";
-
-    for (size_t offset = 0U; offset < element_count;) {
-        out << kDirective;
-        size_t col = 0U;
-        for (; col < kColumns && offset < element_count; ++col, ++offset) {
-            if (col != 0U) {
-                out << ",";
-            }
-            out << QStringLiteral("$%1").arg(buffer[offset], kHexDigits, 16, QLatin1Char('0'));
-        }
-        out << "\t; " << (offset - col) << "\n";
-    }
-    out << clean_label.toUpper() << "_COUNT = " << element_count << "\n";
-    out.flush();
-
-    if (out.status() != QTextStream::Ok || save_file.error() != QFileDevice::NoError) {
-        const QString error_message = save_file.errorString();
-        save_file.cancelWriting();
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::FileWriteFailed,
-            QStringLiteral("Stream error while writing %1 file '%2': %3")
-                .arg(format_tag, filename, error_message));
-    }
-
-    const qint64 bytes_written = save_file.pos();
-    if (!save_file.commit()) {
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::FileCommitFailed,
-            QStringLiteral("Failed to commit %1 file '%2': %3")
-                .arg(format_tag, filename, save_file.errorString()));
-    }
-
-    return vchar64::Result<qint64>::ok(bytes_written);
-}
-
-// Formats one flat ISO C17 array definition (`const uint8_t` or `const uint16_t`)
-// into `out`, returning the number of exported elements on success.
-template <typename ElementT>
-[[nodiscard]] vchar64::Result<qint64> SaveCSectionImpl(
-    QTextStream& out,
-    const ElementT* buffer,
-    size_t element_count,
-    const QString& raw_identifier,
-    const QString& empty_error_message,
-    const QString& stream_error_message)
-{
-    static_assert(sizeof(ElementT) == 1U || sizeof(ElementT) == 2U);
-
-    if (buffer == nullptr || element_count == 0U) {
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::InvalidDimensions,
-            empty_error_message);
-    }
-
-    const QString identifier = StateExport::sanitizeCIdentifier(raw_identifier);
-    const QString macro_prefix = identifier.toUpper();
-    constexpr size_t kColumns = (sizeof(ElementT) == 1U) ? 16U : 8U;
-    constexpr int kHexDigits = (sizeof(ElementT) == 1U) ? 2 : 4;
-    constexpr const char* kElementType = (sizeof(ElementT) == 1U) ? "uint8_t" : "uint16_t";
-
-    // Emit flat ISO C17 arrays without GNU/Clang `__attribute__` extensions so
-    // 6502 C compilers (cc65, oscar64, vbcc, clang-mos) compile directly.
-    out << "#define " << macro_prefix << "_COUNT " << element_count << "\n";
-    out << "const " << kElementType << " " << identifier << "[" << element_count << "] = {\n";
-
-    for (size_t i = 0U; i < element_count; ++i) {
-        if ((i % kColumns) == 0U) {
-            out << "    ";
-        }
-        out << QStringLiteral("0x%1").arg(buffer[i], kHexDigits, 16, QLatin1Char('0'));
-        if ((i + 1U) < element_count) {
-            out << (((i % kColumns) == (kColumns - 1U)) ? ",\n" : ", ");
-        } else {
-            out << "\n";
-        }
-    }
-    out << "};\n";
-    out.flush();
-
-    if (out.status() != QTextStream::Ok) {
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::FileWriteFailed,
-            stream_error_message);
-    }
-
-    return vchar64::Result<qint64>::ok(static_cast<qint64>(element_count));
-}
-
-// Atomically writes a standalone ISO C17 source file (`#include <stdint.h>` +
-// one flat `uint8_t` / `uint16_t` array) via QSaveFile.
-template <typename ElementT>
-[[nodiscard]] vchar64::Result<qint64> SaveCImpl(
-    const QString& filename,
-    const ElementT* buffer,
-    size_t element_count,
-    const QString& label,
-    const QString& format_tag,
-    const QString& empty_error_message,
-    const QString& stream_error_message)
-{
-    // Validate BEFORE opening QSaveFile so invalid inputs never touch the filesystem.
-    if (buffer == nullptr || element_count == 0U) {
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::InvalidDimensions,
-            empty_error_message);
-    }
-
-    QSaveFile save_file(filename);
-    if (!save_file.open(QIODevice::WriteOnly)) {
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::FileOpenFailed,
-            QStringLiteral("Failed to open '%1' for %2 export: %3")
-                .arg(filename, format_tag, save_file.errorString()));
-    }
-
-    QTextStream out(&save_file);
-    out << "// Exported using VChar64 v" << EffectiveAppVersion() << "\n";
-    out << "// Total bytes: " << (element_count * sizeof(ElementT)) << "\n";
-    out << "#include <stdint.h>\n\n";
-
-    const vchar64::Result<qint64> section_result = SaveCSectionImpl<ElementT>(
-        out, buffer, element_count, label, empty_error_message, stream_error_message);
-    if (!section_result.isOk() || save_file.error() != QFileDevice::NoError) {
-        const QString error_message = section_result.isOk()
-            ? save_file.errorString()
-            : section_result.error().detail;
-        save_file.cancelWriting();
-        return vchar64::Result<qint64>::err(
-            section_result.isOk() ? vchar64::ErrorCode::FileWriteFailed : section_result.error().code,
-            error_message);
-    }
-
-    const qint64 bytes_written = save_file.pos();
-    if (!save_file.commit()) {
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::FileCommitFailed,
-            QStringLiteral("Failed to commit %1 file '%2': %3")
-                .arg(format_tag, filename, save_file.errorString()));
-    }
-
-    return vchar64::Result<qint64>::ok(bytes_written);
-}
-
 // Sanitizes a tile name for single-line 6502 ASM or ISO C block comments.
 // Enforces printable ASCII (0x20..0x7E) and strips C comment delimiters
 // ("/*" and "*/") when is_c_comment is true so comments can never break out.
@@ -717,18 +540,19 @@ template <typename ElementT>
     return clean;
 }
 
-// Atomically writes 8-bit or 16-bit tile composition tables as 6502 assembly,
-// emitting a sanitized "; Tile N: Name" comment before each named tile.
+// Atomically writes 8-bit (.byte, 16 per line) or 16-bit (.word, 8 per line)
+// 6502 assembly data tables via QSaveFile. When `tile_names` is non-null,
+// groups rows by `tile_area` and emits `; Tile N: Name` comments before named tiles.
 template <typename ElementT>
-[[nodiscard]] vchar64::Result<qint64> SaveNamedTilesAsmImpl(
+[[nodiscard]] vchar64::Result<qint64> SaveAsmImpl(
     const QString& filename,
     const ElementT* buffer,
     size_t element_count,
-    size_t tile_area,
-    const std::vector<QString>& tile_names,
     const QString& label,
     const QString& format_tag,
-    const QString& null_error_message)
+    const QString& null_error_message,
+    size_t tile_area = 0U,
+    const std::vector<QString>* tile_names = nullptr)
 {
     static_assert(sizeof(ElementT) == 1U || sizeof(ElementT) == 2U);
 
@@ -737,7 +561,7 @@ template <typename ElementT>
             vchar64::ErrorCode::InvalidDimensions,
             null_error_message);
     }
-    if (tile_area == 0U) {
+    if (tile_names != nullptr && tile_area == 0U) {
         return vchar64::Result<qint64>::err(
             vchar64::ErrorCode::InvalidDimensions,
             QStringLiteral("Tile area must be >= 1 for named tile ASM export"));
@@ -751,7 +575,7 @@ template <typename ElementT>
                 .arg(filename, format_tag, save_file.errorString()));
     }
 
-    const QString clean_label = label.isEmpty() ? QStringLiteral("vchar64_data") : label;
+    const QString clean_label = StateExport::sanitizeCIdentifier(label);
     constexpr size_t kColumns = (sizeof(ElementT) == 1U) ? 16U : 8U;
     constexpr int kHexDigits = (sizeof(ElementT) == 1U) ? 2 : 4;
     constexpr const char* kDirective = (sizeof(ElementT) == 1U) ? ".byte " : ".word ";
@@ -761,19 +585,20 @@ template <typename ElementT>
     out << "; Total bytes: " << (element_count * sizeof(ElementT)) << "\n";
     out << clean_label << ":\n";
 
+    const size_t block_step = (tile_names != nullptr) ? tile_area : element_count;
     size_t tile_idx = 0U;
-    for (size_t tile_start = 0U; tile_start < element_count; tile_start += tile_area, ++tile_idx) {
-        const size_t tile_end = std::min(tile_start + tile_area, element_count);
-        if (tile_idx < tile_names.size()) {
-            const QString safe_name = SanitizeTileNameForComment(tile_names[tile_idx], false);
+    for (size_t block_start = 0U; block_start < element_count; block_start += block_step, ++tile_idx) {
+        const size_t block_end = std::min(block_start + block_step, element_count);
+        if (tile_names != nullptr && tile_idx < tile_names->size()) {
+            const QString safe_name = SanitizeTileNameForComment((*tile_names)[tile_idx], false);
             if (!safe_name.isEmpty()) {
                 out << "; Tile " << tile_idx << ": " << safe_name << "\n";
             }
         }
-        for (size_t offset = tile_start; offset < tile_end;) {
+        for (size_t offset = block_start; offset < block_end;) {
             out << kDirective;
             size_t col = 0U;
-            for (; col < kColumns && offset < tile_end; ++col, ++offset) {
+            for (; col < kColumns && offset < block_end; ++col, ++offset) {
                 if (col != 0U) {
                     out << ",";
                 }
@@ -805,22 +630,24 @@ template <typename ElementT>
     return vchar64::Result<qint64>::ok(bytes_written);
 }
 
-// Atomically writes 8-bit or 16-bit tile composition tables as ISO C17 arrays,
-// emitting a sanitized C block comment before each named tile.
+// Atomically writes a standalone ISO C17 source file (`#include <stdint.h>` +
+// one flat `uint8_t` / `uint16_t` array) via QSaveFile. When `tile_names` is
+// non-null, groups rows by `tile_area` and emits sanitized C block comments.
 template <typename ElementT>
-[[nodiscard]] vchar64::Result<qint64> SaveNamedTilesCImpl(
+[[nodiscard]] vchar64::Result<qint64> SaveCImpl(
     const QString& filename,
     const ElementT* buffer,
     size_t element_count,
-    size_t tile_area,
-    const std::vector<QString>& tile_names,
     const QString& label,
     const QString& format_tag,
-    const QString& empty_error_message)
+    const QString& empty_error_message,
+    size_t tile_area = 0U,
+    const std::vector<QString>* tile_names = nullptr)
 {
     static_assert(sizeof(ElementT) == 1U || sizeof(ElementT) == 2U);
 
-    if (buffer == nullptr || element_count == 0U || tile_area == 0U) {
+    // Validate BEFORE opening QSaveFile so invalid inputs never touch the filesystem.
+    if (buffer == nullptr || element_count == 0U || (tile_names != nullptr && tile_area == 0U)) {
         return vchar64::Result<qint64>::err(
             vchar64::ErrorCode::InvalidDimensions,
             empty_error_message);
@@ -844,21 +671,24 @@ template <typename ElementT>
     out << "// Exported using VChar64 v" << EffectiveAppVersion() << "\n";
     out << "// Total bytes: " << (element_count * sizeof(ElementT)) << "\n";
     out << "#include <stdint.h>\n\n";
+    // Emit flat ISO C17 arrays without GNU/Clang `__attribute__` extensions so
+    // 6502 C compilers (cc65, oscar64, vbcc, clang-mos) compile directly.
     out << "#define " << macro_prefix << "_COUNT " << element_count << "\n";
     out << "const " << kElementType << " " << identifier << "[" << element_count << "] = {\n";
 
+    const size_t block_step = (tile_names != nullptr) ? tile_area : element_count;
     size_t tile_idx = 0U;
-    for (size_t tile_start = 0U; tile_start < element_count; tile_start += tile_area, ++tile_idx) {
-        const size_t tile_end = std::min(tile_start + tile_area, element_count);
-        if (tile_idx < tile_names.size()) {
-            const QString safe_name = SanitizeTileNameForComment(tile_names[tile_idx], true);
+    for (size_t block_start = 0U; block_start < element_count; block_start += block_step, ++tile_idx) {
+        const size_t block_end = std::min(block_start + block_step, element_count);
+        if (tile_names != nullptr && tile_idx < tile_names->size()) {
+            const QString safe_name = SanitizeTileNameForComment((*tile_names)[tile_idx], true);
             if (!safe_name.isEmpty()) {
                 out << "    /* Tile " << tile_idx << ": " << safe_name << " */\n";
             }
         }
-        for (size_t offset = tile_start; offset < tile_end;) {
+        for (size_t offset = block_start; offset < block_end;) {
             out << "    ";
-            for (size_t col = 0U; col < kColumns && offset < tile_end; ++col, ++offset) {
+            for (size_t col = 0U; col < kColumns && offset < block_end; ++col, ++offset) {
                 if (col != 0U) {
                     out << ", ";
                 }
@@ -888,6 +718,127 @@ template <typename ElementT>
     }
 
     return vchar64::Result<qint64>::ok(bytes_written);
+}
+
+[[nodiscard]] vchar64::Result<void> ToVoidResult(const vchar64::Result<qint64>& byte_result)
+{
+    if (!byte_result.isOk()) {
+        return vchar64::Result<void>::err(byte_result.error().code, byte_result.error().detail);
+    }
+    return vchar64::Result<void>::ok();
+}
+
+// Returns the ASM/C identifier for `map_index`: `base_label` (e.g. "map" or
+// "char_colors") for single-map or current-map exports, or zero-padded
+// "<base_label>01".."<base_label>255" for multi-map exports.
+[[nodiscard]] QString MapExportLabel(int map_index, int map_count, QLatin1String base_label)
+{
+    if (map_count <= 1 || map_index < 0) {
+        return QString(base_label);
+    }
+    return QStringLiteral("%1%2").arg(base_label).arg(map_index + 1, 2, 10, QLatin1Char('0'));
+}
+
+// Dispatches an 8-bit asset section write to the appropriate StateExport writer for `format`.
+[[nodiscard]] vchar64::Result<void> WriteSection8(
+    State::ExportFormat format,
+    const QString& target_filename,
+    const uint8_t* data,
+    size_t size,
+    const QString& label,
+    uint16_t load_address)
+{
+    switch (format) {
+    case State::EXPORT_FORMAT_RAW:
+        return ToVoidResult(StateExport::saveRaw(target_filename, data, size));
+    case State::EXPORT_FORMAT_PRG:
+        return ToVoidResult(StateExport::savePRG(target_filename, data, size, load_address));
+    case State::EXPORT_FORMAT_ASM:
+        return ToVoidResult(StateExport::saveAsm(target_filename, data, size, label));
+    case State::EXPORT_FORMAT_C:
+        return ToVoidResult(StateExport::saveC(target_filename, data, size, label));
+    }
+    return vchar64::Result<void>::err(
+        vchar64::ErrorCode::InvalidExportFormat,
+        QStringLiteral("Unknown export format"));
+}
+
+// Dispatches a 16-bit asset section write to the appropriate StateExport writer for `format`.
+[[nodiscard]] vchar64::Result<void> WriteSection16(
+    State::ExportFormat format,
+    const QString& target_filename,
+    const uint16_t* data,
+    size_t count,
+    const QString& label,
+    uint16_t load_address)
+{
+    switch (format) {
+    case State::EXPORT_FORMAT_RAW:
+        return ToVoidResult(StateExport::saveRaw16(target_filename, data, count));
+    case State::EXPORT_FORMAT_PRG:
+        return ToVoidResult(StateExport::savePRG16(target_filename, data, count, load_address));
+    case State::EXPORT_FORMAT_ASM:
+        return ToVoidResult(StateExport::saveAsm16(target_filename, data, count, label));
+    case State::EXPORT_FORMAT_C:
+        return ToVoidResult(StateExport::saveC16(target_filename, data, count, label));
+    }
+    return vchar64::Result<void>::err(
+        vchar64::ErrorCode::InvalidExportFormat,
+        QStringLiteral("Unknown export format"));
+}
+
+// Exports either the active plane or every plane in `planes` for `format`.
+template <typename BufferT>
+[[nodiscard]] vchar64::Result<void> ExportMapBuffers(
+    State::ExportFormat format,
+    const QString& filename,
+    const State::ExportProperties& properties,
+    State::ExportFeature suffix,
+    QLatin1String base_label,
+    uint16_t load_address,
+    bool use_16bit,
+    const std::vector<BufferT>& planes,
+    const BufferT& active_plane)
+{
+    const auto export_single_plane = [&](
+                                         const QString& target_filename,
+                                         const BufferT& plane,
+                                         const QString& label) -> vchar64::Result<void> {
+        if constexpr (std::is_same_v<typename BufferT::value_type, uint16_t>) {
+            if (use_16bit) {
+                return WriteSection16(format, target_filename, plane.data(), plane.size(), label, load_address);
+            }
+            std::vector<uint8_t> narrow_bytes(plane.size(), 0U);
+            for (size_t i = 0U; i < plane.size(); ++i) {
+                narrow_bytes[i] = static_cast<uint8_t>(plane[i] & 0xFFU);
+            }
+            return WriteSection8(format, target_filename, narrow_bytes.data(), narrow_bytes.size(), label, load_address);
+        } else {
+            return WriteSection8(format, target_filename, plane.data(), plane.size(), label, load_address);
+        }
+    };
+
+    const int map_count = static_cast<int>(planes.size());
+    const bool current_only = (map_count <= 1)
+        || ((properties.features & State::EXPORT_FEATURE_CURRENT_MAP_ONLY) != 0U);
+    if (current_only) {
+        return export_single_plane(
+            State::filenameFixSuffix(filename, suffix),
+            active_plane,
+            QString(base_label));
+    }
+
+    for (int map_idx = 0; map_idx < map_count; ++map_idx) {
+        const BufferT& plane = planes[static_cast<size_t>(map_idx)];
+        const vchar64::Result<void> status = export_single_plane(
+            State::mapFilenameFixSuffix(filename, map_idx, map_count, suffix),
+            plane,
+            MapExportLabel(map_idx, map_count, base_label));
+        if (!status.isOk()) {
+            return status;
+        }
+    }
+    return vchar64::Result<void>::ok();
 }
 
 } // namespace
@@ -1340,15 +1291,15 @@ vchar64::Result<qint64> StateExport::saveTilesAsm(
     const std::vector<QString>& tile_names,
     const QString& label)
 {
-    return SaveNamedTilesAsmImpl<uint8_t>(
+    return SaveAsmImpl<uint8_t>(
         filename,
         buffer,
         buffer_size,
-        tile_area,
-        tile_names,
         label,
         QStringLiteral("ASM"),
-        QStringLiteral("Null buffer passed to saveTilesAsm"));
+        QStringLiteral("Null buffer passed to saveTilesAsm"),
+        tile_area,
+        &tile_names);
 }
 
 vchar64::Result<qint64> StateExport::saveTilesAsm16(
@@ -1359,15 +1310,15 @@ vchar64::Result<qint64> StateExport::saveTilesAsm16(
     const std::vector<QString>& tile_names,
     const QString& label)
 {
-    return SaveNamedTilesAsmImpl<uint16_t>(
+    return SaveAsmImpl<uint16_t>(
         filename,
         buffer,
         word_count,
-        tile_area,
-        tile_names,
         label,
         QStringLiteral("ASM16"),
-        QStringLiteral("Null buffer passed to saveTilesAsm16"));
+        QStringLiteral("Null buffer passed to saveTilesAsm16"),
+        tile_area,
+        &tile_names);
 }
 
 QString StateExport::sanitizeCIdentifier(const QString& raw_name)
@@ -1396,21 +1347,6 @@ QString StateExport::sanitizeCIdentifier(const QString& raw_name)
     return clean;
 }
 
-vchar64::Result<qint64> StateExport::saveCSection(
-    QTextStream& out,
-    const uint8_t* buffer,
-    size_t buffer_size,
-    const QString& raw_identifier)
-{
-    return SaveCSectionImpl<uint8_t>(
-        out,
-        buffer,
-        buffer_size,
-        raw_identifier,
-        QStringLiteral("Cannot export empty C byte array"),
-        QStringLiteral("Stream write failed while formatting C byte array"));
-}
-
 vchar64::Result<qint64> StateExport::saveC(
     const QString& filename,
     const uint8_t* buffer,
@@ -1423,23 +1359,7 @@ vchar64::Result<qint64> StateExport::saveC(
         buffer_size,
         label,
         QStringLiteral("C"),
-        QStringLiteral("Cannot export empty C byte array"),
-        QStringLiteral("Stream write failed while formatting C byte array"));
-}
-
-vchar64::Result<qint64> StateExport::saveCSection16(
-    QTextStream& out,
-    const uint16_t* buffer,
-    size_t word_count,
-    const QString& raw_identifier)
-{
-    return SaveCSectionImpl<uint16_t>(
-        out,
-        buffer,
-        word_count,
-        raw_identifier,
-        QStringLiteral("Cannot export empty C word array"),
-        QStringLiteral("Stream write failed while formatting C word array"));
+        QStringLiteral("Cannot export empty C byte array"));
 }
 
 vchar64::Result<qint64> StateExport::saveC16(
@@ -1454,8 +1374,7 @@ vchar64::Result<qint64> StateExport::saveC16(
         word_count,
         label,
         QStringLiteral("C16"),
-        QStringLiteral("Cannot export empty C word array"),
-        QStringLiteral("Stream write failed while formatting C word array"));
+        QStringLiteral("Cannot export empty C word array"));
 }
 
 vchar64::Result<qint64> StateExport::saveTilesC(
@@ -1466,15 +1385,15 @@ vchar64::Result<qint64> StateExport::saveTilesC(
     const std::vector<QString>& tile_names,
     const QString& label)
 {
-    return SaveNamedTilesCImpl<uint8_t>(
+    return SaveCImpl<uint8_t>(
         filename,
         buffer,
         buffer_size,
-        tile_area,
-        tile_names,
         label,
         QStringLiteral("C"),
-        QStringLiteral("Cannot export empty C byte array"));
+        QStringLiteral("Cannot export empty C byte array"),
+        tile_area,
+        &tile_names);
 }
 
 vchar64::Result<qint64> StateExport::saveTilesC16(
@@ -1485,15 +1404,15 @@ vchar64::Result<qint64> StateExport::saveTilesC16(
     const std::vector<QString>& tile_names,
     const QString& label)
 {
-    return SaveNamedTilesCImpl<uint16_t>(
+    return SaveCImpl<uint16_t>(
         filename,
         buffer,
         word_count,
-        tile_area,
-        tile_names,
         label,
         QStringLiteral("C16"),
-        QStringLiteral("Cannot export empty C word array"));
+        QStringLiteral("Cannot export empty C word array"),
+        tile_area,
+        &tile_names);
 }
 
 vchar64::Result<qint64> StateExport::savePNG(
@@ -1854,4 +1773,332 @@ vchar64::Result<qint64> StateExport::saveKerningC(
     }
 
     return vchar64::Result<qint64>::ok(bytes_written);
+}
+
+vchar64::Result<void> StateExport::exportProjectAssets(
+    State& state,
+    const QString& filename,
+    const State::ExportProperties& properties,
+    State::ExportFormat format)
+{
+    if ((properties.features & State::EXPORT_FEATURE_KERNING) != 0U
+        && !state.hasFontKerning()) {
+        return vchar64::Result<void>::err(
+            vchar64::ErrorCode::InvalidDimensions,
+            QStringLiteral("Cannot export kerning: document has no font kerning table"));
+    }
+
+    if ((properties.features & State::EXPORT_FEATURE_CHARSET) != 0U) {
+        const vchar64::Result<void> status = WriteSection8(
+            format,
+            State::filenameFixSuffix(filename, State::EXPORT_FEATURE_CHARSET),
+            state.charset().data(),
+            state.exportCharsetByteCount(properties),
+            QStringLiteral("charset"),
+            properties.addresses[0]);
+        if (!status.isOk()) {
+            return status;
+        }
+    }
+
+    if ((properties.features & State::EXPORT_FEATURE_MAP) != 0U) {
+        const bool use_16bit_map = (properties.mapWidth == State::MapExportWidth::k16Bit)
+            || (properties.mapWidth == State::MapExportWidth::kAuto && state.maxTiles() > 256);
+        const vchar64::Result<void> status = ExportMapBuffers(
+            format,
+            filename,
+            properties,
+            State::EXPORT_FEATURE_MAP,
+            QLatin1String("map"),
+            properties.addresses[1],
+            use_16bit_map,
+            state.maps(),
+            state.map());
+        if (!status.isOk()) {
+            return status;
+        }
+    }
+
+    if ((properties.features & State::EXPORT_FEATURE_COLORS) != 0U) {
+        vchar64::Result<void> status = vchar64::Result<void>::ok();
+        if (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
+            const size_t char_color_count = static_cast<size_t>(state.activeCharCount());
+            const State::CharColorsBuffer& char_colors = state.charColors();
+            std::vector<uint8_t> char_color_bytes(char_color_count, State::TILE_COLORS_DEFAULT);
+            const size_t copy_count = std::min(char_color_count, char_colors.size());
+            for (size_t i = 0U; i < copy_count; ++i) {
+                char_color_bytes[i] = static_cast<uint8_t>(char_colors[i] & 0x0FU);
+            }
+            status = WriteSection8(
+                format,
+                State::filenameFixSuffix(filename, State::EXPORT_FEATURE_COLORS),
+                char_color_bytes.data(),
+                char_color_bytes.size(),
+                QStringLiteral("colors"),
+                properties.addresses[2]);
+        } else {
+            status = WriteSection8(
+                format,
+                State::filenameFixSuffix(filename, State::EXPORT_FEATURE_COLORS),
+                state.tileColors().data(),
+                state.exportTileColorsByteCount(),
+                QStringLiteral("colors"),
+                properties.addresses[2]);
+        }
+        if (!status.isOk()) {
+            return status;
+        }
+    }
+
+    if ((properties.features & State::EXPORT_FEATURE_CHAR_COLORS) != 0U) {
+        const vchar64::Result<void> status = ExportMapBuffers(
+            format,
+            filename,
+            properties,
+            State::EXPORT_FEATURE_CHAR_COLORS,
+            QLatin1String("char_colors"),
+            properties.addresses[2],
+            false,
+            state.colorMaps(),
+            state.colorMap());
+        if (!status.isOk()) {
+            return status;
+        }
+    }
+
+    if ((properties.features & State::EXPORT_FEATURE_TILES) != 0U) {
+        const bool use_16bit_tiles = (state.activeCharCount() > 256);
+        std::vector<uint16_t> tiles_words;
+        if (state.isArbitraryTileLayout()) {
+            tiles_words = state.tileTable();
+        } else {
+            const State::TileProperties tile_props = state.tileProperties();
+            const int tile_width = std::max(1, tile_props.size.width());
+            const int tile_height = std::max(1, tile_props.size.height());
+            const int num_tiles = std::max(1, state.maxTiles());
+            const int active_chars = state.activeCharCount();
+            tiles_words.resize(
+                static_cast<size_t>(num_tiles) * static_cast<size_t>(tile_width) * static_cast<size_t>(tile_height),
+                uint16_t { 0U });
+            size_t dst_idx = 0U;
+            for (int tile_idx = 0; tile_idx < num_tiles; ++tile_idx) {
+                for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
+                    for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
+                        const int char_idx = state.getTileCharIndex(tile_idx, sub_x, sub_y);
+                        tiles_words[dst_idx++] = (char_idx >= 0 && char_idx < active_chars)
+                            ? static_cast<uint16_t>(char_idx)
+                            : uint16_t { 0U };
+                    }
+                }
+            }
+        }
+
+        const State::TileProperties tile_props = state.tileProperties();
+        const size_t tile_area = static_cast<size_t>(std::max(1, tile_props.size.width()))
+            * static_cast<size_t>(std::max(1, tile_props.size.height()));
+        const QString tiles_filename = State::filenameFixSuffix(filename, State::EXPORT_FEATURE_TILES);
+        const bool emit_named_comments = state.hasNonDefaultTileNames()
+            && (format == State::EXPORT_FORMAT_ASM || format == State::EXPORT_FORMAT_C);
+
+        vchar64::Result<void> status = vchar64::Result<void>::ok();
+        if (use_16bit_tiles) {
+            if (emit_named_comments && format == State::EXPORT_FORMAT_ASM) {
+                status = ToVoidResult(saveTilesAsm16(
+                    tiles_filename,
+                    tiles_words.data(),
+                    tiles_words.size(),
+                    tile_area,
+                    state.tileNames(),
+                    QStringLiteral("tiles")));
+            } else if (emit_named_comments && format == State::EXPORT_FORMAT_C) {
+                status = ToVoidResult(saveTilesC16(
+                    tiles_filename,
+                    tiles_words.data(),
+                    tiles_words.size(),
+                    tile_area,
+                    state.tileNames(),
+                    QStringLiteral("tiles")));
+            } else {
+                status = WriteSection16(
+                    format,
+                    tiles_filename,
+                    tiles_words.data(),
+                    tiles_words.size(),
+                    QStringLiteral("tiles"),
+                    properties.addresses[3]);
+            }
+        } else {
+            std::vector<uint8_t> tiles_bytes(tiles_words.size(), 0U);
+            for (size_t i = 0U; i < tiles_words.size(); ++i) {
+                tiles_bytes[i] = static_cast<uint8_t>(tiles_words[i] & 0xFFU);
+            }
+            if (emit_named_comments && format == State::EXPORT_FORMAT_ASM) {
+                status = ToVoidResult(saveTilesAsm(
+                    tiles_filename,
+                    tiles_bytes.data(),
+                    tiles_bytes.size(),
+                    tile_area,
+                    state.tileNames(),
+                    QStringLiteral("tiles")));
+            } else if (emit_named_comments && format == State::EXPORT_FORMAT_C) {
+                status = ToVoidResult(saveTilesC(
+                    tiles_filename,
+                    tiles_bytes.data(),
+                    tiles_bytes.size(),
+                    tile_area,
+                    state.tileNames(),
+                    QStringLiteral("tiles")));
+            } else {
+                status = WriteSection8(
+                    format,
+                    tiles_filename,
+                    tiles_bytes.data(),
+                    tiles_bytes.size(),
+                    QStringLiteral("tiles"),
+                    properties.addresses[3]);
+            }
+        }
+        if (!status.isOk()) {
+            return status;
+        }
+    }
+
+    if ((properties.features & State::EXPORT_FEATURE_SCREEN_COLORS) != 0U) {
+        vchar64::Result<void> status = vchar64::Result<void>::ok();
+        if (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR
+            && !state.screenColorMaps().empty()) {
+            const State::ScreenColorMapBuffer* active_screen_map = state.screenColorMapAt(state.getMapIndex());
+            if (active_screen_map != nullptr) {
+                status = ExportMapBuffers(
+                    format,
+                    filename,
+                    properties,
+                    State::EXPORT_FEATURE_SCREEN_COLORS,
+                    QLatin1String("screen_colors"),
+                    properties.addresses[4],
+                    false,
+                    state.screenColorMaps(),
+                    *active_screen_map);
+            }
+        } else if (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
+            const State::CharScreenColorsBuffer& char_screen_colors = state.charScreenColors();
+            const size_t screen_colors_count = static_cast<size_t>(state.activeCharCount());
+            std::vector<uint8_t> screen_colors_bytes(screen_colors_count, State::kDefaultScreenColor);
+            const size_t copy_count = std::min(screen_colors_count, char_screen_colors.size());
+            std::copy_n(char_screen_colors.begin(), copy_count, screen_colors_bytes.begin());
+            status = WriteSection8(
+                format,
+                State::filenameFixSuffix(filename, State::EXPORT_FEATURE_SCREEN_COLORS),
+                screen_colors_bytes.data(),
+                screen_colors_bytes.size(),
+                QStringLiteral("screen_colors"),
+                properties.addresses[4]);
+        } else {
+            const State::TileScreenColorsBuffer& tile_screen_colors = state.tileScreenColors();
+            const size_t screen_colors_count = state.exportTileColorsByteCount();
+            std::vector<uint8_t> screen_colors_bytes(screen_colors_count, State::kDefaultScreenColor);
+            const size_t copy_count = std::min(screen_colors_count, tile_screen_colors.size());
+            std::copy_n(tile_screen_colors.begin(), copy_count, screen_colors_bytes.begin());
+            status = WriteSection8(
+                format,
+                State::filenameFixSuffix(filename, State::EXPORT_FEATURE_SCREEN_COLORS),
+                screen_colors_bytes.data(),
+                screen_colors_bytes.size(),
+                QStringLiteral("screen_colors"),
+                properties.addresses[4]);
+        }
+        if (!status.isOk()) {
+            return status;
+        }
+    }
+
+    if ((properties.features & State::EXPORT_FEATURE_CHAR_MATERIALS) != 0U) {
+        const size_t char_count = static_cast<size_t>(state.activeCharCount());
+        std::vector<uint8_t> materials_bytes(char_count, 0U);
+        for (size_t i = 0U; i < char_count; ++i) {
+            materials_bytes[i] = static_cast<uint8_t>(
+                state.getCharMaterial(static_cast<int>(i)) & State::kMaxCharMaterial);
+        }
+        const vchar64::Result<void> status = WriteSection8(
+            format,
+            State::filenameFixSuffix(filename, State::EXPORT_FEATURE_CHAR_MATERIALS),
+            materials_bytes.data(),
+            materials_bytes.size(),
+            QStringLiteral("materials"),
+            properties.addresses[6]);
+        if (!status.isOk()) {
+            return status;
+        }
+    }
+
+    if ((properties.features & State::EXPORT_FEATURE_TILE_TAGS) != 0U) {
+        const size_t tile_count = static_cast<size_t>(state.maxTiles());
+        std::vector<uint8_t> tags_bytes(tile_count, 0U);
+        for (size_t i = 0U; i < tile_count; ++i) {
+            tags_bytes[i] = state.getTileTag(static_cast<int>(i));
+        }
+        const vchar64::Result<void> status = WriteSection8(
+            format,
+            State::filenameFixSuffix(filename, State::EXPORT_FEATURE_TILE_TAGS),
+            tags_bytes.data(),
+            tags_bytes.size(),
+            QStringLiteral("tile_tags"),
+            properties.addresses[7]);
+        if (!status.isOk()) {
+            return status;
+        }
+    }
+
+    if ((properties.features & State::EXPORT_FEATURE_KERNING) != 0U) {
+        const QString kerning_filename = State::filenameFixSuffix(
+            filename,
+            State::EXPORT_FEATURE_KERNING);
+        const State::TileProperties tile_props = state.tileProperties();
+        const int tile_width_chars = tile_props.size.width();
+        const int tile_height_chars = tile_props.size.height();
+        vchar64::Result<qint64> kerning_result = vchar64::Result<qint64>::err(
+            vchar64::ErrorCode::InvalidExportFormat,
+            QStringLiteral("Unknown export format"));
+        switch (format) {
+        case State::EXPORT_FORMAT_RAW:
+            kerning_result = saveKerningRaw(
+                kerning_filename,
+                state.fontKerning(),
+                tile_width_chars,
+                tile_height_chars);
+            break;
+        case State::EXPORT_FORMAT_PRG:
+            kerning_result = saveKerningPRG(
+                kerning_filename,
+                state.fontKerning(),
+                tile_width_chars,
+                tile_height_chars,
+                properties.addresses[5]);
+            break;
+        case State::EXPORT_FORMAT_ASM:
+            kerning_result = saveKerningAsm(
+                kerning_filename,
+                state.fontKerning(),
+                tile_width_chars,
+                tile_height_chars);
+            break;
+        case State::EXPORT_FORMAT_C:
+            kerning_result = saveKerningC(
+                kerning_filename,
+                state.fontKerning(),
+                tile_width_chars,
+                tile_height_chars);
+            break;
+        }
+        const vchar64::Result<void> status = ToVoidResult(kerning_result);
+        if (!status.isOk()) {
+            return status;
+        }
+    }
+
+    state.setExportedFilenameDirect(filename);
+    State::ExportProperties updated_props = properties;
+    updated_props.format = format;
+    state.setExportProperties(updated_props);
+    return vchar64::Result<void>::ok();
 }

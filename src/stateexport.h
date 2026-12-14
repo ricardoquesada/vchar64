@@ -35,12 +35,10 @@ limitations under the License.
 
 #include <QImage>
 #include <QString>
-#include <QTextStream>
 
 #include "core/fontkerning.h"
 #include "core/result.h"
-
-class State;
+#include "state.h"
 
 /**
  * @brief Headless, atomic (`QSaveFile`) exporters for `.vchar64proj`, RAW,
@@ -145,31 +143,12 @@ public:
      */
     [[nodiscard]] static QString sanitizeCIdentifier(const QString& rawName);
 
-    /**
-     * @brief Appends one flat `const uint8_t <id>[<N>] = { ... };` array definition to `out`.
-     *
-     * Emits explicit array bounds and 16 hex literals per row without GNU/Clang attribute
-     * extensions so 6502 C toolchains (`cc65`, `oscar64`, `vbcc`, `clang-mos`) compile cleanly.
-     */
-    [[nodiscard]] static vchar64::Result<qint64> saveCSection(
-        QTextStream& out,
-        const uint8_t* buffer,
-        size_t bufferSize,
-        const QString& rawIdentifier);
-
     /** @brief Atomically writes `#include <stdint.h>` and a single `const uint8_t` array to `filename`. */
     [[nodiscard]] static vchar64::Result<qint64> saveC(
         const QString& filename,
         const uint8_t* buffer,
         size_t bufferSize,
         const QString& label);
-
-    /** @brief Appends one flat `const uint16_t <id>[<N>] = { ... };` array definition to `out`. */
-    [[nodiscard]] static vchar64::Result<qint64> saveCSection16(
-        QTextStream& out,
-        const uint16_t* buffer,
-        size_t wordCount,
-        const QString& rawIdentifier);
 
     /** @brief Atomically writes `#include <stdint.h>` and a single `const uint16_t` array to `filename`. */
     [[nodiscard]] static vchar64::Result<qint64> saveC16(
@@ -253,4 +232,15 @@ public:
         const vchar64::FontKerningTable& table,
         int tileWidthChars,
         int tileHeightChars);
+
+    /**
+     * @brief Orchestrates multi-section export of `state` (`CHARSET`, `MAP`, `COLORS`,
+     *        `CHAR_COLORS`, `TILES`, `SCREEN_COLORS`, `CHAR_MATERIALS`, `TILE_TAGS`, `KERNING`)
+     *        in `format` (`RAW`, `PRG`, `ASM`, or `C`) and updates `state`'s saved export settings.
+     */
+    [[nodiscard]] static vchar64::Result<void> exportProjectAssets(
+        State& state,
+        const QString& filename,
+        const State::ExportProperties& properties,
+        State::ExportFormat format);
 };

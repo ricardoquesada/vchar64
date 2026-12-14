@@ -121,7 +121,6 @@ limitations under the License.
 #include "palettewidget.h"
 #include "preferences.h"
 #include "preferencesdialog.h"
-#include "preview/ilivepreviewsink.h"
 #include "scrollareazoomcontroller.h"
 #include "serverconnectdialog.h"
 #include "serverpreview.h"
@@ -239,11 +238,6 @@ MainWindow* MainWindow::getInstance()
     return instance;
 }
 
-State* MainWindow::getCurrentState()
-{
-    return getInstance()->getState();
-}
-
 BigCharWidget* MainWindow::adoptDocument(std::unique_ptr<State> state)
 {
     if (!state) {
@@ -272,11 +266,6 @@ BigCharWidget* MainWindow::adoptDocument(std::unique_ptr<State> state)
 
     activateDocumentIndex(new_index);
     return _ui->tileEditorWidget;
-}
-
-BigCharWidget* MainWindow::createDocument(State* state)
-{
-    return adoptDocument(std::unique_ptr<State>(state));
 }
 
 bool MainWindow::saveDocument(State* target_state)
@@ -408,11 +397,10 @@ bool MainWindow::closeDocument(int index)
 
 bool MainWindow::closeAllDocuments()
 {
-    while (!_sessions.empty()) {
-        if (!closeDocument(0)) {
-            return false;
-        }
+    if (!confirmSaveAllDocuments()) {
+        return false;
     }
+    closeAllDocumentsWithoutPrompt();
     return true;
 }
 
@@ -421,23 +409,21 @@ void MainWindow::openDefaultDocument()
     bool opened_any = false;
 
     if (Preferences::getInstance().getOpenLastFiles()) {
-        const QStringList file_list = Preferences::getInstance().getSessionFiles();
+        const QStringList file_list = FileUtils::filterSessionRestorePaths(
+            Preferences::getInstance().getSessionFiles());
         for (const QString& file_path : file_list) {
             opened_any = _openFile(file_path) || opened_any;
         }
     }
 
     if (!opened_any) {
-        on_actionC64DefaultUppercase_triggered();
+        createUntitledProject(QStringLiteral(":/res/c64-chargen-uppercase.bin"));
     }
 }
 
 void MainWindow::readSettings()
 {
-    Preferences& preferences = Preferences::getInstance();
-    preferences.readSettings();
-    preferences.setMainWindowDefaultGeometry(saveGeometry());
-    preferences.setMainWindowDefaultState(saveState(kStateVersion));
+    const Preferences& preferences = Preferences::getInstance();
 
     const QByteArray geometry = preferences.getMainWindowGeometry();
     const QByteArray window_state = preferences.getMainWindowState();
@@ -578,6 +564,7 @@ void MainWindow::applyPaletteColor(int pen, int color)
 
 void MainWindow::serverConnected()
 {
+    _previewErrorActive = false;
     _ui->actionServerConnection->setText(tr("Disconnect"));
     showMessageOnStatusBar(tr("Connected to live preview server"));
 }
@@ -585,11 +572,15 @@ void MainWindow::serverConnected()
 void MainWindow::serverDisconnected()
 {
     _ui->actionServerConnection->setText(tr("Connect"));
-    showMessageOnStatusBar(tr("Disconnected from live preview server"));
+    if (!_previewErrorActive) {
+        showMessageOnStatusBar(tr("Disconnected from live preview server"));
+    }
+    _previewErrorActive = false;
 }
 
 void MainWindow::serverPreviewError(const QString& message)
 {
+    _previewErrorActive = true;
     _ui->actionServerConnection->setText(tr("Connect"));
     showMessageOnStatusBar(tr("Live preview error: %1").arg(message));
 }
@@ -672,12 +663,7 @@ void MainWindow::onCharIndexUpdated(int char_index)
     syncCharsetMetadataControls(state);
     if (state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
         onColorPropertiesUpdated(state->getSelectedPen());
-        _ui->paletteWidget->update();
-        _ui->colorRectWidget_0->update();
-        _ui->colorRectWidget_1->update();
-        _ui->colorRectWidget_2->update();
-        _ui->colorRectWidget_3->update();
-        _ui->colorRectWidget_4->update();
+        repaintColorDock();
     }
 }
 
@@ -694,12 +680,7 @@ void MainWindow::onTileIndexUpdated(int tile_index)
     updateTileCompositionActions(state);
     if (state != nullptr && state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
         onColorPropertiesUpdated(state->getSelectedPen());
-        _ui->paletteWidget->update();
-        _ui->colorRectWidget_0->update();
-        _ui->colorRectWidget_1->update();
-        _ui->colorRectWidget_2->update();
-        _ui->colorRectWidget_3->update();
-        _ui->colorRectWidget_4->update();
+        repaintColorDock();
     }
 }
 
@@ -756,54 +737,58 @@ void MainWindow::onCharacterModeChanged(State::CharacterMode mode)
         _ui->actionMode_BitmapMulticolor->setChecked(active_mode == State::CHARACTER_MODE_BITMAP_MULTICOLOR);
     }
 
+    std::array<QString, State::PEN_MAX> pen_labels;
     if (active_mode == State::CHARACTER_MODE_BITMAP_HIRES) {
-        _ui->radioButton_background->setText(tr("Background"));
-        _ui->radioButton_foreground->setText(tr("Foreground"));
-        _ui->radioButton_multicolor1->setText(tr("FG (VmxHi)"));
-        _ui->radioButton_multicolor2->setText(tr("BG (VmxLo)"));
-        _ui->radioButton_background3->setText(tr("Background #3"));
-
-        _ui->actionBackground->setText(tr("Background"));
-        _ui->actionForeground->setText(tr("Foreground"));
-        _ui->actionMulti_Color_1->setText(tr("FG (VmxHi)"));
-        _ui->actionMulti_Color_2->setText(tr("BG (VmxLo)"));
-        _ui->actionBackground_3->setText(tr("Background #3"));
+        pen_labels = {
+            tr("Background"),
+            tr("FG (VmxHi)"),
+            tr("BG (VmxLo)"),
+            tr("Foreground"),
+            tr("Background #3"),
+        };
     } else if (active_mode == State::CHARACTER_MODE_BITMAP_MULTICOLOR) {
-        _ui->radioButton_background->setText(tr("BG ($D021)"));
-        _ui->radioButton_foreground->setText(tr("CmxLo (11)"));
-        _ui->radioButton_multicolor1->setText(tr("VmxHi (01)"));
-        _ui->radioButton_multicolor2->setText(tr("VmxLo (10)"));
-        _ui->radioButton_background3->setText(tr("Background #3"));
-
-        _ui->actionBackground->setText(tr("BG ($D021)"));
-        _ui->actionForeground->setText(tr("CmxLo (11)"));
-        _ui->actionMulti_Color_1->setText(tr("VmxHi (01)"));
-        _ui->actionMulti_Color_2->setText(tr("VmxLo (10)"));
-        _ui->actionBackground_3->setText(tr("Background #3"));
+        pen_labels = {
+            tr("BG ($D021)"),
+            tr("VmxHi (01)"),
+            tr("VmxLo (10)"),
+            tr("CmxLo (11)"),
+            tr("Background #3"),
+        };
     } else if (active_mode == State::CHARACTER_MODE_EXTENDED_COLOR) {
-        _ui->radioButton_background->setText(tr("Background #0"));
-        _ui->radioButton_foreground->setText(tr("Foreground"));
-        _ui->radioButton_multicolor1->setText(tr("Background #1"));
-        _ui->radioButton_multicolor2->setText(tr("Background #2"));
-        _ui->radioButton_background3->setText(tr("Background #3"));
-
-        _ui->actionBackground->setText(tr("Background #0"));
-        _ui->actionForeground->setText(tr("Foreground"));
-        _ui->actionMulti_Color_1->setText(tr("Background #1"));
-        _ui->actionMulti_Color_2->setText(tr("Background #2"));
-        _ui->actionBackground_3->setText(tr("Background #3"));
+        pen_labels = {
+            tr("Background #0"),
+            tr("Background #1"),
+            tr("Background #2"),
+            tr("Foreground"),
+            tr("Background #3"),
+        };
     } else {
-        _ui->radioButton_background->setText(tr("Background"));
-        _ui->radioButton_foreground->setText(tr("Foreground"));
-        _ui->radioButton_multicolor1->setText(tr("Multicolor #1"));
-        _ui->radioButton_multicolor2->setText(tr("Multicolor #2"));
-        _ui->radioButton_background3->setText(tr("Background #3"));
+        pen_labels = {
+            tr("Background"),
+            tr("Multicolor #1"),
+            tr("Multicolor #2"),
+            tr("Foreground"),
+            tr("Background #3"),
+        };
+    }
 
-        _ui->actionBackground->setText(tr("Background"));
-        _ui->actionForeground->setText(tr("Foreground"));
-        _ui->actionMulti_Color_1->setText(tr("Multicolor #1"));
-        _ui->actionMulti_Color_2->setText(tr("Multicolor #2"));
-        _ui->actionBackground_3->setText(tr("Background #3"));
+    const std::array<QRadioButton*, State::PEN_MAX> pen_radios = {
+        _ui->radioButton_background,
+        _ui->radioButton_multicolor1,
+        _ui->radioButton_multicolor2,
+        _ui->radioButton_foreground,
+        _ui->radioButton_background3,
+    };
+    const std::array<QAction*, State::PEN_MAX> pen_actions = {
+        _ui->actionBackground,
+        _ui->actionMulti_Color_1,
+        _ui->actionMulti_Color_2,
+        _ui->actionForeground,
+        _ui->actionBackground_3,
+    };
+    for (size_t i = 0U; i < pen_labels.size(); ++i) {
+        pen_radios[i]->setText(pen_labels[i]);
+        pen_actions[i]->setText(pen_labels[i]);
     }
 
     static_cast<void>(updatePenControls(state));
@@ -956,12 +941,7 @@ void MainWindow::onCharColorUpdated(int char_index)
     }
 
     onColorPropertiesUpdated(state->getSelectedPen());
-    _ui->paletteWidget->update();
-    _ui->colorRectWidget_0->update();
-    _ui->colorRectWidget_1->update();
-    _ui->colorRectWidget_2->update();
-    _ui->colorRectWidget_3->update();
-    _ui->colorRectWidget_4->update();
+    repaintColorDock();
 }
 
 void MainWindow::onCharMaterialUpdated(int char_index)
@@ -1185,7 +1165,7 @@ void MainWindow::saveSettings()
     Preferences& preferences = Preferences::getInstance();
     preferences.setMainWindowGeometry(saveGeometry());
     preferences.setMainWindowState(saveState(kStateVersion));
-    preferences.setPalette(Palette::getActivePalette());
+    preferences.setPalette(Palette::activePalette());
     preferences.setCharsetGridVisible(_ui->actionToggle_CharsetGrid->isChecked());
     preferences.setTilesetGridVisible(_ui->actionToggle_TilesetGrid->isChecked());
     preferences.setMapGridVisible(_ui->actionToggle_MapGrid->isChecked());
@@ -1269,16 +1249,190 @@ void MainWindow::createActions()
 
     auto* mode_action_group = new QActionGroup(this);
     mode_action_group->setExclusive(true);
-    mode_action_group->addAction(_ui->actionMode_HiRes);
-    mode_action_group->addAction(_ui->actionMode_Multicolor);
-    mode_action_group->addAction(_ui->actionMode_ExtendedColor);
-    mode_action_group->addAction(_ui->actionMode_BitmapHiRes);
-    mode_action_group->addAction(_ui->actionMode_BitmapMulticolor);
+
+    // Table-driven bindings for pen selection, VIC-II character modes, foreground
+    // color modes, palettes, untitled project templates, tile transforms, map tools,
+    // grid toggles, and quick asset optimizers.
+    struct PenControlBinding {
+        QRadioButton* radio;
+        QAction* action;
+        int pen;
+    };
+    const std::array<PenControlBinding, State::PEN_MAX> pen_bindings = { {
+        { _ui->radioButton_background, _ui->actionBackground, State::PEN_BACKGROUND },
+        { _ui->radioButton_foreground, _ui->actionForeground, State::PEN_FOREGROUND },
+        { _ui->radioButton_multicolor1, _ui->actionMulti_Color_1, State::PEN_MULTICOLOR1 },
+        { _ui->radioButton_multicolor2, _ui->actionMulti_Color_2, State::PEN_MULTICOLOR2 },
+        { _ui->radioButton_background3, _ui->actionBackground_3, State::PEN_BACKGROUND3 },
+    } };
+    for (const PenControlBinding& binding : pen_bindings) {
+        connect(binding.radio, &QRadioButton::toggled, this, [this, pen = binding.pen](bool checked) {
+            if (checked) {
+                activateRadioButtonIndex(pen);
+            }
+        });
+        connect(binding.action, &QAction::triggered, this, [this, pen = binding.pen]() {
+            activateRadioButtonIndex(pen);
+        });
+    }
+
+    struct CharacterModeBinding {
+        QRadioButton* radio;
+        QAction* action;
+        State::CharacterMode mode;
+    };
+    const std::array<CharacterModeBinding, 5> mode_bindings = { {
+        { _ui->radioButton_modeHiRes, _ui->actionMode_HiRes, State::CHARACTER_MODE_HIRES },
+        { _ui->radioButton_modeMulticolor, _ui->actionMode_Multicolor, State::CHARACTER_MODE_MULTICOLOR },
+        { _ui->radioButton_modeExtendedColor, _ui->actionMode_ExtendedColor, State::CHARACTER_MODE_EXTENDED_COLOR },
+        { _ui->radioButton_modeBitmapHiRes, _ui->actionMode_BitmapHiRes, State::CHARACTER_MODE_BITMAP_HIRES },
+        { _ui->radioButton_modeBitmapMulticolor,
+            _ui->actionMode_BitmapMulticolor,
+            State::CHARACTER_MODE_BITMAP_MULTICOLOR },
+    } };
+    for (const CharacterModeBinding& binding : mode_bindings) {
+        mode_action_group->addAction(binding.action);
+        connect(binding.radio, &QRadioButton::toggled, this, [this, mode = binding.mode](bool checked) {
+            if (!checked) {
+                return;
+            }
+            if (State* const state = getState()) {
+                state->setCharacterMode(mode);
+            }
+        });
+        connect(binding.action, &QAction::triggered, this, [this, mode = binding.mode]() {
+            if (State* const state = getState()) {
+                state->setCharacterMode(mode);
+            }
+        });
+    }
+
+    struct ForegroundModeBinding {
+        QRadioButton* radio;
+        State::ForegroundColorMode mode;
+    };
+    const std::array<ForegroundModeBinding, 4> fg_mode_bindings = { {
+        { _ui->radioButton_charColorGlobal, State::FOREGROUND_COLOR_GLOBAL },
+        { _ui->radioButton_charColorPerChar, State::FOREGROUND_COLOR_PER_TILE },
+        { _ui->radioButton_charColorPerMapCell, State::FOREGROUND_COLOR_PER_CHAR },
+        { _ui->radioButton_charColorPerCharDef, State::FOREGROUND_COLOR_PER_CHAR_DEF },
+    } };
+    for (const ForegroundModeBinding& binding : fg_mode_bindings) {
+        connect(binding.radio, &QRadioButton::toggled, this, [this, fg_mode = binding.mode](bool checked) {
+            if (!checked) {
+                return;
+            }
+            if (State* const state = getState();
+                state != nullptr && state->getForegroundColorMode() != fg_mode) {
+                state->setForegroundColorMode(fg_mode);
+            }
+        });
+    }
+
+    const std::array<QAction*, Palette::kPaletteCount> palette_actions = {
+        _ui->actionPalette_0,
+        _ui->actionPalette_1,
+        _ui->actionPalette_2,
+        _ui->actionPalette_3,
+        _ui->actionPalette_4,
+        _ui->actionPalette_5,
+    };
+    for (size_t i = 0U; i < palette_actions.size(); ++i) {
+        connect(palette_actions[i], &QAction::triggered, this, [this, palette_index = static_cast<int>(i)]() {
+            activatePalette(palette_index);
+        });
+    }
+
+    connect(_ui->actionEmptyProject, &QAction::triggered, this, [this]() {
+        createUntitledProject();
+    });
+    connect(_ui->actionC64DefaultUppercase, &QAction::triggered, this, [this]() {
+        createUntitledProject(QStringLiteral(":/res/c64-chargen-uppercase.bin"));
+    });
+    connect(_ui->actionC64DefaultLowercase, &QAction::triggered, this, [this]() {
+        createUntitledProject(QStringLiteral(":/res/c64-chargen-lowercase.bin"));
+    });
+
+    struct TileTransformBinding {
+        QAction* action;
+        void (State::*transform)(int);
+    };
+    const std::array<TileTransformBinding, 9> tile_transform_bindings = { {
+        { _ui->actionInvert, &State::tileInvert },
+        { _ui->actionFlipHorizontally, &State::tileFlipHorizontally },
+        { _ui->actionFlipVertically, &State::tileFlipVertically },
+        { _ui->actionRotate, &State::tileRotate },
+        { _ui->actionClearCharacter, &State::tileClear },
+        { _ui->actionShiftLeft, &State::tileShiftLeft },
+        { _ui->actionShiftRight, &State::tileShiftRight },
+        { _ui->actionShiftUp, &State::tileShiftUp },
+        { _ui->actionShiftDown, &State::tileShiftDown },
+    } };
+    for (const TileTransformBinding& binding : tile_transform_bindings) {
+        connect(binding.action, &QAction::triggered, this, [this, transform = binding.transform]() {
+            State* const state = getState();
+            const BigCharWidget* const editor = getBigcharWidget();
+            if (state != nullptr && editor != nullptr) {
+                (state->*transform)(editor->getTileIndex());
+            }
+        });
+    }
+
+    struct MapModeBinding {
+        QAction* action;
+        MapWidget::MapMode mode;
+    };
+    const std::array<MapModeBinding, 3> map_mode_bindings = { {
+        { _ui->actionSelect_Mode, MapWidget::SELECT_MODE },
+        { _ui->actionPaint_Mode, MapWidget::PAINT_MODE },
+        { _ui->actionFill_Map, MapWidget::FILL_MODE },
+    } };
+    for (const MapModeBinding& binding : map_mode_bindings) {
+        connect(binding.action, &QAction::triggered, this, [this, mode = binding.mode]() {
+            setMapMode(mode);
+        });
+    }
+
+    connect(_ui->actionToggle_MapGrid, &QAction::triggered, this, [this](bool checked) {
+        _ui->mapWidget->enableGrid(checked);
+    });
+    connect(_ui->actionToggle_CharsetGrid, &QAction::triggered, this, [this](bool checked) {
+        _ui->charsetWidget->enableGrid(checked);
+    });
+    connect(_ui->actionToggle_TilesetGrid, &QAction::triggered, this, [this](bool checked) {
+        _ui->tilesetWidget->enableGrid(checked);
+    });
+
+    connect(_ui->actionRemove_Duplicate_Chars, &QAction::triggered, this, [this]() {
+        vchar64::AssetOptimizationOptions options;
+        options.removeDuplicateChars = true;
+        applyOptimization(options, tr("Remove Duplicate Chars"));
+    });
+    connect(_ui->actionRemove_Duplicate_Tiles, &QAction::triggered, this, [this]() {
+        vchar64::AssetOptimizationOptions options;
+        options.removeDuplicateTiles = true;
+        applyOptimization(options, tr("Remove Duplicate Tiles"));
+    });
+    connect(_ui->actionRemove_Unused_Chars, &QAction::triggered, this, [this]() {
+        vchar64::AssetOptimizationOptions options;
+        options.removeUnusedChars = true;
+        applyOptimization(options, tr("Remove Unused Chars"));
+    });
+    connect(_ui->actionRemove_Unused_Tiles, &QAction::triggered, this, [this]() {
+        vchar64::AssetOptimizationOptions options;
+        options.removeUnusedTiles = true;
+        applyOptimization(options, tr("Remove Unused Tiles"));
+    });
+    connect(_ui->actionSort_Tiles_By_Color, &QAction::triggered, this, [this]() {
+        vchar64::AssetOptimizationOptions options;
+        options.tileSortMode = vchar64::TileSortMode::kColorIndex;
+        applyOptimization(options, tr("Sort Tiles by Color"));
+    });
 
     ServerPreview* const server_preview = ServerPreview::getInstance();
-    connect(server_preview, &ILivePreviewSink::previewConnected, this, &MainWindow::serverConnected);
-    connect(server_preview, &ILivePreviewSink::previewDisconnected, this, &MainWindow::serverDisconnected);
-    connect(server_preview, &ILivePreviewSink::previewError, this, &MainWindow::serverPreviewError);
+    connect(server_preview, &ServerPreview::previewConnected, this, &MainWindow::serverConnected);
+    connect(server_preview, &ServerPreview::previewDisconnected, this, &MainWindow::serverDisconnected);
+    connect(server_preview, &ServerPreview::previewError, this, &MainWindow::serverPreviewError);
 
     AutoUpdater& auto_updater = AutoUpdater::getInstance();
     connect(&auto_updater, &AutoUpdater::updateAvailable, this, &MainWindow::onUpdateAvailable);
@@ -1432,7 +1586,7 @@ void MainWindow::wireActiveDocumentRelay()
         relay,
         &ActiveDocumentRelay::activeStateChanged,
         ServerPreview::getInstance(),
-        &ILivePreviewSink::setActiveState);
+        &ServerPreview::setActiveState);
     connect(relay, &ActiveDocumentRelay::activeStateChanged, _ui->charsetWidget, &CharsetWidget::setActiveState);
     connect(relay, &ActiveDocumentRelay::activeStateChanged, _ui->tilesetWidget, &TilesetWidget::setActiveState);
     connect(relay, &ActiveDocumentRelay::activeStateChanged, _ui->tileEditorWidget, &BigCharWidget::setActiveState);
@@ -1493,6 +1647,11 @@ void MainWindow::wireActiveDocumentRelay()
         _ui->charsetWidget,
         &CharsetWidget::onTilePropertiesUpdated);
     connect(relay, &ActiveDocumentRelay::tileCompositionUpdated, this, &MainWindow::onTileCompositionUpdated);
+    connect(
+        relay,
+        &ActiveDocumentRelay::tileCompositionUpdated,
+        _ui->charsetWidget,
+        &CharsetWidget::onTileCompositionUpdated);
     connect(
         relay,
         &ActiveDocumentRelay::tileCompositionUpdated,
@@ -1565,15 +1724,8 @@ void MainWindow::wireActiveDocumentRelay()
         &ActiveDocumentRelay::colorPropertiesUpdated,
         _ui->mapWidget,
         &MapWidget::onColorPropertiesUpdated);
-    connect(relay, &ActiveDocumentRelay::colorPropertiesUpdated, _ui->paletteWidget, [this](int) {
-        _ui->paletteWidget->update();
-    });
     connect(relay, &ActiveDocumentRelay::colorPropertiesUpdated, this, [this](int) {
-        _ui->colorRectWidget_0->update();
-        _ui->colorRectWidget_1->update();
-        _ui->colorRectWidget_2->update();
-        _ui->colorRectWidget_3->update();
-        _ui->colorRectWidget_4->update();
+        repaintColorDock();
     });
 
     connect(relay, &ActiveDocumentRelay::charColorUpdated, this, &MainWindow::onCharColorUpdated);
@@ -1845,17 +1997,15 @@ void MainWindow::setupMapWorkspace()
     _centralStack = new QStackedWidget(_ui->centralWidget);
 
     _welcomeWidget = new WelcomeWidget(_centralStack);
-    connect(_welcomeWidget, &WelcomeWidget::newEmptyProjectRequested, this, &MainWindow::on_actionEmptyProject_triggered);
-    connect(
-        _welcomeWidget,
-        &WelcomeWidget::newUppercaseProjectRequested,
-        this,
-        &MainWindow::on_actionC64DefaultUppercase_triggered);
-    connect(
-        _welcomeWidget,
-        &WelcomeWidget::newLowercaseProjectRequested,
-        this,
-        &MainWindow::on_actionC64DefaultLowercase_triggered);
+    connect(_welcomeWidget, &WelcomeWidget::newEmptyProjectRequested, this, [this]() {
+        createUntitledProject();
+    });
+    connect(_welcomeWidget, &WelcomeWidget::newUppercaseProjectRequested, this, [this]() {
+        createUntitledProject(QStringLiteral(":/res/c64-chargen-uppercase.bin"));
+    });
+    connect(_welcomeWidget, &WelcomeWidget::newLowercaseProjectRequested, this, [this]() {
+        createUntitledProject(QStringLiteral(":/res/c64-chargen-lowercase.bin"));
+    });
     connect(_welcomeWidget, &WelcomeWidget::openFileRequested, this, &MainWindow::on_actionOpen_triggered);
     connect(_welcomeWidget, &WelcomeWidget::importImageRequested, this, [this]() {
         runImportImageDialog(QString());
@@ -2046,8 +2196,12 @@ void MainWindow::setupMapWorkspace()
         toolbar->addWidget(spin_box);
         spin_box->setKeyboardTracking(false);
     }
-    connect(_spinBoxMapX, &QSpinBox::valueChanged, this, &MainWindow::onSpinBoxMapSizeX_valueChanged);
-    connect(_spinBoxMapY, &QSpinBox::valueChanged, this, &MainWindow::onSpinBoxMapSizeY_valueChanged);
+    connect(_spinBoxMapX, &QSpinBox::valueChanged, this, [this](int new_value) {
+        resizeMapDimension(true, new_value);
+    });
+    connect(_spinBoxMapY, &QSpinBox::valueChanged, this, [this](int new_value) {
+        resizeMapDimension(false, new_value);
+    });
 
     toolbar->addSeparator();
     toolbar->addAction(_ui->actionToggle_MapGrid);
@@ -2175,25 +2329,16 @@ void MainWindow::applyLayoutPreset(int preset_index)
     addDockWidget(Qt::BottomDockWidgetArea, _ui->dockWidget_tileset);
     splitDockWidget(_ui->dockWidget_tileset, _ui->dockWidget_charset, Qt::Horizontal);
 
-    if (preset_index == kLayoutPresetTileDesign) {
-        resizeDocks({ _ui->dockWidget_tileEditor }, { kTilePresetLeftWidth }, Qt::Horizontal);
-        resizeDocks({ _ui->dockWidget_colors }, { kDefaultColorsDockWidth }, Qt::Horizontal);
-        resizeDocks({ _ui->dockWidget_tileset, _ui->dockWidget_charset }, { kDefaultBottomDockHeight, kDefaultBottomDockHeight }, Qt::Vertical);
-        _ui->tileEditorWidget->zoomToFit();
-        return;
-    }
+    const int left_width = (preset_index == kLayoutPresetTileDesign)
+        ? kTilePresetLeftWidth
+        : kDefaultTileDockWidth;
+    const int bottom_height = (preset_index == kLayoutPresetCharsetDesign)
+        ? kCharsetPresetBottomHeight
+        : kDefaultBottomDockHeight;
 
-    if (preset_index == kLayoutPresetCharsetDesign) {
-        resizeDocks({ _ui->dockWidget_tileEditor }, { kDefaultTileDockWidth }, Qt::Horizontal);
-        resizeDocks({ _ui->dockWidget_colors }, { kDefaultColorsDockWidth }, Qt::Horizontal);
-        resizeDocks({ _ui->dockWidget_tileset, _ui->dockWidget_charset }, { kCharsetPresetBottomHeight, kCharsetPresetBottomHeight }, Qt::Vertical);
-        _ui->tileEditorWidget->zoomToFit();
-        return;
-    }
-
-    resizeDocks({ _ui->dockWidget_tileEditor }, { kDefaultTileDockWidth }, Qt::Horizontal);
+    resizeDocks({ _ui->dockWidget_tileEditor }, { left_width }, Qt::Horizontal);
     resizeDocks({ _ui->dockWidget_colors }, { kDefaultColorsDockWidth }, Qt::Horizontal);
-    resizeDocks({ _ui->dockWidget_tileset, _ui->dockWidget_charset }, { kDefaultBottomDockHeight, kDefaultBottomDockHeight }, Qt::Vertical);
+    resizeDocks({ _ui->dockWidget_tileset, _ui->dockWidget_charset }, { bottom_height, bottom_height }, Qt::Vertical);
     _ui->tileEditorWidget->zoomToFit();
 }
 
@@ -2207,11 +2352,17 @@ bool MainWindow::maybeSaveDocument(State* state)
     if (doc_path.isEmpty()) {
         doc_path = state->getLoadedFilename();
     }
-    const QString doc_name = (!doc_path.isEmpty()
-                                 && doc_path != QLatin1String("untitled")
-                                 && !doc_path.startsWith(QLatin1String(":/")))
-        ? QFileInfo(doc_path).fileName()
-        : tr("(untitled)");
+    QString doc_name;
+    if (!doc_path.isEmpty()
+        && doc_path != QLatin1String("untitled")
+        && !doc_path.startsWith(QLatin1String(":/"))) {
+        doc_name = QFileInfo(doc_path).fileName();
+    } else if (const DocumentSession* const session = findSessionByState(state);
+        session != nullptr && !session->title.isEmpty()) {
+        doc_name = session->title;
+    } else {
+        doc_name = tr("(untitled)");
+    }
 
     const QMessageBox::StandardButton choice = QMessageBox::warning(
         this,
@@ -2222,7 +2373,110 @@ bool MainWindow::maybeSaveDocument(State* state)
     if (choice == QMessageBox::Save) {
         return saveDocument(state);
     }
-    return choice != QMessageBox::Cancel;
+    return choice == QMessageBox::Discard;
+}
+
+bool MainWindow::confirmSaveAllDocuments()
+{
+    if (_isShuttingDown) {
+        return false;
+    }
+
+    std::vector<QPointer<State>> pending_states;
+    pending_states.reserve(_sessions.size());
+    for (const DocumentSession& session : _sessions) {
+        if (session.state != nullptr) {
+            pending_states.emplace_back(session.state.get());
+        }
+    }
+
+    for (const QPointer<State>& state_ptr : pending_states) {
+        State* const state = state_ptr.data();
+        if (state == nullptr) {
+            continue;
+        }
+        const int session_index = findSessionIndexByState(state);
+        if (session_index < 0) {
+            continue;
+        }
+        if (state->isModified() && _documentTabBar != nullptr && _documentTabBar->currentIndex() != session_index) {
+            const QSignalBlocker blocker(_documentTabBar);
+            _documentTabBar->setCurrentIndex(session_index);
+            activateDocumentIndex(session_index);
+        }
+        if (!maybeSaveDocument(state)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void MainWindow::closeAllDocumentsWithoutPrompt()
+{
+    _activeRelay->setActiveState(nullptr);
+    for (DocumentSession& session : _sessions) {
+        for (const QMetaObject::Connection& conn : session.sessionConnections) {
+            QObject::disconnect(conn);
+        }
+        session.sessionConnections.clear();
+    }
+    _sessions.clear();
+
+    if (_documentTabBar != nullptr) {
+        const QSignalBlocker blocker(_documentTabBar);
+        while (_documentTabBar->count() > 0) {
+            _documentTabBar->removeTab(_documentTabBar->count() - 1);
+        }
+    }
+
+    activateDocumentIndex(-1);
+}
+
+void MainWindow::createUntitledProject(const QString& resource_path)
+{
+    auto state = std::make_unique<State>();
+    if (!resource_path.isEmpty() && !state->openFile(resource_path).isOk()) {
+        return;
+    }
+
+    State* const raw_state = state.get();
+    adoptDocument(std::move(state));
+    setDocumentPathAndTitle(raw_state, QString(), tr("(untitled)"));
+}
+
+void MainWindow::resizeMapDimension(bool is_width, int new_value)
+{
+    State* const state = getState();
+    if (state == nullptr) {
+        return;
+    }
+
+    const QSize current_size = state->getMapSize();
+    const QSize new_size = is_width
+        ? QSize(new_value, current_size.height())
+        : QSize(current_size.width(), new_value);
+    if (new_size == current_size) {
+        return;
+    }
+
+    state->setMapSize(new_size);
+    if (state->getMapSize() != new_size) {
+        // Snap the spinbox back when canResizeMapsTo() rejects the resize.
+        onMapSizeUpdated();
+        statusBar()->showMessage(
+            tr("Cannot resize maps: total cells across all maps would exceed 64 MiB."),
+            4000);
+    }
+}
+
+void MainWindow::repaintColorDock()
+{
+    _ui->paletteWidget->update();
+    _ui->colorRectWidget_0->update();
+    _ui->colorRectWidget_1->update();
+    _ui->colorRectWidget_2->update();
+    _ui->colorRectWidget_3->update();
+    _ui->colorRectWidget_4->update();
 }
 
 void MainWindow::activateDocumentIndex(int index)
@@ -2435,7 +2689,7 @@ void MainWindow::setRecentFile(const QString& file_name)
 
 void MainWindow::setSessionFiles()
 {
-    QStringList file_list;
+    QStringList raw_paths;
     for (const DocumentSession& session : _sessions) {
         if (session.state == nullptr) {
             continue;
@@ -2445,14 +2699,12 @@ void MainWindow::setSessionFiles()
         if (filename.isEmpty()) {
             filename = session.state->getLoadedFilename();
         }
-        if (!filename.isEmpty()
-            && filename != QLatin1String("untitled")
-            && !filename.startsWith(QLatin1String(":/"))) {
-            file_list.append(filename);
+        if (!filename.isEmpty()) {
+            raw_paths.append(filename);
         }
     }
 
-    Preferences::getInstance().setSessionFiles(file_list);
+    Preferences::getInstance().setSessionFiles(FileUtils::filterSessionRestorePaths(raw_paths));
 }
 
 void MainWindow::activateRadioButtonIndex(int pen)
@@ -2865,11 +3117,15 @@ void MainWindow::setMapMode(MapWidget::MapMode mode)
 
 void MainWindow::closeEvent(QCloseEvent* event)
 {
-    setSessionFiles();
-    if (!closeAllDocuments()) {
+    if (!confirmSaveAllDocuments()) {
         event->ignore();
         return;
     }
+
+    // Record open session paths after Save/Save As prompts finish so newly saved
+    // projects are captured, and before tearing down _sessions.
+    setSessionFiles();
+    closeAllDocumentsWithoutPrompt();
 
     event->accept();
     saveSettings();
@@ -2941,6 +3197,7 @@ void MainWindow::applySymbolicIcons()
     _ui->actionPaste->setIcon(CreateSymbolicIcon(Glyph::Paste, current_palette));
     _ui->actionClearCharacter->setIcon(CreateSymbolicIcon(Glyph::Clear, current_palette));
     _ui->actionClear_Map->setIcon(CreateSymbolicIcon(Glyph::Clear, current_palette));
+    _ui->actionClearRecentFiles->setIcon(CreateSymbolicIcon(Glyph::Clear, current_palette));
     _ui->actionSelect_Mode->setIcon(CreateSymbolicIcon(Glyph::SelectRect, current_palette));
     _ui->actionPaint_Mode->setIcon(CreateSymbolicIcon(Glyph::PaintBrush, current_palette));
     _ui->actionFill_Map->setIcon(CreateSymbolicIcon(Glyph::BucketFill, current_palette));
@@ -3104,7 +3361,7 @@ void MainWindow::runImportVICEDialog(const QString& preselected_path)
     dialog.setFilepath(preselected_path);
     if (dialog.exec() == QDialog::Accepted) {
         const QString filepath = dialog.getFilepath();
-        setDocumentPathAndTitle(getState(), filepath, QFileInfo(filepath).baseName());
+        setDocumentPathAndTitle(getState(), QString(), QFileInfo(filepath).baseName());
     }
 }
 
@@ -3114,13 +3371,13 @@ void MainWindow::runImportKoalaDialog(const QString& preselected_path)
     dialog.setFilepath(preselected_path);
     if (dialog.exec() == QDialog::Accepted) {
         const QString filepath = dialog.getFilepath();
-        setDocumentPathAndTitle(getState(), filepath, QFileInfo(filepath).baseName());
+        setDocumentPathAndTitle(getState(), QString(), QFileInfo(filepath).baseName());
     }
 }
 
 // Opens ImportImageDialog modally (optionally pre-loaded via drag-and-drop), transfers
-// ownership of the converted State into a DocumentSession on accept, and syncs
-// the tab path and title from the imported image filename.
+// ownership of the converted State into an untitled DocumentSession on accept, and
+// sets the tab title from the imported image filename without binding the source path.
 void MainWindow::runImportImageDialog(const QString& preselected_path)
 {
     ImportImageDialog dialog(this);
@@ -3136,7 +3393,7 @@ void MainWindow::runImportImageDialog(const QString& preselected_path)
     }
 
     const QString filepath = dialog.getFilepath();
-    setDocumentPathAndTitle(raw_state, filepath, QFileInfo(filepath).baseName());
+    setDocumentPathAndTitle(raw_state, QString(), QFileInfo(filepath).baseName());
 }
 
 // Runs ImportFontDialog modally (optionally pre-loaded via drag-and-drop) and adopts
@@ -3357,11 +3614,7 @@ void MainWindow::updatePasteActions()
 
 void MainWindow::on_actionExit_triggered()
 {
-    setSessionFiles();
-    if (closeAllDocuments()) {
-        saveSettings();
-        QApplication::exit();
-    }
+    close();
 }
 
 void MainWindow::on_actionOpen_triggered()
@@ -3445,87 +3698,6 @@ void MainWindow::on_actionExportAsImage_triggered()
     dialog.exec();
 }
 
-void MainWindow::on_actionInvert_triggered()
-{
-    State* const state = getState();
-    const BigCharWidget* const editor = getBigcharWidget();
-    if (state != nullptr && editor != nullptr) {
-        state->tileInvert(editor->getTileIndex());
-    }
-}
-
-void MainWindow::on_actionFlipHorizontally_triggered()
-{
-    State* const state = getState();
-    const BigCharWidget* const editor = getBigcharWidget();
-    if (state != nullptr && editor != nullptr) {
-        state->tileFlipHorizontally(editor->getTileIndex());
-    }
-}
-
-void MainWindow::on_actionFlipVertically_triggered()
-{
-    State* const state = getState();
-    const BigCharWidget* const editor = getBigcharWidget();
-    if (state != nullptr && editor != nullptr) {
-        state->tileFlipVertically(editor->getTileIndex());
-    }
-}
-
-void MainWindow::on_actionRotate_triggered()
-{
-    State* const state = getState();
-    const BigCharWidget* const editor = getBigcharWidget();
-    if (state != nullptr && editor != nullptr) {
-        state->tileRotate(editor->getTileIndex());
-    }
-}
-
-void MainWindow::on_actionClearCharacter_triggered()
-{
-    State* const state = getState();
-    const BigCharWidget* const editor = getBigcharWidget();
-    if (state != nullptr && editor != nullptr) {
-        state->tileClear(editor->getTileIndex());
-    }
-}
-
-void MainWindow::on_actionShiftLeft_triggered()
-{
-    State* const state = getState();
-    const BigCharWidget* const editor = getBigcharWidget();
-    if (state != nullptr && editor != nullptr) {
-        state->tileShiftLeft(editor->getTileIndex());
-    }
-}
-
-void MainWindow::on_actionShiftRight_triggered()
-{
-    State* const state = getState();
-    const BigCharWidget* const editor = getBigcharWidget();
-    if (state != nullptr && editor != nullptr) {
-        state->tileShiftRight(editor->getTileIndex());
-    }
-}
-
-void MainWindow::on_actionShiftUp_triggered()
-{
-    State* const state = getState();
-    const BigCharWidget* const editor = getBigcharWidget();
-    if (state != nullptr && editor != nullptr) {
-        state->tileShiftUp(editor->getTileIndex());
-    }
-}
-
-void MainWindow::on_actionShiftDown_triggered()
-{
-    State* const state = getState();
-    const BigCharWidget* const editor = getBigcharWidget();
-    if (state != nullptr && editor != nullptr) {
-        state->tileShiftDown(editor->getTileIndex());
-    }
-}
-
 void MainWindow::on_actionCut_triggered()
 {
     if (QLineEdit* const text_input = FocusedTextInput()) {
@@ -3583,42 +3755,6 @@ void MainWindow::on_actionClearRecentFiles_triggered()
 {
     Preferences::getInstance().setRecentFiles(QStringList());
     updateRecentFiles();
-}
-
-void MainWindow::on_actionEmptyProject_triggered()
-{
-    auto state = std::make_unique<State>();
-    State* const raw_state = state.get();
-    adoptDocument(std::move(state));
-
-    const QString untitled_title = tr("(untitled)");
-    setDocumentPathAndTitle(raw_state, untitled_title, untitled_title);
-}
-
-void MainWindow::on_actionC64DefaultUppercase_triggered()
-{
-    auto state = std::make_unique<State>();
-    if (!state->openFile(QStringLiteral(":/res/c64-chargen-uppercase.bin")).isOk()) {
-        return;
-    }
-
-    State* const raw_state = state.get();
-    adoptDocument(std::move(state));
-    const QString untitled_title = tr("(untitled)");
-    setDocumentPathAndTitle(raw_state, untitled_title, untitled_title);
-}
-
-void MainWindow::on_actionC64DefaultLowercase_triggered()
-{
-    auto state = std::make_unique<State>();
-    if (!state->openFile(QStringLiteral(":/res/c64-chargen-lowercase.bin")).isOk()) {
-        return;
-    }
-
-    State* const raw_state = state.get();
-    adoptDocument(std::move(state));
-    const QString untitled_title = tr("(untitled)");
-    setDocumentPathAndTitle(raw_state, untitled_title, untitled_title);
 }
 
 void MainWindow::on_actionTilesProperties_triggered()
@@ -3705,181 +3841,6 @@ void MainWindow::on_actionRedo_triggered()
     if (State* const state = getState()) {
         state->redo();
     }
-}
-
-void MainWindow::on_radioButton_background_toggled(bool checked)
-{
-    if (!checked) {
-        return;
-    }
-    activateRadioButtonIndex(State::PEN_BACKGROUND);
-}
-
-void MainWindow::on_radioButton_foreground_toggled(bool checked)
-{
-    if (!checked) {
-        return;
-    }
-    activateRadioButtonIndex(State::PEN_FOREGROUND);
-}
-
-void MainWindow::on_radioButton_multicolor1_toggled(bool checked)
-{
-    if (!checked) {
-        return;
-    }
-    activateRadioButtonIndex(State::PEN_MULTICOLOR1);
-}
-
-void MainWindow::on_radioButton_multicolor2_toggled(bool checked)
-{
-    if (!checked) {
-        return;
-    }
-    activateRadioButtonIndex(State::PEN_MULTICOLOR2);
-}
-
-void MainWindow::on_radioButton_background3_toggled(bool checked)
-{
-    if (!checked) {
-        return;
-    }
-    activateRadioButtonIndex(State::PEN_BACKGROUND3);
-}
-
-void MainWindow::on_actionBackground_triggered()
-{
-    activateRadioButtonIndex(State::PEN_BACKGROUND);
-}
-
-void MainWindow::on_actionForeground_triggered()
-{
-    activateRadioButtonIndex(State::PEN_FOREGROUND);
-}
-
-void MainWindow::on_actionMulti_Color_1_triggered()
-{
-    activateRadioButtonIndex(State::PEN_MULTICOLOR1);
-}
-
-void MainWindow::on_actionMulti_Color_2_triggered()
-{
-    activateRadioButtonIndex(State::PEN_MULTICOLOR2);
-}
-
-void MainWindow::on_actionBackground_3_triggered()
-{
-    activateRadioButtonIndex(State::PEN_BACKGROUND3);
-}
-
-void MainWindow::on_radioButton_modeHiRes_toggled(bool checked)
-{
-    if (!checked) {
-        return;
-    }
-    if (State* const state = getState()) {
-        state->setCharacterMode(State::CHARACTER_MODE_HIRES);
-    }
-}
-
-void MainWindow::on_radioButton_modeMulticolor_toggled(bool checked)
-{
-    if (!checked) {
-        return;
-    }
-    if (State* const state = getState()) {
-        state->setCharacterMode(State::CHARACTER_MODE_MULTICOLOR);
-    }
-}
-
-void MainWindow::on_radioButton_modeExtendedColor_toggled(bool checked)
-{
-    if (!checked) {
-        return;
-    }
-    if (State* const state = getState()) {
-        state->setCharacterMode(State::CHARACTER_MODE_EXTENDED_COLOR);
-    }
-}
-
-void MainWindow::on_radioButton_modeBitmapHiRes_toggled(bool checked)
-{
-    if (!checked) {
-        return;
-    }
-    if (State* const state = getState()) {
-        state->setCharacterMode(State::CHARACTER_MODE_BITMAP_HIRES);
-    }
-}
-
-void MainWindow::on_radioButton_modeBitmapMulticolor_toggled(bool checked)
-{
-    if (!checked) {
-        return;
-    }
-    if (State* const state = getState()) {
-        state->setCharacterMode(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
-    }
-}
-
-void MainWindow::on_actionMode_HiRes_triggered()
-{
-    if (State* const state = getState()) {
-        state->setCharacterMode(State::CHARACTER_MODE_HIRES);
-    }
-}
-
-void MainWindow::on_actionMode_Multicolor_triggered()
-{
-    if (State* const state = getState()) {
-        state->setCharacterMode(State::CHARACTER_MODE_MULTICOLOR);
-    }
-}
-
-void MainWindow::on_actionMode_ExtendedColor_triggered()
-{
-    if (State* const state = getState()) {
-        state->setCharacterMode(State::CHARACTER_MODE_EXTENDED_COLOR);
-    }
-}
-
-void MainWindow::on_actionMode_BitmapHiRes_triggered()
-{
-    if (State* const state = getState()) {
-        state->setCharacterMode(State::CHARACTER_MODE_BITMAP_HIRES);
-    }
-}
-
-void MainWindow::on_actionMode_BitmapMulticolor_triggered()
-{
-    if (State* const state = getState()) {
-        state->setCharacterMode(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
-    }
-}
-
-void MainWindow::on_actionPalette_0_triggered()
-{
-    activatePalette(0);
-}
-
-void MainWindow::on_actionPalette_1_triggered()
-{
-    activatePalette(1);
-}
-
-void MainWindow::on_actionPalette_2_triggered()
-{
-    activatePalette(2);
-}
-
-void MainWindow::on_actionPalette_3_triggered()
-{
-    activatePalette(3);
-}
-
-void MainWindow::on_actionPalette_4_triggered()
-{
-    activatePalette(4);
 }
 
 void MainWindow::on_actionDocumentation_triggered()
@@ -3986,6 +3947,8 @@ void MainWindow::on_actionServerConnection_triggered()
     ServerConnectDialog dialog(this);
     if (dialog.exec() == QDialog::Accepted) {
         const QString ip_address = dialog.getIPAddress();
+        _previewErrorActive = false;
+        _ui->actionServerConnection->setText(tr("Cancel Connection"));
         preview->setActiveState(getState());
         showMessageOnStatusBar(tr("Connecting to %1...").arg(ip_address));
         preview->connectPreview(ip_address);
@@ -4001,58 +3964,6 @@ void MainWindow::on_actionImportBinary_triggered()
 {
     ImportBinaryDialog dialog(this);
     dialog.exec();
-}
-
-void MainWindow::on_radioButton_charColorGlobal_toggled(bool checked)
-{
-    if (!checked) {
-        return;
-    }
-
-    if (State* const state = getState()) {
-        if (state->getForegroundColorMode() != State::FOREGROUND_COLOR_GLOBAL) {
-            state->setForegroundColorMode(State::FOREGROUND_COLOR_GLOBAL);
-        }
-    }
-}
-
-void MainWindow::on_radioButton_charColorPerChar_toggled(bool checked)
-{
-    if (!checked) {
-        return;
-    }
-
-    if (State* const state = getState()) {
-        if (state->getForegroundColorMode() != State::FOREGROUND_COLOR_PER_TILE) {
-            state->setForegroundColorMode(State::FOREGROUND_COLOR_PER_TILE);
-        }
-    }
-}
-
-void MainWindow::on_radioButton_charColorPerMapCell_toggled(bool checked)
-{
-    if (!checked) {
-        return;
-    }
-
-    if (State* const state = getState()) {
-        if (state->getForegroundColorMode() != State::FOREGROUND_COLOR_PER_CHAR) {
-            state->setForegroundColorMode(State::FOREGROUND_COLOR_PER_CHAR);
-        }
-    }
-}
-
-void MainWindow::on_radioButton_charColorPerCharDef_toggled(bool checked)
-{
-    if (!checked) {
-        return;
-    }
-
-    if (State* const state = getState()) {
-        if (state->getForegroundColorMode() != State::FOREGROUND_COLOR_PER_CHAR_DEF) {
-            state->setForegroundColorMode(State::FOREGROUND_COLOR_PER_CHAR_DEF);
-        }
-    }
 }
 
 void MainWindow::onCharMaterialSpinBoxChanged(int material)
@@ -4180,42 +4091,6 @@ void MainWindow::on_actionPrevious_Map_triggered()
     state->setMapIndex((state->getMapIndex() + map_count - 1) % map_count);
 }
 
-void MainWindow::onSpinBoxMapSizeX_valueChanged(int new_value)
-{
-    if (State* const state = getState()) {
-        const QSize current_size = state->getMapSize();
-        const QSize new_size(new_value, current_size.height());
-        if (new_size != current_size) {
-            state->setMapSize(new_size);
-            if (state->getMapSize() != new_size) {
-                // Snap the spinbox back when canResizeMapsTo() rejects the resize.
-                onMapSizeUpdated();
-                statusBar()->showMessage(
-                    tr("Cannot resize maps: total cells across all maps would exceed 64 MiB."),
-                    4000);
-            }
-        }
-    }
-}
-
-void MainWindow::onSpinBoxMapSizeY_valueChanged(int new_value)
-{
-    if (State* const state = getState()) {
-        const QSize current_size = state->getMapSize();
-        const QSize new_size(current_size.width(), new_value);
-        if (new_size != current_size) {
-            state->setMapSize(new_size);
-            if (state->getMapSize() != new_size) {
-                // Snap the spinbox back when canResizeMapsTo() rejects the resize.
-                onMapSizeUpdated();
-                statusBar()->showMessage(
-                    tr("Cannot resize maps: total cells across all maps would exceed 64 MiB."),
-                    4000);
-            }
-        }
-    }
-}
-
 void MainWindow::onMapSizeUpdated()
 {
     const State* const state = getState();
@@ -4236,41 +4111,11 @@ void MainWindow::onMapSizeUpdated()
     updateMapActions();
 }
 
-void MainWindow::on_actionFill_Map_triggered()
-{
-    setMapMode(MapWidget::FILL_MODE);
-}
-
-void MainWindow::on_actionPaint_Mode_triggered()
-{
-    setMapMode(MapWidget::PAINT_MODE);
-}
-
-void MainWindow::on_actionSelect_Mode_triggered()
-{
-    setMapMode(MapWidget::SELECT_MODE);
-}
-
 void MainWindow::on_actionClear_Map_triggered()
 {
     if (State* const state = getState()) {
         state->mapClear(state->getTileIndex());
     }
-}
-
-void MainWindow::on_actionToggle_MapGrid_triggered()
-{
-    _ui->mapWidget->enableGrid(_ui->actionToggle_MapGrid->isChecked());
-}
-
-void MainWindow::on_actionToggle_CharsetGrid_triggered()
-{
-    _ui->charsetWidget->enableGrid(_ui->actionToggle_CharsetGrid->isChecked());
-}
-
-void MainWindow::on_actionToggle_TilesetGrid_triggered()
-{
-    _ui->tilesetWidget->enableGrid(_ui->actionToggle_TilesetGrid->isChecked());
 }
 
 void MainWindow::on_actionCloneCurrentProject_triggered()
@@ -4284,55 +4129,13 @@ void MainWindow::on_actionCloneCurrentProject_triggered()
     new_state->copyState(*current_state);
     State* const raw_state = new_state.get();
     adoptDocument(std::move(new_state));
-
-    const QString untitled_title = tr("(untitled)");
-    setDocumentPathAndTitle(raw_state, untitled_title, untitled_title);
+    setDocumentPathAndTitle(raw_state, QString(), tr("(untitled)"));
 }
 
 void MainWindow::on_actionPreferences_triggered()
 {
     PreferencesDialog dialog(this);
     dialog.exec();
-}
-
-void MainWindow::on_actionPalette_5_triggered()
-{
-    activatePalette(5);
-}
-
-void MainWindow::on_actionRemove_Duplicate_Chars_triggered()
-{
-    vchar64::AssetOptimizationOptions options;
-    options.removeDuplicateChars = true;
-    applyOptimization(options, tr("Remove Duplicate Chars"));
-}
-
-void MainWindow::on_actionRemove_Duplicate_Tiles_triggered()
-{
-    vchar64::AssetOptimizationOptions options;
-    options.removeDuplicateTiles = true;
-    applyOptimization(options, tr("Remove Duplicate Tiles"));
-}
-
-void MainWindow::on_actionRemove_Unused_Chars_triggered()
-{
-    vchar64::AssetOptimizationOptions options;
-    options.removeUnusedChars = true;
-    applyOptimization(options, tr("Remove Unused Chars"));
-}
-
-void MainWindow::on_actionRemove_Unused_Tiles_triggered()
-{
-    vchar64::AssetOptimizationOptions options;
-    options.removeUnusedTiles = true;
-    applyOptimization(options, tr("Remove Unused Tiles"));
-}
-
-void MainWindow::on_actionSort_Tiles_By_Color_triggered()
-{
-    vchar64::AssetOptimizationOptions options;
-    options.tileSortMode = vchar64::TileSortMode::kColorIndex;
-    applyOptimization(options, tr("Sort Tiles by Color"));
 }
 
 void MainWindow::on_actionOptimize_Compress_triggered()
@@ -4350,31 +4153,15 @@ void MainWindow::on_actionOptimize_Compress_triggered()
 
 MainWindow::DocumentSession* MainWindow::findSessionByState(const State* target_state) noexcept
 {
-    if (target_state == nullptr) {
-        return nullptr;
-    }
-
-    for (DocumentSession& session : _sessions) {
-        if (session.state.get() == target_state) {
-            return &session;
-        }
-    }
-    return nullptr;
+    const int index = findSessionIndexByState(target_state);
+    return (index >= 0) ? &_sessions[static_cast<size_t>(index)] : nullptr;
 }
 
 const MainWindow::DocumentSession* MainWindow::findSessionByState(
     const State* target_state) const noexcept
 {
-    if (target_state == nullptr) {
-        return nullptr;
-    }
-
-    for (const DocumentSession& session : _sessions) {
-        if (session.state.get() == target_state) {
-            return &session;
-        }
-    }
-    return nullptr;
+    const int index = findSessionIndexByState(target_state);
+    return (index >= 0) ? &_sessions[static_cast<size_t>(index)] : nullptr;
 }
 
 int MainWindow::findSessionIndexByState(const State* target_state) const noexcept

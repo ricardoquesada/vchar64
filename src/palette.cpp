@@ -136,7 +136,7 @@ constexpr std::array<std::array<QColor, Palette::kColorCount>, Palette::kPalette
         { 0xED, 0xF0, 0x71 },
         { 0x8D, 0x50, 0x29 },
         { 0x54, 0x37, 0x00 },
-        { 0x63, 0x6C, 0x71 },
+        { 0xC4, 0x6C, 0x71 },
         { 0x49, 0x49, 0x49 },
         { 0x7B, 0x7B, 0x7B },
         { 0xA9, 0xFE, 0x9F },
@@ -224,11 +224,6 @@ void Palette::setActivePalette(int palette_index) noexcept
 }
 
 int Palette::activePalette() noexcept
-{
-    return _paletteIndex;
-}
-
-int Palette::getActivePalette() noexcept
 {
     return _paletteIndex;
 }

@@ -68,7 +68,6 @@ public:
     /** @brief Sets the active global VIC-II palette index, clamped to `[0, kPaletteCount - 1]`. */
     static void setActivePalette(int paletteIndex) noexcept;
     [[nodiscard]] static int activePalette() noexcept;
-    [[nodiscard]] static int getActivePalette() noexcept;
 
 private:
     static int _paletteIndex;

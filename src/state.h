@@ -215,10 +215,6 @@ public:
     using ScreenColorMapBuffer = std::vector<uint8_t>; /**< Per-map-cell packed VIC-II Screen RAM bytes `(VmxHi << 4) | VmxLo`. */
     using CharGlyph = std::array<uint8_t, 8>;
 
-    using charset_t = CharsetBuffer;
-    using tileColors_t = TileColorsBuffer;
-    using map_t = MapBuffer;
-
     /** @brief Creates a zero-filled `CharsetBuffer` sized for `charCount` 8x8 cells (clamped to `1..kMaxBitmapChars`). */
     [[nodiscard]] static CharsetBuffer makeDefaultCharsetBuffer(int charCount = 256);
     /** @brief Creates a `TileColorsBuffer` filled with `TILE_COLORS_DEFAULT` (clamped to `1..kMaxBitmapTiles`). */
@@ -464,6 +460,20 @@ public:
     };
 
     /**
+     * @brief Sparse pre-stroke map cell snapshot used by `PaintMapCommand`.
+     *
+     * Records a single map cell's original tile index, `$D800` color nibble, and
+     * Screen RAM color byte keyed by `linearIndex` so long diagonal brush drags stay
+     * O(1) per step and O(N) in memory instead of allocating dense bounding rectangles.
+     */
+    struct SparseMapCell {
+        uint32_t linearIndex = 0U;
+        uint16_t tile = 0U;
+        uint8_t color = TILE_COLORS_DEFAULT;
+        uint8_t screenColor = kDefaultScreenColor;
+    };
+
+    /**
      * @brief Atomic pre-/post-optimization snapshot used by `OptimizeAssetsCommand`.
      *
      * Captures `_charset`, `_tileColors`, `_tileScreenColors`, `_charColors`,
@@ -497,8 +507,6 @@ public:
     void copyState(const State& state);
     /** @brief Resets the document to the default C64 Upper/Graphics ROM charset and `40x25` map. */
     void reset();
-    /** @brief Broadcasts `fileLoaded()` and `contentsChanged()` to synchronize attached views. */
-    void emitNewState();
 
     /** @brief Auto-detects format by extension (`.vchar64proj`, `.ctm`, `.prg`/`.64c`, or raw) and loads `filename`. */
     vchar64::Result<vchar64::ImportReport> openFile(const QString& filename);
@@ -580,7 +588,6 @@ public:
     void setColorForPen(int pen, int color, int tileIdx);
     void setColorForPen(int pen, int color);
     void setColorForPenForChar(int pen, int color, int charIndex);
-    [[nodiscard]] int getCurrentColor() const;
 
     void setSelectedPen(int pen);
     [[nodiscard]] int getSelectedPen() const noexcept { return _selectedPen; }
@@ -649,8 +656,6 @@ public:
 
     /** @brief Returns the packed Screen RAM color byte `(VmxHi << 4) | VmxLo` for `tileIdx` (`kDefaultScreenColor` if out of range). */
     [[nodiscard]] uint8_t getScreenColorForTile(int tileIdx) const noexcept;
-    /** @brief Returns the packed Screen RAM color byte `(VmxHi << 4) | VmxLo` for the active `_tileIndex`. */
-    [[nodiscard]] uint8_t getScreenColorForTile() const noexcept { return getScreenColorForTile(-1); }
     /** @brief Returns the packed Screen RAM color byte `(VmxHi << 4) | VmxLo` for `charIndex` (`kDefaultScreenColor` if empty or out of range). */
     [[nodiscard]] uint8_t getScreenColorForChar(int charIndex) const noexcept;
     /** @brief Returns the packed Screen RAM color byte `(VmxHi << 4) | VmxLo` at `mapCoord` in `mapIndex` (`kDefaultScreenColor` if unavailable). */
@@ -661,8 +666,6 @@ public:
     void setForegroundColorMode(ForegroundColorMode mode);
     [[nodiscard]] ForegroundColorMode getForegroundColorMode() const noexcept { return _foregroundColorMode; }
 
-    /** @brief Checks whether the currently active `_tileIndex` decodes as `4x8` 2bpp VIC-II Multicolor. */
-    [[nodiscard]] bool shouldBeDisplayedInMulticolor() const noexcept;
     /**
      * @brief Checks whether `tileIdx` decodes as `4x8` 2bpp VIC-II Multicolor (`CHARACTER_MODE_MULTICOLOR` AND foreground color `>= 8`).
      *
@@ -679,7 +682,6 @@ public:
     [[nodiscard]] QString getSavedFilename() const { return _savedFilename; }
     [[nodiscard]] QString getExportedFilename() const { return _exportedFilename; }
     void setLoadedFilenameDirect(const QString& filename) { _loadedFilename = filename; }
-    void setSavedFilenameDirect(const QString& filename) { _savedFilename = filename; }
     void setExportedFilenameDirect(const QString& filename) { _exportedFilename = filename; }
 
     void setTileProperties(const TileProperties& properties);
@@ -989,24 +991,11 @@ public:
     void setKeyboardMappingDirect(KeyboardMapping mapping) noexcept { _keyboardMapping = mapping; }
 
     /**
-     * @brief Pushes an undoable `PasteCommand` writing `copyRange` from `origBuffer` at `offset`.
-     *
-     * When `colorBuffer` is non-null on `CopyRange::MAP` selections, also writes `& 0x0FU`-masked
-     * per-cell `$D800` colors into `_colorMaps`; passing `nullptr` leaves `_colorMaps` untouched.
-     */
-    void paste(
-        int offset,
-        const CopyRange& copyRange,
-        const uint8_t* origBuffer,
-        const uint8_t* colorBuffer = nullptr);
-    /**
-     * @brief Pushes an undoable `PasteCommand` from a typed `ClipboardPayload`.
+     * @brief Pushes an undoable `PasteCommand` from a validated `ClipboardPayload`.
      *
      * For `CopyRange::TILES`, `offset` is treated unconditionally as an explicit
      * destination `tileIndex` in both `Formulaic` and `Arbitrary` modes.
-     */
-    /**
-     * @brief Pushes an undoable `PasteCommand` from a validated `ClipboardPayload`.
+     *
      * @param tileRefsOnly When `true` in Arbitrary tile layout, pastes only tile char-index
      *        references and tile colors without overwriting destination charset pixels.
      */
@@ -1074,6 +1063,10 @@ public:
     [[nodiscard]] MapRegionPatch captureMapPatch(const QRect& bounds) const;
     /** @brief Writes a previously captured `MapRegionPatch` back into `_currentMap()`. */
     void restoreMapPatch(const MapRegionPatch& patch);
+    /** @brief Captures a single map cell's tile and color planes at `coord` for sparse brush undo. */
+    [[nodiscard]] SparseMapCell captureSparseMapCell(const QPoint& coord) const;
+    /** @brief Restores a list of previously captured sparse map cells into `_currentMap()`. */
+    void restoreSparseMapCells(const std::vector<SparseMapCell>& cells, bool restoreScreenColors);
     /** @brief Restores `_charset`, 4-bit-masked `_tileColors`, optional `_tileTable`, optional `_tileScreenColors`, and optional per-char colors/materials from a pre-mutation snapshot. */
     void restoreCharsetAndColors(
         const CharsetBuffer& charsetBuf,
@@ -1126,7 +1119,6 @@ public slots:
     void setMapIndex(int mapIndex);
 
 protected:
-    [[nodiscard]] uint8_t* mutableCharAtIndex(int charIndex);
     [[nodiscard]] CharGlyph getCharFromTile(int tileIndex, int x, int y) const;
     void setCharForTile(int tileIndex, int x, int y, const CharGlyph& chr);
 
@@ -1164,9 +1156,7 @@ protected:
         const QSize& size,
         const std::vector<ScreenColorMapBuffer>* screenColorMaps = nullptr);
 
-    void _pasteChars(int charIndex, const CopyRange& copyRange, const uint8_t* origBuffer);
     void _pasteCharsPayload(int dstCharStart, const ClipboardPayload& payload);
-    void _pasteTiles(int charIndex, const CopyRange& copyRange, const uint8_t* origBuffer);
     void _pasteTilesPayload(int dstTileIndex, const ClipboardPayload& payload, bool tileRefsOnly = false);
     void _pasteMap(
         int dstOffset,
@@ -1174,10 +1164,6 @@ protected:
         const uint16_t* origBuffer,
         const uint8_t* colorBuffer = nullptr,
         const uint8_t* screenColorBuffer = nullptr);
-    void _paste(
-        int offset,
-        const CopyRange& copyRange,
-        const uint8_t* origBuffer);
     void _cutChars(const CopyRange& copyRange);
     void _cutTiles(const CopyRange& copyRange);
     void _setTileCharIndex(int tileIndex, int subX, int subY, uint16_t charIndex);
@@ -1197,8 +1183,8 @@ protected:
         int removeIndex,
         int nextTileIndex,
         const std::vector<MapBuffer>* restoreMaps = nullptr,
-        const vchar64::FontKerningTable* restoreKerning = nullptr);
-    void _tileDeleteWithRemap(int tileIndex);
+        const vchar64::FontKerningTable* restoreKerning = nullptr,
+        bool remapMaps = false);
     void _applyDetachTileChars(
         int tileIndex,
         const std::vector<uint16_t>& rowChars,
@@ -1249,7 +1235,6 @@ protected:
     void _tileShiftUp(int tileIndex);
     void _tileShiftDown(int tileIndex);
 
-    void _tileSetPen(int tileIndex, const QPoint& position, int pen);
     void _applyTilePoints(int tileIndex, const QList<QPoint>& points, int pen);
     [[nodiscard]] int _resolveLeadCharForTile(int tileIndex) const noexcept;
     void _setCharacterMode(CharacterMode mode);
@@ -1275,7 +1260,6 @@ protected:
         uint8_t fgColor = TILE_COLORS_DEFAULT,
         bool applyScreenColor = false,
         uint8_t screenColor = kDefaultScreenColor);
-    void _mapPaint(const QPoint& coord, int tileIdx);
     /** @brief Writes `& 0x0FU`-masked `color` across `region` (normalized and clipped) in the active color map. */
     void _colorMapPaint(const QRect& region, int color);
     /** @brief Writes packed `screenColor` masked by `nibbleMask` across `region` (normalized and clipped) in the active Screen RAM color map. */
@@ -1312,8 +1296,6 @@ protected:
     void _deleteMapRow(int row);
     void _insertMapColumn(int col);
     void _deleteMapColumn(int col);
-
-    int _totalChars = 0;
 
     CharsetBuffer _charset;
     TileColorsBuffer _tileColors;

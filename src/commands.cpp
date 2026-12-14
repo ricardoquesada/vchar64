@@ -46,9 +46,6 @@ limitations under the License.
 
 namespace {
 
-constexpr size_t kCharsetAndColorBytes = static_cast<size_t>(
-    State::CHAR_BUFFER_SIZE + State::TILE_COLORS_BUFFER_SIZE);
-
 // Intersects a destination [block_width x row_count] map paste/cut region at
 // `linear_offset` with `map_size`, clamping horizontal and vertical extents to
 // [0 .. map_width - dst_x] and [0 .. map_height - dst_y] so edge selections
@@ -160,119 +157,6 @@ void NormalizeMapCopyBuffer(
     return static_cast<uint8_t>((vmx_hi << 4U) | vmx_lo);
 }
 
-// Expands `before` to cover the union with `incoming_before`, preferring
-// already-captured cells in `before` over `incoming_before` and current maps
-// so pre-stroke tile and color values survive self-overlapping drag strokes.
-void MergeBeforePatch(
-    const State::MapBuffer& current_map,
-    const State::ColorMapBuffer& current_color_map,
-    const State::ScreenColorMapBuffer* current_screen_map,
-    const QSize& map_size,
-    const MapRegionPatch& incoming_before,
-    MapRegionPatch& before,
-    bool& captured)
-{
-    if (incoming_before.bounds.isEmpty()) {
-        return;
-    }
-    if (before.bounds.isEmpty()) {
-        before = incoming_before;
-        captured = true;
-        return;
-    }
-
-    const QRect first_bounds = before.bounds;
-    const QRect second_bounds = incoming_before.bounds;
-    const QRect united = first_bounds.united(second_bounds);
-    if (united == first_bounds) {
-        return;
-    }
-
-    const size_t united_cells = static_cast<size_t>(united.width()) * static_cast<size_t>(united.height());
-    State::MapBuffer merged_cells(united_cells, uint16_t { 0U });
-    State::ColorMapBuffer merged_color_cells(united_cells, State::TILE_COLORS_DEFAULT);
-    const bool track_screen_colors = (current_screen_map != nullptr)
-        || !before.screenColorCells.empty()
-        || !incoming_before.screenColorCells.empty();
-    State::ScreenColorMapBuffer merged_screen_cells;
-    if (track_screen_colors) {
-        merged_screen_cells.assign(united_cells, State::kDefaultScreenColor);
-    }
-    const int map_width = map_size.width();
-    const int map_height = map_size.height();
-
-    for (int y = united.top(); y <= united.bottom(); ++y) {
-        for (int x = united.left(); x <= united.right(); ++x) {
-            uint16_t original_value = 0U;
-            uint8_t original_color = State::TILE_COLORS_DEFAULT;
-            uint8_t original_screen = State::kDefaultScreenColor;
-            const bool in_map_bounds = (x >= 0 && x < map_width && y >= 0 && y < map_height);
-            const size_t map_linear_index = in_map_bounds
-                ? (static_cast<size_t>(y) * static_cast<size_t>(map_width) + static_cast<size_t>(x))
-                : 0U;
-
-            if (first_bounds.contains(x, y)) {
-                const size_t first_index = static_cast<size_t>(y - first_bounds.top())
-                        * static_cast<size_t>(first_bounds.width())
-                    + static_cast<size_t>(x - first_bounds.left());
-                original_value = before.cells[first_index];
-                if (first_index < before.colorCells.size()) {
-                    original_color = before.colorCells[first_index];
-                } else if (in_map_bounds && map_linear_index < current_color_map.size()) {
-                    original_color = current_color_map[map_linear_index];
-                }
-                if (track_screen_colors) {
-                    if (first_index < before.screenColorCells.size()) {
-                        original_screen = before.screenColorCells[first_index];
-                    } else if (in_map_bounds && current_screen_map != nullptr && map_linear_index < current_screen_map->size()) {
-                        original_screen = (*current_screen_map)[map_linear_index];
-                    }
-                }
-            } else if (second_bounds.contains(x, y)) {
-                const size_t second_index = static_cast<size_t>(y - second_bounds.top())
-                        * static_cast<size_t>(second_bounds.width())
-                    + static_cast<size_t>(x - second_bounds.left());
-                original_value = incoming_before.cells[second_index];
-                if (second_index < incoming_before.colorCells.size()) {
-                    original_color = incoming_before.colorCells[second_index];
-                } else if (in_map_bounds && map_linear_index < current_color_map.size()) {
-                    original_color = current_color_map[map_linear_index];
-                }
-                if (track_screen_colors) {
-                    if (second_index < incoming_before.screenColorCells.size()) {
-                        original_screen = incoming_before.screenColorCells[second_index];
-                    } else if (in_map_bounds && current_screen_map != nullptr && map_linear_index < current_screen_map->size()) {
-                        original_screen = (*current_screen_map)[map_linear_index];
-                    }
-                }
-            } else if (in_map_bounds) {
-                if (map_linear_index < current_map.size()) {
-                    original_value = current_map[map_linear_index];
-                }
-                if (map_linear_index < current_color_map.size()) {
-                    original_color = current_color_map[map_linear_index];
-                }
-                if (track_screen_colors && current_screen_map != nullptr && map_linear_index < current_screen_map->size()) {
-                    original_screen = (*current_screen_map)[map_linear_index];
-                }
-            }
-            const size_t dst_index = static_cast<size_t>(y - united.top())
-                    * static_cast<size_t>(united.width())
-                + static_cast<size_t>(x - united.left());
-            merged_cells[dst_index] = original_value;
-            merged_color_cells[dst_index] = static_cast<uint8_t>(original_color & 0x0FU);
-            if (track_screen_colors) {
-                merged_screen_cells[dst_index] = original_screen;
-            }
-        }
-    }
-
-    before.bounds = united;
-    before.cells = std::move(merged_cells);
-    before.colorCells = std::move(merged_color_cells);
-    before.screenColorCells = std::move(merged_screen_cells);
-}
-
 // Lazily allocates and zero-fills `out_buffer` to `W * H * 8` bytes before
 // capturing `tile_index`. Zero-filling prevents uninitialized tail reads on
 // Formulaic tiles whose area exceeds `activeCharCount()`.
@@ -349,45 +233,6 @@ bool PaintTileCommand::mergeWith(const QUndoCommand* other)
 PasteCommand::PasteCommand(
     State* state,
     int offset,
-    const State::CopyRange& copy_range,
-    const uint8_t* buffer,
-    const uint8_t* color_buffer,
-    QUndoCommand* parent)
-    : QUndoCommand(parent)
-    , _state(state)
-    , _offset(offset)
-    , _mapIndex(state->getMapIndex())
-    , _copyRange(copy_range)
-{
-    if (copy_range.type == State::CopyRange::CHARS || copy_range.type == State::CopyRange::TILES) {
-        _copyBuffer.assign(kCharsetAndColorBytes, 0U);
-        if (buffer != nullptr) {
-            const size_t available_bytes = (copy_range.bufferSize > 0)
-                ? std::min(static_cast<size_t>(copy_range.bufferSize), kCharsetAndColorBytes)
-                : kCharsetAndColorBytes;
-            std::copy_n(buffer, available_bytes, _copyBuffer.data());
-        }
-        _copyRange.bufferSize = static_cast<int>(kCharsetAndColorBytes);
-    } else {
-        // Save the unmutated CopyRange before NormalizeMapCopyBuffer overwrites
-        // offset/skip/sourceRowWidth/bufferSize so color_buffer slices identically.
-        const State::CopyRange original_range = _copyRange;
-        NormalizeMapCopyBuffer(buffer, _copyRange, _copyMapBuffer);
-        if (color_buffer != nullptr) {
-            State::CopyRange color_range = original_range;
-            NormalizeMapCopyBuffer(color_buffer, color_range, _copyColorBuffer);
-            for (uint8_t& color_entry : _copyColorBuffer) {
-                color_entry &= 0x0FU;
-            }
-        }
-    }
-
-    setText(QObject::tr("Paste %1").arg(CopyBufferTypeLabel(_copyRange.type)));
-}
-
-PasteCommand::PasteCommand(
-    State* state,
-    int offset,
     const ClipboardPayload& payload,
     bool tile_refs_only,
     QUndoCommand* parent)
@@ -396,7 +241,6 @@ PasteCommand::PasteCommand(
     , _offset(offset)
     , _mapIndex(state->getMapIndex())
     , _copyRange(payload.toCopyRange())
-    , _usePayload(true)
     , _tileRefsOnly(tile_refs_only)
 {
     if (payload.type == State::CopyRange::MAP) {
@@ -485,7 +329,7 @@ void PasteCommand::redo()
         _captured = true;
     }
 
-    if (_usePayload && (_copyRange.type == State::CopyRange::TILES || _copyRange.type == State::CopyRange::CHARS)) {
+    if (_copyRange.type == State::CopyRange::TILES || _copyRange.type == State::CopyRange::CHARS) {
         ClipboardPayload payload;
         payload.type = _copyRange.type;
         payload.offset = _copyRange.offset;
@@ -506,10 +350,7 @@ void PasteCommand::redo()
         } else {
             _state->_pasteCharsPayload(_offset, payload);
         }
-        return;
     }
-
-    _state->_paste(_offset, _copyRange, _copyBuffer.data());
 }
 
 CutCommand::CutCommand(
@@ -1047,7 +888,7 @@ void DeleteTileCommand::redo()
         _beforeKerning = _state->fontKerning();
         _captured = true;
     }
-    _state->_tileDeleteWithRemap(_tileIndex);
+    _state->_tileRemove(_tileIndex, -1, nullptr, nullptr, /*remapMaps=*/true);
 }
 
 DetachSharedTileCharsCommand::DetachSharedTileCharsCommand(
@@ -1391,20 +1232,6 @@ void SetMapSizeCommand::redo()
 
 FillMapCommand::FillMapCommand(
     State* state,
-    const QPoint& coord,
-    int tile_index,
-    QUndoCommand* parent)
-    : QUndoCommand(parent)
-    , _state(state)
-    , _mapIndex(state->getMapIndex())
-    , _coord(coord)
-    , _tileIdx(static_cast<uint16_t>(std::clamp(tile_index, 0, state->maxTiles() - 1)))
-{
-    setText(QObject::tr("Map Fill"));
-}
-
-FillMapCommand::FillMapCommand(
-    State* state,
     State::FloodFillPlan plan,
     uint16_t replacement_tile,
     QUndoCommand* parent)
@@ -1413,7 +1240,6 @@ FillMapCommand::FillMapCommand(
     , _mapIndex(state->getMapIndex())
     , _tileIdx(replacement_tile)
     , _plan(std::move(plan))
-    , _planReady(true)
 {
     setText(QObject::tr("Map Fill"));
 }
@@ -1429,17 +1255,6 @@ void FillMapCommand::undo()
 void FillMapCommand::redo()
 {
     _state->_setMapIndex(_mapIndex);
-
-    if (!_planReady) {
-        if (_state->isValidMapCoord(_coord)) {
-            const size_t start_index = static_cast<size_t>(_coord.y())
-                    * static_cast<size_t>(_state->mapSize().width())
-                + static_cast<size_t>(_coord.x());
-            const uint16_t target_tile = _state->map()[start_index];
-            _plan = _state->collectFloodFillRegion(_coord, target_tile, _tileIdx);
-        }
-        _planReady = true;
-    }
 
     if (_plan.coords.empty()) {
         return;
@@ -1479,9 +1294,9 @@ PaintMapCommand::PaintMapCommand(
 
 void PaintMapCommand::undo()
 {
-    if (_captured && !_before.bounds.isEmpty()) {
+    if (_captured && !_beforeCells.empty()) {
         _state->_setMapIndex(_mapIndex);
-        _state->restoreMapPatch(_before);
+        _state->restoreSparseMapCells(_beforeCells, _hasScreenColors);
     }
 }
 
@@ -1489,14 +1304,17 @@ void PaintMapCommand::redo()
 {
     _state->_setMapIndex(_mapIndex);
 
-    // Capture `_applyColor` and `_fgColor` on initial redo() so undoing, changing
-    // the foreground pen, and redoing deterministically stamps the original color.
+    // Capture `_applyColor`, `_fgColor`, and pre-stroke cell state on initial redo()
+    // so undoing, changing the foreground pen, and redoing stamps the original color.
     if (!_captured && !_points.isEmpty() && _state->isValidMapCoord(_points.first())) {
         _applyColor = (_state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
         _fgColor = static_cast<uint8_t>(_state->getGlobalColorForPen(State::PEN_FOREGROUND));
-        _applyScreenColor = _applyColor && !_state->screenColorMaps().empty();
+        _hasScreenColors = !_state->screenColorMaps().empty();
+        _applyScreenColor = _applyColor && _hasScreenColors;
         _screenColor = ActiveGlobalScreenColor(*_state);
-        _before = _state->captureMapPatch(QRect(_points.first(), QSize(1, 1)));
+        const State::SparseMapCell before_cell = _state->captureSparseMapCell(_points.first());
+        _beforeCells.push_back(before_cell);
+        _seenBeforeIndices.insert(before_cell.linearIndex);
         _captured = true;
     }
 
@@ -1525,15 +1343,20 @@ bool PaintMapCommand::mergeWith(const QUndoCommand* other)
         return false;
     }
 
-    MergeBeforePatch(
-        _state->mapAt(_mapIndex),
-        _state->colorMapAt(_mapIndex),
-        _state->screenColorMapAt(_mapIndex),
-        _mapSize,
-        other_cmd->_before,
-        _before,
-        _captured);
-    _points.append(other_cmd->_points);
+    const size_t count = other_cmd->_beforeCells.size();
+    for (size_t i = 0U; i < count; ++i) {
+        const State::SparseMapCell& incoming = other_cmd->_beforeCells[i];
+        if (_seenBeforeIndices.insert(incoming.linearIndex).second) {
+            _beforeCells.push_back(incoming);
+            if (static_cast<qsizetype>(i) < other_cmd->_points.size()) {
+                _points.append(other_cmd->_points[static_cast<qsizetype>(i)]);
+            }
+        }
+    }
+    if (!_captured && !_beforeCells.empty()) {
+        _hasScreenColors = _hasScreenColors || other_cmd->_hasScreenColors;
+        _captured = true;
+    }
     return true;
 }
 

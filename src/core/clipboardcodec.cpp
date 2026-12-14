@@ -64,6 +64,61 @@ constexpr quint8 kValidV5CharsFlagsMask = kFlagHasScreenColors
     | kFlagHasCharScreenColors
     | kFlagHasCharMaterials;
 
+// Reads `expected_bytes` from `stream` into `out` (clearing `out` when 0),
+// applying `mask` to each byte when `mask != 0xFFU`. Returns an error on short reads.
+[[nodiscard]] vchar64::Result<void> ReadOptionalBytes(
+    QDataStream& stream,
+    uint64_t expected_bytes,
+    uint8_t default_fill,
+    uint8_t mask,
+    const QString& error_label,
+    std::vector<uint8_t>& out)
+{
+    out.clear();
+    if (expected_bytes == 0ULL) {
+        return vchar64::Result<void>::ok();
+    }
+    out.assign(static_cast<size_t>(expected_bytes), default_fill);
+    const qint64 bytes_read = stream.readRawData(
+        reinterpret_cast<char*>(out.data()),
+        static_cast<int>(expected_bytes));
+    if (bytes_read != static_cast<qint64>(expected_bytes)) {
+        return vchar64::Result<void>::err(
+            vchar64::ErrorCode::FileReadFailed,
+            error_label);
+    }
+    if (mask != 0xFFU) {
+        for (uint8_t& entry : out) {
+            entry &= mask;
+        }
+    }
+    return vchar64::Result<void>::ok();
+}
+
+// Writes exactly `wire_size` bytes from `src` to `stream`, zero/default-padding any
+// missing tail bytes and masking copied bytes with `mask` when `mask != 0xFFU`.
+void WritePaddedBytes(
+    QDataStream& stream,
+    const std::vector<uint8_t>& src,
+    size_t wire_size,
+    uint8_t default_fill,
+    uint8_t mask = 0xFFU)
+{
+    if (wire_size == 0U) {
+        return;
+    }
+    std::vector<uint8_t> buf(wire_size, default_fill);
+    const size_t copy_count = std::min(wire_size, src.size());
+    if (mask == 0xFFU) {
+        std::copy_n(src.data(), copy_count, buf.data());
+    } else {
+        for (size_t i = 0U; i < copy_count; ++i) {
+            buf[i] = static_cast<uint8_t>(src[i] & mask);
+        }
+    }
+    stream.writeRawData(reinterpret_cast<const char*>(buf.data()), static_cast<int>(buf.size()));
+}
+
 // Validates map selection geometry and reads `cell_count` tile indices (8-bit for
 // v2/v3, 16-bit LE for v4) from `stream` into `payload`, normalizing `payload.sourceRowWidth`.
 // Returns an error on invalid dimensions, buffer size mismatches, or stream read failures.
@@ -113,7 +168,8 @@ constexpr quint8 kValidV5CharsFlagsMask = kFlagHasScreenColors
         + static_cast<uint64_t>(payload.count - 1) * static_cast<uint64_t>(payload.blockSize + payload.skip)
         + static_cast<uint64_t>(payload.blockSize);
 
-    if (cell_count != tight_cells && cell_count < strided_span) {
+    const bool is_valid_tight = (payload.offset == 0 && payload.skip == 0 && cell_count == tight_cells);
+    if (!is_valid_tight && cell_count < strided_span) {
         return vchar64::Result<void>::err(
             vchar64::ErrorCode::HeaderOutOfBounds,
             QStringLiteral("Clipboard map buffer too small for declared selection range"));
@@ -234,70 +290,45 @@ constexpr quint8 kValidV5CharsFlagsMask = kFlagHasScreenColors
         payload.tileColors[i] &= 0x0FU;
     }
 
-    payload.tileScreenColors.clear();
-    if (expected_screen_colors_bytes > 0ULL) {
-        payload.tileScreenColors.assign(
-            static_cast<size_t>(expected_screen_colors_bytes),
-            State::kDefaultScreenColor);
-        const qint64 screen_read = stream.readRawData(
-            reinterpret_cast<char*>(payload.tileScreenColors.data()),
-            static_cast<int>(expected_screen_colors_bytes));
-        if (screen_read != static_cast<qint64>(expected_screen_colors_bytes)) {
-            return vchar64::Result<void>::err(
-                vchar64::ErrorCode::FileReadFailed,
-                QStringLiteral("Failed reading clipboard tile screen colors"));
-        }
+    if (const vchar64::Result<void> res = ReadOptionalBytes(
+            stream,
+            expected_screen_colors_bytes,
+            State::kDefaultScreenColor,
+            0xFFU,
+            QStringLiteral("Failed reading clipboard tile screen colors"),
+            payload.tileScreenColors);
+        !res.isOk()) {
+        return res;
     }
-
-    payload.charColors.clear();
-    if (expected_char_colors_bytes > 0ULL) {
-        payload.charColors.assign(
-            static_cast<size_t>(expected_char_colors_bytes),
-            State::TILE_COLORS_DEFAULT);
-        const qint64 char_colors_read = stream.readRawData(
-            reinterpret_cast<char*>(payload.charColors.data()),
-            static_cast<int>(expected_char_colors_bytes));
-        if (char_colors_read != static_cast<qint64>(expected_char_colors_bytes)) {
-            return vchar64::Result<void>::err(
-                vchar64::ErrorCode::FileReadFailed,
-                QStringLiteral("Failed reading clipboard char colors"));
-        }
-        for (uint8_t& c : payload.charColors) {
-            c &= 0x0FU;
-        }
+    if (const vchar64::Result<void> res = ReadOptionalBytes(
+            stream,
+            expected_char_colors_bytes,
+            State::TILE_COLORS_DEFAULT,
+            0x0FU,
+            QStringLiteral("Failed reading clipboard char colors"),
+            payload.charColors);
+        !res.isOk()) {
+        return res;
     }
-
-    payload.charScreenColors.clear();
-    if (expected_char_screen_colors_bytes > 0ULL) {
-        payload.charScreenColors.assign(
-            static_cast<size_t>(expected_char_screen_colors_bytes),
-            State::kDefaultScreenColor);
-        const qint64 char_screen_read = stream.readRawData(
-            reinterpret_cast<char*>(payload.charScreenColors.data()),
-            static_cast<int>(expected_char_screen_colors_bytes));
-        if (char_screen_read != static_cast<qint64>(expected_char_screen_colors_bytes)) {
-            return vchar64::Result<void>::err(
-                vchar64::ErrorCode::FileReadFailed,
-                QStringLiteral("Failed reading clipboard char screen colors"));
-        }
+    if (const vchar64::Result<void> res = ReadOptionalBytes(
+            stream,
+            expected_char_screen_colors_bytes,
+            State::kDefaultScreenColor,
+            0xFFU,
+            QStringLiteral("Failed reading clipboard char screen colors"),
+            payload.charScreenColors);
+        !res.isOk()) {
+        return res;
     }
-
-    payload.charMaterials.clear();
-    if (expected_char_materials_bytes > 0ULL) {
-        payload.charMaterials.assign(
-            static_cast<size_t>(expected_char_materials_bytes),
-            uint8_t { 0U });
-        const qint64 char_mat_read = stream.readRawData(
-            reinterpret_cast<char*>(payload.charMaterials.data()),
-            static_cast<int>(expected_char_materials_bytes));
-        if (char_mat_read != static_cast<qint64>(expected_char_materials_bytes)) {
-            return vchar64::Result<void>::err(
-                vchar64::ErrorCode::FileReadFailed,
-                QStringLiteral("Failed reading clipboard char materials"));
-        }
-        for (uint8_t& m : payload.charMaterials) {
-            m &= State::kMaxCharMaterial;
-        }
+    if (const vchar64::Result<void> res = ReadOptionalBytes(
+            stream,
+            expected_char_materials_bytes,
+            uint8_t { 0U },
+            State::kMaxCharMaterial,
+            QStringLiteral("Failed reading clipboard char materials"),
+            payload.charMaterials);
+        !res.isOk()) {
+        return res;
     }
 
     payload.tileTable.clear();
@@ -475,28 +506,9 @@ QByteArray ClipboardCodec::serialize(const ClipboardPayload& payload)
             + table_bytes);
         stream << byte_count;
 
-        std::vector<uint8_t> charset_buf(static_cast<size_t>(wire_charset_bytes), uint8_t { 0U });
-        std::copy_n(
-            payload.charset.data(),
-            std::min(charset_buf.size(), payload.charset.size()),
-            charset_buf.data());
-        stream.writeRawData(reinterpret_cast<const char*>(charset_buf.data()), static_cast<int>(charset_buf.size()));
-
-        std::vector<uint8_t> colors_buf(static_cast<size_t>(wire_tile_count), State::TILE_COLORS_DEFAULT);
-        const size_t copy_colors = std::min(colors_buf.size(), payload.tileColors.size());
-        for (size_t i = 0U; i < copy_colors; ++i) {
-            colors_buf[i] = static_cast<uint8_t>(payload.tileColors[i] & 0x0FU);
-        }
-        stream.writeRawData(reinterpret_cast<const char*>(colors_buf.data()), static_cast<int>(colors_buf.size()));
-
-        if (screen_color_bytes > 0U) {
-            std::vector<uint8_t> screen_buf(screen_color_bytes, State::kDefaultScreenColor);
-            std::copy_n(
-                payload.tileScreenColors.data(),
-                std::min(screen_buf.size(), payload.tileScreenColors.size()),
-                screen_buf.data());
-            stream.writeRawData(reinterpret_cast<const char*>(screen_buf.data()), static_cast<int>(screen_buf.size()));
-        }
+        WritePaddedBytes(stream, payload.charset, static_cast<size_t>(wire_charset_bytes), uint8_t { 0U });
+        WritePaddedBytes(stream, payload.tileColors, static_cast<size_t>(wire_tile_count), State::TILE_COLORS_DEFAULT, 0x0FU);
+        WritePaddedBytes(stream, payload.tileScreenColors, screen_color_bytes, State::kDefaultScreenColor);
 
         if (table_entries > 0U) {
             std::vector<uint8_t> le_table(table_bytes, uint8_t { 0U });
@@ -521,58 +533,12 @@ QByteArray ClipboardCodec::serialize(const ClipboardPayload& payload)
             + char_material_bytes);
         stream << byte_count;
 
-        std::vector<uint8_t> charset_buf(static_cast<size_t>(wire_charset_bytes), uint8_t { 0U });
-        std::copy_n(
-            payload.charset.data(),
-            std::min(charset_buf.size(), payload.charset.size()),
-            charset_buf.data());
-        stream.writeRawData(reinterpret_cast<const char*>(charset_buf.data()), static_cast<int>(charset_buf.size()));
-
-        std::vector<uint8_t> colors_buf(char_count, State::TILE_COLORS_DEFAULT);
-        const size_t copy_colors = std::min(colors_buf.size(), payload.tileColors.size());
-        for (size_t i = 0U; i < copy_colors; ++i) {
-            colors_buf[i] = static_cast<uint8_t>(payload.tileColors[i] & 0x0FU);
-        }
-        stream.writeRawData(reinterpret_cast<const char*>(colors_buf.data()), static_cast<int>(colors_buf.size()));
-
-        if (screen_color_bytes > 0U) {
-            std::vector<uint8_t> screen_buf(screen_color_bytes, State::kDefaultScreenColor);
-            std::copy_n(
-                payload.tileScreenColors.data(),
-                std::min(screen_buf.size(), payload.tileScreenColors.size()),
-                screen_buf.data());
-            stream.writeRawData(reinterpret_cast<const char*>(screen_buf.data()), static_cast<int>(screen_buf.size()));
-        }
-        if (char_color_bytes > 0U) {
-            std::vector<uint8_t> char_colors_buf(char_color_bytes, State::TILE_COLORS_DEFAULT);
-            const size_t copy_cc = std::min(char_colors_buf.size(), payload.charColors.size());
-            for (size_t i = 0U; i < copy_cc; ++i) {
-                char_colors_buf[i] = static_cast<uint8_t>(payload.charColors[i] & 0x0FU);
-            }
-            stream.writeRawData(
-                reinterpret_cast<const char*>(char_colors_buf.data()),
-                static_cast<int>(char_colors_buf.size()));
-        }
-        if (char_screen_color_bytes > 0U) {
-            std::vector<uint8_t> char_screen_buf(char_screen_color_bytes, State::kDefaultScreenColor);
-            std::copy_n(
-                payload.charScreenColors.data(),
-                std::min(char_screen_buf.size(), payload.charScreenColors.size()),
-                char_screen_buf.data());
-            stream.writeRawData(
-                reinterpret_cast<const char*>(char_screen_buf.data()),
-                static_cast<int>(char_screen_buf.size()));
-        }
-        if (char_material_bytes > 0U) {
-            std::vector<uint8_t> char_mat_buf(char_material_bytes, uint8_t { 0U });
-            const size_t copy_cm = std::min(char_mat_buf.size(), payload.charMaterials.size());
-            for (size_t i = 0U; i < copy_cm; ++i) {
-                char_mat_buf[i] = static_cast<uint8_t>(payload.charMaterials[i] & State::kMaxCharMaterial);
-            }
-            stream.writeRawData(
-                reinterpret_cast<const char*>(char_mat_buf.data()),
-                static_cast<int>(char_mat_buf.size()));
-        }
+        WritePaddedBytes(stream, payload.charset, static_cast<size_t>(wire_charset_bytes), uint8_t { 0U });
+        WritePaddedBytes(stream, payload.tileColors, char_count, State::TILE_COLORS_DEFAULT, 0x0FU);
+        WritePaddedBytes(stream, payload.tileScreenColors, screen_color_bytes, State::kDefaultScreenColor);
+        WritePaddedBytes(stream, payload.charColors, char_color_bytes, State::TILE_COLORS_DEFAULT, 0x0FU);
+        WritePaddedBytes(stream, payload.charScreenColors, char_screen_color_bytes, State::kDefaultScreenColor);
+        WritePaddedBytes(stream, payload.charMaterials, char_material_bytes, uint8_t { 0U }, State::kMaxCharMaterial);
     }
 
     return out_bytes;

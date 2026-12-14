@@ -113,8 +113,12 @@ void ServerPreview::deleteInstance()
 }
 
 ServerPreview::ServerPreview(QObject* parent)
-    : ILivePreviewSink(parent)
+    : QObject(parent)
 {
+    _connectTimer.setSingleShot(true);
+    _connectTimer.setInterval(kConnectTimeoutMs);
+    QObject::connect(&_connectTimer, &QTimer::timeout, this, &ServerPreview::onConnectTimeout);
+
     _pongTimer.setSingleShot(true);
     _pongTimer.setInterval(kPongTimeoutMs);
     QObject::connect(&_pongTimer, &QTimer::timeout, this, &ServerPreview::onPongTimeout);
@@ -123,6 +127,7 @@ ServerPreview::ServerPreview(QObject* parent)
 ServerPreview::~ServerPreview()
 {
     detachStateConnections();
+    _connectTimer.stop();
     _pongTimer.stop();
     if (_socket) {
         _socket->disconnect(this);
@@ -220,6 +225,7 @@ void ServerPreview::connectPreview(const QString& host, quint16 port)
     }
 
     _socket = std::make_unique<QTcpSocket>();
+    _socket->setReadBufferSize(kSocketReadBufferBytes);
     QObject::connect(_socket.get(), &QTcpSocket::connected, this, &ServerPreview::onConnected);
     QObject::connect(
         _socket.get(),
@@ -233,6 +239,7 @@ void ServerPreview::connectPreview(const QString& host, quint16 port)
         this,
         &ServerPreview::onSocketError);
 
+    _connectTimer.start();
     _socket->connectToHost(trimmed_host, port);
 }
 
@@ -264,6 +271,16 @@ bool ServerPreview::isConnecting() const
     const QAbstractSocket::SocketState socket_state = _socket->state();
     return socket_state == QAbstractSocket::HostLookupState
         || socket_state == QAbstractSocket::ConnectingState;
+}
+
+void ServerPreview::setConnectTimeoutMs(int timeout_ms) noexcept
+{
+    _connectTimer.setInterval(std::max(1, timeout_ms));
+}
+
+void ServerPreview::setPongTimeoutMs(int timeout_ms) noexcept
+{
+    _pongTimer.setInterval(std::max(1, timeout_ms));
 }
 
 void ServerPreview::fileLoaded()
@@ -384,23 +401,19 @@ void ServerPreview::characterModeUpdated(State::CharacterMode mode)
         _txQueue.clear();
         _queuedBytes = 0;
         _fullSyncPending = false;
+        _hasSyncedMode = false;
         return;
     }
-    enqueueColorModePacket();
-}
 
-void ServerPreview::multicolorModeUpdated(bool toggled)
-{
-    Q_UNUSED(toggled);
-    if (!isConnected() || _activeState == nullptr) {
+    // Leaving Bitmap (never synced) or ECM (only 64 chars synced) requires a full resync
+    // so chars 64..255, Color RAM, and Screen RAM match the active State. Switching between
+    // standard 256-char text modes only needs the two $D011/$D016 control register pokes.
+    if (!_hasSyncedMode || _lastSyncedMode == State::CHARACTER_MODE_EXTENDED_COLOR) {
+        requestFullSync();
         return;
     }
-    if (_activeState->isBitmapMode()) {
-        _txQueue.clear();
-        _queuedBytes = 0;
-        _fullSyncPending = false;
-        return;
-    }
+
+    _lastSyncedMode = _activeState->characterMode();
     enqueueColorModePacket();
 }
 
@@ -447,25 +460,37 @@ void ServerPreview::onReadyRead()
     }
 
     _rxBuffer.append(_socket->readAll());
+    if (_rxBuffer.size() > kMaxRxBufferBytes) {
+        abortTransport(tr("Unexpected protocol response from C64 live preview daemon."));
+        return;
+    }
 
-    while (_rxBuffer.size() >= kPingFrameBytes) {
-        const uint8_t frame_type = static_cast<uint8_t>(_rxBuffer.at(0));
-        const uint8_t token = static_cast<uint8_t>(_rxBuffer.at(1));
-
+    qsizetype offset = 0;
+    while (offset < _rxBuffer.size()) {
+        const uint8_t frame_type = static_cast<uint8_t>(_rxBuffer.at(offset));
         if (frame_type != static_cast<uint8_t>(TYPE_PONG)) {
-            _rxBuffer.clear();
-            emit previewError(tr("Unexpected protocol response from C64 live preview daemon."));
-            disconnectPreview();
+            abortTransport(tr("Unexpected protocol response from C64 live preview daemon."));
             return;
         }
+        if ((_rxBuffer.size() - offset) < kPingFrameBytes) {
+            break;
+        }
 
-        _rxBuffer.remove(0, kPingFrameBytes);
+        const uint8_t token = static_cast<uint8_t>(_rxBuffer.at(offset + 1));
+        offset += kPingFrameBytes;
+
         if (_awaitingPong && token == _expectedPongToken) {
             _pongTimer.stop();
             _awaitingPong = false;
             _inFlightBytes = 0;
             drainTxQueue();
+            if (!_socket || !isConnected()) {
+                return;
+            }
         }
+    }
+    if (offset > 0) {
+        _rxBuffer.remove(0, offset);
     }
 }
 
@@ -479,13 +504,20 @@ void ServerPreview::onSocketError(QAbstractSocket::SocketError socket_error)
     emit previewError(error_message);
 }
 
+void ServerPreview::onConnectTimeout()
+{
+    if (!isConnecting()) {
+        return;
+    }
+    abortTransport(tr("Timed out connecting to C64 live preview daemon."));
+}
+
 void ServerPreview::onPongTimeout()
 {
     if (!_awaitingPong) {
         return;
     }
-    emit previewError(tr("Timed out waiting for C64 live preview PONG acknowledgment."));
-    disconnectPreview();
+    abortTransport(tr("Timed out waiting for C64 live preview PONG acknowledgment."));
 }
 
 void ServerPreview::detachStateConnections()
@@ -498,6 +530,7 @@ void ServerPreview::detachStateConnections()
 
 void ServerPreview::resetTransportState() noexcept
 {
+    _connectTimer.stop();
     _pongTimer.stop();
     _txQueue.clear();
     _queuedBytes = 0;
@@ -506,6 +539,16 @@ void ServerPreview::resetTransportState() noexcept
     _awaitingPong = false;
     _fullSyncPending = false;
     _enqueueingFullSync = false;
+    _hasSyncedMode = false;
+}
+
+void ServerPreview::abortTransport(const QString& error_message)
+{
+    resetTransportState();
+    emit previewError(error_message);
+    if (_socket && _socket->state() != QAbstractSocket::UnconnectedState) {
+        _socket->abort();
+    }
 }
 
 void ServerPreview::requestFullSync()
@@ -519,6 +562,7 @@ void ServerPreview::requestFullSync()
 
     if (_activeState->isBitmapMode()) {
         _fullSyncPending = false;
+        _hasSyncedMode = false;
         return;
     }
 
@@ -538,6 +582,8 @@ void ServerPreview::enqueueFullSyncPackets()
         return;
     }
 
+    _hasSyncedMode = true;
+    _lastSyncedMode = _activeState->characterMode();
     _enqueueingFullSync = true;
     enqueueCharsetPackets();
     enqueueAllColorPackets();
@@ -673,16 +719,6 @@ QByteArray ServerPreview::makeSetMemPacket(quint16 addr, const uint8_t* data, qu
     return packet;
 }
 
-QByteArray ServerPreview::makeSetBytePacket(quint16 idx, uint8_t value)
-{
-    QByteArray packet;
-    packet.reserve(4);
-    packet.append(static_cast<char>(static_cast<uint8_t>(TYPE_SET_BYTE_FOR_CHAR)));
-    AppendUint16LE(packet, idx);
-    packet.append(static_cast<char>(value));
-    return packet;
-}
-
 QByteArray ServerPreview::makeSetCharPacket(uint8_t char_index, const uint8_t* char_data)
 {
     QByteArray packet;
@@ -724,11 +760,6 @@ void ServerPreview::protoSetMem(quint16 addr, const uint8_t* data, quint16 count
         return;
     }
     enqueuePacket(makeSetMemPacket(addr, data, count));
-}
-
-void ServerPreview::protoSetByte(quint16 idx, uint8_t value)
-{
-    enqueuePacket(makeSetBytePacket(idx, value));
 }
 
 void ServerPreview::protoSetChar(int char_index, const uint8_t* char_buffer)

@@ -198,3 +198,28 @@ QList<FileUtils::DroppedFile> FileUtils::classifyDroppedFiles(const QList<QUrl>&
     });
     return files;
 }
+
+bool FileUtils::isDirectlyOpenablePath(const QString& path)
+{
+    const QString trimmed = path.trimmed();
+    if (trimmed.isEmpty()
+        || trimmed == QLatin1String("untitled")
+        || trimmed.startsWith(QLatin1String(":/"))) {
+        return false;
+    }
+
+    const std::optional<DropAction> action = FindDropActionForSuffix(QFileInfo(trimmed).suffix());
+    return action.has_value() && (*action == DropAction::Open);
+}
+
+QStringList FileUtils::filterSessionRestorePaths(const QStringList& paths)
+{
+    QStringList filtered;
+    for (const QString& path : paths) {
+        if (!isDirectlyOpenablePath(path) || filtered.contains(path)) {
+            continue;
+        }
+        filtered.append(path);
+    }
+    return filtered;
+}

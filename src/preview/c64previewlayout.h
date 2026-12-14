@@ -15,13 +15,11 @@ limitations under the License.
 ****************************************************************************/
 
 /**
- * @file ilivepreviewsink.h
- * @brief Headless C64 live-preview transport interface and `40x25` Screen/Color RAM builders (`vchar64_net`).
+ * @file c64previewlayout.h
+ * @brief Bounds-checked `40x25` C64 Screen RAM and `$D800` Color RAM layout builders (`vchar64_net`).
  *
- * Isolates live-preview wire sinks (`ServerPreview` and future Vice binary-monitor
- * or Ultimate64 REST sinks) inside `vchar64_net` (`Qt6::Core` + `Qt6::Gui` + `Qt6::Network`,
- * zero `Qt6::Widgets`) and exposes pure `buildC64PreviewScreen()` / `buildC64PreviewColorRam()`
- * layout generators for deterministic headless unit testing.
+ * Pure value-returning helpers shared by `ServerPreview` and headless unit tests so
+ * `40x25` screen and color-RAM layouts are verified deterministically without a live socket.
  */
 
 #pragma once
@@ -30,10 +28,6 @@ limitations under the License.
 #include <cstddef>
 #include <cstdint>
 
-#include <QObject>
-#include <QString>
-
-#include "serverprotocol.h"
 #include "state.h"
 
 namespace vchar64 {
@@ -62,9 +56,7 @@ using C64ScreenBuffer = std::array<uint8_t, kC64ScreenBytes>;
  * - Rows `0..7`, columns `0..31`: raw charset indices `0..255` (`row * 32 + col`).
  * - Rows `8..11`: blank separator (`0x20`).
  * - Rows `12..24`: tileset preview wrapped at 32 columns (`col + tw > 32 -> col = 0, row += th`)
- *   and guarded by whole-tile fit bounds (`col + tw <= 40` and `row + th <= 25`). Any tile whose
- *   bottom edge would exceed row 24 stops placement cleanly without partial tiles or out-of-bounds
- *   writes (eliminating the legacy 400-byte overflow on `7x4` and `7x7` tiles).
+ *   and guarded by whole-tile fit bounds (`col + tw <= 40` and `row + th <= 25`).
  */
 [[nodiscard]] C64ScreenBuffer buildC64PreviewScreen(const State::TileProperties& props) noexcept;
 
@@ -79,11 +71,11 @@ using C64ScreenBuffer = std::array<uint8_t, kC64ScreenBytes>;
 /**
  * @brief Builds a bounds-checked 1,000-byte (40 x 25) C64 `$D800` Color RAM buffer (`0x00..0x0F`).
  *
- * - In `State::FOREGROUND_COLOR_GLOBAL` mode, fills all 1,000 nibbles with the masked global
- *   foreground pen color (`& 0x0FU`).
- * - In `State::FOREGROUND_COLOR_PER_TILE` mode, initializes background cells to `0x08`, assigns
- *   each glyph cell in rows `0..7` (`cols 0..31`) its owning tile's 4-bit color, and assigns each
- *   whole tile placed in rows `12..24` its per-tile 4-bit color (`& 0x0FU`).
+ * - In `State::FOREGROUND_COLOR_GLOBAL` / `PER_CHAR` modes, fills all 1,000 nibbles with the
+ *   masked global foreground pen color (`& 0x0FU`).
+ * - In `State::FOREGROUND_COLOR_PER_TILE` / `PER_CHAR_DEF` modes, initializes unused cells to
+ *   `0x08`, assigns each glyph cell in rows `0..7` (`cols 0..31`) its foreground color, and
+ *   assigns each tile placed in rows `12..24` its per-tile or per-char color (`& 0x0FU`).
  */
 [[nodiscard]] C64ScreenBuffer buildC64PreviewColorRam(const State& state) noexcept;
 
@@ -91,36 +83,3 @@ using C64ScreenBuffer = std::array<uint8_t, kC64ScreenBytes>;
 
 using vchar64::buildC64PreviewColorRam;
 using vchar64::buildC64PreviewScreen;
-
-/**
- * @brief Headless live-preview hardware/emulator sink interface (`vchar64_net`).
- *
- * Decouples C64 live-preview transports from `Qt6::Widgets` and `MainWindow`.
- */
-class ILivePreviewSink : public QObject {
-    Q_OBJECT
-
-public:
-    explicit ILivePreviewSink(QObject* parent = nullptr);
-    ~ILivePreviewSink() override;
-
-    /** @brief Binds the sink to `state` (or `nullptr` when all MDI documents close) and syncs remote RAM if connected. */
-    virtual void setActiveState(const State* state) = 0;
-    /** @brief Returns the currently observed `State` document, or `nullptr` if none is active. */
-    [[nodiscard]] virtual const State* activeState() const noexcept = 0;
-
-    /** @brief Initiates an asynchronous connection to a remote C64 preview endpoint at `host:port`. */
-    virtual void connectPreview(
-        const QString& host,
-        quint16 port = static_cast<quint16>(VCHAR64_SERVER_LISTEN_PORT))
-        = 0;
-    /** @brief Gracefully closes the active preview session and flushes or clears queued frames. */
-    virtual void disconnectPreview() = 0;
-    /** @brief Returns `true` when the underlying transport handshake has completed and is ready for updates. */
-    [[nodiscard]] virtual bool isConnected() const = 0;
-
-signals:
-    void previewConnected();
-    void previewDisconnected();
-    void previewError(const QString& message);
-};

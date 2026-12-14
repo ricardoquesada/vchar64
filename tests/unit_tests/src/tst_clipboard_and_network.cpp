@@ -31,6 +31,7 @@ limitations under the License.
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <random>
 #include <set>
 #include <vector>
@@ -53,7 +54,7 @@ limitations under the License.
 
 #include "autoupdater.h"
 #include "core/clipboardcodec.h"
-#include "preview/ilivepreviewsink.h"
+#include "preview/c64previewlayout.h"
 #include "serverpreview.h"
 #include "serverprotocol.h"
 #include "state.h"
@@ -297,6 +298,44 @@ private:
     QString _parseError;
 };
 
+// Reusable loopback TCP harness connecting a local ServerPreview to a MockContikiPreviewServer.
+struct LoopbackPreviewHarness {
+    QTcpServer server;
+    ServerPreview preview;
+    QTcpSocket* serverSocket = nullptr;
+    std::unique_ptr<MockContikiPreviewServer> contiki;
+
+    bool connectWithState(State* state, bool auto_pong = true, bool wait_initial_sync = true)
+    {
+        if (!server.listen(QHostAddress::LocalHost, 0)) {
+            return false;
+        }
+        preview.setActiveState(state);
+        preview.connectPreview(QStringLiteral("127.0.0.1"), server.serverPort());
+        const bool connected = QTest::qWaitFor(
+            [this]() { return server.hasPendingConnections() && preview.isConnected(); },
+            3000);
+        if (!connected) {
+            return false;
+        }
+        serverSocket = server.nextPendingConnection();
+        if (serverSocket == nullptr) {
+            return false;
+        }
+        contiki = std::make_unique<MockContikiPreviewServer>(serverSocket, auto_pong, &server);
+        if (wait_initial_sync && auto_pong && state != nullptr && !state->isBitmapMode()) {
+            return QTest::qWaitFor(
+                [this]() {
+                    return !preview.isAwaitingPong()
+                        && preview.queuedBytes() == 0U
+                        && contiki->hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U);
+                },
+                3000);
+        }
+        return true;
+    }
+};
+
 [[nodiscard]] QByteArray buildRawClipEnvelope(
     const char magic8[8],
     uint32_t version,
@@ -413,6 +452,8 @@ private slots:
     void testC64PreviewBuilders32x13And32x32BoundsSafety();
     void testLivePreviewPerCharDefColorRamAndServerPackets();
     void testClipboardCodecCharsMetadataPreservationAndBackCompat();
+    void testClipboardCodecTightMapOffsetAndSkipRejection();
+    void testServerPreviewErrorsTimeoutsFragmentationAndResync();
 
 private:
     QTemporaryDir _tempSettingsDir;
@@ -1123,21 +1164,20 @@ void TestClipboardAndNetwork::testServerPreviewAsyncConnectAnd1400BytePingPongBa
     }
 
     ServerPreview preview;
-    ILivePreviewSink* sink = &preview;
-    sink->setActiveState(&state);
-    QCOMPARE(sink->activeState(), &state);
+    preview.setActiveState(&state);
+    QCOMPARE(preview.activeState(), &state);
 
-    QSignalSpy connectedSpy(sink, &ILivePreviewSink::previewConnected);
-    QSignalSpy errorSpy(sink, &ILivePreviewSink::previewError);
+    QSignalSpy connectedSpy(&preview, &ServerPreview::previewConnected);
+    QSignalSpy errorSpy(&preview, &ServerPreview::previewError);
 
-    sink->connectPreview(QStringLiteral("127.0.0.1"), server.serverPort());
+    preview.connectPreview(QStringLiteral("127.0.0.1"), server.serverPort());
 
     QTRY_VERIFY(server.hasPendingConnections());
     QTcpSocket* serverSocket = server.nextPendingConnection();
     QVERIFY(serverSocket != nullptr);
     QTRY_COMPARE(connectedSpy.count(), 1);
     QCOMPARE(errorSpy.count(), 0);
-    QVERIFY(sink->isConnected());
+    QVERIFY(preview.isConnected());
 
     // First window MUST pause after 128-char TYPE_SET_CHARS (1,027 B) + 2B TYPE_PING = 1,029 bytes!
     QTRY_COMPARE(serverSocket->bytesAvailable(), 1029);
@@ -1216,7 +1256,7 @@ void TestClipboardAndNetwork::testServerPreviewAsyncConnectAnd1400BytePingPongBa
     State stateB;
     const uint8_t sentinelB = 0xA5U;
     stateB.setCharsetBytes(&sentinelB, 1U);
-    sink->setActiveState(&stateB);
+    preview.setActiveState(&stateB);
 
     QTRY_VERIFY(
         !preview.isAwaitingPong()
@@ -1240,16 +1280,13 @@ void TestClipboardAndNetwork::testServerPreviewAsyncConnectAnd1400BytePingPongBa
     QTest::qWait(20);
     QVERIFY(contiki.packets().empty());
 
-    QSignalSpy disconnectedSpy(sink, &ILivePreviewSink::previewDisconnected);
-    sink->disconnectPreview();
+    QSignalSpy disconnectedSpy(&preview, &ServerPreview::previewDisconnected);
+    preview.disconnectPreview();
     QTRY_COMPARE(disconnectedSpy.count(), 1);
 }
 
 void TestClipboardAndNetwork::testServerPreviewProtoFillEndianPens012AndTilePropsRefresh()
 {
-    QTcpServer server;
-    QVERIFY(server.listen(QHostAddress::LocalHost, 0));
-
     State state;
     state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
     // Initialize starting pen colors distinct from {2, 5, 7, 14} so setColorForPen mutates all 4 pens.
@@ -1258,20 +1295,10 @@ void TestClipboardAndNetwork::testServerPreviewProtoFillEndianPens012AndTileProp
     state.setPenColorDirect(State::PEN_MULTICOLOR2, 0U);
     state.setPenColorDirect(State::PEN_FOREGROUND, 1U);
 
-    ServerPreview preview;
-    preview.setActiveState(&state);
-    preview.connectPreview(QStringLiteral("127.0.0.1"), server.serverPort());
-
-    QTRY_VERIFY(server.hasPendingConnections());
-    QTcpSocket* serverSocket = server.nextPendingConnection();
-    QVERIFY(serverSocket != nullptr);
-
-    MockContikiPreviewServer contiki(serverSocket, /*autoPong=*/true);
-    QTRY_VERIFY(
-        preview.isConnected()
-        && !preview.isAwaitingPong()
-        && preview.queuedBytes() == 0U
-        && contiki.hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
+    LoopbackPreviewHarness harness;
+    QVERIFY(harness.connectWithState(&state));
+    ServerPreview& preview = harness.preview;
+    MockContikiPreviewServer& contiki = *harness.contiki;
     contiki.clearRecordedPackets();
 
     // (1) PEN_BACKGROUND (2), PEN_MULTICOLOR1 (5), PEN_MULTICOLOR2 (7), PEN_FOREGROUND (14)
@@ -1353,24 +1380,11 @@ void TestClipboardAndNetwork::testServerPreviewProtoFillEndianPens012AndTileProp
 
 void TestClipboardAndNetwork::testServerPreview256KiBStalledModemBackpressureCoalescing()
 {
-    QTcpServer server;
-    QVERIFY(server.listen(QHostAddress::LocalHost, 0));
-
     State state;
-    ServerPreview preview;
-    preview.setActiveState(&state);
-    preview.connectPreview(QStringLiteral("127.0.0.1"), server.serverPort());
-
-    QTRY_VERIFY(server.hasPendingConnections());
-    QTcpSocket* serverSocket = server.nextPendingConnection();
-    QVERIFY(serverSocket != nullptr);
-
-    MockContikiPreviewServer contiki(serverSocket, /*autoPong=*/true);
-    QTRY_VERIFY(
-        preview.isConnected()
-        && !preview.isAwaitingPong()
-        && preview.queuedBytes() == 0U
-        && contiki.hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
+    LoopbackPreviewHarness harness;
+    QVERIFY(harness.connectWithState(&state));
+    ServerPreview& preview = harness.preview;
+    MockContikiPreviewServer& contiki = *harness.contiki;
 
     // Simulate stalled C64 Wi-Fi modem: withhold TYPE_PONG while firing 600 charsetUpdated() mutations (> 1.2 MiB)
     contiki.clearRecordedPackets();
@@ -1415,7 +1429,7 @@ void TestClipboardAndNetwork::testServerPreview256KiBStalledModemBackpressureCoa
     QVERIFY(sawCoalescedSentinel0x99);
 
     // Disconnect and reconnect to confirm clean state reset and zero memory leaks under ASan
-    QSignalSpy disconnectedSpy(&preview, &ILivePreviewSink::previewDisconnected);
+    QSignalSpy disconnectedSpy(&preview, &ServerPreview::previewDisconnected);
     preview.disconnectPreview();
     QTRY_COMPARE(disconnectedSpy.count(), 1);
     QCOMPARE(preview.queuedBytes(), 0U);
@@ -1424,9 +1438,6 @@ void TestClipboardAndNetwork::testServerPreview256KiBStalledModemBackpressureCoa
 
 void TestClipboardAndNetwork::testServerPreviewEcmSafeModeTransitionsAndD024Pokes()
 {
-    QTcpServer server;
-    QVERIFY(server.listen(QHostAddress::LocalHost, 0));
-
     State state;
     state.setCharacterModeDirect(State::CHARACTER_MODE_EXTENDED_COLOR);
     state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
@@ -1441,20 +1452,10 @@ void TestClipboardAndNetwork::testServerPreviewEcmSafeModeTransitionsAndD024Poke
     }
     state.setCharsetBytes(customCharset.data(), customCharset.size());
 
-    ServerPreview preview;
-    preview.setActiveState(&state);
-    preview.connectPreview(QStringLiteral("127.0.0.1"), server.serverPort());
-
-    QTRY_VERIFY(server.hasPendingConnections());
-    QTcpSocket* serverSocket = server.nextPendingConnection();
-    QVERIFY(serverSocket != nullptr);
-
-    MockContikiPreviewServer contiki(serverSocket, /*autoPong=*/true);
-    QTRY_VERIFY(
-        preview.isConnected()
-        && !preview.isAwaitingPong()
-        && preview.queuedBytes() == 0U
-        && contiki.hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
+    LoopbackPreviewHarness harness;
+    QVERIFY(harness.connectWithState(&state));
+    ServerPreview& preview = harness.preview;
+    MockContikiPreviewServer& contiki = *harness.contiki;
     QVERIFY2(contiki.parseError().isEmpty(), qPrintable(contiki.parseError()));
     QVERIFY(contiki.maxObservedWindowBytes() <= VCHAR64_SERVER_BUFFER_SIZE);
 
@@ -1592,9 +1593,6 @@ void TestClipboardAndNetwork::testServerPreviewEcmSafeModeTransitionsAndD024Poke
 
 void TestClipboardAndNetwork::testServerPreviewEcmTileUpdatedDedupAndBytesUpdatedClamping()
 {
-    QTcpServer server;
-    QVERIFY(server.listen(QHostAddress::LocalHost, 0));
-
     State state;
     state.setCharacterModeDirect(State::CHARACTER_MODE_EXTENDED_COLOR);
     QVERIFY(state.setTilePropertiesDirect(State::TileProperties { QSize(1, 1), 1 }));
@@ -1605,20 +1603,10 @@ void TestClipboardAndNetwork::testServerPreviewEcmTileUpdatedDedupAndBytesUpdate
     }
     state.setCharsetBytes(charset.data(), charset.size());
 
-    ServerPreview preview;
-    preview.setActiveState(&state);
-    preview.connectPreview(QStringLiteral("127.0.0.1"), server.serverPort());
-
-    QTRY_VERIFY(server.hasPendingConnections());
-    QTcpSocket* serverSocket = server.nextPendingConnection();
-    QVERIFY(serverSocket != nullptr);
-
-    MockContikiPreviewServer contiki(serverSocket, /*autoPong=*/true);
-    QTRY_VERIFY(
-        preview.isConnected()
-        && !preview.isAwaitingPong()
-        && preview.queuedBytes() == 0U
-        && contiki.hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
+    LoopbackPreviewHarness harness;
+    QVERIFY(harness.connectWithState(&state));
+    ServerPreview& preview = harness.preview;
+    MockContikiPreviewServer& contiki = *harness.contiki;
 
     // (1) Single aliased tileUpdated(65) emits TYPE_SET_CHAR for glyph 1 (65 & 0x3F), never 65.
     contiki.clearRecordedPackets();
@@ -1916,18 +1904,9 @@ void TestClipboardAndNetwork::testClipboardCodecEcmBankMirroring()
         }
 
         // Paste into Hi-Res at char 69 -> copies valid glyph 5 bytes (0x55) instead of zeros.
-        std::vector<uint8_t> combined(
-            static_cast<size_t>(State::CHAR_BUFFER_SIZE + State::TILE_COLORS_BUFFER_SIZE),
-            0U);
-        std::memcpy(combined.data(), decoded.charset.data(), decoded.charset.size());
-        std::memcpy(
-            combined.data() + State::CHAR_BUFFER_SIZE,
-            decoded.tileColors.data(),
-            decoded.tileColors.size());
-
         State hiresTarget;
         hiresTarget.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
-        hiresTarget.paste(69, decoded.toCopyRange(), combined.data());
+        hiresTarget.paste(69, decoded);
         for (size_t row = 0; row < 8U; ++row) {
             QCOMPARE(hiresTarget.charset()[69U * 8U + row], uint8_t { 0x55U });
         }
@@ -1936,7 +1915,7 @@ void TestClipboardAndNetwork::testClipboardCodecEcmBankMirroring()
         // Paste into ECM at char 133 -> writes physical glyph 5 (133 & 0x3F) cleanly.
         State ecmTarget;
         ecmTarget.setCharacterModeDirect(State::CHARACTER_MODE_EXTENDED_COLOR);
-        ecmTarget.paste(133, decoded.toCopyRange(), combined.data());
+        ecmTarget.paste(133, decoded);
         for (size_t row = 0; row < 8U; ++row) {
             QCOMPARE(ecmTarget.charset()[5U * 8U + row], uint8_t { 0x55U });
             QCOMPARE(ecmTarget.charset()[133U * 8U + row], uint8_t { 0x00U });
@@ -2280,22 +2259,21 @@ void TestClipboardAndNetwork::testPasteLegacyCharOffsetVsExplicitTileIndexPayloa
         state.resetCharsetBuffer();
         state.clearUndoStack();
 
-        std::vector<uint8_t> combined(State::CHAR_BUFFER_SIZE + State::kLegacyTileColorsCount, 0U);
-        combined[0 * 8] = 0xAAU; // src tile 0 char 0
-        combined[8 * 8] = 0x55U; // src tile 0 char 8
-        combined[State::CHAR_BUFFER_SIZE + 0] = 0x0DU;
+        ClipboardPayload tilePayload { };
+        tilePayload.type = State::CopyRange::TILES;
+        tilePayload.offset = 0;
+        tilePayload.blockSize = 1;
+        tilePayload.skip = 0;
+        tilePayload.count = 1;
+        tilePayload.sourceRowWidth = 1;
+        tilePayload.tileProperties = State::TileProperties { QSize(3, 3), 1 };
+        tilePayload.charset = State::makeDefaultCharsetBuffer();
+        tilePayload.charset[0 * 8] = 0xAAU; // src tile 0 char 0
+        tilePayload.charset[8 * 8] = 0x55U; // src tile 0 char 8
+        tilePayload.tileColors = State::makeDefaultTileColorsBuffer();
+        tilePayload.tileColors[0] = 0x0DU;
 
-        State::CopyRange tileRange { };
-        tileRange.type = State::CopyRange::TILES;
-        tileRange.offset = 0;
-        tileRange.blockSize = 1;
-        tileRange.skip = 0;
-        tileRange.count = 1;
-        tileRange.sourceRowWidth = 1;
-        tileRange.tileProperties = State::TileProperties { QSize(3, 3), 1 };
-        tileRange.bufferSize = static_cast<int>(combined.size());
-
-        state.paste(63, tileRange, combined.data());
+        state.paste(7, tilePayload);
         QCOMPARE(state.charset()[63U * 8U], static_cast<uint8_t>(0xAAU));
         QCOMPARE(state.charset()[71U * 8U], static_cast<uint8_t>(0x55U));
         QCOMPARE(state.tileColors()[7], static_cast<uint8_t>(0x0DU));
@@ -2957,7 +2935,7 @@ void TestClipboardAndNetwork::testServerPreviewBitmapModeGuardNoWirePackets()
     ServerPreview preview;
     preview.setActiveState(&state);
 
-    QSignalSpy connectedSpy(&preview, &ILivePreviewSink::previewConnected);
+    QSignalSpy connectedSpy(&preview, &ServerPreview::previewConnected);
     preview.connectPreview(QStringLiteral("127.0.0.1"), server.serverPort());
     QTRY_VERIFY(connectedSpy.count() == 1 && server.hasPendingConnections());
 
@@ -2979,7 +2957,7 @@ void TestClipboardAndNetwork::testServerPreviewBitmapModeGuardNoWirePackets()
     preview.bytesUpdated(0, 16);
     preview.tilePropertiesUpdated();
     preview.tileCompositionUpdated(0);
-    preview.multicolorModeUpdated(true);
+    preview.characterModeUpdated(State::CHARACTER_MODE_BITMAP_HIRES);
     QTest::qWait(50);
     QCOMPARE(contiki.packets().size(), static_cast<size_t>(0));
     QCOMPARE(preview.queuedBytes(), static_cast<size_t>(0));
@@ -3057,7 +3035,7 @@ void TestClipboardAndNetwork::testServerPreviewFlushesQueuedTextPacketsWhenEnter
     ServerPreview preview;
     preview.setActiveState(&state);
 
-    QSignalSpy connectedSpy(&preview, &ILivePreviewSink::previewConnected);
+    QSignalSpy connectedSpy(&preview, &ServerPreview::previewConnected);
     preview.connectPreview(QStringLiteral("127.0.0.1"), server.serverPort());
     QTRY_VERIFY(connectedSpy.count() == 1 && server.hasPendingConnections());
 
@@ -3356,23 +3334,10 @@ void TestClipboardAndNetwork::testLivePreviewPerCharDefColorRamAndServerPackets(
     QCOMPARE(colorRam[tile0_col1], uint8_t { 0x0AU });
 
     // Verify ServerPreview emits TYPE_SET_MEM to $D800 on charColorUpdated in PER_CHAR_DEF.
-    QTcpServer server;
-    QVERIFY(server.listen(QHostAddress::LocalHost, 0));
-
-    ServerPreview preview;
-    preview.setActiveState(&state);
-    QSignalSpy connectedSpy(&preview, &ILivePreviewSink::previewConnected);
-    preview.connectPreview(QStringLiteral("127.0.0.1"), server.serverPort());
-    QVERIFY(server.waitForNewConnection(2000));
-
-    QTcpSocket* serverSocket = server.nextPendingConnection();
-    QVERIFY(serverSocket != nullptr);
-    MockContikiPreviewServer mockServer(serverSocket, true);
-    QTRY_COMPARE(connectedSpy.count(), 1);
-    QTRY_VERIFY(
-        !preview.isAwaitingPong()
-        && preview.queuedBytes() == 0U
-        && mockServer.hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
+    LoopbackPreviewHarness harness;
+    QVERIFY(harness.connectWithState(&state));
+    ServerPreview& preview = harness.preview;
+    MockContikiPreviewServer& mockServer = *harness.contiki;
     mockServer.clearRecordedPackets();
 
     // Update char 2's color via undoable API -> emits charColorUpdated(2) -> sends exactly 2 $D800 TYPE_SET_MEM packets.
@@ -3461,6 +3426,250 @@ void TestClipboardAndNetwork::testClipboardCodecCharsMetadataPreservationAndBack
     QVERIFY(legacyDecoded.value().charColors.empty());
     QVERIFY(legacyDecoded.value().charScreenColors.empty());
     QVERIFY(legacyDecoded.value().charMaterials.empty());
+}
+
+void TestClipboardAndNetwork::testClipboardCodecTightMapOffsetAndSkipRejection()
+{
+    // A tight MAP payload (cellCount == blockSize * count) must have offset == 0 and skip == 0;
+    // otherwise PasteCommand's strided read would overrun or misindex payload.mapCells.
+    ClipboardPayload tight_bad_offset;
+    tight_bad_offset.type = State::CopyRange::MAP;
+    tight_bad_offset.offset = 3; // invalid for tight payload
+    tight_bad_offset.blockSize = 2;
+    tight_bad_offset.skip = 0;
+    tight_bad_offset.count = 2;
+    tight_bad_offset.sourceRowWidth = 2;
+    tight_bad_offset.mapCells = { 1U, 2U, 3U, 4U };
+    const QByteArray wire_bad_offset = ClipboardCodec::serialize(tight_bad_offset);
+    const auto res_bad_offset = ClipboardCodec::deserialize(wire_bad_offset);
+    QVERIFY(!res_bad_offset.isOk());
+    QCOMPARE(res_bad_offset.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
+
+    ClipboardPayload tight_bad_skip = tight_bad_offset;
+    tight_bad_skip.offset = 0;
+    tight_bad_skip.skip = 1; // invalid for tight payload
+    const QByteArray wire_bad_skip = ClipboardCodec::serialize(tight_bad_skip);
+    const auto res_bad_skip = ClipboardCodec::deserialize(wire_bad_skip);
+    QVERIFY(!res_bad_skip.isOk());
+    QCOMPARE(res_bad_skip.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
+
+    // Valid tight payload (offset == 0, skip == 0) still deserializes cleanly.
+    ClipboardPayload tight_valid = tight_bad_offset;
+    tight_valid.offset = 0;
+    tight_valid.skip = 0;
+    const QByteArray wire_valid = ClipboardCodec::serialize(tight_valid);
+    const auto res_valid = ClipboardCodec::deserialize(wire_valid);
+    QVERIFY(res_valid.isOk());
+    QCOMPARE(res_valid.value().mapCells, tight_valid.mapCells);
+}
+
+void TestClipboardAndNetwork::testServerPreviewErrorsTimeoutsFragmentationAndResync()
+{
+    // 1. Empty/whitespace host and port 0 fail fast with previewError.
+    {
+        ServerPreview preview;
+        QSignalSpy error_spy(&preview, &ServerPreview::previewError);
+        preview.connectPreview(QString(), 6464);
+        QCOMPARE(error_spy.count(), 1);
+        QVERIFY(!preview.isConnecting());
+
+        preview.connectPreview(QStringLiteral("   "), 6464);
+        QCOMPARE(error_spy.count(), 2);
+
+        preview.connectPreview(QStringLiteral("127.0.0.1"), 0);
+        QCOMPARE(error_spy.count(), 3);
+        QVERIFY(!preview.isConnected());
+    }
+
+    // 2. Connection refused emits previewError cleanly.
+    {
+        QTcpServer temp_server;
+        QVERIFY(temp_server.listen(QHostAddress::LocalHost, 0));
+        const quint16 unused_port = temp_server.serverPort();
+        temp_server.close();
+
+        ServerPreview preview;
+        QSignalSpy error_spy(&preview, &ServerPreview::previewError);
+        preview.connectPreview(QStringLiteral("127.0.0.1"), unused_port);
+        QTRY_VERIFY(error_spy.count() >= 1);
+        QVERIFY(!preview.isConnected());
+        QVERIFY(!preview.isConnecting());
+    }
+
+    // 3. Reconnect while already connected cleanly tears down old link and syncs on the new server.
+    {
+        State state;
+        LoopbackPreviewHarness harness1;
+        QVERIFY(harness1.connectWithState(&state));
+
+        QTcpServer server2;
+        QVERIFY(server2.listen(QHostAddress::LocalHost, 0));
+
+        QSignalSpy disconnected_spy(&harness1.preview, &ServerPreview::previewDisconnected);
+        QSignalSpy connected_spy(&harness1.preview, &ServerPreview::previewConnected);
+        harness1.preview.connectPreview(QStringLiteral("127.0.0.1"), server2.serverPort());
+
+        QTRY_VERIFY(server2.hasPendingConnections() && connected_spy.count() == 1);
+        QCOMPARE(disconnected_spy.count(), 1);
+        QTcpSocket* const sock2 = server2.nextPendingConnection();
+        QVERIFY(sock2 != nullptr);
+        MockContikiPreviewServer contiki2(sock2, /*autoPong=*/true, &server2);
+        QTRY_VERIFY(contiki2.hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
+        harness1.preview.disconnectPreview();
+    }
+
+    // 4. Connect timeout slot aborts an in-flight connection immediately and emits previewError + previewDisconnected.
+    {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+
+        ServerPreview preview;
+        preview.setConnectTimeoutMs(50);
+        QSignalSpy error_spy(&preview, &ServerPreview::previewError);
+        QSignalSpy disconnected_spy(&preview, &ServerPreview::previewDisconnected);
+        preview.connectPreview(QStringLiteral("127.0.0.1"), server.serverPort());
+        QVERIFY(preview.isConnecting());
+
+        QVERIFY(QMetaObject::invokeMethod(&preview, "onConnectTimeout", Qt::DirectConnection));
+        QCOMPARE(error_spy.count(), 1);
+        QVERIFY(error_spy.first().first().toString().contains(QStringLiteral("timed out"), Qt::CaseInsensitive));
+        QCOMPARE(disconnected_spy.count(), 0); // Never reached ConnectedState
+        QVERIFY(!preview.isConnected());
+        QVERIFY(!preview.isConnecting());
+    }
+
+    // 5. PONG watchdog timeout (50 ms) aborts stalled peer and emits previewError + previewDisconnected.
+    {
+        State state;
+        LoopbackPreviewHarness harness;
+        harness.preview.setPongTimeoutMs(50);
+        QVERIFY(harness.connectWithState(&state, /*auto_pong=*/false, /*wait_initial_sync=*/false));
+        QTRY_VERIFY(harness.preview.isAwaitingPong());
+
+        QSignalSpy error_spy(&harness.preview, &ServerPreview::previewError);
+        QSignalSpy disconnected_spy(&harness.preview, &ServerPreview::previewDisconnected);
+        QTRY_VERIFY(error_spy.count() >= 1 && disconnected_spy.count() >= 1);
+        QVERIFY(!harness.preview.isConnected());
+    }
+
+    // 6. Fragmented 1-byte TYPE_PONG and stale/mismatched token handling.
+    {
+        State state;
+        LoopbackPreviewHarness harness;
+        QVERIFY(harness.connectWithState(&state, /*auto_pong=*/false, /*wait_initial_sync=*/false));
+        QTRY_VERIFY(harness.preview.isAwaitingPong() && !harness.contiki->pendingPongTokens().empty());
+
+        const uint8_t expected_token = harness.contiki->pendingPongTokens().front();
+        // Send a stale/wrong token first -> must be ignored (still awaiting PONG).
+        harness.contiki->sendPong(static_cast<uint8_t>(expected_token ^ 0xFFU));
+        QTest::qWait(30);
+        QVERIFY(harness.preview.isAwaitingPong());
+
+        // Send the real TYPE_PONG split across two 1-byte TCP writes.
+        const char type_byte = static_cast<char>(TYPE_PONG);
+        const char token_byte = static_cast<char>(expected_token);
+        harness.serverSocket->write(&type_byte, 1);
+        harness.serverSocket->flush();
+        QTest::qWait(20);
+        QVERIFY(harness.preview.isAwaitingPong());
+
+        harness.serverSocket->write(&token_byte, 1);
+        harness.serverSocket->flush();
+        QTRY_VERIFY(harness.contiki->pendingPongTokens().size() >= 2U);
+
+        harness.contiki->setAutoPong(true);
+        QTRY_VERIFY(
+            !harness.preview.isAwaitingPong()
+            && harness.preview.queuedBytes() == 0U
+            && harness.contiki->hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
+        harness.preview.disconnectPreview();
+    }
+
+    // 7. Invalid peer wire byte and inbound >64-byte flood both abort immediately with previewError.
+    {
+        State state;
+        LoopbackPreviewHarness harness;
+        QVERIFY(harness.connectWithState(&state));
+
+        QSignalSpy error_spy(&harness.preview, &ServerPreview::previewError);
+        QSignalSpy disconnected_spy(&harness.preview, &ServerPreview::previewDisconnected);
+        const char invalid_byte = static_cast<char>(0xFFU);
+        harness.serverSocket->write(&invalid_byte, 1);
+        harness.serverSocket->flush();
+
+        QTRY_VERIFY(error_spy.count() >= 1 && disconnected_spy.count() >= 1);
+        QVERIFY(!harness.preview.isConnected());
+    }
+    {
+        State state;
+        LoopbackPreviewHarness harness;
+        QVERIFY(harness.connectWithState(&state));
+
+        QSignalSpy error_spy(&harness.preview, &ServerPreview::previewError);
+        QSignalSpy disconnected_spy(&harness.preview, &ServerPreview::previewDisconnected);
+        QByteArray flood;
+        flood.reserve(80);
+        for (int i = 0; i < 40; ++i) {
+            flood.append(static_cast<char>(TYPE_PONG));
+            flood.append(static_cast<char>(i & 0xFF));
+        }
+        harness.serverSocket->write(flood);
+        harness.serverSocket->flush();
+
+        QTRY_VERIFY(error_spy.count() >= 1 && disconnected_spy.count() >= 1);
+        QVERIFY(!harness.preview.isConnected());
+    }
+
+    // 8. Destroying the bound State mid-session cleanly detaches ServerPreview without dangling pointer UB.
+    {
+        auto owned_state = std::make_unique<State>();
+        LoopbackPreviewHarness harness;
+        QVERIFY(harness.connectWithState(owned_state.get()));
+        harness.contiki->clearRecordedPackets();
+
+        owned_state.reset();
+        QCOMPARE(harness.preview.activeState(), nullptr);
+        harness.preview.fileLoaded();
+        harness.preview.charsetUpdated();
+        QTest::qWait(20);
+        QVERIFY(harness.contiki->packets().empty());
+        harness.preview.disconnectPreview();
+    }
+
+    // 9. Leaving ECM -> Hi-Res AND leaving Bitmap -> Hi-Res both trigger a full resync (sending chars 128..255).
+    {
+        State state;
+        state.setCharacterModeDirect(State::CHARACTER_MODE_EXTENDED_COLOR);
+        LoopbackPreviewHarness harness;
+        QVERIFY(harness.connectWithState(&state));
+        QVERIFY(!harness.contiki->hasPacket(static_cast<uint8_t>(TYPE_SET_CHARS), 128U));
+
+        harness.contiki->clearRecordedPackets();
+        state.setCharacterMode(State::CHARACTER_MODE_HIRES);
+        QTRY_VERIFY(
+            !harness.preview.isAwaitingPong()
+            && harness.preview.queuedBytes() == 0U
+            && harness.contiki->hasPacket(static_cast<uint8_t>(TYPE_SET_CHARS), 128U)
+            && harness.contiki->hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
+        harness.preview.disconnectPreview();
+    }
+    {
+        State state;
+        state.setCharacterModeDirect(State::CHARACTER_MODE_BITMAP_HIRES);
+        LoopbackPreviewHarness harness;
+        QVERIFY(harness.connectWithState(&state, /*auto_pong=*/true, /*wait_initial_sync=*/false));
+        QTest::qWait(30);
+        QVERIFY(harness.contiki->packets().empty());
+
+        state.setCharacterMode(State::CHARACTER_MODE_HIRES);
+        QTRY_VERIFY(
+            !harness.preview.isAwaitingPong()
+            && harness.preview.queuedBytes() == 0U
+            && harness.contiki->hasPacket(static_cast<uint8_t>(TYPE_SET_CHARS), 0U)
+            && harness.contiki->hasPacket(static_cast<uint8_t>(TYPE_SET_CHARS), 128U)
+            && harness.contiki->hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
+        harness.preview.disconnectPreview();
+    }
 }
 
 QTEST_GUILESS_MAIN(TestClipboardAndNetwork)

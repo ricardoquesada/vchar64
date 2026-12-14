@@ -115,17 +115,10 @@ Preferences& Preferences::getInstance()
 Preferences::Preferences()
     : _settings(QStringLiteral("RetroMoe"), QStringLiteral("VChar64"))
 {
-    readSettings();
     qDebug() << _settings.fileName();
 }
 
 Preferences::~Preferences() = default;
-
-void Preferences::readSettings()
-{
-    const int raw_palette = _settings.value(QLatin1String("palette"), 0).toInt();
-    _palette = std::clamp(raw_palette, 0, Palette::kPaletteCount - 1);
-}
 
 void Preferences::setGridColor(const QColor& color)
 {
@@ -188,26 +181,6 @@ bool Preferences::hasCheckedForUpdates() const
     return _settings.contains(QLatin1String("Install/LastUpdateCheckDate"));
 }
 
-void Preferences::setMainWindowDefaultGeometry(const QByteArray& geometry)
-{
-    _settings.setValue(QLatin1String("MainWindow/defaultGeometry"), geometry);
-}
-
-QByteArray Preferences::getMainWindowDefaultGeometry() const
-{
-    return _settings.value(QLatin1String("MainWindow/defaultGeometry")).toByteArray();
-}
-
-void Preferences::setMainWindowDefaultState(const QByteArray& state)
-{
-    _settings.setValue(QLatin1String("MainWindow/defaultWindowState"), state);
-}
-
-QByteArray Preferences::getMainWindowDefaultState() const
-{
-    return _settings.value(QLatin1String("MainWindow/defaultWindowState")).toByteArray();
-}
-
 void Preferences::setMainWindowGeometry(const QByteArray& geometry)
 {
     _settings.setValue(QLatin1String("MainWindow/geometry"), geometry);
@@ -230,13 +203,13 @@ QByteArray Preferences::getMainWindowState() const
 
 void Preferences::setPalette(int palette)
 {
-    _palette = std::clamp(palette, 0, Palette::kPaletteCount - 1);
-    _settings.setValue(QLatin1String("palette"), _palette);
+    const int clamped_palette = std::clamp(palette, 0, Palette::kPaletteCount - 1);
+    _settings.setValue(QLatin1String("palette"), clamped_palette);
 }
 
 int Preferences::getPalette() const
 {
-    const int raw_palette = _settings.value(QLatin1String("palette"), _palette).toInt();
+    const int raw_palette = _settings.value(QLatin1String("palette"), 0).toInt();
     return std::clamp(raw_palette, 0, Palette::kPaletteCount - 1);
 }
 
