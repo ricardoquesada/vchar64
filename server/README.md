@@ -1,99 +1,101 @@
-# How to compile the server
+# How to Compile and Run the C64 TCP/IP Server
 
 ![VChar64 client and server](https://lh3.googleusercontent.com/-cZJk3bEjVTE/VoxwitEGf4I/AAAAAAABc3I/HeFkTAKQra8/s640-Ic42/IMG_3489.JPG)
 
-## Install 3rd party tools
+The C64 TCP/IP server runs on real Commodore 64 or Commodore 128 hardware (or Ethernet-enabled VICE). It receives live charset, tile, color, and screen updates from VChar64 over your local network.
 
-* Download and install [cc65][1] from github (C compiler for 6502)
-* Download [Contiki OS][2] from github (TCP/IP stack plus other utilities)
-* Download and install [c1541][3] bundled with VICE (needed to create the .d64 and .d71 images)
-* Setup the following environtment variables:
-    * `CONTIKI`: Path to Contiki OS root
-    * `CC65_HOME`: Path to cc65 root
-    * `C1541`: Filepath (not just path) to the `c1541` utility (bundled with VICE)
+## Install Third-Party Tools
+
+1. Download and install [cc65][1] (6502 C compiler).
+2. Download [Contiki OS][2] (TCP/IP stack and network drivers).
+3. Download and install [c1541][3] from VICE to create `.d64` and `.d71` disk images.
+4. Define these environment variables:
+   - `CONTIKI`: Path to the Contiki OS root directory.
+   - `CC65_HOME`: Path to the `cc65` root directory.
+   - `C1541`: Full file path to the `c1541` binary.
 
 Example:
 
-```
+```bash
 export CONTIKI=~/src/contiki
 export CC65_HOME=~/src/cc65
 export C1541=~/bin/VICE/tools/c1541
 ```
 
-### Mac only
+### macOS Note
 
-* Install `make` from [brew][7], since the `make` that comes with Xcode doesn't parse Contiki's makefiles correctly
+The `make` binary bundled with Xcode does not parse Contiki makefiles correctly. Install GNU Make with [Homebrew][7] and run `gmake` instead of `make`:
 
-```brew install make```
+```bash
+brew install make
+```
 
-* Use `gmake` instead of `make`
+## Compile the Server
 
+After you install the third-party tools and set the environment variables, run one of these commands:
 
-## Compiling the server
+- `make c64`: Builds a `.d64` disk image for Commodore 64.
+- `make c128`: Builds a `.d71` disk image for Commodore 128.
 
-Once all the needed 3rd party tools were installed and setup correctly, just do:
+## Run the Server
 
-* `make c64`: to generate a `.d64` file for the c64
-* `make c128`: to generate a `.d71` file for the c128
+### Hardware Requirements
 
+Attach one supported Ethernet cartridge to your Commodore 64 or 128:
 
-## Running the server
+- [RR-Net][4] or [compatible][5] Ethernet card
+- [TFE][10] Ethernet card
+- [ETH64][9] Ethernet card
 
-### Hardware requirements
+### Emulator Requirements (Optional)
 
-* A [RR-Net][4] (or [compatible][5]) ethernet card
-* or a [TFE][10] ethernet card
-* or an [ETH64][9] ethernet card
+- Build VICE with `--enable-ethernet` or download a [nightly build][6] with Ethernet enabled.
+- Windows: Install [WinPCAP][8].
+- macOS and Linux: Run `x64` or `x128` as `root`.
 
-### Emulator requirements
-
-* Compile VICE with `--enable-ethernet` or download a [nightly build][6] which already has ethernet support
-* Windows only: Install [WinPCAP][8]
-* Mac & Linux only: Run `x64` / `x128` as root
-
-And in case you are lost, here is a [tutorial][11]
+See this [VICE Ethernet tutorial][11] for detailed network instructions.
 
 Example:
+
+```bash
+sudo x64 vchar64d-c64.d64
 ```
-$ sudo x64 vchar64d-c64.d64
-```
 
-**IMPORTANT**: Don't run the client and the server (by using VICE) in the same machine since most probably they won't see each other.
-VICE uses PCAP to "listen to" incoming packets, but it won't see packets that are emitted by that same machine.
+**Important**: Do not run VChar64 and Ethernet-bridged VICE on the same computer. VICE reads incoming frames with PCAP and might not see packets sent from the same host. For local emulator previews on one computer, use **`Preview -> Connect VICE Binary Monitor...`** (`x64sc -binarymonitor`) instead.
 
-### What's inside the .d64 / .d71 images
+### Disk Image Contents (`.d64` / `.d71`)
 
-* `vchar64-server`: the server
-* `ethconfig`: to setupt the ethernet driver. Not needed if you are already have an RR-Net card
-* `ipconfig`: the DHCP client, needed in order to setup the IP address. Only run it once.
-* `contiki.cfg`: Configuration file that stores the IP address and the ethernet driver to be used
-* `cs8900a.eth`: TFE / RR-Net driver
-* `lan91c96.eth`: ETH64 driver
+- `vchar64-server`: The live preview server binary.
+- `ethconfig`: Configures the Ethernet driver (not needed for RR-Net).
+- `ipconfig`: DHCP client that obtains an IP address (run once).
+- `contiki.cfg`: Stores your IP address and Ethernet driver selection.
+- `cs8900a.eth`: TFE and RR-Net Ethernet driver.
+- `lan91c96.eth`: ETH64 Ethernet driver.
 
-### Running the server and its utilities
+### Start the Server on the C64
 
-1) Setup the Ethernet card with `ethconfig` (not needed if your card is RR-Net):
+1. Configure your Ethernet card with `ethconfig` (skip this step on RR-Net):
 
-```
+```basic
 LOAD"ETHCONFIG",8,1
 RUN
 ```
 
-2) Setup the IP address with `ipconfig`:
+2. Obtain an IP address with `ipconfig`:
 
-```
+```basic
 LOAD"IPCONFIG",8,1
 RUN
 ```
 
-3) Run the server
+3. Start the server:
 
-```
+```basic
 LOAD"VCHAR64-SERVER",8,1
 RUN
 ```
-There is no need to run steps 1) and 2) again once you have setup the ethernet card and IP address.
 
+You do not need to run steps 1 and 2 again after `contiki.cfg` stores your network settings.
 
 [1]: https://github.com/cc65/cc65
 [2]: https://github.com/contiki-os/contiki

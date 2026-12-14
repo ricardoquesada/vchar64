@@ -8,94 +8,60 @@
 
 ## About
 
-VChar64 is a multiplatform editor for Commodore 64, Commodore 128, and Atari 8-bit graphics. It edits charsets, tilesets, bitmaps, proportional fonts, and maps.
+VChar64 is a multiplatform graphics editor for Commodore 64 and classic 8-bit computers. It edits charsets, tilesets, bitmaps, proportional fonts, maps, collision materials, autotiled terrains, entities, animations, and hardware sprites.
 
-I built VChar64 for my own needs. You can send patches, report bugs, or suggest improvements.
+Read the full User Guide in [docs/index.md](docs/index.md) (built with MkDocs Material via `mkdocs serve`).
+
+I built VChar64 for my own C64 projects. You can send pull requests, report bugs, or suggest improvements on GitHub.
 
 ## Features
 
-### VIC-II Display and Color Modes
+### VIC-II Display, Palettes, and Hardware Profiles
 
 - **5 VIC-II modes**:
-  - Hi-Res (256 chars)
-  - Multicolor (256 chars)
-  - Extended Color Mode (64 active chars and 4 background colors)
-  - Bitmap Hi-Res (up to 4,096 unique 8x8 cells with Screen RAM colors)
-  - Bitmap Multicolor (up to 4,096 unique 8x8 cells with Screen RAM and `$D800` Color RAM)
-- **Foreground color modes**:
-  - Global
-  - One Per Tile
-  - One Per Char (per-cell `$D800` Color RAM)
-- **Palettes**: Pepto, VICE, CCS64, Frodo, Grayscale, and Colodore
+  - Hi-Res (`256` chars)
+  - Multicolor (`256` chars)
+  - Extended Color Mode (`64` active chars and `4` background colors)
+  - Bitmap Hi-Res (up to `4,096` unique `8×8` cells with Screen RAM colors)
+  - Bitmap Multicolor (up to `4,096` unique `8×8` cells with Screen RAM and `$D800` Color RAM)
+- **Foreground color modes**: Global, One Per Tile, One Per Char (`$D800` Color RAM), and Per Char Definition.
+- **Palettes**: Pepto, VICE, CCS64, Frodo, Grayscale, Colodore, luminance ramp sorting, and custom VICE `.vpl` files.
+- **5 target hardware profiles**: Commodore 64 (VIC-II), Atari 8-bit (ANTIC/GTIA), C16/Plus4 (TED), C128 80-column (VDC), and ZX Spectrum.
 
-### Character, Tile, and Map Editing
+### Character, Tile, Map, Material, Terrain, and Entity Editing
 
-- **Character and tile actions**: Cut, Copy, Paste (including reference-only paste), Clear, Invert, Flip Horizontally or Vertically, Rotate, Shift, and Undo/Redo.
-- **Tile system**:
-  - Edit tile sizes from **1x1 to 32x32** characters.
-  - Use **Formulaic** layouts with linear order or a custom interleave stride.
-  - Use **Arbitrary Tile Composition** for up to 1,024 tiles in Text or ECM, and up to 4,096 tiles in Bitmap modes.
-  - Drag glyphs from the Charset dock to compose tiles, and detach shared characters.
-- **Multi-map editor**:
-  - Store up to 255 maps per project in `.vchar64proj` v6 with custom map names and drag-to-reorder tabs.
-  - Store per-map `$D800` Color RAM and Screen RAM color planes.
-  - Use Paint, Select, Flood Fill, Incremental Fill, and row or column insert and delete tools.
-  - Type directly on maps in Text mode with screen-code keyboard layouts for C64 and Atari 8-bit.
-  - Use the 40x25 screen grid, interactive minimap, paint preview, and trackpad or wheel pan and zoom.
+- **Character and tile tools**: Cut, Copy, Paste (including reference-only paste), Clear, Invert, Flip, Rotate, Shift, Pixel Flood Fill, Symmetry Mirror, and Swap Pens.
+- **Tile system**: Edit tiles from `1×1` to `32×32` characters in Formulaic or Arbitrary Tile Composition layouts (up to `1,024` tiles in Text/ECM or `4,096` in Bitmap).
+- **Multi-map editor**: Store up to `255` named maps per project with independent dimensions, per-map color overrides, and Flexi-Grid rooms. Use multi-tile stamps, Random Stamp mode, Stamp Memory (`1–9`), and 7 Text Mode Key Maps (`.kmp`).
+- **Materials and Material Vision (`M`)**: Assign 4-bit collision IDs (`0–15`) per character, edit material names and overlay colors, inspect levels with Material Vision, and export `MAT_*` constants.
+- **Terrains and Autotiling (`A`)**: Define 4-bit Edge (`NESW`) or Corner (`Wang`) terrain sets and paint connected walls, pipes, roads, and coastlines automatically.
+- **Entities and Trigger Zones (`N`)**: Place grid-aligned 8-bit objects (spawns, enemies, pickups, doors) with up to 4 byte parameters. Draw Trigger Zones (`Shift+Drag`), preview linked sprites, and export sorted tables.
 
-### Fonts, Kerning, and Optimization
+### Hardware Sprites, Animations, Fonts, and Live Previews
 
-- **TrueType and OpenType font import**: import `.ttf` and `.otf` fonts with a live VIC-II preview.
-- **Font Kerning editor**:
-  - Calculate **Optical** silhouette kerning or extract **TrueType** kerning.
-  - Inspect sample text live and edit per-glyph margins, advances, and pairwise kerning deltas.
-  - Export compact kerning tables for C64 code.
-- **Asset Optimizer and Compressor**:
-  - Delete duplicate or unused characters and tiles, keep index 0 fixed, and sort tiles by color.
-  - Preview byte savings before you apply changes.
+- **C64 Hardware Sprite Editor**: Draw 64-byte aligned `24×21` Hi-Res and `12×21` Multicolor sprites with shared `$D025`/`$D026` colors, Hi-Res outline overlays, and sprite animations.
+- **Tile and Charset Animations (`P`)**: Author PAL (`50 Hz`) or NTSC (`60 Hz`) tile frame sequences and zero-extra-char charset pixel cycles with non-destructive playback.
+- **Live previews**: Toggle PAL chroma-bleed and CRT scanlines, stream live into VICE (`-binarymonitor`, port `6502`), or stream over TCP/IP to real C64 hardware with the [TCP/IP server](server/README.md).
+- **Fonts, Kerning, and Optimizer**: Import `.ttf`/`.otf` fonts, compute optical or TrueType kerning tables, and delete duplicate or unused characters and tiles.
 
-### Import and Export
+### Import, Export, and Headless CLI
 
-- **Import** (with drag-and-drop):
-  - VChar64 projects (`.vchar64proj` v1–v6)
-  - CharPad projects (`.ctm` v4 / 1.8, v5 / 2.0, and v9 / CharPad Pro)
-  - Images (`.png`, `.bmp`, `.jpg`, `.gif`, `.webp`) converted to Text, ECM, or Bitmap modes
-  - Koala Painter multicolor bitmaps (`.koa`, `.kla`) — [Demo Video](https://www.youtube.com/watch?v=wIBTINBCngs)
-  - VICE snapshots (`.vsf`, C64 and C128, including `$D800` Color RAM)
-  - TrueType and OpenType fonts (`.ttf`, `.otf`)
-  - Raw binary, PRG, and 64C dumps of charsets, maps, and colors (`.raw`, `.bin`, `.fnt`, `.prg`, `.64c`)
-- **Export**:
-  - Export Charset, Map (8-bit or 16-bit LE, all maps or active map), Tile Colors, and Char Colors (`$D800`).
-  - Export Tile Composition Tables, Screen RAM Colors, and Font Kerning tables.
-  - Write **Raw (`.bin`)**, **PRG (`.prg`)**, **6502 Assembly (`.s`)**, **ISO C17 (`.c` for `cc65`, `oscar64`, and `clang-mos`)**, and **PNG** files.
-  - Review output filenames, exact byte sizes, PRG load addresses, and overwrite warnings in the Export dialog.
-
-### Workspace and Live Preview
-
-- **Dockable workspace**: save named layout presets, open projects from the Welcome screen, and view the Keyboard Shortcuts reference.
-- **Appearance and localization**: switch between Light and Dark mode with theme-tinted vector icons, and use English or Spanish translations.
-- **Live Preview mode**: send updates over TCP/IP to real C64 hardware with the [TCP/IP server](server/README.md) — [Demo Video](https://www.youtube.com/watch?v=yNCK_wZbo40)
-
-## Roadmap
-
-In no particular order:
-
-- Convert images to PETSCII
-- Add character and tile animation
-- Add sprite editing and animation
+- **Import (drag-and-drop)**: Open `.vchar64proj` (`v1–v6`), CharPad `.ctm` (`v4`, `v5`, `v9`), Koala (`.koa`, `.kla`), and OCP Art Studio (`.art`, `.ocp`). Import images (including PETSCII), VICE `.vsf` snapshots, TrueType/OpenType fonts, and raw/PRG binaries.
+- **Export**: Write RAW (`.bin`), PRG (`.prg`), 6502 Assembly (KickAssembler, ca65, ACME, 64tass, DASM), ISO C17 (`.c`), JSON (`.json`), Koala (`.koa`), Art Studio (`.art`/`.ocp`), CharPad CTM9 (`.ctm`), PNG, and 64-byte hardware sprites.
+- **Build automation**: Run row-major, column-major, room-sliced, RLE-compressed, or single-file bundled exports from the GUI, External Commands (`F5`), or headless `vchar64-cli`.
 
 ## Requirements
 
 - **Qt 6.8 or later** (version 1.0 and later do not support Qt 5)
-- CMake 3.16 or later
-- C++20 compiler
+- **CMake 3.16 or later**
+- **C++20 compiler**
 
-## How to compile
+## How to Compile
 
 ### Install Qt
 
 - Download [Qt 6.8 or later](https://www.qt.io/download).
-- You can also install Qt with your system package manager, such as `brew install qt` on macOS.
+- You can also install Qt with a package manager, such as `brew install qt` on macOS.
 
 ### Command Line
 
@@ -131,13 +97,25 @@ cmake --build build --target release_translations
 2. Configure the project for Desktop.
 3. Build and run the project.
 
-## Supported platforms
+## Documentation
+
+Build or preview the MkDocs User Guide locally with a Python virtual environment:
+
+```bash
+python3 -m venv docs/venv
+./docs/venv/bin/pip install -r docs/requirements.txt
+./docs/venv/bin/mkdocs serve
+```
+
+Run `./docs/venv/bin/mkdocs build --strict` to check all links and assets.
+
+## Supported Platforms
 
 - Linux
 - macOS
 - Windows
 
-## Download binaries
+## Download Binaries
 
 - <https://github.com/ricardoquesada/vchar64/releases>
 
