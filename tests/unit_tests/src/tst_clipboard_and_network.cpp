@@ -411,6 +411,8 @@ private slots:
     void testServerPreviewFlushesQueuedTextPacketsWhenEnteringBitmapMode();
     void testClipboardCodec32x32ArbitraryRoundTripAndPaste();
     void testC64PreviewBuilders32x13And32x32BoundsSafety();
+    void testLivePreviewPerCharDefColorRamAndServerPackets();
+    void testClipboardCodecCharsMetadataPreservationAndBackCompat();
 
 private:
     QTemporaryDir _tempSettingsDir;
@@ -3329,6 +3331,136 @@ void TestClipboardAndNetwork::testC64PreviewBuilders32x13And32x32BoundsSafety()
             QCOMPARE(screen[off], uint8_t { 0x20U });
         }
     }
+}
+
+void TestClipboardAndNetwork::testLivePreviewPerCharDefColorRamAndServerPackets()
+{
+    State state;
+    state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR_DEF);
+    QVERIFY(state.setTilePropertiesDirect(
+        State::TileProperties { QSize(2, 1), 1, State::TILE_LAYOUT_ARBITRARY, 1 }));
+    state.setTileCharIndex(0, 0, 0, 1);
+    state.setTileCharIndex(0, 1, 0, 2);
+    state.setCharColorDirect(1, 0x03U);
+    state.setCharColorDirect(2, 0x0AU);
+
+    // Verify pure buildC64PreviewColorRam() writes per-char colors in both charset (rows 0..7)
+    // and multi-char tile preview (rows 12..24).
+    const vchar64::C64ScreenBuffer colorRam = vchar64::buildC64PreviewColorRam(state);
+    QCOMPARE(colorRam[1U], uint8_t { 0x03U });
+    QCOMPARE(colorRam[2U], uint8_t { 0x0AU });
+    const size_t tile0_col0 = static_cast<size_t>(vchar64::kC64TileStartRow * vchar64::kC64ScreenCols + 0);
+    const size_t tile0_col1 = static_cast<size_t>(vchar64::kC64TileStartRow * vchar64::kC64ScreenCols + 1);
+    QCOMPARE(colorRam[tile0_col0], uint8_t { 0x03U });
+    QCOMPARE(colorRam[tile0_col1], uint8_t { 0x0AU });
+
+    // Verify ServerPreview emits TYPE_SET_MEM to $D800 on charColorUpdated in PER_CHAR_DEF.
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+
+    ServerPreview preview;
+    preview.setActiveState(&state);
+    QSignalSpy connectedSpy(&preview, &ILivePreviewSink::previewConnected);
+    preview.connectPreview(QStringLiteral("127.0.0.1"), server.serverPort());
+    QVERIFY(server.waitForNewConnection(2000));
+
+    QTcpSocket* serverSocket = server.nextPendingConnection();
+    QVERIFY(serverSocket != nullptr);
+    MockContikiPreviewServer mockServer(serverSocket, true);
+    QTRY_COMPARE(connectedSpy.count(), 1);
+    QTRY_VERIFY(
+        !preview.isAwaitingPong()
+        && preview.queuedBytes() == 0U
+        && mockServer.hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
+    mockServer.clearRecordedPackets();
+
+    // Update char 2's color via undoable API -> emits charColorUpdated(2) -> sends exactly 2 $D800 TYPE_SET_MEM packets.
+    state.setColorForPenForChar(State::PEN_FOREGROUND, 0x0EU, 2);
+    QTRY_VERIFY(mockServer.packets().size() >= 2);
+    QTest::qWait(50);
+
+    int charsetColorMemCount = 0;
+    int tileColorMemCount = 0;
+    for (const ParsedWirePacket& pkt : mockServer.packets()) {
+        if (pkt.type == TYPE_SET_MEM && pkt.addrOrIdx == 0xD800U) {
+            ++charsetColorMemCount;
+            QCOMPARE(static_cast<uint8_t>(pkt.payload.at(2)), uint8_t { 0x0EU });
+        }
+        if (pkt.type == TYPE_SET_MEM
+            && pkt.addrOrIdx == static_cast<uint16_t>(0xD800U + vchar64::kC64TileRegionOffset)) {
+            ++tileColorMemCount;
+            QCOMPARE(static_cast<uint8_t>(pkt.payload.at(0)), uint8_t { 0x03U });
+            QCOMPARE(static_cast<uint8_t>(pkt.payload.at(1)), uint8_t { 0x0EU });
+        }
+    }
+    QCOMPARE(charsetColorMemCount, 1);
+    QCOMPARE(tileColorMemCount, 1);
+
+    preview.disconnectPreview();
+}
+
+void TestClipboardAndNetwork::testClipboardCodecCharsMetadataPreservationAndBackCompat()
+{
+    // (1) CHARS round-trip with _charColors, _charScreenColors, and _charMaterials in v5 flags.
+    State src;
+    src.setCharacterModeDirect(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+    src.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR_DEF);
+    src.setCharColorDirect(4, 0x0CU);
+    src.setCharScreenColorDirect(4, 0x72U);
+    src.setCharMaterialDirect(4, 0x0BU);
+    State::CharsetBuffer srcCharset = src.charset();
+    std::fill_n(srcCharset.data() + 4U * 8U, 8U, uint8_t { 0xA5U });
+    src.setCharsetBytes(srcCharset.data(), srcCharset.size());
+
+    State::CopyRange range { };
+    range.type = State::CopyRange::CHARS;
+    range.offset = 4;
+    range.blockSize = 1;
+    range.skip = 0;
+    range.count = 1;
+
+    const ClipboardPayload payload = ClipboardCodec::fromStateSelection(src, range);
+    QVERIFY(!payload.charColors.empty());
+    QVERIFY(!payload.charScreenColors.empty());
+    QVERIFY(!payload.charMaterials.empty());
+    QCOMPARE(payload.charColors[4], uint8_t { 0x0CU });
+    QCOMPARE(payload.charScreenColors[4], uint8_t { 0x72U });
+    QCOMPARE(payload.charMaterials[4], uint8_t { 0x0BU });
+
+    const QByteArray wire = ClipboardCodec::serialize(payload);
+    const vchar64::Result<ClipboardPayload> decoded = ClipboardCodec::deserialize(wire);
+    QVERIFY(decoded.isOk());
+    QCOMPARE(decoded.value().charColors[4], uint8_t { 0x0CU });
+    QCOMPARE(decoded.value().charScreenColors[4], uint8_t { 0x72U });
+    QCOMPARE(decoded.value().charMaterials[4], uint8_t { 0x0BU });
+
+    // Paste into destination State at char 10 + Undo/Redo!
+    State dst;
+    dst.setCharacterModeDirect(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+    dst.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR_DEF);
+    dst.clearUndoStack();
+    dst.paste(10, decoded.value());
+    QCOMPARE(dst.charset()[10U * 8U], uint8_t { 0xA5U });
+    QCOMPARE(dst.charColors()[10], uint8_t { 0x0CU });
+    QCOMPARE(dst.getScreenColorForChar(10), uint8_t { 0x72U });
+    QCOMPARE(dst.getCharMaterial(10), uint8_t { 0x0BU });
+    dst.undo();
+    QCOMPARE(dst.charColors()[10], State::TILE_COLORS_DEFAULT);
+    QCOMPARE(dst.getCharMaterial(10), uint8_t { 0U });
+
+    // (2) Backwards compatibility: v5 payload with flags == 0 (no char metadata) still deserializes cleanly.
+    ClipboardPayload legacyV5;
+    legacyV5.type = State::CopyRange::CHARS;
+    legacyV5.offset = 0;
+    legacyV5.blockSize = 1;
+    legacyV5.count = 1;
+    const QByteArray legacyWire = ClipboardCodec::serialize(legacyV5);
+    const vchar64::Result<ClipboardPayload> legacyDecoded = ClipboardCodec::deserialize(legacyWire);
+    QVERIFY(legacyDecoded.isOk());
+    QVERIFY(legacyDecoded.value().charColors.empty());
+    QVERIFY(legacyDecoded.value().charScreenColors.empty());
+    QVERIFY(legacyDecoded.value().charMaterials.empty());
 }
 
 QTEST_GUILESS_MAIN(TestClipboardAndNetwork)

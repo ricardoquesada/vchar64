@@ -147,7 +147,7 @@ void ServerPreview::setActiveState(const State* state)
         return;
     }
 
-    _stateConnections.reserve(9);
+    _stateConnections.reserve(10);
     _stateConnections.push_back(
         QObject::connect(_activeState, &State::fileLoaded, this, &ServerPreview::fileLoaded));
     _stateConnections.push_back(
@@ -162,6 +162,12 @@ void ServerPreview::setActiveState(const State* state)
             &State::colorPropertiesUpdated,
             this,
             &ServerPreview::colorPropertiesUpdated));
+    _stateConnections.push_back(
+        QObject::connect(
+            _activeState,
+            &State::charColorUpdated,
+            this,
+            &ServerPreview::charColorUpdated));
     _stateConnections.push_back(
         QObject::connect(
             _activeState,
@@ -345,13 +351,26 @@ void ServerPreview::colorPropertiesUpdated(int pen)
         enqueueMulticolor2Packet();
         break;
     case State::PEN_FOREGROUND:
-        enqueueForegroundColorPackets();
+        if (_activeState->getForegroundColorMode() != State::FOREGROUND_COLOR_PER_CHAR_DEF) {
+            enqueueForegroundColorPackets();
+        }
         break;
     case State::PEN_BACKGROUND3:
         enqueueBackgroundColor3Packet();
         break;
     default:
         break;
+    }
+}
+
+void ServerPreview::charColorUpdated(int char_index)
+{
+    Q_UNUSED(char_index);
+    if (!isConnected() || _activeState == nullptr || _activeState->isBitmapMode()) {
+        return;
+    }
+    if (_activeState->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
+        enqueueForegroundColorPackets();
     }
 }
 
@@ -782,7 +801,9 @@ void ServerPreview::enqueueForegroundColorPackets()
         return;
     }
 
-    if (_activeState->getForegroundColorMode() != State::FOREGROUND_COLOR_PER_TILE) {
+    const State::ForegroundColorMode fg_mode = _activeState->getForegroundColorMode();
+    if (fg_mode != State::FOREGROUND_COLOR_PER_TILE
+        && fg_mode != State::FOREGROUND_COLOR_PER_CHAR_DEF) {
         const uint8_t fg_color = MaskedGlobalPenColor(*_activeState, State::PEN_FOREGROUND);
         protoFill(kC64ColorRamBase, fg_color, static_cast<quint16>(vchar64::kC64ScreenBytes));
         return;

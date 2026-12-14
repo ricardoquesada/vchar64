@@ -100,6 +100,7 @@ public slots:
     void bytesUpdated(int pos, int count);
     void tileUpdated(int tileIndex);
     void colorPropertiesUpdated(int pen);
+    void charColorUpdated(int charIndex);
     /** @brief Sends VIC-II `$D011`/`$D016` mode pokes in hardware-safe order on text mode changes (clears queues as a guarded no-op in Bitmap modes). */
     void characterModeUpdated(State::CharacterMode mode);
     void multicolorModeUpdated(bool toggled);

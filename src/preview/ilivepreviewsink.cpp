@@ -157,8 +157,10 @@ C64ScreenBuffer buildC64PreviewScreen(const State& state) noexcept
 C64ScreenBuffer buildC64PreviewColorRam(const State& state) noexcept
 {
     C64ScreenBuffer color_ram { };
+    const State::ForegroundColorMode fg_mode = state.getForegroundColorMode();
 
-    if (state.getForegroundColorMode() != State::FOREGROUND_COLOR_PER_TILE) {
+    if (fg_mode != State::FOREGROUND_COLOR_PER_TILE
+        && fg_mode != State::FOREGROUND_COLOR_PER_CHAR_DEF) {
         const uint8_t global_foreground = static_cast<uint8_t>(
             static_cast<unsigned int>(state.getGlobalColorForPen(State::PEN_FOREGROUND)) & 0x0FU);
         color_ram.fill(global_foreground);
@@ -166,17 +168,23 @@ C64ScreenBuffer buildC64PreviewColorRam(const State& state) noexcept
     }
 
     color_ram.fill(0x08U);
+    const bool is_per_char_def = (fg_mode == State::FOREGROUND_COLOR_PER_CHAR_DEF);
     const State::TileColorsBuffer& tile_colors = state.getTileColors();
 
-    // Top 8 rows (columns 0..31): per-tile foreground color mapped from each character's tile.
+    // Top 8 rows (columns 0..31): per-char or per-tile foreground color for charset glyphs 0..255.
     for (int row = 0; row < kC64CharsetRows; ++row) {
         for (int col = 0; col < kC64CharsetCols; ++col) {
             const int char_index = row * kC64CharsetCols + col;
-            const int tile_index = state.getTileIndexFromCharIndex(char_index);
-            if (tile_index >= 0 && tile_index < State::TILE_COLORS_BUFFER_SIZE) {
-                const size_t offset = static_cast<size_t>(row * kC64ScreenCols + col);
+            const size_t offset = static_cast<size_t>(row * kC64ScreenCols + col);
+            if (is_per_char_def) {
                 color_ram[offset] = static_cast<uint8_t>(
-                    tile_colors[static_cast<size_t>(tile_index)] & 0x0FU);
+                    static_cast<unsigned int>(state.getColorForPenForChar(State::PEN_FOREGROUND, char_index)) & 0x0FU);
+            } else {
+                const int tile_index = state.getTileIndexFromCharIndex(char_index);
+                if (tile_index >= 0 && tile_index < State::TILE_COLORS_BUFFER_SIZE) {
+                    color_ram[offset] = static_cast<uint8_t>(
+                        tile_colors[static_cast<size_t>(tile_index)] & 0x0FU);
+                }
             }
         }
     }
@@ -202,15 +210,25 @@ C64ScreenBuffer buildC64PreviewColorRam(const State& state) noexcept
             break;
         }
 
-        if (tile_index >= static_cast<int>(tile_colors.size())) {
+        if (!is_per_char_def && tile_index >= static_cast<int>(tile_colors.size())) {
             break;
         }
-        const uint8_t tile_color = static_cast<uint8_t>(
-            tile_colors[static_cast<size_t>(tile_index)] & 0x0FU);
+        const uint8_t tile_color = is_per_char_def
+            ? uint8_t { 0x08U }
+            : static_cast<uint8_t>(tile_colors[static_cast<size_t>(tile_index)] & 0x0FU);
         for (int cell_y = 0; cell_y < tile_height; ++cell_y) {
             for (int cell_x = 0; cell_x < tile_width; ++cell_x) {
                 const size_t offset = static_cast<size_t>((row + cell_y) * kC64ScreenCols + (col + cell_x));
-                color_ram[offset] = tile_color;
+                if (is_per_char_def) {
+                    const int char_index = state.getTileCharIndex(tile_index, cell_x, cell_y);
+                    color_ram[offset] = (char_index >= 0)
+                        ? static_cast<uint8_t>(
+                              static_cast<unsigned int>(state.getColorForPenForChar(State::PEN_FOREGROUND, char_index))
+                              & 0x0FU)
+                        : uint8_t { 0x08U };
+                } else {
+                    color_ram[offset] = tile_color;
+                }
             }
         }
 
