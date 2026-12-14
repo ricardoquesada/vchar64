@@ -2,21 +2,6 @@
     <qresource prefix="/">
         <file>res/c64-chargen-lowercase.bin</file>
         <file>res/c64-chargen-uppercase.bin</file>
-        <file>res/icons/16x16/actions/edit-clear.png</file>
-        <file>res/icons/16x16/categories/applications-graphics.png</file>
-        <file>res/icons/22x22/actions/document-new.png</file>
-        <file>res/icons/22x22/actions/document-open.png</file>
-        <file>res/icons/22x22/actions/document-save-as.png</file>
-        <file>res/icons/22x22/actions/document-save.png</file>
-        <file>res/icons/22x22/actions/edit-clear.png</file>
-        <file>res/icons/22x22/actions/edit-copy.png</file>
-        <file>res/icons/22x22/actions/edit-cut.png</file>
-        <file>res/icons/22x22/actions/edit-paste.png</file>
-        <file>res/icons/22x22/actions/edit-redo.png</file>
-        <file>res/icons/22x22/actions/edit-undo.png</file>
-        <file>res/icons/22x22/actions/stock-tool-bucket-fill.png</file>
-        <file>res/icons/22x22/actions/stock-tool-grid.png</file>
-        <file>res/icons/22x22/actions/stock-tool-rect-select.png</file>
         <file>res/logo512.png</file>
     </qresource>
 </RCC>
