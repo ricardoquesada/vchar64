@@ -5,6 +5,8 @@ repos:
     -   id: check-merge-conflict
     -   id: check-case-conflict
     -   id: check-yaml
+        # Allow !!python/name and !!python/object/apply tags in mkdocs.yml
+        args: ['--unsafe']
     -   id: check-xml
         types: [text]
         files: \.(ui|qrc|ts|xml)$

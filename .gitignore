@@ -53,3 +53,7 @@ ui_*.h
 tests/unit_tests/test_stateimport
 tests/unit_tests/test_stateexport
 test_export.*
+
+# Documentation (MkDocs)
+site/
+docs/venv/

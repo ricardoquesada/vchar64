@@ -1,0 +1,150 @@
+site_name: VChar64
+site_author: Ricardo Quesada
+site_description: >-
+  User guide and documentation for VChar64, a multiplatform charset, tileset,
+  bitmap, map, animation, and hardware sprite editor for Commodore 64 and
+  classic 8-bit computers.
+site_url: https://retro.moe/vchar64/
+repo_url: https://github.com/ricardoquesada/vchar64
+repo_name: ricardoquesada/vchar64
+
+copyright: Copyright &copy; 2015-2026 Ricardo Quesada & contributors
+edit_uri: edit/main/docs/
+
+exclude_docs: |
+  venv/
+  _includes/
+  requirements.txt
+  .DS_Store
+  vchar64_screenshot.png
+
+watch:
+  - README.md
+  - CHANGELOG
+  - docs/_includes
+
+theme:
+  name: material
+  logo: assets/logo.png
+  favicon: assets/logo.png
+  icon:
+    repo: fontawesome/brands/github
+    edit: material/pencil
+    view: material/eye
+  palette:
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: blue grey
+      accent: cyan
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: blue grey
+      accent: teal
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+  font:
+    text: IBM Plex Sans
+    code: JetBrains Mono
+  features:
+    - navigation.instant
+    - navigation.instant.prefetch
+    - navigation.instant.progress
+    - navigation.tabs
+    - navigation.tabs.sticky
+    - navigation.sections
+    - navigation.path
+    - navigation.top
+    - navigation.tracking
+    - navigation.footer
+    - toc.follow
+    - content.code.copy
+    - content.tabs.link
+    - content.tooltips
+    - content.action.edit
+    - content.action.view
+    - search.suggest
+    - search.highlight
+    - search.share
+
+nav:
+  - Home: index.md
+  - Getting Started:
+      - Installation & Building: install.md
+      - Guided Tutorial: tutorial.md
+  - User Guide:
+      - Workspace, Modes & Map Editing: workspace.md
+      - Materials & Collision Vision: materials.md
+      - Terrains & Autotiling: terrains.md
+      - Entities & Trigger Zones: entities.md
+      - Hardware Sprites: sprites.md
+      - Animations & Live Previews: animations_and_preview.md
+      - Import, VICE Ripper & Fonts: import_and_ripper.md
+      - Export, Assemblers & CLI: export_and_cli.md
+  - Reference:
+      - Hardware Profiles & Key Maps: hardware_and_keymaps.md
+      - Keyboard Shortcuts: keyboard_shortcuts.md
+      - Changelog: changelog.md
+
+markdown_extensions:
+  - abbr
+  - footnotes
+  - attr_list
+  - md_in_html
+  - def_list
+  - tables
+  - admonition
+  - toc:
+      permalink: true
+      title: On this page
+  - pymdownx.details
+  - pymdownx.keys
+  - pymdownx.mark
+  - pymdownx.tilde
+  - pymdownx.tasklist:
+      custom_checkbox: true
+  - pymdownx.blocks.caption
+  - pymdownx.blocks.details
+  - pymdownx.inlinehilite
+  - pymdownx.highlight:
+      anchor_linenums: true
+      line_spans: __span
+      pygments_lang_class: true
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+      combine_header_slug: true
+      slugify: !!python/object/apply:pymdownx.slugs.slugify
+        kwds:
+          case: lower
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
+  - pymdownx.snippets:
+      base_path:
+        - docs/_includes
+      auto_append:
+        - abbreviations.md
+
+plugins:
+  - include-markdown
+  - search:
+      lang: en
+      separator: '[\s\-,:!=\[\]()"`/]+|\.(?!\d)|&[lg]t;|(?!\b)(?=[A-Z][a-z])'
+  - typeset
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/ricardoquesada/vchar64
+      name: VChar64 on GitHub
+    - icon: fontawesome/brands/discord
+      link: https://discord.gg/r5aMn6Cw5q
+      name: VChar64 on Discord

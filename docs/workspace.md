@@ -1,0 +1,91 @@
+---
+icon: material/view-dashboard-outline
+description: Overview of VChar64 docks, VIC-II display modes, multi-tile stamps, shape tools, multi-map workflows, and Flexi-Grid rooms.
+---
+
+# Workspace, Modes & Map Editing
+
+VChar64 organizes graphics editing around five dockable panels and a central multi-tab **Map Workspace**.
+
+![VChar64 Main Workspace](assets/screenshot_workspace.png)
+
+/// caption
+Default Map Editing layout with Tile Inspector, Map canvas, Colors dock, Tileset, and Charset.
+///
+
+---
+
+## Dockable Panels and Layouts
+
+- **Tile Inspector** (`BigCharWidget`): Magnified pixel editor for the active tile. Includes Pixel Paint, Pixel Flood Fill, `1×1`/`2×2` Brush, H/V Mirror, Flip, Rotate, Shift, Invert, Swap Pens, and Tile Compose mode.
+- **Map Workspace** (`MapWidget`): Multi-document tabs, multi-map tabs, primary Map toolbar, **Contextual Tool Options bar** (for Paint/Rect/Fill, Terrain, and Entity tools), and an interactive corner **Minimap**.
+- **Colors Dock**: VIC-II pens (`Background $D021`, `Foreground $D800`, `MC1 $D022`, `MC2 $D023`, `BG3 $D024`), 16-color palette (index or Luminance order), 5 video modes, and 4 foreground color modes.
+- **Tileset Dock**: Grid of project tiles (`1×1` up to `32×32` chars), tile index selector, **Tile Name** (up to 32 ASCII chars), and **Tile Tag** (`0–255`).
+- **Charset Dock**: Raw `8×8` character bank (`256` chars in Text/ECM, up to `4,096` in Bitmap), color-swatched **Material** dropdown (`0–15`), and `...` button for Material Definitions.
+
+Switch workspace layouts via `View -> Layouts` (`Map Editing`, `Tile Editing`, `Charset Editing`, or custom saved layouts).
+
+---
+
+## VIC-II Video and Foreground Color Modes
+
+### Video Modes and Use Cases
+
+| Mode | Active Chars | Colors per `8×8` Cell | Best Use Cases |
+| :--- | :--- | :--- | :--- |
+| **Hi-Res** | `256` | `2` (`$D021` bg + fg) | High-detail text, roguelikes, adventure UI, puzzle games, crisp monochrome art. |
+| **Multicolor** | `256` | `4` when `$D800` bit 3 is `1` | Action games, platformers, shmups (`$D021`, `$D022`, `$D023`, `$D800 & 7`). Cells with color `0–7` automatically render as Hi-Res. |
+| **Extended Color (ECM)** | `64` | `2` (`$D021..$D024` + fg) | Multi-background menus, strategy boards, and games that need 4 distinct background colors with a compact 64-glyph font. |
+| **Bitmap Hi-Res** | up to `4,096` | `2` unique per cell | High-resolution title screens, map illustrations, and Art Studio `.art` graphics (`320×200`). |
+| **Bitmap Multicolor** | up to `4,096` | `4` unique per cell | Colorful title screens, loading pictures, and Koala `.koa` / Advanced Art Studio `.ocp` art (`160×200`). |
+
+### Foreground Color Modes
+
+- **Global**: One foreground color applies to the whole screen.
+- **One Per Tile**: Each tile stores one `$D800` foreground color (`0–15`). Use this for tile-based games where every instance of a tile shares one color.
+- **One Per Char**: Each map cell stores an independent `$D800` color byte (plus Screen RAM colors in Bitmap modes). Use this for freehand color variation or Koala/PETSCII screens.
+- **Per Char (Charset)**: CharPad-style per-character color (`0–15`). Every tile and map cell that references a glyph inherits that glyph's color automatically.
+
+---
+
+## Map Editing Tools
+
+Every map tool has a single-key shortcut when Text Mode is inactive:
+
+| Key | Tool | How to Use |
+| :--- | :--- | :--- |
+| ++v++ | **Select** | Click to move cursor. Drag or ++shift++ + click for rectangular selections. Copy, paste, flip, scroll, or crop (`Map` menu). |
+| ++b++ | **Paint** | Click or drag to paint the active tile or multi-tile stamp. Hold ++shift++ and click to draw a straight Bresenham line. |
+| ++r++ | **Rectangle** | Drag to draw a filled rectangle. Hold ++shift++ for a hollow outline. |
+| ++g++ | **Flood Fill** | Fill contiguous matching cells with the active tile, multi-tile stamp, or Random Stamp. |
+| ++a++ | **Terrain Brush** | Paint connected 4-bit Edge or Corner autotiles. Right-click deletes to `Erase Tile`. See [Terrains & Autotiling](terrains.md). |
+| ++n++ | **Entities & Zones** | Click to place an 8-bit Entity. ++shift++ + drag to draw a Trigger Zone. Right-click to delete. See [Entities & Trigger Zones](entities.md). |
+| ++t++ | **Text Mode** | Type onto the map using the active [Key Map](hardware_and_keymaps.md). Double-click selects a word. Press ++esc++ to return to Select Mode. |
+
+### Multi-Tile Stamps and Stamp Memory
+
+Use stamps to reuse multi-tile structures (trees, houses, pillars, arches) or add organic surface variety:
+
+- **Capture from the Map**: In **Paint**, **Rectangle**, or **Fill** mode, **Right-click + Drag** across the map to capture tiles and colors as your brush.
+- **Capture from the Tileset**: Drag across multiple tiles in the **Tileset** dock.
+- **Random Stamp Mode**: Toggle **Random** in the contextual Paint bar to scatter random tiles from your captured stamp. Use this for grass tufts, starfields, or dungeon floor rubble.
+- **Stamp Memory Slots (`1–9`)**: Press ++ctrl+alt+1++ through ++ctrl+alt+9++ to store the current stamp. Press ++1++ through ++9++ to recall it.
+
+---
+
+## Multi-Map Levels, Per-Map Palettes, and Flexi-Grid
+
+One `.vchar64proj` v6 file holds up to **255 maps** with independent dimensions. For example, one project can hold a `40×25` title screen, a `160×25` scrolling stage, and a `40×50` boss chamber.
+
+- Add, duplicate, rename, delete, or drag-reorder maps from the **Map** menu or by right-clicking map tabs.
+- Open `Map -> Map Properties...` to configure:
+    - **Per-Map Color Overrides**: Override `$D021..$D024` and foreground color per map. For example, reuse one tileset as a green forest on Map 1 and a dark lava cave on Map 2.
+    - **Flexi-Grid Room Boundaries**: Show a cyan dashed room grid (for example `40×25` or `16×12` tiles) with optional `R0`, `R1`, `R2` badges. Room-Sliced Map Export and Room-Sorted Entity Export also use this room size.
+
+---
+
+## Asset Search and Optimization
+
+- **Select Same Tile** (++s++): Highlights every cell on the active map that matches the selected tile.
+- **Find Current Tile in Map** / **Find Current Char in Tileset & Map** (`Map` menu): Highlights every cell using that tile or glyph before you delete it.
+- **Optimize / Compress** (`Tools -> Optimize / Compress...`): Deletes duplicate or unused tiles and characters, keeps index `0` fixed when requested, and previews exact byte savings before applying.
