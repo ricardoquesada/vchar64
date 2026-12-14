@@ -51,11 +51,15 @@ limitations under the License.
 #include <QTextStream>
 #include <QtEndian>
 
+#include "core/animation.h"
 #include "core/asmdialect.h"
 #include "core/entitylayer.h"
 #include "core/fontkerning.h"
+#include "core/hardwareprofile.h"
+#include "core/keymap.h"
 #include "core/materialpalette.h"
 #include "core/result.h"
+#include "core/spritebank.h"
 #include "core/terrainset.h"
 #include "palette.h"
 #include "state.h"
@@ -1180,6 +1184,10 @@ vchar64::Result<qint64> StateExport::saveVChar64(
     const bool has_map_color_overrides_chunk = state.hasMapColorOverrides();
     const bool has_flexi_grid_chunk = state.hasCustomFlexiGrid();
     const bool has_xopt_chunk = export_props.hasExtendedExportOptions();
+    const bool has_anim_chunk = state.hasAnimations();
+    const bool has_sprt_chunk = state.hasSprites();
+    const bool has_hwp0_chunk = state.hasCustomHardwareProfile();
+    const bool has_kmap_chunk = state.hasCustomKeyMap();
     const bool has_metadata_chunks = has_custom_map_names
         || has_kerning_chunk
         || has_char_colors_chunk
@@ -1191,7 +1199,11 @@ vchar64::Result<qint64> StateExport::saveVChar64(
         || has_entities_chunk
         || has_map_color_overrides_chunk
         || has_flexi_grid_chunk
-        || has_xopt_chunk;
+        || has_xopt_chunk
+        || has_anim_chunk
+        || has_sprt_chunk
+        || has_hwp0_chunk
+        || has_kmap_chunk;
     const bool needs_v6 = state.isBitmapMode()
         || active_chars > 256
         || !has_uniform_map_sizes
@@ -1447,6 +1459,26 @@ vchar64::Result<qint64> StateExport::saveVChar64(
         const QByteArray xopt_payload = BuildExtendedExportOptionsChunkPayload(export_props);
         write_ok = WriteMetadataChunk(save_file, "XOPT", xopt_payload);
         metadata_bytes += 8ULL + static_cast<uint64_t>(xopt_payload.size());
+    }
+    if (write_ok && has_anim_chunk) {
+        const QByteArray anim_payload = vchar64::SerializeAnimationChunk(state.animationSet());
+        write_ok = WriteMetadataChunk(save_file, "ANIM", anim_payload);
+        metadata_bytes += 8ULL + static_cast<uint64_t>(anim_payload.size());
+    }
+    if (write_ok && has_sprt_chunk) {
+        const QByteArray sprt_payload = vchar64::SerializeSpriteBankChunk(state.spriteBank());
+        write_ok = WriteMetadataChunk(save_file, "SPRT", sprt_payload);
+        metadata_bytes += 8ULL + static_cast<uint64_t>(sprt_payload.size());
+    }
+    if (write_ok && has_hwp0_chunk) {
+        const QByteArray hwp0_payload = vchar64::SerializeHardwareProfileChunk(state.hardwarePlatform());
+        write_ok = WriteMetadataChunk(save_file, "HWP0", hwp0_payload);
+        metadata_bytes += 8ULL + static_cast<uint64_t>(hwp0_payload.size());
+    }
+    if (write_ok && has_kmap_chunk) {
+        const QByteArray kmap_payload = vchar64::SerializeKeyMapChunk(state.keyMapConfig());
+        write_ok = WriteMetadataChunk(save_file, "KMAP", kmap_payload);
+        metadata_bytes += 8ULL + static_cast<uint64_t>(kmap_payload.size());
     }
 
     if (!write_ok) {
@@ -2506,6 +2538,22 @@ vchar64::Result<qint64> StateExport::saveJson(const State& state, const QString&
     root.insert(QStringLiteral("generator"), QStringLiteral("VChar64 v") + EffectiveAppVersion());
     root.insert(QStringLiteral("characterMode"), static_cast<int>(state.characterMode()));
     root.insert(QStringLiteral("foregroundColorMode"), static_cast<int>(state.getForegroundColorMode()));
+    const vchar64::HardwareProfile& hw_profile = state.hardwareProfile();
+    QJsonObject hw_obj;
+    hw_obj.insert(QStringLiteral("id"), QString::fromLatin1(hw_profile.cliName));
+    hw_obj.insert(QStringLiteral("name"), QString::fromLatin1(hw_profile.displayName));
+    hw_obj.insert(QStringLiteral("cpuFamily"), QString::fromLatin1(hw_profile.cpuFamily));
+    hw_obj.insert(QStringLiteral("screenColumns"), hw_profile.defaultScreenChars.width());
+    hw_obj.insert(QStringLiteral("screenRows"), hw_profile.defaultScreenChars.height());
+    hw_obj.insert(QStringLiteral("defaultCharsetSize"), hw_profile.defaultCharsetSize);
+    hw_obj.insert(QStringLiteral("nativePaletteSize"), hw_profile.nativePaletteSize);
+    hw_obj.insert(QStringLiteral("usesBit7ColorSelect"), hw_profile.usesBit7ColorSelect);
+    root.insert(QStringLiteral("hardwareProfile"), hw_obj);
+
+    QJsonObject kmap_obj;
+    kmap_obj.insert(QStringLiteral("preset"), static_cast<int>(state.keyMapConfig().preset));
+    kmap_obj.insert(QStringLiteral("presetName"), vchar64::KeyMapPresetDisplayName(state.keyMapConfig().preset));
+    root.insert(QStringLiteral("keyMap"), kmap_obj);
 
     QJsonArray base_pens;
     for (int p = 0; p < State::PEN_MAX; ++p) {
@@ -2553,6 +2601,7 @@ vchar64::Result<qint64> StateExport::saveJson(const State& state, const QString&
         t_obj.insert(QStringLiteral("name"), t.name);
         t_obj.insert(QStringLiteral("macro"), t.macroIdentifier());
         t_obj.insert(QStringLiteral("paramCount"), static_cast<int>(t.paramCount));
+        t_obj.insert(QStringLiteral("spriteIndex"), static_cast<int>(t.spriteIndex));
         ent_types_arr.append(t_obj);
     }
     root.insert(QStringLiteral("entityTypes"), ent_types_arr);
@@ -2612,6 +2661,63 @@ vchar64::Result<qint64> StateExport::saveJson(const State& state, const QString&
         maps_arr.append(map_obj);
     }
     root.insert(QStringLiteral("maps"), maps_arr);
+
+    const vchar64::AnimationSet& anims = state.animationSet();
+    QJsonObject anim_obj;
+    anim_obj.insert(
+        QStringLiteral("videoStandard"),
+        anims.videoStandard == vchar64::VideoStandard::kNtsc60Hz
+            ? QStringLiteral("NTSC")
+            : QStringLiteral("PAL"));
+    QJsonArray tile_anims_arr;
+    for (const vchar64::TileAnimation& anim : anims.tileAnimations) {
+        QJsonObject a_obj;
+        a_obj.insert(QStringLiteral("name"), anim.name);
+        a_obj.insert(QStringLiteral("sourceTile"), static_cast<int>(anim.sourceTile));
+        a_obj.insert(QStringLiteral("pingPong"), anim.pingPong);
+        QJsonArray frames_arr;
+        for (const vchar64::TileAnimationFrame& fr : anim.frames) {
+            QJsonObject f_obj;
+            f_obj.insert(QStringLiteral("tileIndex"), static_cast<int>(fr.tileIndex));
+            f_obj.insert(QStringLiteral("durationFrames"), static_cast<int>(fr.durationFrames));
+            frames_arr.append(f_obj);
+        }
+        a_obj.insert(QStringLiteral("frames"), frames_arr);
+        tile_anims_arr.append(a_obj);
+    }
+    anim_obj.insert(QStringLiteral("tileAnimations"), tile_anims_arr);
+    QJsonArray char_cycles_arr;
+    for (const vchar64::CharCycleAnimation& cyc : anims.charCycles) {
+        QJsonObject c_obj;
+        c_obj.insert(QStringLiteral("name"), cyc.name);
+        c_obj.insert(QStringLiteral("charIndex"), static_cast<int>(cyc.charIndex));
+        c_obj.insert(QStringLiteral("direction"), static_cast<int>(cyc.direction));
+        c_obj.insert(QStringLiteral("intervalFrames"), static_cast<int>(cyc.intervalFrames));
+        c_obj.insert(QStringLiteral("multicolor"), cyc.multicolor);
+        char_cycles_arr.append(c_obj);
+    }
+    anim_obj.insert(QStringLiteral("charCycles"), char_cycles_arr);
+    root.insert(QStringLiteral("animations"), anim_obj);
+
+    const vchar64::SpriteBank& sbank = state.spriteBank();
+    QJsonObject spr_obj;
+    spr_obj.insert(QStringLiteral("multicolor0"), static_cast<int>(sbank.multicolor0));
+    spr_obj.insert(QStringLiteral("multicolor1"), static_cast<int>(sbank.multicolor1));
+    QJsonArray spr_arr;
+    for (const vchar64::HardwareSprite& sp : sbank.sprites) {
+        QJsonObject sp_obj;
+        sp_obj.insert(QStringLiteral("name"), sp.name);
+        sp_obj.insert(QStringLiteral("multicolor"), sp.multicolor);
+        sp_obj.insert(QStringLiteral("color"), static_cast<int>(sp.color));
+        sp_obj.insert(QStringLiteral("overlaySpriteIndex"), static_cast<int>(sp.overlaySpriteIndex));
+        sp_obj.insert(
+            QStringLiteral("pixelsHex"),
+            QString::fromLatin1(
+                QByteArray(reinterpret_cast<const char*>(sp.pixels.data()), static_cast<qsizetype>(sp.pixels.size())).toHex()));
+        spr_arr.append(sp_obj);
+    }
+    spr_obj.insert(QStringLiteral("sprites"), spr_arr);
+    root.insert(QStringLiteral("sprites"), spr_obj);
 
     const QByteArray json_bytes = QJsonDocument(root).toJson(QJsonDocument::Indented);
     return saveRaw(
@@ -3502,4 +3608,68 @@ vchar64::Result<void> StateExport::exportProjectAssets(
     updated_props.format = format;
     state.setExportProperties(updated_props);
     return vchar64::Result<void>::ok();
+}
+
+vchar64::Result<qint64> StateExport::saveSpritesRaw(
+    const vchar64::SpriteBank& bank,
+    const QString& filename)
+{
+    if (bank.sprites.empty()) {
+        return vchar64::Result<qint64>::err(
+            vchar64::ErrorCode::InvalidDimensions,
+            QStringLiteral("Sprite bank contains no sprites to export"));
+    }
+    const std::vector<uint8_t> packed = vchar64::PackSpritesAligned64(bank);
+    return saveRaw(filename, packed.data(), packed.size());
+}
+
+vchar64::Result<qint64> StateExport::saveSpritesPRG(
+    const vchar64::SpriteBank& bank,
+    const QString& filename,
+    uint16_t address)
+{
+    if (bank.sprites.empty()) {
+        return vchar64::Result<qint64>::err(
+            vchar64::ErrorCode::InvalidDimensions,
+            QStringLiteral("Sprite bank contains no sprites to export"));
+    }
+    const std::vector<uint8_t> packed = vchar64::PackSpritesAligned64(bank);
+    return savePRG(filename, packed.data(), packed.size(), address);
+}
+
+vchar64::Result<qint64> StateExport::saveSpritesAsm(
+    const vchar64::SpriteBank& bank,
+    const QString& filename,
+    const QString& label,
+    vchar64::AsmDialect dialect)
+{
+    if (bank.sprites.empty()) {
+        return vchar64::Result<qint64>::err(
+            vchar64::ErrorCode::InvalidDimensions,
+            QStringLiteral("Sprite bank contains no sprites to export"));
+    }
+    const QString text = vchar64::FormatSpritesAsm(bank, sanitizeCIdentifier(label), dialect);
+    const QByteArray utf8 = text.toUtf8();
+    return saveRaw(
+        filename,
+        reinterpret_cast<const uint8_t*>(utf8.constData()),
+        static_cast<size_t>(utf8.size()));
+}
+
+vchar64::Result<qint64> StateExport::saveSpritesC(
+    const vchar64::SpriteBank& bank,
+    const QString& filename,
+    const QString& label)
+{
+    if (bank.sprites.empty()) {
+        return vchar64::Result<qint64>::err(
+            vchar64::ErrorCode::InvalidDimensions,
+            QStringLiteral("Sprite bank contains no sprites to export"));
+    }
+    const QString text = vchar64::FormatSpritesC(bank, sanitizeCIdentifier(label));
+    const QByteArray utf8 = text.toUtf8();
+    return saveRaw(
+        filename,
+        reinterpret_cast<const uint8_t*>(utf8.constData()),
+        static_cast<size_t>(utf8.size()));
 }

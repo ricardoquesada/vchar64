@@ -31,6 +31,7 @@ limitations under the License.
 #include <cstdint>
 
 #include <QIODevice>
+#include <QSize>
 #include <QString>
 
 #include "core/result.h"
@@ -80,6 +81,26 @@ struct ArtStudioImageData {
     std::array<uint8_t, kColorRamSize> colorRam { };
     uint8_t borderColor = 0U;
     uint8_t backgroundColor = 0U;
+};
+
+/**
+ * @brief Parameters for ripping charsets, screen maps, tile tables, or 40x25
+ *        bitmaps from a parsed VICE 64 KiB snapshot dump at arbitrary byte offsets.
+ */
+struct ViceRipConfig {
+    uint16_t charsetOrBitmapAddress = 0x2000U;
+    uint16_t screenRamAddress = 0x0400U;
+    // Negative values read hardware Color RAM ($D800) from the VIC-II module;
+    // 0..0xFFFF reads color bytes directly from the 64 KiB RAM dump.
+    int32_t colorRamAddress = -1;
+    uint8_t characterMode = 0U; // State::CharacterMode enum value
+    uint8_t foregroundColorMode = 2U; // State::ForegroundColorMode enum value
+    bool pictureRipMode = false; // True rips 40x25 Bitmap Hi-Res or Multicolor
+    bool useTileTable = false; // True rips an Arbitrary 1x1..4x4 tile table from RAM
+    uint16_t tileTableAddress = 0x0000U;
+    QSize tileSize { 1, 1 };
+    int tileCount = 64;
+    QSize mapSize { 40, 25 };
 };
 
 /**
@@ -195,6 +216,17 @@ public:
         uint16_t* outScreenRAMAddress,
         uint8_t* outColorRAMBuf,
         uint8_t* outVICRegistersBuf);
+
+    /**
+     * @brief Rips a charset + screen map, arbitrary tile table, or 40x25 bitmap
+     *        into `state` from parsed VICE snapshot buffers using arbitrary byte offsets.
+     */
+    [[nodiscard]] static vchar64::Result<vchar64::ImportReport> ripFromViceSnapshot(
+        State& state,
+        const uint8_t* buffer64k,
+        const uint8_t* colorRam1024,
+        const uint8_t* vicRegisters64,
+        const ViceRipConfig& config);
 
 #pragma pack(push, 1)
     /** @brief Packed 24-byte CharPad v4 file header (`"CTM\x04"`). */

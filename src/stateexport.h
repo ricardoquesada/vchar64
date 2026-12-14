@@ -322,6 +322,30 @@ public:
         const State& state,
         const QString& filename);
 
+    /** @brief Atomically exports `bank` as 64-byte-aligned RAW C64 hardware sprite data. */
+    [[nodiscard]] static vchar64::Result<qint64> saveSpritesRaw(
+        const vchar64::SpriteBank& bank,
+        const QString& filename);
+
+    /** @brief Atomically exports `bank` as a 64-byte-aligned C64 PRG with 2-byte LE load address. */
+    [[nodiscard]] static vchar64::Result<qint64> saveSpritesPRG(
+        const vchar64::SpriteBank& bank,
+        const QString& filename,
+        uint16_t address = 0x2000U);
+
+    /** @brief Atomically exports `bank` as 6502 assembly with sprite metadata comments and 64-byte padding. */
+    [[nodiscard]] static vchar64::Result<qint64> saveSpritesAsm(
+        const vchar64::SpriteBank& bank,
+        const QString& filename,
+        const QString& label = QStringLiteral("sprites"),
+        vchar64::AsmDialect dialect = vchar64::AsmDialect::kDefault);
+
+    /** @brief Atomically exports `bank` as strict ISO C17 `const uint8_t` 64-byte-aligned sprite arrays. */
+    [[nodiscard]] static vchar64::Result<qint64> saveSpritesC(
+        const vchar64::SpriteBank& bank,
+        const QString& filename,
+        const QString& label = QStringLiteral("sprites"));
+
     /**
      * @brief Orchestrates multi-section export of `state` (`CHARSET`, `MAP`, `COLORS`,
      *        `CHAR_COLORS`, `TILES`, `SCREEN_COLORS`, `CHAR_MATERIALS`, `TILE_TAGS`, `KERNING`, `ENTITIES`)
