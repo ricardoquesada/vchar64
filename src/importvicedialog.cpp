@@ -38,12 +38,19 @@ limitations under the License.
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QGridLayout>
+#include <QGroupBox>
+#include <QHBoxLayout>
+#include <QInputDialog>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSize>
 #include <QSpinBox>
+#include <QVBoxLayout>
 
 #include "core/result.h"
 #include "mainwindow.h"
@@ -95,6 +102,8 @@ ImportVICEDialog::ImportVICEDialog(QWidget* parent)
     _labelError->setVisible(false);
     ui->horizontalLayout_6->addWidget(_labelError);
 
+    buildAdvancedRipControls();
+
     const QString last_dir = Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Snapshot);
     ui->lineEdit->setText(last_dir);
     updateWidgets();
@@ -139,14 +148,14 @@ bool ImportVICEDialog::validateVICEFile(const QString& filepath)
 
     uint16_t charset_address = 0U;
     uint16_t screen_ram_address = 0U;
-    std::array<uint8_t, 64> vic_registers { };
+    _vicRegisters.fill(0U);
     const vchar64::Result<vchar64::ImportReport> parse_result = StateImport::parseVICESnapshot(
         file,
         _memoryRAM.data(),
         &charset_address,
         &screen_ram_address,
         _colorRAM.data(),
-        vic_registers.data());
+        _vicRegisters.data());
 
     if (!parse_result.isOk()) {
         resetPreviewOnError(parse_result.errorMessage());
@@ -158,14 +167,14 @@ bool ImportVICEDialog::validateVICEFile(const QString& filepath)
         _labelError->setVisible(false);
     }
 
-    _previewState->setPenColorDirect(State::PEN_BACKGROUND, vic_registers[0x21U] & 0x0FU);
-    _previewState->setPenColorDirect(State::PEN_MULTICOLOR1, vic_registers[0x22U] & 0x0FU);
-    _previewState->setPenColorDirect(State::PEN_MULTICOLOR2, vic_registers[0x23U] & 0x0FU);
-    _previewState->setPenColorDirect(State::PEN_BACKGROUND3, vic_registers[0x24U] & 0x0FU);
-    _vicColorsBackup[0] = static_cast<uint8_t>(vic_registers[0x21U] & 0x0FU);
-    _vicColorsBackup[1] = static_cast<uint8_t>(vic_registers[0x22U] & 0x0FU);
-    _vicColorsBackup[2] = static_cast<uint8_t>(vic_registers[0x23U] & 0x0FU);
-    _vicColorsBackup[3] = static_cast<uint8_t>(vic_registers[0x24U] & 0x0FU);
+    _previewState->setPenColorDirect(State::PEN_BACKGROUND, _vicRegisters[0x21U] & 0x0FU);
+    _previewState->setPenColorDirect(State::PEN_MULTICOLOR1, _vicRegisters[0x22U] & 0x0FU);
+    _previewState->setPenColorDirect(State::PEN_MULTICOLOR2, _vicRegisters[0x23U] & 0x0FU);
+    _previewState->setPenColorDirect(State::PEN_BACKGROUND3, _vicRegisters[0x24U] & 0x0FU);
+    _vicColorsBackup[0] = static_cast<uint8_t>(_vicRegisters[0x21U] & 0x0FU);
+    _vicColorsBackup[1] = static_cast<uint8_t>(_vicRegisters[0x22U] & 0x0FU);
+    _vicColorsBackup[2] = static_cast<uint8_t>(_vicRegisters[0x23U] & 0x0FU);
+    _vicColorsBackup[3] = static_cast<uint8_t>(_vicRegisters[0x24U] & 0x0FU);
 
     State::TileColorsBuffer default_colors = State::makeDefaultTileColorsBuffer();
     _previewState->setTileColorsDirect(default_colors.data(), default_colors.size());
@@ -179,8 +188,9 @@ bool ImportVICEDialog::validateVICEFile(const QString& filepath)
         ui->spinBoxScreenRAM->setValue(next_screen_ram);
     }
 
-    const bool is_ecm = ((vic_registers[0x11U] >> 6U) & 0x01U) != 0U;
-    const bool is_mcm = ((vic_registers[0x16U] >> 4U) & 0x01U) != 0U;
+    const bool is_ecm = ((_vicRegisters[0x11U] >> 6U) & 0x01U) != 0U;
+    const bool is_bmm = ((_vicRegisters[0x11U] >> 5U) & 0x01U) != 0U;
+    const bool is_mcm = ((_vicRegisters[0x16U] >> 4U) & 0x01U) != 0U;
     if (is_ecm && is_mcm) {
         qWarning() << "VICE snapshot has both ECM ($D011 bit 6) and MCM ($D016 bit 4) set; defaulting preview to ECM.";
     }
@@ -194,14 +204,13 @@ bool ImportVICEDialog::validateVICEFile(const QString& filepath)
         const QSignalBlocker mode_blocker(ui->comboBoxCharMode);
         ui->comboBoxCharMode->setCurrentIndex(static_cast<int>(detected_mode));
     }
+    if (_pictureRipCheck != nullptr) {
+        const QSignalBlocker pic_blocker(_pictureRipCheck);
+        _pictureRipCheck->setChecked(is_bmm && !is_ecm);
+    }
     _previewState->setCharacterModeDirect(detected_mode);
 
-    applyCharsetAddress(next_charset);
-    applyScreenRamAddress(next_screen_ram);
-    syncPreviewAtlas();
-
-    ui->widgetCharset->update();
-    ui->widgetScreenRAM->update();
+    rebuildPreviewFromConfig();
     return true;
 }
 
@@ -278,6 +287,25 @@ void ImportVICEDialog::updateWidgets()
 
     for (QWidget* widget : widgets) {
         widget->setEnabled(_validVICEFile);
+    }
+
+    const bool adv_enabled = _validVICEFile;
+    if (_stepCombo != nullptr) {
+        _stepCombo->setEnabled(adv_enabled);
+        _pictureRipCheck->setEnabled(adv_enabled);
+        _customColorRamCheck->setEnabled(adv_enabled);
+        _colorRamAddrSpin->setEnabled(adv_enabled && _customColorRamCheck->isChecked());
+        const bool tile_scan_ok = adv_enabled && !_pictureRipCheck->isChecked();
+        _tileTableCheck->setEnabled(tile_scan_ok);
+        const bool tile_fields_ok = tile_scan_ok && _tileTableCheck->isChecked();
+        _tileTableAddrSpin->setEnabled(tile_fields_ok);
+        _tileWidthSpin->setEnabled(tile_fields_ok);
+        _tileHeightSpin->setEnabled(tile_fields_ok);
+        _tileCountSpin->setEnabled(tile_fields_ok);
+        _presetCombo->setEnabled(adv_enabled);
+        _loadPresetBtn->setEnabled(adv_enabled && _presetCombo->count() > 0);
+        _savePresetBtn->setEnabled(adv_enabled);
+        _delPresetBtn->setEnabled(adv_enabled && _presetCombo->count() > 0);
     }
 }
 
@@ -367,46 +395,30 @@ void ImportVICEDialog::on_spinBoxScreenRAM_editingFinished()
 
 void ImportVICEDialog::on_spinBoxCharset_valueChanged(int address)
 {
-    if (!_previewState || address < 0 || address > kMaxCharsetOffset) {
+    if (!_previewState || !_validVICEFile || address < 0 || address > 0xFFFF) {
         return;
     }
 
-    applyCharsetAddress(address);
-    syncPreviewAtlas();
-
-    ui->widgetCharset->update();
-    ui->widgetScreenRAM->update();
+    rebuildPreviewFromConfig();
 }
 
 void ImportVICEDialog::on_spinBoxScreenRAM_valueChanged(int address)
 {
-    if (!_previewState || address < 0 || address > kMaxScreenRamOffset) {
+    if (!_previewState || !_validVICEFile || address < 0 || address > 0xFFFF) {
         return;
     }
 
-    applyScreenRamAddress(address);
-    syncPreviewAtlas();
-
-    ui->widgetScreenRAM->update();
-    ui->widgetCharset->update();
+    rebuildPreviewFromConfig();
 }
 
 void ImportVICEDialog::on_comboBoxCharMode_currentIndexChanged(int index)
 {
-    if (!_previewState) {
+    Q_UNUSED(index)
+    if (!_previewState || !_validVICEFile) {
         return;
     }
 
-    State::CharacterMode mode = State::CHARACTER_MODE_HIRES;
-    if (index == static_cast<int>(State::CHARACTER_MODE_MULTICOLOR)) {
-        mode = State::CHARACTER_MODE_MULTICOLOR;
-    } else if (index == static_cast<int>(State::CHARACTER_MODE_EXTENDED_COLOR)) {
-        mode = State::CHARACTER_MODE_EXTENDED_COLOR;
-    }
-    _previewState->setCharacterModeDirect(mode);
-    syncPreviewAtlas();
-    ui->widgetCharset->update();
-    ui->widgetScreenRAM->update();
+    rebuildPreviewFromConfig();
 }
 
 void ImportVICEDialog::on_comboBoxForegroundColor_currentIndexChanged(int index)
@@ -463,8 +475,306 @@ void ImportVICEDialog::on_checkBoxInvalidAddresses_toggled(bool checked)
     }
 
     _supportInvalidVICAddresses = checked;
+    ui->spinBoxCharset->setMaximum(_supportInvalidVICAddresses ? 0xFFFF : kMaxCharsetOffset);
+    ui->spinBoxScreenRAM->setMaximum(_supportInvalidVICAddresses ? 0xFFFF : kMaxScreenRamOffset);
     if (!_supportInvalidVICAddresses) {
         on_spinBoxCharset_editingFinished();
         on_spinBoxScreenRAM_editingFinished();
     }
+}
+
+void ImportVICEDialog::onAdvancedRipChanged()
+{
+    updateWidgets();
+    if (_validVICEFile) {
+        rebuildPreviewFromConfig();
+    }
+}
+
+void ImportVICEDialog::onAddressStepChanged(int index)
+{
+    if (_stepCombo == nullptr || index < 0) {
+        return;
+    }
+    const int step = _stepCombo->itemData(index).toInt();
+    if (step > 0) {
+        ui->spinBoxCharset->setSingleStep(step);
+        ui->spinBoxScreenRAM->setSingleStep(step);
+        if (step < 1024 && !_supportInvalidVICAddresses) {
+            ui->checkBoxInvalidAddresses->setChecked(true);
+        }
+    }
+}
+
+void ImportVICEDialog::onLoadRipPreset()
+{
+    if (_presetCombo == nullptr || _presetCombo->count() == 0) {
+        return;
+    }
+    const QString name = _presetCombo->currentText();
+    const QByteArray payload = Preferences::getInstance().getViceRipPreset(name);
+    if (payload.isEmpty()) {
+        return;
+    }
+    const QJsonDocument doc = QJsonDocument::fromJson(payload);
+    if (!doc.isObject()) {
+        return;
+    }
+    const QJsonObject obj = doc.object();
+
+    const QSignalBlocker b1(ui->spinBoxCharset);
+    const QSignalBlocker b2(ui->spinBoxScreenRAM);
+    const QSignalBlocker b3(ui->comboBoxCharMode);
+    const QSignalBlocker b4(ui->comboBoxForegroundColor);
+    const QSignalBlocker b5(_pictureRipCheck);
+    const QSignalBlocker b6(_customColorRamCheck);
+    const QSignalBlocker b7(_colorRamAddrSpin);
+    const QSignalBlocker b8(_tileTableCheck);
+    const QSignalBlocker b9(_tileTableAddrSpin);
+    const QSignalBlocker b10(_tileWidthSpin);
+    const QSignalBlocker b11(_tileHeightSpin);
+    const QSignalBlocker b12(_tileCountSpin);
+
+    ui->checkBoxInvalidAddresses->setChecked(true);
+    ui->spinBoxCharset->setValue(std::clamp(obj.value(QStringLiteral("charsetAddr")).toInt(0x2000), 0, 0xFFFF));
+    ui->spinBoxScreenRAM->setValue(std::clamp(obj.value(QStringLiteral("screenAddr")).toInt(0x0400), 0, 0xFFFF));
+    ui->comboBoxCharMode->setCurrentIndex(std::clamp(obj.value(QStringLiteral("charMode")).toInt(0), 0, 2));
+    ui->comboBoxForegroundColor->setCurrentIndex(std::clamp(obj.value(QStringLiteral("fgMode")).toInt(0), 0, 2));
+    _pictureRipCheck->setChecked(obj.value(QStringLiteral("pictureRip")).toBool(false));
+    const int color_addr = obj.value(QStringLiteral("colorAddr")).toInt(-1);
+    _customColorRamCheck->setChecked(color_addr >= 0);
+    if (color_addr >= 0) {
+        _colorRamAddrSpin->setValue(std::clamp(color_addr, 0, 0xFFFF));
+    }
+    _tileTableCheck->setChecked(obj.value(QStringLiteral("useTileTable")).toBool(false));
+    _tileTableAddrSpin->setValue(std::clamp(obj.value(QStringLiteral("tileTableAddr")).toInt(0), 0, 0xFFFF));
+    _tileWidthSpin->setValue(std::clamp(obj.value(QStringLiteral("tileW")).toInt(2), 1, 4));
+    _tileHeightSpin->setValue(std::clamp(obj.value(QStringLiteral("tileH")).toInt(2), 1, 4));
+    _tileCountSpin->setValue(std::clamp(obj.value(QStringLiteral("tileCount")).toInt(64), 1, 256));
+
+    updateWidgets();
+    if (_validVICEFile) {
+        rebuildPreviewFromConfig();
+    }
+}
+
+void ImportVICEDialog::onSaveRipPreset()
+{
+    bool ok = false;
+    const QString name = QInputDialog::getText(
+        this,
+        tr("Save VICE Rip Preset"),
+        tr("Preset name (e.g. game title):"),
+        QLineEdit::Normal,
+        _presetCombo != nullptr ? _presetCombo->currentText() : QString(),
+        &ok)
+                             .trimmed();
+    if (!ok || name.isEmpty()) {
+        return;
+    }
+
+    QJsonObject obj;
+    obj.insert(QStringLiteral("charsetAddr"), ui->spinBoxCharset->value());
+    obj.insert(QStringLiteral("screenAddr"), ui->spinBoxScreenRAM->value());
+    obj.insert(QStringLiteral("charMode"), ui->comboBoxCharMode->currentIndex());
+    obj.insert(QStringLiteral("fgMode"), ui->comboBoxForegroundColor->currentIndex());
+    obj.insert(QStringLiteral("pictureRip"), _pictureRipCheck->isChecked());
+    obj.insert(QStringLiteral("colorAddr"), _customColorRamCheck->isChecked() ? _colorRamAddrSpin->value() : -1);
+    obj.insert(QStringLiteral("useTileTable"), _tileTableCheck->isChecked());
+    obj.insert(QStringLiteral("tileTableAddr"), _tileTableAddrSpin->value());
+    obj.insert(QStringLiteral("tileW"), _tileWidthSpin->value());
+    obj.insert(QStringLiteral("tileH"), _tileHeightSpin->value());
+    obj.insert(QStringLiteral("tileCount"), _tileCountSpin->value());
+
+    Preferences::getInstance().saveViceRipPreset(
+        name,
+        QJsonDocument(obj).toJson(QJsonDocument::Compact));
+    refreshPresetCombo();
+    const int idx = _presetCombo->findText(name);
+    if (idx >= 0) {
+        _presetCombo->setCurrentIndex(idx);
+    }
+    updateWidgets();
+}
+
+void ImportVICEDialog::onDeleteRipPreset()
+{
+    if (_presetCombo == nullptr || _presetCombo->count() == 0) {
+        return;
+    }
+    Preferences::getInstance().deleteViceRipPreset(_presetCombo->currentText());
+    refreshPresetCombo();
+    updateWidgets();
+}
+
+void ImportVICEDialog::buildAdvancedRipControls()
+{
+    QGroupBox* const adv_box = new QGroupBox(tr("Advanced Ripper (Byte Step, Picture Rip, Tile Scanner & Presets)"), this);
+    QGridLayout* const grid = new QGridLayout(adv_box);
+
+    // Row 0: Step increment + Picture Rip Mode + Custom Color RAM
+    grid->addWidget(new QLabel(tr("Addr Step:"), adv_box), 0, 0);
+    _stepCombo = new QComboBox(adv_box);
+    _stepCombo->addItem(tr("+2048 ($800)"), 2048);
+    _stepCombo->addItem(tr("+256 ($100)"), 256);
+    _stepCombo->addItem(tr("+64 ($40)"), 64);
+    _stepCombo->addItem(tr("+8 ($08)"), 8);
+    _stepCombo->addItem(tr("+1 ($01)"), 1);
+    grid->addWidget(_stepCombo, 0, 1);
+
+    _pictureRipCheck = new QCheckBox(tr("Picture Rip Mode (40x25 Bitmap)"), adv_box);
+    grid->addWidget(_pictureRipCheck, 0, 2, 1, 2);
+
+    _customColorRamCheck = new QCheckBox(tr("Color RAM @"), adv_box);
+    _colorRamAddrSpin = new QSpinBox(adv_box);
+    _colorRamAddrSpin->setRange(0, 0xFFFF);
+    _colorRamAddrSpin->setDisplayIntegerBase(16);
+    _colorRamAddrSpin->setPrefix(QStringLiteral("$"));
+    _colorRamAddrSpin->setValue(0xD800);
+    grid->addWidget(_customColorRamCheck, 0, 4);
+    grid->addWidget(_colorRamAddrSpin, 0, 5);
+
+    // Row 1: Arbitrary Tile Table scanner (1x1..4x4)
+    _tileTableCheck = new QCheckBox(tr("Tile Table @"), adv_box);
+    _tileTableAddrSpin = new QSpinBox(adv_box);
+    _tileTableAddrSpin->setRange(0, 0xFFFF);
+    _tileTableAddrSpin->setDisplayIntegerBase(16);
+    _tileTableAddrSpin->setPrefix(QStringLiteral("$"));
+    _tileTableAddrSpin->setValue(0x3000);
+    _tileWidthSpin = new QSpinBox(adv_box);
+    _tileWidthSpin->setRange(1, 4);
+    _tileWidthSpin->setValue(2);
+    _tileWidthSpin->setPrefix(tr("W:"));
+    _tileHeightSpin = new QSpinBox(adv_box);
+    _tileHeightSpin->setRange(1, 4);
+    _tileHeightSpin->setValue(2);
+    _tileHeightSpin->setPrefix(tr("H:"));
+    _tileCountSpin = new QSpinBox(adv_box);
+    _tileCountSpin->setRange(1, 256);
+    _tileCountSpin->setValue(64);
+    _tileCountSpin->setPrefix(tr("N:"));
+    grid->addWidget(_tileTableCheck, 1, 0);
+    grid->addWidget(_tileTableAddrSpin, 1, 1);
+    grid->addWidget(_tileWidthSpin, 1, 2);
+    grid->addWidget(_tileHeightSpin, 1, 3);
+    grid->addWidget(_tileCountSpin, 1, 4, 1, 2);
+
+    // Row 2: Saveable Rip Presets
+    grid->addWidget(new QLabel(tr("Preset:"), adv_box), 2, 0);
+    _presetCombo = new QComboBox(adv_box);
+    _loadPresetBtn = new QPushButton(tr("Load"), adv_box);
+    _savePresetBtn = new QPushButton(tr("Save..."), adv_box);
+    _delPresetBtn = new QPushButton(tr("Delete"), adv_box);
+    grid->addWidget(_presetCombo, 2, 1, 1, 2);
+    grid->addWidget(_loadPresetBtn, 2, 3);
+    grid->addWidget(_savePresetBtn, 2, 4);
+    grid->addWidget(_delPresetBtn, 2, 5);
+
+    if (ui->verticalLayout->count() > 0) {
+        ui->verticalLayout->insertWidget(ui->verticalLayout->count() - 1, adv_box);
+    } else {
+        ui->verticalLayout->addWidget(adv_box);
+    }
+
+    connect(_stepCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &ImportVICEDialog::onAddressStepChanged);
+    connect(_pictureRipCheck, &QCheckBox::toggled, this, &ImportVICEDialog::onAdvancedRipChanged);
+    connect(_customColorRamCheck, &QCheckBox::toggled, this, &ImportVICEDialog::onAdvancedRipChanged);
+    connect(_colorRamAddrSpin, qOverload<int>(&QSpinBox::valueChanged), this, &ImportVICEDialog::onAdvancedRipChanged);
+    connect(_tileTableCheck, &QCheckBox::toggled, this, &ImportVICEDialog::onAdvancedRipChanged);
+    connect(_tileTableAddrSpin, qOverload<int>(&QSpinBox::valueChanged), this, &ImportVICEDialog::onAdvancedRipChanged);
+    connect(_tileWidthSpin, qOverload<int>(&QSpinBox::valueChanged), this, &ImportVICEDialog::onAdvancedRipChanged);
+    connect(_tileHeightSpin, qOverload<int>(&QSpinBox::valueChanged), this, &ImportVICEDialog::onAdvancedRipChanged);
+    connect(_tileCountSpin, qOverload<int>(&QSpinBox::valueChanged), this, &ImportVICEDialog::onAdvancedRipChanged);
+    connect(_loadPresetBtn, &QPushButton::clicked, this, &ImportVICEDialog::onLoadRipPreset);
+    connect(_savePresetBtn, &QPushButton::clicked, this, &ImportVICEDialog::onSaveRipPreset);
+    connect(_delPresetBtn, &QPushButton::clicked, this, &ImportVICEDialog::onDeleteRipPreset);
+
+    refreshPresetCombo();
+}
+
+ViceRipConfig ImportVICEDialog::currentRipConfig() const
+{
+    ViceRipConfig cfg;
+    cfg.charsetOrBitmapAddress = static_cast<uint16_t>(std::clamp(ui->spinBoxCharset->value(), 0, 0xFFFF));
+    cfg.screenRamAddress = static_cast<uint16_t>(std::clamp(ui->spinBoxScreenRAM->value(), 0, 0xFFFF));
+    cfg.colorRamAddress = (_customColorRamCheck != nullptr && _customColorRamCheck->isChecked())
+        ? _colorRamAddrSpin->value()
+        : -1;
+    cfg.pictureRipMode = (_pictureRipCheck != nullptr) && _pictureRipCheck->isChecked();
+    cfg.useTileTable = !cfg.pictureRipMode && (_tileTableCheck != nullptr) && _tileTableCheck->isChecked();
+    if (_tileTableAddrSpin != nullptr) {
+        cfg.tileTableAddress = static_cast<uint16_t>(_tileTableAddrSpin->value());
+        cfg.tileSize = QSize(_tileWidthSpin->value(), _tileHeightSpin->value());
+        cfg.tileCount = _tileCountSpin->value();
+    }
+    const int mode_idx = ui->comboBoxCharMode->currentIndex();
+    if (cfg.pictureRipMode) {
+        cfg.characterMode = static_cast<uint8_t>(
+            (mode_idx == static_cast<int>(State::CHARACTER_MODE_MULTICOLOR))
+                ? State::CHARACTER_MODE_BITMAP_MULTICOLOR
+                : State::CHARACTER_MODE_BITMAP_HIRES);
+    } else if (mode_idx == static_cast<int>(State::CHARACTER_MODE_MULTICOLOR)) {
+        cfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR);
+    } else if (mode_idx == static_cast<int>(State::CHARACTER_MODE_EXTENDED_COLOR)) {
+        cfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_EXTENDED_COLOR);
+    } else {
+        cfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_HIRES);
+    }
+    cfg.foregroundColorMode = static_cast<uint8_t>(
+        ForegroundModeForComboIndex(ui->comboBoxForegroundColor->currentIndex()));
+    if (cfg.useTileTable) {
+        const int tw = std::max(1, cfg.tileSize.width());
+        const int th = std::max(1, cfg.tileSize.height());
+        cfg.mapSize = QSize(std::max(1, 40 / tw), std::max(1, 25 / th));
+    } else {
+        cfg.mapSize = QSize(40, 25);
+    }
+    return cfg;
+}
+
+void ImportVICEDialog::rebuildPreviewFromConfig()
+{
+    if (!_previewState || _memoryRAM.size() < kRamSizeBytes) {
+        return;
+    }
+    const ViceRipConfig cfg = currentRipConfig();
+    if (!cfg.pictureRipMode
+        && !cfg.useTileTable
+        && cfg.colorRamAddress < 0
+        && cfg.charsetOrBitmapAddress <= kMaxCharsetOffset
+        && cfg.screenRamAddress <= kMaxScreenRamOffset) {
+        if (_previewState->isBitmapMode() || _previewState->isArbitraryTileLayout()) {
+            static_cast<void>(StateImport::ripFromViceSnapshot(
+                *_previewState,
+                _memoryRAM.data(),
+                _colorRAM.data(),
+                _vicRegisters.data(),
+                cfg));
+        } else {
+            _previewState->setCharacterModeDirect(static_cast<State::CharacterMode>(cfg.characterMode));
+            _previewState->setForegroundColorModeDirect(static_cast<State::ForegroundColorMode>(cfg.foregroundColorMode));
+            applyCharsetAddress(static_cast<int>(cfg.charsetOrBitmapAddress));
+            applyScreenRamAddress(static_cast<int>(cfg.screenRamAddress));
+        }
+    } else {
+        static_cast<void>(StateImport::ripFromViceSnapshot(
+            *_previewState,
+            _memoryRAM.data(),
+            _colorRAM.data(),
+            _vicRegisters.data(),
+            cfg));
+    }
+
+    syncPreviewAtlas();
+    ui->widgetCharset->update();
+    ui->widgetScreenRAM->update();
+}
+
+void ImportVICEDialog::refreshPresetCombo()
+{
+    if (_presetCombo == nullptr) {
+        return;
+    }
+    _presetCombo->clear();
+    _presetCombo->addItems(Preferences::getInstance().getViceRipPresetNames());
 }

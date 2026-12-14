@@ -40,8 +40,13 @@ namespace Ui {
 class ImportVICEDialog;
 }
 
+class QCheckBox;
+class QComboBox;
 class QLabel;
+class QPushButton;
+class QSpinBox;
 class State;
+struct ViceRipConfig;
 
 /**
  * @brief Modal dialog for inspecting and importing VIC-II charsets and `40x25`
@@ -93,8 +98,18 @@ private slots:
     void on_comboBoxForegroundColor_currentIndexChanged(int index);
     void on_checkBoxDisplayGrid_toggled(bool checked);
     void on_checkBoxInvalidAddresses_toggled(bool checked);
+    void onAdvancedRipChanged();
+    void onAddressStepChanged(int index);
+    void onLoadRipPreset();
+    void onSaveRipPreset();
+    void onDeleteRipPreset();
 
 private:
+    void buildAdvancedRipControls();
+    [[nodiscard]] ViceRipConfig currentRipConfig() const;
+    void rebuildPreviewFromConfig();
+    void refreshPresetCombo();
+
     std::unique_ptr<Ui::ImportVICEDialog> ui;
     QLabel* _labelError = nullptr;
     bool _validVICEFile = false;
@@ -102,9 +117,25 @@ private:
 
     std::vector<uint8_t> _memoryRAM;
     std::array<uint8_t, 1024> _colorRAM { };
+    std::array<uint8_t, 64> _vicRegisters { };
     std::array<uint8_t, 4> _vicColorsBackup { 1U, 5U, 7U, 6U };
     std::unique_ptr<State> _previewState;
     TileAtlasCache _atlasCache;
 
     bool _supportInvalidVICAddresses = false;
+
+    // Advanced VICE Ripper controls (Pillar 11)
+    QComboBox* _stepCombo = nullptr;
+    QCheckBox* _pictureRipCheck = nullptr;
+    QCheckBox* _customColorRamCheck = nullptr;
+    QSpinBox* _colorRamAddrSpin = nullptr;
+    QCheckBox* _tileTableCheck = nullptr;
+    QSpinBox* _tileTableAddrSpin = nullptr;
+    QSpinBox* _tileWidthSpin = nullptr;
+    QSpinBox* _tileHeightSpin = nullptr;
+    QSpinBox* _tileCountSpin = nullptr;
+    QComboBox* _presetCombo = nullptr;
+    QPushButton* _loadPresetBtn = nullptr;
+    QPushButton* _savePresetBtn = nullptr;
+    QPushButton* _delPresetBtn = nullptr;
 };

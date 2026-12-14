@@ -539,3 +539,50 @@ bool Preferences::getExternalCommandExportBefore() const
 {
     return _settings.value(QLatin1String("externalCommand/exportBefore"), true).toBool();
 }
+
+QStringList Preferences::getViceRipPresetNames() const
+{
+    _settings.beginGroup(QLatin1String("ViceRipPresets"));
+    QStringList names = _settings.childKeys();
+    _settings.endGroup();
+    names.sort(Qt::CaseInsensitive);
+    return names;
+}
+
+void Preferences::saveViceRipPreset(const QString& name, const QByteArray& json_payload)
+{
+    const QString trimmed = name.trimmed();
+    if (trimmed.isEmpty()
+        || trimmed.contains(QLatin1Char('/'))
+        || trimmed.contains(QLatin1Char('\\'))) {
+        return;
+    }
+    _settings.beginGroup(QLatin1String("ViceRipPresets"));
+    _settings.setValue(trimmed, json_payload);
+    _settings.endGroup();
+}
+
+QByteArray Preferences::getViceRipPreset(const QString& name) const
+{
+    if (name.isEmpty()
+        || name.contains(QLatin1Char('/'))
+        || name.contains(QLatin1Char('\\'))) {
+        return { };
+    }
+    _settings.beginGroup(QLatin1String("ViceRipPresets"));
+    const QByteArray payload = _settings.value(name).toByteArray();
+    _settings.endGroup();
+    return payload;
+}
+
+void Preferences::deleteViceRipPreset(const QString& name)
+{
+    if (name.isEmpty()
+        || name.contains(QLatin1Char('/'))
+        || name.contains(QLatin1Char('\\'))) {
+        return;
+    }
+    _settings.beginGroup(QLatin1String("ViceRipPresets"));
+    _settings.remove(name);
+    _settings.endGroup();
+}

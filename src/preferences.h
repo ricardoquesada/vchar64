@@ -157,6 +157,15 @@ public:
     void setExternalCommandExportBefore(bool enabled);
     [[nodiscard]] bool getExternalCommandExportBefore() const;
 
+    /** @brief Returns sorted names of user-saved VICE snapshot rip presets. */
+    [[nodiscard]] QStringList getViceRipPresetNames() const;
+    /** @brief Persists a JSON-encoded VICE rip preset under `name`. */
+    void saveViceRipPreset(const QString& name, const QByteArray& jsonPayload);
+    /** @brief Loads a JSON-encoded VICE rip preset saved under `name` (empty if absent). */
+    [[nodiscard]] QByteArray getViceRipPreset(const QString& name) const;
+    /** @brief Removes a saved VICE rip preset by `name`. */
+    void deleteViceRipPreset(const QString& name);
+
 signals:
     void gridColorChanged(const QColor& color);
     /** @brief Emitted by `setSnapZoomToPixels()` when the value actually changes. */
