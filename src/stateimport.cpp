@@ -1453,19 +1453,17 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
             size_t clamped_tile_chars = 0U;
             const uint16_t max_valid_char = static_cast<uint16_t>(effective_chars - 1);
             if (v6_tile_table_cell_width == 2U) {
-                std::vector<uint8_t> raw_le_table(static_cast<size_t>(tile_table_bytes), 0U);
-                if (!ReadExactBytes(device, raw_le_table.data(), static_cast<qint64>(tile_table_bytes))) {
+                if (!ReadExactBytes(device, staged_tile_table.data(), static_cast<qint64>(tile_table_bytes))) {
                     return vchar64::Result<vchar64::ImportReport>::err(
                         vchar64::ErrorCode::FileReadFailed,
                         QStringLiteral("Truncated VChar64 16-bit arbitrary tile table"));
                 }
-                for (size_t i = 0U; i < static_cast<size_t>(tile_table_entries); ++i) {
-                    uint16_t char_idx = qFromLittleEndian<quint16>(raw_le_table.data() + i * 2U);
+                for (uint16_t& char_idx : staged_tile_table) {
+                    char_idx = qFromLittleEndian<quint16>(char_idx);
                     if (char_idx > max_valid_char) {
                         char_idx = max_valid_char;
                         ++clamped_tile_chars;
                     }
-                    staged_tile_table[i] = char_idx;
                 }
             } else {
                 std::vector<uint8_t> raw_table(static_cast<size_t>(tile_table_entries), 0U);
@@ -1504,21 +1502,19 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
 
         for (uint8_t map_idx = 0U; map_idx < num_maps; ++map_idx) {
             if (is_16bit_map) {
-                std::vector<uint8_t> raw_le_map(per_map_cells * 2U, 0U);
-                const qint64 per_map_le_bytes = static_cast<qint64>(raw_le_map.size());
-                if (!ReadExactBytes(device, raw_le_map.data(), per_map_le_bytes)) {
+                State::MapBuffer decoded_map(per_map_cells, uint16_t { 0U });
+                const qint64 per_map_le_bytes = static_cast<qint64>(per_map_cells * sizeof(uint16_t));
+                if (!ReadExactBytes(device, decoded_map.data(), per_map_le_bytes)) {
                     return vchar64::Result<vchar64::ImportReport>::err(
                         vchar64::ErrorCode::FileReadFailed,
                         QStringLiteral("Truncated VChar64 16-bit map payload"));
                 }
-                State::MapBuffer decoded_map(per_map_cells, uint16_t { 0U });
-                for (size_t cell = 0U; cell < per_map_cells; ++cell) {
-                    uint16_t tile_idx = qFromLittleEndian<quint16>(raw_le_map.data() + cell * 2U);
+                for (uint16_t& tile_idx : decoded_map) {
+                    tile_idx = qFromLittleEndian<quint16>(tile_idx);
                     if (clamp_to_num_tiles && tile_idx >= static_cast<uint16_t>(v5_num_tiles)) {
                         tile_idx = static_cast<uint16_t>(v5_num_tiles - 1);
                         ++clamped_map_cells;
                     }
-                    decoded_map[cell] = tile_idx;
                 }
                 staged_maps.push_back(std::move(decoded_map));
                 bytes_consumed += per_map_le_bytes;
@@ -2560,24 +2556,21 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM5(State& state, QIODe
             vchar64::ErrorCode::FileReadFailed,
             QStringLiteral("Truncated CTM v5 16-bit map data"));
     }
-    std::vector<uint16_t> raw_map(map_cell_count, 0U);
-    if (!ReadExactBytes(device, raw_map.data(), map_byte_count)) {
+    State::MapBuffer staged_map(map_cell_count, uint16_t { 0U });
+    if (!ReadExactBytes(device, staged_map.data(), map_byte_count)) {
         return vchar64::Result<vchar64::ImportReport>::err(
             vchar64::ErrorCode::FileReadFailed,
             QStringLiteral("Truncated CTM v5 16-bit map data"));
     }
     bytes_consumed += map_byte_count;
 
-    State::MapBuffer staged_map(map_cell_count, uint16_t { 0U });
     size_t clamped_map_cells = 0U;
     if (is_unexpanded_tiles) {
-        for (size_t i = 0U; i < map_cell_count; ++i) {
-            const uint16_t tile_index = qFromLittleEndian<quint16>(raw_map[i]);
+        for (uint16_t& tile_index : staged_map) {
+            tile_index = qFromLittleEndian<quint16>(tile_index);
             if (tile_index >= static_cast<uint16_t>(effective_tiles)) {
                 ++clamped_map_cells;
-                staged_map[i] = static_cast<uint16_t>(effective_tiles - 1);
-            } else {
-                staged_map[i] = tile_index;
+                tile_index = static_cast<uint16_t>(effective_tiles - 1);
             }
         }
         if (clamped_map_cells > 0U) {
@@ -2587,12 +2580,12 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM5(State& state, QIODe
                     .arg(effective_tiles));
         }
     } else {
-        for (size_t i = 0U; i < map_cell_count; ++i) {
-            const uint16_t tile_index = qFromLittleEndian<quint16>(raw_map[i]);
+        for (uint16_t& tile_index : staged_map) {
+            tile_index = qFromLittleEndian<quint16>(tile_index);
             if (tile_index > 255U) {
                 ++clamped_map_cells;
             }
-            staged_map[i] = static_cast<uint16_t>(tile_index & 0xFFU);
+            tile_index = static_cast<uint16_t>(tile_index & 0xFFU);
         }
         if (clamped_map_cells > 0U) {
             report.warnings.append(

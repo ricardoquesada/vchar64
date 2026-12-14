@@ -540,6 +540,51 @@ template <typename ElementT>
     return clean;
 }
 
+constexpr std::array<char, 16> kHexChars = {
+    '0',
+    '1',
+    '2',
+    '3',
+    '4',
+    '5',
+    '6',
+    '7',
+    '8',
+    '9',
+    'a',
+    'b',
+    'c',
+    'd',
+    'e',
+    'f',
+};
+
+// Formats an 8-bit or 16-bit unsigned value into a NUL-terminated stack hex
+// literal (`$xx`/`$xxxx` for ASM, `0xxx`/`0xxxxx` for C) without heap allocation.
+template <typename ElementT>
+[[nodiscard]] const char* FormatHexLiteral(
+    bool c_prefix,
+    ElementT value,
+    std::array<char, 8>& out_buf) noexcept
+{
+    size_t pos = 0U;
+    if (c_prefix) {
+        out_buf[pos++] = '0';
+        out_buf[pos++] = 'x';
+    } else {
+        out_buf[pos++] = '$';
+    }
+    const unsigned int v = static_cast<unsigned int>(value);
+    if constexpr (sizeof(ElementT) == 2U) {
+        out_buf[pos++] = kHexChars[(v >> 12U) & 0x0FU];
+        out_buf[pos++] = kHexChars[(v >> 8U) & 0x0FU];
+    }
+    out_buf[pos++] = kHexChars[(v >> 4U) & 0x0FU];
+    out_buf[pos++] = kHexChars[v & 0x0FU];
+    out_buf[pos] = '\0';
+    return out_buf.data();
+}
+
 // Atomically writes 8-bit (.byte, 16 per line) or 16-bit (.word, 8 per line)
 // 6502 assembly data tables via QSaveFile. When `tile_names` is non-null,
 // groups rows by `tile_area` and emits `; Tile N: Name` comments before named tiles.
@@ -577,7 +622,6 @@ template <typename ElementT>
 
     const QString clean_label = StateExport::sanitizeCIdentifier(label);
     constexpr size_t kColumns = (sizeof(ElementT) == 1U) ? 16U : 8U;
-    constexpr int kHexDigits = (sizeof(ElementT) == 1U) ? 2 : 4;
     constexpr const char* kDirective = (sizeof(ElementT) == 1U) ? ".byte " : ".word ";
 
     QTextStream out(&save_file);
@@ -585,6 +629,7 @@ template <typename ElementT>
     out << "; Total bytes: " << (element_count * sizeof(ElementT)) << "\n";
     out << clean_label << ":\n";
 
+    std::array<char, 8> hex_buf { };
     const size_t block_step = (tile_names != nullptr) ? tile_area : element_count;
     size_t tile_idx = 0U;
     for (size_t block_start = 0U; block_start < element_count; block_start += block_step, ++tile_idx) {
@@ -602,7 +647,7 @@ template <typename ElementT>
                 if (col != 0U) {
                     out << ",";
                 }
-                out << QStringLiteral("$%1").arg(buffer[offset], kHexDigits, 16, QLatin1Char('0'));
+                out << FormatHexLiteral(false, buffer[offset], hex_buf);
             }
             out << "\t; " << (offset - col) << "\n";
         }
@@ -664,7 +709,6 @@ template <typename ElementT>
     const QString identifier = StateExport::sanitizeCIdentifier(label);
     const QString macro_prefix = identifier.toUpper();
     constexpr size_t kColumns = (sizeof(ElementT) == 1U) ? 16U : 8U;
-    constexpr int kHexDigits = (sizeof(ElementT) == 1U) ? 2 : 4;
     constexpr const char* kElementType = (sizeof(ElementT) == 1U) ? "uint8_t" : "uint16_t";
 
     QTextStream out(&save_file);
@@ -676,6 +720,7 @@ template <typename ElementT>
     out << "#define " << macro_prefix << "_COUNT " << element_count << "\n";
     out << "const " << kElementType << " " << identifier << "[" << element_count << "] = {\n";
 
+    std::array<char, 8> hex_buf { };
     const size_t block_step = (tile_names != nullptr) ? tile_area : element_count;
     size_t tile_idx = 0U;
     for (size_t block_start = 0U; block_start < element_count; block_start += block_step, ++tile_idx) {
@@ -692,7 +737,7 @@ template <typename ElementT>
                 if (col != 0U) {
                     out << ", ";
                 }
-                out << QStringLiteral("0x%1").arg(buffer[offset], kHexDigits, 16, QLatin1Char('0'));
+                out << FormatHexLiteral(true, buffer[offset], hex_buf);
             }
             out << ((offset < element_count) ? ",\n" : "\n");
         }

@@ -111,6 +111,7 @@ private slots:
     void testSaveVChar64V6PerCharDefAndMetadataRoundTripAndV5Compat();
     void testExportPerCharDefColorsMaterialsTileTagsAndNamedTileComments();
     void testSaveVChar64PromotesToV6ForCustomAddresses4();
+    void testSaveTilesAsm16AndC16AndStateExportByteCounts();
 };
 
 void TestStateExport::initTestCase()
@@ -2432,6 +2433,121 @@ void TestStateExport::testSaveVChar64PromotesToV6ForCustomAddresses4()
     const auto load_res = StateImport::loadVChar64(dst, path);
     QVERIFY2(load_res.isOk(), qPrintable(load_res.isOk() ? QString() : load_res.error().detail));
     QCOMPARE(dst.exportProperties().addresses[4], uint16_t { 0x6000U });
+}
+
+void TestStateExport::testSaveTilesAsm16AndC16AndStateExportByteCounts()
+{
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    // 1. Direct verification of StateExport::saveTilesAsm16 and saveTilesC16 with sanitized named tile comments.
+    {
+        const std::vector<uint16_t> words = { 0x0001U, 0x0102U, 0x0203U, 0x03FFU };
+        const std::vector<QString> tile_names = {
+            QStringLiteral("Hero_Top"),
+            QStringLiteral("Bad*/Name"),
+        };
+
+        const QString asm_path = temp_dir.filePath(QStringLiteral("tiles16.s"));
+        const auto asm_res = StateExport::saveTilesAsm16(
+            asm_path,
+            words.data(),
+            words.size(),
+            2U,
+            tile_names,
+            QStringLiteral("tiles16"));
+        QVERIFY2(asm_res.isOk(), qPrintable(asm_res.isOk() ? QString() : asm_res.error().detail));
+        const QString asm_text = QString::fromUtf8(ReadWholeFile(asm_path));
+        QVERIFY(asm_text.contains(QStringLiteral("; Tile 0: Hero_Top\n")));
+        QVERIFY(asm_text.contains(QStringLiteral(".word $0001,$0102\t; 0\n")));
+        QVERIFY(asm_text.contains(QStringLiteral("; Tile 1: Bad*/Name\n")));
+        QVERIFY(asm_text.contains(QStringLiteral(".word $0203,$03ff\t; 2\n")));
+
+        const QString c_path = temp_dir.filePath(QStringLiteral("tiles16.c"));
+        const auto c_res = StateExport::saveTilesC16(
+            c_path,
+            words.data(),
+            words.size(),
+            2U,
+            tile_names,
+            QStringLiteral("tiles16"));
+        QVERIFY2(c_res.isOk(), qPrintable(c_res.isOk() ? QString() : c_res.error().detail));
+        const QString c_text = QString::fromUtf8(ReadWholeFile(c_path));
+        QVERIFY(c_text.contains(QStringLiteral("const uint16_t tiles16[4] = {\n")));
+        QVERIFY(c_text.contains(QStringLiteral("/* Tile 0: Hero_Top */\n")));
+        QVERIFY(c_text.contains(QStringLiteral("0x0001, 0x0102,\n")));
+        QVERIFY(c_text.contains(QStringLiteral("/* Tile 1: Bad_Name */\n")));
+        QVERIFY(!c_text.contains(QStringLiteral("Bad*/")));
+        QVERIFY(c_text.contains(QStringLiteral("0x0203, 0x03ff\n")));
+
+        VerifyC17SyntaxWithHostCompiler(FindC17Compiler(), c_path);
+    }
+
+    // 2. State::exportTilesByteCount(), exportScreenColorsByteCount(), and exportKerningByteCount()
+    //    must match actual exported raw binary payload lengths across Text, Bitmap PER_TILE,
+    //    Bitmap PER_CHAR, and Bitmap PER_CHAR_DEF modes.
+    {
+        State text_state;
+        QCOMPARE(text_state.exportScreenColorsByteCount(), static_cast<size_t>(0U));
+        QCOMPARE(text_state.exportKerningByteCount(), static_cast<size_t>(0U));
+
+        vchar64::FontKerningTable kerning;
+        kerning.enabled = true;
+        kerning.glyphs.resize(8U);
+        kerning.glyphs[0].advanceWidth = 6U;
+        text_state.setFontKerningDirect(kerning);
+        QVERIFY(text_state.exportKerningByteCount() > 0U);
+
+        State::ExportProperties text_ep = text_state.exportProperties();
+        text_ep.features = static_cast<uint16_t>(State::EXPORT_FEATURE_TILES | State::EXPORT_FEATURE_KERNING);
+        const QString text_base = temp_dir.filePath(QStringLiteral("text_counts.bin"));
+        QVERIFY(text_state.exportRaw(text_base, text_ep).isOk());
+        QCOMPARE(
+            static_cast<size_t>(ReadWholeFile(temp_dir.filePath(QStringLiteral("text_counts-tiles.bin"))).size()),
+            text_state.exportTilesByteCount());
+        QCOMPARE(
+            static_cast<size_t>(ReadWholeFile(temp_dir.filePath(QStringLiteral("text_counts-kerning.bin"))).size()),
+            text_state.exportKerningByteCount());
+    }
+    {
+        State bmp;
+        QVERIFY(bmp.assignImportedBuffers(
+            State::makeDefaultCharsetBuffer(300),
+            State::makeDefaultTileColorsBuffer(4),
+            QSize(5, 3),
+            { State::MapBuffer(15U, 0U) },
+            { State::ColorMapBuffer(15U, 1U) },
+            State::TileProperties { QSize(2, 1), 1, State::TILE_LAYOUT_ARBITRARY, 4 },
+            std::vector<uint16_t> { 0U, 1U, 2U, 3U, 4U, 5U, 298U, 299U },
+            State::CHARACTER_MODE_BITMAP_MULTICOLOR,
+            State::makeDefaultTileScreenColorsBuffer(4),
+            { State::ScreenColorMapBuffer(15U, 0x35U) }));
+
+        // 4 tiles x (2x1) x 2 bytes/char (activeCharCount == 300 > 256) = 16 bytes
+        QCOMPARE(bmp.exportTilesByteCount(), static_cast<size_t>(16U));
+
+        for (const State::ForegroundColorMode fg_mode : {
+                 State::FOREGROUND_COLOR_PER_TILE,
+                 State::FOREGROUND_COLOR_PER_CHAR,
+                 State::FOREGROUND_COLOR_PER_CHAR_DEF,
+             }) {
+            bmp.setForegroundColorModeDirect(fg_mode);
+            State::ExportProperties ep = bmp.exportProperties();
+            ep.features = static_cast<uint16_t>(
+                State::EXPORT_FEATURE_TILES | State::EXPORT_FEATURE_SCREEN_COLORS);
+            const QString base = temp_dir.filePath(
+                QStringLiteral("bmp_counts_%1.bin").arg(static_cast<int>(fg_mode)));
+            QVERIFY(bmp.exportRaw(base, ep).isOk());
+            QCOMPARE(
+                static_cast<size_t>(
+                    ReadWholeFile(State::filenameFixSuffix(base, State::EXPORT_FEATURE_TILES)).size()),
+                bmp.exportTilesByteCount());
+            QCOMPARE(
+                static_cast<size_t>(
+                    ReadWholeFile(State::filenameFixSuffix(base, State::EXPORT_FEATURE_SCREEN_COLORS)).size()),
+                bmp.exportScreenColorsByteCount());
+        }
+    }
 }
 
 QTEST_GUILESS_MAIN(TestStateExport)

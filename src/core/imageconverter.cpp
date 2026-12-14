@@ -1838,7 +1838,8 @@ void QuantizePlacementsToGlyphs(
     const UniqueGlyphEntry& b,
     const SampleGrid& grid,
     const std::array<uint8_t, 4>& resolved_bg,
-    const PaletteInfo& palette) noexcept
+    const PaletteInfo& palette,
+    double cutoff) noexcept
 {
     if (grid.is_bitmap_hr) {
         const uint8_t a_lo = static_cast<uint8_t>(a.rep_screen_color & kColorNibbleMask);
@@ -1849,19 +1850,19 @@ void QuantizePlacementsToGlyphs(
                 * (palette.lab_dist_sq[static_cast<size_t>(a_lo)][static_cast<size_t>(a_hi)]
                     + palette.lab_dist_sq[static_cast<size_t>(b_lo)][static_cast<size_t>(b_hi)])
             + 1.0;
-        int diff_bits = 0;
-        for (size_t row = 0U; row < 8U; ++row) {
-            diff_bits += std::popcount(static_cast<unsigned int>(a.glyph[row] ^ b.glyph[row]));
-        }
-        return static_cast<double>(diff_bits) * bit_weight;
+        uint64_t bits_a = 0ULL;
+        uint64_t bits_b = 0ULL;
+        std::memcpy(&bits_a, a.glyph.data(), sizeof(uint64_t));
+        std::memcpy(&bits_b, b.glyph.data(), sizeof(uint64_t));
+        return static_cast<double>(std::popcount(bits_a ^ bits_b)) * bit_weight;
     }
 
     if (!grid.is_mc_geometry) {
-        int diff_bits = 0;
-        for (size_t row = 0U; row < 8U; ++row) {
-            diff_bits += std::popcount(static_cast<unsigned int>(a.glyph[row] ^ b.glyph[row]));
-        }
-        return static_cast<double>(diff_bits);
+        uint64_t bits_a = 0ULL;
+        uint64_t bits_b = 0ULL;
+        std::memcpy(&bits_a, a.glyph.data(), sizeof(uint64_t));
+        std::memcpy(&bits_b, b.glyph.data(), sizeof(uint64_t));
+        return static_cast<double>(std::popcount(bits_a ^ bits_b));
     }
 
     const std::array<uint8_t, 4> a_colors = grid.is_bitmap_mc
@@ -1910,6 +1911,9 @@ void QuantizePlacementsToGlyphs(
             const double err_a = palette.lab_dist_sq[static_cast<size_t>(a_colors[pa])][static_cast<size_t>(a_colors[pb])];
             const double err_b = palette.lab_dist_sq[static_cast<size_t>(b_colors[pb])][static_cast<size_t>(b_colors[pa])];
             err += (0.5 * (err_a + err_b)) + 1.0;
+            if (err >= cutoff) {
+                return err;
+            }
         }
     }
     return err;
@@ -1932,13 +1936,14 @@ void QuantizePlacementsToGlyphs(
         weights,
         kPreClusterCharThreshold,
         target_count,
-        [&](int lhs, int rhs) -> double {
+        [&](int lhs, int rhs, double cutoff) -> double {
             return ComputeGlyphPairError(
                 entries[static_cast<size_t>(lhs)],
                 entries[static_cast<size_t>(rhs)],
                 grid,
                 resolved_bg,
-                palette);
+                palette,
+                cutoff);
         },
         out_survivors);
 }
@@ -2005,7 +2010,8 @@ void QuantizePlacementsToGlyphs(
 [[nodiscard]] double ComputeRenderedTileError(
     const std::vector<uint8_t>& px_a,
     const std::vector<uint8_t>& px_b,
-    const PaletteInfo& palette) noexcept
+    const PaletteInfo& palette,
+    double cutoff) noexcept
 {
     double err = 0.0;
     const size_t count = px_a.size();
@@ -2014,6 +2020,9 @@ void QuantizePlacementsToGlyphs(
         const uint8_t cb = px_b[pixel_index];
         if (ca != cb) {
             err += palette.lab_dist_sq[static_cast<size_t>(ca)][static_cast<size_t>(cb)];
+            if (err >= cutoff) {
+                return err;
+            }
         }
     }
     return err;
@@ -2042,11 +2051,12 @@ void QuantizePlacementsToGlyphs(
         weights,
         kPreClusterTileThreshold,
         max_allowed_tiles,
-        [&](int lhs, int rhs) -> double {
+        [&](int lhs, int rhs, double cutoff) -> double {
             return ComputeRenderedTileError(
                 rendered[static_cast<size_t>(lhs)],
                 rendered[static_cast<size_t>(rhs)],
-                palette);
+                palette,
+                cutoff);
         },
         out_survivors);
 }

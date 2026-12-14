@@ -30,6 +30,7 @@ limitations under the License.
 #include <cstddef>
 #include <limits>
 #include <numeric>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -89,6 +90,14 @@ template <typename PairErrorFn, typename LowerBoundFn = ZeroLowerBound>
     std::vector<int> orig_to_seed(static_cast<size_t>(orig_count), 0);
     std::vector<int> active_indices;
 
+    const auto eval_pair_error = [&](int lhs, int rhs, double cutoff) -> double {
+        if constexpr (std::is_invocable_r_v<double, PairErrorFn&, int, int, double>) {
+            return pairErrorFn(lhs, rhs, cutoff);
+        } else {
+            return pairErrorFn(lhs, rhs);
+        }
+    };
+
     const int effective_pre_cluster = std::max(preClusterThreshold, clamped_target);
     if (orig_count > effective_pre_cluster) {
         std::vector<int> by_weight(static_cast<size_t>(orig_count));
@@ -114,7 +123,8 @@ template <typename PairErrorFn, typename LowerBoundFn = ZeroLowerBound>
                     && static_cast<double>(lowerBoundFn(tail_item, seed_item)) >= best_err) {
                     continue;
                 }
-                const double err = pairErrorFn(tail_item, seed_item);
+                const double cutoff = (best_seed_pos >= 0) ? best_err : std::numeric_limits<double>::max();
+                const double err = eval_pair_error(tail_item, seed_item, cutoff);
                 if (best_seed_pos < 0 || err < best_err) {
                     best_err = err;
                     best_seed_pos = seed_pos;
@@ -139,7 +149,8 @@ template <typename PairErrorFn, typename LowerBoundFn = ZeroLowerBound>
         const int item_a = active_indices[static_cast<size_t>(cluster_a)];
         const int item_b = active_indices[static_cast<size_t>(cluster_b)];
         const int min_weight = std::min(weights[static_cast<size_t>(item_a)], weights[static_cast<size_t>(item_b)]);
-        return static_cast<double>(min_weight) * pairErrorFn(item_a, item_b);
+        return static_cast<double>(min_weight)
+            * eval_pair_error(item_a, item_b, std::numeric_limits<double>::max());
     };
 
     std::vector<int> best_partner(static_cast<size_t>(cluster_count), -1);
@@ -161,7 +172,10 @@ template <typename PairErrorFn, typename LowerBoundFn = ZeroLowerBound>
                 && (static_cast<double>(min_weight) * static_cast<double>(lowerBoundFn(item_a, item_b))) >= min_cost) {
                 continue;
             }
-            const double cost = static_cast<double>(min_weight) * pairErrorFn(item_a, item_b);
+            const double err_cutoff = (partner >= 0 && min_weight > 0)
+                ? (min_cost / static_cast<double>(min_weight))
+                : std::numeric_limits<double>::max();
+            const double cost = static_cast<double>(min_weight) * eval_pair_error(item_a, item_b, err_cutoff);
             if (partner < 0 || cost < min_cost) {
                 min_cost = cost;
                 partner = other;

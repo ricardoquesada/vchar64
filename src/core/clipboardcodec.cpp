@@ -119,6 +119,28 @@ void WritePaddedBytes(
     stream.writeRawData(reinterpret_cast<const char*>(buf.data()), static_cast<int>(buf.size()));
 }
 
+// Streams `wire_count` 16-bit little-endian words from `src` (zero-padded) via
+// a bounded 4 KiB stack buffer so large 16-bit maps avoid a 32 MiB transient copy.
+void WritePaddedWordsLE(QDataStream& stream, const std::vector<uint16_t>& src, size_t wire_count)
+{
+    if (wire_count == 0U) {
+        return;
+    }
+    constexpr size_t kChunkWords = 2048U;
+    std::array<uint8_t, kChunkWords * 2U> chunk { };
+    size_t written = 0U;
+    while (written < wire_count) {
+        const size_t batch = std::min(kChunkWords, wire_count - written);
+        for (size_t i = 0U; i < batch; ++i) {
+            const size_t idx = written + i;
+            const uint16_t word = (idx < src.size()) ? src[idx] : uint16_t { 0U };
+            qToLittleEndian<quint16>(word, chunk.data() + i * 2U);
+        }
+        stream.writeRawData(reinterpret_cast<const char*>(chunk.data()), static_cast<int>(batch * 2U));
+        written += batch;
+    }
+}
+
 // Validates map selection geometry and reads `cell_count` tile indices (8-bit for
 // v2/v3, 16-bit LE for v4) from `stream` into `payload`, normalizing `payload.sourceRowWidth`.
 // Returns an error on invalid dimensions, buffer size mismatches, or stream read failures.
@@ -176,22 +198,29 @@ void WritePaddedBytes(
     }
 
     payload.sourceRowWidth = effective_row_width;
-    std::vector<uint8_t> raw_bytes(static_cast<size_t>(byte_count), 0U);
-    const qint64 bytes_read = stream.readRawData(
-        reinterpret_cast<char*>(raw_bytes.data()),
-        static_cast<int>(byte_count));
-    if (bytes_read != static_cast<qint64>(byte_count)) {
-        return vchar64::Result<void>::err(
-            vchar64::ErrorCode::FileReadFailed,
-            QStringLiteral("Failed reading clipboard map cells"));
-    }
-
     if (version >= 4U) {
-        payload.mapCells.resize(static_cast<size_t>(cell_count));
-        for (size_t i = 0U; i < static_cast<size_t>(cell_count); ++i) {
-            payload.mapCells[i] = qFromLittleEndian<quint16>(raw_bytes.data() + i * 2U);
+        payload.mapCells.resize(static_cast<size_t>(cell_count), uint16_t { 0U });
+        const qint64 bytes_read = stream.readRawData(
+            reinterpret_cast<char*>(payload.mapCells.data()),
+            static_cast<int>(byte_count));
+        if (bytes_read != static_cast<qint64>(byte_count)) {
+            return vchar64::Result<void>::err(
+                vchar64::ErrorCode::FileReadFailed,
+                QStringLiteral("Failed reading clipboard map cells"));
+        }
+        for (uint16_t& cell : payload.mapCells) {
+            cell = qFromLittleEndian<quint16>(cell);
         }
     } else {
+        std::vector<uint8_t> raw_bytes(static_cast<size_t>(byte_count), 0U);
+        const qint64 bytes_read = stream.readRawData(
+            reinterpret_cast<char*>(raw_bytes.data()),
+            static_cast<int>(byte_count));
+        if (bytes_read != static_cast<qint64>(byte_count)) {
+            return vchar64::Result<void>::err(
+                vchar64::ErrorCode::FileReadFailed,
+                QStringLiteral("Failed reading clipboard map cells"));
+        }
         payload.mapCells.assign(raw_bytes.begin(), raw_bytes.end());
     }
 
@@ -459,13 +488,7 @@ QByteArray ClipboardCodec::serialize(const ClipboardPayload& payload)
         const quint32 byte_count = static_cast<quint32>(cell_count * sizeof(uint16_t));
         stream << byte_count;
         if (cell_count > 0U) {
-            std::vector<uint8_t> le_cells(static_cast<size_t>(byte_count), 0U);
-            for (size_t i = 0U; i < cell_count; ++i) {
-                qToLittleEndian<quint16>(payload.mapCells[i], le_cells.data() + i * 2U);
-            }
-            stream.writeRawData(
-                reinterpret_cast<const char*>(le_cells.data()),
-                static_cast<int>(byte_count));
+            WritePaddedWordsLE(stream, payload.mapCells, cell_count);
         }
         const bool has_matching_colors = (cell_count > 0U)
             && (payload.mapColors.size() == cell_count);
@@ -511,12 +534,7 @@ QByteArray ClipboardCodec::serialize(const ClipboardPayload& payload)
         WritePaddedBytes(stream, payload.tileScreenColors, screen_color_bytes, State::kDefaultScreenColor);
 
         if (table_entries > 0U) {
-            std::vector<uint8_t> le_table(table_bytes, uint8_t { 0U });
-            const size_t copy_entries = std::min(table_entries, payload.tileTable.size());
-            for (size_t i = 0U; i < copy_entries; ++i) {
-                qToLittleEndian<quint16>(payload.tileTable[i], le_table.data() + i * 2U);
-            }
-            stream.writeRawData(reinterpret_cast<const char*>(le_table.data()), static_cast<int>(table_bytes));
+            WritePaddedWordsLE(stream, payload.tileTable, table_entries);
         }
     } else {
         const size_t char_count = static_cast<size_t>(wire_charset_bytes / 8U);
