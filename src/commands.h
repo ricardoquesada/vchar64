@@ -87,8 +87,9 @@ private:
  * @brief Pastes a `CHARS`, `TILES`, or `MAP` selection at `offset`.
  *
  * For `CHARS` and `TILES`, captures a `CharsetColorSnapshot` (`_charset`, `_tileColors`,
- * and `_tileTable`) before pasting so `undo()` restores glyphs, tile colors, and
- * arbitrary tile composition atomically. The `ClipboardPayload` overload treats `offset`
+ * `_tileScreenColors`, `_charColors`, `_charScreenColors`, `_charMaterials`, and
+ * `_tileTable`) before pasting so `undo()` restores glyphs, colors, character materials,
+ * and arbitrary tile composition atomically. The `ClipboardPayload` overload treats `offset`
  * as an explicit destination `tileIndex` for `CopyRange::TILES` in both layout modes,
  * while the legacy raw-pointer overload preserves `charIndex` lookup in `Formulaic` mode.
  * For `MAP`, captures a tight `MapRegionPatch` covering only the destination sub-grid
@@ -124,6 +125,9 @@ private:
     State::ScreenColorMapBuffer _copyScreenColorBuffer;
     State::TileColorsBuffer _copyTileColors;
     State::TileScreenColorsBuffer _copyTileScreenColors;
+    State::CharColorsBuffer _copyCharColors;
+    State::CharScreenColorsBuffer _copyCharScreenColors;
+    std::vector<uint8_t> _copyCharMaterials;
     std::vector<uint16_t> _copyTileTable;
     State::TileProperties _copyTileProperties { };
     bool _usePayload = false;
@@ -166,7 +170,13 @@ private:
     bool _captured = false;
 };
 
-/** @brief Self-inverse horizontal mirror command for a tile (reverses bits or 2-bit Multicolor pairs). */
+/**
+ * @brief Horizontally mirrors a tile (reverses bits or 2-bit Multicolor pairs).
+ *
+ * Snapshots the pre-flip tile buffer (`W * H * 8` bytes) on initial `redo()` so
+ * `undo()` restores the exact original bytes even on mixed Hi-Res/Multicolor
+ * multi-char tiles in `FOREGROUND_COLOR_PER_CHAR_DEF` mode.
+ */
 class FlipTileHCommand : public QUndoCommand {
 public:
     FlipTileHCommand(State* state, int tileIndex, QUndoCommand* parent = nullptr);
@@ -176,6 +186,8 @@ public:
 private:
     State* _state;
     int _tileIndex;
+    std::vector<uint8_t> _buffer;
+    bool _captured = false;
 };
 
 /** @brief Self-inverse vertical mirror command for a tile. */
@@ -190,7 +202,13 @@ private:
     int _tileIndex;
 };
 
-/** @brief Circularly shifts a tile left by 1 pixel (1 bit in Hi-Res, 2 bits in Multicolor); `undo()` shifts right. */
+/**
+ * @brief Circularly shifts a tile left by 1 pixel (1 bit in Hi-Res, 2 bits in Multicolor).
+ *
+ * Snapshots the pre-shift tile buffer (`W * H * 8` bytes) on initial `redo()` so
+ * `undo()` restores the exact original bytes even if sub-char focus changes between
+ * Hi-Res and Multicolor sub-chars in `FOREGROUND_COLOR_PER_CHAR_DEF` mode.
+ */
 class ShiftLeftTileCommand : public QUndoCommand {
 public:
     ShiftLeftTileCommand(State* state, int tileIndex, QUndoCommand* parent = nullptr);
@@ -200,9 +218,17 @@ public:
 private:
     State* _state;
     int _tileIndex;
+    std::vector<uint8_t> _buffer;
+    bool _captured = false;
 };
 
-/** @brief Circularly shifts a tile right by 1 pixel (1 bit in Hi-Res, 2 bits in Multicolor); `undo()` shifts left. */
+/**
+ * @brief Circularly shifts a tile right by 1 pixel (1 bit in Hi-Res, 2 bits in Multicolor).
+ *
+ * Snapshots the pre-shift tile buffer (`W * H * 8` bytes) on initial `redo()` so
+ * `undo()` restores the exact original bytes even if sub-char focus changes between
+ * Hi-Res and Multicolor sub-chars in `FOREGROUND_COLOR_PER_CHAR_DEF` mode.
+ */
 class ShiftRightTileCommand : public QUndoCommand {
 public:
     ShiftRightTileCommand(State* state, int tileIndex, QUndoCommand* parent = nullptr);
@@ -212,6 +238,8 @@ public:
 private:
     State* _state;
     int _tileIndex;
+    std::vector<uint8_t> _buffer;
+    bool _captured = false;
 };
 
 /** @brief Circularly shifts a tile up by 1 pixel row; `undo()` shifts down. */
@@ -333,6 +361,8 @@ private:
     std::vector<uint16_t> _tileChars;
     uint8_t _tileColor = State::TILE_COLORS_DEFAULT;
     uint8_t _tileScreenColor = State::kDefaultScreenColor;
+    uint8_t _tileTag = 0U;
+    QString _tileName;
     std::vector<State::MapBuffer> _oldMaps;
     vchar64::FontKerningTable _beforeKerning;
     vchar64::GlyphSpacingMetric _insertedMetric;
@@ -354,18 +384,27 @@ private:
     std::vector<uint16_t> _deletedChars;
     uint8_t _deletedColor = State::TILE_COLORS_DEFAULT;
     uint8_t _deletedScreenColor = State::kDefaultScreenColor;
+    uint8_t _deletedTag = 0U;
+    QString _deletedName;
     std::vector<State::MapBuffer> _oldMaps;
     vchar64::FontKerningTable _beforeKerning;
     bool _captured = false;
 };
 
-/** @brief Clones shared/self-aliased glyphs in a tile into unused charset slots and restores them on `undo()`. */
+/** @brief Clones shared/self-aliased glyphs (along with per-char colors and materials) in a tile into unused charset slots and restores them on `undo()`. */
 class DetachSharedTileCharsCommand : public QUndoCommand {
 public:
     struct SlotPatch {
         uint16_t physicalChar = 0U;
+        uint16_t logicalChar = 0U;
         State::CharGlyph before { };
         State::CharGlyph after { };
+        uint8_t beforeColor = State::TILE_COLORS_DEFAULT;
+        uint8_t afterColor = State::TILE_COLORS_DEFAULT;
+        uint8_t beforeScreenColor = State::kDefaultScreenColor;
+        uint8_t afterScreenColor = State::kDefaultScreenColor;
+        uint8_t beforeMaterial = 0U;
+        uint8_t afterMaterial = 0U;
     };
 
     DetachSharedTileCharsCommand(
@@ -403,6 +442,8 @@ private:
     std::vector<uint16_t> _oldTileTable;
     std::vector<State::MapBuffer> _oldMaps;
     vchar64::FontKerningTable _oldFontKerning;
+    std::vector<uint8_t> _oldTileTags;
+    std::vector<QString> _oldTileNames;
     bool _captured = false;
 };
 
@@ -423,7 +464,7 @@ private:
     bool _captured = false;
 };
 
-/** @brief Switches VIC-II character display mode (`Hi-Res`, `Multicolor`, or `Extended Color`). */
+/** @brief Switches VIC-II display mode (`Hi-Res`, `Multicolor`, `Extended Color`, `Bitmap Hi-Res`, or `Bitmap Multicolor`), snapshotting full buffers and metadata on Bitmap/Text transitions. */
 class SetCharacterModeCommand : public QUndoCommand {
 public:
     SetCharacterModeCommand(
@@ -441,6 +482,11 @@ private:
     State::CharsetBuffer _oldCharset;
     State::TileColorsBuffer _oldTileColors;
     State::TileScreenColorsBuffer _oldTileScreenColors;
+    State::CharColorsBuffer _oldCharColors;
+    State::CharScreenColorsBuffer _oldCharScreenColors;
+    std::vector<uint8_t> _oldCharMaterials;
+    std::vector<uint8_t> _oldTileTags;
+    std::vector<QString> _oldTileNames;
     std::vector<State::ScreenColorMapBuffer> _oldScreenColorMaps;
     std::vector<uint16_t> _oldTileTable;
     State::TileProperties _oldTileProperties { };
@@ -460,7 +506,7 @@ public:
         QUndoCommand* parent = nullptr);
 };
 
-/** @brief Sets the 4-bit C64 color (`0..15`) for a global pen or a specific tile's Color RAM entry. */
+/** @brief Sets the 4-bit C64 color (`0..15`) for a global pen, a specific tile, or a specific character. */
 class SetColorCommand : public QUndoCommand {
 public:
     SetColorCommand(
@@ -468,7 +514,8 @@ public:
         int color,
         int pen,
         int tileIdx,
-        QUndoCommand* parent = nullptr);
+        QUndoCommand* parent = nullptr,
+        bool isCharTarget = false);
     void undo() override;
     void redo() override;
 
@@ -478,10 +525,11 @@ private:
     int _old = 0;
     int _new;
     int _tileIdx;
+    bool _isCharTarget = false;
     bool _captured = false;
 };
 
-/** @brief Switches `PEN_FOREGROUND` between global register mode and per-tile Color RAM mode. */
+/** @brief Switches `PEN_FOREGROUND` between global, per-tile, per-map-cell, and per-character Color RAM modes. */
 class SetForegroundColorMode : public QUndoCommand {
 public:
     SetForegroundColorMode(
@@ -841,5 +889,62 @@ private:
     State* _state;
     vchar64::FontKerningTable _before;
     vchar64::FontKerningTable _after;
+    bool _captured = false;
+};
+
+/** @brief Updates a single character's 4-bit material ID (`0..15`) and restores `_old` on `undo()`. */
+class SetCharMaterialCommand : public QUndoCommand {
+public:
+    SetCharMaterialCommand(
+        State* state,
+        int charIndex,
+        uint8_t material,
+        QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    int _charIndex = 0;
+    uint8_t _old = 0U;
+    uint8_t _new = 0U;
+    bool _captured = false;
+};
+
+/** @brief Updates a single tile's 8-bit tag (`0..255`) and restores `_old` on `undo()`. */
+class SetTileTagCommand : public QUndoCommand {
+public:
+    SetTileTagCommand(
+        State* state,
+        int tileIndex,
+        uint8_t tag,
+        QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    int _tileIndex = 0;
+    uint8_t _old = 0U;
+    uint8_t _new = 0U;
+    bool _captured = false;
+};
+
+/** @brief Updates a single tile's sanitized ASCII name (`<= 32` chars) and restores `_old` on `undo()`. */
+class SetTileNameCommand : public QUndoCommand {
+public:
+    SetTileNameCommand(
+        State* state,
+        int tileIndex,
+        QString name,
+        QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    int _tileIndex = 0;
+    QString _old;
+    QString _new;
     bool _captured = false;
 };

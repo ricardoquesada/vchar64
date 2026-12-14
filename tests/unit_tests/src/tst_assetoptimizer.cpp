@@ -126,6 +126,7 @@ private slots:
     void testTileSortModesLuminancePaletteAndInvariants();
     void testNoOpUndoStackAndSignalOrdering();
     void testBitmapModesOptimizationScreenColorsAnd16BitTileTable();
+    void testPerCharDefAndMetadataPreservationAndConflictGuards();
 
 private:
     int _savedPalette = Palette::PEPTO;
@@ -1587,6 +1588,153 @@ void TestAssetOptimizer::testBitmapModesOptimizationScreenColorsAnd16BitTileTabl
     state.redo();
     QCOMPARE(state.maxTiles(), 3);
     QCOMPARE(state.getScreenColorForTile(2), uint8_t { 0x45U });
+}
+
+void TestAssetOptimizer::testPerCharDefAndMetadataPreservationAndConflictGuards()
+{
+    // (1) PER_CHAR_DEF + _charMaterials + _tileTags + _tileNames conflict guards & full remap + Undo.
+    {
+        State state;
+        State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(256);
+        const State::CharGlyph glyphA = MakeGlyph(11U);
+        const State::CharGlyph glyphB = MakeGlyph(22U);
+        // Chars 1 & 2 have identical glyphA, DIFFERENT _charColors -> must NOT merge!
+        // Chars 3 & 4 have identical glyphB, SAME _charColors, DIFFERENT _charMaterials -> must NOT merge!
+        // Chars 5 & 6 have identical glyphA, SAME _charColors & _charMaterials as char 1 -> MUST merge into char 1!
+        WriteGlyph(charset, 1, glyphA);
+        WriteGlyph(charset, 2, glyphA);
+        WriteGlyph(charset, 3, glyphB);
+        WriteGlyph(charset, 4, glyphB);
+        WriteGlyph(charset, 5, glyphA);
+        WriteGlyph(charset, 6, glyphA);
+
+        // Tiles (1x1 Arbitrary):
+        // Tile 0: char 0 (blank)
+        // Tile 1: char 1 (color 2, mat 3, tag 10, name "Wall")
+        // Tile 2: char 5 (identical to Tile 1, tag 10 -> duplicate tile, merges into Tile 1)
+        // Tile 3: char 6 (identical glyph/color/mat to Tile 1, tag 20 -> DIFFERENT tileTag, must NOT merge!)
+        // Tile 4: char 2 (color 9 -> must NOT merge with Tile 1)
+        // Tile 5: char 3 (mat 1)
+        // Tile 6: char 4 (mat 2)
+        // Tile 7: unused tile
+        State::TileProperties props { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 8 };
+        std::vector<uint16_t> table { 0U, 1U, 5U, 6U, 2U, 3U, 4U, 0U };
+        State::MapBuffer map { 0U, 1U, 2U, 3U, 4U, 5U, 6U };
+        QVERIFY(state.assignImportedBuffers(
+            charset,
+            State::makeDefaultTileColorsBuffer(),
+            QSize(7, 1),
+            { map },
+            { },
+            props,
+            table,
+            State::CHARACTER_MODE_HIRES));
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        state.setCharColorDirect(1, 2U);
+        state.setCharColorDirect(2, 9U);
+        state.setCharColorDirect(3, 5U);
+        state.setCharColorDirect(4, 5U);
+        state.setCharColorDirect(5, 2U);
+        state.setCharColorDirect(6, 2U);
+        state.setCharMaterialDirect(1, 3U);
+        state.setCharMaterialDirect(2, 3U);
+        state.setCharMaterialDirect(3, 1U);
+        state.setCharMaterialDirect(4, 2U);
+        state.setCharMaterialDirect(5, 3U);
+        state.setCharMaterialDirect(6, 3U);
+        state.setTileTagDirect(1, 10U);
+        state.setTileTagDirect(2, 10U);
+        state.setTileTagDirect(3, 20U);
+        state.setTileNameDirect(1, QStringLiteral("Wall"));
+        state.setTileNameDirect(3, QStringLiteral("SecretWall"));
+        state.clearUndoStack();
+
+        const MapRenderSnapshot before_pixels = SnapshotMaps(state);
+        vchar64::AssetOptimizationOptions opts;
+        opts.removeUnusedTiles = true;
+        opts.removeDuplicateTiles = true;
+        opts.removeUnusedChars = true;
+        opts.removeDuplicateChars = true;
+        opts.keepIndexZero = true;
+
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(opts);
+        QVERIFY(stats.changed);
+        QCOMPARE(stats.unusedTilesRemoved, 1); // Tile 7
+        QCOMPARE(stats.duplicateTilesRemoved, 1); // Tile 2 -> Tile 1 (Tile 3 kept due to tag 20!)
+        QCOMPARE(state.maxTiles(), 6);
+        // Tile 3 (now index 2) kept its tag 20 and name "SecretWall" while sharing char 1 with Tile 1!
+        QCOMPARE(state.getTileTag(1), uint8_t { 10U });
+        QCOMPARE(state.getTileName(1), QStringLiteral("Wall"));
+        QCOMPARE(state.getTileTag(2), uint8_t { 20U });
+        QCOMPARE(state.getTileName(2), QStringLiteral("SecretWall"));
+        QCOMPARE(state.getTileCharIndex(1, 0, 0), state.getTileCharIndex(2, 0, 0));
+        // Chars 1 & 2 stayed distinct (colors 2 vs 9), and chars 3 & 4 stayed distinct (mats 1 vs 2).
+        const int c_tile1 = state.getTileCharIndex(1, 0, 0);
+        const int c_tile4 = state.getTileCharIndex(3, 0, 0);
+        const int c_tile5 = state.getTileCharIndex(4, 0, 0);
+        const int c_tile6 = state.getTileCharIndex(5, 0, 0);
+        QVERIFY(c_tile1 != c_tile4);
+        QVERIFY(c_tile5 != c_tile6);
+        QCOMPARE(state.charColors()[static_cast<size_t>(c_tile1)], uint8_t { 2U });
+        QCOMPARE(state.charColors()[static_cast<size_t>(c_tile4)], uint8_t { 9U });
+        QCOMPARE(state.getCharMaterial(c_tile5), uint8_t { 1U });
+        QCOMPARE(state.getCharMaterial(c_tile6), uint8_t { 2U });
+        AssertMapPixelsEqual(state, before_pixels);
+
+        // Undo restores all 5 buffers bit-for-bit.
+        state.undo();
+        QCOMPARE(state.maxTiles(), 8);
+        QCOMPARE(state.getTileTag(3), uint8_t { 20U });
+        QCOMPARE(state.getTileName(3), QStringLiteral("SecretWall"));
+        QCOMPARE(state.charColors()[2], uint8_t { 9U });
+        QCOMPARE(state.getCharMaterial(4), uint8_t { 2U });
+    }
+
+    // (2) ECM 4-bank matching & remapping in PER_CHAR_DEF:
+    // Physical slots 1 and 2 have identical glyphs, matching bank 0, but DIFFER in bank 1 (65 vs 66) -> must NOT merge!
+    // Physical slot 3 has identical glyph AND matches slot 1 across all 4 banks -> MUST merge into slot 1!
+    {
+        State state;
+        State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(256);
+        const State::CharGlyph glyphEcm = MakeGlyph(77U);
+        WriteGlyph(charset, 1, glyphEcm);
+        WriteGlyph(charset, 2, glyphEcm);
+        WriteGlyph(charset, 3, glyphEcm);
+
+        State::TileProperties props { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 4 };
+        std::vector<uint16_t> table { 0U, 65U, 66U, 67U }; // bank 1 of phys 1, 2, 3
+        State::MapBuffer map { 0U, 1U, 2U, 3U };
+        QVERIFY(state.assignImportedBuffers(
+            charset,
+            State::makeDefaultTileColorsBuffer(),
+            QSize(4, 1),
+            { map },
+            { },
+            props,
+            table,
+            State::CHARACTER_MODE_EXTENDED_COLOR));
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        state.setCharColorDirect(1, 4U);
+        state.setCharColorDirect(2, 4U);
+        state.setCharColorDirect(3, 4U);
+        state.setCharColorDirect(65, 7U); // bank 1 of phys 1
+        state.setCharColorDirect(66, 12U); // bank 1 of phys 2 (differs!)
+        state.setCharColorDirect(67, 7U); // bank 1 of phys 3 (matches phys 1!)
+
+        vchar64::AssetOptimizationOptions opts;
+        opts.removeUnusedChars = true;
+        opts.removeDuplicateChars = true;
+        opts.keepIndexZero = true;
+
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(opts);
+        QVERIFY(stats.changed);
+        QCOMPARE(stats.duplicateCharsRemoved, 1); // phys 3 merged into phys 1; phys 2 kept!
+        QCOMPARE(state.getTileCharIndex(1, 0, 0), 65);
+        QCOMPARE(state.getTileCharIndex(2, 0, 0), 66);
+        QCOMPARE(state.getTileCharIndex(3, 0, 0), 65);
+        QCOMPARE(state.charColors()[65], uint8_t { 7U });
+        QCOMPARE(state.charColors()[66], uint8_t { 12U });
+    }
 }
 
 QTEST_GUILESS_MAIN(TestAssetOptimizer)

@@ -21,12 +21,16 @@ limitations under the License.
 // - Bytes [8..11]:  uint32_t format version (2, 3, 4, or 5).
 // - Bytes [12..47]: Nine int32_t geometry fields (type, offset, blockSize,
 //                   skip, count, sourceRowWidth, tw, th, interleaved).
-// - Bytes [48..55]: v4+: uint8_t layoutMode, uint8_t flags (v5: bit 0 = hasScreenColors),
-//                   uint8_t reserved[2], uint32_t tileCount.
+// - Bytes [48..55]: v4+: uint8_t layoutMode, uint8_t flags (v5: bit 0 = hasScreenColors,
+//                   CHARS-only bit 1 = hasCharColors, bit 2 = hasCharScreenColors,
+//                   bit 3 = hasCharMaterials), uint8_t reserved[2], uint32_t tileCount.
 // - Bytes [56..59]: v5+: uint32_t charsetBytes (0 for MAP; 8..32,768 multiple of 8 for CHARS/TILES).
 // - Next 4 bytes:   uint32_t payload byte_count.
 // - Payload:        For CHARS: charsetBytes B charset + charCount B tileColors +
-//                   optional charCount B tileScreenColors (v5 when flags & 1);
+//                   optional charCount B tileScreenColors (flags & 1) +
+//                   optional charCount B charColors (flags & 2) +
+//                   optional charCount B charScreenColors (flags & 4) +
+//                   optional charCount B charMaterials (flags & 8);
 //                   for TILES: charsetBytes B charset + tileCount B tileColors +
 //                   optional tileCount B tileScreenColors (v5 when flags & 1) +
 //                   optional tileTable (1 B/entry in v4, 2 B LE/entry in v5);
@@ -52,6 +56,13 @@ namespace {
 
 constexpr std::array<char, 8> kMagic = { 'V', 'C', '6', '4', 'C', 'L', 'I', 'P' };
 constexpr quint8 kFlagHasScreenColors = 0x01U;
+constexpr quint8 kFlagHasCharColors = 0x02U;
+constexpr quint8 kFlagHasCharScreenColors = 0x04U;
+constexpr quint8 kFlagHasCharMaterials = 0x08U;
+constexpr quint8 kValidV5CharsFlagsMask = kFlagHasScreenColors
+    | kFlagHasCharColors
+    | kFlagHasCharScreenColors
+    | kFlagHasCharMaterials;
 
 // Validates map selection geometry and reads `cell_count` tile indices (8-bit for
 // v2/v3, 16-bit LE for v4) from `stream` into `payload`, normalizing `payload.sourceRowWidth`.
@@ -158,6 +169,12 @@ constexpr quint8 kFlagHasScreenColors = 0x01U;
         : char_count;
     const bool has_screen_colors = (version >= 5U) && ((flags & kFlagHasScreenColors) != 0U);
     const uint64_t expected_screen_colors_bytes = has_screen_colors ? expected_colors_bytes : 0ULL;
+    const bool has_char_colors = (version >= 5U) && !is_tiles && ((flags & kFlagHasCharColors) != 0U);
+    const bool has_char_screen_colors = (version >= 5U) && !is_tiles && ((flags & kFlagHasCharScreenColors) != 0U);
+    const bool has_char_materials = (version >= 5U) && !is_tiles && ((flags & kFlagHasCharMaterials) != 0U);
+    const uint64_t expected_char_colors_bytes = has_char_colors ? char_count : 0ULL;
+    const uint64_t expected_char_screen_colors_bytes = has_char_screen_colors ? char_count : 0ULL;
+    const uint64_t expected_char_materials_bytes = has_char_materials ? char_count : 0ULL;
     const uint64_t table_entries = (is_v4_plus_tiles && layout_mode == 1U)
         ? (static_cast<uint64_t>(tile_count)
               * static_cast<uint64_t>(payload.tileProperties.size.width())
@@ -168,6 +185,9 @@ constexpr quint8 kFlagHasScreenColors = 0x01U;
     const uint64_t expected_total_bytes = expected_charset_bytes
         + expected_colors_bytes
         + expected_screen_colors_bytes
+        + expected_char_colors_bytes
+        + expected_char_screen_colors_bytes
+        + expected_char_materials_bytes
         + expected_table_bytes;
 
     const int max_skip_limit = (version >= 5U) ? State::kMaxBitmapTiles : State::kMaxArbitraryTiles;
@@ -226,6 +246,57 @@ constexpr quint8 kFlagHasScreenColors = 0x01U;
             return vchar64::Result<void>::err(
                 vchar64::ErrorCode::FileReadFailed,
                 QStringLiteral("Failed reading clipboard tile screen colors"));
+        }
+    }
+
+    payload.charColors.clear();
+    if (expected_char_colors_bytes > 0ULL) {
+        payload.charColors.assign(
+            static_cast<size_t>(expected_char_colors_bytes),
+            State::TILE_COLORS_DEFAULT);
+        const qint64 char_colors_read = stream.readRawData(
+            reinterpret_cast<char*>(payload.charColors.data()),
+            static_cast<int>(expected_char_colors_bytes));
+        if (char_colors_read != static_cast<qint64>(expected_char_colors_bytes)) {
+            return vchar64::Result<void>::err(
+                vchar64::ErrorCode::FileReadFailed,
+                QStringLiteral("Failed reading clipboard char colors"));
+        }
+        for (uint8_t& c : payload.charColors) {
+            c &= 0x0FU;
+        }
+    }
+
+    payload.charScreenColors.clear();
+    if (expected_char_screen_colors_bytes > 0ULL) {
+        payload.charScreenColors.assign(
+            static_cast<size_t>(expected_char_screen_colors_bytes),
+            State::kDefaultScreenColor);
+        const qint64 char_screen_read = stream.readRawData(
+            reinterpret_cast<char*>(payload.charScreenColors.data()),
+            static_cast<int>(expected_char_screen_colors_bytes));
+        if (char_screen_read != static_cast<qint64>(expected_char_screen_colors_bytes)) {
+            return vchar64::Result<void>::err(
+                vchar64::ErrorCode::FileReadFailed,
+                QStringLiteral("Failed reading clipboard char screen colors"));
+        }
+    }
+
+    payload.charMaterials.clear();
+    if (expected_char_materials_bytes > 0ULL) {
+        payload.charMaterials.assign(
+            static_cast<size_t>(expected_char_materials_bytes),
+            uint8_t { 0U });
+        const qint64 char_mat_read = stream.readRawData(
+            reinterpret_cast<char*>(payload.charMaterials.data()),
+            static_cast<int>(expected_char_materials_bytes));
+        if (char_mat_read != static_cast<qint64>(expected_char_materials_bytes)) {
+            return vchar64::Result<void>::err(
+                vchar64::ErrorCode::FileReadFailed,
+                QStringLiteral("Failed reading clipboard char materials"));
+        }
+        for (uint8_t& m : payload.charMaterials) {
+            m &= State::kMaxCharMaterial;
         }
     }
 
@@ -321,8 +392,19 @@ QByteArray ClipboardCodec::serialize(const ClipboardPayload& payload)
             if (!payload.tileScreenColors.empty()) {
                 wire_flags |= kFlagHasScreenColors;
             }
-        } else if (!payload.tileScreenColors.empty()) {
-            wire_flags |= kFlagHasScreenColors;
+        } else {
+            if (!payload.tileScreenColors.empty()) {
+                wire_flags |= kFlagHasScreenColors;
+            }
+            if (!payload.charColors.empty()) {
+                wire_flags |= kFlagHasCharColors;
+            }
+            if (!payload.charScreenColors.empty()) {
+                wire_flags |= kFlagHasCharScreenColors;
+            }
+            if (!payload.charMaterials.empty()) {
+                wire_flags |= kFlagHasCharMaterials;
+            }
         }
     }
 
@@ -427,8 +509,16 @@ QByteArray ClipboardCodec::serialize(const ClipboardPayload& payload)
     } else {
         const size_t char_count = static_cast<size_t>(wire_charset_bytes / 8U);
         const size_t screen_color_bytes = ((wire_flags & kFlagHasScreenColors) != 0U) ? char_count : 0U;
+        const size_t char_color_bytes = ((wire_flags & kFlagHasCharColors) != 0U) ? char_count : 0U;
+        const size_t char_screen_color_bytes = ((wire_flags & kFlagHasCharScreenColors) != 0U) ? char_count : 0U;
+        const size_t char_material_bytes = ((wire_flags & kFlagHasCharMaterials) != 0U) ? char_count : 0U;
         const quint32 byte_count = static_cast<quint32>(
-            static_cast<size_t>(wire_charset_bytes) + char_count + screen_color_bytes);
+            static_cast<size_t>(wire_charset_bytes)
+            + char_count
+            + screen_color_bytes
+            + char_color_bytes
+            + char_screen_color_bytes
+            + char_material_bytes);
         stream << byte_count;
 
         std::vector<uint8_t> charset_buf(static_cast<size_t>(wire_charset_bytes), uint8_t { 0U });
@@ -452,6 +542,36 @@ QByteArray ClipboardCodec::serialize(const ClipboardPayload& payload)
                 std::min(screen_buf.size(), payload.tileScreenColors.size()),
                 screen_buf.data());
             stream.writeRawData(reinterpret_cast<const char*>(screen_buf.data()), static_cast<int>(screen_buf.size()));
+        }
+        if (char_color_bytes > 0U) {
+            std::vector<uint8_t> char_colors_buf(char_color_bytes, State::TILE_COLORS_DEFAULT);
+            const size_t copy_cc = std::min(char_colors_buf.size(), payload.charColors.size());
+            for (size_t i = 0U; i < copy_cc; ++i) {
+                char_colors_buf[i] = static_cast<uint8_t>(payload.charColors[i] & 0x0FU);
+            }
+            stream.writeRawData(
+                reinterpret_cast<const char*>(char_colors_buf.data()),
+                static_cast<int>(char_colors_buf.size()));
+        }
+        if (char_screen_color_bytes > 0U) {
+            std::vector<uint8_t> char_screen_buf(char_screen_color_bytes, State::kDefaultScreenColor);
+            std::copy_n(
+                payload.charScreenColors.data(),
+                std::min(char_screen_buf.size(), payload.charScreenColors.size()),
+                char_screen_buf.data());
+            stream.writeRawData(
+                reinterpret_cast<const char*>(char_screen_buf.data()),
+                static_cast<int>(char_screen_buf.size()));
+        }
+        if (char_material_bytes > 0U) {
+            std::vector<uint8_t> char_mat_buf(char_material_bytes, uint8_t { 0U });
+            const size_t copy_cm = std::min(char_mat_buf.size(), payload.charMaterials.size());
+            for (size_t i = 0U; i < copy_cm; ++i) {
+                char_mat_buf[i] = static_cast<uint8_t>(payload.charMaterials[i] & State::kMaxCharMaterial);
+            }
+            stream.writeRawData(
+                reinterpret_cast<const char*>(char_mat_buf.data()),
+                static_cast<int>(char_mat_buf.size()));
         }
     }
 
@@ -574,7 +694,10 @@ vchar64::Result<ClipboardPayload> ClipboardCodec::deserialize(const QByteArray& 
     }
 
     if (version >= 5U) {
-        if ((flags & static_cast<quint8>(~kFlagHasScreenColors)) != 0U) {
+        const quint8 allowed_flags = (raw_type == static_cast<qint32>(State::CopyRange::CHARS))
+            ? kValidV5CharsFlagsMask
+            : ((raw_type == static_cast<qint32>(State::CopyRange::TILES)) ? kFlagHasScreenColors : uint8_t { 0U });
+        if ((flags & static_cast<quint8>(~allowed_flags)) != 0U) {
             return vchar64::Result<ClipboardPayload>::err(
                 vchar64::ErrorCode::HeaderOutOfBounds,
                 QStringLiteral("Unsupported flags %1 in v5 clipboard payload").arg(flags));
@@ -815,6 +938,18 @@ ClipboardPayload ClipboardCodec::fromStateSelection(
         payload.tileColors = state.tileColors();
         if (state.isBitmapMode()) {
             payload.tileScreenColors = state.tileScreenColors();
+        }
+        if (copy_range.type == State::CopyRange::CHARS) {
+            if (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF
+                || state.hasNonDefaultCharColors()) {
+                payload.charColors = state.charColors();
+                if (state.isBitmapMode() && !state.charScreenColors().empty()) {
+                    payload.charScreenColors = state.charScreenColors();
+                }
+            }
+            if (state.hasNonDefaultCharMaterials()) {
+                payload.charMaterials = state.charMaterials();
+            }
         }
         if (copy_range.type == State::CopyRange::TILES
             && payload.tileProperties.layoutMode == State::TILE_LAYOUT_ARBITRARY) {

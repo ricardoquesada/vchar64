@@ -2036,7 +2036,7 @@ void TestFontKerning::testVChar64V6KernChunkRoundTripAndHardening()
         state.setFontKerningDirect(table);
 
         State::ExportProperties ep = state.exportProperties();
-        ep.features = static_cast<uint16_t>(State::EXPORT_FEATURE_VALID_MASK); // 0x01FF
+        ep.features = static_cast<uint16_t>(State::EXPORT_FEATURE_V6_VALID_MASK | State::EXPORT_FEATURE_KERNING); // 0x01FF
         ep.addresses[5] = 0x5432U;
         state.setExportPropertiesDirect(ep);
 

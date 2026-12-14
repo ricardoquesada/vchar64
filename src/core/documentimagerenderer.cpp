@@ -112,6 +112,8 @@ void DrawCharToImage(
 
     const bool is_bitmap_hires = state.isBitmapHiResMode();
     const bool is_bitmap_multicolor = state.isBitmapMulticolorMode();
+    const bool use_per_char_def = (forced_foreground_color < 0)
+        && (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF);
 
     bool is_multicolor = false;
     QRgb background_rgb = qRgba(0, 0, 0, 0);
@@ -121,10 +123,14 @@ void DrawCharToImage(
     if (is_bitmap_hires) {
         const int vmx_hi = (forced_screen_color >= 0)
             ? static_cast<int>((static_cast<unsigned int>(forced_screen_color) >> 4U) & 0x0FU)
-            : state.getColorForPen(State::PEN_MULTICOLOR1, tile_index);
+            : (use_per_char_def
+                      ? static_cast<int>((static_cast<unsigned int>(state.getScreenColorForChar(char_index)) >> 4U) & 0x0FU)
+                      : state.getColorForPen(State::PEN_MULTICOLOR1, tile_index));
         const int vmx_lo = (forced_screen_color >= 0)
             ? static_cast<int>(static_cast<unsigned int>(forced_screen_color) & 0x0FU)
-            : state.getColorForPen(State::PEN_MULTICOLOR2, tile_index);
+            : (use_per_char_def
+                      ? static_cast<int>(static_cast<unsigned int>(state.getScreenColorForChar(char_index)) & 0x0FU)
+                      : state.getColorForPen(State::PEN_MULTICOLOR2, tile_index));
         background_rgb = transparent_background
             ? qRgba(0, 0, 0, 0)
             : Palette::getColor(vmx_lo).rgba();
@@ -133,14 +139,20 @@ void DrawCharToImage(
         is_multicolor = true;
         const int vmx_hi = (forced_screen_color >= 0)
             ? static_cast<int>((static_cast<unsigned int>(forced_screen_color) >> 4U) & 0x0FU)
-            : state.getColorForPen(State::PEN_MULTICOLOR1, tile_index);
+            : (use_per_char_def
+                      ? static_cast<int>((static_cast<unsigned int>(state.getScreenColorForChar(char_index)) >> 4U) & 0x0FU)
+                      : state.getColorForPen(State::PEN_MULTICOLOR1, tile_index));
         const int vmx_lo = (forced_screen_color >= 0)
             ? static_cast<int>(static_cast<unsigned int>(forced_screen_color) & 0x0FU)
-            : state.getColorForPen(State::PEN_MULTICOLOR2, tile_index);
+            : (use_per_char_def
+                      ? static_cast<int>(static_cast<unsigned int>(state.getScreenColorForChar(char_index)) & 0x0FU)
+                      : state.getColorForPen(State::PEN_MULTICOLOR2, tile_index));
         // Bitmap Multicolor uses full 4-bit Color RAM (0..15) with no bit-3 gating.
         const int cmx_lo = (forced_foreground_color >= 0)
             ? static_cast<int>(static_cast<unsigned int>(forced_foreground_color) & 0x0FU)
-            : state.getColorForPen(State::PEN_FOREGROUND, tile_index);
+            : (use_per_char_def
+                      ? state.getColorForPenForChar(State::PEN_FOREGROUND, char_index)
+                      : state.getColorForPen(State::PEN_FOREGROUND, tile_index));
         multicolor_palette = {
             ResolveBackgroundRgb(state, transparent_background),
             Palette::getColor(vmx_hi).rgba(),
@@ -150,10 +162,14 @@ void DrawCharToImage(
     } else {
         const int raw_foreground = (forced_foreground_color >= 0)
             ? static_cast<int>(static_cast<unsigned int>(forced_foreground_color) & 0x0FU)
-            : state.getColorForPen(State::PEN_FOREGROUND, tile_index);
+            : (use_per_char_def
+                      ? state.getColorForPenForChar(State::PEN_FOREGROUND, char_index)
+                      : state.getColorForPen(State::PEN_FOREGROUND, tile_index));
         is_multicolor = (forced_foreground_color >= 0)
             ? (state.isMulticolorMode() && (raw_foreground >= 8))
-            : state.shouldBeDisplayedInMulticolor2(tile_index);
+            : (use_per_char_def
+                      ? state.shouldBeDisplayedInMulticolorForChar(char_index)
+                      : state.shouldBeDisplayedInMulticolor2(tile_index));
 
         background_rgb = ResolveCharBackgroundRgb(state, char_index, transparent_background);
         const QRgb multicolor1_rgb = Palette::getColor(state.getGlobalColorForPen(State::PEN_MULTICOLOR1)).rgba();

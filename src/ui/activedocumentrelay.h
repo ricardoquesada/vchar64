@@ -79,6 +79,10 @@ signals:
     void tileIndexUpdated(int tileIndex);
     void mapIndexUpdated(int mapIndex);
     void mapNamesUpdated();
+    void charColorUpdated(int charIndex);
+    void charMaterialUpdated(int charIndex);
+    void tileTagUpdated(int tileIndex);
+    void tileNameUpdated(int tileIndex);
 
     void undoCleanChanged(bool clean);
     void canUndoChanged(bool canUndo);

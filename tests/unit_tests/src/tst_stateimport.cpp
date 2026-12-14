@@ -165,7 +165,7 @@ namespace {
     }
 
     // Char attributes block (numChars bytes) is always present in CTM v5.
-    out.append(numChars, static_cast<char>((colorMode == 2U) ? attrFill : 0x55U));
+    out.append(numChars, static_cast<char>(attrFill));
 
     // In color_mode == 1, CTM v5 follows char attributes with numTiles per-tile color bytes.
     if (colorMode == 1U) {
@@ -227,12 +227,14 @@ struct SyntheticCtm9Options {
     std::array<uint8_t, 3> proj_colors { 14U, 0U, 0U };
     uint16_t num_chars = 16U;
     std::vector<uint8_t> charset_bytes;
+    std::vector<uint8_t> char_materials;
     std::vector<uint8_t> char_colors;
     uint16_t num_tiles = 4U;
     uint8_t tile_width = 2U;
     uint8_t tile_height = 2U;
     std::vector<uint16_t> tile_data;
     std::vector<uint8_t> tile_colors;
+    std::vector<uint8_t> tile_tags;
     std::vector<QByteArray> tile_names;
     uint16_t map_width = 4U;
     uint16_t map_height = 2U;
@@ -286,7 +288,13 @@ void appendCtm9BlockMarker(QByteArray& out, uint8_t& next_block_index)
 
     // Block 1: Charset materials
     appendCtm9BlockMarker(out, block_index);
-    out.append(static_cast<qsizetype>(opts.num_chars), static_cast<char>(0x00U));
+    if (opts.char_materials.size() == static_cast<size_t>(opts.num_chars)) {
+        out.append(
+            reinterpret_cast<const char*>(opts.char_materials.data()),
+            static_cast<qsizetype>(opts.char_materials.size()));
+    } else {
+        out.append(static_cast<qsizetype>(opts.num_chars), static_cast<char>(0x00U));
+    }
 
     // Optional Block: Charset colours (color_method == 2)
     const size_t color_stride = (opts.display_mode == 3U) ? 2U : ((opts.display_mode == 4U) ? 3U : 1U);
@@ -337,7 +345,13 @@ void appendCtm9BlockMarker(QByteArray& out, uint8_t& next_block_index)
 
         // Tile tags
         appendCtm9BlockMarker(out, block_index);
-        out.append(static_cast<qsizetype>(opts.num_tiles), static_cast<char>(0x00U));
+        if (opts.tile_tags.size() == static_cast<size_t>(opts.num_tiles)) {
+            out.append(
+                reinterpret_cast<const char*>(opts.tile_tags.data()),
+                static_cast<qsizetype>(opts.tile_tags.size()));
+        } else {
+            out.append(static_cast<qsizetype>(opts.num_tiles), static_cast<char>(0x00U));
+        }
 
         // Tile names (NUL-terminated ASCII)
         appendCtm9BlockMarker(out, block_index);
@@ -413,6 +427,8 @@ private slots:
     void testCtm9LocalCorpusIfConfigured();
     void testCtm9DominantColorOver64DistinctColorsIn16x16BitmapTile();
     void testVChar64V6RoundTrip16x25And32x32Tiles();
+    void testCtm9MetadataImportAndCtm4Ctm5MaterialExtraction();
+    void testVChar64V6PerCharDefAndMetadataChunksValidationAndRejection();
 };
 
 void StateImportTest::initTestCase()
@@ -2848,10 +2864,13 @@ void StateImportTest::testCtm9TextModesAndEcm()
         QCOMPARE(state.tileColors()[0], static_cast<uint8_t>(0x0AU));
         QCOMPARE(state.tileColors()[1], static_cast<uint8_t>(0x03U));
         QCOMPARE(state.tileColors()[2], static_cast<uint8_t>(0x0DU));
+        QCOMPARE(state.getTileName(0), QStringLiteral("Ground"));
+        QCOMPARE(state.getTileName(1), QStringLiteral("Wall"));
+        QVERIFY(state.getTileName(2).isEmpty());
         QCOMPARE(state.getTileIndexFromMap(QPoint(0, 1)), 2);
     }
 
-    // 3. Text_EC + Per-char color (color_method == 2) + 1x1 lossless
+    // 3. Text_EC + Per-char color (color_method == 2) + 1x1 lossless PER_CHAR_DEF
     {
         SyntheticCtm9Options opts;
         opts.display_mode = 2U;
@@ -2873,19 +2892,18 @@ void StateImportTest::testCtm9TextModesAndEcm()
         QCOMPARE(res.value().bytesRead, static_cast<qint64>(raw.size()));
         QVERIFY(res.value().warnings.isEmpty());
         QCOMPARE(state.characterMode(), State::CHARACTER_MODE_EXTENDED_COLOR);
-        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_TILE);
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR_DEF);
         QCOMPARE(state.getGlobalColorForPen(State::PEN_BACKGROUND), 0);
         QCOMPARE(state.getGlobalColorForPen(State::PEN_MULTICOLOR1), 6);
         QCOMPARE(state.getGlobalColorForPen(State::PEN_MULTICOLOR2), 2);
         QCOMPARE(state.getGlobalColorForPen(State::PEN_BACKGROUND3), 5);
-        QCOMPARE(state.tileColors()[0], static_cast<uint8_t>(1U));
-        QCOMPARE(state.tileColors()[1], static_cast<uint8_t>(7U));
-        QCOMPARE(state.tileColors()[2], static_cast<uint8_t>(10U));
-        QCOMPARE(state.tileColors()[3], static_cast<uint8_t>(14U));
+        QCOMPARE(state.charColors()[0], static_cast<uint8_t>(1U));
+        QCOMPARE(state.charColors()[1], static_cast<uint8_t>(7U));
+        QCOMPARE(state.charColors()[2], static_cast<uint8_t>(10U));
+        QCOMPARE(state.charColors()[3], static_cast<uint8_t>(14U));
     }
 
-    // 4. Text_EC + Per-char color (color_method == 2) + 2x2 Arbitrary dominant-color resolution
-    //    Verifies ECM 6-bit physical glyph lookup (0x81 & 0x3F == 1) and non-blank priority.
+    // 4. Text_EC + Per-char color (color_method == 2) + 2x2 Arbitrary -> lossless PER_CHAR_DEF (zero warnings)
     {
         SyntheticCtm9Options opts;
         opts.display_mode = 2U;
@@ -2893,32 +2911,28 @@ void StateImportTest::testCtm9TextModesAndEcm()
         opts.has_tile_system = true;
         opts.bg_colors = { 0U, 4U, 8U, 12U };
         opts.num_chars = 256U;
-        opts.charset_bytes.assign(256U * 8U, 0x00U); // all blank by default
-        // Physical glyph 1 is non-blank; glyph 0x81 itself stays 0x00 so ECM masking is proven.
+        opts.charset_bytes.assign(256U * 8U, 0x00U);
         for (size_t row = 0U; row < 8U; ++row) {
             opts.charset_bytes[1U * 8U + row] = 0xFFU;
         }
         opts.char_colors.assign(256U, 1U);
-        opts.char_colors[0x00U] = 3U; // blank space
-        opts.char_colors[0x40U] = 7U; // blank space in BG bank 1
-        opts.char_colors[0x81U] = 10U; // non-blank ECM char in BG bank 2 (glyph 1)
-        opts.char_colors[0x02U] = 5U; // blank space uniform tile
+        opts.char_colors[0x00U] = 3U;
+        opts.char_colors[0x40U] = 7U;
+        opts.char_colors[0x81U] = 10U;
+        opts.char_colors[0x02U] = 5U;
 
         opts.num_tiles = 3U;
         opts.tile_width = 2U;
         opts.tile_height = 2U;
         opts.tile_data = {
-            // Tile 0: 3 blank cells (color 3) + 1 non-blank ECM cell 0x81 (color 10) -> 10
             0x00U,
             0x00U,
             0x00U,
             0x81U,
-            // Tile 1: all blank (top-left color 3, other 3 color 7) -> fallback top-left = 3
             0x00U,
             0x40U,
             0x40U,
             0x40U,
-            // Tile 2: uniform color 5 -> 5
             0x02U,
             0x02U,
             0x02U,
@@ -2934,10 +2948,13 @@ void StateImportTest::testCtm9TextModesAndEcm()
         const auto res = StateImport::loadCTM(state, buf);
         QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.error().detail));
         QCOMPARE(res.value().bytesRead, static_cast<qint64>(raw.size()));
-        QVERIFY(!res.value().warnings.isEmpty());
-        QCOMPARE(state.tileColors()[0], static_cast<uint8_t>(10U));
-        QCOMPARE(state.tileColors()[1], static_cast<uint8_t>(3U));
-        QCOMPARE(state.tileColors()[2], static_cast<uint8_t>(5U));
+        QVERIFY(res.value().warnings.isEmpty());
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_EXTENDED_COLOR);
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        QCOMPARE(state.charColors()[0x00U], static_cast<uint8_t>(3U));
+        QCOMPARE(state.charColors()[0x40U], static_cast<uint8_t>(7U));
+        QCOMPARE(state.charColors()[0x81U], static_cast<uint8_t>(10U));
+        QCOMPARE(state.charColors()[0x02U], static_cast<uint8_t>(5U));
     }
 }
 
@@ -2974,13 +2991,13 @@ void StateImportTest::testCtm9BitmapModesNative()
         QCOMPARE(res.value().bytesRead, static_cast<qint64>(raw.size()));
         QVERIFY(res.value().warnings.isEmpty());
         QCOMPARE(state.characterMode(), State::CHARACTER_MODE_BITMAP_HIRES);
-        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_TILE);
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR_DEF);
         QCOMPARE(state.activeCharCount(), 1000);
         QCOMPARE(state.maxTiles(), 1000);
         QCOMPARE(state.charset()[999U * 8U], uint8_t { 0xC3U });
         QCOMPARE(state.getTileIndexFromMap(QPoint(39, 24)), 999);
         const uint8_t expectedScr999 = static_cast<uint8_t>((((999U + 7U) & 0x0FU) << 4U) | ((999U + 1U) & 0x0FU));
-        QCOMPARE(state.getScreenColorForTile(999), expectedScr999);
+        QCOMPARE(state.getScreenColorForChar(999), expectedScr999);
         // Bitmap pens come from proj_colors[3]: VmxHi=proj[2], VmxLo=proj[1], CmxLo=proj[0].
         QCOMPARE(state.getGlobalColorForPen(State::PEN_BACKGROUND), 0);
         QCOMPARE(state.getGlobalColorForPen(State::PEN_MULTICOLOR1), 1);
@@ -3057,7 +3074,7 @@ void StateImportTest::testCtm9BitmapModesNative()
         QCOMPARE(state.getScreenColorForTile(1), uint8_t { 0x83U });
     }
 
-    // 3. Bitmap_MC, TILESYS == true, COLR_METH == 2 -> dominant non-blank color + mixed warning.
+    // 3. Bitmap_MC, TILESYS == true, COLR_METH == 2 -> lossless PER_CHAR_DEF (zero warnings).
     {
         SyntheticCtm9Options opts;
         opts.display_mode = 4U;
@@ -3065,23 +3082,22 @@ void StateImportTest::testCtm9BitmapModesNative()
         opts.has_tile_system = true;
         opts.num_chars = 4U;
         opts.charset_bytes.assign(4U * 8U, 0x00U);
-        // Char 0 is blank; chars 1, 2, 3 are non-blank. Chars 2 & 3 share (CmxLo=12, VmxLo=4, VmxHi=9).
         opts.charset_bytes[1U * 8U] = 0xFFU;
         opts.charset_bytes[2U * 8U] = 0xAAU;
         opts.charset_bytes[3U * 8U] = 0x55U;
         opts.char_colors = {
             1U,
             0U,
-            0U, // char 0 (blank)
+            0U, // char 0
             2U,
             3U,
-            4U, // char 1 (non-blank, count 1)
+            4U, // char 1
             12U,
             4U,
-            9U, // char 2 (non-blank, count 2 -> dominant!)
+            9U, // char 2
             12U,
             4U,
-            9U, // char 3 (non-blank, count 2 -> dominant!)
+            9U, // char 3
         };
         opts.num_tiles = 1U;
         opts.tile_width = 2U;
@@ -3096,9 +3112,16 @@ void StateImportTest::testCtm9BitmapModesNative()
         State state;
         const auto res = StateImport::loadCTM(state, buf);
         QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.error().detail));
-        QCOMPARE(state.tileColors()[0], uint8_t { 12U });
-        QCOMPARE(state.getScreenColorForTile(0), uint8_t { 0x94U });
-        QVERIFY(!res.value().warnings.isEmpty());
+        QVERIFY(res.value().warnings.isEmpty());
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        QCOMPARE(state.charColors()[0], uint8_t { 1U });
+        QCOMPARE(state.getScreenColorForChar(0), uint8_t { 0x00U });
+        QCOMPARE(state.charColors()[1], uint8_t { 2U });
+        QCOMPARE(state.getScreenColorForChar(1), uint8_t { 0x43U });
+        QCOMPARE(state.charColors()[2], uint8_t { 12U });
+        QCOMPARE(state.getScreenColorForChar(2), uint8_t { 0x94U });
+        QCOMPARE(state.charColors()[3], uint8_t { 12U });
+        QCOMPARE(state.getScreenColorForChar(3), uint8_t { 0x94U });
     }
 
     // 4. Bitmap_HR COLR_METH == 0 (GLOBAL) and >4096 chars clamping + stream alignment.
@@ -3199,6 +3222,14 @@ void StateImportTest::testCtm9ClampingAndTileNames()
         QCOMPARE(b, static_cast<uint8_t>(0xA5U));
     }
     QCOMPARE(state.maxTiles(), State::kMaxArbitraryTiles);
+    QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR_DEF);
+    QCOMPARE(state.charColors()[0], uint8_t { 0x09U });
+    QVERIFY(state.getTileName(0).isEmpty());
+    QCOMPARE(state.getTileName(1), QStringLiteral("Tile_Name_0123456789_ABCDEFGHIJK"));
+    QCOMPARE(state.getTileName(2), QStringLiteral("Short"));
+    QCOMPARE(state.getTileName(1021), QStringLiteral("Tile_Name_0123456789_ABCDEFGHIJK"));
+    QCOMPARE(state.getTileName(1022), QStringLiteral("Short"));
+    QVERIFY(state.getTileName(1023).isEmpty());
     QCOMPARE(state.getTileCharIndex(5, 0, 1), 255);
     QCOMPARE(state.getTileIndexFromMap(QPoint(0, 1)), 1023);
     QCOMPARE(state.getTileIndexFromMap(QPoint(1, 1)), 10);
@@ -3369,6 +3400,10 @@ void StateImportTest::testCtm9LocalCorpusIfConfigured()
 
     int textCount = 0;
     int bitmapCount = 0;
+    bool checkedCactus = false;
+    bool checkedExcursion = false;
+    bool checkedFloorKit = false;
+    bool checkedEcmInvaders = false;
 
     for (const QString& subdir : kSubdirs) {
         const QString rootPath = QDir(corpusDir).filePath(subdir);
@@ -3390,6 +3425,11 @@ void StateImportTest::testCtm9LocalCorpusIfConfigured()
                 res.isOk(),
                 qPrintable(QStringLiteral("%1: %2").arg(filePath, res.isOk() ? QString() : res.error().detail)));
             QCOMPARE(res.value().bytesRead, QFileInfo(filePath).size());
+            for (const QString& warning : res.value().warnings) {
+                QVERIFY2(
+                    !warning.contains(QStringLiteral("Collapsed mixed per-character colors")),
+                    qPrintable(QStringLiteral("%1 emitted mixed-color warning: %2").arg(filePath, warning)));
+            }
             QCOMPARE(state.getUndoStack()->count(), 0);
             QCOMPARE(
                 state.map().size(),
@@ -3397,6 +3437,31 @@ void StateImportTest::testCtm9LocalCorpusIfConfigured()
             for (const uint8_t color : state.tileColors()) {
                 QVERIFY(color <= 0x0FU);
             }
+            for (const uint8_t color : state.charColors()) {
+                QVERIFY(color <= 0x0FU);
+            }
+            for (const uint8_t material : state.charMaterials()) {
+                QVERIFY(material <= State::kMaxCharMaterial);
+            }
+
+            const QString baseName = QFileInfo(filePath).fileName();
+            if (baseName == QStringLiteral("Cactus (4x4).ctm")) {
+                QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_TILE);
+                QVERIFY(state.hasNonDefaultTileNames());
+                checkedCactus = true;
+            } else if (baseName == QStringLiteral("Excursion (4x4).ctm")) {
+                QVERIFY(state.hasNonDefaultCharMaterials());
+                checkedExcursion = true;
+            } else if (baseName == QStringLiteral("Floor Kit S1 (4x4).ctm")) {
+                QVERIFY(state.hasNonDefaultTileNames());
+                checkedFloorKit = true;
+            } else if (baseName == QStringLiteral("ECM Invaders (2x2).ctm")) {
+                QCOMPARE(state.characterMode(), State::CHARACTER_MODE_EXTENDED_COLOR);
+                QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR_DEF);
+                QVERIFY(state.hasNonDefaultCharColors());
+                checkedEcmInvaders = true;
+            }
+
             if (displayMode == 3U || displayMode == 4U) {
                 QVERIFY(state.isBitmapMode());
                 QCOMPARE(
@@ -3417,6 +3482,10 @@ void StateImportTest::testCtm9LocalCorpusIfConfigured()
     QCOMPARE(textCount, 363);
     QCOMPARE(bitmapCount, 170);
     QCOMPARE(textCount + bitmapCount, 533);
+    QVERIFY(checkedCactus);
+    QVERIFY(checkedExcursion);
+    QVERIFY(checkedFloorKit);
+    QVERIFY(checkedEcmInvaders);
 }
 
 void StateImportTest::testVChar64V6BitmapImportValidationAndAdversarialRejection()
@@ -3706,15 +3775,21 @@ void StateImportTest::testCtm9DominantColorOver64DistinctColorsIn16x16BitmapTile
         State state;
         const auto res = StateImport::loadCTM(state, buf);
         QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.error().detail));
+        QVERIFY(res.value().warnings.isEmpty());
         QCOMPARE(state.characterMode(), State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR_DEF);
         QCOMPARE(state.tileProperties().size, QSize(16, 16));
-        QCOMPARE(state.tileColors()[0U], uint8_t { 0x0DU });
-        QCOMPARE(state.getScreenColorForTile(0), uint8_t { 0x9EU });
+        QCOMPARE(state.charColors()[0U], uint8_t { 0x00U });
+        QCOMPARE(state.getScreenColorForChar(0), uint8_t { 0x00U });
+        QCOMPARE(state.charColors()[69U], uint8_t { 4U });
+        QCOMPARE(state.getScreenColorForChar(69), uint8_t { 0x45U });
+        QCOMPARE(state.charColors()[70U], uint8_t { 0x0DU });
+        QCOMPARE(state.getScreenColorForChar(70), uint8_t { 0x9EU });
+        QCOMPARE(state.charColors()[255U], uint8_t { 0x0DU });
+        QCOMPARE(state.getScreenColorForChar(255), uint8_t { 0x9EU });
     }
 
-    // (B) Deterministic tie-break past index 64: two distinct pairs each occur 40 times
-    //     (key_b = (0x0C << 8) | 0x77 inserted before key_a = (0x0B << 8) | 0x54);
-    //     lowest cell_key (key_a) must win deterministically.
+    // (B) Per-character preservation across all 256 sub-characters in a 16x16 Bitmap_MC tile.
     {
         SyntheticCtm9Options opts;
         opts.display_mode = 4U;
@@ -3740,17 +3815,14 @@ void StateImportTest::testCtm9DominantColorOver64DistinctColorsIn16x16BitmapTile
                 vmx_lo = static_cast<uint8_t>(i & 0x0FU);
                 vmx_hi = static_cast<uint8_t>((i / 16U) & 0x0FU);
             } else if (i < 110U) {
-                // 40 cells with higher key (0x0C77)
                 cmx = 0x0CU;
                 vmx_lo = 0x07U;
                 vmx_hi = 0x07U;
             } else if (i < 150U) {
-                // 40 cells with lower key (0x0B54) -> must win tie-break
                 cmx = 0x0BU;
                 vmx_lo = 0x04U;
                 vmx_hi = 0x05U;
             } else {
-                // Remaining cells unique singletons (count 1)
                 const size_t unique_id = i;
                 cmx = static_cast<uint8_t>(5U + (unique_id / 64U));
                 vmx_lo = static_cast<uint8_t>(unique_id & 0x0FU);
@@ -3766,12 +3838,16 @@ void StateImportTest::testCtm9DominantColorOver64DistinctColorsIn16x16BitmapTile
         State state;
         const auto res = StateImport::loadCTM(state, buf);
         QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.error().detail));
-        QCOMPARE(state.tileColors()[0U], uint8_t { 0x0BU });
-        QCOMPARE(state.getScreenColorForTile(0), uint8_t { 0x54U });
+        QVERIFY(res.value().warnings.isEmpty());
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        QCOMPARE(state.charColors()[80U], uint8_t { 0x0CU });
+        QCOMPARE(state.getScreenColorForChar(80), uint8_t { 0x77U });
+        QCOMPARE(state.charColors()[120U], uint8_t { 0x0BU });
+        QCOMPARE(state.getScreenColorForChar(120), uint8_t { 0x54U });
     }
 
     // (C) Bitmap Hi-Res (display_mode = 3, color_method = 2, 2-byte stride {vmx_lo, vmx_hi}):
-    //     70 unique screen colors in cells 0..69, 71st color 0xE6 in remaining 186 cells 70..255.
+    //     all 256 sub-characters preserve their exact Screen RAM colors losslessly.
     {
         SyntheticCtm9Options opts;
         opts.display_mode = 3U;
@@ -3807,9 +3883,14 @@ void StateImportTest::testCtm9DominantColorOver64DistinctColorsIn16x16BitmapTile
         State state;
         const auto res = StateImport::loadCTM(state, buf);
         QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.error().detail));
+        QVERIFY(res.value().warnings.isEmpty());
         QCOMPARE(state.characterMode(), State::CHARACTER_MODE_BITMAP_HIRES);
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR_DEF);
         QCOMPARE(state.tileProperties().size, QSize(16, 16));
-        QCOMPARE(state.getScreenColorForTile(0), uint8_t { 0xE6U });
+        QCOMPARE(state.getScreenColorForChar(0), uint8_t { 0x00U });
+        QCOMPARE(state.getScreenColorForChar(35), uint8_t { 0x23U });
+        QCOMPARE(state.getScreenColorForChar(70), uint8_t { 0xE6U });
+        QCOMPARE(state.getScreenColorForChar(255), uint8_t { 0xE6U });
     }
 }
 
@@ -3939,6 +4020,395 @@ void StateImportTest::testVChar64V6RoundTrip16x25And32x32Tiles()
         QCOMPARE(res.error().code, vchar64::ErrorCode::InvalidDimensions);
         QCOMPARE(seeded.charset(), expectedCharset);
         QCOMPARE(seeded.tileProperties(), expectedProps);
+    }
+}
+
+void StateImportTest::testCtm9MetadataImportAndCtm4Ctm5MaterialExtraction()
+{
+    // 1. CTM9 CHARMATRS (masked & 0x0F, clamped), TILETAGS (clamped), TILENAMES (sanitized <= 32 ASCII).
+    {
+        SyntheticCtm9Options opts;
+        opts.display_mode = 1U;
+        opts.color_method = 2U;
+        opts.has_tile_system = true;
+        opts.num_chars = 16U;
+        opts.char_materials.assign(16U, 0U);
+        opts.char_materials[0] = 0xF3U; // high nibble masked -> 3
+        opts.char_materials[5] = 0x0FU; // max 4-bit material -> 15
+        opts.char_colors.assign(16U, 0x0AU);
+        opts.num_tiles = 4U;
+        opts.tile_width = 2U;
+        opts.tile_height = 2U;
+        opts.tile_tags = { 0U, 42U, 255U, 7U };
+        opts.tile_names = {
+            QByteArray("  Cactus\x01\x7F  "),
+            QByteArray("1234567890123456789012345678901234567890"), // >32 chars -> truncated
+            QByteArray(""),
+            QByteArray("Wall/Floor"),
+        };
+        opts.map_width = 2U;
+        opts.map_height = 2U;
+        opts.map_cells = { 0U, 1U, 2U, 3U };
+
+        QByteArray raw = buildSyntheticCtm9(opts);
+        QBuffer buf(&raw);
+        State state;
+        const auto res = StateImport::loadCTM(state, buf);
+        QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.error().detail));
+        QCOMPARE(res.value().bytesRead, static_cast<qint64>(raw.size()));
+        QVERIFY(state.hasNonDefaultCharMaterials());
+        QCOMPARE(state.getCharMaterial(0), uint8_t { 3U });
+        QCOMPARE(state.getCharMaterial(5), uint8_t { 15U });
+        QCOMPARE(state.getCharMaterial(1), uint8_t { 0U });
+        QVERIFY(state.hasNonDefaultTileTags());
+        QCOMPARE(state.getTileTag(0), uint8_t { 0U });
+        QCOMPARE(state.getTileTag(1), uint8_t { 42U });
+        QCOMPARE(state.getTileTag(2), uint8_t { 255U });
+        QCOMPARE(state.getTileTag(3), uint8_t { 7U });
+        QVERIFY(state.hasNonDefaultTileNames());
+        QCOMPARE(state.getTileName(0), QStringLiteral("Cactus"));
+        QCOMPARE(state.getTileName(1), QStringLiteral("12345678901234567890123456789012"));
+        QVERIFY(state.getTileName(2).isEmpty());
+        QCOMPARE(state.getTileName(3), QStringLiteral("Wall/Floor"));
+    }
+
+    // 2. CTM9 all-zero materials / tags / empty names stay lazy-empty.
+    {
+        SyntheticCtm9Options opts;
+        opts.display_mode = 0U;
+        opts.color_method = 0U;
+        opts.has_tile_system = true;
+        opts.num_chars = 8U;
+        opts.num_tiles = 2U;
+        QByteArray raw = buildSyntheticCtm9(opts);
+        QBuffer buf(&raw);
+        State state;
+        const auto res = StateImport::loadCTM(state, buf);
+        QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.error().detail));
+        QVERIFY(state.charMaterials().empty());
+        QVERIFY(state.tileTags().empty());
+        QVERIFY(state.tileNames().empty());
+    }
+
+    // 3. CTM4 high-nybble material extraction across color_mode 0, 1, 2 (Addendum #1).
+    for (const uint8_t colorMode : { uint8_t { 0U }, uint8_t { 1U }, uint8_t { 2U } }) {
+        QByteArray ctm4 = buildSyntheticCtm4(
+            /*expanded=*/1U,
+            colorMode,
+            /*vicRes=*/0U,
+            { 0U, 1U, 2U, 3U },
+            /*numCharsMinusOne=*/15U,
+            /*numTilesMinusOne=*/3U,
+            /*tileWidth=*/1U,
+            /*tileHeight=*/1U,
+            /*mapWidth=*/2U,
+            /*mapHeight=*/2U,
+            /*first256CharFill=*/0xAAU,
+            /*excessCharFill=*/0x00U,
+            /*attrFill=*/0xA5U, // material=0x0A, color=0x05
+            /*mapFill=*/0x00U);
+        QBuffer buf(&ctm4);
+        State state;
+        const auto res = StateImport::loadCTM(state, buf);
+        QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.error().detail));
+        QVERIFY(state.hasNonDefaultCharMaterials());
+        QCOMPARE(state.getCharMaterial(0), uint8_t { 0x0AU });
+        QCOMPARE(state.getCharMaterial(15), uint8_t { 0x0AU });
+        QCOMPARE(state.getCharMaterial(16), uint8_t { 0U });
+    }
+
+    // 4. CTM5 high-nybble material extraction across color_mode 0, 1, 2 (Addendum #1) + lazy-empty when 0.
+    for (const uint8_t colorMode : { uint8_t { 0U }, uint8_t { 1U }, uint8_t { 2U } }) {
+        QByteArray ctm5 = buildSyntheticCtm5(
+            /*flags=*/0x00U,
+            colorMode,
+            { 0U, 1U, 2U, 3U },
+            /*numCharsMinusOne=*/15U,
+            /*numTilesMinusOne=*/3U,
+            /*tileWidth=*/1U,
+            /*tileHeight=*/1U,
+            /*mapWidth=*/2U,
+            /*mapHeight=*/2U,
+            /*first256CharFill=*/0x55U,
+            /*excessCharFill=*/0x00U,
+            /*attrFill=*/0x73U, // material=7, color=3
+            std::vector<uint16_t>(4U, uint16_t { 0U }));
+        QBuffer buf(&ctm5);
+        State state;
+        const auto res = StateImport::loadCTM(state, buf);
+        QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.error().detail));
+        QVERIFY(state.hasNonDefaultCharMaterials());
+        QCOMPARE(state.getCharMaterial(0), uint8_t { 7U });
+        QCOMPARE(state.getCharMaterial(15), uint8_t { 7U });
+    }
+    {
+        QByteArray ctm5ZeroMat = buildSyntheticCtm5(
+            /*flags=*/0x00U,
+            /*colorMode=*/2U,
+            { 0U, 1U, 2U, 3U },
+            /*numCharsMinusOne=*/15U,
+            /*numTilesMinusOne=*/3U,
+            /*tileWidth=*/1U,
+            /*tileHeight=*/1U,
+            /*mapWidth=*/2U,
+            /*mapHeight=*/2U,
+            /*first256CharFill=*/0x55U,
+            /*excessCharFill=*/0x00U,
+            /*attrFill=*/0x07U, // material=0, color=7
+            std::vector<uint16_t>(4U, uint16_t { 0U }));
+        QBuffer buf(&ctm5ZeroMat);
+        State state;
+        const auto res = StateImport::loadCTM(state, buf);
+        QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.error().detail));
+        QVERIFY(state.charMaterials().empty());
+    }
+}
+
+void StateImportTest::testVChar64V6PerCharDefAndMetadataChunksValidationAndRejection()
+{
+    const auto buildBaseProject = [](uint8_t version, uint8_t colorMode, uint8_t v6Flags) {
+        StateImport::VChar64Header hdr { };
+        std::memcpy(hdr.id, "VChar", 5);
+        hdr.version = version;
+        hdr.vic_res = static_cast<uint8_t>(State::CHARACTER_MODE_HIRES);
+        hdr.num_chars = qToLittleEndian<quint16>(256U);
+        hdr.tile_width = 2U;
+        hdr.tile_height = 2U;
+        hdr.char_interleaved = 1U;
+        hdr.color_mode = colorMode;
+        hdr.map_width = qToLittleEndian<quint16>(2U);
+        hdr.map_height = qToLittleEndian<quint16>(2U);
+        hdr.export_features = static_cast<uint8_t>(State::EXPORT_FEATURE_CHARSET);
+        hdr.num_maps = 1U;
+
+        StateImport::VChar64V5ExtHeader ext = makeV5ExtHeader(1U, 1U, 4U, 4U);
+        if (version >= 6U) {
+            ext.reserved[0] = 1U;
+            ext.reserved[1] = 0U;
+            qToLittleEndian<quint16>(0x4C00U, &ext.reserved[2]);
+            ext.reserved[4] = v6Flags;
+        }
+
+        QByteArray out;
+        out.append(reinterpret_cast<const char*>(&hdr), static_cast<qsizetype>(sizeof(hdr)));
+        out.append(reinterpret_cast<const char*>(&ext), static_cast<qsizetype>(sizeof(ext)));
+        out.append(256 * 8, static_cast<char>(0x33U)); // charset
+        out.append(4, static_cast<char>(0x0BU)); // tile colors
+        out.append(4 * 4, static_cast<char>(0x00U)); // arbitrary 2x2 tile table (4 tiles * 4 chars)
+        out.append(4, static_cast<char>(0x00U)); // map
+        out.append(4, static_cast<char>(0x0BU)); // color map
+        return out;
+    };
+
+    const auto appendChunk = [](QByteArray& out, const char fourcc[4], const QByteArray& payload) {
+        out.append(fourcc, 4);
+        std::array<uint8_t, 4> lenBytes { };
+        qToLittleEndian<quint32>(static_cast<quint32>(payload.size()), lenBytes.data());
+        out.append(reinterpret_cast<const char*>(lenBytes.data()), 4);
+        out.append(payload);
+    };
+
+    // 1. color_mode == 3 rejected on v5 (HeaderOutOfBounds).
+    {
+        QByteArray badV5 = buildBaseProject(5U, 3U, 0U);
+        QBuffer buf(&badV5);
+        State state;
+        const auto res = StateImport::loadVChar64(state, buf);
+        QVERIFY(!res.isOk());
+        QCOMPARE(res.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
+    }
+
+    // 2. color_mode == 3 accepted on v6 even without CHCL chunk -> defaults retained.
+    {
+        QByteArray v6NoChcl = buildBaseProject(6U, 3U, 0U);
+        QBuffer buf(&v6NoChcl);
+        State state;
+        const auto res = StateImport::loadVChar64(state, buf);
+        QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.error().detail));
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        QCOMPARE(state.charColors()[0], State::TILE_COLORS_DEFAULT);
+        QVERIFY(!state.hasNonDefaultCharColors());
+    }
+
+    // 3. Valid CHCL + CHMT (count == 0 with export flag & custom addr) + TLTG (count == 0) + TLNM.
+    {
+        QByteArray v6 = buildBaseProject(6U, 3U, StateImport::kV6FlagHasMetadataChunks);
+
+        QByteArray chcl;
+        appendCtm9Le16(chcl, 4U);
+        chcl.append(static_cast<char>(0xF2U)); // masked -> 2
+        chcl.append(static_cast<char>(0x05U));
+        chcl.append(static_cast<char>(0x0EU));
+        chcl.append(static_cast<char>(0x09U));
+        chcl.append(static_cast<char>(0U)); // has_screen_colors = 0
+        appendChunk(v6, "CHCL", chcl);
+
+        QByteArray chmt;
+        chmt.append(static_cast<char>(1U)); // export_enabled = 1
+        appendCtm9Le16(chmt, 0x6200U); // custom address_materials
+        appendCtm9Le16(chmt, 0U); // count == 0 allowed
+        appendChunk(v6, "CHMT", chmt);
+
+        QByteArray tltg;
+        tltg.append(static_cast<char>(1U)); // export_enabled = 1
+        appendCtm9Le16(tltg, 0x6600U); // custom address_tile_tags
+        appendCtm9Le16(tltg, 0U); // count == 0 allowed
+        appendChunk(v6, "TLTG", tltg);
+
+        QByteArray tlnm;
+        appendCtm9Le16(tlnm, 2U);
+        const QByteArray name0("  Hero\x02  ");
+        appendCtm9Le16(tlnm, static_cast<uint16_t>(name0.size()));
+        tlnm.append(name0);
+        appendCtm9Le16(tlnm, 0U);
+        appendChunk(v6, "TLNM", tlnm);
+
+        QBuffer buf(&v6);
+        State state;
+        const auto res = StateImport::loadVChar64(state, buf);
+        QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.error().detail));
+        QCOMPARE(res.value().bytesRead, static_cast<qint64>(v6.size()));
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        QCOMPARE(state.charColors()[0], uint8_t { 2U });
+        QCOMPARE(state.charColors()[1], uint8_t { 5U });
+        QCOMPARE(state.charColors()[2], uint8_t { 14U });
+        QCOMPARE(state.charColors()[3], uint8_t { 9U });
+        QCOMPARE(state.charColors()[4], State::TILE_COLORS_DEFAULT);
+        QVERIFY(state.charMaterials().empty());
+        QVERIFY(state.tileTags().empty());
+        QVERIFY((state.exportProperties().features & State::EXPORT_FEATURE_CHAR_MATERIALS) != 0U);
+        QCOMPARE(state.exportProperties().addresses[6], uint16_t { 0x6200U });
+        QVERIFY((state.exportProperties().features & State::EXPORT_FEATURE_TILE_TAGS) != 0U);
+        QCOMPARE(state.exportProperties().addresses[7], uint16_t { 0x6600U });
+        QCOMPARE(state.getTileName(0), QStringLiteral("Hero"));
+        QVERIFY(state.getTileName(1).isEmpty());
+    }
+
+    // 4. Adversarial malformed/OOB chunks must be rejected leaving seeded State untouched.
+    const auto assertChunkRejected = [&](const char fourcc[4], const QByteArray& badPayload) {
+        QByteArray v6 = buildBaseProject(6U, 3U, StateImport::kV6FlagHasMetadataChunks);
+        appendChunk(v6, fourcc, badPayload);
+        State seeded;
+        QVERIFY(seeded.replaceMap(QSize(3, 3), State::MapBuffer(9U, uint16_t { 4U })));
+        QBuffer buf(&v6);
+        const auto res = StateImport::loadVChar64(seeded, buf);
+        QVERIFY(!res.isOk());
+        QCOMPARE(res.error().code, vchar64::ErrorCode::FileReadFailed);
+        QCOMPARE(seeded.mapSize(), QSize(3, 3));
+        QCOMPARE(seeded.map(), State::MapBuffer(9U, uint16_t { 4U }));
+    };
+
+    // CHCL: count == 0, count > 256, has_screen_colors == 2, truncated screen colors, trailing byte
+    {
+        QByteArray p;
+        appendCtm9Le16(p, 0U);
+        p.append(static_cast<char>(0U));
+        assertChunkRejected("CHCL", p);
+    }
+    {
+        QByteArray p;
+        appendCtm9Le16(p, 257U);
+        p.append(257, static_cast<char>(1U));
+        p.append(static_cast<char>(0U));
+        assertChunkRejected("CHCL", p);
+    }
+    {
+        QByteArray p;
+        appendCtm9Le16(p, 2U);
+        p.append(2, static_cast<char>(1U));
+        p.append(static_cast<char>(2U)); // invalid has_screen_colors
+        assertChunkRejected("CHCL", p);
+    }
+    {
+        QByteArray p;
+        appendCtm9Le16(p, 2U);
+        p.append(2, static_cast<char>(1U));
+        p.append(static_cast<char>(1U));
+        p.append(1, static_cast<char>(0x10U)); // truncated (needs 2)
+        assertChunkRejected("CHCL", p);
+    }
+    {
+        QByteArray p;
+        appendCtm9Le16(p, 2U);
+        p.append(2, static_cast<char>(1U));
+        p.append(static_cast<char>(0U));
+        p.append(static_cast<char>(0xFFU)); // trailing garbage
+        assertChunkRejected("CHCL", p);
+    }
+
+    // CHMT: bad export flag, count > 256, trailing byte
+    {
+        QByteArray p;
+        p.append(static_cast<char>(2U));
+        appendCtm9Le16(p, 0x5400U);
+        appendCtm9Le16(p, 0U);
+        assertChunkRejected("CHMT", p);
+    }
+    {
+        QByteArray p;
+        p.append(static_cast<char>(0U));
+        appendCtm9Le16(p, 0x5400U);
+        appendCtm9Le16(p, 257U);
+        p.append(257, static_cast<char>(1U));
+        assertChunkRejected("CHMT", p);
+    }
+    {
+        QByteArray p;
+        p.append(static_cast<char>(0U));
+        appendCtm9Le16(p, 0x5400U);
+        appendCtm9Le16(p, 1U);
+        p.append(2, static_cast<char>(1U)); // trailing byte
+        assertChunkRejected("CHMT", p);
+    }
+
+    // TLTG: bad export flag, count > num_tiles (4), truncated
+    {
+        QByteArray p;
+        p.append(static_cast<char>(2U));
+        appendCtm9Le16(p, 0x5800U);
+        appendCtm9Le16(p, 0U);
+        assertChunkRejected("TLTG", p);
+    }
+    {
+        QByteArray p;
+        p.append(static_cast<char>(0U));
+        appendCtm9Le16(p, 0x5800U);
+        appendCtm9Le16(p, 5U); // > 4 tiles
+        p.append(5, static_cast<char>(1U));
+        assertChunkRejected("TLTG", p);
+    }
+    {
+        QByteArray p;
+        p.append(static_cast<char>(0U));
+        appendCtm9Le16(p, 0x5800U);
+        appendCtm9Le16(p, 2U);
+        p.append(1, static_cast<char>(1U)); // truncated
+        assertChunkRejected("TLTG", p);
+    }
+
+    // TLNM: count > num_tiles (4), truncated string, trailing byte
+    {
+        QByteArray p;
+        appendCtm9Le16(p, 5U); // > 4 tiles
+        for (int i = 0; i < 5; ++i) {
+            appendCtm9Le16(p, 0U);
+        }
+        assertChunkRejected("TLNM", p);
+    }
+    {
+        QByteArray p;
+        appendCtm9Le16(p, 1U);
+        appendCtm9Le16(p, 10U);
+        p.append("short", 5); // truncated
+        assertChunkRejected("TLNM", p);
+    }
+    {
+        QByteArray p;
+        appendCtm9Le16(p, 1U);
+        appendCtm9Le16(p, 2U);
+        p.append("ok", 2);
+        p.append(static_cast<char>(0x00U)); // trailing byte
+        assertChunkRejected("TLNM", p);
     }
 }
 

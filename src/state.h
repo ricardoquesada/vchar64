@@ -25,11 +25,16 @@ limitations under the License.
  * - **Charset (`_charset`):** `2,048`-byte (`256 x 8`) glyph RAM in Text modes
  *   (`64` active glyphs / `512` bytes in Extended Color Mode), expanding up to
  *   `32,768` bytes (`4,096 x 8` cells) in Bitmap modes.
- * - **Tile & Screen Colors (`_tileColors`, `_tileScreenColors`, `_colorMaps`,
- *   `_screenColorMaps`):** 4-bit `$D800` Color RAM (`256..1,024` entries in Text/ECM,
- *   up to `4,096` in Bitmap; bit 3 gates Text Multicolor decoding while Bitmap
- *   Multicolor uses full 4-bit `0..15`) plus packed `(VmxHi << 4) | VmxLo` Screen
- *   RAM color planes for Bitmap modes.
+ * - **Character, Tile & Screen Colors (`_tileColors`, `_tileScreenColors`,
+ *   `_charColors`, `_charScreenColors`, `_colorMaps`, `_screenColorMaps`):**
+ *   4-bit `$D800` Color RAM (`256..1,024` entries in Text/ECM, up to `4,096` in
+ *   Bitmap; bit 3 gates Text Multicolor decoding while Bitmap Multicolor uses
+ *   full 4-bit `0..15`) plus packed `(VmxHi << 4) | VmxLo` Screen RAM color
+ *   planes for Bitmap modes, selectable globally, per tile, per map cell, or
+ *   per character definition (`FOREGROUND_COLOR_PER_CHAR_DEF`).
+ * - **Character & Tile Metadata (`_charMaterials`, `_tileTags`, `_tileNames`):**
+ *   Lazy per-character 4-bit material/collision IDs (`0..15`), per-tile 8-bit
+ *   tags (`0..255`), and sanitized per-tile ASCII names (`<= 32` chars).
  * - **Maps (`_maps`):** 1..255 shared-dimension (`1..4096 x 1..4096`) 16-bit
  *   tile-index grids.
  *
@@ -93,6 +98,9 @@ class RenameMapCommand;
 class PaintColorMapCommand;
 class OptimizeAssetsCommand;
 class SetFontKerningCommand;
+class SetCharMaterialCommand;
+class SetTileTagCommand;
+class SetTileNameCommand;
 
 namespace vchar64 {
 struct AssetOptimizationOptions;
@@ -147,6 +155,9 @@ class State : public QObject {
     friend class PaintColorMapCommand;
     friend class OptimizeAssetsCommand;
     friend class SetFontKerningCommand;
+    friend class SetCharMaterialCommand;
+    friend class SetTileTagCommand;
+    friend class SetTileNameCommand;
 
 public:
     /** @brief Size in bytes of one 256-glyph C64 character set (`256 * 8 = 2,048`). */
@@ -189,10 +200,16 @@ public:
     static constexpr size_t kMaxTotalMapCells = 64ULL * 1024ULL * 1024ULL;
     /** @brief Maximum depth of `_undoStack` (`128` commands) to bound snapshot memory per document. */
     static constexpr int kDefaultUndoLimit = 128;
+    /** @brief Maximum printable ASCII character length stored for a tile name (`32`). */
+    static constexpr int kMaxTileNameLength = 32;
+    /** @brief Maximum 4-bit character material / collision ID (`15`). */
+    static constexpr uint8_t kMaxCharMaterial = 15U;
 
     using CharsetBuffer = std::vector<uint8_t>; /**< `charCount * 8` bytes (`2,048` in Text/ECM, up to `32,768` in Bitmap modes). */
     using TileColorsBuffer = std::vector<uint8_t>; /**< Per-tile 4-bit `$D800` Color RAM entries (`1,024` in Text/ECM, up to `4,096` in Bitmap modes). */
     using TileScreenColorsBuffer = std::vector<uint8_t>; /**< Per-tile packed VIC-II Screen RAM bytes `(VmxHi << 4) | VmxLo`. */
+    using CharColorsBuffer = std::vector<uint8_t>; /**< Per-character 4-bit `$D800` Color RAM entries (`256` in Text/ECM, up to `4,096` in Bitmap modes). */
+    using CharScreenColorsBuffer = std::vector<uint8_t>; /**< Per-character packed VIC-II Screen RAM bytes `(VmxHi << 4) | VmxLo` (empty in Text/ECM). */
     using MapBuffer = std::vector<uint16_t>; /**< 16-bit tile indices (`0..maxAllowedTiles() - 1`). */
     using ColorMapBuffer = std::vector<uint8_t>; /**< 4-bit C64 `$D800` Color RAM nibbles (`& 0x0FU`). */
     using ScreenColorMapBuffer = std::vector<uint8_t>; /**< Per-map-cell packed VIC-II Screen RAM bytes `(VmxHi << 4) | VmxLo`. */
@@ -208,6 +225,12 @@ public:
     [[nodiscard]] static TileColorsBuffer makeDefaultTileColorsBuffer(int tileCount = kMaxArbitraryTiles);
     /** @brief Creates a `TileScreenColorsBuffer` filled with `kDefaultScreenColor` (clamped to `1..kMaxBitmapTiles`). */
     [[nodiscard]] static TileScreenColorsBuffer makeDefaultTileScreenColorsBuffer(int tileCount = kMaxArbitraryTiles);
+    /** @brief Creates a `CharColorsBuffer` filled with `TILE_COLORS_DEFAULT` (clamped to `1..kMaxBitmapChars`). */
+    [[nodiscard]] static CharColorsBuffer makeDefaultCharColorsBuffer(int charCount = 256);
+    /** @brief Creates a `CharScreenColorsBuffer` filled with `kDefaultScreenColor` (clamped to `1..kMaxBitmapChars`). */
+    [[nodiscard]] static CharScreenColorsBuffer makeDefaultCharScreenColorsBuffer(int charCount = 256);
+    /** @brief Sanitizes a tile name to at most `kMaxTileNameLength` printable ASCII characters (`0x20..0x7E`), trimmed. */
+    [[nodiscard]] static QString sanitizeTileName(const QString& name);
 
     /**
      * @brief VIC-II character and bitmap display mode (`$D011` bits 5..6 / `$D016` bit 4).
@@ -247,11 +270,12 @@ public:
         PEN_BG3 = PEN_BACKGROUND3,
     };
 
-    /** @brief Selects whether `PEN_FOREGROUND` reads a global register, per-tile Color RAM, or per-cell Color RAM. */
+    /** @brief Selects whether `PEN_FOREGROUND` reads a global register, per-tile Color RAM, per-cell Color RAM, or per-character Color RAM. */
     enum ForegroundColorMode {
         FOREGROUND_COLOR_GLOBAL = 0,
         FOREGROUND_COLOR_PER_TILE = 1,
-        FOREGROUND_COLOR_PER_CHAR = 2 /**< One 4-bit C64 `$D800` Color RAM entry per map cell (`_colorMaps`). */
+        FOREGROUND_COLOR_PER_CHAR = 2, /**< One 4-bit C64 `$D800` Color RAM entry per map cell (`_colorMaps`). */
+        FOREGROUND_COLOR_PER_CHAR_DEF = 3, /**< One 4-bit C64 `$D800` Color RAM entry per charset glyph (`_charColors`). */
     };
 
     /** @brief Selects whether tile sub-characters follow arithmetic progression or an explicit `_tileTable`. */
@@ -280,13 +304,15 @@ public:
         EXPORT_FEATURE_TILES = 1 << 6, /**< Export explicit tile-composition lookup table (`-tiles`). */
         EXPORT_FEATURE_SCREEN_COLORS = 1 << 7, /**< Export VIC-II Screen RAM color plane (`-screen-colors`). */
         EXPORT_FEATURE_KERNING = 1 << 8, /**< Export proportional glyph metrics and sparse kerning table (`-kerning`). */
+        EXPORT_FEATURE_CHAR_MATERIALS = 1 << 9, /**< Export 4-bit per-character materials (`-materials`). */
+        EXPORT_FEATURE_TILE_TAGS = 1 << 10, /**< Export 8-bit per-tile tags (`-tile-tags`). */
 
         EXPORT_FEATURE_ALL = (EXPORT_FEATURE_CHARSET | EXPORT_FEATURE_MAP | EXPORT_FEATURE_COLORS),
-        EXPORT_FEATURE_SELECTABLE_MASK = (EXPORT_FEATURE_ALL | EXPORT_FEATURE_CHAR_COLORS | EXPORT_FEATURE_TILES | EXPORT_FEATURE_SCREEN_COLORS | EXPORT_FEATURE_KERNING), /**< User-selectable export sections (`0x01E7`). */
+        EXPORT_FEATURE_SELECTABLE_MASK = (EXPORT_FEATURE_ALL | EXPORT_FEATURE_CHAR_COLORS | EXPORT_FEATURE_TILES | EXPORT_FEATURE_SCREEN_COLORS | EXPORT_FEATURE_KERNING | EXPORT_FEATURE_CHAR_MATERIALS | EXPORT_FEATURE_TILE_TAGS), /**< User-selectable export sections (`0x07E7`). */
         EXPORT_FEATURE_V4_VALID_MASK = (EXPORT_FEATURE_ALL | EXPORT_FEATURE_ECM_FULL_CHARSET), /**< Legacy v4 export-feature mask. */
         EXPORT_FEATURE_V5_VALID_MASK = (EXPORT_FEATURE_V4_VALID_MASK | EXPORT_FEATURE_CURRENT_MAP_ONLY | EXPORT_FEATURE_CHAR_COLORS | EXPORT_FEATURE_TILES), /**< v5 export-feature mask (`0x7F`). */
         EXPORT_FEATURE_V6_VALID_MASK = (EXPORT_FEATURE_V5_VALID_MASK | EXPORT_FEATURE_SCREEN_COLORS), /**< 8-bit v6 header export-feature mask (`0xFF`). */
-        EXPORT_FEATURE_VALID_MASK = (EXPORT_FEATURE_V6_VALID_MASK | EXPORT_FEATURE_KERNING) /**< Alias for latest valid export-feature mask (`0x01FF`). */
+        EXPORT_FEATURE_VALID_MASK = (EXPORT_FEATURE_V6_VALID_MASK | EXPORT_FEATURE_KERNING | EXPORT_FEATURE_CHAR_MATERIALS | EXPORT_FEATURE_TILE_TAGS) /**< Alias for latest valid export-feature mask (`0x07FF`). */
     };
 
     /** @brief Target file encoding for binary and source-code asset exports. */
@@ -339,7 +365,7 @@ public:
      * padding bytes never trigger undefined behavior or spurious undo entries.
      */
     struct ExportProperties {
-        uint16_t addresses[6] { 0x3800U, 0x4000U, 0x4400U, 0x4800U, 0x4C00U, 0x5000U }; // 0: CHARSET, 1: MAP, 2: COLORS, 3: TILES, 4: SCREEN_COLORS, 5: KERNING
+        uint16_t addresses[8] { 0x3800U, 0x4000U, 0x4400U, 0x4800U, 0x4C00U, 0x5000U, 0x5400U, 0x5800U }; // 0: CHARSET, 1: MAP, 2: COLORS, 3: TILES, 4: SCREEN_COLORS, 5: KERNING, 6: CHAR_MATERIALS, 7: TILE_TAGS
         ExportFormat format = EXPORT_FORMAT_RAW;
         uint16_t features = EXPORT_FEATURE_CHARSET;
         MapExportWidth mapWidth = MapExportWidth::kAuto;
@@ -352,6 +378,8 @@ public:
                 && addresses[3] == other.addresses[3]
                 && addresses[4] == other.addresses[4]
                 && addresses[5] == other.addresses[5]
+                && addresses[6] == other.addresses[6]
+                && addresses[7] == other.addresses[7]
                 && format == other.format
                 && features == other.features
                 && mapWidth == other.mapWidth;
@@ -394,16 +422,30 @@ public:
     };
 
     /**
-     * @brief Pre-mutation snapshot of `_charset`, `_tileColors`, and optional `_tileTable`.
+     * @brief Pre-mutation snapshot of `_charset`, `_tileColors`, `_tileScreenColors`,
+     *        `_charColors`, `_charScreenColors`, `_charMaterials`, and optional `_tileTable`.
      *
-     * Used by `PasteCommand` and `CutCommand` to restore exact glyph, color, and
-     * arbitrary composition state atomically on `undo()`.
+     * Used by `PasteCommand` and `CutCommand` to restore exact glyph, color,
+     * character material, and arbitrary composition state atomically on `undo()`.
      */
     struct CharsetColorSnapshot {
         CharsetBuffer charset;
         TileColorsBuffer tileColors;
         TileScreenColorsBuffer tileScreenColors;
+        CharColorsBuffer charColors;
+        CharScreenColorsBuffer charScreenColors;
+        std::vector<uint8_t> charMaterials;
         std::vector<uint16_t> tileTable;
+    };
+
+    /** @brief Per-slot glyph and metadata update applied by `DetachSharedTileCharsCommand`. */
+    struct DetachSlotUpdate {
+        uint16_t physicalChar = 0U;
+        uint16_t logicalChar = 0U;
+        CharGlyph glyph { };
+        uint8_t charColor = TILE_COLORS_DEFAULT;
+        uint8_t charScreenColor = kDefaultScreenColor;
+        uint8_t charMaterial = 0U;
     };
 
     /**
@@ -424,14 +466,20 @@ public:
     /**
      * @brief Atomic pre-/post-optimization snapshot used by `OptimizeAssetsCommand`.
      *
-     * Captures `_charset`, `_tileColors`, `_tileScreenColors`, `_tileProperties`,
-     * `_tileTable`, `_maps`, and cursor indices so optimization and
-     * `undo()`/`redo()` replay deterministically.
+     * Captures `_charset`, `_tileColors`, `_tileScreenColors`, `_charColors`,
+     * `_charScreenColors`, `_charMaterials`, `_tileTags`, `_tileNames`,
+     * `_tileProperties`, `_tileTable`, `_maps`, `_fontKerning`, and cursor indices
+     * so optimization and `undo()`/`redo()` replay deterministically.
      */
     struct AssetOptimizationSnapshot {
         CharsetBuffer charset;
         TileColorsBuffer tileColors;
         TileScreenColorsBuffer tileScreenColors;
+        CharColorsBuffer charColors;
+        CharScreenColorsBuffer charScreenColors;
+        std::vector<uint8_t> charMaterials;
+        std::vector<uint8_t> tileTags;
+        std::vector<QString> tileNames;
         TileProperties tileProperties { };
         std::vector<uint16_t> tileTable;
         std::vector<MapBuffer> maps;
@@ -507,7 +555,7 @@ public:
         return static_cast<size_t>(std::max(kLegacyTileColorsCount, maxTiles()));
     }
 
-    /** @brief Inserts `-charset`, `-map`, `-colors`, `-char-colors`, `-tiles`, `-screen-colors`, or `-kerning` before the file extension when exporting multi-file formats. */
+    /** @brief Inserts `-charset`, `-map`, `-colors`, `-char-colors`, `-tiles`, `-screen-colors`, `-kerning`, `-materials`, or `-tile-tags` before the file extension when exporting multi-file formats. */
     [[nodiscard]] static QString filenameFixSuffix(const QString& filename, ExportFeature suffix);
     /** @brief Inserts `-map` / `-char-colors` / `-screen-colors` (when `mapCount <= 1`) or zero-padded `01`..`255` variants before the file extension. */
     [[nodiscard]] static QString mapFilenameFixSuffix(
@@ -515,6 +563,8 @@ public:
         int mapIndex,
         int mapCount,
         ExportFeature suffix = EXPORT_FEATURE_MAP);
+    /** @brief Strips any trailing VChar64 export feature suffix (including numbered map suffixes such as `-map01`, `-char-colors02`, or `-screen-colors03`) from `baseName`. */
+    [[nodiscard]] static QString stripExportSuffix(QString baseName);
 
     /**
      * @brief Resolves the C64 color index (`0..15`, or `0..7` for Text Multicolor `PEN_FOREGROUND`) for `pen` on `tileIdx`.
@@ -525,9 +575,11 @@ public:
      */
     [[nodiscard]] int getColorForPen(int pen, int tileIdx) const;
     [[nodiscard]] int getColorForPen(int pen) const;
+    [[nodiscard]] int getColorForPenForChar(int pen, int charIndex) const;
     [[nodiscard]] int getGlobalColorForPen(int pen) const noexcept;
     void setColorForPen(int pen, int color, int tileIdx);
     void setColorForPen(int pen, int color);
+    void setColorForPenForChar(int pen, int color, int charIndex);
     [[nodiscard]] int getCurrentColor() const;
 
     void setSelectedPen(int pen);
@@ -599,6 +651,8 @@ public:
     [[nodiscard]] uint8_t getScreenColorForTile(int tileIdx) const noexcept;
     /** @brief Returns the packed Screen RAM color byte `(VmxHi << 4) | VmxLo` for the active `_tileIndex`. */
     [[nodiscard]] uint8_t getScreenColorForTile() const noexcept { return getScreenColorForTile(-1); }
+    /** @brief Returns the packed Screen RAM color byte `(VmxHi << 4) | VmxLo` for `charIndex` (`kDefaultScreenColor` if empty or out of range). */
+    [[nodiscard]] uint8_t getScreenColorForChar(int charIndex) const noexcept;
     /** @brief Returns the packed Screen RAM color byte `(VmxHi << 4) | VmxLo` at `mapCoord` in `mapIndex` (`kDefaultScreenColor` if unavailable). */
     [[nodiscard]] int getScreenColorFromMap(int mapIndex, const QPoint& mapCoord) const;
     /** @brief Returns the packed Screen RAM color byte `(VmxHi << 4) | VmxLo` at `mapCoord` in the active map. */
@@ -618,6 +672,8 @@ public:
      * Always returns `false` in `CHARACTER_MODE_HIRES` and `CHARACTER_MODE_EXTENDED_COLOR`.
      */
     [[nodiscard]] bool shouldBeDisplayedInMulticolor2(int tileIdx) const noexcept;
+    /** @brief Checks whether character `charIndex` decodes as `4x8` 2bpp VIC-II Multicolor. */
+    [[nodiscard]] bool shouldBeDisplayedInMulticolorForChar(int charIndex) const noexcept;
 
     [[nodiscard]] QString getLoadedFilename() const { return _loadedFilename; }
     [[nodiscard]] QString getSavedFilename() const { return _savedFilename; }
@@ -778,6 +834,36 @@ public:
     [[nodiscard]] const TileColorsBuffer& getTileColors() const noexcept { return _tileColors; }
     /** @brief Returns the per-tile packed Screen RAM color table `(VmxHi << 4) | VmxLo`. */
     [[nodiscard]] const TileScreenColorsBuffer& tileScreenColors() const noexcept { return _tileScreenColors; }
+    /** @brief Returns the per-character 4-bit `$D800` Color RAM table. */
+    [[nodiscard]] const CharColorsBuffer& charColors() const noexcept { return _charColors; }
+    /** @brief Returns the per-character packed Screen RAM color table (empty in Text/ECM modes). */
+    [[nodiscard]] const CharScreenColorsBuffer& charScreenColors() const noexcept { return _charScreenColors; }
+    /** @brief Returns `true` when any character color or screen color differs from its default. */
+    [[nodiscard]] bool hasNonDefaultCharColors() const noexcept;
+    /** @brief Returns the lazy per-character 4-bit material table (`0..15`, empty when all zero). */
+    [[nodiscard]] const std::vector<uint8_t>& charMaterials() const noexcept { return _charMaterials; }
+    /** @brief Returns the 4-bit material ID (`0..15`) for `charIndex` (`0` when unset or out of range). */
+    [[nodiscard]] uint8_t getCharMaterial(int charIndex) const noexcept;
+    /** @brief Returns `true` when any character has a non-zero material ID. */
+    [[nodiscard]] bool hasNonDefaultCharMaterials() const noexcept;
+    /** @brief Returns the lazy per-tile 8-bit tag table (`0..255`, empty when all zero). */
+    [[nodiscard]] const std::vector<uint8_t>& tileTags() const noexcept { return _tileTags; }
+    /** @brief Returns the 8-bit tag (`0..255`) for `tileIndex` (`0` when unset or out of range). */
+    [[nodiscard]] uint8_t getTileTag(int tileIndex) const noexcept;
+    /** @brief Returns `true` when any tile has a non-zero tag. */
+    [[nodiscard]] bool hasNonDefaultTileTags() const noexcept;
+    /** @brief Returns the lazy per-tile ASCII name table (`<= 32` chars, empty when all empty). */
+    [[nodiscard]] const std::vector<QString>& tileNames() const noexcept { return _tileNames; }
+    /** @brief Returns the sanitized name for `tileIndex` (empty string when unset or out of range). */
+    [[nodiscard]] QString getTileName(int tileIndex) const;
+    /** @brief Returns `true` when any tile has a non-empty name. */
+    [[nodiscard]] bool hasNonDefaultTileNames() const noexcept;
+    /** @brief Pushes an undoable `SetCharMaterialCommand` updating `charIndex`'s 4-bit material (`0..15`). */
+    void setCharMaterial(int charIndex, uint8_t material);
+    /** @brief Pushes an undoable `SetTileTagCommand` updating `tileIndex`'s 8-bit tag (`0..255`). */
+    void setTileTag(int tileIndex, uint8_t tag);
+    /** @brief Pushes an undoable `SetTileNameCommand` updating `tileIndex`'s sanitized ASCII name (`<= 32` chars). */
+    void setTileName(int tileIndex, const QString& name);
     /** @brief Returns all project per-cell Screen RAM color planes (empty in Text/ECM modes; matches `_maps.size()` in Bitmap modes). */
     [[nodiscard]] const std::vector<ScreenColorMapBuffer>& screenColorMaps() const noexcept { return _screenColorMaps; }
     /** @brief Returns a pointer to the Screen RAM color plane at `mapIndex`, or `nullptr` when `_screenColorMaps` is empty. */
@@ -872,6 +958,21 @@ public:
     /** @brief Copies up to `_tileScreenColors.size()` packed `(VmxHi << 4) | VmxLo` bytes and fills remainder with `kDefaultScreenColor`. */
     void setTileScreenColorsDirect(const uint8_t* data, size_t count) noexcept;
     void setTileScreenColorDirect(int tileIdx, uint8_t screenColor) noexcept;
+    /** @brief Copies up to `_charColors.size()` 4-bit masked bytes and fills remainder with `TILE_COLORS_DEFAULT`. */
+    void setCharColorsDirect(const uint8_t* data, size_t count) noexcept;
+    void setCharColorDirect(int charIndex, uint8_t color) noexcept;
+    /** @brief Copies up to `activeCharCount()` packed `(VmxHi << 4) | VmxLo` bytes into `_charScreenColors`. */
+    void setCharScreenColorsDirect(const uint8_t* data, size_t count) noexcept;
+    void setCharScreenColorDirect(int charIndex, uint8_t screenColor) noexcept;
+    /** @brief Directly sets `_charMaterials` (`& kMaxCharMaterial`), keeping lazy-empty when all zero. */
+    void setCharMaterialsDirect(const uint8_t* data, size_t count);
+    void setCharMaterialDirect(int charIndex, uint8_t material);
+    /** @brief Directly sets `_tileTags`, keeping lazy-empty when all zero. */
+    void setTileTagsDirect(const uint8_t* data, size_t count);
+    void setTileTagDirect(int tileIndex, uint8_t tag);
+    /** @brief Directly sets sanitized `_tileNames`, keeping lazy-empty when all empty. */
+    void setTileNamesDirect(const std::vector<QString>& names);
+    void setTileNameDirect(int tileIndex, const QString& name);
     void setPenColorDirect(int pen, uint8_t color) noexcept;
     /** @brief Directly sets `_characterMode` without pushing an undo command or emitting signals (for importers/tests). */
     void setCharacterModeDirect(CharacterMode mode) noexcept { _characterMode = mode; }
@@ -973,12 +1074,15 @@ public:
     [[nodiscard]] MapRegionPatch captureMapPatch(const QRect& bounds) const;
     /** @brief Writes a previously captured `MapRegionPatch` back into `_currentMap()`. */
     void restoreMapPatch(const MapRegionPatch& patch);
-    /** @brief Restores `_charset`, 4-bit-masked `_tileColors`, optional `_tileTable`, and optional `_tileScreenColors` from a pre-mutation snapshot. */
+    /** @brief Restores `_charset`, 4-bit-masked `_tileColors`, optional `_tileTable`, optional `_tileScreenColors`, and optional per-char colors/materials from a pre-mutation snapshot. */
     void restoreCharsetAndColors(
         const CharsetBuffer& charsetBuf,
         const TileColorsBuffer& tileColorsBuf,
         const std::vector<uint16_t>* tileTable = nullptr,
-        const TileScreenColorsBuffer* tileScreenColors = nullptr);
+        const TileScreenColorsBuffer* tileScreenColors = nullptr,
+        const CharColorsBuffer* charColors = nullptr,
+        const CharScreenColorsBuffer* charScreenColors = nullptr,
+        const std::vector<uint8_t>* charMaterials = nullptr);
 
 signals:
     void fileLoaded();
@@ -1005,6 +1109,14 @@ signals:
     void mapNamesUpdated();
     /** @brief Emitted when `_fontKerning` changes via command, tile edit, optimization, or undo/redo. */
     void fontKerningUpdated();
+    /** @brief Emitted when a character's per-char `$D800` or Screen RAM color changes (`charIndex >= 0` for one char, `-1` for bulk). */
+    void charColorUpdated(int charIndex);
+    /** @brief Emitted when a character's 4-bit material changes (`charIndex >= 0` for one char, `-1` for bulk). */
+    void charMaterialUpdated(int charIndex);
+    /** @brief Emitted when a tile's 8-bit tag changes (`tileIndex >= 0` for one tile, `-1` for bulk). */
+    void tileTagUpdated(int tileIndex);
+    /** @brief Emitted when a tile's name changes (`tileIndex >= 0` for one tile, `-1` for bulk). */
+    void tileNameUpdated(int tileIndex);
 
 public slots:
     /** @brief Selects `charIndex` (`0..activeCharCount() - 1`); updates `_tileIndex` in `Formulaic` mode, or preserves `_tileIndex` in `Arbitrary` mode. */
@@ -1078,7 +1190,9 @@ protected:
         int selectTileIndex = -1,
         uint8_t tileScreenColor = kDefaultScreenColor,
         const vchar64::GlyphSpacingMetric* insertedMetric = nullptr,
-        const vchar64::FontKerningTable* restoreKerning = nullptr);
+        const vchar64::FontKerningTable* restoreKerning = nullptr,
+        uint8_t tileTag = 0U,
+        const QString& tileName = QString());
     void _tileRemove(
         int removeIndex,
         int nextTileIndex,
@@ -1088,12 +1202,14 @@ protected:
     void _applyDetachTileChars(
         int tileIndex,
         const std::vector<uint16_t>& rowChars,
-        const std::vector<std::pair<uint16_t, CharGlyph>>& slotUpdates);
+        const std::vector<DetachSlotUpdate>& slotUpdates);
     void _restoreTileProperties(
         const TileProperties& properties,
         const std::vector<uint16_t>& tileTable,
         const std::vector<MapBuffer>& maps,
-        const vchar64::FontKerningTable* restoreKerning = nullptr);
+        const vchar64::FontKerningTable* restoreKerning = nullptr,
+        const std::vector<uint8_t>* restoreTileTags = nullptr,
+        const std::vector<QString>* restoreTileNames = nullptr);
     /**
      * @brief Atomically restores full document state after undoing a Bitmap/Text mode switch.
      */
@@ -1108,7 +1224,12 @@ protected:
         const std::vector<MapBuffer>& maps,
         int charIndex,
         int tileIndex,
-        const vchar64::FontKerningTable* restoreKerning = nullptr);
+        const vchar64::FontKerningTable* restoreKerning = nullptr,
+        const CharColorsBuffer* charColors = nullptr,
+        const CharScreenColorsBuffer* charScreenColors = nullptr,
+        const std::vector<uint8_t>* charMaterials = nullptr,
+        const std::vector<uint8_t>* tileTags = nullptr,
+        const std::vector<QString>* tileNames = nullptr);
     /**
      * @brief Atomically applies an `AssetOptimizationSnapshot` and emits model/view refresh signals.
      *
@@ -1130,9 +1251,14 @@ protected:
 
     void _tileSetPen(int tileIndex, const QPoint& position, int pen);
     void _applyTilePoints(int tileIndex, const QList<QPoint>& points, int pen);
+    [[nodiscard]] int _resolveLeadCharForTile(int tileIndex) const noexcept;
     void _setCharacterMode(CharacterMode mode);
     void _setForegroundColorMode(ForegroundColorMode mode);
     void _setColorForPen(int pen, int color, int tileIdx);
+    void _setColorForPenForChar(int pen, int color, int charIndex);
+    void _setCharMaterial(int charIndex, uint8_t material);
+    void _setTileTag(int tileIndex, uint8_t tag);
+    void _setTileName(int tileIndex, const QString& name);
     void _setTileProperties(const TileProperties& properties);
     void _setExportProperties(const ExportProperties& properties);
     void _setFontKerning(const vchar64::FontKerningTable& kerning);
@@ -1192,6 +1318,11 @@ protected:
     CharsetBuffer _charset;
     TileColorsBuffer _tileColors;
     TileScreenColorsBuffer _tileScreenColors; // Packed per-tile `(VmxHi << 4) | VmxLo` Screen RAM colors.
+    CharColorsBuffer _charColors; // Per-character 4-bit `$D800` Color RAM entries (`activeCharCount()`).
+    CharScreenColorsBuffer _charScreenColors; // Per-character packed `(VmxHi << 4) | VmxLo` Screen RAM colors (empty in Text/ECM).
+    std::vector<uint8_t> _charMaterials; // Lazy per-character 4-bit material IDs (`0..15`, empty when all zero).
+    std::vector<uint8_t> _tileTags; // Lazy per-tile 8-bit tags (`0..255`, empty when all zero).
+    std::vector<QString> _tileNames; // Lazy per-tile sanitized ASCII names (`<= 32` chars, empty when all empty).
     std::vector<MapBuffer> _maps; // 1..kMaxMaps shared-dimension 16-bit map buffers.
     std::vector<ColorMapBuffer> _colorMaps; // Parallel 4-bit C64 $D800 color planes (`_colorMaps.size() == _maps.size()`).
     std::vector<ScreenColorMapBuffer> _screenColorMaps; // Parallel Screen RAM color planes (empty in Text/ECM; matches `_maps` in Bitmap).

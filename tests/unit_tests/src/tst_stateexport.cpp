@@ -121,6 +121,8 @@ private slots:
     void testSaveVChar64V6MapNamesChunkRoundTripAndUnknownChunkSkip();
     void testBitmapExportsCharset16BitTilesAndScreenColorsRawPrgAsmC();
     void test32x32ArbitraryV6SaveAndTilesExportRawAsmC();
+    void testSaveVChar64V6PerCharDefAndMetadataRoundTripAndV5Compat();
+    void testExportPerCharDefColorsMaterialsTileTagsAndNamedTileComments();
 };
 
 void TestStateExport::initTestCase()
@@ -2204,6 +2206,291 @@ void TestStateExport::test32x32ArbitraryV6SaveAndTilesExportRawAsmC()
         QCOMPARE(static_cast<uint8_t>(rawTextTiles[0]), uint8_t { 0x41U });
         QCOMPARE(static_cast<uint8_t>(rawTextTiles[1023]), uint8_t { 0xFEU });
         QCOMPARE(static_cast<uint8_t>(rawTextTiles[2047]), uint8_t { 0xFFU });
+    }
+}
+
+void TestStateExport::testSaveVChar64V6PerCharDefAndMetadataRoundTripAndV5Compat()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    // 1. Plain Text/ECM project without metadata stays v5 with zeroed reserved[4].
+    {
+        State plainState;
+        plainState.setCharacterModeDirect(State::CHARACTER_MODE_EXTENDED_COLOR);
+        plainState.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+        const QString v5Path = tempDir.filePath(QStringLiteral("plain_ecm_v5.vchar64proj"));
+        const auto saveRes = StateExport::saveVChar64(plainState, v5Path);
+        QVERIFY2(saveRes.isOk(), qPrintable(saveRes.isOk() ? QString() : saveRes.error().detail));
+        const QByteArray raw = readWholeFile(v5Path);
+        QVERIFY(raw.size() >= static_cast<qsizetype>(sizeof(StateImport::VChar64Header) + sizeof(StateImport::VChar64V5ExtHeader)));
+        StateImport::VChar64Header hdr { };
+        std::memcpy(&hdr, raw.constData(), sizeof(hdr));
+        StateImport::VChar64V5ExtHeader ext { };
+        std::memcpy(&ext, raw.constData() + sizeof(hdr), sizeof(ext));
+        QCOMPARE(hdr.version, uint8_t { 5U });
+        QCOMPARE(ext.reserved[4], uint8_t { 0U });
+    }
+
+    // 2. Full v6 Bitmap_MC + PER_CHAR_DEF + CHCL + CHMT + TLTG + TLNM round-trip.
+    {
+        State src;
+        std::vector<uint16_t> tileTable = { 0U, 1U, 2U, 3U, 260U, 261U, 262U, 263U };
+        QVERIFY(src.assignImportedBuffers(
+            State::makeDefaultCharsetBuffer(300),
+            State::makeDefaultTileColorsBuffer(2),
+            QSize(2, 1),
+            { State::MapBuffer { 0U, 1U } },
+            { },
+            State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 2 },
+            tileTable,
+            State::CHARACTER_MODE_BITMAP_MULTICOLOR,
+            State::makeDefaultTileScreenColorsBuffer(2),
+            { State::ScreenColorMapBuffer(2U, State::kDefaultScreenColor) }));
+        src.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        src.setCharColorDirect(0, 2U);
+        src.setCharColorDirect(263, 14U);
+        src.setCharScreenColorDirect(0, 0x73U);
+        src.setCharScreenColorDirect(263, 0xA5U);
+        src.setCharMaterialDirect(0, 3U);
+        src.setCharMaterialDirect(263, 15U);
+        src.setTileTagDirect(0, 0x42U);
+        src.setTileTagDirect(1, 0xFFU);
+        src.setTileNameDirect(0, QStringLiteral("Cactus"));
+        src.setTileNameDirect(1, QStringLiteral("Puddle"));
+
+        State::ExportProperties ep = src.exportProperties();
+        ep.features = static_cast<uint16_t>(
+            State::EXPORT_FEATURE_CHARSET
+            | State::EXPORT_FEATURE_COLORS
+            | State::EXPORT_FEATURE_CHAR_MATERIALS
+            | State::EXPORT_FEATURE_TILE_TAGS);
+        ep.addresses[6] = 0x6400U;
+        ep.addresses[7] = 0x6800U;
+        src.setExportPropertiesDirect(ep);
+
+        const QString v6Path = tempDir.filePath(QStringLiteral("full_meta_v6.vchar64proj"));
+        const auto saveRes = StateExport::saveVChar64(src, v6Path);
+        QVERIFY2(saveRes.isOk(), qPrintable(saveRes.isOk() ? QString() : saveRes.error().detail));
+        const QByteArray raw = readWholeFile(v6Path);
+        QCOMPARE(static_cast<qint64>(raw.size()), saveRes.value());
+
+        State dst;
+        const auto loadRes = StateImport::loadVChar64(dst, v6Path);
+        QVERIFY2(loadRes.isOk(), qPrintable(loadRes.isOk() ? QString() : loadRes.error().detail));
+        QCOMPARE(loadRes.value().bytesRead, static_cast<qint64>(raw.size()));
+        QVERIFY(loadRes.value().warnings.isEmpty());
+        QCOMPARE(dst.characterMode(), State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+        QCOMPARE(dst.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        QCOMPARE(dst.activeCharCount(), 300);
+        QCOMPARE(dst.charColors()[0], uint8_t { 2U });
+        QCOMPARE(dst.charColors()[263], uint8_t { 14U });
+        QCOMPARE(dst.getScreenColorForChar(0), uint8_t { 0x73U });
+        QCOMPARE(dst.getScreenColorForChar(263), uint8_t { 0xA5U });
+        QCOMPARE(dst.getCharMaterial(0), uint8_t { 3U });
+        QCOMPARE(dst.getCharMaterial(263), uint8_t { 15U });
+        QCOMPARE(dst.getTileTag(0), uint8_t { 0x42U });
+        QCOMPARE(dst.getTileTag(1), uint8_t { 0xFFU });
+        QCOMPARE(dst.getTileName(0), QStringLiteral("Cactus"));
+        QCOMPARE(dst.getTileName(1), QStringLiteral("Puddle"));
+        QVERIFY((dst.exportProperties().features & State::EXPORT_FEATURE_CHAR_MATERIALS) != 0U);
+        QVERIFY((dst.exportProperties().features & State::EXPORT_FEATURE_TILE_TAGS) != 0U);
+        QCOMPARE(dst.exportProperties().addresses[6], uint16_t { 0x6400U });
+        QCOMPARE(dst.exportProperties().addresses[7], uint16_t { 0x6800U });
+    }
+
+    // 3. Text project with only CHMT/TLTG export flags & custom addresses (all zero values -> count == 0).
+    {
+        State src;
+        State::ExportProperties ep = src.exportProperties();
+        ep.features = static_cast<uint16_t>(
+            State::EXPORT_FEATURE_CHARSET
+            | State::EXPORT_FEATURE_CHAR_MATERIALS
+            | State::EXPORT_FEATURE_TILE_TAGS);
+        ep.addresses[6] = 0x7000U;
+        ep.addresses[7] = 0x7400U;
+        src.setExportPropertiesDirect(ep);
+
+        const QString v6Path = tempDir.filePath(QStringLiteral("flags_only_v6.vchar64proj"));
+        const auto saveRes = StateExport::saveVChar64(src, v6Path);
+        QVERIFY2(saveRes.isOk(), qPrintable(saveRes.isOk() ? QString() : saveRes.error().detail));
+
+        State dst;
+        const auto loadRes = StateImport::loadVChar64(dst, v6Path);
+        QVERIFY2(loadRes.isOk(), qPrintable(loadRes.isOk() ? QString() : loadRes.error().detail));
+        QVERIFY(dst.charMaterials().empty());
+        QVERIFY(dst.tileTags().empty());
+        QVERIFY((dst.exportProperties().features & State::EXPORT_FEATURE_CHAR_MATERIALS) != 0U);
+        QVERIFY((dst.exportProperties().features & State::EXPORT_FEATURE_TILE_TAGS) != 0U);
+        QCOMPARE(dst.exportProperties().addresses[6], uint16_t { 0x7000U });
+        QCOMPARE(dst.exportProperties().addresses[7], uint16_t { 0x7400U });
+    }
+}
+
+void TestStateExport::testExportPerCharDefColorsMaterialsTileTagsAndNamedTileComments()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    // 1. ECM mode + PER_CHAR_DEF: `-colors` and `-materials` MUST export all 256 bytes
+    //    (preserving ECM banks 1..3 at 64..255), and `-tile-tags` exports maxTiles() bytes
+    //    across RAW, PRG, ASM, and C.
+    {
+        State ecm;
+        std::vector<uint16_t> tileTable = {
+            0x00U,
+            0x41U,
+            0x82U,
+            0xC3U, // tile 0
+            0x01U,
+            0x42U,
+            0x83U,
+            0xC4U, // tile 1
+            0x02U,
+            0x43U,
+            0x84U,
+            0xC5U, // tile 2
+        };
+        QVERIFY(ecm.assignImportedBuffers(
+            State::makeDefaultCharsetBuffer(256),
+            State::makeDefaultTileColorsBuffer(),
+            QSize(3, 1),
+            { State::MapBuffer { 0U, 1U, 2U } },
+            { },
+            State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 3 },
+            tileTable,
+            State::CHARACTER_MODE_EXTENDED_COLOR));
+        ecm.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        ecm.setCharColorDirect(0x00, 3U);
+        ecm.setCharColorDirect(0xC3, 14U); // ECM bank 3!
+        ecm.setCharMaterialDirect(0x00, 2U);
+        ecm.setCharMaterialDirect(0xC3, 11U); // ECM bank 3!
+        ecm.setTileTagDirect(0, 10U);
+        ecm.setTileTagDirect(1, 20U);
+        ecm.setTileTagDirect(2, 250U);
+
+        State::ExportProperties ep = ecm.exportProperties();
+        ep.features = static_cast<uint16_t>(
+            State::EXPORT_FEATURE_COLORS
+            | State::EXPORT_FEATURE_CHAR_MATERIALS
+            | State::EXPORT_FEATURE_TILE_TAGS
+            | State::EXPORT_FEATURE_TILES);
+        ep.addresses[2] = 0x4410U;
+        ep.addresses[6] = 0x5420U;
+        ep.addresses[7] = 0x5830U;
+
+        // Export unnamed RAW & PRG first to compare against named RAW & PRG below.
+        const QString rawUnnamedBase = tempDir.filePath(QStringLiteral("ecm_unnamed.bin"));
+        QVERIFY(ecm.exportRaw(rawUnnamedBase, ep).isOk());
+        const QByteArray rawColors = readWholeFile(tempDir.filePath(QStringLiteral("ecm_unnamed-colors.bin")));
+        const QByteArray rawMaterials = readWholeFile(tempDir.filePath(QStringLiteral("ecm_unnamed-materials.bin")));
+        const QByteArray rawTags = readWholeFile(tempDir.filePath(QStringLiteral("ecm_unnamed-tile-tags.bin")));
+        const QByteArray rawTilesUnnamed = readWholeFile(tempDir.filePath(QStringLiteral("ecm_unnamed-tiles.bin")));
+
+        QCOMPARE(rawColors.size(), 256);
+        QCOMPARE(static_cast<uint8_t>(rawColors[0x00]), uint8_t { 3U });
+        QCOMPARE(static_cast<uint8_t>(rawColors[0xC3]), uint8_t { 14U });
+        QCOMPARE(rawMaterials.size(), 256);
+        QCOMPARE(static_cast<uint8_t>(rawMaterials[0x00]), uint8_t { 2U });
+        QCOMPARE(static_cast<uint8_t>(rawMaterials[0xC3]), uint8_t { 11U });
+        QCOMPARE(rawTags.size(), 3);
+        QCOMPARE(static_cast<uint8_t>(rawTags[0]), uint8_t { 10U });
+        QCOMPARE(static_cast<uint8_t>(rawTags[1]), uint8_t { 20U });
+        QCOMPARE(static_cast<uint8_t>(rawTags[2]), uint8_t { 250U });
+
+        const QString prgUnnamedBase = tempDir.filePath(QStringLiteral("ecm_unnamed.prg"));
+        QVERIFY(ecm.exportPRG(prgUnnamedBase, ep).isOk());
+        const QByteArray prgMaterials = readWholeFile(tempDir.filePath(QStringLiteral("ecm_unnamed-materials.prg")));
+        const QByteArray prgTags = readWholeFile(tempDir.filePath(QStringLiteral("ecm_unnamed-tile-tags.prg")));
+        const QByteArray prgTilesUnnamed = readWholeFile(tempDir.filePath(QStringLiteral("ecm_unnamed-tiles.prg")));
+        QCOMPARE(prgMaterials.size(), 2 + 256);
+        QCOMPARE(qFromLittleEndian<quint16>(reinterpret_cast<const uchar*>(prgMaterials.constData())), quint16 { 0x5420U });
+        QCOMPARE(static_cast<uint8_t>(prgMaterials[2 + 0xC3]), uint8_t { 11U });
+        QCOMPARE(prgTags.size(), 2 + 3);
+        QCOMPARE(qFromLittleEndian<quint16>(reinterpret_cast<const uchar*>(prgTags.constData())), quint16 { 0x5830U });
+        QCOMPARE(static_cast<uint8_t>(prgTags[2 + 2]), uint8_t { 250U });
+
+        // Now add tile names (including adversarial C comment delimiters) and export RAW, PRG, ASM, C.
+        ecm.setTileNameDirect(0, QStringLiteral("Cactus"));
+        ecm.setTileNameDirect(1, QString()); // unnamed tile must not emit a name comment
+        ecm.setTileNameDirect(2, QStringLiteral("Foo*/Bar/*Baz"));
+
+        const QString rawNamedBase = tempDir.filePath(QStringLiteral("ecm_named.bin"));
+        QVERIFY(ecm.exportRaw(rawNamedBase, ep).isOk());
+        QCOMPARE(readWholeFile(tempDir.filePath(QStringLiteral("ecm_named-tiles.bin"))), rawTilesUnnamed);
+
+        const QString prgNamedBase = tempDir.filePath(QStringLiteral("ecm_named.prg"));
+        QVERIFY(ecm.exportPRG(prgNamedBase, ep).isOk());
+        QCOMPARE(readWholeFile(tempDir.filePath(QStringLiteral("ecm_named-tiles.prg"))), prgTilesUnnamed);
+
+        const QString asmBase = tempDir.filePath(QStringLiteral("ecm_named.asm"));
+        QVERIFY(ecm.exportAsm(asmBase, ep).isOk());
+        const QString asmMaterials = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("ecm_named-materials.asm"))));
+        const QString asmTags = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("ecm_named-tile-tags.asm"))));
+        const QString asmTiles = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("ecm_named-tiles.asm"))));
+        QVERIFY(asmMaterials.contains(QStringLiteral("MATERIALS_COUNT = 256")));
+        QVERIFY(asmTags.contains(QStringLiteral("TILE_TAGS_COUNT = 3")));
+        QVERIFY(asmTiles.contains(QStringLiteral("; Tile 0: Cactus\n")));
+        QVERIFY(!asmTiles.contains(QStringLiteral("; Tile 1:")));
+        QVERIFY(asmTiles.contains(QStringLiteral("; Tile 2: Foo*/Bar/*Baz\n")));
+        QVERIFY(asmTiles.contains(QStringLiteral("TILES_COUNT = 12")));
+
+        const QString cBase = tempDir.filePath(QStringLiteral("ecm_named.c"));
+        QVERIFY(ecm.exportC(cBase, ep).isOk());
+        const QString cMaterials = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("ecm_named-materials.c"))));
+        const QString cTags = QString::fromUtf8(readWholeFile(tempDir.filePath(QStringLiteral("ecm_named-tile-tags.c"))));
+        const QString cTilesPath = tempDir.filePath(QStringLiteral("ecm_named-tiles.c"));
+        const QString cTiles = QString::fromUtf8(readWholeFile(cTilesPath));
+        QVERIFY(cMaterials.contains(QStringLiteral("const uint8_t materials[256] = {")));
+        QVERIFY(cTags.contains(QStringLiteral("const uint8_t tile_tags[3] = {")));
+        QVERIFY(cTiles.contains(QStringLiteral("/* Tile 0: Cactus */\n")));
+        QVERIFY(!cTiles.contains(QStringLiteral("/* Tile 1:")));
+        QVERIFY(cTiles.contains(QStringLiteral("/* Tile 2: Foo_Bar_Baz */\n")));
+        QVERIFY(!cTiles.contains(QStringLiteral("Foo*/")));
+
+        if (!QStandardPaths::findExecutable(QStringLiteral("cc")).isEmpty()) {
+            QProcess proc;
+            proc.start(
+                QStringLiteral("cc"),
+                { QStringLiteral("-std=c17"),
+                    QStringLiteral("-Wall"),
+                    QStringLiteral("-Wextra"),
+                    QStringLiteral("-Wpedantic"),
+                    QStringLiteral("-Werror"),
+                    QStringLiteral("-xc"),
+                    QStringLiteral("-fsyntax-only"),
+                    cTilesPath });
+            QVERIFY(proc.waitForFinished(10000));
+            QCOMPARE(proc.exitCode(), 0);
+        }
+    }
+
+    // 2. Bitmap_MC + PER_CHAR_DEF: `-screen-colors` exports activeCharCount() bytes of _charScreenColors.
+    {
+        State bmp;
+        QVERIFY(bmp.assignImportedBuffers(
+            State::makeDefaultCharsetBuffer(300),
+            State::makeDefaultTileColorsBuffer(4),
+            QSize(2, 1),
+            { State::MapBuffer { 0U, 1U } },
+            { },
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 4 },
+            std::vector<uint16_t> { 0U, 1U, 298U, 299U },
+            State::CHARACTER_MODE_BITMAP_MULTICOLOR,
+            State::makeDefaultTileScreenColorsBuffer(4),
+            { State::ScreenColorMapBuffer(2U, State::kDefaultScreenColor) }));
+        bmp.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        bmp.setCharScreenColorDirect(0, 0x24U);
+        bmp.setCharScreenColorDirect(299, 0xD8U);
+
+        State::ExportProperties ep = bmp.exportProperties();
+        ep.features = static_cast<uint16_t>(State::EXPORT_FEATURE_SCREEN_COLORS);
+        const QString bmpBase = tempDir.filePath(QStringLiteral("bmp_perchar.bin"));
+        QVERIFY(bmp.exportRaw(bmpBase, ep).isOk());
+        const QByteArray rawScr = readWholeFile(tempDir.filePath(QStringLiteral("bmp_perchar-screen-colors.bin")));
+        QCOMPARE(rawScr.size(), 300);
+        QCOMPARE(static_cast<uint8_t>(rawScr[0]), uint8_t { 0x24U });
+        QCOMPARE(static_cast<uint8_t>(rawScr[299]), uint8_t { 0xD8U });
     }
 }
 

@@ -46,6 +46,7 @@ limitations under the License.
 #include <QRect>
 #include <QSize>
 #include <QString>
+#include <QStringView>
 #include <QTime>
 #include <QUndoStack>
 #include <QtGlobal>
@@ -72,7 +73,7 @@ struct StartupBanner {
     size_t length;
 };
 
-constexpr std::array<QLatin1String, 7> kFeatureSuffixes = {
+constexpr std::array<QLatin1String, 9> kFeatureSuffixes = {
     QLatin1String("-charset"),
     QLatin1String("-map"),
     QLatin1String("-colors"),
@@ -80,6 +81,8 @@ constexpr std::array<QLatin1String, 7> kFeatureSuffixes = {
     QLatin1String("-tiles"),
     QLatin1String("-screen-colors"),
     QLatin1String("-kerning"),
+    QLatin1String("-materials"),
+    QLatin1String("-tile-tags"),
 };
 
 constexpr std::array<uint8_t, 8> kMulticolorMasks = {
@@ -300,31 +303,7 @@ constexpr std::array<StartupBanner, 2> kStartupBanners = { {
     const QFileInfo info(filename);
     const QString extension = info.suffix();
     const QString directory_path = info.path();
-    QString base_name = info.completeBaseName();
-
-    // Strip longest/numbered suffixes first ("-screen-colors\d*", "-char-colors\d*"
-    // before "-colors", "-tiles", and "-map\d*") so "level-char-colors.bin" or
-    // "level-screen-colors.bin" never leaves a dangling stem, while preserving
-    // non-map trailing digits and user "-char" stems.
-    qsizetype stem_end = base_name.size();
-    while (stem_end > 0 && base_name.at(stem_end - 1).isDigit()) {
-        --stem_end;
-    }
-    if (base_name.first(stem_end).endsWith(kFeatureSuffixes[5])) {
-        base_name.truncate(stem_end - static_cast<qsizetype>(kFeatureSuffixes[5].size()));
-    } else if (base_name.first(stem_end).endsWith(kFeatureSuffixes[3])) {
-        base_name.truncate(stem_end - static_cast<qsizetype>(kFeatureSuffixes[3].size()));
-    } else if (base_name.first(stem_end).endsWith(kFeatureSuffixes[1])) {
-        base_name.truncate(stem_end - static_cast<qsizetype>(kFeatureSuffixes[1].size()));
-    } else if (base_name.endsWith(kFeatureSuffixes[0])) {
-        base_name.chop(static_cast<qsizetype>(kFeatureSuffixes[0].size()));
-    } else if (base_name.endsWith(kFeatureSuffixes[2])) {
-        base_name.chop(static_cast<qsizetype>(kFeatureSuffixes[2].size()));
-    } else if (base_name.endsWith(kFeatureSuffixes[4])) {
-        base_name.chop(static_cast<qsizetype>(kFeatureSuffixes[4].size()));
-    } else if (base_name.endsWith(kFeatureSuffixes[6])) {
-        base_name.chop(static_cast<qsizetype>(kFeatureSuffixes[6].size()));
-    }
+    QString base_name = State::stripExportSuffix(info.completeBaseName());
 
     if (suffix == State::EXPORT_FEATURE_CHARSET) {
         base_name.append(kFeatureSuffixes[0]);
@@ -347,6 +326,10 @@ constexpr std::array<StartupBanner, 2> kStartupBanners = { {
         base_name.append(kFeatureSuffixes[4]);
     } else if (suffix == State::EXPORT_FEATURE_KERNING) {
         base_name.append(kFeatureSuffixes[6]);
+    } else if (suffix == State::EXPORT_FEATURE_CHAR_MATERIALS) {
+        base_name.append(kFeatureSuffixes[7]);
+    } else if (suffix == State::EXPORT_FEATURE_TILE_TAGS) {
+        base_name.append(kFeatureSuffixes[8]);
     } else {
         base_name.append(kFeatureSuffixes[2]);
     }
@@ -497,12 +480,29 @@ template <typename Save8Fn, typename Save16Fn>
     }
 
     if ((properties.features & State::EXPORT_FEATURE_COLORS) != 0U) {
-        const vchar64::Result<void> status = ToVoidResult(save_8_fn(
-            State::filenameFixSuffix(filename, State::EXPORT_FEATURE_COLORS),
-            state.tileColors().data(),
-            state.exportTileColorsByteCount(),
-            QStringLiteral("colors"),
-            properties.addresses[2]));
+        vchar64::Result<void> status = vchar64::Result<void>::ok();
+        if (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
+            const size_t char_color_count = static_cast<size_t>(state.activeCharCount());
+            const State::CharColorsBuffer& char_colors = state.charColors();
+            std::vector<uint8_t> char_color_bytes(char_color_count, State::TILE_COLORS_DEFAULT);
+            const size_t copy_count = std::min(char_color_count, char_colors.size());
+            for (size_t i = 0U; i < copy_count; ++i) {
+                char_color_bytes[i] = static_cast<uint8_t>(char_colors[i] & 0x0FU);
+            }
+            status = ToVoidResult(save_8_fn(
+                State::filenameFixSuffix(filename, State::EXPORT_FEATURE_COLORS),
+                char_color_bytes.data(),
+                char_color_bytes.size(),
+                QStringLiteral("colors"),
+                properties.addresses[2]));
+        } else {
+            status = ToVoidResult(save_8_fn(
+                State::filenameFixSuffix(filename, State::EXPORT_FEATURE_COLORS),
+                state.tileColors().data(),
+                state.exportTileColorsByteCount(),
+                QStringLiteral("colors"),
+                properties.addresses[2]));
+        }
         if (!status.isOk()) {
             return status;
         }
@@ -552,25 +552,68 @@ template <typename Save8Fn, typename Save16Fn>
             }
         }
 
+        const State::TileProperties tile_props = state.tileProperties();
+        const size_t tile_area = static_cast<size_t>(std::max(1, tile_props.size.width()))
+            * static_cast<size_t>(std::max(1, tile_props.size.height()));
+        const QString tiles_filename = State::filenameFixSuffix(filename, State::EXPORT_FEATURE_TILES);
+        const bool emit_named_comments = state.hasNonDefaultTileNames()
+            && (format == State::EXPORT_FORMAT_ASM || format == State::EXPORT_FORMAT_C);
+
         vchar64::Result<void> status = vchar64::Result<void>::ok();
         if (use_16bit_tiles) {
-            status = ToVoidResult(save_16_fn(
-                State::filenameFixSuffix(filename, State::EXPORT_FEATURE_TILES),
-                tiles_words.data(),
-                tiles_words.size(),
-                QStringLiteral("tiles"),
-                properties.addresses[3]));
+            if (emit_named_comments && format == State::EXPORT_FORMAT_ASM) {
+                status = ToVoidResult(StateExport::saveTilesAsm16(
+                    tiles_filename,
+                    tiles_words.data(),
+                    tiles_words.size(),
+                    tile_area,
+                    state.tileNames(),
+                    QStringLiteral("tiles")));
+            } else if (emit_named_comments && format == State::EXPORT_FORMAT_C) {
+                status = ToVoidResult(StateExport::saveTilesC16(
+                    tiles_filename,
+                    tiles_words.data(),
+                    tiles_words.size(),
+                    tile_area,
+                    state.tileNames(),
+                    QStringLiteral("tiles")));
+            } else {
+                status = ToVoidResult(save_16_fn(
+                    tiles_filename,
+                    tiles_words.data(),
+                    tiles_words.size(),
+                    QStringLiteral("tiles"),
+                    properties.addresses[3]));
+            }
         } else {
             std::vector<uint8_t> tiles_bytes(tiles_words.size(), 0U);
             for (size_t i = 0U; i < tiles_words.size(); ++i) {
                 tiles_bytes[i] = static_cast<uint8_t>(tiles_words[i] & 0xFFU);
             }
-            status = ToVoidResult(save_8_fn(
-                State::filenameFixSuffix(filename, State::EXPORT_FEATURE_TILES),
-                tiles_bytes.data(),
-                tiles_bytes.size(),
-                QStringLiteral("tiles"),
-                properties.addresses[3]));
+            if (emit_named_comments && format == State::EXPORT_FORMAT_ASM) {
+                status = ToVoidResult(StateExport::saveTilesAsm(
+                    tiles_filename,
+                    tiles_bytes.data(),
+                    tiles_bytes.size(),
+                    tile_area,
+                    state.tileNames(),
+                    QStringLiteral("tiles")));
+            } else if (emit_named_comments && format == State::EXPORT_FORMAT_C) {
+                status = ToVoidResult(StateExport::saveTilesC(
+                    tiles_filename,
+                    tiles_bytes.data(),
+                    tiles_bytes.size(),
+                    tile_area,
+                    state.tileNames(),
+                    QStringLiteral("tiles")));
+            } else {
+                status = ToVoidResult(save_8_fn(
+                    tiles_filename,
+                    tiles_bytes.data(),
+                    tiles_bytes.size(),
+                    QStringLiteral("tiles"),
+                    properties.addresses[3]));
+            }
         }
         if (!status.isOk()) {
             return status;
@@ -595,6 +638,18 @@ template <typename Save8Fn, typename Save16Fn>
                     save_8_fn,
                     save_16_fn);
             }
+        } else if (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
+            const State::CharScreenColorsBuffer& char_screen_colors = state.charScreenColors();
+            const size_t screen_colors_count = static_cast<size_t>(state.activeCharCount());
+            std::vector<uint8_t> screen_colors_bytes(screen_colors_count, State::kDefaultScreenColor);
+            const size_t copy_count = std::min(screen_colors_count, char_screen_colors.size());
+            std::copy_n(char_screen_colors.begin(), copy_count, screen_colors_bytes.begin());
+            status = ToVoidResult(save_8_fn(
+                State::filenameFixSuffix(filename, State::EXPORT_FEATURE_SCREEN_COLORS),
+                screen_colors_bytes.data(),
+                screen_colors_bytes.size(),
+                QStringLiteral("screen_colors"),
+                properties.addresses[4]));
         } else {
             const State::TileScreenColorsBuffer& tile_screen_colors = state.tileScreenColors();
             const size_t screen_colors_count = state.exportTileColorsByteCount();
@@ -608,6 +663,41 @@ template <typename Save8Fn, typename Save16Fn>
                 QStringLiteral("screen_colors"),
                 properties.addresses[4]));
         }
+        if (!status.isOk()) {
+            return status;
+        }
+    }
+
+    if ((properties.features & State::EXPORT_FEATURE_CHAR_MATERIALS) != 0U) {
+        const size_t char_count = static_cast<size_t>(state.activeCharCount());
+        std::vector<uint8_t> materials_bytes(char_count, 0U);
+        for (size_t i = 0U; i < char_count; ++i) {
+            materials_bytes[i] = static_cast<uint8_t>(
+                state.getCharMaterial(static_cast<int>(i)) & State::kMaxCharMaterial);
+        }
+        const vchar64::Result<void> status = ToVoidResult(save_8_fn(
+            State::filenameFixSuffix(filename, State::EXPORT_FEATURE_CHAR_MATERIALS),
+            materials_bytes.data(),
+            materials_bytes.size(),
+            QStringLiteral("materials"),
+            properties.addresses[6]));
+        if (!status.isOk()) {
+            return status;
+        }
+    }
+
+    if ((properties.features & State::EXPORT_FEATURE_TILE_TAGS) != 0U) {
+        const size_t tile_count = static_cast<size_t>(state.maxTiles());
+        std::vector<uint8_t> tags_bytes(tile_count, 0U);
+        for (size_t i = 0U; i < tile_count; ++i) {
+            tags_bytes[i] = state.getTileTag(static_cast<int>(i));
+        }
+        const vchar64::Result<void> status = ToVoidResult(save_8_fn(
+            State::filenameFixSuffix(filename, State::EXPORT_FEATURE_TILE_TAGS),
+            tags_bytes.data(),
+            tags_bytes.size(),
+            QStringLiteral("tile_tags"),
+            properties.addresses[7]));
         if (!status.isOk()) {
             return status;
         }
@@ -708,7 +798,6 @@ bool WriteTilePixelPen(
     int tile_index,
     const QPoint& position,
     int pen,
-    bool is_multicolor,
     bool is_ecm) noexcept
 {
     const int px_x = position.x();
@@ -726,6 +815,7 @@ bool WriteTilePixelPen(
         return false;
     }
 
+    const bool is_multicolor = state.shouldBeDisplayedInMulticolorForChar(char_index);
     const int physical_char = is_ecm
         ? static_cast<int>(static_cast<unsigned int>(char_index) & 0x3FU)
         : char_index;
@@ -824,10 +914,36 @@ State::TileScreenColorsBuffer State::makeDefaultTileScreenColorsBuffer(int tile_
     return TileScreenColorsBuffer(static_cast<size_t>(clamped), kDefaultScreenColor);
 }
 
+State::CharColorsBuffer State::makeDefaultCharColorsBuffer(int char_count)
+{
+    const int clamped = std::clamp(char_count, 1, kMaxBitmapChars);
+    return CharColorsBuffer(static_cast<size_t>(clamped), TILE_COLORS_DEFAULT);
+}
+
+State::CharScreenColorsBuffer State::makeDefaultCharScreenColorsBuffer(int char_count)
+{
+    const int clamped = std::clamp(char_count, 1, kMaxBitmapChars);
+    return CharScreenColorsBuffer(static_cast<size_t>(clamped), kDefaultScreenColor);
+}
+
+QString State::sanitizeTileName(const QString& name)
+{
+    QString filtered;
+    filtered.reserve(std::min<qsizetype>(name.size(), kMaxTileNameLength));
+    for (const QChar ch : name) {
+        const char16_t code = ch.unicode();
+        if (code >= 0x20U && code <= 0x7EU) {
+            filtered.append(ch);
+        }
+    }
+    return filtered.trimmed().left(kMaxTileNameLength);
+}
+
 State::State(const QString& filename, const QSize& map_size)
     : _charset(makeDefaultCharsetBuffer())
     , _tileColors(makeDefaultTileColorsBuffer())
     , _tileScreenColors(makeDefaultTileScreenColorsBuffer())
+    , _charColors(makeDefaultCharColorsBuffer())
     , _mapSize(
           std::clamp(map_size.width(), 1, kMaxMapDim),
           std::clamp(map_size.height(), 1, kMaxMapDim))
@@ -877,6 +993,11 @@ void State::copyState(const State& other)
     _charset = other._charset;
     _tileColors = other._tileColors;
     _tileScreenColors = other._tileScreenColors;
+    _charColors = other._charColors;
+    _charScreenColors = other._charScreenColors;
+    _charMaterials = other._charMaterials;
+    _tileTags = other._tileTags;
+    _tileNames = other._tileNames;
     _tileTable = other._tileTable;
     // Bump revision rather than copying so caches bound to this State* re-index.
     ++_tileTableRevision;
@@ -938,6 +1059,11 @@ void State::reset()
     _charset = makeDefaultCharsetBuffer();
     _tileColors = makeDefaultTileColorsBuffer();
     _tileScreenColors = makeDefaultTileScreenColorsBuffer();
+    _charColors = makeDefaultCharColorsBuffer();
+    _charScreenColors.clear();
+    _charMaterials.clear();
+    _tileTags.clear();
+    _tileNames.clear();
     _screenColorMaps.clear();
     const size_t cell_count = static_cast<size_t>(_mapSize.width())
         * static_cast<size_t>(_mapSize.height());
@@ -1191,6 +1317,40 @@ QString State::mapFilenameFixSuffix(
     return BuildSuffixedFilename(filename, suffix, safe_index, map_count);
 }
 
+QString State::stripExportSuffix(QString base_name)
+{
+    // Strip longest/numbered suffixes first ("-screen-colors\d*", "-char-colors\d*"
+    // before "-colors", "-tiles", and "-map\d*") so "level-char-colors.bin" or
+    // "level-screen-colors.bin" never leaves a dangling stem, while preserving
+    // non-map trailing digits and user "-char" stems.
+    qsizetype stem_end = base_name.size();
+    while (stem_end > 0 && base_name.at(stem_end - 1).isDigit()) {
+        --stem_end;
+    }
+
+    const QStringView prefix = QStringView(base_name).first(stem_end);
+    if (prefix.endsWith(kFeatureSuffixes[5])) {
+        base_name.truncate(stem_end - static_cast<qsizetype>(kFeatureSuffixes[5].size()));
+    } else if (prefix.endsWith(kFeatureSuffixes[3])) {
+        base_name.truncate(stem_end - static_cast<qsizetype>(kFeatureSuffixes[3].size()));
+    } else if (prefix.endsWith(kFeatureSuffixes[1])) {
+        base_name.truncate(stem_end - static_cast<qsizetype>(kFeatureSuffixes[1].size()));
+    } else if (base_name.endsWith(kFeatureSuffixes[0])) {
+        base_name.chop(static_cast<qsizetype>(kFeatureSuffixes[0].size()));
+    } else if (base_name.endsWith(kFeatureSuffixes[2])) {
+        base_name.chop(static_cast<qsizetype>(kFeatureSuffixes[2].size()));
+    } else if (base_name.endsWith(kFeatureSuffixes[4])) {
+        base_name.chop(static_cast<qsizetype>(kFeatureSuffixes[4].size()));
+    } else if (base_name.endsWith(kFeatureSuffixes[6])) {
+        base_name.chop(static_cast<qsizetype>(kFeatureSuffixes[6].size()));
+    } else if (base_name.endsWith(kFeatureSuffixes[7])) {
+        base_name.chop(static_cast<qsizetype>(kFeatureSuffixes[7].size()));
+    } else if (base_name.endsWith(kFeatureSuffixes[8])) {
+        base_name.chop(static_cast<qsizetype>(kFeatureSuffixes[8].size()));
+    }
+    return base_name;
+}
+
 int State::getColorForPen(int pen, int tile_index) const
 {
     if (pen < 0 || pen >= PEN_MAX) {
@@ -1215,12 +1375,48 @@ int State::getColorForPen(int pen, int tile_index) const
         }
     }
 
+    if (_foregroundColorMode == FOREGROUND_COLOR_PER_CHAR_DEF) {
+        return getColorForPenForChar(pen, _resolveLeadCharForTile(tile_index));
+    }
+
     return static_cast<int>(_penColors[static_cast<size_t>(pen)] & 0x0FU);
 }
 
 int State::getColorForPen(int pen) const
 {
     return getColorForPen(pen, -1);
+}
+
+int State::getColorForPenForChar(int pen, int char_index) const
+{
+    if (pen < 0 || pen >= PEN_MAX) {
+        return 0;
+    }
+
+    if (_foregroundColorMode == FOREGROUND_COLOR_PER_CHAR_DEF) {
+        if (isBitmapMode()) {
+            if (pen == PEN_MULTICOLOR1) {
+                return static_cast<int>((getScreenColorForChar(char_index) >> 4U) & 0x0FU);
+            }
+            if (pen == PEN_MULTICOLOR2) {
+                return static_cast<int>(getScreenColorForChar(char_index) & 0x0FU);
+            }
+        }
+        if (pen == PEN_FOREGROUND && !_charColors.empty()) {
+            const int color_count = static_cast<int>(_charColors.size());
+            const int resolved_index = (char_index >= 0 && char_index < color_count)
+                ? char_index
+                : std::clamp(_charIndex, 0, color_count - 1);
+            return static_cast<int>(_charColors[static_cast<size_t>(resolved_index)] & 0x0FU);
+        }
+    } else if (_foregroundColorMode == FOREGROUND_COLOR_PER_TILE) {
+        const int resolved_char = (char_index >= 0 && char_index < activeCharCount())
+            ? char_index
+            : std::clamp(_charIndex, 0, activeCharCount() - 1);
+        return getColorForPen(pen, getTileIndexFromCharIndex(resolved_char));
+    }
+
+    return static_cast<int>(_penColors[static_cast<size_t>(pen)] & 0x0FU);
 }
 
 int State::getGlobalColorForPen(int pen) const noexcept
@@ -1236,6 +1432,12 @@ void State::setColorForPen(int pen, int color, int tile_index)
     if (pen < 0 || pen >= PEN_MAX) {
         return;
     }
+    if (_foregroundColorMode == FOREGROUND_COLOR_PER_CHAR_DEF
+        && (pen == PEN_FOREGROUND
+            || (isBitmapMode() && (pen == PEN_MULTICOLOR1 || pen == PEN_MULTICOLOR2)))) {
+        setColorForPenForChar(pen, color, _resolveLeadCharForTile(tile_index));
+        return;
+    }
     const int masked_color = static_cast<int>(static_cast<unsigned int>(color) & 0x0FU);
     if (getColorForPen(pen, tile_index) == masked_color) {
         return;
@@ -1248,8 +1450,27 @@ void State::setColorForPen(int pen, int color)
     setColorForPen(pen, color, -1);
 }
 
+void State::setColorForPenForChar(int pen, int color, int char_index)
+{
+    if (pen < 0 || pen >= PEN_MAX) {
+        return;
+    }
+    const int masked_color = static_cast<int>(static_cast<unsigned int>(color) & 0x0FU);
+    const int char_limit = activeCharCount();
+    const int resolved_char = (char_index >= 0 && char_index < char_limit)
+        ? char_index
+        : std::clamp(_charIndex, 0, char_limit - 1);
+    if (getColorForPenForChar(pen, resolved_char) == masked_color) {
+        return;
+    }
+    _undoStack->push(new SetColorCommand(this, masked_color, pen, resolved_char, nullptr, true));
+}
+
 int State::getCurrentColor() const
 {
+    if (_foregroundColorMode == FOREGROUND_COLOR_PER_CHAR_DEF) {
+        return getColorForPenForChar(_selectedPen, _charIndex);
+    }
     return getColorForPen(_selectedPen, _tileIndex);
 }
 
@@ -1322,6 +1543,18 @@ uint8_t State::getScreenColorForTile(int tile_index) const noexcept
     return _tileScreenColors[static_cast<size_t>(resolved_index)];
 }
 
+uint8_t State::getScreenColorForChar(int char_index) const noexcept
+{
+    if (_charScreenColors.empty()) {
+        return kDefaultScreenColor;
+    }
+    const int color_count = static_cast<int>(_charScreenColors.size());
+    const int resolved_index = (char_index >= 0 && char_index < color_count)
+        ? char_index
+        : std::clamp(_charIndex, 0, color_count - 1);
+    return _charScreenColors[static_cast<size_t>(resolved_index)];
+}
+
 int State::getScreenColorFromMap(int map_index, const QPoint& map_coord) const
 {
     if (map_index < 0 || map_index >= static_cast<int>(_screenColorMaps.size()) || !isValidMapCoord(map_coord)) {
@@ -1362,6 +1595,9 @@ bool State::shouldBeDisplayedInMulticolor2(int tile_index) const noexcept
     if (_characterMode != CHARACTER_MODE_MULTICOLOR) {
         return false;
     }
+    if (_foregroundColorMode == FOREGROUND_COLOR_PER_CHAR_DEF) {
+        return shouldBeDisplayedInMulticolorForChar(_resolveLeadCharForTile(tile_index));
+    }
     if (_foregroundColorMode != FOREGROUND_COLOR_PER_TILE) {
         return (_penColors[PEN_FOREGROUND] & 0x0FU) >= 8U;
     }
@@ -1373,6 +1609,33 @@ bool State::shouldBeDisplayedInMulticolor2(int tile_index) const noexcept
         ? tile_index
         : std::clamp(_tileIndex, 0, color_count - 1);
     return (_tileColors[static_cast<size_t>(resolved_index)] & 0x0FU) >= 8U;
+}
+
+bool State::shouldBeDisplayedInMulticolorForChar(int char_index) const noexcept
+{
+    if (_characterMode == CHARACTER_MODE_BITMAP_MULTICOLOR) {
+        return true;
+    }
+    if (_characterMode != CHARACTER_MODE_MULTICOLOR) {
+        return false;
+    }
+    if (_foregroundColorMode == FOREGROUND_COLOR_PER_CHAR_DEF) {
+        if (_charColors.empty()) {
+            return false;
+        }
+        const int color_count = static_cast<int>(_charColors.size());
+        const int resolved_index = (char_index >= 0 && char_index < color_count)
+            ? char_index
+            : std::clamp(_charIndex, 0, color_count - 1);
+        return (_charColors[static_cast<size_t>(resolved_index)] & 0x0FU) >= 8U;
+    }
+    if (_foregroundColorMode == FOREGROUND_COLOR_PER_TILE) {
+        const int resolved_char = (char_index >= 0 && char_index < activeCharCount())
+            ? char_index
+            : std::clamp(_charIndex, 0, activeCharCount() - 1);
+        return shouldBeDisplayedInMulticolor2(getTileIndexFromCharIndex(resolved_char));
+    }
+    return (_penColors[PEN_FOREGROUND] & 0x0FU) >= 8U;
 }
 
 void State::setTileProperties(const TileProperties& properties)
@@ -2125,6 +2388,103 @@ bool State::hasCustomMapNames() const noexcept
     });
 }
 
+bool State::hasNonDefaultCharColors() const noexcept
+{
+    const size_t char_limit = std::min(static_cast<size_t>(activeCharCount()), _charColors.size());
+    for (size_t i = 0U; i < char_limit; ++i) {
+        if ((_charColors[i] & 0x0FU) != TILE_COLORS_DEFAULT) {
+            return true;
+        }
+    }
+    const size_t screen_limit = std::min(static_cast<size_t>(activeCharCount()), _charScreenColors.size());
+    for (size_t i = 0U; i < screen_limit; ++i) {
+        if (_charScreenColors[i] != kDefaultScreenColor) {
+            return true;
+        }
+    }
+    return false;
+}
+
+uint8_t State::getCharMaterial(int char_index) const noexcept
+{
+    if (char_index < 0 || static_cast<size_t>(char_index) >= _charMaterials.size()) {
+        return 0U;
+    }
+    return static_cast<uint8_t>(_charMaterials[static_cast<size_t>(char_index)] & kMaxCharMaterial);
+}
+
+bool State::hasNonDefaultCharMaterials() const noexcept
+{
+    return std::any_of(_charMaterials.begin(), _charMaterials.end(), [](uint8_t mat) {
+        return (mat & kMaxCharMaterial) != 0U;
+    });
+}
+
+uint8_t State::getTileTag(int tile_index) const noexcept
+{
+    if (tile_index < 0 || static_cast<size_t>(tile_index) >= _tileTags.size()) {
+        return 0U;
+    }
+    return _tileTags[static_cast<size_t>(tile_index)];
+}
+
+bool State::hasNonDefaultTileTags() const noexcept
+{
+    return std::any_of(_tileTags.begin(), _tileTags.end(), [](uint8_t tag) {
+        return tag != 0U;
+    });
+}
+
+QString State::getTileName(int tile_index) const
+{
+    if (tile_index < 0 || static_cast<size_t>(tile_index) >= _tileNames.size()) {
+        return QString();
+    }
+    return _tileNames[static_cast<size_t>(tile_index)];
+}
+
+bool State::hasNonDefaultTileNames() const noexcept
+{
+    return std::any_of(_tileNames.begin(), _tileNames.end(), [](const QString& name) {
+        return !name.isEmpty();
+    });
+}
+
+void State::setCharMaterial(int char_index, uint8_t material)
+{
+    if (char_index < 0 || char_index >= activeCharCount()) {
+        return;
+    }
+    const uint8_t masked = static_cast<uint8_t>(material & kMaxCharMaterial);
+    if (getCharMaterial(char_index) == masked) {
+        return;
+    }
+    _undoStack->push(new SetCharMaterialCommand(this, char_index, masked));
+}
+
+void State::setTileTag(int tile_index, uint8_t tag)
+{
+    if (!isValidTileIndex(tile_index)) {
+        return;
+    }
+    if (getTileTag(tile_index) == tag) {
+        return;
+    }
+    _undoStack->push(new SetTileTagCommand(this, tile_index, tag));
+}
+
+void State::setTileName(int tile_index, const QString& name)
+{
+    if (!isValidTileIndex(tile_index)) {
+        return;
+    }
+    const QString sanitized = sanitizeTileName(name);
+    if (getTileName(tile_index) == sanitized) {
+        return;
+    }
+    _undoStack->push(new SetTileNameCommand(this, tile_index, sanitized));
+}
+
 void State::setMapNameDirect(int map_index, const QString& name)
 {
     if (map_index < 0 || map_index >= getMapCount()) {
@@ -2294,6 +2654,15 @@ bool State::assignImportedBuffers(
     _charset = std::move(normalized_charset);
     _tileColors = std::move(normalized_tile_colors);
     _tileScreenColors = std::move(normalized_screen_colors);
+    _charColors = makeDefaultCharColorsBuffer(normalized_char_count);
+    if (target_is_bitmap) {
+        _charScreenColors = makeDefaultCharScreenColorsBuffer(normalized_char_count);
+    } else {
+        _charScreenColors.clear();
+    }
+    _charMaterials.clear();
+    _tileTags.clear();
+    _tileNames.clear();
     _tileProperties = tile_properties;
     _tileTable = std::move(tile_table);
     ++_tileTableRevision;
@@ -2410,6 +2779,182 @@ void State::setTileScreenColorDirect(int tile_index, uint8_t screen_color) noexc
     }
 }
 
+void State::setCharColorsDirect(const uint8_t* data, size_t count) noexcept
+{
+    const size_t target_size = static_cast<size_t>(activeCharCount());
+    _charColors.assign(target_size, TILE_COLORS_DEFAULT);
+    if (data == nullptr || count == 0U) {
+        return;
+    }
+    const size_t entries_to_copy = std::min(count, _charColors.size());
+    for (size_t i = 0U; i < entries_to_copy; ++i) {
+        _charColors[i] = static_cast<uint8_t>(data[i] & 0x0FU);
+    }
+}
+
+void State::setCharColorDirect(int char_index, uint8_t color) noexcept
+{
+    const int char_limit = activeCharCount();
+    if (char_index < 0 || char_index >= char_limit) {
+        return;
+    }
+    if (static_cast<int>(_charColors.size()) < char_limit) {
+        _charColors.resize(static_cast<size_t>(char_limit), TILE_COLORS_DEFAULT);
+    }
+    _charColors[static_cast<size_t>(char_index)] = static_cast<uint8_t>(color & 0x0FU);
+}
+
+void State::setCharScreenColorsDirect(const uint8_t* data, size_t count) noexcept
+{
+    const size_t target_size = static_cast<size_t>(activeCharCount());
+    if (data == nullptr || count == 0U) {
+        if (isBitmapMode()) {
+            _charScreenColors.assign(target_size, kDefaultScreenColor);
+        } else {
+            _charScreenColors.clear();
+        }
+        return;
+    }
+    _charScreenColors.assign(target_size, kDefaultScreenColor);
+    const size_t entries_to_copy = std::min(count, _charScreenColors.size());
+    std::copy_n(data, entries_to_copy, _charScreenColors.data());
+}
+
+void State::setCharScreenColorDirect(int char_index, uint8_t screen_color) noexcept
+{
+    const int char_limit = activeCharCount();
+    if (char_index < 0 || char_index >= char_limit) {
+        return;
+    }
+    if (static_cast<int>(_charScreenColors.size()) < char_limit) {
+        _charScreenColors.resize(static_cast<size_t>(char_limit), kDefaultScreenColor);
+    }
+    _charScreenColors[static_cast<size_t>(char_index)] = screen_color;
+}
+
+void State::setCharMaterialsDirect(const uint8_t* data, size_t count)
+{
+    _charMaterials.clear();
+    if (data == nullptr || count == 0U) {
+        return;
+    }
+    const size_t char_limit = static_cast<size_t>(activeCharCount());
+    const size_t entries_to_copy = std::min(count, char_limit);
+    bool any_non_zero = false;
+    for (size_t i = 0U; i < entries_to_copy; ++i) {
+        if ((data[i] & kMaxCharMaterial) != 0U) {
+            any_non_zero = true;
+            break;
+        }
+    }
+    if (!any_non_zero) {
+        return;
+    }
+    _charMaterials.assign(char_limit, uint8_t { 0U });
+    for (size_t i = 0U; i < entries_to_copy; ++i) {
+        _charMaterials[i] = static_cast<uint8_t>(data[i] & kMaxCharMaterial);
+    }
+}
+
+void State::setCharMaterialDirect(int char_index, uint8_t material)
+{
+    const int char_limit = activeCharCount();
+    if (char_index < 0 || char_index >= char_limit) {
+        return;
+    }
+    const uint8_t masked = static_cast<uint8_t>(material & kMaxCharMaterial);
+    if (masked == 0U && _charMaterials.empty()) {
+        return;
+    }
+    if (static_cast<int>(_charMaterials.size()) < char_limit) {
+        _charMaterials.resize(static_cast<size_t>(char_limit), uint8_t { 0U });
+    }
+    _charMaterials[static_cast<size_t>(char_index)] = masked;
+    if (masked == 0U && !hasNonDefaultCharMaterials()) {
+        _charMaterials.clear();
+    }
+}
+
+void State::setTileTagsDirect(const uint8_t* data, size_t count)
+{
+    _tileTags.clear();
+    if (data == nullptr || count == 0U) {
+        return;
+    }
+    const size_t tile_limit = static_cast<size_t>(maxTiles());
+    const size_t entries_to_copy = std::min(count, tile_limit);
+    bool any_non_zero = false;
+    for (size_t i = 0U; i < entries_to_copy; ++i) {
+        if (data[i] != 0U) {
+            any_non_zero = true;
+            break;
+        }
+    }
+    if (!any_non_zero) {
+        return;
+    }
+    _tileTags.assign(tile_limit, uint8_t { 0U });
+    std::copy_n(data, entries_to_copy, _tileTags.data());
+}
+
+void State::setTileTagDirect(int tile_index, uint8_t tag)
+{
+    const int tile_limit = maxTiles();
+    if (tile_index < 0 || tile_index >= tile_limit) {
+        return;
+    }
+    if (tag == 0U && _tileTags.empty()) {
+        return;
+    }
+    if (static_cast<int>(_tileTags.size()) < tile_limit) {
+        _tileTags.resize(static_cast<size_t>(tile_limit), uint8_t { 0U });
+    }
+    _tileTags[static_cast<size_t>(tile_index)] = tag;
+    if (tag == 0U && !hasNonDefaultTileTags()) {
+        _tileTags.clear();
+    }
+}
+
+void State::setTileNamesDirect(const std::vector<QString>& names)
+{
+    _tileNames.clear();
+    if (names.empty()) {
+        return;
+    }
+    const size_t tile_limit = static_cast<size_t>(maxTiles());
+    const size_t entries_to_copy = std::min(names.size(), tile_limit);
+    std::vector<QString> sanitized(tile_limit);
+    bool any_non_empty = false;
+    for (size_t i = 0U; i < entries_to_copy; ++i) {
+        sanitized[i] = sanitizeTileName(names[i]);
+        if (!sanitized[i].isEmpty()) {
+            any_non_empty = true;
+        }
+    }
+    if (any_non_empty) {
+        _tileNames = std::move(sanitized);
+    }
+}
+
+void State::setTileNameDirect(int tile_index, const QString& name)
+{
+    const int tile_limit = maxTiles();
+    if (tile_index < 0 || tile_index >= tile_limit) {
+        return;
+    }
+    const QString sanitized = sanitizeTileName(name);
+    if (sanitized.isEmpty() && _tileNames.empty()) {
+        return;
+    }
+    if (static_cast<int>(_tileNames.size()) < tile_limit) {
+        _tileNames.resize(static_cast<size_t>(tile_limit));
+    }
+    _tileNames[static_cast<size_t>(tile_index)] = sanitized;
+    if (sanitized.isEmpty() && !hasNonDefaultTileNames()) {
+        _tileNames.clear();
+    }
+}
+
 void State::setPenColorDirect(int pen, uint8_t color) noexcept
 {
     if (pen >= 0 && pen < PEN_MAX) {
@@ -2439,6 +2984,18 @@ bool State::setTilePropertiesDirect(const TileProperties& properties) noexcept
     ++_tileTableRevision;
 
     const int limit = maxTiles();
+    if (_tileTags.size() > static_cast<size_t>(limit)) {
+        _tileTags.resize(static_cast<size_t>(limit));
+        if (!hasNonDefaultTileTags()) {
+            _tileTags.clear();
+        }
+    }
+    if (_tileNames.size() > static_cast<size_t>(limit)) {
+        _tileNames.resize(static_cast<size_t>(limit));
+        if (!hasNonDefaultTileNames()) {
+            _tileNames.clear();
+        }
+    }
     _fontKerning.normalize(limit, _tileProperties.size.width() * 8);
     if (_tileIndex >= limit) {
         _tileIndex = limit - 1;
@@ -2619,10 +3176,21 @@ int State::tileDetachSharedChars(int tile_index)
 
             DetachSharedTileCharsCommand::SlotPatch patch { };
             patch.physicalChar = free_phys;
+            patch.logicalChar = detached_char;
             const size_t dst_base = static_cast<size_t>(free_phys) * 8U;
             const size_t src_base = effective_char * 8U;
             std::copy_n(_charset.data() + dst_base, 8U, patch.before.data());
             std::copy_n(_charset.data() + src_base, 8U, patch.after.data());
+            patch.beforeColor = (static_cast<size_t>(detached_char) < _charColors.size())
+                ? _charColors[static_cast<size_t>(detached_char)]
+                : TILE_COLORS_DEFAULT;
+            patch.afterColor = (static_cast<size_t>(orig_char) < _charColors.size())
+                ? _charColors[static_cast<size_t>(orig_char)]
+                : TILE_COLORS_DEFAULT;
+            patch.beforeScreenColor = getScreenColorForChar(static_cast<int>(detached_char));
+            patch.afterScreenColor = getScreenColorForChar(orig_char);
+            patch.beforeMaterial = getCharMaterial(static_cast<int>(detached_char));
+            patch.afterMaterial = getCharMaterial(orig_char);
             slot_patches.push_back(patch);
             ++detached_count;
         }
@@ -2668,7 +3236,19 @@ bool State::canRotateTile(int tile_index) const noexcept
     }
     // VIC-II Multicolor glyphs are 4x8 double-wide pixels (2:1 aspect ratio);
     // rotating 4x8 into 8x4 cannot map losslessly back onto 2-bit pixel pairs.
-    if (shouldBeDisplayedInMulticolor2(tile_index)) {
+    if (_foregroundColorMode == FOREGROUND_COLOR_PER_CHAR_DEF
+        && _characterMode == CHARACTER_MODE_MULTICOLOR) {
+        const int tile_width = _tileProperties.size.width();
+        const int tile_height = _tileProperties.size.height();
+        for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
+            for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
+                const int sub_char = getTileCharIndex(tile_index, sub_x, sub_y);
+                if (sub_char >= 0 && shouldBeDisplayedInMulticolorForChar(sub_char)) {
+                    return false;
+                }
+            }
+        }
+    } else if (shouldBeDisplayedInMulticolor2(tile_index)) {
         return false;
     }
     // In ECM, tiles whose sub-characters alias the same physical glyph cannot
@@ -2804,7 +3384,7 @@ int State::tileGetPen(int tile_index, const QPoint& position) const
         + static_cast<size_t>(bit_index / 8)];
     const unsigned int bit_in_row = static_cast<unsigned int>(bit_index % 8);
 
-    if (!shouldBeDisplayedInMulticolor2(tile_index)) {
+    if (!shouldBeDisplayedInMulticolorForChar(char_index)) {
         const unsigned int shift = 7U - bit_in_row;
         return static_cast<int>((row_byte >> shift) & 0x01U);
     }
@@ -2906,7 +3486,10 @@ void State::restoreCharsetAndColors(
     const CharsetBuffer& charset_buf,
     const TileColorsBuffer& tile_colors_buf,
     const std::vector<uint16_t>* tile_table,
-    const TileScreenColorsBuffer* tile_screen_colors)
+    const TileScreenColorsBuffer* tile_screen_colors,
+    const CharColorsBuffer* char_colors,
+    const CharScreenColorsBuffer* char_screen_colors,
+    const std::vector<uint8_t>* char_materials)
 {
     if (!charset_buf.empty()) {
         _charset = charset_buf;
@@ -2919,6 +3502,29 @@ void State::restoreCharsetAndColors(
         const size_t screen_to_copy = std::min(_tileScreenColors.size(), tile_screen_colors->size());
         std::copy_n(tile_screen_colors->data(), screen_to_copy, _tileScreenColors.data());
     }
+    bool char_colors_restored = false;
+    if (char_colors != nullptr && !char_colors->empty()) {
+        _charColors = *char_colors;
+        for (uint8_t& c : _charColors) {
+            c &= 0x0FU;
+        }
+        char_colors_restored = true;
+    }
+    if (char_screen_colors != nullptr) {
+        _charScreenColors = *char_screen_colors;
+        char_colors_restored = true;
+    }
+    bool char_materials_restored = false;
+    if (char_materials != nullptr) {
+        _charMaterials = *char_materials;
+        for (uint8_t& m : _charMaterials) {
+            m &= kMaxCharMaterial;
+        }
+        if (!hasNonDefaultCharMaterials()) {
+            _charMaterials.clear();
+        }
+        char_materials_restored = true;
+    }
 
     if (tile_table != nullptr && isArbitraryTileLayout() && tile_table->size() == _tileTable.size()) {
         _tileTable = *tile_table;
@@ -2927,6 +3533,12 @@ void State::restoreCharsetAndColors(
     }
 
     emit charsetUpdated();
+    if (char_colors_restored) {
+        emit charColorUpdated(-1);
+    }
+    if (char_materials_restored) {
+        emit charMaterialUpdated(-1);
+    }
     emit colorPropertiesUpdated(PEN_FOREGROUND);
     if (isBitmapMode()) {
         emit colorPropertiesUpdated(PEN_MULTICOLOR1);
@@ -3047,7 +3659,28 @@ const State::ColorMapBuffer& State::_currentColorMap() const noexcept
 void State::_setCharIndex(int char_index)
 {
     if (_charIndex != char_index) {
+        const int old_char_index = _charIndex;
+        const uint8_t old_screen_color = getScreenColorForChar(old_char_index);
         _charIndex = char_index;
+        if (_foregroundColorMode == FOREGROUND_COLOR_PER_CHAR_DEF) {
+            const int color_limit = static_cast<int>(_charColors.size());
+            if (color_limit > 0
+                && old_char_index >= 0 && old_char_index < color_limit
+                && char_index >= 0 && char_index < color_limit
+                && _charColors[static_cast<size_t>(char_index)]
+                    != _charColors[static_cast<size_t>(old_char_index)]) {
+                emit colorPropertiesUpdated(PEN_FOREGROUND);
+            }
+            if (isBitmapMode()) {
+                const uint8_t new_screen_color = getScreenColorForChar(char_index);
+                if ((new_screen_color & 0xF0U) != (old_screen_color & 0xF0U)) {
+                    emit colorPropertiesUpdated(PEN_MULTICOLOR1);
+                }
+                if ((new_screen_color & 0x0FU) != (old_screen_color & 0x0FU)) {
+                    emit colorPropertiesUpdated(PEN_MULTICOLOR2);
+                }
+            }
+        }
         emit charIndexUpdated(_charIndex);
     }
 }
@@ -3359,6 +3992,9 @@ void State::_pasteCharsPayload(int dst_char_start, const ClipboardPayload& paylo
     int src_char = payload.offset;
     int remaining = payload.count;
 
+    bool any_char_color_updated = false;
+    bool any_char_material_updated = false;
+
     while (remaining > 0 && dst_char < dst_char_count && src_char < src_char_count) {
         const int chars_to_copy = std::min({ payload.blockSize,
             dst_char_count - dst_char,
@@ -3369,14 +4005,22 @@ void State::_pasteCharsPayload(int dst_char_start, const ClipboardPayload& paylo
         if (isExtendedColorMode()) {
             for (int col = 0; col < chars_to_copy; ++col) {
                 const int effective_dst = effectiveCharIndex(dst_char + col);
+                const size_t src_idx = static_cast<size_t>(src_char + col);
+                const size_t dst_idx = static_cast<size_t>(dst_char + col);
                 std::memcpy(
                     _charset.data() + static_cast<size_t>(effective_dst) * 8U,
-                    payload.charset.data() + static_cast<size_t>(src_char + col) * 8U,
+                    payload.charset.data() + src_idx * 8U,
                     8U);
-                if (static_cast<size_t>(src_char + col) < payload.tileColors.size()
-                    && static_cast<size_t>(dst_char + col) < _tileColors.size()) {
-                    _tileColors[static_cast<size_t>(dst_char + col)] = static_cast<uint8_t>(
-                        payload.tileColors[static_cast<size_t>(src_char + col)] & 0x0FU);
+                if (src_idx < payload.tileColors.size() && dst_idx < _tileColors.size()) {
+                    _tileColors[dst_idx] = static_cast<uint8_t>(payload.tileColors[src_idx] & 0x0FU);
+                }
+                if (src_idx < payload.charColors.size() && dst_idx < _charColors.size()) {
+                    _charColors[dst_idx] = static_cast<uint8_t>(payload.charColors[src_idx] & 0x0FU);
+                    any_char_color_updated = true;
+                }
+                if (src_idx < payload.charMaterials.size()) {
+                    setCharMaterialDirect(dst_char + col, payload.charMaterials[src_idx]);
+                    any_char_material_updated = true;
                 }
                 emit bytesUpdated(effective_dst * 8, 8);
             }
@@ -3396,6 +4040,18 @@ void State::_pasteCharsPayload(int dst_char_start, const ClipboardPayload& paylo
                 if (src_idx < payload.tileScreenColors.size() && dst_idx < _tileScreenColors.size()) {
                     _tileScreenColors[dst_idx] = payload.tileScreenColors[src_idx];
                 }
+                if (src_idx < payload.charColors.size() && dst_idx < _charColors.size()) {
+                    _charColors[dst_idx] = static_cast<uint8_t>(payload.charColors[src_idx] & 0x0FU);
+                    any_char_color_updated = true;
+                }
+                if (src_idx < payload.charScreenColors.size()) {
+                    setCharScreenColorDirect(dst_char + col, payload.charScreenColors[src_idx]);
+                    any_char_color_updated = true;
+                }
+                if (src_idx < payload.charMaterials.size()) {
+                    setCharMaterialDirect(dst_char + col, payload.charMaterials[src_idx]);
+                    any_char_material_updated = true;
+                }
             }
 
             emit bytesUpdated(dst_char * 8, bytes_to_copy);
@@ -3407,6 +4063,12 @@ void State::_pasteCharsPayload(int dst_char_start, const ClipboardPayload& paylo
     }
 
     emit charsetUpdated();
+    if (any_char_color_updated) {
+        emit charColorUpdated(-1);
+    }
+    if (any_char_material_updated) {
+        emit charMaterialUpdated(-1);
+    }
     emit colorPropertiesUpdated(PEN_FOREGROUND);
     if (isBitmapMode()) {
         emit colorPropertiesUpdated(PEN_MULTICOLOR1);
@@ -3885,7 +4547,9 @@ void State::_tileInsert(
     int select_tile_index,
     uint8_t tile_screen_color,
     const vchar64::GlyphSpacingMetric* inserted_metric,
-    const vchar64::FontKerningTable* restore_kerning)
+    const vchar64::FontKerningTable* restore_kerning,
+    uint8_t tile_tag,
+    const QString& tile_name)
 {
     if (!isArbitraryTileLayout()) {
         return;
@@ -3927,6 +4591,37 @@ void State::_tileInsert(
         _tileScreenColors[static_cast<size_t>(i)] = _tileScreenColors[static_cast<size_t>(i - 1)];
     }
     _tileScreenColors[static_cast<size_t>(clamped_insert)] = tile_screen_color;
+
+    bool tile_tags_changed = false;
+    if (!_tileTags.empty() || tile_tag != 0U) {
+        if (static_cast<int>(_tileTags.size()) < old_count) {
+            _tileTags.resize(static_cast<size_t>(old_count), uint8_t { 0U });
+        }
+        _tileTags.insert(_tileTags.begin() + static_cast<std::ptrdiff_t>(clamped_insert), tile_tag);
+        if (static_cast<int>(_tileTags.size()) > maxTiles()) {
+            _tileTags.resize(static_cast<size_t>(maxTiles()));
+        }
+        if (!hasNonDefaultTileTags()) {
+            _tileTags.clear();
+        }
+        tile_tags_changed = true;
+    }
+
+    bool tile_names_changed = false;
+    const QString sanitized_name = sanitizeTileName(tile_name);
+    if (!_tileNames.empty() || !sanitized_name.isEmpty()) {
+        if (static_cast<int>(_tileNames.size()) < old_count) {
+            _tileNames.resize(static_cast<size_t>(old_count));
+        }
+        _tileNames.insert(_tileNames.begin() + static_cast<std::ptrdiff_t>(clamped_insert), sanitized_name);
+        if (static_cast<int>(_tileNames.size()) > maxTiles()) {
+            _tileNames.resize(static_cast<size_t>(maxTiles()));
+        }
+        if (!hasNonDefaultTileNames()) {
+            _tileNames.clear();
+        }
+        tile_names_changed = true;
+    }
 
     if (restore_maps != nullptr && restore_maps->size() == _maps.size()) {
         _maps = *restore_maps;
@@ -3971,6 +4666,12 @@ void State::_tileInsert(
     }
     if (kerning_changed) {
         emit fontKerningUpdated();
+    }
+    if (tile_tags_changed) {
+        emit tileTagUpdated(-1);
+    }
+    if (tile_names_changed) {
+        emit tileNameUpdated(-1);
     }
     emit contentsChanged();
 }
@@ -4017,6 +4718,24 @@ void State::_tileRemove(
         _tileScreenColors[static_cast<size_t>(screen_limit - 1)] = kDefaultScreenColor;
     }
 
+    bool tile_tags_changed = false;
+    if (remove_index < static_cast<int>(_tileTags.size())) {
+        _tileTags.erase(_tileTags.begin() + static_cast<std::ptrdiff_t>(remove_index));
+        if (!hasNonDefaultTileTags()) {
+            _tileTags.clear();
+        }
+        tile_tags_changed = true;
+    }
+
+    bool tile_names_changed = false;
+    if (remove_index < static_cast<int>(_tileNames.size())) {
+        _tileNames.erase(_tileNames.begin() + static_cast<std::ptrdiff_t>(remove_index));
+        if (!hasNonDefaultTileNames()) {
+            _tileNames.clear();
+        }
+        tile_names_changed = true;
+    }
+
     if (restore_maps != nullptr && restore_maps->size() == _maps.size()) {
         _maps = *restore_maps;
     }
@@ -4047,6 +4766,12 @@ void State::_tileRemove(
     }
     if (kerning_changed) {
         emit fontKerningUpdated();
+    }
+    if (tile_tags_changed) {
+        emit tileTagUpdated(-1);
+    }
+    if (tile_names_changed) {
+        emit tileNameUpdated(-1);
     }
     emit contentsChanged();
 }
@@ -4089,6 +4814,24 @@ void State::_tileDeleteWithRemap(int tile_index)
         _tileScreenColors[static_cast<size_t>(screen_limit - 1)] = kDefaultScreenColor;
     }
 
+    bool tile_tags_changed = false;
+    if (tile_index < static_cast<int>(_tileTags.size())) {
+        _tileTags.erase(_tileTags.begin() + static_cast<std::ptrdiff_t>(tile_index));
+        if (!hasNonDefaultTileTags()) {
+            _tileTags.clear();
+        }
+        tile_tags_changed = true;
+    }
+
+    bool tile_names_changed = false;
+    if (tile_index < static_cast<int>(_tileNames.size())) {
+        _tileNames.erase(_tileNames.begin() + static_cast<std::ptrdiff_t>(tile_index));
+        if (!hasNonDefaultTileNames()) {
+            _tileNames.clear();
+        }
+        tile_names_changed = true;
+    }
+
     const uint16_t deleted_cell = static_cast<uint16_t>(tile_index);
     for (MapBuffer& map_buf : _maps) {
         for (uint16_t& cell : map_buf) {
@@ -4124,13 +4867,19 @@ void State::_tileDeleteWithRemap(int tile_index)
     if (kerning_changed) {
         emit fontKerningUpdated();
     }
+    if (tile_tags_changed) {
+        emit tileTagUpdated(-1);
+    }
+    if (tile_names_changed) {
+        emit tileNameUpdated(-1);
+    }
     emit contentsChanged();
 }
 
 void State::_applyDetachTileChars(
     int tile_index,
     const std::vector<uint16_t>& row_chars,
-    const std::vector<std::pair<uint16_t, CharGlyph>>& slot_updates)
+    const std::vector<DetachSlotUpdate>& slot_updates)
 {
     if (!isArbitraryTileLayout() || !isValidTileIndex(tile_index)) {
         return;
@@ -4142,11 +4891,25 @@ void State::_applyDetachTileChars(
         return;
     }
 
-    for (const std::pair<uint16_t, CharGlyph>& slot_update : slot_updates) {
-        const size_t base = static_cast<size_t>(slot_update.first) * 8U;
+    bool any_char_color_updated = false;
+    bool any_char_material_updated = false;
+    for (const DetachSlotUpdate& slot_update : slot_updates) {
+        const size_t base = static_cast<size_t>(slot_update.physicalChar) * 8U;
         if (base + 8U <= _charset.size()) {
-            std::copy_n(slot_update.second.data(), 8U, _charset.data() + base);
-            emit bytesUpdated(static_cast<int>(slot_update.first) * 8, 8);
+            std::copy_n(slot_update.glyph.data(), 8U, _charset.data() + base);
+            emit bytesUpdated(static_cast<int>(slot_update.physicalChar) * 8, 8);
+        }
+        const int logical_char = static_cast<int>(slot_update.logicalChar);
+        if (logical_char >= 0 && logical_char < activeCharCount()) {
+            setCharColorDirect(logical_char, slot_update.charColor);
+            if (isBitmapMode() || !_charScreenColors.empty()) {
+                setCharScreenColorDirect(logical_char, slot_update.charScreenColor);
+            }
+            any_char_color_updated = true;
+            if (!_charMaterials.empty() || (slot_update.charMaterial & kMaxCharMaterial) != 0U) {
+                setCharMaterialDirect(logical_char, slot_update.charMaterial);
+                any_char_material_updated = true;
+            }
         }
     }
 
@@ -4158,6 +4921,12 @@ void State::_applyDetachTileChars(
 
     emit charsetUpdated();
     emit tileCompositionUpdated(tile_index);
+    if (any_char_color_updated) {
+        emit charColorUpdated(-1);
+    }
+    if (any_char_material_updated) {
+        emit charMaterialUpdated(-1);
+    }
     emit contentsChanged();
 }
 
@@ -4165,7 +4934,9 @@ void State::_restoreTileProperties(
     const TileProperties& properties,
     const std::vector<uint16_t>& tile_table,
     const std::vector<MapBuffer>& maps,
-    const vchar64::FontKerningTable* restore_kerning)
+    const vchar64::FontKerningTable* restore_kerning,
+    const std::vector<uint8_t>* restore_tile_tags,
+    const std::vector<QString>* restore_tile_names)
 {
     if (!IsValidTileProperties(properties, _characterMode)) {
         return;
@@ -4190,6 +4961,17 @@ void State::_restoreTileProperties(
     }
 
     const int limit = maxTiles();
+    bool tile_tags_changed = false;
+    if (restore_tile_tags != nullptr && _tileTags != *restore_tile_tags) {
+        _tileTags = *restore_tile_tags;
+        tile_tags_changed = true;
+    }
+    bool tile_names_changed = false;
+    if (restore_tile_names != nullptr && _tileNames != *restore_tile_names) {
+        _tileNames = *restore_tile_names;
+        tile_names_changed = true;
+    }
+
     bool kerning_changed = false;
     if (restore_kerning != nullptr) {
         vchar64::FontKerningTable restored = *restore_kerning;
@@ -4221,6 +5003,12 @@ void State::_restoreTileProperties(
     if (kerning_changed) {
         emit fontKerningUpdated();
     }
+    if (tile_tags_changed) {
+        emit tileTagUpdated(-1);
+    }
+    if (tile_names_changed) {
+        emit tileNameUpdated(-1);
+    }
     emit contentsChanged();
 }
 
@@ -4235,7 +5023,12 @@ void State::_restoreCharacterModeSnapshot(
     const std::vector<MapBuffer>& maps,
     int char_index,
     int tile_index,
-    const vchar64::FontKerningTable* restore_kerning)
+    const vchar64::FontKerningTable* restore_kerning,
+    const CharColorsBuffer* char_colors,
+    const CharScreenColorsBuffer* char_screen_colors,
+    const std::vector<uint8_t>* char_materials,
+    const std::vector<uint8_t>* tile_tags,
+    const std::vector<QString>* tile_names)
 {
     if (!IsValidCharacterMode(mode)) {
         return;
@@ -4251,6 +5044,21 @@ void State::_restoreCharacterModeSnapshot(
     }
     if (!tile_screen_colors_buf.empty()) {
         _tileScreenColors = tile_screen_colors_buf;
+    }
+    if (char_colors != nullptr && !char_colors->empty()) {
+        _charColors = *char_colors;
+    }
+    if (char_screen_colors != nullptr) {
+        _charScreenColors = *char_screen_colors;
+    }
+    if (char_materials != nullptr) {
+        _charMaterials = *char_materials;
+    }
+    if (tile_tags != nullptr) {
+        _tileTags = *tile_tags;
+    }
+    if (tile_names != nullptr) {
+        _tileNames = *tile_names;
     }
     _screenColorMaps = screen_color_maps;
     _tileProperties = tile_properties;
@@ -4297,6 +5105,10 @@ void State::_restoreCharacterModeSnapshot(
     emit colorPropertiesUpdated(PEN_FOREGROUND);
     emit colorPropertiesUpdated(PEN_MULTICOLOR1);
     emit colorPropertiesUpdated(PEN_MULTICOLOR2);
+    emit charColorUpdated(-1);
+    emit charMaterialUpdated(-1);
+    emit tileTagUpdated(-1);
+    emit tileNameUpdated(-1);
     if (kerning_changed) {
         emit fontKerningUpdated();
     }
@@ -4319,6 +5131,28 @@ void State::_applyOptimizationSnapshot(const AssetOptimizationSnapshot& snapshot
     if (!snapshot.tileScreenColors.empty()) {
         const size_t screen_to_copy = std::min(_tileScreenColors.size(), snapshot.tileScreenColors.size());
         std::copy_n(snapshot.tileScreenColors.data(), screen_to_copy, _tileScreenColors.data());
+    }
+    if (!snapshot.charColors.empty()) {
+        _charColors = snapshot.charColors;
+        for (uint8_t& c : _charColors) {
+            c &= 0x0FU;
+        }
+    }
+    _charScreenColors = snapshot.charScreenColors;
+    _charMaterials = snapshot.charMaterials;
+    for (uint8_t& m : _charMaterials) {
+        m &= kMaxCharMaterial;
+    }
+    if (!hasNonDefaultCharMaterials()) {
+        _charMaterials.clear();
+    }
+    _tileTags = snapshot.tileTags;
+    if (!hasNonDefaultTileTags()) {
+        _tileTags.clear();
+    }
+    _tileNames = snapshot.tileNames;
+    if (!hasNonDefaultTileNames()) {
+        _tileNames.clear();
     }
 
     // Materialize `next_tile_table` before overwriting `_tileProperties` so any
@@ -4371,6 +5205,10 @@ void State::_applyOptimizationSnapshot(const AssetOptimizationSnapshot& snapshot
         emit colorPropertiesUpdated(PEN_MULTICOLOR1);
         emit colorPropertiesUpdated(PEN_MULTICOLOR2);
     }
+    emit charColorUpdated(-1);
+    emit charMaterialUpdated(-1);
+    emit tileTagUpdated(-1);
+    emit tileNameUpdated(-1);
     emit multicolorModeToggled(shouldBeDisplayedInMulticolor2(_tileIndex));
     if (kerning_changed) {
         emit fontKerningUpdated();
@@ -4459,7 +5297,6 @@ void State::_tileFlipHorizontally(int tile_index)
     const int tile_width = _tileProperties.size.width();
     const int tile_height = _tileProperties.size.height();
     const int char_limit = activeCharCount();
-    const bool is_multicolor_tile = shouldBeDisplayedInMulticolor2(tile_index);
 
     for (int y = 0; y < tile_height; ++y) {
         for (int x = 0; x < tile_width; ++x) {
@@ -4467,11 +5304,12 @@ void State::_tileFlipHorizontally(int tile_index)
             if (char_index < 0 || char_index >= char_limit) {
                 continue;
             }
+            const bool is_multicolor_char = shouldBeDisplayedInMulticolorForChar(char_index);
             const size_t char_base = static_cast<size_t>(effectiveCharIndex(char_index)) * 8U;
             for (size_t row = 0U; row < 8U; ++row) {
                 _charset[char_base + row] = reverseCharRowBits(
                     _charset[char_base + row],
-                    is_multicolor_tile);
+                    is_multicolor_char);
             }
         }
     }
@@ -4786,7 +5624,6 @@ void State::_tileSetPen(int tile_index, const QPoint& position, int pen)
             tile_index,
             position,
             pen,
-            shouldBeDisplayedInMulticolor2(tile_index),
             isExtendedColorMode())) {
         emit tileUpdated(tile_index);
         emit contentsChanged();
@@ -4800,7 +5637,6 @@ void State::_applyTilePoints(int tile_index, const QList<QPoint>& points, int pe
     }
 
     bool any_changed = false;
-    const bool is_multicolor = shouldBeDisplayedInMulticolor2(tile_index);
     const bool is_ecm = isExtendedColorMode();
 
     for (const QPoint& position : points) {
@@ -4810,7 +5646,6 @@ void State::_applyTilePoints(int tile_index, const QList<QPoint>& points, int pe
                 tile_index,
                 position,
                 pen,
-                is_multicolor,
                 is_ecm)) {
             any_changed = true;
         }
@@ -4820,6 +5655,26 @@ void State::_applyTilePoints(int tile_index, const QList<QPoint>& points, int pe
         emit tileUpdated(tile_index);
         emit contentsChanged();
     }
+}
+
+int State::_resolveLeadCharForTile(int tile_index) const noexcept
+{
+    const int tile_limit = maxTiles();
+    const int resolved_tile = (tile_index >= 0 && tile_index < tile_limit)
+        ? tile_index
+        : std::clamp(_tileIndex, 0, tile_limit - 1);
+    if (tile_index < 0 || resolved_tile == _tileIndex) {
+        const int tile_width = _tileProperties.size.width();
+        const int tile_height = _tileProperties.size.height();
+        for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
+            for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
+                if (getTileCharIndex(resolved_tile, sub_x, sub_y) == _charIndex) {
+                    return _charIndex;
+                }
+            }
+        }
+    }
+    return getCharIndexFromTileIndex(resolved_tile);
 }
 
 void State::_setCharacterMode(CharacterMode mode)
@@ -4845,6 +5700,11 @@ void State::_setCharacterMode(CharacterMode mode)
             _tileColors.resize(static_cast<size_t>(kMaxBitmapTiles), TILE_COLORS_DEFAULT);
         }
         _tileScreenColors.assign(static_cast<size_t>(kMaxBitmapTiles), init_screen);
+        const size_t char_count_sz = static_cast<size_t>(activeCharCount());
+        if (_charColors.size() < char_count_sz) {
+            _charColors.resize(char_count_sz, TILE_COLORS_DEFAULT);
+        }
+        _charScreenColors.assign(char_count_sz, init_screen);
         const size_t expected_cells = static_cast<size_t>(_mapSize.width())
             * static_cast<size_t>(_mapSize.height());
         _screenColorMaps.assign(_maps.size(), ScreenColorMapBuffer(expected_cells, init_screen));
@@ -4859,6 +5719,16 @@ void State::_setCharacterMode(CharacterMode mode)
         }
         if (_tileScreenColors.size() != static_cast<size_t>(kMaxArbitraryTiles)) {
             _tileScreenColors.resize(static_cast<size_t>(kMaxArbitraryTiles), kDefaultScreenColor);
+        }
+        if (_charColors.size() != 256U) {
+            _charColors.resize(256U, TILE_COLORS_DEFAULT);
+        }
+        _charScreenColors.clear();
+        if (_charMaterials.size() > 256U) {
+            _charMaterials.resize(256U);
+            if (!hasNonDefaultCharMaterials()) {
+                _charMaterials.clear();
+            }
         }
         _screenColorMaps.clear();
 
@@ -4881,6 +5751,18 @@ void State::_setCharacterMode(CharacterMode mode)
         }
 
         const int limit = maxTiles();
+        if (_tileTags.size() > static_cast<size_t>(limit)) {
+            _tileTags.resize(static_cast<size_t>(limit));
+            if (!hasNonDefaultTileTags()) {
+                _tileTags.clear();
+            }
+        }
+        if (_tileNames.size() > static_cast<size_t>(limit)) {
+            _tileNames.resize(static_cast<size_t>(limit));
+            if (!hasNonDefaultTileNames()) {
+                _tileNames.clear();
+            }
+        }
         map_changed = ClampMapsToMaxTiles(_maps, limit);
         if (_fontKerning.enabled) {
             const vchar64::FontKerningTable before_kerning = _fontKerning;
@@ -4933,6 +5815,9 @@ void State::_setForegroundColorMode(ForegroundColorMode mode)
     const bool is_multicolor_now = shouldBeDisplayedInMulticolor2(_tileIndex);
 
     emit colorPropertiesUpdated(PEN_FOREGROUND);
+    if (mode == FOREGROUND_COLOR_PER_CHAR_DEF) {
+        emit charColorUpdated(-1);
+    }
     if (isBitmapMode()) {
         emit colorPropertiesUpdated(PEN_MULTICOLOR1);
         emit colorPropertiesUpdated(PEN_MULTICOLOR2);
@@ -5004,6 +5889,108 @@ void State::_setColorForPen(int pen, int color, int tile_index)
     emit contentsChanged();
 }
 
+void State::_setColorForPenForChar(int pen, int color, int char_index)
+{
+    if (pen < 0 || pen >= PEN_MAX) {
+        return;
+    }
+    const uint8_t masked_color = static_cast<uint8_t>(static_cast<unsigned int>(color) & 0x0FU);
+    const int char_limit = activeCharCount();
+    const int resolved_char = (char_index >= 0 && char_index < char_limit)
+        ? char_index
+        : std::clamp(_charIndex, 0, char_limit - 1);
+
+    const bool is_char_vmx_hi = isBitmapMode() && (pen == PEN_MULTICOLOR1);
+    const bool is_char_vmx_lo = isBitmapMode() && (pen == PEN_MULTICOLOR2);
+    if (is_char_vmx_hi || is_char_vmx_lo) {
+        if (static_cast<int>(_charScreenColors.size()) < char_limit) {
+            _charScreenColors.resize(static_cast<size_t>(char_limit), kDefaultScreenColor);
+        }
+        const uint8_t cur = _charScreenColors[static_cast<size_t>(resolved_char)];
+        const uint8_t next = is_char_vmx_hi
+            ? static_cast<uint8_t>((static_cast<unsigned int>(masked_color) << 4U) | (static_cast<unsigned int>(cur) & 0x0FU))
+            : static_cast<uint8_t>((static_cast<unsigned int>(cur) & 0xF0U) | static_cast<unsigned int>(masked_color));
+        if (next == cur) {
+            return;
+        }
+        _charScreenColors[static_cast<size_t>(resolved_char)] = next;
+        emit charColorUpdated(resolved_char);
+        emit colorPropertiesUpdated(pen);
+        emit contentsChanged();
+        return;
+    }
+
+    if (pen == PEN_FOREGROUND) {
+        if (static_cast<int>(_charColors.size()) < char_limit) {
+            _charColors.resize(static_cast<size_t>(char_limit), TILE_COLORS_DEFAULT);
+        }
+        const uint8_t current_color = static_cast<uint8_t>(_charColors[static_cast<size_t>(resolved_char)] & 0x0FU);
+        if (current_color == masked_color) {
+            return;
+        }
+        const bool was_multicolor = shouldBeDisplayedInMulticolorForChar(resolved_char);
+        _charColors[static_cast<size_t>(resolved_char)] = masked_color;
+        const bool is_multicolor_now = shouldBeDisplayedInMulticolorForChar(resolved_char);
+
+        emit charColorUpdated(resolved_char);
+        emit colorPropertiesUpdated(pen);
+        if (was_multicolor != is_multicolor_now) {
+            emit multicolorModeToggled(is_multicolor_now);
+        }
+        emit contentsChanged();
+        return;
+    }
+
+    if ((_penColors[static_cast<size_t>(pen)] & 0x0FU) == masked_color) {
+        return;
+    }
+    _penColors[static_cast<size_t>(pen)] = masked_color;
+    emit colorPropertiesUpdated(pen);
+    emit contentsChanged();
+}
+
+void State::_setCharMaterial(int char_index, uint8_t material)
+{
+    const int char_limit = activeCharCount();
+    if (char_index < 0 || char_index >= char_limit) {
+        return;
+    }
+    const uint8_t masked = static_cast<uint8_t>(material & kMaxCharMaterial);
+    if (getCharMaterial(char_index) == masked) {
+        return;
+    }
+    setCharMaterialDirect(char_index, masked);
+    emit charMaterialUpdated(char_index);
+    emit contentsChanged();
+}
+
+void State::_setTileTag(int tile_index, uint8_t tag)
+{
+    if (!isValidTileIndex(tile_index)) {
+        return;
+    }
+    if (getTileTag(tile_index) == tag) {
+        return;
+    }
+    setTileTagDirect(tile_index, tag);
+    emit tileTagUpdated(tile_index);
+    emit contentsChanged();
+}
+
+void State::_setTileName(int tile_index, const QString& name)
+{
+    if (!isValidTileIndex(tile_index)) {
+        return;
+    }
+    const QString sanitized = sanitizeTileName(name);
+    if (getTileName(tile_index) == sanitized) {
+        return;
+    }
+    setTileNameDirect(tile_index, sanitized);
+    emit tileNameUpdated(tile_index);
+    emit contentsChanged();
+}
+
 void State::_setTileProperties(const TileProperties& properties)
 {
     if (!IsValidTileProperties(properties, _characterMode) || _tileProperties == properties) {
@@ -5027,6 +6014,22 @@ void State::_setTileProperties(const TileProperties& properties)
     ++_tileTableRevision;
 
     const int limit = maxTiles();
+    bool tile_tags_changed = false;
+    if (_tileTags.size() > static_cast<size_t>(limit)) {
+        _tileTags.resize(static_cast<size_t>(limit));
+        if (!hasNonDefaultTileTags()) {
+            _tileTags.clear();
+        }
+        tile_tags_changed = true;
+    }
+    bool tile_names_changed = false;
+    if (_tileNames.size() > static_cast<size_t>(limit)) {
+        _tileNames.resize(static_cast<size_t>(limit));
+        if (!hasNonDefaultTileNames()) {
+            _tileNames.clear();
+        }
+        tile_names_changed = true;
+    }
     bool any_map_clamped = false;
     if (was_arbitrary || isArbitraryTileLayout()) {
         any_map_clamped = ClampMapsToMaxTiles(_maps, limit);
@@ -5055,6 +6058,12 @@ void State::_setTileProperties(const TileProperties& properties)
     }
     if (kerning_changed) {
         emit fontKerningUpdated();
+    }
+    if (tile_tags_changed) {
+        emit tileTagUpdated(-1);
+    }
+    if (tile_names_changed) {
+        emit tileNameUpdated(-1);
     }
     emit contentsChanged();
 }

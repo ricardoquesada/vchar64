@@ -18,16 +18,20 @@ limitations under the License.
  * @file stateexport.h
  * @brief Headless, atomic (`QSaveFile`) asset exporters for `vchar64_core`.
  *
- * Implements native extended v5/v6 `.vchar64proj` serialization alongside RAW binary,
- * C64 2-byte load-address `.prg`, 6502 `.byte`/`.word` assembly, flat ISO C17
- * `const uint8_t[]`/`const uint16_t[]` (`cc65` / `clang-mos` / `oscar64` compatible),
- * and PNG image writers (including Bitmap Screen RAM `-screen-colors` outputs).
+ * Implements native extended v5/v6 `.vchar64proj` serialization (including v6
+ * FourCC metadata chunks `"MNAM"`, `"KERN"`, `"CHCL"`, `"CHMT"`, `"TLTG"`, and
+ * `"TLNM"`) alongside RAW binary, C64 2-byte load-address `.prg`, 6502
+ * `.byte`/`.word` assembly, flat ISO C17 `const uint8_t[]`/`const uint16_t[]`
+ * (`cc65` / `clang-mos` / `oscar64` compatible, including named-tile ASM/C
+ * comments, `-materials`, `-tile-tags`, and `-screen-colors`), and PNG image
+ * writers.
  */
 
 #pragma once
 
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 #include <QImage>
 #include <QString>
@@ -56,10 +60,12 @@ public:
      *        v6 Screen RAM color planes).
      *
      * Emits v5 for standard Text/ECM projects (`!isBitmapMode()`, `activeCharCount() <= 256`,
-     * empty `_screenColorMaps`, `EXPORT_FEATURE_SCREEN_COLORS` unset, no custom map names, and
-     * no font kerning) for 100% backwards compatibility, and v6 otherwise (emitting optional
-     * `"MNAM"` and `"KERN"` trailing FourCC metadata chunks). Zero-initializes both headers so
-     * uninitialized stack bytes never leak into saved project files.
+     * empty `_screenColorMaps`, `EXPORT_FEATURE_SCREEN_COLORS` unset, no custom map names,
+     * no font kerning, not `FOREGROUND_COLOR_PER_CHAR_DEF`, no non-default per-char colors or
+     * character/tile metadata, and default material/tag export settings) for 100% backwards
+     * compatibility, and v6 otherwise (emitting optional `"MNAM"`, `"KERN"`, `"CHCL"`,
+     * `"CHMT"`, `"TLTG"`, and `"TLNM"` trailing FourCC metadata chunks). Zero-initializes both
+     * headers so uninitialized stack bytes never leak into saved project files.
      *
      * @return Total bytes written on success, or `ErrorCode` on validation/I/O failure.
      */
@@ -108,6 +114,30 @@ public:
         const QString& label);
 
     /**
+     * @brief Atomically writes an 8-bit tile composition table as 6502 assembly with sanitized
+     *        `; Tile N: Name` inline comments for tiles that have non-empty names.
+     */
+    [[nodiscard]] static vchar64::Result<qint64> saveTilesAsm(
+        const QString& filename,
+        const uint8_t* buffer,
+        size_t bufferSize,
+        size_t tileArea,
+        const std::vector<QString>& tileNames,
+        const QString& label);
+
+    /**
+     * @brief Atomically writes a 16-bit tile composition table as 6502 assembly with sanitized
+     *        `; Tile N: Name` inline comments for tiles that have non-empty names.
+     */
+    [[nodiscard]] static vchar64::Result<qint64> saveTilesAsm16(
+        const QString& filename,
+        const uint16_t* buffer,
+        size_t wordCount,
+        size_t tileArea,
+        const std::vector<QString>& tileNames,
+        const QString& label);
+
+    /**
      * @brief Normalizes `rawName` into a valid ISO C17 / 6502 identifier (`[A-Za-z_][A-Za-z0-9_]*`).
      *
      * Replaces non-ASCII-alphanumeric characters with `_`, falls back to `"vchar64_data"`
@@ -146,6 +176,30 @@ public:
         const QString& filename,
         const uint16_t* buffer,
         size_t wordCount,
+        const QString& label);
+
+    /**
+     * @brief Atomically writes an 8-bit tile composition table as ISO C17 with sanitized
+     *        single-line C block comments for tiles that have non-empty names.
+     */
+    [[nodiscard]] static vchar64::Result<qint64> saveTilesC(
+        const QString& filename,
+        const uint8_t* buffer,
+        size_t bufferSize,
+        size_t tileArea,
+        const std::vector<QString>& tileNames,
+        const QString& label);
+
+    /**
+     * @brief Atomically writes a 16-bit tile composition table as ISO C17 with sanitized
+     *        single-line C block comments for tiles that have non-empty names.
+     */
+    [[nodiscard]] static vchar64::Result<qint64> saveTilesC16(
+        const QString& filename,
+        const uint16_t* buffer,
+        size_t wordCount,
+        size_t tileArea,
+        const std::vector<QString>& tileNames,
         const QString& label);
 
     /** @brief Atomically encodes `image` as a PNG file via `QSaveFile` (rejects null `QImage` before opening disk). */

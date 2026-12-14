@@ -39,7 +39,8 @@ limitations under the License.
  *
  * For `CHARS` and `TILES`, `charset` (`2,048`..`32,768` bytes), `tileColors` (`256`..`4,096` 4-bit entries),
  * and optional `tileScreenColors` carry a full document snapshot indexed by `offset`, `blockSize`,
- * `skip`, and `count` (plus 16-bit `tileTable` when `layoutMode == TILE_LAYOUT_ARBITRARY`).
+ * `skip`, and `count` (plus optional `charColors`, `charScreenColors`, and `charMaterials` for
+ * `CHARS`, and 16-bit `tileTable` for `TILES` when `layoutMode == TILE_LAYOUT_ARBITRARY`).
  * For `MAP`, `mapCells` stores 16-bit tile indices (`0..4,095`) as either a tight
  * `blockSize * count` subgrid (`offset == 0`, `skip == 0`) or a strided slice bounded by
  * `State::kMaxMapCells`, while `mapColors` and `mapScreenColors` store optional per-cell `$D800`
@@ -57,6 +58,9 @@ struct ClipboardPayload {
     State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
     State::TileColorsBuffer tileColors = State::makeDefaultTileColorsBuffer();
     State::TileScreenColorsBuffer tileScreenColors;
+    State::CharColorsBuffer charColors;
+    State::CharScreenColorsBuffer charScreenColors;
+    std::vector<uint8_t> charMaterials;
     std::vector<uint16_t> tileTable;
     State::MapBuffer mapCells;
     State::ColorMapBuffer mapColors;
@@ -98,13 +102,15 @@ public:
     /**
      * @brief Extracts a self-contained `ClipboardPayload` from `state` for `copyRange`.
      *
-     * For `CHARS` and `TILES`, also captures `tileScreenColors` when `state.isBitmapMode()`.
-     * For `MAP` selections, packs the selected rectangle into a tight `blockSize * count`
-     * row-major subgrid (`offset = 0`, `skip = 0`) so cross-document pastes into maps
-     * of different widths use clean destination-stride addressing. Populates `mapColors`
-     * (and `mapScreenColors` in Bitmap modes) only when
+     * For `CHARS` and `TILES`, also captures `tileScreenColors` when `state.isBitmapMode()`,
+     * and for `CHARS` captures `charColors` (plus `charScreenColors` in Bitmap modes) when
+     * `FOREGROUND_COLOR_PER_CHAR_DEF` or non-default per-char colors exist, and `charMaterials`
+     * when non-default materials exist. For `MAP` selections, packs the selected rectangle into
+     * a tight `blockSize * count` row-major subgrid (`offset = 0`, `skip = 0`) so cross-document
+     * pastes into maps of different widths use clean destination-stride addressing. Populates
+     * `mapColors` (and `mapScreenColors` in Bitmap modes) only when
      * `state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR`,
-     * leaving them empty in `GLOBAL` and `PER_TILE` modes.
+     * leaving them empty in `GLOBAL`, `PER_TILE`, and `PER_CHAR_DEF` modes.
      */
     [[nodiscard]] static ClipboardPayload fromStateSelection(
         const State& state,

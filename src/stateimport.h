@@ -108,10 +108,13 @@ public:
      *
      * Peeks only the 4-byte `"CTM"` + version prefix before dispatching to `loadCTM4()`,
      * `loadCTM5()`, or `loadCTM9()`, avoiding cross-struct reinterpret-cast UB across differently
-     * sized headers. `loadCTM5()` supports both expanded (`Formulaic`) and unexpanded Tile System
-     * (`Arbitrary`, `1..1,024` tiles) files; `loadCTM9()` supports all five CharPad Pro display
-     * modes (`Text_HR`, `Text_MC`, `Text_EC`, `Bitmap_HR`, and `Bitmap_MC`) with block-framed
-     * `$DA $Bn` payloads and up to `4,096` Bitmap cells/tiles.
+     * sized headers. `loadCTM4()` and `loadCTM5()` preserve high-nybble character materials
+     * (`_charMaterials`) and per-character colors (`FOREGROUND_COLOR_PER_CHAR_DEF`); `loadCTM5()`
+     * supports both expanded (`Formulaic`) and unexpanded Tile System (`Arbitrary`, `1..1,024`
+     * tiles) files. `loadCTM9()` supports all five CharPad Pro display modes (`Text_HR`,
+     * `Text_MC`, `Text_EC`, `Bitmap_HR`, and `Bitmap_MC`) with block-framed `$DA $Bn` payloads,
+     * up to `4,096` Bitmap cells/tiles, per-char colors (`FOREGROUND_COLOR_PER_CHAR_DEF`),
+     * `CHARMATRS`, `TILETAGS`, and `TILENAMES`.
      */
     [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadCTM(
         State& state,
@@ -126,9 +129,10 @@ public:
      * Enforces explicit `qFromLittleEndian` conversion on all 16-bit header fields,
      * validates tile geometry, reads the v5/v6 16-byte `VChar64V5ExtHeader` (layout mode,
      * `1..1,024` tiles in v5 or `1..4,096` in v6 Bitmap modes, 8-bit/16-bit Arbitrary
-     * `_tileTable`, 8-bit/16-bit LE map cells, and optional v6 Screen RAM color planes),
-     * validates `num_maps` (`1..255`), `color_mode`, and aggregate `kMaxTotalMapCells`
-     * bounds before allocating buffers.
+     * `_tileTable`, 8-bit/16-bit LE map cells, optional v6 Screen RAM color planes, and
+     * optional trailing v6 FourCC metadata chunks `"MNAM"`, `"KERN"`, `"CHCL"`, `"CHMT"`,
+     * `"TLTG"`, and `"TLNM"`), validates `num_maps` (`1..255`), `color_mode` (`0..3`),
+     * and aggregate `kMaxTotalMapCells` bounds before allocating buffers.
      */
     [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadVChar64(
         State& state,
@@ -225,7 +229,7 @@ public:
         uint8_t char_interleaved; // 1-128
 
         // v2+ fields
-        uint8_t color_mode; // 0 = Global, 1 = Per Tile, 2 = Per Char (v5+)
+        uint8_t color_mode; // 0 = Global, 1 = Per Tile, 2 = Per Map Cell (v5+), 3 = Per Char Def (v6+)
         uint16_t map_width; // 16-bit LE Map width
         uint16_t map_height; // 16-bit LE Map height
 

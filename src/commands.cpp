@@ -419,6 +419,9 @@ PasteCommand::PasteCommand(
         _copyBuffer.assign(payload.charset.begin(), payload.charset.end());
         _copyTileColors = payload.tileColors;
         _copyTileScreenColors = payload.tileScreenColors;
+        _copyCharColors = payload.charColors;
+        _copyCharScreenColors = payload.charScreenColors;
+        _copyCharMaterials = payload.charMaterials;
         _copyTileTable = payload.tileTable;
         _copyTileProperties = payload.tileProperties;
     }
@@ -442,7 +445,10 @@ void PasteCommand::undo()
             _beforeChars.charset,
             _beforeChars.tileColors,
             &_beforeChars.tileTable,
-            &_beforeChars.tileScreenColors);
+            &_beforeChars.tileScreenColors,
+            &_beforeChars.charColors,
+            &_beforeChars.charScreenColors,
+            &_beforeChars.charMaterials);
     }
 }
 
@@ -472,6 +478,9 @@ void PasteCommand::redo()
         _beforeChars.charset = _state->charset();
         _beforeChars.tileColors = _state->tileColors();
         _beforeChars.tileScreenColors = _state->tileScreenColors();
+        _beforeChars.charColors = _state->charColors();
+        _beforeChars.charScreenColors = _state->charScreenColors();
+        _beforeChars.charMaterials = _state->charMaterials();
         _beforeChars.tileTable = _state->tileTable();
         _captured = true;
     }
@@ -488,6 +497,9 @@ void PasteCommand::redo()
         payload.charset = _copyBuffer;
         payload.tileColors = _copyTileColors;
         payload.tileScreenColors = _copyTileScreenColors;
+        payload.charColors = _copyCharColors;
+        payload.charScreenColors = _copyCharScreenColors;
+        payload.charMaterials = _copyCharMaterials;
         payload.tileTable = _copyTileTable;
         if (_copyRange.type == State::CopyRange::TILES) {
             _state->_pasteTilesPayload(_offset, payload, _tileRefsOnly);
@@ -529,7 +541,10 @@ void CutCommand::undo()
             _beforeChars.charset,
             _beforeChars.tileColors,
             &_beforeChars.tileTable,
-            &_beforeChars.tileScreenColors);
+            &_beforeChars.tileScreenColors,
+            &_beforeChars.charColors,
+            &_beforeChars.charScreenColors,
+            &_beforeChars.charMaterials);
     }
 }
 
@@ -567,6 +582,9 @@ void CutCommand::redo()
         _beforeChars.charset = _state->charset();
         _beforeChars.tileColors = _state->tileColors();
         _beforeChars.tileScreenColors = _state->tileScreenColors();
+        _beforeChars.charColors = _state->charColors();
+        _beforeChars.charScreenColors = _state->charScreenColors();
+        _beforeChars.charMaterials = _state->charMaterials();
         _beforeChars.tileTable = _state->tileTable();
         _captured = true;
     }
@@ -589,11 +607,17 @@ FlipTileHCommand::FlipTileHCommand(State* state, int tile_index, QUndoCommand* p
 
 void FlipTileHCommand::undo()
 {
-    _state->_tileFlipHorizontally(_tileIndex);
+    if (_captured && !_buffer.empty()) {
+        _state->copyTileToIndex(_tileIndex, _buffer.data(), static_cast<int>(_buffer.size()));
+    }
 }
 
 void FlipTileHCommand::redo()
 {
+    if (!_captured && _state->isValidTileIndex(_tileIndex) && !_state->hasAliasedSubChars(_tileIndex)) {
+        CaptureTileBuffer(*_state, _tileIndex, _buffer);
+        _captured = true;
+    }
     _state->_tileFlipHorizontally(_tileIndex);
 }
 
@@ -625,11 +649,17 @@ ShiftLeftTileCommand::ShiftLeftTileCommand(State* state, int tile_index, QUndoCo
 
 void ShiftLeftTileCommand::undo()
 {
-    _state->_tileShiftRight(_tileIndex);
+    if (_captured && !_buffer.empty()) {
+        _state->copyTileToIndex(_tileIndex, _buffer.data(), static_cast<int>(_buffer.size()));
+    }
 }
 
 void ShiftLeftTileCommand::redo()
 {
+    if (!_captured && _state->isValidTileIndex(_tileIndex) && !_state->hasAliasedSubChars(_tileIndex)) {
+        CaptureTileBuffer(*_state, _tileIndex, _buffer);
+        _captured = true;
+    }
     _state->_tileShiftLeft(_tileIndex);
 }
 
@@ -643,11 +673,17 @@ ShiftRightTileCommand::ShiftRightTileCommand(State* state, int tile_index, QUndo
 
 void ShiftRightTileCommand::undo()
 {
-    _state->_tileShiftLeft(_tileIndex);
+    if (_captured && !_buffer.empty()) {
+        _state->copyTileToIndex(_tileIndex, _buffer.data(), static_cast<int>(_buffer.size()));
+    }
 }
 
 void ShiftRightTileCommand::redo()
 {
+    if (!_captured && _state->isValidTileIndex(_tileIndex) && !_state->hasAliasedSubChars(_tileIndex)) {
+        CaptureTileBuffer(*_state, _tileIndex, _buffer);
+        _captured = true;
+    }
     _state->_tileShiftRight(_tileIndex);
 }
 
@@ -900,6 +936,8 @@ void AddTileCommand::redo()
             _tileChars.assign(tile_area, uint16_t { 0U });
             _tileColor = State::TILE_COLORS_DEFAULT;
             _tileScreenColor = State::kDefaultScreenColor;
+            _tileTag = 0U;
+            _tileName.clear();
             _insertedMetric = vchar64::GlyphSpacingMetric { 0, default_advance, 0U };
         } else {
             if (!_state->isValidTileIndex(_sourceTileIndex)) {
@@ -920,6 +958,8 @@ void AddTileCommand::redo()
                 ? state_colors[static_cast<size_t>(_sourceTileIndex)]
                 : State::TILE_COLORS_DEFAULT;
             _tileScreenColor = _state->getScreenColorForTile(_sourceTileIndex);
+            _tileTag = _state->getTileTag(_sourceTileIndex);
+            _tileName = _state->getTileName(_sourceTileIndex);
             _oldMaps = _state->maps();
             // Copy spacing metrics from the source tile but clear codePoint so
             // duplicate tiles do not claim the original character label.
@@ -945,7 +985,9 @@ void AddTileCommand::redo()
         -1,
         _tileScreenColor,
         &_insertedMetric,
-        nullptr);
+        nullptr,
+        _tileTag,
+        _tileName);
 }
 
 DeleteTileCommand::DeleteTileCommand(State* state, int tile_index, QUndoCommand* parent)
@@ -967,7 +1009,9 @@ void DeleteTileCommand::undo()
             _previousTileIndex,
             _deletedScreenColor,
             nullptr,
-            &_beforeKerning);
+            &_beforeKerning,
+            _deletedTag,
+            _deletedName);
     }
 }
 
@@ -997,6 +1041,8 @@ void DeleteTileCommand::redo()
             ? state_colors[static_cast<size_t>(_tileIndex)]
             : State::TILE_COLORS_DEFAULT;
         _deletedScreenColor = _state->getScreenColorForTile(_tileIndex);
+        _deletedTag = _state->getTileTag(_tileIndex);
+        _deletedName = _state->getTileName(_tileIndex);
         _oldMaps = _state->maps();
         _beforeKerning = _state->fontKerning();
         _captured = true;
@@ -1024,10 +1070,17 @@ void DetachSharedTileCharsCommand::undo()
     if (!_captured) {
         return;
     }
-    std::vector<std::pair<uint16_t, State::CharGlyph>> slot_updates;
+    std::vector<State::DetachSlotUpdate> slot_updates;
     slot_updates.reserve(_slots.size());
     for (const SlotPatch& slot : _slots) {
-        slot_updates.emplace_back(slot.physicalChar, slot.before);
+        slot_updates.push_back(State::DetachSlotUpdate {
+            slot.physicalChar,
+            slot.logicalChar,
+            slot.before,
+            slot.beforeColor,
+            slot.beforeScreenColor,
+            slot.beforeMaterial,
+        });
     }
     _state->_applyDetachTileChars(_tileIndex, _oldRow, slot_updates);
 }
@@ -1052,10 +1105,17 @@ void DetachSharedTileCharsCommand::redo()
         }
         _captured = true;
     }
-    std::vector<std::pair<uint16_t, State::CharGlyph>> slot_updates;
+    std::vector<State::DetachSlotUpdate> slot_updates;
     slot_updates.reserve(_slots.size());
     for (const SlotPatch& slot : _slots) {
-        slot_updates.emplace_back(slot.physicalChar, slot.after);
+        slot_updates.push_back(State::DetachSlotUpdate {
+            slot.physicalChar,
+            slot.logicalChar,
+            slot.after,
+            slot.afterColor,
+            slot.afterScreenColor,
+            slot.afterMaterial,
+        });
     }
     _state->_applyDetachTileChars(_tileIndex, _newRow, slot_updates);
 }
@@ -1077,7 +1137,13 @@ SetTilePropertiesCommand::SetTilePropertiesCommand(
 void SetTilePropertiesCommand::undo()
 {
     if (_captured) {
-        _state->_restoreTileProperties(_old, _oldTileTable, _oldMaps, &_oldFontKerning);
+        _state->_restoreTileProperties(
+            _old,
+            _oldTileTable,
+            _oldMaps,
+            &_oldFontKerning,
+            &_oldTileTags,
+            &_oldTileNames);
     }
 }
 
@@ -1088,6 +1154,8 @@ void SetTilePropertiesCommand::redo()
         _oldTileTable = _state->tileTable();
         _oldMaps = _state->maps();
         _oldFontKerning = _state->fontKerning();
+        _oldTileTags = _state->tileTags();
+        _oldTileNames = _state->tileNames();
         _captured = true;
     }
     _state->_setTileProperties(_new);
@@ -1164,7 +1232,12 @@ void SetCharacterModeCommand::undo()
             _oldMaps,
             _oldCharIndex,
             _oldTileIndex,
-            &_oldFontKerning);
+            &_oldFontKerning,
+            &_oldCharColors,
+            &_oldCharScreenColors,
+            &_oldCharMaterials,
+            &_oldTileTags,
+            &_oldTileNames);
         return;
     }
     _state->_setCharacterMode(_old);
@@ -1179,6 +1252,11 @@ void SetCharacterModeCommand::redo()
             _oldCharset = _state->charset();
             _oldTileColors = _state->tileColors();
             _oldTileScreenColors = _state->tileScreenColors();
+            _oldCharColors = _state->charColors();
+            _oldCharScreenColors = _state->charScreenColors();
+            _oldCharMaterials = _state->charMaterials();
+            _oldTileTags = _state->tileTags();
+            _oldTileNames = _state->tileNames();
             _oldScreenColorMaps = _state->screenColorMaps();
             _oldTileTable = _state->tileTable();
             _oldTileProperties = _state->tileProperties();
@@ -1213,12 +1291,14 @@ SetColorCommand::SetColorCommand(
     int color,
     int pen,
     int tile_index,
-    QUndoCommand* parent)
+    QUndoCommand* parent,
+    bool is_char_target)
     : QUndoCommand(parent)
     , _state(state)
     , _pen(pen)
     , _new(static_cast<int>(static_cast<unsigned int>(color) & 0x0FU))
     , _tileIdx(tile_index)
+    , _isCharTarget(is_char_target)
 {
     setText(QObject::tr("Color[%1] = %2")
             .arg(pen)
@@ -1228,17 +1308,27 @@ SetColorCommand::SetColorCommand(
 void SetColorCommand::undo()
 {
     if (_captured) {
-        _state->_setColorForPen(_pen, _old, _tileIdx);
+        if (_isCharTarget) {
+            _state->_setColorForPenForChar(_pen, _old, _tileIdx);
+        } else {
+            _state->_setColorForPen(_pen, _old, _tileIdx);
+        }
     }
 }
 
 void SetColorCommand::redo()
 {
     if (!_captured) {
-        _old = _state->getColorForPen(_pen, _tileIdx);
+        _old = _isCharTarget
+            ? _state->getColorForPenForChar(_pen, _tileIdx)
+            : _state->getColorForPen(_pen, _tileIdx);
         _captured = true;
     }
-    _state->_setColorForPen(_pen, _new, _tileIdx);
+    if (_isCharTarget) {
+        _state->_setColorForPenForChar(_pen, _new, _tileIdx);
+    } else {
+        _state->_setColorForPen(_pen, _new, _tileIdx);
+    }
 }
 
 SetForegroundColorMode::SetForegroundColorMode(
@@ -1871,6 +1961,11 @@ void OptimizeAssetsCommand::redo()
         _before.charset = _state->charset();
         _before.tileColors = _state->tileColors();
         _before.tileScreenColors = _state->tileScreenColors();
+        _before.charColors = _state->charColors();
+        _before.charScreenColors = _state->charScreenColors();
+        _before.charMaterials = _state->charMaterials();
+        _before.tileTags = _state->tileTags();
+        _before.tileNames = _state->tileNames();
         _before.tileProperties = _state->tileProperties();
         _before.tileTable = _state->tileTable();
         _before.maps = _state->maps();
@@ -1907,4 +2002,91 @@ void SetFontKerningCommand::redo()
         _captured = true;
     }
     _state->_setFontKerning(_after);
+}
+
+SetCharMaterialCommand::SetCharMaterialCommand(
+    State* state,
+    int char_index,
+    uint8_t material,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _charIndex(char_index)
+    , _new(static_cast<uint8_t>(material & State::kMaxCharMaterial))
+{
+    setText(QObject::tr("Char Material #%1 = %2").arg(_charIndex).arg(static_cast<int>(_new)));
+}
+
+void SetCharMaterialCommand::undo()
+{
+    if (_captured) {
+        _state->_setCharMaterial(_charIndex, _old);
+    }
+}
+
+void SetCharMaterialCommand::redo()
+{
+    if (!_captured) {
+        _old = _state->getCharMaterial(_charIndex);
+        _captured = true;
+    }
+    _state->_setCharMaterial(_charIndex, _new);
+}
+
+SetTileTagCommand::SetTileTagCommand(
+    State* state,
+    int tile_index,
+    uint8_t tag,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _tileIndex(tile_index)
+    , _new(tag)
+{
+    setText(QObject::tr("Tile Tag #%1 = %2").arg(_tileIndex).arg(static_cast<int>(_new)));
+}
+
+void SetTileTagCommand::undo()
+{
+    if (_captured) {
+        _state->_setTileTag(_tileIndex, _old);
+    }
+}
+
+void SetTileTagCommand::redo()
+{
+    if (!_captured) {
+        _old = _state->getTileTag(_tileIndex);
+        _captured = true;
+    }
+    _state->_setTileTag(_tileIndex, _new);
+}
+
+SetTileNameCommand::SetTileNameCommand(
+    State* state,
+    int tile_index,
+    QString name,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _tileIndex(tile_index)
+    , _new(State::sanitizeTileName(name))
+{
+    setText(QObject::tr("Rename Tile #%1").arg(_tileIndex));
+}
+
+void SetTileNameCommand::undo()
+{
+    if (_captured) {
+        _state->_setTileName(_tileIndex, _old);
+    }
+}
+
+void SetTileNameCommand::redo()
+{
+    if (!_captured) {
+        _old = _state->getTileName(_tileIndex);
+        _captured = true;
+    }
+    _state->_setTileName(_tileIndex, _new);
 }

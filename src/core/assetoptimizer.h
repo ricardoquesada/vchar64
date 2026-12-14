@@ -20,8 +20,10 @@ limitations under the License.
  *
  * Provides a 5-stage deterministic dry-run and execution planner
  * (`Unused Tiles -> Duplicate Tiles -> Unused Chars -> Duplicate Chars -> Sort Tiles`)
- * that preserves all project map pixels losslessly under VIC-II Hi-Res, Multicolor,
- * Extended Color, Bitmap Hi-Res, and Bitmap Multicolor hardware rules.
+ * that preserves all project map pixels, per-character colors
+ * (`FOREGROUND_COLOR_PER_CHAR_DEF`), 4-bit character materials, 8-bit tile tags,
+ * and tile names losslessly under VIC-II Hi-Res, Multicolor, Extended Color,
+ * Bitmap Hi-Res, and Bitmap Multicolor hardware rules.
  */
 
 #pragma once
@@ -100,7 +102,10 @@ struct AssetOptimizationPlan {
  * Unused Chars -> Duplicate Chars -> Sort Tiles`), automatically converting
  * `TILE_LAYOUT_FORMULA` to `TILE_LAYOUT_ARBITRARY` whenever ECM banks, overlapping
  * or overflowing interleaved strides, multi-char compaction, or `1x1` `PER_TILE`
- * duplicate color conflicts require per-cell indirection.
+ * duplicate color conflicts require per-cell indirection. Stage 4 keys character
+ * deduplication on glyph bytes, per-character colors (`FOREGROUND_COLOR_PER_CHAR_DEF`),
+ * and 4-bit character materials, while tile stages remap tile tags and tile names
+ * alongside surviving tiles.
  *
  * @param state Read-only document model to analyze.
  * @param options Stage toggles, sort criterion, and index-0 pinning policy.

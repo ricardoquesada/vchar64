@@ -181,6 +181,10 @@ private slots:
     void testEcmHasAliasedSubCharsAbove8x8();
     void testTileAtlasCacheMemoryCapsAndNoAllocSync();
     void testDocumentImageRenderer64BitOverflowGuard();
+    void testPerCharDefColorBuffersUndoAndMixedMulticolorSubChars();
+    void testShiftTileLeftAndRightPerCharDefMixedFocusUndo();
+    void testPerCharDefRenderersAndTileAtlasCacheInvalidation();
+    void testCharMaterialsTileTagsAndTileNamesCommandsLifecycle();
 };
 
 void TestStateAndCommands::initTestCase()
@@ -6023,6 +6027,406 @@ void TestStateAndCommands::testDocumentImageRenderer64BitOverflowGuard()
         QVERIFY(!tilesetImg.isNull());
         QCOMPARE(tilesetImg.size(), QSize(256, 16384));
     }
+}
+
+void TestStateAndCommands::testPerCharDefColorBuffersUndoAndMixedMulticolorSubChars()
+{
+    State state;
+    state.resetCharsetBuffer();
+    state.setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR_DEF);
+    QVERIFY(state.setTilePropertiesDirect(
+        State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 2 }));
+    // Tile 0 uses chars [1, 2, 3, 4]; Tile 1 shares only char 1 at (0,0) and uses unique [10, 11, 12] elsewhere.
+    state.setTileCharIndex(0, 0, 0, 1);
+    state.setTileCharIndex(0, 1, 0, 2);
+    state.setTileCharIndex(0, 0, 1, 3);
+    state.setTileCharIndex(0, 1, 1, 4);
+    state.setTileCharIndex(1, 0, 0, 1);
+    state.setTileCharIndex(1, 1, 0, 10);
+    state.setTileCharIndex(1, 0, 1, 11);
+    state.setTileCharIndex(1, 1, 1, 12);
+    state.clearUndoStack();
+
+    // Mixed Hi-Res (color 3 < 8) on char 1 and Multicolor (color 10 >= 8) on char 2 inside the SAME 2x2 tile.
+    QSignalSpy charColorSpy(&state, &State::charColorUpdated);
+    state.setColorForPenForChar(State::PEN_FOREGROUND, 3, 1);
+    state.setColorForPenForChar(State::PEN_FOREGROUND, 10, 2);
+    state.setColorForPenForChar(State::PEN_FOREGROUND, 5, 3);
+    state.setColorForPenForChar(State::PEN_FOREGROUND, 6, 4);
+    QCOMPARE(charColorSpy.count(), 4);
+    QVERIFY(state.hasNonDefaultCharColors());
+
+    QVERIFY(!state.shouldBeDisplayedInMulticolorForChar(1));
+    QVERIFY(state.shouldBeDisplayedInMulticolorForChar(2));
+    QVERIFY(!state.shouldBeDisplayedInMulticolorForChar(3));
+    QVERIFY(!state.shouldBeDisplayedInMulticolorForChar(4));
+
+    // canRotateTile returns false because sub-char 2 is Multicolor even though lead char 1 is Hi-Res!
+    QVERIFY(!state.canRotateTile(0));
+
+    // WriteTilePixelPen & tileGetPen resolve per-sub-char mode:
+    // (0, 0) in char 1 is Hi-Res (1 bit), (8, 0) in char 2 is Multicolor (2-bit pair).
+    state.tilePaint(0, QPoint(0, 0), State::PEN_FOREGROUND, false);
+    QCOMPARE(state.charset()[1U * 8U], uint8_t { 0x80U });
+    QCOMPARE(state.tileGetPen(0, QPoint(0, 0)), 1);
+
+    state.tilePaint(0, QPoint(8, 0), State::PEN_MULTICOLOR2, false); // pen 2 -> bits 10 at [7:6] = 0x80
+    QCOMPARE(state.charset()[2U * 8U], uint8_t { 0x80U });
+    QCOMPARE(state.tileGetPen(0, QPoint(8, 0)), static_cast<int>(State::PEN_MULTICOLOR2));
+    QCOMPARE(state.tileGetPen(0, QPoint(9, 0)), static_cast<int>(State::PEN_MULTICOLOR2));
+
+    // _tileFlipHorizontally reverses 1bpp bits on Hi-Res sub-char 1 (0x80 -> 0x01)
+    // and 2bpp pairs on Multicolor sub-char 2 (0x80 -> 0x02), then swaps left/right!
+    state.tileFlipHorizontally(0);
+    // After reversing and swapping char 1 <-> char 2:
+    // char 1 now holds reversed char 2 (0x02), char 2 now holds reversed char 1 (0x01).
+    QCOMPARE(state.charset()[1U * 8U], uint8_t { 0x02U });
+    QCOMPARE(state.charset()[2U * 8U], uint8_t { 0x01U });
+    // Undo restores exact pre-flip bytes without re-reversing under the opposite bit-depth!
+    state.undo();
+    QCOMPARE(state.charset()[1U * 8U], uint8_t { 0x80U });
+    QCOMPARE(state.charset()[2U * 8U], uint8_t { 0x80U });
+    state.redo();
+    QCOMPARE(state.charset()[1U * 8U], uint8_t { 0x02U });
+    QCOMPARE(state.charset()[2U * 8U], uint8_t { 0x01U });
+    state.undo();
+    state.clearUndoStack();
+
+    // If all 4 sub-chars become Hi-Res, canRotateTile(0) becomes true.
+    state.setColorForPenForChar(State::PEN_FOREGROUND, 2, 2);
+    QVERIFY(state.canRotateTile(0));
+
+    // SetColorCommand::_isCharTarget undo/redo remains deterministic even while in a different ForegroundColorMode!
+    state.setColorForPenForChar(State::PEN_FOREGROUND, 14, 2);
+    QCOMPARE(state.charColors()[2], uint8_t { 14U });
+    const int globalFgBefore = state.getGlobalColorForPen(State::PEN_FOREGROUND);
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
+    QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_GLOBAL);
+    state.undo(); // runs while in GLOBAL mode: must revert _charColors[2] -> 2 without touching global pen!
+    QCOMPARE(state.charColors()[2], uint8_t { 2U });
+    QCOMPARE(state.getGlobalColorForPen(State::PEN_FOREGROUND), globalFgBefore);
+    state.redo(); // runs while in GLOBAL mode: must re-apply _charColors[2] -> 14 without touching global pen!
+    QCOMPARE(state.charColors()[2], uint8_t { 14U });
+    QCOMPARE(state.getGlobalColorForPen(State::PEN_FOREGROUND), globalFgBefore);
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR_DEF);
+
+    // DetachSharedTileCharsCommand clones char 1's color & material into the detached slot and restores on undo.
+    state.setCharMaterial(1, 9U);
+    const int detached = state.tileDetachSharedChars(1);
+    QCOMPARE(detached, 1);
+    const int detached_char = state.getTileCharIndex(1, 0, 0);
+    QVERIFY(detached_char != 1);
+    QCOMPARE(state.charColors()[static_cast<size_t>(detached_char)], uint8_t { 3U });
+    QCOMPARE(state.getCharMaterial(detached_char), uint8_t { 9U });
+    state.undo();
+    QCOMPARE(state.getTileCharIndex(1, 0, 0), 1);
+    QCOMPARE(state.charColors()[static_cast<size_t>(detached_char)], State::TILE_COLORS_DEFAULT);
+    QCOMPARE(state.getCharMaterial(detached_char), uint8_t { 0U });
+
+    // Bitmap _charScreenColors + SetCharacterModeCommand lossless undo/redo across Bitmap <-> Text.
+    state.setCharacterMode(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+    QCOMPARE(state.charScreenColors().size(), static_cast<size_t>(state.activeCharCount()));
+    state.setColorForPenForChar(State::PEN_MULTICOLOR1, 13, 1);
+    state.setColorForPenForChar(State::PEN_MULTICOLOR2, 4, 1);
+    QCOMPARE(state.getScreenColorForChar(1), uint8_t { 0xD4U });
+    state.setCharacterMode(State::CHARACTER_MODE_HIRES);
+    QVERIFY(state.charScreenColors().empty());
+    state.undo(); // back to BITMAP_MULTICOLOR
+    QCOMPARE(state.characterMode(), State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+    QCOMPARE(state.getScreenColorForChar(1), uint8_t { 0xD4U });
+
+    // copyState, reset, and assignImportedBuffers isolation.
+    State copy;
+    copy.copyState(state);
+    QCOMPARE(copy.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR_DEF);
+    QCOMPARE(copy.charColors()[1], uint8_t { 3U });
+    QCOMPARE(copy.getScreenColorForChar(1), uint8_t { 0xD4U });
+    QCOMPARE(copy.getCharMaterial(1), uint8_t { 9U });
+
+    copy.reset();
+    QVERIFY(!copy.hasNonDefaultCharColors());
+    QVERIFY(!copy.hasNonDefaultCharMaterials());
+    QVERIFY(copy.charScreenColors().empty());
+
+    QVERIFY(state.assignImportedBuffers(
+        State::makeDefaultCharsetBuffer(256),
+        State::makeDefaultTileColorsBuffer(),
+        QSize(4, 4),
+        State::MapBuffer(16U, uint16_t { 0U })));
+    QVERIFY(!state.hasNonDefaultCharColors());
+    QVERIFY(!state.hasNonDefaultCharMaterials());
+}
+
+void TestStateAndCommands::testShiftTileLeftAndRightPerCharDefMixedFocusUndo()
+{
+    State state;
+    state.resetCharsetBuffer();
+    state.setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR_DEF);
+    QVERIFY(state.setTilePropertiesDirect(
+        State::TileProperties { QSize(2, 1), 1, State::TILE_LAYOUT_ARBITRARY, 1 }));
+    state.setTileCharIndex(0, 0, 0, 1);
+    state.setTileCharIndex(0, 1, 0, 2);
+
+    // Sub-char 1 is Hi-Res (color 3 < 8); sub-char 2 is Multicolor (color 10 >= 8).
+    state.setCharColorDirect(1, 3U);
+    state.setCharColorDirect(2, 10U);
+
+    State::CharsetBuffer charset = state.charset();
+    const std::array<uint8_t, 8> char1_orig = { 0x81U, 0x42U, 0x24U, 0x18U, 0xA5U, 0x5AU, 0xF0U, 0x0FU };
+    const std::array<uint8_t, 8> char2_orig = { 0xC3U, 0x3CU, 0x99U, 0x66U, 0x80U, 0x01U, 0xB4U, 0x4BU };
+    std::copy(char1_orig.begin(), char1_orig.end(), charset.begin() + 1U * 8U);
+    std::copy(char2_orig.begin(), char2_orig.end(), charset.begin() + 2U * 8U);
+    state.setCharsetBytes(charset.data(), charset.size());
+    state.clearUndoStack();
+
+    const State::CharsetBuffer expected_orig = state.charset();
+
+    // 1. Shift Left while Multicolor sub-char 2 is focused (2-bit shift), then focus Hi-Res sub-char 1 before undo.
+    state.setCharIndex(2);
+    QVERIFY(state.shouldBeDisplayedInMulticolor2(0));
+    state.tileShiftLeft(0);
+    QVERIFY(state.charset() != expected_orig);
+
+    state.setCharIndex(1);
+    QVERIFY(!state.shouldBeDisplayedInMulticolor2(0));
+    state.undo();
+    QCOMPARE(state.charset(), expected_orig);
+
+    // 2. Shift Right while Multicolor sub-char 2 is focused (2-bit shift), then focus Hi-Res sub-char 1 before undo.
+    state.setCharIndex(2);
+    QVERIFY(state.shouldBeDisplayedInMulticolor2(0));
+    state.tileShiftRight(0);
+    QVERIFY(state.charset() != expected_orig);
+
+    state.setCharIndex(1);
+    QVERIFY(!state.shouldBeDisplayedInMulticolor2(0));
+    state.undo();
+    QCOMPARE(state.charset(), expected_orig);
+
+    // 3. Reverse focus transition: Shift Left & Right while Hi-Res sub-char 1 is focused (1-bit shift),
+    // then switch focus to Multicolor sub-char 2 before undo.
+    state.setCharIndex(1);
+    state.tileShiftLeft(0);
+    QVERIFY(state.charset() != expected_orig);
+    state.setCharIndex(2);
+    state.undo();
+    QCOMPARE(state.charset(), expected_orig);
+
+    state.setCharIndex(1);
+    state.tileShiftRight(0);
+    QVERIFY(state.charset() != expected_orig);
+    state.setCharIndex(2);
+    state.undo();
+    QCOMPARE(state.charset(), expected_orig);
+}
+
+void TestStateAndCommands::testPerCharDefRenderersAndTileAtlasCacheInvalidation()
+{
+    const std::array<State::CharacterMode, 5> modes = {
+        State::CHARACTER_MODE_HIRES,
+        State::CHARACTER_MODE_MULTICOLOR,
+        State::CHARACTER_MODE_EXTENDED_COLOR,
+        State::CHARACTER_MODE_BITMAP_HIRES,
+        State::CHARACTER_MODE_BITMAP_MULTICOLOR,
+    };
+
+    for (const State::CharacterMode mode : modes) {
+        State state;
+        state.resetCharsetBuffer();
+        state.setCharacterModeDirect(mode);
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        state.setPenColorDirect(State::PEN_BACKGROUND, 0U);
+        state.setPenColorDirect(State::PEN_MULTICOLOR1, 5U);
+        state.setPenColorDirect(State::PEN_MULTICOLOR2, 7U);
+        state.setPenColorDirect(State::PEN_BACKGROUND3, 6U);
+
+        QVERIFY(state.setTilePropertiesDirect(
+            State::TileProperties { QSize(2, 1), 1, State::TILE_LAYOUT_ARBITRARY, 2 }));
+        // Tile 0: [char 1, char 2] (or [char 1, char 65] in ECM to test bank 1 + physical slot 1)
+        const int second_char = (mode == State::CHARACTER_MODE_EXTENDED_COLOR) ? 65 : 2;
+        state.setTileCharIndex(0, 0, 0, 1);
+        state.setTileCharIndex(0, 1, 0, second_char);
+        state.setTileCharIndex(1, 0, 0, 3);
+        state.setTileCharIndex(1, 1, 0, 4);
+
+        // Set distinct non-zero glyphs for chars 1, 2, 3, 4.
+        std::vector<uint8_t> charset = state.charset();
+        std::fill_n(charset.data() + 1U * 8U, 8U, uint8_t { 0xFFU });
+        std::fill_n(charset.data() + 2U * 8U, 8U, uint8_t { 0xFFU });
+        std::fill_n(charset.data() + 3U * 8U, 8U, uint8_t { 0xAAU });
+        std::fill_n(charset.data() + 4U * 8U, 8U, uint8_t { 0x55U });
+        state.setCharsetBytes(charset.data(), charset.size());
+
+        // Distinct per-char colors (in Text MC: char 1 = Hi-Res 2, char 2 = Multicolor 12).
+        state.setCharColorDirect(1, 2U);
+        state.setCharColorDirect(second_char, 12U);
+        state.setCharColorDirect(3, 6U);
+        state.setCharColorDirect(4, 14U);
+        if (State::isBitmapMode(mode)) {
+            state.setCharScreenColorDirect(1, 0x31U);
+            state.setCharScreenColorDirect(second_char, 0x9AU);
+            state.setCharScreenColorDirect(3, 0x42U);
+            state.setCharScreenColorDirect(4, 0x8EU);
+        }
+
+        // Verify DocumentImageRenderer and TileAtlasCache produce identical pixels for Tile 0.
+        QImage doc_img(16, 8, QImage::Format_ARGB32);
+        doc_img.fill(0U);
+        DocumentImageRenderer::drawTileToImage(state, doc_img, 0, 0, 0, 2, 1, false);
+
+        TileAtlasCache cache;
+        cache.sync(state);
+        QCOMPARE(cache.lastSyncedTileCount(), 2);
+        // Zero _colorLayers initialized in PER_CHAR_DEF!
+        for (int c = 0; c < 16; ++c) {
+            QVERIFY(!cache.isColorLayerInitialized(c));
+        }
+
+        const QRect tile0_rect = cache.sourceRectForTile(0);
+        const QImage atlas_tile0 = cache.atlasImage().copy(tile0_rect).convertToFormat(QImage::Format_ARGB32);
+        QCOMPARE(atlas_tile0, doc_img);
+
+        // Verify the two sub-chars inside Tile 0 actually rendered with DIFFERENT colors!
+        QVERIFY(doc_img.pixel(0, 0) != doc_img.pixel(8, 0));
+
+        // Mutating char 1 color via setColorForPenForChar + markTilesDirtyForChars must NOT thrash Tile 1!
+        state.setColorForPenForChar(State::PEN_FOREGROUND, 15, 1);
+        cache.markTilesDirtyForChars(1, 1, state);
+        cache.sync(state);
+        QCOMPARE(cache.lastSyncedTileCount(), 1);
+
+        // In ECM, updating char 65 (bank 1, effectiveCharIndex == 1) invalidates Tile 0 via reverse index.
+        if (mode == State::CHARACTER_MODE_EXTENDED_COLOR) {
+            state.setColorForPenForChar(State::PEN_FOREGROUND, 9, 65);
+            cache.markTilesDirtyForChars(65, 1, state);
+            cache.sync(state);
+            QCOMPARE(cache.lastSyncedTileCount(), 1);
+        }
+    }
+}
+
+void TestStateAndCommands::testCharMaterialsTileTagsAndTileNamesCommandsLifecycle()
+{
+    State state;
+    QVERIFY(state.charMaterials().empty());
+    QVERIFY(state.tileTags().empty());
+    QVERIFY(state.tileNames().empty());
+    QVERIFY(!state.hasNonDefaultCharMaterials());
+    QVERIFY(!state.hasNonDefaultTileTags());
+    QVERIFY(!state.hasNonDefaultTileNames());
+
+    QVERIFY(state.setTilePropertiesDirect(
+        State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 3 }));
+    state.clearUndoStack();
+
+    // SetCharMaterialCommand (4-bit masked) + Undo/Redo + lazy-empty return.
+    QSignalSpy matSpy(&state, &State::charMaterialUpdated);
+    state.setCharMaterial(5, 0x2DU); // masked to 0x0D (13)
+    QCOMPARE(state.getCharMaterial(5), uint8_t { 13U });
+    QVERIFY(state.hasNonDefaultCharMaterials());
+    QCOMPARE(matSpy.count(), 1);
+    state.undo();
+    QCOMPARE(state.getCharMaterial(5), uint8_t { 0U });
+    QVERIFY(state.charMaterials().empty());
+    state.redo();
+    QCOMPARE(state.getCharMaterial(5), uint8_t { 13U });
+
+    // SetTileTagCommand + Undo/Redo.
+    QSignalSpy tagSpy(&state, &State::tileTagUpdated);
+    state.setTileTag(1, 0xABU);
+    QCOMPARE(state.getTileTag(1), uint8_t { 0xABU });
+    QVERIFY(state.hasNonDefaultTileTags());
+    QCOMPARE(tagSpy.count(), 1);
+    state.undo();
+    QCOMPARE(state.getTileTag(1), uint8_t { 0U });
+    QVERIFY(state.tileTags().empty());
+    state.redo();
+    QCOMPARE(state.getTileTag(1), uint8_t { 0xABU });
+
+    // SetTileNameCommand: 32-char truncation + printable ASCII sanitization + Undo/Redo.
+    QSignalSpy nameSpy(&state, &State::tileNameUpdated);
+    state.setTileName(1, QStringLiteral("  Wall\x01\n\t_123456789012345678901234567890  "));
+    QCOMPARE(state.getTileName(1).size(), State::kMaxTileNameLength);
+    QCOMPARE(state.getTileName(1), QStringLiteral("Wall_123456789012345678901234567"));
+    QVERIFY(state.hasNonDefaultTileNames());
+    QCOMPARE(nameSpy.count(), 1);
+    state.undo();
+    QCOMPARE(state.getTileName(1), QString());
+    QVERIFY(state.tileNames().empty());
+    state.redo();
+    QCOMPARE(state.getTileName(1), QStringLiteral("Wall_123456789012345678901234567"));
+
+    // AddTileCommand (duplicate tile 1) shifts tile 2 -> tile 3 and copies tag/name; Undo restores.
+    state.setTileTag(2, 0x55U);
+    state.setTileName(2, QStringLiteral("Exit"));
+    state.tileDuplicate(1);
+    QCOMPARE(state.maxTiles(), 4);
+    QCOMPARE(state.getTileTag(2), uint8_t { 0xABU });
+    QCOMPARE(state.getTileName(2), QStringLiteral("Wall_123456789012345678901234567"));
+    QCOMPARE(state.getTileTag(3), uint8_t { 0x55U });
+    QCOMPARE(state.getTileName(3), QStringLiteral("Exit"));
+    state.undo();
+    QCOMPARE(state.maxTiles(), 3);
+    QCOMPARE(state.getTileTag(2), uint8_t { 0x55U });
+    QCOMPARE(state.getTileName(2), QStringLiteral("Exit"));
+
+    // DeleteTileCommand deletes tile 1, shifts tile 2 -> tile 1; Undo restores tile 1 & tile 2.
+    state.tileDelete(1);
+    QCOMPARE(state.maxTiles(), 2);
+    QCOMPARE(state.getTileTag(1), uint8_t { 0x55U });
+    QCOMPARE(state.getTileName(1), QStringLiteral("Exit"));
+    state.undo();
+    QCOMPARE(state.maxTiles(), 3);
+    QCOMPARE(state.getTileTag(1), uint8_t { 0xABU });
+    QCOMPARE(state.getTileName(1), QStringLiteral("Wall_123456789012345678901234567"));
+    QCOMPARE(state.getTileTag(2), uint8_t { 0x55U });
+    QCOMPARE(state.getTileName(2), QStringLiteral("Exit"));
+
+    // SetTilePropertiesCommand shrinks tileCount to 1 and Undo restores tags & names!
+    state.setTileProperties(State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 1 });
+    QCOMPARE(state.maxTiles(), 1);
+    QVERIFY(state.tileTags().empty());
+    QVERIFY(state.tileNames().empty());
+    state.undo();
+    QCOMPARE(state.maxTiles(), 3);
+    QCOMPARE(state.getTileTag(1), uint8_t { 0xABU });
+    QCOMPARE(state.getTileName(2), QStringLiteral("Exit"));
+
+    // ExportProperties::addresses[6..7] defaults, equality, and filenameFixSuffix.
+    State::ExportProperties ep1;
+    State::ExportProperties ep2;
+    QCOMPARE(ep1.addresses[6], uint16_t { 0x5400U });
+    QCOMPARE(ep1.addresses[7], uint16_t { 0x5800U });
+    QVERIFY(ep1 == ep2);
+    ep2.addresses[6] = 0x5500U;
+    QVERIFY(ep1 != ep2);
+    ep2.addresses[6] = 0x5400U;
+    ep2.addresses[7] = 0x5900U;
+    QVERIFY(ep1 != ep2);
+    QCOMPARE(
+        State::filenameFixSuffix(QStringLiteral("/tmp/level.bin"), State::EXPORT_FEATURE_CHAR_MATERIALS),
+        QStringLiteral("/tmp/level-materials.bin"));
+    QCOMPARE(
+        State::filenameFixSuffix(QStringLiteral("/tmp/level-materials.bin"), State::EXPORT_FEATURE_TILE_TAGS),
+        QStringLiteral("/tmp/level-tile-tags.bin"));
+
+    // ActiveDocumentRelay forwards charColorUpdated, charMaterialUpdated, tileTagUpdated, tileNameUpdated.
+    ActiveDocumentRelay relay;
+    relay.setActiveState(&state);
+    QSignalSpy relayCharColor(&relay, &ActiveDocumentRelay::charColorUpdated);
+    QSignalSpy relayCharMat(&relay, &ActiveDocumentRelay::charMaterialUpdated);
+    QSignalSpy relayTileTag(&relay, &ActiveDocumentRelay::tileTagUpdated);
+    QSignalSpy relayTileName(&relay, &ActiveDocumentRelay::tileNameUpdated);
+    state.setColorForPenForChar(State::PEN_FOREGROUND, 7, 2);
+    state.setCharMaterial(2, 4U);
+    state.setTileTag(0, 77U);
+    state.setTileName(0, QStringLiteral("Floor"));
+    QCOMPARE(relayCharColor.count(), 1);
+    QCOMPARE(relayCharMat.count(), 1);
+    QCOMPARE(relayTileTag.count(), 1);
+    QCOMPARE(relayTileName.count(), 1);
 }
 
 QTEST_GUILESS_MAIN(TestStateAndCommands)
