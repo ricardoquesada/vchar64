@@ -254,6 +254,42 @@ void DrawGlyph(QPainter& painter, Glyph glyph, const QColor& color)
         painter.drawRect(QRectF(12.5, 12.5, 6.5, 6.5));
         break;
     }
+    case Glyph::EntityPin: {
+        QPainterPath pin;
+        pin.moveTo(12, 20.5);
+        pin.cubicTo(7.5, 15.5, 6, 12.5, 6, 9.5);
+        pin.arcTo(QRectF(6, 3.5, 12, 12), 180.0, -180.0);
+        pin.cubicTo(18, 12.5, 16.5, 15.5, 12, 20.5);
+        pin.closeSubpath();
+        painter.drawPath(pin);
+        painter.setBrush(color);
+        painter.setPen(Qt::NoPen);
+        painter.drawEllipse(QPointF(12, 9.5), 2.1, 2.1);
+        break;
+    }
+    case Glyph::CrtScreen: {
+        painter.drawRoundedRect(QRectF(3.5, 4.5, 17, 13), 2.5, 2.5);
+        painter.drawLine(QPointF(8.5, 20), QPointF(15.5, 20));
+        painter.drawLine(QPointF(12, 17.5), QPointF(12, 20));
+        QPen scan_pen = pen;
+        scan_pen.setWidthF(1.1);
+        painter.setPen(scan_pen);
+        painter.drawLine(QPointF(6.5, 9), QPointF(17.5, 9));
+        painter.drawLine(QPointF(6.5, 13), QPointF(17.5, 13));
+        break;
+    }
+    case Glyph::PlayCommand: {
+        QPainterPath tri;
+        tri.moveTo(7, 5);
+        tri.lineTo(19, 12);
+        tri.lineTo(7, 19);
+        tri.closeSubpath();
+        QColor fill = color;
+        fill.setAlpha(95);
+        painter.setBrush(fill);
+        painter.drawPath(tri);
+        break;
+    }
     }
 }
 

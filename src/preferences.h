@@ -132,6 +132,31 @@ public:
     /** @brief Deletes the saved layout `name` from `QSettings`. */
     void deleteNamedLayout(const QString& name);
 
+    void setPaletteLuminanceOrder(bool enabled);
+    [[nodiscard]] bool getPaletteLuminanceOrder() const;
+
+    void setCrtPreviewEnabled(bool enabled);
+    [[nodiscard]] bool getCrtPreviewEnabled() const;
+
+    void setCustomVplPath(const QString& path);
+    [[nodiscard]] QString getCustomVplPath() const;
+
+    void setViceMonitorHost(const QString& host);
+    [[nodiscard]] QString getViceMonitorHost() const;
+    void setViceMonitorPort(int port);
+    [[nodiscard]] int getViceMonitorPort() const;
+
+    void setExternalCommandName(const QString& name);
+    [[nodiscard]] QString getExternalCommandName() const;
+    void setExternalCommandLine(const QString& commandLine);
+    [[nodiscard]] QString getExternalCommandLine() const;
+    void setExternalCommandWorkDir(const QString& dir);
+    [[nodiscard]] QString getExternalCommandWorkDir() const;
+    void setExternalCommandSaveBefore(bool enabled);
+    [[nodiscard]] bool getExternalCommandSaveBefore() const;
+    void setExternalCommandExportBefore(bool enabled);
+    [[nodiscard]] bool getExternalCommandExportBefore() const;
+
 signals:
     void gridColorChanged(const QColor& color);
     /** @brief Emitted by `setSnapZoomToPixels()` when the value actually changes. */

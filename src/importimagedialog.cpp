@@ -35,6 +35,7 @@ limitations under the License.
 #include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QHBoxLayout>
 #include <QImageReader>
 #include <QLabel>
 #include <QLineEdit>
@@ -216,6 +217,33 @@ ImportImageDialog::ImportImageDialog(QWidget* parent)
 
     _debounceTimer->setSingleShot(true);
     _debounceTimer->setInterval(kConversionDebounceMs);
+
+    if (QLayout* const mode_layout = ui->comboCharacterMode->parentWidget() != nullptr
+            ? ui->comboCharacterMode->parentWidget()->layout()
+            : nullptr) {
+        QHBoxLayout* const petscii_row = new QHBoxLayout();
+        _petsciiCheck = new QCheckBox(tr("PETSCII ROM Mode (fixed C64 charset)"), this);
+        _petsciiCaseCombo = new QComboBox(this);
+        _petsciiCaseCombo->addItem(tr("Upper / Graphics"), false);
+        _petsciiCaseCombo->addItem(tr("Lower / Upper"), true);
+        _petsciiCaseCombo->setEnabled(false);
+        petscii_row->addWidget(_petsciiCheck);
+        petscii_row->addWidget(_petsciiCaseCombo);
+        if (QBoxLayout* const box = qobject_cast<QBoxLayout*>(mode_layout)) {
+            box->addLayout(petscii_row);
+        } else {
+            QWidget* const holder = new QWidget(this);
+            holder->setLayout(petscii_row);
+            mode_layout->addWidget(holder);
+        }
+        connect(_petsciiCheck, &QCheckBox::toggled, this, [this](bool checked) {
+            _petsciiCaseCombo->setEnabled(checked);
+            scheduleConversion();
+        });
+        connect(_petsciiCaseCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
+            scheduleConversion();
+        });
+    }
 
     setupConnections();
     updateControlStates();
@@ -874,6 +902,10 @@ vchar64::ImageConversionOptions ImportImageDialog::buildConversionOptions() cons
     options.deduplicateChars = dedup_chars;
     options.deduplicateTiles = dedup_tiles;
     options.forceFitCharLimit = dedup_chars && ui->checkBoxForceFitChars->isChecked();
+    if (_petsciiCheck != nullptr) {
+        options.petsciiMode = _petsciiCheck->isChecked();
+        options.petsciiLowercase = (_petsciiCaseCombo != nullptr) && _petsciiCaseCombo->currentData().toBool();
+    }
     options.maxChars = dedup_chars ? ui->spinMaxChars->value() : MaxCharsForMode(options.characterMode);
     options.forceFitTileLimit = dedup_tiles && ui->checkBoxForceFitTiles->isChecked();
     return options;

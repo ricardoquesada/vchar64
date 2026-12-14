@@ -32,6 +32,8 @@ limitations under the License.
 
 #include "core/imageconverter.h"
 
+class QCheckBox;
+class QComboBox;
 class QMouseEvent;
 class QTimer;
 class State;
@@ -92,4 +94,6 @@ private:
     uint8_t _alphaMatteColor = 0U;
     vchar64::ImageConversionOutput _output;
     std::unique_ptr<State> _importedState;
+    QCheckBox* _petsciiCheck = nullptr;
+    QComboBox* _petsciiCaseCombo = nullptr;
 };

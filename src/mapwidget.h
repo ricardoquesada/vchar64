@@ -62,6 +62,7 @@ public:
         TEXT_MODE,
         RECT_MODE,
         TERRAIN_MODE,
+        ENTITY_MODE,
     };
 
     explicit MapWidget(QWidget* parent = nullptr);
@@ -74,6 +75,15 @@ public:
     /** @brief Toggles the Material Vision (`M`) per-character collision overlay. */
     void enableMaterialVision(bool enabled);
     [[nodiscard]] bool isMaterialVisionEnabled() const noexcept { return _displayMaterialVision; }
+    /** @brief Toggles the Entity & Trigger Zone overlay across all map modes. */
+    void enableDisplayEntities(bool enabled);
+    [[nodiscard]] bool isDisplayEntitiesEnabled() const noexcept { return _displayEntities; }
+    /** @brief Toggles authentic PAL horizontal chroma bleed and CRT scanline preview. */
+    void enableCrtPreview(bool enabled);
+    [[nodiscard]] bool isCrtPreviewEnabled() const noexcept { return _displayCrtPreview; }
+    /** @brief Selects the active 8-bit `EntityType::typeId` placed by `ENTITY_MODE`. */
+    void setActiveEntityTypeId(uint8_t typeId) noexcept { _activeEntityTypeId = typeId; }
+    [[nodiscard]] uint8_t activeEntityTypeId() const noexcept { return _activeEntityTypeId; }
     void setMode(MapMode mode);
     [[nodiscard]] MapMode getMode() const noexcept { return _mode; }
 
@@ -124,6 +134,8 @@ public slots:
     void onCharColorUpdated(int charIndex);
     void onCharMaterialUpdated(int charIndex);
     void onMaterialPaletteUpdated();
+    void onFlexiGridUpdated();
+    void onEntityLayerUpdated();
     void onTileUpdated(int tileIndex);
     /** @brief Repaints the ghost paint brush preview when the active tile changes while hovering. */
     void onTileIndexUpdated(int tileIndex);
@@ -212,6 +224,19 @@ private:
         QPainter& painter,
         int tilePixelWidth,
         int tilePixelHeight);
+    /** @brief Draws Flexi-Grid room boundaries and optional `R0`, `R1`, ... room index badges. */
+    void paintFlexiGrid(
+        QPainter& painter,
+        const State& state,
+        const QRectF& exposedLogical,
+        int tilePixelWidth,
+        int tilePixelHeight);
+    /** @brief Draws 8-bit Entity badges and Trigger Zones on the active map. */
+    void paintEntitiesAndZones(
+        QPainter& painter,
+        const State& state,
+        int tilePixelWidth,
+        int tilePixelHeight);
 
     QPointer<State> _activeState;
     TileAtlasCache _atlasCache;
@@ -221,6 +246,7 @@ private:
     QImage _tileMicroScratchBuffer;
     // Reusable viewport-sized buffer for O(viewport_pixels) zoomed-out rendering.
     QImage _zoomedOutScratchBuffer;
+    QImage _crtScratchBuffer;
     QImage _minimapImage;
     bool _minimapDirty = true;
     int _minimapPaletteIndex = -1;
@@ -231,10 +257,13 @@ private:
     bool _displayScreenGrid = false;
     bool _displayMinimap = true;
     bool _displayMaterialVision = false;
+    bool _displayEntities = true;
+    bool _displayCrtPreview = false;
     bool _draggingMinimap = false;
     bool _draggingContent = false;
     bool _capturingStamp = false;
     bool _draggingRect = false;
+    bool _draggingZone = false;
     bool _randomStampMode = false;
     vchar64::GridSelection _selection;
     QSize _reportedSelectionSize;
@@ -256,5 +285,8 @@ private:
     uint32_t _randomSeed = 1U;
     int _activeTerrainSetIndex = 0;
     uint8_t _activeTerrainId = 1U;
+    uint8_t _activeEntityTypeId = 0U;
+    QPoint _zoneStartCell { 0, 0 };
+    QPoint _zoneCurrentCell { 0, 0 };
     std::vector<QPoint> _highlightedCells;
 };

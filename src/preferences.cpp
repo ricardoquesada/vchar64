@@ -439,3 +439,103 @@ void Preferences::deleteNamedLayout(const QString& name)
     _settings.remove(name);
     _settings.endGroup();
 }
+
+void Preferences::setPaletteLuminanceOrder(bool enabled)
+{
+    _settings.setValue(QLatin1String("UI/paletteLuminanceOrder"), enabled);
+}
+
+bool Preferences::getPaletteLuminanceOrder() const
+{
+    return _settings.value(QLatin1String("UI/paletteLuminanceOrder"), false).toBool();
+}
+
+void Preferences::setCrtPreviewEnabled(bool enabled)
+{
+    _settings.setValue(QLatin1String("UI/crtPreview"), enabled);
+}
+
+bool Preferences::getCrtPreviewEnabled() const
+{
+    return _settings.value(QLatin1String("UI/crtPreview"), false).toBool();
+}
+
+void Preferences::setCustomVplPath(const QString& path)
+{
+    _settings.setValue(QLatin1String("palette/customVplPath"), path);
+}
+
+QString Preferences::getCustomVplPath() const
+{
+    return _settings.value(QLatin1String("palette/customVplPath")).toString();
+}
+
+void Preferences::setViceMonitorHost(const QString& host)
+{
+    _settings.setValue(QLatin1String("vice/host"), host);
+}
+
+QString Preferences::getViceMonitorHost() const
+{
+    return _settings.value(QLatin1String("vice/host"), QStringLiteral("127.0.0.1")).toString();
+}
+
+void Preferences::setViceMonitorPort(int port)
+{
+    _settings.setValue(QLatin1String("vice/port"), std::clamp(port, 1, 65535));
+}
+
+int Preferences::getViceMonitorPort() const
+{
+    return std::clamp(_settings.value(QLatin1String("vice/port"), 6502).toInt(), 1, 65535);
+}
+
+void Preferences::setExternalCommandName(const QString& name)
+{
+    _settings.setValue(QLatin1String("externalCommand/name"), name);
+}
+
+QString Preferences::getExternalCommandName() const
+{
+    return _settings.value(QLatin1String("externalCommand/name"), QStringLiteral("Build & Run")).toString();
+}
+
+void Preferences::setExternalCommandLine(const QString& command_line)
+{
+    _settings.setValue(QLatin1String("externalCommand/commandLine"), command_line);
+}
+
+QString Preferences::getExternalCommandLine() const
+{
+    return _settings.value(QLatin1String("externalCommand/commandLine")).toString();
+}
+
+void Preferences::setExternalCommandWorkDir(const QString& dir)
+{
+    _settings.setValue(QLatin1String("externalCommand/workDir"), dir);
+}
+
+QString Preferences::getExternalCommandWorkDir() const
+{
+    return _settings.value(QLatin1String("externalCommand/workDir"), QStringLiteral("%projectdir")).toString();
+}
+
+void Preferences::setExternalCommandSaveBefore(bool enabled)
+{
+    _settings.setValue(QLatin1String("externalCommand/saveBefore"), enabled);
+}
+
+bool Preferences::getExternalCommandSaveBefore() const
+{
+    return _settings.value(QLatin1String("externalCommand/saveBefore"), true).toBool();
+}
+
+void Preferences::setExternalCommandExportBefore(bool enabled)
+{
+    _settings.setValue(QLatin1String("externalCommand/exportBefore"), enabled);
+}
+
+bool Preferences::getExternalCommandExportBefore() const
+{
+    return _settings.value(QLatin1String("externalCommand/exportBefore"), true).toBool();
+}

@@ -43,6 +43,11 @@ public:
 public slots:
     /** @brief Binds the palette picker to the currently active MDI `State` (or `nullptr`). */
     void setActiveState(State* state);
+    /** @brief Toggles between hardware index order (`0..15`) and C64 luminance order (`Palette::kLuminanceOrder`). */
+    void setLuminanceOrder(bool enabled);
+
+public:
+    [[nodiscard]] bool isLuminanceOrder() const noexcept { return _luminanceOrder; }
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -56,4 +61,5 @@ private:
     QPointer<State> _activeState;
     QSize _pixelSize;
     QSize _sizeHint;
+    bool _luminanceOrder = false;
 };

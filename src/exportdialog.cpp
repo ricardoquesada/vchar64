@@ -29,6 +29,7 @@ limitations under the License.
 #include <cstddef>
 #include <cstdint>
 
+#include <QBoxLayout>
 #include <QCheckBox>
 #include <QColor>
 #include <QComboBox>
@@ -40,6 +41,9 @@ limitations under the License.
 #include <QFont>
 #include <QFontDatabase>
 #include <QFontMetrics>
+#include <QFormLayout>
+#include <QGroupBox>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QLatin1Char>
 #include <QLayout>
@@ -524,6 +528,60 @@ ExportDialog::ExportDialog(State* state, QWidget* parent)
         connect(spin_box, &QSpinBox::valueChanged, this, &ExportDialog::updatePreview);
     }
 
+    // Pipeline options: ASM dialect, map layout ordering, RLE, single-file bundle, and entities.
+    if (QBoxLayout* const root_layout = qobject_cast<QBoxLayout*>(layout())) {
+        const State::ExportProperties& saved = _state->exportProperties();
+        QGroupBox* const pipeline_group = new QGroupBox(tr("Dialect, Map Layout & Entities"), this);
+        QFormLayout* const p_form = new QFormLayout(pipeline_group);
+
+        _asmDialectCombo = new QComboBox(pipeline_group);
+        for (int d = 0; d <= static_cast<int>(vchar64::AsmDialect::kDasm); ++d) {
+            const vchar64::AsmDialectSpec& spec = vchar64::GetAsmDialectSpec(static_cast<vchar64::AsmDialect>(d));
+            _asmDialectCombo->addItem(QString::fromLatin1(spec.displayName), d);
+        }
+        _asmDialectCombo->setCurrentIndex(static_cast<int>(saved.asmDialect));
+
+        _mapOrderCombo = new QComboBox(pipeline_group);
+        _mapOrderCombo->addItem(tr("Row-Major (Standard)"), static_cast<int>(vchar64::MapExportOrder::kRowMajor));
+        _mapOrderCombo->addItem(tr("Column-Major (Horizontal Scroller)"), static_cast<int>(vchar64::MapExportOrder::kColumnMajor));
+        _mapOrderCombo->addItem(tr("Room-Sliced (Flexi-Grid)"), static_cast<int>(vchar64::MapExportOrder::kRoomSliced));
+        _mapOrderCombo->setCurrentIndex(static_cast<int>(saved.mapExportOrder));
+
+        QHBoxLayout* const flags_row = new QHBoxLayout();
+        _rleCheck = new QCheckBox(tr("RLE Compress Map/Colors"), pipeline_group);
+        _rleCheck->setChecked(saved.rleCompressMap);
+        _bundleCheck = new QCheckBox(tr("Single-File Bundle (ASM/C)"), pipeline_group);
+        _bundleCheck->setChecked(saved.bundleSingleFile);
+        flags_row->addWidget(_rleCheck);
+        flags_row->addWidget(_bundleCheck);
+
+        QHBoxLayout* const ent_row = new QHBoxLayout();
+        _entitiesCheck = new QCheckBox(tr("Export Entities (-entities)"), pipeline_group);
+        _entitiesCheck->setChecked((saved.features & State::EXPORT_FEATURE_ENTITIES) != 0U);
+        _entitySortCombo = new QComboBox(pipeline_group);
+        _entitySortCombo->addItem(tr("Authoring Order"), static_cast<int>(vchar64::EntitySortOrder::kNone));
+        _entitySortCombo->addItem(tr("Sort by X"), static_cast<int>(vchar64::EntitySortOrder::kByX));
+        _entitySortCombo->addItem(tr("Sort by Y"), static_cast<int>(vchar64::EntitySortOrder::kByY));
+        _entitySortCombo->addItem(tr("Group by Room"), static_cast<int>(vchar64::EntitySortOrder::kByRoom));
+        _entitySortCombo->setCurrentIndex(static_cast<int>(saved.entitySortOrder));
+        _entitiesAddressSpin = new HexAddressSpinBox(pipeline_group);
+        _entitiesAddressSpin->setValue(saved.entitiesAddress);
+        ent_row->addWidget(_entitiesCheck);
+        ent_row->addWidget(_entitySortCombo);
+        ent_row->addWidget(_entitiesAddressSpin);
+
+        p_form->addRow(tr("ASM Dialect:"), _asmDialectCombo);
+        p_form->addRow(tr("Map Order:"), _mapOrderCombo);
+        p_form->addRow(tr("Options:"), flags_row);
+        p_form->addRow(tr("Entities:"), ent_row);
+
+        connect(_entitiesCheck, &QCheckBox::toggled, this, &ExportDialog::updatePreview);
+        connect(_bundleCheck, &QCheckBox::toggled, this, &ExportDialog::updatePreview);
+
+        const int insert_pos = std::max(0, root_layout->count() - 2);
+        root_layout->insertWidget(insert_pos, pipeline_group);
+    }
+
     applyHeaderStyling();
     updateAddressColumnVisibility(false);
     updatePreview();
@@ -638,8 +696,29 @@ void ExportDialog::accept()
     if (ui->checkBox_tileTags->isChecked()) {
         feature_mask = static_cast<uint16_t>(feature_mask | State::EXPORT_FEATURE_TILE_TAGS);
     }
+    if (_entitiesCheck != nullptr && _entitiesCheck->isChecked()) {
+        feature_mask = static_cast<uint16_t>(feature_mask | State::EXPORT_FEATURE_ENTITIES);
+    }
 
     properties.mapWidth = static_cast<State::MapExportWidth>(ui->comboBox_mapWidth->currentData().toInt());
+    if (_asmDialectCombo != nullptr) {
+        properties.asmDialect = static_cast<vchar64::AsmDialect>(_asmDialectCombo->currentData().toInt());
+    }
+    if (_mapOrderCombo != nullptr) {
+        properties.mapExportOrder = static_cast<vchar64::MapExportOrder>(_mapOrderCombo->currentData().toInt());
+    }
+    if (_rleCheck != nullptr) {
+        properties.rleCompressMap = _rleCheck->isChecked();
+    }
+    if (_bundleCheck != nullptr) {
+        properties.bundleSingleFile = _bundleCheck->isChecked();
+    }
+    if (_entitySortCombo != nullptr) {
+        properties.entitySortOrder = static_cast<vchar64::EntitySortOrder>(_entitySortCombo->currentData().toInt());
+    }
+    if (_entitiesAddressSpin != nullptr) {
+        properties.entitiesAddress = static_cast<uint16_t>(_entitiesAddressSpin->value());
+    }
 
     const bool keep_full_ecm_charset = _state->isExtendedColorMode()
         ? ui->radioButton_ecm256Chars->isChecked()
@@ -922,6 +1001,22 @@ void ExportDialog::updatePreview()
         || ui->checkBox_charColors->isChecked()
         || (screen_colors_per_map && ui->checkBox_screenColors->isChecked()));
     ui->widget_ecmCharsetSize->setEnabled(ui->checkBox_charset->isChecked());
+
+    if (_asmDialectCombo != nullptr) {
+        _asmDialectCombo->setEnabled(selectedFormat() == State::EXPORT_FORMAT_ASM);
+    }
+    if (_bundleCheck != nullptr) {
+        const int fmt = selectedFormat();
+        _bundleCheck->setEnabled(fmt == State::EXPORT_FORMAT_ASM || fmt == State::EXPORT_FORMAT_C);
+    }
+    if (_entitiesAddressSpin != nullptr && _entitiesCheck != nullptr) {
+        _entitiesAddressSpin->setVisible(is_prg);
+        _entitiesAddressSpin->setEnabled(is_prg && _entitiesCheck->isChecked());
+        _entitySortCombo->setEnabled(_entitiesCheck->isChecked());
+    }
+    if (_entitiesCheck != nullptr && _entitiesCheck->isChecked()) {
+        summary.total_files += export_all_maps ? map_count : 1;
+    }
 
     const bool is_dark = palette().color(QPalette::Window).lightness() < kDarkPaletteLightness;
     const QColor error_color = is_dark ? QColor(QStringLiteral("#f87171")) : QColor(QStringLiteral("#b91c1c"));

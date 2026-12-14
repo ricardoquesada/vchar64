@@ -165,6 +165,7 @@ void ShortcutsDialog::populateShortcuts()
         tr("Fill Mode (Supports Multi-Tile & Random Stamps)"),
         tr("G / %1").arg(NativeShortcut(QStringLiteral("Ctrl+F"))));
     AddShortcutRow(map_editing, tr("Terrain / Autotile Brush (RMB = Erase)"), tr("A"));
+    AddShortcutRow(map_editing, tr("Entity & Trigger Zone Mode (Shift+Drag = Zone, RMB = Delete)"), tr("N"));
     AddShortcutRow(
         map_editing,
         tr("Text Mode"),
@@ -223,6 +224,7 @@ void ShortcutsDialog::populateShortcuts()
     AddShortcutRow(project_edit, tr("Save Project As"), NativeShortcut(QStringLiteral("Ctrl+Shift+S")));
     AddShortcutRow(project_edit, tr("Export / Export As"),
         tr("%1 / %2").arg(NativeShortcut(QStringLiteral("Ctrl+E")), NativeShortcut(QStringLiteral("Ctrl+Shift+E"))));
+    AddShortcutRow(project_edit, tr("Run External Build / Run Command"), NativeShortcut(QStringLiteral("F5")));
     AddShortcutRow(project_edit, tr("Undo / Redo"),
         tr("%1 / %2").arg(NativeShortcut(QStringLiteral("Ctrl+Z")), NativeShortcut(QStringLiteral("Ctrl+Shift+Z"))));
     AddShortcutRow(project_edit, tr("Cut / Copy / Paste"),

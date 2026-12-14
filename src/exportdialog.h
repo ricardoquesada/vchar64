@@ -22,6 +22,8 @@ limitations under the License.
 #include <QSpinBox>
 #include <QString>
 
+class QCheckBox;
+class QComboBox;
 class QEvent;
 class QPushButton;
 
@@ -72,4 +74,11 @@ private:
     State* _state; // weak ref
     QPushButton* _exportButton = nullptr;
     size_t _kerningPayloadBytes = 0U;
+    QComboBox* _asmDialectCombo = nullptr;
+    QComboBox* _mapOrderCombo = nullptr;
+    QCheckBox* _rleCheck = nullptr;
+    QCheckBox* _bundleCheck = nullptr;
+    QCheckBox* _entitiesCheck = nullptr;
+    QComboBox* _entitySortCombo = nullptr;
+    HexAddressSpinBox* _entitiesAddressSpin = nullptr;
 };

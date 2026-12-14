@@ -124,8 +124,10 @@ set(VCHAR64_UI_SOURCES
     bigcharwidget.cpp bigcharwidget.h
     charsetwidget.cpp charsetwidget.h
     colorrectwidget.cpp colorrectwidget.h
+    entityeditordialog.cpp entityeditordialog.h
     exportdialog.cpp exportdialog.h
     exportimagedialog.cpp exportimagedialog.h
+    externalcommandsdialog.cpp externalcommandsdialog.h
     fontkerningdialog.cpp fontkerningdialog.h
     iconfactory.cpp iconfactory.h
     importbinarydialog.cpp importbinarydialog.h

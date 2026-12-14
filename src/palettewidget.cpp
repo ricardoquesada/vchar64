@@ -44,14 +44,18 @@ constexpr int kColumns = 8;
 constexpr int kRows = 2;
 
 // Maps widget-local coordinates `pos` into a clamped C64 color index (`0..15`)
-// for the `kColumns x kRows` swatch grid.
-[[nodiscard]] int ColorIndexAtPosition(const QPoint& pos, const QSize& swatch_size) noexcept
+// for the `kColumns x kRows` swatch grid, respecting luminance order when enabled.
+[[nodiscard]] int ColorIndexAtPosition(
+    const QPoint& pos,
+    const QSize& swatch_size,
+    bool luminance_order) noexcept
 {
     const int safe_width = std::max(1, swatch_size.width());
     const int safe_height = std::max(1, swatch_size.height());
     const int column = std::clamp(pos.x() / safe_width, 0, kColumns - 1);
     const int row = std::clamp(pos.y() / safe_height, 0, kRows - 1);
-    return kColumns * row + column;
+    const int slot = kColumns * row + column;
+    return luminance_order ? Palette::kLuminanceOrder[static_cast<size_t>(slot)] : slot;
 }
 
 } // namespace
@@ -72,6 +76,15 @@ void PaletteWidget::setActiveState(State* state)
     }
 
     _activeState = state;
+    update();
+}
+
+void PaletteWidget::setLuminanceOrder(bool enabled)
+{
+    if (_luminanceOrder == enabled) {
+        return;
+    }
+    _luminanceOrder = enabled;
     update();
 }
 
@@ -97,6 +110,7 @@ void PaletteWidget::paintEvent(QPaintEvent* event)
     selection_pen.setStyle(Qt::PenStyle::DotLine);
 
     const bool show_mc_fg_hint = (selected_pen == State::PEN_FOREGROUND && state != nullptr && state->isMulticolorMode());
+    const bool use_luma_order = _luminanceOrder && !show_mc_fg_hint;
 
     QFont label_font;
     if (show_mc_fg_hint) {
@@ -107,7 +121,8 @@ void PaletteWidget::paintEvent(QPaintEvent* event)
 
     for (int row = 0; row < kRows; ++row) {
         for (int col = 0; col < kColumns; ++col) {
-            const int swatch_color = kColumns * row + col;
+            const int slot = kColumns * row + col;
+            const int swatch_color = use_luma_order ? Palette::kLuminanceOrder[static_cast<size_t>(slot)] : slot;
 
             if (swatch_color == current_color) {
                 painter.setPen(selection_pen);
@@ -161,7 +176,9 @@ void PaletteWidget::mousePressEvent(QMouseEvent* event)
         return;
     }
 
-    const int color_index = ColorIndexAtPosition(event->pos(), _pixelSize);
+    const bool use_luma_order = _luminanceOrder
+        && !(state->getSelectedPen() == State::PEN_FOREGROUND && state->isMulticolorMode());
+    const int color_index = ColorIndexAtPosition(event->pos(), _pixelSize, use_luma_order);
     const int selected_pen = state->getSelectedPen();
     MainWindow::getInstance()->applyPaletteColor(selected_pen, color_index);
     update();
@@ -175,8 +192,10 @@ void PaletteWidget::mouseMoveEvent(QMouseEvent* event)
         return;
     }
 
-    const int color_index = ColorIndexAtPosition(event->pos(), _pixelSize);
     const State* const state = _activeState.data();
+    const bool use_luma_order = _luminanceOrder
+        && !(state != nullptr && state->getSelectedPen() == State::PEN_FOREGROUND && state->isMulticolorMode());
+    const int color_index = ColorIndexAtPosition(event->pos(), _pixelSize, use_luma_order);
     if (state != nullptr && state->getSelectedPen() == State::PEN_FOREGROUND && state->isMulticolorMode()) {
         const int displayed_color = color_index % 8;
         const QString mode_label = (color_index >= 8) ? tr("Multicolor") : tr("Hi-Res");

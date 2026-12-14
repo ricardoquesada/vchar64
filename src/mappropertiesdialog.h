@@ -1,6 +1,11 @@
 #pragma once
+#include <array>
+
 #include <QDialog>
 
+class QCheckBox;
+class QComboBox;
+class QSpinBox;
 class State;
 
 namespace Ui {
@@ -15,10 +20,17 @@ public:
     virtual ~MapPropertiesDialog() override;
 
 private:
-    /** @brief Validates the aggregate cell budget across all maps via `State::canResizeMapsTo()` before accepting. */
+    /** @brief Validates map dimensions, per-map `$D021`–`$D024` override, and Flexi-Grid settings before accepting. */
     void accept() override;
 
     Ui::MapPropertiesDialog* ui;
 
     State* _state;
+    QCheckBox* _resizeCurrentOnlyCheck = nullptr;
+    QCheckBox* _colorOverrideCheck = nullptr;
+    std::array<QComboBox*, 4> _overridePenCombos { nullptr, nullptr, nullptr, nullptr };
+    QCheckBox* _flexiGridCheck = nullptr;
+    QSpinBox* _flexiRoomWSpin = nullptr;
+    QSpinBox* _flexiRoomHSpin = nullptr;
+    QCheckBox* _flexiShowIndicesCheck = nullptr;
 };

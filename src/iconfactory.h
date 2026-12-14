@@ -54,6 +54,9 @@ enum class Glyph {
     RandomDice,
     MaterialVision,
     BrushSize2,
+    EntityPin,
+    CrtScreen,
+    PlayCommand,
 };
 
 /**
