@@ -1017,15 +1017,4 @@ Result<FontImportOutput> convertRasterizedFontToState(
     return Result<FontImportOutput>::ok(std::move(output));
 }
 
-Result<FontImportOutput> importFontToState(
-    const QFont& base_font,
-    const FontImportOptions& options)
-{
-    Result<RasterizedFontSet> rasterized = rasterizeFontGlyphs(base_font, options);
-    if (!rasterized.isOk()) {
-        return Result<FontImportOutput>::err(rasterized.error().code, rasterized.error().detail);
-    }
-    return convertRasterizedFontToState(rasterized.value(), options);
-}
-
 } // namespace vchar64

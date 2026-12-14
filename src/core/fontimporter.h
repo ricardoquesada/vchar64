@@ -128,7 +128,7 @@ struct FontImportStats {
     bool kerningPairSearchTruncated = false;
 };
 
-/** @brief Output of `convertRasterizedFontToState()` and `importFontToState()`. */
+/** @brief Output of `convertRasterizedFontToState()`. */
 struct FontImportOutput {
     std::unique_ptr<State> state; /**< Always valid and bounded for live preview even when `exceededCharLimit` is `true`. */
     FontImportStats stats;
@@ -157,11 +157,6 @@ struct FontImportOutput {
  */
 [[nodiscard]] Result<FontImportOutput> convertRasterizedFontToState(
     const RasterizedFontSet& rasterized,
-    const FontImportOptions& options);
-
-/** @brief Convenience pipeline executing Stage 1 `rasterizeFontGlyphs()` then Stage 2 `convertRasterizedFontToState()`. */
-[[nodiscard]] Result<FontImportOutput> importFontToState(
-    const QFont& baseFont,
     const FontImportOptions& options);
 
 } // namespace vchar64

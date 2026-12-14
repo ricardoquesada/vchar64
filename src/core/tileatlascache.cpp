@@ -19,13 +19,10 @@ limitations under the License.
 #include "core/tileatlascache.h"
 
 #include <algorithm>
-#include <array>
 #include <cstddef>
 #include <cstdint>
 
-#include <QColor>
-#include <QRgb>
-
+#include "core/documentimagerenderer.h"
 #include "palette.h"
 
 // Checks the contiguous tile-sheet pixel count in 64-bit division form to prevent
@@ -64,20 +61,6 @@ void TileAtlasCache::markTileDirty(int tile_index) noexcept
     }
 }
 
-void TileAtlasCache::markCharDirty(int effective_char) noexcept
-{
-    if (_allDirty || effective_char < 0
-        || static_cast<size_t>(effective_char) >= _charToTiles.size()) {
-        return;
-    }
-    const std::vector<uint16_t>& referencing_tiles = _charToTiles[static_cast<size_t>(effective_char)];
-    for (const uint16_t tile_id : referencing_tiles) {
-        if (static_cast<int>(tile_id) < kMaxTiles) {
-            _dirtyTiles.set(static_cast<size_t>(tile_id));
-        }
-    }
-}
-
 void TileAtlasCache::markTilesDirtyForChars(int first_char, int char_count, const State& state) noexcept
 {
     if (_allDirty || _cachedContext.state != &state) {
@@ -113,9 +96,14 @@ void TileAtlasCache::markTilesDirtyForChars(int first_char, int char_count, cons
             continue;
         }
         const size_t effective_idx = static_cast<size_t>(effective_char);
-        if (!visited_chars.test(effective_idx)) {
-            visited_chars.set(effective_idx);
-            markCharDirty(effective_char);
+        if (visited_chars.test(effective_idx) || effective_idx >= _charToTiles.size()) {
+            continue;
+        }
+        visited_chars.set(effective_idx);
+        for (const uint16_t tile_id : _charToTiles[effective_idx]) {
+            if (static_cast<int>(tile_id) < kMaxTiles) {
+                _dirtyTiles.set(static_cast<size_t>(tile_id));
+            }
         }
     }
 }
@@ -501,177 +489,17 @@ void TileAtlasCache::rasterizeTile(
     if (target_atlas.isNull()) {
         return;
     }
-
-    const State::CharsetBuffer& charset = state.charset();
-    const int active_chars = state.activeCharCount();
-    const bool is_ecm = state.isExtendedColorMode();
-    const bool is_bitmap_hires = state.isBitmapHiResMode();
-    const bool is_bitmap_multicolor = state.isBitmapMulticolorMode();
-    const bool use_per_char_def = (forced_foreground_color < 0)
-        && (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF);
-
-    const QRgb global_bg_rgb = qPremultiply(
-        Palette::getColor(state.getGlobalColorForPen(State::PEN_BACKGROUND)).rgba());
-    const QRgb multicolor1_rgb = qPremultiply(
-        Palette::getColor(state.getGlobalColorForPen(State::PEN_MULTICOLOR1)).rgba());
-    const QRgb multicolor2_rgb = qPremultiply(
-        Palette::getColor(state.getGlobalColorForPen(State::PEN_MULTICOLOR2)).rgba());
-    const QRgb background3_rgb = qPremultiply(
-        Palette::getColor(state.getGlobalColorForPen(State::PEN_BACKGROUND3)).rgba());
-    const std::array<QRgb, 4> ecm_backgrounds = {
-        global_bg_rgb,
-        multicolor1_rgb,
-        multicolor2_rgb,
-        background3_rgb,
-    };
-
-    bool is_multicolor = false;
-    QRgb background_rgb = global_bg_rgb;
-    QRgb foreground_hires_rgb = qPremultiply(Palette::getColor(0).rgba());
-    std::array<QRgb, 4> multicolor_palette { };
-
-    if (!use_per_char_def) {
-        if (is_bitmap_hires) {
-            const int vmx_hi = state.getColorForPen(State::PEN_MULTICOLOR1, tile_index);
-            const int vmx_lo = state.getColorForPen(State::PEN_MULTICOLOR2, tile_index);
-            background_rgb = qPremultiply(Palette::getColor(vmx_lo).rgba());
-            foreground_hires_rgb = qPremultiply(Palette::getColor(vmx_hi).rgba());
-        } else if (is_bitmap_multicolor) {
-            is_multicolor = true;
-            const int vmx_hi = state.getColorForPen(State::PEN_MULTICOLOR1, tile_index);
-            const int vmx_lo = state.getColorForPen(State::PEN_MULTICOLOR2, tile_index);
-            // Bitmap Multicolor uses full 4-bit Color RAM (0..15) with no bit-3 gating.
-            const int cmx_lo = (forced_foreground_color >= 0)
-                ? static_cast<int>(static_cast<unsigned int>(forced_foreground_color) & 0x0FU)
-                : state.getColorForPen(State::PEN_FOREGROUND, tile_index);
-            multicolor_palette = {
-                global_bg_rgb,
-                qPremultiply(Palette::getColor(vmx_hi).rgba()),
-                qPremultiply(Palette::getColor(vmx_lo).rgba()),
-                qPremultiply(Palette::getColor(cmx_lo).rgba()),
-            };
-        } else {
-            // When `forced_foreground_color >= 0`, override both the foreground color and
-            // the VIC-II Multicolor bit-3 check (`raw_foreground >= 8`) for per-cell
-            // rendering; otherwise read `PEN_FOREGROUND` / `_tileColors` for the base atlas.
-            const int raw_foreground = (forced_foreground_color >= 0)
-                ? static_cast<int>(static_cast<unsigned int>(forced_foreground_color) & 0x0FU)
-                : state.getColorForPen(State::PEN_FOREGROUND, tile_index);
-            is_multicolor = (forced_foreground_color >= 0)
-                ? (state.isMulticolorMode() && (raw_foreground >= 8))
-                : state.shouldBeDisplayedInMulticolor2(tile_index);
-
-            foreground_hires_rgb = qPremultiply(Palette::getColor(raw_foreground).rgba());
-            // In VIC-II multicolor character mode ($D016 bit 4 == 1 and Color RAM bit 3 == 1),
-            // bits 0..2 of Color RAM select one of the lower 8 foreground colors (0..7).
-            const QRgb foreground_multicolor_rgb = qPremultiply(
-                Palette::getColor(static_cast<int>(static_cast<unsigned int>(raw_foreground) & 0x07U)).rgba());
-            multicolor_palette = {
-                global_bg_rgb,
-                multicolor1_rgb,
-                multicolor2_rgb,
-                foreground_multicolor_rgb,
-            };
-        }
-    }
-
     const int base_origin_x = (tile_index % _columns) * _tilePixelWidth;
     const int base_origin_y = (tile_index / _columns) * _tilePixelHeight;
-
-    for (int sub_y_idx = 0; sub_y_idx < tile_height; ++sub_y_idx) {
-        for (int sub_x_idx = 0; sub_x_idx < tile_width; ++sub_x_idx) {
-            const int char_index = state.getTileCharIndex(tile_index, sub_x_idx, sub_y_idx);
-            const int sub_x = sub_x_idx * 8;
-            const int sub_y = sub_y_idx * 8;
-            if (char_index < 0 || char_index >= active_chars) {
-                // Fill Formulaic overflow sub-cells with background so reused atlas
-                // slots never leak stale pixels from previous tiles.
-                for (int row = 0; row < 8; ++row) {
-                    QRgb* const scanline = static_cast<QRgb*>(
-                        static_cast<void*>(target_atlas.scanLine(base_origin_y + sub_y + row)));
-                    std::fill_n(scanline + base_origin_x + sub_x, 8, background_rgb);
-                }
-                continue;
-            }
-
-            const int physical_char = is_ecm
-                ? static_cast<int>(static_cast<unsigned int>(char_index) & 0x3FU)
-                : char_index;
-            const size_t char_byte_base = static_cast<size_t>(physical_char) * 8U;
-            if (char_byte_base + 8U > charset.size()) {
-                for (int row = 0; row < 8; ++row) {
-                    QRgb* const scanline = static_cast<QRgb*>(
-                        static_cast<void*>(target_atlas.scanLine(base_origin_y + sub_y + row)));
-                    std::fill_n(scanline + base_origin_x + sub_x, 8, background_rgb);
-                }
-                continue;
-            }
-
-            bool sub_is_multicolor = is_multicolor;
-            QRgb sub_bg_rgb = is_ecm
-                ? ecm_backgrounds[static_cast<size_t>((static_cast<unsigned int>(char_index) >> 6U) & 0x03U)]
-                : background_rgb;
-            QRgb sub_fg_hires_rgb = foreground_hires_rgb;
-            std::array<QRgb, 4> sub_mc_palette = multicolor_palette;
-
-            if (use_per_char_def) {
-                if (is_bitmap_hires) {
-                    sub_is_multicolor = false;
-                    const uint8_t screen = state.getScreenColorForChar(char_index);
-                    const int vmx_hi = static_cast<int>((static_cast<unsigned int>(screen) >> 4U) & 0x0FU);
-                    const int vmx_lo = static_cast<int>(static_cast<unsigned int>(screen) & 0x0FU);
-                    sub_bg_rgb = qPremultiply(Palette::getColor(vmx_lo).rgba());
-                    sub_fg_hires_rgb = qPremultiply(Palette::getColor(vmx_hi).rgba());
-                } else if (is_bitmap_multicolor) {
-                    sub_is_multicolor = true;
-                    const uint8_t screen = state.getScreenColorForChar(char_index);
-                    const int vmx_hi = static_cast<int>((static_cast<unsigned int>(screen) >> 4U) & 0x0FU);
-                    const int vmx_lo = static_cast<int>(static_cast<unsigned int>(screen) & 0x0FU);
-                    const int cmx_lo = state.getColorForPenForChar(State::PEN_FOREGROUND, char_index);
-                    sub_mc_palette = {
-                        global_bg_rgb,
-                        qPremultiply(Palette::getColor(vmx_hi).rgba()),
-                        qPremultiply(Palette::getColor(vmx_lo).rgba()),
-                        qPremultiply(Palette::getColor(cmx_lo).rgba()),
-                    };
-                } else {
-                    const int raw_foreground = state.getColorForPenForChar(State::PEN_FOREGROUND, char_index);
-                    sub_is_multicolor = state.shouldBeDisplayedInMulticolorForChar(char_index);
-                    sub_fg_hires_rgb = qPremultiply(Palette::getColor(raw_foreground).rgba());
-                    const QRgb fg_mc_rgb = qPremultiply(
-                        Palette::getColor(static_cast<int>(static_cast<unsigned int>(raw_foreground) & 0x07U)).rgba());
-                    sub_mc_palette = {
-                        sub_bg_rgb,
-                        multicolor1_rgb,
-                        multicolor2_rgb,
-                        fg_mc_rgb,
-                    };
-                }
-            }
-
-            for (int row = 0; row < 8; ++row) {
-                const uint8_t row_byte = charset[char_byte_base + static_cast<size_t>(row)];
-                QRgb* const scanline = static_cast<QRgb*>(
-                    static_cast<void*>(target_atlas.scanLine(base_origin_y + sub_y + row)));
-                QRgb* dest_pixels = scanline + base_origin_x + sub_x;
-
-                if (sub_is_multicolor) {
-                    // Multicolor row: 4 double-wide 2-bit pixels [b7b6 | b5b4 | b3b2 | b1b0].
-                    for (unsigned int pair_index = 0; pair_index < 4U; ++pair_index) {
-                        const unsigned int shift = 6U - (pair_index * 2U);
-                        const size_t pen_bits = static_cast<size_t>((row_byte >> shift) & 0x03U);
-                        const QRgb pixel_rgb = sub_mc_palette[pen_bits];
-                        dest_pixels[pair_index * 2U] = pixel_rgb;
-                        dest_pixels[pair_index * 2U + 1U] = pixel_rgb;
-                    }
-                } else {
-                    // Hi-Res / ECM / Bitmap Hi-Res row: 8 single-wide 1-bit pixels [b7 .. b0].
-                    for (unsigned int bit = 0; bit < 8U; ++bit) {
-                        const bool is_pixel_set = ((row_byte >> (7U - bit)) & 0x01U) != 0U;
-                        dest_pixels[bit] = is_pixel_set ? sub_fg_hires_rgb : sub_bg_rgb;
-                    }
-                }
-            }
-        }
-    }
+    DocumentImageRenderer::drawTileToImage(
+        state,
+        target_atlas,
+        base_origin_x,
+        base_origin_y,
+        tile_index,
+        tile_width,
+        tile_height,
+        false,
+        forced_foreground_color,
+        -1);
 }

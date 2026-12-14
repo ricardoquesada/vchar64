@@ -1,0 +1,94 @@
+/****************************************************************************
+Copyright 2026 Ricardo Quesada
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+****************************************************************************/
+
+#pragma once
+
+#include <QByteArray>
+#include <QDir>
+#include <QFile>
+#include <QIODevice>
+#include <QProcess>
+#include <QStandardPaths>
+#include <QString>
+#include <QStringList>
+#include <QtTest>
+
+namespace vchar64::test {
+
+// Reads an entire file into memory, returning an empty QByteArray if opening fails.
+[[nodiscard]] inline QByteArray ReadWholeFile(const QString& path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        return { };
+    }
+    return file.readAll();
+}
+
+// Resolves a repository-relative path against the CMake-injected SOURCE_DIR macro.
+[[nodiscard]] inline QString SourcePath(const QString& relative_path)
+{
+    return QDir(QStringLiteral(SOURCE_DIR)).filePath(relative_path);
+}
+
+// Locates a host C17 compiler on PATH, returning an empty string if none is installed.
+[[nodiscard]] inline QString FindC17Compiler()
+{
+    for (const QString& candidate : {
+             QStringLiteral("cc"),
+             QStringLiteral("clang"),
+             QStringLiteral("gcc") }) {
+        const QString found = QStandardPaths::findExecutable(candidate);
+        if (!found.isEmpty()) {
+            return found;
+        }
+    }
+    return { };
+}
+
+// Runs strict ISO C17 syntax validation on every file in `file_paths` in a single
+// compiler invocation when `compiler` is available.
+inline void VerifyC17SyntaxWithHostCompiler(const QString& compiler, const QStringList& file_paths)
+{
+    if (compiler.isEmpty() || file_paths.isEmpty()) {
+        return;
+    }
+
+    QStringList args = {
+        QStringLiteral("-std=c17"),
+        QStringLiteral("-Wall"),
+        QStringLiteral("-Wextra"),
+        QStringLiteral("-Wpedantic"),
+        QStringLiteral("-Werror"),
+        QStringLiteral("-xc"),
+        QStringLiteral("-fsyntax-only"),
+    };
+    args.append(file_paths);
+
+    QProcess proc;
+    proc.start(compiler, args);
+    QVERIFY2(proc.waitForFinished(10000), "C17 compiler syntax check timed out");
+    QVERIFY2(
+        proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0,
+        qPrintable(QString::fromUtf8(proc.readAllStandardError())));
+}
+
+inline void VerifyC17SyntaxWithHostCompiler(const QString& compiler, const QString& file_path)
+{
+    VerifyC17SyntaxWithHostCompiler(compiler, QStringList { file_path });
+}
+
+} // namespace vchar64::test

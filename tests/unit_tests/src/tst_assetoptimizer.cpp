@@ -39,13 +39,11 @@ limitations under the License.
 #include "palette.h"
 #include "state.h"
 #include "stateimport.h"
+#include "test_helpers.h"
 
 namespace {
 
-[[nodiscard]] QString SourcePath(const QString& relative_path)
-{
-    return QDir(QStringLiteral(SOURCE_DIR)).filePath(relative_path);
-}
+using vchar64::test::SourcePath;
 
 // Returns a deterministic non-zero `8x8` glyph pattern seeded by `seed`.
 [[nodiscard]] State::CharGlyph MakeGlyph(uint8_t seed) noexcept
@@ -916,6 +914,58 @@ void TestAssetOptimizer::testFormula1x1PerTileCharDedupColorConflict()
         QCOMPARE(state.getTileCharIndex(1, 0, 0), state.getTileCharIndex(2, 0, 0));
         QCOMPARE(state.tileColors()[1], uint8_t { 0x09U });
         QCOMPARE(state.tileColors()[2], uint8_t { 0x0BU });
+        AssertMapPixelsEqual(state, before_images);
+    }
+
+    // Non-blank slot 0 (`@`) with conflicting colors: unplaced blank tiles MUST map to a blank
+    // fallback glyph slot rather than aliasing non-blank slot 0.
+    {
+        State state;
+        state.setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+
+        State::TileProperties props;
+        props.size = QSize(1, 1);
+        props.interleaved = 1;
+        props.layoutMode = State::TILE_LAYOUT_FORMULA;
+
+        State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
+        WriteGlyph(charset, 0, MakeGlyph(99U)); // Non-blank C64 '@' at slot 0.
+        const State::CharGlyph shared_glyph = MakeGlyph(42U);
+        WriteGlyph(charset, 1, shared_glyph);
+        WriteGlyph(charset, 2, shared_glyph);
+
+        State::TileColorsBuffer tile_colors = State::makeDefaultTileColorsBuffer();
+        tile_colors[0] = 0x08U;
+        tile_colors[1] = 0x09U;
+        tile_colors[2] = 0x0BU;
+
+        QVERIFY(state.assignImportedBuffers(
+            charset,
+            tile_colors,
+            QSize(3, 1),
+            { { 0U, 1U, 2U } },
+            { },
+            props,
+            { }));
+
+        const MapRenderSnapshot before_images = SnapshotMaps(state);
+
+        vchar64::AssetOptimizationOptions opts;
+        opts.removeDuplicateChars = true;
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(opts);
+
+        QVERIFY(stats.changed);
+        QVERIFY(stats.convertedToArbitrary);
+        QVERIFY(state.isArbitraryTileLayout());
+        QCOMPARE(state.getTileCharIndex(1, 0, 0), state.getTileCharIndex(2, 0, 0));
+        QVERIFY(state.getTileCharIndex(50, 0, 0) != state.getTileCharIndex(0, 0, 0));
+        const int blank_tile_char = state.getTileCharIndex(50, 0, 0);
+        const uint8_t* const blank_bytes = state.getCharAtIndex(blank_tile_char);
+        QVERIFY(blank_bytes != nullptr);
+        for (int row = 0; row < 8; ++row) {
+            QCOMPARE(blank_bytes[row], uint8_t { 0U });
+        }
         AssertMapPixelsEqual(state, before_images);
     }
 

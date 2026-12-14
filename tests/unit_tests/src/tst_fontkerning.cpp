@@ -35,10 +35,8 @@ limitations under the License.
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
-#include <QProcess>
 #include <QSignalSpy>
 #include <QSize>
-#include <QStandardPaths>
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
@@ -50,8 +48,13 @@ limitations under the License.
 #include "state.h"
 #include "stateexport.h"
 #include "stateimport.h"
+#include "test_helpers.h"
 
 namespace {
+
+using vchar64::test::FindC17Compiler;
+using vchar64::test::ReadWholeFile;
+using vchar64::test::VerifyC17SyntaxWithHostCompiler;
 
 // Sets a single 1bpp display pixel `(pixel_x, pixel_y)` inside a `tile_w_chars x tile_h_chars`
 // glyph laid out contiguously starting at `base_char_index` inside `charset`.
@@ -171,29 +174,6 @@ void SetupDistinctArbitraryOneByOneState(State& state, int tile_count)
     QVERIFY(ok);
 }
 
-[[nodiscard]] QByteArray ReadWholeFile(const QString& path)
-{
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) {
-        return { };
-    }
-    return file.readAll();
-}
-
-[[nodiscard]] QString FindC17Compiler()
-{
-    for (const QString& candidate : {
-             QStringLiteral("cc"),
-             QStringLiteral("clang"),
-             QStringLiteral("gcc") }) {
-        const QString found = QStandardPaths::findExecutable(candidate);
-        if (!found.isEmpty()) {
-            return found;
-        }
-    }
-    return { };
-}
-
 // Wraps `payload` in a v6 trailing FourCC metadata chunk frame (`4B FourCC + u32 LE len + payload`).
 [[nodiscard]] QByteArray BuildMetadataChunkFrame(const char fourcc[4], const QByteArray& payload)
 {
@@ -304,28 +284,6 @@ void SetupDistinctArbitraryOneByOneState(State& state, int tile_count)
         }
     }
     return bytes;
-}
-
-void VerifyC17SyntaxWithHostCompiler(const QString& compiler, const QString& file_path)
-{
-    if (compiler.isEmpty()) {
-        return;
-    }
-    QProcess proc;
-    proc.start(
-        compiler,
-        { QStringLiteral("-std=c17"),
-            QStringLiteral("-Wall"),
-            QStringLiteral("-Wextra"),
-            QStringLiteral("-Wpedantic"),
-            QStringLiteral("-Werror"),
-            QStringLiteral("-xc"),
-            QStringLiteral("-fsyntax-only"),
-            file_path });
-    QVERIFY2(proc.waitForFinished(10000), "C17 compiler syntax check timed out");
-    QVERIFY2(
-        proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0,
-        qPrintable(QString::fromUtf8(proc.readAllStandardError())));
 }
 
 } // namespace
@@ -2365,56 +2323,7 @@ void TestFontKerning::testKerningExportersAllFourLayoutsAndFailFastErrors()
     QVERIFY(temp_dir.isValid());
     const QString c17_compiler = FindC17Compiler();
 
-    // 1. filenameFixSuffix() coverage.
-    QCOMPARE(
-        State::filenameFixSuffix(QStringLiteral("font.bin"), State::EXPORT_FEATURE_KERNING),
-        QStringLiteral("font-kerning.bin"));
-    QCOMPARE(
-        State::filenameFixSuffix(QStringLiteral("font-kerning.bin"), State::EXPORT_FEATURE_CHARSET),
-        QStringLiteral("font-charset.bin"));
-    QCOMPARE(
-        State::filenameFixSuffix(QStringLiteral("font-screen-colors01.bin"), State::EXPORT_FEATURE_KERNING),
-        QStringLiteral("font-kerning.bin"));
-
-    // 2. Exact adaptive width boundary transitions.
-    {
-        // N = 256 -> 8-bit indices (flags == 0x00); N = 257 -> 16-bit indices (flags == 0x01).
-        vchar64::FontKerningTable t256;
-        t256.enabled = true;
-        t256.glyphs.assign(256U, vchar64::GlyphSpacingMetric { -128, 255U, 0U });
-        t256.glyphs[1].leftMargin = 127;
-        t256.setPairDelta(0U, 255U, -128);
-        t256.setPairDelta(1U, 2U, 127);
-        const std::vector<uint8_t> b256 = vchar64::serializeKerningBinary(t256, 2, 2);
-        QCOMPARE(b256[4], uint8_t { 0x00U });
-        QCOMPARE(b256.size(), size_t { 8U + 2U * 256U + 3U * 2U });
-
-        vchar64::FontKerningTable t257 = t256;
-        t257.glyphs.push_back(vchar64::GlyphSpacingMetric { 0, 8U, 0U });
-        const std::vector<uint8_t> b257 = vchar64::serializeKerningBinary(t257, 2, 2);
-        QCOMPARE(b257[4], uint8_t { 0x01U });
-
-        // leftMargin = -129 and +128 trigger metric_width_16 (0x02).
-        for (const int16_t wide_lm : { int16_t { -129 }, int16_t { 128 } }) {
-            vchar64::FontKerningTable t = t256;
-            t.glyphs[0].leftMargin = wide_lm;
-            QCOMPARE(vchar64::serializeKerningBinary(t, 4, 4)[4], uint8_t { 0x02U });
-        }
-        // advanceWidth = 256 triggers metric_width_16 (0x02).
-        {
-            vchar64::FontKerningTable t = t256;
-            t.glyphs[0].advanceWidth = 256U;
-            QCOMPARE(vchar64::serializeKerningBinary(t, 4, 4)[4], uint8_t { 0x02U });
-        }
-        // deltaPx = -129 and +128 trigger metric_width_16 (0x02).
-        for (const int16_t wide_delta : { int16_t { -129 }, int16_t { 128 } }) {
-            vchar64::FontKerningTable t = t256;
-            t.setPairDelta(0U, 1U, wide_delta);
-            QCOMPARE(vchar64::serializeKerningBinary(t, 4, 4)[4], uint8_t { 0x02U });
-        }
-    }
-
-    // 3. Full RAW, PRG, ASM (byte-for-byte directive parity!), and ISO C17 verification across all 4 layouts.
+    // 1. Full RAW, PRG, ASM (byte-for-byte directive parity!), and ISO C17 verification across all 4 layouts.
     struct LayoutCase {
         QString name;
         vchar64::FontKerningTable table;

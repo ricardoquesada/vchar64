@@ -28,6 +28,10 @@ vchar64_add_core_unit_test(tst_stateimport src/tst_stateimport.cpp)
 vchar64_add_core_unit_test(tst_stateexport src/tst_stateexport.cpp)
 vchar64_add_core_unit_test(tst_assetoptimizer src/tst_assetoptimizer.cpp)
 vchar64_add_core_unit_test(tst_fontimporter src/tst_fontimporter.cpp)
+vchar64_add_core_unit_test(tst_fontimporter_raster src/tst_fontimporter_raster.cpp)
+set_tests_properties(tst_fontimporter_raster PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+)
 vchar64_add_core_unit_test(tst_fontkerning src/tst_fontkerning.cpp)
 vchar64_add_core_unit_test(tst_imageconverter src/tst_imageconverter.cpp)
 vchar64_add_core_unit_test(tst_viewport_navigation src/tst_viewport_navigation.cpp)

@@ -25,12 +25,16 @@ limitations under the License.
  * scanlines so PNG exports execute identically in GUI sessions and under `QTEST_GUILESS_MAIN`.
  */
 
+#include <vector>
+
 #include <QImage>
+#include <QPoint>
+#include <QRgb>
 
 class State;
 
 /**
- * @brief Pure headless `QImage` rasterizer for charset, tileset, and map PNG exports.
+ * @brief Pure headless `QImage` rasterizer for charset, tileset, and map rendering.
  */
 class DocumentImageRenderer {
 public:
@@ -65,13 +69,46 @@ public:
     [[nodiscard]] static QImage renderMap(const State& state, bool transparentBackground = false);
 
     /**
+     * @brief Incrementally re-rasterizes only the character indices in `charIndices`
+     *        into an existing `32`-column charset sheet `image` (opaque background).
+     *
+     * Uses a single linear tile-table scan when `charIndices.size() > 1` in Arbitrary
+     * `PER_TILE` mode so multi-char dirty updates stay linear in tile-table size.
+     */
+    static void drawCharsetChars(
+        const State& state,
+        QImage& image,
+        const std::vector<int>& charIndices,
+        bool transparentBackground = false);
+
+    /**
+     * @brief Rasterizes a single `8 x 8` character glyph (`charIndex`) into `image`
+     *        at `(destPixelX, destPixelY)`.
+     *
+     * Supports `QImage::Format_ARGB32` and `QImage::Format_ARGB32_Premultiplied` targets
+     * identically because all palette colors are opaque (`alpha == 255`) and transparent
+     * background is `0x00000000`. Fills out-of-range `charIndex` cells with the resolved
+     * background color so reused atlas slots never leak stale pixels.
+     */
+    static void drawCharToImage(
+        const State& state,
+        QImage& image,
+        int destPixelX,
+        int destPixelY,
+        int charIndex,
+        int tileIndex,
+        bool transparentBackground = false,
+        int forcedForegroundColor = -1,
+        int forcedScreenColor = -1);
+
+    /**
      * @brief Rasterizes all `tileWidth x tileHeight` sub-characters of `tileIndex` into `image`
      *        starting at pixel coordinates `(destPixelX, destPixelY)`.
      *
      * Supports all 5 VIC-II modes (`Hi-Res`, `Multicolor`, `Extended Color`, `Bitmap Hi-Res`,
      * and `Bitmap Multicolor`). When `forcedForegroundColor >= 0`, overrides the 4-bit `$D800`
      * Color RAM nibble; when `forcedScreenColor >= 0`, overrides the packed `(VmxHi << 4) | VmxLo`
-     * Screen RAM byte in Bitmap modes. Used by `MapWidget` for direct Bitmap `PER_CHAR` rendering.
+     * Screen RAM byte in Bitmap modes. Used by `TileAtlasCache` and `MapWidget`.
      */
     static void drawTileToImage(
         const State& state,
@@ -84,8 +121,29 @@ public:
         bool transparentBackground = false,
         int forcedForegroundColor = -1,
         int forcedScreenColor = -1);
-};
 
-namespace vchar64 {
-using ::DocumentImageRenderer;
-} // namespace vchar64
+    /**
+     * @brief Samples representative pixel `(4, 4)` of the center sub-character of `tileIndex`
+     *        at `mapCell` across all 5 VIC-II modes without allocating an atlas.
+     */
+    [[nodiscard]] static QRgb sampleTileCenterPixel(
+        const State& state,
+        int tileIndex,
+        const QPoint& mapCell,
+        bool usePerCharColors,
+        QRgb globalBgRgb);
+
+    /**
+     * @brief Rasterizes a `1`-pixel-per-sub-character (`tileWidth x tileHeight`) micro-thumbnail
+     *        into `microBuffer` when each `8 x 8` character shrinks to `<= 1` screen pixel.
+     */
+    static void rasterizeTileMicroThumbnail(
+        const State& state,
+        QImage& microBuffer,
+        int tileIndex,
+        int tileWidth,
+        int tileHeight,
+        int forcedForegroundColor,
+        int forcedScreenColor,
+        QRgb globalBgRgb);
+};

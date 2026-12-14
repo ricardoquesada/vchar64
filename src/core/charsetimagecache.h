@@ -24,17 +24,25 @@ limitations under the License.
  * every hover repaint) with a single cached image that is rebuilt only when needed.
  */
 
-#include <QImage>
+#include <bitset>
+#include <cstdint>
 
-class State;
+#include <QImage>
+#include <QSize>
+
+#include "state.h"
 
 /**
- * @brief Lazily rebuilt `32 x 8` glyph sheet (`256 x 64` pixels, premultiplied ARGB32).
+ * @brief Lazily rebuilt glyph sheet (`256 x (ceil(activeChars / 32) * 8)` px, premultiplied ARGB32).
  *
- * `sync()` rebuilds the image only when one of these holds:
- * - `invalidate()` was called (charset bytes, colors, multicolor mode, or tile properties changed),
+ * `sync()` performs a full rebuild only when:
+ * - `invalidate()` was called,
  * - the bound `State` differs from the previous call (MDI active-document switch),
- * - the global `Palette::activePalette()` changed.
+ * - the global `Palette::activePalette()` or VIC-II mode / tile-table revision changed.
+ *
+ * Single-glyph or single-tile edits marked via `markCharDirty()`, `markBytesDirty()`,
+ * or `markTileDirty()` update only the affected `8 x 8` glyphs in place without
+ * re-rasterizing the full sheet.
  *
  * Example:
  * @code
@@ -45,35 +53,54 @@ class State;
  */
 class CharsetImageCache {
 public:
-    /** @brief Forces a rebuild on the next `sync()`. */
+    /** @brief Forces a full sheet rebuild on the next `sync()`. */
     void invalidate() noexcept
     {
-        _dirty = true;
+        _allDirty = true;
+        _dirtyChars.reset();
     }
 
+    /** @brief Marks a single character glyph (`0..kMaxBitmapChars - 1`) for incremental update. */
+    void markCharDirty(int charIndex) noexcept;
+
+    /** @brief Marks every character glyph overlapped by byte range `[pos, pos + count)` dirty. */
+    void markBytesDirty(int pos, int count) noexcept;
+
+    /** @brief Marks every character referenced by `tileIndex` dirty for incremental update. */
+    void markTileDirty(const State& state, int tileIndex) noexcept;
+
     /**
-     * @brief Returns the glyph sheet for `state`, rebuilding it first if stale.
+     * @brief Returns the glyph sheet for `state`, rebuilding or patching dirty glyphs if stale.
      * @param state Source document providing charset bytes and VIC-II pens.
      * @return Reference to the cached image (valid until the next `sync()`).
      */
     const QImage& sync(const State& state);
 
-    /** @brief Returns the image produced by the most recent `sync()`. */
-    [[nodiscard]] const QImage& image() const noexcept
-    {
-        return _image;
-    }
-
-    /** @brief Returns `true` if the most recent `sync()` rebuilt the image (for testing). */
+    /** @brief Returns `true` if the most recent `sync()` performed a full sheet rebuild (for testing). */
     [[nodiscard]] bool lastSyncRebuilt() const noexcept
     {
         return _lastSyncRebuilt;
+    }
+
+    /** @brief Returns the number of character glyphs rasterized during the most recent `sync()`. */
+    [[nodiscard]] int lastSyncedCharCount() const noexcept
+    {
+        return _lastSyncedCharCount;
     }
 
 private:
     QImage _image;
     const State* _cachedState = nullptr;
     int _cachedPaletteIndex = -1;
-    bool _dirty = true;
+    State::CharacterMode _cachedCharacterMode = State::CHARACTER_MODE_HIRES;
+    State::ForegroundColorMode _cachedFgMode = State::FOREGROUND_COLOR_GLOBAL;
+    int _cachedActiveCharCount = 0;
+    QSize _cachedTileSize { 0, 0 };
+    int _cachedInterleaved = 0;
+    State::TileLayoutMode _cachedLayoutMode = State::TILE_LAYOUT_FORMULA;
+    uint64_t _cachedTileTableRevision = 0ULL;
+    std::bitset<State::kMaxBitmapChars> _dirtyChars { };
+    bool _allDirty = true;
     bool _lastSyncRebuilt = false;
+    int _lastSyncedCharCount = 0;
 };

@@ -493,6 +493,108 @@ void RemapMaps(
     }
 }
 
+// Remaps 1x1 non-ECM Formulaic tile metadata (`tile_colors`, `tile_screen_colors`,
+// `tile_tags`, `tile_names`), map cells, font kerning, and cursor indices through `phys_remap`.
+// When `is_survivor != nullptr`, only surviving source slots copy metadata into their
+// destination slot so dropped duplicates never clobber survivor entries.
+void RemapFormulaOneByOneTileMetadata(
+    WorkingState& work,
+    const std::vector<int>& phys_remap,
+    const std::vector<bool>* is_survivor,
+    int pool_size)
+{
+    const auto should_copy = [&](int ch) -> bool {
+        const size_t slot = static_cast<size_t>(ch);
+        if (is_survivor != nullptr && !(*is_survivor)[slot]) {
+            return false;
+        }
+        return phys_remap[slot] >= 0;
+    };
+
+    State::TileColorsBuffer new_colors = work.tile_colors;
+    const size_t fill_limit = std::min(static_cast<size_t>(pool_size), new_colors.size());
+    std::fill_n(new_colors.begin(), fill_limit, State::TILE_COLORS_DEFAULT);
+    for (int ch = 0; ch < pool_size; ++ch) {
+        const size_t slot = static_cast<size_t>(ch);
+        if (!should_copy(ch)) {
+            continue;
+        }
+        const size_t dst = static_cast<size_t>(phys_remap[slot]);
+        if (dst < new_colors.size() && slot < work.tile_colors.size()) {
+            new_colors[dst] = work.tile_colors[slot];
+        }
+    }
+    work.tile_colors = std::move(new_colors);
+
+    State::TileScreenColorsBuffer new_screen_colors = work.tile_screen_colors;
+    const size_t screen_fill_limit = std::min(static_cast<size_t>(pool_size), new_screen_colors.size());
+    std::fill_n(new_screen_colors.begin(), screen_fill_limit, State::kDefaultScreenColor);
+    for (int ch = 0; ch < pool_size; ++ch) {
+        const size_t slot = static_cast<size_t>(ch);
+        if (!should_copy(ch)) {
+            continue;
+        }
+        const size_t dst = static_cast<size_t>(phys_remap[slot]);
+        if (dst < new_screen_colors.size() && slot < work.tile_screen_colors.size()) {
+            new_screen_colors[dst] = work.tile_screen_colors[slot];
+        }
+    }
+    work.tile_screen_colors = std::move(new_screen_colors);
+
+    if (!work.tile_tags.empty()) {
+        std::vector<uint8_t> new_tags(static_cast<size_t>(work.tile_count), uint8_t { 0U });
+        for (int ch = 0; ch < pool_size; ++ch) {
+            const size_t slot = static_cast<size_t>(ch);
+            if (!should_copy(ch)) {
+                continue;
+            }
+            const size_t dst = static_cast<size_t>(phys_remap[slot]);
+            if (dst < new_tags.size() && slot < work.tile_tags.size()) {
+                new_tags[dst] = work.tile_tags[slot];
+            }
+        }
+        const bool any_tag = std::any_of(new_tags.begin(), new_tags.end(), [](uint8_t t) { return t != 0U; });
+        work.tile_tags = any_tag ? std::move(new_tags) : std::vector<uint8_t> { };
+    }
+    if (!work.tile_names.empty()) {
+        std::vector<QString> new_names(static_cast<size_t>(work.tile_count));
+        for (int ch = 0; ch < pool_size; ++ch) {
+            const size_t slot = static_cast<size_t>(ch);
+            if (!should_copy(ch)) {
+                continue;
+            }
+            const size_t dst = static_cast<size_t>(phys_remap[slot]);
+            if (dst < new_names.size() && slot < work.tile_names.size()) {
+                new_names[dst] = work.tile_names[slot];
+            }
+        }
+        const bool any_name = std::any_of(new_names.begin(), new_names.end(), [](const QString& n) { return !n.isEmpty(); });
+        work.tile_names = any_name ? std::move(new_names) : std::vector<QString> { };
+    }
+
+    RemapMaps(work.maps, phys_remap, pool_size);
+
+    std::vector<int> new_to_old(static_cast<size_t>(work.tile_count), -1);
+    for (int ch = 0; ch < pool_size; ++ch) {
+        if (!should_copy(ch)) {
+            continue;
+        }
+        const int dst = phys_remap[static_cast<size_t>(ch)];
+        if (dst >= 0 && dst < work.tile_count) {
+            new_to_old[static_cast<size_t>(dst)] = ch;
+        }
+    }
+    work.font_kerning.remapTilesFromSurvivors(new_to_old, work.tile_count, work.tile_width * 8);
+
+    if (work.tile_index >= 0 && work.tile_index < pool_size
+        && phys_remap[static_cast<size_t>(work.tile_index)] >= 0) {
+        work.tile_index = phys_remap[static_cast<size_t>(work.tile_index)];
+    } else {
+        work.tile_index = 0;
+    }
+    work.char_index = work.tile_index;
+}
+
 // Compacts `work.tile_table`, `work.tile_colors`, `work.maps`, and `work.tile_index`
 // to contain only the tile indices listed in `survivors` in order.
 void CompactSurvivingTiles(
@@ -806,74 +908,7 @@ void ApplyUnusedCharsStage(
     RemapCharIndexedBuffers(work, phys_remap, nullptr, is_ecm);
 
     if (is_one_by_one_formula) {
-        State::TileColorsBuffer new_colors = work.tile_colors;
-        const size_t fill_limit = std::min(static_cast<size_t>(pool_size), new_colors.size());
-        std::fill_n(new_colors.begin(), fill_limit, State::TILE_COLORS_DEFAULT);
-        for (int ch = 0; ch < pool_size; ++ch) {
-            const int dst = phys_remap[static_cast<size_t>(ch)];
-            if (dst >= 0 && static_cast<size_t>(dst) < new_colors.size()
-                && static_cast<size_t>(ch) < work.tile_colors.size()) {
-                new_colors[static_cast<size_t>(dst)] = work.tile_colors[static_cast<size_t>(ch)];
-            }
-        }
-        work.tile_colors = std::move(new_colors);
-
-        State::TileScreenColorsBuffer new_screen_colors = work.tile_screen_colors;
-        const size_t screen_fill_limit = std::min(static_cast<size_t>(pool_size), new_screen_colors.size());
-        std::fill_n(new_screen_colors.begin(), screen_fill_limit, State::kDefaultScreenColor);
-        for (int ch = 0; ch < pool_size; ++ch) {
-            const int dst = phys_remap[static_cast<size_t>(ch)];
-            if (dst >= 0 && static_cast<size_t>(dst) < new_screen_colors.size()
-                && static_cast<size_t>(ch) < work.tile_screen_colors.size()) {
-                new_screen_colors[static_cast<size_t>(dst)] = work.tile_screen_colors[static_cast<size_t>(ch)];
-            }
-        }
-        work.tile_screen_colors = std::move(new_screen_colors);
-
-        if (!work.tile_tags.empty()) {
-            std::vector<uint8_t> new_tags(static_cast<size_t>(work.tile_count), uint8_t { 0U });
-            for (int ch = 0; ch < pool_size; ++ch) {
-                const int dst = phys_remap[static_cast<size_t>(ch)];
-                if (dst >= 0 && static_cast<size_t>(dst) < new_tags.size()
-                    && static_cast<size_t>(ch) < work.tile_tags.size()) {
-                    new_tags[static_cast<size_t>(dst)] = work.tile_tags[static_cast<size_t>(ch)];
-                }
-            }
-            const bool any_tag = std::any_of(new_tags.begin(), new_tags.end(), [](uint8_t t) { return t != 0U; });
-            work.tile_tags = any_tag ? std::move(new_tags) : std::vector<uint8_t> { };
-        }
-        if (!work.tile_names.empty()) {
-            std::vector<QString> new_names(static_cast<size_t>(work.tile_count));
-            for (int ch = 0; ch < pool_size; ++ch) {
-                const int dst = phys_remap[static_cast<size_t>(ch)];
-                if (dst >= 0 && static_cast<size_t>(dst) < new_names.size()
-                    && static_cast<size_t>(ch) < work.tile_names.size()) {
-                    new_names[static_cast<size_t>(dst)] = work.tile_names[static_cast<size_t>(ch)];
-                }
-            }
-            const bool any_name = std::any_of(new_names.begin(), new_names.end(), [](const QString& n) { return !n.isEmpty(); });
-            work.tile_names = any_name ? std::move(new_names) : std::vector<QString> { };
-        }
-
-        RemapMaps(work.maps, phys_remap, pool_size);
-
-        // Remap 1x1 Formulaic kerning metrics to the compacted character slots.
-        std::vector<int> new_to_old(static_cast<size_t>(work.tile_count), -1);
-        for (int ch = 0; ch < pool_size; ++ch) {
-            const int dst = phys_remap[static_cast<size_t>(ch)];
-            if (dst >= 0 && dst < work.tile_count) {
-                new_to_old[static_cast<size_t>(dst)] = ch;
-            }
-        }
-        work.font_kerning.remapTilesFromSurvivors(new_to_old, work.tile_count, work.tile_width * 8);
-
-        if (work.tile_index >= 0 && work.tile_index < pool_size
-            && phys_remap[static_cast<size_t>(work.tile_index)] >= 0) {
-            work.tile_index = phys_remap[static_cast<size_t>(work.tile_index)];
-        } else {
-            work.tile_index = 0;
-        }
-        work.char_index = work.tile_index;
+        RemapFormulaOneByOneTileMetadata(work, phys_remap, nullptr, pool_size);
         return;
     }
 
@@ -1031,90 +1066,7 @@ void ApplyDuplicateCharsStage(
 
     if (work.props.layoutMode == State::TILE_LAYOUT_FORMULA) {
         // Stay 1x1 non-ECM Formulaic when colors matched or FG mode is non-PER_TILE.
-        State::TileColorsBuffer new_colors = work.tile_colors;
-        const size_t fill_limit = std::min(static_cast<size_t>(pool_size), new_colors.size());
-        std::fill_n(new_colors.begin(), fill_limit, State::TILE_COLORS_DEFAULT);
-        for (int ch = 0; ch < pool_size; ++ch) {
-            const size_t slot = static_cast<size_t>(ch);
-            if (is_survivor[slot]
-                && static_cast<size_t>(phys_remap[slot]) < new_colors.size()
-                && slot < work.tile_colors.size()) {
-                new_colors[static_cast<size_t>(phys_remap[slot])] = work.tile_colors[slot];
-            }
-        }
-        work.tile_colors = std::move(new_colors);
-
-        State::TileScreenColorsBuffer new_screen_colors = work.tile_screen_colors;
-        const size_t screen_fill_limit = std::min(static_cast<size_t>(pool_size), new_screen_colors.size());
-        std::fill_n(new_screen_colors.begin(), screen_fill_limit, State::kDefaultScreenColor);
-        for (int ch = 0; ch < pool_size; ++ch) {
-            const size_t slot = static_cast<size_t>(ch);
-            if (is_survivor[slot]
-                && static_cast<size_t>(phys_remap[slot]) < new_screen_colors.size()
-                && slot < work.tile_screen_colors.size()) {
-                new_screen_colors[static_cast<size_t>(phys_remap[slot])] = work.tile_screen_colors[slot];
-            }
-        }
-        work.tile_screen_colors = std::move(new_screen_colors);
-
-        if (!work.tile_tags.empty()) {
-            std::vector<uint8_t> new_tags(static_cast<size_t>(work.tile_count), uint8_t { 0U });
-            for (int ch = 0; ch < pool_size; ++ch) {
-                const size_t slot = static_cast<size_t>(ch);
-                if (is_survivor[slot]
-                    && static_cast<size_t>(phys_remap[slot]) < new_tags.size()
-                    && slot < work.tile_tags.size()) {
-                    new_tags[static_cast<size_t>(phys_remap[slot])] = work.tile_tags[slot];
-                }
-            }
-            const bool any_tag = std::any_of(new_tags.begin(), new_tags.end(), [](uint8_t t) { return t != 0U; });
-            work.tile_tags = any_tag ? std::move(new_tags) : std::vector<uint8_t> { };
-        }
-        if (!work.tile_names.empty()) {
-            std::vector<QString> new_names(static_cast<size_t>(work.tile_count));
-            for (int ch = 0; ch < pool_size; ++ch) {
-                const size_t slot = static_cast<size_t>(ch);
-                if (is_survivor[slot]
-                    && static_cast<size_t>(phys_remap[slot]) < new_names.size()
-                    && slot < work.tile_names.size()) {
-                    new_names[static_cast<size_t>(phys_remap[slot])] = work.tile_names[slot];
-                }
-            }
-            const bool any_name = std::any_of(new_names.begin(), new_names.end(), [](const QString& n) { return !n.isEmpty(); });
-            work.tile_names = any_name ? std::move(new_names) : std::vector<QString> { };
-        }
-
-        for (State::MapBuffer& map_buf : work.maps) {
-            for (uint16_t& cell : map_buf) {
-                if (static_cast<int>(cell) < pool_size && phys_remap[static_cast<size_t>(cell)] >= 0) {
-                    cell = static_cast<uint16_t>(phys_remap[static_cast<size_t>(cell)]);
-                } else {
-                    cell = 0U;
-                }
-            }
-        }
-
-        // Map only surviving character slots into new_to_old so dropped duplicate
-        // slots never overwrite survivor kerning metrics or pairs.
-        std::vector<int> new_to_old(static_cast<size_t>(work.tile_count), -1);
-        for (int ch = 0; ch < pool_size; ++ch) {
-            const size_t slot = static_cast<size_t>(ch);
-            if (is_survivor[slot]) {
-                const int dst = phys_remap[slot];
-                if (dst >= 0 && dst < work.tile_count) {
-                    new_to_old[static_cast<size_t>(dst)] = ch;
-                }
-            }
-        }
-        work.font_kerning.remapTilesFromSurvivors(new_to_old, work.tile_count, work.tile_width * 8);
-
-        if (work.tile_index >= 0 && work.tile_index < pool_size
-            && phys_remap[static_cast<size_t>(work.tile_index)] >= 0) {
-            work.tile_index = phys_remap[static_cast<size_t>(work.tile_index)];
-        } else {
-            work.tile_index = 0;
-        }
-        work.char_index = work.tile_index;
+        RemapFormulaOneByOneTileMetadata(work, phys_remap, &is_survivor, pool_size);
         return;
     }
 
@@ -1135,17 +1087,24 @@ void ApplyDuplicateCharsStage(
                 break;
             }
         }
+        // When no active glyph is blank (for example, slot 0 holds '@'), point unplaced
+        // blank tiles at the next free zeroed charset slot (`next_slot`) instead of
+        // aliasing them onto a non-blank active glyph.
         if (fallback_slot < 0) {
-            fallback_slot = (first_active_slot >= 0) ? first_active_slot : 0;
+            if (next_slot < pool_size) {
+                fallback_slot = next_slot;
+            } else {
+                fallback_slot = (first_active_slot >= 0) ? first_active_slot : 0;
+            }
         }
 
-        for (int tile_index = 0; tile_index < pool_size; ++tile_index) {
+        const int table_limit = std::min(pool_size, static_cast<int>(work.tile_table.size()));
+        for (int tile_index = 0; tile_index < table_limit; ++tile_index) {
             const size_t slot = static_cast<size_t>(tile_index);
             if (dedup_active[slot]) {
                 work.tile_table[slot] = static_cast<uint16_t>(phys_remap[slot]);
             } else if (keep_index_zero && tile_index == 0) {
-                // Keep unplaced Tile 0 pinned to blank slot 0 when `keep_index_zero` is set;
-                // otherwise `fallback_slot` (which may hold a non-blank glyph) would overwrite it.
+                // Keep unplaced Tile 0 pinned to blank slot 0 when `keep_index_zero` is set.
                 work.tile_table[0] = 0U;
             } else {
                 work.tile_table[slot] = static_cast<uint16_t>(fallback_slot);

@@ -268,13 +268,24 @@ struct SampleGrid {
     }
 };
 
+[[nodiscard]] const std::array<double, 256>& GetSrgbLinearLut() noexcept
+{
+    static const std::array<double, 256> kLut = []() {
+        std::array<double, 256> lut { };
+        for (size_t i = 0U; i < lut.size(); ++i) {
+            const double normalized = static_cast<double>(i) / 255.0;
+            lut[i] = (normalized <= 0.04045)
+                ? (normalized / 12.92)
+                : std::pow((normalized + 0.055) / 1.055, 2.4);
+        }
+        return lut;
+    }();
+    return kLut;
+}
+
 [[nodiscard]] double SrgbChannelToLinear(uint8_t channel) noexcept
 {
-    const double normalized = static_cast<double>(channel) / 255.0;
-    if (normalized <= 0.04045) {
-        return normalized / 12.92;
-    }
-    return std::pow((normalized + 0.055) / 1.055, 2.4);
+    return GetSrgbLinearLut()[static_cast<size_t>(channel)];
 }
 
 [[nodiscard]] double LabPivot(double value) noexcept
@@ -983,27 +994,71 @@ void QuantizeKoalaCell(
     }
 }
 
-// Evaluates all 4 ECM background banks ($D021..$D024) for a single 8x8 cell under
-// `candidate_fg` and returns the bank index (0..3) with lowest total pixel error.
-[[nodiscard]] EcmBankChoice SolveCellEcmBank(
+[[nodiscard]] uint8_t PackScreenColor(uint8_t vmx_hi, uint8_t vmx_lo) noexcept
+{
+    return static_cast<uint8_t>(
+        ((static_cast<unsigned int>(vmx_hi) & kColorNibbleMask) << 4U)
+        | (static_cast<unsigned int>(vmx_lo) & kColorNibbleMask));
+}
+
+// Computes distances from `px` to all 16 C64 palette entries while converting `px`
+// to CIELAB at most once when `use_lab` is true.
+[[nodiscard]] std::array<double, kColorCount> ComputePixelPaletteDistances(
+    const RgbPixel& px,
+    const PaletteInfo& palette,
+    vchar64::ColorDistanceMetric metric,
+    bool use_lab) noexcept
+{
+    LabColor px_lab { };
+    const LabColor* lab_ptr = nullptr;
+    if (use_lab) {
+        px_lab = RgbToLab(px.r, px.g, px.b);
+        lab_ptr = &px_lab;
+    }
+    std::array<double, kColorCount> row { };
+    for (int color = 0; color < kColorCount; ++color) {
+        row[static_cast<size_t>(color)] = ComputeColorDistance(px, color, palette, metric, lab_ptr);
+    }
+    return row;
+}
+
+// Populates `out_dists[0..pixel_count - 1]` with per-pixel palette distances for a single
+// `cell_px_w x 8` cell (32 pixels in Multicolor geometry, 64 in Hi-Res/ECM), returning pixel_count.
+[[nodiscard]] int FillCellPixelDistances(
     const SampleGrid& grid,
-    const std::array<uint8_t, 4>& resolved_bg,
     int char_x,
     int char_y,
+    std::array<std::array<double, kColorCount>, 64>& out_dists) noexcept
+{
+    const bool use_lab = (grid.rgb_metric == vchar64::ColorDistanceMetric::kPerceptualLab);
+    int pixel_count = 0;
+    for (int local_y = 0; local_y < 8; ++local_y) {
+        for (int local_x = 0; local_x < grid.cell_px_w; ++local_x) {
+            const RgbPixel px = grid.ReadRgb(char_x, char_y, local_x, local_y);
+            out_dists[static_cast<size_t>(pixel_count++)] = ComputePixelPaletteDistances(
+                px, grid.palette, grid.rgb_metric, use_lab);
+        }
+    }
+    return pixel_count;
+}
+
+// Evaluates all 4 ECM background banks ($D021..$D024) for a single cell using precomputed
+// per-pixel palette distances and returns the bank index (0..3) with lowest total error.
+[[nodiscard]] EcmBankChoice SolveCellEcmBankFromDists(
+    const std::array<std::array<double, kColorCount>, 64>& cell_dists,
+    int pixel_count,
+    const std::array<uint8_t, 4>& resolved_bg,
     int candidate_fg) noexcept
 {
+    const size_t fg_slot = static_cast<size_t>(static_cast<unsigned int>(candidate_fg) & kColorNibbleMask);
     EcmBankChoice best;
     best.error = std::numeric_limits<double>::max();
     for (int bank = 0; bank < 4; ++bank) {
         double bank_err = 0.0;
-        const uint8_t bg_color = resolved_bg[static_cast<size_t>(bank)];
-        for (int local_y = 0; local_y < 8; ++local_y) {
-            for (int local_x = 0; local_x < 8; ++local_x) {
-                const RgbPixel px = grid.ReadRgb(char_x, char_y, local_x, local_y);
-                const double dist_bg = ComputeColorDistance(px, bg_color, grid.palette, grid.rgb_metric);
-                const double dist_fg = ComputeColorDistance(px, candidate_fg, grid.palette, grid.rgb_metric);
-                bank_err += std::min(dist_bg, dist_fg);
-            }
+        const size_t bg_slot = static_cast<size_t>(resolved_bg[static_cast<size_t>(bank)] & kColorNibbleMask);
+        for (int i = 0; i < pixel_count; ++i) {
+            const std::array<double, kColorCount>& row = cell_dists[static_cast<size_t>(i)];
+            bank_err += std::min(row[bg_slot], row[fg_slot]);
         }
         if (bank_err < best.error) {
             best.error = bank_err;
@@ -1013,11 +1068,62 @@ void QuantizeKoalaCell(
     return best;
 }
 
-[[nodiscard]] uint8_t PackScreenColor(uint8_t vmx_hi, uint8_t vmx_lo) noexcept
+// Computes total quantization error for one cell under `candidate_fg` from precomputed
+// per-pixel distances (avoiding redundant CIELAB conversions across candidate colors).
+[[nodiscard]] double ComputeCellErrorForFgFromDists(
+    const std::array<std::array<double, kColorCount>, 64>& cell_dists,
+    int pixel_count,
+    const SampleGrid& grid,
+    const std::array<uint8_t, 4>& resolved_bg,
+    int candidate_fg) noexcept
 {
-    return static_cast<uint8_t>(
-        ((static_cast<unsigned int>(vmx_hi) & kColorNibbleMask) << 4U)
-        | (static_cast<unsigned int>(vmx_lo) & kColorNibbleMask));
+    if (grid.is_ecm) {
+        return SolveCellEcmBankFromDists(cell_dists, pixel_count, resolved_bg, candidate_fg).error;
+    }
+
+    const size_t fg_slot = static_cast<size_t>(static_cast<unsigned int>(candidate_fg) & kColorNibbleMask);
+    const size_t bg0_slot = static_cast<size_t>(resolved_bg[0] & kColorNibbleMask);
+    double err = 0.0;
+    if (grid.is_mc_geometry) {
+        const size_t bg1_slot = static_cast<size_t>(resolved_bg[1] & kColorNibbleMask);
+        const size_t bg2_slot = static_cast<size_t>(resolved_bg[2] & kColorNibbleMask);
+        for (int i = 0; i < pixel_count; ++i) {
+            const std::array<double, kColorCount>& row = cell_dists[static_cast<size_t>(i)];
+            err += std::min({ row[bg0_slot], row[bg1_slot], row[bg2_slot], row[fg_slot] });
+        }
+        return err;
+    }
+
+    for (int i = 0; i < pixel_count; ++i) {
+        const std::array<double, kColorCount>& row = cell_dists[static_cast<size_t>(i)];
+        err += std::min(row[bg0_slot], row[fg_slot]);
+    }
+    return err;
+}
+
+// Precomputes per-pixel distances to all 16 C64 palette colors across `grid.crop_rect`.
+[[nodiscard]] std::vector<std::array<double, kColorCount>> BuildCropPixelDistances(
+    const SampleGrid& grid)
+{
+    const int64_t crop_pixels = static_cast<int64_t>(grid.crop_rect.width())
+        * static_cast<int64_t>(grid.crop_rect.height())
+        * static_cast<int64_t>(grid.cell_px_w) * 8LL;
+    std::vector<std::array<double, kColorCount>> dists;
+    dists.reserve(static_cast<size_t>(std::max<int64_t>(0LL, crop_pixels)));
+    const bool use_lab = (grid.rgb_metric == vchar64::ColorDistanceMetric::kPerceptualLab);
+    const int crop_end_y = grid.crop_rect.y() + grid.crop_rect.height();
+    const int crop_end_x = grid.crop_rect.x() + grid.crop_rect.width();
+    for (int char_y = grid.crop_rect.y(); char_y < crop_end_y; ++char_y) {
+        for (int char_x = grid.crop_rect.x(); char_x < crop_end_x; ++char_x) {
+            for (int local_y = 0; local_y < 8; ++local_y) {
+                for (int local_x = 0; local_x < grid.cell_px_w; ++local_x) {
+                    const RgbPixel px = grid.ReadRgb(char_x, char_y, local_x, local_y);
+                    dists.push_back(ComputePixelPaletteDistances(px, grid.palette, grid.rgb_metric, use_lab));
+                }
+            }
+        }
+    }
+    return dists;
 }
 
 // Precomputes per-pixel distances to all 16 C64 palette colors for the active cells
@@ -1041,18 +1147,7 @@ void QuantizeKoalaCell(
             for (int local_y = 0; local_y < 8; ++local_y) {
                 for (int local_x = 0; local_x < grid.cell_px_w; ++local_x) {
                     const RgbPixel px = grid.ReadRgb(char_x, char_y, local_x, local_y);
-                    LabColor px_lab { };
-                    const LabColor* lab_ptr = nullptr;
-                    if (use_lab) {
-                        px_lab = RgbToLab(px.r, px.g, px.b);
-                        lab_ptr = &px_lab;
-                    }
-                    std::array<double, kColorCount> row { };
-                    for (int color = 0; color < kColorCount; ++color) {
-                        row[static_cast<size_t>(color)] = ComputeColorDistance(
-                            px, color, grid.palette, grid.rgb_metric, lab_ptr);
-                    }
-                    dists.push_back(row);
+                    dists.push_back(ComputePixelPaletteDistances(px, grid.palette, grid.rgb_metric, use_lab));
                 }
             }
         }
@@ -1097,33 +1192,7 @@ void QuantizeKoalaCell(
         * static_cast<int64_t>(grid.crop_rect.height())
         * static_cast<int64_t>(grid.cell_px_w) * 8LL;
     if (crop_pixels <= 4096LL) {
-        std::vector<std::array<double, kColorCount>> dists;
-        dists.reserve(static_cast<size_t>(crop_pixels));
-        const bool use_lab = (grid.rgb_metric == vchar64::ColorDistanceMetric::kPerceptualLab);
-        const int crop_end_y = grid.crop_rect.y() + grid.crop_rect.height();
-        const int crop_end_x = grid.crop_rect.x() + grid.crop_rect.width();
-        for (int char_y = grid.crop_rect.y(); char_y < crop_end_y; ++char_y) {
-            for (int char_x = grid.crop_rect.x(); char_x < crop_end_x; ++char_x) {
-                for (int local_y = 0; local_y < 8; ++local_y) {
-                    for (int local_x = 0; local_x < grid.cell_px_w; ++local_x) {
-                        const RgbPixel px = grid.ReadRgb(char_x, char_y, local_x, local_y);
-                        LabColor px_lab { };
-                        const LabColor* lab_ptr = nullptr;
-                        if (use_lab) {
-                            px_lab = RgbToLab(px.r, px.g, px.b);
-                            lab_ptr = &px_lab;
-                        }
-                        std::array<double, kColorCount> row { };
-                        for (int color = 0; color < kColorCount; ++color) {
-                            row[static_cast<size_t>(color)] = ComputeColorDistance(
-                                px, color, grid.palette, grid.rgb_metric, lab_ptr);
-                        }
-                        dists.push_back(row);
-                    }
-                }
-            }
-        }
-        return SolveBitmapHiResPairFromDists(dists);
+        return SolveBitmapHiResPairFromDists(BuildCropPixelDistances(grid));
     }
 
     std::array<std::array<double, kColorCount>, kColorCount> color_dist { };
@@ -1245,33 +1314,7 @@ void QuantizeKoalaCell(
         * static_cast<int64_t>(grid.crop_rect.height())
         * static_cast<int64_t>(grid.cell_px_w) * 8LL;
     if (crop_pixels <= 4096LL) {
-        std::vector<std::array<double, kColorCount>> dists;
-        dists.reserve(static_cast<size_t>(crop_pixels));
-        const bool use_lab = (grid.rgb_metric == vchar64::ColorDistanceMetric::kPerceptualLab);
-        const int crop_end_y = grid.crop_rect.y() + grid.crop_rect.height();
-        const int crop_end_x = grid.crop_rect.x() + grid.crop_rect.width();
-        for (int char_y = grid.crop_rect.y(); char_y < crop_end_y; ++char_y) {
-            for (int char_x = grid.crop_rect.x(); char_x < crop_end_x; ++char_x) {
-                for (int local_y = 0; local_y < 8; ++local_y) {
-                    for (int local_x = 0; local_x < grid.cell_px_w; ++local_x) {
-                        const RgbPixel px = grid.ReadRgb(char_x, char_y, local_x, local_y);
-                        LabColor px_lab { };
-                        const LabColor* lab_ptr = nullptr;
-                        if (use_lab) {
-                            px_lab = RgbToLab(px.r, px.g, px.b);
-                            lab_ptr = &px_lab;
-                        }
-                        std::array<double, kColorCount> row { };
-                        for (int color = 0; color < kColorCount; ++color) {
-                            row[static_cast<size_t>(color)] = ComputeColorDistance(
-                                px, color, grid.palette, grid.rgb_metric, lab_ptr);
-                        }
-                        dists.push_back(row);
-                    }
-                }
-            }
-        }
-        return SolveBitmapMulticolorTripletFromDists(dists, bg0);
+        return SolveBitmapMulticolorTripletFromDists(BuildCropPixelDistances(grid), bg0);
     }
 
     // Weighted histogram formulation for large global canvases.
@@ -1294,45 +1337,10 @@ void QuantizeKoalaCell(
     return SolveBitmapMulticolorTripletFromDists(weighted_dists, bg0);
 }
 
-[[nodiscard]] double ComputeCellErrorForFg(
-    const SampleGrid& grid,
-    const std::array<uint8_t, 4>& resolved_bg,
-    int char_x,
-    int char_y,
-    int candidate_fg) noexcept
-{
-    if (grid.is_ecm) {
-        return SolveCellEcmBank(grid, resolved_bg, char_x, char_y, candidate_fg).error;
-    }
-
-    double err = 0.0;
-    if (grid.is_mc_geometry) {
-        for (int local_y = 0; local_y < 8; ++local_y) {
-            for (int local_x = 0; local_x < 4; ++local_x) {
-                const RgbPixel px = grid.ReadRgb(char_x, char_y, local_x, local_y);
-                const double d0 = ComputeColorDistance(px, resolved_bg[0], grid.palette, grid.rgb_metric);
-                const double d1 = ComputeColorDistance(px, resolved_bg[1], grid.palette, grid.rgb_metric);
-                const double d2 = ComputeColorDistance(px, resolved_bg[2], grid.palette, grid.rgb_metric);
-                const double d3 = ComputeColorDistance(px, candidate_fg, grid.palette, grid.rgb_metric);
-                err += std::min({ d0, d1, d2, d3 });
-            }
-        }
-        return err;
-    }
-
-    for (int local_y = 0; local_y < 8; ++local_y) {
-        for (int local_x = 0; local_x < 8; ++local_x) {
-            const RgbPixel px = grid.ReadRgb(char_x, char_y, local_x, local_y);
-            const double d0 = ComputeColorDistance(px, resolved_bg[0], grid.palette, grid.rgb_metric);
-            const double d1 = ComputeColorDistance(px, candidate_fg, grid.palette, grid.rgb_metric);
-            err += std::min(d0, d1);
-        }
-    }
-    return err;
-}
-
 // Finds the global foreground color minimizing total quantization error across all
 // cropped cells, respecting VIC-II's 0..7 limit in Text Multicolor mode.
+// Computes per-cell palette distances once per cell so CIELAB conversion is never
+// repeated across the 8..16 candidate foregrounds or 4 ECM banks.
 [[nodiscard]] uint8_t SolveGlobalForeground(
     const SampleGrid& grid,
     const std::array<uint8_t, 4>& resolved_bg) noexcept
@@ -1341,15 +1349,22 @@ void QuantizeKoalaCell(
     const int crop_end_y = grid.crop_rect.y() + grid.crop_rect.height();
     const int crop_end_x = grid.crop_rect.x() + grid.crop_rect.width();
 
+    std::array<double, kColorCount> total_errs { };
+    std::array<std::array<double, kColorCount>, 64> cell_dists { };
+    for (int char_y = grid.crop_rect.y(); char_y < crop_end_y; ++char_y) {
+        for (int char_x = grid.crop_rect.x(); char_x < crop_end_x; ++char_x) {
+            const int pixel_count = FillCellPixelDistances(grid, char_x, char_y, cell_dists);
+            for (int candidate_fg = 0; candidate_fg < max_fg; ++candidate_fg) {
+                total_errs[static_cast<size_t>(candidate_fg)] += ComputeCellErrorForFgFromDists(
+                    cell_dists, pixel_count, grid, resolved_bg, candidate_fg);
+            }
+        }
+    }
+
     double best_err = std::numeric_limits<double>::max();
     int best_fg = grid.is_text_mc ? 0 : 1;
     for (int candidate_fg = 0; candidate_fg < max_fg; ++candidate_fg) {
-        double total_err = 0.0;
-        for (int char_y = grid.crop_rect.y(); char_y < crop_end_y; ++char_y) {
-            for (int char_x = grid.crop_rect.x(); char_x < crop_end_x; ++char_x) {
-                total_err += ComputeCellErrorForFg(grid, resolved_bg, char_x, char_y, candidate_fg);
-            }
-        }
+        const double total_err = total_errs[static_cast<size_t>(candidate_fg)];
         if (total_err < best_err) {
             best_err = total_err;
             best_fg = candidate_fg;
@@ -1438,6 +1453,7 @@ void SolveTilePlacements(
             if (options.foregroundColorMode == State::FOREGROUND_COLOR_GLOBAL) {
                 place.fg = solved_global_fg;
                 if (grid.is_ecm) {
+                    std::array<std::array<double, kColorCount>, 64> cell_dists { };
                     for (int sub_y = 0; sub_y < grid.tile_h; ++sub_y) {
                         for (int sub_x = 0; sub_x < grid.tile_w; ++sub_x) {
                             const int char_x = base_cx + sub_x;
@@ -1445,7 +1461,9 @@ void SolveTilePlacements(
                             if (!grid.IsCellInsideCrop(char_x, char_y)) {
                                 continue;
                             }
-                            const EcmBankChoice choice = SolveCellEcmBank(grid, resolved_bg, char_x, char_y, place.fg);
+                            const int pixel_count = FillCellPixelDistances(grid, char_x, char_y, cell_dists);
+                            const EcmBankChoice choice = SolveCellEcmBankFromDists(
+                                cell_dists, pixel_count, resolved_bg, place.fg);
                             place.sub_banks[static_cast<size_t>((sub_y * grid.tile_w) + sub_x)] = static_cast<uint8_t>(static_cast<unsigned int>(choice.bank) << 6U);
                         }
                     }
@@ -1453,41 +1471,52 @@ void SolveTilePlacements(
                 continue;
             }
 
-            int best_fg = 0;
-            double best_tile_err = std::numeric_limits<double>::max();
-            std::vector<uint8_t> best_banks(static_cast<size_t>(tile_area), 0U);
+            std::array<double, kColorCount> tile_errs { };
+            std::array<std::vector<uint8_t>, kColorCount> candidate_banks;
+            if (grid.is_ecm) {
+                for (int candidate_fg = 0; candidate_fg < max_fg; ++candidate_fg) {
+                    candidate_banks[static_cast<size_t>(candidate_fg)].assign(static_cast<size_t>(tile_area), 0U);
+                }
+            }
 
-            for (int candidate_fg = 0; candidate_fg < max_fg; ++candidate_fg) {
-                double tile_err = 0.0;
-                std::vector<uint8_t> candidate_banks(static_cast<size_t>(tile_area), 0U);
-
-                for (int sub_y = 0; sub_y < grid.tile_h; ++sub_y) {
-                    for (int sub_x = 0; sub_x < grid.tile_w; ++sub_x) {
-                        const int char_x = base_cx + sub_x;
-                        const int char_y = base_cy + sub_y;
-                        if (!grid.IsCellInsideCrop(char_x, char_y)) {
-                            continue;
-                        }
+            std::array<std::array<double, kColorCount>, 64> cell_dists { };
+            for (int sub_y = 0; sub_y < grid.tile_h; ++sub_y) {
+                for (int sub_x = 0; sub_x < grid.tile_w; ++sub_x) {
+                    const int char_x = base_cx + sub_x;
+                    const int char_y = base_cy + sub_y;
+                    if (!grid.IsCellInsideCrop(char_x, char_y)) {
+                        continue;
+                    }
+                    const int pixel_count = FillCellPixelDistances(grid, char_x, char_y, cell_dists);
+                    const size_t sub_idx = static_cast<size_t>((sub_y * grid.tile_w) + sub_x);
+                    for (int candidate_fg = 0; candidate_fg < max_fg; ++candidate_fg) {
+                        const size_t fg_slot = static_cast<size_t>(candidate_fg);
                         if (grid.is_ecm) {
-                            const EcmBankChoice choice = SolveCellEcmBank(grid, resolved_bg, char_x, char_y, candidate_fg);
-                            tile_err += choice.error;
-                            candidate_banks[static_cast<size_t>((sub_y * grid.tile_w) + sub_x)] = static_cast<uint8_t>(static_cast<unsigned int>(choice.bank) << 6U);
+                            const EcmBankChoice choice = SolveCellEcmBankFromDists(
+                                cell_dists, pixel_count, resolved_bg, candidate_fg);
+                            tile_errs[fg_slot] += choice.error;
+                            candidate_banks[fg_slot][sub_idx] = static_cast<uint8_t>(static_cast<unsigned int>(choice.bank) << 6U);
                         } else {
-                            tile_err += ComputeCellErrorForFg(grid, resolved_bg, char_x, char_y, candidate_fg);
+                            tile_errs[fg_slot] += ComputeCellErrorForFgFromDists(
+                                cell_dists, pixel_count, grid, resolved_bg, candidate_fg);
                         }
                     }
                 }
+            }
 
+            int best_fg = 0;
+            double best_tile_err = std::numeric_limits<double>::max();
+            for (int candidate_fg = 0; candidate_fg < max_fg; ++candidate_fg) {
+                const double tile_err = tile_errs[static_cast<size_t>(candidate_fg)];
                 if (tile_err < best_tile_err) {
                     best_tile_err = tile_err;
                     best_fg = candidate_fg;
-                    best_banks = std::move(candidate_banks);
                 }
             }
 
             place.fg = static_cast<uint8_t>(best_fg);
             if (grid.is_ecm) {
-                place.sub_banks = std::move(best_banks);
+                place.sub_banks = std::move(candidate_banks[static_cast<size_t>(best_fg)]);
             }
         }
     }
@@ -1549,6 +1578,14 @@ void QuantizePlacementsFloydSteinberg(
                 static_cast<uint8_t>(adj_b),
             };
 
+            const bool use_lab = (grid.rgb_metric == vchar64::ColorDistanceMetric::kPerceptualLab);
+            LabColor target_lab { };
+            const LabColor* target_lab_ptr = nullptr;
+            if (use_lab) {
+                target_lab = RgbToLab(target_px.r, target_px.g, target_px.b);
+                target_lab_ptr = &target_lab;
+            }
+
             uint8_t chosen_color = 0U;
             if (grid.is_mc_geometry) {
                 const uint8_t vmx_hi = static_cast<uint8_t>((static_cast<unsigned int>(place.screen_color) >> 4U) & kColorNibbleMask);
@@ -1569,7 +1606,8 @@ void QuantizePlacementsFloydSteinberg(
                 unsigned int best_pen = 0U;
                 double best_dist = std::numeric_limits<double>::max();
                 for (unsigned int pen = 0U; pen < 4U; ++pen) {
-                    const double dist = ComputeColorDistance(target_px, legal[pen], grid.palette, grid.rgb_metric);
+                    const double dist = ComputeColorDistance(
+                        target_px, legal[pen], grid.palette, grid.rgb_metric, target_lab_ptr);
                     if (dist < best_dist) {
                         best_dist = dist;
                         best_pen = pen;
@@ -1592,8 +1630,10 @@ void QuantizePlacementsFloydSteinberg(
                     bg_color = resolved_bg[static_cast<size_t>(bank)];
                     fg_color = place.fg;
                 }
-                const double dist_bg = ComputeColorDistance(target_px, bg_color, grid.palette, grid.rgb_metric);
-                const double dist_fg = ComputeColorDistance(target_px, fg_color, grid.palette, grid.rgb_metric);
+                const double dist_bg = ComputeColorDistance(
+                    target_px, bg_color, grid.palette, grid.rgb_metric, target_lab_ptr);
+                const double dist_fg = ComputeColorDistance(
+                    target_px, fg_color, grid.palette, grid.rgb_metric, target_lab_ptr);
                 const bool is_fg = dist_fg < dist_bg;
                 chosen_color = is_fg ? fg_color : bg_color;
                 if (is_fg) {
@@ -1729,6 +1769,14 @@ void QuantizePlacementsToGlyphs(
                                 target_px.b = static_cast<uint8_t>(std::clamp(static_cast<int>(std::lround(static_cast<double>(target_px.b) + delta)), 0, 255));
                             }
 
+                            const bool use_lab = (grid.rgb_metric == vchar64::ColorDistanceMetric::kPerceptualLab);
+                            LabColor target_lab { };
+                            const LabColor* target_lab_ptr = nullptr;
+                            if (use_lab) {
+                                target_lab = RgbToLab(target_px.r, target_px.g, target_px.b);
+                                target_lab_ptr = &target_lab;
+                            }
+
                             if (grid.is_mc_geometry) {
                                 const uint8_t vmx_hi = static_cast<uint8_t>((static_cast<unsigned int>(place.screen_color) >> 4U) & kColorNibbleMask);
                                 const uint8_t vmx_lo = static_cast<uint8_t>(place.screen_color & kColorNibbleMask);
@@ -1748,7 +1796,8 @@ void QuantizePlacementsToGlyphs(
                                 unsigned int best_pen = 0U;
                                 double best_dist = std::numeric_limits<double>::max();
                                 for (unsigned int pen = 0U; pen < 4U; ++pen) {
-                                    const double dist = ComputeColorDistance(target_px, legal[pen], grid.palette, grid.rgb_metric);
+                                    const double dist = ComputeColorDistance(
+                                        target_px, legal[pen], grid.palette, grid.rgb_metric, target_lab_ptr);
                                     if (dist < best_dist) {
                                         best_dist = dist;
                                         best_pen = pen;
@@ -1763,8 +1812,10 @@ void QuantizePlacementsToGlyphs(
                                 const uint8_t fg_color = grid.is_bitmap_hr
                                     ? static_cast<uint8_t>((static_cast<unsigned int>(place.screen_color) >> 4U) & kColorNibbleMask)
                                     : place.fg;
-                                const double dist_bg = ComputeColorDistance(target_px, bg_color, grid.palette, grid.rgb_metric);
-                                const double dist_fg = ComputeColorDistance(target_px, fg_color, grid.palette, grid.rgb_metric);
+                                const double dist_bg = ComputeColorDistance(
+                                    target_px, bg_color, grid.palette, grid.rgb_metric, target_lab_ptr);
+                                const double dist_fg = ComputeColorDistance(
+                                    target_px, fg_color, grid.palette, grid.rgb_metric, target_lab_ptr);
                                 if (dist_fg < dist_bg) {
                                     const unsigned int shift = static_cast<unsigned int>(7 - local_x);
                                     byte_val = static_cast<uint8_t>(byte_val | static_cast<uint8_t>(1U << shift));
@@ -1813,40 +1864,32 @@ void QuantizePlacementsToGlyphs(
         return static_cast<double>(diff_bits);
     }
 
-    if (grid.is_bitmap_mc) {
-        const std::array<uint8_t, 4> a_colors = {
-            resolved_bg[0],
-            static_cast<uint8_t>((static_cast<unsigned int>(a.rep_screen_color) >> 4U) & kColorNibbleMask),
-            static_cast<uint8_t>(a.rep_screen_color & kColorNibbleMask),
-            static_cast<uint8_t>(a.rep_fg & kColorNibbleMask),
-        };
-        const std::array<uint8_t, 4> b_colors = {
-            resolved_bg[0],
-            static_cast<uint8_t>((static_cast<unsigned int>(b.rep_screen_color) >> 4U) & kColorNibbleMask),
-            static_cast<uint8_t>(b.rep_screen_color & kColorNibbleMask),
-            static_cast<uint8_t>(b.rep_fg & kColorNibbleMask),
-        };
-        double err = 0.0;
-        for (size_t row = 0U; row < 8U; ++row) {
-            const uint8_t ba = a.glyph[row];
-            const uint8_t bb = b.glyph[row];
-            if (ba == bb) {
-                continue;
-            }
-            for (unsigned int pair = 0U; pair < 4U; ++pair) {
-                const unsigned int shift = 6U - (pair * 2U);
-                const size_t pa = static_cast<size_t>((static_cast<unsigned int>(ba) >> shift) & 0x03U);
-                const size_t pb = static_cast<size_t>((static_cast<unsigned int>(bb) >> shift) & 0x03U);
-                if (pa == pb) {
-                    continue;
-                }
-                const double err_a = palette.lab_dist_sq[static_cast<size_t>(a_colors[pa])][static_cast<size_t>(a_colors[pb])];
-                const double err_b = palette.lab_dist_sq[static_cast<size_t>(b_colors[pb])][static_cast<size_t>(b_colors[pa])];
-                err += (0.5 * (err_a + err_b)) + 1.0;
-            }
-        }
-        return err;
-    }
+    const std::array<uint8_t, 4> a_colors = grid.is_bitmap_mc
+        ? std::array<uint8_t, 4> {
+              resolved_bg[0],
+              static_cast<uint8_t>((static_cast<unsigned int>(a.rep_screen_color) >> 4U) & kColorNibbleMask),
+              static_cast<uint8_t>(a.rep_screen_color & kColorNibbleMask),
+              static_cast<uint8_t>(a.rep_fg & kColorNibbleMask),
+          }
+        : std::array<uint8_t, 4> {
+              resolved_bg[0],
+              resolved_bg[1],
+              resolved_bg[2],
+              a.rep_fg,
+          };
+    const std::array<uint8_t, 4> b_colors = grid.is_bitmap_mc
+        ? std::array<uint8_t, 4> {
+              resolved_bg[0],
+              static_cast<uint8_t>((static_cast<unsigned int>(b.rep_screen_color) >> 4U) & kColorNibbleMask),
+              static_cast<uint8_t>(b.rep_screen_color & kColorNibbleMask),
+              static_cast<uint8_t>(b.rep_fg & kColorNibbleMask),
+          }
+        : std::array<uint8_t, 4> {
+              resolved_bg[0],
+              resolved_bg[1],
+              resolved_bg[2],
+              b.rep_fg,
+          };
 
     double err = 0.0;
     for (size_t row = 0U; row < 8U; ++row) {
@@ -1857,14 +1900,18 @@ void QuantizePlacementsToGlyphs(
         }
         for (unsigned int pair = 0U; pair < 4U; ++pair) {
             const unsigned int shift = 6U - (pair * 2U);
-            const unsigned int pa = (static_cast<unsigned int>(ba) >> shift) & 0x03U;
-            const unsigned int pb = (static_cast<unsigned int>(bb) >> shift) & 0x03U;
+            const size_t pa = static_cast<size_t>((static_cast<unsigned int>(ba) >> shift) & 0x03U);
+            const size_t pb = static_cast<size_t>((static_cast<unsigned int>(bb) >> shift) & 0x03U);
             if (pa == pb) {
                 continue;
             }
-            const uint8_t ca = (pa == 3U) ? a.rep_fg : resolved_bg[pa];
-            const uint8_t cb = (pb == 3U) ? b.rep_fg : resolved_bg[pb];
-            err += palette.lab_dist_sq[static_cast<size_t>(ca)][static_cast<size_t>(cb)];
+            if (grid.is_bitmap_mc) {
+                const double err_a = palette.lab_dist_sq[static_cast<size_t>(a_colors[pa])][static_cast<size_t>(a_colors[pb])];
+                const double err_b = palette.lab_dist_sq[static_cast<size_t>(b_colors[pb])][static_cast<size_t>(b_colors[pa])];
+                err += (0.5 * (err_a + err_b)) + 1.0;
+            } else {
+                err += palette.lab_dist_sq[static_cast<size_t>(a_colors[pa])][static_cast<size_t>(b_colors[pb])];
+            }
         }
     }
     return err;
@@ -2150,10 +2197,12 @@ void QuantizePlacementsToGlyphs(
     const int unique_count = static_cast<int>(unique_glyphs.size());
     stats.uniqueCharsBeforeMerge = unique_count;
 
-    if (unique_count <= char_limit) {
-        stats.finalCharCount = unique_count;
-        State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(grid.is_bitmap ? unique_count : 256);
-        for (int gid = 0; gid < unique_count; ++gid) {
+    if (unique_count <= char_limit || !options.forceFitCharLimit) {
+        const int final_count = std::min(unique_count, char_limit);
+        stats.exceededCharLimit = (unique_count > char_limit);
+        stats.finalCharCount = final_count;
+        State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(grid.is_bitmap ? final_count : 256);
+        for (int gid = 0; gid < final_count; ++gid) {
             std::copy_n(
                 unique_glyphs[static_cast<size_t>(gid)].glyph.data(),
                 8U,
@@ -2166,30 +2215,7 @@ void QuantizePlacementsToGlyphs(
             }
             for (int sub = 0; sub < tile_area; ++sub) {
                 const int gid = placement_sub_ids[static_cast<size_t>((place_index * tile_area) + sub)];
-                place.sub_phys[static_cast<size_t>(sub)] = static_cast<uint16_t>(gid);
-            }
-        }
-        return charset;
-    }
-
-    if (!options.forceFitCharLimit) {
-        stats.exceededCharLimit = true;
-        stats.finalCharCount = char_limit;
-        State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(grid.is_bitmap ? char_limit : 256);
-        for (int gid = 0; gid < char_limit; ++gid) {
-            std::copy_n(
-                unique_glyphs[static_cast<size_t>(gid)].glyph.data(),
-                8U,
-                charset.data() + (static_cast<size_t>(gid) * 8U));
-        }
-        for (int place_index = 0; place_index < total_placements; ++place_index) {
-            SolvedPlacement& place = placements[static_cast<size_t>(place_index)];
-            if (!place.active) {
-                continue;
-            }
-            for (int sub = 0; sub < tile_area; ++sub) {
-                const int gid = placement_sub_ids[static_cast<size_t>((place_index * tile_area) + sub)];
-                place.sub_phys[static_cast<size_t>(sub)] = static_cast<uint16_t>(std::min(gid, char_limit - 1));
+                place.sub_phys[static_cast<size_t>(sub)] = static_cast<uint16_t>(std::min(gid, final_count - 1));
             }
         }
         return charset;
@@ -2412,26 +2438,7 @@ void QuantizePlacementsToGlyphs(
         ? State::makeDefaultTileScreenColorsBuffer(max_allowed_tiles)
         : State::TileScreenColorsBuffer { };
 
-    if (unique_tile_count <= max_allowed_tiles) {
-        final_tile_count = unique_tile_count;
-        tile_table.resize(static_cast<size_t>(final_tile_count) * static_cast<size_t>(tile_area));
-        for (int tid = 0; tid < final_tile_count; ++tid) {
-            const UniqueTileEntry& tile = unique_tiles[static_cast<size_t>(tid)];
-            std::copy_n(
-                tile.row_chars.data(),
-                static_cast<size_t>(tile_area),
-                tile_table.data() + (static_cast<size_t>(tid) * static_cast<size_t>(tile_area)));
-            tile_colors[static_cast<size_t>(tid)] = tile.gated_color;
-            if (grid.is_bitmap) {
-                tile_screen_colors[static_cast<size_t>(tid)] = tile.gated_screen_color;
-            }
-        }
-        for (int place_index = 0; place_index < total_placements; ++place_index) {
-            if (placements[static_cast<size_t>(place_index)].active) {
-                map_cells[static_cast<size_t>(place_index)] = static_cast<uint16_t>(placement_tile_ids[static_cast<size_t>(place_index)]);
-            }
-        }
-    } else if (options.deduplicateTiles && options.forceFitTileLimit) {
+    if (unique_tile_count > max_allowed_tiles && options.deduplicateTiles && options.forceFitTileLimit) {
         std::vector<int> survivors;
         const std::vector<int> tid_remap = MergeTilesToBudget(
             unique_tiles,
@@ -2463,8 +2470,8 @@ void QuantizePlacementsToGlyphs(
             map_cells[static_cast<size_t>(place_index)] = static_cast<uint16_t>(tid_remap[static_cast<size_t>(tid)]);
         }
     } else {
-        stats.exceededTileLimit = true;
-        final_tile_count = max_allowed_tiles;
+        stats.exceededTileLimit = (unique_tile_count > max_allowed_tiles);
+        final_tile_count = std::min(unique_tile_count, max_allowed_tiles);
         tile_table.resize(static_cast<size_t>(final_tile_count) * static_cast<size_t>(tile_area));
         for (int tid = 0; tid < final_tile_count; ++tid) {
             const UniqueTileEntry& tile = unique_tiles[static_cast<size_t>(tid)];
@@ -2480,7 +2487,7 @@ void QuantizePlacementsToGlyphs(
         for (int place_index = 0; place_index < total_placements; ++place_index) {
             if (placements[static_cast<size_t>(place_index)].active) {
                 const int tid = placement_tile_ids[static_cast<size_t>(place_index)];
-                map_cells[static_cast<size_t>(place_index)] = static_cast<uint16_t>(std::min(tid, max_allowed_tiles - 1));
+                map_cells[static_cast<size_t>(place_index)] = static_cast<uint16_t>(std::min(tid, final_tile_count - 1));
             }
         }
     }

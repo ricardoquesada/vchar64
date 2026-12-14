@@ -66,9 +66,6 @@ public:
     /** @brief Marks a single tile slot (`0..kMaxTiles - 1`) for re-rasterization on the next `sync()`. */
     void markTileDirty(int tileIndex) noexcept;
 
-    /** @brief Marks every tile referencing `effectiveChar` dirty using the cached reverse index. */
-    void markCharDirty(int effectiveChar) noexcept;
-
     /**
      * @brief Marks all tiles referencing any character in `[firstChar, firstChar + charCount)` dirty.
      *
@@ -198,7 +195,3 @@ private:
     int _tilePixelHeight = 8;
     int _lastSyncedTileCount = 0;
 };
-
-namespace vchar64 {
-using ::TileAtlasCache;
-} // namespace vchar64
