@@ -117,7 +117,7 @@ protected:
     /** @brief Tile sub-char cell under `pos`, or `std::nullopt` outside the tile. */
     [[nodiscard]] std::optional<QPoint> subCellAt(const QPointF& pos) const;
 
-    void paintPixel(int x, int y, int pen);
+    bool paintPixel(int x, int y, int pen, bool mergeable);
     void cyclePixel(int x, int y);
 
     int _tileIndex = 0;
@@ -132,5 +132,6 @@ protected:
     // Reusable <= 256 KiB premultiplied tile buffer for single-blit painting.
     QImage _tileBuffer;
 
+    bool _draggingContent = false;
     bool _commandMergeable = false;
 };

@@ -27,12 +27,13 @@ class ServerConnectDialog : public QDialog {
 
 public:
     explicit ServerConnectDialog(QWidget* parent = nullptr);
-    virtual ~ServerConnectDialog() override;
+    ~ServerConnectDialog() override;
 
-    QString getIPAddress() const;
-
-private slots:
+    [[nodiscard]] QString getIPAddress() const;
+    void accept() override;
 
 private:
+    void updateAcceptButtonState();
+
     Ui::ConnectDialog* ui;
 };

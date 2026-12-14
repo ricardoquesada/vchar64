@@ -244,6 +244,14 @@ std::unique_ptr<State> ImportImageDialog::takeImportedState() noexcept
     return std::move(_importedState);
 }
 
+void ImportImageDialog::done(int result)
+{
+    if (_debounceTimer != nullptr) {
+        _debounceTimer->stop();
+    }
+    QDialog::done(result);
+}
+
 void ImportImageDialog::mousePressEvent(QMouseEvent* event)
 {
     if (event->button() != Qt::LeftButton) {
@@ -808,6 +816,12 @@ void ImportImageDialog::onFilenameEditingFinished()
 
 void ImportImageDialog::onImportClicked()
 {
+    // Flush any pending debounced slider/spinbox edit before validating and
+    // importing so the accepted State always reflects the displayed controls.
+    if (_debounceTimer != nullptr && _debounceTimer->isActive()) {
+        runConversionNow();
+    }
+
     if (!_imageLoaded || _output.state == nullptr
         || _output.stats.exceededCharLimit || _output.stats.exceededTileLimit) {
         return;

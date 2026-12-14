@@ -60,6 +60,7 @@ public:
      * @return Converted `State`, or `nullptr` if the dialog was canceled or already consumed.
      */
     [[nodiscard]] std::unique_ptr<State> takeImportedState() noexcept;
+    void done(int result) override;
 
 protected:
     /** @brief Opens a live `SelectColorDialog` when clicking enabled `$D021`–`$D024`, Global FG, or Alpha Matte swatches. */

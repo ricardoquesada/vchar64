@@ -98,6 +98,19 @@ void ImportImagePreviewWidget::setDoubleWideMulticolor(bool enabled)
     }
 
     _doubleWideMulticolor = enabled;
+    if (!_image.isNull() && _selecting) {
+        const QSize grid_size = charGridSize();
+        const QRect clamped = _selectedRegion.intersected(QRect(QPoint(0, 0), grid_size));
+        if (clamped.isEmpty()) {
+            _selecting = false;
+            _selectedRegion = QRect();
+        } else {
+            _selectedRegion = clamped;
+            _anchorChar = QPoint(
+                std::clamp(_anchorChar.x(), 0, grid_size.width() - 1),
+                std::clamp(_anchorChar.y(), 0, grid_size.height() - 1));
+        }
+    }
     updateGeometry();
     update();
 }
@@ -367,13 +380,19 @@ QRectF ImportImagePreviewWidget::targetRect() const noexcept
 QPoint ImportImagePreviewWidget::mapWidgetPosToChar(const QPointF& pos) const noexcept
 {
     const QRectF draw_rect = targetRect();
+    const QSize logical = logicalDisplaySize();
     const QSize char_grid = charGridSize();
-    if (draw_rect.width() <= 0.0 || draw_rect.height() <= 0.0) {
+    if (draw_rect.width() <= 0.0 || draw_rect.height() <= 0.0
+        || logical.width() <= 0 || logical.height() <= 0) {
         return QPoint(0, 0);
     }
 
-    const qreal cell_w = draw_rect.width() / static_cast<qreal>(char_grid.width());
-    const qreal cell_h = draw_rect.height() / static_cast<qreal>(char_grid.height());
+    // Match paintEvent()'s exact per-character pixel pitch (8 logical px per cell)
+    // so hit-testing stays aligned even when logical dimensions are not multiples of 8.
+    const qreal cell_w = (draw_rect.width() * static_cast<qreal>(kCharPixelSize))
+        / static_cast<qreal>(logical.width());
+    const qreal cell_h = (draw_rect.height() * static_cast<qreal>(kCharPixelSize))
+        / static_cast<qreal>(logical.height());
     const int char_x = std::clamp(
         static_cast<int>(std::floor((pos.x() - draw_rect.left()) / cell_w)),
         0,

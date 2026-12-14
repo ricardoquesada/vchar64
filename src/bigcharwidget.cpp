@@ -137,6 +137,7 @@ void BigCharWidget::setEditMode(EditMode mode)
     }
 
     _editMode = resolved_mode;
+    _draggingContent = false;
     _commandMergeable = false;
     _lastStampedSubCell = QPoint(-1, -1);
     _dropTargetCell = QPoint(-1, -1);
@@ -160,6 +161,7 @@ void BigCharWidget::setActiveState(State* state)
     _state = state;
     _lastStampedSubCell = QPoint(-1, -1);
     _dropTargetCell = QPoint(-1, -1);
+    _draggingContent = false;
     _commandMergeable = false;
 
     if (state != nullptr) {
@@ -418,9 +420,12 @@ void BigCharWidget::mousePressEvent(QMouseEvent* event)
 {
     event->accept();
     if (_state == nullptr || !isInsideContent(event->position())) {
+        _draggingContent = false;
+        _commandMergeable = false;
         return;
     }
 
+    _draggingContent = true;
     const QPoint pixel = clampedPixelAt(event->position());
     const int pixel_x = pixel.x();
     const int pixel_y = pixel.y();
@@ -471,13 +476,16 @@ void BigCharWidget::mousePressEvent(QMouseEvent* event)
     }
     const int selected_pen = _state->getSelectedPen();
 
+    bool painted = false;
     if (event->button() == Qt::LeftButton) {
-        paintPixel(pixel_x, pixel_y, selected_pen);
+        painted = paintPixel(pixel_x, pixel_y, selected_pen, false);
     } else if (event->button() == Qt::RightButton) {
-        paintPixel(pixel_x, pixel_y, State::PEN_BACKGROUND);
+        painted = paintPixel(pixel_x, pixel_y, State::PEN_BACKGROUND, false);
     }
 
-    _commandMergeable = true;
+    // Only allow subsequent drag moves to merge if this press pushed a fresh
+    // non-mergeable head command; otherwise the first drag change starts one.
+    _commandMergeable = painted;
 }
 
 void BigCharWidget::mouseMoveEvent(QMouseEvent* event)
@@ -511,6 +519,11 @@ void BigCharWidget::mouseMoveEvent(QMouseEvent* event)
         } else {
             MainWindow::getInstance()->showMessageOnStatusBar(tr("x: %1, y: %2").arg(pixel_x).arg(pixel_y));
         }
+        return;
+    }
+
+    // Ignore drags that started outside the tile (for example on the overscroll desk).
+    if (!_draggingContent) {
         return;
     }
 
@@ -552,18 +565,22 @@ void BigCharWidget::mouseMoveEvent(QMouseEvent* event)
     }
     const int selected_pen = _state->getSelectedPen();
     const Qt::MouseButtons buttons = event->buttons();
+    bool painted = false;
     if (buttons == Qt::LeftButton) {
-        paintPixel(pixel_x, pixel_y, selected_pen);
+        painted = paintPixel(pixel_x, pixel_y, selected_pen, _commandMergeable);
     } else if (buttons == Qt::RightButton) {
-        paintPixel(pixel_x, pixel_y, State::PEN_BACKGROUND);
+        painted = paintPixel(pixel_x, pixel_y, State::PEN_BACKGROUND, _commandMergeable);
     }
 
-    _commandMergeable = true;
+    if (painted) {
+        _commandMergeable = true;
+    }
 }
 
 void BigCharWidget::mouseReleaseEvent(QMouseEvent* event)
 {
     event->accept();
+    _draggingContent = false;
     _commandMergeable = false;
     _lastStampedSubCell = QPoint(-1, -1);
 }
@@ -578,6 +595,11 @@ void BigCharWidget::keyPressEvent(QKeyEvent* event)
 {
     event->accept();
     if (_state == nullptr) {
+        return;
+    }
+
+    // Ignore drags that started outside the tile (for example on the overscroll desk).
+    if (!_draggingContent) {
         return;
     }
 
@@ -666,31 +688,33 @@ void BigCharWidget::keyPressEvent(QKeyEvent* event)
         paintPixel(
             _cursorPos.x(),
             _cursorPos.y(),
-            is_bitmap_hires ? State::PEN_MULTICOLOR2 : State::PEN_BACKGROUND);
+            is_bitmap_hires ? State::PEN_MULTICOLOR2 : State::PEN_BACKGROUND,
+            false);
         needs_update = true;
         break;
     case Qt::Key_2:
         paintPixel(
             _cursorPos.x(),
             _cursorPos.y(),
-            is_bitmap_hires ? State::PEN_MULTICOLOR1 : State::PEN_FOREGROUND);
+            is_bitmap_hires ? State::PEN_MULTICOLOR1 : State::PEN_FOREGROUND,
+            false);
         needs_update = true;
         break;
     case Qt::Key_3:
         if (is_multicolor || is_ecm || is_bitmap_hires) {
-            paintPixel(_cursorPos.x(), _cursorPos.y(), State::PEN_MULTICOLOR1);
+            paintPixel(_cursorPos.x(), _cursorPos.y(), State::PEN_MULTICOLOR1, false);
             needs_update = true;
         }
         break;
     case Qt::Key_4:
         if (is_multicolor || is_ecm || is_bitmap_hires) {
-            paintPixel(_cursorPos.x(), _cursorPos.y(), State::PEN_MULTICOLOR2);
+            paintPixel(_cursorPos.x(), _cursorPos.y(), State::PEN_MULTICOLOR2, false);
             needs_update = true;
         }
         break;
     case Qt::Key_5:
         if (is_ecm) {
-            paintPixel(_cursorPos.x(), _cursorPos.y(), State::PEN_BACKGROUND3);
+            paintPixel(_cursorPos.x(), _cursorPos.y(), State::PEN_BACKGROUND3, false);
             needs_update = true;
         }
         break;
@@ -1043,10 +1067,10 @@ std::optional<QPoint> BigCharWidget::subCellAt(const QPointF& pos) const
     return QPoint(pixel.x() / 8, pixel.y() / 8);
 }
 
-void BigCharWidget::paintPixel(int pixel_x, int pixel_y, int pen)
+bool BigCharWidget::paintPixel(int pixel_x, int pixel_y, int pen, bool mergeable)
 {
     if (_state == nullptr) {
-        return;
+        return false;
     }
 
     int effective_pen = pen;
@@ -1058,11 +1082,14 @@ void BigCharWidget::paintPixel(int pixel_x, int pixel_y, int pen)
         target_tile_pen = is_bg ? 0 : 1;
     }
 
+    bool painted = false;
     if (_state->tileGetPen(_tileIndex, QPoint(pixel_x, pixel_y)) != target_tile_pen) {
-        _state->tilePaint(_tileIndex, QPoint(pixel_x, pixel_y), effective_pen, _commandMergeable);
+        _state->tilePaint(_tileIndex, QPoint(pixel_x, pixel_y), effective_pen, mergeable);
+        painted = true;
     }
 
     update();
+    return painted;
 }
 
 void BigCharWidget::cyclePixel(int pixel_x, int pixel_y)
@@ -1088,5 +1115,5 @@ void BigCharWidget::cyclePixel(int pixel_x, int pixel_y)
         ? kNextPenMulticolor[static_cast<size_t>(current_pen)]
         : kNextPenHiRes[static_cast<size_t>(current_pen & 1)];
 
-    paintPixel(pixel_x, pixel_y, next_pen);
+    paintPixel(pixel_x, pixel_y, next_pen, false);
 }

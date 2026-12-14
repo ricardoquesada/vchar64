@@ -36,6 +36,7 @@ limitations under the License.
 #include <QPen>
 #include <QPixmap>
 #include <QPointF>
+#include <QScrollArea>
 #include <QString>
 #include <QtEndian>
 
@@ -349,7 +350,11 @@ void CharsetWidget::mouseMoveEvent(QMouseEvent* event)
         const int drag_distance = (event->pos() - _dragStartPos).manhattanLength();
         const bool alt_drag = (event->modifiers() & Qt::AltModifier) != 0
             && drag_distance >= QApplication::startDragDistance();
-        const bool outside_drag = !rect().contains(event->pos())
+        const QScrollArea* const scroll_area = ScrollAreaZoomController::findEnclosingScrollArea(this);
+        const bool pointer_outside_view = (scroll_area != nullptr && scroll_area->viewport() != nullptr)
+            ? !scroll_area->viewport()->rect().contains(mapTo(scroll_area->viewport(), event->pos()))
+            : !rect().contains(event->pos());
+        const bool outside_drag = pointer_outside_view
             && drag_distance >= QApplication::startDragDistance();
 
         if (_activeState->isArbitraryTileLayout()

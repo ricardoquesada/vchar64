@@ -147,6 +147,7 @@ private:
     bool _displayScreenGrid = false;
     bool _displayMinimap = true;
     bool _draggingMinimap = false;
+    bool _draggingContent = false;
     vchar64::GridSelection _selection;
     QSize _reportedSelectionSize;
     std::optional<QPoint> _hoverCell;

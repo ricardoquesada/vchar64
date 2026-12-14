@@ -229,6 +229,8 @@ void MapWidget::setMode(MapMode mode)
 {
     if (_mode != mode) {
         _mode = mode;
+        _draggingContent = false;
+        _commandMergeable = false;
         if (_mode != SELECT_MODE && _mode != TEXT_MODE && _selection.active) {
             _selection.clear();
         }
@@ -299,7 +301,9 @@ void MapWidget::setActiveState(State* state)
     }
     _minimapDirty = true;
     _draggingMinimap = false;
+    _draggingContent = false;
     _hoverCell.reset();
+    _draggingContent = false;
     _commandMergeable = false;
     _altValue = -1;
 
@@ -377,6 +381,7 @@ void MapWidget::onMapIndexUpdated(int map_index)
     Q_UNUSED(map_index)
     // Reset transient drag/selection state on map switch, but keep _atlasCache
     // intact because all maps share the same charset, tile size, and colors.
+    _draggingContent = false;
     _commandMergeable = false;
     _altValue = -1;
     _selection.clear();
@@ -845,6 +850,7 @@ void MapWidget::mousePressEvent(QMouseEvent* event)
     if (event->button() == Qt::LeftButton && _displayMinimap) {
         const QRectF mini = minimapRect();
         if (!mini.isEmpty() && mini.contains(event->position())) {
+            _draggingContent = false;
             _draggingMinimap = true;
             panToMinimapPos(event->position());
             return;
@@ -855,8 +861,11 @@ void MapWidget::mousePressEvent(QMouseEvent* event)
     // never paint, fill, or move the cursor to an edge cell.
     const std::optional<QPoint> pressed_cell = cellAt(event->position());
     if (!pressed_cell.has_value()) {
+        _draggingContent = false;
+        _commandMergeable = false;
         return;
     }
+    _draggingContent = true;
     const QPoint cell = *pressed_cell;
 
     if ((event->button() == Qt::LeftButton && (_mode == SELECT_MODE || _mode == TEXT_MODE))
@@ -874,7 +883,7 @@ void MapWidget::mousePressEvent(QMouseEvent* event)
         update();
     } else if (event->button() == Qt::LeftButton && _mode == PAINT_MODE) {
         _cursorPos = cell;
-        state->mapPaint(cell, state->getTileIndex(), _commandMergeable);
+        state->mapPaint(cell, state->getTileIndex(), false);
         _commandMergeable = true;
     } else if (event->button() == Qt::LeftButton && _mode == FILL_MODE) {
         _cursorPos = cell;
@@ -957,6 +966,11 @@ void MapWidget::mouseMoveEvent(QMouseEvent* event)
         return;
     }
 
+    // Ignore drags that originated outside the map (for example on the overscroll desk).
+    if (!_draggingContent) {
+        return;
+    }
+
     const QPoint cell = clampedCellAt(event->position());
 
     if ((event->buttons() == Qt::LeftButton && (_mode == SELECT_MODE || _mode == TEXT_MODE))
@@ -976,6 +990,7 @@ void MapWidget::mouseReleaseEvent(QMouseEvent* event)
     event->accept();
     _commandMergeable = false;
     _draggingMinimap = false;
+    _draggingContent = false;
 }
 
 void MapWidget::leaveEvent(QEvent* event)
@@ -1000,31 +1015,43 @@ void MapWidget::keyPressEvent(QKeyEvent* event)
     const bool old_selecting = _selection.active;
     const QSize old_selecting_size = _selection.size;
     bool space_pressed = false;
-    bool is_typing = false;
-    bool cleared_selection = false;
+    bool is_arrow_key = false;
 
     QPoint cursor_delta;
     switch (event->key()) {
     case Qt::Key_Left:
         cursor_delta = { -1, 0 };
+        is_arrow_key = true;
         break;
     case Qt::Key_Right:
         cursor_delta = { +1, 0 };
+        is_arrow_key = true;
         break;
     case Qt::Key_Down:
         cursor_delta = { 0, +1 };
+        is_arrow_key = true;
         break;
     case Qt::Key_Up:
         cursor_delta = { 0, -1 };
+        is_arrow_key = true;
         break;
     case Qt::Key_Backspace:
     case Qt::Key_Delete: {
-        const int space_code = static_cast<int>(ResolveTypedMapScreenCode(*state, 0x20U));
+        const int raw_space_code = static_cast<int>(ResolveTypedMapScreenCode(*state, 0x20U));
+        const int clear_tile = (raw_space_code >= 0 && raw_space_code < state->maxTiles())
+            ? raw_space_code
+            : 0;
         if (_selection.active) {
-            state->mapFillRect(selectedCellRect(), space_code);
-            cleared_selection = true;
+            state->mapFillRect(selectedCellRect(), clear_tile);
+        } else if (event->key() == Qt::Key_Backspace && _mode == TEXT_MODE) {
+            // In Text mode, Backspace steps left before clearing so it deletes the
+            // character immediately before the caret rather than the cell ahead of it.
+            if (_cursorPos.x() > 0) {
+                _cursorPos.rx() -= 1;
+            }
+            state->mapPaint(_cursorPos, clear_tile, false);
         } else {
-            state->mapPaint(_cursorPos, space_code, false);
+            state->mapPaint(_cursorPos, clear_tile, false);
             if (event->key() == Qt::Key_Backspace) {
                 cursor_delta = { -1, 0 };
             }
@@ -1078,14 +1105,13 @@ void MapWidget::keyPressEvent(QKeyEvent* event)
         const quint8 screen_code = ResolveTypedMapScreenCode(*state, ascii_code);
         state->mapPaint(_cursorPos, static_cast<int>(screen_code), false);
         cursor_delta = { +1, 0 };
-        is_typing = true;
         break;
     }
     }
 
     bool is_selecting = false;
     if (_mode == SELECT_MODE || _mode == TEXT_MODE) {
-        is_selecting = ((event->modifiers() & Qt::ShiftModifier) != 0) && !is_typing && !cleared_selection;
+        is_selecting = is_arrow_key && ((event->modifiers() & Qt::ShiftModifier) != 0);
     }
 
     if (_selection.active && !is_selecting) {

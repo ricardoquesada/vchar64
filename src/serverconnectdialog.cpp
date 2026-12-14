@@ -19,11 +19,27 @@ limitations under the License.
 #include "serverconnectdialog.h"
 #include "ui_serverconnectdialog.h"
 
+#include <QAbstractSocket>
+#include <QDialogButtonBox>
+#include <QHostAddress>
+#include <QPushButton>
 #include <QRegularExpression>
 #include <QRegularExpressionValidator>
 #include <QString>
 
 #include "preferences.h"
+
+namespace {
+
+// Returns true when `text` parses strictly as a dotted-quad IPv4 address.
+[[nodiscard]] bool IsValidIPv4Address(const QString& text)
+{
+    QHostAddress address;
+    return address.setAddress(text.trimmed())
+        && address.protocol() == QAbstractSocket::IPv4Protocol;
+}
+
+} // namespace
 
 ServerConnectDialog::ServerConnectDialog(QWidget* parent)
     : QDialog(parent)
@@ -32,21 +48,48 @@ ServerConnectDialog::ServerConnectDialog(QWidget* parent)
     ui->setupUi(this);
 
     const QRegularExpression ip_regex(
-        QStringLiteral("^[0-2]?[0-9]?[0-9]\\.[0-2]?[0-9]?[0-9]\\.[0-2]?[0-9]?[0-9]\\.[0-2]?[0-9]?[0-9]$"));
+        QStringLiteral("^(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\."
+                       "(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\."
+                       "(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\."
+                       "(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$"));
     auto* validator = new QRegularExpressionValidator(ip_regex, this);
     ui->lineEdit->setValidator(validator);
 
+    connect(ui->lineEdit, &QLineEdit::textChanged, this, [this](const QString&) {
+        updateAcceptButtonState();
+    });
+
     const QString ip_address = Preferences::getInstance().getServerIPAddress();
     ui->lineEdit->setText(ip_address);
+    updateAcceptButtonState();
 }
 
 ServerConnectDialog::~ServerConnectDialog()
 {
-    Preferences::getInstance().setServerIPAddress(ui->lineEdit->text());
     delete ui;
 }
 
 QString ServerConnectDialog::getIPAddress() const
 {
-    return ui->lineEdit->text();
+    return ui->lineEdit->text().trimmed();
+}
+
+void ServerConnectDialog::accept()
+{
+    const QString ip_address = getIPAddress();
+    if (!IsValidIPv4Address(ip_address)) {
+        ui->lineEdit->setFocus();
+        updateAcceptButtonState();
+        return;
+    }
+
+    Preferences::getInstance().setServerIPAddress(ip_address);
+    QDialog::accept();
+}
+
+void ServerConnectDialog::updateAcceptButtonState()
+{
+    if (QPushButton* const ok_button = ui->buttonBox->button(QDialogButtonBox::Ok)) {
+        ok_button->setEnabled(IsValidIPv4Address(ui->lineEdit->text()));
+    }
 }
