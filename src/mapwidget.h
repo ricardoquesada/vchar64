@@ -138,8 +138,11 @@ private:
     QImage _tileScratchBuffer;
     // Reusable <= 4 KiB (<= 32x32 px) micro-thumbnail buffer when 8 * zoom <= 1 px.
     QImage _tileMicroScratchBuffer;
+    // Reusable viewport-sized buffer for O(viewport_pixels) zoomed-out rendering.
+    QImage _zoomedOutScratchBuffer;
     QImage _minimapImage;
     bool _minimapDirty = true;
+    int _minimapPaletteIndex = -1;
     // Per-document camera memory so switching documents restores each view.
     QHash<const State*, CameraState> _cameraMemory;
 
@@ -152,6 +155,7 @@ private:
     QSize _reportedSelectionSize;
     std::optional<QPoint> _hoverCell;
     QPoint _cursorPos { 0, 0 };
+    QPoint _lastPaintedCell { -1, -1 };
     QSize _mapSize { 40, 25 };
     QSize _tileSize { 1, 1 };
     MapMode _mode = SELECT_MODE;

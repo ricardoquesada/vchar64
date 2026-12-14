@@ -63,6 +63,8 @@ constexpr qreal kMinimapMaxHeight = 120.0;
 constexpr qreal kMinimapMarginPx = 12.0;
 constexpr int kMinimapMinCanvasWidth = 280;
 constexpr int kMinimapMinCanvasHeight = 200;
+// Suppress tile/screen grid lines when spacing drops below 4 screen pixels.
+constexpr qreal kMinGridSpacingScreenPx = 4.0;
 
 // Formats status-bar text for a map cell, e.g. "x: 12, y: 5 | Tile: 17 ($11)",
 // optionally prefixed with "Screen (sx, sy) | " when the 40x25 Screen Grid is visible,
@@ -230,6 +232,7 @@ void MapWidget::setMode(MapMode mode)
     if (_mode != mode) {
         _mode = mode;
         _draggingContent = false;
+        _lastPaintedCell = QPoint(-1, -1);
         _commandMergeable = false;
         if (_mode != SELECT_MODE && _mode != TEXT_MODE && _selection.active) {
             _selection.clear();
@@ -296,14 +299,18 @@ void MapWidget::setActiveState(State* state)
         _atlasCache.clear();
         _tileScratchBuffer = QImage { };
         _tileMicroScratchBuffer = QImage { };
+        _zoomedOutScratchBuffer = QImage { };
     } else {
         _atlasCache.markAllDirty();
     }
     _minimapDirty = true;
+    _minimapPaletteIndex = -1;
     _draggingMinimap = false;
     _draggingContent = false;
+    _lastPaintedCell = QPoint(-1, -1);
     _hoverCell.reset();
     _draggingContent = false;
+    _lastPaintedCell = QPoint(-1, -1);
     _commandMergeable = false;
     _altValue = -1;
 
@@ -382,6 +389,7 @@ void MapWidget::onMapIndexUpdated(int map_index)
     // Reset transient drag/selection state on map switch, but keep _atlasCache
     // intact because all maps share the same charset, tile size, and colors.
     _draggingContent = false;
+    _lastPaintedCell = QPoint(-1, -1);
     _commandMergeable = false;
     _altValue = -1;
     _selection.clear();
@@ -568,9 +576,57 @@ void MapWidget::paintEvent(QPaintEvent* event)
         map_size.height());
 
     // Switch to a <= 32x32 px micro-thumbnail (1 px per sub-char, 64x fewer pixel writes)
-    // once an 8x8 character shrinks to at most 1 screen pixel on screen.
-    const bool use_micro_thumbnail = (8.0 * zoomFactor() <= 1.0);
-    if (use_direct_viewport) {
+    // once an 8x8 character shrinks to at most 1 screen pixel on screen, and switch to
+    // O(viewport_pixels) direct sampling once an entire tile shrinks to <= 1 screen pixel.
+    const qreal zoom = zoomFactor();
+    const bool use_zoomed_out_sampler = (static_cast<qreal>(tile_pixel_width) * zoom <= 1.0)
+        || (static_cast<qreal>(tile_pixel_height) * zoom <= 1.0);
+    const bool use_micro_thumbnail = (8.0 * zoom <= 1.0);
+    if (use_zoomed_out_sampler) {
+        if (start_col < end_col && start_row < end_row) {
+            const int visible_cols = end_col - start_col;
+            const int visible_rows = end_row - start_row;
+            const qreal region_left = static_cast<qreal>(start_col * tile_pixel_width + kOffset);
+            const qreal region_top = static_cast<qreal>(start_row * tile_pixel_height + kOffset);
+            const qreal region_width = static_cast<qreal>(visible_cols * tile_pixel_width);
+            const qreal region_height = static_cast<qreal>(visible_rows * tile_pixel_height);
+            const int sample_w = std::clamp(
+                static_cast<int>(std::ceil(region_width * zoom)),
+                1,
+                std::max(1, width()));
+            const int sample_h = std::clamp(
+                static_cast<int>(std::ceil(region_height * zoom)),
+                1,
+                std::max(1, height()));
+
+            if (EnsureTileScratchBuffer(_zoomedOutScratchBuffer, sample_w, sample_h)) {
+                const QRgb bg_rgb = Palette::getColor(
+                    state->getGlobalColorForPen(State::PEN_BACKGROUND))
+                                        .rgb();
+                for (int sy = 0; sy < sample_h; ++sy) {
+                    const int row = std::clamp(
+                        start_row + ((sy * visible_rows) / sample_h),
+                        0,
+                        map_size.height() - 1);
+                    QRgb* const scanline = static_cast<QRgb*>(
+                        static_cast<void*>(_zoomedOutScratchBuffer.scanLine(sy)));
+                    for (int sx = 0; sx < sample_w; ++sx) {
+                        const int col = std::clamp(
+                            start_col + ((sx * visible_cols) / sample_w),
+                            0,
+                            map_size.width() - 1);
+                        const QPoint cell(col, row);
+                        const int tile_index = state->getTileIndexFromMap(cell);
+                        scanline[sx] = DocumentImageRenderer::sampleTileCenterPixel(
+                            *state, tile_index, cell, use_per_char_colors, bg_rgb);
+                    }
+                }
+                painter.drawImage(
+                    QRectF(region_left, region_top, region_width, region_height),
+                    _zoomedOutScratchBuffer);
+            }
+        }
+    } else if (use_direct_viewport) {
         QImage& scratch_buffer = use_micro_thumbnail ? _tileMicroScratchBuffer : _tileScratchBuffer;
         const int scratch_width = use_micro_thumbnail ? tile_width : tile_pixel_width;
         const int scratch_height = use_micro_thumbnail ? tile_height : tile_pixel_height;
@@ -668,50 +724,68 @@ void MapWidget::paintEvent(QPaintEvent* event)
     }
 
     if (_displayGrid) {
-        QPen grid_pen(Preferences::getInstance().getGridColor());
-        grid_pen.setStyle(Qt::DashLine);
-        // Cosmetic pens stay 1 device pixel wide regardless of the camera zoom.
-        grid_pen.setCosmetic(true);
-        painter.setPen(grid_pen);
+        const bool draw_h_grid = (static_cast<qreal>(tile_pixel_height) * zoom) >= kMinGridSpacingScreenPx;
+        const bool draw_v_grid = (static_cast<qreal>(tile_pixel_width) * zoom) >= kMinGridSpacingScreenPx;
+        if (draw_h_grid || draw_v_grid) {
+            QPen grid_pen(Preferences::getInstance().getGridColor());
+            grid_pen.setStyle(Qt::DashLine);
+            // Cosmetic pens stay 1 device pixel wide regardless of the camera zoom.
+            grid_pen.setCosmetic(true);
+            painter.setPen(grid_pen);
 
-        const qreal line_start_x = static_cast<qreal>(start_col * tile_pixel_width + kOffset);
-        const qreal line_end_x = static_cast<qreal>(end_col * tile_pixel_width + kOffset);
-        for (int row = start_row; row <= end_row; ++row) {
-            const qreal line_y = static_cast<qreal>(row * tile_pixel_height + kOffset);
-            painter.drawLine(QPointF(line_start_x, line_y), QPointF(line_end_x, line_y));
-        }
+            if (draw_h_grid) {
+                const qreal line_start_x = static_cast<qreal>(start_col * tile_pixel_width + kOffset);
+                const qreal line_end_x = static_cast<qreal>(end_col * tile_pixel_width + kOffset);
+                for (int row = start_row; row <= end_row; ++row) {
+                    const qreal line_y = static_cast<qreal>(row * tile_pixel_height + kOffset);
+                    painter.drawLine(QPointF(line_start_x, line_y), QPointF(line_end_x, line_y));
+                }
+            }
 
-        const qreal line_start_y = static_cast<qreal>(start_row * tile_pixel_height + kOffset);
-        const qreal line_end_y = static_cast<qreal>(end_row * tile_pixel_height + kOffset);
-        for (int col = start_col; col <= end_col; ++col) {
-            const qreal line_x = static_cast<qreal>(col * tile_pixel_width + kOffset);
-            painter.drawLine(QPointF(line_x, line_start_y), QPointF(line_x, line_end_y));
+            if (draw_v_grid) {
+                const qreal line_start_y = static_cast<qreal>(start_row * tile_pixel_height + kOffset);
+                const qreal line_end_y = static_cast<qreal>(end_row * tile_pixel_height + kOffset);
+                for (int col = start_col; col <= end_col; ++col) {
+                    const qreal line_x = static_cast<qreal>(col * tile_pixel_width + kOffset);
+                    painter.drawLine(QPointF(line_x, line_start_y), QPointF(line_x, line_end_y));
+                }
+            }
         }
     }
 
     if (_displayScreenGrid) {
-        // Draw 40x25-character (320x200 px) C64 screen boundaries clipped to the map.
-        const qreal map_width_px = static_cast<qreal>(map_size.width() * tile_pixel_width);
-        const qreal map_height_px = static_cast<qreal>(map_size.height() * tile_pixel_height);
-        QPen screen_pen(QColor(255, 200, 64, 185));
-        screen_pen.setWidthF(2.0);
-        screen_pen.setCosmetic(true);
-        screen_pen.setStyle(Qt::SolidLine);
-        painter.setPen(screen_pen);
+        const bool draw_v_screen = (kC64ScreenWidthPx * zoom) >= kMinGridSpacingScreenPx;
+        const bool draw_h_screen = (kC64ScreenHeightPx * zoom) >= kMinGridSpacingScreenPx;
+        if (draw_v_screen || draw_h_screen) {
+            // Draw 40x25-character (320x200 px) C64 screen boundaries clipped to the exposed map.
+            const qreal map_width_px = static_cast<qreal>(map_size.width() * tile_pixel_width);
+            const qreal map_height_px = static_cast<qreal>(map_size.height() * tile_pixel_height);
+            QPen screen_pen(QColor(255, 200, 64, 185));
+            screen_pen.setWidthF(2.0);
+            screen_pen.setCosmetic(true);
+            screen_pen.setStyle(Qt::SolidLine);
+            painter.setPen(screen_pen);
 
-        const qreal min_x = std::max(0.0, exposed_logical.left());
-        const qreal max_x = std::min(map_width_px, exposed_logical.right());
-        const qreal min_y = std::max(0.0, exposed_logical.top());
-        const qreal max_y = std::min(map_height_px, exposed_logical.bottom());
+            const qreal min_x = std::max(0.0, exposed_logical.left());
+            const qreal max_x = std::min(map_width_px, exposed_logical.right());
+            const qreal min_y = std::max(0.0, exposed_logical.top());
+            const qreal max_y = std::min(map_height_px, exposed_logical.bottom());
 
-        for (qreal line_x = kC64ScreenWidthPx; line_x < map_width_px; line_x += kC64ScreenWidthPx) {
-            if (line_x >= min_x && line_x <= max_x) {
-                painter.drawLine(QPointF(line_x, min_y), QPointF(line_x, max_y));
+            if (draw_v_screen && min_x <= max_x) {
+                const qreal first_x = std::max(
+                    kC64ScreenWidthPx,
+                    std::ceil(min_x / kC64ScreenWidthPx) * kC64ScreenWidthPx);
+                for (qreal line_x = first_x; line_x <= max_x && line_x < map_width_px; line_x += kC64ScreenWidthPx) {
+                    painter.drawLine(QPointF(line_x, min_y), QPointF(line_x, max_y));
+                }
             }
-        }
-        for (qreal line_y = kC64ScreenHeightPx; line_y < map_height_px; line_y += kC64ScreenHeightPx) {
-            if (line_y >= min_y && line_y <= max_y) {
-                painter.drawLine(QPointF(min_x, line_y), QPointF(max_x, line_y));
+            if (draw_h_screen && min_y <= max_y) {
+                const qreal first_y = std::max(
+                    kC64ScreenHeightPx,
+                    std::ceil(min_y / kC64ScreenHeightPx) * kC64ScreenHeightPx);
+                for (qreal line_y = first_y; line_y <= max_y && line_y < map_height_px; line_y += kC64ScreenHeightPx) {
+                    painter.drawLine(QPointF(min_x, line_y), QPointF(max_x, line_y));
+                }
             }
         }
     }
@@ -851,6 +925,7 @@ void MapWidget::mousePressEvent(QMouseEvent* event)
         const QRectF mini = minimapRect();
         if (!mini.isEmpty() && mini.contains(event->position())) {
             _draggingContent = false;
+            _lastPaintedCell = QPoint(-1, -1);
             _draggingMinimap = true;
             panToMinimapPos(event->position());
             return;
@@ -862,6 +937,7 @@ void MapWidget::mousePressEvent(QMouseEvent* event)
     const std::optional<QPoint> pressed_cell = cellAt(event->position());
     if (!pressed_cell.has_value()) {
         _draggingContent = false;
+        _lastPaintedCell = QPoint(-1, -1);
         _commandMergeable = false;
         return;
     }
@@ -883,6 +959,7 @@ void MapWidget::mousePressEvent(QMouseEvent* event)
         update();
     } else if (event->button() == Qt::LeftButton && _mode == PAINT_MODE) {
         _cursorPos = cell;
+        _lastPaintedCell = cell;
         state->mapPaint(cell, state->getTileIndex(), false);
         _commandMergeable = true;
     } else if (event->button() == Qt::LeftButton && _mode == FILL_MODE) {
@@ -979,9 +1056,12 @@ void MapWidget::mouseMoveEvent(QMouseEvent* event)
         reportSelectionSize();
         update();
     } else if (event->buttons() == Qt::LeftButton && _mode == PAINT_MODE) {
-        _cursorPos = cell;
-        state->mapPaint(cell, state->getTileIndex(), _commandMergeable);
-        _commandMergeable = true;
+        if (cell != _lastPaintedCell) {
+            _cursorPos = cell;
+            _lastPaintedCell = cell;
+            state->mapPaint(cell, state->getTileIndex(), _commandMergeable);
+            _commandMergeable = true;
+        }
     }
 }
 
@@ -991,6 +1071,7 @@ void MapWidget::mouseReleaseEvent(QMouseEvent* event)
     _commandMergeable = false;
     _draggingMinimap = false;
     _draggingContent = false;
+    _lastPaintedCell = QPoint(-1, -1);
 }
 
 void MapWidget::leaveEvent(QEvent* event)
@@ -1232,12 +1313,15 @@ void MapWidget::syncMinimapImage(const State& state)
     const int map_h = std::max(1, _mapSize.height());
     const int thumb_w = std::min(map_w, static_cast<int>(kMinimapMaxWidth));
     const int thumb_h = std::min(map_h, static_cast<int>(kMinimapMaxHeight));
-    if (!_minimapDirty && _minimapImage.width() == thumb_w && _minimapImage.height() == thumb_h) {
+    const int active_palette = Palette::activePalette();
+    if (!_minimapDirty
+        && _minimapPaletteIndex == active_palette
+        && _minimapImage.width() == thumb_w
+        && _minimapImage.height() == thumb_h) {
         return;
     }
 
-    _minimapImage = QImage(thumb_w, thumb_h, QImage::Format_ARGB32);
-    if (_minimapImage.isNull()) {
+    if (!EnsureTileScratchBuffer(_minimapImage, thumb_w, thumb_h)) {
         return;
     }
 
@@ -1259,6 +1343,7 @@ void MapWidget::syncMinimapImage(const State& state)
         }
     }
     _minimapDirty = false;
+    _minimapPaletteIndex = active_palette;
 }
 
 void MapWidget::paintMinimap(QPainter& painter, const State& state)
@@ -1279,16 +1364,24 @@ void MapWidget::paintMinimap(QPainter& painter, const State& state)
 
     painter.drawImage(mini, _minimapImage);
 
-    // Draw screen-grid dividers inside the minimap when enabled.
+    // Draw screen-grid dividers inside the minimap only when spacing stays readable.
     if (_displayScreenGrid) {
-        painter.setPen(QPen(QColor(255, 200, 64, 150), 1.0));
-        for (qreal sx = kC64ScreenWidthPx; sx < content.width(); sx += kC64ScreenWidthPx) {
-            const qreal px = mini.left() + (sx / content.width()) * mini.width();
-            painter.drawLine(QPointF(px, mini.top()), QPointF(px, mini.bottom()));
-        }
-        for (qreal sy = kC64ScreenHeightPx; sy < content.height(); sy += kC64ScreenHeightPx) {
-            const qreal py = mini.top() + (sy / content.height()) * mini.height();
-            painter.drawLine(QPointF(mini.left(), py), QPointF(mini.right(), py));
+        const bool draw_v_mini = ((kC64ScreenWidthPx / content.width()) * mini.width()) >= kMinGridSpacingScreenPx;
+        const bool draw_h_mini = ((kC64ScreenHeightPx / content.height()) * mini.height()) >= kMinGridSpacingScreenPx;
+        if (draw_v_mini || draw_h_mini) {
+            painter.setPen(QPen(QColor(255, 200, 64, 150), 1.0));
+            if (draw_v_mini) {
+                for (qreal sx = kC64ScreenWidthPx; sx < content.width(); sx += kC64ScreenWidthPx) {
+                    const qreal px = mini.left() + (sx / content.width()) * mini.width();
+                    painter.drawLine(QPointF(px, mini.top()), QPointF(px, mini.bottom()));
+                }
+            }
+            if (draw_h_mini) {
+                for (qreal sy = kC64ScreenHeightPx; sy < content.height(); sy += kC64ScreenHeightPx) {
+                    const qreal py = mini.top() + (sy / content.height()) * mini.height();
+                    painter.drawLine(QPointF(mini.left(), py), QPointF(mini.right(), py));
+                }
+            }
         }
     }
 
