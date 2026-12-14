@@ -680,9 +680,6 @@ vchar64::Result<vchar64::ImportReport> State::openFile(const QString& filename)
     } else {
         filetype = ImportedFileType::kRaw;
         result = StateImport::loadRaw(*this, file);
-        if (result.isOk() && suffix == QStringLiteral("fnt")) {
-            _keyboardMapping = KEYBOARD_MAPPING_ATARI8;
-        }
     }
 
     file.close();
@@ -690,6 +687,10 @@ vchar64::Result<vchar64::ImportReport> State::openFile(const QString& filename)
     if (!result.isOk()) {
         return result;
     }
+
+    _keyboardMapping = (filetype == ImportedFileType::kRaw && suffix == QStringLiteral("fnt"))
+        ? KEYBOARD_MAPPING_ATARI8
+        : KEYBOARD_MAPPING_C64;
 
     // Built-in Qt resource files (":/...") do not bind save/export paths.
     if (!filename.startsWith(QLatin1Char(':'))) {
@@ -824,8 +825,54 @@ vchar64::Result<void> State::export_()
     }
 
     return vchar64::Result<void>::err(
-        vchar64::ErrorCode::UnsupportedVersion,
+        vchar64::ErrorCode::InvalidExportFormat,
         QStringLiteral("Unknown export format"));
+}
+
+size_t State::exportTilesByteCount() const noexcept
+{
+    const size_t element_size = (activeCharCount() > 256) ? 2U : 1U;
+    if (isArbitraryTileLayout()) {
+        return _tileTable.size() * element_size;
+    }
+    const size_t tile_width = static_cast<size_t>(std::max(1, _tileProperties.size.width()));
+    const size_t tile_height = static_cast<size_t>(std::max(1, _tileProperties.size.height()));
+    const size_t num_tiles = static_cast<size_t>(std::max(1, maxTiles()));
+    return num_tiles * tile_width * tile_height * element_size;
+}
+
+size_t State::exportScreenColorsByteCount() const noexcept
+{
+    if (!isBitmapMode()) {
+        return 0U;
+    }
+    if (_foregroundColorMode == FOREGROUND_COLOR_PER_CHAR && !_screenColorMaps.empty()) {
+        const ScreenColorMapBuffer* active_screen_map = screenColorMapAt(_mapIndex);
+        return (active_screen_map != nullptr) ? active_screen_map->size() : 0U;
+    }
+    if (_foregroundColorMode == FOREGROUND_COLOR_PER_CHAR_DEF) {
+        return static_cast<size_t>(activeCharCount());
+    }
+    return exportTileColorsByteCount();
+}
+
+size_t State::exportKerningByteCount() const
+{
+    if (!hasFontKerning()) {
+        return 0U;
+    }
+    vchar64::FontKerningTable normalized = _fontKerning;
+    const int glyph_count = static_cast<int>(
+        std::min<size_t>(normalized.glyphs.size(), static_cast<size_t>(kMaxBitmapTiles)));
+    normalized.normalize(glyph_count, _tileProperties.size.width() * 8);
+    if (!normalized.enabled || normalized.glyphs.empty()) {
+        return 0U;
+    }
+    return vchar64::serializeKerningBinary(
+        normalized,
+        _tileProperties.size.width(),
+        _tileProperties.size.height())
+        .size();
 }
 
 QString State::filenameFixSuffix(const QString& filename, ExportFeature suffix)
@@ -2710,7 +2757,13 @@ vchar64::AssetOptimizationStats State::optimizeAssets(
     const vchar64::AssetOptimizationOptions& options,
     const QString& undo_text)
 {
-    vchar64::AssetOptimizationPlan plan = vchar64::planAssetOptimization(*this, options);
+    return applyOptimizationPlan(vchar64::planAssetOptimization(*this, options), undo_text);
+}
+
+vchar64::AssetOptimizationStats State::applyOptimizationPlan(
+    vchar64::AssetOptimizationPlan plan,
+    const QString& undo_text)
+{
     // Skip pushing onto the undo stack when the plan produces zero changes.
     if (!plan.stats.changed) {
         return plan.stats;
@@ -5453,6 +5506,38 @@ void State::_setScreenColorMap(const ScreenColorMapBuffer& screen_color_cells, c
     }
     const size_t idx = static_cast<size_t>(std::clamp(_mapIndex, 0, static_cast<int>(_screenColorMaps.size()) - 1));
     _screenColorMaps[idx] = screen_color_cells;
+    emit mapContentUpdated();
+    emit contentsChanged();
+}
+
+void State::_restoreActiveMapPlanes(
+    const MapBuffer& map_cells,
+    const ColorMapBuffer* color_cells,
+    const ScreenColorMapBuffer* screen_color_cells,
+    const QSize& size)
+{
+    if (_mapSize != size) {
+        return;
+    }
+    const size_t expected_cells = static_cast<size_t>(size.width()) * static_cast<size_t>(size.height());
+    if (map_cells.size() != expected_cells) {
+        return;
+    }
+
+    _currentMap() = map_cells;
+    if (color_cells != nullptr && color_cells->size() == expected_cells) {
+        ColorMapBuffer& active_color_map = _currentColorMap();
+        for (size_t i = 0U; i < expected_cells; ++i) {
+            active_color_map[i] = static_cast<uint8_t>((*color_cells)[i] & 0x0FU);
+        }
+    }
+    if (screen_color_cells != nullptr
+        && !_screenColorMaps.empty()
+        && screen_color_cells->size() == expected_cells) {
+        const size_t idx = static_cast<size_t>(std::clamp(_mapIndex, 0, static_cast<int>(_screenColorMaps.size()) - 1));
+        _screenColorMaps[idx] = *screen_color_cells;
+    }
+
     emit mapContentUpdated();
     emit contentsChanged();
 }

@@ -104,6 +104,7 @@ class SetTileNameCommand;
 
 namespace vchar64 {
 struct AssetOptimizationOptions;
+struct AssetOptimizationPlan;
 struct AssetOptimizationStats;
 } // namespace vchar64
 
@@ -312,7 +313,7 @@ public:
     };
 
     /** @brief Target file encoding for binary and source-code asset exports. */
-    enum ExportFormat {
+    enum ExportFormat : uint8_t {
         EXPORT_FORMAT_RAW = 0,
         EXPORT_FORMAT_PRG = 1,
         EXPORT_FORMAT_ASM = 2,
@@ -562,6 +563,12 @@ public:
         }
         return static_cast<size_t>(std::max(kLegacyTileColorsCount, maxTiles()));
     }
+    /** @brief Returns the exported `-tiles` table byte count (`1` byte/entry for `<= 256` chars, `2` bytes/entry in Bitmap `> 256` chars). */
+    [[nodiscard]] size_t exportTilesByteCount() const noexcept;
+    /** @brief Returns the exported `-screen-colors` byte count (`0` in non-Bitmap modes, else map/tile/char screen-color plane size). */
+    [[nodiscard]] size_t exportScreenColorsByteCount() const noexcept;
+    /** @brief Returns the exact serialized `-kerning` binary payload byte count (`0` when disabled or empty). */
+    [[nodiscard]] size_t exportKerningByteCount() const;
 
     /** @brief Inserts `-charset`, `-map`, `-colors`, `-char-colors`, `-tiles`, `-screen-colors`, `-kerning`, `-materials`, or `-tile-tags` before the file extension when exporting multi-file formats. */
     [[nodiscard]] static QString filenameFixSuffix(const QString& filename, ExportFeature suffix);
@@ -1024,6 +1031,15 @@ public:
     vchar64::AssetOptimizationStats optimizeAssets(
         const vchar64::AssetOptimizationOptions& options,
         const QString& undoText = { });
+    /**
+     * @brief Applies a precomputed lossless asset optimization plan in one undoable command.
+     * @param plan Plan previously computed by `vchar64::planAssetOptimization()` against this state.
+     * @param undoText Optional `QUndoCommand` description (defaults to `"Optimize Assets"` when empty).
+     * @return Plan statistics; pushes nothing onto `_undoStack` when `plan.stats.changed == false`.
+     */
+    vchar64::AssetOptimizationStats applyOptimizationPlan(
+        vchar64::AssetOptimizationPlan plan,
+        const QString& undoText = { });
 
     /**
      * @brief Checks whether `tileIndex` supports lossless 90-degree clockwise rotation.
@@ -1254,6 +1270,12 @@ protected:
     void _setColorMap(const ColorMapBuffer& colorCells, const QSize& size);
     /** @brief Replaces the active map's Screen RAM color plane when `_screenColorMaps` is allocated and `size == _mapSize`. */
     void _setScreenColorMap(const ScreenColorMapBuffer& screenColorCells, const QSize& size);
+    /** @brief Restores tile, optional color, and optional screen-color planes on the active map with a single signal pair. */
+    void _restoreActiveMapPlanes(
+        const MapBuffer& mapCells,
+        const ColorMapBuffer* colorCells,
+        const ScreenColorMapBuffer* screenColorCells,
+        const QSize& size);
     void _mapClear(
         int tileIdx,
         bool applyColor = false,

@@ -677,13 +677,29 @@ SetTileCharCommand::SetTileCharCommand(
 
 void SetTileCharCommand::undo()
 {
-    if (!_captured) {
+    if (!_captured || !_state->isArbitraryTileLayout() || !_state->isValidTileIndex(_tileIndex)) {
         return;
     }
-    // Replay patches in reverse order so a drag stroke that revisits a cell restores its original glyph.
-    for (auto it = _patches.crbegin(); it != _patches.crend(); ++it) {
-        _state->_setTileCharIndex(_tileIndex, it->subX, it->subY, it->oldChar);
+    const QSize tile_size = _state->getTileProperties().size;
+    const int width = std::max(1, tile_size.width());
+    const int height = std::max(1, tile_size.height());
+    std::vector<uint16_t> row(static_cast<size_t>(width * height), uint16_t { 0U });
+    for (int sub_y = 0; sub_y < height; ++sub_y) {
+        for (int sub_x = 0; sub_x < width; ++sub_x) {
+            const int current = _state->getTileCharIndex(_tileIndex, sub_x, sub_y);
+            if (current >= 0) {
+                row[static_cast<size_t>(sub_y * width + sub_x)] = static_cast<uint16_t>(current);
+            }
+        }
     }
+    // Replay patches in reverse order into a single row update so large drag
+    // strokes bump _tileTableRevision and emit signals once instead of per cell.
+    for (auto it = _patches.crbegin(); it != _patches.crend(); ++it) {
+        if (it->subX >= 0 && it->subX < width && it->subY >= 0 && it->subY < height) {
+            row[static_cast<size_t>(it->subY * width + it->subX)] = it->oldChar;
+        }
+    }
+    _state->_setTileTableRow(_tileIndex, row);
 }
 
 void SetTileCharCommand::redo()
@@ -704,9 +720,27 @@ void SetTileCharCommand::redo()
         _patches[0].oldChar = static_cast<uint16_t>(old_char);
         _captured = true;
     }
-    for (const CellPatch& patch : _patches) {
-        _state->_setTileCharIndex(_tileIndex, patch.subX, patch.subY, patch.newChar);
+    if (!_state->isArbitraryTileLayout() || !_state->isValidTileIndex(_tileIndex)) {
+        return;
     }
+    const QSize tile_size = _state->getTileProperties().size;
+    const int width = std::max(1, tile_size.width());
+    const int height = std::max(1, tile_size.height());
+    std::vector<uint16_t> row(static_cast<size_t>(width * height), uint16_t { 0U });
+    for (int sub_y = 0; sub_y < height; ++sub_y) {
+        for (int sub_x = 0; sub_x < width; ++sub_x) {
+            const int current = _state->getTileCharIndex(_tileIndex, sub_x, sub_y);
+            if (current >= 0) {
+                row[static_cast<size_t>(sub_y * width + sub_x)] = static_cast<uint16_t>(current);
+            }
+        }
+    }
+    for (const CellPatch& patch : _patches) {
+        if (patch.subX >= 0 && patch.subX < width && patch.subY >= 0 && patch.subY < height) {
+            row[static_cast<size_t>(patch.subY * width + patch.subX)] = patch.newChar;
+        }
+    }
+    _state->_setTileTableRow(_tileIndex, row);
 }
 
 bool SetTileCharCommand::mergeWith(const QUndoCommand* other)
@@ -1697,13 +1731,11 @@ void ClearMapCommand::undo()
 {
     if (_captured) {
         _state->_setMapIndex(_mapIndex);
-        _state->_setMap(_oldMap, _mapSize);
-        if (_applyColor) {
-            _state->_setColorMap(_oldColorMap, _mapSize);
-        }
-        if (_applyScreenColor && !_oldScreenColorMap.empty()) {
-            _state->_setScreenColorMap(_oldScreenColorMap, _mapSize);
-        }
+        _state->_restoreActiveMapPlanes(
+            _oldMap,
+            _applyColor ? &_oldColorMap : nullptr,
+            (_applyScreenColor && !_oldScreenColorMap.empty()) ? &_oldScreenColorMap : nullptr,
+            _mapSize);
     }
 }
 

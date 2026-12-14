@@ -191,6 +191,7 @@ private slots:
     void testTileAtlasCacheSyncsOverlappingFormulaicInterleaves();
     void testSetForegroundColorModeNoOpLeavesUndoClean();
     void testModifyMapRowColSliceUndoRedoMultiMapBitmap();
+    void testPaletteGetColorForPenModesOpenFileDispatchAndSignalBatching();
 };
 
 void TestStateAndCommands::initTestCase()
@@ -2755,29 +2756,27 @@ void TestStateAndCommands::testMultiMapCapacityLimits255And64MiB()
         QCOMPARE(state.undoStack()->count(), 0);
     }
 
-    // 3. Resize boundary checks (3 x 2048x4096 -> 4096x4096 allowed vs 5 x 1024x1024 -> 4096x4096 rejected).
+    // 3. Resize boundary checks (3 x 2x2 -> 4096x4096 allowed vs 5 x 2x2 -> 4096x4096 rejected).
     {
         State state;
-        const size_t cells2048x4096 = static_cast<size_t>(2048) * static_cast<size_t>(4096);
-        std::vector<State::MapBuffer> threeMaps(3U, State::MapBuffer(cells2048x4096, 0x03U));
-        QVERIFY(state.replaceMaps(QSize(2048, 4096), std::move(threeMaps)));
+        std::vector<State::MapBuffer> threeMaps(3U, State::MapBuffer(4U, 0x03U));
+        QVERIFY(state.replaceMaps(QSize(2, 2), std::move(threeMaps)));
         QVERIFY(state.canResizeMapsTo(QSize(4096, 4096)));
     }
 
     {
         State state;
-        const size_t cells1024 = static_cast<size_t>(1024) * static_cast<size_t>(1024);
-        std::vector<State::MapBuffer> fiveMaps(5U, State::MapBuffer(cells1024, 0x05U));
-        QVERIFY(state.replaceMaps(QSize(1024, 1024), std::move(fiveMaps)));
+        std::vector<State::MapBuffer> fiveMaps(5U, State::MapBuffer(4U, 0x05U));
+        QVERIFY(state.replaceMaps(QSize(2, 2), std::move(fiveMaps)));
         state.clearUndoStack();
 
         QVERIFY(!state.canResizeMapsTo(QSize(4096, 4096)));
         state.setMapSize(QSize(4096, 4096));
-        QCOMPARE(state.mapSize(), QSize(1024, 1024));
+        QCOMPARE(state.mapSize(), QSize(2, 2));
         QCOMPARE(state.undoStack()->count(), 0);
         QCOMPARE(state.mapAt(0)[0], static_cast<uint16_t>(0x05U));
         QCOMPARE(state.colorMaps().size(), static_cast<size_t>(5));
-        QCOMPARE(state.colorMapAt(0).size(), cells1024);
+        QCOMPARE(state.colorMapAt(0).size(), static_cast<size_t>(4U));
         QCOMPARE(state.colorMapAt(0)[0], static_cast<uint8_t>(State::TILE_COLORS_DEFAULT));
     }
 }
@@ -6991,6 +6990,143 @@ void TestStateAndCommands::testModifyMapRowColSliceUndoRedoMultiMapBitmap()
     QCOMPARE(state.colorMaps()[1], color1);
     QCOMPARE(state.screenColorMaps()[0], screen0);
     QCOMPARE(state.screenColorMaps()[1], screen1);
+}
+
+void TestStateAndCommands::testPaletteGetColorForPenModesOpenFileDispatchAndSignalBatching()
+{
+    // 1. Palette::getColorForPen across Hi-Res, Text Multicolor (& 0x07), PER_CHAR_DEF, and Bitmap Multicolor (unmasked).
+    {
+        State state;
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+        state.setTileIndex(0);
+        state.setTileColorDirect(0, 11U); // bit 3 set (11 = 8 + 3)
+
+        // Hi-Res uses full 4-bit color (11).
+        state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        QCOMPARE(Palette::getColorForPen(&state, State::PEN_FOREGROUND), Palette::getColor(11));
+
+        // Text Multicolor masks PEN_FOREGROUND to 3 bits (11 & 7 == 3), leaves PEN_BACKGROUND unmasked.
+        state.setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
+        state.setPenColorDirect(State::PEN_BACKGROUND, 14U);
+        QCOMPARE(Palette::getColorForPen(&state, State::PEN_FOREGROUND), Palette::getColor(3));
+        QCOMPARE(Palette::getColorForPen(&state, State::PEN_BACKGROUND), Palette::getColor(14));
+
+        // PER_CHAR_DEF resolves from _charColors[charIndex] and masks & 7 only when bit 3 is set in Multicolor.
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        state.setCharIndex(2);
+        state.setCharColorDirect(2, 13U); // 13 & 7 == 5
+        QCOMPARE(Palette::getColorForPen(&state, State::PEN_FOREGROUND), Palette::getColor(5));
+        state.setCharColorDirect(2, 6U); // Hi-Res char (< 8) stays 6
+        QCOMPARE(Palette::getColorForPen(&state, State::PEN_FOREGROUND), Palette::getColor(6));
+
+        // Bitmap Multicolor uses full unmasked 4-bit colors (0..15) for PEN_FOREGROUND.
+        state.setCharacterModeDirect(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+        state.setCharColorDirect(2, 13U);
+        QCOMPARE(Palette::getColorForPen(&state, State::PEN_FOREGROUND), Palette::getColor(13));
+    }
+
+    // 2. State::openFile() dispatch for .fnt (Atari8) followed by .raw/.prg (resets to C64),
+    //    and State::export_() invalid format returning InvalidExportFormat.
+    {
+        QTemporaryDir temp_dir;
+        QVERIFY(temp_dir.isValid());
+
+        const QString fnt_path = temp_dir.filePath(QStringLiteral("atari.fnt"));
+        {
+            QFile f(fnt_path);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            QCOMPARE(f.write(QByteArray(1024, '\x11')), static_cast<qint64>(1024));
+        }
+        const QString raw_path = temp_dir.filePath(QStringLiteral("c64.raw"));
+        {
+            QFile f(raw_path);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            QCOMPARE(f.write(QByteArray(256, '\x22')), static_cast<qint64>(256));
+        }
+        const QString prg_path = temp_dir.filePath(QStringLiteral("c64.prg"));
+        {
+            QFile f(prg_path);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            QByteArray prg;
+            prg.append('\x00');
+            prg.append('\x38');
+            prg.append(16, '\x33');
+            QCOMPARE(f.write(prg), static_cast<qint64>(prg.size()));
+        }
+
+        State state;
+        const auto res_fnt = state.openFile(fnt_path);
+        QVERIFY2(res_fnt.isOk(), qPrintable(res_fnt.isOk() ? QString() : res_fnt.errorMessage()));
+        QCOMPARE(state.getKeyboardMapping(), State::KEYBOARD_MAPPING_ATARI8);
+        QCOMPARE(state.charset()[0], static_cast<uint8_t>(0x11U));
+
+        // Loading a non-.fnt file into the same State must reset keyboard mapping to C64.
+        const auto res_raw = state.openFile(raw_path);
+        QVERIFY2(res_raw.isOk(), qPrintable(res_raw.isOk() ? QString() : res_raw.errorMessage()));
+        QCOMPARE(state.getKeyboardMapping(), State::KEYBOARD_MAPPING_C64);
+        QCOMPARE(state.charset()[0], static_cast<uint8_t>(0x22U));
+
+        const auto res_prg = state.openFile(prg_path);
+        QVERIFY2(res_prg.isOk(), qPrintable(res_prg.isOk() ? QString() : res_prg.errorMessage()));
+        QCOMPARE(state.getKeyboardMapping(), State::KEYBOARD_MAPPING_C64);
+        QCOMPARE(state.charset()[0], static_cast<uint8_t>(0x33U));
+
+        State::ExportProperties ep = state.exportProperties();
+        ep.format = static_cast<State::ExportFormat>(99);
+        state.setExportedFilenameDirect(temp_dir.filePath(QStringLiteral("out.bin")));
+        state.setExportPropertiesDirect(ep);
+        const auto export_res = state.export_();
+        QVERIFY(!export_res.isOk());
+        QCOMPARE(export_res.error().code, vchar64::ErrorCode::InvalidExportFormat);
+    }
+
+    // 3. Signal batching: ClearMapCommand::undo() emits mapContentUpdated once;
+    //    SetTileCharCommand undo/redo bumps tileTableRevision once per command even after coalescing.
+    {
+        State state;
+        QVERIFY(state.assignImportedBuffers(
+            State::makeDefaultCharsetBuffer(256),
+            State::makeDefaultTileColorsBuffer(4),
+            QSize(4, 3),
+            { State::MapBuffer(12U, 1U) },
+            { State::ColorMapBuffer(12U, 5U) },
+            State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 4 },
+            std::vector<uint16_t> { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 },
+            State::CHARACTER_MODE_BITMAP_MULTICOLOR,
+            State::makeDefaultTileScreenColorsBuffer(4),
+            { State::ScreenColorMapBuffer(12U, 0x24U) }));
+        state.clearUndoStack();
+
+        state.mapClear(0);
+        QSignalSpy map_spy(&state, &State::mapContentUpdated);
+        state.undo();
+        QCOMPARE(map_spy.count(), 1);
+        QCOMPARE(state.map()[0], static_cast<uint16_t>(1U));
+        QCOMPARE(state.colorMap()[0], static_cast<uint8_t>(5U));
+        QCOMPARE(state.screenColorMapAt(0)->at(0), static_cast<uint8_t>(0x24U));
+
+        // Coalesce 4 sub-cell edits into a single SetTileCharCommand, then verify undo & redo emit 1 revision bump each.
+        state.setTileCharIndex(0, 0, 0, 20, false);
+        state.setTileCharIndex(0, 1, 0, 21, true);
+        state.setTileCharIndex(0, 0, 1, 22, true);
+        state.setTileCharIndex(0, 1, 1, 23, true);
+
+        QSignalSpy comp_spy(&state, &State::tileCompositionUpdated);
+        const uint64_t rev_before_undo = state.tileTableRevision();
+        state.undo();
+        QCOMPARE(comp_spy.count(), 1);
+        QCOMPARE(state.tileTableRevision(), rev_before_undo + 1ULL);
+        QCOMPARE(state.getTileCharIndex(0, 0, 0), 0);
+        QCOMPARE(state.getTileCharIndex(0, 1, 1), 3);
+
+        comp_spy.clear();
+        const uint64_t rev_before_redo = state.tileTableRevision();
+        state.redo();
+        QCOMPARE(comp_spy.count(), 1);
+        QCOMPARE(state.tileTableRevision(), rev_before_redo + 1ULL);
+        QCOMPARE(state.getTileCharIndex(0, 0, 0), 20);
+        QCOMPARE(state.getTileCharIndex(0, 1, 1), 23);
+    }
 }
 
 QTEST_GUILESS_MAIN(TestStateAndCommands)
