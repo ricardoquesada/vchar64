@@ -197,7 +197,9 @@ void ImportBinaryDialog::onImport()
         State::kMaxMapDim);
     const QSize map_size(40, rows);
 
-    auto state = std::make_unique<State>(file_info.filePath(), map_size);
+    // Keep the loaded path empty because this project merges multiple raw dumps and
+    // cannot be reconstructed by reopening the charset file alone during session restore.
+    auto state = std::make_unique<State>(QString(), map_size);
 
     state->resetCharsetBuffer();
     state->setCharsetBytes(

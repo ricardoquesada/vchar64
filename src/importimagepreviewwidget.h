@@ -49,23 +49,18 @@ public:
     void setImage(const QImage& image);
     /** @brief Clears the displayed image and resets the preview to empty. */
     void clearImage();
-    [[nodiscard]] const QImage& image() const noexcept;
 
     /** @brief Enables 2x horizontal display scaling for native `4x8` Multicolor previews. */
     void setDoubleWideMulticolor(bool enabled);
-    [[nodiscard]] bool isDoubleWideMulticolor() const noexcept;
 
     /** @brief Toggles the character/tile grid overlay. */
     void enableGrid(bool enabled);
-    [[nodiscard]] bool isGridEnabled() const noexcept;
 
     /** @brief Sets the grid cell spacing in logical display pixels (clamped `>= 1`, default `8x8`). */
     void setCellPixelSize(const QSize& cellPixelSize);
-    [[nodiscard]] QSize cellPixelSize() const noexcept;
 
     /** @brief Enables or disables interactive left-drag character-region selection and right-click clearing. */
     void setSelectionEnabled(bool enabled);
-    [[nodiscard]] bool isSelectionEnabled() const noexcept;
 
     /** @brief Sets the highlighted crop region in `8x8` character coordinates, clamped to image bounds (empty clears). */
     void setSelectedRegion(const QRect& region);

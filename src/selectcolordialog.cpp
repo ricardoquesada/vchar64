@@ -86,6 +86,43 @@ int SelectColorDialog::getSelectedColor() const noexcept
     return _selectedColor;
 }
 
+SelectColorDialog::LivePickResult SelectColorDialog::pickLiveColor(
+    QWidget* parent,
+    uint8_t initial_color,
+    bool mask_to_text_multicolor,
+    const std::function<void(uint8_t)>& on_preview)
+{
+    const unsigned int mask = mask_to_text_multicolor ? 0x07U : 0x0FU;
+    uint8_t applied_color = static_cast<uint8_t>(static_cast<unsigned int>(initial_color) & mask);
+    bool preview_changed = false;
+
+    // Declare locals before `dialog` so LIFO teardown keeps signal captures valid.
+    SelectColorDialog dialog(parent);
+    dialog.setCurrentColor(static_cast<int>(applied_color));
+
+    connect(&dialog, &SelectColorDialog::colorSelected, &dialog, [&, mask](int color_index) {
+        const uint8_t next_color = static_cast<uint8_t>(static_cast<unsigned int>(color_index) & mask);
+        if (next_color == applied_color) {
+            return;
+        }
+        applied_color = next_color;
+        preview_changed = true;
+        if (on_preview) {
+            on_preview(next_color);
+        }
+    });
+
+    const bool accepted = (dialog.exec() == QDialog::Accepted);
+    uint8_t final_color = applied_color;
+    if (accepted) {
+        const int chosen = dialog.getSelectedColor();
+        if (chosen >= 0) {
+            final_color = static_cast<uint8_t>(static_cast<unsigned int>(chosen) & mask);
+        }
+    }
+    return LivePickResult { accepted, final_color, preview_changed };
+}
+
 void SelectColorDialog::mousePressEvent(QMouseEvent* event)
 {
     for (size_t swatch_index = 0U; swatch_index < _widgets.size(); ++swatch_index) {

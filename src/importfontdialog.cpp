@@ -408,44 +408,26 @@ void ImportFontDialog::mousePressEvent(QMouseEvent* event)
             continue;
         }
 
-        const unsigned int mask = binding.restrict_text_mc_fg ? 0x07U : 0x0FU;
         const uint8_t previous_color = *binding.target_color;
-        // Declare `applied_color` before `color_dialog` so LIFO destruction keeps the
-        // `[&applied_color]` signal capture valid. Tracking the masked applied color skips
-        // redundant conversions on cancel-without-pick, OK-after-preview, and 0..7 wraps.
-        uint8_t applied_color = static_cast<uint8_t>(static_cast<unsigned int>(previous_color) & mask);
-        SelectColorDialog color_dialog(this);
-        color_dialog.setCurrentColor(static_cast<int>(applied_color));
-
         uint8_t* const target_color = binding.target_color;
-        connect(
-            &color_dialog,
-            &SelectColorDialog::colorSelected,
+        const SelectColorDialog::LivePickResult pick = SelectColorDialog::pickLiveColor(
             this,
-            [this, target_color, mask, &applied_color](int color_index) {
-                const uint8_t next_color = static_cast<uint8_t>(static_cast<unsigned int>(color_index) & mask);
-                if (next_color == applied_color) {
-                    return;
-                }
+            previous_color,
+            binding.restrict_text_mc_fg,
+            [this, target_color](uint8_t next_color) {
                 *target_color = next_color;
-                applied_color = next_color;
                 updateSwatchDisplay();
                 runConversionNow();
             });
 
-        if (color_dialog.exec() == QDialog::Accepted) {
-            const int chosen = color_dialog.getSelectedColor();
-            if (chosen >= 0) {
-                *target_color = static_cast<uint8_t>(static_cast<unsigned int>(chosen) & mask);
-            }
+        if (pick.accepted) {
+            *target_color = pick.color;
         } else {
             *target_color = previous_color;
-        }
-
-        const uint8_t final_effective_color = static_cast<uint8_t>(static_cast<unsigned int>(*target_color) & mask);
-        if (final_effective_color != applied_color) {
-            updateSwatchDisplay();
-            runConversionNow();
+            if (pick.previewChanged) {
+                updateSwatchDisplay();
+                runConversionNow();
+            }
         }
         event->accept();
         return;

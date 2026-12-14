@@ -131,7 +131,11 @@ void ScrollAreaZoomController::rescaleAnchored(
 
 void ScrollAreaZoomController::onZoomBy(qreal factor, QPointF anchor_px)
 {
-    _lastAnchor = anchor_px;
+    if (_content != nullptr) {
+        _lastAnchorViewport = anchor_px + QPointF(_content->pos());
+    } else {
+        _lastAnchorViewport.reset();
+    }
     _zoomBeforeSmartFit.reset();
     _view->setZoomFactor(_view->zoomFactor() * factor, anchor_px);
 }
@@ -168,5 +172,8 @@ void ScrollAreaZoomController::onGestureEnded()
     }
     const qreal crisp_zoom = vchar64::nav::NearestCrispZoom(
         _view->zoomFactor(), _content->devicePixelRatioF(), kMinBrowserZoom, kMaxBrowserZoom);
-    _view->setZoomFactor(crisp_zoom, _lastAnchor);
+    const std::optional<QPointF> anchor_content = _lastAnchorViewport.has_value()
+        ? std::optional<QPointF>(*_lastAnchorViewport - QPointF(_content->pos()))
+        : std::nullopt;
+    _view->setZoomFactor(crisp_zoom, anchor_content);
 }

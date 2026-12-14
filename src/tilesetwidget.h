@@ -21,7 +21,6 @@ limitations under the License.
 
 #pragma once
 
-#include <memory>
 #include <optional>
 
 #include <QImage>
@@ -36,6 +35,7 @@ class QEvent;
 class QShowEvent;
 QT_END_NAMESPACE
 
+#include "core/gridselection.h"
 #include "core/tileatlascache.h"
 #include "state.h"
 #include "zoomableview.h"
@@ -56,7 +56,6 @@ class TilesetWidget : public QWidget, public ZoomableView {
 public:
     explicit TilesetWidget(QWidget* parent = nullptr);
 
-    [[nodiscard]] bool hasSelection() const noexcept;
     /** @brief Populates `copyRange` (`CopyRange::TILES`) for the active tile or Shift-drag selection. */
     void getSelectionRange(State::CopyRange* copyRange) const;
     void enableGrid(bool enabled);
@@ -65,8 +64,6 @@ public:
     void setZoomFactor(qreal zoom, std::optional<QPointF> anchorPx) override;
     /** @brief Fits all addressable tiles inside the scroll-area viewport without scrolling. */
     void zoomToFit() override;
-    /** @brief Renders the full tileset sheet at 1:1 pixel scale via `DocumentImageRenderer::renderTileset()`. */
-    [[nodiscard]] std::unique_ptr<QImage> renderToQImage();
 
 public slots:
     /** @brief Rebinds the dock to `state` (or `nullptr`) and invalidates `_atlasCache`. */
@@ -118,8 +115,7 @@ private:
     QImage _tileScratchBuffer;
 
     QPoint _cursorPos { 0, 0 };
-    bool _selecting = false;
-    QSize _selectingSize { 1, 1 };
+    vchar64::GridSelection _selection;
     int _columns = 32;
     int _tileColumns = 32;
     int _rows = 8;

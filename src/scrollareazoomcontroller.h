@@ -109,6 +109,8 @@ private:
     QPointer<QWidget> _content;
     ZoomableView* _view = nullptr;
     ViewportNavigator* _navigator = nullptr;
-    std::optional<QPointF> _lastAnchor;
+    // Last zoom anchor stored in scroll-area viewport coordinates so it stays valid
+    // after intermediate zoom steps shift `_content->pos()`.
+    std::optional<QPointF> _lastAnchorViewport;
     std::optional<qreal> _zoomBeforeSmartFit;
 };

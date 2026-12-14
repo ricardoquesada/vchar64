@@ -54,27 +54,6 @@ constexpr int kOffset = 2;
 // Zoom changes smaller than this are treated as no-ops.
 constexpr qreal kZoomEpsilon = 1e-9;
 
-// Computes a signed rectangular selection size spanning from `cursor_pos` to `target_cell`,
-// inclusive of `cursor_pos`, clamped within the `kColumns x row_count` charset grid.
-[[nodiscard]] QSize ComputeDragSelectionSize(
-    const QPoint& cursor_pos,
-    const QPoint& target_cell,
-    int row_count) noexcept
-{
-    int end_col = target_cell.x();
-    int end_row = target_cell.y();
-    if (end_col >= cursor_pos.x()) {
-        ++end_col;
-    }
-    if (end_row >= cursor_pos.y()) {
-        ++end_row;
-    }
-
-    return QSize(
-        std::clamp(end_col - cursor_pos.x(), -cursor_pos.x(), kColumns - cursor_pos.x()),
-        std::clamp(end_row - cursor_pos.y(), -cursor_pos.y(), row_count - cursor_pos.y()));
-}
-
 } // namespace
 
 CharsetWidget::CharsetWidget(QWidget* parent)
@@ -84,32 +63,15 @@ CharsetWidget::CharsetWidget(QWidget* parent)
     setMouseTracking(true);
 }
 
-bool CharsetWidget::hasSelection() const noexcept
-{
-    return (_selecting && _selectingSize.width() != 0 && _selectingSize.height() != 0);
-}
-
 void CharsetWidget::getSelectionRange(State::CopyRange* copy_range) const
 {
     Q_ASSERT(copy_range != nullptr);
 
-    QPoint normalized_origin = _cursorPos;
-    QSize normalized_size = _selecting ? _selectingSize : QSize(1, 1);
-
-    if (normalized_size.width() < 0) {
-        normalized_origin.setX(_cursorPos.x() + normalized_size.width());
-        normalized_size.setWidth(-normalized_size.width() + 1);
-    }
-
-    if (normalized_size.height() < 0) {
-        normalized_origin.setY(_cursorPos.y() + normalized_size.height());
-        normalized_size.setHeight(-normalized_size.height() + 1);
-    }
-
-    copy_range->offset = normalized_origin.y() * kColumns + normalized_origin.x();
-    copy_range->blockSize = normalized_size.width();
-    copy_range->count = normalized_size.height();
-    copy_range->skip = kColumns - normalized_size.width();
+    const QRect sel_rect = _selection.normalizedRect(_cursorPos);
+    copy_range->offset = sel_rect.y() * kColumns + sel_rect.x();
+    copy_range->blockSize = sel_rect.width();
+    copy_range->count = sel_rect.height();
+    copy_range->skip = kColumns - sel_rect.width();
     copy_range->sourceRowWidth = kColumns;
     copy_range->type = State::CopyRange::CHARS;
     copy_range->tileProperties.size = { -1, -1 };
@@ -162,8 +124,7 @@ void CharsetWidget::setActiveState(State* state)
     _activeState = state;
     _imageCache.invalidate();
     _dragCandidateChar = -1;
-    _selecting = false;
-    _selectingSize = { 1, 1 };
+    _selection.clear();
     updateGeometryMetrics();
 
     if (state != nullptr) {
@@ -177,10 +138,7 @@ void CharsetWidget::setActiveState(State* state)
 
 void CharsetWidget::onCharIndexUpdated(int char_index)
 {
-    if (_selecting) {
-        _selecting = false;
-        _selectingSize = { 1, 1 };
-    }
+    _selection.clear();
 
     const int max_char = std::max(0, activeCharCount() - 1);
     const int clamped_char_index = std::clamp(char_index, 0, max_char);
@@ -211,21 +169,28 @@ void CharsetWidget::onColorPropertiesUpdated(int pen)
 
 void CharsetWidget::onCharColorUpdated(int char_index)
 {
-    Q_UNUSED(char_index)
-    invalidateCharsetImage();
+    if (char_index < 0) {
+        invalidateCharsetImage();
+        return;
+    }
+    _imageCache.markCharDirty(char_index);
+    update();
 }
 
 void CharsetWidget::onTileUpdated(int tile_index)
 {
-    Q_UNUSED(tile_index)
-    invalidateCharsetImage();
+    if (_activeState == nullptr) {
+        invalidateCharsetImage();
+        return;
+    }
+    _imageCache.markTileDirty(*_activeState, tile_index);
+    update();
 }
 
 void CharsetWidget::onBytesUpdated(int pos, int count)
 {
-    Q_UNUSED(pos)
-    Q_UNUSED(count)
-    invalidateCharsetImage();
+    _imageCache.markBytesDirty(pos, count);
+    update();
 }
 
 void CharsetWidget::onCharsetUpdated()
@@ -238,6 +203,15 @@ void CharsetWidget::onTilePropertiesUpdated()
 {
     updateGeometryMetrics();
     invalidateCharsetImage();
+}
+
+void CharsetWidget::onTileCompositionUpdated(int tile_index)
+{
+    Q_UNUSED(tile_index)
+    if (_activeState != nullptr
+        && _activeState->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_TILE) {
+        invalidateCharsetImage();
+    }
 }
 
 void CharsetWidget::enableGrid(bool enabled)
@@ -314,17 +288,14 @@ void CharsetWidget::paintEvent(QPaintEvent* event)
     selection_pen.setStyle(Qt::PenStyle::SolidLine);
     painter.setPen(selection_pen);
 
-    if (_selecting) {
-        // Shift origin +1 cell when dragging left/up so the box stays anchored on _cursorPos.
-        const int cursor_adjust_x = _selectingSize.width() < 0 ? 1 : 0;
-        const int cursor_adjust_y = _selectingSize.height() < 0 ? 1 : 0;
-
+    if (_selection.active) {
+        const QRect sel_rect = _selection.normalizedRect(_cursorPos);
         painter.setBrush(QColor(149, 195, 244, 64));
         painter.drawRect(
-            (_cursorPos.x() + cursor_adjust_x) * 8 + kOffset,
-            (_cursorPos.y() + cursor_adjust_y) * 8 + kOffset,
-            (_selectingSize.width() - cursor_adjust_x) * 8,
-            (_selectingSize.height() - cursor_adjust_y) * 8);
+            sel_rect.x() * 8 + kOffset,
+            sel_rect.y() * 8 + kOffset,
+            sel_rect.width() * 8,
+            sel_rect.height() * 8);
     } else {
         painter.setBrush(QColor(128, 0, 0, 0));
         painter.drawRect(_cursorPos.x() * 8 + kOffset, _cursorPos.y() * 8 + kOffset, 8, 8);
@@ -347,14 +318,10 @@ void CharsetWidget::mousePressEvent(QMouseEvent* event)
     const int char_index = std::min(cell.x() + cell.y() * kColumns, max_char);
 
     if ((QGuiApplication::keyboardModifiers() & Qt::ShiftModifier) != 0) {
-        _selecting = true;
-        _selectingSize = ComputeDragSelectionSize(_cursorPos, cell, rowCount());
+        _selection.dragTo(_cursorPos, cell, kColumns, rowCount());
         _dragCandidateChar = -1;
     } else {
-        if (_selecting) {
-            _selecting = false;
-            _selectingSize = { 1, 1 };
-        }
+        _selection.clear();
         _dragStartPos = event->pos();
         _dragCandidateChar = char_index;
         updateCharIndex(char_index);
@@ -391,8 +358,7 @@ void CharsetWidget::mouseMoveEvent(QMouseEvent* event)
             // Clear drag/selection state before QDrag::exec() enters its nested event loop.
             const int drag_char = _dragCandidateChar;
             _dragCandidateChar = -1;
-            _selecting = false;
-            _selectingSize = { 1, 1 };
+            _selection.clear();
             update();
 
             QByteArray payload_bytes(static_cast<qsizetype>(sizeof(qint32)), '\0');
@@ -413,11 +379,10 @@ void CharsetWidget::mouseMoveEvent(QMouseEvent* event)
             return;
         }
 
-        if (_selecting
+        if (_selection.active
             || (event->modifiers() & Qt::ShiftModifier) != 0
             || drag_distance >= QApplication::startDragDistance()) {
-            _selectingSize = ComputeDragSelectionSize(_cursorPos, cell, rowCount());
-            _selecting = true;
+            _selection.dragTo(_cursorPos, cell, kColumns, rowCount());
             update();
         }
     }
@@ -468,21 +433,10 @@ void CharsetWidget::keyPressEvent(QKeyEvent* event)
     const int max_char = std::max(0, activeCharCount() - 1);
     const bool is_selecting = (event->modifiers() & Qt::ShiftModifier) != 0;
 
-    if (_selecting && !is_selecting) {
-        _selectingSize = { 1, 1 };
+    if (_selection.active && !is_selecting) {
+        _selection.clear();
     } else if (is_selecting) {
-        _selectingSize += { cursor_delta.x(), cursor_delta.y() };
-
-        if (_selectingSize.width() == 0) {
-            _selectingSize.setWidth(_selectingSize.width() + cursor_delta.x());
-        }
-        if (_selectingSize.height() == 0) {
-            _selectingSize.setHeight(_selectingSize.height() + cursor_delta.y());
-        }
-
-        _selectingSize = QSize(
-            std::clamp(_selectingSize.width(), -_cursorPos.x(), kColumns - _cursorPos.x()),
-            std::clamp(_selectingSize.height(), -_cursorPos.y(), rows - _cursorPos.y()));
+        _selection.stepWithShift(_cursorPos, cursor_delta, kColumns, rows);
     } else {
         _cursorPos += cursor_delta;
         _cursorPos = QPoint(
@@ -496,7 +450,6 @@ void CharsetWidget::keyPressEvent(QKeyEvent* event)
         MainWindow::getInstance()->showMessageOnStatusBar(cellStatusMessage(_cursorPos));
     }
 
-    _selecting = is_selecting;
     update();
 }
 

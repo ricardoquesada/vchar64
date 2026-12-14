@@ -44,10 +44,7 @@ public:
     ~ColorRectWidget() override;
 
     void setPen(int pen);
-    [[nodiscard]] int getPen() const noexcept;
-
     void setColorIndex(int colorIndex);
-    [[nodiscard]] int getColorIndex() const noexcept;
 
     /** @brief Draws a highlighted red border around the swatch when `selected` is true. */
     void setSelected(bool selected);

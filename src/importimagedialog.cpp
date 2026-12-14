@@ -154,13 +154,29 @@ constexpr int kDefaultBitmapMaxChars = 1000;
     return 256;
 }
 
-// Updates a ColorRectWidget swatch index and reapplies the pointing-hand cursor
-// when interactive, compensating for ColorRectWidget::setColorIndex() calling unsetCursor().
-void ApplySwatchDisplay(ColorRectWidget* widget, uint8_t color_index)
+// Links an integer QSlider and QSpinBox bidirectionally with signal blockers and
+// invokes `on_changed()` whenever either control is edited by the user.
+template <typename Callback>
+void BindIntSliderAndSpinBox(
+    QObject* context,
+    QSlider* slider,
+    QSpinBox* spin_box,
+    Callback on_changed)
 {
-    const int clamped_color = static_cast<int>(color_index & 0x0FU);
-    widget->setColorIndex(clamped_color);
-    widget->setCursor(widget->isEnabled() ? Qt::PointingHandCursor : Qt::ArrowCursor);
+    QObject::connect(slider, &QSlider::valueChanged, context, [spin_box, on_changed](int value) {
+        {
+            const QSignalBlocker block_spin(spin_box);
+            spin_box->setValue(value);
+        }
+        on_changed();
+    });
+    QObject::connect(spin_box, &QSpinBox::valueChanged, context, [slider, on_changed](int value) {
+        {
+            const QSignalBlocker block_slider(slider);
+            slider->setValue(value);
+        }
+        on_changed();
+    });
 }
 
 } // namespace
@@ -187,6 +203,13 @@ ImportImageDialog::ImportImageDialog(QWidget* parent)
 
     ui->widgetSource->setSelectionEnabled(true);
     ui->widgetConverted->setSelectionEnabled(false);
+
+    ui->widgetAlphaMatte->setInteractive(true);
+    ui->widgetD021->setInteractive(true);
+    ui->widgetD022->setInteractive(true);
+    ui->widgetD023->setInteractive(true);
+    ui->widgetD024->setInteractive(true);
+    ui->widgetGlobalFg->setInteractive(true);
 
     const QString last_dir = Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Image);
     ui->lineEditFilename->setText(last_dir);
@@ -232,27 +255,32 @@ void ImportImageDialog::mousePressEvent(QMouseEvent* event)
         const QPoint local_pos = ui->widgetAlphaMatte->mapFrom(this, event->pos());
         if (ui->widgetAlphaMatte->rect().contains(local_pos)) {
             const uint8_t previous_color = _alphaMatteColor;
-            SelectColorDialog color_dialog(this);
-            color_dialog.setCurrentColor(static_cast<int>(previous_color));
+            const SelectColorDialog::LivePickResult pick = SelectColorDialog::pickLiveColor(
+                this,
+                previous_color,
+                false,
+                [this](uint8_t color_index) {
+                    _alphaMatteColor = color_index;
+                    updateSwatchDisplay();
+                    runConversionNow();
+                });
 
-            connect(&color_dialog, &SelectColorDialog::colorSelected, this, [this](int color_index) {
-                _alphaMatteColor = static_cast<uint8_t>(color_index & 0x0F);
-                updateSwatchDisplay();
-                runConversionNow();
-            });
-
-            if (color_dialog.exec() == QDialog::Accepted) {
-                _alphaMatteColor = static_cast<uint8_t>(color_dialog.getSelectedColor() & 0x0F);
+            if (pick.accepted) {
+                _alphaMatteColor = pick.color;
             } else {
                 _alphaMatteColor = previous_color;
+                if (pick.previewChanged) {
+                    updateSwatchDisplay();
+                    runConversionNow();
+                }
             }
-            updateSwatchDisplay();
-            runConversionNow();
             event->accept();
             return;
         }
     }
 
+    const bool is_text_mc = (CharacterModeForIndex(ui->comboCharacterMode->currentIndex())
+        == State::CHARACTER_MODE_MULTICOLOR);
     const std::array<ColorRectWidget*, 5> register_swatches = {
         ui->widgetD021,
         ui->widgetD022,
@@ -271,52 +299,45 @@ void ImportImageDialog::mousePressEvent(QMouseEvent* event)
         // Switch to Manual register mode during picking so live preview reflects the chosen swatch;
         // canceling restores both the prior color and prior register selection mode.
         const int previous_register_index = ui->comboRegisterMode->currentIndex();
-        const uint8_t previous_color = (swatch_index < 4U)
+        const bool mask_text_mc_fg = (swatch_index == 4U) && is_text_mc;
+        uint8_t& target_color = (swatch_index < 4U)
             ? _manualBgColors[swatch_index]
             : _manualGlobalFg;
+        const uint8_t previous_color = target_color;
 
         {
             const QSignalBlocker block_reg(ui->comboRegisterMode);
             ui->comboRegisterMode->setCurrentIndex(2);
         }
 
-        SelectColorDialog color_dialog(this);
-        color_dialog.setCurrentColor(static_cast<int>(previous_color));
-
-        connect(
-            &color_dialog,
-            &SelectColorDialog::colorSelected,
+        const SelectColorDialog::LivePickResult pick = SelectColorDialog::pickLiveColor(
             this,
-            [this, swatch_index](int color_index) {
-                const uint8_t clamped = static_cast<uint8_t>(color_index & 0x0F);
-                if (swatch_index < 4U) {
-                    _manualBgColors[swatch_index] = clamped;
-                } else {
-                    _manualGlobalFg = clamped;
-                }
+            previous_color,
+            mask_text_mc_fg,
+            [this, &target_color](uint8_t color_index) {
+                target_color = color_index;
                 updateSwatchDisplay();
                 runConversionNow();
             });
 
-        if (color_dialog.exec() == QDialog::Accepted) {
-            const uint8_t chosen = static_cast<uint8_t>(color_dialog.getSelectedColor() & 0x0F);
-            if (swatch_index < 4U) {
-                _manualBgColors[swatch_index] = chosen;
-            } else {
-                _manualGlobalFg = chosen;
+        if (pick.accepted) {
+            target_color = pick.color;
+            if (!pick.previewChanged && previous_register_index != 2) {
+                updateSwatchDisplay();
+                runConversionNow();
             }
         } else {
-            if (swatch_index < 4U) {
-                _manualBgColors[swatch_index] = previous_color;
-            } else {
-                _manualGlobalFg = previous_color;
+            target_color = previous_color;
+            {
+                const QSignalBlocker block_reg(ui->comboRegisterMode);
+                ui->comboRegisterMode->setCurrentIndex(previous_register_index);
             }
-            const QSignalBlocker block_reg(ui->comboRegisterMode);
-            ui->comboRegisterMode->setCurrentIndex(previous_register_index);
+            if (pick.previewChanged) {
+                updateSwatchDisplay();
+                runConversionNow();
+            }
         }
 
-        updateSwatchDisplay();
-        runConversionNow();
         event->accept();
         return;
     }
@@ -386,50 +407,10 @@ void ImportImageDialog::setupConnections()
         runConversionNow();
     });
 
-    connect(ui->sliderBrightness, &QSlider::valueChanged, this, [this](int value) {
-        {
-            const QSignalBlocker block_spin(ui->spinBrightness);
-            ui->spinBrightness->setValue(value);
-        }
-        scheduleConversion();
-    });
-    connect(ui->spinBrightness, &QSpinBox::valueChanged, this, [this](int value) {
-        {
-            const QSignalBlocker block_slider(ui->sliderBrightness);
-            ui->sliderBrightness->setValue(value);
-        }
-        scheduleConversion();
-    });
-
-    connect(ui->sliderContrast, &QSlider::valueChanged, this, [this](int value) {
-        {
-            const QSignalBlocker block_spin(ui->spinContrast);
-            ui->spinContrast->setValue(value);
-        }
-        scheduleConversion();
-    });
-    connect(ui->spinContrast, &QSpinBox::valueChanged, this, [this](int value) {
-        {
-            const QSignalBlocker block_slider(ui->sliderContrast);
-            ui->sliderContrast->setValue(value);
-        }
-        scheduleConversion();
-    });
-
-    connect(ui->sliderSaturation, &QSlider::valueChanged, this, [this](int value) {
-        {
-            const QSignalBlocker block_spin(ui->spinSaturation);
-            ui->spinSaturation->setValue(value);
-        }
-        scheduleConversion();
-    });
-    connect(ui->spinSaturation, &QSpinBox::valueChanged, this, [this](int value) {
-        {
-            const QSignalBlocker block_slider(ui->sliderSaturation);
-            ui->sliderSaturation->setValue(value);
-        }
-        scheduleConversion();
-    });
+    const auto schedule_conversion = [this]() { scheduleConversion(); };
+    BindIntSliderAndSpinBox(this, ui->sliderBrightness, ui->spinBrightness, schedule_conversion);
+    BindIntSliderAndSpinBox(this, ui->sliderContrast, ui->spinContrast, schedule_conversion);
+    BindIntSliderAndSpinBox(this, ui->sliderSaturation, ui->spinSaturation, schedule_conversion);
 
     connect(ui->sliderGamma, &QSlider::valueChanged, this, [this](int value) {
         {
@@ -451,20 +432,7 @@ void ImportImageDialog::setupConnections()
     connect(ui->comboDitherMode, &QComboBox::currentIndexChanged, this, [this](int) {
         runConversionNow();
     });
-    connect(ui->sliderDitherStrength, &QSlider::valueChanged, this, [this](int value) {
-        {
-            const QSignalBlocker block_spin(ui->spinDitherStrength);
-            ui->spinDitherStrength->setValue(value);
-        }
-        scheduleConversion();
-    });
-    connect(ui->spinDitherStrength, &QSpinBox::valueChanged, this, [this](int value) {
-        {
-            const QSignalBlocker block_slider(ui->sliderDitherStrength);
-            ui->sliderDitherStrength->setValue(value);
-        }
-        scheduleConversion();
-    });
+    BindIntSliderAndSpinBox(this, ui->sliderDitherStrength, ui->spinDitherStrength, schedule_conversion);
     connect(ui->comboColorMetric, &QComboBox::currentIndexChanged, this, [this](int) {
         runConversionNow();
     });
@@ -588,13 +556,14 @@ void ImportImageDialog::runConversionNow()
 
     // Reuse the already composited, scaled, and color-adjusted preview canvas so
     // large sources are not processed through Pass 0 twice per update.
+    // Leave State::_loadedFilename empty so Save As and session restore never target a raster image.
     vchar64::ImageConversionOptions canvas_options = options;
     canvas_options.scaleMode = vchar64::ImageScaleMode::kOriginal;
     canvas_options.adjustments = { };
     vchar64::Result<vchar64::ImageConversionOutput> conversion = vchar64::convertImageToState(
         source_preview.value(),
         canvas_options,
-        _filepath);
+        QString());
     if (!conversion.isOk()) {
         _output = { };
         ui->widgetConverted->clearImage();
@@ -700,12 +669,12 @@ void ImportImageDialog::updateSwatchDisplay()
         ? static_cast<uint8_t>(raw_global_fg & 0x07U)
         : static_cast<uint8_t>(raw_global_fg & 0x0FU);
 
-    ApplySwatchDisplay(ui->widgetD021, bg_colors[0]);
-    ApplySwatchDisplay(ui->widgetD022, bg_colors[1]);
-    ApplySwatchDisplay(ui->widgetD023, bg_colors[2]);
-    ApplySwatchDisplay(ui->widgetD024, bg_colors[3]);
-    ApplySwatchDisplay(ui->widgetGlobalFg, display_global_fg);
-    ApplySwatchDisplay(ui->widgetAlphaMatte, _alphaMatteColor);
+    ui->widgetD021->setColorIndex(static_cast<int>(bg_colors[0] & 0x0FU));
+    ui->widgetD022->setColorIndex(static_cast<int>(bg_colors[1] & 0x0FU));
+    ui->widgetD023->setColorIndex(static_cast<int>(bg_colors[2] & 0x0FU));
+    ui->widgetD024->setColorIndex(static_cast<int>(bg_colors[3] & 0x0FU));
+    ui->widgetGlobalFg->setColorIndex(static_cast<int>(display_global_fg & 0x0FU));
+    ui->widgetAlphaMatte->setColorIndex(static_cast<int>(_alphaMatteColor & 0x0FU));
 }
 
 void ImportImageDialog::updateStatsDisplay()

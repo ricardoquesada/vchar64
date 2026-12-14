@@ -91,11 +91,6 @@ void ImportImagePreviewWidget::clearImage()
     update();
 }
 
-const QImage& ImportImagePreviewWidget::image() const noexcept
-{
-    return _image;
-}
-
 void ImportImagePreviewWidget::setDoubleWideMulticolor(bool enabled)
 {
     if (_doubleWideMulticolor == enabled) {
@@ -107,11 +102,6 @@ void ImportImagePreviewWidget::setDoubleWideMulticolor(bool enabled)
     update();
 }
 
-bool ImportImagePreviewWidget::isDoubleWideMulticolor() const noexcept
-{
-    return _doubleWideMulticolor;
-}
-
 void ImportImagePreviewWidget::enableGrid(bool enabled)
 {
     if (_displayGrid == enabled) {
@@ -120,11 +110,6 @@ void ImportImagePreviewWidget::enableGrid(bool enabled)
 
     _displayGrid = enabled;
     update();
-}
-
-bool ImportImagePreviewWidget::isGridEnabled() const noexcept
-{
-    return _displayGrid;
 }
 
 void ImportImagePreviewWidget::setCellPixelSize(const QSize& cell_pixel_size)
@@ -142,11 +127,6 @@ void ImportImagePreviewWidget::setCellPixelSize(const QSize& cell_pixel_size)
     }
 }
 
-QSize ImportImagePreviewWidget::cellPixelSize() const noexcept
-{
-    return _cellPixelSize;
-}
-
 void ImportImagePreviewWidget::setSelectionEnabled(bool enabled)
 {
     if (_selectionEnabled == enabled) {
@@ -159,11 +139,6 @@ void ImportImagePreviewWidget::setSelectionEnabled(bool enabled)
         _selectedRegion = QRect();
         update();
     }
-}
-
-bool ImportImagePreviewWidget::isSelectionEnabled() const noexcept
-{
-    return _selectionEnabled;
 }
 
 void ImportImagePreviewWidget::setSelectedRegion(const QRect& region)

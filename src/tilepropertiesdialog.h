@@ -34,10 +34,6 @@ public:
 private slots:
     void on_buttonBox_accepted();
 
-    void on_spinBoxSizeX_editingFinished();
-
-    void on_spinBoxSizeY_editingFinished();
-
 private:
     /** @brief Clamps `spinBoxInterleaved` maximum to the active glyph budget (`64` in ECM, `256` otherwise). */
     void updateInterleavedMax();

@@ -189,254 +189,6 @@ constexpr int kMinimapMinCanvasHeight = 200;
     return !buffer.isNull();
 }
 
-// Pre-resolved VIC-II pen colors for sampling representative sub-character pixels
-// of a single tile/cell across all five VIC-II modes without allocating a tile atlas.
-struct ResolvedTileSampleColors {
-    bool is_multicolor = false;
-    bool is_ecm = false;
-    QRgb bg_rgb = 0U;
-    QRgb fg_rgb = 0U;
-    std::array<QRgb, 4> mc_palette { };
-    std::array<QRgb, 4> ecm_backgrounds { };
-};
-
-// Resolves all active VIC-II pen RGB colors for one tile or sub-character (with optional
-// per-cell Color RAM `forced_fg`, Bitmap Screen RAM `forced_screen`, and `per_char_def_char`
-// overrides for `FOREGROUND_COLOR_PER_CHAR_DEF`).
-[[nodiscard]] ResolvedTileSampleColors ResolveTileSampleColors(
-    const State& state,
-    int tile_index,
-    int forced_fg,
-    int forced_screen,
-    QRgb global_bg_rgb,
-    int per_char_def_char = -1)
-{
-    ResolvedTileSampleColors colors;
-    colors.bg_rgb = global_bg_rgb;
-    const bool use_char_def = (per_char_def_char >= 0)
-        && (forced_fg < 0)
-        && (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF);
-
-    if (state.isBitmapHiResMode()) {
-        int vmx_hi = 0;
-        int vmx_lo = 0;
-        if (forced_screen >= 0) {
-            vmx_hi = static_cast<int>((static_cast<unsigned int>(forced_screen) >> 4U) & 0x0FU);
-            vmx_lo = static_cast<int>(static_cast<unsigned int>(forced_screen) & 0x0FU);
-        } else if (use_char_def) {
-            const uint8_t screen_color = state.getScreenColorForChar(per_char_def_char);
-            vmx_hi = static_cast<int>((static_cast<unsigned int>(screen_color) >> 4U) & 0x0FU);
-            vmx_lo = static_cast<int>(static_cast<unsigned int>(screen_color) & 0x0FU);
-        } else {
-            vmx_hi = state.getColorForPen(State::PEN_MULTICOLOR1, tile_index);
-            vmx_lo = state.getColorForPen(State::PEN_MULTICOLOR2, tile_index);
-        }
-        colors.bg_rgb = Palette::getColor(vmx_lo).rgb();
-        colors.fg_rgb = Palette::getColor(vmx_hi).rgb();
-        return colors;
-    }
-
-    if (state.isBitmapMulticolorMode()) {
-        int vmx_hi = 0;
-        int vmx_lo = 0;
-        int cmx_lo = 0;
-        if (forced_screen >= 0) {
-            vmx_hi = static_cast<int>((static_cast<unsigned int>(forced_screen) >> 4U) & 0x0FU);
-            vmx_lo = static_cast<int>(static_cast<unsigned int>(forced_screen) & 0x0FU);
-        } else if (use_char_def) {
-            const uint8_t screen_color = state.getScreenColorForChar(per_char_def_char);
-            vmx_hi = static_cast<int>((static_cast<unsigned int>(screen_color) >> 4U) & 0x0FU);
-            vmx_lo = static_cast<int>(static_cast<unsigned int>(screen_color) & 0x0FU);
-        } else {
-            vmx_hi = state.getColorForPen(State::PEN_MULTICOLOR1, tile_index);
-            vmx_lo = state.getColorForPen(State::PEN_MULTICOLOR2, tile_index);
-        }
-        if (forced_fg >= 0) {
-            cmx_lo = static_cast<int>(static_cast<unsigned int>(forced_fg) & 0x0FU);
-        } else if (use_char_def) {
-            cmx_lo = state.getColorForPenForChar(State::PEN_FOREGROUND, per_char_def_char);
-        } else {
-            cmx_lo = state.getColorForPen(State::PEN_FOREGROUND, tile_index);
-        }
-        colors.is_multicolor = true;
-        colors.mc_palette = {
-            global_bg_rgb,
-            Palette::getColor(vmx_hi).rgb(),
-            Palette::getColor(vmx_lo).rgb(),
-            Palette::getColor(cmx_lo).rgb(),
-        };
-        return colors;
-    }
-
-    int raw_fg = 0;
-    if (forced_fg >= 0) {
-        raw_fg = static_cast<int>(static_cast<unsigned int>(forced_fg) & 0x0FU);
-    } else if (use_char_def) {
-        raw_fg = state.getColorForPenForChar(State::PEN_FOREGROUND, per_char_def_char);
-    } else {
-        raw_fg = state.getColorForPen(State::PEN_FOREGROUND, tile_index);
-    }
-    if (forced_fg >= 0) {
-        colors.is_multicolor = state.isMulticolorMode() && (raw_fg >= 8);
-    } else if (use_char_def) {
-        colors.is_multicolor = state.shouldBeDisplayedInMulticolorForChar(per_char_def_char);
-    } else {
-        colors.is_multicolor = state.shouldBeDisplayedInMulticolor2(tile_index);
-    }
-
-    if (colors.is_multicolor) {
-        colors.mc_palette = {
-            global_bg_rgb,
-            Palette::getColor(state.getGlobalColorForPen(State::PEN_MULTICOLOR1)).rgb(),
-            Palette::getColor(state.getGlobalColorForPen(State::PEN_MULTICOLOR2)).rgb(),
-            Palette::getColor(static_cast<int>(static_cast<unsigned int>(raw_fg) & 0x07U)).rgb(),
-        };
-        return colors;
-    }
-
-    colors.fg_rgb = Palette::getColor(raw_fg).rgb();
-    colors.is_ecm = state.isExtendedColorMode();
-    if (colors.is_ecm) {
-        colors.ecm_backgrounds = {
-            global_bg_rgb,
-            Palette::getColor(state.getGlobalColorForPen(State::PEN_MULTICOLOR1)).rgb(),
-            Palette::getColor(state.getGlobalColorForPen(State::PEN_MULTICOLOR2)).rgb(),
-            Palette::getColor(state.getGlobalColorForPen(State::PEN_BACKGROUND3)).rgb(),
-        };
-    }
-    return colors;
-}
-
-// Samples representative pixel `(4, 4)` of `char_index` using pre-resolved VIC-II
-// `colors`, falling back to `overflow_bg_rgb` when `char_index` is out of bounds.
-[[nodiscard]] QRgb SampleCharCenterPixel(
-    const State& state,
-    int char_index,
-    const ResolvedTileSampleColors& colors,
-    QRgb overflow_bg_rgb)
-{
-    if (char_index < 0 || char_index >= state.activeCharCount()) {
-        return overflow_bg_rgb;
-    }
-
-    const int physical_char = state.effectiveCharIndex(char_index);
-    const State::CharsetBuffer& charset = state.charset();
-    const size_t char_byte_base = static_cast<size_t>(physical_char) * 8U;
-    if (physical_char < 0 || char_byte_base + 8U > charset.size()) {
-        return overflow_bg_rgb;
-    }
-
-    const uint8_t row_byte = charset[char_byte_base + 4U];
-    if (colors.is_multicolor) {
-        const size_t pen_bits = static_cast<size_t>((static_cast<unsigned int>(row_byte) >> 2U) & 0x03U);
-        return colors.mc_palette[pen_bits];
-    }
-
-    const bool is_set = ((row_byte >> 3U) & 0x01U) != 0U;
-    if (is_set) {
-        return colors.fg_rgb;
-    }
-    if (colors.is_ecm) {
-        const size_t bank = static_cast<size_t>((static_cast<unsigned int>(char_index) >> 6U) & 0x03U);
-        return colors.ecm_backgrounds[bank];
-    }
-    return colors.bg_rgb;
-}
-
-// Samples pixel `(4, 4)` of the center sub-character `(tile_w / 2, tile_h / 2)`
-// of `tile_index` at map `cell` across all 5 VIC-II modes without allocating a tile atlas.
-// Falls back to `bg_rgb` when `char_index < 0` or out of bounds.
-[[nodiscard]] QRgb SampleTileCenterPixel(
-    const State& state,
-    int tile_index,
-    const QPoint& cell,
-    bool use_per_char_colors,
-    QRgb bg_rgb)
-{
-    const QSize tile_size = state.getTileProperties().size;
-    const int tile_width = std::max(1, tile_size.width());
-    const int tile_height = std::max(1, tile_size.height());
-    const int char_index = state.getTileCharIndex(tile_index, tile_width / 2, tile_height / 2);
-    if (char_index < 0 || char_index >= state.activeCharCount()) {
-        return bg_rgb;
-    }
-
-    const int forced_fg = use_per_char_colors ? state.getColorFromMap(cell) : -1;
-    const int forced_screen = (use_per_char_colors && state.isBitmapMode())
-        ? state.getScreenColorFromMap(cell)
-        : -1;
-    const ResolvedTileSampleColors colors = ResolveTileSampleColors(
-        state,
-        tile_index,
-        forced_fg,
-        forced_screen,
-        bg_rgb,
-        char_index);
-    return SampleCharCenterPixel(state, char_index, colors, bg_rgb);
-}
-
-// Rasterizes a 1-pixel-per-sub-character (`tile_width x tile_height`, `<= 32x32` px)
-// micro-thumbnail into `micro_buffer` when each 8x8 character shrinks to `<= 1` screen pixel,
-// writing 64x fewer pixels than full `DocumentImageRenderer::drawTileToImage()`.
-void RasterizeTileMicroThumbnail(
-    const State& state,
-    QImage& micro_buffer,
-    int tile_index,
-    int tile_width,
-    int tile_height,
-    int forced_fg,
-    int forced_screen,
-    QRgb global_bg_rgb)
-{
-    const bool per_char_def = (forced_fg < 0)
-        && (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF);
-    const ResolvedTileSampleColors shared_colors = per_char_def
-        ? ResolvedTileSampleColors { }
-        : ResolveTileSampleColors(
-              state,
-              tile_index,
-              forced_fg,
-              forced_screen,
-              global_bg_rgb);
-    for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
-        QRgb* const scanline = static_cast<QRgb*>(static_cast<void*>(micro_buffer.scanLine(sub_y)));
-        for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
-            const int char_index = state.getTileCharIndex(tile_index, sub_x, sub_y);
-            const ResolvedTileSampleColors colors = per_char_def
-                ? ResolveTileSampleColors(
-                      state,
-                      tile_index,
-                      forced_fg,
-                      forced_screen,
-                      global_bg_rgb,
-                      char_index)
-                : shared_colors;
-            scanline[sub_x] = SampleCharCenterPixel(state, char_index, colors, global_bg_rgb);
-        }
-    }
-}
-
-// Computes a signed rectangular selection size spanning from `cursor_pos` to `target_cell`,
-// inclusive of `cursor_pos`, clamped within `map_size`.
-[[nodiscard]] QSize ComputeDragSelectionSize(
-    const QPoint& cursor_pos,
-    const QPoint& target_cell,
-    const QSize& map_size) noexcept
-{
-    int end_col = target_cell.x();
-    int end_row = target_cell.y();
-    if (end_col >= cursor_pos.x()) {
-        ++end_col;
-    }
-    if (end_row >= cursor_pos.y()) {
-        ++end_row;
-    }
-
-    return QSize(
-        std::clamp(end_col - cursor_pos.x(), -cursor_pos.x(), map_size.width() - cursor_pos.x()),
-        std::clamp(end_row - cursor_pos.y(), -cursor_pos.y(), map_size.height() - cursor_pos.y()));
-}
-
 } // namespace
 
 MapWidget::MapWidget(QWidget* parent)
@@ -477,9 +229,8 @@ void MapWidget::setMode(MapMode mode)
 {
     if (_mode != mode) {
         _mode = mode;
-        if (_mode != SELECT_MODE && _mode != TEXT_MODE && _selecting) {
-            _selecting = false;
-            _selectingSize = { 1, 1 };
+        if (_mode != SELECT_MODE && _mode != TEXT_MODE && _selection.active) {
+            _selection.clear();
         }
         update();
     }
@@ -503,19 +254,7 @@ void MapWidget::setMode(MapMode mode)
 
 QRect MapWidget::selectedCellRect() const noexcept
 {
-    QPoint normalized_origin = _cursorPos;
-    QSize normalized_size = _selecting ? _selectingSize : QSize(1, 1);
-
-    if (normalized_size.width() < 0) {
-        normalized_origin.setX(_cursorPos.x() + normalized_size.width());
-        normalized_size.setWidth(-normalized_size.width() + 1);
-    }
-    if (normalized_size.height() < 0) {
-        normalized_origin.setY(_cursorPos.y() + normalized_size.height());
-        normalized_size.setHeight(-normalized_size.height() + 1);
-    }
-
-    return QRect(normalized_origin, normalized_size);
+    return _selection.normalizedRect(_cursorPos);
 }
 
 void MapWidget::getSelectionRange(State::CopyRange* copy_range) const
@@ -537,16 +276,6 @@ void MapWidget::getSelectionRange(State::CopyRange* copy_range) const
 int MapWidget::getCursorPos() const noexcept
 {
     return _cursorPos.y() * _mapSize.width() + _cursorPos.x();
-}
-
-std::unique_ptr<QImage> MapWidget::renderToQImage()
-{
-    State* state = _activeState.data();
-    if (state == nullptr) {
-        return nullptr;
-    }
-
-    return std::make_unique<QImage>(DocumentImageRenderer::renderMap(*state, false));
 }
 
 void MapWidget::setActiveState(State* state)
@@ -580,10 +309,7 @@ void MapWidget::setActiveState(State* state)
         _cursorPos = QPoint(
             std::clamp(_cursorPos.x(), 0, std::max(0, _mapSize.width() - 1)),
             std::clamp(_cursorPos.y(), 0, std::max(0, _mapSize.height() - 1)));
-        if (_selecting) {
-            _selecting = false;
-            _selectingSize = { 1, 1 };
-        }
+        _selection.clear();
 
         const auto remembered_camera = _cameraMemory.constFind(state);
         if (remembered_camera != _cameraMemory.constEnd()) {
@@ -639,10 +365,7 @@ void MapWidget::onMapSizeUpdated()
     _cursorPos = QPoint(
         std::clamp(_cursorPos.x(), 0, std::max(0, _mapSize.width() - 1)),
         std::clamp(_cursorPos.y(), 0, std::max(0, _mapSize.height() - 1)));
-    if (_selecting) {
-        _selecting = false;
-        _selectingSize = { 1, 1 };
-    }
+    _selection.clear();
     _minimapDirty = true;
     notifyContentSizeChanged();
     reportSelectionSize();
@@ -656,8 +379,7 @@ void MapWidget::onMapIndexUpdated(int map_index)
     // intact because all maps share the same charset, tile size, and colors.
     _commandMergeable = false;
     _altValue = -1;
-    _selecting = false;
-    _selectingSize = { 1, 1 };
+    _selection.clear();
     _minimapDirty = true;
     reportSelectionSize();
     update();
@@ -874,7 +596,7 @@ void MapWidget::paintEvent(QPaintEvent* event)
                         || forced_fg != cached_forced_fg
                         || forced_screen != cached_forced_screen) {
                         if (use_micro_thumbnail) {
-                            RasterizeTileMicroThumbnail(
+                            DocumentImageRenderer::rasterizeTileMicroThumbnail(
                                 *state,
                                 scratch_buffer,
                                 tile_index,
@@ -884,9 +606,6 @@ void MapWidget::paintEvent(QPaintEvent* event)
                                 forced_screen,
                                 background_rgba);
                         } else {
-                            // Clear every tile so Formulaic overflow sub-cells (`char_index < 0`)
-                            // never retain pixels from the previously drawn cell.
-                            scratch_buffer.fill(background_rgba);
                             DocumentImageRenderer::drawTileToImage(
                                 *state,
                                 scratch_buffer,
@@ -1019,7 +738,7 @@ void MapWidget::paintEvent(QPaintEvent* event)
                         state->getGlobalColorForPen(State::PEN_BACKGROUND))
                                                      .rgba();
                     if (use_micro_thumbnail) {
-                        RasterizeTileMicroThumbnail(
+                        DocumentImageRenderer::rasterizeTileMicroThumbnail(
                             *state,
                             brush_buffer,
                             brush_tile,
@@ -1029,7 +748,6 @@ void MapWidget::paintEvent(QPaintEvent* event)
                             brush_screen,
                             background_rgba);
                     } else {
-                        brush_buffer.fill(background_rgba);
                         DocumentImageRenderer::drawTileToImage(
                             *state,
                             brush_buffer,
@@ -1075,17 +793,14 @@ void MapWidget::paintEvent(QPaintEvent* event)
     cursor_pen.setStyle(Qt::SolidLine);
     painter.setPen(cursor_pen);
 
-    if (_selecting) {
-        // Shift origin +1 cell when dragging left/up so the box stays anchored on _cursorPos.
-        const int cursor_adjust_x = (_selectingSize.width() < 0) ? 1 : 0;
-        const int cursor_adjust_y = (_selectingSize.height() < 0) ? 1 : 0;
-
+    if (_selection.active) {
+        const QRect sel_rect = _selection.normalizedRect(_cursorPos);
         painter.setBrush(QColor(149, 195, 244, 64));
         painter.drawRect(QRectF(
-            static_cast<qreal>((_cursorPos.x() + cursor_adjust_x) * tile_pixel_width + kOffset),
-            static_cast<qreal>((_cursorPos.y() + cursor_adjust_y) * tile_pixel_height + kOffset),
-            static_cast<qreal>((_selectingSize.width() - cursor_adjust_x) * tile_pixel_width),
-            static_cast<qreal>((_selectingSize.height() - cursor_adjust_y) * tile_pixel_height)));
+            static_cast<qreal>(sel_rect.x() * tile_pixel_width + kOffset),
+            static_cast<qreal>(sel_rect.y() * tile_pixel_height + kOffset),
+            static_cast<qreal>(sel_rect.width() * tile_pixel_width),
+            static_cast<qreal>(sel_rect.height() * tile_pixel_height)));
     } else {
         const QRectF cursor_rect(
             static_cast<qreal>(_cursorPos.x() * tile_pixel_width + kOffset),
@@ -1147,13 +862,9 @@ void MapWidget::mousePressEvent(QMouseEvent* event)
     if ((event->button() == Qt::LeftButton && (_mode == SELECT_MODE || _mode == TEXT_MODE))
         || event->button() == Qt::RightButton) {
         if ((QGuiApplication::keyboardModifiers() & Qt::ShiftModifier) != 0) {
-            _selecting = true;
-            _selectingSize = ComputeDragSelectionSize(_cursorPos, cell, _mapSize);
+            _selection.dragTo(_cursorPos, cell, _mapSize.width(), _mapSize.height());
         } else {
-            if (_selecting) {
-                _selecting = false;
-                _selectingSize = { 1, 1 };
-            }
+            _selection.clear();
             _cursorPos = cell;
             if (_mode != TEXT_MODE || event->button() == Qt::RightButton) {
                 state->setTileIndex(state->getTileIndexFromMap(_cursorPos));
@@ -1188,8 +899,7 @@ void MapWidget::mouseDoubleClickEvent(QMouseEvent* event)
     const int space_code = static_cast<int>(ResolveTypedMapScreenCode(*state, 0x20U));
     if (state->getTileIndexFromMap(cell) == space_code) {
         _cursorPos = cell;
-        _selecting = false;
-        _selectingSize = { 1, 1 };
+        _selection.clear();
         reportSelectionSize();
         update();
         return;
@@ -1207,8 +917,8 @@ void MapWidget::mouseDoubleClickEvent(QMouseEvent* event)
     }
 
     _cursorPos = QPoint(start_x, cell.y());
-    _selecting = (end_x > start_x);
-    _selectingSize = QSize(end_x - start_x + 1, 1);
+    _selection.active = (end_x > start_x);
+    _selection.size = QSize(end_x - start_x + 1, 1);
     reportSelectionSize();
     update();
     event->accept();
@@ -1251,8 +961,7 @@ void MapWidget::mouseMoveEvent(QMouseEvent* event)
 
     if ((event->buttons() == Qt::LeftButton && (_mode == SELECT_MODE || _mode == TEXT_MODE))
         || event->buttons() == Qt::RightButton) {
-        _selectingSize = ComputeDragSelectionSize(_cursorPos, cell, _mapSize);
-        _selecting = true;
+        _selection.dragTo(_cursorPos, cell, _mapSize.width(), _mapSize.height());
         reportSelectionSize();
         update();
     } else if (event->buttons() == Qt::LeftButton && _mode == PAINT_MODE) {
@@ -1288,8 +997,8 @@ void MapWidget::keyPressEvent(QKeyEvent* event)
     }
 
     const QPoint old_cursor_pos = _cursorPos;
-    const bool old_selecting = _selecting;
-    const QSize old_selecting_size = _selectingSize;
+    const bool old_selecting = _selection.active;
+    const QSize old_selecting_size = _selection.size;
     bool space_pressed = false;
     bool is_typing = false;
     bool cleared_selection = false;
@@ -1311,7 +1020,7 @@ void MapWidget::keyPressEvent(QKeyEvent* event)
     case Qt::Key_Backspace:
     case Qt::Key_Delete: {
         const int space_code = static_cast<int>(ResolveTypedMapScreenCode(*state, 0x20U));
-        if (_selecting) {
+        if (_selection.active) {
             state->mapFillRect(selectedCellRect(), space_code);
             cleared_selection = true;
         } else {
@@ -1327,9 +1036,8 @@ void MapWidget::keyPressEvent(QKeyEvent* event)
             emit modeChangeRequested(SELECT_MODE);
             return;
         }
-        if (_selecting) {
-            _selecting = false;
-            _selectingSize = { 1, 1 };
+        if (_selection.active) {
+            _selection.clear();
             reportSelectionSize();
             update();
             return;
@@ -1380,20 +1088,10 @@ void MapWidget::keyPressEvent(QKeyEvent* event)
         is_selecting = ((event->modifiers() & Qt::ShiftModifier) != 0) && !is_typing && !cleared_selection;
     }
 
-    if (_selecting && !is_selecting) {
-        _selectingSize = { 1, 1 };
+    if (_selection.active && !is_selecting) {
+        _selection.clear();
     } else if (is_selecting) {
-        _selectingSize += { cursor_delta.x(), cursor_delta.y() };
-        if (_selectingSize.width() == 0) {
-            _selectingSize.setWidth(_selectingSize.width() + cursor_delta.x());
-        }
-        if (_selectingSize.height() == 0) {
-            _selectingSize.setHeight(_selectingSize.height() + cursor_delta.y());
-        }
-
-        _selectingSize = QSize(
-            std::clamp(_selectingSize.width(), -_cursorPos.x(), _mapSize.width() - _cursorPos.x()),
-            std::clamp(_selectingSize.height(), -_cursorPos.y(), _mapSize.height() - _cursorPos.y()));
+        _selection.stepWithShift(_cursorPos, cursor_delta, _mapSize.width(), _mapSize.height());
     } else {
         _cursorPos += cursor_delta;
         _cursorPos = QPoint(
@@ -1403,13 +1101,14 @@ void MapWidget::keyPressEvent(QKeyEvent* event)
         MainWindow::getInstance()->showMessageOnStatusBar(
             MapCellStatusMessage(*state, _cursorPos, _displayScreenGrid));
     }
-    _selecting = is_selecting;
 
     if (_mode == SELECT_MODE && _cursorPos != old_cursor_pos) {
         state->setTileIndex(state->getTileIndexFromMap(_cursorPos));
     }
 
-    if (_cursorPos != old_cursor_pos || _selecting != old_selecting || _selectingSize != old_selecting_size) {
+    if (_cursorPos != old_cursor_pos
+        || _selection.active != old_selecting
+        || _selection.size != old_selecting_size) {
         ensureContentVisible(cellContentRect(_cursorPos));
         reportSelectionSize();
         update();
@@ -1475,7 +1174,7 @@ QRectF MapWidget::cellContentRect(const QPoint& cell) const
 void MapWidget::reportSelectionSize()
 {
     // A 1x1 "selection" is just the cursor; report it as no selection.
-    const QSize selection_size = _selecting ? selectedCellRect().size() : QSize();
+    const QSize selection_size = _selection.active ? selectedCellRect().size() : QSize();
     if (selection_size == _reportedSelectionSize) {
         return;
     }
@@ -1529,7 +1228,8 @@ void MapWidget::syncMinimapImage(const State& state)
             const int cell_x = std::clamp((tx * map_w) / thumb_w, 0, map_w - 1);
             const QPoint cell(cell_x, cell_y);
             const int tile_index = state.getTileIndexFromMap(cell);
-            scanline[tx] = SampleTileCenterPixel(state, tile_index, cell, use_per_char_colors, bg_rgb);
+            scanline[tx] = DocumentImageRenderer::sampleTileCenterPixel(
+                state, tile_index, cell, use_per_char_colors, bg_rgb);
         }
     }
     _minimapDirty = false;

@@ -21,7 +21,6 @@ limitations under the License.
 
 #pragma once
 
-#include <memory>
 #include <optional>
 
 #include <QHash>
@@ -34,13 +33,10 @@ limitations under the License.
 #include <QSize>
 #include <QSizeF>
 
+#include "core/gridselection.h"
 #include "core/tileatlascache.h"
 #include "state.h"
 #include "viewportcanvas.h"
-
-QT_BEGIN_NAMESPACE
-class QImage;
-QT_END_NAMESPACE
 
 /**
  * @brief Viewport-clipped, dirty-atlas-backed C64 tile map editor widget.
@@ -80,9 +76,6 @@ public:
     /** @brief Returns the linear row-major map cell index (`y * mapWidth + x`) at the top-left of the selection. */
     [[nodiscard]] int getCursorPos() const noexcept;
     [[nodiscard]] QPoint getCursorCoord() const noexcept { return _cursorPos; }
-
-    /** @brief Renders the full active map at 1:1 pixel scale via `DocumentImageRenderer::renderMap()`. */
-    [[nodiscard]] std::unique_ptr<QImage> renderToQImage();
 
 public slots:
     /** @brief Switches the observed `State` document (or `nullptr`) and invalidates `_atlasCache`. */
@@ -154,8 +147,7 @@ private:
     bool _displayScreenGrid = false;
     bool _displayMinimap = true;
     bool _draggingMinimap = false;
-    bool _selecting = false;
-    QSize _selectingSize { 1, 1 };
+    vchar64::GridSelection _selection;
     QSize _reportedSelectionSize;
     std::optional<QPoint> _hoverCell;
     QPoint _cursorPos { 0, 0 };

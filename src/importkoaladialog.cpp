@@ -61,14 +61,6 @@ namespace {
 constexpr int kCharPixelDimension = 8;
 constexpr int kKoalaMaxChars = 256;
 
-// Updates a ColorRectWidget swatch index and restores the pointing-hand cursor,
-// compensating for ColorRectWidget::setColorIndex() calling unsetCursor().
-void ApplySwatchColor(ColorRectWidget* widget, uint8_t color_index)
-{
-    widget->setColorIndex(static_cast<int>(color_index & 0x0FU));
-    widget->setCursor(widget->isEnabled() ? Qt::PointingHandCursor : Qt::ArrowCursor);
-}
-
 } // namespace
 
 ImportKoalaDialog::ImportKoalaDialog(QWidget* parent)
@@ -87,6 +79,10 @@ ImportKoalaDialog::ImportKoalaDialog(QWidget* parent)
     ui->widgetCharset->setDoubleWideMulticolor(false);
     ui->widgetCharset->setCellPixelSize(QSize(kCharPixelDimension, kCharPixelDimension));
     ui->widgetCharset->setSelectionEnabled(false);
+
+    ui->widgetD021->setInteractive(true);
+    ui->widgetD022->setInteractive(true);
+    ui->widgetD023->setInteractive(true);
 
     setupConnections();
     updateWidgets();
@@ -150,33 +146,37 @@ void ImportKoalaDialog::mousePressEvent(QMouseEvent* event)
             ui->radioD02xManual->setChecked(true);
         }
 
-        SelectColorDialog color_dialog(this);
-        color_dialog.setCurrentColor(static_cast<int>(previous_color));
-
-        connect(
-            &color_dialog,
-            &SelectColorDialog::colorSelected,
+        const SelectColorDialog::LivePickResult pick = SelectColorDialog::pickLiveColor(
             this,
-            [this, swatch_index](int color_index) {
-                _manualBgColors[swatch_index] = static_cast<uint8_t>(color_index & 0x0F);
+            previous_color,
+            false,
+            [this, swatch_index](uint8_t color_index) {
+                _manualBgColors[swatch_index] = color_index;
                 updateSwatchDisplay();
                 _validKoalaFile = convert();
                 updateWidgets();
             });
 
-        if (color_dialog.exec() == QDialog::Accepted) {
-            _manualBgColors[swatch_index] = static_cast<uint8_t>(color_dialog.getSelectedColor() & 0x0F);
+        if (pick.accepted) {
+            _manualBgColors[swatch_index] = pick.color;
+            if (!pick.previewChanged && previous_radio != ui->radioD02xManual) {
+                updateSwatchDisplay();
+                _validKoalaFile = convert();
+                updateWidgets();
+            }
         } else {
             _manualBgColors[swatch_index] = previous_color;
             if (previous_radio != ui->radioD02xManual) {
                 const QSignalBlocker block_previous(previous_radio);
                 previous_radio->setChecked(true);
             }
+            if (pick.previewChanged) {
+                updateSwatchDisplay();
+                _validKoalaFile = convert();
+                updateWidgets();
+            }
         }
 
-        updateSwatchDisplay();
-        _validKoalaFile = convert();
-        updateWidgets();
         event->accept();
         return;
     }
@@ -306,10 +306,11 @@ bool ImportKoalaDialog::convert()
     ui->lineEditUnique->setPalette(base_palette);
 
     const vchar64::ImageConversionOptions options = buildConversionOptions();
+    // Leave State::_loadedFilename empty so Save As and session restore never target a .koa/.kla source.
     vchar64::Result<vchar64::ImageConversionOutput> conv_res = vchar64::convertIndexedToState(
         _indexedKoala,
         options,
-        _filepath);
+        QString());
 
     if (!conv_res.isOk()) {
         _output = { };
@@ -390,9 +391,9 @@ void ImportKoalaDialog::updateWidgets()
 
 void ImportKoalaDialog::updateSwatchDisplay()
 {
-    ApplySwatchColor(ui->widgetD021, _manualBgColors[0]);
-    ApplySwatchColor(ui->widgetD022, _manualBgColors[1]);
-    ApplySwatchColor(ui->widgetD023, _manualBgColors[2]);
+    ui->widgetD021->setColorIndex(static_cast<int>(_manualBgColors[0] & 0x0FU));
+    ui->widgetD022->setColorIndex(static_cast<int>(_manualBgColors[1] & 0x0FU));
+    ui->widgetD023->setColorIndex(static_cast<int>(_manualBgColors[2] & 0x0FU));
 }
 
 void ImportKoalaDialog::onBrowseClicked()

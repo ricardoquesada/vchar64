@@ -125,16 +125,6 @@ int BigCharWidget::getTileIndex() const noexcept
     return _tileIndex;
 }
 
-QSize BigCharWidget::getTileSize() const noexcept
-{
-    return _tileProperties.size;
-}
-
-State* BigCharWidget::getState() const noexcept
-{
-    return _state.data();
-}
-
 void BigCharWidget::setEditMode(EditMode mode)
 {
     const bool can_compose = (_state != nullptr) && _state->isArbitraryTileLayout();
@@ -175,7 +165,6 @@ void BigCharWidget::setActiveState(State* state)
     if (state != nullptr) {
         _tileProperties = state->getTileProperties();
         _tileIndex = state->getTileIndex();
-        _charIndex = state->getCharIndexFromTileIndex(_tileIndex);
         if (!state->isArbitraryTileLayout()) {
             _editMode = PIXEL_PAINT_MODE;
         }
@@ -188,7 +177,6 @@ void BigCharWidget::setActiveState(State* state)
         zoomToFit();
     } else {
         _tileIndex = 0;
-        _charIndex = 0;
         _editMode = PIXEL_PAINT_MODE;
     }
 
@@ -202,7 +190,6 @@ void BigCharWidget::onTileIndexUpdated(int tile_index)
     }
     if (_tileIndex != tile_index) {
         _tileIndex = tile_index;
-        _charIndex = _state->getCharIndexFromTileIndex(_tileIndex);
         _lastStampedSubCell = QPoint(-1, -1);
         _commandMergeable = false;
         update();
@@ -216,7 +203,6 @@ void BigCharWidget::onTilePropertiesUpdated()
     }
     _tileProperties = _state->getTileProperties();
     _tileIndex = _state->getTileIndex();
-    _charIndex = _state->getCharIndexFromTileIndex(_tileIndex);
     if (!_state->isArbitraryTileLayout()) {
         _editMode = PIXEL_PAINT_MODE;
     }
@@ -239,7 +225,6 @@ void BigCharWidget::onTileCompositionUpdated(int tile_index)
         return;
     }
     if (tile_index == -1 || tile_index == _tileIndex) {
-        _charIndex = _state->getCharIndexFromTileIndex(_tileIndex);
         update();
     }
 }

@@ -69,10 +69,6 @@ public:
 
     /** @brief Returns the tile index (`0 .. maxTiles() - 1`) currently magnified in this inspector. */
     [[nodiscard]] int getTileIndex() const noexcept;
-    /** @brief Returns the cached `[width x height]` character dimensions of a single tile. */
-    [[nodiscard]] QSize getTileSize() const noexcept;
-    /** @brief Returns the non-owning `State*` bound to this inspector (or `nullptr` when no document is open). */
-    [[nodiscard]] State* getState() const noexcept;
 
     /** @brief Switches between pixel painting and sub-char composition (`TILE_COMPOSE_MODE` requires Arbitrary layout). */
     void setEditMode(EditMode mode);
@@ -125,7 +121,6 @@ protected:
     void cyclePixel(int x, int y);
 
     int _tileIndex = 0;
-    int _charIndex = 0;
     EditMode _editMode = PIXEL_PAINT_MODE;
     QPoint _cursorPos { 0, 0 };
     QPoint _cursorSubCell { 0, 0 };

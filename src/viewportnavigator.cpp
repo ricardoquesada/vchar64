@@ -201,7 +201,9 @@ bool ViewportNavigator::handleMousePress(QMouseEvent* event)
     if (event->button() != Qt::MiddleButton || _target == nullptr) {
         return false;
     }
-    _panLastPos = event->position();
+    // Track global coordinates so scroll-area content shifting beneath the cursor
+    // during panning never feeds back into the delta calculation.
+    _panLastPos = event->globalPosition();
     if (!_cursorBeforePan.has_value()) {
         _cursorBeforePan = _target->cursor();
     }
@@ -212,12 +214,21 @@ bool ViewportNavigator::handleMousePress(QMouseEvent* event)
 
 bool ViewportNavigator::handleMouseMove(QMouseEvent* event)
 {
-    if (!_panLastPos.has_value() || (event->buttons() & Qt::MiddleButton) == 0) {
+    if (!_panLastPos.has_value()) {
         return false;
     }
-    const QPointF position = event->position();
-    const QPointF delta = position - *_panLastPos;
-    _panLastPos = position;
+    if ((event->buttons() & Qt::MiddleButton) == 0) {
+        // Recover cleanly if the middle-button release happened outside the window.
+        _panLastPos.reset();
+        if (_target != nullptr && _cursorBeforePan.has_value()) {
+            _target->setCursor(*_cursorBeforePan);
+        }
+        _cursorBeforePan.reset();
+        return false;
+    }
+    const QPointF global_pos = event->globalPosition();
+    const QPointF delta = global_pos - *_panLastPos;
+    _panLastPos = global_pos;
     if (!delta.isNull()) {
         emit panBy(delta);
     }

@@ -136,16 +136,6 @@ void TilePropertiesDialog::on_buttonBox_accepted()
     _state->setTileProperties(properties);
 }
 
-void TilePropertiesDialog::on_spinBoxSizeX_editingFinished()
-{
-    updateModeControls();
-}
-
-void TilePropertiesDialog::on_spinBoxSizeY_editingFinished()
-{
-    updateModeControls();
-}
-
 void TilePropertiesDialog::updateInterleavedMax()
 {
     const int tile_width = std::max(1, ui->spinBoxSizeX->value());

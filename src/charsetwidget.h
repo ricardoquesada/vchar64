@@ -30,6 +30,7 @@ limitations under the License.
 #include <QWidget>
 
 #include "core/charsetimagecache.h"
+#include "core/gridselection.h"
 #include "state.h"
 #include "zoomableview.h"
 
@@ -47,7 +48,6 @@ class CharsetWidget : public QWidget, public ZoomableView {
 public:
     explicit CharsetWidget(QWidget* parent = nullptr);
 
-    [[nodiscard]] bool hasSelection() const noexcept;
     /** @brief Populates `copyRange` (`CopyRange::CHARS`) for the active glyph or Shift-drag selection. */
     void getSelectionRange(State::CopyRange* copyRange) const;
     /** @brief Returns the linear character index (`0..activeCharCount() - 1`) at the top-left corner of the current selection. */
@@ -72,6 +72,8 @@ public slots:
     void onCharsetUpdated();
     /** @brief Invalidates the glyph cache: tile size/interleave changes remap per-char tile colors and modes. */
     void onTilePropertiesUpdated();
+    /** @brief Repaints when Arbitrary tile composition changes (updates `PER_TILE` glyph colors). */
+    void onTileCompositionUpdated(int tileIndex);
     void enableGrid(bool enabled);
 
 signals:
@@ -104,8 +106,7 @@ private:
     QPoint _cursorPos { 0, 0 };
     QPoint _dragStartPos { 0, 0 };
     int _dragCandidateChar = -1;
-    bool _selecting = false;
-    QSize _selectingSize { 1, 1 };
+    vchar64::GridSelection _selection;
     int _charIndex = -1;
     QSize _sizeHint { 0, 0 };
     qreal _zoomLevel = 2.0;

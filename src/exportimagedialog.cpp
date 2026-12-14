@@ -35,6 +35,7 @@ limitations under the License.
 #include <QRadioButton>
 #include <QStatusBar>
 #include <QString>
+#include <QStringList>
 #include <QWidget>
 
 #include "core/result.h"
@@ -42,6 +43,37 @@ limitations under the License.
 #include "mainwindow.h"
 #include "preferences.h"
 #include "state.h"
+
+namespace {
+
+constexpr qsizetype kMaxListedOverwriteFiles = 6;
+
+// Collects every concrete PNG path that `State::exportPNG()` will write for the active options.
+[[nodiscard]] QStringList CollectTargetPngPaths(
+    const State& state,
+    const QString& base_filename,
+    bool export_tileset,
+    bool export_map,
+    bool export_all_maps)
+{
+    QStringList targets;
+    if (export_tileset) {
+        targets.append(State::filenameFixSuffix(base_filename, State::EXPORT_FEATURE_CHARSET));
+    }
+    if (export_map) {
+        const int map_count = state.getMapCount();
+        if (!export_all_maps || map_count <= 1) {
+            targets.append(State::filenameFixSuffix(base_filename, State::EXPORT_FEATURE_MAP));
+        } else {
+            for (int map_idx = 0; map_idx < map_count; ++map_idx) {
+                targets.append(State::mapFilenameFixSuffix(base_filename, map_idx, map_count));
+            }
+        }
+    }
+    return targets;
+}
+
+} // namespace
 
 ExportImageDialog::ExportImageDialog(State* state, QWidget* parent)
     : QDialog(parent)
@@ -66,6 +98,9 @@ ExportImageDialog::ExportImageDialog(State* state, QWidget* parent)
     ui->editFilename->setText(initial_filename);
 
     ui->widget_mapExportScope->setVisible(_state->getMapCount() > 1);
+    connect(ui->editFilename, &QLineEdit::textChanged, this, [this](const QString&) {
+        updateButtons();
+    });
     connect(ui->checkBox_map, &QCheckBox::toggled, this, [this](bool) {
         updateButtons();
     });
@@ -99,15 +134,52 @@ void ExportImageDialog::on_pushBrowse_clicked()
 
 void ExportImageDialog::accept()
 {
-    const QString filename = ui->editFilename->text();
+    QString filename = ui->editFilename->text().trimmed();
+    if (filename.isEmpty() || QFileInfo(filename).isDir()) {
+        QMessageBox::warning(this, tr("Export Failed"), tr("Please enter a valid destination filename."));
+        return;
+    }
+    if (QFileInfo(filename).suffix().isEmpty()) {
+        filename += QStringLiteral(".png");
+    }
+
+    const bool export_tileset = ui->checkBox_tileset->isChecked();
+    const bool export_map = ui->checkBox_map->isChecked();
+    const bool export_all_maps = ui->radioButton_exportAllMaps->isChecked();
+
+    const QStringList target_paths = CollectTargetPngPaths(
+        *_state, filename, export_tileset, export_map, export_all_maps);
+    QStringList existing_names;
+    for (const QString& path : target_paths) {
+        if (QFileInfo::exists(path)) {
+            existing_names.append(QFileInfo(path).fileName());
+        }
+    }
+    if (!existing_names.isEmpty()) {
+        QStringList listed = existing_names.mid(0, kMaxListedOverwriteFiles);
+        if (existing_names.size() > kMaxListedOverwriteFiles) {
+            listed.append(tr("... and %1 more").arg(existing_names.size() - kMaxListedOverwriteFiles));
+        }
+        const QMessageBox::StandardButton choice = QMessageBox::question(
+            this,
+            tr("Overwrite Existing Files"),
+            tr("The following file(s) already exist and will be overwritten:\n\n%1\n\nContinue?")
+                .arg(listed.join(QLatin1Char('\n'))),
+            QMessageBox::Yes | QMessageBox::No,
+            QMessageBox::No);
+        if (choice != QMessageBox::Yes) {
+            return;
+        }
+    }
+
     auto* main_window = qobject_cast<MainWindow*>(parent());
 
     const vchar64::Result<void> result = _state->exportPNG(
         filename,
-        ui->checkBox_tileset->isChecked(),
-        ui->checkBox_map->isChecked(),
+        export_tileset,
+        export_map,
         true,
-        ui->radioButton_exportAllMaps->isChecked());
+        export_all_maps);
 
     if (!result.isOk()) {
         // Keep the dialog open so the user can fix the target path or options and retry.
@@ -129,6 +201,7 @@ void ExportImageDialog::updateButtons()
 {
     const bool map_checked = ui->checkBox_map->isChecked();
     const bool tileset_checked = ui->checkBox_tileset->isChecked();
+    const bool has_filename = !ui->editFilename->text().trimmed().isEmpty();
     ui->widget_mapExportScope->setEnabled(map_checked);
-    ui->buttonBox->button(QDialogButtonBox::Save)->setEnabled(map_checked || tileset_checked);
+    ui->buttonBox->button(QDialogButtonBox::Save)->setEnabled(has_filename && (map_checked || tileset_checked));
 }

@@ -25,6 +25,8 @@ limitations under the License.
 #pragma once
 
 #include <array>
+#include <cstdint>
+#include <functional>
 
 #include <QDialog>
 
@@ -41,6 +43,13 @@ class SelectColorDialog : public QDialog {
     Q_OBJECT
 
 public:
+    /** @brief Outcome of `pickLiveColor()` describing whether OK was pressed and whether preview ran. */
+    struct LivePickResult {
+        bool accepted = false;
+        uint8_t color = 0U;
+        bool previewChanged = false;
+    };
+
     explicit SelectColorDialog(QWidget* parent = nullptr);
     ~SelectColorDialog() override;
 
@@ -49,6 +58,18 @@ public:
 
     /** @brief Returns the currently highlighted C64 color index (`0..15`, or `-1` if unset). */
     [[nodiscard]] int getSelectedColor() const noexcept;
+
+    /**
+     * @brief Runs a modal color picker with deduplicated live preview callbacks.
+     *
+     * Masks selections to `0..7` when `maskToTextMulticolor` is `true` (or `0..15` otherwise)
+     * and invokes `onPreview(color)` only when the effective masked color actually changes.
+     */
+    [[nodiscard]] static LivePickResult pickLiveColor(
+        QWidget* parent,
+        uint8_t initialColor,
+        bool maskToTextMulticolor,
+        const std::function<void(uint8_t)>& onPreview);
 
 signals:
     void colorSelected(int colorIndex);

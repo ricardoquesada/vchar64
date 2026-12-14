@@ -46,11 +46,6 @@ void ColorRectWidget::setPen(int pen)
     }
 }
 
-int ColorRectWidget::getPen() const noexcept
-{
-    return _pen;
-}
-
 void ColorRectWidget::setColorIndex(int color_index)
 {
     Q_ASSERT(color_index >= 0 && color_index < 16 && "Invalid color");
@@ -64,11 +59,6 @@ void ColorRectWidget::setColorIndex(int color_index)
         _mode = SHOW_COLORINDEX_MODE;
         update();
     }
-}
-
-int ColorRectWidget::getColorIndex() const noexcept
-{
-    return _colorIndex;
 }
 
 void ColorRectWidget::setSelected(bool selected)
