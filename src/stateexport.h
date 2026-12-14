@@ -97,23 +97,25 @@ public:
         size_t wordCount,
         uint16_t address);
 
-    /** @brief Atomically writes `buffer` as 16-byte-per-line `.byte $xx,...` 6502 assembly under sanitized `label`. */
+    /** @brief Atomically writes `buffer` as 16-byte-per-line 6502 assembly under sanitized `label` using `dialect`. */
     [[nodiscard]] static vchar64::Result<qint64> saveAsm(
         const QString& filename,
         const uint8_t* buffer,
         size_t bufferSize,
-        const QString& label);
+        const QString& label,
+        vchar64::AsmDialect dialect = vchar64::AsmDialect::kDefault);
 
-    /** @brief Atomically writes `wordCount` 16-bit words as 8-word-per-line `.word $xxxx,...` 6502 assembly. */
+    /** @brief Atomically writes `wordCount` 16-bit words as 8-word-per-line 6502 assembly using `dialect`. */
     [[nodiscard]] static vchar64::Result<qint64> saveAsm16(
         const QString& filename,
         const uint16_t* buffer,
         size_t wordCount,
-        const QString& label);
+        const QString& label,
+        vchar64::AsmDialect dialect = vchar64::AsmDialect::kDefault);
 
     /**
      * @brief Atomically writes an 8-bit tile composition table as 6502 assembly with sanitized
-     *        `; Tile N: Name` inline comments for tiles that have non-empty names.
+     *        inline comments for tiles that have non-empty names.
      */
     [[nodiscard]] static vchar64::Result<qint64> saveTilesAsm(
         const QString& filename,
@@ -121,11 +123,12 @@ public:
         size_t bufferSize,
         size_t tileArea,
         const std::vector<QString>& tileNames,
-        const QString& label);
+        const QString& label,
+        vchar64::AsmDialect dialect = vchar64::AsmDialect::kDefault);
 
     /**
      * @brief Atomically writes a 16-bit tile composition table as 6502 assembly with sanitized
-     *        `; Tile N: Name` inline comments for tiles that have non-empty names.
+     *        inline comments for tiles that have non-empty names.
      */
     [[nodiscard]] static vchar64::Result<qint64> saveTilesAsm16(
         const QString& filename,
@@ -133,7 +136,8 @@ public:
         size_t wordCount,
         size_t tileArea,
         const std::vector<QString>& tileNames,
-        const QString& label);
+        const QString& label,
+        vchar64::AsmDialect dialect = vchar64::AsmDialect::kDefault);
 
     /**
      * @brief Normalizes `rawName` into a valid ISO C17 / 6502 identifier (`[A-Za-z_][A-Za-z0-9_]*`).
@@ -190,7 +194,8 @@ public:
         const uint8_t* buffer,
         size_t bufferSize,
         const vchar64::MaterialPalette& materialPalette,
-        const QString& label);
+        const QString& label,
+        vchar64::AsmDialect dialect = vchar64::AsmDialect::kDefault);
 
     /**
      * @brief Atomically writes 4-bit character materials as ISO C17, prepending
@@ -255,9 +260,71 @@ public:
         int tileWidthChars,
         int tileHeightChars);
 
+    /** @brief Atomically writes a map's 8-bit entity & trigger zone table as RAW bytes. */
+    [[nodiscard]] static vchar64::Result<qint64> saveEntitiesRaw(
+        const QString& filename,
+        const vchar64::MapEntityLayer& layer,
+        const std::vector<vchar64::EntityType>& types,
+        const QSize& mapSize,
+        const QSize& roomSize,
+        vchar64::EntitySortOrder sortOrder);
+
+    /** @brief Atomically writes a map's 8-bit entity & trigger zone table as a C64 PRG with 2-byte LE load address. */
+    [[nodiscard]] static vchar64::Result<qint64> saveEntitiesPRG(
+        const QString& filename,
+        const vchar64::MapEntityLayer& layer,
+        const std::vector<vchar64::EntityType>& types,
+        const QSize& mapSize,
+        const QSize& roomSize,
+        vchar64::EntitySortOrder sortOrder,
+        uint16_t address);
+
+    /** @brief Atomically writes a map's 8-bit entity & trigger zone table as 6502 ASM (`ENT_<NAME>` constants + `$ff` sentinel). */
+    [[nodiscard]] static vchar64::Result<qint64> saveEntitiesAsm(
+        const QString& filename,
+        const vchar64::MapEntityLayer& layer,
+        const std::vector<vchar64::EntityType>& types,
+        const QSize& mapSize,
+        const QSize& roomSize,
+        vchar64::EntitySortOrder sortOrder,
+        const QString& label,
+        vchar64::AsmDialect dialect = vchar64::AsmDialect::kDefault);
+
+    /** @brief Atomically writes a map's 8-bit entity & trigger zone table as strict ISO C17 (`#define ENT_<NAME>` + structs). */
+    [[nodiscard]] static vchar64::Result<qint64> saveEntitiesC(
+        const QString& filename,
+        const vchar64::MapEntityLayer& layer,
+        const std::vector<vchar64::EntityType>& types,
+        const QSize& mapSize,
+        const QSize& roomSize,
+        vchar64::EntitySortOrder sortOrder,
+        const QString& label);
+
+    /** @brief Atomically exports a structured JSON representation of the entire `state` for external build scripts. */
+    [[nodiscard]] static vchar64::Result<qint64> saveJson(
+        const State& state,
+        const QString& filename);
+
+    /** @brief Atomically exports the active 40x25 C64 screen as a 10,003-byte Koala Painter multicolor `.koa` PRG. */
+    [[nodiscard]] static vchar64::Result<qint64> saveKoala(
+        const State& state,
+        const QString& filename,
+        uint16_t loadAddress = 0x6000U);
+
+    /** @brief Atomically exports the active 40x25 C64 screen as OCP Art Studio Hi-Res `.art` (9,009 B) or Advanced `.ocp` (10,018 B). */
+    [[nodiscard]] static vchar64::Result<qint64> saveArtStudio(
+        const State& state,
+        const QString& filename,
+        bool multicolor);
+
+    /** @brief Atomically exports `state` as a CharPad Pro CTM v9 (`.ctm`) project file. */
+    [[nodiscard]] static vchar64::Result<qint64> saveCTM9(
+        const State& state,
+        const QString& filename);
+
     /**
      * @brief Orchestrates multi-section export of `state` (`CHARSET`, `MAP`, `COLORS`,
-     *        `CHAR_COLORS`, `TILES`, `SCREEN_COLORS`, `CHAR_MATERIALS`, `TILE_TAGS`, `KERNING`)
+     *        `CHAR_COLORS`, `TILES`, `SCREEN_COLORS`, `CHAR_MATERIALS`, `TILE_TAGS`, `KERNING`, `ENTITIES`)
      *        in `format` (`RAW`, `PRG`, `ASM`, or `C`) and updates `state`'s saved export settings.
      */
     [[nodiscard]] static vchar64::Result<void> exportProjectAssets(

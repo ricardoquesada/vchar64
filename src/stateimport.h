@@ -62,6 +62,27 @@ struct KoalaBitmapData {
 };
 
 /**
+ * @brief Decoded OCP Art Studio (`.art` Hi-Res, 9,002/9,009 B) or Advanced Art Studio
+ *        (`.ocp` Multicolor, 10,018 B) C64 bitmap image payload.
+ */
+struct ArtStudioImageData {
+    static constexpr size_t kBitmapSize = 8000;
+    static constexpr size_t kScreenRamSize = 1000;
+    static constexpr size_t kColorRamSize = 1000;
+    static constexpr qint64 kHiResMinSize = 2 + 8000 + 1000; // 9,002 bytes
+    static constexpr qint64 kHiResFullSize = 2 + 8000 + 1000 + 7; // 9,009 bytes (includes border/bg trailer)
+    static constexpr qint64 kAdvancedMcSize = 2 + 8000 + 1000 + 16 + 1000; // 10,018 bytes
+
+    bool multicolor = false;
+    uint16_t loadAddress = 0x2000U;
+    std::array<uint8_t, kBitmapSize> bitmap { };
+    std::array<uint8_t, kScreenRamSize> screenRam { };
+    std::array<uint8_t, kColorRamSize> colorRam { };
+    uint8_t borderColor = 0U;
+    uint8_t backgroundColor = 0U;
+};
+
+/**
  * @brief Headless, bounds-checked binary importers for VChar64, CharPad CTM,
  *        PRG/64C, Raw charsets, Koala Painter bitmaps, and VICE snapshots.
  *
@@ -144,6 +165,14 @@ public:
     /** @brief Parses and validates a `10,002`-byte or `10,003`-byte Koala Painter multicolor bitmap. */
     [[nodiscard]] static vchar64::Result<KoalaBitmapData> loadKoala(QIODevice& device);
     [[nodiscard]] static vchar64::Result<KoalaBitmapData> loadKoala(const QString& filename);
+
+    /** @brief Parses and validates an OCP Art Studio (`.art`, 9,002/9,009 B) or Advanced Art Studio (`.ocp`, 10,018 B) bitmap. */
+    [[nodiscard]] static vchar64::Result<ArtStudioImageData> loadArtStudio(QIODevice& device);
+    [[nodiscard]] static vchar64::Result<ArtStudioImageData> loadArtStudio(const QString& filename);
+    /** @brief Loads a decoded `ArtStudioImageData` directly into `state` as a 40x25 Bitmap Hi-Res or Bitmap Multicolor project. */
+    [[nodiscard]] static vchar64::Result<vchar64::ImportReport> importArtStudioIntoState(
+        State& state,
+        const ArtStudioImageData& image);
 
     /**
      * @brief Extracts 64 KiB C64 RAM, VIC-II bank/charset/screen pointers, Color RAM, and VIC registers from a VICE `.vsf` snapshot.
@@ -261,6 +290,8 @@ public:
 
     /** @brief Bitmask flag in `VChar64V5ExtHeader::reserved[4]` indicating trailing v6 FourCC metadata chunks. */
     static constexpr uint8_t kV6FlagHasMetadataChunks = 0x01U;
+    /** @brief Bitmask flag in `VChar64V5ExtHeader::reserved[4]` indicating per-map `(width, height)` size table precedes map buffers. */
+    static constexpr uint8_t kV6FlagVariableMapSizes = 0x02U;
 
     /** @brief Packed 37-byte top-level VICE `.vsf` file header. */
     struct VICESnapshotHeader {

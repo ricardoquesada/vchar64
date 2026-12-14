@@ -962,6 +962,99 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
     return true;
 }
 
+[[nodiscard]] bool ParseMapColorOverridesChunk(
+    const QByteArray& payload,
+    size_t map_count,
+    std::vector<State::MapColorOverride>* out_overrides)
+{
+    if (out_overrides == nullptr || payload.size() < 3) {
+        return false;
+    }
+    const uchar* const data = reinterpret_cast<const uchar*>(payload.constData());
+    if (data[0] != 1U) {
+        return false;
+    }
+    const quint16 count = qFromLittleEndian<quint16>(data + 1);
+    const qsizetype expected_size = 3 + static_cast<qsizetype>(count) * 6;
+    if (count > State::kMaxMaps || payload.size() != expected_size) {
+        return false;
+    }
+
+    std::vector<State::MapColorOverride> parsed(map_count);
+    for (quint16 i = 0U; i < count; ++i) {
+        const qsizetype base = 3 + static_cast<qsizetype>(i) * 6;
+        if (data[base] > 1U) {
+            return false;
+        }
+        if (static_cast<size_t>(i) < parsed.size()) {
+            State::MapColorOverride ov;
+            ov.enabled = (data[base] == 1U);
+            for (int p = 0; p < State::PEN_MAX; ++p) {
+                ov.penColors[static_cast<size_t>(p)] = static_cast<uint8_t>(data[base + 1 + p] & 0x0FU);
+            }
+            parsed[static_cast<size_t>(i)] = ov;
+        }
+    }
+    *out_overrides = std::move(parsed);
+    return true;
+}
+
+[[nodiscard]] bool ParseFlexiGridChunk(
+    const QByteArray& payload,
+    State::FlexiGridConfig* out_config)
+{
+    if (out_config == nullptr || payload.size() != 7) {
+        return false;
+    }
+    const uchar* const data = reinterpret_cast<const uchar*>(payload.constData());
+    if (data[0] != 1U || data[1] > 1U || data[6] > 1U) {
+        return false;
+    }
+    const int room_w = static_cast<int>(qFromLittleEndian<quint16>(data + 2));
+    const int room_h = static_cast<int>(qFromLittleEndian<quint16>(data + 4));
+    if (room_w < 1 || room_w > State::kMaxMapDim || room_h < 1 || room_h > State::kMaxMapDim) {
+        return false;
+    }
+    out_config->enabled = (data[1] == 1U);
+    out_config->roomSize = QSize(room_w, room_h);
+    out_config->showRoomIndices = (data[6] == 1U);
+    return true;
+}
+
+struct ParsedExtendedExportOptionsChunk {
+    uint16_t features_high_mask = 0U;
+    uint16_t entities_address = 0x5C00U;
+    vchar64::AsmDialect asm_dialect = vchar64::AsmDialect::kDefault;
+    vchar64::MapExportOrder map_export_order = vchar64::MapExportOrder::kRowMajor;
+    bool rle_compress_map = false;
+    bool bundle_single_file = false;
+    vchar64::EntitySortOrder entity_sort_order = vchar64::EntitySortOrder::kNone;
+};
+
+[[nodiscard]] bool ParseExtendedExportOptionsChunk(
+    const QByteArray& payload,
+    ParsedExtendedExportOptionsChunk* out_opts)
+{
+    if (out_opts == nullptr || payload.size() != 9) {
+        return false;
+    }
+    const uchar* const data = reinterpret_cast<const uchar*>(payload.constData());
+    if (data[0] != 1U
+        || data[5] > static_cast<uint8_t>(vchar64::AsmDialect::kDasm)
+        || data[6] > static_cast<uint8_t>(vchar64::MapExportOrder::kRoomSliced)
+        || data[8] > static_cast<uint8_t>(vchar64::EntitySortOrder::kByRoom)) {
+        return false;
+    }
+    out_opts->features_high_mask = qFromLittleEndian<quint16>(data + 1);
+    out_opts->entities_address = qFromLittleEndian<quint16>(data + 3);
+    out_opts->asm_dialect = static_cast<vchar64::AsmDialect>(data[5]);
+    out_opts->map_export_order = static_cast<vchar64::MapExportOrder>(data[6]);
+    out_opts->rle_compress_map = (data[7] & 0x01U) != 0U;
+    out_opts->bundle_single_file = (data[7] & 0x02U) != 0U;
+    out_opts->entity_sort_order = static_cast<vchar64::EntitySortOrder>(data[8]);
+    return true;
+}
+
 } // namespace
 
 vchar64::Result<vchar64::ImportReport> StateImport::loadRaw(State& state, QIODevice& device)
@@ -1223,6 +1316,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
     uint8_t v6_tile_table_cell_width = 1U;
     bool v6_has_screen_colors = false;
     bool v6_has_metadata_chunks = false;
+    bool v6_variable_map_sizes = false;
     uint16_t v6_address_screen_colors = 0x4C00U;
     int v5_num_tiles = std::max(1, effective_chars / (tile_width * tile_height));
     int v5_colors_count = State::kLegacyTileColorsCount;
@@ -1334,6 +1428,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
             v6_has_screen_colors = (ext_header.reserved[1] == 1U);
             v6_address_screen_colors = qFromLittleEndian<quint16>(&ext_header.reserved[2]);
             v6_has_metadata_chunks = (ext_header.reserved[4] & kV6FlagHasMetadataChunks) != 0U;
+            v6_variable_map_sizes = (ext_header.reserved[4] & kV6FlagVariableMapSizes) != 0U;
         }
     }
 
@@ -1356,6 +1451,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
     State::TileColorsBuffer staged_colors = State::makeDefaultTileColorsBuffer(color_buffer_capacity);
     State::TileScreenColorsBuffer staged_tile_screen_colors = State::makeDefaultTileScreenColorsBuffer(color_buffer_capacity);
     QSize staged_map_size(40, 25);
+    std::vector<QSize> staged_map_sizes;
     std::vector<State::MapBuffer> staged_maps;
     std::vector<State::ColorMapBuffer> staged_color_maps;
     std::vector<State::ScreenColorMapBuffer> staged_screen_color_maps;
@@ -1491,16 +1587,48 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
         }
 
         staged_map_size = QSize(map_width, map_height);
+        staged_map_sizes.assign(static_cast<size_t>(num_maps), staged_map_size);
+        if (v6_variable_map_sizes) {
+            uint64_t variable_total_cells = 0ULL;
+            for (uint8_t map_idx = 0U; map_idx < num_maps; ++map_idx) {
+                std::array<uint8_t, 4> dims_raw { };
+                if (!ReadExactBytes(device, dims_raw.data(), 4)) {
+                    return vchar64::Result<vchar64::ImportReport>::err(
+                        vchar64::ErrorCode::FileReadFailed,
+                        QStringLiteral("Truncated VChar64 v6 per-map dimension table"));
+                }
+                bytes_consumed += 4;
+                const int w = static_cast<int>(qFromLittleEndian<quint16>(dims_raw.data()));
+                const int h = static_cast<int>(qFromLittleEndian<quint16>(dims_raw.data() + 2));
+                if (w < 1 || w > State::kMaxMapDim || h < 1 || h > State::kMaxMapDim) {
+                    return vchar64::Result<vchar64::ImportReport>::err(
+                        vchar64::ErrorCode::InvalidDimensions,
+                        QStringLiteral("Invalid VChar64 v6 per-map dimensions %1x%2").arg(w).arg(h));
+                }
+                const uint64_t cells = static_cast<uint64_t>(w) * static_cast<uint64_t>(h);
+                variable_total_cells += cells;
+                if (cells > static_cast<uint64_t>(State::kMaxMapCells)
+                    || variable_total_cells > static_cast<uint64_t>(State::kMaxTotalMapCells)) {
+                    return vchar64::Result<vchar64::ImportReport>::err(
+                        vchar64::ErrorCode::InvalidDimensions,
+                        QStringLiteral("VChar64 v6 variable map cell count exceeds maximum"));
+                }
+                staged_map_sizes[static_cast<size_t>(map_idx)] = QSize(w, h);
+            }
+            staged_map_size = staged_map_sizes[0];
+        }
+
         staged_maps.clear();
         staged_maps.reserve(static_cast<size_t>(num_maps));
-        const size_t per_map_cells = static_cast<size_t>(map_cell_count);
-        const qint64 per_map_qint64 = static_cast<qint64>(map_cell_count);
         const bool is_16bit_map = (header.version >= 5U && v5_map_cell_width == 2U);
         const bool clamp_to_num_tiles = (header.version >= 5U)
             && (staged_layout_mode == State::TILE_LAYOUT_ARBITRARY || is_v6);
         size_t clamped_map_cells = 0U;
 
         for (uint8_t map_idx = 0U; map_idx < num_maps; ++map_idx) {
+            const QSize cur_size = staged_map_sizes[static_cast<size_t>(map_idx)];
+            const size_t per_map_cells = static_cast<size_t>(cur_size.width()) * static_cast<size_t>(cur_size.height());
+            const qint64 per_map_qint64 = static_cast<qint64>(per_map_cells);
             if (is_16bit_map) {
                 State::MapBuffer decoded_map(per_map_cells, uint16_t { 0U });
                 const qint64 per_map_le_bytes = static_cast<qint64>(per_map_cells * sizeof(uint16_t));
@@ -1549,6 +1677,9 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
         if (header.version >= 5U) {
             staged_color_maps.reserve(static_cast<size_t>(num_maps));
             for (uint8_t map_idx = 0U; map_idx < num_maps; ++map_idx) {
+                const QSize cur_size = staged_map_sizes[static_cast<size_t>(map_idx)];
+                const size_t per_map_cells = static_cast<size_t>(cur_size.width()) * static_cast<size_t>(cur_size.height());
+                const qint64 per_map_qint64 = static_cast<qint64>(per_map_cells);
                 State::ColorMapBuffer color_map_buf(per_map_cells, 0U);
                 if (!ReadExactBytes(device, color_map_buf.data(), per_map_qint64)) {
                     return vchar64::Result<vchar64::ImportReport>::err(
@@ -1576,6 +1707,9 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
 
             staged_screen_color_maps.reserve(static_cast<size_t>(num_maps));
             for (uint8_t map_idx = 0U; map_idx < num_maps; ++map_idx) {
+                const QSize cur_size = staged_map_sizes[static_cast<size_t>(map_idx)];
+                const size_t per_map_cells = static_cast<size_t>(cur_size.width()) * static_cast<size_t>(cur_size.height());
+                const qint64 per_map_qint64 = static_cast<qint64>(per_map_cells);
                 State::ScreenColorMapBuffer screen_map_buf(per_map_cells, State::kDefaultScreenColor);
                 if (!ReadExactBytes(device, screen_map_buf.data(), per_map_qint64)) {
                     return vchar64::Result<vchar64::ImportReport>::err(
@@ -1603,6 +1737,15 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
     vchar64::MaterialPalette staged_material_palette;
     bool has_staged_terrain_sets_chunk = false;
     std::vector<vchar64::TerrainSet> staged_terrain_sets;
+    bool has_staged_entities_chunk = false;
+    std::vector<vchar64::EntityType> staged_entity_types;
+    std::vector<vchar64::MapEntityLayer> staged_entity_layers;
+    bool has_staged_map_color_overrides_chunk = false;
+    std::vector<State::MapColorOverride> staged_map_color_overrides;
+    bool has_staged_flexi_grid_chunk = false;
+    State::FlexiGridConfig staged_flexi_grid;
+    bool has_staged_xopt_chunk = false;
+    ParsedExtendedExportOptionsChunk staged_xopt;
     if (v6_has_metadata_chunks) {
         while (!device.atEnd()) {
             std::array<char, 8> chunk_header { };
@@ -1709,6 +1852,41 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                         QStringLiteral("Malformed VChar64 v6 TRRN metadata chunk"));
                 }
                 has_staged_terrain_sets_chunk = true;
+            } else if (std::memcmp(chunk_header.data(), "ENTY", 4) == 0) {
+                if (!vchar64::DeserializeEntityLayerChunk(
+                        chunk_payload,
+                        static_cast<size_t>(num_maps),
+                        &staged_entity_types,
+                        &staged_entity_layers)) {
+                    return vchar64::Result<vchar64::ImportReport>::err(
+                        vchar64::ErrorCode::FileReadFailed,
+                        QStringLiteral("Malformed VChar64 v6 ENTY metadata chunk"));
+                }
+                has_staged_entities_chunk = true;
+            } else if (std::memcmp(chunk_header.data(), "MCOL", 4) == 0) {
+                if (!ParseMapColorOverridesChunk(
+                        chunk_payload,
+                        static_cast<size_t>(num_maps),
+                        &staged_map_color_overrides)) {
+                    return vchar64::Result<vchar64::ImportReport>::err(
+                        vchar64::ErrorCode::FileReadFailed,
+                        QStringLiteral("Malformed VChar64 v6 MCOL metadata chunk"));
+                }
+                has_staged_map_color_overrides_chunk = true;
+            } else if (std::memcmp(chunk_header.data(), "FGRD", 4) == 0) {
+                if (!ParseFlexiGridChunk(chunk_payload, &staged_flexi_grid)) {
+                    return vchar64::Result<vchar64::ImportReport>::err(
+                        vchar64::ErrorCode::FileReadFailed,
+                        QStringLiteral("Malformed VChar64 v6 FGRD metadata chunk"));
+                }
+                has_staged_flexi_grid_chunk = true;
+            } else if (std::memcmp(chunk_header.data(), "XOPT", 4) == 0) {
+                if (!ParseExtendedExportOptionsChunk(chunk_payload, &staged_xopt)) {
+                    return vchar64::Result<vchar64::ImportReport>::err(
+                        vchar64::ErrorCode::FileReadFailed,
+                        QStringLiteral("Malformed VChar64 v6 XOPT metadata chunk"));
+                }
+                has_staged_xopt_chunk = true;
             } else {
                 report.warnings.append(
                     QStringLiteral("Skipped unrecognized VChar64 v6 metadata chunk."));
@@ -1780,21 +1958,44 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                 staged_export_props.features | State::EXPORT_FEATURE_TILE_TAGS);
         }
     }
+    if (has_staged_xopt_chunk) {
+        staged_export_props.features = static_cast<uint16_t>(
+            staged_export_props.features | (staged_xopt.features_high_mask & State::EXPORT_FEATURE_ENTITIES));
+        staged_export_props.entitiesAddress = staged_xopt.entities_address;
+        staged_export_props.asmDialect = staged_xopt.asm_dialect;
+        staged_export_props.mapExportOrder = staged_xopt.map_export_order;
+        staged_export_props.rleCompressMap = staged_xopt.rle_compress_map;
+        staged_export_props.bundleSingleFile = staged_xopt.bundle_single_file;
+        staged_export_props.entitySortOrder = staged_xopt.entity_sort_order;
+    }
 
     const State::TileProperties tile_props = (header.version >= 5U && staged_layout_mode == State::TILE_LAYOUT_ARBITRARY)
         ? State::TileProperties { QSize(tile_width, tile_height), 1, State::TILE_LAYOUT_ARBITRARY, v5_num_tiles }
         : State::TileProperties { QSize(tile_width, tile_height), interleaved, State::TILE_LAYOUT_FORMULA, 0 };
-    if (!state.assignImportedBuffers(
-            staged_charset,
-            staged_colors,
-            staged_map_size,
-            std::move(staged_maps),
-            std::move(staged_color_maps),
-            tile_props,
-            std::move(staged_tile_table),
-            target_mode,
-            std::move(staged_tile_screen_colors),
-            std::move(staged_screen_color_maps))) {
+    const bool assigned = v6_variable_map_sizes
+        ? state.assignImportedBuffersVariableMaps(
+              staged_charset,
+              staged_colors,
+              std::move(staged_map_sizes),
+              std::move(staged_maps),
+              std::move(staged_color_maps),
+              tile_props,
+              std::move(staged_tile_table),
+              target_mode,
+              std::move(staged_tile_screen_colors),
+              std::move(staged_screen_color_maps))
+        : state.assignImportedBuffers(
+              staged_charset,
+              staged_colors,
+              staged_map_size,
+              std::move(staged_maps),
+              std::move(staged_color_maps),
+              tile_props,
+              std::move(staged_tile_table),
+              target_mode,
+              std::move(staged_tile_screen_colors),
+              std::move(staged_screen_color_maps));
+    if (!assigned) {
         return vchar64::Result<vchar64::ImportReport>::err(
             vchar64::ErrorCode::InvalidDimensions,
             QStringLiteral("Failed to commit VChar64 buffers into State"));
@@ -1850,6 +2051,17 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
     }
     if (has_staged_terrain_sets_chunk) {
         state.setTerrainSetsDirect(staged_terrain_sets);
+    }
+    if (has_staged_map_color_overrides_chunk) {
+        for (size_t i = 0U; i < staged_map_color_overrides.size(); ++i) {
+            state.setMapColorOverrideDirect(static_cast<int>(i), staged_map_color_overrides[i]);
+        }
+    }
+    if (has_staged_flexi_grid_chunk) {
+        state.setFlexiGridDirect(staged_flexi_grid);
+    }
+    if (has_staged_entities_chunk) {
+        state.setEntityDataDirect(std::move(staged_entity_types), std::move(staged_entity_layers));
     }
 
     report.bytesRead = bytes_consumed;
@@ -3174,7 +3386,128 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM9(State& state, QIODe
         state.setTileNamesDirect(staged_tile_names);
     }
     state.setKeyboardMappingDirect(State::KEYBOARD_MAPPING_C64);
+    const int fg_w = static_cast<int>(qFromLittleEndian<quint16>(header.flexi_grid_width));
+    const int fg_h = static_cast<int>(qFromLittleEndian<quint16>(header.flexi_grid_height));
+    if (fg_w >= 1 && fg_w <= State::kMaxMapDim && fg_h >= 1 && fg_h <= State::kMaxMapDim) {
+        State::FlexiGridConfig fg_cfg;
+        fg_cfg.enabled = (header.flexi_grid_config & 0x80U) != 0U;
+        fg_cfg.roomSize = QSize(fg_w, fg_h);
+        fg_cfg.showRoomIndices = true;
+        state.setFlexiGridDirect(fg_cfg);
+    }
 
     report.bytesRead = bytes_consumed;
+    return vchar64::Result<vchar64::ImportReport>::ok(std::move(report));
+}
+
+vchar64::Result<ArtStudioImageData> StateImport::loadArtStudio(QIODevice& device)
+{
+    if (!EnsureOpenReadOnly(device)) {
+        return vchar64::Result<ArtStudioImageData>::err(
+            vchar64::ErrorCode::FileOpenFailed,
+            QStringLiteral("Failed to open OCP Art Studio device for reading"));
+    }
+
+    const QByteArray raw = device.read(ArtStudioImageData::kAdvancedMcSize + 1);
+    const qint64 len = raw.size();
+    if (len != ArtStudioImageData::kHiResMinSize
+        && len != ArtStudioImageData::kHiResFullSize
+        && len != ArtStudioImageData::kAdvancedMcSize) {
+        return vchar64::Result<ArtStudioImageData>::err(
+            vchar64::ErrorCode::FileTooSmall,
+            QStringLiteral("Invalid OCP Art Studio file size (%1 bytes; expected 9002, 9009, or 10018)").arg(len));
+    }
+
+    const uchar* const bytes = reinterpret_cast<const uchar*>(raw.constData());
+    ArtStudioImageData out;
+    out.loadAddress = qFromLittleEndian<quint16>(bytes);
+    std::copy_n(bytes + 2, ArtStudioImageData::kBitmapSize, out.bitmap.data());
+    std::copy_n(bytes + 2 + ArtStudioImageData::kBitmapSize, ArtStudioImageData::kScreenRamSize, out.screenRam.data());
+
+    if (len == ArtStudioImageData::kAdvancedMcSize) {
+        out.multicolor = true;
+        out.borderColor = static_cast<uint8_t>(bytes[2 + 8000 + 1000] & 0x0FU);
+        out.backgroundColor = static_cast<uint8_t>(bytes[2 + 8000 + 1000 + 1] & 0x0FU);
+        std::copy_n(bytes + 2 + 8000 + 1000 + 16, ArtStudioImageData::kColorRamSize, out.colorRam.data());
+        for (uint8_t& c : out.colorRam) {
+            c &= 0x0FU;
+        }
+    } else {
+        out.multicolor = false;
+        if (len == ArtStudioImageData::kHiResFullSize) {
+            out.borderColor = static_cast<uint8_t>(bytes[2 + 8000 + 1000] & 0x0FU);
+            out.backgroundColor = static_cast<uint8_t>(bytes[2 + 8000 + 1000 + 1] & 0x0FU);
+        }
+    }
+
+    return vchar64::Result<ArtStudioImageData>::ok(std::move(out));
+}
+
+vchar64::Result<ArtStudioImageData> StateImport::loadArtStudio(const QString& filename)
+{
+    return OpenAndParseFile<ArtStudioImageData>(filename, [](QFile& file) {
+        return loadArtStudio(file);
+    });
+}
+
+vchar64::Result<vchar64::ImportReport> StateImport::importArtStudioIntoState(
+    State& state,
+    const ArtStudioImageData& image)
+{
+    constexpr int kScreenCells = 1000;
+    State::CharsetBuffer charset(static_cast<size_t>(kScreenCells) * 8U, 0U);
+    std::copy_n(image.bitmap.data(), ArtStudioImageData::kBitmapSize, charset.data());
+
+    State::TileColorsBuffer tile_colors(static_cast<size_t>(kScreenCells), State::TILE_COLORS_DEFAULT);
+    State::TileScreenColorsBuffer tile_screen_colors(static_cast<size_t>(kScreenCells), State::kDefaultScreenColor);
+    for (int i = 0; i < kScreenCells; ++i) {
+        tile_screen_colors[static_cast<size_t>(i)] = image.screenRam[static_cast<size_t>(i)];
+        tile_colors[static_cast<size_t>(i)] = image.multicolor
+            ? static_cast<uint8_t>(image.colorRam[static_cast<size_t>(i)] & 0x0FU)
+            : static_cast<uint8_t>((image.screenRam[static_cast<size_t>(i)] >> 4U) & 0x0FU);
+    }
+
+    State::MapBuffer map_cells(static_cast<size_t>(kScreenCells), 0U);
+    State::ColorMapBuffer color_cells(static_cast<size_t>(kScreenCells), 0U);
+    State::ScreenColorMapBuffer screen_cells(static_cast<size_t>(kScreenCells), 0U);
+    std::vector<uint16_t> tile_table(static_cast<size_t>(kScreenCells), 0U);
+    for (int i = 0; i < kScreenCells; ++i) {
+        map_cells[static_cast<size_t>(i)] = static_cast<uint16_t>(i);
+        tile_table[static_cast<size_t>(i)] = static_cast<uint16_t>(i);
+        color_cells[static_cast<size_t>(i)] = tile_colors[static_cast<size_t>(i)];
+        screen_cells[static_cast<size_t>(i)] = image.screenRam[static_cast<size_t>(i)];
+    }
+
+    const State::CharacterMode target_mode = image.multicolor
+        ? State::CHARACTER_MODE_BITMAP_MULTICOLOR
+        : State::CHARACTER_MODE_BITMAP_HIRES;
+    const State::TileProperties tile_props {
+        QSize(1, 1),
+        1,
+        State::TILE_LAYOUT_ARBITRARY,
+        kScreenCells
+    };
+    if (!state.assignImportedBuffers(
+            charset,
+            tile_colors,
+            QSize(40, 25),
+            std::vector<State::MapBuffer> { std::move(map_cells) },
+            std::vector<State::ColorMapBuffer> { std::move(color_cells) },
+            tile_props,
+            std::move(tile_table),
+            target_mode,
+            std::move(tile_screen_colors),
+            std::vector<State::ScreenColorMapBuffer> { std::move(screen_cells) })) {
+        return vchar64::Result<vchar64::ImportReport>::err(
+            vchar64::ErrorCode::InvalidDimensions,
+            QStringLiteral("Failed to commit OCP Art Studio image into State"));
+    }
+
+    state.setPenColorDirect(State::PEN_BACKGROUND, static_cast<uint8_t>(image.backgroundColor & 0x0FU));
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+    state.setKeyboardMappingDirect(State::KEYBOARD_MAPPING_C64);
+
+    vchar64::ImportReport report;
+    report.bytesRead = image.multicolor ? ArtStudioImageData::kAdvancedMcSize : ArtStudioImageData::kHiResFullSize;
     return vchar64::Result<vchar64::ImportReport>::ok(std::move(report));
 }

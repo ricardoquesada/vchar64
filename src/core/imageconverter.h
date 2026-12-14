@@ -112,6 +112,9 @@ struct ImageConversionOptions {
     bool forceFitCharLimit = false; /**< Opt-in weighted pixel merge down to `maxChars` (requires `deduplicateChars`). */
     int maxChars = 256; /**< Clamped `[1, State::ECM_CHAR_COUNT]` in ECM, `[1, State::kMaxBitmapChars]` (`[1, 4096]`) in Bitmap modes, `[1, 256]` otherwise. */
     bool forceFitTileLimit = false; /**< Opt-in tile merge down to `State::maxAllowedTiles(characterMode)` (`1,024` Text/ECM, `4,096` Bitmap; requires `deduplicateTiles`). */
+    bool petsciiMode = false; /**< Match each 8x8 cell against a fixed 256-glyph C64 ROM charset (Text Hi-Res, 1x1 tiles, per-cell `$D800` color). */
+    bool petsciiLowercase = false; /**< When `petsciiMode` is true, select C64 ROM Lower/Upper instead of Upper/Graphics. */
+    std::vector<uint8_t> customFixedCharset; /**< Optional 2,048-byte fixed charset override for `petsciiMode` (falls back to bundled C64 ROM). */
 };
 
 /** @brief Row-major C64 color-index (`0..15`) bitmap buffer used by Koala and indexed conversion paths. */

@@ -40,6 +40,7 @@ limitations under the License.
 #include <vector>
 
 #include <QColor>
+#include <QFile>
 #include <QRgb>
 
 #include "core/budgetmerger.h"
@@ -2822,8 +2823,14 @@ Result<QImage> prepareSourcePreviewImage(
     const QImage& source,
     const ImageConversionOptions& options)
 {
+    ImageConversionOptions effective_options = options;
+    if (effective_options.petsciiMode) {
+        effective_options.characterMode = State::CHARACTER_MODE_HIRES;
+        effective_options.doubleWideSourcePixels = false;
+        effective_options.tileSize = QSize(1, 1);
+    }
     TargetCanvasGeometry unused_geom;
-    return PrepareAdjustedCanvas(source, options, unused_geom);
+    return PrepareAdjustedCanvas(source, effective_options, unused_geom);
 }
 
 Result<QImage> renderIndexedPreviewImage(const IndexedC64Image& indexed)
@@ -2873,16 +2880,23 @@ Result<ImageConversionOutput> convertImageToState(
     const ImageConversionOptions& options,
     const QString& document_name)
 {
+    ImageConversionOptions effective_options = options;
+    if (effective_options.petsciiMode) {
+        effective_options.characterMode = State::CHARACTER_MODE_HIRES;
+        effective_options.doubleWideSourcePixels = false;
+        effective_options.tileSize = QSize(1, 1);
+    }
+
     TargetCanvasGeometry geom;
-    const Result<QImage> canvas_res = PrepareAdjustedCanvas(source, options, geom);
+    const Result<QImage> canvas_res = PrepareAdjustedCanvas(source, effective_options, geom);
     if (!canvas_res.isOk()) {
         return Result<ImageConversionOutput>::err(canvas_res.error().code, canvas_res.error().detail);
     }
     const QImage& canvas = canvas_res.value();
 
     const PaletteInfo palette = BuildActivePaletteInfo();
-    const bool is_mc_geometry = (options.characterMode == State::CHARACTER_MODE_MULTICOLOR
-        || options.characterMode == State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+    const bool is_mc_geometry = (effective_options.characterMode == State::CHARACTER_MODE_MULTICOLOR
+        || effective_options.characterMode == State::CHARACTER_MODE_BITMAP_MULTICOLOR);
     const int sample_cell_w = is_mc_geometry ? 4 : 8;
     const int grid_w = geom.chars_w * sample_cell_w;
     const int grid_h = geom.chars_h * 8;
@@ -2931,6 +2945,151 @@ Result<ImageConversionOutput> convertImageToState(
         indexed_opts.scaleMode = ImageScaleMode::kOriginal;
         indexed_opts.doubleWideSourcePixels = is_mc_geometry;
         return convertIndexedToState(quantized, indexed_opts, document_name);
+    }
+
+    if (options.petsciiMode) {
+        std::vector<uint8_t> rom_charset;
+        if (options.customFixedCharset.size() == static_cast<size_t>(State::CHAR_BUFFER_SIZE)) {
+            rom_charset = options.customFixedCharset;
+        } else {
+            const QString res_path = options.petsciiLowercase
+                ? QStringLiteral(":/res/c64-chargen-lowercase.bin")
+                : QStringLiteral(":/res/c64-chargen-uppercase.bin");
+            QFile rom_file(res_path);
+            if (!rom_file.open(QIODevice::ReadOnly)) {
+                return Result<ImageConversionOutput>::err(
+                    ErrorCode::FileOpenFailed,
+                    QStringLiteral("Unable to load C64 PETSCII ROM charset '%1'").arg(res_path));
+            }
+            const QByteArray rom_bytes = rom_file.read(State::CHAR_BUFFER_SIZE);
+            if (rom_bytes.size() < State::CHAR_BUFFER_SIZE) {
+                return Result<ImageConversionOutput>::err(
+                    ErrorCode::FileTooSmall,
+                    QStringLiteral("Truncated C64 PETSCII ROM charset '%1'").arg(res_path));
+            }
+            rom_charset.assign(
+                reinterpret_cast<const uint8_t*>(rom_bytes.constData()),
+                reinterpret_cast<const uint8_t*>(rom_bytes.constData()) + State::CHAR_BUFFER_SIZE);
+        }
+
+        const ColorDistanceMetric effective_metric = (options.colorMetric == ColorDistanceMetric::kPaletteCycle
+                                                         || options.colorMetric == ColorDistanceMetric::kNeighbor)
+            ? ColorDistanceMetric::kPerceptualLab
+            : options.colorMetric;
+
+        uint8_t bg_color = static_cast<uint8_t>(options.manualBgColors[0] & 0x0FU);
+        if (options.registerMode != RegisterSelectionMode::kManual) {
+            std::array<uint64_t, 16> hist { };
+            for (const RgbPixel& px : sample_rgb) {
+                const uint8_t q = FindClosestPaletteColor(px, palette, effective_metric);
+                ++hist[q];
+            }
+            bg_color = static_cast<uint8_t>(
+                std::distance(hist.begin(), std::max_element(hist.begin(), hist.end())));
+        }
+
+        const int map_w = geom.chars_w;
+        const int map_h = geom.chars_h;
+        State::MapBuffer map_cells(static_cast<size_t>(map_w) * static_cast<size_t>(map_h), 0x20U);
+        State::ColorMapBuffer color_cells(static_cast<size_t>(map_w) * static_cast<size_t>(map_h), 1U);
+
+        std::array<double, 64> bg_err { };
+        std::array<std::array<double, 64>, 16> fg_err { };
+        for (int cy = 0; cy < map_h; ++cy) {
+            for (int cx = 0; cx < map_w; ++cx) {
+                for (int py = 0; py < 8; ++py) {
+                    const int src_y = cy * 8 + py;
+                    for (int px = 0; px < 8; ++px) {
+                        const RgbPixel& src = sample_rgb[static_cast<size_t>(src_y * grid_w + cx * 8 + px)];
+                        const size_t p_idx = static_cast<size_t>(py * 8 + px);
+                        LabColor px_lab { };
+                        const LabColor* lab_ptr = nullptr;
+                        if (effective_metric == ColorDistanceMetric::kPerceptualLab) {
+                            px_lab = RgbToLab(src.r, src.g, src.b);
+                            lab_ptr = &px_lab;
+                        }
+                        bg_err[p_idx] = ComputeColorDistance(src, static_cast<int>(bg_color), palette, effective_metric, lab_ptr);
+                        for (int fg = 0; fg < 16; ++fg) {
+                            fg_err[static_cast<size_t>(fg)][p_idx] = ComputeColorDistance(src, fg, palette, effective_metric, lab_ptr);
+                        }
+                    }
+                }
+
+                double best_score = std::numeric_limits<double>::max();
+                uint16_t best_glyph = 0x20U;
+                uint8_t best_fg = 1U;
+
+                for (int glyph = 0; glyph < 256; ++glyph) {
+                    const uint8_t* const glyph_bytes = rom_charset.data() + static_cast<size_t>(glyph) * 8U;
+                    double clear_sum = 0.0;
+                    std::array<double, 16> set_sums { };
+                    for (int py = 0; py < 8; ++py) {
+                        const uint8_t row_bits = glyph_bytes[py];
+                        const size_t row_off = static_cast<size_t>(py * 8);
+                        for (int px = 0; px < 8; ++px) {
+                            const size_t p_idx = row_off + static_cast<size_t>(px);
+                            if ((row_bits & (0x80U >> static_cast<unsigned int>(px))) != 0U) {
+                                for (size_t fg = 0U; fg < 16U; ++fg) {
+                                    set_sums[fg] += fg_err[fg][p_idx];
+                                }
+                            } else {
+                                clear_sum += bg_err[p_idx];
+                            }
+                        }
+                    }
+                    if (clear_sum >= best_score) {
+                        continue;
+                    }
+                    for (int fg = 0; fg < 16; ++fg) {
+                        const double score = clear_sum + set_sums[static_cast<size_t>(fg)];
+                        if (score < best_score) {
+                            best_score = score;
+                            best_glyph = static_cast<uint16_t>(glyph);
+                            best_fg = static_cast<uint8_t>(fg);
+                        }
+                    }
+                }
+
+                const size_t cell_off = static_cast<size_t>(cy) * static_cast<size_t>(map_w) + static_cast<size_t>(cx);
+                map_cells[cell_off] = best_glyph;
+                color_cells[cell_off] = best_fg;
+            }
+        }
+
+        auto state = std::make_unique<State>();
+        State::CharsetBuffer charset_buf(rom_charset.begin(), rom_charset.end());
+        State::TileColorsBuffer tile_colors = State::makeDefaultTileColorsBuffer();
+        const State::TileProperties props { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 };
+        if (!state->assignImportedBuffers(
+                charset_buf,
+                tile_colors,
+                QSize(map_w, map_h),
+                std::vector<State::MapBuffer> { std::move(map_cells) },
+                std::vector<State::ColorMapBuffer> { std::move(color_cells) },
+                props,
+                std::vector<uint16_t> { },
+                State::CHARACTER_MODE_HIRES)) {
+            return Result<ImageConversionOutput>::err(
+                ErrorCode::InvalidDimensions,
+                QStringLiteral("Failed to build PETSCII State"));
+        }
+        state->setPenColorDirect(State::PEN_BACKGROUND, bg_color);
+        state->setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+        if (!document_name.isEmpty()) {
+            state->setLoadedFilenameDirect(document_name);
+        }
+
+        ImageConversionOutput output;
+        output.state = std::move(state);
+        output.stats.mapSizeChars = QSize(map_w, map_h);
+        output.stats.mapSizeTiles = QSize(map_w, map_h);
+        output.stats.uniqueCharsBeforeMerge = 256;
+        output.stats.finalCharCount = 256;
+        output.stats.charLimit = 256;
+        output.stats.uniqueTilesBeforeMerge = 256;
+        output.stats.finalTileCount = 256;
+        output.stats.resolvedBgColors[0] = bg_color;
+        return Result<ImageConversionOutput>::ok(std::move(output));
     }
 
     return ConvertSampleGridToState(
