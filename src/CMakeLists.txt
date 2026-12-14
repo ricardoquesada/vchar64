@@ -92,6 +92,8 @@ set(VCHAR64_NET_SOURCES
     autoupdater.h
     preview/c64previewlayout.cpp
     preview/c64previewlayout.h
+    preview/vicemonitorpreview.cpp
+    preview/vicemonitorpreview.h
     serverpreview.cpp
     serverpreview.h
     serverprotocol.h
@@ -205,4 +207,24 @@ target_link_libraries(${PROJECT_NAME}
     Qt6::Gui
     Qt6::Network
     Qt6::Widgets
+)
+
+# ---------------------------------------------------------------------------
+# Layer 2b: Headless CLI Exporter & Inspector (`vchar64-cli`)
+# ---------------------------------------------------------------------------
+qt_add_executable(vchar64-cli
+    cli/main.cpp
+)
+
+target_include_directories(vchar64-cli
+    PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+)
+
+target_link_libraries(vchar64-cli
+    PRIVATE
+    vchar64_core
+    vchar64_warnings
+    Qt6::Core
+    Qt6::Gui
 )
