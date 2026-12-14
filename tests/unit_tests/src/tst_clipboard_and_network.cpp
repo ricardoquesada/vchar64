@@ -454,6 +454,7 @@ private slots:
     void testClipboardCodecCharsMetadataPreservationAndBackCompat();
     void testClipboardCodecTightMapOffsetAndSkipRejection();
     void testServerPreviewErrorsTimeoutsFragmentationAndResync();
+    void testServerPreviewSkipsIdenticalColorRamOnTileSelection();
 
 private:
     QTemporaryDir _tempSettingsDir;
@@ -3670,6 +3671,35 @@ void TestClipboardAndNetwork::testServerPreviewErrorsTimeoutsFragmentationAndRes
             && harness.contiki->hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
         harness.preview.disconnectPreview();
     }
+}
+
+void TestClipboardAndNetwork::testServerPreviewSkipsIdenticalColorRamOnTileSelection()
+{
+    State state;
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+    state.setTileColorDirect(0, 1U);
+    state.setTileColorDirect(1, 2U);
+    state.setTileColorDirect(2, 5U);
+
+    LoopbackPreviewHarness harness;
+    QVERIFY(harness.connectWithState(&state));
+    harness.contiki->clearRecordedPackets();
+
+    // Selecting different tiles in PER_TILE mode emits colorPropertiesUpdated(PEN_FOREGROUND)
+    // for UI swatches, but Color RAM has not changed -> zero TYPE_SET_MEM packets transmitted.
+    state.setTileIndex(1);
+    state.setTileIndex(2);
+    QTest::qWait(25);
+    QVERIFY(!harness.contiki->hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xD800U));
+    QVERIFY(!harness.contiki->hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xD9E0U));
+
+    // Mutating tile 2's actual color changes Color RAM -> TYPE_SET_MEM IS transmitted.
+    state.setColorForPen(State::PEN_FOREGROUND, 7);
+    QTRY_VERIFY(
+        !harness.preview.isAwaitingPong()
+        && harness.preview.queuedBytes() == 0U
+        && harness.contiki->hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xD800U));
+    harness.preview.disconnectPreview();
 }
 
 QTEST_GUILESS_MAIN(TestClipboardAndNetwork)

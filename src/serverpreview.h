@@ -30,6 +30,7 @@ limitations under the License.
 #include <cstdint>
 #include <deque>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include <QAbstractSocket>
@@ -187,6 +188,7 @@ private:
     bool _enqueueingFullSync = false;
     bool _hasSyncedMode = false;
     State::CharacterMode _lastSyncedMode = State::CHARACTER_MODE_HIRES;
+    std::optional<vchar64::C64ScreenBuffer> _lastSentColorRam;
     uint8_t _expectedPongToken = 0;
     uint8_t _nextPingToken = 0;
 

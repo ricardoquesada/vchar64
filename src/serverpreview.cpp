@@ -540,6 +540,7 @@ void ServerPreview::resetTransportState() noexcept
     _fullSyncPending = false;
     _enqueueingFullSync = false;
     _hasSyncedMode = false;
+    _lastSentColorRam.reset();
 }
 
 void ServerPreview::abortTransport(const QString& error_message)
@@ -584,6 +585,7 @@ void ServerPreview::enqueueFullSyncPackets()
 
     _hasSyncedMode = true;
     _lastSyncedMode = _activeState->characterMode();
+    _lastSentColorRam.reset();
     _enqueueingFullSync = true;
     enqueueCharsetPackets();
     enqueueAllColorPackets();
@@ -835,12 +837,17 @@ void ServerPreview::enqueueForegroundColorPackets()
     const State::ForegroundColorMode fg_mode = _activeState->getForegroundColorMode();
     if (fg_mode != State::FOREGROUND_COLOR_PER_TILE
         && fg_mode != State::FOREGROUND_COLOR_PER_CHAR_DEF) {
+        _lastSentColorRam.reset();
         const uint8_t fg_color = MaskedGlobalPenColor(*_activeState, State::PEN_FOREGROUND);
         protoFill(kC64ColorRamBase, fg_color, static_cast<quint16>(vchar64::kC64ScreenBytes));
         return;
     }
 
     const vchar64::C64ScreenBuffer color_ram = vchar64::buildC64PreviewColorRam(*_activeState);
+    if (_lastSentColorRam.has_value() && *_lastSentColorRam == color_ram) {
+        return;
+    }
+    _lastSentColorRam = color_ram;
     protoSetMem(
         kC64ColorRamBase,
         color_ram.data(),
