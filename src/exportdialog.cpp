@@ -58,7 +58,6 @@ limitations under the License.
 #include <QVariant>
 #include <QWidget>
 
-#include "core/fontkerning.h"
 #include "core/result.h"
 #include "fileutils.h"
 #include "mainwindow.h"
@@ -70,7 +69,6 @@ namespace {
 constexpr int kDarkPaletteLightness = 128;
 constexpr int kMaxFilenameDisplayPx = 240;
 constexpr int kMaxTooltipFileEntries = 16;
-constexpr size_t kMaxKerningGlyphCount = 65535U;
 constexpr size_t kPrgHeaderBytes = 2U;
 
 // Maps a State::ExportFormat enum value to its canonical filename extension (without leading dot).
@@ -161,41 +159,6 @@ constexpr size_t kPrgHeaderBytes = 2U;
     const QString end_hex = FormatHexAddress(static_cast<uint32_t>(end_address));
     return ExportDialog::tr("Loads at %1–%2 (%3 + %4 PRG header)")
         .arg(start_hex, end_hex, payload_text, FormatByteCount(kPrgHeaderBytes));
-}
-
-// Computes the exact binary payload size of `state`'s normalized font kerning table.
-[[nodiscard]] size_t ComputeKerningPayloadBytes(const State& state)
-{
-    if (!state.hasFontKerning()) {
-        return 0U;
-    }
-    const State::TileProperties tile_props = state.tileProperties();
-    vchar64::FontKerningTable normalized = state.fontKerning();
-    const int glyph_count = static_cast<int>(
-        std::min<size_t>(normalized.glyphs.size(), kMaxKerningGlyphCount));
-    normalized.normalize(glyph_count, tile_props.size.width() * 8);
-    if (!normalized.enabled || normalized.glyphs.empty()) {
-        return 0U;
-    }
-    return vchar64::serializeKerningBinary(
-        normalized,
-        tile_props.size.width(),
-        tile_props.size.height())
-        .size();
-}
-
-// Computes the exact payload byte count for exported Tiles data (`-tiles`).
-[[nodiscard]] size_t ComputeTilesPayloadBytes(const State& state)
-{
-    const size_t element_size = (state.activeCharCount() > 256) ? 2U : 1U;
-    if (state.isArbitraryTileLayout()) {
-        return state.tileTable().size() * element_size;
-    }
-    const State::TileProperties tile_props = state.tileProperties();
-    const size_t tile_width = static_cast<size_t>(std::max(1, tile_props.size.width()));
-    const size_t tile_height = static_cast<size_t>(std::max(1, tile_props.size.height()));
-    const size_t num_tiles = static_cast<size_t>(std::max(1, state.maxTiles()));
-    return num_tiles * tile_width * tile_height * element_size;
 }
 
 // Builds a compact range filename such as "rambo-map01..04.bin" for multi-map exports.
@@ -372,7 +335,7 @@ ExportDialog::ExportDialog(State* state, QWidget* parent)
     _exportButton = ui->buttonBox->addButton(tr("Export"), QDialogButtonBox::AcceptRole);
     _exportButton->setDefault(true);
 
-    _kerningPayloadBytes = ComputeKerningPayloadBytes(*_state);
+    _kerningPayloadBytes = _state->exportKerningByteCount();
 
     // Resolve initial folder and base name from the previous export or loaded project path.
     const QString last_dir = Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Export);
@@ -832,17 +795,7 @@ void ExportDialog::updatePreview()
     const bool screen_colors_per_map = is_bitmap_mode
         && (_state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR)
         && !_state->screenColorMaps().empty();
-    size_t screen_colors_bytes = 0U;
-    if (is_bitmap_mode) {
-        if (screen_colors_per_map) {
-            const State::ScreenColorMapBuffer* active_screen_map = _state->screenColorMapAt(_state->getMapIndex());
-            screen_colors_bytes = (active_screen_map != nullptr) ? active_screen_map->size() : 0U;
-        } else if (is_per_char_def) {
-            screen_colors_bytes = static_cast<size_t>(_state->activeCharCount());
-        } else {
-            screen_colors_bytes = _state->exportTileColorsByteCount();
-        }
-    }
+    const size_t screen_colors_bytes = _state->exportScreenColorsByteCount();
 
     const QString shared_color_note = tr("Shared with Tile Colors / Char Colors in .vchar64proj");
     const std::array<AssetRowPreview, 9> rows = { {
@@ -898,7 +851,7 @@ void ExportDialog::updatePreview()
             State::EXPORT_FEATURE_TILES,
             true,
             false,
-            ComputeTilesPayloadBytes(*_state),
+            _state->exportTilesByteCount(),
             QString(),
         },
         {

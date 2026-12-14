@@ -170,12 +170,14 @@ bool ImportVICEDialog::validateVICEFile(const QString& filepath)
     State::TileColorsBuffer default_colors = State::makeDefaultTileColorsBuffer();
     _previewState->setTileColorsDirect(default_colors.data(), default_colors.size());
 
-    const int old_charset = ui->spinBoxCharset->value();
-    const int old_screen_ram = ui->spinBoxScreenRAM->value();
     const int next_charset = static_cast<int>(charset_address);
     const int next_screen_ram = static_cast<int>(screen_ram_address);
-    ui->spinBoxCharset->setValue(next_charset);
-    ui->spinBoxScreenRAM->setValue(next_screen_ram);
+    {
+        const QSignalBlocker charset_blocker(ui->spinBoxCharset);
+        const QSignalBlocker screen_ram_blocker(ui->spinBoxScreenRAM);
+        ui->spinBoxCharset->setValue(next_charset);
+        ui->spinBoxScreenRAM->setValue(next_screen_ram);
+    }
 
     const bool is_ecm = ((vic_registers[0x11U] >> 6U) & 0x01U) != 0U;
     const bool is_mcm = ((vic_registers[0x16U] >> 4U) & 0x01U) != 0U;
@@ -194,18 +196,58 @@ bool ImportVICEDialog::validateVICEFile(const QString& filepath)
     }
     _previewState->setCharacterModeDirect(detected_mode);
 
-    if (old_charset == next_charset) {
-        on_spinBoxCharset_valueChanged(next_charset);
-    }
-    if (old_screen_ram == next_screen_ram) {
-        on_spinBoxScreenRAM_valueChanged(next_screen_ram);
-    }
-
+    applyCharsetAddress(next_charset);
+    applyScreenRamAddress(next_screen_ram);
     syncPreviewAtlas();
 
     ui->widgetCharset->update();
     ui->widgetScreenRAM->update();
     return true;
+}
+
+void ImportVICEDialog::applyCharsetAddress(int address)
+{
+    if (!_previewState || address < 0 || address > kMaxCharsetOffset) {
+        return;
+    }
+
+    _previewState->setCharsetBytes(
+        _memoryRAM.data() + static_cast<size_t>(address),
+        State::CHAR_BUFFER_SIZE);
+}
+
+void ImportVICEDialog::applyScreenRamAddress(int address)
+{
+    if (!_previewState || address < 0 || address > kMaxScreenRamOffset) {
+        return;
+    }
+
+    const uint8_t* screen_base = _memoryRAM.data() + static_cast<size_t>(address);
+    State::MapBuffer map_cells(screen_base, screen_base + (40 * 25));
+    // Populate both exact `$D800` per-cell colors and reverse-scanned guessed
+    // tile colors so switching between `One Per Char` and `One Per Tile` previews
+    // updates immediately without re-reading RAM.
+    State::ColorMapBuffer color_cells(40 * 25, State::TILE_COLORS_DEFAULT);
+    for (size_t offset = 0U; offset < color_cells.size(); ++offset) {
+        color_cells[offset] = static_cast<uint8_t>(_colorRAM[offset] & 0x0FU);
+    }
+    static_cast<void>(_previewState->replaceMap(
+        QSize(40, 25),
+        std::move(map_cells),
+        std::move(color_cells)));
+
+    // Reset tile colors before re-scanning `$D800` so tiles unreferenced at the new
+    // Screen RAM offset never retain stale guessed colors from a previous offset.
+    const State::TileColorsBuffer default_colors = State::makeDefaultTileColorsBuffer();
+    _previewState->setTileColorsDirect(default_colors.data(), default_colors.size());
+
+    const State::MapBuffer& map_buffer = _previewState->map();
+    for (int cell_index = 40 * 25 - 1; cell_index >= 0; --cell_index) {
+        const size_t offset = static_cast<size_t>(cell_index);
+        const uint8_t tile_color = static_cast<uint8_t>(_colorRAM[offset] & 0x0FU);
+        const int tile_index = static_cast<int>(map_buffer[offset]);
+        _previewState->setTileColorDirect(tile_index, tile_color);
+    }
 }
 
 void ImportVICEDialog::resetPreviewOnError(const QString& message)
@@ -329,9 +371,7 @@ void ImportVICEDialog::on_spinBoxCharset_valueChanged(int address)
         return;
     }
 
-    _previewState->setCharsetBytes(
-        _memoryRAM.data() + static_cast<size_t>(address),
-        State::CHAR_BUFFER_SIZE);
+    applyCharsetAddress(address);
     syncPreviewAtlas();
 
     ui->widgetCharset->update();
@@ -344,33 +384,7 @@ void ImportVICEDialog::on_spinBoxScreenRAM_valueChanged(int address)
         return;
     }
 
-    const uint8_t* screen_base = _memoryRAM.data() + static_cast<size_t>(address);
-    State::MapBuffer map_cells(screen_base, screen_base + (40 * 25));
-    // Populate both exact `$D800` per-cell colors and reverse-scanned guessed
-    // tile colors so switching between `One Per Char` and `One Per Tile` previews
-    // updates immediately without re-reading RAM.
-    State::ColorMapBuffer color_cells(40 * 25, State::TILE_COLORS_DEFAULT);
-    for (size_t offset = 0U; offset < color_cells.size(); ++offset) {
-        color_cells[offset] = static_cast<uint8_t>(_colorRAM[offset] & 0x0FU);
-    }
-    static_cast<void>(_previewState->replaceMap(
-        QSize(40, 25),
-        std::move(map_cells),
-        std::move(color_cells)));
-
-    // Reset tile colors before re-scanning `$D800` so tiles unreferenced at the new
-    // Screen RAM offset never retain stale guessed colors from a previous offset.
-    const State::TileColorsBuffer default_colors = State::makeDefaultTileColorsBuffer();
-    _previewState->setTileColorsDirect(default_colors.data(), default_colors.size());
-
-    const State::MapBuffer& map_buffer = _previewState->map();
-    for (int cell_index = 40 * 25 - 1; cell_index >= 0; --cell_index) {
-        const size_t offset = static_cast<size_t>(cell_index);
-        const uint8_t tile_color = static_cast<uint8_t>(_colorRAM[offset] & 0x0FU);
-        const int tile_index = static_cast<int>(map_buffer[offset]);
-        _previewState->setTileColorDirect(tile_index, tile_color);
-    }
-
+    applyScreenRamAddress(address);
     syncPreviewAtlas();
 
     ui->widgetScreenRAM->update();

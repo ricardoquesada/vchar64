@@ -32,12 +32,12 @@ AboutDialog::AboutDialog(QWidget* parent)
 <p align="center"><img height="92" width="92" src=":/res/logo512.png"></p>
 <p align="center"><font size="+2"><b>VChar64</b></font><br><i>Version %1</i>%2<br><i>Built: %3</i></p>
 <p align="center">Copyright 2015, 2024 <a href="http://retro.moe">Ricardo Quesada</a><br>(see the <a href="https://github.com/ricardoquesada/vchar64/blob/master/AUTHORS">AUTHORS</a> file for a full list of contributors)</p>
-<p align="center">You may modify and redistribute this program under the terms of the <a href="http://www.apache.org/licenses/LICENSE-2.0">Apache License v2.0.<a/>
+<p align="center">You may modify and redistribute this program under the terms of the <a href="http://www.apache.org/licenses/LICENSE-2.0">Apache License v2.0.</a></p>
 <p align="center"><a href="http://github.com/ricardoquesada/vchar64/">http://github.com/ricardoquesada/vchar64</a></p>
 <p><strong>Thanks for the feedback:</strong>
 <ul>
  <li><a href="http://csdb.dk/">CSDB</a></li>
- <li><a href="http://retroinvaders.com/commodoremania/foro/">Commodore Manía<a></li>
+ <li><a href="http://retroinvaders.com/commodoremania/foro/">Commodore Manía</a></li>
  <li><a href="http://pungas.space">Pungas de Villa Martelli</a></li>
 </ul>
 </p>

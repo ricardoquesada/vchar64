@@ -27,9 +27,7 @@ class AboutDialog final : public QDialog {
 
 public:
     explicit AboutDialog(QWidget* parent = nullptr);
-    virtual ~AboutDialog() override;
-
-private slots:
+    ~AboutDialog() override;
 
 private:
     Ui::AboutDialog* ui;

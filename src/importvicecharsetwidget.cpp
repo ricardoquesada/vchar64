@@ -77,15 +77,24 @@ void ImportVICECharsetWidget::paintEvent(QPaintEvent* event)
 
     const TileAtlasCache& atlas_cache = _parentDialog->atlasCache();
     const QImage& atlas = atlas_cache.atlasImage();
-    for (int col = 0; col < kColumns; ++col) {
-        for (int row = 0; row < kRows; ++row) {
-            const int tile_index = col + row * kColumns;
-            const QRectF dest_rect(
-                static_cast<qreal>(col * 8 + kOffset),
-                static_cast<qreal>(row * 8 + kOffset),
-                8.0,
-                8.0);
-            painter.drawImage(dest_rect, atlas, QRectF(atlas_cache.sourceRectForTile(tile_index)));
+    if (atlas_cache.columns() == kColumns
+        && atlas.width() == kColumns * 8
+        && atlas.height() == kRows * 8) {
+        // The 256-tile 1x1 preview atlas matches our 16x16 grid 1:1; blit in one call.
+        painter.drawImage(
+            QPointF(static_cast<qreal>(kOffset), static_cast<qreal>(kOffset)),
+            atlas);
+    } else {
+        for (int col = 0; col < kColumns; ++col) {
+            for (int row = 0; row < kRows; ++row) {
+                const int tile_index = col + row * kColumns;
+                const QRectF dest_rect(
+                    static_cast<qreal>(col * 8 + kOffset),
+                    static_cast<qreal>(row * 8 + kOffset),
+                    8.0,
+                    8.0);
+                painter.drawImage(dest_rect, atlas, QRectF(atlas_cache.sourceRectForTile(tile_index)));
+            }
         }
     }
 

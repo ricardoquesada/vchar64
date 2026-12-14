@@ -17,6 +17,7 @@ limitations under the License.
 #pragma once
 
 #include <memory>
+#include <optional>
 
 #include <QDialog>
 
@@ -45,6 +46,13 @@ public:
 
     /** @brief Returns the user-selected optimization options (sanitized for the active color mode). */
     [[nodiscard]] vchar64::AssetOptimizationOptions options() const;
+    /**
+     * @brief Moves out the latest dry-run optimization plan computed by the live preview.
+     *
+     * Allows `MainWindow` to apply the already-planned snapshot on acceptance without
+     * running `vchar64::planAssetOptimization()` a second time.
+     */
+    [[nodiscard]] std::optional<vchar64::AssetOptimizationPlan> takePlannedResult() noexcept;
 
 private:
     void populateSortComboBox();
@@ -53,4 +61,5 @@ private:
 
     std::unique_ptr<Ui::OptimizeDialog> _ui;
     const State* _state = nullptr; // non-owning read-only document ref
+    std::optional<vchar64::AssetOptimizationPlan> _cachedPlan;
 };

@@ -157,6 +157,16 @@ constexpr int kTileComboMinContentsLength = 10;
     if (!IsValidUnicodeScalar(code_point)) {
         return false;
     }
+    if (code_point == U' ') {
+        if (token == QStringLiteral(" ")) {
+            return true;
+        }
+        // Avoid matching single letters like "a", "e", "s", "p", "c" inside "Space".
+        if (token.size() < 2) {
+            return false;
+        }
+        return QStringLiteral("Space").contains(token, Qt::CaseInsensitive);
+    }
     const QString char_display = FormatGlyphCharDisplay(code_point);
     return char_display.contains(token, Qt::CaseInsensitive);
 }

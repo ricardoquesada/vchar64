@@ -74,6 +74,8 @@ public:
 
 protected:
     bool validateVICEFile(const QString& filepath);
+    void applyCharsetAddress(int address);
+    void applyScreenRamAddress(int address);
     void resetPreviewOnError(const QString& message);
     void updateWidgets();
     void syncPreviewAtlas();

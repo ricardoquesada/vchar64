@@ -20,6 +20,8 @@ limitations under the License.
 #include "optimizedialog.h"
 #include "ui_optimizedialog.h"
 
+#include <utility>
+
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -91,6 +93,13 @@ OptimizeDialog::~OptimizeDialog() = default;
 vchar64::AssetOptimizationOptions OptimizeDialog::options() const
 {
     return currentOptions();
+}
+
+std::optional<vchar64::AssetOptimizationPlan> OptimizeDialog::takePlannedResult() noexcept
+{
+    std::optional<vchar64::AssetOptimizationPlan> result = std::move(_cachedPlan);
+    _cachedPlan.reset();
+    return result;
 }
 
 void OptimizeDialog::populateSortComboBox()
@@ -178,6 +187,7 @@ void OptimizeDialog::updatePreview()
 
     QPushButton* const ok_button = _ui->buttonBox->button(QDialogButtonBox::Ok);
     if (_state == nullptr) {
+        _cachedPlan.reset();
         _ui->labelCharsPreview->clear();
         _ui->labelTilesPreview->clear();
         _ui->labelLayoutWarning->clear();
@@ -189,7 +199,8 @@ void OptimizeDialog::updatePreview()
         return;
     }
 
-    const vchar64::AssetOptimizationPlan plan = vchar64::planAssetOptimization(*_state, currentOptions());
+    _cachedPlan = vchar64::planAssetOptimization(*_state, currentOptions());
+    const vchar64::AssetOptimizationPlan& plan = *_cachedPlan;
 
     const int chars_freed = plan.stats.activeCharsBefore - plan.stats.activeCharsAfter;
     if (chars_freed > 0) {
