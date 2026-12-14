@@ -102,6 +102,7 @@ limitations under the License.
 #include <QWidget>
 
 #include "aboutdialog.h"
+#include "animationeditordialog.h"
 #include "autoupdater.h"
 #include "bigcharwidget.h"
 #include "charsetwidget.h"
@@ -116,12 +117,14 @@ limitations under the License.
 #include "externalcommandsdialog.h"
 #include "fileutils.h"
 #include "fontkerningdialog.h"
+#include "hardwareprofiledialog.h"
 #include "iconfactory.h"
 #include "importbinarydialog.h"
 #include "importfontdialog.h"
 #include "importimagedialog.h"
 #include "importkoaladialog.h"
 #include "importvicedialog.h"
+#include "keymapeditordialog.h"
 #include "mappropertiesdialog.h"
 #include "mapwidget.h"
 #include "materialpalettedialog.h"
@@ -135,6 +138,7 @@ limitations under the License.
 #include "serverconnectdialog.h"
 #include "serverpreview.h"
 #include "shortcutsdialog.h"
+#include "spriteeditordialog.h"
 #include "state.h"
 #include "stateexport.h"
 #include "stateimport.h"
@@ -1870,6 +1874,27 @@ void MainWindow::createActions()
         this,
         &MainWindow::runConfigureExternalCommandDialog);
 
+    // Tier 3: Tile/Charset Animations, C64 Hardware Sprites, Hardware Profiles, and Key Maps.
+    _ui->menuMap->addSeparator();
+    _actionEditAnimations = _ui->menuMap->addAction(tr("Edit Animations..."));
+    connect(_actionEditAnimations, &QAction::triggered, this, &MainWindow::runAnimationEditorDialog);
+    _actionPlayAnimations = _ui->menuMap->addAction(tr("Play Animations"));
+    _actionPlayAnimations->setCheckable(true);
+    _actionPlayAnimations->setToolTip(tr("Play/pause tile frame-sequence and charset pixel-cycling animations (P)"));
+    connect(_actionPlayAnimations, &QAction::toggled, this, [this](bool playing) {
+        _ui->mapWidget->setAnimationPlaying(playing);
+    });
+    _actionKeyMapEditor = _ui->menuMap->addAction(tr("Text Mode Key Map..."));
+    connect(_actionKeyMapEditor, &QAction::triggered, this, &MainWindow::runKeyMapEditorDialog);
+
+    _ui->menuTools->addSeparator();
+    _actionSpriteEditor = _ui->menuTools->addAction(tr("C64 Hardware Sprite Editor..."));
+    _actionSpriteEditor->setToolTip(tr("Edit 64-byte aligned 24x21 Hi-Res / 12x21 Multicolor hardware sprites"));
+    connect(_actionSpriteEditor, &QAction::triggered, this, &MainWindow::runSpriteEditorDialog);
+    _actionHardwareProfile = _ui->menuTools->addAction(tr("Target Hardware Profile..."));
+    _actionHardwareProfile->setToolTip(tr("Select target 8-bit hardware profile (C64, Atari 8-bit, TED, VDC, ZX Spectrum)"));
+    connect(_actionHardwareProfile, &QAction::triggered, this, &MainWindow::runHardwareProfileDialog);
+
     applySymbolicIcons();
 
     connect(_ui->actionImportImage, &QAction::triggered, this, [this]() {
@@ -2141,6 +2166,8 @@ void MainWindow::wireActiveDocumentRelay()
     connect(relay, &ActiveDocumentRelay::charMaterialUpdated, this, &MainWindow::onCharMaterialUpdated);
     connect(relay, &ActiveDocumentRelay::tileTagUpdated, this, &MainWindow::onTileTagUpdated);
     connect(relay, &ActiveDocumentRelay::tileNameUpdated, this, &MainWindow::onTileNameUpdated);
+    connect(relay, &ActiveDocumentRelay::animationsUpdated, _ui->mapWidget, &MapWidget::onAnimationsUpdated);
+    connect(relay, &ActiveDocumentRelay::spriteBankUpdated, _ui->mapWidget, &MapWidget::onSpriteBankUpdated);
 
     connect(relay, &ActiveDocumentRelay::selectedPenChanged, this, &MainWindow::onColorPropertiesUpdated);
     connect(relay, &ActiveDocumentRelay::selectedPenChanged, _ui->paletteWidget, [this](int) {
@@ -2512,6 +2539,87 @@ void MainWindow::runEntityEditorDialog()
         state->setMapEntityLayer(state->getMapIndex(), dialog.editedLayer());
     }
     syncEntityTypeSelector(state);
+}
+
+void MainWindow::runAnimationEditorDialog()
+{
+    State* const state = getState();
+    if (state == nullptr) {
+        return;
+    }
+    AnimationEditorDialog dialog(state, this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    if (dialog.animationSet() != state->animationSet()) {
+        state->setAnimationSet(dialog.animationSet());
+    }
+}
+
+void MainWindow::runSpriteEditorDialog()
+{
+    State* const state = getState();
+    if (state == nullptr) {
+        return;
+    }
+    SpriteEditorDialog dialog(state, this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    if (dialog.spriteBank() != state->spriteBank()) {
+        state->setSpriteBank(dialog.spriteBank());
+    }
+}
+
+void MainWindow::runKeyMapEditorDialog()
+{
+    State* const state = getState();
+    if (state == nullptr) {
+        return;
+    }
+    KeyMapEditorDialog dialog(state, this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    if (dialog.keyMapConfig() != state->keyMapConfig()) {
+        state->setKeyMapConfig(dialog.keyMapConfig());
+        showMessageOnStatusBar(
+            tr("Text Key Map set to %1")
+                .arg(QString::fromLatin1(vchar64::KeyMapPresetDisplayName(dialog.keyMapConfig().preset))));
+    }
+}
+
+void MainWindow::runHardwareProfileDialog()
+{
+    State* const state = getState();
+    if (state == nullptr) {
+        return;
+    }
+    HardwareProfileDialog dialog(state, this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    const vchar64::HardwarePlatform chosen = dialog.selectedPlatform();
+    if (chosen != state->hardwarePlatform()) {
+        state->setHardwarePlatform(chosen);
+    }
+    const vchar64::HardwareProfile& profile = vchar64::GetHardwareProfile(chosen);
+    if (dialog.applyPaletteRequested()) {
+        if (chosen == vchar64::HardwarePlatform::kC64VicII) {
+            Palette::clearCustomPalette();
+        } else {
+            Palette::setCustomPalette(profile.previewPalette16);
+        }
+        _ui->dockWidget_colors->update();
+        _ui->tilesetWidget->update();
+        _ui->charsetWidget->update();
+        _ui->tileEditorWidget->update();
+        _ui->mapWidget->update();
+    }
+    showMessageOnStatusBar(
+        tr("Target Hardware Profile: %1 (%2 colors)")
+            .arg(QString::fromLatin1(profile.displayName))
+            .arg(profile.nativePaletteSize));
 }
 
 void MainWindow::runImportArtStudioDialog()
@@ -3203,6 +3311,8 @@ void MainWindow::setupMapWorkspace()
     toolbar->addAction(_actionToggleMapMinimap);
     toolbar->addAction(_actionMaterialVision);
     toolbar->addAction(_actionToggleCrtPreview);
+    toolbar->addAction(_actionPlayAnimations);
+    toolbar->addAction(_actionSpriteEditor);
     toolbar->addSeparator();
 
     toolbar->addAction(_ui->actionSelect_Mode);
@@ -4312,6 +4422,12 @@ void MainWindow::keyPressEvent(QKeyEvent* event)
             selectSameTileInMap();
             event->accept();
             return;
+        case Qt::Key_P:
+            if (_actionPlayAnimations != nullptr) {
+                _actionPlayAnimations->toggle();
+            }
+            event->accept();
+            return;
         default:
             break;
         }
@@ -4393,6 +4509,12 @@ void MainWindow::applySymbolicIcons()
     }
     if (_actionRunExternalCommand != nullptr) {
         _actionRunExternalCommand->setIcon(CreateSymbolicIcon(Glyph::PlayCommand, current_palette));
+    }
+    if (_actionPlayAnimations != nullptr) {
+        _actionPlayAnimations->setIcon(CreateSymbolicIcon(Glyph::PlayAnim, current_palette));
+    }
+    if (_actionSpriteEditor != nullptr) {
+        _actionSpriteEditor->setIcon(CreateSymbolicIcon(Glyph::HardwareSprite, current_palette));
     }
 }
 

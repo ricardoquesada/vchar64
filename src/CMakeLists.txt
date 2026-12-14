@@ -129,6 +129,7 @@ target_link_libraries(vchar64_net
 # ---------------------------------------------------------------------------
 set(VCHAR64_UI_SOURCES
     aboutdialog.cpp aboutdialog.h
+    animationeditordialog.cpp animationeditordialog.h
     bigcharwidget.cpp bigcharwidget.h
     charsetwidget.cpp charsetwidget.h
     colorrectwidget.cpp colorrectwidget.h
@@ -137,6 +138,7 @@ set(VCHAR64_UI_SOURCES
     exportimagedialog.cpp exportimagedialog.h
     externalcommandsdialog.cpp externalcommandsdialog.h
     fontkerningdialog.cpp fontkerningdialog.h
+    hardwareprofiledialog.cpp hardwareprofiledialog.h
     iconfactory.cpp iconfactory.h
     importbinarydialog.cpp importbinarydialog.h
     importfontdialog.cpp importfontdialog.h
@@ -147,6 +149,7 @@ set(VCHAR64_UI_SOURCES
     importvicedialog.cpp importvicedialog.h
     importvicescreenramwidget.cpp importvicescreenramwidget.h
     kerningpreviewwidget.cpp kerningpreviewwidget.h
+    keymapeditordialog.cpp keymapeditordialog.h
     main.cpp
     mainwindow.cpp mainwindow.h
     mappropertiesdialog.cpp mappropertiesdialog.h
@@ -160,6 +163,7 @@ set(VCHAR64_UI_SOURCES
     selectcolordialog.cpp selectcolordialog.h
     serverconnectdialog.cpp serverconnectdialog.h
     shortcutsdialog.cpp shortcutsdialog.h
+    spriteeditordialog.cpp spriteeditordialog.h
     swappensdialog.cpp swappensdialog.h
     terraineditordialog.cpp terraineditordialog.h
     tilepropertiesdialog.cpp tilepropertiesdialog.h

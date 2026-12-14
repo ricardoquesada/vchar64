@@ -166,6 +166,7 @@ void ShortcutsDialog::populateShortcuts()
         tr("G / %1").arg(NativeShortcut(QStringLiteral("Ctrl+F"))));
     AddShortcutRow(map_editing, tr("Terrain / Autotile Brush (RMB = Erase)"), tr("A"));
     AddShortcutRow(map_editing, tr("Entity & Trigger Zone Mode (Shift+Drag = Zone, RMB = Delete)"), tr("N"));
+    AddShortcutRow(map_editing, tr("Play / Pause Live Tile & Charset Animations"), tr("P"));
     AddShortcutRow(
         map_editing,
         tr("Text Mode"),

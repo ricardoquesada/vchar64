@@ -67,11 +67,15 @@ EntityEditorDialog::EntityEditorDialog(State* state, QWidget* parent)
     _typeNameEdit = new QLineEdit(types_tab);
     _typeNameEdit->setMaxLength(vchar64::EntityType::kMaxNameLength);
     _typeColorBtn = new QPushButton(tr("Pick Color..."), types_tab);
+    _typeSpriteSpin = new QSpinBox(types_tab);
+    _typeSpriteSpin->setRange(-1, 255);
+    _typeSpriteSpin->setSpecialValueText(tr("None"));
     _typeParamCountSpin = new QSpinBox(types_tab);
     _typeParamCountSpin->setRange(0, vchar64::EntityType::kMaxParams);
     type_form->addRow(tr("Type ID (0..255):"), _typeIdSpin);
     type_form->addRow(tr("Name:"), _typeNameEdit);
     type_form->addRow(tr("Badge Color:"), _typeColorBtn);
+    type_form->addRow(tr("Preview Sprite:"), _typeSpriteSpin);
     type_form->addRow(tr("Parameters (0..4):"), _typeParamCountSpin);
     for (int p = 0; p < vchar64::EntityType::kMaxParams; ++p) {
         QHBoxLayout* const p_row = new QHBoxLayout();
@@ -164,6 +168,7 @@ EntityEditorDialog::EntityEditorDialog(State* state, QWidget* parent)
     connect(_typeColorBtn, &QPushButton::clicked, this, &EntityEditorDialog::onPickTypeColor);
     connect(_typeIdSpin, qOverload<int>(&QSpinBox::valueChanged), this, &EntityEditorDialog::onTypeFieldEdited);
     connect(_typeNameEdit, &QLineEdit::textEdited, this, &EntityEditorDialog::onTypeFieldEdited);
+    connect(_typeSpriteSpin, qOverload<int>(&QSpinBox::valueChanged), this, &EntityEditorDialog::onTypeFieldEdited);
     connect(_typeParamCountSpin, qOverload<int>(&QSpinBox::valueChanged), this, &EntityEditorDialog::onTypeFieldEdited);
     for (int p = 0; p < vchar64::EntityType::kMaxParams; ++p) {
         connect(_paramNameEdits[p], &QLineEdit::textEdited, this, &EntityEditorDialog::onTypeFieldEdited);
@@ -273,6 +278,7 @@ void EntityEditorDialog::onTypeFieldEdited()
     vchar64::EntityType& type = _types[static_cast<size_t>(row)];
     type.typeId = static_cast<uint8_t>(_typeIdSpin->value());
     type.name = vchar64::EntityType::sanitizeName(_typeNameEdit->text());
+    type.spriteIndex = static_cast<int16_t>(_typeSpriteSpin->value());
     type.paramCount = static_cast<uint8_t>(_typeParamCountSpin->value());
     for (int p = 0; p < vchar64::EntityType::kMaxParams; ++p) {
         type.paramNames[static_cast<size_t>(p)] = vchar64::EntityType::sanitizeName(_paramNameEdits[p]->text());
@@ -432,6 +438,7 @@ void EntityEditorDialog::syncTypeEditors()
     _typeIdSpin->setEnabled(valid);
     _typeNameEdit->setEnabled(valid);
     _typeColorBtn->setEnabled(valid);
+    _typeSpriteSpin->setEnabled(valid);
     _typeParamCountSpin->setEnabled(valid);
     for (int p = 0; p < vchar64::EntityType::kMaxParams; ++p) {
         _paramNameEdits[p]->setEnabled(valid);
@@ -442,6 +449,7 @@ void EntityEditorDialog::syncTypeEditors()
         _typeIdSpin->setValue(static_cast<int>(t.typeId));
         _typeNameEdit->setText(t.name);
         _typeColorBtn->setStyleSheet(QStringLiteral("background-color: %1;").arg(t.color.name()));
+        _typeSpriteSpin->setValue(static_cast<int>(t.spriteIndex));
         _typeParamCountSpin->setValue(static_cast<int>(t.paramCount));
         for (int p = 0; p < vchar64::EntityType::kMaxParams; ++p) {
             _paramNameEdits[p]->setText(t.paramNames[static_cast<size_t>(p)]);

@@ -34,6 +34,7 @@ limitations under the License.
 #include <QRectF>
 #include <QSize>
 #include <QSizeF>
+#include <QTimer>
 
 #include "core/gridselection.h"
 #include "core/tileatlascache.h"
@@ -81,6 +82,9 @@ public:
     /** @brief Toggles authentic PAL horizontal chroma bleed and CRT scanline preview. */
     void enableCrtPreview(bool enabled);
     [[nodiscard]] bool isCrtPreviewEnabled() const noexcept { return _displayCrtPreview; }
+    /** @brief Starts or stops live 50/60 Hz playback of tile and charset pixel-cycling animations. */
+    void setAnimationPlaying(bool playing);
+    [[nodiscard]] bool isAnimationPlaying() const noexcept { return _animationPlaying; }
     /** @brief Selects the active 8-bit `EntityType::typeId` placed by `ENTITY_MODE`. */
     void setActiveEntityTypeId(uint8_t typeId) noexcept { _activeEntityTypeId = typeId; }
     [[nodiscard]] uint8_t activeEntityTypeId() const noexcept { return _activeEntityTypeId; }
@@ -136,6 +140,8 @@ public slots:
     void onMaterialPaletteUpdated();
     void onFlexiGridUpdated();
     void onEntityLayerUpdated();
+    void onAnimationsUpdated();
+    void onSpriteBankUpdated();
     void onTileUpdated(int tileIndex);
     /** @brief Repaints the ghost paint brush preview when the active tile changes while hovering. */
     void onTileIndexUpdated(int tileIndex);
@@ -231,7 +237,17 @@ private:
         const QRectF& exposedLogical,
         int tilePixelWidth,
         int tilePixelHeight);
-    /** @brief Draws 8-bit Entity badges and Trigger Zones on the active map. */
+    /** @brief Draws non-destructive cycled charset glyphs over animated cells during playback. */
+    void paintCycledCharsetOverlay(
+        QPainter& painter,
+        const State& state,
+        int startCol,
+        int endCol,
+        int startRow,
+        int endRow,
+        int tileWidth,
+        int tileHeight);
+    /** @brief Draws 8-bit Entity badges (or bound C64 hardware sprites) and Trigger Zones. */
     void paintEntitiesAndZones(
         QPainter& painter,
         const State& state,
@@ -289,4 +305,7 @@ private:
     QPoint _zoneStartCell { 0, 0 };
     QPoint _zoneCurrentCell { 0, 0 };
     std::vector<QPoint> _highlightedCells;
+    QTimer _animTimer;
+    bool _animationPlaying = false;
+    uint64_t _animFrameTick = 0ULL;
 };

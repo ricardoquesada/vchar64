@@ -198,6 +198,10 @@ protected:
     void runMaterialPaletteDialog();
     void runTerrainEditorDialog();
     void runEntityEditorDialog();
+    void runAnimationEditorDialog();
+    void runSpriteEditorDialog();
+    void runKeyMapEditorDialog();
+    void runHardwareProfileDialog();
     void runSwapPensDialog();
     void runImportArtStudioDialog();
     void runExportJsonDialog();
@@ -474,6 +478,11 @@ private:
     QAction* _actionRunExternalCommand = nullptr;
     QAction* _actionConfigureExternalCommand = nullptr;
     QAction* _actionViceMonitorConnection = nullptr;
+    QAction* _actionEditAnimations = nullptr;
+    QAction* _actionPlayAnimations = nullptr;
+    QAction* _actionSpriteEditor = nullptr;
+    QAction* _actionKeyMapEditor = nullptr;
+    QAction* _actionHardwareProfile = nullptr;
     QComboBox* _comboBoxTerrain = nullptr;
     QComboBox* _comboBoxEntityType = nullptr;
     QAction* _actionRenameMap = nullptr;
