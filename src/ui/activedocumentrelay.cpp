@@ -98,6 +98,14 @@ void ActiveDocumentRelay::setActiveState(State* next_state)
         connect(next_state, &State::flexiGridUpdated, this, &ActiveDocumentRelay::flexiGridUpdated));
     _activeConnections.push_back(
         connect(next_state, &State::entityLayerUpdated, this, &ActiveDocumentRelay::entityLayerUpdated));
+    _activeConnections.push_back(
+        connect(next_state, &State::animationsUpdated, this, &ActiveDocumentRelay::animationsUpdated));
+    _activeConnections.push_back(
+        connect(next_state, &State::spriteBankUpdated, this, &ActiveDocumentRelay::spriteBankUpdated));
+    _activeConnections.push_back(
+        connect(next_state, &State::hardwareProfileUpdated, this, &ActiveDocumentRelay::hardwareProfileUpdated));
+    _activeConnections.push_back(
+        connect(next_state, &State::keyMapUpdated, this, &ActiveDocumentRelay::keyMapUpdated));
 
     if (QUndoStack* undo_stack = next_state->getUndoStack()) {
         _activeConnections.push_back(

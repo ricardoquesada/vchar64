@@ -415,7 +415,10 @@ QByteArray SerializeEntityLayerChunk(
 {
     QByteArray payload;
     payload.reserve(128);
-    payload.append(static_cast<char>(kEntityChunkVersion));
+    const bool write_v2 = std::any_of(types.begin(), types.end(), [](const EntityType& t) {
+        return t.spriteIndex >= 0;
+    });
+    payload.append(static_cast<char>(write_v2 ? 2U : kEntityChunkVersion));
 
     const uint16_t type_count = static_cast<uint16_t>(
         std::min<size_t>(types.size(), static_cast<size_t>(EntityType::kMaxTypes)));
@@ -437,6 +440,9 @@ QByteArray SerializeEntityLayerChunk(
         AppendAsciiString(&payload, type.name);
         for (size_t p = 0U; p < static_cast<size_t>(EntityType::kMaxParams); ++p) {
             AppendAsciiString(&payload, type.paramNames[p]);
+        }
+        if (write_v2) {
+            AppendUint16LE(&payload, static_cast<uint16_t>(type.spriteIndex));
         }
     }
 
@@ -488,7 +494,7 @@ bool DeserializeEntityLayerChunk(
     uint8_t version = 0U;
     uint16_t type_count = 0U;
     if (!ReadUint8(payload, &offset, &version)
-        || version != kEntityChunkVersion
+        || (version != kEntityChunkVersion && version != 2U)
         || !ReadUint16LE(payload, &offset, &type_count)
         || type_count > static_cast<uint16_t>(EntityType::kMaxTypes)) {
         return false;
@@ -522,6 +528,13 @@ bool DeserializeEntityLayerChunk(
             if (!ReadAsciiString(payload, &offset, &type.paramNames[p])) {
                 return false;
             }
+        }
+        if (version >= 2U) {
+            uint16_t raw_sprite = 0xFFFFU;
+            if (!ReadUint16LE(payload, &offset, &raw_sprite)) {
+                return false;
+            }
+            type.spriteIndex = static_cast<int16_t>(raw_sprite);
         }
         parsed_types.push_back(std::move(type));
     }

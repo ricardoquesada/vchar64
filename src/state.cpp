@@ -597,6 +597,10 @@ void State::copyState(const State& other)
     _terrainSets = other._terrainSets;
     _flexiGrid = other._flexiGrid;
     _entityTypes = other._entityTypes;
+    _animationSet = other._animationSet;
+    _spriteBank = other._spriteBank;
+    _hardwarePlatform = other._hardwarePlatform;
+    _keyMapConfig = other._keyMapConfig;
     _keyboardMapping = other._keyboardMapping;
 
     _penColors = other._penColors;
@@ -686,6 +690,10 @@ void State::reset()
     _terrainSets.clear();
     _flexiGrid = { };
     _entityTypes.clear();
+    _animationSet = { };
+    _spriteBank = { };
+    _hardwarePlatform = vchar64::HardwarePlatform::kC64VicII;
+    _keyMapConfig = { };
     _keyboardMapping = KEYBOARD_MAPPING_C64;
 
     _charset = makeDefaultCharsetBuffer();
@@ -7750,5 +7758,88 @@ void State::_setMapEntityLayer(int map_index, const vchar64::MapEntityLayer& lay
     }
     _mapEntityLayers[static_cast<size_t>(map_index)] = layer;
     emit entityLayerUpdated();
+    emit contentsChanged();
+}
+
+void State::setAnimationSet(const vchar64::AnimationSet& anim_set)
+{
+    if (_animationSet == anim_set) {
+        return;
+    }
+    _undoStack->push(new SetAnimationSetCommand(this, anim_set));
+}
+
+void State::setAnimationSetDirect(const vchar64::AnimationSet& anim_set)
+{
+    _animationSet = anim_set;
+}
+
+void State::setSpriteBank(const vchar64::SpriteBank& bank)
+{
+    if (_spriteBank == bank) {
+        return;
+    }
+    _undoStack->push(new SetSpriteBankCommand(this, bank));
+}
+
+void State::setSpriteBankDirect(const vchar64::SpriteBank& bank)
+{
+    _spriteBank = bank;
+}
+
+void State::setHardwarePlatform(vchar64::HardwarePlatform platform)
+{
+    if (_hardwarePlatform == platform) {
+        return;
+    }
+    _undoStack->push(new SetHardwarePlatformCommand(this, platform));
+}
+
+void State::setKeyMapConfig(const vchar64::KeyMapConfig& config)
+{
+    if (_keyMapConfig == config) {
+        return;
+    }
+    _undoStack->push(new SetKeyMapConfigCommand(this, config));
+}
+
+void State::setKeyMapConfigDirect(const vchar64::KeyMapConfig& config)
+{
+    _keyMapConfig = config;
+    if (config.preset == vchar64::KeyMapPreset::kAtari8BitInternal) {
+        _keyboardMapping = KEYBOARD_MAPPING_ATARI8;
+    } else if (config.preset == vchar64::KeyMapPreset::kC64UpperScreen) {
+        _keyboardMapping = KEYBOARD_MAPPING_C64;
+    }
+}
+
+void State::_setAnimationSet(const vchar64::AnimationSet& anim_set)
+{
+    _animationSet = anim_set;
+    emit animationsUpdated();
+    emit contentsChanged();
+}
+
+void State::_setSpriteBank(const vchar64::SpriteBank& bank)
+{
+    _spriteBank = bank;
+    emit spriteBankUpdated();
+    emit contentsChanged();
+}
+
+void State::_setHardwarePlatform(vchar64::HardwarePlatform platform)
+{
+    _hardwarePlatform = platform;
+    if (platform == vchar64::HardwarePlatform::kAtari8BitAntic && _keyMapConfig.isDefault()) {
+        _keyboardMapping = KEYBOARD_MAPPING_ATARI8;
+    }
+    emit hardwareProfileUpdated();
+    emit contentsChanged();
+}
+
+void State::_setKeyMapConfig(const vchar64::KeyMapConfig& config)
+{
+    setKeyMapConfigDirect(config);
+    emit keyMapUpdated();
     emit contentsChanged();
 }

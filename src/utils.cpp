@@ -21,6 +21,7 @@ limitations under the License.
 #include <array>
 #include <cstdint>
 
+#include "core/keymap.h"
 #include "state.h"
 
 namespace {
@@ -54,6 +55,10 @@ quint8 utilsAsciiToScreenCode(const State* state, quint8 ascii)
 {
     if (state == nullptr) {
         return 0U;
+    }
+
+    if (state->hasCustomKeyMap()) {
+        return vchar64::MapAsciiWithKeyMap(state->keyMapConfig(), ascii);
     }
 
     switch (state->getKeyboardMapping()) {

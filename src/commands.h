@@ -1252,3 +1252,59 @@ private:
     vchar64::MapEntityLayer _after;
     bool _captured = false;
 };
+
+/** @brief Atomically replaces `State::_animationSet` and restores `_before` on `undo()`. */
+class SetAnimationSetCommand : public QUndoCommand {
+public:
+    SetAnimationSetCommand(State* state, vchar64::AnimationSet afterSet, QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    vchar64::AnimationSet _before;
+    vchar64::AnimationSet _after;
+    bool _captured = false;
+};
+
+/** @brief Atomically replaces `State::_spriteBank` and restores `_before` on `undo()`. */
+class SetSpriteBankCommand : public QUndoCommand {
+public:
+    SetSpriteBankCommand(State* state, vchar64::SpriteBank afterBank, QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    vchar64::SpriteBank _before;
+    vchar64::SpriteBank _after;
+    bool _captured = false;
+};
+
+/** @brief Switches `State::_hardwarePlatform` and restores `_before` on `undo()`. */
+class SetHardwarePlatformCommand : public QUndoCommand {
+public:
+    SetHardwarePlatformCommand(State* state, vchar64::HardwarePlatform afterPlatform, QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    vchar64::HardwarePlatform _before = vchar64::HardwarePlatform::kC64VicII;
+    vchar64::HardwarePlatform _after = vchar64::HardwarePlatform::kC64VicII;
+    bool _captured = false;
+};
+
+/** @brief Atomically replaces `State::_keyMapConfig` and restores `_before` on `undo()`. */
+class SetKeyMapConfigCommand : public QUndoCommand {
+public:
+    SetKeyMapConfigCommand(State* state, vchar64::KeyMapConfig afterConfig, QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    vchar64::KeyMapConfig _before;
+    vchar64::KeyMapConfig _after;
+    bool _captured = false;
+};

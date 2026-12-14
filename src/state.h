@@ -60,11 +60,15 @@ limitations under the License.
 #include <QString>
 #include <QUndoStack>
 
+#include "core/animation.h"
 #include "core/asmdialect.h"
 #include "core/entitylayer.h"
 #include "core/fontkerning.h"
+#include "core/hardwareprofile.h"
+#include "core/keymap.h"
 #include "core/materialpalette.h"
 #include "core/result.h"
+#include "core/spritebank.h"
 #include "core/terrainset.h"
 
 struct ClipboardPayload;
@@ -117,6 +121,10 @@ class TransformMapRegionCommand;
 class CropMapCommand;
 class SetMaterialPaletteCommand;
 class SetTerrainSetsCommand;
+class SetAnimationSetCommand;
+class SetSpriteBankCommand;
+class SetHardwarePlatformCommand;
+class SetKeyMapConfigCommand;
 
 namespace vchar64 {
 struct AssetOptimizationOptions;
@@ -192,6 +200,10 @@ class State : public QObject {
     friend class SetFlexiGridCommand;
     friend class SetEntityTypesCommand;
     friend class SetMapEntityLayerCommand;
+    friend class SetAnimationSetCommand;
+    friend class SetSpriteBankCommand;
+    friend class SetHardwarePlatformCommand;
+    friend class SetKeyMapConfigCommand;
 
 public:
     /** @brief Size in bytes of one 256-glyph C64 character set (`256 * 8 = 2,048`). */
@@ -893,6 +905,46 @@ public:
     void setEntityDataDirect(
         std::vector<vchar64::EntityType> types,
         std::vector<vchar64::MapEntityLayer> layers);
+    /** @brief Returns the project's C64 background animation set (tile sequences + charset pixel cycles). */
+    [[nodiscard]] const vchar64::AnimationSet& animationSet() const noexcept { return _animationSet; }
+    /** @brief Returns `true` when any tile or charset cycle animation is defined. */
+    [[nodiscard]] bool hasAnimations() const noexcept { return !_animationSet.isEmpty(); }
+    /** @brief Pushes an undoable command replacing `_animationSet`. */
+    void setAnimationSet(const vchar64::AnimationSet& animSet);
+    /** @brief Directly replaces `_animationSet` without undo or signals (for importers/tests). */
+    void setAnimationSetDirect(const vchar64::AnimationSet& animSet);
+    /** @brief Returns the project's 64-byte aligned C64 hardware sprite bank and sprite animations. */
+    [[nodiscard]] const vchar64::SpriteBank& spriteBank() const noexcept { return _spriteBank; }
+    /** @brief Returns `true` when any hardware sprite or sprite animation is defined. */
+    [[nodiscard]] bool hasSprites() const noexcept { return !_spriteBank.isEmpty(); }
+    /** @brief Pushes an undoable command replacing `_spriteBank`. */
+    void setSpriteBank(const vchar64::SpriteBank& bank);
+    /** @brief Directly replaces `_spriteBank` without undo or signals (for importers/tests). */
+    void setSpriteBankDirect(const vchar64::SpriteBank& bank);
+    /** @brief Returns the active retro target hardware profile (`kC64VicII` default). */
+    [[nodiscard]] vchar64::HardwarePlatform hardwarePlatform() const noexcept { return _hardwarePlatform; }
+    /** @brief Returns the full immutable `HardwareProfile` descriptor for `hardwarePlatform()`. */
+    [[nodiscard]] const vchar64::HardwareProfile& hardwareProfile() const noexcept
+    {
+        return vchar64::GetHardwareProfile(_hardwarePlatform);
+    }
+    /** @brief Returns `true` when a non-C64 target hardware profile is selected. */
+    [[nodiscard]] bool hasCustomHardwareProfile() const noexcept
+    {
+        return _hardwarePlatform != vchar64::HardwarePlatform::kC64VicII;
+    }
+    /** @brief Pushes an undoable command switching `_hardwarePlatform`. */
+    void setHardwarePlatform(vchar64::HardwarePlatform platform);
+    /** @brief Directly sets `_hardwarePlatform` without undo or signals (for importers/tests). */
+    void setHardwarePlatformDirect(vchar64::HardwarePlatform platform) noexcept { _hardwarePlatform = platform; }
+    /** @brief Returns the expanded Text Mode key map configuration. */
+    [[nodiscard]] const vchar64::KeyMapConfig& keyMapConfig() const noexcept { return _keyMapConfig; }
+    /** @brief Returns `true` when a non-default Text Mode key map is configured. */
+    [[nodiscard]] bool hasCustomKeyMap() const noexcept { return !_keyMapConfig.isDefault(); }
+    /** @brief Pushes an undoable command replacing `_keyMapConfig`. */
+    void setKeyMapConfig(const vchar64::KeyMapConfig& config);
+    /** @brief Directly sets `_keyMapConfig` without undo or signals (for importers/tests). */
+    void setKeyMapConfigDirect(const vchar64::KeyMapConfig& config);
     /** @brief Returns the raw project-level (non-overridden) pen color for `pen` (`0..4`). */
     [[nodiscard]] uint8_t basePenColor(int pen) const noexcept;
     /** @brief Returns true if adding another map respects `kMaxMaps` and `kMaxTotalMapCells`. */
@@ -1389,6 +1441,14 @@ signals:
     void flexiGridUpdated();
     /** @brief Emitted when entity types, placed entities, or trigger zones change. */
     void entityLayerUpdated();
+    /** @brief Emitted when tile or charset cycle animations change. */
+    void animationsUpdated();
+    /** @brief Emitted when the hardware sprite bank changes. */
+    void spriteBankUpdated();
+    /** @brief Emitted when the target hardware profile changes. */
+    void hardwareProfileUpdated();
+    /** @brief Emitted when the Text Mode key map configuration changes. */
+    void keyMapUpdated();
 
 public slots:
     /** @brief Selects `charIndex` (`0..activeCharCount() - 1`); updates `_tileIndex` in `Formulaic` mode, or preserves `_tileIndex` in `Arbitrary` mode. */
@@ -1538,6 +1598,10 @@ protected:
     void _setFlexiGrid(const FlexiGridConfig& config);
     void _setEntityTypes(const std::vector<vchar64::EntityType>& types);
     void _setMapEntityLayer(int mapIndex, const vchar64::MapEntityLayer& layer);
+    void _setAnimationSet(const vchar64::AnimationSet& animSet);
+    void _setSpriteBank(const vchar64::SpriteBank& bank);
+    void _setHardwarePlatform(vchar64::HardwarePlatform platform);
+    void _setKeyMapConfig(const vchar64::KeyMapConfig& config);
     void _applyMapCellEdits(const std::vector<MapCellEdit>& edits);
     void _transformMapRegion(const QRect& region, MapRegionTransform transform);
     void _cropMaps(const QRect& region);
@@ -1666,6 +1730,10 @@ protected:
     std::vector<vchar64::TerrainSet> _terrainSets;
     FlexiGridConfig _flexiGrid;
     std::vector<vchar64::EntityType> _entityTypes;
+    vchar64::AnimationSet _animationSet;
+    vchar64::SpriteBank _spriteBank;
+    vchar64::HardwarePlatform _hardwarePlatform = vchar64::HardwarePlatform::kC64VicII;
+    vchar64::KeyMapConfig _keyMapConfig;
 
     std::unique_ptr<QUndoStack> _undoStack;
 

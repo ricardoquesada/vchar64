@@ -87,6 +87,10 @@ signals:
     void terrainSetsUpdated();
     void flexiGridUpdated();
     void entityLayerUpdated();
+    void animationsUpdated();
+    void spriteBankUpdated();
+    void hardwareProfileUpdated();
+    void keyMapUpdated();
 
     void undoCleanChanged(bool clean);
     void canUndoChanged(bool canUndo);

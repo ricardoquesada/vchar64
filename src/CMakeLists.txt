@@ -13,6 +13,8 @@
 set(VCHAR64_CORE_SOURCES
     commands.cpp
     commands.h
+    core/animation.cpp
+    core/animation.h
     core/asmdialect.cpp
     core/asmdialect.h
     core/assetoptimizer.cpp
@@ -33,14 +35,20 @@ set(VCHAR64_CORE_SOURCES
     core/fontkerning.cpp
     core/fontkerning.h
     core/gridselection.h
+    core/hardwareprofile.cpp
+    core/hardwareprofile.h
     core/imageconverter.cpp
     core/imageconverter.h
     core/indexformat.h
+    core/keymap.cpp
+    core/keymap.h
     core/materialpalette.cpp
     core/materialpalette.h
     core/navigationinput.cpp
     core/navigationinput.h
     core/result.h
+    core/spritebank.cpp
+    core/spritebank.h
     core/terrainset.cpp
     core/terrainset.h
     core/tileatlascache.cpp

@@ -2665,3 +2665,111 @@ void SetMapEntityLayerCommand::redo()
     }
     _state->_setMapEntityLayer(_mapIndex, _after);
 }
+
+SetAnimationSetCommand::SetAnimationSetCommand(
+    State* state,
+    vchar64::AnimationSet after_set,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _after(std::move(after_set))
+{
+    setText(QObject::tr("Edit Animations"));
+}
+
+void SetAnimationSetCommand::undo()
+{
+    if (_captured) {
+        _state->_setAnimationSet(_before);
+    }
+}
+
+void SetAnimationSetCommand::redo()
+{
+    if (!_captured) {
+        _before = _state->animationSet();
+        _captured = true;
+    }
+    _state->_setAnimationSet(_after);
+}
+
+SetSpriteBankCommand::SetSpriteBankCommand(
+    State* state,
+    vchar64::SpriteBank after_bank,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _after(std::move(after_bank))
+{
+    setText(QObject::tr("Edit Sprites"));
+}
+
+void SetSpriteBankCommand::undo()
+{
+    if (_captured) {
+        _state->_setSpriteBank(_before);
+    }
+}
+
+void SetSpriteBankCommand::redo()
+{
+    if (!_captured) {
+        _before = _state->spriteBank();
+        _captured = true;
+    }
+    _state->_setSpriteBank(_after);
+}
+
+SetHardwarePlatformCommand::SetHardwarePlatformCommand(
+    State* state,
+    vchar64::HardwarePlatform after_platform,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _after(after_platform)
+{
+    setText(QObject::tr("Change Hardware Profile"));
+}
+
+void SetHardwarePlatformCommand::undo()
+{
+    if (_captured) {
+        _state->_setHardwarePlatform(_before);
+    }
+}
+
+void SetHardwarePlatformCommand::redo()
+{
+    if (!_captured) {
+        _before = _state->hardwarePlatform();
+        _captured = true;
+    }
+    _state->_setHardwarePlatform(_after);
+}
+
+SetKeyMapConfigCommand::SetKeyMapConfigCommand(
+    State* state,
+    vchar64::KeyMapConfig after_config,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _after(std::move(after_config))
+{
+    setText(QObject::tr("Change Text Key Map"));
+}
+
+void SetKeyMapConfigCommand::undo()
+{
+    if (_captured) {
+        _state->_setKeyMapConfig(_before);
+    }
+}
+
+void SetKeyMapConfigCommand::redo()
+{
+    if (!_captured) {
+        _before = _state->keyMapConfig();
+        _captured = true;
+    }
+    _state->_setKeyMapConfig(_after);
+}
