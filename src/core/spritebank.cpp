@@ -231,6 +231,38 @@ uint16_t SpriteAnimation::resolveFrame(uint64_t frame_tick) const noexcept
     return (idx < n) ? frames[idx] : frames[seq_len - idx];
 }
 
+bool SpriteBank::removeSpriteAt(size_t index)
+{
+    if (index >= sprites.size()) {
+        return false;
+    }
+    sprites.erase(sprites.begin() + static_cast<std::ptrdiff_t>(index));
+    const int removed = static_cast<int>(index);
+    for (HardwareSprite& sp : sprites) {
+        if (sp.overlaySpriteIndex == removed) {
+            sp.overlaySpriteIndex = -1;
+        } else if (sp.overlaySpriteIndex > removed) {
+            --sp.overlaySpriteIndex;
+        }
+    }
+    for (SpriteAnimation& anim : animations) {
+        std::vector<uint16_t> updated;
+        updated.reserve(anim.frames.size());
+        for (const uint16_t frame_idx : anim.frames) {
+            if (static_cast<size_t>(frame_idx) == index) {
+                continue;
+            }
+            if (static_cast<size_t>(frame_idx) > index) {
+                updated.push_back(static_cast<uint16_t>(frame_idx - 1U));
+            } else {
+                updated.push_back(frame_idx);
+            }
+        }
+        anim.frames = std::move(updated);
+    }
+    return true;
+}
+
 QImage RenderSpriteImage(
     const SpriteBank& bank,
     int sprite_index,

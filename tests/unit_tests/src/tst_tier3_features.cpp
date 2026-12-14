@@ -31,7 +31,9 @@ limitations under the License.
 #include "core/entitylayer.h"
 #include "core/hardwareprofile.h"
 #include "core/keymap.h"
+#include "core/materialpalette.h"
 #include "core/spritebank.h"
+#include "core/terrainset.h"
 #include "palette.h"
 #include "state.h"
 #include "stateexport.h"
@@ -51,6 +53,7 @@ private slots:
     void testExpandedKeyMapsAndKmpFormat();
     void testStateUndoRedoAndV6RoundTrip();
     void testCliTier3InfoAndSpriteExports();
+    void testSpriteRemovalAndWorkflowRegression();
 };
 
 void TestTier3Features::testTileAnimationsAndPingPong()
@@ -534,6 +537,102 @@ void TestTier3Features::testCliTier3InfoAndSpriteExports()
     QVERIFY(c_proc.waitForFinished(10000));
     QCOMPARE(c_proc.exitCode(), 0);
     QVERIFY(QFileInfo::exists(c_path));
+}
+
+void TestTier3Features::testSpriteRemovalAndWorkflowRegression()
+{
+    // 1. SpriteBank::removeSpriteAt updates both overlaySpriteIndex and SpriteAnimation::frames.
+    vchar64::SpriteBank bank;
+    for (int i = 0; i < 4; ++i) {
+        vchar64::HardwareSprite sp;
+        sp.name = QStringLiteral("S%1").arg(i);
+        bank.sprites.push_back(sp);
+    }
+    bank.sprites[0].overlaySpriteIndex = 1; // points to sprite being deleted -> cleared to -1
+    bank.sprites[2].overlaySpriteIndex = 3; // points past deleted sprite -> decremented to 2
+    bank.animations.push_back(vchar64::SpriteAnimation { QStringLiteral("Cycle"), { 0U, 1U, 2U, 3U }, 4U, false });
+
+    QVERIFY(!bank.removeSpriteAt(99U));
+    QVERIFY(bank.removeSpriteAt(1U));
+    QCOMPARE(bank.sprites.size(), size_t { 3U });
+    QCOMPARE(bank.sprites[0].overlaySpriteIndex, int16_t { -1 });
+    QCOMPARE(bank.sprites[1].overlaySpriteIndex, int16_t { 2 });
+    QCOMPARE(bank.animations[0].frames, (std::vector<uint16_t> { 0U, 1U, 2U }));
+
+    // 2. Materials end-to-end: default palette names + per-char material assignment + ASM export.
+    State state;
+    QCOMPARE(state.materialPalette().nameForId(1), QStringLiteral("Solid"));
+    QCOMPARE(state.materialPalette().nameForId(2), QStringLiteral("Platform"));
+    QCOMPARE(state.materialPalette().nameForId(3), QStringLiteral("Hazard"));
+    QCOMPARE(state.materialPalette().nameForId(4), QStringLiteral("Water"));
+    QCOMPARE(state.materialPalette().nameForId(5), QStringLiteral("Ladder"));
+    state.setCharMaterial(65, 1U);
+    QCOMPARE(state.getCharMaterial(65), uint8_t { 1U });
+    state.undo();
+    QCOMPARE(state.getCharMaterial(65), uint8_t { 0U });
+    state.redo();
+    QCOMPARE(state.getCharMaterial(65), uint8_t { 1U });
+
+    // 3. Terrains end-to-end: untagged set returns no updates; tagged Edge-4 set updates neighbors + erases.
+    vchar64::TerrainSet untagged;
+    untagged.name = QStringLiteral("Empty");
+    untagged.terrains.push_back(vchar64::TerrainEntry { QStringLiteral("Wall"), QColor(72, 199, 116) });
+    const std::vector<uint16_t> empty_map(16U, 0U);
+    QVERIFY(vchar64::ComputeTerrainPaintUpdates(empty_map, QSize(4, 4), 256, untagged, QPoint(1, 1), 1U, false).empty());
+
+    vchar64::TerrainSet edge_set = untagged;
+    edge_set.matchType = vchar64::TerrainMatchType::kEdge4;
+    edge_set.emptyTile = 0U;
+    edge_set.tileMasks[10U] = vchar64::TerrainTileMask { 1U, { 0U, 0U, 0U, 0U } }; // isolated
+    edge_set.tileMasks[11U] = vchar64::TerrainTileMask { 1U, { 0U, 1U, 0U, 0U } }; // E
+    edge_set.tileMasks[12U] = vchar64::TerrainTileMask { 1U, { 0U, 0U, 0U, 1U } }; // W
+    std::vector<uint16_t> map(16U, 0U);
+    const auto u1 = vchar64::ComputeTerrainPaintUpdates(map, QSize(4, 4), 256, edge_set, QPoint(1, 1), 1U, false);
+    QCOMPARE(u1.size(), size_t { 1U });
+    QCOMPARE(u1[0].tileIndex, uint16_t { 10U });
+    map[1U * 4U + 1U] = u1[0].tileIndex;
+
+    // Painting immediately East upgrades (1,1) -> E-connected (11) and (2,1) -> W-connected (12).
+    const auto u2 = vchar64::ComputeTerrainPaintUpdates(map, QSize(4, 4), 256, edge_set, QPoint(2, 1), 1U, false);
+    QCOMPARE(u2.size(), size_t { 2U });
+    for (const vchar64::TerrainCellUpdate& upd : u2) {
+        map[static_cast<size_t>(upd.coord.y()) * 4U + static_cast<size_t>(upd.coord.x())] = upd.tileIndex;
+    }
+    QCOMPARE(map[1U * 4U + 1U], uint16_t { 11U });
+    QCOMPARE(map[1U * 4U + 2U], uint16_t { 12U });
+
+    // Erasing (2,1) restores (2,1) -> emptyTile (0) and (1,1) -> isolated (10).
+    const auto u3 = vchar64::ComputeTerrainPaintUpdates(map, QSize(4, 4), 256, edge_set, QPoint(2, 1), 0U, true);
+    for (const vchar64::TerrainCellUpdate& upd : u3) {
+        map[static_cast<size_t>(upd.coord.y()) * 4U + static_cast<size_t>(upd.coord.x())] = upd.tileIndex;
+    }
+    QCOMPARE(map[1U * 4U + 1U], uint16_t { 10U });
+    QCOMPARE(map[1U * 4U + 2U], uint16_t { 0U });
+
+    // 4. Entities & Trigger Zones end-to-end: wide-map ASM export emits 16-bit .word for zones too.
+    QTemporaryDir ent_tmp;
+    QVERIFY(ent_tmp.isValid());
+    vchar64::MapEntityLayer wide_layer;
+    wide_layer.entities.push_back(vchar64::MapEntity { 300U, 12U, 1U, { 5U, 9U, 0U, 0U } });
+    wide_layer.zones.push_back(vchar64::MapTriggerZone { 280U, 10U, 300U, 18U, 4U, QStringLiteral("BOSS_ROOM") });
+    const std::vector<vchar64::EntityType> ent_types = vchar64::MakeDefaultEntityTypes();
+    const QString wide_asm_path = ent_tmp.filePath(QStringLiteral("wide_entities.asm"));
+    const auto wide_res = StateExport::saveEntitiesAsm(
+        wide_asm_path,
+        wide_layer,
+        ent_types,
+        QSize(600, 32),
+        QSize(40, 25),
+        vchar64::EntitySortOrder::kByX,
+        QStringLiteral("level_ent"),
+        vchar64::AsmDialect::kKickAssembler);
+    QVERIFY2(wide_res.isOk(), qPrintable(wide_res.errorMessage()));
+    QFile wide_asm_file(wide_asm_path);
+    QVERIFY(wide_asm_file.open(QIODevice::ReadOnly | QIODevice::Text));
+    const QString wide_asm = QString::fromUtf8(wide_asm_file.readAll());
+    QVERIFY(wide_asm.contains(QStringLiteral(".word $012c, $000c")));
+    QVERIFY(wide_asm.contains(QStringLiteral(".word $0118, $000a, $012c, $0012")));
+    QVERIFY(wide_asm.contains(QStringLiteral(".byte $04\t// BOSS_ROOM")));
 }
 
 QTEST_GUILESS_MAIN(TestTier3Features)

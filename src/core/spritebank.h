@@ -127,6 +127,12 @@ struct SpriteBank {
         return sprites.empty() && animations.empty();
     }
 
+    /**
+     * @brief Removes the sprite at `index`, clearing or shifting `overlaySpriteIndex`
+     *        and every `SpriteAnimation::frames` entry so no dangling indices remain.
+     */
+    bool removeSpriteAt(size_t index);
+
     [[nodiscard]] bool operator==(const SpriteBank& other) const noexcept
     {
         return multicolor0 == other.multicolor0

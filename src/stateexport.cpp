@@ -2384,12 +2384,22 @@ vchar64::Result<qint64> StateExport::saveEntitiesAsm(
         out << "\n"
             << vchar64::FormatAsmLabel(dialect, clean_label + QStringLiteral("_zones")) << "\n";
         for (const vchar64::MapTriggerZone& zone : layer.zones) {
-            out << spec.byteDirective
-                << "$" << QString::number(zone.x & 0xFFU, 16).rightJustified(2, QLatin1Char('0'))
-                << ", $" << QString::number(zone.y & 0xFFU, 16).rightJustified(2, QLatin1Char('0'))
-                << ", $" << QString::number(zone.width & 0xFFU, 16).rightJustified(2, QLatin1Char('0'))
-                << ", $" << QString::number(zone.height & 0xFFU, 16).rightJustified(2, QLatin1Char('0'))
-                << ", $" << QString::number(zone.tag, 16).rightJustified(2, QLatin1Char('0'));
+            if (wide_coords) {
+                out << spec.wordDirective
+                    << "$" << QString::number(zone.x, 16).rightJustified(4, QLatin1Char('0'))
+                    << ", $" << QString::number(zone.y, 16).rightJustified(4, QLatin1Char('0'))
+                    << ", $" << QString::number(zone.width, 16).rightJustified(4, QLatin1Char('0'))
+                    << ", $" << QString::number(zone.height, 16).rightJustified(4, QLatin1Char('0')) << "\n";
+                out << spec.byteDirective
+                    << "$" << QString::number(zone.tag, 16).rightJustified(2, QLatin1Char('0'));
+            } else {
+                out << spec.byteDirective
+                    << "$" << QString::number(zone.x & 0xFFU, 16).rightJustified(2, QLatin1Char('0'))
+                    << ", $" << QString::number(zone.y & 0xFFU, 16).rightJustified(2, QLatin1Char('0'))
+                    << ", $" << QString::number(zone.width & 0xFFU, 16).rightJustified(2, QLatin1Char('0'))
+                    << ", $" << QString::number(zone.height & 0xFFU, 16).rightJustified(2, QLatin1Char('0'))
+                    << ", $" << QString::number(zone.tag, 16).rightJustified(2, QLatin1Char('0'));
+            }
             if (!zone.name.isEmpty()) {
                 out << "\t" << spec.commentPrefix << SanitizeTileNameForComment(zone.name, false);
             }
