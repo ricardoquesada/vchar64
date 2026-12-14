@@ -34,6 +34,8 @@ set(VCHAR64_CORE_SOURCES
     core/result.h
     core/tileatlascache.cpp
     core/tileatlascache.h
+    core/tilesetgridlayout.cpp
+    core/tilesetgridlayout.h
     core/viewportcamera.cpp
     core/viewportcamera.h
     fileutils.cpp

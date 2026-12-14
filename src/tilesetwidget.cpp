@@ -22,6 +22,7 @@ limitations under the License.
 #include <cmath>
 
 #include <QColor>
+#include <QEvent>
 #include <QGuiApplication>
 #include <QImage>
 #include <QKeyEvent>
@@ -33,11 +34,17 @@ limitations under the License.
 #include <QRect>
 #include <QRectF>
 #include <QRgb>
+#include <QScopedValueRollback>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QShowEvent>
 #include <QString>
 
 #include "core/documentimagerenderer.h"
 #include "core/indexformat.h"
+#include "core/navigationinput.h"
 #include "core/tileatlascache.h"
+#include "core/tilesetgridlayout.h"
 #include "mainwindow.h"
 #include "palette.h"
 #include "preferences.h"
@@ -46,9 +53,13 @@ limitations under the License.
 
 namespace {
 
-constexpr int kColumns = 32;
-constexpr int kRows = 8;
+constexpr int kDefaultColumns = 32;
+constexpr int kDefaultRows = 8;
 constexpr int kOffset = 2;
+// Reserve headroom below QWIDGETSIZE_MAX so 4,096 x 32x32 sheets never overflow Qt bounds.
+constexpr qreal kMaxSafeWidgetPx = static_cast<qreal>(QWIDGETSIZE_MAX - 1024);
+// Monotonic viewport reflow settles in at most 2 passes (initial width + scrollbar appearance).
+constexpr int kMaxRelayoutDepth = 2;
 // Zoom changes smaller than this are treated as no-ops.
 constexpr qreal kZoomEpsilon = 1e-9;
 
@@ -91,11 +102,12 @@ constexpr qreal kZoomEpsilon = 1e-9;
 
 TilesetWidget::TilesetWidget(QWidget* parent)
     : QWidget(parent)
-    , _columns(kColumns)
-    , _tileColumns(kColumns)
-    , _rows(kRows)
-    , _tileRows(kRows)
+    , _columns(kDefaultColumns)
+    , _tileColumns(kDefaultColumns)
+    , _rows(kDefaultRows)
+    , _tileRows(kDefaultRows)
 {
+    attachToScrollAreaViewport();
     updateGeometryMetrics();
     setMouseTracking(true);
 }
@@ -158,26 +170,124 @@ void TilesetWidget::setZoomFactor(qreal zoom, std::optional<QPointF> anchor_px)
         return;
     }
 
-    const qreal new_zoom = std::min(*clamped_zoom, maxSafeZoom());
+    attachToScrollAreaViewport();
+    const qreal new_zoom = maxSafeZoomForZoom(*clamped_zoom);
     if (std::abs(new_zoom - _zoomLevel) < kZoomEpsilon) {
         return;
     }
 
-    ScrollAreaZoomController::rescaleAnchored(this, _zoomLevel, new_zoom, anchor_px, [this, new_zoom]() {
+    const State* const state = _activeState.data();
+    const QSize tile_size = activeTileCharSize();
+    const int max_tiles = (state != nullptr) ? std::max(1, state->maxTiles()) : _maxTiles;
+    const int viewport_width = availableViewportWidthPx();
+    const vchar64::TilesetGridMetrics next_grid = vchar64::ComputeResponsiveTilesetGrid(
+        viewport_width,
+        tile_size.width(),
+        tile_size.height(),
+        max_tiles,
+        new_zoom,
+        kOffset);
+
+    QScrollArea* const scroll_area = ScrollAreaZoomController::findEnclosingScrollArea(this);
+    if (scroll_area == nullptr) {
+        const bool columns_changed = (next_grid.tileColumns != _tileColumns);
         _zoomLevel = new_zoom;
+        _maxTiles = max_tiles;
+        _tileColumns = next_grid.tileColumns;
+        _tileRows = next_grid.tileRows;
+        _columns = next_grid.charColumns;
+        _rows = next_grid.charRows;
+        syncCursorToState(columns_changed);
         updateGeometryMetrics();
         update();
-    });
+        emit zoomChanged(_zoomLevel);
+        return;
+    }
+
+    QScrollBar* const horizontal_bar = scroll_area->horizontalScrollBar();
+    QScrollBar* const vertical_bar = scroll_area->verticalScrollBar();
+    QWidget* const viewport = scroll_area->viewport();
+    const QPointF old_scroll(horizontal_bar->value(), vertical_bar->value());
+    const QPointF anchor_viewport = anchor_px.has_value()
+        ? *anchor_px + QPointF(pos())
+        : QPointF(viewport->width() * 0.5, viewport->height() * 0.5);
+    const qreal old_zoom = _zoomLevel;
+    const int old_cols = _tileColumns;
+    const int old_rows = _tileRows;
+
+    _zoomLevel = new_zoom;
+    _maxTiles = max_tiles;
+    _tileColumns = next_grid.tileColumns;
+    _tileRows = next_grid.tileRows;
+    _columns = next_grid.charColumns;
+    _rows = next_grid.charRows;
+    syncCursorToState(next_grid.tileColumns != old_cols);
+
+    {
+        // Resize synchronously so QScrollArea updates scrollbar ranges and triggers any
+        // scrollbar-driven viewport reflow before we compute the anchored scroll offset.
+        const QScopedValueRollback<bool> suppress_guard(_suppressViewportResizeScroll, true);
+        updateGeometryMetrics();
+        resize(minimumSize().expandedTo(viewport->size()));
+        if (_tileColumns != next_grid.tileColumns) {
+            resize(minimumSize().expandedTo(viewport->size()));
+        }
+    }
+
+    const QPointF new_scroll = vchar64::ComputeReflowedScrollOffset(
+        old_scroll,
+        anchor_viewport,
+        old_zoom,
+        _zoomLevel,
+        old_cols,
+        old_rows,
+        _tileColumns,
+        tile_size.width(),
+        tile_size.height(),
+        _maxTiles,
+        kOffset);
+    horizontal_bar->setValue(static_cast<int>(std::lround(new_scroll.x())));
+    vertical_bar->setValue(static_cast<int>(std::lround(new_scroll.y())));
+    update();
     emit zoomChanged(_zoomLevel);
 }
 
 void TilesetWidget::zoomToFit()
 {
-    const std::optional<qreal> fit_zoom = ScrollAreaZoomController::fitWidthZoom(
-        this, static_cast<qreal>(_columns * 8 + kOffset * 2));
-    if (fit_zoom.has_value()) {
-        setZoomFactor(*fit_zoom, std::nullopt);
+    attachToScrollAreaViewport();
+    const QScrollArea* const scroll_area = ScrollAreaZoomController::findEnclosingScrollArea(this);
+    if (scroll_area == nullptr) {
+        return;
     }
+    const QWidget* const viewport = scroll_area->viewport();
+    if (viewport == nullptr || viewport->width() <= 0 || viewport->height() <= 0) {
+        return;
+    }
+
+    const State* const state = _activeState.data();
+    const QSize tile_size = activeTileCharSize();
+    const int max_tiles = (state != nullptr) ? std::max(1, state->maxTiles()) : _maxTiles;
+    const std::optional<qreal> fit_zoom = vchar64::ComputeFitAllTilesetZoom(
+        viewport->width(),
+        viewport->height(),
+        tile_size.width(),
+        tile_size.height(),
+        max_tiles,
+        kOffset,
+        ScrollAreaZoomController::kMinBrowserZoom,
+        ScrollAreaZoomController::kMaxBrowserZoom);
+    if (!fit_zoom.has_value()) {
+        return;
+    }
+
+    const qreal target_zoom = Preferences::getInstance().getSnapZoomToPixels()
+        ? vchar64::nav::FloorCrispZoom(
+              *fit_zoom,
+              devicePixelRatioF(),
+              ScrollAreaZoomController::kMinBrowserZoom,
+              ScrollAreaZoomController::kMaxBrowserZoom)
+        : *fit_zoom;
+    setZoomFactor(target_zoom, std::nullopt);
 }
 
 std::unique_ptr<QImage> TilesetWidget::renderToQImage()
@@ -237,36 +347,32 @@ void TilesetWidget::onTilePropertiesUpdated()
         return;
     }
 
-    const State::TileProperties properties = state->getTileProperties();
-    const int tile_width = std::max(1, properties.size.width());
-    const int tile_height = std::max(1, properties.size.height());
+    attachToScrollAreaViewport();
+    const QSize tile_size = activeTileCharSize();
+    const int max_tiles = std::max(1, state->maxTiles());
+    const int viewport_width = availableViewportWidthPx();
 
-    // Keep at least one tile column even when tile_width equals or exceeds kColumns.
-    _columns = std::max(1, kColumns / tile_width) * tile_width;
-    _tileColumns = std::max(1, _columns / tile_width);
-
-    _maxTiles = std::max(1, state->maxTiles());
-    _tileRows = std::max(1, (_maxTiles + _tileColumns - 1) / _tileColumns);
-    _rows = _tileRows * tile_height;
-    if (!_selecting) {
-        const int synced_tile_index = std::clamp(state->getTileIndex(), 0, _maxTiles - 1);
-        _cursorPos = QPoint(synced_tile_index % _tileColumns, synced_tile_index / _tileColumns);
-    } else {
-        _cursorPos = QPoint(
-            std::clamp(_cursorPos.x(), 0, _tileColumns - 1),
-            std::clamp(_cursorPos.y(), 0, _tileRows - 1));
-        const int clamped_tile_index = _cursorPos.y() * _tileColumns + _cursorPos.x();
-        if (clamped_tile_index >= _maxTiles && _maxTiles > 0) {
-            const int valid_tile_index = _maxTiles - 1;
-            _cursorPos = QPoint(valid_tile_index % _tileColumns, valid_tile_index / _tileColumns);
-        }
-    }
-
-    const qreal safe_zoom = std::min(_zoomLevel, maxSafeZoom());
+    const qreal safe_zoom = maxSafeZoomForZoom(_zoomLevel);
     const bool zoom_clamped = std::abs(safe_zoom - _zoomLevel) >= kZoomEpsilon;
     if (zoom_clamped) {
         _zoomLevel = safe_zoom;
     }
+
+    const vchar64::TilesetGridMetrics grid = vchar64::ComputeResponsiveTilesetGrid(
+        viewport_width,
+        tile_size.width(),
+        tile_size.height(),
+        max_tiles,
+        _zoomLevel,
+        kOffset);
+    const bool columns_changed = (grid.tileColumns != _tileColumns);
+
+    _maxTiles = max_tiles;
+    _tileColumns = grid.tileColumns;
+    _tileRows = grid.tileRows;
+    _columns = grid.charColumns;
+    _rows = grid.charRows;
+    syncCursorToState(columns_changed);
 
     _atlasCache.markAllDirty();
     updateGeometryMetrics();
@@ -337,6 +443,30 @@ void TilesetWidget::onFileLoaded()
 {
     _atlasCache.markAllDirty();
     onTilePropertiesUpdated();
+}
+
+bool TilesetWidget::eventFilter(QObject* watched, QEvent* event)
+{
+    if (watched == _watchedViewport && event->type() == QEvent::Resize) {
+        relayoutForViewport(!_suppressViewportResizeScroll);
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+void TilesetWidget::changeEvent(QEvent* event)
+{
+    QWidget::changeEvent(event);
+    if (event->type() == QEvent::ParentChange) {
+        attachToScrollAreaViewport();
+        relayoutForViewport(false);
+    }
+}
+
+void TilesetWidget::showEvent(QShowEvent* event)
+{
+    QWidget::showEvent(event);
+    attachToScrollAreaViewport();
+    relayoutForViewport(false);
 }
 
 void TilesetWidget::paintEvent(QPaintEvent* event)
@@ -669,21 +799,184 @@ void TilesetWidget::paintSelectedTile(QPainter& painter)
     }
 }
 
-// Computes the largest browser zoom that keeps widget dimensions safely under
-// QWIDGETSIZE_MAX - 1024 so 4,096 x 32x32 sheets never overflow Qt widget bounds.
-qreal TilesetWidget::maxSafeZoom() const noexcept
+void TilesetWidget::attachToScrollAreaViewport()
 {
-    const qreal logical_width = static_cast<qreal>(std::max(1, _columns)) * 8.0
-        + static_cast<qreal>(kOffset * 2);
-    const qreal logical_height = static_cast<qreal>(std::max(1, _rows)) * 8.0
-        + static_cast<qreal>(kOffset * 2);
-    const qreal max_logical = std::max(1.0, std::max(logical_width, logical_height));
-    const qreal max_widget_px = static_cast<qreal>(QWIDGETSIZE_MAX - 1024);
-    const qreal safe_zoom = std::floor((max_widget_px / max_logical) * 100.0) / 100.0;
-    return std::clamp(
-        safe_zoom,
+    const QScrollArea* const scroll_area = ScrollAreaZoomController::findEnclosingScrollArea(this);
+    QWidget* const viewport = (scroll_area != nullptr) ? scroll_area->viewport() : nullptr;
+    if (viewport == _watchedViewport) {
+        return;
+    }
+    if (_watchedViewport != nullptr) {
+        _watchedViewport->removeEventFilter(this);
+    }
+    _watchedViewport = viewport;
+    if (_watchedViewport != nullptr) {
+        _watchedViewport->installEventFilter(this);
+    }
+}
+
+int TilesetWidget::availableViewportWidthPx() const noexcept
+{
+    const QScrollArea* const scroll_area = ScrollAreaZoomController::findEnclosingScrollArea(this);
+    if (scroll_area == nullptr) {
+        return 0;
+    }
+    const QWidget* const viewport = scroll_area->viewport();
+    if (viewport == nullptr || !viewport->isVisible()) {
+        return 0;
+    }
+    return std::max(0, viewport->width());
+}
+
+QSize TilesetWidget::activeTileCharSize() const noexcept
+{
+    const State* const state = _activeState.data();
+    if (state == nullptr) {
+        return QSize(1, 1);
+    }
+    const State::TileProperties properties = state->getTileProperties();
+    return QSize(
+        std::max(1, properties.size.width()),
+        std::max(1, properties.size.height()));
+}
+
+// Computes the largest browser zoom <= requested_zoom that keeps reflowed widget
+// dimensions safely under kMaxSafeWidgetPx so 4,096 x 32x32 sheets never overflow Qt widget bounds.
+qreal TilesetWidget::maxSafeZoomForZoom(qreal requested_zoom) const noexcept
+{
+    const State* const state = _activeState.data();
+    const QSize tile_size = activeTileCharSize();
+    const int max_tiles = (state != nullptr) ? std::max(1, state->maxTiles()) : _maxTiles;
+    return vchar64::ComputeMaxSafeTilesetZoom(
+        availableViewportWidthPx(),
+        tile_size.width(),
+        tile_size.height(),
+        max_tiles,
+        requested_zoom,
+        kOffset,
+        kMaxSafeWidgetPx,
         ScrollAreaZoomController::kMinBrowserZoom,
         ScrollAreaZoomController::kMaxBrowserZoom);
+}
+
+void TilesetWidget::syncCursorToState(bool columns_changed)
+{
+    const State* const state = _activeState.data();
+    if (state == nullptr) {
+        return;
+    }
+
+    // Rectangular Shift-drag selections depend on the previous column stride, so clear
+    // them when reflow changes _tileColumns and re-anchor on the active tile index.
+    if (columns_changed && _selecting) {
+        _selecting = false;
+        _selectingSize = { 1, 1 };
+    }
+
+    if (!_selecting) {
+        const int synced_tile_index = std::clamp(state->getTileIndex(), 0, _maxTiles - 1);
+        _cursorPos = QPoint(synced_tile_index % _tileColumns, synced_tile_index / _tileColumns);
+        return;
+    }
+
+    _cursorPos = QPoint(
+        std::clamp(_cursorPos.x(), 0, _tileColumns - 1),
+        std::clamp(_cursorPos.y(), 0, _tileRows - 1));
+    const int clamped_tile_index = _cursorPos.y() * _tileColumns + _cursorPos.x();
+    if (clamped_tile_index >= _maxTiles && _maxTiles > 0) {
+        const int valid_tile_index = _maxTiles - 1;
+        _cursorPos = QPoint(valid_tile_index % _tileColumns, valid_tile_index / _tileColumns);
+    }
+    _selectingSize = QSize(
+        std::clamp(_selectingSize.width(), -_cursorPos.x(), _tileColumns - _cursorPos.x()),
+        std::clamp(_selectingSize.height(), -_cursorPos.y(), _tileRows - _cursorPos.y()));
+}
+
+void TilesetWidget::relayoutForViewport(bool preserve_scroll)
+{
+    if (_relayoutDepth >= kMaxRelayoutDepth) {
+        return;
+    }
+
+    const State* const state = _activeState.data();
+    const QSize tile_size = activeTileCharSize();
+    const int max_tiles = (state != nullptr) ? std::max(1, state->maxTiles()) : _maxTiles;
+    const int viewport_width = availableViewportWidthPx();
+
+    const qreal safe_zoom = maxSafeZoomForZoom(_zoomLevel);
+    const bool zoom_clamped = std::abs(safe_zoom - _zoomLevel) >= kZoomEpsilon;
+    const qreal effective_zoom = zoom_clamped ? safe_zoom : _zoomLevel;
+
+    const vchar64::TilesetGridMetrics next_grid = vchar64::ComputeResponsiveTilesetGrid(
+        viewport_width,
+        tile_size.width(),
+        tile_size.height(),
+        max_tiles,
+        effective_zoom,
+        kOffset);
+
+    const bool grid_changed = (next_grid.tileColumns != _tileColumns)
+        || (next_grid.tileRows != _tileRows)
+        || (next_grid.charColumns != _columns)
+        || (next_grid.charRows != _rows)
+        || (max_tiles != _maxTiles);
+    if (!grid_changed && !zoom_clamped) {
+        return;
+    }
+
+    const int old_cols = _tileColumns;
+    const int old_rows = _tileRows;
+    const qreal old_zoom = _zoomLevel;
+    const bool columns_changed = (next_grid.tileColumns != old_cols);
+
+    QScrollArea* const scroll_area = ScrollAreaZoomController::findEnclosingScrollArea(this);
+    QPointF old_scroll(0.0, 0.0);
+    if (preserve_scroll && scroll_area != nullptr) {
+        old_scroll = QPointF(
+            scroll_area->horizontalScrollBar()->value(),
+            scroll_area->verticalScrollBar()->value());
+    }
+
+    _maxTiles = max_tiles;
+    _tileColumns = next_grid.tileColumns;
+    _tileRows = next_grid.tileRows;
+    _columns = next_grid.charColumns;
+    _rows = next_grid.charRows;
+    if (zoom_clamped) {
+        _zoomLevel = safe_zoom;
+    }
+    syncCursorToState(columns_changed);
+
+    const QScopedValueRollback<int> depth_guard(_relayoutDepth, _relayoutDepth + 1);
+    updateGeometryMetrics();
+    if (preserve_scroll && columns_changed && _relayoutDepth == 1 && scroll_area != nullptr) {
+        QWidget* const viewport = scroll_area->viewport();
+        if (viewport != nullptr) {
+            resize(minimumSize().expandedTo(viewport->size()));
+            if (_tileColumns != next_grid.tileColumns) {
+                resize(minimumSize().expandedTo(viewport->size()));
+            }
+            const QPointF new_scroll = vchar64::ComputeReflowedScrollOffset(
+                old_scroll,
+                QPointF(0.0, 0.0),
+                old_zoom,
+                _zoomLevel,
+                old_cols,
+                old_rows,
+                _tileColumns,
+                tile_size.width(),
+                tile_size.height(),
+                _maxTiles,
+                kOffset);
+            scroll_area->horizontalScrollBar()->setValue(static_cast<int>(std::lround(new_scroll.x())));
+            scroll_area->verticalScrollBar()->setValue(static_cast<int>(std::lround(new_scroll.y())));
+        }
+    }
+
+    if (zoom_clamped) {
+        emit zoomChanged(_zoomLevel);
+    }
+    update();
 }
 
 void TilesetWidget::updateGeometryMetrics()

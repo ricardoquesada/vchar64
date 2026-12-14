@@ -31,17 +31,24 @@ limitations under the License.
 #include <QSize>
 #include <QWidget>
 
+QT_BEGIN_NAMESPACE
+class QEvent;
+class QShowEvent;
+QT_END_NAMESPACE
+
 #include "core/tileatlascache.h"
 #include "state.h"
 #include "zoomableview.h"
 
 /**
- * @brief Displays all addressable tiles (`1..4,096`) of the active document in a zoomable grid.
+ * @brief Displays all addressable tiles (`1..4,096`) of the active document in a responsive zoomable grid.
  *
- * Uses `TileAtlasCache` when the sheet fits within the `64 MiB` cap, or falls back to
- * a reusable single-tile scratch buffer (`<= 256 KiB`) while clipping tiles and grid lines
- * to exposed rows. Hosted inside a `QScrollArea`, with pinch and `Cmd`+scroll zoom routed
- * through `ScrollAreaZoomController` and capped below `QWIDGETSIZE_MAX`.
+ * Reflows the column count dynamically to fill the enclosing `QScrollArea` viewport width at
+ * the active magnification so wide docks pack tiles horizontally across any tile size (`1x1`
+ * through `32x32`). Uses `TileAtlasCache` when the sheet fits within the `64 MiB` cap, or falls
+ * back to a reusable single-tile scratch buffer (`<= 256 KiB`) while clipping tiles and grid
+ * lines to exposed rows. Pinch and `Cmd`+scroll zoom route through `ScrollAreaZoomController`
+ * and remain capped below `QWIDGETSIZE_MAX`.
  */
 class TilesetWidget : public QWidget, public ZoomableView {
     Q_OBJECT
@@ -54,9 +61,9 @@ public:
     void getSelectionRange(State::CopyRange* copyRange) const;
     void enableGrid(bool enabled);
     [[nodiscard]] qreal zoomFactor() const override { return _zoomLevel; }
-    /** @brief Clamps to browser limits and `maxSafeZoom()`, compensating scrollbars around `anchorPx`. */
+    /** @brief Clamps to browser limits and `maxSafeZoomForZoom()`, reflowing columns and anchoring scrollbars around `anchorPx`. */
     void setZoomFactor(qreal zoom, std::optional<QPointF> anchorPx) override;
-    /** @brief Fits the tile sheet width to the scroll-area viewport width. */
+    /** @brief Fits all addressable tiles inside the scroll-area viewport without scrolling. */
     void zoomToFit() override;
     /** @brief Renders the full tileset sheet at 1:1 pixel scale via `DocumentImageRenderer::renderTileset()`. */
     [[nodiscard]] std::unique_ptr<QImage> renderToQImage();
@@ -80,6 +87,9 @@ signals:
     void zoomChanged(qreal zoom);
 
 protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+    void changeEvent(QEvent* event) override;
+    void showEvent(QShowEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
@@ -90,12 +100,18 @@ protected:
     void paintSelectedTile(QPainter& painter);
 
 private:
-    /** @brief Maximum zoom factor that keeps widget dimensions safely below `QWIDGETSIZE_MAX`. */
-    [[nodiscard]] qreal maxSafeZoom() const noexcept;
+    void attachToScrollAreaViewport();
+    [[nodiscard]] int availableViewportWidthPx() const noexcept;
+    [[nodiscard]] QSize activeTileCharSize() const noexcept;
+    /** @brief Maximum zoom factor that keeps reflowed widget dimensions safely below `QWIDGETSIZE_MAX`. */
+    [[nodiscard]] qreal maxSafeZoomForZoom(qreal requestedZoom) const noexcept;
+    void syncCursorToState(bool columnsChanged);
+    void relayoutForViewport(bool preserveScroll);
     void updateGeometryMetrics();
     [[nodiscard]] QPoint mapMousePositionToCell(const QPoint& pos, int tw, int th) const noexcept;
 
     QPointer<State> _activeState;
+    QPointer<QWidget> _watchedViewport;
     TileAtlasCache _atlasCache;
     // Reusable <= 256 KiB single-tile buffer used when the sheet exceeds TileAtlasCache limits.
     QImage _tileScratchBuffer;
@@ -108,6 +124,8 @@ private:
     int _rows = 8;
     int _tileRows = 8;
     int _maxTiles = 256;
+    int _relayoutDepth = 0;
+    bool _suppressViewportResizeScroll = false;
 
     QSize _sizeHint { 0, 0 };
     qreal _zoomLevel = 2.0;
