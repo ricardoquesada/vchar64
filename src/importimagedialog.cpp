@@ -585,7 +585,9 @@ void ImportImageDialog::runConversionNow()
     // Mirror auto-selected registers back into manual swatches so switching to Manual starts from them.
     if (options.registerMode != vchar64::RegisterSelectionMode::kManual) {
         _manualBgColors = _output.stats.resolvedBgColors;
-        _manualGlobalFg = _output.stats.resolvedGlobalForeground;
+        _manualGlobalFg = (options.characterMode == State::CHARACTER_MODE_MULTICOLOR)
+            ? static_cast<uint8_t>(_output.stats.resolvedGlobalForeground & 0x07U)
+            : static_cast<uint8_t>(_output.stats.resolvedGlobalForeground & 0x0FU);
     }
 
     updateSwatchDisplay();

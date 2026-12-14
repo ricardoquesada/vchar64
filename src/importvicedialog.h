@@ -40,6 +40,7 @@ namespace Ui {
 class ImportVICEDialog;
 }
 
+class QLabel;
 class State;
 
 /**
@@ -73,6 +74,7 @@ public:
 
 protected:
     bool validateVICEFile(const QString& filepath);
+    void resetPreviewOnError(const QString& message);
     void updateWidgets();
     void syncPreviewAtlas();
 
@@ -92,6 +94,7 @@ private slots:
 
 private:
     std::unique_ptr<Ui::ImportVICEDialog> ui;
+    QLabel* _labelError = nullptr;
     bool _validVICEFile = false;
     QString _filepath;
 

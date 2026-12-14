@@ -38,6 +38,7 @@ limitations under the License.
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QSignalBlocker>
@@ -88,6 +89,12 @@ ImportVICEDialog::ImportVICEDialog(QWidget* parent)
     ui->widgetCharset->setParentDialog(this);
     ui->widgetScreenRAM->setParentDialog(this);
 
+    _labelError = new QLabel(this);
+    _labelError->setStyleSheet(QStringLiteral("QLabel { color: red; }"));
+    _labelError->setWordWrap(true);
+    _labelError->setVisible(false);
+    ui->horizontalLayout_6->addWidget(_labelError);
+
     const QString last_dir = Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Snapshot);
     ui->lineEdit->setText(last_dir);
     updateWidgets();
@@ -122,6 +129,12 @@ bool ImportVICEDialog::validateVICEFile(const QString& filepath)
         return false;
     }
 
+    const QFileInfo file_info(filepath);
+    if (!file_info.exists() || !file_info.isFile()) {
+        resetPreviewOnError(tr("Selected path is not a readable VICE snapshot file."));
+        return false;
+    }
+
     QFile file(filepath);
 
     uint16_t charset_address = 0U;
@@ -136,7 +149,13 @@ bool ImportVICEDialog::validateVICEFile(const QString& filepath)
         vic_registers.data());
 
     if (!parse_result.isOk()) {
+        resetPreviewOnError(parse_result.errorMessage());
         return false;
+    }
+
+    if (_labelError != nullptr) {
+        _labelError->clear();
+        _labelError->setVisible(false);
     }
 
     _previewState->setPenColorDirect(State::PEN_BACKGROUND, vic_registers[0x21U] & 0x0FU);
@@ -189,6 +208,20 @@ bool ImportVICEDialog::validateVICEFile(const QString& filepath)
     return true;
 }
 
+void ImportVICEDialog::resetPreviewOnError(const QString& message)
+{
+    _previewState = std::make_unique<State>();
+    _previewState->setForegroundColorModeDirect(
+        ForegroundModeForComboIndex(ui->comboBoxForegroundColor->currentIndex()));
+    syncPreviewAtlas();
+    ui->widgetCharset->update();
+    ui->widgetScreenRAM->update();
+    if (_labelError != nullptr) {
+        _labelError->setText(message);
+        _labelError->setVisible(!message.isEmpty());
+    }
+}
+
 void ImportVICEDialog::updateWidgets()
 {
     const std::array<QWidget*, 7> widgets = {
@@ -232,12 +265,12 @@ void ImportVICEDialog::on_pushButtonCancel_clicked()
 
 void ImportVICEDialog::on_pushButtonBrowse_clicked()
 {
-    QString filter = tr("VICE snapshot files");
+    QString filter = tr("VICE snapshot files (*.vsf)");
     const QString selected_file = QFileDialog::getOpenFileName(
         this,
         tr("Select VICE Snapshot File"),
         ui->lineEdit->text(),
-        tr("All files (*);;VICE snapshot files (*.vsf);;"),
+        tr("All files (*);;VICE snapshot files (*.vsf)"),
         &filter);
 
     setFilepath(selected_file);
@@ -245,14 +278,17 @@ void ImportVICEDialog::on_pushButtonBrowse_clicked()
 
 void ImportVICEDialog::on_lineEdit_editingFinished()
 {
-    const QString filename = ui->lineEdit->text();
-
-    if (_filepath != filename) {
-        const QFileInfo file_info(filename);
-        _validVICEFile = file_info.exists() && validateVICEFile(filename);
-        updateWidgets();
-        _filepath = filename;
+    const QString filename = ui->lineEdit->text().trimmed();
+    if (filename.isEmpty() || filename == _filepath) {
+        return;
     }
+    if (_filepath.isEmpty() && QFileInfo(filename).isDir()) {
+        return;
+    }
+
+    _filepath = filename;
+    _validVICEFile = validateVICEFile(filename);
+    updateWidgets();
 }
 
 void ImportVICEDialog::on_spinBoxCharset_editingFinished()
@@ -321,6 +357,11 @@ void ImportVICEDialog::on_spinBoxScreenRAM_valueChanged(int address)
         QSize(40, 25),
         std::move(map_cells),
         std::move(color_cells)));
+
+    // Reset tile colors before re-scanning `$D800` so tiles unreferenced at the new
+    // Screen RAM offset never retain stale guessed colors from a previous offset.
+    const State::TileColorsBuffer default_colors = State::makeDefaultTileColorsBuffer();
+    _previewState->setTileColorsDirect(default_colors.data(), default_colors.size());
 
     const State::MapBuffer& map_buffer = _previewState->map();
     for (int cell_index = 40 * 25 - 1; cell_index >= 0; --cell_index) {

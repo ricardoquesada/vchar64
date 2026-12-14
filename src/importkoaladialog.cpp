@@ -398,12 +398,12 @@ void ImportKoalaDialog::updateSwatchDisplay()
 
 void ImportKoalaDialog::onBrowseClicked()
 {
-    QString filter = tr("Koala files");
+    QString filter = tr("Koala files (*.koa *.kla)");
     const QString selected_file = QFileDialog::getOpenFileName(
         this,
         tr("Select Koala File"),
         ui->lineEdit->text(),
-        tr("All files (*);;Koala files (*.koa *.kla);;"),
+        tr("All files (*);;Koala files (*.koa *.kla)"),
         &filter);
 
     setFilepath(selected_file);

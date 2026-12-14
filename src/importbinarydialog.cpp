@@ -51,6 +51,28 @@ limitations under the License.
 
 namespace {
 
+constexpr qint64 kMaxBinaryCharsetBytes = static_cast<qint64>(State::CHAR_BUFFER_SIZE);
+constexpr qint64 kMaxBinaryMapBytes = static_cast<qint64>(40) * static_cast<qint64>(State::kMaxMapDim);
+
+// Reads up to `max_bytes` from a regular file on disk, refusing directories and
+// bounding allocations against arbitrarily large files.
+[[nodiscard]] bool ReadBoundedBinaryFile(
+    const QString& path,
+    qint64 max_bytes,
+    QByteArray& out_data)
+{
+    const QFileInfo info(path);
+    if (!info.exists() || !info.isFile()) {
+        return false;
+    }
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    out_data = file.read(max_bytes);
+    return true;
+}
+
 // Appends a labeled file-path input row with a Browse button to `form_layout`,
 // wiring click and text-change signals back to `dialog`.
 void AddFileRow(
@@ -148,46 +170,46 @@ ImportBinaryDialog::~ImportBinaryDialog() = default;
 
 void ImportBinaryDialog::onBrowseCharset()
 {
-    BrowseFileIntoLineEdit(this, tr("Select Charset File"), tr("All files (*.*)"), _lineEditCharset);
+    BrowseFileIntoLineEdit(this, tr("Select Charset File"), tr("All files (*)"), _lineEditCharset);
 }
 
 void ImportBinaryDialog::onBrowseMap()
 {
-    BrowseFileIntoLineEdit(this, tr("Select Tile Map File"), tr("All files (*.*)"), _lineEditMap);
+    BrowseFileIntoLineEdit(this, tr("Select Tile Map File"), tr("All files (*)"), _lineEditMap);
 }
 
 void ImportBinaryDialog::onBrowseColors()
 {
-    BrowseFileIntoLineEdit(this, tr("Select Tile Colors File"), tr("All files (*.*)"), _lineEditColors);
+    BrowseFileIntoLineEdit(this, tr("Select Tile Colors File"), tr("All files (*)"), _lineEditColors);
 }
 
 void ImportBinaryDialog::onImport()
 {
-    QFile charset_file(_lineEditCharset->text());
-    if (!charset_file.open(QIODevice::ReadOnly)) {
+    const QString charset_path = _lineEditCharset->text().trimmed();
+    const QString map_path = _lineEditMap->text().trimmed();
+    const QString colors_path = _lineEditColors->text().trimmed();
+
+    QByteArray charset_data;
+    if (!ReadBoundedBinaryFile(charset_path, kMaxBinaryCharsetBytes, charset_data)) {
         QMessageBox::critical(this, tr("Error"), tr("Could not open charset file."));
         return;
     }
-    const QByteArray charset_data = charset_file.readAll();
 
-    QFile map_file(_lineEditMap->text());
-    if (!map_file.open(QIODevice::ReadOnly)) {
+    QByteArray map_data;
+    if (!ReadBoundedBinaryFile(map_path, kMaxBinaryMapBytes, map_data)) {
         QMessageBox::critical(this, tr("Error"), tr("Could not open map file."));
         return;
     }
-    const QByteArray map_data = map_file.readAll();
 
     QByteArray colors_data;
-    if (!_lineEditColors->text().isEmpty()) {
-        QFile colors_file(_lineEditColors->text());
-        if (!colors_file.open(QIODevice::ReadOnly)) {
+    if (!colors_path.isEmpty()) {
+        if (!ReadBoundedBinaryFile(colors_path, kMaxBinaryMapBytes, colors_data)) {
             QMessageBox::critical(this, tr("Error"), tr("Could not open colors file."));
             return;
         }
-        colors_data = colors_file.readAll();
     }
 
-    const QFileInfo file_info(_lineEditCharset->text());
+    const QFileInfo file_info(charset_path);
     Preferences::getInstance().setLastDirectory(Preferences::FileDialogKind::Binary, file_info.absolutePath());
 
     // Compute ceiling row count so trailing map bytes are preserved and clamp against kMaxMapDim.
@@ -256,6 +278,7 @@ void ImportBinaryDialog::onLineEditsChanged()
 
 void ImportBinaryDialog::updateImportButtonState()
 {
-    const bool can_import = !_lineEditCharset->text().isEmpty() && !_lineEditMap->text().isEmpty();
+    const bool can_import = !_lineEditCharset->text().trimmed().isEmpty()
+        && !_lineEditMap->text().trimmed().isEmpty();
     _btnImport->setEnabled(can_import);
 }
