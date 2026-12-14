@@ -1,5 +1,5 @@
 /****************************************************************************
-Copyright 2015 Ricardo Quesada
+Copyright 2015-2026 Ricardo Quesada
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -16,13 +16,33 @@ limitations under the License.
 
 #pragma once
 
+#include <cstddef>
+
 #include <QDialog>
+#include <QSpinBox>
+#include <QString>
+
+class QEvent;
+class QPushButton;
 
 namespace Ui {
 class ExportDialog;
 }
 
 class State;
+
+/**
+ * @brief Hexadecimal 16-bit C64 address spin box displaying 4-digit uppercase hex (e.g. `$4C00`).
+ */
+class HexAddressSpinBox : public QSpinBox {
+    Q_OBJECT
+
+public:
+    explicit HexAddressSpinBox(QWidget* parent = nullptr);
+
+protected:
+    [[nodiscard]] QString textFromValue(int value) const override;
+};
 
 class ExportDialog : public QDialog {
     Q_OBJECT
@@ -31,30 +51,25 @@ public:
     explicit ExportDialog(State* state, QWidget* parent = nullptr);
     ~ExportDialog() override;
 
+protected:
+    void changeEvent(QEvent* event) override;
+
 private slots:
-    void on_pushBrowse_clicked();
-
-    void on_radioButton_raw_toggled(bool checked);
-
-    void on_radioButton_asm_toggled(bool checked);
-
-    void on_radioButton_prg_toggled(bool checked);
-
-    void on_radioButton_c_toggled(bool checked);
-
-    void on_checkBox_charset_toggled(bool checked);
-    void on_checkBox_map_toggled(bool checked);
-    void on_checkBox_tileColors_toggled(bool checked);
-    void on_checkBox_charColors_toggled(bool checked);
-    void on_checkBox_tiles_toggled(bool checked);
-    void on_checkBox_screenColors_toggled(bool checked);
-    void on_checkBox_kerning_toggled(bool checked);
+    void onBrowseClicked();
+    void onFormatChanged();
+    void onTileColorsAddressChanged(int value);
+    void onCharColorsAddressChanged(int value);
 
 private:
     void accept() override;
-    void updateButtons();
+    void applyHeaderStyling();
+    void updateAddressColumnVisibility(bool adjust_dialog_size);
+    void updatePreview();
+    [[nodiscard]] int selectedFormat() const;
+    [[nodiscard]] QString buildBaseFilePath() const;
 
     Ui::ExportDialog* ui;
     State* _state; // weak ref
-    int _checkBox_clicked;
+    QPushButton* _exportButton = nullptr;
+    size_t _kerningPayloadBytes = 0U;
 };

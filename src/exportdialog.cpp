@@ -16,9 +16,10 @@ limitations under the License.
 
 // Modal dialog configuring RAW, PRG, 6502 ASM, and ISO C17 asset exports.
 //
-// Uses FileUtils::replaceExtension() to update file suffixes safely without corrupting
-// directory names containing dots, and surfaces typed vchar64::Result<void> export errors
-// via a modal warning dialog or MainWindow's status bar.
+// Splits export destination into Folder + Base name, places the Format selector
+// above a unified Assets table that shows live output filenames, exact byte
+// footprints, overwrite counts, and contextual PRG load-address spin boxes
+// (hidden for Raw/ASM/C and disabled for unchecked assets).
 
 #include "exportdialog.h"
 #include "ui_exportdialog.h"
@@ -29,21 +30,36 @@ limitations under the License.
 #include <cstdint>
 
 #include <QCheckBox>
+#include <QColor>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFont>
+#include <QFontDatabase>
+#include <QFontMetrics>
+#include <QLabel>
+#include <QLatin1Char>
+#include <QLatin1StringView>
+#include <QLayout>
 #include <QLineEdit>
+#include <QLocale>
 #include <QMessageBox>
+#include <QPalette>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QSignalBlocker>
+#include <QSize>
 #include <QSpinBox>
 #include <QStatusBar>
 #include <QString>
+#include <QStringList>
 #include <QVariant>
 #include <QWidget>
 
+#include "core/fontkerning.h"
 #include "core/result.h"
 #include "fileutils.h"
 #include "mainwindow.h"
@@ -51,6 +67,22 @@ limitations under the License.
 #include "state.h"
 
 namespace {
+
+constexpr int kDarkPaletteLightness = 128;
+constexpr int kMaxFilenameDisplayPx = 240;
+constexpr int kMaxTooltipFileEntries = 16;
+constexpr size_t kMaxKerningGlyphCount = 65535U;
+constexpr size_t kPrgHeaderBytes = 2U;
+
+constexpr std::array<QLatin1StringView, 7> kKnownExportSuffixes = {
+    QLatin1StringView("-charset"),
+    QLatin1StringView("-map"),
+    QLatin1StringView("-colors"),
+    QLatin1StringView("-char-colors"),
+    QLatin1StringView("-tiles"),
+    QLatin1StringView("-screen-colors"),
+    QLatin1StringView("-kerning"),
+};
 
 // Maps a State::ExportFormat enum value to its canonical filename extension (without leading dot).
 [[nodiscard]] QString ExtensionForFormat(int format)
@@ -69,74 +101,397 @@ namespace {
     }
 }
 
+// Strips any trailing VChar64 export feature suffix (including numbered map suffixes
+// such as "-map01", "-char-colors02", or "-screen-colors03") from `base_name`.
+[[nodiscard]] QString StripKnownExportSuffix(QString base_name)
+{
+    qsizetype stem_end = base_name.size();
+    while (stem_end > 0 && base_name.at(stem_end - 1).isDigit()) {
+        --stem_end;
+    }
+
+    const QStringView prefix = QStringView(base_name).first(stem_end);
+    if (prefix.endsWith(kKnownExportSuffixes[5])) {
+        base_name.truncate(stem_end - kKnownExportSuffixes[5].size());
+    } else if (prefix.endsWith(kKnownExportSuffixes[3])) {
+        base_name.truncate(stem_end - kKnownExportSuffixes[3].size());
+    } else if (prefix.endsWith(kKnownExportSuffixes[1])) {
+        base_name.truncate(stem_end - kKnownExportSuffixes[1].size());
+    } else if (base_name.endsWith(kKnownExportSuffixes[0])) {
+        base_name.chop(kKnownExportSuffixes[0].size());
+    } else if (base_name.endsWith(kKnownExportSuffixes[2])) {
+        base_name.chop(kKnownExportSuffixes[2].size());
+    } else if (base_name.endsWith(kKnownExportSuffixes[4])) {
+        base_name.chop(kKnownExportSuffixes[4].size());
+    } else if (base_name.endsWith(kKnownExportSuffixes[6])) {
+        base_name.chop(kKnownExportSuffixes[6].size());
+    }
+    return base_name;
+}
+
+// Expands a leading "~" or "~/" home shortcut into an absolute directory path.
+[[nodiscard]] QString ExpandHomePath(const QString& input_path)
+{
+    const QString trimmed = input_path.trimmed();
+    if (trimmed.isEmpty()) {
+        return QString();
+    }
+    if (trimmed == QStringLiteral("~")) {
+        return QDir::homePath();
+    }
+    if (trimmed.startsWith(QStringLiteral("~/")) || trimmed.startsWith(QStringLiteral("~\\"))) {
+        return QDir::cleanPath(QDir::homePath() + QLatin1Char('/') + trimmed.mid(2));
+    }
+    return QDir::cleanPath(QDir::fromNativeSeparators(trimmed));
+}
+
+// Returns true when `base_name` is non-empty and safe to join as a single filename stem.
+[[nodiscard]] bool IsValidBaseName(const QString& base_name)
+{
+    if (base_name.isEmpty()
+        || base_name == QStringLiteral(".")
+        || base_name == QStringLiteral("..")) {
+        return false;
+    }
+    return !base_name.contains(QLatin1Char('/')) && !base_name.contains(QLatin1Char('\\'));
+}
+
+// Formats an unsigned 16-bit C64 address as uppercase "$XXXX".
+[[nodiscard]] QString FormatHexAddress(uint32_t address)
+{
+    return QStringLiteral("$%1")
+        .arg(address, 4, 16, QLatin1Char('0'))
+        .toUpper();
+}
+
+// Formats an exact byte count with locale digit grouping (e.g. "2,048 B").
+[[nodiscard]] QString FormatByteCount(size_t byte_count)
+{
+    return ExportDialog::tr("%1 B").arg(
+        QLocale().toString(static_cast<qulonglong>(byte_count)));
+}
+
+// Formats a single-file or multi-map size cell (e.g. "1,000 B" or "3 × 1,000 B").
+[[nodiscard]] QString FormatAssetSizeText(size_t payload_bytes, int file_count)
+{
+    const QString unit_size = FormatByteCount(payload_bytes);
+    if (file_count <= 1) {
+        return unit_size;
+    }
+    return QStringLiteral("%1 × %2").arg(file_count).arg(unit_size);
+}
+
+// Formats a PRG C64 memory range tooltip for `load_address` and `payload_bytes`,
+// warning if the payload extends past $FFFF.
+[[nodiscard]] QString FormatPrgRangeTooltip(uint16_t load_address, size_t payload_bytes)
+{
+    const QString start_hex = FormatHexAddress(load_address);
+    const QString payload_text = FormatByteCount(payload_bytes);
+    if (payload_bytes == 0U) {
+        return ExportDialog::tr("Loads at %1 (2-byte PRG header)").arg(start_hex);
+    }
+
+    const uint64_t end_address = static_cast<uint64_t>(load_address) + static_cast<uint64_t>(payload_bytes) - 1ULL;
+    if (end_address > 0xFFFFULL) {
+        return ExportDialog::tr("Loads at %1 (%2 + %3 PRG header — exceeds $FFFF)")
+            .arg(start_hex, payload_text, FormatByteCount(kPrgHeaderBytes));
+    }
+
+    const QString end_hex = FormatHexAddress(static_cast<uint32_t>(end_address));
+    return ExportDialog::tr("Loads at %1–%2 (%3 + %4 PRG header)")
+        .arg(start_hex, end_hex, payload_text, FormatByteCount(kPrgHeaderBytes));
+}
+
+// Computes the exact binary payload size of `state`'s normalized font kerning table.
+[[nodiscard]] size_t ComputeKerningPayloadBytes(const State& state)
+{
+    if (!state.hasFontKerning()) {
+        return 0U;
+    }
+    const State::TileProperties tile_props = state.tileProperties();
+    vchar64::FontKerningTable normalized = state.fontKerning();
+    const int glyph_count = static_cast<int>(
+        std::min<size_t>(normalized.glyphs.size(), kMaxKerningGlyphCount));
+    normalized.normalize(glyph_count, tile_props.size.width() * 8);
+    if (!normalized.enabled || normalized.glyphs.empty()) {
+        return 0U;
+    }
+    return vchar64::serializeKerningBinary(
+        normalized,
+        tile_props.size.width(),
+        tile_props.size.height())
+        .size();
+}
+
+// Computes the exact payload byte count for exported Tiles data (`-tiles`).
+[[nodiscard]] size_t ComputeTilesPayloadBytes(const State& state)
+{
+    const size_t element_size = (state.activeCharCount() > 256) ? 2U : 1U;
+    if (state.isArbitraryTileLayout()) {
+        return state.tileTable().size() * element_size;
+    }
+    const State::TileProperties tile_props = state.tileProperties();
+    const size_t tile_width = static_cast<size_t>(std::max(1, tile_props.size.width()));
+    const size_t tile_height = static_cast<size_t>(std::max(1, tile_props.size.height()));
+    const size_t num_tiles = static_cast<size_t>(std::max(1, state.maxTiles()));
+    return num_tiles * tile_width * tile_height * element_size;
+}
+
+// Builds a compact range filename such as "rambo-map01..04.bin" for multi-map exports.
+[[nodiscard]] QString FormatMultiMapDisplayName(
+    const QString& base_path,
+    State::ExportFeature feature,
+    int map_count)
+{
+    const QString first_path = State::mapFilenameFixSuffix(base_path, 0, map_count, feature);
+    const QFileInfo first_info(first_path);
+    const QString last_index = QStringLiteral("%1").arg(map_count, 2, 10, QLatin1Char('0'));
+    const QString extension = first_info.suffix();
+    if (extension.isEmpty()) {
+        return first_info.completeBaseName() + QStringLiteral("..") + last_index;
+    }
+    return first_info.completeBaseName()
+        + QStringLiteral("..")
+        + last_index
+        + QLatin1Char('.')
+        + extension;
+}
+
+// Returns the human-readable name of `mode` for contextual color checkbox tooltips.
+[[nodiscard]] QString ForegroundModeDisplayName(State::ForegroundColorMode mode)
+{
+    switch (mode) {
+    case State::FOREGROUND_COLOR_GLOBAL:
+        return ExportDialog::tr("Global");
+    case State::FOREGROUND_COLOR_PER_TILE:
+        return ExportDialog::tr("One Per Tile");
+    case State::FOREGROUND_COLOR_PER_CHAR:
+        return ExportDialog::tr("One Per Char");
+    }
+    return ExportDialog::tr("Global");
+}
+
+// Holds per-asset row widgets and computed preview values updated together in updatePreview().
+struct AssetRowPreview {
+    QCheckBox* check_box = nullptr;
+    QLabel* file_label = nullptr;
+    QLabel* size_label = nullptr;
+    HexAddressSpinBox* address_spin = nullptr;
+    State::ExportFeature feature = State::EXPORT_FEATURE_NONE;
+    bool row_visible = true;
+    bool per_map_multi_file = false;
+    size_t payload_bytes = 0U;
+    QString extra_address_tooltip;
+};
+
+// Accumulates total output file count, existing overwrite count, and tooltip lines.
+struct OutputSummary {
+    int total_files = 0;
+    int overwrite_files = 0;
+    QStringList tooltip_lines;
+};
+
+// Updates one asset row's filename, size, enabled state, PRG range tooltip, and
+// appends its concrete target paths into `summary` when selected.
+void UpdateAssetRow(
+    const AssetRowPreview& row,
+    const QString& preview_base_path,
+    const QString& actual_base_path,
+    bool has_valid_destination,
+    bool is_prg,
+    int map_count,
+    bool export_all_maps,
+    OutputSummary& summary)
+{
+    const bool is_checked = row.row_visible && row.check_box->isChecked();
+    const bool is_multi_map = row.per_map_multi_file && export_all_maps && (map_count > 1);
+    const int file_count = is_multi_map ? map_count : 1;
+
+    const QString display_filename = is_multi_map
+        ? FormatMultiMapDisplayName(preview_base_path, row.feature, map_count)
+        : QFileInfo(State::filenameFixSuffix(preview_base_path, row.feature)).fileName();
+    const QFontMetrics metrics(row.file_label->font());
+    row.file_label->setText(metrics.elidedText(display_filename, Qt::ElideMiddle, kMaxFilenameDisplayPx));
+    row.file_label->setEnabled(is_checked);
+
+    row.size_label->setText(FormatAssetSizeText(row.payload_bytes, file_count));
+    row.size_label->setEnabled(is_checked);
+
+    const uint16_t load_address = static_cast<uint16_t>(row.address_spin->value());
+    const QString prg_tooltip = FormatPrgRangeTooltip(load_address, row.payload_bytes);
+    if (is_prg) {
+        row.size_label->setToolTip(prg_tooltip);
+    } else {
+        row.size_label->setToolTip(QString());
+    }
+
+    row.address_spin->setEnabled(is_prg && is_checked);
+    if (!row.extra_address_tooltip.isEmpty()) {
+        row.address_spin->setToolTip(prg_tooltip + QLatin1Char('\n') + row.extra_address_tooltip);
+    } else {
+        row.address_spin->setToolTip(prg_tooltip);
+    }
+
+    if (has_valid_destination) {
+        if (is_multi_map) {
+            const QString first_path = State::mapFilenameFixSuffix(actual_base_path, 0, map_count, row.feature);
+            const QString last_path = State::mapFilenameFixSuffix(actual_base_path, map_count - 1, map_count, row.feature);
+            row.file_label->setToolTip(
+                QDir::toNativeSeparators(first_path)
+                + QStringLiteral("\n...\n")
+                + QDir::toNativeSeparators(last_path));
+        } else {
+            row.file_label->setToolTip(
+                QDir::toNativeSeparators(State::filenameFixSuffix(actual_base_path, row.feature)));
+        }
+    } else {
+        row.file_label->setToolTip(display_filename);
+    }
+
+    if (!is_checked) {
+        return;
+    }
+
+    auto record_file = [&](const QString& target_path) {
+        ++summary.total_files;
+        const bool exists = has_valid_destination && QFileInfo::exists(target_path);
+        if (exists) {
+            ++summary.overwrite_files;
+        }
+        if (summary.tooltip_lines.size() < kMaxTooltipFileEntries) {
+            const QString leaf_name = QFileInfo(target_path).fileName();
+            summary.tooltip_lines.append(
+                exists
+                    ? ExportDialog::tr("%1 (overwrite)").arg(leaf_name)
+                    : leaf_name);
+        }
+    };
+
+    const QString effective_base = has_valid_destination ? actual_base_path : preview_base_path;
+    if (is_multi_map) {
+        for (int map_idx = 0; map_idx < map_count; ++map_idx) {
+            record_file(State::mapFilenameFixSuffix(effective_base, map_idx, map_count, row.feature));
+        }
+    } else {
+        record_file(State::filenameFixSuffix(effective_base, row.feature));
+    }
+}
+
 } // namespace
+
+HexAddressSpinBox::HexAddressSpinBox(QWidget* parent)
+    : QSpinBox(parent)
+{
+    setRange(0, 0xFFFF);
+    setDisplayIntegerBase(16);
+    setPrefix(QStringLiteral("$"));
+
+    QFont fixed_font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+    if (font().pointSizeF() > 0.0) {
+        fixed_font.setPointSizeF(font().pointSizeF());
+    }
+    setFont(fixed_font);
+}
+
+QString HexAddressSpinBox::textFromValue(int value) const
+{
+    const unsigned int clamped = static_cast<unsigned int>(std::clamp(value, 0, 0xFFFF));
+    return QStringLiteral("%1").arg(clamped, 4, 16, QLatin1Char('0')).toUpper();
+}
 
 ExportDialog::ExportDialog(State* state, QWidget* parent)
     : QDialog(parent)
     , ui(new Ui::ExportDialog)
     , _state(state)
-    , _checkBox_clicked(State::EXPORT_FEATURE_CHARSET)
 {
     ui->setupUi(this);
 
+    _exportButton = ui->buttonBox->addButton(tr("Export"), QDialogButtonBox::AcceptRole);
+    _exportButton->setDefault(true);
+
+    _kerningPayloadBytes = ComputeKerningPayloadBytes(*_state);
+
+    // Resolve initial folder and base name from the previous export or loaded project path.
     const QString last_dir = Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Export);
-    const State::ExportProperties export_properties = _state->getExportProperties();
-    const int format = std::clamp(static_cast<int>(export_properties.format), 0, 3);
-    const QString default_extension = ExtensionForFormat(format);
+    QString initial_path = _state->getExportedFilename();
+    if (initial_path.isEmpty()) {
+        initial_path = _state->getLoadedFilename();
+    }
 
-    QString initial_filename = _state->getExportedFilename();
-    if (initial_filename.isEmpty()) {
-        initial_filename = state->getLoadedFilename();
-        if (!initial_filename.isEmpty()) {
-            initial_filename = FileUtils::replaceExtension(initial_filename, default_extension);
+    QString initial_folder = last_dir;
+    QString initial_base_name = QStringLiteral("untitled");
+    if (!initial_path.isEmpty()) {
+        const QFileInfo initial_info(initial_path);
+        const QString parent_dir = initial_info.absolutePath();
+        if (!parent_dir.isEmpty()) {
+            initial_folder = parent_dir;
         }
-    } else {
-        initial_filename = FileUtils::replaceExtension(initial_filename, default_extension);
+        const QString cleaned_stem = StripKnownExportSuffix(initial_info.completeBaseName());
+        if (!cleaned_stem.isEmpty()) {
+            initial_base_name = cleaned_stem;
+        }
+    }
+    if (initial_folder.isEmpty()) {
+        initial_folder = QDir::homePath();
     }
 
-    if (initial_filename.isEmpty()) {
-        initial_filename = FileUtils::replaceExtension(
-            QDir(last_dir).filePath(QStringLiteral("untitled")),
-            default_extension);
-    }
+    ui->editFolder->setText(FileUtils::getShortNativePath(initial_folder));
+    ui->editBaseName->setText(initial_base_name);
 
-    ui->editFilename->setText(initial_filename);
-
-    connect(ui->radioButton_prg, &QRadioButton::toggled, this, [this](bool toggled) {
-        ui->spinBox_attribAddress->setEnabled(toggled);
-        ui->spinBox_charsetAddress->setEnabled(toggled);
-        ui->spinBox_mapAddress->setEnabled(toggled);
-        ui->spinBox_tilesAddress->setEnabled(toggled);
-        ui->spinBox_screenColorsAddress->setEnabled(toggled && _state->isBitmapMode());
-        ui->spinBox_kerningAddress->setEnabled(toggled && _state->hasFontKerning());
-    });
-
+    const State::ExportProperties export_properties = _state->getExportProperties();
     const bool is_bitmap_mode = _state->isBitmapMode();
     const bool has_kerning = _state->hasFontKerning();
-    _checkBox_clicked = static_cast<int>(export_properties.features & State::EXPORT_FEATURE_SELECTABLE_MASK);
+    const bool is_ecm = _state->isExtendedColorMode();
+    const bool has_multiple_maps = _state->getMapCount() > 1;
+
+    uint16_t initial_features = static_cast<uint16_t>(
+        export_properties.features & State::EXPORT_FEATURE_SELECTABLE_MASK);
     if (!is_bitmap_mode) {
-        _checkBox_clicked &= ~static_cast<int>(State::EXPORT_FEATURE_SCREEN_COLORS);
+        initial_features = static_cast<uint16_t>(initial_features & ~State::EXPORT_FEATURE_SCREEN_COLORS);
     }
     if (!has_kerning) {
-        _checkBox_clicked &= ~static_cast<int>(State::EXPORT_FEATURE_KERNING);
-    }
-    ui->checkBox_charset->setChecked((_checkBox_clicked & State::EXPORT_FEATURE_CHARSET) != 0);
-    ui->checkBox_map->setChecked((_checkBox_clicked & State::EXPORT_FEATURE_MAP) != 0);
-    ui->checkBox_tileColors->setChecked((_checkBox_clicked & State::EXPORT_FEATURE_COLORS) != 0);
-    ui->checkBox_charColors->setChecked((_checkBox_clicked & State::EXPORT_FEATURE_CHAR_COLORS) != 0);
-    ui->checkBox_tiles->setChecked((_checkBox_clicked & State::EXPORT_FEATURE_TILES) != 0);
-    ui->checkBox_screenColors->setEnabled(is_bitmap_mode);
-    ui->checkBox_screenColors->setChecked(
-        is_bitmap_mode && ((_checkBox_clicked & State::EXPORT_FEATURE_SCREEN_COLORS) != 0));
-    ui->checkBox_kerning->setEnabled(has_kerning);
-    ui->checkBox_kerning->setChecked(
-        has_kerning && ((_checkBox_clicked & State::EXPORT_FEATURE_KERNING) != 0));
-    if (!has_kerning) {
-        ui->checkBox_kerning->setToolTip(
-            tr("Generate or import font kerning via File -> Import TTF Font... or Tile -> Font Kerning..."));
+        initial_features = static_cast<uint16_t>(initial_features & ~State::EXPORT_FEATURE_KERNING);
     }
 
-    ui->comboBox_mapWidth->addItem(tr("Auto"), QVariant(static_cast<int>(State::MapExportWidth::kAuto)));
+    ui->checkBox_charset->setChecked((initial_features & State::EXPORT_FEATURE_CHARSET) != 0U);
+    ui->checkBox_map->setChecked((initial_features & State::EXPORT_FEATURE_MAP) != 0U);
+    ui->checkBox_tileColors->setChecked((initial_features & State::EXPORT_FEATURE_COLORS) != 0U);
+    ui->checkBox_charColors->setChecked((initial_features & State::EXPORT_FEATURE_CHAR_COLORS) != 0U);
+    ui->checkBox_tiles->setChecked((initial_features & State::EXPORT_FEATURE_TILES) != 0U);
+    ui->checkBox_screenColors->setChecked(
+        is_bitmap_mode && ((initial_features & State::EXPORT_FEATURE_SCREEN_COLORS) != 0U));
+    ui->checkBox_kerning->setChecked(
+        has_kerning && ((initial_features & State::EXPORT_FEATURE_KERNING) != 0U));
+
+    // Contextual tooltips for color planes based on the document's active foreground color mode.
+    const State::ForegroundColorMode fg_mode = _state->getForegroundColorMode();
+    const QString active_mode_name = ForegroundModeDisplayName(fg_mode);
+    if (fg_mode == State::FOREGROUND_COLOR_PER_TILE) {
+        ui->checkBox_tileColors->setToolTip(tr("Per-tile foreground colors (active document color mode)"));
+    } else {
+        ui->checkBox_tileColors->setToolTip(
+            tr("Per-tile foreground colors (document currently uses %1 color mode)").arg(active_mode_name));
+    }
+    if (fg_mode == State::FOREGROUND_COLOR_PER_CHAR) {
+        ui->checkBox_charColors->setToolTip(tr("Per-map cell Color RAM ($D800) values (active document color mode)"));
+    } else {
+        ui->checkBox_charColors->setToolTip(
+            tr("Per-map cell Color RAM ($D800) values (document currently uses %1 color mode)").arg(active_mode_name));
+    }
+
+    // Hide inapplicable rows so every conditional option follows one visibility rule.
+    ui->checkBox_screenColors->setVisible(is_bitmap_mode);
+    ui->label_screenColorsFile->setVisible(is_bitmap_mode);
+    ui->label_screenColorsSize->setVisible(is_bitmap_mode);
+    ui->checkBox_kerning->setVisible(has_kerning);
+    ui->label_kerningFile->setVisible(has_kerning);
+    ui->label_kerningSize->setVisible(has_kerning);
+
+    // Populate Map Cell Width with an explicit resolved Auto hint.
+    const QString auto_label = (_state->maxTiles() > 256)
+        ? tr("Auto (16-bit LE)")
+        : tr("Auto (8-bit)");
+    ui->comboBox_mapWidth->addItem(auto_label, QVariant(static_cast<int>(State::MapExportWidth::kAuto)));
     ui->comboBox_mapWidth->addItem(tr("8-bit"), QVariant(static_cast<int>(State::MapExportWidth::k8Bit)));
     ui->comboBox_mapWidth->addItem(tr("16-bit LE"), QVariant(static_cast<int>(State::MapExportWidth::k16Bit)));
     const int map_width_index = ui->comboBox_mapWidth->findData(
@@ -146,16 +501,26 @@ ExportDialog::ExportDialog(State* state, QWidget* parent)
     }
 
     const bool export_full_ecm_charset = (export_properties.features & State::EXPORT_FEATURE_ECM_FULL_CHARSET) != 0U;
-    ui->widget_ecmCharsetSize->setVisible(_state->isExtendedColorMode());
+    ui->widget_ecmCharsetSize->setVisible(is_ecm);
     ui->radioButton_ecm256Chars->setChecked(export_full_ecm_charset);
     ui->radioButton_ecm64Chars->setChecked(!export_full_ecm_charset);
 
     const bool export_current_map_only = (export_properties.features & State::EXPORT_FEATURE_CURRENT_MAP_ONLY) != 0U;
-    ui->widget_mapExportScope->setVisible(_state->getMapCount() > 1);
+    ui->widget_mapExportScope->setVisible(has_multiple_maps);
     ui->radioButton_exportCurrentMap->setChecked(export_current_map_only);
     ui->radioButton_exportAllMaps->setChecked(!export_current_map_only);
 
+    // Populate persisted PRG load addresses (Tile Colors and Char Colors share addresses[2]).
+    ui->spinBox_charsetAddress->setValue(static_cast<int>(export_properties.addresses[0]));
+    ui->spinBox_mapAddress->setValue(static_cast<int>(export_properties.addresses[1]));
+    ui->spinBox_attribAddress->setValue(static_cast<int>(export_properties.addresses[2]));
+    ui->spinBox_charColorsAddress->setValue(static_cast<int>(export_properties.addresses[2]));
+    ui->spinBox_tilesAddress->setValue(static_cast<int>(export_properties.addresses[3]));
+    ui->spinBox_screenColorsAddress->setValue(static_cast<int>(export_properties.addresses[4]));
+    ui->spinBox_kerningAddress->setValue(static_cast<int>(export_properties.addresses[5]));
+
     // Must honor the order from State::ExportFormat.
+    const int format = std::clamp(static_cast<int>(export_properties.format), 0, 3);
     const std::array<QRadioButton*, 4> format_radios = {
         ui->radioButton_raw,
         ui->radioButton_prg,
@@ -164,15 +529,74 @@ ExportDialog::ExportDialog(State* state, QWidget* parent)
     };
     format_radios[static_cast<size_t>(format)]->setChecked(true);
 
-    ui->spinBox_charsetAddress->setValue(static_cast<int>(export_properties.addresses[0]));
-    ui->spinBox_mapAddress->setValue(static_cast<int>(export_properties.addresses[1]));
-    ui->spinBox_attribAddress->setValue(static_cast<int>(export_properties.addresses[2]));
-    ui->spinBox_tilesAddress->setValue(static_cast<int>(export_properties.addresses[3]));
-    ui->spinBox_screenColorsAddress->setValue(static_cast<int>(export_properties.addresses[4]));
-    ui->spinBox_screenColorsAddress->setEnabled(ui->radioButton_prg->isChecked() && is_bitmap_mode);
-    ui->spinBox_kerningAddress->setValue(static_cast<int>(export_properties.addresses[5]));
-    ui->spinBox_kerningAddress->setEnabled(ui->radioButton_prg->isChecked() && has_kerning);
-    updateButtons();
+    // Wire all interactive signals before the initial preview refresh.
+    connect(ui->pushBrowse, &QPushButton::clicked, this, &ExportDialog::onBrowseClicked);
+    connect(ui->editFolder, &QLineEdit::textChanged, this, &ExportDialog::updatePreview);
+    connect(ui->editBaseName, &QLineEdit::textChanged, this, &ExportDialog::updatePreview);
+
+    for (QRadioButton* format_radio : format_radios) {
+        connect(format_radio, &QRadioButton::toggled, this, [this](bool checked) {
+            if (checked) {
+                onFormatChanged();
+            }
+        });
+    }
+
+    const std::array<QCheckBox*, 7> asset_checkboxes = {
+        ui->checkBox_charset,
+        ui->checkBox_map,
+        ui->checkBox_tileColors,
+        ui->checkBox_charColors,
+        ui->checkBox_tiles,
+        ui->checkBox_screenColors,
+        ui->checkBox_kerning,
+    };
+    for (QCheckBox* check_box : asset_checkboxes) {
+        connect(check_box, &QCheckBox::toggled, this, &ExportDialog::updatePreview);
+    }
+
+    connect(
+        ui->comboBox_mapWidth,
+        &QComboBox::currentIndexChanged,
+        this,
+        &ExportDialog::updatePreview);
+    connect(ui->radioButton_exportAllMaps, &QRadioButton::toggled, this, &ExportDialog::updatePreview);
+    connect(ui->radioButton_ecm64Chars, &QRadioButton::toggled, this, &ExportDialog::updatePreview);
+
+    connect(
+        ui->spinBox_attribAddress,
+        &QSpinBox::valueChanged,
+        this,
+        &ExportDialog::onTileColorsAddressChanged);
+    connect(
+        ui->spinBox_charColorsAddress,
+        &QSpinBox::valueChanged,
+        this,
+        &ExportDialog::onCharColorsAddressChanged);
+
+    const std::array<QSpinBox*, 5> independent_address_spins = {
+        ui->spinBox_charsetAddress,
+        ui->spinBox_mapAddress,
+        ui->spinBox_tilesAddress,
+        ui->spinBox_screenColorsAddress,
+        ui->spinBox_kerningAddress,
+    };
+    for (QSpinBox* spin_box : independent_address_spins) {
+        connect(spin_box, &QSpinBox::valueChanged, this, &ExportDialog::updatePreview);
+    }
+
+    applyHeaderStyling();
+    updateAddressColumnVisibility(false);
+    updatePreview();
+
+    if (layout() != nullptr) {
+        layout()->activate();
+    }
+    adjustSize();
+
+    // Place initial focus on Base name so users can rename and press Enter immediately.
+    ui->editBaseName->setFocus();
+    ui->editBaseName->selectAll();
 }
 
 ExportDialog::~ExportDialog()
@@ -180,148 +604,77 @@ ExportDialog::~ExportDialog()
     delete ui;
 }
 
-void ExportDialog::on_pushBrowse_clicked()
+void ExportDialog::changeEvent(QEvent* event)
 {
-    std::array<QString, 4> filters = {
-        tr("Asm files (*.s *.a *.asm)"),
-        tr("C files (*.c *.h)"),
-        tr("Raw files (*.raw *.bin)"),
-        tr("PRG files (*.prg *.64c)"),
-    };
+    QDialog::changeEvent(event);
+    if (event != nullptr && event->type() == QEvent::PaletteChange) {
+        applyHeaderStyling();
+        updatePreview();
+    }
+}
 
-    size_t filter_index = 0U;
-    if (ui->radioButton_asm->isChecked()) {
-        filter_index = 0U;
-    } else if (ui->radioButton_c->isChecked()) {
-        filter_index = 1U;
-    } else if (ui->radioButton_raw->isChecked()) {
-        filter_index = 2U;
-    } else if (ui->radioButton_prg->isChecked()) {
-        filter_index = 3U;
+void ExportDialog::onBrowseClicked()
+{
+    QString start_dir = ExpandHomePath(ui->editFolder->text());
+    if (start_dir.isEmpty() || !QFileInfo(start_dir).isDir()) {
+        start_dir = Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Export);
+    }
+    if (start_dir.isEmpty() || !QFileInfo(start_dir).isDir()) {
+        start_dir = QDir::homePath();
     }
 
-    const QString filename = QFileDialog::getSaveFileName(
+    const QString selected_dir = QFileDialog::getExistingDirectory(
         this,
-        tr("Select filename"),
-        ui->editFilename->text(),
-        tr("Asm files (*.s *.a *.asm);;C files (*.c *.h);;Raw files (*.raw *.bin);;PRG files (*.prg *.64c);;Any file (*)"),
-        &filters[filter_index],
-        QFileDialog::DontConfirmOverwrite);
+        tr("Select Export Folder"),
+        start_dir,
+        QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
 
-    if (!filename.isEmpty()) {
-        ui->editFilename->setText(filename);
+    if (!selected_dir.isEmpty()) {
+        ui->editFolder->setText(FileUtils::getShortNativePath(selected_dir));
     }
 }
 
-void ExportDialog::on_radioButton_raw_toggled(bool checked)
+void ExportDialog::onFormatChanged()
 {
-    if (!checked) {
-        return;
-    }
-    ui->editFilename->setText(FileUtils::replaceExtension(ui->editFilename->text(), QStringLiteral("bin")));
+    updateAddressColumnVisibility(true);
+    updatePreview();
 }
 
-void ExportDialog::on_radioButton_asm_toggled(bool checked)
+void ExportDialog::onTileColorsAddressChanged(int value)
 {
-    if (!checked) {
-        return;
-    }
-    ui->editFilename->setText(FileUtils::replaceExtension(ui->editFilename->text(), QStringLiteral("s")));
+    const QSignalBlocker blocker(ui->spinBox_charColorsAddress);
+    ui->spinBox_charColorsAddress->setValue(value);
+    updatePreview();
 }
 
-void ExportDialog::on_radioButton_prg_toggled(bool checked)
+void ExportDialog::onCharColorsAddressChanged(int value)
 {
-    if (!checked) {
-        return;
-    }
-    ui->editFilename->setText(FileUtils::replaceExtension(ui->editFilename->text(), QStringLiteral("prg")));
-}
-
-void ExportDialog::on_radioButton_c_toggled(bool checked)
-{
-    if (!checked) {
-        return;
-    }
-    ui->editFilename->setText(FileUtils::replaceExtension(ui->editFilename->text(), QStringLiteral("c")));
-}
-
-void ExportDialog::on_checkBox_charset_toggled(bool checked)
-{
-    if (checked) {
-        _checkBox_clicked |= State::EXPORT_FEATURE_CHARSET;
-    } else {
-        _checkBox_clicked &= ~State::EXPORT_FEATURE_CHARSET;
-    }
-    updateButtons();
-}
-
-void ExportDialog::on_checkBox_map_toggled(bool checked)
-{
-    if (checked) {
-        _checkBox_clicked |= State::EXPORT_FEATURE_MAP;
-    } else {
-        _checkBox_clicked &= ~State::EXPORT_FEATURE_MAP;
-    }
-    updateButtons();
-}
-
-void ExportDialog::on_checkBox_tileColors_toggled(bool checked)
-{
-    if (checked) {
-        _checkBox_clicked |= State::EXPORT_FEATURE_COLORS;
-    } else {
-        _checkBox_clicked &= ~State::EXPORT_FEATURE_COLORS;
-    }
-    updateButtons();
-}
-
-void ExportDialog::on_checkBox_charColors_toggled(bool checked)
-{
-    if (checked) {
-        _checkBox_clicked |= State::EXPORT_FEATURE_CHAR_COLORS;
-    } else {
-        _checkBox_clicked &= ~State::EXPORT_FEATURE_CHAR_COLORS;
-    }
-    updateButtons();
-}
-
-void ExportDialog::on_checkBox_tiles_toggled(bool checked)
-{
-    if (checked) {
-        _checkBox_clicked |= State::EXPORT_FEATURE_TILES;
-    } else {
-        _checkBox_clicked &= ~State::EXPORT_FEATURE_TILES;
-    }
-    updateButtons();
-}
-
-void ExportDialog::on_checkBox_screenColors_toggled(bool checked)
-{
-    if (checked) {
-        _checkBox_clicked |= State::EXPORT_FEATURE_SCREEN_COLORS;
-    } else {
-        _checkBox_clicked &= ~static_cast<int>(State::EXPORT_FEATURE_SCREEN_COLORS);
-    }
-    updateButtons();
-}
-
-void ExportDialog::on_checkBox_kerning_toggled(bool checked)
-{
-    if (checked) {
-        _checkBox_clicked |= State::EXPORT_FEATURE_KERNING;
-    } else {
-        _checkBox_clicked &= ~static_cast<int>(State::EXPORT_FEATURE_KERNING);
-    }
-    updateButtons();
+    const QSignalBlocker blocker(ui->spinBox_attribAddress);
+    ui->spinBox_attribAddress->setValue(value);
+    updatePreview();
 }
 
 void ExportDialog::accept()
 {
-    const QString filename = ui->editFilename->text();
+    const QString folder = ExpandHomePath(ui->editFolder->text());
+    const QString base_name = ui->editBaseName->text().trimmed();
+    if (folder.isEmpty() || !QFileInfo(folder).isDir()) {
+        QMessageBox::warning(this, tr("Export Failed"), tr("Destination folder does not exist."));
+        return;
+    }
+    if (!IsValidBaseName(base_name)) {
+        QMessageBox::warning(this, tr("Export Failed"), tr("Please enter a valid base name."));
+        return;
+    }
+
+    const QString target_filename = buildBaseFilePath();
     auto* main_window = qobject_cast<MainWindow*>(parent());
 
     State::ExportProperties properties = _state->getExportProperties();
     uint16_t feature_mask = State::EXPORT_FEATURE_NONE;
+    if (ui->checkBox_charset->isChecked()) {
+        feature_mask = static_cast<uint16_t>(feature_mask | State::EXPORT_FEATURE_CHARSET);
+    }
     if (ui->checkBox_map->isChecked()) {
         feature_mask = static_cast<uint16_t>(feature_mask | State::EXPORT_FEATURE_MAP);
     }
@@ -331,25 +684,25 @@ void ExportDialog::accept()
     if (ui->checkBox_charColors->isChecked()) {
         feature_mask = static_cast<uint16_t>(feature_mask | State::EXPORT_FEATURE_CHAR_COLORS);
     }
-    if (ui->checkBox_charset->isChecked()) {
-        feature_mask = static_cast<uint16_t>(feature_mask | State::EXPORT_FEATURE_CHARSET);
-    }
     if (ui->checkBox_tiles->isChecked()) {
         feature_mask = static_cast<uint16_t>(feature_mask | State::EXPORT_FEATURE_TILES);
     }
-    if (ui->checkBox_screenColors->isEnabled() && ui->checkBox_screenColors->isChecked()) {
+    if (_state->isBitmapMode() && ui->checkBox_screenColors->isChecked()) {
         feature_mask = static_cast<uint16_t>(feature_mask | State::EXPORT_FEATURE_SCREEN_COLORS);
     }
-    if (ui->checkBox_kerning->isEnabled() && ui->checkBox_kerning->isChecked()) {
+    if (_state->hasFontKerning() && ui->checkBox_kerning->isChecked()) {
         feature_mask = static_cast<uint16_t>(feature_mask | State::EXPORT_FEATURE_KERNING);
     }
+
     properties.mapWidth = static_cast<State::MapExportWidth>(ui->comboBox_mapWidth->currentData().toInt());
+
     const bool keep_full_ecm_charset = _state->isExtendedColorMode()
         ? ui->radioButton_ecm256Chars->isChecked()
         : ((properties.features & State::EXPORT_FEATURE_ECM_FULL_CHARSET) != 0U);
     if (keep_full_ecm_charset) {
         feature_mask = static_cast<uint16_t>(feature_mask | State::EXPORT_FEATURE_ECM_FULL_CHARSET);
     }
+
     // Preserve any stored EXPORT_FEATURE_CURRENT_MAP_ONLY preference when the
     // scope radio buttons are hidden for a single-map project.
     const bool keep_current_map_only = (_state->getMapCount() > 1)
@@ -360,24 +713,27 @@ void ExportDialog::accept()
     }
     properties.features = feature_mask;
 
+    // Persist edited PRG addresses regardless of active format so changes survive format switches.
+    properties.addresses[0] = static_cast<quint16>(ui->spinBox_charsetAddress->value());
+    properties.addresses[1] = static_cast<quint16>(ui->spinBox_mapAddress->value());
+    properties.addresses[2] = static_cast<quint16>(ui->spinBox_attribAddress->value());
+    properties.addresses[3] = static_cast<quint16>(ui->spinBox_tilesAddress->value());
+    properties.addresses[4] = static_cast<quint16>(ui->spinBox_screenColorsAddress->value());
+    properties.addresses[5] = static_cast<quint16>(ui->spinBox_kerningAddress->value());
+
     vchar64::Result<void> result = vchar64::Result<void>::err(
         vchar64::ErrorCode::InvalidExportFormat,
         tr("No export format selected."));
 
-    if (ui->radioButton_raw->isChecked()) {
-        result = _state->exportRaw(filename, properties);
-    } else if (ui->radioButton_prg->isChecked()) {
-        properties.addresses[0] = static_cast<quint16>(ui->spinBox_charsetAddress->value());
-        properties.addresses[1] = static_cast<quint16>(ui->spinBox_mapAddress->value());
-        properties.addresses[2] = static_cast<quint16>(ui->spinBox_attribAddress->value());
-        properties.addresses[3] = static_cast<quint16>(ui->spinBox_tilesAddress->value());
-        properties.addresses[4] = static_cast<quint16>(ui->spinBox_screenColorsAddress->value());
-        properties.addresses[5] = static_cast<quint16>(ui->spinBox_kerningAddress->value());
-        result = _state->exportPRG(filename, properties);
-    } else if (ui->radioButton_asm->isChecked()) {
-        result = _state->exportAsm(filename, properties);
-    } else if (ui->radioButton_c->isChecked()) {
-        result = _state->exportC(filename, properties);
+    const int format = selectedFormat();
+    if (format == State::EXPORT_FORMAT_RAW) {
+        result = _state->exportRaw(target_filename, properties);
+    } else if (format == State::EXPORT_FORMAT_PRG) {
+        result = _state->exportPRG(target_filename, properties);
+    } else if (format == State::EXPORT_FORMAT_ASM) {
+        result = _state->exportAsm(target_filename, properties);
+    } else if (format == State::EXPORT_FORMAT_C) {
+        result = _state->exportC(target_filename, properties);
     }
 
     if (!result.isOk()) {
@@ -386,25 +742,287 @@ void ExportDialog::accept()
         return;
     }
 
-    const QFileInfo file_info(filename);
-    Preferences::getInstance().setLastDirectory(Preferences::FileDialogKind::Export, file_info.absolutePath());
+    const QString absolute_folder = QDir(folder).absolutePath();
+    Preferences::getInstance().setLastDirectory(Preferences::FileDialogKind::Export, absolute_folder);
     if (main_window != nullptr) {
         main_window->statusBar()->showMessage(
-            tr("File exported to %1").arg(_state->getExportedFilename()),
+            tr("Exported assets to %1").arg(FileUtils::getShortNativePath(absolute_folder)),
             2000);
     }
 
     QDialog::accept();
 }
 
-void ExportDialog::updateButtons()
+void ExportDialog::applyHeaderStyling()
 {
+    QFont header_font = font();
+    if (header_font.pointSizeF() > 0.0) {
+        header_font.setPointSizeF(std::max(9.0, header_font.pointSizeF() - 1.5));
+    }
+    header_font.setBold(true);
+
+    QPalette muted_palette = palette();
+    muted_palette.setColor(QPalette::WindowText, palette().color(QPalette::PlaceholderText));
+
+    const std::array<QLabel*, 4> headers = {
+        ui->labelHeaderAsset,
+        ui->labelHeaderFile,
+        ui->labelHeaderSize,
+        ui->labelHeaderAddress,
+    };
+    for (QLabel* header : headers) {
+        header->setFont(header_font);
+        header->setPalette(muted_palette);
+    }
+}
+
+void ExportDialog::updateAddressColumnVisibility(bool adjust_dialog_size)
+{
+    const bool is_prg = ui->radioButton_prg->isChecked();
+    const bool is_bitmap_mode = _state->isBitmapMode();
+    const bool has_kerning = _state->hasFontKerning();
+
+    ui->labelHeaderAddress->setVisible(is_prg);
+    ui->spinBox_charsetAddress->setVisible(is_prg);
+    ui->spinBox_mapAddress->setVisible(is_prg);
+    ui->spinBox_attribAddress->setVisible(is_prg);
+    ui->spinBox_charColorsAddress->setVisible(is_prg);
+    ui->spinBox_tilesAddress->setVisible(is_prg);
+    ui->spinBox_screenColorsAddress->setVisible(is_prg && is_bitmap_mode);
+    ui->spinBox_kerningAddress->setVisible(is_prg && has_kerning);
+
+    if (adjust_dialog_size) {
+        if (layout() != nullptr) {
+            layout()->activate();
+        }
+        adjustSize();
+    }
+}
+
+void ExportDialog::updatePreview()
+{
+    const QString resolved_folder = ExpandHomePath(ui->editFolder->text());
+    const bool folder_exists = !resolved_folder.isEmpty() && QFileInfo(resolved_folder).isDir();
+    ui->editFolder->setToolTip(
+        resolved_folder.isEmpty() ? QString() : QDir::toNativeSeparators(resolved_folder));
+
+    const QString base_name = ui->editBaseName->text().trimmed();
+    const bool valid_base_name = IsValidBaseName(base_name);
+    const bool has_valid_destination = folder_exists && valid_base_name;
+
+    const int format = selectedFormat();
+    const bool is_prg = (format == State::EXPORT_FORMAT_PRG);
+    const QString extension = ExtensionForFormat(format);
+    const QString preview_stem = valid_base_name ? base_name : QStringLiteral("untitled");
+    const QString preview_base_path = preview_stem + QLatin1Char('.') + extension;
+    const QString actual_base_path = has_valid_destination
+        ? QDir(resolved_folder).filePath(base_name + QLatin1Char('.') + extension)
+        : QString();
+
+    const bool is_bitmap_mode = _state->isBitmapMode();
+    const bool has_kerning = _state->hasFontKerning();
+    const int map_count = _state->getMapCount();
+    const bool export_all_maps = (map_count > 1) && ui->radioButton_exportAllMaps->isChecked();
+
+    State::ExportProperties preview_props = _state->getExportProperties();
+    if (_state->isExtendedColorMode()) {
+        if (ui->radioButton_ecm256Chars->isChecked()) {
+            preview_props.features = static_cast<uint16_t>(
+                preview_props.features | State::EXPORT_FEATURE_ECM_FULL_CHARSET);
+        } else {
+            preview_props.features = static_cast<uint16_t>(
+                preview_props.features & ~State::EXPORT_FEATURE_ECM_FULL_CHARSET);
+        }
+    }
+    const auto map_width = static_cast<State::MapExportWidth>(ui->comboBox_mapWidth->currentData().toInt());
+    const bool use_16bit_map = (map_width == State::MapExportWidth::k16Bit)
+        || (map_width == State::MapExportWidth::kAuto && _state->maxTiles() > 256);
+
+    const bool screen_colors_per_map = is_bitmap_mode
+        && (_state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR)
+        && !_state->screenColorMaps().empty();
+    size_t screen_colors_bytes = 0U;
+    if (is_bitmap_mode) {
+        if (screen_colors_per_map) {
+            const State::ScreenColorMapBuffer* active_screen_map = _state->screenColorMapAt(_state->getMapIndex());
+            screen_colors_bytes = (active_screen_map != nullptr) ? active_screen_map->size() : 0U;
+        } else {
+            screen_colors_bytes = _state->exportTileColorsByteCount();
+        }
+    }
+
+    const QString shared_color_note = tr("Shared with Tile Colors / Char Colors in .vchar64proj");
+    const std::array<AssetRowPreview, 7> rows = { {
+        {
+            ui->checkBox_charset,
+            ui->label_charsetFile,
+            ui->label_charsetSize,
+            ui->spinBox_charsetAddress,
+            State::EXPORT_FEATURE_CHARSET,
+            true,
+            false,
+            _state->exportCharsetByteCount(preview_props),
+            QString(),
+        },
+        {
+            ui->checkBox_map,
+            ui->label_mapFile,
+            ui->label_mapSize,
+            ui->spinBox_mapAddress,
+            State::EXPORT_FEATURE_MAP,
+            true,
+            true,
+            _state->map().size() * (use_16bit_map ? 2U : 1U),
+            QString(),
+        },
+        {
+            ui->checkBox_tileColors,
+            ui->label_tileColorsFile,
+            ui->label_tileColorsSize,
+            ui->spinBox_attribAddress,
+            State::EXPORT_FEATURE_COLORS,
+            true,
+            false,
+            _state->exportTileColorsByteCount(),
+            shared_color_note,
+        },
+        {
+            ui->checkBox_charColors,
+            ui->label_charColorsFile,
+            ui->label_charColorsSize,
+            ui->spinBox_charColorsAddress,
+            State::EXPORT_FEATURE_CHAR_COLORS,
+            true,
+            true,
+            _state->colorMap().size(),
+            shared_color_note,
+        },
+        {
+            ui->checkBox_tiles,
+            ui->label_tilesFile,
+            ui->label_tilesSize,
+            ui->spinBox_tilesAddress,
+            State::EXPORT_FEATURE_TILES,
+            true,
+            false,
+            ComputeTilesPayloadBytes(*_state),
+            QString(),
+        },
+        {
+            ui->checkBox_screenColors,
+            ui->label_screenColorsFile,
+            ui->label_screenColorsSize,
+            ui->spinBox_screenColorsAddress,
+            State::EXPORT_FEATURE_SCREEN_COLORS,
+            is_bitmap_mode,
+            screen_colors_per_map,
+            screen_colors_bytes,
+            QString(),
+        },
+        {
+            ui->checkBox_kerning,
+            ui->label_kerningFile,
+            ui->label_kerningSize,
+            ui->spinBox_kerningAddress,
+            State::EXPORT_FEATURE_KERNING,
+            has_kerning,
+            false,
+            _kerningPayloadBytes,
+            QString(),
+        },
+    } };
+
+    OutputSummary summary;
+    for (const AssetRowPreview& row : rows) {
+        if (!row.row_visible) {
+            continue;
+        }
+        UpdateAssetRow(
+            row,
+            preview_base_path,
+            actual_base_path,
+            has_valid_destination,
+            is_prg,
+            map_count,
+            export_all_maps,
+            summary);
+    }
+
     ui->widget_mapWidth->setEnabled(ui->checkBox_map->isChecked());
     ui->widget_mapExportScope->setEnabled(
         ui->checkBox_map->isChecked()
         || ui->checkBox_charColors->isChecked()
-        || (ui->checkBox_screenColors->isEnabled() && ui->checkBox_screenColors->isChecked()));
+        || (screen_colors_per_map && ui->checkBox_screenColors->isChecked()));
     ui->widget_ecmCharsetSize->setEnabled(ui->checkBox_charset->isChecked());
-    ui->buttonBox->button(QDialogButtonBox::Save)
-        ->setEnabled((_checkBox_clicked & State::EXPORT_FEATURE_SELECTABLE_MASK) != 0);
+
+    const bool is_dark = palette().color(QPalette::Window).lightness() < kDarkPaletteLightness;
+    const QColor error_color = is_dark ? QColor(QStringLiteral("#f87171")) : QColor(QStringLiteral("#b91c1c"));
+    const QColor warning_color = is_dark ? QColor(QStringLiteral("#f59e0b")) : QColor(QStringLiteral("#b45309"));
+    const QColor muted_color = palette().color(QPalette::PlaceholderText);
+
+    QPalette summary_palette = palette();
+    bool can_export = false;
+    if (!folder_exists) {
+        summary_palette.setColor(QPalette::WindowText, error_color);
+        ui->labelSummary->setText(tr("Destination folder does not exist."));
+        ui->labelSummary->setToolTip(QString());
+    } else if (!valid_base_name) {
+        summary_palette.setColor(QPalette::WindowText, error_color);
+        ui->labelSummary->setText(tr("Enter a valid base name without path separators."));
+        ui->labelSummary->setToolTip(QString());
+    } else if (summary.total_files == 0) {
+        summary_palette.setColor(QPalette::WindowText, muted_color);
+        ui->labelSummary->setText(tr("Select at least one asset to export."));
+        ui->labelSummary->setToolTip(QString());
+    } else {
+        can_export = true;
+        if (summary.overwrite_files > 0) {
+            summary_palette.setColor(QPalette::WindowText, warning_color);
+            const QString summary_text = (summary.total_files == 1)
+                ? tr("1 file will be written (will overwrite existing file).")
+                : tr("%1 files will be written (%2 existing will be overwritten).")
+                      .arg(summary.total_files)
+                      .arg(summary.overwrite_files);
+            ui->labelSummary->setText(summary_text);
+        } else {
+            summary_palette.setColor(QPalette::WindowText, muted_color);
+            const QString summary_text = (summary.total_files == 1)
+                ? tr("1 file will be written.")
+                : tr("%1 files will be written.").arg(summary.total_files);
+            ui->labelSummary->setText(summary_text);
+        }
+
+        if (summary.total_files > kMaxTooltipFileEntries) {
+            summary.tooltip_lines.append(
+                tr("... and %1 more").arg(summary.total_files - kMaxTooltipFileEntries));
+        }
+        ui->labelSummary->setToolTip(summary.tooltip_lines.join(QLatin1Char('\n')));
+    }
+
+    ui->labelSummary->setPalette(summary_palette);
+    if (_exportButton != nullptr) {
+        _exportButton->setEnabled(can_export);
+    }
+}
+
+int ExportDialog::selectedFormat() const
+{
+    if (ui->radioButton_prg->isChecked()) {
+        return State::EXPORT_FORMAT_PRG;
+    }
+    if (ui->radioButton_asm->isChecked()) {
+        return State::EXPORT_FORMAT_ASM;
+    }
+    if (ui->radioButton_c->isChecked()) {
+        return State::EXPORT_FORMAT_C;
+    }
+    return State::EXPORT_FORMAT_RAW;
+}
+
+QString ExportDialog::buildBaseFilePath() const
+{
+    const QString folder = ExpandHomePath(ui->editFolder->text());
+    const QString base_name = ui->editBaseName->text().trimmed();
+    const QString extension = ExtensionForFormat(selectedFormat());
+    return QDir(folder).filePath(base_name + QLatin1Char('.') + extension);
 }
