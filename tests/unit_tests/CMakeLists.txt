@@ -75,3 +75,24 @@ target_link_libraries(tst_tier2_features PRIVATE
 )
 
 add_test(NAME tst_tier2_features COMMAND tst_tier2_features)
+
+# Tests all Tier 3 core features (tile/char animations, hardware sprites,
+# VICE snapshot ripper upgrades, hardware profiles, key maps) and CLI sprite export.
+qt_add_executable(tst_tier3_features
+    src/tst_tier3_features.cpp
+)
+
+add_dependencies(tst_tier3_features vchar64-cli)
+
+target_compile_definitions(tst_tier3_features PRIVATE
+    SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    VCHAR64_CLI_PATH="$<TARGET_FILE:vchar64-cli>"
+)
+
+target_link_libraries(tst_tier3_features PRIVATE
+    vchar64_core
+    Qt6::Test
+    vchar64_warnings
+)
+
+add_test(NAME tst_tier3_features COMMAND tst_tier3_features)
