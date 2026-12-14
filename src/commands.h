@@ -730,11 +730,14 @@ private:
     State* _state;
     Operation _operation;
     int _index = 0;
-    QSize _oldSize { };
-    std::vector<State::MapBuffer> _oldMaps;
-    std::vector<State::ColorMapBuffer> _oldColorMaps;
-    std::vector<State::ScreenColorMapBuffer> _oldScreenColorMaps;
+    int _resolvedIndex = 0;
+    // Stores only the single deleted row/column slice per map on Delete operations
+    // (0 bytes stored for Insert operations, which undo by deleting the inserted slice).
+    std::vector<State::MapBuffer> _deletedMaps;
+    std::vector<State::ColorMapBuffer> _deletedColorMaps;
+    std::vector<State::ScreenColorMapBuffer> _deletedScreenColorMaps;
     bool _captured = false;
+    bool _applied = false;
 };
 
 /** @brief Fills the entire active map with `tileIdx` (and captured pen color in `PER_CHAR` mode) after snapshotting for `undo()`. */

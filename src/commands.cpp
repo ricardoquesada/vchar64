@@ -1546,33 +1546,140 @@ ModifyMapRowColCommand::ModifyMapRowColCommand(
 
 void ModifyMapRowColCommand::undo()
 {
-    if (_captured) {
-        _state->_restoreMaps(_oldMaps, _oldColorMaps, _oldSize, &_oldScreenColorMaps);
+    if (!_captured || !_applied) {
+        return;
+    }
+
+    switch (_operation) {
+    case Operation::InsertRow:
+        _state->_deleteMapRow(_resolvedIndex);
+        break;
+    case Operation::DeleteRow:
+        _state->_restoreMapRow(_resolvedIndex, _deletedMaps, _deletedColorMaps, _deletedScreenColorMaps);
+        break;
+    case Operation::InsertColumn:
+        _state->_deleteMapColumn(_resolvedIndex);
+        break;
+    case Operation::DeleteColumn:
+        _state->_restoreMapColumn(_resolvedIndex, _deletedMaps, _deletedColorMaps, _deletedScreenColorMaps);
+        break;
     }
 }
 
 void ModifyMapRowColCommand::redo()
 {
     if (!_captured) {
-        _oldSize = _state->getMapSize();
-        _oldMaps = _state->maps();
-        _oldColorMaps = _state->colorMaps();
-        _oldScreenColorMaps = _state->screenColorMaps();
+        const QSize old_size = _state->getMapSize();
+        const int width = old_size.width();
+        const int height = old_size.height();
         _captured = true;
+        _applied = false;
+
+        switch (_operation) {
+        case Operation::InsertRow:
+            if (_state->canResizeMapsTo(QSize(width, height + 1))) {
+                _resolvedIndex = std::clamp(_index, 0, height);
+                _applied = true;
+            }
+            break;
+        case Operation::InsertColumn:
+            if (_state->canResizeMapsTo(QSize(width + 1, height))) {
+                _resolvedIndex = std::clamp(_index, 0, width);
+                _applied = true;
+            }
+            break;
+        case Operation::DeleteRow:
+            if (height > 1) {
+                _resolvedIndex = std::clamp(_index, 0, height - 1);
+                const size_t row_offset = static_cast<size_t>(_resolvedIndex) * static_cast<size_t>(width);
+                _deletedMaps.reserve(_state->maps().size());
+                for (const State::MapBuffer& map_buf : _state->maps()) {
+                    State::MapBuffer slice(static_cast<size_t>(width), static_cast<uint16_t>(0U));
+                    if (row_offset + static_cast<size_t>(width) <= map_buf.size()) {
+                        std::copy_n(map_buf.data() + row_offset, static_cast<size_t>(width), slice.data());
+                    }
+                    _deletedMaps.push_back(std::move(slice));
+                }
+                _deletedColorMaps.reserve(_state->colorMaps().size());
+                for (const State::ColorMapBuffer& color_buf : _state->colorMaps()) {
+                    State::ColorMapBuffer slice(static_cast<size_t>(width), State::TILE_COLORS_DEFAULT);
+                    if (row_offset + static_cast<size_t>(width) <= color_buf.size()) {
+                        std::copy_n(color_buf.data() + row_offset, static_cast<size_t>(width), slice.data());
+                    }
+                    _deletedColorMaps.push_back(std::move(slice));
+                }
+                _deletedScreenColorMaps.reserve(_state->screenColorMaps().size());
+                for (const State::ScreenColorMapBuffer& screen_buf : _state->screenColorMaps()) {
+                    State::ScreenColorMapBuffer slice(static_cast<size_t>(width), State::kDefaultScreenColor);
+                    if (row_offset + static_cast<size_t>(width) <= screen_buf.size()) {
+                        std::copy_n(screen_buf.data() + row_offset, static_cast<size_t>(width), slice.data());
+                    }
+                    _deletedScreenColorMaps.push_back(std::move(slice));
+                }
+                _applied = true;
+            }
+            break;
+        case Operation::DeleteColumn:
+            if (width > 1) {
+                _resolvedIndex = std::clamp(_index, 0, width - 1);
+                _deletedMaps.reserve(_state->maps().size());
+                for (const State::MapBuffer& map_buf : _state->maps()) {
+                    State::MapBuffer slice(static_cast<size_t>(height), static_cast<uint16_t>(0U));
+                    for (int row = 0; row < height; ++row) {
+                        const size_t cell = static_cast<size_t>(row) * static_cast<size_t>(width)
+                            + static_cast<size_t>(_resolvedIndex);
+                        if (cell < map_buf.size()) {
+                            slice[static_cast<size_t>(row)] = map_buf[cell];
+                        }
+                    }
+                    _deletedMaps.push_back(std::move(slice));
+                }
+                _deletedColorMaps.reserve(_state->colorMaps().size());
+                for (const State::ColorMapBuffer& color_buf : _state->colorMaps()) {
+                    State::ColorMapBuffer slice(static_cast<size_t>(height), State::TILE_COLORS_DEFAULT);
+                    for (int row = 0; row < height; ++row) {
+                        const size_t cell = static_cast<size_t>(row) * static_cast<size_t>(width)
+                            + static_cast<size_t>(_resolvedIndex);
+                        if (cell < color_buf.size()) {
+                            slice[static_cast<size_t>(row)] = color_buf[cell];
+                        }
+                    }
+                    _deletedColorMaps.push_back(std::move(slice));
+                }
+                _deletedScreenColorMaps.reserve(_state->screenColorMaps().size());
+                for (const State::ScreenColorMapBuffer& screen_buf : _state->screenColorMaps()) {
+                    State::ScreenColorMapBuffer slice(static_cast<size_t>(height), State::kDefaultScreenColor);
+                    for (int row = 0; row < height; ++row) {
+                        const size_t cell = static_cast<size_t>(row) * static_cast<size_t>(width)
+                            + static_cast<size_t>(_resolvedIndex);
+                        if (cell < screen_buf.size()) {
+                            slice[static_cast<size_t>(row)] = screen_buf[cell];
+                        }
+                    }
+                    _deletedScreenColorMaps.push_back(std::move(slice));
+                }
+                _applied = true;
+            }
+            break;
+        }
+    }
+
+    if (!_applied) {
+        return;
     }
 
     switch (_operation) {
     case Operation::InsertRow:
-        _state->_insertMapRow(_index);
+        _state->_insertMapRow(_resolvedIndex);
         break;
     case Operation::DeleteRow:
-        _state->_deleteMapRow(_index);
+        _state->_deleteMapRow(_resolvedIndex);
         break;
     case Operation::InsertColumn:
-        _state->_insertMapColumn(_index);
+        _state->_insertMapColumn(_resolvedIndex);
         break;
     case Operation::DeleteColumn:
-        _state->_deleteMapColumn(_index);
+        _state->_deleteMapColumn(_resolvedIndex);
         break;
     }
 }

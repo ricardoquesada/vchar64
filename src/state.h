@@ -1294,8 +1294,18 @@ protected:
         uint8_t screenColorValue = kDefaultScreenColor);
     void _insertMapRow(int row);
     void _deleteMapRow(int row);
+    void _restoreMapRow(
+        int row,
+        const std::vector<MapBuffer>& rows,
+        const std::vector<ColorMapBuffer>& colorRows,
+        const std::vector<ScreenColorMapBuffer>& screenRows);
     void _insertMapColumn(int col);
     void _deleteMapColumn(int col);
+    void _restoreMapColumn(
+        int col,
+        const std::vector<MapBuffer>& cols,
+        const std::vector<ColorMapBuffer>& colorCols,
+        const std::vector<ScreenColorMapBuffer>& screenCols);
 
     CharsetBuffer _charset;
     TileColorsBuffer _tileColors;

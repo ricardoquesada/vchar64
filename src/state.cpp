@@ -1095,6 +1095,9 @@ int State::getScreenColorFromMap(const QPoint& map_coord) const
 
 void State::setForegroundColorMode(ForegroundColorMode mode)
 {
+    if (_foregroundColorMode == mode) {
+        return;
+    }
     _undoStack->push(new SetForegroundColorMode(this, mode));
 }
 
@@ -5737,6 +5740,45 @@ void State::_deleteMapRow(int row)
     emit contentsChanged();
 }
 
+void State::_restoreMapRow(
+    int row,
+    const std::vector<MapBuffer>& rows,
+    const std::vector<ColorMapBuffer>& color_rows,
+    const std::vector<ScreenColorMapBuffer>& screen_rows)
+{
+    const QSize new_size(_mapSize.width(), _mapSize.height() + 1);
+    if (!canResizeMapsTo(new_size)) {
+        return;
+    }
+    const int width = _mapSize.width();
+    const int clamped_row = std::clamp(row, 0, _mapSize.height());
+    const size_t row_offset = static_cast<size_t>(clamped_row) * static_cast<size_t>(width);
+
+    for (size_t i = 0U; i < _maps.size(); ++i) {
+        InsertPlaneRow(_maps[i], width, _mapSize.height(), clamped_row, static_cast<uint16_t>(0U));
+        if (i < rows.size() && rows[i].size() == static_cast<size_t>(width)) {
+            std::copy_n(rows[i].data(), static_cast<size_t>(width), _maps[i].data() + row_offset);
+        }
+    }
+    for (size_t i = 0U; i < _colorMaps.size(); ++i) {
+        InsertPlaneRow(_colorMaps[i], width, _mapSize.height(), clamped_row, TILE_COLORS_DEFAULT);
+        if (i < color_rows.size() && color_rows[i].size() == static_cast<size_t>(width)) {
+            std::copy_n(color_rows[i].data(), static_cast<size_t>(width), _colorMaps[i].data() + row_offset);
+        }
+    }
+    for (size_t i = 0U; i < _screenColorMaps.size(); ++i) {
+        InsertPlaneRow(_screenColorMaps[i], width, _mapSize.height(), clamped_row, kDefaultScreenColor);
+        if (i < screen_rows.size() && screen_rows[i].size() == static_cast<size_t>(width)) {
+            std::copy_n(screen_rows[i].data(), static_cast<size_t>(width), _screenColorMaps[i].data() + row_offset);
+        }
+    }
+
+    _mapSize = new_size;
+    emit mapSizeUpdated();
+    emit mapContentUpdated();
+    emit contentsChanged();
+}
+
 void State::_insertMapColumn(int col)
 {
     const QSize new_size(_mapSize.width() + 1, _mapSize.height());
@@ -5775,6 +5817,51 @@ void State::_deleteMapColumn(int col)
         DeletePlaneColumn(screen_buf, _mapSize.width(), _mapSize.height(), clamped_col);
     }
     _mapSize.setWidth(_mapSize.width() - 1);
+    emit mapSizeUpdated();
+    emit mapContentUpdated();
+    emit contentsChanged();
+}
+
+void State::_restoreMapColumn(
+    int col,
+    const std::vector<MapBuffer>& cols,
+    const std::vector<ColorMapBuffer>& color_cols,
+    const std::vector<ScreenColorMapBuffer>& screen_cols)
+{
+    const QSize new_size(_mapSize.width() + 1, _mapSize.height());
+    if (!canResizeMapsTo(new_size)) {
+        return;
+    }
+    const int height = _mapSize.height();
+    const int new_width = new_size.width();
+    const int clamped_col = std::clamp(col, 0, _mapSize.width());
+
+    for (size_t i = 0U; i < _maps.size(); ++i) {
+        InsertPlaneColumn(_maps[i], _mapSize.width(), height, clamped_col, static_cast<uint16_t>(0U));
+        if (i < cols.size() && cols[i].size() == static_cast<size_t>(height)) {
+            for (int row = 0; row < height; ++row) {
+                _maps[i][static_cast<size_t>(row) * static_cast<size_t>(new_width) + static_cast<size_t>(clamped_col)] = cols[i][static_cast<size_t>(row)];
+            }
+        }
+    }
+    for (size_t i = 0U; i < _colorMaps.size(); ++i) {
+        InsertPlaneColumn(_colorMaps[i], _mapSize.width(), height, clamped_col, TILE_COLORS_DEFAULT);
+        if (i < color_cols.size() && color_cols[i].size() == static_cast<size_t>(height)) {
+            for (int row = 0; row < height; ++row) {
+                _colorMaps[i][static_cast<size_t>(row) * static_cast<size_t>(new_width) + static_cast<size_t>(clamped_col)] = color_cols[i][static_cast<size_t>(row)];
+            }
+        }
+    }
+    for (size_t i = 0U; i < _screenColorMaps.size(); ++i) {
+        InsertPlaneColumn(_screenColorMaps[i], _mapSize.width(), height, clamped_col, kDefaultScreenColor);
+        if (i < screen_cols.size() && screen_cols[i].size() == static_cast<size_t>(height)) {
+            for (int row = 0; row < height; ++row) {
+                _screenColorMaps[i][static_cast<size_t>(row) * static_cast<size_t>(new_width) + static_cast<size_t>(clamped_col)] = screen_cols[i][static_cast<size_t>(row)];
+            }
+        }
+    }
+
+    _mapSize = new_size;
     emit mapSizeUpdated();
     emit mapContentUpdated();
     emit contentsChanged();

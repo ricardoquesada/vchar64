@@ -189,6 +189,8 @@ private slots:
     void testGetTileIndexFromCharIndexClampsFormulaicOverflow();
     void testCopyStateClearsUndoStack();
     void testTileAtlasCacheSyncsOverlappingFormulaicInterleaves();
+    void testSetForegroundColorModeNoOpLeavesUndoClean();
+    void testModifyMapRowColSliceUndoRedoMultiMapBitmap();
 };
 
 void TestStateAndCommands::initTestCase()
@@ -6893,6 +6895,102 @@ void TestStateAndCommands::testTileAtlasCacheSyncsOverlappingFormulaicInterleave
     QCOMPARE(cache.atlasImage().pixelColor(rect_tile2.x(), rect_tile2.y()), expected_fg);
 
     Palette::setActivePalette(saved_palette);
+}
+
+void TestStateAndCommands::testSetForegroundColorModeNoOpLeavesUndoClean()
+{
+    State state;
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
+    state.clearUndoStack();
+    QCOMPARE(state.getUndoStack()->count(), 0);
+    QVERIFY(!state.isModified());
+
+    state.setForegroundColorMode(State::FOREGROUND_COLOR_GLOBAL);
+    QCOMPARE(state.getUndoStack()->count(), 0);
+    QVERIFY(!state.isModified());
+
+    state.setForegroundColorMode(State::FOREGROUND_COLOR_PER_TILE);
+    QCOMPARE(state.getUndoStack()->count(), 1);
+    QVERIFY(state.isModified());
+}
+
+void TestStateAndCommands::testModifyMapRowColSliceUndoRedoMultiMapBitmap()
+{
+    State state;
+    state.setCharacterModeDirect(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+
+    State::MapBuffer map0(6U, 0U);
+    State::MapBuffer map1(6U, 0U);
+    State::ColorMapBuffer color0(6U, 0U);
+    State::ColorMapBuffer color1(6U, 0U);
+    State::ScreenColorMapBuffer screen0(6U, 0U);
+    State::ScreenColorMapBuffer screen1(6U, 0U);
+    for (size_t i = 0U; i < 6U; ++i) {
+        map0[i] = static_cast<uint16_t>(10U + i);
+        map1[i] = static_cast<uint16_t>(20U + i);
+        color0[i] = static_cast<uint8_t>((i + 1U) & 0x0FU);
+        color1[i] = static_cast<uint8_t>((i + 8U) & 0x0FU);
+        screen0[i] = static_cast<uint8_t>(0x10U + i);
+        screen1[i] = static_cast<uint8_t>(0xA0U + i);
+    }
+
+    QVERIFY(state.assignImportedBuffers(
+        State::makeDefaultCharsetBuffer(32),
+        State::makeDefaultTileColorsBuffer(32),
+        QSize(3, 2),
+        { map0, map1 },
+        { color0, color1 },
+        State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 32 },
+        std::vector<uint16_t> { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+            16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31 },
+        State::CHARACTER_MODE_BITMAP_MULTICOLOR,
+        State::makeDefaultTileScreenColorsBuffer(32),
+        { screen0, screen1 }));
+    state.clearUndoStack();
+
+    // InsertRow -> Undo -> Redo -> Undo preserves exact multi-map planes.
+    state.mapInsertRow(1);
+    QCOMPARE(state.getMapSize(), QSize(3, 3));
+    state.undo();
+    QCOMPARE(state.getMapSize(), QSize(3, 2));
+    QCOMPARE(state.maps()[0], map0);
+    QCOMPARE(state.maps()[1], map1);
+    QCOMPARE(state.colorMaps()[0], color0);
+    QCOMPARE(state.colorMaps()[1], color1);
+    QCOMPARE(state.screenColorMaps()[0], screen0);
+    QCOMPARE(state.screenColorMaps()[1], screen1);
+
+    // DeleteRow -> Undo restores deleted row slice across all 3 planes and all maps.
+    state.mapDeleteRow(1);
+    QCOMPARE(state.getMapSize(), QSize(3, 1));
+    state.undo();
+    QCOMPARE(state.getMapSize(), QSize(3, 2));
+    QCOMPARE(state.maps()[0], map0);
+    QCOMPARE(state.maps()[1], map1);
+    QCOMPARE(state.colorMaps()[0], color0);
+    QCOMPARE(state.colorMaps()[1], color1);
+    QCOMPARE(state.screenColorMaps()[0], screen0);
+    QCOMPARE(state.screenColorMaps()[1], screen1);
+
+    // InsertColumn -> Undo -> DeleteColumn -> Undo preserves every column slice.
+    state.mapInsertColumn(1);
+    QCOMPARE(state.getMapSize(), QSize(4, 2));
+    state.undo();
+    QCOMPARE(state.getMapSize(), QSize(3, 2));
+    QCOMPARE(state.maps()[0], map0);
+    QCOMPARE(state.screenColorMaps()[1], screen1);
+
+    state.mapDeleteColumn(1);
+    QCOMPARE(state.getMapSize(), QSize(2, 2));
+    state.undo();
+    QCOMPARE(state.getMapSize(), QSize(3, 2));
+    QCOMPARE(state.maps()[0], map0);
+    QCOMPARE(state.maps()[1], map1);
+    QCOMPARE(state.colorMaps()[0], color0);
+    QCOMPARE(state.colorMaps()[1], color1);
+    QCOMPARE(state.screenColorMaps()[0], screen0);
+    QCOMPARE(state.screenColorMaps()[1], screen1);
 }
 
 QTEST_GUILESS_MAIN(TestStateAndCommands)
