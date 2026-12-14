@@ -19,17 +19,21 @@ limitations under the License.
 #include <algorithm>
 
 #include <QColorDialog>
+#include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QPixmap>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QTabWidget>
 #include <QVBoxLayout>
 
+#include "core/spritebank.h"
 #include "state.h"
 
 EntityEditorDialog::EntityEditorDialog(State* state, QWidget* parent)
@@ -67,15 +71,28 @@ EntityEditorDialog::EntityEditorDialog(State* state, QWidget* parent)
     _typeNameEdit = new QLineEdit(types_tab);
     _typeNameEdit->setMaxLength(vchar64::EntityType::kMaxNameLength);
     _typeColorBtn = new QPushButton(tr("Pick Color..."), types_tab);
-    _typeSpriteSpin = new QSpinBox(types_tab);
-    _typeSpriteSpin->setRange(-1, 255);
-    _typeSpriteSpin->setSpecialValueText(tr("None"));
+    _typeSpriteCombo = new QComboBox(types_tab);
+    _typeSpriteCombo->setIconSize(QSize(24, 21));
+    _typeSpriteCombo->addItem(tr("None (Badge Only)"), -1);
+    if (state != nullptr) {
+        const vchar64::SpriteBank& bank = state->spriteBank();
+        for (size_t i = 0U; i < bank.sprites.size(); ++i) {
+            const vchar64::HardwareSprite& sp = bank.sprites[i];
+            const QIcon thumb(QPixmap::fromImage(
+                vchar64::RenderSpriteImage(bank, static_cast<int>(i), true)
+                    .scaled(24, 21, Qt::KeepAspectRatio, Qt::FastTransformation)));
+            _typeSpriteCombo->addItem(
+                thumb,
+                tr("#%1 %2").arg(static_cast<int>(i)).arg(sp.name.isEmpty() ? tr("<unnamed>") : sp.name),
+                static_cast<int>(i));
+        }
+    }
     _typeParamCountSpin = new QSpinBox(types_tab);
     _typeParamCountSpin->setRange(0, vchar64::EntityType::kMaxParams);
     type_form->addRow(tr("Type ID (0..255):"), _typeIdSpin);
     type_form->addRow(tr("Name:"), _typeNameEdit);
     type_form->addRow(tr("Badge Color:"), _typeColorBtn);
-    type_form->addRow(tr("Preview Sprite:"), _typeSpriteSpin);
+    type_form->addRow(tr("Preview Sprite:"), _typeSpriteCombo);
     type_form->addRow(tr("Parameters (0..4):"), _typeParamCountSpin);
     for (int p = 0; p < vchar64::EntityType::kMaxParams; ++p) {
         QHBoxLayout* const p_row = new QHBoxLayout();
@@ -113,9 +130,10 @@ EntityEditorDialog::EntityEditorDialog(State* state, QWidget* parent)
     ent_form->addRow(tr("Y (tile):"), _entYSpin);
     ent_form->addRow(tr("Type ID:"), _entTypeSpin);
     for (int p = 0; p < vchar64::EntityType::kMaxParams; ++p) {
+        _entParamLabels[p] = new QLabel(tr("Param %1:").arg(p), ents_tab);
         _entParamSpins[p] = new QSpinBox(ents_tab);
         _entParamSpins[p]->setRange(0, 255);
-        ent_form->addRow(tr("Param %1:").arg(p), _entParamSpins[p]);
+        ent_form->addRow(_entParamLabels[p], _entParamSpins[p]);
     }
     ents_layout->addLayout(ent_form, 1);
     _tabs->addTab(ents_tab, tr("Placed Entities"));
@@ -168,7 +186,7 @@ EntityEditorDialog::EntityEditorDialog(State* state, QWidget* parent)
     connect(_typeColorBtn, &QPushButton::clicked, this, &EntityEditorDialog::onPickTypeColor);
     connect(_typeIdSpin, qOverload<int>(&QSpinBox::valueChanged), this, &EntityEditorDialog::onTypeFieldEdited);
     connect(_typeNameEdit, &QLineEdit::textEdited, this, &EntityEditorDialog::onTypeFieldEdited);
-    connect(_typeSpriteSpin, qOverload<int>(&QSpinBox::valueChanged), this, &EntityEditorDialog::onTypeFieldEdited);
+    connect(_typeSpriteCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &EntityEditorDialog::onTypeFieldEdited);
     connect(_typeParamCountSpin, qOverload<int>(&QSpinBox::valueChanged), this, &EntityEditorDialog::onTypeFieldEdited);
     for (int p = 0; p < vchar64::EntityType::kMaxParams; ++p) {
         connect(_paramNameEdits[p], &QLineEdit::textEdited, this, &EntityEditorDialog::onTypeFieldEdited);
@@ -192,6 +210,7 @@ EntityEditorDialog::EntityEditorDialog(State* state, QWidget* parent)
     connect(_zoneWSpin, qOverload<int>(&QSpinBox::valueChanged), this, &EntityEditorDialog::onZoneFieldEdited);
     connect(_zoneHSpin, qOverload<int>(&QSpinBox::valueChanged), this, &EntityEditorDialog::onZoneFieldEdited);
     connect(_zoneTagSpin, qOverload<int>(&QSpinBox::valueChanged), this, &EntityEditorDialog::onZoneFieldEdited);
+    connect(_tabs, &QTabWidget::currentChanged, this, &EntityEditorDialog::onTabChanged);
 
     refreshTypesList();
     refreshEntitiesList();
@@ -278,7 +297,7 @@ void EntityEditorDialog::onTypeFieldEdited()
     vchar64::EntityType& type = _types[static_cast<size_t>(row)];
     type.typeId = static_cast<uint8_t>(_typeIdSpin->value());
     type.name = vchar64::EntityType::sanitizeName(_typeNameEdit->text());
-    type.spriteIndex = static_cast<int16_t>(_typeSpriteSpin->value());
+    type.spriteIndex = static_cast<int16_t>(_typeSpriteCombo->currentData().toInt());
     type.paramCount = static_cast<uint8_t>(_typeParamCountSpin->value());
     for (int p = 0; p < vchar64::EntityType::kMaxParams; ++p) {
         type.paramNames[static_cast<size_t>(p)] = vchar64::EntityType::sanitizeName(_paramNameEdits[p]->text());
@@ -324,11 +343,9 @@ void EntityEditorDialog::onEntityFieldEdited()
         ent.params[static_cast<size_t>(p)] = static_cast<uint8_t>(_entParamSpins[p]->value());
     }
     if (QListWidgetItem* const item = _entitiesList->item(row)) {
-        item->setText(QStringLiteral("(%1, %2)  Type $%3")
-                .arg(ent.x)
-                .arg(ent.y)
-                .arg(static_cast<int>(ent.typeId), 2, 16, QLatin1Char('0')));
+        item->setText(formatEntityListItem(ent));
     }
+    syncEntityEditors();
 }
 
 void EntityEditorDialog::onZoneSelectionChanged(int row)
@@ -374,6 +391,37 @@ void EntityEditorDialog::onZoneFieldEdited()
     }
 }
 
+void EntityEditorDialog::onTabChanged(int index)
+{
+    if (index == 1) {
+        const int prev_row = _entitiesList->currentRow();
+        refreshEntitiesList();
+        if (prev_row >= 0 && prev_row < _entitiesList->count()) {
+            _entitiesList->setCurrentRow(prev_row);
+        }
+    }
+}
+
+const vchar64::EntityType* EntityEditorDialog::findTypeById(uint8_t type_id) const noexcept
+{
+    for (const vchar64::EntityType& type : _types) {
+        if (type.typeId == type_id) {
+            return &type;
+        }
+    }
+    return nullptr;
+}
+
+QString EntityEditorDialog::formatEntityListItem(const vchar64::MapEntity& entity) const
+{
+    const QString hex_id = QStringLiteral("$%1").arg(static_cast<int>(entity.typeId), 2, 16, QLatin1Char('0'));
+    const vchar64::EntityType* const type = findTypeById(entity.typeId);
+    if (type != nullptr && !type->name.isEmpty()) {
+        return QStringLiteral("(%1, %2)  %3 (%4)").arg(entity.x).arg(entity.y).arg(type->name, hex_id);
+    }
+    return QStringLiteral("(%1, %2)  Type %3").arg(entity.x).arg(entity.y).arg(hex_id);
+}
+
 void EntityEditorDialog::refreshTypesList()
 {
     _updatingUi = true;
@@ -396,10 +444,7 @@ void EntityEditorDialog::refreshEntitiesList()
     _updatingUi = true;
     _entitiesList->clear();
     for (const vchar64::MapEntity& e : _layer.entities) {
-        _entitiesList->addItem(QStringLiteral("(%1, %2)  Type $%3")
-                .arg(e.x)
-                .arg(e.y)
-                .arg(static_cast<int>(e.typeId), 2, 16, QLatin1Char('0')));
+        _entitiesList->addItem(formatEntityListItem(e));
     }
     _updatingUi = false;
     if (!_layer.entities.empty()) {
@@ -438,7 +483,7 @@ void EntityEditorDialog::syncTypeEditors()
     _typeIdSpin->setEnabled(valid);
     _typeNameEdit->setEnabled(valid);
     _typeColorBtn->setEnabled(valid);
-    _typeSpriteSpin->setEnabled(valid);
+    _typeSpriteCombo->setEnabled(valid);
     _typeParamCountSpin->setEnabled(valid);
     for (int p = 0; p < vchar64::EntityType::kMaxParams; ++p) {
         _paramNameEdits[p]->setEnabled(valid);
@@ -449,7 +494,14 @@ void EntityEditorDialog::syncTypeEditors()
         _typeIdSpin->setValue(static_cast<int>(t.typeId));
         _typeNameEdit->setText(t.name);
         _typeColorBtn->setStyleSheet(QStringLiteral("background-color: %1;").arg(t.color.name()));
-        _typeSpriteSpin->setValue(static_cast<int>(t.spriteIndex));
+        int sprite_combo_idx = _typeSpriteCombo->findData(static_cast<int>(t.spriteIndex));
+        if (sprite_combo_idx < 0 && t.spriteIndex >= 0) {
+            _typeSpriteCombo->addItem(
+                tr("#%1 (missing)").arg(static_cast<int>(t.spriteIndex)),
+                static_cast<int>(t.spriteIndex));
+            sprite_combo_idx = _typeSpriteCombo->count() - 1;
+        }
+        _typeSpriteCombo->setCurrentIndex(std::max(0, sprite_combo_idx));
         _typeParamCountSpin->setValue(static_cast<int>(t.paramCount));
         for (int p = 0; p < vchar64::EntityType::kMaxParams; ++p) {
             _paramNameEdits[p]->setText(t.paramNames[static_cast<size_t>(p)]);
@@ -467,8 +519,26 @@ void EntityEditorDialog::syncEntityEditors()
     _entXSpin->setEnabled(valid);
     _entYSpin->setEnabled(valid);
     _entTypeSpin->setEnabled(valid);
+    const vchar64::EntityType* const entity_type = valid
+        ? findTypeById(_layer.entities[static_cast<size_t>(row)].typeId)
+        : nullptr;
+    const int active_params = (entity_type != nullptr)
+        ? std::clamp(static_cast<int>(entity_type->paramCount), 0, vchar64::EntityType::kMaxParams)
+        : vchar64::EntityType::kMaxParams;
     for (int p = 0; p < vchar64::EntityType::kMaxParams; ++p) {
-        _entParamSpins[p]->setEnabled(valid);
+        const bool param_active = valid && (p < active_params);
+        _entParamSpins[p]->setEnabled(param_active);
+        if (_entParamLabels[p] != nullptr) {
+            if (entity_type != nullptr && !entity_type->paramNames[static_cast<size_t>(p)].isEmpty()) {
+                _entParamLabels[p]->setText(
+                    param_active
+                        ? tr("%1 (p%2):").arg(entity_type->paramNames[static_cast<size_t>(p)]).arg(p)
+                        : tr("%1 (unused):").arg(entity_type->paramNames[static_cast<size_t>(p)]));
+            } else {
+                _entParamLabels[p]->setText(
+                    param_active ? tr("Param %1:").arg(p) : tr("Param %1 (unused):").arg(p));
+            }
+        }
     }
     if (valid) {
         const vchar64::MapEntity& e = _layer.entities[static_cast<size_t>(row)];

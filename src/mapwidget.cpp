@@ -90,9 +90,30 @@ constexpr qreal kMinGridSpacingScreenPx = 4.0;
         tile_label += QStringLiteral(" \"%1\"").arg(tile_name);
     }
     const uint8_t tile_tag = state.getTileTag(tile_index);
-    const QString tag_suffix = (tile_tag != 0U)
+    QString tag_suffix = (tile_tag != 0U)
         ? MapWidget::tr(" | Tag: %1").arg(static_cast<int>(tile_tag))
         : QString();
+
+    const vchar64::MapEntityLayer& entity_layer = state.entityLayer();
+    for (const vchar64::MapEntity& ent : entity_layer.entities) {
+        if (static_cast<int>(ent.x) == cell.x() && static_cast<int>(ent.y) == cell.y()) {
+            const vchar64::EntityType* const ent_type = state.findEntityType(ent.typeId);
+            const QString type_name = (ent_type != nullptr && !ent_type->name.isEmpty())
+                ? ent_type->name
+                : QStringLiteral("$%1").arg(static_cast<int>(ent.typeId), 2, 16, QLatin1Char('0'));
+            tag_suffix += MapWidget::tr(" | Entity: %1").arg(type_name);
+            break;
+        }
+    }
+    for (const vchar64::MapTriggerZone& zone : entity_layer.zones) {
+        if (zone.rect().contains(cell)) {
+            const QString zone_label = zone.name.isEmpty()
+                ? QStringLiteral("Z#%1").arg(static_cast<int>(zone.tag))
+                : zone.name;
+            tag_suffix += MapWidget::tr(" | Zone: %1").arg(zone_label);
+            break;
+        }
+    }
 
     if (state.isBitmapMode()) {
         int vmx_hi = 0;
@@ -1255,6 +1276,23 @@ void MapWidget::paintEvent(QPaintEvent* event)
                 painter.setBrush(Qt::NoBrush);
                 painter.drawRect(hover_rect);
             }
+        } else if (_mode == TERRAIN_MODE) {
+            QColor terrain_col(72, 199, 116);
+            const std::vector<vchar64::TerrainSet>& sets = state->terrainSets();
+            if (!sets.empty()) {
+                const size_t sidx = static_cast<size_t>(std::clamp(_activeTerrainSetIndex, 0, static_cast<int>(sets.size()) - 1));
+                const vchar64::TerrainSet& tset = sets[sidx];
+                if (_activeTerrainId > 0U && static_cast<size_t>(_activeTerrainId) <= tset.terrains.size()) {
+                    terrain_col = tset.terrains[static_cast<size_t>(_activeTerrainId - 1U)].color;
+                }
+            }
+            QPen hover_pen(terrain_col);
+            hover_pen.setWidthF(2.0);
+            hover_pen.setCosmetic(true);
+            painter.setPen(hover_pen);
+            terrain_col.setAlpha(60);
+            painter.setBrush(terrain_col);
+            painter.drawRect(hover_rect);
         } else {
             QPen hover_pen(QColor(255, 255, 255, 130));
             hover_pen.setCosmetic(true);
@@ -1353,7 +1391,12 @@ void MapWidget::mousePressEvent(QMouseEvent* event)
                 update();
                 return;
             }
-            if (state->entityTypes().empty()) {
+            const bool seeding_defaults = state->entityTypes().empty();
+            QUndoStack* const stack = state->getUndoStack();
+            if (seeding_defaults && stack != nullptr) {
+                stack->beginMacro(tr("Place Entity"));
+                state->setEntityTypes(vchar64::MakeDefaultEntityTypes());
+            } else if (seeding_defaults) {
                 state->setEntityTypes(vchar64::MakeDefaultEntityTypes());
             }
             vchar64::MapEntityLayer layer = state->entityLayer();
@@ -1376,6 +1419,9 @@ void MapWidget::mousePressEvent(QMouseEvent* event)
                 layer.entities.push_back(entity);
             }
             state->setMapEntityLayer(state->getMapIndex(), layer);
+            if (seeding_defaults && stack != nullptr) {
+                stack->endMacro();
+            }
             update();
             return;
         }
@@ -1581,12 +1627,15 @@ void MapWidget::mouseMoveEvent(QMouseEvent* event)
 
     const QPoint cell = clampedCellAt(event->position());
 
-    if (_mode == ENTITY_MODE && _draggingZone && (event->buttons() & Qt::LeftButton) != 0) {
-        if (cell != _zoneCurrentCell) {
-            _zoneCurrentCell = cell;
-            _cursorPos = cell;
-            update();
+    if (_mode == ENTITY_MODE) {
+        if (_draggingZone && (event->buttons() & Qt::LeftButton) != 0) {
+            if (cell != _zoneCurrentCell) {
+                _zoneCurrentCell = cell;
+                _cursorPos = cell;
+                update();
+            }
         }
+        return;
     } else if (_mode == TERRAIN_MODE && ((event->buttons() & (Qt::LeftButton | Qt::RightButton)) != 0)) {
         if (cell != _lastPaintedCell) {
             _cursorPos = cell;
@@ -2240,6 +2289,14 @@ void MapWidget::paintTerrainAt(State& state, const QPoint& cell, bool erase, boo
     const int set_idx = std::clamp(_activeTerrainSetIndex, 0, static_cast<int>(sets.size()) - 1);
     const vchar64::TerrainSet& active_set = sets[static_cast<size_t>(set_idx)];
     if (!erase && active_set.terrains.empty()) {
+        return;
+    }
+    if (active_set.tileMasks.empty()) {
+        if (!mergeable) {
+            MainWindow::getInstance()->showMessageOnStatusBar(
+                tr("Terrain Set '%1' has no tagged tiles — open Edit Terrain Sets... to tag tiles first.")
+                    .arg(active_set.name));
+        }
         return;
     }
     const uint8_t terrain_id = erase

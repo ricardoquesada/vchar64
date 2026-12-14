@@ -23,6 +23,7 @@ limitations under the License.
 
 #include <QColorDialog>
 #include <QDialogButtonBox>
+#include <QEvent>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QLabel>
@@ -35,6 +36,7 @@ limitations under the License.
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSpinBox>
+#include <QToolTip>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -75,6 +77,11 @@ protected:
         painter.fillRect(rect(), palette().color(QPalette::Base));
 
         const int cols = kColumns;
+        QFont idx_font = painter.font();
+        idx_font.setPixelSize(9);
+        idx_font.setBold(true);
+        painter.setFont(idx_font);
+
         for (int tile_idx = 0; tile_idx < _maxTiles; ++tile_idx) {
             const int col = tile_idx % cols;
             const int row = tile_idx / cols;
@@ -87,63 +94,159 @@ protected:
             painter.setBrush(Qt::NoBrush);
             painter.drawRect(cell_rect);
 
-            if (_terrainSet == nullptr) {
-                continue;
-            }
-            const auto it = _terrainSet->tileMasks.find(static_cast<uint16_t>(tile_idx));
-            if (it == _terrainSet->tileMasks.end()) {
-                continue;
-            }
+            if (_terrainSet != nullptr) {
+                const auto it = _terrainSet->tileMasks.find(static_cast<uint16_t>(tile_idx));
+                if (it != _terrainSet->tileMasks.end()) {
+                    const vchar64::TerrainTileMask& mask = it->second;
+                    const int w = cell_rect.width();
+                    const int h = cell_rect.height();
+                    const int band = std::max(5, std::min(w, h) / 4);
 
-            const vchar64::TerrainTileMask& mask = it->second;
-            const int w = cell_rect.width();
-            const int h = cell_rect.height();
-            const int band = std::max(5, std::min(w, h) / 4);
+                    if (_terrainSet->matchType == vchar64::TerrainMatchType::kEdge4) {
+                        if (mask.baseTerrain > 0U && static_cast<size_t>(mask.baseTerrain) <= _terrainSet->terrains.size()) {
+                            QColor col_fill = _terrainSet->terrains[static_cast<size_t>(mask.baseTerrain - 1U)].color;
+                            col_fill.setAlpha(110);
+                            const QRect center_dot(
+                                cell_rect.center().x() - band / 2,
+                                cell_rect.center().y() - band / 2,
+                                band,
+                                band);
+                            painter.fillRect(center_dot, col_fill);
 
-            if (_terrainSet->matchType == vchar64::TerrainMatchType::kEdge4) {
-                if (mask.baseTerrain > 0U && static_cast<size_t>(mask.baseTerrain) <= _terrainSet->terrains.size()) {
-                    QColor col_fill = _terrainSet->terrains[static_cast<size_t>(mask.baseTerrain - 1U)].color;
-                    col_fill.setAlpha(110);
-                    // Draw a center badge indicating baseTerrain membership even for isolated (mask=0) tiles.
-                    const QRect center_dot(
-                        cell_rect.center().x() - band / 2,
-                        cell_rect.center().y() - band / 2,
-                        band,
-                        band);
-                    painter.fillRect(center_dot, col_fill);
-
-                    col_fill.setAlpha(200);
-                    if (mask.sides[0] != 0U) { // N
-                        painter.fillRect(QRect(cell_rect.left() + band, cell_rect.top(), w - 2 * band, band), col_fill);
-                    }
-                    if (mask.sides[1] != 0U) { // E
-                        painter.fillRect(QRect(cell_rect.right() - band + 1, cell_rect.top() + band, band, h - 2 * band), col_fill);
-                    }
-                    if (mask.sides[2] != 0U) { // S
-                        painter.fillRect(QRect(cell_rect.left() + band, cell_rect.bottom() - band + 1, w - 2 * band, band), col_fill);
-                    }
-                    if (mask.sides[3] != 0U) { // W
-                        painter.fillRect(QRect(cell_rect.left(), cell_rect.top() + band, band, h - 2 * band), col_fill);
+                            col_fill.setAlpha(200);
+                            if (mask.sides[0] != 0U) { // N
+                                painter.fillRect(QRect(cell_rect.left() + band, cell_rect.top(), w - 2 * band, band), col_fill);
+                            }
+                            if (mask.sides[1] != 0U) { // E
+                                painter.fillRect(QRect(cell_rect.right() - band + 1, cell_rect.top() + band, band, h - 2 * band), col_fill);
+                            }
+                            if (mask.sides[2] != 0U) { // S
+                                painter.fillRect(QRect(cell_rect.left() + band, cell_rect.bottom() - band + 1, w - 2 * band, band), col_fill);
+                            }
+                            if (mask.sides[3] != 0U) { // W
+                                painter.fillRect(QRect(cell_rect.left(), cell_rect.top() + band, band, h - 2 * band), col_fill);
+                            }
+                        }
+                    } else {
+                        const int half_w = w / 2;
+                        const int half_h = h / 2;
+                        const std::array<QRect, 4> corner_rects { {
+                            QRect(cell_rect.left(), cell_rect.top(), half_w, half_h),
+                            QRect(cell_rect.left() + half_w, cell_rect.top(), w - half_w, half_h),
+                            QRect(cell_rect.left(), cell_rect.top() + half_h, half_w, h - half_h),
+                            QRect(cell_rect.left() + half_w, cell_rect.top() + half_h, w - half_w, h - half_h),
+                        } };
+                        for (size_t i = 0U; i < 4U; ++i) {
+                            const uint8_t tid = mask.sides[i];
+                            if (tid > 0U && static_cast<size_t>(tid) <= _terrainSet->terrains.size()) {
+                                QColor col_fill = _terrainSet->terrains[static_cast<size_t>(tid - 1U)].color;
+                                col_fill.setAlpha(155);
+                                painter.fillRect(corner_rects[i], col_fill);
+                            }
+                        }
                     }
                 }
+
+                // Live hover zone highlight so edge/corner targets are obvious before clicking.
+                if (tile_idx == _hoverTile && _hoverZone >= 0) {
+                    const int w = cell_rect.width();
+                    const int h = cell_rect.height();
+                    const int band = std::max(5, std::min(w, h) / 4);
+                    QRect zone_rect;
+                    if (_terrainSet->matchType == vchar64::TerrainMatchType::kEdge4) {
+                        if (_hoverZone == 0) {
+                            zone_rect = QRect(cell_rect.left() + band, cell_rect.top(), w - 2 * band, band);
+                        } else if (_hoverZone == 1) {
+                            zone_rect = QRect(cell_rect.right() - band + 1, cell_rect.top() + band, band, h - 2 * band);
+                        } else if (_hoverZone == 2) {
+                            zone_rect = QRect(cell_rect.left() + band, cell_rect.bottom() - band + 1, w - 2 * band, band);
+                        } else if (_hoverZone == 3) {
+                            zone_rect = QRect(cell_rect.left(), cell_rect.top() + band, band, h - 2 * band);
+                        } else {
+                            zone_rect = QRect(cell_rect.center().x() - band / 2, cell_rect.center().y() - band / 2, band, band);
+                        }
+                    } else {
+                        const int half_w = w / 2;
+                        const int half_h = h / 2;
+                        const int cx = _hoverZone & 1;
+                        const int cy = (_hoverZone >> 1) & 1;
+                        zone_rect = QRect(
+                            cell_rect.left() + (cx ? half_w : 0),
+                            cell_rect.top() + (cy ? half_h : 0),
+                            cx ? (w - half_w) : half_w,
+                            cy ? (h - half_h) : half_h);
+                    }
+                    painter.fillRect(zone_rect, QColor(255, 255, 255, 95));
+                    painter.setPen(QColor(255, 255, 255, 220));
+                    painter.drawRect(zone_rect.adjusted(0, 0, -1, -1));
+                }
+            }
+
+            // Small readable tile index badge in top-left corner so Erase Tile and tagging stay clear.
+            const QRect badge_rect(cell_rect.left() + 1, cell_rect.top() + 1, 20, 11);
+            painter.fillRect(badge_rect, QColor(0, 0, 0, 155));
+            painter.setPen(QColor(240, 240, 240, 235));
+            painter.drawText(badge_rect, Qt::AlignCenter, QString::number(tile_idx));
+        }
+    }
+
+    void mouseMoveEvent(QMouseEvent* event) override
+    {
+        const int col = (event->pos().x() - 4) / _cellPx;
+        const int row = (event->pos().y() - 4) / _cellPx;
+        int next_tile = -1;
+        int next_zone = -1;
+        if (col >= 0 && col < kColumns && row >= 0) {
+            const int candidate = row * kColumns + col;
+            const QRect cell_rect(4 + col * _cellPx, 4 + row * _cellPx, _cellPx - 2, _cellPx - 2);
+            if (candidate >= 0 && candidate < _maxTiles && cell_rect.contains(event->pos())) {
+                next_tile = candidate;
+                const qreal rel_x = static_cast<qreal>(event->pos().x() - cell_rect.left()) / static_cast<qreal>(cell_rect.width());
+                const qreal rel_y = static_cast<qreal>(event->pos().y() - cell_rect.top()) / static_cast<qreal>(cell_rect.height());
+                if (_terrainSet != nullptr && _terrainSet->matchType == vchar64::TerrainMatchType::kEdge4) {
+                    if (rel_y < 0.28) {
+                        next_zone = 0; // N
+                    } else if (rel_x > 0.72) {
+                        next_zone = 1; // E
+                    } else if (rel_y > 0.72) {
+                        next_zone = 2; // S
+                    } else if (rel_x < 0.28) {
+                        next_zone = 3; // W
+                    } else {
+                        next_zone = 4; // Center (isolated)
+                    }
+                } else {
+                    next_zone = (rel_y < 0.5 ? 0 : 2) + (rel_x < 0.5 ? 0 : 1);
+                }
+            }
+        }
+
+        if (next_tile != _hoverTile || next_zone != _hoverZone) {
+            _hoverTile = next_tile;
+            _hoverZone = next_zone;
+            if (_hoverTile >= 0) {
+                static constexpr const char* kEdgeZoneNames[5] = { "North edge", "East edge", "South edge", "West edge", "Center (isolated)" };
+                static constexpr const char* kCornerZoneNames[4] = { "NW corner", "NE corner", "SW corner", "SE corner" };
+                const char* zone_name = (_terrainSet != nullptr && _terrainSet->matchType == vchar64::TerrainMatchType::kEdge4)
+                    ? kEdgeZoneNames[std::clamp(_hoverZone, 0, 4)]
+                    : kCornerZoneNames[std::clamp(_hoverZone, 0, 3)];
+                setToolTip(QStringLiteral("Tile #%1 — Left-click: toggle %2 | Right-click: clear")
+                        .arg(_hoverTile)
+                        .arg(QLatin1String(zone_name)));
             } else {
-                const int half_w = w / 2;
-                const int half_h = h / 2;
-                const std::array<QRect, 4> corner_rects { {
-                    QRect(cell_rect.left(), cell_rect.top(), half_w, half_h),
-                    QRect(cell_rect.left() + half_w, cell_rect.top(), w - half_w, half_h),
-                    QRect(cell_rect.left(), cell_rect.top() + half_h, half_w, h - half_h),
-                    QRect(cell_rect.left() + half_w, cell_rect.top() + half_h, w - half_w, h - half_h),
-                } };
-                for (size_t i = 0U; i < 4U; ++i) {
-                    const uint8_t tid = mask.sides[i];
-                    if (tid > 0U && static_cast<size_t>(tid) <= _terrainSet->terrains.size()) {
-                        QColor col_fill = _terrainSet->terrains[static_cast<size_t>(tid - 1U)].color;
-                        col_fill.setAlpha(155);
-                        painter.fillRect(corner_rects[i], col_fill);
-                    }
-                }
+                setToolTip(QString());
             }
+            update();
+        }
+    }
+
+    void leaveEvent(QEvent* event) override
+    {
+        Q_UNUSED(event)
+        if (_hoverTile != -1) {
+            _hoverTile = -1;
+            _hoverZone = -1;
+            update();
         }
     }
 
@@ -254,6 +357,8 @@ private:
     int _cellPx = 48;
     vchar64::TerrainSet* _terrainSet = nullptr;
     uint8_t _activeTerrainId = 1U;
+    int _hoverTile = -1;
+    int _hoverZone = -1;
 };
 
 TerrainEditorDialog::TerrainEditorDialog(const State& state, QWidget* parent)

@@ -132,7 +132,7 @@ private:
     QLineEdit* _nameEdit = nullptr;
     QCheckBox* _mcCheck = nullptr;
     QComboBox* _colorCombo = nullptr;
-    QSpinBox* _overlaySpin = nullptr;
+    QComboBox* _overlayCombo = nullptr;
     QPushButton* _penButtons[4] { nullptr, nullptr, nullptr, nullptr };
 
     QListWidget* _animList = nullptr;

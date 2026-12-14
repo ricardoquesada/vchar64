@@ -77,6 +77,8 @@ limitations under the License.
 #include <QMetaObject>
 #include <QMimeData>
 #include <QObject>
+#include <QPainter>
+#include <QPixmap>
 #include <QPlainTextEdit>
 #include <QPoint>
 #include <QProcess>
@@ -707,6 +709,8 @@ void MainWindow::onActiveStateChanged(State* state)
         syncEditModeAction(nullptr);
         syncCharsetMetadataControls(nullptr);
         syncTilesetMetadataControls(nullptr);
+        syncTerrainSelector(nullptr);
+        syncEntityTypeSelector(nullptr);
         setWindowFilePath(QString());
         updateMenus();
         updateWindowModifiedFlag();
@@ -1113,6 +1117,8 @@ void MainWindow::refresh()
     onCharacterModeChanged(state->characterMode());
     syncCharsetMetadataControls(state);
     syncTilesetMetadataControls(state);
+    syncTerrainSelector(state);
+    syncEntityTypeSelector(state);
     onMapSizeUpdated();
     syncMapTabs();
     updateMapActions();
@@ -2280,15 +2286,16 @@ void MainWindow::setupCharsetDock()
 
     auto* material_label = new QLabel(tr("Material:"), toolbar);
     toolbar->addWidget(material_label);
-    _spinBoxCharMaterial = new QSpinBox(toolbar);
-    _spinBoxCharMaterial->setRange(0, static_cast<int>(State::kMaxCharMaterial));
-    _spinBoxCharMaterial->setKeyboardTracking(false);
-    _spinBoxCharMaterial->setToolTip(tr("Character material / collision ID (0–15)"));
-    material_label->setBuddy(_spinBoxCharMaterial);
-    toolbar->addWidget(_spinBoxCharMaterial);
+    _comboBoxCharMaterial = new QComboBox(toolbar);
+    _comboBoxCharMaterial->setMinimumWidth(115);
+    _comboBoxCharMaterial->setMaximumWidth(160);
+    _comboBoxCharMaterial->setFocusPolicy(Qt::NoFocus);
+    _comboBoxCharMaterial->setToolTip(tr("Character material / collision ID (0–15) — toggle Material Vision (M) to visualize"));
+    material_label->setBuddy(_comboBoxCharMaterial);
+    toolbar->addWidget(_comboBoxCharMaterial);
     connect(
-        _spinBoxCharMaterial,
-        &QSpinBox::valueChanged,
+        _comboBoxCharMaterial,
+        qOverload<int>(&QComboBox::currentIndexChanged),
         this,
         &MainWindow::onCharMaterialSpinBoxChanged);
 
@@ -2365,25 +2372,48 @@ void MainWindow::setupTilesetDock()
 
 void MainWindow::syncCharsetMetadataControls(const State* state)
 {
-    if (_spinBoxCharMaterial == nullptr) {
+    if (_comboBoxCharMaterial == nullptr) {
         return;
     }
 
-    const QSignalBlocker blocker(_spinBoxCharMaterial);
+    const QSignalBlocker blocker(_comboBoxCharMaterial);
+    _comboBoxCharMaterial->clear();
     if (state == nullptr) {
-        _spinBoxCharMaterial->setValue(0);
-        _spinBoxCharMaterial->setEnabled(false);
+        _comboBoxCharMaterial->addItem(tr("0: (None)"), 0);
+        _comboBoxCharMaterial->setCurrentIndex(0);
+        _comboBoxCharMaterial->setEnabled(false);
         return;
     }
 
-    _spinBoxCharMaterial->setEnabled(true);
+    const vchar64::MaterialPalette& mat_palette = state->materialPalette();
+    for (int id = 0; id < vchar64::MaterialPalette::kMaterialCount; ++id) {
+        const QColor swatch_col = mat_palette.colorForId(id);
+        QPixmap swatch(12, 12);
+        if (swatch_col.alpha() == 0) {
+            swatch.fill(Qt::transparent);
+            QPainter p(&swatch);
+            p.setPen(QColor(130, 130, 130));
+            p.drawRect(0, 0, 11, 11);
+        } else {
+            swatch.fill(swatch_col);
+        }
+        const QString name = mat_palette.nameForId(id);
+        const QString label = name.isEmpty()
+            ? ((id == 0) ? tr("0: (Air)") : QStringLiteral("%1").arg(id))
+            : QStringLiteral("%1: %2").arg(id).arg(name);
+        _comboBoxCharMaterial->addItem(QIcon(swatch), label, id);
+    }
+
+    _comboBoxCharMaterial->setEnabled(true);
     const uint8_t mat_id = state->getCharMaterial(state->getCharIndex());
-    _spinBoxCharMaterial->setValue(static_cast<int>(mat_id));
-    const QString mat_name = state->materialPalette().nameForId(mat_id);
-    _spinBoxCharMaterial->setToolTip(
+    _comboBoxCharMaterial->setCurrentIndex(static_cast<int>(mat_id & 0x0FU));
+    const QString mat_name = mat_palette.nameForId(mat_id);
+    _comboBoxCharMaterial->setToolTip(
         mat_name.isEmpty()
-            ? tr("Character material / collision ID (0–15)")
-            : tr("Character material: %1 (%2)").arg(static_cast<int>(mat_id)).arg(mat_name));
+            ? tr("Character material / collision ID (0–15) — press M for Material Vision")
+            : tr("Character material: %1 (%2) — press M for Material Vision")
+                  .arg(static_cast<int>(mat_id))
+                  .arg(mat_name));
 }
 
 void MainWindow::syncTerrainSelector(const State* state)
@@ -2482,19 +2512,26 @@ void MainWindow::syncEntityTypeSelector(const State* state)
     }
 
     const std::vector<vchar64::EntityType>& types = state->entityTypes();
+    const uint8_t current_id = _ui->mapWidget->activeEntityTypeId();
     if (types.empty()) {
         const std::vector<vchar64::EntityType> defaults = vchar64::MakeDefaultEntityTypes();
-        for (const vchar64::EntityType& entry : defaults) {
+        int restore_idx = 0;
+        for (size_t i = 0U; i < defaults.size(); ++i) {
+            const vchar64::EntityType& entry = defaults[i];
             _comboBoxEntityType->addItem(
                 QStringLiteral("%1: %2").arg(static_cast<int>(entry.typeId)).arg(entry.name),
                 static_cast<int>(entry.typeId));
+            if (entry.typeId == current_id) {
+                restore_idx = static_cast<int>(i);
+            }
         }
         _comboBoxEntityType->setEnabled(true);
-        _ui->mapWidget->setActiveEntityTypeId(defaults.front().typeId);
+        _comboBoxEntityType->setCurrentIndex(restore_idx);
+        _ui->mapWidget->setActiveEntityTypeId(
+            static_cast<uint8_t>(_comboBoxEntityType->itemData(restore_idx).toInt()));
         return;
     }
 
-    const uint8_t current_id = _ui->mapWidget->activeEntityTypeId();
     int restore_idx = 0;
     for (size_t i = 0U; i < types.size(); ++i) {
         const vchar64::EntityType& entry = types[i];
@@ -3322,35 +3359,6 @@ void MainWindow::setupMapWorkspace()
     toolbar->addAction(_actionTerrainMode);
     toolbar->addAction(_actionEntityMode);
     toolbar->addAction(_actionTextMode);
-    toolbar->addSeparator();
-    toolbar->addAction(_actionRandomStamp);
-    _comboBoxTerrain = new QComboBox(toolbar);
-    _comboBoxTerrain->setMinimumWidth(110);
-    _comboBoxTerrain->setMaximumWidth(170);
-    _comboBoxTerrain->setFocusPolicy(Qt::NoFocus);
-    _comboBoxTerrain->setToolTip(tr("Active Terrain for Terrain Brush (A)"));
-    toolbar->addWidget(_comboBoxTerrain);
-    connect(_comboBoxTerrain, &QComboBox::currentIndexChanged, this, [this](int idx) {
-        if (idx < 0 || !_comboBoxTerrain->isEnabled()) {
-            return;
-        }
-        const int packed = _comboBoxTerrain->itemData(idx).toInt();
-        _ui->mapWidget->setActiveTerrain(packed >> 8, static_cast<uint8_t>(packed & 0xFF));
-    });
-
-    _comboBoxEntityType = new QComboBox(toolbar);
-    _comboBoxEntityType->setMinimumWidth(100);
-    _comboBoxEntityType->setMaximumWidth(150);
-    _comboBoxEntityType->setFocusPolicy(Qt::NoFocus);
-    _comboBoxEntityType->setToolTip(tr("Active 8-bit Entity Type for Entity Mode (N)"));
-    toolbar->addWidget(_comboBoxEntityType);
-    connect(_comboBoxEntityType, &QComboBox::currentIndexChanged, this, [this](int idx) {
-        if (idx < 0 || !_comboBoxEntityType->isEnabled()) {
-            return;
-        }
-        _ui->mapWidget->setActiveEntityTypeId(
-            static_cast<uint8_t>(_comboBoxEntityType->itemData(idx).toInt() & 0xFF));
-    });
     _ui->actionSelect_Mode->setChecked(true);
     connect(_ui->mapWidget, &MapWidget::modeChangeRequested, this, &MainWindow::setMapMode);
 
@@ -3363,6 +3371,92 @@ void MainWindow::setupMapWorkspace()
     CreateZoomButton(this, _ui->mapWidget, toolbar);
     connect(_ui->mapWidget, &MapWidget::zoomChanged, this, &MainWindow::updateZoomStatus);
     connect(_ui->mapWidget, &MapWidget::selectionSizeChanged, this, &MainWindow::onMapSelectionSizeChanged);
+
+    // Contextual tool options bar beneath the Map toolbar so Terrain, Entity, and Stamp
+    // controls stay directly visible without overflowing behind a '>>' toolbar chevron.
+    _mapToolOptionsStack = new QStackedWidget(_mapWorkspaceWidget);
+    _mapToolOptionsStack->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+
+    // Page 0: Paint / Rect / Fill stamp options
+    auto* paint_opts = new QWidget(_mapToolOptionsStack);
+    auto* paint_opts_layout = new QHBoxLayout(paint_opts);
+    paint_opts_layout->setContentsMargins(6, 2, 6, 2);
+    paint_opts_layout->setSpacing(6);
+    auto* random_btn = new QToolButton(paint_opts);
+    random_btn->setDefaultAction(_actionRandomStamp);
+    random_btn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    random_btn->setAutoRaise(true);
+    random_btn->setFocusPolicy(Qt::NoFocus);
+    paint_opts_layout->addWidget(random_btn);
+    paint_opts_layout->addWidget(
+        new QLabel(
+            tr("RMB+Drag: Capture multi-tile stamp  \u2022  Shift+Click: Line  \u2022  Ctrl+1..9: Stamp slots"),
+            paint_opts),
+        1);
+    _mapToolOptionsStack->addWidget(paint_opts);
+
+    // Page 1: Terrain / Autotile Brush options
+    auto* terrain_opts = new QWidget(_mapToolOptionsStack);
+    auto* terrain_opts_layout = new QHBoxLayout(terrain_opts);
+    terrain_opts_layout->setContentsMargins(6, 2, 6, 2);
+    terrain_opts_layout->setSpacing(6);
+    terrain_opts_layout->addWidget(new QLabel(tr("Terrain:"), terrain_opts));
+    _comboBoxTerrain = new QComboBox(terrain_opts);
+    _comboBoxTerrain->setMinimumWidth(160);
+    _comboBoxTerrain->setMaximumWidth(250);
+    _comboBoxTerrain->setFocusPolicy(Qt::NoFocus);
+    _comboBoxTerrain->setToolTip(tr("Active Terrain for Terrain Brush (A)"));
+    terrain_opts_layout->addWidget(_comboBoxTerrain);
+    connect(_comboBoxTerrain, &QComboBox::currentIndexChanged, this, [this](int idx) {
+        if (idx < 0 || !_comboBoxTerrain->isEnabled()) {
+            return;
+        }
+        const int packed = _comboBoxTerrain->itemData(idx).toInt();
+        _ui->mapWidget->setActiveTerrain(packed >> 8, static_cast<uint8_t>(packed & 0xFF));
+    });
+    auto* edit_terrain_btn = new QToolButton(terrain_opts);
+    edit_terrain_btn->setText(tr("Edit Terrain Sets..."));
+    edit_terrain_btn->setToolTip(tr("Define Edge 4-bit or Corner 4-bit autotile sets and tag tiles"));
+    edit_terrain_btn->setFocusPolicy(Qt::NoFocus);
+    terrain_opts_layout->addWidget(edit_terrain_btn);
+    connect(edit_terrain_btn, &QToolButton::clicked, this, &MainWindow::runTerrainEditorDialog);
+    terrain_opts_layout->addWidget(
+        new QLabel(tr("LMB: Paint autotile  \u2022  RMB: Erase"), terrain_opts),
+        1);
+    _mapToolOptionsStack->addWidget(terrain_opts);
+
+    // Page 2: Entity & Trigger Zone options
+    auto* entity_opts = new QWidget(_mapToolOptionsStack);
+    auto* entity_opts_layout = new QHBoxLayout(entity_opts);
+    entity_opts_layout->setContentsMargins(6, 2, 6, 2);
+    entity_opts_layout->setSpacing(6);
+    entity_opts_layout->addWidget(new QLabel(tr("Entity Type:"), entity_opts));
+    _comboBoxEntityType = new QComboBox(entity_opts);
+    _comboBoxEntityType->setMinimumWidth(140);
+    _comboBoxEntityType->setMaximumWidth(210);
+    _comboBoxEntityType->setFocusPolicy(Qt::NoFocus);
+    _comboBoxEntityType->setToolTip(tr("Active 8-bit Entity Type for Entity Mode (N)"));
+    entity_opts_layout->addWidget(_comboBoxEntityType);
+    connect(_comboBoxEntityType, &QComboBox::currentIndexChanged, this, [this](int idx) {
+        if (idx < 0 || !_comboBoxEntityType->isEnabled()) {
+            return;
+        }
+        _ui->mapWidget->setActiveEntityTypeId(
+            static_cast<uint8_t>(_comboBoxEntityType->itemData(idx).toInt() & 0xFF));
+    });
+    auto* edit_entity_btn = new QToolButton(entity_opts);
+    edit_entity_btn->setText(tr("Edit Entities && Sprites..."));
+    edit_entity_btn->setToolTip(tr("Configure Entity Types, preview sprites, placed entities, and trigger zones"));
+    edit_entity_btn->setFocusPolicy(Qt::NoFocus);
+    entity_opts_layout->addWidget(edit_entity_btn);
+    connect(edit_entity_btn, &QToolButton::clicked, this, &MainWindow::runEntityEditorDialog);
+    entity_opts_layout->addWidget(
+        new QLabel(tr("Click: Place  \u2022  Shift+Drag: Trigger Zone  \u2022  RMB: Delete"), entity_opts),
+        1);
+    _mapToolOptionsStack->addWidget(entity_opts);
+
+    _mapToolOptionsStack->setVisible(false);
+    workspace_layout->addWidget(_mapToolOptionsStack);
 
     _centralStack->addWidget(_welcomeWidget);
     _centralStack->addWidget(_mapWorkspaceWidget);
@@ -3863,9 +3957,6 @@ void MainWindow::commitPendingMetadataEdits()
     if (_spinBoxTileTag != nullptr && _spinBoxTileTag->hasFocus()) {
         _spinBoxTileTag->interpretText();
     }
-    if (_spinBoxCharMaterial != nullptr && _spinBoxCharMaterial->hasFocus()) {
-        _spinBoxCharMaterial->interpretText();
-    }
 }
 
 void MainWindow::setSessionFiles()
@@ -4326,6 +4417,25 @@ void MainWindow::updateZoomStatus()
     _labelZoom->setText(tr("Zoom: %1%").arg(qRound(view->zoomFactor() * 100.0)));
 }
 
+void MainWindow::syncMapToolOptionsBar(MapWidget::MapMode mode)
+{
+    if (_mapToolOptionsStack == nullptr) {
+        return;
+    }
+    if (mode == MapWidget::TERRAIN_MODE) {
+        _mapToolOptionsStack->setCurrentIndex(1);
+        _mapToolOptionsStack->setVisible(true);
+    } else if (mode == MapWidget::ENTITY_MODE) {
+        _mapToolOptionsStack->setCurrentIndex(2);
+        _mapToolOptionsStack->setVisible(true);
+    } else if (mode == MapWidget::PAINT_MODE || mode == MapWidget::RECT_MODE || mode == MapWidget::FILL_MODE) {
+        _mapToolOptionsStack->setCurrentIndex(0);
+        _mapToolOptionsStack->setVisible(true);
+    } else {
+        _mapToolOptionsStack->setVisible(false);
+    }
+}
+
 void MainWindow::setMapMode(MapWidget::MapMode mode)
 {
     _ui->actionSelect_Mode->setChecked(mode == MapWidget::SELECT_MODE);
@@ -4344,6 +4454,14 @@ void MainWindow::setMapMode(MapWidget::MapMode mode)
         _actionTextMode->setChecked(mode == MapWidget::TEXT_MODE);
     }
     _ui->mapWidget->setMode(mode);
+    syncMapToolOptionsBar(mode);
+    if (mode == MapWidget::TERRAIN_MODE) {
+        const State* const state = getState();
+        if (state != nullptr && !state->hasTerrainSets()) {
+            showMessageOnStatusBar(
+                tr("No Terrain Sets defined yet — click 'Edit Terrain Sets...' to set up autotiling."));
+        }
+    }
 }
 
 void MainWindow::closeEvent(QCloseEvent* event)

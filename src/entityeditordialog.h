@@ -27,6 +27,8 @@ limitations under the License.
 
 #include "core/entitylayer.h"
 
+class QComboBox;
+class QLabel;
 class QLineEdit;
 class QListWidget;
 class QPushButton;
@@ -62,8 +64,11 @@ private slots:
     void onZoneSelectionChanged(int row);
     void onRemoveZone();
     void onZoneFieldEdited();
+    void onTabChanged(int index);
 
 private:
+    [[nodiscard]] const vchar64::EntityType* findTypeById(uint8_t typeId) const noexcept;
+    [[nodiscard]] QString formatEntityListItem(const vchar64::MapEntity& entity) const;
     void refreshTypesList();
     void refreshEntitiesList();
     void refreshZonesList();
@@ -82,7 +87,7 @@ private:
     QSpinBox* _typeIdSpin = nullptr;
     QLineEdit* _typeNameEdit = nullptr;
     QPushButton* _typeColorBtn = nullptr;
-    QSpinBox* _typeSpriteSpin = nullptr;
+    QComboBox* _typeSpriteCombo = nullptr;
     QSpinBox* _typeParamCountSpin = nullptr;
     QLineEdit* _paramNameEdits[4] { nullptr, nullptr, nullptr, nullptr };
     QSpinBox* _paramDefaultSpins[4] { nullptr, nullptr, nullptr, nullptr };
@@ -92,6 +97,7 @@ private:
     QSpinBox* _entXSpin = nullptr;
     QSpinBox* _entYSpin = nullptr;
     QSpinBox* _entTypeSpin = nullptr;
+    QLabel* _entParamLabels[4] { nullptr, nullptr, nullptr, nullptr };
     QSpinBox* _entParamSpins[4] { nullptr, nullptr, nullptr, nullptr };
 
     // Trigger Zones tab controls

@@ -609,7 +609,7 @@ void ImportVICEDialog::onDeleteRipPreset()
 
 void ImportVICEDialog::buildAdvancedRipControls()
 {
-    QGroupBox* const adv_box = new QGroupBox(tr("Advanced Ripper (Byte Step, Picture Rip, Tile Scanner & Presets)"), this);
+    QGroupBox* const adv_box = new QGroupBox(tr("Advanced Ripper (Byte Step, Picture Rip, Tile Scanner && Presets)"), this);
     QGridLayout* const grid = new QGridLayout(adv_box);
 
     // Row 0: Step increment + Picture Rip Mode + Custom Color RAM

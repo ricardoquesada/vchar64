@@ -285,6 +285,7 @@ protected:
     void updateZoomStatus();
 
     /** @brief Switches the active map tool and synchronizes menu/toolbar check states. */
+    void syncMapToolOptionsBar(MapWidget::MapMode mode);
     void setMapMode(MapWidget::MapMode mode);
     void closeEvent(QCloseEvent* event) override;
     void changeEvent(QEvent* event) override;
@@ -485,6 +486,7 @@ private:
     QAction* _actionHardwareProfile = nullptr;
     QComboBox* _comboBoxTerrain = nullptr;
     QComboBox* _comboBoxEntityType = nullptr;
+    QStackedWidget* _mapToolOptionsStack = nullptr;
     QAction* _actionRenameMap = nullptr;
     QAction* _actionIncrementalFillMap = nullptr;
     QAction* _actionInsertMapRow = nullptr;
@@ -494,7 +496,7 @@ private:
     QSpinBox* _spinBoxMapX = nullptr;
     QSpinBox* _spinBoxMapY = nullptr;
     QSpinBox* _spinBoxTileIndex = nullptr; // Tileset dock toolbar; mirrors `State::getTileIndex()`.
-    QSpinBox* _spinBoxCharMaterial = nullptr; // Charset dock toolbar; edits `State::getCharMaterial()`.
+    QComboBox* _comboBoxCharMaterial = nullptr; // Charset dock toolbar; edits `State::getCharMaterial()`.
     QLineEdit* _lineEditTileName = nullptr; // Tileset dock inspector; edits `State::getTileName()`.
     QSpinBox* _spinBoxTileTag = nullptr; // Tileset dock inspector; edits `State::getTileTag()`.
     QWidget* _mapTabBarContainer = nullptr; // Holds `_mapTabBar`, overflow picker, and '+'; hidden when `getMapCount() <= 1`.

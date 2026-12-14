@@ -281,13 +281,11 @@ SpriteEditorDialog::SpriteEditorDialog(const State* state, QWidget* parent)
     _mcCheck = new QCheckBox(tr("Multicolor (12x21, 2bpp)"), prop_box);
     _colorCombo = new QComboBox(prop_box);
     PopulateC64ColorCombo(_colorCombo);
-    _overlaySpin = new QSpinBox(prop_box);
-    _overlaySpin->setRange(-1, static_cast<int>(vchar64::SpriteBank::kMaxSprites) - 1);
-    _overlaySpin->setSpecialValueText(tr("None"));
+    _overlayCombo = new QComboBox(prop_box);
     prop_form->addRow(tr("Name:"), _nameEdit);
     prop_form->addRow(QString(), _mcCheck);
     prop_form->addRow(tr("$D027+n Color:"), _colorCombo);
-    prop_form->addRow(tr("Overlay Sprite:"), _overlaySpin);
+    prop_form->addRow(tr("Overlay Sprite:"), _overlayCombo);
     right_col->addWidget(prop_box);
 
     QGroupBox* const anim_box = new QGroupBox(tr("Sprite Animations"), this);
@@ -359,7 +357,7 @@ SpriteEditorDialog::SpriteEditorDialog(const State* state, QWidget* parent)
     connect(_nameEdit, &QLineEdit::textEdited, this, &SpriteEditorDialog::onSpriteFieldEdited);
     connect(_mcCheck, &QCheckBox::toggled, this, &SpriteEditorDialog::onSpriteFieldEdited);
     connect(_colorCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &SpriteEditorDialog::onSpriteFieldEdited);
-    connect(_overlaySpin, qOverload<int>(&QSpinBox::valueChanged), this, &SpriteEditorDialog::onSpriteFieldEdited);
+    connect(_overlayCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &SpriteEditorDialog::onSpriteFieldEdited);
     connect(_canvas, &SpriteCanvasWidget::spriteModified, this, &SpriteEditorDialog::onSpriteCanvasModified);
 
     connect(flip_h_btn, &QPushButton::clicked, this, &SpriteEditorDialog::onFlipH);
@@ -374,6 +372,7 @@ SpriteEditorDialog::SpriteEditorDialog(const State* state, QWidget* parent)
     connect(add_anim_btn, &QPushButton::clicked, this, &SpriteEditorDialog::onAddAnim);
     connect(del_anim_btn, &QPushButton::clicked, this, &SpriteEditorDialog::onRemoveAnim);
     connect(_animNameEdit, &QLineEdit::textEdited, this, &SpriteEditorDialog::onAnimFieldEdited);
+    connect(_animFramesEdit, &QLineEdit::textEdited, this, &SpriteEditorDialog::onAnimFieldEdited);
     connect(_animFramesEdit, &QLineEdit::editingFinished, this, &SpriteEditorDialog::onAnimFieldEdited);
     connect(_animDurationSpin, qOverload<int>(&QSpinBox::valueChanged), this, &SpriteEditorDialog::onAnimFieldEdited);
     connect(_animPingPongCheck, &QCheckBox::toggled, this, &SpriteEditorDialog::onAnimFieldEdited);
@@ -427,18 +426,11 @@ void SpriteEditorDialog::onDuplicateSprite()
 void SpriteEditorDialog::onRemoveSprite()
 {
     const int row = _spriteList->currentRow();
-    if (row < 0 || static_cast<size_t>(row) >= _bank.sprites.size()) {
+    if (row < 0 || !_bank.removeSpriteAt(static_cast<size_t>(row))) {
         return;
     }
-    _bank.sprites.erase(_bank.sprites.begin() + static_cast<std::ptrdiff_t>(row));
-    for (vchar64::HardwareSprite& sp : _bank.sprites) {
-        if (sp.overlaySpriteIndex == row) {
-            sp.overlaySpriteIndex = -1;
-        } else if (sp.overlaySpriteIndex > row) {
-            --sp.overlaySpriteIndex;
-        }
-    }
     refreshSpriteList();
+    refreshAnimList();
 }
 
 void SpriteEditorDialog::onSpriteFieldEdited()
@@ -454,7 +446,7 @@ void SpriteEditorDialog::onSpriteFieldEdited()
     sp.name = _nameEdit->text().trimmed();
     sp.multicolor = _mcCheck->isChecked();
     sp.color = static_cast<uint8_t>(static_cast<unsigned int>(_colorCombo->currentIndex()) & 0x0FU);
-    const int overlay = _overlaySpin->value();
+    const int overlay = _overlayCombo->currentData().toInt();
     sp.overlaySpriteIndex = (overlay == row) ? int16_t { -1 } : static_cast<int16_t>(overlay);
 
     updatePenButtons();
@@ -733,21 +725,39 @@ void SpriteEditorDialog::syncSpriteEditors()
     _nameEdit->setEnabled(valid);
     _mcCheck->setEnabled(valid);
     _colorCombo->setEnabled(valid);
-    _overlaySpin->setEnabled(valid);
-    _overlaySpin->setMaximum(std::max(-1, static_cast<int>(_bank.sprites.size()) - 1));
+    _overlayCombo->setEnabled(valid);
+    _overlayCombo->clear();
+    _overlayCombo->addItem(tr("None"), -1);
 
     if (valid) {
         const vchar64::HardwareSprite& sp = _bank.sprites[static_cast<size_t>(row)];
+        int selected_overlay_idx = 0;
+        for (size_t i = 0U; i < _bank.sprites.size(); ++i) {
+            if (static_cast<int>(i) == row) {
+                continue;
+            }
+            const vchar64::HardwareSprite& cand = _bank.sprites[i];
+            const QIcon thumb(QPixmap::fromImage(
+                vchar64::RenderSpriteImage(_bank, static_cast<int>(i), false)
+                    .scaled(24, 21, Qt::KeepAspectRatio, Qt::FastTransformation)));
+            _overlayCombo->addItem(
+                thumb,
+                tr("#%1 %2").arg(static_cast<int>(i)).arg(cand.name.isEmpty() ? tr("<unnamed>") : cand.name),
+                static_cast<int>(i));
+            if (static_cast<int>(i) == static_cast<int>(sp.overlaySpriteIndex)) {
+                selected_overlay_idx = _overlayCombo->count() - 1;
+            }
+        }
         _nameEdit->setText(sp.name);
         _mcCheck->setChecked(sp.multicolor);
         _colorCombo->setCurrentIndex(static_cast<int>(sp.color & 0x0FU));
-        _overlaySpin->setValue(static_cast<int>(sp.overlaySpriteIndex));
+        _overlayCombo->setCurrentIndex(selected_overlay_idx);
         _canvas->setSpriteBank(&_bank, row);
     } else {
         _nameEdit->clear();
         _mcCheck->setChecked(false);
         _colorCombo->setCurrentIndex(1);
-        _overlaySpin->setValue(-1);
+        _overlayCombo->setCurrentIndex(0);
         _canvas->setSpriteBank(&_bank, -1);
     }
     _updatingUi = false;
