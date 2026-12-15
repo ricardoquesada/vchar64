@@ -20,12 +20,15 @@ limitations under the License.
 // screenshots when `VCHAR64_CAPTURE_SCREENSHOTS_DIR` is set in the environment.
 
 #include <array>
+#include <bit>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <vector>
 
 #include <QAction>
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
 #include <QFile>
@@ -36,6 +39,7 @@ limitations under the License.
 #include <QPalette>
 #include <QPixmap>
 #include <QPushButton>
+#include <QSpinBox>
 #include <QStandardPaths>
 #include <QStyleFactory>
 #include <QStyleHints>
@@ -53,7 +57,9 @@ limitations under the License.
 #include "core/spritebank.h"
 #include "core/terrainset.h"
 #include "entityeditordialog.h"
+#include "fontkerningdialog.h"
 #include "hardwareprofiledialog.h"
+#include "importfontdialog.h"
 #include "importvicedialog.h"
 #include "keymapeditordialog.h"
 #include "mainwindow.h"
@@ -66,6 +72,7 @@ limitations under the License.
 #include "stateexport.h"
 #include "stateimport.h"
 #include "terraineditordialog.h"
+#include "ui/activedocumentrelay.h"
 
 namespace {
 
@@ -455,6 +462,19 @@ void SaveScreenshotIfRequested(QWidget* widget, const QString& filename)
     QVERIFY2(ok, qPrintable(QStringLiteral("Failed to save screenshot: %1").arg(out_path)));
 }
 
+void SaveDemoExampleIfRequested(const State& state, const QString& filename)
+{
+    const QByteArray dir_env = qgetenv("VCHAR64_EXPORT_DEMO_EXAMPLES_DIR");
+    if (dir_env.isEmpty()) {
+        return;
+    }
+    const QDir out_dir(QString::fromUtf8(dir_env));
+    out_dir.mkpath(QStringLiteral("."));
+    const QString out_path = out_dir.filePath(filename);
+    const auto res = StateExport::saveVChar64(state, out_path);
+    QVERIFY2(res.isOk(), qPrintable(QStringLiteral("Failed to save demo example '%1': %2").arg(out_path, res.errorMessage())));
+}
+
 } // namespace
 
 class TestGuiWorkflows : public QObject {
@@ -468,6 +488,7 @@ private slots:
     void testTerrainsEndToEndAndRefreshSync();
     void testSpritesAndEntitiesEndToEnd();
     void testAnimationsKeyMapsProfilesAndViceDialog();
+    void testBundledDemoExamplesLoadCleanly();
     void testCaptureDocumentationScreenshots();
 };
 
@@ -696,10 +717,79 @@ void TestGuiWorkflows::testAnimationsKeyMapsProfilesAndViceDialog()
     QVERIFY2(found_sprite_summary, "ImportVICEDialog must update sprite preview summary on initial .vsf load");
 }
 
+void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
+{
+    const QString examples_dir = QStringLiteral(SOURCE_DIR "/examples");
+
+    // 1. Commando L1 Complete (Materials, Sprites, Entities, Trigger Zone, Flexi-Grid, Animations)
+    {
+        const QString p = examples_dir + QStringLiteral("/demo_commando_l1_complete.vchar64proj");
+        QVERIFY2(QFileInfo::exists(p), qPrintable(p));
+        State st;
+        const auto res = StateImport::loadVChar64(st, p);
+        QVERIFY2(res.isOk(), qPrintable(res.errorMessage()));
+        QVERIFY(st.hasSprites());
+        QCOMPARE(st.spriteBank().sprites.size(), size_t { 4U });
+        QCOMPARE(st.spriteBank().sprites[0].overlaySpriteIndex, int16_t { 1 });
+        QVERIFY(st.hasEntityData());
+        QCOMPARE(st.entityLayer().entities.size(), size_t { 4U });
+        QCOMPARE(st.entityLayer().zones.size(), size_t { 1U });
+        QVERIFY(st.hasAnimations());
+        QVERIFY(st.flexiGrid().enabled);
+        QCOMPARE(st.materialPalette().nameForId(6), QStringLiteral("Bridge"));
+    }
+
+    // 2. Dungeon Terrains (16-pattern Edge 4-bit Stone Wall + painted fortress)
+    {
+        const QString p = examples_dir + QStringLiteral("/demo_dungeon_terrains.vchar64proj");
+        QVERIFY2(QFileInfo::exists(p), qPrintable(p));
+        State st;
+        const auto res = StateImport::loadVChar64(st, p);
+        QVERIFY2(res.isOk(), qPrintable(res.errorMessage()));
+        QVERIFY(st.hasTerrainSets());
+        QCOMPARE(st.terrainSets()[0].tileMasks.size(), size_t { 16U });
+    }
+
+    // 3. TrueType Proportional Font + Optical Kerning
+    {
+        const QString p = examples_dir + QStringLiteral("/demo_ttf_proportional_font.vchar64proj");
+        QVERIFY2(QFileInfo::exists(p), qPrintable(p));
+        State st;
+        const auto res = StateImport::loadVChar64(st, p);
+        QVERIFY2(res.isOk(), qPrintable(res.errorMessage()));
+        QVERIFY(st.fontKerning().enabled);
+        QVERIFY(!st.fontKerning().glyphs.empty());
+    }
+
+    // 4. Atari 8-bit ANTIC Hardware Profile + Key Map
+    {
+        const QString p = examples_dir + QStringLiteral("/demo_atari_antic_profile.vchar64proj");
+        QVERIFY2(QFileInfo::exists(p), qPrintable(p));
+        State st;
+        const auto res = StateImport::loadVChar64(st, p);
+        QVERIFY2(res.isOk(), qPrintable(res.errorMessage()));
+        QCOMPARE(st.hardwarePlatform(), vchar64::HardwarePlatform::kAtari8BitAntic);
+        QCOMPARE(st.keyMapConfig().preset, vchar64::KeyMapPreset::kAtari8BitInternal);
+    }
+
+    // 5. VICE Snapshot Rip (Charset + Screen RAM + 4 Active Sprites + Overlay + Linked Entities)
+    {
+        const QString p = examples_dir + QStringLiteral("/demo_vice_snapshot_rip.vchar64proj");
+        QVERIFY2(QFileInfo::exists(p), qPrintable(p));
+        State st;
+        const auto res = StateImport::loadVChar64(st, p);
+        QVERIFY2(res.isOk(), qPrintable(res.errorMessage()));
+        QCOMPARE(st.spriteBank().sprites.size(), size_t { 4U });
+        QCOMPARE(st.spriteBank().sprites[0].overlaySpriteIndex, int16_t { 1 });
+        QCOMPARE(st.entityLayer().entities.size(), size_t { 3U });
+    }
+}
+
 void TestGuiWorkflows::testCaptureDocumentationScreenshots()
 {
-    if (qgetenv("VCHAR64_CAPTURE_SCREENSHOTS_DIR").isEmpty()) {
-        QSKIP("Set VCHAR64_CAPTURE_SCREENSHOTS_DIR to capture documentation screenshots.");
+    if (qgetenv("VCHAR64_CAPTURE_SCREENSHOTS_DIR").isEmpty()
+        && qgetenv("VCHAR64_EXPORT_DEMO_EXAMPLES_DIR").isEmpty()) {
+        QSKIP("Set VCHAR64_CAPTURE_SCREENSHOTS_DIR or VCHAR64_EXPORT_DEMO_EXAMPLES_DIR to capture docs assets.");
     }
 
     // Start from a pristine single-tab MainWindow so screenshots are clean.
@@ -779,18 +869,28 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
     });
     st->setAnimationSetDirect(anims);
 
-    // Enable Flexi-Grid room boundaries for the Entity/Sprites view later
+    // Enable Flexi-Grid room boundaries and export the complete Commando showcase example.
     State::FlexiGridConfig fg;
-    fg.enabled = false;
+    fg.enabled = true;
     fg.roomSize = QSize(10, 6);
     fg.showRoomIndices = true;
     st->setFlexiGridDirect(fg);
+    SaveDemoExampleIfRequested(*st, QStringLiteral("demo_commando_l1_complete.vchar64proj"));
 
-    win->adoptDocument(std::move(commando));
+    // Open the saved showcase project via MainWindow::openFile() so the tab displays its real filename.
+    QTemporaryDir demo_tmp;
+    QVERIFY(demo_tmp.isValid());
+    const QString commando_demo_path = demo_tmp.filePath(QStringLiteral("demo_commando_l1_complete.vchar64proj"));
+    QVERIFY(st->saveProject(commando_demo_path).isOk());
+    QVERIFY(win->openFile(commando_demo_path));
     QApplication::processEvents();
+    State* const open_commando = win->findChild<ActiveDocumentRelay*>()->activeState();
+    QVERIFY(open_commando != nullptr);
 
     MapWidget* const map_widget = win->findChild<MapWidget*>();
     QVERIFY(map_widget != nullptr);
+    fg.enabled = false;
+    open_commando->setFlexiGridDirect(fg);
     map_widget->enableDisplayEntities(false);
     map_widget->enableMaterialVision(false);
     map_widget->enableCrtPreview(false);
@@ -801,7 +901,7 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
     SaveScreenshotIfRequested(win, QStringLiteral("screenshot_workspace.png"));
 
     // Shot 2: Material Vision enabled across Map, Tileset, and Charset!
-    st->setCharIndex(3); // Material 1: Solid so Charset toolbar combobox displays "■ 1: Solid"
+    open_commando->setCharIndex(3); // Material 1: Solid so Charset toolbar combobox displays "■ 1: Solid"
     for (QAction* act : win->findChildren<QAction*>()) {
         if (act->text() == QStringLiteral("Material Vision")) {
             act->setChecked(true);
@@ -819,7 +919,7 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
 
     // Shot 3: Material Palette Dialog
     {
-        MaterialPaletteDialog mdlg(st->materialPalette(), win);
+        MaterialPaletteDialog mdlg(open_commando->materialPalette(), win);
         mdlg.show();
         QApplication::processEvents();
         SaveScreenshotIfRequested(&mdlg, QStringLiteral("screenshot_material_dialog.png"));
@@ -827,7 +927,7 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
 
     // Shot 4: Entities + Bound C64 Hardware Sprites + Flexi-Grid Rooms on Map
     fg.enabled = true;
-    st->setFlexiGridDirect(fg);
+    open_commando->setFlexiGridDirect(fg);
     map_widget->enableDisplayEntities(true);
     for (QAction* act : win->findChildren<QAction*>()) {
         if (act->text() == QStringLiteral("Entities")) {
@@ -840,7 +940,7 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
 
     // Shot 5: CRT / PAL Chroma Preview
     fg.enabled = false;
-    st->setFlexiGridDirect(fg);
+    open_commando->setFlexiGridDirect(fg);
     map_widget->enableDisplayEntities(false);
     for (QAction* act : win->findChildren<QAction*>()) {
         if (act->text() == QStringLiteral("Select")) {
@@ -855,7 +955,7 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
 
     // Shot 6: Hardware Sprite Editor Dialog
     {
-        SpriteEditorDialog sdlg(st, win);
+        SpriteEditorDialog sdlg(open_commando, win);
         sdlg.show();
         QApplication::processEvents();
         SaveScreenshotIfRequested(&sdlg, QStringLiteral("screenshot_sprite_editor.png"));
@@ -863,7 +963,7 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
 
     // Shot 7: Entity Editor Dialog (with live Preview Sprite dropdown!)
     {
-        EntityEditorDialog edlg(st, win);
+        EntityEditorDialog edlg(open_commando, win);
         edlg.show();
         QApplication::processEvents();
         SaveScreenshotIfRequested(&edlg, QStringLiteral("screenshot_entity_editor.png"));
@@ -871,7 +971,7 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
 
     // Shot 8: Animation Editor Dialog
     {
-        AnimationEditorDialog adlg(st, win);
+        AnimationEditorDialog adlg(open_commando, win);
         adlg.show();
         QApplication::processEvents();
         SaveScreenshotIfRequested(&adlg, QStringLiteral("screenshot_animation_editor.png"));
@@ -879,23 +979,32 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
 
     // Shot 9: Key Map Editor Dialog
     {
-        KeyMapEditorDialog kmdlg(st, win);
+        KeyMapEditorDialog kmdlg(open_commando, win);
         kmdlg.show();
         QApplication::processEvents();
         SaveScreenshotIfRequested(&kmdlg, QStringLiteral("screenshot_keymap_editor.png"));
     }
 
-    // Shot 10: Target Hardware Profile Dialog (select Atari 8-bit to showcase rich specs + palette!)
+    // Shot 10: Target Hardware Profile Dialog (Atari 8-bit ANTIC/GTIA based on existing Atari font)
     {
-        State atari_st;
-        atari_st.setHardwarePlatformDirect(vchar64::HardwarePlatform::kAtari8BitAntic);
-        HardwareProfileDialog hpdlg(&atari_st, win);
+        auto atari_st = std::make_unique<State>();
+        const QString atari_src = QStringLiteral(SOURCE_DIR "/examples/font_hero_atari_1x1.vchar64proj");
+        QVERIFY2(QFileInfo::exists(atari_src), qPrintable(atari_src));
+        QVERIFY(StateImport::loadVChar64(*atari_st, atari_src).isOk());
+        atari_st->setHardwarePlatformDirect(vchar64::HardwarePlatform::kAtari8BitAntic);
+        vchar64::KeyMapConfig atari_km;
+        atari_km.preset = vchar64::KeyMapPreset::kAtari8BitInternal;
+        atari_km.customTable = vchar64::BuildKeyMapPresetTable(atari_km.preset);
+        atari_st->setKeyMapConfigDirect(atari_km);
+        SaveDemoExampleIfRequested(*atari_st, QStringLiteral("demo_atari_antic_profile.vchar64proj"));
+
+        HardwareProfileDialog hpdlg(atari_st.get(), win);
         hpdlg.show();
         QApplication::processEvents();
         SaveScreenshotIfRequested(&hpdlg, QStringLiteral("screenshot_hardware_profile.png"));
     }
 
-    // Shot 11: Upgraded VICE Snapshot Ripper Dialog (loaded with a live C64 .vsf!)
+    // Shot 11: Upgraded VICE Snapshot Ripper Dialog (loaded with a live C64 .vsf + active sprites + entities!)
     {
         QTemporaryDir vsf_tmp;
         QVERIFY(vsf_tmp.isValid());
@@ -903,12 +1012,133 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
         QVERIFY(WriteDemoViceSnapshot(vsf_path));
         ImportVICEDialog vdlg(win);
         vdlg.setFilepath(vsf_path);
+        for (QCheckBox* cb : vdlg.findChildren<QCheckBox*>()) {
+            if (cb->text() == QStringLiteral("Entities")) {
+                cb->setChecked(true);
+                break;
+            }
+        }
         vdlg.show();
         QApplication::processEvents();
         SaveScreenshotIfRequested(&vdlg, QStringLiteral("screenshot_vice_ripper.png"));
+
+        // Save the full ripped project (including active VIC sprites + linked entities) as a demo example!
+        QFile vsf_file(vsf_path);
+        std::vector<uint8_t> ram(65536U, 0U);
+        std::array<uint8_t, 1024> cram { };
+        std::array<uint8_t, 64> vregs { };
+        uint16_t cs_addr = 0x2000U;
+        uint16_t sr_addr = 0x0400U;
+        QVERIFY(StateImport::parseVICESnapshot(vsf_file, ram.data(), &cs_addr, &sr_addr, cram.data(), vregs.data()).isOk());
+        ViceRipConfig rip_cfg;
+        rip_cfg.charsetOrBitmapAddress = cs_addr;
+        rip_cfg.screenRamAddress = sr_addr;
+        rip_cfg.colorRamAddress = -1;
+        rip_cfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_HIRES);
+        rip_cfg.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_CHAR);
+        rip_cfg.spriteMode = ViceSpriteRipMode::kActiveVicSprites;
+        rip_cfg.placeActiveSpritesAsEntities = true;
+        State ripped_state;
+        QVERIFY(StateImport::ripFromViceSnapshot(ripped_state, ram.data(), cram.data(), vregs.data(), rip_cfg).isOk());
+        SaveDemoExampleIfRequested(ripped_state, QStringLiteral("demo_vice_snapshot_rip.vchar64proj"));
     }
 
-    // Shot 12 & 13: Terrain Editor + Autotiled Dungeon Painted Live on Map!
+    // Shot 12 & 13: TrueType Font Import Dialog + Font Kerning Editor + exact imported TTF project!
+    {
+        ImportFontDialog fdlg(win);
+        const QString ttf_path = QStringLiteral("/System/Library/Fonts/Supplemental/Arial Bold.ttf");
+        if (QFileInfo::exists(ttf_path)) {
+            fdlg.setFontFilepath(ttf_path);
+        }
+        // Configure exact 2x2 Hi-Res Alphanumeric proportional font with Optical kerning.
+        QComboBox* const preset_combo = fdlg.findChild<QComboBox*>(QStringLiteral("comboPreset"));
+        QVERIFY(preset_combo != nullptr);
+        preset_combo->setCurrentIndex(1); // Alphanumeric
+        QSpinBox* const height_spin = fdlg.findChild<QSpinBox*>(QStringLiteral("spinTileHeight"));
+        QVERIFY(height_spin != nullptr);
+        height_spin->setValue(2);
+        fdlg.show();
+        QTest::qWait(120);
+        QApplication::processEvents();
+        SaveScreenshotIfRequested(&fdlg, QStringLiteral("screenshot_import_ttf.png"));
+
+        // Click Import directly so the saved .vchar64proj and FontKerningDialog match the dialog 100%!
+        QPushButton* const import_btn = fdlg.findChild<QPushButton*>(QStringLiteral("pushButtonImport"));
+        QVERIFY(import_btn != nullptr);
+        QVERIFY(import_btn->isEnabled());
+        import_btn->click();
+        QApplication::processEvents();
+
+        std::unique_ptr<State> ttf_state = fdlg.takeImportedState();
+        QVERIFY(ttf_state != nullptr);
+        SaveDemoExampleIfRequested(*ttf_state, QStringLiteral("demo_ttf_proportional_font.vchar64proj"));
+
+        FontKerningDialog kdlg(ttf_state.get(), win);
+        kdlg.show();
+        QApplication::processEvents();
+        SaveScreenshotIfRequested(&kdlg, QStringLiteral("screenshot_font_kerning.png"));
+    }
+
+    // Shot 14: Classic 2x2 Multicolor Font / Charset Editing (honoring VChar64's charset editor roots!)
+    {
+        MainWindow::deleteInstance();
+        MainWindow* const cs_win = MainWindow::getInstance();
+        cs_win->resize(1340, 860);
+        cs_win->show();
+        const QString chrome_path = QStringLiteral(SOURCE_DIR "/examples/font_subchrist_chrome_2x2.vchar64proj");
+        QVERIFY2(QFileInfo::exists(chrome_path), qPrintable(chrome_path));
+        QVERIFY(cs_win->openFile(chrome_path));
+        State* const cs_state = cs_win->findChild<ActiveDocumentRelay*>()->activeState();
+        QVERIFY(cs_state != nullptr);
+        cs_state->setTileIndex(1); // Iconic multicolor 'A' chrome glyph
+        for (QAction* act : cs_win->findChildren<QAction*>()) {
+            if (act->text() == QStringLiteral("Charset Design")) {
+                act->trigger();
+                break;
+            }
+        }
+        QApplication::processEvents();
+        SaveScreenshotIfRequested(cs_win, QStringLiteral("screenshot_charset_editing.png"));
+    }
+
+    // Shot 15: Classic 1x1 Extended Color Mode (ECM) Charset Editing (existing untouched example)
+    {
+        MainWindow::deleteInstance();
+        MainWindow* const ecm_win = MainWindow::getInstance();
+        ecm_win->resize(1340, 860);
+        ecm_win->show();
+        const QString ecm_path = QStringLiteral(SOURCE_DIR "/examples/game_hero_ecm.vchar64proj");
+        QVERIFY2(QFileInfo::exists(ecm_path), qPrintable(ecm_path));
+        QVERIFY(ecm_win->openFile(ecm_path));
+        State* const ecm_state = ecm_win->findChild<ActiveDocumentRelay*>()->activeState();
+        QVERIFY(ecm_state != nullptr);
+        // Select a richly detailed 8x8 ECM character glyph for the Tile Inspector preview.
+        int best_char = 1;
+        int best_score = -1;
+        for (int c = 1; c < 64; ++c) {
+            const uint8_t* const glyph = ecm_state->getCharAtIndex(c);
+            int set_bits = 0;
+            for (int r = 0; r < 8; ++r) {
+                set_bits += std::popcount(glyph[r]);
+            }
+            const int score = 64 - std::abs(set_bits - 32);
+            if (set_bits > 0 && score > best_score) {
+                best_score = score;
+                best_char = c;
+            }
+        }
+        ecm_state->setCharIndex(best_char);
+        for (QAction* act : ecm_win->findChildren<QAction*>()) {
+            if (act->text() == QStringLiteral("Charset Design")) {
+                act->trigger();
+                break;
+            }
+        }
+        QApplication::processEvents();
+        SaveScreenshotIfRequested(ecm_win, QStringLiteral("screenshot_charset_1x1_ecm.png"));
+    }
+
+    // Shot 16 & 17: Terrain Editor + Autotiled Dungeon Painted Live on Map!
     auto dungeon_doc = BuildDungeonTerrainDemoState();
     State* const dst = dungeon_doc.get();
 
@@ -944,20 +1174,36 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
         }
     }
 
-    win->adoptDocument(std::move(dungeon_doc));
+    SaveDemoExampleIfRequested(*dst, QStringLiteral("demo_dungeon_terrains.vchar64proj"));
+
+    const QString dungeon_demo_path = demo_tmp.filePath(QStringLiteral("demo_dungeon_terrains.vchar64proj"));
+    QVERIFY(dst->saveProject(dungeon_demo_path).isOk());
+
+    MainWindow::deleteInstance();
+    MainWindow* const terrain_win = MainWindow::getInstance();
+    terrain_win->resize(1340, 860);
+    terrain_win->show();
+    QVERIFY(terrain_win->openFile(dungeon_demo_path));
+    if (State* const terrain_open_state = terrain_win->findChild<ActiveDocumentRelay*>()->activeState()) {
+        terrain_open_state->setTileIndex(15); // 4-way stone wall brick junction in Tile Inspector
+    }
     QApplication::processEvents();
-    for (QAction* act : win->findChildren<QAction*>()) {
+    for (QAction* act : terrain_win->findChildren<QAction*>()) {
         if (act->text() == QStringLiteral("Terrain")) {
             act->trigger();
             break;
         }
     }
-    map_widget->setZoomFactor(2.5, std::nullopt);
+    MapWidget* const terrain_map_widget = terrain_win->findChild<MapWidget*>();
+    QVERIFY(terrain_map_widget != nullptr);
+    terrain_map_widget->setZoomFactor(2.5, std::nullopt);
     QApplication::processEvents();
-    SaveScreenshotIfRequested(win, QStringLiteral("screenshot_terrain_painted.png"));
+    SaveScreenshotIfRequested(terrain_win, QStringLiteral("screenshot_terrain_painted.png"));
 
     {
-        TerrainEditorDialog tdlg(*dst, win);
+        State* const terrain_state = terrain_win->findChild<ActiveDocumentRelay*>()->activeState();
+        QVERIFY(terrain_state != nullptr);
+        TerrainEditorDialog tdlg(*terrain_state, terrain_win);
         tdlg.show();
         QApplication::processEvents();
         SaveScreenshotIfRequested(&tdlg, QStringLiteral("screenshot_terrain_editor.png"));
