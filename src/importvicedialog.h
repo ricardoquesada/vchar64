@@ -44,6 +44,7 @@ class QCheckBox;
 class QComboBox;
 class QLabel;
 class QPushButton;
+class QScrollArea;
 class QSpinBox;
 class State;
 struct ViceRipConfig;
@@ -108,6 +109,7 @@ private:
     void buildAdvancedRipControls();
     [[nodiscard]] ViceRipConfig currentRipConfig() const;
     void rebuildPreviewFromConfig();
+    void refreshSpritePreview();
     void refreshPresetCombo();
 
     std::unique_ptr<Ui::ImportVICEDialog> ui;
@@ -134,6 +136,14 @@ private:
     QSpinBox* _tileWidthSpin = nullptr;
     QSpinBox* _tileHeightSpin = nullptr;
     QSpinBox* _tileCountSpin = nullptr;
+    QComboBox* _spriteModeCombo = nullptr;
+    QSpinBox* _spriteBankAddrSpin = nullptr;
+    QSpinBox* _spriteCountSpin = nullptr;
+    QCheckBox* _spriteMulticolorCheck = nullptr;
+    QCheckBox* _spriteEntitiesCheck = nullptr;
+    QScrollArea* _spritePreviewScroll = nullptr;
+    QLabel* _spritePreviewLabel = nullptr;
+    QLabel* _spriteSummaryLabel = nullptr;
     QComboBox* _presetCombo = nullptr;
     QPushButton* _loadPresetBtn = nullptr;
     QPushButton* _savePresetBtn = nullptr;

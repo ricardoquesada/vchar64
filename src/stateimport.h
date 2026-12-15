@@ -29,12 +29,15 @@ limitations under the License.
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 #include <QIODevice>
 #include <QSize>
 #include <QString>
 
+#include "core/entitylayer.h"
 #include "core/result.h"
+#include "core/spritebank.h"
 
 class State;
 
@@ -83,9 +86,17 @@ struct ArtStudioImageData {
     uint8_t backgroundColor = 0U;
 };
 
+/** @brief Strategy for ripping C64 hardware sprites from a VICE `.vsf` snapshot. */
+enum class ViceSpriteRipMode : uint8_t {
+    kNone = 0, /**< Do not import sprites from the snapshot. */
+    kActiveVicSprites = 1, /**< Rip enabled VIC-II sprites (`$D015`, `$D01C`, `$D025–$D02E`, Screen `+$03F8..$03FF`). */
+    kRamBank = 2, /**< Rip contiguous 64-byte aligned sprites from `spriteBankAddress`. */
+};
+
 /**
- * @brief Parameters for ripping charsets, screen maps, tile tables, or 40x25
- *        bitmaps from a parsed VICE 64 KiB snapshot dump at arbitrary byte offsets.
+ * @brief Parameters for ripping charsets, screen maps, tile tables, 40x25
+ *        bitmaps, hardware sprites, and sprite entities from a parsed VICE
+ *        64 KiB snapshot dump at arbitrary byte offsets.
  */
 struct ViceRipConfig {
     uint16_t charsetOrBitmapAddress = 0x2000U;
@@ -101,6 +112,11 @@ struct ViceRipConfig {
     QSize tileSize { 1, 1 };
     int tileCount = 64;
     QSize mapSize { 40, 25 };
+    ViceSpriteRipMode spriteMode = ViceSpriteRipMode::kNone;
+    uint16_t spriteBankAddress = 0x2000U;
+    int spriteCount = 16; /**< Number of 64-byte blocks to rip in `kRamBank` mode (`1..256`). */
+    bool spriteBankMulticolor = false; /**< Hi-Res (`false`) or Multicolor (`true`) for `kRamBank`. */
+    bool placeActiveSpritesAsEntities = false; /**< In `kActiveVicSprites`, place sprites on the map as linked entities. */
 };
 
 /**
@@ -227,6 +243,22 @@ public:
         const uint8_t* colorRam1024,
         const uint8_t* vicRegisters64,
         const ViceRipConfig& config);
+
+    /**
+     * @brief Extracts hardware sprites (and optional linked map entities for active VIC
+     *        sprites) from a parsed 64 KiB VICE snapshot dump and 64-byte VIC-II register file.
+     *
+     * In `kActiveVicSprites` mode, reads `$D015` (enable mask), `$D01C` (multicolor mask),
+     * `$D025`/`$D026` (shared multicolors), `$D027..$D02E` (per-sprite colors), Screen RAM
+     * `+$03F8..$03FF` sprite pointers inside the active 16 KiB VIC bank, and `$D000..$D010`
+     * coordinates to pair overlapping Hi-Res outlines with Multicolor bodies automatically.
+     */
+    [[nodiscard]] static vchar64::SpriteBank ripSpritesFromViceSnapshot(
+        const uint8_t* buffer64k,
+        const uint8_t* vicRegisters64,
+        const ViceRipConfig& config,
+        std::vector<vchar64::EntityType>* outEntityTypes = nullptr,
+        vchar64::MapEntityLayer* outEntityLayer = nullptr);
 
 #pragma pack(push, 1)
     /** @brief Packed 24-byte CharPad v4 file header (`"CTM\x04"`). */

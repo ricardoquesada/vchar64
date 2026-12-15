@@ -30,6 +30,7 @@ limitations under the License.
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QLabel>
 #include <QListWidget>
 #include <QMouseEvent>
 #include <QPalette>
@@ -93,75 +94,6 @@ void ApplyDarkFusionTheme()
     QApplication::setPalette(dark);
     qApp->setStyleSheet(QStringLiteral(
         "QMainWindow, QDockWidget, QDockWidget > QWidget, QDockWidget::title, QToolBar, QStatusBar, QStackedWidget, QStackedWidget > QWidget, QTabBar { background-color: #2a2b2f; color: #e8eaee; }"));
-}
-
-// Writes a minimal valid C64 VICE .vsf snapshot populated with the default C64
-// uppercase charset and a colorful demo screen banner for ImportVICEDialog tests.
-[[nodiscard]] bool WriteDemoViceSnapshot(const QString& path)
-{
-    QFile out(path);
-    if (!out.open(QIODevice::WriteOnly)) {
-        return false;
-    }
-
-    StateImport::VICESnapshotHeader hdr { };
-    std::memcpy(hdr.id, "VICE Snapshot File\032", 19);
-    hdr.major = 1U;
-    hdr.minor = 1U;
-    std::memcpy(hdr.machine, "C64", 3);
-    out.write(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
-
-    auto write_module = [&](const char* name, const void* payload, size_t payload_size) {
-        StateImport::VICESnapshotModule mod { };
-        std::strncpy(mod.moduleName, name, sizeof(mod.moduleName) - 1);
-        mod.major = 1U;
-        mod.minor = 1U;
-        mod.length = qToLittleEndian<quint32>(static_cast<quint32>(sizeof(mod) + payload_size));
-        out.write(reinterpret_cast<const char*>(&mod), sizeof(mod));
-        out.write(reinterpret_cast<const char*>(payload), static_cast<qint64>(payload_size));
-    };
-
-    auto c64mem = std::make_unique<StateImport::VICESnapshotC64Mem>();
-    std::memset(c64mem.get(), 0, sizeof(*c64mem));
-    // Copy built-in C64 uppercase charset at $2000.
-    QFile chargen(QStringLiteral(":/res/c64-chargen-uppercase.bin"));
-    if (chargen.open(QIODevice::ReadOnly)) {
-        const QByteArray bytes = chargen.read(2048);
-        std::memcpy(c64mem->ram + 0x2000, bytes.constData(), static_cast<size_t>(bytes.size()));
-    }
-    // Fill Screen RAM at $0400 with a decorative C64 border and title text.
-    std::memset(c64mem->ram + 0x0400, 0x20, 1000);
-    for (int x = 0; x < 40; ++x) {
-        c64mem->ram[0x0400 + x] = 0x43U;
-        c64mem->ram[0x0400 + 24 * 40 + x] = 0x43U;
-    }
-    const char* banner1 = "   **** VCHAR64 VICE SNAPSHOT ****   ";
-    const char* banner2 = "  ARBITRARY RAM OFFSET & TILE RIPPER ";
-    for (int i = 0; banner1[i] != '\0'; ++i) {
-        const uint8_t ch = static_cast<uint8_t>(banner1[i]);
-        c64mem->ram[0x0400 + 8 * 40 + 1 + i] = (ch >= 'A' && ch <= 'Z') ? static_cast<uint8_t>(ch - 64U) : ch;
-    }
-    for (int i = 0; banner2[i] != '\0'; ++i) {
-        const uint8_t ch = static_cast<uint8_t>(banner2[i]);
-        c64mem->ram[0x0400 + 11 * 40 + 1 + i] = (ch >= 'A' && ch <= 'Z') ? static_cast<uint8_t>(ch - 64U) : ch;
-    }
-    write_module("C64MEM", c64mem.get(), sizeof(*c64mem));
-
-    StateImport::VICESnapshotCIA2 cia2 { };
-    cia2.ora = 0x03U; // VIC bank 0 ($0000..$3FFF)
-    write_module("CIA2", &cia2, sizeof(cia2));
-
-    auto vic = std::make_unique<StateImport::VICESnapshotVICII>();
-    std::memset(vic.get(), 0, sizeof(*vic));
-    vic->registers[0x18] = 0x18U; // Screen = $0400, Charset = $2000
-    vic->registers[0x21] = 6U; // Blue background
-    vic->registers[0x22] = 14U;
-    vic->registers[0x23] = 1U;
-    for (size_t i = 0U; i < 1024U; ++i) {
-        vic->color_ram[i] = ((i / 40U) == 8U) ? 1U : (((i / 40U) == 11U) ? 7U : 14U);
-    }
-    write_module("VIC-II", vic.get(), sizeof(*vic));
-    return true;
 }
 
 void PaintSpriteRowsMc(
@@ -327,6 +259,99 @@ void PaintSpriteRowsHr(
         true,
     });
     return bank;
+}
+
+// Writes a minimal valid C64 VICE .vsf snapshot populated with the default C64
+// uppercase charset, demo screen banner, and 4 active hardware sprites for ImportVICEDialog tests.
+[[nodiscard]] bool WriteDemoViceSnapshot(const QString& path)
+{
+    QFile out(path);
+    if (!out.open(QIODevice::WriteOnly)) {
+        return false;
+    }
+
+    StateImport::VICESnapshotHeader hdr { };
+    std::memcpy(hdr.id, "VICE Snapshot File\032", 19);
+    hdr.major = 1U;
+    hdr.minor = 1U;
+    std::memcpy(hdr.machine, "C64", 3);
+    out.write(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
+
+    auto write_module = [&](const char* name, const void* payload, size_t payload_size) {
+        StateImport::VICESnapshotModule mod { };
+        std::strncpy(mod.moduleName, name, sizeof(mod.moduleName) - 1);
+        mod.major = 1U;
+        mod.minor = 1U;
+        mod.length = qToLittleEndian<quint32>(static_cast<quint32>(sizeof(mod) + payload_size));
+        out.write(reinterpret_cast<const char*>(&mod), sizeof(mod));
+        out.write(reinterpret_cast<const char*>(payload), static_cast<qint64>(payload_size));
+    };
+
+    auto c64mem = std::make_unique<StateImport::VICESnapshotC64Mem>();
+    std::memset(c64mem.get(), 0, sizeof(*c64mem));
+    // Copy built-in C64 uppercase charset at $2000.
+    QFile chargen(QStringLiteral(":/res/c64-chargen-uppercase.bin"));
+    if (chargen.open(QIODevice::ReadOnly)) {
+        const QByteArray bytes = chargen.read(2048);
+        std::memcpy(c64mem->ram + 0x2000, bytes.constData(), static_cast<size_t>(bytes.size()));
+    }
+    // Fill Screen RAM at $0400 with a decorative C64 border and title text.
+    std::memset(c64mem->ram + 0x0400, 0x20, 1000);
+    for (int x = 0; x < 40; ++x) {
+        c64mem->ram[0x0400 + x] = 0x43U;
+        c64mem->ram[0x0400 + 24 * 40 + x] = 0x43U;
+    }
+    const char* banner1 = "   **** VCHAR64 VICE SNAPSHOT ****   ";
+    const char* banner2 = "  CHARSET, MAP, TILE & SPRITE RIPPER ";
+    for (int i = 0; banner1[i] != '\0'; ++i) {
+        const uint8_t ch = static_cast<uint8_t>(banner1[i]);
+        c64mem->ram[0x0400 + 8 * 40 + 1 + i] = (ch >= 'A' && ch <= 'Z') ? static_cast<uint8_t>(ch - 64U) : ch;
+    }
+    for (int i = 0; banner2[i] != '\0'; ++i) {
+        const uint8_t ch = static_cast<uint8_t>(banner2[i]);
+        c64mem->ram[0x0400 + 11 * 40 + 1 + i] = (ch >= 'A' && ch <= 'Z') ? static_cast<uint8_t>(ch - 64U) : ch;
+    }
+
+    // Place 4 authentic 64-byte hardware sprites at $3000..$30FF and point $07F8..$07FB to them.
+    const vchar64::SpriteBank demo_sprites = BuildDemoSpriteBank();
+    for (size_t s = 0U; s < demo_sprites.sprites.size(); ++s) {
+        const std::array<uint8_t, 64> blk = demo_sprites.sprites[s].toAlignedBlock();
+        std::memcpy(c64mem->ram + 0x3000 + s * 64U, blk.data(), blk.size());
+        c64mem->ram[0x07F8 + s] = static_cast<uint8_t>(0xC0U + s); // $3000 / 64 = $C0
+    }
+    write_module("C64MEM", c64mem.get(), sizeof(*c64mem));
+
+    StateImport::VICESnapshotCIA2 cia2 { };
+    cia2.ora = 0x03U; // VIC bank 0 ($0000..$3FFF)
+    write_module("CIA2", &cia2, sizeof(cia2));
+
+    auto vic = std::make_unique<StateImport::VICESnapshotVICII>();
+    std::memset(vic.get(), 0, sizeof(*vic));
+    vic->registers[0x15] = 0x0FU; // Enable sprites 0..3
+    vic->registers[0x18] = 0x18U; // Screen = $0400, Charset = $2000
+    vic->registers[0x1C] = 0x05U; // Sprites 0 & 2 Multicolor, 1 & 3 Hi-Res
+    vic->registers[0x21] = 6U; // Blue background
+    vic->registers[0x22] = 14U;
+    vic->registers[0x23] = 1U;
+    vic->registers[0x25] = demo_sprites.multicolor0;
+    vic->registers[0x26] = demo_sprites.multicolor1;
+    // Place Hero Fill (0) & Hero Outline (1) at identical (X=120, Y=130) for automatic overlay pairing!
+    vic->registers[0x00] = 120U;
+    vic->registers[0x01] = 130U;
+    vic->registers[0x02] = 120U;
+    vic->registers[0x03] = 130U;
+    vic->registers[0x04] = 200U;
+    vic->registers[0x05] = 130U;
+    vic->registers[0x06] = 160U;
+    vic->registers[0x07] = 165U;
+    for (size_t s = 0U; s < demo_sprites.sprites.size(); ++s) {
+        vic->registers[0x27 + s] = demo_sprites.sprites[s].color;
+    }
+    for (size_t i = 0U; i < 1024U; ++i) {
+        vic->color_ram[i] = ((i / 40U) == 8U) ? 1U : (((i / 40U) == 11U) ? 7U : 14U);
+    }
+    write_module("VIC-II", vic.get(), sizeof(*vic));
+    return true;
 }
 
 // Builds a clean 1x1-tile C64 dungeon wall tileset where tiles 1..16 depict
@@ -650,9 +675,25 @@ void TestGuiWorkflows::testAnimationsKeyMapsProfilesAndViceDialog()
     QApplication::processEvents();
     QCOMPARE(hpdlg.selectedPlatform(), vchar64::HardwarePlatform::kC64VicII);
 
+    QTemporaryDir vsf_dir;
+    QVERIFY(vsf_dir.isValid());
+    const QString vsf_test_path = vsf_dir.filePath(QStringLiteral("test_sprites.vsf"));
+    QVERIFY(WriteDemoViceSnapshot(vsf_test_path));
     ImportVICEDialog vdlg(win);
+    vdlg.setFilepath(vsf_test_path);
     vdlg.show();
     QApplication::processEvents();
+    QVERIFY(vdlg.previewState() != nullptr);
+    QCOMPARE(vdlg.previewState()->spriteBank().sprites.size(), size_t { 4U });
+    QCOMPARE(vdlg.previewState()->spriteBank().sprites[0].overlaySpriteIndex, int16_t { 1 });
+    bool found_sprite_summary = false;
+    for (const QLabel* const lbl : vdlg.findChildren<QLabel*>()) {
+        if (lbl->text().contains(QStringLiteral("4 active VIC"))) {
+            found_sprite_summary = true;
+            break;
+        }
+    }
+    QVERIFY2(found_sprite_summary, "ImportVICEDialog must update sprite preview summary on initial .vsf load");
 }
 
 void TestGuiWorkflows::testCaptureDocumentationScreenshots()

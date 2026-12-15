@@ -325,6 +325,75 @@ void TestTier3Features::testViceSnapshotRipperModes()
     QCOMPARE(st3.charset()[0], uint8_t { 0x5AU });
     QCOMPARE(st3.getScreenColorFromMap(QPoint(0, 0)), 0x3A);
     QCOMPARE(st3.getColorFromMap(QPoint(0, 0)), 0x05);
+
+    // 4. Active VIC-II Sprite Ripping ($D015, $D01C, $D025-$D02E, Screen+$03F8..$03FF,
+    //    Hi-Res overlay auto-pairing on matching X/Y, and optional Map Entity placement).
+    vic_regs[0x15] = 0x07U; // Enable sprites 0, 1, 2
+    vic_regs[0x1C] = 0x01U; // Sprite 0 = Multicolor; sprites 1 & 2 = Hi-Res
+    vic_regs[0x25] = 0x0AU; // MC0 = light red
+    vic_regs[0x26] = 0x09U; // MC1 = brown
+    vic_regs[0x27] = 0x05U; // Sprite 0 = green
+    vic_regs[0x28] = 0x01U; // Sprite 1 = white (overlay for sprite 0)
+    vic_regs[0x29] = 0x07U; // Sprite 2 = yellow
+    // Sprite 0 & Sprite 1 share (X=104, Y=114) -> overlay pair! Sprite 2 at (X=280, Y=90) (X MSB bit 2 set).
+    vic_regs[0x00] = 104U;
+    vic_regs[0x01] = 114U;
+    vic_regs[0x02] = 104U;
+    vic_regs[0x03] = 114U;
+    vic_regs[0x04] = 24U; // 256 + 24 = 280
+    vic_regs[0x05] = 90U;
+    vic_regs[0x10] = 0x04U; // X MSB bit 2 for sprite 2
+    // VIC bank 1 ($4000..$7FFF, from scr_addr = $4000): pointers at $43F8..$43FA -> $4000 + ptr*64.
+    ram[scr_addr + 0x03F8U] = 0x80U; // $6000
+    ram[scr_addr + 0x03F9U] = 0x81U; // $6040
+    ram[scr_addr + 0x03FAU] = 0x82U; // $6080
+    ram[0x6000U + 0U] = 0xF0U;
+    ram[0x6040U + 1U] = 0x3CU;
+    ram[0x6080U + 2U] = 0x81U;
+
+    ViceRipConfig active_spr_cfg = pic_cfg;
+    active_spr_cfg.spriteMode = ViceSpriteRipMode::kActiveVicSprites;
+    active_spr_cfg.placeActiveSpritesAsEntities = true;
+
+    State st4;
+    const auto r4 = StateImport::ripFromViceSnapshot(st4, ram.data(), color_ram.data(), vic_regs.data(), active_spr_cfg);
+    QVERIFY2(r4.isOk(), qPrintable(r4.errorMessage()));
+    QCOMPARE(st4.spriteBank().multicolor0, uint8_t { 0x0AU });
+    QCOMPARE(st4.spriteBank().multicolor1, uint8_t { 0x09U });
+    QCOMPARE(st4.spriteBank().sprites.size(), size_t { 3U });
+    QVERIFY(st4.spriteBank().sprites[0].multicolor);
+    QVERIFY(!st4.spriteBank().sprites[1].multicolor);
+    QCOMPARE(st4.spriteBank().sprites[0].color, uint8_t { 0x05U });
+    QCOMPARE(st4.spriteBank().sprites[0].overlaySpriteIndex, int16_t { 1 });
+    QCOMPARE(st4.spriteBank().sprites[0].pixels[0], uint8_t { 0xF0U });
+    QCOMPARE(st4.spriteBank().sprites[1].pixels[1], uint8_t { 0x3CU });
+    QCOMPARE(st4.spriteBank().sprites[2].pixels[2], uint8_t { 0x81U });
+    // Overlay partner sprite 1 is skipped as a duplicate entity -> 2 placed entities (sprite 0 + sprite 2).
+    QCOMPARE(st4.entityTypes().size(), size_t { 2U });
+    QCOMPARE(st4.entityLayer().entities.size(), size_t { 2U });
+    QCOMPARE(st4.entityTypes()[0].spriteIndex, int16_t { 0 });
+    QCOMPARE(st4.entityTypes()[1].spriteIndex, int16_t { 2 });
+    QCOMPARE(st4.entityLayer().entities[0].x, uint16_t { 11U }); // (104 - 24 + 12) / 8 = 11
+    QCOMPARE(st4.entityLayer().entities[0].y, uint16_t { 9U }); // (114 - 50 + 10) / 8 = 9
+    QCOMPARE(st4.entityLayer().entities[1].x, uint16_t { 33U }); // (280 - 24 + 12) / 8 = 33
+    QCOMPARE(st4.entityLayer().entities[1].y, uint16_t { 6U }); // (90 - 50 + 10) / 8 = 6
+
+    // 5. Contiguous RAM Bank Sprite Ripping ($6000, 4 sprites, Multicolor).
+    ViceRipConfig bank_spr_cfg = odd_cfg;
+    bank_spr_cfg.spriteMode = ViceSpriteRipMode::kRamBank;
+    bank_spr_cfg.spriteBankAddress = 0x6000U;
+    bank_spr_cfg.spriteCount = 4;
+    bank_spr_cfg.spriteBankMulticolor = true;
+
+    State st5;
+    const auto r5 = StateImport::ripFromViceSnapshot(st5, ram.data(), color_ram.data(), vic_regs.data(), bank_spr_cfg);
+    QVERIFY2(r5.isOk(), qPrintable(r5.errorMessage()));
+    QCOMPARE(st5.spriteBank().sprites.size(), size_t { 4U });
+    QVERIFY(st5.spriteBank().sprites[0].multicolor);
+    QCOMPARE(st5.spriteBank().sprites[0].pixels[0], uint8_t { 0xF0U });
+    QCOMPARE(st5.spriteBank().sprites[1].pixels[1], uint8_t { 0x3CU });
+    QCOMPARE(st5.spriteBank().sprites[2].pixels[2], uint8_t { 0x81U });
+    QVERIFY(st5.entityLayer().entities.empty());
 }
 
 void TestTier3Features::testHardwareProfilesAndPalettes()

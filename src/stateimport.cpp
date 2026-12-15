@@ -1028,7 +1028,7 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
 struct ParsedExtendedExportOptionsChunk {
     uint16_t features_high_mask = 0U;
     uint16_t entities_address = 0x5C00U;
-    vchar64::AsmDialect asm_dialect = vchar64::AsmDialect::kDefault;
+    vchar64::AsmDialect asm_dialect = vchar64::AsmDialect::k64tass;
     vchar64::MapExportOrder map_export_order = vchar64::MapExportOrder::kRowMajor;
     bool rle_compress_map = false;
     bool bundle_single_file = false;
@@ -3661,8 +3661,26 @@ vchar64::Result<vchar64::ImportReport> StateImport::ripFromViceSnapshot(
         state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
         state.setKeyboardMappingDirect(State::KEYBOARD_MAPPING_C64);
 
+        std::vector<vchar64::EntityType> ripped_types;
+        vchar64::MapEntityLayer ripped_layer;
+        vchar64::SpriteBank ripped_sprites = ripSpritesFromViceSnapshot(
+            buffer_64k,
+            vic_registers_64,
+            config,
+            config.placeActiveSpritesAsEntities ? &ripped_types : nullptr,
+            config.placeActiveSpritesAsEntities ? &ripped_layer : nullptr);
+        state.setSpriteBankDirect(std::move(ripped_sprites));
+        if (config.placeActiveSpritesAsEntities && !ripped_types.empty()) {
+            state.setEntityDataDirect(
+                std::move(ripped_types),
+                std::vector<vchar64::MapEntityLayer> { std::move(ripped_layer) });
+        } else {
+            state.setEntityDataDirect({ }, { });
+        }
+
         vchar64::ImportReport report;
-        report.bytesRead = 8000 + 1000 + (is_mc ? 1000 : 0);
+        report.bytesRead = 8000 + 1000 + (is_mc ? 1000 : 0)
+            + static_cast<qint64>(state.spriteBank().sprites.size() * vchar64::HardwareSprite::kAlignedBytes);
         return vchar64::Result<vchar64::ImportReport>::ok(std::move(report));
     }
 
@@ -3744,7 +3762,182 @@ vchar64::Result<vchar64::ImportReport> StateImport::ripFromViceSnapshot(
     state.setForegroundColorModeDirect(fg_mode);
     state.setKeyboardMappingDirect(State::KEYBOARD_MAPPING_C64);
 
+    std::vector<vchar64::EntityType> ripped_types;
+    vchar64::MapEntityLayer ripped_layer;
+    vchar64::SpriteBank ripped_sprites = ripSpritesFromViceSnapshot(
+        buffer_64k,
+        vic_registers_64,
+        config,
+        config.placeActiveSpritesAsEntities ? &ripped_types : nullptr,
+        config.placeActiveSpritesAsEntities ? &ripped_layer : nullptr);
+    state.setSpriteBankDirect(std::move(ripped_sprites));
+    if (config.placeActiveSpritesAsEntities && !ripped_types.empty()) {
+        state.setEntityDataDirect(
+            std::move(ripped_types),
+            std::vector<vchar64::MapEntityLayer> { std::move(ripped_layer) });
+    } else {
+        state.setEntityDataDirect({ }, { });
+    }
+
     vchar64::ImportReport report;
-    report.bytesRead = static_cast<qint64>(charset.size() + map_cells_count);
+    report.bytesRead = static_cast<qint64>(
+        charset.size()
+        + map_cells_count
+        + state.spriteBank().sprites.size() * vchar64::HardwareSprite::kAlignedBytes);
     return vchar64::Result<vchar64::ImportReport>::ok(std::move(report));
+}
+
+vchar64::SpriteBank StateImport::ripSpritesFromViceSnapshot(
+    const uint8_t* buffer_64k,
+    const uint8_t* vic_registers_64,
+    const ViceRipConfig& config,
+    std::vector<vchar64::EntityType>* out_entity_types,
+    vchar64::MapEntityLayer* out_entity_layer)
+{
+    vchar64::SpriteBank bank;
+    if (out_entity_types != nullptr) {
+        out_entity_types->clear();
+    }
+    if (out_entity_layer != nullptr) {
+        out_entity_layer->entities.clear();
+        out_entity_layer->zones.clear();
+    }
+    if (buffer_64k == nullptr || vic_registers_64 == nullptr
+        || config.spriteMode == ViceSpriteRipMode::kNone) {
+        return bank;
+    }
+
+    bank.multicolor0 = static_cast<uint8_t>(vic_registers_64[0x25U] & 0x0FU);
+    bank.multicolor1 = static_cast<uint8_t>(vic_registers_64[0x26U] & 0x0FU);
+
+    if (config.spriteMode == ViceSpriteRipMode::kActiveVicSprites) {
+        const uint8_t enable_mask = vic_registers_64[0x15U];
+        const uint8_t mc_mask = vic_registers_64[0x1CU];
+        const uint8_t x_msb_mask = vic_registers_64[0x10U];
+        const uint32_t vic_bank_base = static_cast<uint32_t>(config.screenRamAddress) & 0xC000U;
+
+        struct ActiveVicSpriteMeta {
+            int hw_index = 0;
+            int x = 0;
+            int y = 0;
+            bool multicolor = false;
+        };
+        std::vector<ActiveVicSpriteMeta> metas;
+        metas.reserve(8U);
+
+        for (int hw = 0; hw < 8; ++hw) {
+            if ((enable_mask & static_cast<uint8_t>(1U << static_cast<unsigned int>(hw))) == 0U) {
+                continue;
+            }
+            const uint32_t ptr_addr = (static_cast<uint32_t>(config.screenRamAddress)
+                                          + 0x03F8U + static_cast<uint32_t>(hw))
+                & 0xFFFFU;
+            const uint8_t ptr = buffer_64k[ptr_addr];
+            const uint32_t sprite_addr = (vic_bank_base + static_cast<uint32_t>(ptr) * 64U) & 0xFFFFU;
+
+            vchar64::HardwareSprite sp;
+            for (size_t b = 0U; b < vchar64::HardwareSprite::kPixelBytes; ++b) {
+                sp.pixels[b] = buffer_64k[(sprite_addr + static_cast<uint32_t>(b)) & 0xFFFFU];
+            }
+            sp.multicolor = (mc_mask & static_cast<uint8_t>(1U << static_cast<unsigned int>(hw))) != 0U;
+            sp.color = static_cast<uint8_t>(vic_registers_64[0x27U + static_cast<size_t>(hw)] & 0x0FU);
+            sp.name = QStringLiteral("VIC Spr %1 ($%2)")
+                          .arg(hw)
+                          .arg(sprite_addr, 4, 16, QLatin1Char('0'));
+
+            const int spr_x = static_cast<int>(vic_registers_64[static_cast<size_t>(hw) * 2U])
+                | (((x_msb_mask >> static_cast<unsigned int>(hw)) & 0x01U) != 0U ? 256 : 0);
+            const int spr_y = static_cast<int>(vic_registers_64[static_cast<size_t>(hw) * 2U + 1U]);
+
+            bank.sprites.push_back(std::move(sp));
+            metas.push_back(ActiveVicSpriteMeta { hw, spr_x, spr_y, bank.sprites.back().multicolor });
+        }
+
+        // Pair overlapping Hi-Res outline sprites onto Multicolor fill sprites at identical (X, Y).
+        std::vector<bool> is_overlay_partner(bank.sprites.size(), false);
+        for (size_t a = 0U; a < bank.sprites.size(); ++a) {
+            if (!metas[a].multicolor || (metas[a].x == 0 && metas[a].y == 0)) {
+                continue;
+            }
+            for (size_t b = 0U; b < bank.sprites.size(); ++b) {
+                if (a == b || metas[b].multicolor || is_overlay_partner[b]) {
+                    continue;
+                }
+                if (metas[a].x == metas[b].x && metas[a].y == metas[b].y) {
+                    bank.sprites[a].overlaySpriteIndex = static_cast<int16_t>(b);
+                    is_overlay_partner[b] = true;
+                    break;
+                }
+            }
+        }
+
+        if (config.placeActiveSpritesAsEntities
+            && out_entity_types != nullptr
+            && out_entity_layer != nullptr) {
+            const int tile_px_w = (!config.pictureRipMode && config.useTileTable)
+                ? (std::clamp(config.tileSize.width(), 1, 4) * 8)
+                : 8;
+            const int tile_px_h = (!config.pictureRipMode && config.useTileTable)
+                ? (std::clamp(config.tileSize.height(), 1, 4) * 8)
+                : 8;
+            const int map_w = config.pictureRipMode
+                ? 40
+                : std::clamp(config.mapSize.width(), 1, State::kMaxMapDim);
+            const int map_h = config.pictureRipMode
+                ? 25
+                : std::clamp(config.mapSize.height(), 1, State::kMaxMapDim);
+
+            for (size_t idx = 0U; idx < bank.sprites.size(); ++idx) {
+                if (is_overlay_partner[idx]) {
+                    continue;
+                }
+                const ActiveVicSpriteMeta& meta = metas[idx];
+                vchar64::EntityType et;
+                et.typeId = static_cast<uint8_t>(out_entity_types->size());
+                et.name = QStringLiteral("VicSprite%1").arg(meta.hw_index);
+                et.color = vchar64::EntityType::defaultColor(et.typeId);
+                et.spriteIndex = static_cast<int16_t>(idx);
+                et.paramCount = 0U;
+                out_entity_types->push_back(et);
+
+                // Place visible sprites at their character/tile cell (C64 border origin: X=24, Y=50).
+                if (meta.x >= 12 && meta.x < 344 && meta.y >= 30 && meta.y < 250) {
+                    const int cell_x = std::clamp((meta.x - 24 + 12) / tile_px_w, 0, map_w - 1);
+                    const int cell_y = std::clamp((meta.y - 50 + 10) / tile_px_h, 0, map_h - 1);
+                    vchar64::MapEntity ent;
+                    ent.x = static_cast<uint16_t>(cell_x);
+                    ent.y = static_cast<uint16_t>(cell_y);
+                    ent.typeId = et.typeId;
+                    out_entity_layer->entities.push_back(ent);
+                }
+            }
+        }
+        return bank;
+    }
+
+    // ViceSpriteRipMode::kRamBank: rip N contiguous 64-byte aligned blocks from `spriteBankAddress`.
+    const int count = std::clamp(config.spriteCount, 1, static_cast<int>(vchar64::SpriteBank::kMaxSprites));
+    const uint8_t bg_color = static_cast<uint8_t>(vic_registers_64[0x21U] & 0x0FU);
+    uint8_t default_color = static_cast<uint8_t>(vic_registers_64[0x27U] & 0x0FU);
+    if (default_color == bg_color) {
+        default_color = (bg_color == 1U) ? 14U : 1U;
+    }
+
+    bank.sprites.reserve(static_cast<size_t>(count));
+    for (int i = 0; i < count; ++i) {
+        const uint32_t addr = (static_cast<uint32_t>(config.spriteBankAddress)
+                                  + static_cast<uint32_t>(i) * 64U)
+            & 0xFFFFU;
+        vchar64::HardwareSprite sp;
+        for (size_t b = 0U; b < vchar64::HardwareSprite::kPixelBytes; ++b) {
+            sp.pixels[b] = buffer_64k[(addr + static_cast<uint32_t>(b)) & 0xFFFFU];
+        }
+        sp.multicolor = config.spriteBankMulticolor;
+        sp.color = default_color;
+        sp.name = QStringLiteral("Spr %1 ($%2)")
+                      .arg(i)
+                      .arg(addr, 4, 16, QLatin1Char('0'));
+        bank.sprites.push_back(std::move(sp));
+    }
+    return bank;
 }

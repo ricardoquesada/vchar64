@@ -46,14 +46,20 @@ limitations under the License.
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPainter>
+#include <QPixmap>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSize>
 #include <QSpinBox>
 #include <QVBoxLayout>
 
+#include "core/entitylayer.h"
 #include "core/result.h"
+#include "core/spritebank.h"
 #include "mainwindow.h"
+#include "palette.h"
 #include "preferences.h"
 #include "state.h"
 #include "stateimport.h"
@@ -208,8 +214,29 @@ bool ImportVICEDialog::validateVICEFile(const QString& filepath)
         const QSignalBlocker pic_blocker(_pictureRipCheck);
         _pictureRipCheck->setChecked(is_bmm && !is_ecm);
     }
+    if (_spriteModeCombo != nullptr) {
+        const QSignalBlocker sm_blocker(_spriteModeCombo);
+        const QSignalBlocker sa_blocker(_spriteBankAddrSpin);
+        const uint8_t enable_mask = _vicRegisters[0x15U];
+        const uint32_t vic_bank_base = static_cast<uint32_t>(next_screen_ram) & 0xC000U;
+        if (enable_mask != 0U) {
+            _spriteModeCombo->setCurrentIndex(static_cast<int>(ViceSpriteRipMode::kActiveVicSprites));
+            for (int hw = 0; hw < 8; ++hw) {
+                if ((enable_mask & static_cast<uint8_t>(1U << static_cast<unsigned int>(hw))) != 0U) {
+                    const uint8_t ptr = _memoryRAM[(static_cast<uint32_t>(next_screen_ram) + 0x03F8U + static_cast<uint32_t>(hw)) & 0xFFFFU];
+                    const uint32_t first_addr = (vic_bank_base + static_cast<uint32_t>(ptr) * 64U) & 0xFFFFU;
+                    _spriteBankAddrSpin->setValue(static_cast<int>(first_addr));
+                    break;
+                }
+            }
+        } else {
+            _spriteModeCombo->setCurrentIndex(static_cast<int>(ViceSpriteRipMode::kNone));
+            _spriteBankAddrSpin->setValue(static_cast<int>((vic_bank_base + 0x2000U) & 0xFFFFU));
+        }
+    }
     _previewState->setCharacterModeDirect(detected_mode);
 
+    _validVICEFile = true;
     rebuildPreviewFromConfig();
     return true;
 }
@@ -261,10 +288,12 @@ void ImportVICEDialog::applyScreenRamAddress(int address)
 
 void ImportVICEDialog::resetPreviewOnError(const QString& message)
 {
+    _validVICEFile = false;
     _previewState = std::make_unique<State>();
     _previewState->setForegroundColorModeDirect(
         ForegroundModeForComboIndex(ui->comboBoxForegroundColor->currentIndex()));
     syncPreviewAtlas();
+    refreshSpritePreview();
     ui->widgetCharset->update();
     ui->widgetScreenRAM->update();
     if (_labelError != nullptr) {
@@ -302,6 +331,16 @@ void ImportVICEDialog::updateWidgets()
         _tileWidthSpin->setEnabled(tile_fields_ok);
         _tileHeightSpin->setEnabled(tile_fields_ok);
         _tileCountSpin->setEnabled(tile_fields_ok);
+        if (_spriteModeCombo != nullptr) {
+            const auto sprite_mode = static_cast<ViceSpriteRipMode>(_spriteModeCombo->currentData().toInt());
+            const bool is_ram_bank = adv_enabled && (sprite_mode == ViceSpriteRipMode::kRamBank);
+            const bool is_active_vic = adv_enabled && (sprite_mode == ViceSpriteRipMode::kActiveVicSprites);
+            _spriteModeCombo->setEnabled(adv_enabled);
+            _spriteBankAddrSpin->setEnabled(is_ram_bank);
+            _spriteCountSpin->setEnabled(is_ram_bank);
+            _spriteMulticolorCheck->setEnabled(is_ram_bank);
+            _spriteEntitiesCheck->setEnabled(is_active_vic);
+        }
         _presetCombo->setEnabled(adv_enabled);
         _loadPresetBtn->setEnabled(adv_enabled && _presetCombo->count() > 0);
         _savePresetBtn->setEnabled(adv_enabled);
@@ -458,6 +497,7 @@ void ImportVICEDialog::on_comboBoxForegroundColor_currentIndexChanged(int index)
     }
 
     syncPreviewAtlas();
+    refreshSpritePreview();
     ui->widgetCharset->update();
     ui->widgetScreenRAM->update();
 }
@@ -500,6 +540,9 @@ void ImportVICEDialog::onAddressStepChanged(int index)
     if (step > 0) {
         ui->spinBoxCharset->setSingleStep(step);
         ui->spinBoxScreenRAM->setSingleStep(step);
+        if (_spriteBankAddrSpin != nullptr) {
+            _spriteBankAddrSpin->setSingleStep(std::min(step, 256));
+        }
         if (step < 1024 && !_supportInvalidVICAddresses) {
             ui->checkBoxInvalidAddresses->setChecked(true);
         }
@@ -534,6 +577,11 @@ void ImportVICEDialog::onLoadRipPreset()
     const QSignalBlocker b10(_tileWidthSpin);
     const QSignalBlocker b11(_tileHeightSpin);
     const QSignalBlocker b12(_tileCountSpin);
+    const QSignalBlocker b13(_spriteModeCombo);
+    const QSignalBlocker b14(_spriteBankAddrSpin);
+    const QSignalBlocker b15(_spriteCountSpin);
+    const QSignalBlocker b16(_spriteMulticolorCheck);
+    const QSignalBlocker b17(_spriteEntitiesCheck);
 
     ui->checkBoxInvalidAddresses->setChecked(true);
     ui->spinBoxCharset->setValue(std::clamp(obj.value(QStringLiteral("charsetAddr")).toInt(0x2000), 0, 0xFFFF));
@@ -551,6 +599,11 @@ void ImportVICEDialog::onLoadRipPreset()
     _tileWidthSpin->setValue(std::clamp(obj.value(QStringLiteral("tileW")).toInt(2), 1, 4));
     _tileHeightSpin->setValue(std::clamp(obj.value(QStringLiteral("tileH")).toInt(2), 1, 4));
     _tileCountSpin->setValue(std::clamp(obj.value(QStringLiteral("tileCount")).toInt(64), 1, 256));
+    _spriteModeCombo->setCurrentIndex(std::clamp(obj.value(QStringLiteral("spriteMode")).toInt(0), 0, 2));
+    _spriteBankAddrSpin->setValue(std::clamp(obj.value(QStringLiteral("spriteBankAddr")).toInt(0x2000), 0, 0xFFFF));
+    _spriteCountSpin->setValue(std::clamp(obj.value(QStringLiteral("spriteCount")).toInt(16), 1, 256));
+    _spriteMulticolorCheck->setChecked(obj.value(QStringLiteral("spriteMulticolor")).toBool(false));
+    _spriteEntitiesCheck->setChecked(obj.value(QStringLiteral("spriteEntities")).toBool(false));
 
     updateWidgets();
     if (_validVICEFile) {
@@ -585,6 +638,11 @@ void ImportVICEDialog::onSaveRipPreset()
     obj.insert(QStringLiteral("tileW"), _tileWidthSpin->value());
     obj.insert(QStringLiteral("tileH"), _tileHeightSpin->value());
     obj.insert(QStringLiteral("tileCount"), _tileCountSpin->value());
+    obj.insert(QStringLiteral("spriteMode"), _spriteModeCombo->currentData().toInt());
+    obj.insert(QStringLiteral("spriteBankAddr"), _spriteBankAddrSpin->value());
+    obj.insert(QStringLiteral("spriteCount"), _spriteCountSpin->value());
+    obj.insert(QStringLiteral("spriteMulticolor"), _spriteMulticolorCheck->isChecked());
+    obj.insert(QStringLiteral("spriteEntities"), _spriteEntitiesCheck->isChecked());
 
     Preferences::getInstance().saveViceRipPreset(
         name,
@@ -609,10 +667,10 @@ void ImportVICEDialog::onDeleteRipPreset()
 
 void ImportVICEDialog::buildAdvancedRipControls()
 {
-    QGroupBox* const adv_box = new QGroupBox(tr("Advanced Ripper (Byte Step, Picture Rip, Tile Scanner && Presets)"), this);
+    // Row 0: Step increment + Picture Rip Mode + Custom Color RAM
+    QGroupBox* const adv_box = new QGroupBox(tr("Advanced Ripper (Byte Step, Picture Rip, Tiles, Sprites && Presets)"), this);
     QGridLayout* const grid = new QGridLayout(adv_box);
 
-    // Row 0: Step increment + Picture Rip Mode + Custom Color RAM
     grid->addWidget(new QLabel(tr("Addr Step:"), adv_box), 0, 0);
     _stepCombo = new QComboBox(adv_box);
     _stepCombo->addItem(tr("+2048 ($800)"), 2048);
@@ -659,16 +717,55 @@ void ImportVICEDialog::buildAdvancedRipControls()
     grid->addWidget(_tileHeightSpin, 1, 3);
     grid->addWidget(_tileCountSpin, 1, 4, 1, 2);
 
-    // Row 2: Saveable Rip Presets
-    grid->addWidget(new QLabel(tr("Preset:"), adv_box), 2, 0);
+    // Row 2: C64 Hardware Sprite Ripper (Active VIC-II 0-7 or RAM Bank)
+    grid->addWidget(new QLabel(tr("Sprites:"), adv_box), 2, 0);
+    _spriteModeCombo = new QComboBox(adv_box);
+    _spriteModeCombo->addItem(tr("Off"), static_cast<int>(ViceSpriteRipMode::kNone));
+    _spriteModeCombo->addItem(tr("Active VIC (0-7)"), static_cast<int>(ViceSpriteRipMode::kActiveVicSprites));
+    _spriteModeCombo->addItem(tr("RAM Bank @"), static_cast<int>(ViceSpriteRipMode::kRamBank));
+    _spriteBankAddrSpin = new QSpinBox(adv_box);
+    _spriteBankAddrSpin->setRange(0, 0xFFFF);
+    _spriteBankAddrSpin->setSingleStep(64);
+    _spriteBankAddrSpin->setDisplayIntegerBase(16);
+    _spriteBankAddrSpin->setPrefix(QStringLiteral("$"));
+    _spriteBankAddrSpin->setValue(0x2000);
+    _spriteCountSpin = new QSpinBox(adv_box);
+    _spriteCountSpin->setRange(1, 256);
+    _spriteCountSpin->setValue(16);
+    _spriteCountSpin->setPrefix(tr("N:"));
+    _spriteMulticolorCheck = new QCheckBox(tr("MC"), adv_box);
+    _spriteMulticolorCheck->setToolTip(tr("Decode RAM Bank sprites as 12x21 Multicolor using VIC $D025/$D026"));
+    _spriteEntitiesCheck = new QCheckBox(tr("Entities"), adv_box);
+    _spriteEntitiesCheck->setToolTip(tr("Place Active VIC sprites on the map as linked entities at their screen positions"));
+    grid->addWidget(_spriteModeCombo, 2, 1);
+    grid->addWidget(_spriteBankAddrSpin, 2, 2);
+    grid->addWidget(_spriteCountSpin, 2, 3);
+    grid->addWidget(_spriteMulticolorCheck, 2, 4);
+    grid->addWidget(_spriteEntitiesCheck, 2, 5);
+
+    // Row 3: Live Sprite Preview Filmstrip
+    _spriteSummaryLabel = new QLabel(tr("Sprites: Off"), adv_box);
+    _spritePreviewScroll = new QScrollArea(adv_box);
+    _spritePreviewScroll->setFixedHeight(62);
+    _spritePreviewScroll->setWidgetResizable(false);
+    _spritePreviewScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    _spritePreviewScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    _spritePreviewLabel = new QLabel(_spritePreviewScroll);
+    _spritePreviewLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    _spritePreviewScroll->setWidget(_spritePreviewLabel);
+    grid->addWidget(_spriteSummaryLabel, 3, 0, 1, 6);
+    grid->addWidget(_spritePreviewScroll, 4, 0, 1, 6);
+
+    // Row 5: Saveable Rip Presets
+    grid->addWidget(new QLabel(tr("Preset:"), adv_box), 5, 0);
     _presetCombo = new QComboBox(adv_box);
     _loadPresetBtn = new QPushButton(tr("Load"), adv_box);
     _savePresetBtn = new QPushButton(tr("Save..."), adv_box);
     _delPresetBtn = new QPushButton(tr("Delete"), adv_box);
-    grid->addWidget(_presetCombo, 2, 1, 1, 2);
-    grid->addWidget(_loadPresetBtn, 2, 3);
-    grid->addWidget(_savePresetBtn, 2, 4);
-    grid->addWidget(_delPresetBtn, 2, 5);
+    grid->addWidget(_presetCombo, 5, 1, 1, 2);
+    grid->addWidget(_loadPresetBtn, 5, 3);
+    grid->addWidget(_savePresetBtn, 5, 4);
+    grid->addWidget(_delPresetBtn, 5, 5);
 
     if (ui->verticalLayout->count() > 0) {
         ui->verticalLayout->insertWidget(ui->verticalLayout->count() - 1, adv_box);
@@ -685,6 +782,11 @@ void ImportVICEDialog::buildAdvancedRipControls()
     connect(_tileWidthSpin, qOverload<int>(&QSpinBox::valueChanged), this, &ImportVICEDialog::onAdvancedRipChanged);
     connect(_tileHeightSpin, qOverload<int>(&QSpinBox::valueChanged), this, &ImportVICEDialog::onAdvancedRipChanged);
     connect(_tileCountSpin, qOverload<int>(&QSpinBox::valueChanged), this, &ImportVICEDialog::onAdvancedRipChanged);
+    connect(_spriteModeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &ImportVICEDialog::onAdvancedRipChanged);
+    connect(_spriteBankAddrSpin, qOverload<int>(&QSpinBox::valueChanged), this, &ImportVICEDialog::onAdvancedRipChanged);
+    connect(_spriteCountSpin, qOverload<int>(&QSpinBox::valueChanged), this, &ImportVICEDialog::onAdvancedRipChanged);
+    connect(_spriteMulticolorCheck, &QCheckBox::toggled, this, &ImportVICEDialog::onAdvancedRipChanged);
+    connect(_spriteEntitiesCheck, &QCheckBox::toggled, this, &ImportVICEDialog::onAdvancedRipChanged);
     connect(_loadPresetBtn, &QPushButton::clicked, this, &ImportVICEDialog::onLoadRipPreset);
     connect(_savePresetBtn, &QPushButton::clicked, this, &ImportVICEDialog::onSaveRipPreset);
     connect(_delPresetBtn, &QPushButton::clicked, this, &ImportVICEDialog::onDeleteRipPreset);
@@ -706,6 +808,14 @@ ViceRipConfig ImportVICEDialog::currentRipConfig() const
         cfg.tileTableAddress = static_cast<uint16_t>(_tileTableAddrSpin->value());
         cfg.tileSize = QSize(_tileWidthSpin->value(), _tileHeightSpin->value());
         cfg.tileCount = _tileCountSpin->value();
+    }
+    if (_spriteModeCombo != nullptr) {
+        cfg.spriteMode = static_cast<ViceSpriteRipMode>(_spriteModeCombo->currentData().toInt());
+        cfg.spriteBankAddress = static_cast<uint16_t>(std::clamp(_spriteBankAddrSpin->value(), 0, 0xFFFF));
+        cfg.spriteCount = std::clamp(_spriteCountSpin->value(), 1, 256);
+        cfg.spriteBankMulticolor = _spriteMulticolorCheck->isChecked();
+        cfg.placeActiveSpritesAsEntities = (cfg.spriteMode == ViceSpriteRipMode::kActiveVicSprites)
+            && _spriteEntitiesCheck->isChecked();
     }
     const int mode_idx = ui->comboBoxCharMode->currentIndex();
     if (cfg.pictureRipMode) {
@@ -755,6 +865,22 @@ void ImportVICEDialog::rebuildPreviewFromConfig()
             _previewState->setForegroundColorModeDirect(static_cast<State::ForegroundColorMode>(cfg.foregroundColorMode));
             applyCharsetAddress(static_cast<int>(cfg.charsetOrBitmapAddress));
             applyScreenRamAddress(static_cast<int>(cfg.screenRamAddress));
+            std::vector<vchar64::EntityType> ripped_types;
+            vchar64::MapEntityLayer ripped_layer;
+            vchar64::SpriteBank ripped_sprites = StateImport::ripSpritesFromViceSnapshot(
+                _memoryRAM.data(),
+                _vicRegisters.data(),
+                cfg,
+                cfg.placeActiveSpritesAsEntities ? &ripped_types : nullptr,
+                cfg.placeActiveSpritesAsEntities ? &ripped_layer : nullptr);
+            _previewState->setSpriteBankDirect(std::move(ripped_sprites));
+            if (cfg.placeActiveSpritesAsEntities && !ripped_types.empty()) {
+                _previewState->setEntityDataDirect(
+                    std::move(ripped_types),
+                    std::vector<vchar64::MapEntityLayer> { std::move(ripped_layer) });
+            } else {
+                _previewState->setEntityDataDirect({ }, { });
+            }
         }
     } else {
         static_cast<void>(StateImport::ripFromViceSnapshot(
@@ -766,8 +892,97 @@ void ImportVICEDialog::rebuildPreviewFromConfig()
     }
 
     syncPreviewAtlas();
+    refreshSpritePreview();
     ui->widgetCharset->update();
     ui->widgetScreenRAM->update();
+}
+
+void ImportVICEDialog::refreshSpritePreview()
+{
+    if (_spritePreviewLabel == nullptr || _spriteSummaryLabel == nullptr || !_previewState) {
+        return;
+    }
+
+    const ViceRipConfig cfg = currentRipConfig();
+    if (!_validVICEFile || cfg.spriteMode == ViceSpriteRipMode::kNone) {
+        _spriteSummaryLabel->setText(tr("Sprites: Off (select Active VIC or RAM Bank to preview and import hardware sprites)"));
+        _spritePreviewLabel->setPixmap(QPixmap());
+        _spritePreviewLabel->setText(QString());
+        _spritePreviewLabel->resize(10, 44);
+        return;
+    }
+
+    const vchar64::SpriteBank& bank = _previewState->spriteBank();
+    if (bank.sprites.empty()) {
+        _spriteSummaryLabel->setText(
+            tr("Sprites: 0 enabled ($D015 = $%1) — switch to RAM Bank @ to browse memory")
+                .arg(static_cast<int>(_vicRegisters[0x15U]), 2, 16, QLatin1Char('0')));
+        _spritePreviewLabel->setPixmap(QPixmap());
+        _spritePreviewLabel->setText(QString());
+        _spritePreviewLabel->resize(10, 44);
+        return;
+    }
+
+    if (cfg.spriteMode == ViceSpriteRipMode::kActiveVicSprites) {
+        const size_t ent_count = _previewState->entityLayer().entities.size();
+        const QString ent_suffix = cfg.placeActiveSpritesAsEntities
+            ? tr(", %1 map entities").arg(ent_count)
+            : QString();
+        _spriteSummaryLabel->setText(
+            tr("Sprites: %1 active VIC ($D015=$%2, $D025=$%3, $D026=$%4%5)")
+                .arg(bank.sprites.size())
+                .arg(static_cast<int>(_vicRegisters[0x15U]), 2, 16, QLatin1Char('0'))
+                .arg(static_cast<int>(bank.multicolor0), 2, 16, QLatin1Char('0'))
+                .arg(static_cast<int>(bank.multicolor1), 2, 16, QLatin1Char('0'))
+                .arg(ent_suffix));
+    } else {
+        _spriteSummaryLabel->setText(
+            tr("Sprites: %1 RAM blocks @ $%2 (%3, $D025=$%4, $D026=$%5)")
+                .arg(bank.sprites.size())
+                .arg(static_cast<int>(cfg.spriteBankAddress), 4, 16, QLatin1Char('0'))
+                .arg(cfg.spriteBankMulticolor ? tr("Multicolor") : tr("Hi-Res"))
+                .arg(static_cast<int>(bank.multicolor0), 2, 16, QLatin1Char('0'))
+                .arg(static_cast<int>(bank.multicolor1), 2, 16, QLatin1Char('0')));
+    }
+
+    constexpr int kPreviewScale = 2;
+    constexpr int kCellW = vchar64::HardwareSprite::kWidthPx * kPreviewScale; // 48
+    constexpr int kCellH = vchar64::HardwareSprite::kHeightPx * kPreviewScale; // 42
+    constexpr int kPad = 4;
+    const size_t shown = std::min<size_t>(bank.sprites.size(), 32U);
+    const int strip_w = static_cast<int>(shown) * (kCellW + kPad) + kPad;
+    const int strip_h = kCellH + kPad * 2;
+
+    QPixmap strip(strip_w, strip_h);
+    const QColor bg_color = Palette::getColor(static_cast<int>(_vicRegisters[0x21U] & 0x0FU));
+    strip.fill(bg_color);
+
+    QPainter painter(&strip);
+    QFont badge_font = painter.font();
+    badge_font.setPixelSize(9);
+    badge_font.setBold(true);
+    painter.setFont(badge_font);
+
+    for (size_t i = 0U; i < shown; ++i) {
+        const int x = kPad + static_cast<int>(i) * (kCellW + kPad);
+        const int y = kPad;
+        const QImage sprite_img = vchar64::RenderSpriteImage(bank, static_cast<int>(i), true);
+        painter.drawImage(QRect(x, y, kCellW, kCellH), sprite_img);
+        painter.setPen(QColor(160, 175, 195, 160));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRect(QRect(x, y, kCellW - 1, kCellH - 1));
+
+        // Crisp small index badge in the top-left corner of each preview slot.
+        const QString idx_str = QString::number(static_cast<int>(i));
+        const QRect badge_rect(x + 1, y + 1, 16, 11);
+        painter.fillRect(badge_rect, QColor(0, 0, 0, 170));
+        painter.setPen(QColor(235, 240, 250));
+        painter.drawText(badge_rect, Qt::AlignCenter, idx_str);
+    }
+    painter.end();
+
+    _spritePreviewLabel->setPixmap(strip);
+    _spritePreviewLabel->resize(strip.size());
 }
 
 void ImportVICEDialog::refreshPresetCombo()
