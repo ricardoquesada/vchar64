@@ -1,6 +1,6 @@
 ---
 icon: material/export-variant
-description: Export C64 assets to RAW, PRG, 5 6502 assembler dialects, ISO C17, JSON, Koala, Art Studio, CTM9, and 64-byte sprites — via the GUI, External Commands (F5), or headless vchar64-cli.
+description: Export C64 assets to RAW, PRG, 5 6502 assembler dialects, ISO C17, PNG, and 64-byte sprites — via the GUI, External Commands (F5), or headless vchar64-cli.
 ---
 
 # Export, Assemblers & CLI
@@ -118,12 +118,8 @@ Check **Single-File Bundle** (for ASM or C) to write every enabled section into 
 
 ---
 
-## Native C64 and Interchange Formats (`File -> Export Native / Data`)
+## PNG Image Export (`File -> Export As Image...`)
 
-- **JSON (`.json`)**: Structured project dump (metadata, palettes, charsets, tiles, maps, materials, entities, animations, sprites) for custom Python, Node, or Rust scripts.
-- **Koala Painter (`.koa`)**: Standard `10,003`-byte C64 multicolor bitmap PRG (default `$6000`).
-- **OCP Art Studio Hi-Res (`.art`)** (`9,009` bytes) and **Advanced Art Studio Multicolor (`.ocp`)** (`10,018` bytes).
-- **CharPad Pro CTM v9 (`.ctm`)**: Lossless export back to CharPad Pro v9 format.
 - **PNG Images (`File -> Export As Image...`)**: Raster renders of your Map or Tileset with optional grid lines.
 
 ---
@@ -170,7 +166,7 @@ vchar64-cli <info|export> <project> [options]
 | :--- | :--- | :--- |
 | `info <project>` | `--json` | Prints project summary (hardware profile, mode, char/tile/sprite/animation/map counts) as text or JSON. |
 | `export <project>` | `-o`, `--out <path>` | Output base filename or destination directory (required for `export`). |
-| `-f`, `--format` | `raw`, `prg`, `asm`, `c`, `json`, `koa`, `art`, `ocp`, `ctm9`, `sprites-raw`, `sprites-prg`, `sprites-asm`, `sprites-c` | Target export format. |
+| `-f`, `--format` | `raw`, `prg`, `asm`, `c`, `sprites-raw`, `sprites-prg`, `sprites-asm`, `sprites-c` | Target export format. |
 | `--dialect` | `64tass`, `kickasm`, `ca65`, `acme`, `dasm` | 6502 assembler syntax for `asm` and `sprites-asm` (default: `64tass`). |
 | `--addr` | `$2000` or `0x2000` | Load address for `prg` and `sprites-prg`. |
 | `--sections` | `all` or comma list: `charset`, `map`, `colors`, `char-colors`, `tiles`, `screen-colors`, `materials`, `tile-tags`, `kerning`, `entities` | Sections to emit. |

@@ -63,8 +63,8 @@ Classic `1×1` (`8×8`) Extended Color Mode (`ECM`) charset editing in [`example
 | **Hi-Res** | `256` | `2` (`$D021` bg + fg) | High-detail text, roguelikes, adventure UI, puzzle games, crisp monochrome art. |
 | **Multicolor** | `256` | `4` when `$D800` bit 3 is `1` | Action games, platformers, shmups (`$D021`, `$D022`, `$D023`, `$D800 & 7`). Cells with color `0–7` automatically render as Hi-Res. |
 | **Extended Color (ECM)** | `64` | `2` (`$D021..$D024` + fg) | Multi-background menus, strategy boards, and games that need 4 distinct background colors with a compact 64-glyph font. |
-| **Bitmap Hi-Res** | up to `4,096` | `2` unique per cell | High-resolution title screens, map illustrations, and Art Studio `.art` graphics (`320×200`). |
-| **Bitmap Multicolor** | up to `4,096` | `4` unique per cell | Colorful title screens, loading pictures, and Koala `.koa` / Advanced Art Studio `.ocp` art (`160×200`). |
+| **Bitmap Hi-Res** | up to `4,096` | `2` unique per cell | High-resolution title screens and map illustrations (`320×200`). |
+| **Bitmap Multicolor** | up to `4,096` | `4` unique per cell | Colorful title screens, loading pictures, and Koala `.koa` art (`160×200`). |
 
 ### Foreground Color Modes
 

@@ -55,7 +55,20 @@ Open the editor in either of two ways:
     - **Right-click / drag** paints transparent (`0`).
     - Use **Flip H**, **Flip V**, **Shift** (wraparound), and **Clear** to adjust frames rapidly.
 
-### 3. Attach a Hi-Res Outline Overlay
+### 3. Import Sprites Directly from a VICE Snapshot (`.vsf`)
+
+Pull hardware sprites from any C64 or C128 VICE snapshot without leaving the Sprite Editor:
+
+1. Click **`Import VICE (.vsf)...`** beneath the **Add** / **Dup** / **Delete** buttons.
+2. VChar64 opens the **Hardware Sprites** tab directly in sprites-only merge mode and reloads your last opened `.vsf` file automatically when it exists on disk.
+3. Choose **Active VIC (`0-7`)** or **RAM Bank @** (`1..256` sprites), check the exact frames you want (or click **Select Non-Empty**), and pick **Append** or **Replace**.
+4. Click **Import N Sprites** to update your live Sprite Editor bank.
+    - On an empty project with an unedited `"Sprite 0"` placeholder, importing replaces `"Sprite 0"` at slot `#0` and adopts `$D025` and `$D026`.
+    - On a populated or edited bank, **Append** adds frames after your existing sprites, keeps existing animations intact, and leaves **Update shared `$D025`/`$D026`** unchecked by default.
+    - **Replace** replaces all sprites, updates `$D025` and `$D026`, clears stale animations, and stops animation playback.
+5. Click **OK** in the Sprite Editor to commit the updated sprite bank to your project in one single Undo step. See [The VICE Snapshot Importer](import_and_ripper.md#the-vice-snapshot-importer-vsf) for full `.vsf` ripping details.
+
+### 4. Attach a Hi-Res Outline Overlay
 
 1. Draw your multicolor body in sprite `#0` (`Hero Fill`).
 2. Click **`Add`**, uncheck **Multicolor**, set its color to `Black` (`0`), and draw crisp `1px` borders in sprite `#1` (`Hero Outline`).
@@ -68,7 +81,7 @@ Open the editor in either of two ways:
 C64 Hardware Sprite Editor editing the Multicolor Hero, Hi-Res Outline overlay (`#1 Hero Outline`), and walk cycle in [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj).
 ///
 
-### 4. Create Sprite Animations
+### 5. Create Sprite Animations
 
 1. Under **Sprite Animations**, click **`Add Anim`** and name the cycle (for example, `Hero Walk`).
 2. Type comma-separated sprite indices in **Frames** (for example, `0, 2` or `0, 1, 2, 3`). Changes apply live as you type.

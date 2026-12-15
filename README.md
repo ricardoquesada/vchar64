@@ -46,8 +46,8 @@ I built VChar64 for my own C64 projects. You can send pull requests, report bugs
 
 ### Import, Export, and Headless CLI
 
-- **Import (drag-and-drop)**: Open `.vchar64proj` (`v1–v6`), CharPad `.ctm` (`v4`, `v5`, `v9`), Koala (`.koa`, `.kla`), and OCP Art Studio (`.art`, `.ocp`). Import images (including PETSCII), VICE `.vsf` snapshots, TrueType/OpenType fonts, and raw/PRG binaries.
-- **Export**: Write RAW (`.bin`), PRG (`.prg`), 6502 Assembly (64tass, KickAssembler, ca65, ACME, DASM), ISO C17 (`.c`), JSON (`.json`), Koala (`.koa`), Art Studio (`.art`/`.ocp`), CharPad CTM9 (`.ctm`), PNG, and 64-byte hardware sprites.
+- **Import (drag-and-drop)**: Open `.vchar64proj` (`v1–v6`), CharPad `.ctm` (`v4`, `v5`, `v9`), and Koala (`.koa`, `.kla`). Import images (including PETSCII), VICE `.vsf` snapshots, TrueType/OpenType fonts, and raw/PRG binaries.
+- **Export**: Write RAW (`.bin`), PRG (`.prg`), 6502 Assembly (64tass, KickAssembler, ca65, ACME, DASM), ISO C17 (`.c`), PNG, and 64-byte hardware sprites.
 - **Build automation**: Run row-major, column-major, room-sliced, RLE-compressed, or single-file bundled exports from the GUI, External Commands (`F5`), or headless `vchar64-cli`.
 
 ## Requirements
