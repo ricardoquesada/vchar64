@@ -118,25 +118,25 @@ Edit every Trigger Zone on the current map:
 - On maps `<= 255×255`, VChar64 writes compact 8-bit coordinates: `x, y, typeId, p0..pN` (only the `paramCount` active parameter bytes), ending with `$ff`. Zones write `x, y, w, h, tag`.
 - On wide maps (`width > 255` or `height > 255`), VChar64 upgrades coordinates to 16-bit little-endian `.word` values automatically for both entities and trigger zones.
 
-=== "6502 Assembly (KickAssembler)"
+=== "6502 Assembly (64tass)"
 
     ```asm
-    // Entity Type IDs
-    .const ENT_PLAYER = $00
-    .const ENT_ENEMY  = $01
-    .const ENT_ITEM   = $02
+    ; Entity Type IDs
+    ENT_PLAYER = $00
+    ENT_ENEMY = $01
+    ENT_ITEM = $02
 
-    entities:
-        .byte $15, $66, ENT_PLAYER, $00
-        .byte $0c, $63, ENT_ENEMY, $02, $01
-        .byte $1c, $63, ENT_ENEMY, $01, $00
-        .byte $16, $60, ENT_ITEM, $0a
-        .byte $ff	// end sentinel
-    .const ENTITIES_COUNT = 4
+    entities
+    .byte $15, $66, ENT_PLAYER, $00
+    .byte $0c, $63, ENT_ENEMY, $02, $01
+    .byte $1c, $63, ENT_ENEMY, $01, $00
+    .byte $16, $60, ENT_ITEM, $0a
+    .byte $ff	; end sentinel
+    ENTITIES_COUNT = 4
 
-    entities_zones:
-        .byte $0a, $5f, $16, $0a, $01	// Archway Ambush
-    .const ENTITIES_ZONES_COUNT = 1
+    entities_zones
+    .byte $0a, $5f, $16, $0a, $01	; Archway Ambush
+    ENTITIES_ZONES_COUNT = 1
     ```
 
 === "ISO C17 (cc65 / llvm-mos / oscar64)"

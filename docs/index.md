@@ -114,9 +114,9 @@ Inspect the main workspace, collision overlays, autotiling, entities, hardware s
 | :material-map-marker-radius: **8-Bit Entities, Zones & Rooms** | Define compact 8-bit Entity types (up to 4 byte parameters), draw Trigger Zones (++shift++ + drag), overlay Flexi-Grid rooms, and export sorted tables. |
 | :material-space-invaders: **C64 Hardware Sprite Editor** | Draw `24×21` Hi-Res and `12×21` Multicolor 64-byte aligned sprites with `$D025`/`$D026` colors, Hi-Res overlays, and sprite animations. |
 | :material-play-box-multiple: **Tile & Charset Animations** | Build PAL `50 Hz` or NTSC `60 Hz` tile sequences and zero-extra-char charset pixel cycles with live playback (++p++). |
-| :material-memory: **Advanced VICE Snapshot Ripper** | Rip charsets, maps, `1×1..4×4` tile tables, custom Color RAM, and `40×25` bitmaps from `.vsf` snapshots with `+1..+2048` byte steps and presets. |
+| :material-memory: **Advanced VICE Snapshot Ripper** | Rip charsets, maps, `1×1..4×4` tile tables, custom Color RAM, `40×25` bitmaps, hardware sprites, and sprite entities from `.vsf` snapshots. |
 | :material-chip: **Hardware Profiles & Key Maps** | Switch between C64 VIC-II, Atari 8-bit ANTIC/GTIA, C16/Plus4 TED, C128 VDC, and ZX Spectrum, plus 7 Text Mode Key Map presets and `.kmp` files. |
-| :material-console: **Multi-Dialect Export & CLI** | Export to KickAssembler, ca65, ACME, 64tass, DASM, ISO C17, JSON, Koala, Art Studio, and CTM9 via GUI, External Commands (++f5++), or `vchar64-cli`. |
+| :material-console: **Multi-Dialect Export & CLI** | Export to 64tass, KickAssembler, ca65, ACME, DASM, ISO C17, JSON, Koala, Art Studio, and CTM9 via GUI, External Commands (++f5++), or `vchar64-cli`. |
 
 ---
 

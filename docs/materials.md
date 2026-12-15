@@ -78,28 +78,30 @@ Material Vision (++m++) active across Map, Tileset, and Charset with `Material: 
 
 1. Open `File -> Export...` (++ctrl+e++).
 2. Check **Char Materials** (default PRG address `$5400`).
-3. Choose **ASM** (KickAssembler, ca65, ACME, 64tass, or DASM), **C**, **RAW**, or **PRG**.
+3. Choose **ASM** (`64tass`, `KickAssembler`, `ca65`, `ACME`, or `DASM`), **C**, **RAW**, or **PRG**.
 
 When any material has a name, VChar64 writes `MAT_<NAME>` constants above the 256-byte lookup table:
 
-=== "6502 Assembly (KickAssembler)"
+=== "6502 Assembly (64tass)"
 
     ```asm
-    .const MAT_SOLID    = $01
-    .const MAT_PLATFORM = $02
-    .const MAT_HAZARD   = $03
-    .const MAT_WATER    = $04
-    .const MAT_LADDER   = $05
+    ; Material IDs
+    MAT_SOLID = $01
+    MAT_PLATFORM = $02
+    MAT_HAZARD = $03
+    MAT_WATER = $04
+    MAT_LADDER = $05
 
-    materials:
-        .byte $00, $01, $00, $01, $04, $05, $01, $04
-        // ... 256 bytes total (1 byte per character code)
+    materials
+    .byte $00,$01,$00,$01,$04,$05,$01,$04	; 0
+    ; ... 256 bytes total (1 byte per character code)
+    MATERIALS_COUNT = 256
     ```
 
     Check collision at a screen cell in 6502 assembly:
 
     ```asm
-    // X holds the character screen code under the player
+    ; X holds the character screen code under the player
     lda materials,x
     cmp #MAT_SOLID
     beq hit_wall

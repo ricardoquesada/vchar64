@@ -91,7 +91,7 @@ C64 Hardware Sprite Editor (`Tools -> C64 Hardware Sprite Editor...`) editing a 
 
 ```bash
 vchar64-cli export level1.vchar64proj --format sprites-prg --addr '$2000' --out build/sprites.prg
-vchar64-cli export level1.vchar64proj --format sprites-asm --dialect kickasm --out build/sprites.asm
+vchar64-cli export level1.vchar64proj --format sprites-asm --out build/sprites.asm
 vchar64-cli export level1.vchar64proj --format sprites-c --out build/sprites.c
 ```
 

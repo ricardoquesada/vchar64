@@ -15,7 +15,7 @@ VChar64 opens and imports classic Commodore 64 formats, modern bitmap images, an
 | :--- | :--- | :--- | :--- |
 | **VChar64 Project** | `.vchar64proj` | `File -> Open` or Drag & Drop | Full lossless project storage (`v1–v6`) with all metadata chunks. |
 | **CharPad / CharPad Pro** | `.ctm` (`v4`, `v5`, `v9`) | `File -> Open` or Drag & Drop | Migrating existing CharPad projects while preserving Arbitrary tiles, materials (`CHARMATRS`), tags (`TILETAGS`), and names (`TILENAMES`). |
-| **VICE Snapshot Ripper** | `.vsf` (`C64` / `C128`) | `File -> Import -> VICE Snapshot...` or Drag & Drop | Studying or extracting charsets, `2×2`/`4×4` tile tables, and bitmaps from running C64 games in VICE. |
+| **VICE Snapshot Ripper** | `.vsf` (`C64` / `C128`) | `File -> Import -> VICE Snapshot...` or Drag & Drop | Extracting charsets, maps, `2×2`/`4×4` tile tables, bitmaps, hardware sprites, and active sprite entities from VICE. |
 | **Modern Images & PETSCII** | `.png`, `.bmp`, `.jpg`, `.gif` | `File -> Import Image...` | Converting hand-drawn pixel art, concept paintings, or photos into C64 Text, Bitmap, or PETSCII screens. |
 | **Koala Painter** | `.koa`, `.kla` | `File -> Import Koala...` or Drag & Drop | Editing or repurposing `10,002` / `10,003`-byte C64 multicolor bitmaps. |
 | **OCP Art Studio** | `.art`, `.ocp` | `File -> Import OCP Art Studio (.art / .ocp)...` | Editing Hi-Res (`.art`, `9,002`/`9,009 B`) and Advanced Multicolor (`.ocp`, `10,018 B`) pictures. |
@@ -37,18 +37,22 @@ Save a snapshot in VICE (`Snapshot -> Save snapshot image...`) and drop the `.vs
 ![VICE Snapshot Ripper Dialog](assets/screenshot_vice_ripper.png)
 
 /// caption
-Upgraded VICE Snapshot Ripper (`ImportVICEDialog`) with live Charset and Screen RAM previews and the Advanced Ripper panel.
+Upgraded VICE Snapshot Ripper (`ImportVICEDialog`) showing Charset, Screen RAM, and the live 4-sprite VIC-II preview filmstrip.
 ///
 
 ### Advanced Ripper Controls and Use Cases
 
-The bottom **Advanced Ripper** panel handles non-standard game memory layouts:
+The bottom **Advanced Ripper** panel extracts every asset type VChar64 supports:
 
 - **Addr Step (`+2048`, `+256`, `+64`, `+8`, `+1`)**: By default, spinboxes step by VIC-II boundaries (`$0800` / `$0400`). Switch to `+256`, `+64`, `+8`, or `+1` (with **Allow invalid VIC addresses** checked) to inspect unaligned fonts or packed buffers anywhere in `$0000–$FFFF`.
 - **Picture Rip Mode (`40×25 Bitmap`)**: Rip `320×200` Bitmap Hi-Res or `160×200` Bitmap Multicolor screens from an 8,000-byte bitmap, Screen RAM, and Color RAM.
 - **Custom Color RAM (`Color RAM @ $xxxx`)**: Some games store off-screen level color buffers in main RAM instead of `$D800`. Check **Color RAM @** and enter the RAM address (`$0000–$FFFF`) to read those color bytes.
 - **Tile Table Scanner (`Tile Table @ $xxxx`, `W:1..4`, `H:1..4`, `N:1..256`)**: Games like *Commando*, *Turrican*, and *Giana Sisters* build maps from `2×2` or `4×4` tile lookup tables in RAM. Enable **Tile Table @** and enter its address, dimensions, and count to decode an Arbitrary Tileset directly.
-- **Saveable Rip Presets (`Load` / `Save...` / `Delete`)**: Click **Save...** to store a game's exact rip addresses in preferences for one-click reuse later.
+- **Hardware Sprite Ripper (`Sprites:`)**: Import C64 hardware sprites into your project's Sprite Bank with a live 2× preview strip.
+    - **`Active VIC (0-7)`** *(auto-selected when `$D015 != 0`)*: Reads enabled sprites from `$D015`, `$D01C`, `$D025–$D02E`, and Screen RAM `+$03F8..$03FF`. Automatically links Hi-Res outlines to Multicolor sprites at matching `(X, Y)`.
+    - **`Entities` checkbox** *(with `Active VIC`)*: Creates linked Entity Types and places active sprites at their VIC-II screen coordinates on the map.
+    - **`RAM Bank @ $xxxx`** (`N:1..256`, `MC` toggle): Rips contiguous 64-byte hardware sprite blocks anywhere in C64 RAM. Uses `$D025` and `$D026` from the snapshot to extract full animation banks.
+- **Saveable Rip Presets (`Load` / `Save...` / `Delete`)**: Click **Save...** to store a game's addresses, tile table, and sprite rip settings in preferences for one-click reuse later.
 
 ---
 

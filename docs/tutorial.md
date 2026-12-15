@@ -122,7 +122,7 @@ Read [Entities & Trigger Zones](entities.md) and [Hardware Sprites](sprites.md) 
 1. Open `Map -> Edit Animations...` to add PAL (`50 Hz`) or NTSC (`60 Hz`) tile animations or charset pixel cycles.
 2. Press ++p++ to preview animations live on the map without changing your source tiles or charset.
 3. Press ++ctrl+e++ (`File -> Export...`) to export Charset, Map, Colors, Materials (`MAT_*`), Tile Tags, and Entities (`ENT_*`).
-4. Pick **RAW**, **PRG**, **6502 ASM** (`KickAssembler`, `ca65`, `ACME`, `64tass`, `DASM`), or **ISO C17**.
+4. Pick **RAW**, **PRG**, **6502 ASM** (`64tass`, `KickAssembler`, `ca65`, `ACME`, `DASM`), or **ISO C17**.
 5. Export 64-byte aligned sprites from the Sprite Editor, or automate builds with `vchar64-cli` and **External Commands** (++f5++).
 
 Read [Export, Assemblers & CLI](export_and_cli.md) to connect VChar64 to your Makefile or assembler build script.

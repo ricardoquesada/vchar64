@@ -43,11 +43,10 @@ Select your target assembler in the Export dialog or with `--dialect <name>`:
 
 | Dialect | CLI Name | Byte / Word Directives | Constants | Comments | Labels |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Default (Generic)** | `default` | `.byte` / `.word` | `NAME = $01` | `; ...` | `label:` |
+| **64tass** *(default)* | `64tass` | `.byte` / `.word` | `NAME = $01` | `; ...` | `label` |
 | **KickAssembler** | `kickasm` | `.byte` / `.word` | `.const NAME = $01` | `// ...` | `label:` |
 | **ca65 (`cc65`)** | `ca65` | `.byte` / `.word` | `NAME = $01` | `; ...` | `label:` |
 | **ACME** | `acme` | `!byte` / `!word` | `NAME = $01` | `; ...` | `label` |
-| **64tass** | `64tass` | `.byte` / `.word` | `NAME = $01` | `; ...` | `label` |
 | **DASM** | `dasm` | `    dc.b` / `    dc.w` | `NAME = $01` | `; ...` | `label:` |
 
 ---
@@ -72,44 +71,44 @@ Enable **RLE Compress Map** to shrink repetitive map and color planes using a Pa
 | `$01` – `$7F` (`1..127`) | **Literal run**: copy next `c` bytes verbatim | `c` literal bytes |
 | `$81` – `$FF` (`-127..-1`) | **Repeat run**: write next byte `256 - c` times (`3..127` copies) | `1` repeated byte |
 
-??? example "Tiny 6502 RLE Decoder (~35 bytes)"
+??? example "Tiny 6502 RLE Decoder (64tass, ~35 bytes)"
 
     ```asm
     ; Decompress RLE stream at (src_lo/hi) to (dst_lo/hi)
-    rle_decode:
+    rle_decode
         ldy #$00
-    @next_packet:
+    _next_packet
         lda (src_lo),y
-        beq @done               ; $00 = end of stream
-        bmi @repeat             ; bit 7 set = repeat run
+        beq _done               ; $00 = end of stream
+        bmi _repeat             ; bit 7 set = repeat run
 
         ; Literal run: copy A bytes (1..127)
         tax
-        jsr @inc_src
-    @lit_loop:
+        jsr _inc_src
+    _lit_loop
         lda (src_lo),y
         sta (dst_lo),y
-        jsr @inc_src
-        jsr @inc_dst
+        jsr _inc_src
+        jsr _inc_dst
         dex
-        bne @lit_loop
-        beq @next_packet
+        bne _lit_loop
+        beq _next_packet
 
-    @repeat:
+    _repeat
         eor #$ff                ; A = (256 - c) - 1, then +1
         clc
         adc #$01
         tax                     ; X = repeat count
-        jsr @inc_src
+        jsr _inc_src
         lda (src_lo),y          ; value to repeat
-        jsr @inc_src
-    @rep_loop:
+        jsr _inc_src
+    _rep_loop
         sta (dst_lo),y
-        jsr @inc_dst
+        jsr _inc_dst
         dex
-        bne @rep_loop
-        beq @next_packet
-    @done:
+        bne _rep_loop
+        beq _next_packet
+    _done
         rts
     ```
 
@@ -149,8 +148,8 @@ Use External Commands to assemble your game and launch VICE directly from inside
 4. Press ++f5++ (`Tools -> Run External Command`) to save, export, assemble, and launch your build. VChar64 shows command stdout and stderr inside the dialog.
 
 ```bash
-# Example External Command (KickAssembler + VICE):
-java -jar ~/tools/KickAss.jar %projectdir/main.asm && x64sc %projectdir/main.prg
+# Example External Command (64tass + VICE):
+64tass -C -o %projectdir/main.prg %projectdir/main.asm && x64sc %projectdir/main.prg
 ```
 
 ---
@@ -172,7 +171,7 @@ vchar64-cli <info|export> <project> [options]
 | `info <project>` | `--json` | Prints project summary (hardware profile, mode, char/tile/sprite/animation/map counts) as text or JSON. |
 | `export <project>` | `-o`, `--out <path>` | Output base filename or destination directory (required for `export`). |
 | `-f`, `--format` | `raw`, `prg`, `asm`, `c`, `json`, `koa`, `art`, `ocp`, `ctm9`, `sprites-raw`, `sprites-prg`, `sprites-asm`, `sprites-c` | Target export format. |
-| `--dialect` | `default`, `kickasm`, `ca65`, `acme`, `64tass`, `dasm` | 6502 assembler syntax for `asm` and `sprites-asm`. |
+| `--dialect` | `64tass`, `kickasm`, `ca65`, `acme`, `dasm` | 6502 assembler syntax for `asm` and `sprites-asm` (default: `64tass`). |
 | `--addr` | `$2000` or `0x2000` | Load address for `prg` and `sprites-prg`. |
 | `--sections` | `all` or comma list: `charset`, `map`, `colors`, `char-colors`, `tiles`, `screen-colors`, `materials`, `tile-tags`, `kerning`, `entities` | Sections to emit. |
 | `--map-order` | `row-major`, `column-major`, `room-sliced` | Map cell serialization order. |
@@ -193,7 +192,7 @@ VCHAR_CLI  := vchar64-cli
 $(BUILD_DIR)/level1.asm: $(ASSETS_DIR)/level1.vchar64proj
 	@mkdir -p $(BUILD_DIR)
 	$(VCHAR_CLI) export $< \
-		--format asm --dialect kickasm --bundle \
+		--format asm --dialect 64tass --bundle \
 		--map-order column-major --rle --entity-sort x \
 		--sections charset,tiles,map,colors,materials,entities \
 		--out $@
