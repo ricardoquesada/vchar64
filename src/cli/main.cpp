@@ -199,7 +199,7 @@ int main(int argc, char* argv[])
         QStringLiteral("path"));
     const QCommandLineOption opt_format(
         QStringList { QStringLiteral("f"), QStringLiteral("format") },
-        QStringLiteral("Export format: raw | prg | asm | c | json | koa | art | ocp | ctm9 | sprites-raw | sprites-prg | sprites-asm | sprites-c."),
+        QStringLiteral("Export format: raw | prg | asm | c | sprites-raw | sprites-prg | sprites-asm | sprites-c."),
         QStringLiteral("format"));
     const QCommandLineOption opt_addr(
         QStringLiteral("addr"),
@@ -373,46 +373,6 @@ int main(int argc, char* argv[])
         return raw_out;
     };
 
-    if (fmt == QLatin1StringView("json")) {
-        const vchar64::Result<qint64> res = StateExport::saveJson(state, resolve_out_file(QStringLiteral(".json")));
-        if (!res.isOk()) {
-            std::cerr << "Export failed: " << res.error().detail.toStdString() << "\n";
-            return 1;
-        }
-        return 0;
-    }
-    if (fmt == QLatin1StringView("koa") || fmt == QLatin1StringView("koala")) {
-        const vchar64::Result<qint64> res = StateExport::saveKoala(state, resolve_out_file(QStringLiteral(".koa")));
-        if (!res.isOk()) {
-            std::cerr << "Export failed: " << res.error().detail.toStdString() << "\n";
-            return 1;
-        }
-        return 0;
-    }
-    if (fmt == QLatin1StringView("art")) {
-        const vchar64::Result<qint64> res = StateExport::saveArtStudio(state, resolve_out_file(QStringLiteral(".art")), false);
-        if (!res.isOk()) {
-            std::cerr << "Export failed: " << res.error().detail.toStdString() << "\n";
-            return 1;
-        }
-        return 0;
-    }
-    if (fmt == QLatin1StringView("ocp")) {
-        const vchar64::Result<qint64> res = StateExport::saveArtStudio(state, resolve_out_file(QStringLiteral(".ocp")), true);
-        if (!res.isOk()) {
-            std::cerr << "Export failed: " << res.error().detail.toStdString() << "\n";
-            return 1;
-        }
-        return 0;
-    }
-    if (fmt == QLatin1StringView("ctm") || fmt == QLatin1StringView("ctm9")) {
-        const vchar64::Result<qint64> res = StateExport::saveCTM9(state, resolve_out_file(QStringLiteral(".ctm")));
-        if (!res.isOk()) {
-            std::cerr << "Export failed: " << res.error().detail.toStdString() << "\n";
-            return 1;
-        }
-        return 0;
-    }
     if (fmt == QLatin1StringView("sprites-raw")) {
         const vchar64::Result<qint64> res = StateExport::saveSpritesRaw(
             state.spriteBank(),

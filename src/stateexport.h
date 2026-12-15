@@ -300,28 +300,6 @@ public:
         vchar64::EntitySortOrder sortOrder,
         const QString& label);
 
-    /** @brief Atomically exports a structured JSON representation of the entire `state` for external build scripts. */
-    [[nodiscard]] static vchar64::Result<qint64> saveJson(
-        const State& state,
-        const QString& filename);
-
-    /** @brief Atomically exports the active 40x25 C64 screen as a 10,003-byte Koala Painter multicolor `.koa` PRG. */
-    [[nodiscard]] static vchar64::Result<qint64> saveKoala(
-        const State& state,
-        const QString& filename,
-        uint16_t loadAddress = 0x6000U);
-
-    /** @brief Atomically exports the active 40x25 C64 screen as OCP Art Studio Hi-Res `.art` (9,009 B) or Advanced `.ocp` (10,018 B). */
-    [[nodiscard]] static vchar64::Result<qint64> saveArtStudio(
-        const State& state,
-        const QString& filename,
-        bool multicolor);
-
-    /** @brief Atomically exports `state` as a CharPad Pro CTM v9 (`.ctm`) project file. */
-    [[nodiscard]] static vchar64::Result<qint64> saveCTM9(
-        const State& state,
-        const QString& filename);
-
     /** @brief Atomically exports `bank` as 64-byte-aligned RAW C64 hardware sprite data. */
     [[nodiscard]] static vchar64::Result<qint64> saveSpritesRaw(
         const vchar64::SpriteBank& bank,

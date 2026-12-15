@@ -14,9 +14,15 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
+// Interactive C64 hardware sprite editor supporting 24x21 Hi-Res and 12x21
+// Multicolor sprites, Hi-Res overlay compositing, sprite animations, direct
+// VICE snapshot (.vsf) sprite import, and RAW/PRG/ASM/C export.
+
 #include "spriteeditordialog.h"
 
 #include <algorithm>
+#include <cstddef>
+#include <utility>
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -34,14 +40,17 @@ limitations under the License.
 #include <QPainter>
 #include <QPixmap>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QVBoxLayout>
 
 #include "core/animation.h"
+#include "importvicedialog.h"
 #include "palette.h"
 #include "preferences.h"
 #include "state.h"
 #include "stateexport.h"
+#include "vice/vicemerge.h"
 
 namespace {
 
@@ -201,6 +210,7 @@ SpriteEditorDialog::SpriteEditorDialog(const State* state, QWidget* parent)
         first.name = tr("Sprite 0");
         first.color = 1U;
         _bank.sprites.push_back(first);
+        _hasUntouchedPlaceholder = true;
     }
 
     QVBoxLayout* const root = new QVBoxLayout(this);
@@ -210,6 +220,7 @@ SpriteEditorDialog::SpriteEditorDialog(const State* state, QWidget* parent)
     QVBoxLayout* const left_col = new QVBoxLayout();
     left_col->addWidget(new QLabel(tr("Sprites (64 bytes each):"), this));
     _spriteList = new QListWidget(this);
+    _spriteList->setObjectName(QStringLiteral("spriteList"));
     _spriteList->setIconSize(QSize(36, 32));
     left_col->addWidget(_spriteList, 1);
 
@@ -222,10 +233,18 @@ SpriteEditorDialog::SpriteEditorDialog(const State* state, QWidget* parent)
     list_btns->addWidget(del_btn);
     left_col->addLayout(list_btns);
 
+    QPushButton* const import_vice_btn = new QPushButton(tr("Import VICE (.vsf)..."), this);
+    import_vice_btn->setObjectName(QStringLiteral("importViceButton"));
+    import_vice_btn->setToolTip(
+        tr("Import 64-byte hardware sprites directly from a VICE C64/C128 snapshot (.vsf)"));
+    left_col->addWidget(import_vice_btn);
+
     QGroupBox* const shared_box = new QGroupBox(tr("Shared Sprite Registers"), this);
     QFormLayout* const shared_form = new QFormLayout(shared_box);
     _mc0Combo = new QComboBox(shared_box);
+    _mc0Combo->setObjectName(QStringLiteral("mc0Combo"));
     _mc1Combo = new QComboBox(shared_box);
+    _mc1Combo->setObjectName(QStringLiteral("mc1Combo"));
     PopulateC64ColorCombo(_mc0Combo);
     PopulateC64ColorCombo(_mc1Combo);
     _mc0Combo->setCurrentIndex(static_cast<int>(_bank.multicolor0 & 0x0FU));
@@ -238,6 +257,7 @@ SpriteEditorDialog::SpriteEditorDialog(const State* state, QWidget* parent)
     // Center column: Interactive 24x21 canvas + pens + pixel transforms
     QVBoxLayout* const center_col = new QVBoxLayout();
     _canvas = new SpriteCanvasWidget(this);
+    _canvas->setObjectName(QStringLiteral("spriteCanvas"));
     center_col->addWidget(_canvas, 0, Qt::AlignCenter);
 
     QHBoxLayout* const pen_row = new QHBoxLayout();
@@ -278,6 +298,7 @@ SpriteEditorDialog::SpriteEditorDialog(const State* state, QWidget* parent)
     QGroupBox* const prop_box = new QGroupBox(tr("Sprite Properties"), this);
     QFormLayout* const prop_form = new QFormLayout(prop_box);
     _nameEdit = new QLineEdit(prop_box);
+    _nameEdit->setObjectName(QStringLiteral("spriteNameEdit"));
     _mcCheck = new QCheckBox(tr("Multicolor (12x21, 2bpp)"), prop_box);
     _colorCombo = new QComboBox(prop_box);
     PopulateC64ColorCombo(_colorCombo);
@@ -292,6 +313,7 @@ SpriteEditorDialog::SpriteEditorDialog(const State* state, QWidget* parent)
     QVBoxLayout* const anim_layout = new QVBoxLayout(anim_box);
     QHBoxLayout* const anim_top = new QHBoxLayout();
     _animList = new QListWidget(anim_box);
+    _animList->setObjectName(QStringLiteral("animList"));
     _animList->setMaximumHeight(90);
     anim_top->addWidget(_animList, 1);
     _animPreviewLabel = new QLabel(anim_box);
@@ -305,6 +327,7 @@ SpriteEditorDialog::SpriteEditorDialog(const State* state, QWidget* parent)
     QPushButton* const add_anim_btn = new QPushButton(tr("Add Anim"), anim_box);
     QPushButton* const del_anim_btn = new QPushButton(tr("Remove"), anim_box);
     _animPlayBtn = new QPushButton(tr("Play"), anim_box);
+    _animPlayBtn->setObjectName(QStringLiteral("animPlayButton"));
     _animPlayBtn->setCheckable(true);
     anim_btns->addWidget(add_anim_btn);
     anim_btns->addWidget(del_anim_btn);
@@ -352,6 +375,7 @@ SpriteEditorDialog::SpriteEditorDialog(const State* state, QWidget* parent)
     connect(add_btn, &QPushButton::clicked, this, &SpriteEditorDialog::onAddSprite);
     connect(dup_btn, &QPushButton::clicked, this, &SpriteEditorDialog::onDuplicateSprite);
     connect(del_btn, &QPushButton::clicked, this, &SpriteEditorDialog::onRemoveSprite);
+    connect(import_vice_btn, &QPushButton::clicked, this, &SpriteEditorDialog::onImportFromVice);
     connect(_mc0Combo, qOverload<int>(&QComboBox::currentIndexChanged), this, &SpriteEditorDialog::onSharedColorChanged);
     connect(_mc1Combo, qOverload<int>(&QComboBox::currentIndexChanged), this, &SpriteEditorDialog::onSharedColorChanged);
     connect(_nameEdit, &QLineEdit::textEdited, this, &SpriteEditorDialog::onSpriteFieldEdited);
@@ -399,6 +423,7 @@ void SpriteEditorDialog::onAddSprite()
     if (_bank.sprites.size() >= vchar64::SpriteBank::kMaxSprites) {
         return;
     }
+    _hasUntouchedPlaceholder = false;
     vchar64::HardwareSprite sp;
     sp.name = tr("Sprite %1").arg(static_cast<int>(_bank.sprites.size()));
     sp.color = 1U;
@@ -416,6 +441,7 @@ void SpriteEditorDialog::onDuplicateSprite()
     if (row < 0 || static_cast<size_t>(row) >= _bank.sprites.size()) {
         return;
     }
+    _hasUntouchedPlaceholder = false;
     vchar64::HardwareSprite copy = _bank.sprites[static_cast<size_t>(row)];
     copy.name = tr("%1 Copy").arg(copy.name.isEmpty() ? tr("Sprite") : copy.name);
     _bank.sprites.push_back(copy);
@@ -429,8 +455,82 @@ void SpriteEditorDialog::onRemoveSprite()
     if (row < 0 || !_bank.removeSpriteAt(static_cast<size_t>(row))) {
         return;
     }
+    _hasUntouchedPlaceholder = false;
     refreshSpriteList();
     refreshAnimList();
+}
+
+void SpriteEditorDialog::onImportFromVice()
+{
+    // Treat an unedited seed placeholder as an empty sprite bank so the VICE
+    // dialog computes base offset #0, defaults to adopting $D025/$D026, and
+    // replaces the placeholder cleanly without leaving an empty Sprite 0 behind.
+    vchar64::SpriteBank empty_bank;
+    empty_bank.multicolor0 = _bank.multicolor0;
+    empty_bank.multicolor1 = _bank.multicolor1;
+    const vchar64::SpriteBank& effective_bank = _hasUntouchedPlaceholder ? empty_bank : _bank;
+
+    ImportVICEDialog dialog(
+        this,
+        _state,
+        QString(),
+        ViceImportLaunchMode::kSpritesOnly,
+        &effective_bank);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    const vchar64::ViceMergePayload payload = dialog.takeMergePayload();
+    const vchar64::ViceMergeSelection selection = dialog.mergeSelection();
+    if (!selection.importSprites || payload.sprites.sprites.empty()) {
+        return;
+    }
+
+    size_t base_offset = 0U;
+    size_t appended_count = 0U;
+    vchar64::SpriteBank merged = vchar64::MergeSpriteBanks(
+        effective_bank,
+        payload.sprites,
+        selection.spriteMode,
+        selection.updateSharedSpriteColors,
+        &base_offset,
+        &appended_count);
+    // Skip UI refresh if appending into a full 256-sprite bank produced a no-op.
+    if (appended_count == 0U && merged == effective_bank) {
+        return;
+    }
+    _bank = std::move(merged);
+    _hasUntouchedPlaceholder = false;
+
+    // Sync shared $D025/$D026 combos silently so onSharedColorChanged() does not
+    // re-enter before the sprite list and animation UI finish refreshing.
+    {
+        const QSignalBlocker mc0_blocker(_mc0Combo);
+        const QSignalBlocker mc1_blocker(_mc1Combo);
+        _mc0Combo->setCurrentIndex(static_cast<int>(_bank.multicolor0 & 0x0FU));
+        _mc1Combo->setCurrentIndex(static_cast<int>(_bank.multicolor1 & 0x0FU));
+    }
+
+    // Stop active animation playback if Replace mode cleared stale animations.
+    if (_bank.animations.empty()) {
+        _animTimer.stop();
+        if (_animPlayBtn->isChecked()) {
+            _animPlayBtn->setChecked(false);
+        } else {
+            _animPlayBtn->setText(tr("Play"));
+        }
+    }
+
+    refreshSpriteList();
+    refreshAnimList();
+
+    if (appended_count > 0U && !_bank.sprites.empty()) {
+        const int target_row = std::clamp(
+            static_cast<int>(base_offset),
+            0,
+            static_cast<int>(_bank.sprites.size()) - 1);
+        _spriteList->setCurrentRow(target_row);
+    }
 }
 
 void SpriteEditorDialog::onSpriteFieldEdited()
@@ -442,6 +542,7 @@ void SpriteEditorDialog::onSpriteFieldEdited()
     if (row < 0 || static_cast<size_t>(row) >= _bank.sprites.size()) {
         return;
     }
+    _hasUntouchedPlaceholder = false;
     vchar64::HardwareSprite& sp = _bank.sprites[static_cast<size_t>(row)];
     sp.name = _nameEdit->text().trimmed();
     sp.multicolor = _mcCheck->isChecked();
@@ -464,6 +565,7 @@ void SpriteEditorDialog::onSpriteFieldEdited()
 
 void SpriteEditorDialog::onSharedColorChanged()
 {
+    _hasUntouchedPlaceholder = false;
     _bank.multicolor0 = static_cast<uint8_t>(static_cast<unsigned int>(_mc0Combo->currentIndex()) & 0x0FU);
     _bank.multicolor1 = static_cast<uint8_t>(static_cast<unsigned int>(_mc1Combo->currentIndex()) & 0x0FU);
     updatePenButtons();
@@ -474,6 +576,7 @@ void SpriteEditorDialog::onSharedColorChanged()
 
 void SpriteEditorDialog::onSpriteCanvasModified()
 {
+    _hasUntouchedPlaceholder = false;
     const int row = _spriteList->currentRow();
     if (row >= 0 && static_cast<size_t>(row) < _bank.sprites.size()) {
         if (QListWidgetItem* const item = _spriteList->item(row)) {
@@ -566,6 +669,7 @@ void SpriteEditorDialog::onAddAnim()
     if (_bank.animations.size() >= vchar64::SpriteBank::kMaxAnimations) {
         return;
     }
+    _hasUntouchedPlaceholder = false;
     vchar64::SpriteAnimation anim;
     anim.name = tr("SpriteAnim %1").arg(static_cast<int>(_bank.animations.size()) + 1);
     if (!_bank.sprites.empty()) {
@@ -582,6 +686,7 @@ void SpriteEditorDialog::onRemoveAnim()
     if (row < 0 || static_cast<size_t>(row) >= _bank.animations.size()) {
         return;
     }
+    _hasUntouchedPlaceholder = false;
     _bank.animations.erase(_bank.animations.begin() + static_cast<std::ptrdiff_t>(row));
     refreshAnimList();
 }
@@ -595,6 +700,7 @@ void SpriteEditorDialog::onAnimFieldEdited()
     if (row < 0 || static_cast<size_t>(row) >= _bank.animations.size()) {
         return;
     }
+    _hasUntouchedPlaceholder = false;
     vchar64::SpriteAnimation& anim = _bank.animations[static_cast<size_t>(row)];
     anim.name = _animNameEdit->text().trimmed();
     anim.frames = ParseFrameList(_animFramesEdit->text(), _bank.sprites.size());

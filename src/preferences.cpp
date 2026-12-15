@@ -586,3 +586,33 @@ void Preferences::deleteViceRipPreset(const QString& name)
     _settings.remove(name);
     _settings.endGroup();
 }
+
+void Preferences::setLastViceSnapshotPath(const QString& path)
+{
+    _settings.setValue(QLatin1String("vice/lastSnapshotPath"), path);
+}
+
+QString Preferences::getLastViceSnapshotPath() const
+{
+    return _settings.value(QLatin1String("vice/lastSnapshotPath")).toString();
+}
+
+void Preferences::setViceDialogGeometry(const QByteArray& geometry)
+{
+    _settings.setValue(QLatin1String("vice/dialogGeometry"), geometry);
+}
+
+QByteArray Preferences::getViceDialogGeometry() const
+{
+    return _settings.value(QLatin1String("vice/dialogGeometry")).toByteArray();
+}
+
+void Preferences::setViceSidebarVisible(bool visible)
+{
+    _settings.setValue(QLatin1String("vice/sidebarVisible"), visible);
+}
+
+bool Preferences::getViceSidebarVisible() const
+{
+    return _settings.value(QLatin1String("vice/sidebarVisible"), true).toBool();
+}

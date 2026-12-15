@@ -55,11 +55,11 @@ add_compile_definitions(
 add_subdirectory(src)
 
 # Must run after add_subdirectory(src) so lupdate scans tr() and QT_TR_NOOP()
-# across all three layered targets (vchar64_core, vchar64_net, and vchar64).
+# across all layered targets (vchar64_core, vchar64_vice, vchar64_net, vchar64_ui, and vchar64).
 qt_add_translations(${PROJECT_NAME}
     TS_FILES translations/vchar64_es.ts
     RESOURCE_PREFIX "/i18n"
-    SOURCE_TARGETS vchar64_core vchar64_net vchar64_ui vchar64
+    SOURCE_TARGETS vchar64_core vchar64_vice vchar64_net vchar64_ui vchar64
 )
 
 enable_testing()

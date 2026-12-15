@@ -1,8 +1,11 @@
-# Source build definition enforcing VChar64's 3-target acyclic dependency architecture:
+# Source build definition enforcing VChar64's layered acyclic dependency architecture:
 #
 # - `vchar64_core` (STATIC): Headless C64 domain model, QUndoCommands, QImage tile atlas,
 #   clipboard codec, and file importers/exporters. Links ONLY Qt6::Core and Qt6::Gui
 #   (CPU value types such as QUndoStack, QImage, and QColor; zero Qt6::Widgets or QPA windowing).
+# - `vchar64_vice` (STATIC): Headless VICE `.vsf` snapshot parser, modular asset ripper,
+#   recipe codec, static RAM analyzer, and atomic undoable merge engine. Links ONLY
+#   `vchar64_core`, Qt6::Core, and Qt6::Gui (zero Qt6::Widgets or Qt6::Network).
 # - `vchar64_net` (STATIC): Headless Contiki TCP live preview (`ServerPreview`, C89 wire
 #   protocol) and HTTPS `AutoUpdater`. Links ONLY `vchar64_core` and Qt6::Network.
 # - `vchar64` (EXECUTABLE): Desktop Qt6::Widgets MDI user interface, dock panels, and dialogs.
@@ -93,6 +96,40 @@ target_link_libraries(vchar64_core
 )
 
 # ---------------------------------------------------------------------------
+# Layer 1b: Headless VICE Snapshot Studio Library (`vchar64_vice`)
+# ---------------------------------------------------------------------------
+set(VCHAR64_VICE_SOURCES
+    vice/vicememoryanalyzer.cpp
+    vice/vicememoryanalyzer.h
+    vice/vicemerge.cpp
+    vice/vicemerge.h
+    vice/viceripper.cpp
+    vice/viceripper.h
+    vice/viceripsession.cpp
+    vice/viceripsession.h
+    vice/vicesnapshot.cpp
+    vice/vicesnapshot.h
+)
+
+qt_add_library(vchar64_vice STATIC
+    ${VCHAR64_VICE_SOURCES}
+)
+
+target_include_directories(vchar64_vice
+    PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+)
+
+target_link_libraries(vchar64_vice
+    PUBLIC
+    vchar64_core
+    Qt6::Core
+    Qt6::Gui
+    PRIVATE
+    vchar64_warnings
+)
+
+# ---------------------------------------------------------------------------
 # Layer 2: Headless Network Preview & Updater Library (`vchar64_net`)
 # ---------------------------------------------------------------------------
 set(VCHAR64_NET_SOURCES
@@ -145,9 +182,7 @@ set(VCHAR64_UI_SOURCES
     importimagedialog.cpp importimagedialog.h
     importimagepreviewwidget.cpp importimagepreviewwidget.h
     importkoaladialog.cpp importkoaladialog.h
-    importvicecharsetwidget.cpp importvicecharsetwidget.h
     importvicedialog.cpp importvicedialog.h
-    importvicescreenramwidget.cpp importvicescreenramwidget.h
     kerningpreviewwidget.cpp kerningpreviewwidget.h
     keymapeditordialog.cpp keymapeditordialog.h
     mainwindow.cpp mainwindow.h
@@ -169,6 +204,14 @@ set(VCHAR64_UI_SOURCES
     tilesetwidget.cpp tilesetwidget.h
     updatedialog.cpp updatedialog.h
     vchar64application.cpp vchar64application.h
+    vice_ui/vicecharsettab.cpp vice_ui/vicecharsettab.h
+    vice_ui/vicediscoverysidebar.cpp vice_ui/vicediscoverysidebar.h
+    vice_ui/vicemaptab.cpp vice_ui/vicemaptab.h
+    vice_ui/vicememorymapbar.cpp vice_ui/vicememorymapbar.h
+    vice_ui/vicespritestab.cpp vice_ui/vicespritestab.h
+    vice_ui/vicetilestab.cpp vice_ui/vicetilestab.h
+    vice_ui/viceuicommon.h
+    vice_ui/viceviewportcanvas.cpp vice_ui/viceviewportcanvas.h
     viewportcanvas.cpp viewportcanvas.h
     viewportnavigator.cpp viewportnavigator.h
     welcomewidget.cpp welcomewidget.h
@@ -183,7 +226,6 @@ set(UI_FORMS
     importfontdialog.ui
     importimagedialog.ui
     importkoaladialog.ui
-    importvicedialog.ui
     mainwindow.ui
     mappropertiesdialog.ui
     optimizedialog.ui
@@ -211,6 +253,7 @@ target_include_directories(vchar64_ui
 target_link_libraries(vchar64_ui
     PUBLIC
     vchar64_core
+    vchar64_vice
     vchar64_net
     Qt6::Core
     Qt6::Gui

@@ -23,7 +23,6 @@ limitations under the License.
 #include <QColor>
 #include <QFile>
 #include <QImage>
-#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
@@ -64,7 +63,6 @@ private slots:
     void testEntityLayerCommandsAndExports();
     void testVariableMapsColorOverridesFlexiGridV6RoundTrip();
     void testSingleFileBundleAndDialectsExport();
-    void testJsonKoalaArtStudioAndCtm9RoundTrip();
     void testPetsciiImageConversion();
     void testLuminanceVplAndCrtFilter();
     void testViceBinaryMonitorPackets();
@@ -433,118 +431,6 @@ void TestTier2Features::testSingleFileBundleAndDialectsExport()
     QVERIFY(c_out.contains(QStringLiteral("entities")));
 }
 
-void TestTier2Features::testJsonKoalaArtStudioAndCtm9RoundTrip()
-{
-    QTemporaryDir tmp_dir;
-    QVERIFY(tmp_dir.isValid());
-
-    // Build a 40x25 Bitmap Multicolor project with distinct pixels & colors.
-    State bmp_mc;
-    bmp_mc.setCharacterMode(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
-    bmp_mc.setForegroundColorMode(State::FOREGROUND_COLOR_PER_CHAR);
-    bmp_mc.setColorForPen(State::PEN_BACKGROUND, 6);
-    bmp_mc.setMapSize(QSize(40, 25));
-    bmp_mc.tilePaint(0, QPoint(0, 0), State::PEN_MULTICOLOR1, false);
-    bmp_mc.tilePaint(0, QPoint(2, 1), State::PEN_MULTICOLOR2, false);
-    bmp_mc.tilePaint(0, QPoint(4, 2), State::PEN_FOREGROUND, false);
-    bmp_mc.colorMapPaint(QPoint(0, 0), 7);
-    bmp_mc.screenColorMapPaint(QPoint(0, 0), 0x25U, 0xFFU);
-
-    // 1. JSON export.
-    const QString json_path = tmp_dir.filePath(QStringLiteral("project.json"));
-    QVERIFY(StateExport::saveJson(bmp_mc, json_path).isOk());
-    QJsonParseError json_err;
-    const QJsonDocument doc = QJsonDocument::fromJson(ReadAllFile(json_path), &json_err);
-    QCOMPARE(json_err.error, QJsonParseError::NoError);
-    QVERIFY(doc.isObject());
-    QCOMPARE(doc.object().value(QStringLiteral("maps")).toArray().size(), 1);
-
-    // 2. Koala Painter (.koa) export & import round-trip.
-    const QString koa_path = tmp_dir.filePath(QStringLiteral("pic.koa"));
-    const vchar64::Result<qint64> koa_res = StateExport::saveKoala(bmp_mc, koa_path, 0x6000U);
-    QVERIFY(koa_res.isOk());
-    QCOMPARE(koa_res.value(), qint64 { 10003 });
-    const vchar64::Result<KoalaBitmapData> koa_loaded = StateImport::loadKoala(koa_path);
-    QVERIFY(koa_loaded.isOk());
-    QCOMPARE(koa_loaded.value().loadAddress, uint16_t { 0x6000U });
-    QCOMPARE(koa_loaded.value().backgroundColor, uint8_t { 6U });
-    QCOMPARE(koa_loaded.value().screenRam[0], uint8_t { 0x25U });
-    QCOMPARE(koa_loaded.value().colorRam[0], uint8_t { 7U });
-
-    // 3. OCP Art Studio Advanced (.ocp) export & import round-trip.
-    const QString ocp_path = tmp_dir.filePath(QStringLiteral("pic.ocp"));
-    const vchar64::Result<qint64> ocp_res = StateExport::saveArtStudio(bmp_mc, ocp_path, true);
-    QVERIFY(ocp_res.isOk());
-    QCOMPARE(ocp_res.value(), qint64 { ArtStudioImageData::kAdvancedMcSize });
-    const vchar64::Result<ArtStudioImageData> ocp_loaded = StateImport::loadArtStudio(ocp_path);
-    QVERIFY(ocp_loaded.isOk());
-    QVERIFY(ocp_loaded.value().multicolor);
-    QCOMPARE(ocp_loaded.value().backgroundColor, uint8_t { 6U });
-    QCOMPARE(ocp_loaded.value().screenRam[0], uint8_t { 0x25U });
-    QCOMPARE(ocp_loaded.value().colorRam[0], uint8_t { 7U });
-
-    State imported_ocp;
-    QVERIFY(StateImport::importArtStudioIntoState(imported_ocp, ocp_loaded.value()).isOk());
-    QCOMPARE(imported_ocp.characterMode(), State::CHARACTER_MODE_BITMAP_MULTICOLOR);
-    QCOMPARE(imported_ocp.getMapSize(), QSize(40, 25));
-    QCOMPARE(imported_ocp.getGlobalColorForPen(State::PEN_BACKGROUND), 6);
-
-    // 4. OCP Art Studio Hi-Res (.art) export & import round-trip.
-    State bmp_hr;
-    bmp_hr.setCharacterMode(State::CHARACTER_MODE_BITMAP_HIRES);
-    bmp_hr.setForegroundColorMode(State::FOREGROUND_COLOR_PER_CHAR);
-    bmp_hr.setMapSize(QSize(40, 25));
-    bmp_hr.tilePaint(0, QPoint(0, 0), State::PEN_MULTICOLOR1, false);
-    bmp_hr.screenColorMapPaint(QPoint(0, 0), 0x1EU, 0xFFU);
-
-    const QString art_path = tmp_dir.filePath(QStringLiteral("pic.art"));
-    const vchar64::Result<qint64> art_res = StateExport::saveArtStudio(bmp_hr, art_path, false);
-    QVERIFY(art_res.isOk());
-    QCOMPARE(art_res.value(), qint64 { ArtStudioImageData::kHiResFullSize });
-    const vchar64::Result<ArtStudioImageData> art_loaded = StateImport::loadArtStudio(art_path);
-    QVERIFY(art_loaded.isOk());
-    QVERIFY(!art_loaded.value().multicolor);
-    QCOMPARE(art_loaded.value().screenRam[0], uint8_t { 0x1EU });
-
-    State imported_art;
-    QVERIFY(StateImport::importArtStudioIntoState(imported_art, art_loaded.value()).isOk());
-    QCOMPARE(imported_art.characterMode(), State::CHARACTER_MODE_BITMAP_HIRES);
-    QCOMPARE(imported_art.getMapSize(), QSize(40, 25));
-
-    // 5. CharPad Pro CTM9 export & import round-trip (including Flexi-Grid, materials, tags, names).
-    State ctm_src;
-    ctm_src.setCharacterMode(State::CHARACTER_MODE_MULTICOLOR);
-    ctm_src.setForegroundColorMode(State::FOREGROUND_COLOR_PER_TILE);
-    ctm_src.setColorForPen(State::PEN_BACKGROUND, 0);
-    ctm_src.setColorForPen(State::PEN_MULTICOLOR1, 11);
-    ctm_src.setColorForPen(State::PEN_MULTICOLOR2, 12);
-    ctm_src.setMapSize(QSize(32, 24));
-    ctm_src.mapPaint(QPoint(5, 6), 3, false);
-    ctm_src.setCharMaterial(2, 9U);
-    ctm_src.setTileTag(3, 77U);
-    ctm_src.setTileName(3, QStringLiteral("BrickWall"));
-    State::FlexiGridConfig fg;
-    fg.enabled = true;
-    fg.roomSize = QSize(16, 12);
-    ctm_src.setFlexiGrid(fg);
-
-    const QString ctm_path = tmp_dir.filePath(QStringLiteral("roundtrip.ctm"));
-    const vchar64::Result<qint64> ctm_res = StateExport::saveCTM9(ctm_src, ctm_path);
-    QVERIFY2(ctm_res.isOk(), qPrintable(ctm_res.errorMessage()));
-
-    State ctm_dst;
-    const vchar64::Result<vchar64::ImportReport> ctm_load = StateImport::loadCTM(ctm_dst, ctm_path);
-    QVERIFY2(ctm_load.isOk(), qPrintable(ctm_load.errorMessage()));
-    QCOMPARE(ctm_dst.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
-    QCOMPARE(ctm_dst.getMapSize(), QSize(32, 24));
-    QCOMPARE(ctm_dst.getTileIndexFromMap(QPoint(5, 6)), 3);
-    QCOMPARE(ctm_dst.getCharMaterial(2), uint8_t { 9U });
-    QCOMPARE(ctm_dst.getTileTag(3), uint8_t { 77U });
-    QCOMPARE(ctm_dst.getTileName(3), QStringLiteral("BrickWall"));
-    QVERIFY(ctm_dst.flexiGrid().enabled);
-    QCOMPARE(ctm_dst.flexiGrid().roomSize, QSize(16, 12));
-}
-
 void TestTier2Features::testPetsciiImageConversion()
 {
     Palette::setActivePalette(Palette::PEPTO);
@@ -775,25 +661,6 @@ void TestTier2Features::testHeadlessCliEndToEnd()
         const QString text = QString::fromUtf8(ReadAllFile(asm_out));
         QVERIFY(text.contains(QStringLiteral(".const ENT_ENEMY = $01")));
         QVERIFY(text.contains(QStringLiteral("map:")));
-    }
-
-    // 3. `vchar64-cli export --format json` and `--format ctm9`
-    const QString json_out = tmp_dir.filePath(QStringLiteral("cli_out.json"));
-    const QString ctm_out = tmp_dir.filePath(QStringLiteral("cli_out.ctm"));
-    {
-        QProcess p_json;
-        p_json.start(cli_path, { QStringLiteral("export"), proj_path, QStringLiteral("-o"), json_out, QStringLiteral("--format"), QStringLiteral("json") });
-        QVERIFY(p_json.waitForFinished(10000));
-        QCOMPARE(p_json.exitCode(), 0);
-        QVERIFY(QJsonDocument::fromJson(ReadAllFile(json_out)).isObject());
-
-        QProcess p_ctm;
-        p_ctm.start(cli_path, { QStringLiteral("export"), proj_path, QStringLiteral("-o"), ctm_out, QStringLiteral("--format"), QStringLiteral("ctm9") });
-        QVERIFY(p_ctm.waitForFinished(10000));
-        QCOMPARE(p_ctm.exitCode(), 0);
-        State reloaded;
-        QVERIFY(StateImport::loadCTM(reloaded, ctm_out).isOk());
-        QCOMPARE(reloaded.getTileIndexFromMap(QPoint(2, 3)), 9);
     }
 }
 

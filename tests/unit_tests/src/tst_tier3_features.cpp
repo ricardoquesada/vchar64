@@ -20,7 +20,7 @@ limitations under the License.
 
 #include <QByteArray>
 #include <QFile>
-#include <QJsonArray>
+#include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
@@ -28,6 +28,7 @@ limitations under the License.
 #include <QtTest>
 
 #include "core/animation.h"
+#include "core/documentimagerenderer.h"
 #include "core/entitylayer.h"
 #include "core/hardwareprofile.h"
 #include "core/keymap.h"
@@ -48,7 +49,6 @@ private slots:
     void testCharCycleAnimationsHrAndMc();
     void testHardwareSpritePixelsAndTransforms();
     void testEntityTypeSpriteIndexV1V2Compat();
-    void testViceSnapshotRipperModes();
     void testHardwareProfilesAndPalettes();
     void testExpandedKeyMapsAndKmpFormat();
     void testStateUndoRedoAndV6RoundTrip();
@@ -245,157 +245,6 @@ void TestTier3Features::testEntityTypeSpriteIndexV1V2Compat()
     QCOMPARE(decoded_types[0].spriteIndex, int16_t { 3 });
 }
 
-void TestTier3Features::testViceSnapshotRipperModes()
-{
-    std::vector<uint8_t> ram(65536U, 0U);
-    std::array<uint8_t, 1024> color_ram { };
-    std::array<uint8_t, 64> vic_regs { };
-    vic_regs[0x21] = 0U; // Black bg
-    vic_regs[0x22] = 2U; // Red mc1
-    vic_regs[0x23] = 7U; // Yellow mc2
-    vic_regs[0x24] = 6U; // Blue bg3
-
-    // 1. Arbitrary single-byte offsets + custom Color RAM address.
-    const uint16_t odd_charset = 0x1235U;
-    const uint16_t odd_screen = 0x0503U;
-    const uint16_t odd_color = 0x9001U;
-    ram[odd_charset + 8U * 3U] = 0xAAU; // Char 3 row 0
-    ram[odd_screen + 0U] = 3U; // Cell (0,0) = char 3
-    ram[odd_color + 0U] = 0x0EU; // Light blue
-
-    ViceRipConfig odd_cfg;
-    odd_cfg.charsetOrBitmapAddress = odd_charset;
-    odd_cfg.screenRamAddress = odd_screen;
-    odd_cfg.colorRamAddress = static_cast<int32_t>(odd_color);
-    odd_cfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_HIRES);
-    odd_cfg.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_CHAR);
-
-    State st1;
-    const auto r1 = StateImport::ripFromViceSnapshot(st1, ram.data(), color_ram.data(), vic_regs.data(), odd_cfg);
-    QVERIFY2(r1.isOk(), qPrintable(r1.errorMessage()));
-    QCOMPARE(st1.charset()[8U * 3U], uint8_t { 0xAAU });
-    QCOMPARE(st1.getTileIndexFromMap(QPoint(0, 0)), 3);
-    QCOMPARE(st1.getColorFromMap(QPoint(0, 0)), 0x0E);
-
-    // 2. Arbitrary 2x2 Tile Table scanner.
-    const uint16_t tile_tbl = 0x3123U;
-    ram[tile_tbl + 4U] = 10U;
-    ram[tile_tbl + 5U] = 11U;
-    ram[tile_tbl + 6U] = 12U;
-    ram[tile_tbl + 7U] = 13U;
-    ram[odd_screen + 1U] = 1U; // Tile #1 at cell (1,0)
-
-    ViceRipConfig tile_cfg;
-    tile_cfg.charsetOrBitmapAddress = odd_charset;
-    tile_cfg.screenRamAddress = odd_screen;
-    tile_cfg.useTileTable = true;
-    tile_cfg.tileTableAddress = tile_tbl;
-    tile_cfg.tileSize = QSize(2, 2);
-    tile_cfg.tileCount = 16;
-    tile_cfg.mapSize = QSize(20, 12);
-
-    State st2;
-    const auto r2 = StateImport::ripFromViceSnapshot(st2, ram.data(), color_ram.data(), vic_regs.data(), tile_cfg);
-    QVERIFY2(r2.isOk(), qPrintable(r2.errorMessage()));
-    QVERIFY(st2.isArbitraryTileLayout());
-    QCOMPARE(st2.tileProperties().size, QSize(2, 2));
-    QCOMPARE(st2.getTileCharIndex(1, 0, 0), 10);
-    QCOMPARE(st2.getTileCharIndex(1, 1, 1), 13);
-    QCOMPARE(st2.getTileIndexFromMap(QPoint(1, 0)), 1);
-
-    // 3. Picture Rip Mode (40x25 Bitmap Multicolor).
-    const uint16_t bmp_addr = 0x6000U;
-    const uint16_t scr_addr = 0x4000U;
-    ram[bmp_addr + 0U] = 0x5AU;
-    ram[scr_addr + 0U] = 0x3AU; // VmxHi=3, VmxLo=10
-    color_ram[0] = 0x05U; // Green
-
-    ViceRipConfig pic_cfg;
-    pic_cfg.charsetOrBitmapAddress = bmp_addr;
-    pic_cfg.screenRamAddress = scr_addr;
-    pic_cfg.colorRamAddress = -1; // Hardware $D800
-    pic_cfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
-    pic_cfg.pictureRipMode = true;
-
-    State st3;
-    const auto r3 = StateImport::ripFromViceSnapshot(st3, ram.data(), color_ram.data(), vic_regs.data(), pic_cfg);
-    QVERIFY2(r3.isOk(), qPrintable(r3.errorMessage()));
-    QCOMPARE(st3.characterMode(), State::CHARACTER_MODE_BITMAP_MULTICOLOR);
-    QCOMPARE(st3.activeCharCount(), 1000);
-    QCOMPARE(st3.charset()[0], uint8_t { 0x5AU });
-    QCOMPARE(st3.getScreenColorFromMap(QPoint(0, 0)), 0x3A);
-    QCOMPARE(st3.getColorFromMap(QPoint(0, 0)), 0x05);
-
-    // 4. Active VIC-II Sprite Ripping ($D015, $D01C, $D025-$D02E, Screen+$03F8..$03FF,
-    //    Hi-Res overlay auto-pairing on matching X/Y, and optional Map Entity placement).
-    vic_regs[0x15] = 0x07U; // Enable sprites 0, 1, 2
-    vic_regs[0x1C] = 0x01U; // Sprite 0 = Multicolor; sprites 1 & 2 = Hi-Res
-    vic_regs[0x25] = 0x0AU; // MC0 = light red
-    vic_regs[0x26] = 0x09U; // MC1 = brown
-    vic_regs[0x27] = 0x05U; // Sprite 0 = green
-    vic_regs[0x28] = 0x01U; // Sprite 1 = white (overlay for sprite 0)
-    vic_regs[0x29] = 0x07U; // Sprite 2 = yellow
-    // Sprite 0 & Sprite 1 share (X=104, Y=114) -> overlay pair! Sprite 2 at (X=280, Y=90) (X MSB bit 2 set).
-    vic_regs[0x00] = 104U;
-    vic_regs[0x01] = 114U;
-    vic_regs[0x02] = 104U;
-    vic_regs[0x03] = 114U;
-    vic_regs[0x04] = 24U; // 256 + 24 = 280
-    vic_regs[0x05] = 90U;
-    vic_regs[0x10] = 0x04U; // X MSB bit 2 for sprite 2
-    // VIC bank 1 ($4000..$7FFF, from scr_addr = $4000): pointers at $43F8..$43FA -> $4000 + ptr*64.
-    ram[scr_addr + 0x03F8U] = 0x80U; // $6000
-    ram[scr_addr + 0x03F9U] = 0x81U; // $6040
-    ram[scr_addr + 0x03FAU] = 0x82U; // $6080
-    ram[0x6000U + 0U] = 0xF0U;
-    ram[0x6040U + 1U] = 0x3CU;
-    ram[0x6080U + 2U] = 0x81U;
-
-    ViceRipConfig active_spr_cfg = pic_cfg;
-    active_spr_cfg.spriteMode = ViceSpriteRipMode::kActiveVicSprites;
-    active_spr_cfg.placeActiveSpritesAsEntities = true;
-
-    State st4;
-    const auto r4 = StateImport::ripFromViceSnapshot(st4, ram.data(), color_ram.data(), vic_regs.data(), active_spr_cfg);
-    QVERIFY2(r4.isOk(), qPrintable(r4.errorMessage()));
-    QCOMPARE(st4.spriteBank().multicolor0, uint8_t { 0x0AU });
-    QCOMPARE(st4.spriteBank().multicolor1, uint8_t { 0x09U });
-    QCOMPARE(st4.spriteBank().sprites.size(), size_t { 3U });
-    QVERIFY(st4.spriteBank().sprites[0].multicolor);
-    QVERIFY(!st4.spriteBank().sprites[1].multicolor);
-    QCOMPARE(st4.spriteBank().sprites[0].color, uint8_t { 0x05U });
-    QCOMPARE(st4.spriteBank().sprites[0].overlaySpriteIndex, int16_t { 1 });
-    QCOMPARE(st4.spriteBank().sprites[0].pixels[0], uint8_t { 0xF0U });
-    QCOMPARE(st4.spriteBank().sprites[1].pixels[1], uint8_t { 0x3CU });
-    QCOMPARE(st4.spriteBank().sprites[2].pixels[2], uint8_t { 0x81U });
-    // Overlay partner sprite 1 is skipped as a duplicate entity -> 2 placed entities (sprite 0 + sprite 2).
-    QCOMPARE(st4.entityTypes().size(), size_t { 2U });
-    QCOMPARE(st4.entityLayer().entities.size(), size_t { 2U });
-    QCOMPARE(st4.entityTypes()[0].spriteIndex, int16_t { 0 });
-    QCOMPARE(st4.entityTypes()[1].spriteIndex, int16_t { 2 });
-    QCOMPARE(st4.entityLayer().entities[0].x, uint16_t { 11U }); // (104 - 24 + 12) / 8 = 11
-    QCOMPARE(st4.entityLayer().entities[0].y, uint16_t { 9U }); // (114 - 50 + 10) / 8 = 9
-    QCOMPARE(st4.entityLayer().entities[1].x, uint16_t { 33U }); // (280 - 24 + 12) / 8 = 33
-    QCOMPARE(st4.entityLayer().entities[1].y, uint16_t { 6U }); // (90 - 50 + 10) / 8 = 6
-
-    // 5. Contiguous RAM Bank Sprite Ripping ($6000, 4 sprites, Multicolor).
-    ViceRipConfig bank_spr_cfg = odd_cfg;
-    bank_spr_cfg.spriteMode = ViceSpriteRipMode::kRamBank;
-    bank_spr_cfg.spriteBankAddress = 0x6000U;
-    bank_spr_cfg.spriteCount = 4;
-    bank_spr_cfg.spriteBankMulticolor = true;
-
-    State st5;
-    const auto r5 = StateImport::ripFromViceSnapshot(st5, ram.data(), color_ram.data(), vic_regs.data(), bank_spr_cfg);
-    QVERIFY2(r5.isOk(), qPrintable(r5.errorMessage()));
-    QCOMPARE(st5.spriteBank().sprites.size(), size_t { 4U });
-    QVERIFY(st5.spriteBank().sprites[0].multicolor);
-    QCOMPARE(st5.spriteBank().sprites[0].pixels[0], uint8_t { 0xF0U });
-    QCOMPARE(st5.spriteBank().sprites[1].pixels[1], uint8_t { 0x3CU });
-    QCOMPARE(st5.spriteBank().sprites[2].pixels[2], uint8_t { 0x81U });
-    QVERIFY(st5.entityLayer().entities.empty());
-}
-
 void TestTier3Features::testHardwareProfilesAndPalettes()
 {
     QCOMPARE(vchar64::AllHardwareProfiles().size(), size_t { 5U });
@@ -533,17 +382,6 @@ void TestTier3Features::testStateUndoRedoAndV6RoundTrip()
     QCOMPARE(reloaded.spriteBank(), bank);
     QCOMPARE(reloaded.hardwarePlatform(), vchar64::HardwarePlatform::kAtari8BitAntic);
     QCOMPARE(reloaded.keyMapConfig(), km);
-
-    // 4. JSON export includes Tier 3 sections.
-    const QString json_path = tmp.filePath(QStringLiteral("tier3.json"));
-    const auto json_res = StateExport::saveJson(state, json_path);
-    QVERIFY2(json_res.isOk(), qPrintable(json_res.errorMessage()));
-    QFile jf(json_path);
-    QVERIFY(jf.open(QIODevice::ReadOnly));
-    const QJsonObject jroot = QJsonDocument::fromJson(jf.readAll()).object();
-    QCOMPARE(jroot.value(QStringLiteral("hardwareProfile")).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("atari"));
-    QCOMPARE(jroot.value(QStringLiteral("animations")).toObject().value(QStringLiteral("tileAnimations")).toArray().size(), 1);
-    QCOMPARE(jroot.value(QStringLiteral("sprites")).toObject().value(QStringLiteral("sprites")).toArray().size(), 1);
 }
 
 void TestTier3Features::testCliTier3InfoAndSpriteExports()

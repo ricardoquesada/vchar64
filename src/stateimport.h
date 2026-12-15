@@ -18,10 +18,10 @@ limitations under the License.
  * @file stateimport.h
  * @brief Headless binary file parsers and packed wire headers for `vchar64_core`.
  *
- * Defines `KoalaBitmapData`, `StateImport`, and `#pragma pack(push, 1)` on-disk
- * header structures for VChar64 projects (v1–v6), CharPad CTM (v4, v5, and v9),
- * Koala Painter multicolor bitmaps, C64 PRG/raw charsets, and VICE emulator
- * `.vsf` machine snapshots (`C64` and `C128`).
+ * Defines `KoalaBitmapData`, `StateImport`, and
+ * `#pragma pack(push, 1)` on-disk header structures for VChar64 projects
+ * (v1–v6), CharPad CTM (v4, v5, and v9), Koala Painter bitmaps, and C64
+ * PRG/raw charsets.
  */
 
 #pragma once
@@ -29,15 +29,11 @@ limitations under the License.
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <vector>
 
 #include <QIODevice>
-#include <QSize>
 #include <QString>
 
-#include "core/entitylayer.h"
 #include "core/result.h"
-#include "core/spritebank.h"
 
 class State;
 
@@ -66,62 +62,8 @@ struct KoalaBitmapData {
 };
 
 /**
- * @brief Decoded OCP Art Studio (`.art` Hi-Res, 9,002/9,009 B) or Advanced Art Studio
- *        (`.ocp` Multicolor, 10,018 B) C64 bitmap image payload.
- */
-struct ArtStudioImageData {
-    static constexpr size_t kBitmapSize = 8000;
-    static constexpr size_t kScreenRamSize = 1000;
-    static constexpr size_t kColorRamSize = 1000;
-    static constexpr qint64 kHiResMinSize = 2 + 8000 + 1000; // 9,002 bytes
-    static constexpr qint64 kHiResFullSize = 2 + 8000 + 1000 + 7; // 9,009 bytes (includes border/bg trailer)
-    static constexpr qint64 kAdvancedMcSize = 2 + 8000 + 1000 + 16 + 1000; // 10,018 bytes
-
-    bool multicolor = false;
-    uint16_t loadAddress = 0x2000U;
-    std::array<uint8_t, kBitmapSize> bitmap { };
-    std::array<uint8_t, kScreenRamSize> screenRam { };
-    std::array<uint8_t, kColorRamSize> colorRam { };
-    uint8_t borderColor = 0U;
-    uint8_t backgroundColor = 0U;
-};
-
-/** @brief Strategy for ripping C64 hardware sprites from a VICE `.vsf` snapshot. */
-enum class ViceSpriteRipMode : uint8_t {
-    kNone = 0, /**< Do not import sprites from the snapshot. */
-    kActiveVicSprites = 1, /**< Rip enabled VIC-II sprites (`$D015`, `$D01C`, `$D025–$D02E`, Screen `+$03F8..$03FF`). */
-    kRamBank = 2, /**< Rip contiguous 64-byte aligned sprites from `spriteBankAddress`. */
-};
-
-/**
- * @brief Parameters for ripping charsets, screen maps, tile tables, 40x25
- *        bitmaps, hardware sprites, and sprite entities from a parsed VICE
- *        64 KiB snapshot dump at arbitrary byte offsets.
- */
-struct ViceRipConfig {
-    uint16_t charsetOrBitmapAddress = 0x2000U;
-    uint16_t screenRamAddress = 0x0400U;
-    // Negative values read hardware Color RAM ($D800) from the VIC-II module;
-    // 0..0xFFFF reads color bytes directly from the 64 KiB RAM dump.
-    int32_t colorRamAddress = -1;
-    uint8_t characterMode = 0U; // State::CharacterMode enum value
-    uint8_t foregroundColorMode = 2U; // State::ForegroundColorMode enum value
-    bool pictureRipMode = false; // True rips 40x25 Bitmap Hi-Res or Multicolor
-    bool useTileTable = false; // True rips an Arbitrary 1x1..4x4 tile table from RAM
-    uint16_t tileTableAddress = 0x0000U;
-    QSize tileSize { 1, 1 };
-    int tileCount = 64;
-    QSize mapSize { 40, 25 };
-    ViceSpriteRipMode spriteMode = ViceSpriteRipMode::kNone;
-    uint16_t spriteBankAddress = 0x2000U;
-    int spriteCount = 16; /**< Number of 64-byte blocks to rip in `kRamBank` mode (`1..256`). */
-    bool spriteBankMulticolor = false; /**< Hi-Res (`false`) or Multicolor (`true`) for `kRamBank`. */
-    bool placeActiveSpritesAsEntities = false; /**< In `kActiveVicSprites`, place sprites on the map as linked entities. */
-};
-
-/**
  * @brief Headless, bounds-checked binary importers for VChar64, CharPad CTM,
- *        PRG/64C, Raw charsets, Koala Painter bitmaps, and VICE snapshots.
+ *        PRG/64C, Raw charsets, and Koala Painter bitmaps.
  *
  * Every importer validates headers, dimensions, endianness, and payload sizes
  * into local staging buffers before committing to `State` via non-undo mutators,
@@ -202,63 +144,6 @@ public:
     /** @brief Parses and validates a `10,002`-byte or `10,003`-byte Koala Painter multicolor bitmap. */
     [[nodiscard]] static vchar64::Result<KoalaBitmapData> loadKoala(QIODevice& device);
     [[nodiscard]] static vchar64::Result<KoalaBitmapData> loadKoala(const QString& filename);
-
-    /** @brief Parses and validates an OCP Art Studio (`.art`, 9,002/9,009 B) or Advanced Art Studio (`.ocp`, 10,018 B) bitmap. */
-    [[nodiscard]] static vchar64::Result<ArtStudioImageData> loadArtStudio(QIODevice& device);
-    [[nodiscard]] static vchar64::Result<ArtStudioImageData> loadArtStudio(const QString& filename);
-    /** @brief Loads a decoded `ArtStudioImageData` directly into `state` as a 40x25 Bitmap Hi-Res or Bitmap Multicolor project. */
-    [[nodiscard]] static vchar64::Result<vchar64::ImportReport> importArtStudioIntoState(
-        State& state,
-        const ArtStudioImageData& image);
-
-    /**
-     * @brief Extracts 64 KiB C64 RAM, VIC-II bank/charset/screen pointers, Color RAM, and VIC registers from a VICE `.vsf` snapshot.
-     *
-     * Supports both `C64` (`C64MEM`) and `C128` (`C128MEM` Bank 0) snapshots, as well as
-     * CIA2 `$DD00` module v1.0 (`35` payload bytes) and v1.1+ (`39` payload bytes) to
-     * compute the active 16 KiB VIC-II bank (`(3 - (ora & 0x03)) * 0x4000`).
-     */
-    [[nodiscard]] static vchar64::Result<vchar64::ImportReport> parseVICESnapshot(
-        QIODevice& device,
-        uint8_t* buffer64k,
-        uint16_t* outCharsetAddress,
-        uint16_t* outScreenRAMAddress,
-        uint8_t* outColorRAMBuf,
-        uint8_t* outVICRegistersBuf);
-    [[nodiscard]] static vchar64::Result<vchar64::ImportReport> parseVICESnapshot(
-        const QString& filename,
-        uint8_t* buffer64k,
-        uint16_t* outCharsetAddress,
-        uint16_t* outScreenRAMAddress,
-        uint8_t* outColorRAMBuf,
-        uint8_t* outVICRegistersBuf);
-
-    /**
-     * @brief Rips a charset + screen map, arbitrary tile table, or 40x25 bitmap
-     *        into `state` from parsed VICE snapshot buffers using arbitrary byte offsets.
-     */
-    [[nodiscard]] static vchar64::Result<vchar64::ImportReport> ripFromViceSnapshot(
-        State& state,
-        const uint8_t* buffer64k,
-        const uint8_t* colorRam1024,
-        const uint8_t* vicRegisters64,
-        const ViceRipConfig& config);
-
-    /**
-     * @brief Extracts hardware sprites (and optional linked map entities for active VIC
-     *        sprites) from a parsed 64 KiB VICE snapshot dump and 64-byte VIC-II register file.
-     *
-     * In `kActiveVicSprites` mode, reads `$D015` (enable mask), `$D01C` (multicolor mask),
-     * `$D025`/`$D026` (shared multicolors), `$D027..$D02E` (per-sprite colors), Screen RAM
-     * `+$03F8..$03FF` sprite pointers inside the active 16 KiB VIC bank, and `$D000..$D010`
-     * coordinates to pair overlapping Hi-Res outlines with Multicolor bodies automatically.
-     */
-    [[nodiscard]] static vchar64::SpriteBank ripSpritesFromViceSnapshot(
-        const uint8_t* buffer64k,
-        const uint8_t* vicRegisters64,
-        const ViceRipConfig& config,
-        std::vector<vchar64::EntityType>* outEntityTypes = nullptr,
-        vchar64::MapEntityLayer* outEntityLayer = nullptr);
 
 #pragma pack(push, 1)
     /** @brief Packed 24-byte CharPad v4 file header (`"CTM\x04"`). */
@@ -356,102 +241,6 @@ public:
     static constexpr uint8_t kV6FlagHasMetadataChunks = 0x01U;
     /** @brief Bitmask flag in `VChar64V5ExtHeader::reserved[4]` indicating per-map `(width, height)` size table precedes map buffers. */
     static constexpr uint8_t kV6FlagVariableMapSizes = 0x02U;
-
-    /** @brief Packed 37-byte top-level VICE `.vsf` file header. */
-    struct VICESnapshotHeader {
-        char id[19]; // "VICE Snapshot File\032"
-        uint8_t major;
-        uint8_t minor;
-        char machine[16]; // "C64", "C128", ...
-    };
-    static_assert(sizeof(VICESnapshotHeader) == 37, "Invalid VICESnapshotHeader size");
-
-    /** @brief Packed 21-byte optional VICE 2.4.x+ `"VICE Version\032"` header extension. */
-    struct VICESnapshotVersion {
-        char id[13]; // "VICE Version\032"
-        uint8_t viceversion[4];
-        uint32_t vice_svn_rev;
-    };
-    static_assert(sizeof(VICESnapshotVersion) == 21, "Invalid VICESnapshotVersion size");
-
-    /** @brief Packed 22-byte header preceding each module chunk inside a VICE `.vsf` stream. */
-    struct VICESnapshotModule {
-        char moduleName[16];
-        uint8_t major;
-        uint8_t minor;
-        uint32_t length; // 32-bit LE total module size (including this 22-byte header)
-    };
-    static_assert(sizeof(VICESnapshotModule) == 22, "Invalid VICESnapshotModule size");
-
-    /** @brief Packed `C64MEM` module payload (4 CPU port bytes + 64 KiB system RAM; heap-allocated during parsing). */
-    struct VICESnapshotC64Mem {
-        uint8_t cpudata;
-        uint8_t cpudir;
-        uint8_t exrom;
-        uint8_t game;
-        uint8_t ram[65536];
-    };
-
-    /** @brief Packed `C128MEM` module payload (11 MMU bytes + 256 KiB RAM across 4 banks; heap-allocated during parsing). */
-    struct VICESnapshotC128Mem {
-        uint8_t mmu[11];
-        uint8_t ram[4 * 65536];
-    };
-
-    /** @brief Packed `CIA2` module payload (`39` bytes in v1.1+; `ora & 0x03` selects the 16 KiB VIC-II bank). */
-    struct VICESnapshotCIA2 {
-        uint8_t ora;
-        uint8_t orb;
-        uint8_t ddra;
-        uint8_t ddrb;
-        uint16_t tac;
-        uint16_t tbc;
-        uint8_t tod_ten;
-        uint8_t tod_sec;
-        uint8_t tod_min;
-        uint8_t tod_hr;
-        uint8_t sdr;
-        uint8_t ier;
-        uint8_t cra;
-        uint8_t crb;
-        uint16_t tal;
-        uint16_t tbl;
-        uint8_t ifr;
-        uint8_t pbstate;
-        uint8_t srhbits;
-        uint8_t alarm_ten;
-        uint8_t alarm_sec;
-        uint8_t alarm_min;
-        uint8_t alarm_hr;
-        uint8_t readicr;
-        uint8_t todlatched;
-        uint8_t todl_ten;
-        uint8_t todl_sec;
-        uint8_t todl_min;
-        uint8_t todl_hr;
-        uint32_t tod_ticks;
-        uint16_t tastate;
-        uint16_t tbstate;
-    };
-
-    /** @brief Packed `VIC-II` module payload providing 1 KiB Color RAM (`color_ram`) and 64 `$D000` registers (`registers`). */
-    struct VICESnapshotVICII {
-        uint8_t allow_bad_lines;
-        uint8_t bad_line;
-        uint8_t blank_enabled;
-        uint8_t color_buf[40];
-        uint8_t color_ram[1024];
-        uint8_t idle_state;
-        uint8_t lp_trigger;
-        uint8_t lp_x;
-        uint8_t lp_Y;
-        uint8_t matrix_buf[40];
-        uint8_t new_sprite_dma_mask;
-        uint32_t ram_base;
-        uint8_t raster_cycle;
-        uint16_t raster_line;
-        uint8_t registers[64];
-    };
 #pragma pack(pop)
 
 private:

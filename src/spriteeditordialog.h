@@ -73,7 +73,7 @@ private:
 /**
  * @brief Modal editor for a project's `vchar64::SpriteBank` (64-byte aligned C64
  *        hardware sprites, `$D025`/`$D026`/`$D027` colors, overlays, animations,
- *        and RAW/PRG/ASM/C export).
+ *        direct VICE `.vsf` sprite import, and RAW/PRG/ASM/C export).
  */
 class SpriteEditorDialog : public QDialog {
     Q_OBJECT
@@ -89,6 +89,8 @@ private slots:
     void onAddSprite();
     void onDuplicateSprite();
     void onRemoveSprite();
+    /** @brief Launches `ImportVICEDialog` in `kSpritesOnly` mode against the live bank and merges selected sprites. */
+    void onImportFromVice();
     void onSpriteFieldEdited();
     void onSharedColorChanged();
     void onSpriteCanvasModified();
@@ -147,4 +149,7 @@ private:
     uint64_t _animTick = 0ULL;
     uint8_t _activePen = 1U;
     bool _updatingUi = false;
+    // True when opening an empty bank seeded an unedited placeholder Sprite 0
+    // that an immediate VICE import should replace cleanly at slot #0.
+    bool _hasUntouchedPlaceholder = false;
 };

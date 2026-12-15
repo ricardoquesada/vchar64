@@ -203,11 +203,6 @@ protected:
     void runKeyMapEditorDialog();
     void runHardwareProfileDialog();
     void runSwapPensDialog();
-    void runImportArtStudioDialog();
-    void runExportJsonDialog();
-    void runExportKoalaDialog();
-    void runExportArtStudioDialog(bool advancedOcp);
-    void runExportCTM9Dialog();
     void runLoadVplPaletteDialog();
     void runConfigureExternalCommandDialog();
     void runExternalCommand();
@@ -470,12 +465,6 @@ private:
     QAction* _actionEditEntities = nullptr;
     QAction* _actionPaletteLuminanceOrder = nullptr;
     QAction* _actionLoadVplPalette = nullptr;
-    QAction* _actionImportArtStudio = nullptr;
-    QAction* _actionExportJson = nullptr;
-    QAction* _actionExportKoala = nullptr;
-    QAction* _actionExportArtStudioHires = nullptr;
-    QAction* _actionExportArtStudioAdvanced = nullptr;
-    QAction* _actionExportCTM9 = nullptr;
     QAction* _actionRunExternalCommand = nullptr;
     QAction* _actionConfigureExternalCommand = nullptr;
     QAction* _actionViceMonitorConnection = nullptr;

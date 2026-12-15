@@ -166,6 +166,21 @@ public:
     /** @brief Removes a saved VICE rip preset by `name`. */
     void deleteViceRipPreset(const QString& name);
 
+    /** @brief Persists the last opened VICE `.vsf` snapshot file path for quick re-import. */
+    void setLastViceSnapshotPath(const QString& path);
+    /** @brief Returns the last opened VICE `.vsf` snapshot file path, or empty if unset. */
+    [[nodiscard]] QString getLastViceSnapshotPath() const;
+
+    /** @brief Persists the VICE Snapshot Studio dialog geometry (`QWidget::saveGeometry()`). */
+    void setViceDialogGeometry(const QByteArray& geometry);
+    /** @brief Returns the persisted VICE Snapshot Studio dialog geometry, or empty if unset. */
+    [[nodiscard]] QByteArray getViceDialogGeometry() const;
+
+    /** @brief Persists whether the VICE Snapshot Studio Smart Discovery sidebar is visible (default `true`). */
+    void setViceSidebarVisible(bool visible);
+    /** @brief Returns whether the VICE Snapshot Studio Smart Discovery sidebar is visible (default `true`). */
+    [[nodiscard]] bool getViceSidebarVisible() const;
+
 signals:
     void gridColorChanged(const QColor& color);
     /** @brief Emitted by `setSnapZoomToPixels()` when the value actually changes. */

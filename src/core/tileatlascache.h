@@ -102,9 +102,9 @@ public:
      *
      * Returns an empty `QImage` without syncing `_atlas` when `!canCacheAtlas(state, true)`.
      * Calls `sync(state)` if the bound document or shared rendering context changed.
-     * Used in Text and ECM `State::FOREGROUND_COLOR_PER_CHAR` modes so `MapWidget` and
-     * `ImportVICEScreenRAMWidget` blit per-cell foreground colors (`0..15`) without
-     * thrashing `_atlas`. Bitmap `PER_CHAR` mode bypasses color layers and renders directly.
+     * Used in Text and ECM `State::FOREGROUND_COLOR_PER_CHAR` modes so `MapWidget`
+     * blits per-cell foreground colors (`0..15`) without thrashing `_atlas`.
+     * Bitmap `PER_CHAR` mode bypasses color layers and renders directly.
      */
     [[nodiscard]] const QImage& atlasImageForColor(const State& state, int color);
 

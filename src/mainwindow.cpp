@@ -151,6 +151,7 @@ limitations under the License.
 #include "ui/activedocumentrelay.h"
 #include "ui_mainwindow.h"
 #include "updatedialog.h"
+#include "vice/vicemerge.h"
 #include "welcomewidget.h"
 
 namespace {
@@ -1837,35 +1838,6 @@ void MainWindow::createActions()
     _actionLoadVplPalette = _ui->menuPalette->addAction(tr("Load Custom VICE Palette (.vpl)..."));
     connect(_actionLoadVplPalette, &QAction::triggered, this, &MainWindow::runLoadVplPaletteDialog);
 
-    // File -> Import OCP Art Studio and Export Native / Data formats.
-    _actionImportArtStudio = new QAction(tr("Import OCP Art Studio (.art / .ocp)..."), this);
-    _ui->menu_File->insertAction(_ui->actionImportImage, _actionImportArtStudio);
-    connect(_actionImportArtStudio, &QAction::triggered, this, &MainWindow::runImportArtStudioDialog);
-
-    auto* const export_native_menu = new QMenu(tr("Export Native / Data"), this);
-    _actionExportJson = export_native_menu->addAction(tr("Export JSON (.json)..."));
-    connect(_actionExportJson, &QAction::triggered, this, &MainWindow::runExportJsonDialog);
-    _actionExportKoala = export_native_menu->addAction(tr("Export Koala Painter (.koa)..."));
-    connect(_actionExportKoala, &QAction::triggered, this, &MainWindow::runExportKoalaDialog);
-    _actionExportArtStudioHires = export_native_menu->addAction(tr("Export OCP Art Studio Hi-Res (.art)..."));
-    connect(_actionExportArtStudioHires, &QAction::triggered, this, [this]() {
-        runExportArtStudioDialog(false);
-    });
-    _actionExportArtStudioAdvanced = export_native_menu->addAction(tr("Export Advanced Art Studio (.ocp)..."));
-    connect(_actionExportArtStudioAdvanced, &QAction::triggered, this, [this]() {
-        runExportArtStudioDialog(true);
-    });
-    _actionExportCTM9 = export_native_menu->addAction(tr("Export CharPad Pro CTM9 (.ctm)..."));
-    connect(_actionExportCTM9, &QAction::triggered, this, &MainWindow::runExportCTM9Dialog);
-
-    const QList<QAction*> file_actions = _ui->menu_File->actions();
-    const qsizetype export_img_idx = file_actions.indexOf(_ui->actionExportAsImage);
-    if (export_img_idx >= 0 && export_img_idx + 1 < file_actions.size()) {
-        _ui->menu_File->insertMenu(file_actions.at(export_img_idx + 1), export_native_menu);
-    } else {
-        _ui->menu_File->addMenu(export_native_menu);
-    }
-
     // Tools -> External Build / Run Commands (F5).
     _ui->menuTools->addSeparator();
     _actionRunExternalCommand = _ui->menuTools->addAction(tr("Run External Command"));
@@ -2657,137 +2629,6 @@ void MainWindow::runHardwareProfileDialog()
         tr("Target Hardware Profile: %1 (%2 colors)")
             .arg(QString::fromLatin1(profile.displayName))
             .arg(profile.nativePaletteSize));
-}
-
-void MainWindow::runImportArtStudioDialog()
-{
-    const QString path = QFileDialog::getOpenFileName(
-        this,
-        tr("Import OCP Art Studio Image"),
-        Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Koala),
-        tr("OCP Art Studio (*.art *.ocp);;All files (*)"));
-    if (path.isEmpty()) {
-        return;
-    }
-
-    const vchar64::Result<ArtStudioImageData> parsed = StateImport::loadArtStudio(path);
-    if (!parsed.isOk()) {
-        QMessageBox::warning(this, tr("Import OCP Art Studio"), parsed.errorMessage());
-        return;
-    }
-
-    auto state = std::make_unique<State>();
-    const vchar64::Result<vchar64::ImportReport> imported = StateImport::importArtStudioIntoState(
-        *state, parsed.value());
-    if (!imported.isOk()) {
-        QMessageBox::warning(this, tr("Import OCP Art Studio"), imported.errorMessage());
-        return;
-    }
-
-    const QFileInfo info(path);
-    Preferences::getInstance().setLastDirectory(Preferences::FileDialogKind::Koala, info.absolutePath());
-    State* const raw_state = state.get();
-    adoptDocument(std::move(state));
-    setDocumentPathAndTitle(raw_state, QString(), info.baseName());
-    showMessageOnStatusBar(
-        tr("Imported OCP Art Studio %1 image (%2)")
-            .arg(parsed.value().multicolor ? tr("Advanced Multicolor") : tr("Hi-Res"))
-            .arg(info.fileName()));
-}
-
-void MainWindow::runExportJsonDialog()
-{
-    const State* const state = getState();
-    if (state == nullptr) {
-        return;
-    }
-    const QString suggested = QDir(Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Export))
-                                  .filePath(QStringLiteral("project.json"));
-    const QString path = QFileDialog::getSaveFileName(
-        this, tr("Export JSON"), suggested, tr("JSON files (*.json)"));
-    if (path.isEmpty()) {
-        return;
-    }
-    const vchar64::Result<qint64> res = StateExport::saveJson(*state, path);
-    if (!res.isOk()) {
-        QMessageBox::warning(this, tr("Export JSON"), res.errorMessage());
-        return;
-    }
-    Preferences::getInstance().setLastDirectory(Preferences::FileDialogKind::Export, QFileInfo(path).absolutePath());
-    showMessageOnStatusBar(tr("Exported JSON (%1 bytes)").arg(res.value()));
-}
-
-void MainWindow::runExportKoalaDialog()
-{
-    const State* const state = getState();
-    if (state == nullptr) {
-        return;
-    }
-    const QString suggested = QDir(Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Export))
-                                  .filePath(QStringLiteral("screen.koa"));
-    const QString path = QFileDialog::getSaveFileName(
-        this, tr("Export Koala Painter (.koa)"), suggested, tr("Koala Painter (*.koa *.kla)"));
-    if (path.isEmpty()) {
-        return;
-    }
-    const vchar64::Result<qint64> res = StateExport::saveKoala(*state, path);
-    if (!res.isOk()) {
-        QMessageBox::warning(this, tr("Export Koala Painter"), res.errorMessage());
-        return;
-    }
-    Preferences::getInstance().setLastDirectory(Preferences::FileDialogKind::Export, QFileInfo(path).absolutePath());
-    showMessageOnStatusBar(tr("Exported Koala Painter image (%1 bytes)").arg(res.value()));
-}
-
-void MainWindow::runExportArtStudioDialog(bool advanced_ocp)
-{
-    const State* const state = getState();
-    if (state == nullptr) {
-        return;
-    }
-    const QString ext = advanced_ocp ? QStringLiteral("ocp") : QStringLiteral("art");
-    const QString suggested = QDir(Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Export))
-                                  .filePath(QStringLiteral("screen.%1").arg(ext));
-    const QString filter = advanced_ocp
-        ? tr("Advanced Art Studio (*.ocp)")
-        : tr("OCP Art Studio Hi-Res (*.art)");
-    const QString path = QFileDialog::getSaveFileName(
-        this,
-        advanced_ocp ? tr("Export Advanced Art Studio (.ocp)") : tr("Export OCP Art Studio Hi-Res (.art)"),
-        suggested,
-        filter);
-    if (path.isEmpty()) {
-        return;
-    }
-    const vchar64::Result<qint64> res = StateExport::saveArtStudio(*state, path, advanced_ocp);
-    if (!res.isOk()) {
-        QMessageBox::warning(this, tr("Export OCP Art Studio"), res.errorMessage());
-        return;
-    }
-    Preferences::getInstance().setLastDirectory(Preferences::FileDialogKind::Export, QFileInfo(path).absolutePath());
-    showMessageOnStatusBar(tr("Exported OCP Art Studio image (%1 bytes)").arg(res.value()));
-}
-
-void MainWindow::runExportCTM9Dialog()
-{
-    const State* const state = getState();
-    if (state == nullptr) {
-        return;
-    }
-    const QString suggested = QDir(Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Export))
-                                  .filePath(QStringLiteral("project.ctm"));
-    const QString path = QFileDialog::getSaveFileName(
-        this, tr("Export CharPad Pro CTM9"), suggested, tr("CharPad Project (*.ctm)"));
-    if (path.isEmpty()) {
-        return;
-    }
-    const vchar64::Result<qint64> res = StateExport::saveCTM9(*state, path);
-    if (!res.isOk()) {
-        QMessageBox::warning(this, tr("Export CharPad CTM9"), res.errorMessage());
-        return;
-    }
-    Preferences::getInstance().setLastDirectory(Preferences::FileDialogKind::Export, QFileInfo(path).absolutePath());
-    showMessageOnStatusBar(tr("Exported CharPad Pro CTM9 (%1 bytes)").arg(res.value()));
 }
 
 void MainWindow::runLoadVplPaletteDialog()
@@ -4323,15 +4164,10 @@ void MainWindow::updateMenus()
         _spinBoxMapY->setEnabled(has_documents);
     }
 
-    const std::array<QAction*, 15> actions = {
+    const std::array<QAction*, 10> actions = {
         _ui->actionExport,
         _ui->actionExportAs,
         _ui->actionExportAsImage,
-        _actionExportJson,
-        _actionExportKoala,
-        _actionExportArtStudioHires,
-        _actionExportArtStudioAdvanced,
-        _actionExportCTM9,
         _ui->actionSave,
         _ui->actionSaveAs,
         _ui->actionClose,
@@ -4775,13 +4611,61 @@ void MainWindow::processDroppedFiles(const QList<FileUtils::DroppedFile>& files)
     }
 }
 
+// Opens ImportVICEDialog modally (optionally pre-loaded via drag-and-drop) and
+// either adopts the finalized new-project State into an untitled DocumentSession
+// or merges selected assets into the active State in one atomic Undo macro.
 void MainWindow::runImportVICEDialog(const QString& preselected_path)
 {
-    ImportVICEDialog dialog(this);
-    dialog.setFilepath(preselected_path);
-    if (dialog.exec() == QDialog::Accepted) {
+    State* const active_state = getState();
+    QString active_title;
+    if (const DocumentSession* const session = findSessionByState(active_state)) {
+        active_title = session->title;
+    }
+
+    ImportVICEDialog dialog(
+        this,
+        active_state,
+        active_title,
+        ViceImportLaunchMode::kStandard,
+        nullptr,
+        preselected_path);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    if (dialog.selectedTarget() == ViceImportTarget::kNewProject) {
+        std::unique_ptr<State> imported_state = dialog.takeImportedState();
+        State* const raw_state = imported_state.get();
+        if (adoptDocument(std::move(imported_state)) == nullptr) {
+            return;
+        }
         const QString filepath = dialog.getFilepath();
-        setDocumentPathAndTitle(getState(), QString(), QFileInfo(filepath).baseName());
+        setDocumentPathAndTitle(raw_state, QString(), QFileInfo(filepath).baseName());
+        return;
+    }
+
+    if (active_state == nullptr) {
+        return;
+    }
+
+    const vchar64::ViceMergePayload payload = dialog.takeMergePayload();
+    const vchar64::ViceMergeSelection selection = dialog.mergeSelection();
+    const vchar64::Result<vchar64::ImportReport> merge_result = vchar64::ApplyViceMergeToState(
+        *active_state,
+        payload,
+        selection);
+    if (!merge_result.isOk()) {
+        QMessageBox::warning(
+            this,
+            tr("Import VICE Snapshot"),
+            merge_result.errorMessage());
+        return;
+    }
+
+    if (!merge_result.value().warnings.isEmpty()) {
+        showMessageOnStatusBar(merge_result.value().warnings.join(QStringLiteral(" ")));
+    } else {
+        showMessageOnStatusBar(tr("Imported selected assets from VICE snapshot."));
     }
 }
 
