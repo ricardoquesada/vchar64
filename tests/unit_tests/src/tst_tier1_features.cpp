@@ -268,7 +268,7 @@ void TestTier1Features::testMaterialPaletteAndExport()
     QVERIFY(asm_text.contains(QStringLiteral("MAT_ONE_WAY = $02")));
     QVERIFY(asm_text.contains(QStringLiteral("MAT_2X_BOOST = $06")));
     QVERIFY(asm_text.contains(QStringLiteral("MAT_SOLID_7 = $07")));
-    QVERIFY(asm_text.contains(QStringLiteral("level_materials:")));
+    QVERIFY(asm_text.contains(QStringLiteral("level_materials\n")));
 
     const QString c_path = temp_dir.filePath(QStringLiteral("level-materials.c"));
     const vchar64::Result<qint64> c_res = StateExport::saveMaterialsC(

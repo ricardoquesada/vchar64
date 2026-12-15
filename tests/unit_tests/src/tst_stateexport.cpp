@@ -564,7 +564,7 @@ void TestStateExport::testExportFeatureCharColorsRawPrgAsmCAllMapsAndCurrentMapO
         for (int i = 0; i < 3; ++i) {
             const QString ccPath = tempDir.filePath(QStringLiteral("game-char-colors0%1.s").arg(i + 1));
             const QString text = QString::fromUtf8(ReadWholeFile(ccPath));
-            QVERIFY(text.contains(QStringLiteral("char_colors0%1:").arg(i + 1)));
+            QVERIFY(text.contains(QStringLiteral("char_colors0%1\n").arg(i + 1)));
             QVERIFY(text.contains(QStringLiteral("CHAR_COLORS0%1_COUNT = 6").arg(i + 1)));
         }
 
@@ -613,7 +613,7 @@ void TestStateExport::testExportFeatureCharColorsRawPrgAsmCAllMapsAndCurrentMapO
         QVERIFY(QFileInfo::exists(tempDir.filePath(QStringLiteral("cur-char-colors.s"))));
         QVERIFY(!QFileInfo::exists(tempDir.filePath(QStringLiteral("cur-char-colors01.s"))));
         const QString asmText = QString::fromUtf8(ReadWholeFile(tempDir.filePath(QStringLiteral("cur-char-colors.s"))));
-        QVERIFY(asmText.contains(QStringLiteral("char_colors:")));
+        QVERIFY(asmText.contains(QStringLiteral("char_colors\n")));
         QVERIFY(asmText.contains(QStringLiteral("CHAR_COLORS_COUNT = 6")));
 
         // C
@@ -895,7 +895,7 @@ void TestStateExport::testSaveAsmFormatAndCoreAppVersion()
 
     const QString text = QString::fromUtf8(ReadWholeFile(path));
     QVERIFY(text.contains(QStringLiteral("; Exported using VChar64 v1.0.0")));
-    QVERIFY(text.contains(QStringLiteral("hero_chars:\n")));
+    QVERIFY(text.contains(QStringLiteral("hero_chars\n")));
     QVERIFY(text.contains(QStringLiteral(".byte $00,$01,$02,$03,$04,$05,$06,$07,$08,$09,$0a,$0b,$0c,$0d,$0e,$0f")));
     QVERIFY(text.contains(QStringLiteral(".byte $fe\t; 16")));
     QVERIFY(text.contains(QStringLiteral("HERO_CHARS_COUNT = 17")));
@@ -915,7 +915,7 @@ void TestStateExport::testSaveAsmLabelSanitization()
     const QString asmPath = tempDir.filePath(QStringLiteral("sanitized.s"));
     QVERIFY(StateExport::saveAsm(asmPath, bytes.data(), bytes.size(), QStringLiteral("64.level-1")).isOk());
     const QString asmText = QString::fromUtf8(ReadWholeFile(asmPath));
-    QVERIFY(asmText.contains(QStringLiteral("_64_level_1:\n")));
+    QVERIFY(asmText.contains(QStringLiteral("_64_level_1\n")));
     QVERIFY(asmText.contains(QStringLiteral("_64_LEVEL_1_COUNT = 4\n")));
 
     // 2. Empty label falls back to vchar64_data, and newline injection cannot break out of label line.
@@ -927,7 +927,7 @@ void TestStateExport::testSaveAsmLabelSanitization()
         QStringLiteral("tiles\n.org $1000"))
             .isOk());
     const QString injectedText = QString::fromUtf8(ReadWholeFile(injectedPath));
-    QVERIFY(injectedText.contains(QStringLiteral("tiles__org__1000:\n")));
+    QVERIFY(injectedText.contains(QStringLiteral("tiles__org__1000\n")));
     QVERIFY(!injectedText.contains(QStringLiteral("\n.org $1000")));
 
     // 3. saveTilesAsm also sanitizes the label while preserving per-tile name comments.
@@ -941,7 +941,7 @@ void TestStateExport::testSaveAsmLabelSanitization()
         QStringLiteral("99-tiles"))
             .isOk());
     const QString tilesAsmText = QString::fromUtf8(ReadWholeFile(tilesAsmPath));
-    QVERIFY(tilesAsmText.contains(QStringLiteral("_99_tiles:\n")));
+    QVERIFY(tilesAsmText.contains(QStringLiteral("_99_tiles\n")));
     QVERIFY(tilesAsmText.contains(QStringLiteral("_99_TILES_COUNT = 4\n")));
     QVERIFY(tilesAsmText.contains(QStringLiteral("; Tile 0: Hero\n")));
 }
@@ -1227,7 +1227,7 @@ void TestStateExport::testMultiMapExportsRawPrgAsmCAndCurrentMapOnlyFlag()
         for (int i = 0; i < 3; ++i) {
             const QString path = tempDir.filePath(QStringLiteral("game-map0%1.s").arg(i + 1));
             const QString text = QString::fromUtf8(ReadWholeFile(path));
-            QVERIFY(text.contains(QStringLiteral("map0%1:").arg(i + 1)));
+            QVERIFY(text.contains(QStringLiteral("map0%1\n").arg(i + 1)));
             QVERIFY(text.contains(QStringLiteral("MAP0%1_COUNT = 6").arg(i + 1)));
         }
 
@@ -1273,7 +1273,7 @@ void TestStateExport::testMultiMapExportsRawPrgAsmCAndCurrentMapOnlyFlag()
         QVERIFY(QFileInfo::exists(tempDir.filePath(QStringLiteral("cur-map.s"))));
         QVERIFY(!QFileInfo::exists(tempDir.filePath(QStringLiteral("cur-map01.s"))));
         const QString asmText = QString::fromUtf8(ReadWholeFile(tempDir.filePath(QStringLiteral("cur-map.s"))));
-        QVERIFY(asmText.contains(QStringLiteral("map:")));
+        QVERIFY(asmText.contains(QStringLiteral("map\n")));
         QVERIFY(asmText.contains(QStringLiteral("MAP_COUNT = 6")));
 
         // C
@@ -1574,7 +1574,7 @@ void TestStateExport::testExportFeatureTilesAndFilenameSuffix()
         const QString asmBase = tempDir.filePath(QStringLiteral("arb.s"));
         QVERIFY(arbState.exportAsm(asmBase, props).isOk());
         const QString asmTiles = QString::fromUtf8(ReadWholeFile(tempDir.filePath(QStringLiteral("arb-tiles.s"))));
-        QVERIFY(asmTiles.contains(QStringLiteral("tiles:\n")));
+        QVERIFY(asmTiles.contains(QStringLiteral("tiles\n")));
         QVERIFY(asmTiles.contains(QStringLiteral("TILES_COUNT = 1200\n")));
 
         const QString cBase = tempDir.filePath(QStringLiteral("arb.c"));
@@ -1920,7 +1920,7 @@ void TestStateExport::testBitmapExportsCharset16BitTilesAndScreenColorsRawPrgAsm
     const QString asmTiles = QString::fromUtf8(ReadWholeFile(tempDir.filePath(QStringLiteral("bm-tiles.s"))));
     QVERIFY(asmTiles.contains(QStringLiteral(".word $012b,$0100")));
     const QString asmScr1 = QString::fromUtf8(ReadWholeFile(tempDir.filePath(QStringLiteral("bm-screen-colors01.s"))));
-    QVERIFY(asmScr1.contains(QStringLiteral("screen_colors01:")));
+    QVERIFY(asmScr1.contains(QStringLiteral("screen_colors01\n")));
     QVERIFY(asmScr1.contains(QStringLiteral(".byte $65,$87")));
 
     const QString cBase = tempDir.filePath(QStringLiteral("bm.c"));

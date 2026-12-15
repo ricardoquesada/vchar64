@@ -23,12 +23,11 @@ namespace vchar64 {
 
 namespace {
 
-    constexpr std::array<AsmDialectSpec, 6> kDialectSpecs { {
-        { "default", "Default (Generic)", "; ", ".byte ", ".word ", "", true },
+    constexpr std::array<AsmDialectSpec, 5> kDialectSpecs { {
+        { "64tass", "64tass", "; ", ".byte ", ".word ", "", false },
         { "kickasm", "KickAssembler", "// ", ".byte ", ".word ", ".const ", true },
         { "ca65", "ca65 (cc65)", "; ", ".byte ", ".word ", "", true },
         { "acme", "ACME", "; ", "!byte ", "!word ", "", false },
-        { "64tass", "64tass", "; ", ".byte ", ".word ", "", false },
         { "dasm", "DASM", "; ", "    dc.b ", "    dc.w ", "", true },
     } };
 
@@ -51,8 +50,8 @@ bool ParseAsmDialectName(const QString& name, AsmDialect* out_dialect) noexcept
         return false;
     }
     const QString lowered = name.trimmed().toLower();
-    if (lowered == QLatin1StringView("default") || lowered == QLatin1StringView("generic")) {
-        *out_dialect = AsmDialect::kDefault;
+    if (lowered == QLatin1StringView("64tass") || lowered == QLatin1StringView("tass")) {
+        *out_dialect = AsmDialect::k64tass;
         return true;
     }
     if (lowered == QLatin1StringView("kickasm") || lowered == QLatin1StringView("kickassembler")) {
@@ -65,10 +64,6 @@ bool ParseAsmDialectName(const QString& name, AsmDialect* out_dialect) noexcept
     }
     if (lowered == QLatin1StringView("acme")) {
         *out_dialect = AsmDialect::kAcme;
-        return true;
-    }
-    if (lowered == QLatin1StringView("64tass") || lowered == QLatin1StringView("tass")) {
-        *out_dialect = AsmDialect::k64tass;
         return true;
     }
     if (lowered == QLatin1StringView("dasm")) {

@@ -32,12 +32,11 @@ namespace vchar64 {
 
 /** @brief Supported 6502 assembler syntax presets for ASM exports. */
 enum class AsmDialect : uint8_t {
-    kDefault = 0, /**< Generic `.byte`/`.word`, `NAME = val`, `label:`, `;` comments. */
+    k64tass = 0, /**< 64tass (default): `.byte`/`.word`, `NAME = val`, `label`, `;` comments. */
     kKickAssembler = 1, /**< KickAssembler: `.byte`/`.word`, `.const NAME = val`, `label:`, `//` comments. */
     kCa65 = 2, /**< cc65/ca65: `.byte`/`.word`, `NAME = val`, `label:`, `;` comments. */
     kAcme = 3, /**< ACME: `!byte`/`!word`, `NAME = val`, `label`, `;` comments. */
-    k64tass = 4, /**< 64tass: `.byte`/`.word`, `NAME = val`, `label`, `;` comments. */
-    kDasm = 5, /**< DASM: `    dc.b`/`    dc.w`, `NAME = val`, `label:`, `;` comments. */
+    kDasm = 4, /**< DASM: `    dc.b`/`    dc.w`, `NAME = val`, `label:`, `;` comments. */
 };
 
 /** @brief Cell serialization order for exported tile/color maps. */
@@ -49,19 +48,19 @@ enum class MapExportOrder : uint8_t {
 
 /** @brief Formatting rules for a single 6502 assembler dialect. */
 struct AsmDialectSpec {
-    const char* cliName = "default";
-    const char* displayName = "Default (ca65 / Generic)";
+    const char* cliName = "64tass";
+    const char* displayName = "64tass";
     const char* commentPrefix = "; ";
     const char* byteDirective = ".byte ";
     const char* wordDirective = ".word ";
     const char* constPrefix = "";
-    bool labelColon = true;
+    bool labelColon = false;
 };
 
-/** @brief Returns the static syntax descriptor for `dialect` (falls back to `kDefault`). */
+/** @brief Returns the static syntax descriptor for `dialect` (falls back to `k64tass`). */
 [[nodiscard]] const AsmDialectSpec& GetAsmDialectSpec(AsmDialect dialect) noexcept;
 
-/** @brief Parses a case-insensitive CLI dialect name (`default`, `kickasm`, `ca65`, `acme`, `64tass`, `dasm`). */
+/** @brief Parses a case-insensitive CLI dialect name (`64tass`, `kickasm`, `ca65`, `acme`, `dasm`). */
 [[nodiscard]] bool ParseAsmDialectName(const QString& name, AsmDialect* outDialect) noexcept;
 
 /** @brief Parses a case-insensitive CLI map order name (`row-major`, `column-major`, `room-sliced`). */

@@ -103,7 +103,7 @@ public:
         const uint8_t* buffer,
         size_t bufferSize,
         const QString& label,
-        vchar64::AsmDialect dialect = vchar64::AsmDialect::kDefault);
+        vchar64::AsmDialect dialect = vchar64::AsmDialect::k64tass);
 
     /** @brief Atomically writes `wordCount` 16-bit words as 8-word-per-line 6502 assembly using `dialect`. */
     [[nodiscard]] static vchar64::Result<qint64> saveAsm16(
@@ -111,7 +111,7 @@ public:
         const uint16_t* buffer,
         size_t wordCount,
         const QString& label,
-        vchar64::AsmDialect dialect = vchar64::AsmDialect::kDefault);
+        vchar64::AsmDialect dialect = vchar64::AsmDialect::k64tass);
 
     /**
      * @brief Atomically writes an 8-bit tile composition table as 6502 assembly with sanitized
@@ -124,7 +124,7 @@ public:
         size_t tileArea,
         const std::vector<QString>& tileNames,
         const QString& label,
-        vchar64::AsmDialect dialect = vchar64::AsmDialect::kDefault);
+        vchar64::AsmDialect dialect = vchar64::AsmDialect::k64tass);
 
     /**
      * @brief Atomically writes a 16-bit tile composition table as 6502 assembly with sanitized
@@ -137,7 +137,7 @@ public:
         size_t tileArea,
         const std::vector<QString>& tileNames,
         const QString& label,
-        vchar64::AsmDialect dialect = vchar64::AsmDialect::kDefault);
+        vchar64::AsmDialect dialect = vchar64::AsmDialect::k64tass);
 
     /**
      * @brief Normalizes `rawName` into a valid ISO C17 / 6502 identifier (`[A-Za-z_][A-Za-z0-9_]*`).
@@ -195,7 +195,7 @@ public:
         size_t bufferSize,
         const vchar64::MaterialPalette& materialPalette,
         const QString& label,
-        vchar64::AsmDialect dialect = vchar64::AsmDialect::kDefault);
+        vchar64::AsmDialect dialect = vchar64::AsmDialect::k64tass);
 
     /**
      * @brief Atomically writes 4-bit character materials as ISO C17, prepending
@@ -288,7 +288,7 @@ public:
         const QSize& roomSize,
         vchar64::EntitySortOrder sortOrder,
         const QString& label,
-        vchar64::AsmDialect dialect = vchar64::AsmDialect::kDefault);
+        vchar64::AsmDialect dialect = vchar64::AsmDialect::k64tass);
 
     /** @brief Atomically writes a map's 8-bit entity & trigger zone table as strict ISO C17 (`#define ENT_<NAME>` + structs). */
     [[nodiscard]] static vchar64::Result<qint64> saveEntitiesC(
@@ -338,7 +338,7 @@ public:
         const vchar64::SpriteBank& bank,
         const QString& filename,
         const QString& label = QStringLiteral("sprites"),
-        vchar64::AsmDialect dialect = vchar64::AsmDialect::kDefault);
+        vchar64::AsmDialect dialect = vchar64::AsmDialect::k64tass);
 
     /** @brief Atomically exports `bank` as strict ISO C17 `const uint8_t` 64-byte-aligned sprite arrays. */
     [[nodiscard]] static vchar64::Result<qint64> saveSpritesC(

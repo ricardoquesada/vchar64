@@ -75,16 +75,27 @@ void TestTier2Features::testAsmDialectsMapOrderAndRle()
 {
     using namespace vchar64;
 
-    AsmDialect parsed = AsmDialect::kDefault;
-    QVERIFY(ParseAsmDialectName(QStringLiteral("kickasm"), &parsed));
-    QCOMPARE(parsed, AsmDialect::kKickAssembler);
-    QVERIFY(ParseAsmDialectName(QStringLiteral("ACME"), &parsed));
-    QCOMPARE(parsed, AsmDialect::kAcme);
+    AsmDialect parsed = AsmDialect::k64tass;
+    QVERIFY(!ParseAsmDialectName(QStringLiteral("default"), &parsed));
+    QVERIFY(!ParseAsmDialectName(QStringLiteral("generic"), &parsed));
     QVERIFY(ParseAsmDialectName(QStringLiteral("64tass"), &parsed));
     QCOMPARE(parsed, AsmDialect::k64tass);
+    QVERIFY(ParseAsmDialectName(QStringLiteral("kickasm"), &parsed));
+    QCOMPARE(parsed, AsmDialect::kKickAssembler);
+    QVERIFY(ParseAsmDialectName(QStringLiteral("ca65"), &parsed));
+    QCOMPARE(parsed, AsmDialect::kCa65);
+    QVERIFY(ParseAsmDialectName(QStringLiteral("ACME"), &parsed));
+    QCOMPARE(parsed, AsmDialect::kAcme);
     QVERIFY(ParseAsmDialectName(QStringLiteral("dasm"), &parsed));
     QCOMPARE(parsed, AsmDialect::kDasm);
     QVERIFY(!ParseAsmDialectName(QStringLiteral("unknown_asm"), &parsed));
+
+    // Verify 64tass is the default ExportProperties dialect and formats cleanly.
+    const State::ExportProperties default_props;
+    QCOMPARE(default_props.asmDialect, AsmDialect::k64tass);
+    QCOMPARE(FormatAsmHexConst(AsmDialect::k64tass, QStringLiteral("ENT_BAT"), 0x05U, 2),
+        QStringLiteral("ENT_BAT = $05"));
+    QCOMPARE(FormatAsmLabel(AsmDialect::k64tass, QStringLiteral("my_map")), QStringLiteral("my_map"));
 
     QCOMPARE(FormatAsmHexConst(AsmDialect::kKickAssembler, QStringLiteral("ENT_BAT"), 0x05U, 2),
         QStringLiteral(".const ENT_BAT = $05"));

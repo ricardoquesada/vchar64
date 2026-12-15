@@ -617,7 +617,7 @@ template <typename ElementT>
     const QString& null_error_message,
     size_t tile_area = 0U,
     const std::vector<QString>* tile_names = nullptr,
-    vchar64::AsmDialect dialect = vchar64::AsmDialect::kDefault)
+    vchar64::AsmDialect dialect = vchar64::AsmDialect::k64tass)
 {
     static_assert(sizeof(ElementT) == 1U || sizeof(ElementT) == 2U);
 
@@ -813,7 +813,7 @@ template <typename ElementT>
     size_t size,
     const QString& label,
     uint16_t load_address,
-    vchar64::AsmDialect dialect = vchar64::AsmDialect::kDefault)
+    vchar64::AsmDialect dialect = vchar64::AsmDialect::k64tass)
 {
     switch (format) {
     case State::EXPORT_FORMAT_RAW:
@@ -838,7 +838,7 @@ template <typename ElementT>
     size_t count,
     const QString& label,
     uint16_t load_address,
-    vchar64::AsmDialect dialect = vchar64::AsmDialect::kDefault)
+    vchar64::AsmDialect dialect = vchar64::AsmDialect::k64tass)
 {
     switch (format) {
     case State::EXPORT_FORMAT_RAW:

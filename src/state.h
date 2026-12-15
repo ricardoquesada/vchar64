@@ -413,7 +413,7 @@ public:
         ExportFormat format = EXPORT_FORMAT_RAW;
         uint16_t features = EXPORT_FEATURE_CHARSET;
         MapExportWidth mapWidth = MapExportWidth::kAuto;
-        vchar64::AsmDialect asmDialect = vchar64::AsmDialect::kDefault;
+        vchar64::AsmDialect asmDialect = vchar64::AsmDialect::k64tass;
         vchar64::MapExportOrder mapExportOrder = vchar64::MapExportOrder::kRowMajor;
         bool rleCompressMap = false;
         bool bundleSingleFile = false;
@@ -422,7 +422,7 @@ public:
         [[nodiscard]] bool hasExtendedExportOptions() const noexcept
         {
             return entitiesAddress != 0x5C00U
-                || asmDialect != vchar64::AsmDialect::kDefault
+                || asmDialect != vchar64::AsmDialect::k64tass
                 || mapExportOrder != vchar64::MapExportOrder::kRowMajor
                 || rleCompressMap
                 || bundleSingleFile

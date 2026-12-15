@@ -207,7 +207,7 @@ int main(int argc, char* argv[])
         QStringLiteral("address"));
     const QCommandLineOption opt_dialect(
         QStringLiteral("dialect"),
-        QStringLiteral("ASM dialect: default | kickasm | ca65 | acme | 64tass | dasm."),
+        QStringLiteral("ASM dialect: 64tass | kickasm | ca65 | acme | dasm (default: 64tass)."),
         QStringLiteral("dialect"));
     const QCommandLineOption opt_map_order(
         QStringLiteral("map-order"),

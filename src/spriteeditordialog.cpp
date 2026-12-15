@@ -670,7 +670,7 @@ void SpriteEditorDialog::onExportAsm()
     }
     const vchar64::AsmDialect dialect = (_state != nullptr)
         ? _state->exportProperties().asmDialect
-        : vchar64::AsmDialect::kDefault;
+        : vchar64::AsmDialect::k64tass;
     const vchar64::Result<qint64> res = StateExport::saveSpritesAsm(_bank, path, QStringLiteral("sprites"), dialect);
     if (!res.isOk()) {
         QMessageBox::warning(this, tr("Export Failed"), res.errorMessage());

@@ -159,7 +159,7 @@ struct SpriteBank {
 [[nodiscard]] QString FormatSpritesAsm(
     const SpriteBank& bank,
     const QString& label,
-    AsmDialect dialect = AsmDialect::kDefault);
+    AsmDialect dialect = AsmDialect::k64tass);
 
 /** @brief Formats `bank` as ISO C17 `uint8_t` 64-byte aligned sprite arrays. */
 [[nodiscard]] QString FormatSpritesC(
