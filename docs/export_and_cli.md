@@ -185,11 +185,11 @@ vchar64-cli <info|export> <project> [options]
 ### Makefile Integration Example
 
 ```makefile
-ASSETS_DIR := assets
+ASSETS_DIR := examples
 BUILD_DIR  := build
 VCHAR_CLI  := vchar64-cli
 
-$(BUILD_DIR)/level1.asm: $(ASSETS_DIR)/level1.vchar64proj
+$(BUILD_DIR)/level1.asm: $(ASSETS_DIR)/demo_commando_l1_complete.vchar64proj
 	@mkdir -p $(BUILD_DIR)
 	$(VCHAR_CLI) export $< \
 		--format asm --dialect 64tass --bundle \
@@ -197,7 +197,7 @@ $(BUILD_DIR)/level1.asm: $(ASSETS_DIR)/level1.vchar64proj
 		--sections charset,tiles,map,colors,materials,entities \
 		--out $@
 
-$(BUILD_DIR)/sprites.prg: $(ASSETS_DIR)/level1.vchar64proj
+$(BUILD_DIR)/sprites.prg: $(ASSETS_DIR)/demo_commando_l1_complete.vchar64proj
 	@mkdir -p $(BUILD_DIR)
 	$(VCHAR_CLI) export $< --format sprites-prg --addr '$$2000' --out $@
 

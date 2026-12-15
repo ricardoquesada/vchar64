@@ -10,7 +10,7 @@ VChar64 organizes graphics editing around five dockable panels and a central mul
 ![VChar64 Main Workspace](assets/screenshot_workspace.png)
 
 /// caption
-Default Map Editing layout with Tile Inspector, Map canvas, Colors dock, Tileset, and Charset.
+Default Map Editing layout with Tile Inspector, Map canvas, Colors dock, Tileset, and Charset ([`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj)).
 ///
 
 ---
@@ -23,7 +23,34 @@ Default Map Editing layout with Tile Inspector, Map canvas, Colors dock, Tileset
 - **Tileset Dock**: Grid of project tiles (`1×1` up to `32×32` chars), tile index selector, **Tile Name** (up to 32 ASCII chars), and **Tile Tag** (`0–255`).
 - **Charset Dock**: Raw `8×8` character bank (`256` chars in Text/ECM, up to `4,096` in Bitmap), color-swatched **Material** dropdown (`0–15`), and `...` button for Material Definitions.
 
-Switch workspace layouts via `View -> Layouts` (`Map Editing`, `Tile Editing`, `Charset Editing`, or custom saved layouts).
+Switch workspace layouts via `View -> Layouts` (`Map Editing`, `Tile Design`, `Charset Design`, or custom saved layouts).
+
+---
+
+## Charset Editing (VChar64's Core Workflow)
+
+VChar64 began as a dedicated Commodore 64 charset editor. You can still work directly on `8×8` characters and multi-character fonts without using maps, terrains, or entities.
+
+Select **`View -> Layouts -> Charset Design`** to expand the **Charset** and **Tileset** docks across the bottom while keeping **Tile Inspector** large on the left:
+
+- **Pixel Editing in Tile Inspector**: Left-click to paint the active VIC-II pen, or right-click to paint Background (`$D021`). Toggle **Pixel Flood Fill**, **`1×1`/`2×2` Brush**, or **H/V Symmetry** from the Tile Inspector toolbar.
+- **Fast Glyph Transforms (`Tile` menu)**: Flip horizontally or vertically, rotate 90 degrees, shift pixels with wraparound (for scrolling charsets), invert bits, or swap pen colors (`Colors -> Swap Pens...`).
+- **Tile Compose Mode**: For `2×2` or larger demoscene fonts, build glyphs from shared `8×8` characters in the **Charset** dock so duplicate corners and borders reuse one character slot.
+- **Direct Binary Round-Trip**: Open or export raw `2 KiB` charsets (`.raw`, `.64c`, `.prg`, or Atari `.fnt`) directly when you only need character data.
+
+![Multicolor 2x2 Font in Charset Design Layout](assets/screenshot_charset_editing.png)
+
+/// caption
+Charset Design layout editing a classic C64 multicolor `2×2` chrome font in [`examples/font_subchrist_chrome_2x2.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/font_subchrist_chrome_2x2.vchar64proj).
+///
+
+For `1×1` (`8×8`) single-character work, every tile corresponds directly to one glyph in the **Charset** dock. In Extended Color Mode (`ECM`), VChar64 displays all four background banks (`$D021..$D024`) simultaneously in the Charset dock:
+
+![1x1 Extended Color Mode Charset Editing](assets/screenshot_charset_1x1_ecm.png)
+
+/// caption
+Classic `1×1` (`8×8`) Extended Color Mode (`ECM`) charset editing in [`examples/game_hero_ecm.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_hero_ecm.vchar64proj), showing glyph `#42` in Tile Inspector and all four ECM background banks in the Charset dock.
+///
 
 ---
 

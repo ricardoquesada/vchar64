@@ -40,16 +40,36 @@ VChar64 separates visual artwork, level building, collision rules, and gameplay 
 
 ## Workspace Highlights
 
-Inspect the main workspace, collision overlays, autotiling, entities, hardware sprites, and PAL CRT preview in one window:
+Inspect charset editing, TrueType font import, level maps, collision overlays, autotiling, entities, hardware sprites, and PAL CRT preview in one window:
+
+=== "Charset Editing"
+
+    Edit `8×8` characters and multi-character demoscene fonts pixel by pixel in **Charset Design** layout (`View -> Layouts -> Charset Design`).
+
+    ![VChar64 Charset Design Layout](assets/screenshot_charset_editing.png)
+
+    /// caption
+    Charset Design layout editing [`examples/font_subchrist_chrome_2x2.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/font_subchrist_chrome_2x2.vchar64proj) with the multicolor `A` glyph zoomed in Tile Inspector.
+    ///
+
+=== "TrueType Fonts"
+
+    Convert system or external `.ttf` and `.otf` fonts into C64 charsets, tiles, specimen grids, and optical kerning tables (`File -> Import TrueType Font...`).
+
+    ![TrueType Font Import Dialog](assets/screenshot_import_ttf.png){ loading=lazy }
+
+    /// caption
+    TrueType Font Importer generating [`examples/demo_ttf_proportional_font.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_ttf_proportional_font.vchar64proj) as a `2×2` Hi-Res alphanumeric font with live kerned preview.
+    ///
 
 === "Main Workspace"
 
     Edit the Map, Tile Inspector, Tileset, Charset, and VIC-II Color Palette side by side with an interactive minimap and dockable layouts.
 
-    ![VChar64 Main Workspace](assets/screenshot_workspace.png)
+    ![VChar64 Main Workspace](assets/screenshot_workspace.png){ loading=lazy }
 
     /// caption
-    Main workspace editing `examples/game_commando_l1.vchar64proj` with Tile Inspector, Map canvas, Minimap, Tileset, Charset, and Colors dock.
+    Main workspace editing [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj) with Tile Inspector, Map canvas, Minimap, Tileset, Charset, and Colors dock.
     ///
 
 === "Materials & Vision"
@@ -59,7 +79,7 @@ Inspect the main workspace, collision overlays, autotiling, entities, hardware s
     ![Material Vision Overlay](assets/screenshot_material_vision.png){ loading=lazy }
 
     /// caption
-    Material Vision (++m++) highlighting character collision zones across the Map, Tileset, and Charset docks.
+    Material Vision (++m++) highlighting character collision zones in [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj).
     ///
 
 === "Terrains & Autotiling"
@@ -69,7 +89,7 @@ Inspect the main workspace, collision overlays, autotiling, entities, hardware s
     ![Terrain Autotiling on Map](assets/screenshot_terrain_painted.png){ loading=lazy }
 
     /// caption
-    Terrain Brush (++a++) with the contextual Terrain bar painting connected 16-pattern stone walls automatically.
+    Terrain Brush (++a++) painting connected 16-pattern stone walls in [`examples/demo_dungeon_terrains.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_dungeon_terrains.vchar64proj).
     ///
 
 === "Entities & Trigger Zones"
@@ -79,7 +99,7 @@ Inspect the main workspace, collision overlays, autotiling, entities, hardware s
     ![Entities and Trigger Zones on Map](assets/screenshot_entities_sprites.png){ loading=lazy }
 
     /// caption
-    Entity Mode (++n++) showing linked hardware sprites, a Trigger Zone (`Archway Ambush`), and Flexi-Grid room boundaries (`R56..R79`).
+    Entity Mode (++n++) showing linked hardware sprites, the `Archway Ambush` Trigger Zone, and Flexi-Grid rooms in [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj).
     ///
 
 === "Hardware Sprite Editor"
@@ -89,7 +109,7 @@ Inspect the main workspace, collision overlays, autotiling, entities, hardware s
     ![C64 Hardware Sprite Editor](assets/screenshot_sprite_editor.png){ loading=lazy }
 
     /// caption
-    C64 Hardware Sprite Editor (`Tools -> C64 Hardware Sprite Editor...`) editing a Multicolor Hero with a Hi-Res Outline overlay sprite.
+    C64 Hardware Sprite Editor editing the Multicolor Hero and Hi-Res Outline overlay from [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj).
     ///
 
 === "CRT / PAL Preview"
@@ -99,7 +119,7 @@ Inspect the main workspace, collision overlays, autotiling, entities, hardware s
     ![CRT PAL Chroma Preview](assets/screenshot_crt_preview.png){ loading=lazy }
 
     /// caption
-    CRT / PAL Chroma Preview (`View -> CRT / PAL Preview`) simulating horizontal PAL color blending and scanlines.
+    CRT / PAL Chroma Preview (`View -> CRT / PAL Preview`) active on [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj).
     ///
 
 ---
@@ -138,6 +158,23 @@ flowchart LR
 ```
 
 Follow the [Guided Tutorial](tutorial.md) for a 10-minute walkthrough, or read [Materials](materials.md), [Terrains](terrains.md), [Entities & Trigger Zones](entities.md), and [Hardware Sprites](sprites.md).
+
+---
+
+## Example Projects in This Guide
+
+Every example shown in this documentation ships inside the repository's `examples/` folder. Open any `.vchar64proj` file in VChar64 to inspect or modify it live:
+
+| Project File | What It Demonstrates | Guide Section |
+| :--- | :--- | :--- |
+| [`font_subchrist_chrome_2x2.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/font_subchrist_chrome_2x2.vchar64proj) | Classic C64 multicolor `2×2` demoscene font and Charset Design workflow. | [Charset Editing](workspace.md#charset-editing-vchar64s-core-workflow) |
+| [`game_hero_ecm.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_hero_ecm.vchar64proj) | Classic `1×1` (`8×8`) Extended Color Mode (`ECM`) charset with 4 background banks. | [Charset Editing](workspace.md#charset-editing-vchar64s-core-workflow) |
+| [`game_commando_l1.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_commando_l1.vchar64proj) | Clean starting Commando Level 1 map (`40×200` multicolor) for the tutorial. | [Guided Tutorial](tutorial.md) |
+| [`demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj) | Complete showcase with Materials, Hardware Sprites, Entities, Trigger Zone, Animations, and Flexi-Grid. | [Materials](materials.md), [Entities](entities.md), [Sprites](sprites.md), [Animations](animations_and_preview.md) |
+| [`demo_dungeon_terrains.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_dungeon_terrains.vchar64proj) | 16-pattern Edge 4-bit (`NESW`) Stone Wall terrain set and autotiled dungeon fortress. | [Terrains & Autotiling](terrains.md) |
+| [`demo_ttf_proportional_font.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_ttf_proportional_font.vchar64proj) | TrueType imported `2×2` Hi-Res alphanumeric font with 383 optical kerning pairs. | [TrueType Fonts & Kerning](import_and_ripper.md#import-truetype-fonts-and-font-kerning) |
+| [`demo_vice_snapshot_rip.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_vice_snapshot_rip.vchar64proj) | Ripped VICE snapshot containing Charset, Screen RAM, 4 active VIC sprites, and linked entities. | [VICE Snapshot Ripper](import_and_ripper.md#the-upgraded-vice-snapshot-ripper-vsf) |
+| [`demo_atari_antic_profile.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_atari_antic_profile.vchar64proj) | Atari 8-bit ANTIC/GTIA hardware profile with Atari internal Key Map and `1×1` font. | [Hardware Profiles & Key Maps](hardware_and_keymaps.md) |
 
 ---
 

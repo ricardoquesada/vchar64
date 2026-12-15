@@ -65,7 +65,7 @@ Open the editor in either of two ways:
 ![C64 Hardware Sprite Editor](assets/screenshot_sprite_editor.png)
 
 /// caption
-C64 Hardware Sprite Editor (`Tools -> C64 Hardware Sprite Editor...`) editing a Multicolor Hero composited with a Hi-Res Outline overlay (`#1 Hero Outline`) and an active walk cycle.
+C64 Hardware Sprite Editor editing the Multicolor Hero, Hi-Res Outline overlay (`#1 Hero Outline`), and walk cycle in [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj).
 ///
 
 ### 4. Create Sprite Animations
@@ -90,9 +90,9 @@ C64 Hardware Sprite Editor (`Tools -> C64 Hardware Sprite Editor...`) editing a 
 - **From `vchar64-cli`** (for Makefiles and CI):
 
 ```bash
-vchar64-cli export level1.vchar64proj --format sprites-prg --addr '$2000' --out build/sprites.prg
-vchar64-cli export level1.vchar64proj --format sprites-asm --out build/sprites.asm
-vchar64-cli export level1.vchar64proj --format sprites-c --out build/sprites.c
+vchar64-cli export examples/demo_commando_l1_complete.vchar64proj --format sprites-prg --addr '$2000' --out build/sprites.prg
+vchar64-cli export examples/demo_commando_l1_complete.vchar64proj --format sprites-asm --out build/sprites.asm
+vchar64-cli export examples/demo_commando_l1_complete.vchar64proj --format sprites-c --out build/sprites.c
 ```
 
 !!! tip "VIC-II Sprite Pointer Math"

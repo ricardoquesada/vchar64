@@ -63,7 +63,7 @@ Entities and Trigger Zones adapt to every classic 8-bit game architecture:
 ![Entities and Trigger Zones on Map](assets/screenshot_entities_sprites.png)
 
 /// caption
-Entity Mode (++n++) on Commando Level 1 with the contextual Entity bar, linked sprites, a Trigger Zone (`Archway Ambush`), and Flexi-Grid rooms.
+Entity Mode (++n++) in [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj) showing linked sprites, the `Archway Ambush` Trigger Zone, and Flexi-Grid rooms.
 ///
 
 ### 3. Define Custom Entity Types, Parameters, and Linked Sprites
@@ -83,7 +83,7 @@ Define up to `256` reusable entity archetypes (`Type ID 0..255`) shared across a
 ![Entity and Trigger Zone Editor](assets/screenshot_entity_editor.png)
 
 /// caption
-Entity & Trigger Zone Editor configuring Entity Types, live thumbnail **Preview Sprite** linking, and compact `uint8_t` gameplay parameter definitions (`p0..p3`).
+Entity & Trigger Zone Editor configuring Entity Types, live **Preview Sprite** linking, and `uint8_t` parameters in [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj).
 ///
 
 #### Tab 2: Placed Entities *(Active Map)*
@@ -135,7 +135,7 @@ Edit every Trigger Zone on the current map:
     ENTITIES_COUNT = 4
 
     entities_zones
-    .byte $0a, $5f, $16, $0a, $01	; Archway Ambush
+    .byte $0e, $5e, $0e, $08, $01	; Archway Ambush
     ENTITIES_ZONES_COUNT = 1
     ```
 
@@ -173,6 +173,6 @@ Edit every Trigger Zone on the current map:
     } entities_zone_t;
 
     const entities_zone_t entities_zones[1] = {
-        { 10U, 95U, 22U, 10U, 1U }
+        { 14U, 94U, 14U, 8U, 1U }
     };
     ```

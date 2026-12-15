@@ -74,7 +74,7 @@ Click **OK** to save your Terrain Sets into the `.vchar64proj` v6 file (`"TRRN"`
 ![Terrain Editor Dialog](assets/screenshot_terrain_editor.png)
 
 /// caption
-Terrain Editor showing a 16-pattern Edge 4-bit `Stone Wall` set with tile index badges (`0..16`) and green connection tags on N, E, S, and W edges.
+Terrain Editor showing the 16-pattern Edge 4-bit `Stone Wall` set in [`examples/demo_dungeon_terrains.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_dungeon_terrains.vchar64proj) with tile index badges (`0..16`) and N, E, S, and W tags.
 ///
 
 ### 4. Paint and Delete Live on the Map
@@ -88,7 +88,7 @@ Terrain Editor showing a 16-pattern Edge 4-bit `Stone Wall` set with tile index 
 ![Autotiled Dungeon Map](assets/screenshot_terrain_painted.png)
 
 /// caption
-Painting connected rooms and corridors with Terrain Brush (++a++) and the contextual Terrain bar.
+Connected stone dungeon painted with Terrain Brush (++a++) in [`examples/demo_dungeon_terrains.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_dungeon_terrains.vchar64proj).
 ///
 
 ---

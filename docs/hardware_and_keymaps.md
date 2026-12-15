@@ -26,7 +26,7 @@ Open **`Tools -> Target Hardware Profile...`** to inspect or switch the active p
 ![Target Hardware Profile Dialog](assets/screenshot_hardware_profile.png)
 
 /// caption
-Target Hardware Profile dialog (`Tools -> Target Hardware Profile...`) showing each machine's screen geometry, charset capacity, palette size, and attribute model.
+Target Hardware Profile dialog (`Tools -> Target Hardware Profile...`) displaying the Atari 8-bit ANTIC/GTIA profile saved in [`examples/demo_atari_antic_profile.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_atari_antic_profile.vchar64proj).
 ///
 
 ---
@@ -60,7 +60,7 @@ Open **`Map -> Text Mode Key Map...`** to pick one of 7 presets or edit all `128
 ![Text Mode Key Map Editor](assets/screenshot_keymap_editor.png)
 
 /// caption
-Text Mode Key Map Editor (`Map -> Text Mode Key Map...`) showing presets, the 128-entry ASCII-to-screen-code table, live preview string, and `.kmp` Import and Export buttons.
+Text Mode Key Map Editor (`Map -> Text Mode Key Map...`) open on [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj) showing presets, live preview, and `.kmp` Import and Export buttons.
 ///
 
 ### Create and Share `.kmp` Key Map Files

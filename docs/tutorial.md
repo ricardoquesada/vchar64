@@ -5,7 +5,7 @@ description: Hands-on walkthrough covering Materials, Terrains, C64 Hardware Spr
 
 # Guided Tutorial
 
-This tutorial guides you through VChar64 using `examples/game_commando_l1.vchar64proj`. In 10 minutes you will assign **Materials**, configure a **Terrain Set**, draw a **Hardware Sprite**, place **Entities**, and export game data.
+This tutorial guides you through VChar64 using [`examples/game_commando_l1.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_commando_l1.vchar64proj) as your starting file. To inspect the finished result directly, open [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj) or [`examples/demo_dungeon_terrains.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_dungeon_terrains.vchar64proj).
 
 ---
 
@@ -13,7 +13,7 @@ This tutorial guides you through VChar64 using `examples/game_commando_l1.vchar6
 
 1. Start VChar64.
 2. Select `File -> Open` (++ctrl+o++).
-3. Open `examples/game_commando_l1.vchar64proj` (a `40×200` Commodore 64 Multicolor level map).
+3. Open [`examples/game_commando_l1.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_commando_l1.vchar64proj) (a `40×200` Commodore 64 Multicolor level map).
 4. Inspect the five workspace panels:
     - **Map** (center): Active level canvas with pan, zoom, and corner minimap.
     - **Tile Inspector** (left): Magnified pixel editor for the active tile.
@@ -24,7 +24,7 @@ This tutorial guides you through VChar64 using `examples/game_commando_l1.vchar6
 ![VChar64 Main Workspace](assets/screenshot_workspace.png)
 
 /// caption
-`game_commando_l1.vchar64proj` open in the default Map Editing layout.
+Commando Level 1 open in the default Map Editing layout ([`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj)).
 ///
 
 ---
@@ -42,7 +42,7 @@ In C64 games, collision code indexes a 256-byte table by character screen code (
 ![Material Vision Overlay](assets/screenshot_material_vision.png)
 
 /// caption
-Material Vision (++m++) showing `1: Solid` (red), `3: Hazard` (magenta), `4: Water` (blue), and `5: Ladder` (green) across all three views.
+Material Vision (++m++) showing `1: Solid` (red), `3: Hazard` (magenta), `4: Water` (blue), and `5: Ladder` (green) in [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj).
 ///
 
 Read [Materials & Collision Vision](materials.md) for use cases and ASM/C code examples.
@@ -66,7 +66,7 @@ Terrain Sets let you paint connected walls, pipes, or roads without picking corn
 ![Terrain Editor Dialog](assets/screenshot_terrain_editor.png)
 
 /// caption
-Tagging N, E, S, and W edges in the Terrain Editor to cover all 16 wall patterns.
+Tagging N, E, S, and W edges in the Terrain Editor to cover all 16 wall patterns in [`examples/demo_dungeon_terrains.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_dungeon_terrains.vchar64proj).
 ///
 
 7. On the Map canvas, select your terrain in the contextual **Terrain:** dropdown.
@@ -75,7 +75,7 @@ Tagging N, E, S, and W edges in the Terrain Editor to cover all 16 wall patterns
 ![Autotiled Dungeon Map](assets/screenshot_terrain_painted.png)
 
 /// caption
-Connected stone rooms painted with Terrain Brush (++a++) and the contextual Terrain bar.
+Connected stone rooms painted with Terrain Brush (++a++) in [`examples/demo_dungeon_terrains.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_dungeon_terrains.vchar64proj).
 ///
 
 Read [Terrains & Autotiling](terrains.md) for Edge vs. Corner (`Wang`) use cases and partial-set rules.
@@ -95,7 +95,7 @@ Now create a `24×21` VIC-II hardware sprite and place a game entity on your map
 ![C64 Hardware Sprite Editor](assets/screenshot_sprite_editor.png)
 
 /// caption
-Multicolor Hero combined with a Hi-Res Overlay sprite inside the Hardware Sprite Editor.
+Multicolor Hero combined with a Hi-Res Overlay sprite in [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj).
 ///
 
 4. Press ++n++ (or click the **Entities** pin icon on the Map toolbar) to enter **Entity Mode**.
@@ -110,7 +110,7 @@ Multicolor Hero combined with a Hi-Res Overlay sprite inside the Hardware Sprite
 ![Entities with Linked Hardware Sprites on Map](assets/screenshot_entities_sprites.png)
 
 /// caption
-Placed Entities rendering their linked hardware sprites inside an `Archway Ambush (#1)` Trigger Zone and Flexi-Grid rooms.
+Placed Entities rendering linked hardware sprites inside the `Archway Ambush (#1)` Trigger Zone in [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj).
 ///
 
 Read [Entities & Trigger Zones](entities.md) and [Hardware Sprites](sprites.md) for complete use cases and data formats.

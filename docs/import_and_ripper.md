@@ -37,7 +37,7 @@ Save a snapshot in VICE (`Snapshot -> Save snapshot image...`) and drop the `.vs
 ![VICE Snapshot Ripper Dialog](assets/screenshot_vice_ripper.png)
 
 /// caption
-Upgraded VICE Snapshot Ripper (`ImportVICEDialog`) showing Charset, Screen RAM, and the live 4-sprite VIC-II preview filmstrip.
+Upgraded VICE Snapshot Ripper (`ImportVICEDialog`) ripping Charset, Screen RAM, 4 active VIC-II sprites, and 3 map entities into [`examples/demo_vice_snapshot_rip.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_vice_snapshot_rip.vchar64proj).
 ///
 
 ### Advanced Ripper Controls and Use Cases
@@ -68,12 +68,27 @@ Select **`File -> Import Image...`** to convert `.png`, `.bmp`, `.jpg`, or `.gif
 
 ## Import TrueType Fonts and Font Kerning
 
-Use the Font Importer and Font Kerning editor when building proportional bitmap fonts for C64 RPG dialogue, intro scrollers, or menus:
+Use the Font Importer and Font Kerning editor when building proportional bitmap fonts for C64 RPG dialogue, intro scrollers, or title screens:
 
-1. Select **`File -> Import TrueType Font...`** and pick a `.ttf` or `.otf` font file.
-2. Choose tile dimensions (`1×1` for `8×8`, `1×2` for `8×16`, `2×2` for `16×16`, up to `4×4`), pixel size, weight, and character range.
-3. VChar64 rasterizes every glyph into your Charset and Tileset and calculates **left margins**, **advance widths**, and **kerning pairs** automatically.
-4. Open **`Tools -> Font Kerning...`** to test sample text live, adjust glyph margins or pair kerning offsets, and export compact kerning tables for 6502 or C text renderers.
+1. Select **`File -> Import TrueType Font...`** and pick a system font or load an external `.ttf` or `.otf` file.
+2. Pick a **Characters Preset** (`Uppercase`, `Alphanumeric`, `C64 Screen Codes`, `Printable ASCII`, or `Custom`) and set **Height (chars)** (`1` for `8px`, `2` for `16px`, up to `32`).
+3. Leave **Auto Width** checked to size tiles automatically, choose **Hi-Res** or **Multicolor**, and pick **Optical (Pixel Silhouette)** or **TrueType Native (TTF)** kerning.
+4. Inspect the live glyph grid, character budget (`Chars: 127 / 256`), and **Kerned Preview** banner, then click **Import**.
+
+![TrueType Font Import Dialog](assets/screenshot_import_ttf.png)
+
+/// caption
+TrueType Font Importer (`File -> Import TrueType Font...`) converting `Arial Bold.ttf` into a `2×2` (`16×16 px`) Hi-Res alphanumeric font with live optical kerning ([`examples/demo_ttf_proportional_font.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_ttf_proportional_font.vchar64proj)).
+///
+
+5. Open **`Tile -> Font Kerning...`** to test sample phrases live, adjust per-glyph **Left Margin** and **Advance** widths, fine-tune pair **Delta (px)** offsets, or run **Auto-Calculate (Optical)** again.
+6. Export compact kerning and advance tables alongside your charset and tileset (`File -> Export...`) for 6502 or C proportional text renderers.
+
+![Font Kerning Editor Dialog](assets/screenshot_font_kerning.png)
+
+/// caption
+Font Kerning Editor (`Tile -> Font Kerning...`) inspecting the 47 glyphs and 383 optical kerning pairs saved inside [`examples/demo_ttf_proportional_font.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_ttf_proportional_font.vchar64proj).
+///
 
 ---
 

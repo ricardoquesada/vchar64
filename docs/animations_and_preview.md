@@ -34,18 +34,18 @@ Pick the animation method that matches your C64 RAM budget and visual goal:
    - **PAL (50 Hz)**: `20 ms` per video frame (`50` frames = `1` second).
    - **NTSC (60 Hz)**: `~16.67 ms` per video frame (`60` frames = `1` second).
 3. To add a **Tile Frame Animation**:
-   - Click **`+ Add`**, name it (for example, `Torch Flicker`), and select the **Source Tile** placed on your map.
-   - Add sequence frames (`Tile Index` and `Duration` in video frames), and check **Ping-Pong** if you want a back-and-forth loop.
+   - Click **`Add Animation`**, name it (for example, `Palm Wind`), and select the **Source Tile** placed on your map.
+   - Add sequence frames (`Tile` and `Frames` duration in video frames), and check **Ping-Pong** for a back-and-forth loop.
 4. To add a **Charset Pixel-Cycle Animation**:
-   - Click **`+ Add`**, name it (for example, `Waterfall Flow`), select the **Char Index** (`0..255`), and choose **Direction** (`Down`, `Up`, `Left`, `Right`).
-   - Set **Interval (frames)** between shifts. Check **Multicolor (2-bit shift)** on multicolor glyphs so horizontal shifts preserve 2-bit pixel pairs.
+   - Switch to **Charset Pixel Cycles**, click **`Add Cycle`**, name it (for example, `River Scroll`), and select the **Char Index** (`0..255`).
+   - Pick **Direction** (`Down`, `Up`, `Left`, `Right`), set **Frames per Step**, and check **Multicolor (2-bit shift)** on multicolor glyphs.
 5. Click **OK**.
 6. Press ++p++ (or toggle **`Map -> Play Animations`**) to watch every animated tile and cycling character run on the Map canvas.
 
 ![Animation Editor Dialog](assets/screenshot_animation_editor.png)
 
 /// caption
-Animation Editor (`Map -> Edit Animations...`) with PAL 50 Hz timing, a Tile Frame-Sequence animation (`Torch Flicker`), and a Charset Pixel-Cycle animation (`Waterfall Flow`).
+Animation Editor (`Map -> Edit Animations...`) in [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj) showing PAL 50 Hz `Palm Wind` and `Water Ripples` tile animations plus the `River Scroll` charset cycle.
 ///
 
 !!! note "Non-Destructive Playback"
@@ -64,7 +64,7 @@ Commodore 64 pixel artists often use checkerboard dithering to create intermedia
 ![CRT and PAL Preview Filter](assets/screenshot_crt_preview.png)
 
 /// caption
-`View -> CRT / PAL Preview` active on Commando Level 1, showing PAL horizontal chroma blending and scanlines.
+`View -> CRT / PAL Preview` active on [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj), showing PAL horizontal chroma blending and scanlines.
 ///
 
 ---
