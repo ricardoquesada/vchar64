@@ -1,6 +1,6 @@
 ---
 icon: material/export-variant
-description: Export C64 assets to RAW, PRG, 5 6502 assembler dialects, ISO C17, PNG, and 64-byte sprites — via the GUI, External Commands (F5), or headless vchar64-cli.
+description: Export C64 assets to RAW, PRG, 5 6502 assembler dialects, ISO C17, and PNG — via the GUI, External Commands (F5), or headless vchar64-cli.
 ---
 
 # Export, Assemblers & CLI
@@ -164,11 +164,11 @@ vchar64-cli <info|export> <project> [options]
 
 | Option | Values | Description |
 | :--- | :--- | :--- |
-| `info <project>` | `--json` | Prints project summary (hardware profile, mode, char/tile/sprite/animation/map counts) as text or JSON. |
+| `info <project>` | `--json` | Prints project summary (hardware profile, mode, char/tile/animation/map counts) as text or JSON. |
 | `export <project>` | `-o`, `--out <path>` | Output base filename or destination directory (required for `export`). |
-| `-f`, `--format` | `raw`, `prg`, `asm`, `c`, `sprites-raw`, `sprites-prg`, `sprites-asm`, `sprites-c` | Target export format. |
-| `--dialect` | `64tass`, `kickasm`, `ca65`, `acme`, `dasm` | 6502 assembler syntax for `asm` and `sprites-asm` (default: `64tass`). |
-| `--addr` | `$2000` or `0x2000` | Load address for `prg` and `sprites-prg`. |
+| `-f`, `--format` | `raw`, `prg`, `asm`, `c` | Target export format. |
+| `--dialect` | `64tass`, `kickasm`, `ca65`, `acme`, `dasm` | 6502 assembler syntax for `asm` (default: `64tass`). |
+| `--addr` | `$2000` or `0x2000` | Load address for `prg`. |
 | `--sections` | `all` or comma list: `charset`, `map`, `colors`, `char-colors`, `tiles`, `screen-colors`, `materials`, `tile-tags`, `kerning`, `entities` | Sections to emit. |
 | `--map-order` | `row-major`, `column-major`, `room-sliced` | Map cell serialization order. |
 | `--rle` | *(flag)* | Compresses exported map and color planes with PackBits RLE. |
@@ -193,9 +193,5 @@ $(BUILD_DIR)/level1.asm: $(ASSETS_DIR)/demo_commando_l1_complete.vchar64proj
 		--sections charset,tiles,map,colors,materials,entities \
 		--out $@
 
-$(BUILD_DIR)/sprites.prg: $(ASSETS_DIR)/demo_commando_l1_complete.vchar64proj
-	@mkdir -p $(BUILD_DIR)
-	$(VCHAR_CLI) export $< --format sprites-prg --addr '$$2000' --out $@
-
-assets: $(BUILD_DIR)/level1.asm $(BUILD_DIR)/sprites.prg
+assets: $(BUILD_DIR)/level1.asm
 ```

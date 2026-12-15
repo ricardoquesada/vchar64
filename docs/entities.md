@@ -1,6 +1,6 @@
 ---
 icon: material/map-marker-radius
-description: Place grid-aligned 8-bit Entities (spawns, enemies, items, doors) and rectangular Trigger Zones on maps, preview linked sprites, and export sorted tables for 6502 ASM or C.
+description: Place grid-aligned 8-bit Entities (spawns, enemies, items, doors) and rectangular Trigger Zones on maps, and export sorted tables for 6502 ASM or C.
 ---
 
 # Entities & Trigger Zones
@@ -18,12 +18,11 @@ In VChar64, **Entities** and **Trigger Zones** live on a dedicated **Entity Laye
 
 | Concept | Data Stored | Visual on Map | Typical Examples |
 | :--- | :--- | :--- | :--- |
-| **Entity** *(point object)* | `(x, y)` tile coordinate, `typeId` (`0..255`), and up to `4` custom byte parameters (`p0..p3`). | Linked **Hardware Sprite** (if set) or a color-coded 2-letter badge (`PL`, `EN`, `IT`). | Player spawn, patrolling soldier, flying bat, ammo crate, treasure chest, key, switch, NPC, door. |
+| **Entity** *(point object)* | `(x, y)` tile coordinate, `typeId` (`0..255`), and up to `4` custom byte parameters (`p0..p3`). | Color-coded 2-letter badge (`PL`, `EN`, `IT`). | Player spawn, patrolling soldier, flying bat, ammo crate, treasure chest, key, switch, NPC, door. |
 | **Trigger Zone** *(rectangle)* | `(x, y, width, height)` tile rectangle, `8-bit` numeric **Tag** (`0..255`), and ASCII name. | Dashed mint-green rectangle with its name and tag (`BOSS_GATE (#1)`). | Boss arena lock, enemy ambush zone, level exit trigger, camera scroll boundary, safe checkpoint, secret room. |
 
-!!! info "Entities vs. Hardware Sprites vs. Materials"
-    - **Entities** store **where objects spawn and their gameplay parameters** (`x`, `y`, `typeId`, `hp`, `speed`, `patrol`). An entity does not require a sprite, and one sprite can serve many entity types.
-    - **Hardware Sprites** store the **64-byte VIC-II pixel bitmaps** drawn by the C64 video chip. Linking a sprite to an Entity Type is an optional visual preview on the map. See [Hardware Sprites](sprites.md).
+!!! info "Entities vs. Materials"
+    - **Entities** store **where objects spawn and their gameplay parameters** (`x`, `y`, `typeId`, `hp`, `speed`, `patrol`).
     - **Materials** store **static collision rules on characters** (`Solid`, `Water`, `Hazard`). See [Materials & Collision Vision](materials.md).
 
 ---
@@ -48,7 +47,7 @@ Entities and Trigger Zones adapt to every classic 8-bit game architecture:
 1. Press ++n++ (or click the **Entities** pin icon on the Map toolbar).
 2. The **contextual Entity bar** appears directly below the Map toolbar. It shows:
     - **Entity Type:** dropdown (`0: Player`, `1: Enemy`, `2: Item`, `3: Door`, or your custom types).
-    - **Edit Entities & Sprites...** button (opens `Map -> Edit Entities & Trigger Zones...`).
+    - **Edit Entities...** button (opens `Map -> Edit Entities & Trigger Zones...`).
     - Quick interaction hint (`LMB: Place • Shift+Drag: Zone • RMB: Delete`).
 
 ### 2. Place Entities and Draw Trigger Zones on the Map
@@ -63,12 +62,12 @@ Entities and Trigger Zones adapt to every classic 8-bit game architecture:
 ![Entities and Trigger Zones on Map](assets/screenshot_entities_sprites.png)
 
 /// caption
-Entity Mode (++n++) in [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj) showing linked sprites, the `Archway Ambush` Trigger Zone, and Flexi-Grid rooms.
+Entity Mode (++n++) in [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj) showing placed entities, the `Archway Ambush` Trigger Zone, and Flexi-Grid rooms.
 ///
 
-### 3. Define Custom Entity Types, Parameters, and Linked Sprites
+### 3. Define Custom Entity Types and Parameters
 
-Click **Edit Entities & Sprites...** in the contextual bar (or select `Map -> Edit Entities & Trigger Zones...`) to open the 3-tab **Entity & Trigger Zone Editor**:
+Click **Edit Entities...** in the contextual bar (or select `Map -> Edit Entities & Trigger Zones...`) to open the 3-tab **Entity & Trigger Zone Editor**:
 
 #### Tab 1: Entity Types *(Project-Wide)*
 
@@ -76,14 +75,13 @@ Define up to `256` reusable entity archetypes (`Type ID 0..255`) shared across a
 
 1. Click **Add** (or **Presets** to insert `Player`, `Enemy`, `Item`, `Door`).
 2. Set **Type ID** (`0..255`), **Name** (exported as `ENT_<NAME>`), and **Badge Color**.
-3. Optionally pick a **Preview Sprite** from your project's Sprite Bank (live thumbnails appear in the dropdown). Set to **None (Badge Only)** to show a compact colored badge instead.
-4. Set **Parameters (`0..4`)** to the number of extra `uint8_t` bytes your engine reads for this type.
-5. Name each active parameter (for example, `patrol`, `speed`, `dest_map`, `spawn_id`) and set its **Default** byte value (`0..255`).
+3. Set **Parameters (`0..4`)** to the number of extra `uint8_t` bytes your engine reads for this type.
+4. Name each active parameter (for example, `patrol`, `speed`, `dest_map`, `spawn_id`) and set its **Default** byte value (`0..255`).
 
 ![Entity and Trigger Zone Editor](assets/screenshot_entity_editor.png)
 
 /// caption
-Entity & Trigger Zone Editor configuring Entity Types, live **Preview Sprite** linking, and `uint8_t` parameters in [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj).
+Entity & Trigger Zone Editor configuring Entity Types and `uint8_t` parameters in [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj).
 ///
 
 #### Tab 2: Placed Entities *(Active Map)*

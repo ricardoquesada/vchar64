@@ -1,6 +1,6 @@
 ---
 icon: material/compass-outline
-description: Hands-on walkthrough covering Materials, Terrains, C64 Hardware Sprites, Entities, Animations, and Exporting in VChar64.
+description: Hands-on walkthrough covering Materials, Terrains, Entities, Animations, and Exporting in VChar64.
 ---
 
 # Guided Tutorial
@@ -82,38 +82,25 @@ Read [Terrains & Autotiling](terrains.md) for Edge vs. Corner (`Wang`) use cases
 
 ---
 
-## 4. Draw a Hardware Sprite and Link It to an Entity
+## 4. Place Entities and Trigger Zones
 
-Now create a `24×21` VIC-II hardware sprite and place a game entity on your map.
+Now place game entities and a Trigger Zone on your map.
 
-1. Click the **Sprite Editor** icon on the Map toolbar (or select `Tools -> C64 Hardware Sprite Editor...`).
-2. Paint your sprite on the `24×21` canvas (**Left-click** paints the active pen, **Right-click** paints transparent pen `0`).
-    - Check **Multicolor (12×21, 2bpp)** to paint with 4 pens: `0: Trans`, `1: $D025`, `2: Sprite ($D027+n)`, and `3: $D026`.
-    - Optional outline trick: Click **Add** to create a second **Hi-Res** sprite (`#1 Hero Outline`). Draw 1-pixel black outlines on it, then select Sprite `#0` and pick **`#1 Hero Outline`** in **Overlay Sprite**.
-3. Click **OK** to save the sprite bank to your project.
-
-![C64 Hardware Sprite Editor](assets/screenshot_sprite_editor.png)
-
-/// caption
-Multicolor Hero combined with a Hi-Res Overlay sprite in [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj).
-///
-
-4. Press ++n++ (or click the **Entities** pin icon on the Map toolbar) to enter **Entity Mode**.
-5. In the contextual Entity bar below the Map toolbar, click **Edit Entities & Sprites...** (or select `Map -> Edit Entities & Trigger Zones...`).
-6. Click **Presets** to create `Player`, `Enemy`, `Item`, and `Door`.
-7. Select **`$00 Player`**, choose **`#0 Hero Fill`** in **Preview Sprite:**, and click **OK**.
-8. On the Map canvas:
-    - **Left-click** a tile cell to place the active entity. VChar64 renders the linked hardware sprite at C64 scale on the map.
+1. Press ++n++ (or click the **Entities** pin icon on the Map toolbar) to enter **Entity Mode**.
+2. In the contextual Entity bar below the Map toolbar, click **Edit Entities...** (or select `Map -> Edit Entities & Trigger Zones...`).
+3. Click **Presets** to create `Player`, `Enemy`, `Item`, and `Door`, then click **OK**.
+4. On the Map canvas:
+    - **Left-click** a tile cell to place the active entity.
     - **Shift + Drag** across cells to create a rectangular **Trigger Zone** (such as an ambush area or door exit).
     - **Right-click** an entity or zone to delete it.
 
-![Entities with Linked Hardware Sprites on Map](assets/screenshot_entities_sprites.png)
+![Entities and Trigger Zones on Map](assets/screenshot_entities_sprites.png)
 
 /// caption
-Placed Entities rendering linked hardware sprites inside the `Archway Ambush (#1)` Trigger Zone in [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj).
+Placed Entities inside the `Archway Ambush (#1)` Trigger Zone in [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj).
 ///
 
-Read [Entities & Trigger Zones](entities.md) and [Hardware Sprites](sprites.md) for complete use cases and data formats.
+Read [Entities & Trigger Zones](entities.md) for complete use cases and data formats.
 
 ---
 
@@ -123,6 +110,6 @@ Read [Entities & Trigger Zones](entities.md) and [Hardware Sprites](sprites.md) 
 2. Press ++p++ to preview animations live on the map without changing your source tiles or charset.
 3. Press ++ctrl+e++ (`File -> Export...`) to export Charset, Map, Colors, Materials (`MAT_*`), Tile Tags, and Entities (`ENT_*`).
 4. Pick **RAW**, **PRG**, **6502 ASM** (`64tass`, `KickAssembler`, `ca65`, `ACME`, `DASM`), or **ISO C17**.
-5. Export 64-byte aligned sprites from the Sprite Editor, or automate builds with `vchar64-cli` and **External Commands** (++f5++).
+5. Automate builds with `vchar64-cli` and **External Commands** (++f5++).
 
 Read [Export, Assemblers & CLI](export_and_cli.md) to connect VChar64 to your Makefile or assembler build script.

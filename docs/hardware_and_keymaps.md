@@ -17,7 +17,7 @@ Open **`Tools -> Target Hardware Profile...`** to inspect or switch the active p
 
 | Profile | CLI Name | Native Screen | Chars | Palette | Typical Use Cases |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Commodore 64 (VIC-II)** | `c64` | `40 × 25` | `256` | `16` colors | Standard C64 games, demos, charsets, tiles, Koala bitmaps, and hardware sprites (`$D800` Color RAM). |
+| **Commodore 64 (VIC-II)** | `c64` | `40 × 25` | `256` | `16` colors | Standard C64 games, demos, charsets, tiles, and Koala bitmaps (`$D800` Color RAM). |
 | **Atari 8-bit (ANTIC / GTIA)** | `atari` | `40 × 24` | `128` | `128` GTIA colors | Atari XL/XE ANTIC Mode 4/5 games where screen code `bit 7` selects `PF3` over `PF2`, and `.fnt` editing. |
 | **Commodore 16 / Plus/4 (TED)** | `ted` | `40 × 25` | `256` | `121` colors (`16` hues × `8` luma) | C16 and Plus/4 games using TED luminance-plus-hue attribute bytes. |
 | **Commodore 128 80-Col (VDC)** | `vdc` | `80 × 25` | `512` | `16` RGBI colors | 80-column C128 tools, text adventures, and productivity UI with 512-glyph charsets. |

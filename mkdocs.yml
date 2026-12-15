@@ -2,7 +2,7 @@ site_name: VChar64
 site_author: Ricardo Quesada
 site_description: >-
   User guide and documentation for VChar64, a multiplatform charset, tileset,
-  bitmap, map, animation, and hardware sprite editor for Commodore 64 and
+  bitmap, map, and animation editor for Commodore 64 and
   classic 8-bit computers.
 site_url: https://retro.moe/vchar64/
 repo_url: https://github.com/ricardoquesada/vchar64
@@ -80,7 +80,6 @@ nav:
       - Materials & Collision Vision: materials.md
       - Terrains & Autotiling: terrains.md
       - Entities & Trigger Zones: entities.md
-      - Hardware Sprites: sprites.md
       - Animations & Live Previews: animations_and_preview.md
       - Import, VICE Ripper & Fonts: import_and_ripper.md
       - Export, Assemblers & CLI: export_and_cli.md
