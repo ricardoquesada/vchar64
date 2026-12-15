@@ -771,12 +771,12 @@ private:
     bool _captured = false;
 };
 
-/** @brief Appends a blank map or inserts a duplicated map at `_insertIndex`, restoring `_previousMapIndex` on `undo()`. */
+/** @brief Appends a blank map or inserts a duplicated/imported map at `_insertIndex`, restoring `_previousMapIndex` on `undo()`. */
 class AddMapCommand : public QUndoCommand {
 public:
     /** @brief Creates a command that appends a blank zero-filled map with `TILE_COLORS_DEFAULT` colors at the end of `_maps`. */
     explicit AddMapCommand(State* state, QUndoCommand* parent = nullptr);
-    /** @brief Creates a command that inserts `initialMap` and `initialColorMap` at `insertIndex` (used for map duplication). */
+    /** @brief Creates a command that inserts `initialMap` and `initialColorMap` (with optional size and name) at `insertIndex`. */
     AddMapCommand(
         State* state,
         int insertIndex,
@@ -784,7 +784,9 @@ public:
         State::ColorMapBuffer initialColorMap,
         const QString& text,
         QUndoCommand* parent = nullptr,
-        State::ScreenColorMapBuffer initialScreenColorMap = { });
+        State::ScreenColorMapBuffer initialScreenColorMap = { },
+        const QSize& initialMapSize = QSize(),
+        const QString& initialMapName = QString());
     void undo() override;
     void redo() override;
 
@@ -795,11 +797,13 @@ private:
     State::MapBuffer _initialMap;
     State::ColorMapBuffer _initialColorMap;
     State::ScreenColorMapBuffer _initialScreenColorMap;
+    QSize _initialMapSize;
+    QString _initialMapName;
     bool _isDuplicate = false;
     bool _captured = false;
 };
 
-/** @brief Deletes the active map after lazily snapshotting `_oldMap` and `_oldColorMap`, restoring both at `_mapIndex` on `undo()`. */
+/** @brief Deletes the active map after lazily snapshotting buffers, dimensions, color override, and entity layer for lossless `undo()`. */
 class DeleteMapCommand : public QUndoCommand {
 public:
     explicit DeleteMapCommand(State* state, QUndoCommand* parent = nullptr);
@@ -813,6 +817,9 @@ private:
     State::ColorMapBuffer _oldColorMap;
     State::ScreenColorMapBuffer _oldScreenColorMap;
     QString _oldMapName;
+    QSize _oldMapSize;
+    State::MapColorOverride _oldMapColorOverride;
+    vchar64::MapEntityLayer _oldMapEntityLayer;
     bool _captured = false;
 };
 
@@ -1306,5 +1313,47 @@ private:
     State* _state;
     vchar64::KeyMapConfig _before;
     vchar64::KeyMapConfig _after;
+    bool _captured = false;
+};
+
+/** @brief Atomically replaces `State::_charset` bytes (requiring an exact buffer-size match while preserving metadata and maps) and restores `_before` on `undo()`. */
+class ReplaceCharsetCommand : public QUndoCommand {
+public:
+    ReplaceCharsetCommand(State* state, State::CharsetBuffer afterCharset, QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    State::CharsetBuffer _before;
+    State::CharsetBuffer _after;
+    bool _captured = false;
+};
+
+/** @brief Atomically replaces tile properties, `_tileTable`, and optional tile/char foreground colors with lossless `undo()`. */
+class ReplaceTilesetCommand : public QUndoCommand {
+public:
+    ReplaceTilesetCommand(State* state, State::TilesetSnapshot afterSnapshot, QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    State::TilesetSnapshot _before;
+    State::TilesetSnapshot _after;
+    bool _captured = false;
+};
+
+/** @brief Atomically replaces `State::_charMaterials` (4-bit masked, lazy-empty when all zero) and restores `_before` on `undo()`. */
+class ReplaceCharMaterialsCommand : public QUndoCommand {
+public:
+    ReplaceCharMaterialsCommand(State* state, std::vector<uint8_t> afterMaterials, QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    std::vector<uint8_t> _before;
+    std::vector<uint8_t> _after;
     bool _captured = false;
 };

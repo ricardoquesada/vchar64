@@ -407,7 +407,10 @@ QImage DocumentImageRenderer::renderTileset(const State& state, bool transparent
 
 QImage DocumentImageRenderer::renderMap(const State& state, int map_index, bool transparent_background)
 {
-    const QSize map_size = state.getMapSize();
+    // Clamp map_index before querying dimensions so heterogeneous multi-map
+    // projects render non-active maps at their own per-map size.
+    const int clamped_map_index = std::clamp(map_index, 0, state.getMapCount() - 1);
+    const QSize map_size = state.getMapSize(clamped_map_index);
     const int map_width = std::max(1, map_size.width());
     const int map_height = std::max(1, map_size.height());
 
@@ -434,7 +437,6 @@ QImage DocumentImageRenderer::renderMap(const State& state, int map_index, bool 
     }
     image.fill(ResolveBackgroundRgb(state, transparent_background));
 
-    const int clamped_map_index = std::clamp(map_index, 0, state.getMapCount() - 1);
     const bool is_per_char = (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
     const bool is_bitmap = state.isBitmapMode();
 

@@ -125,6 +125,9 @@ class SetAnimationSetCommand;
 class SetSpriteBankCommand;
 class SetHardwarePlatformCommand;
 class SetKeyMapConfigCommand;
+class ReplaceCharsetCommand;
+class ReplaceTilesetCommand;
+class ReplaceCharMaterialsCommand;
 
 namespace vchar64 {
 struct AssetOptimizationOptions;
@@ -204,6 +207,9 @@ class State : public QObject {
     friend class SetSpriteBankCommand;
     friend class SetHardwarePlatformCommand;
     friend class SetKeyMapConfigCommand;
+    friend class ReplaceCharsetCommand;
+    friend class ReplaceTilesetCommand;
+    friend class ReplaceCharMaterialsCommand;
 
 public:
     /** @brief Size in bytes of one 256-glyph C64 character set (`256 * 8 = 2,048`). */
@@ -622,6 +628,23 @@ public:
     };
 
     /**
+     * @brief Lossless snapshot of tileset composition, tile/char foreground colors,
+     *        map cell references, and per-tile metadata for `ReplaceTilesetCommand`.
+     */
+    struct TilesetSnapshot {
+        TileProperties tileProperties { };
+        std::vector<uint16_t> tileTable;
+        TileColorsBuffer tileColors;
+        CharColorsBuffer charColors;
+        ForegroundColorMode foregroundColorMode = FOREGROUND_COLOR_GLOBAL;
+        std::vector<MapBuffer> maps;
+        std::vector<uint8_t> tileTags;
+        std::vector<QString> tileNames;
+        vchar64::FontKerningTable fontKerning;
+        int tileIndex = 0;
+    };
+
+    /**
      * @brief Atomic pre-/post-optimization snapshot used by `OptimizeAssetsCommand`.
      *
      * Captures `_charset`, `_tileColors`, `_tileScreenColors`, `_charColors`,
@@ -947,8 +970,8 @@ public:
     void setKeyMapConfigDirect(const vchar64::KeyMapConfig& config);
     /** @brief Returns the raw project-level (non-overridden) pen color for `pen` (`0..4`). */
     [[nodiscard]] uint8_t basePenColor(int pen) const noexcept;
-    /** @brief Returns true if adding another map respects `kMaxMaps` and `kMaxTotalMapCells`. */
-    [[nodiscard]] bool canAddMap() const noexcept;
+    /** @brief Returns true if adding another map of `mapSize` (active map size when default) respects `kMaxMaps`, `kMaxMapDim`, `kMaxMapCells`, and `kMaxTotalMapCells` summed across heterogeneous `_mapSizes`. */
+    [[nodiscard]] bool canAddMap(const QSize& mapSize = QSize()) const noexcept;
     /** @brief Returns true if resizing all maps to `mapSize` respects `kMaxMapDim`, `kMaxMapCells`, and `kMaxTotalMapCells`. */
     [[nodiscard]] bool canResizeMapsTo(const QSize& mapSize) const noexcept;
 
@@ -975,6 +998,13 @@ public:
     void mapMove(int fromIndex, int toIndex);
     /** @brief Pushes an undoable command renaming map `mapIndex` (empty string resets to default `Map N`). */
     void mapRename(int mapIndex, const QString& name);
+    /** @brief Pushes an undoable `AddMapCommand` appending an imported map of `mapSize` (clamping tiles to `maxTiles() - 1` and trimming `mapName` to `kMaxMapNameLength`) with optional color planes, then selecting it. */
+    void addImportedMap(
+        const QSize& mapSize,
+        MapBuffer mapCells,
+        ColorMapBuffer colorCells = { },
+        ScreenColorMapBuffer screenColorCells = { },
+        const QString& mapName = QString());
 
     /**
      * @brief Computes a 4-connected flood-fill region via iterative breadth-first search (BFS).
@@ -1246,6 +1276,20 @@ public:
         const QSize& size,
         std::vector<MapBuffer> maps,
         std::vector<ColorMapBuffer> newColorMaps = { });
+    /**
+     * @brief Atomically replaces ONLY the active map's cells and color planes without
+     *        pushing onto `_undoStack`, emitting signals, or clearing `_mapEntityLayers`.
+     *
+     * Validates `mapSize` against `kMaxMapDim`, `kMaxMapCells`, and `canResizeActiveMapTo()`,
+     * masks non-empty `colorCells` with `& 0x0FU` (default-filling if empty), updates
+     * `_screenColorMaps[active]` in Bitmap mode (clearing it in Text/ECM), and clamps
+     * existing active-map entity placements to `mapSize`.
+     */
+    [[nodiscard]] bool replaceActiveMapDirect(
+        const QSize& mapSize,
+        MapBuffer mapCells,
+        ColorMapBuffer colorCells,
+        ScreenColorMapBuffer screenColorCells = { });
     /** @brief Copies up to `CHAR_BUFFER_SIZE` bytes into `_charset` and zero-pads any trailing bytes. */
     void setCharsetBytes(const uint8_t* data, size_t byteCount) noexcept;
     /** @brief Copies up to `_tileColors.size()` bytes into `_tileColors` (4-bit masked) and fills remainder with `TILE_COLORS_DEFAULT`. */
@@ -1279,6 +1323,20 @@ public:
     }
     void setForegroundColorModeDirect(ForegroundColorMode mode) noexcept { _foregroundColorMode = mode; }
     [[nodiscard]] bool setTilePropertiesDirect(const TileProperties& properties) noexcept;
+    /**
+     * @brief Atomically updates `_tileProperties` and `_tileTable` without pushing onto
+     *        `_undoStack` or emitting signals.
+     *
+     * Validates `props` against mode limits (`kMaxArbitraryTiles` in Text/ECM,
+     * `kMaxBitmapTiles` in Bitmap), verifies `tileTable.size() == tileCount * W * H`
+     * with every entry `< activeCharCount()` in `TILE_LAYOUT_ARBITRARY` (clearing
+     * `tileTable` unconditionally in `TILE_LAYOUT_FORMULA`), preserves existing tile
+     * colors while ensuring capacity, increments `_tileTableRevision`, trims tags/names,
+     * normalizes `_fontKerning`, and clamps `_tileIndex` / `_charIndex`.
+     */
+    [[nodiscard]] bool setTileTableDirect(
+        const TileProperties& props,
+        std::vector<uint16_t> tileTable);
     void setExportPropertiesDirect(const ExportProperties& properties) noexcept { _exportProperties = properties; }
     /** @brief Directly sets and normalizes `_fontKerning` without undo or signals (for importers and tests). */
     void setFontKerningDirect(const vchar64::FontKerningTable& kerning);
@@ -1366,6 +1424,24 @@ public:
     void charInsertAt(int charIndex);
     /** @brief Deletes glyph slot `charIndex`, shifting higher glyphs down and remapping references (undoable). */
     void charDeleteAt(int charIndex);
+    /** @brief Pushes an undoable `ReplaceCharsetCommand` replacing `_charset` bytes without altering metadata or maps (no-op on size mismatch or identical bytes). */
+    void replaceCharset(const CharsetBuffer& newCharset);
+    /**
+     * @brief Pushes an undoable `ReplaceTilesetCommand` replacing tile properties,
+     *        `_tileTable`, and optional tile/char foreground colors (clamping any
+     *        out-of-range cells on existing maps cleanly and restoring losslessly on `undo()`).
+     */
+    void replaceTileset(
+        const TileProperties& newTileProperties,
+        const std::vector<uint16_t>& newTileTable,
+        const TileColorsBuffer* newTileColors = nullptr,
+        const CharColorsBuffer* newCharColors = nullptr,
+        const ForegroundColorMode* newForegroundColorMode = nullptr);
+    /**
+     * @brief Pushes an undoable `ReplaceCharMaterialsCommand` replacing `_charMaterials`
+     *        (4-bit masked, normalized to lazy-empty when all zero; no-op when unchanged).
+     */
+    void replaceCharMaterials(const std::vector<uint8_t>& newMaterials);
     void tileInvert(int tileIndex);
     void tileClear(int tileIndex);
     void tileFlipHorizontally(int tileIndex);
@@ -1454,7 +1530,7 @@ public slots:
     /** @brief Selects `charIndex` (`0..activeCharCount() - 1`); updates `_tileIndex` in `Formulaic` mode, or preserves `_tileIndex` in `Arbitrary` mode. */
     void setCharIndex(int charIndex);
     void setTileIndex(int tileIndex);
-    /** @brief Switches the active map to clamped `mapIndex` without pushing an undo command or marking modified. */
+    /** @brief Switches the active map to clamped `mapIndex` without pushing an undo command or marking modified, syncing `_mapSize` and notifying listeners of size, color-override, and content changes. */
     void setMapIndex(int mapIndex);
 
 protected:
@@ -1474,20 +1550,23 @@ protected:
 
     void _setCharIndex(int charIndex);
     void _setTileIndex(int tileIndex);
-    /** @brief Updates `_mapIndex` to clamped `mapIndex` and emits `mapIndexUpdated()` without triggering `mapContentUpdated()`. */
+    /** @brief Updates `_mapIndex` to clamped `mapIndex`, synchronizes `_mapSize` from `_mapSizes`, and emits `mapIndexUpdated()`, `mapSizeUpdated()`, and `colorPropertiesUpdated()` when dimensions or map color overrides change (without emitting `mapContentUpdated()`). */
     void _setMapIndex(int mapIndex);
-    /** @brief Removes map `mapIndex` (keeping at least one map), selects `nextMapIndex` (or `mapIndex`), and emits map/content signals once. */
+    /** @brief Removes map `mapIndex` (keeping at least one map), selects `nextMapIndex` (or `mapIndex`), and emits map, size, color-override, entity, and content signals once. */
     void _mapDelete(int mapIndex, int nextMapIndex = -1);
     void _mapMove(int fromIndex, int toIndex);
     /** @brief Updates map `mapIndex`'s custom name and emits `mapNamesUpdated()` + `contentsChanged()`. */
     void _setMapName(int mapIndex, const QString& name);
-    /** @brief Inserts `map`, optional `colorCells`, optional `screenColorCells`, and optional `mapName` at clamped `mapIndex`, selects it, and emits map/content signals once. */
+    /** @brief Inserts `map` and optional color planes, `mapName`, `mapSize`, `colorOverride`, and `entityLayer` (pointer defaults preserve aggregate semantics for lossless `DeleteMapCommand::undo()`) at clamped `mapIndex`, selects it, and emits map/size/color/entity/content signals once. */
     void _mapInsert(
         int mapIndex,
         const MapBuffer& map,
         const ColorMapBuffer& colorCells = { },
         const ScreenColorMapBuffer& screenColorCells = { },
-        const QString& mapName = QString());
+        const QString& mapName = QString(),
+        const QSize& mapSize = QSize(),
+        const MapColorOverride* colorOverride = nullptr,
+        const vchar64::MapEntityLayer* entityLayer = nullptr);
     /** @brief Atomically restores all `_maps`, `_colorMaps`, optional `_screenColorMaps`, and `_mapSize` for `SetMapSizeCommand::undo()`. */
     void _restoreMaps(
         const std::vector<MapBuffer>& maps,
@@ -1602,6 +1681,11 @@ protected:
     void _setSpriteBank(const vchar64::SpriteBank& bank);
     void _setHardwarePlatform(vchar64::HardwarePlatform platform);
     void _setKeyMapConfig(const vchar64::KeyMapConfig& config);
+    /** @brief Replaces `_charset` bytes directly (requiring an exact size match) and emits `charsetUpdated()` + `contentsChanged()`. */
+    void _replaceCharset(const CharsetBuffer& charsetBuf);
+    [[nodiscard]] TilesetSnapshot _captureTilesetSnapshot() const;
+    void _restoreTilesetSnapshot(const TilesetSnapshot& snapshot);
+    void _replaceCharMaterials(const std::vector<uint8_t>& materials);
     void _applyMapCellEdits(const std::vector<MapCellEdit>& edits);
     void _transformMapRegion(const QRect& region, MapRegionTransform transform);
     void _cropMaps(const QRect& region);

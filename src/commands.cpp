@@ -1798,13 +1798,17 @@ AddMapCommand::AddMapCommand(
     State::ColorMapBuffer initial_color_map,
     const QString& text,
     QUndoCommand* parent,
-    State::ScreenColorMapBuffer initial_screen_color_map)
+    State::ScreenColorMapBuffer initial_screen_color_map,
+    const QSize& initial_map_size,
+    const QString& initial_map_name)
     : QUndoCommand(parent)
     , _state(state)
     , _insertIndex(insert_index)
     , _initialMap(std::move(initial_map))
     , _initialColorMap(std::move(initial_color_map))
     , _initialScreenColorMap(std::move(initial_screen_color_map))
+    , _initialMapSize(initial_map_size)
+    , _initialMapName(initial_map_name)
     , _isDuplicate(true)
 {
     setText(text);
@@ -1821,17 +1825,20 @@ void AddMapCommand::undo()
 void AddMapCommand::redo()
 {
     if (!_captured) {
-        if (!_state->canAddMap()) {
+        const QSize resolved_size = (_initialMapSize == QSize())
+            ? _state->getMapSize()
+            : _initialMapSize;
+        if (!_state->canAddMap(resolved_size)) {
             return;
         }
-        // Record the caller's active map so undo() returns to it instead of
-        // jumping to the end of the map list.
+        // Record the caller's active map and target size so undo()/redo() remain
+        // deterministic even after switching between heterogeneous maps.
+        _initialMapSize = resolved_size;
         _previousMapIndex = _state->getMapIndex();
         if (!_isDuplicate) {
             _insertIndex = _state->getMapCount();
-            const QSize map_size = _state->getMapSize();
-            const size_t cell_count = static_cast<size_t>(map_size.width())
-                * static_cast<size_t>(map_size.height());
+            const size_t cell_count = static_cast<size_t>(_initialMapSize.width())
+                * static_cast<size_t>(_initialMapSize.height());
             _initialMap.assign(cell_count, 0U);
             _initialColorMap.assign(cell_count, State::TILE_COLORS_DEFAULT);
             if (!_state->screenColorMaps().empty()) {
@@ -1842,7 +1849,13 @@ void AddMapCommand::redo()
         }
         _captured = true;
     }
-    _state->_mapInsert(_insertIndex, _initialMap, _initialColorMap, _initialScreenColorMap);
+    _state->_mapInsert(
+        _insertIndex,
+        _initialMap,
+        _initialColorMap,
+        _initialScreenColorMap,
+        _initialMapName,
+        _initialMapSize);
 }
 
 DeleteMapCommand::DeleteMapCommand(State* state, QUndoCommand* parent)
@@ -1856,7 +1869,15 @@ DeleteMapCommand::DeleteMapCommand(State* state, QUndoCommand* parent)
 void DeleteMapCommand::undo()
 {
     if (_captured) {
-        _state->_mapInsert(_mapIndex, _oldMap, _oldColorMap, _oldScreenColorMap, _oldMapName);
+        _state->_mapInsert(
+            _mapIndex,
+            _oldMap,
+            _oldColorMap,
+            _oldScreenColorMap,
+            _oldMapName,
+            _oldMapSize,
+            &_oldMapColorOverride,
+            &_oldMapEntityLayer);
     }
 }
 
@@ -1866,11 +1887,15 @@ void DeleteMapCommand::redo()
         if (_state->getMapCount() <= 1) {
             return;
         }
-        // Snapshot the deleted map, color map, screen-color map, and name once so undo() reinserts all at _mapIndex.
+        // Snapshot the deleted map, color planes, name, dimensions, color override,
+        // and entity layer once so undo() reinserts everything losslessly at _mapIndex.
         _mapIndex = std::clamp(_mapIndex, 0, _state->getMapCount() - 1);
         _oldMap = _state->mapAt(_mapIndex);
         _oldColorMap = _state->colorMapAt(_mapIndex);
         _oldMapName = _state->getMapName(_mapIndex);
+        _oldMapSize = _state->getMapSize(_mapIndex);
+        _oldMapColorOverride = _state->mapColorOverride(_mapIndex);
+        _oldMapEntityLayer = _state->entityLayer(_mapIndex);
         if (const State::ScreenColorMapBuffer* const active_screen = _state->screenColorMapAt(_mapIndex);
             active_screen != nullptr) {
             _oldScreenColorMap = *active_screen;
@@ -2772,4 +2797,90 @@ void SetKeyMapConfigCommand::redo()
         _captured = true;
     }
     _state->_setKeyMapConfig(_after);
+}
+
+ReplaceCharsetCommand::ReplaceCharsetCommand(
+    State* state,
+    State::CharsetBuffer after_charset,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _after(std::move(after_charset))
+{
+    setText(QObject::tr("Replace Charset"));
+}
+
+void ReplaceCharsetCommand::undo()
+{
+    if (_captured) {
+        _state->_replaceCharset(_before);
+    }
+}
+
+void ReplaceCharsetCommand::redo()
+{
+    if (!_captured) {
+        // Lazily capture `_before` once after confirming an exact size match so
+        // mismatched buffers never corrupt `_charset`.
+        if (_after.size() != _state->charset().size()) {
+            return;
+        }
+        _before = _state->charset();
+        _captured = true;
+    }
+    _state->_replaceCharset(_after);
+}
+
+ReplaceTilesetCommand::ReplaceTilesetCommand(
+    State* state,
+    State::TilesetSnapshot after_snapshot,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _after(std::move(after_snapshot))
+{
+    setText(QObject::tr("Replace Tileset"));
+}
+
+void ReplaceTilesetCommand::undo()
+{
+    if (_captured) {
+        _state->_restoreTilesetSnapshot(_before);
+    }
+}
+
+void ReplaceTilesetCommand::redo()
+{
+    if (!_captured) {
+        _before = _state->_captureTilesetSnapshot();
+        _captured = true;
+    }
+    _state->_restoreTilesetSnapshot(_after);
+}
+
+ReplaceCharMaterialsCommand::ReplaceCharMaterialsCommand(
+    State* state,
+    std::vector<uint8_t> after_materials,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _after(std::move(after_materials))
+{
+    setText(QObject::tr("Replace Character Materials"));
+}
+
+void ReplaceCharMaterialsCommand::undo()
+{
+    if (_captured) {
+        _state->_replaceCharMaterials(_before);
+    }
+}
+
+void ReplaceCharMaterialsCommand::redo()
+{
+    if (!_captured) {
+        _before = _state->charMaterials();
+        _captured = true;
+    }
+    _state->_replaceCharMaterials(_after);
 }

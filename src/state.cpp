@@ -1323,23 +1323,34 @@ void State::setMapSize(const QSize& map_size)
     _undoStack->push(new SetMapSizeCommand(this, map_size));
 }
 
-bool State::canAddMap() const noexcept
+bool State::canAddMap(const QSize& map_size) const noexcept
 {
     const int map_count = getMapCount();
     if (map_count >= kMaxMaps) {
         return false;
     }
-    const int map_width = _mapSize.width();
-    const int map_height = _mapSize.height();
+    const QSize effective_size = (map_size == QSize()) ? _mapSize : map_size;
+    const int map_width = effective_size.width();
+    const int map_height = effective_size.height();
     if (map_width < 1 || map_width > kMaxMapDim || map_height < 1 || map_height > kMaxMapDim) {
         return false;
     }
-    const uint64_t per_map_cells = static_cast<uint64_t>(map_width) * static_cast<uint64_t>(map_height);
-    if (per_map_cells > static_cast<uint64_t>(kMaxMapCells)) {
+    const uint64_t new_map_cells = static_cast<uint64_t>(map_width) * static_cast<uint64_t>(map_height);
+    if (new_map_cells > static_cast<uint64_t>(kMaxMapCells)) {
         return false;
     }
-    const uint64_t next_count = static_cast<uint64_t>(map_count) + 1ULL;
-    return (next_count * per_map_cells) <= static_cast<uint64_t>(kMaxTotalMapCells);
+    // Sum each existing map's actual per-map dimensions because heterogeneous
+    // projects can mix different map sizes across tabs.
+    uint64_t existing_cells = 0ULL;
+    for (int i = 0; i < map_count; ++i) {
+        const QSize existing_size = getMapSize(i);
+        existing_cells += static_cast<uint64_t>(existing_size.width())
+            * static_cast<uint64_t>(existing_size.height());
+        if (existing_cells > static_cast<uint64_t>(kMaxTotalMapCells)) {
+            return false;
+        }
+    }
+    return new_map_cells <= (static_cast<uint64_t>(kMaxTotalMapCells) - existing_cells);
 }
 
 bool State::canResizeMapsTo(const QSize& map_size) const noexcept
@@ -1441,7 +1452,8 @@ void State::mapDuplicate()
         _currentColorMap(),
         QObject::tr("Duplicate Map #%1").arg(insert_index),
         nullptr,
-        std::move(dup_screen_colors)));
+        std::move(dup_screen_colors),
+        _mapSize));
 }
 
 void State::mapDelete()
@@ -1474,6 +1486,54 @@ void State::mapRename(int map_index, const QString& name)
         return;
     }
     _undoStack->push(new RenameMapCommand(this, map_index, normalized));
+}
+
+void State::addImportedMap(
+    const QSize& map_size,
+    MapBuffer map_cells,
+    ColorMapBuffer color_cells,
+    ScreenColorMapBuffer screen_color_cells,
+    const QString& map_name)
+{
+    if (map_size.width() < 1 || map_size.width() > kMaxMapDim
+        || map_size.height() < 1 || map_size.height() > kMaxMapDim) {
+        return;
+    }
+    if (!canAddMap(map_size)) {
+        return;
+    }
+    const size_t expected_cells = static_cast<size_t>(map_size.width())
+        * static_cast<size_t>(map_size.height());
+    if (map_cells.size() != expected_cells) {
+        return;
+    }
+    if (!color_cells.empty() && color_cells.size() != expected_cells) {
+        return;
+    }
+    if (!screen_color_cells.empty() && screen_color_cells.size() != expected_cells) {
+        return;
+    }
+
+    const uint16_t max_tile = static_cast<uint16_t>(std::max(0, maxTiles() - 1));
+    for (uint16_t& cell : map_cells) {
+        if (cell > max_tile) {
+            cell = max_tile;
+        }
+    }
+    const QString normalized_name = map_name.trimmed().left(kMaxMapNameLength);
+    const QString undo_text = normalized_name.isEmpty()
+        ? QObject::tr("Import Map")
+        : QObject::tr("Import Map \"%1\"").arg(normalized_name);
+    _undoStack->push(new AddMapCommand(
+        this,
+        getMapCount(),
+        std::move(map_cells),
+        std::move(color_cells),
+        undo_text,
+        nullptr,
+        std::move(screen_color_cells),
+        map_size,
+        normalized_name));
 }
 
 State::FloodFillPlan State::collectFloodFillRegion(
@@ -2584,6 +2644,98 @@ bool State::replaceMaps(
     return true;
 }
 
+bool State::replaceActiveMapDirect(
+    const QSize& map_size,
+    MapBuffer map_cells,
+    ColorMapBuffer color_cells,
+    ScreenColorMapBuffer screen_color_cells)
+{
+    if (_maps.empty()) {
+        return false;
+    }
+
+    const int map_width = map_size.width();
+    const int map_height = map_size.height();
+    if (map_width < 1 || map_width > kMaxMapDim
+        || map_height < 1 || map_height > kMaxMapDim) {
+        return false;
+    }
+
+    const uint64_t expected_cells_u64 = static_cast<uint64_t>(map_width)
+        * static_cast<uint64_t>(map_height);
+    if (expected_cells_u64 > static_cast<uint64_t>(kMaxMapCells)
+        || !canResizeActiveMapTo(map_size)) {
+        return false;
+    }
+
+    const size_t expected_cells = static_cast<size_t>(expected_cells_u64);
+    if (map_cells.size() != expected_cells) {
+        return false;
+    }
+    if (!color_cells.empty() && color_cells.size() != expected_cells) {
+        return false;
+    }
+    if (!screen_color_cells.empty() && screen_color_cells.size() != expected_cells) {
+        return false;
+    }
+
+    if (color_cells.empty()) {
+        color_cells.assign(expected_cells, TILE_COLORS_DEFAULT);
+    } else {
+        for (uint8_t& color_entry : color_cells) {
+            color_entry &= 0x0FU;
+        }
+    }
+
+    const bool bitmap_mode = isBitmapMode();
+    if (bitmap_mode && screen_color_cells.empty()) {
+        screen_color_cells.assign(expected_cells, kDefaultScreenColor);
+    }
+
+    // All validation passed; commit atomically without clearing entity layers.
+    const size_t active = static_cast<size_t>(
+        std::clamp(_mapIndex, 0, static_cast<int>(_maps.size()) - 1));
+    if (_mapSizes.size() != _maps.size()) {
+        _mapSizes.resize(_maps.size(), _mapSize);
+    }
+    if (_colorMaps.size() != _maps.size()) {
+        const size_t old_size = _colorMaps.size();
+        _colorMaps.resize(_maps.size());
+        for (size_t i = old_size; i < _maps.size(); ++i) {
+            const QSize existing_size = _mapSizes[i];
+            const size_t cells = static_cast<size_t>(std::max(1, existing_size.width()))
+                * static_cast<size_t>(std::max(1, existing_size.height()));
+            _colorMaps[i].assign(cells, TILE_COLORS_DEFAULT);
+        }
+    }
+
+    _maps[active] = std::move(map_cells);
+    _colorMaps[active] = std::move(color_cells);
+    _mapSizes[active] = map_size;
+    _mapSize = map_size;
+
+    if (bitmap_mode) {
+        if (_screenColorMaps.size() != _maps.size()) {
+            const size_t old_size = _screenColorMaps.size();
+            _screenColorMaps.resize(_maps.size());
+            for (size_t i = old_size; i < _maps.size(); ++i) {
+                const QSize existing_size = _mapSizes[i];
+                const size_t cells = static_cast<size_t>(std::max(1, existing_size.width()))
+                    * static_cast<size_t>(std::max(1, existing_size.height()));
+                _screenColorMaps[i].assign(cells, kDefaultScreenColor);
+            }
+        }
+        _screenColorMaps[active] = std::move(screen_color_cells);
+    } else {
+        _screenColorMaps.clear();
+    }
+
+    if (active < _mapEntityLayers.size()) {
+        _mapEntityLayers[active].clampToMapSize(map_size);
+    }
+    return true;
+}
+
 void State::setCharsetBytes(const uint8_t* data, size_t byte_count) noexcept
 {
     std::fill(_charset.begin(), _charset.end(), uint8_t { 0U });
@@ -2853,6 +3005,65 @@ bool State::setTilePropertiesDirect(const TileProperties& properties) noexcept
             _charIndex = std::clamp(getCharIndexFromTileIndex(_tileIndex), 0, activeCharCount() - 1);
         }
     }
+    return true;
+}
+
+bool State::setTileTableDirect(const TileProperties& props, std::vector<uint16_t> tile_table)
+{
+    if (!IsValidTileProperties(props, _characterMode)) {
+        return false;
+    }
+
+    if (props.layoutMode == TILE_LAYOUT_ARBITRARY) {
+        const size_t expected_entries = static_cast<size_t>(props.tileCount)
+            * static_cast<size_t>(props.size.width())
+            * static_cast<size_t>(props.size.height());
+        if (tile_table.size() != expected_entries) {
+            return false;
+        }
+        const int char_limit = activeCharCount();
+        for (const uint16_t entry : tile_table) {
+            if (static_cast<int>(entry) >= char_limit) {
+                return false;
+            }
+        }
+    } else {
+        tile_table.clear();
+    }
+
+    const size_t min_tile_capacity = static_cast<size_t>(maxAllowedTiles());
+    if (_tileColors.size() < min_tile_capacity) {
+        _tileColors.resize(min_tile_capacity, TILE_COLORS_DEFAULT);
+    }
+    if (_tileScreenColors.size() < min_tile_capacity) {
+        _tileScreenColors.resize(min_tile_capacity, kDefaultScreenColor);
+    }
+
+    _tileProperties = props;
+    _tileTable = std::move(tile_table);
+    ++_tileTableRevision;
+
+    const int limit = maxTiles();
+    if (_tileTags.size() > static_cast<size_t>(limit)) {
+        _tileTags.resize(static_cast<size_t>(limit));
+        if (!hasNonDefaultTileTags()) {
+            _tileTags.clear();
+        }
+    }
+    if (_tileNames.size() > static_cast<size_t>(limit)) {
+        _tileNames.resize(static_cast<size_t>(limit));
+        if (!hasNonDefaultTileNames()) {
+            _tileNames.clear();
+        }
+    }
+    _fontKerning.normalize(limit, _tileProperties.size.width() * 8);
+    if (_tileIndex >= limit) {
+        _tileIndex = limit - 1;
+        if (!isArbitraryTileLayout()) {
+            _charIndex = std::clamp(getCharIndexFromTileIndex(_tileIndex), 0, activeCharCount() - 1);
+        }
+    }
+    _charIndex = std::clamp(_charIndex, 0, activeCharCount() - 1);
     return true;
 }
 
@@ -3297,6 +3508,129 @@ void State::charDeleteAt(int char_index)
     _undoStack->push(new ModifyCharSlotCommand(this, phys, /*isInsert=*/false));
 }
 
+void State::replaceCharset(const CharsetBuffer& new_charset)
+{
+    if (new_charset.size() != _charset.size() || new_charset == _charset) {
+        return;
+    }
+    _undoStack->push(new ReplaceCharsetCommand(this, new_charset));
+}
+
+void State::replaceTileset(
+    const TileProperties& new_tile_properties,
+    const std::vector<uint16_t>& new_tile_table,
+    const TileColorsBuffer* new_tile_colors,
+    const CharColorsBuffer* new_char_colors,
+    const ForegroundColorMode* new_foreground_color_mode)
+{
+    if (isBitmapMode() || !IsValidTileProperties(new_tile_properties, _characterMode)) {
+        return;
+    }
+    const size_t tile_area = static_cast<size_t>(new_tile_properties.size.width())
+        * static_cast<size_t>(new_tile_properties.size.height());
+    if (new_tile_properties.layoutMode == TILE_LAYOUT_ARBITRARY) {
+        const size_t expected_entries = static_cast<size_t>(new_tile_properties.tileCount) * tile_area;
+        if (new_tile_table.size() != expected_entries) {
+            return;
+        }
+    }
+
+    TilesetSnapshot after = _captureTilesetSnapshot();
+    after.tileProperties = new_tile_properties;
+    after.tileTable = (new_tile_properties.layoutMode == TILE_LAYOUT_ARBITRARY)
+        ? new_tile_table
+        : std::vector<uint16_t> { };
+
+    const int new_max_tiles = (new_tile_properties.layoutMode == TILE_LAYOUT_ARBITRARY)
+        ? std::clamp(new_tile_properties.tileCount, 1, maxAllowedTiles(_characterMode))
+        : std::max(1, activeCharCount() / std::max(1, static_cast<int>(tile_area)));
+    const size_t target_tile_color_count = std::max(
+        static_cast<size_t>(kLegacyTileColorsCount),
+        static_cast<size_t>(new_max_tiles));
+
+    if (new_tile_colors != nullptr) {
+        after.tileColors.assign(target_tile_color_count, TILE_COLORS_DEFAULT);
+        const size_t copy_count = std::min(new_tile_colors->size(), after.tileColors.size());
+        for (size_t i = 0U; i < copy_count; ++i) {
+            after.tileColors[i] = static_cast<uint8_t>((*new_tile_colors)[i] & 0x0FU);
+        }
+    } else if (after.tileColors.size() < target_tile_color_count) {
+        after.tileColors.resize(target_tile_color_count, TILE_COLORS_DEFAULT);
+    }
+
+    if (new_char_colors != nullptr) {
+        const size_t char_limit = static_cast<size_t>(activeCharCount());
+        after.charColors.assign(char_limit, TILE_COLORS_DEFAULT);
+        const size_t copy_count = std::min(new_char_colors->size(), after.charColors.size());
+        for (size_t i = 0U; i < copy_count; ++i) {
+            after.charColors[i] = static_cast<uint8_t>((*new_char_colors)[i] & 0x0FU);
+        }
+    }
+
+    if (new_foreground_color_mode != nullptr) {
+        after.foregroundColorMode = *new_foreground_color_mode;
+    }
+
+    // Clamp any existing map cells whose tile index exceeds the new tileset bound.
+    for (MapBuffer& map_buf : after.maps) {
+        for (uint16_t& cell : map_buf) {
+            if (static_cast<int>(cell) >= new_max_tiles) {
+                cell = 0U;
+            }
+        }
+    }
+
+    if (!after.tileTags.empty() && static_cast<int>(after.tileTags.size()) > new_max_tiles) {
+        after.tileTags.resize(static_cast<size_t>(new_max_tiles));
+    }
+    if (!after.tileNames.empty() && static_cast<int>(after.tileNames.size()) > new_max_tiles) {
+        after.tileNames.resize(static_cast<size_t>(new_max_tiles));
+    }
+    if (after.fontKerning.enabled) {
+        after.fontKerning.normalize(new_max_tiles, after.tileProperties.size.width() * 8);
+    }
+    after.tileIndex = std::clamp(after.tileIndex, 0, std::max(0, new_max_tiles - 1));
+
+    const TilesetSnapshot before = _captureTilesetSnapshot();
+    if (before.tileProperties == after.tileProperties
+        && before.tileTable == after.tileTable
+        && before.tileColors == after.tileColors
+        && before.charColors == after.charColors
+        && before.foregroundColorMode == after.foregroundColorMode
+        && before.maps == after.maps
+        && before.tileTags == after.tileTags
+        && before.tileNames == after.tileNames
+        && before.fontKerning == after.fontKerning) {
+        return;
+    }
+
+    _undoStack->push(new ReplaceTilesetCommand(this, std::move(after)));
+}
+
+void State::replaceCharMaterials(const std::vector<uint8_t>& new_materials)
+{
+    const size_t char_limit = static_cast<size_t>(activeCharCount());
+    std::vector<uint8_t> normalized;
+    const size_t copy_count = std::min(new_materials.size(), char_limit);
+    bool any_non_zero = false;
+    for (size_t i = 0U; i < copy_count; ++i) {
+        if ((new_materials[i] & kMaxCharMaterial) != 0U) {
+            any_non_zero = true;
+            break;
+        }
+    }
+    if (any_non_zero) {
+        normalized.assign(char_limit, uint8_t { 0U });
+        for (size_t i = 0U; i < copy_count; ++i) {
+            normalized[i] = static_cast<uint8_t>(new_materials[i] & kMaxCharMaterial);
+        }
+    }
+    if (normalized == _charMaterials) {
+        return;
+    }
+    _undoStack->push(new ReplaceCharMaterialsCommand(this, std::move(normalized)));
+}
+
 void State::setMaterialPalette(const vchar64::MaterialPalette& palette)
 {
     if (_materialPalette == palette) {
@@ -3640,8 +3974,10 @@ void State::setMapIndex(int map_index)
     if (_mapIndex == clamped_index) {
         return;
     }
-    _mapIndex = clamped_index;
-    emit mapIndexUpdated(_mapIndex);
+    // Delegate to _setMapIndex() so _mapSize stays synchronized across
+    // heterogeneous map tabs and listeners receive mapSizeUpdated() and
+    // colorPropertiesUpdated() before repainting map content.
+    _setMapIndex(clamped_index);
     emit mapContentUpdated();
 }
 
@@ -3809,7 +4145,14 @@ void State::_mapDelete(int map_index, int next_map_index)
         return;
     }
 
+    // Snapshot effective global pens before mutating _mapColorOverrides and
+    // _mapIndex so palette listeners update when a map's color override changes.
     const QSize prev_size = _mapSize;
+    std::array<int, PEN_MAX> prev_colors { };
+    for (int p = 0; p < PEN_MAX; ++p) {
+        prev_colors[static_cast<size_t>(p)] = getGlobalColorForPen(p);
+    }
+
     _maps.erase(_maps.begin() + static_cast<std::ptrdiff_t>(map_index));
     _colorMaps.erase(_colorMaps.begin() + static_cast<std::ptrdiff_t>(map_index));
     if (map_index < static_cast<int>(_screenColorMaps.size())) {
@@ -3837,6 +4180,11 @@ void State::_mapDelete(int map_index, int next_map_index)
     emit mapIndexUpdated(_mapIndex);
     if (_mapSize != prev_size) {
         emit mapSizeUpdated();
+    }
+    for (int p = 0; p < PEN_MAX; ++p) {
+        if (getGlobalColorForPen(p) != prev_colors[static_cast<size_t>(p)]) {
+            emit colorPropertiesUpdated(p);
+        }
     }
     emit mapContentUpdated();
     emit entityLayerUpdated();
@@ -3920,14 +4268,18 @@ void State::_mapInsert(
     const MapBuffer& map_cells,
     const ColorMapBuffer& color_cells,
     const ScreenColorMapBuffer& screen_color_cells,
-    const QString& map_name)
+    const QString& map_name,
+    const QSize& map_size,
+    const MapColorOverride* color_override,
+    const vchar64::MapEntityLayer* entity_layer)
 {
-    const int count = getMapCount();
-    if (count >= kMaxMaps) {
+    const QSize effective_size = (map_size == QSize()) ? _mapSize : map_size;
+    if (!canAddMap(effective_size)) {
         return;
     }
-    const size_t expected_cells = static_cast<size_t>(_mapSize.width())
-        * static_cast<size_t>(_mapSize.height());
+    const int count = getMapCount();
+    const size_t expected_cells = static_cast<size_t>(effective_size.width())
+        * static_cast<size_t>(effective_size.height());
     if (map_cells.size() != expected_cells) {
         return;
     }
@@ -3937,11 +4289,13 @@ void State::_mapInsert(
     if (!screen_color_cells.empty() && screen_color_cells.size() != expected_cells) {
         return;
     }
-    // Guard against exceeding the 64 MiB per-plane aggregate cell cap across all maps.
-    const uint64_t total_after_insert = static_cast<uint64_t>(count + 1)
-        * static_cast<uint64_t>(expected_cells);
-    if (total_after_insert > static_cast<uint64_t>(kMaxTotalMapCells)) {
-        return;
+
+    // Snapshot effective global pens before switching to the inserted map so
+    // palette listeners refresh if the active MapColorOverride changes.
+    const QSize prev_size = _mapSize;
+    std::array<int, PEN_MAX> prev_colors { };
+    for (int p = 0; p < PEN_MAX; ++p) {
+        prev_colors[static_cast<size_t>(p)] = getGlobalColorForPen(p);
     }
 
     ColorMapBuffer inserted_colors;
@@ -3954,6 +4308,20 @@ void State::_mapInsert(
         }
     }
 
+    MapColorOverride normalized_override { };
+    if (color_override != nullptr) {
+        normalized_override = *color_override;
+        for (uint8_t& pen_color : normalized_override.penColors) {
+            pen_color &= 0x0FU;
+        }
+    }
+    vchar64::MapEntityLayer clamped_entities { };
+    if (entity_layer != nullptr) {
+        clamped_entities = *entity_layer;
+        clamped_entities.clampToMapSize(effective_size);
+    }
+    const QString normalized_name = map_name.trimmed().left(kMaxMapNameLength);
+
     const int clamped_index = std::clamp(map_index, 0, count);
     _maps.insert(_maps.begin() + static_cast<std::ptrdiff_t>(clamped_index), map_cells);
     _colorMaps.insert(_colorMaps.begin() + static_cast<std::ptrdiff_t>(clamped_index), std::move(inserted_colors));
@@ -3962,25 +4330,25 @@ void State::_mapInsert(
     }
     _mapNames.insert(
         _mapNames.begin() + static_cast<std::ptrdiff_t>(clamped_index),
-        map_name.trimmed().left(kMaxMapNameLength));
+        normalized_name);
     if (_mapSizes.size() != static_cast<size_t>(count)) {
         _mapSizes.resize(static_cast<size_t>(count), _mapSize);
     }
     _mapSizes.insert(
         _mapSizes.begin() + static_cast<std::ptrdiff_t>(clamped_index),
-        _mapSize);
+        effective_size);
     if (_mapColorOverrides.size() != static_cast<size_t>(count)) {
         _mapColorOverrides.resize(static_cast<size_t>(count));
     }
     _mapColorOverrides.insert(
         _mapColorOverrides.begin() + static_cast<std::ptrdiff_t>(clamped_index),
-        MapColorOverride { });
+        normalized_override);
     if (_mapEntityLayers.size() != static_cast<size_t>(count)) {
         _mapEntityLayers.resize(static_cast<size_t>(count));
     }
     _mapEntityLayers.insert(
         _mapEntityLayers.begin() + static_cast<std::ptrdiff_t>(clamped_index),
-        vchar64::MapEntityLayer { });
+        std::move(clamped_entities));
     if (!_screenColorMaps.empty()) {
         ScreenColorMapBuffer inserted_screen_colors = screen_color_cells.empty()
             ? ScreenColorMapBuffer(expected_cells, kDefaultScreenColor)
@@ -3991,9 +4359,22 @@ void State::_mapInsert(
             std::move(inserted_screen_colors));
     }
     _mapIndex = clamped_index;
+    _mapSize = effective_size;
 
     emit mapIndexUpdated(_mapIndex);
+    if (_mapSize != prev_size) {
+        emit mapSizeUpdated();
+    }
+    if (!normalized_name.isEmpty()) {
+        emit mapNamesUpdated();
+    }
+    for (int p = 0; p < PEN_MAX; ++p) {
+        if (getGlobalColorForPen(p) != prev_colors[static_cast<size_t>(p)]) {
+            emit colorPropertiesUpdated(p);
+        }
+    }
     emit mapContentUpdated();
+    emit entityLayerUpdated();
     emit contentsChanged();
 }
 
@@ -7841,5 +8222,73 @@ void State::_setKeyMapConfig(const vchar64::KeyMapConfig& config)
 {
     setKeyMapConfigDirect(config);
     emit keyMapUpdated();
+    emit contentsChanged();
+}
+
+void State::_replaceCharset(const CharsetBuffer& charset_buf)
+{
+    if (charset_buf.size() != _charset.size()) {
+        return;
+    }
+    _charset = charset_buf;
+    emit charsetUpdated();
+    emit contentsChanged();
+}
+
+State::TilesetSnapshot State::_captureTilesetSnapshot() const
+{
+    TilesetSnapshot snapshot;
+    snapshot.tileProperties = _tileProperties;
+    snapshot.tileTable = _tileTable;
+    snapshot.tileColors = _tileColors;
+    snapshot.charColors = _charColors;
+    snapshot.foregroundColorMode = _foregroundColorMode;
+    snapshot.maps = _maps;
+    snapshot.tileTags = _tileTags;
+    snapshot.tileNames = _tileNames;
+    snapshot.fontKerning = _fontKerning;
+    snapshot.tileIndex = _tileIndex;
+    return snapshot;
+}
+
+void State::_restoreTilesetSnapshot(const TilesetSnapshot& snapshot)
+{
+    if (!IsValidTileProperties(snapshot.tileProperties, _characterMode)) {
+        return;
+    }
+
+    const bool tile_colors_changed = (_tileColors != snapshot.tileColors);
+    const bool char_colors_changed = (_charColors != snapshot.charColors);
+    const bool fg_mode_changed = (_foregroundColorMode != snapshot.foregroundColorMode);
+    _tileColors = snapshot.tileColors;
+    _charColors = snapshot.charColors;
+    _foregroundColorMode = snapshot.foregroundColorMode;
+
+    _restoreTileProperties(
+        snapshot.tileProperties,
+        snapshot.tileTable,
+        snapshot.maps,
+        &snapshot.fontKerning,
+        &snapshot.tileTags,
+        &snapshot.tileNames);
+
+    const int limit = maxTiles();
+    const int clamped_tile = std::clamp(snapshot.tileIndex, 0, std::max(0, limit - 1));
+    if (clamped_tile != _tileIndex) {
+        _setTileIndex(clamped_tile);
+    }
+
+    if (tile_colors_changed || fg_mode_changed) {
+        emit colorPropertiesUpdated(PEN_FOREGROUND);
+    }
+    if (char_colors_changed || (fg_mode_changed && _foregroundColorMode == FOREGROUND_COLOR_PER_CHAR_DEF)) {
+        emit charColorUpdated(-1);
+    }
+}
+
+void State::_replaceCharMaterials(const std::vector<uint8_t>& materials)
+{
+    setCharMaterialsDirect(materials.data(), materials.size());
+    emit charMaterialUpdated(-1);
     emit contentsChanged();
 }

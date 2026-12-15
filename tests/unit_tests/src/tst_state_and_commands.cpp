@@ -192,6 +192,9 @@ private slots:
     void testSetForegroundColorModeNoOpLeavesUndoClean();
     void testModifyMapRowColSliceUndoRedoMultiMapBitmap();
     void testPaletteGetColorForPenModesOpenFileDispatchAndSignalBatching();
+    void testReplaceCharsetCommandPreservesMetadataAndUndoRedo();
+    void testHeterogeneousMapInsertDeleteSwitchAndRender();
+    void testDirectTileTableAndActiveMapMutators();
 };
 
 void TestStateAndCommands::initTestCase()
@@ -7126,6 +7129,639 @@ void TestStateAndCommands::testPaletteGetColorForPenModesOpenFileDispatchAndSign
         QCOMPARE(state.tileTableRevision(), rev_before_redo + 1ULL);
         QCOMPARE(state.getTileCharIndex(0, 0, 0), 20);
         QCOMPARE(state.getTileCharIndex(0, 1, 1), 23);
+    }
+}
+
+void TestStateAndCommands::testReplaceCharsetCommandPreservesMetadataAndUndoRedo()
+{
+    State state;
+    state.setCharMaterialDirect(3, 1U);
+    state.setTileTagDirect(5, 42U);
+    state.setTileNameDirect(5, QStringLiteral("Brick"));
+    state.setTileColorDirect(7, 14U);
+
+    vchar64::TerrainSet terrain;
+    terrain.name = QStringLiteral("Grass");
+    terrain.terrains.push_back(vchar64::TerrainEntry { QStringLiteral("Turf"), QColor(0x00, 0xAA, 0x00) });
+    terrain.tileMasks[2U] = vchar64::TerrainTileMask { 1U, { 1U, 1U, 1U, 1U } };
+    state.setTerrainSetsDirect({ terrain });
+
+    vchar64::SpriteBank bank;
+    vchar64::HardwareSprite sprite;
+    sprite.name = QStringLiteral("Hero");
+    sprite.pixels[0] = 0xAAU;
+    bank.sprites.push_back(sprite);
+    state.setSpriteBankDirect(bank);
+
+    QVERIFY(state.replaceMap(QSize(4, 3), State::MapBuffer(12U, uint16_t { 9U })));
+    state.clearUndoStack();
+
+    const State::CharsetBuffer original_charset = state.charset();
+    const std::vector<uint8_t> expected_materials = state.charMaterials();
+    const std::vector<uint8_t> expected_tags = state.tileTags();
+    const std::vector<QString> expected_names = state.tileNames();
+    const std::vector<vchar64::TerrainSet> expected_terrains = state.terrainSets();
+    const vchar64::SpriteBank expected_sprites = state.spriteBank();
+    const State::TileColorsBuffer expected_tile_colors = state.tileColors();
+    const std::vector<State::MapBuffer> expected_maps = state.maps();
+
+    QSignalSpy spy_charset(&state, &State::charsetUpdated);
+    QSignalSpy spy_contents(&state, &State::contentsChanged);
+    QVERIFY(spy_charset.isValid());
+    QVERIFY(spy_contents.isValid());
+
+    // No-op equality and mismatched-size guards must push 0 undo entries and emit 0 signals.
+    state.replaceCharset(original_charset);
+    state.replaceCharset(State::CharsetBuffer(512U, 0xAAU));
+    state.replaceCharset(State::CharsetBuffer(8000U, 0xAAU));
+    QCOMPARE(state.undoStack()->count(), 0);
+    QCOMPARE(spy_charset.count(), 0);
+    QCOMPARE(spy_contents.count(), 0);
+    QCOMPARE(state.charset(), original_charset);
+
+    // Valid replacement updates only _charset while preserving all metadata and maps.
+    const State::CharsetBuffer replacement(static_cast<size_t>(State::CHAR_BUFFER_SIZE), 0x5AU);
+    state.replaceCharset(replacement);
+    QCOMPARE(spy_charset.count(), 1);
+    QCOMPARE(spy_contents.count(), 1);
+    QCOMPARE(state.undoStack()->count(), 1);
+    QCOMPARE(state.charset(), replacement);
+    QCOMPARE(state.charMaterials(), expected_materials);
+    QCOMPARE(state.tileTags(), expected_tags);
+    QCOMPARE(state.tileNames(), expected_names);
+    QCOMPARE(state.terrainSets(), expected_terrains);
+    QCOMPARE(state.spriteBank(), expected_sprites);
+    QCOMPARE(state.tileColors(), expected_tile_colors);
+    QCOMPARE(state.maps(), expected_maps);
+
+    state.undo();
+    QCOMPARE(state.charset(), original_charset);
+    QVERIFY(state.undoStack()->isClean());
+    QCOMPARE(spy_charset.count(), 2);
+
+    state.redo();
+    QCOMPARE(state.charset(), replacement);
+    QCOMPARE(spy_charset.count(), 3);
+}
+
+void TestStateAndCommands::testHeterogeneousMapInsertDeleteSwitchAndRender()
+{
+    // 1. Heterogeneous State::canAddMap(const QSize&) capacity accounting (scoped to release
+    //    ~67M-cell buffers immediately before subsequent ASan tests).
+    {
+        constexpr size_t kBigCells = 4096U * 4096U;
+        constexpr size_t kAlmostBigCells = 4096U * 4095U;
+        State big_state;
+        std::vector<QSize> big_sizes {
+            QSize(4096, 4096),
+            QSize(4096, 4096),
+            QSize(4096, 4096),
+            QSize(4096, 4095),
+        };
+        std::vector<State::MapBuffer> big_maps;
+        big_maps.emplace_back(kBigCells, uint16_t { 0U });
+        big_maps.emplace_back(kBigCells, uint16_t { 0U });
+        big_maps.emplace_back(kBigCells, uint16_t { 0U });
+        big_maps.emplace_back(kAlmostBigCells, uint16_t { 0U });
+        QVERIFY(big_state.assignImportedBuffersVariableMaps(
+            State::makeDefaultCharsetBuffer(),
+            State::makeDefaultTileColorsBuffer(),
+            std::move(big_sizes),
+            std::move(big_maps),
+            { },
+            State::TileProperties { QSize(1, 1), 1 },
+            { },
+            State::CHARACTER_MODE_HIRES));
+        QVERIFY(big_state.canAddMap(QSize(40, 25)));
+        QVERIFY(!big_state.canAddMap(QSize(4096, 4096)));
+        QVERIFY(!big_state.canAddMap());
+        QVERIFY(!big_state.canAddMap(QSize(0, 10)));
+        QVERIFY(!big_state.canAddMap(QSize(-5, 10)));
+    }
+    {
+        State full_maps_state;
+        std::vector<State::MapBuffer> max_maps(static_cast<size_t>(State::kMaxMaps), State::MapBuffer(1U, 0U));
+        QVERIFY(full_maps_state.replaceMaps(QSize(1, 1), std::move(max_maps)));
+        QVERIFY(!full_maps_state.canAddMap(QSize(1, 1)));
+    }
+
+    const int saved_palette = Palette::activePalette();
+    Palette::setActivePalette(Palette::PEPTO);
+
+    // 2. State::addImportedMap(...) heterogeneous insert + signal emissions.
+    State state;
+    State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
+    std::fill_n(charset.data() + 1U * 8U, 8U, uint8_t { 0xFFU }); // Tile 1: solid foreground
+    state.setCharsetBytes(charset.data(), charset.size());
+    state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
+    state.setPenColorDirect(State::PEN_BACKGROUND, 0U);
+    state.setPenColorDirect(State::PEN_MULTICOLOR1, 1U);
+    state.setPenColorDirect(State::PEN_MULTICOLOR2, 7U);
+    state.setPenColorDirect(State::PEN_FOREGROUND, 14U);
+    state.setPenColorDirect(State::PEN_BACKGROUND3, 1U);
+
+    State::MapBuffer map0_cells(40U * 200U, uint16_t { 0U });
+    map0_cells[199U * 40U + 39U] = 1U;
+    QVERIFY(state.replaceMap(QSize(40, 200), std::move(map0_cells)));
+
+    State::MapColorOverride map0_override;
+    map0_override.enabled = true;
+    map0_override.penColors = { 2U, 3U, 4U, 5U, 6U };
+    state.setMapColorOverrideDirect(0, map0_override);
+
+    vchar64::MapEntityLayer map0_entities;
+    map0_entities.entities.push_back(vchar64::MapEntity { 1U, 2U, 0U, { } });
+    map0_entities.zones.push_back(vchar64::MapTriggerZone { 0U, 0U, 4U, 4U, 1U, QStringLiteral("Start") });
+    state.setEntityDataDirect({ }, { map0_entities });
+    state.clearUndoStack();
+
+    QSignalSpy spy_idx(&state, &State::mapIndexUpdated);
+    QSignalSpy spy_size(&state, &State::mapSizeUpdated);
+    QSignalSpy spy_names(&state, &State::mapNamesUpdated);
+    QSignalSpy spy_colors(&state, &State::colorPropertiesUpdated);
+    QSignalSpy spy_content(&state, &State::mapContentUpdated);
+
+    State::MapBuffer vice_map_cells(40U * 25U, uint16_t { 0U });
+    vice_map_cells[0] = 1U;
+    State::ColorMapBuffer vice_color_cells(40U * 25U, uint8_t { 7U });
+    state.addImportedMap(
+        QSize(40, 25),
+        vice_map_cells,
+        vice_color_cells,
+        { },
+        QStringLiteral("VICE Screen"));
+
+    QCOMPARE(state.getMapCount(), 2);
+    QCOMPARE(state.getMapIndex(), 1);
+    QCOMPARE(state.getMapSize(), QSize(40, 25));
+    QCOMPARE(state.getMapSize(0), QSize(40, 200));
+    QCOMPARE(state.getMapSize(1), QSize(40, 25));
+    QCOMPARE(state.getMapName(1), QStringLiteral("VICE Screen"));
+    QVERIFY(!state.hasUniformMapSizes());
+    QCOMPARE(spy_idx.count(), 1);
+    QCOMPARE(spy_size.count(), 1);
+    QCOMPARE(spy_names.count(), 1);
+    QVERIFY(spy_colors.count() >= 1);
+    QCOMPARE(spy_content.count(), 1);
+
+    // 3. Landmine #2: public State::setMapIndex syncs _mapSize & emits mapSizeUpdated + colorPropertiesUpdated.
+    spy_idx.clear();
+    spy_size.clear();
+    spy_colors.clear();
+    spy_content.clear();
+    state.setMapIndex(0);
+    QCOMPARE(state.getMapIndex(), 0);
+    QCOMPARE(state.getMapSize(), QSize(40, 200));
+    QCOMPARE(spy_size.count(), 1);
+    QVERIFY(spy_colors.count() >= 1);
+    QCOMPARE(spy_content.count(), 1);
+    QCOMPARE(state.getGlobalColorForPen(State::PEN_BACKGROUND), 2);
+
+    state.mapPaint(QPoint(39, 199), 2, false);
+    QCOMPARE(state.getTileIndexFromMap(0, QPoint(39, 199)), 2);
+    state.undo();
+    QCOMPARE(state.getTileIndexFromMap(0, QPoint(39, 199)), 1);
+
+    spy_size.clear();
+    spy_colors.clear();
+    state.setMapIndex(1);
+    QCOMPARE(state.getMapIndex(), 1);
+    QCOMPARE(state.getMapSize(), QSize(40, 25));
+    QCOMPARE(spy_size.count(), 1);
+    QVERIFY(spy_colors.count() >= 1);
+    QCOMPARE(state.getGlobalColorForPen(State::PEN_BACKGROUND), 0);
+
+    // 4. mapDuplicate() captures heterogeneous _initialMapSize across map switches + undo/redo.
+    state.mapDuplicate();
+    QCOMPARE(state.getMapCount(), 3);
+    QCOMPARE(state.getMapSize(2), QSize(40, 25));
+    state.setMapIndex(0);
+    QCOMPARE(state.getMapSize(), QSize(40, 200));
+    state.undo();
+    QCOMPARE(state.getMapCount(), 2);
+    state.redo();
+    QCOMPARE(state.getMapCount(), 3);
+    QCOMPARE(state.getMapSize(2), QSize(40, 25));
+    state.undo();
+    QCOMPARE(state.getMapCount(), 2);
+
+    // 5. DeleteMapCommand heterogeneous lossless undo (size + color override + entity layer + signals).
+    state.setMapIndex(1);
+    State::MapColorOverride map1_override;
+    map1_override.enabled = true;
+    map1_override.penColors = { 9U, 8U, 7U, 6U, 5U };
+    state.setMapColorOverrideDirect(1, map1_override);
+
+    vchar64::MapEntityLayer map1_entities;
+    map1_entities.entities.push_back(vchar64::MapEntity { 10U, 5U, 0U, { } });
+    map1_entities.zones.push_back(vchar64::MapTriggerZone { 1U, 1U, 3U, 3U, 2U, QStringLiteral("Boss") });
+    state.setMapEntityLayer(1, map1_entities);
+
+    spy_size.clear();
+    spy_colors.clear();
+    state.mapDelete();
+    QCOMPARE(state.getMapCount(), 1);
+    QCOMPARE(state.getMapIndex(), 0);
+    QCOMPARE(state.getMapSize(), QSize(40, 200));
+    QCOMPARE(spy_size.count(), 1);
+    QVERIFY(spy_colors.count() >= 1);
+
+    spy_size.clear();
+    spy_colors.clear();
+    state.undo();
+    QCOMPARE(state.getMapCount(), 2);
+    QCOMPARE(state.getMapIndex(), 1);
+    QCOMPARE(state.getMapSize(), QSize(40, 25));
+    QCOMPARE(state.getMapName(1), QStringLiteral("VICE Screen"));
+    QCOMPARE(state.mapColorOverride(1).enabled, true);
+    QCOMPARE(state.mapColorOverride(1).penColors[0], static_cast<uint8_t>(9U));
+    QCOMPARE(state.entityLayer(1).entities.size(), static_cast<size_t>(1U));
+    QCOMPARE(state.entityLayer(1).zones.size(), static_cast<size_t>(1U));
+    QCOMPARE(spy_size.count(), 1);
+    QVERIFY(spy_colors.count() >= 1);
+
+    state.redo();
+    QCOMPARE(state.getMapCount(), 1);
+    state.undo();
+    QCOMPARE(state.getMapCount(), 2);
+    QCOMPARE(state.getMapIndex(), 1);
+    QCOMPARE(state.getMapSize(), QSize(40, 25));
+    QCOMPARE(state.getMapName(1), QStringLiteral("VICE Screen"));
+    QCOMPARE(state.mapColorOverride(1).penColors[0], static_cast<uint8_t>(9U));
+    QCOMPARE(state.entityLayer(1).entities.size(), static_cast<size_t>(1U));
+    QCOMPARE(state.entityLayer(1).zones.size(), static_cast<size_t>(1U));
+
+    // 6. Landmine #3: DocumentImageRenderer::renderMap & exportPNG across heterogeneous maps.
+    state.setMapIndex(0);
+    const QImage img1 = DocumentImageRenderer::renderMap(state, 1, false);
+    QCOMPARE(img1.size(), QSize(320, 200));
+
+    state.setMapIndex(1);
+    const QImage img0 = DocumentImageRenderer::renderMap(state, 0, false);
+    QCOMPARE(img0.size(), QSize(320, 1600));
+    QCOMPARE(
+        QColor::fromRgba(img0.pixel(39 * 8, 199 * 8)),
+        Palette::getColor(state.getColorForPen(State::PEN_FOREGROUND, 1)));
+    QVERIFY(
+        QColor::fromRgba(img0.pixel(39 * 8, 199 * 8))
+        != Palette::getColor(state.getGlobalColorForPen(State::PEN_BACKGROUND)));
+
+    QTemporaryDir tmp_dir;
+    QVERIFY(tmp_dir.isValid());
+    const QString base_png = tmp_dir.filePath(QStringLiteral("het.png"));
+    const auto png_res = state.exportPNG(base_png, false, true, false, true);
+    QVERIFY2(png_res.isOk(), qPrintable(png_res.isOk() ? QString() : png_res.errorMessage()));
+
+    const QImage exported_map1(tmp_dir.filePath(QStringLiteral("het-map01.png")));
+    const QImage exported_map2(tmp_dir.filePath(QStringLiteral("het-map02.png")));
+    QVERIFY(!exported_map1.isNull());
+    QVERIFY(!exported_map2.isNull());
+    QCOMPARE(exported_map1.size(), QSize(320, 1600));
+    QCOMPARE(exported_map2.size(), QSize(320, 200));
+
+    Palette::setActivePalette(saved_palette);
+}
+
+void TestStateAndCommands::testDirectTileTableAndActiveMapMutators()
+{
+    // A. State::setTileTableDirect()
+    {
+        State state;
+        state.setTileColorDirect(0, 2U);
+        state.setTileColorDirect(1, 5U);
+        state.setTileScreenColorDirect(0, 0x24U);
+        state.setTileTagDirect(10, 77U);
+        state.setTileNameDirect(10, QStringLiteral("TrimmedTile"));
+        vchar64::FontKerningTable kerning;
+        kerning.enabled = true;
+        kerning.glyphs.assign(256U, vchar64::GlyphSpacingMetric { 0, 8U, 0U });
+        kerning.pairs.push_back(vchar64::KerningPair { 0U, 1U, -1 });
+        kerning.pairs.push_back(vchar64::KerningPair { 0U, 10U, -2 });
+        state.setFontKerningDirect(kerning);
+        state.setTileIndex(20);
+        state.setCharIndex(20);
+        state.clearUndoStack();
+
+        QSignalSpy spy_contents(&state, &State::contentsChanged);
+        QSignalSpy spy_tile_props(&state, &State::tilePropertiesUpdated);
+        QSignalSpy spy_tile_comp(&state, &State::tileCompositionUpdated);
+        QSignalSpy spy_map_size(&state, &State::mapSizeUpdated);
+        QSignalSpy spy_map_content(&state, &State::mapContentUpdated);
+
+        const uint64_t rev_before = state.tileTableRevision();
+        const State::TileProperties valid_arb {
+            QSize(2, 2),
+            1,
+            State::TILE_LAYOUT_ARBITRARY,
+            4
+        };
+        const std::vector<uint16_t> valid_table {
+            0U, 1U, 2U, 3U,
+            4U, 5U, 6U, 7U,
+            8U, 9U, 10U, 11U,
+            12U, 13U, 14U, 255U
+        };
+        QVERIFY(state.setTileTableDirect(valid_arb, valid_table));
+        QCOMPARE(state.getTileProperties(), valid_arb);
+        QCOMPARE(state.tileTable(), valid_table);
+        QCOMPARE(state.tileTableRevision(), rev_before + 1ULL);
+        QCOMPARE(state.tileColors().size(), static_cast<size_t>(State::kMaxArbitraryTiles));
+        QCOMPARE(state.tileScreenColors().size(), static_cast<size_t>(State::kMaxArbitraryTiles));
+        QCOMPARE(state.tileColors()[0], static_cast<uint8_t>(2U));
+        QCOMPARE(state.tileColors()[1], static_cast<uint8_t>(5U));
+        QCOMPARE(state.tileScreenColors()[0], static_cast<uint8_t>(0x24U));
+        // Tile 10 exceeded new limit (4), so lazy tag/name tables cleared and kerning normalized.
+        QVERIFY(state.tileTags().empty());
+        QVERIFY(state.tileNames().empty());
+        QCOMPARE(state.fontKerning().glyphs.size(), static_cast<size_t>(4U));
+        QCOMPARE(state.fontKerning().pairs.size(), static_cast<size_t>(1U));
+        QCOMPARE(state.getTileIndex(), 3);
+        QVERIFY(state.getCharIndex() >= 0 && state.getCharIndex() < state.activeCharCount());
+        QCOMPARE(state.undoStack()->count(), 0);
+        QCOMPARE(spy_contents.count(), 0);
+        QCOMPARE(spy_tile_props.count(), 0);
+        QCOMPARE(spy_tile_comp.count(), 0);
+        QCOMPARE(spy_map_size.count(), 0);
+        QCOMPARE(spy_map_content.count(), 0);
+
+        // Atomic failures: zero mutation and unchanged revision.
+        const State::TileProperties saved_props = state.getTileProperties();
+        const std::vector<uint16_t> saved_table = state.tileTable();
+        const State::TileColorsBuffer saved_colors = state.tileColors();
+        const State::TileScreenColorsBuffer saved_screen_colors = state.tileScreenColors();
+        const uint64_t saved_rev = state.tileTableRevision();
+
+        auto assert_invalid_table = [&](const State::TileProperties& bad_props, const std::vector<uint16_t>& bad_table) {
+            QVERIFY(!state.setTileTableDirect(bad_props, bad_table));
+            QCOMPARE(state.getTileProperties(), saved_props);
+            QCOMPARE(state.tileTable(), saved_table);
+            QCOMPARE(state.tileColors(), saved_colors);
+            QCOMPARE(state.tileScreenColors(), saved_screen_colors);
+            QCOMPARE(state.tileTableRevision(), saved_rev);
+            QCOMPARE(state.undoStack()->count(), 0);
+        };
+
+        assert_invalid_table(State::TileProperties { QSize(0, 1), 1, State::TILE_LAYOUT_FORMULA, 0 }, { });
+        assert_invalid_table(State::TileProperties { QSize(1, 0), 1, State::TILE_LAYOUT_FORMULA, 0 }, { });
+        assert_invalid_table(State::TileProperties { QSize(33, 1), 1, State::TILE_LAYOUT_FORMULA, 0 }, { });
+        assert_invalid_table(State::TileProperties { QSize(2, 2), 2, State::TILE_LAYOUT_ARBITRARY, 4 }, valid_table);
+        assert_invalid_table(State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 0 }, { });
+        assert_invalid_table(
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, State::kMaxArbitraryTiles + 1 },
+            std::vector<uint16_t>(static_cast<size_t>(State::kMaxArbitraryTiles + 1), 0U));
+        // Off-by-one short & off-by-one long table.
+        assert_invalid_table(valid_arb, std::vector<uint16_t>(15U, 0U));
+        assert_invalid_table(valid_arb, std::vector<uint16_t>(17U, 0U));
+        // Entry >= activeCharCount() (256 in Text mode).
+        std::vector<uint16_t> oob_table = valid_table;
+        oob_table[7] = 256U;
+        assert_invalid_table(valid_arb, oob_table);
+
+        // Formulaic layout unconditionally clears passed non-empty tileTable and increments revision.
+        const State::TileProperties formula_props { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 };
+        QVERIFY(state.setTileTableDirect(formula_props, std::vector<uint16_t> { 1U, 2U, 3U }));
+        QCOMPARE(state.getTileProperties(), formula_props);
+        QVERIFY(state.tileTable().empty());
+        QCOMPARE(state.tileTableRevision(), saved_rev + 1ULL);
+        QCOMPARE(state.undoStack()->count(), 0);
+        QCOMPARE(spy_contents.count(), 0);
+        QCOMPARE(spy_tile_props.count(), 0);
+    }
+
+    // Bitmap ceiling in setTileTableDirect: 4096 valid, 4097 invalid, entry >= activeCharCount() invalid.
+    {
+        State bmp_state;
+        QVERIFY(bmp_state.assignImportedBuffers(
+            State::makeDefaultCharsetBuffer(1000),
+            State::makeDefaultTileColorsBuffer(1000),
+            QSize(40, 25),
+            std::vector<State::MapBuffer> { State::MapBuffer(1000U, 0U) },
+            std::vector<State::ColorMapBuffer> { State::ColorMapBuffer(1000U, 0x05U) },
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 1000 },
+            std::vector<uint16_t>(1000U, 0U),
+            State::CHARACTER_MODE_BITMAP_MULTICOLOR,
+            State::makeDefaultTileScreenColorsBuffer(1000),
+            std::vector<State::ScreenColorMapBuffer> { State::ScreenColorMapBuffer(1000U, 0x10U) }));
+        bmp_state.clearUndoStack();
+
+        const State::TileProperties max_bmp_props {
+            QSize(1, 1),
+            1,
+            State::TILE_LAYOUT_ARBITRARY,
+            State::kMaxBitmapTiles
+        };
+        std::vector<uint16_t> max_bmp_table(static_cast<size_t>(State::kMaxBitmapTiles), 999U);
+        QVERIFY(bmp_state.setTileTableDirect(max_bmp_props, max_bmp_table));
+        QCOMPARE(bmp_state.maxTiles(), State::kMaxBitmapTiles);
+
+        // Entry 1000 == activeCharCount() (1000) must fail atomically.
+        std::vector<uint16_t> bad_bmp_entry = max_bmp_table;
+        bad_bmp_entry[0] = 1000U;
+        QVERIFY(!bmp_state.setTileTableDirect(max_bmp_props, bad_bmp_entry));
+
+        // 4097 tiles exceeds kMaxBitmapTiles (4096) and must fail.
+        const State::TileProperties over_bmp_props {
+            QSize(1, 1),
+            1,
+            State::TILE_LAYOUT_ARBITRARY,
+            State::kMaxBitmapTiles + 1
+        };
+        QVERIFY(!bmp_state.setTileTableDirect(
+            over_bmp_props,
+            std::vector<uint16_t>(static_cast<size_t>(State::kMaxBitmapTiles + 1), 0U)));
+        QCOMPARE(bmp_state.undoStack()->count(), 0);
+    }
+
+    // B. State::replaceActiveMapDirect()
+    {
+        State state;
+        // Build 2 heterogeneous maps: map 0 (20x15) and map 1 (24x18).
+        std::vector<QSize> init_sizes { QSize(20, 15), QSize(24, 18) };
+        std::vector<State::MapBuffer> init_maps {
+            State::MapBuffer(20U * 15U, 3U),
+            State::MapBuffer(24U * 18U, 7U)
+        };
+        std::vector<State::ColorMapBuffer> init_colors {
+            State::ColorMapBuffer(20U * 15U, 0x04U),
+            State::ColorMapBuffer(24U * 18U, 0x06U)
+        };
+        QVERIFY(state.assignImportedBuffersVariableMaps(
+            State::makeDefaultCharsetBuffer(256),
+            State::makeDefaultTileColorsBuffer(256),
+            init_sizes,
+            init_maps,
+            init_colors,
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 },
+            std::vector<uint16_t> { },
+            State::CHARACTER_MODE_HIRES));
+
+        // Seed entity types, 2 entities at (2, 2) and (19, 14), and 2 trigger zones
+        // (one in-bounds spanning past 10x10 and one fully out-of-bounds) on map 1.
+        vchar64::EntityType hero_type;
+        hero_type.typeId = 0U;
+        hero_type.name = QStringLiteral("Hero");
+        vchar64::MapEntityLayer map1_layer;
+        map1_layer.entities.push_back(vchar64::MapEntity { 2U, 2U, 0U, { } });
+        map1_layer.entities.push_back(vchar64::MapEntity { 19U, 14U, 0U, { } });
+        map1_layer.zones.push_back(vchar64::MapTriggerZone { 5U, 5U, 12U, 10U, 1U, QStringLiteral("BossRoom") });
+        map1_layer.zones.push_back(vchar64::MapTriggerZone { 15U, 12U, 2U, 2U, 2U, QStringLiteral("OutZone") });
+        state.setEntityDataDirect(
+            std::vector<vchar64::EntityType> { hero_type },
+            std::vector<vchar64::MapEntityLayer> { vchar64::MapEntityLayer { }, map1_layer });
+        state.setMapIndex(1);
+        state.clearUndoStack();
+
+        QSignalSpy spy_contents(&state, &State::contentsChanged);
+        QSignalSpy spy_map_size(&state, &State::mapSizeUpdated);
+        QSignalSpy spy_map_content(&state, &State::mapContentUpdated);
+        QSignalSpy spy_entities(&state, &State::entityLayerUpdated);
+
+        // Shrink active map (index 1) to 10x10 with unmasked 0xFF color bytes.
+        State::MapBuffer new_map(100U, 12U);
+        new_map[0] = 42U;
+        State::ColorMapBuffer unmasked_colors(100U, 0xFFU);
+        unmasked_colors[0] = 0xF5U;
+        QVERIFY(state.replaceActiveMapDirect(QSize(10, 10), new_map, unmasked_colors));
+
+        // Map 0 untouched; Map 1 & getMapSize() updated; color masked; _screenColorMaps empty.
+        QCOMPARE(state.getMapSize(0), QSize(20, 15));
+        QCOMPARE(state.mapAt(0), init_maps[0]);
+        QCOMPARE(state.colorMapAt(0), init_colors[0]);
+        QCOMPARE(state.getMapSize(1), QSize(10, 10));
+        QCOMPARE(state.getMapSize(), QSize(10, 10));
+        QCOMPARE(state.mapAt(1)[0], static_cast<uint16_t>(42U));
+        QCOMPARE(state.colorMapAt(1)[0], static_cast<uint8_t>(0x05U));
+        QCOMPARE(state.colorMapAt(1)[99], static_cast<uint8_t>(0x0FU));
+        QVERIFY(state.screenColorMaps().empty());
+
+        // Critical entity preservation & MapEntityLayer::clampToMapSize() semantics:
+        // _entityTypes and in-bounds entities/zones survive (NOT cleared like replaceMap()),
+        // out-of-bounds entries are pruned, and overlapping zones clamp to map bounds.
+        QCOMPARE(state.entityTypes().size(), static_cast<size_t>(1U));
+        QCOMPARE(state.entityTypes()[0].name, QStringLiteral("Hero"));
+        QCOMPARE(state.entityLayer(1).entities.size(), static_cast<size_t>(1U));
+        QCOMPARE(state.entityLayer(1).entities[0].x, static_cast<uint16_t>(2U));
+        QCOMPARE(state.entityLayer(1).entities[0].y, static_cast<uint16_t>(2U));
+        QCOMPARE(state.entityLayer(1).zones.size(), static_cast<size_t>(1U));
+        QCOMPARE(state.entityLayer(1).zones[0].x, static_cast<uint16_t>(5U));
+        QCOMPARE(state.entityLayer(1).zones[0].y, static_cast<uint16_t>(5U));
+        QCOMPARE(state.entityLayer(1).zones[0].width, static_cast<uint16_t>(5U));
+        QCOMPARE(state.entityLayer(1).zones[0].height, static_cast<uint16_t>(5U));
+
+        // Empty colorCells defaults to TILE_COLORS_DEFAULT; in-bounds entity stays and zone re-clamps.
+        QVERIFY(state.replaceActiveMapDirect(QSize(8, 6), State::MapBuffer(48U, 9U), { }));
+        QCOMPARE(state.getMapSize(1), QSize(8, 6));
+        QCOMPARE(state.colorMapAt(1).size(), static_cast<size_t>(48U));
+        QCOMPARE(state.colorMapAt(1)[0], State::TILE_COLORS_DEFAULT);
+        QCOMPARE(state.entityLayer(1).entities.size(), static_cast<size_t>(1U));
+        QCOMPARE(state.entityLayer(1).entities[0].x, static_cast<uint16_t>(2U));
+        QCOMPARE(state.entityLayer(1).entities[0].y, static_cast<uint16_t>(2U));
+        QCOMPARE(state.entityLayer(1).zones.size(), static_cast<size_t>(1U));
+        QCOMPARE(state.entityLayer(1).zones[0].width, static_cast<uint16_t>(3U));
+        QCOMPARE(state.entityLayer(1).zones[0].height, static_cast<uint16_t>(1U));
+
+        // Atomic failure validation: zero mutation on every invalid call.
+        const State::MapBuffer saved_map = state.mapAt(1);
+        const State::ColorMapBuffer saved_color = state.colorMapAt(1);
+        const QSize saved_size = state.getMapSize(1);
+        const vchar64::MapEntityLayer saved_layer = state.entityLayer(1);
+
+        QVERIFY(!state.replaceActiveMapDirect(QSize(0, 5), { }, { }));
+        QVERIFY(!state.replaceActiveMapDirect(QSize(5, 0), { }, { }));
+        QVERIFY(!state.replaceActiveMapDirect(QSize(State::kMaxMapDim + 1, 1), State::MapBuffer(static_cast<size_t>(State::kMaxMapDim + 1), 0U), { }));
+        QVERIFY(!state.replaceActiveMapDirect(QSize(4, 4), State::MapBuffer(15U, 0U), { }));
+        QVERIFY(!state.replaceActiveMapDirect(QSize(4, 4), State::MapBuffer(16U, 0U), State::ColorMapBuffer(15U, 0U)));
+        QVERIFY(!state.replaceActiveMapDirect(
+            QSize(4, 4),
+            State::MapBuffer(16U, 0U),
+            State::ColorMapBuffer(16U, 0U),
+            State::ScreenColorMapBuffer(15U, 0U)));
+
+        QCOMPARE(state.getMapSize(1), saved_size);
+        QCOMPARE(state.mapAt(1), saved_map);
+        QCOMPARE(state.colorMapAt(1), saved_color);
+        QCOMPARE(state.entityLayer(1), saved_layer);
+        QCOMPARE(state.undoStack()->count(), 0);
+        QCOMPARE(spy_contents.count(), 0);
+        QCOMPARE(spy_map_size.count(), 0);
+        QCOMPARE(spy_map_content.count(), 0);
+        QCOMPARE(spy_entities.count(), 0);
+    }
+
+    // Bitmap mode replaceActiveMapDirect updates _screenColorMaps (explicit & default-fill).
+    {
+        State bmp_state;
+        QVERIFY(bmp_state.assignImportedBuffers(
+            State::makeDefaultCharsetBuffer(1000),
+            State::makeDefaultTileColorsBuffer(1000),
+            QSize(40, 25),
+            std::vector<State::MapBuffer> { State::MapBuffer(1000U, 0U) },
+            std::vector<State::ColorMapBuffer> { State::ColorMapBuffer(1000U, 0x05U) },
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 1000 },
+            std::vector<uint16_t>(1000U, 0U),
+            State::CHARACTER_MODE_BITMAP_MULTICOLOR,
+            State::makeDefaultTileScreenColorsBuffer(1000),
+            std::vector<State::ScreenColorMapBuffer> { State::ScreenColorMapBuffer(1000U, 0x10U) }));
+        bmp_state.clearUndoStack();
+
+        State::ScreenColorMapBuffer custom_screen(200U, 0x7AU);
+        QVERIFY(bmp_state.replaceActiveMapDirect(
+            QSize(20, 10),
+            State::MapBuffer(200U, 1U),
+            State::ColorMapBuffer(200U, 0x03U),
+            custom_screen));
+        QCOMPARE(bmp_state.getMapSize(), QSize(20, 10));
+        QCOMPARE(bmp_state.screenColorMaps().size(), static_cast<size_t>(1U));
+        QCOMPARE(bmp_state.screenColorMaps()[0][0], static_cast<uint8_t>(0x7AU));
+
+        // Empty screenColorCells defaults to kDefaultScreenColor.
+        QVERIFY(bmp_state.replaceActiveMapDirect(
+            QSize(10, 5),
+            State::MapBuffer(50U, 2U),
+            State::ColorMapBuffer(50U, 0x04U)));
+        QCOMPARE(bmp_state.screenColorMaps()[0].size(), static_cast<size_t>(50U));
+        QCOMPARE(bmp_state.screenColorMaps()[0][0], State::kDefaultScreenColor);
+        QCOMPARE(bmp_state.undoStack()->count(), 0);
+    }
+
+    // Total map cells cap (canResizeActiveMapTo == false) rejects atomically.
+    {
+        State near_cap_state;
+        const size_t full_4096_cells = 4096U * 4096U;
+        const size_t almost_4096_cells = 4096U * 4095U;
+        std::vector<QSize> var_sizes {
+            QSize(4096, 4096),
+            QSize(4096, 4096),
+            QSize(4096, 4096),
+            QSize(4096, 4095),
+            QSize(40, 25),
+        };
+        std::vector<State::MapBuffer> var_maps;
+        var_maps.reserve(5U);
+        var_maps.emplace_back(full_4096_cells, 0U);
+        var_maps.emplace_back(full_4096_cells, 0U);
+        var_maps.emplace_back(full_4096_cells, 0U);
+        var_maps.emplace_back(almost_4096_cells, 0U);
+        var_maps.emplace_back(1000U, 0U);
+        QVERIFY(near_cap_state.assignImportedBuffersVariableMaps(
+            State::makeDefaultCharsetBuffer(256),
+            State::makeDefaultTileColorsBuffer(256),
+            std::move(var_sizes),
+            std::move(var_maps),
+            std::vector<State::ColorMapBuffer> { },
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 },
+            std::vector<uint16_t> { },
+            State::CHARACTER_MODE_HIRES));
+        near_cap_state.setMapIndex(4);
+        near_cap_state.clearUndoStack();
+
+        QVERIFY(!near_cap_state.replaceActiveMapDirect(
+            QSize(100, 50),
+            State::MapBuffer(5000U, 1U),
+            State::ColorMapBuffer(5000U, 0x05U)));
+        QCOMPARE(near_cap_state.getMapSize(4), QSize(40, 25));
+        QCOMPARE(near_cap_state.undoStack()->count(), 0);
     }
 }
 
