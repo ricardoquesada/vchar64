@@ -28,7 +28,8 @@ class State;
 
 /**
  * @brief Displays either the color of a live VIC-II pen on the active `State` or a fixed
- *        C64 color index (used in Import Koala, Import Image, Import Font, and Select Color dialogs).
+ *        C64 color index (used in Import Koala, Import Image, Import Font, Import VICE,
+ *        and Select Color dialogs).
  */
 class ColorRectWidget : public QWidget {
     Q_OBJECT
@@ -58,6 +59,14 @@ public slots:
 signals:
     /** @brief Emitted when a live pen swatch (`SHOW_PEN_MODE`) is clicked with the left mouse button. */
     void penClicked(int pen);
+    /**
+     * @brief Emitted when an interactive swatch is clicked with the left mouse button.
+     *
+     * In `SHOW_COLORINDEX_MODE`, `mousePressEvent()` accepts the event only when at
+     * least one slot is connected to `clicked()`; otherwise the click bubbles to the
+     * parent dialog so legacy swatch hit-testing dialogs keep receiving mouse presses.
+     */
+    void clicked();
 
 protected:
     void paintEvent(QPaintEvent* event) override;

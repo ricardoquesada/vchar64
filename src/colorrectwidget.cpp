@@ -19,6 +19,7 @@ limitations under the License.
 #include "colorrectwidget.h"
 
 #include <QColor>
+#include <QMetaMethod>
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
@@ -113,10 +114,28 @@ void ColorRectWidget::paintEvent(QPaintEvent* event)
 
 void ColorRectWidget::mousePressEvent(QMouseEvent* event)
 {
-    if (_mode == SHOW_PEN_MODE && event->button() == Qt::LeftButton) {
-        emit penClicked(_pen);
-        event->accept();
-        return;
+    if (event->button() == Qt::LeftButton) {
+        if (_mode == SHOW_PEN_MODE) {
+            emit penClicked(_pen);
+            if (_interactive) {
+                emit clicked();
+            }
+            event->accept();
+            return;
+        }
+        if (_interactive) {
+            // Only consume the mouse press when a receiver is explicitly connected
+            // to clicked(). Legacy dialogs (ImportImageDialog, ImportFontDialog,
+            // ImportKoalaDialog) mark swatches interactive for cursor feedback but
+            // rely on mousePressEvent() bubbling up to the parent dialog.
+            const bool has_click_listener = isSignalConnected(
+                QMetaMethod::fromSignal(&ColorRectWidget::clicked));
+            emit clicked();
+            if (has_click_listener) {
+                event->accept();
+                return;
+            }
+        }
     }
 
     QWidget::mousePressEvent(event);
