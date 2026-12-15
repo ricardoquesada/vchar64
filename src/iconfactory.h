@@ -58,7 +58,6 @@ enum class Glyph {
     CrtScreen,
     PlayCommand,
     PlayAnim,
-    HardwareSprite,
 };
 
 /**

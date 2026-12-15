@@ -70,7 +70,6 @@ limitations under the License.
 #include "core/hardwareprofile.h"
 #include "core/keymap.h"
 #include "core/materialpalette.h"
-#include "core/spritebank.h"
 #include "core/terrainset.h"
 #include "entityeditordialog.h"
 #include "fontkerningdialog.h"
@@ -87,7 +86,6 @@ limitations under the License.
 #include "palette.h"
 #include "preferences.h"
 #include "selectcolordialog.h"
-#include "spriteeditordialog.h"
 #include "state.h"
 #include "stateexport.h"
 #include "stateimport.h"
@@ -158,173 +156,8 @@ struct ScopedDarkFusionThemeRestore {
     ~ScopedDarkFusionThemeRestore() { ApplyDarkFusionTheme(); }
 };
 
-void PaintSpriteRowsMc(
-    vchar64::HardwareSprite& sp,
-    const std::array<const char*, 21>& rows)
-{
-    sp.multicolor = true;
-    sp.clear();
-    for (int y = 0; y < 21; ++y) {
-        const char* line = rows[static_cast<size_t>(y)];
-        for (int mx = 0; mx < 12 && line[mx] != '\0'; ++mx) {
-            uint8_t pen = 0U;
-            if (line[mx] == '1') {
-                pen = 1U;
-            } else if (line[mx] == '2') {
-                pen = 2U;
-            } else if (line[mx] == '3') {
-                pen = 3U;
-            }
-            sp.setPixelPen(mx * 2, y, pen);
-        }
-    }
-}
-
-void PaintSpriteRowsHr(
-    vchar64::HardwareSprite& sp,
-    const std::array<const char*, 21>& rows)
-{
-    sp.multicolor = false;
-    sp.clear();
-    for (int y = 0; y < 21; ++y) {
-        const char* line = rows[static_cast<size_t>(y)];
-        for (int x = 0; x < 24 && line[x] != '\0'; ++x) {
-            sp.setPixelPen(x, y, (line[x] != '.') ? 1U : 0U);
-        }
-    }
-}
-
-[[nodiscard]] vchar64::SpriteBank BuildDemoSpriteBank()
-{
-    vchar64::SpriteBank bank;
-    bank.multicolor0 = 10U; // Light red (skin / highlight)
-    bank.multicolor1 = 9U; // Brown (helmet / boots / shadow)
-
-    // Sprite 0: Multicolor C64 Commando Hero (linked to Sprite 1 white Hi-Res highlight/outline)
-    vchar64::HardwareSprite hero_mc;
-    hero_mc.name = QStringLiteral("Hero Fill");
-    hero_mc.color = 5U; // Green uniform
-    hero_mc.overlaySpriteIndex = 1;
-    PaintSpriteRowsMc(hero_mc, { {
-                                   "....3333....",
-                                   "...333333...",
-                                   "...311113...",
-                                   "...111111...",
-                                   "....1111....",
-                                   "...222222...",
-                                   "..22222222..",
-                                   "..22322322..",
-                                   "..12222221..",
-                                   "..12233221..",
-                                   "...222222...",
-                                   "...222222...",
-                                   "...333333...",
-                                   "...22..22...",
-                                   "...22..22...",
-                                   "...22..22...",
-                                   "...22..22...",
-                                   "...33..33...",
-                                   "..333..333..",
-                                   "..333..333..",
-                                   "............",
-                               } });
-
-    // Sprite 1: Hi-Res White visor/badge/gun highlight overlay for Hero
-    vchar64::HardwareSprite hero_hr;
-    hero_hr.name = QStringLiteral("Hero Outline");
-    hero_hr.color = 1U; // White crisp hi-res details
-    PaintSpriteRowsHr(hero_hr, { {
-                                   "........########........",
-                                   "......##........##......",
-                                   "......#..........#......",
-                                   "........##....##........",
-                                   "........................",
-                                   "......#..........#......",
-                                   "....##............##....",
-                                   "..........####..........",
-                                   "....#..............#....",
-                                   "..................######",
-                                   "......#..........#......",
-                                   "......#..........#......",
-                                   "......############......",
-                                   "......#....##....#......",
-                                   "......#....##....#......",
-                                   "......#....##....#......",
-                                   "......#....##....#......",
-                                   "......#....##....#......",
-                                   "....###....##....###....",
-                                   "....################....",
-                                   "........................",
-                               } });
-
-    // Sprite 2: Multicolor Enemy Guard
-    vchar64::HardwareSprite enemy_mc;
-    enemy_mc.name = QStringLiteral("Enemy Guard");
-    enemy_mc.color = 2U; // Red armor
-    PaintSpriteRowsMc(enemy_mc, { {
-                                    "...222222...",
-                                    "..22222222..",
-                                    "..21122112..",
-                                    "..22222222..",
-                                    "....3333....",
-                                    "..22222222..",
-                                    ".2221221222.",
-                                    ".2222222222.",
-                                    ".3222332223.",
-                                    ".3.222222.3.",
-                                    "...222222...",
-                                    "...333333...",
-                                    "...22..22...",
-                                    "...22..22...",
-                                    "...22..22...",
-                                    "...33..33...",
-                                    "..333..333..",
-                                    "..333..333..",
-                                    "............",
-                                    "............",
-                                    "............",
-                                } });
-
-    // Sprite 3: Hi-Res Golden Star collectible
-    vchar64::HardwareSprite star_hr;
-    star_hr.name = QStringLiteral("Power Star");
-    star_hr.color = 7U; // Yellow
-    PaintSpriteRowsHr(star_hr, { {
-                                   "........................",
-                                   "...........##...........",
-                                   "...........##...........",
-                                   "..........####..........",
-                                   "..........####..........",
-                                   ".........######.........",
-                                   ".........######.........",
-                                   "..####################..",
-                                   "...##################...",
-                                   "....################....",
-                                   ".....##############.....",
-                                   "......############......",
-                                   ".......##########.......",
-                                   "......############......",
-                                   "......#####..#####......",
-                                   ".....#####....#####.....",
-                                   ".....####......####.....",
-                                   "....####........####....",
-                                   "....###..........###....",
-                                   "........................",
-                                   "........................",
-                               } });
-
-    bank.sprites = { hero_mc, hero_hr, enemy_mc, star_hr };
-    bank.animations.push_back(vchar64::SpriteAnimation {
-        QStringLiteral("Hero Idle"),
-        { 0U, 2U, 3U },
-        10U,
-        true,
-    });
-    return bank;
-}
-
 // Writes a minimal valid C64 VICE .vsf snapshot populated with the default C64
-// uppercase charset, demo screen banner, and 4 active hardware sprites for ImportVICEDialog tests.
+// uppercase charset and demo screen banner for ImportVICEDialog tests.
 [[nodiscard]] bool WriteDemoViceSnapshot(const QString& path)
 {
     QFile out(path);
@@ -364,7 +197,7 @@ void PaintSpriteRowsHr(
         c64mem->ram[0x0400 + 24 * 40 + x] = 0x43U;
     }
     const char* banner1 = "   **** VCHAR64 VICE SNAPSHOT ****   ";
-    const char* banner2 = "  CHARSET, MAP, TILE & SPRITE RIPPER ";
+    const char* banner2 = "    CHARSET, MAP & TILE RIPPER       ";
     for (int i = 0; banner1[i] != '\0'; ++i) {
         const uint8_t ch = static_cast<uint8_t>(banner1[i]);
         c64mem->ram[0x0400 + 8 * 40 + 1 + i] = (ch >= 'A' && ch <= 'Z') ? static_cast<uint8_t>(ch - 64U) : ch;
@@ -372,14 +205,6 @@ void PaintSpriteRowsHr(
     for (int i = 0; banner2[i] != '\0'; ++i) {
         const uint8_t ch = static_cast<uint8_t>(banner2[i]);
         c64mem->ram[0x0400 + 11 * 40 + 1 + i] = (ch >= 'A' && ch <= 'Z') ? static_cast<uint8_t>(ch - 64U) : ch;
-    }
-
-    // Place 4 authentic 64-byte hardware sprites at $3000..$30FF and point $07F8..$07FB to them.
-    const vchar64::SpriteBank demo_sprites = BuildDemoSpriteBank();
-    for (size_t s = 0U; s < demo_sprites.sprites.size(); ++s) {
-        const std::array<uint8_t, 64> blk = demo_sprites.sprites[s].toAlignedBlock();
-        std::memcpy(c64mem->ram + 0x3000 + s * 64U, blk.data(), blk.size());
-        c64mem->ram[0x07F8 + s] = static_cast<uint8_t>(0xC0U + s); // $3000 / 64 = $C0
     }
     write_module("C64MEM", c64mem.get(), sizeof(*c64mem));
 
@@ -389,26 +214,10 @@ void PaintSpriteRowsHr(
 
     auto vic = std::make_unique<vchar64::vice::VICESnapshotVICII>();
     std::memset(vic.get(), 0, sizeof(*vic));
-    vic->registers[0x15] = 0x0FU; // Enable sprites 0..3
     vic->registers[0x18] = 0x18U; // Screen = $0400, Charset = $2000
-    vic->registers[0x1C] = 0x05U; // Sprites 0 & 2 Multicolor, 1 & 3 Hi-Res
     vic->registers[0x21] = 6U; // Blue background
     vic->registers[0x22] = 14U;
     vic->registers[0x23] = 1U;
-    vic->registers[0x25] = demo_sprites.multicolor0;
-    vic->registers[0x26] = demo_sprites.multicolor1;
-    // Place Hero Fill (0) & Hero Outline (1) at identical (X=120, Y=130) for automatic overlay pairing!
-    vic->registers[0x00] = 120U;
-    vic->registers[0x01] = 130U;
-    vic->registers[0x02] = 120U;
-    vic->registers[0x03] = 130U;
-    vic->registers[0x04] = 200U;
-    vic->registers[0x05] = 130U;
-    vic->registers[0x06] = 160U;
-    vic->registers[0x07] = 165U;
-    for (size_t s = 0U; s < demo_sprites.sprites.size(); ++s) {
-        vic->registers[0x27 + s] = demo_sprites.sprites[s].color;
-    }
     for (size_t i = 0U; i < 1024U; ++i) {
         vic->color_ram[i] = ((i / 40U) == 8U) ? 1U : (((i / 40U) == 11U) ? 7U : 14U);
     }
@@ -479,58 +288,6 @@ void PaintSpriteRowsHr(
     for (size_t i = 0U; i < 1024U; ++i) {
         vic->color_ram[i] = 1U;
     }
-    write_module("VIC-II", vic.get(), sizeof(*vic));
-    return true;
-}
-
-// Writes a synthetic SEUCK C64 VICE .vsf snapshot where CIA2 points to VIC Bank 0
-// while SEUCK Screen RAM sits at $EC00 (Bank 3) with one active sprite pointer.
-[[nodiscard]] bool WriteSyntheticSeuckViceSnapshot(const QString& path, uint8_t sprite0_ptr)
-{
-    QFile out(path);
-    if (!out.open(QIODevice::WriteOnly)) {
-        return false;
-    }
-
-    vchar64::vice::VICESnapshotHeader hdr { };
-    std::memcpy(hdr.id, "VICE Snapshot File\032", 19);
-    hdr.major = 1U;
-    hdr.minor = 1U;
-    std::memcpy(hdr.machine, "C64", 3);
-    out.write(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
-
-    auto write_module = [&](const char* name, const void* payload, size_t payload_size) {
-        vchar64::vice::VICESnapshotModule mod { };
-        std::strncpy(mod.moduleName, name, sizeof(mod.moduleName) - 1);
-        mod.major = 1U;
-        mod.minor = 1U;
-        mod.length = qToLittleEndian<quint32>(static_cast<quint32>(sizeof(mod) + payload_size));
-        out.write(reinterpret_cast<const char*>(&mod), sizeof(mod));
-        out.write(reinterpret_cast<const char*>(payload), static_cast<qint64>(payload_size));
-    };
-
-    auto c64mem = std::make_unique<vchar64::vice::VICESnapshotC64Mem>();
-    std::memset(c64mem.get(), 0, sizeof(*c64mem));
-    constexpr char kSeuckSig[] = "PRESS FIRE TO COMMENCE SUPADEATH";
-    std::memcpy(c64mem->ram + 0x3FDC, kSeuckSig, sizeof(kSeuckSig) - 1U);
-    c64mem->ram[0xEC00U + 0x03F8U] = sprite0_ptr;
-    const uint32_t spr_addr = (0xC000U + static_cast<uint32_t>(sprite0_ptr) * 64U) & 0xFFFFU;
-    c64mem->ram[spr_addr] = 0xFFU;
-    write_module("C64MEM", c64mem.get(), sizeof(*c64mem));
-
-    vchar64::vice::VICESnapshotCIA2 cia2 { };
-    cia2.ora = 0x03U; // VIC bank 0 ($0000), intentionally differing from SEUCK $EC00 (bank 3)
-    write_module("CIA2", &cia2, sizeof(cia2));
-
-    auto vic = std::make_unique<vchar64::vice::VICESnapshotVICII>();
-    std::memset(vic.get(), 0, sizeof(*vic));
-    vic->registers[0x11] = 0x1BU;
-    vic->registers[0x15] = 0x01U; // Sprite 0 active
-    vic->registers[0x16] = 0x08U;
-    vic->registers[0x18] = 0x14U;
-    vic->registers[0x00] = 100U;
-    vic->registers[0x01] = 100U;
-    vic->registers[0x27] = 1U;
     write_module("VIC-II", vic.get(), sizeof(*vic));
     return true;
 }
@@ -754,12 +511,11 @@ private slots:
 
     void testMaterialsEndToEnd();
     void testTerrainsEndToEndAndRefreshSync();
-    void testSpritesAndEntitiesEndToEnd();
+    void testEntitiesEndToEnd();
     void testAnimationsKeyMapsProfilesAndViceDialog();
     void testColorRectWidgetEventPropagationAcrossImportDialogs();
     void testImportImagePreviewWidgetHoverAndWheelScrub();
     void testViceDialogModesColorPreservationPresetsAndCreateNew();
-    void testSpriteEditorViceImportWorkflowAndPlaceholderSync();
     void testMainWindowViceIncrementalMergeUndoRedo();
     void testViceDialogTab3MapRipperRamboAndFullAssetMerge();
     void testViceStudioWidgetsStandalone();
@@ -858,17 +614,13 @@ void TestGuiWorkflows::testTerrainsEndToEndAndRefreshSync()
     QCOMPARE(tdlg.resultTerrainSets()[0].coveredPatternCount(1U), 16);
 }
 
-void TestGuiWorkflows::testSpritesAndEntitiesEndToEnd()
+void TestGuiWorkflows::testEntitiesEndToEnd()
 {
     MainWindow* const win = MainWindow::getInstance();
     auto doc = std::make_unique<State>();
     State* const st = doc.get();
-    st->setSpriteBank(BuildDemoSpriteBank());
 
-    std::vector<vchar64::EntityType> types = vchar64::MakeDefaultEntityTypes();
-    types[0].spriteIndex = 0; // PlayerSpawn -> Hero Fill (+ Hero Outline overlay)
-    types[1].spriteIndex = 2; // Enemy -> Enemy Guard
-    types[2].spriteIndex = 3; // Item -> Power Star
+    const std::vector<vchar64::EntityType> types = vchar64::MakeDefaultEntityTypes();
     st->setEntityTypes(types);
 
     vchar64::MapEntityLayer layer;
@@ -880,16 +632,10 @@ void TestGuiWorkflows::testSpritesAndEntitiesEndToEnd()
     win->adoptDocument(std::move(doc));
     QApplication::processEvents();
 
-    SpriteEditorDialog sdlg(st, win);
-    sdlg.show();
-    QApplication::processEvents();
-    QCOMPARE(sdlg.spriteBank().sprites.size(), size_t { 4U });
-    QCOMPARE(sdlg.spriteBank().sprites[0].overlaySpriteIndex, int16_t { 1 });
-
     EntityEditorDialog edlg(st, win);
     edlg.show();
     QApplication::processEvents();
-    QCOMPARE(edlg.entityTypes()[0].spriteIndex, int16_t { 0 });
+    QCOMPARE(edlg.entityTypes().size(), types.size());
 
     // Switch to Tab 2 ("Placed Entities") and verify human-readable type name + named parameter labels.
     QTabWidget* const tabs = edlg.findChild<QTabWidget*>();
@@ -978,41 +724,26 @@ void TestGuiWorkflows::testAnimationsKeyMapsProfilesAndViceDialog()
 
     QTemporaryDir vsf_dir;
     QVERIFY(vsf_dir.isValid());
-    const QString vsf_test_path = vsf_dir.filePath(QStringLiteral("test_sprites.vsf"));
+    const QString vsf_test_path = vsf_dir.filePath(QStringLiteral("test_demo.vsf"));
     QVERIFY(WriteDemoViceSnapshot(vsf_test_path));
     ImportVICEDialog vdlg(win);
     vdlg.setFilepath(vsf_test_path);
     vdlg.show();
     QApplication::processEvents();
     QVERIFY(vdlg.previewState() != nullptr);
-    QCOMPARE(vdlg.previewState()->spriteBank().sprites.size(), size_t { 4U });
-    QCOMPARE(vdlg.previewState()->spriteBank().sprites[0].overlaySpriteIndex, int16_t { 1 });
 
-    // Verify Hardware Telemetry Bar displays machine badge, VIC bank, and $D015 status.
+    // Verify Hardware Telemetry Bar displays machine badge and VIC bank.
     const QLabel* const line1 = vdlg.findChild<QLabel*>(QStringLiteral("telemetryLine1"));
     const QLabel* const line2 = vdlg.findChild<QLabel*>(QStringLiteral("telemetryLine2"));
     QVERIFY(line1 != nullptr);
     QVERIFY(line2 != nullptr);
     QVERIFY2(line1->text().contains(QStringLiteral("[C64]")), qPrintable(line1->text()));
     QVERIFY2(line1->text().contains(QStringLiteral("VIC Bank 0")), qPrintable(line1->text()));
-    QVERIFY2(line2->text().contains(QStringLiteral("$D015=$0F")), qPrintable(line2->text()));
-    QVERIFY2(line2->text().contains(QStringLiteral("4")), qPrintable(line2->text()));
 
-    // Verify 4-tab QTabWidget displays "Hardware Sprites (4)" immediately while deferring
-    // Tab 4's widget rows until Tab 4 becomes visible, then populates 4 checked items.
+    // Verify 3-tab QTabWidget (Charset & Screen, Tileset & Bitmap, Map Ripper).
     QTabWidget* const vice_tabs = vdlg.findChild<QTabWidget*>(QStringLiteral("viceTabWidget"));
     QVERIFY(vice_tabs != nullptr);
-    QCOMPARE(vice_tabs->count(), 4);
-    QCOMPARE(vice_tabs->tabText(3), QStringLiteral("Hardware Sprites (4)"));
-
-    const QListWidget* const sprite_list = vdlg.findChild<QListWidget*>(QStringLiteral("spriteListWidget"));
-    QVERIFY(sprite_list != nullptr);
-    QCOMPARE(sprite_list->count(), 0);
-    vice_tabs->setCurrentIndex(3);
-    QCOMPARE(sprite_list->count(), 4);
-    for (int row = 0; row < sprite_list->count(); ++row) {
-        QCOMPARE(sprite_list->item(row)->checkState(), Qt::Checked);
-    }
+    QCOMPARE(vice_tabs->count(), 3);
 }
 
 void TestGuiWorkflows::testColorRectWidgetEventPropagationAcrossImportDialogs()
@@ -1229,7 +960,7 @@ void TestGuiWorkflows::testViceDialogModesColorPreservationPresetsAndCreateNew()
 
     // 1. Q1 / Q2 / Q3 Alignment Defaults & Persistence.
     {
-        ImportVICEDialog vdlg(win, &active_text_state, QStringLiteral("commando"), ViceImportLaunchMode::kStandard);
+        ImportVICEDialog vdlg(win, &active_text_state, QStringLiteral("commando"));
         vdlg.setFilepath(demo_vsf);
         vdlg.show();
         QApplication::processEvents();
@@ -1239,16 +970,7 @@ void TestGuiWorkflows::testViceDialogModesColorPreservationPresetsAndCreateNew()
         QVERIFY(tabs != nullptr);
         QCOMPARE(tabs->currentIndex(), 0);
 
-        const QCheckBox* const show_sprites_cb = vdlg.findChild<QCheckBox*>(QStringLiteral("showSpritesOverlayCheck"));
-        QVERIFY(show_sprites_cb != nullptr);
-        QVERIFY(show_sprites_cb->isChecked());
-
-        // Switching to a $D015 == 0 snapshot defaults Show Sprites to unchecked.
-        vdlg.setFilepath(nospr_vsf);
-        QVERIFY(!show_sprites_cb->isChecked());
-
-        // Reload demo_vsf and accept to persist Q2 last snapshot path.
-        vdlg.setFilepath(demo_vsf);
+        // Accept to persist Q2 last snapshot path.
         vdlg.accept();
         QCOMPARE(Preferences::getInstance().getLastViceSnapshotPath(), demo_vsf);
     }
@@ -1278,7 +1000,7 @@ void TestGuiWorkflows::testViceDialogModesColorPreservationPresetsAndCreateNew()
 
     // 2. D5 Color Override Preservation (FG Global toggle + swatch override + Reset Colors).
     {
-        ImportVICEDialog vdlg(win, &active_text_state, QStringLiteral("commando"), ViceImportLaunchMode::kStandard);
+        ImportVICEDialog vdlg(win, &active_text_state, QStringLiteral("commando"));
         vdlg.setFilepath(demo_vsf);
         vdlg.show();
         QApplication::processEvents();
@@ -1315,7 +1037,7 @@ void TestGuiWorkflows::testViceDialogModesColorPreservationPresetsAndCreateNew()
     // 3. Bitmap Mode UI Safety, Tab 1 Bitmap Preview Colors (Landmine #3 & Fellow Adj #3),
     //    and Bitmap Source -> Text Target Merge Guard.
     {
-        ImportVICEDialog vdlg(win, &active_text_state, QStringLiteral("text_proj"), ViceImportLaunchMode::kStandard);
+        ImportVICEDialog vdlg(win, &active_text_state, QStringLiteral("text_proj"));
         vdlg.setFilepath(bitmap_vsf);
         vdlg.show();
         QApplication::processEvents();
@@ -1338,79 +1060,32 @@ void TestGuiWorkflows::testViceDialogModesColorPreservationPresetsAndCreateNew()
         QCOMPARE(cell1_px, Palette::getColor(5).rgba());
         QVERIFY(cell0_px != cell1_px);
 
-        // Switch target to Current Project (Text) -> Charset and Map disabled, Sprites enabled.
+        // Switch target to Current Project (Text) -> Charset and Map disabled, VIC Colors enabled.
         QRadioButton* const current_radio = vdlg.findChild<QRadioButton*>(QStringLiteral("targetCurrentProjectRadio"));
         QVERIFY(current_radio != nullptr);
         current_radio->setChecked(true);
         const QCheckBox* const cs_cb = vdlg.findChild<QCheckBox*>(QStringLiteral("footerCharsetCheck"));
         const QCheckBox* const map_cb = vdlg.findChild<QCheckBox*>(QStringLiteral("footerMapCheck"));
-        const QCheckBox* const spr_cb = vdlg.findChild<QCheckBox*>(QStringLiteral("footerSpritesCheck"));
-        QVERIFY(cs_cb != nullptr && map_cb != nullptr && spr_cb != nullptr);
+        const QCheckBox* const vic_cb = vdlg.findChild<QCheckBox*>(QStringLiteral("footerVicColorsCheck"));
+        QVERIFY(cs_cb != nullptr && map_cb != nullptr && vic_cb != nullptr);
         QVERIFY(!cs_cb->isEnabled());
         QVERIFY(!map_cb->isEnabled());
-        QVERIFY(spr_cb->isEnabled());
+        QVERIFY(vic_cb->isEnabled());
     }
 
-    // 4. Tab 3 Scrollable Sprite Grid (1..256), QListView::Static, & Mask Persistence.
+    // 4. Regression: unchecking Allow unaligned resets both step combos & spinboxes to 2048 / 1024.
     {
         ImportVICEDialog vdlg(win);
         vdlg.setFilepath(demo_vsf);
         vdlg.show();
         QApplication::processEvents();
 
-        QTabWidget* const tabs = vdlg.findChild<QTabWidget*>(QStringLiteral("viceTabWidget"));
-        QRadioButton* const ram_radio = vdlg.findChild<QRadioButton*>(QStringLiteral("spriteSourceRamRadio"));
-        QSpinBox* const count_spin = vdlg.findChild<QSpinBox*>(QStringLiteral("spriteCountSpin"));
-        QListWidget* const list_widget = vdlg.findChild<QListWidget*>(QStringLiteral("spriteListWidget"));
-        QPushButton* const clear_btn = vdlg.findChild<QPushButton*>(QStringLiteral("clearSpritesButton"));
-        QPushButton* const all_btn = vdlg.findChild<QPushButton*>(QStringLiteral("selectAllSpritesButton"));
-        QPushButton* const nonempty_btn = vdlg.findChild<QPushButton*>(QStringLiteral("selectNonEmptySpritesButton"));
-        QCheckBox* const grid_cb = vdlg.findChild<QCheckBox*>(QStringLiteral("displayGridCheck"));
-        QVERIFY(tabs && ram_radio && count_spin && list_widget && clear_btn && all_btn && nonempty_btn && grid_cb);
-
-        tabs->setCurrentIndex(3);
-        ram_radio->setChecked(true);
-        count_spin->setValue(64);
-        QCOMPARE(list_widget->count(), 64);
-        QCOMPARE(list_widget->movement(), QListView::Static);
-
-        auto count_checked = [list_widget]() {
-            int checked = 0;
-            for (int r = 0; r < list_widget->count(); ++r) {
-                if (list_widget->item(r)->checkState() == Qt::Checked) {
-                    ++checked;
-                }
-            }
-            return checked;
-        };
-
-        clear_btn->click();
-        QCOMPARE(count_checked(), 0);
-        all_btn->click();
-        QCOMPARE(count_checked(), 64);
-        nonempty_btn->click();
-        // demo_vsf places 4 non-empty sprites at $3000..$30FF and zeros afterwards.
-        QCOMPARE(count_checked(), 4);
-
-        // Manually uncheck item 0, switch to Tab 1, toggle Grid AND scrub Screen RAM
-        // (RAM Bank sprites do not depend on Screen RAM) -> item 0 remains unchecked.
-        list_widget->item(0)->setCheckState(Qt::Unchecked);
-        QCOMPARE(list_widget->item(0)->checkState(), Qt::Unchecked);
-        tabs->setCurrentIndex(0);
-        grid_cb->setChecked(true);
-        QSpinBox* const sr_spin = vdlg.findChild<QSpinBox*>(QStringLiteral("screenAddrSpin"));
-        QVERIFY(sr_spin != nullptr);
-        sr_spin->setValue(sr_spin->value() + 1024);
-        tabs->setCurrentIndex(3);
-        QCOMPARE(list_widget->item(0)->checkState(), Qt::Unchecked);
-
-        // Regression: unchecking Allow unaligned resets both step combos & spinboxes to 2048 / 1024.
-        tabs->setCurrentIndex(0);
         QComboBox* const cs_step = vdlg.findChild<QComboBox*>(QStringLiteral("charsetStepCombo"));
         QComboBox* const sr_step = vdlg.findChild<QComboBox*>(QStringLiteral("screenStepCombo"));
         QCheckBox* const unaligned_cb = vdlg.findChild<QCheckBox*>(QStringLiteral("allowUnalignedCheck"));
         QSpinBox* const cs_spin = vdlg.findChild<QSpinBox*>(QStringLiteral("charsetAddrSpin"));
-        QVERIFY(cs_step && sr_step && unaligned_cb && cs_spin);
+        QSpinBox* const sr_spin = vdlg.findChild<QSpinBox*>(QStringLiteral("screenAddrSpin"));
+        QVERIFY(cs_step && sr_step && unaligned_cb && cs_spin && sr_spin);
         cs_step->setCurrentIndex(3); // 8 B ($08) -> auto-checks Allow unaligned
         sr_step->setCurrentIndex(3); // 8 B ($08)
         QVERIFY(unaligned_cb->isChecked());
@@ -1423,77 +1098,22 @@ void TestGuiWorkflows::testViceDialogModesColorPreservationPresetsAndCreateNew()
         QCOMPARE(sr_spin->singleStep(), 1024);
     }
 
-    // 4b. Regression (Finding #1): 0 selected sprites with Sprites (Replace) + Charset
-    //     in Current Project mode must set mergeSelection().importSprites == false
-    //     so existing project sprites are never silently wiped, and accept() rejects
-    //     when no valid asset is selected.
-    {
-        ImportVICEDialog vdlg(win, &active_text_state, QStringLiteral("commando"), ViceImportLaunchMode::kStandard);
-        vdlg.setFilepath(demo_vsf);
-        QRadioButton* const current_radio = vdlg.findChild<QRadioButton*>(QStringLiteral("targetCurrentProjectRadio"));
-        QCheckBox* const cs_cb = vdlg.findChild<QCheckBox*>(QStringLiteral("footerCharsetCheck"));
-        QCheckBox* const map_cb = vdlg.findChild<QCheckBox*>(QStringLiteral("footerMapCheck"));
-        QCheckBox* const vic_cb = vdlg.findChild<QCheckBox*>(QStringLiteral("footerVicColorsCheck"));
-        QCheckBox* const spr_cb = vdlg.findChild<QCheckBox*>(QStringLiteral("footerSpritesCheck"));
-        QRadioButton* const replace_radio = vdlg.findChild<QRadioButton*>(QStringLiteral("spriteReplaceRadio"));
-        QPushButton* const clear_btn = vdlg.findChild<QPushButton*>(QStringLiteral("clearSpritesButton"));
-        QPushButton* const import_btn = vdlg.findChild<QPushButton*>(QStringLiteral("importButton"));
-        QVERIFY(current_radio && cs_cb && map_cb && vic_cb && spr_cb && replace_radio && clear_btn && import_btn);
-
-        current_radio->setChecked(true);
-        spr_cb->setChecked(true);
-        replace_radio->setChecked(true);
-        clear_btn->click(); // 0 sprites selected
-
-        // With all other assets unchecked and 0 sprites selected, Import is disabled and accept() is ignored.
-        cs_cb->setChecked(false);
-        map_cb->setChecked(false);
-        vic_cb->setChecked(false);
-        QVERIFY(!import_btn->isEnabled());
-        vdlg.accept();
-        QVERIFY(vdlg.result() != QDialog::Accepted);
-
-        // Checking Charset enables Import; accepting must NOT set importSprites=true.
-        cs_cb->setChecked(true);
-        QVERIFY(import_btn->isEnabled());
-        vdlg.accept();
-        QCOMPARE(vdlg.result(), static_cast<int>(QDialog::Accepted));
-        const vchar64::ViceMergeSelection sel = vdlg.mergeSelection();
-        QVERIFY(sel.importCharset);
-        QVERIFY(!sel.importSprites);
-        QVERIFY(!sel.importEntities);
-    }
-
     // 5. Create New Project Finalization & takeImportedState() Ownership.
     {
         ImportVICEDialog vdlg(win);
         vdlg.setFilepath(demo_vsf);
-        QTabWidget* const tabs = vdlg.findChild<QTabWidget*>(QStringLiteral("viceTabWidget"));
-        QListWidget* const list_widget = vdlg.findChild<QListWidget*>(QStringLiteral("spriteListWidget"));
         QCheckBox* const map_cb = vdlg.findChild<QCheckBox*>(QStringLiteral("footerMapCheck"));
-        QCheckBox* const ent_cb = vdlg.findChild<QCheckBox*>(QStringLiteral("footerEntitiesCheck"));
-        QVERIFY(tabs && list_widget && map_cb && ent_cb);
-
-        // Open Tab 4 to cherry-pick sprites #0 + #1 (paired hero), unchecking #2 and #3.
-        tabs->setCurrentIndex(3);
-        QCOMPARE(list_widget->count(), 4);
-        list_widget->item(2)->setCheckState(Qt::Unchecked);
-        list_widget->item(3)->setCheckState(Qt::Unchecked);
+        QVERIFY(map_cb != nullptr);
         map_cb->setChecked(false);
-        ent_cb->setChecked(true);
 
         vdlg.accept();
         std::unique_ptr<State> out = vdlg.takeImportedState();
         QVERIFY(out != nullptr);
         QVERIFY(vdlg.takeImportedState() == nullptr);
-        QCOMPARE(out->spriteBank().sprites.size(), size_t { 2U });
-        QCOMPARE(out->spriteBank().sprites[0].overlaySpriteIndex, int16_t { 1 });
         QCOMPARE(out->getMapSize(), QSize(40, 25));
         for (const uint16_t cell : out->map()) {
             QCOMPARE(cell, uint16_t { 0x20U });
         }
-        // Unchecked-Map replaceMap() ran BEFORE re-applying filtered entities.
-        QCOMPARE(out->entityLayer().entities.size(), size_t { 1U });
     }
 
     // Unchecked Charset/Bitmap in Bitmap Picture Rip mode disables Map (40x25),
@@ -1561,11 +1181,6 @@ void TestGuiWorkflows::testViceDialogModesColorPreservationPresetsAndCreateNew()
         legacy_obj.insert(QStringLiteral("tileW"), 2);
         legacy_obj.insert(QStringLiteral("tileH"), 2);
         legacy_obj.insert(QStringLiteral("tileCount"), 32);
-        legacy_obj.insert(QStringLiteral("spriteMode"), 0);
-        legacy_obj.insert(QStringLiteral("spriteBankAddr"), 0x3000);
-        legacy_obj.insert(QStringLiteral("spriteCount"), 16);
-        legacy_obj.insert(QStringLiteral("spriteMulticolor"), true);
-        legacy_obj.insert(QStringLiteral("spriteEntities"), false);
         Preferences::getInstance().saveViceRipPreset(
             legacy_name,
             QJsonDocument(legacy_obj).toJson(QJsonDocument::Compact));
@@ -1585,17 +1200,13 @@ void TestGuiWorkflows::testViceDialogModesColorPreservationPresetsAndCreateNew()
         const QSpinBox* const cs_spin = vdlg.findChild<QSpinBox*>(QStringLiteral("charsetAddrSpin"));
         const QSpinBox* const sr_spin = vdlg.findChild<QSpinBox*>(QStringLiteral("screenAddrSpin"));
         const QRadioButton* const tile_radio = vdlg.findChild<QRadioButton*>(QStringLiteral("layoutTileTableRadio"));
-        const QCheckBox* const spr_cb = vdlg.findChild<QCheckBox*>(QStringLiteral("footerSpritesCheck"));
-        const QCheckBox* const pair_cb = vdlg.findChild<QCheckBox*>(QStringLiteral("autoPairOverlaysCheck"));
-        QVERIFY(cs_spin && sr_spin && tile_radio && spr_cb && pair_cb);
+        QVERIFY(cs_spin && sr_spin && tile_radio);
 
         QCOMPARE(cs_spin->value(), 0x1235);
         QCOMPARE(sr_spin->value(), 0x0503);
         QVERIFY(tile_radio->isChecked());
-        QVERIFY(!spr_cb->isChecked());
-        QVERIFY(pair_cb->isChecked());
 
-        // Save preset while footer Sprites is unchecked and verify spriteMode == 0 + all 16 legacy keys.
+        // Save preset and verify all 11 legacy keys.
         QTimer::singleShot(0, [&saved_name]() {
             auto* const input_dlg = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
             if (input_dlg != nullptr) {
@@ -1609,7 +1220,7 @@ void TestGuiWorkflows::testViceDialogModesColorPreservationPresetsAndCreateNew()
         const QByteArray saved_bytes = Preferences::getInstance().getViceRipPreset(saved_name);
         QVERIFY(!saved_bytes.isEmpty());
         const QJsonObject saved_obj = QJsonDocument::fromJson(saved_bytes).object();
-        const std::array<const char*, 16> kLegacyKeys {
+        const std::array<const char*, 11> kLegacyKeys {
             "charsetAddr",
             "screenAddr",
             "charMode",
@@ -1621,16 +1232,10 @@ void TestGuiWorkflows::testViceDialogModesColorPreservationPresetsAndCreateNew()
             "tileW",
             "tileH",
             "tileCount",
-            "spriteMode",
-            "spriteBankAddr",
-            "spriteCount",
-            "spriteMulticolor",
-            "spriteEntities",
         };
         for (const char* const key : kLegacyKeys) {
             QVERIFY2(saved_obj.contains(QLatin1String(key)), key);
         }
-        QCOMPARE(saved_obj.value(QStringLiteral("spriteMode")).toInt(-1), 0);
         QCOMPARE(saved_obj.value(QStringLiteral("charsetAddr")).toInt(-1), 0x1235);
         QCOMPARE(saved_obj.value(QStringLiteral("screenAddr")).toInt(-1), 0x0503);
 
@@ -1828,493 +1433,22 @@ void TestGuiWorkflows::testViceDialogModesColorPreservationPresetsAndCreateNew()
         QCOMPARE(p_bm_sr->maximum(), 0xFC00);
     }
 
-    // 8. Regression (Phase 4 Finding 3): SEUCK snapshot seeds Tab 3 RAM Bank address
-    //    using Screen RAM's VIC bank ($EC00 & $C000 == $C000) rather than CIA2 bank 0.
+    // 8. Regression (Ponytail #3): Constructor preselected_path bypasses saved lastViceSnapshotPath.
     {
-        const QString seuck_vsf = tmp_dir.filePath(QStringLiteral("seuck_bank3.vsf"));
-        QVERIFY(WriteSyntheticSeuckViceSnapshot(seuck_vsf, 0x80U));
-
-        ImportVICEDialog vdlg(win);
-        vdlg.setFilepath(seuck_vsf);
-        const QSpinBox* const cs_spin = vdlg.findChild<QSpinBox*>(QStringLiteral("charsetAddrSpin"));
-        const QSpinBox* const sr_spin = vdlg.findChild<QSpinBox*>(QStringLiteral("screenAddrSpin"));
-        const QSpinBox* const spr_bank_spin = vdlg.findChild<QSpinBox*>(QStringLiteral("spriteBankAddrSpin"));
-        QVERIFY(cs_spin && sr_spin && spr_bank_spin);
-        QCOMPARE(cs_spin->value(), 0xF800);
-        QCOMPARE(sr_spin->value(), 0xEC00);
-        QCOMPARE(spr_bank_spin->value(), 0xE000);
-    }
-
-    // 9. Regression (Phase 4 Finding 4): Unchecking footer Sprites clears previewState()
-    //    entity data immediately and keeps it cleared across subsequent preview rebuilds.
-    {
-        ImportVICEDialog vdlg(win);
-        vdlg.setFilepath(demo_vsf);
-        QCheckBox* const spr_cb = vdlg.findChild<QCheckBox*>(QStringLiteral("footerSpritesCheck"));
-        QCheckBox* const ent_cb = vdlg.findChild<QCheckBox*>(QStringLiteral("footerEntitiesCheck"));
-        QSpinBox* const cs_spin = vdlg.findChild<QSpinBox*>(QStringLiteral("charsetAddrSpin"));
-        QVERIFY(spr_cb && ent_cb && cs_spin && vdlg.previewState() != nullptr);
-
-        QVERIFY(spr_cb->isChecked());
-        QVERIFY(ent_cb->isEnabled());
-        ent_cb->setChecked(true);
-        QVERIFY(!vdlg.previewState()->entityTypes().empty());
-        QVERIFY(!vdlg.previewState()->entityLayer().entities.empty());
-
-        // Unchecking Sprites disables Entities in place and clears previewState() entities.
-        spr_cb->setChecked(false);
-        QVERIFY(!ent_cb->isEnabled());
-        QVERIFY(ent_cb->isChecked());
-        QVERIFY(vdlg.previewState()->entityTypes().empty());
-        QVERIFY(vdlg.previewState()->entityLayer().entities.empty());
-
-        // Scrubbing an address triggers rebuildPreviewFromConfig() and must keep entities empty.
-        cs_spin->setValue(cs_spin->value() + 2048);
-        QVERIFY(vdlg.previewState()->entityTypes().empty());
-        QVERIFY(vdlg.previewState()->entityLayer().entities.empty());
-
-        // Toggling Entities programmatically while Sprites is unchecked must also keep entities empty.
-        ent_cb->setChecked(false);
-        ent_cb->setChecked(true);
-        QVERIFY(vdlg.previewState()->entityTypes().empty());
-        QVERIFY(vdlg.previewState()->entityLayer().entities.empty());
-
-        // Re-checking Sprites re-enables Entities and restores previewState() entity data.
-        spr_cb->setChecked(true);
-        QVERIFY(ent_cb->isEnabled());
-        QVERIFY(!vdlg.previewState()->entityTypes().empty());
-        QVERIFY(!vdlg.previewState()->entityLayer().entities.empty());
-    }
-
-    // 10. Regression (Ponytail #2 & #3): Full 256-sprite bank Append disables Import
-    //     in Standard Merge mode, and constructor preselected_path bypasses saved lastViceSnapshotPath.
-    {
-        State full_bank_state;
-        vchar64::SpriteBank bank_256;
-        bank_256.sprites.resize(vchar64::SpriteBank::kMaxSprites);
-        full_bank_state.setSpriteBankDirect(bank_256);
-
-        // Save bitmap_vsf as lastViceSnapshotPath, then construct with explicit demo_vsf:
-        // constructor must load demo_vsf directly without falling back to bitmap_vsf.
         Preferences::getInstance().setLastViceSnapshotPath(bitmap_vsf);
-        ImportVICEDialog vdlg(
-            win,
-            &full_bank_state,
-            QStringLiteral("full_bank"),
-            ViceImportLaunchMode::kStandard,
-            nullptr,
-            demo_vsf);
+        ImportVICEDialog vdlg(win, &active_text_state, QStringLiteral("commando"), demo_vsf);
         QCOMPARE(vdlg.getFilepath(), demo_vsf);
         QVERIFY(vdlg.previewState() != nullptr);
         QVERIFY(!vdlg.previewState()->isBitmapMode());
-        QCOMPARE(vdlg.previewState()->spriteBank().sprites.size(), size_t { 4U });
-
-        QRadioButton* const current_radio = vdlg.findChild<QRadioButton*>(QStringLiteral("targetCurrentProjectRadio"));
-        QCheckBox* const cs_cb = vdlg.findChild<QCheckBox*>(QStringLiteral("footerCharsetCheck"));
-        QCheckBox* const map_cb = vdlg.findChild<QCheckBox*>(QStringLiteral("footerMapCheck"));
-        QCheckBox* const vic_cb = vdlg.findChild<QCheckBox*>(QStringLiteral("footerVicColorsCheck"));
-        QCheckBox* const spr_cb = vdlg.findChild<QCheckBox*>(QStringLiteral("footerSpritesCheck"));
-        QRadioButton* const append_radio = vdlg.findChild<QRadioButton*>(QStringLiteral("spriteAppendRadio"));
-        QRadioButton* const replace_radio = vdlg.findChild<QRadioButton*>(QStringLiteral("spriteReplaceRadio"));
-        const QLabel* const plan_label = vdlg.findChild<QLabel*>(QStringLiteral("actionPlanLabel"));
-        const QPushButton* const import_btn = vdlg.findChild<QPushButton*>(QStringLiteral("importButton"));
-        QVERIFY(current_radio && cs_cb && map_cb && vic_cb && spr_cb && append_radio && replace_radio && plan_label && import_btn);
-
-        current_radio->setChecked(true);
-        cs_cb->setChecked(false);
-        map_cb->setChecked(false);
-        vic_cb->setChecked(false);
-        spr_cb->setChecked(true);
-        append_radio->setChecked(true);
-
-        QVERIFY(!import_btn->isEnabled());
-        QVERIFY2(plan_label->text().contains(QStringLiteral("full"), Qt::CaseInsensitive), qPrintable(plan_label->text()));
-        QVERIFY(!plan_label->text().contains(QStringLiteral("append 0 sprites")));
-        vdlg.accept();
-        QVERIFY(vdlg.result() != QDialog::Accepted);
-
-        // Switching to Replace enables Import cleanly on a full 256-sprite bank.
-        replace_radio->setChecked(true);
-        QVERIFY(import_btn->isEnabled());
-        QVERIFY(plan_label->text().contains(QStringLiteral("#0..#3")));
 
         // Explicit missing preselected_path must NOT fall back to saved lastViceSnapshotPath.
         const QString missing_path = tmp_dir.filePath(QStringLiteral("explicit_missing.vsf"));
-        ImportVICEDialog missing_preselected(
-            win,
-            nullptr,
-            QString(),
-            ViceImportLaunchMode::kStandard,
-            nullptr,
-            missing_path);
+        ImportVICEDialog missing_preselected(win, nullptr, QString(), missing_path);
         QCOMPARE(missing_preselected.getFilepath(), missing_path);
         QVERIFY(missing_preselected.previewState() == nullptr);
         const QLabel* const err_label = missing_preselected.findChild<QLabel*>(QStringLiteral("errorLabel"));
         QVERIFY(err_label != nullptr);
         QVERIFY(!err_label->text().isEmpty());
-    }
-}
-
-void TestGuiWorkflows::testSpriteEditorViceImportWorkflowAndPlaceholderSync()
-{
-    ScopedVicePreferencesGuard prefs_guard;
-    Preferences::getInstance().setLastViceSnapshotPath(QString());
-
-    MainWindow* const win = MainWindow::getInstance();
-    QTemporaryDir tmp_dir;
-    QVERIFY(tmp_dir.isValid());
-    const QString vsf_path = tmp_dir.filePath(QStringLiteral("sprite_editor_import.vsf"));
-    QVERIFY(WriteDemoViceSnapshot(vsf_path));
-
-    // Pre-seed Q2 last snapshot path so kSpritesOnly auto-preloads it without Browse.
-    Preferences::getInstance().setLastViceSnapshotPath(vsf_path);
-
-    // 1. Empty project bank (_hasUntouchedPlaceholder == true):
-    //    replaces placeholder at #0, syncs $D025/$D026, and undoes cleanly in 1 step.
-    {
-        State empty_state;
-        QVERIFY(empty_state.spriteBank().sprites.empty());
-
-        SpriteEditorDialog sdlg(&empty_state, win);
-        sdlg.show();
-        QApplication::processEvents();
-
-        auto* const sprite_list = sdlg.findChild<QListWidget*>(QStringLiteral("spriteList"));
-        auto* const import_vice_btn = sdlg.findChild<QPushButton*>(QStringLiteral("importViceButton"));
-        auto* const mc0_combo = sdlg.findChild<QComboBox*>(QStringLiteral("mc0Combo"));
-        auto* const mc1_combo = sdlg.findChild<QComboBox*>(QStringLiteral("mc1Combo"));
-        QVERIFY(sprite_list && import_vice_btn && mc0_combo && mc1_combo);
-        QCOMPARE(sprite_list->count(), 1);
-        QCOMPARE(sdlg.spriteBank().sprites.size(), size_t { 1U });
-        QCOMPARE(sdlg.spriteBank().sprites[0].name, QStringLiteral("Sprite 0"));
-
-        bool modal_checked = false;
-        bool preloaded_match = false;
-        bool tabs_sprites_only = false;
-        bool entities_hidden = false;
-        bool shared_colors_default_checked = false;
-        bool plan_starts_at_zero = false;
-
-        QTimer::singleShot(0, [&]() {
-            auto* const dlg = qobject_cast<ImportVICEDialog*>(QApplication::activeModalWidget());
-            if (dlg == nullptr) {
-                return;
-            }
-            auto* const tabs = dlg->findChild<QTabWidget*>(QStringLiteral("viceTabWidget"));
-            auto* const footer_ent = dlg->findChild<QCheckBox*>(QStringLiteral("footerEntitiesCheck"));
-            auto* const tab3_ent = dlg->findChild<QCheckBox*>(QStringLiteral("tab3EntitiesCheck"));
-            auto* const shared_cb = dlg->findChild<QCheckBox*>(QStringLiteral("updateSharedSpriteColorsCheck"));
-            auto* const list_widget = dlg->findChild<QListWidget*>(QStringLiteral("spriteListWidget"));
-            auto* const plan_label = dlg->findChild<QLabel*>(QStringLiteral("actionPlanLabel"));
-            auto* const import_btn = dlg->findChild<QPushButton*>(QStringLiteral("importButton"));
-            if (!tabs || !footer_ent || !tab3_ent || !shared_cb || !list_widget || !plan_label || !import_btn) {
-                dlg->reject();
-                return;
-            }
-            preloaded_match = (dlg->getFilepath() == vsf_path);
-            tabs_sprites_only = !tabs->isTabVisible(0)
-                && !tabs->isTabVisible(1)
-                && !tabs->isTabVisible(2)
-                && tabs->isTabVisible(3)
-                && (tabs->currentIndex() == 3);
-            entities_hidden = !footer_ent->isVisible() && !tab3_ent->isVisible();
-            shared_colors_default_checked = shared_cb->isChecked();
-            if (list_widget->count() == 4) {
-                list_widget->item(2)->setCheckState(Qt::Unchecked);
-                list_widget->item(3)->setCheckState(Qt::Unchecked);
-            }
-            plan_starts_at_zero = plan_label->text().contains(QStringLiteral("#0..#1"));
-            modal_checked = import_btn->isEnabled();
-            import_btn->click();
-        });
-
-        import_vice_btn->click();
-        QApplication::processEvents();
-
-        QVERIFY(modal_checked);
-        QVERIFY(preloaded_match);
-        QVERIFY(tabs_sprites_only);
-        QVERIFY(entities_hidden);
-        QVERIFY(shared_colors_default_checked);
-        QVERIFY(plan_starts_at_zero);
-
-        QCOMPARE(sdlg.spriteBank().sprites.size(), size_t { 2U });
-        QCOMPARE(sdlg.spriteBank().sprites[0].overlaySpriteIndex, int16_t { 1 });
-        QCOMPARE(sdlg.spriteBank().multicolor0, uint8_t { 10U });
-        QCOMPARE(sdlg.spriteBank().multicolor1, uint8_t { 9U });
-        QCOMPARE(mc0_combo->currentIndex(), 10);
-        QCOMPARE(mc1_combo->currentIndex(), 9);
-        QCOMPARE(sprite_list->count(), 2);
-        QCOMPARE(sprite_list->currentRow(), 0);
-
-        // Committing to State and pressing Undo once reverts back to an empty sprite bank.
-        empty_state.setSpriteBank(sdlg.spriteBank());
-        QCOMPARE(empty_state.spriteBank().sprites.size(), size_t { 2U });
-        empty_state.undo();
-        QVERIFY(empty_state.spriteBank().sprites.empty());
-    }
-
-    // 2. Touched placeholder (_hasUntouchedPlaceholder cleared after edit/paint):
-    //    appends after existing sprite, preserves animations, leaves $D025/$D026
-    //    unchecked by default, and updates live overrideSpriteBank count on re-open.
-    {
-        State touched_state;
-        SpriteEditorDialog sdlg(&touched_state, win);
-        sdlg.show();
-        QApplication::processEvents();
-
-        auto* const sprite_list = sdlg.findChild<QListWidget*>(QStringLiteral("spriteList"));
-        auto* const import_vice_btn = sdlg.findChild<QPushButton*>(QStringLiteral("importViceButton"));
-        auto* const name_edit = sdlg.findChild<QLineEdit*>(QStringLiteral("spriteNameEdit"));
-        auto* const canvas = sdlg.findChild<SpriteCanvasWidget*>(QStringLiteral("spriteCanvas"));
-        auto* const anim_list = sdlg.findChild<QListWidget*>(QStringLiteral("animList"));
-        QVERIFY(sprite_list && import_vice_btn && name_edit && canvas && anim_list);
-
-        QPushButton* add_anim_btn = nullptr;
-        for (QPushButton* const btn : sdlg.findChildren<QPushButton*>()) {
-            if (btn->text() == QStringLiteral("Add Anim")) {
-                add_anim_btn = btn;
-                break;
-            }
-        }
-        QVERIFY(add_anim_btn != nullptr);
-
-        // Edit placeholder name and paint a pixel, plus create an animation.
-        name_edit->selectAll();
-        QTest::keyClicks(name_edit, QStringLiteral("Custom0"));
-        QTest::mouseClick(canvas, Qt::LeftButton, Qt::NoModifier, QPoint(20, 20));
-        add_anim_btn->click();
-        QApplication::processEvents();
-
-        QCOMPARE(sdlg.spriteBank().sprites[0].name, QStringLiteral("Custom0"));
-        QCOMPARE(sdlg.spriteBank().animations.size(), size_t { 1U });
-        QCOMPARE(anim_list->count(), 1);
-
-        bool modal_ok = false;
-        bool shared_unchecked_by_default = false;
-        bool plan_appends_at_one = false;
-
-        QTimer::singleShot(0, [&]() {
-            auto* const dlg = qobject_cast<ImportVICEDialog*>(QApplication::activeModalWidget());
-            if (dlg == nullptr) {
-                return;
-            }
-            auto* const shared_cb = dlg->findChild<QCheckBox*>(QStringLiteral("updateSharedSpriteColorsCheck"));
-            auto* const append_radio = dlg->findChild<QRadioButton*>(QStringLiteral("spriteAppendRadio"));
-            auto* const list_widget = dlg->findChild<QListWidget*>(QStringLiteral("spriteListWidget"));
-            auto* const plan_label = dlg->findChild<QLabel*>(QStringLiteral("actionPlanLabel"));
-            auto* const import_btn = dlg->findChild<QPushButton*>(QStringLiteral("importButton"));
-            if (!shared_cb || !append_radio || !list_widget || !plan_label || !import_btn) {
-                dlg->reject();
-                return;
-            }
-            shared_unchecked_by_default = !shared_cb->isChecked();
-            append_radio->setChecked(true);
-            if (list_widget->count() == 4) {
-                list_widget->item(2)->setCheckState(Qt::Unchecked);
-                list_widget->item(3)->setCheckState(Qt::Unchecked);
-            }
-            plan_appends_at_one = plan_label->text().contains(QStringLiteral("#1..#2"));
-            modal_ok = import_btn->isEnabled();
-            import_btn->click();
-        });
-
-        import_vice_btn->click();
-        QApplication::processEvents();
-
-        QVERIFY(modal_ok);
-        QVERIFY(shared_unchecked_by_default);
-        QVERIFY(plan_appends_at_one);
-        QCOMPARE(sdlg.spriteBank().sprites.size(), size_t { 3U });
-        QCOMPARE(sdlg.spriteBank().sprites[0].name, QStringLiteral("Custom0"));
-        QCOMPARE(sdlg.spriteBank().sprites[1].overlaySpriteIndex, int16_t { 2 });
-        QCOMPARE(sdlg.spriteBank().multicolor0, uint8_t { 11U });
-        QCOMPARE(sdlg.spriteBank().multicolor1, uint8_t { 12U });
-        QCOMPARE(sdlg.spriteBank().animations.size(), size_t { 1U });
-        QCOMPARE(anim_list->count(), 1);
-        QCOMPARE(sprite_list->currentRow(), 1);
-
-        // Re-opening Import VICE while still in SpriteEditorDialog passes the live
-        // unsaved 3-sprite overrideSpriteBank so base offset advances to #3..#4.
-        bool live_offset_at_three = false;
-        QTimer::singleShot(0, [&]() {
-            auto* const dlg = qobject_cast<ImportVICEDialog*>(QApplication::activeModalWidget());
-            if (dlg == nullptr) {
-                return;
-            }
-            auto* const list_widget = dlg->findChild<QListWidget*>(QStringLiteral("spriteListWidget"));
-            auto* const plan_label = dlg->findChild<QLabel*>(QStringLiteral("actionPlanLabel"));
-            if (list_widget != nullptr && plan_label != nullptr && list_widget->count() == 4) {
-                list_widget->item(2)->setCheckState(Qt::Unchecked);
-                list_widget->item(3)->setCheckState(Qt::Unchecked);
-                live_offset_at_three = plan_label->text().contains(QStringLiteral("#3..#4"));
-            }
-            dlg->reject();
-        });
-        import_vice_btn->click();
-        QApplication::processEvents();
-        QVERIFY(live_offset_at_three);
-        QCOMPARE(sdlg.spriteBank().sprites.size(), size_t { 3U });
-    }
-
-    // 2b. Painting a single pixel on SpriteCanvasWidget alone clears _hasUntouchedPlaceholder.
-    {
-        State paint_only_state;
-        SpriteEditorDialog sdlg(&paint_only_state, win);
-        sdlg.show();
-        QApplication::processEvents();
-
-        auto* const canvas = sdlg.findChild<SpriteCanvasWidget*>(QStringLiteral("spriteCanvas"));
-        auto* const import_vice_btn = sdlg.findChild<QPushButton*>(QStringLiteral("importViceButton"));
-        QVERIFY(canvas && import_vice_btn);
-
-        QTest::mouseClick(canvas, Qt::LeftButton, Qt::NoModifier, QPoint(20, 20));
-        QApplication::processEvents();
-
-        bool plan_appends_after_painted = false;
-        QTimer::singleShot(0, [&]() {
-            auto* const dlg = qobject_cast<ImportVICEDialog*>(QApplication::activeModalWidget());
-            if (dlg == nullptr) {
-                return;
-            }
-            auto* const plan_label = dlg->findChild<QLabel*>(QStringLiteral("actionPlanLabel"));
-            if (plan_label != nullptr) {
-                plan_appends_after_painted = plan_label->text().contains(QStringLiteral("#1..#4"));
-            }
-            dlg->reject();
-        });
-        import_vice_btn->click();
-        QApplication::processEvents();
-        QVERIFY(plan_appends_after_painted);
-    }
-
-    // 3. Replace mode on populated bank with running animation:
-    //    clears stale animations, runs refreshAnimList(), stops playback,
-    //    unchecks _animPlayBtn, and syncs $D025/$D026 combos.
-    {
-        State populated_state;
-        vchar64::SpriteBank seeded = BuildDemoSpriteBank();
-        seeded.multicolor0 = 2U;
-        seeded.multicolor1 = 3U;
-        populated_state.setSpriteBankDirect(seeded);
-
-        SpriteEditorDialog sdlg(&populated_state, win);
-        sdlg.show();
-        QApplication::processEvents();
-
-        auto* const sprite_list = sdlg.findChild<QListWidget*>(QStringLiteral("spriteList"));
-        auto* const import_vice_btn = sdlg.findChild<QPushButton*>(QStringLiteral("importViceButton"));
-        auto* const mc0_combo = sdlg.findChild<QComboBox*>(QStringLiteral("mc0Combo"));
-        auto* const mc1_combo = sdlg.findChild<QComboBox*>(QStringLiteral("mc1Combo"));
-        auto* const anim_list = sdlg.findChild<QListWidget*>(QStringLiteral("animList"));
-        auto* const anim_play_btn = sdlg.findChild<QPushButton*>(QStringLiteral("animPlayButton"));
-        QVERIFY(sprite_list && import_vice_btn && mc0_combo && mc1_combo && anim_list && anim_play_btn);
-
-        QCOMPARE(anim_list->count(), 1);
-        QCOMPARE(mc0_combo->currentIndex(), 2);
-        QCOMPARE(mc1_combo->currentIndex(), 3);
-
-        // Start animation playback before invoking Replace import.
-        anim_play_btn->setChecked(true);
-        QApplication::processEvents();
-        QVERIFY(anim_play_btn->isChecked());
-        QCOMPARE(anim_play_btn->text(), QStringLiteral("Stop"));
-
-        bool modal_ok = false;
-        bool shared_checked_on_replace = false;
-        QTimer::singleShot(0, [&]() {
-            auto* const dlg = qobject_cast<ImportVICEDialog*>(QApplication::activeModalWidget());
-            if (dlg == nullptr) {
-                return;
-            }
-            auto* const replace_radio = dlg->findChild<QRadioButton*>(QStringLiteral("spriteReplaceRadio"));
-            auto* const shared_cb = dlg->findChild<QCheckBox*>(QStringLiteral("updateSharedSpriteColorsCheck"));
-            auto* const list_widget = dlg->findChild<QListWidget*>(QStringLiteral("spriteListWidget"));
-            auto* const import_btn = dlg->findChild<QPushButton*>(QStringLiteral("importButton"));
-            if (!replace_radio || !shared_cb || !list_widget || !import_btn) {
-                dlg->reject();
-                return;
-            }
-            replace_radio->setChecked(true);
-            shared_checked_on_replace = shared_cb->isChecked();
-            if (list_widget->count() == 4) {
-                list_widget->item(2)->setCheckState(Qt::Unchecked);
-                list_widget->item(3)->setCheckState(Qt::Unchecked);
-            }
-            modal_ok = import_btn->isEnabled();
-            import_btn->click();
-        });
-
-        import_vice_btn->click();
-        QApplication::processEvents();
-
-        QVERIFY(modal_ok);
-        QVERIFY(shared_checked_on_replace);
-        QCOMPARE(sdlg.spriteBank().sprites.size(), size_t { 2U });
-        QVERIFY(sdlg.spriteBank().animations.empty());
-        QCOMPARE(anim_list->count(), 0);
-        QVERIFY(!anim_play_btn->isChecked());
-        QCOMPARE(anim_play_btn->text(), QStringLiteral("Play"));
-        QCOMPARE(sdlg.spriteBank().multicolor0, uint8_t { 10U });
-        QCOMPARE(sdlg.spriteBank().multicolor1, uint8_t { 9U });
-        QCOMPARE(mc0_combo->currentIndex(), 10);
-        QCOMPARE(mc1_combo->currentIndex(), 9);
-        QCOMPARE(sprite_list->count(), 2);
-        QCOMPARE(sprite_list->currentRow(), 0);
-    }
-
-    // 4. Full 256-sprite bank in SpriteEditorDialog (kSpritesOnly):
-    //    Append shows "Import 0 Sprites" disabled with a full-bank hint;
-    //    switching to Replace enables "Import 4 Sprites".
-    {
-        State full_state;
-        vchar64::SpriteBank full_bank;
-        full_bank.sprites.resize(vchar64::SpriteBank::kMaxSprites);
-        full_state.setSpriteBankDirect(full_bank);
-
-        SpriteEditorDialog sdlg(&full_state, win);
-        sdlg.show();
-        QApplication::processEvents();
-
-        auto* const import_vice_btn = sdlg.findChild<QPushButton*>(QStringLiteral("importViceButton"));
-        QVERIFY(import_vice_btn != nullptr);
-
-        bool append_disabled_zero = false;
-        bool full_bank_hint = false;
-        bool replace_enabled_four = false;
-
-        QTimer::singleShot(0, [&]() {
-            auto* const dlg = qobject_cast<ImportVICEDialog*>(QApplication::activeModalWidget());
-            if (dlg == nullptr) {
-                return;
-            }
-            auto* const append_radio = dlg->findChild<QRadioButton*>(QStringLiteral("spriteAppendRadio"));
-            auto* const replace_radio = dlg->findChild<QRadioButton*>(QStringLiteral("spriteReplaceRadio"));
-            auto* const plan_label = dlg->findChild<QLabel*>(QStringLiteral("actionPlanLabel"));
-            auto* const import_btn = dlg->findChild<QPushButton*>(QStringLiteral("importButton"));
-            if (!append_radio || !replace_radio || !plan_label || !import_btn) {
-                dlg->reject();
-                return;
-            }
-
-            append_radio->setChecked(true);
-            append_disabled_zero = !import_btn->isEnabled()
-                && (import_btn->text() == QStringLiteral("Import 0 Sprites"));
-            full_bank_hint = plan_label->text().contains(QStringLiteral("full"), Qt::CaseInsensitive);
-
-            replace_radio->setChecked(true);
-            replace_enabled_four = import_btn->isEnabled()
-                && (import_btn->text() == QStringLiteral("Import 4 Sprites"));
-            dlg->reject();
-        });
-
-        import_vice_btn->click();
-        QApplication::processEvents();
-
-        QVERIFY(append_disabled_zero);
-        QVERIFY(full_bank_hint);
-        QVERIFY(replace_enabled_four);
-        QCOMPARE(sdlg.spriteBank().sprites.size(), vchar64::SpriteBank::kMaxSprites);
     }
 }
 
@@ -2338,8 +1472,6 @@ void TestGuiWorkflows::testMainWindowViceIncrementalMergeUndoRedo()
     QVERIFY(active_state != nullptr);
     QCOMPARE(active_state->getMapCount(), 1);
     QCOMPARE(active_state->getMapSize(), QSize(40, 200));
-    const size_t initial_sprites = active_state->spriteBank().sprites.size();
-    const size_t initial_entities = active_state->entityLayer(0).entities.size();
 
     QTabBar* doc_tab_bar = nullptr;
     for (QTabBar* const tb : win->findChildren<QTabBar*>()) {
@@ -2367,11 +1499,8 @@ void TestGuiWorkflows::testMainWindowViceIncrementalMergeUndoRedo()
         auto* const cs_cb = dlg->findChild<QCheckBox*>(QStringLiteral("footerCharsetCheck"));
         auto* const map_cb = dlg->findChild<QCheckBox*>(QStringLiteral("footerMapCheck"));
         auto* const add_tab_radio = dlg->findChild<QRadioButton*>(QStringLiteral("mapAddTabRadio"));
-        auto* const spr_cb = dlg->findChild<QCheckBox*>(QStringLiteral("footerSpritesCheck"));
-        auto* const append_radio = dlg->findChild<QRadioButton*>(QStringLiteral("spriteAppendRadio"));
-        auto* const ent_cb = dlg->findChild<QCheckBox*>(QStringLiteral("footerEntitiesCheck"));
         auto* const import_btn = dlg->findChild<QPushButton*>(QStringLiteral("importButton"));
-        if (!current_radio || !cs_cb || !map_cb || !add_tab_radio || !spr_cb || !append_radio || !ent_cb || !import_btn) {
+        if (!current_radio || !cs_cb || !map_cb || !add_tab_radio || !import_btn) {
             dlg->reject();
             return;
         }
@@ -2379,9 +1508,6 @@ void TestGuiWorkflows::testMainWindowViceIncrementalMergeUndoRedo()
         cs_cb->setChecked(false);
         map_cb->setChecked(true);
         add_tab_radio->setChecked(true);
-        spr_cb->setChecked(true);
-        append_radio->setChecked(true);
-        ent_cb->setChecked(true);
         dialog_driven = import_btn->isEnabled();
         import_btn->click();
     });
@@ -2397,8 +1523,6 @@ void TestGuiWorkflows::testMainWindowViceIncrementalMergeUndoRedo()
     QCOMPARE(active_state->getMapCount(), 2);
     QCOMPARE(active_state->getMapSize(0), QSize(40, 200));
     QCOMPARE(active_state->getMapSize(1), QSize(40, 25));
-    QCOMPARE(active_state->spriteBank().sprites.size(), initial_sprites + 4U);
-    QCOMPARE(active_state->entityLayer(1).entities.size(), size_t { 3U });
 
     // Switch between heterogeneous Map 0 (40x200) and Map 1 (40x25) and repaint MapWidget.
     MapWidget* const map_widget = win->findChild<MapWidget*>();
@@ -2418,8 +1542,6 @@ void TestGuiWorkflows::testMainWindowViceIncrementalMergeUndoRedo()
     QApplication::processEvents();
     QCOMPARE(active_state->getMapCount(), 1);
     QCOMPARE(active_state->getMapSize(), QSize(40, 200));
-    QCOMPARE(active_state->spriteBank().sprites.size(), initial_sprites);
-    QCOMPARE(active_state->entityLayer(0).entities.size(), initial_entities);
 }
 
 void TestGuiWorkflows::testViceDialogTab3MapRipperRamboAndFullAssetMerge()
@@ -2440,8 +1562,6 @@ void TestGuiWorkflows::testViceDialogTab3MapRipperRamboAndFullAssetMerge()
         nullptr,
         &target_state,
         QStringLiteral("target_1x1.vchar64proj"),
-        ViceImportLaunchMode::kStandard,
-        nullptr,
         rambo_path);
     vdlg.show();
     QApplication::processEvents();
@@ -2839,34 +1959,6 @@ void TestGuiWorkflows::testViceStudioWidgetsStandalone()
         QCOMPARE(*canvas.highlightedCell(), QPoint(1, 4));
         QVERIFY(!canvas.grab().isNull());
 
-        // ScreenMap Active VIC-II Sprite Overlay vs customMapActive suppression.
-        State overlay_state;
-        overlay_state.setPenColorDirect(State::PEN_BACKGROUND, 0U);
-        vchar64::SpriteBank overlay_sprites;
-        vchar64::HardwareSprite solid_sprite;
-        solid_sprite.color = 2U; // Bright red
-        solid_sprite.multicolor = false;
-        solid_sprite.pixels.fill(0xFFU);
-        overlay_sprites.sprites.push_back(solid_sprite);
-        std::vector<vchar64::vice::ViceSpriteMeta> overlay_meta(1U);
-        overlay_meta[0].vicX = vchar64::kVicBorderOriginX + 16;
-        overlay_meta[0].vicY = vchar64::kVicBorderOriginY + 16;
-
-        canvas.setViewMode(ViceViewportCanvas::ViewMode::ScreenMap);
-        canvas.setSource(&overlay_state, nullptr);
-        canvas.setZoomFactor(1.0, std::nullopt);
-        canvas.setCameraState(ViewportCanvas::CameraState { 1.0, QPointF(160.0, 100.0) });
-        canvas.setSpriteOverlayEnabled(true);
-        canvas.setCustomMapActive(false);
-        canvas.setActiveVicSprites(overlay_sprites, overlay_meta);
-        QApplication::processEvents();
-        const QImage with_overlay = canvas.grab().toImage();
-
-        canvas.setCustomMapActive(true);
-        QApplication::processEvents();
-        const QImage without_overlay = canvas.grab().toImage();
-        QVERIFY(with_overlay != without_overlay);
-
         // Over-cap TileAtlasCache direct viewport fallback (!canCacheAtlas(*state, true)).
         State over_cap_state;
         over_cap_state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
@@ -2881,7 +1973,6 @@ void TestGuiWorkflows::testViceStudioWidgetsStandalone()
 
         TileAtlasCache over_cap_atlas;
         canvas.setCustomMapActive(false);
-        canvas.setSpriteOverlayEnabled(false);
         canvas.setViewMode(ViceViewportCanvas::ViewMode::WorldMap);
         canvas.setSource(&over_cap_state, &over_cap_atlas);
         canvas.setZoomFactor(1.0, std::nullopt);
@@ -2899,7 +1990,7 @@ void TestGuiWorkflows::testViceStudioWidgetsStandalone()
         { { 0xEF00, 68 * 64 } });
     QVERIFY(!pass_b.wasCanceled);
 
-    // 4. ViceMemoryMapBar: 256-page paint, stacked pins, hover tooltip, click, drag, kSpritesOnly.
+    // 4. ViceMemoryMapBar: 256-page paint, stacked pins, hover tooltip, click, drag.
     {
         ViceMemoryMapBar bar;
         bar.resize(640, 36);
@@ -2908,7 +1999,6 @@ void TestGuiWorkflows::testViceStudioWidgetsStandalone()
             ViceMemoryMapBar::MemoryPin { ViceMemoryMapBar::PinKind::kCharset, 0x7800U, 2048, true, true },
             ViceMemoryMapBar::MemoryPin { ViceMemoryMapBar::PinKind::kScreenRam, 0x4000U, 1024, true, false },
             ViceMemoryMapBar::MemoryPin { ViceMemoryMapBar::PinKind::kMapData, 0x4000U, 1024, true, false },
-            ViceMemoryMapBar::MemoryPin { ViceMemoryMapBar::PinKind::kSpriteBank, 0x5440U, 135 * 64, true, false },
         });
         bar.show();
         QApplication::processEvents();
@@ -3012,30 +2102,10 @@ void TestGuiWorkflows::testViceStudioWidgetsStandalone()
             ViceMemoryMapBar::PinKind::kCharset);
         const uint16_t dragged_addr = drag_done_spy.at(0).at(1).value<uint16_t>();
         QVERIFY(dragged_addr >= 0x9C00U && dragged_addr <= 0xA400U);
-
-        // kSpritesOnly hides non-SP pins, preserves kSpriteBank as activePin across setPins/setActivePin,
-        // and routes all strip clicks to kSpriteBank.
-        bar.setSpritesOnlyMode(true);
-        QCOMPARE(bar.activePin(), ViceMemoryMapBar::PinKind::kSpriteBank);
-        bar.setPins({
-            ViceMemoryMapBar::MemoryPin { ViceMemoryMapBar::PinKind::kCharset, 0x7800U, 2048, true, true },
-            ViceMemoryMapBar::MemoryPin { ViceMemoryMapBar::PinKind::kSpriteBank, 0x5440U, 135 * 64, true, false },
-        });
-        QCOMPARE(bar.activePin(), ViceMemoryMapBar::PinKind::kSpriteBank);
-        bar.setActivePin(ViceMemoryMapBar::PinKind::kCharset);
-        QCOMPARE(bar.activePin(), ViceMemoryMapBar::PinKind::kSpriteBank);
-        QVERIFY(bar.pinBadgeRect(ViceMemoryMapBar::PinKind::kCharset).isEmpty());
-        QVERIFY(!bar.pinBadgeRect(ViceMemoryMapBar::PinKind::kSpriteBank).isEmpty());
-        region_spy.clear();
-        QTest::mouseClick(&bar, Qt::LeftButton, Qt::NoModifier, d000_pt);
-        QCOMPARE(region_spy.count(), 1);
-        QCOMPARE(
-            region_spy.at(0).at(0).value<vchar64::vice::MemoryRegionKind>(),
-            vchar64::vice::MemoryRegionKind::kSpriteBank);
     }
 
     // 5. ViceDiscoverySidebar: scanning state, pinned Active VIC, Pass-A/Pass-B lists,
-    //    canonical "mapCandidateListWidget", 1-click duplicate-half crop, Undo button, kSpritesOnly.
+    //    canonical "mapCandidateListWidget", 1-click duplicate-half crop, Undo button.
     {
         ViceDiscoverySidebar sidebar;
         sidebar.resize(240, 720);
@@ -3049,10 +2119,9 @@ void TestGuiWorkflows::testViceStudioWidgetsStandalone()
         auto* const map_list = sidebar.findChild<QListWidget*>(QStringLiteral("mapCandidateListWidget"));
         auto* const hint_label = sidebar.findChild<QLabel*>(QStringLiteral("passAMapHintLabel"));
         auto* const crop_btn = sidebar.findChild<QPushButton*>(QStringLiteral("duplicateHalfCropButton"));
-        auto* const sp_list = sidebar.findChild<QListWidget*>(QStringLiteral("spriteBankDiscoveryListWidget"));
         auto* const undo_btn = sidebar.findChild<QPushButton*>(QStringLiteral("undoAutoApplyButton"));
         QVERIFY(status_label && active_vic_btn && cs_list && pal_list && map_list
-            && hint_label && crop_btn && sp_list && undo_btn);
+            && hint_label && crop_btn && undo_btn);
 
         // Verify clearAnalysis() clears stale C128 state even when followed directly by setAnalysisResult().
         sidebar.setActiveVicSummary(pass_a.activeVic, true, 1);
@@ -3140,23 +2209,6 @@ void TestGuiWorkflows::testViceStudioWidgetsStandalone()
         QCOMPARE(cluster.d022, std::optional<uint8_t> { 0U });
         QCOMPARE(cluster.d023, std::optional<uint8_t> { 8U });
 
-        // Verify Sprite Bank card ($5440, 135 sprites) emits spriteBankDiscoveryActivated.
-        QSignalSpy sp_spy(&sidebar, &ViceDiscoverySidebar::spriteBankDiscoveryActivated);
-        int sp_5440_row = -1;
-        for (int row = 0; row < sp_list->count(); ++row) {
-            if (sp_list->item(row)->text().contains(QStringLiteral("$5440"))) {
-                sp_5440_row = row;
-                break;
-            }
-        }
-        QVERIFY(sp_5440_row >= 0);
-        QVERIFY(!sp_list->item(sp_5440_row)->icon().isNull());
-        emit sp_list->itemClicked(sp_list->item(sp_5440_row));
-        QCOMPARE(sp_spy.count(), 1);
-        const auto sp_bank = sp_spy.at(0).at(0).value<vchar64::vice::SpriteBankDiscovery>();
-        QCOMPARE(sp_bank.startAddress, uint16_t { 0x5440U });
-        QCOMPARE(sp_bank.spriteCount, 135);
-
         // Apply Pass-B map discoveries -> exact "$E000 (16x238)" text + 1-click Crop 16x119 chip.
         sidebar.setMapDiscoveries(pass_b.mapDiscoveries, false);
         sidebar.refreshThumbnails(
@@ -3194,15 +2246,6 @@ void TestGuiWorkflows::testViceStudioWidgetsStandalone()
         QSignalSpy undo_spy(&sidebar, &ViceDiscoverySidebar::undoAutoApplyRequested);
         undo_btn->click();
         QCOMPARE(undo_spy.count(), 1);
-
-        // kSpritesOnly hides Charsets, Palettes, Maps, and Crop chip while keeping Active VIC + Sprite Banks.
-        sidebar.setSpritesOnlyMode(true);
-        QVERIFY(!cs_list->isVisible());
-        QVERIFY(!pal_list->isVisible());
-        QVERIFY(!map_list->isVisible());
-        QVERIFY(!crop_btn->isVisible());
-        QVERIFY(active_vic_btn->isVisible());
-        QVERIFY(sp_list->isVisible());
         QVERIFY(!sidebar.grab().isNull());
     }
 
@@ -3219,14 +2262,12 @@ void TestGuiWorkflows::testViceStudioWidgetsStandalone()
         auto* const sc_cs_list = single_click_sidebar.findChild<QListWidget*>(QStringLiteral("charsetDiscoveryListWidget"));
         auto* const sc_pal_list = single_click_sidebar.findChild<QListWidget*>(QStringLiteral("paletteDiscoveryListWidget"));
         auto* const sc_map_list = single_click_sidebar.findChild<QListWidget*>(QStringLiteral("mapCandidateListWidget"));
-        auto* const sc_sp_list = single_click_sidebar.findChild<QListWidget*>(QStringLiteral("spriteBankDiscoveryListWidget"));
-        QVERIFY(sc_cs_list && sc_pal_list && sc_map_list && sc_sp_list);
-        QVERIFY(sc_cs_list->count() > 0 && sc_pal_list->count() > 0 && sc_map_list->count() > 0 && sc_sp_list->count() > 0);
+        QVERIFY(sc_cs_list && sc_pal_list && sc_map_list);
+        QVERIFY(sc_cs_list->count() > 0 && sc_pal_list->count() > 0 && sc_map_list->count() > 0);
 
         QSignalSpy sc_cs_spy(&single_click_sidebar, &ViceDiscoverySidebar::charsetDiscoveryActivated);
         QSignalSpy sc_pal_spy(&single_click_sidebar, &ViceDiscoverySidebar::paletteClusterActivated);
         QSignalSpy sc_map_spy(&single_click_sidebar, &ViceDiscoverySidebar::mapDiscoveryActivated);
-        QSignalSpy sc_sp_spy(&single_click_sidebar, &ViceDiscoverySidebar::spriteBankDiscoveryActivated);
 
         emit sc_cs_list->itemClicked(sc_cs_list->item(0));
         emit sc_cs_list->itemActivated(sc_cs_list->item(0));
@@ -3239,10 +2280,6 @@ void TestGuiWorkflows::testViceStudioWidgetsStandalone()
         emit sc_map_list->itemClicked(sc_map_list->item(0));
         emit sc_map_list->itemActivated(sc_map_list->item(0));
         QCOMPARE(sc_map_spy.count(), 1);
-
-        emit sc_sp_list->itemClicked(sc_sp_list->item(0));
-        emit sc_sp_list->itemActivated(sc_sp_list->item(0));
-        QCOMPARE(sc_sp_spy.count(), 1);
     }
 }
 
@@ -3266,7 +2303,7 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
     //    "Show Discovered Maps" toggle, collapsed Advanced RAM Options findChild,
     //    and Preferences geometry/sidebar persistence.
     {
-        ImportVICEDialog vdlg(nullptr, nullptr, QString(), ViceImportLaunchMode::kStandard, nullptr, rambo_path);
+        ImportVICEDialog vdlg(nullptr, nullptr, QString(), rambo_path);
         vdlg.resize(1280, 860);
         vdlg.show();
         QApplication::processEvents();
@@ -3311,7 +2348,7 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
         QVERIFY(!Preferences::getInstance().getViceDialogGeometry().isEmpty());
 
         // Fresh dialog honors persisted sidebar-hidden preference even at 1280x860.
-        ImportVICEDialog reopened(nullptr, nullptr, QString(), ViceImportLaunchMode::kStandard, nullptr, rambo_path);
+        ImportVICEDialog reopened(nullptr, nullptr, QString(), rambo_path);
         reopened.resize(1280, 860);
         reopened.show();
         QApplication::processEvents();
@@ -3323,7 +2360,7 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
     Preferences::getInstance().setViceDialogGeometry(QByteArray());
 
     // 2. Async Smart Discovery on rambo.vsf: Charset ($D000), 6502 Palette ($1745),
-    //    Undo Last Auto-Apply, Sprite Bank ($5440), Pass-B 8x8 Flip-Y -> 1-click "Crop 16x119",
+    //    Undo Last Auto-Apply, Pass-B 8x8 Flip-Y -> 1-click "Crop 16x119",
     //    Map -> Tileset cross-link, CRT/Grid paint, and cropped New Project + Merge finalization.
     {
         State merge_target;
@@ -3333,8 +2370,6 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
             nullptr,
             &merge_target,
             QStringLiteral("rambo_merge_target"),
-            ViceImportLaunchMode::kStandard,
-            nullptr,
             rambo_path);
         vdlg.resize(1280, 860);
         vdlg.show();
@@ -3344,7 +2379,6 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
         auto* const cs_list = vdlg.findChild<QListWidget*>(QStringLiteral("charsetDiscoveryListWidget"));
         auto* const pal_list = vdlg.findChild<QListWidget*>(QStringLiteral("paletteDiscoveryListWidget"));
         auto* const map_list = vdlg.findChild<QListWidget*>(QStringLiteral("mapCandidateListWidget"));
-        auto* const sp_list = vdlg.findChild<QListWidget*>(QStringLiteral("spriteBankDiscoveryListWidget"));
         auto* const undo_btn = vdlg.findChild<QPushButton*>(QStringLiteral("undoAutoApplyButton"));
         auto* const crop_chip_btn = vdlg.findChild<QPushButton*>(QStringLiteral("duplicateHalfCropButton"));
         auto* const tabs = vdlg.findChild<QTabWidget*>(QStringLiteral("viceTabWidget"));
@@ -3358,9 +2392,6 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
         auto* const tile_n = vdlg.findChild<QSpinBox*>(QStringLiteral("tileCountSpin"));
         auto* const tile_lay = vdlg.findChild<QComboBox*>(QStringLiteral("tileLayoutCombo"));
         auto* const map_lay = vdlg.findChild<QComboBox*>(QStringLiteral("mapLayoutCombo"));
-        auto* const sp_ram_radio = vdlg.findChild<QRadioButton*>(QStringLiteral("spriteSourceRamRadio"));
-        auto* const sp_addr = vdlg.findChild<QSpinBox*>(QStringLiteral("spriteBankAddrSpin"));
-        auto* const sp_count = vdlg.findChild<QSpinBox*>(QStringLiteral("spriteCountSpin"));
         auto* const plan_label = vdlg.findChild<QLabel*>(QStringLiteral("actionPlanLabel"));
         auto* const tab2_canvas = vdlg.findChild<ViceViewportCanvas*>(QStringLiteral("tab2Preview"));
         auto* const map_canvas = vdlg.findChild<ViceViewportCanvas*>(QStringLiteral("tab3MapPreview"));
@@ -3368,15 +2399,15 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
         auto* const banner_crop_btn = vdlg.findChild<QPushButton*>(QStringLiteral("applyDuplicateHalfCropButton"));
         auto* const crt_check = vdlg.findChild<QCheckBox*>(QStringLiteral("displayCrtCheck"));
         auto* const grid_check = vdlg.findChild<QCheckBox*>(QStringLiteral("displayGridCheck"));
-        QVERIFY(sidebar && cs_list && pal_list && map_list && sp_list && undo_btn && crop_chip_btn
+        QVERIFY(sidebar && cs_list && pal_list && map_list && undo_btn && crop_chip_btn
             && tabs && cs_spin && char_mode && fg_mode && tile_radio && tile_addr && tile_w && tile_h
-            && tile_n && tile_lay && map_lay && sp_ram_radio && sp_addr && sp_count && plan_label
+            && tile_n && tile_lay && map_lay && plan_label
             && tab2_canvas && map_canvas && clear_crop_btn && banner_crop_btn && crt_check && grid_check);
 
-        // Wait for async Pass-A Smart Discovery to populate all 4 sections.
+        // Wait for async Pass-A Smart Discovery to populate all 3 sections.
         QTRY_VERIFY_WITH_TIMEOUT(
             !sidebar->isScanning() && cs_list->count() >= 2 && pal_list->count() >= 1
-                && sp_list->count() >= 1 && map_list->count() >= 1,
+                && map_list->count() >= 1,
             5000);
 
         // Click discovered $D000 Charset card.
@@ -3420,23 +2451,9 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
         QCOMPARE(vdlg.previewState()->getGlobalColorForPen(State::PEN_BACKGROUND), bg_before_palette);
         QVERIFY(!undo_btn->isEnabled());
 
-        // Re-apply $1745 gameplay palette & jump to $5440 Sprite Bank (135 sprites).
+        // Re-apply $1745 gameplay palette.
         emit pal_list->itemClicked(pal_list->item(pal_1745_row));
         QCOMPARE(vdlg.previewState()->getGlobalColorForPen(State::PEN_BACKGROUND), 11);
-
-        int sp_5440_row = -1;
-        for (int row = 0; row < sp_list->count(); ++row) {
-            if (sp_list->item(row)->text().contains(QStringLiteral("$5440"))) {
-                sp_5440_row = row;
-                break;
-            }
-        }
-        QVERIFY(sp_5440_row >= 0);
-        emit sp_list->itemClicked(sp_list->item(sp_5440_row));
-        QCOMPARE(tabs->currentIndex(), 3);
-        QVERIFY(sp_ram_radio->isChecked());
-        QCOMPARE(sp_addr->value(), 0x5440);
-        QCOMPARE(sp_count->value(), 135);
 
         // Configure Rambo 8x8 Flip-Y Tile Table -> triggers async Pass-B map discovery.
         fg_mode->setCurrentIndex(2); // Global
@@ -3553,15 +2570,12 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
         QVERIFY(finalized_new != nullptr);
         QCOMPARE(finalized_new->getMapSize(), QSize(16, 119));
         QCOMPARE(finalized_new->getTileProperties().size, QSize(8, 8));
-        QCOMPARE(finalized_new->spriteBank().sprites.size(), size_t { 135U });
 
         // Merge into Current Project with the same exported cropped recipe -> 16x119 tab + 1-step Undo.
         ImportVICEDialog merge_dlg(
             nullptr,
             &merge_target,
             QStringLiteral("rambo_merge_target"),
-            ViceImportLaunchMode::kStandard,
-            nullptr,
             rambo_path);
         QVERIFY(merge_dlg.importRecipeFromFile(recipe_path));
         auto* const target_current = merge_dlg.findChild<QRadioButton*>(QStringLiteral("targetCurrentProjectRadio"));
@@ -3592,7 +2606,7 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
         QVERIFY(rambo_snap_res.isOk());
         const uint8_t* const rambo_ram = rambo_snap_res.value()->ramBankData(0);
 
-        ImportVICEDialog vdlg(nullptr, nullptr, QString(), ViceImportLaunchMode::kStandard, nullptr, rambo_path);
+        ImportVICEDialog vdlg(nullptr, nullptr, QString(), rambo_path);
         vdlg.resize(1280, 860);
         vdlg.show();
         QApplication::processEvents();
@@ -3686,7 +2700,7 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
 
     // 3. ViceMemoryMapBar interactive click routing & pin drag updating ViceRipSession.
     {
-        ImportVICEDialog vdlg(nullptr, nullptr, QString(), ViceImportLaunchMode::kStandard, nullptr, rambo_path);
+        ImportVICEDialog vdlg(nullptr, nullptr, QString(), rambo_path);
         vdlg.resize(1280, 860);
         vdlg.show();
         QApplication::processEvents();
@@ -3697,8 +2711,8 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
         auto* const cs_spin = vdlg.findChild<QSpinBox*>(QStringLiteral("charsetAddrSpin"));
         auto* const sr_spin = vdlg.findChild<QSpinBox*>(QStringLiteral("screenAddrSpin"));
         auto* const map_custom_radio = vdlg.findChild<QRadioButton*>(QStringLiteral("mapSourceCustomRadio"));
-        auto* const sp_addr = vdlg.findChild<QSpinBox*>(QStringLiteral("spriteBankAddrSpin"));
-        QVERIFY(sidebar && bar && tabs && cs_spin && sr_spin && map_custom_radio && sp_addr);
+        auto* const map_addr_spin = vdlg.findChild<QSpinBox*>(QStringLiteral("mapAddrSpin"));
+        QVERIFY(sidebar && bar && tabs && cs_spin && sr_spin && map_custom_radio && map_addr_spin);
 
         QTRY_VERIFY_WITH_TIMEOUT(!sidebar->isScanning(), 5000);
 
@@ -3706,15 +2720,6 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
         QTest::mouseClick(bar, Qt::LeftButton, Qt::NoModifier, bar->pointForAddress(0xD000U));
         QCOMPARE(tabs->currentIndex(), 0);
         QCOMPARE(cs_spin->value(), 0xD000);
-
-        // Click Sprite Bank region on Memory Map Bar -> activates Tab 3 in RAM Bank mode.
-        auto* const sp_ram_radio = vdlg.findChild<QRadioButton*>(QStringLiteral("spriteSourceRamRadio"));
-        auto* const map_addr_spin = vdlg.findChild<QSpinBox*>(QStringLiteral("mapAddrSpin"));
-        QVERIFY(sp_ram_radio && map_addr_spin);
-        QTest::mouseClick(bar, Qt::LeftButton, Qt::NoModifier, bar->pointForAddress(0x5600U));
-        QCOMPARE(tabs->currentIndex(), 3);
-        QVERIFY(sp_ram_radio->isChecked());
-        QVERIFY(sp_addr->value() >= 0x5000 && sp_addr->value() <= 0x5600);
 
         // Click $E000 MapData region on Memory Map Bar -> switches to Tab 2 Custom Map @ $E000.
         QTest::mouseClick(bar, Qt::LeftButton, Qt::NoModifier, bar->pointForAddress(0xE100U));
@@ -3765,7 +2770,7 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
 
     // 4. C128 RAM Bank 0 <-> 1 switching on the_race_128_vice3.vsf & hidden combo on C64.
     {
-        ImportVICEDialog vdlg(nullptr, nullptr, QString(), ViceImportLaunchMode::kStandard, nullptr, race128_path);
+        ImportVICEDialog vdlg(nullptr, nullptr, QString(), race128_path);
         vdlg.resize(1280, 860);
         vdlg.show();
         QApplication::processEvents();
@@ -3793,48 +2798,7 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
         QVERIFY(telemetry1->text().contains(QStringLiteral("[C64]")));
     }
 
-    // 5. kSpritesOnly Studio filtering: compact size, Tabs 0..2 hidden,
-    //    Discovery shows ONLY Active VIC Sprites + Sprite Banks, Memory Map Bar routes to spriteBankAddress.
-    {
-        State target_state;
-        ImportVICEDialog sp_dlg(
-            nullptr,
-            &target_state,
-            QStringLiteral("sprites_only_target"),
-            ViceImportLaunchMode::kSpritesOnly,
-            nullptr,
-            rambo_path);
-        QVERIFY(sp_dlg.width() <= 900);
-        QVERIFY(sp_dlg.height() <= 680);
-        sp_dlg.resize(900, 680);
-        sp_dlg.show();
-        QApplication::processEvents();
-
-        auto* const tabs = sp_dlg.findChild<QTabWidget*>(QStringLiteral("viceTabWidget"));
-        auto* const sidebar = sp_dlg.findChild<ViceDiscoverySidebar*>(QStringLiteral("viceDiscoverySidebar"));
-        auto* const cs_list = sp_dlg.findChild<QListWidget*>(QStringLiteral("charsetDiscoveryListWidget"));
-        auto* const pal_list = sp_dlg.findChild<QListWidget*>(QStringLiteral("paletteDiscoveryListWidget"));
-        auto* const map_list = sp_dlg.findChild<QListWidget*>(QStringLiteral("mapCandidateListWidget"));
-        auto* const sp_list = sp_dlg.findChild<QListWidget*>(QStringLiteral("spriteBankDiscoveryListWidget"));
-        auto* const bar = sp_dlg.findChild<ViceMemoryMapBar*>(QStringLiteral("viceMemoryMapBar"));
-        auto* const sp_addr = sp_dlg.findChild<QSpinBox*>(QStringLiteral("spriteBankAddrSpin"));
-        QVERIFY(tabs && sidebar && cs_list && pal_list && map_list && sp_list && bar && sp_addr);
-
-        QTRY_VERIFY_WITH_TIMEOUT(!sidebar->isScanning() && sp_list->count() >= 1, 5000);
-        QVERIFY(!tabs->isTabVisible(0) && !tabs->isTabVisible(1) && !tabs->isTabVisible(2));
-        QCOMPARE(tabs->currentIndex(), 3);
-        QVERIFY(!cs_list->isVisible());
-        QVERIFY(!pal_list->isVisible());
-        QVERIFY(!map_list->isVisible());
-        QVERIFY(sp_list->isVisible());
-
-        // Clicking Memory Map Bar $D000 routes directly to spriteBankAddrSpin without leaving Tab 3.
-        QTest::mouseClick(bar, Qt::LeftButton, Qt::NoModifier, bar->pointForAddress(0xD000U));
-        QCOMPARE(tabs->currentIndex(), 3);
-        QVERIFY(sp_addr->value() >= 0xC800 && sp_addr->value() <= 0xD800);
-    }
-
-    // 6. Bitmap -> Text normalization on Memory Map Bar transitions, rising-edge Advanced drawer
+    // 5. Bitmap -> Text normalization on Memory Map Bar transitions, rising-edge Advanced drawer
     //    collapse persistence, and Crop/Inspect reset across Bitmap & snapshot switches.
     {
         QTemporaryDir bm_tmp;
@@ -3842,7 +2806,7 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
         const QString bitmap_vsf = bm_tmp.filePath(QStringLiteral("studio_bitmap_mc.vsf"));
         QVERIFY(WriteSyntheticViceSnapshot(bitmap_vsf, true, 0x00U));
 
-        ImportVICEDialog bm_dlg(nullptr, nullptr, QString(), ViceImportLaunchMode::kStandard, nullptr, bitmap_vsf);
+        ImportVICEDialog bm_dlg(nullptr, nullptr, QString(), bitmap_vsf);
         bm_dlg.resize(1280, 860);
         bm_dlg.show();
         QApplication::processEvents();
@@ -3948,9 +2912,9 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
         QVERIFY(!map_canvas->isCropModeEnabled());
     }
 
-    // 7. 20-iteration rapid open / switch / scan / destroy async teardown stress test (ASan/UBSan gate).
+    // 6. 20-iteration rapid open / switch / scan / destroy async teardown stress test (ASan/UBSan gate).
     for (int iter = 0; iter < 20; ++iter) {
-        ImportVICEDialog stress_dlg(nullptr, nullptr, QString(), ViceImportLaunchMode::kStandard, nullptr, rambo_path);
+        ImportVICEDialog stress_dlg(nullptr, nullptr, QString(), rambo_path);
         stress_dlg.setFilepath(race128_path);
         stress_dlg.setFilepath(mario_path);
         if (auto* const scan_btn = stress_dlg.findChild<QPushButton*>(QStringLiteral("scanMapsButton"))) {
@@ -3975,7 +2939,7 @@ void TestGuiWorkflows::testViceStudioPonytailAuditRegressions()
         const QString bitmap_vsf = bm_tmp.filePath(QStringLiteral("bitmap_cell_click.vsf"));
         QVERIFY(WriteSyntheticViceSnapshot(bitmap_vsf, true, 0x00U));
 
-        ImportVICEDialog bm_dlg(nullptr, nullptr, QString(), ViceImportLaunchMode::kStandard, nullptr, bitmap_vsf);
+        ImportVICEDialog bm_dlg(nullptr, nullptr, QString(), bitmap_vsf);
         bm_dlg.resize(1280, 860);
         bm_dlg.show();
         QApplication::processEvents();
@@ -4004,7 +2968,7 @@ void TestGuiWorkflows::testViceStudioPonytailAuditRegressions()
     }
 
     // 2. Finding #3 & #4 (standalone ViceMemoryMapBar):
-    //    - Preserving exact clicked pages on adjacent kMapData / kSpriteBank bands.
+    //    - Preserving exact clicked pages on adjacent kMapData bands.
     //    - Aligned CS (2 KiB, max $F800) and SR (1 KiB, max $FC00) pin dragging when
     //      allowUnaligned() == false, and 256-byte page dragging when allowUnaligned() == true.
     {
@@ -4012,9 +2976,6 @@ void TestGuiWorkflows::testViceStudioPonytailAuditRegressions()
         bar.resize(640, 36);
         std::array<vchar64::vice::MemoryRegionKind, 256> pages;
         pages.fill(vchar64::vice::MemoryRegionKind::kEmpty);
-        for (size_t p = 0x54U; p < 0x58U; ++p) {
-            pages[p] = vchar64::vice::MemoryRegionKind::kSpriteBank;
-        }
         for (size_t p = 0xE0U; p < 0xE4U; ++p) {
             pages[p] = vchar64::vice::MemoryRegionKind::kMapData;
         }
@@ -4026,17 +2987,8 @@ void TestGuiWorkflows::testViceStudioPonytailAuditRegressions()
         bar.show();
         QApplication::processEvents();
 
-        // Clicking $5600 inside contiguous $5400..$57FF kSpriteBank preserves exact page $5600.
-        QSignalSpy region_spy(&bar, &ViceMemoryMapBar::regionActivated);
-        QTest::mouseClick(&bar, Qt::LeftButton, Qt::NoModifier, bar.pointForAddress(0x5600U));
-        QCOMPARE(region_spy.count(), 1);
-        QCOMPARE(
-            region_spy.at(0).at(0).value<vchar64::vice::MemoryRegionKind>(),
-            vchar64::vice::MemoryRegionKind::kSpriteBank);
-        QCOMPARE(region_spy.at(0).at(1).value<uint16_t>(), uint16_t { 0x5600U });
-
         // Clicking $E200 inside contiguous $E000..$E3FF kMapData preserves exact page $E200.
-        region_spy.clear();
+        QSignalSpy region_spy(&bar, &ViceMemoryMapBar::regionActivated);
         QTest::mouseClick(&bar, Qt::LeftButton, Qt::NoModifier, bar.pointForAddress(0xE200U));
         QCOMPARE(region_spy.count(), 1);
         QCOMPARE(
@@ -4108,7 +3060,7 @@ void TestGuiWorkflows::testViceStudioPonytailAuditRegressions()
 
     // 3. Findings #3, #4, #6, #7, #8 end-to-end inside ImportVICEDialog on rambo.vsf.
     {
-        ImportVICEDialog vdlg(nullptr, nullptr, QString(), ViceImportLaunchMode::kStandard, nullptr, rambo_path);
+        ImportVICEDialog vdlg(nullptr, nullptr, QString(), rambo_path);
         vdlg.resize(1280, 860);
         vdlg.show();
         QApplication::processEvents();
@@ -4119,10 +3071,6 @@ void TestGuiWorkflows::testViceStudioPonytailAuditRegressions()
         auto* const allow_unaligned = vdlg.findChild<QCheckBox*>(QStringLiteral("allowUnalignedCheck"));
         auto* const toggle_sidebar_btn = vdlg.findChild<QPushButton*>(QStringLiteral("toggleSidebarButton"));
         auto* const cs_spin = vdlg.findChild<QSpinBox*>(QStringLiteral("charsetAddrSpin"));
-        auto* const sp_addr = vdlg.findChild<QSpinBox*>(QStringLiteral("spriteBankAddrSpin"));
-        auto* const sp_count = vdlg.findChild<QSpinBox*>(QStringLiteral("spriteCountSpin"));
-        auto* const sp_list = vdlg.findChild<QListWidget*>(QStringLiteral("spriteListWidget"));
-        auto* const sp_ram_radio = vdlg.findChild<QRadioButton*>(QStringLiteral("spriteSourceRamRadio"));
         auto* const map_addr = vdlg.findChild<QSpinBox*>(QStringLiteral("mapAddrSpin"));
         auto* const map_w = vdlg.findChild<QSpinBox*>(QStringLiteral("mapWidthSpin"));
         auto* const map_h = vdlg.findChild<QSpinBox*>(QStringLiteral("mapHeightSpin"));
@@ -4138,41 +3086,12 @@ void TestGuiWorkflows::testViceStudioPonytailAuditRegressions()
         auto* const tab2_canvas = vdlg.findChild<ViceViewportCanvas*>(QStringLiteral("tab2Preview"));
         auto* const cs_disc_list = vdlg.findChild<QListWidget*>(QStringLiteral("charsetDiscoveryListWidget"));
         QVERIFY(sidebar && bar && tabs && allow_unaligned && toggle_sidebar_btn && cs_spin
-            && sp_addr && sp_count && sp_list && sp_ram_radio && map_addr && map_w && map_h
+            && map_addr && map_w && map_h
             && scan_maps_btn && tiles_tab && tile_table_radio && tile_table_addr && tile_w_spin
             && tile_h_spin && tile_count_spin && tile_layout_combo && tab2_hover && tab2_canvas
             && cs_disc_list);
 
         QTRY_VERIFY_WITH_TIMEOUT(!sidebar->isScanning(), 5000);
-
-        // Finding #6: Tab 4 widget rows stay lazily empty while Tab 4 is hidden, even across
-        // source changes; tab title stays exact, and opening Tab 4 builds rows lazily.
-        QCOMPARE(tabs->currentIndex(), 0);
-        QCOMPARE(sp_list->count(), 0);
-        sp_ram_radio->setChecked(true);
-        QApplication::processEvents();
-        QCOMPARE(tabs->tabText(3), QStringLiteral("Hardware Sprites (16)"));
-        QCOMPARE(sp_list->count(), 0);
-
-        // Finding #6 (accept without ever opening Tab 4): sprites & footer stay 100% exact.
-        {
-            ImportVICEDialog headless_sp_dlg(
-                nullptr, nullptr, QString(), ViceImportLaunchMode::kStandard, nullptr, rambo_path);
-            auto* const h_tabs = headless_sp_dlg.findChild<QTabWidget*>(QStringLiteral("viceTabWidget"));
-            auto* const h_sp_list = headless_sp_dlg.findChild<QListWidget*>(QStringLiteral("spriteListWidget"));
-            auto* const h_sp_ram = headless_sp_dlg.findChild<QRadioButton*>(QStringLiteral("spriteSourceRamRadio"));
-            auto* const h_sp_check = headless_sp_dlg.findChild<QCheckBox*>(QStringLiteral("footerSpritesCheck"));
-            QVERIFY(h_tabs && h_sp_list && h_sp_ram && h_sp_check);
-            QCOMPARE(h_tabs->currentIndex(), 0);
-            h_sp_ram->setChecked(true);
-            h_sp_check->setChecked(true);
-            QApplication::processEvents();
-            QCOMPARE(h_sp_list->count(), 0);
-            headless_sp_dlg.accept();
-            std::unique_ptr<State> finalized = headless_sp_dlg.takeImportedState();
-            QVERIFY(finalized != nullptr);
-            QCOMPARE(finalized->spriteBank().sprites.size(), size_t { 16U });
-        }
 
         // Finding #6 (sidebar hidden deferral): hide sidebar, change charset, re-show sidebar -> thumbnails flush cleanly.
         toggle_sidebar_btn->click();
@@ -4195,13 +3114,6 @@ void TestGuiWorkflows::testViceStudioPonytailAuditRegressions()
         QApplication::processEvents();
         QVERIFY(!bar->allowUnaligned());
 
-        // Finding #3: Clicking $5600 SpriteBank band on Rambo applies discovered $5440 + 135 sprites.
-        QTest::mouseClick(bar, Qt::LeftButton, Qt::NoModifier, bar->pointForAddress(0x5600U));
-        QCOMPARE(tabs->currentIndex(), 3);
-        QCOMPARE(sp_addr->value(), 0x5440);
-        QCOMPARE(sp_count->value(), 135);
-        QCOMPARE(sp_list->count(), 135);
-
         // Finding #3: Clicking $E100 MapData band on Rambo applies discovered $E000 + 16x238 dimensions.
         QTest::mouseClick(bar, Qt::LeftButton, Qt::NoModifier, bar->pointForAddress(0xE100U));
         QCOMPARE(tabs->currentIndex(), 2);
@@ -4210,13 +3122,12 @@ void TestGuiWorkflows::testViceStudioPonytailAuditRegressions()
         QCOMPARE(map_h->value(), 238);
 
         // Finding #7: Clicking Scan Maps on Tab 3 in Standard mode (max_tile_index = 255)
-        // excludes Pass-A charsets ($D000/$7800) and Rambo's sprite bank ($5440..$7600).
+        // excludes Pass-A charsets ($D000/$7800).
         scan_maps_btn->click();
         QTRY_VERIFY_WITH_TIMEOUT(!sidebar->isScanning(), 5000);
         for (const vchar64::vice::MapDiscovery& disc : sidebar->mapDiscoveries()) {
             const uint32_t disc_start = static_cast<uint32_t>(disc.address);
             const uint32_t disc_end = disc_start + static_cast<uint32_t>(std::max(1, disc.byteLength));
-            QVERIFY(disc_end <= 0x5440U || disc_start >= 0x7600U);
             QVERIFY(disc_end <= 0xD000U || disc_start >= 0xD800U);
             QVERIFY(disc_end <= 0x7800U || disc_start >= 0x8000U);
         }
@@ -4327,16 +3238,13 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
 {
     const QString examples_dir = QStringLiteral(SOURCE_DIR "/examples");
 
-    // 1. Commando L1 Complete (Materials, Sprites, Entities, Trigger Zone, Flexi-Grid, Animations)
+    // 1. Commando L1 Complete (Materials, Entities, Trigger Zone, Flexi-Grid, Animations)
     {
         const QString p = examples_dir + QStringLiteral("/demo_commando_l1_complete.vchar64proj");
         QVERIFY2(QFileInfo::exists(p), qPrintable(p));
         State st;
         const auto res = StateImport::loadVChar64(st, p);
         QVERIFY2(res.isOk(), qPrintable(res.errorMessage()));
-        QVERIFY(st.hasSprites());
-        QCOMPARE(st.spriteBank().sprites.size(), size_t { 4U });
-        QCOMPARE(st.spriteBank().sprites[0].overlaySpriteIndex, int16_t { 1 });
         QVERIFY(st.hasEntityData());
         QCOMPARE(st.entityLayer().entities.size(), size_t { 4U });
         QCOMPARE(st.entityLayer().zones.size(), size_t { 1U });
@@ -4378,15 +3286,13 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QCOMPARE(st.keyMapConfig().preset, vchar64::KeyMapPreset::kAtari8BitInternal);
     }
 
-    // 5. VICE Snapshot Rip (Charset + Screen RAM + 4 Active Sprites + Overlay + Linked Entities)
+    // 5. VICE Snapshot Rip (Charset + Screen RAM + Entities)
     {
         const QString p = examples_dir + QStringLiteral("/demo_vice_snapshot_rip.vchar64proj");
         QVERIFY2(QFileInfo::exists(p), qPrintable(p));
         State st;
         const auto res = StateImport::loadVChar64(st, p);
         QVERIFY2(res.isOk(), qPrintable(res.errorMessage()));
-        QCOMPARE(st.spriteBank().sprites.size(), size_t { 4U });
-        QCOMPARE(st.spriteBank().sprites[0].overlaySpriteIndex, int16_t { 1 });
         QCOMPARE(st.entityLayer().entities.size(), size_t { 3U });
     }
 }
@@ -4435,12 +3341,8 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
         }
     }
 
-    // Attach our hand-crafted C64 hardware sprites & entity archetypes right in the visible archway!
-    st->setSpriteBankDirect(BuildDemoSpriteBank());
-    std::vector<vchar64::EntityType> etypes = vchar64::MakeDefaultEntityTypes();
-    etypes[0].spriteIndex = 0; // Player -> Hero Fill + Hero Outline
-    etypes[1].spriteIndex = 2; // Enemy -> Enemy Guard
-    etypes[2].spriteIndex = 3; // Item -> Power Star
+    // Attach entity archetypes right in the visible archway!
+    const std::vector<vchar64::EntityType> etypes = vchar64::MakeDefaultEntityTypes();
 
     vchar64::MapEntityLayer elayer;
     // Commando Level 1 centers vertically around rows 92..112 (archway & palm trees).
@@ -4559,15 +3461,7 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
     SaveScreenshotIfRequested(win, QStringLiteral("screenshot_crt_preview.png"));
     map_widget->enableCrtPreview(false);
 
-    // Shot 6: Hardware Sprite Editor Dialog
-    {
-        SpriteEditorDialog sdlg(open_commando, win);
-        sdlg.show();
-        QApplication::processEvents();
-        SaveScreenshotIfRequested(&sdlg, QStringLiteral("screenshot_sprite_editor.png"));
-    }
-
-    // Shot 7: Entity Editor Dialog (with live Preview Sprite dropdown!)
+    // Shot 7: Entity Editor Dialog
     {
         EntityEditorDialog edlg(open_commando, win);
         edlg.show();
@@ -4624,35 +3518,15 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
         ImportVICEDialog vdlg(
             win,
             open_commando,
-            QStringLiteral("demo_commando_l1_complete.vchar64proj"),
-            ViceImportLaunchMode::kStandard);
+            QStringLiteral("demo_commando_l1_complete.vchar64proj"));
         vdlg.resize(1280, 860);
         vdlg.setFilepath(vsf_path);
-        QCheckBox* const ent_cb = vdlg.findChild<QCheckBox*>(QStringLiteral("footerEntitiesCheck"));
         auto* const v_sidebar = vdlg.findChild<ViceDiscoverySidebar*>(QStringLiteral("viceDiscoverySidebar"));
-        QVERIFY(ent_cb != nullptr);
         QVERIFY(v_sidebar != nullptr);
-        ent_cb->setChecked(true);
         vdlg.show();
         QTRY_VERIFY_WITH_TIMEOUT(!v_sidebar->isScanning(), 5000);
         QApplication::processEvents();
         SaveScreenshotIfRequested(&vdlg, QStringLiteral("screenshot_vice_ripper.png"));
-
-        // Shot 11b: Tab 4 (Hardware Sprites) switched to Incremental Project Merge (Sprites Append + Entities).
-        QTabWidget* const vice_tabs = vdlg.findChild<QTabWidget*>(QStringLiteral("viceTabWidget"));
-        QRadioButton* const current_radio = vdlg.findChild<QRadioButton*>(QStringLiteral("targetCurrentProjectRadio"));
-        QCheckBox* const cs_cb = vdlg.findChild<QCheckBox*>(QStringLiteral("footerCharsetCheck"));
-        QCheckBox* const map_cb = vdlg.findChild<QCheckBox*>(QStringLiteral("footerMapCheck"));
-        QCheckBox* const vic_cb = vdlg.findChild<QCheckBox*>(QStringLiteral("footerVicColorsCheck"));
-        QVERIFY(vice_tabs && current_radio && cs_cb && map_cb && vic_cb);
-        vice_tabs->setCurrentIndex(3);
-        current_radio->setChecked(true);
-        cs_cb->setChecked(false);
-        map_cb->setChecked(false);
-        vic_cb->setChecked(false);
-        ent_cb->setChecked(true);
-        QApplication::processEvents();
-        SaveScreenshotIfRequested(&vdlg, QStringLiteral("screenshot_vice_ripper_sprites.png"));
 
         // Shot 11c: Tab 3 (Map) on real tests/rambo.vsf using examples/rambo_gameplay.vchar64vice.json
         // at 1280x860 with populated Smart Discovery sidebar, 64 KiB Memory Map Bar, $1745 gameplay palette,
@@ -4666,8 +3540,6 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
                 win,
                 open_commando,
                 QStringLiteral("demo_commando_l1_complete.vchar64proj"),
-                ViceImportLaunchMode::kStandard,
-                nullptr,
                 rambo_vsf_path);
             rambo_dlg.resize(1280, 860);
             rambo_dlg.show();
@@ -4708,8 +3580,6 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
         rip_cfg.colorRamAddress = -1;
         rip_cfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_HIRES);
         rip_cfg.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_CHAR);
-        rip_cfg.spriteMode = vchar64::vice::ViceSpriteRipMode::kActiveVicSprites;
-        rip_cfg.placeActiveSpritesAsEntities = true;
         State ripped_state;
         QVERIFY(vchar64::vice::RipFromViceSnapshot(ripped_state, ram.data(), cram.data(), vregs.data(), rip_cfg).isOk());
         SaveDemoExampleIfRequested(ripped_state, QStringLiteral("demo_vice_snapshot_rip.vchar64proj"));

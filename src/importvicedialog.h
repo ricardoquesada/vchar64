@@ -21,11 +21,10 @@ limitations under the License.
  * Thin Studio shell coordinating headless `vchar64::vice::ViceRipSession`,
  * a private 1-thread cancelable `QThreadPool` for asynchronous Pass-A/Pass-B
  * static RAM analysis (`ViceMemoryAnalyzer`), interactive 64 KiB
- * `ViceMemoryMapBar`, collapsible `ViceDiscoverySidebar`, four single-
+ * `ViceMemoryMapBar`, collapsible `ViceDiscoverySidebar`, three single-
  * responsibility workspace tabs (`ViceCharsetTab`, `ViceTilesTab`,
- * `ViceMapTab`, `ViceSpritesTab`), C128 RAM bank switching, versioned
- * `.vchar64vice.json` recipe export/import, and the persistent Destination &
- * Asset Checklist footer.
+ * `ViceMapTab`), C128 RAM bank switching, versioned `.vchar64vice.json`
+ * recipe export/import, and the persistent Destination & Asset Checklist footer.
  */
 
 #pragma once
@@ -43,7 +42,6 @@ limitations under the License.
 #include <QThreadPool>
 #include <QTimer>
 
-#include "core/spritebank.h"
 #include "state.h"
 #include "vice/vicememoryanalyzer.h"
 #include "vice/vicemerge.h"
@@ -65,18 +63,11 @@ class QWidget;
 class ViceCharsetTab;
 class ViceDiscoverySidebar;
 class ViceMapTab;
-class ViceSpritesTab;
-
-/** @brief Entry-point launch configuration for `ImportVICEDialog`. */
-enum class ViceImportLaunchMode : uint8_t {
-    kStandard = 0, /**< MainWindow / Drag & Drop: New Project (default) or Current Project. */
-    kSpritesOnly = 1, /**< SpriteEditorDialog: opens Tab 4, locked to Sprites-only merge. */
-};
 
 /** @brief Selected destination when `ImportVICEDialog` is accepted. */
 enum class ViceImportTarget : uint8_t {
     kNewProject = 0, /**< Adopt `takeImportedState()` into a new untitled document tab. */
-    kCurrentProject = 1, /**< Merge `takeMergePayload()` into the active document or Sprite Editor. */
+    kCurrentProject = 1, /**< Merge `takeMergePayload()` into the active document. */
 };
 
 /**
@@ -95,10 +86,6 @@ public:
      * @param activeState Optional active document enabling "Import into Current Project"
      *        and live `CheckViceMergeCompatibility()` diagnostics.
      * @param activeDocumentTitle Display title of `activeState` shown in target/plan labels.
-     * @param launchMode `kStandard` (all 4 tabs, New Project default) or `kSpritesOnly`
-     *        (Tab 4 only, locked to Sprite Bank merge for `SpriteEditorDialog`).
-     * @param overrideSpriteBank Optional unsaved live sprite bank used for capacity/offset
-     *        previews instead of `activeState->spriteBank()`.
      * @param preselectedPath Explicit `.vsf` path loaded immediately; when empty, auto-loads
      *        `Preferences::getLastViceSnapshotPath()` if that file still exists on disk.
      */
@@ -106,8 +93,6 @@ public:
         QWidget* parent = nullptr,
         const State* activeState = nullptr,
         const QString& activeDocumentTitle = QString(),
-        ViceImportLaunchMode launchMode = ViceImportLaunchMode::kStandard,
-        const vchar64::SpriteBank* overrideSpriteBank = nullptr,
         const QString& preselectedPath = QString());
     /**
      * @brief Stops coalesced drag timers, cancels queued/in-flight background
@@ -188,14 +173,11 @@ private:
     void flushDeferredSidebarThumbnails();
     void applyConfigChange(const vchar64::vice::ViceRipConfig& cfg, bool fromDrag = false);
     void syncAllUiFromSession(uint32_t executedStages);
-    void syncPreviewEntities();
-    void refreshTab1SpriteOverlay();
     void refreshTelemetryBar();
     void refreshMemoryMapBarPins();
     void refreshRamBankCombo();
     void refreshPresetCombo();
     void refreshMapDuplicateHalfBanner();
-    void syncSharedSpriteColorsDefault();
     void updateFooterSummaryAndButtons();
 
     void cancelAllAnalysis();
@@ -206,7 +188,6 @@ private:
     void onPassAAnalysisFinished(vchar64::vice::ViceAnalysisResult analysis);
     void onPassBMapScanFinished(vchar64::vice::ViceMapScanResult scanResult);
 
-    [[nodiscard]] const vchar64::SpriteBank* effectiveTargetSpriteBank() const noexcept;
     [[nodiscard]] ViceMemoryMapBar::PinKind activePinForCurrentTab() const noexcept;
     [[nodiscard]] vchar64::vice::ViceRipRecipe captureCurrentRecipe() const;
     void applyRecipe(const vchar64::vice::ViceRipRecipe& recipe, bool recordUndo);
@@ -224,9 +205,7 @@ private:
     void onColorSwatchClicked(int swatchSlot);
     void onResetColorsClicked();
     void onResetToVicClicked();
-    void onEntitiesCheckToggled(bool checked);
     void onTargetRadioChanged();
-    void onSpriteMergeModeChanged();
     void onLoadRipPreset();
     void onSaveRipPreset();
     void onDeleteRipPreset();
@@ -238,7 +217,6 @@ private:
     void onPaletteClusterActivated(const vchar64::vice::VicRegisterCluster& cluster);
     void onMapDiscoveryActivated(const vchar64::vice::MapDiscovery& discovery);
     void onMapDuplicateHalfCropActivated(const vchar64::vice::MapDiscovery& discovery, const QRect& crop);
-    void onSpriteBankDiscoveryActivated(const vchar64::vice::SpriteBankDiscovery& discovery);
     void onUndoAutoApplyRequested();
 
     void onMemoryMapRegionActivated(vchar64::vice::MemoryRegionKind kind, uint16_t address);
@@ -248,8 +226,6 @@ private:
 
     const State* _activeState = nullptr;
     QString _activeDocumentTitle;
-    ViceImportLaunchMode _launchMode = ViceImportLaunchMode::kStandard;
-    std::optional<vchar64::SpriteBank> _overrideSpriteBank;
 
     vchar64::vice::ViceRipSession _session;
     QThreadPool _analysisPool;
@@ -264,7 +240,6 @@ private:
     bool _pendingUiRefresh = false;
     bool _dragInProgress = false;
     bool _sidebarThumbnailsDirty = false;
-    bool _userToggledSharedSpriteColors = false;
     bool _sidebarPrefVisible = true;
     bool _userToggledSidebarInSession = false;
     ViceMemoryMapBar::PinKind _focusedTab1Pin = ViceMemoryMapBar::PinKind::kCharset;
@@ -302,14 +277,13 @@ private:
     QLabel* _telemetryLine2 = nullptr;
     ViceMemoryMapBar* _memoryMapBar = nullptr;
 
-    // 2-Column Studio Splitter (Discovery Sidebar + 4 Workspace Tabs).
+    // 2-Column Studio Splitter (Discovery Sidebar + 3 Workspace Tabs).
     QSplitter* _studioSplitter = nullptr;
     ViceDiscoverySidebar* _discoverySidebar = nullptr;
     QTabWidget* _tabWidget = nullptr;
     ViceCharsetTab* _charsetTab = nullptr;
     ViceTilesTab* _tilesTab = nullptr;
     ViceMapTab* _mapTab = nullptr;
-    ViceSpritesTab* _spritesTab = nullptr;
 
     // Footer: Destination & Asset Checklist.
     QWidget* _targetRowWidget = nullptr;
@@ -323,12 +297,6 @@ private:
     QRadioButton* _mapAddTabRadio = nullptr;
     QRadioButton* _mapReplaceActiveRadio = nullptr;
     QCheckBox* _footerVicColorsCheck = nullptr;
-    QCheckBox* _footerSpritesCheck = nullptr;
-    QWidget* _spriteMergeModeWidget = nullptr;
-    QRadioButton* _spriteAppendRadio = nullptr;
-    QRadioButton* _spriteReplaceRadio = nullptr;
-    QCheckBox* _footerEntitiesCheck = nullptr;
-    QCheckBox* _updateSharedSpriteColorsCheck = nullptr;
     QLabel* _incompatibilityLabel = nullptr;
     QLabel* _actionPlanLabel = nullptr;
     QPushButton* _cancelBtn = nullptr;

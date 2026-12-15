@@ -190,7 +190,6 @@ void ViceCharsetTab::syncFromSession(
     _screenSlider->setEnabled(valid_snapshot);
     _displayGridCheck->setEnabled(valid_snapshot);
     _displayCrtCheck->setEnabled(valid_snapshot);
-    _showSpritesOverlayCheck->setEnabled(valid_snapshot);
     _charModeCombo->setEnabled(valid_snapshot && !is_bitmap);
     _fgModeCombo->setEnabled(valid_snapshot && !is_bitmap);
     _customColorRamCheck->setEnabled(valid_snapshot);
@@ -230,7 +229,6 @@ void ViceCharsetTab::syncFromSession(
     }
 
     _screenPreview->setCustomMapActive(is_custom_map);
-    _screenPreview->setSpriteOverlayEnabled(_showSpritesOverlayCheck->isChecked());
 
     if (_charsetPreview->sourceState() != preview_state) {
         _charsetPreview->setSource(preview_state, &session.tileAtlasCache());
@@ -245,38 +243,6 @@ void ViceCharsetTab::syncFromSession(
     } else {
         _screenPreview->refreshContent();
     }
-}
-
-void ViceCharsetTab::setActiveVicOverlaySprites(
-    const vchar64::SpriteBank& sprites,
-    const std::vector<vchar64::vice::ViceSpriteMeta>& sprite_meta)
-{
-    if (_screenPreview != nullptr) {
-        _screenPreview->setActiveVicSprites(sprites, sprite_meta);
-    }
-}
-
-void ViceCharsetTab::clearActiveVicOverlaySprites()
-{
-    if (_screenPreview != nullptr) {
-        _screenPreview->clearActiveVicSprites();
-    }
-}
-
-void ViceCharsetTab::setShowSpritesOverlay(bool enabled)
-{
-    if (_showSpritesOverlayCheck != nullptr) {
-        const QSignalBlocker blocker(_showSpritesOverlayCheck);
-        _showSpritesOverlayCheck->setChecked(enabled);
-    }
-    if (_screenPreview != nullptr) {
-        _screenPreview->setSpriteOverlayEnabled(enabled);
-    }
-}
-
-bool ViceCharsetTab::isShowSpritesOverlayChecked() const noexcept
-{
-    return (_showSpritesOverlayCheck != nullptr) && _showSpritesOverlayCheck->isChecked();
 }
 
 void ViceCharsetTab::setGridVisible(bool visible)
@@ -330,7 +296,6 @@ void ViceCharsetTab::clearPreviews()
         _charsetPreview->setSource(nullptr, nullptr);
     }
     if (_screenPreview != nullptr) {
-        _screenPreview->clearActiveVicSprites();
         _screenPreview->setSource(nullptr, nullptr);
     }
     if (_bitmapCharsetHintLabel != nullptr) {
@@ -679,13 +644,8 @@ void ViceCharsetTab::buildUi()
     _displayCrtCheck = new QCheckBox(tr("CRT"), this);
     _displayCrtCheck->setObjectName(QStringLiteral("displayCrtCheck"));
     _displayCrtCheck->setToolTip(tr("Preview PAL chroma bleed and CRT scanlines"));
-    _showSpritesOverlayCheck = new QCheckBox(tr("Show Sprites"), this);
-    _showSpritesOverlayCheck->setObjectName(QStringLiteral("showSpritesOverlayCheck"));
-    _showSpritesOverlayCheck->setToolTip(
-        tr("Composite active VIC-II hardware sprites ($D015) at their screen positions over the preview"));
     bank_row->addWidget(_displayGridCheck);
     bank_row->addWidget(_displayCrtCheck);
-    bank_row->addWidget(_showSpritesOverlayCheck);
     bank_row->addStretch(1);
     main_layout->addLayout(bank_row);
 
@@ -855,10 +815,6 @@ void ViceCharsetTab::connectSignals()
 
     connect(_displayGridCheck, &QCheckBox::toggled, this, &ViceCharsetTab::gridToggled);
     connect(_displayCrtCheck, &QCheckBox::toggled, this, &ViceCharsetTab::crtPreviewToggled);
-    connect(_showSpritesOverlayCheck, &QCheckBox::toggled, this, [this](bool checked) {
-        _screenPreview->setSpriteOverlayEnabled(checked);
-        emit showSpritesOverlayToggled(checked);
-    });
 
     connect(_charModeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &ViceCharsetTab::charModeChanged);
     connect(_fgModeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &ViceCharsetTab::fgModeChanged);

@@ -68,9 +68,7 @@ limitations under the License.
 #include <QVBoxLayout>
 #include <QWidget>
 
-#include "core/entitylayer.h"
 #include "core/result.h"
-#include "core/spritebank.h"
 #include "preferences.h"
 #include "selectcolordialog.h"
 #include "state.h"
@@ -82,7 +80,6 @@ limitations under the License.
 #include "vice_ui/vicediscoverysidebar.h"
 #include "vice_ui/vicemaptab.h"
 #include "vice_ui/vicememorymapbar.h"
-#include "vice_ui/vicespritestab.h"
 #include "vice_ui/vicetilestab.h"
 #include "vice_ui/viceuicommon.h"
 
@@ -94,11 +91,8 @@ using vchar64::vice::ui::FormatHex4;
 
 constexpr int kDefaultStudioWidthPx = 1280;
 constexpr int kDefaultStudioHeightPx = 860;
-constexpr int kDefaultSpritesOnlyWidthPx = 900;
-constexpr int kDefaultSpritesOnlyHeightPx = 680;
 constexpr int kSidebarDefaultWidthPx = 276;
 constexpr int kSidebarAutoOpenThresholdPx = 1000;
-constexpr int kSpritesOnlySidebarThresholdPx = 760;
 constexpr int kDragCoalesceIntervalMs = 16;
 
 constexpr int kMaxCharsetOffset = 0xF800; // 65536 - 2048
@@ -108,14 +102,11 @@ constexpr int kMaxUiMapDim = 512;
 constexpr int kTabCharsetScreen = 0;
 constexpr int kTabTilesBitmap = 1;
 constexpr int kTabMap = 2;
-constexpr int kTabSprites = 3;
 
-// Unified palette swatch slot indices across Tab 1 (0..4) and Tab 4 (5..6).
+// Palette swatch slot indices on Tab 1 (0..4).
 constexpr int kSwatchSlotBg = 0;
 constexpr int kSwatchSlotBg3 = 3;
 constexpr int kSwatchSlotFg = 4;
-constexpr int kSwatchSlotSpriteMc0 = 5;
-constexpr int kSwatchSlotSpriteMc1 = 6;
 
 // Returns a localized human-readable label for a decoded State::CharacterMode byte.
 [[nodiscard]] QString VideoModeDisplayName(uint8_t mode)
@@ -159,8 +150,7 @@ void ExitBitmapModeToText(vchar64::vice::ViceRipConfig& cfg) noexcept
     cfg.pictureRipMode = false;
 }
 
-// Builds the Studio's default ViceRipConfig for `snapshot` on `ram_bank`,
-// preserving Active VIC sprite mode and SEUCK/active-sprite-pointer RAM Bank seeding.
+// Builds the Studio's default ViceRipConfig for `snapshot` on `ram_bank`.
 [[nodiscard]] vchar64::vice::ViceRipConfig BuildStudioDefaultConfig(
     const vchar64::vice::ViceSnapshot& snapshot,
     int ram_bank) noexcept
@@ -171,67 +161,7 @@ void ExitBitmapModeToText(vchar64::vice::ViceRipConfig& cfg) noexcept
     cfg.tileTableAddress = 0x3000U;
     cfg.tileSize = QSize(2, 2);
     cfg.tileCount = 64;
-    cfg.spriteMode = vchar64::vice::ViceSpriteRipMode::kActiveVicSprites;
-    cfg.placeActiveSpritesAsEntities = true;
-    cfg.autoPairSpriteOverlays = true;
-
-    // Seed RAM Bank address from the first active VIC sprite pointer (or bank + $2000),
-    // deriving the VIC bank from Screen RAM so SEUCK snapshots seed $E000 accurately.
-    const uint8_t* const ram_64k = snapshot.ramBankData(cfg.ramBank);
-    const uint8_t sprite_enable_mask = snapshot.rawVicRegisters()[0x15U];
-    const uint32_t vic_bank_base = static_cast<uint32_t>(cfg.screenRamAddress) & 0xC000U;
-    uint32_t default_sprite_bank_addr = (vic_bank_base + 0x2000U) & 0xFFFFU;
-    if (sprite_enable_mask != 0U && ram_64k != nullptr) {
-        for (int hw = 0; hw < 8; ++hw) {
-            const uint8_t hw_bit = static_cast<uint8_t>(1U << static_cast<unsigned int>(hw));
-            if ((sprite_enable_mask & hw_bit) != 0U) {
-                const uint32_t ptr_offset = (static_cast<uint32_t>(cfg.screenRamAddress)
-                                                + 0x03F8U + static_cast<uint32_t>(hw))
-                    & 0xFFFFU;
-                const uint8_t ptr = ram_64k[ptr_offset];
-                default_sprite_bank_addr = (vic_bank_base + static_cast<uint32_t>(ptr) * 64U) & 0xFFFFU;
-                break;
-            }
-        }
-    }
-    cfg.spriteBankAddress = static_cast<uint16_t>(default_sprite_bank_addr);
     return cfg;
-}
-
-// Counts selected sprites and linked entities from `session` using FilterSelectedSprites.
-struct FilteredSpriteCounts {
-    size_t selected_sprites = 0U;
-    size_t linked_entities = 0U;
-};
-
-[[nodiscard]] FilteredSpriteCounts CountFilteredSpritesAndEntities(
-    const vchar64::vice::ViceRipSession& session)
-{
-    FilteredSpriteCounts counts;
-    const vchar64::SpriteBank& source_sprites = session.rippedSprites();
-    if (source_sprites.sprites.empty()) {
-        return counts;
-    }
-
-    const std::vector<bool>& session_mask = session.spriteSelectionMask();
-    std::vector<bool> mask(source_sprites.sprites.size(), true);
-    if (!session_mask.empty()) {
-        mask = session_mask;
-    }
-
-    vchar64::MapEntityLayer filtered_layer;
-    const vchar64::SpriteBank filtered = vchar64::FilterSelectedSprites(
-        source_sprites,
-        mask,
-        &session.rippedSpriteMeta(),
-        &session.rippedEntityTypes(),
-        &session.rippedEntityLayer(),
-        nullptr,
-        nullptr,
-        &filtered_layer);
-    counts.selected_sprites = filtered.sprites.size();
-    counts.linked_entities = filtered_layer.entities.size();
-    return counts;
 }
 
 // Resolves a clicked 256-byte page address to the highest-ranked MapDiscovery
@@ -264,63 +194,27 @@ struct FilteredSpriteCounts {
     return page_match;
 }
 
-// Resolves a clicked page or 64-byte-aligned address to the highest-ranked
-// SpriteBankDiscovery covering it by [start, end) containment first, falling
-// back to 256-byte page overlap when `address` is page-aligned.
-[[nodiscard]] const vchar64::vice::SpriteBankDiscovery* FindMatchingSpriteBankDiscovery(
-    const std::vector<vchar64::vice::SpriteBankDiscovery>& banks,
-    uint16_t address) noexcept
-{
-    const uint32_t addr = static_cast<uint32_t>(address);
-    const bool allow_page_overlap = ((addr & 0xFFU) == 0U);
-    const uint32_t page_end = std::min<uint32_t>(65536U, addr + 256U);
-    const vchar64::vice::SpriteBankDiscovery* page_match = nullptr;
-
-    for (const vchar64::vice::SpriteBankDiscovery& bank : banks) {
-        const uint32_t start = static_cast<uint32_t>(bank.startAddress);
-        const uint32_t end = std::max(start + 64U, bank.endAddress);
-        if (addr >= start && addr < end) {
-            return &bank;
-        }
-        if (allow_page_overlap && page_match == nullptr && start < page_end && end > addr) {
-            page_match = &bank;
-        }
-    }
-    return page_match;
-}
-
 } // namespace
 
 ImportVICEDialog::ImportVICEDialog(
     QWidget* parent,
     const State* active_state,
     const QString& active_document_title,
-    ViceImportLaunchMode launch_mode,
-    const vchar64::SpriteBank* override_sprite_bank,
     const QString& preselected_path)
     : QDialog(parent)
     , _activeState(active_state)
     , _activeDocumentTitle(active_document_title)
-    , _launchMode(launch_mode)
     , _sidebarPrefVisible(Preferences::getInstance().getViceSidebarVisible())
 {
-    if (override_sprite_bank != nullptr) {
-        _overrideSpriteBank = *override_sprite_bank;
-    }
-
     _analysisPool.setMaxThreadCount(1);
     _dragCoalesceTimer.setSingleShot(true);
     _dragCoalesceTimer.setInterval(kDragCoalesceIntervalMs);
 
-    setWindowTitle(
-        (_launchMode == ViceImportLaunchMode::kSpritesOnly)
-            ? tr("Import Hardware Sprites from VICE Snapshot")
-            : tr("Import VICE Snapshot (.vsf)"));
+    setWindowTitle(tr("Import VICE Snapshot (.vsf)"));
 
     buildUi();
     connectSignals();
     refreshPresetCombo();
-    syncSharedSpriteColorsDefault();
     syncAllUiFromSession(0U);
     applyInitialGeometry();
     applyResponsiveSidebarState();
@@ -389,9 +283,6 @@ const State* ImportVICEDialog::previewState() const
 
 ViceImportTarget ImportVICEDialog::selectedTarget() const noexcept
 {
-    if (_launchMode == ViceImportLaunchMode::kSpritesOnly) {
-        return ViceImportTarget::kCurrentProject;
-    }
     if (_targetCurrentProjectRadio != nullptr
         && _targetCurrentProjectRadio->isEnabled()
         && _targetCurrentProjectRadio->isChecked()) {
@@ -482,9 +373,7 @@ void ImportVICEDialog::accept()
 
 void ImportVICEDialog::done(int result_code)
 {
-    if (_launchMode == ViceImportLaunchMode::kStandard) {
-        Preferences::getInstance().setViceDialogGeometry(saveGeometry());
-    }
+    Preferences::getInstance().setViceDialogGeometry(saveGeometry());
     QDialog::done(result_code);
 }
 
@@ -543,7 +432,7 @@ void ImportVICEDialog::buildUi()
     telemetry_layout->setSpacing(3);
 
     _telemetryLine1 = new QLabel(
-        tr("No VICE snapshot loaded. Browse for a .vsf file to inspect RAM, tiles, bitmaps, and sprites."),
+        tr("No VICE snapshot loaded. Browse for a .vsf file to inspect RAM, tiles, and bitmaps."),
         telemetry_frame);
     _telemetryLine1->setObjectName(QStringLiteral("telemetryLine1"));
     _telemetryLine1->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -552,7 +441,7 @@ void ImportVICEDialog::buildUi()
 
     auto* const telemetry_row2 = new QHBoxLayout();
     telemetry_row2->setSpacing(5);
-    _telemetryLine2 = new QLabel(tr("Active Sprites: 0 ($D015=$00)"), telemetry_frame);
+    _telemetryLine2 = new QLabel(tr("BG: $00  MC1: $00  MC2: $00  BG3: $00"), telemetry_frame);
     _telemetryLine2->setObjectName(QStringLiteral("telemetryLine2"));
     _telemetryLine2->setTextInteractionFlags(Qt::TextSelectableByMouse);
     _telemetryLine2->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
@@ -597,17 +486,15 @@ void ImportVICEDialog::buildUi()
     // 3. Interactive 64 KiB Visual Memory Map Bar ($0000-$FFFF).
     _memoryMapBar = new ViceMemoryMapBar(this);
     _memoryMapBar->setObjectName(QStringLiteral("viceMemoryMapBar"));
-    _memoryMapBar->setSpritesOnlyMode(_launchMode == ViceImportLaunchMode::kSpritesOnly);
     root_layout->addWidget(_memoryMapBar);
 
-    // 4. 2-Column Studio Splitter (Smart Discovery Sidebar + 4 Workspace Tabs).
+    // 4. 2-Column Studio Splitter (Smart Discovery Sidebar + 3 Workspace Tabs).
     _studioSplitter = new QSplitter(Qt::Horizontal, this);
     _studioSplitter->setObjectName(QStringLiteral("studioSplitter"));
     _studioSplitter->setChildrenCollapsible(false);
 
     _discoverySidebar = new ViceDiscoverySidebar(_studioSplitter);
     _discoverySidebar->setObjectName(QStringLiteral("viceDiscoverySidebar"));
-    _discoverySidebar->setSpritesOnlyMode(_launchMode == ViceImportLaunchMode::kSpritesOnly);
 
     _tabWidget = new QTabWidget(_studioSplitter);
     _tabWidget->setObjectName(QStringLiteral("viceTabWidget"));
@@ -618,22 +505,11 @@ void ImportVICEDialog::buildUi()
     _tilesTab->setObjectName(QStringLiteral("viceTilesTab"));
     _mapTab = new ViceMapTab(_tabWidget);
     _mapTab->setObjectName(QStringLiteral("viceMapTab"));
-    _spritesTab = new ViceSpritesTab(_launchMode == ViceImportLaunchMode::kSpritesOnly, _tabWidget);
-    _spritesTab->setObjectName(QStringLiteral("viceSpritesTab"));
 
     _tabWidget->addTab(_charsetTab, tr("Charset && Screen"));
     _tabWidget->addTab(_tilesTab, tr("Tiles && Bitmap"));
     _tabWidget->addTab(_mapTab, tr("Map"));
-    _tabWidget->addTab(_spritesTab, tr("Hardware Sprites (0)"));
-
-    if (_launchMode == ViceImportLaunchMode::kSpritesOnly) {
-        _tabWidget->setTabVisible(kTabCharsetScreen, false);
-        _tabWidget->setTabVisible(kTabTilesBitmap, false);
-        _tabWidget->setTabVisible(kTabMap, false);
-        _tabWidget->setCurrentIndex(kTabSprites);
-    } else {
-        _tabWidget->setCurrentIndex(kTabCharsetScreen);
-    }
+    _tabWidget->setCurrentIndex(kTabCharsetScreen);
 
     _studioSplitter->addWidget(_discoverySidebar);
     _studioSplitter->addWidget(_tabWidget);
@@ -675,13 +551,7 @@ QWidget* ImportVICEDialog::buildDestinationFooter()
 
     target_group->addButton(_targetNewProjectRadio, 0);
     target_group->addButton(_targetCurrentProjectRadio, 1);
-
-    if (_launchMode == ViceImportLaunchMode::kSpritesOnly) {
-        _targetCurrentProjectRadio->setChecked(true);
-        _targetRowWidget->setVisible(false);
-    } else {
-        _targetNewProjectRadio->setChecked(true);
-    }
+    _targetNewProjectRadio->setChecked(true);
 
     target_row->addWidget(_targetNewProjectRadio);
     target_row->addWidget(_targetCurrentProjectRadio);
@@ -696,7 +566,7 @@ QWidget* ImportVICEDialog::buildDestinationFooter()
 
     _footerCharsetCheck = new QCheckBox(tr("Charset (256 chars)"), footer_box);
     _footerCharsetCheck->setObjectName(QStringLiteral("footerCharsetCheck"));
-    _footerCharsetCheck->setChecked(_launchMode == ViceImportLaunchMode::kStandard);
+    _footerCharsetCheck->setChecked(true);
 
     _footerTilesetCheck = new QCheckBox(tr("Tileset"), footer_box);
     _footerTilesetCheck->setObjectName(QStringLiteral("footerTilesetCheck"));
@@ -708,7 +578,7 @@ QWidget* ImportVICEDialog::buildDestinationFooter()
 
     _footerMapCheck = new QCheckBox(tr("Map (40x25)"), footer_box);
     _footerMapCheck->setObjectName(QStringLiteral("footerMapCheck"));
-    _footerMapCheck->setChecked(_launchMode == ViceImportLaunchMode::kStandard);
+    _footerMapCheck->setChecked(true);
 
     _mapMergeModeWidget = new QWidget(footer_box);
     auto* const map_mode_layout = new QHBoxLayout(_mapMergeModeWidget);
@@ -727,33 +597,7 @@ QWidget* ImportVICEDialog::buildDestinationFooter()
 
     _footerVicColorsCheck = new QCheckBox(tr("VIC Colors ($D021-$D024)"), footer_box);
     _footerVicColorsCheck->setObjectName(QStringLiteral("footerVicColorsCheck"));
-    _footerVicColorsCheck->setChecked(_launchMode == ViceImportLaunchMode::kStandard);
-
-    _footerSpritesCheck = new QCheckBox(tr("Sprites (0 selected)"), footer_box);
-    _footerSpritesCheck->setObjectName(QStringLiteral("footerSpritesCheck"));
-    _footerSpritesCheck->setChecked(_launchMode == ViceImportLaunchMode::kSpritesOnly);
-
-    _spriteMergeModeWidget = new QWidget(footer_box);
-    auto* const sprite_mode_layout = new QHBoxLayout(_spriteMergeModeWidget);
-    sprite_mode_layout->setContentsMargins(0, 0, 0, 0);
-    sprite_mode_layout->setSpacing(8);
-    auto* const sprite_mode_group = new QButtonGroup(_spriteMergeModeWidget);
-    _spriteAppendRadio = new QRadioButton(tr("Append"), _spriteMergeModeWidget);
-    _spriteAppendRadio->setObjectName(QStringLiteral("spriteAppendRadio"));
-    _spriteReplaceRadio = new QRadioButton(tr("Replace"), _spriteMergeModeWidget);
-    _spriteReplaceRadio->setObjectName(QStringLiteral("spriteReplaceRadio"));
-    _spriteAppendRadio->setChecked(true);
-    sprite_mode_group->addButton(_spriteAppendRadio, 0);
-    sprite_mode_group->addButton(_spriteReplaceRadio, 1);
-    sprite_mode_layout->addWidget(_spriteAppendRadio);
-    sprite_mode_layout->addWidget(_spriteReplaceRadio);
-
-    _footerEntitiesCheck = new QCheckBox(tr("Entities (0 linked)"), footer_box);
-    _footerEntitiesCheck->setObjectName(QStringLiteral("footerEntitiesCheck"));
-    _footerEntitiesCheck->setChecked(false);
-
-    _updateSharedSpriteColorsCheck = new QCheckBox(tr("Update shared $D025/$D026"), footer_box);
-    _updateSharedSpriteColorsCheck->setObjectName(QStringLiteral("updateSharedSpriteColorsCheck"));
+    _footerVicColorsCheck->setChecked(true);
 
     grid->addWidget(_footerCharsetCheck, 0, 0);
     grid->addWidget(_footerTilesetCheck, 0, 1);
@@ -761,23 +605,8 @@ QWidget* ImportVICEDialog::buildDestinationFooter()
     grid->addWidget(_footerVicColorsCheck, 1, 0);
     grid->addWidget(_footerMapCheck, 1, 1);
     grid->addWidget(_mapMergeModeWidget, 1, 2);
-    grid->addWidget(_footerSpritesCheck, 2, 0);
-    grid->addWidget(_spriteMergeModeWidget, 2, 1);
-    grid->addWidget(_updateSharedSpriteColorsCheck, 2, 2);
-    grid->addWidget(_footerEntitiesCheck, 3, 0);
     grid->setColumnStretch(3, 1);
     footer_layout->addLayout(grid);
-
-    if (_launchMode == ViceImportLaunchMode::kSpritesOnly) {
-        _footerCharsetCheck->setVisible(false);
-        _footerTilesetCheck->setVisible(false);
-        _footerMaterialsCheck->setVisible(false);
-        _footerMapCheck->setVisible(false);
-        _mapMergeModeWidget->setVisible(false);
-        _footerVicColorsCheck->setVisible(false);
-        _footerEntitiesCheck->setVisible(false);
-        _footerSpritesCheck->setEnabled(false);
-    }
 
     _incompatibilityLabel = new QLabel(footer_box);
     _incompatibilityLabel->setObjectName(QStringLiteral("incompatibilityLabel"));
@@ -822,8 +651,7 @@ void ImportVICEDialog::connectHeaderSignals()
     connect(_filepathEdit, &QLineEdit::editingFinished, this, &ImportVICEDialog::onFilepathEditingFinished);
     connect(_ramBankCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &ImportVICEDialog::onRamBankChanged);
     connect(_toggleSidebarBtn, &QPushButton::clicked, this, [this](bool checked) {
-        const bool persist_preference = (_launchMode == ViceImportLaunchMode::kStandard);
-        setSidebarVisibleExplicit(checked, persist_preference);
+        setSidebarVisibleExplicit(checked, true);
     });
     connect(_loadPresetBtn, &QPushButton::clicked, this, &ImportVICEDialog::onLoadRipPreset);
     connect(_savePresetBtn, &QPushButton::clicked, this, &ImportVICEDialog::onSaveRipPreset);
@@ -845,7 +673,6 @@ void ImportVICEDialog::connectHeaderSignals()
     connect(_discoverySidebar, &ViceDiscoverySidebar::paletteClusterActivated, this, &ImportVICEDialog::onPaletteClusterActivated);
     connect(_discoverySidebar, &ViceDiscoverySidebar::mapDiscoveryActivated, this, &ImportVICEDialog::onMapDiscoveryActivated);
     connect(_discoverySidebar, &ViceDiscoverySidebar::mapDuplicateHalfCropActivated, this, &ImportVICEDialog::onMapDuplicateHalfCropActivated);
-    connect(_discoverySidebar, &ViceDiscoverySidebar::spriteBankDiscoveryActivated, this, &ImportVICEDialog::onSpriteBankDiscoveryActivated);
     connect(_discoverySidebar, &ViceDiscoverySidebar::undoAutoApplyRequested, this, &ImportVICEDialog::onUndoAutoApplyRequested);
     connect(_discoverySidebar, &ViceDiscoverySidebar::becameVisible, this, &ImportVICEDialog::flushDeferredSidebarThumbnails);
 }
@@ -913,9 +740,6 @@ void ImportVICEDialog::connectWorkspaceSignals()
     });
     connect(_charsetTab, &ViceCharsetTab::gridToggled, this, &ImportVICEDialog::onGridToggled);
     connect(_charsetTab, &ViceCharsetTab::crtPreviewToggled, this, &ImportVICEDialog::onCrtPreviewToggled);
-    connect(_charsetTab, &ViceCharsetTab::showSpritesOverlayToggled, this, [this](bool) {
-        refreshTab1SpriteOverlay();
-    });
     connect(_charsetTab, &ViceCharsetTab::swatchClicked, this, &ImportVICEDialog::onColorSwatchClicked);
     connect(_charsetTab, &ViceCharsetTab::resetColorsRequested, this, &ImportVICEDialog::onResetColorsClicked);
     connect(_charsetTab, &ViceCharsetTab::focusedPointerChanged, this, [this](ViceMemoryMapBar::PinKind kind) {
@@ -946,7 +770,7 @@ void ImportVICEDialog::connectWorkspaceSignals()
             if (cfg.mapRamAddress < 0) {
                 cfg.mapSize = LiveScreenMapDimensions(cfg);
             }
-            if (_launchMode == ViceImportLaunchMode::kStandard) {
+            {
                 const QSignalBlocker b_ts(_footerTilesetCheck);
                 _footerTilesetCheck->setChecked(true);
             }
@@ -1037,7 +861,7 @@ void ImportVICEDialog::connectWorkspaceSignals()
         applyConfigChange(cfg);
     });
     connect(_tilesTab, &ViceTilesTab::materialsRamChanged, this, [this](bool enabled, int address, bool high_nibble) {
-        if (enabled && _launchMode == ViceImportLaunchMode::kStandard) {
+        if (enabled) {
             const QSignalBlocker b_mat(_footerMaterialsCheck);
             _footerMaterialsCheck->setChecked(true);
         }
@@ -1114,8 +938,7 @@ void ImportVICEDialog::connectWorkspaceSignals()
         }
     });
     connect(_mapTab, &ViceMapTab::showDiscoveredMapsRequested, this, [this]() {
-        const bool persist_preference = (_launchMode == ViceImportLaunchMode::kStandard);
-        setSidebarVisibleExplicit(true, persist_preference);
+        setSidebarVisibleExplicit(true, true);
     });
     connect(_mapTab, &ViceMapTab::screenScrubStepped, this, [this](int delta_steps) {
         vchar64::vice::ViceRipConfig cfg = _session.config();
@@ -1149,49 +972,6 @@ void ImportVICEDialog::connectWorkspaceSignals()
     });
     connect(_mapTab, &ViceMapTab::gridToggled, this, &ImportVICEDialog::onGridToggled);
     connect(_mapTab, &ViceMapTab::crtPreviewToggled, this, &ImportVICEDialog::onCrtPreviewToggled);
-
-    // Tab 4: Hardware Sprites.
-    connect(_spritesTab, &ViceSpritesTab::spriteSourceChanged, this, [this](vchar64::vice::ViceSpriteRipMode mode) {
-        vchar64::vice::ViceRipConfig cfg = _session.config();
-        cfg.spriteMode = mode;
-        cfg.placeActiveSpritesAsEntities = (mode == vchar64::vice::ViceSpriteRipMode::kActiveVicSprites);
-        applyConfigChange(cfg);
-    });
-    connect(_spritesTab, &ViceSpritesTab::spriteBankAddressChanged, this, [this](int address) {
-        vchar64::vice::ViceRipConfig cfg = _session.config();
-        cfg.spriteBankAddress = static_cast<uint16_t>(std::clamp(address, 0, 0xFFFF));
-        applyConfigChange(cfg);
-    });
-    connect(_spritesTab, &ViceSpritesTab::spriteBankAddressDragged, this, [this](int address) {
-        vchar64::vice::ViceRipConfig cfg = _session.config();
-        cfg.spriteBankAddress = static_cast<uint16_t>(std::clamp(address, 0, 0xFFFF));
-        applyConfigChange(cfg, true);
-    });
-    connect(_spritesTab, &ViceSpritesTab::addressDragFinished, this, &ImportVICEDialog::flushPendingSync);
-    connect(_spritesTab, &ViceSpritesTab::spriteCountChanged, this, [this](int count) {
-        vchar64::vice::ViceRipConfig cfg = _session.config();
-        cfg.spriteCount = std::clamp(count, 1, 256);
-        applyConfigChange(cfg);
-    });
-    connect(_spritesTab, &ViceSpritesTab::spriteMulticolorToggled, this, [this](bool multicolor) {
-        vchar64::vice::ViceRipConfig cfg = _session.config();
-        cfg.spriteBankMulticolor = multicolor;
-        applyConfigChange(cfg);
-    });
-    connect(_spritesTab, &ViceSpritesTab::autoPairOverlaysToggled, this, [this](bool enabled) {
-        vchar64::vice::ViceRipConfig cfg = _session.config();
-        cfg.autoPairSpriteOverlays = enabled;
-        applyConfigChange(cfg);
-    });
-    connect(_spritesTab, &ViceSpritesTab::entitiesCheckToggled, this, &ImportVICEDialog::onEntitiesCheckToggled);
-    connect(_spritesTab, &ViceSpritesTab::spriteSelectionMaskChanged, this, [this](const std::vector<bool>& mask) {
-        _session.setSpriteSelectionMask(mask);
-        _pendingUiRefresh = true;
-        flushPendingSync();
-    });
-    connect(_spritesTab, &ViceSpritesTab::spriteSwatchClicked, this, [this](int mc_slot) {
-        onColorSwatchClicked((mc_slot == 0) ? kSwatchSlotSpriteMc0 : kSwatchSlotSpriteMc1);
-    });
 }
 
 void ImportVICEDialog::connectFooterSignals()
@@ -1228,25 +1008,6 @@ void ImportVICEDialog::connectFooterSignals()
     connect(_footerVicColorsCheck, &QCheckBox::toggled, this, [this](bool) {
         updateFooterSummaryAndButtons();
     });
-    connect(_footerSpritesCheck, &QCheckBox::toggled, this, [this](bool) {
-        syncPreviewEntities();
-        updateFooterSummaryAndButtons();
-    });
-    connect(_spriteAppendRadio, &QRadioButton::toggled, this, [this](bool checked) {
-        if (checked) {
-            onSpriteMergeModeChanged();
-        }
-    });
-    connect(_spriteReplaceRadio, &QRadioButton::toggled, this, [this](bool checked) {
-        if (checked) {
-            onSpriteMergeModeChanged();
-        }
-    });
-    connect(_footerEntitiesCheck, &QCheckBox::toggled, this, &ImportVICEDialog::onEntitiesCheckToggled);
-    connect(_updateSharedSpriteColorsCheck, &QCheckBox::clicked, this, [this](bool) {
-        _userToggledSharedSpriteColors = true;
-        updateFooterSummaryAndButtons();
-    });
 
     connect(_cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
     connect(_importBtn, &QPushButton::clicked, this, &ImportVICEDialog::accept);
@@ -1254,19 +1015,13 @@ void ImportVICEDialog::connectFooterSignals()
 
 void ImportVICEDialog::applyInitialGeometry()
 {
-    if (_launchMode == ViceImportLaunchMode::kStandard) {
-        const QByteArray saved_geom = Preferences::getInstance().getViceDialogGeometry();
-        if (!saved_geom.isEmpty() && restoreGeometry(saved_geom)) {
-            return;
-        }
+    const QByteArray saved_geom = Preferences::getInstance().getViceDialogGeometry();
+    if (!saved_geom.isEmpty() && restoreGeometry(saved_geom)) {
+        return;
     }
 
-    int target_w = (_launchMode == ViceImportLaunchMode::kSpritesOnly)
-        ? kDefaultSpritesOnlyWidthPx
-        : kDefaultStudioWidthPx;
-    int target_h = (_launchMode == ViceImportLaunchMode::kSpritesOnly)
-        ? kDefaultSpritesOnlyHeightPx
-        : kDefaultStudioHeightPx;
+    int target_w = kDefaultStudioWidthPx;
+    int target_h = kDefaultStudioHeightPx;
 
     QScreen* const active_screen = (screen() != nullptr) ? screen() : QGuiApplication::primaryScreen();
     if (active_screen != nullptr) {
@@ -1285,10 +1040,7 @@ void ImportVICEDialog::applyResponsiveSidebarState()
     if (_userToggledSidebarInSession || _discoverySidebar == nullptr) {
         return;
     }
-    const int threshold = (_launchMode == ViceImportLaunchMode::kSpritesOnly)
-        ? kSpritesOnlySidebarThresholdPx
-        : kSidebarAutoOpenThresholdPx;
-    const bool should_show = _sidebarPrefVisible && (width() >= threshold);
+    const bool should_show = _sidebarPrefVisible && (width() >= kSidebarAutoOpenThresholdPx);
     _discoverySidebar->setVisible(should_show);
     if (_toggleSidebarBtn != nullptr) {
         const QSignalBlocker blocker(_toggleSidebarBtn);
@@ -1389,12 +1141,8 @@ void ImportVICEDialog::resetPreviewOnError(const QString& message)
     _charsetTab->clearPreviews();
     _tilesTab->clearPreview();
     _mapTab->clearPreview();
-    _spritesTab->clearSprites();
     refreshRamBankCombo();
 
-    if (_tabWidget != nullptr) {
-        _tabWidget->setTabText(kTabSprites, tr("Hardware Sprites (0)"));
-    }
     if (_labelError != nullptr) {
         _labelError->setText(message);
         _labelError->setVisible(!message.isEmpty());
@@ -1411,37 +1159,24 @@ void ImportVICEDialog::applyDetectedVicDefaults(int ram_bank)
 
     _allowUnaligned = false;
     const vchar64::vice::ViceRipConfig default_cfg = BuildStudioDefaultConfig(*snap, ram_bank);
-    const bool has_active_sprites = (snap->rawVicRegisters()[0x15U] != 0U);
 
-    _charsetTab->setShowSpritesOverlay(has_active_sprites);
     {
         const QSignalBlocker b_f_cs(_footerCharsetCheck);
         const QSignalBlocker b_f_ts(_footerTilesetCheck);
         const QSignalBlocker b_f_mat(_footerMaterialsCheck);
         const QSignalBlocker b_f_map(_footerMapCheck);
         const QSignalBlocker b_f_vic(_footerVicColorsCheck);
-        const QSignalBlocker b_f_spr(_footerSpritesCheck);
-        const QSignalBlocker b_f_ent(_footerEntitiesCheck);
 
-        if (_launchMode == ViceImportLaunchMode::kSpritesOnly) {
-            _footerSpritesCheck->setChecked(true);
-            _footerEntitiesCheck->setChecked(false);
-        } else {
-            _footerCharsetCheck->setChecked(true);
-            _footerTilesetCheck->setChecked(false);
-            _footerMaterialsCheck->setChecked(false);
-            _footerMapCheck->setChecked(true);
-            _footerVicColorsCheck->setChecked(true);
-            _footerSpritesCheck->setChecked(has_active_sprites);
-            _footerEntitiesCheck->setChecked(false);
-        }
+        _footerCharsetCheck->setChecked(true);
+        _footerTilesetCheck->setChecked(false);
+        _footerMaterialsCheck->setChecked(false);
+        _footerMapCheck->setChecked(true);
+        _footerVicColorsCheck->setChecked(true);
     }
 
-    _userToggledSharedSpriteColors = false;
     restorePassAMapDiscoveries();
     _session.setPaletteOverrides(vchar64::vice::VicePaletteOverrides { });
     _session.setConfig(default_cfg);
-    syncPreviewEntities();
     _pendingUiRefresh = true;
     flushPendingSync();
 }
@@ -1547,14 +1282,6 @@ void ImportVICEDialog::syncAllUiFromSession(uint32_t executed_stages)
     _tilesTab->syncFromSession(_session, _allowUnaligned, valid);
     _mapTab->syncFromSession(_session, valid);
 
-    const bool sprites_tab_visible = (_tabWidget != nullptr) && (_tabWidget->currentIndex() == kTabSprites);
-    _spritesTab->syncFromSession(_session, _snapshotLoadRevision, valid, sprites_tab_visible);
-
-    if (_tabWidget != nullptr) {
-        _tabWidget->setTabText(kTabSprites, tr("Hardware Sprites (%1)").arg(_session.rippedSprites().sprites.size()));
-    }
-
-    refreshTab1SpriteOverlay();
     refreshTelemetryBar();
     refreshMemoryMapBarPins();
     refreshMapDuplicateHalfBanner();
@@ -1569,53 +1296,9 @@ void ImportVICEDialog::syncAllUiFromSession(uint32_t executed_stages)
 
     // Update merge-mode footer sub-control visibility.
     const bool show_merge_modes = (selectedTarget() == ViceImportTarget::kCurrentProject);
-    if (_launchMode == ViceImportLaunchMode::kStandard) {
-        _mapMergeModeWidget->setVisible(show_merge_modes);
-    }
-    _spriteMergeModeWidget->setVisible(show_merge_modes);
-    _updateSharedSpriteColorsCheck->setVisible(show_merge_modes);
+    _mapMergeModeWidget->setVisible(show_merge_modes);
 
     updateFooterSummaryAndButtons();
-}
-
-void ImportVICEDialog::syncPreviewEntities()
-{
-    const bool entities_enabled = (_launchMode == ViceImportLaunchMode::kStandard)
-        && _footerSpritesCheck->isChecked()
-        && _footerEntitiesCheck->isChecked()
-        && (_session.config().spriteMode == vchar64::vice::ViceSpriteRipMode::kActiveVicSprites);
-    _session.setPreviewEntitiesEnabled(entities_enabled);
-}
-
-void ImportVICEDialog::refreshTab1SpriteOverlay()
-{
-    const std::shared_ptr<const vchar64::vice::ViceSnapshot>& snap = _session.snapshot();
-    const vchar64::vice::ViceRipConfig& cfg = _session.config();
-    if (!_validVICEFile || !snap || !_charsetTab->isShowSpritesOverlayChecked() || cfg.mapRamAddress >= 0) {
-        _charsetTab->clearActiveVicOverlaySprites();
-        return;
-    }
-
-    if (cfg.spriteMode == vchar64::vice::ViceSpriteRipMode::kActiveVicSprites) {
-        _charsetTab->setActiveVicOverlaySprites(_session.rippedSprites(), _session.rippedSpriteMeta());
-        return;
-    }
-
-    vchar64::vice::ViceRipConfig overlay_cfg = cfg;
-    overlay_cfg.spriteMode = vchar64::vice::ViceSpriteRipMode::kActiveVicSprites;
-    overlay_cfg.autoPairSpriteOverlays = false;
-    overlay_cfg.placeActiveSpritesAsEntities = false;
-
-    std::vector<vchar64::vice::ViceSpriteMeta> overlay_meta;
-    const std::array<uint8_t, 64> effective_vic = _session.effectiveVicRegisters();
-    const vchar64::SpriteBank overlay_sprites = vchar64::vice::RipSpritesFromViceSnapshot(
-        snap->ramBankData(cfg.ramBank),
-        effective_vic.data(),
-        overlay_cfg,
-        nullptr,
-        nullptr,
-        &overlay_meta);
-    _charsetTab->setActiveVicOverlaySprites(overlay_sprites, overlay_meta);
 }
 
 void ImportVICEDialog::refreshTelemetryBar()
@@ -1623,8 +1306,8 @@ void ImportVICEDialog::refreshTelemetryBar()
     const std::shared_ptr<const vchar64::vice::ViceSnapshot>& snap = _session.snapshot();
     if (!_validVICEFile || !snap) {
         _telemetryLine1->setText(
-            tr("No VICE snapshot loaded. Browse for a .vsf file to inspect RAM, tiles, bitmaps, and sprites."));
-        _telemetryLine2->setText(tr("Active Sprites: 0 ($D015=$00)"));
+            tr("No VICE snapshot loaded. Browse for a .vsf file to inspect RAM, tiles, and bitmaps."));
+        _telemetryLine2->setText(tr("BG: $00  MC1: $00  MC2: $00  BG3: $00"));
         return;
     }
 
@@ -1647,14 +1330,12 @@ void ImportVICEDialog::refreshTelemetryBar()
             .arg(FormatHex2(raw_regs[0x18U]))
             .arg(VideoModeDisplayName(info.detectedVideoMode)));
 
-    const int active_sprite_count = std::popcount(raw_regs[0x15U]);
     _telemetryLine2->setText(
-        tr("BG:%1 MC1:%2 MC2:%3 | Active Sprites: %4 ($D015=%5)")
+        tr("BG:%1 MC1:%2 MC2:%3 BG3:%4")
             .arg(FormatHex2(raw_regs[0x21U] & 0x0FU))
             .arg(FormatHex2(raw_regs[0x22U] & 0x0FU))
             .arg(FormatHex2(raw_regs[0x23U] & 0x0FU))
-            .arg(active_sprite_count)
-            .arg(FormatHex2(raw_regs[0x15U])));
+            .arg(FormatHex2(raw_regs[0x24U] & 0x0FU)));
 }
 
 void ImportVICEDialog::refreshMemoryMapBarPins()
@@ -1706,13 +1387,6 @@ void ImportVICEDialog::refreshMemoryMapBarPins()
         map_bytes,
         !cfg.pictureRipMode,
         active_pin == ViceMemoryMapBar::PinKind::kMapData,
-    });
-    pins.push_back(ViceMemoryMapBar::MemoryPin {
-        ViceMemoryMapBar::PinKind::kSpriteBank,
-        cfg.spriteBankAddress,
-        std::clamp(cfg.spriteCount, 1, 256) * 64,
-        true,
-        active_pin == ViceMemoryMapBar::PinKind::kSpriteBank,
     });
 
     _memoryMapBar->setPins(pins);
@@ -1789,41 +1463,8 @@ void ImportVICEDialog::refreshMapDuplicateHalfBanner()
     _mapTab->setSuggestedDuplicateHalfDiscovery(std::nullopt, has_crop);
 }
 
-void ImportVICEDialog::syncSharedSpriteColorsDefault()
-{
-    const vchar64::SpriteBank* const target_bank = effectiveTargetSpriteBank();
-    const bool target_bank_empty = (target_bank == nullptr) || target_bank->sprites.empty();
-    const bool is_replace = _spriteReplaceRadio->isChecked();
-
-    const QSignalBlocker blocker(_updateSharedSpriteColorsCheck);
-    if (is_replace) {
-        _updateSharedSpriteColorsCheck->setChecked(true);
-        _updateSharedSpriteColorsCheck->setEnabled(false);
-        _updateSharedSpriteColorsCheck->setToolTip(
-            tr("Replace mode always updates shared sprite multicolor registers ($D025/$D026)."));
-    } else {
-        const bool can_toggle = _validVICEFile
-            && (_launchMode == ViceImportLaunchMode::kSpritesOnly || _footerSpritesCheck->isChecked());
-        _updateSharedSpriteColorsCheck->setEnabled(can_toggle);
-        _updateSharedSpriteColorsCheck->setToolTip(
-            tr("Adopt snapshot $D025/$D026 multicolor registers when appending sprites."));
-        if (!_userToggledSharedSpriteColors) {
-            _updateSharedSpriteColorsCheck->setChecked(target_bank_empty);
-        }
-    }
-}
-
 void ImportVICEDialog::updateFooterSummaryAndButtons()
 {
-    const size_t total_sprites = _session.rippedSprites().sprites.size();
-    const FilteredSpriteCounts counts = CountFilteredSpritesAndEntities(_session);
-    const size_t selected_sprites = counts.selected_sprites;
-    const size_t linked_entities = counts.linked_entities;
-
-    _spritesTab->setSelectionCount(selected_sprites, total_sprites);
-    _footerSpritesCheck->setText(tr("Sprites (%1 selected)").arg(selected_sprites));
-    _footerEntitiesCheck->setText(tr("Entities (%1 linked)").arg(linked_entities));
-
     const State* const preview_state = _session.previewState();
     const vchar64::vice::ViceRipConfig& cfg = _session.config();
     const bool is_bitmap = _validVICEFile && (preview_state != nullptr) && preview_state->isBitmapMode();
@@ -1860,10 +1501,9 @@ void ImportVICEDialog::updateFooterSummaryAndButtons()
     _footerMapCheck->setText(tr("Map (%1)").arg(map_dim_text));
 
     const bool is_current_project = (selectedTarget() == ViceImportTarget::kCurrentProject);
-    const bool is_sprites_only = (_launchMode == ViceImportLaunchMode::kSpritesOnly);
 
     vchar64::ViceMergeCompatibility compat;
-    if (_validVICEFile && preview_state != nullptr && is_current_project && _activeState != nullptr && !is_sprites_only) {
+    if (_validVICEFile && preview_state != nullptr && is_current_project && _activeState != nullptr) {
         vchar64::ViceMergePayload probe;
         probe.isBitmapSource = preview_state->isBitmapMode();
         probe.mapSize = effective_map_size;
@@ -1871,111 +1511,57 @@ void ImportVICEDialog::updateFooterSummaryAndButtons()
         compat = vchar64::CheckViceMergeCompatibility(*_activeState, probe);
     }
 
-    if (!is_sprites_only) {
-        if (is_current_project) {
-            _footerCharsetCheck->setEnabled(_validVICEFile && compat.canMergeCharset);
-            _footerTilesetCheck->setEnabled(_validVICEFile && is_tile_table && compat.canMergeTileset);
-            _footerMaterialsCheck->setEnabled(_validVICEFile && has_materials && compat.canMergeMaterials);
-            const bool tileset_selected = _footerTilesetCheck->isEnabled() && _footerTilesetCheck->isChecked();
-            const bool map_can_merge = compat.canMergeMap
-                || (tileset_selected && compat.canMergeTileset && compat.canMergeMapIfTilesetImported);
-            _footerMapCheck->setEnabled(_validVICEFile && map_can_merge);
-            _footerVicColorsCheck->setEnabled(_validVICEFile && compat.canMergeVicColors);
-            _footerVicColorsCheck->setText(
-                compat.vicColorsBgOnly
-                    ? tr("VIC Color ($D021 only)")
-                    : tr("VIC Colors ($D021-$D024)"));
-            const bool hide_resolved_tile_mismatch = !compat.canMergeMap
-                && map_can_merge
-                && compat.canMergeCharset;
-            _incompatibilityLabel->setText(compat.incompatibilityReason);
-            _incompatibilityLabel->setVisible(
-                _validVICEFile && !compat.incompatibilityReason.isEmpty() && !hide_resolved_tile_mismatch);
-        } else {
-            _footerCharsetCheck->setEnabled(_validVICEFile);
-            _footerTilesetCheck->setEnabled(_validVICEFile && is_tile_table);
-            _footerMaterialsCheck->setEnabled(_validVICEFile && has_materials);
-            _footerMapCheck->setEnabled(
-                _validVICEFile
-                && (!is_bitmap || _footerCharsetCheck->isChecked())
-                && (!is_tile_table || _footerTilesetCheck->isChecked()));
-            _footerVicColorsCheck->setEnabled(_validVICEFile);
-            _footerVicColorsCheck->setText(tr("VIC Colors ($D021-$D024)"));
-            _incompatibilityLabel->clear();
-            _incompatibilityLabel->setVisible(false);
-        }
-
-        _footerSpritesCheck->setEnabled(_validVICEFile);
-        const bool can_entities = _validVICEFile
-            && _footerSpritesCheck->isChecked()
-            && (cfg.spriteMode == vchar64::vice::ViceSpriteRipMode::kActiveVicSprites)
-            && (linked_entities > 0U);
-        _footerEntitiesCheck->setEnabled(can_entities);
-        _spritesTab->setEntitiesCheckState(_footerEntitiesCheck->isChecked(), can_entities);
-
-        const bool map_checked = _footerMapCheck->isEnabled() && _footerMapCheck->isChecked();
-        _mapAddTabRadio->setEnabled(map_checked);
-        _mapReplaceActiveRadio->setEnabled(map_checked);
+    if (is_current_project) {
+        _footerCharsetCheck->setEnabled(_validVICEFile && compat.canMergeCharset);
+        _footerTilesetCheck->setEnabled(_validVICEFile && is_tile_table && compat.canMergeTileset);
+        _footerMaterialsCheck->setEnabled(_validVICEFile && has_materials && compat.canMergeMaterials);
+        const bool tileset_selected = _footerTilesetCheck->isEnabled() && _footerTilesetCheck->isChecked();
+        const bool map_can_merge = compat.canMergeMap
+            || (tileset_selected && compat.canMergeTileset && compat.canMergeMapIfTilesetImported);
+        _footerMapCheck->setEnabled(_validVICEFile && map_can_merge);
+        _footerVicColorsCheck->setEnabled(_validVICEFile && compat.canMergeVicColors);
+        _footerVicColorsCheck->setText(
+            compat.vicColorsBgOnly
+                ? tr("VIC Color ($D021 only)")
+                : tr("VIC Colors ($D021-$D024)"));
+        const bool hide_resolved_tile_mismatch = !compat.canMergeMap
+            && map_can_merge
+            && compat.canMergeCharset;
+        _incompatibilityLabel->setText(compat.incompatibilityReason);
+        _incompatibilityLabel->setVisible(
+            _validVICEFile && !compat.incompatibilityReason.isEmpty() && !hide_resolved_tile_mismatch);
     } else {
+        _footerCharsetCheck->setEnabled(_validVICEFile);
+        _footerTilesetCheck->setEnabled(_validVICEFile && is_tile_table);
+        _footerMaterialsCheck->setEnabled(_validVICEFile && has_materials);
+        _footerMapCheck->setEnabled(
+            _validVICEFile
+            && (!is_bitmap || _footerCharsetCheck->isChecked())
+            && (!is_tile_table || _footerTilesetCheck->isChecked()));
+        _footerVicColorsCheck->setEnabled(_validVICEFile);
+        _footerVicColorsCheck->setText(tr("VIC Colors ($D021-$D024)"));
         _incompatibilityLabel->clear();
         _incompatibilityLabel->setVisible(false);
     }
 
-    const bool sprites_active = is_sprites_only
-        ? _validVICEFile
-        : (_validVICEFile && _footerSpritesCheck->isChecked());
-    _spriteAppendRadio->setEnabled(sprites_active);
-    _spriteReplaceRadio->setEnabled(sprites_active);
-    syncSharedSpriteColorsDefault();
+    const bool map_checked = _footerMapCheck->isEnabled() && _footerMapCheck->isChecked();
+    _mapAddTabRadio->setEnabled(map_checked);
+    _mapReplaceActiveRadio->setEnabled(map_checked);
+
+    _importBtn->setText(
+        is_current_project ? tr("Import into Project") : tr("Import as New Project"));
 
     if (!_validVICEFile || preview_state == nullptr) {
         _actionPlanLabel->setText(tr("Plan: Select a valid VICE snapshot (.vsf) to import."));
         _importBtn->setEnabled(false);
-        if (is_sprites_only) {
-            _importBtn->setText(tr("Import 0 Sprites"));
-        } else {
-            _importBtn->setText(
-                is_current_project ? tr("Import into Project") : tr("Import as New Project"));
-        }
         return;
     }
 
-    const bool want_charset = !is_sprites_only && _footerCharsetCheck->isEnabled() && _footerCharsetCheck->isChecked();
-    const bool want_tileset = !is_sprites_only && _footerTilesetCheck->isEnabled() && _footerTilesetCheck->isChecked();
-    const bool want_materials = !is_sprites_only && _footerMaterialsCheck->isEnabled() && _footerMaterialsCheck->isChecked();
-    const bool want_map = !is_sprites_only && _footerMapCheck->isEnabled() && _footerMapCheck->isChecked();
-    const bool want_vic_colors = !is_sprites_only && _footerVicColorsCheck->isEnabled() && _footerVicColorsCheck->isChecked();
-    const bool want_sprites = (is_sprites_only || _footerSpritesCheck->isChecked()) && (selected_sprites > 0U);
-
-    const vchar64::SpriteBank* const target_bank = effectiveTargetSpriteBank();
-    const size_t existing_count = (target_bank != nullptr) ? target_bank->sprites.size() : 0U;
-    const bool is_sprite_replace = _spriteReplaceRadio->isChecked();
-    const size_t sprite_base_offset = is_sprite_replace ? 0U : existing_count;
-    const size_t sprite_remaining_capacity = (sprite_base_offset < vchar64::SpriteBank::kMaxSprites)
-        ? (vchar64::SpriteBank::kMaxSprites - sprite_base_offset)
-        : 0U;
-    const size_t imported_sprite_count = want_sprites
-        ? std::min(selected_sprites, sprite_remaining_capacity)
-        : 0U;
-    const size_t truncated_sprite_count = want_sprites
-        ? (selected_sprites - imported_sprite_count)
-        : 0U;
-
-    const bool want_entities = !is_sprites_only
-        && want_sprites
-        && (!is_current_project || imported_sprite_count > 0U)
-        && _footerEntitiesCheck->isEnabled()
-        && _footerEntitiesCheck->isChecked();
-
-    if (is_sprites_only) {
-        _importBtn->setText(
-            (imported_sprite_count == 1U)
-                ? tr("Import 1 Sprite")
-                : tr("Import %1 Sprites").arg(imported_sprite_count));
-    } else {
-        _importBtn->setText(
-            is_current_project ? tr("Import into Project") : tr("Import as New Project"));
-    }
+    const bool want_charset = _footerCharsetCheck->isEnabled() && _footerCharsetCheck->isChecked();
+    const bool want_tileset = _footerTilesetCheck->isEnabled() && _footerTilesetCheck->isChecked();
+    const bool want_materials = _footerMaterialsCheck->isEnabled() && _footerMaterialsCheck->isChecked();
+    const bool want_map = _footerMapCheck->isEnabled() && _footerMapCheck->isChecked();
+    const bool want_vic_colors = _footerVicColorsCheck->isEnabled() && _footerVicColorsCheck->isChecked();
 
     QStringList plan_items;
     QStringList warnings;
@@ -2001,12 +1587,6 @@ void ImportVICEDialog::updateFooterSummaryAndButtons()
         if (want_vic_colors) {
             plan_items.append(tr("VIC Colors"));
         }
-        if (want_sprites) {
-            plan_items.append(tr("%1 sprite(s)").arg(selected_sprites));
-        }
-        if (want_entities) {
-            plan_items.append(tr("%1 entity/entities").arg(linked_entities));
-        }
 
         if (plan_items.isEmpty()) {
             _actionPlanLabel->setText(tr("Plan: Select at least one asset to create a new project."));
@@ -2019,7 +1599,7 @@ void ImportVICEDialog::updateFooterSummaryAndButtons()
         return;
     }
 
-    // Current Project or Sprite Editor merge plan.
+    // Current Project merge plan.
     if (want_charset) {
         plan_items.append(tr("replace Charset (256 chars)"));
     }
@@ -2053,45 +1633,16 @@ void ImportVICEDialog::updateFooterSummaryAndButtons()
     if (want_vic_colors) {
         plan_items.append(compat.vicColorsBgOnly ? tr("update $D021") : tr("update VIC colors"));
     }
-    if (want_sprites) {
-        const QString verb = is_sprite_replace ? tr("replace with") : tr("append");
-        if (imported_sprite_count > 0U) {
-            const size_t end_index = sprite_base_offset + imported_sprite_count - 1U;
-            const QString range_text = (imported_sprite_count == 1U)
-                ? QStringLiteral("#%1").arg(sprite_base_offset)
-                : QStringLiteral("#%1..#%2").arg(sprite_base_offset).arg(end_index);
-            plan_items.append(tr("%1 %2 sprite(s) (%3)").arg(verb).arg(imported_sprite_count).arg(range_text));
-        }
-        if (truncated_sprite_count > 0U) {
-            warnings.append(
-                tr("Sprite bank limit (256) will truncate %1 sprite(s).").arg(truncated_sprite_count));
-        }
-    }
-    if (want_entities) {
-        plan_items.append(tr("append %1 linked entity/entities").arg(linked_entities));
-    }
 
     if (plan_items.isEmpty()) {
-        if (want_sprites && imported_sprite_count == 0U) {
-            _actionPlanLabel->setText(
-                tr("Plan: Sprite bank is full (256/256 sprites); switch to Replace or free slots to import."));
-        } else {
-            _actionPlanLabel->setText(
-                is_sprites_only
-                    ? tr("Plan: Check at least one sprite to import.")
-                    : tr("Plan: Select at least one compatible asset to merge."));
-        }
+        _actionPlanLabel->setText(tr("Plan: Select at least one compatible asset to merge."));
         _importBtn->setEnabled(false);
         return;
     }
 
-    const QString target_name = is_sprites_only
-        ? tr("sprite bank")
-        : QStringLiteral("\"%1\"")
-              .arg(_activeDocumentTitle.isEmpty() ? tr("(untitled)") : _activeDocumentTitle);
-    QString summary = is_sprites_only
-        ? tr("Plan: %1 into %2.").arg(plan_items.join(QStringLiteral(", ")), target_name)
-        : tr("Plan: %1 into %2 (1 Undo step).").arg(plan_items.join(QStringLiteral(", ")), target_name);
+    const QString target_name = QStringLiteral("\"%1\"")
+                                    .arg(_activeDocumentTitle.isEmpty() ? tr("(untitled)") : _activeDocumentTitle);
+    QString summary = tr("Plan: %1 into %2 (1 Undo step).").arg(plan_items.join(QStringLiteral(", ")), target_name);
     if (!warnings.isEmpty()) {
         summary.append(QStringLiteral(" "));
         summary.append(warnings.join(QStringLiteral(" ")));
@@ -2197,7 +1748,7 @@ void ImportVICEDialog::startPassAAnalysis()
 void ImportVICEDialog::startPassBMapScan()
 {
     const std::shared_ptr<const vchar64::vice::ViceSnapshot> snap = _session.snapshot();
-    if (!_validVICEFile || !snap || _launchMode == ViceImportLaunchMode::kSpritesOnly) {
+    if (!_validVICEFile || !snap) {
         return;
     }
 
@@ -2217,22 +1768,9 @@ void ImportVICEDialog::startPassBMapScan()
         exclude_ranges.emplace_back(static_cast<int>(cfg.tileTableAddress), tile_bytes);
     }
     if (_lastAnalysisResult.has_value() && _lastAnalysisResult->ramBank == ram_bank) {
-        // Mirror Pass A's exclusions so discovered charsets and high-confidence
-        // sprite banks do not masquerade as level maps on Pass-B rescans.
+        // Mirror Pass A's exclusions so discovered charsets do not masquerade as level maps.
         for (const vchar64::vice::CharsetDiscovery& charset_disc : _lastAnalysisResult->charsets) {
             exclude_ranges.emplace_back(static_cast<int>(charset_disc.address), 2048);
-        }
-        for (const vchar64::vice::SpriteBankDiscovery& bank : _lastAnalysisResult->spriteBanks) {
-            if (bank.padZeroRatio >= 0.25 || bank.spriteCount >= 16) {
-                const uint32_t span = (bank.endAddress > static_cast<uint32_t>(bank.startAddress))
-                    ? (bank.endAddress - static_cast<uint32_t>(bank.startAddress))
-                    : 0U;
-                if (span > 0U) {
-                    exclude_ranges.emplace_back(
-                        static_cast<int>(bank.startAddress),
-                        static_cast<int>(span));
-                }
-            }
         }
     }
 
@@ -2314,22 +1852,8 @@ void ImportVICEDialog::onPassBMapScanFinished(vchar64::vice::ViceMapScanResult s
     refreshMapDuplicateHalfBanner();
 }
 
-const vchar64::SpriteBank* ImportVICEDialog::effectiveTargetSpriteBank() const noexcept
-{
-    if (_overrideSpriteBank.has_value()) {
-        return &(*_overrideSpriteBank);
-    }
-    if (_activeState != nullptr) {
-        return &_activeState->spriteBank();
-    }
-    return nullptr;
-}
-
 ViceMemoryMapBar::PinKind ImportVICEDialog::activePinForCurrentTab() const noexcept
 {
-    if (_launchMode == ViceImportLaunchMode::kSpritesOnly) {
-        return ViceMemoryMapBar::PinKind::kSpriteBank;
-    }
     const int tab_index = (_tabWidget != nullptr) ? _tabWidget->currentIndex() : kTabCharsetScreen;
     const vchar64::vice::ViceRipConfig& cfg = _session.config();
     if (tab_index == kTabCharsetScreen) {
@@ -2341,10 +1865,7 @@ ViceMemoryMapBar::PinKind ImportVICEDialog::activePinForCurrentTab() const noexc
         }
         return cfg.pictureRipMode ? ViceMemoryMapBar::PinKind::kCharset : ViceMemoryMapBar::PinKind::kScreenRam;
     }
-    if (tab_index == kTabMap) {
-        return (cfg.mapRamAddress >= 0) ? ViceMemoryMapBar::PinKind::kMapData : ViceMemoryMapBar::PinKind::kScreenRam;
-    }
-    return ViceMemoryMapBar::PinKind::kSpriteBank;
+    return (cfg.mapRamAddress >= 0) ? ViceMemoryMapBar::PinKind::kMapData : ViceMemoryMapBar::PinKind::kScreenRam;
 }
 
 vchar64::vice::ViceRipRecipe ImportVICEDialog::captureCurrentRecipe() const
@@ -2352,11 +1873,6 @@ vchar64::vice::ViceRipRecipe ImportVICEDialog::captureCurrentRecipe() const
     vchar64::vice::ViceRipRecipe recipe;
     recipe.config = _session.config();
     recipe.paletteOverrides = _session.paletteOverrides();
-    recipe.importSprites = (_launchMode == ViceImportLaunchMode::kSpritesOnly)
-        || (_footerSpritesCheck != nullptr && _footerSpritesCheck->isChecked());
-    recipe.importEntities = (_launchMode == ViceImportLaunchMode::kStandard)
-        && (_footerEntitiesCheck != nullptr && _footerEntitiesCheck->isChecked());
-    recipe.autoPairOverlays = recipe.config.autoPairSpriteOverlays;
     return recipe;
 }
 
@@ -2372,14 +1888,6 @@ void ImportVICEDialog::applyRecipe(const vchar64::vice::ViceRipRecipe& recipe, b
         ExitBitmapModeToText(cfg);
     }
 
-    // Normalize legacy spriteMode == kNone to kActiveVicSprites for Tab 4 preview
-    // while honoring recipe.importSprites on the footer checkbox.
-    if (cfg.spriteMode == vchar64::vice::ViceSpriteRipMode::kNone) {
-        cfg.spriteMode = vchar64::vice::ViceSpriteRipMode::kActiveVicSprites;
-    }
-    cfg.placeActiveSpritesAsEntities = (cfg.spriteMode == vchar64::vice::ViceSpriteRipMode::kActiveVicSprites);
-    cfg.autoPairSpriteOverlays = recipe.autoPairOverlays;
-
     if (const std::shared_ptr<const vchar64::vice::ViceSnapshot>& snap = _session.snapshot()) {
         cfg.ramBank = std::clamp(cfg.ramBank, 0, std::max(0, snap->ramBankCount() - 1));
     }
@@ -2389,18 +1897,9 @@ void ImportVICEDialog::applyRecipe(const vchar64::vice::ViceRipRecipe& recipe, b
     {
         const QSignalBlocker b_f_ts(_footerTilesetCheck);
         const QSignalBlocker b_f_mat(_footerMaterialsCheck);
-        const QSignalBlocker b_f_spr(_footerSpritesCheck);
-        const QSignalBlocker b_f_ent(_footerEntitiesCheck);
 
-        if (_launchMode == ViceImportLaunchMode::kStandard) {
-            _footerTilesetCheck->setChecked(!cfg.pictureRipMode && cfg.useTileTable);
-            _footerMaterialsCheck->setChecked(!cfg.pictureRipMode && (cfg.charMaterialsRamAddress >= 0));
-            _footerSpritesCheck->setChecked(recipe.importSprites);
-            _footerEntitiesCheck->setChecked(recipe.importEntities);
-        } else {
-            _footerSpritesCheck->setChecked(true);
-            _footerEntitiesCheck->setChecked(false);
-        }
+        _footerTilesetCheck->setChecked(!cfg.pictureRipMode && cfg.useTileTable);
+        _footerMaterialsCheck->setChecked(!cfg.pictureRipMode && (cfg.charMaterialsRamAddress >= 0));
     }
 
     // Apply map address/size before mapCropRect because ViceRipSession clears
@@ -2413,7 +1912,6 @@ void ImportVICEDialog::applyRecipe(const vchar64::vice::ViceRipRecipe& recipe, b
         cfg.mapCropRect = target_crop;
         _session.setConfig(cfg);
     }
-    syncPreviewEntities();
     _pendingUiRefresh = true;
     flushPendingSync();
     refreshRamBankCombo();
@@ -2457,22 +1955,6 @@ void ImportVICEDialog::applyAddressToPin(
     vchar64::vice::ViceRipConfig cfg = _session.config();
     const int raw_addr = static_cast<int>(address);
 
-    if (_launchMode == ViceImportLaunchMode::kSpritesOnly) {
-        cfg.spriteMode = vchar64::vice::ViceSpriteRipMode::kRamBank;
-        cfg.placeActiveSpritesAsEntities = false;
-        cfg.spriteBankAddress = static_cast<uint16_t>(AlignAddressDown(raw_addr, 64, 0xFFFF));
-        _session.setConfig(cfg);
-        if (from_drag) {
-            _dragInProgress = true;
-            scheduleCoalescedSync();
-        } else {
-            _dragInProgress = false;
-            _pendingUiRefresh = true;
-            flushPendingSync();
-        }
-        return;
-    }
-
     switch (kind) {
     case ViceMemoryMapBar::PinKind::kCharset: {
         const int aligned_cs = _allowUnaligned
@@ -2505,11 +1987,6 @@ void ImportVICEDialog::applyAddressToPin(
             cfg.mapSize = _mapTab->rememberedCustomMapSize();
         }
         break;
-    case ViceMemoryMapBar::PinKind::kSpriteBank:
-        cfg.spriteMode = vchar64::vice::ViceSpriteRipMode::kRamBank;
-        cfg.placeActiveSpritesAsEntities = false;
-        cfg.spriteBankAddress = static_cast<uint16_t>(AlignAddressDown(raw_addr, 64, 0xFFFF));
-        break;
     }
 
     _session.setConfig(cfg);
@@ -2539,31 +2016,15 @@ void ImportVICEDialog::finalizeAcceptedResult()
         : QFileInfo(_filepath).baseName();
 
     vchar64::ViceMergeSelection selection;
-    if (_launchMode == ViceImportLaunchMode::kSpritesOnly) {
-        selection.importSprites = true;
-        selection.spriteMode = _spriteReplaceRadio->isChecked()
-            ? vchar64::ViceSpriteMergeMode::kReplace
-            : vchar64::ViceSpriteMergeMode::kAppend;
-        selection.updateSharedSpriteColors = _updateSharedSpriteColorsCheck->isChecked();
-    } else {
-        selection.importCharset = _footerCharsetCheck->isEnabled() && _footerCharsetCheck->isChecked();
-        selection.importTileset = _footerTilesetCheck->isEnabled() && _footerTilesetCheck->isChecked();
-        selection.importMaterials = _footerMaterialsCheck->isEnabled() && _footerMaterialsCheck->isChecked();
-        selection.importMap = _footerMapCheck->isEnabled() && _footerMapCheck->isChecked();
-        selection.mapMode = _mapReplaceActiveRadio->isChecked()
-            ? vchar64::ViceMapMergeMode::kReplaceActiveMap
-            : vchar64::ViceMapMergeMode::kAddNewMapTab;
-        selection.newMapName = default_map_name;
-        selection.importVicColors = _footerVicColorsCheck->isEnabled() && _footerVicColorsCheck->isChecked();
-        selection.importSprites = _footerSpritesCheck->isEnabled() && _footerSpritesCheck->isChecked();
-        selection.spriteMode = _spriteReplaceRadio->isChecked()
-            ? vchar64::ViceSpriteMergeMode::kReplace
-            : vchar64::ViceSpriteMergeMode::kAppend;
-        selection.updateSharedSpriteColors = _updateSharedSpriteColorsCheck->isChecked();
-        selection.importEntities = selection.importSprites
-            && _footerEntitiesCheck->isEnabled()
-            && _footerEntitiesCheck->isChecked();
-    }
+    selection.importCharset = _footerCharsetCheck->isEnabled() && _footerCharsetCheck->isChecked();
+    selection.importTileset = _footerTilesetCheck->isEnabled() && _footerTilesetCheck->isChecked();
+    selection.importMaterials = _footerMaterialsCheck->isEnabled() && _footerMaterialsCheck->isChecked();
+    selection.importMap = _footerMapCheck->isEnabled() && _footerMapCheck->isChecked();
+    selection.mapMode = _mapReplaceActiveRadio->isChecked()
+        ? vchar64::ViceMapMergeMode::kReplaceActiveMap
+        : vchar64::ViceMapMergeMode::kAddNewMapTab;
+    selection.newMapName = default_map_name;
+    selection.importVicColors = _footerVicColorsCheck->isEnabled() && _footerVicColorsCheck->isChecked();
 
     if (selectedTarget() == ViceImportTarget::kNewProject) {
         vchar64::Result<std::unique_ptr<State>> finalized = _session.buildFinalizedNewProjectState(selection);
@@ -2574,11 +2035,6 @@ void ImportVICEDialog::finalizeAcceptedResult()
     }
 
     vchar64::ViceMergePayload payload = _session.buildFinalizedMergePayload(selection);
-    // Require at least one selected sprite so unchecking all sprites cannot silently
-    // wipe an existing bank on Replace or alter $D025/$D026.
-    selection.importSprites = selection.importSprites && !payload.sprites.sprites.empty();
-    selection.importEntities = selection.importSprites && selection.importEntities;
-
     _finalizedMergePayload = std::move(payload);
     _finalizedMergeSelection = std::move(selection);
 }
@@ -2624,12 +2080,9 @@ void ImportVICEDialog::onRamBankChanged(int index)
     }
 }
 
-void ImportVICEDialog::onTabChanged(int index)
+void ImportVICEDialog::onTabChanged(int)
 {
     refreshMemoryMapBarPins();
-    if (index == kTabSprites && _validVICEFile) {
-        _spritesTab->flushDeferredVisualRefresh(_session, _snapshotLoadRevision);
-    }
 }
 
 void ImportVICEDialog::onAllowUnalignedToggled(bool checked)
@@ -2676,10 +2129,6 @@ void ImportVICEDialog::onColorSwatchClicked(int swatch_slot)
         initial_color = static_cast<uint8_t>(current_vic[static_cast<size_t>(0x21 + swatch_slot)] & 0x0FU);
     } else if (swatch_slot == kSwatchSlotFg) {
         initial_color = vchar64::vice::EffectiveGlobalForeground(initial_overrides);
-    } else if (swatch_slot == kSwatchSlotSpriteMc0) {
-        initial_color = static_cast<uint8_t>(current_vic[0x25U] & 0x0FU);
-    } else if (swatch_slot == kSwatchSlotSpriteMc1) {
-        initial_color = static_cast<uint8_t>(current_vic[0x26U] & 0x0FU);
     } else {
         return;
     }
@@ -2698,13 +2147,6 @@ void ImportVICEDialog::onColorSwatchClicked(int swatch_slot)
             next.vicBgColors = bg_colors;
         } else if (swatch_slot == kSwatchSlotFg) {
             next.globalForeground = masked;
-        } else if (swatch_slot == kSwatchSlotSpriteMc0 || swatch_slot == kSwatchSlotSpriteMc1) {
-            std::array<uint8_t, 2> sp_colors = next.spriteMulticolors.value_or(std::array<uint8_t, 2> {
-                static_cast<uint8_t>(current_vic[0x25U] & 0x0FU),
-                static_cast<uint8_t>(current_vic[0x26U] & 0x0FU),
-            });
-            sp_colors[static_cast<size_t>(swatch_slot - kSwatchSlotSpriteMc0)] = masked;
-            next.spriteMulticolors = sp_colors;
         }
         _session.setPaletteOverrides(next);
         _pendingUiRefresh = true;
@@ -2745,29 +2187,10 @@ void ImportVICEDialog::onResetToVicClicked()
     applyDetectedVicDefaults(_session.config().ramBank);
 }
 
-void ImportVICEDialog::onEntitiesCheckToggled(bool checked)
-{
-    {
-        const QSignalBlocker b_footer(_footerEntitiesCheck);
-        _footerEntitiesCheck->setChecked(checked);
-    }
-    _spritesTab->setEntitiesCheckState(checked, _footerEntitiesCheck->isEnabled());
-    syncPreviewEntities();
-    updateFooterSummaryAndButtons();
-}
-
 void ImportVICEDialog::onTargetRadioChanged()
 {
-    _userToggledSharedSpriteColors = false;
     _pendingUiRefresh = true;
     flushPendingSync();
-}
-
-void ImportVICEDialog::onSpriteMergeModeChanged()
-{
-    _userToggledSharedSpriteColors = false;
-    syncSharedSpriteColorsDefault();
-    updateFooterSummaryAndButtons();
 }
 
 void ImportVICEDialog::onLoadRipPreset()
@@ -2882,17 +2305,6 @@ void ImportVICEDialog::onActiveVicDiscoveryActivated()
         return;
     }
     const vchar64::vice::ViceRipRecipe before_recipe = captureCurrentRecipe();
-    if (_launchMode == ViceImportLaunchMode::kSpritesOnly) {
-        vchar64::vice::ViceRipConfig cfg = _session.config();
-        cfg.spriteMode = vchar64::vice::ViceSpriteRipMode::kActiveVicSprites;
-        cfg.placeActiveSpritesAsEntities = true;
-        _session.setConfig(cfg);
-        _pendingUiRefresh = true;
-        flushPendingSync();
-        commitUndoAutoApplyIfChanged(before_recipe);
-        _tabWidget->setCurrentIndex(kTabSprites);
-        return;
-    }
     applyDetectedVicDefaults(_session.config().ramBank);
     commitUndoAutoApplyIfChanged(before_recipe);
     _tabWidget->setCurrentIndex(kTabCharsetScreen);
@@ -2900,7 +2312,7 @@ void ImportVICEDialog::onActiveVicDiscoveryActivated()
 
 void ImportVICEDialog::onCharsetDiscoveryActivated(const vchar64::vice::CharsetDiscovery& discovery)
 {
-    if (!_validVICEFile || _launchMode == ViceImportLaunchMode::kSpritesOnly) {
+    if (!_validVICEFile) {
         return;
     }
     const vchar64::vice::ViceRipRecipe before_recipe = captureCurrentRecipe();
@@ -2919,7 +2331,7 @@ void ImportVICEDialog::onCharsetDiscoveryActivated(const vchar64::vice::CharsetD
 
 void ImportVICEDialog::onPaletteClusterActivated(const vchar64::vice::VicRegisterCluster& cluster)
 {
-    if (!_validVICEFile || !_session.snapshot() || _launchMode == ViceImportLaunchMode::kSpritesOnly) {
+    if (!_validVICEFile || !_session.snapshot()) {
         return;
     }
     const vchar64::vice::ViceRipRecipe before_recipe = captureCurrentRecipe();
@@ -2950,20 +2362,6 @@ void ImportVICEDialog::onPaletteClusterActivated(const vchar64::vice::VicRegiste
         overrides.vicBgColors = bg_colors;
         touched_palette = true;
     }
-    if (cluster.hasSpriteMulticolors()) {
-        std::array<uint8_t, 2> sp_colors = overrides.spriteMulticolors.value_or(std::array<uint8_t, 2> {
-            static_cast<uint8_t>(current_vic[0x25U] & 0x0FU),
-            static_cast<uint8_t>(current_vic[0x26U] & 0x0FU),
-        });
-        if (cluster.d025.has_value()) {
-            sp_colors[0] = static_cast<uint8_t>(*cluster.d025 & 0x0FU);
-        }
-        if (cluster.d026.has_value()) {
-            sp_colors[1] = static_cast<uint8_t>(*cluster.d026 & 0x0FU);
-        }
-        overrides.spriteMulticolors = sp_colors;
-        touched_palette = true;
-    }
 
     if (touched_palette) {
         _session.setPaletteOverrides(overrides);
@@ -2987,7 +2385,7 @@ void ImportVICEDialog::onPaletteClusterActivated(const vchar64::vice::VicRegiste
 
 void ImportVICEDialog::onMapDiscoveryActivated(const vchar64::vice::MapDiscovery& discovery)
 {
-    if (!_validVICEFile || _launchMode == ViceImportLaunchMode::kSpritesOnly) {
+    if (!_validVICEFile) {
         return;
     }
     const vchar64::vice::ViceRipRecipe before_recipe = captureCurrentRecipe();
@@ -3008,7 +2406,7 @@ void ImportVICEDialog::onMapDuplicateHalfCropActivated(
     const vchar64::vice::MapDiscovery& discovery,
     const QRect& crop)
 {
-    if (!_validVICEFile || _launchMode == ViceImportLaunchMode::kSpritesOnly) {
+    if (!_validVICEFile) {
         return;
     }
     const vchar64::vice::ViceRipRecipe before_recipe = captureCurrentRecipe();
@@ -3026,29 +2424,6 @@ void ImportVICEDialog::onMapDuplicateHalfCropActivated(
     applyConfigChange(cfg);
     commitUndoAutoApplyIfChanged(before_recipe);
     _tabWidget->setCurrentIndex(kTabMap);
-}
-
-void ImportVICEDialog::onSpriteBankDiscoveryActivated(const vchar64::vice::SpriteBankDiscovery& discovery)
-{
-    if (!_validVICEFile) {
-        return;
-    }
-    const vchar64::vice::ViceRipRecipe before_recipe = captureCurrentRecipe();
-    vchar64::vice::ViceRipConfig cfg = _session.config();
-    cfg.spriteMode = vchar64::vice::ViceSpriteRipMode::kRamBank;
-    cfg.placeActiveSpritesAsEntities = false;
-    cfg.spriteBankAddress = discovery.startAddress;
-    cfg.spriteCount = std::clamp(discovery.spriteCount, 1, 256);
-    if (_launchMode == ViceImportLaunchMode::kStandard) {
-        const QSignalBlocker b_spr(_footerSpritesCheck);
-        _footerSpritesCheck->setChecked(true);
-    }
-    _session.setConfig(cfg);
-    syncPreviewEntities();
-    _pendingUiRefresh = true;
-    flushPendingSync();
-    commitUndoAutoApplyIfChanged(before_recipe);
-    _tabWidget->setCurrentIndex(kTabSprites);
 }
 
 void ImportVICEDialog::onUndoAutoApplyRequested()
@@ -3071,18 +2446,6 @@ void ImportVICEDialog::onMemoryMapRegionActivated(
         return;
     }
     const bool from_drag = false;
-    if (_launchMode == ViceImportLaunchMode::kSpritesOnly) {
-        if (_lastAnalysisResult.has_value()) {
-            if (const vchar64::vice::SpriteBankDiscovery* const matched
-                = FindMatchingSpriteBankDiscovery(_lastAnalysisResult->spriteBanks, address)) {
-                onSpriteBankDiscoveryActivated(*matched);
-                return;
-            }
-        }
-        applyAddressToPin(ViceMemoryMapBar::PinKind::kSpriteBank, address, from_drag);
-        _tabWidget->setCurrentIndex(kTabSprites);
-        return;
-    }
 
     switch (kind) {
     case vchar64::vice::MemoryRegionKind::kCharset: {
@@ -3121,15 +2484,14 @@ void ImportVICEDialog::onMemoryMapRegionActivated(
         applyAddressToPin(ViceMemoryMapBar::PinKind::kScreenRam, address, from_drag);
         _tabWidget->setCurrentIndex(kTabCharsetScreen);
         break;
-    case vchar64::vice::MemoryRegionKind::kTileTable:
-        if (_launchMode == ViceImportLaunchMode::kStandard) {
-            const QSignalBlocker b_ts(_footerTilesetCheck);
-            _footerTilesetCheck->setChecked(true);
-        }
+    case vchar64::vice::MemoryRegionKind::kTileTable: {
+        const QSignalBlocker b_ts(_footerTilesetCheck);
+        _footerTilesetCheck->setChecked(true);
         applyAddressToPin(ViceMemoryMapBar::PinKind::kTileTable, address, from_drag);
         _tabWidget->setCurrentIndex(kTabTilesBitmap);
         startPassBMapScan();
         break;
+    }
     case vchar64::vice::MemoryRegionKind::kMapData: {
         // Match clicked page against active Pass-B or Pass-A map discoveries first
         // so discovered map dimensions and non-page-aligned offsets are preserved
@@ -3151,20 +2513,6 @@ void ImportVICEDialog::onMemoryMapRegionActivated(
         _tabWidget->setCurrentIndex(kTabMap);
         break;
     }
-    case vchar64::vice::MemoryRegionKind::kSpriteBank: {
-        // Match clicked page against discovered sprite banks so exact start
-        // address and discovered spriteCount are adopted instead of default 16.
-        if (_lastAnalysisResult.has_value()) {
-            if (const vchar64::vice::SpriteBankDiscovery* const matched
-                = FindMatchingSpriteBankDiscovery(_lastAnalysisResult->spriteBanks, address)) {
-                onSpriteBankDiscoveryActivated(*matched);
-                break;
-            }
-        }
-        applyAddressToPin(ViceMemoryMapBar::PinKind::kSpriteBank, address, from_drag);
-        _tabWidget->setCurrentIndex(kTabSprites);
-        break;
-    }
     case vchar64::vice::MemoryRegionKind::kEmpty:
     case vchar64::vice::MemoryRegionKind::kCode6502:
     case vchar64::vice::MemoryRegionKind::kUnknownData:
@@ -3176,10 +2524,6 @@ void ImportVICEDialog::onMemoryMapRegionActivated(
 
 void ImportVICEDialog::onMemoryMapPinClicked(ViceMemoryMapBar::PinKind kind, uint16_t)
 {
-    if (_launchMode == ViceImportLaunchMode::kSpritesOnly) {
-        _tabWidget->setCurrentIndex(kTabSprites);
-        return;
-    }
     switch (kind) {
     case ViceMemoryMapBar::PinKind::kCharset:
     case ViceMemoryMapBar::PinKind::kScreenRam:
@@ -3191,9 +2535,6 @@ void ImportVICEDialog::onMemoryMapPinClicked(ViceMemoryMapBar::PinKind kind, uin
         break;
     case ViceMemoryMapBar::PinKind::kMapData:
         _tabWidget->setCurrentIndex(kTabMap);
-        break;
-    case ViceMemoryMapBar::PinKind::kSpriteBank:
-        _tabWidget->setCurrentIndex(kTabSprites);
         break;
     }
     refreshMemoryMapBarPins();

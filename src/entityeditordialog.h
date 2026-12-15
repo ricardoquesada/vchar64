@@ -87,7 +87,6 @@ private:
     QSpinBox* _typeIdSpin = nullptr;
     QLineEdit* _typeNameEdit = nullptr;
     QPushButton* _typeColorBtn = nullptr;
-    QComboBox* _typeSpriteCombo = nullptr;
     QSpinBox* _typeParamCountSpin = nullptr;
     QLineEdit* _paramNameEdits[4] { nullptr, nullptr, nullptr, nullptr };
     QSpinBox* _paramDefaultSpins[4] { nullptr, nullptr, nullptr, nullptr };

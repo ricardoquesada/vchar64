@@ -141,7 +141,6 @@ public slots:
     void onFlexiGridUpdated();
     void onEntityLayerUpdated();
     void onAnimationsUpdated();
-    void onSpriteBankUpdated();
     void onTileUpdated(int tileIndex);
     /** @brief Repaints the ghost paint brush preview when the active tile changes while hovering. */
     void onTileIndexUpdated(int tileIndex);
@@ -247,7 +246,7 @@ private:
         int endRow,
         int tileWidth,
         int tileHeight);
-    /** @brief Draws 8-bit Entity badges (or bound C64 hardware sprites) and Trigger Zones. */
+    /** @brief Draws 8-bit Entity badges and Trigger Zones. */
     void paintEntitiesAndZones(
         QPainter& painter,
         const State& state,

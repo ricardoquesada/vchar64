@@ -38,20 +38,11 @@ limitations under the License.
 #include <QRect>
 #include <QSize>
 
-#include "core/entitylayer.h"
 #include "core/result.h"
-#include "core/spritebank.h"
 #include "state.h"
 #include "vice/vicesnapshot.h"
 
 namespace vchar64::vice {
-
-/** @brief Strategy for ripping C64 hardware sprites from a VICE `.vsf` snapshot. */
-enum class ViceSpriteRipMode : uint8_t {
-    kNone = 0, /**< Do not import sprites from the snapshot. */
-    kActiveVicSprites = 1, /**< Rip enabled VIC-II sprites (`$D015`, `$D01C`, `$D025–$D02E`, Screen `+$03F8..$03FF`). */
-    kRamBank = 2, /**< Rip contiguous 64-byte aligned sprites from `spriteBankAddress`. */
-};
 
 /** @brief Byte layout of multi-character tile definitions inside C64 RAM. */
 enum class ViceTileLayout : uint8_t {
@@ -69,30 +60,13 @@ enum class ViceMapLayout : uint8_t {
 };
 
 /**
- * @brief Hardware metadata parallel to `SpriteBank::sprites` returned by
- *        `RipSpritesFromViceSnapshot()`.
- */
-struct ViceSpriteMeta {
-    uint16_t ramAddress = 0x0000U; /**< 16-bit C64 RAM address of the 64-byte sprite block. */
-    int hwIndex = -1; /**< Hardware sprite index (`0..7`) in `kActiveVicSprites`, or `-1` in `kRamBank`. */
-    int vicX = 0; /**< 9-bit VIC-II hardware X coordinate (`$D000 + 2*hw` + `$D010` MSB), `0` in `kRamBank`. */
-    int vicY = 0; /**< 8-bit VIC-II hardware Y coordinate (`$D001 + 2*hw`), `0` in `kRamBank`. */
-    bool expandX = false; /**< True if `$D01D` bit `hw` (2x horizontal expansion) is set. */
-    bool expandY = false; /**< True if `$D017` bit `hw` (2x vertical expansion) is set. */
-    bool isEmpty = true; /**< True if all 63 pixel bytes (`pixels[0..62]`) are zero. */
-
-    [[nodiscard]] bool operator==(const ViceSpriteMeta&) const = default;
-};
-
-/**
- * @brief Parameters for ripping charsets, screen maps, tile tables, 40x25
- *        bitmaps, hardware sprites, and sprite entities from a parsed VICE
- *        64 KiB snapshot bank at arbitrary byte offsets.
+ * @brief Parameters for ripping charsets, screen maps, tile tables, and 40x25
+ *        bitmaps from a parsed VICE 64 KiB snapshot bank at arbitrary byte offsets.
  */
 struct ViceRipConfig {
     int ramBank = 0; /**< C128 RAM bank index (`0..3`, clamped to `[0, snapshot.ramBankCount() - 1]`). */
     uint16_t charsetOrBitmapAddress = 0x2000U; /**< 16-bit C64 RAM base address for charset or 8 KiB bitmap data. */
-    uint16_t screenRamAddress = 0x0400U; /**< 16-bit C64 RAM base address for Screen RAM (and sprite pointers at `+$03F8..$03FF`). */
+    uint16_t screenRamAddress = 0x0400U; /**< 16-bit C64 RAM base address for Screen RAM. */
     int32_t colorRamAddress = -1; /**< Negative reads hardware `$D800` Color RAM; `0..0xFFFF` reads color bytes from the 64 KiB RAM dump. */
     uint8_t characterMode = 0U; /**< `State::CharacterMode` enumerator value. */
     uint8_t foregroundColorMode = 2U; /**< `State::ForegroundColorMode` enumerator value. */
@@ -110,20 +84,13 @@ struct ViceRipConfig {
     bool map16BitLE = false; /**< When true, reads 2-byte little-endian map cell indices instead of 1-byte indices. */
     QSize mapSize { 40, 25 };
     std::optional<QRect> mapCropRect; /**< Non-destructive tile-coordinate sub-region crop applied at finalize time. */
-    ViceSpriteRipMode spriteMode = ViceSpriteRipMode::kNone;
-    uint16_t spriteBankAddress = 0x2000U;
-    int spriteCount = 16; /**< Number of 64-byte blocks to rip in `kRamBank` mode (`1..256`). */
-    bool spriteBankMulticolor = false; /**< Hi-Res (`false`) or Multicolor (`true`) for `kRamBank`. */
-    bool placeActiveSpritesAsEntities = false; /**< In `kActiveVicSprites`, place sprites on the map as linked entities. */
-    bool autoPairSpriteOverlays = true; /**< In `kActiveVicSprites`, pair overlapping Hi-Res outlines onto Multicolor bodies. */
 
     [[nodiscard]] bool operator==(const ViceRipConfig&) const = default;
 };
 
-/** @brief Optional user or 6502-discovered VIC-II palette register overrides (`$D021`–`$D026` and global FG). */
+/** @brief Optional user or 6502-discovered VIC-II palette register overrides (`$D021`–`$D024` and global FG). */
 struct VicePaletteOverrides {
     std::optional<std::array<uint8_t, 4>> vicBgColors; /**< Optional override for `$D021`..`$D024`. */
-    std::optional<std::array<uint8_t, 2>> spriteMulticolors; /**< Optional override for `$D025`..`$D026`. */
     std::optional<uint8_t> globalForeground; /**< Optional override for global `State::PEN_FOREGROUND` (`0..15`). */
 
     [[nodiscard]] bool operator==(const VicePaletteOverrides&) const = default;
@@ -145,9 +112,6 @@ struct ViceRipRecipe {
 
     ViceRipConfig config { };
     VicePaletteOverrides paletteOverrides { };
-    bool importSprites = false;
-    bool importEntities = false;
-    bool autoPairOverlays = true;
 
     [[nodiscard]] bool operator==(const ViceRipRecipe&) const = default;
 };
@@ -277,19 +241,6 @@ struct RippedPaletteData {
     const ViceRipConfig& config,
     const State::MapBuffer& mapCells,
     const State::ColorMapBuffer& colorCells);
-
-/**
- * @brief Extracts hardware sprites (and optional linked map entities and per-sprite
- *        `ViceSpriteMeta` telemetry) from a parsed 64 KiB VICE RAM bank and
- *        64-byte VIC-II register file.
- */
-[[nodiscard]] SpriteBank RipSpritesFromViceSnapshot(
-    const uint8_t* buffer64k,
-    const uint8_t* vicRegisters64,
-    const ViceRipConfig& config,
-    std::vector<EntityType>* outEntityTypes = nullptr,
-    MapEntityLayer* outEntityLayer = nullptr,
-    std::vector<ViceSpriteMeta>* outSpriteMeta = nullptr);
 
 /**
  * @brief Rips a complete charset + screen map, arbitrary tile table, or 40x25 bitmap

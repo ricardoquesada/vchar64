@@ -257,20 +257,6 @@ bool ViceViewportCanvas::isCrtPreviewEnabled() const noexcept
     return _displayCrtPreview;
 }
 
-void ViceViewportCanvas::setSpriteOverlayEnabled(bool enabled)
-{
-    if (_spriteOverlayEnabled == enabled) {
-        return;
-    }
-    _spriteOverlayEnabled = enabled;
-    update();
-}
-
-bool ViceViewportCanvas::isSpriteOverlayEnabled() const noexcept
-{
-    return _spriteOverlayEnabled;
-}
-
 void ViceViewportCanvas::setCustomMapActive(bool custom_map_active)
 {
     if (_customMapActive == custom_map_active) {
@@ -283,29 +269,6 @@ void ViceViewportCanvas::setCustomMapActive(bool custom_map_active)
 bool ViceViewportCanvas::isCustomMapActive() const noexcept
 {
     return _customMapActive;
-}
-
-void ViceViewportCanvas::setActiveVicSprites(
-    const vchar64::SpriteBank& sprites,
-    const std::vector<vchar64::vice::ViceSpriteMeta>& sprite_meta)
-{
-    _overlaySprites = sprites;
-    _overlaySpriteMeta = sprite_meta;
-    if (_viewMode == ViewMode::ScreenMap && _spriteOverlayEnabled && !_customMapActive) {
-        update();
-    }
-}
-
-void ViceViewportCanvas::clearActiveVicSprites()
-{
-    if (_overlaySprites.sprites.empty() && _overlaySpriteMeta.empty()) {
-        return;
-    }
-    _overlaySprites = vchar64::SpriteBank { };
-    _overlaySpriteMeta.clear();
-    if (_viewMode == ViewMode::ScreenMap && _spriteOverlayEnabled) {
-        update();
-    }
 }
 
 void ViceViewportCanvas::setHighlightedCell(std::optional<QPoint> cell, bool scroll_into_view)
@@ -648,10 +611,6 @@ void ViceViewportCanvas::paintEvent(QPaintEvent* event)
         paintCharsetContent(painter, exposed_logical);
     } else {
         paintGridContent(painter, exposed_logical);
-    }
-
-    if (_viewMode == ViewMode::ScreenMap && _spriteOverlayEnabled && !_customMapActive) {
-        paintSpriteOverlay(painter, content_bounds);
     }
 
     if (_displayGrid) {
@@ -1120,38 +1079,6 @@ void ViceViewportCanvas::paintGridContent(QPainter& painter, const QRectF& expos
             }
         }
     }
-}
-
-void ViceViewportCanvas::paintSpriteOverlay(QPainter& painter, const QSizeF& content_bounds) const
-{
-    if (_overlaySprites.sprites.empty()
-        || _overlaySpriteMeta.size() != _overlaySprites.sprites.size()) {
-        return;
-    }
-
-    painter.save();
-    painter.setClipRect(QRectF(QPointF(0.0, 0.0), content_bounds), Qt::IntersectClip);
-    painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
-
-    // Draw hardware sprites in reverse priority (N-1..0) with includeOverlay=false
-    // so paired outline sprites are never double-composited.
-    for (size_t rev = _overlaySprites.sprites.size(); rev > 0U; --rev) {
-        const size_t sprite_index = rev - 1U;
-        const vchar64::vice::ViceSpriteMeta& meta = _overlaySpriteMeta[sprite_index];
-        const QImage sprite_image = vchar64::RenderSpriteImage(
-            _overlaySprites,
-            static_cast<int>(sprite_index),
-            false);
-        const qreal draw_x = static_cast<qreal>(meta.vicX - vchar64::kVicBorderOriginX);
-        const qreal draw_y = static_cast<qreal>(meta.vicY - vchar64::kVicBorderOriginY);
-        const qreal draw_w = static_cast<qreal>(
-            vchar64::HardwareSprite::kWidthPx * (meta.expandX ? 2 : 1));
-        const qreal draw_h = static_cast<qreal>(
-            vchar64::HardwareSprite::kHeightPx * (meta.expandY ? 2 : 1));
-        painter.drawImage(QRectF(draw_x, draw_y, draw_w, draw_h), sprite_image);
-    }
-
-    painter.restore();
 }
 
 void ViceViewportCanvas::paintGridLines(

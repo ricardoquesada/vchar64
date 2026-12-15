@@ -46,9 +46,6 @@ constexpr int kPageCount = 256;
 constexpr int kPageSizeBytes = 256;
 constexpr int kCharsetSlotCount = 32;
 constexpr int kCharsetSlotBytes = 2048;
-constexpr int kSpriteSlotCount = 1024;
-constexpr int kSpriteSlotBytes = 64;
-constexpr int kSpritePixelBytes = 63;
 
 // 6502 static scanner thresholds.
 constexpr int kMaxLoadToStoreDistance = 16;
@@ -63,13 +60,6 @@ constexpr double kMinCharsetPeriodicityGap = 0.045;
 constexpr int kMaxCharset6502CodeHits = 12;
 constexpr double kCharsetD018Boost = 0.08;
 constexpr double kCharsetCodePenaltyPerHit = 0.01;
-
-// 21x3 spatial variance sprite bank detector thresholds.
-constexpr int kMinSpriteDistinctRows = 5;
-constexpr double kMinSpriteStride3Corr = 0.73;
-constexpr double kMaxSpriteStride3Corr = 0.985;
-constexpr int kMaxSpriteEmptySpacerSlots = 2;
-constexpr int kMinSpriteBankRunLength = 4;
 
 // Non-dominant duplicate-half map detector thresholds.
 constexpr int kMinDuplicateHalfDimension = 16;
@@ -653,156 +643,6 @@ struct CharsetSlotMetrics {
     return discoveries;
 }
 
-// Evaluates a single 64-byte sprite slot using 21x3 distinct row count,
-// vertical stride-3 bit correlation in `[0.73, 0.985]`, and rejection of
-// 6502 `LD{A,X,Y} #imm; ST{A,X,Y} abs` pairs.
-[[nodiscard]] bool MatchesSpriteSlotHeuristic(const uint8_t* slot_64, bool* out_is_empty) noexcept
-{
-    bool all_zero = true;
-    for (int byte_offset = 0; byte_offset < kSpritePixelBytes; ++byte_offset) {
-        if (slot_64[byte_offset] != 0U) {
-            all_zero = false;
-            break;
-        }
-    }
-    if (out_is_empty != nullptr) {
-        *out_is_empty = all_zero;
-    }
-    if (all_zero) {
-        return false;
-    }
-
-    // Count distinct 3-byte (24-pixel) rows across the 21 sprite scanlines.
-    std::array<uint32_t, 21> packed_rows { };
-    for (int row = 0; row < 21; ++row) {
-        const int base = row * 3;
-        packed_rows[static_cast<size_t>(row)] = (static_cast<uint32_t>(slot_64[base]) << 16U)
-            | (static_cast<uint32_t>(slot_64[base + 1]) << 8U)
-            | static_cast<uint32_t>(slot_64[base + 2]);
-    }
-    std::sort(packed_rows.begin(), packed_rows.end());
-    const int distinct_rows = static_cast<int>(
-        std::unique(packed_rows.begin(), packed_rows.end()) - packed_rows.begin());
-    if (distinct_rows < kMinSpriteDistinctRows) {
-        return false;
-    }
-
-    // Measure vertical stride-3 bit correlation across the 20 adjacent row pairs.
-    int same_bits = 0;
-    for (int offset = 0; offset < 60; ++offset) {
-        const uint8_t diff = static_cast<uint8_t>(slot_64[offset] ^ slot_64[offset + 3]);
-        same_bits += 8 - std::popcount(diff);
-    }
-    const double stride3_corr = static_cast<double>(same_bits) / 480.0;
-    if (stride3_corr < kMinSpriteStride3Corr || stride3_corr > kMaxSpriteStride3Corr) {
-        return false;
-    }
-
-    // Reject 6502 code blocks containing any immediate load + absolute store pair.
-    for (int offset = 0; offset < 60; ++offset) {
-        const uint8_t first_op = slot_64[offset];
-        if (first_op != 0xA9U && first_op != 0xA2U && first_op != 0xA0U) {
-            continue;
-        }
-        const uint8_t next_op = slot_64[offset + 2];
-        if (next_op == 0x8DU || next_op == 0x8EU || next_op == 0x8CU) {
-            return false;
-        }
-    }
-
-    return true;
-}
-
-// Scans all 1,024 64-byte slots (`$0000`–`$FFC0`) for hardware sprite banks,
-// merging contiguous runs across at most 2 completely empty spacer slots and
-// ranking by run length boosted by byte-63 zero-padding ratio.
-[[nodiscard]] std::vector<vchar64::vice::SpriteBankDiscovery> DetectSpriteBanks(
-    const uint8_t* ram_64k,
-    const std::atomic<bool>* cancel_flag,
-    bool* out_canceled)
-{
-    std::vector<vchar64::vice::SpriteBankDiscovery> banks;
-    if (ram_64k == nullptr) {
-        return banks;
-    }
-
-    std::array<bool, kSpriteSlotCount> is_sprite { };
-    std::array<bool, kSpriteSlotCount> is_empty { };
-
-    for (int slot = 0; slot < kSpriteSlotCount; ++slot) {
-        if ((slot & 31) == 0 && IsCanceled(cancel_flag)) {
-            if (out_canceled != nullptr) {
-                *out_canceled = true;
-            }
-            return { };
-        }
-        bool slot_empty = false;
-        is_sprite[static_cast<size_t>(slot)] = MatchesSpriteSlotHeuristic(
-            ram_64k + slot * kSpriteSlotBytes,
-            &slot_empty);
-        is_empty[static_cast<size_t>(slot)] = slot_empty;
-    }
-
-    int slot = 0;
-    while (slot < kSpriteSlotCount) {
-        if (!is_sprite[static_cast<size_t>(slot)]) {
-            ++slot;
-            continue;
-        }
-
-        const int run_start = slot;
-        int run_end = slot + 1;
-        int matched_slots = 1;
-        int pad_zero_slots = (ram_64k[slot * kSpriteSlotBytes + kSpritePixelBytes] == 0U) ? 1 : 0;
-        int empty_gap = 0;
-        ++slot;
-
-        while (slot < kSpriteSlotCount) {
-            const size_t slot_index = static_cast<size_t>(slot);
-            if (is_sprite[slot_index]) {
-                run_end = slot + 1;
-                ++matched_slots;
-                if (ram_64k[slot * kSpriteSlotBytes + kSpritePixelBytes] == 0U) {
-                    ++pad_zero_slots;
-                }
-                empty_gap = 0;
-            } else if (is_empty[slot_index] && empty_gap < kMaxSpriteEmptySpacerSlots) {
-                ++empty_gap;
-            } else {
-                break;
-            }
-            ++slot;
-        }
-
-        const int run_length = run_end - run_start;
-        if (run_length < kMinSpriteBankRunLength) {
-            continue;
-        }
-
-        const double pad_zero_ratio = static_cast<double>(pad_zero_slots) / static_cast<double>(matched_slots);
-        vchar64::vice::SpriteBankDiscovery bank;
-        bank.startAddress = static_cast<uint16_t>(run_start * kSpriteSlotBytes);
-        bank.endAddress = static_cast<uint32_t>(run_end * kSpriteSlotBytes);
-        bank.spriteCount = run_length;
-        bank.matchedSlotCount = matched_slots;
-        bank.padZeroRatio = pad_zero_ratio;
-        bank.score = static_cast<double>(run_length) * (1.0 + 0.30 * pad_zero_ratio);
-        banks.push_back(bank);
-    }
-
-    std::sort(
-        banks.begin(),
-        banks.end(),
-        [](const vchar64::vice::SpriteBankDiscovery& left, const vchar64::vice::SpriteBankDiscovery& right) {
-            if (left.score != right.score) {
-                return left.score > right.score;
-            }
-            return left.startAddress < right.startAddress;
-        });
-
-    return banks;
-}
-
 // Annotates a raw `ViceMapCandidate` with non-dominant duplicate-half metrics
 // and translates RAM half 0 accurately into visual map coordinates for
 // `kRowMajor`, `kRowMajorFlipY`, and `kColumnMajor`.
@@ -976,18 +816,7 @@ void MarkPages(
             vchar64::vice::MemoryRegionKind::kMapData);
     }
 
-    // 3. Overlay high-confidence sprite banks.
-    for (const vchar64::vice::SpriteBankDiscovery& bank : analysis.spriteBanks) {
-        if (bank.padZeroRatio >= 0.25 || bank.spriteCount >= 16) {
-            MarkPages(
-                page_map,
-                static_cast<int>(bank.startAddress),
-                static_cast<int>(bank.endAddress - static_cast<uint32_t>(bank.startAddress)),
-                vchar64::vice::MemoryRegionKind::kSpriteBank);
-        }
-    }
-
-    // 4. Overlay discovered 2 KiB charsets.
+    // 3. Overlay discovered 2 KiB charsets.
     for (const vchar64::vice::CharsetDiscovery& charset_disc : analysis.charsets) {
         MarkPages(
             page_map,
@@ -1060,11 +889,6 @@ bool VicRegisterCluster::hasBgPalette() const noexcept
     return d021.has_value() || d022.has_value() || d023.has_value() || d024.has_value();
 }
 
-bool VicRegisterCluster::hasSpriteMulticolors() const noexcept
-{
-    return d025.has_value() || d026.has_value();
-}
-
 uint8_t VicRegisterCluster::resolvedVicBank(uint8_t fallback_vic_bank) const noexcept
 {
     if (dd00.has_value()) {
@@ -1116,12 +940,6 @@ ActiveVicSummary BuildActiveVicSummary(const ViceSnapshot& snapshot) noexcept
         static_cast<uint8_t>(regs[0x23U] & 0x0FU),
         static_cast<uint8_t>(regs[0x24U] & 0x0FU),
     };
-    summary.spriteMulticolors = {
-        static_cast<uint8_t>(regs[0x25U] & 0x0FU),
-        static_cast<uint8_t>(regs[0x26U] & 0x0FU),
-    };
-    summary.activeSpriteMask = regs[0x15U];
-    summary.activeSpriteCount = std::popcount(summary.activeSpriteMask);
     return summary;
 }
 
@@ -1170,29 +988,14 @@ ViceAnalysisResult AnalyzeViceSnapshot(
         return result;
     }
 
-    // Step 3: 21x3 spatial variance sprite bank detector across all 1,024 slots.
-    result.spriteBanks = DetectSpriteBanks(ram_64k, cancel_flag, &canceled);
-    if (canceled) {
-        result.wasCanceled = true;
-        return result;
-    }
-
-    // Step 4: Pass-A multi-threshold compact map discovery (`<= 63` and `<= 79`),
-    // excluding discovered charsets and high-confidence sprite banks so large
-    // zero-padded sprite runs do not masquerade as level maps.
+    // Step 3: Pass-A multi-threshold compact map discovery (`<= 63` and `<= 79`),
+    // excluding discovered charsets.
     std::vector<std::pair<int, int>> pass_a_excludes;
     for (const CharsetDiscovery& charset_disc : result.charsets) {
         pass_a_excludes.emplace_back(static_cast<int>(charset_disc.address), kCharsetSlotBytes);
     }
     if (result.ramBank == 0 && result.activeVic.isBitmapMode) {
         pass_a_excludes.emplace_back(static_cast<int>(result.activeVic.bitmapAddress), 8192);
-    }
-    for (const SpriteBankDiscovery& bank : result.spriteBanks) {
-        if (bank.padZeroRatio >= 0.25 || bank.spriteCount >= 16) {
-            pass_a_excludes.emplace_back(
-                static_cast<int>(bank.startAddress),
-                static_cast<int>(bank.endAddress - static_cast<uint32_t>(bank.startAddress)));
-        }
     }
 
     std::vector<MapDiscovery> merged_maps;

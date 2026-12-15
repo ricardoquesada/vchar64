@@ -7146,13 +7146,6 @@ void TestStateAndCommands::testReplaceCharsetCommandPreservesMetadataAndUndoRedo
     terrain.tileMasks[2U] = vchar64::TerrainTileMask { 1U, { 1U, 1U, 1U, 1U } };
     state.setTerrainSetsDirect({ terrain });
 
-    vchar64::SpriteBank bank;
-    vchar64::HardwareSprite sprite;
-    sprite.name = QStringLiteral("Hero");
-    sprite.pixels[0] = 0xAAU;
-    bank.sprites.push_back(sprite);
-    state.setSpriteBankDirect(bank);
-
     QVERIFY(state.replaceMap(QSize(4, 3), State::MapBuffer(12U, uint16_t { 9U })));
     state.clearUndoStack();
 
@@ -7161,7 +7154,6 @@ void TestStateAndCommands::testReplaceCharsetCommandPreservesMetadataAndUndoRedo
     const std::vector<uint8_t> expected_tags = state.tileTags();
     const std::vector<QString> expected_names = state.tileNames();
     const std::vector<vchar64::TerrainSet> expected_terrains = state.terrainSets();
-    const vchar64::SpriteBank expected_sprites = state.spriteBank();
     const State::TileColorsBuffer expected_tile_colors = state.tileColors();
     const std::vector<State::MapBuffer> expected_maps = state.maps();
 
@@ -7190,7 +7182,6 @@ void TestStateAndCommands::testReplaceCharsetCommandPreservesMetadataAndUndoRedo
     QCOMPARE(state.tileTags(), expected_tags);
     QCOMPARE(state.tileNames(), expected_names);
     QCOMPARE(state.terrainSets(), expected_terrains);
-    QCOMPARE(state.spriteBank(), expected_sprites);
     QCOMPARE(state.tileColors(), expected_tile_colors);
     QCOMPARE(state.maps(), expected_maps);
 

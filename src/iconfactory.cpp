@@ -301,22 +301,6 @@ void DrawGlyph(QPainter& painter, Glyph glyph, const QColor& color)
         painter.drawPath(tri);
         break;
     }
-    case Glyph::HardwareSprite: {
-        // Stylized 8-bit invader sprite silhouette.
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(color);
-        painter.drawRect(QRectF(6, 7, 12, 8));
-        painter.drawRect(QRectF(4, 10, 16, 4));
-        painter.drawRect(QRectF(7, 4.5, 2.5, 2.5));
-        painter.drawRect(QRectF(14.5, 4.5, 2.5, 2.5));
-        painter.drawRect(QRectF(5, 15, 2.5, 3));
-        painter.drawRect(QRectF(16.5, 15, 2.5, 3));
-        painter.setCompositionMode(QPainter::CompositionMode_Clear);
-        painter.drawRect(QRectF(8.5, 9.5, 2, 2));
-        painter.drawRect(QRectF(13.5, 9.5, 2, 2));
-        painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
-        break;
-    }
     }
 }
 

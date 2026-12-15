@@ -33,7 +33,6 @@ limitations under the License.
 #include "core/hardwareprofile.h"
 #include "core/keymap.h"
 #include "core/materialpalette.h"
-#include "core/spritebank.h"
 #include "core/terrainset.h"
 #include "palette.h"
 #include "state.h"
@@ -47,13 +46,11 @@ class TestTier3Features : public QObject {
 private slots:
     void testTileAnimationsAndPingPong();
     void testCharCycleAnimationsHrAndMc();
-    void testHardwareSpritePixelsAndTransforms();
-    void testEntityTypeSpriteIndexV1V2Compat();
     void testHardwareProfilesAndPalettes();
     void testExpandedKeyMapsAndKmpFormat();
     void testStateUndoRedoAndV6RoundTrip();
-    void testCliTier3InfoAndSpriteExports();
-    void testSpriteRemovalAndWorkflowRegression();
+    void testCliTier3Info();
+    void testMaterialsTerrainsAndEntitiesWorkflowRegression();
 };
 
 void TestTier3Features::testTileAnimationsAndPingPong()
@@ -143,106 +140,6 @@ void TestTier3Features::testCharCycleAnimationsHrAndMc()
     right_mc.multicolor = true;
     const std::array<uint8_t, 8> r_mc = vchar64::EvaluateCycledCharGlyph(src.data(), right_mc, 1ULL);
     QCOMPARE(r_mc[7], uint8_t { 0x30U });
-}
-
-void TestTier3Features::testHardwareSpritePixelsAndTransforms()
-{
-    vchar64::SpriteBank bank;
-    bank.multicolor0 = 2U;
-    bank.multicolor1 = 7U;
-
-    vchar64::HardwareSprite base_mc;
-    base_mc.name = QStringLiteral("HeroFill");
-    base_mc.multicolor = true;
-    base_mc.color = 6U;
-    base_mc.overlaySpriteIndex = 1;
-    base_mc.setPixelPen(0, 0, 1U); // $D025 MC0 (pair 0 -> x=0,1)
-    base_mc.setPixelPen(2, 0, 2U); // $D027 Sprite color (pair 1 -> x=2,3)
-    base_mc.setPixelPen(4, 0, 3U); // $D026 MC1 (pair 2 -> x=4,5)
-    QCOMPARE(base_mc.pixelPen(0, 0), uint8_t { 1U });
-    QCOMPARE(base_mc.pixelPen(1, 0), uint8_t { 1U });
-    QCOMPARE(base_mc.pixelPen(2, 0), uint8_t { 2U });
-    QCOMPARE(base_mc.pixelPen(4, 0), uint8_t { 3U });
-
-    vchar64::HardwareSprite outline_hr;
-    outline_hr.name = QStringLiteral("HeroOutline");
-    outline_hr.multicolor = false;
-    outline_hr.color = 1U;
-    outline_hr.setPixelPen(1, 0, 1U);
-    QCOMPARE(outline_hr.pixelPen(1, 0), uint8_t { 1U });
-    QCOMPARE(outline_hr.pixelPen(0, 0), uint8_t { 0U });
-
-    bank.sprites.push_back(base_mc);
-    bank.sprites.push_back(outline_hr);
-
-    // Overlay compositing: pixel (0,0) gets base MC0, pixel (1,0) gets HR outline color (white).
-    const QImage rendered = vchar64::RenderSpriteImage(bank, 0, true);
-    QCOMPARE(rendered.size(), QSize(24, 21));
-    QCOMPARE(rendered.pixelColor(0, 0), Palette::getColor(bank.multicolor0));
-    QCOMPARE(rendered.pixelColor(1, 0), Palette::getColor(outline_hr.color));
-    QCOMPARE(rendered.pixelColor(2, 0), Palette::getColor(base_mc.color));
-    QCOMPARE(rendered.pixelColor(4, 0), Palette::getColor(bank.multicolor1));
-    QCOMPARE(rendered.pixelColor(23, 20).alpha(), 0);
-
-    // Horizontal & vertical flip round-trip.
-    vchar64::HardwareSprite copy = base_mc;
-    copy.flipHorizontally();
-    QCOMPARE(copy.pixelPen(22, 0), uint8_t { 1U });
-    copy.flipHorizontally();
-    QCOMPARE(copy.pixels, base_mc.pixels);
-    copy.flipVertically();
-    QCOMPARE(copy.pixelPen(0, 20), uint8_t { 1U });
-    copy.flipVertically();
-    QCOMPARE(copy.pixels, base_mc.pixels);
-
-    // 64-byte alignment + attribute byte.
-    const std::vector<uint8_t> packed = vchar64::PackSpritesAligned64(bank);
-    QCOMPARE(packed.size(), size_t { 128U });
-    QCOMPARE(packed[63], base_mc.attributeByte());
-    QCOMPARE(packed[127], outline_hr.attributeByte());
-
-    // Sprite animation sequence.
-    vchar64::SpriteAnimation walk;
-    walk.name = QStringLiteral("Walk");
-    walk.frames = { 0U, 1U };
-    walk.durationFrames = 4U;
-    walk.pingPong = false;
-    QCOMPARE(walk.resolveFrame(0ULL), uint16_t { 0U });
-    QCOMPARE(walk.resolveFrame(4ULL), uint16_t { 1U });
-    QCOMPARE(walk.resolveFrame(8ULL), uint16_t { 0U });
-    bank.animations.push_back(walk);
-
-    // ASM & C formatting.
-    const QString asm_out = vchar64::FormatSpritesAsm(bank, QStringLiteral("hero_spr"), vchar64::AsmDialect::kKickAssembler);
-    QVERIFY(asm_out.contains(QStringLiteral("hero_spr:")));
-    QVERIFY(asm_out.contains(QStringLiteral(".byte")));
-    const QString c_out = vchar64::FormatSpritesC(bank, QStringLiteral("hero_spr"));
-    QVERIFY(c_out.contains(QStringLiteral("const uint8_t hero_spr[128]")));
-
-    // Binary chunk round-trip.
-    const QByteArray sprt_chunk = vchar64::SerializeSpriteBankChunk(bank);
-    vchar64::SpriteBank decoded;
-    QVERIFY(vchar64::DeserializeSpriteBankChunk(sprt_chunk, &decoded));
-    QCOMPARE(decoded, bank);
-}
-
-void TestTier3Features::testEntityTypeSpriteIndexV1V2Compat()
-{
-    std::vector<vchar64::EntityType> types = vchar64::MakeDefaultEntityTypes();
-    QVERIFY(!types.empty());
-    types[0].spriteIndex = 3;
-
-    std::vector<vchar64::MapEntityLayer> layers(1);
-    layers[0].entities.push_back(vchar64::MapEntity { 4U, 5U, types[0].typeId, { 1U, 2U, 0U, 0U } });
-
-    const QByteArray v2_payload = vchar64::SerializeEntityLayerChunk(types, layers);
-    QCOMPARE(static_cast<uint8_t>(v2_payload[0]), uint8_t { 2U });
-
-    std::vector<vchar64::EntityType> decoded_types;
-    std::vector<vchar64::MapEntityLayer> decoded_layers;
-    QVERIFY(vchar64::DeserializeEntityLayerChunk(v2_payload, 1U, &decoded_types, &decoded_layers));
-    QCOMPARE(decoded_types.size(), types.size());
-    QCOMPARE(decoded_types[0].spriteIndex, int16_t { 3 });
 }
 
 void TestTier3Features::testHardwareProfilesAndPalettes()
@@ -342,21 +239,6 @@ void TestTier3Features::testStateUndoRedoAndV6RoundTrip()
     state.redo();
     QCOMPARE(state.animationSet(), anims);
 
-    vchar64::SpriteBank bank;
-    bank.multicolor0 = 4U;
-    bank.multicolor1 = 9U;
-    vchar64::HardwareSprite sp;
-    sp.name = QStringLiteral("Ship");
-    sp.color = 14U;
-    sp.setPixelPen(12, 10, 1U);
-    bank.sprites.push_back(sp);
-    state.setSpriteBank(bank);
-    QCOMPARE(state.spriteBank(), bank);
-    state.undo();
-    QVERIFY(!state.hasSprites());
-    state.redo();
-    QCOMPARE(state.spriteBank(), bank);
-
     state.setHardwarePlatform(vchar64::HardwarePlatform::kAtari8BitAntic);
     QCOMPARE(state.hardwarePlatform(), vchar64::HardwarePlatform::kAtari8BitAntic);
     state.undo();
@@ -379,25 +261,17 @@ void TestTier3Features::testStateUndoRedoAndV6RoundTrip()
     const auto v6_load = StateImport::loadVChar64(reloaded, v6_path);
     QVERIFY2(v6_load.isOk(), qPrintable(v6_load.errorMessage()));
     QCOMPARE(reloaded.animationSet(), anims);
-    QCOMPARE(reloaded.spriteBank(), bank);
     QCOMPARE(reloaded.hardwarePlatform(), vchar64::HardwarePlatform::kAtari8BitAntic);
     QCOMPARE(reloaded.keyMapConfig(), km);
 }
 
-void TestTier3Features::testCliTier3InfoAndSpriteExports()
+void TestTier3Features::testCliTier3Info()
 {
     QTemporaryDir tmp;
     QVERIFY(tmp.isValid());
 
     State state;
     state.setHardwarePlatform(vchar64::HardwarePlatform::kC128Vdc);
-    vchar64::SpriteBank bank;
-    vchar64::HardwareSprite sp;
-    sp.name = QStringLiteral("Laser");
-    sp.color = 7U;
-    sp.setPixelPen(0, 0, 1U);
-    bank.sprites.push_back(sp);
-    state.setSpriteBank(bank);
 
     const QString proj_path = tmp.filePath(QStringLiteral("cli_tier3.vchar64proj"));
     QVERIFY(StateExport::saveVChar64(state, proj_path).isOk());
@@ -409,64 +283,11 @@ void TestTier3Features::testCliTier3InfoAndSpriteExports()
     QCOMPARE(info_proc.exitCode(), 0);
     const QJsonObject info_obj = QJsonDocument::fromJson(info_proc.readAllStandardOutput()).object();
     QCOMPARE(info_obj.value(QStringLiteral("hardwareProfile")).toString(), QStringLiteral("vdc"));
-    QCOMPARE(info_obj.value(QStringLiteral("sprites")).toInt(), 1);
-
-    // 2. sprites-prg with custom --addr 0x2400 (2-byte LE header + 64-byte sprite = 66 bytes).
-    const QString prg_path = tmp.filePath(QStringLiteral("laser.prg"));
-    QProcess prg_proc;
-    prg_proc.start(
-        QStringLiteral(VCHAR64_CLI_PATH),
-        { QStringLiteral("export"), proj_path, QStringLiteral("--format"), QStringLiteral("sprites-prg"), QStringLiteral("--addr"), QStringLiteral("0x2400"), QStringLiteral("--out"), prg_path });
-    QVERIFY(prg_proc.waitForFinished(10000));
-    QCOMPARE(prg_proc.exitCode(), 0);
-    QFile pf(prg_path);
-    QVERIFY(pf.open(QIODevice::ReadOnly));
-    const QByteArray prg_bytes = pf.readAll();
-    QCOMPARE(prg_bytes.size(), qsizetype { 66 });
-    QCOMPARE(static_cast<uint8_t>(prg_bytes[0]), uint8_t { 0x00U });
-    QCOMPARE(static_cast<uint8_t>(prg_bytes[1]), uint8_t { 0x24U });
-
-    // 3. sprites-asm and sprites-c
-    const QString asm_path = tmp.filePath(QStringLiteral("laser.asm"));
-    QProcess asm_proc;
-    asm_proc.start(
-        QStringLiteral(VCHAR64_CLI_PATH),
-        { QStringLiteral("export"), proj_path, QStringLiteral("--format"), QStringLiteral("sprites-asm"), QStringLiteral("--dialect"), QStringLiteral("ca65"), QStringLiteral("--out"), asm_path });
-    QVERIFY(asm_proc.waitForFinished(10000));
-    QCOMPARE(asm_proc.exitCode(), 0);
-    QVERIFY(QFileInfo::exists(asm_path));
-
-    const QString c_path = tmp.filePath(QStringLiteral("laser.c"));
-    QProcess c_proc;
-    c_proc.start(
-        QStringLiteral(VCHAR64_CLI_PATH),
-        { QStringLiteral("export"), proj_path, QStringLiteral("--format"), QStringLiteral("sprites-c"), QStringLiteral("--out"), c_path });
-    QVERIFY(c_proc.waitForFinished(10000));
-    QCOMPARE(c_proc.exitCode(), 0);
-    QVERIFY(QFileInfo::exists(c_path));
 }
 
-void TestTier3Features::testSpriteRemovalAndWorkflowRegression()
+void TestTier3Features::testMaterialsTerrainsAndEntitiesWorkflowRegression()
 {
-    // 1. SpriteBank::removeSpriteAt updates both overlaySpriteIndex and SpriteAnimation::frames.
-    vchar64::SpriteBank bank;
-    for (int i = 0; i < 4; ++i) {
-        vchar64::HardwareSprite sp;
-        sp.name = QStringLiteral("S%1").arg(i);
-        bank.sprites.push_back(sp);
-    }
-    bank.sprites[0].overlaySpriteIndex = 1; // points to sprite being deleted -> cleared to -1
-    bank.sprites[2].overlaySpriteIndex = 3; // points past deleted sprite -> decremented to 2
-    bank.animations.push_back(vchar64::SpriteAnimation { QStringLiteral("Cycle"), { 0U, 1U, 2U, 3U }, 4U, false });
-
-    QVERIFY(!bank.removeSpriteAt(99U));
-    QVERIFY(bank.removeSpriteAt(1U));
-    QCOMPARE(bank.sprites.size(), size_t { 3U });
-    QCOMPARE(bank.sprites[0].overlaySpriteIndex, int16_t { -1 });
-    QCOMPARE(bank.sprites[1].overlaySpriteIndex, int16_t { 2 });
-    QCOMPARE(bank.animations[0].frames, (std::vector<uint16_t> { 0U, 1U, 2U }));
-
-    // 2. Materials end-to-end: default palette names + per-char material assignment + ASM export.
+    // 1. Materials end-to-end: default palette names + per-char material assignment + ASM export.
     State state;
     QCOMPARE(state.materialPalette().nameForId(1), QStringLiteral("Solid"));
     QCOMPARE(state.materialPalette().nameForId(2), QStringLiteral("Platform"));

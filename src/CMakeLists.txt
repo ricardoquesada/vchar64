@@ -50,8 +50,6 @@ set(VCHAR64_CORE_SOURCES
     core/navigationinput.cpp
     core/navigationinput.h
     core/result.h
-    core/spritebank.cpp
-    core/spritebank.h
     core/terrainset.cpp
     core/terrainset.h
     core/tileatlascache.cpp
@@ -197,7 +195,6 @@ set(VCHAR64_UI_SOURCES
     selectcolordialog.cpp selectcolordialog.h
     serverconnectdialog.cpp serverconnectdialog.h
     shortcutsdialog.cpp shortcutsdialog.h
-    spriteeditordialog.cpp spriteeditordialog.h
     swappensdialog.cpp swappensdialog.h
     terraineditordialog.cpp terraineditordialog.h
     tilepropertiesdialog.cpp tilepropertiesdialog.h
@@ -208,7 +205,6 @@ set(VCHAR64_UI_SOURCES
     vice_ui/vicediscoverysidebar.cpp vice_ui/vicediscoverysidebar.h
     vice_ui/vicemaptab.cpp vice_ui/vicemaptab.h
     vice_ui/vicememorymapbar.cpp vice_ui/vicememorymapbar.h
-    vice_ui/vicespritestab.cpp vice_ui/vicespritestab.h
     vice_ui/vicetilestab.cpp vice_ui/vicetilestab.h
     vice_ui/viceuicommon.h
     vice_ui/viceviewportcanvas.cpp vice_ui/viceviewportcanvas.h

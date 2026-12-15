@@ -140,7 +140,6 @@ limitations under the License.
 #include "serverconnectdialog.h"
 #include "serverpreview.h"
 #include "shortcutsdialog.h"
-#include "spriteeditordialog.h"
 #include "state.h"
 #include "stateexport.h"
 #include "stateimport.h"
@@ -1852,7 +1851,7 @@ void MainWindow::createActions()
         this,
         &MainWindow::runConfigureExternalCommandDialog);
 
-    // Tier 3: Tile/Charset Animations, C64 Hardware Sprites, Hardware Profiles, and Key Maps.
+    // Tier 3: Tile/Charset Animations, Hardware Profiles, and Key Maps.
     _ui->menuMap->addSeparator();
     _actionEditAnimations = _ui->menuMap->addAction(tr("Edit Animations..."));
     connect(_actionEditAnimations, &QAction::triggered, this, &MainWindow::runAnimationEditorDialog);
@@ -1866,9 +1865,6 @@ void MainWindow::createActions()
     connect(_actionKeyMapEditor, &QAction::triggered, this, &MainWindow::runKeyMapEditorDialog);
 
     _ui->menuTools->addSeparator();
-    _actionSpriteEditor = _ui->menuTools->addAction(tr("C64 Hardware Sprite Editor..."));
-    _actionSpriteEditor->setToolTip(tr("Edit 64-byte aligned 24x21 Hi-Res / 12x21 Multicolor hardware sprites"));
-    connect(_actionSpriteEditor, &QAction::triggered, this, &MainWindow::runSpriteEditorDialog);
     _actionHardwareProfile = _ui->menuTools->addAction(tr("Target Hardware Profile..."));
     _actionHardwareProfile->setToolTip(tr("Select target 8-bit hardware profile (C64, Atari 8-bit, TED, VDC, ZX Spectrum)"));
     connect(_actionHardwareProfile, &QAction::triggered, this, &MainWindow::runHardwareProfileDialog);
@@ -2145,7 +2141,6 @@ void MainWindow::wireActiveDocumentRelay()
     connect(relay, &ActiveDocumentRelay::tileTagUpdated, this, &MainWindow::onTileTagUpdated);
     connect(relay, &ActiveDocumentRelay::tileNameUpdated, this, &MainWindow::onTileNameUpdated);
     connect(relay, &ActiveDocumentRelay::animationsUpdated, _ui->mapWidget, &MapWidget::onAnimationsUpdated);
-    connect(relay, &ActiveDocumentRelay::spriteBankUpdated, _ui->mapWidget, &MapWidget::onSpriteBankUpdated);
 
     connect(relay, &ActiveDocumentRelay::selectedPenChanged, this, &MainWindow::onColorPropertiesUpdated);
     connect(relay, &ActiveDocumentRelay::selectedPenChanged, _ui->paletteWidget, [this](int) {
@@ -2562,21 +2557,6 @@ void MainWindow::runAnimationEditorDialog()
     }
     if (dialog.animationSet() != state->animationSet()) {
         state->setAnimationSet(dialog.animationSet());
-    }
-}
-
-void MainWindow::runSpriteEditorDialog()
-{
-    State* const state = getState();
-    if (state == nullptr) {
-        return;
-    }
-    SpriteEditorDialog dialog(state, this);
-    if (dialog.exec() != QDialog::Accepted) {
-        return;
-    }
-    if (dialog.spriteBank() != state->spriteBank()) {
-        state->setSpriteBank(dialog.spriteBank());
     }
 }
 
@@ -3190,7 +3170,6 @@ void MainWindow::setupMapWorkspace()
     toolbar->addAction(_actionMaterialVision);
     toolbar->addAction(_actionToggleCrtPreview);
     toolbar->addAction(_actionPlayAnimations);
-    toolbar->addAction(_actionSpriteEditor);
     toolbar->addSeparator();
 
     toolbar->addAction(_ui->actionSelect_Mode);
@@ -3286,8 +3265,8 @@ void MainWindow::setupMapWorkspace()
             static_cast<uint8_t>(_comboBoxEntityType->itemData(idx).toInt() & 0xFF));
     });
     auto* edit_entity_btn = new QToolButton(entity_opts);
-    edit_entity_btn->setText(tr("Edit Entities && Sprites..."));
-    edit_entity_btn->setToolTip(tr("Configure Entity Types, preview sprites, placed entities, and trigger zones"));
+    edit_entity_btn->setText(tr("Edit Entities..."));
+    edit_entity_btn->setToolTip(tr("Configure Entity Types, placed entities, and trigger zones"));
     edit_entity_btn->setFocusPolicy(Qt::NoFocus);
     entity_opts_layout->addWidget(edit_entity_btn);
     connect(edit_entity_btn, &QToolButton::clicked, this, &MainWindow::runEntityEditorDialog);
@@ -4467,9 +4446,6 @@ void MainWindow::applySymbolicIcons()
     if (_actionPlayAnimations != nullptr) {
         _actionPlayAnimations->setIcon(CreateSymbolicIcon(Glyph::PlayAnim, current_palette));
     }
-    if (_actionSpriteEditor != nullptr) {
-        _actionSpriteEditor->setIcon(CreateSymbolicIcon(Glyph::HardwareSprite, current_palette));
-    }
 }
 
 void MainWindow::dragEnterEvent(QDragEnterEvent* event)
@@ -4626,8 +4602,6 @@ void MainWindow::runImportVICEDialog(const QString& preselected_path)
         this,
         active_state,
         active_title,
-        ViceImportLaunchMode::kStandard,
-        nullptr,
         preselected_path);
     if (dialog.exec() != QDialog::Accepted) {
         return;

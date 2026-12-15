@@ -88,7 +88,6 @@ signals:
     void flexiGridUpdated();
     void entityLayerUpdated();
     void animationsUpdated();
-    void spriteBankUpdated();
     void hardwareProfileUpdated();
     void keyMapUpdated();
 

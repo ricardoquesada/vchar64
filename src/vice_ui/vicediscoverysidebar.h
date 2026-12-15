@@ -110,11 +110,6 @@ public:
     /** @brief Returns `true` when **"Undo Last Auto-Apply"** is currently enabled. */
     [[nodiscard]] bool canUndoAutoApply() const noexcept;
 
-    /** @brief Filters sections strictly to Active VIC Sprites + Sprite Banks when `true`. */
-    void setSpritesOnlyMode(bool spritesOnly);
-    /** @brief Returns `true` when `kSpritesOnly` filtering is active. */
-    [[nodiscard]] bool isSpritesOnlyMode() const noexcept;
-
     /** @brief Returns the canonical `"mapCandidateListWidget"` `QListWidget`. */
     [[nodiscard]] QListWidget* mapCandidateListWidget() const noexcept;
     /** @brief Returns the currently populated charset discoveries. */
@@ -123,8 +118,6 @@ public:
     [[nodiscard]] const std::vector<vchar64::vice::VicRegisterCluster>& paletteClusters() const noexcept;
     /** @brief Returns the currently populated World Map discoveries. */
     [[nodiscard]] const std::vector<vchar64::vice::MapDiscovery>& mapDiscoveries() const noexcept;
-    /** @brief Returns the currently populated Sprite Bank discoveries. */
-    [[nodiscard]] const std::vector<vchar64::vice::SpriteBankDiscovery>& spriteBankDiscoveries() const noexcept;
 
     [[nodiscard]] QSize sizeHint() const override;
 
@@ -141,8 +134,6 @@ signals:
     void mapDuplicateHalfCropActivated(
         const vchar64::vice::MapDiscovery& discovery,
         const QRect& suggestedCrop);
-    /** @brief Emitted when a discovered Sprite Bank card is activated. */
-    void spriteBankDiscoveryActivated(const vchar64::vice::SpriteBankDiscovery& discovery);
     /** @brief Emitted when the **"Undo Last Auto-Apply"** button is clicked. */
     void undoAutoApplyRequested();
     /** @brief Emitted whenever the sidebar transitions to visible so deferred thumbnails flush lazily. */
@@ -157,7 +148,6 @@ private slots:
     void onMapItemActivated(QListWidgetItem* item);
     void onMapCurrentRowChanged(int row);
     void onDuplicateHalfCropClicked();
-    void onSpriteBankItemActivated(QListWidgetItem* item);
 
 private:
     void buildUi();
@@ -165,7 +155,6 @@ private:
     void rebuildCharsetList();
     void rebuildPaletteList();
     void rebuildMapList();
-    void rebuildSpriteBankList();
     void updateDuplicateHalfCropChip();
     void updatePassAMapHint();
     void updateSectionVisibility();
@@ -179,11 +168,9 @@ private:
     std::vector<vchar64::vice::CharsetDiscovery> _charsets;
     std::vector<vchar64::vice::VicRegisterCluster> _paletteClusters;
     std::vector<vchar64::vice::MapDiscovery> _mapDiscoveries;
-    std::vector<vchar64::vice::SpriteBankDiscovery> _spriteBanks;
 
     bool _scanning = false;
     QString _scanningMessage;
-    bool _spritesOnlyMode = false;
     bool _useTileTable = false;
     bool _isPassAMapList = true;
     int _cropCandidateIndex = -1;
@@ -208,8 +195,4 @@ private:
     QLabel* _passAMapHintLabel = nullptr;
     QListWidget* _mapCandidateListWidget = nullptr;
     QPushButton* _duplicateHalfCropButton = nullptr;
-
-    QWidget* _spriteBanksSection = nullptr;
-    QLabel* _spriteBanksHeaderLabel = nullptr;
-    QListWidget* _spriteBankListWidget = nullptr;
 };

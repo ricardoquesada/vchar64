@@ -24,8 +24,8 @@ limitations under the License.
  * directly on background `QThreadPool` workers:
  * - **Pass A (`AnalyzeViceSnapshot`)**: Active VIC-II pinning, register-safe
  *   6502 static VIC-II write-cluster scanning, 8-byte periodicity charset
- *   detection, 21x3 spatial variance sprite-bank detection, multi-threshold
- *   compact map discovery (`<= 63` and `<= 79`), and 256-page classification.
+ *   detection, multi-threshold compact map discovery (`<= 63` and `<= 79`),
+ *   and 256-page classification.
  * - **Pass B (`ScanViceMapDiscoveries`)**: Interactive Tile-Table-aware map
  *   scanning with non-dominant duplicate-half detection and exact visual
  *   coordinate mapping for `kRowMajor`, `kRowMajorFlipY`, and `kColumnMajor`.
@@ -55,9 +55,8 @@ enum class MemoryRegionKind : uint8_t {
     kScreenRam = 3,
     kTileTable = 4,
     kMapData = 5,
-    kSpriteBank = 6,
-    kBitmap = 7,
-    kUnknownData = 8,
+    kBitmap = 6,
+    kUnknownData = 7,
 };
 
 /** @brief Active VIC-II hardware telemetry pinned directly from `$D011`/`$D015`/`$D016`/`$D018`/`$D021`–`$D026`/`$DD00`. */
@@ -70,9 +69,6 @@ struct ActiveVicSummary {
     bool isBitmapMode = false;
     bool isSeuck = false;
     std::array<uint8_t, 4> vicBgColors { 0U, 0U, 0U, 0U }; /**< `$D021`..`$D024` masked `& 0x0FU`. */
-    std::array<uint8_t, 2> spriteMulticolors { 0U, 0U }; /**< `$D025`..`$D026` masked `& 0x0FU`. */
-    uint8_t activeSpriteMask = 0U; /**< Raw `$D015` sprite enable bitmask. */
-    int activeSpriteCount = 0; /**< Popcount of `$D015` (`0..8`). */
 
     [[nodiscard]] bool operator==(const ActiveVicSummary&) const = default;
 };
@@ -109,8 +105,6 @@ struct VicRegisterCluster {
     [[nodiscard]] int registerCount() const noexcept;
     /** @brief Returns `true` if any background/multicolor register (`$D021`–`$D024`) is present. */
     [[nodiscard]] bool hasBgPalette() const noexcept;
-    /** @brief Returns `true` if either sprite multicolor register (`$D025`–`$D026`) is present. */
-    [[nodiscard]] bool hasSpriteMulticolors() const noexcept;
     /** @brief Resolves the 16 KiB VIC bank (`0..3`), falling back to `fallbackVicBank` if `$DD00` is absent. */
     [[nodiscard]] uint8_t resolvedVicBank(uint8_t fallbackVicBank) const noexcept;
     /** @brief Resolves the 2 KiB charset address if `$D018` is present. */
@@ -119,18 +113,6 @@ struct VicRegisterCluster {
     [[nodiscard]] std::optional<uint16_t> resolvedScreenAddress(uint8_t fallbackVicBank) const noexcept;
 
     [[nodiscard]] bool operator==(const VicRegisterCluster&) const = default;
-};
-
-/** @brief Contiguous 64-byte aligned hardware sprite bank discovered by 21x3 spatial variance analysis. */
-struct SpriteBankDiscovery {
-    uint16_t startAddress = 0x0000U; /**< Start address in 64 KiB RAM (multiple of 64). */
-    uint32_t endAddress = 0U; /**< Exclusive end address (`startAddress + spriteCount * 64`, up to `65536`). */
-    int spriteCount = 0; /**< Total 64-byte sprite slots in the run (including merged empty spacers). */
-    int matchedSlotCount = 0; /**< Number of non-empty slots passing the 21x3 spatial variance predicate. */
-    double padZeroRatio = 0.0; /**< Fraction of matched slots whose trailing pad byte (offset 63) is `0x00`. */
-    double score = 0.0; /**< Ranking score combining run length and byte-63 zero-padding confidence. */
-
-    [[nodiscard]] bool operator==(const SpriteBankDiscovery&) const = default;
 };
 
 /** @brief Candidate level-map hypothesis augmented with non-dominant duplicate-half crop detection. */
@@ -158,7 +140,6 @@ struct ViceAnalysisResult {
     ActiveVicSummary activeVic { };
     std::vector<CharsetDiscovery> charsets;
     std::vector<VicRegisterCluster> vicClusters;
-    std::vector<SpriteBankDiscovery> spriteBanks;
     std::vector<MapDiscovery> mapDiscoveries;
     std::array<MemoryRegionKind, 256> pageMap { };
 };

@@ -37,7 +37,6 @@ limitations under the License.
 #include "core/entitylayer.h"
 #include "core/hardwareprofile.h"
 #include "core/keymap.h"
-#include "core/spritebank.h"
 #include "palette.h"
 #include "state.h"
 #include "stateexport.h"
@@ -130,8 +129,6 @@ int RunInfoCommand(const State& state, const QString& project_path, bool json_ou
         obj.insert(QStringLiteral("arbitraryLayout"), state.isArbitraryTileLayout());
         obj.insert(QStringLiteral("tileAnimations"), static_cast<int>(state.animationSet().tileAnimations.size()));
         obj.insert(QStringLiteral("charCycles"), static_cast<int>(state.animationSet().charCycles.size()));
-        obj.insert(QStringLiteral("sprites"), static_cast<int>(state.spriteBank().sprites.size()));
-        obj.insert(QStringLiteral("spriteAnimations"), static_cast<int>(state.spriteBank().animations.size()));
         obj.insert(QStringLiteral("mapCount"), state.getMapCount());
         QJsonArray maps_arr;
         for (int m = 0; m < state.getMapCount(); ++m) {
@@ -161,8 +158,6 @@ int RunInfoCommand(const State& state, const QString& project_path, bool json_ou
               << (state.isArbitraryTileLayout() ? ", arbitrary)\n" : ", formulaic)\n");
     std::cout << "Anims:   " << state.animationSet().tileAnimations.size()
               << " tile, " << state.animationSet().charCycles.size() << " char-cycles\n";
-    std::cout << "Sprites: " << state.spriteBank().sprites.size()
-              << " (" << state.spriteBank().animations.size() << " anims)\n";
     std::cout << "Maps:    " << state.getMapCount() << "\n";
     for (int m = 0; m < state.getMapCount(); ++m) {
         const QSize sz = state.getMapSize(m);
@@ -199,7 +194,7 @@ int main(int argc, char* argv[])
         QStringLiteral("path"));
     const QCommandLineOption opt_format(
         QStringList { QStringLiteral("f"), QStringLiteral("format") },
-        QStringLiteral("Export format: raw | prg | asm | c | sprites-raw | sprites-prg | sprites-asm | sprites-c."),
+        QStringLiteral("Export format: raw | prg | asm | c."),
         QStringLiteral("format"));
     const QCommandLineOption opt_addr(
         QStringLiteral("addr"),
@@ -372,70 +367,6 @@ int main(int argc, char* argv[])
         QDir().mkpath(out_info.absolutePath());
         return raw_out;
     };
-
-    if (fmt == QLatin1StringView("sprites-raw")) {
-        const vchar64::Result<qint64> res = StateExport::saveSpritesRaw(
-            state.spriteBank(),
-            resolve_out_file(QStringLiteral("-sprites.bin")));
-        if (!res.isOk()) {
-            std::cerr << "Export failed: " << res.error().detail.toStdString() << "\n";
-            return 1;
-        }
-        return 0;
-    }
-    if (fmt == QLatin1StringView("sprites-prg")) {
-        uint16_t sprite_addr = 0x2000U;
-        if (parser.isSet(opt_addr)) {
-            QString addr_str = parser.value(opt_addr).trimmed();
-            int base = 10;
-            if (addr_str.startsWith(QLatin1Char('$'))) {
-                addr_str = addr_str.mid(1);
-                base = 16;
-            } else if (addr_str.startsWith(QLatin1StringView("0x"), Qt::CaseInsensitive)) {
-                addr_str = addr_str.mid(2);
-                base = 16;
-            }
-            bool ok = false;
-            const uint val = addr_str.toUInt(&ok, base);
-            if (!ok || val > 0xFFFFU) {
-                std::cerr << "Error: invalid --addr value '" << parser.value(opt_addr).toStdString() << "'.\n";
-                return 2;
-            }
-            sprite_addr = static_cast<uint16_t>(val);
-        }
-        const vchar64::Result<qint64> res = StateExport::saveSpritesPRG(
-            state.spriteBank(),
-            resolve_out_file(QStringLiteral("-sprites.prg")),
-            sprite_addr);
-        if (!res.isOk()) {
-            std::cerr << "Export failed: " << res.error().detail.toStdString() << "\n";
-            return 1;
-        }
-        return 0;
-    }
-    if (fmt == QLatin1StringView("sprites-asm")) {
-        const vchar64::Result<qint64> res = StateExport::saveSpritesAsm(
-            state.spriteBank(),
-            resolve_out_file(QStringLiteral("-sprites.asm")),
-            in_info.completeBaseName() + QStringLiteral("_sprites"),
-            props.asmDialect);
-        if (!res.isOk()) {
-            std::cerr << "Export failed: " << res.error().detail.toStdString() << "\n";
-            return 1;
-        }
-        return 0;
-    }
-    if (fmt == QLatin1StringView("sprites-c")) {
-        const vchar64::Result<qint64> res = StateExport::saveSpritesC(
-            state.spriteBank(),
-            resolve_out_file(QStringLiteral("-sprites.c")),
-            in_info.completeBaseName() + QStringLiteral("_sprites"));
-        if (!res.isOk()) {
-            std::cerr << "Export failed: " << res.error().detail.toStdString() << "\n";
-            return 1;
-        }
-        return 0;
-    }
 
     State::ExportFormat target_format = props.format;
     QString default_ext = QStringLiteral(".bin");

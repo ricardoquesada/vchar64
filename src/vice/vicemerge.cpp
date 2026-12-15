@@ -38,9 +38,7 @@ limitations under the License.
 #include <QUndoStack>
 
 #include "core/documentimagerenderer.h"
-#include "core/entitylayer.h"
 #include "core/result.h"
-#include "core/spritebank.h"
 #include "palette.h"
 #include "state.h"
 #include "vice/viceripper.h"
@@ -88,49 +86,6 @@ private:
     QUndoStack* _stack = nullptr;
 };
 
-// Tracks how an incoming EntityType::typeId was remapped onto the destination
-// project and retains its pre-offset source sprite index for ViceSpriteMeta
-// coordinate lookup.
-struct RemappedEntityTypeInfo {
-    bool valid = false;
-    uint8_t new_type_id = 0U;
-    int source_sprite_index = -1;
-};
-
-// Sanitizes a raw incoming overlaySpriteIndex against the surviving appended
-// range [0, appended_count) and self-links, then shifts valid links by
-// base_offset. Returns -1 when the link is invalid, self-referential, or
-// points to a sprite truncated by SpriteBank::kMaxSprites.
-[[nodiscard]] int16_t SanitizeAndShiftOverlayIndex(
-    int16_t raw_overlay,
-    size_t local_index,
-    size_t appended_count,
-    size_t base_offset) noexcept
-{
-    const int overlay_index = static_cast<int>(raw_overlay);
-    if (overlay_index < 0
-        || static_cast<size_t>(overlay_index) >= appended_count
-        || static_cast<size_t>(overlay_index) == local_index) {
-        return int16_t { -1 };
-    }
-    return static_cast<int16_t>(base_offset + static_cast<size_t>(overlay_index));
-}
-
-// Finds and reserves the lowest unused 8-bit EntityType ID in [0, 255].
-// Returns the allocated ID, or -1 if all 256 IDs are already occupied.
-[[nodiscard]] int AllocateLowestUnusedTypeId(
-    std::array<bool, vchar64::EntityType::kMaxTypes>& used_type_ids) noexcept
-{
-    for (int candidate = 0; candidate < vchar64::EntityType::kMaxTypes; ++candidate) {
-        const size_t slot = static_cast<size_t>(candidate);
-        if (!used_type_ids[slot]) {
-            used_type_ids[slot] = true;
-            return candidate;
-        }
-    }
-    return -1;
-}
-
 // Validates all selection constraints, mode compatibility, buffer dimensions,
 // and map capacity limits BEFORE opening a QUndoStack macro.
 [[nodiscard]] vchar64::Result<void> ValidateMergeRequest(
@@ -143,19 +98,11 @@ struct RemappedEntityTypeInfo {
         || selection.importTileset
         || selection.importMaterials
         || selection.importMap
-        || selection.importVicColors
-        || selection.importSprites
-        || selection.importEntities;
+        || selection.importVicColors;
     if (!any_selected) {
         return vchar64::Result<void>::err(
             vchar64::ErrorCode::UnsupportedFormat,
             QStringLiteral("No assets selected to import from VICE snapshot."));
-    }
-
-    if (selection.importEntities && !selection.importSprites) {
-        return vchar64::Result<void>::err(
-            vchar64::ErrorCode::UnsupportedFormat,
-            QStringLiteral("Importing linked entities requires importing hardware sprites."));
     }
 
     if (selection.importCharset && !compatibility.canMergeCharset) {
@@ -452,330 +399,9 @@ void ApplyVicColorMerge(
     }
 }
 
-// Holds precomputed entity merge outputs and warnings so callers can check
-// whether any entity state mutates before opening a QUndoStack macro.
-struct PreparedEntityMerge {
-    int dest_map_index = 0;
-    std::vector<vchar64::EntityType> merged_types;
-    vchar64::MapEntityLayer merged_layer;
-    QStringList warnings;
-};
-
-// Computes merged entity types and destination map placements without mutating
-// target, allocating lowest unused uint8_t type IDs across all maps, skipping
-// sprites truncated by the 256-sprite bank cap, projecting coordinates against
-// the destination tile pixel size (unless preservePreprojectedEntityCoords is
-// set), clamping onto the map, and preserving existing entities and trigger zones.
-[[nodiscard]] PreparedEntityMerge PrepareEntityMerge(
-    const State& target,
-    const vchar64::ViceMergePayload& payload,
-    size_t base_offset,
-    size_t appended_count)
-{
-    PreparedEntityMerge prepared;
-    prepared.dest_map_index = target.getMapIndex();
-    const QSize dest_map_size = target.getMapSize(prepared.dest_map_index);
-    const int dest_width = std::max(1, dest_map_size.width());
-    const int dest_height = std::max(1, dest_map_size.height());
-    const QSize dest_tile_chars = target.getTileProperties().size;
-    const int tile_pixel_width = std::max(1, dest_tile_chars.width()) * 8;
-    const int tile_pixel_height = std::max(1, dest_tile_chars.height()) * 8;
-
-    prepared.merged_types = target.entityTypes();
-    prepared.merged_layer = target.entityLayer(prepared.dest_map_index);
-
-    // Reserve IDs from both registered EntityTypes and placements across ALL maps
-    // (not just the destination map) so orphan placements on earlier maps whose
-    // type definition was deleted cannot silently collide with a newly allocated ID.
-    std::array<bool, vchar64::EntityType::kMaxTypes> used_type_ids { };
-    for (const vchar64::EntityType& existing_type : prepared.merged_types) {
-        used_type_ids[static_cast<size_t>(existing_type.typeId)] = true;
-    }
-    for (int map_idx = 0; map_idx < target.getMapCount(); ++map_idx) {
-        for (const vchar64::MapEntity& existing_entity : target.entityLayer(map_idx).entities) {
-            used_type_ids[static_cast<size_t>(existing_entity.typeId)] = true;
-        }
-    }
-
-    std::array<RemappedEntityTypeInfo, vchar64::EntityType::kMaxTypes> type_id_map { };
-    size_t skipped_truncated_types = 0U;
-    size_t skipped_full_type_ids = 0U;
-
-    for (const vchar64::EntityType& incoming_type : payload.entityTypes) {
-        const int source_sprite_index = static_cast<int>(incoming_type.spriteIndex);
-        if (source_sprite_index >= 0 && static_cast<size_t>(source_sprite_index) >= appended_count) {
-            ++skipped_truncated_types;
-            continue;
-        }
-
-        const int allocated_id = AllocateLowestUnusedTypeId(used_type_ids);
-        if (allocated_id < 0) {
-            ++skipped_full_type_ids;
-            continue;
-        }
-
-        vchar64::EntityType remapped_type = incoming_type;
-        remapped_type.typeId = static_cast<uint8_t>(allocated_id);
-        if (source_sprite_index >= 0) {
-            remapped_type.spriteIndex = static_cast<int16_t>(
-                base_offset + static_cast<size_t>(source_sprite_index));
-        }
-
-        const size_t incoming_slot = static_cast<size_t>(incoming_type.typeId);
-        if (!type_id_map[incoming_slot].valid) {
-            type_id_map[incoming_slot] = RemappedEntityTypeInfo {
-                true,
-                remapped_type.typeId,
-                source_sprite_index,
-            };
-        }
-        prepared.merged_types.push_back(std::move(remapped_type));
-    }
-
-    size_t skipped_entity_cap = 0U;
-    for (const vchar64::MapEntity& incoming_entity : payload.entityLayer.entities) {
-        const RemappedEntityTypeInfo& mapped_info = type_id_map[static_cast<size_t>(incoming_entity.typeId)];
-        if (!mapped_info.valid) {
-            continue;
-        }
-        if (prepared.merged_layer.entities.size() >= vchar64::MapEntityLayer::kMaxEntitiesPerMap) {
-            ++skipped_entity_cap;
-            continue;
-        }
-
-        vchar64::MapEntity placed_entity = incoming_entity;
-        placed_entity.typeId = mapped_info.new_type_id;
-
-        // Re-project VIC-II pixel coordinates against the destination tile pitch when
-        // active hardware metadata is present and coordinates were not pre-projected
-        // (such as cropped map sub-region finalization); otherwise clamp precomputed
-        // cell coordinates directly into destination map bounds.
-        const bool has_vic_meta = mapped_info.source_sprite_index >= 0
-            && static_cast<size_t>(mapped_info.source_sprite_index) < payload.spriteMeta.size()
-            && payload.spriteMeta[static_cast<size_t>(mapped_info.source_sprite_index)].hwIndex >= 0;
-        if (has_vic_meta && !payload.preservePreprojectedEntityCoords) {
-            const vchar64::vice::ViceSpriteMeta& sprite_meta = payload.spriteMeta[static_cast<size_t>(mapped_info.source_sprite_index)];
-            placed_entity.x = static_cast<uint16_t>(vchar64::ProjectVicCoordToCell(
-                sprite_meta.vicX,
-                vchar64::kVicBorderOriginX,
-                vchar64::kVicSpriteCenterOffsetX,
-                tile_pixel_width,
-                dest_width));
-            placed_entity.y = static_cast<uint16_t>(vchar64::ProjectVicCoordToCell(
-                sprite_meta.vicY,
-                vchar64::kVicBorderOriginY,
-                vchar64::kVicSpriteCenterOffsetY,
-                tile_pixel_height,
-                dest_height));
-        } else {
-            placed_entity.x = static_cast<uint16_t>(
-                std::clamp(static_cast<int>(incoming_entity.x), 0, dest_width - 1));
-            placed_entity.y = static_cast<uint16_t>(
-                std::clamp(static_cast<int>(incoming_entity.y), 0, dest_height - 1));
-        }
-        prepared.merged_layer.entities.push_back(placed_entity);
-    }
-
-    prepared.merged_layer.clampToMapSize(dest_map_size);
-
-    if (skipped_truncated_types > 0U) {
-        prepared.warnings.append(
-            QStringLiteral("Skipped %1 entity type(s) linked to truncated sprites.")
-                .arg(skipped_truncated_types));
-    }
-    if (skipped_full_type_ids > 0U) {
-        prepared.warnings.append(
-            QStringLiteral("Entity type limit (%1) reached; skipped %2 incoming entity type(s).")
-                .arg(vchar64::EntityType::kMaxTypes)
-                .arg(skipped_full_type_ids));
-    }
-    if (skipped_entity_cap > 0U) {
-        prepared.warnings.append(
-            QStringLiteral("Map entity limit (%1) reached; skipped %2 incoming entity placement(s).")
-                .arg(vchar64::MapEntityLayer::kMaxEntitiesPerMap)
-                .arg(skipped_entity_cap));
-    }
-
-    return prepared;
-}
-
 } // namespace
 
 namespace vchar64 {
-
-int ProjectVicCoordToCell(
-    int vic_coord,
-    int border_origin,
-    int sprite_half_extent,
-    int cell_px,
-    int map_extent) noexcept
-{
-    const int safe_cell_px = std::max(1, cell_px);
-    const int safe_map_extent = std::max(1, map_extent);
-    // Clamp sprites positioned left/above the visible VIC-II border directly to
-    // cell 0 before dividing so negative offsets never map to negative cells.
-    const int shifted = vic_coord - border_origin + sprite_half_extent;
-    const int raw_cell = (shifted <= 0) ? 0 : (shifted / safe_cell_px);
-    return std::clamp(raw_cell, 0, safe_map_extent - 1);
-}
-
-SpriteBank FilterSelectedSprites(
-    const SpriteBank& source_bank,
-    const std::vector<bool>& selected_mask,
-    const std::vector<vice::ViceSpriteMeta>* source_meta,
-    const std::vector<EntityType>* source_entity_types,
-    const MapEntityLayer* source_entity_layer,
-    std::vector<vice::ViceSpriteMeta>* out_filtered_meta,
-    std::vector<EntityType>* out_filtered_types,
-    MapEntityLayer* out_filtered_layer)
-{
-    SpriteBank filtered_bank;
-    filtered_bank.multicolor0 = static_cast<uint8_t>(source_bank.multicolor0 & 0x0FU);
-    filtered_bank.multicolor1 = static_cast<uint8_t>(source_bank.multicolor1 & 0x0FU);
-
-    // Stage optional outputs in local containers before moving into caller out-pointers
-    // so aliasing input and output pointers (e.g. filtering in place) remains safe.
-    std::vector<vice::ViceSpriteMeta> filtered_meta;
-    std::vector<EntityType> filtered_types;
-    MapEntityLayer filtered_layer;
-
-    const size_t source_count = source_bank.sprites.size();
-    const size_t mask_count = std::min(source_count, selected_mask.size());
-    std::vector<int16_t> old_to_new(source_count, int16_t { -1 });
-
-    filtered_bank.sprites.reserve(std::min(mask_count, SpriteBank::kMaxSprites));
-    if (out_filtered_meta != nullptr && source_meta != nullptr) {
-        filtered_meta.reserve(std::min(mask_count, source_meta->size()));
-    }
-
-    for (size_t old_index = 0U; old_index < mask_count; ++old_index) {
-        if (!selected_mask[old_index]) {
-            continue;
-        }
-        if (filtered_bank.sprites.size() >= SpriteBank::kMaxSprites) {
-            break;
-        }
-        const int16_t new_index = static_cast<int16_t>(filtered_bank.sprites.size());
-        old_to_new[old_index] = new_index;
-        filtered_bank.sprites.push_back(source_bank.sprites[old_index]);
-        if (out_filtered_meta != nullptr
-            && source_meta != nullptr
-            && old_index < source_meta->size()) {
-            filtered_meta.push_back((*source_meta)[old_index]);
-        }
-    }
-
-    // Remap surviving overlaySpriteIndex links and sanitize broken, self, or
-    // out-of-bounds references to -1.
-    for (size_t new_index = 0U; new_index < filtered_bank.sprites.size(); ++new_index) {
-        HardwareSprite& sprite = filtered_bank.sprites[new_index];
-        const int old_overlay = static_cast<int>(sprite.overlaySpriteIndex);
-        if (old_overlay < 0 || static_cast<size_t>(old_overlay) >= old_to_new.size()) {
-            sprite.overlaySpriteIndex = -1;
-            continue;
-        }
-        const int16_t mapped_overlay = old_to_new[static_cast<size_t>(old_overlay)];
-        if (mapped_overlay < 0 || static_cast<size_t>(mapped_overlay) == new_index) {
-            sprite.overlaySpriteIndex = -1;
-        } else {
-            sprite.overlaySpriteIndex = mapped_overlay;
-        }
-    }
-
-    if (source_entity_types != nullptr) {
-        std::array<bool, EntityType::kMaxTypes> surviving_type_ids { };
-        for (const EntityType& source_type : *source_entity_types) {
-            const int old_sprite_index = static_cast<int>(source_type.spriteIndex);
-            if (old_sprite_index < 0
-                || static_cast<size_t>(old_sprite_index) >= old_to_new.size()) {
-                continue;
-            }
-            const int16_t mapped_sprite = old_to_new[static_cast<size_t>(old_sprite_index)];
-            if (mapped_sprite < 0) {
-                continue;
-            }
-            surviving_type_ids[static_cast<size_t>(source_type.typeId)] = true;
-            if (out_filtered_types != nullptr) {
-                EntityType remapped_type = source_type;
-                remapped_type.spriteIndex = mapped_sprite;
-                filtered_types.push_back(std::move(remapped_type));
-            }
-        }
-
-        if (out_filtered_layer != nullptr && source_entity_layer != nullptr) {
-            for (const MapEntity& entity : source_entity_layer->entities) {
-                if (surviving_type_ids[static_cast<size_t>(entity.typeId)]) {
-                    filtered_layer.entities.push_back(entity);
-                }
-            }
-            if (!filtered_bank.sprites.empty()) {
-                filtered_layer.zones = source_entity_layer->zones;
-            }
-        }
-    }
-
-    if (out_filtered_meta != nullptr) {
-        *out_filtered_meta = std::move(filtered_meta);
-    }
-    if (out_filtered_types != nullptr) {
-        *out_filtered_types = std::move(filtered_types);
-    }
-    if (out_filtered_layer != nullptr) {
-        *out_filtered_layer = std::move(filtered_layer);
-    }
-    return filtered_bank;
-}
-
-SpriteBank MergeSpriteBanks(
-    const SpriteBank& existing,
-    const SpriteBank& incoming,
-    ViceSpriteMergeMode mode,
-    bool update_shared_colors,
-    size_t* out_base_offset,
-    size_t* out_appended_count)
-{
-    SpriteBank merged;
-    size_t base_offset = 0U;
-    size_t appended_count = 0U;
-
-    if (mode == ViceSpriteMergeMode::kReplace) {
-        merged.multicolor0 = static_cast<uint8_t>(incoming.multicolor0 & 0x0FU);
-        merged.multicolor1 = static_cast<uint8_t>(incoming.multicolor1 & 0x0FU);
-        appended_count = std::min(incoming.sprites.size(), SpriteBank::kMaxSprites);
-    } else {
-        merged = existing;
-        if (merged.sprites.size() > SpriteBank::kMaxSprites) {
-            merged.sprites.resize(SpriteBank::kMaxSprites);
-        }
-        base_offset = merged.sprites.size();
-        const size_t remaining_capacity = SpriteBank::kMaxSprites - base_offset;
-        appended_count = std::min(incoming.sprites.size(), remaining_capacity);
-
-        if (update_shared_colors || existing.sprites.empty()) {
-            merged.multicolor0 = static_cast<uint8_t>(incoming.multicolor0 & 0x0FU);
-            merged.multicolor1 = static_cast<uint8_t>(incoming.multicolor1 & 0x0FU);
-        }
-    }
-
-    merged.sprites.reserve(base_offset + appended_count);
-    for (size_t local_index = 0U; local_index < appended_count; ++local_index) {
-        HardwareSprite sprite = incoming.sprites[local_index];
-        sprite.overlaySpriteIndex = SanitizeAndShiftOverlayIndex(
-            sprite.overlaySpriteIndex,
-            local_index,
-            appended_count,
-            base_offset);
-        merged.sprites.push_back(std::move(sprite));
-    }
-
-    if (out_base_offset != nullptr) {
-        *out_base_offset = base_offset;
-    }
-    if (out_appended_count != nullptr) {
-        *out_appended_count = appended_count;
-    }
-    return merged;
-}
 
 ViceMergeCompatibility CheckViceMergeCompatibility(
     const State& target,
@@ -793,12 +419,12 @@ ViceMergeCompatibility CheckViceMergeCompatibility(
             compatibility.canMergeVicColors = false;
             compatibility.vicColorsBgOnly = false;
             compatibility.incompatibilityReason = QStringLiteral(
-                "Bitmap Hi-Res projects cannot merge charsets, tilesets, materials, maps, or VIC-II background registers ($D021-$D024); sprites can still be merged.");
+                "Bitmap Hi-Res projects cannot merge charsets, tilesets, materials, maps, or VIC-II background registers ($D021-$D024).");
         } else {
             compatibility.canMergeVicColors = true;
             compatibility.vicColorsBgOnly = true;
             compatibility.incompatibilityReason = QStringLiteral(
-                "Bitmap Multicolor projects cannot merge charsets, tilesets, materials, or maps; only $D021 background color and sprites can be merged.");
+                "Bitmap Multicolor projects cannot merge charsets, tilesets, materials, or maps; only $D021 background color can be merged.");
         }
         return compatibility;
     }
@@ -812,7 +438,7 @@ ViceMergeCompatibility CheckViceMergeCompatibility(
         compatibility.canMergeVicColors = true;
         compatibility.vicColorsBgOnly = false;
         compatibility.incompatibilityReason = QStringLiteral(
-            "40x25 Bitmap Picture Rip cannot merge its bitmap or map into a Text/ECM project; use Create New Project or merge only VIC colors and sprites.");
+            "40x25 Bitmap Picture Rip cannot merge its bitmap or map into a Text/ECM project; use Create New Project or merge only VIC colors.");
         return compatibility;
     }
 
@@ -887,49 +513,12 @@ Result<ImportReport> ApplyViceMergeToState(
     const bool vic_colors_mutates = selection.importVicColors
         && (map_mutates || WillVicColorMergeMutate(target, payload, compatibility));
 
-    SpriteBank merged_bank;
-    size_t base_offset = 0U;
-    size_t appended_count = 0U;
-    bool sprites_mutates = false;
-    if (selection.importSprites) {
-        merged_bank = MergeSpriteBanks(
-            target.spriteBank(),
-            payload.sprites,
-            selection.spriteMode,
-            selection.updateSharedSpriteColors,
-            &base_offset,
-            &appended_count);
-        sprites_mutates = (merged_bank != target.spriteBank());
-        if (appended_count < payload.sprites.sprites.size()) {
-            const size_t dropped_sprites = payload.sprites.sprites.size() - appended_count;
-            report.warnings.append(
-                QStringLiteral("Sprite bank reached the %1-sprite limit; truncated %2 incoming sprite(s).")
-                    .arg(SpriteBank::kMaxSprites)
-                    .arg(dropped_sprites));
-        }
-    }
-
-    std::optional<PreparedEntityMerge> precomputed_entities;
-    bool entities_mutates = false;
-    if (selection.importEntities && !map_mutates && !tileset_mutates) {
-        precomputed_entities = PrepareEntityMerge(target, payload, base_offset, appended_count);
-        const bool types_differ = (precomputed_entities->merged_types != target.entityTypes());
-        const bool layer_differs = (precomputed_entities->merged_layer
-            != target.entityLayer(precomputed_entities->dest_map_index));
-        entities_mutates = types_differ || layer_differs;
-    }
-
     const bool will_mutate = charset_mutates
         || tileset_mutates
         || materials_mutates
         || map_mutates
-        || vic_colors_mutates
-        || sprites_mutates
-        || entities_mutates;
+        || vic_colors_mutates;
     if (!will_mutate) {
-        if (precomputed_entities.has_value()) {
-            report.warnings.append(precomputed_entities->warnings);
-        }
         return Result<ImportReport>::ok(std::move(report));
     }
 
@@ -978,28 +567,6 @@ Result<ImportReport> ApplyViceMergeToState(
     // 5. VIC-II background/multicolor registers ($D021..$D024, or $D021 only in Bitmap Multicolor).
     if (selection.importVicColors) {
         ApplyVicColorMerge(target, payload, compatibility);
-    }
-
-    // 6. Hardware sprites merge (Append or Replace, capped at SpriteBank::kMaxSprites).
-    if (selection.importSprites) {
-        if (sprites_mutates) {
-            target.setSpriteBank(merged_bank);
-        }
-        report.bytesRead += static_cast<qint64>(appended_count * HardwareSprite::kAlignedBytes);
-    }
-
-    // 7. Linked map entities (runs AFTER importTileset, importMap, and importSprites so
-    //    placements project onto the final tile dimensions, map bounds, and sprite indices).
-    if (selection.importEntities) {
-        PreparedEntityMerge prepared_entities = precomputed_entities.has_value()
-            ? std::move(*precomputed_entities)
-            : PrepareEntityMerge(target, payload, base_offset, appended_count);
-        report.warnings.append(prepared_entities.warnings);
-        target.setEntityTypes(prepared_entities.merged_types);
-        target.setMapEntityLayer(
-            prepared_entities.dest_map_index,
-            prepared_entities.merged_layer,
-            QStringLiteral("Import VICE Sprite Entities"));
     }
 
     return Result<ImportReport>::ok(std::move(report));

@@ -35,7 +35,6 @@ limitations under the License.
 #include <QPoint>
 #include <QWidget>
 
-#include "core/spritebank.h"
 #include "vice/viceripper.h"
 #include "vice_ui/vicememorymapbar.h"
 
@@ -81,18 +80,6 @@ public:
         bool allowUnaligned,
         bool validSnapshot);
 
-    /** @brief Supplies active VIC-II sprites and hardware metadata for the Screen RAM overlay. */
-    void setActiveVicOverlaySprites(
-        const vchar64::SpriteBank& sprites,
-        const std::vector<vchar64::vice::ViceSpriteMeta>& spriteMeta);
-    /** @brief Clears active VIC-II overlay sprites on the Screen RAM canvas. */
-    void clearActiveVicOverlaySprites();
-
-    /** @brief Sets the `Show Sprites` overlay checkbox programmatically without emitting signals. */
-    void setShowSpritesOverlay(bool enabled);
-    /** @brief Returns `true` when `showSpritesOverlayCheck` is checked. */
-    [[nodiscard]] bool isShowSpritesOverlayChecked() const noexcept;
-
     /** @brief Syncs Grid checkbox and both Tab 1 canvases programmatically without emitting signals. */
     void setGridVisible(bool visible);
     /** @brief Syncs CRT preview checkbox and both Tab 1 canvases programmatically without emitting signals. */
@@ -131,8 +118,6 @@ signals:
     void gridToggled(bool visible);
     /** @brief Emitted when `displayCrtCheck` toggles. */
     void crtPreviewToggled(bool enabled);
-    /** @brief Emitted when `showSpritesOverlayCheck` toggles. */
-    void showSpritesOverlayToggled(bool enabled);
 
     /** @brief Emitted when a clickable palette swatch (`SwatchSlot`) is clicked. */
     void swatchClicked(int swatchSlot);
@@ -182,7 +167,6 @@ private:
 
     QCheckBox* _displayGridCheck = nullptr;
     QCheckBox* _displayCrtCheck = nullptr;
-    QCheckBox* _showSpritesOverlayCheck = nullptr;
     QComboBox* _charModeCombo = nullptr;
     QComboBox* _fgModeCombo = nullptr;
     std::array<QPushButton*, 4> _vicBankBtns { };

@@ -40,7 +40,6 @@ limitations under the License.
 #include <QSize>
 #include <QSizeF>
 
-#include "core/spritebank.h"
 #include "state.h"
 #include "vice/viceripper.h"
 #include "viewportcanvas.h"
@@ -104,22 +103,10 @@ public:
     /** @brief Returns `true` when content-space PAL/CRT preview is active. */
     [[nodiscard]] bool isCrtPreviewEnabled() const noexcept;
 
-    /** @brief Enables or disables compositing active VIC-II hardware sprites over `ViewMode::ScreenMap`. */
-    void setSpriteOverlayEnabled(bool enabled);
-    /** @brief Returns `true` when the Active VIC-II Sprite Overlay is enabled. */
-    [[nodiscard]] bool isSpriteOverlayEnabled() const noexcept;
-
-    /** @brief Marks whether a custom RAM map is active (suppressing hardware sprite overlay compositing). */
+    /** @brief Marks whether a custom RAM map is active. */
     void setCustomMapActive(bool customMapActive);
     /** @brief Returns `true` when a custom RAM map is active. */
     [[nodiscard]] bool isCustomMapActive() const noexcept;
-
-    /** @brief Supplies active VIC-II sprites and hardware metadata for `ScreenMap` overlay compositing. */
-    void setActiveVicSprites(
-        const vchar64::SpriteBank& sprites,
-        const std::vector<vchar64::vice::ViceSpriteMeta>& spriteMeta);
-    /** @brief Clears cached active VIC-II overlay sprites. */
-    void clearActiveVicSprites();
 
     /** @brief Highlights a logical `(col, row)` cell (or clears highlight), optionally scrolling it into view. */
     void setHighlightedCell(std::optional<QPoint> cell, bool scrollIntoView = false);
@@ -187,7 +174,6 @@ protected:
 private:
     void paintCharsetContent(QPainter& painter, const QRectF& exposedLogical);
     void paintGridContent(QPainter& painter, const QRectF& exposedLogical);
-    void paintSpriteOverlay(QPainter& painter, const QSizeF& contentBounds) const;
     void paintGridLines(QPainter& painter, int startCol, int endCol, int startRow, int endRow) const;
     void paintCellHighlights(QPainter& painter) const;
     void paintCropOverlay(QPainter& painter) const;
@@ -209,10 +195,7 @@ private:
     bool _displayGrid = false;
     bool _displayCrtPreview = false;
 
-    bool _spriteOverlayEnabled = false;
     bool _customMapActive = false;
-    vchar64::SpriteBank _overlaySprites;
-    std::vector<vchar64::vice::ViceSpriteMeta> _overlaySpriteMeta;
 
     QPoint _lastHoveredCell { -1, -1 };
     std::optional<QPoint> _highlightedCell;

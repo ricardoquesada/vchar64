@@ -598,7 +598,6 @@ void State::copyState(const State& other)
     _flexiGrid = other._flexiGrid;
     _entityTypes = other._entityTypes;
     _animationSet = other._animationSet;
-    _spriteBank = other._spriteBank;
     _hardwarePlatform = other._hardwarePlatform;
     _keyMapConfig = other._keyMapConfig;
     _keyboardMapping = other._keyboardMapping;
@@ -691,7 +690,6 @@ void State::reset()
     _flexiGrid = { };
     _entityTypes.clear();
     _animationSet = { };
-    _spriteBank = { };
     _hardwarePlatform = vchar64::HardwarePlatform::kC64VicII;
     _keyMapConfig = { };
     _keyboardMapping = KEYBOARD_MAPPING_C64;
@@ -8155,19 +8153,6 @@ void State::setAnimationSetDirect(const vchar64::AnimationSet& anim_set)
     _animationSet = anim_set;
 }
 
-void State::setSpriteBank(const vchar64::SpriteBank& bank)
-{
-    if (_spriteBank == bank) {
-        return;
-    }
-    _undoStack->push(new SetSpriteBankCommand(this, bank));
-}
-
-void State::setSpriteBankDirect(const vchar64::SpriteBank& bank)
-{
-    _spriteBank = bank;
-}
-
 void State::setHardwarePlatform(vchar64::HardwarePlatform platform)
 {
     if (_hardwarePlatform == platform) {
@@ -8198,13 +8183,6 @@ void State::_setAnimationSet(const vchar64::AnimationSet& anim_set)
 {
     _animationSet = anim_set;
     emit animationsUpdated();
-    emit contentsChanged();
-}
-
-void State::_setSpriteBank(const vchar64::SpriteBank& bank)
-{
-    _spriteBank = bank;
-    emit spriteBankUpdated();
     emit contentsChanged();
 }
 

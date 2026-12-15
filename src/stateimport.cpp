@@ -54,7 +54,6 @@ limitations under the License.
 #include "core/hardwareprofile.h"
 #include "core/keymap.h"
 #include "core/result.h"
-#include "core/spritebank.h"
 #include "state.h"
 
 namespace {
@@ -1733,8 +1732,6 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
     ParsedExtendedExportOptionsChunk staged_xopt;
     bool has_staged_anim_chunk = false;
     vchar64::AnimationSet staged_animations;
-    bool has_staged_sprt_chunk = false;
-    vchar64::SpriteBank staged_sprites;
     bool has_staged_hwp0_chunk = false;
     vchar64::HardwarePlatform staged_hardware_platform = vchar64::HardwarePlatform::kC64VicII;
     bool has_staged_kmap_chunk = false;
@@ -1887,13 +1884,6 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                         QStringLiteral("Malformed VChar64 v6 ANIM metadata chunk"));
                 }
                 has_staged_anim_chunk = true;
-            } else if (std::memcmp(chunk_header.data(), "SPRT", 4) == 0) {
-                if (!vchar64::DeserializeSpriteBankChunk(chunk_payload, &staged_sprites)) {
-                    return vchar64::Result<vchar64::ImportReport>::err(
-                        vchar64::ErrorCode::FileReadFailed,
-                        QStringLiteral("Malformed VChar64 v6 SPRT metadata chunk"));
-                }
-                has_staged_sprt_chunk = true;
             } else if (std::memcmp(chunk_header.data(), "HWP0", 4) == 0) {
                 if (!vchar64::DeserializeHardwareProfileChunk(
                         chunk_payload,
@@ -2088,9 +2078,6 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
     }
     if (has_staged_anim_chunk) {
         state.setAnimationSetDirect(std::move(staged_animations));
-    }
-    if (has_staged_sprt_chunk) {
-        state.setSpriteBankDirect(std::move(staged_sprites));
     }
     if (has_staged_hwp0_chunk) {
         state.setHardwarePlatformDirect(staged_hardware_platform);

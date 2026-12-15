@@ -52,7 +52,6 @@ limitations under the License.
 #include <QStyle>
 #include <QVBoxLayout>
 
-#include "core/spritebank.h"
 #include "palette.h"
 #include "state.h"
 #include "vice/vicemerge.h"
@@ -71,22 +70,10 @@ constexpr int kMapThumbWidthPx = 144;
 constexpr int kMapThumbHeightPx = 96;
 constexpr int kMapGridWidthPx = 188;
 constexpr int kMapGridHeightPx = 124;
-constexpr int kSpriteThumbWidthPx = 28;
-constexpr int kSpriteThumbHeightPx = 24;
 constexpr int kSwatchChipSizePx = 12;
 constexpr int kSwatchChipGapPx = 2;
 constexpr int kCharsetRowHeightPx = 42;
 constexpr int kPaletteRowHeightPx = 36;
-constexpr int kSpriteBankRowHeightPx = 36;
-
-// Formats an exclusive 32-bit RAM end address (up to $10000) as uppercase hex.
-[[nodiscard]] QString FormatHexEndAddress(uint32_t end_address)
-{
-    if (end_address > 0xFFFFU) {
-        return QStringLiteral("$%1").arg(end_address, 5, 16, QLatin1Char('0')).toUpper();
-    }
-    return FormatHex4(static_cast<uint16_t>(end_address));
-}
 
 // Returns a concise localized video mode name for an ActiveVicSummary mode byte.
 [[nodiscard]] QString VideoModeShortName(uint8_t mode)
@@ -254,75 +241,11 @@ constexpr int kSpriteBankRowHeightPx = 36;
     return QIcon(pixmap);
 }
 
-// Renders a compact mini-icon for the first non-empty hardware sprite inside a discovered bank.
-[[nodiscard]] QIcon RenderSpriteBankMiniIcon(
-    const uint8_t* ram_64k,
-    const vchar64::vice::SpriteBankDiscovery& discovery,
-    const vchar64::vice::ActiveVicSummary& active_vic)
-{
-    if (ram_64k == nullptr || discovery.spriteCount <= 0) {
-        return QIcon();
-    }
-
-    const int probe_limit = std::min(discovery.spriteCount, 16);
-    int chosen_slot = 0;
-    for (int slot = 0; slot < probe_limit; ++slot) {
-        const uint32_t slot_addr = static_cast<uint32_t>(discovery.startAddress)
-            + static_cast<uint32_t>(slot) * 64U;
-        if (slot_addr + 63U > 65536U) {
-            break;
-        }
-        bool any_non_zero = false;
-        for (size_t byte_index = 0U; byte_index < 63U; ++byte_index) {
-            if (ram_64k[static_cast<size_t>(slot_addr) + byte_index] != 0U) {
-                any_non_zero = true;
-                break;
-            }
-        }
-        if (any_non_zero) {
-            chosen_slot = slot;
-            break;
-        }
-    }
-
-    const uint32_t chosen_addr = static_cast<uint32_t>(discovery.startAddress)
-        + static_cast<uint32_t>(chosen_slot) * 64U;
-    if (chosen_addr + 63U > 65536U) {
-        return QIcon();
-    }
-
-    const uint8_t bg_color_index = static_cast<uint8_t>(active_vic.vicBgColors[0] & 0x0FU);
-    vchar64::SpriteBank mini_bank;
-    mini_bank.multicolor0 = active_vic.spriteMulticolors[0];
-    mini_bank.multicolor1 = active_vic.spriteMulticolors[1];
-    vchar64::HardwareSprite sprite;
-    // Avoid white-on-white thumbnails when the snapshot background ($D021) is White (1).
-    sprite.color = (bg_color_index == 1U) ? 0U : 1U;
-    sprite.multicolor = false;
-    std::copy_n(ram_64k + static_cast<size_t>(chosen_addr), sprite.pixels.size(), sprite.pixels.begin());
-    mini_bank.sprites.push_back(sprite);
-
-    const QImage rendered = vchar64::RenderSpriteImage(mini_bank, 0, false);
-    QPixmap pixmap(kSpriteThumbWidthPx, kSpriteThumbHeightPx);
-    pixmap.fill(Palette::getColor(static_cast<int>(bg_color_index)));
-
-    QPainter painter(&pixmap);
-    painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
-    const int offset_x = (kSpriteThumbWidthPx - rendered.width()) / 2;
-    const int offset_y = (kSpriteThumbHeightPx - rendered.height()) / 2;
-    painter.drawImage(offset_x, offset_y, rendered);
-    painter.setPen(QColor(110, 120, 136, 180));
-    painter.setBrush(Qt::NoBrush);
-    painter.drawRect(0, 0, kSpriteThumbWidthPx - 1, kSpriteThumbHeightPx - 1);
-    painter.end();
-    return QIcon(pixmap);
-}
-
-// Collects ordered palette swatch color indices from a 6502 VIC-II cluster ($D021..$D026).
+// Collects ordered palette swatch color indices from a 6502 VIC-II cluster ($D021..$D024).
 [[nodiscard]] std::vector<uint8_t> ClusterSwatchColors(const vchar64::vice::VicRegisterCluster& cluster)
 {
     std::vector<uint8_t> colors;
-    colors.reserve(6U);
+    colors.reserve(4U);
     if (cluster.d021.has_value()) {
         colors.push_back(*cluster.d021);
     }
@@ -334,12 +257,6 @@ constexpr int kSpriteBankRowHeightPx = 36;
     }
     if (cluster.d024.has_value()) {
         colors.push_back(*cluster.d024);
-    }
-    if (cluster.d025.has_value()) {
-        colors.push_back(*cluster.d025);
-    }
-    if (cluster.d026.has_value()) {
-        colors.push_back(*cluster.d026);
     }
     return colors;
 }
@@ -365,16 +282,6 @@ constexpr int kSpriteBankRowHeightPx = 36;
             bg_vals.append(QString::number(*cluster.d024));
         }
         parts.append(ViceDiscoverySidebar::tr("BG %1").arg(bg_vals.join(QLatin1Char(','))));
-    }
-    if (cluster.hasSpriteMulticolors()) {
-        QStringList sp_vals;
-        if (cluster.d025.has_value()) {
-            sp_vals.append(QString::number(*cluster.d025));
-        }
-        if (cluster.d026.has_value()) {
-            sp_vals.append(QString::number(*cluster.d026));
-        }
-        parts.append(ViceDiscoverySidebar::tr("SP %1").arg(sp_vals.join(QLatin1Char(','))));
     }
     if (parts.isEmpty() && cluster.d018.has_value()) {
         const std::optional<uint16_t> cs_addr = cluster.resolvedCharsetAddress(fallback_vic_bank);
@@ -493,14 +400,13 @@ void ViceDiscoverySidebar::setAnalysisResult(const vchar64::vice::ViceAnalysisRe
 
     _paletteClusters.clear();
     for (const vchar64::vice::VicRegisterCluster& cluster : analysis.vicClusters) {
-        if (cluster.hasBgPalette() || cluster.hasSpriteMulticolors() || cluster.d018.has_value()) {
+        if (cluster.hasBgPalette() || cluster.d018.has_value()) {
             _paletteClusters.push_back(cluster);
         }
     }
 
     _mapDiscoveries = analysis.mapDiscoveries;
     _isPassAMapList = true;
-    _spriteBanks = analysis.spriteBanks;
     _scanning = false;
     _scanningMessage.clear();
 
@@ -508,7 +414,6 @@ void ViceDiscoverySidebar::setAnalysisResult(const vchar64::vice::ViceAnalysisRe
     rebuildCharsetList();
     rebuildPaletteList();
     rebuildMapList();
-    rebuildSpriteBankList();
     updateDuplicateHalfCropChip();
     updatePassAMapHint();
     updateSectionVisibility();
@@ -614,20 +519,6 @@ void ViceDiscoverySidebar::refreshThumbnails(
             }
         }
     }
-
-    // 5. Refresh Sprite Bank mini-icons.
-    if (ram_64k != nullptr && _spriteBankListWidget != nullptr) {
-        const int count = std::min(_spriteBankListWidget->count(), static_cast<int>(_spriteBanks.size()));
-        for (int row = 0; row < count; ++row) {
-            QListWidgetItem* const item = _spriteBankListWidget->item(row);
-            if (item != nullptr) {
-                item->setIcon(RenderSpriteBankMiniIcon(
-                    ram_64k,
-                    _spriteBanks[static_cast<size_t>(row)],
-                    _activeVic));
-            }
-        }
-    }
 }
 
 void ViceDiscoverySidebar::clearAnalysis()
@@ -639,7 +530,6 @@ void ViceDiscoverySidebar::clearAnalysis()
     _charsets.clear();
     _paletteClusters.clear();
     _mapDiscoveries.clear();
-    _spriteBanks.clear();
     _scanning = false;
     _scanningMessage.clear();
     _isPassAMapList = true;
@@ -649,7 +539,6 @@ void ViceDiscoverySidebar::clearAnalysis()
     rebuildCharsetList();
     rebuildPaletteList();
     rebuildMapList();
-    rebuildSpriteBankList();
     updateDuplicateHalfCropChip();
     updatePassAMapHint();
     updateSectionVisibility();
@@ -680,22 +569,6 @@ bool ViceDiscoverySidebar::canUndoAutoApply() const noexcept
     return (_undoAutoApplyButton != nullptr) && _undoAutoApplyButton->isEnabled();
 }
 
-void ViceDiscoverySidebar::setSpritesOnlyMode(bool sprites_only)
-{
-    if (_spritesOnlyMode == sprites_only) {
-        return;
-    }
-    _spritesOnlyMode = sprites_only;
-    rebuildActiveVicCard();
-    updateSectionVisibility();
-    updateStatusSummary();
-}
-
-bool ViceDiscoverySidebar::isSpritesOnlyMode() const noexcept
-{
-    return _spritesOnlyMode;
-}
-
 QListWidget* ViceDiscoverySidebar::mapCandidateListWidget() const noexcept
 {
     return _mapCandidateListWidget;
@@ -714,11 +587,6 @@ const std::vector<vchar64::vice::VicRegisterCluster>& ViceDiscoverySidebar::pale
 const std::vector<vchar64::vice::MapDiscovery>& ViceDiscoverySidebar::mapDiscoveries() const noexcept
 {
     return _mapDiscoveries;
-}
-
-const std::vector<vchar64::vice::SpriteBankDiscovery>& ViceDiscoverySidebar::spriteBankDiscoveries() const noexcept
-{
-    return _spriteBanks;
 }
 
 QSize ViceDiscoverySidebar::sizeHint() const
@@ -790,17 +658,6 @@ void ViceDiscoverySidebar::onDuplicateHalfCropClicked()
         return;
     }
     emit mapDuplicateHalfCropActivated(discovery, *discovery.suggestedUniqueCrop);
-}
-
-void ViceDiscoverySidebar::onSpriteBankItemActivated(QListWidgetItem* item)
-{
-    if (item == nullptr) {
-        return;
-    }
-    const int row = item->data(Qt::UserRole).toInt();
-    if (row >= 0 && static_cast<size_t>(row) < _spriteBanks.size()) {
-        emit spriteBankDiscoveryActivated(_spriteBanks[static_cast<size_t>(row)]);
-    }
 }
 
 void ViceDiscoverySidebar::buildUi()
@@ -954,29 +811,6 @@ void ViceDiscoverySidebar::buildUi()
     maps_layout->addWidget(_duplicateHalfCropButton);
     body_layout->addWidget(_mapsSection);
 
-    // Section 5: Sprite Banks.
-    _spriteBanksSection = new QWidget(scroll_body);
-    auto* const sprites_layout = new QVBoxLayout(_spriteBanksSection);
-    sprites_layout->setContentsMargins(0, 0, 0, 0);
-    sprites_layout->setSpacing(4);
-    _spriteBanksHeaderLabel = MakeSectionHeader(tr("Sprite Banks"), _spriteBanksSection);
-    sprites_layout->addWidget(_spriteBanksHeaderLabel);
-
-    _spriteBankListWidget = new QListWidget(_spriteBanksSection);
-    _spriteBankListWidget->setObjectName(QStringLiteral("spriteBankDiscoveryListWidget"));
-    _spriteBankListWidget->setIconSize(QSize(kSpriteThumbWidthPx, kSpriteThumbHeightPx));
-    _spriteBankListWidget->setMovement(QListView::Static);
-    _spriteBankListWidget->setSelectionMode(QAbstractItemView::SingleSelection);
-    _spriteBankListWidget->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    _spriteBankListWidget->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    _spriteBankListWidget->setTextElideMode(Qt::ElideRight);
-    connect(_spriteBankListWidget, &QListWidget::itemActivated, this, &ViceDiscoverySidebar::onSpriteBankItemActivated);
-    if (ShouldConnectItemClicked(_spriteBankListWidget)) {
-        connect(_spriteBankListWidget, &QListWidget::itemClicked, this, &ViceDiscoverySidebar::onSpriteBankItemActivated);
-    }
-    sprites_layout->addWidget(_spriteBankListWidget);
-    body_layout->addWidget(_spriteBanksSection);
-
     body_layout->addStretch(1);
     _scrollArea->setWidget(scroll_body);
     root_layout->addWidget(_scrollArea, 1);
@@ -995,21 +829,6 @@ void ViceDiscoverySidebar::rebuildActiveVicCard()
     }
 
     _activeVicButton->setEnabled(true);
-    if (_spritesOnlyMode) {
-        _activeVicButton->setText(
-            tr("Active VIC Sprites\n$D015=%1 (%2 enabled)")
-                .arg(FormatHex2(_activeVic.activeSpriteMask))
-                .arg(_activeVic.activeSpriteCount));
-        const std::vector<uint8_t> sp_colors {
-            _activeVic.spriteMulticolors[0],
-            _activeVic.spriteMulticolors[1],
-        };
-        _activeVicButton->setIcon(RenderSwatchStripIcon(sp_colors));
-        _activeVicButton->setIconSize(QSize(30, kSwatchChipSizePx + 2));
-        _activeVicButton->setToolTip(tr("Click to inspect active VIC-II hardware sprites"));
-        return;
-    }
-
     const QString bank_suffix = _isC128
         ? tr(" · C128 B%1").arg(_ramBank)
         : QString();
@@ -1017,13 +836,12 @@ void ViceDiscoverySidebar::rebuildActiveVicCard()
         ? tr("BM %1").arg(FormatHex4(_activeVic.bitmapAddress))
         : tr("CS %1").arg(FormatHex4(_activeVic.charsetAddress));
     _activeVicButton->setText(
-        tr("%1 (Bank %2%3)\n%4 · SR %5 · %6 spr")
+        tr("%1 (Bank %2%3)\n%4 · SR %5")
             .arg(VideoModeShortName(_activeVic.characterMode))
             .arg(_activeVic.vicBank)
             .arg(bank_suffix)
             .arg(primary_addr)
-            .arg(FormatHex4(_activeVic.screenRamAddress))
-            .arg(_activeVic.activeSpriteCount));
+            .arg(FormatHex4(_activeVic.screenRamAddress)));
 
     const std::vector<uint8_t> bg_colors {
         _activeVic.vicBgColors[0],
@@ -1147,44 +965,12 @@ void ViceDiscoverySidebar::rebuildMapList()
     ResizeListToContent(_mapCandidateListWidget, kMapGridHeightPx);
 }
 
-void ViceDiscoverySidebar::rebuildSpriteBankList()
-{
-    if (_spriteBankListWidget == nullptr) {
-        return;
-    }
-    const QSignalBlocker blocker(_spriteBankListWidget);
-    _spriteBankListWidget->clear();
-
-    for (size_t index = 0U; index < _spriteBanks.size(); ++index) {
-        const vchar64::vice::SpriteBankDiscovery& discovery = _spriteBanks[index];
-        const QString label = tr("%1–%2 (%3 spr)")
-                                  .arg(FormatHex4(discovery.startAddress), FormatHexEndAddress(discovery.endAddress))
-                                  .arg(discovery.spriteCount);
-        auto* const item = new QListWidgetItem(label);
-        item->setData(Qt::UserRole, static_cast<int>(index));
-        item->setSizeHint(QSize(180, kSpriteBankRowHeightPx));
-        item->setToolTip(
-            tr("Sprite Bank @ %1–%2\n%3 sprite blocks (%4 matched, pad0=%5%)\nClick to jump to Tab 4")
-                .arg(FormatHex4(discovery.startAddress), FormatHexEndAddress(discovery.endAddress))
-                .arg(discovery.spriteCount)
-                .arg(discovery.matchedSlotCount)
-                .arg(static_cast<int>(discovery.padZeroRatio * 100.0 + 0.5)));
-        _spriteBankListWidget->addItem(item);
-    }
-
-    if (_spriteBanksHeaderLabel != nullptr) {
-        _spriteBanksHeaderLabel->setText(tr("Sprite Banks (%1)").arg(_spriteBanks.size()));
-    }
-    ResizeListToContent(_spriteBankListWidget, kSpriteBankRowHeightPx);
-}
-
 void ViceDiscoverySidebar::updateDuplicateHalfCropChip()
 {
     if (_duplicateHalfCropButton == nullptr) {
         return;
     }
-    if (_spritesOnlyMode
-        || _cropCandidateIndex < 0
+    if (_cropCandidateIndex < 0
         || static_cast<size_t>(_cropCandidateIndex) >= _mapDiscoveries.size()) {
         _duplicateHalfCropButton->setVisible(false);
         return;
@@ -1216,8 +1002,7 @@ void ViceDiscoverySidebar::updatePassAMapHint()
     if (_passAMapHintLabel == nullptr) {
         return;
     }
-    const bool show_hint = !_spritesOnlyMode
-        && !_useTileTable
+    const bool show_hint = !_useTileTable
         && _isPassAMapList
         && !_mapDiscoveries.empty();
     _passAMapHintLabel->setVisible(show_hint);
@@ -1229,16 +1014,13 @@ void ViceDiscoverySidebar::updateSectionVisibility()
         _activeVicSection->setVisible(_hasActiveVic);
     }
     if (_charsetsSection != nullptr) {
-        _charsetsSection->setVisible(!_spritesOnlyMode && !_charsets.empty());
+        _charsetsSection->setVisible(!_charsets.empty());
     }
     if (_palettesSection != nullptr) {
-        _palettesSection->setVisible(!_spritesOnlyMode && !_paletteClusters.empty());
+        _palettesSection->setVisible(!_paletteClusters.empty());
     }
     if (_mapsSection != nullptr) {
-        _mapsSection->setVisible(!_spritesOnlyMode && !_mapDiscoveries.empty());
-    }
-    if (_spriteBanksSection != nullptr) {
-        _spriteBanksSection->setVisible(!_spriteBanks.empty());
+        _mapsSection->setVisible(!_mapDiscoveries.empty());
     }
     updateDuplicateHalfCropChip();
     updatePassAMapHint();
@@ -1260,17 +1042,9 @@ void ViceDiscoverySidebar::updateStatusSummary()
         _statusLabel->setText(tr("Load a .vsf snapshot to scan 64 KiB RAM."));
         return;
     }
-    if (_spritesOnlyMode) {
-        _statusLabel->setText(
-            tr("Found %1 sprite bank(s) · %2 active VIC sprite(s)")
-                .arg(_spriteBanks.size())
-                .arg(_activeVic.activeSpriteCount));
-        return;
-    }
     _statusLabel->setText(
-        tr("Found %1 charset(s), %2 palette(s), %3 map(s), %4 sprite bank(s)")
+        tr("Found %1 charset(s), %2 palette(s), %3 map(s)")
             .arg(_charsets.size())
             .arg(_paletteClusters.size())
-            .arg(_mapDiscoveries.size())
-            .arg(_spriteBanks.size()));
+            .arg(_mapDiscoveries.size()));
 }

@@ -56,7 +56,6 @@ limitations under the License.
 #include "core/keymap.h"
 #include "core/materialpalette.h"
 #include "core/result.h"
-#include "core/spritebank.h"
 #include "core/terrainset.h"
 #include "state.h"
 #include "stateimport.h"
@@ -1176,7 +1175,6 @@ vchar64::Result<qint64> StateExport::saveVChar64(
     const bool has_flexi_grid_chunk = state.hasCustomFlexiGrid();
     const bool has_xopt_chunk = export_props.hasExtendedExportOptions();
     const bool has_anim_chunk = state.hasAnimations();
-    const bool has_sprt_chunk = state.hasSprites();
     const bool has_hwp0_chunk = state.hasCustomHardwareProfile();
     const bool has_kmap_chunk = state.hasCustomKeyMap();
     const bool has_metadata_chunks = has_custom_map_names
@@ -1192,7 +1190,6 @@ vchar64::Result<qint64> StateExport::saveVChar64(
         || has_flexi_grid_chunk
         || has_xopt_chunk
         || has_anim_chunk
-        || has_sprt_chunk
         || has_hwp0_chunk
         || has_kmap_chunk;
     const bool needs_v6 = state.isBitmapMode()
@@ -1455,11 +1452,6 @@ vchar64::Result<qint64> StateExport::saveVChar64(
         const QByteArray anim_payload = vchar64::SerializeAnimationChunk(state.animationSet());
         write_ok = WriteMetadataChunk(save_file, "ANIM", anim_payload);
         metadata_bytes += 8ULL + static_cast<uint64_t>(anim_payload.size());
-    }
-    if (write_ok && has_sprt_chunk) {
-        const QByteArray sprt_payload = vchar64::SerializeSpriteBankChunk(state.spriteBank());
-        write_ok = WriteMetadataChunk(save_file, "SPRT", sprt_payload);
-        metadata_bytes += 8ULL + static_cast<uint64_t>(sprt_payload.size());
     }
     if (write_ok && has_hwp0_chunk) {
         const QByteArray hwp0_payload = vchar64::SerializeHardwareProfileChunk(state.hardwarePlatform());
@@ -3037,68 +3029,4 @@ vchar64::Result<void> StateExport::exportProjectAssets(
     updated_props.format = format;
     state.setExportProperties(updated_props);
     return vchar64::Result<void>::ok();
-}
-
-vchar64::Result<qint64> StateExport::saveSpritesRaw(
-    const vchar64::SpriteBank& bank,
-    const QString& filename)
-{
-    if (bank.sprites.empty()) {
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::InvalidDimensions,
-            QStringLiteral("Sprite bank contains no sprites to export"));
-    }
-    const std::vector<uint8_t> packed = vchar64::PackSpritesAligned64(bank);
-    return saveRaw(filename, packed.data(), packed.size());
-}
-
-vchar64::Result<qint64> StateExport::saveSpritesPRG(
-    const vchar64::SpriteBank& bank,
-    const QString& filename,
-    uint16_t address)
-{
-    if (bank.sprites.empty()) {
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::InvalidDimensions,
-            QStringLiteral("Sprite bank contains no sprites to export"));
-    }
-    const std::vector<uint8_t> packed = vchar64::PackSpritesAligned64(bank);
-    return savePRG(filename, packed.data(), packed.size(), address);
-}
-
-vchar64::Result<qint64> StateExport::saveSpritesAsm(
-    const vchar64::SpriteBank& bank,
-    const QString& filename,
-    const QString& label,
-    vchar64::AsmDialect dialect)
-{
-    if (bank.sprites.empty()) {
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::InvalidDimensions,
-            QStringLiteral("Sprite bank contains no sprites to export"));
-    }
-    const QString text = vchar64::FormatSpritesAsm(bank, sanitizeCIdentifier(label), dialect);
-    const QByteArray utf8 = text.toUtf8();
-    return saveRaw(
-        filename,
-        reinterpret_cast<const uint8_t*>(utf8.constData()),
-        static_cast<size_t>(utf8.size()));
-}
-
-vchar64::Result<qint64> StateExport::saveSpritesC(
-    const vchar64::SpriteBank& bank,
-    const QString& filename,
-    const QString& label)
-{
-    if (bank.sprites.empty()) {
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::InvalidDimensions,
-            QStringLiteral("Sprite bank contains no sprites to export"));
-    }
-    const QString text = vchar64::FormatSpritesC(bank, sanitizeCIdentifier(label));
-    const QByteArray utf8 = text.toUtf8();
-    return saveRaw(
-        filename,
-        reinterpret_cast<const uint8_t*>(utf8.constData()),
-        static_cast<size_t>(utf8.size()));
 }

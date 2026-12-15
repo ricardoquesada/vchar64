@@ -68,7 +68,6 @@ limitations under the License.
 #include "core/keymap.h"
 #include "core/materialpalette.h"
 #include "core/result.h"
-#include "core/spritebank.h"
 #include "core/terrainset.h"
 
 struct ClipboardPayload;
@@ -122,7 +121,6 @@ class CropMapCommand;
 class SetMaterialPaletteCommand;
 class SetTerrainSetsCommand;
 class SetAnimationSetCommand;
-class SetSpriteBankCommand;
 class SetHardwarePlatformCommand;
 class SetKeyMapConfigCommand;
 class ReplaceCharsetCommand;
@@ -204,7 +202,6 @@ class State : public QObject {
     friend class SetEntityTypesCommand;
     friend class SetMapEntityLayerCommand;
     friend class SetAnimationSetCommand;
-    friend class SetSpriteBankCommand;
     friend class SetHardwarePlatformCommand;
     friend class SetKeyMapConfigCommand;
     friend class ReplaceCharsetCommand;
@@ -936,14 +933,6 @@ public:
     void setAnimationSet(const vchar64::AnimationSet& animSet);
     /** @brief Directly replaces `_animationSet` without undo or signals (for importers/tests). */
     void setAnimationSetDirect(const vchar64::AnimationSet& animSet);
-    /** @brief Returns the project's 64-byte aligned C64 hardware sprite bank and sprite animations. */
-    [[nodiscard]] const vchar64::SpriteBank& spriteBank() const noexcept { return _spriteBank; }
-    /** @brief Returns `true` when any hardware sprite or sprite animation is defined. */
-    [[nodiscard]] bool hasSprites() const noexcept { return !_spriteBank.isEmpty(); }
-    /** @brief Pushes an undoable command replacing `_spriteBank`. */
-    void setSpriteBank(const vchar64::SpriteBank& bank);
-    /** @brief Directly replaces `_spriteBank` without undo or signals (for importers/tests). */
-    void setSpriteBankDirect(const vchar64::SpriteBank& bank);
     /** @brief Returns the active retro target hardware profile (`kC64VicII` default). */
     [[nodiscard]] vchar64::HardwarePlatform hardwarePlatform() const noexcept { return _hardwarePlatform; }
     /** @brief Returns the full immutable `HardwareProfile` descriptor for `hardwarePlatform()`. */
@@ -1519,8 +1508,6 @@ signals:
     void entityLayerUpdated();
     /** @brief Emitted when tile or charset cycle animations change. */
     void animationsUpdated();
-    /** @brief Emitted when the hardware sprite bank changes. */
-    void spriteBankUpdated();
     /** @brief Emitted when the target hardware profile changes. */
     void hardwareProfileUpdated();
     /** @brief Emitted when the Text Mode key map configuration changes. */
@@ -1678,7 +1665,6 @@ protected:
     void _setEntityTypes(const std::vector<vchar64::EntityType>& types);
     void _setMapEntityLayer(int mapIndex, const vchar64::MapEntityLayer& layer);
     void _setAnimationSet(const vchar64::AnimationSet& animSet);
-    void _setSpriteBank(const vchar64::SpriteBank& bank);
     void _setHardwarePlatform(vchar64::HardwarePlatform platform);
     void _setKeyMapConfig(const vchar64::KeyMapConfig& config);
     /** @brief Replaces `_charset` bytes directly (requiring an exact size match) and emits `charsetUpdated()` + `contentsChanged()`. */
@@ -1815,7 +1801,6 @@ protected:
     FlexiGridConfig _flexiGrid;
     std::vector<vchar64::EntityType> _entityTypes;
     vchar64::AnimationSet _animationSet;
-    vchar64::SpriteBank _spriteBank;
     vchar64::HardwarePlatform _hardwarePlatform = vchar64::HardwarePlatform::kC64VicII;
     vchar64::KeyMapConfig _keyMapConfig;
 

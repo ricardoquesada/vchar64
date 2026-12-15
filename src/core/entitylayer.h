@@ -53,7 +53,6 @@ struct EntityType {
     QString name;
     QColor color;
     uint8_t paramCount = 2U; /**< Active compact `uint8_t` parameter slots (`0..4`). */
-    int16_t spriteIndex = -1; /**< Optional preview sprite index in `SpriteBank` (`-1` = colored badge). */
     std::array<uint8_t, kMaxParams> defaultParams { 0U, 0U, 0U, 0U };
     std::array<QString, kMaxParams> paramNames {
         QStringLiteral("p0"),
@@ -80,7 +79,6 @@ struct EntityType {
             && name == other.name
             && color == other.color
             && paramCount == other.paramCount
-            && spriteIndex == other.spriteIndex
             && defaultParams == other.defaultParams
             && paramNames == other.paramNames;
     }

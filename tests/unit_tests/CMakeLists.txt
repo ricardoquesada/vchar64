@@ -76,8 +76,8 @@ target_link_libraries(tst_tier2_features PRIVATE
 
 add_test(NAME tst_tier2_features COMMAND tst_tier2_features)
 
-# Tests all Tier 3 core features (tile/char animations, hardware sprites,
-# hardware profiles, key maps) and CLI sprite export.
+# Tests all Tier 3 core features (tile/char animations, hardware profiles,
+# key maps) and CLI info output.
 qt_add_executable(tst_tier3_features
     src/tst_tier3_features.cpp
 )
@@ -117,7 +117,7 @@ target_link_libraries(tst_vice_studio PRIVATE
 add_test(NAME tst_vice_studio COMMAND tst_vice_studio)
 
 # Offscreen Qt6::Widgets end-to-end GUI workflow tests (Materials, Terrains,
-# Sprites, Entities, Animations, Key Maps, Hardware Profiles, and VICE Ripper).
+# Entities, Animations, Key Maps, Hardware Profiles, and VICE Ripper).
 qt_add_executable(tst_gui_workflows
     src/tst_gui_workflows.cpp
     ${CMAKE_SOURCE_DIR}/src/resources.qrc

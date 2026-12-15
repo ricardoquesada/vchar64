@@ -2718,33 +2718,6 @@ void SetAnimationSetCommand::redo()
     _state->_setAnimationSet(_after);
 }
 
-SetSpriteBankCommand::SetSpriteBankCommand(
-    State* state,
-    vchar64::SpriteBank after_bank,
-    QUndoCommand* parent)
-    : QUndoCommand(parent)
-    , _state(state)
-    , _after(std::move(after_bank))
-{
-    setText(QObject::tr("Edit Sprites"));
-}
-
-void SetSpriteBankCommand::undo()
-{
-    if (_captured) {
-        _state->_setSpriteBank(_before);
-    }
-}
-
-void SetSpriteBankCommand::redo()
-{
-    if (!_captured) {
-        _before = _state->spriteBank();
-        _captured = true;
-    }
-    _state->_setSpriteBank(_after);
-}
-
 SetHardwarePlatformCommand::SetHardwarePlatformCommand(
     State* state,
     vchar64::HardwarePlatform after_platform,

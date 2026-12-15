@@ -47,9 +47,7 @@ limitations under the License.
 #include <QSize>
 #include <QString>
 
-#include "core/entitylayer.h"
 #include "core/result.h"
-#include "core/spritebank.h"
 #include "core/tileatlascache.h"
 #include "state.h"
 #include "vice/vicemerge.h"
@@ -183,107 +181,6 @@ struct CroppedMapBuffers {
     return cropped;
 }
 
-// Filters map entities and trigger zones to `crop` and translates surviving
-// coordinates by `(-crop.x(), -crop.y())`.
-void CropEntityLayerInPlace(vchar64::MapEntityLayer& layer, const QRect& crop)
-{
-    std::vector<vchar64::MapEntity> surviving_entities;
-    surviving_entities.reserve(layer.entities.size());
-    for (const vchar64::MapEntity& entity : layer.entities) {
-        const int ex = static_cast<int>(entity.x);
-        const int ey = static_cast<int>(entity.y);
-        if (!crop.contains(ex, ey)) {
-            continue;
-        }
-        vchar64::MapEntity shifted = entity;
-        shifted.x = static_cast<uint16_t>(ex - crop.x());
-        shifted.y = static_cast<uint16_t>(ey - crop.y());
-        surviving_entities.push_back(shifted);
-    }
-    layer.entities = std::move(surviving_entities);
-
-    std::vector<vchar64::MapTriggerZone> surviving_zones;
-    surviving_zones.reserve(layer.zones.size());
-    for (const vchar64::MapTriggerZone& zone : layer.zones) {
-        const QRect zone_rect(
-            static_cast<int>(zone.x),
-            static_cast<int>(zone.y),
-            static_cast<int>(zone.width),
-            static_cast<int>(zone.height));
-        const QRect clipped = zone_rect.intersected(crop);
-        if (clipped.isEmpty()) {
-            continue;
-        }
-        vchar64::MapTriggerZone shifted_zone = zone;
-        shifted_zone.x = static_cast<uint16_t>(clipped.x() - crop.x());
-        shifted_zone.y = static_cast<uint16_t>(clipped.y() - crop.y());
-        shifted_zone.width = static_cast<uint16_t>(clipped.width());
-        shifted_zone.height = static_cast<uint16_t>(clipped.height());
-        surviving_zones.push_back(shifted_zone);
-    }
-    layer.zones = std::move(surviving_zones);
-}
-
-// Re-projects active VIC-II hardware sprite entity coordinates against `tile_chars`
-// and `map_size`, clamping non-hardware entities to `[0, map_size)`.
-void ReprojectActiveSpriteEntities(
-    vchar64::MapEntityLayer& entity_layer,
-    const std::vector<vchar64::EntityType>& entity_types,
-    const std::vector<vchar64::vice::ViceSpriteMeta>& sprite_meta,
-    const QSize& tile_chars,
-    const QSize& map_size) noexcept
-{
-    const int dest_w = std::max(1, map_size.width());
-    const int dest_h = std::max(1, map_size.height());
-    const int tile_px_w = std::max(1, tile_chars.width()) * 8;
-    const int tile_px_h = std::max(1, tile_chars.height()) * 8;
-
-    for (vchar64::MapEntity& entity : entity_layer.entities) {
-        int matched_sprite = -1;
-        for (const vchar64::EntityType& entity_type : entity_types) {
-            if (entity_type.typeId == entity.typeId) {
-                matched_sprite = static_cast<int>(entity_type.spriteIndex);
-                break;
-            }
-        }
-        if (matched_sprite >= 0
-            && static_cast<size_t>(matched_sprite) < sprite_meta.size()
-            && sprite_meta[static_cast<size_t>(matched_sprite)].hwIndex >= 0) {
-            const vchar64::vice::ViceSpriteMeta& meta = sprite_meta[static_cast<size_t>(matched_sprite)];
-            entity.x = static_cast<uint16_t>(vchar64::ProjectVicCoordToCell(
-                meta.vicX,
-                vchar64::kVicBorderOriginX,
-                vchar64::kVicSpriteCenterOffsetX,
-                tile_px_w,
-                dest_w));
-            entity.y = static_cast<uint16_t>(vchar64::ProjectVicCoordToCell(
-                meta.vicY,
-                vchar64::kVicBorderOriginY,
-                vchar64::kVicSpriteCenterOffsetY,
-                tile_px_h,
-                dest_h));
-        } else {
-            entity.x = static_cast<uint16_t>(std::clamp(static_cast<int>(entity.x), 0, dest_w - 1));
-            entity.y = static_cast<uint16_t>(std::clamp(static_cast<int>(entity.y), 0, dest_h - 1));
-        }
-    }
-}
-
-// Returns the effective `$D021` background color nibble (`0..15`) for `snapshot`
-// with `overrides` applied.
-[[nodiscard]] uint8_t EffectiveBackgroundRegister(
-    const vchar64::vice::ViceSnapshot* snapshot,
-    const vchar64::vice::VicePaletteOverrides& overrides) noexcept
-{
-    if (overrides.vicBgColors.has_value()) {
-        return static_cast<uint8_t>((*overrides.vicBgColors)[0] & 0x0FU);
-    }
-    if (snapshot != nullptr) {
-        return static_cast<uint8_t>(snapshot->rawVicRegisters()[0x21U] & 0x0FU);
-    }
-    return 0U;
-}
-
 } // namespace
 
 namespace vchar64::vice {
@@ -291,7 +188,6 @@ namespace vchar64::vice {
 ViceRipConfig ViceRipSession::makeDefaultConfig(const ViceSnapshot& snapshot) noexcept
 {
     const ViceSnapshotInfo& info = snapshot.info();
-    const std::array<uint8_t, 64>& regs = snapshot.rawVicRegisters();
 
     ViceRipConfig cfg;
     cfg.ramBank = 0;
@@ -303,19 +199,6 @@ ViceRipConfig ViceRipSession::makeDefaultConfig(const ViceSnapshot& snapshot) no
     cfg.characterMode = info.detectedVideoMode;
     cfg.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_CHAR);
     cfg.mapSize = QSize(40, 25);
-
-    const bool has_active_sprites = (std::popcount(regs[0x15U]) > 0);
-    cfg.spriteMode = has_active_sprites
-        ? ViceSpriteRipMode::kActiveVicSprites
-        : ViceSpriteRipMode::kRamBank;
-    cfg.placeActiveSpritesAsEntities = has_active_sprites;
-    if (info.isSeuck) {
-        const uint16_t screen_vic_bank = static_cast<uint16_t>(info.detectedScreenRamAddress & 0xC000U);
-        cfg.spriteBankAddress = static_cast<uint16_t>(screen_vic_bank + 0x2000U);
-    } else {
-        cfg.spriteBankAddress = static_cast<uint16_t>(
-            static_cast<uint32_t>(info.vicBank) * 0x4000U + 0x2000U);
-    }
     return cfg;
 }
 
@@ -323,16 +206,10 @@ void ViceRipSession::setSnapshot(std::shared_ptr<const ViceSnapshot> snapshot)
 {
     _snapshot = std::move(snapshot);
     _config.mapCropRect.reset();
-    _hasExplicitSpriteMask = false;
-    _spriteSelectionMask.clear();
 
     if (!_snapshot) {
         _previewState.reset();
         _tileAtlasCache.clear();
-        _rippedSprites = SpriteBank { };
-        _rippedSpriteMeta.clear();
-        _rippedEntityTypes.clear();
-        _rippedEntityLayer = MapEntityLayer { };
         _dirtyStages = StageMask(RipDirtyStage::kNone);
         _needsFullReset = false;
         return;
@@ -383,23 +260,6 @@ void ViceRipSession::setConfig(const ViceRipConfig& incoming_config)
         return;
     }
     _config = next_cfg;
-
-    // Reset any explicit sprite cherry-pick mask when the sprite source itself
-    // changes (RAM bank, sprite mode, active-mode screen/autoPair, or RAM-bank
-    // address/count) so switching sources never truncates the new bank's sprites,
-    // while preserving explicit masks across unrelated charset/map/color edits.
-    const bool sprite_source_changed = (old_cfg.ramBank != next_cfg.ramBank)
-        || (old_cfg.spriteMode != next_cfg.spriteMode)
-        || (next_cfg.spriteMode == ViceSpriteRipMode::kActiveVicSprites
-            && (old_cfg.screenRamAddress != next_cfg.screenRamAddress
-                || old_cfg.autoPairSpriteOverlays != next_cfg.autoPairSpriteOverlays))
-        || (next_cfg.spriteMode == ViceSpriteRipMode::kRamBank
-            && (old_cfg.spriteBankAddress != next_cfg.spriteBankAddress
-                || old_cfg.spriteCount != next_cfg.spriteCount));
-    if (sprite_source_changed) {
-        _hasExplicitSpriteMask = false;
-        _spriteSelectionMask.clear();
-    }
 
     const State::CharacterMode old_eff_mode = ResolveEffectiveCharacterMode(old_cfg);
     const State::CharacterMode new_eff_mode = ResolveEffectiveCharacterMode(next_cfg);
@@ -460,9 +320,6 @@ void ViceRipSession::setConfig(const ViceRipConfig& incoming_config)
             if (tile_toggle_changed || tile_count_changed || tile_size_changed) {
                 added |= StageMask(RipDirtyStage::kMap);
             }
-            if (tile_toggle_changed || tile_size_changed) {
-                added |= StageMask(RipDirtyStage::kSprites);
-            }
             if (tile_toggle_changed || tile_count_changed) {
                 added |= StageMask(RipDirtyStage::kPalette);
             }
@@ -481,7 +338,7 @@ void ViceRipSession::setConfig(const ViceRipConfig& incoming_config)
 
     // 5. Screen RAM address & Custom Map geometry/address/layout.
     if (old_cfg.screenRamAddress != next_cfg.screenRamAddress) {
-        added |= StageMask(RipDirtyStage::kMap) | StageMask(RipDirtyStage::kSprites);
+        added |= StageMask(RipDirtyStage::kMap);
         if (next_cfg.pictureRipMode || UsesPerTileGuessedColors(next_cfg)) {
             added |= StageMask(RipDirtyStage::kPalette);
         }
@@ -497,20 +354,7 @@ void ViceRipSession::setConfig(const ViceRipConfig& incoming_config)
             if (UsesPerTileGuessedColors(next_cfg)) {
                 added |= StageMask(RipDirtyStage::kPalette);
             }
-            if (map_size_changed) {
-                added |= StageMask(RipDirtyStage::kSprites);
-            }
         }
-    }
-
-    // 6. Hardware sprites & entity options (never invalidates TileAtlasCache).
-    if (old_cfg.spriteMode != next_cfg.spriteMode
-        || old_cfg.spriteBankAddress != next_cfg.spriteBankAddress
-        || old_cfg.spriteCount != next_cfg.spriteCount
-        || old_cfg.spriteBankMulticolor != next_cfg.spriteBankMulticolor
-        || old_cfg.placeActiveSpritesAsEntities != next_cfg.placeActiveSpritesAsEntities
-        || old_cfg.autoPairSpriteOverlays != next_cfg.autoPairSpriteOverlays) {
-        added |= StageMask(RipDirtyStage::kSprites);
     }
 
     // Note: `mapCropRect`-only changes intentionally add kNone (0 dirty stages).
@@ -528,23 +372,13 @@ void ViceRipSession::setPaletteOverrides(const VicePaletteOverrides& overrides)
         return;
     }
 
-    const uint8_t old_bg0 = EffectiveBackgroundRegister(_snapshot.get(), _paletteOverrides);
     const VicePaletteOverrides old_overrides = _paletteOverrides;
     _paletteOverrides = overrides;
-    const uint8_t new_bg0 = EffectiveBackgroundRegister(_snapshot.get(), _paletteOverrides);
 
     uint32_t added = StageMask(RipDirtyStage::kNone);
-    if (old_overrides.vicBgColors != overrides.vicBgColors) {
+    if (old_overrides.vicBgColors != overrides.vicBgColors
+        || old_overrides.globalForeground != overrides.globalForeground) {
         added |= StageMask(RipDirtyStage::kPalette);
-        if (_config.spriteMode == ViceSpriteRipMode::kRamBank && old_bg0 != new_bg0) {
-            added |= StageMask(RipDirtyStage::kSprites);
-        }
-    }
-    if (old_overrides.globalForeground != overrides.globalForeground) {
-        added |= StageMask(RipDirtyStage::kPalette);
-    }
-    if (old_overrides.spriteMulticolors != overrides.spriteMulticolors) {
-        added |= StageMask(RipDirtyStage::kSprites);
     }
 
     _dirtyStages |= added;
@@ -553,35 +387,6 @@ void ViceRipSession::setPaletteOverrides(const VicePaletteOverrides& overrides)
 const VicePaletteOverrides& ViceRipSession::paletteOverrides() const noexcept
 {
     return _paletteOverrides;
-}
-
-void ViceRipSession::setSpriteSelectionMask(const std::vector<bool>& mask)
-{
-    if (_hasExplicitSpriteMask && _spriteSelectionMask == mask) {
-        return;
-    }
-    _spriteSelectionMask = mask;
-    _hasExplicitSpriteMask = true;
-    _dirtyStages |= StageMask(RipDirtyStage::kSprites);
-}
-
-const std::vector<bool>& ViceRipSession::spriteSelectionMask() const noexcept
-{
-    return _spriteSelectionMask;
-}
-
-void ViceRipSession::setPreviewEntitiesEnabled(bool enabled)
-{
-    if (_previewEntitiesEnabled == enabled) {
-        return;
-    }
-    _previewEntitiesEnabled = enabled;
-    applyPreviewEntitiesToState();
-}
-
-bool ViceRipSession::previewEntitiesEnabled() const noexcept
-{
-    return _previewEntitiesEnabled;
 }
 
 uint32_t ViceRipSession::syncDirtyStages()
@@ -686,10 +491,6 @@ uint32_t ViceRipSession::syncDirtyStages()
         _previewState->setForegroundColorModeDirect(palette_data.foregroundColorMode);
     }
 
-    if (HasDirtyStage(stages_to_run, RipDirtyStage::kSprites)) {
-        runSpriteStage(ram_64k, effective_vic);
-    }
-
     // Explicitly invalidate TileAtlasCache ONLY when tile visual appearance changed
     // (kCharset, kTileset, or kPalette). Direct State mutators emit zero signals and
     // TileAtlasCache::sync() alone does not detect in-place charset or tile-color
@@ -737,26 +538,6 @@ const TileAtlasCache& ViceRipSession::tileAtlasCache() const noexcept
     return _tileAtlasCache;
 }
 
-const SpriteBank& ViceRipSession::rippedSprites() const noexcept
-{
-    return _rippedSprites;
-}
-
-const std::vector<ViceSpriteMeta>& ViceRipSession::rippedSpriteMeta() const noexcept
-{
-    return _rippedSpriteMeta;
-}
-
-const std::vector<EntityType>& ViceRipSession::rippedEntityTypes() const noexcept
-{
-    return _rippedEntityTypes;
-}
-
-const MapEntityLayer& ViceRipSession::rippedEntityLayer() const noexcept
-{
-    return _rippedEntityLayer;
-}
-
 std::array<uint8_t, 64> ViceRipSession::effectiveVicRegisters() const noexcept
 {
     if (!_snapshot) {
@@ -782,18 +563,13 @@ Result<std::unique_ptr<State>> ViceRipSession::buildFinalizedNewProjectState(
             QStringLiteral("No synchronized VICE snapshot preview is available to finalize"));
     }
 
-    FilteredSpritesResult filtered = buildFilteredSprites();
-
     const bool want_charset = selection.importCharset;
     const bool want_tileset = selection.importTileset;
     const bool want_materials = selection.importMaterials;
     const bool want_map = selection.importMap;
     const bool want_vic_colors = selection.importVicColors;
-    const bool want_sprites = selection.importSprites;
-    const bool want_entities = want_sprites && selection.importEntities;
 
     auto result_state = std::make_unique<State>();
-    bool applied_crop = false;
 
     if (!want_charset && _previewState->isBitmapMode()) {
         // Do not copy a 2,048-byte ROM charset into an 8,000-byte Bitmap state;
@@ -876,18 +652,6 @@ Result<std::unique_ptr<State>> ViceRipSession::buildFinalizedNewProjectState(
                         ErrorCode::InvalidDimensions,
                         QStringLiteral("Failed to apply map crop rectangle to finalized VICE state"));
                 }
-                if (dropped_arbitrary_tileset) {
-                    // Re-project active VIC-II sprite entities at the dropped 1x1
-                    // tile pitch before shifting by (-crop->x(), -crop->y()).
-                    ReprojectActiveSpriteEntities(
-                        filtered.entity_layer,
-                        filtered.entity_types,
-                        filtered.sprite_meta,
-                        result_state->getTileProperties().size,
-                        pre_crop_map_size);
-                }
-                CropEntityLayerInPlace(filtered.entity_layer, *crop);
-                applied_crop = true;
             } else if (dropped_arbitrary_tileset) {
                 // Clamp any cell referencing a dropped >255 arbitrary tile so 1x1 Formulaic
                 // map invariants hold even when a headless caller requests importMap alone.
@@ -909,42 +673,7 @@ Result<std::unique_ptr<State>> ViceRipSession::buildFinalizedNewProjectState(
         }
     }
 
-    if (want_sprites) {
-        result_state->setSpriteBankDirect(filtered.sprites);
-    } else {
-        result_state->setSpriteBankDirect(SpriteBank { });
-    }
-
-    if (want_entities && !filtered.entity_types.empty()) {
-        const QSize dest_size = result_state->getMapSize();
-        const int dest_w = std::max(1, dest_size.width());
-        const int dest_h = std::max(1, dest_size.height());
-
-        if (!applied_crop) {
-            // Re-project uncropped active VIC-II sprite coordinates against the
-            // finalized map dimensions (e.g., blank 40x25 when !want_map).
-            ReprojectActiveSpriteEntities(
-                filtered.entity_layer,
-                filtered.entity_types,
-                filtered.sprite_meta,
-                result_state->getTileProperties().size,
-                dest_size);
-        } else {
-            // Preserve cropped entity coordinates shifted by (-crop.x, -crop.y);
-            // do NOT overwrite from uncropped meta.vicX / meta.vicY.
-            for (MapEntity& entity : filtered.entity_layer.entities) {
-                entity.x = static_cast<uint16_t>(std::clamp(static_cast<int>(entity.x), 0, dest_w - 1));
-                entity.y = static_cast<uint16_t>(std::clamp(static_cast<int>(entity.y), 0, dest_h - 1));
-            }
-        }
-
-        result_state->setEntityDataDirect(
-            std::move(filtered.entity_types),
-            std::vector<MapEntityLayer> { std::move(filtered.entity_layer) });
-    } else {
-        result_state->setEntityDataDirect({ }, { });
-    }
-
+    result_state->setEntityDataDirect({ }, { });
     return Result<std::unique_ptr<State>>::ok(std::move(result_state));
 }
 
@@ -955,8 +684,6 @@ ViceMergePayload ViceRipSession::buildFinalizedMergePayload(
     if (!_snapshot || !_previewState) {
         return payload;
     }
-
-    FilteredSpritesResult filtered = buildFilteredSprites();
 
     payload.isBitmapSource = _previewState->isBitmapMode();
     payload.charset = _previewState->charset();
@@ -989,19 +716,12 @@ ViceMergePayload ViceRipSession::buildFinalizedMergePayload(
         payload.mapSize = cropped.map_size;
         payload.mapCells = std::move(cropped.map_cells);
         payload.colorCells = std::move(cropped.color_cells);
-        CropEntityLayerInPlace(filtered.entity_layer, *crop);
-        payload.preservePreprojectedEntityCoords = true;
     } else {
         payload.mapSize = _previewState->getMapSize();
         payload.mapCells = _previewState->map();
         payload.colorCells = _previewState->colorMap();
-        payload.preservePreprojectedEntityCoords = false;
     }
 
-    payload.sprites = std::move(filtered.sprites);
-    payload.spriteMeta = std::move(filtered.sprite_meta);
-    payload.entityTypes = std::move(filtered.entity_types);
-    payload.entityLayer = std::move(filtered.entity_layer);
     return payload;
 }
 
@@ -1013,86 +733,15 @@ void ViceRipSession::runFullRebuild(
         _previewState = std::make_unique<State>();
     }
 
-    // Rip base charset/tiles/materials/map/palette without duplicating the
-    // sprite extraction pass; runSpriteStage() executes immediately below.
-    ViceRipConfig base_config = _config;
-    base_config.spriteMode = ViceSpriteRipMode::kNone;
-    base_config.placeActiveSpritesAsEntities = false;
-
     static_cast<void>(RipFromViceSnapshot(
         *_previewState,
         ram_64k,
         _snapshot->colorRam().data(),
         effective_vic.data(),
-        base_config));
+        _config));
     _previewState->setPenColorDirect(
         State::PEN_FOREGROUND,
         EffectiveGlobalForeground(_paletteOverrides));
-
-    runSpriteStage(ram_64k, effective_vic);
-}
-
-void ViceRipSession::runSpriteStage(
-    const uint8_t* ram_64k,
-    const std::array<uint8_t, 64>& effective_vic)
-{
-    _rippedSprites = RipSpritesFromViceSnapshot(
-        ram_64k,
-        effective_vic.data(),
-        _config,
-        &_rippedEntityTypes,
-        &_rippedEntityLayer,
-        &_rippedSpriteMeta);
-
-    if (!_hasExplicitSpriteMask) {
-        _spriteSelectionMask.assign(_rippedSprites.sprites.size(), true);
-    }
-    if (_previewState) {
-        _previewState->setSpriteBankDirect(_rippedSprites);
-    }
-    applyPreviewEntitiesToState();
-}
-
-void ViceRipSession::applyPreviewEntitiesToState()
-{
-    if (!_previewState) {
-        return;
-    }
-    const bool show_entities = _previewEntitiesEnabled
-        && (_config.spriteMode == ViceSpriteRipMode::kActiveVicSprites)
-        && _config.placeActiveSpritesAsEntities
-        && !_rippedEntityTypes.empty();
-    if (show_entities) {
-        _previewState->setEntityDataDirect(
-            _rippedEntityTypes,
-            std::vector<MapEntityLayer> { _rippedEntityLayer });
-    } else {
-        _previewState->setEntityDataDirect({ }, { });
-    }
-}
-
-std::vector<bool> ViceRipSession::resolvedSpriteSelectionMask() const
-{
-    if (_hasExplicitSpriteMask) {
-        return _spriteSelectionMask;
-    }
-    return std::vector<bool>(_rippedSprites.sprites.size(), true);
-}
-
-ViceRipSession::FilteredSpritesResult ViceRipSession::buildFilteredSprites() const
-{
-    FilteredSpritesResult filtered;
-    const std::vector<bool> mask = resolvedSpriteSelectionMask();
-    filtered.sprites = FilterSelectedSprites(
-        _rippedSprites,
-        mask,
-        &_rippedSpriteMeta,
-        &_rippedEntityTypes,
-        &_rippedEntityLayer,
-        &filtered.sprite_meta,
-        &filtered.entity_types,
-        &filtered.entity_layer);
-    return filtered;
 }
 
 } // namespace vchar64::vice

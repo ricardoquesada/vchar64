@@ -415,10 +415,7 @@ QByteArray SerializeEntityLayerChunk(
 {
     QByteArray payload;
     payload.reserve(128);
-    const bool write_v2 = std::any_of(types.begin(), types.end(), [](const EntityType& t) {
-        return t.spriteIndex >= 0;
-    });
-    payload.append(static_cast<char>(write_v2 ? 2U : kEntityChunkVersion));
+    payload.append(static_cast<char>(kEntityChunkVersion));
 
     const uint16_t type_count = static_cast<uint16_t>(
         std::min<size_t>(types.size(), static_cast<size_t>(EntityType::kMaxTypes)));
@@ -440,9 +437,6 @@ QByteArray SerializeEntityLayerChunk(
         AppendAsciiString(&payload, type.name);
         for (size_t p = 0U; p < static_cast<size_t>(EntityType::kMaxParams); ++p) {
             AppendAsciiString(&payload, type.paramNames[p]);
-        }
-        if (write_v2) {
-            AppendUint16LE(&payload, static_cast<uint16_t>(type.spriteIndex));
         }
     }
 
@@ -530,11 +524,11 @@ bool DeserializeEntityLayerChunk(
             }
         }
         if (version >= 2U) {
-            uint16_t raw_sprite = 0xFFFFU;
-            if (!ReadUint16LE(payload, &offset, &raw_sprite)) {
+            // Skip legacy v2 trailing 16-bit LE preview index for backward compatibility.
+            uint16_t ignored_preview_index = 0xFFFFU;
+            if (!ReadUint16LE(payload, &offset, &ignored_preview_index)) {
                 return false;
             }
-            type.spriteIndex = static_cast<int16_t>(raw_sprite);
         }
         parsed_types.push_back(std::move(type));
     }

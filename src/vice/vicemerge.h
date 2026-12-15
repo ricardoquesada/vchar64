@@ -37,9 +37,7 @@ limitations under the License.
 #include <QSize>
 #include <QString>
 
-#include "core/entitylayer.h"
 #include "core/result.h"
-#include "core/spritebank.h"
 #include "state.h"
 #include "vice/viceripper.h"
 
@@ -51,12 +49,6 @@ enum class ViceMapMergeMode : uint8_t {
     kReplaceActiveMap = 1, /**< Resize (if needed) and overwrite only the active map. */
 };
 
-/** @brief Strategy for merging ripped VICE hardware sprites into an existing sprite bank. */
-enum class ViceSpriteMergeMode : uint8_t {
-    kAppend = 0, /**< Append incoming sprites after existing sprites, preserving animations. */
-    kReplace = 1, /**< Replace all sprites and `$D025`/`$D026`, clearing stale animations. */
-};
-
 /** @brief User-selected asset subset and merge strategies for `ApplyViceMergeToState()`. */
 struct ViceMergeSelection {
     bool importCharset = false; /**< Replace target's charset bytes while preserving metadata and maps. */
@@ -66,10 +58,6 @@ struct ViceMergeSelection {
     ViceMapMergeMode mapMode = ViceMapMergeMode::kAddNewMapTab;
     QString newMapName; /**< Optional custom tab name when `mapMode == kAddNewMapTab` (trimmed/capped to `State::kMaxMapNameLength`). */
     bool importVicColors = false; /**< Update `$D021`..`$D024` (or `$D021` only in Bitmap Multicolor targets). */
-    bool importSprites = false; /**< Merge cherry-picked sprites via `spriteMode`. */
-    ViceSpriteMergeMode spriteMode = ViceSpriteMergeMode::kAppend;
-    bool updateSharedSpriteColors = false; /**< Adopt incoming `$D025`/`$D026` on Append (always true on Replace or empty target bank). */
-    bool importEntities = false; /**< Append linked map entities onto the destination map (requires `importSprites`). */
 };
 
 /** @brief Self-contained snapshot assets staged for incremental merge into a `State`. */
@@ -87,11 +75,6 @@ struct ViceMergePayload {
     std::vector<uint8_t> charMaterials; /**< Optional 256-byte 4-bit character materials table. */
     bool isBitmapSource = false;
     std::array<uint8_t, 4> vicBgColors { 0U, 0U, 0U, 0U }; /**< `$D021`..`$D024`. */
-    SpriteBank sprites; /**< Already filtered to cherry-picked indices. */
-    std::vector<vice::ViceSpriteMeta> spriteMeta; /**< Parallel to `sprites.sprites` (used to project entity coordinates onto destination tiles). */
-    std::vector<EntityType> entityTypes; /**< Filtered and remapped to `sprites`. */
-    MapEntityLayer entityLayer; /**< Placements re-projected from `spriteMeta` or clamped to destination map bounds. */
-    bool preservePreprojectedEntityCoords = false; /**< When true (e.g. cropped map finalization), keep pre-projected `entityLayer` coordinates (clamped to destination map bounds) instead of re-projecting from uncropped `spriteMeta.vicX`/`vicY`. */
 };
 
 /** @brief Asset-level compatibility report for merging a `ViceMergePayload` into a target `State`. */
@@ -124,66 +107,6 @@ struct ViceTileMicroAtlas {
     std::vector<QImage> tiles;
 };
 
-/** @brief C64 VIC-II visible screen border origins (`X=24`, `Y=50`) and 24x21 sprite center offsets (`+12`, `+10`). */
-inline constexpr int kVicBorderOriginX = 24;
-inline constexpr int kVicBorderOriginY = 50;
-inline constexpr int kVicSpriteCenterOffsetX = 12;
-inline constexpr int kVicSpriteCenterOffsetY = 10;
-
-/**
- * @brief Projects a single VIC-II hardware sprite coordinate onto a clamped
- *        destination map cell index in `[0, mapExtent - 1]`.
- *
- * Computes `clamp((vicCoord - borderOrigin + spriteHalfExtent) / cellPx, 0, mapExtent - 1)`,
- * clamping non-positive shifted coordinates directly to `0` before division.
- */
-[[nodiscard]] int ProjectVicCoordToCell(
-    int vicCoord,
-    int borderOrigin,
-    int spriteHalfExtent,
-    int cellPx,
-    int mapExtent) noexcept;
-
-/**
- * @brief Filters `sourceBank` (plus optional parallel `sourceMeta` and entity data)
- *        to indices where `selectedMask[i] == true`.
- *
- * Remaps surviving `overlaySpriteIndex` and `EntityType::spriteIndex` into the
- * compacted index space, resets broken/self/out-of-bounds overlay links to `-1`,
- * and drops entity types and placements whose sprite was excluded. Staging into
- * local buffers makes input/output pointer aliasing safe; when zero sprites
- * survive, `outFilteredLayer` is returned empty (including trigger zones).
- */
-[[nodiscard]] SpriteBank FilterSelectedSprites(
-    const SpriteBank& sourceBank,
-    const std::vector<bool>& selectedMask,
-    const std::vector<vice::ViceSpriteMeta>* sourceMeta = nullptr,
-    const std::vector<EntityType>* sourceEntityTypes = nullptr,
-    const MapEntityLayer* sourceEntityLayer = nullptr,
-    std::vector<vice::ViceSpriteMeta>* outFilteredMeta = nullptr,
-    std::vector<EntityType>* outFilteredTypes = nullptr,
-    MapEntityLayer* outFilteredLayer = nullptr);
-
-/**
- * @brief Merges `incoming` into `existing` using Append or Replace mode.
- *
- * On `kAppend`: preserves `existing.animations`, clamps total count at
- * `SpriteBank::kMaxSprites` (`256`), sanitizes out-of-bounds/self/truncated
- * incoming `overlaySpriteIndex` to `-1` before shifting by `baseOffset`, and
- * adopts incoming `$D025`/`$D026` when `updateSharedColors || existing.sprites.empty()`.
- * On `kReplace`: replaces sprites (clamped to `256`) and `$D025`/`$D026`, clears
- * stale `animations`, and sanitizes incoming overlays. Optional `outBaseOffset`
- * receives the first inserted sprite slot (`0` on Replace), and `outAppendedCount`
- * receives the number of incoming sprites actually retained after capping.
- */
-[[nodiscard]] SpriteBank MergeSpriteBanks(
-    const SpriteBank& existing,
-    const SpriteBank& incoming,
-    ViceSpriteMergeMode mode,
-    bool updateSharedColors,
-    size_t* outBaseOffset = nullptr,
-    size_t* outAppendedCount = nullptr);
-
 /**
  * @brief Checks compatibility of `payload` against `target`.
  *
@@ -206,10 +129,9 @@ inline constexpr int kVicSpriteCenterOffsetY = 10;
  * without opening a macro if no selected section changes `target` (preventing
  * empty Qt 6 undo macros that dirty clean documents and clear Redo history).
  * Commands execute in deterministic order inside `"Import from VICE Snapshot"`:
- * `importCharset -> importTileset -> importMaterials -> importMap -> importVicColors -> importSprites -> importEntities`
- * so tileset geometry updates before map insertion, newly added map tabs receive
- * base VIC colors (rather than editing an older map's `MapColorOverride`), and
- * entity placements project onto final map bounds and remapped sprite indices.
+ * `importCharset -> importTileset -> importMaterials -> importMap -> importVicColors`
+ * so tileset geometry updates before map insertion and newly added map tabs receive
+ * base VIC colors (rather than editing an older map's `MapColorOverride`).
  */
 [[nodiscard]] Result<ImportReport> ApplyViceMergeToState(
     State& target,

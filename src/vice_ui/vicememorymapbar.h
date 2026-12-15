@@ -60,7 +60,6 @@ public:
         kScreenRam = 1, /**< `SR`: Screen RAM base pointer. */
         kTileTable = 2, /**< `TL`: Arbitrary Tile Table base pointer. */
         kMapData = 3, /**< `MP`: Custom Map RAM (or Screen Map) base pointer. */
-        kSpriteBank = 4, /**< `SP`: Hardware Sprite Bank base pointer. */
     };
 
     /** @brief Visual descriptor for one active memory pointer on the 64 KiB bar. */
@@ -93,11 +92,6 @@ public:
     void setActivePin(PinKind kind);
     /** @brief Returns the currently active focused pin kind. */
     [[nodiscard]] PinKind activePin() const noexcept;
-
-    /** @brief Enables `kSpritesOnly` filtering (shows only `SP` pins and routes all clicks to sprite bank). */
-    void setSpritesOnlyMode(bool spritesOnly);
-    /** @brief Returns `true` when `kSpritesOnly` mode is active. */
-    [[nodiscard]] bool isSpritesOnlyMode() const noexcept;
 
     /**
      * @brief Controls whether `CS` (2 KiB, max `$F800`) and `SR` (1 KiB, max `$FC00`)
@@ -169,7 +163,6 @@ private:
     [[nodiscard]] uint16_t snappedDragAddressForX(PinKind kind, qreal widgetX) const noexcept;
     [[nodiscard]] uint16_t resolveClickedRegionAddress(
         int page,
-        qreal widgetX,
         vchar64::vice::MemoryRegionKind& outKind) const noexcept;
     [[nodiscard]] std::pair<uint16_t, uint16_t> contiguousRangeForPage(int page) const noexcept;
     void updateHoverState(const QPointF& widgetPos);
@@ -177,7 +170,6 @@ private:
     std::array<vchar64::vice::MemoryRegionKind, 256> _pageMap { };
     std::vector<MemoryPin> _pins;
     PinKind _activePin = PinKind::kCharset;
-    bool _spritesOnlyMode = false;
     bool _allowUnaligned = false;
 
     std::optional<PinKind> _draggingPin;

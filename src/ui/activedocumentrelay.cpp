@@ -101,8 +101,6 @@ void ActiveDocumentRelay::setActiveState(State* next_state)
     _activeConnections.push_back(
         connect(next_state, &State::animationsUpdated, this, &ActiveDocumentRelay::animationsUpdated));
     _activeConnections.push_back(
-        connect(next_state, &State::spriteBankUpdated, this, &ActiveDocumentRelay::spriteBankUpdated));
-    _activeConnections.push_back(
         connect(next_state, &State::hardwareProfileUpdated, this, &ActiveDocumentRelay::hardwareProfileUpdated));
     _activeConnections.push_back(
         connect(next_state, &State::keyMapUpdated, this, &ActiveDocumentRelay::keyMapUpdated));

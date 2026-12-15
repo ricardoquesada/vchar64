@@ -38,9 +38,7 @@ limitations under the License.
 
 #include <QRect>
 
-#include "core/entitylayer.h"
 #include "core/result.h"
-#include "core/spritebank.h"
 #include "core/tileatlascache.h"
 #include "state.h"
 #include "vice/vicemerge.h"
@@ -57,8 +55,7 @@ enum class RipDirtyStage : uint32_t {
     kTileset = 1U << 2U,
     kMaterials = 1U << 3U,
     kMap = 1U << 4U,
-    kSprites = 1U << 5U,
-    kAll = 0x3FU,
+    kAll = 0x1FU,
 };
 
 /** @brief Converts a `RipDirtyStage` enumerator into its raw `uint32_t` bitmask. */
@@ -109,29 +106,14 @@ public:
     /** @brief Returns the active `ViceRipConfig`. */
     [[nodiscard]] const ViceRipConfig& config() const noexcept;
 
-    /** @brief Updates optional `$D021`–`$D026` / global foreground overrides and marks affected stages. */
+    /** @brief Updates optional `$D021`–`$D024` / global foreground overrides and marks affected stages. */
     void setPaletteOverrides(const VicePaletteOverrides& overrides);
     /** @brief Returns the active `VicePaletteOverrides`. */
     [[nodiscard]] const VicePaletteOverrides& paletteOverrides() const noexcept;
 
-    /** @brief Sets the cherry-pick selection mask for ripped sprites and marks `kSprites`. */
-    void setSpriteSelectionMask(const std::vector<bool>& mask);
-    /** @brief Returns the current sprite selection mask (auto-sized to all-true until explicitly overridden). */
-    [[nodiscard]] const std::vector<bool>& spriteSelectionMask() const noexcept;
-
-    /**
-     * @brief Controls whether active VIC-II sprite entities are mirrored onto `previewState()`.
-     *
-     * Immediately clears or restores `_previewState`'s entity data without re-ripping RAM,
-     * and preserves the disabled state across subsequent incremental rebuilds.
-     */
-    void setPreviewEntitiesEnabled(bool enabled);
-    /** @brief Returns `true` when active VIC-II sprite entities are enabled on `previewState()`. */
-    [[nodiscard]] bool previewEntitiesEnabled() const noexcept;
-
     /**
      * @brief Executes ONLY dirty stages in deterministic dependency order
-     *        (`kCharset -> kTileset -> kMaterials -> kMap -> kPalette -> kSprites`)
+     *        (`kCharset -> kTileset -> kMaterials -> kMap -> kPalette`)
      *        via non-undo direct `State` mutators, keeping `undoStack()->count() == 0`.
      *
      * Calls `tileAtlasCache().markAllDirty()` explicitly ONLY when tile appearance
@@ -156,15 +138,6 @@ public:
     [[nodiscard]] TileAtlasCache& tileAtlasCache() noexcept;
     /** @brief Const overload returning the session's `TileAtlasCache`. */
     [[nodiscard]] const TileAtlasCache& tileAtlasCache() const noexcept;
-
-    /** @brief Returns the full (unfiltered) `SpriteBank` extracted by the latest `kSprites` stage. */
-    [[nodiscard]] const SpriteBank& rippedSprites() const noexcept;
-    /** @brief Returns hardware metadata parallel to `rippedSprites().sprites`. */
-    [[nodiscard]] const std::vector<ViceSpriteMeta>& rippedSpriteMeta() const noexcept;
-    /** @brief Returns unfiltered entity types extracted by the latest `kSprites` stage. */
-    [[nodiscard]] const std::vector<EntityType>& rippedEntityTypes() const noexcept;
-    /** @brief Returns unfiltered entity placements extracted by the latest `kSprites` stage. */
-    [[nodiscard]] const MapEntityLayer& rippedEntityLayer() const noexcept;
 
     /** @brief Returns the snapshot's 64 VIC-II registers with active `paletteOverrides()` applied. */
     [[nodiscard]] std::array<uint8_t, 64> effectiveVicRegisters() const noexcept;
@@ -199,36 +172,17 @@ public:
         const ViceMergeSelection& selection) const;
 
 private:
-    struct FilteredSpritesResult {
-        SpriteBank sprites;
-        std::vector<ViceSpriteMeta> sprite_meta;
-        std::vector<EntityType> entity_types;
-        MapEntityLayer entity_layer;
-    };
-
     void runFullRebuild(const uint8_t* ram_64k, const std::array<uint8_t, 64>& effective_vic);
-    void runSpriteStage(const uint8_t* ram_64k, const std::array<uint8_t, 64>& effective_vic);
-    void applyPreviewEntitiesToState();
-    [[nodiscard]] std::vector<bool> resolvedSpriteSelectionMask() const;
-    [[nodiscard]] FilteredSpritesResult buildFilteredSprites() const;
 
     std::shared_ptr<const ViceSnapshot> _snapshot;
     ViceRipConfig _config { };
     VicePaletteOverrides _paletteOverrides { };
-    std::vector<bool> _spriteSelectionMask;
-    bool _hasExplicitSpriteMask = false;
-    bool _previewEntitiesEnabled = true;
 
     uint32_t _dirtyStages = static_cast<uint32_t>(RipDirtyStage::kNone);
     bool _needsFullReset = false;
 
     std::unique_ptr<State> _previewState;
     TileAtlasCache _tileAtlasCache;
-
-    SpriteBank _rippedSprites;
-    std::vector<ViceSpriteMeta> _rippedSpriteMeta;
-    std::vector<EntityType> _rippedEntityTypes;
-    MapEntityLayer _rippedEntityLayer;
 };
 
 } // namespace vchar64::vice

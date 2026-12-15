@@ -1274,20 +1274,6 @@ private:
     bool _captured = false;
 };
 
-/** @brief Atomically replaces `State::_spriteBank` and restores `_before` on `undo()`. */
-class SetSpriteBankCommand : public QUndoCommand {
-public:
-    SetSpriteBankCommand(State* state, vchar64::SpriteBank afterBank, QUndoCommand* parent = nullptr);
-    void undo() override;
-    void redo() override;
-
-private:
-    State* _state;
-    vchar64::SpriteBank _before;
-    vchar64::SpriteBank _after;
-    bool _captured = false;
-};
-
 /** @brief Switches `State::_hardwarePlatform` and restores `_before` on `undo()`. */
 class SetHardwarePlatformCommand : public QUndoCommand {
 public:

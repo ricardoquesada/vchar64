@@ -47,7 +47,6 @@ limitations under the License.
 #include "core/crtfilter.h"
 #include "core/documentimagerenderer.h"
 #include "core/indexformat.h"
-#include "core/spritebank.h"
 #include "core/tileatlascache.h"
 #include "mainwindow.h"
 #include "palette.h"
@@ -689,11 +688,6 @@ void MapWidget::onAnimationsUpdated()
         _animTimer.setInterval(
             vchar64::VideoStandardFrameIntervalMs(_activeState->animationSet().videoStandard));
     }
-    update();
-}
-
-void MapWidget::onSpriteBankUpdated()
-{
     update();
 }
 
@@ -2736,27 +2730,6 @@ void MapWidget::paintEntitiesAndZones(
             static_cast<qreal>(static_cast<int>(entity.y) * tile_pixel_height + kOffset) + 0.5,
             static_cast<qreal>(tile_pixel_width) - 1.0,
             static_cast<qreal>(tile_pixel_height) - 1.0);
-
-        const int sprite_idx = (entity_type != nullptr) ? static_cast<int>(entity_type->spriteIndex) : -1;
-        if (sprite_idx >= 0 && static_cast<size_t>(sprite_idx) < state.spriteBank().sprites.size()) {
-            const QImage sprite_img = vchar64::RenderSpriteImage(state.spriteBank(), sprite_idx, true);
-            if (!sprite_img.isNull()) {
-                const QPointF center = cell_rect.center();
-                const QRectF sprite_rect(
-                    center.x() - static_cast<qreal>(vchar64::HardwareSprite::kWidthPx) * 0.5,
-                    center.y() - static_cast<qreal>(vchar64::HardwareSprite::kHeightPx) * 0.5,
-                    static_cast<qreal>(vchar64::HardwareSprite::kWidthPx),
-                    static_cast<qreal>(vchar64::HardwareSprite::kHeightPx));
-                painter.drawImage(sprite_rect, sprite_img);
-                QPen outline_pen(fill_color);
-                outline_pen.setWidthF(1.0);
-                outline_pen.setCosmetic(true);
-                painter.setPen(outline_pen);
-                painter.setBrush(Qt::NoBrush);
-                painter.drawRect(cell_rect);
-                continue;
-            }
-        }
 
         QPen border_pen(QColor(255, 255, 255, 230));
         border_pen.setWidthF(1.0);

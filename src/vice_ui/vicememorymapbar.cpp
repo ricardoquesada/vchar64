@@ -57,7 +57,6 @@ constexpr qreal kDragThresholdPx = 3.0;
 constexpr int kTotalRamBytes = 65536;
 constexpr int kPageSizeBytes = 256;
 constexpr int kPageCount = 256;
-constexpr int kSpriteBlockBytes = 64;
 
 constexpr QRgb kColorEmpty = qRgb(37, 39, 44);
 constexpr QRgb kColorCode6502 = qRgb(74, 107, 138);
@@ -65,7 +64,6 @@ constexpr QRgb kColorCharset = qRgb(47, 168, 110);
 constexpr QRgb kColorScreenRam = qRgb(217, 138, 43);
 constexpr QRgb kColorTileTable = qRgb(142, 92, 217);
 constexpr QRgb kColorMapData = qRgb(41, 163, 184);
-constexpr QRgb kColorSpriteBank = qRgb(214, 77, 121);
 constexpr QRgb kColorBitmap = qRgb(199, 165, 50);
 constexpr QRgb kColorUnknownData = qRgb(82, 86, 96);
 
@@ -81,8 +79,6 @@ constexpr QRgb kColorUnknownData = qRgb(82, 86, 96);
         return QStringLiteral("TL");
     case ViceMemoryMapBar::PinKind::kMapData:
         return QStringLiteral("MP");
-    case ViceMemoryMapBar::PinKind::kSpriteBank:
-        return QStringLiteral("SP");
     }
     return QStringLiteral("CS");
 }
@@ -99,8 +95,6 @@ constexpr QRgb kColorUnknownData = qRgb(82, 86, 96);
         return ViceMemoryMapBar::tr("Tile Table (TL)");
     case ViceMemoryMapBar::PinKind::kMapData:
         return ViceMemoryMapBar::tr("Map RAM (MP)");
-    case ViceMemoryMapBar::PinKind::kSpriteBank:
-        return ViceMemoryMapBar::tr("Sprite Bank (SP)");
     }
     return ViceMemoryMapBar::tr("Memory Pin");
 }
@@ -117,8 +111,6 @@ constexpr QRgb kColorUnknownData = qRgb(82, 86, 96);
         return QColor::fromRgb(kColorTileTable);
     case ViceMemoryMapBar::PinKind::kMapData:
         return QColor::fromRgb(kColorMapData);
-    case ViceMemoryMapBar::PinKind::kSpriteBank:
-        return QColor::fromRgb(kColorSpriteBank);
     }
     return QColor::fromRgb(kColorUnknownData);
 }
@@ -176,14 +168,10 @@ void ViceMemoryMapBar::setPins(const std::vector<MemoryPin>& pins)
         return;
     }
     _pins = pins;
-    if (_spritesOnlyMode) {
-        _activePin = PinKind::kSpriteBank;
-    } else {
-        for (const MemoryPin& pin : _pins) {
-            if (pin.active) {
-                _activePin = pin.kind;
-                break;
-            }
+    for (const MemoryPin& pin : _pins) {
+        if (pin.active) {
+            _activePin = pin.kind;
+            break;
         }
     }
     for (MemoryPin& pin : _pins) {
@@ -213,11 +201,10 @@ const std::vector<ViceMemoryMapBar::MemoryPin>& ViceMemoryMapBar::pins() const n
 
 void ViceMemoryMapBar::setActivePin(PinKind kind)
 {
-    const PinKind effective_kind = _spritesOnlyMode ? PinKind::kSpriteBank : kind;
-    if (_activePin == effective_kind) {
+    if (_activePin == kind) {
         return;
     }
-    _activePin = effective_kind;
+    _activePin = kind;
     for (MemoryPin& pin : _pins) {
         pin.active = (pin.kind == _activePin);
     }
@@ -227,30 +214,6 @@ void ViceMemoryMapBar::setActivePin(PinKind kind)
 ViceMemoryMapBar::PinKind ViceMemoryMapBar::activePin() const noexcept
 {
     return _activePin;
-}
-
-void ViceMemoryMapBar::setSpritesOnlyMode(bool sprites_only)
-{
-    if (_spritesOnlyMode == sprites_only) {
-        return;
-    }
-    _spritesOnlyMode = sprites_only;
-    if (_spritesOnlyMode) {
-        _activePin = PinKind::kSpriteBank;
-        for (MemoryPin& pin : _pins) {
-            pin.active = (pin.kind == _activePin);
-        }
-        if (_draggingPin.has_value() && *_draggingPin != PinKind::kSpriteBank) {
-            _draggingPin.reset();
-            _dragMoved = false;
-        }
-    }
-    update();
-}
-
-bool ViceMemoryMapBar::isSpritesOnlyMode() const noexcept
-{
-    return _spritesOnlyMode;
 }
 
 void ViceMemoryMapBar::setAllowUnaligned(bool allow_unaligned)
@@ -306,8 +269,6 @@ QString ViceMemoryMapBar::regionKindDisplayName(vchar64::vice::MemoryRegionKind 
         return tr("Tile Table");
     case MemoryRegionKind::kMapData:
         return tr("Map Data");
-    case MemoryRegionKind::kSpriteBank:
-        return tr("Sprite Bank");
     case MemoryRegionKind::kBitmap:
         return tr("Bitmap");
     case MemoryRegionKind::kUnknownData:
@@ -332,8 +293,6 @@ QColor ViceMemoryMapBar::regionKindColor(vchar64::vice::MemoryRegionKind kind) n
         return QColor::fromRgb(kColorTileTable);
     case MemoryRegionKind::kMapData:
         return QColor::fromRgb(kColorMapData);
-    case MemoryRegionKind::kSpriteBank:
-        return QColor::fromRgb(kColorSpriteBank);
     case MemoryRegionKind::kBitmap:
         return QColor::fromRgb(kColorBitmap);
     case MemoryRegionKind::kUnknownData:
@@ -495,7 +454,6 @@ void ViceMemoryMapBar::mousePressEvent(QMouseEvent* event)
         vchar64::vice::MemoryRegionKind resolved_kind = vchar64::vice::MemoryRegionKind::kEmpty;
         const uint16_t resolved_addr = resolveClickedRegionAddress(
             clicked_page,
-            event->position().x(),
             resolved_kind);
         emit regionActivated(resolved_kind, resolved_addr);
         event->accept();
@@ -593,9 +551,6 @@ std::vector<ViceMemoryMapBar::PinLayoutItem> ViceMemoryMapBar::computePinLayouts
     for (size_t pin_index = 0U; pin_index < _pins.size(); ++pin_index) {
         const MemoryPin& pin = _pins[pin_index];
         if (!pin.visible) {
-            continue;
-        }
-        if (_spritesOnlyMode && pin.kind != PinKind::kSpriteBank) {
             continue;
         }
         visible_indices.push_back(pin_index);
@@ -746,14 +701,6 @@ uint16_t ViceMemoryMapBar::snappedDragAddressForX(PinKind kind, qreal widget_x) 
         (widget_x - static_cast<qreal>(strip.left())) / static_cast<qreal>(strip.width()),
         0.0,
         0.999999);
-    if (kind == PinKind::kSpriteBank) {
-        constexpr int kSpriteSlots = kTotalRamBytes / kSpriteBlockBytes;
-        const int slot = std::clamp(
-            static_cast<int>(std::floor(normalized * static_cast<qreal>(kSpriteSlots))),
-            0,
-            kSpriteSlots - 1);
-        return static_cast<uint16_t>(slot * kSpriteBlockBytes);
-    }
     if (!_allowUnaligned && kind == PinKind::kCharset) {
         constexpr int kCharsetSlotBytes = 2048;
         constexpr int kCharsetSlots = kTotalRamBytes / kCharsetSlotBytes; // 32 slots, max $F800
@@ -781,20 +728,11 @@ uint16_t ViceMemoryMapBar::snappedDragAddressForX(PinKind kind, qreal widget_x) 
 
 uint16_t ViceMemoryMapBar::resolveClickedRegionAddress(
     int page,
-    qreal widget_x,
     vchar64::vice::MemoryRegionKind& out_kind) const noexcept
 {
     using vchar64::vice::MemoryRegionKind;
     const int clamped_page = std::clamp(page, 0, kPageCount - 1);
     const MemoryRegionKind page_kind = _pageMap[static_cast<size_t>(clamped_page)];
-
-    if (_spritesOnlyMode) {
-        out_kind = MemoryRegionKind::kSpriteBank;
-        if (page_kind == MemoryRegionKind::kSpriteBank) {
-            return static_cast<uint16_t>(clamped_page * kPageSizeBytes);
-        }
-        return snappedDragAddressForX(PinKind::kSpriteBank, widget_x);
-    }
 
     out_kind = page_kind;
     switch (page_kind) {
@@ -810,9 +748,8 @@ uint16_t ViceMemoryMapBar::resolveClickedRegionAddress(
     case MemoryRegionKind::kTileTable:
         return contiguousRangeForPage(clamped_page).first;
     case MemoryRegionKind::kMapData:
-    case MemoryRegionKind::kSpriteBank:
         // Preserve the exact clicked 256-byte page so callers can match adjacent
-        // map or sprite-bank discoveries by [start, end) range containment.
+        // map discoveries by [start, end) range containment.
         return static_cast<uint16_t>(clamped_page * kPageSizeBytes);
     case MemoryRegionKind::kEmpty:
     case MemoryRegionKind::kCode6502:
@@ -878,14 +815,8 @@ void ViceMemoryMapBar::updateHoverState(const QPointF& widget_pos)
         if (changed) {
             const vchar64::vice::MemoryRegionKind kind = _pageMap[static_cast<size_t>(next_page)];
             const std::pair<uint16_t, uint16_t> range = contiguousRangeForPage(next_page);
-            if (_spritesOnlyMode) {
-                const uint16_t sprite_addr = snappedDragAddressForX(PinKind::kSpriteBank, widget_pos.x());
-                setToolTip(tr("%1–%2 — %3 (Click to set Sprite Bank @ %4)")
-                        .arg(FormatHex4(range.first), FormatHex4(range.second), regionKindDisplayName(kind), FormatHex4(sprite_addr)));
-            } else {
-                setToolTip(tr("%1–%2 — %3")
-                        .arg(FormatHex4(range.first), FormatHex4(range.second), regionKindDisplayName(kind)));
-            }
+            setToolTip(tr("%1–%2 — %3")
+                    .arg(FormatHex4(range.first), FormatHex4(range.second), regionKindDisplayName(kind)));
             emit addressHovered(next_page * kPageSizeBytes, kind);
             update();
         }

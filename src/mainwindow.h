@@ -199,7 +199,6 @@ protected:
     void runTerrainEditorDialog();
     void runEntityEditorDialog();
     void runAnimationEditorDialog();
-    void runSpriteEditorDialog();
     void runKeyMapEditorDialog();
     void runHardwareProfileDialog();
     void runSwapPensDialog();
@@ -470,7 +469,6 @@ private:
     QAction* _actionViceMonitorConnection = nullptr;
     QAction* _actionEditAnimations = nullptr;
     QAction* _actionPlayAnimations = nullptr;
-    QAction* _actionSpriteEditor = nullptr;
     QAction* _actionKeyMapEditor = nullptr;
     QAction* _actionHardwareProfile = nullptr;
     QComboBox* _comboBoxTerrain = nullptr;
