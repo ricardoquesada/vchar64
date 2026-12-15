@@ -315,177 +315,156 @@ Do you want to save your changes?</source>
 <context>
     <name>EntityEditorDialog</name>
     <message>
-        <location filename="../src/entityeditordialog.cpp" line="45"/>
+        <location filename="../src/entityeditordialog.cpp" line="44"/>
         <source>Entity &amp; Trigger Zone Editor</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/entityeditordialog.cpp" line="59"/>
+        <location filename="../src/entityeditordialog.cpp" line="58"/>
         <source>Add</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/entityeditordialog.cpp" line="60"/>
+        <location filename="../src/entityeditordialog.cpp" line="59"/>
         <source>Presets</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/entityeditordialog.cpp" line="61"/>
+        <location filename="../src/entityeditordialog.cpp" line="60"/>
         <source>Remove</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/entityeditordialog.cpp" line="73"/>
+        <location filename="../src/entityeditordialog.cpp" line="72"/>
         <source>Pick Color...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/entityeditordialog.cpp" line="76"/>
-        <source>None (Badge Only)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/entityeditordialog.cpp" line="86"/>
-        <source>#%1 %2</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/entityeditordialog.cpp" line="86"/>
-        <location filename="../src/entityeditordialog.cpp" line="309"/>
-        <location filename="../src/entityeditordialog.cpp" line="432"/>
+        <location filename="../src/entityeditordialog.cpp" line="289"/>
+        <location filename="../src/entityeditordialog.cpp" line="412"/>
         <source>&lt;unnamed&gt;</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/entityeditordialog.cpp" line="92"/>
+        <location filename="../src/entityeditordialog.cpp" line="75"/>
         <source>Type ID (0..255):</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/entityeditordialog.cpp" line="93"/>
-        <location filename="../src/entityeditordialog.cpp" line="164"/>
+        <location filename="../src/entityeditordialog.cpp" line="76"/>
+        <location filename="../src/entityeditordialog.cpp" line="146"/>
         <source>Name:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/entityeditordialog.cpp" line="94"/>
+        <location filename="../src/entityeditordialog.cpp" line="77"/>
         <source>Badge Color:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/entityeditordialog.cpp" line="95"/>
-        <source>Preview Sprite:</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/entityeditordialog.cpp" line="96"/>
+        <location filename="../src/entityeditordialog.cpp" line="78"/>
         <source>Parameters (0..4):</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/entityeditordialog.cpp" line="104"/>
+        <location filename="../src/entityeditordialog.cpp" line="86"/>
         <source>Default:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/entityeditordialog.cpp" line="106"/>
-        <location filename="../src/entityeditordialog.cpp" line="133"/>
-        <location filename="../src/entityeditordialog.cpp" line="539"/>
+        <location filename="../src/entityeditordialog.cpp" line="88"/>
+        <location filename="../src/entityeditordialog.cpp" line="115"/>
+        <location filename="../src/entityeditordialog.cpp" line="510"/>
         <source>Param %1:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/entityeditordialog.cpp" line="109"/>
+        <location filename="../src/entityeditordialog.cpp" line="91"/>
         <source>Entity Types</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/entityeditordialog.cpp" line="117"/>
+        <location filename="../src/entityeditordialog.cpp" line="99"/>
         <source>Remove Selected Entity</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/entityeditordialog.cpp" line="129"/>
+        <location filename="../src/entityeditordialog.cpp" line="111"/>
         <source>X (tile):</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/entityeditordialog.cpp" line="130"/>
+        <location filename="../src/entityeditordialog.cpp" line="112"/>
         <source>Y (tile):</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/entityeditordialog.cpp" line="131"/>
+        <location filename="../src/entityeditordialog.cpp" line="113"/>
         <source>Type ID:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/entityeditordialog.cpp" line="139"/>
+        <location filename="../src/entityeditordialog.cpp" line="121"/>
         <source>Placed Entities</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/entityeditordialog.cpp" line="147"/>
+        <location filename="../src/entityeditordialog.cpp" line="129"/>
         <source>Remove Selected Zone</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/entityeditordialog.cpp" line="165"/>
+        <location filename="../src/entityeditordialog.cpp" line="147"/>
         <source>X:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/entityeditordialog.cpp" line="166"/>
+        <location filename="../src/entityeditordialog.cpp" line="148"/>
         <source>Y:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/entityeditordialog.cpp" line="167"/>
+        <location filename="../src/entityeditordialog.cpp" line="149"/>
         <source>Width:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/entityeditordialog.cpp" line="168"/>
+        <location filename="../src/entityeditordialog.cpp" line="150"/>
         <source>Height:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/entityeditordialog.cpp" line="169"/>
+        <location filename="../src/entityeditordialog.cpp" line="151"/>
         <source>Tag (0..255):</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/entityeditordialog.cpp" line="171"/>
+        <location filename="../src/entityeditordialog.cpp" line="153"/>
         <source>Trigger Zones</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/entityeditordialog.cpp" line="239"/>
+        <location filename="../src/entityeditordialog.cpp" line="220"/>
         <source>Entity%1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/entityeditordialog.cpp" line="281"/>
+        <location filename="../src/entityeditordialog.cpp" line="262"/>
         <source>Select Entity Badge Color</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/entityeditordialog.cpp" line="500"/>
-        <source>#%1 (missing)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/entityeditordialog.cpp" line="535"/>
+        <location filename="../src/entityeditordialog.cpp" line="506"/>
         <source>%1 (p%2):</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/entityeditordialog.cpp" line="536"/>
+        <location filename="../src/entityeditordialog.cpp" line="507"/>
         <source>%1 (unused):</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/entityeditordialog.cpp" line="539"/>
+        <location filename="../src/entityeditordialog.cpp" line="510"/>
         <source>Param %1 (unused):</source>
         <translation type="unfinished"></translation>
     </message>
@@ -2500,575 +2479,442 @@ Continue?</source>
         <translation type="vanished">Nombre de Archivo</translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="125"/>
-        <location filename="../src/importvicedialog.cpp" line="135"/>
+        <location filename="../src/importvicedialog.cpp" line="116"/>
+        <location filename="../src/importvicedialog.cpp" line="126"/>
         <source>Text Hi-Res</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="127"/>
+        <location filename="../src/importvicedialog.cpp" line="118"/>
         <source>Text Multicolor</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="131"/>
+        <location filename="../src/importvicedialog.cpp" line="122"/>
         <source>Bitmap Hi-Res</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="133"/>
+        <location filename="../src/importvicedialog.cpp" line="124"/>
         <source>Bitmap Multicolor</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="317"/>
-        <source>Import Hardware Sprites from VICE Snapshot</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/importvicedialog.cpp" line="318"/>
+        <location filename="../src/importvicedialog.cpp" line="213"/>
         <source>Import VICE Snapshot (.vsf)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="506"/>
+        <location filename="../src/importvicedialog.cpp" line="395"/>
         <source>Snapshot:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="509"/>
+        <location filename="../src/importvicedialog.cpp" line="398"/>
         <source>Select a VICE emulator snapshot (.vsf)...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="510"/>
+        <location filename="../src/importvicedialog.cpp" line="399"/>
         <source>Browse...</source>
         <translation>Explorar...</translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="515"/>
+        <location filename="../src/importvicedialog.cpp" line="404"/>
         <source>RAM Bank:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="524"/>
+        <location filename="../src/importvicedialog.cpp" line="413"/>
         <source>Discovery</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="527"/>
+        <location filename="../src/importvicedialog.cpp" line="416"/>
         <source>Show or hide the Smart Discovery sidebar</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="546"/>
-        <location filename="../src/importvicedialog.cpp" line="1626"/>
-        <source>No VICE snapshot loaded. Browse for a .vsf file to inspect RAM, tiles, bitmaps, and sprites.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/importvicedialog.cpp" line="555"/>
-        <location filename="../src/importvicedialog.cpp" line="1627"/>
-        <source>Active Sprites: 0 ($D015=$00)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/importvicedialog.cpp" line="561"/>
+        <location filename="../src/importvicedialog.cpp" line="450"/>
         <source>Preset:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="566"/>
+        <location filename="../src/importvicedialog.cpp" line="455"/>
         <source>Load</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="569"/>
+        <location filename="../src/importvicedialog.cpp" line="458"/>
         <source>Save...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="572"/>
+        <location filename="../src/importvicedialog.cpp" line="461"/>
         <source>Delete</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="575"/>
+        <location filename="../src/importvicedialog.cpp" line="464"/>
         <source>Import JSON...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="578"/>
+        <location filename="../src/importvicedialog.cpp" line="467"/>
         <source>Import a shareable .vchar64vice.json rip recipe</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="579"/>
+        <location filename="../src/importvicedialog.cpp" line="468"/>
         <source>Export JSON...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="582"/>
+        <location filename="../src/importvicedialog.cpp" line="471"/>
         <source>Export the active configuration as a .vchar64vice.json rip recipe</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="583"/>
+        <location filename="../src/importvicedialog.cpp" line="472"/>
         <source>Reset to VIC-II</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="624"/>
+        <location filename="../src/importvicedialog.cpp" line="509"/>
         <source>Charset &amp;&amp; Screen</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="625"/>
+        <location filename="../src/importvicedialog.cpp" line="510"/>
         <source>Tiles &amp;&amp; Bitmap</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="626"/>
+        <location filename="../src/importvicedialog.cpp" line="511"/>
         <source>Map</source>
         <translation type="unfinished">Mapa</translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="627"/>
-        <location filename="../src/importvicedialog.cpp" line="1396"/>
-        <source>Hardware Sprites (0)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/importvicedialog.cpp" line="651"/>
+        <location filename="../src/importvicedialog.cpp" line="527"/>
         <source>Import Destination &amp;&amp; Assets</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="662"/>
+        <location filename="../src/importvicedialog.cpp" line="538"/>
         <source>Target:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="665"/>
+        <location filename="../src/importvicedialog.cpp" line="541"/>
         <source>Create New Project</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="669"/>
+        <location filename="../src/importvicedialog.cpp" line="545"/>
         <source>Import into Current Project (&quot;%1&quot;)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="670"/>
-        <location filename="../src/importvicedialog.cpp" line="2091"/>
+        <location filename="../src/importvicedialog.cpp" line="546"/>
+        <location filename="../src/importvicedialog.cpp" line="1644"/>
         <source>(untitled)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="671"/>
+        <location filename="../src/importvicedialog.cpp" line="547"/>
         <source>Import into Current Project (no open project)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="697"/>
-        <location filename="../src/importvicedialog.cpp" line="1834"/>
-        <location filename="../src/importvicedialog.cpp" line="1985"/>
+        <location filename="../src/importvicedialog.cpp" line="567"/>
+        <location filename="../src/importvicedialog.cpp" line="1475"/>
+        <location filename="../src/importvicedialog.cpp" line="1571"/>
         <source>Charset (256 chars)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="701"/>
-        <location filename="../src/importvicedialog.cpp" line="1843"/>
+        <location filename="../src/importvicedialog.cpp" line="571"/>
+        <location filename="../src/importvicedialog.cpp" line="1484"/>
         <source>Tileset</source>
         <translation type="unfinished">Mosaicos</translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="705"/>
-        <location filename="../src/importvicedialog.cpp" line="1846"/>
+        <location filename="../src/importvicedialog.cpp" line="575"/>
+        <location filename="../src/importvicedialog.cpp" line="1487"/>
         <source>Materials (256 chars)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="709"/>
+        <location filename="../src/importvicedialog.cpp" line="579"/>
         <source>Map (40x25)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="718"/>
+        <location filename="../src/importvicedialog.cpp" line="588"/>
         <source>New Map Tab</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="720"/>
+        <location filename="../src/importvicedialog.cpp" line="590"/>
         <source>Replace Active Map</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="728"/>
-        <location filename="../src/importvicedialog.cpp" line="1887"/>
-        <location filename="../src/importvicedialog.cpp" line="1903"/>
+        <location filename="../src/importvicedialog.cpp" line="598"/>
+        <location filename="../src/importvicedialog.cpp" line="1526"/>
+        <location filename="../src/importvicedialog.cpp" line="1542"/>
         <source>VIC Colors ($D021-$D024)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="732"/>
-        <source>Sprites (0 selected)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/importvicedialog.cpp" line="741"/>
-        <source>Append</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/importvicedialog.cpp" line="743"/>
-        <source>Replace</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/importvicedialog.cpp" line="751"/>
-        <source>Entities (0 linked)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/importvicedialog.cpp" line="755"/>
-        <source>Update shared $D025/$D026</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/importvicedialog.cpp" line="791"/>
+        <location filename="../src/importvicedialog.cpp" line="620"/>
         <source>Plan: Select a VICE snapshot (.vsf) to import.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="797"/>
-        <location filename="../src/importvicedialog.cpp" line="1938"/>
-        <location filename="../src/importvicedialog.cpp" line="1977"/>
+        <location filename="../src/importvicedialog.cpp" line="626"/>
+        <location filename="../src/importvicedialog.cpp" line="1552"/>
         <source>Import as New Project</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="1337"/>
+        <location filename="../src/importvicedialog.cpp" line="1089"/>
         <source>Selected path is not a readable VICE snapshot file.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="1554"/>
-        <source>Hardware Sprites (%1)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/importvicedialog.cpp" line="1634"/>
+        <location filename="../src/importvicedialog.cpp" line="1317"/>
         <source>[C128 B%1]</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="1641"/>
+        <location filename="../src/importvicedialog.cpp" line="1324"/>
         <source>%1%2 VIC Bank %3 (%4-%5) | $D011=%6 $D016=%7 $D018=%8 (%9)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="1652"/>
-        <source>BG:%1 MC1:%2 MC2:%3 | Active Sprites: %4 ($D015=%5)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/importvicedialog.cpp" line="1740"/>
+        <location filename="../src/importvicedialog.cpp" line="1414"/>
         <source>Bank %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="1741"/>
+        <location filename="../src/importvicedialog.cpp" line="1415"/>
         <source>Bank %1 (empty)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="1803"/>
-        <source>Replace mode always updates shared sprite multicolor registers ($D025/$D026).</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/importvicedialog.cpp" line="1809"/>
-        <source>Adopt snapshot $D025/$D026 multicolor registers when appending sprites.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/importvicedialog.cpp" line="1824"/>
-        <source>Sprites (%1 selected)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/importvicedialog.cpp" line="1825"/>
-        <source>Entities (%1 linked)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/importvicedialog.cpp" line="1834"/>
+        <location filename="../src/importvicedialog.cpp" line="1475"/>
         <source>Bitmap (1,000 chars / 8 KiB)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="1838"/>
-        <location filename="../src/importvicedialog.cpp" line="1990"/>
+        <location filename="../src/importvicedialog.cpp" line="1479"/>
+        <location filename="../src/importvicedialog.cpp" line="1576"/>
         <source>Tileset (%1 x %2x%3)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="1846"/>
+        <location filename="../src/importvicedialog.cpp" line="1487"/>
         <source>Materials (none)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="1854"/>
+        <location filename="../src/importvicedialog.cpp" line="1495"/>
         <source>%1x%2 (cropped from %3x%4)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="1859"/>
+        <location filename="../src/importvicedialog.cpp" line="1500"/>
         <source>%1x%2</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="1860"/>
-        <location filename="../src/importvicedialog.cpp" line="1999"/>
+        <location filename="../src/importvicedialog.cpp" line="1501"/>
+        <location filename="../src/importvicedialog.cpp" line="1585"/>
         <source>Map (%1)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="1886"/>
+        <location filename="../src/importvicedialog.cpp" line="1525"/>
         <source>VIC Color ($D021 only)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="1932"/>
+        <location filename="../src/importvicedialog.cpp" line="1555"/>
         <source>Plan: Select a valid VICE snapshot (.vsf) to import.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="1935"/>
-        <source>Import 0 Sprites</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/importvicedialog.cpp" line="1938"/>
-        <location filename="../src/importvicedialog.cpp" line="1977"/>
+        <location filename="../src/importvicedialog.cpp" line="1552"/>
         <source>Import into Project</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="1973"/>
-        <source>Import 1 Sprite</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/importvicedialog.cpp" line="1974"/>
-        <source>Import %1 Sprites</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/importvicedialog.cpp" line="1985"/>
+        <location filename="../src/importvicedialog.cpp" line="1571"/>
         <source>Bitmap (1,000 chars)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="1996"/>
+        <location filename="../src/importvicedialog.cpp" line="1582"/>
         <source>Materials</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="2002"/>
+        <location filename="../src/importvicedialog.cpp" line="1588"/>
         <source>VIC Colors</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="2005"/>
-        <source>%1 sprite(s)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/importvicedialog.cpp" line="2008"/>
-        <source>%1 entity/entities</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/importvicedialog.cpp" line="2012"/>
+        <location filename="../src/importvicedialog.cpp" line="1592"/>
         <source>Plan: Select at least one asset to create a new project.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="2016"/>
+        <location filename="../src/importvicedialog.cpp" line="1596"/>
         <source>Plan: Create new project with %1.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="2024"/>
+        <location filename="../src/importvicedialog.cpp" line="1604"/>
         <source>replace Charset (256 chars)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="2029"/>
+        <location filename="../src/importvicedialog.cpp" line="1609"/>
         <source>replace Tileset (%1 x %2x%3)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="2035"/>
+        <location filename="../src/importvicedialog.cpp" line="1615"/>
         <source>replace Materials</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="2039"/>
+        <location filename="../src/importvicedialog.cpp" line="1619"/>
         <source>replace active map (%1)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="2043"/>
+        <location filename="../src/importvicedialog.cpp" line="1623"/>
         <source>Will resize active map from %1x%2 to %3x%4.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="2050"/>
+        <location filename="../src/importvicedialog.cpp" line="1630"/>
         <source>add new %1 map tab</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="2054"/>
+        <location filename="../src/importvicedialog.cpp" line="1634"/>
         <source>update $D021</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="2054"/>
+        <location filename="../src/importvicedialog.cpp" line="1634"/>
         <source>update VIC colors</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="2057"/>
-        <source>replace with</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/importvicedialog.cpp" line="2057"/>
-        <source>append</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/importvicedialog.cpp" line="2063"/>
-        <source>%1 %2 sprite(s) (%3)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/importvicedialog.cpp" line="2067"/>
-        <source>Sprite bank limit (256) will truncate %1 sprite(s).</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/importvicedialog.cpp" line="2071"/>
-        <source>append %1 linked entity/entities</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/importvicedialog.cpp" line="2077"/>
-        <source>Plan: Sprite bank is full (256/256 sprites); switch to Replace or free slots to import.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/importvicedialog.cpp" line="2081"/>
-        <source>Plan: Check at least one sprite to import.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/importvicedialog.cpp" line="2082"/>
+        <location filename="../src/importvicedialog.cpp" line="1638"/>
         <source>Plan: Select at least one compatible asset to merge.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="2089"/>
-        <source>sprite bank</source>
+        <location filename="../src/importvicedialog.cpp" line="435"/>
+        <location filename="../src/importvicedialog.cpp" line="1309"/>
+        <source>No VICE snapshot loaded. Browse for a .vsf file to inspect RAM, tiles, and bitmaps.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="2093"/>
-        <source>Plan: %1 into %2.</source>
+        <location filename="../src/importvicedialog.cpp" line="444"/>
+        <location filename="../src/importvicedialog.cpp" line="1310"/>
+        <source>BG: $00  MC1: $00  MC2: $00  BG3: $00</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="2094"/>
+        <location filename="../src/importvicedialog.cpp" line="1334"/>
+        <source>BG:%1 MC1:%2 MC2:%3 BG3:%4</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../src/importvicedialog.cpp" line="1645"/>
         <source>Plan: %1 into %2 (1 Undo step).</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="2170"/>
+        <location filename="../src/importvicedialog.cpp" line="1721"/>
         <source>Scanning 64 KiB RAM...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="2242"/>
-        <location filename="../src/importvicedialog.cpp" line="2289"/>
+        <location filename="../src/importvicedialog.cpp" line="1780"/>
+        <location filename="../src/importvicedialog.cpp" line="1827"/>
         <source>Scanning RAM for maps...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="2538"/>
+        <location filename="../src/importvicedialog.cpp" line="2015"/>
         <source>VICE Live</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="2591"/>
+        <location filename="../src/importvicedialog.cpp" line="2047"/>
         <source>Select VICE Snapshot</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="2593"/>
+        <location filename="../src/importvicedialog.cpp" line="2049"/>
         <source>VICE snapshot files (*.vsf);;All files (*)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="2797"/>
+        <location filename="../src/importvicedialog.cpp" line="2220"/>
         <source>Save VICE Rip Preset</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="2798"/>
+        <location filename="../src/importvicedialog.cpp" line="2221"/>
         <source>Preset name (e.g. game title):</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="2840"/>
+        <location filename="../src/importvicedialog.cpp" line="2263"/>
         <source>Import VICE Rip Recipe</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="2842"/>
+        <location filename="../src/importvicedialog.cpp" line="2265"/>
         <source>VChar64 VICE Recipe (*.vchar64vice.json *.json);;All files (*)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="2849"/>
+        <location filename="../src/importvicedialog.cpp" line="2272"/>
         <source>Import Recipe Failed</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="2850"/>
+        <location filename="../src/importvicedialog.cpp" line="2273"/>
         <source>Could not load a valid VChar64 VICE rip recipe from:
 %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="2865"/>
+        <location filename="../src/importvicedialog.cpp" line="2288"/>
         <source>Export VICE Rip Recipe</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="2867"/>
+        <location filename="../src/importvicedialog.cpp" line="2290"/>
         <source>VChar64 VICE Recipe (*.vchar64vice.json);;JSON files (*.json);;All files (*)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="2874"/>
+        <location filename="../src/importvicedialog.cpp" line="2297"/>
         <source>Export Recipe Failed</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="2875"/>
+        <location filename="../src/importvicedialog.cpp" line="2298"/>
         <source>Could not write VICE rip recipe to:
 %1</source>
         <translation type="unfinished"></translation>
@@ -3110,7 +2956,7 @@ Continue?</source>
         <translation type="vanished">Multicolor</translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="129"/>
+        <location filename="../src/importvicedialog.cpp" line="120"/>
         <source>Extended Color</source>
         <translation>Color extendido</translation>
     </message>
@@ -3147,7 +2993,7 @@ Continue?</source>
         <translation type="vanished">Permitir direcciones inválidas del VIC</translation>
     </message>
     <message>
-        <location filename="../src/importvicedialog.cpp" line="795"/>
+        <location filename="../src/importvicedialog.cpp" line="624"/>
         <source>Cancel</source>
         <translation>Cancelar</translation>
     </message>
@@ -3302,7 +3148,7 @@ Continue?</source>
     </message>
     <message>
         <location filename="../src/mainwindow.ui" line="117"/>
-        <location filename="../src/mainwindow.cpp" line="2328"/>
+        <location filename="../src/mainwindow.cpp" line="2294"/>
         <source>Tile</source>
         <translatorcomment>Not sure what is the best translation for this</translatorcomment>
         <translation>Mosaico</translation>
@@ -3350,10 +3196,10 @@ Continue?</source>
     <message>
         <location filename="../src/mainwindow.ui" line="349"/>
         <location filename="../src/mainwindow.ui" line="951"/>
-        <location filename="../src/mainwindow.cpp" line="838"/>
-        <location filename="../src/mainwindow.cpp" line="846"/>
-        <location filename="../src/mainwindow.cpp" line="854"/>
-        <location filename="../src/mainwindow.cpp" line="862"/>
+        <location filename="../src/mainwindow.cpp" line="837"/>
+        <location filename="../src/mainwindow.cpp" line="845"/>
+        <location filename="../src/mainwindow.cpp" line="853"/>
+        <location filename="../src/mainwindow.cpp" line="861"/>
         <source>Background #3</source>
         <translation>Color fondo #3</translation>
     </message>
@@ -3365,7 +3211,6 @@ Continue?</source>
     <message>
         <location filename="../src/mainwindow.ui" line="396"/>
         <location filename="../src/mainwindow.ui" line="965"/>
-        <location filename="../src/mainwindow.cpp" line="2695"/>
         <source>Hi-Res</source>
         <translation>Hi-Res</translation>
     </message>
@@ -3384,9 +3229,9 @@ Continue?</source>
     <message>
         <location filename="../src/mainwindow.ui" line="320"/>
         <location filename="../src/mainwindow.ui" line="909"/>
-        <location filename="../src/mainwindow.cpp" line="837"/>
-        <location filename="../src/mainwindow.cpp" line="853"/>
-        <location filename="../src/mainwindow.cpp" line="861"/>
+        <location filename="../src/mainwindow.cpp" line="836"/>
+        <location filename="../src/mainwindow.cpp" line="852"/>
+        <location filename="../src/mainwindow.cpp" line="860"/>
         <source>Foreground</source>
         <translation>Color primario</translation>
     </message>
@@ -3401,8 +3246,8 @@ Continue?</source>
     <message>
         <location filename="../src/mainwindow.ui" line="313"/>
         <location filename="../src/mainwindow.ui" line="895"/>
-        <location filename="../src/mainwindow.cpp" line="834"/>
-        <location filename="../src/mainwindow.cpp" line="858"/>
+        <location filename="../src/mainwindow.cpp" line="833"/>
+        <location filename="../src/mainwindow.cpp" line="857"/>
         <source>Background</source>
         <translation>Color fondo</translation>
     </message>
@@ -3467,7 +3312,7 @@ Continue?</source>
     </message>
     <message>
         <location filename="../src/mainwindow.ui" line="637"/>
-        <location filename="../src/mainwindow.cpp" line="357"/>
+        <location filename="../src/mainwindow.cpp" line="356"/>
         <source>Save Project</source>
         <translation>Guardar Proyecto</translation>
     </message>
@@ -3535,13 +3380,13 @@ Continue?</source>
     </message>
     <message>
         <location filename="../src/mainwindow.ui" line="692"/>
-        <location filename="../src/mainwindow.cpp" line="1701"/>
+        <location filename="../src/mainwindow.cpp" line="1700"/>
         <source>Flip Horizontally</source>
         <translation>Dar vuelta horizontalmente</translation>
     </message>
     <message>
         <location filename="../src/mainwindow.ui" line="695"/>
-        <location filename="../src/mainwindow.cpp" line="4145"/>
+        <location filename="../src/mainwindow.cpp" line="3964"/>
         <source>Flip Character horizontally</source>
         <translation>Dar vuelta horizontalmente</translation>
     </message>
@@ -3552,13 +3397,13 @@ Continue?</source>
     </message>
     <message>
         <location filename="../src/mainwindow.ui" line="703"/>
-        <location filename="../src/mainwindow.cpp" line="1709"/>
+        <location filename="../src/mainwindow.cpp" line="1708"/>
         <source>Flip Vertically</source>
         <translation>Dar vuelta verticalmente</translation>
     </message>
     <message>
         <location filename="../src/mainwindow.ui" line="706"/>
-        <location filename="../src/mainwindow.cpp" line="4146"/>
+        <location filename="../src/mainwindow.cpp" line="3965"/>
         <source>Flip character vertically</source>
         <translation>Dar vuelta horizontalmente</translation>
     </message>
@@ -3574,7 +3419,7 @@ Continue?</source>
     </message>
     <message>
         <location filename="../src/mainwindow.ui" line="717"/>
-        <location filename="../src/mainwindow.cpp" line="4131"/>
+        <location filename="../src/mainwindow.cpp" line="3950"/>
         <source>Rotate Character 90 degrees</source>
         <translation>Rotar 90 grados el caracter</translation>
     </message>
@@ -3605,7 +3450,7 @@ Continue?</source>
     </message>
     <message>
         <location filename="../src/mainwindow.ui" line="739"/>
-        <location filename="../src/mainwindow.cpp" line="4147"/>
+        <location filename="../src/mainwindow.cpp" line="3966"/>
         <source>Shift one bit to the left</source>
         <translation>Mover un bit hacia la izquierda</translation>
     </message>
@@ -3621,7 +3466,7 @@ Continue?</source>
     </message>
     <message>
         <location filename="../src/mainwindow.ui" line="750"/>
-        <location filename="../src/mainwindow.cpp" line="4148"/>
+        <location filename="../src/mainwindow.cpp" line="3967"/>
         <source>Shift one bit to the right</source>
         <translation>Mover un bit hacia la derecha</translation>
     </message>
@@ -3637,7 +3482,7 @@ Continue?</source>
     </message>
     <message>
         <location filename="../src/mainwindow.ui" line="761"/>
-        <location filename="../src/mainwindow.cpp" line="4149"/>
+        <location filename="../src/mainwindow.cpp" line="3968"/>
         <source>Shift Character Up</source>
         <translation>Mover una fila hacia arriba</translation>
     </message>
@@ -3653,7 +3498,7 @@ Continue?</source>
     </message>
     <message>
         <location filename="../src/mainwindow.ui" line="772"/>
-        <location filename="../src/mainwindow.cpp" line="4150"/>
+        <location filename="../src/mainwindow.cpp" line="3969"/>
         <source>Shift Character Down</source>
         <translation>Mover una fila hacia abajo</translation>
     </message>
@@ -3729,19 +3574,19 @@ Continue?</source>
     </message>
     <message>
         <location filename="../src/mainwindow.ui" line="1077"/>
-        <location filename="../src/mainwindow.cpp" line="202"/>
+        <location filename="../src/mainwindow.cpp" line="201"/>
         <source>Zoom In</source>
         <translation>Acercar</translation>
     </message>
     <message>
         <location filename="../src/mainwindow.ui" line="1082"/>
-        <location filename="../src/mainwindow.cpp" line="205"/>
+        <location filename="../src/mainwindow.cpp" line="204"/>
         <source>Zoom Out</source>
         <translation>Alejar</translation>
     </message>
     <message>
         <location filename="../src/mainwindow.ui" line="1087"/>
-        <location filename="../src/mainwindow.cpp" line="208"/>
+        <location filename="../src/mainwindow.cpp" line="207"/>
         <source>Zoom to Fit</source>
         <translation>Ajustar a la ventana</translation>
     </message>
@@ -3752,7 +3597,7 @@ Continue?</source>
     </message>
     <message>
         <location filename="../src/mainwindow.ui" line="1095"/>
-        <location filename="../src/mainwindow.cpp" line="211"/>
+        <location filename="../src/mainwindow.cpp" line="210"/>
         <source>Actual Size</source>
         <translation>Tamaño real</translation>
     </message>
@@ -3958,7 +3803,7 @@ Continue?</source>
     </message>
     <message>
         <location filename="../src/mainwindow.ui" line="1371"/>
-        <location filename="../src/mainwindow.cpp" line="1501"/>
+        <location filename="../src/mainwindow.cpp" line="1500"/>
         <source>Remove Duplicate Chars</source>
         <translation>Eliminar caracteres duplicados</translation>
     </message>
@@ -3969,7 +3814,7 @@ Continue?</source>
     </message>
     <message>
         <location filename="../src/mainwindow.ui" line="1379"/>
-        <location filename="../src/mainwindow.cpp" line="1506"/>
+        <location filename="../src/mainwindow.cpp" line="1505"/>
         <source>Remove Duplicate Tiles</source>
         <translation>Eliminar mosaicos duplicados</translation>
     </message>
@@ -3980,7 +3825,7 @@ Continue?</source>
     </message>
     <message>
         <location filename="../src/mainwindow.ui" line="1387"/>
-        <location filename="../src/mainwindow.cpp" line="1511"/>
+        <location filename="../src/mainwindow.cpp" line="1510"/>
         <source>Remove Unused Chars</source>
         <translation>Eliminar caracteres sin uso</translation>
     </message>
@@ -3991,7 +3836,7 @@ Continue?</source>
     </message>
     <message>
         <location filename="../src/mainwindow.ui" line="1395"/>
-        <location filename="../src/mainwindow.cpp" line="1516"/>
+        <location filename="../src/mainwindow.cpp" line="1515"/>
         <source>Remove Unused Tiles</source>
         <translation>Eliminar mosaicos sin uso</translation>
     </message>
@@ -4002,13 +3847,13 @@ Continue?</source>
     </message>
     <message>
         <location filename="../src/mainwindow.ui" line="1403"/>
-        <location filename="../src/mainwindow.cpp" line="1521"/>
+        <location filename="../src/mainwindow.cpp" line="1520"/>
         <source>Sort Tiles by Color</source>
         <translation>Ordenar mosaicos por color</translation>
     </message>
     <message>
         <location filename="../src/mainwindow.ui" line="1406"/>
-        <location filename="../src/mainwindow.cpp" line="4181"/>
+        <location filename="../src/mainwindow.cpp" line="4000"/>
         <source>Sort tiles by Color RAM index (0..15)</source>
         <translation>Ordenar mosaicos por índice de Color RAM (0..15)</translation>
     </message>
@@ -4155,8 +4000,8 @@ Continue?</source>
     </message>
     <message>
         <location filename="../src/mainwindow.ui" line="1122"/>
-        <location filename="../src/mainwindow.cpp" line="639"/>
-        <location filename="../src/mainwindow.cpp" line="649"/>
+        <location filename="../src/mainwindow.cpp" line="638"/>
+        <location filename="../src/mainwindow.cpp" line="648"/>
         <source>Connect</source>
         <translation>Conectar</translation>
     </message>
@@ -4179,7 +4024,7 @@ Continue?</source>
     <message>
         <location filename="../src/mainwindow.ui" line="306"/>
         <location filename="../src/mainwindow.ui" line="937"/>
-        <location filename="../src/mainwindow.cpp" line="860"/>
+        <location filename="../src/mainwindow.cpp" line="859"/>
         <source>Multicolor #2</source>
         <translation></translation>
     </message>
@@ -4190,7 +4035,7 @@ Continue?</source>
     <message>
         <location filename="../src/mainwindow.ui" line="333"/>
         <location filename="../src/mainwindow.ui" line="923"/>
-        <location filename="../src/mainwindow.cpp" line="859"/>
+        <location filename="../src/mainwindow.cpp" line="858"/>
         <source>Multicolor #1</source>
         <translation></translation>
     </message>
@@ -4235,7 +4080,7 @@ Continue?</source>
     </message>
     <message>
         <location filename="../src/mainwindow.ui" line="860"/>
-        <location filename="../src/mainwindow.cpp" line="4381"/>
+        <location filename="../src/mainwindow.cpp" line="4195"/>
         <source>Undo</source>
         <translation>Deshacer</translation>
     </message>
@@ -4246,7 +4091,7 @@ Continue?</source>
     </message>
     <message>
         <location filename="../src/mainwindow.ui" line="868"/>
-        <location filename="../src/mainwindow.cpp" line="4382"/>
+        <location filename="../src/mainwindow.cpp" line="4196"/>
         <source>Redo</source>
         <translation>Rehacer</translation>
     </message>
@@ -4339,7 +4184,7 @@ Continue?</source>
         <translation type="vanished">Importar snapshot de VICE...</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="633"/>
+        <location filename="../src/mainwindow.cpp" line="632"/>
         <source>Disconnect</source>
         <translation>Desconectar</translation>
     </message>
@@ -4408,12 +4253,12 @@ Continue?</source>
         <translation type="vanished">Gris claro</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1922"/>
+        <location filename="../src/mainwindow.cpp" line="1889"/>
         <source>Undo List</source>
         <translation>Lista de Deshacer</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="3328"/>
+        <location filename="../src/mainwindow.cpp" line="3148"/>
         <source>Map Size</source>
         <translation>Tamaño del mapa</translation>
     </message>
@@ -4438,11 +4283,11 @@ Continue?</source>
         <translation type="vanished">Mosaico: %1 $%2</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="280"/>
-        <location filename="../src/mainwindow.cpp" line="3607"/>
-        <location filename="../src/mainwindow.cpp" line="3691"/>
-        <location filename="../src/mainwindow.cpp" line="3760"/>
-        <location filename="../src/mainwindow.cpp" line="5602"/>
+        <location filename="../src/mainwindow.cpp" line="279"/>
+        <location filename="../src/mainwindow.cpp" line="3426"/>
+        <location filename="../src/mainwindow.cpp" line="3510"/>
+        <location filename="../src/mainwindow.cpp" line="3579"/>
+        <location filename="../src/mainwindow.cpp" line="5411"/>
         <source>(untitled)</source>
         <translation>(sin_título)</translation>
     </message>
@@ -4459,11 +4304,11 @@ Continue?</source>
         <translation type="vanished">[sin_titulo]</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="319"/>
-        <location filename="../src/mainwindow.cpp" line="368"/>
-        <location filename="../src/mainwindow.cpp" line="955"/>
-        <location filename="../src/mainwindow.cpp" line="5041"/>
-        <location filename="../src/mainwindow.cpp" line="5140"/>
+        <location filename="../src/mainwindow.cpp" line="318"/>
+        <location filename="../src/mainwindow.cpp" line="367"/>
+        <location filename="../src/mainwindow.cpp" line="954"/>
+        <location filename="../src/mainwindow.cpp" line="4850"/>
+        <location filename="../src/mainwindow.cpp" line="4949"/>
         <source>Application</source>
         <translation>Aplicación</translation>
     </message>
@@ -4478,17 +4323,17 @@ Do you want to save your changes?</source>
 ¿Desea guardas los cambios?</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="634"/>
+        <location filename="../src/mainwindow.cpp" line="633"/>
         <source>Connected to live preview server</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="641"/>
+        <location filename="../src/mainwindow.cpp" line="640"/>
         <source>Disconnected from live preview server</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="650"/>
+        <location filename="../src/mainwindow.cpp" line="649"/>
         <source>Live preview error: %1</source>
         <translation type="unfinished"></translation>
     </message>
@@ -4501,78 +4346,88 @@ Do you want to save your changes?</source>
         <translation type="vanished">Mosaico: 000</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="746"/>
+        <location filename="../src/mainwindow.cpp" line="745"/>
         <source>Char: %1</source>
         <translation>Caracter: %1</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="612"/>
+        <location filename="../src/mainwindow.cpp" line="611"/>
         <source>Set Cell Color</source>
         <translation>Definir color de celda</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="741"/>
+        <location filename="../src/mainwindow.cpp" line="740"/>
         <source>Char: %1 (G:%2 BG#%3)</source>
         <translation>Caracter: %1 (G:%2 Fondo#%3)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="751"/>
-        <location filename="../src/mainwindow.cpp" line="768"/>
+        <location filename="../src/mainwindow.cpp" line="750"/>
+        <location filename="../src/mainwindow.cpp" line="767"/>
         <source>Tile: %1</source>
         <translation>Mosaico: %1</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="791"/>
+        <location filename="../src/mainwindow.cpp" line="790"/>
         <source>Map %1 of %2</source>
         <translation>Mapa %1 de %2</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="850"/>
+        <location filename="../src/mainwindow.cpp" line="849"/>
         <source>Background #0</source>
         <translation>Color fondo #0</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="851"/>
+        <location filename="../src/mainwindow.cpp" line="850"/>
         <source>Background #1</source>
         <translation>Color fondo #1</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="852"/>
+        <location filename="../src/mainwindow.cpp" line="851"/>
         <source>Background #2</source>
         <translation>Color fondo #2</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="956"/>
+        <location filename="../src/mainwindow.cpp" line="955"/>
         <source>Error loading &apos;</source>
         <translation>Error al cargar &apos;</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1004"/>
+        <location filename="../src/mainwindow.cpp" line="1003"/>
         <source>Color: %1 %2</source>
         <translation>Color: %1 %2</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2258"/>
+        <location filename="../src/mainwindow.cpp" line="2224"/>
         <source>Color: Black 0 ($00)</source>
         <translation>Color: Negro 0 ($00)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2261"/>
+        <location filename="../src/mainwindow.cpp" line="2227"/>
         <source>Char: 0 ($00)</source>
         <translation>Carácter: 0 ($00)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2264"/>
+        <location filename="../src/mainwindow.cpp" line="2230"/>
         <source>Tile: 0 ($00)</source>
         <translation>Mosaico: 0 ($00)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="3813"/>
+        <location filename="../src/mainwindow.cpp" line="3268"/>
+        <source>Edit Entities...</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../src/mainwindow.cpp" line="3269"/>
+        <source>Configure Entity Types, placed entities, and trigger zones</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../src/mainwindow.cpp" line="3632"/>
         <source>Map %1</source>
         <translation>Mapa %1</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="4106"/>
+        <location filename="../src/mainwindow.cpp" line="3925"/>
         <source>Open a project to transform tiles</source>
         <translation>Abra un proyecto para transformar mosaicos</translation>
     </message>
@@ -4581,27 +4436,27 @@ Do you want to save your changes?</source>
         <translation type="vanished">Deshabilitado: el mosaico comparte glifos en modo Color Extendido</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="4135"/>
+        <location filename="../src/mainwindow.cpp" line="3954"/>
         <source>Disabled: Rotate requires a square tile</source>
         <translation>Deshabilitado: Rotar requiere un mosaico cuadrado</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="4139"/>
+        <location filename="../src/mainwindow.cpp" line="3958"/>
         <source>Disabled: Rotate is unavailable in Multicolor mode (2:1 pixels)</source>
         <translation>Deshabilitado: Rotar no está disponible en modo Multicolor (píxeles 2:1)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="4141"/>
+        <location filename="../src/mainwindow.cpp" line="3960"/>
         <source>Disabled: Rotate is unavailable for this tile</source>
         <translation>Deshabilitado: Rotar no está disponible para este mosaico</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="4381"/>
+        <location filename="../src/mainwindow.cpp" line="4195"/>
         <source>Undo %1</source>
         <translation>Deshacer %1</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="4382"/>
+        <location filename="../src/mainwindow.cpp" line="4196"/>
         <source>Redo %1</source>
         <translation>Rehacer %1</translation>
     </message>
@@ -4610,541 +4465,531 @@ Do you want to save your changes?</source>
         <translation type="vanished">Todos los archivos soportados (*.vchar64proj *.raw *.bin *.fnt *.prg *.64c *.ctm)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="5103"/>
+        <location filename="../src/mainwindow.cpp" line="4912"/>
         <source>Select File</source>
         <translation>Seleccionar Archivo</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="5088"/>
+        <location filename="../src/mainwindow.cpp" line="4897"/>
         <source>All supported files (*.vchar64proj *.raw *.bin *.fnt *.prg *.64c *.ctm);;VChar64 Project (*.vchar64proj);;Raw (*.raw *.bin *.fnt);;PRG (*.prg *.64c);;CharPad (*.ctm);;All files (*)</source>
         <translation>Todos los archivos soportados (*.vchar64proj *.raw *.bin *.fnt *.prg *.64c *.ctm);;Proyecto VChar64 (*.vchar64proj);;Raw (*.raw *.bin *.fnt);;PRG (*.prg *.64c);;CharPad (*.ctm);;Todos los archivos (*)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="835"/>
+        <location filename="../src/mainwindow.cpp" line="834"/>
         <source>FG (VmxHi)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="836"/>
+        <location filename="../src/mainwindow.cpp" line="835"/>
         <source>BG (VmxLo)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="842"/>
+        <location filename="../src/mainwindow.cpp" line="841"/>
         <source>BG ($D021)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="845"/>
+        <location filename="../src/mainwindow.cpp" line="844"/>
         <source>CmxLo (11)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="843"/>
+        <location filename="../src/mainwindow.cpp" line="842"/>
         <source>VmxHi (01)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="656"/>
+        <location filename="../src/mainwindow.cpp" line="655"/>
         <source>Disconnect VICE Binary Monitor</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="658"/>
+        <location filename="../src/mainwindow.cpp" line="657"/>
         <source>Connected to VICE Binary Monitor</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="664"/>
-        <location filename="../src/mainwindow.cpp" line="672"/>
-        <location filename="../src/mainwindow.cpp" line="1535"/>
+        <location filename="../src/mainwindow.cpp" line="663"/>
+        <location filename="../src/mainwindow.cpp" line="671"/>
+        <location filename="../src/mainwindow.cpp" line="1534"/>
         <source>Connect VICE Binary Monitor...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="666"/>
+        <location filename="../src/mainwindow.cpp" line="665"/>
         <source>Disconnected from VICE Binary Monitor</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="674"/>
+        <location filename="../src/mainwindow.cpp" line="673"/>
         <source>VICE Binary Monitor error: %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="844"/>
+        <location filename="../src/mainwindow.cpp" line="843"/>
         <source>VmxLo (10)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1313"/>
+        <location filename="../src/mainwindow.cpp" line="1312"/>
         <source>Paste Tile References Only</source>
         <translation>Pegar solo referencias de mosaico</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1316"/>
+        <location filename="../src/mainwindow.cpp" line="1315"/>
         <source>Paste copied tile character references and colors without modifying charset pixels</source>
         <translation>Pegar referencias de caracteres y colores del mosaico copiado sin modificar los píxeles del charset</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1329"/>
+        <location filename="../src/mainwindow.cpp" line="1328"/>
         <source>Keyboard Shortcuts...</source>
         <translation>Atajos de teclado...</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1537"/>
+        <location filename="../src/mainwindow.cpp" line="1536"/>
         <source>Live-stream VIC-II registers, Screen/Color RAM, and Charset/Bitmap into VICE (-binarymonitor, port 6502)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1554"/>
+        <location filename="../src/mainwindow.cpp" line="1553"/>
         <source>Layouts</source>
         <translation>Diseños</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1558"/>
+        <location filename="../src/mainwindow.cpp" line="1557"/>
         <source>Show Screen Grid (40x25)</source>
         <translation>Mostrar cuadrícula de pantalla (40x25)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1560"/>
+        <location filename="../src/mainwindow.cpp" line="1559"/>
         <source>Show 40x25 character C64 screen boundaries on the map</source>
         <translation>Mostrar límites de pantalla C64 de 40x25 caracteres en el mapa</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1566"/>
+        <location filename="../src/mainwindow.cpp" line="1565"/>
         <source>Show Map Minimap</source>
         <translation>Mostrar minimapa</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1569"/>
+        <location filename="../src/mainwindow.cpp" line="1568"/>
         <source>Show interactive minimap overlay on the map canvas</source>
         <translation>Mostrar minimapa interactivo superpuesto en el lienzo del mapa</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1575"/>
+        <location filename="../src/mainwindow.cpp" line="1574"/>
         <source>Show Entities &amp;&amp; Trigger Zones</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1578"/>
+        <location filename="../src/mainwindow.cpp" line="1577"/>
         <source>Display grid-aligned 8-bit entities and trigger zones on the map</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1584"/>
+        <location filename="../src/mainwindow.cpp" line="1583"/>
         <source>CRT / PAL Preview</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1586"/>
+        <location filename="../src/mainwindow.cpp" line="1585"/>
         <source>Apply PAL horizontal chroma bleed and CRT scanlines on the map canvas</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1594"/>
+        <location filename="../src/mainwindow.cpp" line="1593"/>
         <source>Select map cells (V)</source>
         <translation>Seleccionar celdas del mapa (V)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1595"/>
+        <location filename="../src/mainwindow.cpp" line="1594"/>
         <source>Paint active tile onto the map (B)</source>
         <translation>Pintar el mosaico activo en el mapa (B)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1596"/>
+        <location filename="../src/mainwindow.cpp" line="1595"/>
         <source>Flood-fill contiguous map cells (G)</source>
         <translation>Rellenar celdas contiguas del mapa (G)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1598"/>
+        <location filename="../src/mainwindow.cpp" line="1597"/>
         <source>Text Mode</source>
         <translation>Modo texto</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1601"/>
+        <location filename="../src/mainwindow.cpp" line="1600"/>
         <source>Type characters directly onto the map (T)</source>
         <translation>Escribir caracteres directamente en el mapa (T)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1615"/>
-        <location filename="../src/mainwindow.cpp" line="3307"/>
+        <location filename="../src/mainwindow.cpp" line="1614"/>
+        <location filename="../src/mainwindow.cpp" line="3127"/>
         <source>Rename Map...</source>
         <translation>Renombrar mapa...</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1630"/>
+        <location filename="../src/mainwindow.cpp" line="1629"/>
         <source>Incremental Fill Selection</source>
         <translation>Relleno incremental de selección</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1640"/>
+        <location filename="../src/mainwindow.cpp" line="1639"/>
         <source>Insert Row</source>
         <translation>Insertar fila</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1646"/>
+        <location filename="../src/mainwindow.cpp" line="1645"/>
         <source>Delete Row</source>
         <translation>Eliminar fila</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1652"/>
+        <location filename="../src/mainwindow.cpp" line="1651"/>
         <source>Insert Column</source>
         <translation>Insertar columna</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1658"/>
+        <location filename="../src/mainwindow.cpp" line="1657"/>
         <source>Delete Column</source>
         <translation>Eliminar columna</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1666"/>
+        <location filename="../src/mainwindow.cpp" line="1665"/>
         <source>Rectangle</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1668"/>
+        <location filename="../src/mainwindow.cpp" line="1667"/>
         <source>Draw filled rectangle (hold Shift for hollow outline) (R)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1673"/>
+        <location filename="../src/mainwindow.cpp" line="1672"/>
         <source>Terrain</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1675"/>
+        <location filename="../src/mainwindow.cpp" line="1674"/>
         <source>Terrain / Autotile Brush (A) — Right-click erases</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1680"/>
+        <location filename="../src/mainwindow.cpp" line="1679"/>
         <source>Entities</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1682"/>
+        <location filename="../src/mainwindow.cpp" line="1681"/>
         <source>Place 8-bit Entities (Click), Trigger Zones (Shift+Drag), or Delete (RMB) (N)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1687"/>
+        <location filename="../src/mainwindow.cpp" line="1686"/>
         <source>Random</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1689"/>
+        <location filename="../src/mainwindow.cpp" line="1688"/>
         <source>Pick a random tile from the active multi-tile stamp while painting/filling</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1694"/>
+        <location filename="../src/mainwindow.cpp" line="1693"/>
         <source>Material Vision</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1696"/>
+        <location filename="../src/mainwindow.cpp" line="1695"/>
         <source>Overlay 4-bit character collision materials across Map, Tileset, and Charset (M)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1717"/>
+        <location filename="../src/mainwindow.cpp" line="1716"/>
         <source>Scroll Left</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1725"/>
+        <location filename="../src/mainwindow.cpp" line="1724"/>
         <source>Scroll Right</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1733"/>
+        <location filename="../src/mainwindow.cpp" line="1732"/>
         <source>Scroll Up</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1741"/>
+        <location filename="../src/mainwindow.cpp" line="1740"/>
         <source>Scroll Down</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1749"/>
+        <location filename="../src/mainwindow.cpp" line="1748"/>
         <source>Crop to Selection</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1757"/>
+        <location filename="../src/mainwindow.cpp" line="1756"/>
         <source>Select Same Tile</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1759"/>
+        <location filename="../src/mainwindow.cpp" line="1758"/>
         <source>Find Current Tile in Map</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1761"/>
+        <location filename="../src/mainwindow.cpp" line="1760"/>
         <source>Find Current Char in Tileset &amp;&amp; Map</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1764"/>
-        <location filename="../src/mainwindow.cpp" line="3419"/>
+        <location filename="../src/mainwindow.cpp" line="1763"/>
+        <location filename="../src/mainwindow.cpp" line="3238"/>
         <source>Edit Terrain Sets...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1766"/>
+        <location filename="../src/mainwindow.cpp" line="1765"/>
         <source>Edit Entities &amp;&amp; Trigger Zones...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1770"/>
+        <location filename="../src/mainwindow.cpp" line="1769"/>
         <source>Flood Fill</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1772"/>
+        <location filename="../src/mainwindow.cpp" line="1771"/>
         <source>4-connected pixel flood fill in Tile Inspector</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1786"/>
+        <location filename="../src/mainwindow.cpp" line="1785"/>
         <source>2x2 Brush</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1788"/>
+        <location filename="../src/mainwindow.cpp" line="1787"/>
         <source>Toggle 2x2 pixel brush in Tile Inspector</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1796"/>
+        <location filename="../src/mainwindow.cpp" line="1795"/>
         <source>Reflect Horizontally</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1802"/>
+        <location filename="../src/mainwindow.cpp" line="1801"/>
         <source>Reflect Vertically</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1808"/>
+        <location filename="../src/mainwindow.cpp" line="1807"/>
         <source>Swap Pens...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1811"/>
+        <location filename="../src/mainwindow.cpp" line="1810"/>
         <source>Insert Char Slot</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1817"/>
+        <location filename="../src/mainwindow.cpp" line="1816"/>
         <source>Delete Char Slot</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1825"/>
+        <location filename="../src/mainwindow.cpp" line="1824"/>
         <source>Edit Material Definitions...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1830"/>
+        <location filename="../src/mainwindow.cpp" line="1829"/>
         <source>Sort by Luminance (Ramp)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1833"/>
+        <location filename="../src/mainwindow.cpp" line="1832"/>
         <source>Display C64 colors in perceptual dark-to-bright luminance ramp order</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1838"/>
+        <location filename="../src/mainwindow.cpp" line="1837"/>
         <source>Load Custom VICE Palette (.vpl)...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1872"/>
+        <location filename="../src/mainwindow.cpp" line="1842"/>
         <source>Run External Command</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1875"/>
+        <location filename="../src/mainwindow.cpp" line="1845"/>
         <source>Save/export and execute configured external assembler or emulator command (F5)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1877"/>
+        <location filename="../src/mainwindow.cpp" line="1847"/>
         <source>Configure External Command...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1886"/>
+        <location filename="../src/mainwindow.cpp" line="1856"/>
         <source>Edit Animations...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1888"/>
+        <location filename="../src/mainwindow.cpp" line="1858"/>
         <source>Play Animations</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1890"/>
+        <location filename="../src/mainwindow.cpp" line="1860"/>
         <source>Play/pause tile frame-sequence and charset pixel-cycling animations (P)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1894"/>
+        <location filename="../src/mainwindow.cpp" line="1864"/>
         <source>Text Mode Key Map...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1898"/>
-        <source>C64 Hardware Sprite Editor...</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/mainwindow.cpp" line="1899"/>
-        <source>Edit 64-byte aligned 24x21 Hi-Res / 12x21 Multicolor hardware sprites</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/mainwindow.cpp" line="1901"/>
+        <location filename="../src/mainwindow.cpp" line="1868"/>
         <source>Target Hardware Profile...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="1902"/>
+        <location filename="../src/mainwindow.cpp" line="1869"/>
         <source>Select target 8-bit hardware profile (C64, Atari 8-bit, TED, VDC, ZX Spectrum)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2288"/>
+        <location filename="../src/mainwindow.cpp" line="2254"/>
         <source>Material:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2294"/>
+        <location filename="../src/mainwindow.cpp" line="2260"/>
         <source>Character material / collision ID (0–15) — toggle Material Vision (M) to visualize</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2305"/>
+        <location filename="../src/mainwindow.cpp" line="2271"/>
         <source>Edit Material Names &amp; Colors (0–15)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2349"/>
+        <location filename="../src/mainwindow.cpp" line="2315"/>
         <source>Name:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2352"/>
+        <location filename="../src/mainwindow.cpp" line="2318"/>
         <source>Tile name</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2354"/>
+        <location filename="../src/mainwindow.cpp" line="2320"/>
         <source>Tile name (up to 32 ASCII characters)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2357"/>
+        <location filename="../src/mainwindow.cpp" line="2323"/>
         <source>Tag:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2361"/>
+        <location filename="../src/mainwindow.cpp" line="2327"/>
         <source>Tile tag byte (0–255)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2383"/>
+        <location filename="../src/mainwindow.cpp" line="2349"/>
         <source>0: (None)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2403"/>
+        <location filename="../src/mainwindow.cpp" line="2369"/>
         <source>0: (Air)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2414"/>
+        <location filename="../src/mainwindow.cpp" line="2380"/>
         <source>Character material / collision ID (0–15) — press M for Material Vision</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2415"/>
+        <location filename="../src/mainwindow.cpp" line="2381"/>
         <source>Character material: %1 (%2) — press M for Material Vision</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2429"/>
+        <location filename="../src/mainwindow.cpp" line="2395"/>
         <source>(No Terrains)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2453"/>
+        <location filename="../src/mainwindow.cpp" line="2419"/>
         <source>(Empty Set)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2510"/>
+        <location filename="../src/mainwindow.cpp" line="2476"/>
         <source>(No Entities)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2570"/>
+        <location filename="../src/mainwindow.cpp" line="2536"/>
         <source>Edit Entities &amp; Trigger Zones</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2625"/>
+        <location filename="../src/mainwindow.cpp" line="2576"/>
         <source>Text Key Map set to %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2658"/>
+        <location filename="../src/mainwindow.cpp" line="2609"/>
         <source>Target Hardware Profile: %1 (%2 colors)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2798"/>
+        <location filename="../src/mainwindow.cpp" line="2618"/>
         <source>Load VICE Palette (.vpl)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2800"/>
+        <location filename="../src/mainwindow.cpp" line="2620"/>
         <source>VICE Palette (*.vpl);;All files (*)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2807"/>
+        <location filename="../src/mainwindow.cpp" line="2627"/>
         <source>Load VICE Palette</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2830"/>
+        <location filename="../src/mainwindow.cpp" line="2650"/>
         <source>Loaded custom VICE palette: %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2854"/>
+        <location filename="../src/mainwindow.cpp" line="2674"/>
         <source>Saved external command: %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2876"/>
+        <location filename="../src/mainwindow.cpp" line="2696"/>
         <source>External Command Export Failed</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2913"/>
+        <location filename="../src/mainwindow.cpp" line="2733"/>
         <source>External Command Error</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2914"/>
+        <location filename="../src/mainwindow.cpp" line="2734"/>
         <source>Failed to start command:
 %1
 
@@ -5152,405 +4997,395 @@ Do you want to save your changes?</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2927"/>
+        <location filename="../src/mainwindow.cpp" line="2747"/>
         <source>External Command Timed Out</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2928"/>
+        <location filename="../src/mainwindow.cpp" line="2748"/>
         <source>Command exceeded 60 seconds and was terminated:
 %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2932"/>
+        <location filename="../src/mainwindow.cpp" line="2752"/>
         <source>%1 finished (exit code %2)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2945"/>
+        <location filename="../src/mainwindow.cpp" line="2765"/>
         <source>(no output)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2969"/>
+        <location filename="../src/mainwindow.cpp" line="2789"/>
         <source>Connect to VICE Binary Monitor</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2970"/>
+        <location filename="../src/mainwindow.cpp" line="2790"/>
         <source>Launch VICE with `-binarymonitor` (default `127.0.0.1:6502`)
 Host:Port:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2995"/>
+        <location filename="../src/mainwindow.cpp" line="2815"/>
         <source>Cancel VICE Binary Monitor</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="2997"/>
+        <location filename="../src/mainwindow.cpp" line="2817"/>
         <source>Connecting to VICE Binary Monitor at %1:%2...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="3050"/>
+        <location filename="../src/mainwindow.cpp" line="2870"/>
         <source>Tile %1: %2 occurrence(s) in current map (%3 across all maps) — Esc to clear</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="3073"/>
+        <location filename="../src/mainwindow.cpp" line="2893"/>
         <source>Char %1: used in %2 tile(s), %3 cell(s) in current map (%4 across all maps) — Esc to clear</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="3089"/>
+        <location filename="../src/mainwindow.cpp" line="2909"/>
         <source>Selected %1 cell(s) matching Tile %2 — Space replaces with active tile, Esc clears</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="3207"/>
+        <location filename="../src/mainwindow.cpp" line="3027"/>
         <source>Jump to Map</source>
         <translation>Ir al mapa</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="3225"/>
+        <location filename="../src/mainwindow.cpp" line="3045"/>
         <source>Map %1 (%2x%3)</source>
         <translation>Mapa %1 (%2x%3)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="3226"/>
+        <location filename="../src/mainwindow.cpp" line="3046"/>
         <source>%1 — Map %2 (%3x%4)</source>
         <translation>%1 — Mapa %2 (%3x%4)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="3394"/>
+        <location filename="../src/mainwindow.cpp" line="3213"/>
         <source>RMB+Drag: Capture multi-tile stamp  •  Shift+Click: Line  •  Ctrl+1..9: Stamp slots</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="3404"/>
+        <location filename="../src/mainwindow.cpp" line="3223"/>
         <source>Terrain:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="3409"/>
+        <location filename="../src/mainwindow.cpp" line="3228"/>
         <source>Active Terrain for Terrain Brush (A)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="3420"/>
+        <location filename="../src/mainwindow.cpp" line="3239"/>
         <source>Define Edge 4-bit or Corner 4-bit autotile sets and tag tiles</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="3425"/>
+        <location filename="../src/mainwindow.cpp" line="3244"/>
         <source>LMB: Paint autotile  •  RMB: Erase</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="3434"/>
+        <location filename="../src/mainwindow.cpp" line="3253"/>
         <source>Entity Type:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="3439"/>
+        <location filename="../src/mainwindow.cpp" line="3258"/>
         <source>Active 8-bit Entity Type for Entity Mode (N)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="3449"/>
-        <source>Edit Entities &amp;&amp; Sprites...</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/mainwindow.cpp" line="3450"/>
-        <source>Configure Entity Types, preview sprites, placed entities, and trigger zones</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/mainwindow.cpp" line="3455"/>
+        <location filename="../src/mainwindow.cpp" line="3274"/>
         <source>Click: Place  •  Shift+Drag: Trigger Zone  •  RMB: Delete</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="3475"/>
+        <location filename="../src/mainwindow.cpp" line="3294"/>
         <source>Map Editing</source>
         <translation>Edición de mapa</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="3478"/>
+        <location filename="../src/mainwindow.cpp" line="3297"/>
         <source>Tile Design</source>
         <translation>Diseño de mosaicos</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="3481"/>
+        <location filename="../src/mainwindow.cpp" line="3300"/>
         <source>Charset Design</source>
         <translation>Diseño de caracteres</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="3499"/>
+        <location filename="../src/mainwindow.cpp" line="3318"/>
         <source>Save Layout As...</source>
         <translation>Guardar diseño como...</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="3503"/>
-        <location filename="../src/mainwindow.cpp" line="3515"/>
+        <location filename="../src/mainwindow.cpp" line="3322"/>
+        <location filename="../src/mainwindow.cpp" line="3334"/>
         <source>Save Layout</source>
         <translation>Guardar diseño</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="3504"/>
+        <location filename="../src/mainwindow.cpp" line="3323"/>
         <source>Layout name:</source>
         <translation>Nombre del diseño:</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="3516"/>
+        <location filename="../src/mainwindow.cpp" line="3335"/>
         <source>Layout names cannot contain &apos;/&apos; or &apos;\&apos; characters.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="3523"/>
+        <location filename="../src/mainwindow.cpp" line="3342"/>
         <source>Delete Layout...</source>
         <translation>Eliminar diseño...</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="3533"/>
+        <location filename="../src/mainwindow.cpp" line="3352"/>
         <source>Delete Layout</source>
         <translation>Eliminar diseño</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="3534"/>
+        <location filename="../src/mainwindow.cpp" line="3353"/>
         <source>Select layout to delete:</source>
         <translation>Seleccione el diseño a eliminar:</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="3612"/>
+        <location filename="../src/mainwindow.cpp" line="3431"/>
         <source>Unsaved Changes</source>
         <translation type="unfinished">Cambios sin guardar</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="3613"/>
+        <location filename="../src/mainwindow.cpp" line="3432"/>
         <source>&apos;%1&apos; has unsaved changes.
 Do you want to save your changes?</source>
         <translation type="unfinished">&apos;%1&apos; tiene cambios sin guardar.
 ¿Desea guardar los cambios?</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="3815"/>
+        <location filename="../src/mainwindow.cpp" line="3634"/>
         <source>Map %1 — %2x%3 (%4 cells)</source>
         <translation>Mapa %1 — %2x%3 (%4 celdas)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="3820"/>
+        <location filename="../src/mainwindow.cpp" line="3639"/>
         <source>%1 (Map %2) — %3x%4 (%5 cells)</source>
         <translation>%1 (Mapa %2) — %3x%4 (%5 celdas)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="3845"/>
+        <location filename="../src/mainwindow.cpp" line="3664"/>
         <source>Rename Map %1</source>
         <translation>Renombrar mapa %1</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="3846"/>
+        <location filename="../src/mainwindow.cpp" line="3665"/>
         <source>Map name (leave empty for default &quot;Map %1&quot;):</source>
         <translation>Nombre del mapa (dejar vacío para usar &quot;Mapa %1&quot;):</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="4129"/>
+        <location filename="../src/mainwindow.cpp" line="3948"/>
         <source>Disabled: tile reuses the same character in multiple cells</source>
         <translation>Deshabilitado: el mosaico reutiliza el mismo carácter en múltiples celdas</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="4183"/>
+        <location filename="../src/mainwindow.cpp" line="4002"/>
         <source>Requires Per-Tile foreground color mode</source>
         <translation>Requiere el modo de color del primer plano «Uno por mosaico»</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="4210"/>
+        <location filename="../src/mainwindow.cpp" line="4029"/>
         <source>No changes needed.</source>
         <translation>No se necesitan cambios.</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="4217"/>
+        <location filename="../src/mainwindow.cpp" line="4036"/>
         <source>%1 unused tile(s) removed</source>
         <translation>%1 mosaico(s) sin uso eliminado(s)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="4220"/>
+        <location filename="../src/mainwindow.cpp" line="4039"/>
         <source>%1 duplicate tile(s) removed</source>
         <translation>%1 mosaico(s) duplicado(s) eliminado(s)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="4223"/>
+        <location filename="../src/mainwindow.cpp" line="4042"/>
         <source>%1 unused char(s) removed</source>
         <translation>%1 carácter(es) sin uso eliminado(s)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="4226"/>
+        <location filename="../src/mainwindow.cpp" line="4045"/>
         <source>%1 duplicate char(s) removed</source>
         <translation>%1 carácter(es) duplicado(s) eliminado(s)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="4229"/>
+        <location filename="../src/mainwindow.cpp" line="4048"/>
         <source>tiles sorted</source>
         <translation>mosaicos ordenados</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="4232"/>
+        <location filename="../src/mainwindow.cpp" line="4051"/>
         <source>converted to Arbitrary layout</source>
         <translation>convertido a disposición arbitraria</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="4236"/>
+        <location filename="../src/mainwindow.cpp" line="4055"/>
         <source>Optimization applied.</source>
         <translation>Optimización aplicada.</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="4418"/>
+        <location filename="../src/mainwindow.cpp" line="4232"/>
         <source>Zoom: %1%</source>
         <translation>Zoom: %1%</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="4463"/>
+        <location filename="../src/mainwindow.cpp" line="4277"/>
         <source>No Terrain Sets defined yet — click &apos;Edit Terrain Sets...&apos; to set up autotiling.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="4707"/>
+        <location filename="../src/mainwindow.cpp" line="4518"/>
         <source>Drop to open file:
 %1</source>
         <translation>Soltar para abrir archivo:
 %1</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="4710"/>
+        <location filename="../src/mainwindow.cpp" line="4521"/>
         <source>Drop to import Koala image:
 %1</source>
         <translation>Soltar para importar imagen Koala:
 %1</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="4713"/>
+        <location filename="../src/mainwindow.cpp" line="4524"/>
         <source>Drop to import VICE snapshot:
 %1</source>
         <translation>Soltar para importar captura VICE:
 %1</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="4716"/>
+        <location filename="../src/mainwindow.cpp" line="4527"/>
         <source>Drop to import image:
 %1</source>
         <translation>Soltar para importar imagen:
 %1</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="4719"/>
+        <location filename="../src/mainwindow.cpp" line="4530"/>
         <source>Drop to import font:
 %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="4729"/>
+        <location filename="../src/mainwindow.cpp" line="4540"/>
         <source>...and %1 more</source>
         <translation>...y %1 más</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="4731"/>
+        <location filename="../src/mainwindow.cpp" line="4542"/>
         <source>Drop to open or import %1 files:
 %2</source>
         <translation>Soltar para abrir o importar %1 archivos:
 %2</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="4825"/>
+        <location filename="../src/mainwindow.cpp" line="4634"/>
         <source>Import VICE Snapshot</source>
         <translation type="unfinished">Importar Snapshot de VICE</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="4833"/>
+        <location filename="../src/mainwindow.cpp" line="4642"/>
         <source>Imported selected assets from VICE snapshot.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="5008"/>
+        <location filename="../src/mainwindow.cpp" line="4817"/>
         <source>Paste Tile References Only requires copied tiles</source>
         <translation>Pegar solo referencias de mosaico requiere mosaicos copiados</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="5013"/>
+        <location filename="../src/mainwindow.cpp" line="4822"/>
         <source>Paste Tile References Only is only available in Arbitrary tile layout</source>
         <translation>Pegar solo referencias de mosaico solo está disponible en el diseño de mosaicos arbitrario</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="5134"/>
+        <location filename="../src/mainwindow.cpp" line="4943"/>
         <source>Export: Ok</source>
         <translation type="unfinished">Exportar: Ok</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="5136"/>
+        <location filename="../src/mainwindow.cpp" line="4945"/>
         <source>Export: Error</source>
         <translation type="unfinished">Exportar: Error</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="4989"/>
-        <location filename="../src/mainwindow.cpp" line="4998"/>
+        <location filename="../src/mainwindow.cpp" line="4798"/>
+        <location filename="../src/mainwindow.cpp" line="4807"/>
         <source>Clipboard does not contain valid VChar64 data</source>
         <translation>El portapapeles no contiene datos válidos de VChar64</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="5029"/>
+        <location filename="../src/mainwindow.cpp" line="4838"/>
         <source>Cannot paste map cells outside the Map view</source>
         <translation>No se pueden pegar celdas de mapa fuera de la vista Mapa</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="5031"/>
+        <location filename="../src/mainwindow.cpp" line="4840"/>
         <source>Cannot paste chars/tiles into the Map view</source>
         <translation>No se pueden pegar caracteres/mosaicos en la vista Mapa</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="5283"/>
+        <location filename="../src/mainwindow.cpp" line="5092"/>
         <source>Detached %1 shared character(s)</source>
         <translation>Se separaron %1 carácter(es) compartido(s)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="5285"/>
+        <location filename="../src/mainwindow.cpp" line="5094"/>
         <source>No shared characters to detach</source>
         <translation>No hay caracteres compartidos para separar</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="5391"/>
+        <location filename="../src/mainwindow.cpp" line="5200"/>
         <source>Selection: %1×%2</source>
         <translation>Selección: %1×%2</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="5419"/>
+        <location filename="../src/mainwindow.cpp" line="5228"/>
         <source>Cancel Connection</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="5421"/>
+        <location filename="../src/mainwindow.cpp" line="5230"/>
         <source>Connecting to %1...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="5498"/>
+        <location filename="../src/mainwindow.cpp" line="5307"/>
         <source>Cannot add map: limit of %1 maps or 64 MiB total cells reached.</source>
         <translation>No se puede agregar mapa: se alcanzó el límite de %1 mapas o 64 MiB de celdas en total.</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="5514"/>
+        <location filename="../src/mainwindow.cpp" line="5323"/>
         <source>Cannot duplicate map: limit of %1 maps or 64 MiB total cells reached.</source>
         <translation>No se puede duplicar mapa: se alcanzó el límite de %1 mapas o 64 MiB de celdas en total.</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="3714"/>
+        <location filename="../src/mainwindow.cpp" line="3533"/>
         <source>Cannot resize maps: total cells across all maps would exceed 64 MiB.</source>
         <translation>No se puede redimensionar los mapas: el total de celdas superaría los 64 MiB.</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="5622"/>
-        <location filename="../src/mainwindow.cpp" line="5624"/>
+        <location filename="../src/mainwindow.cpp" line="5431"/>
+        <location filename="../src/mainwindow.cpp" line="5433"/>
         <source>Optimize Assets</source>
         <translation>Optimizar recursos</translation>
     </message>
@@ -5559,23 +5394,23 @@ Do you want to save your changes?</source>
         <translation type="vanished">Todos los archivos (*);;Todos los archivos soportados (*.vchar64proj *.raw *.bin *.prg *.64c *.ctm);;Proyectos VChar64 (*.vchar64proj);;Raw (*.raw *.bin);;PRG (*.prg *.64c);;CharPad (*.ctm);;</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="359"/>
+        <location filename="../src/mainwindow.cpp" line="358"/>
         <source>VChar64 project(*.vchar64proj)</source>
         <translation>Proyecto VChar64 (*.vchar64proj)</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="325"/>
+        <location filename="../src/mainwindow.cpp" line="324"/>
         <source>File saved to %1</source>
         <translation>Archivo guardado en %1</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="316"/>
+        <location filename="../src/mainwindow.cpp" line="315"/>
         <source>Error saving file</source>
         <translation>Error ar guardar archivo</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="320"/>
-        <location filename="../src/mainwindow.cpp" line="369"/>
+        <location filename="../src/mainwindow.cpp" line="319"/>
+        <location filename="../src/mainwindow.cpp" line="368"/>
         <source>Error saving project file: </source>
         <translation>Error al guardar el archivo de proyecto:</translation>
     </message>
@@ -5588,12 +5423,12 @@ Do you want to save your changes?</source>
         <translation type="vanished">Error al exportar archivo</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="5141"/>
+        <location filename="../src/mainwindow.cpp" line="4950"/>
         <source>Error exporting file: </source>
         <translation>Error al exportar el archivo:</translation>
     </message>
     <message>
-        <location filename="../src/mainwindow.cpp" line="5042"/>
+        <location filename="../src/mainwindow.cpp" line="4851"/>
         <source>Could not paste tiles when their sizes are different. Change the tile properties to {%1, %2}</source>
         <translation>No se pudo pegar. Cambie las propiedades del mosaico a {%1, %2}</translation>
     </message>
@@ -5690,127 +5525,127 @@ Do you want to save your changes?</source>
 <context>
     <name>MapWidget</name>
     <message>
-        <location filename="../src/mapwidget.cpp" line="83"/>
+        <location filename="../src/mapwidget.cpp" line="82"/>
         <source>Screen (%1, %2) | </source>
         <translation>Pantalla (%1, %2) | </translation>
     </message>
     <message>
-        <location filename="../src/mapwidget.cpp" line="94"/>
+        <location filename="../src/mapwidget.cpp" line="93"/>
         <source> | Tag: %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mapwidget.cpp" line="104"/>
+        <location filename="../src/mapwidget.cpp" line="103"/>
         <source> | Entity: %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mapwidget.cpp" line="113"/>
+        <location filename="../src/mapwidget.cpp" line="112"/>
         <source> | Zone: %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mapwidget.cpp" line="147"/>
+        <location filename="../src/mapwidget.cpp" line="146"/>
         <source>x: %1, y: %2 | Tile: %3 | VmxHi: %4, VmxLo: %5, CmxLo: %6</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mapwidget.cpp" line="158"/>
+        <location filename="../src/mapwidget.cpp" line="157"/>
         <source>x: %1, y: %2 | Tile: %3 | VmxHi: %4, VmxLo: %5</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mapwidget.cpp" line="170"/>
+        <location filename="../src/mapwidget.cpp" line="169"/>
         <source>x: %1, y: %2 | Tile: %3 | Color: %4</source>
         <translation>x: %1, y: %2 | Mosaico: %3 | Color: %4</translation>
     </message>
     <message>
-        <location filename="../src/mapwidget.cpp" line="179"/>
+        <location filename="../src/mapwidget.cpp" line="178"/>
         <source>x: %1, y: %2 | Tile: %3</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mapwidget.cpp" line="385"/>
+        <location filename="../src/mapwidget.cpp" line="384"/>
         <source>Stored %1x%2 stamp in slot %3</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mapwidget.cpp" line="396"/>
+        <location filename="../src/mapwidget.cpp" line="395"/>
         <source>Stamp slot %1 is empty</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mapwidget.cpp" line="404"/>
+        <location filename="../src/mapwidget.cpp" line="403"/>
         <source>Recalled %1x%2 stamp from slot %3</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mapwidget.cpp" line="1397"/>
+        <location filename="../src/mapwidget.cpp" line="1391"/>
         <source>Place Entity</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mapwidget.cpp" line="1532"/>
+        <location filename="../src/mapwidget.cpp" line="1526"/>
         <source>Stamp Flood Fill</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mapwidget.cpp" line="1680"/>
+        <location filename="../src/mapwidget.cpp" line="1674"/>
         <source>Captured %1x%2 tile stamp from map</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mapwidget.cpp" line="1722"/>
+        <location filename="../src/mapwidget.cpp" line="1716"/>
         <source>Draw Filled Rectangle</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mapwidget.cpp" line="1722"/>
+        <location filename="../src/mapwidget.cpp" line="1716"/>
         <source>Draw Rectangle Outline</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mapwidget.cpp" line="1736"/>
+        <location filename="../src/mapwidget.cpp" line="1730"/>
         <source>Zone %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mapwidget.cpp" line="1927"/>
+        <location filename="../src/mapwidget.cpp" line="1921"/>
         <source>Replace Highlighted Tiles</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mapwidget.cpp" line="2258"/>
+        <location filename="../src/mapwidget.cpp" line="2252"/>
         <source>Draw Tile Line</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mapwidget.cpp" line="2275"/>
+        <location filename="../src/mapwidget.cpp" line="2269"/>
         <source>Paint Random Tile</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mapwidget.cpp" line="2275"/>
+        <location filename="../src/mapwidget.cpp" line="2269"/>
         <source>Paint Tile Stamp</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mapwidget.cpp" line="2285"/>
+        <location filename="../src/mapwidget.cpp" line="2279"/>
         <source>No Terrain Sets defined — open Map -&gt; Edit Terrain Sets... first.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mapwidget.cpp" line="2297"/>
+        <location filename="../src/mapwidget.cpp" line="2291"/>
         <source>Terrain Set &apos;%1&apos; has no tagged tiles — open Edit Terrain Sets... to tag tiles first.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mapwidget.cpp" line="2326"/>
+        <location filename="../src/mapwidget.cpp" line="2320"/>
         <source>Erase Terrain</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/mapwidget.cpp" line="2326"/>
+        <location filename="../src/mapwidget.cpp" line="2320"/>
         <source>Paint Terrain</source>
         <translation type="unfinished"></translation>
     </message>
@@ -6619,31 +6454,26 @@ Do you want to save your changes?</source>
     </message>
     <message>
         <location filename="../src/commands.cpp" line="2729"/>
-        <source>Edit Sprites</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/commands.cpp" line="2756"/>
         <source>Change Hardware Profile</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/commands.cpp" line="2783"/>
+        <location filename="../src/commands.cpp" line="2756"/>
         <source>Change Text Key Map</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/commands.cpp" line="2810"/>
+        <location filename="../src/commands.cpp" line="2783"/>
         <source>Replace Charset</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/commands.cpp" line="2842"/>
+        <location filename="../src/commands.cpp" line="2815"/>
         <source>Replace Tileset</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/commands.cpp" line="2869"/>
+        <location filename="../src/commands.cpp" line="2842"/>
         <source>Replace Character Materials</source>
         <translation type="unfinished"></translation>
     </message>
@@ -6745,22 +6575,22 @@ Do you want to save your changes?</source>
         <translation type="vanished">Error: No se encontró segmento C64MEM</translation>
     </message>
     <message>
-        <location filename="../src/state.cpp" line="1453"/>
+        <location filename="../src/state.cpp" line="1451"/>
         <source>Duplicate Map #%1</source>
         <translation>Duplicar mapa #%1</translation>
     </message>
     <message>
-        <location filename="../src/state.cpp" line="1525"/>
+        <location filename="../src/state.cpp" line="1523"/>
         <source>Import Map</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/state.cpp" line="1526"/>
+        <location filename="../src/state.cpp" line="1524"/>
         <source>Import Map &quot;%1&quot;</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/state.cpp" line="3460"/>
+        <location filename="../src/state.cpp" line="3458"/>
         <source>Swap Pens in Tile #%1</source>
         <translation type="unfinished"></translation>
     </message>
@@ -7322,304 +7152,16 @@ Do you want to save your changes?</source>
 <context>
     <name>SpriteEditorDialog</name>
     <message>
-        <location filename="../src/spriteeditordialog.cpp" line="205"/>
-        <source>C64 Hardware Sprite Editor (24x21 / 64-Byte Aligned)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="210"/>
-        <source>Sprite 0</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="221"/>
-        <source>Sprites (64 bytes each):</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="228"/>
-        <source>Add</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="229"/>
-        <source>Dup</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="230"/>
-        <source>Delete</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="236"/>
-        <source>Import VICE (.vsf)...</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="239"/>
-        <source>Import 64-byte hardware sprites directly from a VICE C64/C128 snapshot (.vsf)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="242"/>
-        <source>Shared Sprite Registers</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="252"/>
-        <source>$D025 (MC0 / Pen 1):</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="253"/>
-        <source>$D026 (MC1 / Pen 3):</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="277"/>
-        <source>Flip H</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="278"/>
-        <source>Flip V</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="283"/>
         <source>Clear</source>
-        <translation type="unfinished">Limpiar</translation>
+        <translation type="obsolete">Limpiar</translation>
     </message>
     <message>
-        <location filename="../src/spriteeditordialog.cpp" line="298"/>
-        <source>Sprite Properties</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="302"/>
-        <source>Multicolor (12x21, 2bpp)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="306"/>
-        <location filename="../src/spriteeditordialog.cpp" line="345"/>
-        <source>Name:</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="308"/>
-        <source>$D027+n Color:</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="309"/>
-        <source>Overlay Sprite:</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="312"/>
-        <source>Sprite Animations</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="327"/>
-        <source>Add Anim</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="328"/>
-        <source>Remove</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="329"/>
-        <location filename="../src/spriteeditordialog.cpp" line="520"/>
-        <location filename="../src/spriteeditordialog.cpp" line="725"/>
-        <source>Play</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="344"/>
-        <source>Ping-Pong</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="346"/>
-        <source>Frames:</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="347"/>
-        <source>Delay (frames):</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="352"/>
-        <source>Export 64-Byte Aligned Sprites</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="354"/>
-        <source>RAW...</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="355"/>
-        <source>PRG...</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="356"/>
-        <source>ASM...</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="357"/>
-        <source>C...</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="428"/>
-        <source>Sprite %1</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="446"/>
-        <source>%1 Copy</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="446"/>
-        <source>Sprite</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="556"/>
-        <location filename="../src/spriteeditordialog.cpp" line="812"/>
-        <source>#%1 %2%3</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="558"/>
-        <location filename="../src/spriteeditordialog.cpp" line="710"/>
-        <location filename="../src/spriteeditordialog.cpp" line="814"/>
-        <location filename="../src/spriteeditordialog.cpp" line="851"/>
-        <location filename="../src/spriteeditordialog.cpp" line="912"/>
-        <source>&lt;unnamed&gt;</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="559"/>
-        <location filename="../src/spriteeditordialog.cpp" line="815"/>
-        <source> [MC]</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="559"/>
-        <location filename="../src/spriteeditordialog.cpp" line="815"/>
-        <source> [HR]</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="674"/>
-        <source>SpriteAnim %1</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="710"/>
-        <location filename="../src/spriteeditordialog.cpp" line="911"/>
-        <source>%1 (%2f)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="722"/>
-        <source>Stop</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="739"/>
-        <source>Export Sprites (64-byte aligned RAW)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="741"/>
-        <source>RAW binary (*.bin *.raw);;All files (*)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="747"/>
-        <location filename="../src/spriteeditordialog.cpp" line="763"/>
-        <location filename="../src/spriteeditordialog.cpp" line="782"/>
-        <location filename="../src/spriteeditordialog.cpp" line="798"/>
         <source>Export Failed</source>
-        <translation type="unfinished">Error al exportar</translation>
+        <translation type="obsolete">Error al exportar</translation>
     </message>
     <message>
-        <location filename="../src/spriteeditordialog.cpp" line="755"/>
-        <source>Export Sprites (C64 PRG @ $2000)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="757"/>
-        <source>C64 PRG (*.prg);;All files (*)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="771"/>
-        <source>Export Sprites (6502 ASM)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="773"/>
-        <source>Assembly (*.asm *.s);;All files (*)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="790"/>
-        <source>Export Sprites (ISO C17)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="792"/>
-        <source>C source (*.c *.h);;All files (*)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="836"/>
         <source>None</source>
-        <translation type="unfinished">Ninguno</translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="851"/>
-        <source>#%1 %2</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="890"/>
-        <location filename="../src/spriteeditordialog.cpp" line="899"/>
-        <source>0: Trans</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="891"/>
-        <source>1: $D025</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="892"/>
-        <source>2: Sprite</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="893"/>
-        <source>3: $D026</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/spriteeditordialog.cpp" line="900"/>
-        <source>1: Sprite</source>
-        <translation type="unfinished"></translation>
+        <translation type="obsolete">Ninguno</translation>
     </message>
 </context>
 <context>
@@ -7645,7 +7187,7 @@ Do you want to save your changes?</source>
         <translation type="vanished">Error. Mosaico de tamaño distinto</translation>
     </message>
     <message>
-        <location filename="../src/state.cpp" line="3272"/>
+        <location filename="../src/state.cpp" line="3270"/>
         <source>Optimize Assets</source>
         <translation>Optimizar recursos</translation>
     </message>
@@ -7995,266 +7537,256 @@ Do you want to save your changes?</source>
 <context>
     <name>ViceCharsetTab</name>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="219"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="218"/>
         <source>Bitmap Screen (40x25)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="222"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="221"/>
         <source>Tile Map (%1x%2, %3x%4 tiles)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="229"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="228"/>
         <source>Screen RAM (%1x%2)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="321"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="287"/>
         <source>Selected: Char #%1 (%2)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="340"/>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="343"/>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="413"/>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="430"/>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="436"/>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="445"/>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="519"/>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="580"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="305"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="308"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="378"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="395"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="401"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="410"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="484"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="545"/>
         <source>Hover: --</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="422"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="387"/>
         <source>Hover: Char #%1 (%2)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="455"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="420"/>
         <source>Hover: (%1,%2) Tile #%3 Color %4</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="487"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="452"/>
         <source>Selected: Cell #%1 (beyond first 256 bitmap cells)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="517"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="482"/>
         <source>Charset (16x16)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="534"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="499"/>
         <source>Bitmap mode: showing first 256 of 1,000 bitmap cells (see Tiles &amp; Bitmap tab for full view).</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="543"/>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="596"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="508"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="561"/>
         <source>&lt;</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="546"/>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="599"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="511"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="564"/>
         <source>&gt;</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="550"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="515"/>
         <source>2K ($800)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="551"/>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="604"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="516"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="569"/>
         <source>256 B ($100)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="552"/>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="605"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="517"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="570"/>
         <source>64 B ($40)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="553"/>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="606"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="518"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="571"/>
         <source>8 B ($08)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="554"/>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="607"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="519"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="572"/>
         <source>1 B ($01)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="558"/>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="611"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="523"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="576"/>
         <source>Step:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="576"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="541"/>
         <source>Screen RAM (40x25)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="603"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="568"/>
         <source>1K ($400)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="630"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="595"/>
         <source>Mode:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="633"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="598"/>
         <source>Hi-Res</source>
         <translation type="unfinished">Hi-Res</translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="634"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="599"/>
         <source>Multicolor</source>
         <translation type="unfinished">Multicolor</translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="635"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="600"/>
         <source>Extended Color (ECM)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="638"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="603"/>
         <source>FG Color:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="641"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="606"/>
         <source>One Per Char ($D800)</source>
         <translation type="unfinished">Uno por carácter ($D800)</translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="642"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="607"/>
         <source>One Per Tile (Guessed)</source>
         <translation type="unfinished">Uno por mosaico (inferido)</translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="643"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="608"/>
         <source>Global</source>
         <translation type="unfinished">Global</translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="644"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="609"/>
         <source>Per Char (Charset RAM)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="650"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="615"/>
         <source>Advanced RAM Options</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="661"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="626"/>
         <source>VIC Bank:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="677"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="642"/>
         <source>Grid</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="679"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="644"/>
         <source>CRT</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="681"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="646"/>
         <source>Preview PAL chroma bleed and CRT scanlines</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="682"/>
-        <source>Show Sprites</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="685"/>
-        <source>Composite active VIC-II hardware sprites ($D015) at their screen positions over the preview</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="695"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="655"/>
         <source>Palette:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="697"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="657"/>
         <source>BG:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="698"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="658"/>
         <source>Background color ($D021). Click to override.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="701"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="661"/>
         <source>MC1:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="702"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="662"/>
         <source>Multicolor 1 / ECM BG1 ($D022). Click to override.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="705"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="665"/>
         <source>MC2:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="706"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="666"/>
         <source>Multicolor 2 / ECM BG2 ($D023). Click to override.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="709"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="669"/>
         <source>BG3:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="710"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="670"/>
         <source>ECM Background 3 ($D024). Click to override.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="713"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="673"/>
         <source>FG:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="714"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="674"/>
         <source>Global foreground pen color. Click to override.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="717"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="677"/>
         <source>Reset Colors</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="731"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="691"/>
         <source>Allow unaligned</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicecharsettab.cpp" line="733"/>
+        <location filename="../src/vice_ui/vicecharsettab.cpp" line="693"/>
         <source>Color RAM @</source>
         <translation type="unfinished"></translation>
     </message>
@@ -8262,234 +7794,191 @@ Do you want to save your changes?</source>
 <context>
     <name>ViceDiscoverySidebar</name>
     <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="96"/>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="106"/>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="83"/>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="93"/>
         <source>Text Hi-Res</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="98"/>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="85"/>
         <source>Text MC</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="100"/>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="87"/>
         <source>ECM</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="102"/>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="89"/>
         <source>Bitmap HR</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="104"/>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="91"/>
         <source>Bitmap MC</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="367"/>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="284"/>
         <source>BG %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="377"/>
-        <source>SP %1</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="397"/>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="304"/>
         <source>6502 VIC-II write cluster @ %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="430"/>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="337"/>
         <source>Click to apply palette</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="813"/>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="670"/>
         <source>Smart Discovery</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="827"/>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="684"/>
         <source>Undo Last Auto-Apply</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="830"/>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="687"/>
         <source>Revert the previous 1-click Smart Discovery change</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="851"/>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="708"/>
         <source>Active VIC-II (Pinned)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="866"/>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="723"/>
         <source>Charsets</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="889"/>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="746"/>
         <source>6502 In-Game Palettes</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="912"/>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="769"/>
         <source>World Maps</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="916"/>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="773"/>
         <source>Pass-A preview uses 1x1 chars. Configure a Tile Table in Tab 2 to decode multi-char maps.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="962"/>
-        <source>Sprite Banks</source>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="839"/>
+        <source>%1 (Bank %2%3)
+%4 · SR %5</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="991"/>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="1046"/>
+        <source>Found %1 charset(s), %2 palette(s), %3 map(s)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="825"/>
         <source>No snapshot loaded</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="1000"/>
-        <source>Active VIC Sprites
-$D015=%1 (%2 enabled)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="1009"/>
-        <source>Click to inspect active VIC-II hardware sprites</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="1014"/>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="833"/>
         <source> · C128 B%1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="1017"/>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="836"/>
         <source>BM %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="1018"/>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="837"/>
         <source>CS %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="1020"/>
-        <source>%1 (Bank %2%3)
-%4 · SR %5 · %6 spr</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="1036"/>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="854"/>
         <source>Click to jump back to live VIC-II hardware settings</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="1051"/>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="869"/>
         <source>Active</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="1055"/>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="873"/>
         <source>6502 ref</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="1064"/>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="882"/>
         <source>Charset @ %1
 Periodicity gap: %2 | Entropy: %3 | Distinct bytes: %4
 Click to inspect</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="1073"/>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="891"/>
         <source>Charsets (%1)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="1098"/>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="916"/>
         <source>6502 In-Game Palettes (%1)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="1123"/>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="941"/>
         <source>Candidate Map @ %1
 Dimensions: %2 x %3 (%4 bytes)
 Distinct tiles: %5</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="1131"/>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="949"/>
         <source>
 Duplicate half detected (%1% match) — suggested crop: %2x%3</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="1139"/>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="957"/>
         <source>
 Click to inspect</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="1145"/>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="963"/>
         <source>World Maps (%1)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="1160"/>
-        <source>%1–%2 (%3 spr)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="1167"/>
-        <source>Sprite Bank @ %1–%2
-%3 sprite blocks (%4 matched, pad0=%5%)
-Click to jump to Tab 4</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="1176"/>
-        <source>Sprite Banks (%1)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="1201"/>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="987"/>
         <source>Crop %1x%2 (%3 unique half)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="1206"/>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="992"/>
         <source>Apply 1-click non-destructive crop (%1x%2) to isolate the unique half of %3 (%4% duplicate match)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="1255"/>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="1037"/>
         <source>Scanning 64 KiB RAM...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="1260"/>
+        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="1042"/>
         <source>Load a .vsf snapshot to scan 64 KiB RAM.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="1265"/>
-        <source>Found %1 sprite bank(s) · %2 active VIC sprite(s)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicediscoverysidebar.cpp" line="1271"/>
-        <source>Found %1 charset(s), %2 palette(s), %3 map(s), %4 sprite bank(s)</source>
         <translation type="unfinished"></translation>
     </message>
 </context>
@@ -8735,98 +8224,83 @@ Click to jump to Tab 4</source>
 <context>
     <name>ViceMemoryMapBar</name>
     <message>
-        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="95"/>
+        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="91"/>
         <source>Charset / Bitmap (CS)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="97"/>
+        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="93"/>
         <source>Screen RAM (SR)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="99"/>
+        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="95"/>
         <source>Tile Table (TL)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="101"/>
+        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="97"/>
         <source>Map RAM (MP)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="103"/>
-        <source>Sprite Bank (SP)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="105"/>
+        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="99"/>
         <source>Memory Pin</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="298"/>
+        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="261"/>
         <source>Empty RAM</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="300"/>
+        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="263"/>
         <source>6502 Code</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="302"/>
+        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="265"/>
         <source>Charset</source>
         <translation type="unfinished">Caracteres</translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="304"/>
+        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="267"/>
         <source>Screen RAM</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="306"/>
+        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="269"/>
         <source>Tile Table</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="308"/>
+        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="271"/>
         <source>Map Data</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="310"/>
-        <source>Sprite Bank</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="312"/>
+        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="273"/>
         <source>Bitmap</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="314"/>
-        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="316"/>
+        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="275"/>
+        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="277"/>
         <source>Data</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="537"/>
+        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="495"/>
         <source>%1 @ %2</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="858"/>
+        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="795"/>
         <source>%1 @ %2 — Drag to scrub</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="883"/>
-        <source>%1–%2 — %3 (Click to set Sprite Bank @ %4)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="886"/>
+        <location filename="../src/vice_ui/vicememorymapbar.cpp" line="818"/>
         <source>%1–%2 — %3</source>
         <translation type="unfinished"></translation>
     </message>
@@ -8842,165 +8316,20 @@ Click to jump to Tab 4</source>
 <context>
     <name>ViceSpritesTab</name>
     <message>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="266"/>
-        <source>Selected: %1 / %2 sprites</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="393"/>
-        <source>Source:</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="396"/>
-        <source>Active VIC (0-7)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="398"/>
-        <source>RAM Bank @</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="409"/>
-        <source>N:</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="410"/>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="593"/>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="605"/>
         <source>Multicolor</source>
-        <translation type="unfinished">Multicolor</translation>
+        <translation type="obsolete">Multicolor</translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="413"/>
-        <source>Decode RAM Bank sprites as 12x21 Multicolor using shared VIC $D025/$D026</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="434"/>
-        <source>64 B ($40)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="435"/>
-        <source>8 B ($08)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="436"/>
-        <source>1 B ($01)</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="438"/>
-        <source>Select All</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="440"/>
-        <source>Select Non-Empty</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="442"/>
         <source>Clear</source>
-        <translation type="unfinished">Limpiar</translation>
+        <translation type="obsolete">Limpiar</translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="446"/>
-        <source>Step:</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="470"/>
-        <source>Auto-pair Hi-Res Overlays</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="473"/>
-        <source>Import as Map Entities</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="482"/>
-        <source>Selected: 0 / 0 sprites</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="490"/>
-        <source>$D025 MC0:</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="494"/>
-        <source>Shared Sprite Multicolor 0 ($D025). Click to override.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="497"/>
-        <source>$D026 MC1:</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="501"/>
-        <source>Shared Sprite Multicolor 1 ($D026). Click to override.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="588"/>
-        <source>#%1</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="589"/>
         <source>None</source>
-        <translation type="unfinished">Ninguno</translation>
+        <translation type="obsolete">Ninguno</translation>
     </message>
     <message>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="590"/>
-        <source>VIC Sprite #%1 @ %2
-Mode: %3 | Color: %4
-Position: X=%5, Y=%6 | Expand: X=%7 Y=%8
-Overlay: %9 | Empty: %10</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="593"/>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="605"/>
         <source>Hi-Res</source>
-        <translation type="unfinished">Hi-Res</translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="597"/>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="598"/>
-        <source>2x</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="597"/>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="598"/>
-        <source>1x</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="600"/>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="607"/>
-        <source>Yes</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="600"/>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="607"/>
-        <source>No</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../src/vice_ui/vicespritestab.cpp" line="602"/>
-        <source>RAM Sprite #%1 @ %2
-Mode: %3 | Color: %4 | Empty: %5</source>
-        <translation type="unfinished"></translation>
+        <translation type="obsolete">Hi-Res</translation>
     </message>
 </context>
 <context>
