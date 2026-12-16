@@ -122,7 +122,7 @@ Inspect charset editing, TrueType font import, level maps, collision overlays, a
 | :material-wall: **4-Bit Edge & Corner Terrains** | Tag tiles with 4-bit `NESW` edges or `NW/NE/SW/SE` corners and paint connected walls, rivers, and roads (++a++). |
 | :material-map-marker-radius: **8-Bit Entities, Zones & Rooms** | Define compact 8-bit Entity types (up to 4 byte parameters), draw Trigger Zones (++shift++ + drag), overlay Flexi-Grid rooms, and export sorted tables. |
 | :material-play-box-multiple: **Tile & Charset Animations** | Build PAL `50 Hz` or NTSC `60 Hz` tile sequences and zero-extra-char charset pixel cycles with live playback (++p++). |
-| :material-memory: **VICE Snapshot Studio** | Rip or merge charsets, maps, `1×1..16×16` tile tables, custom Color RAM, materials, and `40×25` bitmaps from `.vsf` snapshots. |
+| :material-memory: **VICE Snapshot Studio** | Auto-detect and rip or merge charsets, `1×1..16×16` tilesets, maps, 1-click scene bundles, custom Color RAM, materials, and `40×25` bitmaps from `.vsf` snapshots. |
 | :material-chip: **Hardware Profiles & Key Maps** | Switch between C64 VIC-II, Atari 8-bit ANTIC/GTIA, C16/Plus4 TED, C128 VDC, and ZX Spectrum, plus 7 Text Mode Key Map presets and `.kmp` files. |
 | :material-console: **Multi-Dialect Export & CLI** | Export to RAW, PRG, 64tass, KickAssembler, ca65, ACME, DASM, and ISO C17 via GUI, External Commands (++f5++), or `vchar64-cli`. |
 
