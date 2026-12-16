@@ -26,6 +26,7 @@ limitations under the License.
 #include <QPointer>
 #include <QSize>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 #include "fileutils.h"
@@ -109,6 +110,11 @@ public:
     bool closeAllDocuments();
 
     void openDefaultDocument();
+    // Classifies external CLI or OS file-open paths via
+    // FileUtils::classifyDroppedFiles() and routes them to open or import
+    // dialogs, warning on unsupported or unreadable paths. Returns true if at
+    // least one document was opened, activated, or imported.
+    bool openExternalPaths(const QStringList& paths);
     void readSettings();
     // Returns true when no persisted geometry exists or the restored window is
     // maximized.

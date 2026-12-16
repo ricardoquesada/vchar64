@@ -23,7 +23,6 @@ limitations under the License.
 #include <utility>
 
 #include <QCheckBox>
-#include <QColor>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
@@ -43,84 +42,55 @@ limitations under the License.
 #include <QWidget>
 
 #include "core/animation.h"
-#include "palette.h"
+#include "core/documentimagerenderer.h"
 #include "state.h"
 
 namespace {
 
-// Renders a single 8x8 glyph into an ARGB32 QImage using State's current colors
-// and returns the rendered image.
-[[nodiscard]] QImage RenderCharGlyphImage(
-    const State& state,
-    const uint8_t glyph[8],
-    bool is_multicolor)
+// Evaluates a single `TileAnimation` directly at `frame_tick` (including
+// ping-pong reversal) without scanning the full `AnimationSet` by `sourceTile`,
+// so multiple animations sharing the same `sourceTile` each preview their own
+// frame sequence.
+[[nodiscard]] uint16_t ResolveSingleTileAnimation(
+    const vchar64::TileAnimation& animation,
+    uint64_t frame_tick) noexcept
 {
-    QImage image(8, 8, QImage::Format_ARGB32);
-    const QColor background_color = Palette::getColor(state.getGlobalColorForPen(State::PEN_BACKGROUND));
-    const QColor multicolor1_color = Palette::getColor(state.getGlobalColorForPen(State::PEN_MULTICOLOR1));
-    const QColor multicolor2_color = Palette::getColor(state.getGlobalColorForPen(State::PEN_MULTICOLOR2));
-    const QColor foreground_color = Palette::getColor(state.getGlobalColorForPen(State::PEN_FOREGROUND));
-
-    for (int y = 0; y < 8; ++y) {
-        const uint8_t row_bits = glyph[y];
-        if (is_multicolor) {
-            for (int pair = 0; pair < 4; ++pair) {
-                const uint8_t color_bits = static_cast<uint8_t>((row_bits >> (6 - pair * 2)) & 0x03U);
-                QColor pixel_color = background_color;
-                if (color_bits == 1U) {
-                    pixel_color = multicolor1_color;
-                } else if (color_bits == 2U) {
-                    pixel_color = multicolor2_color;
-                } else if (color_bits == 3U) {
-                    pixel_color = foreground_color;
-                }
-                image.setPixelColor(pair * 2, y, pixel_color);
-                image.setPixelColor(pair * 2 + 1, y, pixel_color);
-            }
-        } else {
-            for (int x = 0; x < 8; ++x) {
-                const bool is_foreground = ((row_bits >> (7 - x)) & 0x01U) != 0U;
-                image.setPixelColor(x, y, is_foreground ? foreground_color : background_color);
-            }
-        }
+    if (animation.frames.empty()) {
+        return animation.sourceTile;
     }
-    return image;
-}
-
-// Renders a tile by compositing its constituent 8x8 characters from State and
-// returns the resulting ARGB32 QImage.
-[[nodiscard]] QImage RenderTileImage(const State& state, int tile_index)
-{
-    const State::TileProperties tile_properties = state.tileProperties();
-    const int tile_width = std::max(1, tile_properties.size.width());
-    const int tile_height = std::max(1, tile_properties.size.height());
-    QImage image(tile_width * 8, tile_height * 8, QImage::Format_ARGB32);
-    const bool is_multicolor = state.isMulticolorMode();
-    const State::CharsetBuffer& charset = state.charset();
-    const int max_chars = state.activeCharCount();
-
-    for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
-        for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
-            const int char_index = state.getTileCharIndex(tile_index, sub_x, sub_y);
-            std::array<uint8_t, 8> glyph { };
-            if (char_index >= 0 && char_index < max_chars) {
-                const size_t offset = static_cast<size_t>(char_index) * 8U;
-                if (offset + 8U <= charset.size()) {
-                    std::copy_n(charset.data() + offset, 8U, glyph.data());
-                }
-            }
-            const QImage char_image = RenderCharGlyphImage(state, glyph.data(), is_multicolor);
-            for (int pixel_y = 0; pixel_y < 8; ++pixel_y) {
-                for (int pixel_x = 0; pixel_x < 8; ++pixel_x) {
-                    image.setPixelColor(
-                        sub_x * 8 + pixel_x,
-                        sub_y * 8 + pixel_y,
-                        char_image.pixelColor(pixel_x, pixel_y));
-                }
-            }
-        }
+    const size_t frame_count = animation.frames.size();
+    if (frame_count == 1U) {
+        return animation.frames[0].tileIndex;
     }
-    return image;
+
+    const size_t sequence_length = (animation.pingPong && frame_count > 2U)
+        ? (2U * frame_count - 2U)
+        : frame_count;
+    auto frame_at_sequence = [&](size_t sequence_index) -> const vchar64::TileAnimationFrame& {
+        if (sequence_index < frame_count) {
+            return animation.frames[sequence_index];
+        }
+        return animation.frames[sequence_length - sequence_index];
+    };
+
+    uint64_t total_duration = 0ULL;
+    for (size_t sequence_index = 0U; sequence_index < sequence_length; ++sequence_index) {
+        total_duration += std::max<uint16_t>(1U, frame_at_sequence(sequence_index).durationFrames);
+    }
+    if (total_duration == 0ULL) {
+        return animation.frames[0].tileIndex;
+    }
+
+    uint64_t phase = frame_tick % total_duration;
+    for (size_t sequence_index = 0U; sequence_index < sequence_length; ++sequence_index) {
+        const vchar64::TileAnimationFrame& frame = frame_at_sequence(sequence_index);
+        const uint64_t frame_duration = std::max<uint16_t>(1U, frame.durationFrames);
+        if (phase < frame_duration) {
+            return frame.tileIndex;
+        }
+        phase -= frame_duration;
+    }
+    return animation.frames[0].tileIndex;
 }
 
 } // namespace
@@ -609,23 +579,50 @@ void AnimationEditorDialog::updatePreviewPixmap()
         const int row = _tileAnimList->currentRow();
         if (row >= 0 && static_cast<size_t>(row) < _animSet.tileAnimations.size()) {
             const vchar64::TileAnimation& animation = _animSet.tileAnimations[static_cast<size_t>(row)];
-            const uint16_t resolved_tile = vchar64::ResolveAnimatedTile(_animSet, animation.sourceTile, _previewTick);
-            preview_image = RenderTileImage(*_state, static_cast<int>(resolved_tile));
+            const uint16_t resolved_tile = ResolveSingleTileAnimation(animation, _previewTick);
+            const State::TileProperties tile_properties = _state->tileProperties();
+            const int tile_width = std::max(1, tile_properties.size.width());
+            const int tile_height = std::max(1, tile_properties.size.height());
+            preview_image = QImage(tile_width * 8, tile_height * 8, QImage::Format_ARGB32);
+            if (!preview_image.isNull()) {
+                DocumentImageRenderer::drawTileToImage(
+                    *_state,
+                    preview_image,
+                    0,
+                    0,
+                    static_cast<int>(resolved_tile),
+                    tile_width,
+                    tile_height,
+                    false);
+            }
         }
     } else {
         const int row = _cycleList->currentRow();
         if (row >= 0 && static_cast<size_t>(row) < _animSet.charCycles.size()) {
             const vchar64::CharCycleAnimation& cycle = _animSet.charCycles[static_cast<size_t>(row)];
+            const int char_index = static_cast<int>(cycle.charIndex);
+            const int physical_char = _state->effectiveCharIndex(char_index);
             std::array<uint8_t, 8> source_glyph { };
-            const size_t offset = static_cast<size_t>(cycle.charIndex) * 8U;
-            if (offset + 8U <= _state->charset().size()) {
-                std::copy_n(_state->charset().data() + offset, 8U, source_glyph.data());
+            if (physical_char >= 0) {
+                const size_t offset = static_cast<size_t>(physical_char) * 8U;
+                if (offset + 8U <= _state->charset().size()) {
+                    std::copy_n(_state->charset().data() + offset, 8U, source_glyph.data());
+                }
             }
             const std::array<uint8_t, 8> cycled_glyph = vchar64::EvaluateCycledCharGlyph(
                 source_glyph.data(),
                 cycle,
                 _previewTick);
-            preview_image = RenderCharGlyphImage(*_state, cycled_glyph.data(), cycle.multicolor);
+            preview_image = QImage(8, 8, QImage::Format_ARGB32);
+            if (!preview_image.isNull()) {
+                DocumentImageRenderer::drawCharGlyphToImage(
+                    *_state,
+                    preview_image,
+                    0,
+                    0,
+                    cycled_glyph.data(),
+                    char_index);
+            }
         }
     }
 

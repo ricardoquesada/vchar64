@@ -221,6 +221,28 @@ struct OutputSummary {
     QStringList tooltip_lines;
 };
 
+// Records one concrete output target path in `summary`, incrementing overwrite
+// count when the file already exists on disk and appending its leaf filename to
+// the summary tooltip up to `kMaxTooltipFileEntries`.
+void RecordOutputFile(
+    const QString& target_path,
+    bool has_valid_destination,
+    OutputSummary& summary)
+{
+    ++summary.total_files;
+    const bool exists = has_valid_destination && QFileInfo::exists(target_path);
+    if (exists) {
+        ++summary.overwrite_files;
+    }
+    if (summary.tooltip_lines.size() < kMaxTooltipFileEntries) {
+        const QString leaf_name = QFileInfo(target_path).fileName();
+        summary.tooltip_lines.append(
+            exists
+                ? ExportDialog::tr("%1 (overwrite)").arg(leaf_name)
+                : leaf_name);
+    }
+}
+
 // Updates one asset row's filename, size, enabled state, PRG range tooltip, and
 // appends its concrete target paths into `summary` when selected.
 void UpdateAssetRow(
@@ -282,28 +304,19 @@ void UpdateAssetRow(
         return;
     }
 
-    auto record_file = [&](const QString& target_path) {
-        ++summary.total_files;
-        const bool exists = has_valid_destination && QFileInfo::exists(target_path);
-        if (exists) {
-            ++summary.overwrite_files;
-        }
-        if (summary.tooltip_lines.size() < kMaxTooltipFileEntries) {
-            const QString leaf_name = QFileInfo(target_path).fileName();
-            summary.tooltip_lines.append(
-                exists
-                    ? ExportDialog::tr("%1 (overwrite)").arg(leaf_name)
-                    : leaf_name);
-        }
-    };
-
     const QString effective_base = has_valid_destination ? actual_base_path : preview_base_path;
     if (is_multi_map) {
         for (int map_index = 0; map_index < map_count; ++map_index) {
-            record_file(State::mapFilenameFixSuffix(effective_base, map_index, map_count, row.feature));
+            RecordOutputFile(
+                State::mapFilenameFixSuffix(effective_base, map_index, map_count, row.feature),
+                has_valid_destination,
+                summary);
         }
     } else {
-        record_file(State::filenameFixSuffix(effective_base, row.feature));
+        RecordOutputFile(
+            State::filenameFixSuffix(effective_base, row.feature),
+            has_valid_destination,
+            summary);
     }
 }
 
@@ -995,26 +1008,51 @@ void ExportDialog::updatePreview()
             summary);
     }
 
+    const bool entities_checked = (_entitiesCheck != nullptr) && _entitiesCheck->isChecked();
     ui->widget_mapWidth->setEnabled(ui->checkBox_map->isChecked());
     ui->widget_mapExportScope->setEnabled(
         ui->checkBox_map->isChecked()
         || ui->checkBox_charColors->isChecked()
-        || (screen_colors_per_map && ui->checkBox_screenColors->isChecked()));
+        || (screen_colors_per_map && ui->checkBox_screenColors->isChecked())
+        || entities_checked);
     ui->widget_ecmCharsetSize->setEnabled(ui->checkBox_charset->isChecked());
 
+    const bool supports_bundle = (format == State::EXPORT_FORMAT_ASM || format == State::EXPORT_FORMAT_C);
     if (_asmDialectCombo != nullptr) {
         _asmDialectCombo->setEnabled(format == State::EXPORT_FORMAT_ASM);
     }
     if (_bundleCheck != nullptr) {
-        _bundleCheck->setEnabled(format == State::EXPORT_FORMAT_ASM || format == State::EXPORT_FORMAT_C);
+        _bundleCheck->setEnabled(supports_bundle);
     }
     if (_entitiesAddressSpin != nullptr && _entitiesCheck != nullptr) {
         _entitiesAddressSpin->setVisible(is_prg);
-        _entitiesAddressSpin->setEnabled(is_prg && _entitiesCheck->isChecked());
-        _entitySortCombo->setEnabled(_entitiesCheck->isChecked());
+        _entitiesAddressSpin->setEnabled(is_prg && entities_checked);
+        _entitySortCombo->setEnabled(entities_checked);
     }
-    if (_entitiesCheck != nullptr && _entitiesCheck->isChecked()) {
-        summary.total_files += export_all_maps ? map_count : 1;
+
+    const bool is_bundled = (_bundleCheck != nullptr) && _bundleCheck->isChecked() && supports_bundle;
+    if (is_bundled) {
+        const bool any_asset_selected = (summary.total_files > 0) || entities_checked;
+        summary = OutputSummary { };
+        if (any_asset_selected) {
+            const QString effective_bundle_path = has_valid_destination ? actual_base_path : preview_base_path;
+            RecordOutputFile(effective_bundle_path, has_valid_destination, summary);
+        }
+    } else if (entities_checked) {
+        const QString effective_base = has_valid_destination ? actual_base_path : preview_base_path;
+        if (export_all_maps) {
+            for (int map_index = 0; map_index < map_count; ++map_index) {
+                RecordOutputFile(
+                    State::mapFilenameFixSuffix(effective_base, map_index, map_count, State::EXPORT_FEATURE_ENTITIES),
+                    has_valid_destination,
+                    summary);
+            }
+        } else {
+            RecordOutputFile(
+                State::filenameFixSuffix(effective_base, State::EXPORT_FEATURE_ENTITIES),
+                has_valid_destination,
+                summary);
+        }
     }
 
     const bool is_dark = palette().color(QPalette::Window).lightness() < kDarkPaletteLightness;

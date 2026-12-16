@@ -24,6 +24,7 @@ limitations under the License.
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -215,20 +216,46 @@ constexpr qreal kMinGridSpacingScreenPx = 4.0;
     return screen_code;
 }
 
-// Resizes a reusable 1-tile premultiplied scratch buffer (`<= 256 KiB` at 32x32)
-// only when its dimensions or format change. Returns true when usable.
-[[nodiscard]] bool EnsureTileScratchBuffer(QImage& buffer, int pixel_width, int pixel_height)
+// Resizes a reusable scratch buffer only when its dimensions or format change.
+// Returns true when usable.
+[[nodiscard]] bool EnsureTileScratchBuffer(
+    QImage& buffer,
+    int pixel_width,
+    int pixel_height,
+    QImage::Format format = QImage::Format_ARGB32_Premultiplied)
 {
     if (pixel_width <= 0 || pixel_height <= 0) {
         return false;
     }
     if (buffer.width() != pixel_width
         || buffer.height() != pixel_height
-        || buffer.format() != QImage::Format_ARGB32_Premultiplied) {
-        buffer = QImage(pixel_width, pixel_height, QImage::Format_ARGB32_Premultiplied);
+        || buffer.format() != format) {
+        buffer = QImage(pixel_width, pixel_height, format);
     }
     return !buffer.isNull();
 }
+
+// Per-frame cache key for rendered 8x8 pixel-cycled character glyphs in
+// `MapWidget::paintCycledCharsetOverlay()`.
+struct CycledGlyphCacheKey {
+    int char_index = 0;
+    int tile_index = -1;
+    int cell_fg = -1;
+    int cell_screen_color = -1;
+
+    [[nodiscard]] bool operator==(const CycledGlyphCacheKey& other) const noexcept = default;
+};
+
+struct CycledGlyphCacheKeyHash {
+    [[nodiscard]] size_t operator()(const CycledGlyphCacheKey& key) const noexcept
+    {
+        size_t hash_value = static_cast<size_t>(static_cast<uint32_t>(key.char_index));
+        hash_value = (hash_value * 1315423911U) ^ static_cast<size_t>(static_cast<uint32_t>(key.tile_index));
+        hash_value = (hash_value * 1315423911U) ^ static_cast<size_t>(static_cast<uint32_t>(key.cell_fg));
+        hash_value = (hash_value * 1315423911U) ^ static_cast<size_t>(static_cast<uint32_t>(key.cell_screen_color));
+        return hash_value;
+    }
+};
 
 } // namespace
 
@@ -304,10 +331,10 @@ void MapWidget::setAnimationPlaying(bool playing)
     _animationPlaying = playing;
     if (_animationPlaying) {
         _animFrameTick = 0ULL;
-        const vchar64::VideoStandard video_standard = (_activeState != nullptr)
-            ? _activeState->animationSet().videoStandard
-            : vchar64::VideoStandard::kPal50Hz;
-        _animTimer.start(vchar64::VideoStandardFrameIntervalMs(video_standard));
+        if (_activeState != nullptr) {
+            _animTimer.start(
+                vchar64::VideoStandardFrameIntervalMs(_activeState->animationSet().videoStandard));
+        }
     } else {
         _animTimer.stop();
         _animFrameTick = 0ULL;
@@ -498,6 +525,7 @@ void MapWidget::setActiveState(State* state)
 
     _activeState = state;
     if (state == nullptr) {
+        _animTimer.stop();
         _atlasCache.clear();
         _tileScratchBuffer = QImage { };
         _tileMicroScratchBuffer = QImage { };
@@ -505,6 +533,15 @@ void MapWidget::setActiveState(State* state)
         _crtScratchBuffer = QImage { };
     } else {
         _atlasCache.markAllDirty();
+        if (_animationPlaying) {
+            const int interval_ms = vchar64::VideoStandardFrameIntervalMs(
+                state->animationSet().videoStandard);
+            if (_animTimer.isActive()) {
+                _animTimer.setInterval(interval_ms);
+            } else {
+                _animTimer.start(interval_ms);
+            }
+        }
     }
     _minimapDirty = true;
     _minimapPaletteIndex = -1;
@@ -598,8 +635,12 @@ void MapWidget::onMapIndexUpdated(int map_index)
     // Reset transient drag/selection state on map switch, but keep _atlasCache
     // intact because all maps share the same charset, tile size, and colors.
     _draggingContent = false;
+    _capturingStamp = false;
+    _draggingRect = false;
     _draggingZone = false;
     _lastPaintedCell = QPoint(-1, -1);
+    _lastPaintAnchor.reset();
+    _highlightedCells.clear();
     _commandMergeable = false;
     _altValue = -1;
     _selection.clear();
@@ -850,7 +891,12 @@ void MapWidget::paintEvent(QPaintEvent* event)
             tick));
     };
 
-    if (use_crt_path && EnsureTileScratchBuffer(_crtScratchBuffer, crt_region_width, crt_region_height)) {
+    if (use_crt_path
+        && EnsureTileScratchBuffer(
+            _crtScratchBuffer,
+            crt_region_width,
+            crt_region_height,
+            QImage::Format_ARGB32)) {
         if (use_direct_viewport) {
             for (int row = start_row; row < end_row; ++row) {
                 for (int col = start_col; col < end_col; ++col) {
@@ -909,12 +955,12 @@ void MapWidget::paintEvent(QPaintEvent* event)
         crt_options.enabled = true;
         crt_options.palChromaBleed = true;
         crt_options.scanlines = false;
-        const QImage filtered = vchar64::ApplyCrtPalEffect(_crtScratchBuffer, crt_options);
+        vchar64::ApplyCrtPalEffectInPlace(_crtScratchBuffer, crt_options);
         const qreal dest_left = static_cast<qreal>(start_col * tile_pixel_width + kOffset);
         const qreal dest_top = static_cast<qreal>(start_row * tile_pixel_height + kOffset);
         painter.drawImage(
             QRectF(dest_left, dest_top, static_cast<qreal>(crt_region_width), static_cast<qreal>(crt_region_height)),
-            filtered);
+            _crtScratchBuffer);
 
         if (zoom >= 2.0) {
             // Subtle CRT phosphor scanlines aligned to every C64 raster line.
@@ -1175,29 +1221,82 @@ void MapWidget::paintEvent(QPaintEvent* event)
             static_cast<qreal>(preview_zone.height() * tile_pixel_height)));
     }
 
-    if (!_highlightedCells.empty()) {
-        paintHighlightedCells(painter, tile_pixel_width, tile_pixel_height);
+    if (!_highlightedCells.empty() && start_col < end_col && start_row < end_row) {
+        paintHighlightedCells(
+            painter,
+            start_col,
+            end_col,
+            start_row,
+            end_row,
+            tile_pixel_width,
+            tile_pixel_height);
     }
 
     if (_mode == RECT_MODE && _draggingRect) {
         const QRect preview_rect = QRect(_rectStartCell, _rectCurrentCell).normalized();
         const bool filled = (QGuiApplication::keyboardModifiers() & Qt::ShiftModifier) == 0;
-        const std::vector<QPoint> rect_cells = vchar64::ComputeRectPoints(preview_rect, filled);
         const bool use_stamp = _activeStamp.isValid();
-        for (const QPoint& cell : rect_cells) {
+        const QRect visible_cells(
+            start_col,
+            start_row,
+            std::max(0, end_col - start_col),
+            std::max(0, end_row - start_row));
+        const QRect visible_preview = preview_rect.intersected(visible_cells);
+        const auto draw_preview_cell = [&](int col, int row) {
             const int preview_tile = use_stamp
-                ? static_cast<int>(_activeStamp.tileAtWrapped(cell.x() - preview_rect.left(), cell.y() - preview_rect.top()))
+                ? static_cast<int>(_activeStamp.tileAtWrapped(
+                      col - preview_rect.left(),
+                      row - preview_rect.top()))
                 : state->getTileIndex();
             drawGhostTile(
                 painter,
                 *state,
-                cell,
+                QPoint(col, row),
                 preview_tile,
                 use_direct_viewport,
                 use_micro_thumbnail,
                 use_per_char_colors,
                 tile_width,
                 tile_height);
+        };
+
+        if (!visible_preview.isEmpty()) {
+            if (filled) {
+                for (int row = visible_preview.top(); row <= visible_preview.bottom(); ++row) {
+                    for (int col = visible_preview.left(); col <= visible_preview.right(); ++col) {
+                        draw_preview_cell(col, row);
+                    }
+                }
+            } else {
+                if (preview_rect.top() >= visible_preview.top()
+                    && preview_rect.top() <= visible_preview.bottom()) {
+                    for (int col = visible_preview.left(); col <= visible_preview.right(); ++col) {
+                        draw_preview_cell(col, preview_rect.top());
+                    }
+                }
+                if (preview_rect.bottom() > preview_rect.top()
+                    && preview_rect.bottom() >= visible_preview.top()
+                    && preview_rect.bottom() <= visible_preview.bottom()) {
+                    for (int col = visible_preview.left(); col <= visible_preview.right(); ++col) {
+                        draw_preview_cell(col, preview_rect.bottom());
+                    }
+                }
+                const int inner_top = std::max(visible_preview.top(), preview_rect.top() + 1);
+                const int inner_bottom = std::min(visible_preview.bottom(), preview_rect.bottom() - 1);
+                if (preview_rect.left() >= visible_preview.left()
+                    && preview_rect.left() <= visible_preview.right()) {
+                    for (int row = inner_top; row <= inner_bottom; ++row) {
+                        draw_preview_cell(preview_rect.left(), row);
+                    }
+                }
+                if (preview_rect.right() > preview_rect.left()
+                    && preview_rect.right() >= visible_preview.left()
+                    && preview_rect.right() <= visible_preview.right()) {
+                    for (int row = inner_top; row <= inner_bottom; ++row) {
+                        draw_preview_cell(preview_rect.right(), row);
+                    }
+                }
+            }
         }
         QPen rect_pen(QColor(120, 220, 255, 220));
         rect_pen.setWidthF(2.0);
@@ -2482,6 +2581,10 @@ void MapWidget::paintMaterialVision(
 
 void MapWidget::paintHighlightedCells(
     QPainter& painter,
+    int start_col,
+    int end_col,
+    int start_row,
+    int end_row,
     int tile_pixel_width,
     int tile_pixel_height)
 {
@@ -2493,8 +2596,8 @@ void MapWidget::paintHighlightedCells(
     painter.setBrush(QColor(255, 196, 48, 72));
 
     for (const QPoint& cell : _highlightedCells) {
-        if (cell.x() < 0 || cell.x() >= _mapSize.width()
-            || cell.y() < 0 || cell.y() >= _mapSize.height()) {
+        if (cell.x() < start_col || cell.x() >= end_col
+            || cell.y() < start_row || cell.y() >= end_row) {
             continue;
         }
         painter.drawRect(QRectF(
@@ -2604,81 +2707,87 @@ void MapWidget::paintCycledCharsetOverlay(
 
     const int active_chars = state.activeCharCount();
     const State::CharsetBuffer& charset = state.charset();
-    const bool use_per_char = (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
-    const bool is_multicolor_mode = state.isMulticolorMode();
-    const QColor background_color = Palette::getColor(state.getGlobalColorForPen(State::PEN_BACKGROUND));
-    const QColor multicolor1_color = Palette::getColor(state.getGlobalColorForPen(State::PEN_MULTICOLOR1));
-    const QColor multicolor2_color = Palette::getColor(state.getGlobalColorForPen(State::PEN_MULTICOLOR2));
+    const State::ForegroundColorMode foreground_mode = state.getForegroundColorMode();
+    const bool use_per_tile = (foreground_mode == State::FOREGROUND_COLOR_PER_TILE);
+    const bool use_per_char = (foreground_mode == State::FOREGROUND_COLOR_PER_CHAR);
+    const bool is_bitmap = state.isBitmapMode();
     const int tile_pixel_width = tile_width * 8;
     const int tile_pixel_height = tile_height * 8;
 
     QHash<int, std::array<uint8_t, 8>> cycled_glyphs;
     cycled_glyphs.reserve(static_cast<int>(animations.charCycles.size()));
     for (const vchar64::CharCycleAnimation& cycle : animations.charCycles) {
-        const int char_index = static_cast<int>(cycle.charIndex);
-        if (char_index < 0 || char_index >= active_chars) {
+        const int raw_char = static_cast<int>(cycle.charIndex);
+        if (raw_char < 0 || raw_char >= active_chars) {
             continue;
         }
-        const size_t offset = static_cast<size_t>(char_index) * 8U;
+        const int physical_char = state.effectiveCharIndex(raw_char);
+        if (physical_char < 0) {
+            continue;
+        }
+        const size_t offset = static_cast<size_t>(physical_char) * 8U;
         if (offset + 8U > charset.size()) {
             continue;
         }
         cycled_glyphs.insert(
-            char_index,
+            physical_char,
             vchar64::EvaluateCycledCharGlyph(charset.data() + offset, cycle, _animFrameTick));
     }
     if (cycled_glyphs.isEmpty()) {
         return;
     }
 
-    QImage glyph_image(8, 8, QImage::Format_ARGB32_Premultiplied);
+    std::unordered_map<CycledGlyphCacheKey, QImage, CycledGlyphCacheKeyHash> rendered_glyphs;
     for (int row = start_row; row < end_row; ++row) {
         for (int col = start_col; col < end_col; ++col) {
             const QPoint cell(col, row);
             const int raw_tile = state.getTileIndexFromMap(cell);
+            if (raw_tile < 0) {
+                continue;
+            }
             const int tile_index = static_cast<int>(vchar64::ResolveAnimatedTile(
                 animations,
-                static_cast<uint16_t>(std::max(0, raw_tile)),
+                static_cast<uint16_t>(raw_tile),
                 _animFrameTick));
+
+            const int tile_key = use_per_tile ? tile_index : -1;
+            const int cell_fg = use_per_char ? state.getColorFromMap(cell) : -1;
+            const int cell_screen_color = (use_per_char && is_bitmap)
+                ? state.getScreenColorFromMap(cell)
+                : -1;
 
             for (int sy = 0; sy < tile_height; ++sy) {
                 for (int sx = 0; sx < tile_width; ++sx) {
                     const int char_index = state.getTileCharIndex(tile_index, sx, sy);
-                    const auto cycled_it = cycled_glyphs.constFind(char_index);
+                    if (char_index < 0 || char_index >= active_chars) {
+                        continue;
+                    }
+                    const int physical_char = state.effectiveCharIndex(char_index);
+                    const auto cycled_it = cycled_glyphs.constFind(physical_char);
                     if (cycled_it == cycled_glyphs.constEnd()) {
                         continue;
                     }
-                    const int foreground_color_index = use_per_char
-                        ? state.getColorFromMap(cell)
-                        : state.getColorForPen(State::PEN_FOREGROUND, tile_index);
-                    const bool cell_is_multicolor = is_multicolor_mode
-                        && ((static_cast<unsigned int>(foreground_color_index) & 0x08U) != 0U);
-                    const QColor foreground_color = Palette::getColor(
-                        cell_is_multicolor ? (foreground_color_index & 0x07) : (foreground_color_index & 0x0F));
-                    const std::array<uint8_t, 8>& bytes = cycled_it.value();
 
-                    for (int pixel_y = 0; pixel_y < 8; ++pixel_y) {
-                        const uint8_t row_byte = bytes[static_cast<size_t>(pixel_y)];
-                        if (cell_is_multicolor) {
-                            for (int pair = 0; pair < 4; ++pair) {
-                                const uint8_t bits = static_cast<uint8_t>((row_byte >> (6 - pair * 2)) & 0x03U);
-                                QColor pixel_color = background_color;
-                                if (bits == 1U) {
-                                    pixel_color = multicolor1_color;
-                                } else if (bits == 2U) {
-                                    pixel_color = multicolor2_color;
-                                } else if (bits == 3U) {
-                                    pixel_color = foreground_color;
-                                }
-                                glyph_image.setPixelColor(pair * 2, pixel_y, pixel_color);
-                                glyph_image.setPixelColor(pair * 2 + 1, pixel_y, pixel_color);
-                            }
-                        } else {
-                            for (int pixel_x = 0; pixel_x < 8; ++pixel_x) {
-                                const bool is_pixel_set = ((row_byte >> (7 - pixel_x)) & 0x01U) != 0U;
-                                glyph_image.setPixelColor(pixel_x, pixel_y, is_pixel_set ? foreground_color : background_color);
-                            }
-                        }
+                    const CycledGlyphCacheKey cache_key {
+                        char_index,
+                        tile_key,
+                        cell_fg,
+                        cell_screen_color,
+                    };
+                    auto rendered_it = rendered_glyphs.find(cache_key);
+                    if (rendered_it == rendered_glyphs.end()) {
+                        QImage glyph_image(8, 8, QImage::Format_ARGB32_Premultiplied);
+                        DocumentImageRenderer::drawCharGlyphToImage(
+                            state,
+                            glyph_image,
+                            0,
+                            0,
+                            cycled_it.value().data(),
+                            char_index,
+                            tile_key,
+                            -1,
+                            use_per_char ? cell : QPoint(-1, -1));
+                        rendered_it = rendered_glyphs.emplace(cache_key, std::move(glyph_image)).first;
                     }
 
                     const QRectF dest_rect(
@@ -2686,7 +2795,7 @@ void MapWidget::paintCycledCharsetOverlay(
                         static_cast<qreal>(row * tile_pixel_height + sy * 8 + kOffset),
                         8.0,
                         8.0);
-                    painter.drawImage(dest_rect, glyph_image);
+                    painter.drawImage(dest_rect, rendered_it->second);
                 }
             }
         }

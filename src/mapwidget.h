@@ -247,6 +247,10 @@ private:
     // map cells.
     void paintHighlightedCells(
         QPainter& painter,
+        int startCol,
+        int endCol,
+        int startRow,
+        int endRow,
         int tilePixelWidth,
         int tilePixelHeight);
     // Draws Flexi-Grid room boundaries and optional R0, R1, ... room index

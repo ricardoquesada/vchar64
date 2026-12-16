@@ -81,11 +81,6 @@ void UpdateDialog::setUpdateURL(const QUrl& url)
     ui->pushButtonDownload->setEnabled(true);
 }
 
-void UpdateDialog::setUpdateURL(const QString& url)
-{
-    setUpdateURL(QUrl(url.trimmed(), QUrl::StrictMode));
-}
-
 void UpdateDialog::on_pushButtonDownload_clicked()
 {
     // Defense-in-depth scheme check immediately before handing `_url` to the OS shell;

@@ -488,6 +488,7 @@ void TestClipboardAndNetwork::initTestCase()
 
 void TestClipboardAndNetwork::cleanupTestCase()
 {
+    AutoUpdater::deleteInstance();
     ServerPreview::deleteInstance();
 
     // Enforce zero QSettings side effects across all vchar64_net operations.
@@ -1769,6 +1770,14 @@ void TestClipboardAndNetwork::testAutoUpdaterOfflineHttpsSchemeEnforcement()
         QCOMPARE(available_spy.count(), 0);
         QCOMPARE(up_to_date_spy.count(), 0);
     }
+
+    // Verify heap-allocated singleton lifecycle and explicit teardown.
+    AutoUpdater& singleton = AutoUpdater::getInstance();
+    QCOMPARE(&AutoUpdater::getInstance(), &singleton);
+    AutoUpdater::deleteInstance();
+    AutoUpdater& recreated = AutoUpdater::getInstance();
+    QCOMPARE(&AutoUpdater::getInstance(), &recreated);
+    AutoUpdater::deleteInstance();
 }
 
 void TestClipboardAndNetwork::testAutoUpdaterOffline64KiBStreamingCap()

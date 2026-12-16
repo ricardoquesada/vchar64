@@ -652,7 +652,7 @@ void TilesetWidget::paintEvent(QPaintEvent* event)
         }
     }
 
-    if (_displayMaterialVision) {
+    if (_displayMaterialVision && first_tile < last_tile) {
         const vchar64::MaterialPalette& material_palette = state->materialPalette();
         const bool draw_labels = (_zoomLevel * 8.0) >= 14.0;
         painter.save();
@@ -661,9 +661,9 @@ void TilesetWidget::paintEvent(QPaintEvent* event)
         label_font.setPixelSize(6);
         label_font.setBold(true);
         painter.setFont(label_font);
-        for (int tile_index = 0; tile_index < _maxTiles; ++tile_index) {
-            const int col = tile_index % std::max(1, _tileColumns);
-            const int row = tile_index / std::max(1, _tileColumns);
+        for (int tile_index = first_tile; tile_index < last_tile; ++tile_index) {
+            const int col = tile_index % tile_columns;
+            const int row = tile_index / tile_columns;
             const int base_x = col * tile_width * 8 + kOffset;
             const int base_y = row * tile_height * 8 + kOffset;
             for (int sub_y = 0; sub_y < tile_height; ++sub_y) {

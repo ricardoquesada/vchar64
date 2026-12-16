@@ -26,6 +26,7 @@ limitations under the License.
 
 #include <QByteArray>
 #include <QByteArrayView>
+#include <QCoreApplication>
 #include <QIODevice>
 #include <QLatin1Char>
 #include <QLatin1String>
@@ -47,15 +48,29 @@ constexpr QLatin1String kChangesPrefix("changes:");
 
 } // namespace
 
+AutoUpdater* AutoUpdater::_instance = nullptr;
+
 AutoUpdater& AutoUpdater::getInstance()
 {
-    static AutoUpdater instance;
-    return instance;
+    if (_instance == nullptr) {
+        _instance = new AutoUpdater();
+        static bool post_routine_registered = false;
+        if (!post_routine_registered) {
+            qAddPostRoutine(&AutoUpdater::deleteInstance);
+            post_routine_registered = true;
+        }
+    }
+    return *_instance;
+}
+
+void AutoUpdater::deleteInstance()
+{
+    delete _instance;
+    _instance = nullptr;
 }
 
 AutoUpdater::AutoUpdater(QObject* parent)
     : QObject(parent)
-    , _url(QUrl(QString::fromLatin1(kDefaultManifestUrl), QUrl::StrictMode))
     , _currentVersion(QStringLiteral(VCHAR64_VERSION))
 {
     qRegisterMetaType<UpdateInfo>();
@@ -73,11 +88,9 @@ AutoUpdater::~AutoUpdater()
         _reply->deleteLater();
         _reply = nullptr;
     }
-}
-
-void AutoUpdater::setManifestUrl(const QUrl& url)
-{
-    _url = url;
+    if (_instance == this) {
+        _instance = nullptr;
+    }
 }
 
 void AutoUpdater::setCurrentVersion(const QString& version)
@@ -85,14 +98,9 @@ void AutoUpdater::setCurrentVersion(const QString& version)
     _currentVersion = version.trimmed();
 }
 
-void AutoUpdater::setTransferTimeoutMs(int timeout_ms) noexcept
-{
-    _transferTimeoutMs = std::max(1, timeout_ms);
-}
-
 void AutoUpdater::checkUpdate()
 {
-    checkUpdate(_url);
+    checkUpdate(QUrl(QString::fromLatin1(kDefaultManifestUrl), QUrl::StrictMode));
 }
 
 void AutoUpdater::checkUpdate(const QUrl& requested_url)
@@ -110,21 +118,9 @@ void AutoUpdater::checkUpdate(const QUrl& requested_url)
     startRequest(requested_url);
 }
 
-void AutoUpdater::cancelDownload()
-{
-    _timeoutTimer.stop();
-    _httpRequestAborted = true;
-    _inProgress = false;
-    _rawResponse.clear();
-    if (_reply != nullptr) {
-        _reply->abort();
-    }
-}
-
 void AutoUpdater::beginStreamingCheck() noexcept
 {
     _rawResponse.clear();
-    _httpRequestAborted = false;
     _oversizeAborted = false;
     _timedOut = false;
     _inProgress = true;
@@ -322,11 +318,10 @@ void AutoUpdater::httpFinished()
         return;
     }
 
-    const bool was_cancelled = _httpRequestAborted;
     const bool was_oversize = _oversizeAborted;
     const bool was_timed_out = _timedOut;
 
-    if (was_cancelled || was_oversize) {
+    if (was_oversize) {
         _inProgress = false;
         _rawResponse.clear();
         finished_reply->deleteLater();
@@ -335,7 +330,7 @@ void AutoUpdater::httpFinished()
 
     if (was_timed_out || finished_reply->error() != QNetworkReply::NoError) {
         const QString error_message = was_timed_out
-            ? tr("Update check timed out after %1 ms.").arg(_transferTimeoutMs)
+            ? tr("Update check timed out after %1 ms.").arg(kDefaultTransferTimeoutMs)
             : finished_reply->errorString();
         _rawResponse.clear();
         finished_reply->deleteLater();
@@ -350,7 +345,9 @@ void AutoUpdater::httpFinished()
         return;
     }
 
-    const QByteArray trailing_bytes = finished_reply->readAll();
+    const qint64 remaining = (static_cast<qint64>(kMaxResponseBytes) + 1)
+        - static_cast<qint64>(_rawResponse.size());
+    const QByteArray trailing_bytes = finished_reply->read(std::max<qint64>(1, remaining));
     finished_reply->deleteLater();
 
     if (!ingestResponseChunk(trailing_bytes)) {
@@ -366,12 +363,14 @@ void AutoUpdater::httpFinished()
 
 void AutoUpdater::httpReadyRead()
 {
-    if (_reply == nullptr || _httpRequestAborted || _oversizeAborted) {
+    if (_reply == nullptr || _oversizeAborted) {
         return;
     }
 
-    _timeoutTimer.start(_transferTimeoutMs);
-    const QByteArray chunk = _reply->readAll();
+    _timeoutTimer.start(kDefaultTransferTimeoutMs);
+    const qint64 remaining = (static_cast<qint64>(kMaxResponseBytes) + 1)
+        - static_cast<qint64>(_rawResponse.size());
+    const QByteArray chunk = _reply->read(std::max<qint64>(1, remaining));
     static_cast<void>(ingestResponseChunk(chunk));
 }
 
@@ -384,7 +383,7 @@ void AutoUpdater::onTransferTimeout()
     if (_reply != nullptr) {
         _reply->abort();
     } else {
-        failCheck(tr("Update check timed out after %1 ms.").arg(_transferTimeoutMs));
+        failCheck(tr("Update check timed out after %1 ms.").arg(kDefaultTransferTimeoutMs));
     }
 }
 
@@ -397,13 +396,14 @@ void AutoUpdater::startRequest(const QUrl& requested_url)
         QNetworkRequest::RedirectPolicyAttribute,
         QNetworkRequest::NoLessSafeRedirectPolicy);
     request.setMaximumRedirectsAllowed(kMaxRedirects);
-    request.setTransferTimeout(_transferTimeoutMs);
+    request.setTransferTimeout(kDefaultTransferTimeoutMs);
 
     _reply = _qnam.get(request);
+    _reply->setReadBufferSize(static_cast<qint64>(kMaxResponseBytes) + 1);
     connect(_reply, &QIODevice::readyRead, this, &AutoUpdater::httpReadyRead);
     connect(_reply, &QNetworkReply::finished, this, &AutoUpdater::httpFinished);
 
-    _timeoutTimer.start(_transferTimeoutMs);
+    _timeoutTimer.start(kDefaultTransferTimeoutMs);
 }
 
 void AutoUpdater::failCheck(const QString& reason)

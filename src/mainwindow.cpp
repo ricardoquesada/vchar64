@@ -84,6 +84,7 @@ limitations under the License.
 #include <QPoint>
 #include <QPointer>
 #include <QProcess>
+#include <QPushButton>
 #include <QRadioButton>
 #include <QRect>
 #include <QResizeEvent>
@@ -96,6 +97,7 @@ limitations under the License.
 #include <QString>
 #include <QStringList>
 #include <QTabBar>
+#include <QTextCursor>
 #include <QTimer>
 #include <QToolBar>
 #include <QToolButton>
@@ -252,6 +254,167 @@ void SetActionTips(QAction* action, const QString& tip)
     }
     return nullptr;
 }
+
+// Non-modal live output dialog that owns an asynchronous `QProcess` for
+// `MainWindow::runExternalCommand()`. Keeps the GUI responsive for long-running
+// builds or emulators (such as VICE) and cleanly terminates/kills the child
+// process only when requested or when closed while still running.
+class ExternalCommandOutputDialog final : public QDialog {
+public:
+    ExternalCommandOutputDialog(
+        const QString& command_label,
+        const QString& expanded_command,
+        const QString& working_directory,
+        MainWindow* main_window)
+        : QDialog(main_window)
+        , _mainWindow(main_window)
+        , _commandLabel(command_label)
+    {
+        setAttribute(Qt::WA_DeleteOnClose, true);
+        setWindowTitle(MainWindow::tr("%1 (Running...)").arg(_commandLabel));
+        resize(640, 360);
+
+        auto* const output_layout = new QVBoxLayout(this);
+        auto* const command_display = new QLabel(QStringLiteral("$ ") + expanded_command, this);
+        command_display->setWordWrap(true);
+        command_display->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        output_layout->addWidget(command_display);
+
+        _statusLabel = new QLabel(MainWindow::tr("Running..."), this);
+        output_layout->addWidget(_statusLabel);
+
+        _outputView = new QPlainTextEdit(this);
+        _outputView->setReadOnly(true);
+        output_layout->addWidget(_outputView, 1);
+
+        auto* const buttons = new QDialogButtonBox(this);
+        _terminateButton = buttons->addButton(MainWindow::tr("Terminate"), QDialogButtonBox::ActionRole);
+        _closeButton = buttons->addButton(QDialogButtonBox::Close);
+        output_layout->addWidget(buttons);
+
+        _process = new QProcess(this);
+        _process->setProcessChannelMode(QProcess::MergedChannels);
+        if (!working_directory.trimmed().isEmpty()) {
+            _process->setWorkingDirectory(working_directory);
+        }
+
+        connect(_process, &QProcess::readyReadStandardOutput, this, [this]() {
+            appendOutput(QString::fromLocal8Bit(_process->readAllStandardOutput()));
+        });
+        connect(_process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+            if (error != QProcess::FailedToStart) {
+                return;
+            }
+            _terminateButton->setEnabled(false);
+            const QString failure_summary = MainWindow::tr("%1 failed to start").arg(_commandLabel);
+            setWindowTitle(failure_summary);
+            _statusLabel->setText(failure_summary);
+            appendOutput(MainWindow::tr("Failed to start command: %1\n").arg(_process->errorString()));
+            if (_mainWindow != nullptr) {
+                _mainWindow->showMessageOnStatusBar(failure_summary);
+            }
+        });
+        connect(_process, &QProcess::finished, this, [this](int exit_code, QProcess::ExitStatus exit_status) {
+            appendOutput(QString::fromLocal8Bit(_process->readAllStandardOutput()));
+            _terminateButton->setEnabled(false);
+
+            QString summary;
+            if (_terminatedByUser) {
+                summary = MainWindow::tr("%1 terminated").arg(_commandLabel);
+            } else if (exit_status == QProcess::CrashExit) {
+                summary = MainWindow::tr("%1 crashed (exit code %2)").arg(_commandLabel).arg(exit_code);
+            } else {
+                summary = MainWindow::tr("%1 finished (exit code %2)").arg(_commandLabel).arg(exit_code);
+            }
+
+            setWindowTitle(summary);
+            _statusLabel->setText(summary);
+            if (!_hasReceivedOutput) {
+                _outputView->setPlainText(MainWindow::tr("(no output)"));
+            }
+            if (_mainWindow != nullptr) {
+                _mainWindow->showMessageOnStatusBar(summary);
+            }
+        });
+
+        connect(_terminateButton, &QPushButton::clicked, this, [this]() {
+            if (_process == nullptr || _process->state() == QProcess::NotRunning) {
+                return;
+            }
+            _terminatedByUser = true;
+            _terminateButton->setEnabled(false);
+            _statusLabel->setText(MainWindow::tr("Terminating..."));
+            _process->terminate();
+            QTimer::singleShot(2000, _process, [process = _process]() {
+                if (process->state() != QProcess::NotRunning) {
+                    process->kill();
+                }
+            });
+        });
+        connect(_closeButton, &QPushButton::clicked, this, &QWidget::close);
+
+#ifdef Q_OS_WIN
+        _process->start(QStringLiteral("cmd.exe"), { QStringLiteral("/C"), expanded_command });
+#else
+        _process->start(QStringLiteral("/bin/sh"), { QStringLiteral("-c"), expanded_command });
+#endif
+    }
+
+    ~ExternalCommandOutputDialog() override
+    {
+        stopRunningProcess();
+    }
+
+    void reject() override
+    {
+        close();
+    }
+
+protected:
+    void closeEvent(QCloseEvent* event) override
+    {
+        stopRunningProcess();
+        QDialog::closeEvent(event);
+    }
+
+private:
+    void appendOutput(const QString& chunk)
+    {
+        if (chunk.isEmpty()) {
+            return;
+        }
+        _hasReceivedOutput = true;
+        _outputView->moveCursor(QTextCursor::End);
+        _outputView->insertPlainText(chunk);
+        _outputView->ensureCursorVisible();
+    }
+
+    void stopRunningProcess()
+    {
+        if (_process == nullptr || _process->state() == QProcess::NotRunning) {
+            return;
+        }
+        _terminatedByUser = true;
+        // Disconnect before synchronous shutdown so waitForFinished() cannot
+        // invoke lambdas on a closing dialog or tearing-down MainWindow.
+        _process->disconnect(this);
+        _process->terminate();
+        if (!_process->waitForFinished(1000)) {
+            _process->kill();
+            _process->waitForFinished(1000);
+        }
+    }
+
+    QPointer<MainWindow> _mainWindow;
+    QString _commandLabel;
+    QProcess* _process = nullptr;
+    QLabel* _statusLabel = nullptr;
+    QPlainTextEdit* _outputView = nullptr;
+    QPushButton* _terminateButton = nullptr;
+    QPushButton* _closeButton = nullptr;
+    bool _terminatedByUser = false;
+    bool _hasReceivedOutput = false;
+};
 
 } // namespace
 
@@ -467,6 +630,80 @@ void MainWindow::openDefaultDocument()
     if (!opened_any) {
         createUntitledProject(QStringLiteral(":/res/c64-chargen-uppercase.bin"));
     }
+}
+
+bool MainWindow::openExternalPaths(const QStringList& paths)
+{
+    if (paths.isEmpty()) {
+        return false;
+    }
+
+    QList<QUrl> urls;
+    urls.reserve(paths.size());
+    QStringList rejected_names;
+    for (const QString& raw_path : paths) {
+        const QFileInfo file_info(raw_path);
+        if (!file_info.isFile()) {
+            qWarning() << "Skipping missing or unreadable file:" << raw_path;
+            const QString display_name = file_info.fileName().isEmpty() ? raw_path : file_info.fileName();
+            if (!rejected_names.contains(display_name)) {
+                rejected_names.append(display_name);
+            }
+            continue;
+        }
+        urls.append(QUrl::fromLocalFile(file_info.absoluteFilePath()));
+    }
+
+    const QList<FileUtils::DroppedFile> classified = FileUtils::classifyDroppedFiles(urls);
+    for (const QUrl& url : urls) {
+        const QString absolute_path = QFileInfo(url.toLocalFile()).absoluteFilePath();
+        const bool is_supported = std::any_of(
+            classified.cbegin(),
+            classified.cend(),
+            [&absolute_path](const FileUtils::DroppedFile& dropped_file) {
+                return dropped_file.path == absolute_path;
+            });
+        if (!is_supported) {
+            const QString file_name = QFileInfo(absolute_path).fileName();
+            qWarning() << "Unsupported file format:" << absolute_path;
+            if (!rejected_names.contains(file_name)) {
+                rejected_names.append(file_name);
+            }
+        }
+    }
+
+    const size_t sessions_before = _sessions.size();
+    const State* const active_before = getState();
+    bool activated_existing = false;
+    if (!classified.isEmpty()) {
+        for (const FileUtils::DroppedFile& dropped_file : classified) {
+            if (dropped_file.action != FileUtils::DropAction::Open) {
+                continue;
+            }
+            const QString canonical = QFileInfo(dropped_file.path).canonicalFilePath();
+            if (canonical.isEmpty()) {
+                continue;
+            }
+            for (const DocumentSession& session : _sessions) {
+                if (!session.filePath.isEmpty()
+                    && QFileInfo(session.filePath).canonicalFilePath() == canonical) {
+                    activated_existing = true;
+                    break;
+                }
+            }
+        }
+        processDroppedFiles(classified);
+    }
+
+    if (!rejected_names.isEmpty()) {
+        statusBar()->showMessage(
+            tr("Unsupported or unreadable file(s): %1").arg(rejected_names.join(QStringLiteral(", "))),
+            5000);
+    }
+
+    return (_sessions.size() > sessions_before)
+        || (getState() != active_before && getState() != nullptr)
+        || activated_existing;
 }
 
 void MainWindow::readSettings()
@@ -2724,9 +2961,12 @@ void MainWindow::runExternalCommand()
         }
     }
 
-    const QString project_file = (state != nullptr)
+    QString project_file = (state != nullptr)
         ? (!state->getSavedFilename().isEmpty() ? state->getSavedFilename() : state->getLoadedFilename())
         : QString();
+    if (!FileUtils::isDirectlyOpenablePath(project_file)) {
+        project_file.clear();
+    }
     const QString export_file = (state != nullptr) ? state->getExportedFilename() : QString();
 #ifdef Q_OS_WIN
     const QString cli_name = QStringLiteral("vchar64-cli.exe");
@@ -2736,65 +2976,33 @@ void MainWindow::runExternalCommand()
     const QString cli_binary_path = QDir(QCoreApplication::applicationDirPath()).filePath(cli_name);
 
     const QString expanded_command = ExternalCommandsDialog::expandMacros(
-        preferences.getExternalCommandLine(), project_file, export_file, cli_binary_path);
+        preferences.getExternalCommandLine(),
+        project_file,
+        export_file,
+        cli_binary_path,
+        true);
     QString working_directory = ExternalCommandsDialog::expandMacros(
-        preferences.getExternalCommandWorkDir(), project_file, export_file, cli_binary_path);
+        preferences.getExternalCommandWorkDir(),
+        project_file,
+        export_file,
+        cli_binary_path,
+        false);
     if (working_directory.trimmed().isEmpty() && !project_file.isEmpty()) {
         working_directory = QFileInfo(project_file).absolutePath();
     }
 
-    QProcess process;
-    if (!working_directory.trimmed().isEmpty()) {
-        process.setWorkingDirectory(working_directory);
-    }
-    process.setProcessChannelMode(QProcess::MergedChannels);
-#ifdef Q_OS_WIN
-    process.start(QStringLiteral("cmd.exe"), { QStringLiteral("/C"), expanded_command });
-#else
-    process.start(QStringLiteral("/bin/sh"), { QStringLiteral("-c"), expanded_command });
-#endif
-    if (!process.waitForStarted(5000)) {
-        QMessageBox::warning(
-            this,
-            tr("External Command Error"),
-            tr("Failed to start command:\n%1\n\n%2").arg(expanded_command, process.errorString()));
-        return;
-    }
+    const QString command_name = preferences.getExternalCommandName().trimmed();
+    const QString command_label = command_name.isEmpty() ? tr("External Command") : command_name;
+    showMessageOnStatusBar(tr("Running %1...").arg(command_label));
 
-    constexpr int kTimeoutMs = 60000;
-    const bool finished = process.waitForFinished(kTimeoutMs);
-    const QString output = QString::fromLocal8Bit(process.readAllStandardOutput());
-    const int exit_code = finished ? process.exitCode() : -1;
-
-    if (!finished) {
-        process.kill();
-        QMessageBox::warning(
-            this,
-            tr("External Command Timed Out"),
-            tr("Command exceeded 60 seconds and was terminated:\n%1").arg(expanded_command));
-        return;
-    }
-
-    const QString summary = tr("%1 finished (exit code %2)").arg(preferences.getExternalCommandName()).arg(exit_code);
-    showMessageOnStatusBar(summary);
-
-    if (exit_code != 0 || !output.trimmed().isEmpty()) {
-        QDialog output_dialog(this);
-        output_dialog.setWindowTitle(summary);
-        output_dialog.resize(640, 360);
-        auto* const output_layout = new QVBoxLayout(&output_dialog);
-        auto* const command_label = new QLabel(QStringLiteral("$ ") + expanded_command, &output_dialog);
-        command_label->setWordWrap(true);
-        output_layout->addWidget(command_label);
-        auto* const text_view = new QPlainTextEdit(&output_dialog);
-        text_view->setReadOnly(true);
-        text_view->setPlainText(output.isEmpty() ? tr("(no output)") : output);
-        output_layout->addWidget(text_view, 1);
-        auto* const buttons = new QDialogButtonBox(QDialogButtonBox::Close, &output_dialog);
-        connect(buttons, &QDialogButtonBox::rejected, &output_dialog, &QDialog::reject);
-        output_layout->addWidget(buttons);
-        output_dialog.exec();
-    }
+    auto* const output_dialog = new ExternalCommandOutputDialog(
+        command_label,
+        expanded_command,
+        working_directory,
+        this);
+    output_dialog->show();
+    output_dialog->raise();
+    output_dialog->activateWindow();
 }
 
 void MainWindow::findCurrentTileInMap()

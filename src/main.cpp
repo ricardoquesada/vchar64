@@ -23,8 +23,6 @@ limitations under the License.
 
 #include <QApplication>
 #include <QCoreApplication>
-#include <QDebug>
-#include <QFile>
 #include <QIcon>
 #include <QLatin1String>
 #include <QLibraryInfo>
@@ -35,6 +33,7 @@ limitations under the License.
 #include <QTranslator>
 #include <Qt>
 
+#include "autoupdater.h"
 #include "mainwindow.h"
 #include "preferences.h"
 #include "serverpreview.h"
@@ -92,7 +91,7 @@ int main(int argc, char* argv[])
         &VChar64Application::fileOpenRequest,
         main_window,
         [main_window, &opened_external_file](const QString& file_path) {
-            if (main_window->openFile(file_path)) {
+            if (main_window->openExternalPaths({ file_path })) {
                 opened_external_file = true;
             }
         });
@@ -103,22 +102,10 @@ int main(int argc, char* argv[])
         main_window->show();
     }
 
-    const QStringList pending_open_files = app.takePendingOpenFiles();
-    for (const QString& pending_path : pending_open_files) {
-        if (main_window->openFile(pending_path)) {
-            opened_external_file = true;
-        }
-    }
-
-    const QStringList cli_arguments = QCoreApplication::arguments().mid(1);
-    for (const QString& file_path : cli_arguments) {
-        if (QFile::exists(file_path)) {
-            if (main_window->openFile(file_path)) {
-                opened_external_file = true;
-            }
-        } else {
-            qDebug() << "Invalid VChar project file: " << file_path;
-        }
+    QStringList startup_files = app.takePendingOpenFiles();
+    startup_files.append(QCoreApplication::arguments().mid(1));
+    if (!startup_files.isEmpty() && main_window->openExternalPaths(startup_files)) {
+        opened_external_file = true;
     }
 
     if (!opened_external_file) {
@@ -129,6 +116,7 @@ int main(int argc, char* argv[])
 
     // Tear down process-wide QObject singletons before ~VChar64Application().
     MainWindow::deleteInstance();
+    AutoUpdater::deleteInstance();
     ServerPreview::deleteInstance();
     Preferences::deleteInstance();
 

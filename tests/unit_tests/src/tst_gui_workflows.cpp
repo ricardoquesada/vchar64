@@ -49,7 +49,10 @@ limitations under the License.
 #include <QInputDialog>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QKeyEvent>
 #include <QLabel>
+#include <QLatin1Char>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QMetaObject>
 #include <QMouseEvent>
@@ -58,17 +61,20 @@ limitations under the License.
 #include <QPixmap>
 #include <QPoint>
 #include <QPointF>
+#include <QPointer>
 #include <QProxyStyle>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QRect>
 #include <QRgb>
 #include <QScopeGuard>
+#include <QScrollArea>
 #include <QSignalSpy>
 #include <QSize>
 #include <QSlider>
 #include <QSpinBox>
 #include <QStandardPaths>
+#include <QStatusBar>
 #include <QString>
 #include <QStringList>
 #include <QStyle>
@@ -86,6 +92,7 @@ limitations under the License.
 #include <QtTest>
 
 #include "animationeditordialog.h"
+#include "bigcharwidget.h"
 #include "colorrectwidget.h"
 #include "core/animation.h"
 #include "core/entitylayer.h"
@@ -96,6 +103,8 @@ limitations under the License.
 #include "core/terrainset.h"
 #include "core/tileatlascache.h"
 #include "entityeditordialog.h"
+#include "exportdialog.h"
+#include "externalcommandsdialog.h"
 #include "fontkerningdialog.h"
 #include "hardwareprofiledialog.h"
 #include "importfontdialog.h"
@@ -393,6 +402,57 @@ private:
     int parent_clicks_ = 0;
 };
 
+// Application-level event filter observing QEvent::Timer deliveries to repeating
+// QTimer instances matching `target_interval_ms_` so tests can assert private
+// animation timer lifecycle without exposing widget internals.
+class TimerCaptureFilter final : public QObject {
+public:
+    explicit TimerCaptureFilter(int target_interval_ms)
+        : target_interval_ms_(target_interval_ms)
+    {
+    }
+
+    [[nodiscard]] QTimer* captured_timer() const noexcept { return captured_timer_.data(); }
+    [[nodiscard]] int fire_count() const noexcept { return fire_count_; }
+    void reset_fire_count() noexcept { fire_count_ = 0; }
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (event != nullptr && event->type() == QEvent::Timer) {
+            if (auto* const timer = qobject_cast<QTimer*>(watched)) {
+                if (!timer->isSingleShot() && timer->interval() == target_interval_ms_) {
+                    if (captured_timer_.isNull()) {
+                        captured_timer_ = timer;
+                    }
+                    if (timer == captured_timer_.data()) {
+                        ++fire_count_;
+                    }
+                }
+            }
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    int target_interval_ms_ = 0;
+    QPointer<QTimer> captured_timer_;
+    int fire_count_ = 0;
+};
+
+// Writes `payload` bytes atomically-enough to `path` for temporary test fixtures.
+// Returns true if the entire payload was written and flushed.
+[[nodiscard]] bool WriteTestFile(const QString& path, const QByteArray& payload)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        return false;
+    }
+    const qint64 written = file.write(payload);
+    file.close();
+    return written == payload.size();
+}
+
 // Clicks `swatch`, verifies that a modal `SelectColorDialog` opens, clicks
 // swatch `pick_color_index` inside it, confirms `getSelectedColor()`, and
 // accepts. Returns true if the modal opened and matched `pick_color_index`.
@@ -565,6 +625,11 @@ private slots:
     void testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown();
     void testViceStudioPonytailAuditRegressions();
     void testBundledDemoExamplesLoadCleanly();
+    void testExternalCommandsMacroQuotingAndSafety();
+    void testExportDialogBundleAndEntitiesOverwritePreview();
+    void testViceDialogStandard1x1MergeInto2x2AndRecipeBounds();
+    void testMainWindowTabLifecycleExternalPathsAndMapSwitch();
+    void testAnimationEditorMultiSourceTilePreviewAndTerrainLazyPaint();
     void testCaptureDocumentationScreenshots();
 };
 
@@ -3345,6 +3410,720 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
         QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
         QCOMPARE(state.entityLayer().entities.size(), size_t { 3U });
+    }
+}
+
+void TestGuiWorkflows::testExternalCommandsMacroQuotingAndSafety()
+{
+    // 1. Dialog config round-trip (non-modal).
+    {
+        ExternalCommandConfig initial;
+        initial.name = QStringLiteral("Build & Run");
+        initial.commandLine = QStringLiteral("make -C %projectdir run");
+        initial.workingDirectory = QStringLiteral("%projectdir");
+        initial.saveBeforeRun = true;
+        initial.exportBeforeRun = false;
+
+        ExternalCommandsDialog dialog(initial);
+        const ExternalCommandConfig round_trip = dialog.commandConfig();
+        QCOMPARE(round_trip.name, initial.name);
+        QCOMPARE(round_trip.commandLine, initial.commandLine);
+        QCOMPARE(round_trip.workingDirectory, initial.workingDirectory);
+        QCOMPARE(round_trip.saveBeforeRun, initial.saveBeforeRun);
+        QCOMPARE(round_trip.exportBeforeRun, initial.exportBeforeRun);
+    }
+
+    const QString spaced_project = QStringLiteral("/tmp/vchar64 test/My Game.vchar64proj");
+    const QString spaced_export = QStringLiteral("/tmp/vchar64 out/my level.bin");
+    const QString spaced_cli = QStringLiteral("/opt/my tools/vchar64-cli");
+    const QString expected_project_dir = QFileInfo(spaced_project).absolutePath();
+    const QString expected_export_dir = QFileInfo(spaced_export).absolutePath();
+
+    // 2. shellQuote = false expands raw paths cleanly for working directories.
+    QCOMPARE(
+        ExternalCommandsDialog::expandMacros(
+            QStringLiteral("%projectdir"),
+            spaced_project,
+            spaced_export,
+            spaced_cli,
+            false),
+        expected_project_dir);
+    QCOMPARE(
+        ExternalCommandsDialog::expandMacros(
+            QStringLiteral("%exportdir/%projectname"),
+            spaced_project,
+            spaced_export,
+            spaced_cli,
+            false),
+        expected_export_dir + QStringLiteral("/My Game"));
+
+    // 3. Empty project_file / export_file expand to empty strings, never ".".
+    const QString empty_raw = ExternalCommandsDialog::expandMacros(
+        QStringLiteral("[%projectfile|%projectdir|%projectname|%exportfile|%exportdir]"),
+        QString(),
+        QString(),
+        spaced_cli,
+        false);
+    QCOMPARE(empty_raw, QStringLiteral("[||||]"));
+    QVERIFY(!empty_raw.contains(QLatin1Char('.')));
+
+    const QString empty_quoted = ExternalCommandsDialog::expandMacros(
+        QStringLiteral("%projectfile %projectdir %projectname %exportfile %exportdir"),
+        QString(),
+        QString(),
+        spaced_cli,
+        true);
+    QVERIFY(!empty_quoted.contains(QLatin1Char('.')));
+#ifdef Q_OS_WIN
+    QCOMPARE(empty_quoted, QStringLiteral("\"\" \"\" \"\" \"\" \"\""));
+#else
+    QCOMPARE(empty_quoted, QStringLiteral("'' '' '' '' ''"));
+#endif
+
+    // 4. Single-pass scan never double-expands a path containing %clibin or %exportfile.
+    const QString nested_macro_project = QStringLiteral("/tmp/%clibin_%exportfile/My Game.vchar64proj");
+    const QString single_pass_raw = ExternalCommandsDialog::expandMacros(
+        QStringLiteral("%projectfile"),
+        nested_macro_project,
+        spaced_export,
+        spaced_cli,
+        false);
+    QCOMPARE(single_pass_raw, nested_macro_project);
+
+    const QString single_pass_quoted = ExternalCommandsDialog::expandMacros(
+        QStringLiteral("%projectfile"),
+        nested_macro_project,
+        spaced_export,
+        spaced_cli,
+        true);
+    QVERIFY(!single_pass_quoted.contains(spaced_cli));
+    QVERIFY(!single_pass_quoted.contains(spaced_export));
+#ifndef Q_OS_WIN
+    QCOMPARE(
+        single_pass_quoted,
+        QStringLiteral("'/tmp/%clibin_%exportfile/My Game.vchar64proj'"));
+#endif
+
+    // 5. Shell quoting for spaces, command substitution $(), embedded quotes/semicolons,
+    //    and pre-quoted "%projectfile" templates.
+#ifndef Q_OS_WIN
+    QCOMPARE(
+        ExternalCommandsDialog::expandMacros(
+            QStringLiteral("%clibin info %projectfile --out %exportfile"),
+            spaced_project,
+            spaced_export,
+            spaced_cli,
+            true),
+        QStringLiteral("'/opt/my tools/vchar64-cli' info '/tmp/vchar64 test/My Game.vchar64proj' --out '/tmp/vchar64 out/my level.bin'"));
+
+    const QString cmdsub_project = QStringLiteral("/tmp/level$(id).vchar64proj");
+    QCOMPARE(
+        ExternalCommandsDialog::expandMacros(
+            QStringLiteral("build %projectfile"),
+            cmdsub_project,
+            QString(),
+            QString(),
+            true),
+        QStringLiteral("build '/tmp/level$(id).vchar64proj'"));
+
+    const QString quote_injection_project = QStringLiteral("/tmp/a'b;rm.vchar64proj");
+    QCOMPARE(
+        ExternalCommandsDialog::expandMacros(
+            QStringLiteral("build %projectfile"),
+            quote_injection_project,
+            QString(),
+            QString(),
+            true),
+        QStringLiteral("build '/tmp/a'\\''b;rm.vchar64proj'"));
+
+    // Pre-quoted "%projectfile" replaces the double quotes with single quotes so $() is never
+    // left inside double quotes where /bin/sh would evaluate command substitution.
+    const QString prequoted_full = ExternalCommandsDialog::expandMacros(
+        QStringLiteral("build \"%projectfile\""),
+        cmdsub_project,
+        QString(),
+        QString(),
+        true);
+    QCOMPARE(prequoted_full, QStringLiteral("build '/tmp/level$(id).vchar64proj'"));
+    QVERIFY(!prequoted_full.contains(QLatin1Char('"')));
+
+    const QString prequoted_suffix = ExternalCommandsDialog::expandMacros(
+        QStringLiteral("build \"%projectfile.bak\""),
+        cmdsub_project,
+        QString(),
+        QString(),
+        true);
+    QCOMPARE(prequoted_suffix, QStringLiteral("build '/tmp/level$(id).vchar64proj'\".bak\""));
+
+    const QString prequoted_prefix = ExternalCommandsDialog::expandMacros(
+        QStringLiteral("build \"out_%projectfile\""),
+        cmdsub_project,
+        QString(),
+        QString(),
+        true);
+    QCOMPARE(prequoted_prefix, QStringLiteral("build \"out_\"'/tmp/level$(id).vchar64proj'"));
+
+    const QString single_prequoted = ExternalCommandsDialog::expandMacros(
+        QStringLiteral("build '%projectfile'"),
+        quote_injection_project,
+        QString(),
+        QString(),
+        true);
+    QCOMPARE(single_prequoted, QStringLiteral("build '/tmp/a'\\''b;rm.vchar64proj'"));
+#endif
+}
+
+void TestGuiWorkflows::testExportDialogBundleAndEntitiesOverwritePreview()
+{
+    State state;
+    state.mapAdd();
+    QCOMPARE(state.getMapCount(), 2);
+
+    const std::vector<vchar64::EntityType> entity_types = vchar64::MakeDefaultEntityTypes();
+    state.setEntityTypes(entity_types);
+    vchar64::MapEntityLayer layer_map0;
+    layer_map0.entities.push_back(vchar64::MapEntity { 2U, 3U, entity_types[0].typeId, { 0U, 0U, 0U, 0U } });
+    state.setMapEntityLayer(0, layer_map0);
+    vchar64::MapEntityLayer layer_map1;
+    layer_map1.entities.push_back(vchar64::MapEntity { 5U, 6U, entity_types[1].typeId, { 1U, 0U, 0U, 0U } });
+    state.setMapEntityLayer(1, layer_map1);
+
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    ExportDialog export_dialog(&state);
+    export_dialog.show();
+    QApplication::processEvents();
+
+    QLineEdit* const folder_edit = export_dialog.findChild<QLineEdit*>(QStringLiteral("editFolder"));
+    QLineEdit* const base_name_edit = export_dialog.findChild<QLineEdit*>(QStringLiteral("editBaseName"));
+    QRadioButton* const asm_radio = export_dialog.findChild<QRadioButton*>(QStringLiteral("radioButton_asm"));
+    QRadioButton* const all_maps_radio = export_dialog.findChild<QRadioButton*>(QStringLiteral("radioButton_exportAllMaps"));
+    QRadioButton* const current_map_radio = export_dialog.findChild<QRadioButton*>(QStringLiteral("radioButton_exportCurrentMap"));
+    QWidget* const map_scope_widget = export_dialog.findChild<QWidget*>(QStringLiteral("widget_mapExportScope"));
+    QCheckBox* const charset_check = export_dialog.findChild<QCheckBox*>(QStringLiteral("checkBox_charset"));
+    QCheckBox* const map_check = export_dialog.findChild<QCheckBox*>(QStringLiteral("checkBox_map"));
+    QCheckBox* const tile_colors_check = export_dialog.findChild<QCheckBox*>(QStringLiteral("checkBox_tileColors"));
+    QCheckBox* const char_colors_check = export_dialog.findChild<QCheckBox*>(QStringLiteral("checkBox_charColors"));
+    QCheckBox* const tiles_check = export_dialog.findChild<QCheckBox*>(QStringLiteral("checkBox_tiles"));
+    QCheckBox* const char_materials_check = export_dialog.findChild<QCheckBox*>(QStringLiteral("checkBox_charMaterials"));
+    QCheckBox* const tile_tags_check = export_dialog.findChild<QCheckBox*>(QStringLiteral("checkBox_tileTags"));
+    QLabel* const summary_label = export_dialog.findChild<QLabel*>(QStringLiteral("labelSummary"));
+    QVERIFY(folder_edit && base_name_edit && asm_radio && all_maps_radio && current_map_radio
+        && map_scope_widget && charset_check && map_check && tile_colors_check && char_colors_check
+        && tiles_check && char_materials_check && tile_tags_check && summary_label);
+
+    QCheckBox* bundle_check = nullptr;
+    QCheckBox* entities_check = nullptr;
+    for (QCheckBox* const check_box : export_dialog.findChildren<QCheckBox*>()) {
+        if (check_box->text().contains(QStringLiteral("Single-File Bundle"))) {
+            bundle_check = check_box;
+        } else if (check_box->text().contains(QStringLiteral("Export Entities"))) {
+            entities_check = check_box;
+        }
+    }
+    QVERIFY(bundle_check != nullptr);
+    QVERIFY(entities_check != nullptr);
+
+    folder_edit->setText(temp_dir.path());
+    base_name_edit->setText(QStringLiteral("stage"));
+    asm_radio->setChecked(true);
+    all_maps_radio->setChecked(true);
+    charset_check->setChecked(true);
+    map_check->setChecked(true);
+    tile_colors_check->setChecked(false);
+    char_colors_check->setChecked(false);
+    tiles_check->setChecked(false);
+    char_materials_check->setChecked(false);
+    tile_tags_check->setChecked(false);
+    entities_check->setChecked(false);
+    bundle_check->setChecked(false);
+    QApplication::processEvents();
+
+    // Baseline unbundled ASM (.s): 1 charset + 2 maps = 3 files, 0 overwrites.
+    QCOMPARE(summary_label->text(), QStringLiteral("3 files will be written."));
+
+    // 1. Single-File Bundle (ASM/C): an existing split file must NOT trigger a false overwrite,
+    //    whereas an existing `<base>.s` bundle file must report 1 file and flag overwrite.
+    const QString split_charset_path = temp_dir.filePath(QStringLiteral("stage-charset.s"));
+    QVERIFY(WriteTestFile(split_charset_path, QByteArrayLiteral("; split charset\n")));
+    bundle_check->setChecked(true);
+    QApplication::processEvents();
+    QCOMPARE(summary_label->text(), QStringLiteral("1 file will be written."));
+    QCOMPARE(summary_label->toolTip(), QStringLiteral("stage.s"));
+
+    const QString bundle_asm_path = temp_dir.filePath(QStringLiteral("stage.s"));
+    QVERIFY(WriteTestFile(bundle_asm_path, QByteArrayLiteral("; existing bundle\n")));
+    bundle_check->setChecked(false);
+    bundle_check->setChecked(true);
+    QApplication::processEvents();
+    QCOMPARE(
+        summary_label->text(),
+        QStringLiteral("1 file will be written (will overwrite existing file)."));
+    QVERIFY2(
+        summary_label->toolTip().contains(QStringLiteral("stage.s (overwrite)")),
+        qPrintable(summary_label->toolTip()));
+
+    // 2. Uncheck bundle, check Export Entities, create `<base>-entities01.s`:
+    //    preview summary counts both entity files and flags the overwrite.
+    QVERIFY(QFile::remove(split_charset_path));
+    bundle_check->setChecked(false);
+    entities_check->setChecked(true);
+    QApplication::processEvents();
+    QCOMPARE(summary_label->text(), QStringLiteral("5 files will be written."));
+    QVERIFY2(
+        summary_label->toolTip().contains(QStringLiteral("stage-entities01.s")),
+        qPrintable(summary_label->toolTip()));
+    QVERIFY2(
+        summary_label->toolTip().contains(QStringLiteral("stage-entities02.s")),
+        qPrintable(summary_label->toolTip()));
+
+    const QString entities_map01_path = temp_dir.filePath(QStringLiteral("stage-entities01.s"));
+    QVERIFY(WriteTestFile(entities_map01_path, QByteArrayLiteral("; existing entities map 1\n")));
+    entities_check->setChecked(false);
+    entities_check->setChecked(true);
+    QApplication::processEvents();
+    QCOMPARE(
+        summary_label->text(),
+        QStringLiteral("5 files will be written (1 existing will be overwritten)."));
+    QVERIFY2(
+        summary_label->toolTip().contains(QStringLiteral("stage-entities01.s (overwrite)")),
+        qPrintable(summary_label->toolTip()));
+    QVERIFY2(
+        !summary_label->toolTip().contains(QStringLiteral("stage-entities02.s (overwrite)")),
+        qPrintable(summary_label->toolTip()));
+
+    // 3. With only Export Entities checked, Map scope controls remain enabled and reflect All vs Current map.
+    charset_check->setChecked(false);
+    map_check->setChecked(false);
+    QApplication::processEvents();
+    QVERIFY(map_scope_widget->isEnabled());
+    QCOMPARE(
+        summary_label->text(),
+        QStringLiteral("2 files will be written (1 existing will be overwritten)."));
+
+    current_map_radio->setChecked(true);
+    QApplication::processEvents();
+    QCOMPARE(summary_label->text(), QStringLiteral("1 file will be written."));
+    QCOMPARE(summary_label->toolTip(), QStringLiteral("stage-entities.s"));
+}
+
+void TestGuiWorkflows::testViceDialogStandard1x1MergeInto2x2AndRecipeBounds()
+{
+    ScopedVicePreferencesGuard prefs_guard;
+    Preferences::getInstance().setLastViceSnapshotPath(QString());
+
+    const QString boulder_dash_path = QStringLiteral(SOURCE_DIR "/tests/boulder_dash.vsf");
+    QVERIFY2(QFileInfo::exists(boulder_dash_path), qPrintable(boulder_dash_path));
+
+    // Target project has 2x2 tiles while the loaded VICE snapshot defaults to Standard 1x1.
+    State target_state;
+    target_state.setTileProperties(State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_FORMULA, 0 });
+    target_state.clearUndoStack();
+    QCOMPARE(target_state.getTileProperties().size, QSize(2, 2));
+
+    ImportVICEDialog vice_dialog(
+        nullptr,
+        &target_state,
+        QStringLiteral("target_2x2.vchar64proj"),
+        boulder_dash_path);
+    vice_dialog.resize(1280, 860);
+    vice_dialog.show();
+    QApplication::processEvents();
+
+    ViceDiscoverySidebar* const sidebar = vice_dialog.findChild<ViceDiscoverySidebar*>(QStringLiteral("viceDiscoverySidebar"));
+    QRadioButton* const target_current_radio = vice_dialog.findChild<QRadioButton*>(QStringLiteral("targetCurrentProjectRadio"));
+    QCheckBox* const footer_tileset_check = vice_dialog.findChild<QCheckBox*>(QStringLiteral("footerTilesetCheck"));
+    QCheckBox* const footer_map_check = vice_dialog.findChild<QCheckBox*>(QStringLiteral("footerMapCheck"));
+    QLabel* const incompatibility_label = vice_dialog.findChild<QLabel*>(QStringLiteral("incompatibilityLabel"));
+    QPushButton* const import_button = vice_dialog.findChild<QPushButton*>(QStringLiteral("importButton"));
+    QSpinBox* const charset_addr_spin = vice_dialog.findChild<QSpinBox*>(QStringLiteral("charsetAddrSpin"));
+    QVERIFY(sidebar && target_current_radio && footer_tileset_check && footer_map_check
+        && incompatibility_label && import_button && charset_addr_spin);
+
+    QTRY_VERIFY_WITH_TIMEOUT(!sidebar->isScanning(), 5000);
+    QVERIFY(vice_dialog.previewState() != nullptr);
+    QVERIFY(!vice_dialog.previewState()->isBitmapMode());
+    QCOMPARE(vice_dialog.previewState()->getTileProperties().size, QSize(1, 1));
+
+    // 1. Finding #13 regression: switching to Current Project on a 2x2 target with a Standard 1x1
+    //    VICE source must enable _footerTilesetCheck ("Tileset (1x1)"), and checking it must unlock _footerMapCheck.
+    target_current_radio->setChecked(true);
+    QApplication::processEvents();
+    QCOMPARE(vice_dialog.selectedTarget(), ViceImportTarget::kCurrentProject);
+    QVERIFY(footer_tileset_check->isEnabled());
+    QCOMPARE(footer_tileset_check->text(), QStringLiteral("Tileset (1x1)"));
+    QVERIFY(!footer_tileset_check->isChecked());
+    QVERIFY(!footer_map_check->isEnabled());
+
+    footer_tileset_check->setChecked(true);
+    QApplication::processEvents();
+    QVERIFY(footer_map_check->isEnabled());
+    footer_map_check->setChecked(true);
+    QApplication::processEvents();
+    QVERIFY(!incompatibility_label->isVisible());
+    QVERIFY(import_button->isEnabled());
+
+    // 2. exportRecipeToFile() atomic QSaveFile round-trip + importRecipeFromFile() 1 MiB size guard.
+    QTemporaryDir recipe_dir;
+    QVERIFY(recipe_dir.isValid());
+    const QString recipe_path = recipe_dir.filePath(QStringLiteral("roundtrip.vchar64vice.json"));
+
+    charset_addr_spin->setValue(0x2800);
+    QApplication::processEvents();
+    QCOMPARE(charset_addr_spin->value(), 0x2800);
+
+    QVERIFY(vice_dialog.exportRecipeToFile(recipe_path));
+    QVERIFY(QFileInfo::exists(recipe_path));
+    {
+        QFile exported_file(recipe_path);
+        QVERIFY(exported_file.open(QIODevice::ReadOnly));
+        const QJsonDocument parsed_doc = QJsonDocument::fromJson(exported_file.readAll());
+        QVERIFY(parsed_doc.isObject());
+        QCOMPARE(parsed_doc.object().value(QStringLiteral("schemaVersion")).toInt(), 2);
+    }
+
+    charset_addr_spin->setValue(0x3000);
+    QApplication::processEvents();
+    QCOMPARE(charset_addr_spin->value(), 0x3000);
+
+    QString import_error;
+    QVERIFY2(
+        vice_dialog.importRecipeFromFile(recipe_path, &import_error),
+        qPrintable(import_error));
+    QApplication::processEvents();
+    QCOMPARE(charset_addr_spin->value(), 0x2800);
+
+    // Valid JSON padded just over 1 MiB must be rejected cleanly by the file-size guard.
+    const QString oversized_path = recipe_dir.filePath(QStringLiteral("oversized.vchar64vice.json"));
+    QByteArray oversized_payload(1024 * 1024 + 64, ' ');
+    oversized_payload[0] = '{';
+    oversized_payload[oversized_payload.size() - 1] = '}';
+    QVERIFY(WriteTestFile(oversized_path, oversized_payload));
+
+    QString oversized_error;
+    QVERIFY(!vice_dialog.importRecipeFromFile(oversized_path, &oversized_error));
+    QVERIFY2(!oversized_error.isEmpty(), "Expected error message when rejecting > 1 MiB recipe");
+    QVERIFY2(oversized_error.contains(QStringLiteral("1 MiB")), qPrintable(oversized_error));
+    QCOMPARE(charset_addr_spin->value(), 0x2800);
+}
+
+void TestGuiWorkflows::testMainWindowTabLifecycleExternalPathsAndMapSwitch()
+{
+    const QStringList saved_recent_files = Preferences::getInstance().getRecentFiles();
+    const QStringList saved_session_files = Preferences::getInstance().getSessionFiles();
+    const auto cleanup_guard = qScopeGuard([saved_recent_files, saved_session_files]() {
+        MainWindow::deleteInstance();
+        Preferences::getInstance().setRecentFiles(saved_recent_files);
+        Preferences::getInstance().setSessionFiles(saved_session_files);
+    });
+
+    MainWindow::deleteInstance();
+    MainWindow* const main_window = MainWindow::getInstance();
+    main_window->resize(1280, 800);
+    main_window->show();
+    QApplication::processEvents();
+
+    ActiveDocumentRelay* const relay = main_window->findChild<ActiveDocumentRelay*>();
+    MapWidget* const map_widget = main_window->findChild<MapWidget*>();
+    BigCharWidget* const big_char_widget = main_window->findChild<BigCharWidget*>();
+    QVERIFY(relay != nullptr);
+    QVERIFY(map_widget != nullptr);
+    QVERIFY(big_char_widget != nullptr);
+
+    QTabBar* document_tab_bar = nullptr;
+    for (QTabBar* const tab_bar : main_window->findChildren<QTabBar*>()) {
+        if (tab_bar->tabsClosable()) {
+            document_tab_bar = tab_bar;
+            break;
+        }
+    }
+    QVERIFY(document_tab_bar != nullptr);
+
+    // 1. Open 2 documents (one adopted, one loaded via openExternalPaths) and verify tab lifecycle.
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+    const QString doc2_path = temp_dir.filePath(QStringLiteral("second_doc.vchar64proj"));
+    {
+        State second_seed;
+        second_seed.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        second_seed.setSelectedPen(State::PEN_FOREGROUND);
+        second_seed.mapAdd();
+        vchar64::AnimationSet animations;
+        animations.videoStandard = vchar64::VideoStandard::kPal50Hz;
+        animations.tileAnimations.push_back(vchar64::TileAnimation {
+            QStringLiteral("Pulse"),
+            1U,
+            { { 1U, 4U }, { 2U, 4U } },
+            false,
+        });
+        second_seed.setAnimationSetDirect(animations);
+        QVERIFY(StateExport::saveVChar64(second_seed, doc2_path).isOk());
+    }
+
+    auto doc1 = std::make_unique<State>();
+    State* const doc1_state = doc1.get();
+    main_window->adoptDocument(std::move(doc1));
+    QApplication::processEvents();
+    QCOMPARE(document_tab_bar->count(), 1);
+    QCOMPARE(relay->activeState(), doc1_state);
+
+    QVERIFY(main_window->openExternalPaths({ doc2_path }));
+    QApplication::processEvents();
+    QCOMPARE(document_tab_bar->count(), 2);
+    State* const doc2_state = relay->activeState();
+    QVERIFY(doc2_state != nullptr);
+    QVERIFY(doc2_state != doc1_state);
+    QCOMPARE(doc2_state->getMapCount(), 2);
+
+    // 2. Finding #14a regression: openExternalPaths() must reject an unsupported .txt file
+    //    without loading it as raw charset bytes or opening a new tab.
+    const QString unsupported_txt_path = temp_dir.filePath(QStringLiteral("readme_notes.txt"));
+    QVERIFY(WriteTestFile(unsupported_txt_path, QByteArray(2048, 'A')));
+    QVERIFY(!main_window->openExternalPaths({ unsupported_txt_path }));
+    QApplication::processEvents();
+    QCOMPARE(document_tab_bar->count(), 2);
+    QCOMPARE(relay->activeState(), doc2_state);
+    QVERIFY2(
+        main_window->statusBar()->currentMessage().contains(QStringLiteral("readme_notes.txt")),
+        qPrintable(main_window->statusBar()->currentMessage()));
+
+    // 3. Finding #16 regression: highlighting cells on Map 0 and switching to Map 1 must clear
+    //    MapWidget highlights so pressing Space on Map 1 never overwrites Map 1's cells with stale coords.
+    doc2_state->setMapIndex(0);
+    doc2_state->mapClear(0);
+    doc2_state->mapPaint(QPoint(1, 1), 5, false);
+    doc2_state->mapPaint(QPoint(2, 1), 5, false);
+
+    doc2_state->setMapIndex(1);
+    doc2_state->mapClear(0);
+    doc2_state->mapPaint(QPoint(0, 0), 3, false);
+    doc2_state->mapPaint(QPoint(1, 1), 7, false);
+    doc2_state->mapPaint(QPoint(2, 1), 7, false);
+
+    doc2_state->setMapIndex(0);
+    QApplication::processEvents();
+    map_widget->setMode(MapWidget::SELECT_MODE);
+    QCOMPARE(map_widget->selectSameTile(5), 2);
+    QCOMPARE(map_widget->highlightedCells().size(), size_t { 2U });
+
+    doc2_state->setMapIndex(1);
+    QApplication::processEvents();
+    QVERIFY(map_widget->highlightedCells().empty());
+
+    doc2_state->setTileIndex(9);
+    QCOMPARE(map_widget->getCursorCoord(), QPoint(0, 0));
+    QKeyEvent space_event(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "));
+    QApplication::sendEvent(map_widget, &space_event);
+    QApplication::processEvents();
+    QCOMPARE(doc2_state->getTileIndexFromMap(QPoint(1, 1)), 7);
+    QCOMPARE(doc2_state->getTileIndexFromMap(QPoint(2, 1)), 7);
+    QCOMPARE(doc2_state->getTileIndexFromMap(QPoint(0, 0)), 9);
+
+    // 4. BigCharWidget pixel paint mutates the active char cleanly via mouse click and reverts on undo.
+    doc2_state->setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+    doc2_state->setTileIndex(0);
+    doc2_state->setSelectedPen(State::PEN_FOREGROUND);
+    const State::CharsetBuffer blank_charset(static_cast<size_t>(State::CHAR_BUFFER_SIZE), 0x00U);
+    doc2_state->setCharsetBytes(blank_charset.data(), blank_charset.size());
+    big_char_widget->setEditMode(BigCharWidget::PIXEL_PAINT_MODE);
+    big_char_widget->setBrushSize(1);
+    QApplication::processEvents();
+    QVERIFY(big_char_widget->width() > 0 && big_char_widget->height() > 0);
+
+    const QPointF center_pos(
+        static_cast<qreal>(big_char_widget->width()) * 0.5,
+        static_cast<qreal>(big_char_widget->height()) * 0.5);
+    QMouseEvent press_event(
+        QEvent::MouseButtonPress,
+        center_pos,
+        big_char_widget->mapToGlobal(center_pos),
+        Qt::LeftButton,
+        Qt::LeftButton,
+        Qt::NoModifier);
+    QMouseEvent release_event(
+        QEvent::MouseButtonRelease,
+        center_pos,
+        big_char_widget->mapToGlobal(center_pos),
+        Qt::LeftButton,
+        Qt::NoButton,
+        Qt::NoModifier);
+    QApplication::sendEvent(big_char_widget, &press_event);
+    QApplication::sendEvent(big_char_widget, &release_event);
+    QApplication::processEvents();
+
+    const uint8_t* const painted_glyph = doc2_state->getCharAtIndex(0);
+    bool any_pixel_set = false;
+    for (int row = 0; row < 8; ++row) {
+        if (painted_glyph[row] != 0U) {
+            any_pixel_set = true;
+            break;
+        }
+    }
+    QVERIFY(any_pixel_set);
+
+    doc2_state->undo();
+    const uint8_t* const undone_glyph = doc2_state->getCharAtIndex(0);
+    for (int row = 0; row < 8; ++row) {
+        QCOMPARE(undone_glyph[row], uint8_t { 0U });
+    }
+
+    // 5. Finding #15a regression: closing all documents stops MapWidget's animation timer cleanly.
+    const int pal_interval_ms = vchar64::VideoStandardFrameIntervalMs(vchar64::VideoStandard::kPal50Hz);
+    TimerCaptureFilter timer_filter(pal_interval_ms);
+    qApp->installEventFilter(&timer_filter);
+    const auto remove_filter = qScopeGuard([&timer_filter]() {
+        qApp->removeEventFilter(&timer_filter);
+    });
+
+    map_widget->setAnimationPlaying(true);
+    QVERIFY(map_widget->isAnimationPlaying());
+    QTRY_VERIFY_WITH_TIMEOUT(
+        timer_filter.captured_timer() != nullptr && timer_filter.captured_timer()->isActive(),
+        1000);
+
+    // Clear dirty undo stacks so closeAllDocuments() tears down all tabs without modal save prompts.
+    doc1_state->clearUndoStack();
+    doc2_state->clearUndoStack();
+    QVERIFY(main_window->closeAllDocuments());
+    QApplication::processEvents();
+
+    QCOMPARE(document_tab_bar->count(), 0);
+    QVERIFY(relay->activeState() == nullptr);
+    QVERIFY(timer_filter.captured_timer() != nullptr);
+    QVERIFY(!timer_filter.captured_timer()->isActive());
+
+    timer_filter.reset_fire_count();
+    QTest::qWait(60);
+    QCOMPARE(timer_filter.fire_count(), 0);
+    map_widget->setAnimationPlaying(false);
+}
+
+void TestGuiWorkflows::testAnimationEditorMultiSourceTilePreviewAndTerrainLazyPaint()
+{
+    const int saved_palette = Palette::activePalette();
+    const auto restore_palette = qScopeGuard([saved_palette]() {
+        Palette::setActivePalette(saved_palette);
+    });
+    Palette::setActivePalette(Palette::PEPTO);
+
+    // 1. Finding #15b regression: two TileAnimations sharing sourceTile = 0 with distinct frame tiles
+    //    ({0, 1} vs {0, 2}) must each preview their own frame sequence when selected.
+    {
+        State state;
+        state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        state.setPenColorDirect(State::PEN_BACKGROUND, 0U);
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+
+        State::CharsetBuffer solid_charset(static_cast<size_t>(State::CHAR_BUFFER_SIZE), 0xFFU);
+        state.setCharsetBytes(solid_charset.data(), solid_charset.size());
+
+        State::TileColorsBuffer tile_colors(State::kLegacyTileColorsCount, 1U);
+        tile_colors[0] = 1U; // White
+        tile_colors[1] = 2U; // Red
+        tile_colors[2] = 5U; // Green
+        state.setTileColorsDirect(tile_colors.data(), tile_colors.size());
+
+        vchar64::AnimationSet animations;
+        animations.videoStandard = vchar64::VideoStandard::kPal50Hz;
+        animations.tileAnimations.push_back(vchar64::TileAnimation {
+            QStringLiteral("Source0 Red"),
+            0U,
+            { { 0U, 1U }, { 1U, 100U } },
+            false,
+        });
+        animations.tileAnimations.push_back(vchar64::TileAnimation {
+            QStringLiteral("Source0 Green"),
+            0U,
+            { { 0U, 1U }, { 2U, 100U } },
+            false,
+        });
+        state.setAnimationSetDirect(animations);
+
+        AnimationEditorDialog animation_dialog(&state);
+        animation_dialog.show();
+        QApplication::processEvents();
+
+        QListWidget* tile_anim_list = nullptr;
+        for (QListWidget* const list_widget : animation_dialog.findChildren<QListWidget*>()) {
+            if (list_widget->count() == 2
+                && list_widget->item(0)->text().contains(QStringLiteral("Source0 Red"))) {
+                tile_anim_list = list_widget;
+                break;
+            }
+        }
+        QVERIFY(tile_anim_list != nullptr);
+
+        QLabel* preview_label = nullptr;
+        for (QLabel* const label : animation_dialog.findChildren<QLabel*>()) {
+            if (label->minimumSize() == QSize(64, 64) && label->maximumSize() == QSize(64, 64)) {
+                preview_label = label;
+                break;
+            }
+        }
+        QVERIFY(preview_label != nullptr);
+
+        tile_anim_list->setCurrentRow(1);
+        QVERIFY(QMetaObject::invokeMethod(&animation_dialog, "onPreviewTick", Qt::DirectConnection));
+        QApplication::processEvents();
+
+        const QImage row1_image = preview_label->pixmap().toImage();
+        QVERIFY(!row1_image.isNull());
+        QCOMPARE(
+            row1_image.pixelColor(row1_image.width() / 2, row1_image.height() / 2),
+            Palette::getColor(5));
+
+        tile_anim_list->setCurrentRow(0);
+        QApplication::processEvents();
+        const QImage row0_image = preview_label->pixmap().toImage();
+        QVERIFY(!row0_image.isNull());
+        QCOMPARE(
+            row0_image.pixelColor(row0_image.width() / 2, row0_image.height() / 2),
+            Palette::getColor(2));
+    }
+
+    // 2. Finding #17 regression: TerrainEditorDialog exercises clipped lazy thumbnail painting
+    //    and bounded cache eviction cleanly on both 1x1 and >256-tile arbitrary projects.
+    {
+        std::unique_ptr<State> dungeon = BuildDungeonTerrainDemoState();
+        TerrainEditorDialog dungeon_dialog(*dungeon);
+        dungeon_dialog.show();
+        QApplication::processEvents();
+
+        QScrollArea* const scroll_area = dungeon_dialog.findChild<QScrollArea*>();
+        QVERIFY(scroll_area != nullptr);
+        QWidget* const canvas = scroll_area->widget();
+        QVERIFY(canvas != nullptr);
+
+        canvas->repaint(QRect(0, 0, 120, 120));
+        canvas->repaint();
+        QVERIFY(!dungeon_dialog.grab().isNull());
+        QVERIFY(!canvas->grab().isNull());
+    }
+    {
+        State large_tileset_state;
+        large_tileset_state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        constexpr int kTileCount = 320;
+        std::vector<uint16_t> tile_table(static_cast<size_t>(kTileCount) * 4U, 0U);
+        for (int tile_index = 0; tile_index < kTileCount; ++tile_index) {
+            tile_table[static_cast<size_t>(tile_index) * 4U] = static_cast<uint16_t>(tile_index % 256);
+        }
+        QVERIFY(large_tileset_state.setTileTableDirect(
+            State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, kTileCount },
+            std::move(tile_table)));
+
+        TerrainEditorDialog large_dialog(large_tileset_state);
+        large_dialog.show();
+        QApplication::processEvents();
+
+        QScrollArea* const scroll_area = large_dialog.findChild<QScrollArea*>();
+        QVERIFY(scroll_area != nullptr);
+        QWidget* const canvas = scroll_area->widget();
+        QVERIFY(canvas != nullptr);
+
+        canvas->repaint(QRect(0, 0, 160, 160));
+        QVERIFY(!large_dialog.grab().isNull());
+        QVERIFY(!canvas->grab().isNull());
     }
 }
 

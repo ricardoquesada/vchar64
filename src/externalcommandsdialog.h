@@ -24,7 +24,6 @@ limitations under the License.
 
 class QCheckBox;
 class QLineEdit;
-class QPlainTextEdit;
 
 // Persisted external command specification (`F5` Build & Run integration).
 struct ExternalCommandConfig {
@@ -48,12 +47,15 @@ public:
     [[nodiscard]] ExternalCommandConfig commandConfig() const;
 
     // Expands `%projectfile`, `%projectdir`, `%projectname`, `%exportfile`,
-    // `%exportdir`, and `%clibin`.
+    // `%exportdir`, and `%clibin` in a single left-to-right scan. When
+    // `shellQuote` is true, shell-quotes each expanded value safely for the
+    // host command shell.
     [[nodiscard]] static QString expandMacros(
         const QString& commandTemplate,
         const QString& projectFile,
         const QString& exportFile,
-        const QString& cliBinary);
+        const QString& cliBinary,
+        bool shellQuote = false);
 
 private:
     QLineEdit* _nameEdit = nullptr;

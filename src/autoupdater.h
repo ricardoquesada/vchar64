@@ -64,6 +64,8 @@ public:
     static constexpr int kMaxRedirects = 3;
 
     static AutoUpdater& getInstance();
+    // Destroys the singleton instance before QCoreApplication teardown.
+    static void deleteInstance();
 
     explicit AutoUpdater(QObject* parent = nullptr);
     ~AutoUpdater() override;
@@ -71,26 +73,16 @@ public:
     AutoUpdater(const AutoUpdater&) = delete;
     AutoUpdater& operator=(const AutoUpdater&) = delete;
 
-    void setManifestUrl(const QUrl& url);
-    [[nodiscard]] QUrl manifestUrl() const { return _url; }
-
     void setCurrentVersion(const QString& version);
-    [[nodiscard]] QString currentVersion() const { return _currentVersion; }
-
-    void setTransferTimeoutMs(int timeoutMs) noexcept;
-    [[nodiscard]] int transferTimeoutMs() const noexcept { return _transferTimeoutMs; }
 
     [[nodiscard]] bool isInProgress() const noexcept { return _inProgress; }
     [[nodiscard]] qsizetype bufferedResponseBytes() const noexcept { return _rawResponse.size(); }
 
-    // Starts an asynchronous HTTPS update check against `manifestUrl()`.
+    // Starts an asynchronous HTTPS update check against `kDefaultManifestUrl`.
     void checkUpdate();
     // Starts an asynchronous HTTPS update check against `requestedUrl` (rejects
     // non-HTTPS immediately).
     void checkUpdate(const QUrl& requestedUrl);
-    // Aborts any in-flight `QNetworkReply` safely without triggering false
-    // error signals.
-    void cancelDownload();
 
     // Resets streaming accumulators for deterministic offline chunk-ingestion
     // tests.
@@ -124,16 +116,15 @@ private:
     void startRequest(const QUrl& requestedUrl);
     void failCheck(const QString& reason);
 
-    QUrl _url;
+    static AutoUpdater* _instance;
+
     QString _currentVersion;
-    int _transferTimeoutMs = kDefaultTransferTimeoutMs;
 
     QNetworkAccessManager _qnam;
     QNetworkReply* _reply = nullptr;
     QTimer _timeoutTimer;
 
     QByteArray _rawResponse;
-    bool _httpRequestAborted = false;
     bool _oversizeAborted = false;
     bool _timedOut = false;
     bool _inProgress = false;

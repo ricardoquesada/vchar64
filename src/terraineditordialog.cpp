@@ -33,6 +33,7 @@ limitations under the License.
 #include <QEvent>
 #include <QFont>
 #include <QHBoxLayout>
+#include <QHash>
 #include <QIcon>
 #include <QImage>
 #include <QInputDialog>
@@ -89,22 +90,34 @@ protected:
 
     void paintEvent(QPaintEvent* event) override
     {
-        Q_UNUSED(event)
+        const QRect exposed = event->rect();
         QPainter painter(this);
-        painter.fillRect(rect(), palette().color(QPalette::Base));
+        painter.fillRect(exposed, palette().color(QPalette::Base));
 
         QFont index_font = painter.font();
         index_font.setPixelSize(9);
         index_font.setBold(true);
         painter.setFont(index_font);
 
-        for (int tile_index = 0; tile_index < _maxTiles; ++tile_index) {
+        const int total_rows = std::max(1, (_maxTiles + kColumns - 1) / kColumns);
+        const int exposed_bottom = exposed.top() + exposed.height();
+        const int first_row = (exposed.top() > 4)
+            ? std::clamp((exposed.top() - 4) / _cellPixels, 0, total_rows)
+            : 0;
+        const int end_row = (exposed_bottom > 4)
+            ? std::clamp((exposed_bottom - 4 + _cellPixels - 1) / _cellPixels, 0, total_rows)
+            : 0;
+        const int first_tile = first_row * kColumns;
+        const int last_tile = std::min(_maxTiles, end_row * kColumns);
+
+        for (int tile_index = first_tile; tile_index < last_tile; ++tile_index) {
             const int col = tile_index % kColumns;
             const int row = tile_index / kColumns;
             const QRect cell_rect(4 + col * _cellPixels, 4 + row * _cellPixels, _cellPixels - 2, _cellPixels - 2);
 
-            if (static_cast<size_t>(tile_index) < _tileImages.size()) {
-                painter.drawImage(cell_rect, _tileImages[static_cast<size_t>(tile_index)]);
+            const QImage& thumbnail = thumbnailForTile(tile_index);
+            if (!thumbnail.isNull()) {
+                painter.drawImage(cell_rect, thumbnail);
             }
             painter.setPen(QColor(110, 110, 110, 160));
             painter.setBrush(Qt::NoBrush);
@@ -370,30 +383,73 @@ protected:
 
 private:
     static constexpr int kColumns = 8;
+    static constexpr int kMaxCachedThumbnails = 256;
 
     void rebuildTileImages()
     {
         _maxTiles = std::max(1, _state.maxTiles());
         const State::TileProperties tile_properties = _state.getTileProperties();
-        const int tile_width = std::max(1, tile_properties.size.width());
-        const int tile_height = std::max(1, tile_properties.size.height());
-        _cellPixels = std::clamp(std::max(tile_width, tile_height) * 16 + 16, 40, 72);
+        _tileWidth = std::max(1, tile_properties.size.width());
+        _tileHeight = std::max(1, tile_properties.size.height());
+        _cellPixels = std::clamp(std::max(_tileWidth, _tileHeight) * 16 + 16, 40, 72);
 
-        _tileImages.clear();
-        _tileImages.reserve(static_cast<size_t>(_maxTiles));
-        for (int tile_index = 0; tile_index < _maxTiles; ++tile_index) {
-            QImage tile_image(tile_width * 8, tile_height * 8, QImage::Format_ARGB32);
-            tile_image.fill(Qt::black);
-            DocumentImageRenderer::drawTileToImage(
-                _state, tile_image, 0, 0, tile_index, tile_width, tile_height, false, -1, -1);
-            _tileImages.push_back(std::move(tile_image));
-        }
+        _tileThumbnailCache.clear();
+        _tileScratchBuffer = QImage { };
         setMinimumSize(sizeHint());
     }
 
+    // Lazily rasterizes `tile_index` into a bounded thumbnail cache sized to the
+    // canvas cell so large tilesets (for example, 4096 x 32x32) never allocate
+    // gigabytes of eager full-resolution tile images.
+    [[nodiscard]] const QImage& thumbnailForTile(int tile_index)
+    {
+        const auto cached = _tileThumbnailCache.constFind(tile_index);
+        if (cached != _tileThumbnailCache.constEnd()) {
+            return cached.value();
+        }
+
+        if (_tileThumbnailCache.size() >= kMaxCachedThumbnails) {
+            _tileThumbnailCache.clear();
+        }
+
+        const int tile_pixel_width = _tileWidth * 8;
+        const int tile_pixel_height = _tileHeight * 8;
+        if (_tileScratchBuffer.width() != tile_pixel_width
+            || _tileScratchBuffer.height() != tile_pixel_height
+            || _tileScratchBuffer.format() != QImage::Format_ARGB32) {
+            _tileScratchBuffer = QImage(tile_pixel_width, tile_pixel_height, QImage::Format_ARGB32);
+        }
+
+        QImage thumbnail;
+        if (!_tileScratchBuffer.isNull()) {
+            _tileScratchBuffer.fill(Qt::black);
+            DocumentImageRenderer::drawTileToImage(
+                _state,
+                _tileScratchBuffer,
+                0,
+                0,
+                tile_index,
+                _tileWidth,
+                _tileHeight,
+                false,
+                -1,
+                -1);
+            const int thumb_side = std::max(1, _cellPixels - 2);
+            thumbnail = _tileScratchBuffer.scaled(
+                thumb_side,
+                thumb_side,
+                Qt::IgnoreAspectRatio,
+                Qt::FastTransformation);
+        }
+        return _tileThumbnailCache.insert(tile_index, std::move(thumbnail)).value();
+    }
+
     const State& _state;
-    std::vector<QImage> _tileImages;
+    QHash<int, QImage> _tileThumbnailCache;
+    QImage _tileScratchBuffer;
     int _maxTiles = 1;
+    int _tileWidth = 1;
+    int _tileHeight = 1;
     int _cellPixels = 48;
     vchar64::TerrainSet* _terrainSet = nullptr;
     uint8_t _activeTerrainId = 1U;

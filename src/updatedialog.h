@@ -50,7 +50,6 @@ public:
     // Stores `url` and enables the Download button only when
     // `AutoUpdater::isStrictHttpsUrl(url)` holds.
     void setUpdateURL(const QUrl& url);
-    void setUpdateURL(const QString& url);
 
 private slots:
     void on_pushButtonDownload_clicked();
