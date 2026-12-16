@@ -37,7 +37,6 @@ limitations under the License.
 
 #include "mainwindow.h"
 #include "preferences.h"
-#include "preview/vicemonitorpreview.h"
 #include "serverpreview.h"
 #include "vchar64application.h"
 
@@ -130,7 +129,6 @@ int main(int argc, char* argv[])
 
     // Tear down process-wide QObject singletons before ~VChar64Application().
     MainWindow::deleteInstance();
-    ViceMonitorPreview::deleteInstance();
     ServerPreview::deleteInstance();
     Preferences::deleteInstance();
 

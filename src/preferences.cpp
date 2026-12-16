@@ -461,26 +461,6 @@ QString Preferences::getCustomVplPath() const
     return _settings.value(QLatin1String("palette/customVplPath")).toString();
 }
 
-void Preferences::setViceMonitorHost(const QString& host)
-{
-    _settings.setValue(QLatin1String("vice/host"), host);
-}
-
-QString Preferences::getViceMonitorHost() const
-{
-    return _settings.value(QLatin1String("vice/host"), QStringLiteral("127.0.0.1")).toString();
-}
-
-void Preferences::setViceMonitorPort(int port)
-{
-    _settings.setValue(QLatin1String("vice/port"), std::clamp(port, 1, 65535));
-}
-
-int Preferences::getViceMonitorPort() const
-{
-    return std::clamp(_settings.value(QLatin1String("vice/port"), 6502).toInt(), 1, 65535);
-}
-
 void Preferences::setExternalCommandName(const QString& name)
 {
     _settings.setValue(QLatin1String("externalCommand/name"), name);

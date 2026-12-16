@@ -40,7 +40,7 @@ I built VChar64 for my own C64 projects. You can send pull requests, report bugs
 ### Animations, Fonts, and Live Previews
 
 - **Tile and Charset Animations (`P`)**: Author PAL (`50 Hz`) or NTSC (`60 Hz`) tile frame sequences and zero-extra-char charset pixel cycles with non-destructive playback.
-- **Live previews**: Toggle PAL chroma-bleed and CRT scanlines, stream live into VICE (`-binarymonitor`, port `6502`), or stream over TCP/IP to real C64 hardware with the [TCP/IP server](server/README.md).
+- **Live previews**: Toggle PAL chroma-bleed and CRT scanlines, or stream live graphics over TCP/IP to real C64 hardware with the [TCP/IP server](server/README.md).
 - **Fonts, Kerning, and Optimizer**: Import `.ttf`/`.otf` fonts, compute optical or TrueType kerning tables, and delete duplicate or unused characters and tiles.
 
 ### Import, Export, and Headless CLI

@@ -19,7 +19,7 @@ Create Commodore 64, Commodore 128, Atari 8-bit, C16/Plus4, and ZX Spectrum char
 
 VChar64 is a multiplatform graphics editor built for classic 8-bit video hardware. You edit characters, tiles, multi-screen maps, collision materials, autotiled terrains, entities, and animations in one project.
 
-Export assets to RAW, PRG, 6502 assemblers, C compilers, or PNG. You can also stream live previews into VICE or real Commodore 64 hardware.
+Export assets to RAW, PRG, 6502 assemblers, C compilers, or PNG. You can also stream live previews over TCP/IP to real Commodore 64 hardware.
 
 ---
 
@@ -141,7 +141,7 @@ flowchart LR
     Animations (P)
     Entities & Zones (N)`"]
     Actors --> Ship["`**4. Preview & Export**
-    VICE Monitor · CRT
+    CRT · C64 Server
     ASM/C/PRG · vchar64-cli`"]
 ```
 

@@ -143,7 +143,6 @@ limitations under the License.
 #include "palettewidget.h"
 #include "preferences.h"
 #include "preferencesdialog.h"
-#include "preview/vicemonitorpreview.h"
 #include "scrollareazoomcontroller.h"
 #include "serverconnectdialog.h"
 #include "serverpreview.h"
@@ -658,30 +657,6 @@ void MainWindow::serverPreviewError(const QString& message)
     showMessageOnStatusBar(tr("Live preview error: %1").arg(message));
 }
 
-void MainWindow::viceMonitorConnected()
-{
-    if (_actionViceMonitorConnection != nullptr) {
-        _actionViceMonitorConnection->setText(tr("Disconnect VICE Binary Monitor"));
-    }
-    showMessageOnStatusBar(tr("Connected to VICE Binary Monitor"));
-}
-
-void MainWindow::viceMonitorDisconnected()
-{
-    if (_actionViceMonitorConnection != nullptr) {
-        _actionViceMonitorConnection->setText(tr("Connect VICE Binary Monitor..."));
-    }
-    showMessageOnStatusBar(tr("Disconnected from VICE Binary Monitor"));
-}
-
-void MainWindow::viceMonitorPreviewError(const QString& message)
-{
-    if (_actionViceMonitorConnection != nullptr) {
-        _actionViceMonitorConnection->setText(tr("Connect VICE Binary Monitor..."));
-    }
-    showMessageOnStatusBar(tr("VICE Binary Monitor error: %1").arg(message));
-}
-
 void MainWindow::onUpdateAvailable(const UpdateInfo& info)
 {
     Preferences::getInstance().setLastUpdateCheckDate(QDateTime::currentDateTime());
@@ -1179,7 +1154,6 @@ MainWindow::~MainWindow()
         _activeRelay->setActiveState(nullptr);
     }
     ServerPreview::getInstance()->setActiveState(nullptr);
-    ViceMonitorPreview::getInstance()->setActiveState(nullptr);
     if (_undoView != nullptr) {
         _undoView->setStack(nullptr);
     }
@@ -1533,17 +1507,6 @@ void MainWindow::createActions()
     connect(server_preview, &ServerPreview::previewConnected, this, &MainWindow::serverConnected);
     connect(server_preview, &ServerPreview::previewDisconnected, this, &MainWindow::serverDisconnected);
     connect(server_preview, &ServerPreview::previewError, this, &MainWindow::serverPreviewError);
-
-    ViceMonitorPreview* const vice_preview = ViceMonitorPreview::getInstance();
-    connect(vice_preview, &ViceMonitorPreview::previewConnected, this, &MainWindow::viceMonitorConnected);
-    connect(vice_preview, &ViceMonitorPreview::previewDisconnected, this, &MainWindow::viceMonitorDisconnected);
-    connect(vice_preview, &ViceMonitorPreview::previewError, this, &MainWindow::viceMonitorPreviewError);
-
-    _ui->menuPreview->addSeparator();
-    _actionViceMonitorConnection = _ui->menuPreview->addAction(tr("Connect VICE Binary Monitor..."));
-    _actionViceMonitorConnection->setToolTip(
-        tr("Live-stream VIC-II registers, Screen/Color RAM, and Charset/Bitmap into VICE (-binarymonitor, port 6502)"));
-    connect(_actionViceMonitorConnection, &QAction::triggered, this, &MainWindow::toggleViceMonitorConnection);
 
     AutoUpdater& auto_updater = AutoUpdater::getInstance();
     connect(&auto_updater, &AutoUpdater::updateAvailable, this, &MainWindow::onUpdateAvailable);
@@ -1924,11 +1887,6 @@ void MainWindow::wireActiveDocumentRelay()
         &ActiveDocumentRelay::activeStateChanged,
         ServerPreview::getInstance(),
         &ServerPreview::setActiveState);
-    connect(
-        relay,
-        &ActiveDocumentRelay::activeStateChanged,
-        ViceMonitorPreview::getInstance(),
-        &ViceMonitorPreview::setActiveState);
     connect(relay, &ActiveDocumentRelay::activeStateChanged, _ui->charsetWidget, &CharsetWidget::setActiveState);
     connect(relay, &ActiveDocumentRelay::activeStateChanged, _ui->tilesetWidget, &TilesetWidget::setActiveState);
     connect(relay, &ActiveDocumentRelay::activeStateChanged, _ui->tileEditorWidget, &BigCharWidget::setActiveState);
@@ -2837,53 +2795,6 @@ void MainWindow::runExternalCommand()
         output_layout->addWidget(buttons);
         output_dialog.exec();
     }
-}
-
-void MainWindow::toggleViceMonitorConnection()
-{
-    ViceMonitorPreview* const vice_preview = ViceMonitorPreview::getInstance();
-    if (vice_preview->isConnected() || vice_preview->isConnecting()) {
-        vice_preview->disconnectPreview();
-        return;
-    }
-
-    Preferences& preferences = Preferences::getInstance();
-    const QString current_endpoint = QStringLiteral("%1:%2")
-                                         .arg(preferences.getViceMonitorHost())
-                                         .arg(preferences.getViceMonitorPort());
-    bool accepted = false;
-    const QString endpoint = QInputDialog::getText(
-        this,
-        tr("Connect to VICE Binary Monitor"),
-        tr("Launch VICE with `-binarymonitor` (default `127.0.0.1:6502`)\nHost:Port:"),
-        QLineEdit::Normal,
-        current_endpoint,
-        &accepted)
-                                 .trimmed();
-    if (!accepted || endpoint.isEmpty()) {
-        return;
-    }
-
-    QString host = endpoint;
-    quint16 port = ViceMonitorPreview::kDefaultPort;
-    const qsizetype colon_index = endpoint.lastIndexOf(QLatin1Char(':'));
-    if (colon_index > 0) {
-        bool port_ok = false;
-        const int parsed_port = endpoint.mid(colon_index + 1).toInt(&port_ok);
-        if (port_ok && parsed_port > 0 && parsed_port <= 65535) {
-            host = endpoint.left(colon_index).trimmed();
-            port = static_cast<quint16>(parsed_port);
-        }
-    }
-
-    preferences.setViceMonitorHost(host);
-    preferences.setViceMonitorPort(static_cast<int>(port));
-    vice_preview->setActiveState(getState());
-    if (_actionViceMonitorConnection != nullptr) {
-        _actionViceMonitorConnection->setText(tr("Cancel VICE Binary Monitor"));
-    }
-    showMessageOnStatusBar(tr("Connecting to VICE Binary Monitor at %1:%2...").arg(host).arg(port));
-    vice_preview->connectPreview(host, port);
 }
 
 void MainWindow::findCurrentTileInMap()

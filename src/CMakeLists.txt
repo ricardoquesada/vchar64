@@ -137,8 +137,6 @@ set(VCHAR64_NET_SOURCES
     autoupdater.h
     preview/c64previewlayout.cpp
     preview/c64previewlayout.h
-    preview/vicemonitorpreview.cpp
-    preview/vicemonitorpreview.h
     serverpreview.cpp
     serverpreview.h
     serverprotocol.h

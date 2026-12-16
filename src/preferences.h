@@ -143,11 +143,6 @@ public:
     void setCustomVplPath(const QString& path);
     [[nodiscard]] QString getCustomVplPath() const;
 
-    void setViceMonitorHost(const QString& host);
-    [[nodiscard]] QString getViceMonitorHost() const;
-    void setViceMonitorPort(int port);
-    [[nodiscard]] int getViceMonitorPort() const;
-
     void setExternalCommandName(const QString& name);
     [[nodiscard]] QString getExternalCommandName() const;
     void setExternalCommandLine(const QString& commandLine);

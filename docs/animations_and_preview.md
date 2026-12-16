@@ -1,15 +1,14 @@
 ---
 icon: material/movie-open-play-outline
-description: Author PAL 50 Hz / NTSC 60 Hz tile frame-sequence and zero-extra-char charset pixel-cycling animations, preview PAL CRT chroma bleed, and stream live to VICE or a real Commodore 64.
+description: Author PAL 50 Hz / NTSC 60 Hz tile frame-sequence and zero-extra-char charset pixel-cycling animations, preview PAL CRT chroma bleed, and stream live over TCP/IP to a real Commodore 64.
 ---
 
 # Animations & Live Previews
 
-Static pixel grids do not show how Commodore 64 artwork looks in motion or on a CRT monitor. VChar64 includes four preview and animation tools inside one window:
+Static pixel grids do not show how Commodore 64 artwork looks in motion or on a CRT monitor. VChar64 includes three preview and animation tools inside one window:
 
 - **Tile and Charset Animations (++p++)**: Preview animated backgrounds at PAL (`50 Hz`) or NTSC (`60 Hz`) rates.
 - **PAL / CRT Preview**: Inspect horizontal PAL chroma blending and scanlines on the Map canvas.
-- **VICE Binary Monitor Live Preview**: Stream live VIC-II graphics into VICE (`x64sc -binarymonitor`) with zero C64 code.
 - **Contiki TCP/IP Server Preview**: Stream live graphics over Ethernet to a real Commodore 64 or Ultimate 64.
 
 ---
@@ -69,36 +68,7 @@ Commodore 64 pixel artists often use checkerboard dithering to create intermedia
 
 ---
 
-## Part 3: Live Preview in VICE Emulator (Zero C64 Code)
-
-Use **VICE Binary Monitor Live Preview** when you want pixel-accurate VIC-II output inside VICE while drawing — without compiling or loading any C64 receiver program.
-
-VChar64 connects over TCP (`127.0.0.1:6502`) using VICE Binary Monitor Protocol v2. It writes VIC-II registers (`$D011`, `$D016`, `$D018`, `$D020`–`$D024`), Screen RAM (`$0400`), Color RAM (`$D800`), Charset RAM (`$3000`), and Bitmap RAM (`$2000`) across all five VIC-II modes.
-
-### Setup Steps
-
-1. Start VICE with its binary monitor enabled:
-
-    ```bash
-    x64sc -binarymonitor
-    ```
-
-    Pass `-binarymonitoraddress ip4://127.0.0.1:6502` if you need an explicit bind address.
-
-2. In VChar64, select **`Preview -> Connect VICE Binary Monitor...`**.
-3. Check the host (`127.0.0.1`) and port (`6502`), then click **Connect**.
-
-Every pixel edit, color change, mode switch, and map stroke updates inside VICE within ~`30 ms`.
-
-```mermaid
-flowchart LR
-    V["VChar64 Editor"] -->|"VICE Binary Monitor v2<br/>TCP 127.0.0.1:6502"| VICE["VICE x64sc<br/>($0400 / $3000 / $D011-$D024 / $D800)"]
-    V -->|"Contiki TCP/IP<br/>Port 6464"| C64["Real C64 / Ultimate 64<br/>(server/vchar64-server.prg)"]
-```
-
----
-
-## Part 4: Live Preview on Real C64 Hardware (Contiki TCP/IP)
+## Part 3: Live Preview on Real C64 Hardware (Contiki TCP/IP)
 
 Use the **Contiki TCP/IP server** for live previews on a real Commodore 64 CRT over Ethernet (RR-Net, 1541 Ultimate-II+, Ultimate 64, or ETH64):
 
@@ -106,3 +76,8 @@ Use the **Contiki TCP/IP server** for live previews on a real Commodore 64 CRT o
 2. Read the IP address shown on your C64 screen.
 3. In VChar64, select **`Preview -> Connect...`**, enter your C64's IP address, and click **Connect**.
 4. VChar64 streams live charset, tile, color, and `40×25` screen updates over TCP while honoring the C64 receive buffer.
+
+```mermaid
+flowchart LR
+    V["VChar64 Editor"] -->|"Contiki TCP/IP<br/>Port 6464"| C64["Real C64 / Ultimate 64<br/>(server/vchar64-server.prg)"]
+```

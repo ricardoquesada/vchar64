@@ -55,8 +55,8 @@ target_link_libraries(tst_clipboard_and_network PRIVATE
 
 add_test(NAME tst_clipboard_and_network COMMAND tst_clipboard_and_network)
 
-# Links vchar64_net to test all Tier 2 core features, VICE Binary Monitor packets,
-# and end-to-end headless vchar64-cli invocations.
+# Links vchar64_core to test all Tier 2 core features and end-to-end headless
+# vchar64-cli invocations.
 qt_add_executable(tst_tier2_features
     src/tst_tier2_features.cpp
 )
@@ -69,7 +69,7 @@ target_compile_definitions(tst_tier2_features PRIVATE
 )
 
 target_link_libraries(tst_tier2_features PRIVATE
-    vchar64_net
+    vchar64_core
     Qt6::Test
     vchar64_warnings
 )

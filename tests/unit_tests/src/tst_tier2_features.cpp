@@ -32,7 +32,6 @@ limitations under the License.
 #include <QSize>
 #include <QString>
 #include <QTemporaryDir>
-#include <QtEndian>
 #include <QtTest>
 
 #include "core/asmdialect.h"
@@ -41,7 +40,6 @@ limitations under the License.
 #include "core/imageconverter.h"
 #include "core/result.h"
 #include "palette.h"
-#include "preview/vicemonitorpreview.h"
 #include "state.h"
 #include "stateexport.h"
 #include "stateimport.h"
@@ -63,7 +61,6 @@ private slots:
     void testSingleFileBundleAndDialectsExport();
     void testPetsciiImageConversion();
     void testLuminanceVplAndCrtFilter();
-    void testViceBinaryMonitorPackets();
     void testHeadlessCliEndToEnd();
 };
 
@@ -576,54 +573,6 @@ void TestTier2Features::testLuminanceVplAndCrtFilter()
     QVERIFY(filtered.pixelColor(7, 0).green() > filtered.pixelColor(2, 0).green());
     // Odd scanline y=1 should be darker than even scanline y=0.
     QVERIFY(filtered.pixelColor(2, 1).red() < filtered.pixelColor(2, 0).red());
-}
-
-void TestTier2Features::testViceBinaryMonitorPackets()
-{
-    const QByteArray payload("\x12\x34\x56", 3);
-    const QByteArray packet = ViceMonitorPreview::makeMemorySetPacket(0xD020U, payload, true, 7U);
-    // 11-byte header + 8-byte memory-set header + 3 payload bytes = 22 bytes.
-    QCOMPARE(packet.size(), 22);
-    QCOMPARE(static_cast<uint8_t>(packet[0]), ViceMonitorPreview::kStxByte);
-    QCOMPARE(static_cast<uint8_t>(packet[1]), ViceMonitorPreview::kApiVersion);
-    QCOMPARE(qFromLittleEndian<uint32_t>(packet.constData() + 2), uint32_t { 11U });
-    QCOMPARE(qFromLittleEndian<uint32_t>(packet.constData() + 6), uint32_t { 7U });
-    QCOMPARE(static_cast<uint8_t>(packet[10]), ViceMonitorPreview::kCmdMemorySet);
-    QCOMPARE(static_cast<uint8_t>(packet[11]), uint8_t { 1U }); // Side effects flag.
-    QCOMPARE(qFromLittleEndian<uint16_t>(packet.constData() + 12), uint16_t { 0xD020U });
-    QCOMPARE(qFromLittleEndian<uint16_t>(packet.constData() + 14), uint16_t { 0xD022U });
-    QCOMPARE(static_cast<uint8_t>(packet[19]), uint8_t { 0x12U });
-    QCOMPARE(static_cast<uint8_t>(packet[21]), uint8_t { 0x56U });
-
-    // Verify full sync packet generation across all 5 VIC-II modes.
-    static constexpr std::array<State::CharacterMode, 5> kAllModes = {
-        State::CHARACTER_MODE_HIRES,
-        State::CHARACTER_MODE_MULTICOLOR,
-        State::CHARACTER_MODE_EXTENDED_COLOR,
-        State::CHARACTER_MODE_BITMAP_HIRES,
-        State::CHARACTER_MODE_BITMAP_MULTICOLOR,
-    };
-    for (State::CharacterMode mode : kAllModes) {
-        State state;
-        state.setCharacterMode(mode);
-        uint32_t request_id = 1U;
-        const std::vector<QByteArray> frames = ViceMonitorPreview::buildFullSyncPackets(state, &request_id);
-        QVERIFY(frames.size() >= 6U);
-        QCOMPARE(request_id, static_cast<uint32_t>(1U + frames.size()));
-
-        // Find the $D011 register frame and check BMM/ECM bits.
-        bool found_d011 = false;
-        for (const QByteArray& frame : frames) {
-            const uint16_t address = qFromLittleEndian<uint16_t>(frame.constData() + 12);
-            if (address == 0xD011U) {
-                found_d011 = true;
-                const uint8_t d011 = static_cast<uint8_t>(frame[19]);
-                QCOMPARE((d011 & 0x20U) != 0U, State::isBitmapMode(mode));
-                QCOMPARE((d011 & 0x40U) != 0U, mode == State::CHARACTER_MODE_EXTENDED_COLOR);
-            }
-        }
-        QVERIFY(found_d011);
-    }
 }
 
 void TestTier2Features::testHeadlessCliEndToEnd()

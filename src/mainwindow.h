@@ -122,9 +122,6 @@ public slots:
     void serverConnected();
     void serverDisconnected();
     void serverPreviewError(const QString& message);
-    void viceMonitorConnected();
-    void viceMonitorDisconnected();
-    void viceMonitorPreviewError(const QString& message);
     void onUpdateAvailable(const UpdateInfo& info);
     void onUpdateUpToDate();
     void onUpdateCheckFailed(const QString& reason);
@@ -185,7 +182,6 @@ protected:
     void runLoadVplPaletteDialog();
     void runConfigureExternalCommandDialog();
     void runExternalCommand();
-    void toggleViceMonitorConnection();
     void findCurrentTileInMap();
     void findCurrentCharUsage();
     void selectSameTileInMap();
@@ -470,7 +466,6 @@ private:
     QAction* _actionLoadVplPalette = nullptr;
     QAction* _actionRunExternalCommand = nullptr;
     QAction* _actionConfigureExternalCommand = nullptr;
-    QAction* _actionViceMonitorConnection = nullptr;
     QAction* _actionEditAnimations = nullptr;
     QAction* _actionPlayAnimations = nullptr;
     QAction* _actionKeyMapEditor = nullptr;

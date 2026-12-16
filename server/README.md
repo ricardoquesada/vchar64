@@ -61,7 +61,7 @@ Example:
 sudo x64 vchar64d-c64.d64
 ```
 
-**Important**: Do not run VChar64 and Ethernet-bridged VICE on the same computer. VICE reads incoming frames with PCAP and might not see packets sent from the same host. For local emulator previews on one computer, use **`Preview -> Connect VICE Binary Monitor...`** (`x64sc -binarymonitor`) instead.
+**Important**: Do not run VChar64 and Ethernet-bridged VICE on the same computer. VICE reads incoming frames with PCAP and might not see packets sent from the same host.
 
 ### Disk Image Contents (`.d64` / `.d71`)
 
