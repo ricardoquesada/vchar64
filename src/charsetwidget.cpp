@@ -20,6 +20,10 @@ limitations under the License.
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <vector>
 
 #include <QApplication>
 #include <QByteArray>
@@ -36,8 +40,12 @@ limitations under the License.
 #include <QPainter>
 #include <QPen>
 #include <QPixmap>
+#include <QPoint>
 #include <QPointF>
+#include <QRect>
+#include <QRectF>
 #include <QScrollArea>
+#include <QSize>
 #include <QString>
 #include <QtEndian>
 
@@ -69,11 +77,11 @@ void CharsetWidget::getSelectionRange(State::CopyRange* copy_range) const
 {
     Q_ASSERT(copy_range != nullptr);
 
-    const QRect sel_rect = _selection.normalizedRect(_cursorPos);
-    copy_range->offset = sel_rect.y() * kColumns + sel_rect.x();
-    copy_range->blockSize = sel_rect.width();
-    copy_range->count = sel_rect.height();
-    copy_range->skip = kColumns - sel_rect.width();
+    const QRect selection_rect = _selection.normalizedRect(_cursorPos);
+    copy_range->offset = selection_rect.y() * kColumns + selection_rect.x();
+    copy_range->blockSize = selection_rect.width();
+    copy_range->count = selection_rect.height();
+    copy_range->skip = kColumns - selection_rect.width();
     copy_range->sourceRowWidth = kColumns;
     copy_range->type = State::CopyRange::CHARS;
     copy_range->tileProperties.size = { -1, -1 };
@@ -96,20 +104,20 @@ std::vector<int> CharsetWidget::selectedCharIndices() const
 {
     std::vector<int> result;
     const int count = activeCharCount();
-    const QRect sel_rect = _selection.normalizedRect(_cursorPos);
-    result.reserve(static_cast<size_t>(sel_rect.width()) * static_cast<size_t>(sel_rect.height()));
-    for (int row = sel_rect.top(); row <= sel_rect.bottom(); ++row) {
-        for (int col = sel_rect.left(); col <= sel_rect.right(); ++col) {
-            const int idx = row * kColumns + col;
-            if (idx >= 0 && idx < count) {
-                result.push_back(idx);
+    const QRect selection_rect = _selection.normalizedRect(_cursorPos);
+    result.reserve(static_cast<size_t>(selection_rect.width()) * static_cast<size_t>(selection_rect.height()));
+    for (int row = selection_rect.top(); row <= selection_rect.bottom(); ++row) {
+        for (int col = selection_rect.left(); col <= selection_rect.right(); ++col) {
+            const int char_index = row * kColumns + col;
+            if (char_index >= 0 && char_index < count) {
+                result.push_back(char_index);
             }
         }
     }
     return result;
 }
 
-void CharsetWidget::setZoomFactor(qreal zoom, std::optional<QPointF> anchor_px)
+void CharsetWidget::setZoomFactor(qreal zoom, std::optional<QPointF> anchor_pixels)
 {
     const std::optional<qreal> clamped_zoom = ScrollAreaZoomController::clampBrowserZoom(zoom);
     if (!clamped_zoom.has_value() || std::abs(*clamped_zoom - _zoomLevel) < kZoomEpsilon) {
@@ -117,7 +125,7 @@ void CharsetWidget::setZoomFactor(qreal zoom, std::optional<QPointF> anchor_px)
     }
 
     const qreal new_zoom = *clamped_zoom;
-    ScrollAreaZoomController::rescaleAnchored(this, _zoomLevel, new_zoom, anchor_px, [this, new_zoom]() {
+    ScrollAreaZoomController::rescaleAnchored(this, _zoomLevel, new_zoom, anchor_pixels, [this, new_zoom]() {
         _zoomLevel = new_zoom;
         updateGeometryMetrics();
         update();
@@ -324,7 +332,7 @@ void CharsetWidget::paintEvent(QPaintEvent* event)
     }
 
     if (_displayMaterialVision) {
-        const vchar64::MaterialPalette& mat_palette = state->materialPalette();
+        const vchar64::MaterialPalette& material_palette = state->materialPalette();
         const int count = activeCharCount();
         const bool draw_labels = (_zoomLevel * 8.0) >= 14.0;
         painter.save();
@@ -332,16 +340,16 @@ void CharsetWidget::paintEvent(QPaintEvent* event)
         label_font.setPixelSize(6);
         label_font.setBold(true);
         painter.setFont(label_font);
-        for (int idx = 0; idx < count; ++idx) {
-            const uint8_t mat_id = state->getCharMaterial(idx);
-            QColor overlay = mat_palette.colorForId(mat_id);
+        for (int char_index = 0; char_index < count; ++char_index) {
+            const uint8_t material_id = state->getCharMaterial(char_index);
+            QColor overlay = material_palette.colorForId(material_id);
             if (overlay.alpha() == 0) {
                 continue;
             }
             overlay.setAlpha(120);
             const QRectF cell_rect(
-                static_cast<qreal>((idx % kColumns) * 8 + kOffset),
-                static_cast<qreal>((idx / kColumns) * 8 + kOffset),
+                static_cast<qreal>((char_index % kColumns) * 8 + kOffset),
+                static_cast<qreal>((char_index / kColumns) * 8 + kOffset),
                 8.0,
                 8.0);
             painter.fillRect(cell_rect, overlay);
@@ -350,7 +358,7 @@ void CharsetWidget::paintEvent(QPaintEvent* event)
                 painter.drawText(
                     cell_rect,
                     Qt::AlignCenter,
-                    QString::number(static_cast<int>(mat_id), 16).toUpper());
+                    QString::number(static_cast<int>(material_id), 16).toUpper());
             }
         }
         painter.restore();
@@ -364,13 +372,13 @@ void CharsetWidget::paintEvent(QPaintEvent* event)
     painter.setPen(selection_pen);
 
     if (_selection.active) {
-        const QRect sel_rect = _selection.normalizedRect(_cursorPos);
+        const QRect selection_rect = _selection.normalizedRect(_cursorPos);
         painter.setBrush(QColor(149, 195, 244, 64));
         painter.drawRect(
-            sel_rect.x() * 8 + kOffset,
-            sel_rect.y() * 8 + kOffset,
-            sel_rect.width() * 8,
-            sel_rect.height() * 8);
+            selection_rect.x() * 8 + kOffset,
+            selection_rect.y() * 8 + kOffset,
+            selection_rect.width() * 8,
+            selection_rect.height() * 8);
     } else {
         painter.setBrush(QColor(128, 0, 0, 0));
         painter.drawRect(_cursorPos.x() * 8 + kOffset, _cursorPos.y() * 8 + kOffset, 8, 8);
@@ -392,8 +400,8 @@ void CharsetWidget::mousePressEvent(QMouseEvent* event)
     const int max_char = std::max(0, activeCharCount() - 1);
     const int char_index = std::min(cell.x() + cell.y() * kColumns, max_char);
 
-    const Qt::KeyboardModifiers mods = QGuiApplication::keyboardModifiers();
-    if ((mods & Qt::ControlModifier) != 0 && (mods & Qt::ShiftModifier) == 0) {
+    const Qt::KeyboardModifiers modifiers = QGuiApplication::keyboardModifiers();
+    if ((modifiers & Qt::ControlModifier) != 0 && (modifiers & Qt::ShiftModifier) == 0) {
         const int from_char = _activeState->getCharIndex();
         _dragCandidateChar = -1;
         _selection.clear();
@@ -408,7 +416,7 @@ void CharsetWidget::mousePressEvent(QMouseEvent* event)
         return;
     }
 
-    if ((mods & Qt::ShiftModifier) != 0) {
+    if ((modifiers & Qt::ShiftModifier) != 0) {
         _selection.dragTo(_cursorPos, cell, kColumns, rowCount());
         _dragCandidateChar = -1;
     } else {
@@ -635,13 +643,13 @@ QString CharsetWidget::cellStatusMessage(const QPoint& cell) const
     QString message;
     if (_activeState != nullptr && _activeState->isExtendedColorMode()) {
         const int physical_glyph = _activeState->effectiveCharIndex(char_index);
-        const int bg_bank = static_cast<int>((static_cast<unsigned int>(char_index) >> 6U) & 0x03U);
+        const int background_bank = static_cast<int>((static_cast<unsigned int>(char_index) >> 6U) & 0x03U);
         message = tr("x: %1, y: %2 | Char: %3 | Glyph: %4, BG #%5")
                       .arg(cell.x())
                       .arg(cell.y())
                       .arg(vchar64::formatIndexDecHex(char_index))
                       .arg(vchar64::formatIndexDecHex(physical_glyph))
-                      .arg(bg_bank);
+                      .arg(background_bank);
     } else {
         message = tr("x: %1, y: %2 | Char: %3")
                       .arg(cell.x())

@@ -23,25 +23,27 @@ limitations under the License.
 // - Sparse mapPaintCells, mapFlip H/V, mapScroll, mapCrop, and tile/char usage queries
 // - End-to-end .vchar64proj v5/v6 round-trip persistence
 
-#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <vector>
 
 #include <QByteArray>
 #include <QColor>
-#include <QDir>
-#include <QFile>
+#include <QList>
+#include <QObject>
 #include <QPoint>
 #include <QRect>
 #include <QSignalSpy>
 #include <QSize>
 #include <QString>
 #include <QTemporaryDir>
+#include <QUndoStack>
 #include <QtTest>
 
 #include "core/materialpalette.h"
+#include "core/result.h"
 #include "core/terrainset.h"
 #include "core/tilestamp.h"
 #include "state.h"
@@ -51,9 +53,9 @@ limitations under the License.
 
 namespace {
 
-using vchar64::test::FindC17Compiler;
-using vchar64::test::ReadWholeFile;
-using vchar64::test::VerifyC17SyntaxWithHostCompiler;
+using ::vchar64::test::FindC17Compiler;
+using ::vchar64::test::ReadWholeFile;
+using ::vchar64::test::VerifyC17SyntaxWithHostCompiler;
 
 // Builds a complete 16-tile kEdge4 TerrainSet where tile index `base_tile + mask`
 // encodes NESW connectivity bitmask `mask` (`0..15`) for terrain ID `1`.
@@ -158,9 +160,9 @@ void TestTier1Features::testTileStampAndMemory()
     QCOMPARE(multi.colorAtWrapped(1, 1).value_or(0xFFU), static_cast<uint8_t>(4U));
     QCOMPARE(multi.screenColorAtWrapped(0, 1).value_or(0xFFU), static_cast<uint8_t>(0x56U));
 
-    const size_t random_idx = multi.pickRandomCellIndex(12345U);
-    QVERIFY(random_idx < multi.tiles.size());
-    QCOMPARE(multi.pickRandomCellIndex(12345U), random_idx);
+    const size_t random_index = multi.pickRandomCellIndex(12345U);
+    QVERIFY(random_index < multi.tiles.size());
+    QCOMPARE(multi.pickRandomCellIndex(12345U), random_index);
 
     multi.clampTiles(25);
     QCOMPARE(multi.tiles[0], static_cast<uint16_t>(10U));
@@ -194,10 +196,10 @@ void TestTier1Features::testBresenhamLineAndRectPoints()
     QCOMPARE(single.size(), static_cast<size_t>(1U));
     QCOMPARE(single[0], QPoint(3, 4));
 
-    const std::vector<QPoint> diag = vchar64::ComputeBresenhamLine(QPoint(0, 0), QPoint(4, 4));
-    QCOMPARE(diag.size(), static_cast<size_t>(5U));
-    QCOMPARE(diag.front(), QPoint(0, 0));
-    QCOMPARE(diag.back(), QPoint(4, 4));
+    const std::vector<QPoint> diagonal = vchar64::ComputeBresenhamLine(QPoint(0, 0), QPoint(4, 4));
+    QCOMPARE(diagonal.size(), static_cast<size_t>(5U));
+    QCOMPARE(diagonal.front(), QPoint(0, 0));
+    QCOMPARE(diagonal.back(), QPoint(4, 4));
 
     const std::vector<QPoint> reverse_shallow = vchar64::ComputeBresenhamLine(QPoint(6, 2), QPoint(1, 0));
     QCOMPARE(reverse_shallow.front(), QPoint(6, 2));
@@ -213,8 +215,8 @@ void TestTier1Features::testBresenhamLineAndRectPoints()
 
     const std::vector<QPoint> outline = vchar64::ComputeRectPoints(QRect(1, 2, 4, 3), false);
     QCOMPARE(outline.size(), static_cast<size_t>(10U));
-    for (const QPoint& pt : outline) {
-        QVERIFY(pt.x() == 1 || pt.x() == 4 || pt.y() == 2 || pt.y() == 4);
+    for (const QPoint& point : outline) {
+        QVERIFY(point.x() == 1 || point.x() == 4 || point.y() == 2 || point.y() == 4);
     }
 
     const std::vector<QPoint> tiny_outline = vchar64::ComputeRectPoints(QRect(5, 5, 1, 1), false);
@@ -254,15 +256,15 @@ void TestTier1Features::testMaterialPaletteAndExport()
     QTemporaryDir temp_dir;
     QVERIFY(temp_dir.isValid());
 
-    const std::array<uint8_t, 4> materials { 0U, 1U, 2U, 7U };
+    static constexpr std::array<uint8_t, 4> kMaterials = { 0U, 1U, 2U, 7U };
     const QString asm_path = temp_dir.filePath(QStringLiteral("level-materials.s"));
-    const vchar64::Result<qint64> asm_res = StateExport::saveMaterialsAsm(
+    const vchar64::Result<qint64> asm_result = StateExport::saveMaterialsAsm(
         asm_path,
-        materials.data(),
-        materials.size(),
+        kMaterials.data(),
+        kMaterials.size(),
         palette,
         QStringLiteral("level_materials"));
-    QVERIFY(asm_res.isOk());
+    QVERIFY(asm_result.isOk());
     const QString asm_text = QString::fromUtf8(ReadWholeFile(asm_path));
     QVERIFY(asm_text.contains(QStringLiteral("MAT_SOLID = $01")));
     QVERIFY(asm_text.contains(QStringLiteral("MAT_ONE_WAY = $02")));
@@ -271,13 +273,13 @@ void TestTier1Features::testMaterialPaletteAndExport()
     QVERIFY(asm_text.contains(QStringLiteral("level_materials\n")));
 
     const QString c_path = temp_dir.filePath(QStringLiteral("level-materials.c"));
-    const vchar64::Result<qint64> c_res = StateExport::saveMaterialsC(
+    const vchar64::Result<qint64> c_result = StateExport::saveMaterialsC(
         c_path,
-        materials.data(),
-        materials.size(),
+        kMaterials.data(),
+        kMaterials.size(),
         palette,
         QStringLiteral("level_materials"));
-    QVERIFY(c_res.isOk());
+    QVERIFY(c_result.isOk());
     const QString c_text = QString::fromUtf8(ReadWholeFile(c_path));
     QVERIFY(c_text.contains(QStringLiteral("#define MAT_SOLID 1U")));
     QVERIFY(c_text.contains(QStringLiteral("#define MAT_ONE_WAY 2U")));
@@ -494,13 +496,13 @@ void TestTier1Features::testPixelBrushFloodFillReflectSwapPens()
 void TestTier1Features::testSwapCharsTilesAndInsertDeleteCharSlot()
 {
     State state;
-    State::TileProperties props;
-    props.size = QSize(2, 2);
-    props.interleaved = 1;
-    props.layoutMode = State::TILE_LAYOUT_ARBITRARY;
-    props.tileCount = 8;
+    State::TileProperties tile_properties;
+    tile_properties.size = QSize(2, 2);
+    tile_properties.interleaved = 1;
+    tile_properties.layoutMode = State::TILE_LAYOUT_ARBITRARY;
+    tile_properties.tileCount = 8;
     state.setForegroundColorMode(State::FOREGROUND_COLOR_PER_CHAR_DEF);
-    state.setTileProperties(props);
+    state.setTileProperties(tile_properties);
     state.setMapSize(QSize(4, 4));
     state.mapAdd();
     state.setMapIndex(0);
@@ -551,15 +553,15 @@ void TestTier1Features::testSwapCharsTilesAndInsertDeleteCharSlot()
     state.mapPaint(QPoint(2, 2), 3, false);
     state.setMapIndex(0);
 
-    vchar64::TerrainSet ts = MakeFullEdge4TerrainSet(1U, 0U);
-    state.setTerrainSets(std::vector<vchar64::TerrainSet> { ts });
+    vchar64::TerrainSet terrain_set = MakeFullEdge4TerrainSet(1U, 0U);
+    state.setTerrainSets(std::vector<vchar64::TerrainSet> { terrain_set });
 
-    const int tile1_c0 = state.getTileCharIndex(1, 0, 0);
-    const int tile3_c0 = state.getTileCharIndex(3, 0, 0);
+    const int tile1_char0 = state.getTileCharIndex(1, 0, 0);
+    const int tile3_char0 = state.getTileCharIndex(3, 0, 0);
 
     state.swapTiles(1, 3);
-    QCOMPARE(state.getTileCharIndex(1, 0, 0), tile3_c0);
-    QCOMPARE(state.getTileCharIndex(3, 0, 0), tile1_c0);
+    QCOMPARE(state.getTileCharIndex(1, 0, 0), tile3_char0);
+    QCOMPARE(state.getTileCharIndex(3, 0, 0), tile1_char0);
     QCOMPARE(state.getTileTag(1), static_cast<uint8_t>(6U));
     QCOMPARE(state.getTileTag(3), static_cast<uint8_t>(2U));
     QCOMPARE(state.getTileName(1), QStringLiteral("Spikes"));
@@ -601,13 +603,13 @@ void TestTier1Features::testSwapCharsTilesAndInsertDeleteCharSlot()
 void TestTier1Features::testMapBatchPaintTransformsCropAndFindUsages()
 {
     State state;
-    State::TileProperties props;
-    props.size = QSize(1, 1);
-    props.interleaved = 1;
-    props.layoutMode = State::TILE_LAYOUT_FORMULA;
-    props.tileCount = 0;
+    State::TileProperties tile_properties;
+    tile_properties.size = QSize(1, 1);
+    tile_properties.interleaved = 1;
+    tile_properties.layoutMode = State::TILE_LAYOUT_FORMULA;
+    tile_properties.tileCount = 0;
     state.setForegroundColorMode(State::FOREGROUND_COLOR_PER_CHAR);
-    state.setTileProperties(props);
+    state.setTileProperties(tile_properties);
     state.setMapSize(QSize(4, 3));
     state.mapAdd();
     state.setMapIndex(0);
@@ -705,7 +707,7 @@ void TestTier1Features::testProjectV6PersistenceMtnmAndTrrn()
     // 2. Setting MaterialPalette and TerrainSets emits signals, supports undo/redo,
     //    upgrades project to v6 with "MTNM" & "TRRN", and reloads cleanly.
     State state;
-    QSignalSpy mat_spy(&state, &State::materialPaletteUpdated);
+    QSignalSpy material_spy(&state, &State::materialPaletteUpdated);
     QSignalSpy terrain_spy(&state, &State::terrainSetsUpdated);
 
     vchar64::MaterialPalette custom_palette = vchar64::MaterialPalette::makeDefault();
@@ -713,7 +715,7 @@ void TestTier1Features::testProjectV6PersistenceMtnmAndTrrn()
     custom_palette.entries[4].name = QStringLiteral("Lava");
     custom_palette.entries[4].color = QColor(255, 64, 0, 220);
     state.setMaterialPalette(custom_palette);
-    QCOMPARE(mat_spy.count(), 1);
+    QCOMPARE(material_spy.count(), 1);
     QCOMPARE(state.materialPalette(), custom_palette);
 
     std::vector<vchar64::TerrainSet> custom_terrains {

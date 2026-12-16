@@ -24,15 +24,19 @@ limitations under the License.
 #include <algorithm>
 #include <cmath>
 
+#include <QByteArray>
 #include <QColor>
 #include <QCoreApplication>
 #include <QDate>
 #include <QDateTime>
 #include <QDebug>
 #include <QDir>
+#include <QLatin1Char>
 #include <QLatin1String>
 #include <QLatin1StringView>
 #include <QSettings>
+#include <QString>
+#include <QStringList>
 #include <QTime>
 #include <QVariant>
 
@@ -128,19 +132,6 @@ void Preferences::deleteInstance()
     _instance = nullptr;
 }
 
-Preferences::Preferences()
-    : _settings(QStringLiteral("RetroMoe"), QStringLiteral("VChar64"))
-{
-    qDebug() << _settings.fileName();
-}
-
-Preferences::~Preferences()
-{
-    if (_instance == this) {
-        _instance = nullptr;
-    }
-}
-
 void Preferences::setGridColor(const QColor& color)
 {
     if (getGridColor() == color) {
@@ -156,9 +147,9 @@ QColor Preferences::getGridColor() const
     return _settings.value(QLatin1String("UI/gridColor"), QColor(0, 128, 0)).value<QColor>();
 }
 
-void Preferences::setOpenLastFiles(bool enable_it)
+void Preferences::setOpenLastFiles(bool enabled)
 {
-    _settings.setValue(QLatin1String("Startup/OpenLastFiles"), enable_it);
+    _settings.setValue(QLatin1String("Startup/OpenLastFiles"), enabled);
 }
 
 bool Preferences::getOpenLastFiles() const
@@ -166,9 +157,9 @@ bool Preferences::getOpenLastFiles() const
     return _settings.value(QLatin1String("Startup/OpenLastFiles"), true).toBool();
 }
 
-void Preferences::setCheckUpdates(bool enable_it)
+void Preferences::setCheckUpdates(bool enabled)
 {
-    _settings.setValue(QLatin1String("Install/CheckForUpdates"), enable_it);
+    _settings.setValue(QLatin1String("Install/CheckForUpdates"), enabled);
 }
 
 bool Preferences::getCheckUpdates() const
@@ -275,8 +266,8 @@ void Preferences::setLastDirectory(FileDialogKind kind, const QString& path)
 
 QString Preferences::getLastDirectory(FileDialogKind kind) const
 {
-    const QString specific = _settings.value(DirectoryKeyForKind(kind)).toString();
-    return specific.isEmpty() ? getLastUsedDirectory() : specific;
+    const QString category_directory = _settings.value(DirectoryKeyForKind(kind)).toString();
+    return category_directory.isEmpty() ? getLastUsedDirectory() : category_directory;
 }
 
 void Preferences::setLastUsedOpenFilter(const QString& filter)
@@ -404,14 +395,14 @@ QStringList Preferences::getSavedLayoutNames() const
 
 void Preferences::saveNamedLayout(const QString& name, const QByteArray& state)
 {
-    const QString trimmed = name.trimmed();
-    if (trimmed.isEmpty()
-        || trimmed.contains(QLatin1Char('/'))
-        || trimmed.contains(QLatin1Char('\\'))) {
+    const QString trimmed_name = name.trimmed();
+    if (trimmed_name.isEmpty()
+        || trimmed_name.contains(QLatin1Char('/'))
+        || trimmed_name.contains(QLatin1Char('\\'))) {
         return;
     }
     _settings.beginGroup(kSavedLayoutsGroup);
-    _settings.setValue(trimmed, state);
+    _settings.setValue(trimmed_name, state);
     _settings.endGroup();
 }
 
@@ -510,9 +501,9 @@ QString Preferences::getExternalCommandLine() const
     return _settings.value(QLatin1String("externalCommand/commandLine")).toString();
 }
 
-void Preferences::setExternalCommandWorkDir(const QString& dir)
+void Preferences::setExternalCommandWorkDir(const QString& working_directory)
 {
-    _settings.setValue(QLatin1String("externalCommand/workDir"), dir);
+    _settings.setValue(QLatin1String("externalCommand/workDir"), working_directory);
 }
 
 QString Preferences::getExternalCommandWorkDir() const
@@ -551,14 +542,14 @@ QStringList Preferences::getViceRipPresetNames() const
 
 void Preferences::saveViceRipPreset(const QString& name, const QByteArray& json_payload)
 {
-    const QString trimmed = name.trimmed();
-    if (trimmed.isEmpty()
-        || trimmed.contains(QLatin1Char('/'))
-        || trimmed.contains(QLatin1Char('\\'))) {
+    const QString trimmed_name = name.trimmed();
+    if (trimmed_name.isEmpty()
+        || trimmed_name.contains(QLatin1Char('/'))
+        || trimmed_name.contains(QLatin1Char('\\'))) {
         return;
     }
     _settings.beginGroup(QLatin1String("ViceRipPresets"));
-    _settings.setValue(trimmed, json_payload);
+    _settings.setValue(trimmed_name, json_payload);
     _settings.endGroup();
 }
 
@@ -615,4 +606,17 @@ void Preferences::setViceSidebarVisible(bool visible)
 bool Preferences::getViceSidebarVisible() const
 {
     return _settings.value(QLatin1String("vice/sidebarVisible"), true).toBool();
+}
+
+Preferences::Preferences()
+    : _settings(QStringLiteral("RetroMoe"), QStringLiteral("VChar64"))
+{
+    qDebug() << _settings.fileName();
+}
+
+Preferences::~Preferences()
+{
+    if (_instance == this) {
+        _instance = nullptr;
+    }
 }

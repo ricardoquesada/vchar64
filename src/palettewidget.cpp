@@ -19,6 +19,7 @@ limitations under the License.
 #include "palettewidget.h"
 
 #include <algorithm>
+#include <cstddef>
 
 #include <QColor>
 #include <QFont>
@@ -29,6 +30,9 @@ limitations under the License.
 #include <QPoint>
 #include <QRect>
 #include <QResizeEvent>
+#include <QRgb>
+#include <QSize>
+#include <QString>
 #include <QWidget>
 
 #include "core/indexformat.h"
@@ -43,17 +47,17 @@ constexpr int kDefaultSwatchHeight = 16;
 constexpr int kColumns = 8;
 constexpr int kRows = 2;
 
-// Maps widget-local coordinates `pos` into a clamped C64 color index (`0..15`)
+// Maps widget-local coordinates `position` into a clamped C64 color index (`0..15`)
 // for the `kColumns x kRows` swatch grid, respecting luminance order when enabled.
 [[nodiscard]] int ColorIndexAtPosition(
-    const QPoint& pos,
+    const QPoint& position,
     const QSize& swatch_size,
     bool luminance_order) noexcept
 {
     const int safe_width = std::max(1, swatch_size.width());
     const int safe_height = std::max(1, swatch_size.height());
-    const int column = std::clamp(pos.x() / safe_width, 0, kColumns - 1);
-    const int row = std::clamp(pos.y() / safe_height, 0, kRows - 1);
+    const int column = std::clamp(position.x() / safe_width, 0, kColumns - 1);
+    const int row = std::clamp(position.y() / safe_height, 0, kRows - 1);
     const int slot = kColumns * row + column;
     return luminance_order ? Palette::kLuminanceOrder[static_cast<size_t>(slot)] : slot;
 }
@@ -109,11 +113,13 @@ void PaletteWidget::paintEvent(QPaintEvent* event)
     selection_pen.setWidth(3);
     selection_pen.setStyle(Qt::PenStyle::DotLine);
 
-    const bool show_mc_fg_hint = (selected_pen == State::PEN_FOREGROUND && state != nullptr && state->isMulticolorMode());
-    const bool use_luma_order = _luminanceOrder && !show_mc_fg_hint;
+    const bool show_multicolor_foreground_hint = (selected_pen == State::PEN_FOREGROUND
+        && state != nullptr
+        && state->isMulticolorMode());
+    const bool use_luminance_order = _luminanceOrder && !show_multicolor_foreground_hint;
 
     QFont label_font;
-    if (show_mc_fg_hint) {
+    if (show_multicolor_foreground_hint) {
         label_font = painter.font();
         label_font.setPixelSize(std::clamp(_pixelSize.height() - 5, 7, 11));
         label_font.setBold(true);
@@ -122,9 +128,11 @@ void PaletteWidget::paintEvent(QPaintEvent* event)
     for (int row = 0; row < kRows; ++row) {
         for (int col = 0; col < kColumns; ++col) {
             const int slot = kColumns * row + col;
-            const int swatch_color = use_luma_order ? Palette::kLuminanceOrder[static_cast<size_t>(slot)] : slot;
+            const int swatch_color_index = use_luminance_order
+                ? Palette::kLuminanceOrder[static_cast<size_t>(slot)]
+                : slot;
 
-            if (swatch_color == current_color) {
+            if (swatch_color_index == current_color) {
                 painter.setPen(selection_pen);
             } else {
                 painter.setPen(Qt::PenStyle::NoPen);
@@ -132,12 +140,12 @@ void PaletteWidget::paintEvent(QPaintEvent* event)
 
             // In VIC-II Multicolor mode, Color RAM bit 3 selects Multicolor (8..15) vs Hi-Res (0..7)
             // while bits 0..2 select the actual foreground color (0..7).
-            int displayed_color = swatch_color;
-            if (show_mc_fg_hint) {
+            int displayed_color = swatch_color_index;
+            if (show_multicolor_foreground_hint) {
                 displayed_color %= 8;
             }
-            const QColor swatch_rgb = Palette::getColor(displayed_color);
-            painter.setBrush(swatch_rgb);
+            const QColor swatch_color = Palette::getColor(displayed_color);
+            painter.setBrush(swatch_color);
 
             const QRect swatch_rect(
                 col * _pixelSize.width(),
@@ -146,15 +154,15 @@ void PaletteWidget::paintEvent(QPaintEvent* event)
                 _pixelSize.height() - 1);
             painter.drawRect(swatch_rect);
 
-            if (show_mc_fg_hint) {
+            if (show_multicolor_foreground_hint) {
                 painter.setFont(label_font);
-                painter.setPen(qGray(swatch_rgb.rgb()) > 128 ? Qt::black : Qt::white);
+                painter.setPen(qGray(swatch_color.rgb()) > 128 ? Qt::black : Qt::white);
                 painter.drawText(swatch_rect, Qt::AlignCenter, (row == 0) ? QStringLiteral("H") : QStringLiteral("M"));
             }
         }
     }
 
-    if (show_mc_fg_hint) {
+    if (show_multicolor_foreground_hint) {
         QPen divider_pen(QWidget::palette().color(QWidget::foregroundRole()));
         divider_pen.setWidth(1);
         painter.setPen(divider_pen);
@@ -176,9 +184,9 @@ void PaletteWidget::mousePressEvent(QMouseEvent* event)
         return;
     }
 
-    const bool use_luma_order = _luminanceOrder
+    const bool use_luminance_order = _luminanceOrder
         && !(state->getSelectedPen() == State::PEN_FOREGROUND && state->isMulticolorMode());
-    const int color_index = ColorIndexAtPosition(event->pos(), _pixelSize, use_luma_order);
+    const int color_index = ColorIndexAtPosition(event->pos(), _pixelSize, use_luminance_order);
     const int selected_pen = state->getSelectedPen();
     MainWindow::getInstance()->applyPaletteColor(selected_pen, color_index);
     update();
@@ -193,9 +201,9 @@ void PaletteWidget::mouseMoveEvent(QMouseEvent* event)
     }
 
     const State* const state = _activeState.data();
-    const bool use_luma_order = _luminanceOrder
+    const bool use_luminance_order = _luminanceOrder
         && !(state != nullptr && state->getSelectedPen() == State::PEN_FOREGROUND && state->isMulticolorMode());
-    const int color_index = ColorIndexAtPosition(event->pos(), _pixelSize, use_luma_order);
+    const int color_index = ColorIndexAtPosition(event->pos(), _pixelSize, use_luminance_order);
     if (state != nullptr && state->getSelectedPen() == State::PEN_FOREGROUND && state->isMulticolorMode()) {
         const int displayed_color = color_index % 8;
         const QString mode_label = (color_index >= 8) ? tr("Multicolor") : tr("Hi-Res");

@@ -14,20 +14,17 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file importvicedialog.h
- * @brief Spacious 2-column VICE Snapshot Studio dialog (`vchar64_ui`).
- *
- * Thin Studio shell coordinating headless `vchar64::vice::ViceRipSession`,
- * a private 1-thread cancelable `QThreadPool` for asynchronous Pass-A/Pass-B
- * static RAM analysis (`ViceMemoryAnalyzer`), interactive 64 KiB
- * `ViceMemoryMapBar`, collapsible `ViceDiscoverySidebar`, three single-
- * responsibility workspace tabs (`ViceCharsetTab`, `ViceTilesTab`,
- * `ViceMapTab`), C128 RAM bank switching, versioned `.vchar64vice.json`
- * recipe export/import, and the persistent Destination & Asset Checklist footer.
- */
+#ifndef VCHAR64_IMPORTVICEDIALOG_H_
+#define VCHAR64_IMPORTVICEDIALOG_H_
 
-#pragma once
+// Two-column VICE Snapshot Studio dialog and destination enum (`vchar64_ui`).
+//
+// Thin Studio shell coordinating headless `vchar64::vice::ViceRipSession`, a
+// private 1-thread cancelable `QThreadPool` for async Pass-A/Pass-B static RAM
+// analysis (`ViceMemoryAnalyzer`), interactive 64 KiB `ViceMemoryMapBar`,
+// collapsible `ViceDiscoverySidebar`, three workspace tabs (`ViceCharsetTab`,
+// `ViceTilesTab`, `ViceMapTab`), C128 RAM bank switching, versioned
+// `.vchar64vice.json` recipe export/import, and the destination footer.
 
 #include <atomic>
 #include <cstdint>
@@ -64,87 +61,79 @@ class ViceCharsetTab;
 class ViceDiscoverySidebar;
 class ViceMapTab;
 
-/** @brief Selected destination when `ImportVICEDialog` is accepted. */
+// Selected destination when `ImportVICEDialog` is accepted.
 enum class ViceImportTarget : uint8_t {
-    kNewProject = 0, /**< Adopt `takeImportedState()` into a new untitled document tab. */
-    kCurrentProject = 1, /**< Merge `takeMergePayload()` into the active document. */
+    kNewProject = 0, // Adopt `takeImportedState()` into a new untitled document tab.
+    kCurrentProject = 1, // Merge `takeMergePayload()` into the active document.
 };
 
-/**
- * @brief Interactive 2-column VICE Snapshot Studio dialog for inspecting,
- *        discovering, cropping, cherry-picking, and importing C64/C128 assets
- *        from a VICE `.vsf` snapshot.
- */
+// Interactive 2-column VICE Snapshot Studio dialog for inspecting, discovering,
+// cropping, cherry-picking, and importing C64/C128 assets from a VICE `.vsf`
+// snapshot.
 class ImportVICEDialog : public QDialog {
     Q_OBJECT
 
 public:
-    /**
-     * @brief Constructs the VICE Snapshot Studio dialog.
-     *
-     * @param parent Optional parent widget.
-     * @param activeState Optional active document enabling "Import into Current Project"
-     *        and live `CheckViceMergeCompatibility()` diagnostics.
-     * @param activeDocumentTitle Display title of `activeState` shown in target/plan labels.
-     * @param preselectedPath Explicit `.vsf` path loaded immediately; when empty, auto-loads
-     *        `Preferences::getLastViceSnapshotPath()` if that file still exists on disk.
-     */
+    // Constructs the VICE Snapshot Studio dialog.
+    //
+    // `activeState` optionally enables "Import into Current Project" and live
+    // `CheckViceMergeCompatibility()` diagnostics, with `activeDocumentTitle`
+    // displayed in target/plan labels. `preselectedPath` loads an explicit
+    // `.vsf` file immediately; when empty, the dialog auto-loads
+    // `Preferences::getLastViceSnapshotPath()` if that file still exists on
+    // disk.
     explicit ImportVICEDialog(
         QWidget* parent = nullptr,
         const State* activeState = nullptr,
         const QString& activeDocumentTitle = QString(),
         const QString& preselectedPath = QString());
-    /**
-     * @brief Stops coalesced drag timers, cancels queued/in-flight background
-     *        analysis (`_analysisPool.clear()` + `_analysisPool.waitForDone()`),
-     *        and disconnects child-widget signals before `~QWidget()` destroys children.
-     */
+    // Stops coalesced drag timers, cancels queued/in-flight background analysis
+    // (`_analysisPool.clear()` and `_analysisPool.waitForDone()`), and
+    // disconnects child-widget signals before `~QWidget()` destroys children.
     ~ImportVICEDialog() override;
 
-    /** @brief Returns the currently selected `.vsf` snapshot path. */
+    // Returns the currently selected `.vsf` snapshot path.
     [[nodiscard]] const QString& getFilepath() const noexcept;
 
-    /**
-     * @brief Loads and validates @p filepath synchronously, then starts async Pass-A analysis.
-     *
-     * No-op when @p filepath is empty or matches the already-loaded valid file.
-     */
+    // Loads and validates `filepath` synchronously, then starts async Pass-A
+    // analysis. No-op when `filepath` is empty or matches the already-loaded
+    // valid file.
     void setFilepath(const QString& filepath);
 
-    /**
-     * @brief Flushes any coalesced drag sync and returns the live preview `State`
-     *        (or `nullptr` if no valid `.vsf` is loaded).
-     */
+    // Flushes any coalesced drag sync and returns the live preview `State`, or
+    // `nullptr` if no valid `.vsf` is loaded.
     [[nodiscard]] const State* previewState() const;
 
-    /** @brief Returns whether the dialog targets a new project or the active project/sprite bank. */
+    // Returns whether the dialog targets a new project or the active
+    // project/sprite bank.
     [[nodiscard]] ViceImportTarget selectedTarget() const noexcept;
 
-    /**
-     * @brief Transfers ownership of the finalized new-project `State` after `Accepted`.
-     * @return Finalized `State`, or `nullptr` if canceled, Current Project was chosen, or already consumed.
-     */
+    // Transfers ownership of the finalized new-project `State` after
+    // `Accepted`. Returns `nullptr` if canceled, Current Project was chosen, or
+    // the state was already consumed.
     [[nodiscard]] std::unique_ptr<State> takeImportedState() noexcept;
 
-    /** @brief Transfers the staged `ViceMergePayload` for Current Project / Sprite Editor merge. */
+    // Transfers the staged `ViceMergePayload` for Current Project / Sprite
+    // Editor merge.
     [[nodiscard]] vchar64::ViceMergePayload takeMergePayload() noexcept;
 
-    /** @brief Returns the active `ViceMergeSelection` reflecting user checkboxes and compatibility guards. */
+    // Returns the active `ViceMergeSelection` reflecting user checkboxes and
+    // compatibility guards.
     [[nodiscard]] vchar64::ViceMergeSelection mergeSelection() const noexcept;
 
-    /** @brief Writes the active `ViceRipRecipe` as indented schema-v2 JSON to @p filepath. */
+    // Writes the active `ViceRipRecipe` as indented schema-v2 JSON to
+    // `filepath`.
     [[nodiscard]] bool exportRecipeToFile(const QString& filepath) const;
 
-    /** @brief Reads and applies a v1/v2 `.vchar64vice.json` recipe from @p filepath. */
+    // Reads and applies a v1/v2 `.vchar64vice.json` recipe from `filepath`.
     [[nodiscard]] bool importRecipeFromFile(const QString& filepath);
 
-    /**
-     * @brief Flushes pending syncs, finalizes the new-project `State` or merge payload,
-     *        persists snapshot preferences and dialog geometry, and accepts the dialog.
-     */
+    // Flushes pending syncs, finalizes the new-project `State` or merge
+    // payload, persists snapshot preferences and dialog geometry, and accepts
+    // the dialog.
     void accept() override;
 
-    /** @brief Persists dialog geometry on close (`accept` or `reject`). */
+    // Persists dialog geometry on close (`accept` or `reject`).
     void done(int resultCode) override;
 
 protected:
@@ -277,7 +266,7 @@ private:
     QLabel* _telemetryLine2 = nullptr;
     ViceMemoryMapBar* _memoryMapBar = nullptr;
 
-    // 2-Column Studio Splitter (Discovery Sidebar + 3 Workspace Tabs).
+    // Two-column Studio Splitter (Discovery Sidebar + 3 Workspace Tabs).
     QSplitter* _studioSplitter = nullptr;
     ViceDiscoverySidebar* _discoverySidebar = nullptr;
     QTabWidget* _tabWidget = nullptr;
@@ -302,3 +291,5 @@ private:
     QPushButton* _cancelBtn = nullptr;
     QPushButton* _importBtn = nullptr;
 };
+
+#endif // VCHAR64_IMPORTVICEDIALOG_H_

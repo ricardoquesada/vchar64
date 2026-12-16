@@ -14,12 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file importfontdialog.h
- * @brief Modal TrueType/OpenType font-to-C64 charset/tileset/map import dialog (`vchar64`).
- */
-
-#pragma once
+#ifndef VCHAR64_IMPORTFONTDIALOG_H_
+#define VCHAR64_IMPORTFONTDIALOG_H_
 
 #include <cstdint>
 #include <memory>
@@ -37,17 +33,15 @@ class State;
 
 namespace Ui {
 class ImportFontDialog;
-}
+} // namespace Ui
 
-/**
- * @brief Interactive two-pane dialog converting system or external `.ttf`/`.otf` fonts
- *        into C64 charsets, multi-character Arbitrary tiles, specimen/scroller maps,
- *        and proportional font kerning tables.
- *
- * Caches Stage 1 `vchar64::rasterizeFontGlyphs()` bitmaps up to `64 MiB` so Stage 2
- * threshold, color swatch, map layout, and Force Fit updates run immediately via
- * `vchar64::convertRasterizedFontToState()`.
- */
+// Interactive two-pane dialog converting system or external `.ttf`/`.otf` fonts
+// into C64 charsets, multi-character Arbitrary tiles, specimen/scroller maps,
+// and proportional font kerning tables.
+//
+// Caches Stage 1 `vchar64::rasterizeFontGlyphs()` bitmaps up to 64 MiB so
+// Stage 2 threshold, color swatch, map layout, and Force Fit updates run
+// immediately via `vchar64::convertRasterizedFontToState()`.
 class ImportFontDialog : public QDialog {
     Q_OBJECT
 
@@ -55,20 +49,22 @@ public:
     explicit ImportFontDialog(QWidget* parent = nullptr);
     ~ImportFontDialog() override;
 
-    /** @brief Loads an external `.ttf`/`.otf` file (no-op if empty) and refreshes the live preview. */
+    // Loads an external `.ttf`/`.otf` file (no-op if empty) and refreshes the
+    // live preview.
     void setFontFilepath(const QString& path);
 
-    /** @brief Returns the suggested untitled tab title (external font base name or active font family). */
+    // Returns the suggested untitled tab title (external font base name or
+    // active font family).
     [[nodiscard]] QString documentTitle() const;
 
-    /**
-     * @brief Transfers ownership of the converted `State` after `exec() == QDialog::Accepted`.
-     * @return Converted `State`, or `nullptr` if the dialog was canceled or already consumed.
-     */
+    // Transfers ownership of the converted `State` after
+    // `exec() == QDialog::Accepted`. Returns `nullptr` if the dialog was
+    // canceled or the state was already consumed.
     [[nodiscard]] std::unique_ptr<State> takeImportedState() noexcept;
 
 protected:
-    /** @brief Opens a live `SelectColorDialog` when clicking enabled BG, FG, MC1, or MC2 swatches. */
+    // Opens a live `SelectColorDialog` when clicking enabled BG, FG, MC1, or
+    // MC2 swatches.
     void mousePressEvent(QMouseEvent* event) override;
 
 private:
@@ -131,3 +127,5 @@ private:
     vchar64::FontImportOutput _output;
     std::unique_ptr<State> _importedState;
 };
+
+#endif // VCHAR64_IMPORTFONTDIALOG_H_

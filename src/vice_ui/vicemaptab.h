@@ -14,20 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file vicemaptab.h
- * @brief VICE Snapshot Studio Tab 3: full-bleed World Map free-camera inspector,
- *        non-destructive interactive Crop tool, 1-click duplicate-half crop
- *        banner, and Map -> Tileset click cross-link (`vchar64_ui`).
- *
- * Passively synchronized from `vchar64::vice::ViceRipSession` under
- * `QSignalBlocker`. Discovered map candidates live canonically inside
- * `ViceDiscoverySidebar` (`"mapCandidateListWidget"`); when the sidebar is
- * collapsed, Tab 3 exposes `"Show Discovered Maps"` (`"showDiscoveredMapsButton"`)
- * so candidates are always one click away.
- */
-
-#pragma once
+#ifndef VCHAR64_VICE_UI_VICEMAPTAB_H_
+#define VCHAR64_VICE_UI_VICEMAPTAB_H_
 
 #include <cstdint>
 #include <optional>
@@ -54,11 +42,16 @@ namespace vchar64::vice {
 class ViceRipSession;
 } // namespace vchar64::vice
 
-/**
- * @brief Workspace Tab 3 hosting custom RAM map controls, free-camera zoom /
- *        Grid / CRT / Crop toolbar, 1-click duplicate-half crop banner, and
- *        full-bleed `ViceViewportCanvas` (`"tab3MapPreview"`).
- */
+// VICE Snapshot Studio Tab 3 hosting custom RAM map controls, free-camera zoom,
+// Grid, CRT, and non-destructive interactive Crop toolbar, 1-click
+// duplicate-half crop banner, Map-to-Tileset click cross-link, and full-bleed
+// ViceViewportCanvas ("tab3MapPreview").
+//
+// Passively synchronized from vchar64::vice::ViceRipSession under
+// QSignalBlocker. Discovered map candidates live canonically inside
+// ViceDiscoverySidebar ("mapCandidateListWidget"); when the sidebar is
+// collapsed, Tab 3 exposes "Show Discovered Maps" ("showDiscoveredMapsButton")
+// so candidates remain one click away.
 class ViceMapTab : public QWidget {
     Q_OBJECT
 
@@ -66,69 +59,78 @@ public:
     explicit ViceMapTab(QWidget* parent = nullptr);
     ~ViceMapTab() override;
 
-    /** @brief Passively synchronizes all controls, crop overlay, and `tab3MapPreview` from `session`. */
+    // Passively synchronizes all controls, crop overlay, and tab3MapPreview
+    // from session.
     void syncFromSession(
         vchar64::vice::ViceRipSession& session,
         bool validSnapshot);
 
-    /** @brief Shows `"Show Discovered Maps"` whenever the left `ViceDiscoverySidebar` is collapsed. */
+    // Shows "Show Discovered Maps" whenever the left ViceDiscoverySidebar is
+    // collapsed.
     void setSidebarVisible(bool sidebarVisible);
 
-    /** @brief Updates the 1-click duplicate-half crop banner for the currently active map. */
+    // Updates the 1-click duplicate-half crop banner for the currently active
+    // map.
     void setSuggestedDuplicateHalfDiscovery(
         const std::optional<vchar64::vice::MapDiscovery>& discovery,
         bool hasActiveCrop);
 
-    /** @brief Syncs Grid toggle button and `tab3MapPreview` programmatically without emitting signals. */
+    // Syncs the Grid toggle button and tab3MapPreview programmatically without
+    // emitting signals.
     void setGridVisible(bool visible);
-    /** @brief Syncs CRT toggle button and `tab3MapPreview` programmatically without emitting signals. */
+    // Syncs the CRT toggle button and tab3MapPreview programmatically without
+    // emitting signals.
     void setCrtPreviewEnabled(bool enabled);
 
-    /** @brief Detaches preview sources and hides banners when no valid snapshot is loaded. */
+    // Detaches preview sources and hides banners when no valid snapshot is
+    // loaded.
     void clearPreview();
 
-    /** @brief Returns the last entered Custom Map RAM address (`$0000`–`$FFFF`). */
+    // Returns the last entered Custom Map RAM address ($0000..$FFFF).
     [[nodiscard]] int rememberedCustomMapAddress() const noexcept;
-    /** @brief Returns the last entered Custom Map dimensions `(W, H)`. */
+    // Returns the last entered Custom Map dimensions (W, H).
     [[nodiscard]] QSize rememberedCustomMapSize() const noexcept;
-    /** @brief Returns the selected `ViceMapLayout`. */
+    // Returns the selected ViceMapLayout.
     [[nodiscard]] vchar64::vice::ViceMapLayout rememberedMapLayout() const noexcept;
-    /** @brief Returns `true` when `map16BitCheck` is checked. */
+    // Returns true when map16BitCheck is checked.
     [[nodiscard]] bool isMap16BitChecked() const noexcept;
 
 signals:
-    /** @brief Emitted when switching between Live Screen RAM (`false`) and Custom RAM Map (`true`). */
+    // Emitted when switching between Live Screen RAM (false) and Custom RAM Map
+    // (true).
     void mapSourceChanged(bool customMap);
-    /** @brief Emitted synchronously on discrete Custom Map address changes. */
+    // Emitted synchronously on discrete Custom Map address changes.
     void mapAddressChanged(int address);
-    /** @brief Emitted continuously while dragging `mapSlider`. */
+    // Emitted continuously while dragging mapSlider.
     void mapAddressDragged(int address);
-    /** @brief Emitted when slider dragging finishes so pending syncs flush immediately. */
+    // Emitted when slider dragging finishes so pending syncs flush immediately.
     void addressDragFinished();
-    /** @brief Emitted when Custom Map width, height, layout, or 16-bit LE changes. */
+    // Emitted when Custom Map width, height, layout, or 16-bit LE changes.
     void mapGeometryChanged(QSize mapSize, vchar64::vice::ViceMapLayout layout, bool map16BitLE);
 
-    /** @brief Emitted when `Auto H` is clicked. */
+    // Emitted when Auto H is clicked.
     void autoHeightRequested();
-    /** @brief Emitted when `Scan Maps` is clicked. */
+    // Emitted when Scan Maps is clicked.
     void scanMapsRequested();
-    /** @brief Emitted when `"Show Discovered Maps"` is clicked (re-opens sidebar). */
+    // Emitted when "Show Discovered Maps" is clicked to reopen the sidebar.
     void showDiscoveredMapsRequested();
 
-    /** @brief Emitted when `Alt`+wheel scrubs in Live Screen RAM mode (delegated to Screen RAM). */
+    // Emitted when Alt+wheel scrubs in Live Screen RAM mode (delegated to
+    // Screen RAM).
     void screenScrubStepped(int deltaSteps);
 
-    /** @brief Emitted when interactive Crop dragging or Clear Crop updates the crop rect. */
+    // Emitted when interactive Crop dragging or Clear Crop updates the crop
+    // rect.
     void cropRectChanged(std::optional<QRect> cropRect);
-    /** @brief Emitted when the 1-click duplicate-half banner button is clicked. */
+    // Emitted when the 1-click duplicate-half banner button is clicked.
     void applySuggestedCropRequested(const QRect& suggestedCrop);
 
-    /** @brief Emitted when a map cell is clicked (or `"Inspect Tile $XX in Tileset"` is clicked). */
+    // Emitted when a map cell or "Inspect Tile $XX in Tileset" is clicked.
     void inspectTileRequested(int tileIndex);
 
-    /** @brief Emitted when the Map toolbar `Grid` button toggles. */
+    // Emitted when the Map toolbar Grid button toggles.
     void gridToggled(bool visible);
-    /** @brief Emitted when the Map toolbar `CRT` button toggles. */
+    // Emitted when the Map toolbar CRT button toggles.
     void crtPreviewToggled(bool enabled);
 
 private slots:
@@ -183,3 +185,5 @@ private:
     QPushButton* _clearCropBtn = nullptr;
     QPushButton* _inspectTileBtn = nullptr;
 };
+
+#endif // VCHAR64_VICE_UI_VICEMAPTAB_H_

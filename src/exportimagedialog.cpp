@@ -29,6 +29,7 @@ limitations under the License.
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QLatin1Char>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
@@ -65,8 +66,8 @@ constexpr qsizetype kMaxListedOverwriteFiles = 6;
         if (!export_all_maps || map_count <= 1) {
             targets.append(State::filenameFixSuffix(base_filename, State::EXPORT_FEATURE_MAP));
         } else {
-            for (int map_idx = 0; map_idx < map_count; ++map_idx) {
-                targets.append(State::mapFilenameFixSuffix(base_filename, map_idx, map_count));
+            for (int map_index = 0; map_index < map_count; ++map_index) {
+                targets.append(State::mapFilenameFixSuffix(base_filename, map_index, map_count));
             }
         }
     }
@@ -82,7 +83,7 @@ ExportImageDialog::ExportImageDialog(State* state, QWidget* parent)
 {
     ui->setupUi(this);
 
-    const QString last_dir = Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Image);
+    const QString last_directory = Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Image);
 
     QString initial_filename = _state->getExportedFilename();
     if (initial_filename.isEmpty()) {
@@ -92,7 +93,7 @@ ExportImageDialog::ExportImageDialog(State* state, QWidget* parent)
     if (!initial_filename.isEmpty()) {
         initial_filename = FileUtils::replaceExtension(initial_filename, QStringLiteral("png"));
     } else {
-        initial_filename = QDir(last_dir).filePath(QStringLiteral("untitled.png"));
+        initial_filename = QDir(last_directory).filePath(QStringLiteral("untitled.png"));
     }
 
     ui->editFilename->setText(initial_filename);

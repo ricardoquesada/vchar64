@@ -39,16 +39,20 @@ limitations under the License.
 #include <QFontMetrics>
 #include <QImage>
 #include <QKeyEvent>
+#include <QLatin1Char>
+#include <QList>
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPen>
+#include <QPoint>
 #include <QPointF>
 #include <QRect>
 #include <QRectF>
 #include <QSizeF>
 #include <QString>
+#include <QWidget>
 #include <QtEndian>
 
 #include "core/documentimagerenderer.h"
@@ -1032,8 +1036,8 @@ void BigCharWidget::paintComposeBadges(QPainter& painter, const QRectF& exposed_
 
     // Evaluate cell size in screen pixels so the badge font stays crisp and
     // legible at any zoom level, and hide badges when cells shrink below 24 px.
-    const int sub_cell_px = static_cast<int>(std::floor(8.0 * zoomFactor()));
-    if (sub_cell_px < 24) {
+    const int sub_cell_pixels = static_cast<int>(std::floor(8.0 * zoomFactor()));
+    if (sub_cell_pixels < 24) {
         return;
     }
 
@@ -1060,8 +1064,8 @@ void BigCharWidget::paintComposeBadges(QPainter& painter, const QRectF& exposed_
     }
 
     QFont badge_font = painter.font();
-    const int font_px = std::clamp(sub_cell_px / 4, 9, 13);
-    badge_font.setPixelSize(font_px);
+    const int font_pixel_size = std::clamp(sub_cell_pixels / 4, 9, 13);
+    badge_font.setPixelSize(font_pixel_size);
     badge_font.setBold(true);
     painter.setFont(badge_font);
     const QFontMetrics metrics(badge_font);
@@ -1086,10 +1090,10 @@ void BigCharWidget::paintComposeBadges(QPainter& painter, const QRectF& exposed_
                                            .toUpper();
             const int text_width = metrics.horizontalAdvance(badge_text);
             const int text_height = metrics.height();
-            const int pad_x = 3;
-            const int pad_y = 1;
-            const int box_width = text_width + pad_x * 2;
-            const int box_height = text_height + pad_y * 2;
+            const int padding_x = 3;
+            const int padding_y = 1;
+            const int box_width = text_width + padding_x * 2;
+            const int box_height = text_height + padding_y * 2;
             const QRect badge_rect(
                 static_cast<int>(std::floor(cell_screen.right())) - box_width - 2,
                 static_cast<int>(std::floor(cell_screen.bottom())) - box_height - 2,
@@ -1130,19 +1134,19 @@ bool BigCharWidget::paintPixel(int pixel_x, int pixel_y, int pen, bool mergeable
         return false;
     }
 
-    const int px_width = _tileProperties.size.width() * 8;
-    const int px_height = _tileProperties.size.height() * 8;
-    const bool is_mc = IsSubCellMulticolor(*_state, _tileIndex, pixel_x, pixel_y);
-    const int step_x = is_mc ? 2 : 1;
+    const int tile_pixel_width = _tileProperties.size.width() * 8;
+    const int tile_pixel_height = _tileProperties.size.height() * 8;
+    const bool is_multicolor = IsSubCellMulticolor(*_state, _tileIndex, pixel_x, pixel_y);
+    const int step_x = is_multicolor ? 2 : 1;
 
     if (_brushSize <= 1) {
         int effective_pen = pen;
         int target_tile_pen = pen;
-        if (!is_mc) {
-            const bool is_bg = _state->isBackgroundPen(pen);
-            effective_pen = is_bg ? State::PEN_BACKGROUND : State::PEN_FOREGROUND;
+        if (!is_multicolor) {
+            const bool is_background = _state->isBackgroundPen(pen);
+            effective_pen = is_background ? State::PEN_BACKGROUND : State::PEN_FOREGROUND;
             // State::tileGetPen() returns raw 1-bit pixel values (0 or 1) in 1bpp modes.
-            target_tile_pen = is_bg ? 0 : 1;
+            target_tile_pen = is_background ? 0 : 1;
         }
 
         bool painted = false;
@@ -1156,20 +1160,20 @@ bool BigCharWidget::paintPixel(int pixel_x, int pixel_y, int pen, bool mergeable
     }
 
     QList<QPoint> points;
-    const int base_x = is_mc ? (pixel_x & ~1) : pixel_x;
+    const int base_x = is_multicolor ? (pixel_x & ~1) : pixel_x;
     for (int dy = 0; dy < _brushSize; ++dy) {
         for (int dx = 0; dx < _brushSize; ++dx) {
-            const int tx = base_x + dx * step_x;
-            const int ty = pixel_y + dy;
-            if (tx >= 0 && tx < px_width && ty >= 0 && ty < px_height) {
-                points.append(QPoint(tx, ty));
+            const int target_x = base_x + dx * step_x;
+            const int target_y = pixel_y + dy;
+            if (target_x >= 0 && target_x < tile_pixel_width && target_y >= 0 && target_y < tile_pixel_height) {
+                points.append(QPoint(target_x, target_y));
             }
         }
     }
     if (points.isEmpty()) {
         return false;
     }
-    const int effective_pen = is_mc
+    const int effective_pen = is_multicolor
         ? pen
         : (_state->isBackgroundPen(pen) ? State::PEN_BACKGROUND : State::PEN_FOREGROUND);
     _state->tilePaintPixels(_tileIndex, points, effective_pen, mergeable);

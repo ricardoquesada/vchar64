@@ -14,10 +14,10 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// ViceCharsetTab implementation: Workspace Tab 1 hosting side-by-side free-camera
-// Charset (16x16) and Screen RAM (with optional Active VIC-II Sprite Overlay)
-// ViceViewportCanvas previews, VIC Bank quick pills, clickable VIC palette
-// swatches, and a collapsible Advanced RAM Options drawer.
+// ViceCharsetTab implementation: Workspace Tab 1 hosting side-by-side
+// free-camera Charset (16x16) and Screen RAM ViceViewportCanvas previews, VIC
+// Bank quick pills, clickable VIC palette swatches, and a collapsible Advanced
+// RAM Options drawer.
 
 #include "vice_ui/vicecharsettab.h"
 
@@ -26,7 +26,6 @@ limitations under the License.
 #include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <vector>
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -36,40 +35,44 @@ limitations under the License.
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSize>
+#include <QSizePolicy>
 #include <QSlider>
 #include <QSpinBox>
 #include <QString>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <QWidget>
 
 #include "colorrectwidget.h"
 #include "state.h"
 #include "vice/viceripper.h"
 #include "vice/viceripsession.h"
+#include "vice_ui/vicememorymapbar.h"
 #include "vice_ui/viceuicommon.h"
 #include "vice_ui/viceviewportcanvas.h"
 
 namespace {
 
-using vchar64::vice::ui::AlignAddressDown;
-using vchar64::vice::ui::FormatHex2;
-using vchar64::vice::ui::FormatHex4;
-using vchar64::vice::ui::MakeHexSpinBox;
-using vchar64::vice::ui::MakeSwatchWidget;
+using ::vchar64::vice::ui::AlignAddressDown;
+using ::vchar64::vice::ui::FormatHex2;
+using ::vchar64::vice::ui::FormatHex4;
+using ::vchar64::vice::ui::MakeHexSpinBox;
+using ::vchar64::vice::ui::MakeSwatchWidget;
 
-constexpr int kMaxCharsetOffset = 0xF800; // 65536 - 2048
-constexpr int kMaxScreenRamOffset = 0xFC00; // 65536 - 1024
+constexpr int kMaxCharsetOffset = 0xF800; // 65536 - 2048.
+constexpr int kMaxScreenRamOffset = 0xFC00; // 65536 - 1024.
 
-// Resets a step combo, address spinbox, and slider back to its VIC-II aligned step.
+// Resets a step combo, address spinbox, and slider back to its VIC-II aligned
+// step without emitting change signals.
 void ResetAddressStepToAligned(
     QComboBox* step_combo,
-    QSpinBox* addr_spin,
+    QSpinBox* address_spin,
     QSlider* slider,
     int aligned_step)
 {
     const QSignalBlocker combo_blocker(step_combo);
     step_combo->setCurrentIndex(0);
-    addr_spin->setSingleStep(aligned_step);
+    address_spin->setSingleStep(aligned_step);
     slider->setSingleStep(aligned_step);
 }
 
@@ -92,60 +95,66 @@ void ViceCharsetTab::syncFromSession(
     _allowUnaligned = allow_unaligned;
     _validSnapshot = valid_snapshot;
 
-    const vchar64::vice::ViceRipConfig& cfg = session.config();
+    const vchar64::vice::ViceRipConfig& config = session.config();
     const State* const preview_state = session.previewState();
-    const bool is_bitmap = cfg.pictureRipMode;
-    const bool is_custom_map = !is_bitmap && (cfg.mapRamAddress >= 0);
+    const bool is_bitmap = config.pictureRipMode;
+    const bool is_custom_map = !is_bitmap && (config.mapRamAddress >= 0);
 
-    const int cs_max = _allowUnaligned ? 0xFFFF : kMaxCharsetOffset;
-    const int sr_max = _allowUnaligned ? 0xFFFF : kMaxScreenRamOffset;
-    const int clamped_cs = std::clamp(static_cast<int>(cfg.charsetOrBitmapAddress), 0, cs_max);
-    const int clamped_sr = std::clamp(static_cast<int>(cfg.screenRamAddress), 0, sr_max);
+    const int max_charset_offset = _allowUnaligned ? 0xFFFF : kMaxCharsetOffset;
+    const int max_screen_offset = _allowUnaligned ? 0xFFFF : kMaxScreenRamOffset;
+    const int clamped_charset_offset = std::clamp(
+        static_cast<int>(config.charsetOrBitmapAddress),
+        0,
+        max_charset_offset);
+    const int clamped_screen_offset = std::clamp(
+        static_cast<int>(config.screenRamAddress),
+        0,
+        max_screen_offset);
 
     {
-        const QSignalBlocker b_unaligned(_allowUnalignedCheck);
-        const QSignalBlocker b_cs_spin(_charsetAddrSpin);
-        const QSignalBlocker b_cs_slider(_charsetSlider);
-        const QSignalBlocker b_sr_spin(_screenAddrSpin);
-        const QSignalBlocker b_sr_slider(_screenSlider);
-        const QSignalBlocker b_mode(_charModeCombo);
-        const QSignalBlocker b_fg(_fgModeCombo);
-        const QSignalBlocker b_cram_chk(_customColorRamCheck);
-        const QSignalBlocker b_cram_spin(_colorRamAddrSpin);
+        const QSignalBlocker unaligned_blocker(_allowUnalignedCheck);
+        const QSignalBlocker charset_spin_blocker(_charsetAddrSpin);
+        const QSignalBlocker charset_slider_blocker(_charsetSlider);
+        const QSignalBlocker screen_spin_blocker(_screenAddrSpin);
+        const QSignalBlocker screen_slider_blocker(_screenSlider);
+        const QSignalBlocker char_mode_blocker(_charModeCombo);
+        const QSignalBlocker foreground_mode_blocker(_fgModeCombo);
+        const QSignalBlocker color_ram_check_blocker(_customColorRamCheck);
+        const QSignalBlocker color_ram_spin_blocker(_colorRamAddrSpin);
 
         _allowUnalignedCheck->setChecked(_allowUnaligned);
-        _charsetAddrSpin->setMaximum(cs_max);
-        _charsetSlider->setMaximum(cs_max);
-        _screenAddrSpin->setMaximum(sr_max);
-        _screenSlider->setMaximum(sr_max);
+        _charsetAddrSpin->setMaximum(max_charset_offset);
+        _charsetSlider->setMaximum(max_charset_offset);
+        _screenAddrSpin->setMaximum(max_screen_offset);
+        _screenSlider->setMaximum(max_screen_offset);
 
         if (!_allowUnaligned) {
             ResetAddressStepToAligned(_charsetStepCombo, _charsetAddrSpin, _charsetSlider, 2048);
             ResetAddressStepToAligned(_screenStepCombo, _screenAddrSpin, _screenSlider, 1024);
         }
 
-        _charsetAddrSpin->setValue(clamped_cs);
-        _charsetSlider->setValue(clamped_cs);
-        _screenAddrSpin->setValue(clamped_sr);
-        _screenSlider->setValue(clamped_sr);
+        _charsetAddrSpin->setValue(clamped_charset_offset);
+        _charsetSlider->setValue(clamped_charset_offset);
+        _screenAddrSpin->setValue(clamped_screen_offset);
+        _screenSlider->setValue(clamped_screen_offset);
 
         if (is_bitmap) {
-            const bool is_bitmap_mc = (cfg.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_MULTICOLOR))
-                || (cfg.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR));
-            _charModeCombo->setCurrentIndex(is_bitmap_mc ? 1 : 0);
+            const bool is_bitmap_multicolor = (config.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_MULTICOLOR))
+                || (config.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR));
+            _charModeCombo->setCurrentIndex(is_bitmap_multicolor ? 1 : 0);
         } else {
-            _charModeCombo->setCurrentIndex(std::clamp(static_cast<int>(cfg.characterMode), 0, 2));
+            _charModeCombo->setCurrentIndex(std::clamp(static_cast<int>(config.characterMode), 0, 2));
         }
 
-        const State::ForegroundColorMode fg_enum = (cfg.foregroundColorMode <= static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_CHAR_DEF))
-            ? static_cast<State::ForegroundColorMode>(cfg.foregroundColorMode)
+        const State::ForegroundColorMode foreground_mode = (config.foregroundColorMode <= static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_CHAR_DEF))
+            ? static_cast<State::ForegroundColorMode>(config.foregroundColorMode)
             : State::FOREGROUND_COLOR_PER_CHAR;
-        _fgModeCombo->setCurrentIndex(vchar64::vice::LegacyComboIndexForForegroundMode(fg_enum));
+        _fgModeCombo->setCurrentIndex(vchar64::vice::LegacyComboIndexForForegroundMode(foreground_mode));
 
-        const bool has_custom_cram = (cfg.colorRamAddress >= 0);
-        _customColorRamCheck->setChecked(has_custom_cram);
-        if (has_custom_cram) {
-            _colorRamAddrSpin->setValue(std::clamp(cfg.colorRamAddress, 0, 0xFFFF));
+        const bool has_custom_color_ram = (config.colorRamAddress >= 0);
+        _customColorRamCheck->setChecked(has_custom_color_ram);
+        if (has_custom_color_ram) {
+            _colorRamAddrSpin->setValue(std::clamp(config.colorRamAddress, 0, 0xFFFF));
         }
     }
 
@@ -154,7 +163,7 @@ void ViceCharsetTab::syncFromSession(
     if (!valid_snapshot) {
         _hadNonDefaultAdvanced = false;
     } else {
-        const bool has_non_default_advanced = _allowUnaligned || (cfg.colorRamAddress >= 0);
+        const bool has_non_default_advanced = _allowUnaligned || (config.colorRamAddress >= 0);
         if (has_non_default_advanced && !_hadNonDefaultAdvanced && !_advancedToggleBtn->isChecked()) {
             updateAdvancedDrawerUi(true);
         }
@@ -162,20 +171,20 @@ void ViceCharsetTab::syncFromSession(
     }
 
     // Sync VIC Bank quick pills from Screen RAM's 16 KiB bank.
-    const int current_bank = (clamped_sr >> 14) & 0x03;
+    const int current_bank = (clamped_screen_offset >> 14) & 0x03;
     for (size_t bank_index = 0U; bank_index < _vicBankBtns.size(); ++bank_index) {
         const QSignalBlocker blocker(_vicBankBtns[bank_index]);
         _vicBankBtns[bank_index]->setChecked(static_cast<int>(bank_index) == current_bank);
     }
 
-    // Sync clickable palette swatches from effective VIC registers & global foreground.
-    const std::array<uint8_t, 64> vic_regs = session.effectiveVicRegisters();
-    const uint8_t effective_fg = vchar64::vice::EffectiveGlobalForeground(session.paletteOverrides());
-    _swatchBg->setColorIndex(static_cast<int>(vic_regs[0x21U] & 0x0FU));
-    _swatchMc1->setColorIndex(static_cast<int>(vic_regs[0x22U] & 0x0FU));
-    _swatchMc2->setColorIndex(static_cast<int>(vic_regs[0x23U] & 0x0FU));
-    _swatchBg3->setColorIndex(static_cast<int>(vic_regs[0x24U] & 0x0FU));
-    _swatchFg->setColorIndex(static_cast<int>(effective_fg & 0x0FU));
+    // Sync clickable palette swatches from effective VIC registers and global foreground.
+    const std::array<uint8_t, 64> vic_registers = session.effectiveVicRegisters();
+    const uint8_t effective_foreground = vchar64::vice::EffectiveGlobalForeground(session.paletteOverrides());
+    _swatchBg->setColorIndex(static_cast<int>(vic_registers[0x21U] & 0x0FU));
+    _swatchMc1->setColorIndex(static_cast<int>(vic_registers[0x22U] & 0x0FU));
+    _swatchMc2->setColorIndex(static_cast<int>(vic_registers[0x23U] & 0x0FU));
+    _swatchBg3->setColorIndex(static_cast<int>(vic_registers[0x24U] & 0x0FU));
+    _swatchFg->setColorIndex(static_cast<int>(effective_foreground & 0x0FU));
 
     // Update enabled states across all controls.
     _charsetPrevBtn->setEnabled(valid_snapshot);
@@ -194,8 +203,8 @@ void ViceCharsetTab::syncFromSession(
     _fgModeCombo->setEnabled(valid_snapshot && !is_bitmap);
     _customColorRamCheck->setEnabled(valid_snapshot);
     _colorRamAddrSpin->setEnabled(valid_snapshot && _customColorRamCheck->isChecked());
-    for (QPushButton* const bank_btn : _vicBankBtns) {
-        bank_btn->setEnabled(valid_snapshot);
+    for (QPushButton* const bank_button : _vicBankBtns) {
+        bank_button->setEnabled(valid_snapshot);
     }
     _allowUnalignedCheck->setEnabled(valid_snapshot);
     _swatchBg->setEnabled(valid_snapshot);
@@ -205,7 +214,7 @@ void ViceCharsetTab::syncFromSession(
     _swatchFg->setEnabled(valid_snapshot);
     _resetColorsBtn->setEnabled(valid_snapshot);
 
-    // Bind preview state & atlas cache to both canvases and refresh headers.
+    // Bind preview state and atlas cache to both canvases and refresh headers.
     if (!valid_snapshot || preview_state == nullptr) {
         clearPreviews();
         return;
@@ -213,7 +222,7 @@ void ViceCharsetTab::syncFromSession(
 
     _bitmapCharsetHintLabel->setVisible(preview_state->isBitmapMode());
     const QSize map_size = preview_state->getMapSize();
-    const State::TileProperties tile_props = preview_state->getTileProperties();
+    const State::TileProperties tile_properties = preview_state->getTileProperties();
     if (preview_state->isBitmapMode()) {
         _screenTitleLabel->setText(tr("Bitmap Screen (40x25)"));
     } else if (preview_state->isArbitraryTileLayout()) {
@@ -221,8 +230,8 @@ void ViceCharsetTab::syncFromSession(
             tr("Tile Map (%1x%2, %3x%4 tiles)")
                 .arg(map_size.width())
                 .arg(map_size.height())
-                .arg(tile_props.size.width())
-                .arg(tile_props.size.height()));
+                .arg(tile_properties.size.width())
+                .arg(tile_properties.size.height()));
     } else {
         _screenTitleLabel->setText(
             tr("Screen RAM (%1x%2)").arg(map_size.width()).arg(map_size.height()));
@@ -280,12 +289,12 @@ void ViceCharsetTab::highlightCharIndex(int char_index)
     }
     const int clamped_char = std::clamp(char_index, 0, 255);
     _charsetPreview->setHighlightedTileIndex(clamped_char, true);
-    const unsigned int addr = (static_cast<unsigned int>(_charsetAddrSpin->value())
-                                  + static_cast<unsigned int>(clamped_char) * 8U)
+    const unsigned int char_address = (static_cast<unsigned int>(_charsetAddrSpin->value())
+                                          + static_cast<unsigned int>(clamped_char) * 8U)
         & 0xFFFFU;
     _charsetHoverLabel->setText(
         tr("Selected: Char #%1 (%2)")
-            .arg(FormatHex2(static_cast<unsigned int>(clamped_char)), FormatHex4(addr)));
+            .arg(FormatHex2(static_cast<unsigned int>(clamped_char)), FormatHex4(char_address)));
 }
 
 void ViceCharsetTab::clearPreviews()
@@ -350,11 +359,11 @@ void ViceCharsetTab::onCharsetScrubStepped(int delta_steps)
     }
     emit focusedPointerChanged(ViceMemoryMapBar::PinKind::kCharset);
     const int step = std::max(1, _charsetAddrSpin->singleStep());
-    const int next_addr = std::clamp(
+    const int next_address = std::clamp(
         _charsetAddrSpin->value() + (delta_steps * step),
         _charsetAddrSpin->minimum(),
         _charsetAddrSpin->maximum());
-    _charsetAddrSpin->setValue(next_addr);
+    _charsetAddrSpin->setValue(next_address);
 }
 
 void ViceCharsetTab::onScreenScrubStepped(int delta_steps)
@@ -364,11 +373,11 @@ void ViceCharsetTab::onScreenScrubStepped(int delta_steps)
     }
     emit focusedPointerChanged(ViceMemoryMapBar::PinKind::kScreenRam);
     const int step = std::max(1, _screenAddrSpin->singleStep());
-    const int next_addr = std::clamp(
+    const int next_address = std::clamp(
         _screenAddrSpin->value() + (delta_steps * step),
         _screenAddrSpin->minimum(),
         _screenAddrSpin->maximum());
-    _screenAddrSpin->setValue(next_addr);
+    _screenAddrSpin->setValue(next_address);
 }
 
 void ViceCharsetTab::onCharsetHovered(const QPoint& cell)
@@ -380,12 +389,12 @@ void ViceCharsetTab::onCharsetHovered(const QPoint& cell)
     }
 
     const int char_index = std::clamp(cell.y() * 16 + cell.x(), 0, 255);
-    const unsigned int addr = (static_cast<unsigned int>(_charsetAddrSpin->value())
-                                  + static_cast<unsigned int>(char_index) * 8U)
+    const unsigned int char_address = (static_cast<unsigned int>(_charsetAddrSpin->value())
+                                          + static_cast<unsigned int>(char_index) * 8U)
         & 0xFFFFU;
     _charsetHoverLabel->setText(
         tr("Hover: Char #%1 (%2)")
-            .arg(FormatHex2(static_cast<unsigned int>(char_index)), FormatHex4(addr)));
+            .arg(FormatHex2(static_cast<unsigned int>(char_index)), FormatHex4(char_address)));
 }
 
 void ViceCharsetTab::onScreenHovered(const QPoint& cell)
@@ -411,16 +420,16 @@ void ViceCharsetTab::onScreenHovered(const QPoint& cell)
         return;
     }
 
-    const unsigned int tile_val = static_cast<unsigned int>(map_cells[offset]);
-    const unsigned int color_val = (offset < color_cells.size())
+    const unsigned int tile_value = static_cast<unsigned int>(map_cells[offset]);
+    const unsigned int color_value = (offset < color_cells.size())
         ? static_cast<unsigned int>(color_cells[offset] & 0x0FU)
         : static_cast<unsigned int>(State::TILE_COLORS_DEFAULT);
-    const QString tile_text = (tile_val > 0xFFU) ? FormatHex4(tile_val) : FormatHex2(tile_val);
+    const QString tile_text = (tile_value > 0xFFU) ? FormatHex4(tile_value) : FormatHex2(tile_value);
     _screenHoverLabel->setText(
         tr("Hover: (%1,%2) Tile #%3 Color %4")
             .arg(cell.x())
             .arg(cell.y())
-            .arg(tile_text, FormatHex2(color_val)));
+            .arg(tile_text, FormatHex2(color_value)));
 }
 
 void ViceCharsetTab::onScreenCellActivated(const QPoint& cell)
@@ -476,8 +485,8 @@ void ViceCharsetTab::buildUi()
     preview_row->setSpacing(10);
 
     // Left pane: 16x16 Charset free-camera canvas.
-    auto* const left_col = new QVBoxLayout();
-    left_col->setSpacing(4);
+    auto* const left_column = new QVBoxLayout();
+    left_column->setSpacing(4);
     auto* const charset_header = new QHBoxLayout();
     charset_header->addWidget(new QLabel(tr("Charset (16x16)"), this));
     charset_header->addStretch(1);
@@ -486,14 +495,14 @@ void ViceCharsetTab::buildUi()
     _charsetHoverLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     _charsetHoverLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     charset_header->addWidget(_charsetHoverLabel, 1);
-    left_col->addLayout(charset_header);
+    left_column->addLayout(charset_header);
 
     _charsetPreview = new ViceViewportCanvas(this);
     _charsetPreview->setObjectName(QStringLiteral("charsetPreview"));
     _charsetPreview->setViewMode(ViceViewportCanvas::ViewMode::Charset16x16);
     _charsetPreview->setAddressScrubEnabled(true);
     _charsetPreview->setMinimumSize(120, 110);
-    left_col->addWidget(_charsetPreview, 1);
+    left_column->addWidget(_charsetPreview, 1);
 
     _bitmapCharsetHintLabel = new QLabel(
         tr("Bitmap mode: showing first 256 of 1,000 bitmap cells (see Tiles & Bitmap tab for full view)."),
@@ -501,10 +510,10 @@ void ViceCharsetTab::buildUi()
     _bitmapCharsetHintLabel->setObjectName(QStringLiteral("bitmapCharsetHintLabel"));
     _bitmapCharsetHintLabel->setWordWrap(true);
     _bitmapCharsetHintLabel->setVisible(false);
-    left_col->addWidget(_bitmapCharsetHintLabel);
+    left_column->addWidget(_bitmapCharsetHintLabel);
 
-    auto* const charset_ctrl_row = new QHBoxLayout();
-    charset_ctrl_row->setSpacing(4);
+    auto* const charset_controls_row = new QHBoxLayout();
+    charset_controls_row->setSpacing(4);
     _charsetPrevBtn = new QPushButton(tr("<"), this);
     _charsetPrevBtn->setFixedWidth(26);
     _charsetAddrSpin = MakeHexSpinBox(this, QStringLiteral("charsetAddrSpin"), kMaxCharsetOffset, 2048, 0x1000);
@@ -517,12 +526,12 @@ void ViceCharsetTab::buildUi()
     _charsetStepCombo->addItem(tr("64 B ($40)"), 64);
     _charsetStepCombo->addItem(tr("8 B ($08)"), 8);
     _charsetStepCombo->addItem(tr("1 B ($01)"), 1);
-    charset_ctrl_row->addWidget(_charsetPrevBtn);
-    charset_ctrl_row->addWidget(_charsetAddrSpin);
-    charset_ctrl_row->addWidget(_charsetNextBtn);
-    charset_ctrl_row->addWidget(new QLabel(tr("Step:"), this));
-    charset_ctrl_row->addWidget(_charsetStepCombo);
-    left_col->addLayout(charset_ctrl_row);
+    charset_controls_row->addWidget(_charsetPrevBtn);
+    charset_controls_row->addWidget(_charsetAddrSpin);
+    charset_controls_row->addWidget(_charsetNextBtn);
+    charset_controls_row->addWidget(new QLabel(tr("Step:"), this));
+    charset_controls_row->addWidget(_charsetStepCombo);
+    left_column->addLayout(charset_controls_row);
 
     _charsetSlider = new QSlider(Qt::Horizontal, this);
     _charsetSlider->setObjectName(QStringLiteral("charsetSlider"));
@@ -530,12 +539,12 @@ void ViceCharsetTab::buildUi()
     _charsetSlider->setSingleStep(2048);
     _charsetSlider->setPageStep(0x4000);
     _charsetSlider->setValue(0x1000);
-    left_col->addWidget(_charsetSlider);
-    preview_row->addLayout(left_col, 2);
+    left_column->addWidget(_charsetSlider);
+    preview_row->addLayout(left_column, 2);
 
-    // Right pane: Screen RAM / Tile Map free-camera canvas + optional active sprite overlay.
-    auto* const right_col = new QVBoxLayout();
-    right_col->setSpacing(4);
+    // Right pane: Screen RAM / Tile Map free-camera canvas.
+    auto* const right_column = new QVBoxLayout();
+    right_column->setSpacing(4);
     auto* const screen_header = new QHBoxLayout();
     screen_header->setSpacing(6);
     _screenTitleLabel = new QLabel(tr("Screen RAM (40x25)"), this);
@@ -547,17 +556,17 @@ void ViceCharsetTab::buildUi()
     _screenHoverLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     _screenHoverLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     screen_header->addWidget(_screenHoverLabel, 1);
-    right_col->addLayout(screen_header);
+    right_column->addLayout(screen_header);
 
     _screenPreview = new ViceViewportCanvas(this);
     _screenPreview->setObjectName(QStringLiteral("screenPreview"));
     _screenPreview->setViewMode(ViceViewportCanvas::ViewMode::ScreenMap);
     _screenPreview->setAddressScrubEnabled(true);
     _screenPreview->setMinimumSize(160, 110);
-    right_col->addWidget(_screenPreview, 1);
+    right_column->addWidget(_screenPreview, 1);
 
-    auto* const screen_ctrl_row = new QHBoxLayout();
-    screen_ctrl_row->setSpacing(4);
+    auto* const screen_controls_row = new QHBoxLayout();
+    screen_controls_row->setSpacing(4);
     _screenPrevBtn = new QPushButton(tr("<"), this);
     _screenPrevBtn->setFixedWidth(26);
     _screenAddrSpin = MakeHexSpinBox(this, QStringLiteral("screenAddrSpin"), kMaxScreenRamOffset, 1024, 0x0400);
@@ -570,13 +579,13 @@ void ViceCharsetTab::buildUi()
     _screenStepCombo->addItem(tr("64 B ($40)"), 64);
     _screenStepCombo->addItem(tr("8 B ($08)"), 8);
     _screenStepCombo->addItem(tr("1 B ($01)"), 1);
-    screen_ctrl_row->addWidget(_screenPrevBtn);
-    screen_ctrl_row->addWidget(_screenAddrSpin);
-    screen_ctrl_row->addWidget(_screenNextBtn);
-    screen_ctrl_row->addWidget(new QLabel(tr("Step:"), this));
-    screen_ctrl_row->addWidget(_screenStepCombo);
-    screen_ctrl_row->addStretch(1);
-    right_col->addLayout(screen_ctrl_row);
+    screen_controls_row->addWidget(_screenPrevBtn);
+    screen_controls_row->addWidget(_screenAddrSpin);
+    screen_controls_row->addWidget(_screenNextBtn);
+    screen_controls_row->addWidget(new QLabel(tr("Step:"), this));
+    screen_controls_row->addWidget(_screenStepCombo);
+    screen_controls_row->addStretch(1);
+    right_column->addLayout(screen_controls_row);
 
     _screenSlider = new QSlider(Qt::Horizontal, this);
     _screenSlider->setObjectName(QStringLiteral("screenSlider"));
@@ -584,8 +593,8 @@ void ViceCharsetTab::buildUi()
     _screenSlider->setSingleStep(1024);
     _screenSlider->setPageStep(0x4000);
     _screenSlider->setValue(0x0400);
-    right_col->addWidget(_screenSlider);
-    preview_row->addLayout(right_col, 3);
+    right_column->addWidget(_screenSlider);
+    preview_row->addLayout(right_column, 3);
 
     main_layout->addLayout(preview_row, 1);
 
@@ -620,11 +629,11 @@ void ViceCharsetTab::buildUi()
     mode_row->addWidget(_advancedToggleBtn);
     main_layout->addLayout(mode_row);
 
-    // VIC Bank quick buttons & clickable VIC-II palette swatch overrides row.
+    // VIC Bank quick buttons and Grid/CRT display toggles row.
     auto* const bank_row = new QHBoxLayout();
     bank_row->setSpacing(6);
     bank_row->addWidget(new QLabel(tr("VIC Bank:"), this));
-    constexpr std::array<const char*, 4> kBankLabels {
+    static constexpr std::array<const char*, 4> kBankLabels {
         "B0 $0000",
         "B1 $4000",
         "B2 $8000",
@@ -632,12 +641,12 @@ void ViceCharsetTab::buildUi()
     };
     const QString compact_pill_style = QStringLiteral("QPushButton { min-width: 0px; padding: 2px 7px; }");
     for (size_t bank_index = 0U; bank_index < _vicBankBtns.size(); ++bank_index) {
-        auto* const btn = new QPushButton(QString::fromLatin1(kBankLabels[bank_index]), this);
-        btn->setObjectName(QStringLiteral("vicBankButton%1").arg(bank_index));
-        btn->setCheckable(true);
-        btn->setStyleSheet(compact_pill_style);
-        _vicBankBtns[bank_index] = btn;
-        bank_row->addWidget(btn);
+        auto* const bank_button = new QPushButton(QString::fromLatin1(kBankLabels[bank_index]), this);
+        bank_button->setObjectName(QStringLiteral("vicBankButton%1").arg(bank_index));
+        bank_button->setCheckable(true);
+        bank_button->setStyleSheet(compact_pill_style);
+        _vicBankBtns[bank_index] = bank_button;
+        bank_row->addWidget(bank_button);
     }
     _displayGridCheck = new QCheckBox(tr("Grid"), this);
     _displayGridCheck->setObjectName(QStringLiteral("displayGridCheck"));
@@ -684,9 +693,9 @@ void ViceCharsetTab::buildUi()
     // collapsed by default until expanded or triggered by a non-default option).
     _advancedDrawer = new QFrame(this);
     _advancedDrawer->setObjectName(QStringLiteral("charsetAdvancedDrawer"));
-    auto* const adv_layout = new QHBoxLayout(_advancedDrawer);
-    adv_layout->setContentsMargins(4, 2, 4, 2);
-    adv_layout->setSpacing(10);
+    auto* const advanced_layout = new QHBoxLayout(_advancedDrawer);
+    advanced_layout->setContentsMargins(4, 2, 4, 2);
+    advanced_layout->setSpacing(10);
 
     _allowUnalignedCheck = new QCheckBox(tr("Allow unaligned"), _advancedDrawer);
     _allowUnalignedCheck->setObjectName(QStringLiteral("allowUnalignedCheck"));
@@ -694,10 +703,10 @@ void ViceCharsetTab::buildUi()
     _customColorRamCheck->setObjectName(QStringLiteral("customColorRamCheck"));
     _colorRamAddrSpin = MakeHexSpinBox(_advancedDrawer, QStringLiteral("colorRamAddrSpin"), 0xFFFF, 256, 0xD800);
 
-    adv_layout->addWidget(_allowUnalignedCheck);
-    adv_layout->addWidget(_customColorRamCheck);
-    adv_layout->addWidget(_colorRamAddrSpin);
-    adv_layout->addStretch(1);
+    advanced_layout->addWidget(_allowUnalignedCheck);
+    advanced_layout->addWidget(_customColorRamCheck);
+    advanced_layout->addWidget(_colorRamAddrSpin);
+    advanced_layout->addStretch(1);
     _advancedDrawer->setVisible(false);
     main_layout->addWidget(_advancedDrawer);
 }

@@ -21,15 +21,17 @@ limitations under the License.
 #include <cstddef>
 #include <cstdint>
 
+#include "state.h"
+
 namespace vchar64 {
 
 namespace {
 
-    // Returns true if `props` describes a valid Formulaic or Arbitrary tile grid.
-    [[nodiscard]] bool HasValidTileGeometry(const State::TileProperties& props) noexcept
+    // Returns true if `tile_properties` describes a valid Formulaic or Arbitrary tile grid.
+    [[nodiscard]] bool HasValidTileGeometry(const State::TileProperties& tile_properties) noexcept
     {
-        const int tile_width = props.size.width();
-        const int tile_height = props.size.height();
+        const int tile_width = tile_properties.size.width();
+        const int tile_height = tile_properties.size.height();
         if (tile_width < 1 || tile_width > State::MAX_TILE_WIDTH
             || tile_height < 1 || tile_height > State::MAX_TILE_HEIGHT) {
             return false;
@@ -38,13 +40,13 @@ namespace {
         if (chars_per_tile < 1 || chars_per_tile > State::kMaxTileArea) {
             return false;
         }
-        if (props.layoutMode == State::TILE_LAYOUT_FORMULA) {
-            return props.interleaved >= 1 && props.interleaved <= 256;
+        if (tile_properties.layoutMode == State::TILE_LAYOUT_FORMULA) {
+            return tile_properties.interleaved >= 1 && tile_properties.interleaved <= 256;
         }
-        if (props.layoutMode == State::TILE_LAYOUT_ARBITRARY) {
-            return props.interleaved == 1
-                && props.tileCount >= 1
-                && props.tileCount <= State::kMaxArbitraryTiles;
+        if (tile_properties.layoutMode == State::TILE_LAYOUT_ARBITRARY) {
+            return tile_properties.interleaved == 1
+                && tile_properties.tileCount >= 1
+                && tile_properties.tileCount <= State::kMaxArbitraryTiles;
         }
         return false;
     }
@@ -64,17 +66,18 @@ namespace {
 
 } // namespace
 
-C64ScreenBuffer buildC64PreviewScreen(const State::TileProperties& props) noexcept
+C64ScreenBuffer buildC64PreviewScreen(const State::TileProperties& tile_properties) noexcept
 {
     C64ScreenBuffer screen { };
     FillPreviewCharsetRows(screen);
 
-    if (props.layoutMode != State::TILE_LAYOUT_FORMULA || !HasValidTileGeometry(props)) {
+    if (tile_properties.layoutMode != State::TILE_LAYOUT_FORMULA
+        || !HasValidTileGeometry(tile_properties)) {
         return screen;
     }
 
-    const int tile_width = props.size.width();
-    const int tile_height = props.size.height();
+    const int tile_width = tile_properties.size.width();
+    const int tile_height = tile_properties.size.height();
     const int chars_per_tile = tile_width * tile_height;
     const int max_tiles = 256 / chars_per_tile;
 
@@ -92,13 +95,13 @@ C64ScreenBuffer buildC64PreviewScreen(const State::TileProperties& props) noexce
             break;
         }
 
-        int char_index = (props.interleaved == 1) ? (tile_index * chars_per_tile) : tile_index;
+        int char_index = (tile_properties.interleaved == 1) ? (tile_index * chars_per_tile) : tile_index;
         for (int cell = 0; cell < chars_per_tile; ++cell) {
             const int local_col = col + (cell % tile_width);
             const int local_row = row + (cell / tile_width);
             const size_t offset = static_cast<size_t>(local_row * kC64ScreenCols + local_col);
             screen[offset] = static_cast<uint8_t>(static_cast<unsigned int>(char_index) & 0xFFU);
-            char_index += props.interleaved;
+            char_index += tile_properties.interleaved;
         }
 
         col += tile_width;
@@ -109,20 +112,20 @@ C64ScreenBuffer buildC64PreviewScreen(const State::TileProperties& props) noexce
 
 C64ScreenBuffer buildC64PreviewScreen(const State& state) noexcept
 {
-    const State::TileProperties tile_props = state.getTileProperties();
+    const State::TileProperties tile_properties = state.getTileProperties();
     if (!state.isArbitraryTileLayout()) {
-        return buildC64PreviewScreen(tile_props);
+        return buildC64PreviewScreen(tile_properties);
     }
 
     C64ScreenBuffer screen { };
     FillPreviewCharsetRows(screen);
 
-    if (!HasValidTileGeometry(tile_props)) {
+    if (!HasValidTileGeometry(tile_properties)) {
         return screen;
     }
 
-    const int tile_width = tile_props.size.width();
-    const int tile_height = tile_props.size.height();
+    const int tile_width = tile_properties.size.width();
+    const int tile_height = tile_properties.size.height();
     const int chars_per_tile = tile_width * tile_height;
     const int max_tiles = state.maxTiles();
 
@@ -157,10 +160,10 @@ C64ScreenBuffer buildC64PreviewScreen(const State& state) noexcept
 C64ScreenBuffer buildC64PreviewColorRam(const State& state) noexcept
 {
     C64ScreenBuffer color_ram { };
-    const State::ForegroundColorMode fg_mode = state.getForegroundColorMode();
+    const State::ForegroundColorMode foreground_mode = state.getForegroundColorMode();
 
-    if (fg_mode != State::FOREGROUND_COLOR_PER_TILE
-        && fg_mode != State::FOREGROUND_COLOR_PER_CHAR_DEF) {
+    if (foreground_mode != State::FOREGROUND_COLOR_PER_TILE
+        && foreground_mode != State::FOREGROUND_COLOR_PER_CHAR_DEF) {
         const uint8_t global_foreground = static_cast<uint8_t>(
             static_cast<unsigned int>(state.getGlobalColorForPen(State::PEN_FOREGROUND)) & 0x0FU);
         color_ram.fill(global_foreground);
@@ -168,7 +171,7 @@ C64ScreenBuffer buildC64PreviewColorRam(const State& state) noexcept
     }
 
     color_ram.fill(0x08U);
-    const bool is_per_char_def = (fg_mode == State::FOREGROUND_COLOR_PER_CHAR_DEF);
+    const bool is_per_char_def = (foreground_mode == State::FOREGROUND_COLOR_PER_CHAR_DEF);
     const State::TileColorsBuffer& tile_colors = state.getTileColors();
 
     // Top 8 rows (columns 0..31): per-char or per-tile foreground color for charset glyphs 0..255.
@@ -189,13 +192,13 @@ C64ScreenBuffer buildC64PreviewColorRam(const State& state) noexcept
         }
     }
 
-    const State::TileProperties tile_props = state.getTileProperties();
-    if (!HasValidTileGeometry(tile_props)) {
+    const State::TileProperties tile_properties = state.getTileProperties();
+    if (!HasValidTileGeometry(tile_properties)) {
         return color_ram;
     }
 
-    const int tile_width = tile_props.size.width();
-    const int tile_height = tile_props.size.height();
+    const int tile_width = tile_properties.size.width();
+    const int tile_height = tile_properties.size.height();
     const int max_tiles = state.maxTiles();
 
     int col = 0;

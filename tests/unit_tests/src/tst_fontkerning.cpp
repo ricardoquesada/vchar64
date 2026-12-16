@@ -24,17 +24,19 @@ limitations under the License.
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <utility>
 #include <vector>
 
 #include <QBuffer>
 #include <QByteArray>
+#include <QChar>
 #include <QCoreApplication>
 #include <QDir>
-#include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QObject>
 #include <QSignalSpy>
 #include <QSize>
 #include <QString>
@@ -45,6 +47,7 @@ limitations under the License.
 
 #include "core/assetoptimizer.h"
 #include "core/fontkerning.h"
+#include "core/result.h"
 #include "state.h"
 #include "stateexport.h"
 #include "stateimport.h"
@@ -52,16 +55,16 @@ limitations under the License.
 
 namespace {
 
-using vchar64::test::FindC17Compiler;
-using vchar64::test::ReadWholeFile;
-using vchar64::test::VerifyC17SyntaxWithHostCompiler;
+using ::vchar64::test::FindC17Compiler;
+using ::vchar64::test::ReadWholeFile;
+using ::vchar64::test::VerifyC17SyntaxWithHostCompiler;
 
-// Sets a single 1bpp display pixel `(pixel_x, pixel_y)` inside a `tile_w_chars x tile_h_chars`
+// Sets a single 1bpp display pixel `(pixel_x, pixel_y)` inside a `tile_width_chars x tile_height_chars`
 // glyph laid out contiguously starting at `base_char_index` inside `charset`.
 void PlotOneBppTilePixel(
     State::CharsetBuffer& charset,
     int base_char_index,
-    int tile_w_chars,
+    int tile_width_chars,
     int pixel_x,
     int pixel_y) noexcept
 {
@@ -69,7 +72,7 @@ void PlotOneBppTilePixel(
     const int sub_y = pixel_y / 8;
     const int local_x = pixel_x % 8;
     const int local_y = pixel_y % 8;
-    const int char_index = base_char_index + sub_y * tile_w_chars + sub_x;
+    const int char_index = base_char_index + sub_y * tile_width_chars + sub_x;
     const size_t byte_offset = static_cast<size_t>(char_index) * 8U + static_cast<size_t>(local_y);
     if (byte_offset < charset.size()) {
         charset[byte_offset] = static_cast<uint8_t>(
@@ -78,23 +81,23 @@ void PlotOneBppTilePixel(
 }
 
 // Sets a 2bpp multicolor pixel pair (`pair_bits in 1..3`) covering display columns
-// `[mc_x * 2, mc_x * 2 + 1]` at row `pixel_y` inside a contiguous tile block.
+// `[multicolor_pixel_x * 2, multicolor_pixel_x * 2 + 1]` at row `pixel_y` inside a contiguous tile block.
 void PlotTwoBppTilePixel(
     State::CharsetBuffer& charset,
     int base_char_index,
-    int tile_w_chars,
-    int mc_pixel_x,
+    int tile_width_chars,
+    int multicolor_pixel_x,
     int pixel_y,
     uint8_t pair_bits) noexcept
 {
-    const int sub_x = mc_pixel_x / 4;
+    const int sub_x = multicolor_pixel_x / 4;
     const int sub_y = pixel_y / 8;
-    const int local_mc_x = mc_pixel_x % 4;
+    const int local_multicolor_x = multicolor_pixel_x % 4;
     const int local_y = pixel_y % 8;
-    const int char_index = base_char_index + sub_y * tile_w_chars + sub_x;
+    const int char_index = base_char_index + sub_y * tile_width_chars + sub_x;
     const size_t byte_offset = static_cast<size_t>(char_index) * 8U + static_cast<size_t>(local_y);
     if (byte_offset < charset.size()) {
-        const unsigned int shift = static_cast<unsigned int>(6 - local_mc_x * 2);
+        const unsigned int shift = static_cast<unsigned int>(6 - local_multicolor_x * 2);
         const uint8_t mask = static_cast<uint8_t>(0x03U << shift);
         charset[byte_offset] = static_cast<uint8_t>(
             (charset[byte_offset] & ~mask)
@@ -102,36 +105,36 @@ void PlotTwoBppTilePixel(
     }
 }
 
-// Stamps a filled 1bpp axis-aligned rectangle `[x0..x1] x [y0..y1]` inclusive.
+// Stamps a filled 1bpp axis-aligned rectangle `[min_x..max_x] x [min_y..max_y]` inclusive.
 void FillOneBppRect(
     State::CharsetBuffer& charset,
     int base_char_index,
-    int tile_w_chars,
-    int x0,
-    int y0,
-    int x1,
-    int y1) noexcept
+    int tile_width_chars,
+    int min_x,
+    int min_y,
+    int max_x,
+    int max_y) noexcept
 {
-    for (int y = y0; y <= y1; ++y) {
-        for (int x = x0; x <= x1; ++x) {
-            PlotOneBppTilePixel(charset, base_char_index, tile_w_chars, x, y);
+    for (int y = min_y; y <= max_y; ++y) {
+        for (int x = min_x; x <= max_x; ++x) {
+            PlotOneBppTilePixel(charset, base_char_index, tile_width_chars, x, y);
         }
     }
 }
 
 // Builds a deterministic contiguous Arbitrary tile table where tile `t` owns
-// `tile_w_chars * tile_h_chars` sequential chars starting at `t * tile_area`.
+// `tile_width_chars * tile_height_chars` sequential chars starting at `t * tile_area`.
 [[nodiscard]] std::vector<uint16_t> BuildContiguousTileTable(
     int tile_count,
-    int tile_w_chars,
-    int tile_h_chars)
+    int tile_width_chars,
+    int tile_height_chars)
 {
-    const int tile_area = tile_w_chars * tile_h_chars;
-    std::vector<uint16_t> table(static_cast<size_t>(tile_count * tile_area), uint16_t { 0U });
+    const int tile_area = tile_width_chars * tile_height_chars;
+    std::vector<uint16_t> tile_table(static_cast<size_t>(tile_count * tile_area), uint16_t { 0U });
     for (int i = 0; i < tile_count * tile_area; ++i) {
-        table[static_cast<size_t>(i)] = static_cast<uint16_t>(i);
+        tile_table[static_cast<size_t>(i)] = static_cast<uint16_t>(i);
     }
-    return table;
+    return tile_table;
 }
 
 // Writes an 8-byte glyph pattern directly into `charset` at `char_index`.
@@ -151,27 +154,27 @@ void SetupDistinctArbitraryOneByOneState(State& state, int tile_count)
 {
     State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(256);
     std::vector<uint16_t> tile_table(static_cast<size_t>(tile_count), uint16_t { 0U });
-    for (int t = 0; t < tile_count; ++t) {
-        const uint8_t pattern = static_cast<uint8_t>(0x10U + static_cast<unsigned int>(t));
+    for (int tile_index = 0; tile_index < tile_count; ++tile_index) {
+        const uint8_t pattern = static_cast<uint8_t>(0x10U + static_cast<unsigned int>(tile_index));
         State::CharGlyph glyph { pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern };
-        WriteCharGlyph(charset, t, glyph);
-        tile_table[static_cast<size_t>(t)] = static_cast<uint16_t>(t);
+        WriteCharGlyph(charset, tile_index, glyph);
+        tile_table[static_cast<size_t>(tile_index)] = static_cast<uint16_t>(tile_index);
     }
-    State::TileProperties props { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, tile_count };
-    State::MapBuffer map_buf(16U, uint16_t { 0U });
+    State::TileProperties tile_properties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, tile_count };
+    State::MapBuffer map_buffer(16U, uint16_t { 0U });
     for (int i = 0; i < std::min(tile_count, 16); ++i) {
-        map_buf[static_cast<size_t>(i)] = static_cast<uint16_t>(i);
+        map_buffer[static_cast<size_t>(i)] = static_cast<uint16_t>(i);
     }
-    const bool ok = state.assignImportedBuffers(
+    const bool assigned = state.assignImportedBuffers(
         charset,
         State::makeDefaultTileColorsBuffer(),
         QSize(4, 4),
-        { map_buf },
+        { map_buffer },
         { },
-        props,
+        tile_properties,
         tile_table,
         State::CHARACTER_MODE_HIRES);
-    QVERIFY(ok);
+    QVERIFY(assigned);
 }
 
 // Wraps `payload` in a v6 trailing FourCC metadata chunk frame (`4B FourCC + u32 LE len + payload`).
@@ -180,9 +183,9 @@ void SetupDistinctArbitraryOneByOneState(State& state, int tile_count)
     QByteArray frame;
     frame.reserve(8 + payload.size());
     frame.append(fourcc, 4);
-    std::array<uint8_t, 4> len_bytes { };
-    qToLittleEndian<quint32>(static_cast<quint32>(payload.size()), len_bytes.data());
-    frame.append(reinterpret_cast<const char*>(len_bytes.data()), 4);
+    std::array<uint8_t, 4> length_bytes { };
+    qToLittleEndian<quint32>(static_cast<quint32>(payload.size()), length_bytes.data());
+    frame.append(reinterpret_cast<const char*>(length_bytes.data()), 4);
     frame.append(payload);
     return frame;
 }
@@ -192,36 +195,36 @@ void SetupDistinctArbitraryOneByOneState(State& state, int tile_count)
 [[nodiscard]] QByteArray BuildRawKernPayload(
     uint8_t chunk_version,
     uint8_t flags,
-    uint8_t tracking_px,
+    uint8_t tracking_pixels,
     uint16_t address_kerning,
     uint16_t declared_glyph_count,
     uint16_t declared_pair_count,
     const std::vector<vchar64::GlyphSpacingMetric>& glyphs,
     const std::vector<vchar64::KerningPair>& pairs)
 {
-    const size_t total = 10U + glyphs.size() * 8U + pairs.size() * 6U;
-    QByteArray payload(static_cast<qsizetype>(total), '\0');
-    uchar* const dst = reinterpret_cast<uchar*>(payload.data());
+    const size_t total_bytes = 10U + glyphs.size() * 8U + pairs.size() * 6U;
+    QByteArray payload(static_cast<qsizetype>(total_bytes), '\0');
+    uchar* const destination = reinterpret_cast<uchar*>(payload.data());
 
-    dst[0] = chunk_version;
-    dst[1] = flags;
-    dst[2] = tracking_px;
-    dst[3] = 0U;
-    qToLittleEndian<quint16>(address_kerning, dst + 4);
-    qToLittleEndian<quint16>(declared_glyph_count, dst + 6);
-    qToLittleEndian<quint16>(declared_pair_count, dst + 8);
+    destination[0] = chunk_version;
+    destination[1] = flags;
+    destination[2] = tracking_pixels;
+    destination[3] = 0U;
+    qToLittleEndian<quint16>(address_kerning, destination + 4);
+    qToLittleEndian<quint16>(declared_glyph_count, destination + 6);
+    qToLittleEndian<quint16>(declared_pair_count, destination + 8);
 
     size_t offset = 10U;
     for (const vchar64::GlyphSpacingMetric& glyph : glyphs) {
-        qToLittleEndian<quint16>(static_cast<quint16>(glyph.leftMargin), dst + offset);
-        qToLittleEndian<quint16>(glyph.advanceWidth, dst + offset + 2U);
-        qToLittleEndian<quint32>(static_cast<quint32>(glyph.codePoint), dst + offset + 4U);
+        qToLittleEndian<quint16>(static_cast<quint16>(glyph.leftMargin), destination + offset);
+        qToLittleEndian<quint16>(glyph.advanceWidth, destination + offset + 2U);
+        qToLittleEndian<quint32>(static_cast<quint32>(glyph.codePoint), destination + offset + 4U);
         offset += 8U;
     }
     for (const vchar64::KerningPair& pair : pairs) {
-        qToLittleEndian<quint16>(pair.leftTile, dst + offset);
-        qToLittleEndian<quint16>(pair.rightTile, dst + offset + 2U);
-        qToLittleEndian<quint16>(static_cast<quint16>(pair.deltaPx), dst + offset + 4U);
+        qToLittleEndian<quint16>(pair.leftTile, destination + offset);
+        qToLittleEndian<quint16>(pair.rightTile, destination + offset + 2U);
+        qToLittleEndian<quint16>(static_cast<quint16>(pair.deltaPx), destination + offset + 4U);
         offset += 6U;
     }
     return payload;
@@ -254,32 +257,32 @@ void SetupDistinctArbitraryOneByOneState(State& state, int tile_count)
         }
 
         const QStringList tokens = operand_list.split(QLatin1Char(','));
-        for (const QString& raw_tok : tokens) {
-            const QString tok = raw_tok.trimmed();
-            if (!tok.startsWith(QLatin1Char('$'))) {
+        for (const QString& raw_token : tokens) {
+            const QString token = raw_token.trimmed();
+            if (!token.startsWith(QLatin1Char('$'))) {
                 *out_ok = false;
                 return { };
             }
-            const QString hex = tok.mid(1);
-            bool num_ok = false;
-            const uint val = hex.toUInt(&num_ok, 16);
-            if (!num_ok) {
+            const QString hex_digits = token.mid(1);
+            bool parsed_ok = false;
+            const uint parsed_value = hex_digits.toUInt(&parsed_ok, 16);
+            if (!parsed_ok) {
                 *out_ok = false;
                 return { };
             }
             if (is_byte) {
-                if (hex.size() != 2 || val > 0xFFU) {
+                if (hex_digits.size() != 2 || parsed_value > 0xFFU) {
                     *out_ok = false;
                     return { };
                 }
-                bytes.push_back(static_cast<uint8_t>(val));
+                bytes.push_back(static_cast<uint8_t>(parsed_value));
             } else if (is_word) {
-                if (hex.size() != 4 || val > 0xFFFFU) {
+                if (hex_digits.size() != 4 || parsed_value > 0xFFFFU) {
                     *out_ok = false;
                     return { };
                 }
-                bytes.push_back(static_cast<uint8_t>(val & 0xFFU));
-                bytes.push_back(static_cast<uint8_t>((val >> 8U) & 0xFFU));
+                bytes.push_back(static_cast<uint8_t>(parsed_value & 0xFFU));
+                bytes.push_back(static_cast<uint8_t>((parsed_value >> 8U) & 0xFFU));
             }
         }
     }
@@ -572,8 +575,8 @@ void TestFontKerning::testFontKerningTableInvariantsAndMutations()
         QVERIFY(std::is_sorted(
             table.pairs.cbegin(),
             table.pairs.cend(),
-            [](const vchar64::KerningPair& a, const vchar64::KerningPair& b) {
-                return (a.leftTile != b.leftTile) ? (a.leftTile < b.leftTile) : (a.rightTile < b.rightTile);
+            [](const vchar64::KerningPair& lhs, const vchar64::KerningPair& rhs) {
+                return (lhs.leftTile != rhs.leftTile) ? (lhs.leftTile < rhs.leftTile) : (lhs.rightTile < rhs.rightTile);
             }));
         QCOMPARE(table.pairDelta(0U, 2U), int16_t { -7 }); // old (3, 0)
         QCOMPARE(table.pairDelta(1U, 3U), int16_t { -5 }); // old (1, 2)
@@ -609,75 +612,76 @@ void TestFontKerning::testFontKerningTableInvariantsAndMutations()
         QVERIFY(vchar64::serializeKerningBinary(disabled, 33, 1).empty());
 
         // Layout (0, 0): 8-bit indices & 8-bit metrics, boundary values (-128, 127, 255).
-        vchar64::FontKerningTable b88;
-        b88.enabled = true;
-        b88.defaultTrackingPx = 2U;
-        b88.glyphs.assign(256U, vchar64::GlyphSpacingMetric { 0, 255U, 0U });
-        b88.glyphs[0].leftMargin = -128;
-        b88.glyphs[1].leftMargin = 127;
-        b88.setPairDelta(0U, 1U, -6);
-        const std::vector<uint8_t> raw88 = vchar64::serializeKerningBinary(b88, 4, 4);
-        QCOMPARE(raw88.size(), size_t { 8U + 2U * 256U + 3U });
-        QCOMPARE(qFromLittleEndian<quint16>(raw88.data()), quint16 { 256U });
-        QCOMPARE(qFromLittleEndian<quint16>(raw88.data() + 2), quint16 { 1U });
-        QCOMPARE(raw88[4], uint8_t { 0x00U });
-        QCOMPARE(raw88[5], uint8_t { 2U });
-        QCOMPARE(raw88[6], uint8_t { 4U });
-        QCOMPARE(raw88[7], uint8_t { 4U });
-        QCOMPARE(raw88[8], uint8_t { 0x80U }); // -128 two's complement
-        QCOMPARE(raw88[9], uint8_t { 0x7FU }); // +127
-        QCOMPARE(raw88[raw88.size() - 1U], uint8_t { 0xFAU }); // -6 two's complement
+        vchar64::FontKerningTable table_8_8;
+        table_8_8.enabled = true;
+        table_8_8.defaultTrackingPx = 2U;
+        table_8_8.glyphs.assign(256U, vchar64::GlyphSpacingMetric { 0, 255U, 0U });
+        table_8_8.glyphs[0].leftMargin = -128;
+        table_8_8.glyphs[1].leftMargin = 127;
+        table_8_8.setPairDelta(0U, 1U, -6);
+        const std::vector<uint8_t> binary_8_8 = vchar64::serializeKerningBinary(table_8_8, 4, 4);
+        QCOMPARE(binary_8_8.size(), size_t { 8U + 2U * 256U + 3U });
+        QCOMPARE(qFromLittleEndian<quint16>(binary_8_8.data()), quint16 { 256U });
+        QCOMPARE(qFromLittleEndian<quint16>(binary_8_8.data() + 2), quint16 { 1U });
+        QCOMPARE(binary_8_8[4], uint8_t { 0x00U });
+        QCOMPARE(binary_8_8[5], uint8_t { 2U });
+        QCOMPARE(binary_8_8[6], uint8_t { 4U });
+        QCOMPARE(binary_8_8[7], uint8_t { 4U });
+        QCOMPARE(binary_8_8[8], uint8_t { 0x80U }); // -128 two's complement
+        QCOMPARE(binary_8_8[9], uint8_t { 0x7FU }); // +127
+        QCOMPARE(binary_8_8[binary_8_8.size() - 1U], uint8_t { 0xFAU }); // -6 two's complement
 
         // Layout (0, 1): 8-bit indices, 16-bit metrics triggered by each boundary value.
-        for (const auto& trigger : std::array<std::pair<int, int>, 5> { {
-                 { -129, 0 }, // leftMargin < -128
-                 { 128, 0 }, // leftMargin > 127
-                 { 0, 256 }, // advanceWidth > 255
-                 { 0, -129 }, // deltaPx < -128
-                 { 0, 128 }, // deltaPx > 127
-             } }) {
+        static constexpr std::array<std::pair<int, int>, 5> kMetricPromotionTriggers = { {
+            { -129, 0 }, // leftMargin < -128
+            { 128, 0 }, // leftMargin > 127
+            { 0, 256 }, // advanceWidth > 255
+            { 0, -129 }, // deltaPx < -128
+            { 0, 128 }, // deltaPx > 127
+        } };
+        for (const auto& [left_margin_trigger, secondary_trigger] : kMetricPromotionTriggers) {
             vchar64::FontKerningTable probe;
             probe.enabled = true;
             probe.glyphs.assign(4U, vchar64::GlyphSpacingMetric { 0, 16U, 0U });
-            if (trigger.first != 0) {
-                probe.glyphs[0].leftMargin = static_cast<int16_t>(trigger.first);
-            } else if (trigger.second == 256) {
+            if (left_margin_trigger != 0) {
+                probe.glyphs[0].leftMargin = static_cast<int16_t>(left_margin_trigger);
+            } else if (secondary_trigger == 256) {
                 probe.glyphs[0].advanceWidth = 256U;
             } else {
-                probe.setPairDelta(0U, 1U, static_cast<int16_t>(trigger.second));
+                probe.setPairDelta(0U, 1U, static_cast<int16_t>(secondary_trigger));
             }
             const std::vector<uint8_t> raw_probe = vchar64::serializeKerningBinary(probe, 4, 4);
             QCOMPARE(raw_probe[4], uint8_t { 0x02U });
         }
 
-        vchar64::FontKerningTable b816 = b88;
-        b816.setPairDelta(0U, 1U, -200);
-        const std::vector<uint8_t> raw816 = vchar64::serializeKerningBinary(b816, 4, 4);
-        QCOMPARE(raw816.size(), size_t { 8U + 4U * 256U + 4U });
-        QCOMPARE(raw816[4], uint8_t { 0x02U });
+        vchar64::FontKerningTable table_8_16 = table_8_8;
+        table_8_16.setPairDelta(0U, 1U, -200);
+        const std::vector<uint8_t> binary_8_16 = vchar64::serializeKerningBinary(table_8_16, 4, 4);
+        QCOMPARE(binary_8_16.size(), size_t { 8U + 4U * 256U + 4U });
+        QCOMPARE(binary_8_16[4], uint8_t { 0x02U });
         QCOMPARE(
-            static_cast<int16_t>(qFromLittleEndian<quint16>(raw816.data() + raw816.size() - 2U)),
+            static_cast<int16_t>(qFromLittleEndian<quint16>(binary_8_16.data() + binary_8_16.size() - 2U)),
             int16_t { -200 });
 
         // Layout (1, 0): 16-bit indices (N = 257), 8-bit metrics.
-        vchar64::FontKerningTable b168;
-        b168.enabled = true;
-        b168.glyphs.assign(257U, vchar64::GlyphSpacingMetric { 0, 10U, 0U });
-        b168.setPairDelta(256U, 0U, -4);
-        const std::vector<uint8_t> raw168 = vchar64::serializeKerningBinary(b168, 2, 2);
-        QCOMPARE(raw168.size(), size_t { 8U + 2U * 257U + 5U });
-        QCOMPARE(raw168[4], uint8_t { 0x01U });
-        QCOMPARE(qFromLittleEndian<quint16>(raw168.data() + raw168.size() - 5U), quint16 { 256U });
-        QCOMPARE(raw168[raw168.size() - 1U], uint8_t { 0xFCU }); // -4
+        vchar64::FontKerningTable table_16_8;
+        table_16_8.enabled = true;
+        table_16_8.glyphs.assign(257U, vchar64::GlyphSpacingMetric { 0, 10U, 0U });
+        table_16_8.setPairDelta(256U, 0U, -4);
+        const std::vector<uint8_t> binary_16_8 = vchar64::serializeKerningBinary(table_16_8, 2, 2);
+        QCOMPARE(binary_16_8.size(), size_t { 8U + 2U * 257U + 5U });
+        QCOMPARE(binary_16_8[4], uint8_t { 0x01U });
+        QCOMPARE(qFromLittleEndian<quint16>(binary_16_8.data() + binary_16_8.size() - 5U), quint16 { 256U });
+        QCOMPARE(binary_16_8[binary_16_8.size() - 1U], uint8_t { 0xFCU }); // -4
 
         // Layout (1, 1): 16-bit indices (N = 257), 16-bit metrics (leftMargin = -150, delta = -200).
-        vchar64::FontKerningTable b1616 = b168;
-        b1616.glyphs[0].leftMargin = -150;
-        b1616.setPairDelta(256U, 1U, -200);
-        const std::vector<uint8_t> raw1616 = vchar64::serializeKerningBinary(b1616, 32, 32);
-        QCOMPARE(raw1616.size(), size_t { 8U + 4U * 257U + 6U * 2U });
-        QCOMPARE(raw1616[4], uint8_t { 0x03U });
-        QCOMPARE(static_cast<int16_t>(qFromLittleEndian<quint16>(raw1616.data() + 8U)), int16_t { -150 });
+        vchar64::FontKerningTable table_16_16 = table_16_8;
+        table_16_16.glyphs[0].leftMargin = -150;
+        table_16_16.setPairDelta(256U, 1U, -200);
+        const std::vector<uint8_t> binary_16_16 = vchar64::serializeKerningBinary(table_16_16, 32, 32);
+        QCOMPARE(binary_16_16.size(), size_t { 8U + 4U * 257U + 6U * 2U });
+        QCOMPARE(binary_16_16[4], uint8_t { 0x03U });
+        QCOMPARE(static_cast<int16_t>(qFromLittleEndian<quint16>(binary_16_16.data() + 8U)), int16_t { -150 });
 
         // filenameFixSuffix("-kerning") and suffix replacement.
         QCOMPARE(
@@ -699,186 +703,186 @@ void TestFontKerning::testOpticalContourAllFiveVicModesAndEdgeCases()
         State state;
         State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(256);
         constexpr int kTileCount = 8;
-        constexpr int kTileW = 4;
-        constexpr int kTileH = 4;
-        constexpr int kTileArea = kTileW * kTileH;
+        constexpr int kTileWidthChars = 4;
+        constexpr int kTileHeightChars = 4;
+        constexpr int kTileArea = kTileWidthChars * kTileHeightChars;
 
         // Tile 0: 'A' (minX = 3, maxX = 28 -> inkWidth = 26, smooth diagonal right slope).
         for (int y = 0; y < 32; ++y) {
-            const int rx = 13 + (y * 15) / 31;
-            FillOneBppRect(charset, 0 * kTileArea, kTileW, 3, y, rx, y);
+            const int right_x = 13 + (y * 15) / 31;
+            FillOneBppRect(charset, 0 * kTileArea, kTileWidthChars, 3, y, right_x, y);
         }
 
         // Tile 1: 'V' (minX = 3, maxX = 28 -> inkWidth = 26, smooth diagonal left slope).
         for (int y = 0; y < 32; ++y) {
-            const int lx = 3 + (y * 15) / 31;
-            FillOneBppRect(charset, 1 * kTileArea, kTileW, lx, y, 28, y);
+            const int left_x = 3 + (y * 15) / 31;
+            FillOneBppRect(charset, 1 * kTileArea, kTileWidthChars, left_x, y, 28, y);
         }
 
         // Tile 2: 'I' (minX = 13, maxX = 18 -> inkWidth = 6, full height vertical bar).
-        FillOneBppRect(charset, 2 * kTileArea, kTileW, 13, 0, 18, 31);
+        FillOneBppRect(charset, 2 * kTileArea, kTileWidthChars, 13, 0, 18, 31);
 
         // Tile 3: 'T' (minX = 2, maxX = 29 -> inkWidth = 28; crossbar y = 0..3, stem y = 4..31 x = 13..18).
-        FillOneBppRect(charset, 3 * kTileArea, kTileW, 2, 0, 29, 3);
-        FillOneBppRect(charset, 3 * kTileArea, kTileW, 13, 4, 18, 31);
+        FillOneBppRect(charset, 3 * kTileArea, kTileWidthChars, 2, 0, 29, 3);
+        FillOneBppRect(charset, 3 * kTileArea, kTileWidthChars, 13, 4, 18, 31);
 
         // Tile 4: 'o' (minX = 7, maxX = 24 -> inkWidth = 18; lowercase body y = 12..31).
-        FillOneBppRect(charset, 4 * kTileArea, kTileW, 7, 12, 24, 31);
+        FillOneBppRect(charset, 4 * kTileArea, kTileWidthChars, 7, 12, 24, 31);
 
         // Tile 5: ' ' (blank Space).
 
         // Tile 6: '\'' (minX = 0, maxX = 3 -> tests column x == 0 vs -1 sentinel; y = 0..5).
-        FillOneBppRect(charset, 6 * kTileArea, kTileW, 0, 0, 3, 5);
+        FillOneBppRect(charset, 6 * kTileArea, kTileWidthChars, 0, 0, 3, 5);
 
         // Tile 7: '.' (minX = 0, maxX = 3; bottom-only y = 26..31; vertical gap from '\'' is 20 > V=2).
-        FillOneBppRect(charset, 7 * kTileArea, kTileW, 0, 26, 3, 31);
+        FillOneBppRect(charset, 7 * kTileArea, kTileWidthChars, 0, 26, 3, 31);
 
-        const State::TileProperties props { QSize(kTileW, kTileH), 1, State::TILE_LAYOUT_ARBITRARY, kTileCount };
+        const State::TileProperties tile_properties { QSize(kTileWidthChars, kTileHeightChars), 1, State::TILE_LAYOUT_ARBITRARY, kTileCount };
         QVERIFY(state.assignImportedBuffers(
             charset,
             State::makeDefaultTileColorsBuffer(),
             QSize(4, 2),
             { State::MapBuffer(8U, uint16_t { 0U }) },
             { },
-            props,
-            BuildContiguousTileTable(kTileCount, kTileW, kTileH),
+            tile_properties,
+            BuildContiguousTileTable(kTileCount, kTileWidthChars, kTileHeightChars),
             State::CHARACTER_MODE_HIRES));
 
         const std::vector<char32_t> labels = { U'A', U'V', U'I', U'T', U'o', U' ', U'\'', 0xD800U };
-        vchar64::OpticalKerningOptions opts;
-        opts.trackingPx = 2;
-        const vchar64::OpticalKerningResult res = vchar64::computeOpticalFontKerning(state, opts, &labels);
-        QVERIFY(!res.pairSearchTruncated);
-        QVERIFY(!res.pairCountTruncated);
-        QVERIFY(res.table.enabled);
-        QCOMPARE(res.table.defaultTrackingPx, uint8_t { 2U });
-        QCOMPARE(res.table.glyphs.size(), size_t { 8U });
+        vchar64::OpticalKerningOptions options;
+        options.trackingPx = 2;
+        const vchar64::OpticalKerningResult result = vchar64::computeOpticalFontKerning(state, options, &labels);
+        QVERIFY(!result.pairSearchTruncated);
+        QVERIFY(!result.pairCountTruncated);
+        QVERIFY(result.table.enabled);
+        QCOMPARE(result.table.defaultTrackingPx, uint8_t { 2U });
+        QCOMPARE(result.table.glyphs.size(), size_t { 8U });
 
         // Exact leftMargin and advanceWidth checks.
-        QCOMPARE(res.table.glyphs[0], (vchar64::GlyphSpacingMetric { 3, 28U, U'A' }));
-        QCOMPARE(res.table.glyphs[1], (vchar64::GlyphSpacingMetric { 3, 28U, U'V' }));
-        QCOMPARE(res.table.glyphs[2], (vchar64::GlyphSpacingMetric { 13, 8U, U'I' }));
-        QCOMPARE(res.table.glyphs[3], (vchar64::GlyphSpacingMetric { 2, 30U, U'T' }));
-        QCOMPARE(res.table.glyphs[4], (vchar64::GlyphSpacingMetric { 7, 20U, U'o' }));
-        QCOMPARE(res.table.glyphs[6], (vchar64::GlyphSpacingMetric { 0, 6U, U'\'' }));
+        QCOMPARE(result.table.glyphs[0], (vchar64::GlyphSpacingMetric { 3, 28U, U'A' }));
+        QCOMPARE(result.table.glyphs[1], (vchar64::GlyphSpacingMetric { 3, 28U, U'V' }));
+        QCOMPARE(result.table.glyphs[2], (vchar64::GlyphSpacingMetric { 13, 8U, U'I' }));
+        QCOMPARE(result.table.glyphs[3], (vchar64::GlyphSpacingMetric { 2, 30U, U'T' }));
+        QCOMPARE(result.table.glyphs[4], (vchar64::GlyphSpacingMetric { 7, 20U, U'o' }));
+        QCOMPARE(result.table.glyphs[6], (vchar64::GlyphSpacingMetric { 0, 6U, U'\'' }));
         // Invalid surrogate label sanitized to 0.
-        QCOMPARE(res.table.glyphs[7], (vchar64::GlyphSpacingMetric { 0, 6U, 0U }));
-        QVERIFY(res.table.glyphs[2].advanceWidth < res.table.glyphs[0].advanceWidth);
+        QCOMPARE(result.table.glyphs[7], (vchar64::GlyphSpacingMetric { 0, 6U, 0U }));
+        QVERIFY(result.table.glyphs[2].advanceWidth < result.table.glyphs[0].advanceWidth);
 
         // Blank Space: non-blank ink widths sorted = { 4, 4, 6, 18, 26, 26, 28 } -> median = 18 -> qRound(0.35 * 18) = 6.
-        QCOMPARE(res.table.glyphs[5].leftMargin, int16_t { 0 });
-        QCOMPARE(res.table.glyphs[5].advanceWidth, uint16_t { 6U });
-        QCOMPARE(res.table.glyphs[5].codePoint, char32_t { U' ' });
+        QCOMPARE(result.table.glyphs[5].leftMargin, int16_t { 0 });
+        QCOMPARE(result.table.glyphs[5].advanceWidth, uint16_t { 6U });
+        QCOMPARE(result.table.glyphs[5].codePoint, char32_t { U' ' });
 
         // Exact analytical check for 'A' + 'V' with V = clamp(32 / 16, 1, 3) = 2:
         int expected_av_tightest = -1000;
         for (int y = 0; y < 32; ++y) {
             const int dilated_y = std::min(31, y + 2);
-            const int dilated_r_a = (13 + (dilated_y * 15) / 31) - 3;
+            const int dilated_right_a = (13 + (dilated_y * 15) / 31) - 3;
             const int left_v = (3 + (y * 15) / 31) - 3;
-            expected_av_tightest = std::max(expected_av_tightest, dilated_r_a + 1 + 2 - left_v);
+            expected_av_tightest = std::max(expected_av_tightest, dilated_right_a + 1 + 2 - left_v);
         }
         const int16_t expected_av_delta = static_cast<int16_t>(expected_av_tightest - 28);
         QVERIFY(expected_av_delta < 0);
-        QCOMPARE(res.table.pairDelta(0U, 1U), expected_av_delta);
+        QCOMPARE(result.table.pairDelta(0U, 1U), expected_av_delta);
 
         // Exact 'T' + 'o':
         // 'T' crossbar ends at y = 3, dilated_right_T(y >= 6) = 16 (18 - 2).
         // 'o' starts at y = 12 with left_o(12..31) = 0 -> tightest_x = 16 + 1 + 2 - 0 = 19 -> delta = 19 - 30 = -11!
-        QCOMPARE(res.table.pairDelta(3U, 4U), int16_t { -11 });
+        QCOMPARE(result.table.pairDelta(3U, 4U), int16_t { -11 });
 
         // 'T' + '.' punctuation tucking: dilated_right_T(26..31) = 16, left_dot = 0 -> req = 19 -> delta = -11.
         // maxTuck = (28 * 2) / 3 = 18; advance_T + delta = 30 - 11 = 19 >= max(1, 2).
-        QCOMPARE(res.table.pairDelta(3U, 7U), int16_t { -11 });
+        QCOMPARE(result.table.pairDelta(3U, 7U), int16_t { -11 });
 
         // Non-overhanging pairs ('V' + 'I' and 'I' + 'T') yield delta == 0 and are omitted from sparse pairs.
-        QCOMPARE(res.table.pairDelta(1U, 2U), int16_t { 0 });
-        QCOMPARE(res.table.pairDelta(2U, 3U), int16_t { 0 });
+        QCOMPARE(result.table.pairDelta(1U, 2U), int16_t { 0 });
+        QCOMPARE(result.table.pairDelta(2U, 3U), int16_t { 0 });
         // Non-overlap vertical guard: '\'' (y=0..5) + '.' (y=26..31) -> zero overlap -> delta == 0 (omitted).
-        QCOMPARE(res.table.pairDelta(6U, 7U), int16_t { 0 });
+        QCOMPARE(result.table.pairDelta(6U, 7U), int16_t { 0 });
 
         // Options overrides on the same fixture: explicit verticalClearancePx = 0 vs 3 AND minAbsDeltaPx pruning.
-        vchar64::OpticalKerningOptions v0_opts;
-        v0_opts.trackingPx = 2;
-        v0_opts.verticalClearancePx = 0;
-        const vchar64::OpticalKerningResult v0_res = vchar64::computeOpticalFontKerning(state, v0_opts);
+        vchar64::OpticalKerningOptions clearance0_options;
+        clearance0_options.trackingPx = 2;
+        clearance0_options.verticalClearancePx = 0;
+        const vchar64::OpticalKerningResult clearance0_result = vchar64::computeOpticalFontKerning(state, clearance0_options);
 
-        vchar64::OpticalKerningOptions v3_opts;
-        v3_opts.trackingPx = 2;
-        v3_opts.verticalClearancePx = 3;
-        const vchar64::OpticalKerningResult v3_res = vchar64::computeOpticalFontKerning(state, v3_opts);
+        vchar64::OpticalKerningOptions clearance3_options;
+        clearance3_options.trackingPx = 2;
+        clearance3_options.verticalClearancePx = 3;
+        const vchar64::OpticalKerningResult clearance3_result = vchar64::computeOpticalFontKerning(state, clearance3_options);
 
-        const int16_t delta_v0 = v0_res.table.pairDelta(0U, 1U);
-        const int16_t delta_v3 = v3_res.table.pairDelta(0U, 1U);
-        QVERIFY(delta_v0 < expected_av_delta);
-        QVERIFY(delta_v3 < 0);
+        const int16_t delta_clearance0 = clearance0_result.table.pairDelta(0U, 1U);
+        const int16_t delta_clearance3 = clearance3_result.table.pairDelta(0U, 1U);
+        QVERIFY(delta_clearance0 < expected_av_delta);
+        QVERIFY(delta_clearance3 < 0);
         // Larger vertical clearance produces strictly more conservative (closer to 0) delta on diagonals.
-        QVERIFY(delta_v3 > delta_v0);
+        QVERIFY(delta_clearance3 > delta_clearance0);
 
         // minAbsDeltaPx pruning check: prunes smaller pairs while keeping larger |delta| pairs.
-        vchar64::OpticalKerningOptions prune_opts;
-        prune_opts.trackingPx = 2;
-        prune_opts.verticalClearancePx = 3;
-        prune_opts.minAbsDeltaPx = std::abs(static_cast<int>(delta_v3)) + 1;
-        const vchar64::OpticalKerningResult pruned = vchar64::computeOpticalFontKerning(state, prune_opts);
-        QCOMPARE(pruned.table.pairDelta(0U, 1U), int16_t { 0 });
-        if (std::abs(static_cast<int>(delta_v3)) + 1 <= 11) {
-            QCOMPARE(pruned.table.pairDelta(3U, 4U), int16_t { -11 });
+        vchar64::OpticalKerningOptions prune_options;
+        prune_options.trackingPx = 2;
+        prune_options.verticalClearancePx = 3;
+        prune_options.minAbsDeltaPx = std::abs(static_cast<int>(delta_clearance3)) + 1;
+        const vchar64::OpticalKerningResult pruned_result = vchar64::computeOpticalFontKerning(state, prune_options);
+        QCOMPARE(pruned_result.table.pairDelta(0U, 1U), int16_t { 0 });
+        if (std::abs(static_cast<int>(delta_clearance3)) + 1 <= 11) {
+            QCOMPARE(pruned_result.table.pairDelta(3U, 4U), int16_t { -11 });
         }
 
         // computePairs = false: identical per-glyph metrics (including blank tiles and labels)
         // with empty pairs and zero truncation flags.
-        vchar64::OpticalKerningOptions no_pairs_opts = opts;
-        no_pairs_opts.computePairs = false;
-        const vchar64::OpticalKerningResult no_pairs_res = vchar64::computeOpticalFontKerning(
+        vchar64::OpticalKerningOptions no_pairs_options = options;
+        no_pairs_options.computePairs = false;
+        const vchar64::OpticalKerningResult no_pairs_result = vchar64::computeOpticalFontKerning(
             state,
-            no_pairs_opts,
+            no_pairs_options,
             &labels);
-        QVERIFY(no_pairs_res.table.enabled);
-        QCOMPARE(no_pairs_res.table.defaultTrackingPx, res.table.defaultTrackingPx);
-        QCOMPARE(no_pairs_res.table.glyphs, res.table.glyphs);
-        QVERIFY(no_pairs_res.table.pairs.empty());
-        QVERIFY(!no_pairs_res.pairSearchTruncated);
-        QVERIFY(!no_pairs_res.pairCountTruncated);
+        QVERIFY(no_pairs_result.table.enabled);
+        QCOMPARE(no_pairs_result.table.defaultTrackingPx, result.table.defaultTrackingPx);
+        QCOMPARE(no_pairs_result.table.glyphs, result.table.glyphs);
+        QVERIFY(no_pairs_result.table.pairs.empty());
+        QVERIFY(!no_pairs_result.pairSearchTruncated);
+        QVERIFY(!no_pairs_result.pairCountTruncated);
     }
 
     // 2. Text Multicolor (CHARACTER_MODE_MULTICOLOR) with mixed PER_TILE Color RAM 0..7 (Hi-Res) vs 8..15 (MC).
     {
         State state;
         State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(256);
-        constexpr int kTileW = 2;
-        constexpr int kTileH = 2;
-        constexpr int kTileArea = kTileW * kTileH;
+        constexpr int kTileWidthChars = 2;
+        constexpr int kTileHeightChars = 2;
+        constexpr int kTileArea = kTileWidthChars * kTileHeightChars;
 
         // Tile 0 (Hi-Res, color 1): 'T'-like overhang on right: top y=0..3 x=0..11, stem y=4..15 x=0..3 (ink=12).
-        FillOneBppRect(charset, 0 * kTileArea, kTileW, 0, 0, 11, 3);
-        FillOneBppRect(charset, 0 * kTileArea, kTileW, 0, 4, 3, 15);
+        FillOneBppRect(charset, 0 * kTileArea, kTileWidthChars, 0, 0, 11, 3);
+        FillOneBppRect(charset, 0 * kTileArea, kTileWidthChars, 0, 4, 3, 15);
 
         // Tile 1 (MC, color 9): lower-half body y=8..15, mc_x=1..5 -> display x=2..11 (leftMargin=2, ink=10).
         for (int y = 8; y < 16; ++y) {
-            for (int mx = 1; mx <= 5; ++mx) {
-                PlotTwoBppTilePixel(charset, 1 * kTileArea, kTileW, mx, y, 0x01U);
+            for (int multicolor_x = 1; multicolor_x <= 5; ++multicolor_x) {
+                PlotTwoBppTilePixel(charset, 1 * kTileArea, kTileWidthChars, multicolor_x, y, 0x01U);
             }
         }
 
         // Tile 2 (MC, color 10): 'T'-like overhang in MC: top y=0..3 mc_x=0..5 (x=0..11), stem y=4..15 mc_x=0..1 (x=0..3).
         for (int y = 0; y < 4; ++y) {
-            for (int mx = 0; mx <= 5; ++mx) {
-                PlotTwoBppTilePixel(charset, 2 * kTileArea, kTileW, mx, y, 0x02U);
+            for (int multicolor_x = 0; multicolor_x <= 5; ++multicolor_x) {
+                PlotTwoBppTilePixel(charset, 2 * kTileArea, kTileWidthChars, multicolor_x, y, 0x02U);
             }
         }
         for (int y = 4; y < 16; ++y) {
-            PlotTwoBppTilePixel(charset, 2 * kTileArea, kTileW, 0, y, 0x03U);
-            PlotTwoBppTilePixel(charset, 2 * kTileArea, kTileW, 1, y, 0x03U);
+            PlotTwoBppTilePixel(charset, 2 * kTileArea, kTileWidthChars, 0, y, 0x03U);
+            PlotTwoBppTilePixel(charset, 2 * kTileArea, kTileWidthChars, 1, y, 0x03U);
         }
 
         // Tile 3 (Hi-Res, color 2): lower-half body y=8..15 x=1..7 (leftMargin=1, ink=7).
-        FillOneBppRect(charset, 3 * kTileArea, kTileW, 1, 8, 7, 15);
+        FillOneBppRect(charset, 3 * kTileArea, kTileWidthChars, 1, 8, 7, 15);
 
         // Tile 4 (Hi-Res, color 3): 'T'-like overhang with odd ink=11 (x=0..10 crossbar, x=0..3 stem)
         // so Hi-Res + Hi-Res pair (4, 3) produces a genuinely odd delta (-7 px, step = 1).
-        FillOneBppRect(charset, 4 * kTileArea, kTileW, 0, 0, 10, 3);
-        FillOneBppRect(charset, 4 * kTileArea, kTileW, 0, 4, 3, 15);
+        FillOneBppRect(charset, 4 * kTileArea, kTileWidthChars, 0, 0, 10, 3);
+        FillOneBppRect(charset, 4 * kTileArea, kTileWidthChars, 0, 4, 3, 15);
 
         State::TileColorsBuffer colors = State::makeDefaultTileColorsBuffer();
         colors[0] = 1U; // Hi-Res
@@ -887,15 +891,15 @@ void TestFontKerning::testOpticalContourAllFiveVicModesAndEdgeCases()
         colors[3] = 2U; // Hi-Res
         colors[4] = 3U; // Hi-Res
 
-        const State::TileProperties props { QSize(kTileW, kTileH), 1, State::TILE_LAYOUT_ARBITRARY, 5 };
+        const State::TileProperties tile_properties { QSize(kTileWidthChars, kTileHeightChars), 1, State::TILE_LAYOUT_ARBITRARY, 5 };
         QVERIFY(state.assignImportedBuffers(
             charset,
             colors,
             QSize(5, 1),
             { State::MapBuffer { 0U, 1U, 2U, 3U, 4U } },
             { },
-            props,
-            BuildContiguousTileTable(5, kTileW, kTileH),
+            tile_properties,
+            BuildContiguousTileTable(5, kTileWidthChars, kTileHeightChars),
             State::CHARACTER_MODE_MULTICOLOR));
         state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
 
@@ -905,37 +909,37 @@ void TestFontKerning::testOpticalContourAllFiveVicModesAndEdgeCases()
         QVERIFY(!state.shouldBeDisplayedInMulticolor2(3));
         QVERIFY(!state.shouldBeDisplayedInMulticolor2(4));
 
-        vchar64::OpticalKerningOptions opts;
-        opts.trackingPx = 1; // Odd tracking: Hi-Res gets 1, MC rounds up to 2.
-        const vchar64::OpticalKerningResult res = vchar64::computeOpticalFontKerning(state, opts);
+        vchar64::OpticalKerningOptions options;
+        options.trackingPx = 1; // Odd tracking: Hi-Res gets 1, MC rounds up to 2.
+        const vchar64::OpticalKerningResult result = vchar64::computeOpticalFontKerning(state, options);
 
         // Tile 0 (Hi-Res): ink=12 + 1 = 13.
-        QCOMPARE(res.table.glyphs[0].advanceWidth, uint16_t { 13U });
+        QCOMPARE(result.table.glyphs[0].advanceWidth, uint16_t { 13U });
         // Tile 1 (MC): leftMargin=2, ink=10 + 2 = 12.
-        QCOMPARE(res.table.glyphs[1].leftMargin, int16_t { 2 });
-        QCOMPARE(res.table.glyphs[1].advanceWidth, uint16_t { 12U });
+        QCOMPARE(result.table.glyphs[1].leftMargin, int16_t { 2 });
+        QCOMPARE(result.table.glyphs[1].advanceWidth, uint16_t { 12U });
         // Tile 2 (MC): ink=12 + 2 = 14.
-        QCOMPARE(res.table.glyphs[2].advanceWidth, uint16_t { 14U });
+        QCOMPARE(result.table.glyphs[2].advanceWidth, uint16_t { 14U });
         // Tile 3 (Hi-Res): leftMargin=1, ink=7 + 1 = 8.
-        QCOMPARE(res.table.glyphs[3].leftMargin, int16_t { 1 });
-        QCOMPARE(res.table.glyphs[3].advanceWidth, uint16_t { 8U });
+        QCOMPARE(result.table.glyphs[3].leftMargin, int16_t { 1 });
+        QCOMPARE(result.table.glyphs[3].advanceWidth, uint16_t { 8U });
         // Tile 4 (Hi-Res): ink=11 + 1 = 12.
-        QCOMPARE(res.table.glyphs[4].advanceWidth, uint16_t { 12U });
+        QCOMPARE(result.table.glyphs[4].advanceWidth, uint16_t { 12U });
 
         // Hi-Res + Hi-Res (4, 3): dilated_right_4(8..15)=3, left_3=0 -> req=3+1+1-0=5 -> delta=5-12=-7 (genuinely odd, step=1!).
-        const int16_t hr_odd_delta = res.table.pairDelta(4U, 3U);
-        QCOMPARE(hr_odd_delta, int16_t { -7 });
-        QVERIFY((hr_odd_delta % 2) != 0);
+        const int16_t hires_odd_delta = result.table.pairDelta(4U, 3U);
+        QCOMPARE(hires_odd_delta, int16_t { -7 });
+        QVERIFY((hires_odd_delta % 2) != 0);
         // Hi-Res + Hi-Res (0, 3): dilated_right_0(8..15)=3, left_3=0 -> req=3+1+1-0=5 -> delta=5-13=-8 (max_tuck=8).
-        QCOMPARE(res.table.pairDelta(0U, 3U), int16_t { -8 });
+        QCOMPARE(result.table.pairDelta(0U, 3U), int16_t { -8 });
         // Mixed Hi-Res + MC (0, 1): pair_mc=true -> pair_tracking=2, step=2 -> req=3+1+2-0=6 -> raw=6-13=-7 -> snap toward zero -> -6!
-        QCOMPARE(res.table.pairDelta(0U, 1U), int16_t { -6 });
-        QCOMPARE(res.table.pairDelta(0U, 1U) % 2, 0);
+        QCOMPARE(result.table.pairDelta(0U, 1U), int16_t { -6 });
+        QCOMPARE(result.table.pairDelta(0U, 1U) % 2, 0);
         // MC + MC (2, 1) and MC + Hi-Res (2, 3): even deltas.
-        QVERIFY(res.table.pairDelta(2U, 1U) < 0);
-        QCOMPARE(res.table.pairDelta(2U, 1U) % 2, 0);
-        QVERIFY(res.table.pairDelta(2U, 3U) < 0);
-        QCOMPARE(res.table.pairDelta(2U, 3U) % 2, 0);
+        QVERIFY(result.table.pairDelta(2U, 1U) < 0);
+        QCOMPARE(result.table.pairDelta(2U, 1U) % 2, 0);
+        QVERIFY(result.table.pairDelta(2U, 3U) < 0);
+        QCOMPARE(result.table.pairDelta(2U, 3U) % 2, 0);
     }
 
     // 3. Extended Color Mode (CHARACTER_MODE_EXTENDED_COLOR): effectiveCharIndex (& 0x3F).
@@ -951,7 +955,7 @@ void TestFontKerning::testOpticalContourAllFiveVicModesAndEdgeCases()
         WriteCharGlyph(charset, 130, State::CharGlyph { 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU });
         WriteCharGlyph(charset, 193, State::CharGlyph { 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U });
 
-        const State::TileProperties props { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 5 };
+        const State::TileProperties tile_properties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 5 };
         // Tiles: 0 -> char 1 (bank 0), 1 -> char 2 (bank 0), 2 -> char 65 (bank 1 -> phys 1),
         //        3 -> char 130 (bank 2 -> phys 2), 4 -> char 193 (bank 3 -> phys 1).
         const std::vector<uint16_t> tile_table { 1U, 2U, 65U, 130U, 193U };
@@ -961,28 +965,28 @@ void TestFontKerning::testOpticalContourAllFiveVicModesAndEdgeCases()
             QSize(5, 1),
             { State::MapBuffer { 0U, 1U, 2U, 3U, 4U } },
             { },
-            props,
+            tile_properties,
             tile_table,
             State::CHARACTER_MODE_EXTENDED_COLOR));
 
-        const vchar64::OpticalKerningResult res = vchar64::computeOpticalFontKerning(state);
-        QCOMPARE(res.table.glyphs[2], res.table.glyphs[0]);
-        QCOMPARE(res.table.glyphs[4], res.table.glyphs[0]);
-        QCOMPARE(res.table.glyphs[3], res.table.glyphs[1]);
-        QVERIFY(res.table.pairDelta(0U, 1U) < 0);
-        QCOMPARE(res.table.pairDelta(2U, 3U), res.table.pairDelta(0U, 1U));
-        QCOMPARE(res.table.pairDelta(4U, 3U), res.table.pairDelta(0U, 1U));
+        const vchar64::OpticalKerningResult result = vchar64::computeOpticalFontKerning(state);
+        QCOMPARE(result.table.glyphs[2], result.table.glyphs[0]);
+        QCOMPARE(result.table.glyphs[4], result.table.glyphs[0]);
+        QCOMPARE(result.table.glyphs[3], result.table.glyphs[1]);
+        QVERIFY(result.table.pairDelta(0U, 1U) < 0);
+        QCOMPARE(result.table.pairDelta(2U, 3U), result.table.pairDelta(0U, 1U));
+        QCOMPARE(result.table.pairDelta(4U, 3U), result.table.pairDelta(0U, 1U));
     }
 
     // 4. Bitmap Hi-Res and Bitmap Multicolor (32x32 huge tiles with > 256 active chars).
     {
-        for (const State::CharacterMode bm_mode : {
+        for (const State::CharacterMode bitmap_mode : {
                  State::CHARACTER_MODE_BITMAP_HIRES,
                  State::CHARACTER_MODE_BITMAP_MULTICOLOR }) {
             State state;
             // 2 tiles of 32x32 chars = 2,048 chars (well above 256).
             State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(2048);
-            if (bm_mode == State::CHARACTER_MODE_BITMAP_HIRES) {
+            if (bitmap_mode == State::CHARACTER_MODE_BITMAP_HIRES) {
                 // Tile 0: x = 10..249 (leftMargin = 10, inkWidth = 240).
                 FillOneBppRect(charset, 0, 32, 10, 0, 249, 7);
                 FillOneBppRect(charset, 0, 32, 10, 8, 29, 255);
@@ -991,18 +995,18 @@ void TestFontKerning::testOpticalContourAllFiveVicModesAndEdgeCases()
             } else {
                 // Bitmap Multicolor: tile 0 mc_x = 5..124 -> display x = 10..249 (inkWidth = 240).
                 for (int y = 0; y < 8; ++y) {
-                    for (int mx = 5; mx <= 124; ++mx) {
-                        PlotTwoBppTilePixel(charset, 0, 32, mx, y, 0x01U);
+                    for (int multicolor_x = 5; multicolor_x <= 124; ++multicolor_x) {
+                        PlotTwoBppTilePixel(charset, 0, 32, multicolor_x, y, 0x01U);
                     }
                 }
                 for (int y = 8; y < 256; ++y) {
-                    for (int mx = 5; mx <= 14; ++mx) {
-                        PlotTwoBppTilePixel(charset, 0, 32, mx, y, 0x02U);
+                    for (int multicolor_x = 5; multicolor_x <= 14; ++multicolor_x) {
+                        PlotTwoBppTilePixel(charset, 0, 32, multicolor_x, y, 0x02U);
                     }
                 }
                 for (int y = 100; y <= 200; ++y) {
-                    for (int mx = 10; mx <= 49; ++mx) {
-                        PlotTwoBppTilePixel(charset, 1024, 32, mx, y, 0x03U);
+                    for (int multicolor_x = 10; multicolor_x <= 49; ++multicolor_x) {
+                        PlotTwoBppTilePixel(charset, 1024, 32, multicolor_x, y, 0x03U);
                     }
                 }
             }
@@ -1011,33 +1015,33 @@ void TestFontKerning::testOpticalContourAllFiveVicModesAndEdgeCases()
             colors[0] = 1U;
             colors[1] = 2U;
 
-            const State::TileProperties props { QSize(32, 32), 1, State::TILE_LAYOUT_ARBITRARY, 2 };
+            const State::TileProperties tile_properties { QSize(32, 32), 1, State::TILE_LAYOUT_ARBITRARY, 2 };
             QVERIFY(state.assignImportedBuffers(
                 charset,
                 colors,
                 QSize(2, 1),
                 { State::MapBuffer { 0U, 1U } },
                 { },
-                props,
+                tile_properties,
                 BuildContiguousTileTable(2, 32, 32),
-                bm_mode));
+                bitmap_mode));
             state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
 
-            vchar64::OpticalKerningOptions opts;
-            opts.trackingPx = 1;
-            const vchar64::OpticalKerningResult res = vchar64::computeOpticalFontKerning(state, opts);
-            QCOMPARE(res.table.glyphs.size(), size_t { 2U });
-            QCOMPARE(res.table.glyphs[0].leftMargin, int16_t { 10 });
-            QCOMPARE(res.table.glyphs[1].leftMargin, int16_t { 20 });
-            if (bm_mode == State::CHARACTER_MODE_BITMAP_MULTICOLOR) {
+            vchar64::OpticalKerningOptions options;
+            options.trackingPx = 1;
+            const vchar64::OpticalKerningResult result = vchar64::computeOpticalFontKerning(state, options);
+            QCOMPARE(result.table.glyphs.size(), size_t { 2U });
+            QCOMPARE(result.table.glyphs[0].leftMargin, int16_t { 10 });
+            QCOMPARE(result.table.glyphs[1].leftMargin, int16_t { 20 });
+            if (bitmap_mode == State::CHARACTER_MODE_BITMAP_MULTICOLOR) {
                 QVERIFY(state.shouldBeDisplayedInMulticolor2(0));
-                QCOMPARE(res.table.glyphs[0].advanceWidth, uint16_t { 242U }); // 240 + rounded-up 2
-                QCOMPARE(res.table.pairDelta(0U, 1U) % 2, 0);
+                QCOMPARE(result.table.glyphs[0].advanceWidth, uint16_t { 242U }); // 240 + rounded-up 2
+                QCOMPARE(result.table.pairDelta(0U, 1U) % 2, 0);
             } else {
-                QCOMPARE(res.table.glyphs[0].advanceWidth, uint16_t { 241U });
+                QCOMPARE(result.table.glyphs[0].advanceWidth, uint16_t { 241U });
             }
-            QVERIFY(res.table.pairDelta(0U, 1U) < 0);
-            QVERIFY(res.table.glyphs[0].advanceWidth <= static_cast<uint16_t>(vchar64::FontKerningTable::kMaxAdvancePx));
+            QVERIFY(result.table.pairDelta(0U, 1U) < 0);
+            QVERIFY(result.table.glyphs[0].advanceWidth <= static_cast<uint16_t>(vchar64::FontKerningTable::kMaxAdvancePx));
         }
     }
 
@@ -1048,23 +1052,23 @@ void TestFontKerning::testOpticalContourAllFiveVicModesAndEdgeCases()
         // Tile 0 sub-cell (0,0) = char 0, (1,0) = char 128, (0,1) = char 256 (overflow -> -1), (1,1) = char 384 (-1).
         WriteCharGlyph(charset, 0, State::CharGlyph { 0x3CU, 0x3CU, 0x3CU, 0x3CU, 0x3CU, 0x3CU, 0x3CU, 0x3CU }); // x = 2..5
         WriteCharGlyph(charset, 128, State::CharGlyph { 0xC0U, 0xC0U, 0xC0U, 0xC0U, 0xC0U, 0xC0U, 0xC0U, 0xC0U }); // sub_x=1 -> x = 8..9
-        const State::TileProperties props { QSize(2, 2), 128, State::TILE_LAYOUT_FORMULA, 0 };
+        const State::TileProperties tile_properties { QSize(2, 2), 128, State::TILE_LAYOUT_FORMULA, 0 };
         QVERIFY(state.assignImportedBuffers(
             charset,
             State::makeDefaultTileColorsBuffer(),
             QSize(4, 4),
             { State::MapBuffer(16U, uint16_t { 0U }) },
             { },
-            props,
+            tile_properties,
             { },
             State::CHARACTER_MODE_HIRES));
         QCOMPARE(state.getTileCharIndex(0, 0, 1), -1);
         QCOMPARE(state.getTileCharIndex(0, 1, 1), -1);
 
-        const vchar64::OpticalKerningResult res = vchar64::computeOpticalFontKerning(state);
-        QCOMPARE(res.table.glyphs[0].leftMargin, int16_t { 2 });
+        const vchar64::OpticalKerningResult result = vchar64::computeOpticalFontKerning(state);
+        QCOMPARE(result.table.glyphs[0].leftMargin, int16_t { 2 });
         // ink spans x = 2..9 -> inkWidth = 8 + tracking 1 = 9.
-        QCOMPARE(res.table.glyphs[0].advanceWidth, uint16_t { 9U });
+        QCOMPARE(result.table.glyphs[0].advanceWidth, uint16_t { 9U });
     }
 
     // 6. All-blank font fallback (Hi-Res and Multicolor).
@@ -1073,24 +1077,24 @@ void TestFontKerning::testOpticalContourAllFiveVicModesAndEdgeCases()
                  State::CHARACTER_MODE_HIRES,
                  State::CHARACTER_MODE_MULTICOLOR }) {
             State state;
-            const State::TileProperties props { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 4 };
+            const State::TileProperties tile_properties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 4 };
             QVERIFY(state.assignImportedBuffers(
                 State::makeDefaultCharsetBuffer(256),
                 State::makeDefaultTileColorsBuffer(),
                 QSize(2, 2),
                 { State::MapBuffer(4U, uint16_t { 0U }) },
                 { },
-                props,
+                tile_properties,
                 BuildContiguousTileTable(4, 2, 2),
                 mode));
             state.setPenColorDirect(State::PEN_FOREGROUND, 11U);
 
-            vchar64::OpticalKerningOptions opts;
-            opts.trackingPx = 1;
-            const vchar64::OpticalKerningResult res = vchar64::computeOpticalFontKerning(state, opts);
-            QCOMPARE(res.table.glyphs.size(), size_t { 4U });
-            QVERIFY(res.table.pairs.empty());
-            for (const vchar64::GlyphSpacingMetric& glyph : res.table.glyphs) {
+            vchar64::OpticalKerningOptions options;
+            options.trackingPx = 1;
+            const vchar64::OpticalKerningResult result = vchar64::computeOpticalFontKerning(state, options);
+            QCOMPARE(result.table.glyphs.size(), size_t { 4U });
+            QVERIFY(result.table.pairs.empty());
+            for (const vchar64::GlyphSpacingMetric& glyph : result.table.glyphs) {
                 QCOMPARE(glyph.leftMargin, int16_t { 0 });
                 QCOMPARE(glyph.advanceWidth, uint16_t { 8U }); // tilePixelWidth(16) / 2 = 8 (already even)
             }
@@ -1104,25 +1108,25 @@ void TestFontKerning::testOpticalContourAllFiveVicModesAndEdgeCases()
                  State::CHARACTER_MODE_HIRES,
                  State::CHARACTER_MODE_MULTICOLOR }) {
             State state;
-            const State::TileProperties props { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 2 };
+            const State::TileProperties tile_properties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 2 };
             QVERIFY(state.assignImportedBuffers(
                 State::makeDefaultCharsetBuffer(256),
                 State::makeDefaultTileColorsBuffer(),
                 QSize(2, 1),
                 { State::MapBuffer { 0U, 1U } },
                 { },
-                props,
+                tile_properties,
                 BuildContiguousTileTable(2, 1, 1),
                 mode));
             state.setPenColorDirect(State::PEN_FOREGROUND, 11U);
 
             for (const int extreme_tracking : { 64, 999 }) {
-                vchar64::OpticalKerningOptions opts;
-                opts.trackingPx = extreme_tracking;
-                const vchar64::OpticalKerningResult res = vchar64::computeOpticalFontKerning(state, opts);
-                QCOMPARE(res.table.defaultTrackingPx, uint8_t { 64U });
-                QCOMPARE(res.table.glyphs[0].advanceWidth, uint16_t { 8U });
-                QCOMPARE(res.table.glyphs[1].advanceWidth, uint16_t { 8U });
+                vchar64::OpticalKerningOptions options;
+                options.trackingPx = extreme_tracking;
+                const vchar64::OpticalKerningResult result = vchar64::computeOpticalFontKerning(state, options);
+                QCOMPARE(result.table.defaultTrackingPx, uint8_t { 64U });
+                QCOMPARE(result.table.glyphs[0].advanceWidth, uint16_t { 8U });
+                QCOMPARE(result.table.glyphs[1].advanceWidth, uint16_t { 8U });
             }
         }
 
@@ -1135,89 +1139,89 @@ void TestFontKerning::testOpticalContourAllFiveVicModesAndEdgeCases()
         State::TileColorsBuffer colors = State::makeDefaultTileColorsBuffer();
         colors[0] = 1U; // Hi-Res
         colors[1] = 9U; // Multicolor
-        const State::TileProperties props { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 2 };
+        const State::TileProperties tile_properties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 2 };
         QVERIFY(mixed_state.assignImportedBuffers(
             charset,
             colors,
             QSize(2, 1),
             { State::MapBuffer { 0U, 1U } },
             { },
-            props,
+            tile_properties,
             BuildContiguousTileTable(2, 1, 1),
             State::CHARACTER_MODE_MULTICOLOR));
         mixed_state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
 
-        vchar64::OpticalKerningOptions opts;
-        opts.trackingPx = 0;
-        const vchar64::OpticalKerningResult res = vchar64::computeOpticalFontKerning(mixed_state, opts);
-        QCOMPARE(res.table.glyphs[0].advanceWidth, uint16_t { 1U });
-        QCOMPARE(res.table.pairDelta(0U, 1U), int16_t { 0 });
+        vchar64::OpticalKerningOptions options;
+        options.trackingPx = 0;
+        const vchar64::OpticalKerningResult result = vchar64::computeOpticalFontKerning(mixed_state, options);
+        QCOMPARE(result.table.glyphs[0].advanceWidth, uint16_t { 1U });
+        QCOMPARE(result.table.pairDelta(0U, 1U), int16_t { 0 });
     }
 
     // 8. Complexity caps: kMaxOpticalPairGlyphs = 256 and kMaxPairs = 65,535 truncation determinism.
     {
         // 8a. 300 non-blank overhanging tiles -> glyphs.size() == 300, pairSearchTruncated == true,
         // tiles 256..299 get accurate per-glyph metrics, zero pairs reference >= 256.
-        State state300;
-        State::CharsetBuffer charset300 = State::makeDefaultCharsetBuffer(300);
-        const State::CharGlyph diag_glyph { 0x03U, 0x0CU, 0x30U, 0xC0U, 0x00U, 0x00U, 0x00U, 0x00U };
-        for (int t = 0; t < 300; ++t) {
-            WriteCharGlyph(charset300, t, diag_glyph);
+        State state_300;
+        State::CharsetBuffer charset_300 = State::makeDefaultCharsetBuffer(300);
+        static constexpr State::CharGlyph kDiagonalGlyph { 0x03U, 0x0CU, 0x30U, 0xC0U, 0x00U, 0x00U, 0x00U, 0x00U };
+        for (int tile_index = 0; tile_index < 300; ++tile_index) {
+            WriteCharGlyph(charset_300, tile_index, kDiagonalGlyph);
         }
         // Make tile 299 narrower (x = 4..6 -> leftMargin = 4, inkWidth = 3) to verify metrics beyond 256.
-        WriteCharGlyph(charset300, 299, State::CharGlyph { 0x0EU, 0x0EU, 0x0EU, 0x0EU, 0x00U, 0x00U, 0x00U, 0x00U });
-        const State::TileProperties props300 { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 300 };
-        QVERIFY(state300.assignImportedBuffers(
-            charset300,
+        WriteCharGlyph(charset_300, 299, State::CharGlyph { 0x0EU, 0x0EU, 0x0EU, 0x0EU, 0x00U, 0x00U, 0x00U, 0x00U });
+        const State::TileProperties tile_properties_300 { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 300 };
+        QVERIFY(state_300.assignImportedBuffers(
+            charset_300,
             State::makeDefaultTileColorsBuffer(State::kMaxBitmapTiles),
             QSize(2, 1),
             { State::MapBuffer { 0U, 299U } },
             { },
-            props300,
+            tile_properties_300,
             BuildContiguousTileTable(300, 1, 1),
             State::CHARACTER_MODE_BITMAP_HIRES));
 
-        vchar64::OpticalKerningOptions opts;
-        opts.trackingPx = 0;
-        opts.verticalClearancePx = 0;
-        const vchar64::OpticalKerningResult res300 = vchar64::computeOpticalFontKerning(state300, opts);
-        QCOMPARE(res300.table.glyphs.size(), size_t { 300U });
-        QVERIFY(res300.pairSearchTruncated);
-        QCOMPARE(res300.table.glyphs[299].leftMargin, int16_t { 4 });
-        QCOMPARE(res300.table.glyphs[299].advanceWidth, uint16_t { 3U });
-        for (const vchar64::KerningPair& pair : res300.table.pairs) {
+        vchar64::OpticalKerningOptions options;
+        options.trackingPx = 0;
+        options.verticalClearancePx = 0;
+        const vchar64::OpticalKerningResult result_300 = vchar64::computeOpticalFontKerning(state_300, options);
+        QCOMPARE(result_300.table.glyphs.size(), size_t { 300U });
+        QVERIFY(result_300.pairSearchTruncated);
+        QCOMPARE(result_300.table.glyphs[299].leftMargin, int16_t { 4 });
+        QCOMPARE(result_300.table.glyphs[299].advanceWidth, uint16_t { 3U });
+        for (const vchar64::KerningPair& pair : result_300.table.pairs) {
             QVERIFY(pair.leftTile < 256U);
             QVERIFY(pair.rightTile < 256U);
         }
 
         // computePairs = false on > 256 non-blank tiles skips pair pool completely without truncation.
-        vchar64::OpticalKerningOptions opts_no_pairs = opts;
-        opts_no_pairs.computePairs = false;
-        const vchar64::OpticalKerningResult res300_no_pairs = vchar64::computeOpticalFontKerning(
-            state300,
-            opts_no_pairs);
-        QCOMPARE(res300_no_pairs.table.glyphs, res300.table.glyphs);
-        QVERIFY(res300_no_pairs.table.pairs.empty());
-        QVERIFY(!res300_no_pairs.pairSearchTruncated);
-        QVERIFY(!res300_no_pairs.pairCountTruncated);
+        vchar64::OpticalKerningOptions no_pairs_options = options;
+        no_pairs_options.computePairs = false;
+        const vchar64::OpticalKerningResult result_300_no_pairs = vchar64::computeOpticalFontKerning(
+            state_300,
+            no_pairs_options);
+        QCOMPARE(result_300_no_pairs.table.glyphs, result_300.table.glyphs);
+        QVERIFY(result_300_no_pairs.table.pairs.empty());
+        QVERIFY(!result_300_no_pairs.pairSearchTruncated);
+        QVERIFY(!result_300_no_pairs.pairCountTruncated);
 
         // 8b. 256 non-blank + 44 blank tiles (300 total) -> pairSearchTruncated == false.
-        State state256_plus_blank;
-        State::CharsetBuffer charset256b = State::makeDefaultCharsetBuffer(300);
-        for (int t = 0; t < 256; ++t) {
-            WriteCharGlyph(charset256b, t, diag_glyph);
+        State state_256_with_blank;
+        State::CharsetBuffer charset_256_with_blank = State::makeDefaultCharsetBuffer(300);
+        for (int tile_index = 0; tile_index < 256; ++tile_index) {
+            WriteCharGlyph(charset_256_with_blank, tile_index, kDiagonalGlyph);
         }
-        QVERIFY(state256_plus_blank.assignImportedBuffers(
-            charset256b,
+        QVERIFY(state_256_with_blank.assignImportedBuffers(
+            charset_256_with_blank,
             State::makeDefaultTileColorsBuffer(State::kMaxBitmapTiles),
             QSize(2, 1),
             { State::MapBuffer { 0U, 255U } },
             { },
-            props300,
+            tile_properties_300,
             BuildContiguousTileTable(300, 1, 1),
             State::CHARACTER_MODE_BITMAP_HIRES));
-        const vchar64::OpticalKerningResult res256b = vchar64::computeOpticalFontKerning(state256_plus_blank, opts);
-        QVERIFY(!res256b.pairSearchTruncated);
+        const vchar64::OpticalKerningResult result_256_with_blank = vchar64::computeOpticalFontKerning(state_256_with_blank, options);
+        QVERIFY(!result_256_with_blank.pairSearchTruncated);
 
         // 8c. kMaxPairs = 65,535 truncation determinism:
         // All 256 tiles produce 65,536 negative pairs; tile 0 has extra y=4 bar (x=2..5) so
@@ -1225,43 +1229,44 @@ void TestFontKerning::testOpticalContourAllFiveVicModesAndEdgeCases()
         // Thus (0, 0) MUST be the exact single dropped entry even though it has the lowest index!
         State state_cap;
         State::CharsetBuffer charset_cap = State::makeDefaultCharsetBuffer(256);
-        for (int t = 0; t < 256; ++t) {
-            WriteCharGlyph(charset_cap, t, diag_glyph);
+        for (int tile_index = 0; tile_index < 256; ++tile_index) {
+            WriteCharGlyph(charset_cap, tile_index, kDiagonalGlyph);
         }
-        const State::CharGlyph weaker_self_glyph { 0x03U, 0x0CU, 0x30U, 0xC0U, 0x3CU, 0x00U, 0x00U, 0x00U };
-        WriteCharGlyph(charset_cap, 0, weaker_self_glyph);
-        const State::TileProperties props256 { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 256 };
+        static constexpr State::CharGlyph kWeakerSelfGlyph { 0x03U, 0x0CU, 0x30U, 0xC0U, 0x3CU, 0x00U, 0x00U, 0x00U };
+        WriteCharGlyph(charset_cap, 0, kWeakerSelfGlyph);
+        const State::TileProperties tile_properties_256 { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 256 };
         QVERIFY(state_cap.assignImportedBuffers(
             charset_cap,
             State::makeDefaultTileColorsBuffer(State::kMaxBitmapTiles),
             QSize(2, 1),
             { State::MapBuffer { 0U, 255U } },
             { },
-            props256,
+            tile_properties_256,
             BuildContiguousTileTable(256, 1, 1),
             State::CHARACTER_MODE_BITMAP_HIRES));
 
-        const vchar64::OpticalKerningResult cap_res = vchar64::computeOpticalFontKerning(state_cap, opts);
-        QVERIFY(!cap_res.pairSearchTruncated);
-        QVERIFY(cap_res.pairCountTruncated);
-        QCOMPARE(cap_res.table.pairs.size(), size_t { 65535U });
-        QCOMPARE(cap_res.table.pairDelta(0U, 0U), int16_t { 0 });
-        QCOMPARE(cap_res.table.pairDelta(0U, 1U), int16_t { -5 });
-        QCOMPARE(cap_res.table.pairDelta(255U, 255U), int16_t { -5 });
+        const vchar64::OpticalKerningResult capped_result = vchar64::computeOpticalFontKerning(state_cap, options);
+        QVERIFY(!capped_result.pairSearchTruncated);
+        QVERIFY(capped_result.pairCountTruncated);
+        QCOMPARE(capped_result.table.pairs.size(), size_t { 65535U });
+        QCOMPARE(capped_result.table.pairDelta(0U, 0U), int16_t { 0 });
+        QCOMPARE(capped_result.table.pairDelta(0U, 1U), int16_t { -5 });
+        QCOMPARE(capped_result.table.pairDelta(255U, 255U), int16_t { -5 });
 
         // Verify strictly ascending canonical sort with zero duplicates.
-        for (size_t i = 1U; i < cap_res.table.pairs.size(); ++i) {
-            const vchar64::KerningPair& prev = cap_res.table.pairs[i - 1U];
-            const vchar64::KerningPair& curr = cap_res.table.pairs[i];
-            QVERIFY(prev.leftTile < curr.leftTile
-                || (prev.leftTile == curr.leftTile && prev.rightTile < curr.rightTile));
+        for (size_t i = 1U; i < capped_result.table.pairs.size(); ++i) {
+            const vchar64::KerningPair& previous_pair = capped_result.table.pairs[i - 1U];
+            const vchar64::KerningPair& current_pair = capped_result.table.pairs[i];
+            QVERIFY(previous_pair.leftTile < current_pair.leftTile
+                || (previous_pair.leftTile == current_pair.leftTile
+                    && previous_pair.rightTile < current_pair.rightTile));
         }
 
         // Tie-break check: when all 65,536 pairs tie at delta = -5, highest key (255, 255) is dropped.
-        QVERIFY(res256b.pairCountTruncated);
-        QCOMPARE(res256b.table.pairs.size(), size_t { 65535U });
-        QCOMPARE(res256b.table.pairDelta(0U, 0U), int16_t { -5 });
-        QCOMPARE(res256b.table.pairDelta(255U, 255U), int16_t { 0 });
+        QVERIFY(result_256_with_blank.pairCountTruncated);
+        QCOMPARE(result_256_with_blank.table.pairs.size(), size_t { 65535U });
+        QCOMPARE(result_256_with_blank.table.pairDelta(0U, 0U), int16_t { -5 });
+        QCOMPARE(result_256_with_blank.table.pairDelta(255U, 255U), int16_t { 0 });
     }
 }
 
@@ -1283,9 +1288,16 @@ void TestFontKerning::testMapSampleTextToTiles()
             vchar64::GlyphSpacingMetric { 0, 8U, U'Z' }, // Index 5 >= state.maxTiles() (5) -> filtered out.
         };
 
-        const QString sample = QString::fromUcs4(
-            std::array<char32_t, 7> { U'A', U'v', U'a', U'\U0001F600', U'?', U'Z', U'!' }.data(),
-            7);
+        static constexpr std::array<char32_t, 7> kSampleCodePoints = {
+            U'A',
+            U'v',
+            U'a',
+            U'\U0001F600',
+            U'?',
+            U'Z',
+            U'!',
+        };
+        const QString sample = QString::fromUcs4(kSampleCodePoints.data(), static_cast<qsizetype>(kSampleCodePoints.size()));
         const std::vector<uint16_t> mapped = vchar64::mapSampleTextToTiles(state, table, sample);
         // 'A'->0 (exact), 'v'->1 (case-fold to 'V'), 'a'->2 (exact beats case-fold),
         // U+1F600->3 (non-BMP), '?' skipped, 'Z'->5 filtered (>= 5), '!'->4.
@@ -1330,15 +1342,15 @@ void TestFontKerning::testMapSampleTextToTiles()
             QStringLiteral("AZ 09"));
         QCOMPARE(formula_mapped, (std::vector<uint16_t> { 1U, 26U, 32U, 48U, 57U }));
 
-        State small_arb;
-        SetupDistinctArbitraryOneByOneState(small_arb, 10);
-        small_arb.setKeyboardMappingDirect(State::KEYBOARD_MAPPING_C64);
+        State small_arbitrary_state;
+        SetupDistinctArbitraryOneByOneState(small_arbitrary_state, 10);
+        small_arbitrary_state.setKeyboardMappingDirect(State::KEYBOARD_MAPPING_C64);
         // 'A'=1 (<10), 'I'=9 (<10), 'J'=10 (filtered), ' '=32 (filtered), 'B'=2 (<10).
-        const std::vector<uint16_t> arb_mapped = vchar64::mapSampleTextToTiles(
-            small_arb,
+        const std::vector<uint16_t> arbitrary_mapped = vchar64::mapSampleTextToTiles(
+            small_arbitrary_state,
             vchar64::FontKerningTable { },
             QStringLiteral("AIJ B"));
-        QCOMPARE(arb_mapped, (std::vector<uint16_t> { 1U, 9U, 2U }));
+        QCOMPARE(arbitrary_mapped, (std::vector<uint16_t> { 1U, 9U, 2U }));
     }
 }
 
@@ -1389,20 +1401,20 @@ void TestFontKerning::testStateCommandsLifecycleAndAssetOptimizerAllFiveStages()
         QCOMPARE(kerning_spy.count(), 3);
 
         // Disable Kerning preserves ExportProperties in memory and round-trips on undo.
-        State::ExportProperties ep = state.exportProperties();
-        ep.features = static_cast<uint16_t>(State::EXPORT_FEATURE_CHARSET | State::EXPORT_FEATURE_KERNING);
-        ep.addresses[5] = 0x5432U;
-        state.setExportPropertiesDirect(ep);
+        State::ExportProperties export_properties = state.exportProperties();
+        export_properties.features = static_cast<uint16_t>(State::EXPORT_FEATURE_CHARSET | State::EXPORT_FEATURE_KERNING);
+        export_properties.addresses[5] = 0x5432U;
+        state.setExportPropertiesDirect(export_properties);
 
         state.setFontKerning(vchar64::FontKerningTable { });
         QVERIFY(!state.hasFontKerning());
         QVERIFY(state.fontKerning().glyphs.empty());
         QVERIFY(state.fontKerning().pairs.empty());
-        QCOMPARE(state.exportProperties(), ep);
+        QCOMPARE(state.exportProperties(), export_properties);
         state.undo();
         QVERIFY(state.hasFontKerning());
         QCOMPARE(state.fontKerning(), table);
-        QCOMPARE(state.exportProperties(), ep);
+        QCOMPARE(state.exportProperties(), export_properties);
     }
 
     // 2. Tile lifecycle: tileAdd, tileDuplicate, tileDelete + lossless undo/redo.
@@ -1447,28 +1459,28 @@ void TestFontKerning::testStateCommandsLifecycleAndAssetOptimizerAllFiveStages()
         QCOMPARE(state.fontKerning().pairDelta(0U, 3U), int16_t { -2 });
         QCOMPARE(state.fontKerning().pairDelta(1U, 4U), int16_t { -4 });
         QCOMPARE(state.fontKerning().pairDelta(3U, 4U), int16_t { -5 });
-        const vchar64::FontKerningTable after_dup = state.fontKerning();
+        const vchar64::FontKerningTable after_duplicate = state.fontKerning();
         state.undo();
         QCOMPARE(state.fontKerning(), initial);
         state.redo();
-        QCOMPARE(state.fontKerning(), after_dup);
+        QCOMPARE(state.fontKerning(), after_duplicate);
         state.undo();
 
         // tileDelete(2) drops (0,2) & (2,3), shifts (1,3) -> (1,2), and undo() restores all deleted pairs losslessly!
-        const qsizetype spy_before_del = kerning_spy.count();
+        const qsizetype spy_count_before_delete = kerning_spy.count();
         state.tileDelete(2);
         QCOMPARE(state.maxTiles(), 3);
         QCOMPARE(state.fontKerning().pairs.size(), size_t { 1U });
         QCOMPARE(state.fontKerning().pairDelta(1U, 2U), int16_t { -4 });
-        const vchar64::FontKerningTable after_del = state.fontKerning();
-        QVERIFY(kerning_spy.count() > spy_before_del);
+        const vchar64::FontKerningTable after_delete = state.fontKerning();
+        QVERIFY(kerning_spy.count() > spy_count_before_delete);
         state.undo();
         QCOMPARE(state.maxTiles(), 4);
         QCOMPARE(state.fontKerning(), initial);
-        QVERIFY(kerning_spy.count() > spy_before_del + 1);
+        QVERIFY(kerning_spy.count() > spy_count_before_delete + 1);
         state.redo();
         QCOMPARE(state.maxTiles(), 3);
-        QCOMPARE(state.fontKerning(), after_del);
+        QCOMPARE(state.fontKerning(), after_delete);
         state.undo();
         QCOMPARE(state.fontKerning(), initial);
     }
@@ -1496,69 +1508,69 @@ void TestFontKerning::testStateCommandsLifecycleAndAssetOptimizerAllFiveStages()
         state.setFontKerningDirect(table64);
         state.clearUndoStack();
 
-        QSignalSpy props_kerning_spy(&state, &State::fontKerningUpdated);
+        QSignalSpy tile_properties_kerning_spy(&state, &State::fontKerningUpdated);
         state.setTileProperties(State::TileProperties { QSize(4, 4), 1 });
         QCOMPARE(state.fontKerning().glyphs.size(), size_t { 16U });
         QVERIFY(state.fontKerning().pairs.empty());
-        QCOMPARE(props_kerning_spy.count(), 1);
+        QCOMPARE(tile_properties_kerning_spy.count(), 1);
         state.undo();
         QCOMPARE(state.fontKerning(), table64);
-        QCOMPARE(props_kerning_spy.count(), 2);
+        QCOMPARE(tile_properties_kerning_spy.count(), 2);
 
         // Undoable setCharacterMode: Bitmap (1,000 tiles with pair on 800..900) -> Text Hi-Res (256 tiles) -> undo restores 1,000.
-        State bm_state;
-        const State::TileProperties bm_props { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 };
-        QVERIFY(bm_state.assignImportedBuffers(
+        State bitmap_state;
+        const State::TileProperties bitmap_tile_properties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 };
+        QVERIFY(bitmap_state.assignImportedBuffers(
             State::makeDefaultCharsetBuffer(1000),
             State::makeDefaultTileColorsBuffer(State::kMaxBitmapTiles),
             QSize(4, 4),
             { State::MapBuffer(16U, uint16_t { 0U }) },
             { },
-            bm_props,
+            bitmap_tile_properties,
             { },
             State::CHARACTER_MODE_BITMAP_HIRES));
-        QCOMPARE(bm_state.maxTiles(), 1000);
+        QCOMPARE(bitmap_state.maxTiles(), 1000);
 
-        vchar64::FontKerningTable bm_kern;
-        bm_kern.enabled = true;
-        bm_kern.glyphs.assign(1000U, vchar64::GlyphSpacingMetric { 1, 7U, 0U });
-        bm_kern.setPairDelta(800U, 900U, -3);
-        bm_state.setFontKerningDirect(bm_kern);
-        bm_state.clearUndoStack();
+        vchar64::FontKerningTable bitmap_kerning;
+        bitmap_kerning.enabled = true;
+        bitmap_kerning.glyphs.assign(1000U, vchar64::GlyphSpacingMetric { 1, 7U, 0U });
+        bitmap_kerning.setPairDelta(800U, 900U, -3);
+        bitmap_state.setFontKerningDirect(bitmap_kerning);
+        bitmap_state.clearUndoStack();
 
-        QSignalSpy mode_kerning_spy(&bm_state, &State::fontKerningUpdated);
-        bm_state.setCharacterMode(State::CHARACTER_MODE_HIRES);
-        QCOMPARE(bm_state.maxTiles(), 256);
-        QCOMPARE(bm_state.fontKerning().glyphs.size(), size_t { 256U });
-        QCOMPARE(bm_state.fontKerning().pairDelta(800U, 900U), int16_t { 0 });
+        QSignalSpy mode_kerning_spy(&bitmap_state, &State::fontKerningUpdated);
+        bitmap_state.setCharacterMode(State::CHARACTER_MODE_HIRES);
+        QCOMPARE(bitmap_state.maxTiles(), 256);
+        QCOMPARE(bitmap_state.fontKerning().glyphs.size(), size_t { 256U });
+        QCOMPARE(bitmap_state.fontKerning().pairDelta(800U, 900U), int16_t { 0 });
         QCOMPARE(mode_kerning_spy.count(), 1);
 
-        bm_state.undo();
-        QCOMPARE(bm_state.characterMode(), State::CHARACTER_MODE_BITMAP_HIRES);
-        QCOMPARE(bm_state.maxTiles(), 1000);
-        QCOMPARE(bm_state.fontKerning(), bm_kern);
+        bitmap_state.undo();
+        QCOMPARE(bitmap_state.characterMode(), State::CHARACTER_MODE_BITMAP_HIRES);
+        QCOMPARE(bitmap_state.maxTiles(), 1000);
+        QCOMPARE(bitmap_state.fontKerning(), bitmap_kerning);
         QCOMPARE(mode_kerning_spy.count(), 2);
     }
 
     // 4. copyState, reset, assignImportedBuffers, loadRaw, loadPRG.
     {
-        State src;
-        SetupDistinctArbitraryOneByOneState(src, 4);
-        vchar64::FontKerningTable kern;
-        kern.enabled = true;
-        kern.glyphs.assign(4U, vchar64::GlyphSpacingMetric { 1, 7U, U'K' });
-        kern.setPairDelta(0U, 1U, -2);
-        src.setFontKerningDirect(kern);
+        State source_state;
+        SetupDistinctArbitraryOneByOneState(source_state, 4);
+        vchar64::FontKerningTable kerning;
+        kerning.enabled = true;
+        kerning.glyphs.assign(4U, vchar64::GlyphSpacingMetric { 1, 7U, U'K' });
+        kerning.setPairDelta(0U, 1U, -2);
+        source_state.setFontKerningDirect(kerning);
 
         State copy;
-        copy.copyState(src);
-        QCOMPARE(copy.fontKerning(), kern);
+        copy.copyState(source_state);
+        QCOMPARE(copy.fontKerning(), kerning);
 
         // reset() clears kerning and resets all 6 export addresses.
-        State::ExportProperties ep = copy.exportProperties();
-        ep.addresses[5] = 0x5678U;
-        ep.features = static_cast<uint16_t>(State::EXPORT_FEATURE_VALID_MASK);
-        copy.setExportPropertiesDirect(ep);
+        State::ExportProperties export_properties = copy.exportProperties();
+        export_properties.addresses[5] = 0x5678U;
+        export_properties.features = static_cast<uint16_t>(State::EXPORT_FEATURE_VALID_MASK);
+        copy.setExportPropertiesDirect(export_properties);
         copy.reset();
         QVERIFY(!copy.hasFontKerning());
         QCOMPARE(copy.exportProperties().addresses[0], uint16_t { 0x3800U });
@@ -1570,7 +1582,7 @@ void TestFontKerning::testStateCommandsLifecycleAndAssetOptimizerAllFiveStages()
         QCOMPARE(copy.exportProperties().features, static_cast<uint16_t>(State::EXPORT_FEATURE_CHARSET));
 
         // assignImportedBuffers() clears stale kerning.
-        copy.copyState(src);
+        copy.copyState(source_state);
         QVERIFY(copy.hasFontKerning());
         QVERIFY(copy.assignImportedBuffers(
             State::makeDefaultCharsetBuffer(256),
@@ -1580,27 +1592,27 @@ void TestFontKerning::testStateCommandsLifecycleAndAssetOptimizerAllFiveStages()
         QVERIFY(!copy.hasFontKerning());
 
         // loadRaw() and loadPRG() clear stale kerning.
-        copy.copyState(src);
+        copy.copyState(source_state);
         QVERIFY(copy.hasFontKerning());
         QByteArray raw_bytes(256, '\x55');
-        QBuffer raw_buf(&raw_bytes);
-        QVERIFY(StateImport::loadRaw(copy, raw_buf).isOk());
+        QBuffer raw_buffer(&raw_bytes);
+        QVERIFY(StateImport::loadRaw(copy, raw_buffer).isOk());
         QVERIFY(!copy.hasFontKerning());
 
-        copy.copyState(src);
+        copy.copyState(source_state);
         QVERIFY(copy.hasFontKerning());
         QByteArray prg_bytes;
         prg_bytes.append('\x00');
         prg_bytes.append('\x38');
         prg_bytes.append(256, '\xAA');
-        QBuffer prg_buf(&prg_bytes);
-        quint16 load_addr = 0U;
-        QVERIFY(StateImport::loadPRG(copy, prg_buf, &load_addr).isOk());
-        QCOMPARE(load_addr, quint16 { 0x3800U });
+        QBuffer prg_buffer(&prg_bytes);
+        quint16 load_address = 0U;
+        QVERIFY(StateImport::loadPRG(copy, prg_buffer, &load_address).isOk());
+        QCOMPARE(load_address, quint16 { 0x3800U });
         QVERIFY(!copy.hasFontKerning());
     }
 
-    // 5. AssetOptimizer — ALL 5 Stages + Undo/Redo.
+    // 5. AssetOptimizer: all 5 stages and Undo/Redo.
     {
         // Stage 1: removeUnusedTiles (6-tile Arbitrary; tiles 1 & 4 unused -> survivors {0, 2, 3, 5}).
         {
@@ -1608,9 +1620,9 @@ void TestFontKerning::testStateCommandsLifecycleAndAssetOptimizerAllFiveStages()
             SetupDistinctArbitraryOneByOneState(state, 6);
             QVERIFY(state.replaceMap(QSize(4, 1), State::MapBuffer { 0U, 2U, 3U, 5U }));
 
-            vchar64::FontKerningTable kern;
-            kern.enabled = true;
-            kern.glyphs = {
+            vchar64::FontKerningTable kerning;
+            kerning.enabled = true;
+            kerning.glyphs = {
                 vchar64::GlyphSpacingMetric { 0, 8U, U'0' },
                 vchar64::GlyphSpacingMetric { 1, 7U, U'1' },
                 vchar64::GlyphSpacingMetric { 2, 6U, U'2' },
@@ -1618,19 +1630,19 @@ void TestFontKerning::testStateCommandsLifecycleAndAssetOptimizerAllFiveStages()
                 vchar64::GlyphSpacingMetric { 4, 4U, U'4' },
                 vchar64::GlyphSpacingMetric { 5, 3U, U'5' },
             };
-            kern.setPairDelta(0U, 5U, -2);
-            kern.setPairDelta(2U, 3U, -4);
-            kern.setPairDelta(1U, 2U, -6); // Touches unused tile 1 -> dropped.
-            kern.setPairDelta(3U, 4U, -8); // Touches unused tile 4 -> dropped.
-            state.setFontKerningDirect(kern);
+            kerning.setPairDelta(0U, 5U, -2);
+            kerning.setPairDelta(2U, 3U, -4);
+            kerning.setPairDelta(1U, 2U, -6); // Touches unused tile 1 -> dropped.
+            kerning.setPairDelta(3U, 4U, -8); // Touches unused tile 4 -> dropped.
+            state.setFontKerningDirect(kerning);
 
-            vchar64::AssetOptimizationOptions opts;
-            opts.removeUnusedTiles = true;
-            opts.removeDuplicateTiles = false;
-            opts.removeUnusedChars = false;
-            opts.removeDuplicateChars = false;
-            opts.keepIndexZero = false;
-            const vchar64::AssetOptimizationStats stats = state.optimizeAssets(opts);
+            vchar64::AssetOptimizationOptions options;
+            options.removeUnusedTiles = true;
+            options.removeDuplicateTiles = false;
+            options.removeUnusedChars = false;
+            options.removeDuplicateChars = false;
+            options.keepIndexZero = false;
+            const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
             QVERIFY(stats.changed);
             QCOMPARE(state.maxTiles(), 4);
             QCOMPARE(state.fontKerning().glyphs.size(), size_t { 4U });
@@ -1651,35 +1663,35 @@ void TestFontKerning::testStateCommandsLifecycleAndAssetOptimizerAllFiveStages()
             WriteCharGlyph(charset, 1, State::CharGlyph { 0x22U, 0x22U, 0x22U, 0x22U, 0x22U, 0x22U, 0x22U, 0x22U });
             WriteCharGlyph(charset, 2, State::CharGlyph { 0x22U, 0x22U, 0x22U, 0x22U, 0x22U, 0x22U, 0x22U, 0x22U });
             WriteCharGlyph(charset, 3, State::CharGlyph { 0x44U, 0x44U, 0x44U, 0x44U, 0x44U, 0x44U, 0x44U, 0x44U });
-            const State::TileProperties props { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 4 };
+            const State::TileProperties tile_properties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 4 };
             QVERIFY(state.assignImportedBuffers(
                 charset,
                 State::makeDefaultTileColorsBuffer(),
                 QSize(4, 1),
                 { State::MapBuffer { 0U, 1U, 2U, 3U } },
                 { },
-                props,
+                tile_properties,
                 std::vector<uint16_t> { 0U, 1U, 2U, 3U },
                 State::CHARACTER_MODE_HIRES));
 
-            vchar64::FontKerningTable kern;
-            kern.enabled = true;
-            kern.glyphs = {
+            vchar64::FontKerningTable kerning;
+            kerning.enabled = true;
+            kerning.glyphs = {
                 vchar64::GlyphSpacingMetric { 0, 8U, U'0' },
                 vchar64::GlyphSpacingMetric { 2, 7U, U'S' }, // Survivor
                 vchar64::GlyphSpacingMetric { 9, 20U, U'D' }, // Dropped duplicate
                 vchar64::GlyphSpacingMetric { 1, 6U, U'3' },
             };
-            kern.setPairDelta(1U, 3U, -3);
-            kern.setPairDelta(2U, 3U, -9); // Must NOT overwrite survivor pair!
-            state.setFontKerningDirect(kern);
+            kerning.setPairDelta(1U, 3U, -3);
+            kerning.setPairDelta(2U, 3U, -9); // Must NOT overwrite survivor pair!
+            state.setFontKerningDirect(kerning);
 
-            vchar64::AssetOptimizationOptions opts;
-            opts.removeUnusedTiles = false;
-            opts.removeDuplicateTiles = true;
-            opts.removeUnusedChars = false;
-            opts.removeDuplicateChars = false;
-            const vchar64::AssetOptimizationStats stats = state.optimizeAssets(opts);
+            vchar64::AssetOptimizationOptions options;
+            options.removeUnusedTiles = false;
+            options.removeDuplicateTiles = true;
+            options.removeUnusedChars = false;
+            options.removeDuplicateChars = false;
+            const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
             QVERIFY(stats.changed);
             QCOMPARE(state.maxTiles(), 3);
             QCOMPARE(state.fontKerning().glyphs[1], (vchar64::GlyphSpacingMetric { 2, 7U, U'S' }));
@@ -1703,21 +1715,21 @@ void TestFontKerning::testStateCommandsLifecycleAndAssetOptimizerAllFiveStages()
                 { },
                 State::CHARACTER_MODE_HIRES));
 
-            vchar64::FontKerningTable kern;
-            kern.enabled = true;
-            kern.glyphs.assign(256U, vchar64::GlyphSpacingMetric { 0, 8U, 0U });
-            kern.glyphs[5] = vchar64::GlyphSpacingMetric { 1, 6U, U'A' };
-            kern.glyphs[10] = vchar64::GlyphSpacingMetric { 2, 7U, U'V' };
-            kern.setPairDelta(5U, 10U, -4);
-            state.setFontKerningDirect(kern);
+            vchar64::FontKerningTable kerning;
+            kerning.enabled = true;
+            kerning.glyphs.assign(256U, vchar64::GlyphSpacingMetric { 0, 8U, 0U });
+            kerning.glyphs[5] = vchar64::GlyphSpacingMetric { 1, 6U, U'A' };
+            kerning.glyphs[10] = vchar64::GlyphSpacingMetric { 2, 7U, U'V' };
+            kerning.setPairDelta(5U, 10U, -4);
+            state.setFontKerningDirect(kerning);
 
-            vchar64::AssetOptimizationOptions opts;
-            opts.removeUnusedTiles = false;
-            opts.removeDuplicateTiles = false;
-            opts.removeUnusedChars = true;
-            opts.removeDuplicateChars = false;
-            opts.keepIndexZero = true;
-            const vchar64::AssetOptimizationStats stats = state.optimizeAssets(opts);
+            vchar64::AssetOptimizationOptions options;
+            options.removeUnusedTiles = false;
+            options.removeDuplicateTiles = false;
+            options.removeUnusedChars = true;
+            options.removeDuplicateChars = false;
+            options.keepIndexZero = true;
+            const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
             QVERIFY(stats.changed);
             QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_FORMULA);
             QCOMPARE(state.maxTiles(), 256);
@@ -1734,11 +1746,11 @@ void TestFontKerning::testStateCommandsLifecycleAndAssetOptimizerAllFiveStages()
             // 4a. 1x1 Formulaic GLOBAL: slot 1 (survivor) vs slot 5 (duplicate pixels) collapse to slot 1.
             State state;
             State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(256);
-            const State::CharGlyph dup_glyph { 0x3CU, 0x3CU, 0x3CU, 0x3CU, 0x3CU, 0x3CU, 0x3CU, 0x3CU };
-            const State::CharGlyph other_glyph { 0xF0U, 0xF0U, 0xF0U, 0xF0U, 0xF0U, 0xF0U, 0xF0U, 0xF0U };
-            WriteCharGlyph(charset, 1, dup_glyph);
-            WriteCharGlyph(charset, 3, other_glyph);
-            WriteCharGlyph(charset, 5, dup_glyph);
+            static constexpr State::CharGlyph kDuplicateGlyph { 0x3CU, 0x3CU, 0x3CU, 0x3CU, 0x3CU, 0x3CU, 0x3CU, 0x3CU };
+            static constexpr State::CharGlyph kOtherGlyph { 0xF0U, 0xF0U, 0xF0U, 0xF0U, 0xF0U, 0xF0U, 0xF0U, 0xF0U };
+            WriteCharGlyph(charset, 1, kDuplicateGlyph);
+            WriteCharGlyph(charset, 3, kOtherGlyph);
+            WriteCharGlyph(charset, 5, kDuplicateGlyph);
             QVERIFY(state.assignImportedBuffers(
                 charset,
                 State::makeDefaultTileColorsBuffer(),
@@ -1750,23 +1762,23 @@ void TestFontKerning::testStateCommandsLifecycleAndAssetOptimizerAllFiveStages()
                 State::CHARACTER_MODE_HIRES));
             state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
 
-            vchar64::FontKerningTable kern;
-            kern.enabled = true;
-            kern.glyphs.assign(256U, vchar64::GlyphSpacingMetric { 0, 8U, 0U });
-            kern.glyphs[1] = vchar64::GlyphSpacingMetric { 2, 7U, U'A' }; // Survivor
-            kern.glyphs[3] = vchar64::GlyphSpacingMetric { 1, 6U, U'B' };
-            kern.glyphs[5] = vchar64::GlyphSpacingMetric { 9, 14U, U'X' }; // Duplicate
-            kern.setPairDelta(1U, 3U, -2);
-            kern.setPairDelta(5U, 3U, -9); // Duplicate pair must NOT overwrite survivor!
-            state.setFontKerningDirect(kern);
+            vchar64::FontKerningTable kerning;
+            kerning.enabled = true;
+            kerning.glyphs.assign(256U, vchar64::GlyphSpacingMetric { 0, 8U, 0U });
+            kerning.glyphs[1] = vchar64::GlyphSpacingMetric { 2, 7U, U'A' }; // Survivor
+            kerning.glyphs[3] = vchar64::GlyphSpacingMetric { 1, 6U, U'B' };
+            kerning.glyphs[5] = vchar64::GlyphSpacingMetric { 9, 14U, U'X' }; // Duplicate
+            kerning.setPairDelta(1U, 3U, -2);
+            kerning.setPairDelta(5U, 3U, -9); // Duplicate pair must NOT overwrite survivor!
+            state.setFontKerningDirect(kerning);
 
-            vchar64::AssetOptimizationOptions opts;
-            opts.removeUnusedTiles = false;
-            opts.removeDuplicateTiles = false;
-            opts.removeUnusedChars = false;
-            opts.removeDuplicateChars = true;
-            opts.keepIndexZero = true;
-            const vchar64::AssetOptimizationStats stats = state.optimizeAssets(opts);
+            vchar64::AssetOptimizationOptions options;
+            options.removeUnusedTiles = false;
+            options.removeDuplicateTiles = false;
+            options.removeUnusedChars = false;
+            options.removeDuplicateChars = true;
+            options.keepIndexZero = true;
+            const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
             QVERIFY(stats.changed);
             QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_FORMULA);
             // Survivor slot 1 stays at slot 1, slot 3 packs to slot 2.
@@ -1791,14 +1803,14 @@ void TestFontKerning::testStateCommandsLifecycleAndAssetOptimizerAllFiveStages()
                 { },
                 State::CHARACTER_MODE_HIRES));
             conflict_state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
-            conflict_state.setFontKerningDirect(kern);
-            const vchar64::AssetOptimizationStats conflict_stats = conflict_state.optimizeAssets(opts);
+            conflict_state.setFontKerningDirect(kerning);
+            const vchar64::AssetOptimizationStats conflict_stats = conflict_state.optimizeAssets(options);
             QVERIFY(conflict_stats.convertedToArbitrary);
-            QCOMPARE(conflict_state.fontKerning(), kern);
+            QCOMPARE(conflict_state.fontKerning(), kerning);
 
             // 4c. Arbitrary Stage 4 leaves tile kerning indices unchanged.
-            State arb_state;
-            QVERIFY(arb_state.assignImportedBuffers(
+            State arbitrary_state;
+            QVERIFY(arbitrary_state.assignImportedBuffers(
                 charset,
                 State::makeDefaultTileColorsBuffer(),
                 QSize(3, 1),
@@ -1807,18 +1819,18 @@ void TestFontKerning::testStateCommandsLifecycleAndAssetOptimizerAllFiveStages()
                 State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 3 },
                 std::vector<uint16_t> { 1U, 3U, 5U },
                 State::CHARACTER_MODE_HIRES));
-            vchar64::FontKerningTable arb_kern;
-            arb_kern.enabled = true;
-            arb_kern.glyphs = {
+            vchar64::FontKerningTable arbitrary_kerning;
+            arbitrary_kerning.enabled = true;
+            arbitrary_kerning.glyphs = {
                 vchar64::GlyphSpacingMetric { 1, 7U, U'A' },
                 vchar64::GlyphSpacingMetric { 2, 6U, U'B' },
                 vchar64::GlyphSpacingMetric { 3, 5U, U'C' },
             };
-            arb_kern.setPairDelta(0U, 2U, -3);
-            arb_state.setFontKerningDirect(arb_kern);
-            const vchar64::AssetOptimizationStats arb_stats = arb_state.optimizeAssets(opts);
-            QVERIFY(arb_stats.changed);
-            QCOMPARE(arb_state.fontKerning(), arb_kern);
+            arbitrary_kerning.setPairDelta(0U, 2U, -3);
+            arbitrary_state.setFontKerningDirect(arbitrary_kerning);
+            const vchar64::AssetOptimizationStats arbitrary_stats = arbitrary_state.optimizeAssets(options);
+            QVERIFY(arbitrary_stats.changed);
+            QCOMPARE(arbitrary_state.fontKerning(), arbitrary_kerning);
         }
 
         // Stage 5: tileSortMode (kColorIndex and kMapUsageDescending) + non-monotonic permutation + undo/redo + signal spy.
@@ -1835,34 +1847,34 @@ void TestFontKerning::testStateCommandsLifecycleAndAssetOptimizerAllFiveStages()
                 QSize(11, 1),
                 State::MapBuffer { 2U, 2U, 2U, 2U, 2U, 0U, 0U, 0U, 3U, 3U, 1U }));
 
-            vchar64::FontKerningTable before_kern;
-            before_kern.enabled = true;
-            before_kern.glyphs = {
+            vchar64::FontKerningTable before_kerning;
+            before_kerning.enabled = true;
+            before_kerning.glyphs = {
                 vchar64::GlyphSpacingMetric { 0, 10U, U'0' },
                 vchar64::GlyphSpacingMetric { 1, 11U, U'1' },
                 vchar64::GlyphSpacingMetric { 2, 12U, U'2' },
                 vchar64::GlyphSpacingMetric { 3, 13U, U'3' },
             };
-            before_kern.setPairDelta(0U, 3U, -2);
-            before_kern.setPairDelta(2U, 1U, -5);
-            before_kern.setPairDelta(3U, 0U, -6);
-            state.setFontKerningDirect(before_kern);
+            before_kerning.setPairDelta(0U, 3U, -2);
+            before_kerning.setPairDelta(2U, 1U, -5);
+            before_kerning.setPairDelta(3U, 0U, -6);
+            state.setFontKerningDirect(before_kerning);
             state.clearUndoStack();
 
-            QSignalSpy opt_kerning_spy(&state, &State::fontKerningUpdated);
+            QSignalSpy optimizer_kerning_spy(&state, &State::fontKerningUpdated);
 
             // Sort by kColorIndex with keepIndexZero = false -> order { 3 (c=1), 1 (c=3), 2 (c=9), 0 (c=12) }.
-            vchar64::AssetOptimizationOptions color_opts;
-            color_opts.removeUnusedTiles = false;
-            color_opts.removeDuplicateTiles = false;
-            color_opts.removeUnusedChars = false;
-            color_opts.removeDuplicateChars = false;
-            color_opts.keepIndexZero = false;
-            color_opts.tileSortMode = vchar64::TileSortMode::kColorIndex;
+            vchar64::AssetOptimizationOptions color_sort_options;
+            color_sort_options.removeUnusedTiles = false;
+            color_sort_options.removeDuplicateTiles = false;
+            color_sort_options.removeUnusedChars = false;
+            color_sort_options.removeDuplicateChars = false;
+            color_sort_options.keepIndexZero = false;
+            color_sort_options.tileSortMode = vchar64::TileSortMode::kColorIndex;
 
-            const vchar64::AssetOptimizationStats color_stats = state.optimizeAssets(color_opts);
+            const vchar64::AssetOptimizationStats color_stats = state.optimizeAssets(color_sort_options);
             QVERIFY(color_stats.changed);
-            QCOMPARE(opt_kerning_spy.count(), 1);
+            QCOMPARE(optimizer_kerning_spy.count(), 1);
             QCOMPARE(state.fontKerning().glyphs[0].codePoint, char32_t { U'3' });
             QCOMPARE(state.fontKerning().glyphs[1].codePoint, char32_t { U'1' });
             QCOMPARE(state.fontKerning().glyphs[2].codePoint, char32_t { U'2' });
@@ -1870,27 +1882,27 @@ void TestFontKerning::testStateCommandsLifecycleAndAssetOptimizerAllFiveStages()
             QVERIFY(std::is_sorted(
                 state.fontKerning().pairs.cbegin(),
                 state.fontKerning().pairs.cend(),
-                [](const vchar64::KerningPair& a, const vchar64::KerningPair& b) {
-                    return (a.leftTile != b.leftTile) ? (a.leftTile < b.leftTile) : (a.rightTile < b.rightTile);
+                [](const vchar64::KerningPair& lhs, const vchar64::KerningPair& rhs) {
+                    return (lhs.leftTile != rhs.leftTile) ? (lhs.leftTile < rhs.leftTile) : (lhs.rightTile < rhs.rightTile);
                 }));
             QCOMPARE(state.fontKerning().pairDelta(0U, 3U), int16_t { -6 }); // old (3, 0)
             QCOMPARE(state.fontKerning().pairDelta(2U, 1U), int16_t { -5 }); // old (2, 1)
             QCOMPARE(state.fontKerning().pairDelta(3U, 0U), int16_t { -2 }); // old (0, 3)
 
             // Undo & Redo atomicity on OptimizeAssetsCommand.
-            const vchar64::FontKerningTable after_color_kern = state.fontKerning();
+            const vchar64::FontKerningTable after_color_kerning = state.fontKerning();
             state.undo();
-            QCOMPARE(state.fontKerning(), before_kern);
-            QCOMPARE(opt_kerning_spy.count(), 2);
+            QCOMPARE(state.fontKerning(), before_kerning);
+            QCOMPARE(optimizer_kerning_spy.count(), 2);
             state.redo();
-            QCOMPARE(state.fontKerning(), after_color_kern);
-            QCOMPARE(opt_kerning_spy.count(), 3);
+            QCOMPARE(state.fontKerning(), after_color_kerning);
+            QCOMPARE(optimizer_kerning_spy.count(), 3);
             state.undo();
 
             // Sort by kMapUsageDescending -> order { 2 (5x), 0 (3x), 3 (2x), 1 (1x) }.
-            vchar64::AssetOptimizationOptions usage_opts = color_opts;
-            usage_opts.tileSortMode = vchar64::TileSortMode::kMapUsageDescending;
-            const vchar64::AssetOptimizationStats usage_stats = state.optimizeAssets(usage_opts);
+            vchar64::AssetOptimizationOptions usage_sort_options = color_sort_options;
+            usage_sort_options.tileSortMode = vchar64::TileSortMode::kMapUsageDescending;
+            const vchar64::AssetOptimizationStats usage_stats = state.optimizeAssets(usage_sort_options);
             QVERIFY(usage_stats.changed);
             QCOMPARE(state.fontKerning().glyphs[0].codePoint, char32_t { U'2' });
             QCOMPARE(state.fontKerning().glyphs[1].codePoint, char32_t { U'0' });
@@ -1913,17 +1925,17 @@ void TestFontKerning::testVChar64V6KernChunkRoundTripAndHardening()
         State text_state;
         SetupDistinctArbitraryOneByOneState(text_state, 4);
         const QString v5_path = QDir(temp_dir.path()).filePath(QStringLiteral("plain_text.vchar64proj"));
-        const vchar64::Result<qint64> v5_save = StateExport::saveVChar64(text_state, v5_path);
-        QVERIFY2(v5_save.isOk(), qPrintable(v5_save.errorMessage()));
-        const QByteArray v5_raw = ReadWholeFile(v5_path);
-        QCOMPARE(v5_raw.size(), static_cast<qsizetype>(v5_save.value()));
-        QCOMPARE(static_cast<uint8_t>(v5_raw.at(5)), uint8_t { 5U });
-        QCOMPARE(static_cast<uint8_t>(v5_raw.at(32 + 9 + 4)), uint8_t { 0U });
-        QVERIFY(!v5_raw.contains("KERN"));
+        const vchar64::Result<qint64> v5_save_result = StateExport::saveVChar64(text_state, v5_path);
+        QVERIFY2(v5_save_result.isOk(), qPrintable(v5_save_result.errorMessage()));
+        const QByteArray v5_raw_bytes = ReadWholeFile(v5_path);
+        QCOMPARE(v5_raw_bytes.size(), static_cast<qsizetype>(v5_save_result.value()));
+        QCOMPARE(static_cast<uint8_t>(v5_raw_bytes.at(5)), uint8_t { 5U });
+        QCOMPARE(static_cast<uint8_t>(v5_raw_bytes.at(32 + 9 + 4)), uint8_t { 0U });
+        QVERIFY(!v5_raw_bytes.contains("KERN"));
 
         // Bitmap Hi-Res without kerning or custom map names: v6, kV6FlagHasMetadataChunks == 0, zero "KERN".
-        State bm_plain;
-        QVERIFY(bm_plain.assignImportedBuffers(
+        State plain_bitmap_state;
+        QVERIFY(plain_bitmap_state.assignImportedBuffers(
             State::makeDefaultCharsetBuffer(300),
             State::makeDefaultTileColorsBuffer(State::kMaxBitmapTiles),
             QSize(4, 2),
@@ -1932,44 +1944,44 @@ void TestFontKerning::testVChar64V6KernChunkRoundTripAndHardening()
             State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 },
             { },
             State::CHARACTER_MODE_BITMAP_HIRES));
-        const QString bm_plain_path = QDir(temp_dir.path()).filePath(QStringLiteral("plain_bm.vchar64proj"));
-        const vchar64::Result<qint64> bm_save = StateExport::saveVChar64(bm_plain, bm_plain_path);
-        QVERIFY(bm_save.isOk());
-        const QByteArray bm_raw = ReadWholeFile(bm_plain_path);
-        QCOMPARE(static_cast<uint8_t>(bm_raw.at(5)), uint8_t { 6U });
+        const QString plain_bitmap_path = QDir(temp_dir.path()).filePath(QStringLiteral("plain_bm.vchar64proj"));
+        const vchar64::Result<qint64> bitmap_save_result = StateExport::saveVChar64(plain_bitmap_state, plain_bitmap_path);
+        QVERIFY(bitmap_save_result.isOk());
+        const QByteArray bitmap_raw_bytes = ReadWholeFile(plain_bitmap_path);
+        QCOMPARE(static_cast<uint8_t>(bitmap_raw_bytes.at(5)), uint8_t { 6U });
         QCOMPARE(
-            static_cast<uint8_t>(bm_raw.at(32 + 9 + 4) & StateImport::kV6FlagHasMetadataChunks),
+            static_cast<uint8_t>(bitmap_raw_bytes.at(32 + 9 + 4) & StateImport::kV6FlagHasMetadataChunks),
             uint8_t { 0U });
-        QVERIFY(!bm_raw.contains("KERN"));
+        QVERIFY(!bitmap_raw_bytes.contains("KERN"));
 
         // Enable kerning + EXPORT_FEATURE_KERNING + custom addresses[5], then Disable Kerning -> reverts to v5.
-        vchar64::FontKerningTable temp_kern;
-        temp_kern.enabled = true;
-        temp_kern.glyphs.assign(4U, vchar64::GlyphSpacingMetric { 1, 7U, U'A' });
-        text_state.setFontKerningDirect(temp_kern);
-        State::ExportProperties ep = text_state.exportProperties();
-        ep.features = static_cast<uint16_t>(State::EXPORT_FEATURE_CHARSET | State::EXPORT_FEATURE_KERNING);
-        ep.addresses[5] = 0x5432U;
-        text_state.setExportPropertiesDirect(ep);
+        vchar64::FontKerningTable temporary_kerning;
+        temporary_kerning.enabled = true;
+        temporary_kerning.glyphs.assign(4U, vchar64::GlyphSpacingMetric { 1, 7U, U'A' });
+        text_state.setFontKerningDirect(temporary_kerning);
+        State::ExportProperties export_properties = text_state.exportProperties();
+        export_properties.features = static_cast<uint16_t>(State::EXPORT_FEATURE_CHARSET | State::EXPORT_FEATURE_KERNING);
+        export_properties.addresses[5] = 0x5432U;
+        text_state.setExportPropertiesDirect(export_properties);
         text_state.clearUndoStack();
 
         text_state.setFontKerning(vchar64::FontKerningTable { });
         QVERIFY(!text_state.hasFontKerning());
-        QCOMPARE(text_state.exportProperties(), ep);
+        QCOMPARE(text_state.exportProperties(), export_properties);
 
         const QString disabled_path = QDir(temp_dir.path()).filePath(QStringLiteral("disabled_kern.vchar64proj"));
-        const vchar64::Result<qint64> disabled_save = StateExport::saveVChar64(text_state, disabled_path);
-        QVERIFY(disabled_save.isOk());
-        const QByteArray disabled_raw = ReadWholeFile(disabled_path);
-        QCOMPARE(static_cast<uint8_t>(disabled_raw.at(5)), uint8_t { 5U });
-        QCOMPARE(static_cast<uint8_t>(disabled_raw.at(32 + 9 + 4)), uint8_t { 0U });
-        QVERIFY(!disabled_raw.contains("KERN"));
-        QCOMPARE(disabled_raw, v5_raw);
+        const vchar64::Result<qint64> disabled_save_result = StateExport::saveVChar64(text_state, disabled_path);
+        QVERIFY(disabled_save_result.isOk());
+        const QByteArray disabled_raw_bytes = ReadWholeFile(disabled_path);
+        QCOMPARE(static_cast<uint8_t>(disabled_raw_bytes.at(5)), uint8_t { 5U });
+        QCOMPARE(static_cast<uint8_t>(disabled_raw_bytes.at(32 + 9 + 4)), uint8_t { 0U });
+        QVERIFY(!disabled_raw_bytes.contains("KERN"));
+        QCOMPARE(disabled_raw_bytes, v5_raw_bytes);
 
         // Undo restores both kerning and export properties in memory.
         text_state.undo();
         QVERIFY(text_state.hasFontKerning());
-        QCOMPARE(text_state.exportProperties(), ep);
+        QCOMPARE(text_state.exportProperties(), export_properties);
     }
 
     // 2. Full "KERN" round-trip (Text Hi-Res & 300-tile Bitmap Multicolor).
@@ -1994,27 +2006,27 @@ void TestFontKerning::testVChar64V6KernChunkRoundTripAndHardening()
         table.setPairDelta(4U, 5U, 256);
         state.setFontKerningDirect(table);
 
-        State::ExportProperties ep = state.exportProperties();
-        ep.features = static_cast<uint16_t>(State::EXPORT_FEATURE_V6_VALID_MASK | State::EXPORT_FEATURE_KERNING); // 0x01FF
-        ep.addresses[5] = 0x5432U;
-        state.setExportPropertiesDirect(ep);
+        State::ExportProperties export_properties = state.exportProperties();
+        export_properties.features = static_cast<uint16_t>(State::EXPORT_FEATURE_V6_VALID_MASK | State::EXPORT_FEATURE_KERNING); // 0x01FF
+        export_properties.addresses[5] = 0x5432U;
+        state.setExportPropertiesDirect(export_properties);
 
         const QString path = QDir(temp_dir.path()).filePath(QStringLiteral("text_kern.vchar64proj"));
-        const vchar64::Result<qint64> save_res = StateExport::saveVChar64(state, path);
-        QVERIFY2(save_res.isOk(), qPrintable(save_res.errorMessage()));
+        const vchar64::Result<qint64> save_result = StateExport::saveVChar64(state, path);
+        QVERIFY2(save_result.isOk(), qPrintable(save_result.errorMessage()));
 
         text_kern_v6_bytes = ReadWholeFile(path);
-        QCOMPARE(text_kern_v6_bytes.size(), static_cast<qsizetype>(save_res.value()));
+        QCOMPARE(text_kern_v6_bytes.size(), static_cast<qsizetype>(save_result.value()));
         QCOMPARE(static_cast<uint8_t>(text_kern_v6_bytes.at(5)), uint8_t { 6U });
         QCOMPARE(
             static_cast<uint8_t>(text_kern_v6_bytes.at(32 + 9 + 4)),
             StateImport::kV6FlagHasMetadataChunks);
 
         State reloaded;
-        const vchar64::Result<vchar64::ImportReport> load_res = StateImport::loadVChar64(reloaded, path);
-        QVERIFY2(load_res.isOk(), qPrintable(load_res.errorMessage()));
-        QCOMPARE(load_res.value().bytesRead, static_cast<qint64>(text_kern_v6_bytes.size()));
-        QVERIFY(load_res.value().warnings.isEmpty());
+        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(reloaded, path);
+        QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+        QCOMPARE(load_result.value().bytesRead, static_cast<qint64>(text_kern_v6_bytes.size()));
+        QVERIFY(load_result.value().warnings.isEmpty());
         QVERIFY(reloaded.hasFontKerning());
         QCOMPARE(reloaded.fontKerning(), state.fontKerning());
         QCOMPARE(reloaded.exportProperties().features, uint16_t { 0x01FFU });
@@ -2023,8 +2035,8 @@ void TestFontKerning::testVChar64V6KernChunkRoundTripAndHardening()
     }
 
     {
-        State bm_state;
-        QVERIFY(bm_state.assignImportedBuffers(
+        State bitmap_state;
+        QVERIFY(bitmap_state.assignImportedBuffers(
             State::makeDefaultCharsetBuffer(300),
             State::makeDefaultTileColorsBuffer(State::kMaxBitmapTiles),
             QSize(4, 2),
@@ -2033,28 +2045,28 @@ void TestFontKerning::testVChar64V6KernChunkRoundTripAndHardening()
             State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 300 },
             BuildContiguousTileTable(300, 1, 1),
             State::CHARACTER_MODE_BITMAP_MULTICOLOR));
-        vchar64::FontKerningTable bm_table;
-        bm_table.enabled = true;
-        bm_table.defaultTrackingPx = 2U;
-        bm_table.glyphs.assign(300U, vchar64::GlyphSpacingMetric { 2, 10U, 0U });
-        bm_table.glyphs[0] = vchar64::GlyphSpacingMetric { -4, 8U, U' ' };
-        bm_table.glyphs[299] = vchar64::GlyphSpacingMetric { 6, 14U, U'Z' };
-        bm_table.setPairDelta(0U, 299U, -4);
-        bm_table.setPairDelta(298U, 299U, 2);
-        bm_state.setFontKerningDirect(bm_table);
+        vchar64::FontKerningTable bitmap_table;
+        bitmap_table.enabled = true;
+        bitmap_table.defaultTrackingPx = 2U;
+        bitmap_table.glyphs.assign(300U, vchar64::GlyphSpacingMetric { 2, 10U, 0U });
+        bitmap_table.glyphs[0] = vchar64::GlyphSpacingMetric { -4, 8U, U' ' };
+        bitmap_table.glyphs[299] = vchar64::GlyphSpacingMetric { 6, 14U, U'Z' };
+        bitmap_table.setPairDelta(0U, 299U, -4);
+        bitmap_table.setPairDelta(298U, 299U, 2);
+        bitmap_state.setFontKerningDirect(bitmap_table);
 
-        const QString bm_path = QDir(temp_dir.path()).filePath(QStringLiteral("bm_mc_300_kern.vchar64proj"));
-        const vchar64::Result<qint64> bm_save = StateExport::saveVChar64(bm_state, bm_path);
-        QVERIFY2(bm_save.isOk(), qPrintable(bm_save.errorMessage()));
-        const QByteArray bm_raw = ReadWholeFile(bm_path);
-        QCOMPARE(bm_raw.size(), static_cast<qsizetype>(bm_save.value()));
+        const QString bitmap_path = QDir(temp_dir.path()).filePath(QStringLiteral("bm_mc_300_kern.vchar64proj"));
+        const vchar64::Result<qint64> bitmap_save_result = StateExport::saveVChar64(bitmap_state, bitmap_path);
+        QVERIFY2(bitmap_save_result.isOk(), qPrintable(bitmap_save_result.errorMessage()));
+        const QByteArray bitmap_raw_bytes = ReadWholeFile(bitmap_path);
+        QCOMPARE(bitmap_raw_bytes.size(), static_cast<qsizetype>(bitmap_save_result.value()));
 
         State reloaded;
-        const vchar64::Result<vchar64::ImportReport> load_res = StateImport::loadVChar64(reloaded, bm_path);
-        QVERIFY2(load_res.isOk(), qPrintable(load_res.errorMessage()));
-        QCOMPARE(load_res.value().bytesRead, static_cast<qint64>(bm_raw.size()));
+        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(reloaded, bitmap_path);
+        QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+        QCOMPARE(load_result.value().bytesRead, static_cast<qint64>(bitmap_raw_bytes.size()));
         QCOMPARE(reloaded.characterMode(), State::CHARACTER_MODE_BITMAP_MULTICOLOR);
-        QCOMPARE(reloaded.fontKerning(), bm_state.fontKerning());
+        QCOMPARE(reloaded.fontKerning(), bitmap_state.fontKerning());
     }
 
     // 3. "MNAM" + "KERN" co-existence (normal order, reversed "KERN"-before-"MNAM", and unknown "FOOB" chunk).
@@ -2079,22 +2091,22 @@ void TestFontKerning::testVChar64V6KernChunkRoundTripAndHardening()
         };
         table.setPairDelta(0U, 1U, -3);
         state.setFontKerningDirect(table);
-        State::ExportProperties ep = state.exportProperties();
-        ep.features = static_cast<uint16_t>(State::EXPORT_FEATURE_CHARSET | State::EXPORT_FEATURE_KERNING);
-        ep.addresses[5] = 0x5200U;
-        state.setExportPropertiesDirect(ep);
+        State::ExportProperties export_properties = state.exportProperties();
+        export_properties.features = static_cast<uint16_t>(State::EXPORT_FEATURE_CHARSET | State::EXPORT_FEATURE_KERNING);
+        export_properties.addresses[5] = 0x5200U;
+        state.setExportPropertiesDirect(export_properties);
 
         const QString path = QDir(temp_dir.path()).filePath(QStringLiteral("mnam_and_kern.vchar64proj"));
-        const vchar64::Result<qint64> save_res = StateExport::saveVChar64(state, path);
-        QVERIFY2(save_res.isOk(), qPrintable(save_res.errorMessage()));
+        const vchar64::Result<qint64> save_result = StateExport::saveVChar64(state, path);
+        QVERIFY2(save_result.isOk(), qPrintable(save_result.errorMessage()));
         const QByteArray raw = ReadWholeFile(path);
         // Explicitly guards `metadata_bytes += ...` vs `=` overwrite!
-        QCOMPARE(save_res.value(), static_cast<qint64>(raw.size()));
+        QCOMPARE(save_result.value(), static_cast<qint64>(raw.size()));
 
         State reloaded;
-        const vchar64::Result<vchar64::ImportReport> load_res = StateImport::loadVChar64(reloaded, path);
-        QVERIFY2(load_res.isOk(), qPrintable(load_res.errorMessage()));
-        QCOMPARE(load_res.value().bytesRead, static_cast<qint64>(raw.size()));
+        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(reloaded, path);
+        QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+        QCOMPARE(load_result.value().bytesRead, static_cast<qint64>(raw.size()));
         QCOMPARE(reloaded.getMapName(0), QStringLiteral("Title"));
         QCOMPARE(reloaded.getMapName(1), QStringLiteral("Scroller"));
         QCOMPARE(reloaded.getMapName(2), QStringLiteral("Credits"));
@@ -2103,22 +2115,22 @@ void TestFontKerning::testVChar64V6KernChunkRoundTripAndHardening()
         QVERIFY((reloaded.exportProperties().features & State::EXPORT_FEATURE_KERNING) != 0U);
 
         // Locate "MNAM" and "KERN" chunks, swap their order ("KERN" before "MNAM"), and verify order-independence.
-        const qsizetype mnam_pos = raw.indexOf("MNAM");
-        const qsizetype kern_pos = raw.indexOf("KERN");
-        QVERIFY(mnam_pos > 48 && kern_pos > mnam_pos);
-        const quint32 mnam_len = qFromLittleEndian<quint32>(
-            reinterpret_cast<const uchar*>(raw.constData() + mnam_pos + 4));
-        const quint32 kern_len = qFromLittleEndian<quint32>(
-            reinterpret_cast<const uchar*>(raw.constData() + kern_pos + 4));
-        const QByteArray prefix = raw.left(mnam_pos);
-        const QByteArray mnam_chunk = raw.mid(mnam_pos, 8 + static_cast<qsizetype>(mnam_len));
-        const QByteArray kern_chunk = raw.mid(kern_pos, 8 + static_cast<qsizetype>(kern_len));
+        const qsizetype mnam_offset = raw.indexOf("MNAM");
+        const qsizetype kern_offset = raw.indexOf("KERN");
+        QVERIFY(mnam_offset > 48 && kern_offset > mnam_offset);
+        const quint32 mnam_length = qFromLittleEndian<quint32>(
+            reinterpret_cast<const uchar*>(raw.constData() + mnam_offset + 4));
+        const quint32 kern_length = qFromLittleEndian<quint32>(
+            reinterpret_cast<const uchar*>(raw.constData() + kern_offset + 4));
+        const QByteArray prefix = raw.left(mnam_offset);
+        const QByteArray mnam_chunk = raw.mid(mnam_offset, 8 + static_cast<qsizetype>(mnam_length));
+        const QByteArray kern_chunk = raw.mid(kern_offset, 8 + static_cast<qsizetype>(kern_length));
 
         QByteArray swapped = prefix + kern_chunk + mnam_chunk;
-        QBuffer swapped_buf(&swapped);
+        QBuffer swapped_buffer(&swapped);
         State swapped_state;
-        const vchar64::Result<vchar64::ImportReport> swapped_res = StateImport::loadVChar64(swapped_state, swapped_buf);
-        QVERIFY2(swapped_res.isOk(), qPrintable(swapped_res.errorMessage()));
+        const vchar64::Result<vchar64::ImportReport> swapped_result = StateImport::loadVChar64(swapped_state, swapped_buffer);
+        QVERIFY2(swapped_result.isOk(), qPrintable(swapped_result.errorMessage()));
         QCOMPARE(swapped_state.getMapName(0), QStringLiteral("Title"));
         QCOMPARE(swapped_state.getMapName(1), QStringLiteral("Scroller"));
         QCOMPARE(swapped_state.getMapName(2), QStringLiteral("Credits"));
@@ -2126,38 +2138,38 @@ void TestFontKerning::testVChar64V6KernChunkRoundTripAndHardening()
 
         // Append an unrecognized trailing chunk "FOOB" after "KERN" -> succeeds with warning while preserving "KERN".
         QByteArray with_unknown = raw + BuildMetadataChunkFrame("FOOB", QByteArray("hello", 5));
-        QBuffer unknown_buf(&with_unknown);
+        QBuffer unknown_chunk_buffer(&with_unknown);
         State unknown_state;
-        const vchar64::Result<vchar64::ImportReport> unknown_res = StateImport::loadVChar64(unknown_state, unknown_buf);
-        QVERIFY2(unknown_res.isOk(), qPrintable(unknown_res.errorMessage()));
-        QVERIFY(!unknown_res.value().warnings.isEmpty());
+        const vchar64::Result<vchar64::ImportReport> unknown_chunk_result = StateImport::loadVChar64(unknown_state, unknown_chunk_buffer);
+        QVERIFY2(unknown_chunk_result.isOk(), qPrintable(unknown_chunk_result.errorMessage()));
+        QVERIFY(!unknown_chunk_result.value().warnings.isEmpty());
         QCOMPARE(unknown_state.fontKerning(), state.fontKerning());
     }
 
     // 4. Adversarial / malformed "KERN" rejection (transactional safety) + UTF-32 sanitization on load.
     {
-        const qsizetype kern_pos = text_kern_v6_bytes.indexOf("KERN");
-        QVERIFY(kern_pos > 48);
-        const QByteArray v6_prefix = text_kern_v6_bytes.left(kern_pos);
+        const qsizetype kern_offset = text_kern_v6_bytes.indexOf("KERN");
+        QVERIFY(kern_offset > 48);
+        const QByteArray v6_prefix = text_kern_v6_bytes.left(kern_offset);
 
         // Prepare a seeded State with non-default map & kerning to verify zero partial mutation on failure.
         State seeded;
         SetupDistinctArbitraryOneByOneState(seeded, 4);
         QVERIFY(seeded.replaceMap(QSize(2, 2), State::MapBuffer { 3U, 2U, 1U, 0U }));
-        vchar64::FontKerningTable seeded_kern;
-        seeded_kern.enabled = true;
-        seeded_kern.glyphs.assign(4U, vchar64::GlyphSpacingMetric { 3, 11U, U'Z' });
-        seeded_kern.setPairDelta(0U, 1U, -5);
-        seeded.setFontKerningDirect(seeded_kern);
+        vchar64::FontKerningTable seeded_kerning;
+        seeded_kerning.enabled = true;
+        seeded_kerning.glyphs.assign(4U, vchar64::GlyphSpacingMetric { 3, 11U, U'Z' });
+        seeded_kerning.setPairDelta(0U, 1U, -5);
+        seeded.setFontKerningDirect(seeded_kerning);
 
         const auto assert_rejected = [&](const QByteArray& bad_chunk_frame, vchar64::ErrorCode expected_code) {
             State target;
             target.copyState(seeded);
             QByteArray bad_file = v6_prefix + bad_chunk_frame;
-            QBuffer buf(&bad_file);
-            const vchar64::Result<vchar64::ImportReport> res = StateImport::loadVChar64(target, buf);
-            QVERIFY(!res.isOk());
-            QCOMPARE(res.error().code, expected_code);
+            QBuffer buffer(&bad_file);
+            const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(target, buffer);
+            QVERIFY(!load_result.isOk());
+            QCOMPARE(load_result.error().code, expected_code);
             // Transactional guarantee: target state stays 100% untouched!
             QCOMPARE(target.mapSize(), seeded.mapSize());
             QCOMPARE(target.map(), seeded.map());
@@ -2195,18 +2207,18 @@ void TestFontKerning::testVChar64V6KernChunkRoundTripAndHardening()
         // 4.4 Oversized "KERN" chunk (chunk_len == kMaxMetadataChunkBytes + 1 = 1 MiB + 1).
         {
             QByteArray huge_header("KERN", 4);
-            std::array<uint8_t, 4> len_bytes { };
-            qToLittleEndian<quint32>(1024U * 1024U + 1U, len_bytes.data());
-            huge_header.append(reinterpret_cast<const char*>(len_bytes.data()), 4);
+            std::array<uint8_t, 4> length_bytes { };
+            qToLittleEndian<quint32>(1024U * 1024U + 1U, length_bytes.data());
+            huge_header.append(reinterpret_cast<const char*>(length_bytes.data()), 4);
             assert_rejected(huge_header, vchar64::ErrorCode::HeaderOutOfBounds);
         }
 
         // 4.5 Unsupported chunk_version (0 and 2).
-        for (const uint8_t bad_ver : { uint8_t { 0U }, uint8_t { 2U } }) {
+        for (const uint8_t bad_version : { uint8_t { 0U }, uint8_t { 2U } }) {
             assert_rejected(
                 BuildMetadataChunkFrame(
                     "KERN",
-                    BuildRawKernPayload(bad_ver, 0x01U, 1U, 0x5000U, 1U, 0U, one_glyph, { })),
+                    BuildRawKernPayload(bad_version, 0x01U, 1U, 0x5000U, 1U, 0U, one_glyph, { })),
                 vchar64::ErrorCode::FileReadFailed);
         }
 
@@ -2286,7 +2298,7 @@ void TestFontKerning::testVChar64V6KernChunkRoundTripAndHardening()
 
         // 4.10 UTF-32 surrogate & out-of-range codePoint sanitization on load.
         {
-            const std::vector<vchar64::GlyphSpacingMetric> dirty_cp_glyphs = {
+            const std::vector<vchar64::GlyphSpacingMetric> dirty_code_point_glyphs = {
                 vchar64::GlyphSpacingMetric { 0, 8U, static_cast<char32_t>(0xD800U) },
                 vchar64::GlyphSpacingMetric { 0, 8U, static_cast<char32_t>(0xDFFFU) },
                 vchar64::GlyphSpacingMetric { 0, 8U, static_cast<char32_t>(0x110000U) },
@@ -2301,13 +2313,13 @@ void TestFontKerning::testVChar64V6KernChunkRoundTripAndHardening()
                 0x5000U,
                 6U,
                 0U,
-                dirty_cp_glyphs,
+                dirty_code_point_glyphs,
                 { });
             QByteArray file_bytes = v6_prefix + BuildMetadataChunkFrame("KERN", payload);
-            QBuffer buf(&file_bytes);
+            QBuffer buffer(&file_bytes);
             State loaded;
-            const vchar64::Result<vchar64::ImportReport> res = StateImport::loadVChar64(loaded, buf);
-            QVERIFY2(res.isOk(), qPrintable(res.errorMessage()));
+            const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(loaded, buffer);
+            QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
             QCOMPARE(loaded.fontKerning().glyphs[0].codePoint, char32_t { 0U });
             QCOMPARE(loaded.fontKerning().glyphs[1].codePoint, char32_t { 0U });
             QCOMPARE(loaded.fontKerning().glyphs[2].codePoint, char32_t { 0U });
@@ -2328,10 +2340,10 @@ void TestFontKerning::testKerningExportersAllFourLayoutsAndFailFastErrors()
     struct LayoutCase {
         QString name;
         vchar64::FontKerningTable table;
-        int tile_w = 4;
-        int tile_h = 4;
+        int tile_width_chars = 4;
+        int tile_height_chars = 4;
         uint8_t expected_flags = 0U;
-        uint16_t prg_addr = 0x5000U;
+        uint16_t prg_address = 0x5000U;
         size_t expected_total_bytes = 0U;
         QString expected_margin_c_type;
         QString expected_advance_c_type;
@@ -2343,133 +2355,144 @@ void TestFontKerning::testKerningExportersAllFourLayoutsAndFailFastErrors()
 
     // Layout 0: (8-bit idx, 8-bit met), flags = 0x00, 3 B/pair.
     {
-        LayoutCase c;
-        c.name = QStringLiteral("layout_8_8");
-        c.table.enabled = true;
-        c.table.defaultTrackingPx = 1U;
-        c.table.glyphs = {
+        LayoutCase layout_case;
+        layout_case.name = QStringLiteral("layout_8_8");
+        layout_case.table.enabled = true;
+        layout_case.table.defaultTrackingPx = 1U;
+        layout_case.table.glyphs = {
             vchar64::GlyphSpacingMetric { 0, 10U, U' ' },
             vchar64::GlyphSpacingMetric { -6, 28U, U'A' },
             vchar64::GlyphSpacingMetric { -128, 255U, U'V' },
             vchar64::GlyphSpacingMetric { 127, 8U, U'I' },
         };
-        c.table.setPairDelta(1U, 2U, -6);
-        c.table.setPairDelta(2U, 3U, -128);
-        c.expected_flags = 0x00U;
-        c.prg_addr = 0x5000U;
-        c.expected_total_bytes = 8U + 2U * 4U + 3U * 2U;
-        c.expected_margin_c_type = QStringLiteral("int8_t");
-        c.expected_advance_c_type = QStringLiteral("uint8_t");
-        c.expected_index_c_type = QStringLiteral("uint8_t");
-        c.expected_delta_c_type = QStringLiteral("int8_t");
-        cases.push_back(std::move(c));
+        layout_case.table.setPairDelta(1U, 2U, -6);
+        layout_case.table.setPairDelta(2U, 3U, -128);
+        layout_case.expected_flags = 0x00U;
+        layout_case.prg_address = 0x5000U;
+        layout_case.expected_total_bytes = 8U + 2U * 4U + 3U * 2U;
+        layout_case.expected_margin_c_type = QStringLiteral("int8_t");
+        layout_case.expected_advance_c_type = QStringLiteral("uint8_t");
+        layout_case.expected_index_c_type = QStringLiteral("uint8_t");
+        layout_case.expected_delta_c_type = QStringLiteral("int8_t");
+        cases.push_back(std::move(layout_case));
     }
 
     // Layout 1: (8-bit idx, 16-bit met), flags = 0x02, 4 B/pair.
     {
-        LayoutCase c;
-        c.name = QStringLiteral("layout_8_16");
-        c.table.enabled = true;
-        c.table.defaultTrackingPx = 2U;
-        c.table.glyphs = {
+        LayoutCase layout_case;
+        layout_case.name = QStringLiteral("layout_8_16");
+        layout_case.table.enabled = true;
+        layout_case.table.defaultTrackingPx = 2U;
+        layout_case.table.glyphs = {
             vchar64::GlyphSpacingMetric { -6, 300U, U'A' },
             vchar64::GlyphSpacingMetric { -256, 40U, U'V' },
             vchar64::GlyphSpacingMetric { 200, 512U, U'T' },
         };
-        c.table.setPairDelta(0U, 1U, -6);
-        c.table.setPairDelta(1U, 2U, -256);
-        c.expected_flags = 0x02U;
-        c.prg_addr = 0x5400U;
-        c.expected_total_bytes = 8U + 4U * 3U + 4U * 2U;
-        c.expected_margin_c_type = QStringLiteral("int16_t");
-        c.expected_advance_c_type = QStringLiteral("uint16_t");
-        c.expected_index_c_type = QStringLiteral("uint8_t");
-        c.expected_delta_c_type = QStringLiteral("int16_t");
-        cases.push_back(std::move(c));
+        layout_case.table.setPairDelta(0U, 1U, -6);
+        layout_case.table.setPairDelta(1U, 2U, -256);
+        layout_case.expected_flags = 0x02U;
+        layout_case.prg_address = 0x5400U;
+        layout_case.expected_total_bytes = 8U + 4U * 3U + 4U * 2U;
+        layout_case.expected_margin_c_type = QStringLiteral("int16_t");
+        layout_case.expected_advance_c_type = QStringLiteral("uint16_t");
+        layout_case.expected_index_c_type = QStringLiteral("uint8_t");
+        layout_case.expected_delta_c_type = QStringLiteral("int16_t");
+        cases.push_back(std::move(layout_case));
     }
 
     // Layout 2: (16-bit idx, 8-bit met), flags = 0x01, 5 B/pair.
     {
-        LayoutCase c;
-        c.name = QStringLiteral("layout_16_8");
-        c.table.enabled = true;
-        c.table.defaultTrackingPx = 1U;
-        c.table.glyphs.assign(257U, vchar64::GlyphSpacingMetric { 1, 12U, 0U });
-        c.table.glyphs[1] = vchar64::GlyphSpacingMetric { -6, 20U, U'A' };
-        c.table.glyphs[256] = vchar64::GlyphSpacingMetric { -128, 22U, U'Z' };
-        c.table.setPairDelta(1U, 256U, -6);
-        c.table.setPairDelta(256U, 1U, -128);
-        c.expected_flags = 0x01U;
-        c.prg_addr = 0x5000U;
-        c.expected_total_bytes = 8U + 2U * 257U + 5U * 2U;
-        c.expected_margin_c_type = QStringLiteral("int8_t");
-        c.expected_advance_c_type = QStringLiteral("uint8_t");
-        c.expected_index_c_type = QStringLiteral("uint16_t");
-        c.expected_delta_c_type = QStringLiteral("int8_t");
-        cases.push_back(std::move(c));
+        LayoutCase layout_case;
+        layout_case.name = QStringLiteral("layout_16_8");
+        layout_case.table.enabled = true;
+        layout_case.table.defaultTrackingPx = 1U;
+        layout_case.table.glyphs.assign(257U, vchar64::GlyphSpacingMetric { 1, 12U, 0U });
+        layout_case.table.glyphs[1] = vchar64::GlyphSpacingMetric { -6, 20U, U'A' };
+        layout_case.table.glyphs[256] = vchar64::GlyphSpacingMetric { -128, 22U, U'Z' };
+        layout_case.table.setPairDelta(1U, 256U, -6);
+        layout_case.table.setPairDelta(256U, 1U, -128);
+        layout_case.expected_flags = 0x01U;
+        layout_case.prg_address = 0x5000U;
+        layout_case.expected_total_bytes = 8U + 2U * 257U + 5U * 2U;
+        layout_case.expected_margin_c_type = QStringLiteral("int8_t");
+        layout_case.expected_advance_c_type = QStringLiteral("uint8_t");
+        layout_case.expected_index_c_type = QStringLiteral("uint16_t");
+        layout_case.expected_delta_c_type = QStringLiteral("int8_t");
+        cases.push_back(std::move(layout_case));
     }
 
     // Layout 3: (16-bit idx, 16-bit met), flags = 0x03, 6 B/pair.
     {
-        LayoutCase c;
-        c.name = QStringLiteral("layout_16_16");
-        c.table.enabled = true;
-        c.table.defaultTrackingPx = 3U;
-        c.table.glyphs.assign(257U, vchar64::GlyphSpacingMetric { 2, 16U, 0U });
-        c.table.glyphs[0] = vchar64::GlyphSpacingMetric { -150, 300U, U'A' };
-        c.table.glyphs[256] = vchar64::GlyphSpacingMetric { -256, 400U, U'W' };
-        c.table.setPairDelta(0U, 256U, -6);
-        c.table.setPairDelta(256U, 0U, -256);
-        c.expected_flags = 0x03U;
-        c.prg_addr = 0x5400U;
-        c.expected_total_bytes = 8U + 4U * 257U + 6U * 2U;
-        c.expected_margin_c_type = QStringLiteral("int16_t");
-        c.expected_advance_c_type = QStringLiteral("uint16_t");
-        c.expected_index_c_type = QStringLiteral("uint16_t");
-        c.expected_delta_c_type = QStringLiteral("int16_t");
-        cases.push_back(std::move(c));
+        LayoutCase layout_case;
+        layout_case.name = QStringLiteral("layout_16_16");
+        layout_case.table.enabled = true;
+        layout_case.table.defaultTrackingPx = 3U;
+        layout_case.table.glyphs.assign(257U, vchar64::GlyphSpacingMetric { 2, 16U, 0U });
+        layout_case.table.glyphs[0] = vchar64::GlyphSpacingMetric { -150, 300U, U'A' };
+        layout_case.table.glyphs[256] = vchar64::GlyphSpacingMetric { -256, 400U, U'W' };
+        layout_case.table.setPairDelta(0U, 256U, -6);
+        layout_case.table.setPairDelta(256U, 0U, -256);
+        layout_case.expected_flags = 0x03U;
+        layout_case.prg_address = 0x5400U;
+        layout_case.expected_total_bytes = 8U + 4U * 257U + 6U * 2U;
+        layout_case.expected_margin_c_type = QStringLiteral("int16_t");
+        layout_case.expected_advance_c_type = QStringLiteral("uint16_t");
+        layout_case.expected_index_c_type = QStringLiteral("uint16_t");
+        layout_case.expected_delta_c_type = QStringLiteral("int16_t");
+        cases.push_back(std::move(layout_case));
     }
 
-    for (const LayoutCase& tc : cases) {
-        const std::vector<uint8_t> expected_bin = vchar64::serializeKerningBinary(tc.table, tc.tile_w, tc.tile_h);
-        QCOMPARE(expected_bin.size(), tc.expected_total_bytes);
-        QCOMPARE(expected_bin[4], tc.expected_flags);
+    for (const LayoutCase& test_case : cases) {
+        const std::vector<uint8_t> expected_binary = vchar64::serializeKerningBinary(
+            test_case.table,
+            test_case.tile_width_chars,
+            test_case.tile_height_chars);
+        QCOMPARE(expected_binary.size(), test_case.expected_total_bytes);
+        QCOMPARE(expected_binary[4], test_case.expected_flags);
 
         // RAW
-        const QString raw_path = QDir(temp_dir.path()).filePath(tc.name + QStringLiteral(".bin"));
-        const vchar64::Result<qint64> raw_res = StateExport::saveKerningRaw(raw_path, tc.table, tc.tile_w, tc.tile_h);
-        QVERIFY2(raw_res.isOk(), qPrintable(raw_res.errorMessage()));
-        QCOMPARE(raw_res.value(), static_cast<qint64>(expected_bin.size()));
-        const QByteArray raw_disk = ReadWholeFile(raw_path);
-        QCOMPARE(raw_disk.size(), static_cast<qsizetype>(expected_bin.size()));
-        QVERIFY(std::memcmp(raw_disk.constData(), expected_bin.data(), expected_bin.size()) == 0);
+        const QString raw_path = QDir(temp_dir.path()).filePath(test_case.name + QStringLiteral(".bin"));
+        const vchar64::Result<qint64> raw_result = StateExport::saveKerningRaw(
+            raw_path,
+            test_case.table,
+            test_case.tile_width_chars,
+            test_case.tile_height_chars);
+        QVERIFY2(raw_result.isOk(), qPrintable(raw_result.errorMessage()));
+        QCOMPARE(raw_result.value(), static_cast<qint64>(expected_binary.size()));
+        const QByteArray raw_disk_bytes = ReadWholeFile(raw_path);
+        QCOMPARE(raw_disk_bytes.size(), static_cast<qsizetype>(expected_binary.size()));
+        QVERIFY(std::memcmp(raw_disk_bytes.constData(), expected_binary.data(), expected_binary.size()) == 0);
 
         // PRG
-        const QString prg_path = QDir(temp_dir.path()).filePath(tc.name + QStringLiteral(".prg"));
-        const vchar64::Result<qint64> prg_res = StateExport::saveKerningPRG(
+        const QString prg_path = QDir(temp_dir.path()).filePath(test_case.name + QStringLiteral(".prg"));
+        const vchar64::Result<qint64> prg_result = StateExport::saveKerningPRG(
             prg_path,
-            tc.table,
-            tc.tile_w,
-            tc.tile_h,
-            tc.prg_addr);
-        QVERIFY2(prg_res.isOk(), qPrintable(prg_res.errorMessage()));
-        QCOMPARE(prg_res.value(), static_cast<qint64>(expected_bin.size() + 2U));
-        const QByteArray prg_disk = ReadWholeFile(prg_path);
-        QCOMPARE(prg_disk.size(), static_cast<qsizetype>(expected_bin.size() + 2U));
+            test_case.table,
+            test_case.tile_width_chars,
+            test_case.tile_height_chars,
+            test_case.prg_address);
+        QVERIFY2(prg_result.isOk(), qPrintable(prg_result.errorMessage()));
+        QCOMPARE(prg_result.value(), static_cast<qint64>(expected_binary.size() + 2U));
+        const QByteArray prg_disk_bytes = ReadWholeFile(prg_path);
+        QCOMPARE(prg_disk_bytes.size(), static_cast<qsizetype>(expected_binary.size() + 2U));
         QCOMPARE(
-            qFromLittleEndian<quint16>(reinterpret_cast<const uchar*>(prg_disk.constData())),
-            tc.prg_addr);
-        QVERIFY(std::memcmp(prg_disk.constData() + 2, expected_bin.data(), expected_bin.size()) == 0);
+            qFromLittleEndian<quint16>(reinterpret_cast<const uchar*>(prg_disk_bytes.constData())),
+            test_case.prg_address);
+        QVERIFY(std::memcmp(prg_disk_bytes.constData() + 2, expected_binary.data(), expected_binary.size()) == 0);
 
         // 6502 ASM
-        const QString asm_path = QDir(temp_dir.path()).filePath(tc.name + QStringLiteral(".s"));
-        const vchar64::Result<qint64> asm_res = StateExport::saveKerningAsm(asm_path, tc.table, tc.tile_w, tc.tile_h);
-        QVERIFY2(asm_res.isOk(), qPrintable(asm_res.errorMessage()));
+        const QString asm_path = QDir(temp_dir.path()).filePath(test_case.name + QStringLiteral(".s"));
+        const vchar64::Result<qint64> asm_result = StateExport::saveKerningAsm(
+            asm_path,
+            test_case.table,
+            test_case.tile_width_chars,
+            test_case.tile_height_chars);
+        QVERIFY2(asm_result.isOk(), qPrintable(asm_result.errorMessage()));
         const QString asm_text = QString::fromUtf8(ReadWholeFile(asm_path));
         QVERIFY(!asm_text.contains(QStringLiteral("$-")));
-        QVERIFY(asm_text.contains(QStringLiteral("KERNING_GLYPH_COUNT = %1\n").arg(tc.table.glyphs.size())));
-        QVERIFY(asm_text.contains(QStringLiteral("KERNING_PAIR_COUNT = %1\n").arg(tc.table.pairs.size())));
-        if ((tc.expected_flags & 0x02U) == 0U) {
+        QVERIFY(asm_text.contains(QStringLiteral("KERNING_GLYPH_COUNT = %1\n").arg(test_case.table.glyphs.size())));
+        QVERIFY(asm_text.contains(QStringLiteral("KERNING_PAIR_COUNT = %1\n").arg(test_case.table.pairs.size())));
+        if ((test_case.expected_flags & 0x02U) == 0U) {
             QVERIFY(asm_text.contains(QStringLiteral("$fa")));
             QVERIFY(asm_text.contains(QStringLiteral("$80")));
         } else {
@@ -2479,26 +2502,30 @@ void TestFontKerning::testKerningExportersAllFourLayoutsAndFailFastErrors()
         bool parse_ok = false;
         const std::vector<uint8_t> asm_bytes = ParseAsmDirectivesToBytes(asm_text, &parse_ok);
         QVERIFY2(parse_ok, qPrintable(asm_text));
-        QCOMPARE(asm_bytes, expected_bin);
+        QCOMPARE(asm_bytes, expected_binary);
 
         // ISO C17
-        const QString c_path = QDir(temp_dir.path()).filePath(tc.name + QStringLiteral(".c"));
-        const vchar64::Result<qint64> c_res = StateExport::saveKerningC(c_path, tc.table, tc.tile_w, tc.tile_h);
-        QVERIFY2(c_res.isOk(), qPrintable(c_res.errorMessage()));
+        const QString c_path = QDir(temp_dir.path()).filePath(test_case.name + QStringLiteral(".c"));
+        const vchar64::Result<qint64> c_result = StateExport::saveKerningC(
+            c_path,
+            test_case.table,
+            test_case.tile_width_chars,
+            test_case.tile_height_chars);
+        QVERIFY2(c_result.isOk(), qPrintable(c_result.errorMessage()));
         const QString c_text = QString::fromUtf8(ReadWholeFile(c_path));
         QVERIFY(c_text.contains(QStringLiteral("#include <stdint.h>")));
-        QVERIFY(c_text.contains(QStringLiteral("#define KERNING_GLYPH_COUNT %1\n").arg(tc.table.glyphs.size())));
-        QVERIFY(c_text.contains(QStringLiteral("#define KERNING_PAIR_COUNT %1\n").arg(tc.table.pairs.size())));
+        QVERIFY(c_text.contains(QStringLiteral("#define KERNING_GLYPH_COUNT %1\n").arg(test_case.table.glyphs.size())));
+        QVERIFY(c_text.contains(QStringLiteral("#define KERNING_PAIR_COUNT %1\n").arg(test_case.table.pairs.size())));
         QVERIFY(c_text.contains(QStringLiteral("const %1 kerning_left_margins[%2] = {")
-                .arg(tc.expected_margin_c_type)
-                .arg(tc.table.glyphs.size())));
+                .arg(test_case.expected_margin_c_type)
+                .arg(test_case.table.glyphs.size())));
         QVERIFY(c_text.contains(QStringLiteral("const %1 kerning_advance_widths[%2] = {")
-                .arg(tc.expected_advance_c_type)
-                .arg(tc.table.glyphs.size())));
+                .arg(test_case.expected_advance_c_type)
+                .arg(test_case.table.glyphs.size())));
         QVERIFY(c_text.contains(QStringLiteral("    %1 left;\n    %1 right;\n    %2 delta;\n")
-                .arg(tc.expected_index_c_type, tc.expected_delta_c_type)));
+                .arg(test_case.expected_index_c_type, test_case.expected_delta_c_type)));
         QVERIFY(c_text.contains(QStringLiteral("const kerning_pair_t kerning_pairs[%1] = {")
-                .arg(tc.table.pairs.size())));
+                .arg(test_case.table.pairs.size())));
         VerifyC17SyntaxWithHostCompiler(c17_compiler, c_path);
     }
 
@@ -2514,8 +2541,8 @@ void TestFontKerning::testKerningExportersAllFourLayoutsAndFailFastErrors()
             vchar64::GlyphSpacingMetric { 0, 5U, U'I' },
         };
         const QString c_zero_path = QDir(temp_dir.path()).filePath(QStringLiteral("zero_pairs.c"));
-        const vchar64::Result<qint64> c_res = StateExport::saveKerningC(c_zero_path, zero_pairs, 2, 2);
-        QVERIFY2(c_res.isOk(), qPrintable(c_res.errorMessage()));
+        const vchar64::Result<qint64> c_result = StateExport::saveKerningC(c_zero_path, zero_pairs, 2, 2);
+        QVERIFY2(c_result.isOk(), qPrintable(c_result.errorMessage()));
         const QString c_text = QString::fromUtf8(ReadWholeFile(c_zero_path));
         QVERIFY(c_text.contains(QStringLiteral("#define KERNING_PAIR_COUNT 0\n")));
         QVERIFY(!c_text.contains(QStringLiteral("kerning_pairs[")));
@@ -2564,9 +2591,9 @@ void TestFontKerning::testKerningExportersAllFourLayoutsAndFailFastErrors()
         QVERIFY(asm_text.contains(QStringLiteral("U+00E9")));
         QVERIFY(asm_text.contains(QStringLiteral("U+1F600")));
         // Every emitted character outside `\n` and `\t` must be printable ASCII (no injected CR/control chars).
-        for (const QChar ch : asm_text) {
-            const char16_t u = ch.unicode();
-            QVERIFY(u == u'\n' || u == u'\t' || (u >= 0x20U && u <= 0x7EU));
+        for (const QChar character : asm_text) {
+            const char16_t code_unit = character.unicode();
+            QVERIFY(code_unit == u'\n' || code_unit == u'\t' || (code_unit >= 0x20U && code_unit <= 0x7EU));
         }
 
         const QString c_path = QDir(temp_dir.path()).filePath(QStringLiteral("sanitized.c"));
@@ -2579,9 +2606,9 @@ void TestFontKerning::testKerningExportersAllFourLayoutsAndFailFastErrors()
         QVERIFY(c_text.contains(QStringLiteral("U+002F"))); // '/'
         QVERIFY(c_text.contains(QStringLiteral("U+00E9")));
         QVERIFY(c_text.contains(QStringLiteral("U+1F600")));
-        for (const QChar ch : c_text) {
-            const char16_t u = ch.unicode();
-            QVERIFY(u == u'\n' || (u >= 0x20U && u <= 0x7EU));
+        for (const QChar character : c_text) {
+            const char16_t code_unit = character.unicode();
+            QVERIFY(code_unit == u'\n' || (code_unit >= 0x20U && code_unit <= 0x7EU));
         }
         VerifyC17SyntaxWithHostCompiler(c17_compiler, c_path);
     }
@@ -2596,27 +2623,44 @@ void TestFontKerning::testKerningExportersAllFourLayoutsAndFailFastErrors()
         valid.glyphs.push_back(vchar64::GlyphSpacingMetric { 0, 8U, U'A' });
 
         const auto assert_all_four_fail = [&](const QString& stem,
-                                              const vchar64::FontKerningTable& tbl,
-                                              int w,
-                                              int h) {
-            const QString p_raw = QDir(temp_dir.path()).filePath(stem + QStringLiteral(".bin"));
-            const QString p_prg = QDir(temp_dir.path()).filePath(stem + QStringLiteral(".prg"));
-            const QString p_asm = QDir(temp_dir.path()).filePath(stem + QStringLiteral(".s"));
-            const QString p_c = QDir(temp_dir.path()).filePath(stem + QStringLiteral(".c"));
+                                              const vchar64::FontKerningTable& kerning_table,
+                                              int tile_width_chars,
+                                              int tile_height_chars) {
+            const QString raw_path = QDir(temp_dir.path()).filePath(stem + QStringLiteral(".bin"));
+            const QString prg_path = QDir(temp_dir.path()).filePath(stem + QStringLiteral(".prg"));
+            const QString asm_path = QDir(temp_dir.path()).filePath(stem + QStringLiteral(".s"));
+            const QString c_path = QDir(temp_dir.path()).filePath(stem + QStringLiteral(".c"));
 
-            const auto r_raw = StateExport::saveKerningRaw(p_raw, tbl, w, h);
-            const auto r_prg = StateExport::saveKerningPRG(p_prg, tbl, w, h, 0x5000U);
-            const auto r_asm = StateExport::saveKerningAsm(p_asm, tbl, w, h);
-            const auto r_c = StateExport::saveKerningC(p_c, tbl, w, h);
+            const vchar64::Result<qint64> raw_result = StateExport::saveKerningRaw(
+                raw_path,
+                kerning_table,
+                tile_width_chars,
+                tile_height_chars);
+            const vchar64::Result<qint64> prg_result = StateExport::saveKerningPRG(
+                prg_path,
+                kerning_table,
+                tile_width_chars,
+                tile_height_chars,
+                0x5000U);
+            const vchar64::Result<qint64> asm_result = StateExport::saveKerningAsm(
+                asm_path,
+                kerning_table,
+                tile_width_chars,
+                tile_height_chars);
+            const vchar64::Result<qint64> c_result = StateExport::saveKerningC(
+                c_path,
+                kerning_table,
+                tile_width_chars,
+                tile_height_chars);
 
-            QCOMPARE(r_raw.error().code, vchar64::ErrorCode::InvalidDimensions);
-            QCOMPARE(r_prg.error().code, vchar64::ErrorCode::InvalidDimensions);
-            QCOMPARE(r_asm.error().code, vchar64::ErrorCode::InvalidDimensions);
-            QCOMPARE(r_c.error().code, vchar64::ErrorCode::InvalidDimensions);
-            QVERIFY(!QFileInfo::exists(p_raw));
-            QVERIFY(!QFileInfo::exists(p_prg));
-            QVERIFY(!QFileInfo::exists(p_asm));
-            QVERIFY(!QFileInfo::exists(p_c));
+            QCOMPARE(raw_result.error().code, vchar64::ErrorCode::InvalidDimensions);
+            QCOMPARE(prg_result.error().code, vchar64::ErrorCode::InvalidDimensions);
+            QCOMPARE(asm_result.error().code, vchar64::ErrorCode::InvalidDimensions);
+            QCOMPARE(c_result.error().code, vchar64::ErrorCode::InvalidDimensions);
+            QVERIFY(!QFileInfo::exists(raw_path));
+            QVERIFY(!QFileInfo::exists(prg_path));
+            QVERIFY(!QFileInfo::exists(asm_path));
+            QVERIFY(!QFileInfo::exists(c_path));
         };
 
         assert_all_four_fail(QStringLiteral("err_disabled"), disabled, 2, 2);
@@ -2632,27 +2676,27 @@ void TestFontKerning::testKerningExportersAllFourLayoutsAndFailFastErrors()
         QTemporaryDir clean_fail_dir;
         QVERIFY(clean_fail_dir.isValid());
 
-        State no_kern_state;
-        SetupDistinctArbitraryOneByOneState(no_kern_state, 4);
-        QVERIFY(!no_kern_state.hasFontKerning());
+        State no_kerning_state;
+        SetupDistinctArbitraryOneByOneState(no_kerning_state, 4);
+        QVERIFY(!no_kerning_state.hasFontKerning());
 
-        State::ExportProperties ep = no_kern_state.exportProperties();
-        ep.features = static_cast<uint16_t>(
+        State::ExportProperties export_properties = no_kerning_state.exportProperties();
+        export_properties.features = static_cast<uint16_t>(
             State::EXPORT_FEATURE_CHARSET
             | State::EXPORT_FEATURE_MAP
             | State::EXPORT_FEATURE_TILES
             | State::EXPORT_FEATURE_KERNING);
-        ep.addresses[5] = 0x5400U;
+        export_properties.addresses[5] = 0x5400U;
 
         const QString base_raw = QDir(clean_fail_dir.path()).filePath(QStringLiteral("font.bin"));
         const QString base_prg = QDir(clean_fail_dir.path()).filePath(QStringLiteral("font.prg"));
         const QString base_asm = QDir(clean_fail_dir.path()).filePath(QStringLiteral("font.s"));
         const QString base_c = QDir(clean_fail_dir.path()).filePath(QStringLiteral("font.c"));
 
-        QCOMPARE(no_kern_state.exportRaw(base_raw, ep).error().code, vchar64::ErrorCode::InvalidDimensions);
-        QCOMPARE(no_kern_state.exportPRG(base_prg, ep).error().code, vchar64::ErrorCode::InvalidDimensions);
-        QCOMPARE(no_kern_state.exportAsm(base_asm, ep).error().code, vchar64::ErrorCode::InvalidDimensions);
-        QCOMPARE(no_kern_state.exportC(base_c, ep).error().code, vchar64::ErrorCode::InvalidDimensions);
+        QCOMPARE(no_kerning_state.exportRaw(base_raw, export_properties).error().code, vchar64::ErrorCode::InvalidDimensions);
+        QCOMPARE(no_kerning_state.exportPRG(base_prg, export_properties).error().code, vchar64::ErrorCode::InvalidDimensions);
+        QCOMPARE(no_kerning_state.exportAsm(base_asm, export_properties).error().code, vchar64::ErrorCode::InvalidDimensions);
+        QCOMPARE(no_kerning_state.exportC(base_c, export_properties).error().code, vchar64::ErrorCode::InvalidDimensions);
         QVERIFY2(
             QDir(clean_fail_dir.path()).entryList(QDir::Files).isEmpty(),
             "Fail-fast kerning check must prevent partial charset/map/tiles files on disk");
@@ -2660,35 +2704,35 @@ void TestFontKerning::testKerningExportersAllFourLayoutsAndFailFastErrors()
         // Now attach kerning and verify all 4 State::export* dispatch cleanly with addresses[5].
         QTemporaryDir ok_dir;
         QVERIFY(ok_dir.isValid());
-        vchar64::FontKerningTable ok_kern;
-        ok_kern.enabled = true;
-        ok_kern.glyphs = {
+        vchar64::FontKerningTable valid_kerning;
+        valid_kerning.enabled = true;
+        valid_kerning.glyphs = {
             vchar64::GlyphSpacingMetric { 0, 8U, U'A' },
             vchar64::GlyphSpacingMetric { 1, 7U, U'V' },
             vchar64::GlyphSpacingMetric { 2, 6U, U'I' },
             vchar64::GlyphSpacingMetric { 0, 8U, U'T' },
         };
-        ok_kern.setPairDelta(0U, 1U, -3);
-        no_kern_state.setFontKerningDirect(ok_kern);
+        valid_kerning.setPairDelta(0U, 1U, -3);
+        no_kerning_state.setFontKerningDirect(valid_kerning);
 
-        State::ExportProperties kern_only_ep = ep;
-        kern_only_ep.features = static_cast<uint16_t>(State::EXPORT_FEATURE_KERNING);
-        kern_only_ep.addresses[5] = 0x5678U;
+        State::ExportProperties kerning_only_export_properties = export_properties;
+        kerning_only_export_properties.features = static_cast<uint16_t>(State::EXPORT_FEATURE_KERNING);
+        kerning_only_export_properties.addresses[5] = 0x5678U;
 
         const QString ok_raw = QDir(ok_dir.path()).filePath(QStringLiteral("demo.bin"));
         const QString ok_prg = QDir(ok_dir.path()).filePath(QStringLiteral("demo.prg"));
         const QString ok_asm = QDir(ok_dir.path()).filePath(QStringLiteral("demo.s"));
         const QString ok_c = QDir(ok_dir.path()).filePath(QStringLiteral("demo.c"));
 
-        QVERIFY(no_kern_state.exportRaw(ok_raw, kern_only_ep).isOk());
-        QVERIFY(no_kern_state.exportPRG(ok_prg, kern_only_ep).isOk());
-        QVERIFY(no_kern_state.exportAsm(ok_asm, kern_only_ep).isOk());
-        QVERIFY(no_kern_state.exportC(ok_c, kern_only_ep).isOk());
+        QVERIFY(no_kerning_state.exportRaw(ok_raw, kerning_only_export_properties).isOk());
+        QVERIFY(no_kerning_state.exportPRG(ok_prg, kerning_only_export_properties).isOk());
+        QVERIFY(no_kerning_state.exportAsm(ok_asm, kerning_only_export_properties).isOk());
+        QVERIFY(no_kerning_state.exportC(ok_c, kerning_only_export_properties).isOk());
 
-        const QByteArray prg_out = ReadWholeFile(QDir(ok_dir.path()).filePath(QStringLiteral("demo-kerning.prg")));
-        QVERIFY(prg_out.size() > 2);
+        const QByteArray prg_disk_bytes = ReadWholeFile(QDir(ok_dir.path()).filePath(QStringLiteral("demo-kerning.prg")));
+        QVERIFY(prg_disk_bytes.size() > 2);
         QCOMPARE(
-            qFromLittleEndian<quint16>(reinterpret_cast<const uchar*>(prg_out.constData())),
+            qFromLittleEndian<quint16>(reinterpret_cast<const uchar*>(prg_disk_bytes.constData())),
             uint16_t { 0x5678U });
         QVERIFY(QFileInfo::exists(QDir(ok_dir.path()).filePath(QStringLiteral("demo-kerning.bin"))));
         QVERIFY(QFileInfo::exists(QDir(ok_dir.path()).filePath(QStringLiteral("demo-kerning.s"))));
@@ -2711,26 +2755,26 @@ void TestFontKerning::testOpticalKerningMixedPerCharDefMulticolorSubCells()
     WriteCharGlyph(charset, 0, State::CharGlyph { 0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U });
     WriteCharGlyph(charset, 1, State::CharGlyph { 0x80U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U });
 
-    const State::TileProperties props { QSize(2, 1), 1, State::TILE_LAYOUT_ARBITRARY, 1 };
+    const State::TileProperties tile_properties { QSize(2, 1), 1, State::TILE_LAYOUT_ARBITRARY, 1 };
     QVERIFY(state.assignImportedBuffers(
         charset,
         State::makeDefaultTileColorsBuffer(),
         QSize(1, 1),
         { State::MapBuffer { 0U } },
         { },
-        props,
+        tile_properties,
         BuildContiguousTileTable(1, 2, 1),
         State::CHARACTER_MODE_MULTICOLOR));
     state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR_DEF);
     state.setCharColorDirect(0, 1U); // Hi-Res (< 8)
     state.setCharColorDirect(1, 9U); // Multicolor (>= 8)
 
-    vchar64::OpticalKerningOptions opts;
-    opts.trackingPx = 1;
-    const vchar64::OpticalKerningResult res = vchar64::computeOpticalFontKerning(state, opts);
-    QCOMPARE(res.table.glyphs.size(), size_t { 1U });
-    QCOMPARE(res.table.glyphs[0].leftMargin, int16_t { 7 });
-    QCOMPARE(res.table.glyphs[0].advanceWidth, uint16_t { 5U });
+    vchar64::OpticalKerningOptions options;
+    options.trackingPx = 1;
+    const vchar64::OpticalKerningResult result = vchar64::computeOpticalFontKerning(state, options);
+    QCOMPARE(result.table.glyphs.size(), size_t { 1U });
+    QCOMPARE(result.table.glyphs[0].leftMargin, int16_t { 7 });
+    QCOMPARE(result.table.glyphs[0].advanceWidth, uint16_t { 5U });
 }
 
 QTEST_GUILESS_MAIN(TestFontKerning)

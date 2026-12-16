@@ -14,12 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file kerningpreviewwidget.h
- * @brief Reusable live kerned-text preview widget for `ImportFontDialog` and `FontKerningDialog` (`vchar64`).
- */
-
-#pragma once
+#ifndef VCHAR64_KERNINGPREVIEWWIDGET_H_
+#define VCHAR64_KERNINGPREVIEWWIDGET_H_
 
 #include <cstdint>
 #include <vector>
@@ -39,13 +35,12 @@ class QShowEvent;
 class QTimer;
 class State;
 
-/**
- * @brief Renders a live sample string with proportional glyph metrics and pairwise kerning.
- *
- * Shared by `ImportFontDialog` (read-only auto-fit strip) and `FontKerningDialog`
- * (interactive seam selection, `Left`/`Right` nudging, cursor/advance guides, `1x`–`4x` zoom,
- * and 60 FPS smooth scrolling).
- */
+// Renders a live sample string with proportional glyph metrics and pairwise
+// kerning.
+//
+// Shared by `ImportFontDialog` (read-only auto-fit strip) and
+// `FontKerningDialog` (interactive seam selection, `Left`/`Right` nudging,
+// cursor/advance guides, `1x`-`4x` zoom, and 60 FPS smooth scrolling).
 class KerningPreviewWidget : public QWidget {
     Q_OBJECT
 
@@ -54,52 +49,57 @@ public:
     static constexpr int kMinZoom = 1;
     static constexpr int kMaxZoom = 4;
 
-    /** @brief Clamps `text` to at most `maxCodePoints` Unicode scalars without splitting surrogate pairs. */
-    [[nodiscard]] static QString clampSampleText(const QString& text, int maxCodePoints = kMaxSampleLength);
-
     explicit KerningPreviewWidget(QWidget* parent = nullptr);
     ~KerningPreviewWidget() override;
 
-    /** @brief Binds `state` via `QPointer<State>` so destroyed documents clear safely. */
+    // Clamps `text` to at most `maxCodePoints` Unicode scalars without
+    // splitting surrogate pairs.
+    [[nodiscard]] static QString clampSampleText(const QString& text, int maxCodePoints = kMaxSampleLength);
+
+    // Binds `state` via `QPointer<State>` so destroyed documents clear safely.
     void setState(State* state);
-    /**
-     * @brief Binds a non-owning kerning table override (for example, a dialog working copy).
-     *
-     * The caller must keep `table` alive while bound and pass `nullptr` before destroying `table`
-     * to revert to `State::fontKerning()`.
-     */
+    // Binds a non-owning kerning table override (for example, a dialog working
+    // copy).
+    //
+    // The caller must keep `table` alive while bound and pass `nullptr` before
+    // destroying `table` to revert to `State::fontKerning()`.
     void setKerningTable(const vchar64::FontKerningTable* table);
 
-    /** @brief Sets the preview string, clamped to at most `kMaxSampleLength` code points. */
+    // Sets the preview string, clamped to at most `kMaxSampleLength` code
+    // points.
     void setSampleText(const QString& text);
 
-    /** @brief Enables or disables seam hit-testing, `Qt::StrongFocus`, and arrow nudging. */
+    // Enables or disables seam hit-testing, `Qt::StrongFocus`, and arrow
+    // nudging.
     void setInteractive(bool enabled);
 
-    /** @brief Enables scale-to-fit rendering instead of fixed integer zoom. */
+    // Enables scale-to-fit rendering instead of fixed integer zoom.
     void setAutoFit(bool enabled);
 
-    /** @brief Sets fixed integer zoom (`1..4`) for non-auto-fit mode. */
+    // Sets fixed integer zoom (`1..4`) for non-auto-fit mode.
     void setZoom(int zoom);
 
-    /** @brief Toggles vertical guides at each glyph's `cursor_x` and `cursor_x + advanceWidth`. */
+    // Toggles vertical guides at each glyph's `cursor_x` and
+    // `cursor_x + advanceWidth`.
     void setShowGuides(bool show);
 
-    /** @brief Enables or disables visibility-gated 60 FPS horizontal smooth scrolling. */
+    // Enables or disables visibility-gated 60 FPS horizontal smooth scrolling.
     void setScrolling(bool scrolling);
 
-    /** @brief Highlights all seams matching `(leftTile, rightTile)` in the preview strip. */
+    // Highlights all seams matching `(leftTile, rightTile)` in the preview
+    // strip.
     void setSelectedPair(int leftTile, int rightTile);
-    /** @brief Clears the active seam selection highlight. */
+    // Clears the active seam selection highlight.
     void clearSelectedPair();
 
     [[nodiscard]] QSize minimumSizeHint() const override;
     [[nodiscard]] QSize sizeHint() const override;
 
 signals:
-    /** @brief Emitted when the user clicks a glyph seam in interactive mode. */
+    // Emitted when the user clicks a glyph seam in interactive mode.
     void pairSelected(uint16_t leftTile, uint16_t rightTile);
-    /** @brief Emitted when `Left` or `Right` nudges the selected seam (`+/-1` px, or `+/-4` px with `Shift`). */
+    // Emitted when `Left` or `Right` nudges the selected seam (`+/-1` px, or
+    // `+/-4` px with `Shift`).
     void pairDeltaNudged(uint16_t leftTile, uint16_t rightTile, int stepPx);
 
 protected:
@@ -161,3 +161,5 @@ private:
     QTimer* _scrollTimer = nullptr;
     qreal _scrollOffsetPx = 0.0;
 };
+
+#endif // VCHAR64_KERNINGPREVIEWWIDGET_H_

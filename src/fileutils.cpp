@@ -27,7 +27,12 @@ limitations under the License.
 #include <QDir>
 #include <QFileInfo>
 #include <QLatin1Char>
+#include <QLatin1String>
 #include <QLatin1StringView>
+#include <QList>
+#include <QString>
+#include <QStringList>
+#include <QUrl>
 
 namespace {
 

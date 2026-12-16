@@ -24,12 +24,19 @@ limitations under the License.
 
 #include <algorithm>
 
+#include <QByteArray>
+#include <QByteArrayView>
 #include <QIODevice>
+#include <QLatin1Char>
+#include <QLatin1String>
+#include <QMetaType>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QObject>
 #include <QRegularExpression>
 #include <QString>
 #include <QStringList>
+#include <QUrl>
 #include <QVersionNumber>
 
 namespace {
@@ -249,32 +256,32 @@ QString AutoUpdater::sanitizeChangelogHtmlToPlainText(const QString& raw_changes
     text.replace(QLatin1Char('\r'), QLatin1Char('\n'));
 
     // Strip embedded <script>...</script> and <style>...</style> blocks completely.
-    const QRegularExpression script_or_style_re(
+    const QRegularExpression script_or_style_regex(
         QStringLiteral("<(script|style)\\b[^>]*>.*?</\\1\\s*>"),
         QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
-    text.replace(script_or_style_re, QStringLiteral("\n"));
+    text.replace(script_or_style_regex, QStringLiteral("\n"));
 
     // Preserve line breaks for HTML break and block-closing tags.
-    const QRegularExpression break_tag_re(
+    const QRegularExpression break_tag_regex(
         QStringLiteral("<br\\s*/?>"),
         QRegularExpression::CaseInsensitiveOption);
-    text.replace(break_tag_re, QStringLiteral("\n"));
+    text.replace(break_tag_regex, QStringLiteral("\n"));
 
-    const QRegularExpression block_close_tag_re(
+    const QRegularExpression block_close_tag_regex(
         QStringLiteral("</(p|li|div|tr|h[1-6])\\s*>"),
         QRegularExpression::CaseInsensitiveOption);
-    text.replace(block_close_tag_re, QStringLiteral("\n"));
+    text.replace(block_close_tag_regex, QStringLiteral("\n"));
 
     // Convert <li> list items into plain-text "- " bullets.
-    const QRegularExpression list_item_open_tag_re(
+    const QRegularExpression list_item_open_tag_regex(
         QStringLiteral("<li(?:\\s[^>]*)?>"),
         QRegularExpression::CaseInsensitiveOption);
-    text.replace(list_item_open_tag_re, QStringLiteral("\n- "));
+    text.replace(list_item_open_tag_regex, QStringLiteral("\n- "));
 
     // Strip all remaining HTML/XML tags and comments.
-    const QRegularExpression any_html_tag_re(
+    const QRegularExpression any_html_tag_regex(
         QStringLiteral("<[A-Za-z!/?][^>]*>"));
-    text.remove(any_html_tag_re);
+    text.remove(any_html_tag_regex);
 
     // Decode common safe non-markup entities in plain text.
     text.replace(QStringLiteral("&nbsp;"), QStringLiteral(" "), Qt::CaseInsensitive);
@@ -283,7 +290,7 @@ QString AutoUpdater::sanitizeChangelogHtmlToPlainText(const QString& raw_changes
     text.replace(QStringLiteral("&apos;"), QStringLiteral("'"), Qt::CaseInsensitive);
     text.replace(QStringLiteral("&amp;"), QStringLiteral("&"), Qt::CaseInsensitive);
 
-    const QRegularExpression bullet_spacing_re(QStringLiteral("^-\\s+"));
+    const QRegularExpression bullet_spacing_regex(QStringLiteral("^-\\s+"));
     QStringList cleaned_lines;
     const QStringList raw_lines = text.split(QLatin1Char('\n'));
     cleaned_lines.reserve(raw_lines.size());
@@ -293,7 +300,7 @@ QString AutoUpdater::sanitizeChangelogHtmlToPlainText(const QString& raw_changes
         if (line.isEmpty()) {
             continue;
         }
-        line.replace(bullet_spacing_re, QStringLiteral("- "));
+        line.replace(bullet_spacing_regex, QStringLiteral("- "));
         if (line == QStringLiteral("-")) {
             continue;
         }
@@ -343,10 +350,10 @@ void AutoUpdater::httpFinished()
         return;
     }
 
-    const QByteArray trailing = finished_reply->readAll();
+    const QByteArray trailing_bytes = finished_reply->readAll();
     finished_reply->deleteLater();
 
-    if (!ingestResponseChunk(trailing)) {
+    if (!ingestResponseChunk(trailing_bytes)) {
         return;
     }
 

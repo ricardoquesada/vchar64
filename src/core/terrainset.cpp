@@ -24,12 +24,20 @@ limitations under the License.
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <optional>
 #include <utility>
 #include <vector>
 
+#include <QByteArray>
 #include <QChar>
+#include <QColor>
+#include <QPoint>
+#include <QSize>
+#include <QString>
 #include <QtEndian>
+#include <QtGlobal>
+#include <QtTypes>
 
 namespace vchar64 {
 
@@ -39,9 +47,9 @@ namespace {
     constexpr size_t kMaxSerializedTileMasks = 4096U;
 
     struct DefaultColorRgb {
-        uint8_t r;
-        uint8_t g;
-        uint8_t b;
+        uint8_t red;
+        uint8_t green;
+        uint8_t blue;
     };
 
     constexpr std::array<DefaultColorRgb, TerrainSet::kMaxTerrainsPerSet> kTerrainColors { {
@@ -62,6 +70,7 @@ namespace {
         { 255U, 255U, 255U }, // 15: White
     } };
 
+    // Returns true when `coord` lies within `[0, map_size.width()) x [0, map_size.height())`.
     [[nodiscard]] bool IsInsideMap(const QPoint& coord, const QSize& map_size) noexcept
     {
         return coord.x() >= 0
@@ -70,12 +79,14 @@ namespace {
             && coord.y() < map_size.height();
     }
 
+    // Returns the row-major linear cell index for `coord` inside a map of size `map_size`.
     [[nodiscard]] size_t CellOffset(const QPoint& coord, const QSize& map_size) noexcept
     {
         return static_cast<size_t>(coord.y()) * static_cast<size_t>(map_size.width())
             + static_cast<size_t>(coord.x());
     }
 
+    // Returns the number of set bits in the low 4 bits of `bits`.
     [[nodiscard]] int Popcount4(uint8_t bits) noexcept
     {
         int count = 0;
@@ -172,6 +183,8 @@ namespace {
         return it->second.baseTerrain;
     }
 
+    // Computes tile updates for `center` and its 4 cardinal neighbors under 4-bit
+    // NESW edge autotiling, returning only cells whose resolved tile changes.
     [[nodiscard]] std::vector<TerrainCellUpdate> SolveEdge4Paint(
         const std::vector<uint16_t>& map,
         const QSize& map_size,
@@ -221,16 +234,16 @@ namespace {
 
             uint8_t mask = 0U;
             if (terrain_at(QPoint(cell.x(), cell.y() - 1)) == cell_terrain) {
-                mask = static_cast<uint8_t>(mask | 0x01U); // N
+                mask = static_cast<uint8_t>(mask | 0x01U); // North.
             }
             if (terrain_at(QPoint(cell.x() + 1, cell.y())) == cell_terrain) {
-                mask = static_cast<uint8_t>(mask | 0x02U); // E
+                mask = static_cast<uint8_t>(mask | 0x02U); // East.
             }
             if (terrain_at(QPoint(cell.x(), cell.y() + 1)) == cell_terrain) {
-                mask = static_cast<uint8_t>(mask | 0x04U); // S
+                mask = static_cast<uint8_t>(mask | 0x04U); // South.
             }
             if (terrain_at(QPoint(cell.x() - 1, cell.y())) == cell_terrain) {
-                mask = static_cast<uint8_t>(mask | 0x08U); // W
+                mask = static_cast<uint8_t>(mask | 0x08U); // West.
             }
 
             const std::optional<uint16_t> resolved = ResolveBestEdgeTile(
@@ -243,6 +256,8 @@ namespace {
         return updates;
     }
 
+    // Computes tile updates for `center` and its 8 surrounding neighbors under
+    // 4-corner Wang autotiling, returning only cells whose resolved tile changes.
     [[nodiscard]] std::vector<TerrainCellUpdate> SolveCorner4Paint(
         const std::vector<uint16_t>& map,
         const QSize& map_size,
@@ -277,15 +292,16 @@ namespace {
                 const uint16_t current_tile = map[CellOffset(cell, map_size)];
                 std::array<uint8_t, 4> corners = CornerSlotsForTile(set, current_tile);
 
-                // A corner `(cx, cy)` (where cx in {0=W, 1=E}, cy in {0=N, 1=S}) of neighbor `(dx, dy)`
-                // touches `center` iff `(dx == 0 || (dx < 0 && cx == 1) || (dx > 0 && cx == 0))`
-                // and `(dy == 0 || (dy < 0 && cy == 1) || (dy > 0 && cy == 0))`.
-                for (int cy = 0; cy < 2; ++cy) {
-                    for (int cx = 0; cx < 2; ++cx) {
-                        const bool touches_x = (dx == 0) || (dx < 0 && cx == 1) || (dx > 0 && cx == 0);
-                        const bool touches_y = (dy == 0) || (dy < 0 && cy == 1) || (dy > 0 && cy == 0);
+                // A corner `(corner_x, corner_y)` (where corner_x in {0=W, 1=E},
+                // corner_y in {0=N, 1=S}) of neighbor `(dx, dy)` touches `center` iff
+                // `(dx == 0 || (dx < 0 && corner_x == 1) || (dx > 0 && corner_x == 0))`
+                // and `(dy == 0 || (dy < 0 && corner_y == 1) || (dy > 0 && corner_y == 0))`.
+                for (int corner_y = 0; corner_y < 2; ++corner_y) {
+                    for (int corner_x = 0; corner_x < 2; ++corner_x) {
+                        const bool touches_x = (dx == 0) || (dx < 0 && corner_x == 1) || (dx > 0 && corner_x == 0);
+                        const bool touches_y = (dy == 0) || (dy < 0 && corner_y == 1) || (dy > 0 && corner_y == 0);
                         if (touches_x && touches_y) {
-                            corners[static_cast<size_t>(cy * 2 + cx)] = fill_id;
+                            corners[static_cast<size_t>(corner_y * 2 + corner_x)] = fill_id;
                         }
                     }
                 }
@@ -300,24 +316,29 @@ namespace {
         return updates;
     }
 
+    // Appends `value` to `*out` in little-endian byte order.
     void AppendUint16LE(QByteArray* out, uint16_t value)
     {
-        std::array<uint8_t, 2> buf { };
-        qToLittleEndian<quint16>(value, buf.data());
-        out->append(reinterpret_cast<const char*>(buf.data()), 2);
+        std::array<uint8_t, 2> bytes { };
+        qToLittleEndian<quint16>(value, bytes.data());
+        out->append(reinterpret_cast<const char*>(bytes.data()), 2);
     }
 
+    // Reads a little-endian `uint16_t` from `payload` at `*offset` and advances
+    // `*offset` on success. Returns false if fewer than 2 bytes remain.
     [[nodiscard]] bool ReadUint16LE(const QByteArray& payload, qsizetype* offset, uint16_t* out_value)
     {
         if (*offset + 2 > payload.size()) {
             return false;
         }
-        const uchar* const ptr = reinterpret_cast<const uchar*>(payload.constData() + *offset);
-        *out_value = qFromLittleEndian<quint16>(ptr);
+        const uchar* const byte_ptr = reinterpret_cast<const uchar*>(payload.constData() + *offset);
+        *out_value = qFromLittleEndian<quint16>(byte_ptr);
         *offset += 2;
         return true;
     }
 
+    // Reads one byte from `payload` at `*offset` and advances `*offset` on
+    // success. Returns false if `payload` has no remaining bytes.
     [[nodiscard]] bool ReadUint8(const QByteArray& payload, qsizetype* offset, uint8_t* out_value)
     {
         if (*offset + 1 > payload.size()) {
@@ -334,10 +355,10 @@ QString TerrainSet::sanitizeName(const QString& raw_name)
 {
     QString filtered;
     filtered.reserve(std::min<qsizetype>(raw_name.size(), kMaxNameLength));
-    for (const QChar ch : raw_name) {
-        const ushort code = ch.unicode();
-        if (code >= 0x20U && code <= 0x7EU) {
-            filtered.append(ch);
+    for (const QChar character : raw_name) {
+        const ushort unicode_code = character.unicode();
+        if (unicode_code >= 0x20U && unicode_code <= 0x7EU) {
+            filtered.append(character);
         }
     }
     filtered = filtered.trimmed();
@@ -349,9 +370,9 @@ QString TerrainSet::sanitizeName(const QString& raw_name)
 
 QColor TerrainSet::defaultTerrainColor(int terrain_id) noexcept
 {
-    const int clamped = std::clamp(terrain_id, 1, kMaxTerrainsPerSet);
-    const DefaultColorRgb& rgb = kTerrainColors[static_cast<size_t>(clamped - 1)];
-    return QColor(rgb.r, rgb.g, rgb.b);
+    const int clamped_id = std::clamp(terrain_id, 1, kMaxTerrainsPerSet);
+    const DefaultColorRgb& rgb = kTerrainColors[static_cast<size_t>(clamped_id - 1)];
+    return QColor(rgb.red, rgb.green, rgb.blue);
 }
 
 int TerrainSet::coveredPatternCount(uint8_t terrain_id) const noexcept
@@ -507,14 +528,14 @@ QByteArray SerializeTerrainSetsChunk(const std::vector<TerrainSet>& sets)
         std::min<size_t>(sets.size(), static_cast<size_t>(TerrainSet::kMaxTerrainSets)));
     AppendUint16LE(&payload, set_count);
 
-    for (size_t s = 0U; s < static_cast<size_t>(set_count); ++s) {
-        const TerrainSet& set = sets[s];
+    for (size_t set_index = 0U; set_index < static_cast<size_t>(set_count); ++set_index) {
+        const TerrainSet& set = sets[set_index];
         const QByteArray set_name = TerrainSet::sanitizeName(set.name).toLatin1();
-        const uint8_t set_name_len = static_cast<uint8_t>(
+        const uint8_t set_name_length = static_cast<uint8_t>(
             std::min<qsizetype>(set_name.size(), TerrainSet::kMaxNameLength));
-        payload.append(static_cast<char>(set_name_len));
-        if (set_name_len > 0U) {
-            payload.append(set_name.constData(), static_cast<qsizetype>(set_name_len));
+        payload.append(static_cast<char>(set_name_length));
+        if (set_name_length > 0U) {
+            payload.append(set_name.constData(), static_cast<qsizetype>(set_name_length));
         }
 
         payload.append(static_cast<char>(static_cast<uint8_t>(set.matchType)));
@@ -523,20 +544,20 @@ QByteArray SerializeTerrainSetsChunk(const std::vector<TerrainSet>& sets)
         const uint8_t terrain_count = static_cast<uint8_t>(
             std::min<size_t>(set.terrains.size(), static_cast<size_t>(TerrainSet::kMaxTerrainsPerSet)));
         payload.append(static_cast<char>(terrain_count));
-        for (size_t t = 0U; t < static_cast<size_t>(terrain_count); ++t) {
-            const TerrainEntry& entry = set.terrains[t];
-            const QColor col = entry.color.isValid()
+        for (size_t terrain_index = 0U; terrain_index < static_cast<size_t>(terrain_count); ++terrain_index) {
+            const TerrainEntry& entry = set.terrains[terrain_index];
+            const QColor terrain_color = entry.color.isValid()
                 ? entry.color
-                : TerrainSet::defaultTerrainColor(static_cast<int>(t + 1U));
-            payload.append(static_cast<char>(static_cast<uint8_t>(std::clamp(col.red(), 0, 255))));
-            payload.append(static_cast<char>(static_cast<uint8_t>(std::clamp(col.green(), 0, 255))));
-            payload.append(static_cast<char>(static_cast<uint8_t>(std::clamp(col.blue(), 0, 255))));
-            const QByteArray t_name = TerrainSet::sanitizeName(entry.name).toLatin1();
-            const uint8_t t_name_len = static_cast<uint8_t>(
-                std::min<qsizetype>(t_name.size(), TerrainSet::kMaxNameLength));
-            payload.append(static_cast<char>(t_name_len));
-            if (t_name_len > 0U) {
-                payload.append(t_name.constData(), static_cast<qsizetype>(t_name_len));
+                : TerrainSet::defaultTerrainColor(static_cast<int>(terrain_index + 1U));
+            payload.append(static_cast<char>(static_cast<uint8_t>(std::clamp(terrain_color.red(), 0, 255))));
+            payload.append(static_cast<char>(static_cast<uint8_t>(std::clamp(terrain_color.green(), 0, 255))));
+            payload.append(static_cast<char>(static_cast<uint8_t>(std::clamp(terrain_color.blue(), 0, 255))));
+            const QByteArray terrain_name = TerrainSet::sanitizeName(entry.name).toLatin1();
+            const uint8_t terrain_name_length = static_cast<uint8_t>(
+                std::min<qsizetype>(terrain_name.size(), TerrainSet::kMaxNameLength));
+            payload.append(static_cast<char>(terrain_name_length));
+            if (terrain_name_length > 0U) {
+                payload.append(terrain_name.constData(), static_cast<qsizetype>(terrain_name_length));
             }
         }
 
@@ -551,8 +572,8 @@ QByteArray SerializeTerrainSetsChunk(const std::vector<TerrainSet>& sets)
         for (const auto& [tile_id, mask] : non_empty_masks) {
             AppendUint16LE(&payload, tile_id);
             payload.append(static_cast<char>(mask.baseTerrain));
-            for (size_t i = 0U; i < 4U; ++i) {
-                payload.append(static_cast<char>(mask.sides[i]));
+            for (size_t side_index = 0U; side_index < 4U; ++side_index) {
+                payload.append(static_cast<char>(mask.sides[side_index]));
             }
         }
     }
@@ -582,19 +603,19 @@ bool DeserializeTerrainSetsChunk(
     std::vector<TerrainSet> parsed_sets;
     parsed_sets.reserve(set_count);
 
-    for (uint16_t s = 0U; s < set_count; ++s) {
+    for (uint16_t set_index = 0U; set_index < set_count; ++set_index) {
         TerrainSet set;
-        uint8_t set_name_len = 0U;
-        if (!ReadUint8(payload, &offset, &set_name_len)
-            || set_name_len > TerrainSet::kMaxNameLength
-            || offset + static_cast<qsizetype>(set_name_len) > payload.size()) {
+        uint8_t set_name_length = 0U;
+        if (!ReadUint8(payload, &offset, &set_name_length)
+            || set_name_length > TerrainSet::kMaxNameLength
+            || offset + static_cast<qsizetype>(set_name_length) > payload.size()) {
             return false;
         }
-        if (set_name_len > 0U) {
+        if (set_name_length > 0U) {
             set.name = TerrainSet::sanitizeName(QString::fromLatin1(
                 payload.constData() + offset,
-                static_cast<qsizetype>(set_name_len)));
-            offset += static_cast<qsizetype>(set_name_len);
+                static_cast<qsizetype>(set_name_length)));
+            offset += static_cast<qsizetype>(set_name_length);
         }
 
         uint8_t match_type_raw = 0U;
@@ -611,27 +632,27 @@ bool DeserializeTerrainSetsChunk(
         set.emptyTile = (static_cast<int>(empty_tile) < max_tiles) ? empty_tile : uint16_t { 0U };
 
         set.terrains.reserve(terrain_count);
-        for (uint8_t t = 0U; t < terrain_count; ++t) {
-            uint8_t r = 0U;
-            uint8_t g = 0U;
-            uint8_t b = 0U;
-            uint8_t t_name_len = 0U;
-            if (!ReadUint8(payload, &offset, &r)
-                || !ReadUint8(payload, &offset, &g)
-                || !ReadUint8(payload, &offset, &b)
-                || !ReadUint8(payload, &offset, &t_name_len)
-                || t_name_len > TerrainSet::kMaxNameLength
-                || offset + static_cast<qsizetype>(t_name_len) > payload.size()) {
+        for (uint8_t terrain_index = 0U; terrain_index < terrain_count; ++terrain_index) {
+            uint8_t red = 0U;
+            uint8_t green = 0U;
+            uint8_t blue = 0U;
+            uint8_t terrain_name_length = 0U;
+            if (!ReadUint8(payload, &offset, &red)
+                || !ReadUint8(payload, &offset, &green)
+                || !ReadUint8(payload, &offset, &blue)
+                || !ReadUint8(payload, &offset, &terrain_name_length)
+                || terrain_name_length > TerrainSet::kMaxNameLength
+                || offset + static_cast<qsizetype>(terrain_name_length) > payload.size()) {
                 return false;
             }
-            QString t_name;
-            if (t_name_len > 0U) {
-                t_name = TerrainSet::sanitizeName(QString::fromLatin1(
+            QString terrain_name;
+            if (terrain_name_length > 0U) {
+                terrain_name = TerrainSet::sanitizeName(QString::fromLatin1(
                     payload.constData() + offset,
-                    static_cast<qsizetype>(t_name_len)));
-                offset += static_cast<qsizetype>(t_name_len);
+                    static_cast<qsizetype>(terrain_name_length)));
+                offset += static_cast<qsizetype>(terrain_name_length);
             }
-            set.terrains.push_back(TerrainEntry { t_name, QColor(r, g, b) });
+            set.terrains.push_back(TerrainEntry { terrain_name, QColor(red, green, blue) });
         }
 
         uint16_t mask_count = 0U;
@@ -639,7 +660,7 @@ bool DeserializeTerrainSetsChunk(
             || mask_count > static_cast<uint16_t>(kMaxSerializedTileMasks)) {
             return false;
         }
-        for (uint16_t m = 0U; m < mask_count; ++m) {
+        for (uint16_t mask_index = 0U; mask_index < mask_count; ++mask_index) {
             uint16_t tile_id = 0U;
             TerrainTileMask mask;
             if (!ReadUint16LE(payload, &offset, &tile_id)

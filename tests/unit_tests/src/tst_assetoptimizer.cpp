@@ -24,10 +24,12 @@ limitations under the License.
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
-#include <QDir>
+#include <QByteArray>
 #include <QImage>
+#include <QObject>
 #include <QSignalSpy>
 #include <QSize>
 #include <QString>
@@ -36,6 +38,7 @@ limitations under the License.
 
 #include "core/assetoptimizer.h"
 #include "core/documentimagerenderer.h"
+#include "core/result.h"
 #include "palette.h"
 #include "state.h"
 #include "stateimport.h"
@@ -43,7 +46,7 @@ limitations under the License.
 
 namespace {
 
-using vchar64::test::SourcePath;
+using ::vchar64::test::SourcePath;
 
 // Returns a deterministic non-zero `8x8` glyph pattern seeded by `seed`.
 [[nodiscard]] State::CharGlyph MakeGlyph(uint8_t seed) noexcept
@@ -60,6 +63,7 @@ using vchar64::test::SourcePath;
     return glyph;
 }
 
+// Returns an `8x8` glyph with every row filled to `byte_value`.
 [[nodiscard]] State::CharGlyph MakeSolidGlyph(uint8_t byte_value) noexcept
 {
     State::CharGlyph glyph { };
@@ -67,10 +71,11 @@ using vchar64::test::SourcePath;
     return glyph;
 }
 
-void WriteGlyph(State::CharsetBuffer& charset, int phys_slot, const State::CharGlyph& glyph) noexcept
+// Writes `glyph` into `charset` at `physical_slot`.
+void WriteGlyph(State::CharsetBuffer& charset, int physical_slot, const State::CharGlyph& glyph) noexcept
 {
-    const size_t base = static_cast<size_t>(phys_slot) * 8U;
-    std::copy_n(glyph.data(), 8U, charset.data() + base);
+    const size_t byte_offset = static_cast<size_t>(physical_slot) * 8U;
+    std::copy_n(glyph.data(), 8U, charset.data() + byte_offset);
 }
 
 struct MapRenderSnapshot {
@@ -78,17 +83,18 @@ struct MapRenderSnapshot {
     std::vector<QImage> transparent;
 };
 
+// Renders opaque and transparent snapshots for every map plane in `state`.
 [[nodiscard]] MapRenderSnapshot SnapshotMaps(const State& state)
 {
-    MapRenderSnapshot snap;
-    const int count = state.getMapCount();
-    snap.opaque.reserve(static_cast<size_t>(count));
-    snap.transparent.reserve(static_cast<size_t>(count));
-    for (int map_index = 0; map_index < count; ++map_index) {
-        snap.opaque.push_back(DocumentImageRenderer::renderMap(state, map_index, false));
-        snap.transparent.push_back(DocumentImageRenderer::renderMap(state, map_index, true));
+    MapRenderSnapshot snapshot;
+    const int map_count = state.getMapCount();
+    snapshot.opaque.reserve(static_cast<size_t>(map_count));
+    snapshot.transparent.reserve(static_cast<size_t>(map_count));
+    for (int map_index = 0; map_index < map_count; ++map_index) {
+        snapshot.opaque.push_back(DocumentImageRenderer::renderMap(state, map_index, false));
+        snapshot.transparent.push_back(DocumentImageRenderer::renderMap(state, map_index, true));
     }
-    return snap;
+    return snapshot;
 }
 
 // Verifies opaque and transparent `DocumentImageRenderer::renderMap` outputs match
@@ -144,51 +150,51 @@ void TestAssetOptimizer::cleanupTestCase()
 
 void TestAssetOptimizer::testPixelEquivalenceMatrixMultiMap_data()
 {
-    QTest::addColumn<int>("charMode");
-    QTest::addColumn<int>("fgMode");
+    QTest::addColumn<int>("char_mode");
+    QTest::addColumn<int>("foreground_mode");
 
-    const std::array<std::pair<const char*, int>, 3> char_modes = { {
+    static constexpr std::array<std::pair<const char*, int>, 3> kCharModes = { {
         { "HiRes", static_cast<int>(State::CHARACTER_MODE_HIRES) },
         { "Multicolor", static_cast<int>(State::CHARACTER_MODE_MULTICOLOR) },
         { "ExtendedColor", static_cast<int>(State::CHARACTER_MODE_EXTENDED_COLOR) },
     } };
 
-    const std::array<std::pair<const char*, int>, 3> fg_modes = { {
+    static constexpr std::array<std::pair<const char*, int>, 3> kForegroundModes = { {
         { "Global", static_cast<int>(State::FOREGROUND_COLOR_GLOBAL) },
         { "PerTile", static_cast<int>(State::FOREGROUND_COLOR_PER_TILE) },
         { "PerChar", static_cast<int>(State::FOREGROUND_COLOR_PER_CHAR) },
     } };
 
-    for (const auto& cm : char_modes) {
-        for (const auto& fm : fg_modes) {
-            const QByteArray name = QByteArray(cm.first) + "_" + QByteArray(fm.first);
-            QTest::newRow(name.constData()) << cm.second << fm.second;
+    for (const auto& [char_mode_name, char_mode_value] : kCharModes) {
+        for (const auto& [foreground_mode_name, foreground_mode_value] : kForegroundModes) {
+            const QByteArray name = QByteArray(char_mode_name) + "_" + QByteArray(foreground_mode_name);
+            QTest::newRow(name.constData()) << char_mode_value << foreground_mode_value;
         }
     }
 }
 
 void TestAssetOptimizer::testPixelEquivalenceMatrixMultiMap()
 {
-    QFETCH(int, charMode);
-    QFETCH(int, fgMode);
+    QFETCH(int, char_mode);
+    QFETCH(int, foreground_mode);
 
     State state;
-    state.setCharacterModeDirect(static_cast<State::CharacterMode>(charMode));
-    state.setForegroundColorModeDirect(static_cast<State::ForegroundColorMode>(fgMode));
+    state.setCharacterModeDirect(static_cast<State::CharacterMode>(char_mode));
+    state.setForegroundColorModeDirect(static_cast<State::ForegroundColorMode>(foreground_mode));
     state.setPenColorDirect(State::PEN_BACKGROUND, 0U);
     state.setPenColorDirect(State::PEN_MULTICOLOR1, 5U);
     state.setPenColorDirect(State::PEN_MULTICOLOR2, 7U);
     state.setPenColorDirect(State::PEN_FOREGROUND, 10U);
     state.setPenColorDirect(State::PEN_BACKGROUND3, 6U);
 
-    State::TileProperties props;
-    props.size = QSize(2, 2);
-    props.interleaved = 1;
-    props.layoutMode = State::TILE_LAYOUT_ARBITRARY;
-    props.tileCount = 8;
+    State::TileProperties tile_properties;
+    tile_properties.size = QSize(2, 2);
+    tile_properties.interleaved = 1;
+    tile_properties.layoutMode = State::TILE_LAYOUT_ARBITRARY;
+    tile_properties.tileCount = 8;
 
     State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
-    const bool is_ecm = (charMode == static_cast<int>(State::CHARACTER_MODE_EXTENDED_COLOR));
+    const bool is_extended_color = (char_mode == static_cast<int>(State::CHARACTER_MODE_EXTENDED_COLOR));
 
     // Glyphs 1..6: 3 duplicate pairs + unique glyphs + unused WIP glyphs 10..15.
     WriteGlyph(charset, 1, MakeGlyph(10U));
@@ -207,21 +213,21 @@ void TestAssetOptimizer::testPixelEquivalenceMatrixMultiMap()
     // - Tile 2: duplicate of Tile 1 via duplicate glyphs [3,5,4,6] (or ECM bank bits)
     // - Tile 3: unique [4,6,1,2]
     // - Tiles 4..7: unused in maps
-    const uint8_t bank1 = is_ecm ? uint8_t { 0x40U } : uint8_t { 0U };
-    const uint8_t bank2 = is_ecm ? uint8_t { 0x80U } : uint8_t { 0U };
-    std::vector<uint16_t> table = {
+    const uint8_t bank1_mask = is_extended_color ? uint8_t { 0x40U } : uint8_t { 0U };
+    const uint8_t bank2_mask = is_extended_color ? uint8_t { 0x80U } : uint8_t { 0U };
+    std::vector<uint16_t> tile_table = {
         0U,
         0U,
         0U,
         0U,
         1U,
-        static_cast<uint8_t>(2U | bank1),
+        static_cast<uint8_t>(2U | bank1_mask),
         4U,
-        static_cast<uint8_t>(6U | bank2),
+        static_cast<uint8_t>(6U | bank2_mask),
         3U,
-        static_cast<uint8_t>(5U | bank1),
+        static_cast<uint8_t>(5U | bank1_mask),
         4U,
-        static_cast<uint8_t>(6U | bank2),
+        static_cast<uint8_t>(6U | bank2_mask),
         4U,
         6U,
         1U,
@@ -268,27 +274,27 @@ void TestAssetOptimizer::testPixelEquivalenceMatrixMultiMap()
         map_size,
         maps,
         color_maps,
-        props,
-        table));
+        tile_properties,
+        tile_table));
     state.clearUndoStack();
 
     const MapRenderSnapshot before_images = SnapshotMaps(state);
     const State::CharsetBuffer before_charset = state.charset();
     const State::TileColorsBuffer before_tile_colors = state.tileColors();
-    const State::TileProperties before_props = state.tileProperties();
-    const std::vector<uint16_t> before_table = state.tileTable();
+    const State::TileProperties before_tile_properties = state.tileProperties();
+    const std::vector<uint16_t> before_tile_table = state.tileTable();
     const std::vector<State::MapBuffer> before_maps = state.maps();
     const std::vector<State::ColorMapBuffer> before_color_maps = state.colorMaps();
 
-    vchar64::AssetOptimizationOptions opts;
-    opts.removeUnusedTiles = true;
-    opts.removeDuplicateTiles = true;
-    opts.removeUnusedChars = true;
-    opts.removeDuplicateChars = true;
-    opts.keepIndexZero = true;
+    vchar64::AssetOptimizationOptions options;
+    options.removeUnusedTiles = true;
+    options.removeDuplicateTiles = true;
+    options.removeUnusedChars = true;
+    options.removeDuplicateChars = true;
+    options.keepIndexZero = true;
 
-    const vchar64::AssetOptimizationPlan plan = vchar64::planAssetOptimization(state, opts);
-    const vchar64::AssetOptimizationStats stats = state.optimizeAssets(opts);
+    const vchar64::AssetOptimizationPlan plan = vchar64::planAssetOptimization(state, options);
+    const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
 
     QCOMPARE(stats.changed, plan.stats.changed);
     QCOMPARE(stats.tilesBefore, 8);
@@ -304,15 +310,15 @@ void TestAssetOptimizer::testPixelEquivalenceMatrixMultiMap()
 
     const State::CharsetBuffer after_charset = state.charset();
     const State::TileColorsBuffer after_tile_colors = state.tileColors();
-    const State::TileProperties after_props = state.tileProperties();
-    const std::vector<uint16_t> after_table = state.tileTable();
+    const State::TileProperties after_tile_properties = state.tileProperties();
+    const std::vector<uint16_t> after_tile_table = state.tileTable();
     const std::vector<State::MapBuffer> after_maps = state.maps();
 
     state.undo();
     QCOMPARE(state.charset(), before_charset);
     QCOMPARE(state.tileColors(), before_tile_colors);
-    QCOMPARE(state.tileProperties(), before_props);
-    QCOMPARE(state.tileTable(), before_table);
+    QCOMPARE(state.tileProperties(), before_tile_properties);
+    QCOMPARE(state.tileTable(), before_tile_table);
     QCOMPARE(state.maps(), before_maps);
     QCOMPARE(state.colorMaps(), before_color_maps);
     AssertMapPixelsEqual(state, before_images);
@@ -320,8 +326,8 @@ void TestAssetOptimizer::testPixelEquivalenceMatrixMultiMap()
     state.redo();
     QCOMPARE(state.charset(), after_charset);
     QCOMPARE(state.tileColors(), after_tile_colors);
-    QCOMPARE(state.tileProperties(), after_props);
-    QCOMPARE(state.tileTable(), after_table);
+    QCOMPARE(state.tileProperties(), after_tile_properties);
+    QCOMPARE(state.tileTable(), after_tile_table);
     QCOMPARE(state.maps(), after_maps);
     QCOMPARE(state.colorMaps(), before_color_maps);
     AssertMapPixelsEqual(state, before_images);
@@ -335,11 +341,11 @@ void TestAssetOptimizer::testMulticolorBit3SplitAndDormantTileColors()
         state.setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
         state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
 
-        State::TileProperties props;
-        props.size = QSize(1, 1);
-        props.interleaved = 1;
-        props.layoutMode = State::TILE_LAYOUT_ARBITRARY;
-        props.tileCount = 4;
+        State::TileProperties tile_properties;
+        tile_properties.size = QSize(1, 1);
+        tile_properties.interleaved = 1;
+        tile_properties.layoutMode = State::TILE_LAYOUT_ARBITRARY;
+        tile_properties.tileCount = 4;
 
         State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
         const State::CharGlyph glyph_a = MakeGlyph(15U);
@@ -353,7 +359,7 @@ void TestAssetOptimizer::testMulticolorBit3SplitAndDormantTileColors()
         tile_colors[2] = 0x0AU; // Red 2bpp MC
         tile_colors[3] = 0x0AU; // Duplicate of Tile 2
 
-        const std::vector<uint16_t> table = { 0U, 1U, 2U, 3U };
+        const std::vector<uint16_t> tile_table = { 0U, 1U, 2U, 3U };
         const std::vector<State::MapBuffer> maps = { { 0U, 1U, 2U, 3U } };
 
         QVERIFY(state.assignImportedBuffers(
@@ -362,14 +368,14 @@ void TestAssetOptimizer::testMulticolorBit3SplitAndDormantTileColors()
             QSize(4, 1),
             maps,
             { },
-            props,
-            table));
+            tile_properties,
+            tile_table));
 
         const MapRenderSnapshot before_images = SnapshotMaps(state);
 
-        vchar64::AssetOptimizationOptions opts;
-        opts.removeDuplicateTiles = true;
-        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(opts);
+        vchar64::AssetOptimizationOptions options;
+        options.removeDuplicateTiles = true;
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
 
         QVERIFY(stats.changed);
         QCOMPARE(stats.duplicateTilesRemoved, 1);
@@ -380,20 +386,20 @@ void TestAssetOptimizer::testMulticolorBit3SplitAndDormantTileColors()
     }
 
     // Sub-case B: PER_CHAR and GLOBAL ignore dormant _tileColors differences.
-    const std::array<State::ForegroundColorMode, 2> dormant_modes = {
+    static constexpr std::array<State::ForegroundColorMode, 2> kDormantModes = {
         State::FOREGROUND_COLOR_PER_CHAR,
         State::FOREGROUND_COLOR_GLOBAL,
     };
-    for (const State::ForegroundColorMode fg_mode : dormant_modes) {
+    for (const State::ForegroundColorMode foreground_mode : kDormantModes) {
         State state;
         state.setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
-        state.setForegroundColorModeDirect(fg_mode);
+        state.setForegroundColorModeDirect(foreground_mode);
 
-        State::TileProperties props;
-        props.size = QSize(1, 1);
-        props.interleaved = 1;
-        props.layoutMode = State::TILE_LAYOUT_ARBITRARY;
-        props.tileCount = 3;
+        State::TileProperties tile_properties;
+        tile_properties.size = QSize(1, 1);
+        tile_properties.interleaved = 1;
+        tile_properties.layoutMode = State::TILE_LAYOUT_ARBITRARY;
+        tile_properties.tileCount = 3;
 
         State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
         const State::CharGlyph glyph_a = MakeGlyph(25U);
@@ -404,7 +410,7 @@ void TestAssetOptimizer::testMulticolorBit3SplitAndDormantTileColors()
         tile_colors[1] = 0x02U;
         tile_colors[2] = 0x0AU;
 
-        const std::vector<uint16_t> table = { 0U, 1U, 2U };
+        const std::vector<uint16_t> tile_table = { 0U, 1U, 2U };
         const std::vector<State::MapBuffer> maps = { { 0U, 1U, 2U } };
         const std::vector<State::ColorMapBuffer> color_maps = { { 1U, 2U, 10U } };
 
@@ -414,14 +420,14 @@ void TestAssetOptimizer::testMulticolorBit3SplitAndDormantTileColors()
             QSize(3, 1),
             maps,
             color_maps,
-            props,
-            table));
+            tile_properties,
+            tile_table));
 
         const MapRenderSnapshot before_images = SnapshotMaps(state);
 
-        vchar64::AssetOptimizationOptions opts;
-        opts.removeDuplicateTiles = true;
-        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(opts);
+        vchar64::AssetOptimizationOptions options;
+        options.removeDuplicateTiles = true;
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
 
         QVERIFY(stats.changed);
         QCOMPARE(stats.duplicateTilesRemoved, 1);
@@ -440,10 +446,10 @@ void TestAssetOptimizer::testExtendedColorModeBanksAndFormulaAutoConvert()
         state.setCharacterModeDirect(State::CHARACTER_MODE_EXTENDED_COLOR);
         state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
 
-        State::TileProperties props;
-        props.size = QSize(1, 1);
-        props.interleaved = 1;
-        props.layoutMode = State::TILE_LAYOUT_FORMULA;
+        State::TileProperties tile_properties;
+        tile_properties.size = QSize(1, 1);
+        tile_properties.interleaved = 1;
+        tile_properties.layoutMode = State::TILE_LAYOUT_FORMULA;
 
         State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
         const State::CharGlyph glyph_two = MakeGlyph(11U);
@@ -465,18 +471,18 @@ void TestAssetOptimizer::testExtendedColorModeBanksAndFormulaAutoConvert()
         tile_colors[0xC7] = 7U;
 
         const std::vector<State::MapBuffer> maps = { { 0x02U, 0x42U, 0x85U, 0xC7U } };
-        QVERIFY(state.assignImportedBuffers(charset, tile_colors, QSize(4, 1), maps, { }, props, { }));
+        QVERIFY(state.assignImportedBuffers(charset, tile_colors, QSize(4, 1), maps, { }, tile_properties, { }));
 
         const MapRenderSnapshot before_images = SnapshotMaps(state);
 
-        vchar64::AssetOptimizationOptions opts;
-        opts.removeUnusedTiles = true;
-        opts.removeDuplicateTiles = true;
-        opts.removeUnusedChars = true;
-        opts.removeDuplicateChars = true;
-        opts.keepIndexZero = true;
+        vchar64::AssetOptimizationOptions options;
+        options.removeUnusedTiles = true;
+        options.removeDuplicateTiles = true;
+        options.removeUnusedChars = true;
+        options.removeDuplicateChars = true;
+        options.keepIndexZero = true;
 
-        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(opts);
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
         QVERIFY(stats.changed);
         QVERIFY(stats.convertedToArbitrary);
         QVERIFY(state.isArbitraryTileLayout());
@@ -486,21 +492,21 @@ void TestAssetOptimizer::testExtendedColorModeBanksAndFormulaAutoConvert()
 
         // Verify bank bits preserved on every mapped tile's character entry.
         const std::vector<uint16_t>& new_map = state.mapAt(0);
-        const int c0 = state.getTileCharIndex(static_cast<int>(new_map[0]), 0, 0);
-        const int c1 = state.getTileCharIndex(static_cast<int>(new_map[1]), 0, 0);
-        const int c2 = state.getTileCharIndex(static_cast<int>(new_map[2]), 0, 0);
-        const int c3 = state.getTileCharIndex(static_cast<int>(new_map[3]), 0, 0);
-        QCOMPARE(c0 & 0xC0, 0x00);
-        QCOMPARE(c1 & 0xC0, 0x40);
-        QCOMPARE(c2 & 0xC0, 0x80);
-        QCOMPARE(c3 & 0xC0, 0xC0);
-        QCOMPARE(c0 & 0x3F, c1 & 0x3F);
-        QCOMPARE(c0 & 0x3F, c2 & 0x3F);
-        QVERIFY((c3 & 0x3F) < State::ECM_CHAR_COUNT);
+        const int char0 = state.getTileCharIndex(static_cast<int>(new_map[0]), 0, 0);
+        const int char1 = state.getTileCharIndex(static_cast<int>(new_map[1]), 0, 0);
+        const int char2 = state.getTileCharIndex(static_cast<int>(new_map[2]), 0, 0);
+        const int char3 = state.getTileCharIndex(static_cast<int>(new_map[3]), 0, 0);
+        QCOMPARE(char0 & 0xC0, 0x00);
+        QCOMPARE(char1 & 0xC0, 0x40);
+        QCOMPARE(char2 & 0xC0, 0x80);
+        QCOMPARE(char3 & 0xC0, 0xC0);
+        QCOMPARE(char0 & 0x3F, char1 & 0x3F);
+        QCOMPARE(char0 & 0x3F, char2 & 0x3F);
+        QVERIFY((char3 & 0x3F) < State::ECM_CHAR_COUNT);
 
         // Verify split-screen bytes 512..2047 untouched.
-        for (size_t byte_idx = State::ECM_CHAR_BUFFER_SIZE; byte_idx < State::CHAR_BUFFER_SIZE; ++byte_idx) {
-            QCOMPARE(state.charset()[byte_idx], original_charset[byte_idx]);
+        for (size_t byte_index = State::ECM_CHAR_BUFFER_SIZE; byte_index < State::CHAR_BUFFER_SIZE; ++byte_index) {
+            QCOMPARE(state.charset()[byte_index], original_charset[byte_index]);
         }
 
         AssertMapPixelsEqual(state, before_images);
@@ -520,27 +526,27 @@ void TestAssetOptimizer::testExtendedColorModeBanksAndFormulaAutoConvert()
         state.setCharacterModeDirect(State::CHARACTER_MODE_EXTENDED_COLOR);
         state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
 
-        State::TileProperties props;
-        props.size = QSize(2, 2);
-        props.interleaved = 1;
-        props.layoutMode = State::TILE_LAYOUT_FORMULA;
+        State::TileProperties tile_properties;
+        tile_properties.size = QSize(2, 2);
+        tile_properties.interleaved = 1;
+        tile_properties.layoutMode = State::TILE_LAYOUT_FORMULA;
 
         State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
-        for (int phys = 1; phys < 16; ++phys) {
-            WriteGlyph(charset, phys, MakeGlyph(static_cast<uint8_t>(phys * 3)));
+        for (int physical_slot = 1; physical_slot < 16; ++physical_slot) {
+            WriteGlyph(charset, physical_slot, MakeGlyph(static_cast<uint8_t>(physical_slot * 3)));
         }
         State::TileColorsBuffer tile_colors = State::makeDefaultTileColorsBuffer();
         tile_colors[1] = 10U;
         tile_colors[2] = 2U;
 
         const std::vector<State::MapBuffer> maps = { { 1U, 2U, 2U, 2U } };
-        QVERIFY(state.assignImportedBuffers(charset, tile_colors, QSize(4, 1), maps, { }, props, { }));
+        QVERIFY(state.assignImportedBuffers(charset, tile_colors, QSize(4, 1), maps, { }, tile_properties, { }));
 
         const MapRenderSnapshot before_images = SnapshotMaps(state);
 
-        vchar64::AssetOptimizationOptions sort_opts;
-        sort_opts.tileSortMode = vchar64::TileSortMode::kMapUsageDescending;
-        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(sort_opts);
+        vchar64::AssetOptimizationOptions sort_options;
+        sort_options.tileSortMode = vchar64::TileSortMode::kMapUsageDescending;
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(sort_options);
 
         QVERIFY(stats.changed);
         QVERIFY(stats.tilesReordered);
@@ -558,10 +564,10 @@ void TestAssetOptimizer::testFormulaicInterleavedVsDisjointConversions()
         State state;
         state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
 
-        State::TileProperties props;
-        props.size = QSize(2, 2);
-        props.interleaved = 2;
-        props.layoutMode = State::TILE_LAYOUT_FORMULA;
+        State::TileProperties tile_properties;
+        tile_properties.size = QSize(2, 2);
+        tile_properties.interleaved = 2;
+        tile_properties.layoutMode = State::TILE_LAYOUT_FORMULA;
 
         State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
         for (int slot = 0; slot < 20; ++slot) {
@@ -577,16 +583,16 @@ void TestAssetOptimizer::testFormulaicInterleavedVsDisjointConversions()
             QSize(4, 1),
             { { 0U, 1U, 2U, 1U } },
             { },
-            props,
+            tile_properties,
             { }));
         QCOMPARE(state.getTileCharIndex(0, 1, 0), 2);
         QCOMPARE(state.getTileCharIndex(1, 0, 0), 1);
 
         const MapRenderSnapshot before_images = SnapshotMaps(state);
 
-        vchar64::AssetOptimizationOptions sort_only;
-        sort_only.tileSortMode = vchar64::TileSortMode::kColorIndex;
-        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(sort_only);
+        vchar64::AssetOptimizationOptions sort_options;
+        sort_options.tileSortMode = vchar64::TileSortMode::kColorIndex;
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(sort_options);
 
         QVERIFY(stats.changed);
         QVERIFY(stats.convertedToArbitrary);
@@ -601,15 +607,15 @@ void TestAssetOptimizer::testFormulaicInterleavedVsDisjointConversions()
 
     // Sub-case B: Disjoint 2x2 Formulaic (interleaved = 1 and interleaved = 64) stays Formulaic
     // under pure TileSortMode::kColorIndex.
-    const std::array<int, 2> disjoint_interleaves = { 1, 64 };
-    for (const int interleave : disjoint_interleaves) {
+    static constexpr std::array<int, 2> kDisjointInterleaves = { 1, 64 };
+    for (const int interleave : kDisjointInterleaves) {
         State state;
         state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
 
-        State::TileProperties props;
-        props.size = QSize(2, 2);
-        props.interleaved = interleave;
-        props.layoutMode = State::TILE_LAYOUT_FORMULA;
+        State::TileProperties tile_properties;
+        tile_properties.size = QSize(2, 2);
+        tile_properties.interleaved = interleave;
+        tile_properties.layoutMode = State::TILE_LAYOUT_FORMULA;
 
         State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
         for (int slot = 0; slot < 256; ++slot) {
@@ -628,14 +634,14 @@ void TestAssetOptimizer::testFormulaicInterleavedVsDisjointConversions()
             QSize(4, 1),
             { { 0U, 1U, 2U, 3U } },
             { },
-            props,
+            tile_properties,
             { }));
 
         const MapRenderSnapshot before_images = SnapshotMaps(state);
 
-        vchar64::AssetOptimizationOptions sort_only;
-        sort_only.tileSortMode = vchar64::TileSortMode::kColorIndex;
-        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(sort_only);
+        vchar64::AssetOptimizationOptions sort_options;
+        sort_options.tileSortMode = vchar64::TileSortMode::kColorIndex;
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(sort_options);
 
         QVERIFY(stats.changed);
         QVERIFY(!stats.convertedToArbitrary);
@@ -659,10 +665,10 @@ void TestAssetOptimizer::testFormulaicInterleavedVsDisjointConversions()
     // - removeDuplicateChars alone converts 2x2 Formula -> Arbitrary.
     {
         State state;
-        State::TileProperties props;
-        props.size = QSize(2, 2);
-        props.interleaved = 1;
-        props.layoutMode = State::TILE_LAYOUT_FORMULA;
+        State::TileProperties tile_properties;
+        tile_properties.size = QSize(2, 2);
+        tile_properties.interleaved = 1;
+        tile_properties.layoutMode = State::TILE_LAYOUT_FORMULA;
 
         State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
         WriteGlyph(charset, 4, MakeGlyph(5U));
@@ -674,14 +680,14 @@ void TestAssetOptimizer::testFormulaicInterleavedVsDisjointConversions()
             QSize(3, 1),
             { { 0U, 1U, 2U } },
             { },
-            props,
+            tile_properties,
             { }));
 
         const MapRenderSnapshot before_images = SnapshotMaps(state);
 
-        vchar64::AssetOptimizationOptions prune_only;
-        prune_only.removeUnusedTiles = true;
-        const vchar64::AssetOptimizationStats prune_stats = state.optimizeAssets(prune_only);
+        vchar64::AssetOptimizationOptions prune_options;
+        prune_options.removeUnusedTiles = true;
+        const vchar64::AssetOptimizationStats prune_stats = state.optimizeAssets(prune_options);
         QVERIFY(prune_stats.convertedToArbitrary);
         QCOMPARE(prune_stats.tilesAfter, 3);
         QCOMPARE(state.maxTiles(), 3);
@@ -690,10 +696,10 @@ void TestAssetOptimizer::testFormulaicInterleavedVsDisjointConversions()
         state.undo();
         QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_FORMULA);
 
-        vchar64::AssetOptimizationOptions dedup_chars_only;
-        dedup_chars_only.removeDuplicateChars = true;
-        const vchar64::AssetOptimizationStats dedup_stats = state.optimizeAssets(dedup_chars_only);
-        QVERIFY(dedup_stats.convertedToArbitrary);
+        vchar64::AssetOptimizationOptions dedup_char_options;
+        dedup_char_options.removeDuplicateChars = true;
+        const vchar64::AssetOptimizationStats dedup_char_stats = state.optimizeAssets(dedup_char_options);
+        QVERIFY(dedup_char_stats.convertedToArbitrary);
         QVERIFY(state.isArbitraryTileLayout());
         AssertMapPixelsEqual(state, before_images);
     }
@@ -705,10 +711,10 @@ void TestAssetOptimizer::testFormulaicInterleavedVsDisjointConversions()
         State state;
         state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
 
-        State::TileProperties props;
-        props.size = QSize(2, 2);
-        props.interleaved = 65;
-        props.layoutMode = State::TILE_LAYOUT_FORMULA;
+        State::TileProperties tile_properties;
+        tile_properties.size = QSize(2, 2);
+        tile_properties.interleaved = 65;
+        tile_properties.layoutMode = State::TILE_LAYOUT_FORMULA;
 
         State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
         for (int tile_index = 0; tile_index < 64; ++tile_index) {
@@ -742,16 +748,16 @@ void TestAssetOptimizer::testFormulaicInterleavedVsDisjointConversions()
             QSize(4, 1),
             { map },
             { },
-            props,
+            tile_properties,
             { }));
         QCOMPARE(state.getTileCharIndex(60, 1, 1), 255);
         QCOMPARE(state.getTileCharIndex(61, 1, 1), -1);
 
         const MapRenderSnapshot before_images = SnapshotMaps(state);
 
-        vchar64::AssetOptimizationOptions sort_only;
-        sort_only.tileSortMode = vchar64::TileSortMode::kColorIndex;
-        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(sort_only);
+        vchar64::AssetOptimizationOptions sort_options;
+        sort_options.tileSortMode = vchar64::TileSortMode::kColorIndex;
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(sort_options);
 
         QVERIFY(stats.changed);
         QVERIFY(stats.convertedToArbitrary);
@@ -777,10 +783,10 @@ void TestAssetOptimizer::testFormula1x1NonEcmRemoveUnusedChars()
         state.setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
         state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
 
-        State::TileProperties props;
-        props.size = QSize(1, 1);
-        props.interleaved = 1;
-        props.layoutMode = State::TILE_LAYOUT_FORMULA;
+        State::TileProperties tile_properties;
+        tile_properties.size = QSize(1, 1);
+        tile_properties.interleaved = 1;
+        tile_properties.layoutMode = State::TILE_LAYOUT_FORMULA;
 
         State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
         const State::CharGlyph glyph_used_two = MakeGlyph(20U);
@@ -808,7 +814,7 @@ void TestAssetOptimizer::testFormula1x1NonEcmRemoveUnusedChars()
             QSize(4, 1),
             maps,
             { },
-            props,
+            tile_properties,
             { }));
         state.clearUndoStack();
 
@@ -817,11 +823,11 @@ void TestAssetOptimizer::testFormula1x1NonEcmRemoveUnusedChars()
         const State::TileColorsBuffer before_colors = state.tileColors();
         const std::vector<State::MapBuffer> before_maps = state.maps();
 
-        vchar64::AssetOptimizationOptions opts;
-        opts.removeUnusedChars = true;
-        opts.keepIndexZero = keep_zero;
+        vchar64::AssetOptimizationOptions options;
+        options.removeUnusedChars = true;
+        options.keepIndexZero = keep_zero;
 
-        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(opts);
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
         QVERIFY(stats.changed);
         QVERIFY(!stats.convertedToArbitrary);
         QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_FORMULA);
@@ -878,10 +884,10 @@ void TestAssetOptimizer::testFormula1x1PerTileCharDedupColorConflict()
         state.setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
         state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
 
-        State::TileProperties props;
-        props.size = QSize(1, 1);
-        props.interleaved = 1;
-        props.layoutMode = State::TILE_LAYOUT_FORMULA;
+        State::TileProperties tile_properties;
+        tile_properties.size = QSize(1, 1);
+        tile_properties.interleaved = 1;
+        tile_properties.layoutMode = State::TILE_LAYOUT_FORMULA;
 
         State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
         const State::CharGlyph shared_glyph = MakeGlyph(42U);
@@ -898,14 +904,14 @@ void TestAssetOptimizer::testFormula1x1PerTileCharDedupColorConflict()
             QSize(3, 1),
             { { 0U, 1U, 2U } },
             { },
-            props,
+            tile_properties,
             { }));
 
         const MapRenderSnapshot before_images = SnapshotMaps(state);
 
-        vchar64::AssetOptimizationOptions opts;
-        opts.removeDuplicateChars = true;
-        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(opts);
+        vchar64::AssetOptimizationOptions options;
+        options.removeDuplicateChars = true;
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
 
         QVERIFY(stats.changed);
         QVERIFY(stats.convertedToArbitrary);
@@ -926,10 +932,10 @@ void TestAssetOptimizer::testFormula1x1PerTileCharDedupColorConflict()
         state.setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
         state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
 
-        State::TileProperties props;
-        props.size = QSize(1, 1);
-        props.interleaved = 1;
-        props.layoutMode = State::TILE_LAYOUT_FORMULA;
+        State::TileProperties tile_properties;
+        tile_properties.size = QSize(1, 1);
+        tile_properties.interleaved = 1;
+        tile_properties.layoutMode = State::TILE_LAYOUT_FORMULA;
 
         State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
         WriteGlyph(charset, 0, MakeGlyph(99U)); // Non-blank C64 '@' at slot 0.
@@ -948,14 +954,14 @@ void TestAssetOptimizer::testFormula1x1PerTileCharDedupColorConflict()
             QSize(3, 1),
             { { 0U, 1U, 2U } },
             { },
-            props,
+            tile_properties,
             { }));
 
         const MapRenderSnapshot before_images = SnapshotMaps(state);
 
-        vchar64::AssetOptimizationOptions opts;
-        opts.removeDuplicateChars = true;
-        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(opts);
+        vchar64::AssetOptimizationOptions options;
+        options.removeDuplicateChars = true;
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
 
         QVERIFY(stats.changed);
         QVERIFY(stats.convertedToArbitrary);
@@ -977,10 +983,10 @@ void TestAssetOptimizer::testFormula1x1PerTileCharDedupColorConflict()
         state.setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
         state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
 
-        State::TileProperties props;
-        props.size = QSize(1, 1);
-        props.interleaved = 1;
-        props.layoutMode = State::TILE_LAYOUT_FORMULA;
+        State::TileProperties tile_properties;
+        tile_properties.size = QSize(1, 1);
+        tile_properties.interleaved = 1;
+        tile_properties.layoutMode = State::TILE_LAYOUT_FORMULA;
 
         State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
         const State::CharGlyph shared_glyph = MakeGlyph(42U);
@@ -997,14 +1003,14 @@ void TestAssetOptimizer::testFormula1x1PerTileCharDedupColorConflict()
             QSize(3, 1),
             { { 0U, 1U, 2U } },
             { },
-            props,
+            tile_properties,
             { }));
 
         const MapRenderSnapshot before_images = SnapshotMaps(state);
 
-        vchar64::AssetOptimizationOptions opts;
-        opts.removeDuplicateChars = true;
-        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(opts);
+        vchar64::AssetOptimizationOptions options;
+        options.removeDuplicateChars = true;
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
 
         QVERIFY(stats.changed);
         QVERIFY(!stats.convertedToArbitrary);
@@ -1021,10 +1027,10 @@ void TestAssetOptimizer::testFormula1x1PerTileCharDedupColorConflict()
         state.setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
         state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
 
-        State::TileProperties props;
-        props.size = QSize(1, 1);
-        props.interleaved = 1;
-        props.layoutMode = State::TILE_LAYOUT_FORMULA;
+        State::TileProperties tile_properties;
+        tile_properties.size = QSize(1, 1);
+        tile_properties.interleaved = 1;
+        tile_properties.layoutMode = State::TILE_LAYOUT_FORMULA;
 
         State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
         const State::CharGlyph shared_glyph = MakeGlyph(42U);
@@ -1041,16 +1047,16 @@ void TestAssetOptimizer::testFormula1x1PerTileCharDedupColorConflict()
             QSize(2, 1),
             { { 1U, 2U } },
             { },
-            props,
+            tile_properties,
             { }));
         state.clearUndoStack();
 
         const MapRenderSnapshot before_images = SnapshotMaps(state);
 
-        vchar64::AssetOptimizationOptions opts;
-        opts.removeDuplicateChars = true;
-        opts.keepIndexZero = true;
-        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(opts);
+        vchar64::AssetOptimizationOptions options;
+        options.removeDuplicateChars = true;
+        options.keepIndexZero = true;
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
 
         QVERIFY(stats.changed);
         QVERIFY(stats.convertedToArbitrary);
@@ -1080,20 +1086,20 @@ void TestAssetOptimizer::testFormula1x1PerTileCharDedupColorConflict()
 void TestAssetOptimizer::testStatsReconciliationBlankPaddingAndKeepIndexZero()
 {
     // Sub-case A: Blank trailing slots 21..255 must not inflate activeCharsBefore or duplicateCharsRemoved.
-    const std::array<std::array<bool, 4>, 4> flag_subsets = { {
+    static constexpr std::array<std::array<bool, 4>, 4> kFlagSubsets = { {
         { false, false, true, false }, // removeUnusedChars only
         { false, false, false, true }, // removeDuplicateChars only
         { false, false, true, true }, // unused + duplicate chars
         { true, true, true, true }, // all 4 flags
     } };
 
-    for (const auto& flags : flag_subsets) {
+    for (const std::array<bool, 4>& flags : kFlagSubsets) {
         State state;
-        State::TileProperties props;
-        props.size = QSize(2, 2);
-        props.interleaved = 1;
-        props.layoutMode = State::TILE_LAYOUT_ARBITRARY;
-        props.tileCount = 4;
+        State::TileProperties tile_properties;
+        tile_properties.size = QSize(2, 2);
+        tile_properties.interleaved = 1;
+        tile_properties.layoutMode = State::TILE_LAYOUT_ARBITRARY;
+        tile_properties.tileCount = 4;
 
         State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
         const State::CharGlyph glyph_a = MakeGlyph(1U);
@@ -1107,7 +1113,7 @@ void TestAssetOptimizer::testStatsReconciliationBlankPaddingAndKeepIndexZero()
             WriteGlyph(charset, slot, MakeGlyph(static_cast<uint8_t>(slot)));
         }
 
-        const std::vector<uint16_t> table = {
+        const std::vector<uint16_t> tile_table = {
             0U,
             0U,
             0U,
@@ -1132,19 +1138,19 @@ void TestAssetOptimizer::testStatsReconciliationBlankPaddingAndKeepIndexZero()
             QSize(2, 1),
             { { 0U, 1U } },
             { },
-            props,
-            table));
+            tile_properties,
+            tile_table));
 
         const MapRenderSnapshot before_images = SnapshotMaps(state);
 
-        vchar64::AssetOptimizationOptions opts;
-        opts.removeUnusedTiles = flags[0];
-        opts.removeDuplicateTiles = flags[1];
-        opts.removeUnusedChars = flags[2];
-        opts.removeDuplicateChars = flags[3];
-        opts.keepIndexZero = true;
+        vchar64::AssetOptimizationOptions options;
+        options.removeUnusedTiles = flags[0];
+        options.removeDuplicateTiles = flags[1];
+        options.removeUnusedChars = flags[2];
+        options.removeDuplicateChars = flags[3];
+        options.keepIndexZero = true;
 
-        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(opts);
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
         QCOMPARE(stats.activeCharsBefore, 21); // slots 0..20 only
         QCOMPARE(
             stats.activeCharsBefore - stats.activeCharsAfter,
@@ -1155,11 +1161,11 @@ void TestAssetOptimizer::testStatsReconciliationBlankPaddingAndKeepIndexZero()
     // Sub-case B: keepIndexZero = true vs false when Tile 0 and non-zero Char 0 are unreferenced.
     for (const bool keep_zero : { true, false }) {
         State state;
-        State::TileProperties props;
-        props.size = QSize(1, 1);
-        props.interleaved = 1;
-        props.layoutMode = State::TILE_LAYOUT_ARBITRARY;
-        props.tileCount = 2;
+        State::TileProperties tile_properties;
+        tile_properties.size = QSize(1, 1);
+        tile_properties.interleaved = 1;
+        tile_properties.layoutMode = State::TILE_LAYOUT_ARBITRARY;
+        tile_properties.tileCount = 2;
 
         State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
         WriteGlyph(charset, 0, MakeSolidGlyph(0xAAU));
@@ -1171,17 +1177,17 @@ void TestAssetOptimizer::testStatsReconciliationBlankPaddingAndKeepIndexZero()
             QSize(2, 1),
             { { 1U, 1U } },
             { },
-            props,
+            tile_properties,
             { 0U, 1U }));
 
         const MapRenderSnapshot before_images = SnapshotMaps(state);
 
-        vchar64::AssetOptimizationOptions opts;
-        opts.removeUnusedTiles = true;
-        opts.removeUnusedChars = true;
-        opts.keepIndexZero = keep_zero;
+        vchar64::AssetOptimizationOptions options;
+        options.removeUnusedTiles = true;
+        options.removeUnusedChars = true;
+        options.keepIndexZero = keep_zero;
 
-        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(opts);
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
         QCOMPARE(
             stats.activeCharsBefore - stats.activeCharsAfter,
             stats.unusedCharsRemoved + stats.duplicateCharsRemoved);
@@ -1205,10 +1211,10 @@ void TestAssetOptimizer::testStatsReconciliationBlankPaddingAndKeepIndexZero()
 void TestAssetOptimizer::testGoldenArmalyteCtmV5Compression()
 {
     State state;
-    const auto import_res = StateImport::loadCTM(
+    const vchar64::Result<vchar64::ImportReport> import_result = StateImport::loadCTM(
         state,
         SourcePath(QStringLiteral("tests/Armalyte L1-unsuppported.ctm")));
-    QVERIFY2(import_res.isOk(), qPrintable(import_res.isOk() ? QString() : import_res.error().detail));
+    QVERIFY2(import_result.isOk(), qPrintable(import_result.isOk() ? QString() : import_result.error().detail));
     QCOMPARE(state.maxTiles(), 194);
     QCOMPARE(state.tileProperties().size, QSize(5, 5));
     QVERIFY(state.isArbitraryTileLayout());
@@ -1216,16 +1222,16 @@ void TestAssetOptimizer::testGoldenArmalyteCtmV5Compression()
 
     const MapRenderSnapshot raw_armalyte_images = SnapshotMaps(state);
 
-    vchar64::AssetOptimizationOptions opts;
-    opts.removeUnusedTiles = true;
-    opts.removeDuplicateTiles = true;
-    opts.removeUnusedChars = true;
-    opts.removeDuplicateChars = true;
-    opts.keepIndexZero = true;
+    vchar64::AssetOptimizationOptions options;
+    options.removeUnusedTiles = true;
+    options.removeDuplicateTiles = true;
+    options.removeUnusedChars = true;
+    options.removeDuplicateChars = true;
+    options.keepIndexZero = true;
 
     // Armalyte L1-unsuppported.ctm arrives from CharPad already deduplicated
     // (194/194 unique placed tiles, 180/180 unique used glyphs).
-    const vchar64::AssetOptimizationStats raw_stats = state.optimizeAssets(opts);
+    const vchar64::AssetOptimizationStats raw_stats = state.optimizeAssets(options);
     QVERIFY(!raw_stats.changed);
     QCOMPARE(raw_stats.tilesBefore, 194);
     QCOMPARE(raw_stats.tilesAfter, 194);
@@ -1245,12 +1251,12 @@ void TestAssetOptimizer::testGoldenArmalyteCtmV5Compression()
     const MapRenderSnapshot before_images = SnapshotMaps(state);
     const State::CharsetBuffer before_charset = state.charset();
     const State::TileColorsBuffer before_tile_colors = state.tileColors();
-    const State::TileProperties before_props = state.tileProperties();
-    const std::vector<uint16_t> before_table = state.tileTable();
+    const State::TileProperties before_tile_properties = state.tileProperties();
+    const std::vector<uint16_t> before_tile_table = state.tileTable();
     const std::vector<State::MapBuffer> before_maps = state.maps();
 
-    const vchar64::AssetOptimizationPlan plan = vchar64::planAssetOptimization(state, opts);
-    const vchar64::AssetOptimizationStats stats = state.optimizeAssets(opts);
+    const vchar64::AssetOptimizationPlan plan = vchar64::planAssetOptimization(state, options);
+    const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
 
     QVERIFY(stats.changed);
     QVERIFY(stats.tilesBefore > 194);
@@ -1267,41 +1273,41 @@ void TestAssetOptimizer::testGoldenArmalyteCtmV5Compression()
 
     const State::CharsetBuffer after_charset = state.charset();
     const State::TileColorsBuffer after_tile_colors = state.tileColors();
-    const State::TileProperties after_props = state.tileProperties();
-    const std::vector<uint16_t> after_table = state.tileTable();
+    const State::TileProperties after_tile_properties = state.tileProperties();
+    const std::vector<uint16_t> after_tile_table = state.tileTable();
     const std::vector<State::MapBuffer> after_maps = state.maps();
 
     state.undo();
     QCOMPARE(state.charset(), before_charset);
     QCOMPARE(state.tileColors(), before_tile_colors);
-    QCOMPARE(state.tileProperties(), before_props);
-    QCOMPARE(state.tileTable(), before_table);
+    QCOMPARE(state.tileProperties(), before_tile_properties);
+    QCOMPARE(state.tileTable(), before_tile_table);
     QCOMPARE(state.maps(), before_maps);
     AssertMapPixelsEqual(state, before_images);
 
     state.redo();
     QCOMPARE(state.charset(), after_charset);
     QCOMPARE(state.tileColors(), after_tile_colors);
-    QCOMPARE(state.tileProperties(), after_props);
-    QCOMPARE(state.tileTable(), after_table);
+    QCOMPARE(state.tileProperties(), after_tile_properties);
+    QCOMPARE(state.tileTable(), after_tile_table);
     QCOMPARE(state.maps(), after_maps);
     AssertMapPixelsEqual(state, before_images);
 
     const int stack_count = state.undoStack()->count();
-    const vchar64::AssetOptimizationStats second_stats = state.optimizeAssets(opts);
+    const vchar64::AssetOptimizationStats second_stats = state.optimizeAssets(options);
     QVERIFY(!second_stats.changed);
     QCOMPARE(state.undoStack()->count(), stack_count);
 
     // Also verify kMapUsageDescending reordering on the 194-tile Armalyte level.
-    vchar64::AssetOptimizationOptions sort_opts;
-    sort_opts.tileSortMode = vchar64::TileSortMode::kMapUsageDescending;
-    sort_opts.keepIndexZero = true;
-    const vchar64::AssetOptimizationStats sort_stats = state.optimizeAssets(sort_opts);
+    vchar64::AssetOptimizationOptions sort_options;
+    sort_options.tileSortMode = vchar64::TileSortMode::kMapUsageDescending;
+    sort_options.keepIndexZero = true;
+    const vchar64::AssetOptimizationStats sort_stats = state.optimizeAssets(sort_options);
     QVERIFY(sort_stats.changed);
     QVERIFY(sort_stats.tilesReordered);
     AssertMapPixelsEqual(state, raw_armalyte_images);
     state.undo();
-    QCOMPARE(state.tileTable(), after_table);
+    QCOMPARE(state.tileTable(), after_tile_table);
     AssertMapPixelsEqual(state, raw_armalyte_images);
 }
 
@@ -1313,11 +1319,11 @@ void TestAssetOptimizer::testTileSortModesLuminancePaletteAndInvariants()
     state.setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
     state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
 
-    State::TileProperties props;
-    props.size = QSize(1, 1);
-    props.interleaved = 1;
-    props.layoutMode = State::TILE_LAYOUT_ARBITRARY;
-    props.tileCount = 6;
+    State::TileProperties tile_properties;
+    tile_properties.size = QSize(1, 1);
+    tile_properties.interleaved = 1;
+    tile_properties.layoutMode = State::TILE_LAYOUT_ARBITRARY;
+    tile_properties.tileCount = 6;
 
     State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
     for (int slot = 0; slot < 6; ++slot) {
@@ -1348,7 +1354,7 @@ void TestAssetOptimizer::testTileSortModesLuminancePaletteAndInvariants()
         QSize(8, 1),
         maps,
         color_maps,
-        props,
+        tile_properties,
         { 0U, 1U, 2U, 3U, 4U, 5U }));
     state.clearUndoStack();
 
@@ -1356,11 +1362,11 @@ void TestAssetOptimizer::testTileSortModesLuminancePaletteAndInvariants()
 
     // 1. kColorIndex sort.
     {
-        vchar64::AssetOptimizationOptions opts;
-        opts.tileSortMode = vchar64::TileSortMode::kColorIndex;
-        opts.keepIndexZero = true;
+        vchar64::AssetOptimizationOptions options;
+        options.tileSortMode = vchar64::TileSortMode::kColorIndex;
+        options.keepIndexZero = true;
 
-        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(opts);
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
         QVERIFY(stats.changed);
         QVERIFY(stats.tilesReordered);
         // Order: 0(pinned), 4(0), 2(1), 5(1), 3(8), 1(9)
@@ -1380,11 +1386,11 @@ void TestAssetOptimizer::testTileSortModesLuminancePaletteAndInvariants()
     // 2. kPaletteLuminance + Palette-switch Undo/Redo determinism.
     {
         Palette::setActivePalette(Palette::PEPTO);
-        vchar64::AssetOptimizationOptions opts;
-        opts.tileSortMode = vchar64::TileSortMode::kPaletteLuminance;
-        opts.keepIndexZero = true;
+        vchar64::AssetOptimizationOptions options;
+        options.tileSortMode = vchar64::TileSortMode::kPaletteLuminance;
+        options.keepIndexZero = true;
 
-        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(opts);
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
         QVERIFY(stats.changed);
         QVERIFY(stats.tilesReordered);
         // PEPTO: Hi-Res {4(Black=0), 2(White=1), 5(White=1)} before
@@ -1412,11 +1418,11 @@ void TestAssetOptimizer::testTileSortModesLuminancePaletteAndInvariants()
 
     // 3. kMapUsageDescending sort.
     {
-        vchar64::AssetOptimizationOptions opts;
-        opts.tileSortMode = vchar64::TileSortMode::kMapUsageDescending;
-        opts.keepIndexZero = true;
+        vchar64::AssetOptimizationOptions options;
+        options.tileSortMode = vchar64::TileSortMode::kMapUsageDescending;
+        options.keepIndexZero = true;
 
-        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(opts);
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
         QVERIFY(stats.changed);
         QVERIFY(stats.tilesReordered);
         // Counts: 3(7x) -> 5(4x) -> 1(2x) -> 2(1x) -> 4(1x) (stable order 2 before 4)
@@ -1431,14 +1437,14 @@ void TestAssetOptimizer::testNoOpUndoStackAndSignalOrdering()
     // Sub-case A: No-op optimization pushes nothing and emits zero signals.
     {
         State state;
-        QSignalSpy props_spy(&state, &State::tilePropertiesUpdated);
+        QSignalSpy tile_properties_spy(&state, &State::tilePropertiesUpdated);
         QSignalSpy contents_spy(&state, &State::contentsChanged);
 
-        vchar64::AssetOptimizationOptions empty_opts;
-        const vchar64::AssetOptimizationStats stats_empty = state.optimizeAssets(empty_opts);
+        vchar64::AssetOptimizationOptions empty_options;
+        const vchar64::AssetOptimizationStats stats_empty = state.optimizeAssets(empty_options);
         QVERIFY(!stats_empty.changed);
         QCOMPARE(state.undoStack()->count(), 0);
-        QCOMPARE(props_spy.count(), 0);
+        QCOMPARE(tile_properties_spy.count(), 0);
         QCOMPARE(contents_spy.count(), 0);
 
         vchar64::AssetOptimizationOptions sort_already_sorted;
@@ -1447,17 +1453,17 @@ void TestAssetOptimizer::testNoOpUndoStackAndSignalOrdering()
         const vchar64::AssetOptimizationStats stats_sorted = state.optimizeAssets(sort_already_sorted);
         QVERIFY(!stats_sorted.changed);
         QCOMPARE(state.undoStack()->count(), 0);
-        QCOMPARE(props_spy.count(), 0);
+        QCOMPARE(tile_properties_spy.count(), 0);
         QCOMPARE(contents_spy.count(), 0);
     }
 
     // Sub-case B: Signal ordering and _tileIndex clamping BEFORE tilePropertiesUpdated().
     {
         State state;
-        State::TileProperties props;
-        props.size = QSize(2, 2);
-        props.interleaved = 1;
-        props.layoutMode = State::TILE_LAYOUT_FORMULA;
+        State::TileProperties tile_properties;
+        tile_properties.size = QSize(2, 2);
+        tile_properties.interleaved = 1;
+        tile_properties.layoutMode = State::TILE_LAYOUT_FORMULA;
 
         State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
         WriteGlyph(charset, 4, MakeGlyph(31U));
@@ -1468,20 +1474,20 @@ void TestAssetOptimizer::testNoOpUndoStackAndSignalOrdering()
             QSize(2, 1),
             { { 0U, 1U } },
             { },
-            props,
+            tile_properties,
             { }));
         state.setTileIndex(63);
         QCOMPARE(state.getTileIndex(), 63);
         state.clearUndoStack();
 
         QStringList signal_order;
-        int tile_index_during_props_signal = -1;
-        int max_tiles_during_props_signal = -1;
+        int tile_index_during_properties_signal = -1;
+        int max_tiles_during_properties_signal = -1;
 
         connect(&state, &State::tilePropertiesUpdated, this, [&]() {
             signal_order.append(QStringLiteral("tilePropertiesUpdated"));
-            tile_index_during_props_signal = state.getTileIndex();
-            max_tiles_during_props_signal = state.maxTiles();
+            tile_index_during_properties_signal = state.getTileIndex();
+            max_tiles_during_properties_signal = state.maxTiles();
         });
         connect(&state, &State::tileIndexUpdated, this, [&](int) {
             signal_order.append(QStringLiteral("tileIndexUpdated"));
@@ -1520,13 +1526,13 @@ void TestAssetOptimizer::testNoOpUndoStackAndSignalOrdering()
             QStringLiteral("contentsChanged"),
         };
 
-        vchar64::AssetOptimizationOptions opts;
-        opts.removeUnusedTiles = true;
-        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(opts);
+        vchar64::AssetOptimizationOptions options;
+        options.removeUnusedTiles = true;
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
         QVERIFY(stats.changed);
-        QCOMPARE(max_tiles_during_props_signal, 2);
-        QVERIFY(tile_index_during_props_signal >= 0);
-        QVERIFY(tile_index_during_props_signal < max_tiles_during_props_signal);
+        QCOMPARE(max_tiles_during_properties_signal, 2);
+        QVERIFY(tile_index_during_properties_signal >= 0);
+        QVERIFY(tile_index_during_properties_signal < max_tiles_during_properties_signal);
         QCOMPARE(signal_order, expected_order);
 
         signal_order.clear();
@@ -1543,10 +1549,10 @@ void TestAssetOptimizer::testNoOpUndoStackAndSignalOrdering()
     // Sub-case C: tileIndexUpdated(0) emits unconditionally even when _tileIndex stayed 0.
     {
         State state;
-        State::TileProperties props;
-        props.size = QSize(2, 2);
-        props.interleaved = 1;
-        props.layoutMode = State::TILE_LAYOUT_FORMULA;
+        State::TileProperties tile_properties;
+        tile_properties.size = QSize(2, 2);
+        tile_properties.interleaved = 1;
+        tile_properties.layoutMode = State::TILE_LAYOUT_FORMULA;
 
         QVERIFY(state.assignImportedBuffers(
             state.charset(),
@@ -1554,15 +1560,15 @@ void TestAssetOptimizer::testNoOpUndoStackAndSignalOrdering()
             QSize(2, 1),
             { { 0U, 1U } },
             { },
-            props,
+            tile_properties,
             { }));
         state.setTileIndex(0);
         QCOMPARE(state.getTileIndex(), 0);
 
         QSignalSpy tile_index_spy(&state, &State::tileIndexUpdated);
-        vchar64::AssetOptimizationOptions opts;
-        opts.removeUnusedTiles = true;
-        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(opts);
+        vchar64::AssetOptimizationOptions options;
+        options.removeUnusedTiles = true;
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
         QVERIFY(stats.changed);
         QCOMPARE(tile_index_spy.count(), 1);
         QCOMPARE(tile_index_spy.at(0).at(0).toInt(), 0);
@@ -1587,17 +1593,17 @@ void TestAssetOptimizer::testBitmapModesOptimizationScreenColorsAnd16BitTileTabl
     colors[3] = 0x0EU;
     colors[4] = 0x09U;
 
-    State::TileScreenColorsBuffer screenColors = State::makeDefaultTileScreenColorsBuffer(5);
-    screenColors[0] = 0x10U;
-    screenColors[1] = 0x23U;
-    screenColors[2] = 0x45U; // differs from tile 1's screen color -> must NOT merge with tile 1!
-    screenColors[3] = 0x23U; // matches tile 1 in glyph, CmxLo, and screen color -> MUST merge!
-    screenColors[4] = 0x67U; // unused tile -> removed!
+    State::TileScreenColorsBuffer screen_colors = State::makeDefaultTileScreenColorsBuffer(5);
+    screen_colors[0] = 0x10U;
+    screen_colors[1] = 0x23U;
+    screen_colors[2] = 0x45U; // differs from tile 1's screen color -> must NOT merge with tile 1!
+    screen_colors[3] = 0x23U; // matches tile 1 in glyph, CmxLo, and screen color -> MUST merge!
+    screen_colors[4] = 0x67U; // unused tile -> removed!
 
-    State::TileProperties props { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 5 };
-    std::vector<uint16_t> table = { 0U, 300U, 301U, 301U, 450U };
+    State::TileProperties tile_properties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 5 };
+    std::vector<uint16_t> tile_table = { 0U, 300U, 301U, 301U, 450U };
     State::MapBuffer map = { 0U, 1U, 2U, 3U };
-    State::ScreenColorMapBuffer screenMap = { 0x11U, 0x22U, 0x33U, 0x44U };
+    State::ScreenColorMapBuffer screen_color_map = { 0x11U, 0x22U, 0x33U, 0x44U };
 
     QVERIFY(state.assignImportedBuffers(
         charset,
@@ -1605,21 +1611,21 @@ void TestAssetOptimizer::testBitmapModesOptimizationScreenColorsAnd16BitTileTabl
         QSize(4, 1),
         { map },
         { },
-        props,
-        table,
+        tile_properties,
+        tile_table,
         State::CHARACTER_MODE_BITMAP_MULTICOLOR,
-        screenColors,
-        { screenMap }));
+        screen_colors,
+        { screen_color_map }));
     state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
 
-    vchar64::AssetOptimizationOptions opts;
-    opts.removeUnusedTiles = true;
-    opts.removeDuplicateTiles = true;
-    opts.removeUnusedChars = true;
-    opts.removeDuplicateChars = true;
-    opts.keepIndexZero = true;
+    vchar64::AssetOptimizationOptions options;
+    options.removeUnusedTiles = true;
+    options.removeDuplicateTiles = true;
+    options.removeUnusedChars = true;
+    options.removeDuplicateChars = true;
+    options.keepIndexZero = true;
 
-    const vchar64::AssetOptimizationStats stats = state.optimizeAssets(opts);
+    const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
     QVERIFY(stats.changed);
     QCOMPARE(stats.unusedTilesRemoved, 1); // tile 4
     QCOMPARE(stats.duplicateTilesRemoved, 1); // tile 3 -> tile 1 (tile 2 kept due to 0x45 vs 0x23!)
@@ -1648,17 +1654,17 @@ void TestAssetOptimizer::testPerCharDefAndMetadataPreservationAndConflictGuards(
     {
         State state;
         State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(256);
-        const State::CharGlyph glyphA = MakeGlyph(11U);
-        const State::CharGlyph glyphB = MakeGlyph(22U);
-        // Chars 1 & 2 have identical glyphA, DIFFERENT _charColors -> must NOT merge!
-        // Chars 3 & 4 have identical glyphB, SAME _charColors, DIFFERENT _charMaterials -> must NOT merge!
-        // Chars 5 & 6 have identical glyphA, SAME _charColors & _charMaterials as char 1 -> MUST merge into char 1!
-        WriteGlyph(charset, 1, glyphA);
-        WriteGlyph(charset, 2, glyphA);
-        WriteGlyph(charset, 3, glyphB);
-        WriteGlyph(charset, 4, glyphB);
-        WriteGlyph(charset, 5, glyphA);
-        WriteGlyph(charset, 6, glyphA);
+        const State::CharGlyph glyph_a = MakeGlyph(11U);
+        const State::CharGlyph glyph_b = MakeGlyph(22U);
+        // Chars 1 & 2 have identical glyph_a, DIFFERENT _charColors -> must NOT merge!
+        // Chars 3 & 4 have identical glyph_b, SAME _charColors, DIFFERENT _charMaterials -> must NOT merge!
+        // Chars 5 & 6 have identical glyph_a, SAME _charColors & _charMaterials as char 1 -> MUST merge into char 1!
+        WriteGlyph(charset, 1, glyph_a);
+        WriteGlyph(charset, 2, glyph_a);
+        WriteGlyph(charset, 3, glyph_b);
+        WriteGlyph(charset, 4, glyph_b);
+        WriteGlyph(charset, 5, glyph_a);
+        WriteGlyph(charset, 6, glyph_a);
 
         // Tiles (1x1 Arbitrary):
         // Tile 0: char 0 (blank)
@@ -1669,8 +1675,8 @@ void TestAssetOptimizer::testPerCharDefAndMetadataPreservationAndConflictGuards(
         // Tile 5: char 3 (mat 1)
         // Tile 6: char 4 (mat 2)
         // Tile 7: unused tile
-        State::TileProperties props { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 8 };
-        std::vector<uint16_t> table { 0U, 1U, 5U, 6U, 2U, 3U, 4U, 0U };
+        State::TileProperties tile_properties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 8 };
+        std::vector<uint16_t> tile_table { 0U, 1U, 5U, 6U, 2U, 3U, 4U, 0U };
         State::MapBuffer map { 0U, 1U, 2U, 3U, 4U, 5U, 6U };
         QVERIFY(state.assignImportedBuffers(
             charset,
@@ -1678,8 +1684,8 @@ void TestAssetOptimizer::testPerCharDefAndMetadataPreservationAndConflictGuards(
             QSize(7, 1),
             { map },
             { },
-            props,
-            table,
+            tile_properties,
+            tile_table,
             State::CHARACTER_MODE_HIRES));
         state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR_DEF);
         state.setCharColorDirect(1, 2U);
@@ -1702,14 +1708,14 @@ void TestAssetOptimizer::testPerCharDefAndMetadataPreservationAndConflictGuards(
         state.clearUndoStack();
 
         const MapRenderSnapshot before_pixels = SnapshotMaps(state);
-        vchar64::AssetOptimizationOptions opts;
-        opts.removeUnusedTiles = true;
-        opts.removeDuplicateTiles = true;
-        opts.removeUnusedChars = true;
-        opts.removeDuplicateChars = true;
-        opts.keepIndexZero = true;
+        vchar64::AssetOptimizationOptions options;
+        options.removeUnusedTiles = true;
+        options.removeDuplicateTiles = true;
+        options.removeUnusedChars = true;
+        options.removeDuplicateChars = true;
+        options.keepIndexZero = true;
 
-        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(opts);
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
         QVERIFY(stats.changed);
         QCOMPARE(stats.unusedTilesRemoved, 1); // Tile 7
         QCOMPARE(stats.duplicateTilesRemoved, 1); // Tile 2 -> Tile 1 (Tile 3 kept due to tag 20!)
@@ -1721,16 +1727,16 @@ void TestAssetOptimizer::testPerCharDefAndMetadataPreservationAndConflictGuards(
         QCOMPARE(state.getTileName(2), QStringLiteral("SecretWall"));
         QCOMPARE(state.getTileCharIndex(1, 0, 0), state.getTileCharIndex(2, 0, 0));
         // Chars 1 & 2 stayed distinct (colors 2 vs 9), and chars 3 & 4 stayed distinct (mats 1 vs 2).
-        const int c_tile1 = state.getTileCharIndex(1, 0, 0);
-        const int c_tile4 = state.getTileCharIndex(3, 0, 0);
-        const int c_tile5 = state.getTileCharIndex(4, 0, 0);
-        const int c_tile6 = state.getTileCharIndex(5, 0, 0);
-        QVERIFY(c_tile1 != c_tile4);
-        QVERIFY(c_tile5 != c_tile6);
-        QCOMPARE(state.charColors()[static_cast<size_t>(c_tile1)], uint8_t { 2U });
-        QCOMPARE(state.charColors()[static_cast<size_t>(c_tile4)], uint8_t { 9U });
-        QCOMPARE(state.getCharMaterial(c_tile5), uint8_t { 1U });
-        QCOMPARE(state.getCharMaterial(c_tile6), uint8_t { 2U });
+        const int char_tile1 = state.getTileCharIndex(1, 0, 0);
+        const int char_tile4 = state.getTileCharIndex(3, 0, 0);
+        const int char_tile5 = state.getTileCharIndex(4, 0, 0);
+        const int char_tile6 = state.getTileCharIndex(5, 0, 0);
+        QVERIFY(char_tile1 != char_tile4);
+        QVERIFY(char_tile5 != char_tile6);
+        QCOMPARE(state.charColors()[static_cast<size_t>(char_tile1)], uint8_t { 2U });
+        QCOMPARE(state.charColors()[static_cast<size_t>(char_tile4)], uint8_t { 9U });
+        QCOMPARE(state.getCharMaterial(char_tile5), uint8_t { 1U });
+        QCOMPARE(state.getCharMaterial(char_tile6), uint8_t { 2U });
         AssertMapPixelsEqual(state, before_pixels);
 
         // Undo restores all 5 buffers bit-for-bit.
@@ -1748,13 +1754,13 @@ void TestAssetOptimizer::testPerCharDefAndMetadataPreservationAndConflictGuards(
     {
         State state;
         State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(256);
-        const State::CharGlyph glyphEcm = MakeGlyph(77U);
-        WriteGlyph(charset, 1, glyphEcm);
-        WriteGlyph(charset, 2, glyphEcm);
-        WriteGlyph(charset, 3, glyphEcm);
+        const State::CharGlyph ecm_glyph = MakeGlyph(77U);
+        WriteGlyph(charset, 1, ecm_glyph);
+        WriteGlyph(charset, 2, ecm_glyph);
+        WriteGlyph(charset, 3, ecm_glyph);
 
-        State::TileProperties props { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 4 };
-        std::vector<uint16_t> table { 0U, 65U, 66U, 67U }; // bank 1 of phys 1, 2, 3
+        State::TileProperties tile_properties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 4 };
+        std::vector<uint16_t> tile_table { 0U, 65U, 66U, 67U }; // bank 1 of phys 1, 2, 3
         State::MapBuffer map { 0U, 1U, 2U, 3U };
         QVERIFY(state.assignImportedBuffers(
             charset,
@@ -1762,8 +1768,8 @@ void TestAssetOptimizer::testPerCharDefAndMetadataPreservationAndConflictGuards(
             QSize(4, 1),
             { map },
             { },
-            props,
-            table,
+            tile_properties,
+            tile_table,
             State::CHARACTER_MODE_EXTENDED_COLOR));
         state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR_DEF);
         state.setCharColorDirect(1, 4U);
@@ -1773,12 +1779,12 @@ void TestAssetOptimizer::testPerCharDefAndMetadataPreservationAndConflictGuards(
         state.setCharColorDirect(66, 12U); // bank 1 of phys 2 (differs!)
         state.setCharColorDirect(67, 7U); // bank 1 of phys 3 (matches phys 1!)
 
-        vchar64::AssetOptimizationOptions opts;
-        opts.removeUnusedChars = true;
-        opts.removeDuplicateChars = true;
-        opts.keepIndexZero = true;
+        vchar64::AssetOptimizationOptions options;
+        options.removeUnusedChars = true;
+        options.removeDuplicateChars = true;
+        options.keepIndexZero = true;
 
-        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(opts);
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
         QVERIFY(stats.changed);
         QCOMPARE(stats.duplicateCharsRemoved, 1); // phys 3 merged into phys 1; phys 2 kept!
         QCOMPARE(state.getTileCharIndex(1, 0, 0), 65);
@@ -1795,16 +1801,16 @@ void TestAssetOptimizer::testFormulaicNoOpDoesNotConvertToArbitrary()
     // Running removeDuplicateChars must report a clean no-op and stay TILE_LAYOUT_FORMULA.
     State state;
     State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(256);
-    for (int ch = 0; ch < 256; ++ch) {
+    for (int char_index = 0; char_index < 256; ++char_index) {
         State::CharGlyph glyph { };
-        glyph[0] = static_cast<uint8_t>(ch);
-        glyph[1] = static_cast<uint8_t>(static_cast<unsigned int>(ch) ^ 0xA5U);
+        glyph[0] = static_cast<uint8_t>(char_index);
+        glyph[1] = static_cast<uint8_t>(static_cast<unsigned int>(char_index) ^ 0xA5U);
         glyph[2] = 0x01U;
-        WriteGlyph(charset, ch, glyph);
+        WriteGlyph(charset, char_index, glyph);
     }
     State::MapBuffer map(64U, uint16_t { 0U });
-    for (size_t i = 0U; i < 64U; ++i) {
-        map[i] = static_cast<uint16_t>(i);
+    for (size_t tile_index = 0U; tile_index < 64U; ++tile_index) {
+        map[tile_index] = static_cast<uint16_t>(tile_index);
     }
     QVERIFY(state.assignImportedBuffers(
         charset,
@@ -1817,11 +1823,11 @@ void TestAssetOptimizer::testFormulaicNoOpDoesNotConvertToArbitrary()
         State::CHARACTER_MODE_HIRES));
     state.clearUndoStack();
 
-    vchar64::AssetOptimizationOptions opts;
-    opts.removeDuplicateChars = true;
-    opts.keepIndexZero = true;
+    vchar64::AssetOptimizationOptions options;
+    options.removeDuplicateChars = true;
+    options.keepIndexZero = true;
 
-    const vchar64::AssetOptimizationPlan plan = vchar64::planAssetOptimization(state, opts);
+    const vchar64::AssetOptimizationPlan plan = vchar64::planAssetOptimization(state, options);
     QVERIFY(!plan.stats.changed);
     QVERIFY(!plan.stats.convertedToArbitrary);
     QCOMPARE(plan.afterSnapshot.tileProperties.layoutMode, State::TILE_LAYOUT_FORMULA);

@@ -14,21 +14,11 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file vicememorymapbar.h
- * @brief Interactive `36 px` 64 KiB visual memory map bar (`$0000`–`$FFFF`) for
- *        VICE Snapshot Studio (`vchar64_ui`).
- *
- * Paints all 256 256-byte pages color-coded by `vchar64::vice::MemoryRegionKind`,
- * renders stacked labeled range pins (`CS`, `SR`, `TL`, `MP`, `SP`) above the
- * strip, displays `$XXXX–$YYYY` region tooltips on hover, routes clicks
- * deterministically to asset regions (or strictly to `spriteBankAddress` in
- * `kSpritesOnly` mode), and supports smooth horizontal pin dragging.
- */
-
-#pragma once
+#ifndef VCHAR64_VICE_UI_VICEMEMORYMAPBAR_H_
+#define VCHAR64_VICE_UI_VICEMEMORYMAPBAR_H_
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <utility>
@@ -36,10 +26,12 @@ limitations under the License.
 
 #include <QColor>
 #include <QPoint>
+#include <QPointF>
 #include <QRect>
 #include <QSize>
 #include <QString>
 #include <QWidget>
+#include <QtGlobal>
 
 #include "vice/vicememoryanalyzer.h"
 
@@ -47,28 +39,39 @@ class QEvent;
 class QMouseEvent;
 class QPaintEvent;
 
-/**
- * @brief Interactive `36 px` 64 KiB C64/C128 RAM heatmap and asset pin scrubber.
- */
+// Interactive 36 px 64 KiB C64/C128 RAM heatmap ($0000..$FFFF) and asset pin
+// scrubber for VICE Snapshot Studio.
+//
+// Paints all 256 256-byte pages color-coded by vchar64::vice::MemoryRegionKind,
+// renders stacked labeled range pins (CS, SR, TL, MP) above the strip, displays
+// $XXXX..$YYYY region tooltips on hover, routes clicks deterministically to
+// asset regions, and supports smooth horizontal pin dragging.
 class ViceMemoryMapBar : public QWidget {
     Q_OBJECT
 
 public:
-    /** @brief Identifies each draggable/clickable asset range pin displayed on the bar. */
+    // Identifies each draggable or clickable asset range pin displayed on the
+    // bar.
     enum class PinKind : uint8_t {
-        kCharset = 0, /**< `CS`: Charset or Bitmap base pointer. */
-        kScreenRam = 1, /**< `SR`: Screen RAM base pointer. */
-        kTileTable = 2, /**< `TL`: Arbitrary Tile Table base pointer. */
-        kMapData = 3, /**< `MP`: Custom Map RAM (or Screen Map) base pointer. */
+        // CS: Charset or Bitmap base pointer.
+        kCharset = 0,
+        // SR: Screen RAM base pointer.
+        kScreenRam = 1,
+        // TL: Arbitrary Tile Table base pointer.
+        kTileTable = 2,
+        // MP: Custom Map RAM (or Screen Map) base pointer.
+        kMapData = 3,
     };
 
-    /** @brief Visual descriptor for one active memory pointer on the 64 KiB bar. */
+    // Visual descriptor for one active memory pointer on the 64 KiB bar.
     struct MemoryPin {
         PinKind kind = PinKind::kCharset;
         uint16_t startAddress = 0x0000U;
-        int byteLength = 0; /**< Highlighted byte span on the strip (`0` draws point stem only). */
+        // Highlighted byte span on the strip (0 draws a point stem only).
+        int byteLength = 0;
         bool visible = true;
-        bool active = false; /**< Draws an accent outline indicating the active tab's focused pointer. */
+        // Draws an accent outline indicating the active tab's focused pointer.
+        bool active = false;
 
         [[nodiscard]] bool operator==(const MemoryPin&) const = default;
     };
@@ -76,65 +79,66 @@ public:
     explicit ViceMemoryMapBar(QWidget* parent = nullptr);
     ~ViceMemoryMapBar() override;
 
-    /** @brief Updates the 256-page semantic classification map (`$0000`–`$FFFF`). */
+    // Updates the 256-page semantic classification map ($0000..$FFFF).
     void setPageMap(const std::array<vchar64::vice::MemoryRegionKind, 256>& pageMap);
-    /** @brief Returns the active 256-page classification map. */
+    // Returns the active 256-page classification map.
     [[nodiscard]] const std::array<vchar64::vice::MemoryRegionKind, 256>& pageMap() const noexcept;
-    /** @brief Resets all 256 pages to `MemoryRegionKind::kEmpty`. */
+    // Resets all 256 pages to MemoryRegionKind::kEmpty.
     void clearPageMap();
 
-    /** @brief Replaces the displayed set of active asset pins (`CS`, `SR`, `TL`, `MP`, `SP`). */
+    // Replaces the displayed set of active asset pins (CS, SR, TL, MP).
     void setPins(const std::vector<MemoryPin>& pins);
-    /** @brief Returns the currently configured pins. */
+    // Returns the currently configured pins.
     [[nodiscard]] const std::vector<MemoryPin>& pins() const noexcept;
 
-    /** @brief Marks `kind` as the active focused pointer (highlighted with an accent ring). */
+    // Marks kind as the active focused pointer, highlighted with an accent
+    // ring.
     void setActivePin(PinKind kind);
-    /** @brief Returns the currently active focused pin kind. */
+    // Returns the currently active focused pin kind.
     [[nodiscard]] PinKind activePin() const noexcept;
 
-    /**
-     * @brief Controls whether `CS` (2 KiB, max `$F800`) and `SR` (1 KiB, max `$FC00`)
-     *        pin drags snap to VIC-II hardware slot boundaries (`false`) or 256-byte
-     *        pages (`true`), matching `ImportVICEDialog::applyAddressToPin()` so pins
-     *        never snap backward mid-drag.
-     */
+    // Controls whether CS (2 KiB, max $F800) and SR (1 KiB, max $FC00) pin
+    // drags snap to VIC-II hardware slot boundaries (false) or 256-byte pages
+    // (true), matching ImportVICEDialog::applyAddressToPin() so pins never snap
+    // backward mid-drag.
     void setAllowUnaligned(bool allowUnaligned);
-    /** @brief Returns `true` when unaligned `CS`/`SR` pin dragging is enabled. */
+    // Returns true when unaligned CS/SR pin dragging is enabled.
     [[nodiscard]] bool allowUnaligned() const noexcept;
 
-    /** @brief Returns the pixel rectangle of the 256-page heatmap strip inside the widget. */
+    // Returns the pixel rectangle of the 256-page heatmap strip inside the
+    // widget.
     [[nodiscard]] QRect stripRect() const noexcept;
-    /** @brief Returns the current badge rectangle for visible pin `kind`, or empty `QRect` if hidden. */
+    // Returns the current badge rectangle for visible pin kind, or an empty
+    // QRect if hidden.
     [[nodiscard]] QRect pinBadgeRect(PinKind kind) const;
-    /** @brief Returns a widget-local point centered on `address` inside the 64 KiB heatmap strip. */
+    // Returns a widget-local point centered on address inside the 64 KiB
+    // heatmap strip.
     [[nodiscard]] QPoint pointForAddress(uint16_t address) const;
 
-    /** @brief Returns the localized display name for a `MemoryRegionKind`. */
+    // Returns the localized display name for a MemoryRegionKind.
     [[nodiscard]] static QString regionKindDisplayName(vchar64::vice::MemoryRegionKind kind);
-    /** @brief Returns the semantic heatmap fill color for a `MemoryRegionKind`. */
+    // Returns the semantic heatmap fill color for a MemoryRegionKind.
     [[nodiscard]] static QColor regionKindColor(vchar64::vice::MemoryRegionKind kind) noexcept;
 
     [[nodiscard]] QSize sizeHint() const override;
     [[nodiscard]] QSize minimumSizeHint() const override;
 
 signals:
-    /**
-     * @brief Emitted when clicking on the 64 KiB heatmap strip outside a pin badge.
-     *
-     * Aligns `kCharset` to 2 KiB, `kBitmap` to 8 KiB, and `kScreenRam` to 1 KiB,
-     * while preserving the exact clicked 256-byte page for `kMapData` and
-     * `kSpriteBank` so callers can match adjacent discoveries by `[start, end)`
-     * range containment before falling back to raw pin addressing.
-     */
+    // Emitted when clicking on the 64 KiB heatmap strip outside a pin badge.
+    //
+    // Aligns kCharset to 2 KiB, kBitmap to 8 KiB, and kScreenRam to 1 KiB,
+    // while preserving the exact clicked 256-byte page for kMapData so callers
+    // can match adjacent discoveries by [start, end) range containment before
+    // falling back to raw pin addressing.
     void regionActivated(vchar64::vice::MemoryRegionKind kind, uint16_t address);
-    /** @brief Emitted when clicking (without dragging) a pin badge. */
+    // Emitted when clicking a pin badge without dragging.
     void pinClicked(ViceMemoryMapBar::PinKind kind, uint16_t address);
-    /** @brief Emitted continuously while dragging a pin badge across the 64 KiB address space. */
+    // Emitted continuously while dragging a pin badge across the 64 KiB address
+    // space.
     void pinDragged(ViceMemoryMapBar::PinKind kind, uint16_t address);
-    /** @brief Emitted on mouse release after dragging a pin badge. */
+    // Emitted on mouse release after dragging a pin badge.
     void pinDragFinished(ViceMemoryMapBar::PinKind kind, uint16_t address);
-    /** @brief Emitted when the hovered address changes (`-1` on pointer leave). */
+    // Emitted when the hovered address changes (-1 on pointer leave).
     void addressHovered(int address, vchar64::vice::MemoryRegionKind kind);
 
 protected:
@@ -181,3 +185,5 @@ private:
     int _hoveredPage = -1;
     std::optional<PinKind> _hoveredPin;
 };
+
+#endif // VCHAR64_VICE_UI_VICEMEMORYMAPBAR_H_

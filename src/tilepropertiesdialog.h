@@ -14,7 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-#pragma once
+#ifndef VCHAR64_TILEPROPERTIESDIALOG_H_
+#define VCHAR64_TILEPROPERTIESDIALOG_H_
 
 #include <QDialog>
 
@@ -35,12 +36,16 @@ private slots:
     void on_buttonBox_accepted();
 
 private:
-    /** @brief Clamps `spinBoxInterleaved` maximum to the active glyph budget (`64` in ECM, `256` otherwise). */
+    // Clamps `spinBoxInterleaved` maximum to the active glyph budget (64 in
+    // ECM, 256 otherwise).
     void updateInterleavedMax();
-    /** @brief Updates enabled/read-only state of interleave/tile-count controls and the clamp warning label. */
+    // Updates enabled/read-only state of interleave/tile-count controls and
+    // the clamp warning label.
     void updateModeControls();
 
     Ui::TilePropertiesDialog* ui;
-    State* _state; // weak ref
+    State* _state; // Non-owning reference.
     int _maxUsedMapTile = 0;
 };
+
+#endif // VCHAR64_TILEPROPERTIESDIALOG_H_

@@ -14,13 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file keymapeditordialog.h
- * @brief Dialog for selecting built-in Text Mode key-map presets, editing custom
- *        128-entry ASCII-to-screen-code tables, and importing/exporting `.kmp` files.
- */
-
-#pragma once
+#ifndef VCHAR64_KEYMAPEDITORDIALOG_H_
+#define VCHAR64_KEYMAPEDITORDIALOG_H_
 
 #include <QDialog>
 
@@ -30,10 +25,9 @@ class QComboBox;
 class QTableWidget;
 class State;
 
-/**
- * @brief Configures a project's `vchar64::KeyMapConfig` with 7 presets, editable
- *        ASCII->ScreenCode table, and `.kmp` text import/export.
- */
+// Configures a project's `vchar64::KeyMapConfig` with 7 built-in Text Mode
+// presets, an editable 128-entry ASCII-to-screen-code table, and `.kmp` text
+// import/export.
 class KeyMapEditorDialog : public QDialog {
     Q_OBJECT
 
@@ -57,3 +51,5 @@ private:
     QTableWidget* _table = nullptr;
     bool _updatingUi = false;
 };
+
+#endif // VCHAR64_KEYMAPEDITORDIALOG_H_

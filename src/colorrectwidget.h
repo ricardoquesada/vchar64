@@ -14,28 +14,23 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file colorrectwidget.h
- * @brief Swatch preview widget displaying either an active VIC-II pen or a static C64 color (`vchar64`).
- */
-
-#pragma once
+#ifndef VCHAR64_COLORRECTWIDGET_H_
+#define VCHAR64_COLORRECTWIDGET_H_
 
 #include <QPointer>
 #include <QWidget>
 
 class State;
 
-/**
- * @brief Displays either the color of a live VIC-II pen on the active `State` or a fixed
- *        C64 color index (used in Import Koala, Import Image, Import Font, Import VICE,
- *        and Select Color dialogs).
- */
+// Displays either the color of a live VIC-II pen on the active `State` or a
+// fixed C64 color index (used in Import Koala, Import Image, Import Font,
+// Import VICE, and Select Color dialogs).
 class ColorRectWidget : public QWidget {
     Q_OBJECT
 
 public:
-    /** @brief Selects whether the swatch tracks a live `State` pen or a static `0..15` color index. */
+    // Selects whether the swatch tracks a live `State` pen or a static `0..15`
+    // color index.
     enum Mode {
         SHOW_PEN_MODE,
         SHOW_COLORINDEX_MODE,
@@ -47,25 +42,27 @@ public:
     void setPen(int pen);
     void setColorIndex(int colorIndex);
 
-    /** @brief Draws a highlighted red border around the swatch when `selected` is true. */
+    // Draws a highlighted red border around the swatch when `selected` is true.
     void setSelected(bool selected);
-    /** @brief Preserves `Qt::PointingHandCursor` across `setColorIndex()` calls when `enabled` is true. */
+    // Preserves `Qt::PointingHandCursor` across `setColorIndex()` calls when
+    // `enabled` is true.
     void setInteractive(bool enabled);
 
 public slots:
-    /** @brief Rebinds `SHOW_PEN_MODE` swatches to the active MDI `State` (or `nullptr`). */
+    // Rebinds `SHOW_PEN_MODE` swatches to the active MDI `State` (or
+    // `nullptr`).
     void setActiveState(State* state);
 
 signals:
-    /** @brief Emitted when a live pen swatch (`SHOW_PEN_MODE`) is clicked with the left mouse button. */
+    // Emitted when a live pen swatch (`SHOW_PEN_MODE`) is clicked with the left
+    // mouse button.
     void penClicked(int pen);
-    /**
-     * @brief Emitted when an interactive swatch is clicked with the left mouse button.
-     *
-     * In `SHOW_COLORINDEX_MODE`, `mousePressEvent()` accepts the event only when at
-     * least one slot is connected to `clicked()`; otherwise the click bubbles to the
-     * parent dialog so legacy swatch hit-testing dialogs keep receiving mouse presses.
-     */
+    // Emitted when an interactive swatch is clicked with the left mouse button.
+    //
+    // In `SHOW_COLORINDEX_MODE`, `mousePressEvent()` accepts the event only
+    // when at least one slot is connected to `clicked()`; otherwise the click
+    // bubbles to the parent dialog so legacy swatch hit-testing dialogs keep
+    // receiving mouse presses.
     void clicked();
 
 protected:
@@ -80,3 +77,5 @@ private:
     bool _selected = false;
     bool _interactive = false;
 };
+
+#endif // VCHAR64_COLORRECTWIDGET_H_

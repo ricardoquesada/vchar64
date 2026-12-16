@@ -29,31 +29,35 @@ limitations under the License.
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
 #include <QBuffer>
 #include <QByteArray>
+#include <QChar>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QIODevice>
 #include <QImage>
-#include <QJsonDocument>
 #include <QJsonObject>
+#include <QObject>
 #include <QPoint>
 #include <QRect>
 #include <QSize>
 #include <QString>
+#include <QUndoStack>
 #include <QtEndian>
 #include <QtTest>
 
 #include "core/documentimagerenderer.h"
 #include "core/result.h"
 #include "core/tileatlascache.h"
-#include "palette.h"
 #include "state.h"
 #include "test_helpers.h"
 #include "vice/vicememoryanalyzer.h"
@@ -64,65 +68,68 @@ limitations under the License.
 
 namespace {
 
-using vchar64::test::SourcePath;
+using ::vchar64::test::SourcePath;
 
 // Random-access QIODevice backed by a QByteArray that counts exact bytes read so
 // zero-length module loop guards remain deterministic regardless of CI jitter.
 class CountingBufferDevice final : public QIODevice {
 public:
     explicit CountingBufferDevice(const QByteArray& data)
-        : _data(data)
+        : data_(data)
     {
     }
 
     bool isSequential() const override { return false; }
-    qint64 size() const override { return _data.size(); }
-    [[nodiscard]] qint64 bytesRead() const noexcept { return _bytesRead; }
+    qint64 size() const override { return data_.size(); }
+    [[nodiscard]] qint64 bytes_read() const noexcept { return bytes_read_; }
 
 protected:
-    qint64 readData(char* dst, qint64 max_len) override
+    qint64 readData(char* destination, qint64 max_length) override
     {
-        const qint64 cur = pos();
-        if (cur >= _data.size() || max_len <= 0) {
+        const qint64 current_position = pos();
+        if (current_position >= data_.size() || max_length <= 0) {
             return 0;
         }
-        const qint64 to_read = std::min(_data.size() - cur, max_len);
-        std::memcpy(dst, _data.constData() + cur, static_cast<size_t>(to_read));
-        _bytesRead += to_read;
-        return to_read;
+        const qint64 bytes_to_read = std::min(data_.size() - current_position, max_length);
+        std::memcpy(destination, data_.constData() + current_position, static_cast<size_t>(bytes_to_read));
+        bytes_read_ += bytes_to_read;
+        return bytes_to_read;
     }
 
     qint64 writeData(const char*, qint64) override { return -1; }
 
 private:
-    QByteArray _data;
-    qint64 _bytesRead = 0;
+    QByteArray data_;
+    qint64 bytes_read_ = 0;
 };
 
+// Returns a valid 37-byte VICE snapshot header prefix for `machine`.
 [[nodiscard]] QByteArray MakeViceHeaderPrefix(const char* machine)
 {
-    vchar64::vice::VICESnapshotHeader hdr { };
-    std::memcpy(hdr.id, "VICE Snapshot File\032", sizeof(hdr.id));
-    hdr.major = 1U;
-    hdr.minor = 1U;
-    std::strncpy(hdr.machine, machine, sizeof(hdr.machine) - 1U);
-    return QByteArray(reinterpret_cast<const char*>(&hdr), static_cast<qsizetype>(sizeof(hdr)));
+    vchar64::vice::VICESnapshotHeader header { };
+    std::memcpy(header.id, "VICE Snapshot File\032", sizeof(header.id));
+    header.major = 1U;
+    header.minor = 1U;
+    std::strncpy(header.machine, machine, sizeof(header.machine) - 1U);
+    return QByteArray(reinterpret_cast<const char*>(&header), static_cast<qsizetype>(sizeof(header)));
 }
 
+// Appends a 22-byte VICE module header and `payload` onto `destination`,
+// optionally overriding the encoded module length with `length_override`.
 void AppendViceModule(
-    QByteArray& dst,
+    QByteArray& destination,
     const char* name,
     const QByteArray& payload,
     uint32_t length_override = 0U)
 {
-    vchar64::vice::VICESnapshotModule mod { };
-    std::strncpy(mod.moduleName, name, sizeof(mod.moduleName) - 1U);
-    const uint32_t total_len = (length_override > 0U)
+    vchar64::vice::VICESnapshotModule module_header { };
+    std::strncpy(module_header.moduleName, name, sizeof(module_header.moduleName) - 1U);
+    const uint32_t total_length = (length_override > 0U)
         ? length_override
-        : static_cast<uint32_t>(sizeof(mod) + static_cast<size_t>(payload.size()));
-    mod.length = qToLittleEndian<quint32>(total_len);
-    dst.append(reinterpret_cast<const char*>(&mod), static_cast<qsizetype>(sizeof(mod)));
-    dst.append(payload);
+        : static_cast<uint32_t>(sizeof(module_header) + static_cast<size_t>(payload.size()));
+    module_header.length = qToLittleEndian<quint32>(total_length);
+    destination.append(reinterpret_cast<const char*>(&module_header), static_cast<qsizetype>(sizeof(module_header)));
+    destination.append(payload);
 }
 
 } // namespace
@@ -181,22 +188,23 @@ void TestViceStudio::initTestCase()
 
 void TestViceStudio::testGoldenViceSnapshotC64AndC128Corpus()
 {
-    const std::array<QString, 7> kSnapshots = {
-        QStringLiteral("tests/bluemax.vsf"),
-        QStringLiteral("tests/boulder_dash.vsf"),
-        QStringLiteral("tests/rambo.vsf"),
-        QStringLiteral("tests/seuck_game.vsf"),
-        QStringLiteral("tests/super-mario-vice3.6.vsf"),
-        QStringLiteral("tests/world_cup_carnival.vsf"),
-        QStringLiteral("tests/the_race_128_vice3.vsf"),
+    static constexpr std::array<const char*, 7> kSnapshotRelativePaths = {
+        "tests/bluemax.vsf",
+        "tests/boulder_dash.vsf",
+        "tests/rambo.vsf",
+        "tests/seuck_game.vsf",
+        "tests/super-mario-vice3.6.vsf",
+        "tests/world_cup_carnival.vsf",
+        "tests/the_race_128_vice3.vsf",
     };
 
     auto ram64k = std::make_unique<std::array<uint8_t, 65536>>();
     std::array<uint8_t, 1024> color_ram { };
     std::array<uint8_t, 64> vic_regs { };
 
-    for (const QString& rel_path : kSnapshots) {
-        const QString full_path = SourcePath(rel_path);
+    for (const char* relative_path_cstr : kSnapshotRelativePaths) {
+        const QString relative_path = QString::fromLatin1(relative_path_cstr);
+        const QString full_path = SourcePath(relative_path);
         QVERIFY2(QFileInfo::exists(full_path), qPrintable(full_path));
 
         ram64k->fill(0U);
@@ -206,7 +214,7 @@ void TestViceStudio::testGoldenViceSnapshotC64AndC128Corpus()
         uint16_t screen_addr = 0xFFFFU;
         vchar64::vice::ViceSnapshotInfo info { };
 
-        const vchar64::Result<vchar64::ImportReport> res = vchar64::vice::ParseViceSnapshotToBuffers(
+        const vchar64::Result<vchar64::ImportReport> parse_result = vchar64::vice::ParseViceSnapshotToBuffers(
             full_path,
             ram64k->data(),
             &charset_addr,
@@ -214,12 +222,14 @@ void TestViceStudio::testGoldenViceSnapshotC64AndC128Corpus()
             color_ram.data(),
             vic_regs.data(),
             &info);
-        QVERIFY2(res.isOk(), qPrintable(QStringLiteral("%1: %2").arg(rel_path, res.isOk() ? QString() : res.error().detail)));
+        QVERIFY2(
+            parse_result.isOk(),
+            qPrintable(QStringLiteral("%1: %2").arg(relative_path, parse_result.isOk() ? QString() : parse_result.error().detail)));
 
         const bool has_non_zero_ram = std::any_of(
             ram64k->begin(),
             ram64k->end(),
-            [](uint8_t b) { return b != 0U; });
+            [](uint8_t byte) { return byte != 0U; });
         QVERIFY(has_non_zero_ram);
         QCOMPARE(charset_addr % 2048U, 0U);
         QCOMPARE(screen_addr % 1024U, 0U);
@@ -227,8 +237,8 @@ void TestViceStudio::testGoldenViceSnapshotC64AndC128Corpus()
             QVERIFY(nibble <= 0x0FU);
         }
 
-        const bool expected_seuck = rel_path.endsWith(QStringLiteral("seuck_game.vsf"));
-        const bool expected_c128 = rel_path.endsWith(QStringLiteral("the_race_128_vice3.vsf"));
+        const bool expected_seuck = relative_path.endsWith(QStringLiteral("seuck_game.vsf"));
+        const bool expected_c128 = relative_path.endsWith(QStringLiteral("the_race_128_vice3.vsf"));
         QVERIFY(info.vicBank <= 3U);
         QCOMPARE(info.detectedBitmapMode, false);
         QCOMPARE(info.isSeuck, expected_seuck);
@@ -242,36 +252,36 @@ void TestViceStudio::testGoldenViceSnapshotC64AndC128Corpus()
         }
 
         // Also validate immutable ViceSnapshot::loadFromFile() parity.
-        const vchar64::Result<std::shared_ptr<const vchar64::vice::ViceSnapshot>> snap_res
+        const vchar64::Result<std::shared_ptr<const vchar64::vice::ViceSnapshot>> snapshot_result
             = vchar64::vice::ViceSnapshot::loadFromFile(full_path);
-        QVERIFY2(snap_res.isOk(), qPrintable(snap_res.isOk() ? QString() : snap_res.errorMessage()));
-        const vchar64::vice::ViceSnapshot& snap = *snap_res.value();
-        QCOMPARE(snap.isLiveCapture(), false);
-        QCOMPARE(snap.sourceLabel(), full_path);
-        QCOMPARE(snap.info().isC128, expected_c128);
-        QCOMPARE(snap.info().isSeuck, expected_seuck);
-        QCOMPARE(std::memcmp(snap.ramBankData(0), ram64k->data(), 65536U), 0);
-        QCOMPARE(std::memcmp(snap.colorRam().data(), color_ram.data(), 1024U), 0);
-        QCOMPARE(std::memcmp(snap.rawVicRegisters().data(), vic_regs.data(), 64U), 0);
+        QVERIFY2(snapshot_result.isOk(), qPrintable(snapshot_result.isOk() ? QString() : snapshot_result.errorMessage()));
+        const vchar64::vice::ViceSnapshot& snapshot = *snapshot_result.value();
+        QCOMPARE(snapshot.isLiveCapture(), false);
+        QCOMPARE(snapshot.sourceLabel(), full_path);
+        QCOMPARE(snapshot.info().isC128, expected_c128);
+        QCOMPARE(snapshot.info().isSeuck, expected_seuck);
+        QCOMPARE(std::memcmp(snapshot.ramBankData(0), ram64k->data(), 65536U), 0);
+        QCOMPARE(std::memcmp(snapshot.colorRam().data(), color_ram.data(), 1024U), 0);
+        QCOMPARE(std::memcmp(snapshot.rawVicRegisters().data(), vic_regs.data(), 64U), 0);
     }
 }
 
 void TestViceStudio::testViceSnapshotEcmD011D016D024Extraction()
 {
     // Migrated from tst_stateimport.cpp:1564-1619 (section 4 of testVChar64V4EcmImportAndValidation).
-    QByteArray snap = MakeViceHeaderPrefix("C64");
+    QByteArray snapshot_bytes = MakeViceHeaderPrefix("C64");
 
     auto c64mem = std::make_unique<vchar64::vice::VICESnapshotC64Mem>();
     std::memset(c64mem.get(), 0, sizeof(*c64mem));
     AppendViceModule(
-        snap,
+        snapshot_bytes,
         "C64MEM",
         QByteArray(reinterpret_cast<const char*>(c64mem.get()), static_cast<qsizetype>(sizeof(*c64mem))));
 
     vchar64::vice::VICESnapshotCIA2 cia2 { };
     cia2.ora = 0x03U;
     AppendViceModule(
-        snap,
+        snapshot_bytes,
         "CIA2",
         QByteArray(reinterpret_cast<const char*>(&cia2), static_cast<qsizetype>(sizeof(cia2))));
 
@@ -281,7 +291,7 @@ void TestViceStudio::testViceSnapshotEcmD011D016D024Extraction()
     vic2.registers[0x18] = 0x14U;
     vic2.registers[0x24] = 0x0AU;
     AppendViceModule(
-        snap,
+        snapshot_bytes,
         "VIC-II",
         QByteArray(reinterpret_cast<const char*>(&vic2), static_cast<qsizetype>(sizeof(vic2))));
 
@@ -291,15 +301,15 @@ void TestViceStudio::testViceSnapshotEcmD011D016D024Extraction()
     uint16_t charset_addr = 0U;
     uint16_t screen_addr = 0U;
 
-    QBuffer buf(&snap);
-    const vchar64::Result<vchar64::ImportReport> res = vchar64::vice::ParseViceSnapshotToBuffers(
-        buf,
+    QBuffer buffer(&snapshot_bytes);
+    const vchar64::Result<vchar64::ImportReport> parse_result = vchar64::vice::ParseViceSnapshotToBuffers(
+        buffer,
         ram64k->data(),
         &charset_addr,
         &screen_addr,
         color_ram.data(),
         vic_regs.data());
-    QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.error().detail));
+    QVERIFY2(parse_result.isOk(), qPrintable(parse_result.isOk() ? QString() : parse_result.error().detail));
     QCOMPARE(vic_regs[0x11], static_cast<uint8_t>(0x5BU));
     QCOMPARE(vic_regs[0x16], static_cast<uint8_t>(0x08U));
     QCOMPARE(vic_regs[0x24], static_cast<uint8_t>(0x0AU));
@@ -308,14 +318,16 @@ void TestViceStudio::testViceSnapshotEcmD011D016D024Extraction()
 void TestViceStudio::testViceSnapshotZeroModuleLengthInfiniteLoopRegression()
 {
     auto build_snapshot_prefix = []() {
-        QByteArray out = MakeViceHeaderPrefix("C64");
-        vchar64::vice::VICESnapshotVersion ver { };
-        static constexpr char kVerMagic[13] = {
+        QByteArray snapshot_bytes = MakeViceHeaderPrefix("C64");
+        vchar64::vice::VICESnapshotVersion version_header { };
+        static constexpr char kVersionMagic[13] = {
             'V', 'I', 'C', 'E', ' ', 'V', 'e', 'r', 's', 'i', 'o', 'n', '\032'
         };
-        std::memcpy(ver.id, kVerMagic, sizeof(kVerMagic));
-        out.append(reinterpret_cast<const char*>(&ver), static_cast<qsizetype>(sizeof(ver)));
-        return out;
+        std::memcpy(version_header.id, kVersionMagic, sizeof(kVersionMagic));
+        snapshot_bytes.append(
+            reinterpret_cast<const char*>(&version_header),
+            static_cast<qsizetype>(sizeof(version_header)));
+        return snapshot_bytes;
     };
 
     auto ram64k = std::make_unique<std::array<uint8_t, 65536>>();
@@ -325,64 +337,66 @@ void TestViceStudio::testViceSnapshotZeroModuleLengthInfiniteLoopRegression()
     uint16_t screen_addr = 0U;
 
     // 1. Module length = 0 (infinite-loop regression) and module length = 21 (< 22-byte header).
-    for (const uint32_t bad_len : { 0U, 21U }) {
-        QByteArray snap = build_snapshot_prefix();
-        vchar64::vice::VICESnapshotModule mod { };
-        std::memcpy(mod.moduleName, "UNKNOWN", 8);
-        mod.length = qToLittleEndian<quint32>(bad_len);
-        snap.append(reinterpret_cast<const char*>(&mod), static_cast<qsizetype>(sizeof(mod)));
-        snap.append(64, '\x00');
+    for (const uint32_t bad_length : { 0U, 21U }) {
+        QByteArray snapshot_bytes = build_snapshot_prefix();
+        vchar64::vice::VICESnapshotModule module_header { };
+        std::memcpy(module_header.moduleName, "UNKNOWN", 8);
+        module_header.length = qToLittleEndian<quint32>(bad_length);
+        snapshot_bytes.append(
+            reinterpret_cast<const char*>(&module_header),
+            static_cast<qsizetype>(sizeof(module_header)));
+        snapshot_bytes.append(64, '\x00');
 
-        CountingBufferDevice dev(snap);
-        const vchar64::Result<vchar64::ImportReport> res = vchar64::vice::ParseViceSnapshotToBuffers(
-            dev,
+        CountingBufferDevice device(snapshot_bytes);
+        const vchar64::Result<vchar64::ImportReport> parse_result = vchar64::vice::ParseViceSnapshotToBuffers(
+            device,
             ram64k->data(),
             &charset_addr,
             &screen_addr,
             color_ram.data(),
             vic_regs.data());
-        QVERIFY(!res.isOk());
-        QCOMPARE(res.error().code, vchar64::ErrorCode::CorruptViceSnapshot);
+        QVERIFY(!parse_result.isOk());
+        QCOMPARE(parse_result.error().code, vchar64::ErrorCode::CorruptViceSnapshot);
         // Header + optional version peek + single corrupt module header (no loop).
-        QVERIFY(dev.bytesRead() <= static_cast<qint64>(snap.size()));
+        QVERIFY(device.bytes_read() <= static_cast<qint64>(snapshot_bytes.size()));
     }
 
     // 2. Truncated C64MEM module (declares 22 + 32 bytes instead of 65,540 bytes).
     {
-        QByteArray snap = build_snapshot_prefix();
-        AppendViceModule(snap, "C64MEM", QByteArray(32, '\x00'));
-        AppendViceModule(snap, "CIA2", QByteArray(static_cast<qsizetype>(sizeof(vchar64::vice::VICESnapshotCIA2)), '\x00'));
-        AppendViceModule(snap, "VIC-II", QByteArray(static_cast<qsizetype>(sizeof(vchar64::vice::VICESnapshotVICII)), '\x00'));
+        QByteArray snapshot_bytes = build_snapshot_prefix();
+        AppendViceModule(snapshot_bytes, "C64MEM", QByteArray(32, '\x00'));
+        AppendViceModule(snapshot_bytes, "CIA2", QByteArray(static_cast<qsizetype>(sizeof(vchar64::vice::VICESnapshotCIA2)), '\x00'));
+        AppendViceModule(snapshot_bytes, "VIC-II", QByteArray(static_cast<qsizetype>(sizeof(vchar64::vice::VICESnapshotVICII)), '\x00'));
 
-        QBuffer buf(&snap);
-        const vchar64::Result<vchar64::ImportReport> res = vchar64::vice::ParseViceSnapshotToBuffers(
-            buf,
+        QBuffer buffer(&snapshot_bytes);
+        const vchar64::Result<vchar64::ImportReport> parse_result = vchar64::vice::ParseViceSnapshotToBuffers(
+            buffer,
             ram64k->data(),
             &charset_addr,
             &screen_addr,
             color_ram.data(),
             vic_regs.data());
-        QVERIFY(!res.isOk());
-        QCOMPARE(res.error().code, vchar64::ErrorCode::CorruptViceSnapshot);
+        QVERIFY(!parse_result.isOk());
+        QCOMPARE(parse_result.error().code, vchar64::ErrorCode::CorruptViceSnapshot);
     }
 }
 
 void TestViceStudio::testParseViceSnapshotTruncatedSecondModuleLeavesOutputsUnchanged()
 {
-    QByteArray snap = MakeViceHeaderPrefix("C64");
+    QByteArray snapshot_bytes = MakeViceHeaderPrefix("C64");
 
     // 1. Valid C64MEM module filled with 0x55 so any premature write would be detectable.
     AppendViceModule(
-        snap,
+        snapshot_bytes,
         "C64MEM",
         QByteArray(static_cast<qsizetype>(sizeof(vchar64::vice::VICESnapshotC64Mem)), '\x55'));
 
     // 2. Valid CIA2 module followed by a truncated VIC-II module (too small).
     AppendViceModule(
-        snap,
+        snapshot_bytes,
         "CIA2",
         QByteArray(static_cast<qsizetype>(sizeof(vchar64::vice::VICESnapshotCIA2)), '\x03'));
-    AppendViceModule(snap, "VIC-II", QByteArray(16, '\x11'));
+    AppendViceModule(snapshot_bytes, "VIC-II", QByteArray(16, '\x11'));
 
     auto ram64k = std::make_unique<std::array<uint8_t, 65536>>();
     ram64k->fill(0xAAU);
@@ -393,23 +407,23 @@ void TestViceStudio::testParseViceSnapshotTruncatedSecondModuleLeavesOutputsUnch
     uint16_t charset_addr = 0x2000U;
     uint16_t screen_addr = 0x0400U;
 
-    QBuffer buf(&snap);
-    const vchar64::Result<vchar64::ImportReport> res = vchar64::vice::ParseViceSnapshotToBuffers(
-        buf,
+    QBuffer buffer(&snapshot_bytes);
+    const vchar64::Result<vchar64::ImportReport> parse_result = vchar64::vice::ParseViceSnapshotToBuffers(
+        buffer,
         ram64k->data(),
         &charset_addr,
         &screen_addr,
         color_ram.data(),
         vic_regs.data());
-    QVERIFY(!res.isOk());
-    QCOMPARE(res.error().code, vchar64::ErrorCode::CorruptViceSnapshot);
+    QVERIFY(!parse_result.isOk());
+    QCOMPARE(parse_result.error().code, vchar64::ErrorCode::CorruptViceSnapshot);
 
     // Every caller output buffer/value must remain untouched on failure.
     QCOMPARE(charset_addr, uint16_t { 0x2000U });
     QCOMPARE(screen_addr, uint16_t { 0x0400U });
-    QVERIFY(std::all_of(ram64k->begin(), ram64k->end(), [](uint8_t b) { return b == 0xAAU; }));
-    QVERIFY(std::all_of(color_ram.begin(), color_ram.end(), [](uint8_t b) { return b == 0x0CU; }));
-    QVERIFY(std::all_of(vic_regs.begin(), vic_regs.end(), [](uint8_t b) { return b == 0x77U; }));
+    QVERIFY(std::all_of(ram64k->begin(), ram64k->end(), [](uint8_t byte) { return byte == 0xAAU; }));
+    QVERIFY(std::all_of(color_ram.begin(), color_ram.end(), [](uint8_t byte) { return byte == 0x0CU; }));
+    QVERIFY(std::all_of(vic_regs.begin(), vic_regs.end(), [](uint8_t byte) { return byte == 0x77U; }));
 }
 
 void TestViceStudio::testViceSnapshotBoundaryAndErrorCases()
@@ -423,31 +437,31 @@ void TestViceStudio::testViceSnapshotBoundaryAndErrorCases()
     // 1. Null output pointer guards return InvalidDimensions.
     {
         QByteArray dummy = MakeViceHeaderPrefix("C64");
-        QBuffer buf(&dummy);
-        const auto res1 = vchar64::vice::ParseViceSnapshotToBuffers(
-            buf, nullptr, &charset_addr, &screen_addr, color_ram.data(), vic_regs.data());
-        QVERIFY(!res1.isOk());
-        QCOMPARE(res1.error().code, vchar64::ErrorCode::InvalidDimensions);
+        QBuffer buffer(&dummy);
+        const vchar64::Result<vchar64::ImportReport> null_ram_result = vchar64::vice::ParseViceSnapshotToBuffers(
+            buffer, nullptr, &charset_addr, &screen_addr, color_ram.data(), vic_regs.data());
+        QVERIFY(!null_ram_result.isOk());
+        QCOMPARE(null_ram_result.error().code, vchar64::ErrorCode::InvalidDimensions);
 
-        const auto res2 = vchar64::vice::ParseViceSnapshotToBuffers(
-            buf, ram64k->data(), nullptr, &screen_addr, color_ram.data(), vic_regs.data());
-        QVERIFY(!res2.isOk());
-        QCOMPARE(res2.error().code, vchar64::ErrorCode::InvalidDimensions);
+        const vchar64::Result<vchar64::ImportReport> null_charset_result = vchar64::vice::ParseViceSnapshotToBuffers(
+            buffer, ram64k->data(), nullptr, &screen_addr, color_ram.data(), vic_regs.data());
+        QVERIFY(!null_charset_result.isOk());
+        QCOMPARE(null_charset_result.error().code, vchar64::ErrorCode::InvalidDimensions);
 
-        const auto res3 = vchar64::vice::ParseViceSnapshotToBuffers(
-            buf, ram64k->data(), &charset_addr, nullptr, color_ram.data(), vic_regs.data());
-        QVERIFY(!res3.isOk());
-        QCOMPARE(res3.error().code, vchar64::ErrorCode::InvalidDimensions);
+        const vchar64::Result<vchar64::ImportReport> null_screen_result = vchar64::vice::ParseViceSnapshotToBuffers(
+            buffer, ram64k->data(), &charset_addr, nullptr, color_ram.data(), vic_regs.data());
+        QVERIFY(!null_screen_result.isOk());
+        QCOMPARE(null_screen_result.error().code, vchar64::ErrorCode::InvalidDimensions);
 
-        const auto res4 = vchar64::vice::ParseViceSnapshotToBuffers(
-            buf, ram64k->data(), &charset_addr, &screen_addr, nullptr, vic_regs.data());
-        QVERIFY(!res4.isOk());
-        QCOMPARE(res4.error().code, vchar64::ErrorCode::InvalidDimensions);
+        const vchar64::Result<vchar64::ImportReport> null_color_ram_result = vchar64::vice::ParseViceSnapshotToBuffers(
+            buffer, ram64k->data(), &charset_addr, &screen_addr, nullptr, vic_regs.data());
+        QVERIFY(!null_color_ram_result.isOk());
+        QCOMPARE(null_color_ram_result.error().code, vchar64::ErrorCode::InvalidDimensions);
 
-        const auto res5 = vchar64::vice::ParseViceSnapshotToBuffers(
-            buf, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), nullptr);
-        QVERIFY(!res5.isOk());
-        QCOMPARE(res5.error().code, vchar64::ErrorCode::InvalidDimensions);
+        const vchar64::Result<vchar64::ImportReport> null_vic_regs_result = vchar64::vice::ParseViceSnapshotToBuffers(
+            buffer, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), nullptr);
+        QVERIFY(!null_vic_regs_result.isOk());
+        QCOMPARE(null_vic_regs_result.error().code, vchar64::ErrorCode::InvalidDimensions);
     }
 
     // Build reusable valid C64MEM and VIC-II payloads.
@@ -455,92 +469,92 @@ void TestViceStudio::testViceSnapshotBoundaryAndErrorCases()
     QByteArray vic2_payload(static_cast<qsizetype>(sizeof(vchar64::vice::VICESnapshotVICII)), '\x00');
     {
         vchar64::vice::VICESnapshotVICII vic { };
-        vic.registers[0x18] = 0x14U; // Screen = bank + $0400, Charset = bank + $1000
-        vic.color_ram[0] = 0xFEU; // Must be masked to 0x0E
+        vic.registers[0x18] = 0x14U; // Screen = bank + $0400, Charset = bank + $1000.
+        vic.color_ram[0] = 0xFEU; // Must be masked to 0x0E.
         std::memcpy(vic2_payload.data(), &vic, sizeof(vic));
     }
 
     // 2. CIA2 v1.0 exact minimum payload (sizeof(VICESnapshotCIA2) - 4) accepted; 1 byte shorter rejected.
     constexpr size_t kMinCia2Bytes = sizeof(vchar64::vice::VICESnapshotCIA2) - 4U;
     {
-        QByteArray snap = MakeViceHeaderPrefix("C64");
-        AppendViceModule(snap, "C64MEM", c64mem_payload);
+        QByteArray snapshot_bytes = MakeViceHeaderPrefix("C64");
+        AppendViceModule(snapshot_bytes, "C64MEM", c64mem_payload);
         QByteArray cia2_v10(static_cast<qsizetype>(kMinCia2Bytes), '\x00');
-        cia2_v10[0] = static_cast<char>(0x02U); // VIC bank 1 -> base $4000
-        AppendViceModule(snap, "CIA2", cia2_v10);
-        AppendViceModule(snap, "VIC-II", vic2_payload);
+        cia2_v10[0] = static_cast<char>(0x02U); // VIC bank 1 -> base $4000.
+        AppendViceModule(snapshot_bytes, "CIA2", cia2_v10);
+        AppendViceModule(snapshot_bytes, "VIC-II", vic2_payload);
 
-        QBuffer buf(&snap);
-        const auto res = vchar64::vice::ParseViceSnapshotToBuffers(
-            buf, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data());
-        QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.errorMessage()));
+        QBuffer buffer(&snapshot_bytes);
+        const vchar64::Result<vchar64::ImportReport> parse_result = vchar64::vice::ParseViceSnapshotToBuffers(
+            buffer, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data());
+        QVERIFY2(parse_result.isOk(), qPrintable(parse_result.isOk() ? QString() : parse_result.errorMessage()));
         QCOMPARE(charset_addr, static_cast<uint16_t>(0x5000U));
         QCOMPARE(screen_addr, static_cast<uint16_t>(0x4400U));
         QCOMPARE(color_ram[0], static_cast<uint8_t>(0x0EU));
         QCOMPARE((*ram64k)[0], static_cast<uint8_t>(0x2AU));
     }
     {
-        QByteArray snap = MakeViceHeaderPrefix("C64");
-        AppendViceModule(snap, "C64MEM", c64mem_payload);
+        QByteArray snapshot_bytes = MakeViceHeaderPrefix("C64");
+        AppendViceModule(snapshot_bytes, "C64MEM", c64mem_payload);
         const QByteArray cia2_short(static_cast<qsizetype>(kMinCia2Bytes - 1U), '\x00');
-        AppendViceModule(snap, "CIA2", cia2_short);
-        AppendViceModule(snap, "VIC-II", vic2_payload);
+        AppendViceModule(snapshot_bytes, "CIA2", cia2_short);
+        AppendViceModule(snapshot_bytes, "VIC-II", vic2_payload);
 
-        QBuffer buf(&snap);
-        const auto res = vchar64::vice::ParseViceSnapshotToBuffers(
-            buf, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data());
-        QVERIFY(!res.isOk());
-        QCOMPARE(res.error().code, vchar64::ErrorCode::CorruptViceSnapshot);
+        QBuffer buffer(&snapshot_bytes);
+        const vchar64::Result<vchar64::ImportReport> parse_result = vchar64::vice::ParseViceSnapshotToBuffers(
+            buffer, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data());
+        QVERIFY(!parse_result.isOk());
+        QCOMPARE(parse_result.error().code, vchar64::ErrorCode::CorruptViceSnapshot);
     }
 
     // 3. Truncated C128MEM module rejected.
     {
-        QByteArray snap = MakeViceHeaderPrefix("C64");
-        AppendViceModule(snap, "C128MEM", QByteArray(64, '\x00'));
-        AppendViceModule(snap, "CIA2", QByteArray(static_cast<qsizetype>(kMinCia2Bytes), '\x00'));
-        AppendViceModule(snap, "VIC-II", vic2_payload);
+        QByteArray snapshot_bytes = MakeViceHeaderPrefix("C64");
+        AppendViceModule(snapshot_bytes, "C128MEM", QByteArray(64, '\x00'));
+        AppendViceModule(snapshot_bytes, "CIA2", QByteArray(static_cast<qsizetype>(kMinCia2Bytes), '\x00'));
+        AppendViceModule(snapshot_bytes, "VIC-II", vic2_payload);
 
-        QBuffer buf(&snap);
-        const auto res = vchar64::vice::ParseViceSnapshotToBuffers(
-            buf, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data());
-        QVERIFY(!res.isOk());
-        QCOMPARE(res.error().code, vchar64::ErrorCode::CorruptViceSnapshot);
+        QBuffer buffer(&snapshot_bytes);
+        const vchar64::Result<vchar64::ImportReport> parse_result = vchar64::vice::ParseViceSnapshotToBuffers(
+            buffer, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data());
+        QVERIFY(!parse_result.isOk());
+        QCOMPARE(parse_result.error().code, vchar64::ErrorCode::CorruptViceSnapshot);
     }
 
     // 4. Module declaring length past EOF rejected.
     {
-        QByteArray snap = MakeViceHeaderPrefix("C64");
-        AppendViceModule(snap, "UNKNOWN", QByteArray(16, '\x00'), 4096U);
+        QByteArray snapshot_bytes = MakeViceHeaderPrefix("C64");
+        AppendViceModule(snapshot_bytes, "UNKNOWN", QByteArray(16, '\x00'), 4096U);
 
-        QBuffer buf(&snap);
-        const auto res = vchar64::vice::ParseViceSnapshotToBuffers(
-            buf, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data());
-        QVERIFY(!res.isOk());
-        QCOMPARE(res.error().code, vchar64::ErrorCode::CorruptViceSnapshot);
+        QBuffer buffer(&snapshot_bytes);
+        const vchar64::Result<vchar64::ImportReport> parse_result = vchar64::vice::ParseViceSnapshotToBuffers(
+            buffer, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data());
+        QVERIFY(!parse_result.isOk());
+        QCOMPARE(parse_result.error().code, vchar64::ErrorCode::CorruptViceSnapshot);
     }
 
     // 5. Missing CIA2 or missing VIC-II module rejected.
     {
-        QByteArray snap = MakeViceHeaderPrefix("C64");
-        AppendViceModule(snap, "C64MEM", c64mem_payload);
-        AppendViceModule(snap, "VIC-II", vic2_payload);
+        QByteArray snapshot_bytes = MakeViceHeaderPrefix("C64");
+        AppendViceModule(snapshot_bytes, "C64MEM", c64mem_payload);
+        AppendViceModule(snapshot_bytes, "VIC-II", vic2_payload);
 
-        QBuffer buf(&snap);
-        const auto res = vchar64::vice::ParseViceSnapshotToBuffers(
-            buf, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data());
-        QVERIFY(!res.isOk());
-        QCOMPARE(res.error().code, vchar64::ErrorCode::CorruptViceSnapshot);
+        QBuffer buffer(&snapshot_bytes);
+        const vchar64::Result<vchar64::ImportReport> parse_result = vchar64::vice::ParseViceSnapshotToBuffers(
+            buffer, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data());
+        QVERIFY(!parse_result.isOk());
+        QCOMPARE(parse_result.error().code, vchar64::ErrorCode::CorruptViceSnapshot);
     }
     {
-        QByteArray snap = MakeViceHeaderPrefix("C64");
-        AppendViceModule(snap, "C64MEM", c64mem_payload);
-        AppendViceModule(snap, "CIA2", QByteArray(static_cast<qsizetype>(kMinCia2Bytes), '\x00'));
+        QByteArray snapshot_bytes = MakeViceHeaderPrefix("C64");
+        AppendViceModule(snapshot_bytes, "C64MEM", c64mem_payload);
+        AppendViceModule(snapshot_bytes, "CIA2", QByteArray(static_cast<qsizetype>(kMinCia2Bytes), '\x00'));
 
-        QBuffer buf(&snap);
-        const auto res = vchar64::vice::ParseViceSnapshotToBuffers(
-            buf, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data());
-        QVERIFY(!res.isOk());
-        QCOMPARE(res.error().code, vchar64::ErrorCode::CorruptViceSnapshot);
+        QBuffer buffer(&snapshot_bytes);
+        const vchar64::Result<vchar64::ImportReport> parse_result = vchar64::vice::ParseViceSnapshotToBuffers(
+            buffer, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data());
+        QVERIFY(!parse_result.isOk());
+        QCOMPARE(parse_result.error().code, vchar64::ErrorCode::CorruptViceSnapshot);
     }
 }
 
@@ -553,35 +567,35 @@ void TestViceStudio::testViceSnapshotBitmapD018AddressingAndInfoAtomicity()
                               uint8_t d016,
                               uint8_t d018,
                               bool plant_seuck) {
-        QByteArray snap = MakeViceHeaderPrefix(use_c128 ? "C128" : "C64");
+        QByteArray snapshot_bytes = MakeViceHeaderPrefix(use_c128 ? "C128" : "C64");
         if (use_c128) {
-            auto mem = std::make_unique<vchar64::vice::VICESnapshotC128Mem>();
-            std::memset(mem.get(), 0, sizeof(*mem));
+            auto memory_module = std::make_unique<vchar64::vice::VICESnapshotC128Mem>();
+            std::memset(memory_module.get(), 0, sizeof(*memory_module));
             if (plant_seuck) {
-                static constexpr char kSig[] = "PRESS FIRE TO COMMENCE SUPADEATH";
-                std::memcpy(&mem->ram[0x3FDC], kSig, sizeof(kSig) - 1U);
+                static constexpr char kSeuckSignature[] = "PRESS FIRE TO COMMENCE SUPADEATH";
+                std::memcpy(&memory_module->ram[0x3FDC], kSeuckSignature, sizeof(kSeuckSignature) - 1U);
             }
             const QByteArray payload(
-                reinterpret_cast<const char*>(mem.get()),
-                static_cast<qsizetype>(sizeof(*mem)));
-            AppendViceModule(snap, "C128MEM", payload);
+                reinterpret_cast<const char*>(memory_module.get()),
+                static_cast<qsizetype>(sizeof(*memory_module)));
+            AppendViceModule(snapshot_bytes, "C128MEM", payload);
         } else {
-            auto mem = std::make_unique<vchar64::vice::VICESnapshotC64Mem>();
-            std::memset(mem.get(), 0, sizeof(*mem));
+            auto memory_module = std::make_unique<vchar64::vice::VICESnapshotC64Mem>();
+            std::memset(memory_module.get(), 0, sizeof(*memory_module));
             if (plant_seuck) {
-                static constexpr char kSig[] = "PRESS FIRE TO COMMENCE SUPADEATH";
-                std::memcpy(&mem->ram[0x3FDC], kSig, sizeof(kSig) - 1U);
+                static constexpr char kSeuckSignature[] = "PRESS FIRE TO COMMENCE SUPADEATH";
+                std::memcpy(&memory_module->ram[0x3FDC], kSeuckSignature, sizeof(kSeuckSignature) - 1U);
             }
             const QByteArray payload(
-                reinterpret_cast<const char*>(mem.get()),
-                static_cast<qsizetype>(sizeof(*mem)));
-            AppendViceModule(snap, "C64MEM", payload);
+                reinterpret_cast<const char*>(memory_module.get()),
+                static_cast<qsizetype>(sizeof(*memory_module)));
+            AppendViceModule(snapshot_bytes, "C64MEM", payload);
         }
 
         vchar64::vice::VICESnapshotCIA2 cia2 { };
         cia2.ora = cia2_ora;
         AppendViceModule(
-            snap,
+            snapshot_bytes,
             "CIA2",
             QByteArray(reinterpret_cast<const char*>(&cia2), static_cast<qsizetype>(sizeof(cia2))));
 
@@ -590,10 +604,10 @@ void TestViceStudio::testViceSnapshotBitmapD018AddressingAndInfoAtomicity()
         vic2.registers[0x16] = d016;
         vic2.registers[0x18] = d018;
         AppendViceModule(
-            snap,
+            snapshot_bytes,
             "VIC-II",
             QByteArray(reinterpret_cast<const char*>(&vic2), static_cast<qsizetype>(sizeof(vic2))));
-        return snap;
+        return snapshot_bytes;
     };
 
     auto ram64k = std::make_unique<std::array<uint8_t, 65536>>();
@@ -604,12 +618,12 @@ void TestViceStudio::testViceSnapshotBitmapD018AddressingAndInfoAtomicity()
 
     // 1a. VIC Bank 0 Bitmap Hi-Res ($D011=$3B, $D016=$08, $D018=$12 -> bitmap $0000, NOT legacy $0800).
     {
-        QByteArray snap = build_snapshot(false, 0x03U, 0x3BU, 0x08U, 0x12U, false);
-        QBuffer buf(&snap);
+        QByteArray snapshot_bytes = build_snapshot(false, 0x03U, 0x3BU, 0x08U, 0x12U, false);
+        QBuffer buffer(&snapshot_bytes);
         vchar64::vice::ViceSnapshotInfo info { };
-        const auto res = vchar64::vice::ParseViceSnapshotToBuffers(
-            buf, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data(), &info);
-        QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.errorMessage()));
+        const vchar64::Result<vchar64::ImportReport> parse_result = vchar64::vice::ParseViceSnapshotToBuffers(
+            buffer, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data(), &info);
+        QVERIFY2(parse_result.isOk(), qPrintable(parse_result.isOk() ? QString() : parse_result.errorMessage()));
         QCOMPARE(info.isC128, false);
         QCOMPARE(info.isSeuck, false);
         QCOMPARE(info.vicBank, static_cast<uint8_t>(0U));
@@ -624,12 +638,12 @@ void TestViceStudio::testViceSnapshotBitmapD018AddressingAndInfoAtomicity()
 
     // 1b. VIC Bank 0 Bitmap Multicolor ($D011=$3B, $D016=$18, $D018=$1C -> bitmap $2000, NOT legacy $3000).
     {
-        QByteArray snap = build_snapshot(false, 0x03U, 0x3BU, 0x18U, 0x1CU, false);
-        QBuffer buf(&snap);
+        QByteArray snapshot_bytes = build_snapshot(false, 0x03U, 0x3BU, 0x18U, 0x1CU, false);
+        QBuffer buffer(&snapshot_bytes);
         vchar64::vice::ViceSnapshotInfo info { };
-        const auto res = vchar64::vice::ParseViceSnapshotToBuffers(
-            buf, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data(), &info);
-        QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.errorMessage()));
+        const vchar64::Result<vchar64::ImportReport> parse_result = vchar64::vice::ParseViceSnapshotToBuffers(
+            buffer, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data(), &info);
+        QVERIFY2(parse_result.isOk(), qPrintable(parse_result.isOk() ? QString() : parse_result.errorMessage()));
         QCOMPARE(info.detectedBitmapMode, true);
         QCOMPARE(info.detectedVideoMode, static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_MULTICOLOR));
         QCOMPARE(info.detectedBitmapAddress, static_cast<uint16_t>(0x2000U));
@@ -640,24 +654,24 @@ void TestViceStudio::testViceSnapshotBitmapD018AddressingAndInfoAtomicity()
 
     // 1c. VIC Bank 1 (CIA2.ora=$02, base $4000): $D018=$12 -> $4000, $D018=$1C -> $6000.
     {
-        QByteArray snap_low = build_snapshot(false, 0x02U, 0x3BU, 0x08U, 0x12U, false);
-        QBuffer buf_low(&snap_low);
+        QByteArray snapshot_low = build_snapshot(false, 0x02U, 0x3BU, 0x08U, 0x12U, false);
+        QBuffer buffer_low(&snapshot_low);
         vchar64::vice::ViceSnapshotInfo info_low { };
-        const auto res_low = vchar64::vice::ParseViceSnapshotToBuffers(
-            buf_low, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data(), &info_low);
-        QVERIFY(res_low.isOk());
+        const vchar64::Result<vchar64::ImportReport> low_result = vchar64::vice::ParseViceSnapshotToBuffers(
+            buffer_low, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data(), &info_low);
+        QVERIFY(low_result.isOk());
         QCOMPARE(info_low.vicBank, static_cast<uint8_t>(1U));
         QCOMPARE(info_low.detectedBitmapAddress, static_cast<uint16_t>(0x4000U));
         QCOMPARE(charset_addr, static_cast<uint16_t>(0x4000U));
         QCOMPARE(info_low.detectedCharsetAddress, static_cast<uint16_t>(0x4800U));
         QCOMPARE(info_low.detectedScreenRamAddress, static_cast<uint16_t>(0x4400U));
 
-        QByteArray snap_high = build_snapshot(false, 0x02U, 0x3BU, 0x18U, 0x1CU, false);
-        QBuffer buf_high(&snap_high);
+        QByteArray snapshot_high = build_snapshot(false, 0x02U, 0x3BU, 0x18U, 0x1CU, false);
+        QBuffer buffer_high(&snapshot_high);
         vchar64::vice::ViceSnapshotInfo info_high { };
-        const auto res_high = vchar64::vice::ParseViceSnapshotToBuffers(
-            buf_high, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data(), &info_high);
-        QVERIFY(res_high.isOk());
+        const vchar64::Result<vchar64::ImportReport> high_result = vchar64::vice::ParseViceSnapshotToBuffers(
+            buffer_high, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data(), &info_high);
+        QVERIFY(high_result.isOk());
         QCOMPARE(info_high.vicBank, static_cast<uint8_t>(1U));
         QCOMPARE(info_high.detectedBitmapAddress, static_cast<uint16_t>(0x6000U));
         QCOMPARE(charset_addr, static_cast<uint16_t>(0x6000U));
@@ -665,12 +679,12 @@ void TestViceStudio::testViceSnapshotBitmapD018AddressingAndInfoAtomicity()
 
     // 1d. Invalid VIC-II BMM=1 && ECM=1 ($D011=$7B, $D018=$1C) -> ECM mode, charset math ($3000), not bitmap ($2000).
     {
-        QByteArray snap = build_snapshot(false, 0x03U, 0x7BU, 0x08U, 0x1CU, false);
-        QBuffer buf(&snap);
+        QByteArray snapshot_bytes = build_snapshot(false, 0x03U, 0x7BU, 0x08U, 0x1CU, false);
+        QBuffer buffer(&snapshot_bytes);
         vchar64::vice::ViceSnapshotInfo info { };
-        const auto res = vchar64::vice::ParseViceSnapshotToBuffers(
-            buf, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data(), &info);
-        QVERIFY(res.isOk());
+        const vchar64::Result<vchar64::ImportReport> parse_result = vchar64::vice::ParseViceSnapshotToBuffers(
+            buffer, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data(), &info);
+        QVERIFY(parse_result.isOk());
         QCOMPARE(info.detectedBitmapMode, false);
         QCOMPARE(info.detectedVideoMode, static_cast<uint8_t>(State::CHARACTER_MODE_EXTENDED_COLOR));
         QCOMPARE(charset_addr, static_cast<uint16_t>(0x3000U));
@@ -679,12 +693,12 @@ void TestViceStudio::testViceSnapshotBitmapD018AddressingAndInfoAtomicity()
 
     // 1e. SEUCK signature precedence overrides BMM=1 addresses ($F800 / $EC00).
     {
-        QByteArray snap = build_snapshot(false, 0x03U, 0x3BU, 0x18U, 0x1CU, true);
-        QBuffer buf(&snap);
+        QByteArray snapshot_bytes = build_snapshot(false, 0x03U, 0x3BU, 0x18U, 0x1CU, true);
+        QBuffer buffer(&snapshot_bytes);
         vchar64::vice::ViceSnapshotInfo info { };
-        const auto res = vchar64::vice::ParseViceSnapshotToBuffers(
-            buf, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data(), &info);
-        QVERIFY(res.isOk());
+        const vchar64::Result<vchar64::ImportReport> parse_result = vchar64::vice::ParseViceSnapshotToBuffers(
+            buffer, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data(), &info);
+        QVERIFY(parse_result.isOk());
         QCOMPARE(info.isSeuck, true);
         QCOMPARE(charset_addr, static_cast<uint16_t>(0xF800U));
         QCOMPARE(screen_addr, static_cast<uint16_t>(0xEC00U));
@@ -694,35 +708,35 @@ void TestViceStudio::testViceSnapshotBitmapD018AddressingAndInfoAtomicity()
 
     // 2. isC128 precedence: C128MEM only -> true; C64MEM -> false.
     {
-        QByteArray c128_snap = build_snapshot(true, 0x03U, 0x1BU, 0x08U, 0x14U, false);
-        QBuffer c128_buf(&c128_snap);
+        QByteArray c128_snapshot_bytes = build_snapshot(true, 0x03U, 0x1BU, 0x08U, 0x14U, false);
+        QBuffer c128_buffer(&c128_snapshot_bytes);
         vchar64::vice::ViceSnapshotInfo c128_info { };
-        const auto c128_res = vchar64::vice::ParseViceSnapshotToBuffers(
-            c128_buf, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data(), &c128_info);
-        QVERIFY(c128_res.isOk());
+        const vchar64::Result<vchar64::ImportReport> c128_result = vchar64::vice::ParseViceSnapshotToBuffers(
+            c128_buffer, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data(), &c128_info);
+        QVERIFY(c128_result.isOk());
         QCOMPARE(c128_info.isC128, true);
 
-        QByteArray c64_snap = build_snapshot(false, 0x03U, 0x1BU, 0x08U, 0x14U, false);
-        QBuffer c64_buf(&c64_snap);
+        QByteArray c64_snapshot_bytes = build_snapshot(false, 0x03U, 0x1BU, 0x08U, 0x14U, false);
+        QBuffer c64_buffer(&c64_snapshot_bytes);
         vchar64::vice::ViceSnapshotInfo c64_info { };
-        const auto c64_res = vchar64::vice::ParseViceSnapshotToBuffers(
-            c64_buf, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data(), &c64_info);
-        QVERIFY(c64_res.isOk());
+        const vchar64::Result<vchar64::ImportReport> c64_result = vchar64::vice::ParseViceSnapshotToBuffers(
+            c64_buffer, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data(), &c64_info);
+        QVERIFY(c64_result.isOk());
         QCOMPARE(c64_info.isC128, false);
     }
 
     // 3. Atomic failure invariance: ViceSnapshotInfo sentinel must stay untouched on every error path.
     auto make_sentinel = []() {
-        vchar64::vice::ViceSnapshotInfo s { };
-        s.isC128 = true;
-        s.isSeuck = true;
-        s.vicBank = 3U;
-        s.detectedCharsetAddress = 0xBEEFU;
-        s.detectedBitmapAddress = 0xCAFEU;
-        s.detectedScreenRamAddress = 0xDEADU;
-        s.detectedVideoMode = 4U;
-        s.detectedBitmapMode = true;
-        return s;
+        vchar64::vice::ViceSnapshotInfo info { };
+        info.isC128 = true;
+        info.isSeuck = true;
+        info.vicBank = 3U;
+        info.detectedCharsetAddress = 0xBEEFU;
+        info.detectedBitmapAddress = 0xCAFEU;
+        info.detectedScreenRamAddress = 0xDEADU;
+        info.detectedVideoMode = 4U;
+        info.detectedBitmapMode = true;
+        return info;
     };
     auto assert_sentinel_unchanged = [](const vchar64::vice::ViceSnapshotInfo& actual) {
         QCOMPARE(actual.isC128, true);
@@ -741,60 +755,60 @@ void TestViceStudio::testViceSnapshotBitmapD018AddressingAndInfoAtomicity()
 
     // (a) Valid C64MEM + CIA2 followed by truncated VIC-II module.
     {
-        QByteArray snap = MakeViceHeaderPrefix("C64");
-        AppendViceModule(snap, "C64MEM", c64mem_payload);
-        AppendViceModule(snap, "CIA2", cia2_payload);
-        AppendViceModule(snap, "VIC-II", QByteArray(16, '\x22'));
-        QBuffer buf(&snap);
+        QByteArray snapshot_bytes = MakeViceHeaderPrefix("C64");
+        AppendViceModule(snapshot_bytes, "C64MEM", c64mem_payload);
+        AppendViceModule(snapshot_bytes, "CIA2", cia2_payload);
+        AppendViceModule(snapshot_bytes, "VIC-II", QByteArray(16, '\x22'));
+        QBuffer buffer(&snapshot_bytes);
         vchar64::vice::ViceSnapshotInfo sentinel = make_sentinel();
-        const auto res = vchar64::vice::ParseViceSnapshotToBuffers(
-            buf, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data(), &sentinel);
-        QVERIFY(!res.isOk());
+        const vchar64::Result<vchar64::ImportReport> parse_result = vchar64::vice::ParseViceSnapshotToBuffers(
+            buffer, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data(), &sentinel);
+        QVERIFY(!parse_result.isOk());
         assert_sentinel_unchanged(sentinel);
     }
 
     // (b) Missing CIA2 module.
     {
-        QByteArray snap = MakeViceHeaderPrefix("C64");
-        AppendViceModule(snap, "C64MEM", c64mem_payload);
-        AppendViceModule(snap, "VIC-II", vic2_payload);
-        QBuffer buf(&snap);
+        QByteArray snapshot_bytes = MakeViceHeaderPrefix("C64");
+        AppendViceModule(snapshot_bytes, "C64MEM", c64mem_payload);
+        AppendViceModule(snapshot_bytes, "VIC-II", vic2_payload);
+        QBuffer buffer(&snapshot_bytes);
         vchar64::vice::ViceSnapshotInfo sentinel = make_sentinel();
-        const auto res = vchar64::vice::ParseViceSnapshotToBuffers(
-            buf, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data(), &sentinel);
-        QVERIFY(!res.isOk());
+        const vchar64::Result<vchar64::ImportReport> parse_result = vchar64::vice::ParseViceSnapshotToBuffers(
+            buffer, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data(), &sentinel);
+        QVERIFY(!parse_result.isOk());
         assert_sentinel_unchanged(sentinel);
     }
 
     // (c) Truncated C128MEM module.
     {
-        QByteArray snap = MakeViceHeaderPrefix("C128");
-        AppendViceModule(snap, "C128MEM", QByteArray(64, '\x00'));
-        AppendViceModule(snap, "CIA2", cia2_payload);
-        AppendViceModule(snap, "VIC-II", vic2_payload);
-        QBuffer buf(&snap);
+        QByteArray snapshot_bytes = MakeViceHeaderPrefix("C128");
+        AppendViceModule(snapshot_bytes, "C128MEM", QByteArray(64, '\x00'));
+        AppendViceModule(snapshot_bytes, "CIA2", cia2_payload);
+        AppendViceModule(snapshot_bytes, "VIC-II", vic2_payload);
+        QBuffer buffer(&snapshot_bytes);
         vchar64::vice::ViceSnapshotInfo sentinel = make_sentinel();
-        const auto res = vchar64::vice::ParseViceSnapshotToBuffers(
-            buf, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data(), &sentinel);
-        QVERIFY(!res.isOk());
+        const vchar64::Result<vchar64::ImportReport> parse_result = vchar64::vice::ParseViceSnapshotToBuffers(
+            buffer, ram64k->data(), &charset_addr, &screen_addr, color_ram.data(), vic_regs.data(), &sentinel);
+        QVERIFY(!parse_result.isOk());
         assert_sentinel_unchanged(sentinel);
     }
 
     // (d) Null buffer64k pointer.
     {
-        QByteArray snap = build_snapshot(false, 0x03U, 0x1BU, 0x08U, 0x14U, false);
-        QBuffer buf(&snap);
+        QByteArray snapshot_bytes = build_snapshot(false, 0x03U, 0x1BU, 0x08U, 0x14U, false);
+        QBuffer buffer(&snapshot_bytes);
         vchar64::vice::ViceSnapshotInfo sentinel = make_sentinel();
-        const auto res = vchar64::vice::ParseViceSnapshotToBuffers(
-            buf, nullptr, &charset_addr, &screen_addr, color_ram.data(), vic_regs.data(), &sentinel);
-        QVERIFY(!res.isOk());
+        const vchar64::Result<vchar64::ImportReport> parse_result = vchar64::vice::ParseViceSnapshotToBuffers(
+            buffer, nullptr, &charset_addr, &screen_addr, color_ram.data(), vic_regs.data(), &sentinel);
+        QVERIFY(!parse_result.isOk());
         assert_sentinel_unchanged(sentinel);
     }
 
     // (e) Nonexistent file path via const QString& overload.
     {
         vchar64::vice::ViceSnapshotInfo sentinel = make_sentinel();
-        const auto res = vchar64::vice::ParseViceSnapshotToBuffers(
+        const vchar64::Result<vchar64::ImportReport> parse_result = vchar64::vice::ParseViceSnapshotToBuffers(
             QStringLiteral("/nonexistent/vchar64_missing_snapshot.vsf"),
             ram64k->data(),
             &charset_addr,
@@ -802,7 +816,7 @@ void TestViceStudio::testViceSnapshotBitmapD018AddressingAndInfoAtomicity()
             color_ram.data(),
             vic_regs.data(),
             &sentinel);
-        QVERIFY(!res.isOk());
+        QVERIFY(!parse_result.isOk());
         assert_sentinel_unchanged(sentinel);
     }
 }
@@ -831,21 +845,22 @@ void TestViceStudio::testViceRipOnePerTileGuessedColors()
         (*ram)[kScreenAddr + 10U] = 42U;
         (*ram)[kColorAddr + 10U] = 0xFAU; // High nibble must mask to 0x0A.
 
-        vchar64::vice::ViceRipConfig cfg;
-        cfg.charsetOrBitmapAddress = 0x1235U;
-        cfg.screenRamAddress = static_cast<uint16_t>(kScreenAddr);
-        cfg.colorRamAddress = static_cast<int32_t>(kColorAddr);
-        cfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_HIRES);
-        cfg.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_TILE);
-        cfg.mapSize = QSize(40, 25);
+        vchar64::vice::ViceRipConfig config;
+        config.charsetOrBitmapAddress = 0x1235U;
+        config.screenRamAddress = static_cast<uint16_t>(kScreenAddr);
+        config.colorRamAddress = static_cast<int32_t>(kColorAddr);
+        config.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_HIRES);
+        config.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_TILE);
+        config.mapSize = QSize(40, 25);
 
-        State st;
-        const auto res = vchar64::vice::RipFromViceSnapshot(st, ram->data(), color_ram.data(), vic_regs.data(), cfg);
-        QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.errorMessage()));
-        QCOMPARE(st.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_TILE);
-        QCOMPARE(st.tileColors()[7], static_cast<uint8_t>(0x05U));
-        QCOMPARE(st.tileColors()[42], static_cast<uint8_t>(0x0AU));
-        QCOMPARE(st.tileColors()[99], State::TILE_COLORS_DEFAULT);
+        State state;
+        const vchar64::Result<vchar64::ImportReport> rip_result
+            = vchar64::vice::RipFromViceSnapshot(state, ram->data(), color_ram.data(), vic_regs.data(), config);
+        QVERIFY2(rip_result.isOk(), qPrintable(rip_result.isOk() ? QString() : rip_result.errorMessage()));
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_TILE);
+        QCOMPARE(state.tileColors()[7], static_cast<uint8_t>(0x05U));
+        QCOMPARE(state.tileColors()[42], static_cast<uint8_t>(0x0AU));
+        QCOMPARE(state.tileColors()[99], State::TILE_COLORS_DEFAULT);
     }
 
     // 1b. Arbitrary Tile Table with tileCount < 256 (16 tiles) and out-of-range screen bytes.
@@ -861,26 +876,27 @@ void TestViceStudio::testViceRipOnePerTileGuessedColors()
         (*ram)[kScreenAddr + 3U] = 0xFFU;
         color_ram[3] = 0x07U;
 
-        vchar64::vice::ViceRipConfig cfg;
-        cfg.charsetOrBitmapAddress = 0x2000U;
-        cfg.screenRamAddress = static_cast<uint16_t>(kScreenAddr);
-        cfg.colorRamAddress = -1;
-        cfg.useTileTable = true;
-        cfg.tileTableAddress = 0x3000U;
-        cfg.tileSize = QSize(2, 2);
-        cfg.tileCount = 16;
-        cfg.mapSize = QSize(20, 12);
-        cfg.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_TILE);
+        vchar64::vice::ViceRipConfig config;
+        config.charsetOrBitmapAddress = 0x2000U;
+        config.screenRamAddress = static_cast<uint16_t>(kScreenAddr);
+        config.colorRamAddress = -1;
+        config.useTileTable = true;
+        config.tileTableAddress = 0x3000U;
+        config.tileSize = QSize(2, 2);
+        config.tileCount = 16;
+        config.mapSize = QSize(20, 12);
+        config.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_TILE);
 
-        State st;
-        const auto res = vchar64::vice::RipFromViceSnapshot(st, ram->data(), color_ram.data(), vic_regs.data(), cfg);
-        QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.errorMessage()));
-        QCOMPARE(st.maxTiles(), 16);
-        QCOMPARE(st.tileColors().size(), static_cast<size_t>(State::kMaxArbitraryTiles));
-        QCOMPARE(st.tileColors()[3], static_cast<uint8_t>(0x0EU));
-        QCOMPARE(st.map()[1], static_cast<uint16_t>(0U));
-        QCOMPARE(st.map()[2], static_cast<uint16_t>(0U));
-        QCOMPARE(st.map()[3], static_cast<uint16_t>(0U));
+        State state;
+        const vchar64::Result<vchar64::ImportReport> rip_result
+            = vchar64::vice::RipFromViceSnapshot(state, ram->data(), color_ram.data(), vic_regs.data(), config);
+        QVERIFY2(rip_result.isOk(), qPrintable(rip_result.isOk() ? QString() : rip_result.errorMessage()));
+        QCOMPARE(state.maxTiles(), 16);
+        QCOMPARE(state.tileColors().size(), static_cast<size_t>(State::kMaxArbitraryTiles));
+        QCOMPARE(state.tileColors()[3], static_cast<uint8_t>(0x0EU));
+        QCOMPARE(state.map()[1], static_cast<uint16_t>(0U));
+        QCOMPARE(state.map()[2], static_cast<uint16_t>(0U));
+        QCOMPARE(state.map()[3], static_cast<uint16_t>(0U));
     }
 }
 
@@ -889,81 +905,84 @@ void TestViceStudio::testViceSnapshotRipperModes()
     std::vector<uint8_t> ram(65536U, 0U);
     std::array<uint8_t, 1024> color_ram { };
     std::array<uint8_t, 64> vic_regs { };
-    vic_regs[0x21] = 0U; // Black bg
-    vic_regs[0x22] = 2U; // Red mc1
-    vic_regs[0x23] = 7U; // Yellow mc2
-    vic_regs[0x24] = 6U; // Blue bg3
+    vic_regs[0x21] = 0U; // Black background.
+    vic_regs[0x22] = 2U; // Red multicolor 1.
+    vic_regs[0x23] = 7U; // Yellow multicolor 2.
+    vic_regs[0x24] = 6U; // Blue background 3.
 
     // 1. Arbitrary single-byte offsets + custom Color RAM address.
     const uint16_t odd_charset = 0x1235U;
     const uint16_t odd_screen = 0x0503U;
     const uint16_t odd_color = 0x9001U;
-    ram[odd_charset + 8U * 3U] = 0xAAU; // Char 3 row 0
-    ram[odd_screen + 0U] = 3U; // Cell (0,0) = char 3
-    ram[odd_color + 0U] = 0x0EU; // Light blue
+    ram[odd_charset + 8U * 3U] = 0xAAU; // Char 3 row 0.
+    ram[odd_screen + 0U] = 3U; // Cell (0,0) = char 3.
+    ram[odd_color + 0U] = 0x0EU; // Light blue.
 
-    vchar64::vice::ViceRipConfig odd_cfg;
-    odd_cfg.charsetOrBitmapAddress = odd_charset;
-    odd_cfg.screenRamAddress = odd_screen;
-    odd_cfg.colorRamAddress = static_cast<int32_t>(odd_color);
-    odd_cfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_HIRES);
-    odd_cfg.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_CHAR);
+    vchar64::vice::ViceRipConfig unaligned_config;
+    unaligned_config.charsetOrBitmapAddress = odd_charset;
+    unaligned_config.screenRamAddress = odd_screen;
+    unaligned_config.colorRamAddress = static_cast<int32_t>(odd_color);
+    unaligned_config.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_HIRES);
+    unaligned_config.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_CHAR);
 
-    State st1;
-    const auto r1 = vchar64::vice::RipFromViceSnapshot(st1, ram.data(), color_ram.data(), vic_regs.data(), odd_cfg);
-    QVERIFY2(r1.isOk(), qPrintable(r1.errorMessage()));
-    QCOMPARE(st1.charset()[8U * 3U], uint8_t { 0xAAU });
-    QCOMPARE(st1.getTileIndexFromMap(QPoint(0, 0)), 3);
-    QCOMPARE(st1.getColorFromMap(QPoint(0, 0)), 0x0E);
+    State unaligned_state;
+    const vchar64::Result<vchar64::ImportReport> unaligned_result = vchar64::vice::RipFromViceSnapshot(
+        unaligned_state, ram.data(), color_ram.data(), vic_regs.data(), unaligned_config);
+    QVERIFY2(unaligned_result.isOk(), qPrintable(unaligned_result.errorMessage()));
+    QCOMPARE(unaligned_state.charset()[8U * 3U], uint8_t { 0xAAU });
+    QCOMPARE(unaligned_state.getTileIndexFromMap(QPoint(0, 0)), 3);
+    QCOMPARE(unaligned_state.getColorFromMap(QPoint(0, 0)), 0x0E);
 
     // 2. Arbitrary 2x2 Tile Table scanner.
-    const uint16_t tile_tbl = 0x3123U;
-    ram[tile_tbl + 4U] = 10U;
-    ram[tile_tbl + 5U] = 11U;
-    ram[tile_tbl + 6U] = 12U;
-    ram[tile_tbl + 7U] = 13U;
-    ram[odd_screen + 1U] = 1U; // Tile #1 at cell (1,0)
+    const uint16_t tile_table_address = 0x3123U;
+    ram[tile_table_address + 4U] = 10U;
+    ram[tile_table_address + 5U] = 11U;
+    ram[tile_table_address + 6U] = 12U;
+    ram[tile_table_address + 7U] = 13U;
+    ram[odd_screen + 1U] = 1U; // Tile #1 at cell (1,0).
 
-    vchar64::vice::ViceRipConfig tile_cfg;
-    tile_cfg.charsetOrBitmapAddress = odd_charset;
-    tile_cfg.screenRamAddress = odd_screen;
-    tile_cfg.useTileTable = true;
-    tile_cfg.tileTableAddress = tile_tbl;
-    tile_cfg.tileSize = QSize(2, 2);
-    tile_cfg.tileCount = 16;
-    tile_cfg.mapSize = QSize(20, 12);
+    vchar64::vice::ViceRipConfig tile_config;
+    tile_config.charsetOrBitmapAddress = odd_charset;
+    tile_config.screenRamAddress = odd_screen;
+    tile_config.useTileTable = true;
+    tile_config.tileTableAddress = tile_table_address;
+    tile_config.tileSize = QSize(2, 2);
+    tile_config.tileCount = 16;
+    tile_config.mapSize = QSize(20, 12);
 
-    State st2;
-    const auto r2 = vchar64::vice::RipFromViceSnapshot(st2, ram.data(), color_ram.data(), vic_regs.data(), tile_cfg);
-    QVERIFY2(r2.isOk(), qPrintable(r2.errorMessage()));
-    QVERIFY(st2.isArbitraryTileLayout());
-    QCOMPARE(st2.tileProperties().size, QSize(2, 2));
-    QCOMPARE(st2.getTileCharIndex(1, 0, 0), 10);
-    QCOMPARE(st2.getTileCharIndex(1, 1, 1), 13);
-    QCOMPARE(st2.getTileIndexFromMap(QPoint(1, 0)), 1);
+    State tile_state;
+    const vchar64::Result<vchar64::ImportReport> tile_result = vchar64::vice::RipFromViceSnapshot(
+        tile_state, ram.data(), color_ram.data(), vic_regs.data(), tile_config);
+    QVERIFY2(tile_result.isOk(), qPrintable(tile_result.errorMessage()));
+    QVERIFY(tile_state.isArbitraryTileLayout());
+    QCOMPARE(tile_state.tileProperties().size, QSize(2, 2));
+    QCOMPARE(tile_state.getTileCharIndex(1, 0, 0), 10);
+    QCOMPARE(tile_state.getTileCharIndex(1, 1, 1), 13);
+    QCOMPARE(tile_state.getTileIndexFromMap(QPoint(1, 0)), 1);
 
     // 3. Picture Rip Mode (40x25 Bitmap Multicolor).
-    const uint16_t bmp_addr = 0x6000U;
-    const uint16_t scr_addr = 0x4000U;
-    ram[bmp_addr + 0U] = 0x5AU;
-    ram[scr_addr + 0U] = 0x3AU; // VmxHi=3, VmxLo=10
-    color_ram[0] = 0x05U; // Green
+    const uint16_t bitmap_address = 0x6000U;
+    const uint16_t screen_address = 0x4000U;
+    ram[bitmap_address + 0U] = 0x5AU;
+    ram[screen_address + 0U] = 0x3AU; // VmxHi=3, VmxLo=10.
+    color_ram[0] = 0x05U; // Green.
 
-    vchar64::vice::ViceRipConfig pic_cfg;
-    pic_cfg.charsetOrBitmapAddress = bmp_addr;
-    pic_cfg.screenRamAddress = scr_addr;
-    pic_cfg.colorRamAddress = -1; // Hardware $D800
-    pic_cfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
-    pic_cfg.pictureRipMode = true;
+    vchar64::vice::ViceRipConfig picture_config;
+    picture_config.charsetOrBitmapAddress = bitmap_address;
+    picture_config.screenRamAddress = screen_address;
+    picture_config.colorRamAddress = -1; // Hardware $D800.
+    picture_config.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+    picture_config.pictureRipMode = true;
 
-    State st3;
-    const auto r3 = vchar64::vice::RipFromViceSnapshot(st3, ram.data(), color_ram.data(), vic_regs.data(), pic_cfg);
-    QVERIFY2(r3.isOk(), qPrintable(r3.errorMessage()));
-    QCOMPARE(st3.characterMode(), State::CHARACTER_MODE_BITMAP_MULTICOLOR);
-    QCOMPARE(st3.activeCharCount(), 1000);
-    QCOMPARE(st3.charset()[0], uint8_t { 0x5AU });
-    QCOMPARE(st3.getScreenColorFromMap(QPoint(0, 0)), 0x3A);
-    QCOMPARE(st3.getColorFromMap(QPoint(0, 0)), 0x05);
+    State picture_state;
+    const vchar64::Result<vchar64::ImportReport> picture_result = vchar64::vice::RipFromViceSnapshot(
+        picture_state, ram.data(), color_ram.data(), vic_regs.data(), picture_config);
+    QVERIFY2(picture_result.isOk(), qPrintable(picture_result.errorMessage()));
+    QCOMPARE(picture_state.characterMode(), State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+    QCOMPARE(picture_state.activeCharCount(), 1000);
+    QCOMPARE(picture_state.charset()[0], uint8_t { 0x5AU });
+    QCOMPARE(picture_state.getScreenColorFromMap(QPoint(0, 0)), 0x3A);
+    QCOMPARE(picture_state.getColorFromMap(QPoint(0, 0)), 0x05);
 }
 
 void TestViceStudio::testViceMergeCompatibilityMatrix()
@@ -1003,12 +1022,12 @@ void TestViceStudio::testViceMergeCompatibilityMatrix()
     State text_2x2_formula;
     QVERIFY(text_2x2_formula.setTilePropertiesDirect(
         State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_FORMULA, 0 }));
-    State text_2x2_arb;
-    init_arbitrary_state(text_2x2_arb, QSize(2, 2), 32);
-    State bitmap_hr;
-    init_bitmap_state(bitmap_hr, State::CHARACTER_MODE_BITMAP_HIRES);
-    State bitmap_mc;
-    init_bitmap_state(bitmap_mc, State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+    State text_2x2_arbitrary;
+    init_arbitrary_state(text_2x2_arbitrary, QSize(2, 2), 32);
+    State bitmap_hires;
+    init_bitmap_state(bitmap_hires, State::CHARACTER_MODE_BITMAP_HIRES);
+    State bitmap_multicolor;
+    init_bitmap_state(bitmap_multicolor, State::CHARACTER_MODE_BITMAP_MULTICOLOR);
 
     vchar64::ViceMergePayload payload_text_1x1;
     payload_text_1x1.tileProperties = State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 };
@@ -1016,11 +1035,11 @@ void TestViceStudio::testViceMergeCompatibilityMatrix()
     vchar64::ViceMergePayload payload_bitmap;
     payload_bitmap.isBitmapSource = true;
 
-    vchar64::ViceMergePayload payload_2x2_arb;
-    payload_2x2_arb.tileProperties = State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 32 };
+    vchar64::ViceMergePayload payload_2x2_arbitrary;
+    payload_2x2_arbitrary.tileProperties = State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 32 };
 
-    vchar64::ViceMergePayload payload_4x4_arb;
-    payload_4x4_arb.tileProperties = State::TileProperties { QSize(4, 4), 1, State::TILE_LAYOUT_ARBITRARY, 16 };
+    vchar64::ViceMergePayload payload_4x4_arbitrary;
+    payload_4x4_arbitrary.tileProperties = State::TileProperties { QSize(4, 4), 1, State::TILE_LAYOUT_ARBITRARY, 16 };
 
     auto verify_case = [](const State& target,
                            const vchar64::ViceMergePayload& payload,
@@ -1028,27 +1047,27 @@ void TestViceStudio::testViceMergeCompatibilityMatrix()
                            bool expect_map,
                            bool expect_vic_colors,
                            bool expect_bg_only) {
-        const vchar64::ViceMergeCompatibility compat = vchar64::CheckViceMergeCompatibility(target, payload);
-        QCOMPARE(compat.canMergeCharset, expect_charset);
-        QCOMPARE(compat.canMergeMap, expect_map);
-        QCOMPARE(compat.canMergeVicColors, expect_vic_colors);
-        QCOMPARE(compat.vicColorsBgOnly, expect_bg_only);
+        const vchar64::ViceMergeCompatibility compatibility = vchar64::CheckViceMergeCompatibility(target, payload);
+        QCOMPARE(compatibility.canMergeCharset, expect_charset);
+        QCOMPARE(compatibility.canMergeMap, expect_map);
+        QCOMPARE(compatibility.canMergeVicColors, expect_vic_colors);
+        QCOMPARE(compatibility.vicColorsBgOnly, expect_bg_only);
         if (!expect_charset || !expect_map || !expect_vic_colors) {
-            QVERIFY(!compat.incompatibilityReason.isEmpty());
+            QVERIFY(!compatibility.incompatibilityReason.isEmpty());
         } else {
-            QVERIFY(compat.incompatibilityReason.isEmpty());
+            QVERIFY(compatibility.incompatibilityReason.isEmpty());
         }
     };
 
     verify_case(text_1x1_formula, payload_text_1x1, true, true, true, false);
     verify_case(text_1x1_formula, payload_bitmap, false, false, true, false);
-    verify_case(bitmap_hr, payload_text_1x1, false, false, false, false);
-    verify_case(bitmap_mc, payload_text_1x1, false, false, true, true);
-    verify_case(text_2x2_arb, payload_2x2_arb, true, true, true, false);
-    verify_case(text_2x2_formula, payload_2x2_arb, true, false, true, false);
-    verify_case(text_1x1_formula, payload_2x2_arb, true, false, true, false);
-    verify_case(text_2x2_arb, payload_text_1x1, true, false, true, false);
-    verify_case(text_2x2_arb, payload_4x4_arb, true, false, true, false);
+    verify_case(bitmap_hires, payload_text_1x1, false, false, false, false);
+    verify_case(bitmap_multicolor, payload_text_1x1, false, false, true, true);
+    verify_case(text_2x2_arbitrary, payload_2x2_arbitrary, true, true, true, false);
+    verify_case(text_2x2_formula, payload_2x2_arbitrary, true, false, true, false);
+    verify_case(text_1x1_formula, payload_2x2_arbitrary, true, false, true, false);
+    verify_case(text_2x2_arbitrary, payload_text_1x1, true, false, true, false);
+    verify_case(text_2x2_arbitrary, payload_4x4_arbitrary, true, false, true, false);
 }
 
 void TestViceStudio::testApplyViceMergeToStateEndToEndAndUndoRedo()
@@ -1063,21 +1082,23 @@ void TestViceStudio::testApplyViceMergeToStateEndToEndAndUndoRedo()
         payload.mapCells.assign(1000U, 1U);
         payload.colorCells.assign(1000U, 0x0EU);
 
-        vchar64::ViceMergeSelection empty_sel;
-        const vchar64::Result<vchar64::ImportReport> r_empty = vchar64::ApplyViceMergeToState(target, payload, empty_sel);
-        QVERIFY(!r_empty.isOk());
+        vchar64::ViceMergeSelection empty_selection;
+        const vchar64::Result<vchar64::ImportReport> empty_result
+            = vchar64::ApplyViceMergeToState(target, payload, empty_selection);
+        QVERIFY(!empty_result.isOk());
         QCOMPARE(target.undoStack()->count(), 0);
 
-        vchar64::ViceMergePayload bmp_payload = payload;
-        bmp_payload.isBitmapSource = true;
-        vchar64::ViceMergeSelection charset_sel;
-        charset_sel.importCharset = true;
-        const vchar64::Result<vchar64::ImportReport> r_bmp_src = vchar64::ApplyViceMergeToState(target, bmp_payload, charset_sel);
-        QVERIFY(!r_bmp_src.isOk());
+        vchar64::ViceMergePayload bitmap_payload = payload;
+        bitmap_payload.isBitmapSource = true;
+        vchar64::ViceMergeSelection charset_selection;
+        charset_selection.importCharset = true;
+        const vchar64::Result<vchar64::ImportReport> bitmap_source_result
+            = vchar64::ApplyViceMergeToState(target, bitmap_payload, charset_selection);
+        QVERIFY(!bitmap_source_result.isOk());
         QCOMPARE(target.undoStack()->count(), 0);
 
-        State bmp_hires_target;
-        QVERIFY(bmp_hires_target.assignImportedBuffers(
+        State bitmap_hires_target;
+        QVERIFY(bitmap_hires_target.assignImportedBuffers(
             State::makeDefaultCharsetBuffer(1000),
             State::makeDefaultTileColorsBuffer(1000),
             QSize(40, 25),
@@ -1088,40 +1109,45 @@ void TestViceStudio::testApplyViceMergeToStateEndToEndAndUndoRedo()
             State::CHARACTER_MODE_BITMAP_HIRES,
             State::makeDefaultTileScreenColorsBuffer(1000),
             std::vector<State::ScreenColorMapBuffer> { State::ScreenColorMapBuffer(1000U, 0x10U) }));
-        bmp_hires_target.clearUndoStack();
-        const vchar64::Result<vchar64::ImportReport> r_bmp_tgt_cs = vchar64::ApplyViceMergeToState(bmp_hires_target, payload, charset_sel);
-        QVERIFY(!r_bmp_tgt_cs.isOk());
-        QCOMPARE(bmp_hires_target.undoStack()->count(), 0);
+        bitmap_hires_target.clearUndoStack();
+        const vchar64::Result<vchar64::ImportReport> bitmap_target_charset_result
+            = vchar64::ApplyViceMergeToState(bitmap_hires_target, payload, charset_selection);
+        QVERIFY(!bitmap_target_charset_result.isOk());
+        QCOMPARE(bitmap_hires_target.undoStack()->count(), 0);
 
-        vchar64::ViceMergeSelection vic_colors_sel;
-        vic_colors_sel.importVicColors = true;
-        const vchar64::Result<vchar64::ImportReport> r_bmp_hr_vic = vchar64::ApplyViceMergeToState(bmp_hires_target, payload, vic_colors_sel);
-        QVERIFY(!r_bmp_hr_vic.isOk());
-        QCOMPARE(bmp_hires_target.undoStack()->count(), 0);
+        vchar64::ViceMergeSelection vic_colors_selection;
+        vic_colors_selection.importVicColors = true;
+        const vchar64::Result<vchar64::ImportReport> bitmap_hires_vic_result
+            = vchar64::ApplyViceMergeToState(bitmap_hires_target, payload, vic_colors_selection);
+        QVERIFY(!bitmap_hires_vic_result.isOk());
+        QCOMPARE(bitmap_hires_target.undoStack()->count(), 0);
 
         vchar64::ViceMergePayload bad_charset_payload = payload;
         bad_charset_payload.charset.assign(1024U, 0xAAU);
-        const vchar64::Result<vchar64::ImportReport> r_bad_cs = vchar64::ApplyViceMergeToState(target, bad_charset_payload, charset_sel);
-        QVERIFY(!r_bad_cs.isOk());
+        const vchar64::Result<vchar64::ImportReport> bad_charset_result
+            = vchar64::ApplyViceMergeToState(target, bad_charset_payload, charset_selection);
+        QVERIFY(!bad_charset_result.isOk());
         QCOMPARE(target.undoStack()->count(), 0);
 
         vchar64::ViceMergePayload bad_map_payload = payload;
         bad_map_payload.mapCells.assign(100U, 0U);
-        vchar64::ViceMergeSelection map_add_sel;
-        map_add_sel.importMap = true;
-        map_add_sel.mapMode = vchar64::ViceMapMergeMode::kAddNewMapTab;
-        const vchar64::Result<vchar64::ImportReport> r_bad_map = vchar64::ApplyViceMergeToState(target, bad_map_payload, map_add_sel);
-        QVERIFY(!r_bad_map.isOk());
+        vchar64::ViceMergeSelection map_add_selection;
+        map_add_selection.importMap = true;
+        map_add_selection.mapMode = vchar64::ViceMapMergeMode::kAddNewMapTab;
+        const vchar64::Result<vchar64::ImportReport> bad_map_result
+            = vchar64::ApplyViceMergeToState(target, bad_map_payload, map_add_selection);
+        QVERIFY(!bad_map_result.isOk());
         QCOMPARE(target.undoStack()->count(), 0);
 
         State formula_2x2;
         QVERIFY(formula_2x2.setTilePropertiesDirect(
             State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_FORMULA, 0 }));
         formula_2x2.clearUndoStack();
-        vchar64::ViceMergePayload arb_2x2_payload = payload;
-        arb_2x2_payload.tileProperties = State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 32 };
-        const vchar64::Result<vchar64::ImportReport> r_formula = vchar64::ApplyViceMergeToState(formula_2x2, arb_2x2_payload, map_add_sel);
-        QVERIFY(!r_formula.isOk());
+        vchar64::ViceMergePayload arbitrary_2x2_payload = payload;
+        arbitrary_2x2_payload.tileProperties = State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 32 };
+        const vchar64::Result<vchar64::ImportReport> formula_result
+            = vchar64::ApplyViceMergeToState(formula_2x2, arbitrary_2x2_payload, map_add_selection);
+        QVERIFY(!formula_result.isOk());
         QCOMPARE(formula_2x2.undoStack()->count(), 0);
 
         State full_maps_state;
@@ -1129,8 +1155,9 @@ void TestViceStudio::testApplyViceMergeToStateEndToEndAndUndoRedo()
         std::vector<State::ColorMapBuffer> colors_255(static_cast<size_t>(State::kMaxMaps), State::ColorMapBuffer(1U, 0x0BU));
         QVERIFY(full_maps_state.replaceMaps(QSize(1, 1), std::move(maps_255), std::move(colors_255)));
         full_maps_state.clearUndoStack();
-        const vchar64::Result<vchar64::ImportReport> r_max_maps = vchar64::ApplyViceMergeToState(full_maps_state, payload, map_add_sel);
-        QVERIFY(!r_max_maps.isOk());
+        const vchar64::Result<vchar64::ImportReport> max_maps_result
+            = vchar64::ApplyViceMergeToState(full_maps_state, payload, map_add_selection);
+        QVERIFY(!max_maps_result.isOk());
         QCOMPARE(full_maps_state.undoStack()->count(), 0);
     }
 
@@ -1139,25 +1166,25 @@ void TestViceStudio::testApplyViceMergeToStateEndToEndAndUndoRedo()
         State near_cap_state;
         const size_t full_4096_cells = 4096U * 4096U;
         const size_t almost_4096_cells = 4096U * 4095U;
-        std::vector<QSize> var_sizes {
+        std::vector<QSize> variable_sizes {
             QSize(4096, 4096),
             QSize(4096, 4096),
             QSize(4096, 4096),
             QSize(4096, 4095),
             QSize(40, 25),
         };
-        std::vector<State::MapBuffer> var_maps;
-        var_maps.reserve(5U);
-        var_maps.emplace_back(full_4096_cells, 0U);
-        var_maps.emplace_back(full_4096_cells, 0U);
-        var_maps.emplace_back(full_4096_cells, 0U);
-        var_maps.emplace_back(almost_4096_cells, 0U);
-        var_maps.emplace_back(1000U, 0U);
+        std::vector<State::MapBuffer> variable_maps;
+        variable_maps.reserve(5U);
+        variable_maps.emplace_back(full_4096_cells, 0U);
+        variable_maps.emplace_back(full_4096_cells, 0U);
+        variable_maps.emplace_back(full_4096_cells, 0U);
+        variable_maps.emplace_back(almost_4096_cells, 0U);
+        variable_maps.emplace_back(1000U, 0U);
         QVERIFY(near_cap_state.assignImportedBuffersVariableMaps(
             State::makeDefaultCharsetBuffer(256),
             State::makeDefaultTileColorsBuffer(256),
-            std::move(var_sizes),
-            std::move(var_maps),
+            std::move(variable_sizes),
+            std::move(variable_maps),
             std::vector<State::ColorMapBuffer> { },
             State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 },
             std::vector<uint16_t> { },
@@ -1168,11 +1195,12 @@ void TestViceStudio::testApplyViceMergeToStateEndToEndAndUndoRedo()
         vchar64::ViceMergePayload too_big_replace;
         too_big_replace.mapSize = QSize(100, 50);
         too_big_replace.mapCells.assign(5000U, 0U);
-        vchar64::ViceMergeSelection replace_sel;
-        replace_sel.importMap = true;
-        replace_sel.mapMode = vchar64::ViceMapMergeMode::kReplaceActiveMap;
-        const vchar64::Result<vchar64::ImportReport> r_cap = vchar64::ApplyViceMergeToState(near_cap_state, too_big_replace, replace_sel);
-        QVERIFY(!r_cap.isOk());
+        vchar64::ViceMergeSelection replace_selection;
+        replace_selection.importMap = true;
+        replace_selection.mapMode = vchar64::ViceMapMergeMode::kReplaceActiveMap;
+        const vchar64::Result<vchar64::ImportReport> cap_result
+            = vchar64::ApplyViceMergeToState(near_cap_state, too_big_replace, replace_selection);
+        QVERIFY(!cap_result.isOk());
         QCOMPARE(near_cap_state.undoStack()->count(), 0);
         QCOMPARE(near_cap_state.getMapSize(4), QSize(40, 25));
     }
@@ -1190,11 +1218,12 @@ void TestViceStudio::testApplyViceMergeToStateEndToEndAndUndoRedo()
 
         vchar64::ViceMergePayload payload;
         payload.charset.assign(State::CHAR_BUFFER_SIZE, 0xA5U);
-        vchar64::ViceMergeSelection sel;
-        sel.importCharset = true;
+        vchar64::ViceMergeSelection selection;
+        selection.importCharset = true;
 
-        const vchar64::Result<vchar64::ImportReport> res = vchar64::ApplyViceMergeToState(target, payload, sel);
-        QVERIFY2(res.isOk(), qPrintable(res.errorMessage()));
+        const vchar64::Result<vchar64::ImportReport> merge_result
+            = vchar64::ApplyViceMergeToState(target, payload, selection);
+        QVERIFY2(merge_result.isOk(), qPrintable(merge_result.errorMessage()));
         QCOMPARE(target.undoStack()->count(), 1);
         QCOMPARE(target.charset(), payload.charset);
         QCOMPARE(target.getCharMaterial(5), uint8_t { 7U });
@@ -1231,14 +1260,15 @@ void TestViceStudio::testApplyViceMergeToStateEndToEndAndUndoRedo()
         payload.colorCells.assign(1000U, 0x07U);
         payload.vicBgColors = { 6U, 14U, 1U, 11U };
 
-        vchar64::ViceMergeSelection sel;
-        sel.importMap = true;
-        sel.mapMode = vchar64::ViceMapMergeMode::kAddNewMapTab;
-        sel.newMapName = QStringLiteral("Level 2");
-        sel.importVicColors = true;
+        vchar64::ViceMergeSelection selection;
+        selection.importMap = true;
+        selection.mapMode = vchar64::ViceMapMergeMode::kAddNewMapTab;
+        selection.newMapName = QStringLiteral("Level 2");
+        selection.importVicColors = true;
 
-        const vchar64::Result<vchar64::ImportReport> res = vchar64::ApplyViceMergeToState(target, payload, sel);
-        QVERIFY2(res.isOk(), qPrintable(res.errorMessage()));
+        const vchar64::Result<vchar64::ImportReport> merge_result
+            = vchar64::ApplyViceMergeToState(target, payload, selection);
+        QVERIFY2(merge_result.isOk(), qPrintable(merge_result.errorMessage()));
         QCOMPARE(target.undoStack()->count(), 1);
         QCOMPARE(target.getMapCount(), 2);
         QCOMPARE(target.getMapIndex(), 1);
@@ -1254,10 +1284,10 @@ void TestViceStudio::testApplyViceMergeToStateEndToEndAndUndoRedo()
         QCOMPARE(target.basePenColor(State::PEN_BACKGROUND3), uint8_t { 11U });
         QCOMPARE(target.mapColorOverride(0), map0_override);
 
-        const QImage img_map0 = DocumentImageRenderer::renderMap(target, 0, false);
-        const QImage img_map1 = DocumentImageRenderer::renderMap(target, 1, false);
-        QCOMPARE(img_map0.size(), QSize(320, 1600));
-        QCOMPARE(img_map1.size(), QSize(320, 200));
+        const QImage map0_image = DocumentImageRenderer::renderMap(target, 0, false);
+        const QImage map1_image = DocumentImageRenderer::renderMap(target, 1, false);
+        QCOMPARE(map0_image.size(), QSize(320, 1600));
+        QCOMPARE(map1_image.size(), QSize(320, 200));
 
         target.undo();
         QCOMPARE(target.getMapCount(), 1);
@@ -1276,16 +1306,16 @@ void TestViceStudio::testApplyViceMergeToStateEndToEndAndUndoRedo()
         QCOMPARE(target.basePenColor(State::PEN_BACKGROUND), uint8_t { 6U });
     }
 
-    // 7. Scenario F: Map (kReplaceActiveMap 40x25) on 40x200 active Map 0 + untouched Map 1 (30x30).
+    // 4. Scenario F: Map (kReplaceActiveMap 40x25) on 40x200 active Map 0 + untouched Map 1 (30x30).
     {
         State target;
         std::vector<QSize> sizes { QSize(40, 200), QSize(30, 30) };
-        State::MapBuffer map0_orig(8000U, 3U);
-        map0_orig[7999] = 77U;
-        State::ColorMapBuffer color0_orig(8000U, 0x09U);
-        color0_orig[7999] = 0x0EU;
-        std::vector<State::MapBuffer> maps { map0_orig, State::MapBuffer(900U, 4U) };
-        std::vector<State::ColorMapBuffer> colors { color0_orig, State::ColorMapBuffer(900U, 0x05U) };
+        State::MapBuffer map0_original(8000U, 3U);
+        map0_original[7999] = 77U;
+        State::ColorMapBuffer color0_original(8000U, 0x09U);
+        color0_original[7999] = 0x0EU;
+        std::vector<State::MapBuffer> maps { map0_original, State::MapBuffer(900U, 4U) };
+        std::vector<State::ColorMapBuffer> colors { color0_original, State::ColorMapBuffer(900U, 0x05U) };
         QVERIFY(target.assignImportedBuffersVariableMaps(
             State::makeDefaultCharsetBuffer(256),
             State::makeDefaultTileColorsBuffer(256),
@@ -1304,12 +1334,13 @@ void TestViceStudio::testApplyViceMergeToStateEndToEndAndUndoRedo()
         payload.mapCells[0] = 42U;
         payload.colorCells.assign(500U, 0x0CU);
 
-        vchar64::ViceMergeSelection sel;
-        sel.importMap = true;
-        sel.mapMode = vchar64::ViceMapMergeMode::kReplaceActiveMap;
+        vchar64::ViceMergeSelection selection;
+        selection.importMap = true;
+        selection.mapMode = vchar64::ViceMapMergeMode::kReplaceActiveMap;
 
-        const vchar64::Result<vchar64::ImportReport> res = vchar64::ApplyViceMergeToState(target, payload, sel);
-        QVERIFY2(res.isOk(), qPrintable(res.errorMessage()));
+        const vchar64::Result<vchar64::ImportReport> merge_result
+            = vchar64::ApplyViceMergeToState(target, payload, selection);
+        QVERIFY2(merge_result.isOk(), qPrintable(merge_result.errorMessage()));
         QCOMPARE(target.undoStack()->count(), 1);
         QCOMPARE(target.getMapSize(0), QSize(40, 25));
         QCOMPARE(target.getMapSize(1), QSize(30, 30));
@@ -1320,8 +1351,8 @@ void TestViceStudio::testApplyViceMergeToStateEndToEndAndUndoRedo()
 
         target.undo();
         QCOMPARE(target.getMapSize(0), QSize(40, 200));
-        QCOMPARE(target.mapAt(0), map0_orig);
-        QCOMPARE(target.colorMapAt(0), color0_orig);
+        QCOMPARE(target.mapAt(0), map0_original);
+        QCOMPARE(target.colorMapAt(0), color0_original);
         QCOMPARE(target.getMapSize(1), QSize(30, 30));
     }
 
@@ -1348,11 +1379,12 @@ void TestViceStudio::testApplyViceMergeToStateEndToEndAndUndoRedo()
         vchar64::ViceMergePayload payload;
         payload.vicBgColors = { 6U, 1U, 2U, 7U };
 
-        vchar64::ViceMergeSelection sel;
-        sel.importVicColors = true;
+        vchar64::ViceMergeSelection selection;
+        selection.importVicColors = true;
 
-        const vchar64::Result<vchar64::ImportReport> res = vchar64::ApplyViceMergeToState(target, payload, sel);
-        QVERIFY2(res.isOk(), qPrintable(res.errorMessage()));
+        const vchar64::Result<vchar64::ImportReport> merge_result
+            = vchar64::ApplyViceMergeToState(target, payload, selection);
+        QVERIFY2(merge_result.isOk(), qPrintable(merge_result.errorMessage()));
         QCOMPARE(target.undoStack()->count(), 1);
         QCOMPARE(target.basePenColor(State::PEN_BACKGROUND), uint8_t { 6U });
         QCOMPARE(target.basePenColor(State::PEN_MULTICOLOR1), uint8_t { 3U });
@@ -1379,18 +1411,18 @@ void TestViceStudio::testApplyViceMergeToStateEndToEndAndUndoRedo()
             static_cast<uint8_t>(identical_state.getColorForPen(State::PEN_BACKGROUND3)),
         };
 
-        vchar64::ViceMergeSelection cs_only_sel;
-        cs_only_sel.importCharset = true;
-        const vchar64::Result<vchar64::ImportReport> r_same_cs
-            = vchar64::ApplyViceMergeToState(identical_state, identical_payload, cs_only_sel);
-        QVERIFY2(r_same_cs.isOk(), qPrintable(r_same_cs.errorMessage()));
+        vchar64::ViceMergeSelection charset_only_selection;
+        charset_only_selection.importCharset = true;
+        const vchar64::Result<vchar64::ImportReport> same_charset_result
+            = vchar64::ApplyViceMergeToState(identical_state, identical_payload, charset_only_selection);
+        QVERIFY2(same_charset_result.isOk(), qPrintable(same_charset_result.errorMessage()));
         QCOMPARE(identical_state.undoStack()->count(), 0);
         QVERIFY(identical_state.undoStack()->isClean());
 
-        cs_only_sel.importVicColors = true;
-        const vchar64::Result<vchar64::ImportReport> r_same_both
-            = vchar64::ApplyViceMergeToState(identical_state, identical_payload, cs_only_sel);
-        QVERIFY2(r_same_both.isOk(), qPrintable(r_same_both.errorMessage()));
+        charset_only_selection.importVicColors = true;
+        const vchar64::Result<vchar64::ImportReport> same_both_result
+            = vchar64::ApplyViceMergeToState(identical_state, identical_payload, charset_only_selection);
+        QVERIFY2(same_both_result.isOk(), qPrintable(same_both_result.errorMessage()));
         QCOMPARE(identical_state.undoStack()->count(), 0);
         QVERIFY(identical_state.undoStack()->isClean());
     }
@@ -1403,23 +1435,23 @@ void TestViceStudio::testViceRamboFullAssetRipAndMapScanner()
 
     QFile file(rambo_path);
     std::vector<uint8_t> ram(65536U, 0U);
-    std::array<uint8_t, 1024> cram { };
+    std::array<uint8_t, 1024> color_ram { };
     std::array<uint8_t, 64> vic_regs { };
-    uint16_t cs_addr = 0U;
-    uint16_t sr_addr = 0U;
+    uint16_t charset_address = 0U;
+    uint16_t screen_address = 0U;
     vchar64::vice::ViceSnapshotInfo info;
     const vchar64::Result<vchar64::ImportReport> parsed = vchar64::vice::ParseViceSnapshotToBuffers(
         file,
         ram.data(),
-        &cs_addr,
-        &sr_addr,
-        cram.data(),
+        &charset_address,
+        &screen_address,
+        color_ram.data(),
         vic_regs.data(),
         &info);
     QVERIFY2(parsed.isOk(), qPrintable(parsed.errorMessage()));
 
-    const int est_h = vchar64::EstimateViceMapHeight(ram.data(), 0xE000U, 16, 67, false);
-    QCOMPARE(est_h, 238);
+    const int estimated_height = vchar64::EstimateViceMapHeight(ram.data(), 0xE000U, 16, 67, false);
+    QCOMPARE(estimated_height, 238);
 
     const std::vector<std::pair<int, int>> excludes {
         { 0xD000, State::CHAR_BUFFER_SIZE },
@@ -1430,40 +1462,40 @@ void TestViceStudio::testViceRamboFullAssetRipAndMapScanner()
     QVERIFY(!candidates.empty());
 
     bool found_rambo_e000_w16 = false;
-    for (const vchar64::ViceMapCandidate& cand : candidates) {
-        if (cand.address == 0xE000U && cand.width == 16 && cand.height == 238) {
+    for (const vchar64::ViceMapCandidate& candidate : candidates) {
+        if (candidate.address == 0xE000U && candidate.width == 16 && candidate.height == 238) {
             found_rambo_e000_w16 = true;
             break;
         }
     }
     QVERIFY2(found_rambo_e000_w16, "Expected Rambo $E000 (16x238) candidate from ScanViceMapCandidates()");
 
-    vchar64::vice::ViceRipConfig cfg;
-    cfg.charsetOrBitmapAddress = 0xD000U;
-    cfg.screenRamAddress = sr_addr;
-    cfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR);
-    cfg.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_GLOBAL);
-    cfg.useTileTable = true;
-    cfg.tileTableAddress = 0xEF00U;
-    cfg.tileSize = QSize(8, 8);
-    cfg.tileCount = 68;
-    cfg.tileLayout = vchar64::vice::ViceTileLayout::kInterleavedRowMajorFlipY;
-    cfg.mapRamAddress = 0xE000;
-    cfg.mapSize = QSize(16, 238);
-    cfg.mapLayout = vchar64::vice::ViceMapLayout::kRowMajorFlipY;
+    vchar64::vice::ViceRipConfig config;
+    config.charsetOrBitmapAddress = 0xD000U;
+    config.screenRamAddress = screen_address;
+    config.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR);
+    config.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_GLOBAL);
+    config.useTileTable = true;
+    config.tileTableAddress = 0xEF00U;
+    config.tileSize = QSize(8, 8);
+    config.tileCount = 68;
+    config.tileLayout = vchar64::vice::ViceTileLayout::kInterleavedRowMajorFlipY;
+    config.mapRamAddress = 0xE000;
+    config.mapSize = QSize(16, 238);
+    config.mapLayout = vchar64::vice::ViceMapLayout::kRowMajorFlipY;
 
     vic_regs[0x21U] = 11U;
     vic_regs[0x22U] = 0U;
     vic_regs[0x23U] = 8U;
 
     State state;
-    const vchar64::Result<vchar64::ImportReport> rip_res = vchar64::vice::RipFromViceSnapshot(
+    const vchar64::Result<vchar64::ImportReport> rip_result = vchar64::vice::RipFromViceSnapshot(
         state,
         ram.data(),
-        cram.data(),
+        color_ram.data(),
         vic_regs.data(),
-        cfg);
-    QVERIFY2(rip_res.isOk(), qPrintable(rip_res.errorMessage()));
+        config);
+    QVERIFY2(rip_result.isOk(), qPrintable(rip_result.errorMessage()));
     QCOMPARE(state.getTileProperties().size, QSize(8, 8));
     QCOMPARE(state.getTileProperties().layoutMode, State::TILE_LAYOUT_ARBITRARY);
     QCOMPARE(state.maxTiles(), 68);
@@ -1487,7 +1519,7 @@ void TestViceStudio::testViceRamboFullAssetRipAndMapScanner()
 
     const vchar64::ViceTileMicroAtlas atlas = vchar64::BuildViceTileMicroAtlas(state);
     QCOMPARE(atlas.tiles.size(), size_t { 68U });
-    const QImage thumb = vchar64::RenderViceMapCandidateThumbnail(
+    const QImage thumbnail = vchar64::RenderViceMapCandidateThumbnail(
         atlas,
         ram.data(),
         0xE000U,
@@ -1497,22 +1529,22 @@ void TestViceStudio::testViceRamboFullAssetRipAndMapScanner()
         false,
         136,
         96);
-    QVERIFY(!thumb.isNull());
-    QVERIFY(thumb.width() >= 24 && thumb.width() <= 136);
-    QVERIFY(thumb.height() >= 24 && thumb.height() <= 96);
+    QVERIFY(!thumbnail.isNull());
+    QVERIFY(thumbnail.width() >= 24 && thumbnail.width() <= 136);
+    QVERIFY(thumbnail.height() >= 24 && thumbnail.height() <= 96);
 }
 
 void TestViceStudio::testViceExtendedTileMapColorsAndMaterialsRip()
 {
     std::vector<uint8_t> ram(65536U, 0U);
-    std::array<uint8_t, 1024> cram { };
+    std::array<uint8_t, 1024> color_ram { };
     std::array<uint8_t, 64> vic_regs { };
 
-    for (int t = 0; t < 4; ++t) {
-        ram[static_cast<size_t>(0x3000 + 0 * 4 + t)] = static_cast<uint8_t>(10 + t);
-        ram[static_cast<size_t>(0x3000 + 1 * 4 + t)] = static_cast<uint8_t>(20 + t);
-        ram[static_cast<size_t>(0x3000 + 2 * 4 + t)] = static_cast<uint8_t>(30 + t);
-        ram[static_cast<size_t>(0x3000 + 3 * 4 + t)] = static_cast<uint8_t>(40 + t);
+    for (int tile_index = 0; tile_index < 4; ++tile_index) {
+        ram[static_cast<size_t>(0x3000 + 0 * 4 + tile_index)] = static_cast<uint8_t>(10 + tile_index);
+        ram[static_cast<size_t>(0x3000 + 1 * 4 + tile_index)] = static_cast<uint8_t>(20 + tile_index);
+        ram[static_cast<size_t>(0x3000 + 2 * 4 + tile_index)] = static_cast<uint8_t>(30 + tile_index);
+        ram[static_cast<size_t>(0x3000 + 3 * 4 + tile_index)] = static_cast<uint8_t>(40 + tile_index);
     }
 
     for (int i = 0; i < 256; ++i) {
@@ -1521,35 +1553,35 @@ void TestViceStudio::testViceExtendedTileMapColorsAndMaterialsRip()
         ram[static_cast<size_t>(0x3800 + i)] = static_cast<uint8_t>((material << 4U) | color);
     }
 
-    const std::array<uint16_t, 6> col_major_cells { 1U, 2U, 3U, 0U, 2U, 1U };
-    for (size_t i = 0U; i < col_major_cells.size(); ++i) {
-        ram[0x4000U + i * 2U] = static_cast<uint8_t>(col_major_cells[i] & 0xFFU);
-        ram[0x4000U + i * 2U + 1U] = static_cast<uint8_t>((col_major_cells[i] >> 8U) & 0xFFU);
+    static constexpr std::array<uint16_t, 6> kColumnMajorCells = { 1U, 2U, 3U, 0U, 2U, 1U };
+    for (size_t i = 0U; i < kColumnMajorCells.size(); ++i) {
+        ram[0x4000U + i * 2U] = static_cast<uint8_t>(kColumnMajorCells[i] & 0xFFU);
+        ram[0x4000U + i * 2U + 1U] = static_cast<uint8_t>((kColumnMajorCells[i] >> 8U) & 0xFFU);
     }
 
-    vchar64::vice::ViceRipConfig cfg;
-    cfg.useTileTable = true;
-    cfg.tileTableAddress = 0x3000U;
-    cfg.tileSize = QSize(2, 2);
-    cfg.tileCount = 4;
-    cfg.tileLayout = vchar64::vice::ViceTileLayout::kPlanarRowMajor;
-    cfg.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_CHAR_DEF);
-    cfg.tileOrCharColorRamAddress = 0x3800;
-    cfg.charMaterialsRamAddress = 0x3800;
-    cfg.charMaterialsHighNibble = true;
-    cfg.mapRamAddress = 0x4000;
-    cfg.mapSize = QSize(3, 2);
-    cfg.mapLayout = vchar64::vice::ViceMapLayout::kColumnMajor;
-    cfg.map16BitLE = true;
+    vchar64::vice::ViceRipConfig config;
+    config.useTileTable = true;
+    config.tileTableAddress = 0x3000U;
+    config.tileSize = QSize(2, 2);
+    config.tileCount = 4;
+    config.tileLayout = vchar64::vice::ViceTileLayout::kPlanarRowMajor;
+    config.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_CHAR_DEF);
+    config.tileOrCharColorRamAddress = 0x3800;
+    config.charMaterialsRamAddress = 0x3800;
+    config.charMaterialsHighNibble = true;
+    config.mapRamAddress = 0x4000;
+    config.mapSize = QSize(3, 2);
+    config.mapLayout = vchar64::vice::ViceMapLayout::kColumnMajor;
+    config.map16BitLE = true;
 
     State state;
-    const vchar64::Result<vchar64::ImportReport> res = vchar64::vice::RipFromViceSnapshot(
+    const vchar64::Result<vchar64::ImportReport> rip_result = vchar64::vice::RipFromViceSnapshot(
         state,
         ram.data(),
-        cram.data(),
+        color_ram.data(),
         vic_regs.data(),
-        cfg);
-    QVERIFY2(res.isOk(), qPrintable(res.errorMessage()));
+        config);
+    QVERIFY2(rip_result.isOk(), qPrintable(rip_result.errorMessage()));
 
     QCOMPARE(state.getTileCharIndex(2, 0, 0), 12);
     QCOMPARE(state.getTileCharIndex(2, 1, 0), 22);
@@ -1575,8 +1607,8 @@ void TestViceStudio::testViceMergeTilesetMaterialsAndMapSingleUndo()
     State target;
     target.setCharMaterialDirect(0, 11U);
     target.setCharMaterialDirect(1, 12U);
-    const State::TileProperties orig_props = target.getTileProperties();
-    const std::vector<uint8_t> orig_materials = target.charMaterials();
+    const State::TileProperties original_tile_properties = target.getTileProperties();
+    const std::vector<uint8_t> original_materials = target.charMaterials();
     target.clearUndoStack();
 
     vchar64::ViceMergePayload payload;
@@ -1602,28 +1634,28 @@ void TestViceStudio::testViceMergeTilesetMaterialsAndMapSingleUndo()
     payload.mapCells.assign(16U * 24U, 1U);
     payload.mapCells[0] = 67U;
 
-    const vchar64::ViceMergeCompatibility compat = vchar64::CheckViceMergeCompatibility(target, payload);
-    QVERIFY(compat.canMergeTileset);
-    QVERIFY(compat.canMergeMaterials);
-    QVERIFY(!compat.canMergeMap);
-    QVERIFY(compat.canMergeMapIfTilesetImported);
+    const vchar64::ViceMergeCompatibility compatibility = vchar64::CheckViceMergeCompatibility(target, payload);
+    QVERIFY(compatibility.canMergeTileset);
+    QVERIFY(compatibility.canMergeMaterials);
+    QVERIFY(!compatibility.canMergeMap);
+    QVERIFY(compatibility.canMergeMapIfTilesetImported);
 
-    vchar64::ViceMergeSelection map_only_sel;
-    map_only_sel.importMap = true;
-    QVERIFY(!vchar64::ApplyViceMergeToState(target, payload, map_only_sel).isOk());
+    vchar64::ViceMergeSelection map_only_selection;
+    map_only_selection.importMap = true;
+    QVERIFY(!vchar64::ApplyViceMergeToState(target, payload, map_only_selection).isOk());
     QCOMPARE(target.undoStack()->count(), 0);
 
-    vchar64::ViceMergeSelection full_sel;
-    full_sel.importCharset = true;
-    full_sel.importTileset = true;
-    full_sel.importMaterials = true;
-    full_sel.importMap = true;
-    full_sel.mapMode = vchar64::ViceMapMergeMode::kAddNewMapTab;
-    full_sel.newMapName = QStringLiteral("Rambo");
+    vchar64::ViceMergeSelection full_selection;
+    full_selection.importCharset = true;
+    full_selection.importTileset = true;
+    full_selection.importMaterials = true;
+    full_selection.importMap = true;
+    full_selection.mapMode = vchar64::ViceMapMergeMode::kAddNewMapTab;
+    full_selection.newMapName = QStringLiteral("Rambo");
 
-    const vchar64::Result<vchar64::ImportReport> merged
-        = vchar64::ApplyViceMergeToState(target, payload, full_sel);
-    QVERIFY2(merged.isOk(), qPrintable(merged.errorMessage()));
+    const vchar64::Result<vchar64::ImportReport> merge_result
+        = vchar64::ApplyViceMergeToState(target, payload, full_selection);
+    QVERIFY2(merge_result.isOk(), qPrintable(merge_result.errorMessage()));
     QCOMPARE(target.undoStack()->count(), 1);
     QCOMPARE(target.getTileProperties().size, QSize(8, 8));
     QCOMPARE(target.maxTiles(), 68);
@@ -1636,17 +1668,17 @@ void TestViceStudio::testViceMergeTilesetMaterialsAndMapSingleUndo()
     QCOMPARE(target.getMapSize(1), QSize(16, 24));
     QCOMPARE(target.getTileIndexFromMap(1, QPoint(0, 0)), 67);
 
-    vchar64::ViceMergeSelection noop_sel;
-    noop_sel.importTileset = true;
-    noop_sel.importMaterials = true;
-    const vchar64::Result<vchar64::ImportReport> noop_res
-        = vchar64::ApplyViceMergeToState(target, payload, noop_sel);
-    QVERIFY2(noop_res.isOk(), qPrintable(noop_res.errorMessage()));
+    vchar64::ViceMergeSelection noop_selection;
+    noop_selection.importTileset = true;
+    noop_selection.importMaterials = true;
+    const vchar64::Result<vchar64::ImportReport> noop_result
+        = vchar64::ApplyViceMergeToState(target, payload, noop_selection);
+    QVERIFY2(noop_result.isOk(), qPrintable(noop_result.errorMessage()));
     QCOMPARE(target.undoStack()->count(), 1);
 
     target.undo();
-    QCOMPARE(target.getTileProperties(), orig_props);
-    QCOMPARE(target.charMaterials(), orig_materials);
+    QCOMPARE(target.getTileProperties(), original_tile_properties);
+    QCOMPARE(target.charMaterials(), original_materials);
     QCOMPARE(target.getMapCount(), 1);
     QCOMPARE(target.getMapSize(0), QSize(40, 25));
 }
@@ -1667,49 +1699,51 @@ void TestViceStudio::testViceSnapshotC128MultiBankAndFromRawMemory()
     // 1. C128 2-bank (128 KiB) synthetic .vsf: exact payload 11 + 2 * 65536 = 131,083 bytes.
     {
         QByteArray c128_2bank(static_cast<qsizetype>(vchar64::vice::kMinC128MemPayloadBytes), '\x00');
-        c128_2bank[11 + 0x0100] = static_cast<char>(0xA1U); // Bank 0 signature
+        c128_2bank[11 + 0x0100] = static_cast<char>(0xA1U); // Bank 0 signature.
         c128_2bank[11 + 0xFFFF] = static_cast<char>(0xB2U);
-        c128_2bank[11 + 65536 + 0x0200] = static_cast<char>(0xC3U); // Bank 1 signature
+        c128_2bank[11 + 65536 + 0x0200] = static_cast<char>(0xC3U); // Bank 1 signature.
         c128_2bank[11 + 65536 + 0xFFFE] = static_cast<char>(0xD4U);
 
-        QByteArray snap = MakeViceHeaderPrefix("C128");
-        AppendViceModule(snap, "C128MEM", c128_2bank);
-        AppendViceModule(snap, "CIA2", cia2_payload);
-        AppendViceModule(snap, "VIC-II", vic2_payload);
+        QByteArray snapshot_bytes = MakeViceHeaderPrefix("C128");
+        AppendViceModule(snapshot_bytes, "C128MEM", c128_2bank);
+        AppendViceModule(snapshot_bytes, "CIA2", cia2_payload);
+        AppendViceModule(snapshot_bytes, "VIC-II", vic2_payload);
 
-        QBuffer buf(&snap);
-        const auto loaded = vchar64::vice::ViceSnapshot::loadFromDevice(buf, QStringLiteral("c128_2bank.vsf"));
+        QBuffer buffer(&snapshot_bytes);
+        const vchar64::Result<std::shared_ptr<const vchar64::vice::ViceSnapshot>> loaded
+            = vchar64::vice::ViceSnapshot::loadFromDevice(buffer, QStringLiteral("c128_2bank.vsf"));
         QVERIFY2(loaded.isOk(), qPrintable(loaded.isOk() ? QString() : loaded.errorMessage()));
-        const vchar64::vice::ViceSnapshot& s = *loaded.value();
-        QCOMPARE(s.ramBankCount(), 2);
-        QCOMPARE(s.info().isC128, true);
-        QCOMPARE(s.isLiveCapture(), false);
-        QCOMPARE(s.sourceLabel(), QStringLiteral("c128_2bank.vsf"));
-        QCOMPARE(s.isRamBankNonEmpty(0), true);
-        QCOMPARE(s.isRamBankNonEmpty(1), true);
-        QCOMPARE(s.isRamBankNonEmpty(2), false);
-        QCOMPARE(s.isRamBankNonEmpty(-1), false);
-        QCOMPARE(s.ramBankData(0)[0x0100], static_cast<uint8_t>(0xA1U));
-        QCOMPARE(s.ramBankData(0)[0xFFFF], static_cast<uint8_t>(0xB2U));
-        QCOMPARE(s.ramBankData(1)[0x0200], static_cast<uint8_t>(0xC3U));
-        QCOMPARE(s.ramBankData(1)[0xFFFE], static_cast<uint8_t>(0xD4U));
-        QCOMPARE(s.colorRam()[0], static_cast<uint8_t>(0x09U));
+        const vchar64::vice::ViceSnapshot& snapshot = *loaded.value();
+        QCOMPARE(snapshot.ramBankCount(), 2);
+        QCOMPARE(snapshot.info().isC128, true);
+        QCOMPARE(snapshot.isLiveCapture(), false);
+        QCOMPARE(snapshot.sourceLabel(), QStringLiteral("c128_2bank.vsf"));
+        QCOMPARE(snapshot.isRamBankNonEmpty(0), true);
+        QCOMPARE(snapshot.isRamBankNonEmpty(1), true);
+        QCOMPARE(snapshot.isRamBankNonEmpty(2), false);
+        QCOMPARE(snapshot.isRamBankNonEmpty(-1), false);
+        QCOMPARE(snapshot.ramBankData(0)[0x0100], static_cast<uint8_t>(0xA1U));
+        QCOMPARE(snapshot.ramBankData(0)[0xFFFF], static_cast<uint8_t>(0xB2U));
+        QCOMPARE(snapshot.ramBankData(1)[0x0200], static_cast<uint8_t>(0xC3U));
+        QCOMPARE(snapshot.ramBankData(1)[0xFFFE], static_cast<uint8_t>(0xD4U));
+        QCOMPARE(snapshot.colorRam()[0], static_cast<uint8_t>(0x09U));
     }
 
     // 2. Real 4-bank (256 KiB) C128 fixture (tests/the_race_128_vice3.vsf) + Bank 1 non-zero count.
     {
         const QString c128_path = SourcePath(QStringLiteral("tests/the_race_128_vice3.vsf"));
         QVERIFY2(QFileInfo::exists(c128_path), qPrintable(c128_path));
-        const auto loaded = vchar64::vice::ViceSnapshot::loadFromFile(c128_path);
+        const vchar64::Result<std::shared_ptr<const vchar64::vice::ViceSnapshot>> loaded
+            = vchar64::vice::ViceSnapshot::loadFromFile(c128_path);
         QVERIFY2(loaded.isOk(), qPrintable(loaded.isOk() ? QString() : loaded.errorMessage()));
-        const vchar64::vice::ViceSnapshot& s = *loaded.value();
-        QCOMPARE(s.ramBankCount(), 4);
-        QCOMPARE(s.info().isC128, true);
-        QCOMPARE(s.isLiveCapture(), false);
-        QCOMPARE(s.isRamBankNonEmpty(0), true);
-        QCOMPARE(s.isRamBankNonEmpty(1), true);
+        const vchar64::vice::ViceSnapshot& snapshot = *loaded.value();
+        QCOMPARE(snapshot.ramBankCount(), 4);
+        QCOMPARE(snapshot.info().isC128, true);
+        QCOMPARE(snapshot.isLiveCapture(), false);
+        QCOMPARE(snapshot.isRamBankNonEmpty(0), true);
+        QCOMPARE(snapshot.isRamBankNonEmpty(1), true);
 
-        const uint8_t* const bank1 = s.ramBankData(1);
+        const uint8_t* const bank1 = snapshot.ramBankData(1);
         int bank1_non_zero = 0;
         for (size_t i = 0U; i < vchar64::vice::kViceRamBankBytes; ++i) {
             if (bank1[i] != 0U) {
@@ -1722,57 +1756,59 @@ void TestViceStudio::testViceSnapshotC128MultiBankAndFromRawMemory()
     // 2b. Synthetic 4-bank C128 with empty Bank 2 and non-empty Bank 3.
     {
         QByteArray c128_4bank(static_cast<qsizetype>(sizeof(vchar64::vice::VICESnapshotC128Mem)), '\x00');
-        c128_4bank[11 + 0x0010] = static_cast<char>(0x11U); // Bank 0
-        c128_4bank[11 + 65536 + 0x0020] = static_cast<char>(0x22U); // Bank 1
-        // Bank 2 stays all zero
-        c128_4bank[11 + 3 * 65536 + 0x0030] = static_cast<char>(0x44U); // Bank 3
+        c128_4bank[11 + 0x0010] = static_cast<char>(0x11U); // Bank 0.
+        c128_4bank[11 + 65536 + 0x0020] = static_cast<char>(0x22U); // Bank 1.
+        // Bank 2 stays all zero.
+        c128_4bank[11 + 3 * 65536 + 0x0030] = static_cast<char>(0x44U); // Bank 3.
 
-        QByteArray snap = MakeViceHeaderPrefix("C128");
-        AppendViceModule(snap, "C128MEM", c128_4bank);
-        AppendViceModule(snap, "CIA2", cia2_payload);
-        AppendViceModule(snap, "VIC-II", vic2_payload);
+        QByteArray snapshot_bytes = MakeViceHeaderPrefix("C128");
+        AppendViceModule(snapshot_bytes, "C128MEM", c128_4bank);
+        AppendViceModule(snapshot_bytes, "CIA2", cia2_payload);
+        AppendViceModule(snapshot_bytes, "VIC-II", vic2_payload);
 
-        QBuffer buf(&snap);
-        const auto loaded = vchar64::vice::ViceSnapshot::loadFromDevice(buf);
+        QBuffer buffer(&snapshot_bytes);
+        const vchar64::Result<std::shared_ptr<const vchar64::vice::ViceSnapshot>> loaded
+            = vchar64::vice::ViceSnapshot::loadFromDevice(buffer);
         QVERIFY(loaded.isOk());
-        const vchar64::vice::ViceSnapshot& s = *loaded.value();
-        QCOMPARE(s.ramBankCount(), 4);
-        QCOMPARE(s.isRamBankNonEmpty(0), true);
-        QCOMPARE(s.isRamBankNonEmpty(1), true);
-        QCOMPARE(s.isRamBankNonEmpty(2), false);
-        QCOMPARE(s.isRamBankNonEmpty(3), true);
-        QCOMPARE(s.ramBankData(3)[0x0030], static_cast<uint8_t>(0x44U));
+        const vchar64::vice::ViceSnapshot& snapshot = *loaded.value();
+        QCOMPARE(snapshot.ramBankCount(), 4);
+        QCOMPARE(snapshot.isRamBankNonEmpty(0), true);
+        QCOMPARE(snapshot.isRamBankNonEmpty(1), true);
+        QCOMPARE(snapshot.isRamBankNonEmpty(2), false);
+        QCOMPARE(snapshot.isRamBankNonEmpty(3), true);
+        QCOMPARE(snapshot.ramBankData(3)[0x0030], static_cast<uint8_t>(0x44U));
     }
 
     // 3. Truncated C128MEM rejection: 64 bytes AND 131,082 bytes (1 byte short of 2 banks).
     for (const qsizetype bad_size : { qsizetype { 64 }, static_cast<qsizetype>(vchar64::vice::kMinC128MemPayloadBytes - 1) }) {
-        QByteArray snap = MakeViceHeaderPrefix("C128");
-        AppendViceModule(snap, "C128MEM", QByteArray(bad_size, '\x55'));
-        AppendViceModule(snap, "CIA2", cia2_payload);
-        AppendViceModule(snap, "VIC-II", vic2_payload);
+        QByteArray snapshot_bytes = MakeViceHeaderPrefix("C128");
+        AppendViceModule(snapshot_bytes, "C128MEM", QByteArray(bad_size, '\x55'));
+        AppendViceModule(snapshot_bytes, "CIA2", cia2_payload);
+        AppendViceModule(snapshot_bytes, "VIC-II", vic2_payload);
 
-        QBuffer buf(&snap);
-        const auto loaded = vchar64::vice::ViceSnapshot::loadFromDevice(buf);
+        QBuffer buffer(&snapshot_bytes);
+        const vchar64::Result<std::shared_ptr<const vchar64::vice::ViceSnapshot>> loaded
+            = vchar64::vice::ViceSnapshot::loadFromDevice(buffer);
         QVERIFY(!loaded.isOk());
         QCOMPARE(loaded.error().code, vchar64::ErrorCode::CorruptViceSnapshot);
 
         // Atomic zero-mutation failure via ParseViceSnapshotToBuffers.
         auto ram = std::make_unique<std::array<uint8_t, 65536>>();
         ram->fill(0x7EU);
-        std::array<uint8_t, 1024> cram { };
-        std::array<uint8_t, 64> vregs { };
-        uint16_t cs_addr = 0x1234U;
-        uint16_t sr_addr = 0x5678U;
+        std::array<uint8_t, 1024> color_ram { };
+        std::array<uint8_t, 64> vic_registers { };
+        uint16_t charset_address = 0x1234U;
+        uint16_t screen_address = 0x5678U;
         vchar64::vice::ViceSnapshotInfo sentinel { };
         sentinel.vicBank = 2U;
-        QBuffer buf2(&snap);
-        const auto parsed = vchar64::vice::ParseViceSnapshotToBuffers(
-            buf2, ram->data(), &cs_addr, &sr_addr, cram.data(), vregs.data(), &sentinel);
+        QBuffer second_buffer(&snapshot_bytes);
+        const vchar64::Result<vchar64::ImportReport> parsed = vchar64::vice::ParseViceSnapshotToBuffers(
+            second_buffer, ram->data(), &charset_address, &screen_address, color_ram.data(), vic_registers.data(), &sentinel);
         QVERIFY(!parsed.isOk());
         QCOMPARE(parsed.error().code, vchar64::ErrorCode::CorruptViceSnapshot);
         QCOMPARE((*ram)[0], static_cast<uint8_t>(0x7EU));
-        QCOMPARE(cs_addr, static_cast<uint16_t>(0x1234U));
-        QCOMPARE(sr_addr, static_cast<uint16_t>(0x5678U));
+        QCOMPARE(charset_address, static_cast<uint16_t>(0x1234U));
+        QCOMPARE(screen_address, static_cast<uint16_t>(0x5678U));
         QCOMPARE(sentinel.vicBank, static_cast<uint8_t>(2U));
     }
 
@@ -1781,51 +1817,53 @@ void TestViceStudio::testViceSnapshotC128MultiBankAndFromRawMemory()
         // 4a. Valid 1-bank C64 dump with Bitmap Multicolor, CIA2 bank 1, SEUCK signature, and unmasked Color RAM.
         std::vector<std::array<uint8_t, 65536>> banks(1U);
         banks[0].fill(0U);
-        static constexpr char kSeuckSig[] = "PRESS FIRE TO COMMENCE SUPADEATH";
-        std::memcpy(&banks[0][0x3FDC], kSeuckSig, sizeof(kSeuckSig) - 1U);
+        static constexpr char kSeuckSignature[] = "PRESS FIRE TO COMMENCE SUPADEATH";
+        std::memcpy(&banks[0][0x3FDC], kSeuckSignature, sizeof(kSeuckSignature) - 1U);
         banks[0][0x2000] = 0xE7U;
 
-        std::array<uint8_t, 1024> cram { };
-        cram.fill(0xF5U);
-        std::array<uint8_t, 64> vregs { };
-        vregs[0x11] = 0x3BU; // BMM=1, ECM=0
-        vregs[0x16] = 0x18U; // MCM=1
-        vregs[0x18] = 0x1CU; // Bitmap offset $2000, Screen offset $0400
+        std::array<uint8_t, 1024> color_ram { };
+        color_ram.fill(0xF5U);
+        std::array<uint8_t, 64> vic_registers { };
+        vic_registers[0x11] = 0x3BU; // BMM=1, ECM=0.
+        vic_registers[0x16] = 0x18U; // MCM=1.
+        vic_registers[0x18] = 0x1CU; // Bitmap offset $2000, Screen offset $0400.
 
-        const auto live_c64 = vchar64::vice::ViceSnapshot::fromRawMemory(
-            banks,
-            cram,
-            vregs,
-            /*cia2Ora=*/0x02U, // Bank 1 ($4000)
-            /*isC128=*/false,
-            QStringLiteral("VICE Live"));
+        const vchar64::Result<std::shared_ptr<const vchar64::vice::ViceSnapshot>> live_c64
+            = vchar64::vice::ViceSnapshot::fromRawMemory(
+                banks,
+                color_ram,
+                vic_registers,
+                /*cia2Ora=*/0x02U, // Bank 1 ($4000).
+                /*isC128=*/false,
+                QStringLiteral("VICE Live"));
         QVERIFY2(live_c64.isOk(), qPrintable(live_c64.isOk() ? QString() : live_c64.errorMessage()));
-        const vchar64::vice::ViceSnapshot& s = *live_c64.value();
-        QCOMPARE(s.isLiveCapture(), true);
-        QCOMPARE(s.ramBankCount(), 1);
-        QCOMPARE(s.sourceLabel(), QStringLiteral("VICE Live"));
-        QCOMPARE(s.info().isC128, false);
-        QCOMPARE(s.info().isSeuck, true);
-        QCOMPARE(s.info().vicBank, static_cast<uint8_t>(1U));
-        QCOMPARE(s.info().detectedBitmapMode, true);
-        QCOMPARE(s.info().detectedVideoMode, static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_MULTICOLOR));
-        QCOMPARE(s.info().detectedBitmapAddress, static_cast<uint16_t>(0x6000U));
-        QCOMPARE(s.info().detectedCharsetAddress, static_cast<uint16_t>(0xF800U));
-        QCOMPARE(s.info().detectedScreenRamAddress, static_cast<uint16_t>(0xEC00U));
-        for (const uint8_t color_byte : s.colorRam()) {
+        const vchar64::vice::ViceSnapshot& snapshot = *live_c64.value();
+        QCOMPARE(snapshot.isLiveCapture(), true);
+        QCOMPARE(snapshot.ramBankCount(), 1);
+        QCOMPARE(snapshot.sourceLabel(), QStringLiteral("VICE Live"));
+        QCOMPARE(snapshot.info().isC128, false);
+        QCOMPARE(snapshot.info().isSeuck, true);
+        QCOMPARE(snapshot.info().vicBank, static_cast<uint8_t>(1U));
+        QCOMPARE(snapshot.info().detectedBitmapMode, true);
+        QCOMPARE(snapshot.info().detectedVideoMode, static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_MULTICOLOR));
+        QCOMPARE(snapshot.info().detectedBitmapAddress, static_cast<uint16_t>(0x6000U));
+        QCOMPARE(snapshot.info().detectedCharsetAddress, static_cast<uint16_t>(0xF800U));
+        QCOMPARE(snapshot.info().detectedScreenRamAddress, static_cast<uint16_t>(0xEC00U));
+        for (const uint8_t color_byte : snapshot.colorRam()) {
             QCOMPARE(color_byte, static_cast<uint8_t>(0x05U));
         }
 
         // Non-SEUCK C64 live dump verifies exact $D018 charset/screen decoding parity.
         banks[0][0x3FDC] = 0x00U;
-        vregs[0x11] = 0x1BU; // Text mode
-        vregs[0x16] = 0x18U; // Text Multicolor
-        vregs[0x18] = 0x26U; // Screen = bank + $0800, Charset = bank + $1800
-        const auto live_text = vchar64::vice::ViceSnapshot::fromRawMemory(
-            banks, cram, vregs, 0x01U, false, QStringLiteral("Live Text"));
+        vic_registers[0x11] = 0x1BU; // Text mode.
+        vic_registers[0x16] = 0x18U; // Text Multicolor.
+        vic_registers[0x18] = 0x26U; // Screen = bank + $0800, Charset = bank + $1800.
+        const vchar64::Result<std::shared_ptr<const vchar64::vice::ViceSnapshot>> live_text
+            = vchar64::vice::ViceSnapshot::fromRawMemory(
+                banks, color_ram, vic_registers, 0x01U, false, QStringLiteral("Live Text"));
         QVERIFY(live_text.isOk());
         QCOMPARE(live_text.value()->info().isSeuck, false);
-        QCOMPARE(live_text.value()->info().vicBank, static_cast<uint8_t>(2U)); // $8000
+        QCOMPARE(live_text.value()->info().vicBank, static_cast<uint8_t>(2U)); // $8000.
         QCOMPARE(live_text.value()->info().detectedVideoMode, static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR));
         QCOMPARE(live_text.value()->info().detectedCharsetAddress, static_cast<uint16_t>(0x9800U));
         QCOMPARE(live_text.value()->info().detectedScreenRamAddress, static_cast<uint16_t>(0x8800U));
@@ -1835,8 +1873,9 @@ void TestViceStudio::testViceSnapshotC128MultiBankAndFromRawMemory()
         banks2[0].fill(0U);
         banks2[1].fill(0U);
         banks2[1][42] = 0x99U;
-        const auto live_c128_2 = vchar64::vice::ViceSnapshot::fromRawMemory(
-            banks2, cram, vregs, 0x03U, true, QStringLiteral("C128 Live 2B"));
+        const vchar64::Result<std::shared_ptr<const vchar64::vice::ViceSnapshot>> live_c128_2
+            = vchar64::vice::ViceSnapshot::fromRawMemory(
+                banks2, color_ram, vic_registers, 0x03U, true, QStringLiteral("C128 Live 2B"));
         QVERIFY(live_c128_2.isOk());
         QCOMPARE(live_c128_2.value()->ramBankCount(), 2);
         QCOMPARE(live_c128_2.value()->info().isC128, true);
@@ -1844,13 +1883,14 @@ void TestViceStudio::testViceSnapshotC128MultiBankAndFromRawMemory()
         QCOMPARE(live_c128_2.value()->isRamBankNonEmpty(1), true);
 
         std::vector<std::array<uint8_t, 65536>> banks4(4U);
-        for (auto& b : banks4) {
-            b.fill(0U);
+        for (std::array<uint8_t, 65536>& bank : banks4) {
+            bank.fill(0U);
         }
         banks4[0][0] = 1U;
         banks4[3][65535] = 2U;
-        const auto live_c128_4 = vchar64::vice::ViceSnapshot::fromRawMemory(
-            banks4, cram, vregs, 0x03U, true, QStringLiteral("C128 Live 4B"));
+        const vchar64::Result<std::shared_ptr<const vchar64::vice::ViceSnapshot>> live_c128_4
+            = vchar64::vice::ViceSnapshot::fromRawMemory(
+                banks4, color_ram, vic_registers, 0x03U, true, QStringLiteral("C128 Live 4B"));
         QVERIFY(live_c128_4.isOk());
         QCOMPARE(live_c128_4.value()->ramBankCount(), 4);
         QCOMPARE(live_c128_4.value()->isRamBankNonEmpty(0), true);
@@ -1859,14 +1899,16 @@ void TestViceStudio::testViceSnapshotC128MultiBankAndFromRawMemory()
         QCOMPARE(live_c128_4.value()->isRamBankNonEmpty(3), true);
 
         // 4c. Invalid bank counts (0 and 5) reject with InvalidDimensions.
-        const auto bad_empty = vchar64::vice::ViceSnapshot::fromRawMemory(
-            { }, cram, vregs, 0x03U, false, QStringLiteral("Empty"));
+        const vchar64::Result<std::shared_ptr<const vchar64::vice::ViceSnapshot>> bad_empty
+            = vchar64::vice::ViceSnapshot::fromRawMemory(
+                { }, color_ram, vic_registers, 0x03U, false, QStringLiteral("Empty"));
         QVERIFY(!bad_empty.isOk());
         QCOMPARE(bad_empty.error().code, vchar64::ErrorCode::InvalidDimensions);
 
         std::vector<std::array<uint8_t, 65536>> banks5(5U);
-        const auto bad_five = vchar64::vice::ViceSnapshot::fromRawMemory(
-            banks5, cram, vregs, 0x03U, true, QStringLiteral("TooMany"));
+        const vchar64::Result<std::shared_ptr<const vchar64::vice::ViceSnapshot>> bad_five
+            = vchar64::vice::ViceSnapshot::fromRawMemory(
+                banks5, color_ram, vic_registers, 0x03U, true, QStringLiteral("TooMany"));
         QVERIFY(!bad_five.isOk());
         QCOMPARE(bad_five.error().code, vchar64::ErrorCode::InvalidDimensions);
 
@@ -1875,29 +1917,30 @@ void TestViceStudio::testViceSnapshotC128MultiBankAndFromRawMemory()
         //    re-ripping onto the same State with overrides cleared (no stale PEN_FOREGROUND leak).
         banks2[0][0x2000] = 0xAAU;
         banks2[1][0x2000] = 0x55U;
-        vregs[0x21] = 0x02U;
-        vregs[0x22] = 0x03U;
-        vregs[0x23] = 0x04U;
-        vregs[0x24] = 0x05U;
-        const auto rip_snap_res = vchar64::vice::ViceSnapshot::fromRawMemory(
-            banks2, cram, vregs, 0x03U, true, QStringLiteral("C128 Rip Target"));
-        QVERIFY(rip_snap_res.isOk());
+        vic_registers[0x21] = 0x02U;
+        vic_registers[0x22] = 0x03U;
+        vic_registers[0x23] = 0x04U;
+        vic_registers[0x24] = 0x05U;
+        const vchar64::Result<std::shared_ptr<const vchar64::vice::ViceSnapshot>> rip_snapshot_result
+            = vchar64::vice::ViceSnapshot::fromRawMemory(
+                banks2, color_ram, vic_registers, 0x03U, true, QStringLiteral("C128 Rip Target"));
+        QVERIFY(rip_snapshot_result.isOk());
 
         State reused_state;
-        vchar64::vice::ViceRipConfig bank1_cfg;
-        bank1_cfg.ramBank = 1;
-        bank1_cfg.charsetOrBitmapAddress = 0x2000U;
-        bank1_cfg.screenRamAddress = 0x0400U;
-        bank1_cfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_EXTENDED_COLOR);
-        bank1_cfg.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_GLOBAL);
+        vchar64::vice::ViceRipConfig bank1_config;
+        bank1_config.ramBank = 1;
+        bank1_config.charsetOrBitmapAddress = 0x2000U;
+        bank1_config.screenRamAddress = 0x0400U;
+        bank1_config.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_EXTENDED_COLOR);
+        bank1_config.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_GLOBAL);
 
-        vchar64::vice::VicePaletteOverrides pal_override;
-        pal_override.vicBgColors = std::array<uint8_t, 4> { 9U, 8U, 7U, 6U };
-        pal_override.globalForeground = 14U;
+        vchar64::vice::VicePaletteOverrides palette_override;
+        palette_override.vicBgColors = std::array<uint8_t, 4> { 9U, 8U, 7U, 6U };
+        palette_override.globalForeground = 14U;
 
-        const auto rip1 = vchar64::vice::RipFromViceSnapshot(
-            reused_state, *rip_snap_res.value(), bank1_cfg, pal_override);
-        QVERIFY2(rip1.isOk(), qPrintable(rip1.isOk() ? QString() : rip1.errorMessage()));
+        const vchar64::Result<vchar64::ImportReport> bank1_rip_result = vchar64::vice::RipFromViceSnapshot(
+            reused_state, *rip_snapshot_result.value(), bank1_config, palette_override);
+        QVERIFY2(bank1_rip_result.isOk(), qPrintable(bank1_rip_result.isOk() ? QString() : bank1_rip_result.errorMessage()));
         QCOMPARE(reused_state.getCharsetBuffer()[0], static_cast<uint8_t>(0x55U));
         QCOMPARE(reused_state.getColorForPen(State::PEN_BACKGROUND), static_cast<uint8_t>(9U));
         QCOMPARE(reused_state.getColorForPen(State::PEN_MULTICOLOR1), static_cast<uint8_t>(8U));
@@ -1906,10 +1949,10 @@ void TestViceStudio::testViceSnapshotC128MultiBankAndFromRawMemory()
         QCOMPARE(reused_state.getColorForPen(State::PEN_FOREGROUND), static_cast<uint8_t>(14U));
 
         // Re-rip onto the SAME State with ramBank = 0 and empty overrides: PEN_FOREGROUND MUST reset.
-        bank1_cfg.ramBank = 0;
-        const auto rip2 = vchar64::vice::RipFromViceSnapshot(
-            reused_state, *rip_snap_res.value(), bank1_cfg, vchar64::vice::VicePaletteOverrides { });
-        QVERIFY2(rip2.isOk(), qPrintable(rip2.isOk() ? QString() : rip2.errorMessage()));
+        bank1_config.ramBank = 0;
+        const vchar64::Result<vchar64::ImportReport> bank0_rip_result = vchar64::vice::RipFromViceSnapshot(
+            reused_state, *rip_snapshot_result.value(), bank1_config, vchar64::vice::VicePaletteOverrides { });
+        QVERIFY2(bank0_rip_result.isOk(), qPrintable(bank0_rip_result.isOk() ? QString() : bank0_rip_result.errorMessage()));
         QCOMPARE(reused_state.getCharsetBuffer()[0], static_cast<uint8_t>(0xAAU));
         QCOMPARE(reused_state.getColorForPen(State::PEN_BACKGROUND), static_cast<uint8_t>(2U));
         QCOMPARE(reused_state.getColorForPen(State::PEN_MULTICOLOR1), static_cast<uint8_t>(3U));
@@ -1923,9 +1966,10 @@ void TestViceStudio::testViceMapScanCancel()
 {
     // Cooperative cancellation in ScanViceMapCandidates().
     const QString rambo_path = SourcePath(QStringLiteral("tests/rambo.vsf"));
-    const auto snap_res = vchar64::vice::ViceSnapshot::loadFromFile(rambo_path);
-    QVERIFY(snap_res.isOk());
-    const uint8_t* const ram = snap_res.value()->ramBankData(0);
+    const vchar64::Result<std::shared_ptr<const vchar64::vice::ViceSnapshot>> snapshot_result
+        = vchar64::vice::ViceSnapshot::loadFromFile(rambo_path);
+    QVERIFY(snapshot_result.isOk());
+    const uint8_t* const ram = snapshot_result.value()->ramBankData(0);
     const std::vector<std::pair<int, int>> excludes {
         { 0xD000, State::CHAR_BUFFER_SIZE },
         { 0xEF00, 68 * 64 },
@@ -1946,25 +1990,26 @@ void TestViceStudio::testViceRipRecipeV1V2SerializationAndAdversarialJson()
 {
     // 1. Legacy v1 deserialization (both absent schemaVersion and schemaVersion == 1):
     //    exact fgMode UI index -> State::ForegroundColorMode swap mapping (0 <-> 2).
-    const std::array<std::pair<int, State::ForegroundColorMode>, 4> kFgMapping { {
+    static constexpr std::array<std::pair<int, State::ForegroundColorMode>, 4> kForegroundMapping = { {
         { 0, State::FOREGROUND_COLOR_PER_CHAR },
         { 1, State::FOREGROUND_COLOR_PER_TILE },
         { 2, State::FOREGROUND_COLOR_GLOBAL },
         { 3, State::FOREGROUND_COLOR_PER_CHAR_DEF },
     } };
     for (const bool include_v1_tag : { false, true }) {
-        for (const auto& [legacy_fg, expected_enum] : kFgMapping) {
-            QJsonObject obj;
+        for (const auto& [legacy_fg, expected_enum] : kForegroundMapping) {
+            QJsonObject recipe_json;
             if (include_v1_tag) {
-                obj.insert(QStringLiteral("schemaVersion"), 1);
+                recipe_json.insert(QStringLiteral("schemaVersion"), 1);
             }
-            obj.insert(QStringLiteral("charsetAddr"), 0x2000);
-            obj.insert(QStringLiteral("screenAddr"), 0x0400);
-            obj.insert(QStringLiteral("charMode"), 1);
-            obj.insert(QStringLiteral("fgMode"), legacy_fg);
-            obj.insert(QStringLiteral("pictureRip"), false);
+            recipe_json.insert(QStringLiteral("charsetAddr"), 0x2000);
+            recipe_json.insert(QStringLiteral("screenAddr"), 0x0400);
+            recipe_json.insert(QStringLiteral("charMode"), 1);
+            recipe_json.insert(QStringLiteral("fgMode"), legacy_fg);
+            recipe_json.insert(QStringLiteral("pictureRip"), false);
 
-            const auto decoded = vchar64::vice::DeserializeViceRipRecipe(obj);
+            const vchar64::Result<vchar64::vice::ViceRipRecipe> decoded
+                = vchar64::vice::DeserializeViceRipRecipe(recipe_json);
             QVERIFY2(decoded.isOk(), qPrintable(decoded.isOk() ? QString() : decoded.errorMessage()));
             QCOMPARE(decoded.value().config.foregroundColorMode, static_cast<uint8_t>(expected_enum));
             QCOMPARE(decoded.value().config.characterMode, static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR));
@@ -1974,23 +2019,25 @@ void TestViceStudio::testViceRipRecipeV1V2SerializationAndAdversarialJson()
 
     // Legacy v1 pictureRip + charMode (0=Bitmap Hi-Res, 1=Bitmap MC).
     {
-        QJsonObject bmp_hr;
-        bmp_hr.insert(QStringLiteral("pictureRip"), true);
-        bmp_hr.insert(QStringLiteral("charMode"), 0);
-        bmp_hr.insert(QStringLiteral("charsetAddr"), 0x1235);
-        bmp_hr.insert(QStringLiteral("screenAddr"), 0x0503);
-        const auto r_hr = vchar64::vice::DeserializeViceRipRecipe(bmp_hr);
-        QVERIFY(r_hr.isOk());
-        QCOMPARE(r_hr.value().config.pictureRipMode, true);
-        QCOMPARE(r_hr.value().config.characterMode, static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_HIRES));
-        QVERIFY(vchar64::vice::RecipeRequiresUnalignedAddresses(r_hr.value().config));
+        QJsonObject bitmap_hires_json;
+        bitmap_hires_json.insert(QStringLiteral("pictureRip"), true);
+        bitmap_hires_json.insert(QStringLiteral("charMode"), 0);
+        bitmap_hires_json.insert(QStringLiteral("charsetAddr"), 0x1235);
+        bitmap_hires_json.insert(QStringLiteral("screenAddr"), 0x0503);
+        const vchar64::Result<vchar64::vice::ViceRipRecipe> hires_result
+            = vchar64::vice::DeserializeViceRipRecipe(bitmap_hires_json);
+        QVERIFY(hires_result.isOk());
+        QCOMPARE(hires_result.value().config.pictureRipMode, true);
+        QCOMPARE(hires_result.value().config.characterMode, static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_HIRES));
+        QVERIFY(vchar64::vice::RecipeRequiresUnalignedAddresses(hires_result.value().config));
 
-        QJsonObject bmp_mc;
-        bmp_mc.insert(QStringLiteral("pictureRip"), true);
-        bmp_mc.insert(QStringLiteral("charMode"), 1);
-        const auto r_mc = vchar64::vice::DeserializeViceRipRecipe(bmp_mc);
-        QVERIFY(r_mc.isOk());
-        QCOMPARE(r_mc.value().config.characterMode, static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_MULTICOLOR));
+        QJsonObject bitmap_multicolor_json;
+        bitmap_multicolor_json.insert(QStringLiteral("pictureRip"), true);
+        bitmap_multicolor_json.insert(QStringLiteral("charMode"), 1);
+        const vchar64::Result<vchar64::vice::ViceRipRecipe> multicolor_result
+            = vchar64::vice::DeserializeViceRipRecipe(bitmap_multicolor_json);
+        QVERIFY(multicolor_result.isOk());
+        QCOMPARE(multicolor_result.value().config.characterMode, static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_MULTICOLOR));
     }
 
     // 2. Schema v2 serialization emits schemaVersion == 2 + all 11 legacy keys + v2 fields, and round-trips losslessly.
@@ -2021,10 +2068,10 @@ void TestViceStudio::testViceRipRecipeV1V2SerializationAndAdversarialJson()
 
         const QJsonObject json = vchar64::vice::SerializeViceRipRecipe(recipe);
         QCOMPARE(json.value(QStringLiteral("schemaVersion")).toInt(-1), 2);
-        QCOMPARE(json.value(QStringLiteral("fgMode")).toInt(-1), 2); // GLOBAL -> legacy UI index 2!
+        QCOMPARE(json.value(QStringLiteral("fgMode")).toInt(-1), 2); // GLOBAL -> legacy UI index 2.
         QCOMPARE(json.value(QStringLiteral("ramBank")).toInt(-1), 1);
 
-        const std::array<const char*, 11> kLegacyKeys {
+        static constexpr std::array<const char*, 11> kLegacyKeys = {
             "charsetAddr",
             "screenAddr",
             "charMode",
@@ -2042,7 +2089,8 @@ void TestViceStudio::testViceRipRecipeV1V2SerializationAndAdversarialJson()
         }
 
         const QByteArray encoded = vchar64::vice::SerializeViceRipRecipeJson(recipe, /*compact=*/false);
-        const auto decoded = vchar64::vice::DeserializeViceRipRecipeJson(encoded);
+        const vchar64::Result<vchar64::vice::ViceRipRecipe> decoded
+            = vchar64::vice::DeserializeViceRipRecipeJson(encoded);
         QVERIFY2(decoded.isOk(), qPrintable(decoded.isOk() ? QString() : decoded.errorMessage()));
         QCOMPARE(decoded.value(), recipe);
     }
@@ -2059,75 +2107,81 @@ void TestViceStudio::testViceRipRecipeV1V2SerializationAndAdversarialJson()
         recipe.config.characterMode = static_cast<uint8_t>(mode);
         recipe.config.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_CHAR);
 
-        const auto round_trip = vchar64::vice::DeserializeViceRipRecipe(
-            vchar64::vice::SerializeViceRipRecipe(recipe));
+        const vchar64::Result<vchar64::vice::ViceRipRecipe> round_trip
+            = vchar64::vice::DeserializeViceRipRecipe(vchar64::vice::SerializeViceRipRecipe(recipe));
         QVERIFY(round_trip.isOk());
         QCOMPARE(round_trip.value(), recipe);
     }
 
     // 3. Adversarial JSON handling: empty object, malformed JSON, out-of-range values, bad schemaVersion.
     {
-        const auto empty_res = vchar64::vice::DeserializeViceRipRecipe(QJsonObject { });
-        QVERIFY(empty_res.isOk());
-        QCOMPARE(empty_res.value().config.ramBank, 0);
-        QCOMPARE(empty_res.value().config.charsetOrBitmapAddress, static_cast<uint16_t>(0x2000U));
+        const vchar64::Result<vchar64::vice::ViceRipRecipe> empty_result
+            = vchar64::vice::DeserializeViceRipRecipe(QJsonObject { });
+        QVERIFY(empty_result.isOk());
+        QCOMPARE(empty_result.value().config.ramBank, 0);
+        QCOMPARE(empty_result.value().config.charsetOrBitmapAddress, static_cast<uint16_t>(0x2000U));
 
-        const auto bad_json = vchar64::vice::DeserializeViceRipRecipeJson(QByteArrayLiteral("{broken json"));
+        const vchar64::Result<vchar64::vice::ViceRipRecipe> bad_json
+            = vchar64::vice::DeserializeViceRipRecipeJson(QByteArrayLiteral("{broken json"));
         QVERIFY(!bad_json.isOk());
         QCOMPARE(bad_json.error().code, vchar64::ErrorCode::UnsupportedFormat);
 
-        const auto array_json = vchar64::vice::DeserializeViceRipRecipeJson(QByteArrayLiteral("[1, 2, 3]"));
+        const vchar64::Result<vchar64::vice::ViceRipRecipe> array_json
+            = vchar64::vice::DeserializeViceRipRecipeJson(QByteArrayLiteral("[1, 2, 3]"));
         QVERIFY(!array_json.isOk());
         QCOMPARE(array_json.error().code, vchar64::ErrorCode::UnsupportedFormat);
         QVERIFY(array_json.errorMessage().contains(QStringLiteral("root must be an object")));
         QVERIFY(!array_json.errorMessage().contains(QStringLiteral("no error"), Qt::CaseInsensitive));
 
-        QJsonObject bad_ver;
-        bad_ver.insert(QStringLiteral("schemaVersion"), 99);
-        const auto bad_ver_res = vchar64::vice::DeserializeViceRipRecipe(bad_ver);
-        QVERIFY(!bad_ver_res.isOk());
-        QCOMPARE(bad_ver_res.error().code, vchar64::ErrorCode::UnsupportedVersion);
+        QJsonObject bad_version_json;
+        bad_version_json.insert(QStringLiteral("schemaVersion"), 99);
+        const vchar64::Result<vchar64::vice::ViceRipRecipe> bad_version_result
+            = vchar64::vice::DeserializeViceRipRecipe(bad_version_json);
+        QVERIFY(!bad_version_result.isOk());
+        QCOMPARE(bad_version_result.error().code, vchar64::ErrorCode::UnsupportedVersion);
 
-        QJsonObject clamped_obj;
-        clamped_obj.insert(QStringLiteral("schemaVersion"), 2);
-        clamped_obj.insert(QStringLiteral("charsetAddr"), -5);
-        clamped_obj.insert(QStringLiteral("screenAddr"), 0x20000);
-        clamped_obj.insert(QStringLiteral("tileW"), 0);
-        clamped_obj.insert(QStringLiteral("tileH"), 99);
-        clamped_obj.insert(QStringLiteral("ramBank"), 99);
+        QJsonObject clamped_json;
+        clamped_json.insert(QStringLiteral("schemaVersion"), 2);
+        clamped_json.insert(QStringLiteral("charsetAddr"), -5);
+        clamped_json.insert(QStringLiteral("screenAddr"), 0x20000);
+        clamped_json.insert(QStringLiteral("tileW"), 0);
+        clamped_json.insert(QStringLiteral("tileH"), 99);
+        clamped_json.insert(QStringLiteral("ramBank"), 99);
         QJsonObject bad_crop;
         bad_crop.insert(QStringLiteral("x"), 0);
         bad_crop.insert(QStringLiteral("y"), 0);
         bad_crop.insert(QStringLiteral("w"), 0);
         bad_crop.insert(QStringLiteral("h"), -4);
-        clamped_obj.insert(QStringLiteral("mapCropRect"), bad_crop);
-        QJsonObject bad_pal;
-        bad_pal.insert(QStringLiteral("d021"), 255);
-        bad_pal.insert(QStringLiteral("d022"), -10);
-        bad_pal.insert(QStringLiteral("d025"), 999);
-        bad_pal.insert(QStringLiteral("globalFg"), 255);
-        clamped_obj.insert(QStringLiteral("paletteOverrides"), bad_pal);
+        clamped_json.insert(QStringLiteral("mapCropRect"), bad_crop);
+        QJsonObject bad_palette_json;
+        bad_palette_json.insert(QStringLiteral("d021"), 255);
+        bad_palette_json.insert(QStringLiteral("d022"), -10);
+        bad_palette_json.insert(QStringLiteral("d025"), 999);
+        bad_palette_json.insert(QStringLiteral("globalFg"), 255);
+        clamped_json.insert(QStringLiteral("paletteOverrides"), bad_palette_json);
 
-        const auto clamped_res = vchar64::vice::DeserializeViceRipRecipe(clamped_obj);
-        QVERIFY(clamped_res.isOk());
-        const vchar64::vice::ViceRipRecipe& r = clamped_res.value();
-        QCOMPARE(r.config.charsetOrBitmapAddress, static_cast<uint16_t>(0x0000U));
-        QCOMPARE(r.config.screenRamAddress, static_cast<uint16_t>(0xFFFFU));
-        QCOMPARE(r.config.tileSize.width(), 1);
-        QCOMPARE(r.config.tileSize.height(), State::MAX_TILE_HEIGHT);
-        QCOMPARE(r.config.ramBank, vchar64::vice::kMaxC128RamBanks - 1);
-        QVERIFY(!r.config.mapCropRect.has_value());
-        QVERIFY(r.paletteOverrides.vicBgColors.has_value());
-        QCOMPARE((*r.paletteOverrides.vicBgColors)[0], static_cast<uint8_t>(15U));
-        QCOMPARE((*r.paletteOverrides.vicBgColors)[1], static_cast<uint8_t>(0U));
-        QVERIFY(r.paletteOverrides.globalForeground.has_value());
-        QCOMPARE(*r.paletteOverrides.globalForeground, static_cast<uint8_t>(15U));
+        const vchar64::Result<vchar64::vice::ViceRipRecipe> clamped_result
+            = vchar64::vice::DeserializeViceRipRecipe(clamped_json);
+        QVERIFY(clamped_result.isOk());
+        const vchar64::vice::ViceRipRecipe& clamped_recipe = clamped_result.value();
+        QCOMPARE(clamped_recipe.config.charsetOrBitmapAddress, static_cast<uint16_t>(0x0000U));
+        QCOMPARE(clamped_recipe.config.screenRamAddress, static_cast<uint16_t>(0xFFFFU));
+        QCOMPARE(clamped_recipe.config.tileSize.width(), 1);
+        QCOMPARE(clamped_recipe.config.tileSize.height(), State::MAX_TILE_HEIGHT);
+        QCOMPARE(clamped_recipe.config.ramBank, vchar64::vice::kMaxC128RamBanks - 1);
+        QVERIFY(!clamped_recipe.config.mapCropRect.has_value());
+        QVERIFY(clamped_recipe.paletteOverrides.vicBgColors.has_value());
+        QCOMPARE((*clamped_recipe.paletteOverrides.vicBgColors)[0], static_cast<uint8_t>(15U));
+        QCOMPARE((*clamped_recipe.paletteOverrides.vicBgColors)[1], static_cast<uint8_t>(0U));
+        QVERIFY(clamped_recipe.paletteOverrides.globalForeground.has_value());
+        QCOMPARE(*clamped_recipe.paletteOverrides.globalForeground, static_cast<uint8_t>(15U));
 
-        QJsonObject neg_bank;
-        neg_bank.insert(QStringLiteral("ramBank"), -1);
-        const auto neg_bank_res = vchar64::vice::DeserializeViceRipRecipe(neg_bank);
-        QVERIFY(neg_bank_res.isOk());
-        QCOMPARE(neg_bank_res.value().config.ramBank, 0);
+        QJsonObject negative_bank_json;
+        negative_bank_json.insert(QStringLiteral("ramBank"), -1);
+        const vchar64::Result<vchar64::vice::ViceRipRecipe> negative_bank_result
+            = vchar64::vice::DeserializeViceRipRecipe(negative_bank_json);
+        QVERIFY(negative_bank_result.isOk());
+        QCOMPARE(negative_bank_result.value().config.ramBank, 0);
     }
 }
 
@@ -2142,37 +2196,38 @@ void TestViceStudio::testViceMemoryAnalyzerSevenSnapshotAccuracyMatrix()
     using vchar64::vice::ViceSnapshot;
     using vchar64::vice::VicRegisterCluster;
 
-    auto find_charset = [](const ViceAnalysisResult& analysis, uint16_t addr) -> const CharsetDiscovery* {
+    auto find_charset = [](const ViceAnalysisResult& analysis, uint16_t address) -> const CharsetDiscovery* {
         for (const CharsetDiscovery& item : analysis.charsets) {
-            if (item.address == addr) {
+            if (item.address == address) {
                 return &item;
             }
         }
         return nullptr;
     };
 
-    auto find_cluster = [](const ViceAnalysisResult& analysis, uint16_t code_addr) -> const VicRegisterCluster* {
+    auto find_cluster = [](const ViceAnalysisResult& analysis, uint16_t code_address) -> const VicRegisterCluster* {
         for (const VicRegisterCluster& item : analysis.vicClusters) {
-            if (item.codeAddress == code_addr) {
+            if (item.codeAddress == code_address) {
                 return &item;
             }
         }
         return nullptr;
     };
 
-    auto find_map = [](const std::vector<MapDiscovery>& maps, uint16_t addr, int width, int height)
+    auto find_map = [](const std::vector<MapDiscovery>& maps, uint16_t address, int width, int height)
         -> const MapDiscovery* {
         for (const MapDiscovery& item : maps) {
-            if (item.address == addr && item.width == width && item.height == height) {
+            if (item.address == address && item.width == width && item.height == height) {
                 return &item;
             }
         }
         return nullptr;
     };
 
-    // 1. bluemax.vsf (C64, Active $2000 MC)
+    // 1. bluemax.vsf (C64, Active $2000 MC).
     {
-        const auto loaded = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/bluemax.vsf")));
+        const vchar64::Result<std::shared_ptr<const ViceSnapshot>> loaded
+            = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/bluemax.vsf")));
         QVERIFY2(loaded.isOk(), qPrintable(loaded.isOk() ? QString() : loaded.errorMessage()));
         const ViceAnalysisResult analysis = vchar64::vice::AnalyzeViceSnapshot(*loaded.value(), 0);
         QVERIFY(!analysis.wasCanceled);
@@ -2183,22 +2238,23 @@ void TestViceStudio::testViceMemoryAnalyzerSevenSnapshotAccuracyMatrix()
         QVERIFY(analysis.charsets[0].isActiveVic);
         QVERIFY(find_charset(analysis, 0x3000U) != nullptr);
 
-        const VicRegisterCluster* const cl_sp = find_cluster(analysis, 0x482CU);
-        QVERIFY(cl_sp != nullptr);
-        QCOMPARE(cl_sp->d025, std::optional<uint8_t> { 2U });
-        QCOMPARE(cl_sp->d026, std::optional<uint8_t> { 0U });
+        const VicRegisterCluster* const sprite_cluster = find_cluster(analysis, 0x482CU);
+        QVERIFY(sprite_cluster != nullptr);
+        QCOMPARE(sprite_cluster->d025, std::optional<uint8_t> { 2U });
+        QCOMPARE(sprite_cluster->d026, std::optional<uint8_t> { 0U });
 
-        const VicRegisterCluster* const cl_vic = find_cluster(analysis, 0x7109U);
-        QVERIFY(cl_vic != nullptr);
-        QCOMPARE(cl_vic->d018, std::optional<uint8_t> { 0x1CU });
+        const VicRegisterCluster* const vic_cluster = find_cluster(analysis, 0x7109U);
+        QVERIFY(vic_cluster != nullptr);
+        QCOMPARE(vic_cluster->d018, std::optional<uint8_t> { 0x1CU });
 
         QCOMPARE(analysis.pageMap[0x20], MemoryRegionKind::kCharset);
         QCOMPARE(analysis.pageMap[analysis.activeVic.screenRamAddress / 256U], MemoryRegionKind::kScreenRam);
     }
 
-    // 2. boulder_dash.vsf (C64, Active $3000 MC pinned #1, 0 6502 clusters)
+    // 2. boulder_dash.vsf (C64, Active $3000 MC pinned #1, 0 6502 clusters).
     {
-        const auto loaded = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/boulder_dash.vsf")));
+        const vchar64::Result<std::shared_ptr<const ViceSnapshot>> loaded
+            = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/boulder_dash.vsf")));
         QVERIFY2(loaded.isOk(), qPrintable(loaded.isOk() ? QString() : loaded.errorMessage()));
         const ViceAnalysisResult analysis = vchar64::vice::AnalyzeViceSnapshot(*loaded.value(), 0);
         QVERIFY(!analysis.wasCanceled);
@@ -2214,9 +2270,10 @@ void TestViceStudio::testViceMemoryAnalyzerSevenSnapshotAccuracyMatrix()
         QCOMPARE(analysis.pageMap[0x30], MemoryRegionKind::kCharset);
     }
 
-    // 3. rambo.vsf (C64, Active $7800 ECM, hidden $D000 MC charset, $5440 sprites, $1745/$1705 6502, Pass A & B maps)
+    // 3. rambo.vsf (C64, Active $7800 ECM, hidden $D000 MC charset, $5440 sprites, $1745/$1705 6502, Pass A & B maps).
     {
-        const auto loaded = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/rambo.vsf")));
+        const vchar64::Result<std::shared_ptr<const ViceSnapshot>> loaded
+            = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/rambo.vsf")));
         QVERIFY2(loaded.isOk(), qPrintable(loaded.isOk() ? QString() : loaded.errorMessage()));
         const ViceAnalysisResult analysis = vchar64::vice::AnalyzeViceSnapshot(*loaded.value(), 0);
         QVERIFY(!analysis.wasCanceled);
@@ -2227,9 +2284,9 @@ void TestViceStudio::testViceMemoryAnalyzerSevenSnapshotAccuracyMatrix()
         QCOMPARE(analysis.charsets[0].address, uint16_t { 0x7800U });
         QVERIFY(analysis.charsets[0].isActiveVic);
 
-        const CharsetDiscovery* const cs_d000 = find_charset(analysis, 0xD000U);
-        QVERIFY(cs_d000 != nullptr);
-        QVERIFY(cs_d000->multicolorHint);
+        const CharsetDiscovery* const charset_d000 = find_charset(analysis, 0xD000U);
+        QVERIFY(charset_d000 != nullptr);
+        QVERIFY(charset_d000->multicolorHint);
 
         // Must reject $E000/$E800 world map and $F000/$F800 tile table slots as charsets.
         QCOMPARE(find_charset(analysis, 0xE000U), nullptr);
@@ -2237,18 +2294,18 @@ void TestViceStudio::testViceMemoryAnalyzerSevenSnapshotAccuracyMatrix()
         QCOMPARE(find_charset(analysis, 0xF000U), nullptr);
         QCOMPARE(find_charset(analysis, 0xF800U), nullptr);
 
-        const VicRegisterCluster* const cl_pal = find_cluster(analysis, 0x1745U);
-        QVERIFY(cl_pal != nullptr);
-        QCOMPARE(cl_pal->d021, std::optional<uint8_t> { 11U });
-        QCOMPARE(cl_pal->d022, std::optional<uint8_t> { 0U });
-        QCOMPARE(cl_pal->d023, std::optional<uint8_t> { 8U });
-        QCOMPARE(cl_pal->d025, std::optional<uint8_t> { 1U });
-        QCOMPARE(cl_pal->d026, std::optional<uint8_t> { 0U });
+        const VicRegisterCluster* const palette_cluster = find_cluster(analysis, 0x1745U);
+        QVERIFY(palette_cluster != nullptr);
+        QCOMPARE(palette_cluster->d021, std::optional<uint8_t> { 11U });
+        QCOMPARE(palette_cluster->d022, std::optional<uint8_t> { 0U });
+        QCOMPARE(palette_cluster->d023, std::optional<uint8_t> { 8U });
+        QCOMPARE(palette_cluster->d025, std::optional<uint8_t> { 1U });
+        QCOMPARE(palette_cluster->d026, std::optional<uint8_t> { 0U });
 
-        const VicRegisterCluster* const cl_bank = find_cluster(analysis, 0x1705U);
-        QVERIFY(cl_bank != nullptr);
-        QVERIFY(cl_bank->d018.has_value());
-        QVERIFY(cl_bank->dd00.has_value());
+        const VicRegisterCluster* const bank_cluster = find_cluster(analysis, 0x1705U);
+        QVERIFY(bank_cluster != nullptr);
+        QVERIFY(bank_cluster->d018.has_value());
+        QVERIFY(bank_cluster->dd00.has_value());
 
         // Pass A multi-threshold (<= 63 and <= 79) isolates BOTH $E770 (16x119) and $E000 (16x238).
         QVERIFY(find_map(analysis.mapDiscoveries, 0xE770U, 16, 119) != nullptr);
@@ -2260,67 +2317,68 @@ void TestViceStudio::testViceMemoryAnalyzerSevenSnapshotAccuracyMatrix()
             { 0xD000, State::CHAR_BUFFER_SIZE },
             { 0xEF00, 68 * 64 },
         };
-        const ViceMapScanResult pass_b_rm = vchar64::vice::ScanViceMapDiscoveries(
+        const ViceMapScanResult pass_b_row_major = vchar64::vice::ScanViceMapDiscoveries(
             *loaded.value(),
             0,
             67,
             ViceMapLayout::kRowMajor,
             pass_b_excludes);
-        QVERIFY(!pass_b_rm.wasCanceled);
-        const MapDiscovery* const map_rm = find_map(pass_b_rm.mapDiscoveries, 0xE000U, 16, 238);
-        QVERIFY(map_rm != nullptr);
-        QVERIFY(map_rm->isDuplicateHalf);
-        QCOMPARE(map_rm->dominantTile, uint8_t { 0x02U });
-        QVERIFY(map_rm->nonDominantPairs >= 32);
-        QVERIFY(map_rm->nonDominantMatch >= 0.85);
-        QCOMPARE(map_rm->suggestedUniqueCrop, std::optional<QRect> { QRect(0, 0, 16, 119) });
+        QVERIFY(!pass_b_row_major.wasCanceled);
+        const MapDiscovery* const row_major_map = find_map(pass_b_row_major.mapDiscoveries, 0xE000U, 16, 238);
+        QVERIFY(row_major_map != nullptr);
+        QVERIFY(row_major_map->isDuplicateHalf);
+        QCOMPARE(row_major_map->dominantTile, uint8_t { 0x02U });
+        QVERIFY(row_major_map->nonDominantPairs >= 32);
+        QVERIFY(row_major_map->nonDominantMatch >= 0.85);
+        QCOMPARE(row_major_map->suggestedUniqueCrop, std::optional<QRect> { QRect(0, 0, 16, 119) });
 
-        const ViceMapScanResult pass_b_flipy = vchar64::vice::ScanViceMapDiscoveries(
+        const ViceMapScanResult pass_b_flip_y = vchar64::vice::ScanViceMapDiscoveries(
             *loaded.value(),
             0,
             67,
             ViceMapLayout::kRowMajorFlipY,
             pass_b_excludes);
-        QVERIFY(!pass_b_flipy.wasCanceled);
-        const MapDiscovery* const map_flipy = find_map(pass_b_flipy.mapDiscoveries, 0xE000U, 16, 238);
-        QVERIFY(map_flipy != nullptr);
-        QVERIFY(map_flipy->isDuplicateHalf);
-        QVERIFY(map_flipy->nonDominantMatch >= 0.85);
-        QCOMPARE(map_flipy->suggestedUniqueCrop, std::optional<QRect> { QRect(0, 119, 16, 119) });
+        QVERIFY(!pass_b_flip_y.wasCanceled);
+        const MapDiscovery* const flip_y_map = find_map(pass_b_flip_y.mapDiscoveries, 0xE000U, 16, 238);
+        QVERIFY(flip_y_map != nullptr);
+        QVERIFY(flip_y_map->isDuplicateHalf);
+        QVERIFY(flip_y_map->nonDominantMatch >= 0.85);
+        QCOMPARE(flip_y_map->suggestedUniqueCrop, std::optional<QRect> { QRect(0, 119, 16, 119) });
 
         // Empirically verify that QRect(0, 119, 16, 119) under kRowMajorFlipY isolates
         // RAM half 0 ($E000..$E76F), whose bottom visual row (y = 237 -> cropped y = 118)
         // corresponds directly to RAM row 0 ($E000..$E00F).
-        vchar64::vice::ViceRipSession flipy_session;
-        flipy_session.setSnapshot(loaded.value());
-        vchar64::vice::ViceRipConfig rambo_cfg;
-        rambo_cfg.charsetOrBitmapAddress = 0xD000U;
-        rambo_cfg.screenRamAddress = analysis.activeVic.screenRamAddress;
-        rambo_cfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR);
-        rambo_cfg.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_GLOBAL);
-        rambo_cfg.useTileTable = true;
-        rambo_cfg.tileTableAddress = 0xEF00U;
-        rambo_cfg.tileSize = QSize(8, 8);
-        rambo_cfg.tileCount = 68;
-        rambo_cfg.tileLayout = vchar64::vice::ViceTileLayout::kInterleavedRowMajorFlipY;
-        rambo_cfg.mapRamAddress = 0xE000;
-        rambo_cfg.mapSize = QSize(16, 238);
-        rambo_cfg.mapLayout = ViceMapLayout::kRowMajorFlipY;
-        rambo_cfg.mapCropRect = map_flipy->suggestedUniqueCrop;
-        flipy_session.setConfig(rambo_cfg);
-        static_cast<void>(flipy_session.syncDirtyStages());
+        vchar64::vice::ViceRipSession flip_y_session;
+        flip_y_session.setSnapshot(loaded.value());
+        vchar64::vice::ViceRipConfig rambo_config;
+        rambo_config.charsetOrBitmapAddress = 0xD000U;
+        rambo_config.screenRamAddress = analysis.activeVic.screenRamAddress;
+        rambo_config.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR);
+        rambo_config.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_GLOBAL);
+        rambo_config.useTileTable = true;
+        rambo_config.tileTableAddress = 0xEF00U;
+        rambo_config.tileSize = QSize(8, 8);
+        rambo_config.tileCount = 68;
+        rambo_config.tileLayout = vchar64::vice::ViceTileLayout::kInterleavedRowMajorFlipY;
+        rambo_config.mapRamAddress = 0xE000;
+        rambo_config.mapSize = QSize(16, 238);
+        rambo_config.mapLayout = ViceMapLayout::kRowMajorFlipY;
+        rambo_config.mapCropRect = flip_y_map->suggestedUniqueCrop;
+        flip_y_session.setConfig(rambo_config);
+        static_cast<void>(flip_y_session.syncDirtyStages());
 
-        vchar64::ViceMergeSelection full_sel;
-        full_sel.importCharset = true;
-        full_sel.importTileset = true;
-        full_sel.importMap = true;
-        const auto cropped_res = flipy_session.buildFinalizedNewProjectState(full_sel);
-        QVERIFY(cropped_res.isOk());
-        QCOMPARE(cropped_res.value()->getMapSize(), QSize(16, 119));
+        vchar64::ViceMergeSelection full_selection;
+        full_selection.importCharset = true;
+        full_selection.importTileset = true;
+        full_selection.importMap = true;
+        const vchar64::Result<std::unique_ptr<State>> cropped_result
+            = flip_y_session.buildFinalizedNewProjectState(full_selection);
+        QVERIFY(cropped_result.isOk());
+        QCOMPARE(cropped_result.value()->getMapSize(), QSize(16, 119));
         const uint8_t* const rambo_ram = loaded.value()->ramBankData(0);
         for (int x = 0; x < 16; ++x) {
-            QCOMPARE(cropped_res.value()->getTileIndexFromMap(QPoint(x, 118)), static_cast<int>(rambo_ram[0xE000 + x]));
-            QCOMPARE(cropped_res.value()->getTileIndexFromMap(QPoint(x, 0)), static_cast<int>(rambo_ram[0xE760 + x]));
+            QCOMPARE(cropped_result.value()->getTileIndexFromMap(QPoint(x, 118)), static_cast<int>(rambo_ram[0xE000 + x]));
+            QCOMPARE(cropped_result.value()->getTileIndexFromMap(QPoint(x, 0)), static_cast<int>(rambo_ram[0xE760 + x]));
         }
 
         QCOMPARE(analysis.pageMap[0x78], MemoryRegionKind::kCharset);
@@ -2328,9 +2386,10 @@ void TestViceStudio::testViceMemoryAnalyzerSevenSnapshotAccuracyMatrix()
         QCOMPARE(analysis.pageMap[0xE0], MemoryRegionKind::kMapData);
     }
 
-    // 4. seuck_game.vsf (C64, Active $F800 SEUCK)
+    // 4. seuck_game.vsf (C64, Active $F800 SEUCK).
     {
-        const auto loaded = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/seuck_game.vsf")));
+        const vchar64::Result<std::shared_ptr<const ViceSnapshot>> loaded
+            = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/seuck_game.vsf")));
         QVERIFY2(loaded.isOk(), qPrintable(loaded.isOk() ? QString() : loaded.errorMessage()));
         const ViceAnalysisResult analysis = vchar64::vice::AnalyzeViceSnapshot(*loaded.value(), 0);
         QVERIFY(!analysis.wasCanceled);
@@ -2339,16 +2398,17 @@ void TestViceStudio::testViceMemoryAnalyzerSevenSnapshotAccuracyMatrix()
         QVERIFY(!analysis.charsets.empty());
         QCOMPARE(analysis.charsets[0].address, uint16_t { 0xF800U });
 
-        const VicRegisterCluster* const cl = find_cluster(analysis, 0x61A2U);
-        QVERIFY(cl != nullptr);
-        QCOMPARE(cl->d018, std::optional<uint8_t> { 0xBCU });
-        QCOMPARE(cl->d021, std::optional<uint8_t> { 6U });
+        const VicRegisterCluster* const cluster = find_cluster(analysis, 0x61A2U);
+        QVERIFY(cluster != nullptr);
+        QCOMPARE(cluster->d018, std::optional<uint8_t> { 0xBCU });
+        QCOMPARE(cluster->d021, std::optional<uint8_t> { 6U });
         QCOMPARE(analysis.pageMap[0xF8], MemoryRegionKind::kCharset);
     }
 
-    // 5. super-mario-vice3.6.vsf (C64, Active $F800 MC, $C800 charset, 0 clusters)
+    // 5. super-mario-vice3.6.vsf (C64, Active $F800 MC, $C800 charset, 0 clusters).
     {
-        const auto loaded = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/super-mario-vice3.6.vsf")));
+        const vchar64::Result<std::shared_ptr<const ViceSnapshot>> loaded
+            = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/super-mario-vice3.6.vsf")));
         QVERIFY2(loaded.isOk(), qPrintable(loaded.isOk() ? QString() : loaded.errorMessage()));
         const ViceAnalysisResult analysis = vchar64::vice::AnalyzeViceSnapshot(*loaded.value(), 0);
         QVERIFY(!analysis.wasCanceled);
@@ -2361,9 +2421,10 @@ void TestViceStudio::testViceMemoryAnalyzerSevenSnapshotAccuracyMatrix()
         QCOMPARE(analysis.pageMap[0xF8], MemoryRegionKind::kCharset);
     }
 
-    // 6. the_race_128_vice3.vsf (C128, Active $3800 HR Bank 0 + Bank 1 analysis)
+    // 6. the_race_128_vice3.vsf (C128, Active $3800 HR Bank 0 + Bank 1 analysis).
     {
-        const auto loaded = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/the_race_128_vice3.vsf")));
+        const vchar64::Result<std::shared_ptr<const ViceSnapshot>> loaded
+            = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/the_race_128_vice3.vsf")));
         QVERIFY2(loaded.isOk(), qPrintable(loaded.isOk() ? QString() : loaded.errorMessage()));
         const ViceAnalysisResult bank0 = vchar64::vice::AnalyzeViceSnapshot(*loaded.value(), 0);
         QVERIFY(!bank0.wasCanceled);
@@ -2373,23 +2434,23 @@ void TestViceStudio::testViceMemoryAnalyzerSevenSnapshotAccuracyMatrix()
         QCOMPARE(bank0.charsets[0].address, uint16_t { 0x3800U });
 
         // True C128MEM offset-11 addresses in Bank 0 ($2311 and $2BED).
-        const VicRegisterCluster* const cl_sp = find_cluster(bank0, 0x2311U);
-        QVERIFY(cl_sp != nullptr);
-        QCOMPARE(cl_sp->d025, std::optional<uint8_t> { 1U });
-        QCOMPARE(cl_sp->d026, std::optional<uint8_t> { 1U });
+        const VicRegisterCluster* const sprite_cluster = find_cluster(bank0, 0x2311U);
+        QVERIFY(sprite_cluster != nullptr);
+        QCOMPARE(sprite_cluster->d025, std::optional<uint8_t> { 1U });
+        QCOMPARE(sprite_cluster->d026, std::optional<uint8_t> { 1U });
 
-        const VicRegisterCluster* const cl_vic = find_cluster(bank0, 0x2BEDU);
-        QVERIFY(cl_vic != nullptr);
-        QCOMPARE(cl_vic->d018, std::optional<uint8_t> { 0x1EU });
-        QCOMPARE(cl_vic->d021, std::optional<uint8_t> { 2U });
+        const VicRegisterCluster* const vic_cluster = find_cluster(bank0, 0x2BEDU);
+        QVERIFY(vic_cluster != nullptr);
+        QCOMPARE(vic_cluster->d018, std::optional<uint8_t> { 0x1EU });
+        QCOMPARE(vic_cluster->d021, std::optional<uint8_t> { 2U });
         QCOMPARE(bank0.pageMap[0x38], MemoryRegionKind::kCharset);
 
         // Bank 1 analysis runs cleanly without crashing and classifies non-empty pages.
-        const ViceAnalysisResult bank1_res = vchar64::vice::AnalyzeViceSnapshot(*loaded.value(), 1);
-        QVERIFY(!bank1_res.wasCanceled);
-        QCOMPARE(bank1_res.ramBank, 1);
+        const ViceAnalysisResult bank1_analysis = vchar64::vice::AnalyzeViceSnapshot(*loaded.value(), 1);
+        QVERIFY(!bank1_analysis.wasCanceled);
+        QCOMPARE(bank1_analysis.ramBank, 1);
         int non_empty_bank1_pages = 0;
-        for (const MemoryRegionKind kind : bank1_res.pageMap) {
+        for (const MemoryRegionKind kind : bank1_analysis.pageMap) {
             if (kind != MemoryRegionKind::kEmpty) {
                 ++non_empty_bank1_pages;
             }
@@ -2397,9 +2458,10 @@ void TestViceStudio::testViceMemoryAnalyzerSevenSnapshotAccuracyMatrix()
         QVERIFY(non_empty_bank1_pages > 0);
     }
 
-    // 7. world_cup_carnival.vsf (C64, Active $3000 MC)
+    // 7. world_cup_carnival.vsf (C64, Active $3000 MC).
     {
-        const auto loaded = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/world_cup_carnival.vsf")));
+        const vchar64::Result<std::shared_ptr<const ViceSnapshot>> loaded
+            = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/world_cup_carnival.vsf")));
         QVERIFY2(loaded.isOk(), qPrintable(loaded.isOk() ? QString() : loaded.errorMessage()));
         const ViceAnalysisResult analysis = vchar64::vice::AnalyzeViceSnapshot(*loaded.value(), 0);
         QVERIFY(!analysis.wasCanceled);
@@ -2408,16 +2470,16 @@ void TestViceStudio::testViceMemoryAnalyzerSevenSnapshotAccuracyMatrix()
         QCOMPARE(analysis.charsets[0].address, uint16_t { 0x3000U });
         QVERIFY(find_charset(analysis, 0x3800U) != nullptr);
 
-        const VicRegisterCluster* const cl_pal = find_cluster(analysis, 0x462FU);
-        QVERIFY(cl_pal != nullptr);
-        QCOMPARE(cl_pal->d021, std::optional<uint8_t> { 5U });
-        QCOMPARE(cl_pal->d022, std::optional<uint8_t> { 9U });
-        QCOMPARE(cl_pal->d023, std::optional<uint8_t> { 1U });
+        const VicRegisterCluster* const palette_cluster = find_cluster(analysis, 0x462FU);
+        QVERIFY(palette_cluster != nullptr);
+        QCOMPARE(palette_cluster->d021, std::optional<uint8_t> { 5U });
+        QCOMPARE(palette_cluster->d022, std::optional<uint8_t> { 9U });
+        QCOMPARE(palette_cluster->d023, std::optional<uint8_t> { 1U });
 
-        const VicRegisterCluster* const cl_sp = find_cluster(analysis, 0x4C1BU);
-        QVERIFY(cl_sp != nullptr);
-        QVERIFY(cl_sp->d025.has_value());
-        QVERIFY(cl_sp->d026.has_value());
+        const VicRegisterCluster* const sprite_cluster = find_cluster(analysis, 0x4C1BU);
+        QVERIFY(sprite_cluster != nullptr);
+        QVERIFY(sprite_cluster->d025.has_value());
+        QVERIFY(sprite_cluster->d026.has_value());
         QCOMPARE(analysis.pageMap[0x30], MemoryRegionKind::kCharset);
     }
 }
@@ -2433,15 +2495,15 @@ void TestViceStudio::testViceMemoryAnalyzerAdversarialAndCancellation()
 
     auto make_synthetic_snapshot = [](const std::array<uint8_t, 65536>& ram) -> std::shared_ptr<const ViceSnapshot> {
         std::vector<std::array<uint8_t, 65536>> banks { ram };
-        std::array<uint8_t, 1024> cram { };
-        std::array<uint8_t, 64> vregs { };
-        vregs[0x11U] = 0x1BU;
-        vregs[0x16U] = 0x08U;
-        vregs[0x18U] = 0x14U;
-        const auto created = ViceSnapshot::fromRawMemory(
+        std::array<uint8_t, 1024> color_ram { };
+        std::array<uint8_t, 64> vic_registers { };
+        vic_registers[0x11U] = 0x1BU;
+        vic_registers[0x16U] = 0x08U;
+        vic_registers[0x18U] = 0x14U;
+        const vchar64::Result<std::shared_ptr<const ViceSnapshot>> created = ViceSnapshot::fromRawMemory(
             std::move(banks),
-            cram,
-            vregs,
+            color_ram,
+            vic_registers,
             0x03U,
             false,
             QStringLiteral("SyntheticAdversarial"));
@@ -2455,20 +2517,20 @@ void TestViceStudio::testViceMemoryAnalyzerAdversarialAndCancellation()
         (*ram)[0xFFFDU] = 0xA9U;
         (*ram)[0xFFFEU] = 0x05U;
         (*ram)[0xFFFFU] = 0x8DU;
-        const auto snap1 = make_synthetic_snapshot(*ram);
-        QVERIFY(snap1 != nullptr);
-        const ViceAnalysisResult res1 = vchar64::vice::AnalyzeViceSnapshot(*snap1, 0);
-        QVERIFY(res1.vicClusters.empty());
+        const std::shared_ptr<const ViceSnapshot> snapshot1 = make_synthetic_snapshot(*ram);
+        QVERIFY(snapshot1 != nullptr);
+        const ViceAnalysisResult analysis1 = vchar64::vice::AnalyzeViceSnapshot(*snapshot1, 0);
+        QVERIFY(analysis1.vicClusters.empty());
 
         ram->fill(0U);
         (*ram)[0xFFFCU] = 0xA9U;
         (*ram)[0xFFFDU] = 0x05U;
         (*ram)[0xFFFEU] = 0x8DU;
         (*ram)[0xFFFFU] = 0x21U;
-        const auto snap2 = make_synthetic_snapshot(*ram);
-        QVERIFY(snap2 != nullptr);
-        const ViceAnalysisResult res2 = vchar64::vice::AnalyzeViceSnapshot(*snap2, 0);
-        QVERIFY(res2.vicClusters.empty());
+        const std::shared_ptr<const ViceSnapshot> snapshot2 = make_synthetic_snapshot(*ram);
+        QVERIFY(snapshot2 != nullptr);
+        const ViceAnalysisResult analysis2 = vchar64::vice::AnalyzeViceSnapshot(*snapshot2, 0);
+        QVERIFY(analysis2.vicClusters.empty());
     }
 
     // 2. 6502 register clobber, control-flow invalidation, independent register tracking, & $DD00 filtering.
@@ -2476,44 +2538,46 @@ void TestViceStudio::testViceMemoryAnalyzerAdversarialAndCancellation()
         auto ram = std::make_unique<std::array<uint8_t, 65536>>();
         ram->fill(0U);
 
-        auto write_bytes = [&](size_t addr, std::initializer_list<uint8_t> bytes) {
-            size_t cursor = addr;
+        auto write_bytes = [&](size_t address, std::initializer_list<uint8_t> bytes) {
+            size_t cursor = address;
             for (const uint8_t value : bytes) {
                 (*ram)[cursor++] = value;
             }
         };
 
-        // Block A ($1000): LDA #$05; RTS; STA $D021 + valid nearby $D022/$D023 -> $D021 must NOT be recorded!
+        // Block A ($1000): LDA #$05; RTS; STA $D021 + valid nearby $D022/$D023 -> $D021 must NOT be recorded.
         write_bytes(0x1000U, { 0xA9U, 0x05U, 0x60U, 0x8DU, 0x21U, 0xD0U, 0xA9U, 0x03U, 0x8DU, 0x22U, 0xD0U, 0xA9U, 0x04U, 0x8DU, 0x23U, 0xD0U });
-        // Block B ($1100): LDA #$05; JSR $1000; STA $D021 -> must NOT record $D021
+        // Block B ($1100): LDA #$05; JSR $1000; STA $D021 -> must NOT record $D021.
         write_bytes(0x1100U, { 0xA9U, 0x05U, 0x20U, 0x00U, 0x10U, 0x8DU, 0x21U, 0xD0U, 0xA9U, 0x06U, 0x8DU, 0x22U, 0xD0U, 0xA9U, 0x07U, 0x8DU, 0x23U, 0xD0U });
-        // Block C ($1200): LDA #$05; JMP $2000; STA $D021 -> must NOT record $D021
+        // Block C ($1200): LDA #$05; JMP $2000; STA $D021 -> must NOT record $D021.
         write_bytes(0x1200U, { 0xA9U, 0x05U, 0x4CU, 0x00U, 0x20U, 0x8DU, 0x21U, 0xD0U, 0xA9U, 0x08U, 0x8DU, 0x22U, 0xD0U, 0xA9U, 0x09U, 0x8DU, 0x23U, 0xD0U });
-        // Block D ($1300): LDA #$05; LDA ($FB),Y; STA $D021 -> must NOT record $D021
+        // Block D ($1300): LDA #$05; LDA ($FB),Y; STA $D021 -> must NOT record $D021.
         write_bytes(0x1300U, { 0xA9U, 0x05U, 0xB1U, 0xFBU, 0x8DU, 0x21U, 0xD0U, 0xA9U, 0x0AU, 0x8DU, 0x22U, 0xD0U, 0xA9U, 0x0BU, 0x8DU, 0x23U, 0xD0U });
-        // Block E ($1400): LDA #$05; LDX #$02; STA $D021; STX $D022 -> MUST record BOTH $D021=5 and $D022=2!
+        // Block E ($1400): LDA #$05; LDX #$02; STA $D021; STX $D022 -> MUST record BOTH $D021=5 and $D022=2.
         write_bytes(0x1400U, { 0xA9U, 0x05U, 0xA2U, 0x02U, 0x8DU, 0x21U, 0xD0U, 0x8EU, 0x22U, 0xD0U });
-        // Block F ($1500): Standalone LDA #$03; STA $DD00; LDA #$02; STA $DD00 -> MUST be rejected (Kernal/IEC noise)!
+        // Block F ($1500): Standalone LDA #$03; STA $DD00; LDA #$02; STA $DD00 -> MUST be rejected (Kernal/IEC noise).
         write_bytes(0x1500U, { 0xA9U, 0x03U, 0x8DU, 0x00U, 0xDDU, 0xA9U, 0x02U, 0x8DU, 0x00U, 0xDDU });
 
-        const auto snap = make_synthetic_snapshot(*ram);
-        QVERIFY(snap != nullptr);
-        const ViceAnalysisResult analysis = vchar64::vice::AnalyzeViceSnapshot(*snap, 0);
+        const std::shared_ptr<const ViceSnapshot> snapshot = make_synthetic_snapshot(*ram);
+        QVERIFY(snapshot != nullptr);
+        const ViceAnalysisResult analysis = vchar64::vice::AnalyzeViceSnapshot(*snapshot, 0);
 
         bool found_independent_pair = false;
-        for (const VicRegisterCluster& cl : analysis.vicClusters) {
+        for (const VicRegisterCluster& cluster : analysis.vicClusters) {
             // Blocks A..D ($1000..$13FF): must never have $D021 recorded.
-            if (cl.codeAddress >= 0x1000U && cl.codeAddress < 0x1400U) {
-                QVERIFY2(!cl.d021.has_value(), qPrintable(QStringLiteral("Unexpected $D021 at $%1").arg(cl.codeAddress, 4, 16, QLatin1Char('0'))));
+            if (cluster.codeAddress >= 0x1000U && cluster.codeAddress < 0x1400U) {
+                QVERIFY2(
+                    !cluster.d021.has_value(),
+                    qPrintable(QStringLiteral("Unexpected $D021 at $%1").arg(cluster.codeAddress, 4, 16, QLatin1Char('0'))));
             }
             // Block E ($1404): exact independent register pair $D021=5 and $D022=2.
-            if (cl.codeAddress == 0x1404U) {
-                QCOMPARE(cl.d021, std::optional<uint8_t> { 5U });
-                QCOMPARE(cl.d022, std::optional<uint8_t> { 2U });
+            if (cluster.codeAddress == 0x1404U) {
+                QCOMPARE(cluster.d021, std::optional<uint8_t> { 5U });
+                QCOMPARE(cluster.d022, std::optional<uint8_t> { 2U });
                 found_independent_pair = true;
             }
             // Block F ($1500..$15FF): standalone $DD00-only cluster must be absent.
-            QVERIFY(cl.codeAddress < 0x1500U || cl.codeAddress >= 0x1600U);
+            QVERIFY(cluster.codeAddress < 0x1500U || cluster.codeAddress >= 0x1600U);
         }
         QVERIFY(found_independent_pair);
     }
@@ -2534,22 +2598,22 @@ void TestViceStudio::testViceMemoryAnalyzerAdversarialAndCancellation()
             (*ram)[map_base + 16U * 32U + offset] = tile;
         }
 
-        const auto snap = make_synthetic_snapshot(*ram);
-        QVERIFY(snap != nullptr);
+        const std::shared_ptr<const ViceSnapshot> snapshot = make_synthetic_snapshot(*ram);
+        QVERIFY(snapshot != nullptr);
         const ViceMapScanResult scan = vchar64::vice::ScanViceMapDiscoveries(
-            *snap,
+            *snapshot,
             0,
             15,
             ViceMapLayout::kRowMajor);
         QVERIFY(!scan.wasCanceled);
         QVERIFY(!scan.mapDiscoveries.empty());
         bool found_sparse_6000 = false;
-        for (const MapDiscovery& disc : scan.mapDiscoveries) {
-            if (disc.address == 0x6000U && disc.width == 16 && disc.height == 64) {
+        for (const MapDiscovery& discovery : scan.mapDiscoveries) {
+            if (discovery.address == 0x6000U && discovery.width == 16 && discovery.height == 64) {
                 found_sparse_6000 = true;
-                QVERIFY(!disc.isDuplicateHalf);
-                QVERIFY(!disc.suggestedUniqueCrop.has_value());
-                QCOMPARE(disc.nonDominantPairs, 25);
+                QVERIFY(!discovery.isDuplicateHalf);
+                QVERIFY(!discovery.suggestedUniqueCrop.has_value());
+                QCOMPARE(discovery.nonDominantPairs, 25);
             }
         }
         QVERIFY(found_sparse_6000);
@@ -2562,46 +2626,47 @@ void TestViceStudio::testViceMemoryAnalyzerAdversarialAndCancellation()
             (*ram)[map_base + offset] = tile;
             (*ram)[map_base + 16U * 32U + offset] = tile;
         }
-        const auto snap_dup = make_synthetic_snapshot(*ram);
-        QVERIFY(snap_dup != nullptr);
+        const std::shared_ptr<const ViceSnapshot> duplicate_snapshot = make_synthetic_snapshot(*ram);
+        QVERIFY(duplicate_snapshot != nullptr);
 
-        const ViceMapScanResult scan_rm = vchar64::vice::ScanViceMapDiscoveries(
-            *snap_dup,
+        const ViceMapScanResult row_major_scan = vchar64::vice::ScanViceMapDiscoveries(
+            *duplicate_snapshot,
             0,
             15,
             ViceMapLayout::kRowMajor);
-        bool found_dup_rm = false;
-        for (const MapDiscovery& disc : scan_rm.mapDiscoveries) {
-            if (disc.address == 0x6000U && disc.width == 16 && disc.height == 64) {
-                found_dup_rm = true;
-                QVERIFY(disc.isDuplicateHalf);
-                QCOMPARE(disc.nonDominantPairs, 35);
-                QCOMPARE(disc.nonDominantMatch, 1.0);
-                QCOMPARE(disc.suggestedUniqueCrop, std::optional<QRect> { QRect(0, 0, 16, 32) });
+        bool found_dup_row_major = false;
+        for (const MapDiscovery& discovery : row_major_scan.mapDiscoveries) {
+            if (discovery.address == 0x6000U && discovery.width == 16 && discovery.height == 64) {
+                found_dup_row_major = true;
+                QVERIFY(discovery.isDuplicateHalf);
+                QCOMPARE(discovery.nonDominantPairs, 35);
+                QCOMPARE(discovery.nonDominantMatch, 1.0);
+                QCOMPARE(discovery.suggestedUniqueCrop, std::optional<QRect> { QRect(0, 0, 16, 32) });
             }
         }
-        QVERIFY(found_dup_rm);
+        QVERIFY(found_dup_row_major);
 
-        const ViceMapScanResult scan_flipy = vchar64::vice::ScanViceMapDiscoveries(
-            *snap_dup,
+        const ViceMapScanResult flip_y_scan = vchar64::vice::ScanViceMapDiscoveries(
+            *duplicate_snapshot,
             0,
             15,
             ViceMapLayout::kRowMajorFlipY);
-        bool found_dup_flipy = false;
-        for (const MapDiscovery& disc : scan_flipy.mapDiscoveries) {
-            if (disc.address == 0x6000U && disc.width == 16 && disc.height == 64) {
-                found_dup_flipy = true;
-                QVERIFY(disc.isDuplicateHalf);
-                QCOMPARE(disc.nonDominantPairs, 35);
-                QCOMPARE(disc.suggestedUniqueCrop, std::optional<QRect> { QRect(0, 32, 16, 32) });
+        bool found_dup_flip_y = false;
+        for (const MapDiscovery& discovery : flip_y_scan.mapDiscoveries) {
+            if (discovery.address == 0x6000U && discovery.width == 16 && discovery.height == 64) {
+                found_dup_flip_y = true;
+                QVERIFY(discovery.isDuplicateHalf);
+                QCOMPARE(discovery.nonDominantPairs, 35);
+                QCOMPARE(discovery.suggestedUniqueCrop, std::optional<QRect> { QRect(0, 32, 16, 32) });
             }
         }
-        QVERIFY(found_dup_flipy);
+        QVERIFY(found_dup_flip_y);
     }
 
-    // 5. Cooperative cancellation across AnalyzeViceSnapshot(), ScanViceMapDiscoveries(), and ScanViceMapCandidates().
+    // 4. Cooperative cancellation across AnalyzeViceSnapshot(), ScanViceMapDiscoveries(), and ScanViceMapCandidates().
     {
-        const auto loaded = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/rambo.vsf")));
+        const vchar64::Result<std::shared_ptr<const ViceSnapshot>> loaded
+            = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/rambo.vsf")));
         QVERIFY(loaded.isOk());
 
         const std::atomic<bool> cancel_true { true };
@@ -2658,28 +2723,29 @@ void TestViceStudio::testViceRipSessionDirtyStagesCacheIsolationAndOracle()
         }
     };
 
-    const auto rambo_res = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/rambo.vsf")));
-    QVERIFY(rambo_res.isOk());
-    const std::shared_ptr<const ViceSnapshot> rambo_snap = rambo_res.value();
+    const vchar64::Result<std::shared_ptr<const ViceSnapshot>> rambo_result
+        = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/rambo.vsf")));
+    QVERIFY(rambo_result.isOk());
+    const std::shared_ptr<const ViceSnapshot> rambo_snapshot = rambo_result.value();
 
     // 1. Zero-tile-rasterization map scrub (lastSyncedTileCount() == 0).
     ViceRipSession session;
-    session.setSnapshot(rambo_snap);
+    session.setSnapshot(rambo_snapshot);
 
-    ViceRipConfig cfg;
-    cfg.charsetOrBitmapAddress = 0xD000U;
-    cfg.screenRamAddress = rambo_snap->info().detectedScreenRamAddress;
-    cfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR);
-    cfg.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_GLOBAL);
-    cfg.useTileTable = true;
-    cfg.tileTableAddress = 0xEF00U;
-    cfg.tileSize = QSize(8, 8);
-    cfg.tileCount = 68;
-    cfg.tileLayout = ViceTileLayout::kInterleavedRowMajorFlipY;
-    cfg.mapRamAddress = 0xE000;
-    cfg.mapSize = QSize(16, 238);
-    cfg.mapLayout = ViceMapLayout::kRowMajor;
-    session.setConfig(cfg);
+    ViceRipConfig config;
+    config.charsetOrBitmapAddress = 0xD000U;
+    config.screenRamAddress = rambo_snapshot->info().detectedScreenRamAddress;
+    config.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR);
+    config.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_GLOBAL);
+    config.useTileTable = true;
+    config.tileTableAddress = 0xEF00U;
+    config.tileSize = QSize(8, 8);
+    config.tileCount = 68;
+    config.tileLayout = ViceTileLayout::kInterleavedRowMajorFlipY;
+    config.mapRamAddress = 0xE000;
+    config.mapSize = QSize(16, 238);
+    config.mapLayout = ViceMapLayout::kRowMajor;
+    session.setConfig(config);
 
     QCOMPARE(session.syncDirtyStages(), StageMask(RipDirtyStage::kAll));
     QVERIFY(session.previewState() != nullptr);
@@ -2690,150 +2756,150 @@ void TestViceStudio::testViceRipSessionDirtyStagesCacheIsolationAndOracle()
     QVERIFY(session.tileAtlasCache().lastSyncedTileCount() > 0);
 
     // Mutate mapRamAddress ($E000 -> $E100), mapLayout (kRowMajor -> kRowMajorFlipY),
-    // and map16BitLE (false -> true -> false): ONLY kMap executes, 0 tiles rasterized!
-    cfg.mapRamAddress = 0xE100;
-    session.setConfig(cfg);
+    // and map16BitLE (false -> true -> false): ONLY kMap executes, 0 tiles rasterized.
+    config.mapRamAddress = 0xE100;
+    session.setConfig(config);
     QCOMPARE(session.syncDirtyStages(), StageMask(RipDirtyStage::kMap));
     session.tileAtlasCache().sync(*session.previewState());
     QCOMPARE(session.tileAtlasCache().lastSyncedTileCount(), 0);
 
-    cfg.mapLayout = ViceMapLayout::kRowMajorFlipY;
-    session.setConfig(cfg);
+    config.mapLayout = ViceMapLayout::kRowMajorFlipY;
+    session.setConfig(config);
     QCOMPARE(session.syncDirtyStages(), StageMask(RipDirtyStage::kMap));
     session.tileAtlasCache().sync(*session.previewState());
     QCOMPARE(session.tileAtlasCache().lastSyncedTileCount(), 0);
 
-    cfg.map16BitLE = true;
-    session.setConfig(cfg);
+    config.map16BitLE = true;
+    session.setConfig(config);
     QCOMPARE(session.syncDirtyStages(), StageMask(RipDirtyStage::kMap));
     session.tileAtlasCache().sync(*session.previewState());
     QCOMPARE(session.tileAtlasCache().lastSyncedTileCount(), 0);
 
-    cfg.map16BitLE = false;
-    cfg.mapRamAddress = 0xE000;
-    session.setConfig(cfg);
+    config.map16BitLE = false;
+    config.mapRamAddress = 0xE000;
+    session.setConfig(config);
     QCOMPARE(session.syncDirtyStages(), StageMask(RipDirtyStage::kMap));
     session.tileAtlasCache().sync(*session.previewState());
     QCOMPARE(session.tileAtlasCache().lastSyncedTileCount(), 0);
 
-    // Mutate mapSize (16x238 -> 16x119): kMap only, still 0 tiles rasterized!
-    cfg.mapSize = QSize(16, 119);
-    session.setConfig(cfg);
+    // Mutate mapSize (16x238 -> 16x119): kMap only, still 0 tiles rasterized.
+    config.mapSize = QSize(16, 119);
+    session.setConfig(config);
     QCOMPARE(session.syncDirtyStages(), StageMask(RipDirtyStage::kMap));
     session.tileAtlasCache().sync(*session.previewState());
     QCOMPARE(session.tileAtlasCache().lastSyncedTileCount(), 0);
 
     // 2. mapCropRect zero-rip invariant (set, resize, clear).
-    cfg.mapCropRect = QRect(1, 2, 10, 20);
-    session.setConfig(cfg);
+    config.mapCropRect = QRect(1, 2, 10, 20);
+    session.setConfig(config);
     QVERIFY(!session.hasPendingDirtyStages());
     QCOMPARE(session.syncDirtyStages(), StageMask(RipDirtyStage::kNone));
     session.tileAtlasCache().sync(*session.previewState());
     QCOMPARE(session.tileAtlasCache().lastSyncedTileCount(), 0);
 
-    cfg.mapCropRect = QRect(2, 3, 8, 12);
-    session.setConfig(cfg);
+    config.mapCropRect = QRect(2, 3, 8, 12);
+    session.setConfig(config);
     QVERIFY(!session.hasPendingDirtyStages());
     QCOMPARE(session.syncDirtyStages(), StageMask(RipDirtyStage::kNone));
 
-    cfg.mapCropRect.reset();
-    session.setConfig(cfg);
+    config.mapCropRect.reset();
+    session.setConfig(config);
     QVERIFY(!session.hasPendingDirtyStages());
     QCOMPARE(session.syncDirtyStages(), StageMask(RipDirtyStage::kNone));
     session.tileAtlasCache().sync(*session.previewState());
     QCOMPARE(session.tileAtlasCache().lastSyncedTileCount(), 0);
 
     // 3. Materials-only cache isolation (lastSyncedTileCount() == 0).
-    cfg.charMaterialsRamAddress = 0x3800;
-    session.setConfig(cfg);
+    config.charMaterialsRamAddress = 0x3800;
+    session.setConfig(config);
     QCOMPARE(session.syncDirtyStages(), StageMask(RipDirtyStage::kMaterials));
     session.tileAtlasCache().sync(*session.previewState());
     QCOMPARE(session.tileAtlasCache().lastSyncedTileCount(), 0);
 
-    cfg.charMaterialsHighNibble = true;
-    session.setConfig(cfg);
+    config.charMaterialsHighNibble = true;
+    session.setConfig(config);
     QCOMPARE(session.syncDirtyStages(), StageMask(RipDirtyStage::kMaterials));
     session.tileAtlasCache().sync(*session.previewState());
     QCOMPARE(session.tileAtlasCache().lastSyncedTileCount(), 0);
 
-    VicePaletteOverrides pal_overrides;
+    VicePaletteOverrides palette_overrides;
 
     // 4. Mandatory markAllDirty() invalidation on in-place edits (TileAtlasCache landmine).
     {
-        const QImage atlas_before_cs = session.tileAtlasCache().atlasImage().copy();
-        cfg.charsetOrBitmapAddress = 0x7800U;
-        session.setConfig(cfg);
-        const uint32_t cs_stages = session.syncDirtyStages();
-        QVERIFY(vchar64::vice::HasDirtyStage(cs_stages, RipDirtyStage::kCharset));
+        const QImage atlas_before_charset = session.tileAtlasCache().atlasImage().copy();
+        config.charsetOrBitmapAddress = 0x7800U;
+        session.setConfig(config);
+        const uint32_t charset_stages = session.syncDirtyStages();
+        QVERIFY(vchar64::vice::HasDirtyStage(charset_stages, RipDirtyStage::kCharset));
         session.tileAtlasCache().sync(*session.previewState());
         QVERIFY(session.tileAtlasCache().lastSyncedTileCount() > 0);
-        QVERIFY(session.tileAtlasCache().atlasImage() != atlas_before_cs);
+        QVERIFY(session.tileAtlasCache().atlasImage() != atlas_before_charset);
 
         // Restore $D000 and scrub tileTableAddress ($EF00 -> $EE00) keeping tileSize & tileCount identical.
-        cfg.charsetOrBitmapAddress = 0xD000U;
-        session.setConfig(cfg);
+        config.charsetOrBitmapAddress = 0xD000U;
+        session.setConfig(config);
         static_cast<void>(session.syncDirtyStages());
         session.tileAtlasCache().sync(*session.previewState());
-        const QImage atlas_before_tl = session.tileAtlasCache().atlasImage().copy();
-        const uint64_t rev_before = session.previewState()->tileTableRevision();
+        const QImage atlas_before_tileset = session.tileAtlasCache().atlasImage().copy();
+        const uint64_t revision_before = session.previewState()->tileTableRevision();
 
-        cfg.tileTableAddress = 0xEE00U;
-        session.setConfig(cfg);
-        const uint32_t tl_stages = session.syncDirtyStages();
-        QVERIFY(vchar64::vice::HasDirtyStage(tl_stages, RipDirtyStage::kTileset));
-        QVERIFY(session.previewState()->tileTableRevision() > rev_before);
+        config.tileTableAddress = 0xEE00U;
+        session.setConfig(config);
+        const uint32_t tileset_stages = session.syncDirtyStages();
+        QVERIFY(vchar64::vice::HasDirtyStage(tileset_stages, RipDirtyStage::kTileset));
+        QVERIFY(session.previewState()->tileTableRevision() > revision_before);
         session.tileAtlasCache().sync(*session.previewState());
         QVERIFY(session.tileAtlasCache().lastSyncedTileCount() > 0);
-        QVERIFY(session.tileAtlasCache().atlasImage() != atlas_before_tl);
+        QVERIFY(session.tileAtlasCache().atlasImage() != atlas_before_tileset);
 
         // Restore $EF00; mutate vicBgColors, globalForeground, foregroundColorMode -> kPalette + cache invalidated.
-        cfg.tileTableAddress = 0xEF00U;
-        session.setConfig(cfg);
+        config.tileTableAddress = 0xEF00U;
+        session.setConfig(config);
         static_cast<void>(session.syncDirtyStages());
         session.tileAtlasCache().sync(*session.previewState());
 
-        pal_overrides.vicBgColors = std::array<uint8_t, 4> { 11U, 0U, 8U, 6U };
-        session.setPaletteOverrides(pal_overrides);
+        palette_overrides.vicBgColors = std::array<uint8_t, 4> { 11U, 0U, 8U, 6U };
+        session.setPaletteOverrides(palette_overrides);
         QCOMPARE(session.syncDirtyStages(), StageMask(RipDirtyStage::kPalette));
         session.tileAtlasCache().sync(*session.previewState());
         QVERIFY(session.tileAtlasCache().lastSyncedTileCount() > 0);
 
         // Custom colorRamAddress in Text mode marks kMap | kPalette and invalidates atlas.
-        cfg.colorRamAddress = 0xD800;
-        session.setConfig(cfg);
+        config.colorRamAddress = 0xD800;
+        session.setConfig(config);
         QCOMPARE(
             session.syncDirtyStages(),
             StageMask(RipDirtyStage::kMap) | StageMask(RipDirtyStage::kPalette));
         session.tileAtlasCache().sync(*session.previewState());
         QVERIFY(session.tileAtlasCache().lastSyncedTileCount() > 0);
-        cfg.colorRamAddress = -1;
-        session.setConfig(cfg);
+        config.colorRamAddress = -1;
+        session.setConfig(config);
         static_cast<void>(session.syncDirtyStages());
         session.tileAtlasCache().sync(*session.previewState());
 
-        pal_overrides.globalForeground = 14U;
-        session.setPaletteOverrides(pal_overrides);
+        palette_overrides.globalForeground = 14U;
+        session.setPaletteOverrides(palette_overrides);
         QCOMPARE(session.syncDirtyStages(), StageMask(RipDirtyStage::kPalette));
         session.tileAtlasCache().sync(*session.previewState());
         QVERIFY(session.tileAtlasCache().lastSyncedTileCount() > 0);
 
-        // PER_TILE with tileOrCharColorRamAddress < 0: changing mapRamAddress runs kMap | kPalette and invalidates atlas!
-        cfg.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_TILE);
-        cfg.tileOrCharColorRamAddress = -1;
-        session.setConfig(cfg);
+        // PER_TILE with tileOrCharColorRamAddress < 0: changing mapRamAddress runs kMap | kPalette and invalidates atlas.
+        config.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_TILE);
+        config.tileOrCharColorRamAddress = -1;
+        session.setConfig(config);
         QCOMPARE(session.syncDirtyStages(), StageMask(RipDirtyStage::kPalette));
         session.tileAtlasCache().sync(*session.previewState());
 
-        cfg.mapRamAddress = 0xE200;
-        session.setConfig(cfg);
+        config.mapRamAddress = 0xE200;
+        session.setConfig(config);
         QCOMPARE(session.syncDirtyStages(), StageMask(RipDirtyStage::kMap) | StageMask(RipDirtyStage::kPalette));
         session.tileAtlasCache().sync(*session.previewState());
         QVERIFY(session.tileAtlasCache().lastSyncedTileCount() > 0);
 
         ViceRipSession cold_per_tile;
-        cold_per_tile.setSnapshot(rambo_snap);
-        cold_per_tile.setPaletteOverrides(pal_overrides);
-        cold_per_tile.setConfig(cfg);
+        cold_per_tile.setSnapshot(rambo_snapshot);
+        cold_per_tile.setPaletteOverrides(palette_overrides);
+        cold_per_tile.setConfig(config);
         static_cast<void>(cold_per_tile.syncDirtyStages());
         assert_states_equivalent(*session.previewState(), *cold_per_tile.previewState(), "PER_TILE guessed map scrub");
     }
@@ -2846,59 +2912,60 @@ void TestViceStudio::testViceRipSessionDirtyStagesCacheIsolationAndOracle()
             (*ram)[static_cast<size_t>(0xD800 + i)] = static_cast<uint8_t>((i + 5) & 0x0F);
         }
         // Screen cells at $0400 with distinct tile indices & hardware Color RAM values.
-        std::array<uint8_t, 1024> cram { };
-        cram.fill(0x03U);
+        std::array<uint8_t, 1024> color_ram { };
+        color_ram.fill(0x03U);
         (*ram)[0x0400] = 0x01U;
-        cram[0] = 0x0AU;
+        color_ram[0] = 0x0AU;
         (*ram)[0x0401] = 0x02U;
-        cram[1] = 0x0CU;
-        std::array<uint8_t, 64> vregs { };
-        vregs[0x11] = 0x1BU;
-        vregs[0x16] = 0x08U;
-        vregs[0x18] = 0x14U;
+        color_ram[1] = 0x0CU;
+        std::array<uint8_t, 64> vic_registers { };
+        vic_registers[0x11] = 0x1BU;
+        vic_registers[0x16] = 0x08U;
+        vic_registers[0x18] = 0x14U;
 
-        const auto snap_res = ViceSnapshot::fromRawMemory({ *ram }, cram, vregs, 0x03U, false, QStringLiteral("StaleColors"));
-        QVERIFY(snap_res.isOk());
+        const vchar64::Result<std::shared_ptr<const ViceSnapshot>> snapshot_result
+            = ViceSnapshot::fromRawMemory({ *ram }, color_ram, vic_registers, 0x03U, false, QStringLiteral("StaleColors"));
+        QVERIFY(snapshot_result.isOk());
 
-        // 5a. FOREGROUND_COLOR_PER_CHAR_DEF: 0xD800 -> -1 must clear stale _charColors!
+        // 5a. FOREGROUND_COLOR_PER_CHAR_DEF: 0xD800 -> -1 must clear stale _charColors.
         ViceRipSession char_session;
-        char_session.setSnapshot(snap_res.value());
-        ViceRipConfig ccfg;
-        ccfg.screenRamAddress = 0x0400U;
-        ccfg.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_CHAR_DEF);
-        ccfg.tileOrCharColorRamAddress = 0xD800;
-        char_session.setConfig(ccfg);
+        char_session.setSnapshot(snapshot_result.value());
+        ViceRipConfig color_config;
+        color_config.screenRamAddress = 0x0400U;
+        color_config.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        color_config.tileOrCharColorRamAddress = 0xD800;
+        char_session.setConfig(color_config);
         static_cast<void>(char_session.syncDirtyStages());
         QCOMPARE(char_session.previewState()->charColors()[0], uint8_t { 5U });
 
-        ccfg.tileOrCharColorRamAddress = -1;
-        char_session.setConfig(ccfg);
+        color_config.tileOrCharColorRamAddress = -1;
+        char_session.setConfig(color_config);
         static_cast<void>(char_session.syncDirtyStages());
         QCOMPARE(char_session.previewState()->charColors()[0], State::TILE_COLORS_DEFAULT);
 
         ViceRipSession cold_char;
-        cold_char.setSnapshot(snap_res.value());
-        cold_char.setConfig(ccfg);
+        cold_char.setSnapshot(snapshot_result.value());
+        cold_char.setConfig(color_config);
         static_cast<void>(cold_char.syncDirtyStages());
         assert_states_equivalent(*char_session.previewState(), *cold_char.previewState(), "PER_CHAR_DEF clear");
 
-        // 5b. FOREGROUND_COLOR_PER_TILE: 0xD800 -> -1 must reset _tileColors before reverse-scanning map + colorMap!
-        ccfg.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_TILE);
-        ccfg.tileOrCharColorRamAddress = 0xD800;
-        char_session.setConfig(ccfg);
+        // 5b. FOREGROUND_COLOR_PER_TILE: 0xD800 -> -1 must reset _tileColors before reverse-scanning map + colorMap.
+        color_config.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_TILE);
+        color_config.tileOrCharColorRamAddress = 0xD800;
+        char_session.setConfig(color_config);
         static_cast<void>(char_session.syncDirtyStages());
         QCOMPARE(char_session.previewState()->tileColors()[50], uint8_t { (50 + 5) & 0x0F });
 
-        ccfg.tileOrCharColorRamAddress = -1;
-        char_session.setConfig(ccfg);
+        color_config.tileOrCharColorRamAddress = -1;
+        char_session.setConfig(color_config);
         static_cast<void>(char_session.syncDirtyStages());
         QCOMPARE(char_session.previewState()->tileColors()[1], uint8_t { 0x0AU });
         QCOMPARE(char_session.previewState()->tileColors()[2], uint8_t { 0x0CU });
         QCOMPARE(char_session.previewState()->tileColors()[50], State::TILE_COLORS_DEFAULT);
 
         ViceRipSession cold_tile;
-        cold_tile.setSnapshot(snap_res.value());
-        cold_tile.setConfig(ccfg);
+        cold_tile.setSnapshot(snapshot_result.value());
+        cold_tile.setConfig(color_config);
         static_cast<void>(cold_tile.syncDirtyStages());
         assert_states_equivalent(*char_session.previewState(), *cold_tile.previewState(), "PER_TILE clear");
     }
@@ -2908,216 +2975,219 @@ void TestViceStudio::testViceRipSessionDirtyStagesCacheIsolationAndOracle()
         auto ram = std::make_unique<std::array<uint8_t, 65536>>();
         ram->fill(0U);
         for (int i = 0; i < 1000; ++i) {
-            (*ram)[static_cast<size_t>(0x0400 + i)] = 0x72U; // Hi-Res fg = 7, bg = 2
-            (*ram)[static_cast<size_t>(0x0800 + i)] = 0xE5U; // Second screen RAM: fg = 14, bg = 5
+            (*ram)[static_cast<size_t>(0x0400 + i)] = 0x72U; // Hi-Res fg = 7, bg = 2.
+            (*ram)[static_cast<size_t>(0x0800 + i)] = 0xE5U; // Second screen RAM: fg = 14, bg = 5.
             (*ram)[static_cast<size_t>(0x2000 + i * 8)] = static_cast<uint8_t>(i & 0xFF);
         }
-        std::array<uint8_t, 1024> cram { };
-        cram.fill(0x09U); // Multicolor D800 = 9
-        std::array<uint8_t, 64> vregs { };
-        vregs[0x11] = 0x3BU;
-        vregs[0x16] = 0x08U;
-        vregs[0x18] = 0x18U;
+        std::array<uint8_t, 1024> color_ram { };
+        color_ram.fill(0x09U); // Multicolor D800 = 9.
+        std::array<uint8_t, 64> vic_registers { };
+        vic_registers[0x11] = 0x3BU;
+        vic_registers[0x16] = 0x08U;
+        vic_registers[0x18] = 0x18U;
 
-        const auto snap_res = ViceSnapshot::fromRawMemory({ *ram }, cram, vregs, 0x03U, false, QStringLiteral("BitmapTransitions"));
-        QVERIFY(snap_res.isOk());
+        const vchar64::Result<std::shared_ptr<const ViceSnapshot>> snapshot_result
+            = ViceSnapshot::fromRawMemory({ *ram }, color_ram, vic_registers, 0x03U, false, QStringLiteral("BitmapTransitions"));
+        QVERIFY(snapshot_result.isOk());
 
-        ViceRipSession bmp_session;
-        bmp_session.setSnapshot(snap_res.value());
-        ViceRipConfig bcfg;
-        bcfg.charsetOrBitmapAddress = 0x2000U;
-        bcfg.screenRamAddress = 0x0400U;
-        bcfg.pictureRipMode = false;
-        bcfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_HIRES);
-        bmp_session.setConfig(bcfg);
-        static_cast<void>(bmp_session.syncDirtyStages());
-        bmp_session.tileAtlasCache().sync(*bmp_session.previewState());
+        ViceRipSession bitmap_session;
+        bitmap_session.setSnapshot(snapshot_result.value());
+        ViceRipConfig bitmap_config;
+        bitmap_config.charsetOrBitmapAddress = 0x2000U;
+        bitmap_config.screenRamAddress = 0x0400U;
+        bitmap_config.pictureRipMode = false;
+        bitmap_config.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_HIRES);
+        bitmap_session.setConfig(bitmap_config);
+        static_cast<void>(bitmap_session.syncDirtyStages());
+        bitmap_session.tileAtlasCache().sync(*bitmap_session.previewState());
 
         // Text -> Bitmap Hi-Res triggers kAll and invalidates TileAtlasCache.
-        bcfg.pictureRipMode = true;
-        bcfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_HIRES);
-        bmp_session.setConfig(bcfg);
-        QCOMPARE(bmp_session.syncDirtyStages(), StageMask(RipDirtyStage::kAll));
-        bmp_session.tileAtlasCache().sync(*bmp_session.previewState());
-        QVERIFY(bmp_session.tileAtlasCache().lastSyncedTileCount() > 0);
-        QCOMPARE(bmp_session.previewState()->tileColors()[0], uint8_t { 7U });
-        QCOMPARE(bmp_session.previewState()->colorMap()[0], uint8_t { 7U });
-        QCOMPARE(bmp_session.previewState()->tileScreenColors()[0], uint8_t { 0x72U });
+        bitmap_config.pictureRipMode = true;
+        bitmap_config.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_HIRES);
+        bitmap_session.setConfig(bitmap_config);
+        QCOMPARE(bitmap_session.syncDirtyStages(), StageMask(RipDirtyStage::kAll));
+        bitmap_session.tileAtlasCache().sync(*bitmap_session.previewState());
+        QVERIFY(bitmap_session.tileAtlasCache().lastSyncedTileCount() > 0);
+        QCOMPARE(bitmap_session.previewState()->tileColors()[0], uint8_t { 7U });
+        QCOMPARE(bitmap_session.previewState()->colorMap()[0], uint8_t { 7U });
+        QCOMPARE(bitmap_session.previewState()->tileScreenColors()[0], uint8_t { 0x72U });
 
         // Bitmap Hi-Res -> Bitmap Multicolor switches _tileColors & _colorMaps[0] from (screen>>4) to $D800.
-        bcfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
-        bmp_session.setConfig(bcfg);
-        const uint32_t bmp_switch = bmp_session.syncDirtyStages();
-        QVERIFY(vchar64::vice::HasDirtyStage(bmp_switch, RipDirtyStage::kCharset));
-        QVERIFY(vchar64::vice::HasDirtyStage(bmp_switch, RipDirtyStage::kMap));
-        QVERIFY(vchar64::vice::HasDirtyStage(bmp_switch, RipDirtyStage::kPalette));
-        bmp_session.tileAtlasCache().sync(*bmp_session.previewState());
-        QVERIFY(bmp_session.tileAtlasCache().lastSyncedTileCount() > 0);
-        QCOMPARE(bmp_session.previewState()->tileColors()[0], uint8_t { 9U });
-        QCOMPARE(bmp_session.previewState()->colorMap()[0], uint8_t { 9U });
+        bitmap_config.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+        bitmap_session.setConfig(bitmap_config);
+        const uint32_t bitmap_switch_stages = bitmap_session.syncDirtyStages();
+        QVERIFY(vchar64::vice::HasDirtyStage(bitmap_switch_stages, RipDirtyStage::kCharset));
+        QVERIFY(vchar64::vice::HasDirtyStage(bitmap_switch_stages, RipDirtyStage::kMap));
+        QVERIFY(vchar64::vice::HasDirtyStage(bitmap_switch_stages, RipDirtyStage::kPalette));
+        bitmap_session.tileAtlasCache().sync(*bitmap_session.previewState());
+        QVERIFY(bitmap_session.tileAtlasCache().lastSyncedTileCount() > 0);
+        QCOMPARE(bitmap_session.previewState()->tileColors()[0], uint8_t { 9U });
+        QCOMPARE(bitmap_session.previewState()->colorMap()[0], uint8_t { 9U });
 
         // screenRamAddress change in Bitmap Multicolor runs kMap | kPalette & updates screen colors.
-        bcfg.screenRamAddress = 0x0800U;
-        bmp_session.setConfig(bcfg);
+        bitmap_config.screenRamAddress = 0x0800U;
+        bitmap_session.setConfig(bitmap_config);
         QCOMPARE(
-            bmp_session.syncDirtyStages(),
+            bitmap_session.syncDirtyStages(),
             StageMask(RipDirtyStage::kMap) | StageMask(RipDirtyStage::kPalette));
-        bmp_session.tileAtlasCache().sync(*bmp_session.previewState());
-        QVERIFY(bmp_session.tileAtlasCache().lastSyncedTileCount() > 0);
-        QCOMPARE(bmp_session.previewState()->tileScreenColors()[0], uint8_t { 0xE5U });
-        QCOMPARE((*bmp_session.previewState()->screenColorMapAt(0))[0], uint8_t { 0xE5U });
+        bitmap_session.tileAtlasCache().sync(*bitmap_session.previewState());
+        QVERIFY(bitmap_session.tileAtlasCache().lastSyncedTileCount() > 0);
+        QCOMPARE(bitmap_session.previewState()->tileScreenColors()[0], uint8_t { 0xE5U });
+        QCOMPARE((*bitmap_session.previewState()->screenColorMapAt(0))[0], uint8_t { 0xE5U });
 
         // Switch back to Bitmap Hi-Res and scrub screenRamAddress -> updates Hi-Res _tileColors & _colorMaps[0].
-        bcfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_HIRES);
-        bmp_session.setConfig(bcfg);
-        static_cast<void>(bmp_session.syncDirtyStages());
-        QCOMPARE(bmp_session.previewState()->tileColors()[0], uint8_t { 0x0EU });
-        QCOMPARE(bmp_session.previewState()->colorMap()[0], uint8_t { 0x0EU });
+        bitmap_config.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_HIRES);
+        bitmap_session.setConfig(bitmap_config);
+        static_cast<void>(bitmap_session.syncDirtyStages());
+        QCOMPARE(bitmap_session.previewState()->tileColors()[0], uint8_t { 0x0EU });
+        QCOMPARE(bitmap_session.previewState()->colorMap()[0], uint8_t { 0x0EU });
 
-        bcfg.screenRamAddress = 0x0400U;
-        bmp_session.setConfig(bcfg);
+        bitmap_config.screenRamAddress = 0x0400U;
+        bitmap_session.setConfig(bitmap_config);
         QCOMPARE(
-            bmp_session.syncDirtyStages(),
+            bitmap_session.syncDirtyStages(),
             StageMask(RipDirtyStage::kMap) | StageMask(RipDirtyStage::kPalette));
-        QCOMPARE(bmp_session.previewState()->tileColors()[0], uint8_t { 7U });
-        QCOMPARE(bmp_session.previewState()->colorMap()[0], uint8_t { 7U });
+        QCOMPARE(bitmap_session.previewState()->tileColors()[0], uint8_t { 7U });
+        QCOMPARE(bitmap_session.previewState()->colorMap()[0], uint8_t { 7U });
 
         // colorRamAddress change in Bitmap mode marks kCharset | kMap | kPalette.
-        bcfg.colorRamAddress = 0xD800;
-        bmp_session.setConfig(bcfg);
+        bitmap_config.colorRamAddress = 0xD800;
+        bitmap_session.setConfig(bitmap_config);
         QCOMPARE(
-            bmp_session.syncDirtyStages(),
+            bitmap_session.syncDirtyStages(),
             StageMask(RipDirtyStage::kCharset) | StageMask(RipDirtyStage::kMap) | StageMask(RipDirtyStage::kPalette));
-        bcfg.colorRamAddress = -1;
-        bmp_session.setConfig(bcfg);
-        static_cast<void>(bmp_session.syncDirtyStages());
+        bitmap_config.colorRamAddress = -1;
+        bitmap_session.setConfig(bitmap_config);
+        static_cast<void>(bitmap_session.syncDirtyStages());
 
-        ViceRipSession cold_bmp;
-        cold_bmp.setSnapshot(snap_res.value());
-        cold_bmp.setConfig(bcfg);
-        static_cast<void>(cold_bmp.syncDirtyStages());
-        assert_states_equivalent(*bmp_session.previewState(), *cold_bmp.previewState(), "Bitmap Hi-Res screen scrub");
+        ViceRipSession cold_bitmap_session;
+        cold_bitmap_session.setSnapshot(snapshot_result.value());
+        cold_bitmap_session.setConfig(bitmap_config);
+        static_cast<void>(cold_bitmap_session.syncDirtyStages());
+        assert_states_equivalent(*bitmap_session.previewState(), *cold_bitmap_session.previewState(), "Bitmap Hi-Res screen scrub");
     }
 
     // 7. Switching useTileTable true -> false.
     {
         auto ram = std::make_unique<std::array<uint8_t, 65536>>();
         ram->fill(0U);
-        (*ram)[0x0400] = 200U; // Cell >= 68 in formulaic mode, clamped to 0 when tileCount=68
-        std::array<uint8_t, 1024> cram { };
-        cram.fill(0x01U);
-        std::array<uint8_t, 64> vregs { };
+        (*ram)[0x0400] = 200U; // Cell >= 68 in formulaic mode, clamped to 0 when tileCount=68.
+        std::array<uint8_t, 1024> color_ram { };
+        color_ram.fill(0x01U);
+        std::array<uint8_t, 64> vic_registers { };
 
-        const auto snap_res = ViceSnapshot::fromRawMemory({ *ram }, cram, vregs, 0x03U, false, QStringLiteral("TileToggle"));
-        QVERIFY(snap_res.isOk());
+        const vchar64::Result<std::shared_ptr<const ViceSnapshot>> snapshot_result
+            = ViceSnapshot::fromRawMemory({ *ram }, color_ram, vic_registers, 0x03U, false, QStringLiteral("TileToggle"));
+        QVERIFY(snapshot_result.isOk());
 
-        ViceRipSession tt_session;
-        tt_session.setSnapshot(snap_res.value());
-        ViceRipConfig tcfg;
-        tcfg.screenRamAddress = 0x0400U;
-        tcfg.useTileTable = true;
-        tcfg.tileTableAddress = 0x3000U;
-        tcfg.tileSize = QSize(8, 8);
-        tcfg.tileCount = 68;
-        tt_session.setConfig(tcfg);
-        static_cast<void>(tt_session.syncDirtyStages());
-        tt_session.tileAtlasCache().sync(*tt_session.previewState());
-        QCOMPARE(tt_session.previewState()->getTileProperties().layoutMode, State::TILE_LAYOUT_ARBITRARY);
-        QCOMPARE(tt_session.previewState()->getTileIndexFromMap(QPoint(0, 0)), 0);
+        ViceRipSession tile_table_session;
+        tile_table_session.setSnapshot(snapshot_result.value());
+        ViceRipConfig tile_config;
+        tile_config.screenRamAddress = 0x0400U;
+        tile_config.useTileTable = true;
+        tile_config.tileTableAddress = 0x3000U;
+        tile_config.tileSize = QSize(8, 8);
+        tile_config.tileCount = 68;
+        tile_table_session.setConfig(tile_config);
+        static_cast<void>(tile_table_session.syncDirtyStages());
+        tile_table_session.tileAtlasCache().sync(*tile_table_session.previewState());
+        QCOMPARE(tile_table_session.previewState()->getTileProperties().layoutMode, State::TILE_LAYOUT_ARBITRARY);
+        QCOMPARE(tile_table_session.previewState()->getTileIndexFromMap(QPoint(0, 0)), 0);
 
-        tcfg.useTileTable = false;
-        tt_session.setConfig(tcfg);
-        const uint32_t executed = tt_session.syncDirtyStages();
+        tile_config.useTileTable = false;
+        tile_table_session.setConfig(tile_config);
+        const uint32_t executed = tile_table_session.syncDirtyStages();
         QVERIFY(vchar64::vice::HasDirtyStage(executed, RipDirtyStage::kTileset));
         QVERIFY(vchar64::vice::HasDirtyStage(executed, RipDirtyStage::kMap));
-        tt_session.tileAtlasCache().sync(*tt_session.previewState());
-        QVERIFY(tt_session.tileAtlasCache().lastSyncedTileCount() > 0);
+        tile_table_session.tileAtlasCache().sync(*tile_table_session.previewState());
+        QVERIFY(tile_table_session.tileAtlasCache().lastSyncedTileCount() > 0);
 
-        QCOMPARE(tt_session.previewState()->getTileProperties().layoutMode, State::TILE_LAYOUT_FORMULA);
-        QCOMPARE(tt_session.previewState()->getTileProperties().size, QSize(1, 1));
-        QCOMPARE(tt_session.previewState()->getTileIndexFromMap(QPoint(0, 0)), 200);
+        QCOMPARE(tile_table_session.previewState()->getTileProperties().layoutMode, State::TILE_LAYOUT_FORMULA);
+        QCOMPARE(tile_table_session.previewState()->getTileProperties().size, QSize(1, 1));
+        QCOMPARE(tile_table_session.previewState()->getTileIndexFromMap(QPoint(0, 0)), 200);
     }
 
     // 8 & 10. Zero-undo-stack leak stress test (50 mutations across C128 banks, Bitmap, tiles, materials, maps)
-    //         AND Incremental vs Cold Full-Rip Equivalence Oracle!
+    //         AND Incremental vs Cold Full-Rip Equivalence Oracle.
     {
-        const auto c128_res = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/the_race_128_vice3.vsf")));
-        QVERIFY(c128_res.isOk());
-        const std::shared_ptr<const ViceSnapshot> c128_snap = c128_res.value();
+        const vchar64::Result<std::shared_ptr<const ViceSnapshot>> c128_result
+            = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/the_race_128_vice3.vsf")));
+        QVERIFY(c128_result.isOk());
+        const std::shared_ptr<const ViceSnapshot> c128_snapshot = c128_result.value();
 
         ViceRipSession stress;
-        stress.setSnapshot(c128_snap);
-        ViceRipConfig scfg = ViceRipSession::makeDefaultConfig(*c128_snap);
-        VicePaletteOverrides spal;
-        stress.setConfig(scfg);
+        stress.setSnapshot(c128_snapshot);
+        ViceRipConfig stress_config = ViceRipSession::makeDefaultConfig(*c128_snapshot);
+        VicePaletteOverrides stress_palette_overrides;
+        stress.setConfig(stress_config);
         static_cast<void>(stress.syncDirtyStages());
         QCOMPARE(stress.previewState()->undoStack()->count(), 0);
 
         for (int step = 0; step < 50; ++step) {
             switch (step % 10) {
             case 0:
-                scfg.charsetOrBitmapAddress = static_cast<uint16_t>(
+                stress_config.charsetOrBitmapAddress = static_cast<uint16_t>(
                     (static_cast<unsigned int>(step / 10) * 0x0800U) & 0xF800U);
                 break;
             case 1:
-                scfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR);
+                stress_config.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR);
                 break;
             case 2:
-                scfg.useTileTable = true;
-                scfg.tileTableAddress = 0x2000U;
-                scfg.tileSize = QSize(2, 2);
-                scfg.tileCount = 32;
-                scfg.charMaterialsRamAddress = 0x3000;
+                stress_config.useTileTable = true;
+                stress_config.tileTableAddress = 0x2000U;
+                stress_config.tileSize = QSize(2, 2);
+                stress_config.tileCount = 32;
+                stress_config.charMaterialsRamAddress = 0x3000;
                 break;
             case 3:
-                scfg.mapRamAddress = 0x4000;
-                scfg.mapSize = QSize(20, 16);
-                scfg.mapLayout = ViceMapLayout::kRowMajorFlipY;
+                stress_config.mapRamAddress = 0x4000;
+                stress_config.mapSize = QSize(20, 16);
+                stress_config.mapLayout = ViceMapLayout::kRowMajorFlipY;
                 break;
             case 4:
-                scfg.mapCropRect = QRect(1, 1, 10, 8);
+                stress_config.mapCropRect = QRect(1, 1, 10, 8);
                 break;
             case 5:
-                scfg.ramBank = 1;
+                stress_config.ramBank = 1;
                 break;
             case 6:
-                scfg.pictureRipMode = true;
-                scfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_HIRES);
+                stress_config.pictureRipMode = true;
+                stress_config.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_HIRES);
                 break;
             case 7:
-                scfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+                stress_config.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
                 break;
             case 8:
-                scfg.pictureRipMode = false;
-                scfg.ramBank = 0;
-                scfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_HIRES);
-                scfg.useTileTable = false;
-                scfg.mapRamAddress = -1;
-                scfg.mapSize = QSize(40, 25);
-                scfg.charMaterialsRamAddress = -1;
+                stress_config.pictureRipMode = false;
+                stress_config.ramBank = 0;
+                stress_config.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_HIRES);
+                stress_config.useTileTable = false;
+                stress_config.mapRamAddress = -1;
+                stress_config.mapSize = QSize(40, 25);
+                stress_config.charMaterialsRamAddress = -1;
                 break;
             case 9:
-                spal.vicBgColors = std::array<uint8_t, 4> {
+                stress_palette_overrides.vicBgColors = std::array<uint8_t, 4> {
                     static_cast<uint8_t>(step & 0x0F),
                     2U,
                     4U,
                     6U,
                 };
-                spal.globalForeground = static_cast<uint8_t>((step + 3) & 0x0F);
-                stress.setPaletteOverrides(spal);
+                stress_palette_overrides.globalForeground = static_cast<uint8_t>((step + 3) & 0x0F);
+                stress.setPaletteOverrides(stress_palette_overrides);
                 break;
             default:
                 break;
             }
-            stress.setConfig(scfg);
+            stress.setConfig(stress_config);
             static_cast<void>(stress.syncDirtyStages());
             QCOMPARE(stress.previewState()->undoStack()->count(), 0);
         }
 
         // Differential Oracle: final incremental state must match a brand-new cold session byte-for-byte.
         ViceRipSession cold_oracle;
-        cold_oracle.setSnapshot(c128_snap);
-        cold_oracle.setPaletteOverrides(spal);
+        cold_oracle.setSnapshot(c128_snapshot);
+        cold_oracle.setPaletteOverrides(stress_palette_overrides);
         cold_oracle.setConfig(stress.config());
         static_cast<void>(cold_oracle.syncDirtyStages());
         assert_states_equivalent(*stress.previewState(), *cold_oracle.previewState(), "50-step differential oracle");
@@ -3142,45 +3212,45 @@ void TestViceStudio::testViceRipSessionMapCropFinalization()
         (*bank0)[0x2000U + i] = static_cast<uint8_t>((i ^ 0xA5U) & 0xFFU);
     }
 
-    std::array<uint8_t, 1024> cram { };
+    std::array<uint8_t, 1024> color_ram { };
     for (int y = 0; y < 25; ++y) {
         for (int x = 0; x < 40; ++x) {
             const size_t cell = static_cast<size_t>(y * 40 + x);
             (*bank0)[0x0400U + cell] = static_cast<uint8_t>((y * 7 + x * 3 + 1) & 0xFF);
-            cram[cell] = static_cast<uint8_t>((x + y + 1) & 0x0F);
+            color_ram[cell] = static_cast<uint8_t>((x + y + 1) & 0x0F);
         }
     }
 
-    std::array<uint8_t, 64> vregs { };
-    vregs[0x11U] = 0x1BU;
-    vregs[0x16U] = 0x08U;
-    vregs[0x18U] = 0x18U;
+    std::array<uint8_t, 64> vic_registers { };
+    vic_registers[0x11U] = 0x1BU;
+    vic_registers[0x16U] = 0x08U;
+    vic_registers[0x18U] = 0x18U;
 
-    const auto snap_res = ViceSnapshot::fromRawMemory(
+    const vchar64::Result<std::shared_ptr<const ViceSnapshot>> snapshot_result = ViceSnapshot::fromRawMemory(
         std::vector<std::array<uint8_t, 65536>> { *bank0, *bank1 },
-        cram,
-        vregs,
+        color_ram,
+        vic_registers,
         0x03U,
         true,
         QStringLiteral("CropTestSnap"));
-    QVERIFY(snap_res.isOk());
-    const std::shared_ptr<const ViceSnapshot> snap = snap_res.value();
+    QVERIFY(snapshot_result.isOk());
+    const std::shared_ptr<const ViceSnapshot> snapshot = snapshot_result.value();
 
     // 1. Auto-clear invariant on mapSize, mapRamAddress, mapLayout, ramBank, pictureRipMode.
     {
         ViceRipSession auto_session;
-        auto_session.setSnapshot(snap);
-        ViceRipConfig base_cfg;
-        base_cfg.charsetOrBitmapAddress = 0x2000U;
-        base_cfg.screenRamAddress = 0x0400U;
-        base_cfg.mapSize = QSize(40, 25);
-        auto_session.setConfig(base_cfg);
+        auto_session.setSnapshot(snapshot);
+        ViceRipConfig base_config;
+        base_config.charsetOrBitmapAddress = 0x2000U;
+        base_config.screenRamAddress = 0x0400U;
+        base_config.mapSize = QSize(40, 25);
+        auto_session.setConfig(base_config);
         static_cast<void>(auto_session.syncDirtyStages());
 
         auto verify_auto_clear = [&](auto mutator, const char* field_name) {
-            ViceRipConfig c = auto_session.config();
-            c.mapCropRect = QRect(2, 3, 8, 8);
-            auto_session.setConfig(c);
+            ViceRipConfig cropped_config = auto_session.config();
+            cropped_config.mapCropRect = QRect(2, 3, 8, 8);
+            auto_session.setConfig(cropped_config);
             QVERIFY2(auto_session.config().mapCropRect == QRect(2, 3, 8, 8), field_name);
 
             ViceRipConfig mutated = auto_session.config();
@@ -3189,75 +3259,75 @@ void TestViceStudio::testViceRipSessionMapCropFinalization()
             QVERIFY2(!auto_session.config().mapCropRect.has_value(), field_name);
         };
 
-        verify_auto_clear([](ViceRipConfig& c) { c.mapSize = QSize(20, 15); }, "mapSize");
-        verify_auto_clear([](ViceRipConfig& c) { c.mapRamAddress = 0x0800; }, "mapRamAddress");
-        verify_auto_clear([](ViceRipConfig& c) { c.mapLayout = ViceMapLayout::kRowMajorFlipY; }, "mapLayout");
-        verify_auto_clear([](ViceRipConfig& c) { c.ramBank = 1; }, "ramBank");
-        verify_auto_clear([](ViceRipConfig& c) { c.pictureRipMode = true; }, "pictureRipMode");
+        verify_auto_clear([](ViceRipConfig& mutated_config) { mutated_config.mapSize = QSize(20, 15); }, "mapSize");
+        verify_auto_clear([](ViceRipConfig& mutated_config) { mutated_config.mapRamAddress = 0x0800; }, "mapRamAddress");
+        verify_auto_clear([](ViceRipConfig& mutated_config) { mutated_config.mapLayout = ViceMapLayout::kRowMajorFlipY; }, "mapLayout");
+        verify_auto_clear([](ViceRipConfig& mutated_config) { mutated_config.ramBank = 1; }, "ramBank");
+        verify_auto_clear([](ViceRipConfig& mutated_config) { mutated_config.pictureRipMode = true; }, "pictureRipMode");
     }
 
     // 2. Normalization & clamping (inverted, partially OOB, empty, full-map).
     {
-        ViceRipSession norm_session;
-        norm_session.setSnapshot(snap);
-        ViceRipConfig cfg;
-        cfg.charsetOrBitmapAddress = 0x2000U;
-        cfg.screenRamAddress = 0x0400U;
-        cfg.mapSize = QSize(40, 25);
-        norm_session.setConfig(cfg);
-        static_cast<void>(norm_session.syncDirtyStages());
+        ViceRipSession normalization_session;
+        normalization_session.setSnapshot(snapshot);
+        ViceRipConfig norm_config;
+        norm_config.charsetOrBitmapAddress = 0x2000U;
+        norm_config.screenRamAddress = 0x0400U;
+        norm_config.mapSize = QSize(40, 25);
+        normalization_session.setConfig(norm_config);
+        static_cast<void>(normalization_session.syncDirtyStages());
 
-        cfg.mapCropRect = QRect(10, 10, -4, -4);
-        norm_session.setConfig(cfg);
-        const std::optional<QRect> inverted = norm_session.effectiveMapCropRect();
+        norm_config.mapCropRect = QRect(10, 10, -4, -4);
+        normalization_session.setConfig(norm_config);
+        const std::optional<QRect> inverted = normalization_session.effectiveMapCropRect();
         QVERIFY(inverted.has_value());
         QVERIFY(inverted->width() > 0 && inverted->height() > 0);
         QVERIFY(QRect(0, 0, 40, 25).contains(*inverted));
 
-        cfg.mapCropRect = QRect(-2, -2, 10, 10);
-        norm_session.setConfig(cfg);
-        QCOMPARE(norm_session.effectiveMapCropRect(), std::optional<QRect> { QRect(0, 0, 8, 8) });
+        norm_config.mapCropRect = QRect(-2, -2, 10, 10);
+        normalization_session.setConfig(norm_config);
+        QCOMPARE(normalization_session.effectiveMapCropRect(), std::optional<QRect> { QRect(0, 0, 8, 8) });
 
-        cfg.mapCropRect = QRect(0, 0, 0, 0);
-        norm_session.setConfig(cfg);
-        QVERIFY(!norm_session.effectiveMapCropRect().has_value());
+        norm_config.mapCropRect = QRect(0, 0, 0, 0);
+        normalization_session.setConfig(norm_config);
+        QVERIFY(!normalization_session.effectiveMapCropRect().has_value());
 
-        cfg.mapCropRect = QRect(0, 0, 40, 25);
-        norm_session.setConfig(cfg);
-        QVERIFY(!norm_session.effectiveMapCropRect().has_value());
+        norm_config.mapCropRect = QRect(0, 0, 40, 25);
+        normalization_session.setConfig(norm_config);
+        QVERIFY(!normalization_session.effectiveMapCropRect().has_value());
     }
 
     // 3. Cropped buildFinalizedNewProjectState() & selective-import parity.
     ViceRipSession session;
-    session.setSnapshot(snap);
-    ViceRipConfig cfg;
-    cfg.charsetOrBitmapAddress = 0x2000U;
-    cfg.screenRamAddress = 0x0400U;
-    cfg.mapSize = QSize(40, 25);
-    cfg.mapCropRect = QRect(5, 4, 12, 10);
-    session.setConfig(cfg);
+    session.setSnapshot(snapshot);
+    ViceRipConfig config;
+    config.charsetOrBitmapAddress = 0x2000U;
+    config.screenRamAddress = 0x0400U;
+    config.mapSize = QSize(40, 25);
+    config.mapCropRect = QRect(5, 4, 12, 10);
+    session.setConfig(config);
     static_cast<void>(session.syncDirtyStages());
 
     // Confirm preview state remains non-destructively uncropped (40x25).
     QCOMPARE(session.previewState()->getMapSize(), QSize(40, 25));
 
     {
-        vchar64::ViceMergeSelection sel;
-        sel.importCharset = true;
-        sel.importMap = true;
-        sel.importVicColors = true;
+        vchar64::ViceMergeSelection selection;
+        selection.importCharset = true;
+        selection.importMap = true;
+        selection.importVicColors = true;
 
-        const auto finalized = session.buildFinalizedNewProjectState(sel);
+        const vchar64::Result<std::unique_ptr<State>> finalized = session.buildFinalizedNewProjectState(selection);
         QVERIFY2(finalized.isOk(), qPrintable(finalized.isOk() ? QString() : finalized.errorMessage()));
-        const State& st = *finalized.value();
-        QCOMPARE(st.getMapSize(), QSize(12, 10));
+        const State& finalized_state = *finalized.value();
+        QCOMPARE(finalized_state.getMapSize(), QSize(12, 10));
         for (int dy = 0; dy < 10; ++dy) {
             for (int dx = 0; dx < 12; ++dx) {
                 QCOMPARE(
-                    st.getTileIndexFromMap(QPoint(dx, dy)),
+                    finalized_state.getTileIndexFromMap(QPoint(dx, dy)),
                     session.previewState()->getTileIndexFromMap(QPoint(5 + dx, 4 + dy)));
                 QCOMPARE(
-                    st.getColorFromMap(QPoint(dx, dy)),
+                    finalized_state.getColorFromMap(QPoint(dx, dy)),
                     session.previewState()->getColorFromMap(QPoint(5 + dx, 4 + dy)));
             }
         }
@@ -3265,33 +3335,34 @@ void TestViceStudio::testViceRipSessionMapCropFinalization()
 
     // Selective-import parity: wantCharset = false (headless fallback) & wantMap = false (blank 40x25).
     {
-        vchar64::ViceMergeSelection sel;
-        sel.importCharset = false;
-        sel.importMap = false;
-        sel.importVicColors = true;
+        vchar64::ViceMergeSelection selection;
+        selection.importCharset = false;
+        selection.importMap = false;
+        selection.importVicColors = true;
 
-        const auto finalized = session.buildFinalizedNewProjectState(sel);
+        const vchar64::Result<std::unique_ptr<State>> finalized = session.buildFinalizedNewProjectState(selection);
         QVERIFY(finalized.isOk());
-        const State& st = *finalized.value();
-        QCOMPARE(st.charset(), State::makeDefaultCharsetBuffer());
-        QCOMPARE(st.getMapSize(), QSize(40, 25));
-        QCOMPARE(st.getTileIndexFromMap(QPoint(0, 0)), 0x20);
+        const State& finalized_state = *finalized.value();
+        QCOMPARE(finalized_state.charset(), State::makeDefaultCharsetBuffer());
+        QCOMPARE(finalized_state.getMapSize(), QSize(40, 25));
+        QCOMPARE(finalized_state.getTileIndexFromMap(QPoint(0, 0)), 0x20);
     }
 
     // 4. Cropped buildFinalizedMergePayload() + ApplyViceMergeToState() + 1-step Undo/Redo.
     {
-        vchar64::ViceMergeSelection sel;
-        sel.importMap = true;
-        sel.mapMode = vchar64::ViceMapMergeMode::kAddNewMapTab;
-        sel.newMapName = QStringLiteral("CroppedTab");
+        vchar64::ViceMergeSelection selection;
+        selection.importMap = true;
+        selection.mapMode = vchar64::ViceMapMergeMode::kAddNewMapTab;
+        selection.newMapName = QStringLiteral("CroppedTab");
 
-        const vchar64::ViceMergePayload payload = session.buildFinalizedMergePayload(sel);
+        const vchar64::ViceMergePayload payload = session.buildFinalizedMergePayload(selection);
         QCOMPARE(payload.mapSize, QSize(12, 10));
 
         State target;
         target.clearUndoStack();
-        const auto merged = vchar64::ApplyViceMergeToState(target, payload, sel);
-        QVERIFY2(merged.isOk(), qPrintable(merged.errorMessage()));
+        const vchar64::Result<vchar64::ImportReport> merge_result
+            = vchar64::ApplyViceMergeToState(target, payload, selection);
+        QVERIFY2(merge_result.isOk(), qPrintable(merge_result.errorMessage()));
         QCOMPARE(target.getMapCount(), 2);
         QCOMPARE(target.getMapSize(1), QSize(12, 10));
 
@@ -3302,9 +3373,9 @@ void TestViceStudio::testViceRipSessionMapCropFinalization()
         QCOMPARE(target.getMapSize(1), QSize(12, 10));
 
         // Uncropped path restores full 40x25 map.
-        cfg.mapCropRect.reset();
-        session.setConfig(cfg);
-        const vchar64::ViceMergePayload uncropped_payload = session.buildFinalizedMergePayload(sel);
+        config.mapCropRect.reset();
+        session.setConfig(config);
+        const vchar64::ViceMergePayload uncropped_payload = session.buildFinalizedMergePayload(selection);
         QCOMPARE(uncropped_payload.mapSize, QSize(40, 25));
     }
 }
@@ -3351,12 +3422,12 @@ void TestViceStudio::testStarterRecipeRamboGameplay()
     QCOMPARE(recipe.paletteOverrides.vicBgColors, (std::optional<std::array<uint8_t, 4>> { { 11U, 0U, 8U, 0U } }));
     QCOMPARE(recipe.paletteOverrides.globalForeground, std::optional<uint8_t> { 13U });
 
-    const vchar64::Result<std::shared_ptr<const ViceSnapshot>> snap_res = ViceSnapshot::loadFromFile(rambo_path);
-    QVERIFY2(snap_res.isOk(), qPrintable(snap_res.isOk() ? QString() : snap_res.errorMessage()));
-    const std::shared_ptr<const ViceSnapshot> snap = snap_res.value();
+    const vchar64::Result<std::shared_ptr<const ViceSnapshot>> snapshot_result = ViceSnapshot::loadFromFile(rambo_path);
+    QVERIFY2(snapshot_result.isOk(), qPrintable(snapshot_result.isOk() ? QString() : snapshot_result.errorMessage()));
+    const std::shared_ptr<const ViceSnapshot> snapshot = snapshot_result.value();
 
     ViceRipSession session;
-    session.setSnapshot(snap);
+    session.setSnapshot(snapshot);
     session.setPaletteOverrides(recipe.paletteOverrides);
     session.setConfig(recipe.config);
     QVERIFY(session.syncDirtyStages() != 0U);
@@ -3364,43 +3435,43 @@ void TestViceStudio::testStarterRecipeRamboGameplay()
     QCOMPARE(session.previewState()->getMapSize(), QSize(16, 238));
     QCOMPARE(session.effectiveMapCropRect(), std::optional<QRect> { QRect(0, 119, 16, 119) });
 
-    vchar64::ViceMergeSelection sel;
-    sel.importCharset = true;
-    sel.importTileset = true;
-    sel.importMap = true;
-    sel.importVicColors = true;
+    vchar64::ViceMergeSelection selection;
+    selection.importCharset = true;
+    selection.importTileset = true;
+    selection.importMap = true;
+    selection.importVicColors = true;
 
-    const vchar64::Result<std::unique_ptr<State>> finalized = session.buildFinalizedNewProjectState(sel);
+    const vchar64::Result<std::unique_ptr<State>> finalized = session.buildFinalizedNewProjectState(selection);
     QVERIFY2(finalized.isOk(), qPrintable(finalized.isOk() ? QString() : finalized.errorMessage()));
-    const State& st = *finalized.value();
+    const State& finalized_state = *finalized.value();
 
     // Verify $D000 Multicolor charset bytes match snapshot RAM verbatim.
-    QCOMPARE(st.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
-    const uint8_t* const ram = snap->ramBankData(0);
-    QCOMPARE(st.charset().size(), static_cast<size_t>(State::CHAR_BUFFER_SIZE));
-    QCOMPARE(std::memcmp(st.charset().data(), ram + 0xD000U, State::CHAR_BUFFER_SIZE), 0);
+    QCOMPARE(finalized_state.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
+    const uint8_t* const ram = snapshot->ramBankData(0);
+    QCOMPARE(finalized_state.charset().size(), static_cast<size_t>(State::CHAR_BUFFER_SIZE));
+    QCOMPARE(std::memcmp(finalized_state.charset().data(), ram + 0xD000U, State::CHAR_BUFFER_SIZE), 0);
 
     // Verify $1745 gameplay palette ($D021=11, $D022=0, $D023=8, global FG=13).
-    QCOMPARE(st.getGlobalColorForPen(State::PEN_BACKGROUND), 11);
-    QCOMPARE(st.getGlobalColorForPen(State::PEN_MULTICOLOR1), 0);
-    QCOMPARE(st.getGlobalColorForPen(State::PEN_MULTICOLOR2), 8);
-    QCOMPARE(st.getGlobalColorForPen(State::PEN_FOREGROUND), 13);
+    QCOMPARE(finalized_state.getGlobalColorForPen(State::PEN_BACKGROUND), 11);
+    QCOMPARE(finalized_state.getGlobalColorForPen(State::PEN_MULTICOLOR1), 0);
+    QCOMPARE(finalized_state.getGlobalColorForPen(State::PEN_MULTICOLOR2), 8);
+    QCOMPARE(finalized_state.getGlobalColorForPen(State::PEN_FOREGROUND), 13);
 
     // Verify 68 8x8 Arbitrary Flip-Y tiles from $EF00.
-    QCOMPARE(st.getTileProperties().size, QSize(8, 8));
-    QCOMPARE(st.getTileProperties().layoutMode, State::TILE_LAYOUT_ARBITRARY);
-    QCOMPARE(st.maxTiles(), 68);
-    QCOMPARE(st.getTileCharIndex(0, 2, 0), 0x00);
-    QCOMPARE(st.getTileCharIndex(0, 3, 0), 0x01);
-    QCOMPARE(st.getTileCharIndex(0, 4, 0), 0x02);
-    QCOMPARE(st.getTileCharIndex(0, 5, 0), 0x03);
-    QCOMPARE(st.getTileCharIndex(0, 6, 0), 0x04);
+    QCOMPARE(finalized_state.getTileProperties().size, QSize(8, 8));
+    QCOMPARE(finalized_state.getTileProperties().layoutMode, State::TILE_LAYOUT_ARBITRARY);
+    QCOMPARE(finalized_state.maxTiles(), 68);
+    QCOMPARE(finalized_state.getTileCharIndex(0, 2, 0), 0x00);
+    QCOMPARE(finalized_state.getTileCharIndex(0, 3, 0), 0x01);
+    QCOMPARE(finalized_state.getTileCharIndex(0, 4, 0), 0x02);
+    QCOMPARE(finalized_state.getTileCharIndex(0, 5, 0), 0x03);
+    QCOMPARE(finalized_state.getTileCharIndex(0, 6, 0), 0x04);
 
     // Verify 16x119 cropped map isolating RAM half 0 ($E000..$E76F) under kRowMajorFlipY.
-    QCOMPARE(st.getMapSize(), QSize(16, 119));
+    QCOMPARE(finalized_state.getMapSize(), QSize(16, 119));
     for (int x = 0; x < 16; ++x) {
-        QCOMPARE(st.getTileIndexFromMap(QPoint(x, 118)), static_cast<int>(ram[0xE000U + static_cast<size_t>(x)]));
-        QCOMPARE(st.getTileIndexFromMap(QPoint(x, 0)), static_cast<int>(ram[0xE760U + static_cast<size_t>(x)]));
+        QCOMPARE(finalized_state.getTileIndexFromMap(QPoint(x, 118)), static_cast<int>(ram[0xE000U + static_cast<size_t>(x)]));
+        QCOMPARE(finalized_state.getTileIndexFromMap(QPoint(x, 0)), static_cast<int>(ram[0xE760U + static_cast<size_t>(x)]));
     }
 }
 
@@ -3414,12 +3485,12 @@ void TestViceStudio::testLiveScreenRamIgnoresCustomMapLayoutAnd16Bit()
 
     auto ram = std::make_unique<std::array<uint8_t, 65536>>();
     ram->fill(0U);
-    std::array<uint8_t, 1024> cram { };
+    std::array<uint8_t, 1024> color_ram { };
     for (int y = 0; y < 25; ++y) {
         for (int x = 0; x < 40; ++x) {
             const size_t offset = static_cast<size_t>(y * 40 + x);
             (*ram)[0x0400U + offset] = static_cast<uint8_t>((y * 10 + x + 1) & 0xFF);
-            cram[offset] = static_cast<uint8_t>((y + x + 1) & 0x0F);
+            color_ram[offset] = static_cast<uint8_t>((y + x + 1) & 0x0F);
         }
     }
 
@@ -3429,63 +3500,63 @@ void TestViceStudio::testLiveScreenRamIgnoresCustomMapLayoutAnd16Bit()
     for (int row = 0; row < 3; ++row) {
         for (int col = 0; col < 4; ++col) {
             const size_t cell = static_cast<size_t>(row * 4 + col);
-            const uint16_t val = static_cast<uint16_t>(20 + row * 10 + col);
-            (*ram)[kCustomMapAddr + cell * 2U] = static_cast<uint8_t>(val & 0xFFU);
-            (*ram)[kCustomMapAddr + cell * 2U + 1U] = static_cast<uint8_t>((val >> 8U) & 0xFFU);
+            const uint16_t cell_value = static_cast<uint16_t>(20 + row * 10 + col);
+            (*ram)[kCustomMapAddr + cell * 2U] = static_cast<uint8_t>(cell_value & 0xFFU);
+            (*ram)[kCustomMapAddr + cell * 2U + 1U] = static_cast<uint8_t>((cell_value >> 8U) & 0xFFU);
         }
     }
 
     std::array<uint8_t, 64> vic_regs { };
     vic_regs[0x11U] = 0x1BU;
     vic_regs[0x16U] = 0x08U;
-    vic_regs[0x18U] = 0x18U; // Screen $0400, Charset $2000
+    vic_regs[0x18U] = 0x18U; // Screen $0400, Charset $2000.
 
-    const auto snap_res = ViceSnapshot::fromRawMemory(
+    const vchar64::Result<std::shared_ptr<const ViceSnapshot>> snapshot_result = ViceSnapshot::fromRawMemory(
         std::vector<std::array<uint8_t, 65536>> { *ram },
-        cram,
+        color_ram,
         vic_regs,
         0x03U,
         false,
         QStringLiteral("LiveScreenLayoutGateTest"));
-    QVERIFY(snap_res.isOk());
-    const std::shared_ptr<const ViceSnapshot> snap = snap_res.value();
+    QVERIFY(snapshot_result.isOk());
+    const std::shared_ptr<const ViceSnapshot> snapshot = snapshot_result.value();
 
     // 1. Direct RipMapBuffers() with mapRamAddress == -1 must ignore Flip-Y, Column-Major, and 16-bit LE.
     for (const ViceMapLayout stale_layout : { ViceMapLayout::kRowMajorFlipY, ViceMapLayout::kColumnMajor }) {
-        ViceRipConfig cfg;
-        cfg.charsetOrBitmapAddress = 0x2000U;
-        cfg.screenRamAddress = 0x0400U;
-        cfg.mapRamAddress = -1;
-        cfg.mapSize = QSize(40, 25);
-        cfg.mapLayout = stale_layout;
-        cfg.map16BitLE = true;
+        ViceRipConfig config;
+        config.charsetOrBitmapAddress = 0x2000U;
+        config.screenRamAddress = 0x0400U;
+        config.mapRamAddress = -1;
+        config.mapSize = QSize(40, 25);
+        config.mapLayout = stale_layout;
+        config.map16BitLE = true;
 
         const vchar64::vice::RippedMapData ripped = vchar64::vice::RipMapBuffers(
             ram->data(),
-            cram.data(),
-            cfg);
+            color_ram.data(),
+            config);
         QCOMPARE(ripped.mapSize, QSize(40, 25));
         QCOMPARE(ripped.mapCells.size(), size_t { 1000U });
         for (int y = 0; y < 25; ++y) {
             for (int x = 0; x < 40; ++x) {
                 const size_t offset = static_cast<size_t>(y * 40 + x);
                 QCOMPARE(ripped.mapCells[offset], static_cast<uint16_t>((*ram)[0x0400U + offset]));
-                QCOMPARE(ripped.colorCells[offset], cram[offset]);
+                QCOMPARE(ripped.colorCells[offset], color_ram[offset]);
             }
         }
     }
 
     // 2. ViceRipSession transition: Custom Flip-Y 16-bit Map -> Live Screen RAM -> back to Custom Map.
     ViceRipSession session;
-    session.setSnapshot(snap);
-    ViceRipConfig cfg;
-    cfg.charsetOrBitmapAddress = 0x2000U;
-    cfg.screenRamAddress = 0x0400U;
-    cfg.mapRamAddress = static_cast<int32_t>(kCustomMapAddr);
-    cfg.mapSize = QSize(4, 3);
-    cfg.mapLayout = ViceMapLayout::kRowMajorFlipY;
-    cfg.map16BitLE = true;
-    session.setConfig(cfg);
+    session.setSnapshot(snapshot);
+    ViceRipConfig config;
+    config.charsetOrBitmapAddress = 0x2000U;
+    config.screenRamAddress = 0x0400U;
+    config.mapRamAddress = static_cast<int32_t>(kCustomMapAddr);
+    config.mapSize = QSize(4, 3);
+    config.mapLayout = ViceMapLayout::kRowMajorFlipY;
+    config.map16BitLE = true;
+    session.setConfig(config);
     QVERIFY(session.syncDirtyStages() != 0U);
     QCOMPARE(session.previewState()->getMapSize(), QSize(4, 3));
     // Under kRowMajorFlipY, visual row 0 reads RAM row 2 (values 40..43).
@@ -3493,9 +3564,9 @@ void TestViceStudio::testLiveScreenRamIgnoresCustomMapLayoutAnd16Bit()
     QCOMPARE(session.previewState()->getTileIndexFromMap(QPoint(0, 2)), 20);
 
     // Switch back to Live Screen RAM leaving remembered mapLayout/map16BitLE set.
-    cfg.mapRamAddress = -1;
-    cfg.mapSize = QSize(40, 25);
-    session.setConfig(cfg);
+    config.mapRamAddress = -1;
+    config.mapSize = QSize(40, 25);
+    session.setConfig(config);
     const uint32_t executed = session.syncDirtyStages();
     QVERIFY(vchar64::vice::HasDirtyStage(executed, RipDirtyStage::kMap));
     QCOMPARE(session.previewState()->getMapSize(), QSize(40, 25));
@@ -3509,9 +3580,9 @@ void TestViceStudio::testLiveScreenRamIgnoresCustomMapLayoutAnd16Bit()
     }
 
     // Switching back to Custom RAM Map restores remembered Flip-Y + 16-bit LE seamlessly.
-    cfg.mapRamAddress = static_cast<int32_t>(kCustomMapAddr);
-    cfg.mapSize = QSize(4, 3);
-    session.setConfig(cfg);
+    config.mapRamAddress = static_cast<int32_t>(kCustomMapAddr);
+    config.mapSize = QSize(4, 3);
+    session.setConfig(config);
     QVERIFY(vchar64::vice::HasDirtyStage(session.syncDirtyStages(), RipDirtyStage::kMap));
     QCOMPARE(session.previewState()->getTileIndexFromMap(QPoint(0, 0)), 40);
     QCOMPARE(session.previewState()->getTileIndexFromMap(QPoint(0, 2)), 20);
@@ -3530,55 +3601,55 @@ void TestViceStudio::testBuildFinalizedNewProjectStateHonorsImportTilesetFalse()
     }
 
     // 300 2x2 arbitrary tiles at $3000 (1,200 bytes) and explicit non-default tile colors at $3800.
-    constexpr uint16_t kTileTableAddr = 0x3000U;
-    constexpr int32_t kTileColorsAddr = 0x3800;
+    constexpr uint16_t kTileTableAddress = 0x3000U;
+    constexpr int32_t kTileColorsAddress = 0x3800;
     for (int tile = 0; tile < 300; ++tile) {
         for (int sub = 0; sub < 4; ++sub) {
-            (*ram)[kTileTableAddr + static_cast<size_t>(tile * 4 + sub)] = static_cast<uint8_t>((tile + sub) & 0xFF);
+            (*ram)[kTileTableAddress + static_cast<size_t>(tile * 4 + sub)] = static_cast<uint8_t>((tile + sub) & 0xFF);
         }
-        (*ram)[static_cast<size_t>(kTileColorsAddr + tile)] = 0x05U; // Green (non-default)
+        (*ram)[static_cast<size_t>(kTileColorsAddress + tile)] = 0x05U; // Green (non-default).
     }
 
     // 16-bit LE 8x6 custom map at $4000 mixing valid <256 indices and >=256 arbitrary indices.
-    constexpr int32_t kMapAddr = 0x4000;
-    const std::array<uint16_t, 4> pattern { 12U, 256U, 42U, 299U };
+    constexpr int32_t kMapAddress = 0x4000;
+    static constexpr std::array<uint16_t, 4> kCellPattern = { 12U, 256U, 42U, 299U };
     for (size_t cell = 0U; cell < 48U; ++cell) {
-        const uint16_t val = pattern[cell % pattern.size()];
-        (*ram)[static_cast<size_t>(kMapAddr) + cell * 2U] = static_cast<uint8_t>(val & 0xFFU);
-        (*ram)[static_cast<size_t>(kMapAddr) + cell * 2U + 1U] = static_cast<uint8_t>((val >> 8U) & 0xFFU);
+        const uint16_t cell_value = kCellPattern[cell % kCellPattern.size()];
+        (*ram)[static_cast<size_t>(kMapAddress) + cell * 2U] = static_cast<uint8_t>(cell_value & 0xFFU);
+        (*ram)[static_cast<size_t>(kMapAddress) + cell * 2U + 1U] = static_cast<uint8_t>((cell_value >> 8U) & 0xFFU);
     }
 
-    std::array<uint8_t, 1024> cram { };
-    cram.fill(0x0EU);
+    std::array<uint8_t, 1024> color_ram { };
+    color_ram.fill(0x0EU);
     std::array<uint8_t, 64> vic_regs { };
     vic_regs[0x11U] = 0x1BU;
     vic_regs[0x16U] = 0x08U;
     vic_regs[0x18U] = 0x18U;
 
-    const auto snap_res = ViceSnapshot::fromRawMemory(
+    const vchar64::Result<std::shared_ptr<const ViceSnapshot>> snapshot_result = ViceSnapshot::fromRawMemory(
         std::vector<std::array<uint8_t, 65536>> { *ram },
-        cram,
+        color_ram,
         vic_regs,
         0x03U,
         false,
         QStringLiteral("ImportTilesetFalseTest"));
-    QVERIFY(snap_res.isOk());
+    QVERIFY(snapshot_result.isOk());
 
     ViceRipSession session;
-    session.setSnapshot(snap_res.value());
-    ViceRipConfig cfg;
-    cfg.charsetOrBitmapAddress = 0x2000U;
-    cfg.screenRamAddress = 0x0400U;
-    cfg.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_TILE);
-    cfg.useTileTable = true;
-    cfg.tileTableAddress = kTileTableAddr;
-    cfg.tileSize = QSize(2, 2);
-    cfg.tileCount = 300;
-    cfg.tileOrCharColorRamAddress = kTileColorsAddr;
-    cfg.mapRamAddress = kMapAddr;
-    cfg.mapSize = QSize(8, 6);
-    cfg.map16BitLE = true;
-    session.setConfig(cfg);
+    session.setSnapshot(snapshot_result.value());
+    ViceRipConfig config;
+    config.charsetOrBitmapAddress = 0x2000U;
+    config.screenRamAddress = 0x0400U;
+    config.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_TILE);
+    config.useTileTable = true;
+    config.tileTableAddress = kTileTableAddress;
+    config.tileSize = QSize(2, 2);
+    config.tileCount = 300;
+    config.tileOrCharColorRamAddress = kTileColorsAddress;
+    config.mapRamAddress = kMapAddress;
+    config.mapSize = QSize(8, 6);
+    config.map16BitLE = true;
+    session.setConfig(config);
     QVERIFY(session.syncDirtyStages() != 0U);
     QVERIFY(session.previewState()->isArbitraryTileLayout());
     QCOMPARE(session.previewState()->maxTiles(), 300);
@@ -3589,100 +3660,113 @@ void TestViceStudio::testBuildFinalizedNewProjectStateHonorsImportTilesetFalse()
     // Case A: importTileset == false && importMap == false -> clean 1x1 Formulaic, default tile colors,
     // blank 40x25 (0x20) map.
     {
-        vchar64::ViceMergeSelection sel;
-        sel.importCharset = true;
-        sel.importTileset = false;
-        sel.importMap = false;
-        sel.importVicColors = true;
+        vchar64::ViceMergeSelection selection;
+        selection.importCharset = true;
+        selection.importTileset = false;
+        selection.importMap = false;
+        selection.importVicColors = true;
 
-        const auto res = session.buildFinalizedNewProjectState(sel);
-        QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.errorMessage()));
-        const State& st = *res.value();
-        QVERIFY(!st.isArbitraryTileLayout());
-        QCOMPARE(st.getTileProperties().layoutMode, State::TILE_LAYOUT_FORMULA);
-        QCOMPARE(st.getTileProperties().size, QSize(1, 1));
-        QCOMPARE(st.maxTiles(), 256);
-        QVERIFY(st.tileTable().empty());
-        QCOMPARE(st.tileColors()[0], State::TILE_COLORS_DEFAULT);
-        QCOMPARE(st.getMapSize(), QSize(40, 25));
-        QCOMPARE(st.getTileIndexFromMap(QPoint(0, 0)), 0x20);
+        const vchar64::Result<std::unique_ptr<State>> finalized_result
+            = session.buildFinalizedNewProjectState(selection);
+        QVERIFY2(finalized_result.isOk(), qPrintable(finalized_result.isOk() ? QString() : finalized_result.errorMessage()));
+        const State& finalized_state = *finalized_result.value();
+        QVERIFY(!finalized_state.isArbitraryTileLayout());
+        QCOMPARE(finalized_state.getTileProperties().layoutMode, State::TILE_LAYOUT_FORMULA);
+        QCOMPARE(finalized_state.getTileProperties().size, QSize(1, 1));
+        QCOMPARE(finalized_state.maxTiles(), 256);
+        QVERIFY(finalized_state.tileTable().empty());
+        QCOMPARE(finalized_state.tileColors()[0], State::TILE_COLORS_DEFAULT);
+        QCOMPARE(finalized_state.getMapSize(), QSize(40, 25));
+        QCOMPARE(finalized_state.getTileIndexFromMap(QPoint(0, 0)), 0x20);
     }
 
     // Case B: headless caller requests importMap == true WITHOUT importTileset -> resets to 1x1 Formulaic
     // and clamps every map cell >= 256 to 0 while preserving cells < 256.
     {
-        vchar64::ViceMergeSelection sel;
-        sel.importCharset = true;
-        sel.importTileset = false;
-        sel.importMap = true;
-        sel.importVicColors = true;
+        vchar64::ViceMergeSelection selection;
+        selection.importCharset = true;
+        selection.importTileset = false;
+        selection.importMap = true;
+        selection.importVicColors = true;
 
-        const auto res = session.buildFinalizedNewProjectState(sel);
-        QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.errorMessage()));
-        const State& st = *res.value();
-        QVERIFY(!st.isArbitraryTileLayout());
-        QCOMPARE(st.getTileProperties().layoutMode, State::TILE_LAYOUT_FORMULA);
-        QCOMPARE(st.getTileProperties().size, QSize(1, 1));
-        QVERIFY(st.tileTable().empty());
-        QCOMPARE(st.tileColors()[0], State::TILE_COLORS_DEFAULT);
-        QCOMPARE(st.getMapSize(), QSize(8, 6));
-        QCOMPARE(st.getTileIndexFromMap(QPoint(0, 0)), 12);
-        QCOMPARE(st.getTileIndexFromMap(QPoint(1, 0)), 0); // 256 clamped -> 0
-        QCOMPARE(st.getTileIndexFromMap(QPoint(2, 0)), 42);
-        QCOMPARE(st.getTileIndexFromMap(QPoint(3, 0)), 0); // 299 clamped -> 0
-        for (const uint16_t cell : st.map()) {
+        const vchar64::Result<std::unique_ptr<State>> finalized_result
+            = session.buildFinalizedNewProjectState(selection);
+        QVERIFY2(finalized_result.isOk(), qPrintable(finalized_result.isOk() ? QString() : finalized_result.errorMessage()));
+        const State& finalized_state = *finalized_result.value();
+        QVERIFY(!finalized_state.isArbitraryTileLayout());
+        QCOMPARE(finalized_state.getTileProperties().layoutMode, State::TILE_LAYOUT_FORMULA);
+        QCOMPARE(finalized_state.getTileProperties().size, QSize(1, 1));
+        QVERIFY(finalized_state.tileTable().empty());
+        QCOMPARE(finalized_state.tileColors()[0], State::TILE_COLORS_DEFAULT);
+        QCOMPARE(finalized_state.getMapSize(), QSize(8, 6));
+        QCOMPARE(finalized_state.getTileIndexFromMap(QPoint(0, 0)), 12);
+        QCOMPARE(finalized_state.getTileIndexFromMap(QPoint(1, 0)), 0); // 256 clamped -> 0.
+        QCOMPARE(finalized_state.getTileIndexFromMap(QPoint(2, 0)), 42);
+        QCOMPARE(finalized_state.getTileIndexFromMap(QPoint(3, 0)), 0); // 299 clamped -> 0.
+        for (const uint16_t cell : finalized_state.map()) {
             QVERIFY(cell < 256U);
         }
     }
 
     // Case C: cropped map + importTileset == false also clamps >= 256 cells cleanly.
     {
-        cfg.mapCropRect = QRect(0, 0, 4, 3);
-        session.setConfig(cfg);
-        vchar64::ViceMergeSelection sel;
-        sel.importCharset = true;
-        sel.importTileset = false;
-        sel.importMap = true;
+        config.mapCropRect = QRect(0, 0, 4, 3);
+        session.setConfig(config);
+        vchar64::ViceMergeSelection selection;
+        selection.importCharset = true;
+        selection.importTileset = false;
+        selection.importMap = true;
 
-        const auto res = session.buildFinalizedNewProjectState(sel);
-        QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.errorMessage()));
-        const State& st = *res.value();
-        QVERIFY(!st.isArbitraryTileLayout());
-        QVERIFY(st.tileTable().empty());
-        QCOMPARE(st.getMapSize(), QSize(4, 3));
-        QCOMPARE(st.getTileIndexFromMap(QPoint(0, 0)), 12);
-        QCOMPARE(st.getTileIndexFromMap(QPoint(1, 0)), 0);
-        QCOMPARE(st.getTileIndexFromMap(QPoint(2, 0)), 42);
-        QCOMPARE(st.getTileIndexFromMap(QPoint(3, 0)), 0);
-        for (const uint16_t cell : st.map()) {
+        const vchar64::Result<std::unique_ptr<State>> finalized_result
+            = session.buildFinalizedNewProjectState(selection);
+        QVERIFY2(finalized_result.isOk(), qPrintable(finalized_result.isOk() ? QString() : finalized_result.errorMessage()));
+        const State& finalized_state = *finalized_result.value();
+        QVERIFY(!finalized_state.isArbitraryTileLayout());
+        QVERIFY(finalized_state.tileTable().empty());
+        QCOMPARE(finalized_state.getMapSize(), QSize(4, 3));
+        QCOMPARE(finalized_state.getTileIndexFromMap(QPoint(0, 0)), 12);
+        QCOMPARE(finalized_state.getTileIndexFromMap(QPoint(1, 0)), 0);
+        QCOMPARE(finalized_state.getTileIndexFromMap(QPoint(2, 0)), 42);
+        QCOMPARE(finalized_state.getTileIndexFromMap(QPoint(3, 0)), 0);
+        for (const uint16_t cell : finalized_state.map()) {
             QVERIFY(cell < 256U);
         }
     }
 
     // Case D: control check — importTileset == true preserves the full 300 x 2x2 Arbitrary tileset & cells >= 256.
     {
-        cfg.mapCropRect.reset();
-        session.setConfig(cfg);
-        vchar64::ViceMergeSelection sel;
-        sel.importCharset = true;
-        sel.importTileset = true;
-        sel.importMap = true;
+        config.mapCropRect.reset();
+        session.setConfig(config);
+        vchar64::ViceMergeSelection selection;
+        selection.importCharset = true;
+        selection.importTileset = true;
+        selection.importMap = true;
 
-        const auto res = session.buildFinalizedNewProjectState(sel);
-        QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.errorMessage()));
-        const State& st = *res.value();
-        QVERIFY(st.isArbitraryTileLayout());
-        QCOMPARE(st.getTileProperties().size, QSize(2, 2));
-        QCOMPARE(st.maxTiles(), 300);
-        QCOMPARE(st.tileColors()[0], uint8_t { 0x05U });
-        QCOMPARE(st.getTileIndexFromMap(QPoint(1, 0)), 256);
-        QCOMPARE(st.getTileIndexFromMap(QPoint(3, 0)), 299);
+        const vchar64::Result<std::unique_ptr<State>> finalized_result
+            = session.buildFinalizedNewProjectState(selection);
+        QVERIFY2(finalized_result.isOk(), qPrintable(finalized_result.isOk() ? QString() : finalized_result.errorMessage()));
+        const State& finalized_state = *finalized_result.value();
+        QVERIFY(finalized_state.isArbitraryTileLayout());
+        QCOMPARE(finalized_state.getTileProperties().size, QSize(2, 2));
+        QCOMPARE(finalized_state.maxTiles(), 300);
+        QCOMPARE(finalized_state.tileColors()[0], uint8_t { 0x05U });
+        QCOMPARE(finalized_state.getTileIndexFromMap(QPoint(1, 0)), 256);
+        QCOMPARE(finalized_state.getTileIndexFromMap(QPoint(3, 0)), 299);
     }
 }
 
 void TestViceStudio::testPonytailAuditRegressions()
 {
-    using namespace vchar64::vice;
+    using vchar64::vice::AnalyzeViceSnapshot;
+    using vchar64::vice::CharsetDiscovery;
+    using vchar64::vice::MapDiscovery;
+    using vchar64::vice::ScanViceMapDiscoveries;
+    using vchar64::vice::ViceAnalysisResult;
+    using vchar64::vice::ViceMapLayout;
+    using vchar64::vice::ViceMapScanResult;
+    using vchar64::vice::ViceRipConfig;
+    using vchar64::vice::ViceRipSession;
+    using vchar64::vice::ViceSnapshot;
 
     // 1. Finding #1: ViceRipSession::setConfig() clears stale mapCropRect on
     //    Live Screen RAM `screenRamAddress` scrubs (`mapRamAddress < 0`) and
@@ -3690,56 +3774,57 @@ void TestViceStudio::testPonytailAuditRegressions()
     //    the crop across unrelated changes.
     {
         const QString rambo_path = SourcePath(QStringLiteral("tests/rambo.vsf"));
-        const auto snap_res = ViceSnapshot::loadFromFile(rambo_path);
-        QVERIFY2(snap_res.isOk(), qPrintable(snap_res.isOk() ? QString() : snap_res.errorMessage()));
+        const vchar64::Result<std::shared_ptr<const ViceSnapshot>> snapshot_result
+            = ViceSnapshot::loadFromFile(rambo_path);
+        QVERIFY2(snapshot_result.isOk(), qPrintable(snapshot_result.isOk() ? QString() : snapshot_result.errorMessage()));
 
         ViceRipSession session;
-        session.setSnapshot(snap_res.value());
-        ViceRipConfig cfg = ViceRipSession::makeDefaultConfig(*snap_res.value());
-        cfg.mapRamAddress = -1;
-        cfg.screenRamAddress = 0x0400U;
-        cfg.mapSize = QSize(40, 25);
-        cfg.map16BitLE = false;
-        session.setConfig(cfg);
+        session.setSnapshot(snapshot_result.value());
+        ViceRipConfig config = ViceRipSession::makeDefaultConfig(*snapshot_result.value());
+        config.mapRamAddress = -1;
+        config.screenRamAddress = 0x0400U;
+        config.mapSize = QSize(40, 25);
+        config.map16BitLE = false;
+        session.setConfig(config);
         QVERIFY(session.syncDirtyStages() != 0U);
 
         // Attach crop in Live Screen RAM mode.
-        cfg.mapCropRect = QRect(4, 2, 16, 10);
-        session.setConfig(cfg);
+        config.mapCropRect = QRect(4, 2, 16, 10);
+        session.setConfig(config);
         QCOMPARE(session.config().mapCropRect, std::optional<QRect>(QRect(4, 2, 16, 10)));
         QCOMPARE(session.effectiveMapCropRect(), std::optional<QRect>(QRect(4, 2, 16, 10)));
 
         // Control: toggling map16BitLE while in Live Screen RAM mode must NOT clear crop.
-        cfg.map16BitLE = true;
-        session.setConfig(cfg);
+        config.map16BitLE = true;
+        session.setConfig(config);
         QCOMPARE(session.config().mapCropRect, std::optional<QRect>(QRect(4, 2, 16, 10)));
 
         // Scrubbing screenRamAddress in Live Screen RAM mode MUST clear stale mapCropRect.
-        cfg.screenRamAddress = 0x4000U;
-        session.setConfig(cfg);
+        config.screenRamAddress = 0x4000U;
+        session.setConfig(config);
         QVERIFY(!session.config().mapCropRect.has_value());
         QVERIFY(!session.effectiveMapCropRect().has_value());
 
         // Switch to Custom Map mode and attach a new crop.
-        cfg.mapRamAddress = 0xE000;
-        cfg.mapSize = QSize(16, 32);
-        cfg.map16BitLE = false;
-        cfg.mapCropRect.reset();
-        session.setConfig(cfg);
+        config.mapRamAddress = 0xE000;
+        config.mapSize = QSize(16, 32);
+        config.map16BitLE = false;
+        config.mapCropRect.reset();
+        session.setConfig(config);
         QVERIFY(session.syncDirtyStages() != 0U);
 
-        cfg.mapCropRect = QRect(2, 4, 8, 12);
-        session.setConfig(cfg);
+        config.mapCropRect = QRect(2, 4, 8, 12);
+        session.setConfig(config);
         QCOMPARE(session.config().mapCropRect, std::optional<QRect>(QRect(2, 4, 8, 12)));
 
         // Control: scrubbing screenRamAddress while in Custom Map mode must NOT clear crop.
-        cfg.screenRamAddress = 0x0800U;
-        session.setConfig(cfg);
+        config.screenRamAddress = 0x0800U;
+        session.setConfig(config);
         QCOMPARE(session.config().mapCropRect, std::optional<QRect>(QRect(2, 4, 8, 12)));
 
         // Toggling map16BitLE in Custom Map mode MUST clear stale mapCropRect.
-        cfg.map16BitLE = true;
-        session.setConfig(cfg);
+        config.map16BitLE = true;
+        session.setConfig(config);
         QVERIFY(!session.config().mapCropRect.has_value());
         QVERIFY(!session.effectiveMapCropRect().has_value());
     }
@@ -3747,30 +3832,31 @@ void TestViceStudio::testPonytailAuditRegressions()
     // 2. Finding #7: Pass-B map discovery excludes Pass-A charsets so charsets do not masquerade as maps.
     {
         const QString rambo_path = SourcePath(QStringLiteral("tests/rambo.vsf"));
-        const auto snap_res = ViceSnapshot::loadFromFile(rambo_path);
-        QVERIFY(snap_res.isOk());
+        const vchar64::Result<std::shared_ptr<const ViceSnapshot>> snapshot_result
+            = ViceSnapshot::loadFromFile(rambo_path);
+        QVERIFY(snapshot_result.isOk());
 
-        const ViceAnalysisResult pass_a = AnalyzeViceSnapshot(*snap_res.value(), 0);
+        const ViceAnalysisResult pass_a = AnalyzeViceSnapshot(*snapshot_result.value(), 0);
         QVERIFY(!pass_a.wasCanceled);
         QVERIFY(!pass_a.charsets.empty());
 
         std::vector<std::pair<int, int>> exclude_ranges;
-        for (const CharsetDiscovery& cs : pass_a.charsets) {
-            exclude_ranges.emplace_back(static_cast<int>(cs.address), 2048);
+        for (const CharsetDiscovery& charset_discovery : pass_a.charsets) {
+            exclude_ranges.emplace_back(static_cast<int>(charset_discovery.address), 2048);
         }
 
         const ViceMapScanResult pass_b = ScanViceMapDiscoveries(
-            *snap_res.value(),
+            *snapshot_result.value(),
             0,
             255,
             ViceMapLayout::kRowMajor,
             exclude_ranges);
         QVERIFY(!pass_b.wasCanceled);
-        for (const MapDiscovery& disc : pass_b.mapDiscoveries) {
-            const uint32_t disc_start = static_cast<uint32_t>(disc.address);
-            const uint32_t disc_end = disc_start + static_cast<uint32_t>(std::max(1, disc.byteLength));
-            QVERIFY(disc_end <= 0xD000U || disc_start >= 0xD800U);
-            QVERIFY(disc_end <= 0x7800U || disc_start >= 0x8000U);
+        for (const MapDiscovery& map_discovery : pass_b.mapDiscoveries) {
+            const uint32_t discovery_start = static_cast<uint32_t>(map_discovery.address);
+            const uint32_t discovery_end = discovery_start + static_cast<uint32_t>(std::max(1, map_discovery.byteLength));
+            QVERIFY(discovery_end <= 0xD000U || discovery_start >= 0xD800U);
+            QVERIFY(discovery_end <= 0x7800U || discovery_start >= 0x8000U);
         }
     }
 }

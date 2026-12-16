@@ -14,18 +14,17 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file commands.h
- * @brief Reversible `QUndoCommand` implementations for `State` (`vchar64_core`).
- *
- * Every interactive mutation in VChar64 pushes one of these command objects onto
- * `State::_undoStack`. Commands capture minimal, bounded pre-mutation snapshots
- * (`CharsetColorSnapshot`, `MapRegionPatch`, or lazily sized `W * H * 8`-byte tile buffers)
- * lazily during their initial `redo()` execution and invoke `State`'s protected
- * direct-mutation helpers so undo/redo transitions never re-enter `_undoStack`.
- */
+// Reversible QUndoCommand implementations for State (vchar64_core).
+//
+// Every interactive mutation in VChar64 pushes one of these command objects
+// onto State::_undoStack. Commands capture minimal, bounded pre-mutation
+// snapshots (CharsetColorSnapshot, MapRegionPatch, or lazily sized W * H * 8
+// byte tile buffers) lazily during their initial redo() execution and invoke
+// State's protected direct-mutation helpers so undo/redo transitions never
+// re-enter _undoStack.
 
-#pragma once
+#ifndef VCHAR64_COMMANDS_H_
+#define VCHAR64_COMMANDS_H_
 
 #include <cstdint>
 #include <unordered_set>
@@ -39,6 +38,13 @@ limitations under the License.
 #include <QString>
 #include <QUndoCommand>
 
+#include "core/animation.h"
+#include "core/entitylayer.h"
+#include "core/fontkerning.h"
+#include "core/hardwareprofile.h"
+#include "core/keymap.h"
+#include "core/materialpalette.h"
+#include "core/terrainset.h"
 #include "state.h"
 
 struct ClipboardPayload;
@@ -46,7 +52,8 @@ struct ClipboardPayload;
 using CharsetColorSnapshot = State::CharsetColorSnapshot;
 using MapRegionPatch = State::MapRegionPatch;
 
-/** @brief Command IDs returned by `QUndoCommand::id()` for continuous drag-stroke merging. */
+// Command IDs returned by QUndoCommand::id() for continuous drag-stroke
+// merging.
 enum UndoCommands {
     Cmd_PaintTile = 1,
     Cmd_PaintMap = 2,
@@ -54,13 +61,11 @@ enum UndoCommands {
     Cmd_PaintMapCells = 4,
 };
 
-/**
- * @brief Paints one or more pixels on a single tile with drag-stroke coalescing.
- *
- * Captures the tile's original `W * H * 8`-byte glyph data once (`_captured`) and
- * accumulates subsequent drag points via `mergeWith()` when `_mergeable` is true
- * and both commands target the same `_tileIndex` and `_pen`.
- */
+// Paints one or more pixels on a single tile with drag-stroke coalescing.
+//
+// Captures the tile's original W * H * 8 byte glyph data once (_captured) and
+// accumulates subsequent drag points via mergeWith() when _mergeable is true
+// and both commands target the same _tileIndex and _pen.
 class PaintTileCommand : public QUndoCommand {
 public:
     PaintTileCommand(
@@ -92,18 +97,17 @@ private:
     bool _captured = false;
 };
 
-/**
- * @brief Pastes a `CHARS`, `TILES`, or `MAP` selection at `offset`.
- *
- * For `CHARS` and `TILES`, captures a `CharsetColorSnapshot` (`_charset`, `_tileColors`,
- * `_tileScreenColors`, `_charColors`, `_charScreenColors`, `_charMaterials`, and
- * `_tileTable`) before pasting so `undo()` restores glyphs, colors, character materials,
- * and arbitrary tile composition atomically. Treats `offset` as an explicit destination
- * `tileIndex` for `CopyRange::TILES` in both layout modes.
- * For `MAP`, captures a tight `MapRegionPatch` covering only the destination sub-grid
- * intersected with `_mapSize`, slices optional `colorBuffer` per-cell `$D800` colors,
- * and records `_mapIndex` so `undo()`/`redo()` switch back to the edited map.
- */
+// Pastes a CHARS, TILES, or MAP selection at `offset`.
+//
+// For CHARS and TILES, captures a CharsetColorSnapshot (_charset, _tileColors,
+// _tileScreenColors, _charColors, _charScreenColors, _charMaterials, and
+// _tileTable) before pasting so undo() restores glyphs, colors, character
+// materials, and arbitrary tile composition atomically. Treats `offset` as an
+// explicit destination tileIndex for CopyRange::TILES in both layout modes.
+// For MAP, captures a tight MapRegionPatch covering only the destination
+// sub-grid intersected with _mapSize, slices optional colorBuffer per-cell
+// $D800 colors, and records _mapIndex so undo() and redo() switch back to the
+// edited map.
 class PasteCommand : public QUndoCommand {
 public:
     PasteCommand(
@@ -137,18 +141,16 @@ private:
     bool _captured = false;
 };
 
-/**
- * @brief Zero-fills a `CHARS`, `TILES`, or `MAP` selection while preserving undo state.
- *
- * Uses `CharsetColorSnapshot` (instead of a zero-filled `PasteCommand` buffer) for
- * `CHARS`/`TILES` so cutting preserves `_tileColors` (`TILE_COLORS_DEFAULT` vs `0x00`)
- * without `std::back_inserter` memory growth across repeated redo cycles. For `TILES`
- * in `TILE_LAYOUT_ARBITRARY`, resets the selected tiles' `_tileTable` rows to `0`
- * without zeroing shared `_charset` glyphs. For `MAP`, targets the `_mapIndex` active
- * at construction on both `undo()` and `redo()`, and in `FOREGROUND_COLOR_PER_CHAR`
- * mode also resets cut cells' colors to `TILE_COLORS_DEFAULT` and restores pre-cut
- * colors via `MapRegionPatch`.
- */
+// Zero-fills a CHARS, TILES, or MAP selection while preserving undo state.
+//
+// Uses CharsetColorSnapshot (instead of a zero-filled PasteCommand buffer) for
+// CHARS and TILES so cutting preserves _tileColors (TILE_COLORS_DEFAULT vs
+// 0x00) without std::back_inserter memory growth across repeated redo cycles.
+// For TILES in TILE_LAYOUT_ARBITRARY, resets the selected tiles' _tileTable
+// rows to 0 without zeroing shared _charset glyphs. For MAP, targets the
+// _mapIndex active at construction on both undo() and redo(), and in
+// FOREGROUND_COLOR_PER_CHAR mode also resets cut cells' colors to
+// TILE_COLORS_DEFAULT and restores pre-cut colors via MapRegionPatch.
 class CutCommand : public QUndoCommand {
 public:
     CutCommand(
@@ -170,13 +172,11 @@ private:
     bool _captured = false;
 };
 
-/**
- * @brief Horizontally mirrors a tile (reverses bits or 2-bit Multicolor pairs).
- *
- * Snapshots the pre-flip tile buffer (`W * H * 8` bytes) on initial `redo()` so
- * `undo()` restores the exact original bytes even on mixed Hi-Res/Multicolor
- * multi-char tiles in `FOREGROUND_COLOR_PER_CHAR_DEF` mode.
- */
+// Horizontally mirrors a tile (reverses bits or 2-bit Multicolor pairs).
+//
+// Snapshots the pre-flip tile buffer (W * H * 8 bytes) on initial redo() so
+// undo() restores the exact original bytes even on mixed Hi-Res/Multicolor
+// multi-char tiles in FOREGROUND_COLOR_PER_CHAR_DEF mode.
 class FlipTileHCommand : public QUndoCommand {
 public:
     FlipTileHCommand(State* state, int tileIndex, QUndoCommand* parent = nullptr);
@@ -190,7 +190,7 @@ private:
     bool _captured = false;
 };
 
-/** @brief Self-inverse vertical mirror command for a tile. */
+// Self-inverse vertical mirror command for a tile.
 class FlipTileVCommand : public QUndoCommand {
 public:
     FlipTileVCommand(State* state, int tileIndex, QUndoCommand* parent = nullptr);
@@ -202,13 +202,13 @@ private:
     int _tileIndex;
 };
 
-/**
- * @brief Circularly shifts a tile left by 1 pixel (1 bit in Hi-Res, 2 bits in Multicolor).
- *
- * Snapshots the pre-shift tile buffer (`W * H * 8` bytes) on initial `redo()` so
- * `undo()` restores the exact original bytes even if sub-char focus changes between
- * Hi-Res and Multicolor sub-chars in `FOREGROUND_COLOR_PER_CHAR_DEF` mode.
- */
+// Circularly shifts a tile left by 1 pixel (1 bit in Hi-Res, 2 bits in
+// Multicolor).
+//
+// Snapshots the pre-shift tile buffer (W * H * 8 bytes) on initial redo() so
+// undo() restores the exact original bytes even if sub-char focus changes
+// between Hi-Res and Multicolor sub-chars in FOREGROUND_COLOR_PER_CHAR_DEF
+// mode.
 class ShiftLeftTileCommand : public QUndoCommand {
 public:
     ShiftLeftTileCommand(State* state, int tileIndex, QUndoCommand* parent = nullptr);
@@ -222,13 +222,13 @@ private:
     bool _captured = false;
 };
 
-/**
- * @brief Circularly shifts a tile right by 1 pixel (1 bit in Hi-Res, 2 bits in Multicolor).
- *
- * Snapshots the pre-shift tile buffer (`W * H * 8` bytes) on initial `redo()` so
- * `undo()` restores the exact original bytes even if sub-char focus changes between
- * Hi-Res and Multicolor sub-chars in `FOREGROUND_COLOR_PER_CHAR_DEF` mode.
- */
+// Circularly shifts a tile right by 1 pixel (1 bit in Hi-Res, 2 bits in
+// Multicolor).
+//
+// Snapshots the pre-shift tile buffer (W * H * 8 bytes) on initial redo() so
+// undo() restores the exact original bytes even if sub-char focus changes
+// between Hi-Res and Multicolor sub-chars in FOREGROUND_COLOR_PER_CHAR_DEF
+// mode.
 class ShiftRightTileCommand : public QUndoCommand {
 public:
     ShiftRightTileCommand(State* state, int tileIndex, QUndoCommand* parent = nullptr);
@@ -242,7 +242,7 @@ private:
     bool _captured = false;
 };
 
-/** @brief Circularly shifts a tile up by 1 pixel row; `undo()` shifts down. */
+// Circularly shifts a tile up by 1 pixel row; undo() shifts down.
 class ShiftUpTileCommand : public QUndoCommand {
 public:
     ShiftUpTileCommand(State* state, int tileIndex, QUndoCommand* parent = nullptr);
@@ -254,7 +254,7 @@ private:
     int _tileIndex;
 };
 
-/** @brief Circularly shifts a tile down by 1 pixel row; `undo()` shifts up. */
+// Circularly shifts a tile down by 1 pixel row; undo() shifts up.
 class ShiftDownTileCommand : public QUndoCommand {
 public:
     ShiftDownTileCommand(State* state, int tileIndex, QUndoCommand* parent = nullptr);
@@ -266,13 +266,11 @@ private:
     int _tileIndex;
 };
 
-/**
- * @brief Rotates a square Hi-Res tile 90 degrees clockwise.
- *
- * Snapshots the pre-rotation tile buffer (`W * H * 8` bytes) on initial `redo()` so
- * `undo()` restores the original glyph bytes in `O(1)` rather than running three
- * sequential 90-degree rotations.
- */
+// Rotates a square Hi-Res tile 90 degrees clockwise.
+//
+// Snapshots the pre-rotation tile buffer (W * H * 8 bytes) on initial redo() so
+// undo() restores the original glyph bytes in O(1) rather than running three
+// sequential 90-degree rotations.
 class RotateTileCommand : public QUndoCommand {
 public:
     RotateTileCommand(State* state, int tileIndex, QUndoCommand* parent = nullptr);
@@ -286,7 +284,7 @@ private:
     bool _captured = false;
 };
 
-/** @brief Self-inverse bitwise NOT (`~byte`) command for all character rows in a tile. */
+// Self-inverse bitwise NOT (~byte) command for all character rows in a tile.
 class InvertTileCommand : public QUndoCommand {
 public:
     InvertTileCommand(State* state, int tileIndex, QUndoCommand* parent = nullptr);
@@ -298,7 +296,8 @@ private:
     int _tileIndex;
 };
 
-/** @brief Clears a tile's character bytes (`Formulaic`) or `_tileTable` row (`Arbitrary`) with lossless `undo()`. */
+// Clears a tile's character bytes (Formulaic) or _tileTable row (Arbitrary)
+// with lossless undo().
 class ClearTileCommand : public QUndoCommand {
 public:
     ClearTileCommand(State* state, int tileIndex, QUndoCommand* parent = nullptr);
@@ -314,7 +313,8 @@ private:
     bool _captured = false;
 };
 
-/** @brief Assigns character indices to `(subX, subY)` cells in `Arbitrary` mode with drag-stroke coalescing and reverse `undo()`. */
+// Assigns character indices to (subX, subY) cells in Arbitrary mode with
+// drag-stroke coalescing and reverse undo().
 class SetTileCharCommand : public QUndoCommand {
 public:
     struct CellPatch {
@@ -345,7 +345,8 @@ private:
     bool _captured = false;
 };
 
-/** @brief Appends a blank tile or inserts a duplicated tile at `sourceTile + 1`, shifting maps and `_tileColors` cleanly. */
+// Appends a blank tile or inserts a duplicated tile at sourceTile + 1, shifting
+// maps and _tileColors cleanly.
 class AddTileCommand : public QUndoCommand {
 public:
     explicit AddTileCommand(State* state, QUndoCommand* parent = nullptr);
@@ -370,7 +371,8 @@ private:
     bool _captured = false;
 };
 
-/** @brief Deletes an Arbitrary tile, remaps map cells (`cell == deleted -> 0`, `> deleted -> cell - 1`), and restores all on `undo()`. */
+// Deletes an Arbitrary tile, remaps map cells (cell == deleted -> 0,
+// > deleted -> cell - 1), and restores all on undo().
 class DeleteTileCommand : public QUndoCommand {
 public:
     DeleteTileCommand(State* state, int tileIndex, QUndoCommand* parent = nullptr);
@@ -391,7 +393,8 @@ private:
     bool _captured = false;
 };
 
-/** @brief Clones shared/self-aliased glyphs (along with per-char colors and materials) in a tile into unused charset slots and restores them on `undo()`. */
+// Clones shared or self-aliased glyphs (along with per-char colors and
+// materials) in a tile into unused charset slots and restores them on undo().
 class DetachSharedTileCharsCommand : public QUndoCommand {
 public:
     struct SlotPatch {
@@ -425,7 +428,8 @@ private:
     bool _captured = false;
 };
 
-/** @brief Updates tile dimensions (`1..32 x 1..32`), interleave factor, layout mode, and arbitrary tile count. */
+// Updates tile dimensions (1..32 x 1..32), interleave factor, layout mode, and
+// arbitrary tile count.
 class SetTilePropertiesCommand : public QUndoCommand {
 public:
     SetTilePropertiesCommand(
@@ -447,7 +451,7 @@ private:
     bool _captured = false;
 };
 
-/** @brief Updates persisted export addresses, format, and section bitmask. */
+// Updates persisted export addresses, format, and section bitmask.
 class SetExportPropertiesCommand : public QUndoCommand {
 public:
     SetExportPropertiesCommand(
@@ -464,7 +468,9 @@ private:
     bool _captured = false;
 };
 
-/** @brief Switches VIC-II display mode (`Hi-Res`, `Multicolor`, `Extended Color`, `Bitmap Hi-Res`, or `Bitmap Multicolor`), snapshotting full buffers and metadata on Bitmap/Text transitions. */
+// Switches VIC-II display mode (Hi-Res, Multicolor, Extended Color, Bitmap
+// Hi-Res, or Bitmap Multicolor), snapshotting full buffers and metadata on
+// Bitmap/Text transitions.
 class SetCharacterModeCommand : public QUndoCommand {
 public:
     SetCharacterModeCommand(
@@ -497,7 +503,8 @@ private:
     bool _captured = false;
 };
 
-/** @brief Compatibility command toggling Multicolor (`$D016` bit 4) while restoring the prior `CharacterMode` (including Bitmap state) on `undo()`. */
+// Compatibility command toggling Multicolor ($D016 bit 4) while restoring the
+// prior CharacterMode (including Bitmap state) on undo().
 class SetMulticolorModeCommand : public SetCharacterModeCommand {
 public:
     SetMulticolorModeCommand(
@@ -506,7 +513,8 @@ public:
         QUndoCommand* parent = nullptr);
 };
 
-/** @brief Sets the 4-bit C64 color (`0..15`) for a global pen, a specific tile, or a specific character. */
+// Sets the 4-bit C64 color (0..15) for a global pen, a specific tile, or a
+// specific character.
 class SetColorCommand : public QUndoCommand {
 public:
     SetColorCommand(
@@ -529,7 +537,8 @@ private:
     bool _captured = false;
 };
 
-/** @brief Switches `PEN_FOREGROUND` between global, per-tile, per-map-cell, and per-character Color RAM modes. */
+// Switches PEN_FOREGROUND between global, per-tile, per-map-cell, and
+// per-character Color RAM modes.
 class SetForegroundColorMode : public QUndoCommand {
 public:
     SetForegroundColorMode(
@@ -546,7 +555,8 @@ private:
     bool _captured = false;
 };
 
-/** @brief Resizes all project maps while lazily snapshotting `_oldMaps` and `_oldColorMaps` so `undo()` recovers cropped cells. */
+// Resizes all project maps while lazily snapshotting _oldMaps and _oldColorMaps
+// so undo() recovers cropped cells.
 class SetMapSizeCommand : public QUndoCommand {
 public:
     SetMapSizeCommand(State* state, const QSize& mapSize, QUndoCommand* parent = nullptr);
@@ -564,15 +574,14 @@ private:
     bool _captured = false;
 };
 
-/**
- * @brief Flood-fills a 4-connected map region while preserving non-filled interior obstacles on `undo()`.
- *
- * Captures `MapRegionPatch` over `_plan.bounds` on `_mapIndex` (plus the active
- * `PEN_FOREGROUND` color in `FOREGROUND_COLOR_PER_CHAR` mode) *before* writing
- * `_tileIdx` into `_plan.coords`. Restoring `_before` on `undo()` switches back to
- * `_mapIndex` and preserves any interior wall tiles, enclosed pockets, and cell
- * colors inside the bounding box.
- */
+// Flood-fills a 4-connected map region while preserving non-filled interior
+// obstacles on undo().
+//
+// Captures MapRegionPatch over _plan.bounds on _mapIndex (plus the active
+// PEN_FOREGROUND color in FOREGROUND_COLOR_PER_CHAR mode) before writing
+// _tileIdx into _plan.coords. Restoring _before on undo() switches back to
+// _mapIndex and preserves any interior wall tiles, enclosed pockets, and cell
+// colors inside the bounding box.
 class FillMapCommand : public QUndoCommand {
 public:
     FillMapCommand(
@@ -596,15 +605,14 @@ private:
     bool _captured = false;
 };
 
-/**
- * @brief Paints one or more map cells during click or continuous brush-drag strokes.
- *
- * In `FOREGROUND_COLOR_PER_CHAR` mode, captures the active `PEN_FOREGROUND` color on
- * initial `redo()` and refuses to coalesce strokes across mode or color changes.
- * Pre-stroke cells are stored sparsely (`_beforeCells`, deduplicated by `linearIndex`)
- * so consecutive drag steps coalesce in O(1) amortized time and O(N) memory while
- * preserving true pre-stroke values across self-overlapping strokes.
- */
+// Paints one or more map cells during click or continuous brush-drag strokes.
+//
+// In FOREGROUND_COLOR_PER_CHAR mode, captures the active PEN_FOREGROUND color
+// on initial redo() and refuses to coalesce strokes across mode or color
+// changes. Pre-stroke cells are stored sparsely (_beforeCells, deduplicated by
+// linearIndex) so consecutive drag steps coalesce in O(1) amortized time and
+// O(N) memory while preserving true pre-stroke values across self-overlapping
+// strokes.
 class PaintMapCommand : public QUndoCommand {
 public:
     PaintMapCommand(
@@ -635,12 +643,10 @@ private:
     bool _captured = false;
 };
 
-/**
- * @brief Paints a normalized rectangular region of per-cell `$D800` colors on `_mapIndex`.
- *
- * Does not merge consecutive commands so discrete swatch clicks and cell-color
- * strokes remain individually undoable.
- */
+// Paints a normalized rectangular region of per-cell $D800 colors on _mapIndex.
+//
+// Does not merge consecutive commands so discrete swatch clicks and cell-color
+// strokes remain individually undoable.
 class PaintColorMapCommand : public QUndoCommand {
 public:
     PaintColorMapCommand(
@@ -669,7 +675,8 @@ private:
     bool _captured = false;
 };
 
-/** @brief Fills a normalized rectangular map region with `tileIdx` (and captured pen color in `PER_CHAR` mode) after snapshotting for `undo()`. */
+// Fills a normalized rectangular map region with `tileIdx` (and captured pen
+// color in PER_CHAR mode) after snapshotting for undo().
 class FillMapRectCommand : public QUndoCommand {
 public:
     FillMapRectCommand(
@@ -693,7 +700,8 @@ private:
     bool _captured = false;
 };
 
-/** @brief Fills a normalized rectangular map region row-major with `startTileIdx, startTileIdx+1, ...` (wrapping at `maxTiles()`). */
+// Fills a normalized rectangular map region row-major with startTileIdx,
+// startTileIdx + 1, ... (wrapping at maxTiles()).
 class FillMapRectIncrementalCommand : public QUndoCommand {
 public:
     FillMapRectIncrementalCommand(
@@ -717,7 +725,8 @@ private:
     bool _captured = false;
 };
 
-/** @brief Inserts or deletes a single row or column across all project maps and color planes. */
+// Inserts or deletes a single row or column across all project maps and color
+// planes.
 class ModifyMapRowColCommand : public QUndoCommand {
 public:
     enum class Operation {
@@ -749,7 +758,8 @@ private:
     bool _applied = false;
 };
 
-/** @brief Fills the entire active map with `tileIdx` (and captured pen color in `PER_CHAR` mode) after snapshotting for `undo()`. */
+// Fills the entire active map with `tileIdx` (and captured pen color in
+// PER_CHAR mode) after snapshotting for undo().
 class ClearMapCommand : public QUndoCommand {
 public:
     ClearMapCommand(State* state, int tileIdx, QUndoCommand* parent = nullptr);
@@ -771,12 +781,15 @@ private:
     bool _captured = false;
 };
 
-/** @brief Appends a blank map or inserts a duplicated/imported map at `_insertIndex`, restoring `_previousMapIndex` on `undo()`. */
+// Appends a blank map or inserts a duplicated or imported map at _insertIndex,
+// restoring _previousMapIndex on undo().
 class AddMapCommand : public QUndoCommand {
 public:
-    /** @brief Creates a command that appends a blank zero-filled map with `TILE_COLORS_DEFAULT` colors at the end of `_maps`. */
+    // Creates a command that appends a blank zero-filled map with
+    // TILE_COLORS_DEFAULT colors at the end of _maps.
     explicit AddMapCommand(State* state, QUndoCommand* parent = nullptr);
-    /** @brief Creates a command that inserts `initialMap` and `initialColorMap` (with optional size and name) at `insertIndex`. */
+    // Creates a command that inserts `initialMap` and `initialColorMap` (with
+    // optional size and name) at `insertIndex`.
     AddMapCommand(
         State* state,
         int insertIndex,
@@ -803,7 +816,8 @@ private:
     bool _captured = false;
 };
 
-/** @brief Deletes the active map after lazily snapshotting buffers, dimensions, color override, and entity layer for lossless `undo()`. */
+// Deletes the active map after lazily snapshotting buffers, dimensions, color
+// override, and entity layer for lossless undo().
 class DeleteMapCommand : public QUndoCommand {
 public:
     explicit DeleteMapCommand(State* state, QUndoCommand* parent = nullptr);
@@ -823,7 +837,8 @@ private:
     bool _captured = false;
 };
 
-/** @brief Reorders a project map (and its `$D800` and Screen RAM color planes) from `fromIndex` to `toIndex`. */
+// Reorders a project map (and its $D800 and Screen RAM color planes) from
+// `fromIndex` to `toIndex`.
 class MoveMapCommand : public QUndoCommand {
 public:
     MoveMapCommand(State* state, int fromIndex, int toIndex, QUndoCommand* parent = nullptr);
@@ -836,7 +851,8 @@ private:
     int _toIndex = 0;
 };
 
-/** @brief Renames map `_mapIndex` to `_newName` (empty string resets to default `Map N`), restoring `_oldName` on `undo()`. */
+// Renames map _mapIndex to _newName (empty string resets to default "Map N"),
+// restoring _oldName on undo().
 class RenameMapCommand : public QUndoCommand {
 public:
     RenameMapCommand(State* state, int mapIndex, QString newName, QUndoCommand* parent = nullptr);
@@ -851,15 +867,16 @@ private:
     bool _captured = false;
 };
 
-/**
- * @brief Atomically applies a pre-computed `AssetOptimizationSnapshot` and restores `_before` on `undo()`.
- *
- * Storing the pre-computed `_after` snapshot rather than re-planning on `redo()` keeps
- * `undo()`/`redo()` deterministic even if global state (such as active `Palette`) changes.
- */
+// Atomically applies a pre-computed AssetOptimizationSnapshot and restores
+// _before on undo().
+//
+// Storing the pre-computed _after snapshot rather than re-planning on redo()
+// keeps undo() and redo() deterministic even if global state (such as active
+// Palette) changes.
 class OptimizeAssetsCommand : public QUndoCommand {
 public:
-    /** @brief Creates a command applying `afterSnapshot` with undo label `text` (or `"Optimize Assets"`). */
+    // Creates a command applying `afterSnapshot` with undo label `text` (or
+    // "Optimize Assets").
     OptimizeAssetsCommand(
         State* state,
         State::AssetOptimizationSnapshot afterSnapshot,
@@ -875,7 +892,8 @@ private:
     bool _captured = false;
 };
 
-/** @brief Atomically replaces `State::_fontKerning` with a normalized `FontKerningTable` and restores `_before` on `undo()`. */
+// Atomically replaces State::_fontKerning with a normalized FontKerningTable
+// and restores _before on undo().
 class SetFontKerningCommand : public QUndoCommand {
 public:
     SetFontKerningCommand(
@@ -892,7 +910,8 @@ private:
     bool _captured = false;
 };
 
-/** @brief Updates a single character's 4-bit material ID (`0..15`) and restores `_old` on `undo()`. */
+// Updates a single character's 4-bit material ID (0..15) and restores _old on
+// undo().
 class SetCharMaterialCommand : public QUndoCommand {
 public:
     SetCharMaterialCommand(
@@ -911,7 +930,7 @@ private:
     bool _captured = false;
 };
 
-/** @brief Updates a single tile's 8-bit tag (`0..255`) and restores `_old` on `undo()`. */
+// Updates a single tile's 8-bit tag (0..255) and restores _old on undo().
 class SetTileTagCommand : public QUndoCommand {
 public:
     SetTileTagCommand(
@@ -930,7 +949,8 @@ private:
     bool _captured = false;
 };
 
-/** @brief Updates a single tile's sanitized ASCII name (`<= 32` chars) and restores `_old` on `undo()`. */
+// Updates a single tile's sanitized ASCII name (<= 32 chars) and restores _old
+// on undo().
 class SetTileNameCommand : public QUndoCommand {
 public:
     SetTileNameCommand(
@@ -949,7 +969,8 @@ private:
     bool _captured = false;
 };
 
-/** @brief Performs 4-connected pixel flood fill on `_tileIndex` and restores the tile buffer on `undo()`. */
+// Performs 4-connected pixel flood fill on _tileIndex and restores the tile
+// buffer on undo().
 class FloodFillTileCommand : public QUndoCommand {
 public:
     FloodFillTileCommand(
@@ -970,7 +991,8 @@ private:
     bool _captured = false;
 };
 
-/** @brief Mirrors the left half of `_tileIndex` horizontally onto the right half, restoring the tile buffer on `undo()`. */
+// Mirrors the left half of _tileIndex horizontally onto the right half,
+// restoring the tile buffer on undo().
 class ReflectTileHCommand : public QUndoCommand {
 public:
     ReflectTileHCommand(State* state, int tileIndex, QUndoCommand* parent = nullptr);
@@ -984,7 +1006,8 @@ private:
     bool _captured = false;
 };
 
-/** @brief Mirrors the top half of `_tileIndex` vertically onto the bottom half, restoring the tile buffer on `undo()`. */
+// Mirrors the top half of _tileIndex vertically onto the bottom half, restoring
+// the tile buffer on undo().
 class ReflectTileVCommand : public QUndoCommand {
 public:
     ReflectTileVCommand(State* state, int tileIndex, QUndoCommand* parent = nullptr);
@@ -998,7 +1021,8 @@ private:
     bool _captured = false;
 };
 
-/** @brief Swaps pixel values between `_penA` and `_penB` across `_charIndices`, restoring `_beforeCharset` on `undo()`. */
+// Swaps pixel values between _penA and _penB across _charIndices, restoring
+// _beforeCharset on undo().
 class SwapPensCommand : public QUndoCommand {
 public:
     SwapPensCommand(
@@ -1020,7 +1044,7 @@ private:
     bool _captured = false;
 };
 
-/** @brief Reference-auto-corrected swap of two character slots (`_charA` <-> `_charB`). */
+// Reference-auto-corrected swap of two character slots (_charA <-> _charB).
 class SwapCharsCommand : public QUndoCommand {
 public:
     SwapCharsCommand(State* state, int charA, int charB, QUndoCommand* parent = nullptr);
@@ -1035,7 +1059,7 @@ private:
     bool _captured = false;
 };
 
-/** @brief Reference-auto-corrected swap of two tile slots (`_tileA` <-> `_tileB`). */
+// Reference-auto-corrected swap of two tile slots (_tileA <-> _tileB).
 class SwapTilesCommand : public QUndoCommand {
 public:
     SwapTilesCommand(State* state, int tileA, int tileB, QUndoCommand* parent = nullptr);
@@ -1050,7 +1074,7 @@ private:
     bool _captured = false;
 };
 
-/** @brief Reference-auto-corrected character slot insertion or deletion at `_charIndex`. */
+// Reference-auto-corrected character slot insertion or deletion at _charIndex.
 class ModifyCharSlotCommand : public QUndoCommand {
 public:
     ModifyCharSlotCommand(
@@ -1069,7 +1093,8 @@ private:
     bool _captured = false;
 };
 
-/** @brief Sparse, drag-coalescing batch map write command used by stamps, shapes, and terrains. */
+// Sparse, drag-coalescing batch map write command used by stamps, shapes, and
+// terrains.
 class PaintMapCellsCommand : public QUndoCommand {
 public:
     PaintMapCellsCommand(
@@ -1094,7 +1119,8 @@ private:
     bool _captured = false;
 };
 
-/** @brief Applies Flip H/V or wrapping Scroll to `_region` on the active map (including color planes). */
+// Applies Flip H/V or wrapping Scroll to _region on the active map (including
+// color planes).
 class TransformMapRegionCommand : public QUndoCommand {
 public:
     TransformMapRegionCommand(
@@ -1115,7 +1141,8 @@ private:
     bool _captured = false;
 };
 
-/** @brief Crops all project maps and color planes to `_region`, restoring full buffers on `undo()`. */
+// Crops all project maps and color planes to _region, restoring full buffers
+// on undo().
 class CropMapCommand : public QUndoCommand {
 public:
     CropMapCommand(State* state, const QRect& region, QUndoCommand* parent = nullptr);
@@ -1133,7 +1160,7 @@ private:
     bool _captured = false;
 };
 
-/** @brief Atomically replaces `State::_materialPalette` and restores `_before` on `undo()`. */
+// Atomically replaces State::_materialPalette and restores _before on undo().
 class SetMaterialPaletteCommand : public QUndoCommand {
 public:
     SetMaterialPaletteCommand(
@@ -1150,7 +1177,7 @@ private:
     bool _captured = false;
 };
 
-/** @brief Atomically replaces `State::_terrainSets` and restores `_before` on `undo()`. */
+// Atomically replaces State::_terrainSets and restores _before on undo().
 class SetTerrainSetsCommand : public QUndoCommand {
 public:
     SetTerrainSetsCommand(
@@ -1167,7 +1194,8 @@ private:
     bool _captured = false;
 };
 
-/** @brief Resizes ONLY `_mapIndex` to `_newSize` while leaving all other project maps untouched. */
+// Resizes only _mapIndex to _newSize while leaving all other project maps
+// untouched.
 class SetActiveMapSizeCommand : public QUndoCommand {
 public:
     SetActiveMapSizeCommand(State* state, int mapIndex, const QSize& newSize, QUndoCommand* parent = nullptr);
@@ -1187,7 +1215,7 @@ private:
     bool _captured = false;
 };
 
-/** @brief Updates a single map's optional `$D021`–`$D024` color register override. */
+// Updates a single map's optional $D021-$D024 color register override.
 class SetMapColorOverrideCommand : public QUndoCommand {
 public:
     SetMapColorOverrideCommand(
@@ -1206,7 +1234,7 @@ private:
     bool _captured = false;
 };
 
-/** @brief Atomically replaces `State::_flexiGrid` and restores `_before` on `undo()`. */
+// Atomically replaces State::_flexiGrid and restores _before on undo().
 class SetFlexiGridCommand : public QUndoCommand {
 public:
     SetFlexiGridCommand(
@@ -1223,7 +1251,7 @@ private:
     bool _captured = false;
 };
 
-/** @brief Atomically replaces `State::_entityTypes` and restores `_before` on `undo()`. */
+// Atomically replaces State::_entityTypes and restores _before on undo().
 class SetEntityTypesCommand : public QUndoCommand {
 public:
     SetEntityTypesCommand(
@@ -1240,7 +1268,8 @@ private:
     bool _captured = false;
 };
 
-/** @brief Replaces map `_mapIndex`'s entity and trigger zone layer and restores `_before` on `undo()`. */
+// Replaces map _mapIndex's entity and trigger zone layer and restores _before
+// on undo().
 class SetMapEntityLayerCommand : public QUndoCommand {
 public:
     SetMapEntityLayerCommand(
@@ -1260,7 +1289,7 @@ private:
     bool _captured = false;
 };
 
-/** @brief Atomically replaces `State::_animationSet` and restores `_before` on `undo()`. */
+// Atomically replaces State::_animationSet and restores _before on undo().
 class SetAnimationSetCommand : public QUndoCommand {
 public:
     SetAnimationSetCommand(State* state, vchar64::AnimationSet afterSet, QUndoCommand* parent = nullptr);
@@ -1274,7 +1303,7 @@ private:
     bool _captured = false;
 };
 
-/** @brief Switches `State::_hardwarePlatform` and restores `_before` on `undo()`. */
+// Switches State::_hardwarePlatform and restores _before on undo().
 class SetHardwarePlatformCommand : public QUndoCommand {
 public:
     SetHardwarePlatformCommand(State* state, vchar64::HardwarePlatform afterPlatform, QUndoCommand* parent = nullptr);
@@ -1288,7 +1317,7 @@ private:
     bool _captured = false;
 };
 
-/** @brief Atomically replaces `State::_keyMapConfig` and restores `_before` on `undo()`. */
+// Atomically replaces State::_keyMapConfig and restores _before on undo().
 class SetKeyMapConfigCommand : public QUndoCommand {
 public:
     SetKeyMapConfigCommand(State* state, vchar64::KeyMapConfig afterConfig, QUndoCommand* parent = nullptr);
@@ -1302,7 +1331,8 @@ private:
     bool _captured = false;
 };
 
-/** @brief Atomically replaces `State::_charset` bytes (requiring an exact buffer-size match while preserving metadata and maps) and restores `_before` on `undo()`. */
+// Atomically replaces State::_charset bytes (requiring an exact buffer-size
+// match while preserving metadata and maps) and restores _before on undo().
 class ReplaceCharsetCommand : public QUndoCommand {
 public:
     ReplaceCharsetCommand(State* state, State::CharsetBuffer afterCharset, QUndoCommand* parent = nullptr);
@@ -1316,7 +1346,8 @@ private:
     bool _captured = false;
 };
 
-/** @brief Atomically replaces tile properties, `_tileTable`, and optional tile/char foreground colors with lossless `undo()`. */
+// Atomically replaces tile properties, _tileTable, and optional tile/char
+// foreground colors with lossless undo().
 class ReplaceTilesetCommand : public QUndoCommand {
 public:
     ReplaceTilesetCommand(State* state, State::TilesetSnapshot afterSnapshot, QUndoCommand* parent = nullptr);
@@ -1330,7 +1361,8 @@ private:
     bool _captured = false;
 };
 
-/** @brief Atomically replaces `State::_charMaterials` (4-bit masked, lazy-empty when all zero) and restores `_before` on `undo()`. */
+// Atomically replaces State::_charMaterials (4-bit masked, lazy-empty when all
+// zero) and restores _before on undo().
 class ReplaceCharMaterialsCommand : public QUndoCommand {
 public:
     ReplaceCharMaterialsCommand(State* state, std::vector<uint8_t> afterMaterials, QUndoCommand* parent = nullptr);
@@ -1343,3 +1375,5 @@ private:
     std::vector<uint8_t> _after;
     bool _captured = false;
 };
+
+#endif // VCHAR64_COMMANDS_H_

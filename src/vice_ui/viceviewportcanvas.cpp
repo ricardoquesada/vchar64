@@ -15,10 +15,10 @@ limitations under the License.
 ****************************************************************************/
 
 // ViceViewportCanvas implementation: free-camera VICE Studio preview canvas
-// supporting LIFO Alt+wheel RAM scrubbing, MapWidget-parity TileAtlasCache /
-// direct-viewport / zoomed-out / content-space PAL-CRT rendering, Tab 1 16x16
-// Bitmap-color-aware Charset sheets, Active VIC-II Sprite Overlays, cross-link
-// highlights, and non-destructive interactive Map Crop overlays.
+// supporting LIFO Alt+wheel RAM scrubbing, MapWidget-parity TileAtlasCache,
+// direct-viewport, zoomed-out, and content-space PAL-CRT rendering, Tab 1 16x16
+// Bitmap-color-aware Charset sheets, cross-link highlights, and non-destructive
+// interactive Map Crop overlays.
 
 #include "vice_ui/viceviewportcanvas.h"
 
@@ -26,18 +26,28 @@ limitations under the License.
 #include <array>
 #include <cmath>
 #include <cstddef>
-#include <utility>
+#include <cstdint>
+#include <optional>
 
 #include <QColor>
 #include <QEvent>
 #include <QFont>
 #include <QFontMetrics>
+#include <QImage>
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPen>
+#include <QPoint>
+#include <QPointF>
+#include <QRect>
+#include <QRectF>
 #include <QRgb>
+#include <QSize>
+#include <QSizeF>
+#include <QString>
 #include <QWheelEvent>
+#include <QtGlobal>
 
 #include "core/crtfilter.h"
 #include "core/documentimagerenderer.h"
@@ -45,14 +55,13 @@ limitations under the License.
 #include "palette.h"
 #include "preferences.h"
 #include "state.h"
-#include "vice/vicemerge.h"
 
 namespace {
 
 constexpr int kCharsetGridCols = 16;
 constexpr int kCharsetGridRows = 16;
 constexpr int kCharsetCharCount = kCharsetGridCols * kCharsetGridRows;
-constexpr int kCharPixelDim = 8;
+constexpr int kCharPixelDimension = 8;
 constexpr int kTilesetBaseCharCols = 32;
 
 // Standard Qt wheel notch size (15 degrees = 120 eighth-degree units).
@@ -60,7 +69,7 @@ constexpr int kWheelStepDelta = 120;
 // Suppress grid lines when cell spacing drops below 4 screen pixels.
 constexpr qreal kMinGridSpacingScreenPx = 4.0;
 // Maximum C64 pixel extent eligible for per-frame content-space PAL filtering.
-constexpr int kMaxCrtRegionDim = 2048;
+constexpr int kMaxCrtRegionDimension = 2048;
 // Minimum zoom magnification at which content-aligned CRT scanlines appear.
 constexpr qreal kMinScanlineZoom = 2.0;
 // Screen-space corner handle dimension (logical px) for the interactive Crop box.
@@ -85,18 +94,19 @@ constexpr qreal kCropHandleSizePx = 7.0;
     return !buffer.isNull();
 }
 
-// Builds a single-pass map from effective character index [0..255] to the lowest
-// tile index referencing it (or -1 if unreferenced), avoiding O(256 * tiles * tileArea)
-// rescans in Arbitrary layout + FOREGROUND_COLOR_PER_TILE mode.
+// Builds and returns a single-pass map from effective character index [0..255]
+// to the lowest tile index referencing it (or -1 if unreferenced), avoiding
+// O(256 * tiles * tileArea) rescans in Arbitrary layout +
+// FOREGROUND_COLOR_PER_TILE mode.
 [[nodiscard]] std::array<int, kCharsetCharCount> BuildFirstTileForEffectiveChar256(
     const State& state) noexcept
 {
     std::array<int, kCharsetCharCount> first_tile;
     first_tile.fill(-1);
 
-    const State::TileProperties tile_props = state.getTileProperties();
-    const int tile_width = std::clamp(tile_props.size.width(), 1, State::MAX_TILE_WIDTH);
-    const int tile_height = std::clamp(tile_props.size.height(), 1, State::MAX_TILE_HEIGHT);
+    const State::TileProperties tile_properties = state.getTileProperties();
+    const int tile_width = std::clamp(tile_properties.size.width(), 1, State::MAX_TILE_WIDTH);
+    const int tile_height = std::clamp(tile_properties.size.height(), 1, State::MAX_TILE_HEIGHT);
     const int max_tiles = std::max(1, state.maxTiles());
 
     for (int tile_index = 0; tile_index < max_tiles; ++tile_index) {
@@ -106,10 +116,10 @@ constexpr qreal kCropHandleSizePx = 7.0;
                 if (sub_char < 0) {
                     continue;
                 }
-                const int eff_char = state.effectiveCharIndex(sub_char);
-                if (eff_char >= 0 && eff_char < kCharsetCharCount
-                    && first_tile[static_cast<size_t>(eff_char)] < 0) {
-                    first_tile[static_cast<size_t>(eff_char)] = tile_index;
+                const int effective_char = state.effectiveCharIndex(sub_char);
+                if (effective_char >= 0 && effective_char < kCharsetCharCount
+                    && first_tile[static_cast<size_t>(effective_char)] < 0) {
+                    first_tile[static_cast<size_t>(effective_char)] = tile_index;
                 }
             }
         }
@@ -118,19 +128,20 @@ constexpr qreal kCropHandleSizePx = 7.0;
 }
 
 // Draws subtle horizontal phosphor scanlines aligned to every C64 raster line
-// inside `[first_py, last_py)` across `[dest_left, dest_left + region_width)`.
+// inside `[first_pixel_y, last_pixel_y)` across
+// `[dest_left, dest_left + region_width)`.
 void PaintContentScanlines(
     QPainter& painter,
     qreal dest_left,
     qreal region_width,
-    int first_py,
-    int last_py)
+    int first_pixel_y,
+    int last_pixel_y)
 {
     painter.setPen(Qt::NoPen);
     const QColor scanline_color(0, 0, 0, 56);
-    for (int py = first_py; py < last_py; ++py) {
+    for (int pixel_y = first_pixel_y; pixel_y < last_pixel_y; ++pixel_y) {
         painter.fillRect(
-            QRectF(dest_left, static_cast<qreal>(py) + 0.65, region_width, 0.35),
+            QRectF(dest_left, static_cast<qreal>(pixel_y) + 0.65, region_width, 0.35),
             scanline_color);
     }
 }
@@ -407,8 +418,8 @@ QImage ViceViewportCanvas::renderedCharsetImage() const
     }
 
     QImage image(
-        kCharsetGridCols * kCharPixelDim,
-        kCharsetGridRows * kCharPixelDim,
+        kCharsetGridCols * kCharPixelDimension,
+        kCharsetGridRows * kCharPixelDimension,
         QImage::Format_ARGB32);
     image.fill(Palette::getColor(_state->getGlobalColorForPen(State::PEN_BACKGROUND)));
 
@@ -428,27 +439,27 @@ QImage ViceViewportCanvas::renderedCharsetImage() const
         const int col = char_index % kCharsetGridCols;
         const int row = char_index / kCharsetGridCols;
         if (is_bitmap) {
-            const int forced_fg = (static_cast<size_t>(char_index) < tile_colors.size())
+            const int forced_foreground = (static_cast<size_t>(char_index) < tile_colors.size())
                 ? static_cast<int>(tile_colors[static_cast<size_t>(char_index)] & 0x0FU)
                 : static_cast<int>(State::TILE_COLORS_DEFAULT);
             const int forced_screen = static_cast<int>(_state->getScreenColorForTile(char_index));
             DocumentImageRenderer::drawCharToImage(
                 *_state,
                 image,
-                col * kCharPixelDim,
-                row * kCharPixelDim,
+                col * kCharPixelDimension,
+                row * kCharPixelDimension,
                 char_index,
                 char_index,
                 false,
-                forced_fg,
+                forced_foreground,
                 forced_screen);
         } else {
             int tile_index = 0;
             if (needs_arbitrary_lookup) {
-                const int eff_char = _state->effectiveCharIndex(std::clamp(char_index, 0, active_char_limit));
-                if (eff_char >= 0 && eff_char < kCharsetCharCount
-                    && first_tile_for_char[static_cast<size_t>(eff_char)] >= 0) {
-                    tile_index = first_tile_for_char[static_cast<size_t>(eff_char)];
+                const int effective_char = _state->effectiveCharIndex(std::clamp(char_index, 0, active_char_limit));
+                if (effective_char >= 0 && effective_char < kCharsetCharCount
+                    && first_tile_for_char[static_cast<size_t>(effective_char)] >= 0) {
+                    tile_index = first_tile_for_char[static_cast<size_t>(effective_char)];
                 }
             } else if (is_per_tile) {
                 tile_index = _state->getTileIndexFromCharIndex(char_index);
@@ -456,8 +467,8 @@ QImage ViceViewportCanvas::renderedCharsetImage() const
             DocumentImageRenderer::drawCharToImage(
                 *_state,
                 image,
-                col * kCharPixelDim,
-                row * kCharPixelDim,
+                col * kCharPixelDimension,
+                row * kCharPixelDimension,
                 char_index,
                 tile_index,
                 false);
@@ -481,12 +492,12 @@ QSize ViceViewportCanvas::gridDimensions() const noexcept
     }
 
     if (_viewMode == ViewMode::Tileset) {
-        const State::TileProperties tile_props = _state->getTileProperties();
-        const int tile_w = std::clamp(tile_props.size.width(), 1, State::MAX_TILE_WIDTH);
+        const State::TileProperties tile_properties = _state->getTileProperties();
+        const int tile_width = std::clamp(tile_properties.size.width(), 1, State::MAX_TILE_WIDTH);
         const int max_tiles = std::max(1, _state->maxTiles());
-        const int tile_cols = std::max(1, kTilesetBaseCharCols / tile_w);
-        const int tile_rows = std::max(1, (max_tiles + tile_cols - 1) / tile_cols);
-        return QSize(tile_cols, tile_rows);
+        const int tile_columns = std::max(1, kTilesetBaseCharCols / tile_width);
+        const int tile_rows = std::max(1, (max_tiles + tile_columns - 1) / tile_columns);
+        return QSize(tile_columns, tile_rows);
     }
 
     const QSize map_size = _state->getMapSize();
@@ -496,13 +507,13 @@ QSize ViceViewportCanvas::gridDimensions() const noexcept
 QSize ViceViewportCanvas::cellPixelSize() const noexcept
 {
     if (_state == nullptr || _viewMode == ViewMode::Charset16x16) {
-        return QSize(kCharPixelDim, kCharPixelDim);
+        return QSize(kCharPixelDimension, kCharPixelDimension);
     }
 
-    const State::TileProperties tile_props = _state->getTileProperties();
-    const int tile_w = std::clamp(tile_props.size.width(), 1, State::MAX_TILE_WIDTH);
-    const int tile_h = std::clamp(tile_props.size.height(), 1, State::MAX_TILE_HEIGHT);
-    return QSize(tile_w * kCharPixelDim, tile_h * kCharPixelDim);
+    const State::TileProperties tile_properties = _state->getTileProperties();
+    const int tile_width = std::clamp(tile_properties.size.width(), 1, State::MAX_TILE_WIDTH);
+    const int tile_height = std::clamp(tile_properties.size.height(), 1, State::MAX_TILE_HEIGHT);
+    return QSize(tile_width * kCharPixelDimension, tile_height * kCharPixelDimension);
 }
 
 QPoint ViceViewportCanvas::cellAtWidgetPos(const QPointF& widget_pos) const noexcept
@@ -511,15 +522,15 @@ QPoint ViceViewportCanvas::cellAtWidgetPos(const QPointF& widget_pos) const noex
         return QPoint(-1, -1);
     }
 
-    const QSize cell_px = cellPixelSize();
-    if (cell_px.width() <= 0 || cell_px.height() <= 0) {
+    const QSize cell_pixel_size = cellPixelSize();
+    if (cell_pixel_size.width() <= 0 || cell_pixel_size.height() <= 0) {
         return QPoint(-1, -1);
     }
 
-    const QPointF content_pt = contentPointAt(widget_pos);
+    const QPointF content_point = contentPointAt(widget_pos);
     const QPoint candidate(
-        static_cast<int>(std::floor(content_pt.x() / static_cast<qreal>(cell_px.width()))),
-        static_cast<int>(std::floor(content_pt.y() / static_cast<qreal>(cell_px.height()))));
+        static_cast<int>(std::floor(content_point.x() / static_cast<qreal>(cell_pixel_size.width()))),
+        static_cast<int>(std::floor(content_point.y() / static_cast<qreal>(cell_pixel_size.height()))));
     if (!isValidGridCell(candidate)) {
         return QPoint(-1, -1);
     }
@@ -537,10 +548,10 @@ QSizeF ViceViewportCanvas::contentSize() const
         return QSizeF();
     }
     const QSize grid = gridDimensions();
-    const QSize cell_px = cellPixelSize();
+    const QSize cell_pixel_size = cellPixelSize();
     return QSizeF(
-        static_cast<qreal>(grid.width() * cell_px.width()),
-        static_cast<qreal>(grid.height() * cell_px.height()));
+        static_cast<qreal>(grid.width() * cell_pixel_size.width()),
+        static_cast<qreal>(grid.height() * cell_pixel_size.height()));
 }
 
 bool ViceViewportCanvas::eventFilter(QObject* watched, QEvent* event)
@@ -615,21 +626,21 @@ void ViceViewportCanvas::paintEvent(QPaintEvent* event)
 
     if (_displayGrid) {
         const QSize grid = gridDimensions();
-        const QSize cell_px = cellPixelSize();
+        const QSize cell_pixel_size = cellPixelSize();
         const int start_col = std::clamp(
-            static_cast<int>(std::floor(exposed_logical.left() / static_cast<qreal>(cell_px.width()))),
+            static_cast<int>(std::floor(exposed_logical.left() / static_cast<qreal>(cell_pixel_size.width()))),
             0,
             grid.width());
         const int end_col = std::clamp(
-            static_cast<int>(std::ceil(exposed_logical.right() / static_cast<qreal>(cell_px.width()))),
+            static_cast<int>(std::ceil(exposed_logical.right() / static_cast<qreal>(cell_pixel_size.width()))),
             0,
             grid.width());
         const int start_row = std::clamp(
-            static_cast<int>(std::floor(exposed_logical.top() / static_cast<qreal>(cell_px.height()))),
+            static_cast<int>(std::floor(exposed_logical.top() / static_cast<qreal>(cell_pixel_size.height()))),
             0,
             grid.height());
         const int end_row = std::clamp(
-            static_cast<int>(std::ceil(exposed_logical.bottom() / static_cast<qreal>(cell_px.height()))),
+            static_cast<int>(std::ceil(exposed_logical.bottom() / static_cast<qreal>(cell_pixel_size.height()))),
             0,
             grid.height());
         paintGridLines(painter, start_col, end_col, start_row, end_row);
@@ -757,11 +768,11 @@ void ViceViewportCanvas::paintCharsetContent(QPainter& painter, const QRectF& ex
 void ViceViewportCanvas::paintGridContent(QPainter& painter, const QRectF& exposed_logical)
 {
     const QSize grid = gridDimensions();
-    const QSize cell_px = cellPixelSize();
-    const int tile_pixel_width = cell_px.width();
-    const int tile_pixel_height = cell_px.height();
-    const int tile_width = std::max(1, tile_pixel_width / kCharPixelDim);
-    const int tile_height = std::max(1, tile_pixel_height / kCharPixelDim);
+    const QSize cell_pixel_size = cellPixelSize();
+    const int tile_pixel_width = cell_pixel_size.width();
+    const int tile_pixel_height = cell_pixel_size.height();
+    const int tile_width = std::max(1, tile_pixel_width / kCharPixelDimension);
+    const int tile_height = std::max(1, tile_pixel_height / kCharPixelDimension);
 
     const bool is_tileset = (_viewMode == ViewMode::Tileset);
     const int max_tiles = std::max(1, _state->maxTiles());
@@ -799,9 +810,9 @@ void ViceViewportCanvas::paintGridContent(QPainter& painter, const QRectF& expos
         return;
     }
 
-    const QColor bg_color = Palette::getColor(_state->getGlobalColorForPen(State::PEN_BACKGROUND));
-    const QRgb bg_rgba = bg_color.rgba();
-    const QRgb bg_rgb = bg_color.rgb();
+    const QColor background_color = Palette::getColor(_state->getGlobalColorForPen(State::PEN_BACKGROUND));
+    const QRgb background_rgba = background_color.rgba();
+    const QRgb background_rgb = background_color.rgb();
 
     if (is_tileset) {
         // Fill trailing unused cells in an incomplete last tileset row cleanly.
@@ -811,19 +822,19 @@ void ViceViewportCanvas::paintGridContent(QPainter& painter, const QRectF& expos
                 static_cast<qreal>(start_row * tile_pixel_height),
                 static_cast<qreal>((end_col - start_col) * tile_pixel_width),
                 static_cast<qreal>((end_row - start_row) * tile_pixel_height)),
-            bg_color);
+            background_color);
     }
 
     const qreal zoom = zoomFactor();
     const bool use_zoomed_out_sampler = (static_cast<qreal>(tile_pixel_width) * zoom <= 1.0)
         || (static_cast<qreal>(tile_pixel_height) * zoom <= 1.0);
-    const bool use_micro_thumbnail = (static_cast<qreal>(kCharPixelDim) * zoom <= 1.0);
-    const int crt_region_w = (end_col - start_col) * tile_pixel_width;
-    const int crt_region_h = (end_row - start_row) * tile_pixel_height;
+    const bool use_micro_thumbnail = (static_cast<qreal>(kCharPixelDimension) * zoom <= 1.0);
+    const int crt_region_width = (end_col - start_col) * tile_pixel_width;
+    const int crt_region_height = (end_row - start_row) * tile_pixel_height;
     const bool use_crt_path = _displayCrtPreview
         && !use_zoomed_out_sampler
-        && crt_region_w > 0 && crt_region_w <= kMaxCrtRegionDim
-        && crt_region_h > 0 && crt_region_h <= kMaxCrtRegionDim;
+        && crt_region_width > 0 && crt_region_width <= kMaxCrtRegionDimension
+        && crt_region_height > 0 && crt_region_height <= kMaxCrtRegionDimension;
 
     const auto resolve_cell_tile = [this, is_tileset, grid_cols = grid.width(), max_tiles](const QPoint& cell) -> int {
         if (is_tileset) {
@@ -834,13 +845,13 @@ void ViceViewportCanvas::paintGridContent(QPainter& painter, const QRectF& expos
     };
 
     // Allocate _crtScratchBuffer as straight Format_ARGB32 (not premultiplied)
-    // and cap the region at kMaxCrtRegionDim (2048x2048 C64 px) so
+    // and cap the region at kMaxCrtRegionDimension (2048x2048 C64 px) so
     // ApplyCrtPalEffect() runs in place without a convertToFormat() copy.
     // Scanlines stay disabled inside the PAL filter and are painted directly in
     // content space at zoom >= kMinScanlineZoom (2.0) to avoid moire aliasing.
-    if (use_crt_path && EnsureScratchBuffer(_crtScratchBuffer, crt_region_w, crt_region_h, QImage::Format_ARGB32)) {
+    if (use_crt_path && EnsureScratchBuffer(_crtScratchBuffer, crt_region_width, crt_region_height, QImage::Format_ARGB32)) {
         if (is_tileset) {
-            _crtScratchBuffer.fill(bg_rgba);
+            _crtScratchBuffer.fill(background_rgba);
         }
         if (use_direct_viewport) {
             for (int row = start_row; row < end_row; ++row) {
@@ -850,7 +861,7 @@ void ViceViewportCanvas::paintGridContent(QPainter& painter, const QRectF& expos
                     if (tile_index < 0) {
                         continue;
                     }
-                    const int forced_fg = use_per_char_colors ? _state->getColorFromMap(cell) : -1;
+                    const int forced_foreground = use_per_char_colors ? _state->getColorFromMap(cell) : -1;
                     const int forced_screen = (use_per_char_colors && _state->isBitmapMode())
                         ? _state->getScreenColorFromMap(cell)
                         : -1;
@@ -863,7 +874,7 @@ void ViceViewportCanvas::paintGridContent(QPainter& painter, const QRectF& expos
                         tile_width,
                         tile_height,
                         false,
-                        forced_fg,
+                        forced_foreground,
                         forced_screen);
                 }
             }
@@ -912,14 +923,14 @@ void ViceViewportCanvas::paintGridContent(QPainter& painter, const QRectF& expos
         const qreal dest_left = static_cast<qreal>(start_col * tile_pixel_width);
         const qreal dest_top = static_cast<qreal>(start_row * tile_pixel_height);
         painter.drawImage(
-            QRectF(dest_left, dest_top, static_cast<qreal>(crt_region_w), static_cast<qreal>(crt_region_h)),
+            QRectF(dest_left, dest_top, static_cast<qreal>(crt_region_width), static_cast<qreal>(crt_region_height)),
             filtered);
 
         if (zoom >= kMinScanlineZoom) {
             PaintContentScanlines(
                 painter,
                 dest_left,
-                static_cast<qreal>(crt_region_w),
+                static_cast<qreal>(crt_region_width),
                 start_row * tile_pixel_height,
                 end_row * tile_pixel_height);
         }
@@ -933,39 +944,39 @@ void ViceViewportCanvas::paintGridContent(QPainter& painter, const QRectF& expos
         const qreal region_top = static_cast<qreal>(start_row * tile_pixel_height);
         const qreal region_width = static_cast<qreal>(visible_cols * tile_pixel_width);
         const qreal region_height = static_cast<qreal>(visible_rows * tile_pixel_height);
-        const int sample_w = std::clamp(
+        const int sample_width = std::clamp(
             static_cast<int>(std::ceil(region_width * zoom)),
             1,
             std::max(1, width()));
-        const int sample_h = std::clamp(
+        const int sample_height = std::clamp(
             static_cast<int>(std::ceil(region_height * zoom)),
             1,
             std::max(1, height()));
 
-        if (EnsureScratchBuffer(_zoomedOutScratchBuffer, sample_w, sample_h, QImage::Format_ARGB32_Premultiplied)) {
-            for (int sy = 0; sy < sample_h; ++sy) {
+        if (EnsureScratchBuffer(_zoomedOutScratchBuffer, sample_width, sample_height, QImage::Format_ARGB32_Premultiplied)) {
+            for (int sample_y = 0; sample_y < sample_height; ++sample_y) {
                 const int row = std::clamp(
-                    start_row + ((sy * visible_rows) / sample_h),
+                    start_row + ((sample_y * visible_rows) / sample_height),
                     0,
                     grid.height() - 1);
                 QRgb* const scanline = static_cast<QRgb*>(
-                    static_cast<void*>(_zoomedOutScratchBuffer.scanLine(sy)));
-                for (int sx = 0; sx < sample_w; ++sx) {
+                    static_cast<void*>(_zoomedOutScratchBuffer.scanLine(sample_y)));
+                for (int sample_x = 0; sample_x < sample_width; ++sample_x) {
                     const int col = std::clamp(
-                        start_col + ((sx * visible_cols) / sample_w),
+                        start_col + ((sample_x * visible_cols) / sample_width),
                         0,
                         grid.width() - 1);
                     const QPoint cell(col, row);
                     const int tile_index = resolve_cell_tile(cell);
                     if (tile_index < 0) {
-                        scanline[sx] = bg_rgb;
+                        scanline[sample_x] = background_rgb;
                     } else {
-                        scanline[sx] = DocumentImageRenderer::sampleTileCenterPixel(
+                        scanline[sample_x] = DocumentImageRenderer::sampleTileCenterPixel(
                             *_state,
                             tile_index,
                             cell,
                             use_per_char_colors,
-                            bg_rgb);
+                            background_rgb);
                     }
                 }
             }
@@ -987,7 +998,7 @@ void ViceViewportCanvas::paintGridContent(QPainter& painter, const QRectF& expos
         const bool is_bitmap_mode = _state->isBitmapMode();
         bool has_cached_cell = false;
         int cached_tile_index = -1;
-        int cached_forced_fg = -1;
+        int cached_forced_foreground = -1;
         int cached_forced_screen = -1;
 
         for (int row = start_row; row < end_row; ++row) {
@@ -998,13 +1009,13 @@ void ViceViewportCanvas::paintGridContent(QPainter& painter, const QRectF& expos
                 if (tile_index < 0) {
                     continue;
                 }
-                const int forced_fg = use_per_char_colors ? _state->getColorFromMap(cell) : -1;
+                const int forced_foreground = use_per_char_colors ? _state->getColorFromMap(cell) : -1;
                 const int forced_screen = (use_per_char_colors && is_bitmap_mode)
                     ? _state->getScreenColorFromMap(cell)
                     : -1;
                 if (!has_cached_cell
                     || tile_index != cached_tile_index
-                    || forced_fg != cached_forced_fg
+                    || forced_foreground != cached_forced_foreground
                     || forced_screen != cached_forced_screen) {
                     if (use_micro_thumbnail) {
                         DocumentImageRenderer::rasterizeTileMicroThumbnail(
@@ -1013,9 +1024,9 @@ void ViceViewportCanvas::paintGridContent(QPainter& painter, const QRectF& expos
                             tile_index,
                             tile_width,
                             tile_height,
-                            forced_fg,
+                            forced_foreground,
                             forced_screen,
-                            bg_rgba);
+                            background_rgba);
                     } else {
                         DocumentImageRenderer::drawTileToImage(
                             *_state,
@@ -1026,12 +1037,12 @@ void ViceViewportCanvas::paintGridContent(QPainter& painter, const QRectF& expos
                             tile_width,
                             tile_height,
                             false,
-                            forced_fg,
+                            forced_foreground,
                             forced_screen);
                     }
                     has_cached_cell = true;
                     cached_tile_index = tile_index;
-                    cached_forced_fg = forced_fg;
+                    cached_forced_foreground = forced_foreground;
                     cached_forced_screen = forced_screen;
                 }
                 painter.drawImage(
@@ -1091,11 +1102,11 @@ void ViceViewportCanvas::paintGridLines(
     if (start_col >= end_col || start_row >= end_row) {
         return;
     }
-    const QSize cell_px = cellPixelSize();
+    const QSize cell_pixel_size = cellPixelSize();
     const qreal zoom = zoomFactor();
-    const bool draw_v_grid = (static_cast<qreal>(cell_px.width()) * zoom) >= kMinGridSpacingScreenPx;
-    const bool draw_h_grid = (static_cast<qreal>(cell_px.height()) * zoom) >= kMinGridSpacingScreenPx;
-    if (!draw_v_grid && !draw_h_grid) {
+    const bool draw_vertical_grid = (static_cast<qreal>(cell_pixel_size.width()) * zoom) >= kMinGridSpacingScreenPx;
+    const bool draw_horizontal_grid = (static_cast<qreal>(cell_pixel_size.height()) * zoom) >= kMinGridSpacingScreenPx;
+    if (!draw_vertical_grid && !draw_horizontal_grid) {
         return;
     }
 
@@ -1105,20 +1116,20 @@ void ViceViewportCanvas::paintGridLines(
     painter.setPen(grid_pen);
     painter.setBrush(Qt::NoBrush);
 
-    const qreal left_x = static_cast<qreal>(start_col * cell_px.width());
-    const qreal right_x = static_cast<qreal>(end_col * cell_px.width());
-    const qreal top_y = static_cast<qreal>(start_row * cell_px.height());
-    const qreal bottom_y = static_cast<qreal>(end_row * cell_px.height());
+    const qreal left_x = static_cast<qreal>(start_col * cell_pixel_size.width());
+    const qreal right_x = static_cast<qreal>(end_col * cell_pixel_size.width());
+    const qreal top_y = static_cast<qreal>(start_row * cell_pixel_size.height());
+    const qreal bottom_y = static_cast<qreal>(end_row * cell_pixel_size.height());
 
-    if (draw_v_grid) {
+    if (draw_vertical_grid) {
         for (int col = start_col; col <= end_col; ++col) {
-            const qreal line_x = static_cast<qreal>(col * cell_px.width());
+            const qreal line_x = static_cast<qreal>(col * cell_pixel_size.width());
             painter.drawLine(QPointF(line_x, top_y), QPointF(line_x, bottom_y));
         }
     }
-    if (draw_h_grid) {
+    if (draw_horizontal_grid) {
         for (int row = start_row; row <= end_row; ++row) {
-            const qreal line_y = static_cast<qreal>(row * cell_px.height());
+            const qreal line_y = static_cast<qreal>(row * cell_pixel_size.height());
             painter.drawLine(QPointF(left_x, line_y), QPointF(right_x, line_y));
         }
     }
@@ -1127,13 +1138,13 @@ void ViceViewportCanvas::paintGridLines(
 void ViceViewportCanvas::paintCellHighlights(QPainter& painter) const
 {
     if (_highlightedCell.has_value() && isValidGridCell(*_highlightedCell)) {
-        const QRectF hl_rect = contentRectForCell(*_highlightedCell);
-        QPen hl_pen(QColor(255, 202, 58, 255));
-        hl_pen.setWidthF(2.0);
-        hl_pen.setCosmetic(true);
-        painter.setPen(hl_pen);
+        const QRectF highlight_rect = contentRectForCell(*_highlightedCell);
+        QPen highlight_pen(QColor(255, 202, 58, 255));
+        highlight_pen.setWidthF(2.0);
+        highlight_pen.setCosmetic(true);
+        painter.setPen(highlight_pen);
         painter.setBrush(QColor(255, 202, 58, 48));
-        painter.drawRect(hl_rect);
+        painter.drawRect(highlight_rect);
     }
 
     if (!_cropDragging && _lastHoveredCell.x() >= 0 && isValidGridCell(_lastHoveredCell)) {
@@ -1154,13 +1165,13 @@ void ViceViewportCanvas::paintCropOverlay(QPainter& painter) const
     }
 
     const QSizeF content_bounds = contentSize();
-    const QSize cell_px = cellPixelSize();
+    const QSize cell_pixel_size = cellPixelSize();
     const QRect crop = _cropRect->normalized();
     const QRectF crop_content(
-        static_cast<qreal>(crop.x() * cell_px.width()),
-        static_cast<qreal>(crop.y() * cell_px.height()),
-        static_cast<qreal>(crop.width() * cell_px.width()),
-        static_cast<qreal>(crop.height() * cell_px.height()));
+        static_cast<qreal>(crop.x() * cell_pixel_size.width()),
+        static_cast<qreal>(crop.y() * cell_pixel_size.height()),
+        static_cast<qreal>(crop.width() * cell_pixel_size.width()),
+        static_cast<qreal>(crop.height() * cell_pixel_size.height()));
 
     const QRectF artboard_screen = contentRectToScreen(QRectF(QPointF(0.0, 0.0), content_bounds));
     const QRectF crop_screen = contentRectToScreen(crop_content);
@@ -1235,17 +1246,17 @@ void ViceViewportCanvas::paintCropOverlay(QPainter& painter) const
     painter.setFont(badge_font);
     const QFontMetrics metrics(badge_font);
     const QSize text_size = metrics.size(Qt::TextSingleLine, readout);
-    const qreal pill_w = static_cast<qreal>(text_size.width() + 12);
-    const qreal pill_h = static_cast<qreal>(text_size.height() + 6);
+    const qreal pill_width = static_cast<qreal>(text_size.width() + 12);
+    const qreal pill_height = static_cast<qreal>(text_size.height() + 6);
     const qreal pill_x = std::clamp(
         crop_screen.left() + 4.0,
         4.0,
-        std::max(4.0, static_cast<qreal>(width()) - pill_w - 4.0));
+        std::max(4.0, static_cast<qreal>(width()) - pill_width - 4.0));
     const qreal pill_y = std::clamp(
-        crop_screen.top() - pill_h - 4.0,
+        crop_screen.top() - pill_height - 4.0,
         4.0,
-        std::max(4.0, static_cast<qreal>(height()) - pill_h - 4.0));
-    const QRectF pill_rect(pill_x, pill_y, pill_w, pill_h);
+        std::max(4.0, static_cast<qreal>(height()) - pill_height - 4.0));
+    const QRectF pill_rect(pill_x, pill_y, pill_width, pill_height);
 
     painter.setPen(QColor(76, 201, 240, 220));
     painter.setBrush(QColor(18, 22, 28, 220));
@@ -1258,18 +1269,18 @@ void ViceViewportCanvas::paintCropOverlay(QPainter& painter) const
 QPoint ViceViewportCanvas::clampedCellAtWidgetPos(const QPointF& widget_pos) const noexcept
 {
     const QSize grid = gridDimensions();
-    const QSize cell_px = cellPixelSize();
-    if (grid.width() <= 0 || grid.height() <= 0 || cell_px.width() <= 0 || cell_px.height() <= 0) {
+    const QSize cell_pixel_size = cellPixelSize();
+    if (grid.width() <= 0 || grid.height() <= 0 || cell_pixel_size.width() <= 0 || cell_pixel_size.height() <= 0) {
         return QPoint(0, 0);
     }
 
-    const QPointF content_pt = contentPointAt(widget_pos);
+    const QPointF content_point = contentPointAt(widget_pos);
     const int col = std::clamp(
-        static_cast<int>(std::floor(content_pt.x() / static_cast<qreal>(cell_px.width()))),
+        static_cast<int>(std::floor(content_point.x() / static_cast<qreal>(cell_pixel_size.width()))),
         0,
         grid.width() - 1);
     const int row = std::clamp(
-        static_cast<int>(std::floor(content_pt.y() / static_cast<qreal>(cell_px.height()))),
+        static_cast<int>(std::floor(content_point.y() / static_cast<qreal>(cell_pixel_size.height()))),
         0,
         grid.height() - 1);
     return QPoint(col, row);
@@ -1294,12 +1305,12 @@ QRect ViceViewportCanvas::buildCropRectFromAnchor(const QPoint& target_cell) con
 
 QRectF ViceViewportCanvas::contentRectForCell(const QPoint& cell) const noexcept
 {
-    const QSize cell_px = cellPixelSize();
+    const QSize cell_pixel_size = cellPixelSize();
     return QRectF(
-        static_cast<qreal>(cell.x() * cell_px.width()),
-        static_cast<qreal>(cell.y() * cell_px.height()),
-        static_cast<qreal>(cell_px.width()),
-        static_cast<qreal>(cell_px.height()));
+        static_cast<qreal>(cell.x() * cell_pixel_size.width()),
+        static_cast<qreal>(cell.y() * cell_pixel_size.height()),
+        static_cast<qreal>(cell_pixel_size.width()),
+        static_cast<qreal>(cell_pixel_size.height()));
 }
 
 bool ViceViewportCanvas::isValidGridCell(const QPoint& cell) const noexcept

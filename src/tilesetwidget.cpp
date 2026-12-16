@@ -20,6 +20,11 @@ limitations under the License.
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <utility>
+#include <vector>
 
 #include <QColor>
 #include <QEvent>
@@ -31,6 +36,7 @@ limitations under the License.
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPen>
+#include <QPoint>
 #include <QPointF>
 #include <QRect>
 #include <QRectF>
@@ -39,13 +45,17 @@ limitations under the License.
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QShowEvent>
+#include <QSize>
 #include <QString>
+#include <QWidget>
 
 #include "core/documentimagerenderer.h"
 #include "core/indexformat.h"
+#include "core/materialpalette.h"
 #include "core/navigationinput.h"
 #include "core/tileatlascache.h"
 #include "core/tilesetgridlayout.h"
+#include "core/tilestamp.h"
 #include "mainwindow.h"
 #include "palette.h"
 #include "preferences.h"
@@ -115,11 +125,11 @@ void TilesetWidget::getSelectionRange(State::CopyRange* copy_range) const
         ? state->getTileProperties()
         : State::TileProperties { { 1, 1 }, 1 };
 
-    const QRect sel_rect = _selection.normalizedRect(_cursorPos);
-    copy_range->offset = sel_rect.y() * _tileColumns + sel_rect.x();
-    copy_range->blockSize = sel_rect.width();
-    copy_range->count = sel_rect.height();
-    copy_range->skip = _tileColumns - sel_rect.width();
+    const QRect selection_rect = _selection.normalizedRect(_cursorPos);
+    copy_range->offset = selection_rect.y() * _tileColumns + selection_rect.x();
+    copy_range->blockSize = selection_rect.width();
+    copy_range->count = selection_rect.height();
+    copy_range->skip = _tileColumns - selection_rect.width();
     copy_range->sourceRowWidth = _tileColumns;
     copy_range->type = State::CopyRange::TILES;
     copy_range->tileProperties = tile_properties;
@@ -164,19 +174,19 @@ void TilesetWidget::clearHighlightedTiles()
 
 vchar64::TileStamp TilesetWidget::buildStampFromSelection() const
 {
-    const QRect sel_rect = _selection.normalizedRect(_cursorPos);
+    const QRect selection_rect = _selection.normalizedRect(_cursorPos);
     vchar64::TileStamp stamp;
-    stamp.width = std::max(1, sel_rect.width());
-    stamp.height = std::max(1, sel_rect.height());
+    stamp.width = std::max(1, selection_rect.width());
+    stamp.height = std::max(1, selection_rect.height());
     stamp.tiles.resize(
         static_cast<size_t>(stamp.width) * static_cast<size_t>(stamp.height),
         uint16_t { 0U });
     const int safe_max = std::max(1, _maxTiles);
-    size_t out_idx = 0U;
-    for (int row = sel_rect.top(); row <= sel_rect.bottom(); ++row) {
-        for (int col = sel_rect.left(); col <= sel_rect.right(); ++col) {
-            const int tile_idx = std::clamp(row * _tileColumns + col, 0, safe_max - 1);
-            stamp.tiles[out_idx++] = static_cast<uint16_t>(tile_idx);
+    size_t output_index = 0U;
+    for (int row = selection_rect.top(); row <= selection_rect.bottom(); ++row) {
+        for (int col = selection_rect.left(); col <= selection_rect.right(); ++col) {
+            const int tile_index = std::clamp(row * _tileColumns + col, 0, safe_max - 1);
+            stamp.tiles[output_index++] = static_cast<uint16_t>(tile_index);
         }
     }
     return stamp;
@@ -231,7 +241,7 @@ void TilesetWidget::setZoomFactor(qreal zoom, std::optional<QPointF> anchor_px)
         ? *anchor_px + QPointF(pos())
         : QPointF(viewport->width() * 0.5, viewport->height() * 0.5);
     const qreal old_zoom = _zoomLevel;
-    const int old_cols = _tileColumns;
+    const int old_columns = _tileColumns;
     const int old_rows = _tileRows;
 
     _zoomLevel = new_zoom;
@@ -240,7 +250,7 @@ void TilesetWidget::setZoomFactor(qreal zoom, std::optional<QPointF> anchor_px)
     _tileRows = next_grid.tileRows;
     _columns = next_grid.charColumns;
     _rows = next_grid.charRows;
-    syncCursorToState(next_grid.tileColumns != old_cols);
+    syncCursorToState(next_grid.tileColumns != old_columns);
 
     {
         // Resize synchronously so QScrollArea updates scrollbar ranges and triggers any
@@ -258,7 +268,7 @@ void TilesetWidget::setZoomFactor(qreal zoom, std::optional<QPointF> anchor_px)
         anchor_viewport,
         old_zoom,
         _zoomLevel,
-        old_cols,
+        old_columns,
         old_rows,
         _tileColumns,
         tile_size.width(),
@@ -467,16 +477,16 @@ void TilesetWidget::onTileUpdated(int tile_index)
     update();
 }
 
-void TilesetWidget::onBytesUpdated(int pos, int count)
+void TilesetWidget::onBytesUpdated(int byte_offset, int byte_count)
 {
     const State* state = _activeState.data();
-    if (state == nullptr || count <= 0) {
+    if (state == nullptr || byte_count <= 0) {
         return;
     }
 
     const int max_char = std::max(0, state->activeCharCount() - 1);
-    const int first_char = std::clamp(pos / 8, 0, max_char);
-    const int last_char = std::clamp((pos + count - 1) / 8, 0, max_char);
+    const int first_char = std::clamp(byte_offset / 8, 0, max_char);
+    const int last_char = std::clamp((byte_offset + byte_count - 1) / 8, 0, max_char);
     _atlasCache.markTilesDirtyForChars(first_char, last_char - first_char + 1, *state);
     update();
 }
@@ -570,12 +580,12 @@ void TilesetWidget::paintEvent(QPaintEvent* event)
         for (int tile_index = first_tile; tile_index < last_tile; ++tile_index) {
             const int col = tile_index % tile_columns;
             const int row = tile_index / tile_columns;
-            const QRectF dest_rect(
+            const QRectF destination_rect(
                 static_cast<qreal>(col * tile_pixel_width + kOffset),
                 static_cast<qreal>(row * tile_pixel_height + kOffset),
                 static_cast<qreal>(tile_pixel_width),
                 static_cast<qreal>(tile_pixel_height));
-            painter.drawImage(dest_rect, atlas, QRectF(_atlasCache.sourceRectForTile(tile_index)));
+            painter.drawImage(destination_rect, atlas, QRectF(_atlasCache.sourceRectForTile(tile_index)));
         }
     } else if (first_tile < last_tile) {
         // Fall back to a reusable <= 256 KiB single-tile buffer for over-cap sheets.
@@ -604,12 +614,12 @@ void TilesetWidget::paintEvent(QPaintEvent* event)
                     tile_width,
                     tile_height,
                     false);
-                const QRectF dest_rect(
+                const QRectF destination_rect(
                     static_cast<qreal>(col * tile_pixel_width + kOffset),
                     static_cast<qreal>(row * tile_pixel_height + kOffset),
                     static_cast<qreal>(tile_pixel_width),
                     static_cast<qreal>(tile_pixel_height));
-                painter.drawImage(dest_rect, _tileScratchBuffer);
+                painter.drawImage(destination_rect, _tileScratchBuffer);
             }
         }
     }
@@ -643,7 +653,7 @@ void TilesetWidget::paintEvent(QPaintEvent* event)
     }
 
     if (_displayMaterialVision) {
-        const vchar64::MaterialPalette& mat_palette = state->materialPalette();
+        const vchar64::MaterialPalette& material_palette = state->materialPalette();
         const bool draw_labels = (_zoomLevel * 8.0) >= 14.0;
         painter.save();
         painter.setPen(Qt::NoPen);
@@ -651,26 +661,26 @@ void TilesetWidget::paintEvent(QPaintEvent* event)
         label_font.setPixelSize(6);
         label_font.setBold(true);
         painter.setFont(label_font);
-        for (int tile_idx = 0; tile_idx < _maxTiles; ++tile_idx) {
-            const int col = tile_idx % std::max(1, _tileColumns);
-            const int row = tile_idx / std::max(1, _tileColumns);
+        for (int tile_index = 0; tile_index < _maxTiles; ++tile_index) {
+            const int col = tile_index % std::max(1, _tileColumns);
+            const int row = tile_index / std::max(1, _tileColumns);
             const int base_x = col * tile_width * 8 + kOffset;
             const int base_y = row * tile_height * 8 + kOffset;
-            for (int sy = 0; sy < tile_height; ++sy) {
-                for (int sx = 0; sx < tile_width; ++sx) {
-                    const int char_idx = state->getTileCharIndex(tile_idx, sx, sy);
-                    if (char_idx < 0) {
+            for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
+                for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
+                    const int char_index = state->getTileCharIndex(tile_index, sub_x, sub_y);
+                    if (char_index < 0) {
                         continue;
                     }
-                    const uint8_t mat_id = state->getCharMaterial(char_idx);
-                    QColor overlay = mat_palette.colorForId(mat_id);
+                    const uint8_t material_id = state->getCharMaterial(char_index);
+                    QColor overlay = material_palette.colorForId(material_id);
                     if (overlay.alpha() == 0) {
                         continue;
                     }
                     overlay.setAlpha(120);
                     const QRectF char_rect(
-                        static_cast<qreal>(base_x + sx * 8),
-                        static_cast<qreal>(base_y + sy * 8),
+                        static_cast<qreal>(base_x + sub_x * 8),
+                        static_cast<qreal>(base_y + sub_y * 8),
                         8.0,
                         8.0);
                     painter.fillRect(char_rect, overlay);
@@ -679,7 +689,7 @@ void TilesetWidget::paintEvent(QPaintEvent* event)
                         painter.drawText(
                             char_rect,
                             Qt::AlignCenter,
-                            QString::number(static_cast<int>(mat_id), 16).toUpper());
+                            QString::number(static_cast<int>(material_id), 16).toUpper());
                         painter.setPen(Qt::NoPen);
                     }
                 }
@@ -695,12 +705,12 @@ void TilesetWidget::paintEvent(QPaintEvent* event)
         highlight_pen.setCosmetic(true);
         painter.setPen(highlight_pen);
         painter.setBrush(QColor(255, 196, 48, 72));
-        for (const int tile_idx : _highlightedTiles) {
-            if (tile_idx < 0 || tile_idx >= _maxTiles) {
+        for (const int tile_index : _highlightedTiles) {
+            if (tile_index < 0 || tile_index >= _maxTiles) {
                 continue;
             }
-            const int col = tile_idx % std::max(1, _tileColumns);
-            const int row = tile_idx / std::max(1, _tileColumns);
+            const int col = tile_index % std::max(1, _tileColumns);
+            const int row = tile_index / std::max(1, _tileColumns);
             painter.drawRect(
                 col * 8 * tile_width + kOffset,
                 row * 8 * tile_height + kOffset,
@@ -735,8 +745,8 @@ void TilesetWidget::mousePressEvent(QMouseEvent* event)
         return;
     }
 
-    const Qt::KeyboardModifiers mods = QGuiApplication::keyboardModifiers();
-    if ((mods & Qt::ControlModifier) != 0 && (mods & Qt::ShiftModifier) == 0) {
+    const Qt::KeyboardModifiers modifiers = QGuiApplication::keyboardModifiers();
+    if ((modifiers & Qt::ControlModifier) != 0 && (modifiers & Qt::ShiftModifier) == 0) {
         const int from_tile = state->getTileIndex();
         _selection.clear();
         if (from_tile != tile_index) {
@@ -750,7 +760,7 @@ void TilesetWidget::mousePressEvent(QMouseEvent* event)
         return;
     }
 
-    if ((mods & Qt::ShiftModifier) != 0) {
+    if ((modifiers & Qt::ShiftModifier) != 0) {
         _selection.dragTo(_cursorPos, cell, _tileColumns, _tileRows);
         emit stampSelected(buildStampFromSelection());
         update();
@@ -839,14 +849,14 @@ void TilesetWidget::keyPressEvent(QKeyEvent* event)
     } else if (is_selecting) {
         _selection.stepWithShift(_cursorPos, cursor_delta, _tileColumns, _tileRows);
     } else {
-        QPoint next_cursor_pos = _cursorPos + cursor_delta;
-        next_cursor_pos = QPoint(
-            std::clamp(next_cursor_pos.x(), 0, std::max(0, _tileColumns - 1)),
-            std::clamp(next_cursor_pos.y(), 0, std::max(0, _tileRows - 1)));
+        QPoint next_cursor_position = _cursorPos + cursor_delta;
+        next_cursor_position = QPoint(
+            std::clamp(next_cursor_position.x(), 0, std::max(0, _tileColumns - 1)),
+            std::clamp(next_cursor_position.y(), 0, std::max(0, _tileRows - 1)));
 
-        const int tile_index = next_cursor_pos.y() * _tileColumns + next_cursor_pos.x();
-        if (next_cursor_pos != _cursorPos && tile_index >= 0 && tile_index < _maxTiles) {
-            _cursorPos = next_cursor_pos;
+        const int tile_index = next_cursor_position.y() * _tileColumns + next_cursor_position.x();
+        if (next_cursor_position != _cursorPos && tile_index >= 0 && tile_index < _maxTiles) {
+            _cursorPos = next_cursor_position;
             state->setTileIndex(tile_index);
 
             MainWindow::getInstance()->showMessageOnStatusBar(
@@ -900,13 +910,13 @@ void TilesetWidget::paintSelectedTile(QPainter& painter)
     painter.setPen(selection_pen);
 
     if (_selection.active) {
-        const QRect sel_rect = _selection.normalizedRect(_cursorPos);
+        const QRect selection_rect = _selection.normalizedRect(_cursorPos);
         painter.setBrush(QColor(149, 195, 244, 64));
         painter.drawRect(
-            sel_rect.x() * 8 * tile_width + kOffset,
-            sel_rect.y() * 8 * tile_height + kOffset,
-            sel_rect.width() * 8 * tile_width,
-            sel_rect.height() * 8 * tile_height);
+            selection_rect.x() * 8 * tile_width + kOffset,
+            selection_rect.y() * 8 * tile_height + kOffset,
+            selection_rect.width() * 8 * tile_width,
+            selection_rect.height() * 8 * tile_height);
     } else {
         painter.setBrush(QColor(128, 0, 0, 0));
         painter.drawRect(
@@ -1039,10 +1049,10 @@ void TilesetWidget::relayoutForViewport(bool preserve_scroll)
         return;
     }
 
-    const int old_cols = _tileColumns;
+    const int old_columns = _tileColumns;
     const int old_rows = _tileRows;
     const qreal old_zoom = _zoomLevel;
-    const bool columns_changed = (next_grid.tileColumns != old_cols);
+    const bool columns_changed = (next_grid.tileColumns != old_columns);
 
     QScrollArea* const scroll_area = ScrollAreaZoomController::findEnclosingScrollArea(this);
     QPointF old_scroll(0.0, 0.0);
@@ -1076,7 +1086,7 @@ void TilesetWidget::relayoutForViewport(bool preserve_scroll)
                 QPointF(0.0, 0.0),
                 old_zoom,
                 _zoomLevel,
-                old_cols,
+                old_columns,
                 old_rows,
                 _tileColumns,
                 tile_size.width(),
@@ -1110,18 +1120,18 @@ void TilesetWidget::updateGeometryMetrics()
     updateGeometry();
 }
 
-QPoint TilesetWidget::mapMousePositionToCell(const QPoint& pos, int tile_width, int tile_height) const noexcept
+QPoint TilesetWidget::mapMousePositionToCell(const QPoint& position, int tile_width, int tile_height) const noexcept
 {
     const qreal safe_zoom = (_zoomLevel > 0.0) ? _zoomLevel : 1.0;
     const qreal tile_pixel_width = static_cast<qreal>(std::max(1, tile_width) * 8);
     const qreal tile_pixel_height = static_cast<qreal>(std::max(1, tile_height) * 8);
 
-    const int raw_col = static_cast<int>(
-        std::floor((static_cast<qreal>(pos.x()) / safe_zoom - static_cast<qreal>(kOffset)) / tile_pixel_width));
+    const int raw_column = static_cast<int>(
+        std::floor((static_cast<qreal>(position.x()) / safe_zoom - static_cast<qreal>(kOffset)) / tile_pixel_width));
     const int raw_row = static_cast<int>(
-        std::floor((static_cast<qreal>(pos.y()) / safe_zoom - static_cast<qreal>(kOffset)) / tile_pixel_height));
+        std::floor((static_cast<qreal>(position.y()) / safe_zoom - static_cast<qreal>(kOffset)) / tile_pixel_height));
 
     return QPoint(
-        std::clamp(raw_col, 0, std::max(0, _tileColumns - 1)),
+        std::clamp(raw_column, 0, std::max(0, _tileColumns - 1)),
         std::clamp(raw_row, 0, std::max(0, _tileRows - 1)));
 }

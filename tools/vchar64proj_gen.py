@@ -1,64 +1,155 @@
 #!/usr/bin/python3
+"""Generates a v3 VChar64 project file from raw charset and map binaries.
 
-import getopt
-import os
+Example:
+  vchar64proj_gen.py -c charset.bin -m map.bin -w 40 -h 25 myproj.vchar64proj
+"""
+
+import argparse
+from collections.abc import Sequence
+import pathlib
 import struct
 import sys
 
-def run(charsetfile, mapfile, map_w, map_h, filename):
-    with open(filename, 'wb') as fd, open(charsetfile,'rb') as rc, open(mapfile, 'rb') as rm:
-        fd.write(bytes("VChar","utf-8"))  # byte 5: id
-        fd.write(b'\x03')                   # byte: version
-        fd.write(bytes([9,0,15,13]))        # byte 4: colors
-        fd.write(b'\x03')                   # byte: vic res: 1 == multi color
-        fd.write(bytes([0,1]))      # word: num chars
-        fd.write(b'\x01')           # byte: tile width
-        fd.write(b'\x01')           # byte: tile height
-        fd.write(b'\x01')           # byte: char interleaved
-        fd.write(b'\x00')           # byte: color mode:  0 == global
-        fd.write(bytes([map_w&0xff,map_w>>8]))      # word: map width
-        fd.write(bytes([map_h&0xff,map_h>>8]))      # word: map height
-        fd.write(bytes([0,0x40]))   # word: charset export address
-        fd.write(bytes([0,0x80]))   # word: map export address
-        fd.write(bytes([0,0]))      # word: address attributes
-        fd.write(b'\x00')           # byte: what features should be exported
-        fd.write(b'\x00')           # byte: export format: 0 == raw
-        fd.write(bytes(3))          # byte 3: reserved
-        fd.write(rc.read())         # byte 2048: charset
-        fd.write(bytes(256))        # byte 256: color
-        fd.write(rm.read())         # variable
+_MAGIC_HEADER = b'VChar'
+_PROJECT_VERSION = 3
+_DEFAULT_COLORS = (9, 0, 15, 13)
+_VIC_MODE_MULTICOLOR = 3
+_DEFAULT_CHAR_COUNT = 256
+_DEFAULT_TILE_WIDTH = 1
+_DEFAULT_TILE_HEIGHT = 1
+_CHAR_INTERLEAVED = 1
+_COLOR_MODE_GLOBAL = 0
+_DEFAULT_CHARSET_ADDRESS = 0x4000
+_DEFAULT_MAP_ADDRESS = 0x8000
+_DEFAULT_ATTRIB_ADDRESS = 0x0000
+_DEFAULT_EXPORT_FEATURES = 0
+_EXPORT_FORMAT_RAW = 0
+_RESERVED_HEADER_BYTES = 3
+_COLOR_TABLE_BYTES = 256
+_MAX_UINT16 = 0xFFFF
 
 
-def help():
-    print("%s v0.1 - Utility to generate VChar64 projects from a charset and map\n" % os.path.basename(sys.argv[0]))
-    print("Example:\n%s -c charset.bin -m map.bin -w 40 -h 25 myproj.vchar64proj" % os.path.basename(sys.argv[0]))
-    sys.exit(-1)
+def generate_project(
+    charset_path: pathlib.Path,
+    map_path: pathlib.Path,
+    map_width: int,
+    map_height: int,
+    output_path: pathlib.Path,
+) -> None:
+  """Writes a v3 VChar64 project file from raw charset and map binaries.
+
+  Args:
+    charset_path: Path to the raw charset binary file.
+    map_path: Path to the raw map binary file.
+    map_width: Map width in tiles (0..65535).
+    map_height: Map height in tiles (0..65535).
+    output_path: Destination `.vchar64proj` file path.
+
+  Raises:
+    ValueError: If `map_width` or `map_height` is outside `0..65535`.
+  """
+  if not 0 <= map_width <= _MAX_UINT16:
+    raise ValueError(f'map_width must be in 0..{_MAX_UINT16}, got {map_width}')
+  if not 0 <= map_height <= _MAX_UINT16:
+    raise ValueError(
+        f'map_height must be in 0..{_MAX_UINT16}, got {map_height}'
+    )
+
+  charset_bytes = charset_path.read_bytes()
+  map_bytes = map_path.read_bytes()
+
+  header = struct.pack(
+      '<5sB4BBHBBBBHHHHHBB',
+      _MAGIC_HEADER,
+      _PROJECT_VERSION,
+      *_DEFAULT_COLORS,
+      _VIC_MODE_MULTICOLOR,
+      _DEFAULT_CHAR_COUNT,
+      _DEFAULT_TILE_WIDTH,
+      _DEFAULT_TILE_HEIGHT,
+      _CHAR_INTERLEAVED,
+      _COLOR_MODE_GLOBAL,
+      map_width,
+      map_height,
+      _DEFAULT_CHARSET_ADDRESS,
+      _DEFAULT_MAP_ADDRESS,
+      _DEFAULT_ATTRIB_ADDRESS,
+      _DEFAULT_EXPORT_FEATURES,
+      _EXPORT_FORMAT_RAW,
+  )
+
+  with output_path.open('wb') as output_file:
+    output_file.write(header)
+    output_file.write(bytes(_RESERVED_HEADER_BYTES))
+    output_file.write(charset_bytes)
+    output_file.write(bytes(_COLOR_TABLE_BYTES))
+    output_file.write(map_bytes)
 
 
-if __name__ == "__main__":
-    if len(sys.argv) == 1:
-        help()
+def _build_parser() -> argparse.ArgumentParser:
+  """Constructs the command-line argument parser."""
+  parser = argparse.ArgumentParser(
+      add_help=False,
+      description='Generate a VChar64 project from raw charset and map files.',
+  )
+  parser.add_argument(
+      '--help',
+      action='help',
+      help='Show this help message and exit.',
+  )
+  parser.add_argument(
+      '-c',
+      '--charset',
+      required=True,
+      type=pathlib.Path,
+      help='Input raw charset binary file.',
+  )
+  parser.add_argument(
+      '-m',
+      '--map',
+      required=True,
+      type=pathlib.Path,
+      help='Input raw map binary file.',
+  )
+  parser.add_argument(
+      '-w',
+      '--map_width',
+      '--map_w',
+      dest='map_width',
+      required=True,
+      type=int,
+      help='Map width in tiles.',
+  )
+  parser.add_argument(
+      '-h',
+      '--map_height',
+      '--map_h',
+      dest='map_height',
+      required=True,
+      type=int,
+      help='Map height in tiles.',
+  )
+  parser.add_argument(
+      'output',
+      type=pathlib.Path,
+      help='Destination .vchar64proj file path.',
+  )
+  return parser
 
-    charsetfile = None
-    mapfile = None
-    map_w = 0
-    map_h = 0
 
-    argv = sys.argv[1:]
-    try:
-        opts, args = getopt.getopt(argv, "c:m:h:w:", ["charset=", "map=", "map_h=", "map_w="])
-        for opt, arg in opts:
-            if opt in ("-c", "--charset"):
-                charsetfile = arg
-            elif opt in ("-m", "--map"):
-                mapfile = arg
-            elif opt in ("-h", "--map_height"):
-                map_h= int(arg)
-            elif opt in ("-w", "--map_width"):
-                map_w = int(arg)
-        if not len(args) == 1:
-            help()
-    except getopt.GetoptError as err:
-        print(err)
+def main(argv: Sequence[str] | None = None) -> int:
+  """Parses CLI arguments and generates the VChar64 project file."""
+  parsed_args = _build_parser().parse_args(argv)
+  generate_project(
+      charset_path=parsed_args.charset,
+      map_path=parsed_args.map,
+      map_width=parsed_args.map_width,
+      map_height=parsed_args.map_height,
+      output_path=parsed_args.output,
+  )
+  return 0
 
-    run(charsetfile, mapfile, map_w, map_h, args[0])
+
+if __name__ == '__main__':
+  sys.exit(main())

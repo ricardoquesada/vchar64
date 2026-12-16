@@ -14,16 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-#pragma once
-
-/**
- * @file tileatlascache.h
- * @brief Dirty-tracked contiguous `QImage` tile sheet cache for O(1) viewport blitting.
- *
- * Replaces legacy per-tile `QImage` arrays with a single
- * `QImage::Format_ARGB32_Premultiplied` sprite sheet backed by a 4,096-bit dirty set
- * and a dynamic reverse `char -> tiles` lookup index (`_charToTiles`).
- */
+#ifndef VCHAR64_CORE_TILEATLASCACHE_H_
+#define VCHAR64_CORE_TILEATLASCACHE_H_
 
 #include <array>
 #include <bitset>
@@ -37,96 +29,96 @@ limitations under the License.
 
 #include "state.h"
 
-/**
- * @brief Dirty-tracked `QImage` tile sheet cache (`16`, `32`, or `64` columns) for headless and UI tile rendering.
- *
- * Invalidates all tile slots (up to `kMaxTiles = 4,096`) when the bound `const State*`,
- * global `Palette::activePalette()`, tile geometry, layout mode, tile count, active charset
- * capacity, interleaving, or global VIC-II registers change. Enforces a `64 MiB` base atlas cap
- * and a `16 MiB` per-color layer cap, releasing cached sheets in `O(1)` when exceeded.
- */
+// Dirty-tracked contiguous `QImage::Format_ARGB32_Premultiplied` tile sheet
+// cache (16, 32, or 64 columns) for O(1) viewport blitting and headless tile
+// rendering, backed by a 4,096-bit dirty set and a dynamic reverse char-to-tile
+// lookup index (`_charToTiles`).
+//
+// Invalidates all tile slots (up to `kMaxTiles = 4,096`) when the bound
+// `const State*`, global `Palette::activePalette()`, tile geometry, layout
+// mode, tile count, active charset capacity, interleaving, or global VIC-II
+// registers change. Enforces a 64 MiB base atlas cap and a 16 MiB per-color
+// layer cap, releasing cached sheets in O(1) when exceeded.
 class TileAtlasCache {
 public:
     static constexpr int kMaxTiles = State::kMaxBitmapTiles;
-    /** @brief Maximum base atlas pixel count (`16M` pixels = `64 MiB` ARGB32). */
+    // Maximum base atlas pixel count (16M pixels = 64 MiB ARGB32).
     static constexpr size_t kMaxAtlasPixels = 16ULL * 1024ULL * 1024ULL;
-    /** @brief Maximum per-color atlas layer pixel count (`4M` pixels = `16 MiB` ARGB32). */
+    // Maximum per-color atlas layer pixel count (4M pixels = 16 MiB ARGB32).
     static constexpr size_t kMaxColorLayerPixels = 4ULL * 1024ULL * 1024ULL;
 
     TileAtlasCache() = default;
 
-    /**
-     * @brief Returns `true` when the contiguous tile sheet fits within `kMaxAtlasPixels`
-     *        (or `kMaxColorLayerPixels` when `forColorLayer` is `true`).
-     */
+    // Returns true when the contiguous tile sheet fits within `kMaxAtlasPixels`
+    // (or `kMaxColorLayerPixels` when `forColorLayer` is true).
     [[nodiscard]] static bool canCacheAtlas(
         const State& state,
         bool forColorLayer = false) noexcept;
 
-    /** @brief Marks a single tile slot (`0..kMaxTiles - 1`) for re-rasterization on the next `sync()`. */
+    // Marks a single tile slot (`0..kMaxTiles - 1`) for re-rasterization on the
+    // next `sync()`.
     void markTileDirty(int tileIndex) noexcept;
 
-    /**
-     * @brief Marks all tiles referencing any character in `[firstChar, firstChar + charCount)` dirty.
-     *
-     * Rebuilds `_charToTiles` if `_cachedTileTableRevision != state.tileTableRevision()` before
-     * resolving dirty tile indices, or falls back to `markAllDirty()` if unbound/all-dirty.
-     */
+    // Marks all tiles referencing any character in
+    // `[firstChar, firstChar + charCount)` dirty. Rebuilds `_charToTiles` if
+    // `_cachedTileTableRevision != state.tileTableRevision()` before resolving
+    // dirty tile indices, or falls back to `markAllDirty()` if unbound or
+    // already fully dirty.
     void markTilesDirtyForChars(int firstChar, int charCount, const State& state) noexcept;
 
-    /** @brief Marks all tile slots dirty after bulk charset, color, or mode updates. */
+    // Marks all tile slots dirty after bulk charset, color, or mode updates.
     void markAllDirty() noexcept;
 
-    /** @brief Releases all lazily allocated per-color atlas layers without clearing the base atlas. */
+    // Releases all lazily allocated per-color atlas layers without clearing the
+    // base atlas.
     void clearColorLayers() noexcept;
 
-    /** @brief Releases the base atlas, all per-color layers, and the reverse char-to-tile index. */
+    // Releases the base atlas, all per-color layers, and the reverse
+    // char-to-tile index.
     void clear() noexcept;
 
-    /**
-     * @brief Synchronizes the backing `QImage` atlas against `state`, rasterizing only dirty tiles.
-     *
-     * Releases all cached sheets and `_charToTiles` without allocating when `!canCacheAtlas(state, false)`.
-     * @param state Source document whose charset, tile properties, and VIC-II pens drive rendering.
-     */
+    // Synchronizes the backing `QImage` atlas against `state`, rasterizing only
+    // dirty tiles. Releases all cached sheets and `_charToTiles` without
+    // allocating when `!canCacheAtlas(state, false)`.
     void sync(const State& state);
 
-    /** @brief Returns the premultiplied ARGB32 sprite sheet from the latest `sync()`, or null if over cap. */
+    // Returns the premultiplied ARGB32 sprite sheet from the latest `sync()`,
+    // or a null image if over cap.
     [[nodiscard]] const QImage& atlasImage() const noexcept
     {
         return _atlas;
     }
 
-    /**
-     * @brief Returns a lazily initialized premultiplied ARGB32 sprite sheet forced to C64 color `color & 0x0F`.
-     *
-     * Returns an empty `QImage` without syncing `_atlas` when `!canCacheAtlas(state, true)`.
-     * Calls `sync(state)` if the bound document or shared rendering context changed.
-     * Used in Text and ECM `State::FOREGROUND_COLOR_PER_CHAR` modes so `MapWidget`
-     * blits per-cell foreground colors (`0..15`) without thrashing `_atlas`.
-     * Bitmap `PER_CHAR` mode bypasses color layers and renders directly.
-     */
+    // Returns a lazily initialized premultiplied ARGB32 sprite sheet forced to
+    // C64 color `color & 0x0F`. Returns an empty `QImage` without syncing
+    // `_atlas` when `!canCacheAtlas(state, true)`. Calls `sync(state)` if the
+    // bound document or shared rendering context changed. Used in Text and ECM
+    // `State::FOREGROUND_COLOR_PER_CHAR` modes so `MapWidget` blits per-cell
+    // foreground colors (0..15) without thrashing `_atlas`. Bitmap `PER_CHAR`
+    // mode bypasses color layers and renders directly.
     [[nodiscard]] const QImage& atlasImageForColor(const State& state, int color);
 
-    /**
-     * @brief Returns the pixel sub-rectangle inside `atlasImage()` for `tileIndex`
-     *        (clamped safely to `[0, maxTiles - 1]`).
-     */
+    // Returns the pixel sub-rectangle inside `atlasImage()` for `tileIndex`,
+    // clamped safely to `[0, maxTiles - 1]`.
     [[nodiscard]] QRect sourceRectForTile(int tileIndex) const noexcept;
 
-    /** @brief Returns the active atlas grid column count (`16` for `<= 256`, `32` for `<= 1,024`, `64` for `> 1,024` tiles). */
+    // Returns the active atlas grid column count (16 for <= 256, 32 for
+    // <= 1,024, and 64 for > 1,024 tiles).
     [[nodiscard]] int columns() const noexcept
     {
         return _columns;
     }
 
-    /** @brief Returns `true` if `tileIndex` is scheduled for re-rasterization on the next `sync()`. */
+    // Returns true if `tileIndex` is scheduled for re-rasterization on the next
+    // `sync()`.
     [[nodiscard]] bool isTileDirty(int tileIndex) const noexcept;
 
-    /** @brief Returns `true` if the lazy per-color layer for `color & 0x0F` has been allocated. */
+    // Returns true if the lazy per-color layer for `color & 0x0F` has been
+    // allocated.
     [[nodiscard]] bool isColorLayerInitialized(int color) const noexcept;
 
-    /** @brief Returns the number of tiles rasterized during the most recent `sync()` call (for testing). */
+    // Returns the number of tiles rasterized during the most recent `sync()`
+    // call (intended for testing).
     [[nodiscard]] int lastSyncedTileCount() const noexcept
     {
         return _lastSyncedTileCount;
@@ -172,13 +164,14 @@ private:
         const State& state,
         QImage& targetAtlas,
         int tileIndex,
-        int tw,
-        int th,
+        int tileWidth,
+        int tileHeight,
         int forcedForegroundColor = -1);
 
     QImage _atlas;
-    // Member empty image returned by atlasImageForColor() on over-cap or OOM bailouts,
-    // avoiding a function-local static QImage with non-trivial teardown ordering.
+    // Member empty image returned by `atlasImageForColor()` on over-cap or OOM
+    // bailouts, avoiding a function-local static `QImage` with non-trivial
+    // teardown ordering.
     QImage _nullAtlas;
     std::array<ColorLayer, 16> _colorLayers { };
     std::bitset<kMaxTiles> _dirtyTiles { };
@@ -195,3 +188,5 @@ private:
     int _tilePixelHeight = 8;
     int _lastSyncedTileCount = 0;
 };
+
+#endif // VCHAR64_CORE_TILEATLASCACHE_H_

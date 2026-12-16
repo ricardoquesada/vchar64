@@ -14,19 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file vicetilestab.h
- * @brief VICE Snapshot Studio Tab 2: Standard / Arbitrary Tile Table (`1x1..16x16`)
- *        and `40x25` Bitmap Picture Rip inspector (`vchar64_ui`).
- *
- * Passively synchronized from `vchar64::vice::ViceRipSession` under
- * `QSignalBlocker`, keeping `bitmapAddrSpin` (`0xF800`/`0xFFFF`) and
- * `bitmapScreenAddrSpin` (`0xFC00`/`0xFFFF`) upper bounds strictly synchronized
- * with Tab 1 across init, VIC defaults, presets, `Allow unaligned`, and resets.
- * Receives Map -> Tileset cross-link highlights via `highlightTileIndex(int)`.
- */
-
-#pragma once
+#ifndef VCHAR64_VICE_UI_VICETILESTAB_H_
+#define VCHAR64_VICE_UI_VICETILESTAB_H_
 
 #include <QPoint>
 #include <QSize>
@@ -48,17 +37,21 @@ namespace vchar64::vice {
 class ViceRipSession;
 } // namespace vchar64::vice
 
-/**
- * @brief Workspace Tab 2 hosting asset layout mode selection, Arbitrary Tile
- *        Table controls, 40x25 Bitmap Picture Rip controls, collapsible
- *        `Advanced RAM Options` (Tile/Char Color RAM & Character Materials),
- *        and a free-camera `ViceViewportCanvas` (`"tab2Preview"`).
- */
+// VICE Snapshot Studio Tab 2 hosting asset layout mode selection, Arbitrary
+// Tile Table (1x1..16x16) controls, 40x25 Bitmap Picture Rip controls,
+// collapsible Advanced RAM Options (Tile/Char Color RAM and Character
+// Materials), and a free-camera ViceViewportCanvas ("tab2Preview").
+//
+// Passively synchronized from vchar64::vice::ViceRipSession under
+// QSignalBlocker, keeping bitmapAddrSpin (0xF800/0xFFFF) and
+// bitmapScreenAddrSpin (0xFC00/0xFFFF) upper bounds synchronized with Tab 1
+// across initialization, VIC defaults, presets, Allow unaligned, and resets.
+// Receives Map-to-Tileset cross-link highlights via highlightTileIndex(int).
 class ViceTilesTab : public QWidget {
     Q_OBJECT
 
 public:
-    /** @brief High-level Tab 2 layout mode corresponding to the 3 layout radio buttons. */
+    // High-level Tab 2 layout mode corresponding to the 3 layout radio buttons.
     enum class LayoutMode : int {
         kStandard = 0,
         kTileTable = 1,
@@ -68,59 +61,64 @@ public:
     explicit ViceTilesTab(QWidget* parent = nullptr);
     ~ViceTilesTab() override;
 
-    /** @brief Passively synchronizes all controls, bounds, and `tab2Preview` from `session`. */
+    // Passively synchronizes all controls, bounds, and tab2Preview from
+    // session.
     void syncFromSession(
         vchar64::vice::ViceRipSession& session,
         bool allowUnaligned,
         bool validSnapshot);
 
-    /** @brief Highlights and scrolls `tileIndex` into view on `tab2Preview` (Map -> Tileset cross-link). */
+    // Highlights and scrolls tileIndex into view on tab2Preview for
+    // Map-to-Tileset cross-linking.
     void highlightTileIndex(int tileIndex);
 
-    /** @brief Syncs Grid visibility onto `tab2Preview`. */
+    // Syncs Grid visibility onto tab2Preview.
     void setGridVisible(bool visible);
-    /** @brief Syncs CRT preview visibility onto `tab2Preview`. */
+    // Syncs CRT preview visibility onto tab2Preview.
     void setCrtPreviewEnabled(bool enabled);
 
-    /** @brief Detaches preview sources when no valid snapshot is loaded. */
+    // Detaches preview sources when no valid snapshot is loaded.
     void clearPreview();
 
-    /** @brief Returns the currently entered Tile Table address (`$0000`–`$FFFF`). */
+    // Returns the currently entered Tile Table address ($0000..$FFFF).
     [[nodiscard]] int rememberedTileTableAddress() const noexcept;
-    /** @brief Returns the currently entered Tile dimensions `(W, H)`. */
+    // Returns the currently entered Tile dimensions (W, H).
     [[nodiscard]] QSize rememberedTileSize() const noexcept;
-    /** @brief Returns the currently entered Tile count (`1..1024`). */
+    // Returns the currently entered Tile count (1..1024).
     [[nodiscard]] int rememberedTileCount() const noexcept;
-    /** @brief Returns the currently selected Tile layout enum. */
+    // Returns the currently selected Tile layout enum.
     [[nodiscard]] vchar64::vice::ViceTileLayout rememberedTileLayout() const noexcept;
-    /** @brief Returns `true` when `bitmapMulticolorRadio` is checked. */
+    // Returns true when bitmapMulticolorRadio is checked.
     [[nodiscard]] bool isBitmapMulticolorChecked() const noexcept;
 
 signals:
-    /** @brief Emitted when the user switches between Standard, Tile Table, and Bitmap modes. */
+    // Emitted when the user switches between Standard, Tile Table, and Bitmap
+    // modes.
     void layoutModeChanged(ViceTilesTab::LayoutMode mode);
-    /** @brief Emitted synchronously on discrete Tile Table address changes. */
+    // Emitted synchronously on discrete Tile Table address changes.
     void tileTableAddressChanged(int address);
-    /** @brief Emitted continuously while dragging `tileTableSlider`. */
+    // Emitted continuously while dragging tileTableSlider.
     void tileTableAddressDragged(int address);
-    /** @brief Emitted on slider release so pending syncs flush immediately. */
+    // Emitted on slider release so pending syncs flush immediately.
     void addressDragFinished();
-    /** @brief Emitted when tile width, height, count, or byte layout changes. */
+    // Emitted when tile width, height, count, or byte layout changes.
     void tileGeometryChanged(QSize tileSize, int tileCount, vchar64::vice::ViceTileLayout layout);
 
-    /** @brief Emitted synchronously when `bitmapAddrSpin` changes. */
+    // Emitted synchronously when bitmapAddrSpin changes.
     void bitmapAddressChanged(int address);
-    /** @brief Emitted synchronously when `bitmapScreenAddrSpin` changes. */
+    // Emitted synchronously when bitmapScreenAddrSpin changes.
     void bitmapScreenAddressChanged(int address);
-    /** @brief Emitted when switching between Bitmap Hi-Res and Bitmap Multicolor. */
+    // Emitted when switching between Bitmap Hi-Res and Bitmap Multicolor.
     void bitmapModeChanged(bool multicolor);
 
-    /** @brief Emitted when `Alt`+wheel scrubs in Standard 1x1 mode (delegated to Screen RAM). */
+    // Emitted when Alt+wheel scrubs in Standard 1x1 mode (delegated to Screen
+    // RAM).
     void standardScreenScrubStepped(int deltaSteps);
 
-    /** @brief Emitted when Tile/Char Color RAM checkbox or address changes. */
+    // Emitted when the Tile/Char Color RAM checkbox or address changes.
     void tileColorRamChanged(bool enabled, int address);
-    /** @brief Emitted when Character Materials checkbox, address, or high-nibble flag changes. */
+    // Emitted when the Character Materials checkbox, address, or high-nibble
+    // flag changes.
     void materialsRamChanged(bool enabled, int address, bool highNibble);
 
 private slots:
@@ -166,3 +164,5 @@ private:
     QLabel* _tab2HoverLabel = nullptr;
     ViceViewportCanvas* _tab2Preview = nullptr;
 };
+
+#endif // VCHAR64_VICE_UI_VICETILESTAB_H_

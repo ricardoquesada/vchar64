@@ -53,29 +53,33 @@ limitations under the License.
 #include <QTimer>
 #include <QtEndian>
 
+#include "preview/c64previewlayout.h"
+#include "serverprotocol.h"
+#include "state.h"
+
 namespace {
 
-constexpr quint16 kVicBorderColorReg = 0xD020U;
-constexpr quint16 kVicBackgroundColorReg = 0xD021U;
-constexpr quint16 kVicMulticolor1Reg = 0xD022U;
-constexpr quint16 kVicMulticolor2Reg = 0xD023U;
-constexpr quint16 kVicBackgroundColor3Reg = 0xD024U;
-constexpr quint16 kVicControlReg1 = 0xD011U;
-constexpr quint16 kVicControlReg2 = 0xD016U;
+constexpr quint16 kVicBorderColorRegister = 0xD020U;
+constexpr quint16 kVicBackgroundColorRegister = 0xD021U;
+constexpr quint16 kVicMulticolor1Register = 0xD022U;
+constexpr quint16 kVicMulticolor2Register = 0xD023U;
+constexpr quint16 kVicBackgroundColor3Register = 0xD024U;
+constexpr quint16 kVicControlRegister1 = 0xD011U;
+constexpr quint16 kVicControlRegister2 = 0xD016U;
 
 constexpr uint8_t kVicControl1Standard = 0x1BU;
 constexpr uint8_t kVicControl1Extended = 0x5BU;
-constexpr uint8_t kVicControlHiRes40Col = 0x08U;
-constexpr uint8_t kVicControlMulticolor40Col = 0x18U;
+constexpr uint8_t kVicControlHiRes40Column = 0x08U;
+constexpr uint8_t kVicControlMulticolor40Column = 0x18U;
 
 // `server/vchar64d.c` places VIC-II Screen RAM at $A400 (Bank 2, +$2400) and
 // Color RAM at $D800.
 constexpr quint16 kC64RemappedScreenBase = 0xA400U;
 constexpr quint16 kC64ColorRamBase = 0xD800U;
 
-constexpr quint16 kC64TileScreenSliceAddr = static_cast<quint16>(
+constexpr quint16 kC64TileScreenSliceAddress = static_cast<quint16>(
     kC64RemappedScreenBase + vchar64::kC64TileRegionOffset);
-constexpr quint16 kC64TileColorSliceAddr = static_cast<quint16>(
+constexpr quint16 kC64TileColorSliceAddress = static_cast<quint16>(
     kC64ColorRamBase + vchar64::kC64TileRegionOffset);
 
 // Appends a 16-bit integer to `packet` in 6510 little-endian byte order.
@@ -296,7 +300,7 @@ void ServerPreview::charsetUpdated()
     enqueueCharsetPackets();
 }
 
-void ServerPreview::bytesUpdated(int pos, int count)
+void ServerPreview::bytesUpdated(int byte_offset, int byte_count)
 {
     if (!isConnected() || _activeState == nullptr || _activeState->isBitmapMode()) {
         return;
@@ -305,12 +309,12 @@ void ServerPreview::bytesUpdated(int pos, int count)
     const int max_bytes = _activeState->isExtendedColorMode()
         ? State::ECM_CHAR_BUFFER_SIZE
         : State::CHAR_BUFFER_SIZE;
-    if (pos < 0 || count <= 0 || pos >= max_bytes) {
+    if (byte_offset < 0 || byte_count <= 0 || byte_offset >= max_bytes) {
         return;
     }
 
-    const int clamped_end = std::min(pos + count, max_bytes);
-    const int first_char = pos / 8;
+    const int clamped_end = std::min(byte_offset + byte_count, max_bytes);
+    const int first_char = byte_offset / 8;
     const int end_char_exclusive = (clamped_end + 7) / 8;
     const int char_count = end_char_exclusive - first_char;
     if (char_count <= 0) {
@@ -329,9 +333,9 @@ void ServerPreview::tileUpdated(int tile_index)
         return;
     }
 
-    const State::TileProperties props = _activeState->getTileProperties();
-    const int tile_width = props.size.width();
-    const int tile_height = props.size.height();
+    const State::TileProperties tile_properties = _activeState->getTileProperties();
+    const int tile_width = tile_properties.size.width();
+    const int tile_height = tile_properties.size.height();
     // Deduplicate physical glyph slots so self-aliased ECM or Arbitrary tiles emit each modified char once.
     std::bitset<256> sent_chars;
 
@@ -689,45 +693,45 @@ void ServerPreview::writeRawToSocket(const QByteArray& bytes)
     _inFlightBytes += static_cast<int>(bytes.size());
 }
 
-QByteArray ServerPreview::makePokePacket(quint16 addr, uint8_t value)
+QByteArray ServerPreview::makePokePacket(quint16 address, uint8_t value)
 {
     QByteArray packet;
     packet.reserve(4);
     packet.append(static_cast<char>(static_cast<uint8_t>(TYPE_POKE)));
-    AppendUint16LE(packet, addr);
+    AppendUint16LE(packet, address);
     packet.append(static_cast<char>(value));
     return packet;
 }
 
-QByteArray ServerPreview::makeFillPacket(quint16 addr, uint8_t value, quint16 count)
+QByteArray ServerPreview::makeFillPacket(quint16 address, uint8_t value, quint16 count)
 {
     QByteArray packet;
     packet.reserve(6);
     packet.append(static_cast<char>(static_cast<uint8_t>(TYPE_FILL)));
-    AppendUint16LE(packet, addr);
+    AppendUint16LE(packet, address);
     packet.append(static_cast<char>(value));
     AppendUint16LE(packet, count);
     return packet;
 }
 
-QByteArray ServerPreview::makeSetMemPacket(quint16 addr, const uint8_t* data, quint16 count)
+QByteArray ServerPreview::makeSetMemPacket(quint16 address, const uint8_t* memory_bytes, quint16 count)
 {
     QByteArray packet;
     packet.reserve(5 + static_cast<qsizetype>(count));
     packet.append(static_cast<char>(static_cast<uint8_t>(TYPE_SET_MEM)));
-    AppendUint16LE(packet, addr);
+    AppendUint16LE(packet, address);
     AppendUint16LE(packet, count);
-    packet.append(reinterpret_cast<const char*>(data), static_cast<qsizetype>(count));
+    packet.append(reinterpret_cast<const char*>(memory_bytes), static_cast<qsizetype>(count));
     return packet;
 }
 
-QByteArray ServerPreview::makeSetCharPacket(uint8_t char_index, const uint8_t* char_data)
+QByteArray ServerPreview::makeSetCharPacket(uint8_t char_index, const uint8_t* char_bytes)
 {
     QByteArray packet;
     packet.reserve(10);
     packet.append(static_cast<char>(static_cast<uint8_t>(TYPE_SET_CHAR)));
     packet.append(static_cast<char>(char_index));
-    packet.append(reinterpret_cast<const char*>(char_data), 8);
+    packet.append(reinterpret_cast<const char*>(char_bytes), 8);
     return packet;
 }
 
@@ -746,22 +750,22 @@ QByteArray ServerPreview::makeSetCharsChunkPacket(
     return packet;
 }
 
-void ServerPreview::protoPoke(quint16 addr, uint8_t value)
+void ServerPreview::protoPoke(quint16 address, uint8_t value)
 {
-    enqueuePacket(makePokePacket(addr, value));
+    enqueuePacket(makePokePacket(address, value));
 }
 
-void ServerPreview::protoFill(quint16 addr, uint8_t value, quint16 count)
+void ServerPreview::protoFill(quint16 address, uint8_t value, quint16 count)
 {
-    enqueuePacket(makeFillPacket(addr, value, count));
+    enqueuePacket(makeFillPacket(address, value, count));
 }
 
-void ServerPreview::protoSetMem(quint16 addr, const uint8_t* data, quint16 count)
+void ServerPreview::protoSetMem(quint16 address, const uint8_t* memory_bytes, quint16 count)
 {
-    if (data == nullptr || count == 0U) {
+    if (memory_bytes == nullptr || count == 0U) {
         return;
     }
-    enqueuePacket(makeSetMemPacket(addr, data, count));
+    enqueuePacket(makeSetMemPacket(address, memory_bytes, count));
 }
 
 void ServerPreview::protoSetChar(int char_index, const uint8_t* char_buffer)
@@ -780,16 +784,16 @@ void ServerPreview::protoSetChars(int char_index, const uint8_t* char_buffer, in
 
     int remaining = std::min(total_chars, 256 - char_index);
     int current_index = char_index;
-    const uint8_t* current_ptr = char_buffer;
+    const uint8_t* current_char_bytes = char_buffer;
 
     while (remaining > 0) {
         const int chunk_chars = std::min(remaining, kMaxCharsPerPacket);
         enqueuePacket(makeSetCharsChunkPacket(
             static_cast<uint8_t>(current_index),
-            current_ptr,
+            current_char_bytes,
             static_cast<uint8_t>(chunk_chars)));
         current_index += chunk_chars;
-        current_ptr += static_cast<ptrdiff_t>(chunk_chars) * 8;
+        current_char_bytes += static_cast<ptrdiff_t>(chunk_chars) * 8;
         remaining -= chunk_chars;
     }
 }
@@ -799,9 +803,9 @@ void ServerPreview::enqueueBackgroundColorPackets()
     if (_activeState == nullptr) {
         return;
     }
-    const uint8_t bg_color = MaskedGlobalPenColor(*_activeState, State::PEN_BACKGROUND);
-    protoPoke(kVicBorderColorReg, bg_color);
-    protoPoke(kVicBackgroundColorReg, bg_color);
+    const uint8_t background_color = MaskedGlobalPenColor(*_activeState, State::PEN_BACKGROUND);
+    protoPoke(kVicBorderColorRegister, background_color);
+    protoPoke(kVicBackgroundColorRegister, background_color);
 }
 
 void ServerPreview::enqueueMulticolor1Packet()
@@ -809,7 +813,7 @@ void ServerPreview::enqueueMulticolor1Packet()
     if (_activeState == nullptr) {
         return;
     }
-    protoPoke(kVicMulticolor1Reg, MaskedGlobalPenColor(*_activeState, State::PEN_MULTICOLOR1));
+    protoPoke(kVicMulticolor1Register, MaskedGlobalPenColor(*_activeState, State::PEN_MULTICOLOR1));
 }
 
 void ServerPreview::enqueueMulticolor2Packet()
@@ -817,7 +821,7 @@ void ServerPreview::enqueueMulticolor2Packet()
     if (_activeState == nullptr) {
         return;
     }
-    protoPoke(kVicMulticolor2Reg, MaskedGlobalPenColor(*_activeState, State::PEN_MULTICOLOR2));
+    protoPoke(kVicMulticolor2Register, MaskedGlobalPenColor(*_activeState, State::PEN_MULTICOLOR2));
 }
 
 void ServerPreview::enqueueBackgroundColor3Packet()
@@ -825,7 +829,7 @@ void ServerPreview::enqueueBackgroundColor3Packet()
     if (_activeState == nullptr) {
         return;
     }
-    protoPoke(kVicBackgroundColor3Reg, MaskedGlobalPenColor(*_activeState, State::PEN_BACKGROUND3));
+    protoPoke(kVicBackgroundColor3Register, MaskedGlobalPenColor(*_activeState, State::PEN_BACKGROUND3));
 }
 
 void ServerPreview::enqueueForegroundColorPackets()
@@ -834,12 +838,12 @@ void ServerPreview::enqueueForegroundColorPackets()
         return;
     }
 
-    const State::ForegroundColorMode fg_mode = _activeState->getForegroundColorMode();
-    if (fg_mode != State::FOREGROUND_COLOR_PER_TILE
-        && fg_mode != State::FOREGROUND_COLOR_PER_CHAR_DEF) {
+    const State::ForegroundColorMode foreground_mode = _activeState->getForegroundColorMode();
+    if (foreground_mode != State::FOREGROUND_COLOR_PER_TILE
+        && foreground_mode != State::FOREGROUND_COLOR_PER_CHAR_DEF) {
         _lastSentColorRam.reset();
-        const uint8_t fg_color = MaskedGlobalPenColor(*_activeState, State::PEN_FOREGROUND);
-        protoFill(kC64ColorRamBase, fg_color, static_cast<quint16>(vchar64::kC64ScreenBytes));
+        const uint8_t foreground_color = MaskedGlobalPenColor(*_activeState, State::PEN_FOREGROUND);
+        protoFill(kC64ColorRamBase, foreground_color, static_cast<quint16>(vchar64::kC64ScreenBytes));
         return;
     }
 
@@ -853,7 +857,7 @@ void ServerPreview::enqueueForegroundColorPackets()
         color_ram.data(),
         static_cast<quint16>(vchar64::kC64CharsetRegionBytes));
     protoSetMem(
-        kC64TileColorSliceAddr,
+        kC64TileColorSliceAddress,
         color_ram.data() + vchar64::kC64TileRegionOffset,
         static_cast<quint16>(vchar64::kC64TileRegionBytes));
 }
@@ -868,22 +872,22 @@ void ServerPreview::enqueueColorModePacket()
     case State::CHARACTER_MODE_EXTENDED_COLOR:
         // Clear MCM ($D016 bit 4) before setting ECM ($D011 bit 6) so the
         // VIC-II never momentarily enters Invalid Display Mode #5 (ECM=1 && MCM=1).
-        protoPoke(kVicControlReg2, kVicControlHiRes40Col);
-        protoPoke(kVicControlReg1, kVicControl1Extended);
+        protoPoke(kVicControlRegister2, kVicControlHiRes40Column);
+        protoPoke(kVicControlRegister1, kVicControl1Extended);
         break;
     case State::CHARACTER_MODE_MULTICOLOR:
         // Clear ECM ($D011 bit 6) before setting MCM ($D016 bit 4) so the
         // VIC-II never momentarily enters Invalid Display Mode #5 (ECM=1 && MCM=1).
-        protoPoke(kVicControlReg1, kVicControl1Standard);
-        protoPoke(kVicControlReg2, kVicControlMulticolor40Col);
+        protoPoke(kVicControlRegister1, kVicControl1Standard);
+        protoPoke(kVicControlRegister2, kVicControlMulticolor40Column);
         break;
     case State::CHARACTER_MODE_BITMAP_HIRES:
     case State::CHARACTER_MODE_BITMAP_MULTICOLOR:
         return;
     case State::CHARACTER_MODE_HIRES:
     default:
-        protoPoke(kVicControlReg2, kVicControlHiRes40Col);
-        protoPoke(kVicControlReg1, kVicControl1Standard);
+        protoPoke(kVicControlRegister2, kVicControlHiRes40Column);
+        protoPoke(kVicControlRegister1, kVicControl1Standard);
         break;
     }
 }
@@ -917,7 +921,7 @@ void ServerPreview::enqueueTilesScreenPacket()
     }
     const vchar64::C64ScreenBuffer screen = vchar64::buildC64PreviewScreen(*_activeState);
     protoSetMem(
-        kC64TileScreenSliceAddr,
+        kC64TileScreenSliceAddress,
         screen.data() + vchar64::kC64TileRegionOffset,
         static_cast<quint16>(vchar64::kC64TileRegionBytes));
 }

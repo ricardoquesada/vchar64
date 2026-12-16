@@ -14,17 +14,10 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file autoupdater.h
- * @brief Headless HTTPS release-update checker and manifest sanitizer (`vchar64_net`).
- *
- * Implements defense-in-depth update verification without `Qt6::Widgets` or `QSettings`
- * coupling: rejects non-HTTPS schemes and HTTP downgrade redirects, caps response memory
- * at `64 KiB` during streaming, enforces a `10`-second transfer watchdog, and strips
- * remote HTML changelog markup into safe plaintext before UI presentation.
- */
+#ifndef VCHAR64_AUTOUPDATER_H_
+#define VCHAR64_AUTOUPDATER_H_
 
-#pragma once
+// Headless HTTPS release-update checker and manifest sanitizer (`vchar64_net`).
 
 #include <QByteArray>
 #include <QByteArrayView>
@@ -37,9 +30,7 @@ limitations under the License.
 
 class QNetworkReply;
 
-/**
- * @brief Sanitized, HTTPS-validated release update metadata emitted by `AutoUpdater`.
- */
+// Sanitized, HTTPS-validated release update metadata emitted by `AutoUpdater`.
 struct UpdateInfo {
     QString version;
     QString plainTextChanges;
@@ -50,24 +41,26 @@ struct UpdateInfo {
 
 Q_DECLARE_METATYPE(UpdateInfo)
 
-/**
- * @brief Headless HTTPS release-manifest checker (`vchar64_net`).
- *
- * Enforces HTTPS-only request and download URLs (`QNetworkRequest::NoLessSafeRedirectPolicy`),
- * a 10-second transfer timeout, a 64 KiB streaming response cap, and HTML-to-plaintext
- * changelog sanitization with zero `Qt6::Widgets` or `QSettings` dependencies.
- */
+// Headless HTTPS release-manifest checker (`vchar64_net`).
+//
+// Enforces HTTPS-only request and download URLs
+// (`QNetworkRequest::NoLessSafeRedirectPolicy`), a 10-second transfer timeout,
+// a 64 KiB streaming response cap, and HTML-to-plaintext changelog
+// sanitization with zero `Qt6::Widgets` or `QSettings` dependencies.
 class AutoUpdater : public QObject {
     Q_OBJECT
 
 public:
-    /** @brief Canonical HTTPS endpoint hosting the `stable_version:` / `stable_url:` / `changes:` manifest. */
+    // Canonical HTTPS endpoint hosting the `stable_version:` / `stable_url:` /
+    // `changes:` manifest.
     static constexpr const char* kDefaultManifestUrl = "https://ricardoquesada.github.io/vchar64/LATEST_VERSION.txt";
-    /** @brief Hard streaming response cap (`64 KiB`) preventing memory exhaustion from rogue servers. */
+    // Hard streaming response cap (64 KiB) preventing memory exhaustion from
+    // rogue servers.
     static constexpr qsizetype kMaxResponseBytes = 64 * 1024;
-    /** @brief Default transfer timeout (`10,000` ms) applied to both `QNetworkRequest` and `_timeoutTimer`. */
+    // Default transfer timeout (10,000 ms) applied to both `QNetworkRequest`
+    // and `_timeoutTimer`.
     static constexpr int kDefaultTransferTimeoutMs = 10000;
-    /** @brief Maximum HTTPS-to-HTTPS redirect hops (`3`) permitted per check. */
+    // Maximum HTTPS-to-HTTPS redirect hops (3) permitted per check.
     static constexpr int kMaxRedirects = 3;
 
     static AutoUpdater& getInstance();
@@ -90,23 +83,30 @@ public:
     [[nodiscard]] bool isInProgress() const noexcept { return _inProgress; }
     [[nodiscard]] qsizetype bufferedResponseBytes() const noexcept { return _rawResponse.size(); }
 
-    /** @brief Starts an asynchronous HTTPS update check against `manifestUrl()`. */
+    // Starts an asynchronous HTTPS update check against `manifestUrl()`.
     void checkUpdate();
-    /** @brief Starts an asynchronous HTTPS update check against `requestedUrl` (rejects non-HTTPS immediately). */
+    // Starts an asynchronous HTTPS update check against `requestedUrl` (rejects
+    // non-HTTPS immediately).
     void checkUpdate(const QUrl& requestedUrl);
-    /** @brief Aborts any in-flight `QNetworkReply` safely without triggering false error signals. */
+    // Aborts any in-flight `QNetworkReply` safely without triggering false
+    // error signals.
     void cancelDownload();
 
-    /** @brief Resets streaming accumulators for deterministic offline chunk-ingestion tests. */
+    // Resets streaming accumulators for deterministic offline chunk-ingestion
+    // tests.
     void beginStreamingCheck() noexcept;
-    /** @brief Appends `chunk` while enforcing `kMaxResponseBytes`; aborts and returns `false` on overflow. */
+    // Appends `chunk` while enforcing `kMaxResponseBytes`; aborts and returns
+    // `false` on overflow.
     bool ingestResponseChunk(QByteArrayView chunk);
-    /** @brief Parses a complete UTF-8 manifest, validates semantic version & HTTPS download URL, and emits results. */
+    // Parses a complete UTF-8 manifest, validates semantic version and HTTPS
+    // download URL, and emits results.
     void processManifestPayload(const QByteArray& utf8Manifest);
 
-    /** @brief Verifies `url.isValid()`, non-relative URI, `"https"` scheme, and non-empty host. */
+    // Verifies `url.isValid()`, non-relative URI, `"https"` scheme, and
+    // non-empty host.
     [[nodiscard]] static bool isStrictHttpsUrl(const QUrl& url) noexcept;
-    /** @brief Converts untrusted HTML changelog markup into plain text so UI views never execute rich-text tags. */
+    // Converts untrusted HTML changelog markup into plain text so UI views
+    // never execute rich-text tags.
     [[nodiscard]] static QString sanitizeChangelogHtmlToPlainText(const QString& rawChanges);
 
 signals:
@@ -138,3 +138,5 @@ private:
     bool _timedOut = false;
     bool _inProgress = false;
 };
+
+#endif // VCHAR64_AUTOUPDATER_H_

@@ -14,12 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file shortcutsdialog.h
- * @brief Filterable keyboard shortcut and trackpad gesture cheat-sheet dialog.
- */
-
-#pragma once
+#ifndef VCHAR64_SHORTCUTSDIALOG_H_
+#define VCHAR64_SHORTCUTSDIALOG_H_
 
 #include <QDialog>
 
@@ -29,12 +25,12 @@ class QString;
 class QTreeWidget;
 QT_END_NAMESPACE
 
-/**
- * @brief Modal reference dialog listing VChar64 keyboard shortcuts and trackpad/mouse gestures.
- *
- * Groups entries by workflow (Navigation, Map Editing, Tile Inspector, Colors, Project)
- * and renders keyboard shortcuts in the platform's native notation (`QKeySequence::NativeText`).
- */
+// Filterable modal reference dialog listing VChar64 keyboard shortcuts and
+// trackpad/mouse gestures.
+//
+// Groups entries by workflow (Navigation, Map Editing, Tile Inspector, Colors,
+// Project) and renders keyboard shortcuts in the platform's native notation
+// (QKeySequence::NativeText).
 class ShortcutsDialog : public QDialog {
     Q_OBJECT
 
@@ -50,3 +46,5 @@ private:
     QLineEdit* _filterEdit = nullptr;
     QTreeWidget* _treeWidget = nullptr;
 };
+
+#endif // VCHAR64_SHORTCUTSDIALOG_H_

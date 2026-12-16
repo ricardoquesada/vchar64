@@ -18,11 +18,21 @@ limitations under the License.
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+#include <vector>
+
+#include <QLatin1Char>
+#include <QLatin1StringView>
+#include <QString>
+#include <QtGlobal>
 
 namespace vchar64 {
 
 namespace {
 
+    // Formatting rules indexed by AsmDialect enum value.
     constexpr std::array<AsmDialectSpec, 5> kDialectSpecs { {
         { "64tass", "64tass", "; ", ".byte ", ".word ", "", false },
         { "kickasm", "KickAssembler", "// ", ".byte ", ".word ", ".const ", true },
@@ -31,15 +41,16 @@ namespace {
         { "dasm", "DASM", "; ", "    dc.b ", "    dc.w ", "", true },
     } };
 
+    // Maximum literal or repeat run length encodable in a signed 8-bit RLE header.
     constexpr size_t kMaxRunLength = 127U;
 
 } // namespace
 
 const AsmDialectSpec& GetAsmDialectSpec(AsmDialect dialect) noexcept
 {
-    const size_t idx = static_cast<size_t>(dialect);
-    if (idx < kDialectSpecs.size()) {
-        return kDialectSpecs[idx];
+    const size_t dialect_index = static_cast<size_t>(dialect);
+    if (dialect_index < kDialectSpecs.size()) {
+        return kDialectSpecs[dialect_index];
     }
     return kDialectSpecs[0];
 }
@@ -118,48 +129,50 @@ QString FormatAsmLabel(AsmDialect dialect, const QString& label)
 
 std::vector<uint8_t> EncodeRle(const uint8_t* input, size_t size)
 {
-    std::vector<uint8_t> out;
+    std::vector<uint8_t> encoded;
     if (input == nullptr || size == 0U) {
-        out.push_back(0x00U);
-        return out;
+        encoded.push_back(0x00U);
+        return encoded;
     }
 
-    out.reserve(size + (size / kMaxRunLength) + 2U);
-    size_t pos = 0U;
-    while (pos < size) {
-        // Measure identical-byte run starting at `pos`.
-        size_t run_len = 1U;
-        while (pos + run_len < size && run_len < kMaxRunLength && input[pos + run_len] == input[pos]) {
-            ++run_len;
+    encoded.reserve(size + (size / kMaxRunLength) + 2U);
+    size_t offset = 0U;
+    while (offset < size) {
+        // Measure identical-byte run starting at `offset`.
+        size_t run_length = 1U;
+        while (offset + run_length < size && run_length < kMaxRunLength
+            && input[offset + run_length] == input[offset]) {
+            ++run_length;
         }
 
         // Encode runs of >= 3 identical bytes as a repeat packet (2 bytes vs >= 3 literal bytes).
-        if (run_len >= 3U) {
-            const uint8_t header = static_cast<uint8_t>(256U - run_len);
-            out.push_back(header);
-            out.push_back(input[pos]);
-            pos += run_len;
+        if (run_length >= 3U) {
+            const uint8_t header = static_cast<uint8_t>(256U - run_length);
+            encoded.push_back(header);
+            encoded.push_back(input[offset]);
+            offset += run_length;
             continue;
         }
 
         // Accumulate non-repeating bytes into a literal packet up to 127 bytes.
-        const size_t lit_start = pos;
-        size_t lit_len = 0U;
-        while (pos < size && lit_len < kMaxRunLength) {
-            if (pos + 2U < size && input[pos] == input[pos + 1U] && input[pos] == input[pos + 2U]) {
+        const size_t literal_start = offset;
+        size_t literal_length = 0U;
+        while (offset < size && literal_length < kMaxRunLength) {
+            if (offset + 2U < size && input[offset] == input[offset + 1U]
+                && input[offset] == input[offset + 2U]) {
                 break;
             }
-            ++pos;
-            ++lit_len;
+            ++offset;
+            ++literal_length;
         }
-        out.push_back(static_cast<uint8_t>(lit_len));
-        for (size_t i = 0U; i < lit_len; ++i) {
-            out.push_back(input[lit_start + i]);
+        encoded.push_back(static_cast<uint8_t>(literal_length));
+        for (size_t i = 0U; i < literal_length; ++i) {
+            encoded.push_back(input[literal_start + i]);
         }
     }
 
-    out.push_back(0x00U);
-    return out;
+    encoded.push_back(0x00U);
+    return encoded;
 }
 
 std::vector<uint8_t> EncodeRle(const std::vector<uint8_t>& input)
@@ -178,11 +191,11 @@ bool DecodeRle(
     }
 
     std::vector<uint8_t> decoded;
-    size_t pos = 0U;
+    size_t offset = 0U;
     bool saw_sentinel = false;
 
-    while (pos < size) {
-        const uint8_t header = input[pos++];
+    while (offset < size) {
+        const uint8_t header = input[offset++];
         if (header == 0x00U) {
             saw_sentinel = true;
             break;
@@ -192,23 +205,23 @@ bool DecodeRle(
             return false;
         }
         if ((header & 0x80U) == 0U) {
-            const size_t lit_count = static_cast<size_t>(header);
-            if (pos + lit_count > size || decoded.size() + lit_count > max_output_bytes) {
+            const size_t literal_count = static_cast<size_t>(header);
+            if (offset + literal_count > size || decoded.size() + literal_count > max_output_bytes) {
                 return false;
             }
-            decoded.insert(decoded.end(), input + pos, input + pos + lit_count);
-            pos += lit_count;
+            decoded.insert(decoded.end(), input + offset, input + offset + literal_count);
+            offset += literal_count;
         } else {
-            const size_t rep_count = 256U - static_cast<size_t>(header);
-            if (pos >= size || decoded.size() + rep_count > max_output_bytes) {
+            const size_t repeat_count = 256U - static_cast<size_t>(header);
+            if (offset >= size || decoded.size() + repeat_count > max_output_bytes) {
                 return false;
             }
-            const uint8_t value = input[pos++];
-            decoded.insert(decoded.end(), rep_count, value);
+            const uint8_t value = input[offset++];
+            decoded.insert(decoded.end(), repeat_count, value);
         }
     }
 
-    if (!saw_sentinel || pos != size) {
+    if (!saw_sentinel || offset != size) {
         return false;
     }
 

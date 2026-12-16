@@ -20,8 +20,10 @@ limitations under the License.
 #include "ui_serverconnectdialog.h"
 
 #include <QAbstractSocket>
+#include <QDialog>
 #include <QDialogButtonBox>
 #include <QHostAddress>
+#include <QLineEdit>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QRegularExpressionValidator>
@@ -52,7 +54,7 @@ ServerConnectDialog::ServerConnectDialog(QWidget* parent)
                        "(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\."
                        "(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\."
                        "(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$"));
-    auto* validator = new QRegularExpressionValidator(ip_regex, this);
+    auto* const validator = new QRegularExpressionValidator(ip_regex, this);
     ui->lineEdit->setValidator(validator);
 
     connect(ui->lineEdit, &QLineEdit::textChanged, this, [this](const QString&) {

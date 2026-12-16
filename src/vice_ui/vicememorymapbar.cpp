@@ -16,8 +16,8 @@ limitations under the License.
 
 // ViceMemoryMapBar implementation: 36 px interactive 64 KiB visual memory map
 // bar painting all 256 pages color-coded by MemoryRegionKind, stacked active
-// asset pins (CS/SR/TL/MP/SP), hover tooltips, deterministic click routing,
-// smooth pin dragging, and kSpritesOnly filtering.
+// asset pins (CS/SR/TL/MP), hover tooltips, deterministic click routing, and
+// smooth pin dragging.
 
 #include "vice_ui/vicememorymapbar.h"
 
@@ -25,7 +25,10 @@ limitations under the License.
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <utility>
+#include <vector>
 
 #include <QColor>
 #include <QEvent>
@@ -35,14 +38,21 @@ limitations under the License.
 #include <QPainter>
 #include <QPalette>
 #include <QPen>
+#include <QPoint>
+#include <QPointF>
+#include <QRect>
 #include <QRgb>
+#include <QSize>
 #include <QSizePolicy>
+#include <QString>
+#include <QtGlobal>
 
+#include "vice/vicememoryanalyzer.h"
 #include "vice_ui/viceuicommon.h"
 
 namespace {
 
-using vchar64::vice::ui::FormatHex4;
+using ::vchar64::vice::ui::FormatHex4;
 
 constexpr int kBarHeightPx = 36;
 constexpr int kMinBarWidthPx = 220;
@@ -228,8 +238,8 @@ bool ViceMemoryMapBar::allowUnaligned() const noexcept
 
 QRect ViceMemoryMapBar::stripRect() const noexcept
 {
-    const int available_w = std::max(1, width() - (2 * kHorizontalMarginPx));
-    return QRect(kHorizontalMarginPx, kStripTopPx, available_w, kStripHeightPx);
+    const int available_width = std::max(1, width() - (2 * kHorizontalMarginPx));
+    return QRect(kHorizontalMarginPx, kStripTopPx, available_width, kStripHeightPx);
 }
 
 QRect ViceMemoryMapBar::pinBadgeRect(PinKind kind) const
@@ -325,9 +335,9 @@ void ViceMemoryMapBar::paintEvent(QPaintEvent* event)
     for (int page = 0; page < kPageCount; ++page) {
         const int x0 = strip.left() + (page * strip.width()) / kPageCount;
         const int x1 = strip.left() + ((page + 1) * strip.width()) / kPageCount;
-        const int span_w = std::max(1, x1 - x0);
+        const int span_width = std::max(1, x1 - x0);
         painter.fillRect(
-            QRect(x0, strip.top(), span_w, strip.height()),
+            QRect(x0, strip.top(), span_width, strip.height()),
             regionKindColor(_pageMap[static_cast<size_t>(page)]));
     }
 
@@ -345,12 +355,12 @@ void ViceMemoryMapBar::paintEvent(QPaintEvent* event)
         const int x1 = strip.left()
             + static_cast<int>(std::ceil((static_cast<qreal>(end_byte) / static_cast<qreal>(kTotalRamBytes))
                 * static_cast<qreal>(strip.width())));
-        const int span_w = std::max(2, x1 - x0);
+        const int span_width = std::max(2, x1 - x0);
         QColor span_fill = PinColor(item.kind);
         span_fill.setAlpha(72);
-        painter.fillRect(QRect(x0, strip.top(), span_w, strip.height()), span_fill);
+        painter.fillRect(QRect(x0, strip.top(), span_width, strip.height()), span_fill);
         QColor top_bar = PinColor(item.kind).lighter(135);
-        painter.fillRect(QRect(x0, strip.top(), span_w, 2), top_bar);
+        painter.fillRect(QRect(x0, strip.top(), span_width, 2), top_bar);
     }
 
     // 3. Draw 16 KiB VIC-II bank dividers at $4000, $8000, and $C000.
@@ -429,9 +439,9 @@ void ViceMemoryMapBar::mousePressEvent(QMouseEvent* event)
         return;
     }
 
-    const QPoint click_pt = event->position().toPoint();
+    const QPoint click_point = event->position().toPoint();
     const std::vector<PinLayoutItem> layouts = computePinLayouts();
-    const PinLayoutItem* const hit_item = findPinAtPoint(layouts, click_pt);
+    const PinLayoutItem* const hit_item = findPinAtPoint(layouts, click_point);
     if (hit_item != nullptr) {
         _draggingPin = hit_item->kind;
         _draggingPinIndex = hit_item->pinIndex;
@@ -449,13 +459,13 @@ void ViceMemoryMapBar::mousePressEvent(QMouseEvent* event)
     }
 
     const QRect strip = stripRect();
-    if (strip.adjusted(-2, -2, 2, 2).contains(click_pt)) {
+    if (strip.adjusted(-2, -2, 2, 2).contains(click_point)) {
         const int clicked_page = pageForWidgetX(event->position().x());
         vchar64::vice::MemoryRegionKind resolved_kind = vchar64::vice::MemoryRegionKind::kEmpty;
-        const uint16_t resolved_addr = resolveClickedRegionAddress(
+        const uint16_t resolved_address = resolveClickedRegionAddress(
             clicked_page,
             resolved_kind);
-        emit regionActivated(resolved_kind, resolved_addr);
+        emit regionActivated(resolved_kind, resolved_address);
         event->accept();
         return;
     }
@@ -468,14 +478,14 @@ void ViceMemoryMapBar::mouseMoveEvent(QMouseEvent* event)
     if (_draggingPin.has_value()) {
         if ((event->buttons() & Qt::LeftButton) == 0) {
             const PinKind released_kind = *_draggingPin;
-            const uint16_t released_addr = _dragCurrentAddress;
+            const uint16_t released_address = _dragCurrentAddress;
             const bool had_drag = _dragMoved;
             _draggingPin.reset();
             _dragMoved = false;
             setCursor(Qt::ArrowCursor);
             update();
             if (had_drag) {
-                emit pinDragFinished(released_kind, released_addr);
+                emit pinDragFinished(released_kind, released_address);
             }
             QWidget::mouseMoveEvent(event);
             return;
@@ -486,15 +496,15 @@ void ViceMemoryMapBar::mouseMoveEvent(QMouseEvent* event)
         }
 
         if (_dragMoved) {
-            const uint16_t next_addr = snappedDragAddressForX(*_draggingPin, event->position().x());
-            if (next_addr != _dragCurrentAddress) {
-                _dragCurrentAddress = next_addr;
+            const uint16_t next_address = snappedDragAddressForX(*_draggingPin, event->position().x());
+            if (next_address != _dragCurrentAddress) {
+                _dragCurrentAddress = next_address;
                 if (_draggingPinIndex < _pins.size() && _pins[_draggingPinIndex].kind == *_draggingPin) {
-                    _pins[_draggingPinIndex].startAddress = next_addr;
+                    _pins[_draggingPinIndex].startAddress = next_address;
                 }
-                setToolTip(tr("%1 @ %2").arg(PinDisplayName(*_draggingPin), FormatHex4(next_addr)));
+                setToolTip(tr("%1 @ %2").arg(PinDisplayName(*_draggingPin), FormatHex4(next_address)));
                 update();
-                emit pinDragged(*_draggingPin, next_addr);
+                emit pinDragged(*_draggingPin, next_address);
             }
         }
         event->accept();
@@ -509,7 +519,7 @@ void ViceMemoryMapBar::mouseReleaseEvent(QMouseEvent* event)
 {
     if (event->button() == Qt::LeftButton && _draggingPin.has_value()) {
         const PinKind released_kind = *_draggingPin;
-        const uint16_t released_addr = _dragCurrentAddress;
+        const uint16_t released_address = _dragCurrentAddress;
         const bool had_drag = _dragMoved;
         _draggingPin.reset();
         _dragMoved = false;
@@ -517,9 +527,9 @@ void ViceMemoryMapBar::mouseReleaseEvent(QMouseEvent* event)
         update();
 
         if (had_drag) {
-            emit pinDragFinished(released_kind, released_addr);
+            emit pinDragFinished(released_kind, released_address);
         } else {
-            emit pinClicked(released_kind, released_addr);
+            emit pinClicked(released_kind, released_address);
         }
         event->accept();
         return;
@@ -566,7 +576,7 @@ std::vector<ViceMemoryMapBar::PinLayoutItem> ViceMemoryMapBar::computePinLayouts
     });
 
     std::array<std::vector<std::pair<int, int>>, 2> occupied_rows;
-    const std::array<int, 2> row_y_positions { 1, 11 };
+    static constexpr std::array<int, 2> kRowYPositions { 1, 11 };
 
     std::vector<PinLayoutItem> layouts;
     layouts.reserve(visible_indices.size());
@@ -597,19 +607,19 @@ std::vector<ViceMemoryMapBar::PinLayoutItem> ViceMemoryMapBar::computePinLayouts
         // When 3+ pins share one address, nudge horizontally so zero badges overwrite each other.
         if (!placed) {
             const int step = kBadgeWidthPx + kBadgeGapPx;
-            for (int offset_mult = 1; offset_mult <= 8 && !placed; ++offset_mult) {
+            for (int offset_step = 1; offset_step <= 8 && !placed; ++offset_step) {
                 const std::array<int, 2> candidate_lefts {
-                    std::clamp(ideal_left + (offset_mult * step), strip.left(), max_badge_left),
-                    std::clamp(ideal_left - (offset_mult * step), strip.left(), max_badge_left),
+                    std::clamp(ideal_left + (offset_step * step), strip.left(), max_badge_left),
+                    std::clamp(ideal_left - (offset_step * step), strip.left(), max_badge_left),
                 };
                 for (int row_index = 0; row_index < 2 && !placed; ++row_index) {
-                    for (const int cand_left : candidate_lefts) {
+                    for (const int candidate_left : candidate_lefts) {
                         if (!OverlapsRow(
                                 occupied_rows[static_cast<size_t>(row_index)],
-                                cand_left,
-                                cand_left + kBadgeWidthPx - 1)) {
+                                candidate_left,
+                                candidate_left + kBadgeWidthPx - 1)) {
                             chosen_row = row_index;
-                            chosen_left = cand_left;
+                            chosen_left = candidate_left;
                             placed = true;
                             break;
                         }
@@ -631,7 +641,7 @@ std::vector<ViceMemoryMapBar::PinLayoutItem> ViceMemoryMapBar::computePinLayouts
         item.anchorX = anchor_x;
         item.badgeRect = QRect(
             chosen_left,
-            row_y_positions[static_cast<size_t>(chosen_row)],
+            kRowYPositions[static_cast<size_t>(chosen_row)],
             kBadgeWidthPx,
             kBadgeHeightPx);
         layouts.push_back(item);
@@ -650,8 +660,8 @@ const ViceMemoryMapBar::PinLayoutItem* ViceMemoryMapBar::findPinAtPoint(
             return &item;
         }
     }
-    for (size_t rev = layouts.size(); rev > 0U; --rev) {
-        const PinLayoutItem& item = layouts[rev - 1U];
+    for (size_t reverse_index = layouts.size(); reverse_index > 0U; --reverse_index) {
+        const PinLayoutItem& item = layouts[reverse_index - 1U];
         if (!item.active && item.badgeRect.contains(point)) {
             return &item;
         }
@@ -663,8 +673,8 @@ const ViceMemoryMapBar::PinLayoutItem* ViceMemoryMapBar::findPinAtPoint(
             return &item;
         }
     }
-    for (size_t rev = layouts.size(); rev > 0U; --rev) {
-        const PinLayoutItem& item = layouts[rev - 1U];
+    for (size_t reverse_index = layouts.size(); reverse_index > 0U; --reverse_index) {
+        const PinLayoutItem& item = layouts[reverse_index - 1U];
         if (!item.active && item.badgeRect.adjusted(-2, -1, 2, 1).contains(point)) {
             return &item;
         }
@@ -686,11 +696,10 @@ int ViceMemoryMapBar::pageForWidgetX(qreal widget_x) const noexcept
 }
 
 // Snaps a horizontal drag coordinate to the target pin's valid RAM alignment:
-// 64 B slots for Sprite Bank, 2 KiB (max $F800) for aligned Charset, 1 KiB
-// (max $FC00) for aligned Screen RAM, and 256 B pages for Tile Table, Map RAM,
-// or unaligned CS/SR drags. Keeping drag snapping aligned with
-// ImportVICEDialog::applyAddressToPin() prevents pins from jumping backward on
-// each 16 ms coalesced sync tick.
+// 2 KiB (max $F800) for aligned Charset, 1 KiB (max $FC00) for aligned Screen
+// RAM, and 256 B pages for Tile Table, Map RAM, or unaligned CS/SR drags.
+// Keeping drag snapping aligned with ImportVICEDialog::applyAddressToPin()
+// prevents pins from jumping backward on each 16 ms coalesced sync tick.
 uint16_t ViceMemoryMapBar::snappedDragAddressForX(PinKind kind, qreal widget_x) const noexcept
 {
     const QRect strip = stripRect();
@@ -774,30 +783,30 @@ std::pair<uint16_t, uint16_t> ViceMemoryMapBar::contiguousRangeForPage(int page)
         ++last_page;
     }
 
-    const uint16_t start_addr = static_cast<uint16_t>(first_page * kPageSizeBytes);
-    const uint16_t end_addr = static_cast<uint16_t>((last_page * kPageSizeBytes) + (kPageSizeBytes - 1));
-    return { start_addr, end_addr };
+    const uint16_t start_address = static_cast<uint16_t>(first_page * kPageSizeBytes);
+    const uint16_t end_address = static_cast<uint16_t>((last_page * kPageSizeBytes) + (kPageSizeBytes - 1));
+    return { start_address, end_address };
 }
 
 void ViceMemoryMapBar::updateHoverState(const QPointF& widget_pos)
 {
-    const QPoint hover_pt = widget_pos.toPoint();
+    const QPoint hover_point = widget_pos.toPoint();
     const std::vector<PinLayoutItem> layouts = computePinLayouts();
-    const PinLayoutItem* const hit_item = findPinAtPoint(layouts, hover_pt);
+    const PinLayoutItem* const hit_item = findPinAtPoint(layouts, hover_point);
 
     if (hit_item != nullptr) {
         const std::optional<PinKind> next_pin = hit_item->kind;
-        const uint16_t next_pin_addr = hit_item->startAddress;
+        const uint16_t next_pin_address = hit_item->startAddress;
         const bool changed = (_hoveredPin != next_pin) || (_hoveredPage != -1);
         _hoveredPin = next_pin;
         _hoveredPage = -1;
         setCursor(Qt::OpenHandCursor);
         setToolTip(tr("%1 @ %2 — Drag to scrub")
-                .arg(PinDisplayName(*next_pin), FormatHex4(next_pin_addr)));
+                .arg(PinDisplayName(*next_pin), FormatHex4(next_pin_address)));
         if (changed) {
-            const int pin_page = static_cast<int>(next_pin_addr) / kPageSizeBytes;
+            const int pin_page = static_cast<int>(next_pin_address) / kPageSizeBytes;
             emit addressHovered(
-                static_cast<int>(next_pin_addr),
+                static_cast<int>(next_pin_address),
                 _pageMap[static_cast<size_t>(std::clamp(pin_page, 0, kPageCount - 1))]);
             update();
         }
@@ -805,7 +814,7 @@ void ViceMemoryMapBar::updateHoverState(const QPointF& widget_pos)
     }
 
     const QRect strip = stripRect();
-    if (strip.adjusted(-2, -2, 2, 2).contains(hover_pt)) {
+    if (strip.adjusted(-2, -2, 2, 2).contains(hover_point)) {
         const int next_page = pageForWidgetX(widget_pos.x());
         const bool changed = (_hoveredPage != next_page) || _hoveredPin.has_value();
         _hoveredPin.reset();

@@ -22,6 +22,10 @@ limitations under the License.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <optional>
+
+#include <QPointF>
+#include <QtTypes>
 
 #include "core/navigationinput.h"
 
@@ -98,8 +102,8 @@ TilesetGridMetrics ComputeResponsiveTilesetGrid(
             clamped_tile_height,
             clamped_max_tiles);
     } else {
-        const qreal viewport_w = static_cast<qreal>(viewport_width_px);
-        const qreal available_c64_width = (viewport_w / safe_zoom)
+        const qreal viewport_width = static_cast<qreal>(viewport_width_px);
+        const qreal available_c64_width = (viewport_width / safe_zoom)
             - static_cast<qreal>(static_cast<int64_t>(clamped_offset) * 2);
         if (available_c64_width > 0.0) {
             const qreal raw_columns = std::floor(
@@ -113,12 +117,12 @@ TilesetGridMetrics ComputeResponsiveTilesetGrid(
         // an unused column when an exact multiple fits.
         while (tile_columns > 1
             && ScaledSpanPx(static_cast<int64_t>(tile_columns) * tile_pixel_width, clamped_offset, safe_zoom)
-                > viewport_w) {
+                > viewport_width) {
             --tile_columns;
         }
         while (tile_columns < clamped_max_tiles
             && ScaledSpanPx(static_cast<int64_t>(tile_columns + 1) * tile_pixel_width, clamped_offset, safe_zoom)
-                <= viewport_w) {
+                <= viewport_width) {
             ++tile_columns;
         }
     }
@@ -153,12 +157,12 @@ qreal ComputeMaxSafeTilesetZoom(
     }
 
     const int clamped_offset = std::max(0, border_offset_px);
-    const int effective_viewport_w = (viewport_width_px > 0)
+    const int effective_viewport_width = (viewport_width_px > 0)
         ? static_cast<int>(std::min(static_cast<qreal>(viewport_width_px), max_widget_px))
         : viewport_width_px;
 
     const TilesetGridMetrics grid = ComputeResponsiveTilesetGrid(
-        effective_viewport_w,
+        effective_viewport_width,
         tile_width_chars,
         tile_height_chars,
         max_tiles,
@@ -203,30 +207,30 @@ std::optional<qreal> ComputeFitAllTilesetZoom(
     const int64_t tile_pixel_width = static_cast<int64_t>(clamped_tile_width) * kCharPixelSize;
     const int64_t tile_pixel_height = static_cast<int64_t>(clamped_tile_height) * kCharPixelSize;
     const int64_t margin_c64_px = static_cast<int64_t>(clamped_offset) * 2;
-    const qreal viewport_w = static_cast<qreal>(viewport_width_px);
-    const qreal viewport_h = static_cast<qreal>(viewport_height_px);
+    const qreal viewport_width = static_cast<qreal>(viewport_width_px);
+    const qreal viewport_height = static_cast<qreal>(viewport_height_px);
 
     qreal best_zoom = 0.0;
-    // For each distinct row count `rows = ceil(N / cols)`, only the smallest `cols`
+    // For each distinct row count `rows = ceil(N / columns)`, only the smallest `columns`
     // achieving `rows` can be optimal. Jumping directly across row-count steps visits
     // at most 2 * sqrt(N) candidates while finding the exact global maximum zoom.
-    for (int cols = 1; cols <= clamped_max_tiles;) {
-        const int rows = (clamped_max_tiles + cols - 1) / cols;
+    for (int columns = 1; columns <= clamped_max_tiles;) {
+        const int rows = (clamped_max_tiles + columns - 1) / columns;
         const qreal logical_width = static_cast<qreal>(
-            static_cast<int64_t>(cols) * tile_pixel_width + margin_c64_px);
+            static_cast<int64_t>(columns) * tile_pixel_width + margin_c64_px);
         const qreal logical_height = static_cast<qreal>(
             static_cast<int64_t>(rows) * tile_pixel_height + margin_c64_px);
 
-        const qreal zoom_for_width = MaxFittingAxisZoom(viewport_w, logical_width);
-        const qreal zoom_for_height = MaxFittingAxisZoom(viewport_h, logical_height);
+        const qreal zoom_for_width = MaxFittingAxisZoom(viewport_width, logical_width);
+        const qreal zoom_for_height = MaxFittingAxisZoom(viewport_height, logical_height);
         best_zoom = std::max(best_zoom, std::min(zoom_for_width, zoom_for_height));
 
         if (rows <= 1) {
             break;
         }
         const int next_rows = rows - 1;
-        const int next_cols = (clamped_max_tiles + next_rows - 1) / next_rows;
-        cols = std::max(cols + 1, next_cols);
+        const int next_columns = (clamped_max_tiles + next_rows - 1) / next_rows;
+        columns = std::max(columns + 1, next_columns);
     }
 
     return std::clamp(best_zoom, safe_min, safe_max);
@@ -249,10 +253,10 @@ QPointF ComputeReflowedScrollOffset(
         return old_scroll;
     }
 
-    const int safe_old_cols = std::max(1, old_tile_columns);
+    const int safe_old_columns = std::max(1, old_tile_columns);
     const int safe_old_rows = std::max(1, old_tile_rows);
-    const int safe_new_cols = std::max(1, new_tile_columns);
-    if (safe_old_cols == safe_new_cols) {
+    const int safe_new_columns = std::max(1, new_tile_columns);
+    if (safe_old_columns == safe_new_columns) {
         return nav::AnchoredScrollOffset(old_scroll, anchor_viewport, old_zoom, new_zoom);
     }
 
@@ -265,32 +269,32 @@ QPointF ComputeReflowedScrollOffset(
     const qreal grid_x = old_content.x() - offset;
     const qreal grid_y = old_content.y() - offset;
 
-    const int old_col = std::clamp(
+    const int old_column = std::clamp(
         static_cast<int>(std::floor(grid_x / tile_pixel_width)),
         0,
-        safe_old_cols - 1);
+        safe_old_columns - 1);
     const int old_row = std::clamp(
         static_cast<int>(std::floor(grid_y / tile_pixel_height)),
         0,
         safe_old_rows - 1);
-    const int anchor_tile = std::clamp(old_row * safe_old_cols + old_col, 0, clamped_max_tiles - 1);
-    const int anchor_old_col = anchor_tile % safe_old_cols;
-    const int anchor_old_row = anchor_tile / safe_old_cols;
+    const int anchor_tile = std::clamp(old_row * safe_old_columns + old_column, 0, clamped_max_tiles - 1);
+    const int anchor_old_column = anchor_tile % safe_old_columns;
+    const int anchor_old_row = anchor_tile / safe_old_columns;
 
     const qreal local_y = std::clamp(
         grid_y - static_cast<qreal>(anchor_old_row) * tile_pixel_height,
         0.0,
         tile_pixel_height);
-    const int new_row = anchor_tile / safe_new_cols;
+    const int new_row = anchor_tile / safe_new_columns;
     const qreal new_scroll_y = (static_cast<qreal>(new_row) * tile_pixel_height + local_y + offset) * new_zoom
         - anchor_viewport.y();
 
     // Multi-column reflowed grids always fit horizontally, so horizontal scroll resets to 0.
     // Single-column grids can still exceed viewport width, so preserve horizontal tile offset.
     qreal new_scroll_x = 0.0;
-    if (safe_new_cols == 1) {
+    if (safe_new_columns == 1) {
         const qreal local_x = std::clamp(
-            grid_x - static_cast<qreal>(anchor_old_col) * tile_pixel_width,
+            grid_x - static_cast<qreal>(anchor_old_column) * tile_pixel_width,
             0.0,
             tile_pixel_width);
         new_scroll_x = (local_x + offset) * new_zoom - anchor_viewport.x();

@@ -19,8 +19,10 @@ limitations under the License.
 #include "iconfactory.h"
 
 #include <QColor>
+#include <QIcon>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPalette>
 #include <QPen>
 #include <QPixmap>
 #include <QPointF>
@@ -28,7 +30,7 @@ limitations under the License.
 
 namespace {
 
-using vchar64::icons::Glyph;
+using ::vchar64::icons::Glyph;
 
 // Draws `glyph` inside a normalized 24x24 coordinate space using `color`.
 void DrawGlyph(QPainter& painter, Glyph glyph, const QColor& color)
@@ -279,36 +281,42 @@ void DrawGlyph(QPainter& painter, Glyph glyph, const QColor& color)
         break;
     }
     case Glyph::PlayCommand: {
-        QPainterPath tri;
-        tri.moveTo(7, 5);
-        tri.lineTo(19, 12);
-        tri.lineTo(7, 19);
-        tri.closeSubpath();
+        QPainterPath triangle;
+        triangle.moveTo(7, 5);
+        triangle.lineTo(19, 12);
+        triangle.lineTo(7, 19);
+        triangle.closeSubpath();
         QColor fill = color;
         fill.setAlpha(95);
         painter.setBrush(fill);
-        painter.drawPath(tri);
+        painter.drawPath(triangle);
         break;
     }
     case Glyph::PlayAnim: {
         painter.drawRoundedRect(QRectF(3.5, 4.5, 17, 15), 2.5, 2.5);
-        QPainterPath tri;
-        tri.moveTo(10, 8.5);
-        tri.lineTo(16, 12);
-        tri.lineTo(10, 15.5);
-        tri.closeSubpath();
+        QPainterPath triangle;
+        triangle.moveTo(10, 8.5);
+        triangle.lineTo(16, 12);
+        triangle.lineTo(10, 15.5);
+        triangle.closeSubpath();
         painter.setBrush(color);
-        painter.drawPath(tri);
+        painter.drawPath(triangle);
         break;
     }
     }
 }
 
-[[nodiscard]] QPixmap RenderPixmap(Glyph glyph, const QColor& color, int logical_size, qreal dpr)
+// Renders `glyph` into a transparent QPixmap at `logical_size` scaled by
+// `device_pixel_ratio` and returns the rendered pixmap.
+[[nodiscard]] QPixmap RenderPixmap(
+    Glyph glyph,
+    const QColor& color,
+    int logical_size,
+    qreal device_pixel_ratio)
 {
-    const int pixel_size = static_cast<int>(static_cast<qreal>(logical_size) * dpr);
+    const int pixel_size = static_cast<int>(static_cast<qreal>(logical_size) * device_pixel_ratio);
     QPixmap pixmap(pixel_size, pixel_size);
-    pixmap.setDevicePixelRatio(dpr);
+    pixmap.setDevicePixelRatio(device_pixel_ratio);
     pixmap.fill(Qt::transparent);
 
     QPainter painter(&pixmap);

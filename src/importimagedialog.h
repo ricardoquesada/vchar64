@@ -14,12 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file importimagedialog.h
- * @brief Modal PNG/BMP/JPG/GIF/WEBP image-to-charset/tilemap import dialog (`vchar64`).
- */
-
-#pragma once
+#ifndef VCHAR64_IMPORTIMAGEDIALOG_H_
+#define VCHAR64_IMPORTIMAGEDIALOG_H_
 
 #include <array>
 #include <cstdint>
@@ -40,12 +36,10 @@ class State;
 
 namespace Ui {
 class ImportImageDialog;
-}
+} // namespace Ui
 
-/**
- * @brief Interactive converter dialog translating PNG/BMP/JPG/GIF/WEBP images into
- *        C64 charsets, tilesets, and maps via `vchar64::ImageConverter`.
- */
+// Interactive converter dialog translating PNG/BMP/JPG/GIF/WEBP images into
+// C64 charsets, tilesets, and maps via `vchar64::ImageConverter`.
 class ImportImageDialog : public QDialog {
     Q_OBJECT
 
@@ -54,18 +48,19 @@ public:
     ~ImportImageDialog() override;
 
     [[nodiscard]] const QString& getFilepath() const noexcept;
-    /** @brief Loads @p filepath with EXIF orientation auto-transform and refreshes previews (no-op if empty or unchanged). */
+    // Loads `filepath` with EXIF orientation auto-transform and refreshes
+    // previews (no-op if empty or unchanged).
     void setFilepath(const QString& filepath);
 
-    /**
-     * @brief Transfers ownership of the converted `State` after `exec() == QDialog::Accepted`.
-     * @return Converted `State`, or `nullptr` if the dialog was canceled or already consumed.
-     */
+    // Transfers ownership of the converted `State` after
+    // `exec() == QDialog::Accepted`. Returns `nullptr` if the dialog was
+    // canceled or the state was already consumed.
     [[nodiscard]] std::unique_ptr<State> takeImportedState() noexcept;
     void done(int result) override;
 
 protected:
-    /** @brief Opens a live `SelectColorDialog` when clicking enabled `$D021`–`$D024`, Global FG, or Alpha Matte swatches. */
+    // Opens a live `SelectColorDialog` when clicking enabled `$D021`-`$D024`,
+    // Global FG, or Alpha Matte swatches.
     void mousePressEvent(QMouseEvent* event) override;
 
 private:
@@ -97,3 +92,5 @@ private:
     QCheckBox* _petsciiCheck = nullptr;
     QComboBox* _petsciiCaseCombo = nullptr;
 };
+
+#endif // VCHAR64_IMPORTIMAGEDIALOG_H_

@@ -22,6 +22,7 @@ limitations under the License.
 // and opt-in Force Fit gating.
 
 #include "importfontdialog.h"
+#include "ui_importfontdialog.h"
 
 #include <algorithm>
 #include <array>
@@ -59,6 +60,7 @@ limitations under the License.
 
 #include "colorrectwidget.h"
 #include "core/documentimagerenderer.h"
+#include "core/fontimporter.h"
 #include "core/fontkerning.h"
 #include "core/result.h"
 #include "importimagepreviewwidget.h"
@@ -67,7 +69,6 @@ limitations under the License.
 #include "preferences.h"
 #include "selectcolordialog.h"
 #include "state.h"
-#include "ui_importfontdialog.h"
 
 namespace {
 
@@ -87,16 +88,16 @@ constexpr int kMaxCustomSampleCodePoints = 12;
 class ScopedWaitCursor {
 public:
     explicit ScopedWaitCursor(bool active)
-        : is_active(active)
+        : is_active_(active)
     {
-        if (is_active) {
+        if (is_active_) {
             QApplication::setOverrideCursor(Qt::WaitCursor);
         }
     }
 
     ~ScopedWaitCursor()
     {
-        if (is_active) {
+        if (is_active_) {
             QApplication::restoreOverrideCursor();
         }
     }
@@ -105,7 +106,7 @@ public:
     ScopedWaitCursor& operator=(const ScopedWaitCursor&) = delete;
 
 private:
-    bool is_active = false;
+    bool is_active_ = false;
 };
 
 // Maps the Preset combo box index onto vchar64::FontCharacterPreset.
@@ -211,64 +212,65 @@ private:
 
 // Renders all active tiles of `state` into a compact near-square preview grid capped at
 // 64 MiB and 32,767 px per axis, ensuring Single Scroller Row maps and huge 32x32 fonts
-// always remain crisp and readable inside the live preview widget.
+// always remain crisp and readable inside the live preview widget. Returns a null QImage
+// if the tile dimensions are invalid or exceed the image cap.
 [[nodiscard]] QImage RenderFontPreviewGrid(const State& state)
 {
     const int tile_count = state.maxTiles();
-    const State::TileProperties props = state.getTileProperties();
-    const int tile_w = props.size.width();
-    const int tile_h = props.size.height();
-    if (tile_count <= 0 || tile_w <= 0 || tile_h <= 0) {
+    const State::TileProperties tile_properties = state.getTileProperties();
+    const int tile_width = tile_properties.size.width();
+    const int tile_height = tile_properties.size.height();
+    if (tile_count <= 0 || tile_width <= 0 || tile_height <= 0) {
         return QImage { };
     }
 
-    const int tile_px_w = tile_w * kCharPixelDimension;
-    const int tile_px_h = tile_h * kCharPixelDimension;
-    const int desired_cols = std::clamp(
+    const int tile_pixel_width = tile_width * kCharPixelDimension;
+    const int tile_pixel_height = tile_height * kCharPixelDimension;
+    const int desired_columns = std::clamp(
         static_cast<int>(std::ceil(std::sqrt(static_cast<double>(tile_count)))),
         kMinPreviewColumns,
         kMaxPreviewColumns);
-    const int max_cols_by_dim = std::max(1, kMaxPreviewImageDimension / tile_px_w);
-    const int cols = std::clamp(desired_cols, 1, max_cols_by_dim);
-    const int total_rows = (tile_count + cols - 1) / cols;
+    const int max_columns_by_dimension = std::max(1, kMaxPreviewImageDimension / tile_pixel_width);
+    const int columns = std::clamp(desired_columns, 1, max_columns_by_dimension);
+    const int total_rows = (tile_count + columns - 1) / columns;
 
-    const uint64_t img_w_u64 = static_cast<uint64_t>(cols) * static_cast<uint64_t>(tile_px_w);
-    if (img_w_u64 == 0ULL || img_w_u64 > static_cast<uint64_t>(kMaxPreviewImageDimension)) {
+    const uint64_t image_width_u64 = static_cast<uint64_t>(columns) * static_cast<uint64_t>(tile_pixel_width);
+    if (image_width_u64 == 0ULL || image_width_u64 > static_cast<uint64_t>(kMaxPreviewImageDimension)) {
         return QImage { };
     }
 
-    const uint64_t bytes_per_pixel_row = img_w_u64 * 4ULL;
-    const uint64_t max_img_h = std::min<uint64_t>(
+    const uint64_t bytes_per_pixel_row = image_width_u64 * 4ULL;
+    const uint64_t max_image_height = std::min<uint64_t>(
         static_cast<uint64_t>(kMaxPreviewImageDimension),
         kMaxPreviewImageBytes / bytes_per_pixel_row);
-    const int max_rows = static_cast<int>(max_img_h / static_cast<uint64_t>(tile_px_h));
+    const int max_rows = static_cast<int>(max_image_height / static_cast<uint64_t>(tile_pixel_height));
     const int rendered_rows = std::clamp(total_rows, 0, max_rows);
     if (rendered_rows <= 0) {
         return QImage { };
     }
 
-    const int img_w = static_cast<int>(img_w_u64);
-    const int img_h = rendered_rows * tile_px_h;
-    QImage image(img_w, img_h, QImage::Format_ARGB32);
+    const int image_width = static_cast<int>(image_width_u64);
+    const int image_height = rendered_rows * tile_pixel_height;
+    QImage image(image_width, image_height, QImage::Format_ARGB32);
     if (image.isNull()) {
         return QImage { };
     }
 
-    const QRgb bg_rgb = Palette::getColor(state.getGlobalColorForPen(State::PEN_BACKGROUND)).rgba();
-    image.fill(bg_rgb);
+    const QRgb background_rgb = Palette::getColor(state.getGlobalColorForPen(State::PEN_BACKGROUND)).rgba();
+    image.fill(background_rgb);
 
-    const int rendered_tiles = std::min(tile_count, cols * rendered_rows);
-    for (int tile_idx = 0; tile_idx < rendered_tiles; ++tile_idx) {
-        const int col = tile_idx % cols;
-        const int row = tile_idx / cols;
+    const int rendered_tiles = std::min(tile_count, columns * rendered_rows);
+    for (int tile_index = 0; tile_index < rendered_tiles; ++tile_index) {
+        const int col = tile_index % columns;
+        const int row = tile_index / columns;
         DocumentImageRenderer::drawTileToImage(
             state,
             image,
-            col * tile_px_w,
-            row * tile_px_h,
-            tile_idx,
-            tile_w,
-            tile_h,
+            col * tile_pixel_width,
+            row * tile_pixel_height,
+            tile_index,
+            tile_width,
+            tile_height,
             false);
     }
 
@@ -386,14 +388,14 @@ void ImportFontDialog::mousePressEvent(QMouseEvent* event)
     struct SwatchBinding {
         ColorRectWidget* widget;
         uint8_t* target_color;
-        bool restrict_text_mc_fg;
+        bool restrict_text_multicolor_foreground;
     };
 
-    const bool is_text_mc = (CharacterModeForIndex(ui->comboCharacterMode->currentIndex())
+    const bool is_text_multicolor = (CharacterModeForIndex(ui->comboCharacterMode->currentIndex())
         == State::CHARACTER_MODE_MULTICOLOR);
     const std::array<SwatchBinding, 4> swatches = { {
         { ui->widgetBg, &_backgroundColor, false },
-        { ui->widgetFg, &_foregroundColor, is_text_mc },
+        { ui->widgetFg, &_foregroundColor, is_text_multicolor },
         { ui->widgetMc1, &_multicolor1Color, false },
         { ui->widgetMc2, &_multicolor2Color, false },
     } };
@@ -413,7 +415,7 @@ void ImportFontDialog::mousePressEvent(QMouseEvent* event)
         const SelectColorDialog::LivePickResult pick = SelectColorDialog::pickLiveColor(
             this,
             previous_color,
-            binding.restrict_text_mc_fg,
+            binding.restrict_text_multicolor_foreground,
             [this, target_color](uint8_t next_color) {
                 *target_color = next_color;
                 updateSwatchDisplay();
@@ -783,22 +785,22 @@ void ImportFontDialog::updateControlStates()
 
 void ImportFontDialog::updateSwatchDisplay()
 {
-    const bool is_text_mc = (CharacterModeForIndex(ui->comboCharacterMode->currentIndex())
+    const bool is_text_multicolor = (CharacterModeForIndex(ui->comboCharacterMode->currentIndex())
         == State::CHARACTER_MODE_MULTICOLOR);
-    const uint8_t display_fg = is_text_mc
+    const uint8_t display_foreground = is_text_multicolor
         ? static_cast<uint8_t>(_foregroundColor & 0x07U)
         : static_cast<uint8_t>(_foregroundColor & 0x0FU);
 
     ui->widgetBg->setColorIndex(static_cast<int>(_backgroundColor & 0x0FU));
-    ui->widgetFg->setColorIndex(static_cast<int>(display_fg));
+    ui->widgetFg->setColorIndex(static_cast<int>(display_foreground));
     ui->widgetMc1->setColorIndex(static_cast<int>(_multicolor1Color & 0x0FU));
     ui->widgetMc2->setColorIndex(static_cast<int>(_multicolor2Color & 0x0FU));
 
-    const QString fg_tooltip = is_text_mc
+    const QString foreground_tooltip = is_text_multicolor
         ? tr("Foreground color ($D800 Color RAM). Text Multicolor limits foreground colors to 0..7 (colors 8..15 wrap to 0..7).")
         : tr("Foreground color. Click to choose C64 color 0..15.");
-    ui->widgetFg->setToolTip(fg_tooltip);
-    ui->labelFg->setToolTip(fg_tooltip);
+    ui->widgetFg->setToolTip(foreground_tooltip);
+    ui->labelFg->setToolTip(foreground_tooltip);
 }
 
 void ImportFontDialog::updatePreviewGrid()
@@ -816,9 +818,9 @@ void ImportFontDialog::updatePreviewGrid()
     }
 
     const QSize tile_chars = _output.stats.tileSizeChars;
-    const int tile_w = std::max(1, tile_chars.width());
-    const int tile_h = std::max(1, tile_chars.height());
-    ui->widgetPreview->setCellPixelSize(QSize(tile_w * kCharPixelDimension, tile_h * kCharPixelDimension));
+    const int tile_width = std::max(1, tile_chars.width());
+    const int tile_height = std::max(1, tile_chars.height());
+    ui->widgetPreview->setCellPixelSize(QSize(tile_width * kCharPixelDimension, tile_height * kCharPixelDimension));
     ui->widgetPreview->enableGrid(true);
 }
 
@@ -826,9 +828,9 @@ void ImportFontDialog::updateStatsDisplay()
 {
     const State::CharacterMode mode = CharacterModeForIndex(ui->comboCharacterMode->currentIndex());
     const int char_limit = CharLimitForMode(mode);
-    const vchar64::FontKerningAlgorithm kerning_algo = KerningAlgorithmForIndex(
+    const vchar64::FontKerningAlgorithm kerning_algorithm = KerningAlgorithmForIndex(
         ui->comboKerningAlgorithm->currentIndex());
-    const QString kerning_mode_label = (kerning_algo == vchar64::FontKerningAlgorithm::kTrueType)
+    const QString kerning_mode_label = (kerning_algorithm == vchar64::FontKerningAlgorithm::kTrueType)
         ? tr("TrueType")
         : tr("Optical");
 
@@ -864,14 +866,14 @@ void ImportFontDialog::updateStatsDisplay()
     }
 
     const vchar64::FontImportStats& stats = _output.stats;
-    const int tile_w = stats.tileSizeChars.width();
-    const int tile_h = stats.tileSizeChars.height();
+    const int tile_width = stats.tileSizeChars.width();
+    const int tile_height = stats.tileSizeChars.height();
     ui->labelTileStats->setText(
         tr("Tile: %1x%2 chars (%3x%4 px) | %5 tiles")
-            .arg(tile_w)
-            .arg(tile_h)
-            .arg(tile_w * kCharPixelDimension)
-            .arg(tile_h * kCharPixelDimension)
+            .arg(tile_width)
+            .arg(tile_height)
+            .arg(tile_width * kCharPixelDimension)
+            .arg(tile_height * kCharPixelDimension)
             .arg(stats.glyphCount));
 
     const int displayed_chars = stats.exceededCharLimit
@@ -905,12 +907,12 @@ void ImportFontDialog::updateStatsDisplay()
             tr("%1 glyph(s) clipped at current tile size/scale. Increase Width, reduce Scale, or enable Auto Width.")
                 .arg(stats.clippedGlyphCount));
     }
-    if (kerning_algo == vchar64::FontKerningAlgorithm::kTrueType && stats.kerningPairCount == 0) {
+    if (kerning_algorithm == vchar64::FontKerningAlgorithm::kTrueType && stats.kerningPairCount == 0) {
         messages.append(
             tr("Info: TrueType Native found 0 kerning pairs (this font may lack native kern tables). Switch to Optical (Pixel Silhouette) for automatic contour kerning."));
     }
     if (stats.kerningPairSearchTruncated) {
-        const int max_pair_glyphs = (kerning_algo == vchar64::FontKerningAlgorithm::kTrueType)
+        const int max_pair_glyphs = (kerning_algorithm == vchar64::FontKerningAlgorithm::kTrueType)
             ? vchar64::FontKerningTable::kMaxTrueTypePairGlyphs
             : vchar64::FontKerningTable::kMaxOpticalPairGlyphs;
         messages.append(
@@ -941,14 +943,14 @@ void ImportFontDialog::updateStatsDisplay()
 void ImportFontDialog::onLoadFontFileClicked()
 {
     QString filter = tr("Font files (*.ttf *.otf)");
-    const QString initial_dir = !_externalFontPath.isEmpty()
+    const QString initial_directory = !_externalFontPath.isEmpty()
         ? QFileInfo(_externalFontPath).absolutePath()
         : Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Font);
 
     const QString selected_file = QFileDialog::getOpenFileName(
         this,
         tr("Select Font File"),
-        initial_dir,
+        initial_directory,
         tr("Font files (*.ttf *.otf);;All files (*)"),
         &filter);
 

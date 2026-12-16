@@ -14,8 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-#ifndef PREFERENCESDIALOG_H
-#define PREFERENCESDIALOG_H
+#ifndef VCHAR64_PREFERENCESDIALOG_H_
+#define VCHAR64_PREFERENCESDIALOG_H_
 
 #include <QDialog>
 
@@ -28,7 +28,7 @@ class PreferencesDialog : public QDialog {
 
 public:
     explicit PreferencesDialog(QWidget* parent = nullptr);
-    virtual ~PreferencesDialog() override;
+    ~PreferencesDialog() override;
 
 private slots:
     void onSelectColor();
@@ -48,4 +48,4 @@ private:
     bool _manualCheckPending = false;
 };
 
-#endif // PREFERENCESDIALOG_H
+#endif // VCHAR64_PREFERENCESDIALOG_H_

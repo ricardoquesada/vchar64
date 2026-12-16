@@ -14,13 +14,11 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file viceuicommon.h
- * @brief Shared internal UI formatting, address alignment, and widget-factory
- *        helpers for VICE Snapshot Studio (`vchar64_ui`).
- */
+#ifndef VCHAR64_VICE_UI_VICEUICOMMON_H_
+#define VCHAR64_VICE_UI_VICEUICOMMON_H_
 
-#pragma once
+// Shared internal UI formatting, address alignment, and widget-factory helpers
+// for VICE Snapshot Studio (vchar64_ui).
 
 #include <algorithm>
 
@@ -36,29 +34,32 @@ namespace vchar64::vice::ui {
 inline constexpr int kSwatchWidthPx = 36;
 inline constexpr int kSwatchHeightPx = 18;
 
-/** @brief Formats an 8-bit hardware register or index as uppercase 2-digit hex prefixed with `$`. */
+// Formats an 8-bit hardware register or index as uppercase 2-digit hex prefixed
+// with '$'.
 [[nodiscard]] inline QString FormatHex2(unsigned int value)
 {
     return QStringLiteral("$%1").arg(value & 0xFFU, 2, 16, QLatin1Char('0')).toUpper();
 }
 
-/** @brief Formats a 16-bit C64/C128 address as uppercase 4-digit hex prefixed with `$`. */
+// Formats a 16-bit C64/C128 address as uppercase 4-digit hex prefixed with '$'.
 [[nodiscard]] inline QString FormatHex4(unsigned int value)
 {
     return QStringLiteral("$%1").arg(value & 0xFFFFU, 4, 16, QLatin1Char('0')).toUpper();
 }
 
-/** @brief Clamps and aligns `value` down to an exact multiple of `alignment` within `[0, maxValue]`. */
+// Clamps and aligns value down to an exact multiple of alignment within
+// [0, maxValue].
 [[nodiscard]] inline int AlignAddressDown(int value, int alignment, int maxValue) noexcept
 {
-    const int clamped = std::clamp(value, 0, maxValue);
+    const int clamped_value = std::clamp(value, 0, maxValue);
     if (alignment <= 1) {
-        return clamped;
+        return clamped_value;
     }
-    return std::clamp((clamped / alignment) * alignment, 0, maxValue);
+    return std::clamp((clamped_value / alignment) * alignment, 0, maxValue);
 }
 
-/** @brief Constructs a `$`-prefixed hexadecimal `QSpinBox` configured for C64/C128 address entry. */
+// Constructs a '$'-prefixed hexadecimal QSpinBox configured for C64/C128 address
+// entry.
 [[nodiscard]] inline QSpinBox* MakeHexSpinBox(
     QWidget* parentWidget,
     const QString& objectName,
@@ -66,30 +67,32 @@ inline constexpr int kSwatchHeightPx = 18;
     int singleStep,
     int initialValue)
 {
-    auto* const spin = new QSpinBox(parentWidget);
-    spin->setObjectName(objectName);
-    spin->setRange(0, maxValue);
-    spin->setSingleStep(singleStep);
-    spin->setDisplayIntegerBase(16);
-    spin->setPrefix(QStringLiteral("$"));
-    spin->setValue(std::clamp(initialValue, 0, maxValue));
-    spin->setMinimumWidth(78);
-    return spin;
+    QSpinBox* const spin_box = new QSpinBox(parentWidget);
+    spin_box->setObjectName(objectName);
+    spin_box->setRange(0, maxValue);
+    spin_box->setSingleStep(singleStep);
+    spin_box->setDisplayIntegerBase(16);
+    spin_box->setPrefix(QStringLiteral("$"));
+    spin_box->setValue(std::clamp(initialValue, 0, maxValue));
+    spin_box->setMinimumWidth(78);
+    return spin_box;
 }
 
-/** @brief Constructs an interactive fixed-size (`36x18`) `ColorRectWidget` palette swatch. */
+// Constructs an interactive fixed-size (36x18) ColorRectWidget palette swatch.
 [[nodiscard]] inline ColorRectWidget* MakeSwatchWidget(
     QWidget* parentWidget,
     const QString& objectName,
     const QString& tooltip)
 {
-    auto* const swatch = new ColorRectWidget(parentWidget);
-    swatch->setObjectName(objectName);
-    swatch->setFixedSize(kSwatchWidthPx, kSwatchHeightPx);
-    swatch->setInteractive(true);
-    swatch->setColorIndex(0);
-    swatch->setToolTip(tooltip);
-    return swatch;
+    ColorRectWidget* const swatch_widget = new ColorRectWidget(parentWidget);
+    swatch_widget->setObjectName(objectName);
+    swatch_widget->setFixedSize(kSwatchWidthPx, kSwatchHeightPx);
+    swatch_widget->setInteractive(true);
+    swatch_widget->setColorIndex(0);
+    swatch_widget->setToolTip(tooltip);
+    return swatch_widget;
 }
 
 } // namespace vchar64::vice::ui
+
+#endif // VCHAR64_VICE_UI_VICEUICOMMON_H_

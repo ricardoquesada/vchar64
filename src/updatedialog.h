@@ -14,12 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file updatedialog.h
- * @brief Modal release-update presentation dialog (`vchar64` GUI target).
- */
-
-#pragma once
+#ifndef VCHAR64_UPDATEDIALOG_H_
+#define VCHAR64_UPDATEDIALOG_H_
 
 #include <QDialog>
 #include <QUrl>
@@ -30,12 +26,12 @@ namespace Ui {
 class UpdateDialog;
 }
 
-/**
- * @brief Displays sanitized release notes and opens HTTPS-verified download URLs.
- *
- * Renders release notes strictly via `QTextBrowser::setPlainText()` (never `setHtml()`)
- * and re-verifies `AutoUpdater::isStrictHttpsUrl()` before invoking `QDesktopServices::openUrl()`.
- */
+// Modal dialog that displays sanitized release notes and opens HTTPS-verified
+// download URLs.
+//
+// Renders release notes strictly via `QTextBrowser::setPlainText()` (never
+// `setHtml()`) and re-verifies `AutoUpdater::isStrictHttpsUrl()` before
+// invoking `QDesktopServices::openUrl()`.
 class UpdateDialog : public QDialog {
     Q_OBJECT
 
@@ -44,12 +40,15 @@ public:
     explicit UpdateDialog(const UpdateInfo& info, QWidget* parent = nullptr);
     ~UpdateDialog() override;
 
-    /** @brief Populates version, plaintext changelog, and validated HTTPS download URL from `info`. */
+    // Populates version, plaintext changelog, and validated HTTPS download URL
+    // from `info`.
     void setUpdateInfo(const UpdateInfo& info);
-    /** @brief Renders `plainTextChanges` as plain text (rich-text/HTML rendering disabled). */
+    // Renders `plainTextChanges` as plain text (rich-text/HTML rendering
+    // disabled).
     void setChanges(const QString& plainTextChanges);
     void setNewVersion(const QString& newVersion);
-    /** @brief Stores `url` and enables the Download button only when `AutoUpdater::isStrictHttpsUrl(url)` holds. */
+    // Stores `url` and enables the Download button only when
+    // `AutoUpdater::isStrictHttpsUrl(url)` holds.
     void setUpdateURL(const QUrl& url);
     void setUpdateURL(const QString& url);
 
@@ -61,3 +60,5 @@ private:
     Ui::UpdateDialog* ui;
     QUrl _url;
 };
+
+#endif // VCHAR64_UPDATEDIALOG_H_

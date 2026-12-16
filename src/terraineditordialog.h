@@ -14,12 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file terraineditordialog.h
- * @brief Interactive dialog for authoring 4-bit Edge (NESW) and Corner (Wang) Terrain Sets.
- */
-
-#pragma once
+#ifndef VCHAR64_TERRAINEDITORDIALOG_H_
+#define VCHAR64_TERRAINEDITORDIALOG_H_
 
 #include <cstdint>
 #include <vector>
@@ -34,9 +30,8 @@ class QSpinBox;
 class State;
 class TerrainTilesetCanvas;
 
-/**
- * @brief Configures editor-only C64 Terrain Sets and tags tile edges/corners visually.
- */
+// Interactive dialog for authoring editor-only C64 4-bit Edge (NESW) and
+// Corner (Wang) Terrain Sets and tagging tile edges and corners visually.
 class TerrainEditorDialog : public QDialog {
     Q_OBJECT
 
@@ -63,3 +58,5 @@ private:
     QLabel* _coverageLabel = nullptr;
     TerrainTilesetCanvas* _canvas = nullptr;
 };
+
+#endif // VCHAR64_TERRAINEDITORDIALOG_H_

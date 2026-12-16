@@ -18,20 +18,27 @@ limitations under the License.
 
 #include "materialpalettedialog.h"
 
+#include <cstddef>
+
+#include <QColor>
 #include <QColorDialog>
+#include <QDialog>
 #include <QDialogButtonBox>
 #include <QGridLayout>
 #include <QHBoxLayout>
-#include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSignalBlocker>
+#include <QString>
 #include <QVBoxLayout>
 #include <QWidget>
 
 namespace {
 
+// Returns a QPushButton stylesheet rendering `color` as a solid swatch, or a
+// dashed transparent box when `color` has zero alpha.
 [[nodiscard]] QString SwatchButtonStyle(const QColor& color)
 {
     if (color.alpha() == 0) {
@@ -76,47 +83,48 @@ MaterialPaletteDialog::MaterialPaletteDialog(
     grid->addWidget(new QLabel(tr("<b>Export Constant</b>"), grid_host), 0, 3);
     grid->setColumnStretch(2, 1);
 
-    for (int id = 0; id < vchar64::MaterialPalette::kMaterialCount; ++id) {
-        const int row = id + 1;
+    for (int material_id = 0; material_id < vchar64::MaterialPalette::kMaterialCount; ++material_id) {
+        const int row = material_id + 1;
         auto* const id_label = new QLabel(
-            QStringLiteral("%1 ($%2)").arg(id).arg(id, 1, 16).toUpper(),
+            QStringLiteral("%1 ($%2)").arg(material_id).arg(material_id, 1, 16).toUpper(),
             grid_host);
         grid->addWidget(id_label, row, 0);
 
-        auto* const color_btn = new QPushButton(grid_host);
-        color_btn->setFixedHeight(22);
-        color_btn->setToolTip(tr("Pick Material Vision overlay color (ID 0 supports transparent)"));
-        _colorButtons[static_cast<size_t>(id)] = color_btn;
-        grid->addWidget(color_btn, row, 1);
+        auto* const color_button = new QPushButton(grid_host);
+        color_button->setFixedHeight(22);
+        color_button->setToolTip(tr("Pick Material Vision overlay color (ID 0 supports transparent)"));
+        _colorButtons[static_cast<size_t>(material_id)] = color_button;
+        grid->addWidget(color_button, row, 1);
 
         auto* const name_edit = new QLineEdit(grid_host);
         name_edit->setMaxLength(vchar64::MaterialPalette::kMaxNameLength);
-        name_edit->setPlaceholderText((id == 0) ? tr("(None / Air)") : tr("Unnamed"));
-        _nameEdits[static_cast<size_t>(id)] = name_edit;
+        name_edit->setPlaceholderText((material_id == 0) ? tr("(None / Air)") : tr("Unnamed"));
+        _nameEdits[static_cast<size_t>(material_id)] = name_edit;
         grid->addWidget(name_edit, row, 2);
 
         auto* const macro_label = new QLabel(grid_host);
         macro_label->setMinimumWidth(130);
-        _macroLabels[static_cast<size_t>(id)] = macro_label;
+        _macroLabels[static_cast<size_t>(material_id)] = macro_label;
         grid->addWidget(macro_label, row, 3);
 
-        connect(color_btn, &QPushButton::clicked, this, [this, id]() {
-            const QColor current = _workingPalette.entries[static_cast<size_t>(id)].color;
-            const QColor picked = QColorDialog::getColor(
-                current.alpha() == 0 ? QColor(128, 128, 128, 255) : current,
+        connect(color_button, &QPushButton::clicked, this, [this, material_id]() {
+            const QColor current_color = _workingPalette.entries[static_cast<size_t>(material_id)].color;
+            const QColor picked_color = QColorDialog::getColor(
+                current_color.alpha() == 0 ? QColor(128, 128, 128, 255) : current_color,
                 this,
-                tr("Material %1 Color").arg(id),
+                tr("Material %1 Color").arg(material_id),
                 QColorDialog::ShowAlphaChannel);
-            if (picked.isValid()) {
-                _workingPalette.entries[static_cast<size_t>(id)].color = picked;
-                syncRow(id);
+            if (picked_color.isValid()) {
+                _workingPalette.entries[static_cast<size_t>(material_id)].color = picked_color;
+                syncRow(material_id);
             }
         });
 
-        connect(name_edit, &QLineEdit::textChanged, this, [this, id](const QString& text) {
-            _workingPalette.entries[static_cast<size_t>(id)].name = vchar64::MaterialPalette::sanitizeName(text);
-            const QString macro = _workingPalette.macroIdentifier(id);
-            _macroLabels[static_cast<size_t>(id)]->setText(macro.isEmpty() ? QStringLiteral("—") : macro);
+        connect(name_edit, &QLineEdit::textChanged, this, [this, material_id](const QString& text) {
+            _workingPalette.entries[static_cast<size_t>(material_id)].name = vchar64::MaterialPalette::sanitizeName(text);
+            const QString macro_identifier = _workingPalette.macroIdentifier(material_id);
+            _macroLabels[static_cast<size_t>(material_id)]->setText(
+                macro_identifier.isEmpty() ? QStringLiteral("—") : macro_identifier);
         });
     }
 
@@ -124,12 +132,12 @@ MaterialPaletteDialog::MaterialPaletteDialog(
     main_layout->addWidget(scroll_area, 1);
 
     auto* const bottom_row = new QHBoxLayout();
-    auto* const reset_btn = new QPushButton(tr("Reset Defaults"), this);
-    connect(reset_btn, &QPushButton::clicked, this, [this]() {
+    auto* const reset_button = new QPushButton(tr("Reset Defaults"), this);
+    connect(reset_button, &QPushButton::clicked, this, [this]() {
         _workingPalette = vchar64::MaterialPalette::makeDefault();
         syncAllRows();
     });
-    bottom_row->addWidget(reset_btn);
+    bottom_row->addWidget(reset_button);
     bottom_row->addStretch();
 
     auto* const button_box = new QDialogButtonBox(
@@ -146,33 +154,34 @@ MaterialPaletteDialog::MaterialPaletteDialog(
 vchar64::MaterialPalette MaterialPaletteDialog::resultPalette() const
 {
     vchar64::MaterialPalette result = _workingPalette;
-    for (int id = 0; id < vchar64::MaterialPalette::kMaterialCount; ++id) {
-        result.entries[static_cast<size_t>(id)].name = vchar64::MaterialPalette::sanitizeName(
-            _nameEdits[static_cast<size_t>(id)]->text());
+    for (int material_id = 0; material_id < vchar64::MaterialPalette::kMaterialCount; ++material_id) {
+        result.entries[static_cast<size_t>(material_id)].name = vchar64::MaterialPalette::sanitizeName(
+            _nameEdits[static_cast<size_t>(material_id)]->text());
     }
     return result;
 }
 
-void MaterialPaletteDialog::syncRow(int id)
+void MaterialPaletteDialog::syncRow(int material_id)
 {
-    const vchar64::MaterialDefinition& entry = _workingPalette.entries[static_cast<size_t>(id)];
-    QPushButton* const btn = _colorButtons[static_cast<size_t>(id)];
-    btn->setStyleSheet(SwatchButtonStyle(entry.color));
-    btn->setText((entry.color.alpha() == 0) ? tr("Off") : QString());
+    const vchar64::MaterialDefinition& entry = _workingPalette.entries[static_cast<size_t>(material_id)];
+    QPushButton* const color_button = _colorButtons[static_cast<size_t>(material_id)];
+    color_button->setStyleSheet(SwatchButtonStyle(entry.color));
+    color_button->setText((entry.color.alpha() == 0) ? tr("Off") : QString());
 
-    QLineEdit* const edit = _nameEdits[static_cast<size_t>(id)];
-    if (edit->text() != entry.name) {
-        const QSignalBlocker blocker(edit);
-        edit->setText(entry.name);
+    QLineEdit* const name_edit = _nameEdits[static_cast<size_t>(material_id)];
+    if (name_edit->text() != entry.name) {
+        const QSignalBlocker blocker(name_edit);
+        name_edit->setText(entry.name);
     }
 
-    const QString macro = _workingPalette.macroIdentifier(id);
-    _macroLabels[static_cast<size_t>(id)]->setText(macro.isEmpty() ? QStringLiteral("—") : macro);
+    const QString macro_identifier = _workingPalette.macroIdentifier(material_id);
+    _macroLabels[static_cast<size_t>(material_id)]->setText(
+        macro_identifier.isEmpty() ? QStringLiteral("—") : macro_identifier);
 }
 
 void MaterialPaletteDialog::syncAllRows()
 {
-    for (int id = 0; id < vchar64::MaterialPalette::kMaterialCount; ++id) {
-        syncRow(id);
+    for (int material_id = 0; material_id < vchar64::MaterialPalette::kMaterialCount; ++material_id) {
+        syncRow(material_id);
     }
 }

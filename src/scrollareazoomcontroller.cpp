@@ -22,7 +22,11 @@ limitations under the License.
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
+#include <optional>
 
+#include <QObject>
+#include <QPointF>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSize>

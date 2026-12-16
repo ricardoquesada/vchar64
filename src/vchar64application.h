@@ -14,7 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-#pragma once
+#ifndef VCHAR64_VCHAR64APPLICATION_H_
+#define VCHAR64_VCHAR64APPLICATION_H_
 
 #include <QApplication>
 #include <QStringList>
@@ -25,15 +26,18 @@ class VChar64Application : public QApplication {
 public:
     explicit VChar64Application(int& argc, char** argv);
 
-    /** @brief Drains macOS Finder file-open paths queued before `fileOpenRequest` was connected. */
+    // Drains macOS Finder file-open paths queued before `fileOpenRequest` was
+    // connected.
     [[nodiscard]] QStringList takePendingOpenFiles();
-
-protected:
-    bool event(QEvent* event) override;
 
 signals:
     void fileOpenRequest(const QString& file);
 
+protected:
+    bool event(QEvent* event) override;
+
 private:
     QStringList _pendingOpenFiles;
 };
+
+#endif // VCHAR64_VCHAR64APPLICATION_H_

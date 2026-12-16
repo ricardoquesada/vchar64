@@ -14,21 +14,17 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file swappensdialog.h
- * @brief Modal dialog for swapping pixel values between two VIC-II pens across a tile or charset range.
- */
-
-#pragma once
+#ifndef VCHAR64_SWAPPENSDIALOG_H_
+#define VCHAR64_SWAPPENSDIALOG_H_
 
 #include <QDialog>
 
 class QComboBox;
 class State;
 
-/**
- * @brief Lets the user pick two pens (`penA`, `penB`) and a target scope (`Active Tile`, `Selected Chars`, or `All Chars`).
- */
+// Modal dialog for swapping pixel values between two VIC-II pens (`penA`,
+// `penB`) across a target scope (`Active Tile`, `Selected Chars`, or
+// `All Chars`).
 class SwapPensDialog : public QDialog {
     Q_OBJECT
 
@@ -50,3 +46,5 @@ private:
     QComboBox* _comboPenB = nullptr;
     QComboBox* _comboScope = nullptr;
 };
+
+#endif // VCHAR64_SWAPPENSDIALOG_H_

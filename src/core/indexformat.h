@@ -14,36 +14,32 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-#pragma once
-
-/**
- * @file indexformat.h
- * @brief Decimal + `$`-hex formatting for C64 char, tile, and map indices shown in the UI.
- */
+#ifndef VCHAR64_CORE_INDEXFORMAT_H_
+#define VCHAR64_CORE_INDEXFORMAT_H_
 
 #include <QString>
 
 namespace vchar64 {
 
-/**
- * @brief Formats an index as decimal followed by a `$`-prefixed uppercase hex value.
- *
- * Hex digits are zero-padded to at least two digits and widen naturally for
- * values above `255`. Negative (invalid) values are rendered as plain decimal.
- *
- * Examples:
- * - `0`   -> `"0 ($00)"`
- * - `66`  -> `"66 ($42)"`
- * - `300` -> `"300 ($12C)"`
- * - `-1`  -> `"-1"`
- */
+// Formats a C64 char, tile, or map index as decimal followed by a `$`-prefixed
+// uppercase hexadecimal value. Hex digits are zero-padded to at least two
+// digits and widen naturally for values above 255. Negative (invalid) values
+// are rendered as plain decimal.
+//
+// Examples:
+// - 0   -> "0 ($00)"
+// - 66  -> "66 ($42)"
+// - 300 -> "300 ($12C)"
+// - -1  -> "-1"
 [[nodiscard]] inline QString formatIndexDecHex(int value)
 {
     if (value < 0) {
         return QString::number(value);
     }
-    const QString hex = QString::number(value, 16).toUpper().rightJustified(2, QLatin1Char('0'));
-    return QStringLiteral("%1 ($%2)").arg(value).arg(hex);
+    const QString hex_digits = QString::number(value, 16).toUpper().rightJustified(2, QLatin1Char('0'));
+    return QStringLiteral("%1 ($%2)").arg(value).arg(hex_digits);
 }
 
 } // namespace vchar64
+
+#endif // VCHAR64_CORE_INDEXFORMAT_H_

@@ -37,23 +37,26 @@ limitations under the License.
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <memory>
 #include <utility>
 #include <vector>
 
 #include <QByteArray>
 #include <QFile>
 #include <QIODevice>
+#include <QLatin1Char>
 #include <QSize>
 #include <QString>
 #include <QtEndian>
 
 #include "core/animation.h"
+#include "core/asmdialect.h"
 #include "core/entitylayer.h"
 #include "core/fontkerning.h"
 #include "core/hardwareprofile.h"
 #include "core/keymap.h"
+#include "core/materialpalette.h"
 #include "core/result.h"
+#include "core/terrainset.h"
 #include "state.h"
 
 namespace {
@@ -96,28 +99,28 @@ constexpr uint32_t kMaxMetadataChunkBytes = 1024U * 1024U;
         if (offset + 2 > payload.size()) {
             return false;
         }
-        const quint16 byte_len = qFromLittleEndian<quint16>(
+        const quint16 byte_length = qFromLittleEndian<quint16>(
             reinterpret_cast<const uchar*>(payload.constData() + offset));
         offset += 2;
-        if (offset + static_cast<qsizetype>(byte_len) > payload.size()) {
+        if (offset + static_cast<qsizetype>(byte_length) > payload.size()) {
             return false;
         }
-        if (static_cast<int>(i) < map_count && byte_len > 0U) {
+        if (static_cast<int>(i) < map_count && byte_length > 0U) {
             (*out_names)[static_cast<size_t>(i)] = QString::fromUtf8(
                 payload.constData() + offset,
-                static_cast<qsizetype>(byte_len))
+                static_cast<qsizetype>(byte_length))
                                                        .trimmed()
                                                        .left(State::kMaxMapNameLength);
         }
-        offset += static_cast<qsizetype>(byte_len);
+        offset += static_cast<qsizetype>(byte_length);
     }
     return true;
 }
 
-constexpr uint8_t kKernChunkVersion = 1U;
-constexpr uint8_t kKernFlagEnabled = 0x01U;
-constexpr uint8_t kKernFlagExportChecked = 0x02U;
-constexpr uint8_t kKernValidFlagsMask = kKernFlagEnabled | kKernFlagExportChecked;
+constexpr uint8_t kKerningChunkVersion = 1U;
+constexpr uint8_t kKerningFlagEnabled = 0x01U;
+constexpr uint8_t kKerningFlagExportChecked = 0x02U;
+constexpr uint8_t kKerningValidFlagsMask = kKerningFlagEnabled | kKerningFlagExportChecked;
 
 // Holds staged kerning metrics and export settings decoded from a v6 "KERN" chunk.
 struct ParsedKerningChunk {
@@ -126,7 +129,7 @@ struct ParsedKerningChunk {
     vchar64::FontKerningTable table;
 };
 
-// Parses and validates a v6 "KERN" metadata chunk payload into out_chunk.
+// Parses and validates a v6 "KERN" metadata chunk payload into `out_chunk`.
 // Checks uint64_t byte bounds, version 1, flag/count consistency, tile index
 // bounds, and UTF-32 code-point validity. Returns false on any malformed input.
 [[nodiscard]] bool ParseFontKerningChunk(
@@ -147,21 +150,19 @@ struct ParsedKerningChunk {
     const uint16_t glyph_count = qFromLittleEndian<quint16>(bytes + 6);
     const uint16_t pair_count = qFromLittleEndian<quint16>(bytes + 8);
 
-    if (chunk_version != kKernChunkVersion || (flags & static_cast<uint8_t>(~kKernValidFlagsMask)) != 0U) {
+    if (chunk_version != kKerningChunkVersion
+        || (flags & static_cast<uint8_t>(~kKerningValidFlagsMask)) != 0U) {
         return false;
     }
 
-    const bool kerning_enabled = (flags & kKernFlagEnabled) != 0U;
-    const bool export_kerning_checked = (flags & kKernFlagExportChecked) != 0U;
+    const bool kerning_enabled = (flags & kKerningFlagEnabled) != 0U;
+    const bool export_kerning_checked = (flags & kKerningFlagExportChecked) != 0U;
 
-    if (!kerning_enabled) {
-        if (glyph_count != 0U || pair_count != 0U) {
-            return false;
-        }
-    } else {
-        if (glyph_count == 0U || static_cast<int>(glyph_count) > max_tiles) {
-            return false;
-        }
+    if (!kerning_enabled && (glyph_count != 0U || pair_count != 0U)) {
+        return false;
+    }
+    if (kerning_enabled && (glyph_count == 0U || static_cast<int>(glyph_count) > max_tiles)) {
+        return false;
     }
     if (static_cast<int>(pair_count) > vchar64::FontKerningTable::kMaxPairs) {
         return false;
@@ -188,15 +189,15 @@ struct ParsedKerningChunk {
             const int16_t left_margin = static_cast<int16_t>(
                 qFromLittleEndian<quint16>(bytes + offset));
             const uint16_t advance_width = qFromLittleEndian<quint16>(bytes + offset + 2U);
-            const uint32_t raw_cp = qFromLittleEndian<quint32>(bytes + offset + 4U);
-            const char32_t sanitized_cp = (raw_cp <= 0x10FFFFU
-                                              && (raw_cp < 0xD800U || raw_cp > 0xDFFFU))
-                ? static_cast<char32_t>(raw_cp)
+            const uint32_t raw_code_point = qFromLittleEndian<quint32>(bytes + offset + 4U);
+            const char32_t sanitized_code_point = (raw_code_point <= 0x10FFFFU
+                                                      && (raw_code_point < 0xD800U || raw_code_point > 0xDFFFU))
+                ? static_cast<char32_t>(raw_code_point)
                 : char32_t { 0U };
             parsed.table.glyphs.push_back(vchar64::GlyphSpacingMetric {
                 left_margin,
                 advance_width,
-                sanitized_cp });
+                sanitized_code_point });
             offset += 8U;
         }
 
@@ -231,9 +232,10 @@ struct ParsedCharColorsChunk {
     State::CharScreenColorsBuffer char_screen_colors;
 };
 
-// Parses and validates a v6 "CHCL" metadata chunk payload into out_chunk.
+// Parses and validates a v6 "CHCL" metadata chunk payload into `out_chunk`.
 // Format: uint16 LE count (1..effective_chars), count * (color & 0x0F),
 // uint8 has_screen_colors (0|1), optional count * screen_color.
+// Returns false on truncated or malformed payloads.
 [[nodiscard]] bool ParseCharColorsChunk(
     const QByteArray& payload,
     int effective_chars,
@@ -293,9 +295,10 @@ struct ParsedCharMaterialsChunk {
     std::vector<uint8_t> materials;
 };
 
-// Parses and validates a v6 "CHMT" metadata chunk payload into out_chunk.
+// Parses and validates a v6 "CHMT" metadata chunk payload into `out_chunk`.
 // Format: uint8 export_enabled (0|1), uint16 LE address_materials,
 // uint16 LE count (0..effective_chars), count * (material & 0x0F).
+// Returns false on truncated or malformed payloads.
 [[nodiscard]] bool ParseCharMaterialsChunk(
     const QByteArray& payload,
     int effective_chars,
@@ -352,9 +355,10 @@ struct ParsedTileTagsChunk {
     std::vector<uint8_t> tags;
 };
 
-// Parses and validates a v6 "TLTG" metadata chunk payload into out_chunk.
+// Parses and validates a v6 "TLTG" metadata chunk payload into `out_chunk`.
 // Format: uint8 export_enabled (0|1), uint16 LE address_tile_tags,
 // uint16 LE count (0..num_tiles), count * tile_tag.
+// Returns false on truncated or malformed payloads.
 [[nodiscard]] bool ParseTileTagsChunk(
     const QByteArray& payload,
     int num_tiles,
@@ -402,9 +406,10 @@ struct ParsedTileTagsChunk {
     return true;
 }
 
-// Parses and validates a v6 "TLNM" metadata chunk payload into out_names.
-// Format: uint16 LE count (<= num_tiles), count * (uint16 LE byte_len + bytes).
-// Enforces exact byte-length matching and sanitizes each name to <= 32 ASCII.
+// Parses and validates a v6 "TLNM" metadata chunk payload into `out_names`.
+// Format: uint16 LE count (<= num_tiles), count * (uint16 LE byte_length +
+// bytes). Enforces exact byte-length matching and sanitizes each name to
+// <= 32 ASCII characters. Returns false on truncated or malformed payloads.
 [[nodiscard]] bool ParseTileNamesChunk(
     const QByteArray& payload,
     int num_tiles,
@@ -426,19 +431,19 @@ struct ParsedTileTagsChunk {
         if (offset + 2 > payload.size()) {
             return false;
         }
-        const quint16 byte_len = qFromLittleEndian<quint16>(
+        const quint16 byte_length = qFromLittleEndian<quint16>(
             reinterpret_cast<const uchar*>(payload.constData() + offset));
         offset += 2;
-        if (offset + static_cast<qsizetype>(byte_len) > payload.size()) {
+        if (offset + static_cast<qsizetype>(byte_length) > payload.size()) {
             return false;
         }
-        if (byte_len > 0U) {
+        if (byte_length > 0U) {
             parsed[static_cast<size_t>(i)] = State::sanitizeTileName(
                 QString::fromUtf8(
                     payload.constData() + offset,
-                    static_cast<qsizetype>(byte_len)));
+                    static_cast<qsizetype>(byte_length)));
         }
-        offset += static_cast<qsizetype>(byte_len);
+        offset += static_cast<qsizetype>(byte_length);
     }
 
     if (offset != payload.size()) {
@@ -473,7 +478,7 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
 }
 
 // Ensures `device` is open for reading without reopening already-open QBuffer
-// streams.
+// streams. Returns true if `device` is open and readable.
 [[nodiscard]] bool EnsureOpenReadOnly(QIODevice& device)
 {
     if (device.isOpen()) {
@@ -482,9 +487,9 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
     return device.open(QIODevice::ReadOnly);
 }
 
-// Reads exactly `byte_count` bytes into `dst`, returning false on EOF or short
-// reads.
-[[nodiscard]] bool ReadExactBytes(QIODevice& device, void* dst, qint64 byte_count)
+// Reads exactly `byte_count` bytes into `destination`, returning false on EOF
+// or short reads.
+[[nodiscard]] bool ReadExactBytes(QIODevice& device, void* destination, qint64 byte_count)
 {
     if (byte_count < 0) {
         return false;
@@ -492,11 +497,11 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
     if (byte_count == 0) {
         return true;
     }
-    return device.read(static_cast<char*>(dst), byte_count) == byte_count;
+    return device.read(static_cast<char*>(destination), byte_count) == byte_count;
 }
 
 // Advances `device` by `byte_count` bytes with overflow and EOF bounds
-// validation.
+// validation, returning false on invalid count or seek failure.
 [[nodiscard]] bool SkipExactBytes(QIODevice& device, qint64 byte_count)
 {
     if (byte_count < 0) {
@@ -505,22 +510,23 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
     if (byte_count == 0) {
         return true;
     }
-    const qint64 target_pos = device.pos() + byte_count;
-    if (target_pos < device.pos() || target_pos > device.size()) {
+    const qint64 target_position = device.pos() + byte_count;
+    if (target_position < device.pos() || target_position > device.size()) {
         return false;
     }
-    return device.seek(target_pos);
+    return device.seek(target_position);
 }
 
-// Reads up to `max_chars` 8-byte glyphs into `dst_charset` and seeks past any
+// Reads up to `max_chars` 8-byte glyphs into `out_charset` and seeks past any
 // excess characters (> `max_chars`), recording a non-fatal warning on truncation.
-// When `preserve_exact_count` is false (Text/ECM), `dst_charset` is always
+// When `preserve_exact_count` is false (Text/ECM), `out_charset` is always
 // allocated to `max_chars * 8` bytes (2,048 B); when true (Bitmap), it is sized
-// to `max(1, min(num_chars_in_file, max_chars)) * 8` bytes.
+// to `max(1, min(num_chars_in_file, max_chars)) * 8` bytes. Returns false on
+// invalid bounds or read/seek failure.
 [[nodiscard]] bool ReadClampedCharset(
     QIODevice& device,
     int num_chars_in_file,
-    State::CharsetBuffer& dst_charset,
+    State::CharsetBuffer& out_charset,
     vchar64::ImportReport& report,
     qint64& total_bytes_consumed,
     int max_chars = State::CHAR_BUFFER_SIZE / 8,
@@ -532,9 +538,9 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
 
     const int chars_stored = std::min(num_chars_in_file, max_chars);
     const int buffer_chars = preserve_exact_count ? std::max(1, chars_stored) : max_chars;
-    dst_charset = State::makeDefaultCharsetBuffer(buffer_chars);
+    out_charset = State::makeDefaultCharsetBuffer(buffer_chars);
     const qint64 bytes_to_read = static_cast<qint64>(chars_stored) * 8LL;
-    if (!ReadExactBytes(device, dst_charset.data(), bytes_to_read)) {
+    if (!ReadExactBytes(device, out_charset.data(), bytes_to_read)) {
         return false;
     }
     total_bytes_consumed += bytes_to_read;
@@ -554,32 +560,33 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
     return true;
 }
 
-// Reads up to `max_stored` 4-bit Color RAM nibbles into `dst_colors` and seeks
+// Reads up to `max_stored` 4-bit Color RAM nibbles into `out_colors` and seeks
 // past any excess entries, recording a non-fatal warning on truncation.
+// Returns false on invalid bounds or read/seek failure.
 [[nodiscard]] bool ReadClampedTileColors(
     QIODevice& device,
     int count_in_file,
-    State::TileColorsBuffer& dst_colors,
+    State::TileColorsBuffer& out_colors,
     vchar64::ImportReport& report,
     const QString& label,
     qint64& total_bytes_consumed,
     int max_stored = State::kLegacyTileColorsCount)
 {
     if (count_in_file < 0 || max_stored < 0
-        || static_cast<size_t>(max_stored) > dst_colors.size()) {
+        || static_cast<size_t>(max_stored) > out_colors.size()) {
         return false;
     }
 
     const int stored = std::min(count_in_file, max_stored);
-    std::vector<uint8_t> raw_attrs(static_cast<size_t>(stored), 0U);
-    if (!ReadExactBytes(device, raw_attrs.data(), static_cast<qint64>(stored))) {
+    const size_t stored_count = static_cast<size_t>(stored);
+    std::vector<uint8_t> raw_attributes(stored_count, 0U);
+    if (!ReadExactBytes(device, raw_attributes.data(), static_cast<qint64>(stored))) {
         return false;
     }
     total_bytes_consumed += static_cast<qint64>(stored);
 
-    for (int i = 0; i < stored; ++i) {
-        const size_t idx = static_cast<size_t>(i);
-        dst_colors[idx] = static_cast<uint8_t>(raw_attrs[idx] & 0x0FU);
+    for (size_t i = 0U; i < stored_count; ++i) {
+        out_colors[i] = static_cast<uint8_t>(raw_attributes[i] & 0x0FU);
     }
 
     if (count_in_file > stored) {
@@ -600,22 +607,23 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
 
 // Reads up to `max_stored` CTM v9 Bitmap color tuples (`stride == 2` for
 // `Bitmap_HR`: `[VmxLo, VmxHi]`; `stride == 3` for `Bitmap_MC`:
-// `[CmxLo, VmxLo, VmxHi]`) into `dst_colors` (`CmxLo`) and `dst_screen_colors`
+// `[CmxLo, VmxLo, VmxHi]`) into `out_colors` (`CmxLo`) and `out_screen_colors`
 // (`(VmxHi << 4) | VmxLo`), seeking past any excess entries with a warning.
+// Returns false on invalid bounds, truncated input, or seek failure.
 [[nodiscard]] bool ReadClampedCtm9BitmapColors(
     QIODevice& device,
     int count_in_file,
     int stride,
-    State::TileColorsBuffer& dst_colors,
-    State::TileScreenColorsBuffer& dst_screen_colors,
+    State::TileColorsBuffer& out_colors,
+    State::TileScreenColorsBuffer& out_screen_colors,
     vchar64::ImportReport& report,
     const QString& label,
     qint64& total_bytes_consumed,
     int max_stored)
 {
     if (count_in_file < 0 || (stride != 2 && stride != 3) || max_stored < 0
-        || static_cast<size_t>(max_stored) > dst_colors.size()
-        || static_cast<size_t>(max_stored) > dst_screen_colors.size()) {
+        || static_cast<size_t>(max_stored) > out_colors.size()
+        || static_cast<size_t>(max_stored) > out_screen_colors.size()) {
         return false;
     }
 
@@ -629,26 +637,26 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
     }
 
     const int stored = std::min(count_in_file, max_stored);
-    const size_t stored_bytes = static_cast<size_t>(stored) * static_cast<size_t>(stride);
-    std::vector<uint8_t> raw_attrs(stored_bytes, 0U);
-    if (!ReadExactBytes(device, raw_attrs.data(), static_cast<qint64>(stored_bytes))) {
+    const size_t stored_count = static_cast<size_t>(stored);
+    const size_t stored_bytes = stored_count * static_cast<size_t>(stride);
+    std::vector<uint8_t> raw_attributes(stored_bytes, 0U);
+    if (!ReadExactBytes(device, raw_attributes.data(), static_cast<qint64>(stored_bytes))) {
         return false;
     }
     total_bytes_consumed += static_cast<qint64>(stored_bytes);
 
-    for (int i = 0; i < stored; ++i) {
-        const size_t idx = static_cast<size_t>(i);
-        const size_t base = idx * static_cast<size_t>(stride);
+    for (size_t i = 0U; i < stored_count; ++i) {
+        const size_t entry_offset = i * static_cast<size_t>(stride);
         if (stride == 2) {
-            const uint8_t vmx_lo = static_cast<uint8_t>(raw_attrs[base] & 0x0FU);
-            const uint8_t vmx_hi = static_cast<uint8_t>(raw_attrs[base + 1U] & 0x0FU);
-            dst_screen_colors[idx] = static_cast<uint8_t>((vmx_hi << 4U) | vmx_lo);
+            const uint8_t vmx_lo = static_cast<uint8_t>(raw_attributes[entry_offset] & 0x0FU);
+            const uint8_t vmx_hi = static_cast<uint8_t>(raw_attributes[entry_offset + 1U] & 0x0FU);
+            out_screen_colors[i] = static_cast<uint8_t>((vmx_hi << 4U) | vmx_lo);
         } else {
-            const uint8_t cmx_lo = static_cast<uint8_t>(raw_attrs[base] & 0x0FU);
-            const uint8_t vmx_lo = static_cast<uint8_t>(raw_attrs[base + 1U] & 0x0FU);
-            const uint8_t vmx_hi = static_cast<uint8_t>(raw_attrs[base + 2U] & 0x0FU);
-            dst_colors[idx] = cmx_lo;
-            dst_screen_colors[idx] = static_cast<uint8_t>((vmx_hi << 4U) | vmx_lo);
+            const uint8_t cmx_lo = static_cast<uint8_t>(raw_attributes[entry_offset] & 0x0FU);
+            const uint8_t vmx_lo = static_cast<uint8_t>(raw_attributes[entry_offset + 1U] & 0x0FU);
+            const uint8_t vmx_hi = static_cast<uint8_t>(raw_attributes[entry_offset + 2U] & 0x0FU);
+            out_colors[i] = cmx_lo;
+            out_screen_colors[i] = static_cast<uint8_t>((vmx_hi << 4U) | vmx_lo);
         }
     }
 
@@ -727,7 +735,7 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
     int terminators_found = 0;
 
     while (terminators_found < num_tiles) {
-        const qint64 chunk_start_pos = device.pos();
+        const qint64 chunk_start_offset = device.pos();
         const qint64 bytes_read = device.read(
             scan_buffer.data(),
             static_cast<qint64>(scan_buffer.size()));
@@ -740,7 +748,7 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
                 ++terminators_found;
                 if (terminators_found == num_tiles) {
                     const qint64 consumed_in_chunk = offset + 1LL;
-                    if (!device.seek(chunk_start_pos + consumed_in_chunk)) {
+                    if (!device.seek(chunk_start_offset + consumed_in_chunk)) {
                         return false;
                     }
                     bytes_consumed += consumed_in_chunk;
@@ -758,6 +766,7 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
 // the low nybble (`& 0x0F`) into `out_colors` and always extracting the high
 // nybble (`(byte >> 4) & 0x0F`) into `out_materials` (lazy-empty if all zero).
 // Skips any excess bytes beyond `max_stored` to preserve stream alignment.
+// Returns false on invalid bounds or read/seek failure.
 [[nodiscard]] bool ReadClampedCtmCharAttribs(
     QIODevice& device,
     int count_in_file,
@@ -774,27 +783,26 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
     }
 
     const int stored = std::min(count_in_file, max_stored);
-    std::vector<uint8_t> raw_attrs(static_cast<size_t>(stored), 0U);
-    if (!ReadExactBytes(device, raw_attrs.data(), static_cast<qint64>(stored))) {
+    const size_t stored_count = static_cast<size_t>(stored);
+    std::vector<uint8_t> raw_attributes(stored_count, 0U);
+    if (!ReadExactBytes(device, raw_attributes.data(), static_cast<qint64>(stored))) {
         return false;
     }
     total_bytes_consumed += static_cast<qint64>(stored);
 
     if (out_colors != nullptr) {
-        for (int i = 0; i < stored; ++i) {
-            const size_t idx = static_cast<size_t>(i);
-            (*out_colors)[idx] = static_cast<uint8_t>(raw_attrs[idx] & 0x0FU);
+        for (size_t i = 0U; i < stored_count; ++i) {
+            (*out_colors)[i] = static_cast<uint8_t>(raw_attributes[i] & 0x0FU);
         }
     }
 
     if (out_materials != nullptr) {
         bool any_non_zero = false;
-        std::vector<uint8_t> materials(static_cast<size_t>(stored), 0U);
-        for (int i = 0; i < stored; ++i) {
-            const size_t idx = static_cast<size_t>(i);
-            const uint8_t mat = static_cast<uint8_t>((raw_attrs[idx] >> 4U) & State::kMaxCharMaterial);
-            materials[idx] = mat;
-            if (mat != 0U) {
+        std::vector<uint8_t> materials(stored_count, 0U);
+        for (size_t i = 0U; i < stored_count; ++i) {
+            const uint8_t material = static_cast<uint8_t>((raw_attributes[i] >> 4U) & State::kMaxCharMaterial);
+            materials[i] = material;
+            if (material != 0U) {
                 any_non_zero = true;
             }
         }
@@ -826,7 +834,7 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
 // Reads up to `max_stored` bytes from a CTM v9 single-byte metadata block
 // (`CHARMATRS` with `byte_mask = 0x0F`, or `TILETAGS` with `byte_mask = 0xFF`),
 // skipping any excess entries. Leaves `out_values` empty when all read entries
-// are zero.
+// are zero. Returns false on invalid bounds or read/seek failure.
 [[nodiscard]] bool ReadClampedCtm9ByteMetadata(
     QIODevice& device,
     int count_in_file,
@@ -840,17 +848,17 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
     }
 
     const int stored = std::min(count_in_file, max_stored);
-    std::vector<uint8_t> raw_bytes(static_cast<size_t>(stored), 0U);
+    const size_t stored_count = static_cast<size_t>(stored);
+    std::vector<uint8_t> raw_bytes(stored_count, 0U);
     if (!ReadExactBytes(device, raw_bytes.data(), static_cast<qint64>(stored))) {
         return false;
     }
     total_bytes_consumed += static_cast<qint64>(stored);
 
     bool any_non_zero = false;
-    for (int i = 0; i < stored; ++i) {
-        const size_t idx = static_cast<size_t>(i);
-        raw_bytes[idx] = static_cast<uint8_t>(raw_bytes[idx] & byte_mask);
-        if (raw_bytes[idx] != 0U) {
+    for (size_t i = 0U; i < stored_count; ++i) {
+        raw_bytes[i] = static_cast<uint8_t>(raw_bytes[i] & byte_mask);
+        if (raw_bytes[i] != 0U) {
             any_non_zero = true;
         }
     }
@@ -874,7 +882,8 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
 // Reads `effective_tiles` NUL-terminated ASCII tile names using a bounded 4 KiB
 // stack buffer, sanitizing each to <= 32 printable ASCII chars, and skips any
 // excess `num_tiles - effective_tiles` names via SkipCtm9TileNames(). Leaves
-// `out_names` empty when all stored tile names are empty.
+// `out_names` empty when all stored tile names are empty. Returns false on
+// invalid bounds, sequential devices, or premature EOF.
 [[nodiscard]] bool ReadCtm9TileNames(
     QIODevice& device,
     int num_tiles,
@@ -899,7 +908,7 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
     bool any_non_empty = false;
 
     while (names_read < effective_tiles) {
-        const qint64 chunk_start_pos = device.pos();
+        const qint64 chunk_start_offset = device.pos();
         const qint64 bytes_read = device.read(
             scan_buffer.data(),
             static_cast<qint64>(scan_buffer.size()));
@@ -908,8 +917,8 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
         }
 
         for (qint64 offset = 0; offset < bytes_read; ++offset) {
-            const char ch = scan_buffer[static_cast<size_t>(offset)];
-            if (ch == '\0') {
+            const char byte = scan_buffer[static_cast<size_t>(offset)];
+            if (byte == '\0') {
                 const QString sanitized = State::sanitizeTileName(QString::fromLatin1(current_raw));
                 if (!sanitized.isEmpty()) {
                     any_non_empty = true;
@@ -919,14 +928,14 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
                 ++names_read;
                 if (names_read == effective_tiles) {
                     const qint64 consumed_in_chunk = offset + 1LL;
-                    if (!device.seek(chunk_start_pos + consumed_in_chunk)) {
+                    if (!device.seek(chunk_start_offset + consumed_in_chunk)) {
                         return false;
                     }
                     bytes_consumed += consumed_in_chunk;
                     break;
                 }
             } else if (static_cast<size_t>(current_raw.size()) < kMaxRawNameBytes) {
-                current_raw.append(ch);
+                current_raw.append(byte);
             }
         }
         if (names_read < effective_tiles) {
@@ -934,10 +943,9 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
         }
     }
 
-    if (num_tiles > effective_tiles) {
-        if (!SkipCtm9TileNames(device, num_tiles - effective_tiles, bytes_consumed)) {
-            return false;
-        }
+    if (num_tiles > effective_tiles
+        && !SkipCtm9TileNames(device, num_tiles - effective_tiles, bytes_consumed)) {
+        return false;
     }
 
     if (any_non_empty) {
@@ -946,6 +954,9 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
     return true;
 }
 
+// Parses and validates a v6 "MCOL" per-map $D021-$D024 color override chunk
+// payload into `out_overrides` (sized to `map_count`). Returns false if the
+// version, count, flag byte, or total payload length is invalid.
 [[nodiscard]] bool ParseMapColorOverridesChunk(
     const QByteArray& payload,
     size_t map_count,
@@ -971,18 +982,21 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
             return false;
         }
         if (static_cast<size_t>(i) < parsed.size()) {
-            State::MapColorOverride ov;
-            ov.enabled = (data[base] == 1U);
-            for (int p = 0; p < State::PEN_MAX; ++p) {
-                ov.penColors[static_cast<size_t>(p)] = static_cast<uint8_t>(data[base + 1 + p] & 0x0FU);
+            State::MapColorOverride color_override;
+            color_override.enabled = (data[base] == 1U);
+            for (int pen = 0; pen < State::PEN_MAX; ++pen) {
+                color_override.penColors[static_cast<size_t>(pen)] = static_cast<uint8_t>(data[base + 1 + pen] & 0x0FU);
             }
-            parsed[static_cast<size_t>(i)] = ov;
+            parsed[static_cast<size_t>(i)] = color_override;
         }
     }
     *out_overrides = std::move(parsed);
     return true;
 }
 
+// Parses and validates a 7-byte v6 "FGRD" Flexi-Grid configuration chunk
+// payload into `out_config`. Returns false on invalid version, boolean flags,
+// or room dimensions outside [1..kMaxMapDim].
 [[nodiscard]] bool ParseFlexiGridChunk(
     const QByteArray& payload,
     State::FlexiGridConfig* out_config)
@@ -994,17 +1008,19 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
     if (data[0] != 1U || data[1] > 1U || data[6] > 1U) {
         return false;
     }
-    const int room_w = static_cast<int>(qFromLittleEndian<quint16>(data + 2));
-    const int room_h = static_cast<int>(qFromLittleEndian<quint16>(data + 4));
-    if (room_w < 1 || room_w > State::kMaxMapDim || room_h < 1 || room_h > State::kMaxMapDim) {
+    const int room_width = static_cast<int>(qFromLittleEndian<quint16>(data + 2));
+    const int room_height = static_cast<int>(qFromLittleEndian<quint16>(data + 4));
+    if (room_width < 1 || room_width > State::kMaxMapDim
+        || room_height < 1 || room_height > State::kMaxMapDim) {
         return false;
     }
     out_config->enabled = (data[1] == 1U);
-    out_config->roomSize = QSize(room_w, room_h);
+    out_config->roomSize = QSize(room_width, room_height);
     out_config->showRoomIndices = (data[6] == 1U);
     return true;
 }
 
+// Holds staged extended export options decoded from a v6 "XOPT" metadata chunk.
 struct ParsedExtendedExportOptionsChunk {
     uint16_t features_high_mask = 0U;
     uint16_t entities_address = 0x5C00U;
@@ -1015,11 +1031,14 @@ struct ParsedExtendedExportOptionsChunk {
     vchar64::EntitySortOrder entity_sort_order = vchar64::EntitySortOrder::kNone;
 };
 
+// Parses and validates a 9-byte v6 "XOPT" extended export options chunk
+// payload into `out_options`. Returns false on invalid version, size, or enum
+// range values.
 [[nodiscard]] bool ParseExtendedExportOptionsChunk(
     const QByteArray& payload,
-    ParsedExtendedExportOptionsChunk* out_opts)
+    ParsedExtendedExportOptionsChunk* out_options)
 {
-    if (out_opts == nullptr || payload.size() != 9) {
+    if (out_options == nullptr || payload.size() != 9) {
         return false;
     }
     const uchar* const data = reinterpret_cast<const uchar*>(payload.constData());
@@ -1029,13 +1048,13 @@ struct ParsedExtendedExportOptionsChunk {
         || data[8] > static_cast<uint8_t>(vchar64::EntitySortOrder::kByRoom)) {
         return false;
     }
-    out_opts->features_high_mask = qFromLittleEndian<quint16>(data + 1);
-    out_opts->entities_address = qFromLittleEndian<quint16>(data + 3);
-    out_opts->asm_dialect = static_cast<vchar64::AsmDialect>(data[5]);
-    out_opts->map_export_order = static_cast<vchar64::MapExportOrder>(data[6]);
-    out_opts->rle_compress_map = (data[7] & 0x01U) != 0U;
-    out_opts->bundle_single_file = (data[7] & 0x02U) != 0U;
-    out_opts->entity_sort_order = static_cast<vchar64::EntitySortOrder>(data[8]);
+    out_options->features_high_mask = qFromLittleEndian<quint16>(data + 1);
+    out_options->entities_address = qFromLittleEndian<quint16>(data + 3);
+    out_options->asm_dialect = static_cast<vchar64::AsmDialect>(data[5]);
+    out_options->map_export_order = static_cast<vchar64::MapExportOrder>(data[6]);
+    out_options->rle_compress_map = (data[7] & 0x01U) != 0U;
+    out_options->bundle_single_file = (data[7] & 0x02U) != 0U;
+    out_options->entity_sort_order = static_cast<vchar64::EntitySortOrder>(data[8]);
     return true;
 }
 
@@ -1109,20 +1128,21 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadPRG(
     }
 
     const qint64 remaining = device.size() - device.pos();
-    if (remaining < 10LL) { // 2-byte load address + at least one 8-byte glyph
+    // Requires a 2-byte load address plus at least one 8-byte glyph.
+    if (remaining < 10LL) {
         return vchar64::Result<vchar64::ImportReport>::err(
             vchar64::ErrorCode::FileTooSmall,
             QStringLiteral("PRG file is smaller than minimum 10 bytes (%1 bytes)").arg(remaining));
     }
 
-    std::array<uint8_t, 2> addr_bytes { };
-    if (!ReadExactBytes(device, addr_bytes.data(), static_cast<qint64>(addr_bytes.size()))) {
+    std::array<uint8_t, 2> address_bytes { };
+    if (!ReadExactBytes(device, address_bytes.data(), static_cast<qint64>(address_bytes.size()))) {
         return vchar64::Result<vchar64::ImportReport>::err(
             vchar64::ErrorCode::FileReadFailed,
             QStringLiteral("Failed to read 2-byte PRG load address"));
     }
 
-    const quint16 decoded_address = qFromLittleEndian<quint16>(addr_bytes.data());
+    const quint16 decoded_address = qFromLittleEndian<quint16>(address_bytes.data());
     vchar64::Result<vchar64::ImportReport> raw_result = loadRaw(state, device);
     if (!raw_result.isOk()) {
         return raw_result;
@@ -1152,8 +1172,8 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM(State& state, QIODev
             QStringLiteral("Failed to open CTM device for reading"));
     }
 
-    const qint64 start_pos = device.pos();
-    const qint64 remaining = device.size() - start_pos;
+    const qint64 start_offset = device.pos();
+    const qint64 remaining = device.size() - start_offset;
     if (remaining < static_cast<qint64>(sizeof(CTMHeader9))) {
         return vchar64::Result<vchar64::ImportReport>::err(
             vchar64::ErrorCode::FileTooSmall,
@@ -1162,7 +1182,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM(State& state, QIODev
 
     std::array<uint8_t, 4> prefix { };
     if (!ReadExactBytes(device, prefix.data(), static_cast<qint64>(prefix.size()))
-        || !device.seek(start_pos)) {
+        || !device.seek(start_offset)) {
         return vchar64::Result<vchar64::ImportReport>::err(
             vchar64::ErrorCode::FileReadFailed,
             QStringLiteral("Failed to inspect CTM magic prefix"));
@@ -1430,7 +1450,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
             QStringLiteral("Truncated VChar64 charset payload"));
     }
 
-    State::ForegroundColorMode staged_fg_mode = State::FOREGROUND_COLOR_GLOBAL;
+    State::ForegroundColorMode staged_foreground_mode = State::FOREGROUND_COLOR_GLOBAL;
     const int color_buffer_capacity = std::max(max_allowed_tiles, v5_colors_count);
     State::TileColorsBuffer staged_colors = State::makeDefaultTileColorsBuffer(color_buffer_capacity);
     State::TileScreenColorsBuffer staged_tile_screen_colors = State::makeDefaultTileScreenColorsBuffer(color_buffer_capacity);
@@ -1452,13 +1472,13 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                 QStringLiteral("Invalid VChar64 color mode %1").arg(header.color_mode));
         }
         if (header.color_mode == 3U) {
-            staged_fg_mode = State::FOREGROUND_COLOR_PER_CHAR_DEF;
+            staged_foreground_mode = State::FOREGROUND_COLOR_PER_CHAR_DEF;
         } else if (header.color_mode == 2U) {
-            staged_fg_mode = State::FOREGROUND_COLOR_PER_CHAR;
+            staged_foreground_mode = State::FOREGROUND_COLOR_PER_CHAR;
         } else if (header.color_mode == 1U) {
-            staged_fg_mode = State::FOREGROUND_COLOR_PER_TILE;
+            staged_foreground_mode = State::FOREGROUND_COLOR_PER_TILE;
         } else {
-            staged_fg_mode = State::FOREGROUND_COLOR_GLOBAL;
+            staged_foreground_mode = State::FOREGROUND_COLOR_GLOBAL;
         }
 
         const int map_width = static_cast<int>(qFromLittleEndian<quint16>(header.map_width));
@@ -1538,10 +1558,10 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                         vchar64::ErrorCode::FileReadFailed,
                         QStringLiteral("Truncated VChar64 16-bit arbitrary tile table"));
                 }
-                for (uint16_t& char_idx : staged_tile_table) {
-                    char_idx = qFromLittleEndian<quint16>(char_idx);
-                    if (char_idx > max_valid_char) {
-                        char_idx = max_valid_char;
+                for (uint16_t& char_index : staged_tile_table) {
+                    char_index = qFromLittleEndian<quint16>(char_index);
+                    if (char_index > max_valid_char) {
+                        char_index = max_valid_char;
                         ++clamped_tile_chars;
                     }
                 }
@@ -1553,12 +1573,12 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                         QStringLiteral("Truncated VChar64 arbitrary tile table"));
                 }
                 for (size_t i = 0U; i < static_cast<size_t>(tile_table_entries); ++i) {
-                    uint16_t char_idx = raw_table[i];
-                    if (char_idx > max_valid_char) {
-                        char_idx = max_valid_char;
+                    uint16_t char_index = raw_table[i];
+                    if (char_index > max_valid_char) {
+                        char_index = max_valid_char;
                         ++clamped_tile_chars;
                     }
-                    staged_tile_table[i] = char_idx;
+                    staged_tile_table[i] = char_index;
                 }
             }
             bytes_consumed += static_cast<qint64>(tile_table_bytes);
@@ -1574,22 +1594,26 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
         staged_map_sizes.assign(static_cast<size_t>(num_maps), staged_map_size);
         if (v6_variable_map_sizes) {
             uint64_t variable_total_cells = 0ULL;
-            for (uint8_t map_idx = 0U; map_idx < num_maps; ++map_idx) {
-                std::array<uint8_t, 4> dims_raw { };
-                if (!ReadExactBytes(device, dims_raw.data(), 4)) {
+            for (uint8_t map_index = 0U; map_index < num_maps; ++map_index) {
+                std::array<uint8_t, 4> raw_dimensions { };
+                if (!ReadExactBytes(device, raw_dimensions.data(), 4)) {
                     return vchar64::Result<vchar64::ImportReport>::err(
                         vchar64::ErrorCode::FileReadFailed,
                         QStringLiteral("Truncated VChar64 v6 per-map dimension table"));
                 }
                 bytes_consumed += 4;
-                const int w = static_cast<int>(qFromLittleEndian<quint16>(dims_raw.data()));
-                const int h = static_cast<int>(qFromLittleEndian<quint16>(dims_raw.data() + 2));
-                if (w < 1 || w > State::kMaxMapDim || h < 1 || h > State::kMaxMapDim) {
+                const int current_map_width = static_cast<int>(qFromLittleEndian<quint16>(raw_dimensions.data()));
+                const int current_map_height = static_cast<int>(qFromLittleEndian<quint16>(raw_dimensions.data() + 2));
+                if (current_map_width < 1 || current_map_width > State::kMaxMapDim
+                    || current_map_height < 1 || current_map_height > State::kMaxMapDim) {
                     return vchar64::Result<vchar64::ImportReport>::err(
                         vchar64::ErrorCode::InvalidDimensions,
-                        QStringLiteral("Invalid VChar64 v6 per-map dimensions %1x%2").arg(w).arg(h));
+                        QStringLiteral("Invalid VChar64 v6 per-map dimensions %1x%2")
+                            .arg(current_map_width)
+                            .arg(current_map_height));
                 }
-                const uint64_t cells = static_cast<uint64_t>(w) * static_cast<uint64_t>(h);
+                const uint64_t cells = static_cast<uint64_t>(current_map_width)
+                    * static_cast<uint64_t>(current_map_height);
                 variable_total_cells += cells;
                 if (cells > static_cast<uint64_t>(State::kMaxMapCells)
                     || variable_total_cells > static_cast<uint64_t>(State::kMaxTotalMapCells)) {
@@ -1597,7 +1621,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                         vchar64::ErrorCode::InvalidDimensions,
                         QStringLiteral("VChar64 v6 variable map cell count exceeds maximum"));
                 }
-                staged_map_sizes[static_cast<size_t>(map_idx)] = QSize(w, h);
+                staged_map_sizes[static_cast<size_t>(map_index)] = QSize(current_map_width, current_map_height);
             }
             staged_map_size = staged_map_sizes[0];
         }
@@ -1609,45 +1633,46 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
             && (staged_layout_mode == State::TILE_LAYOUT_ARBITRARY || is_v6);
         size_t clamped_map_cells = 0U;
 
-        for (uint8_t map_idx = 0U; map_idx < num_maps; ++map_idx) {
-            const QSize cur_size = staged_map_sizes[static_cast<size_t>(map_idx)];
-            const size_t per_map_cells = static_cast<size_t>(cur_size.width()) * static_cast<size_t>(cur_size.height());
-            const qint64 per_map_qint64 = static_cast<qint64>(per_map_cells);
+        for (uint8_t map_index = 0U; map_index < num_maps; ++map_index) {
+            const QSize current_map_size = staged_map_sizes[static_cast<size_t>(map_index)];
+            const size_t per_map_cells = static_cast<size_t>(current_map_size.width())
+                * static_cast<size_t>(current_map_size.height());
+            const qint64 per_map_byte_count = static_cast<qint64>(per_map_cells);
             if (is_16bit_map) {
                 State::MapBuffer decoded_map(per_map_cells, uint16_t { 0U });
-                const qint64 per_map_le_bytes = static_cast<qint64>(per_map_cells * sizeof(uint16_t));
-                if (!ReadExactBytes(device, decoded_map.data(), per_map_le_bytes)) {
+                const qint64 per_map_word_bytes = static_cast<qint64>(per_map_cells * sizeof(uint16_t));
+                if (!ReadExactBytes(device, decoded_map.data(), per_map_word_bytes)) {
                     return vchar64::Result<vchar64::ImportReport>::err(
                         vchar64::ErrorCode::FileReadFailed,
                         QStringLiteral("Truncated VChar64 16-bit map payload"));
                 }
-                for (uint16_t& tile_idx : decoded_map) {
-                    tile_idx = qFromLittleEndian<quint16>(tile_idx);
-                    if (clamp_to_num_tiles && tile_idx >= static_cast<uint16_t>(v5_num_tiles)) {
-                        tile_idx = static_cast<uint16_t>(v5_num_tiles - 1);
+                for (uint16_t& tile_index : decoded_map) {
+                    tile_index = qFromLittleEndian<quint16>(tile_index);
+                    if (clamp_to_num_tiles && tile_index >= static_cast<uint16_t>(v5_num_tiles)) {
+                        tile_index = static_cast<uint16_t>(v5_num_tiles - 1);
                         ++clamped_map_cells;
                     }
                 }
                 staged_maps.push_back(std::move(decoded_map));
-                bytes_consumed += per_map_le_bytes;
+                bytes_consumed += per_map_word_bytes;
             } else {
                 std::vector<uint8_t> raw_map(per_map_cells, 0U);
-                if (!ReadExactBytes(device, raw_map.data(), per_map_qint64)) {
+                if (!ReadExactBytes(device, raw_map.data(), per_map_byte_count)) {
                     return vchar64::Result<vchar64::ImportReport>::err(
                         vchar64::ErrorCode::FileReadFailed,
                         QStringLiteral("Truncated VChar64 map payload"));
                 }
                 State::MapBuffer decoded_map(raw_map.begin(), raw_map.end());
                 if (clamp_to_num_tiles) {
-                    for (uint16_t& tile_idx : decoded_map) {
-                        if (tile_idx >= static_cast<uint16_t>(v5_num_tiles)) {
-                            tile_idx = static_cast<uint16_t>(v5_num_tiles - 1);
+                    for (uint16_t& tile_index : decoded_map) {
+                        if (tile_index >= static_cast<uint16_t>(v5_num_tiles)) {
+                            tile_index = static_cast<uint16_t>(v5_num_tiles - 1);
                             ++clamped_map_cells;
                         }
                     }
                 }
                 staged_maps.push_back(std::move(decoded_map));
-                bytes_consumed += per_map_qint64;
+                bytes_consumed += per_map_byte_count;
             }
         }
         if (clamped_map_cells > 0U) {
@@ -1660,21 +1685,22 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
 
         if (header.version >= 5U) {
             staged_color_maps.reserve(static_cast<size_t>(num_maps));
-            for (uint8_t map_idx = 0U; map_idx < num_maps; ++map_idx) {
-                const QSize cur_size = staged_map_sizes[static_cast<size_t>(map_idx)];
-                const size_t per_map_cells = static_cast<size_t>(cur_size.width()) * static_cast<size_t>(cur_size.height());
-                const qint64 per_map_qint64 = static_cast<qint64>(per_map_cells);
-                State::ColorMapBuffer color_map_buf(per_map_cells, 0U);
-                if (!ReadExactBytes(device, color_map_buf.data(), per_map_qint64)) {
+            for (uint8_t map_index = 0U; map_index < num_maps; ++map_index) {
+                const QSize current_map_size = staged_map_sizes[static_cast<size_t>(map_index)];
+                const size_t per_map_cells = static_cast<size_t>(current_map_size.width())
+                    * static_cast<size_t>(current_map_size.height());
+                const qint64 per_map_byte_count = static_cast<qint64>(per_map_cells);
+                State::ColorMapBuffer color_map_buffer(per_map_cells, 0U);
+                if (!ReadExactBytes(device, color_map_buffer.data(), per_map_byte_count)) {
                     return vchar64::Result<vchar64::ImportReport>::err(
                         vchar64::ErrorCode::FileReadFailed,
                         QStringLiteral("Truncated VChar64 color map payload"));
                 }
-                for (uint8_t& color_entry : color_map_buf) {
+                for (uint8_t& color_entry : color_map_buffer) {
                     color_entry &= 0x0FU;
                 }
-                staged_color_maps.push_back(std::move(color_map_buf));
-                bytes_consumed += per_map_qint64;
+                staged_color_maps.push_back(std::move(color_map_buffer));
+                bytes_consumed += per_map_byte_count;
             }
         }
 
@@ -1690,18 +1716,19 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
             bytes_consumed += static_cast<qint64>(v5_colors_count);
 
             staged_screen_color_maps.reserve(static_cast<size_t>(num_maps));
-            for (uint8_t map_idx = 0U; map_idx < num_maps; ++map_idx) {
-                const QSize cur_size = staged_map_sizes[static_cast<size_t>(map_idx)];
-                const size_t per_map_cells = static_cast<size_t>(cur_size.width()) * static_cast<size_t>(cur_size.height());
-                const qint64 per_map_qint64 = static_cast<qint64>(per_map_cells);
-                State::ScreenColorMapBuffer screen_map_buf(per_map_cells, State::kDefaultScreenColor);
-                if (!ReadExactBytes(device, screen_map_buf.data(), per_map_qint64)) {
+            for (uint8_t map_index = 0U; map_index < num_maps; ++map_index) {
+                const QSize current_map_size = staged_map_sizes[static_cast<size_t>(map_index)];
+                const size_t per_map_cells = static_cast<size_t>(current_map_size.width())
+                    * static_cast<size_t>(current_map_size.height());
+                const qint64 per_map_byte_count = static_cast<qint64>(per_map_cells);
+                State::ScreenColorMapBuffer screen_color_map_buffer(per_map_cells, State::kDefaultScreenColor);
+                if (!ReadExactBytes(device, screen_color_map_buffer.data(), per_map_byte_count)) {
                     return vchar64::Result<vchar64::ImportReport>::err(
                         vchar64::ErrorCode::FileReadFailed,
                         QStringLiteral("Truncated VChar64 v6 screen-color map payload"));
                 }
-                staged_screen_color_maps.push_back(std::move(screen_map_buf));
-                bytes_consumed += per_map_qint64;
+                staged_screen_color_maps.push_back(std::move(screen_color_map_buffer));
+                bytes_consumed += per_map_byte_count;
             }
         }
     }
@@ -1728,13 +1755,13 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
     std::vector<State::MapColorOverride> staged_map_color_overrides;
     bool has_staged_flexi_grid_chunk = false;
     State::FlexiGridConfig staged_flexi_grid;
-    bool has_staged_xopt_chunk = false;
-    ParsedExtendedExportOptionsChunk staged_xopt;
-    bool has_staged_anim_chunk = false;
+    bool has_staged_export_options_chunk = false;
+    ParsedExtendedExportOptionsChunk staged_export_options;
+    bool has_staged_animations_chunk = false;
     vchar64::AnimationSet staged_animations;
-    bool has_staged_hwp0_chunk = false;
+    bool has_staged_hardware_profile_chunk = false;
     vchar64::HardwarePlatform staged_hardware_platform = vchar64::HardwarePlatform::kC64VicII;
-    bool has_staged_kmap_chunk = false;
+    bool has_staged_key_map_chunk = false;
     vchar64::KeyMapConfig staged_key_map;
     if (v6_has_metadata_chunks) {
         while (!device.atEnd()) {
@@ -1744,27 +1771,27 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                     vchar64::ErrorCode::FileReadFailed,
                     QStringLiteral("Truncated VChar64 v6 metadata chunk header"));
             }
-            const quint32 chunk_len = qFromLittleEndian<quint32>(
+            const quint32 chunk_length = qFromLittleEndian<quint32>(
                 reinterpret_cast<const uchar*>(chunk_header.data() + 4));
-            if (chunk_len > kMaxMetadataChunkBytes) {
+            if (chunk_length > kMaxMetadataChunkBytes) {
                 return vchar64::Result<vchar64::ImportReport>::err(
                     vchar64::ErrorCode::HeaderOutOfBounds,
                     QStringLiteral("VChar64 v6 metadata chunk exceeds maximum size (%1 bytes)")
-                        .arg(chunk_len));
+                        .arg(chunk_length));
             }
-            if (!HasRemainingBytes(device, static_cast<uint64_t>(chunk_len))) {
+            if (!HasRemainingBytes(device, static_cast<uint64_t>(chunk_length))) {
                 return vchar64::Result<vchar64::ImportReport>::err(
                     vchar64::ErrorCode::FileReadFailed,
                     QStringLiteral("Truncated VChar64 v6 metadata chunk payload"));
             }
-            QByteArray chunk_payload(static_cast<qsizetype>(chunk_len), '\0');
-            if (chunk_len > 0U
-                && !ReadExactBytes(device, chunk_payload.data(), static_cast<qint64>(chunk_len))) {
+            QByteArray chunk_payload(static_cast<qsizetype>(chunk_length), '\0');
+            if (chunk_length > 0U
+                && !ReadExactBytes(device, chunk_payload.data(), static_cast<qint64>(chunk_length))) {
                 return vchar64::Result<vchar64::ImportReport>::err(
                     vchar64::ErrorCode::FileReadFailed,
                     QStringLiteral("Truncated VChar64 v6 metadata chunk payload"));
             }
-            bytes_consumed += 8 + static_cast<qint64>(chunk_len);
+            bytes_consumed += 8 + static_cast<qint64>(chunk_length);
 
             if (std::memcmp(chunk_header.data(), "MNAM", 4) == 0) {
                 if (!ParseMapNamesChunk(chunk_payload, static_cast<int>(num_maps), &staged_map_names)) {
@@ -1871,19 +1898,19 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                 }
                 has_staged_flexi_grid_chunk = true;
             } else if (std::memcmp(chunk_header.data(), "XOPT", 4) == 0) {
-                if (!ParseExtendedExportOptionsChunk(chunk_payload, &staged_xopt)) {
+                if (!ParseExtendedExportOptionsChunk(chunk_payload, &staged_export_options)) {
                     return vchar64::Result<vchar64::ImportReport>::err(
                         vchar64::ErrorCode::FileReadFailed,
                         QStringLiteral("Malformed VChar64 v6 XOPT metadata chunk"));
                 }
-                has_staged_xopt_chunk = true;
+                has_staged_export_options_chunk = true;
             } else if (std::memcmp(chunk_header.data(), "ANIM", 4) == 0) {
                 if (!vchar64::DeserializeAnimationChunk(chunk_payload, &staged_animations)) {
                     return vchar64::Result<vchar64::ImportReport>::err(
                         vchar64::ErrorCode::FileReadFailed,
                         QStringLiteral("Malformed VChar64 v6 ANIM metadata chunk"));
                 }
-                has_staged_anim_chunk = true;
+                has_staged_animations_chunk = true;
             } else if (std::memcmp(chunk_header.data(), "HWP0", 4) == 0) {
                 if (!vchar64::DeserializeHardwareProfileChunk(
                         chunk_payload,
@@ -1892,14 +1919,14 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                         vchar64::ErrorCode::FileReadFailed,
                         QStringLiteral("Malformed VChar64 v6 HWP0 metadata chunk"));
                 }
-                has_staged_hwp0_chunk = true;
+                has_staged_hardware_profile_chunk = true;
             } else if (std::memcmp(chunk_header.data(), "KMAP", 4) == 0) {
                 if (!vchar64::DeserializeKeyMapChunk(chunk_payload, &staged_key_map)) {
                     return vchar64::Result<vchar64::ImportReport>::err(
                         vchar64::ErrorCode::FileReadFailed,
                         QStringLiteral("Malformed VChar64 v6 KMAP metadata chunk"));
                 }
-                has_staged_kmap_chunk = true;
+                has_staged_key_map_chunk = true;
             } else {
                 report.warnings.append(
                     QStringLiteral("Skipped unrecognized VChar64 v6 metadata chunk."));
@@ -1907,7 +1934,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
         }
     }
 
-    State::ExportProperties staged_export_props { };
+    State::ExportProperties staged_export_properties { };
     State::KeyboardMapping staged_keyboard_mapping = State::KEYBOARD_MAPPING_C64;
 
     if (header.version >= 3U) {
@@ -1917,13 +1944,13 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                 QStringLiteral("Invalid VChar64 export format %1").arg(header.export_format));
         }
 
-        staged_export_props.addresses[0] = qFromLittleEndian<quint16>(header.address_charset);
-        staged_export_props.addresses[1] = qFromLittleEndian<quint16>(header.address_map);
-        staged_export_props.addresses[2] = qFromLittleEndian<quint16>(header.address_attribs);
-        staged_export_props.addresses[3] = (header.version >= 5U) ? v5_address_tiles : uint16_t { 0x4800U };
-        staged_export_props.addresses[4] = is_v6 ? v6_address_screen_colors : uint16_t { 0x4C00U };
-        staged_export_props.format = static_cast<State::ExportFormat>(header.export_format);
-        staged_export_props.mapWidth = (header.version >= 5U)
+        staged_export_properties.addresses[0] = qFromLittleEndian<quint16>(header.address_charset);
+        staged_export_properties.addresses[1] = qFromLittleEndian<quint16>(header.address_map);
+        staged_export_properties.addresses[2] = qFromLittleEndian<quint16>(header.address_attribs);
+        staged_export_properties.addresses[3] = (header.version >= 5U) ? v5_address_tiles : uint16_t { 0x4800U };
+        staged_export_properties.addresses[4] = is_v6 ? v6_address_screen_colors : uint16_t { 0x4C00U };
+        staged_export_properties.format = static_cast<State::ExportFormat>(header.export_format);
+        staged_export_properties.mapWidth = (header.version >= 5U)
             ? v5_map_export_width
             : State::MapExportWidth::kAuto;
         uint8_t valid_feature_mask = static_cast<uint8_t>(State::EXPORT_FEATURE_ALL);
@@ -1934,7 +1961,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
         } else if (header.version == 4U) {
             valid_feature_mask = static_cast<uint8_t>(State::EXPORT_FEATURE_V4_VALID_MASK);
         }
-        staged_export_props.features = static_cast<uint8_t>(
+        staged_export_properties.features = static_cast<uint8_t>(
             header.export_features & valid_feature_mask);
 
         if (header.keyboard_mapping > static_cast<uint8_t>(State::KEYBOARD_MAPPING_ATARI8)) {
@@ -1948,41 +1975,42 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
     }
 
     // Merge staged "KERN", "CHMT", and "TLTG" export preferences after
-    // VChar64Header populates staged_export_props so header decoding cannot
-    // overwrite bits 8..10 or addresses[5..7].
+    // VChar64Header populates `staged_export_properties` so header decoding
+    // cannot overwrite bits 8..10 or addresses[5..7].
     if (has_staged_kerning_chunk) {
-        staged_export_props.addresses[5] = staged_kerning_chunk.address_kerning;
+        staged_export_properties.addresses[5] = staged_kerning_chunk.address_kerning;
         if (staged_kerning_chunk.export_kerning_checked) {
-            staged_export_props.features = static_cast<uint16_t>(
-                staged_export_props.features | State::EXPORT_FEATURE_KERNING);
+            staged_export_properties.features = static_cast<uint16_t>(
+                staged_export_properties.features | State::EXPORT_FEATURE_KERNING);
         }
     }
     if (has_staged_char_materials_chunk) {
-        staged_export_props.addresses[6] = staged_char_materials_chunk.address_materials;
+        staged_export_properties.addresses[6] = staged_char_materials_chunk.address_materials;
         if (staged_char_materials_chunk.export_enabled) {
-            staged_export_props.features = static_cast<uint16_t>(
-                staged_export_props.features | State::EXPORT_FEATURE_CHAR_MATERIALS);
+            staged_export_properties.features = static_cast<uint16_t>(
+                staged_export_properties.features | State::EXPORT_FEATURE_CHAR_MATERIALS);
         }
     }
     if (has_staged_tile_tags_chunk) {
-        staged_export_props.addresses[7] = staged_tile_tags_chunk.address_tile_tags;
+        staged_export_properties.addresses[7] = staged_tile_tags_chunk.address_tile_tags;
         if (staged_tile_tags_chunk.export_enabled) {
-            staged_export_props.features = static_cast<uint16_t>(
-                staged_export_props.features | State::EXPORT_FEATURE_TILE_TAGS);
+            staged_export_properties.features = static_cast<uint16_t>(
+                staged_export_properties.features | State::EXPORT_FEATURE_TILE_TAGS);
         }
     }
-    if (has_staged_xopt_chunk) {
-        staged_export_props.features = static_cast<uint16_t>(
-            staged_export_props.features | (staged_xopt.features_high_mask & State::EXPORT_FEATURE_ENTITIES));
-        staged_export_props.entitiesAddress = staged_xopt.entities_address;
-        staged_export_props.asmDialect = staged_xopt.asm_dialect;
-        staged_export_props.mapExportOrder = staged_xopt.map_export_order;
-        staged_export_props.rleCompressMap = staged_xopt.rle_compress_map;
-        staged_export_props.bundleSingleFile = staged_xopt.bundle_single_file;
-        staged_export_props.entitySortOrder = staged_xopt.entity_sort_order;
+    if (has_staged_export_options_chunk) {
+        staged_export_properties.features = static_cast<uint16_t>(
+            staged_export_properties.features
+            | (staged_export_options.features_high_mask & State::EXPORT_FEATURE_ENTITIES));
+        staged_export_properties.entitiesAddress = staged_export_options.entities_address;
+        staged_export_properties.asmDialect = staged_export_options.asm_dialect;
+        staged_export_properties.mapExportOrder = staged_export_options.map_export_order;
+        staged_export_properties.rleCompressMap = staged_export_options.rle_compress_map;
+        staged_export_properties.bundleSingleFile = staged_export_options.bundle_single_file;
+        staged_export_properties.entitySortOrder = staged_export_options.entity_sort_order;
     }
 
-    const State::TileProperties tile_props = (header.version >= 5U && staged_layout_mode == State::TILE_LAYOUT_ARBITRARY)
+    const State::TileProperties tile_properties = (header.version >= 5U && staged_layout_mode == State::TILE_LAYOUT_ARBITRARY)
         ? State::TileProperties { QSize(tile_width, tile_height), 1, State::TILE_LAYOUT_ARBITRARY, v5_num_tiles }
         : State::TileProperties { QSize(tile_width, tile_height), interleaved, State::TILE_LAYOUT_FORMULA, 0 };
     const bool assigned = v6_variable_map_sizes
@@ -1992,7 +2020,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
               std::move(staged_map_sizes),
               std::move(staged_maps),
               std::move(staged_color_maps),
-              tile_props,
+              tile_properties,
               std::move(staged_tile_table),
               target_mode,
               std::move(staged_tile_screen_colors),
@@ -2003,7 +2031,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
               staged_map_size,
               std::move(staged_maps),
               std::move(staged_color_maps),
-              tile_props,
+              tile_properties,
               std::move(staged_tile_table),
               target_mode,
               std::move(staged_tile_screen_colors),
@@ -2024,8 +2052,8 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
     } else {
         state.setPenColorDirect(State::PEN_BACKGROUND3, 6U);
     }
-    state.setForegroundColorModeDirect(staged_fg_mode);
-    state.setExportPropertiesDirect(staged_export_props);
+    state.setForegroundColorModeDirect(staged_foreground_mode);
+    state.setExportPropertiesDirect(staged_export_properties);
     state.setKeyboardMappingDirect(staged_keyboard_mapping);
     for (size_t i = 0U; i < staged_map_names.size(); ++i) {
         state.setMapNameDirect(static_cast<int>(i), staged_map_names[i]);
@@ -2076,13 +2104,13 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
     if (has_staged_entities_chunk) {
         state.setEntityDataDirect(std::move(staged_entity_types), std::move(staged_entity_layers));
     }
-    if (has_staged_anim_chunk) {
+    if (has_staged_animations_chunk) {
         state.setAnimationSetDirect(std::move(staged_animations));
     }
-    if (has_staged_hwp0_chunk) {
+    if (has_staged_hardware_profile_chunk) {
         state.setHardwarePlatformDirect(staged_hardware_platform);
     }
-    if (has_staged_kmap_chunk) {
+    if (has_staged_key_map_chunk) {
         state.setKeyMapConfigDirect(staged_key_map);
     }
 
@@ -2120,8 +2148,8 @@ vchar64::Result<KoalaBitmapData> StateImport::loadKoala(QIODevice& device)
     }
 
     KoalaBitmapData data { };
-    std::array<uint8_t, 2> addr_bytes { };
-    if (!ReadExactBytes(device, addr_bytes.data(), static_cast<qint64>(addr_bytes.size()))
+    std::array<uint8_t, 2> address_bytes { };
+    if (!ReadExactBytes(device, address_bytes.data(), static_cast<qint64>(address_bytes.size()))
         || !ReadExactBytes(device, data.bitmap.data(), static_cast<qint64>(data.bitmap.size()))
         || !ReadExactBytes(device, data.screenRam.data(), static_cast<qint64>(data.screenRam.size()))
         || !ReadExactBytes(device, data.colorRam.data(), static_cast<qint64>(data.colorRam.size()))) {
@@ -2130,19 +2158,19 @@ vchar64::Result<KoalaBitmapData> StateImport::loadKoala(QIODevice& device)
             QStringLiteral("Failed to read Koala payload segments"));
     }
 
-    data.loadAddress = qFromLittleEndian<quint16>(addr_bytes.data());
+    data.loadAddress = qFromLittleEndian<quint16>(address_bytes.data());
     for (uint8_t& color_entry : data.colorRam) {
         color_entry &= 0x0FU;
     }
 
     if (remaining == KoalaBitmapData::kMaxFileSize) {
-        uint8_t raw_bg = 0U;
-        if (!ReadExactBytes(device, &raw_bg, 1)) {
+        uint8_t raw_background_color = 0U;
+        if (!ReadExactBytes(device, &raw_background_color, 1)) {
             return vchar64::Result<KoalaBitmapData>::err(
                 vchar64::ErrorCode::FileReadFailed,
                 QStringLiteral("Failed to read trailing Koala background byte"));
         }
-        data.backgroundColor = static_cast<uint8_t>(raw_bg & 0x0FU);
+        data.backgroundColor = static_cast<uint8_t>(raw_background_color & 0x0FU);
     } else {
         data.backgroundColor = 0U;
     }
@@ -2230,7 +2258,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM4(State& state, QIODe
     State::CharColorsBuffer staged_char_colors = State::makeDefaultCharColorsBuffer(256);
     std::vector<uint8_t> staged_char_materials;
 
-    const qint64 cell_attribs_size = static_cast<qint64>(num_tiles)
+    const qint64 cell_attributes_bytes = static_cast<qint64>(num_tiles)
         * static_cast<qint64>(tile_width)
         * static_cast<qint64>(tile_height);
 
@@ -2243,12 +2271,12 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM4(State& state, QIODe
                 report,
                 QStringLiteral("CTM v4 char attribute"),
                 bytes_consumed)
-            || !SkipExactBytes(device, cell_attribs_size)) {
+            || !SkipExactBytes(device, cell_attributes_bytes)) {
             return vchar64::Result<vchar64::ImportReport>::err(
                 vchar64::ErrorCode::FileReadFailed,
                 QStringLiteral("Truncated CTM v4 attribute blocks"));
         }
-        bytes_consumed += cell_attribs_size;
+        bytes_consumed += cell_attributes_bytes;
     } else if (header.color_mode == 1U) {
         if (!ReadClampedCtmCharAttribs(
                 device,
@@ -2258,12 +2286,12 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM4(State& state, QIODe
                 report,
                 QStringLiteral("CTM v4 char attribute"),
                 bytes_consumed)
-            || !SkipExactBytes(device, cell_attribs_size)) {
+            || !SkipExactBytes(device, cell_attributes_bytes)) {
             return vchar64::Result<vchar64::ImportReport>::err(
                 vchar64::ErrorCode::FileReadFailed,
                 QStringLiteral("Truncated CTM v4 char/cell attribute blocks"));
         }
-        bytes_consumed += cell_attribs_size;
+        bytes_consumed += cell_attributes_bytes;
 
         if (!ReadClampedTileColors(
                 device,
@@ -2289,12 +2317,12 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM4(State& state, QIODe
                 vchar64::ErrorCode::FileReadFailed,
                 QStringLiteral("Truncated CTM v4 char attribute block"));
         }
-        if (!SkipExactBytes(device, cell_attribs_size)) {
+        if (!SkipExactBytes(device, cell_attributes_bytes)) {
             return vchar64::Result<vchar64::ImportReport>::err(
                 vchar64::ErrorCode::FileReadFailed,
                 QStringLiteral("Truncated CTM v4 cell attribute block"));
         }
-        bytes_consumed += cell_attribs_size;
+        bytes_consumed += cell_attributes_bytes;
     }
 
     if (!HasRemainingBytes(device, static_cast<uint64_t>(map_cell_count))) {
@@ -2314,14 +2342,14 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM4(State& state, QIODe
     const State::CharacterMode target_mode = (header.vic_res != 0U)
         ? State::CHARACTER_MODE_MULTICOLOR
         : State::CHARACTER_MODE_HIRES;
-    const State::TileProperties tile_props { QSize(tile_width, tile_height), 1 };
+    const State::TileProperties tile_properties { QSize(tile_width, tile_height), 1 };
     if (!state.assignImportedBuffers(
             staged_charset,
             staged_colors,
             QSize(map_width, map_height),
             { std::move(staged_map) },
             { },
-            tile_props,
+            tile_properties,
             std::vector<uint16_t> { },
             target_mode)) {
         return vchar64::Result<vchar64::ImportReport>::err(
@@ -2333,13 +2361,13 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM4(State& state, QIODe
         state.setPenColorDirect(pen, static_cast<uint8_t>(header.colors[pen] & 0x0FU));
     }
     state.setPenColorDirect(State::PEN_BACKGROUND3, 6U);
-    State::ForegroundColorMode target_fg_mode = State::FOREGROUND_COLOR_GLOBAL;
+    State::ForegroundColorMode target_foreground_mode = State::FOREGROUND_COLOR_GLOBAL;
     if (header.color_mode == 1U) {
-        target_fg_mode = State::FOREGROUND_COLOR_PER_TILE;
+        target_foreground_mode = State::FOREGROUND_COLOR_PER_TILE;
     } else if (header.color_mode == 2U) {
-        target_fg_mode = State::FOREGROUND_COLOR_PER_CHAR_DEF;
+        target_foreground_mode = State::FOREGROUND_COLOR_PER_CHAR_DEF;
     }
-    state.setForegroundColorModeDirect(target_fg_mode);
+    state.setForegroundColorModeDirect(target_foreground_mode);
     if (header.color_mode == 2U) {
         state.setCharColorsDirect(staged_char_colors.data(), staged_char_colors.size());
     }
@@ -2441,13 +2469,13 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM5(State& state, QIODe
 
     // Read char_attribs (num_chars bytes), extracting high-nybble materials in
     // all color modes and low-nybble per-character colors when color_mode == 2.
-    State::CharColorsBuffer* const char_attribs_colors = (header.color_mode == 2U)
+    State::CharColorsBuffer* const char_attribute_colors = (header.color_mode == 2U)
         ? &staged_char_colors
         : nullptr;
     if (!ReadClampedCtmCharAttribs(
             device,
             num_chars,
-            char_attribs_colors,
+            char_attribute_colors,
             &staged_char_materials,
             report,
             QStringLiteral("CTM v5 char attribute"),
@@ -2583,7 +2611,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM5(State& state, QIODe
     const State::CharacterMode target_mode = ((header.flags & 0x04U) != 0U)
         ? State::CHARACTER_MODE_MULTICOLOR
         : State::CHARACTER_MODE_HIRES;
-    const State::TileProperties tile_props = is_unexpanded_tiles
+    const State::TileProperties tile_properties = is_unexpanded_tiles
         ? State::TileProperties { QSize(tile_width, tile_height), 1, State::TILE_LAYOUT_ARBITRARY, effective_tiles }
         : State::TileProperties { QSize(tile_width, tile_height), 1 };
     if (!state.assignImportedBuffers(
@@ -2592,7 +2620,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM5(State& state, QIODe
             QSize(map_width, map_height),
             { std::move(staged_map) },
             { },
-            tile_props,
+            tile_properties,
             std::vector<uint16_t>(staged_tile_table.begin(), staged_tile_table.end()),
             target_mode)) {
         return vchar64::Result<vchar64::ImportReport>::err(
@@ -2604,13 +2632,13 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM5(State& state, QIODe
         state.setPenColorDirect(pen, static_cast<uint8_t>(header.colors[pen] & 0x0FU));
     }
     state.setPenColorDirect(State::PEN_BACKGROUND3, 6U);
-    State::ForegroundColorMode target_fg_mode = State::FOREGROUND_COLOR_GLOBAL;
+    State::ForegroundColorMode target_foreground_mode = State::FOREGROUND_COLOR_GLOBAL;
     if (header.color_mode == 1U) {
-        target_fg_mode = State::FOREGROUND_COLOR_PER_TILE;
+        target_foreground_mode = State::FOREGROUND_COLOR_PER_TILE;
     } else if (header.color_mode == 2U) {
-        target_fg_mode = State::FOREGROUND_COLOR_PER_CHAR_DEF;
+        target_foreground_mode = State::FOREGROUND_COLOR_PER_CHAR_DEF;
     }
-    state.setForegroundColorModeDirect(target_fg_mode);
+    state.setForegroundColorModeDirect(target_foreground_mode);
     if (header.color_mode == 2U) {
         state.setCharColorsDirect(staged_char_colors.data(), staged_char_colors.size());
     }
@@ -2648,8 +2676,8 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM9(State& state, QIODe
 
     const Ctm9DisplayMode display_mode = static_cast<Ctm9DisplayMode>(header.display_mode);
     const bool is_bitmap_hires = (display_mode == Ctm9DisplayMode::kBitmapHr);
-    const bool is_bitmap_mc = (display_mode == Ctm9DisplayMode::kBitmapMc);
-    const bool is_bitmap = is_bitmap_hires || is_bitmap_mc;
+    const bool is_bitmap_multicolor = (display_mode == Ctm9DisplayMode::kBitmapMc);
+    const bool is_bitmap = is_bitmap_hires || is_bitmap_multicolor;
     const int bitmap_color_stride = is_bitmap_hires ? 2 : 3;
     const int max_chars = is_bitmap ? State::kMaxBitmapChars : 256;
     const int max_allowed_tiles = is_bitmap ? State::kMaxBitmapTiles : State::kMaxArbitraryTiles;
@@ -3062,7 +3090,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM9(State& state, QIODe
         break;
     }
 
-    const State::TileProperties tile_props = has_tile_system
+    const State::TileProperties tile_properties = has_tile_system
         ? State::TileProperties { QSize(tile_width, tile_height), 1, State::TILE_LAYOUT_ARBITRARY, effective_tiles }
         : State::TileProperties { QSize(1, 1), 1 };
     if (!state.assignImportedBuffers(
@@ -3071,7 +3099,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM9(State& state, QIODe
             QSize(map_width, map_height),
             { std::move(staged_map) },
             { },
-            tile_props,
+            tile_properties,
             std::move(staged_tile_table),
             target_character_mode,
             std::move(staged_screen_colors),
@@ -3106,13 +3134,13 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM9(State& state, QIODe
         State::PEN_FOREGROUND,
         static_cast<uint8_t>(header.proj_colors[0] & 0x0FU));
 
-    State::ForegroundColorMode target_fg_mode = State::FOREGROUND_COLOR_GLOBAL;
+    State::ForegroundColorMode target_foreground_mode = State::FOREGROUND_COLOR_GLOBAL;
     if (header.color_method == 1U) {
-        target_fg_mode = State::FOREGROUND_COLOR_PER_TILE;
+        target_foreground_mode = State::FOREGROUND_COLOR_PER_TILE;
     } else if (header.color_method == 2U) {
-        target_fg_mode = State::FOREGROUND_COLOR_PER_CHAR_DEF;
+        target_foreground_mode = State::FOREGROUND_COLOR_PER_CHAR_DEF;
     }
-    state.setForegroundColorModeDirect(target_fg_mode);
+    state.setForegroundColorModeDirect(target_foreground_mode);
     if (header.color_method == 2U) {
         state.setCharColorsDirect(staged_char_colors.data(), staged_char_colors.size());
         if (is_bitmap) {
@@ -3131,14 +3159,15 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM9(State& state, QIODe
         state.setTileNamesDirect(staged_tile_names);
     }
     state.setKeyboardMappingDirect(State::KEYBOARD_MAPPING_C64);
-    const int fg_w = static_cast<int>(qFromLittleEndian<quint16>(header.flexi_grid_width));
-    const int fg_h = static_cast<int>(qFromLittleEndian<quint16>(header.flexi_grid_height));
-    if (fg_w >= 1 && fg_w <= State::kMaxMapDim && fg_h >= 1 && fg_h <= State::kMaxMapDim) {
-        State::FlexiGridConfig fg_cfg;
-        fg_cfg.enabled = (header.flexi_grid_config & 0x80U) != 0U;
-        fg_cfg.roomSize = QSize(fg_w, fg_h);
-        fg_cfg.showRoomIndices = true;
-        state.setFlexiGridDirect(fg_cfg);
+    const int flexi_grid_width = static_cast<int>(qFromLittleEndian<quint16>(header.flexi_grid_width));
+    const int flexi_grid_height = static_cast<int>(qFromLittleEndian<quint16>(header.flexi_grid_height));
+    if (flexi_grid_width >= 1 && flexi_grid_width <= State::kMaxMapDim
+        && flexi_grid_height >= 1 && flexi_grid_height <= State::kMaxMapDim) {
+        State::FlexiGridConfig flexi_grid_config;
+        flexi_grid_config.enabled = (header.flexi_grid_config & 0x80U) != 0U;
+        flexi_grid_config.roomSize = QSize(flexi_grid_width, flexi_grid_height);
+        flexi_grid_config.showRoomIndices = true;
+        state.setFlexiGridDirect(flexi_grid_config);
     }
 
     report.bytesRead = bytes_consumed;

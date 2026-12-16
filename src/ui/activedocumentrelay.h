@@ -14,12 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file activedocumentrelay.h
- * @brief Single-connection MDI active-document signal multiplexer (`vchar64` GUI target).
- */
-
-#pragma once
+#ifndef VCHAR64_UI_ACTIVEDOCUMENTRELAY_H_
+#define VCHAR64_UI_ACTIVEDOCUMENTRELAY_H_
 
 #include <vector>
 
@@ -29,14 +25,12 @@ limitations under the License.
 
 #include "state.h"
 
-/**
- * @brief Centralizes MDI active-document signal multiplexing.
- *
- * Maintains live Qt signal connections exclusively to the single currently
- * active `State` (and its `QUndoStack`). Inactive MDI documents have zero
- * live connections to global docks, toolbars, status bar labels,
- * `TileAtlasCache` instances, or `ServerPreview` transports.
- */
+// Centralizes MDI active-document signal multiplexing.
+//
+// Maintains live Qt signal connections exclusively to the single currently
+// active `State` (and its `QUndoStack`). Inactive MDI documents have zero live
+// connections to global docks, toolbars, status bar labels, `TileAtlasCache`
+// instances, or `ServerPreview` transports.
 class ActiveDocumentRelay : public QObject {
     Q_OBJECT
 
@@ -44,19 +38,18 @@ public:
     explicit ActiveDocumentRelay(QObject* parent = nullptr);
     ~ActiveDocumentRelay() override;
 
-    /** @brief Returns the currently bound MDI `State` document, or `nullptr` if no subwindow is active. */
+    // Returns the currently bound MDI `State` document, or `nullptr` if no
+    // subwindow is active.
     [[nodiscard]] State* activeState() const noexcept
     {
         return _activeState.data();
     }
 
 public slots:
-    /**
-     * @brief Detaches all 22 signal forwarders from the previous document and attaches to `nextState`.
-     *
-     * Passing `nullptr` detaches all connections cleanly and emits `activeStateChanged(nullptr)`
-     * so docks, actions, and `ServerPreview` enter their disabled empty-workspace state.
-     */
+    // Detaches all signal forwarders from the previous document and attaches to
+    // `nextState`. Passing `nullptr` detaches all connections cleanly and emits
+    // `activeStateChanged(nullptr)` so docks, actions, and `ServerPreview`
+    // enter their disabled empty-workspace state.
     void setActiveState(State* nextState);
 
 signals:
@@ -105,3 +98,5 @@ private:
     State* _boundRawState = nullptr;
     std::vector<QMetaObject::Connection> _activeConnections;
 };
+
+#endif // VCHAR64_UI_ACTIVEDOCUMENTRELAY_H_

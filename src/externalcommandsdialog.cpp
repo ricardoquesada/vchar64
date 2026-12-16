@@ -22,6 +22,7 @@ limitations under the License.
 #include <QFormLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QString>
 #include <QVBoxLayout>
 
 ExternalCommandsDialog::ExternalCommandsDialog(const ExternalCommandConfig& initial, QWidget* parent)
@@ -55,11 +56,11 @@ ExternalCommandsDialog::ExternalCommandsDialog(const ExternalCommandConfig& init
     form->addRow(QString(), _exportBeforeCheck);
     root->addLayout(form);
 
-    QLabel* const help = new QLabel(
+    QLabel* const help_label = new QLabel(
         tr("Available macros: %projectfile, %projectdir, %projectname, %exportfile, %exportdir, %clibin"),
         this);
-    help->setWordWrap(true);
-    root->addWidget(help);
+    help_label->setWordWrap(true);
+    root->addWidget(help_label);
 
     QDialogButtonBox* const buttons = new QDialogButtonBox(
         QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
@@ -71,13 +72,13 @@ ExternalCommandsDialog::ExternalCommandsDialog(const ExternalCommandConfig& init
 
 ExternalCommandConfig ExternalCommandsDialog::commandConfig() const
 {
-    ExternalCommandConfig cfg;
-    cfg.name = _nameEdit->text().trimmed();
-    cfg.commandLine = _commandEdit->text().trimmed();
-    cfg.workingDirectory = _workDirEdit->text().trimmed();
-    cfg.saveBeforeRun = _saveBeforeCheck->isChecked();
-    cfg.exportBeforeRun = _exportBeforeCheck->isChecked();
-    return cfg;
+    ExternalCommandConfig config;
+    config.name = _nameEdit->text().trimmed();
+    config.commandLine = _commandEdit->text().trimmed();
+    config.workingDirectory = _workDirEdit->text().trimmed();
+    config.saveBeforeRun = _saveBeforeCheck->isChecked();
+    config.exportBeforeRun = _exportBeforeCheck->isChecked();
+    return config;
 }
 
 QString ExternalCommandsDialog::expandMacros(
@@ -86,14 +87,14 @@ QString ExternalCommandsDialog::expandMacros(
     const QString& export_file,
     const QString& cli_binary)
 {
-    const QFileInfo proj_info(project_file);
-    const QFileInfo exp_info(export_file);
+    const QFileInfo project_info(project_file);
+    const QFileInfo export_info(export_file);
     QString expanded = command_template;
     expanded.replace(QStringLiteral("%projectfile"), project_file);
-    expanded.replace(QStringLiteral("%projectdir"), proj_info.absolutePath());
-    expanded.replace(QStringLiteral("%projectname"), proj_info.completeBaseName());
+    expanded.replace(QStringLiteral("%projectdir"), project_info.absolutePath());
+    expanded.replace(QStringLiteral("%projectname"), project_info.completeBaseName());
     expanded.replace(QStringLiteral("%exportfile"), export_file);
-    expanded.replace(QStringLiteral("%exportdir"), exp_info.absolutePath());
+    expanded.replace(QStringLiteral("%exportdir"), export_info.absolutePath());
     expanded.replace(QStringLiteral("%clibin"), cli_binary);
     return expanded;
 }

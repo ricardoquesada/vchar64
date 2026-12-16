@@ -30,6 +30,7 @@ limitations under the License.
 //   than assuming activeSubWindow().
 
 #include "mainwindow.h"
+#include "ui_mainwindow.h"
 
 #include <algorithm>
 #include <array>
@@ -44,6 +45,7 @@ limitations under the License.
 #include <QActionGroup>
 #include <QApplication>
 #include <QByteArray>
+#include <QChar>
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QColor>
@@ -62,14 +64,12 @@ limitations under the License.
 #include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QLabel>
-#include <QLayout>
 #include <QLineEdit>
 #include <QList>
 #include <QMenu>
@@ -78,9 +78,11 @@ limitations under the License.
 #include <QMimeData>
 #include <QObject>
 #include <QPainter>
+#include <QPalette>
 #include <QPixmap>
 #include <QPlainTextEdit>
 #include <QPoint>
+#include <QPointer>
 #include <QProcess>
 #include <QRadioButton>
 #include <QRect>
@@ -100,6 +102,7 @@ limitations under the License.
 #include <QUndoStack>
 #include <QUndoView>
 #include <QUrl>
+#include <QVBoxLayout>
 #include <QVariant>
 #include <QWidget>
 
@@ -111,8 +114,13 @@ limitations under the License.
 #include "colorrectwidget.h"
 #include "core/assetoptimizer.h"
 #include "core/clipboardcodec.h"
+#include "core/entitylayer.h"
+#include "core/hardwareprofile.h"
 #include "core/indexformat.h"
+#include "core/keymap.h"
+#include "core/materialpalette.h"
 #include "core/result.h"
+#include "core/terrainset.h"
 #include "entityeditordialog.h"
 #include "exportdialog.h"
 #include "exportimagedialog.h"
@@ -141,17 +149,15 @@ limitations under the License.
 #include "serverpreview.h"
 #include "shortcutsdialog.h"
 #include "state.h"
-#include "stateexport.h"
-#include "stateimport.h"
 #include "swappensdialog.h"
 #include "terraineditordialog.h"
 #include "tilepropertiesdialog.h"
 #include "tilesetwidget.h"
 #include "ui/activedocumentrelay.h"
-#include "ui_mainwindow.h"
 #include "updatedialog.h"
 #include "vice/vicemerge.h"
 #include "welcomewidget.h"
+#include "zoomableview.h"
 
 namespace {
 
@@ -179,6 +185,7 @@ constexpr std::array<int, 5> kZoomPresetPercentages = { 50, 100, 200, 400, 800 }
     return QStringLiteral("%1%").arg(qRound(zoom * 100.0));
 }
 
+// Appends an expanding spacer widget to `toolbar` so subsequent controls align right.
 void AddExpandingToolbarSpacer(QWidget* parent, QToolBar* toolbar)
 {
     QWidget* const spacer = new QWidget(parent);
@@ -189,6 +196,7 @@ void AddExpandingToolbarSpacer(QWidget* parent, QToolBar* toolbar)
 // Adds a compact zoom button (e.g. "200%") to `toolbar` whose menu offers zoom
 // in/out, fit, actual size, and presets for `view`. The label tracks the view's
 // `zoomChanged(qreal)` signal, so pinch and Cmd+scroll changes show up live.
+// Returns the created `QToolButton`.
 template <typename ViewWidget>
 QToolButton* CreateZoomButton(QWidget* parent, ViewWidget* view, QToolBar* toolbar)
 {
@@ -234,8 +242,9 @@ void SetActionTips(QAction* action, const QString& tip)
 }
 
 // Returns the focused `QLineEdit` (including a `QSpinBox`'s internal editor)
-// when text input has keyboard focus, so Cut/Copy/Paste/Undo/Redo act on the
-// text field instead of mutating the C64 document.
+// when text input has keyboard focus, or `nullptr` otherwise, so
+// Cut/Copy/Paste/Undo/Redo act on the text field instead of mutating the C64
+// document.
 [[nodiscard]] QLineEdit* FocusedTextInput()
 {
     QWidget* const focused = QApplication::focusWidget();
@@ -408,8 +417,8 @@ bool MainWindow::closeDocument(int index)
         _documentTabBar->removeTab(current_index);
     }
 
-    for (const QMetaObject::Connection& conn : closing_session.sessionConnections) {
-        QObject::disconnect(conn);
+    for (const QMetaObject::Connection& connection : closing_session.sessionConnections) {
+        QObject::disconnect(connection);
     }
     closing_session.sessionConnections.clear();
 
@@ -551,8 +560,8 @@ void MainWindow::applyPaletteColor(int pen, int color)
     // is the active editor in selection mode under `One Per Char`.
     const bool is_bitmap_screen_pen = state->isBitmapMode()
         && (pen == State::PEN_MULTICOLOR1 || pen == State::PEN_MULTICOLOR2);
-    const State::ForegroundColorMode fg_mode = state->getForegroundColorMode();
-    if (fg_mode == State::FOREGROUND_COLOR_PER_CHAR_DEF
+    const State::ForegroundColorMode foreground_mode = state->getForegroundColorMode();
+    if (foreground_mode == State::FOREGROUND_COLOR_PER_CHAR_DEF
         && (pen == State::PEN_FOREGROUND || is_bitmap_screen_pen)) {
         const int char_index = state->getCharIndex();
         if (state->getColorForPenForChar(pen, char_index) != masked_color) {
@@ -562,7 +571,7 @@ void MainWindow::applyPaletteColor(int pen, int color)
     }
 
     const bool can_recolor_map_cells = (pen == State::PEN_FOREGROUND || is_bitmap_screen_pen)
-        && (fg_mode == State::FOREGROUND_COLOR_PER_CHAR)
+        && (foreground_mode == State::FOREGROUND_COLOR_PER_CHAR)
         && (_lastFocusedEditorWidget == _ui->mapWidget)
         && (_ui->mapWidget->getMode() == MapWidget::SELECT_MODE);
 
@@ -735,12 +744,12 @@ void MainWindow::onCharIndexUpdated(int char_index)
 
     if (state->isExtendedColorMode()) {
         const int physical_glyph = state->effectiveCharIndex(char_index);
-        const int bg_bank = static_cast<int>((static_cast<unsigned int>(char_index) >> 6U) & 0x03U);
+        const int background_bank = static_cast<int>((static_cast<unsigned int>(char_index) >> 6U) & 0x03U);
         _labelCharIdx->setText(
             tr("Char: %1 (G:%2 BG#%3)")
                 .arg(vchar64::formatIndexDecHex(char_index))
                 .arg(physical_glyph)
-                .arg(bg_bank));
+                .arg(background_bank));
     } else {
         _labelCharIdx->setText(tr("Char: %1").arg(vchar64::formatIndexDecHex(char_index)));
     }
@@ -804,15 +813,15 @@ void MainWindow::onCharacterModeChanged(State::CharacterMode mode)
     const State::CharacterMode active_mode = state->characterMode();
     {
         const QSignalBlocker hires_radio_blocker(_ui->radioButton_modeHiRes);
-        const QSignalBlocker mcm_radio_blocker(_ui->radioButton_modeMulticolor);
+        const QSignalBlocker multicolor_radio_blocker(_ui->radioButton_modeMulticolor);
         const QSignalBlocker ecm_radio_blocker(_ui->radioButton_modeExtendedColor);
-        const QSignalBlocker bhr_radio_blocker(_ui->radioButton_modeBitmapHiRes);
-        const QSignalBlocker bmc_radio_blocker(_ui->radioButton_modeBitmapMulticolor);
+        const QSignalBlocker bitmap_hires_radio_blocker(_ui->radioButton_modeBitmapHiRes);
+        const QSignalBlocker bitmap_multicolor_radio_blocker(_ui->radioButton_modeBitmapMulticolor);
         const QSignalBlocker hires_action_blocker(_ui->actionMode_HiRes);
-        const QSignalBlocker mcm_action_blocker(_ui->actionMode_Multicolor);
+        const QSignalBlocker multicolor_action_blocker(_ui->actionMode_Multicolor);
         const QSignalBlocker ecm_action_blocker(_ui->actionMode_ExtendedColor);
-        const QSignalBlocker bhr_action_blocker(_ui->actionMode_BitmapHiRes);
-        const QSignalBlocker bmc_action_blocker(_ui->actionMode_BitmapMulticolor);
+        const QSignalBlocker bitmap_hires_action_blocker(_ui->actionMode_BitmapHiRes);
+        const QSignalBlocker bitmap_multicolor_action_blocker(_ui->actionMode_BitmapMulticolor);
 
         _ui->radioButton_modeHiRes->setChecked(active_mode == State::CHARACTER_MODE_HIRES);
         _ui->radioButton_modeMulticolor->setChecked(active_mode == State::CHARACTER_MODE_MULTICOLOR);
@@ -1007,12 +1016,12 @@ void MainWindow::onColorPropertiesUpdated(int pen)
         const QSignalBlocker per_tile_blocker(_ui->radioButton_charColorPerChar);
         const QSignalBlocker per_char_blocker(_ui->radioButton_charColorPerMapCell);
         const QSignalBlocker per_char_def_blocker(_ui->radioButton_charColorPerCharDef);
-        const State::ForegroundColorMode fg_mode = state->getForegroundColorMode();
-        if (fg_mode == State::FOREGROUND_COLOR_PER_TILE) {
+        const State::ForegroundColorMode foreground_mode = state->getForegroundColorMode();
+        if (foreground_mode == State::FOREGROUND_COLOR_PER_TILE) {
             _ui->radioButton_charColorPerChar->setChecked(true);
-        } else if (fg_mode == State::FOREGROUND_COLOR_PER_CHAR) {
+        } else if (foreground_mode == State::FOREGROUND_COLOR_PER_CHAR) {
             _ui->radioButton_charColorPerMapCell->setChecked(true);
-        } else if (fg_mode == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
+        } else if (foreground_mode == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
             _ui->radioButton_charColorPerCharDef->setChecked(true);
         } else {
             _ui->radioButton_charColorGlobal->setChecked(true);
@@ -1180,8 +1189,8 @@ MainWindow::~MainWindow()
     }
 
     for (DocumentSession& session : _sessions) {
-        for (const QMetaObject::Connection& conn : session.sessionConnections) {
-            QObject::disconnect(conn);
+        for (const QMetaObject::Connection& connection : session.sessionConnections) {
+            QObject::disconnect(connection);
         }
         session.sessionConnections.clear();
     }
@@ -1314,9 +1323,9 @@ void MainWindow::createActions()
     _actionPasteTileRefsOnly->setToolTip(
         tr("Paste copied tile character references and colors without modifying charset pixels"));
     const QList<QAction*> edit_actions = _ui->menuEdit->actions();
-    const qsizetype paste_idx = edit_actions.indexOf(_ui->actionPaste);
-    if (paste_idx >= 0 && paste_idx + 1 < edit_actions.size()) {
-        _ui->menuEdit->insertAction(edit_actions.at(paste_idx + 1), _actionPasteTileRefsOnly);
+    const qsizetype paste_index = edit_actions.indexOf(_ui->actionPaste);
+    if (paste_index >= 0 && paste_index + 1 < edit_actions.size()) {
+        _ui->menuEdit->insertAction(edit_actions.at(paste_index + 1), _actionPasteTileRefsOnly);
     } else {
         _ui->menuEdit->addAction(_actionPasteTileRefsOnly);
     }
@@ -1402,20 +1411,20 @@ void MainWindow::createActions()
         QRadioButton* radio;
         State::ForegroundColorMode mode;
     };
-    const std::array<ForegroundModeBinding, 4> fg_mode_bindings = { {
+    const std::array<ForegroundModeBinding, 4> foreground_mode_bindings = { {
         { _ui->radioButton_charColorGlobal, State::FOREGROUND_COLOR_GLOBAL },
         { _ui->radioButton_charColorPerChar, State::FOREGROUND_COLOR_PER_TILE },
         { _ui->radioButton_charColorPerMapCell, State::FOREGROUND_COLOR_PER_CHAR },
         { _ui->radioButton_charColorPerCharDef, State::FOREGROUND_COLOR_PER_CHAR_DEF },
     } };
-    for (const ForegroundModeBinding& binding : fg_mode_bindings) {
-        connect(binding.radio, &QRadioButton::toggled, this, [this, fg_mode = binding.mode](bool checked) {
+    for (const ForegroundModeBinding& binding : foreground_mode_bindings) {
+        connect(binding.radio, &QRadioButton::toggled, this, [this, foreground_mode = binding.mode](bool checked) {
             if (!checked) {
                 return;
             }
             if (State* const state = getState();
-                state != nullptr && state->getForegroundColorMode() != fg_mode) {
-                state->setForegroundColorMode(fg_mode);
+                state != nullptr && state->getForegroundColorMode() != foreground_mode) {
+                state->setForegroundColorMode(foreground_mode);
             }
         });
     }
@@ -1599,9 +1608,9 @@ void MainWindow::createActions()
     _actionTextMode->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T));
     _actionTextMode->setToolTip(tr("Type characters directly onto the map (T)"));
     const QList<QAction*> map_actions = _ui->menuMap->actions();
-    const qsizetype fill_idx = map_actions.indexOf(_ui->actionFill_Map);
-    if (fill_idx >= 0 && fill_idx + 1 < map_actions.size()) {
-        _ui->menuMap->insertAction(map_actions.at(fill_idx + 1), _actionTextMode);
+    const qsizetype fill_index = map_actions.indexOf(_ui->actionFill_Map);
+    if (fill_index >= 0 && fill_index + 1 < map_actions.size()) {
+        _ui->menuMap->insertAction(map_actions.at(fill_index + 1), _actionTextMode);
     } else {
         _ui->menuMap->addAction(_actionTextMode);
     }
@@ -1613,9 +1622,9 @@ void MainWindow::createActions()
     // Map editing power actions: rename, incremental fill, and row/column insertion/deletion.
     _actionRenameMap = new QAction(tr("Rename Map..."), this);
     const QList<QAction*> map_menu_actions = _ui->menuMap->actions();
-    const qsizetype delete_map_idx = map_menu_actions.indexOf(_ui->actionDelete_Map);
-    if (delete_map_idx >= 0 && delete_map_idx + 1 < map_menu_actions.size()) {
-        _ui->menuMap->insertAction(map_menu_actions.at(delete_map_idx + 1), _actionRenameMap);
+    const qsizetype delete_map_index = map_menu_actions.indexOf(_ui->actionDelete_Map);
+    if (delete_map_index >= 0 && delete_map_index + 1 < map_menu_actions.size()) {
+        _ui->menuMap->insertAction(map_menu_actions.at(delete_map_index + 1), _actionRenameMap);
     } else {
         _ui->menuMap->addAction(_actionRenameMap);
     }
@@ -1700,48 +1709,48 @@ void MainWindow::createActions()
     _actionMapFlipH = _ui->menuMap->addAction(tr("Flip Horizontally"));
     connect(_actionMapFlipH, &QAction::triggered, this, [this]() {
         if (State* const state = getState()) {
-            const QRect sel = _ui->mapWidget->selectedCellRect();
-            const QRect region = (sel.width() > 1 || sel.height() > 1) ? sel : QRect();
+            const QRect selection = _ui->mapWidget->selectedCellRect();
+            const QRect region = (selection.width() > 1 || selection.height() > 1) ? selection : QRect();
             state->mapFlipHorizontally(region);
         }
     });
     _actionMapFlipV = _ui->menuMap->addAction(tr("Flip Vertically"));
     connect(_actionMapFlipV, &QAction::triggered, this, [this]() {
         if (State* const state = getState()) {
-            const QRect sel = _ui->mapWidget->selectedCellRect();
-            const QRect region = (sel.width() > 1 || sel.height() > 1) ? sel : QRect();
+            const QRect selection = _ui->mapWidget->selectedCellRect();
+            const QRect region = (selection.width() > 1 || selection.height() > 1) ? selection : QRect();
             state->mapFlipVertically(region);
         }
     });
     _actionMapScrollLeft = _ui->menuMap->addAction(tr("Scroll Left"));
     connect(_actionMapScrollLeft, &QAction::triggered, this, [this]() {
         if (State* const state = getState()) {
-            const QRect sel = _ui->mapWidget->selectedCellRect();
-            const QRect region = (sel.width() > 1 || sel.height() > 1) ? sel : QRect();
+            const QRect selection = _ui->mapWidget->selectedCellRect();
+            const QRect region = (selection.width() > 1 || selection.height() > 1) ? selection : QRect();
             state->mapScroll(region, -1, 0);
         }
     });
     _actionMapScrollRight = _ui->menuMap->addAction(tr("Scroll Right"));
     connect(_actionMapScrollRight, &QAction::triggered, this, [this]() {
         if (State* const state = getState()) {
-            const QRect sel = _ui->mapWidget->selectedCellRect();
-            const QRect region = (sel.width() > 1 || sel.height() > 1) ? sel : QRect();
+            const QRect selection = _ui->mapWidget->selectedCellRect();
+            const QRect region = (selection.width() > 1 || selection.height() > 1) ? selection : QRect();
             state->mapScroll(region, +1, 0);
         }
     });
     _actionMapScrollUp = _ui->menuMap->addAction(tr("Scroll Up"));
     connect(_actionMapScrollUp, &QAction::triggered, this, [this]() {
         if (State* const state = getState()) {
-            const QRect sel = _ui->mapWidget->selectedCellRect();
-            const QRect region = (sel.width() > 1 || sel.height() > 1) ? sel : QRect();
+            const QRect selection = _ui->mapWidget->selectedCellRect();
+            const QRect region = (selection.width() > 1 || selection.height() > 1) ? selection : QRect();
             state->mapScroll(region, 0, -1);
         }
     });
     _actionMapScrollDown = _ui->menuMap->addAction(tr("Scroll Down"));
     connect(_actionMapScrollDown, &QAction::triggered, this, [this]() {
         if (State* const state = getState()) {
-            const QRect sel = _ui->mapWidget->selectedCellRect();
-            const QRect region = (sel.width() > 1 || sel.height() > 1) ? sel : QRect();
+            const QRect selection = _ui->mapWidget->selectedCellRect();
+            const QRect region = (selection.width() > 1 || selection.height() > 1) ? selection : QRect();
             state->mapScroll(region, 0, +1);
         }
     });
@@ -2266,12 +2275,12 @@ void MainWindow::setupCharsetDock()
         this,
         &MainWindow::onCharMaterialSpinBoxChanged);
 
-    auto* edit_mat_btn = new QToolButton(toolbar);
-    edit_mat_btn->setText(QStringLiteral("..."));
-    edit_mat_btn->setToolTip(tr("Edit Material Names & Colors (0–15)"));
-    edit_mat_btn->setAutoRaise(true);
-    toolbar->addWidget(edit_mat_btn);
-    connect(edit_mat_btn, &QToolButton::clicked, this, &MainWindow::runMaterialPaletteDialog);
+    auto* edit_materials_button = new QToolButton(toolbar);
+    edit_materials_button->setText(QStringLiteral("..."));
+    edit_materials_button->setToolTip(tr("Edit Material Names & Colors (0–15)"));
+    edit_materials_button->setAutoRaise(true);
+    toolbar->addWidget(edit_materials_button);
+    connect(edit_materials_button, &QToolButton::clicked, this, &MainWindow::runMaterialPaletteDialog);
 
     AddExpandingToolbarSpacer(toolbar, toolbar);
 
@@ -2352,19 +2361,19 @@ void MainWindow::syncCharsetMetadataControls(const State* state)
         return;
     }
 
-    const vchar64::MaterialPalette& mat_palette = state->materialPalette();
+    const vchar64::MaterialPalette& material_palette = state->materialPalette();
     for (int id = 0; id < vchar64::MaterialPalette::kMaterialCount; ++id) {
-        const QColor swatch_col = mat_palette.colorForId(id);
+        const QColor swatch_color = material_palette.colorForId(id);
         QPixmap swatch(12, 12);
-        if (swatch_col.alpha() == 0) {
+        if (swatch_color.alpha() == 0) {
             swatch.fill(Qt::transparent);
-            QPainter p(&swatch);
-            p.setPen(QColor(130, 130, 130));
-            p.drawRect(0, 0, 11, 11);
+            QPainter painter(&swatch);
+            painter.setPen(QColor(130, 130, 130));
+            painter.drawRect(0, 0, 11, 11);
         } else {
-            swatch.fill(swatch_col);
+            swatch.fill(swatch_color);
         }
-        const QString name = mat_palette.nameForId(id);
+        const QString name = material_palette.nameForId(id);
         const QString label = name.isEmpty()
             ? ((id == 0) ? tr("0: (Air)") : QStringLiteral("%1").arg(id))
             : QStringLiteral("%1: %2").arg(id).arg(name);
@@ -2372,15 +2381,38 @@ void MainWindow::syncCharsetMetadataControls(const State* state)
     }
 
     _comboBoxCharMaterial->setEnabled(true);
-    const uint8_t mat_id = state->getCharMaterial(state->getCharIndex());
-    _comboBoxCharMaterial->setCurrentIndex(static_cast<int>(mat_id & 0x0FU));
-    const QString mat_name = mat_palette.nameForId(mat_id);
+    const uint8_t material_id = state->getCharMaterial(state->getCharIndex());
+    _comboBoxCharMaterial->setCurrentIndex(static_cast<int>(material_id & 0x0FU));
+    const QString material_name = material_palette.nameForId(material_id);
     _comboBoxCharMaterial->setToolTip(
-        mat_name.isEmpty()
+        material_name.isEmpty()
             ? tr("Character material / collision ID (0–15) — press M for Material Vision")
             : tr("Character material: %1 (%2) — press M for Material Vision")
-                  .arg(static_cast<int>(mat_id))
-                  .arg(mat_name));
+                  .arg(static_cast<int>(material_id))
+                  .arg(material_name));
+}
+
+void MainWindow::syncTilesetMetadataControls(const State* state)
+{
+    if (_lineEditTileName == nullptr || _spinBoxTileTag == nullptr) {
+        return;
+    }
+
+    const QSignalBlocker name_blocker(_lineEditTileName);
+    const QSignalBlocker tag_blocker(_spinBoxTileTag);
+    if (state == nullptr) {
+        _lineEditTileName->clear();
+        _lineEditTileName->setEnabled(false);
+        _spinBoxTileTag->setValue(0);
+        _spinBoxTileTag->setEnabled(false);
+        return;
+    }
+
+    const int tile_index = state->getTileIndex();
+    _lineEditTileName->setEnabled(true);
+    _lineEditTileName->setText(state->getTileName(tile_index));
+    _spinBoxTileTag->setEnabled(true);
+    _spinBoxTileTag->setValue(static_cast<int>(state->getTileTag(tile_index)));
 }
 
 void MainWindow::syncTerrainSelector(const State* state)
@@ -2399,17 +2431,17 @@ void MainWindow::syncTerrainSelector(const State* state)
 
     const std::vector<vchar64::TerrainSet>& sets = state->terrainSets();
     int restore_index = -1;
-    const int cur_set = _ui->mapWidget->activeTerrainSetIndex();
-    const uint8_t cur_tid = _ui->mapWidget->activeTerrainId();
+    const int current_set_index = _ui->mapWidget->activeTerrainSetIndex();
+    const uint8_t current_terrain_id = _ui->mapWidget->activeTerrainId();
 
-    for (size_t s = 0U; s < sets.size(); ++s) {
-        const vchar64::TerrainSet& set = sets[s];
-        for (size_t t = 0U; t < set.terrains.size(); ++t) {
-            const uint8_t tid = static_cast<uint8_t>(t + 1U);
-            const QString label = QStringLiteral("%1: %2").arg(set.name, set.terrains[t].name);
-            const int packed = (static_cast<int>(s) << 8) | static_cast<int>(tid);
-            _comboBoxTerrain->addItem(label, packed);
-            if (static_cast<int>(s) == cur_set && tid == cur_tid) {
+    for (size_t set_index = 0U; set_index < sets.size(); ++set_index) {
+        const vchar64::TerrainSet& set = sets[set_index];
+        for (size_t terrain_index = 0U; terrain_index < set.terrains.size(); ++terrain_index) {
+            const uint8_t terrain_id = static_cast<uint8_t>(terrain_index + 1U);
+            const QString label = QStringLiteral("%1: %2").arg(set.name, set.terrains[terrain_index].name);
+            const int packed_terrain = (static_cast<int>(set_index) << 8) | static_cast<int>(terrain_id);
+            _comboBoxTerrain->addItem(label, packed_terrain);
+            if (static_cast<int>(set_index) == current_set_index && terrain_id == current_terrain_id) {
                 restore_index = _comboBoxTerrain->count() - 1;
             }
         }
@@ -2422,10 +2454,60 @@ void MainWindow::syncTerrainSelector(const State* state)
     }
 
     _comboBoxTerrain->setEnabled(true);
-    const int chosen = (restore_index >= 0) ? restore_index : 0;
-    _comboBoxTerrain->setCurrentIndex(chosen);
-    const int packed = _comboBoxTerrain->itemData(chosen).toInt();
-    _ui->mapWidget->setActiveTerrain(packed >> 8, static_cast<uint8_t>(packed & 0xFF));
+    const int selected_index = (restore_index >= 0) ? restore_index : 0;
+    _comboBoxTerrain->setCurrentIndex(selected_index);
+    const int packed_terrain = _comboBoxTerrain->itemData(selected_index).toInt();
+    _ui->mapWidget->setActiveTerrain(packed_terrain >> 8, static_cast<uint8_t>(packed_terrain & 0xFF));
+}
+
+void MainWindow::syncEntityTypeSelector(const State* state)
+{
+    if (_comboBoxEntityType == nullptr) {
+        return;
+    }
+
+    const QSignalBlocker blocker(_comboBoxEntityType);
+    _comboBoxEntityType->clear();
+    if (state == nullptr) {
+        _comboBoxEntityType->addItem(tr("(No Entities)"));
+        _comboBoxEntityType->setEnabled(false);
+        return;
+    }
+
+    const std::vector<vchar64::EntityType>& types = state->entityTypes();
+    const uint8_t current_id = _ui->mapWidget->activeEntityTypeId();
+    if (types.empty()) {
+        const std::vector<vchar64::EntityType> defaults = vchar64::MakeDefaultEntityTypes();
+        int restore_index = 0;
+        for (size_t i = 0U; i < defaults.size(); ++i) {
+            const vchar64::EntityType& entry = defaults[i];
+            _comboBoxEntityType->addItem(
+                QStringLiteral("%1: %2").arg(static_cast<int>(entry.typeId)).arg(entry.name),
+                static_cast<int>(entry.typeId));
+            if (entry.typeId == current_id) {
+                restore_index = static_cast<int>(i);
+            }
+        }
+        _comboBoxEntityType->setEnabled(true);
+        _comboBoxEntityType->setCurrentIndex(restore_index);
+        _ui->mapWidget->setActiveEntityTypeId(
+            static_cast<uint8_t>(_comboBoxEntityType->itemData(restore_index).toInt()));
+        return;
+    }
+
+    int restore_index = 0;
+    for (size_t i = 0U; i < types.size(); ++i) {
+        const vchar64::EntityType& entry = types[i];
+        _comboBoxEntityType->addItem(
+            QStringLiteral("%1: %2").arg(static_cast<int>(entry.typeId)).arg(entry.name),
+            static_cast<int>(entry.typeId));
+        if (entry.typeId == current_id) {
+            restore_index = static_cast<int>(i);
+        }
+    }
+    _comboBoxEntityType->setEnabled(true);
+    _comboBoxEntityType->setCurrentIndex(restore_index);
+    _ui->mapWidget->setActiveEntityTypeId(static_cast<uint8_t>(_comboBoxEntityType->itemData(restore_index).toInt()));
 }
 
 void MainWindow::setMaterialVisionEnabled(bool enabled)
@@ -2464,56 +2546,6 @@ void MainWindow::runTerrainEditorDialog()
     }
 }
 
-void MainWindow::syncEntityTypeSelector(const State* state)
-{
-    if (_comboBoxEntityType == nullptr) {
-        return;
-    }
-
-    const QSignalBlocker blocker(_comboBoxEntityType);
-    _comboBoxEntityType->clear();
-    if (state == nullptr) {
-        _comboBoxEntityType->addItem(tr("(No Entities)"));
-        _comboBoxEntityType->setEnabled(false);
-        return;
-    }
-
-    const std::vector<vchar64::EntityType>& types = state->entityTypes();
-    const uint8_t current_id = _ui->mapWidget->activeEntityTypeId();
-    if (types.empty()) {
-        const std::vector<vchar64::EntityType> defaults = vchar64::MakeDefaultEntityTypes();
-        int restore_idx = 0;
-        for (size_t i = 0U; i < defaults.size(); ++i) {
-            const vchar64::EntityType& entry = defaults[i];
-            _comboBoxEntityType->addItem(
-                QStringLiteral("%1: %2").arg(static_cast<int>(entry.typeId)).arg(entry.name),
-                static_cast<int>(entry.typeId));
-            if (entry.typeId == current_id) {
-                restore_idx = static_cast<int>(i);
-            }
-        }
-        _comboBoxEntityType->setEnabled(true);
-        _comboBoxEntityType->setCurrentIndex(restore_idx);
-        _ui->mapWidget->setActiveEntityTypeId(
-            static_cast<uint8_t>(_comboBoxEntityType->itemData(restore_idx).toInt()));
-        return;
-    }
-
-    int restore_idx = 0;
-    for (size_t i = 0U; i < types.size(); ++i) {
-        const vchar64::EntityType& entry = types[i];
-        _comboBoxEntityType->addItem(
-            QStringLiteral("%1: %2").arg(static_cast<int>(entry.typeId)).arg(entry.name),
-            static_cast<int>(entry.typeId));
-        if (entry.typeId == current_id) {
-            restore_idx = static_cast<int>(i);
-        }
-    }
-    _comboBoxEntityType->setEnabled(true);
-    _comboBoxEntityType->setCurrentIndex(restore_idx);
-    _ui->mapWidget->setActiveEntityTypeId(static_cast<uint8_t>(_comboBoxEntityType->itemData(restore_idx).toInt()));
-}
-
 void MainWindow::runEntityEditorDialog()
 {
     State* const state = getState();
@@ -2531,12 +2563,12 @@ void MainWindow::runEntityEditorDialog()
         return;
     }
 
-    QUndoStack* const stack = state->getUndoStack();
-    if (types_changed && layer_changed && stack != nullptr) {
-        stack->beginMacro(tr("Edit Entities & Trigger Zones"));
+    QUndoStack* const undo_stack = state->getUndoStack();
+    if (types_changed && layer_changed && undo_stack != nullptr) {
+        undo_stack->beginMacro(tr("Edit Entities & Trigger Zones"));
         state->setEntityTypes(dialog.entityTypes());
         state->setMapEntityLayer(state->getMapIndex(), dialog.editedLayer());
-        stack->endMacro();
+        undo_stack->endMacro();
     } else if (types_changed) {
         state->setEntityTypes(dialog.entityTypes());
     } else {
@@ -2611,213 +2643,6 @@ void MainWindow::runHardwareProfileDialog()
             .arg(profile.nativePaletteSize));
 }
 
-void MainWindow::runLoadVplPaletteDialog()
-{
-    const QString path = QFileDialog::getOpenFileName(
-        this,
-        tr("Load VICE Palette (.vpl)"),
-        Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Project),
-        tr("VICE Palette (*.vpl);;All files (*)"));
-    if (path.isEmpty()) {
-        return;
-    }
-
-    QString err;
-    if (!Palette::loadVplFile(path, &err)) {
-        QMessageBox::warning(this, tr("Load VICE Palette"), err);
-        return;
-    }
-
-    Preferences::getInstance().setCustomVplPath(path);
-    const std::array<QAction*, Palette::kPaletteCount> actions = {
-        _ui->actionPalette_0,
-        _ui->actionPalette_1,
-        _ui->actionPalette_2,
-        _ui->actionPalette_3,
-        _ui->actionPalette_4,
-        _ui->actionPalette_5,
-    };
-    for (QAction* const action : actions) {
-        const QSignalBlocker blocker(action);
-        action->setChecked(false);
-    }
-
-    _ui->dockWidget_colors->update();
-    _ui->tilesetWidget->update();
-    _ui->charsetWidget->update();
-    _ui->tileEditorWidget->update();
-    _ui->mapWidget->update();
-    showMessageOnStatusBar(tr("Loaded custom VICE palette: %1").arg(QFileInfo(path).fileName()));
-}
-
-void MainWindow::runConfigureExternalCommandDialog()
-{
-    Preferences& prefs = Preferences::getInstance();
-    ExternalCommandConfig cfg;
-    cfg.name = prefs.getExternalCommandName();
-    cfg.commandLine = prefs.getExternalCommandLine();
-    cfg.workingDirectory = prefs.getExternalCommandWorkDir();
-    cfg.saveBeforeRun = prefs.getExternalCommandSaveBefore();
-    cfg.exportBeforeRun = prefs.getExternalCommandExportBefore();
-
-    ExternalCommandsDialog dialog(cfg, this);
-    if (dialog.exec() != QDialog::Accepted) {
-        return;
-    }
-
-    const ExternalCommandConfig updated = dialog.commandConfig();
-    prefs.setExternalCommandName(updated.name);
-    prefs.setExternalCommandLine(updated.commandLine);
-    prefs.setExternalCommandWorkDir(updated.workingDirectory);
-    prefs.setExternalCommandSaveBefore(updated.saveBeforeRun);
-    prefs.setExternalCommandExportBefore(updated.exportBeforeRun);
-    showMessageOnStatusBar(tr("Saved external command: %1").arg(updated.name));
-}
-
-void MainWindow::runExternalCommand()
-{
-    Preferences& prefs = Preferences::getInstance();
-    if (prefs.getExternalCommandLine().trimmed().isEmpty()) {
-        runConfigureExternalCommandDialog();
-        if (prefs.getExternalCommandLine().trimmed().isEmpty()) {
-            return;
-        }
-    }
-
-    State* const state = getState();
-    if (state != nullptr && prefs.getExternalCommandSaveBefore() && state->isModified()) {
-        if (!saveDocument(state)) {
-            return;
-        }
-    }
-    if (state != nullptr && prefs.getExternalCommandExportBefore() && !state->getExportedFilename().isEmpty()) {
-        const vchar64::Result<void> export_res = state->export_();
-        if (!export_res.isOk()) {
-            QMessageBox::warning(this, tr("External Command Export Failed"), export_res.errorMessage());
-            return;
-        }
-    }
-
-    const QString project_file = (state != nullptr)
-        ? (!state->getSavedFilename().isEmpty() ? state->getSavedFilename() : state->getLoadedFilename())
-        : QString();
-    const QString export_file = (state != nullptr) ? state->getExportedFilename() : QString();
-#ifdef Q_OS_WIN
-    const QString cli_name = QStringLiteral("vchar64-cli.exe");
-#else
-    const QString cli_name = QStringLiteral("vchar64-cli");
-#endif
-    const QString cli_bin = QDir(QCoreApplication::applicationDirPath()).filePath(cli_name);
-
-    const QString expanded_cmd = ExternalCommandsDialog::expandMacros(
-        prefs.getExternalCommandLine(), project_file, export_file, cli_bin);
-    QString work_dir = ExternalCommandsDialog::expandMacros(
-        prefs.getExternalCommandWorkDir(), project_file, export_file, cli_bin);
-    if (work_dir.trimmed().isEmpty() && !project_file.isEmpty()) {
-        work_dir = QFileInfo(project_file).absolutePath();
-    }
-
-    QProcess proc;
-    if (!work_dir.trimmed().isEmpty()) {
-        proc.setWorkingDirectory(work_dir);
-    }
-    proc.setProcessChannelMode(QProcess::MergedChannels);
-#ifdef Q_OS_WIN
-    proc.start(QStringLiteral("cmd.exe"), { QStringLiteral("/C"), expanded_cmd });
-#else
-    proc.start(QStringLiteral("/bin/sh"), { QStringLiteral("-c"), expanded_cmd });
-#endif
-    if (!proc.waitForStarted(5000)) {
-        QMessageBox::warning(
-            this,
-            tr("External Command Error"),
-            tr("Failed to start command:\n%1\n\n%2").arg(expanded_cmd, proc.errorString()));
-        return;
-    }
-
-    constexpr int kTimeoutMs = 60000;
-    const bool finished = proc.waitForFinished(kTimeoutMs);
-    const QString output = QString::fromLocal8Bit(proc.readAllStandardOutput());
-    const int exit_code = finished ? proc.exitCode() : -1;
-
-    if (!finished) {
-        proc.kill();
-        QMessageBox::warning(
-            this,
-            tr("External Command Timed Out"),
-            tr("Command exceeded 60 seconds and was terminated:\n%1").arg(expanded_cmd));
-        return;
-    }
-
-    const QString summary = tr("%1 finished (exit code %2)").arg(prefs.getExternalCommandName()).arg(exit_code);
-    showMessageOnStatusBar(summary);
-
-    if (exit_code != 0 || !output.trimmed().isEmpty()) {
-        QDialog out_dialog(this);
-        out_dialog.setWindowTitle(summary);
-        out_dialog.resize(640, 360);
-        auto* const out_layout = new QVBoxLayout(&out_dialog);
-        auto* const cmd_label = new QLabel(QStringLiteral("$ ") + expanded_cmd, &out_dialog);
-        cmd_label->setWordWrap(true);
-        out_layout->addWidget(cmd_label);
-        auto* const text_view = new QPlainTextEdit(&out_dialog);
-        text_view->setReadOnly(true);
-        text_view->setPlainText(output.isEmpty() ? tr("(no output)") : output);
-        out_layout->addWidget(text_view, 1);
-        auto* const buttons = new QDialogButtonBox(QDialogButtonBox::Close, &out_dialog);
-        connect(buttons, &QDialogButtonBox::rejected, &out_dialog, &QDialog::reject);
-        out_layout->addWidget(buttons);
-        out_dialog.exec();
-    }
-}
-
-void MainWindow::toggleViceMonitorConnection()
-{
-    ViceMonitorPreview* const vice = ViceMonitorPreview::getInstance();
-    if (vice->isConnected() || vice->isConnecting()) {
-        vice->disconnectPreview();
-        return;
-    }
-
-    Preferences& prefs = Preferences::getInstance();
-    const QString current_endpoint = QStringLiteral("%1:%2")
-                                         .arg(prefs.getViceMonitorHost())
-                                         .arg(prefs.getViceMonitorPort());
-    bool accepted = false;
-    const QString endpoint = QInputDialog::getText(
-        this,
-        tr("Connect to VICE Binary Monitor"),
-        tr("Launch VICE with `-binarymonitor` (default `127.0.0.1:6502`)\nHost:Port:"),
-        QLineEdit::Normal,
-        current_endpoint,
-        &accepted)
-                                 .trimmed();
-    if (!accepted || endpoint.isEmpty()) {
-        return;
-    }
-
-    QString host = endpoint;
-    quint16 port = ViceMonitorPreview::kDefaultPort;
-    const qsizetype colon = endpoint.lastIndexOf(QLatin1Char(':'));
-    if (colon > 0) {
-        bool port_ok = false;
-        const int parsed_port = endpoint.mid(colon + 1).toInt(&port_ok);
-        if (port_ok && parsed_port > 0 && parsed_port <= 65535) {
-            host = endpoint.left(colon).trimmed();
-            port = static_cast<quint16>(parsed_port);
-        }
-    }
-
-    prefs.setViceMonitorHost(host);
-    prefs.setViceMonitorPort(static_cast<int>(port));
-    vice->setActiveState(getState());
-    if (_actionViceMonitorConnection != nullptr) {
-        _actionViceMonitorConnection->setText(tr("Cancel VICE Binary Monitor"));
-    }
-    showMessageOnStatusBar(tr("Connecting to VICE Binary Monitor at %1:%2...").arg(host).arg(port));
-    vice->connectPreview(host, port);
-}
-
 void MainWindow::runSwapPensDialog()
 {
     State* const state = getState();
@@ -2854,21 +2679,228 @@ void MainWindow::runSwapPensDialog()
     }
 }
 
+void MainWindow::runLoadVplPaletteDialog()
+{
+    const QString path = QFileDialog::getOpenFileName(
+        this,
+        tr("Load VICE Palette (.vpl)"),
+        Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Project),
+        tr("VICE Palette (*.vpl);;All files (*)"));
+    if (path.isEmpty()) {
+        return;
+    }
+
+    QString error_message;
+    if (!Palette::loadVplFile(path, &error_message)) {
+        QMessageBox::warning(this, tr("Load VICE Palette"), error_message);
+        return;
+    }
+
+    Preferences::getInstance().setCustomVplPath(path);
+    const std::array<QAction*, Palette::kPaletteCount> actions = {
+        _ui->actionPalette_0,
+        _ui->actionPalette_1,
+        _ui->actionPalette_2,
+        _ui->actionPalette_3,
+        _ui->actionPalette_4,
+        _ui->actionPalette_5,
+    };
+    for (QAction* const action : actions) {
+        const QSignalBlocker blocker(action);
+        action->setChecked(false);
+    }
+
+    _ui->dockWidget_colors->update();
+    _ui->tilesetWidget->update();
+    _ui->charsetWidget->update();
+    _ui->tileEditorWidget->update();
+    _ui->mapWidget->update();
+    showMessageOnStatusBar(tr("Loaded custom VICE palette: %1").arg(QFileInfo(path).fileName()));
+}
+
+void MainWindow::runConfigureExternalCommandDialog()
+{
+    Preferences& preferences = Preferences::getInstance();
+    ExternalCommandConfig config;
+    config.name = preferences.getExternalCommandName();
+    config.commandLine = preferences.getExternalCommandLine();
+    config.workingDirectory = preferences.getExternalCommandWorkDir();
+    config.saveBeforeRun = preferences.getExternalCommandSaveBefore();
+    config.exportBeforeRun = preferences.getExternalCommandExportBefore();
+
+    ExternalCommandsDialog dialog(config, this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    const ExternalCommandConfig updated_config = dialog.commandConfig();
+    preferences.setExternalCommandName(updated_config.name);
+    preferences.setExternalCommandLine(updated_config.commandLine);
+    preferences.setExternalCommandWorkDir(updated_config.workingDirectory);
+    preferences.setExternalCommandSaveBefore(updated_config.saveBeforeRun);
+    preferences.setExternalCommandExportBefore(updated_config.exportBeforeRun);
+    showMessageOnStatusBar(tr("Saved external command: %1").arg(updated_config.name));
+}
+
+void MainWindow::runExternalCommand()
+{
+    Preferences& preferences = Preferences::getInstance();
+    if (preferences.getExternalCommandLine().trimmed().isEmpty()) {
+        runConfigureExternalCommandDialog();
+        if (preferences.getExternalCommandLine().trimmed().isEmpty()) {
+            return;
+        }
+    }
+
+    State* const state = getState();
+    if (state != nullptr && preferences.getExternalCommandSaveBefore() && state->isModified()) {
+        if (!saveDocument(state)) {
+            return;
+        }
+    }
+    if (state != nullptr && preferences.getExternalCommandExportBefore() && !state->getExportedFilename().isEmpty()) {
+        const vchar64::Result<void> export_result = state->export_();
+        if (!export_result.isOk()) {
+            QMessageBox::warning(this, tr("External Command Export Failed"), export_result.errorMessage());
+            return;
+        }
+    }
+
+    const QString project_file = (state != nullptr)
+        ? (!state->getSavedFilename().isEmpty() ? state->getSavedFilename() : state->getLoadedFilename())
+        : QString();
+    const QString export_file = (state != nullptr) ? state->getExportedFilename() : QString();
+#ifdef Q_OS_WIN
+    const QString cli_name = QStringLiteral("vchar64-cli.exe");
+#else
+    const QString cli_name = QStringLiteral("vchar64-cli");
+#endif
+    const QString cli_binary_path = QDir(QCoreApplication::applicationDirPath()).filePath(cli_name);
+
+    const QString expanded_command = ExternalCommandsDialog::expandMacros(
+        preferences.getExternalCommandLine(), project_file, export_file, cli_binary_path);
+    QString working_directory = ExternalCommandsDialog::expandMacros(
+        preferences.getExternalCommandWorkDir(), project_file, export_file, cli_binary_path);
+    if (working_directory.trimmed().isEmpty() && !project_file.isEmpty()) {
+        working_directory = QFileInfo(project_file).absolutePath();
+    }
+
+    QProcess process;
+    if (!working_directory.trimmed().isEmpty()) {
+        process.setWorkingDirectory(working_directory);
+    }
+    process.setProcessChannelMode(QProcess::MergedChannels);
+#ifdef Q_OS_WIN
+    process.start(QStringLiteral("cmd.exe"), { QStringLiteral("/C"), expanded_command });
+#else
+    process.start(QStringLiteral("/bin/sh"), { QStringLiteral("-c"), expanded_command });
+#endif
+    if (!process.waitForStarted(5000)) {
+        QMessageBox::warning(
+            this,
+            tr("External Command Error"),
+            tr("Failed to start command:\n%1\n\n%2").arg(expanded_command, process.errorString()));
+        return;
+    }
+
+    constexpr int kTimeoutMs = 60000;
+    const bool finished = process.waitForFinished(kTimeoutMs);
+    const QString output = QString::fromLocal8Bit(process.readAllStandardOutput());
+    const int exit_code = finished ? process.exitCode() : -1;
+
+    if (!finished) {
+        process.kill();
+        QMessageBox::warning(
+            this,
+            tr("External Command Timed Out"),
+            tr("Command exceeded 60 seconds and was terminated:\n%1").arg(expanded_command));
+        return;
+    }
+
+    const QString summary = tr("%1 finished (exit code %2)").arg(preferences.getExternalCommandName()).arg(exit_code);
+    showMessageOnStatusBar(summary);
+
+    if (exit_code != 0 || !output.trimmed().isEmpty()) {
+        QDialog output_dialog(this);
+        output_dialog.setWindowTitle(summary);
+        output_dialog.resize(640, 360);
+        auto* const output_layout = new QVBoxLayout(&output_dialog);
+        auto* const command_label = new QLabel(QStringLiteral("$ ") + expanded_command, &output_dialog);
+        command_label->setWordWrap(true);
+        output_layout->addWidget(command_label);
+        auto* const text_view = new QPlainTextEdit(&output_dialog);
+        text_view->setReadOnly(true);
+        text_view->setPlainText(output.isEmpty() ? tr("(no output)") : output);
+        output_layout->addWidget(text_view, 1);
+        auto* const buttons = new QDialogButtonBox(QDialogButtonBox::Close, &output_dialog);
+        connect(buttons, &QDialogButtonBox::rejected, &output_dialog, &QDialog::reject);
+        output_layout->addWidget(buttons);
+        output_dialog.exec();
+    }
+}
+
+void MainWindow::toggleViceMonitorConnection()
+{
+    ViceMonitorPreview* const vice_preview = ViceMonitorPreview::getInstance();
+    if (vice_preview->isConnected() || vice_preview->isConnecting()) {
+        vice_preview->disconnectPreview();
+        return;
+    }
+
+    Preferences& preferences = Preferences::getInstance();
+    const QString current_endpoint = QStringLiteral("%1:%2")
+                                         .arg(preferences.getViceMonitorHost())
+                                         .arg(preferences.getViceMonitorPort());
+    bool accepted = false;
+    const QString endpoint = QInputDialog::getText(
+        this,
+        tr("Connect to VICE Binary Monitor"),
+        tr("Launch VICE with `-binarymonitor` (default `127.0.0.1:6502`)\nHost:Port:"),
+        QLineEdit::Normal,
+        current_endpoint,
+        &accepted)
+                                 .trimmed();
+    if (!accepted || endpoint.isEmpty()) {
+        return;
+    }
+
+    QString host = endpoint;
+    quint16 port = ViceMonitorPreview::kDefaultPort;
+    const qsizetype colon_index = endpoint.lastIndexOf(QLatin1Char(':'));
+    if (colon_index > 0) {
+        bool port_ok = false;
+        const int parsed_port = endpoint.mid(colon_index + 1).toInt(&port_ok);
+        if (port_ok && parsed_port > 0 && parsed_port <= 65535) {
+            host = endpoint.left(colon_index).trimmed();
+            port = static_cast<quint16>(parsed_port);
+        }
+    }
+
+    preferences.setViceMonitorHost(host);
+    preferences.setViceMonitorPort(static_cast<int>(port));
+    vice_preview->setActiveState(getState());
+    if (_actionViceMonitorConnection != nullptr) {
+        _actionViceMonitorConnection->setText(tr("Cancel VICE Binary Monitor"));
+    }
+    showMessageOnStatusBar(tr("Connecting to VICE Binary Monitor at %1:%2...").arg(host).arg(port));
+    vice_preview->connectPreview(host, port);
+}
+
 void MainWindow::findCurrentTileInMap()
 {
     const State* const state = getState();
     if (state == nullptr) {
         return;
     }
-    const int tile_idx = state->getTileIndex();
+    const int tile_index = state->getTileIndex();
     _ui->tilesetWidget->clearHighlightedTiles();
-    std::vector<QPoint> matches = state->findTileUsagesInMap(tile_idx);
+    std::vector<QPoint> matches = state->findTileUsagesInMap(tile_index);
     const int in_map = static_cast<int>(matches.size());
-    const int total = state->countTileUsagesAcrossMaps(tile_idx);
+    const int total = state->countTileUsagesAcrossMaps(tile_index);
     _ui->mapWidget->setHighlightedCells(std::move(matches));
     showMessageOnStatusBar(
         tr("Tile %1: %2 occurrence(s) in current map (%3 across all maps) — Esc to clear")
-            .arg(vchar64::formatIndexDecHex(tile_idx))
+            .arg(vchar64::formatIndexDecHex(tile_index))
             .arg(in_map)
             .arg(total));
 }
@@ -2879,19 +2911,19 @@ void MainWindow::findCurrentCharUsage()
     if (state == nullptr) {
         return;
     }
-    const int char_idx = state->getCharIndex();
-    std::vector<int> tiles = state->tilesReferencingChar(char_idx);
+    const int char_index = state->getCharIndex();
+    std::vector<int> tiles = state->tilesReferencingChar(char_index);
     const int tile_hits = static_cast<int>(tiles.size());
     _ui->tilesetWidget->setHighlightedTiles(std::move(tiles));
 
-    std::vector<QPoint> map_cells = state->findCharUsagesInMap(char_idx);
+    std::vector<QPoint> map_cells = state->findCharUsagesInMap(char_index);
     const int map_hits = static_cast<int>(map_cells.size());
-    const int total_hits = state->countCharUsagesAcrossMaps(char_idx);
+    const int total_hits = state->countCharUsagesAcrossMaps(char_index);
     _ui->mapWidget->setHighlightedCells(std::move(map_cells));
 
     showMessageOnStatusBar(
         tr("Char %1: used in %2 tile(s), %3 cell(s) in current map (%4 across all maps) — Esc to clear")
-            .arg(vchar64::formatIndexDecHex(char_idx))
+            .arg(vchar64::formatIndexDecHex(char_index))
             .arg(tile_hits)
             .arg(map_hits)
             .arg(total_hits));
@@ -2903,35 +2935,12 @@ void MainWindow::selectSameTileInMap()
     if (state == nullptr) {
         return;
     }
-    const int tile_idx = state->getTileIndex();
-    const int count = _ui->mapWidget->selectSameTile(tile_idx);
+    const int tile_index = state->getTileIndex();
+    const int count = _ui->mapWidget->selectSameTile(tile_index);
     showMessageOnStatusBar(
         tr("Selected %1 cell(s) matching Tile %2 — Space replaces with active tile, Esc clears")
             .arg(count)
-            .arg(vchar64::formatIndexDecHex(tile_idx)));
-}
-
-void MainWindow::syncTilesetMetadataControls(const State* state)
-{
-    if (_lineEditTileName == nullptr || _spinBoxTileTag == nullptr) {
-        return;
-    }
-
-    const QSignalBlocker name_blocker(_lineEditTileName);
-    const QSignalBlocker tag_blocker(_spinBoxTileTag);
-    if (state == nullptr) {
-        _lineEditTileName->clear();
-        _lineEditTileName->setEnabled(false);
-        _spinBoxTileTag->setValue(0);
-        _spinBoxTileTag->setEnabled(false);
-        return;
-    }
-
-    const int tile_index = state->getTileIndex();
-    _lineEditTileName->setEnabled(true);
-    _lineEditTileName->setText(state->getTileName(tile_index));
-    _spinBoxTileTag->setEnabled(true);
-    _spinBoxTileTag->setValue(static_cast<int>(state->getTileTag(tile_index)));
+            .arg(vchar64::formatIndexDecHex(tile_index)));
 }
 
 void MainWindow::setupTileEditorDock()
@@ -3112,9 +3121,9 @@ void MainWindow::setupMapWorkspace()
             return;
         }
 
-        const int tab_idx = _mapTabBar->tabAt(pos);
-        if (tab_idx >= 0) {
-            state->setMapIndex(tab_idx);
+        const int tab_index = _mapTabBar->tabAt(pos);
+        if (tab_index >= 0) {
+            state->setMapIndex(tab_index);
         }
 
         // Build ephemeral menu actions instead of mutating _ui->action*, and
@@ -3125,17 +3134,17 @@ void MainWindow::setupMapWorkspace()
         connect(add_action, &QAction::triggered, this, &MainWindow::on_actionAdd_Map_triggered);
 
         QAction* const rename_action = menu.addAction(tr("Rename Map..."));
-        rename_action->setEnabled(tab_idx >= 0);
-        connect(rename_action, &QAction::triggered, this, [this, tab_idx]() {
-            promptRenameMap(tab_idx);
+        rename_action->setEnabled(tab_index >= 0);
+        connect(rename_action, &QAction::triggered, this, [this, tab_index]() {
+            promptRenameMap(tab_index);
         });
 
         QAction* const duplicate_action = menu.addAction(_ui->actionDuplicate_Map->text());
-        duplicate_action->setEnabled(tab_idx >= 0 && state->canAddMap());
+        duplicate_action->setEnabled(tab_index >= 0 && state->canAddMap());
         connect(duplicate_action, &QAction::triggered, this, &MainWindow::on_actionDuplicate_Map_triggered);
 
         QAction* const delete_action = menu.addAction(_ui->actionDelete_Map->text());
-        delete_action->setEnabled(tab_idx >= 0 && state->getMapCount() > 1);
+        delete_action->setEnabled(tab_index >= 0 && state->getMapCount() > 1);
         connect(delete_action, &QAction::triggered, this, &MainWindow::on_actionDelete_Map_triggered);
 
         menu.exec(_mapTabBar->mapToGlobal(pos));
@@ -3198,82 +3207,82 @@ void MainWindow::setupMapWorkspace()
     _mapToolOptionsStack->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
 
     // Page 0: Paint / Rect / Fill stamp options
-    auto* paint_opts = new QWidget(_mapToolOptionsStack);
-    auto* paint_opts_layout = new QHBoxLayout(paint_opts);
-    paint_opts_layout->setContentsMargins(6, 2, 6, 2);
-    paint_opts_layout->setSpacing(6);
-    auto* random_btn = new QToolButton(paint_opts);
-    random_btn->setDefaultAction(_actionRandomStamp);
-    random_btn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    random_btn->setAutoRaise(true);
-    random_btn->setFocusPolicy(Qt::NoFocus);
-    paint_opts_layout->addWidget(random_btn);
-    paint_opts_layout->addWidget(
+    auto* paint_options = new QWidget(_mapToolOptionsStack);
+    auto* paint_options_layout = new QHBoxLayout(paint_options);
+    paint_options_layout->setContentsMargins(6, 2, 6, 2);
+    paint_options_layout->setSpacing(6);
+    auto* random_button = new QToolButton(paint_options);
+    random_button->setDefaultAction(_actionRandomStamp);
+    random_button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    random_button->setAutoRaise(true);
+    random_button->setFocusPolicy(Qt::NoFocus);
+    paint_options_layout->addWidget(random_button);
+    paint_options_layout->addWidget(
         new QLabel(
             tr("RMB+Drag: Capture multi-tile stamp  \u2022  Shift+Click: Line  \u2022  Ctrl+1..9: Stamp slots"),
-            paint_opts),
+            paint_options),
         1);
-    _mapToolOptionsStack->addWidget(paint_opts);
+    _mapToolOptionsStack->addWidget(paint_options);
 
     // Page 1: Terrain / Autotile Brush options
-    auto* terrain_opts = new QWidget(_mapToolOptionsStack);
-    auto* terrain_opts_layout = new QHBoxLayout(terrain_opts);
-    terrain_opts_layout->setContentsMargins(6, 2, 6, 2);
-    terrain_opts_layout->setSpacing(6);
-    terrain_opts_layout->addWidget(new QLabel(tr("Terrain:"), terrain_opts));
-    _comboBoxTerrain = new QComboBox(terrain_opts);
+    auto* terrain_options = new QWidget(_mapToolOptionsStack);
+    auto* terrain_options_layout = new QHBoxLayout(terrain_options);
+    terrain_options_layout->setContentsMargins(6, 2, 6, 2);
+    terrain_options_layout->setSpacing(6);
+    terrain_options_layout->addWidget(new QLabel(tr("Terrain:"), terrain_options));
+    _comboBoxTerrain = new QComboBox(terrain_options);
     _comboBoxTerrain->setMinimumWidth(160);
     _comboBoxTerrain->setMaximumWidth(250);
     _comboBoxTerrain->setFocusPolicy(Qt::NoFocus);
     _comboBoxTerrain->setToolTip(tr("Active Terrain for Terrain Brush (A)"));
-    terrain_opts_layout->addWidget(_comboBoxTerrain);
-    connect(_comboBoxTerrain, &QComboBox::currentIndexChanged, this, [this](int idx) {
-        if (idx < 0 || !_comboBoxTerrain->isEnabled()) {
+    terrain_options_layout->addWidget(_comboBoxTerrain);
+    connect(_comboBoxTerrain, &QComboBox::currentIndexChanged, this, [this](int index) {
+        if (index < 0 || !_comboBoxTerrain->isEnabled()) {
             return;
         }
-        const int packed = _comboBoxTerrain->itemData(idx).toInt();
-        _ui->mapWidget->setActiveTerrain(packed >> 8, static_cast<uint8_t>(packed & 0xFF));
+        const int packed_terrain = _comboBoxTerrain->itemData(index).toInt();
+        _ui->mapWidget->setActiveTerrain(packed_terrain >> 8, static_cast<uint8_t>(packed_terrain & 0xFF));
     });
-    auto* edit_terrain_btn = new QToolButton(terrain_opts);
-    edit_terrain_btn->setText(tr("Edit Terrain Sets..."));
-    edit_terrain_btn->setToolTip(tr("Define Edge 4-bit or Corner 4-bit autotile sets and tag tiles"));
-    edit_terrain_btn->setFocusPolicy(Qt::NoFocus);
-    terrain_opts_layout->addWidget(edit_terrain_btn);
-    connect(edit_terrain_btn, &QToolButton::clicked, this, &MainWindow::runTerrainEditorDialog);
-    terrain_opts_layout->addWidget(
-        new QLabel(tr("LMB: Paint autotile  \u2022  RMB: Erase"), terrain_opts),
+    auto* edit_terrain_button = new QToolButton(terrain_options);
+    edit_terrain_button->setText(tr("Edit Terrain Sets..."));
+    edit_terrain_button->setToolTip(tr("Define Edge 4-bit or Corner 4-bit autotile sets and tag tiles"));
+    edit_terrain_button->setFocusPolicy(Qt::NoFocus);
+    terrain_options_layout->addWidget(edit_terrain_button);
+    connect(edit_terrain_button, &QToolButton::clicked, this, &MainWindow::runTerrainEditorDialog);
+    terrain_options_layout->addWidget(
+        new QLabel(tr("LMB: Paint autotile  \u2022  RMB: Erase"), terrain_options),
         1);
-    _mapToolOptionsStack->addWidget(terrain_opts);
+    _mapToolOptionsStack->addWidget(terrain_options);
 
     // Page 2: Entity & Trigger Zone options
-    auto* entity_opts = new QWidget(_mapToolOptionsStack);
-    auto* entity_opts_layout = new QHBoxLayout(entity_opts);
-    entity_opts_layout->setContentsMargins(6, 2, 6, 2);
-    entity_opts_layout->setSpacing(6);
-    entity_opts_layout->addWidget(new QLabel(tr("Entity Type:"), entity_opts));
-    _comboBoxEntityType = new QComboBox(entity_opts);
+    auto* entity_options = new QWidget(_mapToolOptionsStack);
+    auto* entity_options_layout = new QHBoxLayout(entity_options);
+    entity_options_layout->setContentsMargins(6, 2, 6, 2);
+    entity_options_layout->setSpacing(6);
+    entity_options_layout->addWidget(new QLabel(tr("Entity Type:"), entity_options));
+    _comboBoxEntityType = new QComboBox(entity_options);
     _comboBoxEntityType->setMinimumWidth(140);
     _comboBoxEntityType->setMaximumWidth(210);
     _comboBoxEntityType->setFocusPolicy(Qt::NoFocus);
     _comboBoxEntityType->setToolTip(tr("Active 8-bit Entity Type for Entity Mode (N)"));
-    entity_opts_layout->addWidget(_comboBoxEntityType);
-    connect(_comboBoxEntityType, &QComboBox::currentIndexChanged, this, [this](int idx) {
-        if (idx < 0 || !_comboBoxEntityType->isEnabled()) {
+    entity_options_layout->addWidget(_comboBoxEntityType);
+    connect(_comboBoxEntityType, &QComboBox::currentIndexChanged, this, [this](int index) {
+        if (index < 0 || !_comboBoxEntityType->isEnabled()) {
             return;
         }
         _ui->mapWidget->setActiveEntityTypeId(
-            static_cast<uint8_t>(_comboBoxEntityType->itemData(idx).toInt() & 0xFF));
+            static_cast<uint8_t>(_comboBoxEntityType->itemData(index).toInt() & 0xFF));
     });
-    auto* edit_entity_btn = new QToolButton(entity_opts);
-    edit_entity_btn->setText(tr("Edit Entities..."));
-    edit_entity_btn->setToolTip(tr("Configure Entity Types, placed entities, and trigger zones"));
-    edit_entity_btn->setFocusPolicy(Qt::NoFocus);
-    entity_opts_layout->addWidget(edit_entity_btn);
-    connect(edit_entity_btn, &QToolButton::clicked, this, &MainWindow::runEntityEditorDialog);
-    entity_opts_layout->addWidget(
-        new QLabel(tr("Click: Place  \u2022  Shift+Drag: Trigger Zone  \u2022  RMB: Delete"), entity_opts),
+    auto* edit_entity_button = new QToolButton(entity_options);
+    edit_entity_button->setText(tr("Edit Entities..."));
+    edit_entity_button->setToolTip(tr("Configure Entity Types, placed entities, and trigger zones"));
+    edit_entity_button->setFocusPolicy(Qt::NoFocus);
+    entity_options_layout->addWidget(edit_entity_button);
+    connect(edit_entity_button, &QToolButton::clicked, this, &MainWindow::runEntityEditorDialog);
+    entity_options_layout->addWidget(
+        new QLabel(tr("Click: Place  \u2022  Shift+Drag: Trigger Zone  \u2022  RMB: Delete"), entity_options),
         1);
-    _mapToolOptionsStack->addWidget(entity_opts);
+    _mapToolOptionsStack->addWidget(entity_options);
 
     _mapToolOptionsStack->setVisible(false);
     workspace_layout->addWidget(_mapToolOptionsStack);
@@ -3410,26 +3419,26 @@ bool MainWindow::maybeSaveDocument(State* state)
         return true;
     }
 
-    QString doc_path = state->getSavedFilename();
-    if (doc_path.isEmpty()) {
-        doc_path = state->getLoadedFilename();
+    QString document_path = state->getSavedFilename();
+    if (document_path.isEmpty()) {
+        document_path = state->getLoadedFilename();
     }
-    QString doc_name;
-    if (!doc_path.isEmpty()
-        && doc_path != QLatin1String("untitled")
-        && !doc_path.startsWith(QLatin1String(":/"))) {
-        doc_name = QFileInfo(doc_path).fileName();
+    QString document_name;
+    if (!document_path.isEmpty()
+        && document_path != QLatin1String("untitled")
+        && !document_path.startsWith(QLatin1String(":/"))) {
+        document_name = QFileInfo(document_path).fileName();
     } else if (const DocumentSession* const session = findSessionByState(state);
         session != nullptr && !session->title.isEmpty()) {
-        doc_name = session->title;
+        document_name = session->title;
     } else {
-        doc_name = tr("(untitled)");
+        document_name = tr("(untitled)");
     }
 
     const QMessageBox::StandardButton choice = QMessageBox::warning(
         this,
         tr("Unsaved Changes"),
-        tr("'%1' has unsaved changes.\nDo you want to save your changes?").arg(doc_name),
+        tr("'%1' has unsaved changes.\nDo you want to save your changes?").arg(document_name),
         QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
 
     if (choice == QMessageBox::Save) {
@@ -3486,8 +3495,8 @@ void MainWindow::closeAllDocumentsWithoutPrompt()
     }
 
     for (DocumentSession& session : closing_sessions) {
-        for (const QMetaObject::Connection& conn : session.sessionConnections) {
-            QObject::disconnect(conn);
+        for (const QMetaObject::Connection& connection : session.sessionConnections) {
+            QObject::disconnect(connection);
         }
         session.sessionConnections.clear();
     }
@@ -3854,52 +3863,52 @@ bool MainWindow::updatePenControls(State* state)
     const int tile_index = state->getTileIndex();
     const bool is_ecm = state->isExtendedColorMode();
     const bool is_bitmap = state->isBitmapMode();
-    const bool is_bitmap_hr = state->isBitmapHiResMode();
-    const bool enable_bg_and_fg = !is_bitmap_hr;
+    const bool is_bitmap_hires = state->isBitmapHiResMode();
+    const bool enable_background_and_foreground = !is_bitmap_hires;
     const bool is_displayed_multicolor = is_per_char_def
         ? state->shouldBeDisplayedInMulticolorForChar(state->getCharIndex())
         : state->shouldBeDisplayedInMulticolor2(tile_index);
-    const bool enable_mc_or_ecm_pens = is_displayed_multicolor || is_ecm || is_bitmap_hr;
-    const bool show_bg3 = !is_bitmap;
+    const bool enable_multicolor_or_ecm_pens = is_displayed_multicolor || is_ecm || is_bitmap_hires;
+    const bool show_background3 = !is_bitmap;
 
-    _ui->radioButton_background->setVisible(enable_bg_and_fg);
-    _ui->radioButton_background->setEnabled(enable_bg_and_fg);
-    _ui->colorRectWidget_0->setVisible(enable_bg_and_fg);
-    _ui->colorRectWidget_0->setEnabled(enable_bg_and_fg);
-    _ui->actionBackground->setEnabled(enable_bg_and_fg);
+    _ui->radioButton_background->setVisible(enable_background_and_foreground);
+    _ui->radioButton_background->setEnabled(enable_background_and_foreground);
+    _ui->colorRectWidget_0->setVisible(enable_background_and_foreground);
+    _ui->colorRectWidget_0->setEnabled(enable_background_and_foreground);
+    _ui->actionBackground->setEnabled(enable_background_and_foreground);
 
-    _ui->radioButton_foreground->setVisible(enable_bg_and_fg);
-    _ui->radioButton_foreground->setEnabled(enable_bg_and_fg);
-    _ui->colorRectWidget_1->setVisible(enable_bg_and_fg);
-    _ui->colorRectWidget_1->setEnabled(enable_bg_and_fg);
-    _ui->actionForeground->setEnabled(enable_bg_and_fg);
+    _ui->radioButton_foreground->setVisible(enable_background_and_foreground);
+    _ui->radioButton_foreground->setEnabled(enable_background_and_foreground);
+    _ui->colorRectWidget_1->setVisible(enable_background_and_foreground);
+    _ui->colorRectWidget_1->setEnabled(enable_background_and_foreground);
+    _ui->actionForeground->setEnabled(enable_background_and_foreground);
 
     _ui->radioButton_multicolor1->setVisible(true);
-    _ui->radioButton_multicolor1->setEnabled(enable_mc_or_ecm_pens);
+    _ui->radioButton_multicolor1->setEnabled(enable_multicolor_or_ecm_pens);
     _ui->radioButton_multicolor2->setVisible(true);
-    _ui->radioButton_multicolor2->setEnabled(enable_mc_or_ecm_pens);
+    _ui->radioButton_multicolor2->setEnabled(enable_multicolor_or_ecm_pens);
     _ui->colorRectWidget_2->setVisible(true);
-    _ui->colorRectWidget_2->setEnabled(enable_mc_or_ecm_pens);
+    _ui->colorRectWidget_2->setEnabled(enable_multicolor_or_ecm_pens);
     _ui->colorRectWidget_3->setVisible(true);
-    _ui->colorRectWidget_3->setEnabled(enable_mc_or_ecm_pens);
-    _ui->actionMulti_Color_1->setEnabled(enable_mc_or_ecm_pens);
-    _ui->actionMulti_Color_2->setEnabled(enable_mc_or_ecm_pens);
+    _ui->colorRectWidget_3->setEnabled(enable_multicolor_or_ecm_pens);
+    _ui->actionMulti_Color_1->setEnabled(enable_multicolor_or_ecm_pens);
+    _ui->actionMulti_Color_2->setEnabled(enable_multicolor_or_ecm_pens);
 
-    _ui->radioButton_background3->setVisible(show_bg3);
+    _ui->radioButton_background3->setVisible(show_background3);
     _ui->radioButton_background3->setEnabled(is_ecm);
-    _ui->colorRectWidget_4->setVisible(show_bg3);
+    _ui->colorRectWidget_4->setVisible(show_background3);
     _ui->colorRectWidget_4->setEnabled(is_ecm);
     _ui->actionBackground_3->setEnabled(is_ecm);
 
     const int selected_pen = state->getSelectedPen();
     const bool selected_pen_invalid = ((selected_pen == State::PEN_MULTICOLOR1 || selected_pen == State::PEN_MULTICOLOR2)
-                                          && !enable_mc_or_ecm_pens)
+                                          && !enable_multicolor_or_ecm_pens)
         || (selected_pen == State::PEN_BACKGROUND3 && !is_ecm)
-        || (is_bitmap_hr && (selected_pen == State::PEN_BACKGROUND || selected_pen == State::PEN_FOREGROUND));
+        || (is_bitmap_hires && (selected_pen == State::PEN_BACKGROUND || selected_pen == State::PEN_FOREGROUND));
 
     bool fell_back = false;
     if (selected_pen_invalid) {
-        const int fallback_pen = is_bitmap_hr ? State::PEN_MULTICOLOR1 : State::PEN_FOREGROUND;
+        const int fallback_pen = is_bitmap_hires ? State::PEN_MULTICOLOR1 : State::PEN_FOREGROUND;
         state->setSelectedPen(fallback_pen);
         fell_back = true;
     }
@@ -3922,12 +3931,12 @@ void MainWindow::updateTileTransformActions(const State* state)
 
     if (state == nullptr) {
         _ui->actionRotate->setEnabled(false);
-        const QString no_doc_tip = tr("Open a project to transform tiles");
-        SetActionTips(_ui->actionRotate, no_doc_tip);
+        const QString no_document_tip = tr("Open a project to transform tiles");
+        SetActionTips(_ui->actionRotate, no_document_tip);
         for (QAction* action : spatial_actions) {
             if (action != nullptr) {
                 action->setEnabled(false);
-                SetActionTips(action, no_doc_tip);
+                SetActionTips(action, no_document_tip);
             }
         }
         return;
@@ -5378,8 +5387,8 @@ void MainWindow::onMapSizeUpdated()
 
     if (_spinBoxMapX != nullptr && _spinBoxMapY != nullptr) {
         const QSize map_size = state->getMapSize();
-        const QSignalBlocker block_x(_spinBoxMapX);
-        const QSignalBlocker block_y(_spinBoxMapY);
+        const QSignalBlocker width_blocker(_spinBoxMapX);
+        const QSignalBlocker height_blocker(_spinBoxMapY);
         _spinBoxMapX->setValue(map_size.width());
         _spinBoxMapY->setValue(map_size.height());
     }

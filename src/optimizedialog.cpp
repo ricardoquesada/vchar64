@@ -20,10 +20,13 @@ limitations under the License.
 #include "optimizedialog.h"
 #include "ui_optimizedialog.h"
 
+#include <memory>
+#include <optional>
 #include <utility>
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDialog>
 #include <QDialogButtonBox>
 #include <QLabel>
 #include <QPushButton>
@@ -143,14 +146,14 @@ void OptimizeDialog::populateSortComboBox()
 
 vchar64::AssetOptimizationOptions OptimizeDialog::currentOptions() const
 {
-    vchar64::AssetOptimizationOptions selected;
-    selected.removeUnusedTiles = _ui->checkBoxRemoveUnusedTiles->isChecked();
-    selected.removeDuplicateTiles = _ui->checkBoxRemoveDuplicateTiles->isChecked();
-    selected.removeUnusedChars = _ui->checkBoxRemoveUnusedChars->isChecked();
-    selected.removeDuplicateChars = _ui->checkBoxRemoveDuplicateChars->isChecked();
-    selected.keepIndexZero = _ui->checkBoxKeepIndexZero->isChecked();
+    vchar64::AssetOptimizationOptions options;
+    options.removeUnusedTiles = _ui->checkBoxRemoveUnusedTiles->isChecked();
+    options.removeDuplicateTiles = _ui->checkBoxRemoveDuplicateTiles->isChecked();
+    options.removeUnusedChars = _ui->checkBoxRemoveUnusedChars->isChecked();
+    options.removeDuplicateChars = _ui->checkBoxRemoveDuplicateChars->isChecked();
+    options.keepIndexZero = _ui->checkBoxKeepIndexZero->isChecked();
 
-    auto sort_mode = vchar64::TileSortMode::kNone;
+    vchar64::TileSortMode sort_mode = vchar64::TileSortMode::kNone;
     const int current_row = _ui->comboBoxTileSort->currentIndex();
     const auto* item_model = qobject_cast<const QStandardItemModel*>(_ui->comboBoxTileSort->model());
     if (item_model != nullptr && current_row >= 0 && current_row < item_model->rowCount()) {
@@ -168,8 +171,8 @@ vchar64::AssetOptimizationOptions OptimizeDialog::currentOptions() const
         sort_mode = vchar64::TileSortMode::kNone;
     }
 
-    selected.tileSortMode = sort_mode;
-    return selected;
+    options.tileSortMode = sort_mode;
+    return options;
 }
 
 void OptimizeDialog::updatePreview()

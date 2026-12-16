@@ -15,26 +15,31 @@ limitations under the License.
 ****************************************************************************/
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
 #include <QByteArray>
+#include <QColor>
 #include <QFile>
-#include <QImage>
+#include <QIODevice>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QObject>
+#include <QPoint>
 #include <QProcess>
+#include <QSize>
+#include <QString>
 #include <QTemporaryDir>
 #include <QtTest>
 
 #include "core/animation.h"
-#include "core/documentimagerenderer.h"
 #include "core/entitylayer.h"
 #include "core/hardwareprofile.h"
 #include "core/keymap.h"
 #include "core/materialpalette.h"
+#include "core/result.h"
 #include "core/terrainset.h"
-#include "palette.h"
 #include "state.h"
 #include "stateexport.h"
 #include "stateimport.h"
@@ -109,37 +114,47 @@ void TestTier3Features::testTileAnimationsAndPingPong()
 
 void TestTier3Features::testCharCycleAnimationsHrAndMc()
 {
-    const std::array<uint8_t, 8> src { 0x81U, 0x42U, 0x24U, 0x18U, 0x18U, 0x24U, 0x42U, 0xC0U };
+    static constexpr std::array<uint8_t, 8> kSourceGlyph = {
+        0x81U,
+        0x42U,
+        0x24U,
+        0x18U,
+        0x18U,
+        0x24U,
+        0x42U,
+        0xC0U,
+    };
 
     vchar64::CharCycleAnimation down;
     down.charIndex = 5U;
     down.direction = vchar64::CycleDirection::kDown;
     down.intervalFrames = 2U;
-    const std::array<uint8_t, 8> down1 = vchar64::EvaluateCycledCharGlyph(src.data(), down, 2ULL);
-    QCOMPARE(down1[0], src[7]);
-    QCOMPARE(down1[1], src[0]);
+    const std::array<uint8_t, 8> shifted_down = vchar64::EvaluateCycledCharGlyph(kSourceGlyph.data(), down, 2ULL);
+    QCOMPARE(shifted_down[0], kSourceGlyph[7]);
+    QCOMPARE(shifted_down[1], kSourceGlyph[0]);
 
     vchar64::CharCycleAnimation up = down;
     up.direction = vchar64::CycleDirection::kUp;
-    const std::array<uint8_t, 8> up1 = vchar64::EvaluateCycledCharGlyph(src.data(), up, 2ULL);
-    QCOMPARE(up1[0], src[1]);
-    QCOMPARE(up1[7], src[0]);
+    const std::array<uint8_t, 8> shifted_up = vchar64::EvaluateCycledCharGlyph(kSourceGlyph.data(), up, 2ULL);
+    QCOMPARE(shifted_up[0], kSourceGlyph[1]);
+    QCOMPARE(shifted_up[7], kSourceGlyph[0]);
 
     // 1bpp Hi-Res rotate left by 1 bit: 0x81 -> 0x03.
-    vchar64::CharCycleAnimation left_hr;
-    left_hr.direction = vchar64::CycleDirection::kLeft;
-    left_hr.intervalFrames = 1U;
-    left_hr.multicolor = false;
-    const std::array<uint8_t, 8> l_hr = vchar64::EvaluateCycledCharGlyph(src.data(), left_hr, 1ULL);
-    QCOMPARE(l_hr[0], uint8_t { 0x03U });
+    vchar64::CharCycleAnimation left_hires;
+    left_hires.direction = vchar64::CycleDirection::kLeft;
+    left_hires.intervalFrames = 1U;
+    left_hires.multicolor = false;
+    const std::array<uint8_t, 8> rotated_left_hires = vchar64::EvaluateCycledCharGlyph(kSourceGlyph.data(), left_hires, 1ULL);
+    QCOMPARE(rotated_left_hires[0], uint8_t { 0x03U });
 
     // 2bpp Multicolor rotate right by 2 bits: 0xC0 (11_00_00_00) -> 0x30 (00_11_00_00).
-    vchar64::CharCycleAnimation right_mc;
-    right_mc.direction = vchar64::CycleDirection::kRight;
-    right_mc.intervalFrames = 1U;
-    right_mc.multicolor = true;
-    const std::array<uint8_t, 8> r_mc = vchar64::EvaluateCycledCharGlyph(src.data(), right_mc, 1ULL);
-    QCOMPARE(r_mc[7], uint8_t { 0x30U });
+    vchar64::CharCycleAnimation right_multicolor;
+    right_multicolor.direction = vchar64::CycleDirection::kRight;
+    right_multicolor.intervalFrames = 1U;
+    right_multicolor.multicolor = true;
+    const std::array<uint8_t, 8> rotated_right_multicolor
+        = vchar64::EvaluateCycledCharGlyph(kSourceGlyph.data(), right_multicolor, 1ULL);
+    QCOMPARE(rotated_right_multicolor[7], uint8_t { 0x30U });
 }
 
 void TestTier3Features::testHardwareProfilesAndPalettes()
@@ -179,65 +194,65 @@ void TestTier3Features::testHardwareProfilesAndPalettes()
 
 void TestTier3Features::testExpandedKeyMapsAndKmpFormat()
 {
-    vchar64::KeyMapConfig cfg;
-    cfg.preset = vchar64::KeyMapPreset::kAsciiIdentity;
-    QCOMPARE(vchar64::MapAsciiWithKeyMap(cfg, static_cast<uint8_t>('A')), uint8_t { 65U });
+    vchar64::KeyMapConfig keymap_config;
+    keymap_config.preset = vchar64::KeyMapPreset::kAsciiIdentity;
+    QCOMPARE(vchar64::MapAsciiWithKeyMap(keymap_config, static_cast<uint8_t>('A')), uint8_t { 65U });
 
-    cfg.preset = vchar64::KeyMapPreset::kC64LowerScreen;
+    keymap_config.preset = vchar64::KeyMapPreset::kC64LowerScreen;
     // Lowercase 'a' maps to screen code 1, uppercase 'A' maps to screen code 65.
-    QCOMPARE(vchar64::MapAsciiWithKeyMap(cfg, static_cast<uint8_t>('a')), uint8_t { 1U });
-    QCOMPARE(vchar64::MapAsciiWithKeyMap(cfg, static_cast<uint8_t>('A')), uint8_t { 65U });
+    QCOMPARE(vchar64::MapAsciiWithKeyMap(keymap_config, static_cast<uint8_t>('a')), uint8_t { 1U });
+    QCOMPARE(vchar64::MapAsciiWithKeyMap(keymap_config, static_cast<uint8_t>('A')), uint8_t { 65U });
 
-    cfg.preset = vchar64::KeyMapPreset::kUserCustom;
-    cfg.customTable = vchar64::BuildKeyMapPresetTable(vchar64::KeyMapPreset::kC64UpperScreen);
-    cfg.customTable[static_cast<size_t>('Z')] = 0x7FU;
+    keymap_config.preset = vchar64::KeyMapPreset::kUserCustom;
+    keymap_config.customTable = vchar64::BuildKeyMapPresetTable(vchar64::KeyMapPreset::kC64UpperScreen);
+    keymap_config.customTable[static_cast<size_t>('Z')] = 0x7FU;
 
     // State + utilsAsciiToScreenCode integration.
     State state;
-    state.setKeyMapConfig(cfg);
+    state.setKeyMapConfig(keymap_config);
     QCOMPARE(utilsAsciiToScreenCode(&state, static_cast<quint8>('Z')), quint8 { 0x7FU });
 
     // .kmp text round-trip.
-    const QByteArray kmp_text = vchar64::FormatKeyMapText(cfg);
+    const QByteArray kmp_text = vchar64::FormatKeyMapText(keymap_config);
     vchar64::KeyMapConfig parsed_kmp;
-    QString err;
-    QVERIFY2(vchar64::ParseKeyMapText(kmp_text, &parsed_kmp, &err), qPrintable(err));
+    QString error_message;
+    QVERIFY2(vchar64::ParseKeyMapText(kmp_text, &parsed_kmp, &error_message), qPrintable(error_message));
     QCOMPARE(parsed_kmp.customTable[static_cast<size_t>('Z')], uint8_t { 0x7FU });
 
     // Binary KMAP chunk round-trip.
-    const QByteArray chunk = vchar64::SerializeKeyMapChunk(cfg);
-    vchar64::KeyMapConfig decoded_cfg;
-    QVERIFY(vchar64::DeserializeKeyMapChunk(chunk, &decoded_cfg));
-    QCOMPARE(decoded_cfg, cfg);
+    const QByteArray chunk = vchar64::SerializeKeyMapChunk(keymap_config);
+    vchar64::KeyMapConfig decoded_config;
+    QVERIFY(vchar64::DeserializeKeyMapChunk(chunk, &decoded_config));
+    QCOMPARE(decoded_config, keymap_config);
 }
 
 void TestTier3Features::testStateUndoRedoAndV6RoundTrip()
 {
-    QTemporaryDir tmp;
-    QVERIFY(tmp.isValid());
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
 
     // 1. Default project remains v5 for 100% backward compatibility.
     State default_state;
-    const QString v5_path = tmp.filePath(QStringLiteral("default_v5.vchar64proj"));
-    const auto v5_save = StateExport::saveVChar64(default_state, v5_path);
-    QVERIFY2(v5_save.isOk(), qPrintable(v5_save.errorMessage()));
+    const QString v5_path = temp_dir.filePath(QStringLiteral("default_v5.vchar64proj"));
+    const vchar64::Result<qint64> v5_save_result = StateExport::saveVChar64(default_state, v5_path);
+    QVERIFY2(v5_save_result.isOk(), qPrintable(v5_save_result.errorMessage()));
     QFile v5_file(v5_path);
     QVERIFY(v5_file.open(QIODevice::ReadOnly));
-    const QByteArray v5_hdr = v5_file.read(6);
-    QCOMPARE(static_cast<uint8_t>(v5_hdr[5]), uint8_t { 5U });
+    const QByteArray v5_header = v5_file.read(6);
+    QCOMPARE(static_cast<uint8_t>(v5_header[5]), uint8_t { 5U });
 
     // 2. Populate all Tier 3 state models with undo/redo verification.
     State state;
-    vchar64::AnimationSet anims;
-    anims.videoStandard = vchar64::VideoStandard::kNtsc60Hz;
-    anims.tileAnimations.push_back(vchar64::TileAnimation { QStringLiteral("Wave"), 2U, { { 2U, 4U }, { 3U, 4U } }, true });
-    anims.charCycles.push_back(vchar64::CharCycleAnimation { QStringLiteral("Fall"), 7U, vchar64::CycleDirection::kDown, 3U, false });
-    state.setAnimationSet(anims);
-    QCOMPARE(state.animationSet(), anims);
+    vchar64::AnimationSet animations;
+    animations.videoStandard = vchar64::VideoStandard::kNtsc60Hz;
+    animations.tileAnimations.push_back(vchar64::TileAnimation { QStringLiteral("Wave"), 2U, { { 2U, 4U }, { 3U, 4U } }, true });
+    animations.charCycles.push_back(vchar64::CharCycleAnimation { QStringLiteral("Fall"), 7U, vchar64::CycleDirection::kDown, 3U, false });
+    state.setAnimationSet(animations);
+    QCOMPARE(state.animationSet(), animations);
     state.undo();
     QVERIFY(!state.hasAnimations());
     state.redo();
-    QCOMPARE(state.animationSet(), anims);
+    QCOMPARE(state.animationSet(), animations);
 
     state.setHardwarePlatform(vchar64::HardwarePlatform::kAtari8BitAntic);
     QCOMPARE(state.hardwarePlatform(), vchar64::HardwarePlatform::kAtari8BitAntic);
@@ -246,43 +261,43 @@ void TestTier3Features::testStateUndoRedoAndV6RoundTrip()
     state.redo();
     QCOMPARE(state.hardwarePlatform(), vchar64::HardwarePlatform::kAtari8BitAntic);
 
-    vchar64::KeyMapConfig km;
-    km.preset = vchar64::KeyMapPreset::kPetsciiUnshifted;
-    km.customTable = vchar64::BuildKeyMapPresetTable(km.preset);
-    state.setKeyMapConfig(km);
-    QCOMPARE(state.keyMapConfig(), km);
+    vchar64::KeyMapConfig keymap_config;
+    keymap_config.preset = vchar64::KeyMapPreset::kPetsciiUnshifted;
+    keymap_config.customTable = vchar64::BuildKeyMapPresetTable(keymap_config.preset);
+    state.setKeyMapConfig(keymap_config);
+    QCOMPARE(state.keyMapConfig(), keymap_config);
 
     // 3. Full v6 .vchar64proj round-trip.
-    const QString v6_path = tmp.filePath(QStringLiteral("tier3_v6.vchar64proj"));
-    const auto v6_save = StateExport::saveVChar64(state, v6_path);
-    QVERIFY2(v6_save.isOk(), qPrintable(v6_save.errorMessage()));
+    const QString v6_path = temp_dir.filePath(QStringLiteral("tier3_v6.vchar64proj"));
+    const vchar64::Result<qint64> v6_save_result = StateExport::saveVChar64(state, v6_path);
+    QVERIFY2(v6_save_result.isOk(), qPrintable(v6_save_result.errorMessage()));
 
     State reloaded;
-    const auto v6_load = StateImport::loadVChar64(reloaded, v6_path);
-    QVERIFY2(v6_load.isOk(), qPrintable(v6_load.errorMessage()));
-    QCOMPARE(reloaded.animationSet(), anims);
+    const vchar64::Result<vchar64::ImportReport> v6_load_result = StateImport::loadVChar64(reloaded, v6_path);
+    QVERIFY2(v6_load_result.isOk(), qPrintable(v6_load_result.errorMessage()));
+    QCOMPARE(reloaded.animationSet(), animations);
     QCOMPARE(reloaded.hardwarePlatform(), vchar64::HardwarePlatform::kAtari8BitAntic);
-    QCOMPARE(reloaded.keyMapConfig(), km);
+    QCOMPARE(reloaded.keyMapConfig(), keymap_config);
 }
 
 void TestTier3Features::testCliTier3Info()
 {
-    QTemporaryDir tmp;
-    QVERIFY(tmp.isValid());
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
 
     State state;
     state.setHardwarePlatform(vchar64::HardwarePlatform::kC128Vdc);
 
-    const QString proj_path = tmp.filePath(QStringLiteral("cli_tier3.vchar64proj"));
-    QVERIFY(StateExport::saveVChar64(state, proj_path).isOk());
+    const QString project_path = temp_dir.filePath(QStringLiteral("cli_tier3.vchar64proj"));
+    QVERIFY(StateExport::saveVChar64(state, project_path).isOk());
 
-    // 1. vchar64-cli info --json
-    QProcess info_proc;
-    info_proc.start(QStringLiteral(VCHAR64_CLI_PATH), { QStringLiteral("info"), proj_path, QStringLiteral("--json") });
-    QVERIFY(info_proc.waitForFinished(10000));
-    QCOMPARE(info_proc.exitCode(), 0);
-    const QJsonObject info_obj = QJsonDocument::fromJson(info_proc.readAllStandardOutput()).object();
-    QCOMPARE(info_obj.value(QStringLiteral("hardwareProfile")).toString(), QStringLiteral("vdc"));
+    // 1. `vchar64-cli info --json`.
+    QProcess info_process;
+    info_process.start(QStringLiteral(VCHAR64_CLI_PATH), { QStringLiteral("info"), project_path, QStringLiteral("--json") });
+    QVERIFY(info_process.waitForFinished(10000));
+    QCOMPARE(info_process.exitCode(), 0);
+    const QJsonObject info_object = QJsonDocument::fromJson(info_process.readAllStandardOutput()).object();
+    QCOMPARE(info_object.value(QStringLiteral("hardwareProfile")).toString(), QStringLiteral("vdc"));
 }
 
 void TestTier3Features::testMaterialsTerrainsAndEntitiesWorkflowRegression()
@@ -301,7 +316,7 @@ void TestTier3Features::testMaterialsTerrainsAndEntitiesWorkflowRegression()
     state.redo();
     QCOMPARE(state.getCharMaterial(65), uint8_t { 1U });
 
-    // 3. Terrains end-to-end: untagged set returns no updates; tagged Edge-4 set updates neighbors + erases.
+    // 2. Terrains end-to-end: untagged set returns no updates; tagged Edge-4 set updates neighbors + erases.
     vchar64::TerrainSet untagged;
     untagged.name = QStringLiteral("Empty");
     untagged.terrains.push_back(vchar64::TerrainEntry { QStringLiteral("Wall"), QColor(72, 199, 116) });
@@ -311,50 +326,53 @@ void TestTier3Features::testMaterialsTerrainsAndEntitiesWorkflowRegression()
     vchar64::TerrainSet edge_set = untagged;
     edge_set.matchType = vchar64::TerrainMatchType::kEdge4;
     edge_set.emptyTile = 0U;
-    edge_set.tileMasks[10U] = vchar64::TerrainTileMask { 1U, { 0U, 0U, 0U, 0U } }; // isolated
-    edge_set.tileMasks[11U] = vchar64::TerrainTileMask { 1U, { 0U, 1U, 0U, 0U } }; // E
-    edge_set.tileMasks[12U] = vchar64::TerrainTileMask { 1U, { 0U, 0U, 0U, 1U } }; // W
+    edge_set.tileMasks[10U] = vchar64::TerrainTileMask { 1U, { 0U, 0U, 0U, 0U } }; // Isolated.
+    edge_set.tileMasks[11U] = vchar64::TerrainTileMask { 1U, { 0U, 1U, 0U, 0U } }; // East.
+    edge_set.tileMasks[12U] = vchar64::TerrainTileMask { 1U, { 0U, 0U, 0U, 1U } }; // West.
     std::vector<uint16_t> map(16U, 0U);
-    const auto u1 = vchar64::ComputeTerrainPaintUpdates(map, QSize(4, 4), 256, edge_set, QPoint(1, 1), 1U, false);
-    QCOMPARE(u1.size(), size_t { 1U });
-    QCOMPARE(u1[0].tileIndex, uint16_t { 10U });
-    map[1U * 4U + 1U] = u1[0].tileIndex;
+    const std::vector<vchar64::TerrainCellUpdate> initial_updates = vchar64::ComputeTerrainPaintUpdates(
+        map, QSize(4, 4), 256, edge_set, QPoint(1, 1), 1U, false);
+    QCOMPARE(initial_updates.size(), size_t { 1U });
+    QCOMPARE(initial_updates[0].tileIndex, uint16_t { 10U });
+    map[1U * 4U + 1U] = initial_updates[0].tileIndex;
 
     // Painting immediately East upgrades (1,1) -> E-connected (11) and (2,1) -> W-connected (12).
-    const auto u2 = vchar64::ComputeTerrainPaintUpdates(map, QSize(4, 4), 256, edge_set, QPoint(2, 1), 1U, false);
-    QCOMPARE(u2.size(), size_t { 2U });
-    for (const vchar64::TerrainCellUpdate& upd : u2) {
-        map[static_cast<size_t>(upd.coord.y()) * 4U + static_cast<size_t>(upd.coord.x())] = upd.tileIndex;
+    const std::vector<vchar64::TerrainCellUpdate> east_updates = vchar64::ComputeTerrainPaintUpdates(
+        map, QSize(4, 4), 256, edge_set, QPoint(2, 1), 1U, false);
+    QCOMPARE(east_updates.size(), size_t { 2U });
+    for (const vchar64::TerrainCellUpdate& update : east_updates) {
+        map[static_cast<size_t>(update.coord.y()) * 4U + static_cast<size_t>(update.coord.x())] = update.tileIndex;
     }
     QCOMPARE(map[1U * 4U + 1U], uint16_t { 11U });
     QCOMPARE(map[1U * 4U + 2U], uint16_t { 12U });
 
     // Erasing (2,1) restores (2,1) -> emptyTile (0) and (1,1) -> isolated (10).
-    const auto u3 = vchar64::ComputeTerrainPaintUpdates(map, QSize(4, 4), 256, edge_set, QPoint(2, 1), 0U, true);
-    for (const vchar64::TerrainCellUpdate& upd : u3) {
-        map[static_cast<size_t>(upd.coord.y()) * 4U + static_cast<size_t>(upd.coord.x())] = upd.tileIndex;
+    const std::vector<vchar64::TerrainCellUpdate> erase_updates = vchar64::ComputeTerrainPaintUpdates(
+        map, QSize(4, 4), 256, edge_set, QPoint(2, 1), 0U, true);
+    for (const vchar64::TerrainCellUpdate& update : erase_updates) {
+        map[static_cast<size_t>(update.coord.y()) * 4U + static_cast<size_t>(update.coord.x())] = update.tileIndex;
     }
     QCOMPARE(map[1U * 4U + 1U], uint16_t { 10U });
     QCOMPARE(map[1U * 4U + 2U], uint16_t { 0U });
 
-    // 4. Entities & Trigger Zones end-to-end: wide-map ASM export emits 16-bit .word for zones too.
-    QTemporaryDir ent_tmp;
-    QVERIFY(ent_tmp.isValid());
+    // 3. Entities & Trigger Zones end-to-end: wide-map ASM export emits 16-bit .word for zones too.
+    QTemporaryDir entity_temp_dir;
+    QVERIFY(entity_temp_dir.isValid());
     vchar64::MapEntityLayer wide_layer;
     wide_layer.entities.push_back(vchar64::MapEntity { 300U, 12U, 1U, { 5U, 9U, 0U, 0U } });
     wide_layer.zones.push_back(vchar64::MapTriggerZone { 280U, 10U, 300U, 18U, 4U, QStringLiteral("BOSS_ROOM") });
-    const std::vector<vchar64::EntityType> ent_types = vchar64::MakeDefaultEntityTypes();
-    const QString wide_asm_path = ent_tmp.filePath(QStringLiteral("wide_entities.asm"));
-    const auto wide_res = StateExport::saveEntitiesAsm(
+    const std::vector<vchar64::EntityType> entity_types = vchar64::MakeDefaultEntityTypes();
+    const QString wide_asm_path = entity_temp_dir.filePath(QStringLiteral("wide_entities.asm"));
+    const vchar64::Result<qint64> wide_export_result = StateExport::saveEntitiesAsm(
         wide_asm_path,
         wide_layer,
-        ent_types,
+        entity_types,
         QSize(600, 32),
         QSize(40, 25),
         vchar64::EntitySortOrder::kByX,
         QStringLiteral("level_ent"),
         vchar64::AsmDialect::kKickAssembler);
-    QVERIFY2(wide_res.isOk(), qPrintable(wide_res.errorMessage()));
+    QVERIFY2(wide_export_result.isOk(), qPrintable(wide_export_result.errorMessage()));
     QFile wide_asm_file(wide_asm_path);
     QVERIFY(wide_asm_file.open(QIODevice::ReadOnly | QIODevice::Text));
     const QString wide_asm = QString::fromUtf8(wide_asm_file.readAll());

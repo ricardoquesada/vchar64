@@ -19,6 +19,7 @@ limitations under the License.
 // Qt6::Widgets dependency.
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <utility>
 
@@ -27,6 +28,7 @@ limitations under the License.
 #include <QFontDatabase>
 #include <QGuiApplication>
 #include <QImage>
+#include <QObject>
 #include <QString>
 #include <QtTest>
 
@@ -82,165 +84,167 @@ void TestFontImporterRaster::initTestCase()
 
 void TestFontImporterRaster::testRejectionsAndValidation()
 {
-    vchar64::FontImportOptions ecm_opts;
-    ecm_opts.characterMode = State::CHARACTER_MODE_EXTENDED_COLOR;
-    ecm_opts.characters = QStringLiteral(" ABC");
-    const vchar64::Result<vchar64::RasterizedFontSet> ecm_res = vchar64::rasterizeFontGlyphs(_testFont, ecm_opts);
-    QVERIFY(!ecm_res.isOk());
-    QCOMPARE(ecm_res.error().code, vchar64::ErrorCode::UnsupportedFormat);
+    vchar64::FontImportOptions ecm_options;
+    ecm_options.characterMode = State::CHARACTER_MODE_EXTENDED_COLOR;
+    ecm_options.characters = QStringLiteral(" ABC");
+    const vchar64::Result<vchar64::RasterizedFontSet> ecm_result = vchar64::rasterizeFontGlyphs(_testFont, ecm_options);
+    QVERIFY(!ecm_result.isOk());
+    QCOMPARE(ecm_result.error().code, vchar64::ErrorCode::UnsupportedFormat);
 
-    vchar64::FontImportOptions empty_opts;
-    empty_opts.characterMode = State::CHARACTER_MODE_HIRES;
-    empty_opts.characters = QString();
-    const vchar64::Result<vchar64::RasterizedFontSet> empty_res = vchar64::rasterizeFontGlyphs(_testFont, empty_opts);
-    QVERIFY(!empty_res.isOk());
-    QCOMPARE(empty_res.error().code, vchar64::ErrorCode::InvalidDimensions);
+    vchar64::FontImportOptions empty_options;
+    empty_options.characterMode = State::CHARACTER_MODE_HIRES;
+    empty_options.characters = QString();
+    const vchar64::Result<vchar64::RasterizedFontSet> empty_result = vchar64::rasterizeFontGlyphs(_testFont, empty_options);
+    QVERIFY(!empty_result.isOk());
+    QCOMPARE(empty_result.error().code, vchar64::ErrorCode::InvalidDimensions);
 }
 
 void TestFontImporterRaster::testHiResAndMulticolorRasterizationAndPipeline()
 {
     // 1. Hi-Res 1bpp Stage 1 -> Stage 2 round-trip.
     {
-        vchar64::FontImportOptions opts;
-        opts.characterMode = State::CHARACTER_MODE_HIRES;
-        opts.characters = QStringLiteral(" AV");
-        opts.tileHeightChars = 3;
-        opts.autoTileWidth = true;
+        vchar64::FontImportOptions options;
+        options.characterMode = State::CHARACTER_MODE_HIRES;
+        options.characters = QStringLiteral(" AV");
+        options.tileHeightChars = 3;
+        options.autoTileWidth = true;
 
-        const vchar64::Result<vchar64::RasterizedFontSet> raster = vchar64::rasterizeFontGlyphs(_testFont, opts);
-        QVERIFY2(raster.isOk(), qPrintable(raster.isOk() ? QString() : raster.errorMessage()));
-        const vchar64::RasterizedFontSet& set = raster.value();
-        QCOMPARE(set.cellPixelWidth, 8);
-        QCOMPARE(set.tileHeightChars, 3);
-        QVERIFY(set.tileWidthChars >= 1);
-        QCOMPARE(set.glyphs.size(), size_t { 3U });
+        const vchar64::Result<vchar64::RasterizedFontSet> raster_result = vchar64::rasterizeFontGlyphs(_testFont, options);
+        QVERIFY2(raster_result.isOk(), qPrintable(raster_result.isOk() ? QString() : raster_result.errorMessage()));
+        const vchar64::RasterizedFontSet& font_set = raster_result.value();
+        QCOMPARE(font_set.cellPixelWidth, 8);
+        QCOMPARE(font_set.tileHeightChars, 3);
+        QVERIFY(font_set.tileWidthChars >= 1);
+        QCOMPARE(font_set.glyphs.size(), size_t { 3U });
 
-        for (const vchar64::RasterizedGlyphBitmap& glyph : set.glyphs) {
+        for (const vchar64::RasterizedGlyphBitmap& glyph : font_set.glyphs) {
             QCOMPARE(glyph.coverage.format(), QImage::Format_Grayscale8);
-            QCOMPARE(glyph.coverage.width(), set.tileWidthChars * 8);
+            QCOMPARE(glyph.coverage.width(), font_set.tileWidthChars * 8);
             QCOMPARE(glyph.coverage.height(), 24);
         }
 
         // Space has no ink; 'A' and 'V' both render visible ink.
-        QCOMPARE(HorizontalInkBounds(set.glyphs[0].coverage).second, -1);
-        QVERIFY(HorizontalInkBounds(set.glyphs[1].coverage).second >= 0);
-        QVERIFY(HorizontalInkBounds(set.glyphs[2].coverage).second >= 0);
+        QCOMPARE(HorizontalInkBounds(font_set.glyphs[0].coverage).second, -1);
+        QVERIFY(HorizontalInkBounds(font_set.glyphs[1].coverage).second >= 0);
+        QVERIFY(HorizontalInkBounds(font_set.glyphs[2].coverage).second >= 0);
 
-        const vchar64::Result<vchar64::FontImportOutput> output = vchar64::convertRasterizedFontToState(set, opts);
-        QVERIFY2(output.isOk(), qPrintable(output.isOk() ? QString() : output.errorMessage()));
-        QVERIFY(output.value().state != nullptr);
-        QVERIFY(output.value().state->getLoadedFilename().isEmpty());
-        QVERIFY(output.value().state->getSavedFilename().isEmpty());
-        QCOMPARE(output.value().state->maxTiles(), 3);
+        const vchar64::Result<vchar64::FontImportOutput> convert_result = vchar64::convertRasterizedFontToState(font_set, options);
+        QVERIFY2(convert_result.isOk(), qPrintable(convert_result.isOk() ? QString() : convert_result.errorMessage()));
+        QVERIFY(convert_result.value().state != nullptr);
+        QVERIFY(convert_result.value().state->getLoadedFilename().isEmpty());
+        QVERIFY(convert_result.value().state->getSavedFilename().isEmpty());
+        QCOMPARE(convert_result.value().state->maxTiles(), 3);
     }
 
     // 2. Multicolor 2:1 Stage 1 -> Stage 2 round-trip.
     {
-        vchar64::FontImportOptions opts;
-        opts.characterMode = State::CHARACTER_MODE_MULTICOLOR;
-        opts.characters = QStringLiteral(" AV");
-        opts.tileHeightChars = 3;
-        opts.autoTileWidth = true;
+        vchar64::FontImportOptions options;
+        options.characterMode = State::CHARACTER_MODE_MULTICOLOR;
+        options.characters = QStringLiteral(" AV");
+        options.tileHeightChars = 3;
+        options.autoTileWidth = true;
 
-        const vchar64::Result<vchar64::RasterizedFontSet> raster = vchar64::rasterizeFontGlyphs(_testFont, opts);
-        QVERIFY2(raster.isOk(), qPrintable(raster.isOk() ? QString() : raster.errorMessage()));
-        const vchar64::RasterizedFontSet& set = raster.value();
-        QCOMPARE(set.cellPixelWidth, 4);
-        QCOMPARE(set.glyphs.size(), size_t { 3U });
-        QCOMPARE(set.glyphs[1].coverage.width(), set.tileWidthChars * 4);
-        QCOMPARE(set.glyphs[1].coverage.height(), 24);
-        QVERIFY(HorizontalInkBounds(set.glyphs[1].coverage).second >= 0);
+        const vchar64::Result<vchar64::RasterizedFontSet> raster_result = vchar64::rasterizeFontGlyphs(_testFont, options);
+        QVERIFY2(raster_result.isOk(), qPrintable(raster_result.isOk() ? QString() : raster_result.errorMessage()));
+        const vchar64::RasterizedFontSet& font_set = raster_result.value();
+        QCOMPARE(font_set.cellPixelWidth, 4);
+        QCOMPARE(font_set.glyphs.size(), size_t { 3U });
+        QCOMPARE(font_set.glyphs[1].coverage.width(), font_set.tileWidthChars * 4);
+        QCOMPARE(font_set.glyphs[1].coverage.height(), 24);
+        QVERIFY(HorizontalInkBounds(font_set.glyphs[1].coverage).second >= 0);
 
-        const vchar64::Result<vchar64::FontImportOutput> output = vchar64::convertRasterizedFontToState(set, opts);
-        QVERIFY2(output.isOk(), qPrintable(output.isOk() ? QString() : output.errorMessage()));
-        QVERIFY(output.value().state != nullptr);
-        QCOMPARE(output.value().state->characterMode(), State::CHARACTER_MODE_MULTICOLOR);
+        const vchar64::Result<vchar64::FontImportOutput> convert_result = vchar64::convertRasterizedFontToState(font_set, options);
+        QVERIFY2(convert_result.isOk(), qPrintable(convert_result.isOk() ? QString() : convert_result.errorMessage()));
+        QVERIFY(convert_result.value().state != nullptr);
+        QCOMPARE(convert_result.value().state->characterMode(), State::CHARACTER_MODE_MULTICOLOR);
     }
 }
 
 void TestFontImporterRaster::testHorizontalAlignmentLeftCenterRight()
 {
-    vchar64::FontImportOptions opts;
-    opts.characterMode = State::CHARACTER_MODE_HIRES;
-    opts.characters = QStringLiteral("I");
-    opts.tileHeightChars = 2;
-    opts.autoTileWidth = false;
-    opts.manualTileWidthChars = 4; // 32px wide canvas so 'I' has clear horizontal slack.
-    opts.paddingPx = 1;
+    vchar64::FontImportOptions options;
+    options.characterMode = State::CHARACTER_MODE_HIRES;
+    options.characters = QStringLiteral("I");
+    options.tileHeightChars = 2;
+    options.autoTileWidth = false;
+    options.manualTileWidthChars = 4; // 32px wide canvas so 'I' has clear horizontal slack.
+    options.paddingPx = 1;
 
-    opts.alignment = vchar64::FontHorizontalAlignment::kLeft;
-    const auto left_res = vchar64::rasterizeFontGlyphs(_testFont, opts);
-    QVERIFY(left_res.isOk());
+    options.alignment = vchar64::FontHorizontalAlignment::kLeft;
+    const vchar64::Result<vchar64::RasterizedFontSet> left_result = vchar64::rasterizeFontGlyphs(_testFont, options);
+    QVERIFY(left_result.isOk());
 
-    opts.alignment = vchar64::FontHorizontalAlignment::kCenter;
-    const auto center_res = vchar64::rasterizeFontGlyphs(_testFont, opts);
-    QVERIFY(center_res.isOk());
+    options.alignment = vchar64::FontHorizontalAlignment::kCenter;
+    const vchar64::Result<vchar64::RasterizedFontSet> center_result = vchar64::rasterizeFontGlyphs(_testFont, options);
+    QVERIFY(center_result.isOk());
 
-    opts.alignment = vchar64::FontHorizontalAlignment::kRight;
-    const auto right_res = vchar64::rasterizeFontGlyphs(_testFont, opts);
-    QVERIFY(right_res.isOk());
+    options.alignment = vchar64::FontHorizontalAlignment::kRight;
+    const vchar64::Result<vchar64::RasterizedFontSet> right_result = vchar64::rasterizeFontGlyphs(_testFont, options);
+    QVERIFY(right_result.isOk());
 
-    const auto [left_min, left_max] = HorizontalInkBounds(left_res.value().glyphs[0].coverage);
-    const auto [center_min, center_max] = HorizontalInkBounds(center_res.value().glyphs[0].coverage);
-    const auto [right_min, right_max] = HorizontalInkBounds(right_res.value().glyphs[0].coverage);
-    QVERIFY(left_max >= left_min && center_max >= center_min && right_max >= right_min);
-    QVERIFY(left_min < center_min);
-    QVERIFY(center_min < right_min);
+    const auto [left_min_x, left_max_x] = HorizontalInkBounds(left_result.value().glyphs[0].coverage);
+    const auto [center_min_x, center_max_x] = HorizontalInkBounds(center_result.value().glyphs[0].coverage);
+    const auto [right_min_x, right_max_x] = HorizontalInkBounds(right_result.value().glyphs[0].coverage);
+    QVERIFY(left_max_x >= left_min_x && center_max_x >= center_min_x && right_max_x >= right_min_x);
+    QVERIFY(left_min_x < center_min_x);
+    QVERIFY(center_min_x < right_min_x);
 }
 
 void TestFontImporterRaster::testScaleClippingDetection()
 {
-    vchar64::FontImportOptions opts;
-    opts.characterMode = State::CHARACTER_MODE_HIRES;
-    opts.characters = QStringLiteral("W");
-    opts.tileHeightChars = 3; // 24px tall -> 'W' is much wider than 8px!
-    opts.autoTileWidth = false;
-    opts.manualTileWidthChars = 1; // 8px wide box forces horizontal clipping.
-    opts.fontScalePercent = 120;
-    opts.paddingPx = 0;
+    vchar64::FontImportOptions options;
+    options.characterMode = State::CHARACTER_MODE_HIRES;
+    options.characters = QStringLiteral("W");
+    options.tileHeightChars = 3; // 24px tall -> 'W' is much wider than 8px!
+    options.autoTileWidth = false;
+    options.manualTileWidthChars = 1; // 8px wide box forces horizontal clipping.
+    options.fontScalePercent = 120;
+    options.paddingPx = 0;
 
-    const auto res = vchar64::rasterizeFontGlyphs(_testFont, opts);
-    QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.errorMessage()));
-    QCOMPARE(res.value().clippedGlyphCount, 1);
-    QVERIFY(res.value().glyphs[0].clipped);
+    const vchar64::Result<vchar64::RasterizedFontSet> raster_result = vchar64::rasterizeFontGlyphs(_testFont, options);
+    QVERIFY2(raster_result.isOk(), qPrintable(raster_result.isOk() ? QString() : raster_result.errorMessage()));
+    QCOMPARE(raster_result.value().clippedGlyphCount, 1);
+    QVERIFY(raster_result.value().glyphs[0].clipped);
 }
 
 void TestFontImporterRaster::testTrueTypeNativeKerningExtraction()
 {
-    vchar64::FontImportOptions opts;
-    opts.characterMode = State::CHARACTER_MODE_HIRES;
-    opts.characters = QStringLiteral(" AVTo");
-    opts.tileHeightChars = 3;
-    opts.autoTileWidth = true;
-    opts.kerningAlgorithm = vchar64::FontKerningAlgorithm::kTrueType;
+    vchar64::FontImportOptions options;
+    options.characterMode = State::CHARACTER_MODE_HIRES;
+    options.characters = QStringLiteral(" AVTo");
+    options.tileHeightChars = 3;
+    options.autoTileWidth = true;
+    options.kerningAlgorithm = vchar64::FontKerningAlgorithm::kTrueType;
 
-    const auto raster = vchar64::rasterizeFontGlyphs(_testFont, opts);
-    QVERIFY2(raster.isOk(), qPrintable(raster.isOk() ? QString() : raster.errorMessage()));
-    const vchar64::RasterizedFontSet& set = raster.value();
-    QCOMPARE(set.nativeLeftBearingsPx.size(), size_t { 5U });
-    QCOMPARE(set.nativeAdvancesPx.size(), size_t { 5U });
-    QCOMPARE(set.nativeLeftBearingsPx[0], 0);
-    QVERIFY(set.nativeAdvancesPx[0] > 0);
-    for (size_t i = 1U; i < set.nativeAdvancesPx.size(); ++i) {
-        QVERIFY(set.nativeAdvancesPx[i] > 0);
+    const vchar64::Result<vchar64::RasterizedFontSet> raster_result = vchar64::rasterizeFontGlyphs(_testFont, options);
+    QVERIFY2(raster_result.isOk(), qPrintable(raster_result.isOk() ? QString() : raster_result.errorMessage()));
+    const vchar64::RasterizedFontSet& font_set = raster_result.value();
+    QCOMPARE(font_set.nativeLeftBearingsPx.size(), size_t { 5U });
+    QCOMPARE(font_set.nativeAdvancesPx.size(), size_t { 5U });
+    QCOMPARE(font_set.nativeLeftBearingsPx[0], 0);
+    QVERIFY(font_set.nativeAdvancesPx[0] > 0);
+    for (size_t i = 1U; i < font_set.nativeAdvancesPx.size(); ++i) {
+        QVERIFY(font_set.nativeAdvancesPx[i] > 0);
     }
 
     // Native kerning pairs must be strictly sorted by (leftTile, rightTile) and non-zero.
-    for (size_t i = 0U; i < set.nativeKerningPairs.size(); ++i) {
-        QVERIFY(set.nativeKerningPairs[i].deltaPx != 0);
+    for (size_t i = 0U; i < font_set.nativeKerningPairs.size(); ++i) {
+        QVERIFY(font_set.nativeKerningPairs[i].deltaPx != 0);
         if (i > 0U) {
-            const auto& prev = set.nativeKerningPairs[i - 1U];
-            const auto& cur = set.nativeKerningPairs[i];
-            QVERIFY(prev.leftTile < cur.leftTile || (prev.leftTile == cur.leftTile && prev.rightTile < cur.rightTile));
+            const vchar64::KerningPair& previous_pair = font_set.nativeKerningPairs[i - 1U];
+            const vchar64::KerningPair& current_pair = font_set.nativeKerningPairs[i];
+            QVERIFY(previous_pair.leftTile < current_pair.leftTile
+                || (previous_pair.leftTile == current_pair.leftTile
+                    && previous_pair.rightTile < current_pair.rightTile));
         }
     }
 
-    const auto output = vchar64::convertRasterizedFontToState(set, opts);
-    QVERIFY2(output.isOk(), qPrintable(output.isOk() ? QString() : output.errorMessage()));
-    QVERIFY(output.value().state != nullptr);
-    QVERIFY(output.value().state->fontKerning().enabled);
-    QCOMPARE(output.value().state->fontKerning().glyphs.size(), size_t { 5U });
-    QCOMPARE(output.value().stats.kerningGlyphCount, 5);
+    const vchar64::Result<vchar64::FontImportOutput> convert_result = vchar64::convertRasterizedFontToState(font_set, options);
+    QVERIFY2(convert_result.isOk(), qPrintable(convert_result.isOk() ? QString() : convert_result.errorMessage()));
+    QVERIFY(convert_result.value().state != nullptr);
+    QVERIFY(convert_result.value().state->fontKerning().enabled);
+    QCOMPARE(convert_result.value().state->fontKerning().glyphs.size(), size_t { 5U });
+    QCOMPARE(convert_result.value().stats.kerningGlyphCount, 5);
 }
 
 QTEST_MAIN(TestFontImporterRaster)

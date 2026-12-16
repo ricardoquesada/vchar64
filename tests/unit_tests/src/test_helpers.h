@@ -14,7 +14,11 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-#pragma once
+#ifndef VCHAR64_TESTS_UNIT_TESTS_SRC_TEST_HELPERS_H_
+#define VCHAR64_TESTS_UNIT_TESTS_SRC_TEST_HELPERS_H_
+
+// Shared headless unit test helpers for file I/O, repository path resolution,
+// and host C17 compiler syntax validation.
 
 #include <QByteArray>
 #include <QDir>
@@ -67,7 +71,7 @@ inline void VerifyC17SyntaxWithHostCompiler(const QString& compiler, const QStri
         return;
     }
 
-    QStringList args = {
+    QStringList arguments = {
         QStringLiteral("-std=c17"),
         QStringLiteral("-Wall"),
         QStringLiteral("-Wextra"),
@@ -76,19 +80,22 @@ inline void VerifyC17SyntaxWithHostCompiler(const QString& compiler, const QStri
         QStringLiteral("-xc"),
         QStringLiteral("-fsyntax-only"),
     };
-    args.append(file_paths);
+    arguments.append(file_paths);
 
-    QProcess proc;
-    proc.start(compiler, args);
-    QVERIFY2(proc.waitForFinished(10000), "C17 compiler syntax check timed out");
+    QProcess process;
+    process.start(compiler, arguments);
+    QVERIFY2(process.waitForFinished(10000), "C17 compiler syntax check timed out");
     QVERIFY2(
-        proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0,
-        qPrintable(QString::fromUtf8(proc.readAllStandardError())));
+        process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0,
+        qPrintable(QString::fromUtf8(process.readAllStandardError())));
 }
 
+// Single-file overload of VerifyC17SyntaxWithHostCompiler().
 inline void VerifyC17SyntaxWithHostCompiler(const QString& compiler, const QString& file_path)
 {
     VerifyC17SyntaxWithHostCompiler(compiler, QStringList { file_path });
 }
 
 } // namespace vchar64::test
+
+#endif // VCHAR64_TESTS_UNIT_TESTS_SRC_TEST_HELPERS_H_

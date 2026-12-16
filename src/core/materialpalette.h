@@ -14,15 +14,12 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file materialpalette.h
- * @brief Named and color-coded 16-entry C64 character material definitions (`vchar64_core`).
- *
- * Supplies human-readable names, Material Vision overlay colors, and ASM/C macro
- * identifiers for the 16 4-bit character material IDs (`0..15`) stored on `State`.
- */
+#ifndef VCHAR64_CORE_MATERIALPALETTE_H_
+#define VCHAR64_CORE_MATERIALPALETTE_H_
 
-#pragma once
+// Named and color-coded 16-entry C64 character material definitions, supplying
+// display names, Material Vision overlay colors, and ASM/C macro identifiers
+// for the 16 4-bit character material IDs (0..15) stored on `State`.
 
 #include <array>
 #include <cstdint>
@@ -33,7 +30,8 @@ limitations under the License.
 
 namespace vchar64 {
 
-/** @brief Name and Material Vision display color for one 4-bit character material ID (`0..15`). */
+// Name and Material Vision display color for one 4-bit character material ID
+// (0..15).
 struct MaterialDefinition {
     QString name;
     QColor color;
@@ -49,14 +47,11 @@ struct MaterialDefinition {
     }
 };
 
-/**
- * @brief Complete 16-entry palette (`0..15`) for character collision/material IDs.
- *
- * Material `0` defaults to transparent (`alpha == 0`) with an empty name so
- * unmarked characters remain uncluttered in Material Vision mode. Materials
- * `1..5` carry common game presets (`Solid`, `Platform`, `Hazard`, `Water`,
- * `Ladder`), and `6..15` carry distinct high-contrast overlay colors.
- */
+// Complete 16-entry palette (0..15) for character collision/material IDs.
+// Material 0 defaults to transparent (`alpha == 0`) with an empty name so
+// unmarked characters remain uncluttered in Material Vision mode. Materials
+// 1..5 carry common game presets (Solid, Platform, Hazard, Water, Ladder), and
+// 6..15 carry distinct high-contrast overlay colors.
 struct MaterialPalette {
     static constexpr int kMaterialCount = 16;
     static constexpr int kMaxNameLength = 32;
@@ -65,34 +60,34 @@ struct MaterialPalette {
 
     MaterialPalette();
 
-    /** @brief Returns the canonical default 16-entry material palette. */
+    // Returns the canonical default 16-entry material palette.
     [[nodiscard]] static MaterialPalette makeDefault();
 
-    /** @brief Sanitizes a material name to printable ASCII (`0x20..0x7E`), trimmed, `<= 32` chars. */
+    // Sanitizes a material name to printable ASCII (0x20..0x7E), trimmed to at
+    // most 32 characters.
     [[nodiscard]] static QString sanitizeName(const QString& rawName);
 
-    /**
-     * @brief Converts material `id`'s name into a valid uppercase ASM/C identifier
-     *        prefixed with `MAT_` (e.g. `"One-Way"` -> `"MAT_ONE_WAY"`), or empty if unnamed.
-     */
+    // Converts material `id`'s name into a valid uppercase ASM/C identifier
+    // prefixed with `MAT_` (for example, "One-Way" -> "MAT_ONE_WAY"), or
+    // returns an empty string if unnamed.
     [[nodiscard]] QString macroIdentifier(int id) const;
 
-    /** @brief Returns the Material Vision overlay color for `id & 0x0F`. */
+    // Returns the Material Vision overlay color for `id & 0x0F`.
     [[nodiscard]] QColor colorForId(int id) const noexcept;
 
-    /** @brief Returns the sanitized name for `id & 0x0F` (may be empty). */
+    // Returns the sanitized name for `id & 0x0F` (may be empty).
     [[nodiscard]] QString nameForId(int id) const;
 
-    /** @brief Returns true when every entry equals `makeDefault()`. */
+    // Returns true when every entry equals `makeDefault()`.
     [[nodiscard]] bool isDefault() const noexcept;
 
-    /** @brief Returns true when at least one material ID (`0..15`) has a non-empty name. */
+    // Returns true when at least one material ID (0..15) has a non-empty name.
     [[nodiscard]] bool hasAnyNamedMaterial() const noexcept;
 
-    /** @brief Serializes the palette into a v6 `"MTNM"` metadata chunk payload. */
+    // Serializes the palette into a v6 "MTNM" metadata chunk payload.
     [[nodiscard]] QByteArray serializeChunk() const;
 
-    /** @brief Parses a v6 `"MTNM"` metadata chunk payload into `outPalette`. */
+    // Parses a v6 "MTNM" metadata chunk payload into `outPalette`.
     [[nodiscard]] static bool deserializeChunk(const QByteArray& payload, MaterialPalette* outPalette);
 
     [[nodiscard]] bool operator==(const MaterialPalette& other) const noexcept
@@ -107,3 +102,5 @@ struct MaterialPalette {
 };
 
 } // namespace vchar64
+
+#endif // VCHAR64_CORE_MATERIALPALETTE_H_

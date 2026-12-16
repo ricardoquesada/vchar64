@@ -20,7 +20,10 @@ limitations under the License.
 #include "ui_selectcolordialog.h"
 
 #include <cstddef>
+#include <cstdint>
+#include <functional>
 
+#include <QDialog>
 #include <QDialogButtonBox>
 #include <QMouseEvent>
 #include <QPoint>
@@ -115,9 +118,9 @@ SelectColorDialog::LivePickResult SelectColorDialog::pickLiveColor(
     const bool accepted = (dialog.exec() == QDialog::Accepted);
     uint8_t final_color = applied_color;
     if (accepted) {
-        const int chosen = dialog.getSelectedColor();
-        if (chosen >= 0) {
-            final_color = static_cast<uint8_t>(static_cast<unsigned int>(chosen) & mask);
+        const int chosen_color = dialog.getSelectedColor();
+        if (chosen_color >= 0) {
+            final_color = static_cast<uint8_t>(static_cast<unsigned int>(chosen_color) & mask);
         }
     }
     return LivePickResult { accepted, final_color, preview_changed };
@@ -126,8 +129,8 @@ SelectColorDialog::LivePickResult SelectColorDialog::pickLiveColor(
 void SelectColorDialog::mousePressEvent(QMouseEvent* event)
 {
     for (size_t swatch_index = 0U; swatch_index < _widgets.size(); ++swatch_index) {
-        const QPoint local_pos = _widgets[swatch_index]->mapFromParent(event->pos());
-        if (_widgets[swatch_index]->rect().contains(local_pos)) {
+        const QPoint local_position = _widgets[swatch_index]->mapFromParent(event->pos());
+        if (_widgets[swatch_index]->rect().contains(local_position)) {
             setCurrentColor(static_cast<int>(swatch_index));
             event->accept();
             return;

@@ -26,11 +26,14 @@ limitations under the License.
 #include <QDebug>
 #include <QFile>
 #include <QIcon>
+#include <QLatin1String>
 #include <QLibraryInfo>
 #include <QLocale>
+#include <QObject>
 #include <QString>
 #include <QStringList>
 #include <QTranslator>
+#include <Qt>
 
 #include "mainwindow.h"
 #include "preferences.h"

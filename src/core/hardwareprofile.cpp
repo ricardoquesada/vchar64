@@ -21,7 +21,15 @@ limitations under the License.
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <vector>
+
+#include <QByteArray>
+#include <QColor>
+#include <QLatin1StringView>
+#include <QSize>
+#include <QString>
 
 #include "palette.h"
 
@@ -36,22 +44,22 @@ constexpr double kPi = 3.14159265358979323846;
     const int wrapped = ((index % 128) + 128) % 128;
     const int hue = (wrapped >> 3) & 0x0F;
     const int luma = wrapped & 0x07;
-    const double y = static_cast<double>(luma) / 7.0;
+    const double luma_value = static_cast<double>(luma) / 7.0;
     if (hue == 0) {
-        const int g = std::clamp(static_cast<int>(std::lround(y * 255.0)), 0, 255);
-        return QColor(g, g, g);
+        const int gray = std::clamp(static_cast<int>(std::lround(luma_value * 255.0)), 0, 255);
+        return QColor(gray, gray, gray);
     }
     const double angle = (static_cast<double>(hue - 1) * 24.0 - 58.0) * (kPi / 180.0);
-    const double sat = 0.28;
-    const double i_comp = sat * std::cos(angle);
-    const double q_comp = sat * std::sin(angle);
-    const double r = y + 0.956 * i_comp + 0.621 * q_comp;
-    const double g = y - 0.272 * i_comp - 0.647 * q_comp;
-    const double b = y - 1.106 * i_comp + 1.703 * q_comp;
+    const double saturation = 0.28;
+    const double in_phase = saturation * std::cos(angle);
+    const double quadrature = saturation * std::sin(angle);
+    const double red = luma_value + 0.956 * in_phase + 0.621 * quadrature;
+    const double green = luma_value - 0.272 * in_phase - 0.647 * quadrature;
+    const double blue = luma_value - 1.106 * in_phase + 1.703 * quadrature;
     return QColor(
-        std::clamp(static_cast<int>(std::lround(r * 255.0)), 0, 255),
-        std::clamp(static_cast<int>(std::lround(g * 255.0)), 0, 255),
-        std::clamp(static_cast<int>(std::lround(b * 255.0)), 0, 255));
+        std::clamp(static_cast<int>(std::lround(red * 255.0)), 0, 255),
+        std::clamp(static_cast<int>(std::lround(green * 255.0)), 0, 255),
+        std::clamp(static_cast<int>(std::lround(blue * 255.0)), 0, 255));
 }
 
 // Computes an authentic Commodore 16 / Plus/4 TED 121-color entry (`0`: black, `1..120`: 15 hues x 8 luma).
@@ -62,82 +70,85 @@ constexpr double kPi = 3.14159265358979323846;
         return QColor(0, 0, 0);
     }
     const int entry = wrapped - 1;
-    const int hue = (entry % 15) + 1; // 1 = white/grey, 2..15 = chroma hues
-    const int luma = entry / 15; // 0..7
-    const double y = 0.16 + (static_cast<double>(luma) / 7.0) * 0.84;
+    // Hue 1 is achromatic white/grey; hues 2..15 span the chroma wheel.
+    const int hue = (entry % 15) + 1;
+    // Luminance spans 8 discrete levels (0..7).
+    const int luma = entry / 15;
+    const double luma_value = 0.16 + (static_cast<double>(luma) / 7.0) * 0.84;
     if (hue == 1) {
-        const int g = std::clamp(static_cast<int>(std::lround(y * 255.0)), 0, 255);
-        return QColor(g, g, g);
+        const int gray = std::clamp(static_cast<int>(std::lround(luma_value * 255.0)), 0, 255);
+        return QColor(gray, gray, gray);
     }
     const double angle = (static_cast<double>(hue - 2) * (360.0 / 14.0)) * (kPi / 180.0);
-    const double sat = 0.30;
-    const double u = sat * std::cos(angle);
-    const double v = sat * std::sin(angle);
-    const double r = y + 1.140 * v;
-    const double g = y - 0.395 * u - 0.581 * v;
-    const double b = y + 2.032 * u;
+    const double saturation = 0.30;
+    const double chroma_u = saturation * std::cos(angle);
+    const double chroma_v = saturation * std::sin(angle);
+    const double red = luma_value + 1.140 * chroma_v;
+    const double green = luma_value - 0.395 * chroma_u - 0.581 * chroma_v;
+    const double blue = luma_value + 2.032 * chroma_u;
     return QColor(
-        std::clamp(static_cast<int>(std::lround(r * 255.0)), 0, 255),
-        std::clamp(static_cast<int>(std::lround(g * 255.0)), 0, 255),
-        std::clamp(static_cast<int>(std::lround(b * 255.0)), 0, 255));
+        std::clamp(static_cast<int>(std::lround(red * 255.0)), 0, 255),
+        std::clamp(static_cast<int>(std::lround(green * 255.0)), 0, 255),
+        std::clamp(static_cast<int>(std::lround(blue * 255.0)), 0, 255));
 }
 
-// Standard 16-color Commodore 128 VDC RGBI palette.
+// Returns the standard 16-color Commodore 128 VDC RGBI palette.
 [[nodiscard]] std::array<QColor, 16> MakeVdcPalette() noexcept
 {
     return { {
-        QColor(0x00, 0x00, 0x00), // 0 Black
-        QColor(0x55, 0x55, 0x55), // 1 Dark Gray
-        QColor(0x00, 0x00, 0xAA), // 2 Dark Blue
-        QColor(0x55, 0x55, 0xFF), // 3 Light Blue
-        QColor(0x00, 0xAA, 0x00), // 4 Dark Green
-        QColor(0x55, 0xFF, 0x55), // 5 Light Green
-        QColor(0x00, 0xAA, 0xAA), // 6 Dark Cyan
-        QColor(0x55, 0xFF, 0xFF), // 7 Light Cyan
-        QColor(0xAA, 0x00, 0x00), // 8 Dark Red
-        QColor(0xFF, 0x55, 0x55), // 9 Light Red
-        QColor(0xAA, 0x00, 0xAA), // 10 Dark Purple
-        QColor(0xFF, 0x55, 0xFF), // 11 Light Purple
-        QColor(0xAA, 0x55, 0x00), // 12 Brown
-        QColor(0xFF, 0xFF, 0x55), // 13 Yellow
-        QColor(0xAA, 0xAA, 0xAA), // 14 Light Gray
-        QColor(0xFF, 0xFF, 0xFF), // 15 White
+        QColor(0x00, 0x00, 0x00), // 0: Black.
+        QColor(0x55, 0x55, 0x55), // 1: Dark Gray.
+        QColor(0x00, 0x00, 0xAA), // 2: Dark Blue.
+        QColor(0x55, 0x55, 0xFF), // 3: Light Blue.
+        QColor(0x00, 0xAA, 0x00), // 4: Dark Green.
+        QColor(0x55, 0xFF, 0x55), // 5: Light Green.
+        QColor(0x00, 0xAA, 0xAA), // 6: Dark Cyan.
+        QColor(0x55, 0xFF, 0xFF), // 7: Light Cyan.
+        QColor(0xAA, 0x00, 0x00), // 8: Dark Red.
+        QColor(0xFF, 0x55, 0x55), // 9: Light Red.
+        QColor(0xAA, 0x00, 0xAA), // 10: Dark Purple.
+        QColor(0xFF, 0x55, 0xFF), // 11: Light Purple.
+        QColor(0xAA, 0x55, 0x00), // 12: Brown.
+        QColor(0xFF, 0xFF, 0x55), // 13: Yellow.
+        QColor(0xAA, 0xAA, 0xAA), // 14: Light Gray.
+        QColor(0xFF, 0xFF, 0xFF), // 15: White.
     } };
 }
 
-// Standard 16-color Sinclair ZX Spectrum palette (0..7 normal, 8..15 BRIGHT).
+// Returns the standard 16-color Sinclair ZX Spectrum palette (0..7 normal, 8..15 bright).
 [[nodiscard]] std::array<QColor, 16> MakeZxSpectrumPalette() noexcept
 {
     return { {
-        QColor(0x00, 0x00, 0x00), // 0 Black
-        QColor(0x00, 0x00, 0xD7), // 1 Blue
-        QColor(0xD7, 0x00, 0x00), // 2 Red
-        QColor(0xD7, 0x00, 0xD7), // 3 Magenta
-        QColor(0x00, 0xD7, 0x00), // 4 Green
-        QColor(0x00, 0xD7, 0xD7), // 5 Cyan
-        QColor(0xD7, 0xD7, 0x00), // 6 Yellow
-        QColor(0xD7, 0xD7, 0xD7), // 7 White
-        QColor(0x00, 0x00, 0x00), // 8 Bright Black
-        QColor(0x00, 0x00, 0xFF), // 9 Bright Blue
-        QColor(0xFF, 0x00, 0x00), // 10 Bright Red
-        QColor(0xFF, 0x00, 0xFF), // 11 Bright Magenta
-        QColor(0x00, 0xFF, 0x00), // 12 Bright Green
-        QColor(0x00, 0xFF, 0xFF), // 13 Bright Cyan
-        QColor(0xFF, 0xFF, 0x00), // 14 Bright Yellow
-        QColor(0xFF, 0xFF, 0xFF), // 15 Bright White
+        QColor(0x00, 0x00, 0x00), // 0: Black.
+        QColor(0x00, 0x00, 0xD7), // 1: Blue.
+        QColor(0xD7, 0x00, 0x00), // 2: Red.
+        QColor(0xD7, 0x00, 0xD7), // 3: Magenta.
+        QColor(0x00, 0xD7, 0x00), // 4: Green.
+        QColor(0x00, 0xD7, 0xD7), // 5: Cyan.
+        QColor(0xD7, 0xD7, 0x00), // 6: Yellow.
+        QColor(0xD7, 0xD7, 0xD7), // 7: White.
+        QColor(0x00, 0x00, 0x00), // 8: Bright Black.
+        QColor(0x00, 0x00, 0xFF), // 9: Bright Blue.
+        QColor(0xFF, 0x00, 0x00), // 10: Bright Red.
+        QColor(0xFF, 0x00, 0xFF), // 11: Bright Magenta.
+        QColor(0x00, 0xFF, 0x00), // 12: Bright Green.
+        QColor(0x00, 0xFF, 0xFF), // 13: Bright Cyan.
+        QColor(0xFF, 0xFF, 0x00), // 14: Bright Yellow.
+        QColor(0xFF, 0xFF, 0xFF), // 15: Bright White.
     } };
 }
 
+// Constructs the built-in 8-bit hardware profiles in HardwarePlatform enum order.
 [[nodiscard]] std::vector<vchar64::HardwareProfile> BuildProfiles()
 {
     using vchar64::HardwareAttributeModel;
     using vchar64::HardwarePlatform;
     using vchar64::HardwareProfile;
 
-    std::vector<HardwareProfile> list;
-    list.reserve(5U);
+    std::vector<HardwareProfile> profiles;
+    profiles.reserve(5U);
 
-    // 0: Commodore 64 / 128 VIC-II
+    // 0: Commodore 64 / 128 VIC-II.
     HardwareProfile c64;
     c64.platform = HardwarePlatform::kC64VicII;
     c64.cliName = "c64";
@@ -152,9 +163,9 @@ constexpr double kPi = 3.14159265358979323846;
     for (int i = 0; i < 16; ++i) {
         c64.previewPalette16[static_cast<size_t>(i)] = Palette::getColor(i);
     }
-    list.push_back(c64);
+    profiles.push_back(c64);
 
-    // 1: Atari 8-bit ANTIC Mode 4/5
+    // 1: Atari 8-bit ANTIC Mode 4/5.
     HardwareProfile atari;
     atari.platform = HardwarePlatform::kAtari8BitAntic;
     atari.cliName = "atari";
@@ -170,9 +181,9 @@ constexpr double kPi = 3.14159265358979323846;
         atari.previewPalette16[static_cast<size_t>(i)] = ComputeAtariGtiaColor(i * 8 + ((i == 0) ? 0 : 4));
     }
     atari.previewPalette16[1] = QColor(0xFF, 0xFF, 0xFF);
-    list.push_back(atari);
+    profiles.push_back(atari);
 
-    // 2: Commodore 16 / Plus/4 TED
+    // 2: Commodore 16 / Plus/4 TED.
     HardwareProfile ted;
     ted.platform = HardwarePlatform::kC16Plus4Ted;
     ted.cliName = "ted";
@@ -188,9 +199,9 @@ constexpr double kPi = 3.14159265358979323846;
     for (int i = 1; i < 16; ++i) {
         ted.previewPalette16[static_cast<size_t>(i)] = ComputeTedColor(1 + 4 * 15 + (i - 1));
     }
-    list.push_back(ted);
+    profiles.push_back(ted);
 
-    // 3: Commodore 128 VDC 80-col
+    // 3: Commodore 128 VDC 80-col.
     HardwareProfile vdc;
     vdc.platform = HardwarePlatform::kC128Vdc;
     vdc.cliName = "vdc";
@@ -203,24 +214,24 @@ constexpr double kPi = 3.14159265358979323846;
     vdc.supportsMulticolorBit3 = false;
     vdc.attributeModel = HardwareAttributeModel::kVdcAttributeByte;
     vdc.previewPalette16 = MakeVdcPalette();
-    list.push_back(vdc);
+    profiles.push_back(vdc);
 
-    // 4: ZX Spectrum
-    HardwareProfile zx;
-    zx.platform = HardwarePlatform::kZxSpectrum;
-    zx.cliName = "zx";
-    zx.displayName = "Sinclair ZX Spectrum";
-    zx.cpuFamily = "Z80";
-    zx.defaultScreenChars = QSize(32, 24);
-    zx.defaultCharsetSize = 256;
-    zx.nativePaletteSize = 16;
-    zx.usesBit7ColorSelect = false;
-    zx.supportsMulticolorBit3 = false;
-    zx.attributeModel = HardwareAttributeModel::kZxInkPaperBrightByte;
-    zx.previewPalette16 = MakeZxSpectrumPalette();
-    list.push_back(zx);
+    // 4: Sinclair ZX Spectrum.
+    HardwareProfile zx_spectrum;
+    zx_spectrum.platform = HardwarePlatform::kZxSpectrum;
+    zx_spectrum.cliName = "zx";
+    zx_spectrum.displayName = "Sinclair ZX Spectrum";
+    zx_spectrum.cpuFamily = "Z80";
+    zx_spectrum.defaultScreenChars = QSize(32, 24);
+    zx_spectrum.defaultCharsetSize = 256;
+    zx_spectrum.nativePaletteSize = 16;
+    zx_spectrum.usesBit7ColorSelect = false;
+    zx_spectrum.supportsMulticolorBit3 = false;
+    zx_spectrum.attributeModel = HardwareAttributeModel::kZxInkPaperBrightByte;
+    zx_spectrum.previewPalette16 = MakeZxSpectrumPalette();
+    profiles.push_back(zx_spectrum);
 
-    return list;
+    return profiles;
 }
 
 } // namespace
@@ -243,17 +254,18 @@ QColor HardwareProfile::nativeColor(int index) const noexcept
     return Palette::getColor(index);
 }
 
-const std::vector<HardwareProfile>& AllHardwareProfiles()
-{
-    static const std::vector<HardwareProfile>* const kProfiles = new std::vector<HardwareProfile>(BuildProfiles());
-    return *kProfiles;
-}
-
 const HardwareProfile& GetHardwareProfile(HardwarePlatform platform) noexcept
 {
     const std::vector<HardwareProfile>& profiles = AllHardwareProfiles();
-    const size_t idx = static_cast<size_t>(platform);
-    return (idx < profiles.size()) ? profiles[idx] : profiles[0];
+    const size_t platform_index = static_cast<size_t>(platform);
+    return (platform_index < profiles.size()) ? profiles[platform_index] : profiles[0];
+}
+
+const std::vector<HardwareProfile>& AllHardwareProfiles()
+{
+    // Intentionally leaked to avoid non-trivial static destructor order issues at exit.
+    static const std::vector<HardwareProfile>* const kProfiles = new std::vector<HardwareProfile>(BuildProfiles());
+    return *kProfiles;
 }
 
 bool ParseHardwarePlatformName(const QString& name, HardwarePlatform* out_platform) noexcept
@@ -261,24 +273,28 @@ bool ParseHardwarePlatformName(const QString& name, HardwarePlatform* out_platfo
     if (out_platform == nullptr) {
         return false;
     }
-    const QString lower = name.trimmed().toLower();
-    if (lower == QLatin1String("c64") || lower == QLatin1String("vic2") || lower == QLatin1String("vic-ii")) {
+    const QString lowered = name.trimmed().toLower();
+    if (lowered == QLatin1StringView("c64") || lowered == QLatin1StringView("vic2")
+        || lowered == QLatin1StringView("vic-ii")) {
         *out_platform = HardwarePlatform::kC64VicII;
         return true;
     }
-    if (lower == QLatin1String("atari") || lower == QLatin1String("atari8") || lower == QLatin1String("antic")) {
+    if (lowered == QLatin1StringView("atari") || lowered == QLatin1StringView("atari8")
+        || lowered == QLatin1StringView("antic")) {
         *out_platform = HardwarePlatform::kAtari8BitAntic;
         return true;
     }
-    if (lower == QLatin1String("ted") || lower == QLatin1String("c16") || lower == QLatin1String("plus4")) {
+    if (lowered == QLatin1StringView("ted") || lowered == QLatin1StringView("c16")
+        || lowered == QLatin1StringView("plus4")) {
         *out_platform = HardwarePlatform::kC16Plus4Ted;
         return true;
     }
-    if (lower == QLatin1String("vdc") || lower == QLatin1String("c128")) {
+    if (lowered == QLatin1StringView("vdc") || lowered == QLatin1StringView("c128")) {
         *out_platform = HardwarePlatform::kC128Vdc;
         return true;
     }
-    if (lower == QLatin1String("zx") || lower == QLatin1String("zxspectrum") || lower == QLatin1String("spectrum")) {
+    if (lowered == QLatin1StringView("zx") || lowered == QLatin1StringView("zxspectrum")
+        || lowered == QLatin1StringView("spectrum")) {
         *out_platform = HardwarePlatform::kZxSpectrum;
         return true;
     }
@@ -287,10 +303,10 @@ bool ParseHardwarePlatformName(const QString& name, HardwarePlatform* out_platfo
 
 QByteArray SerializeHardwareProfileChunk(HardwarePlatform platform)
 {
-    QByteArray out;
-    out.append(static_cast<char>(kHardwareChunkVersion));
-    out.append(static_cast<char>(static_cast<uint8_t>(platform)));
-    return out;
+    QByteArray payload;
+    payload.append(static_cast<char>(kHardwareChunkVersion));
+    payload.append(static_cast<char>(static_cast<uint8_t>(platform)));
+    return payload;
 }
 
 bool DeserializeHardwareProfileChunk(const QByteArray& payload, HardwarePlatform* out_platform) noexcept
@@ -299,11 +315,11 @@ bool DeserializeHardwareProfileChunk(const QByteArray& payload, HardwarePlatform
         return false;
     }
     const uint8_t version = static_cast<uint8_t>(static_cast<unsigned char>(payload[0]));
-    const uint8_t raw = static_cast<uint8_t>(static_cast<unsigned char>(payload[1]));
-    if (version != kHardwareChunkVersion || raw > static_cast<uint8_t>(HardwarePlatform::kZxSpectrum)) {
+    const uint8_t raw_platform = static_cast<uint8_t>(static_cast<unsigned char>(payload[1]));
+    if (version != kHardwareChunkVersion || raw_platform > static_cast<uint8_t>(HardwarePlatform::kZxSpectrum)) {
         return false;
     }
-    *out_platform = static_cast<HardwarePlatform>(raw);
+    *out_platform = static_cast<HardwarePlatform>(raw_platform);
     return true;
 }
 

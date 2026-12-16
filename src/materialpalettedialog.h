@@ -14,12 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file materialpalettedialog.h
- * @brief Modal dialog for editing the 16 named & color-coded C64 character material definitions.
- */
-
-#pragma once
+#ifndef VCHAR64_MATERIALPALETTEDIALOG_H_
+#define VCHAR64_MATERIALPALETTEDIALOG_H_
 
 #include <array>
 
@@ -31,9 +27,8 @@ class QLabel;
 class QLineEdit;
 class QPushButton;
 
-/**
- * @brief Edits the 16-entry `vchar64::MaterialPalette` (names, Material Vision colors, and ASM/C macro preview).
- */
+// Modal dialog for editing the 16-entry vchar64::MaterialPalette (names,
+// Material Vision colors, and ASM/C macro preview).
 class MaterialPaletteDialog : public QDialog {
     Q_OBJECT
 
@@ -53,3 +48,5 @@ private:
     std::array<QLineEdit*, vchar64::MaterialPalette::kMaterialCount> _nameEdits { };
     std::array<QLabel*, vchar64::MaterialPalette::kMaterialCount> _macroLabels { };
 };
+
+#endif // VCHAR64_MATERIALPALETTEDIALOG_H_

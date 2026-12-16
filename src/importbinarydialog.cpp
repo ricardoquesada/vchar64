@@ -41,9 +41,12 @@ limitations under the License.
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QObject>
 #include <QPushButton>
 #include <QSize>
+#include <QString>
 #include <QVBoxLayout>
+#include <QWidget>
 
 #include "mainwindow.h"
 #include "preferences.h"
@@ -54,8 +57,9 @@ namespace {
 constexpr qint64 kMaxBinaryCharsetBytes = static_cast<qint64>(State::CHAR_BUFFER_SIZE);
 constexpr qint64 kMaxBinaryMapBytes = static_cast<qint64>(40) * static_cast<qint64>(State::kMaxMapDim);
 
-// Reads up to `max_bytes` from a regular file on disk, refusing directories and
-// bounding allocations against arbitrarily large files.
+// Reads up to `max_bytes` from a regular file on disk into `out_data`, refusing
+// directories and bounding allocations against arbitrarily large files. Returns
+// true if the file was opened and read.
 [[nodiscard]] bool ReadBoundedBinaryFile(
     const QString& path,
     qint64 max_bytes,

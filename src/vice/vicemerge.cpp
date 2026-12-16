@@ -25,17 +25,17 @@ limitations under the License.
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <utility>
 #include <vector>
 
+#include <QColor>
 #include <QImage>
-#include <QPainter>
 #include <QPoint>
+#include <QRgb>
 #include <QSize>
 #include <QString>
-#include <QStringList>
 #include <QUndoStack>
+#include <QtGlobal>
 
 #include "core/documentimagerenderer.h"
 #include "core/result.h"
@@ -65,17 +65,17 @@ constexpr std::array<int, 4> kVicBgPens {
 class ScopedUndoMacro {
 public:
     ScopedUndoMacro(QUndoStack* stack, const QString& text)
-        : _stack(stack)
+        : stack_(stack)
     {
-        if (_stack != nullptr) {
-            _stack->beginMacro(text);
+        if (stack_ != nullptr) {
+            stack_->beginMacro(text);
         }
     }
 
     ~ScopedUndoMacro()
     {
-        if (_stack != nullptr) {
-            _stack->endMacro();
+        if (stack_ != nullptr) {
+            stack_->endMacro();
         }
     }
 
@@ -83,11 +83,12 @@ public:
     ScopedUndoMacro& operator=(const ScopedUndoMacro&) = delete;
 
 private:
-    QUndoStack* _stack = nullptr;
+    QUndoStack* stack_ = nullptr;
 };
 
 // Validates all selection constraints, mode compatibility, buffer dimensions,
-// and map capacity limits BEFORE opening a QUndoStack macro.
+// and map capacity limits before opening a QUndoStack macro. Returns ok() when
+// the merge can proceed safely, or an error describing the first violation.
 [[nodiscard]] vchar64::Result<void> ValidateMergeRequest(
     const State& target,
     const vchar64::ViceMergePayload& payload,
@@ -151,29 +152,29 @@ private:
     }
 
     if (selection.importTileset) {
-        const State::TileProperties& props = payload.tileProperties;
-        if (props.size.width() < 1 || props.size.width() > State::MAX_TILE_WIDTH
-            || props.size.height() < 1 || props.size.height() > State::MAX_TILE_HEIGHT) {
+        const State::TileProperties& tile_properties = payload.tileProperties;
+        if (tile_properties.size.width() < 1 || tile_properties.size.width() > State::MAX_TILE_WIDTH
+            || tile_properties.size.height() < 1 || tile_properties.size.height() > State::MAX_TILE_HEIGHT) {
             return vchar64::Result<void>::err(
                 vchar64::ErrorCode::InvalidDimensions,
                 QStringLiteral("VICE tileset dimensions (%1x%2) are out of valid bounds.")
-                    .arg(props.size.width())
-                    .arg(props.size.height()));
+                    .arg(tile_properties.size.width())
+                    .arg(tile_properties.size.height()));
         }
-        if (props.layoutMode == State::TILE_LAYOUT_ARBITRARY) {
+        if (tile_properties.layoutMode == State::TILE_LAYOUT_ARBITRARY) {
             const int max_allowed = State::maxAllowedTiles(target.characterMode());
-            const size_t expected_entries = static_cast<size_t>(props.tileCount)
-                * static_cast<size_t>(props.size.width())
-                * static_cast<size_t>(props.size.height());
-            if (props.tileCount < 1 || props.tileCount > max_allowed
+            const size_t expected_entries = static_cast<size_t>(tile_properties.tileCount)
+                * static_cast<size_t>(tile_properties.size.width())
+                * static_cast<size_t>(tile_properties.size.height());
+            if (tile_properties.tileCount < 1 || tile_properties.tileCount > max_allowed
                 || payload.tileTable.size() != expected_entries) {
                 return vchar64::Result<void>::err(
                     vchar64::ErrorCode::InvalidDimensions,
                     QStringLiteral("VICE arbitrary tile table size (%1) does not match %2 tiles of %3x%4.")
                         .arg(payload.tileTable.size())
-                        .arg(props.tileCount)
-                        .arg(props.size.width())
-                        .arg(props.size.height()));
+                        .arg(tile_properties.tileCount)
+                        .arg(tile_properties.size.width())
+                        .arg(tile_properties.size.height()));
             }
         }
     }
@@ -190,10 +191,10 @@ private:
                     .arg(map_height));
         }
 
-        const uint64_t expected_cells_u64 = static_cast<uint64_t>(map_width)
+        const uint64_t expected_cell_count = static_cast<uint64_t>(map_width)
             * static_cast<uint64_t>(map_height);
-        if (expected_cells_u64 > static_cast<uint64_t>(State::kMaxMapCells)
-            || payload.mapCells.size() != static_cast<size_t>(expected_cells_u64)) {
+        if (expected_cell_count > static_cast<uint64_t>(State::kMaxMapCells)
+            || payload.mapCells.size() != static_cast<size_t>(expected_cell_count)) {
             return vchar64::Result<void>::err(
                 vchar64::ErrorCode::InvalidDimensions,
                 QStringLiteral("VICE map cell buffer size (%1) does not match %2x%3 dimensions.")
@@ -294,6 +295,8 @@ void ApplyMapMerge(
 }
 
 // Normalizes raw 4-bit character materials to match State::replaceCharMaterials().
+// Returns an empty vector when all masked entries are zero, or a `char_limit`-sized
+// buffer of masked 4-bit material values otherwise.
 [[nodiscard]] std::vector<uint8_t> NormalizeCharMaterials(
     const std::vector<uint8_t>& raw_materials,
     size_t char_limit)
@@ -325,10 +328,11 @@ void ApplyMapMerge(
     if (target.getTileProperties() != payload.tileProperties) {
         return true;
     }
-    const std::vector<uint16_t>& expected_table = (payload.tileProperties.layoutMode == State::TILE_LAYOUT_ARBITRARY)
-        ? payload.tileTable
-        : std::vector<uint16_t> { };
-    if (target.tileTable() != expected_table) {
+    if (payload.tileProperties.layoutMode == State::TILE_LAYOUT_ARBITRARY) {
+        if (target.tileTable() != payload.tileTable) {
+            return true;
+        }
+    } else if (!target.tileTable().empty()) {
         return true;
     }
     if (payload.hasExplicitTileOrCharColors) {
@@ -442,43 +446,43 @@ ViceMergeCompatibility CheckViceMergeCompatibility(
         return compatibility;
     }
 
-    const State::TileProperties target_tile_props = target.getTileProperties();
-    const State::TileProperties& source_tile_props = payload.tileProperties;
-    if (source_tile_props.size.width() < 1
-        || source_tile_props.size.height() < 1
-        || source_tile_props.size.width() > State::MAX_TILE_WIDTH
-        || source_tile_props.size.height() > State::MAX_TILE_HEIGHT) {
+    const State::TileProperties target_tile_properties = target.getTileProperties();
+    const State::TileProperties& source_tile_properties = payload.tileProperties;
+    if (source_tile_properties.size.width() < 1
+        || source_tile_properties.size.height() < 1
+        || source_tile_properties.size.width() > State::MAX_TILE_WIDTH
+        || source_tile_properties.size.height() > State::MAX_TILE_HEIGHT) {
         compatibility.canMergeTileset = false;
         compatibility.canMergeMap = false;
         compatibility.canMergeMapIfTilesetImported = false;
         compatibility.incompatibilityReason = QStringLiteral(
             "Snapshot tile dimensions (%1x%2) are out of valid bounds.")
-                                                  .arg(source_tile_props.size.width())
-                                                  .arg(source_tile_props.size.height());
+                                                  .arg(source_tile_properties.size.width())
+                                                  .arg(source_tile_properties.size.height());
         return compatibility;
     }
 
-    if (target_tile_props.size != source_tile_props.size) {
+    if (target_tile_properties.size != source_tile_properties.size) {
         compatibility.canMergeMap = false;
         compatibility.canMergeMapIfTilesetImported = true;
         compatibility.incompatibilityReason = QStringLiteral(
             "Map tile size mismatch: snapshot map uses %1x%2 tiles while the current project uses %3x%4 tiles (check Tileset too to replace the project tileset).")
-                                                  .arg(source_tile_props.size.width())
-                                                  .arg(source_tile_props.size.height())
-                                                  .arg(target_tile_props.size.width())
-                                                  .arg(target_tile_props.size.height());
+                                                  .arg(source_tile_properties.size.width())
+                                                  .arg(source_tile_properties.size.height())
+                                                  .arg(target_tile_properties.size.width())
+                                                  .arg(target_tile_properties.size.height());
         return compatibility;
     }
 
-    const bool is_source_multi_char_arbitrary = (source_tile_props.layoutMode == State::TILE_LAYOUT_ARBITRARY)
-        && (source_tile_props.size.width() * source_tile_props.size.height() > 1);
+    const bool is_source_multi_char_arbitrary = (source_tile_properties.layoutMode == State::TILE_LAYOUT_ARBITRARY)
+        && (source_tile_properties.size.width() * source_tile_properties.size.height() > 1);
     if (is_source_multi_char_arbitrary && !target.isArbitraryTileLayout()) {
         compatibility.canMergeMap = false;
         compatibility.canMergeMapIfTilesetImported = true;
         compatibility.incompatibilityReason = QStringLiteral(
             "Multi-character (%1x%2) Arbitrary Tile Table maps require an Arbitrary tileset project (check Tileset too to replace the project tileset).")
-                                                  .arg(source_tile_props.size.width())
-                                                  .arg(source_tile_props.size.height());
+                                                  .arg(source_tile_properties.size.width())
+                                                  .arg(source_tile_properties.size.height());
         return compatibility;
     }
 
@@ -530,25 +534,27 @@ Result<ImportReport> ApplyViceMergeToState(
         report.bytesRead += static_cast<qint64>(payload.charset.size());
     }
 
-    // 2. Tileset replacement (runs BEFORE map merge so newly imported maps target
+    // 2. Tileset replacement (runs before map merge so newly imported maps target
     //    the incoming tile geometry and tile count).
     if (tileset_mutates) {
-        const State::TileColorsBuffer* tile_colors_ptr = (payload.hasExplicitTileOrCharColors && !payload.tileColors.empty())
+        const State::TileColorsBuffer* tile_colors = (payload.hasExplicitTileOrCharColors && !payload.tileColors.empty())
             ? &payload.tileColors
             : nullptr;
-        const State::CharColorsBuffer* char_colors_ptr = (payload.hasExplicitTileOrCharColors && !payload.charColors.empty())
+        const State::CharColorsBuffer* char_colors = (payload.hasExplicitTileOrCharColors && !payload.charColors.empty())
             ? &payload.charColors
             : nullptr;
-        const bool apply_fg_mode = payload.hasExplicitTileOrCharColors
+        const bool apply_foreground_mode = payload.hasExplicitTileOrCharColors
             && (payload.foregroundColorMode == State::FOREGROUND_COLOR_PER_TILE
                 || payload.foregroundColorMode == State::FOREGROUND_COLOR_PER_CHAR_DEF);
-        const State::ForegroundColorMode* fg_mode_ptr = apply_fg_mode ? &payload.foregroundColorMode : nullptr;
+        const State::ForegroundColorMode* foreground_mode = apply_foreground_mode
+            ? &payload.foregroundColorMode
+            : nullptr;
         target.replaceTileset(
             payload.tileProperties,
             payload.tileTable,
-            tile_colors_ptr,
-            char_colors_ptr,
-            fg_mode_ptr);
+            tile_colors,
+            char_colors,
+            foreground_mode);
         report.bytesRead += static_cast<qint64>(payload.tileTable.size());
     }
 
@@ -588,7 +594,7 @@ std::vector<ViceMapCandidate> ScanViceMapCandidates(
     constexpr int kMinRunBytes = 64;
     constexpr int kZeroGapSplitThreshold = 64;
     constexpr int kMaxCandidateHeight = 512;
-    constexpr std::array<int, 23> kStandardWidths {
+    static constexpr std::array<int, 23> kStandardWidths {
         8, 10, 12, 14, 15, 16, 18, 20, 24, 25, 28, 30, 32, 36, 40, 48, 50, 60, 64, 80, 96, 100, 128
     };
 
@@ -601,10 +607,10 @@ std::vector<ViceMapCandidate> ScanViceMapCandidates(
         if (range.second <= 0) {
             continue;
         }
-        const int clamped_len = std::min(range.second, kRamBytes);
-        for (int offset = 0; offset < clamped_len; ++offset) {
-            const int addr = (range.first + offset) & 0xFFFF;
-            excluded[static_cast<size_t>(addr)] = true;
+        const int clamped_length = std::min(range.second, kRamBytes);
+        for (int offset = 0; offset < clamped_length; ++offset) {
+            const int address = (range.first + offset) & 0xFFFF;
+            excluded[static_cast<size_t>(address)] = true;
         }
     }
 
@@ -619,77 +625,77 @@ std::vector<ViceMapCandidate> ScanViceMapCandidates(
 
     // Collect contiguous runs of valid tile indices, splitting on interior
     // zero-filled gaps (>= 64 zero bytes) and trimming leading/trailing zeros.
-    auto emit_trimmed_run = [&](int seg_start, int seg_end) {
-        while (seg_start < seg_end && ram_64k[seg_start] == 0U) {
-            ++seg_start;
+    auto emit_trimmed_run = [&](int segment_start, int segment_end) {
+        while (segment_start < segment_end && ram_64k[segment_start] == 0U) {
+            ++segment_start;
         }
-        while (seg_end > seg_start && ram_64k[seg_end - 1] == 0U) {
-            --seg_end;
+        while (segment_end > segment_start && ram_64k[segment_end - 1] == 0U) {
+            --segment_end;
         }
-        const int len = seg_end - seg_start;
-        if (len < kMinRunBytes) {
+        const int length = segment_end - segment_start;
+        if (length < kMinRunBytes) {
             return;
         }
 
-        std::array<int, 256> freq { };
+        std::array<int, 256> frequencies { };
         int distinct = 0;
-        int max_freq = 0;
+        int max_frequency = 0;
         uint8_t dominant = 0U;
-        for (int i = seg_start; i < seg_end; ++i) {
+        for (int i = segment_start; i < segment_end; ++i) {
             const uint8_t value = ram_64k[i];
-            if (freq[value] == 0) {
+            if (frequencies[value] == 0) {
                 ++distinct;
             }
-            ++freq[value];
-            if (freq[value] > max_freq) {
-                max_freq = freq[value];
+            ++frequencies[value];
+            if (frequencies[value] > max_frequency) {
+                max_frequency = frequencies[value];
                 dominant = value;
             }
         }
         // Reject constant or near-constant fills (e.g., blank screen buffers).
-        if (distinct < 3 || max_freq > (len * 97) / 100) {
+        if (distinct < 3 || max_frequency > (length * 97) / 100) {
             return;
         }
 
         double baseline = 0.0;
-        const double inv_len = 1.0 / static_cast<double>(len);
-        for (int count : freq) {
+        const double inverse_length = 1.0 / static_cast<double>(length);
+        for (int count : frequencies) {
             if (count > 0) {
-                const double p = static_cast<double>(count) * inv_len;
-                baseline += p * p;
+                const double probability = static_cast<double>(count) * inverse_length;
+                baseline += probability * probability;
             }
         }
-        runs.push_back(RawRun { seg_start, len, distinct, dominant, baseline });
+        runs.push_back(RawRun { segment_start, length, distinct, dominant, baseline });
     };
 
-    int pos = 0;
-    while (pos < kRamBytes) {
+    int position = 0;
+    while (position < kRamBytes) {
         if (IsCanceled(cancel_flag)) {
             return { };
         }
-        if (excluded[static_cast<size_t>(pos)] || ram_64k[pos] > max_valid_byte) {
-            ++pos;
+        if (excluded[static_cast<size_t>(position)] || ram_64k[position] > max_valid_byte) {
+            ++position;
             continue;
         }
-        const int run_start = pos;
+        const int run_start = position;
         int zero_streak = 0;
-        int sub_start = run_start;
-        while (pos < kRamBytes && !excluded[static_cast<size_t>(pos)] && ram_64k[pos] <= max_valid_byte) {
-            if (ram_64k[pos] == 0U) {
+        int segment_start = run_start;
+        while (position < kRamBytes && !excluded[static_cast<size_t>(position)] && ram_64k[position] <= max_valid_byte) {
+            if (ram_64k[position] == 0U) {
                 ++zero_streak;
                 if (zero_streak == kZeroGapSplitThreshold) {
-                    emit_trimmed_run(sub_start, pos - zero_streak + 1);
-                    sub_start = pos + 1;
+                    emit_trimmed_run(segment_start, position - zero_streak + 1);
+                    segment_start = position + 1;
                 }
             } else {
                 if (zero_streak >= kZeroGapSplitThreshold) {
-                    sub_start = pos;
+                    segment_start = position;
                 }
                 zero_streak = 0;
             }
-            ++pos;
+            ++position;
         }
-        emit_trimmed_run(sub_start, pos);
+        emit_trimmed_run(segment_start, position);
     }
 
     // Score width hypotheses per run using excess vertical correlation above the
@@ -700,10 +706,10 @@ std::vector<ViceMapCandidate> ScanViceMapCandidates(
             return { };
         }
         std::vector<int> widths_to_test(kStandardWidths.begin(), kStandardWidths.end());
-        for (int d = 8; d <= 128; ++d) {
-            if ((run.length % d) == 0 && (run.length / d) >= 4) {
-                if (std::find(widths_to_test.begin(), widths_to_test.end(), d) == widths_to_test.end()) {
-                    widths_to_test.push_back(d);
+        for (int divisor = 8; divisor <= 128; ++divisor) {
+            if ((run.length % divisor) == 0 && (run.length / divisor) >= 4) {
+                if (std::find(widths_to_test.begin(), widths_to_test.end(), divisor) == widths_to_test.end()) {
+                    widths_to_test.push_back(divisor);
                 }
             }
         }
@@ -719,61 +725,61 @@ std::vector<ViceMapCandidate> ScanViceMapCandidates(
             if (height < 4) {
                 continue;
             }
-            const int eval_len = width * height;
-            const int pair_count = eval_len - width;
+            const int evaluated_cells = width * height;
+            const int pair_count = evaluated_cells - width;
             if (pair_count <= 0) {
                 continue;
             }
 
-            int vert_matches = 0;
-            int non_bg_pairs = 0;
-            int non_bg_matches = 0;
+            int vertical_matches = 0;
+            int non_background_pairs = 0;
+            int non_background_matches = 0;
             for (int i = 0; i < pair_count; ++i) {
-                const uint8_t a = ram_64k[run.start + i];
-                const uint8_t b = ram_64k[run.start + i + width];
-                if (a == b) {
-                    ++vert_matches;
+                const uint8_t upper_tile = ram_64k[run.start + i];
+                const uint8_t lower_tile = ram_64k[run.start + i + width];
+                if (upper_tile == lower_tile) {
+                    ++vertical_matches;
                 }
-                if (a != run.dominant && b != run.dominant) {
-                    ++non_bg_pairs;
-                    if (a == b) {
-                        ++non_bg_matches;
+                if (upper_tile != run.dominant && lower_tile != run.dominant) {
+                    ++non_background_pairs;
+                    if (upper_tile == lower_tile) {
+                        ++non_background_matches;
                     }
                 }
             }
 
-            const double vert_rate = static_cast<double>(vert_matches) / static_cast<double>(pair_count);
-            const double excess_vert = vert_rate - run.baseline;
-            const double non_bg_rate = (non_bg_pairs >= 8)
-                ? (static_cast<double>(non_bg_matches) / static_cast<double>(non_bg_pairs))
+            const double vertical_match_rate = static_cast<double>(vertical_matches) / static_cast<double>(pair_count);
+            const double excess_vertical = vertical_match_rate - run.baseline;
+            const double non_background_rate = (non_background_pairs >= 8)
+                ? (static_cast<double>(non_background_matches) / static_cast<double>(non_background_pairs))
                 : 0.0;
             const bool exact_divisor = (run.length % width) == 0;
             const bool canonical_width = (width == 16 || width == 20 || width == 32 || width == 40 || width == 64);
 
-            const double coherence = std::max(0.0, excess_vert) * 2.4
-                + non_bg_rate * 0.9
+            const double coherence = std::max(0.0, excess_vertical) * 2.4
+                + non_background_rate * 0.9
                 + (exact_divisor ? 0.14 : 0.0)
                 + (canonical_width ? 0.06 : 0.0);
             const double score = size_weight * (0.25 + coherence);
 
-            ViceMapCandidate cand;
-            cand.address = static_cast<uint16_t>(run.start);
-            cand.width = width;
-            cand.height = height;
-            cand.byteLength = run.length;
-            cand.distinctValues = run.distinct;
-            cand.score = score;
-            run_candidates.push_back(cand);
+            ViceMapCandidate candidate;
+            candidate.address = static_cast<uint16_t>(run.start);
+            candidate.width = width;
+            candidate.height = height;
+            candidate.byteLength = run.length;
+            candidate.distinctValues = run.distinct;
+            candidate.score = score;
+            run_candidates.push_back(candidate);
         }
 
         std::sort(
             run_candidates.begin(),
             run_candidates.end(),
-            [](const ViceMapCandidate& a, const ViceMapCandidate& b) {
-                if (a.score != b.score) {
-                    return a.score > b.score;
+            [](const ViceMapCandidate& lhs, const ViceMapCandidate& rhs) {
+                if (lhs.score != rhs.score) {
+                    return lhs.score > rhs.score;
                 }
-                return a.width < b.width;
+                return lhs.width < rhs.width;
             });
 
         // Keep up to 3 distinct width hypotheses per strong run so the user can
@@ -787,14 +793,14 @@ std::vector<ViceMapCandidate> ScanViceMapCandidates(
     std::sort(
         candidates.begin(),
         candidates.end(),
-        [](const ViceMapCandidate& a, const ViceMapCandidate& b) {
-            if (a.score != b.score) {
-                return a.score > b.score;
+        [](const ViceMapCandidate& lhs, const ViceMapCandidate& rhs) {
+            if (lhs.score != rhs.score) {
+                return lhs.score > rhs.score;
             }
-            if (a.address != b.address) {
-                return a.address < b.address;
+            if (lhs.address != rhs.address) {
+                return lhs.address < rhs.address;
             }
-            return a.width < b.width;
+            return lhs.width < rhs.width;
         });
 
     if (static_cast<int>(candidates.size()) > max_candidates) {
@@ -824,15 +830,15 @@ int EstimateViceMapHeight(
     int valid_cells = 0;
     int trailing_zeros = 0;
     for (int cell = 0; cell < max_cells; ++cell) {
-        const uint32_t byte_addr = static_cast<uint32_t>(map_address)
+        const uint32_t byte_address = static_cast<uint32_t>(map_address)
             + static_cast<uint32_t>(cell * bytes_per_cell);
         uint16_t value = 0U;
         if (map_16bit_le) {
             value = static_cast<uint16_t>(
-                ram_64k[byte_addr & 0xFFFFU]
-                | static_cast<uint16_t>(ram_64k[(byte_addr + 1U) & 0xFFFFU] << 8U));
+                ram_64k[byte_address & 0xFFFFU]
+                | static_cast<uint16_t>(ram_64k[(byte_address + 1U) & 0xFFFFU] << 8U));
         } else {
-            value = static_cast<uint16_t>(ram_64k[byte_addr & 0xFFFFU]);
+            value = static_cast<uint16_t>(ram_64k[byte_address & 0xFFFFU]);
         }
         if (static_cast<int>(value) > max_tile_index) {
             break;
@@ -858,26 +864,26 @@ int EstimateViceMapHeight(
 ViceTileMicroAtlas BuildViceTileMicroAtlas(const State& state)
 {
     ViceTileMicroAtlas atlas;
-    const State::TileProperties props = state.getTileProperties();
-    atlas.tileWidth = std::clamp(props.size.width(), 1, State::MAX_TILE_WIDTH);
-    atlas.tileHeight = std::clamp(props.size.height(), 1, State::MAX_TILE_HEIGHT);
+    const State::TileProperties tile_properties = state.getTileProperties();
+    atlas.tileWidth = std::clamp(tile_properties.size.width(), 1, State::MAX_TILE_WIDTH);
+    atlas.tileHeight = std::clamp(tile_properties.size.height(), 1, State::MAX_TILE_HEIGHT);
     atlas.backgroundRgb = Palette::getColor(state.getColorForPen(State::PEN_BACKGROUND)).rgba();
 
     const int tile_count = std::max(1, state.maxTiles());
     atlas.tiles.resize(static_cast<size_t>(tile_count));
     for (int tile_index = 0; tile_index < tile_count; ++tile_index) {
-        QImage micro(atlas.tileWidth, atlas.tileHeight, QImage::Format_ARGB32);
+        QImage micro_thumbnail(atlas.tileWidth, atlas.tileHeight, QImage::Format_ARGB32);
         // Pass -1 for forced foreground and screen colors so each tile uses its own state colors.
         DocumentImageRenderer::rasterizeTileMicroThumbnail(
             state,
-            micro,
+            micro_thumbnail,
             tile_index,
             atlas.tileWidth,
             atlas.tileHeight,
             -1,
             -1,
             atlas.backgroundRgb);
-        atlas.tiles[static_cast<size_t>(tile_index)] = std::move(micro);
+        atlas.tiles[static_cast<size_t>(tile_index)] = std::move(micro_thumbnail);
     }
     return atlas;
 }
@@ -885,83 +891,84 @@ ViceTileMicroAtlas BuildViceTileMicroAtlas(const State& state)
 QImage RenderViceMapOverview(
     const State& state,
     int max_pixels_per_char,
-    int max_output_dim)
+    int max_output_dimension)
 {
     const QSize map_size = state.getMapSize();
-    const int map_w = std::max(1, map_size.width());
-    const int map_h = std::max(1, map_size.height());
-    const State::TileProperties props = state.getTileProperties();
-    const int tile_w = std::clamp(props.size.width(), 1, State::MAX_TILE_WIDTH);
-    const int tile_h = std::clamp(props.size.height(), 1, State::MAX_TILE_HEIGHT);
+    const int map_width = std::max(1, map_size.width());
+    const int map_height = std::max(1, map_size.height());
+    const State::TileProperties tile_properties = state.getTileProperties();
+    const int tile_width = std::clamp(tile_properties.size.width(), 1, State::MAX_TILE_WIDTH);
+    const int tile_height = std::clamp(tile_properties.size.height(), 1, State::MAX_TILE_HEIGHT);
 
-    const uint64_t full_w = static_cast<uint64_t>(map_w) * static_cast<uint64_t>(tile_w) * 8ULL;
-    const uint64_t full_h = static_cast<uint64_t>(map_h) * static_cast<uint64_t>(tile_h) * 8ULL;
+    const uint64_t full_pixel_width = static_cast<uint64_t>(map_width) * static_cast<uint64_t>(tile_width) * 8ULL;
+    const uint64_t full_pixel_height = static_cast<uint64_t>(map_height) * static_cast<uint64_t>(tile_height) * 8ULL;
     // Small maps (e.g., standard 40x25 screens) render pixel-exact directly with opaque background.
-    if (full_w <= 1024ULL && full_h <= 1024ULL && (full_w * full_h) <= (1024ULL * 1024ULL)) {
+    if (full_pixel_width <= 1024ULL
+        && full_pixel_height <= 1024ULL
+        && (full_pixel_width * full_pixel_height) <= (1024ULL * 1024ULL)) {
         return DocumentImageRenderer::renderMap(state, false);
     }
 
     const ViceTileMicroAtlas atlas = BuildViceTileMicroAtlas(state);
-    const int total_chars_w = map_w * tile_w;
-    const int total_chars_h = map_h * tile_h;
-    const int capped_dim = std::max(64, max_output_dim);
+    const int total_char_width = map_width * tile_width;
+    const int total_char_height = map_height * tile_height;
+    const int capped_dimension = std::max(64, max_output_dimension);
 
-    int px_per_char = std::clamp(max_pixels_per_char, 1, 4);
-    while (px_per_char > 1
-        && (total_chars_w * px_per_char > capped_dim || total_chars_h * px_per_char > capped_dim)) {
-        --px_per_char;
+    int pixels_per_char = std::clamp(max_pixels_per_char, 1, 4);
+    while (pixels_per_char > 1
+        && (total_char_width * pixels_per_char > capped_dimension
+            || total_char_height * pixels_per_char > capped_dimension)) {
+        --pixels_per_char;
     }
 
-    const int raw_w = total_chars_w;
-    const int raw_h = total_chars_h;
-    QImage raw_overview(raw_w, raw_h, QImage::Format_ARGB32);
+    QImage raw_overview(total_char_width, total_char_height, QImage::Format_ARGB32);
     if (raw_overview.isNull()) {
         return QImage { };
     }
     raw_overview.fill(atlas.backgroundRgb);
 
     const bool use_per_cell_color = (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
-    QImage scratch_tile(tile_w, tile_h, QImage::Format_ARGB32);
+    QImage scratch_tile(tile_width, tile_height, QImage::Format_ARGB32);
     const int tile_limit = static_cast<int>(atlas.tiles.size());
 
-    for (int my = 0; my < map_h; ++my) {
-        for (int mx = 0; mx < map_w; ++mx) {
-            const QPoint coord(mx, my);
-            const int tile_idx = std::clamp(state.getTileIndexFromMap(coord), 0, std::max(0, tile_limit - 1));
-            const QImage* src_tile = &atlas.tiles[static_cast<size_t>(tile_idx)];
+    for (int map_y = 0; map_y < map_height; ++map_y) {
+        for (int map_x = 0; map_x < map_width; ++map_x) {
+            const QPoint coord(map_x, map_y);
+            const int tile_index = std::clamp(state.getTileIndexFromMap(coord), 0, std::max(0, tile_limit - 1));
+            const QImage* source_tile = &atlas.tiles[static_cast<size_t>(tile_index)];
             if (use_per_cell_color) {
                 DocumentImageRenderer::rasterizeTileMicroThumbnail(
                     state,
                     scratch_tile,
-                    tile_idx,
-                    tile_w,
-                    tile_h,
+                    tile_index,
+                    tile_width,
+                    tile_height,
                     state.getColorFromMap(coord),
                     -1,
                     atlas.backgroundRgb);
-                src_tile = &scratch_tile;
+                source_tile = &scratch_tile;
             }
-            for (int ty = 0; ty < tile_h; ++ty) {
-                const QRgb* const src_line = static_cast<const QRgb*>(
-                    static_cast<const void*>(src_tile->constScanLine(ty)));
-                QRgb* const dst_line = static_cast<QRgb*>(
-                    static_cast<void*>(raw_overview.scanLine(my * tile_h + ty)));
-                std::copy_n(src_line, tile_w, dst_line + mx * tile_w);
+            for (int tile_y = 0; tile_y < tile_height; ++tile_y) {
+                const QRgb* const source_line = static_cast<const QRgb*>(
+                    static_cast<const void*>(source_tile->constScanLine(tile_y)));
+                QRgb* const dest_line = static_cast<QRgb*>(
+                    static_cast<void*>(raw_overview.scanLine(map_y * tile_height + tile_y)));
+                std::copy_n(source_line, tile_width, dest_line + map_x * tile_width);
             }
         }
     }
 
-    if (px_per_char > 1) {
+    if (pixels_per_char > 1) {
         return raw_overview.scaled(
-            raw_w * px_per_char,
-            raw_h * px_per_char,
+            total_char_width * pixels_per_char,
+            total_char_height * pixels_per_char,
             Qt::IgnoreAspectRatio,
             Qt::FastTransformation);
     }
-    if (raw_w > capped_dim || raw_h > capped_dim) {
+    if (total_char_width > capped_dimension || total_char_height > capped_dimension) {
         return raw_overview.scaled(
-            capped_dim,
-            capped_dim,
+            capped_dimension,
+            capped_dimension,
             Qt::KeepAspectRatio,
             Qt::FastTransformation);
     }
@@ -982,70 +989,70 @@ QImage RenderViceMapCandidateThumbnail(
     if (ram_64k == nullptr || atlas.tiles.empty() || map_width < 1 || map_height < 1) {
         return QImage { };
     }
-    const int tile_w = std::max(1, atlas.tileWidth);
-    const int tile_h = std::max(1, atlas.tileHeight);
+    const int tile_width = std::max(1, atlas.tileWidth);
+    const int tile_height = std::max(1, atlas.tileHeight);
     const int tile_limit = static_cast<int>(atlas.tiles.size());
-    const int thumb_cap_w = std::max(16, max_thumb_width);
-    const int thumb_cap_h = std::max(16, max_thumb_height);
+    const int max_width = std::max(16, max_thumb_width);
+    const int max_height = std::max(16, max_thumb_height);
 
     // Compute a readable preview window so extreme aspect ratios (such as Rambo's
     // 16x238 tall vertical scroller or a 256x12 horizontal scroller) fill the
     // candidate thumbnail crisply instead of collapsing into a narrow sliver.
-    const int full_src_w = map_width * tile_w;
-    const int full_src_h = map_height * tile_h;
-    const int window_src_w = (full_src_w > full_src_h * 2)
-        ? std::min(full_src_w, std::max(tile_w, (full_src_h * thumb_cap_w) / thumb_cap_h))
-        : full_src_w;
-    const int window_src_h = (full_src_h > full_src_w * 2)
-        ? std::min(full_src_h, std::max(tile_h, (full_src_w * thumb_cap_h) / thumb_cap_w))
-        : full_src_h;
+    const int full_source_width = map_width * tile_width;
+    const int full_source_height = map_height * tile_height;
+    const int window_source_width = (full_source_width > full_source_height * 2)
+        ? std::min(full_source_width, std::max(tile_width, (full_source_height * max_width) / max_height))
+        : full_source_width;
+    const int window_source_height = (full_source_height > full_source_width * 2)
+        ? std::min(full_source_height, std::max(tile_height, (full_source_width * max_height) / max_width))
+        : full_source_height;
 
-    int dst_w = thumb_cap_w;
-    int dst_h = thumb_cap_h;
-    if (window_src_w * thumb_cap_h >= window_src_h * thumb_cap_w) {
-        dst_w = thumb_cap_w;
-        dst_h = std::clamp((window_src_h * thumb_cap_w) / std::max(1, window_src_w), 24, thumb_cap_h);
+    int dest_width = max_width;
+    int dest_height = max_height;
+    if (window_source_width * max_height >= window_source_height * max_width) {
+        dest_width = max_width;
+        dest_height = std::clamp((window_source_height * max_width) / std::max(1, window_source_width), 24, max_height);
     } else {
-        dst_h = thumb_cap_h;
-        dst_w = std::clamp((window_src_w * thumb_cap_h) / std::max(1, window_src_h), 24, thumb_cap_w);
+        dest_height = max_height;
+        dest_width = std::clamp((window_source_width * max_height) / std::max(1, window_source_height), 24, max_width);
     }
 
-    QImage thumb(dst_w, dst_h, QImage::Format_ARGB32);
-    if (thumb.isNull()) {
+    QImage thumbnail(dest_width, dest_height, QImage::Format_ARGB32);
+    if (thumbnail.isNull()) {
         return QImage { };
     }
-    thumb.fill(atlas.backgroundRgb);
+    thumbnail.fill(atlas.backgroundRgb);
 
     const uint32_t map_base = static_cast<uint32_t>(map_address);
-    for (int py = 0; py < dst_h; ++py) {
-        const int src_y = static_cast<int>((static_cast<int64_t>(py) * window_src_h) / dst_h);
-        const int my = std::clamp(src_y / tile_h, 0, map_height - 1);
-        const int ty = src_y % tile_h;
-        QRgb* const dst_line = static_cast<QRgb*>(static_cast<void*>(thumb.scanLine(py)));
+    for (int pixel_y = 0; pixel_y < dest_height; ++pixel_y) {
+        const int source_y = static_cast<int>((static_cast<int64_t>(pixel_y) * window_source_height) / dest_height);
+        const int map_y = std::clamp(source_y / tile_height, 0, map_height - 1);
+        const int tile_y = source_y % tile_height;
+        QRgb* const dest_line = static_cast<QRgb*>(static_cast<void*>(thumbnail.scanLine(pixel_y)));
 
-        for (int px = 0; px < dst_w; ++px) {
-            const int src_x = static_cast<int>((static_cast<int64_t>(px) * window_src_w) / dst_w);
-            const int mx = std::clamp(src_x / tile_w, 0, map_width - 1);
-            const int tx = src_x % tile_w;
+        for (int pixel_x = 0; pixel_x < dest_width; ++pixel_x) {
+            const int source_x = static_cast<int>((static_cast<int64_t>(pixel_x) * window_source_width) / dest_width);
+            const int map_x = std::clamp(source_x / tile_width, 0, map_width - 1);
+            const int tile_x = source_x % tile_width;
 
-            const size_t src_idx = vice::MapSourceCellIndex(mx, my, map_width, map_height, layout);
+            const size_t source_index = vice::MapSourceCellIndex(map_x, map_y, map_width, map_height, layout);
 
             uint16_t raw_tile = 0U;
             if (map_16bit_le) {
-                const uint32_t addr = map_base + static_cast<uint32_t>(src_idx) * 2U;
+                const uint32_t byte_address = map_base + static_cast<uint32_t>(source_index) * 2U;
                 raw_tile = static_cast<uint16_t>(
-                    ram_64k[addr & 0xFFFFU]
-                    | static_cast<uint16_t>(ram_64k[(addr + 1U) & 0xFFFFU] << 8U));
+                    ram_64k[byte_address & 0xFFFFU]
+                    | static_cast<uint16_t>(ram_64k[(byte_address + 1U) & 0xFFFFU] << 8U));
             } else {
-                raw_tile = static_cast<uint16_t>(ram_64k[(map_base + static_cast<uint32_t>(src_idx)) & 0xFFFFU]);
+                raw_tile = static_cast<uint16_t>(ram_64k[(map_base + static_cast<uint32_t>(source_index)) & 0xFFFFU]);
             }
-            const int tile_idx = (static_cast<int>(raw_tile) < tile_limit) ? static_cast<int>(raw_tile) : 0;
+            const int tile_index = (static_cast<int>(raw_tile) < tile_limit) ? static_cast<int>(raw_tile) : 0;
             const QRgb* const tile_line = static_cast<const QRgb*>(
-                static_cast<const void*>(atlas.tiles[static_cast<size_t>(tile_idx)].constScanLine(ty)));
-            dst_line[px] = tile_line[tx];
+                static_cast<const void*>(atlas.tiles[static_cast<size_t>(tile_index)].constScanLine(tile_y)));
+            dest_line[pixel_x] = tile_line[tile_x];
         }
     }
-    return thumb;
+    return thumbnail;
 }
 
 } // namespace vchar64

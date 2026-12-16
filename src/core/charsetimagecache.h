@@ -14,15 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-#pragma once
-
-/**
- * @file charsetimagecache.h
- * @brief Cached `256 x 64` image of all 256 glyphs for the charset dock.
- *
- * Replaces per-paint rasterization of 256 glyphs (`utilsDrawCharInPainter` x 256 on
- * every hover repaint) with a single cached image that is rebuilt only when needed.
- */
+#ifndef VCHAR64_CORE_CHARSETIMAGECACHE_H_
+#define VCHAR64_CORE_CHARSETIMAGECACHE_H_
 
 #include <bitset>
 #include <cstdint>
@@ -32,57 +25,54 @@ limitations under the License.
 
 #include "state.h"
 
-/**
- * @brief Lazily rebuilt glyph sheet (`256 x (ceil(activeChars / 32) * 8)` px, premultiplied ARGB32).
- *
- * `sync()` performs a full rebuild only when:
- * - `invalidate()` was called,
- * - the bound `State` differs from the previous call (MDI active-document switch),
- * - the global `Palette::activePalette()` or VIC-II mode / tile-table revision changed.
- *
- * Single-glyph or single-tile edits marked via `markCharDirty()`, `markBytesDirty()`,
- * or `markTileDirty()` update only the affected `8 x 8` glyphs in place without
- * re-rasterizing the full sheet.
- *
- * Example:
- * @code
- * CharsetImageCache cache;
- * painter.drawImage(QPointF(2, 2), cache.sync(state)); // first call rasterizes
- * painter.drawImage(QPointF(2, 2), cache.sync(state)); // reuses cached image
- * @endcode
- */
+// Lazily rebuilt glyph sheet (`256 x (ceil(activeChars / 32) * 8)` px,
+// premultiplied ARGB32) for the charset dock. Replaces per-paint rasterization
+// of all glyphs with a single cached image rebuilt only when needed.
+//
+// `sync()` performs a full rebuild only when `invalidate()` was called, the
+// bound `State` changed (MDI active-document switch), or the active palette,
+// VIC-II mode, or tile-table revision changed. Single-glyph or single-tile
+// edits marked via `markCharDirty()`, `markBytesDirty()`, or `markTileDirty()`
+// update only the affected 8x8 glyphs in place.
+//
+// Example:
+//   CharsetImageCache cache;
+//   painter.drawImage(QPointF(2, 2), cache.sync(state)); // Rasterizes.
+//   painter.drawImage(QPointF(2, 2), cache.sync(state)); // Reuses cache.
 class CharsetImageCache {
 public:
-    /** @brief Forces a full sheet rebuild on the next `sync()`. */
+    // Forces a full sheet rebuild on the next `sync()`.
     void invalidate() noexcept
     {
         _allDirty = true;
         _dirtyChars.reset();
     }
 
-    /** @brief Marks a single character glyph (`0..kMaxBitmapChars - 1`) for incremental update. */
+    // Marks a single character glyph (`0..kMaxBitmapChars - 1`) for incremental
+    // update.
     void markCharDirty(int charIndex) noexcept;
 
-    /** @brief Marks every character glyph overlapped by byte range `[pos, pos + count)` dirty. */
+    // Marks every character glyph overlapped by byte range `[pos, pos + count)`
+    // dirty.
     void markBytesDirty(int pos, int count) noexcept;
 
-    /** @brief Marks every character referenced by `tileIndex` dirty for incremental update. */
+    // Marks every character referenced by `tileIndex` dirty for incremental
+    // update.
     void markTileDirty(const State& state, int tileIndex) noexcept;
 
-    /**
-     * @brief Returns the glyph sheet for `state`, rebuilding or patching dirty glyphs if stale.
-     * @param state Source document providing charset bytes and VIC-II pens.
-     * @return Reference to the cached image (valid until the next `sync()`).
-     */
+    // Returns the glyph sheet for `state`, rebuilding or patching dirty glyphs
+    // if stale. The returned reference remains valid until the next `sync()`.
     const QImage& sync(const State& state);
 
-    /** @brief Returns `true` if the most recent `sync()` performed a full sheet rebuild (for testing). */
+    // Returns true if the most recent `sync()` performed a full sheet rebuild
+    // (intended for testing).
     [[nodiscard]] bool lastSyncRebuilt() const noexcept
     {
         return _lastSyncRebuilt;
     }
 
-    /** @brief Returns the number of character glyphs rasterized during the most recent `sync()`. */
+    // Returns the number of character glyphs rasterized during the most recent
+    // `sync()`.
     [[nodiscard]] int lastSyncedCharCount() const noexcept
     {
         return _lastSyncedCharCount;
@@ -104,3 +94,5 @@ private:
     bool _lastSyncRebuilt = false;
     int _lastSyncedCharCount = 0;
 };
+
+#endif // VCHAR64_CORE_CHARSETIMAGECACHE_H_

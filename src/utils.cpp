@@ -21,6 +21,8 @@ limitations under the License.
 #include <array>
 #include <cstdint>
 
+#include <QtGlobal>
+
 #include "core/keymap.h"
 #include "state.h"
 

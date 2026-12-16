@@ -14,14 +14,13 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file animation.h
- * @brief C64-aware tile frame-sequence and charset pixel-cycling animation model (`vchar64_core`).
- */
+#ifndef VCHAR64_CORE_ANIMATION_H_
+#define VCHAR64_CORE_ANIMATION_H_
 
-#pragma once
+// C64-aware tile frame-sequence and charset pixel-cycling animation model.
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -30,13 +29,16 @@ limitations under the License.
 
 namespace vchar64 {
 
-/** @brief Target video refresh standard determining frame duration in milliseconds. */
+// Target video refresh standard determining frame duration in milliseconds.
 enum class VideoStandard : uint8_t {
-    kPal50Hz = 0, /**< 50 Hz PAL (20 ms per VIC-II frame). */
-    kNtsc60Hz = 1, /**< 60 Hz NTSC (~16.67 ms per VIC-II frame). */
+    // 50 Hz PAL (20 ms per VIC-II frame).
+    kPal50Hz = 0,
+    // 60 Hz NTSC (~16.67 ms per VIC-II frame).
+    kNtsc60Hz = 1,
 };
 
-/** @brief Cyclic shift direction for zero-extra-char C64 charset pixel-cycling animations. */
+// Cyclic shift direction for zero-extra-char C64 charset pixel-cycling
+// animations.
 enum class CycleDirection : uint8_t {
     kUp = 0,
     kDown = 1,
@@ -44,19 +46,24 @@ enum class CycleDirection : uint8_t {
     kRight = 3,
 };
 
-/** @brief Single frame in a frame-sequence tile animation. */
+// Single frame in a frame-sequence tile animation.
 struct TileAnimationFrame {
     uint16_t tileIndex = 0U;
-    uint16_t durationFrames = 8U; /**< Duration in 50 Hz PAL or 60 Hz NTSC video frames (`>= 1`). */
+    // Duration in 50 Hz PAL or 60 Hz NTSC video frames (>= 1).
+    uint16_t durationFrames = 8U;
 
     [[nodiscard]] bool operator==(const TileAnimationFrame& other) const noexcept
     {
         return tileIndex == other.tileIndex && durationFrames == other.durationFrames;
     }
-    [[nodiscard]] bool operator!=(const TileAnimationFrame& other) const noexcept { return !(*this == other); }
+
+    [[nodiscard]] bool operator!=(const TileAnimationFrame& other) const noexcept
+    {
+        return !(*this == other);
+    }
 };
 
-/** @brief Frame-sequence animation replacing `sourceTile` during playback. */
+// Frame-sequence animation replacing `sourceTile` during playback.
 struct TileAnimation {
     QString name;
     uint16_t sourceTile = 0U;
@@ -70,16 +77,23 @@ struct TileAnimation {
             && frames == other.frames
             && pingPong == other.pingPong;
     }
-    [[nodiscard]] bool operator!=(const TileAnimation& other) const noexcept { return !(*this == other); }
+
+    [[nodiscard]] bool operator!=(const TileAnimation& other) const noexcept
+    {
+        return !(*this == other);
+    }
 };
 
-/** @brief Charset pixel-cycling animation scrolling a character glyph in place (waterfalls, torches, conveyors). */
+// Charset pixel-cycling animation scrolling a character glyph in place (for
+// example, waterfalls, torches, or conveyors).
 struct CharCycleAnimation {
     QString name;
     uint16_t charIndex = 0U;
     CycleDirection direction = CycleDirection::kDown;
-    uint16_t intervalFrames = 4U; /**< Frames between each 1-pixel (or 2-bit MC) shift (`>= 1`). */
-    bool multicolor = false; /**< When true, horizontal shifts rotate 2-bit pixel pairs instead of 1 bit. */
+    // Frames between each 1-pixel (or 2-bit multicolor) shift (>= 1).
+    uint16_t intervalFrames = 4U;
+    // When true, horizontal shifts rotate 2-bit pixel pairs instead of 1 bit.
+    bool multicolor = false;
 
     [[nodiscard]] bool operator==(const CharCycleAnimation& other) const noexcept
     {
@@ -89,10 +103,14 @@ struct CharCycleAnimation {
             && intervalFrames == other.intervalFrames
             && multicolor == other.multicolor;
     }
-    [[nodiscard]] bool operator!=(const CharCycleAnimation& other) const noexcept { return !(*this == other); }
+
+    [[nodiscard]] bool operator!=(const CharCycleAnimation& other) const noexcept
+    {
+        return !(*this == other);
+    }
 };
 
-/** @brief Project-wide background animation set (persisted in v6 `"ANIM"` chunk). */
+// Project-wide background animation set persisted in the v6 "ANIM" chunk.
 struct AnimationSet {
     static constexpr size_t kMaxTileAnimations = 256U;
     static constexpr size_t kMaxCharCycles = 256U;
@@ -113,31 +131,40 @@ struct AnimationSet {
             && tileAnimations == other.tileAnimations
             && charCycles == other.charCycles;
     }
-    [[nodiscard]] bool operator!=(const AnimationSet& other) const noexcept { return !(*this == other); }
+
+    [[nodiscard]] bool operator!=(const AnimationSet& other) const noexcept
+    {
+        return !(*this == other);
+    }
 };
 
-/** @brief Returns frame interval in milliseconds for `standard` (`20` for PAL 50 Hz, `17` for NTSC 60 Hz). */
+// Returns the frame interval in milliseconds for `standard` (20 for PAL 50 Hz,
+// 17 for NTSC 60 Hz).
 [[nodiscard]] constexpr int VideoStandardFrameIntervalMs(VideoStandard standard) noexcept
 {
     return (standard == VideoStandard::kNtsc60Hz) ? 17 : 20;
 }
 
-/** @brief Resolves the active tile index for `sourceTile` at `frameTick`, or returns `sourceTile` if unanimated. */
+// Resolves the active tile index for `sourceTile` at `frameTick`, or returns
+// `sourceTile` if unanimated.
 [[nodiscard]] uint16_t ResolveAnimatedTile(
     const AnimationSet& animSet,
     uint16_t sourceTile,
     uint64_t frameTick) noexcept;
 
-/** @brief Evaluates a single 8-byte glyph after applying `cycle` at `frameTick` without mutating the source charset. */
+// Evaluates a single 8-byte glyph after applying `cycle` at `frameTick`
+// without mutating the source charset.
 [[nodiscard]] std::array<uint8_t, 8> EvaluateCycledCharGlyph(
     const uint8_t sourceGlyph[8],
     const CharCycleAnimation& cycle,
     uint64_t frameTick) noexcept;
 
-/** @brief Serializes `animSet` into a v6 `"ANIM"` metadata chunk payload. */
+// Serializes `animSet` into a v6 "ANIM" metadata chunk payload.
 [[nodiscard]] QByteArray SerializeAnimationChunk(const AnimationSet& animSet);
 
-/** @brief Deserializes a v6 `"ANIM"` metadata chunk payload into `outSet`. */
+// Deserializes a v6 "ANIM" metadata chunk payload into `outSet`.
 [[nodiscard]] bool DeserializeAnimationChunk(const QByteArray& payload, AnimationSet* outSet);
 
 } // namespace vchar64
+
+#endif // VCHAR64_CORE_ANIMATION_H_

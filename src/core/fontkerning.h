@@ -14,16 +14,13 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file fontkerning.h
- * @brief Headless proportional glyph metrics, optical silhouette kerning solver,
- *        sample-text mapper, and compact sparse binary serializer (`vchar64_core`).
- *
- * Forward-declares `State` without including `state.h` so `State` can embed
- * `FontKerningTable` while keeping core headers acyclic.
- */
+#ifndef VCHAR64_CORE_FONTKERNING_H_
+#define VCHAR64_CORE_FONTKERNING_H_
 
-#pragma once
+// Headless proportional glyph metrics, optical silhouette kerning solver,
+// sample-text mapper, and compact sparse binary serializer. Forward-declares
+// `State` without including `state.h` so `State` can embed `FontKerningTable`
+// while keeping core headers acyclic.
 
 #include <cstdint>
 #include <vector>
@@ -34,37 +31,46 @@ class State;
 
 namespace vchar64 {
 
-/** @brief Selects the algorithm that computes proportional glyph metrics and pairwise kerning. */
+// Selects the algorithm that computes proportional glyph metrics and pairwise
+// kerning.
 enum class FontKerningAlgorithm : uint8_t {
-    kOptical = 0, /**< Computes metrics and pairs from quantized C64 tile silhouettes. */
-    kTrueType = 1, /**< Extracts native Qt/HarfBuzz advances, left bearings, and pairs during TTF import. */
+    // Computes metrics and pairs from quantized C64 tile silhouettes.
+    kOptical = 0,
+    // Extracts native Qt/HarfBuzz advances, left bearings, and pairs during
+    // TrueType import.
+    kTrueType = 1,
 };
 
-/** @brief Per-tile proportional horizontal spacing metrics in display pixels. */
+// Per-tile proportional horizontal spacing metrics in display pixels.
 struct GlyphSpacingMetric {
-    int16_t leftMargin = 0; /**< Signed display-pixel offset in `[-256..+256]`. Placement computes `draw_x = cursor_x - leftMargin`. */
-    uint16_t advanceWidth = 0U; /**< Proportional display-pixel advance in `[0..512]`. */
-    char32_t codePoint = 0U; /**< Optional Unicode scalar (`0` when unlabeled). Normalizers replace surrogates and values above `0x10FFFF` with `0`. */
+    // Signed display-pixel offset in [-256..+256]. Placement computes
+    // `draw_x = cursor_x - leftMargin`.
+    int16_t leftMargin = 0;
+    // Proportional display-pixel advance in [0..512].
+    uint16_t advanceWidth = 0U;
+    // Optional Unicode scalar (0 when unlabeled). Normalizers replace
+    // surrogates and values above 0x10FFFF with 0.
+    char32_t codePoint = 0U;
 
     [[nodiscard]] bool operator==(const GlyphSpacingMetric& other) const noexcept = default;
 };
 
-/** @brief Sparse signed display-pixel kerning override between two ordered tile indices. */
+// Sparse signed display-pixel kerning override between two ordered tile
+// indices.
 struct KerningPair {
     uint16_t leftTile = 0U;
     uint16_t rightTile = 0U;
-    int16_t deltaPx = 0; /**< Signed display-pixel kerning delta in `[-256..+256]`. */
+    // Signed display-pixel kerning delta in [-256..+256].
+    int16_t deltaPx = 0;
 
     [[nodiscard]] bool operator==(const KerningPair& other) const noexcept = default;
 };
 
-/**
- * @brief Complete document-level proportional spacing and sparse pairwise kerning table.
- *
- * When `enabled` is `false`, `glyphs` and `pairs` stay empty and `isEmpty()` returns `true`.
- * When `enabled` is `true`, `glyphs.size()` matches `State::maxTiles()`. `pairs` stores
- * strictly sorted unique `(leftTile, rightTile)` entries with non-zero `deltaPx`.
- */
+// Complete document-level proportional spacing and sparse pairwise kerning
+// table. When `enabled` is false, `glyphs` and `pairs` stay empty and
+// `isEmpty()` returns true. When `enabled` is true, `glyphs.size()` matches
+// `State::maxTiles()`, and `pairs` stores strictly sorted unique
+// `(leftTile, rightTile)` entries with non-zero `deltaPx`.
 struct FontKerningTable {
     static constexpr int kMaxTrackingPx = 64;
     static constexpr int kMaxDeltaPx = 256;
@@ -75,85 +81,109 @@ struct FontKerningTable {
 
     bool enabled = false;
     uint8_t defaultTrackingPx = 1U;
-    std::vector<GlyphSpacingMetric> glyphs; /**< Empty when disabled. Matches `State::maxTiles()` when enabled. */
-    std::vector<KerningPair> pairs; /**< Strictly sorted unique `(leftTile, rightTile)` entries with non-zero `deltaPx`. */
+    // Empty when disabled; matches `State::maxTiles()` when enabled.
+    std::vector<GlyphSpacingMetric> glyphs;
+    // Strictly sorted unique `(leftTile, rightTile)` entries with non-zero
+    // `deltaPx`.
+    std::vector<KerningPair> pairs;
 
-    /** @brief Returns `true` when kerning is disabled or holds no glyph metrics. */
+    // Returns true when kerning is disabled or holds no glyph metrics.
     [[nodiscard]] bool isEmpty() const noexcept;
-    /** @brief Returns the signed kerning delta for `(leftTile, rightTile)`, or `0` if absent or disabled. */
+
+    // Returns the signed kerning delta for `(leftTile, rightTile)`, or 0 if
+    // absent or disabled.
     [[nodiscard]] int16_t pairDelta(uint16_t leftTile, uint16_t rightTile) const noexcept;
-    /** @brief Inserts, updates, or deletes (`deltaPx == 0`) a kerning pair up to `kMaxPairs`. */
+
+    // Inserts, updates, or deletes (`deltaPx == 0`) a kerning pair up to
+    // `kMaxPairs`.
     void setPairDelta(uint16_t leftTile, uint16_t rightTile, int16_t deltaPx);
-    /** @brief Clamps all fields, sanitizes UTF-32 code points, resizes `glyphs`, and canonicalizes `pairs`. */
+
+    // Clamps all fields, sanitizes UTF-32 code points, resizes `glyphs`, and
+    // canonicalizes `pairs`.
     void normalize(int tileCount, int tilePixelWidth);
-    /** @brief Inserts `metric` at `insertIndex` and shifts pair endpoints `>= insertIndex` up by 1. */
+
+    // Inserts `metric` at `insertIndex` and shifts pair endpoints
+    // `>= insertIndex` up by 1.
     void onTileInserted(int insertIndex, const GlyphSpacingMetric& metric, int newTileCount);
-    /** @brief Removes `removeIndex`, drops touching pairs, and decrements pair endpoints `> removeIndex`. */
+
+    // Removes `removeIndex`, drops touching pairs, and decrements pair
+    // endpoints `> removeIndex`.
     void onTileRemoved(int removeIndex, int newTileCount);
-    /** @brief Remaps `glyphs` and `pairs` via `newIndex -> oldSurvivorIndex` and re-sorts canonically. */
+
+    // Remaps `glyphs` and `pairs` via `newIndex -> oldSurvivorIndex` and
+    // re-sorts canonically.
     void remapTilesFromSurvivors(
         const std::vector<int>& newToOldSurvivor,
         int newTileCount,
         int tilePixelWidth);
-    /** @brief Returns the lowest tile index labeled with non-zero `codePoint`, or `-1` if absent or disabled. */
+
+    // Returns the lowest tile index labeled with non-zero `codePoint`, or -1 if
+    // absent or disabled.
     [[nodiscard]] int findTileForCodePoint(char32_t codePoint) const noexcept;
-    /** @brief Returns `glyphs[leftTile].advanceWidth + pairDelta(leftTile, rightTile)`, or `fallbackTilePixelWidth`. */
+
+    // Returns `glyphs[leftTile].advanceWidth + pairDelta(leftTile, rightTile)`,
+    // or `fallbackTilePixelWidth`.
     [[nodiscard]] int effectiveAdvancePx(
         uint16_t leftTile,
         uint16_t rightTile,
         int fallbackTilePixelWidth) const noexcept;
+
     [[nodiscard]] bool operator==(const FontKerningTable& other) const noexcept = default;
 };
 
-/** @brief Tuning parameters for pixel-silhouette optical kerning computation. */
+// Tuning parameters for pixel-silhouette optical kerning computation.
 struct OpticalKerningOptions {
-    int trackingPx = 1; /**< Target horizontal display-pixel gap in `[0..64]`. */
-    int verticalClearancePx = -1; /**< Vertical dilation half-band in rows. Negative values auto-scale to `clamp(tileH / 16, 1, 3)`. */
-    int minAbsDeltaPx = 1; /**< Suppresses pairs with `|deltaPx| < minAbsDeltaPx` (minimum 2 for Multicolor pairs). */
-    bool computePairs = true; /**< Computes per-glyph metrics only and skips pairwise silhouette fitting when `false`. */
+    // Target horizontal display-pixel gap in [0..64].
+    int trackingPx = 1;
+    // Vertical dilation half-band in rows. Negative values auto-scale to
+    // `clamp(tileH / 16, 1, 3)`.
+    int verticalClearancePx = -1;
+    // Suppresses pairs with `|deltaPx| < minAbsDeltaPx` (minimum 2 for
+    // Multicolor pairs).
+    int minAbsDeltaPx = 1;
+    // Computes per-glyph metrics only and skips pairwise silhouette fitting
+    // when false.
+    bool computePairs = true;
 };
 
-/** @brief Output of `computeOpticalFontKerning()`, including complexity-cap truncation flags. */
+// Output of `computeOpticalFontKerning()`, including complexity-cap truncation
+// flags.
 struct OpticalKerningResult {
     FontKerningTable table;
-    bool pairSearchTruncated = false; /**< True when non-blank tiles exceed `kMaxOpticalPairGlyphs` (256). */
-    bool pairCountTruncated = false; /**< True when candidate pairs exceed `kMaxPairs` (65,535). */
+    // True when non-blank tiles exceed `kMaxOpticalPairGlyphs` (256).
+    bool pairSearchTruncated = false;
+    // True when candidate pairs exceed `kMaxPairs` (65,535).
+    bool pairCountTruncated = false;
 };
 
-/**
- * @brief Computes proportional glyph metrics and optical kerning pairs from `state`'s tiles.
- *
- * Supports all five VIC-II modes (`Hi-Res`, `Multicolor` with per-tile Color RAM bit-3 gating,
- * `Extended Color`, `Bitmap Hi-Res`, and `Bitmap Multicolor`). Skips out-of-range Formulaic
- * sub-cells, snaps Multicolor tracking and deltas to even pixels, and bounds pairwise search.
- */
+// Computes proportional glyph metrics and optical kerning pairs from `state`'s
+// tiles. Supports all five VIC-II modes (Hi-Res, Multicolor with per-tile Color
+// RAM bit-3 gating, Extended Color, Bitmap Hi-Res, and Bitmap Multicolor).
+// Skips out-of-range Formulaic sub-cells, snaps Multicolor tracking and deltas
+// to even pixels, and bounds pairwise search.
 [[nodiscard]] OpticalKerningResult computeOpticalFontKerning(
     const State& state,
     const OpticalKerningOptions& options = { },
     const std::vector<char32_t>* existingLabels = nullptr);
 
-/**
- * @brief Maps Unicode sample `text` into valid in-bounds tile indices for preview rendering.
- *
- * Matches labeled `table.glyphs[i].codePoint` entries first (exact match, then ASCII case-fold).
- * Falls back to C64 uppercase screen codes (`'A'..'Z' -> 1..26`) and `utilsAsciiToScreenCode()`
- * for unlabeled projects.
- */
+// Maps Unicode sample `text` into valid in-bounds tile indices for preview
+// rendering. Matches labeled `table.glyphs[i].codePoint` entries first (exact
+// match, then ASCII case-fold). Falls back to C64 uppercase screen codes
+// (`'A'..'Z' -> 1..26`) and `utilsAsciiToScreenCode()` for unlabeled projects.
 [[nodiscard]] std::vector<uint16_t> mapSampleTextToTiles(
     const State& state,
     const FontKerningTable& table,
     const QString& text);
 
-/**
- * @brief Serializes `table` into VChar64's compact adaptive-width binary kerning format.
- *
- * Selects 8-bit or 16-bit LE tile indices (`flags` bit 0) and metrics (`flags` bit 1)
- * independently. Returns an empty vector if `table` is disabled, empty, or has tile
- * dimensions outside `[1..32]`.
- */
+// Serializes `table` into VChar64's compact adaptive-width binary kerning
+// format. Selects 8-bit or 16-bit LE tile indices (`flags` bit 0) and metrics
+// (`flags` bit 1) independently. Returns an empty vector if `table` is
+// disabled, empty, or has tile dimensions outside [1..32].
 [[nodiscard]] std::vector<uint8_t> serializeKerningBinary(
     const FontKerningTable& table,
     int tileWidthChars,
     int tileHeightChars);
 
 } // namespace vchar64
+
+#endif // VCHAR64_CORE_FONTKERNING_H_

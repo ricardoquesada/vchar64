@@ -31,6 +31,7 @@ limitations under the License.
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QPoint>
 #include <QRadioButton>
 #include <QSignalBlocker>
 #include <QSize>
@@ -41,6 +42,7 @@ limitations under the License.
 #include <QString>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <QWidget>
 
 #include "state.h"
 #include "vice/viceripper.h"
@@ -50,16 +52,17 @@ limitations under the License.
 
 namespace {
 
-using vchar64::vice::ui::AlignAddressDown;
-using vchar64::vice::ui::FormatHex2;
-using vchar64::vice::ui::FormatHex4;
-using vchar64::vice::ui::MakeHexSpinBox;
+using ::vchar64::vice::ui::AlignAddressDown;
+using ::vchar64::vice::ui::FormatHex2;
+using ::vchar64::vice::ui::FormatHex4;
+using ::vchar64::vice::ui::MakeHexSpinBox;
 
-constexpr int kMaxCharsetOffset = 0xF800; // 65536 - 2048
-constexpr int kMaxScreenRamOffset = 0xFC00; // 65536 - 1024
-constexpr int kMaxUiTileDim = 16;
+constexpr int kMaxCharsetOffset = 0xF800; // 65536 - 2048.
+constexpr int kMaxScreenRamOffset = 0xFC00; // 65536 - 1024.
+constexpr int kMaxUiTileDimension = 16;
 
-// Maps Tab 2's tile-layout combo index to ViceTileLayout.
+// Maps Tab 2's tile-layout combo index to ViceTileLayout, defaulting to
+// `kInterleavedRowMajor` for unrecognized indices.
 [[nodiscard]] constexpr vchar64::vice::ViceTileLayout TileLayoutForComboIndex(int combo_index) noexcept
 {
     switch (combo_index) {
@@ -74,28 +77,28 @@ constexpr int kMaxUiTileDim = 16;
     }
 }
 
-// Formats the C64 RAM address for `tile_index` inside an arbitrary tile table
-// rooted at `table_base_addr`. Planar tables store plane 0 at stride 1
-// (`base + tile_index`), whereas interleaved layouts store `tile_w * tile_h`
-// contiguous bytes per tile.
+// Formats and returns the C64 RAM address label for `tile_index` inside an
+// arbitrary tile table rooted at `table_base_address`. Planar tables store
+// plane 0 at stride 1 (`base + tile_index`), whereas interleaved layouts store
+// `tile_width * tile_height` contiguous bytes per tile.
 [[nodiscard]] QString FormatTileTableAddressLabel(
-    int table_base_addr,
+    int table_base_address,
     int tile_index,
-    int tile_w,
-    int tile_h,
+    int tile_width,
+    int tile_height,
     vchar64::vice::ViceTileLayout layout)
 {
     const bool is_planar = (layout == vchar64::vice::ViceTileLayout::kPlanarRowMajor);
     const unsigned int byte_offset = is_planar
         ? static_cast<unsigned int>(tile_index)
         : static_cast<unsigned int>(tile_index)
-            * static_cast<unsigned int>(tile_w)
-            * static_cast<unsigned int>(tile_h);
-    const unsigned int tile_addr = (static_cast<unsigned int>(table_base_addr) + byte_offset) & 0xFFFFU;
+            * static_cast<unsigned int>(tile_width)
+            * static_cast<unsigned int>(tile_height);
+    const unsigned int tile_address = (static_cast<unsigned int>(table_base_address) + byte_offset) & 0xFFFFU;
     if (is_planar) {
-        return ViceTilesTab::tr("%1, plane 0").arg(FormatHex4(tile_addr));
+        return ViceTilesTab::tr("%1, plane 0").arg(FormatHex4(tile_address));
     }
-    return FormatHex4(tile_addr);
+    return FormatHex4(tile_address);
 }
 
 } // namespace
@@ -117,35 +120,41 @@ void ViceTilesTab::syncFromSession(
     _allowUnaligned = allow_unaligned;
     _validSnapshot = valid_snapshot;
 
-    const vchar64::vice::ViceRipConfig& cfg = session.config();
+    const vchar64::vice::ViceRipConfig& config = session.config();
     const State* const preview_state = session.previewState();
-    const bool is_bitmap = cfg.pictureRipMode;
-    const bool is_tile_table = !is_bitmap && cfg.useTileTable;
+    const bool is_bitmap = config.pictureRipMode;
+    const bool is_tile_table = !is_bitmap && config.useTileTable;
 
-    const int cs_max = _allowUnaligned ? 0xFFFF : kMaxCharsetOffset;
-    const int sr_max = _allowUnaligned ? 0xFFFF : kMaxScreenRamOffset;
-    const int clamped_bm = std::clamp(static_cast<int>(cfg.charsetOrBitmapAddress), 0, cs_max);
-    const int clamped_sr = std::clamp(static_cast<int>(cfg.screenRamAddress), 0, sr_max);
+    const int max_charset_offset = _allowUnaligned ? 0xFFFF : kMaxCharsetOffset;
+    const int max_screen_offset = _allowUnaligned ? 0xFFFF : kMaxScreenRamOffset;
+    const int clamped_bitmap_offset = std::clamp(
+        static_cast<int>(config.charsetOrBitmapAddress),
+        0,
+        max_charset_offset);
+    const int clamped_screen_offset = std::clamp(
+        static_cast<int>(config.screenRamAddress),
+        0,
+        max_screen_offset);
 
     {
-        const QSignalBlocker b_std(_layoutStandardRadio);
-        const QSignalBlocker b_tile(_layoutTileTableRadio);
-        const QSignalBlocker b_pic(_layoutBitmapRadio);
-        const QSignalBlocker b_tt_addr(_tileTableAddrSpin);
-        const QSignalBlocker b_tt_slider(_tileTableSlider);
-        const QSignalBlocker b_tw(_tileWidthSpin);
-        const QSignalBlocker b_th(_tileHeightSpin);
-        const QSignalBlocker b_tc(_tileCountSpin);
-        const QSignalBlocker b_tl(_tileLayoutCombo);
-        const QSignalBlocker b_bm(_bitmapAddrSpin);
-        const QSignalBlocker b_bm_sr(_bitmapScreenAddrSpin);
-        const QSignalBlocker b_bm_hr(_bitmapHiResRadio);
-        const QSignalBlocker b_bm_mc(_bitmapMulticolorRadio);
-        const QSignalBlocker b_tcol_chk(_tileColorRamCheck);
-        const QSignalBlocker b_tcol_spin(_tileColorRamAddrSpin);
-        const QSignalBlocker b_mat_chk(_materialsRamCheck);
-        const QSignalBlocker b_mat_spin(_materialsRamAddrSpin);
-        const QSignalBlocker b_mat_hi(_materialsHighNibbleCheck);
+        const QSignalBlocker standard_radio_blocker(_layoutStandardRadio);
+        const QSignalBlocker tile_table_radio_blocker(_layoutTileTableRadio);
+        const QSignalBlocker bitmap_radio_blocker(_layoutBitmapRadio);
+        const QSignalBlocker tile_table_address_blocker(_tileTableAddrSpin);
+        const QSignalBlocker tile_table_slider_blocker(_tileTableSlider);
+        const QSignalBlocker tile_width_blocker(_tileWidthSpin);
+        const QSignalBlocker tile_height_blocker(_tileHeightSpin);
+        const QSignalBlocker tile_count_blocker(_tileCountSpin);
+        const QSignalBlocker tile_layout_blocker(_tileLayoutCombo);
+        const QSignalBlocker bitmap_address_blocker(_bitmapAddrSpin);
+        const QSignalBlocker bitmap_screen_address_blocker(_bitmapScreenAddrSpin);
+        const QSignalBlocker bitmap_hires_blocker(_bitmapHiResRadio);
+        const QSignalBlocker bitmap_multicolor_blocker(_bitmapMulticolorRadio);
+        const QSignalBlocker tile_color_ram_check_blocker(_tileColorRamCheck);
+        const QSignalBlocker tile_color_ram_spin_blocker(_tileColorRamAddrSpin);
+        const QSignalBlocker materials_ram_check_blocker(_materialsRamCheck);
+        const QSignalBlocker materials_ram_spin_blocker(_materialsRamAddrSpin);
+        const QSignalBlocker materials_high_nibble_blocker(_materialsHighNibbleCheck);
 
         if (is_bitmap) {
             _layoutBitmapRadio->setChecked(true);
@@ -159,37 +168,37 @@ void ViceTilesTab::syncFromSession(
         }
 
         // Keep Tab 2 bitmap upper bounds strictly aligned with Tab 1 across all updates.
-        _bitmapAddrSpin->setMaximum(cs_max);
-        _bitmapScreenAddrSpin->setMaximum(sr_max);
-        _bitmapAddrSpin->setValue(clamped_bm);
-        _bitmapScreenAddrSpin->setValue(clamped_sr);
+        _bitmapAddrSpin->setMaximum(max_charset_offset);
+        _bitmapScreenAddrSpin->setMaximum(max_screen_offset);
+        _bitmapAddrSpin->setValue(clamped_bitmap_offset);
+        _bitmapScreenAddrSpin->setValue(clamped_screen_offset);
 
-        const bool is_mc = (cfg.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_MULTICOLOR))
-            || (cfg.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR));
-        _bitmapMulticolorRadio->setChecked(is_mc);
-        _bitmapHiResRadio->setChecked(!is_mc);
+        const bool is_multicolor = (config.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_MULTICOLOR))
+            || (config.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR));
+        _bitmapMulticolorRadio->setChecked(is_multicolor);
+        _bitmapHiResRadio->setChecked(!is_multicolor);
 
-        _tileTableAddrSpin->setValue(std::clamp(static_cast<int>(cfg.tileTableAddress), 0, 0xFFFF));
-        _tileTableSlider->setValue(std::clamp(static_cast<int>(cfg.tileTableAddress), 0, 0xFFFF));
+        _tileTableAddrSpin->setValue(std::clamp(static_cast<int>(config.tileTableAddress), 0, 0xFFFF));
+        _tileTableSlider->setValue(std::clamp(static_cast<int>(config.tileTableAddress), 0, 0xFFFF));
         if (valid_snapshot) {
-            _tileWidthSpin->setValue(std::clamp(cfg.tileSize.width(), 1, kMaxUiTileDim));
-            _tileHeightSpin->setValue(std::clamp(cfg.tileSize.height(), 1, kMaxUiTileDim));
+            _tileWidthSpin->setValue(std::clamp(config.tileSize.width(), 1, kMaxUiTileDimension));
+            _tileHeightSpin->setValue(std::clamp(config.tileSize.height(), 1, kMaxUiTileDimension));
         }
-        _tileCountSpin->setValue(std::clamp(cfg.tileCount, 1, State::kMaxArbitraryTiles));
-        _tileLayoutCombo->setCurrentIndex(std::clamp(static_cast<int>(cfg.tileLayout), 0, 3));
+        _tileCountSpin->setValue(std::clamp(config.tileCount, 1, State::kMaxArbitraryTiles));
+        _tileLayoutCombo->setCurrentIndex(std::clamp(static_cast<int>(config.tileLayout), 0, 3));
 
-        const bool has_tile_colors = (cfg.tileOrCharColorRamAddress >= 0);
+        const bool has_tile_colors = (config.tileOrCharColorRamAddress >= 0);
         _tileColorRamCheck->setChecked(has_tile_colors);
         if (has_tile_colors) {
-            _tileColorRamAddrSpin->setValue(std::clamp(cfg.tileOrCharColorRamAddress, 0, 0xFFFF));
+            _tileColorRamAddrSpin->setValue(std::clamp(config.tileOrCharColorRamAddress, 0, 0xFFFF));
         }
 
-        const bool has_materials = (cfg.charMaterialsRamAddress >= 0);
+        const bool has_materials = (config.charMaterialsRamAddress >= 0);
         _materialsRamCheck->setChecked(has_materials);
         if (has_materials) {
-            _materialsRamAddrSpin->setValue(std::clamp(cfg.charMaterialsRamAddress, 0, 0xFFFF));
+            _materialsRamAddrSpin->setValue(std::clamp(config.charMaterialsRamAddress, 0, 0xFFFF));
         }
-        _materialsHighNibbleCheck->setChecked(cfg.charMaterialsHighNibble);
+        _materialsHighNibbleCheck->setChecked(config.charMaterialsHighNibble);
     }
 
     // Auto-expand Advanced RAM Options only on the rising edge of RAM tile colors
@@ -197,8 +206,8 @@ void ViceTilesTab::syncFromSession(
     if (!valid_snapshot) {
         _hadNonDefaultAdvanced = false;
     } else {
-        const bool has_non_default_advanced = (cfg.tileOrCharColorRamAddress >= 0)
-            || (cfg.charMaterialsRamAddress >= 0);
+        const bool has_non_default_advanced = (config.tileOrCharColorRamAddress >= 0)
+            || (config.charMaterialsRamAddress >= 0);
         if (has_non_default_advanced && !_hadNonDefaultAdvanced && !_advancedToggleBtn->isChecked()) {
             updateAdvancedDrawerUi(true);
         }
@@ -233,12 +242,12 @@ void ViceTilesTab::syncFromSession(
     ViceViewportCanvas::ViewMode target_view_mode = ViceViewportCanvas::ViewMode::ScreenMap;
     if (is_tile_table) {
         target_view_mode = ViceViewportCanvas::ViewMode::Tileset;
-        const State::TileProperties tile_props = preview_state->getTileProperties();
+        const State::TileProperties tile_properties = preview_state->getTileProperties();
         _tab2PreviewTitleLabel->setText(
             tr("Decoded Tileset (%1 tiles, %2x%3 chars)")
                 .arg(preview_state->maxTiles())
-                .arg(tile_props.size.width())
-                .arg(tile_props.size.height()));
+                .arg(tile_properties.size.width())
+                .arg(tile_properties.size.height()));
     } else if (is_bitmap) {
         target_view_mode = ViceViewportCanvas::ViewMode::Bitmap40x25;
         _tab2PreviewTitleLabel->setText(
@@ -275,19 +284,19 @@ void ViceTilesTab::highlightTileIndex(int tile_index)
     _tab2Preview->setHighlightedTileIndex(clamped_tile, true);
 
     if (preview_state != nullptr && _layoutTileTableRadio->isChecked()) {
-        const State::TileProperties tile_props = preview_state->getTileProperties();
-        const int tile_w = std::max(1, tile_props.size.width());
-        const int tile_h = std::max(1, tile_props.size.height());
-        const QString addr_text = FormatTileTableAddressLabel(
+        const State::TileProperties tile_properties = preview_state->getTileProperties();
+        const int tile_width = std::max(1, tile_properties.size.width());
+        const int tile_height = std::max(1, tile_properties.size.height());
+        const QString address_text = FormatTileTableAddressLabel(
             _tileTableAddrSpin->value(),
             clamped_tile,
-            tile_w,
-            tile_h,
+            tile_width,
+            tile_height,
             rememberedTileLayout());
         const QString tile_text = (clamped_tile > 0xFF)
             ? FormatHex4(static_cast<unsigned int>(clamped_tile))
             : FormatHex2(static_cast<unsigned int>(clamped_tile));
-        _tab2HoverLabel->setText(tr("Selected: Tile #%1 (%2)").arg(tile_text, addr_text));
+        _tab2HoverLabel->setText(tr("Selected: Tile #%1 (%2)").arg(tile_text, address_text));
     }
 }
 
@@ -324,9 +333,9 @@ int ViceTilesTab::rememberedTileTableAddress() const noexcept
 
 QSize ViceTilesTab::rememberedTileSize() const noexcept
 {
-    const int tile_w = (_tileWidthSpin != nullptr) ? _tileWidthSpin->value() : 2;
-    const int tile_h = (_tileHeightSpin != nullptr) ? _tileHeightSpin->value() : 2;
-    return QSize(tile_w, tile_h);
+    const int tile_width = (_tileWidthSpin != nullptr) ? _tileWidthSpin->value() : 2;
+    const int tile_height = (_tileHeightSpin != nullptr) ? _tileHeightSpin->value() : 2;
+    return QSize(tile_width, tile_height);
 }
 
 int ViceTilesTab::rememberedTileCount() const noexcept
@@ -377,25 +386,25 @@ void ViceTilesTab::onTab2Hovered(const QPoint& cell)
     }
 
     if (_layoutTileTableRadio->isChecked()) {
-        const State::TileProperties tile_props = preview_state->getTileProperties();
-        const int tile_w = std::max(1, tile_props.size.width());
-        const int tile_h = std::max(1, tile_props.size.height());
-        const int tile_columns = std::max(1, 32 / tile_w);
+        const State::TileProperties tile_properties = preview_state->getTileProperties();
+        const int tile_width = std::max(1, tile_properties.size.width());
+        const int tile_height = std::max(1, tile_properties.size.height());
+        const int tile_columns = std::max(1, 32 / tile_width);
         const int tile_index = cell.y() * tile_columns + cell.x();
         if (tile_index < 0 || tile_index >= preview_state->maxTiles()) {
             _tab2HoverLabel->setText(tr("Hover: --"));
             return;
         }
-        const QString addr_text = FormatTileTableAddressLabel(
+        const QString address_text = FormatTileTableAddressLabel(
             _tileTableAddrSpin->value(),
             tile_index,
-            tile_w,
-            tile_h,
+            tile_width,
+            tile_height,
             rememberedTileLayout());
         const QString tile_text = (tile_index > 0xFF)
             ? FormatHex4(static_cast<unsigned int>(tile_index))
             : FormatHex2(static_cast<unsigned int>(tile_index));
-        _tab2HoverLabel->setText(tr("Hover: Tile #%1 (%2)").arg(tile_text, addr_text));
+        _tab2HoverLabel->setText(tr("Hover: Tile #%1 (%2)").arg(tile_text, address_text));
     } else {
         const QSize map_size = preview_state->getMapSize();
         if (cell.x() >= map_size.width() || cell.y() >= map_size.height()) {
@@ -468,12 +477,12 @@ void ViceTilesTab::buildUi()
     _tileTableAddrSpin = MakeHexSpinBox(tile_page, QStringLiteral("tileTableAddrSpin"), 0xFFFF, 64, 0x3000);
     _tileWidthSpin = new QSpinBox(tile_page);
     _tileWidthSpin->setObjectName(QStringLiteral("tileWidthSpin"));
-    _tileWidthSpin->setRange(1, kMaxUiTileDim);
+    _tileWidthSpin->setRange(1, kMaxUiTileDimension);
     _tileWidthSpin->setValue(2);
     _tileWidthSpin->setPrefix(tr("W:"));
     _tileHeightSpin = new QSpinBox(tile_page);
     _tileHeightSpin->setObjectName(QStringLiteral("tileHeightSpin"));
-    _tileHeightSpin->setRange(1, kMaxUiTileDim);
+    _tileHeightSpin->setRange(1, kMaxUiTileDimension);
     _tileHeightSpin->setValue(2);
     _tileHeightSpin->setPrefix(tr("H:"));
     _tileCountSpin = new QSpinBox(tile_page);
@@ -535,9 +544,9 @@ void ViceTilesTab::buildUi()
     // Collapsible Advanced RAM Options drawer (always instantiated so findChild resolves all controls).
     _advancedDrawer = new QFrame(this);
     _advancedDrawer->setObjectName(QStringLiteral("tilesAdvancedDrawer"));
-    auto* const attr_row = new QHBoxLayout(_advancedDrawer);
-    attr_row->setContentsMargins(4, 2, 4, 2);
-    attr_row->setSpacing(6);
+    auto* const attributes_row = new QHBoxLayout(_advancedDrawer);
+    attributes_row->setContentsMargins(4, 2, 4, 2);
+    attributes_row->setSpacing(6);
 
     _tileColorRamCheck = new QCheckBox(tr("Tile/Char Colors @"), _advancedDrawer);
     _tileColorRamCheck->setObjectName(QStringLiteral("tileColorRamCheck"));
@@ -554,12 +563,12 @@ void ViceTilesTab::buildUi()
     _materialsHighNibbleCheck->setToolTip(
         tr("Extract materials from bits 4-7 (CharPad-style packed color+material attribute byte)"));
 
-    attr_row->addWidget(_tileColorRamCheck);
-    attr_row->addWidget(_tileColorRamAddrSpin);
-    attr_row->addWidget(_materialsRamCheck);
-    attr_row->addWidget(_materialsRamAddrSpin);
-    attr_row->addWidget(_materialsHighNibbleCheck);
-    attr_row->addStretch(1);
+    attributes_row->addWidget(_tileColorRamCheck);
+    attributes_row->addWidget(_tileColorRamAddrSpin);
+    attributes_row->addWidget(_materialsRamCheck);
+    attributes_row->addWidget(_materialsRamAddrSpin);
+    attributes_row->addWidget(_materialsHighNibbleCheck);
+    attributes_row->addStretch(1);
     _advancedDrawer->setVisible(false);
     main_layout->addWidget(_advancedDrawer);
 
@@ -638,23 +647,23 @@ void ViceTilesTab::connectSignals()
         _tileTableAddrSpin->setValue(value);
     });
 
-    const auto emit_tile_geom = [this]() {
+    const auto emit_tile_geometry = [this]() {
         emit tileGeometryChanged(
             QSize(_tileWidthSpin->value(), _tileHeightSpin->value()),
             _tileCountSpin->value(),
             TileLayoutForComboIndex(_tileLayoutCombo->currentIndex()));
     };
-    connect(_tileWidthSpin, qOverload<int>(&QSpinBox::valueChanged), this, [emit_tile_geom](int) {
-        emit_tile_geom();
+    connect(_tileWidthSpin, qOverload<int>(&QSpinBox::valueChanged), this, [emit_tile_geometry](int) {
+        emit_tile_geometry();
     });
-    connect(_tileHeightSpin, qOverload<int>(&QSpinBox::valueChanged), this, [emit_tile_geom](int) {
-        emit_tile_geom();
+    connect(_tileHeightSpin, qOverload<int>(&QSpinBox::valueChanged), this, [emit_tile_geometry](int) {
+        emit_tile_geometry();
     });
-    connect(_tileCountSpin, qOverload<int>(&QSpinBox::valueChanged), this, [emit_tile_geom](int) {
-        emit_tile_geom();
+    connect(_tileCountSpin, qOverload<int>(&QSpinBox::valueChanged), this, [emit_tile_geometry](int) {
+        emit_tile_geometry();
     });
-    connect(_tileLayoutCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [emit_tile_geom](int) {
-        emit_tile_geom();
+    connect(_tileLayoutCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [emit_tile_geometry](int) {
+        emit_tile_geometry();
     });
 
     connect(_bitmapAddrSpin, qOverload<int>(&QSpinBox::valueChanged), this, &ViceTilesTab::bitmapAddressChanged);

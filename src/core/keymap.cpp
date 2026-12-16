@@ -18,13 +18,17 @@ limitations under the License.
 
 #include "core/keymap.h"
 
-#include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 
+#include <QByteArray>
+#include <QLatin1Char>
+#include <QLatin1String>
 #include <QList>
 #include <QString>
-#include <QStringList>
+#include <Qt>
+#include <QtTypes>
 
 namespace {
 
@@ -52,6 +56,7 @@ constexpr std::array<uint8_t, 128> kAsciiToPetscii = {
 };
 // clang-format on
 
+// Converts a PETSCII byte value to its corresponding C64 VIC-II screen code.
 [[nodiscard]] constexpr uint8_t PetsciiToC64ScreenCode(uint8_t petscii) noexcept
 {
     if (petscii <= 31U) {
@@ -78,29 +83,33 @@ constexpr std::array<uint8_t, 128> kAsciiToPetscii = {
     return 94U;
 }
 
-[[nodiscard]] bool ParseByteToken(const QString& token, uint8_t* out_val)
+// Parses a single byte token written as a quoted character ('A'), $XX hex,
+// 0xXX hex, or decimal (0..255) into `*out_value`. Returns false if invalid.
+[[nodiscard]] bool ParseByteToken(const QString& token, uint8_t* out_value)
 {
-    const QString t = token.trimmed();
-    if (t.isEmpty()) {
+    const QString trimmed_token = token.trimmed();
+    if (trimmed_token.isEmpty()) {
         return false;
     }
-    if (t.size() == 3 && t.startsWith(QLatin1Char('\'')) && t.endsWith(QLatin1Char('\''))) {
-        *out_val = static_cast<uint8_t>(t[1].toLatin1());
+    if (trimmed_token.size() == 3
+        && trimmed_token.startsWith(QLatin1Char('\''))
+        && trimmed_token.endsWith(QLatin1Char('\''))) {
+        *out_value = static_cast<uint8_t>(trimmed_token[1].toLatin1());
         return true;
     }
-    bool ok = false;
-    int val = 0;
-    if (t.startsWith(QLatin1Char('$'))) {
-        val = t.mid(1).toInt(&ok, 16);
-    } else if (t.startsWith(QLatin1String("0x"), Qt::CaseInsensitive)) {
-        val = t.mid(2).toInt(&ok, 16);
+    bool parsed_ok = false;
+    int parsed_value = 0;
+    if (trimmed_token.startsWith(QLatin1Char('$'))) {
+        parsed_value = trimmed_token.mid(1).toInt(&parsed_ok, 16);
+    } else if (trimmed_token.startsWith(QLatin1String("0x"), Qt::CaseInsensitive)) {
+        parsed_value = trimmed_token.mid(2).toInt(&parsed_ok, 16);
     } else {
-        val = t.toInt(&ok, 10);
+        parsed_value = trimmed_token.toInt(&parsed_ok, 10);
     }
-    if (!ok || val < 0 || val > 255) {
+    if (!parsed_ok || parsed_value < 0 || parsed_value > 255) {
         return false;
     }
-    *out_val = static_cast<uint8_t>(val);
+    *out_value = static_cast<uint8_t>(parsed_value);
     return true;
 }
 
@@ -201,39 +210,39 @@ bool ParseKeyMapText(const QByteArray& content, KeyMapConfig* out_config, QStrin
     parsed.preset = KeyMapPreset::kUserCustom;
     parsed.customTable = BuildKeyMapPresetTable(KeyMapPreset::kC64UpperScreen);
 
-    int entries = 0;
+    int entry_count = 0;
     const QList<QByteArray> lines = content.split('\n');
-    for (int line_no = 0; line_no < lines.size(); ++line_no) {
-        QString line = QString::fromUtf8(lines[line_no]).trimmed();
+    for (int line_number = 0; line_number < lines.size(); ++line_number) {
+        const QString line = QString::fromUtf8(lines[line_number]).trimmed();
         if (line.isEmpty() || line.startsWith(QLatin1Char('#')) || line.startsWith(QLatin1Char(';'))) {
             continue;
         }
-        const qsizetype eq = line.indexOf(QLatin1Char('='));
-        if (eq <= 0) {
+        const qsizetype equals_index = line.indexOf(QLatin1Char('='));
+        if (equals_index <= 0) {
             if (out_error != nullptr) {
-                *out_error = QStringLiteral("Invalid keymap entry on line %1 (expected key=value)").arg(line_no + 1);
+                *out_error = QStringLiteral("Invalid keymap entry on line %1 (expected key=value)").arg(line_number + 1);
             }
             return false;
         }
-        const QString lhs = line.left(eq).trimmed();
-        const QString rhs = line.mid(eq + 1).trimmed();
-        if (lhs.compare(QLatin1String("name"), Qt::CaseInsensitive) == 0) {
-            parsed.customName = rhs.left(32);
+        const QString key_text = line.left(equals_index).trimmed();
+        const QString value_text = line.mid(equals_index + 1).trimmed();
+        if (key_text.compare(QLatin1String("name"), Qt::CaseInsensitive) == 0) {
+            parsed.customName = value_text.left(32);
             continue;
         }
         uint8_t ascii_key = 0U;
-        uint8_t screen_val = 0U;
-        if (!ParseByteToken(lhs, &ascii_key) || ascii_key >= 128U || !ParseByteToken(rhs, &screen_val)) {
+        uint8_t screen_code = 0U;
+        if (!ParseByteToken(key_text, &ascii_key) || ascii_key >= 128U || !ParseByteToken(value_text, &screen_code)) {
             if (out_error != nullptr) {
-                *out_error = QStringLiteral("Invalid key/value on line %1").arg(line_no + 1);
+                *out_error = QStringLiteral("Invalid key/value on line %1").arg(line_number + 1);
             }
             return false;
         }
-        parsed.customTable[ascii_key] = screen_val;
-        ++entries;
+        parsed.customTable[ascii_key] = screen_code;
+        ++entry_count;
     }
 
-    if (entries == 0) {
+    if (entry_count == 0) {
         if (out_error != nullptr) {
             *out_error = QStringLiteral("Keymap file contains no ASCII mappings");
         }
@@ -249,34 +258,34 @@ QByteArray FormatKeyMapText(const KeyMapConfig& config)
     const std::array<uint8_t, 128> table = (config.preset == KeyMapPreset::kUserCustom)
         ? config.customTable
         : BuildKeyMapPresetTable(config.preset);
-    QByteArray out;
-    out.append("# VChar64 Key Map (.kmp)\n");
+    QByteArray output;
+    output.append("# VChar64 Key Map (.kmp)\n");
     if (!config.customName.isEmpty()) {
-        out.append("name=");
-        out.append(config.customName.toUtf8());
-        out.append("\n");
+        output.append("name=");
+        output.append(config.customName.toUtf8());
+        output.append("\n");
     }
     for (uint8_t ascii = 0x20U; ascii <= 0x7EU; ++ascii) {
-        out.append(QStringLiteral("$%1=$%2\n")
+        output.append(QStringLiteral("$%1=$%2\n")
                 .arg(ascii, 2, 16, QLatin1Char('0'))
                 .arg(table[ascii], 2, 16, QLatin1Char('0'))
                 .toLatin1());
     }
-    return out;
+    return output;
 }
 
 QByteArray SerializeKeyMapChunk(const KeyMapConfig& config)
 {
-    QByteArray out;
-    out.append(static_cast<char>(kKeyMapChunkVersion));
-    out.append(static_cast<char>(static_cast<uint8_t>(config.preset)));
-    const QByteArray name = config.customName.trimmed().toLatin1().left(32);
-    out.append(static_cast<char>(static_cast<uint8_t>(name.size())));
-    out.append(name);
+    QByteArray payload;
+    payload.append(static_cast<char>(kKeyMapChunkVersion));
+    payload.append(static_cast<char>(static_cast<uint8_t>(config.preset)));
+    const QByteArray encoded_name = config.customName.trimmed().toLatin1().left(32);
+    payload.append(static_cast<char>(static_cast<uint8_t>(encoded_name.size())));
+    payload.append(encoded_name);
     if (config.preset == KeyMapPreset::kUserCustom) {
-        out.append(reinterpret_cast<const char*>(config.customTable.data()), 128);
+        payload.append(reinterpret_cast<const char*>(config.customTable.data()), 128);
     }
-    return out;
+    return payload;
 }
 
 bool DeserializeKeyMapChunk(const QByteArray& payload, KeyMapConfig* out_config)
@@ -286,23 +295,23 @@ bool DeserializeKeyMapChunk(const QByteArray& payload, KeyMapConfig* out_config)
     }
     const uint8_t version = static_cast<uint8_t>(static_cast<unsigned char>(payload[0]));
     const uint8_t preset_raw = static_cast<uint8_t>(static_cast<unsigned char>(payload[1]));
-    const uint8_t name_len = static_cast<uint8_t>(static_cast<unsigned char>(payload[2]));
+    const uint8_t name_length = static_cast<uint8_t>(static_cast<unsigned char>(payload[2]));
     if (version != kKeyMapChunkVersion
         || preset_raw > static_cast<uint8_t>(KeyMapPreset::kUserCustom)
-        || 3 + name_len > payload.size()) {
+        || 3 + name_length > payload.size()) {
         return false;
     }
 
     KeyMapConfig parsed;
     parsed.preset = static_cast<KeyMapPreset>(preset_raw);
-    parsed.customName = QString::fromLatin1(payload.constData() + 3, static_cast<qsizetype>(name_len));
+    parsed.customName = QString::fromLatin1(payload.constData() + 3, static_cast<qsizetype>(name_length));
     if (parsed.preset == KeyMapPreset::kUserCustom) {
-        if (3 + name_len + 128 > payload.size()) {
+        if (3 + name_length + 128 > payload.size()) {
             return false;
         }
         for (size_t i = 0U; i < 128U; ++i) {
             parsed.customTable[i] = static_cast<uint8_t>(
-                static_cast<unsigned char>(payload[static_cast<qsizetype>(3 + name_len + static_cast<int>(i))]));
+                static_cast<unsigned char>(payload[static_cast<qsizetype>(3 + name_length + static_cast<int>(i))]));
         }
     } else {
         parsed.customTable = BuildKeyMapPresetTable(parsed.preset);

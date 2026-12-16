@@ -23,10 +23,12 @@ limitations under the License.
 // the resulting std::unique_ptr<State> via MainWindow::adoptDocument().
 
 #include "importkoaladialog.h"
+#include "ui_importkoaladialog.h"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <utility>
 
 #include <QCheckBox>
@@ -44,9 +46,11 @@ limitations under the License.
 #include <QSignalBlocker>
 #include <QSize>
 #include <QString>
+#include <QWidget>
 
 #include "colorrectwidget.h"
 #include "core/documentimagerenderer.h"
+#include "core/imageconverter.h"
 #include "core/result.h"
 #include "importimagepreviewwidget.h"
 #include "mainwindow.h"
@@ -54,7 +58,6 @@ limitations under the License.
 #include "selectcolordialog.h"
 #include "state.h"
 #include "stateimport.h"
-#include "ui_importkoaladialog.h"
 
 namespace {
 
@@ -69,8 +72,8 @@ ImportKoalaDialog::ImportKoalaDialog(QWidget* parent)
 {
     ui->setupUi(this);
 
-    const QString last_dir = Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Koala);
-    ui->lineEdit->setText(last_dir);
+    const QString last_directory = Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Koala);
+    ui->lineEdit->setText(last_directory);
 
     ui->widgetKoala->setDoubleWideMulticolor(true);
     ui->widgetKoala->setCellPixelSize(QSize(kCharPixelDimension, kCharPixelDimension));
@@ -251,22 +254,22 @@ void ImportKoalaDialog::validateKoalaFile(const QString& filepath)
         return;
     }
 
-    vchar64::Result<StateImport::KoalaBitmap> koala_res = StateImport::loadKoala(filepath);
-    if (!koala_res.isOk()) {
-        clearInvalidKoalaState(koala_res.error().detail);
+    vchar64::Result<StateImport::KoalaBitmap> koala_bitmap = StateImport::loadKoala(filepath);
+    if (!koala_bitmap.isOk()) {
+        clearInvalidKoalaState(koala_bitmap.error().detail);
         return;
     }
 
-    _indexedKoala = vchar64::decodeKoalaToIndexed(koala_res.value());
-    const vchar64::Result<QImage> preview_res = vchar64::renderIndexedPreviewImage(_indexedKoala);
-    if (!preview_res.isOk()) {
-        clearInvalidKoalaState(preview_res.error().detail);
+    _indexedKoala = vchar64::decodeKoalaToIndexed(koala_bitmap.value());
+    const vchar64::Result<QImage> preview_image = vchar64::renderIndexedPreviewImage(_indexedKoala);
+    if (!preview_image.isOk()) {
+        clearInvalidKoalaState(preview_image.error().detail);
         return;
     }
 
     ui->widgetKoala->setDoubleWideMulticolor(true);
     ui->widgetKoala->setCellPixelSize(QSize(kCharPixelDimension, kCharPixelDimension));
-    ui->widgetKoala->setImage(preview_res.value());
+    ui->widgetKoala->setImage(preview_image.value());
 
     _koaLoaded = true;
     _validKoalaFile = convert();
@@ -307,22 +310,22 @@ bool ImportKoalaDialog::convert()
 
     const vchar64::ImageConversionOptions options = buildConversionOptions();
     // Leave State::_loadedFilename empty so Save As and session restore never target a .koa/.kla source.
-    vchar64::Result<vchar64::ImageConversionOutput> conv_res = vchar64::convertIndexedToState(
+    vchar64::Result<vchar64::ImageConversionOutput> conversion = vchar64::convertIndexedToState(
         _indexedKoala,
         options,
         QString());
 
-    if (!conv_res.isOk()) {
+    if (!conversion.isOk()) {
         _output = { };
         ui->widgetCharset->clearImage();
         ui->lineEditUnique->setText(QStringLiteral("0"));
         ui->labelMergedInfo->setText(QString());
         ui->labelWarning->setStyleSheet(QStringLiteral("QLabel { color : red; }"));
-        ui->labelWarning->setText(conv_res.error().detail);
+        ui->labelWarning->setText(conversion.error().detail);
         return false;
     }
 
-    _output = std::move(conv_res).value();
+    _output = std::move(conversion).value();
     if (options.registerMode != vchar64::RegisterSelectionMode::kManual) {
         _manualBgColors = _output.stats.resolvedBgColors;
     }

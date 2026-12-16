@@ -14,12 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file tilesetwidget.h
- * @brief `TileAtlasCache`-backed tileset picker and rectangular selection dock widget (`vchar64`).
- */
-
-#pragma once
+#ifndef VCHAR64_TILESETWIDGET_H_
+#define VCHAR64_TILESETWIDGET_H_
 
 #include <optional>
 #include <vector>
@@ -31,34 +27,35 @@ limitations under the License.
 #include <QSize>
 #include <QWidget>
 
-QT_BEGIN_NAMESPACE
-class QEvent;
-class QShowEvent;
-QT_END_NAMESPACE
-
 #include "core/gridselection.h"
 #include "core/tileatlascache.h"
 #include "core/tilestamp.h"
 #include "state.h"
 #include "zoomableview.h"
 
-/**
- * @brief Displays all addressable tiles (`1..4,096`) of the active document in a responsive zoomable grid.
- *
- * Reflows the column count dynamically to fill the enclosing `QScrollArea` viewport width at
- * the active magnification so wide docks pack tiles horizontally across any tile size (`1x1`
- * through `32x32`). Uses `TileAtlasCache` when the sheet fits within the `64 MiB` cap, or falls
- * back to a reusable single-tile scratch buffer (`<= 256 KiB`) while clipping tiles and grid
- * lines to exposed rows. Pinch and `Cmd`+scroll zoom route through `ScrollAreaZoomController`
- * and remain capped below `QWIDGETSIZE_MAX`.
- */
+QT_BEGIN_NAMESPACE
+class QEvent;
+class QShowEvent;
+QT_END_NAMESPACE
+
+// Displays all addressable tiles (1..4,096) of the active document in a
+// responsive zoomable grid.
+//
+// Reflows the column count dynamically to fill the enclosing `QScrollArea`
+// viewport width at the active magnification so wide docks pack tiles
+// horizontally across any tile size (1x1 through 32x32). Uses `TileAtlasCache`
+// when the sheet fits within the 64 MiB cap, or falls back to a reusable
+// single-tile scratch buffer (<= 256 KiB) while clipping tiles and grid lines
+// to exposed rows. Pinch and `Cmd`+scroll zoom route through
+// `ScrollAreaZoomController` and remain capped below `QWIDGETSIZE_MAX`.
 class TilesetWidget : public QWidget, public ZoomableView {
     Q_OBJECT
 
 public:
     explicit TilesetWidget(QWidget* parent = nullptr);
 
-    /** @brief Populates `copyRange` (`CopyRange::TILES`) for the active tile or Shift-drag selection. */
+    // Populates `copyRange` (`CopyRange::TILES`) for the active tile or
+    // Shift-drag selection.
     void getSelectionRange(State::CopyRange* copyRange) const;
     void enableGrid(bool enabled);
     void enableMaterialVision(bool enabled);
@@ -66,13 +63,15 @@ public:
     void clearHighlightedTiles();
     [[nodiscard]] vchar64::TileStamp buildStampFromSelection() const;
     [[nodiscard]] qreal zoomFactor() const override { return _zoomLevel; }
-    /** @brief Clamps to browser limits and `maxSafeZoomForZoom()`, reflowing columns and anchoring scrollbars around `anchorPx`. */
+    // Clamps to browser limits and `maxSafeZoomForZoom()`, reflowing columns
+    // and anchoring scrollbars around `anchorPx`.
     void setZoomFactor(qreal zoom, std::optional<QPointF> anchorPx) override;
-    /** @brief Fits all addressable tiles inside the scroll-area viewport without scrolling. */
+    // Fits all addressable tiles inside the scroll-area viewport without
+    // scrolling.
     void zoomToFit() override;
 
 public slots:
-    /** @brief Rebinds the dock to `state` (or `nullptr`) and invalidates `_atlasCache`. */
+    // Rebinds the dock to `state` (or `nullptr`) and invalidates `_atlasCache`.
     void setActiveState(State* state);
     void onTileIndexUpdated(int selectedTileIndex);
     void onTilePropertiesUpdated();
@@ -89,9 +88,10 @@ public slots:
     void onFileLoaded();
 
 signals:
-    /** @brief Emitted after the magnification changes (logical px per C64 px). */
+    // Emitted after the magnification changes (logical px per C64 px).
     void zoomChanged(qreal zoom);
-    /** @brief Emitted when a multi-tile selection in the tileset defines a Map brush stamp. */
+    // Emitted when a multi-tile selection in the tileset defines a Map brush
+    // stamp.
     void stampSelected(const vchar64::TileStamp& stamp);
 
 protected:
@@ -111,7 +111,8 @@ private:
     void attachToScrollAreaViewport();
     [[nodiscard]] int availableViewportWidthPx() const noexcept;
     [[nodiscard]] QSize activeTileCharSize() const noexcept;
-    /** @brief Maximum zoom factor that keeps reflowed widget dimensions safely below `QWIDGETSIZE_MAX`. */
+    // Returns the maximum zoom factor that keeps reflowed widget dimensions
+    // safely below `QWIDGETSIZE_MAX`.
     [[nodiscard]] qreal maxSafeZoomForZoom(qreal requestedZoom) const noexcept;
     void syncCursorToState(bool columnsChanged);
     void relayoutForViewport(bool preserveScroll);
@@ -121,7 +122,8 @@ private:
     QPointer<State> _activeState;
     QPointer<QWidget> _watchedViewport;
     TileAtlasCache _atlasCache;
-    // Reusable <= 256 KiB single-tile buffer used when the sheet exceeds TileAtlasCache limits.
+    // Reusable <= 256 KiB single-tile buffer used when the sheet exceeds
+    // `TileAtlasCache` limits.
     QImage _tileScratchBuffer;
 
     QPoint _cursorPos { 0, 0 };
@@ -140,3 +142,5 @@ private:
     bool _displayMaterialVision = false;
     std::vector<int> _highlightedTiles;
 };
+
+#endif // VCHAR64_TILESETWIDGET_H_

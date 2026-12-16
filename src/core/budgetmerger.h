@@ -14,17 +14,12 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file budgetmerger.h
- * @brief Generic weighted O(U^2) nearest-neighbor budget merger with admissible lower-bound pruning.
- *
- * Shared by `ImageConverter` (glyph and tile reduction) and `FontImporter` (1bpp and 2bpp
- * force-fit glyph reduction). Accepts an optional `LowerBoundFn` where
- * `0 <= lb(a, b) <= pairErrorFn(a, b)` so Loop 1 (pre-clustering) and `recompute_partner`
- * skip dominated pairs without changing merge outcomes.
- */
+#ifndef VCHAR64_CORE_BUDGETMERGER_H_
+#define VCHAR64_CORE_BUDGETMERGER_H_
 
-#pragma once
+// Generic weighted O(U^2) nearest-neighbor budget merger with admissible
+// lower-bound pruning, shared by `ImageConverter` (glyph and tile reduction)
+// and `FontImporter` (1bpp and 2bpp force-fit glyph reduction).
 
 #include <algorithm>
 #include <cstddef>
@@ -36,13 +31,10 @@ limitations under the License.
 
 namespace vchar64 {
 
-/**
- * @brief Default zero-cost lower-bound functor disabling branch-and-bound pruning.
- *
- * Guarantees bit-exact zero-overhead execution for call sites whose `PairErrorFn`
- * is already trivial (such as 1bpp `uint64_t` Hamming popcount) or has no cheap
- * admissible lower bound.
- */
+// Default zero-cost lower-bound functor disabling branch-and-bound pruning.
+// Guarantees bit-exact zero-overhead execution for call sites whose
+// `PairErrorFn` is already trivial (such as 1bpp uint64_t Hamming popcount) or
+// has no cheap admissible lower bound.
 struct ZeroLowerBound {
     [[nodiscard]] constexpr double operator()(int, int) const noexcept
     {
@@ -50,27 +42,26 @@ struct ZeroLowerBound {
     }
 };
 
-/**
- * @brief Reduces `weights.size()` weighted items to at most `targetCount` clusters.
- *
- * If item count exceeds `max(preClusterThreshold, targetCount)`, Loop 1 assigns the
- * lowest-weight tail items to the heaviest seeds. Loop 2 then repeatedly merges the
- * minimum weighted-error pair (`min(weight_a, weight_b) * pairErrorFn(a, b)`) using
- * a cached nearest-neighbor table until at most `targetCount` clusters remain.
- *
- * Loop 1 applies unweighted lower-bound pruning against `best_err`.
- * `recompute_partner` applies weighted lower-bound pruning against `min_cost`.
- * The post-merge neighbor-update loop never prunes so nearest-neighbor invalidation
- * stays exact.
- *
- * @param weights In/out non-negative item weights, summed in place as clusters merge.
- * @param preClusterThreshold Maximum seed count kept before pre-clustering tail items.
- * @param targetCount Desired survivor budget, clamped to at least `1`.
- * @param pairErrorFn Symmetric non-negative error metric `(int lhs, int rhs) -> double`.
- * @param outSurvivors Cleared and filled with surviving original item indices.
- * @param lowerBoundFn Optional admissible lower bound satisfying `0 <= lb(a, b) <= pairErrorFn(a, b)`.
- * @return Vector mapping each original item `[0..weights.size() - 1]` to its survivor slot `[0..outSurvivors.size() - 1]`.
- */
+// Reduces `weights.size()` weighted items to at most `targetCount` clusters
+// (clamped to at least 1). Non-negative `weights` are summed in place as
+// clusters merge.
+//
+// If the item count exceeds `max(preClusterThreshold, targetCount)`, Loop 1
+// assigns the lowest-weight tail items to the heaviest seeds using unweighted
+// lower-bound pruning. Loop 2 then repeatedly merges the minimum weighted-error
+// pair (`min(weight_a, weight_b) * pairErrorFn(a, b)`) using a cached
+// nearest-neighbor table until at most `targetCount` clusters remain.
+// `recompute_partner` applies weighted lower-bound pruning against `min_cost`,
+// while the post-merge neighbor-update loop never prunes so nearest-neighbor
+// invalidation stays exact.
+//
+// `pairErrorFn` must be a symmetric non-negative error metric
+// `(int lhs, int rhs) -> double` (optionally accepting a third `cutoff`
+// double). `lowerBoundFn`, when provided, must satisfy
+// `0 <= lb(a, b) <= pairErrorFn(a, b)`. `outSurvivors` is cleared and filled
+// with surviving original item indices. Returns a vector mapping each original
+// item `[0..weights.size() - 1]` to its survivor slot
+// `[0..outSurvivors.size() - 1]`.
 template <typename PairErrorFn, typename LowerBoundFn = ZeroLowerBound>
 [[nodiscard]] std::vector<int> mergeItemsToBudget(
     std::vector<int>& weights,
@@ -86,8 +77,8 @@ template <typename PairErrorFn, typename LowerBoundFn = ZeroLowerBound>
     }
 
     const int clamped_target = std::max(1, targetCount);
-    const int orig_count = static_cast<int>(weights.size());
-    std::vector<int> orig_to_seed(static_cast<size_t>(orig_count), 0);
+    const int original_count = static_cast<int>(weights.size());
+    std::vector<int> original_to_seed(static_cast<size_t>(original_count), 0);
     std::vector<int> active_indices;
 
     const auto eval_pair_error = [&](int lhs, int rhs, double cutoff) -> double {
@@ -99,45 +90,46 @@ template <typename PairErrorFn, typename LowerBoundFn = ZeroLowerBound>
     };
 
     const int effective_pre_cluster = std::max(preClusterThreshold, clamped_target);
-    if (orig_count > effective_pre_cluster) {
-        std::vector<int> by_weight(static_cast<size_t>(orig_count));
+    if (original_count > effective_pre_cluster) {
+        std::vector<int> by_weight(static_cast<size_t>(original_count));
         std::iota(by_weight.begin(), by_weight.end(), 0);
         std::stable_sort(by_weight.begin(), by_weight.end(), [&](int lhs, int rhs) {
             return weights[static_cast<size_t>(lhs)] > weights[static_cast<size_t>(rhs)];
         });
 
         active_indices.assign(by_weight.begin(), by_weight.begin() + effective_pre_cluster);
-        for (int pos = 0; pos < effective_pre_cluster; ++pos) {
-            orig_to_seed[static_cast<size_t>(active_indices[static_cast<size_t>(pos)])] = pos;
+        for (int seed_position = 0; seed_position < effective_pre_cluster; ++seed_position) {
+            original_to_seed[static_cast<size_t>(active_indices[static_cast<size_t>(seed_position)])] = seed_position;
         }
 
-        // Loop 1: Assign each tail item to its lowest-error seed using unweighted pruning.
-        // Start with `best_seed_pos = -1` so the first seed always evaluates exact error.
-        for (int pos = effective_pre_cluster; pos < orig_count; ++pos) {
-            const int tail_item = by_weight[static_cast<size_t>(pos)];
-            int best_seed_pos = -1;
-            double best_err = std::numeric_limits<double>::max();
-            for (int seed_pos = 0; seed_pos < effective_pre_cluster; ++seed_pos) {
-                const int seed_item = active_indices[static_cast<size_t>(seed_pos)];
-                if (best_seed_pos >= 0
-                    && static_cast<double>(lowerBoundFn(tail_item, seed_item)) >= best_err) {
+        // Loop 1: Assign each tail item to its lowest-error seed using unweighted
+        // pruning. Start with `best_seed_index = -1` so the first seed always
+        // evaluates exact error.
+        for (int tail_position = effective_pre_cluster; tail_position < original_count; ++tail_position) {
+            const int tail_item = by_weight[static_cast<size_t>(tail_position)];
+            int best_seed_index = -1;
+            double best_error = std::numeric_limits<double>::max();
+            for (int seed_index = 0; seed_index < effective_pre_cluster; ++seed_index) {
+                const int seed_item = active_indices[static_cast<size_t>(seed_index)];
+                if (best_seed_index >= 0
+                    && static_cast<double>(lowerBoundFn(tail_item, seed_item)) >= best_error) {
                     continue;
                 }
-                const double cutoff = (best_seed_pos >= 0) ? best_err : std::numeric_limits<double>::max();
-                const double err = eval_pair_error(tail_item, seed_item, cutoff);
-                if (best_seed_pos < 0 || err < best_err) {
-                    best_err = err;
-                    best_seed_pos = seed_pos;
+                const double cutoff = (best_seed_index >= 0) ? best_error : std::numeric_limits<double>::max();
+                const double pair_error = eval_pair_error(tail_item, seed_item, cutoff);
+                if (best_seed_index < 0 || pair_error < best_error) {
+                    best_error = pair_error;
+                    best_seed_index = seed_index;
                 }
             }
-            orig_to_seed[static_cast<size_t>(tail_item)] = best_seed_pos;
-            weights[static_cast<size_t>(active_indices[static_cast<size_t>(best_seed_pos)])]
+            original_to_seed[static_cast<size_t>(tail_item)] = best_seed_index;
+            weights[static_cast<size_t>(active_indices[static_cast<size_t>(best_seed_index)])]
                 += weights[static_cast<size_t>(tail_item)];
         }
     } else {
-        active_indices.resize(static_cast<size_t>(orig_count));
+        active_indices.resize(static_cast<size_t>(original_count));
         std::iota(active_indices.begin(), active_indices.end(), 0);
-        std::iota(orig_to_seed.begin(), orig_to_seed.end(), 0);
+        std::iota(original_to_seed.begin(), original_to_seed.end(), 0);
     }
 
     const int cluster_count = static_cast<int>(active_indices.size());
@@ -156,29 +148,30 @@ template <typename PairErrorFn, typename LowerBoundFn = ZeroLowerBound>
     std::vector<int> best_partner(static_cast<size_t>(cluster_count), -1);
     std::vector<double> best_cost(static_cast<size_t>(cluster_count), std::numeric_limits<double>::max());
 
-    // Recompute the lowest weighted-cost partner for `cluster_index` with sound pruning.
+    // Recomputes the lowest weighted-cost partner for `cluster_index` with
+    // sound lower-bound pruning.
     const auto recompute_partner = [&](int cluster_index) {
         const int item_a = active_indices[static_cast<size_t>(cluster_index)];
         const int weight_a = weights[static_cast<size_t>(item_a)];
         int partner = -1;
         double min_cost = std::numeric_limits<double>::max();
-        for (int other = 0; other < cluster_count; ++other) {
-            if (other == cluster_index || !alive[static_cast<size_t>(other)]) {
+        for (int other_cluster = 0; other_cluster < cluster_count; ++other_cluster) {
+            if (other_cluster == cluster_index || !alive[static_cast<size_t>(other_cluster)]) {
                 continue;
             }
-            const int item_b = active_indices[static_cast<size_t>(other)];
+            const int item_b = active_indices[static_cast<size_t>(other_cluster)];
             const int min_weight = std::min(weight_a, weights[static_cast<size_t>(item_b)]);
             if (partner >= 0
                 && (static_cast<double>(min_weight) * static_cast<double>(lowerBoundFn(item_a, item_b))) >= min_cost) {
                 continue;
             }
-            const double err_cutoff = (partner >= 0 && min_weight > 0)
+            const double error_cutoff = (partner >= 0 && min_weight > 0)
                 ? (min_cost / static_cast<double>(min_weight))
                 : std::numeric_limits<double>::max();
-            const double cost = static_cast<double>(min_weight) * eval_pair_error(item_a, item_b, err_cutoff);
+            const double cost = static_cast<double>(min_weight) * eval_pair_error(item_a, item_b, error_cutoff);
             if (partner < 0 || cost < min_cost) {
                 min_cost = cost;
-                partner = other;
+                partner = other_cluster;
             }
         }
         best_partner[static_cast<size_t>(cluster_index)] = partner;
@@ -193,58 +186,60 @@ template <typename PairErrorFn, typename LowerBoundFn = ZeroLowerBound>
     }
 
     while (alive_count > clamped_target) {
-        int best_u = -1;
-        double min_global = std::numeric_limits<double>::max();
+        int surviving_cluster = -1;
+        double min_global_cost = std::numeric_limits<double>::max();
         for (int cluster_index = 0; cluster_index < cluster_count; ++cluster_index) {
             if (!alive[static_cast<size_t>(cluster_index)]) {
                 continue;
             }
-            if (best_cost[static_cast<size_t>(cluster_index)] < min_global) {
-                min_global = best_cost[static_cast<size_t>(cluster_index)];
-                best_u = cluster_index;
+            if (best_cost[static_cast<size_t>(cluster_index)] < min_global_cost) {
+                min_global_cost = best_cost[static_cast<size_t>(cluster_index)];
+                surviving_cluster = cluster_index;
             }
         }
-        if (best_u < 0) {
+        if (surviving_cluster < 0) {
             break;
         }
-        int best_v = best_partner[static_cast<size_t>(best_u)];
-        if (best_v < 0 || !alive[static_cast<size_t>(best_v)]) {
-            recompute_partner(best_u);
+        int absorbed_cluster = best_partner[static_cast<size_t>(surviving_cluster)];
+        if (absorbed_cluster < 0 || !alive[static_cast<size_t>(absorbed_cluster)]) {
+            recompute_partner(surviving_cluster);
             continue;
         }
 
-        const int weight_u = weights[static_cast<size_t>(active_indices[static_cast<size_t>(best_u)])];
-        const int weight_v = weights[static_cast<size_t>(active_indices[static_cast<size_t>(best_v)])];
-        if (weight_u < weight_v) {
-            std::swap(best_u, best_v);
+        const int surviving_weight = weights[static_cast<size_t>(active_indices[static_cast<size_t>(surviving_cluster)])];
+        const int absorbed_weight = weights[static_cast<size_t>(active_indices[static_cast<size_t>(absorbed_cluster)])];
+        if (surviving_weight < absorbed_weight) {
+            std::swap(surviving_cluster, absorbed_cluster);
         }
 
-        alive[static_cast<size_t>(best_v)] = false;
+        alive[static_cast<size_t>(absorbed_cluster)] = false;
         --alive_count;
-        weights[static_cast<size_t>(active_indices[static_cast<size_t>(best_u)])]
-            += weights[static_cast<size_t>(active_indices[static_cast<size_t>(best_v)])];
-        parent[static_cast<size_t>(best_v)] = best_u;
+        weights[static_cast<size_t>(active_indices[static_cast<size_t>(surviving_cluster)])]
+            += weights[static_cast<size_t>(active_indices[static_cast<size_t>(absorbed_cluster)])];
+        parent[static_cast<size_t>(absorbed_cluster)] = surviving_cluster;
 
-        best_partner[static_cast<size_t>(best_u)] = -1;
-        best_cost[static_cast<size_t>(best_u)] = std::numeric_limits<double>::max();
+        best_partner[static_cast<size_t>(surviving_cluster)] = -1;
+        best_cost[static_cast<size_t>(surviving_cluster)] = std::numeric_limits<double>::max();
 
-        // Post-merge update loop: never prune here. Exact `new_cost` is required to detect
-        // when `prev_partner == best_u && new_cost > best_cost[other]` invalidates a cached neighbor.
-        for (int other = 0; other < cluster_count; ++other) {
-            if (other == best_u || !alive[static_cast<size_t>(other)]) {
+        // Post-merge update loop: never prune here. Exact `new_cost` is required
+        // to detect when `prev_partner == surviving_cluster && new_cost > best_cost[other_cluster]`
+        // invalidates a cached neighbor.
+        for (int other_cluster = 0; other_cluster < cluster_count; ++other_cluster) {
+            if (other_cluster == surviving_cluster || !alive[static_cast<size_t>(other_cluster)]) {
                 continue;
             }
-            const double new_cost = pair_cost(best_u, other);
-            if (new_cost < best_cost[static_cast<size_t>(best_u)]) {
-                best_cost[static_cast<size_t>(best_u)] = new_cost;
-                best_partner[static_cast<size_t>(best_u)] = other;
+            const double new_cost = pair_cost(surviving_cluster, other_cluster);
+            if (new_cost < best_cost[static_cast<size_t>(surviving_cluster)]) {
+                best_cost[static_cast<size_t>(surviving_cluster)] = new_cost;
+                best_partner[static_cast<size_t>(surviving_cluster)] = other_cluster;
             }
-            const int prev_partner = best_partner[static_cast<size_t>(other)];
-            if (prev_partner == best_v || (prev_partner == best_u && new_cost > best_cost[static_cast<size_t>(other)])) {
-                recompute_partner(other);
-            } else if (new_cost < best_cost[static_cast<size_t>(other)]) {
-                best_partner[static_cast<size_t>(other)] = best_u;
-                best_cost[static_cast<size_t>(other)] = new_cost;
+            const int prev_partner = best_partner[static_cast<size_t>(other_cluster)];
+            if (prev_partner == absorbed_cluster
+                || (prev_partner == surviving_cluster && new_cost > best_cost[static_cast<size_t>(other_cluster)])) {
+                recompute_partner(other_cluster);
+            } else if (new_cost < best_cost[static_cast<size_t>(other_cluster)]) {
+                best_partner[static_cast<size_t>(other_cluster)] = surviving_cluster;
+                best_cost[static_cast<size_t>(other_cluster)] = new_cost;
             }
         }
     }
@@ -259,20 +254,22 @@ template <typename PairErrorFn, typename LowerBoundFn = ZeroLowerBound>
         }
     }
 
-    const auto find_root = [&](int cluster_index) {
-        int cur = cluster_index;
-        while (parent[static_cast<size_t>(cur)] != cur) {
-            cur = parent[static_cast<size_t>(cur)];
+    const auto find_root = [&](int cluster_index) -> int {
+        int current_cluster = cluster_index;
+        while (parent[static_cast<size_t>(current_cluster)] != current_cluster) {
+            current_cluster = parent[static_cast<size_t>(current_cluster)];
         }
-        return cur;
+        return current_cluster;
     };
 
-    std::vector<int> orig_to_final(static_cast<size_t>(orig_count), 0);
-    for (int item_index = 0; item_index < orig_count; ++item_index) {
-        const int root = find_root(orig_to_seed[static_cast<size_t>(item_index)]);
-        orig_to_final[static_cast<size_t>(item_index)] = cluster_to_final[static_cast<size_t>(root)];
+    std::vector<int> original_to_final(static_cast<size_t>(original_count), 0);
+    for (int item_index = 0; item_index < original_count; ++item_index) {
+        const int root_cluster = find_root(original_to_seed[static_cast<size_t>(item_index)]);
+        original_to_final[static_cast<size_t>(item_index)] = cluster_to_final[static_cast<size_t>(root_cluster)];
     }
-    return orig_to_final;
+    return original_to_final;
 }
 
 } // namespace vchar64
+
+#endif // VCHAR64_CORE_BUDGETMERGER_H_

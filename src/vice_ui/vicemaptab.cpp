@@ -32,16 +32,20 @@ limitations under the License.
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QPoint>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QRect>
 #include <QSignalBlocker>
 #include <QSize>
+#include <QSizePolicy>
 #include <QSlider>
 #include <QSpinBox>
 #include <QString>
 #include <QVBoxLayout>
 
 #include "state.h"
+#include "vice/vicememoryanalyzer.h"
 #include "vice/viceripper.h"
 #include "vice/viceripsession.h"
 #include "vice_ui/viceuicommon.h"
@@ -49,13 +53,14 @@ limitations under the License.
 
 namespace {
 
-using vchar64::vice::ui::FormatHex2;
-using vchar64::vice::ui::FormatHex4;
-using vchar64::vice::ui::MakeHexSpinBox;
+using ::vchar64::vice::ui::FormatHex2;
+using ::vchar64::vice::ui::FormatHex4;
+using ::vchar64::vice::ui::MakeHexSpinBox;
 
-constexpr int kMaxUiMapDim = 512;
+constexpr int kMaxUiMapDimension = 512;
 
-// Maps Tab 3's map-layout combo index to ViceMapLayout.
+// Maps Tab 3's map-layout combo index to ViceMapLayout, defaulting to
+// `kRowMajor` for unrecognized indices.
 [[nodiscard]] constexpr vchar64::vice::ViceMapLayout MapLayoutForComboIndex(int combo_index) noexcept
 {
     switch (combo_index) {
@@ -85,33 +90,33 @@ void ViceMapTab::syncFromSession(
 {
     _validSnapshot = valid_snapshot;
 
-    const vchar64::vice::ViceRipConfig& cfg = session.config();
-    _screenRamAddress = cfg.screenRamAddress;
+    const vchar64::vice::ViceRipConfig& config = session.config();
+    _screenRamAddress = config.screenRamAddress;
     const State* const preview_state = session.previewState();
-    const bool is_bitmap = cfg.pictureRipMode;
-    const bool is_custom_map = !is_bitmap && (cfg.mapRamAddress >= 0);
+    const bool is_bitmap = config.pictureRipMode;
+    const bool is_custom_map = !is_bitmap && (config.mapRamAddress >= 0);
 
     {
-        const QSignalBlocker b_scr(_mapSourceScreenRadio);
-        const QSignalBlocker b_cst(_mapSourceCustomRadio);
-        const QSignalBlocker b_addr(_mapAddrSpin);
-        const QSignalBlocker b_slider(_mapSlider);
-        const QSignalBlocker b_w(_mapWidthSpin);
-        const QSignalBlocker b_h(_mapHeightSpin);
-        const QSignalBlocker b_lay(_mapLayoutCombo);
-        const QSignalBlocker b_16(_map16BitCheck);
+        const QSignalBlocker screen_radio_blocker(_mapSourceScreenRadio);
+        const QSignalBlocker custom_radio_blocker(_mapSourceCustomRadio);
+        const QSignalBlocker map_address_blocker(_mapAddrSpin);
+        const QSignalBlocker map_slider_blocker(_mapSlider);
+        const QSignalBlocker map_width_blocker(_mapWidthSpin);
+        const QSignalBlocker map_height_blocker(_mapHeightSpin);
+        const QSignalBlocker map_layout_blocker(_mapLayoutCombo);
+        const QSignalBlocker map_16bit_blocker(_map16BitCheck);
 
         _mapSourceCustomRadio->setChecked(is_custom_map);
         _mapSourceScreenRadio->setChecked(!is_custom_map);
         if (is_custom_map) {
-            const int addr = std::clamp(cfg.mapRamAddress, 0, 0xFFFF);
-            _mapAddrSpin->setValue(addr);
-            _mapSlider->setValue(addr);
-            _mapWidthSpin->setValue(std::clamp(cfg.mapSize.width(), 1, kMaxUiMapDim));
-            _mapHeightSpin->setValue(std::clamp(cfg.mapSize.height(), 1, kMaxUiMapDim));
+            const int map_address = std::clamp(config.mapRamAddress, 0, 0xFFFF);
+            _mapAddrSpin->setValue(map_address);
+            _mapSlider->setValue(map_address);
+            _mapWidthSpin->setValue(std::clamp(config.mapSize.width(), 1, kMaxUiMapDimension));
+            _mapHeightSpin->setValue(std::clamp(config.mapSize.height(), 1, kMaxUiMapDimension));
         }
-        _mapLayoutCombo->setCurrentIndex(std::clamp(static_cast<int>(cfg.mapLayout), 0, 2));
-        _map16BitCheck->setChecked(cfg.map16BitLE);
+        _mapLayoutCombo->setCurrentIndex(std::clamp(static_cast<int>(config.mapLayout), 0, 2));
+        _map16BitCheck->setChecked(config.map16BitLE);
     }
 
     const bool custom_enabled = valid_snapshot && !is_bitmap && is_custom_map;
@@ -155,14 +160,14 @@ void ViceMapTab::syncFromSession(
     }
 
     const QSize map_size = preview_state->getMapSize();
-    const QString map_dim_text = effective_crop.has_value()
+    const QString map_dimensions_text = effective_crop.has_value()
         ? tr("%1x%2 (cropped from %3x%4)")
               .arg(effective_crop->width())
               .arg(effective_crop->height())
               .arg(map_size.width())
               .arg(map_size.height())
         : tr("%1x%2").arg(map_size.width()).arg(map_size.height());
-    _tab3MapTitleLabel->setText(tr("Map Overview (%1)").arg(map_dim_text));
+    _tab3MapTitleLabel->setText(tr("Map Overview (%1)").arg(map_dimensions_text));
 
     if (_tab3MapPreview->sourceState() != preview_state) {
         _tab3MapPreview->setSource(preview_state, &session.tileAtlasCache());
@@ -243,9 +248,9 @@ int ViceMapTab::rememberedCustomMapAddress() const noexcept
 
 QSize ViceMapTab::rememberedCustomMapSize() const noexcept
 {
-    const int map_w = (_mapWidthSpin != nullptr) ? _mapWidthSpin->value() : 16;
-    const int map_h = (_mapHeightSpin != nullptr) ? _mapHeightSpin->value() : 25;
-    return QSize(map_w, map_h);
+    const int map_width = (_mapWidthSpin != nullptr) ? _mapWidthSpin->value() : 16;
+    const int map_height = (_mapHeightSpin != nullptr) ? _mapHeightSpin->value() : 25;
+    return QSize(map_width, map_height);
 }
 
 vchar64::vice::ViceMapLayout ViceMapTab::rememberedMapLayout() const noexcept
@@ -310,7 +315,7 @@ void ViceMapTab::onMapHovered(const QPoint& cell)
         return;
     }
 
-    const unsigned int tile_val = static_cast<unsigned int>(map_cells[offset]);
+    const unsigned int tile_value = static_cast<unsigned int>(map_cells[offset]);
     // Mirror RipMapBuffers() byte-for-byte: Live Screen RAM (!is_custom_map)
     // always uses 1-byte stride and row-major addressing even if Flip-Y or
     // 16-bit LE is remembered on Custom Map controls.
@@ -322,19 +327,19 @@ void ViceMapTab::onMapHovered(const QPoint& cell)
     const vchar64::vice::ViceMapLayout effective_layout = is_custom_map
         ? MapLayoutForComboIndex(_mapLayoutCombo->currentIndex())
         : vchar64::vice::ViceMapLayout::kRowMajor;
-    const size_t src_index = vchar64::vice::MapSourceCellIndex(
+    const size_t source_index = vchar64::vice::MapSourceCellIndex(
         cell.x(),
         cell.y(),
         map_size.width(),
         map_size.height(),
         effective_layout);
-    const unsigned int ram_addr = (map_base + static_cast<unsigned int>(src_index) * stride) & 0xFFFFU;
-    const QString tile_text = (tile_val > 0xFFU) ? FormatHex4(tile_val) : FormatHex2(tile_val);
+    const unsigned int ram_address = (map_base + static_cast<unsigned int>(source_index) * stride) & 0xFFFFU;
+    const QString tile_text = (tile_value > 0xFFU) ? FormatHex4(tile_value) : FormatHex2(tile_value);
     _tab3MapHoverLabel->setText(
         tr("Hover: Map (%1,%2) -> Tile #%3 @ %4")
             .arg(cell.x())
             .arg(cell.y())
-            .arg(tile_text, FormatHex4(ram_addr)));
+            .arg(tile_text, FormatHex4(ram_address)));
 }
 
 void ViceMapTab::onMapCellActivated(const QPoint& cell)
@@ -440,11 +445,11 @@ void ViceMapTab::buildUi()
     main_layout->addLayout(slider_row);
 
     // Row 2: Width / 1/2 W / 2x W / Height / Auto H / Layout / 16-bit LE.
-    auto* const dim_row = new QHBoxLayout();
-    dim_row->setSpacing(6);
+    auto* const dimensions_row = new QHBoxLayout();
+    dimensions_row->setSpacing(6);
     _mapWidthSpin = new QSpinBox(this);
     _mapWidthSpin->setObjectName(QStringLiteral("mapWidthSpin"));
-    _mapWidthSpin->setRange(1, kMaxUiMapDim);
+    _mapWidthSpin->setRange(1, kMaxUiMapDimension);
     _mapWidthSpin->setValue(16);
     _mapWidthSpin->setPrefix(tr("W:"));
 
@@ -459,7 +464,7 @@ void ViceMapTab::buildUi()
 
     _mapHeightSpin = new QSpinBox(this);
     _mapHeightSpin->setObjectName(QStringLiteral("mapHeightSpin"));
-    _mapHeightSpin->setRange(1, kMaxUiMapDim);
+    _mapHeightSpin->setRange(1, kMaxUiMapDimension);
     _mapHeightSpin->setValue(25);
     _mapHeightSpin->setPrefix(tr("H:"));
 
@@ -478,16 +483,16 @@ void ViceMapTab::buildUi()
     _map16BitCheck->setObjectName(QStringLiteral("map16BitCheck"));
     _map16BitCheck->setToolTip(tr("Read 2-byte little-endian tile indices instead of 1-byte indices"));
 
-    dim_row->addWidget(_mapWidthSpin);
-    dim_row->addWidget(_mapWidthHalfBtn);
-    dim_row->addWidget(_mapWidthDoubleBtn);
-    dim_row->addWidget(_mapHeightSpin);
-    dim_row->addWidget(_mapAutoHeightBtn);
-    dim_row->addWidget(new QLabel(tr("Layout:"), this));
-    dim_row->addWidget(_mapLayoutCombo);
-    dim_row->addWidget(_map16BitCheck);
-    dim_row->addStretch(1);
-    main_layout->addLayout(dim_row);
+    dimensions_row->addWidget(_mapWidthSpin);
+    dimensions_row->addWidget(_mapWidthHalfBtn);
+    dimensions_row->addWidget(_mapWidthDoubleBtn);
+    dimensions_row->addWidget(_mapHeightSpin);
+    dimensions_row->addWidget(_mapAutoHeightBtn);
+    dimensions_row->addWidget(new QLabel(tr("Layout:"), this));
+    dimensions_row->addWidget(_mapLayoutCombo);
+    dimensions_row->addWidget(_map16BitCheck);
+    dimensions_row->addStretch(1);
+    main_layout->addLayout(dimensions_row);
 
     // Optional 1-click duplicate-half crop suggestion banner.
     _duplicateHalfBanner = new QFrame(this);
@@ -529,45 +534,45 @@ void ViceMapTab::buildUi()
     _tab3MapPreview->setMinimumSize(180, 120);
     main_layout->addWidget(_tab3MapPreview, 1);
 
-    // Free-camera viewport & Crop toolbar.
-    const QString compact_btn_style = QStringLiteral("QPushButton { min-width: 0px; padding: 2px 8px; }");
+    // Free-camera viewport and Crop toolbar.
+    const QString compact_button_style = QStringLiteral("QPushButton { min-width: 0px; padding: 2px 8px; }");
     auto* const toolbar_row = new QHBoxLayout();
     toolbar_row->setSpacing(4);
     _zoomFitBtn = new QPushButton(tr("Fit"), this);
     _zoomFitBtn->setObjectName(QStringLiteral("mapZoomFitButton"));
-    _zoomFitBtn->setStyleSheet(compact_btn_style);
+    _zoomFitBtn->setStyleSheet(compact_button_style);
     _zoom100Btn = new QPushButton(tr("100%"), this);
     _zoom100Btn->setObjectName(QStringLiteral("mapZoom100Button"));
-    _zoom100Btn->setStyleSheet(compact_btn_style);
+    _zoom100Btn->setStyleSheet(compact_button_style);
     _zoom200Btn = new QPushButton(tr("200%"), this);
     _zoom200Btn->setObjectName(QStringLiteral("mapZoom200Button"));
-    _zoom200Btn->setStyleSheet(compact_btn_style);
+    _zoom200Btn->setStyleSheet(compact_button_style);
 
     _gridBtn = new QPushButton(tr("Grid"), this);
     _gridBtn->setObjectName(QStringLiteral("mapGridButton"));
     _gridBtn->setCheckable(true);
-    _gridBtn->setStyleSheet(compact_btn_style);
+    _gridBtn->setStyleSheet(compact_button_style);
 
     _crtBtn = new QPushButton(tr("CRT"), this);
     _crtBtn->setObjectName(QStringLiteral("mapCrtButton"));
     _crtBtn->setCheckable(true);
-    _crtBtn->setStyleSheet(compact_btn_style);
+    _crtBtn->setStyleSheet(compact_button_style);
 
     _cropToggleBtn = new QPushButton(tr("Crop"), this);
     _cropToggleBtn->setObjectName(QStringLiteral("mapCropToggleButton"));
     _cropToggleBtn->setCheckable(true);
-    _cropToggleBtn->setStyleSheet(compact_btn_style);
+    _cropToggleBtn->setStyleSheet(compact_button_style);
     _cropToggleBtn->setToolTip(
         tr("Drag on the map to select a non-destructive sub-region crop (right-click clears crop)"));
 
     _clearCropBtn = new QPushButton(tr("Clear Crop"), this);
     _clearCropBtn->setObjectName(QStringLiteral("mapClearCropButton"));
-    _clearCropBtn->setStyleSheet(compact_btn_style);
+    _clearCropBtn->setStyleSheet(compact_button_style);
     _clearCropBtn->setEnabled(false);
 
     _inspectTileBtn = new QPushButton(tr("Inspect Tile in Tileset"), this);
     _inspectTileBtn->setObjectName(QStringLiteral("inspectTileButton"));
-    _inspectTileBtn->setStyleSheet(compact_btn_style);
+    _inspectTileBtn->setStyleSheet(compact_button_style);
     _inspectTileBtn->setEnabled(false);
     _inspectTileBtn->setToolTip(tr("Highlight the selected map cell's tile in the Tileset tab"));
 
@@ -623,7 +628,7 @@ void ViceMapTab::connectSignals()
     });
     connect(_mapStepCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &ViceMapTab::onMapStepChanged);
 
-    const auto emit_map_geom = [this]() {
+    const auto emit_map_geometry = [this]() {
         if (_mapSourceCustomRadio->isChecked()) {
             emit mapGeometryChanged(
                 QSize(_mapWidthSpin->value(), _mapHeightSpin->value()),
@@ -631,24 +636,24 @@ void ViceMapTab::connectSignals()
                 _map16BitCheck->isChecked());
         }
     };
-    connect(_mapWidthSpin, qOverload<int>(&QSpinBox::valueChanged), this, [emit_map_geom](int) {
-        emit_map_geom();
+    connect(_mapWidthSpin, qOverload<int>(&QSpinBox::valueChanged), this, [emit_map_geometry](int) {
+        emit_map_geometry();
     });
     connect(_mapWidthHalfBtn, &QPushButton::clicked, this, [this]() {
         _mapWidthSpin->setValue(std::max(1, _mapWidthSpin->value() / 2));
     });
     connect(_mapWidthDoubleBtn, &QPushButton::clicked, this, [this]() {
-        _mapWidthSpin->setValue(std::min(kMaxUiMapDim, _mapWidthSpin->value() * 2));
+        _mapWidthSpin->setValue(std::min(kMaxUiMapDimension, _mapWidthSpin->value() * 2));
     });
-    connect(_mapHeightSpin, qOverload<int>(&QSpinBox::valueChanged), this, [emit_map_geom](int) {
-        emit_map_geom();
+    connect(_mapHeightSpin, qOverload<int>(&QSpinBox::valueChanged), this, [emit_map_geometry](int) {
+        emit_map_geometry();
     });
     connect(_mapAutoHeightBtn, &QPushButton::clicked, this, &ViceMapTab::autoHeightRequested);
-    connect(_mapLayoutCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [emit_map_geom](int) {
-        emit_map_geom();
+    connect(_mapLayoutCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [emit_map_geometry](int) {
+        emit_map_geometry();
     });
-    connect(_map16BitCheck, &QCheckBox::toggled, this, [emit_map_geom](bool) {
-        emit_map_geom();
+    connect(_map16BitCheck, &QCheckBox::toggled, this, [emit_map_geometry](bool) {
+        emit_map_geometry();
     });
 
     connect(_scanMapsBtn, &QPushButton::clicked, this, &ViceMapTab::scanMapsRequested);
@@ -699,12 +704,12 @@ void ViceMapTab::updateDuplicateHalfBannerUi()
         return;
     }
 
-    const vchar64::vice::MapDiscovery& disc = *_suggestedDuplicateHalf;
-    const QRect crop = *disc.suggestedUniqueCrop;
+    const vchar64::vice::MapDiscovery& discovery = *_suggestedDuplicateHalf;
+    const QRect crop = *discovery.suggestedUniqueCrop;
     _duplicateHalfBannerLabel->setText(
         tr("Duplicate half detected at %1 (%2% match) — isolate unique %3x%4 map?")
-            .arg(FormatHex4(disc.address))
-            .arg(static_cast<int>(disc.nonDominantMatch * 100.0 + 0.5))
+            .arg(FormatHex4(discovery.address))
+            .arg(static_cast<int>(discovery.nonDominantMatch * 100.0 + 0.5))
             .arg(crop.width())
             .arg(crop.height()));
     _applyDuplicateHalfCropBtn->setText(

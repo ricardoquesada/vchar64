@@ -35,6 +35,7 @@ limitations under the License.
 #include <utility>
 #include <vector>
 
+#include <QList>
 #include <QObject>
 #include <QPoint>
 #include <QRect>
@@ -42,14 +43,23 @@ limitations under the License.
 #include <QString>
 #include <QUndoCommand>
 
+#include "core/animation.h"
 #include "core/clipboardcodec.h"
+#include "core/entitylayer.h"
+#include "core/fontkerning.h"
+#include "core/hardwareprofile.h"
+#include "core/keymap.h"
+#include "core/materialpalette.h"
+#include "core/terrainset.h"
+#include "state.h"
 
 namespace {
 
 // Intersects a destination [block_width x row_count] map paste/cut region at
 // `linear_offset` with `map_size`, clamping horizontal and vertical extents to
-// [0 .. map_width - dst_x] and [0 .. map_height - dst_y] so edge selections
-// never wrap onto the next row or read/write past `_map.size()`.
+// [0 .. map_width - destination_x] and [0 .. map_height - destination_y] so
+// edge selections never wrap onto the next row or read/write past `_map.size()`.
+// Returns the clipped map-cell rectangle, or an empty QRect when invalid.
 QRect ComputeClippedMapRect(
     const QSize& map_size,
     int linear_offset,
@@ -66,16 +76,17 @@ QRect ComputeClippedMapRect(
         return { };
     }
 
-    const int dst_x = linear_offset % map_width;
-    const int dst_y = linear_offset / map_width;
-    const int cols = std::clamp(block_width, 0, map_width - dst_x);
-    const int rows = std::clamp(row_count, 0, map_height - dst_y);
-    if (cols <= 0 || rows <= 0) {
+    const int destination_x = linear_offset % map_width;
+    const int destination_y = linear_offset / map_width;
+    const int clipped_width = std::clamp(block_width, 0, map_width - destination_x);
+    const int clipped_height = std::clamp(row_count, 0, map_height - destination_y);
+    if (clipped_width <= 0 || clipped_height <= 0) {
         return { };
     }
-    return QRect(dst_x, dst_y, cols, rows);
+    return QRect(destination_x, destination_y, clipped_width, clipped_height);
 }
 
+// Returns the translated user-facing label for a clipboard buffer type.
 QString CopyBufferTypeLabel(State::CopyRange::BufferType type)
 {
     switch (type) {
@@ -91,11 +102,11 @@ QString CopyBufferTypeLabel(State::CopyRange::BufferType type)
 
 // Extracts a strided map slice into a tightly packed [blockSize x count]
 // subgrid so PasteCommand retains only the copied region on the undo stack.
-template <typename SrcElemT, typename DstVecT>
+template <typename SourceElementT, typename DestVectorT>
 void NormalizeMapCopyBuffer(
-    const SrcElemT* buffer,
+    const SourceElementT* buffer,
     State::CopyRange& copy_range,
-    DstVecT& out_buffer)
+    DestVectorT& out_buffer)
 {
     if (buffer == nullptr || copy_range.offset < 0 || copy_range.blockSize <= 0 || copy_range.count <= 0) {
         return;
@@ -108,7 +119,7 @@ void NormalizeMapCopyBuffer(
     }
 
     const size_t tight_size = static_cast<size_t>(tight_cells);
-    out_buffer.assign(tight_size, static_cast<typename DstVecT::value_type>(0U));
+    out_buffer.assign(tight_size, static_cast<typename DestVectorT::value_type>(0U));
 
     const uint64_t row_width_cells = (copy_range.sourceRowWidth >= copy_range.blockSize)
         ? (static_cast<uint64_t>(copy_range.sourceRowWidth)
@@ -120,27 +131,27 @@ void NormalizeMapCopyBuffer(
     const bool is_already_tight = (copy_range.offset == 0)
         && ((copy_range.bufferSize == static_cast<int>(tight_size))
             || (copy_range.bufferSize <= 0 && copy_range.skip <= 0));
-    const int src_stride = has_explicit_row_width
+    const int source_stride = has_explicit_row_width
         ? copy_range.sourceRowWidth
         : (is_already_tight
                   ? copy_range.blockSize
                   : (copy_range.blockSize + std::max(0, copy_range.skip)));
 
     for (int row = 0; row < copy_range.count; ++row) {
-        const uint64_t src_row_offset = static_cast<uint64_t>(copy_range.offset)
-            + static_cast<uint64_t>(row) * static_cast<uint64_t>(src_stride);
-        size_t cols_to_read = static_cast<size_t>(copy_range.blockSize);
+        const uint64_t source_row_offset = static_cast<uint64_t>(copy_range.offset)
+            + static_cast<uint64_t>(row) * static_cast<uint64_t>(source_stride);
+        size_t columns_to_read = static_cast<size_t>(copy_range.blockSize);
         if (copy_range.bufferSize > 0) {
-            if (src_row_offset >= static_cast<uint64_t>(copy_range.bufferSize)) {
+            if (source_row_offset >= static_cast<uint64_t>(copy_range.bufferSize)) {
                 break;
             }
-            const size_t remaining_bytes = static_cast<size_t>(
-                static_cast<uint64_t>(copy_range.bufferSize) - src_row_offset);
-            cols_to_read = std::min(cols_to_read, remaining_bytes);
+            const size_t remaining_elements = static_cast<size_t>(
+                static_cast<uint64_t>(copy_range.bufferSize) - source_row_offset);
+            columns_to_read = std::min(columns_to_read, remaining_elements);
         }
         std::copy_n(
-            buffer + static_cast<size_t>(src_row_offset),
-            cols_to_read,
+            buffer + static_cast<size_t>(source_row_offset),
+            columns_to_read,
             out_buffer.data() + static_cast<size_t>(row) * static_cast<size_t>(copy_range.blockSize));
     }
 
@@ -150,11 +161,13 @@ void NormalizeMapCopyBuffer(
     copy_range.bufferSize = static_cast<int>(tight_size);
 }
 
+// Packs the global PEN_MULTICOLOR1 (high nybble) and PEN_MULTICOLOR2 (low
+// nybble) colors into a single VIC-II Screen RAM color byte.
 [[nodiscard]] uint8_t ActiveGlobalScreenColor(const State& state) noexcept
 {
-    const unsigned int vmx_hi = static_cast<unsigned int>(state.getGlobalColorForPen(State::PEN_MULTICOLOR1)) & 0x0FU;
-    const unsigned int vmx_lo = static_cast<unsigned int>(state.getGlobalColorForPen(State::PEN_MULTICOLOR2)) & 0x0FU;
-    return static_cast<uint8_t>((vmx_hi << 4U) | vmx_lo);
+    const unsigned int screen_high_nybble = static_cast<unsigned int>(state.getGlobalColorForPen(State::PEN_MULTICOLOR1)) & 0x0FU;
+    const unsigned int screen_low_nybble = static_cast<unsigned int>(state.getGlobalColorForPen(State::PEN_MULTICOLOR2)) & 0x0FU;
+    return static_cast<uint8_t>((screen_high_nybble << 4U) | screen_low_nybble);
 }
 
 // Lazily allocates and zero-fills `out_buffer` to `W * H * 8` bytes before
@@ -165,9 +178,9 @@ void CaptureTileBuffer(
     int tile_index,
     std::vector<uint8_t>& out_buffer)
 {
-    const State::TileProperties props = state.tileProperties();
-    const int tile_width = std::clamp(props.size.width(), 1, State::MAX_TILE_WIDTH);
-    const int tile_height = std::clamp(props.size.height(), 1, State::MAX_TILE_HEIGHT);
+    const State::TileProperties tile_properties = state.tileProperties();
+    const int tile_width = std::clamp(tile_properties.size.width(), 1, State::MAX_TILE_WIDTH);
+    const int tile_height = std::clamp(tile_properties.size.height(), 1, State::MAX_TILE_HEIGHT);
     const size_t required_bytes = static_cast<size_t>(tile_width)
         * static_cast<size_t>(tile_height)
         * 8U;
@@ -234,16 +247,16 @@ bool PaintTileCommand::mergeWith(const QUndoCommand* other)
         return false;
     }
 
-    const PaintTileCommand* const other_cmd = dynamic_cast<const PaintTileCommand*>(other);
-    if (other_cmd == nullptr
-        || _state != other_cmd->_state
-        || _pen != other_cmd->_pen
-        || _tileIndex != other_cmd->_tileIndex
-        || !other_cmd->_mergeable) {
+    const PaintTileCommand* const other_command = dynamic_cast<const PaintTileCommand*>(other);
+    if (other_command == nullptr
+        || _state != other_command->_state
+        || _pen != other_command->_pen
+        || _tileIndex != other_command->_tileIndex
+        || !other_command->_mergeable) {
         return false;
     }
 
-    _points.append(other_cmd->_points);
+    _points.append(other_command->_points);
     return true;
 }
 
@@ -329,9 +342,9 @@ void PasteCommand::redo()
             }
             _captured = true;
         }
-        const uint8_t* const color_ptr = _copyColorBuffer.empty() ? nullptr : _copyColorBuffer.data();
-        const uint8_t* const screen_ptr = _copyScreenColorBuffer.empty() ? nullptr : _copyScreenColorBuffer.data();
-        _state->_pasteMap(_offset, _copyRange, _copyMapBuffer.data(), color_ptr, screen_ptr);
+        const uint8_t* const color_data = _copyColorBuffer.empty() ? nullptr : _copyColorBuffer.data();
+        const uint8_t* const screen_color_data = _copyScreenColorBuffer.empty() ? nullptr : _copyScreenColorBuffer.data();
+        _state->_pasteMap(_offset, _copyRange, _copyMapBuffer.data(), color_data, screen_color_data);
         return;
     }
 
@@ -651,15 +664,15 @@ void ClearTileCommand::redo()
     if (!_captured && _state->isValidTileIndex(_tileIndex)) {
         _wasArbitrary = _state->isArbitraryTileLayout();
         if (_wasArbitrary) {
-            const State::TileProperties props = _state->tileProperties();
-            const int tile_width = props.size.width();
-            const int tile_height = props.size.height();
+            const State::TileProperties tile_properties = _state->tileProperties();
+            const int tile_width = tile_properties.size.width();
+            const int tile_height = tile_properties.size.height();
             _oldTileRow.resize(static_cast<size_t>(tile_width * tile_height));
             for (int y = 0; y < tile_height; ++y) {
                 for (int x = 0; x < tile_width; ++x) {
-                    const int ch = _state->getTileCharIndex(_tileIndex, x, y);
-                    _oldTileRow[static_cast<size_t>(y * tile_width + x)] = (ch >= 0)
-                        ? static_cast<uint16_t>(ch)
+                    const int char_index = _state->getTileCharIndex(_tileIndex, x, y);
+                    _oldTileRow[static_cast<size_t>(y * tile_width + x)] = (char_index >= 0)
+                        ? static_cast<uint16_t>(char_index)
                         : uint16_t { 0U };
                 }
             }
@@ -700,12 +713,12 @@ void SetTileCharCommand::undo()
     const QSize tile_size = _state->getTileProperties().size;
     const int width = std::max(1, tile_size.width());
     const int height = std::max(1, tile_size.height());
-    std::vector<uint16_t> row(static_cast<size_t>(width * height), uint16_t { 0U });
+    std::vector<uint16_t> tile_row(static_cast<size_t>(width * height), uint16_t { 0U });
     for (int sub_y = 0; sub_y < height; ++sub_y) {
         for (int sub_x = 0; sub_x < width; ++sub_x) {
             const int current = _state->getTileCharIndex(_tileIndex, sub_x, sub_y);
             if (current >= 0) {
-                row[static_cast<size_t>(sub_y * width + sub_x)] = static_cast<uint16_t>(current);
+                tile_row[static_cast<size_t>(sub_y * width + sub_x)] = static_cast<uint16_t>(current);
             }
         }
     }
@@ -713,10 +726,10 @@ void SetTileCharCommand::undo()
     // strokes bump _tileTableRevision and emit signals once instead of per cell.
     for (auto it = _patches.crbegin(); it != _patches.crend(); ++it) {
         if (it->subX >= 0 && it->subX < width && it->subY >= 0 && it->subY < height) {
-            row[static_cast<size_t>(it->subY * width + it->subX)] = it->oldChar;
+            tile_row[static_cast<size_t>(it->subY * width + it->subX)] = it->oldChar;
         }
     }
-    _state->_setTileTableRow(_tileIndex, row);
+    _state->_setTileTableRow(_tileIndex, tile_row);
 }
 
 void SetTileCharCommand::redo()
@@ -743,21 +756,21 @@ void SetTileCharCommand::redo()
     const QSize tile_size = _state->getTileProperties().size;
     const int width = std::max(1, tile_size.width());
     const int height = std::max(1, tile_size.height());
-    std::vector<uint16_t> row(static_cast<size_t>(width * height), uint16_t { 0U });
+    std::vector<uint16_t> tile_row(static_cast<size_t>(width * height), uint16_t { 0U });
     for (int sub_y = 0; sub_y < height; ++sub_y) {
         for (int sub_x = 0; sub_x < width; ++sub_x) {
             const int current = _state->getTileCharIndex(_tileIndex, sub_x, sub_y);
             if (current >= 0) {
-                row[static_cast<size_t>(sub_y * width + sub_x)] = static_cast<uint16_t>(current);
+                tile_row[static_cast<size_t>(sub_y * width + sub_x)] = static_cast<uint16_t>(current);
             }
         }
     }
     for (const CellPatch& patch : _patches) {
         if (patch.subX >= 0 && patch.subX < width && patch.subY >= 0 && patch.subY < height) {
-            row[static_cast<size_t>(patch.subY * width + patch.subX)] = patch.newChar;
+            tile_row[static_cast<size_t>(patch.subY * width + patch.subX)] = patch.newChar;
         }
     }
-    _state->_setTileTableRow(_tileIndex, row);
+    _state->_setTileTableRow(_tileIndex, tile_row);
 }
 
 bool SetTileCharCommand::mergeWith(const QUndoCommand* other)
@@ -766,19 +779,19 @@ bool SetTileCharCommand::mergeWith(const QUndoCommand* other)
         return false;
     }
 
-    const SetTileCharCommand* const other_cmd = dynamic_cast<const SetTileCharCommand*>(other);
-    if (other_cmd == nullptr
-        || _state != other_cmd->_state
-        || _tileIndex != other_cmd->_tileIndex
-        || !other_cmd->_mergeable
-        || !other_cmd->_captured) {
+    const SetTileCharCommand* const other_command = dynamic_cast<const SetTileCharCommand*>(other);
+    if (other_command == nullptr
+        || _state != other_command->_state
+        || _tileIndex != other_command->_tileIndex
+        || !other_command->_mergeable
+        || !other_command->_captured) {
         return false;
     }
 
     _patches.insert(
         _patches.end(),
-        other_cmd->_patches.cbegin(),
-        other_cmd->_patches.cend());
+        other_command->_patches.cbegin(),
+        other_command->_patches.cend());
     return true;
 }
 
@@ -815,9 +828,9 @@ void AddTileCommand::redo()
         if (!_state->isArbitraryTileLayout() || _state->maxTiles() >= _state->maxAllowedTiles()) {
             return;
         }
-        const State::TileProperties props = _state->tileProperties();
-        const int tile_width = props.size.width();
-        const int tile_height = props.size.height();
+        const State::TileProperties tile_properties = _state->tileProperties();
+        const int tile_width = tile_properties.size.width();
+        const int tile_height = tile_properties.size.height();
         const size_t tile_area = static_cast<size_t>(tile_width * tile_height);
         _previousTileIndex = _state->getTileIndex();
         _beforeKerning = _state->fontKerning();
@@ -839,9 +852,9 @@ void AddTileCommand::redo()
             _tileChars.resize(tile_area);
             for (int y = 0; y < tile_height; ++y) {
                 for (int x = 0; x < tile_width; ++x) {
-                    const int ch = _state->getTileCharIndex(_sourceTileIndex, x, y);
-                    _tileChars[static_cast<size_t>(y * tile_width + x)] = (ch >= 0)
-                        ? static_cast<uint16_t>(ch)
+                    const int char_index = _state->getTileCharIndex(_sourceTileIndex, x, y);
+                    _tileChars[static_cast<size_t>(y * tile_width + x)] = (char_index >= 0)
+                        ? static_cast<uint16_t>(char_index)
                         : uint16_t { 0U };
                 }
             }
@@ -857,10 +870,10 @@ void AddTileCommand::redo()
             // duplicate tiles do not claim the original character label.
             if (_beforeKerning.enabled
                 && static_cast<size_t>(_sourceTileIndex) < _beforeKerning.glyphs.size()) {
-                const vchar64::GlyphSpacingMetric& src_metric = _beforeKerning.glyphs[static_cast<size_t>(_sourceTileIndex)];
+                const vchar64::GlyphSpacingMetric& source_metric = _beforeKerning.glyphs[static_cast<size_t>(_sourceTileIndex)];
                 _insertedMetric = vchar64::GlyphSpacingMetric {
-                    src_metric.leftMargin,
-                    src_metric.advanceWidth,
+                    source_metric.leftMargin,
+                    source_metric.advanceWidth,
                     0U
                 };
             } else {
@@ -915,16 +928,16 @@ void DeleteTileCommand::redo()
             || _state->maxTiles() <= 1) {
             return;
         }
-        const State::TileProperties props = _state->tileProperties();
-        const int tile_width = props.size.width();
-        const int tile_height = props.size.height();
+        const State::TileProperties tile_properties = _state->tileProperties();
+        const int tile_width = tile_properties.size.width();
+        const int tile_height = tile_properties.size.height();
         _previousTileIndex = _state->getTileIndex();
         _deletedChars.resize(static_cast<size_t>(tile_width * tile_height));
         for (int y = 0; y < tile_height; ++y) {
             for (int x = 0; x < tile_width; ++x) {
-                const int ch = _state->getTileCharIndex(_tileIndex, x, y);
-                _deletedChars[static_cast<size_t>(y * tile_width + x)] = (ch >= 0)
-                    ? static_cast<uint16_t>(ch)
+                const int char_index = _state->getTileCharIndex(_tileIndex, x, y);
+                _deletedChars[static_cast<size_t>(y * tile_width + x)] = (char_index >= 0)
+                    ? static_cast<uint16_t>(char_index)
                     : uint16_t { 0U };
             }
         }
@@ -983,15 +996,15 @@ void DetachSharedTileCharsCommand::redo()
         if (!_state->isArbitraryTileLayout() || !_state->isValidTileIndex(_tileIndex)) {
             return;
         }
-        const State::TileProperties props = _state->tileProperties();
-        const int tile_width = props.size.width();
-        const int tile_height = props.size.height();
+        const State::TileProperties tile_properties = _state->tileProperties();
+        const int tile_width = tile_properties.size.width();
+        const int tile_height = tile_properties.size.height();
         _oldRow.resize(static_cast<size_t>(tile_width * tile_height));
         for (int y = 0; y < tile_height; ++y) {
             for (int x = 0; x < tile_width; ++x) {
-                const int ch = _state->getTileCharIndex(_tileIndex, x, y);
-                _oldRow[static_cast<size_t>(y * tile_width + x)] = (ch >= 0)
-                    ? static_cast<uint16_t>(ch)
+                const int char_index = _state->getTileCharIndex(_tileIndex, x, y);
+                _oldRow[static_cast<size_t>(y * tile_width + x)] = (char_index >= 0)
+                    ? static_cast<uint16_t>(char_index)
                     : uint16_t { 0U };
             }
         }
@@ -1389,34 +1402,34 @@ bool PaintMapCommand::mergeWith(const QUndoCommand* other)
         return false;
     }
 
-    const PaintMapCommand* const other_cmd = dynamic_cast<const PaintMapCommand*>(other);
+    const PaintMapCommand* const other_command = dynamic_cast<const PaintMapCommand*>(other);
     // Never coalesce drag strokes across different maps, tiles, sizes, or foreground modes/colors.
-    if (other_cmd == nullptr
-        || _state != other_cmd->_state
-        || _mapIndex != other_cmd->_mapIndex
-        || _tileIdx != other_cmd->_tileIdx
-        || _applyColor != other_cmd->_applyColor
-        || (_applyColor && _fgColor != other_cmd->_fgColor)
-        || _applyScreenColor != other_cmd->_applyScreenColor
-        || (_applyScreenColor && _screenColor != other_cmd->_screenColor)
-        || !other_cmd->_mergeable
-        || _mapSize != other_cmd->_mapSize
+    if (other_command == nullptr
+        || _state != other_command->_state
+        || _mapIndex != other_command->_mapIndex
+        || _tileIdx != other_command->_tileIdx
+        || _applyColor != other_command->_applyColor
+        || (_applyColor && _fgColor != other_command->_fgColor)
+        || _applyScreenColor != other_command->_applyScreenColor
+        || (_applyScreenColor && _screenColor != other_command->_screenColor)
+        || !other_command->_mergeable
+        || _mapSize != other_command->_mapSize
         || _state->mapSize() != _mapSize) {
         return false;
     }
 
-    const size_t count = other_cmd->_beforeCells.size();
+    const size_t count = other_command->_beforeCells.size();
     for (size_t i = 0U; i < count; ++i) {
-        const State::SparseMapCell& incoming = other_cmd->_beforeCells[i];
+        const State::SparseMapCell& incoming = other_command->_beforeCells[i];
         if (_seenBeforeIndices.insert(incoming.linearIndex).second) {
             _beforeCells.push_back(incoming);
-            if (static_cast<qsizetype>(i) < other_cmd->_points.size()) {
-                _points.append(other_cmd->_points[static_cast<qsizetype>(i)]);
+            if (static_cast<qsizetype>(i) < other_command->_points.size()) {
+                _points.append(other_command->_points[static_cast<qsizetype>(i)]);
             }
         }
     }
     if (!_captured && !_beforeCells.empty()) {
-        _hasScreenColors = _hasScreenColors || other_cmd->_hasScreenColors;
+        _hasScreenColors = _hasScreenColors || other_command->_hasScreenColors;
         _captured = true;
     }
     return true;
@@ -1650,26 +1663,26 @@ void ModifyMapRowColCommand::redo()
                 _resolvedIndex = std::clamp(_index, 0, height - 1);
                 const size_t row_offset = static_cast<size_t>(_resolvedIndex) * static_cast<size_t>(width);
                 _deletedMaps.reserve(_state->maps().size());
-                for (const State::MapBuffer& map_buf : _state->maps()) {
+                for (const State::MapBuffer& map_buffer : _state->maps()) {
                     State::MapBuffer slice(static_cast<size_t>(width), static_cast<uint16_t>(0U));
-                    if (row_offset + static_cast<size_t>(width) <= map_buf.size()) {
-                        std::copy_n(map_buf.data() + row_offset, static_cast<size_t>(width), slice.data());
+                    if (row_offset + static_cast<size_t>(width) <= map_buffer.size()) {
+                        std::copy_n(map_buffer.data() + row_offset, static_cast<size_t>(width), slice.data());
                     }
                     _deletedMaps.push_back(std::move(slice));
                 }
                 _deletedColorMaps.reserve(_state->colorMaps().size());
-                for (const State::ColorMapBuffer& color_buf : _state->colorMaps()) {
+                for (const State::ColorMapBuffer& color_buffer : _state->colorMaps()) {
                     State::ColorMapBuffer slice(static_cast<size_t>(width), State::TILE_COLORS_DEFAULT);
-                    if (row_offset + static_cast<size_t>(width) <= color_buf.size()) {
-                        std::copy_n(color_buf.data() + row_offset, static_cast<size_t>(width), slice.data());
+                    if (row_offset + static_cast<size_t>(width) <= color_buffer.size()) {
+                        std::copy_n(color_buffer.data() + row_offset, static_cast<size_t>(width), slice.data());
                     }
                     _deletedColorMaps.push_back(std::move(slice));
                 }
                 _deletedScreenColorMaps.reserve(_state->screenColorMaps().size());
-                for (const State::ScreenColorMapBuffer& screen_buf : _state->screenColorMaps()) {
+                for (const State::ScreenColorMapBuffer& screen_color_buffer : _state->screenColorMaps()) {
                     State::ScreenColorMapBuffer slice(static_cast<size_t>(width), State::kDefaultScreenColor);
-                    if (row_offset + static_cast<size_t>(width) <= screen_buf.size()) {
-                        std::copy_n(screen_buf.data() + row_offset, static_cast<size_t>(width), slice.data());
+                    if (row_offset + static_cast<size_t>(width) <= screen_color_buffer.size()) {
+                        std::copy_n(screen_color_buffer.data() + row_offset, static_cast<size_t>(width), slice.data());
                     }
                     _deletedScreenColorMaps.push_back(std::move(slice));
                 }
@@ -1680,37 +1693,37 @@ void ModifyMapRowColCommand::redo()
             if (width > 1) {
                 _resolvedIndex = std::clamp(_index, 0, width - 1);
                 _deletedMaps.reserve(_state->maps().size());
-                for (const State::MapBuffer& map_buf : _state->maps()) {
+                for (const State::MapBuffer& map_buffer : _state->maps()) {
                     State::MapBuffer slice(static_cast<size_t>(height), static_cast<uint16_t>(0U));
                     for (int row = 0; row < height; ++row) {
-                        const size_t cell = static_cast<size_t>(row) * static_cast<size_t>(width)
+                        const size_t cell_index = static_cast<size_t>(row) * static_cast<size_t>(width)
                             + static_cast<size_t>(_resolvedIndex);
-                        if (cell < map_buf.size()) {
-                            slice[static_cast<size_t>(row)] = map_buf[cell];
+                        if (cell_index < map_buffer.size()) {
+                            slice[static_cast<size_t>(row)] = map_buffer[cell_index];
                         }
                     }
                     _deletedMaps.push_back(std::move(slice));
                 }
                 _deletedColorMaps.reserve(_state->colorMaps().size());
-                for (const State::ColorMapBuffer& color_buf : _state->colorMaps()) {
+                for (const State::ColorMapBuffer& color_buffer : _state->colorMaps()) {
                     State::ColorMapBuffer slice(static_cast<size_t>(height), State::TILE_COLORS_DEFAULT);
                     for (int row = 0; row < height; ++row) {
-                        const size_t cell = static_cast<size_t>(row) * static_cast<size_t>(width)
+                        const size_t cell_index = static_cast<size_t>(row) * static_cast<size_t>(width)
                             + static_cast<size_t>(_resolvedIndex);
-                        if (cell < color_buf.size()) {
-                            slice[static_cast<size_t>(row)] = color_buf[cell];
+                        if (cell_index < color_buffer.size()) {
+                            slice[static_cast<size_t>(row)] = color_buffer[cell_index];
                         }
                     }
                     _deletedColorMaps.push_back(std::move(slice));
                 }
                 _deletedScreenColorMaps.reserve(_state->screenColorMaps().size());
-                for (const State::ScreenColorMapBuffer& screen_buf : _state->screenColorMaps()) {
+                for (const State::ScreenColorMapBuffer& screen_color_buffer : _state->screenColorMaps()) {
                     State::ScreenColorMapBuffer slice(static_cast<size_t>(height), State::kDefaultScreenColor);
                     for (int row = 0; row < height; ++row) {
-                        const size_t cell = static_cast<size_t>(row) * static_cast<size_t>(width)
+                        const size_t cell_index = static_cast<size_t>(row) * static_cast<size_t>(width)
                             + static_cast<size_t>(_resolvedIndex);
-                        if (cell < screen_buf.size()) {
-                            slice[static_cast<size_t>(row)] = screen_buf[cell];
+                        if (cell_index < screen_color_buffer.size()) {
+                            slice[static_cast<size_t>(row)] = screen_color_buffer[cell_index];
                         }
                     }
                     _deletedScreenColorMaps.push_back(std::move(slice));
@@ -1771,9 +1784,9 @@ void ClearMapCommand::redo()
         _mapSize = _state->getMapSize();
         _oldMap = _state->getMapBuffer();
         _oldColorMap = _state->getColorMapBuffer();
-        if (const State::ScreenColorMapBuffer* const active_screen = _state->screenColorMapAt(_mapIndex);
-            active_screen != nullptr) {
-            _oldScreenColorMap = *active_screen;
+        if (const State::ScreenColorMapBuffer* const active_screen_map = _state->screenColorMapAt(_mapIndex);
+            active_screen_map != nullptr) {
+            _oldScreenColorMap = *active_screen_map;
         }
         _applyColor = (_state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
         _fgColor = static_cast<uint8_t>(_state->getGlobalColorForPen(State::PEN_FOREGROUND));
@@ -1896,9 +1909,9 @@ void DeleteMapCommand::redo()
         _oldMapSize = _state->getMapSize(_mapIndex);
         _oldMapColorOverride = _state->mapColorOverride(_mapIndex);
         _oldMapEntityLayer = _state->entityLayer(_mapIndex);
-        if (const State::ScreenColorMapBuffer* const active_screen = _state->screenColorMapAt(_mapIndex);
-            active_screen != nullptr) {
-            _oldScreenColorMap = *active_screen;
+        if (const State::ScreenColorMapBuffer* const active_screen_map = _state->screenColorMapAt(_mapIndex);
+            active_screen_map != nullptr) {
+            _oldScreenColorMap = *active_screen_map;
         }
         _captured = true;
     }
@@ -2109,13 +2122,13 @@ void SetTileNameCommand::redo()
 FloodFillTileCommand::FloodFillTileCommand(
     State* state,
     int tile_index,
-    const QPoint& pixel_pos,
+    const QPoint& pixel_position,
     int pen,
     QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
     , _tileIndex(tile_index)
-    , _pixelPos(pixel_pos)
+    , _pixelPos(pixel_position)
     , _pen(pen)
 {
     setText(QObject::tr("Flood Fill Tile #%1").arg(_tileIndex));
@@ -2357,20 +2370,20 @@ bool PaintMapCellsCommand::mergeWith(const QUndoCommand* other)
     if (other->id() != id()) {
         return false;
     }
-    const PaintMapCellsCommand* const other_cmd = dynamic_cast<const PaintMapCellsCommand*>(other);
-    if (other_cmd == nullptr
-        || _state != other_cmd->_state
-        || _mapIndex != other_cmd->_mapIndex
-        || !other_cmd->_mergeable) {
+    const PaintMapCellsCommand* const other_command = dynamic_cast<const PaintMapCellsCommand*>(other);
+    if (other_command == nullptr
+        || _state != other_command->_state
+        || _mapIndex != other_command->_mapIndex
+        || !other_command->_mergeable) {
         return false;
     }
 
-    for (const State::SparseMapCell& cell : other_cmd->_beforeCells) {
+    for (const State::SparseMapCell& cell : other_command->_beforeCells) {
         if (_capturedIndices.insert(cell.linearIndex).second) {
             _beforeCells.push_back(cell);
         }
     }
-    _edits.insert(_edits.end(), other_cmd->_edits.begin(), other_cmd->_edits.end());
+    _edits.insert(_edits.end(), other_command->_edits.begin(), other_command->_edits.end());
     return true;
 }
 
@@ -2561,8 +2574,9 @@ void SetActiveMapSizeCommand::redo()
         _oldSize = _state->getMapSize(_mapIndex);
         _oldMap = _state->mapAt(_mapIndex);
         _oldColorMap = _state->colorMapAt(_mapIndex);
-        if (const State::ScreenColorMapBuffer* const screen = _state->screenColorMapAt(_mapIndex)) {
-            _oldScreenColorMap = *screen;
+        if (const State::ScreenColorMapBuffer* const screen_color_map = _state->screenColorMapAt(_mapIndex);
+            screen_color_map != nullptr) {
+            _oldScreenColorMap = *screen_color_map;
             _hasOldScreenColorMap = true;
         }
         _oldEntityLayer = _state->entityLayer(_mapIndex);

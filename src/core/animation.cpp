@@ -22,75 +22,89 @@ limitations under the License.
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
+#include <QByteArray>
+#include <QString>
 #include <QtEndian>
+#include <QtGlobal>
 
 namespace {
 
-constexpr uint8_t kAnimChunkVersion = 1U;
+constexpr uint8_t kAnimationChunkVersion = 1U;
 constexpr size_t kMaxNameBytes = 32U;
 
-void AppendU16Le(QByteArray& out, uint16_t value)
+// Appends `value` as two little-endian bytes to `output`.
+void AppendUint16Le(QByteArray& output, uint16_t value)
 {
-    std::array<char, 2> buf { };
-    qToLittleEndian<quint16>(value, reinterpret_cast<uchar*>(buf.data()));
-    out.append(buf.data(), 2);
+    std::array<char, 2> buffer { };
+    qToLittleEndian<quint16>(value, reinterpret_cast<uchar*>(buffer.data()));
+    output.append(buffer.data(), 2);
 }
 
-[[nodiscard]] bool ReadU8(const QByteArray& in, size_t& pos, uint8_t* out) noexcept
+// Reads one byte from `input` at `offset` into `out_value` and advances
+// `offset`. Returns false if `input` has no remaining bytes.
+[[nodiscard]] bool ReadUint8(const QByteArray& input, size_t& offset, uint8_t* out_value) noexcept
 {
-    if (pos >= static_cast<size_t>(in.size())) {
+    if (offset >= static_cast<size_t>(input.size())) {
         return false;
     }
-    *out = static_cast<uint8_t>(static_cast<unsigned char>(in[static_cast<qsizetype>(pos++)]));
+    *out_value = static_cast<uint8_t>(static_cast<unsigned char>(input[static_cast<qsizetype>(offset++)]));
     return true;
 }
 
-[[nodiscard]] bool ReadU16Le(const QByteArray& in, size_t& pos, uint16_t* out) noexcept
+// Reads a 16-bit little-endian integer from `input` at `offset` into
+// `out_value` and advances `offset` by 2. Returns false if fewer than two bytes
+// remain.
+[[nodiscard]] bool ReadUint16Le(const QByteArray& input, size_t& offset, uint16_t* out_value) noexcept
 {
-    if (pos + 2U > static_cast<size_t>(in.size())) {
+    if (offset + 2U > static_cast<size_t>(input.size())) {
         return false;
     }
-    *out = qFromLittleEndian<quint16>(
-        reinterpret_cast<const uchar*>(in.constData() + static_cast<qsizetype>(pos)));
-    pos += 2U;
+    *out_value = qFromLittleEndian<quint16>(
+        reinterpret_cast<const uchar*>(input.constData() + static_cast<qsizetype>(offset)));
+    offset += 2U;
     return true;
 }
 
+// Trims `name`, keeps printable ASCII bytes (0x20..0x7E), and caps the result
+// at `kMaxNameBytes` bytes.
 [[nodiscard]] QByteArray SanitizeAsciiName(const QString& name)
 {
-    QByteArray out;
-    const QByteArray latin = name.trimmed().toLatin1();
-    for (char ch : latin) {
-        const unsigned char uch = static_cast<unsigned char>(ch);
-        if (uch >= 0x20U && uch <= 0x7EU) {
-            out.append(ch);
-            if (static_cast<size_t>(out.size()) >= kMaxNameBytes) {
+    QByteArray sanitized;
+    const QByteArray latin1_bytes = name.trimmed().toLatin1();
+    for (char character : latin1_bytes) {
+        const unsigned char unsigned_byte = static_cast<unsigned char>(character);
+        if (unsigned_byte >= 0x20U && unsigned_byte <= 0x7EU) {
+            sanitized.append(character);
+            if (static_cast<size_t>(sanitized.size()) >= kMaxNameBytes) {
                 break;
             }
         }
     }
-    return out;
+    return sanitized;
 }
 
-[[nodiscard]] uint8_t RotateLeftByte(uint8_t byte_val, unsigned int bits) noexcept
+// Returns `byte_value` rotated left by `bit_count` bits (modulo 8).
+[[nodiscard]] uint8_t RotateLeftByte(uint8_t byte_value, unsigned int bit_count) noexcept
 {
-    const unsigned int shift = bits & 7U;
+    const unsigned int shift = bit_count & 7U;
     if (shift == 0U) {
-        return byte_val;
+        return byte_value;
     }
-    const unsigned int u = static_cast<unsigned int>(byte_val);
-    return static_cast<uint8_t>(((u << shift) | (u >> (8U - shift))) & 0xFFU);
+    const unsigned int unsigned_value = static_cast<unsigned int>(byte_value);
+    return static_cast<uint8_t>(((unsigned_value << shift) | (unsigned_value >> (8U - shift))) & 0xFFU);
 }
 
-[[nodiscard]] uint8_t RotateRightByte(uint8_t byte_val, unsigned int bits) noexcept
+// Returns `byte_value` rotated right by `bit_count` bits (modulo 8).
+[[nodiscard]] uint8_t RotateRightByte(uint8_t byte_value, unsigned int bit_count) noexcept
 {
-    const unsigned int shift = bits & 7U;
+    const unsigned int shift = bit_count & 7U;
     if (shift == 0U) {
-        return byte_val;
+        return byte_value;
     }
-    const unsigned int u = static_cast<unsigned int>(byte_val);
-    return static_cast<uint8_t>(((u >> shift) | (u << (8U - shift))) & 0xFFU);
+    const unsigned int unsigned_value = static_cast<unsigned int>(byte_value);
+    return static_cast<uint8_t>(((unsigned_value >> shift) | (unsigned_value << (8U - shift))) & 0xFFU);
 }
 
 } // namespace
@@ -98,46 +112,48 @@ void AppendU16Le(QByteArray& out, uint16_t value)
 namespace vchar64 {
 
 uint16_t ResolveAnimatedTile(
-    const AnimationSet& anim_set,
+    const AnimationSet& animation_set,
     uint16_t source_tile,
     uint64_t frame_tick) noexcept
 {
-    for (const TileAnimation& anim : anim_set.tileAnimations) {
-        if (anim.sourceTile != source_tile || anim.frames.empty()) {
+    for (const TileAnimation& animation : animation_set.tileAnimations) {
+        if (animation.sourceTile != source_tile || animation.frames.empty()) {
             continue;
         }
-        const size_t n = anim.frames.size();
-        if (n == 1U) {
-            return anim.frames[0].tileIndex;
+        const size_t frame_count = animation.frames.size();
+        if (frame_count == 1U) {
+            return animation.frames[0].tileIndex;
         }
 
         // Build effective sequence length (forward + inner reverse for ping-pong).
-        const size_t seq_len = (anim.pingPong && n > 2U) ? (2U * n - 2U) : n;
-        auto frame_at_seq = [&](size_t s) -> const TileAnimationFrame& {
-            if (s < n) {
-                return anim.frames[s];
+        const size_t sequence_length = (animation.pingPong && frame_count > 2U)
+            ? (2U * frame_count - 2U)
+            : frame_count;
+        auto frame_at_sequence = [&](size_t sequence_index) -> const TileAnimationFrame& {
+            if (sequence_index < frame_count) {
+                return animation.frames[sequence_index];
             }
-            return anim.frames[seq_len - s];
+            return animation.frames[sequence_length - sequence_index];
         };
 
         uint64_t total_duration = 0U;
-        for (size_t s = 0U; s < seq_len; ++s) {
-            total_duration += std::max<uint16_t>(1U, frame_at_seq(s).durationFrames);
+        for (size_t sequence_index = 0U; sequence_index < sequence_length; ++sequence_index) {
+            total_duration += std::max<uint16_t>(1U, frame_at_sequence(sequence_index).durationFrames);
         }
         if (total_duration == 0U) {
-            return anim.frames[0].tileIndex;
+            return animation.frames[0].tileIndex;
         }
 
         uint64_t phase = frame_tick % total_duration;
-        for (size_t s = 0U; s < seq_len; ++s) {
-            const TileAnimationFrame& f = frame_at_seq(s);
-            const uint64_t dur = std::max<uint16_t>(1U, f.durationFrames);
-            if (phase < dur) {
-                return f.tileIndex;
+        for (size_t sequence_index = 0U; sequence_index < sequence_length; ++sequence_index) {
+            const TileAnimationFrame& frame = frame_at_sequence(sequence_index);
+            const uint64_t frame_duration = std::max<uint16_t>(1U, frame.durationFrames);
+            if (phase < frame_duration) {
+                return frame.tileIndex;
             }
-            phase -= dur;
+            phase -= frame_duration;
         }
-        return anim.frames[0].tileIndex;
+        return animation.frames[0].tileIndex;
     }
     return source_tile;
 }
@@ -187,44 +203,44 @@ std::array<uint8_t, 8> EvaluateCycledCharGlyph(
     return result;
 }
 
-QByteArray SerializeAnimationChunk(const AnimationSet& anim_set)
+QByteArray SerializeAnimationChunk(const AnimationSet& animation_set)
 {
-    QByteArray out;
-    out.append(static_cast<char>(kAnimChunkVersion));
-    out.append(static_cast<char>(static_cast<uint8_t>(anim_set.videoStandard)));
+    QByteArray payload;
+    payload.append(static_cast<char>(kAnimationChunkVersion));
+    payload.append(static_cast<char>(static_cast<uint8_t>(animation_set.videoStandard)));
 
-    const size_t tile_count = std::min(anim_set.tileAnimations.size(), AnimationSet::kMaxTileAnimations);
-    const size_t cycle_count = std::min(anim_set.charCycles.size(), AnimationSet::kMaxCharCycles);
-    AppendU16Le(out, static_cast<uint16_t>(tile_count));
-    AppendU16Le(out, static_cast<uint16_t>(cycle_count));
+    const size_t tile_count = std::min(animation_set.tileAnimations.size(), AnimationSet::kMaxTileAnimations);
+    const size_t cycle_count = std::min(animation_set.charCycles.size(), AnimationSet::kMaxCharCycles);
+    AppendUint16Le(payload, static_cast<uint16_t>(tile_count));
+    AppendUint16Le(payload, static_cast<uint16_t>(cycle_count));
 
     for (size_t i = 0U; i < tile_count; ++i) {
-        const TileAnimation& anim = anim_set.tileAnimations[i];
-        const QByteArray name = SanitizeAsciiName(anim.name);
-        out.append(static_cast<char>(static_cast<uint8_t>(name.size())));
-        out.append(name);
-        AppendU16Le(out, anim.sourceTile);
-        out.append(static_cast<char>(anim.pingPong ? 1U : 0U));
-        const size_t fcount = std::min(anim.frames.size(), AnimationSet::kMaxFramesPerAnim);
-        AppendU16Le(out, static_cast<uint16_t>(fcount));
-        for (size_t f = 0U; f < fcount; ++f) {
-            AppendU16Le(out, anim.frames[f].tileIndex);
-            AppendU16Le(out, std::max<uint16_t>(1U, anim.frames[f].durationFrames));
+        const TileAnimation& animation = animation_set.tileAnimations[i];
+        const QByteArray name = SanitizeAsciiName(animation.name);
+        payload.append(static_cast<char>(static_cast<uint8_t>(name.size())));
+        payload.append(name);
+        AppendUint16Le(payload, animation.sourceTile);
+        payload.append(static_cast<char>(animation.pingPong ? 1U : 0U));
+        const size_t frame_count = std::min(animation.frames.size(), AnimationSet::kMaxFramesPerAnim);
+        AppendUint16Le(payload, static_cast<uint16_t>(frame_count));
+        for (size_t frame_index = 0U; frame_index < frame_count; ++frame_index) {
+            AppendUint16Le(payload, animation.frames[frame_index].tileIndex);
+            AppendUint16Le(payload, std::max<uint16_t>(1U, animation.frames[frame_index].durationFrames));
         }
     }
 
     for (size_t i = 0U; i < cycle_count; ++i) {
-        const CharCycleAnimation& cyc = anim_set.charCycles[i];
-        const QByteArray name = SanitizeAsciiName(cyc.name);
-        out.append(static_cast<char>(static_cast<uint8_t>(name.size())));
-        out.append(name);
-        AppendU16Le(out, cyc.charIndex);
-        out.append(static_cast<char>(static_cast<uint8_t>(cyc.direction)));
-        AppendU16Le(out, std::max<uint16_t>(1U, cyc.intervalFrames));
-        out.append(static_cast<char>(cyc.multicolor ? 1U : 0U));
+        const CharCycleAnimation& cycle = animation_set.charCycles[i];
+        const QByteArray name = SanitizeAsciiName(cycle.name);
+        payload.append(static_cast<char>(static_cast<uint8_t>(name.size())));
+        payload.append(name);
+        AppendUint16Le(payload, cycle.charIndex);
+        payload.append(static_cast<char>(static_cast<uint8_t>(cycle.direction)));
+        AppendUint16Le(payload, std::max<uint16_t>(1U, cycle.intervalFrames));
+        payload.append(static_cast<char>(cycle.multicolor ? 1U : 0U));
     }
 
-    return out;
+    return payload;
 }
 
 bool DeserializeAnimationChunk(const QByteArray& payload, AnimationSet* out_set)
@@ -232,16 +248,16 @@ bool DeserializeAnimationChunk(const QByteArray& payload, AnimationSet* out_set)
     if (out_set == nullptr) {
         return false;
     }
-    size_t pos = 0U;
+    size_t offset = 0U;
     uint8_t version = 0U;
     uint8_t standard_raw = 0U;
     uint16_t tile_count = 0U;
     uint16_t cycle_count = 0U;
-    if (!ReadU8(payload, pos, &version)
-        || version != kAnimChunkVersion
-        || !ReadU8(payload, pos, &standard_raw)
-        || !ReadU16Le(payload, pos, &tile_count)
-        || !ReadU16Le(payload, pos, &cycle_count)) {
+    if (!ReadUint8(payload, offset, &version)
+        || version != kAnimationChunkVersion
+        || !ReadUint8(payload, offset, &standard_raw)
+        || !ReadUint16Le(payload, offset, &tile_count)
+        || !ReadUint16Le(payload, offset, &cycle_count)) {
         return false;
     }
     if (tile_count > AnimationSet::kMaxTileAnimations || cycle_count > AnimationSet::kMaxCharCycles) {
@@ -256,63 +272,63 @@ bool DeserializeAnimationChunk(const QByteArray& payload, AnimationSet* out_set)
     parsed.charCycles.reserve(cycle_count);
 
     for (uint16_t i = 0U; i < tile_count; ++i) {
-        uint8_t name_len = 0U;
-        if (!ReadU8(payload, pos, &name_len) || pos + name_len > static_cast<size_t>(payload.size())) {
+        uint8_t name_length = 0U;
+        if (!ReadUint8(payload, offset, &name_length) || offset + name_length > static_cast<size_t>(payload.size())) {
             return false;
         }
-        TileAnimation anim;
-        anim.name = QString::fromLatin1(
-            payload.constData() + static_cast<qsizetype>(pos),
-            static_cast<qsizetype>(name_len));
-        pos += name_len;
+        TileAnimation animation;
+        animation.name = QString::fromLatin1(
+            payload.constData() + static_cast<qsizetype>(offset),
+            static_cast<qsizetype>(name_length));
+        offset += name_length;
 
         uint8_t ping_pong = 0U;
         uint16_t frame_count = 0U;
-        if (!ReadU16Le(payload, pos, &anim.sourceTile)
-            || !ReadU8(payload, pos, &ping_pong)
-            || !ReadU16Le(payload, pos, &frame_count)
+        if (!ReadUint16Le(payload, offset, &animation.sourceTile)
+            || !ReadUint8(payload, offset, &ping_pong)
+            || !ReadUint16Le(payload, offset, &frame_count)
             || frame_count > AnimationSet::kMaxFramesPerAnim) {
             return false;
         }
-        anim.pingPong = (ping_pong != 0U);
-        anim.frames.reserve(frame_count);
-        for (uint16_t f = 0U; f < frame_count; ++f) {
+        animation.pingPong = (ping_pong != 0U);
+        animation.frames.reserve(frame_count);
+        for (uint16_t frame_index = 0U; frame_index < frame_count; ++frame_index) {
             TileAnimationFrame frame;
-            if (!ReadU16Le(payload, pos, &frame.tileIndex)
-                || !ReadU16Le(payload, pos, &frame.durationFrames)) {
+            if (!ReadUint16Le(payload, offset, &frame.tileIndex)
+                || !ReadUint16Le(payload, offset, &frame.durationFrames)) {
                 return false;
             }
             frame.durationFrames = std::max<uint16_t>(1U, frame.durationFrames);
-            anim.frames.push_back(frame);
+            animation.frames.push_back(frame);
         }
-        parsed.tileAnimations.push_back(std::move(anim));
+        parsed.tileAnimations.push_back(std::move(animation));
     }
 
     for (uint16_t i = 0U; i < cycle_count; ++i) {
-        uint8_t name_len = 0U;
-        if (!ReadU8(payload, pos, &name_len) || pos + name_len > static_cast<size_t>(payload.size())) {
+        uint8_t name_length = 0U;
+        if (!ReadUint8(payload, offset, &name_length) || offset + name_length > static_cast<size_t>(payload.size())) {
             return false;
         }
-        CharCycleAnimation cyc;
-        cyc.name = QString::fromLatin1(
-            payload.constData() + static_cast<qsizetype>(pos),
-            static_cast<qsizetype>(name_len));
-        pos += name_len;
+        CharCycleAnimation cycle;
+        cycle.name = QString::fromLatin1(
+            payload.constData() + static_cast<qsizetype>(offset),
+            static_cast<qsizetype>(name_length));
+        offset += name_length;
 
-        uint8_t dir_raw = 0U;
-        uint8_t mc_raw = 0U;
-        if (!ReadU16Le(payload, pos, &cyc.charIndex)
-            || !ReadU8(payload, pos, &dir_raw)
-            || !ReadU16Le(payload, pos, &cyc.intervalFrames)
-            || !ReadU8(payload, pos, &mc_raw)) {
+        uint8_t direction_raw = 0U;
+        uint8_t multicolor_raw = 0U;
+        if (!ReadUint16Le(payload, offset, &cycle.charIndex)
+            || !ReadUint8(payload, offset, &direction_raw)
+            || !ReadUint16Le(payload, offset, &cycle.intervalFrames)
+            || !ReadUint8(payload, offset, &multicolor_raw)) {
             return false;
         }
-        cyc.direction = (dir_raw <= static_cast<uint8_t>(CycleDirection::kRight))
-            ? static_cast<CycleDirection>(dir_raw)
+        cycle.direction = (direction_raw <= static_cast<uint8_t>(CycleDirection::kRight))
+            ? static_cast<CycleDirection>(direction_raw)
             : CycleDirection::kDown;
-        cyc.intervalFrames = std::max<uint16_t>(1U, cyc.intervalFrames);
-        cyc.multicolor = (mc_raw != 0U);
-        parsed.charCycles.push_back(std::move(cyc));
+        cycle.intervalFrames = std::max<uint16_t>(1U, cycle.intervalFrames);
+        cycle.multicolor = (multicolor_raw != 0U);
+        parsed.charCycles.push_back(std::move(cycle));
     }
 
     *out_set = std::move(parsed);

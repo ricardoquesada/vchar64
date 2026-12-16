@@ -21,7 +21,11 @@ limitations under the License.
 
 #include <QDebug>
 #include <QDesktopServices>
+#include <QDialog>
 #include <QString>
+#include <QUrl>
+
+#include "autoupdater.h"
 
 UpdateDialog::UpdateDialog(QWidget* parent)
     : QDialog(parent)

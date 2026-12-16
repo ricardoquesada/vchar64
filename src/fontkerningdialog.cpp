@@ -43,6 +43,7 @@ limitations under the License.
 #include <QLatin1Char>
 #include <QLineEdit>
 #include <QList>
+#include <QModelIndex>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSpinBox>
@@ -53,6 +54,7 @@ limitations under the License.
 #include <QVariant>
 #include <QtGlobal>
 
+#include "core/fontkerning.h"
 #include "kerningpreviewwidget.h"
 #include "state.h"
 
@@ -783,9 +785,9 @@ void KerningPairsTableModel::rebuildVisibleIndices()
             || (right_in_range && tile_matches[static_cast<size_t>(pair.rightTile)]);
 
         if (!matched && has_digram && left_in_range && right_in_range) {
-            const char32_t left_cp = FoldAsciiLower(_table->glyphs[static_cast<size_t>(pair.leftTile)].codePoint);
-            const char32_t right_cp = FoldAsciiLower(_table->glyphs[static_cast<size_t>(pair.rightTile)].codePoint);
-            if (left_cp == digram_left && right_cp == digram_right) {
+            const char32_t left_code_point = FoldAsciiLower(_table->glyphs[static_cast<size_t>(pair.leftTile)].codePoint);
+            const char32_t right_code_point = FoldAsciiLower(_table->glyphs[static_cast<size_t>(pair.rightTile)].codePoint);
+            if (left_code_point == digram_left && right_code_point == digram_right) {
                 matched = true;
             }
         }
@@ -876,8 +878,8 @@ FontKerningDialog::FontKerningDialog(State* state, QWidget* parent)
     int initial_zoom = 2;
     QString initial_sample = QStringLiteral("AVATAR WAVE");
     if (!_state.isNull()) {
-        const State::TileProperties props = _state->getTileProperties();
-        const int tile_pixel_height = std::max(1, props.size.height()) * kCharPixelDimension;
+        const State::TileProperties tile_properties = _state->getTileProperties();
+        const int tile_pixel_height = std::max(1, tile_properties.size.height()) * kCharPixelDimension;
         initial_zoom = ChooseInitialPreviewZoom(tile_pixel_height);
         initial_sample = BuildSmartDefaultSampleText(*_state, _workingKerning);
     }
@@ -1011,8 +1013,8 @@ void FontKerningDialog::onAutoCalculateClicked()
     options.verticalClearancePx = -1;
     options.minAbsDeltaPx = ui->spinBoxMinDelta->value();
 
-    const std::vector<char32_t>* const labels_ptr = _preservedLabels.empty() ? nullptr : &_preservedLabels;
-    const vchar64::OpticalKerningResult optical = vchar64::computeOpticalFontKerning(*_state, options, labels_ptr);
+    const std::vector<char32_t>* const preserved_labels = _preservedLabels.empty() ? nullptr : &_preservedLabels;
+    const vchar64::OpticalKerningResult optical = vchar64::computeOpticalFontKerning(*_state, options, preserved_labels);
     _workingKerning = optical.table;
     _lastPairSearchTruncated = optical.pairSearchTruncated;
     _lastPairCountTruncated = optical.pairCountTruncated;
@@ -1268,8 +1270,8 @@ int FontKerningDialog::tilePixelWidth() const noexcept
     if (_state.isNull()) {
         return kCharPixelDimension;
     }
-    const State::TileProperties props = _state->getTileProperties();
-    return std::max(1, props.size.width()) * kCharPixelDimension;
+    const State::TileProperties tile_properties = _state->getTileProperties();
+    return std::max(1, tile_properties.size.width()) * kCharPixelDimension;
 }
 
 void FontKerningDialog::capturePreservedLabels()

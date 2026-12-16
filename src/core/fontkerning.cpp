@@ -28,6 +28,7 @@ limitations under the License.
 #include <vector>
 
 #include <QList>
+#include <QString>
 #include <QtEndian>
 #include <QtGlobal>
 
@@ -89,6 +90,7 @@ struct OpticalPairGlyph {
         vchar64::FontKerningTable::kMaxDeltaPx));
 }
 
+// Orders kerning pairs lexicographically by `(leftTile, rightTile)`.
 [[nodiscard]] bool PairLess(
     const vchar64::KerningPair& lhs,
     const vchar64::KerningPair& rhs) noexcept
@@ -99,6 +101,7 @@ struct OpticalPairGlyph {
     return lhs.rightTile < rhs.rightTile;
 }
 
+// Returns true when `lhs` and `rhs` address the same `(leftTile, rightTile)` pair.
 [[nodiscard]] bool PairKeyEqual(
     const vchar64::KerningPair& lhs,
     const vchar64::KerningPair& rhs) noexcept
@@ -155,13 +158,11 @@ void WriteUnsignedValue(
     }
 }
 
-// Scans every sub-cell of tile_index and fills row_left and row_right with
-// display-pixel foreground bounds, using -1 for blank rows. Skips out-of-range
-// Extracts per-row left/right ink bounds for `tile_index` across Arbitrary or
-// Formulaic sub-cells, resolving ECM bank bits via effectiveCharIndex() and
-// per-character-definition multicolor flags when enabled. Returns true when
-// the tile contains ink and writes tight out_min_x/out_max_x and
-// out_tile_has_multicolor.
+// Extracts per-row left and right foreground ink bounds (or -1 for blank rows)
+// across all in-range Arbitrary or Formulaic sub-cells of `tile_index`,
+// resolving ECM bank bits via `effectiveCharIndex()` and per-character-definition
+// multicolor flags when enabled. Returns true when the tile contains ink and
+// writes tight `out_min_x`, `out_max_x`, and `out_tile_has_multicolor`.
 [[nodiscard]] bool ExtractTileRowExtents(
     const State& state,
     int tile_index,
@@ -210,14 +211,14 @@ void WriteUnsignedValue(
                 }
                 const size_t row_y = static_cast<size_t>(base_y + local_y);
                 if (sub_is_multicolor) {
-                    for (int mc_x = 0; mc_x < 4; ++mc_x) {
+                    for (int pair_x = 0; pair_x < 4; ++pair_x) {
                         const unsigned int pair_bits = (static_cast<unsigned int>(row_byte)
-                                                           >> static_cast<unsigned int>(6 - mc_x * 2))
+                                                           >> static_cast<unsigned int>(6 - pair_x * 2))
                             & 0x03U;
                         if (pair_bits == 0U) {
                             continue;
                         }
-                        const int left_px = base_x + mc_x * 2;
+                        const int left_px = base_x + pair_x * 2;
                         const int right_px = left_px + 1;
                         if (row_left[row_y] == -1 || left_px < row_left[row_y]) {
                             row_left[row_y] = left_px;
@@ -293,10 +294,10 @@ void WriteUnsignedValue(
         }
     }
 
-    const int height_int = static_cast<int>(tile_pixel_height);
-    for (int row = 0; row < height_int; ++row) {
+    const int pixel_height = static_cast<int>(tile_pixel_height);
+    for (int row = 0; row < pixel_height; ++row) {
         const int window_start = std::max(0, row - vertical_clearance);
-        const int window_end = std::min(height_int - 1, row + vertical_clearance);
+        const int window_end = std::min(pixel_height - 1, row + vertical_clearance);
         int max_right = -1;
         for (int sample_row = window_start; sample_row <= window_end; ++sample_row) {
             const int candidate = normalized_right[static_cast<size_t>(sample_row)];
@@ -590,9 +591,9 @@ OpticalKerningResult computeOpticalFontKerning(
         return result;
     }
 
-    const State::TileProperties props = state.tileProperties();
-    const int tile_width_chars = std::max(1, props.size.width());
-    const int tile_height_chars = std::max(1, props.size.height());
+    const State::TileProperties tile_properties = state.tileProperties();
+    const int tile_width_chars = std::max(1, tile_properties.size.width());
+    const int tile_height_chars = std::max(1, tile_properties.size.height());
     const int tile_pixel_width = tile_width_chars * 8;
     const int tile_pixel_height = tile_height_chars * 8;
     const int active_char_count = state.activeCharCount();
@@ -734,7 +735,7 @@ OpticalKerningResult computeOpticalFontKerning(
     // Evaluate ordered non-blank pairs within the bounded silhouette pool.
     std::vector<KerningPair> candidates;
     const size_t pool_size = pair_glyphs.size();
-    const size_t height_sz = static_cast<size_t>(tile_pixel_height);
+    const size_t row_count = static_cast<size_t>(tile_pixel_height);
 
     for (size_t left_pos = 0U; left_pos < pool_size; ++left_pos) {
         const OpticalPairGlyph& left_glyph = pair_glyphs[left_pos];
@@ -751,14 +752,14 @@ OpticalKerningResult computeOpticalFontKerning(
 
             bool has_vertical_overlap = false;
             int tightest_x = std::numeric_limits<int>::min();
-            for (size_t row = 0U; row < height_sz; ++row) {
-                const int dilated_right_a = left_glyph.dilated_right[row];
-                const int left_b = right_glyph.left_col[row];
-                if (dilated_right_a == -1 || left_b == -1) {
+            for (size_t row = 0U; row < row_count; ++row) {
+                const int left_dilated_right = left_glyph.dilated_right[row];
+                const int right_left_edge = right_glyph.left_col[row];
+                if (left_dilated_right == -1 || right_left_edge == -1) {
                     continue;
                 }
                 has_vertical_overlap = true;
-                const int required_x = dilated_right_a + 1 + pair_tracking - left_b;
+                const int required_x = left_dilated_right + 1 + pair_tracking - right_left_edge;
                 if (required_x > tightest_x) {
                     tightest_x = required_x;
                 }

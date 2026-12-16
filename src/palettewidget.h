@@ -14,12 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file palettewidget.h
- * @brief Interactive `8 x 2` C64 16-color VIC-II palette picker widget (`vchar64`).
- */
-
-#pragma once
+#ifndef VCHAR64_PALETTEWIDGET_H_
+#define VCHAR64_PALETTEWIDGET_H_
 
 #include <QPointer>
 #include <QSize>
@@ -27,27 +23,27 @@ limitations under the License.
 
 class State;
 
-/**
- * @brief Renders the 16 VIC-II colors (`0..15`) and assigns clicks to the active document's selected pen.
- *
- * When `PEN_FOREGROUND` is selected in Multicolor mode, bottom-row swatches (`8..15`) visually
- * mirror hardware colors `0..7` so artists can toggle Color RAM bit 3 (Hi-Res vs Multicolor)
- * while seeing the true rendered foreground hue.
- */
+// Interactive 8 x 2 C64 16-color VIC-II palette picker widget.
+//
+// Renders the 16 VIC-II colors (0..15) and assigns clicks to the active
+// document's selected pen. When PEN_FOREGROUND is selected in Multicolor mode,
+// bottom-row swatches (8..15) visually mirror hardware colors 0..7 so artists
+// can toggle Color RAM bit 3 (Hi-Res vs Multicolor) while seeing the true
+// rendered foreground hue.
 class PaletteWidget : public QWidget {
     Q_OBJECT
 
 public:
     explicit PaletteWidget(QWidget* parent);
 
-public slots:
-    /** @brief Binds the palette picker to the currently active MDI `State` (or `nullptr`). */
-    void setActiveState(State* state);
-    /** @brief Toggles between hardware index order (`0..15`) and C64 luminance order (`Palette::kLuminanceOrder`). */
-    void setLuminanceOrder(bool enabled);
-
-public:
     [[nodiscard]] bool isLuminanceOrder() const noexcept { return _luminanceOrder; }
+
+public slots:
+    // Binds the palette picker to the currently active MDI State (or nullptr).
+    void setActiveState(State* state);
+    // Toggles between hardware index order (0..15) and C64 luminance order
+    // (Palette::kLuminanceOrder).
+    void setLuminanceOrder(bool enabled);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -63,3 +59,5 @@ private:
     QSize _sizeHint;
     bool _luminanceOrder = false;
 };
+
+#endif // VCHAR64_PALETTEWIDGET_H_

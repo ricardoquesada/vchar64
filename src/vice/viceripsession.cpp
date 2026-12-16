@@ -18,21 +18,20 @@ limitations under the License.
 // crop-aware New Project / Merge finalizers for vchar64_vice.
 //
 // Core invariants enforced by ViceRipSession:
-// - Deterministic 6-stage execution order: kCharset -> kTileset -> kMaterials
-//   -> kMap -> kPalette -> kSprites so tileset geometry updates before map
-//   cell validation and palette guessing reads the freshly ripped map.
+// - Deterministic 5-stage execution order: kCharset -> kTileset -> kMaterials
+//   -> kMap -> kPalette so tileset geometry updates before map cell validation
+//   and palette guessing reads the freshly ripped map.
 // - Zero undo history pollution: all preview updates use direct non-undo State
 //   mutators (undoStack()->count() stays 0).
 // - Explicit TileAtlasCache invalidation: because direct State mutators emit
-//   no signals, markAllDirty() is invoked explicitly ONLY on kAll, kCharset,
-//   kTileset, or kPalette stages (zero tiles rasterized on pure map, material,
-//   or sprite updates).
+//   no signals, markAllDirty() is invoked explicitly only on kAll, kCharset,
+//   kTileset, or kPalette stages (zero tiles rasterized on pure map or material
+//   updates).
 
 #include "vice/viceripsession.h"
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -46,6 +45,7 @@ limitations under the License.
 #include <QRect>
 #include <QSize>
 #include <QString>
+#include <QtGlobal>
 
 #include "core/result.h"
 #include "core/tileatlascache.h"
@@ -56,15 +56,16 @@ limitations under the License.
 
 namespace {
 
-// Resolves the effective State::CharacterMode produced by `config` (matching
-// RipFromViceSnapshot semantics for Text, Multicolor, ECM, and Bitmap modes).
+// Resolves and returns the effective State::CharacterMode produced by `config`
+// (matching RipFromViceSnapshot semantics for Text, Multicolor, ECM, and
+// Bitmap modes).
 [[nodiscard]] State::CharacterMode ResolveEffectiveCharacterMode(
     const vchar64::vice::ViceRipConfig& config) noexcept
 {
     if (config.pictureRipMode) {
-        const bool is_mc = (config.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_MULTICOLOR))
+        const bool is_multicolor = (config.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_MULTICOLOR))
             || (config.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR));
-        return is_mc ? State::CHARACTER_MODE_BITMAP_MULTICOLOR : State::CHARACTER_MODE_BITMAP_HIRES;
+        return is_multicolor ? State::CHARACTER_MODE_BITMAP_MULTICOLOR : State::CHARACTER_MODE_BITMAP_HIRES;
     }
     if (config.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR)) {
         return State::CHARACTER_MODE_MULTICOLOR;
@@ -133,7 +134,8 @@ struct CroppedMapBuffers {
     State::ScreenColorMapBuffer screen_color_cells;
 };
 
-// Extracts a validated sub-rectangle `crop` from source map/color buffers.
+// Extracts a validated sub-rectangle `crop` from source map and color buffers
+// and returns the sliced map planes.
 [[nodiscard]] CroppedMapBuffers CropMapBuffers(
     const QSize& source_size,
     const State::MapBuffer& source_map,
@@ -143,37 +145,37 @@ struct CroppedMapBuffers {
 {
     CroppedMapBuffers cropped;
     cropped.map_size = crop.size();
-    const int src_w = std::max(1, source_size.width());
-    const int dst_w = crop.width();
-    const int dst_h = crop.height();
-    const size_t dst_count = static_cast<size_t>(dst_w) * static_cast<size_t>(dst_h);
+    const int source_width = std::max(1, source_size.width());
+    const int dest_width = crop.width();
+    const int dest_height = crop.height();
+    const size_t dest_cell_count = static_cast<size_t>(dest_width) * static_cast<size_t>(dest_height);
 
-    cropped.map_cells.assign(dst_count, uint16_t { 0U });
+    cropped.map_cells.assign(dest_cell_count, uint16_t { 0U });
     const bool has_colors = (source_colors.size() == source_map.size());
     if (has_colors) {
-        cropped.color_cells.assign(dst_count, State::TILE_COLORS_DEFAULT);
+        cropped.color_cells.assign(dest_cell_count, State::TILE_COLORS_DEFAULT);
     }
     const bool has_screen_colors = (source_screen_colors != nullptr)
         && (source_screen_colors->size() == source_map.size());
     if (has_screen_colors) {
-        cropped.screen_color_cells.assign(dst_count, State::kDefaultScreenColor);
+        cropped.screen_color_cells.assign(dest_cell_count, State::kDefaultScreenColor);
     }
 
-    for (int dy = 0; dy < dst_h; ++dy) {
-        const int sy = crop.y() + dy;
-        for (int dx = 0; dx < dst_w; ++dx) {
-            const int sx = crop.x() + dx;
-            const size_t src_cell = static_cast<size_t>(sy) * static_cast<size_t>(src_w)
-                + static_cast<size_t>(sx);
-            const size_t dst_cell = static_cast<size_t>(dy) * static_cast<size_t>(dst_w)
-                + static_cast<size_t>(dx);
-            if (src_cell < source_map.size()) {
-                cropped.map_cells[dst_cell] = source_map[src_cell];
+    for (int dest_y = 0; dest_y < dest_height; ++dest_y) {
+        const int source_y = crop.y() + dest_y;
+        for (int dest_x = 0; dest_x < dest_width; ++dest_x) {
+            const int source_x = crop.x() + dest_x;
+            const size_t source_cell = static_cast<size_t>(source_y) * static_cast<size_t>(source_width)
+                + static_cast<size_t>(source_x);
+            const size_t dest_cell = static_cast<size_t>(dest_y) * static_cast<size_t>(dest_width)
+                + static_cast<size_t>(dest_x);
+            if (source_cell < source_map.size()) {
+                cropped.map_cells[dest_cell] = source_map[source_cell];
                 if (has_colors) {
-                    cropped.color_cells[dst_cell] = source_colors[src_cell];
+                    cropped.color_cells[dest_cell] = source_colors[source_cell];
                 }
                 if (has_screen_colors) {
-                    cropped.screen_color_cells[dst_cell] = (*source_screen_colors)[src_cell];
+                    cropped.screen_color_cells[dest_cell] = (*source_screen_colors)[source_cell];
                 }
             }
         }
@@ -189,17 +191,17 @@ ViceRipConfig ViceRipSession::makeDefaultConfig(const ViceSnapshot& snapshot) no
 {
     const ViceSnapshotInfo& info = snapshot.info();
 
-    ViceRipConfig cfg;
-    cfg.ramBank = 0;
-    cfg.pictureRipMode = info.detectedBitmapMode;
-    cfg.charsetOrBitmapAddress = info.detectedBitmapMode
+    ViceRipConfig default_config;
+    default_config.ramBank = 0;
+    default_config.pictureRipMode = info.detectedBitmapMode;
+    default_config.charsetOrBitmapAddress = info.detectedBitmapMode
         ? info.detectedBitmapAddress
         : info.detectedCharsetAddress;
-    cfg.screenRamAddress = info.detectedScreenRamAddress;
-    cfg.characterMode = info.detectedVideoMode;
-    cfg.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_CHAR);
-    cfg.mapSize = QSize(40, 25);
-    return cfg;
+    default_config.screenRamAddress = info.detectedScreenRamAddress;
+    default_config.characterMode = info.detectedVideoMode;
+    default_config.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_CHAR);
+    default_config.mapSize = QSize(40, 25);
+    return default_config;
 }
 
 void ViceRipSession::setSnapshot(std::shared_ptr<const ViceSnapshot> snapshot)
@@ -228,14 +230,14 @@ const std::shared_ptr<const ViceSnapshot>& ViceRipSession::snapshot() const noex
 
 void ViceRipSession::setConfig(const ViceRipConfig& incoming_config)
 {
-    const ViceRipConfig old_cfg = _config;
-    ViceRipConfig next_cfg = incoming_config;
+    const ViceRipConfig old_config = _config;
+    ViceRipConfig next_config = incoming_config;
 
     if (_snapshot) {
         const int max_bank = std::max(0, _snapshot->ramBankCount() - 1);
-        next_cfg.ramBank = std::clamp(next_cfg.ramBank, 0, max_bank);
+        next_config.ramBank = std::clamp(next_config.ramBank, 0, max_bank);
     } else {
-        next_cfg.ramBank = std::clamp(next_cfg.ramBank, 0, kMaxC128RamBanks - 1);
+        next_config.ramBank = std::clamp(next_config.ramBank, 0, kMaxC128RamBanks - 1);
     }
 
     // Auto-clear a carried-over mapCropRect whenever map geometry, map address,
@@ -243,122 +245,122 @@ void ViceRipSession::setConfig(const ViceRipConfig& incoming_config)
     // pictureRipMode changes so stale crops never bleed onto a different map.
     // If the caller explicitly supplied a distinct new mapCropRect in the same
     // call (e.g., loading a recipe), preserve it.
-    const bool map_identity_changed = (old_cfg.mapSize != next_cfg.mapSize)
-        || (old_cfg.mapRamAddress != next_cfg.mapRamAddress)
-        || (next_cfg.mapRamAddress < 0 && old_cfg.screenRamAddress != next_cfg.screenRamAddress)
-        || (next_cfg.mapRamAddress >= 0 && old_cfg.map16BitLE != next_cfg.map16BitLE)
-        || (old_cfg.mapLayout != next_cfg.mapLayout)
-        || (old_cfg.ramBank != next_cfg.ramBank)
-        || (old_cfg.pictureRipMode != next_cfg.pictureRipMode);
+    const bool map_identity_changed = (old_config.mapSize != next_config.mapSize)
+        || (old_config.mapRamAddress != next_config.mapRamAddress)
+        || (next_config.mapRamAddress < 0 && old_config.screenRamAddress != next_config.screenRamAddress)
+        || (next_config.mapRamAddress >= 0 && old_config.map16BitLE != next_config.map16BitLE)
+        || (old_config.mapLayout != next_config.mapLayout)
+        || (old_config.ramBank != next_config.ramBank)
+        || (old_config.pictureRipMode != next_config.pictureRipMode);
     if (map_identity_changed
-        && old_cfg.mapCropRect.has_value()
-        && next_cfg.mapCropRect == old_cfg.mapCropRect) {
-        next_cfg.mapCropRect.reset();
+        && old_config.mapCropRect.has_value()
+        && next_config.mapCropRect == old_config.mapCropRect) {
+        next_config.mapCropRect.reset();
     }
 
-    if (next_cfg == old_cfg) {
+    if (next_config == old_config) {
         return;
     }
-    _config = next_cfg;
+    _config = next_config;
 
-    const State::CharacterMode old_eff_mode = ResolveEffectiveCharacterMode(old_cfg);
-    const State::CharacterMode new_eff_mode = ResolveEffectiveCharacterMode(next_cfg);
-    const bool old_raw_bitmap = State::isBitmapMode(static_cast<State::CharacterMode>(old_cfg.characterMode));
-    const bool new_raw_bitmap = State::isBitmapMode(static_cast<State::CharacterMode>(next_cfg.characterMode));
+    const State::CharacterMode old_effective_mode = ResolveEffectiveCharacterMode(old_config);
+    const State::CharacterMode new_effective_mode = ResolveEffectiveCharacterMode(next_config);
+    const bool old_raw_bitmap = State::isBitmapMode(static_cast<State::CharacterMode>(old_config.characterMode));
+    const bool new_raw_bitmap = State::isBitmapMode(static_cast<State::CharacterMode>(next_config.characterMode));
 
     // Full atomic rebuild via assignImportedBuffers() on bank change,
     // pictureRipMode toggle, or Text/ECM <-> Bitmap mode transition.
-    if (old_cfg.ramBank != next_cfg.ramBank
-        || old_cfg.pictureRipMode != next_cfg.pictureRipMode
-        || State::isBitmapMode(old_eff_mode) != State::isBitmapMode(new_eff_mode)
+    if (old_config.ramBank != next_config.ramBank
+        || old_config.pictureRipMode != next_config.pictureRipMode
+        || State::isBitmapMode(old_effective_mode) != State::isBitmapMode(new_effective_mode)
         || old_raw_bitmap != new_raw_bitmap) {
         _dirtyStages = StageMask(RipDirtyStage::kAll);
         _needsFullReset = true;
         return;
     }
 
-    uint32_t added = StageMask(RipDirtyStage::kNone);
+    uint32_t added_stages = StageMask(RipDirtyStage::kNone);
 
-    // 1. Charset & display mode changes.
-    if (old_cfg.charsetOrBitmapAddress != next_cfg.charsetOrBitmapAddress) {
-        added |= StageMask(RipDirtyStage::kCharset);
+    // 1. Charset and display mode changes.
+    if (old_config.charsetOrBitmapAddress != next_config.charsetOrBitmapAddress) {
+        added_stages |= StageMask(RipDirtyStage::kCharset);
     }
-    if (old_eff_mode != new_eff_mode) {
-        if (next_cfg.pictureRipMode) {
+    if (old_effective_mode != new_effective_mode) {
+        if (next_config.pictureRipMode) {
             // Switching Bitmap Hi-Res <-> Bitmap Multicolor changes how both
             // _tileColors and _colorMaps[0] are derived ((screen>>4) vs $D800).
-            added |= StageMask(RipDirtyStage::kCharset)
+            added_stages |= StageMask(RipDirtyStage::kCharset)
                 | StageMask(RipDirtyStage::kMap)
                 | StageMask(RipDirtyStage::kPalette);
         } else {
-            added |= StageMask(RipDirtyStage::kCharset);
+            added_stages |= StageMask(RipDirtyStage::kCharset);
         }
     }
 
-    // 2. Foreground color mode & Color RAM address.
-    if (!next_cfg.pictureRipMode && old_cfg.foregroundColorMode != next_cfg.foregroundColorMode) {
-        added |= StageMask(RipDirtyStage::kPalette);
+    // 2. Foreground color mode and Color RAM address.
+    if (!next_config.pictureRipMode && old_config.foregroundColorMode != next_config.foregroundColorMode) {
+        added_stages |= StageMask(RipDirtyStage::kPalette);
     }
-    if (old_cfg.colorRamAddress != next_cfg.colorRamAddress) {
-        added |= StageMask(RipDirtyStage::kMap) | StageMask(RipDirtyStage::kPalette);
-        if (next_cfg.pictureRipMode) {
-            added |= StageMask(RipDirtyStage::kCharset);
+    if (old_config.colorRamAddress != next_config.colorRamAddress) {
+        added_stages |= StageMask(RipDirtyStage::kMap) | StageMask(RipDirtyStage::kPalette);
+        if (next_config.pictureRipMode) {
+            added_stages |= StageMask(RipDirtyStage::kCharset);
         }
     }
 
-    // 3. Tileset composition & explicit tile/char color RAM table.
-    const bool tile_toggle_changed = (old_cfg.useTileTable != next_cfg.useTileTable);
-    const bool tile_size_changed = (old_cfg.tileSize != next_cfg.tileSize);
-    const bool tile_count_changed = (old_cfg.tileCount != next_cfg.tileCount);
-    const bool tile_data_changed = (old_cfg.tileTableAddress != next_cfg.tileTableAddress)
-        || (old_cfg.tileLayout != next_cfg.tileLayout);
+    // 3. Tileset composition and explicit tile/char color RAM table.
+    const bool tile_toggle_changed = (old_config.useTileTable != next_config.useTileTable);
+    const bool tile_size_changed = (old_config.tileSize != next_config.tileSize);
+    const bool tile_count_changed = (old_config.tileCount != next_config.tileCount);
+    const bool tile_data_changed = (old_config.tileTableAddress != next_config.tileTableAddress)
+        || (old_config.tileLayout != next_config.tileLayout);
 
-    if (!next_cfg.pictureRipMode) {
+    if (!next_config.pictureRipMode) {
         if (tile_toggle_changed
-            || (next_cfg.useTileTable && (tile_size_changed || tile_count_changed || tile_data_changed))) {
-            added |= StageMask(RipDirtyStage::kTileset);
+            || (next_config.useTileTable && (tile_size_changed || tile_count_changed || tile_data_changed))) {
+            added_stages |= StageMask(RipDirtyStage::kTileset);
             if (tile_toggle_changed || tile_count_changed || tile_size_changed) {
-                added |= StageMask(RipDirtyStage::kMap);
+                added_stages |= StageMask(RipDirtyStage::kMap);
             }
             if (tile_toggle_changed || tile_count_changed) {
-                added |= StageMask(RipDirtyStage::kPalette);
+                added_stages |= StageMask(RipDirtyStage::kPalette);
             }
         }
-        if (old_cfg.tileOrCharColorRamAddress != next_cfg.tileOrCharColorRamAddress) {
-            added |= StageMask(RipDirtyStage::kTileset) | StageMask(RipDirtyStage::kPalette);
+        if (old_config.tileOrCharColorRamAddress != next_config.tileOrCharColorRamAddress) {
+            added_stages |= StageMask(RipDirtyStage::kTileset) | StageMask(RipDirtyStage::kPalette);
         }
     }
 
     // 4. Character materials (never invalidates TileAtlasCache).
-    if (!next_cfg.pictureRipMode
-        && (old_cfg.charMaterialsRamAddress != next_cfg.charMaterialsRamAddress
-            || old_cfg.charMaterialsHighNibble != next_cfg.charMaterialsHighNibble)) {
-        added |= StageMask(RipDirtyStage::kMaterials);
+    if (!next_config.pictureRipMode
+        && (old_config.charMaterialsRamAddress != next_config.charMaterialsRamAddress
+            || old_config.charMaterialsHighNibble != next_config.charMaterialsHighNibble)) {
+        added_stages |= StageMask(RipDirtyStage::kMaterials);
     }
 
-    // 5. Screen RAM address & Custom Map geometry/address/layout.
-    if (old_cfg.screenRamAddress != next_cfg.screenRamAddress) {
-        added |= StageMask(RipDirtyStage::kMap);
-        if (next_cfg.pictureRipMode || UsesPerTileGuessedColors(next_cfg)) {
-            added |= StageMask(RipDirtyStage::kPalette);
+    // 5. Screen RAM address and Custom Map geometry/address/layout.
+    if (old_config.screenRamAddress != next_config.screenRamAddress) {
+        added_stages |= StageMask(RipDirtyStage::kMap);
+        if (next_config.pictureRipMode || UsesPerTileGuessedColors(next_config)) {
+            added_stages |= StageMask(RipDirtyStage::kPalette);
         }
     }
 
-    if (!next_cfg.pictureRipMode) {
-        const bool map_addr_changed = (old_cfg.mapRamAddress != next_cfg.mapRamAddress);
-        const bool map_size_changed = (old_cfg.mapSize != next_cfg.mapSize);
-        const bool map_format_changed = (old_cfg.mapLayout != next_cfg.mapLayout)
-            || (old_cfg.map16BitLE != next_cfg.map16BitLE);
-        if (map_addr_changed || map_size_changed || map_format_changed) {
-            added |= StageMask(RipDirtyStage::kMap);
-            if (UsesPerTileGuessedColors(next_cfg)) {
-                added |= StageMask(RipDirtyStage::kPalette);
+    if (!next_config.pictureRipMode) {
+        const bool map_address_changed = (old_config.mapRamAddress != next_config.mapRamAddress);
+        const bool map_size_changed = (old_config.mapSize != next_config.mapSize);
+        const bool map_format_changed = (old_config.mapLayout != next_config.mapLayout)
+            || (old_config.map16BitLE != next_config.map16BitLE);
+        if (map_address_changed || map_size_changed || map_format_changed) {
+            added_stages |= StageMask(RipDirtyStage::kMap);
+            if (UsesPerTileGuessedColors(next_config)) {
+                added_stages |= StageMask(RipDirtyStage::kPalette);
             }
         }
     }
 
-    // Note: `mapCropRect`-only changes intentionally add kNone (0 dirty stages).
-    _dirtyStages |= added;
+    // `mapCropRect`-only changes intentionally add kNone (0 dirty stages).
+    _dirtyStages |= added_stages;
 }
 
 const ViceRipConfig& ViceRipSession::config() const noexcept
@@ -375,13 +377,13 @@ void ViceRipSession::setPaletteOverrides(const VicePaletteOverrides& overrides)
     const VicePaletteOverrides old_overrides = _paletteOverrides;
     _paletteOverrides = overrides;
 
-    uint32_t added = StageMask(RipDirtyStage::kNone);
+    uint32_t added_stages = StageMask(RipDirtyStage::kNone);
     if (old_overrides.vicBgColors != overrides.vicBgColors
         || old_overrides.globalForeground != overrides.globalForeground) {
-        added |= StageMask(RipDirtyStage::kPalette);
+        added_stages |= StageMask(RipDirtyStage::kPalette);
     }
 
-    _dirtyStages |= added;
+    _dirtyStages |= added_stages;
 }
 
 const VicePaletteOverrides& ViceRipSession::paletteOverrides() const noexcept
@@ -416,7 +418,7 @@ uint32_t ViceRipSession::syncDirtyStages()
     }
 
     // Execute incremental stages strictly in deterministic dependency order:
-    // kCharset -> kTileset -> kMaterials -> kMap -> kPalette -> kSprites.
+    // kCharset -> kTileset -> kMaterials -> kMap -> kPalette.
     if (HasDirtyStage(stages_to_run, RipDirtyStage::kCharset)) {
         const State::CharacterMode target_mode = ResolveEffectiveCharacterMode(_config);
         _previewState->setCharacterModeDirect(target_mode);
@@ -491,11 +493,12 @@ uint32_t ViceRipSession::syncDirtyStages()
         _previewState->setForegroundColorModeDirect(palette_data.foregroundColorMode);
     }
 
-    // Explicitly invalidate TileAtlasCache ONLY when tile visual appearance changed
-    // (kCharset, kTileset, or kPalette). Direct State mutators emit zero signals and
-    // TileAtlasCache::sync() alone does not detect in-place charset or tile-color
-    // overwrites, whereas pure kMap (non-PER_TILE-guessed), kMaterials, and kSprites
-    // edits leave cached tile sheets untouched (0 tiles re-rasterized).
+    // Explicitly invalidate TileAtlasCache only when tile visual appearance
+    // changed (kCharset, kTileset, or kPalette). Direct State mutators emit
+    // zero signals and TileAtlasCache::sync() alone does not detect in-place
+    // charset or tile-color overwrites, whereas pure kMap (non-PER_TILE-guessed)
+    // and kMaterials edits leave cached tile sheets untouched (0 tiles
+    // re-rasterized).
     constexpr uint32_t kAtlasInvalidatingStages = StageMask(RipDirtyStage::kCharset)
         | StageMask(RipDirtyStage::kTileset)
         | StageMask(RipDirtyStage::kPalette);
@@ -627,14 +630,14 @@ Result<std::unique_ptr<State>> ViceRipSession::buildFinalizedNewProjectState(
                 result_state->getMapSize());
             if (crop.has_value()) {
                 const QSize pre_crop_map_size = result_state->getMapSize();
-                const State::ScreenColorMapBuffer* const src_screen_colors = result_state->isBitmapMode()
+                const State::ScreenColorMapBuffer* const source_screen_colors = result_state->isBitmapMode()
                     ? result_state->screenColorMapAt(0)
                     : nullptr;
                 CroppedMapBuffers cropped = CropMapBuffers(
                     pre_crop_map_size,
                     result_state->map(),
                     result_state->colorMap(),
-                    src_screen_colors,
+                    source_screen_colors,
                     *crop);
                 if (dropped_arbitrary_tileset) {
                     for (uint16_t& cell : cropped.map_cells) {

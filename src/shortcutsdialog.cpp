@@ -18,13 +18,16 @@ limitations under the License.
 
 #include "shortcutsdialog.h"
 
+#include <QAbstractItemView>
+#include <QDialog>
 #include <QDialogButtonBox>
 #include <QFont>
 #include <QHeaderView>
 #include <QKeySequence>
+#include <QLatin1Char>
 #include <QLineEdit>
-#include <QList>
 #include <QString>
+#include <QStringList>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QVBoxLayout>
@@ -117,15 +120,15 @@ void ShortcutsDialog::applyFilter(const QString& filter_text)
 {
     const QString needle = filter_text.trimmed();
     const int category_count = _treeWidget->topLevelItemCount();
-    for (int i = 0; i < category_count; ++i) {
-        QTreeWidgetItem* const category = _treeWidget->topLevelItem(i);
+    for (int category_index = 0; category_index < category_count; ++category_index) {
+        QTreeWidgetItem* const category = _treeWidget->topLevelItem(category_index);
         const bool category_matches = !needle.isEmpty()
             && category->text(0).contains(needle, Qt::CaseInsensitive);
         bool any_visible = false;
 
         const int child_count = category->childCount();
-        for (int j = 0; j < child_count; ++j) {
-            QTreeWidgetItem* const row = category->child(j);
+        for (int row_index = 0; row_index < child_count; ++row_index) {
+            QTreeWidgetItem* const row = category->child(row_index);
             const bool matches = needle.isEmpty() || category_matches
                 || row->text(0).contains(needle, Qt::CaseInsensitive)
                 || row->text(1).contains(needle, Qt::CaseInsensitive);

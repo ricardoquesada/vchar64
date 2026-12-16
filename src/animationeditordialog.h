@@ -14,12 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file animationeditordialog.h
- * @brief Dialog for configuring C64 tile frame-sequence and charset pixel-cycling animations.
- */
-
-#pragma once
+#ifndef VCHAR64_ANIMATIONEDITORDIALOG_H_
+#define VCHAR64_ANIMATIONEDITORDIALOG_H_
 
 #include <cstdint>
 
@@ -37,10 +33,9 @@ class QSpinBox;
 class QTabWidget;
 class State;
 
-/**
- * @brief Edits a project's `vchar64::AnimationSet` (PAL/NTSC timing, tile frame sequences,
- *        and zero-extra-char charset pixel-cycling animations) with live preview.
- */
+// Edits a project's `vchar64::AnimationSet` (PAL/NTSC timing, tile frame
+// sequences, and zero-extra-char charset pixel-cycling animations) with live
+// preview.
 class AnimationEditorDialog : public QDialog {
     Q_OBJECT
 
@@ -84,7 +79,7 @@ private:
     QLabel* _previewLabel = nullptr;
     QTabWidget* _tabs = nullptr;
 
-    // Tile animation controls
+    // Tile animation controls.
     QListWidget* _tileAnimList = nullptr;
     QLineEdit* _tileAnimNameEdit = nullptr;
     QSpinBox* _tileAnimSourceSpin = nullptr;
@@ -93,7 +88,7 @@ private:
     QSpinBox* _frameTileSpin = nullptr;
     QSpinBox* _frameDurationSpin = nullptr;
 
-    // Char cycle controls
+    // Char cycle controls.
     QListWidget* _cycleList = nullptr;
     QLineEdit* _cycleNameEdit = nullptr;
     QSpinBox* _cycleCharSpin = nullptr;
@@ -105,3 +100,5 @@ private:
     uint64_t _previewTick = 0ULL;
     bool _updatingUi = false;
 };
+
+#endif // VCHAR64_ANIMATIONEDITORDIALOG_H_

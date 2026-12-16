@@ -14,16 +14,14 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file tst_clipboard_and_network.cpp
- * @brief Headless `QTest` suite verifying `ClipboardCodec`, `ServerPreview` TCP wire framing, and `AutoUpdater`.
- *
- * Exercises `VC64CLIP` v1 clipboard fuzzing and bounds rejection, loopback TCP
- * `vchar64d` Contiki wire framing (`TYPE_HELLO`, `TYPE_SET_CHARS` `<= 64`-glyph
- * chunking, `TYPE_SET_MEM` `<= 512`-byte chunking, `TYPE_PING` ACK gating and
- * back-pressure flushing, active-document isolation, and socket teardown cleanup),
- * and `AutoUpdater` HTTPS enforcement plus semantic version ordering (`parseSemVer` / `isRemoteNewer`).
- */
+// Headless QTest suite verifying ClipboardCodec, ServerPreview TCP wire
+// framing, and AutoUpdater.
+//
+// Exercises VC64CLIP v1..v5 clipboard fuzzing and bounds rejection, loopback
+// TCP vchar64d Contiki wire framing (TYPE_HELLO, TYPE_SET_CHARS chunking,
+// TYPE_SET_MEM chunking, TYPE_PING ACK gating and back-pressure flushing,
+// active-document isolation, and socket teardown cleanup), and AutoUpdater
+// HTTPS enforcement plus semantic version ordering.
 
 #include <algorithm>
 #include <array>
@@ -34,8 +32,10 @@ limitations under the License.
 #include <memory>
 #include <random>
 #include <set>
+#include <utility>
 #include <vector>
 
+#include <QAbstractSocket>
 #include <QByteArray>
 #include <QCoreApplication>
 #include <QDataStream>
@@ -43,17 +43,23 @@ limitations under the License.
 #include <QGuiApplication>
 #include <QHostAddress>
 #include <QIODevice>
+#include <QMetaObject>
+#include <QPoint>
 #include <QSettings>
 #include <QSignalSpy>
+#include <QSize>
+#include <QString>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QUrl>
 #include <QtEndian>
+#include <QtGlobal>
 #include <QtTest>
 
 #include "autoupdater.h"
 #include "core/clipboardcodec.h"
+#include "core/result.h"
 #include "preview/c64previewlayout.h"
 #include "serverpreview.h"
 #include "serverprotocol.h"
@@ -63,249 +69,249 @@ namespace {
 
 constexpr char kClipMagic[8] = { 'V', 'C', '6', '4', 'C', 'L', 'I', 'P' };
 
+// Decoded Contiki vchar64d wire frame captured by MockContikiPreviewServer.
 struct ParsedWirePacket {
     uint8_t type = 0;
-    uint16_t addrOrIdx = 0;
+    uint16_t address_or_index = 0;
     uint16_t count = 0;
-    uint8_t valueOrToken = 0;
+    uint8_t value_or_token = 0;
     QByteArray payload;
-    QByteArray rawFrame;
-    int wireByteSize = 0;
+    QByteArray raw_frame;
+    int wire_byte_size = 0;
 };
 
-[[nodiscard]] uint16_t readUint16LE(const QByteArray& buf, qsizetype offset) noexcept
+// Reads a little-endian 16-bit unsigned integer from `buffer` at `offset`.
+[[nodiscard]] uint16_t ReadUint16LE(const QByteArray& buffer, qsizetype offset) noexcept
 {
     uint16_t raw = 0;
-    std::memcpy(&raw, buf.constData() + offset, sizeof(raw));
+    std::memcpy(&raw, buffer.constData() + offset, sizeof(raw));
     return qFromLittleEndian(raw);
 }
 
-/**
- * @brief Incrementally parses complete Contiki `vchar64d` frames from `rxStream`.
- *
- * Leaves any trailing partial frame in `rxStream` so TCP stream fragmentation
- * across `readyRead` chunks is handled deterministically.
- */
-[[nodiscard]] bool consumeWirePackets(
-    QByteArray& rxStream,
-    std::vector<ParsedWirePacket>& outPackets,
-    QString& outError)
+// Incrementally parses complete Contiki `vchar64d` frames from `rx_stream` and
+// appends them to `out_packets`. Leaves any trailing partial frame in
+// `rx_stream` so TCP stream fragmentation across `readyRead` chunks is handled
+// deterministically. Returns false and populates `out_error` on an unknown
+// packet opcode.
+[[nodiscard]] bool ConsumeWirePackets(
+    QByteArray& rx_stream,
+    std::vector<ParsedWirePacket>& out_packets,
+    QString& out_error)
 {
-    while (!rxStream.isEmpty()) {
-        const auto type = static_cast<uint8_t>(rxStream.at(0));
-        ParsedWirePacket pkt;
-        pkt.type = type;
+    while (!rx_stream.isEmpty()) {
+        const uint8_t type = static_cast<uint8_t>(rx_stream.at(0));
+        ParsedWirePacket packet;
+        packet.type = type;
 
         switch (type) {
         case TYPE_HELLO: {
-            if (rxStream.size() < 2) {
+            if (rx_stream.size() < 2) {
                 return true;
             }
-            pkt.valueOrToken = static_cast<uint8_t>(rxStream.at(1));
-            pkt.wireByteSize = 2;
+            packet.value_or_token = static_cast<uint8_t>(rx_stream.at(1));
+            packet.wire_byte_size = 2;
             break;
         }
         case TYPE_SET_BYTE_FOR_CHAR: {
-            if (rxStream.size() < 4) {
+            if (rx_stream.size() < 4) {
                 return true;
             }
-            pkt.addrOrIdx = readUint16LE(rxStream, 1);
-            pkt.valueOrToken = static_cast<uint8_t>(rxStream.at(3));
-            pkt.wireByteSize = 4;
+            packet.address_or_index = ReadUint16LE(rx_stream, 1);
+            packet.value_or_token = static_cast<uint8_t>(rx_stream.at(3));
+            packet.wire_byte_size = 4;
             break;
         }
         case TYPE_SET_CHAR: {
-            if (rxStream.size() < 10) {
+            if (rx_stream.size() < 10) {
                 return true;
             }
-            pkt.addrOrIdx = static_cast<uint8_t>(rxStream.at(1));
-            pkt.count = 1;
-            pkt.payload = rxStream.mid(2, 8);
-            pkt.wireByteSize = 10;
+            packet.address_or_index = static_cast<uint8_t>(rx_stream.at(1));
+            packet.count = 1;
+            packet.payload = rx_stream.mid(2, 8);
+            packet.wire_byte_size = 10;
             break;
         }
         case TYPE_SET_CHARS: {
-            if (rxStream.size() < 3) {
+            if (rx_stream.size() < 3) {
                 return true;
             }
-            const auto charIdx = static_cast<uint8_t>(rxStream.at(1));
-            const auto charCount = static_cast<uint8_t>(rxStream.at(2));
-            const qsizetype payloadBytes = static_cast<qsizetype>(charCount) * 8;
-            if (rxStream.size() < 3 + payloadBytes) {
+            const uint8_t char_index = static_cast<uint8_t>(rx_stream.at(1));
+            const uint8_t char_count = static_cast<uint8_t>(rx_stream.at(2));
+            const qsizetype payload_bytes = static_cast<qsizetype>(char_count) * 8;
+            if (rx_stream.size() < 3 + payload_bytes) {
                 return true;
             }
-            pkt.addrOrIdx = charIdx;
-            pkt.count = charCount;
-            pkt.payload = rxStream.mid(3, payloadBytes);
-            pkt.wireByteSize = static_cast<int>(3 + payloadBytes);
+            packet.address_or_index = char_index;
+            packet.count = char_count;
+            packet.payload = rx_stream.mid(3, payload_bytes);
+            packet.wire_byte_size = static_cast<int>(3 + payload_bytes);
             break;
         }
         case TYPE_SET_MEM: {
-            if (rxStream.size() < 5) {
+            if (rx_stream.size() < 5) {
                 return true;
             }
-            const uint16_t addr = readUint16LE(rxStream, 1);
-            const uint16_t count = readUint16LE(rxStream, 3);
-            if (rxStream.size() < 5 + static_cast<qsizetype>(count)) {
+            const uint16_t address = ReadUint16LE(rx_stream, 1);
+            const uint16_t count = ReadUint16LE(rx_stream, 3);
+            if (rx_stream.size() < 5 + static_cast<qsizetype>(count)) {
                 return true;
             }
-            pkt.addrOrIdx = addr;
-            pkt.count = count;
-            pkt.payload = rxStream.mid(5, static_cast<qsizetype>(count));
-            pkt.wireByteSize = 5 + static_cast<int>(count);
+            packet.address_or_index = address;
+            packet.count = count;
+            packet.payload = rx_stream.mid(5, static_cast<qsizetype>(count));
+            packet.wire_byte_size = 5 + static_cast<int>(count);
             break;
         }
         case TYPE_POKE: {
-            if (rxStream.size() < 4) {
+            if (rx_stream.size() < 4) {
                 return true;
             }
-            pkt.addrOrIdx = readUint16LE(rxStream, 1);
-            pkt.valueOrToken = static_cast<uint8_t>(rxStream.at(3));
-            pkt.wireByteSize = 4;
+            packet.address_or_index = ReadUint16LE(rx_stream, 1);
+            packet.value_or_token = static_cast<uint8_t>(rx_stream.at(3));
+            packet.wire_byte_size = 4;
             break;
         }
         case TYPE_FILL: {
-            if (rxStream.size() < 6) {
+            if (rx_stream.size() < 6) {
                 return true;
             }
-            pkt.addrOrIdx = readUint16LE(rxStream, 1);
-            pkt.valueOrToken = static_cast<uint8_t>(rxStream.at(3));
-            pkt.count = readUint16LE(rxStream, 4);
-            pkt.wireByteSize = 6;
+            packet.address_or_index = ReadUint16LE(rx_stream, 1);
+            packet.value_or_token = static_cast<uint8_t>(rx_stream.at(3));
+            packet.count = ReadUint16LE(rx_stream, 4);
+            packet.wire_byte_size = 6;
             break;
         }
         case TYPE_PING:
         case TYPE_PONG: {
-            if (rxStream.size() < 2) {
+            if (rx_stream.size() < 2) {
                 return true;
             }
-            pkt.valueOrToken = static_cast<uint8_t>(rxStream.at(1));
-            pkt.wireByteSize = 2;
+            packet.value_or_token = static_cast<uint8_t>(rx_stream.at(1));
+            packet.wire_byte_size = 2;
             break;
         }
         case TYPE_BYEBYE: {
-            pkt.wireByteSize = 1;
+            packet.wire_byte_size = 1;
             break;
         }
         default: {
-            outError = QStringLiteral("Unknown wire packet type: %1").arg(static_cast<int>(type));
+            out_error = QStringLiteral("Unknown wire packet type: %1").arg(static_cast<int>(type));
             return false;
         }
         }
 
-        pkt.rawFrame = rxStream.left(pkt.wireByteSize);
-        rxStream.remove(0, pkt.wireByteSize);
-        outPackets.push_back(std::move(pkt));
+        packet.raw_frame = rx_stream.left(packet.wire_byte_size);
+        rx_stream.remove(0, packet.wire_byte_size);
+        out_packets.push_back(std::move(packet));
     }
 
     return true;
 }
 
-/**
- * @brief Loopback mock of Contiki `server/vchar64d.c` tracking 1,400-byte uIP windows.
- */
+// Loopback mock of Contiki `server/vchar64d.c` tracking 1,400-byte uIP windows.
 class MockContikiPreviewServer final : public QObject {
     Q_OBJECT
 
 public:
-    explicit MockContikiPreviewServer(QTcpSocket* socket, bool autoPong = true, QObject* parent = nullptr)
+    explicit MockContikiPreviewServer(QTcpSocket* socket, bool auto_pong = true, QObject* parent = nullptr)
         : QObject(parent)
-        , _socket(socket)
-        , _autoPong(autoPong)
+        , socket_(socket)
+        , auto_pong_(auto_pong)
     {
-        QObject::connect(_socket, &QIODevice::readyRead, this, &MockContikiPreviewServer::onReadyRead);
-        if (_socket->bytesAvailable() > 0) {
-            onReadyRead();
+        QObject::connect(socket_, &QIODevice::readyRead, this, &MockContikiPreviewServer::OnReadyRead);
+        if (socket_->bytesAvailable() > 0) {
+            OnReadyRead();
         }
     }
 
-    void setAutoPong(bool enabled)
+    void SetAutoPong(bool enabled)
     {
-        _autoPong = enabled;
-        if (_autoPong) {
-            flushPendingPongs();
+        auto_pong_ = enabled;
+        if (auto_pong_) {
+            FlushPendingPongs();
         }
     }
 
-    void flushPendingPongs()
+    void FlushPendingPongs()
     {
-        while (!_pendingPongTokens.empty()) {
-            const uint8_t token = _pendingPongTokens.front();
-            _pendingPongTokens.erase(_pendingPongTokens.begin());
-            sendPong(token);
+        while (!pending_pong_tokens_.empty()) {
+            const uint8_t token = pending_pong_tokens_.front();
+            pending_pong_tokens_.erase(pending_pong_tokens_.begin());
+            SendPong(token);
         }
     }
 
-    void sendPong(uint8_t token)
+    void SendPong(uint8_t token)
     {
         QByteArray pong(2, '\0');
         pong[0] = static_cast<char>(static_cast<uint8_t>(TYPE_PONG));
         pong[1] = static_cast<char>(token);
-        _currentWindowBytes = 0;
-        _socket->write(pong);
-        _socket->flush();
+        current_window_bytes_ = 0;
+        socket_->write(pong);
+        socket_->flush();
     }
 
-    void clearRecordedPackets()
+    void ClearRecordedPackets()
     {
-        _packets.clear();
+        packets_.clear();
     }
 
-    [[nodiscard]] bool hasPacket(uint8_t type, uint16_t addrOrIdx) const noexcept
+    [[nodiscard]] bool HasPacket(uint8_t type, uint16_t address_or_index) const noexcept
     {
-        return std::any_of(_packets.begin(), _packets.end(), [type, addrOrIdx](const ParsedWirePacket& p) {
-            return p.type == type && p.addrOrIdx == addrOrIdx;
+        return std::any_of(packets_.begin(), packets_.end(), [type, address_or_index](const ParsedWirePacket& packet) {
+            return packet.type == type && packet.address_or_index == address_or_index;
         });
     }
 
-    [[nodiscard]] const std::vector<ParsedWirePacket>& packets() const noexcept { return _packets; }
-    [[nodiscard]] int maxObservedWindowBytes() const noexcept { return _maxObservedWindowBytes; }
-    [[nodiscard]] const QString& parseError() const noexcept { return _parseError; }
-    [[nodiscard]] const std::vector<uint8_t>& pendingPongTokens() const noexcept { return _pendingPongTokens; }
+    [[nodiscard]] const std::vector<ParsedWirePacket>& packets() const noexcept { return packets_; }
+    [[nodiscard]] int max_observed_window_bytes() const noexcept { return max_observed_window_bytes_; }
+    [[nodiscard]] const QString& parse_error() const noexcept { return parse_error_; }
+    [[nodiscard]] const std::vector<uint8_t>& pending_pong_tokens() const noexcept { return pending_pong_tokens_; }
 
 private slots:
-    void onReadyRead()
+    void OnReadyRead()
     {
-        _rxStream.append(_socket->readAll());
-        std::vector<ParsedWirePacket> newlyParsed;
-        if (!consumeWirePackets(_rxStream, newlyParsed, _parseError)) {
+        rx_stream_.append(socket_->readAll());
+        std::vector<ParsedWirePacket> newly_parsed;
+        if (!ConsumeWirePackets(rx_stream_, newly_parsed, parse_error_)) {
             return;
         }
 
-        for (ParsedWirePacket& pkt : newlyParsed) {
-            _currentWindowBytes += pkt.wireByteSize;
-            _maxObservedWindowBytes = std::max(_maxObservedWindowBytes, _currentWindowBytes);
+        for (ParsedWirePacket& packet : newly_parsed) {
+            current_window_bytes_ += packet.wire_byte_size;
+            max_observed_window_bytes_ = std::max(max_observed_window_bytes_, current_window_bytes_);
 
-            if (pkt.type == static_cast<uint8_t>(TYPE_PING)) {
-                if (_autoPong) {
-                    sendPong(pkt.valueOrToken);
+            if (packet.type == static_cast<uint8_t>(TYPE_PING)) {
+                if (auto_pong_) {
+                    SendPong(packet.value_or_token);
                 } else {
-                    _pendingPongTokens.push_back(pkt.valueOrToken);
+                    pending_pong_tokens_.push_back(packet.value_or_token);
                 }
             }
-            _packets.push_back(std::move(pkt));
+            packets_.push_back(std::move(packet));
         }
     }
 
 private:
-    QTcpSocket* _socket = nullptr;
-    bool _autoPong = true;
-    QByteArray _rxStream;
-    std::vector<ParsedWirePacket> _packets;
-    std::vector<uint8_t> _pendingPongTokens;
-    int _currentWindowBytes = 0;
-    int _maxObservedWindowBytes = 0;
-    QString _parseError;
+    QTcpSocket* socket_ = nullptr;
+    bool auto_pong_ = true;
+    QByteArray rx_stream_;
+    std::vector<ParsedWirePacket> packets_;
+    std::vector<uint8_t> pending_pong_tokens_;
+    int current_window_bytes_ = 0;
+    int max_observed_window_bytes_ = 0;
+    QString parse_error_;
 };
 
-// Reusable loopback TCP harness connecting a local ServerPreview to a MockContikiPreviewServer.
+// Reusable loopback TCP harness connecting a local ServerPreview to a
+// MockContikiPreviewServer.
 struct LoopbackPreviewHarness {
     QTcpServer server;
     ServerPreview preview;
-    QTcpSocket* serverSocket = nullptr;
+    QTcpSocket* server_socket = nullptr;
     std::unique_ptr<MockContikiPreviewServer> contiki;
 
-    bool connectWithState(State* state, bool auto_pong = true, bool wait_initial_sync = true)
+    bool ConnectWithState(State* state, bool auto_pong = true, bool wait_initial_sync = true)
     {
         if (!server.listen(QHostAddress::LocalHost, 0)) {
             return false;
@@ -318,17 +324,17 @@ struct LoopbackPreviewHarness {
         if (!connected) {
             return false;
         }
-        serverSocket = server.nextPendingConnection();
-        if (serverSocket == nullptr) {
+        server_socket = server.nextPendingConnection();
+        if (server_socket == nullptr) {
             return false;
         }
-        contiki = std::make_unique<MockContikiPreviewServer>(serverSocket, auto_pong, &server);
+        contiki = std::make_unique<MockContikiPreviewServer>(server_socket, auto_pong, &server);
         if (wait_initial_sync && auto_pong && state != nullptr && !state->isBitmapMode()) {
             return QTest::qWaitFor(
                 [this]() {
                     return !preview.isAwaitingPong()
                         && preview.queuedBytes() == 0U
-                        && contiki->hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U);
+                        && contiki->HasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U);
                 },
                 3000);
         }
@@ -336,81 +342,83 @@ struct LoopbackPreviewHarness {
     }
 };
 
-[[nodiscard]] QByteArray buildRawClipEnvelope(
+// Encodes a raw little-endian v2/v3 VC64CLIP header followed by `body`.
+[[nodiscard]] QByteArray BuildRawClipEnvelope(
     const char magic8[8],
     uint32_t version,
-    int32_t bufferType,
+    int32_t buffer_type,
     int32_t offset,
-    int32_t blockSize,
+    int32_t block_size,
     int32_t skip,
     int32_t count,
-    int32_t sourceRowWidth,
-    int32_t tileWidth,
-    int32_t tileHeight,
+    int32_t source_row_width,
+    int32_t tile_width,
+    int32_t tile_height,
     int32_t interleaved,
     const QByteArray& body)
 {
-    QByteArray out;
-    QDataStream stream(&out, QIODevice::WriteOnly);
+    QByteArray encoded;
+    QDataStream stream(&encoded, QIODevice::WriteOnly);
     stream.setByteOrder(QDataStream::LittleEndian);
     stream.setVersion(QDataStream::Qt_6_0);
     stream.writeRawData(magic8, 8);
     stream << version
-           << bufferType
+           << buffer_type
            << offset
-           << blockSize
+           << block_size
            << skip
            << count
-           << sourceRowWidth
-           << tileWidth
-           << tileHeight
+           << source_row_width
+           << tile_width
+           << tile_height
            << interleaved;
     if (!body.isEmpty()) {
         stream.writeRawData(body.constData(), static_cast<int>(body.size()));
     }
-    return out;
+    return encoded;
 }
 
-[[nodiscard]] QByteArray buildRawClipEnvelopeV4(
+// Encodes a raw little-endian v4 VC64CLIP header followed by `body`.
+[[nodiscard]] QByteArray BuildRawClipEnvelopeV4(
     const char* magic8,
     uint32_t version,
-    int32_t bufferType,
+    int32_t buffer_type,
     int32_t offset,
-    int32_t blockSize,
+    int32_t block_size,
     int32_t skip,
     int32_t count,
-    int32_t sourceRowWidth,
-    int32_t tileWidth,
-    int32_t tileHeight,
+    int32_t source_row_width,
+    int32_t tile_width,
+    int32_t tile_height,
     int32_t interleaved,
-    uint8_t layoutMode,
-    uint32_t tileCount,
+    uint8_t layout_mode,
+    uint32_t tile_count,
     const QByteArray& body)
 {
-    QByteArray out;
-    QDataStream stream(&out, QIODevice::WriteOnly);
+    QByteArray encoded;
+    QDataStream stream(&encoded, QIODevice::WriteOnly);
     stream.setByteOrder(QDataStream::LittleEndian);
     stream.setVersion(QDataStream::Qt_6_0);
     stream.writeRawData(magic8, 8);
     stream << version
-           << bufferType
+           << buffer_type
            << offset
-           << blockSize
+           << block_size
            << skip
            << count
-           << sourceRowWidth
-           << tileWidth
-           << tileHeight
+           << source_row_width
+           << tile_width
+           << tile_height
            << interleaved
-           << layoutMode
+           << layout_mode
            << uint8_t { 0U }
            << uint8_t { 0U }
            << uint8_t { 0U }
-           << tileCount;
+           << tile_count;
     if (!body.isEmpty()) {
         stream.writeRawData(body.constData(), static_cast<int>(body.size()));
     }
-    return out;
+    return encoded;
 }
 
 } // namespace
@@ -458,7 +466,7 @@ private slots:
     void testClipboardCodecV5AdversarialRejection();
 
 private:
-    QTemporaryDir _tempSettingsDir;
+    QTemporaryDir temp_settings_dir_;
 };
 
 void TestClipboardAndNetwork::initTestCase()
@@ -467,9 +475,9 @@ void TestClipboardAndNetwork::initTestCase()
     QVERIFY(QCoreApplication::instance() != nullptr);
     QVERIFY(qobject_cast<QGuiApplication*>(QCoreApplication::instance()) == nullptr);
 
-    QVERIFY(_tempSettingsDir.isValid());
-    QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, _tempSettingsDir.path());
-    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, _tempSettingsDir.path());
+    QVERIFY(temp_settings_dir_.isValid());
+    QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, temp_settings_dir_.path());
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, temp_settings_dir_.path());
 
     QCoreApplication::setOrganizationName(QStringLiteral("RetroMoeTestM3"));
     QCoreApplication::setApplicationName(QStringLiteral("VChar64HeadlessSuite4"));
@@ -483,11 +491,11 @@ void TestClipboardAndNetwork::cleanupTestCase()
     ServerPreview::deleteInstance();
 
     // Enforce zero QSettings side effects across all vchar64_net operations.
-    const QDir settingsDir(_tempSettingsDir.path());
+    const QDir settings_dir(temp_settings_dir_.path());
     QVERIFY2(
-        settingsDir.isEmpty(),
+        settings_dir.isEmpty(),
         qPrintable(QStringLiteral("Expected zero QSettings writes in %1, found: %2")
-                .arg(_tempSettingsDir.path(), settingsDir.entryList(QDir::NoDotAndDotDot | QDir::AllEntries).join(QLatin1Char(',')))));
+                .arg(temp_settings_dir_.path(), settings_dir.entryList(QDir::NoDotAndDotDot | QDir::AllEntries).join(QLatin1Char(',')))));
 }
 
 void TestClipboardAndNetwork::testClipboardCodecRoundTripsCharsTilesAndMap()
@@ -497,65 +505,65 @@ void TestClipboardAndNetwork::testClipboardCodecRoundTripsCharsTilesAndMap()
         QStringLiteral("application/x-vchar64-clip-v2"));
     QCOMPARE(ClipboardCodec::kFormatVersion, 5U);
 
-    // (A) CHARS round-trip (offset=5, blockSize=8, skip=8, count=4)
+    // (A) CHARS round-trip (offset=5, blockSize=8, skip=8, count=4).
     {
-        ClipboardPayload charsPayload;
-        charsPayload.type = State::CopyRange::CHARS;
-        charsPayload.offset = 5;
-        charsPayload.blockSize = 8;
-        charsPayload.skip = 8;
-        charsPayload.count = 4;
-        charsPayload.sourceRowWidth = 32;
-        charsPayload.tileProperties = State::TileProperties { QSize(1, 1), 1 };
-        for (size_t i = 0; i < charsPayload.charset.size(); ++i) {
-            charsPayload.charset[i] = static_cast<uint8_t>((i * 29U + 7U) & 0xFFU);
+        ClipboardPayload chars_payload;
+        chars_payload.type = State::CopyRange::CHARS;
+        chars_payload.offset = 5;
+        chars_payload.blockSize = 8;
+        chars_payload.skip = 8;
+        chars_payload.count = 4;
+        chars_payload.sourceRowWidth = 32;
+        chars_payload.tileProperties = State::TileProperties { QSize(1, 1), 1 };
+        for (size_t i = 0; i < chars_payload.charset.size(); ++i) {
+            chars_payload.charset[i] = static_cast<uint8_t>((i * 29U + 7U) & 0xFFU);
         }
-        charsPayload.tileColors = State::makeDefaultTileColorsBuffer();
+        chars_payload.tileColors = State::makeDefaultTileColorsBuffer();
         for (size_t i = 0; i < State::kLegacyTileColorsCount; ++i) {
-            charsPayload.tileColors[i] = static_cast<uint8_t>((i + 3U) & 0x0FU);
+            chars_payload.tileColors[i] = static_cast<uint8_t>((i + 3U) & 0x0FU);
         }
 
-        const QByteArray raw = ClipboardCodec::serialize(charsPayload);
-        const auto decodedRes = ClipboardCodec::deserialize(raw);
-        QVERIFY2(decodedRes.isOk(), qPrintable(decodedRes.errorMessage()));
+        const QByteArray raw = ClipboardCodec::serialize(chars_payload);
+        const vchar64::Result<ClipboardPayload> decoded_result = ClipboardCodec::deserialize(raw);
+        QVERIFY2(decoded_result.isOk(), qPrintable(decoded_result.errorMessage()));
 
-        const ClipboardPayload& decoded = decodedRes.value();
+        const ClipboardPayload& decoded = decoded_result.value();
         QCOMPARE(decoded.type, State::CopyRange::CHARS);
         QCOMPARE(decoded.offset, 5);
         QCOMPARE(decoded.blockSize, 8);
         QCOMPARE(decoded.skip, 8);
         QCOMPARE(decoded.count, 4);
         QCOMPARE(decoded.sourceRowWidth, 32);
-        QCOMPARE(decoded.tileProperties, charsPayload.tileProperties);
-        QCOMPARE(decoded.charset, charsPayload.charset);
-        QCOMPARE(decoded.tileColors, charsPayload.tileColors);
+        QCOMPARE(decoded.tileProperties, chars_payload.tileProperties);
+        QCOMPARE(decoded.charset, chars_payload.charset);
+        QCOMPARE(decoded.tileColors, chars_payload.tileColors);
         QVERIFY(decoded.mapCells.empty());
         QVERIFY(decoded.mapColors.empty());
     }
 
-    // (B) TILES round-trip (tw=3, th=2, interleaved=42, non-black tileColors)
+    // (B) TILES round-trip (tile_width=3, tile_height=2, interleaved=42, non-black tileColors).
     {
-        ClipboardPayload tilesPayload;
-        tilesPayload.type = State::CopyRange::TILES;
-        tilesPayload.offset = 2;
-        tilesPayload.blockSize = 3;
-        tilesPayload.skip = 5;
-        tilesPayload.count = 4;
-        tilesPayload.sourceRowWidth = 8;
-        tilesPayload.tileProperties = State::TileProperties { QSize(3, 2), 42 };
-        for (size_t i = 0; i < tilesPayload.charset.size(); ++i) {
-            tilesPayload.charset[i] = static_cast<uint8_t>((255U - (i & 0xFFU)) ^ 0x5AU);
+        ClipboardPayload tiles_payload;
+        tiles_payload.type = State::CopyRange::TILES;
+        tiles_payload.offset = 2;
+        tiles_payload.blockSize = 3;
+        tiles_payload.skip = 5;
+        tiles_payload.count = 4;
+        tiles_payload.sourceRowWidth = 8;
+        tiles_payload.tileProperties = State::TileProperties { QSize(3, 2), 42 };
+        for (size_t i = 0; i < tiles_payload.charset.size(); ++i) {
+            tiles_payload.charset[i] = static_cast<uint8_t>((255U - (i & 0xFFU)) ^ 0x5AU);
         }
-        tilesPayload.tileColors = State::makeDefaultTileColorsBuffer();
+        tiles_payload.tileColors = State::makeDefaultTileColorsBuffer();
         for (size_t i = 0; i < State::kLegacyTileColorsCount; ++i) {
-            tilesPayload.tileColors[i] = static_cast<uint8_t>(1U + (i % 15U));
+            tiles_payload.tileColors[i] = static_cast<uint8_t>(1U + (i % 15U));
         }
 
-        const QByteArray raw = ClipboardCodec::serialize(tilesPayload);
-        const auto decodedRes = ClipboardCodec::deserialize(raw);
-        QVERIFY2(decodedRes.isOk(), qPrintable(decodedRes.errorMessage()));
+        const QByteArray raw = ClipboardCodec::serialize(tiles_payload);
+        const vchar64::Result<ClipboardPayload> decoded_result = ClipboardCodec::deserialize(raw);
+        QVERIFY2(decoded_result.isOk(), qPrintable(decoded_result.errorMessage()));
 
-        const ClipboardPayload& decoded = decodedRes.value();
+        const ClipboardPayload& decoded = decoded_result.value();
         QCOMPARE(decoded.type, State::CopyRange::TILES);
         QCOMPARE(decoded.offset, 2);
         QCOMPARE(decoded.blockSize, 3);
@@ -564,40 +572,40 @@ void TestClipboardAndNetwork::testClipboardCodecRoundTripsCharsTilesAndMap()
         QCOMPARE(decoded.sourceRowWidth, 8);
         QCOMPARE(decoded.tileProperties.size, QSize(3, 2));
         QCOMPARE(decoded.tileProperties.interleaved, 42);
-        QCOMPARE(decoded.charset, tilesPayload.charset);
-        QCOMPARE(decoded.tileColors, tilesPayload.tileColors);
+        QCOMPARE(decoded.charset, tiles_payload.charset);
+        QCOMPARE(decoded.tileColors, tiles_payload.tileColors);
         QVERIFY(decoded.mapCells.empty());
         QVERIFY(decoded.mapColors.empty());
     }
 
-    // (C) MAP round-trip (sourceRowWidth=12, blockSize=12, skip=28, count=5, 60 map bytes)
+    // (C) MAP round-trip (sourceRowWidth=12, blockSize=12, skip=28, count=5, 60 map bytes).
     {
-        ClipboardPayload mapPayload;
-        mapPayload.type = State::CopyRange::MAP;
-        mapPayload.offset = 0;
-        mapPayload.blockSize = 12;
-        mapPayload.skip = 28;
-        mapPayload.count = 5;
-        mapPayload.sourceRowWidth = 12;
-        mapPayload.tileProperties = State::TileProperties { QSize(2, 2), 1 };
-        mapPayload.mapCells.resize(200U);
-        for (size_t i = 0; i < mapPayload.mapCells.size(); ++i) {
-            mapPayload.mapCells[i] = static_cast<uint8_t>((i * 41U + 13U) & 0xFFU);
+        ClipboardPayload map_payload;
+        map_payload.type = State::CopyRange::MAP;
+        map_payload.offset = 0;
+        map_payload.blockSize = 12;
+        map_payload.skip = 28;
+        map_payload.count = 5;
+        map_payload.sourceRowWidth = 12;
+        map_payload.tileProperties = State::TileProperties { QSize(2, 2), 1 };
+        map_payload.mapCells.resize(200U);
+        for (size_t i = 0; i < map_payload.mapCells.size(); ++i) {
+            map_payload.mapCells[i] = static_cast<uint8_t>((i * 41U + 13U) & 0xFFU);
         }
-        // Also test compact 60-byte contiguous selection (skip=0, offset=0, blockSize=12, count=5)
-        ClipboardPayload compactMapPayload = mapPayload;
-        compactMapPayload.skip = 0;
-        compactMapPayload.mapCells.resize(60U);
-        for (size_t i = 0; i < compactMapPayload.mapCells.size(); ++i) {
-            compactMapPayload.mapCells[i] = static_cast<uint8_t>((i * 17U + 9U) & 0xFFU);
+        // Also test compact 60-byte contiguous selection (skip=0, offset=0, blockSize=12, count=5).
+        ClipboardPayload compact_map_payload = map_payload;
+        compact_map_payload.skip = 0;
+        compact_map_payload.mapCells.resize(60U);
+        for (size_t i = 0; i < compact_map_payload.mapCells.size(); ++i) {
+            compact_map_payload.mapCells[i] = static_cast<uint8_t>((i * 17U + 9U) & 0xFFU);
         }
 
-        for (const ClipboardPayload& candidate : { compactMapPayload, mapPayload }) {
+        for (const ClipboardPayload& candidate : { compact_map_payload, map_payload }) {
             const QByteArray raw = ClipboardCodec::serialize(candidate);
-            const auto decodedRes = ClipboardCodec::deserialize(raw);
-            QVERIFY2(decodedRes.isOk(), qPrintable(decodedRes.errorMessage()));
+            const vchar64::Result<ClipboardPayload> decoded_result = ClipboardCodec::deserialize(raw);
+            QVERIFY2(decoded_result.isOk(), qPrintable(decoded_result.errorMessage()));
 
-            const ClipboardPayload& decoded = decodedRes.value();
+            const ClipboardPayload& decoded = decoded_result.value();
             QCOMPARE(decoded.type, State::CopyRange::MAP);
             QCOMPARE(decoded.offset, candidate.offset);
             QCOMPARE(decoded.blockSize, candidate.blockSize);
@@ -627,9 +635,9 @@ void TestClipboardAndNetwork::testClipboardCodecV3MapColorsAndV2BackwardsCompat(
         payload.mapColors = { 0xA5U, 0xFFU, 0x10U, 0x01U, 0x22U, 0x33U, 0x44U, 0x55U, 0x66U, 0x77U, 0x88U, 0x99U };
 
         const QByteArray raw = ClipboardCodec::serialize(payload);
-        const auto decodedRes = ClipboardCodec::deserialize(raw);
-        QVERIFY2(decodedRes.isOk(), qPrintable(decodedRes.errorMessage()));
-        const ClipboardPayload& decoded = decodedRes.value();
+        const vchar64::Result<ClipboardPayload> decoded_result = ClipboardCodec::deserialize(raw);
+        QVERIFY2(decoded_result.isOk(), qPrintable(decoded_result.errorMessage()));
+        const ClipboardPayload& decoded = decoded_result.value();
         QCOMPARE(decoded.mapCells, payload.mapCells);
         QCOMPARE(decoded.mapColors.size(), static_cast<size_t>(12));
         QCOMPARE(decoded.mapColors[0], static_cast<uint8_t>(0x05U));
@@ -649,39 +657,39 @@ void TestClipboardAndNetwork::testClipboardCodecV3MapColorsAndV2BackwardsCompat(
         payload.sourceRowWidth = 2;
         payload.mapCells = { 1U, 2U, 3U, 4U };
 
-        const auto decodedRes = ClipboardCodec::deserialize(ClipboardCodec::serialize(payload));
-        QVERIFY2(decodedRes.isOk(), qPrintable(decodedRes.errorMessage()));
-        QCOMPARE(decodedRes.value().mapCells, payload.mapCells);
-        QVERIFY(decodedRes.value().mapColors.empty());
+        const vchar64::Result<ClipboardPayload> decoded_result = ClipboardCodec::deserialize(ClipboardCodec::serialize(payload));
+        QVERIFY2(decoded_result.isOk(), qPrintable(decoded_result.errorMessage()));
+        QCOMPARE(decoded_result.value().mapCells, payload.mapCells);
+        QVERIFY(decoded_result.value().mapColors.empty());
     }
 
     // 3. v2 backwards compatibility for MAP and CHARS payloads.
     {
-        QByteArray v2MapBody;
-        QDataStream s(&v2MapBody, QIODevice::WriteOnly);
-        s.setByteOrder(QDataStream::LittleEndian);
-        s.setVersion(QDataStream::Qt_6_0);
-        s << static_cast<uint32_t>(4U);
-        v2MapBody.append(QByteArray::fromHex("01020304"));
-        const QByteArray v2Map = buildRawClipEnvelope(
-            kClipMagic, 2U, 2, 0, 2, 0, 2, 2, 1, 1, 1, v2MapBody);
-        const auto decodedMap = ClipboardCodec::deserialize(v2Map);
-        QVERIFY2(decodedMap.isOk(), qPrintable(decodedMap.errorMessage()));
-        QCOMPARE(decodedMap.value().mapCells, (State::MapBuffer { 1U, 2U, 3U, 4U }));
-        QVERIFY(decodedMap.value().mapColors.empty());
+        QByteArray v2_map_body;
+        QDataStream map_stream(&v2_map_body, QIODevice::WriteOnly);
+        map_stream.setByteOrder(QDataStream::LittleEndian);
+        map_stream.setVersion(QDataStream::Qt_6_0);
+        map_stream << static_cast<uint32_t>(4U);
+        v2_map_body.append(QByteArray::fromHex("01020304"));
+        const QByteArray v2_map = BuildRawClipEnvelope(
+            kClipMagic, 2U, 2, 0, 2, 0, 2, 2, 1, 1, 1, v2_map_body);
+        const vchar64::Result<ClipboardPayload> decoded_map = ClipboardCodec::deserialize(v2_map);
+        QVERIFY2(decoded_map.isOk(), qPrintable(decoded_map.errorMessage()));
+        QCOMPARE(decoded_map.value().mapCells, (State::MapBuffer { 1U, 2U, 3U, 4U }));
+        QVERIFY(decoded_map.value().mapColors.empty());
 
-        QByteArray v2CharsBody;
-        QDataStream cs(&v2CharsBody, QIODevice::WriteOnly);
-        cs.setByteOrder(QDataStream::LittleEndian);
-        cs.setVersion(QDataStream::Qt_6_0);
-        cs << static_cast<uint32_t>(State::CHAR_BUFFER_SIZE + State::kLegacyTileColorsCount);
-        v2CharsBody.append(QByteArray(State::CHAR_BUFFER_SIZE, '\x33'));
-        v2CharsBody.append(QByteArray(State::kLegacyTileColorsCount, '\x07'));
-        const QByteArray v2Chars = buildRawClipEnvelope(
-            kClipMagic, 2U, 0, 0, 4, 0, 1, 32, 1, 1, 1, v2CharsBody);
-        const auto decodedChars = ClipboardCodec::deserialize(v2Chars);
-        QVERIFY2(decodedChars.isOk(), qPrintable(decodedChars.errorMessage()));
-        QVERIFY(decodedChars.value().mapColors.empty());
+        QByteArray v2_chars_body;
+        QDataStream chars_stream(&v2_chars_body, QIODevice::WriteOnly);
+        chars_stream.setByteOrder(QDataStream::LittleEndian);
+        chars_stream.setVersion(QDataStream::Qt_6_0);
+        chars_stream << static_cast<uint32_t>(State::CHAR_BUFFER_SIZE + State::kLegacyTileColorsCount);
+        v2_chars_body.append(QByteArray(State::CHAR_BUFFER_SIZE, '\x33'));
+        v2_chars_body.append(QByteArray(State::kLegacyTileColorsCount, '\x07'));
+        const QByteArray v2_chars = BuildRawClipEnvelope(
+            kClipMagic, 2U, 0, 0, 4, 0, 1, 32, 1, 1, 1, v2_chars_body);
+        const vchar64::Result<ClipboardPayload> decoded_chars = ClipboardCodec::deserialize(v2_chars);
+        QVERIFY2(decoded_chars.isOk(), qPrintable(decoded_chars.errorMessage()));
+        QVERIFY(decoded_chars.value().mapColors.empty());
     }
 }
 
@@ -696,23 +704,23 @@ void TestClipboardAndNetwork::testClipboardCodecFromStateSelectionPerCharOnly()
     }
     QVERIFY(state.replaceMap(QSize(5, 4), tiles, colors));
 
-    State::CopyRange sel { };
-    sel.type = State::CopyRange::MAP;
-    sel.offset = 1 * 5 + 1; // (1, 1)
-    sel.blockSize = 3;
-    sel.skip = 2;
-    sel.count = 2;
-    sel.sourceRowWidth = 5;
+    State::CopyRange selection { };
+    selection.type = State::CopyRange::MAP;
+    selection.offset = 1 * 5 + 1; // (1, 1)
+    selection.blockSize = 3;
+    selection.skip = 2;
+    selection.count = 2;
+    selection.sourceRowWidth = 5;
 
     state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
-    QVERIFY(ClipboardCodec::fromStateSelection(state, sel).mapColors.empty());
+    QVERIFY(ClipboardCodec::fromStateSelection(state, selection).mapColors.empty());
 
     state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
-    QVERIFY(ClipboardCodec::fromStateSelection(state, sel).mapColors.empty());
+    QVERIFY(ClipboardCodec::fromStateSelection(state, selection).mapColors.empty());
 
     state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
-    const ClipboardPayload perCharPayload = ClipboardCodec::fromStateSelection(state, sel);
-    const std::vector<uint8_t> expectedColors = {
+    const ClipboardPayload per_char_payload = ClipboardCodec::fromStateSelection(state, selection);
+    const std::vector<uint8_t> expected_colors = {
         colors[6],
         colors[7],
         colors[8],
@@ -720,133 +728,133 @@ void TestClipboardAndNetwork::testClipboardCodecFromStateSelectionPerCharOnly()
         colors[12],
         colors[13],
     };
-    QCOMPARE(perCharPayload.mapColors, expectedColors);
+    QCOMPARE(per_char_payload.mapColors, expected_colors);
 }
 
 void TestClipboardAndNetwork::testClipboardCodecV3MalformedAndTruncatedRejection()
 {
-    auto makeMapEnvelope = [](uint32_t byteCount, const QByteArray& trailer) {
+    const auto make_map_envelope = [](uint32_t byte_count, const QByteArray& trailer) {
         QByteArray body;
-        QDataStream s(&body, QIODevice::WriteOnly);
-        s.setByteOrder(QDataStream::LittleEndian);
-        s.setVersion(QDataStream::Qt_6_0);
-        s << byteCount;
-        body.append(QByteArray(static_cast<qsizetype>(byteCount), '\x11'));
+        QDataStream body_stream(&body, QIODevice::WriteOnly);
+        body_stream.setByteOrder(QDataStream::LittleEndian);
+        body_stream.setVersion(QDataStream::Qt_6_0);
+        body_stream << byte_count;
+        body.append(QByteArray(static_cast<qsizetype>(byte_count), '\x11'));
         body.append(trailer);
-        return buildRawClipEnvelope(kClipMagic, 3U, 2, 0, 2, 0, 2, 2, 1, 1, 1, body);
+        return BuildRawClipEnvelope(kClipMagic, 3U, 2, 0, 2, 0, 2, 2, 1, 1, 1, body);
     };
 
     // 1. Missing 4-byte color_bytes trailer.
-    QVERIFY(!ClipboardCodec::deserialize(makeMapEnvelope(4U, QByteArray { })).isOk());
+    QVERIFY(!ClipboardCodec::deserialize(make_map_envelope(4U, QByteArray { })).isOk());
 
     // 2. color_bytes != 0 && color_bytes != byte_count.
     {
         QByteArray trailer;
-        QDataStream ts(&trailer, QIODevice::WriteOnly);
-        ts.setByteOrder(QDataStream::LittleEndian);
-        ts.setVersion(QDataStream::Qt_6_0);
-        ts << static_cast<uint32_t>(3U);
+        QDataStream trailer_stream(&trailer, QIODevice::WriteOnly);
+        trailer_stream.setByteOrder(QDataStream::LittleEndian);
+        trailer_stream.setVersion(QDataStream::Qt_6_0);
+        trailer_stream << static_cast<uint32_t>(3U);
         trailer.append(QByteArray(3, '\x05'));
-        QVERIFY(!ClipboardCodec::deserialize(makeMapEnvelope(4U, trailer)).isOk());
+        QVERIFY(!ClipboardCodec::deserialize(make_map_envelope(4U, trailer)).isOk());
     }
 
     // 3. Truncated mapColors (color_bytes == 4, only 2 bytes present).
     {
         QByteArray trailer;
-        QDataStream ts(&trailer, QIODevice::WriteOnly);
-        ts.setByteOrder(QDataStream::LittleEndian);
-        ts.setVersion(QDataStream::Qt_6_0);
-        ts << static_cast<uint32_t>(4U);
+        QDataStream trailer_stream(&trailer, QIODevice::WriteOnly);
+        trailer_stream.setByteOrder(QDataStream::LittleEndian);
+        trailer_stream.setVersion(QDataStream::Qt_6_0);
+        trailer_stream << static_cast<uint32_t>(4U);
         trailer.append(QByteArray(2, '\x05'));
-        QVERIFY(!ClipboardCodec::deserialize(makeMapEnvelope(4U, trailer)).isOk());
+        QVERIFY(!ClipboardCodec::deserialize(make_map_envelope(4U, trailer)).isOk());
     }
 
     // 4. Extra trailing bytes after mapColors.
     {
         QByteArray trailer;
-        QDataStream ts(&trailer, QIODevice::WriteOnly);
-        ts.setByteOrder(QDataStream::LittleEndian);
-        ts.setVersion(QDataStream::Qt_6_0);
-        ts << static_cast<uint32_t>(4U);
+        QDataStream trailer_stream(&trailer, QIODevice::WriteOnly);
+        trailer_stream.setByteOrder(QDataStream::LittleEndian);
+        trailer_stream.setVersion(QDataStream::Qt_6_0);
+        trailer_stream << static_cast<uint32_t>(4U);
         trailer.append(QByteArray(5, '\x05'));
-        QVERIFY(!ClipboardCodec::deserialize(makeMapEnvelope(4U, trailer)).isOk());
+        QVERIFY(!ClipboardCodec::deserialize(make_map_envelope(4U, trailer)).isOk());
     }
 
     // 5. Extra trailing bytes on v3 CHARS/TILES.
     {
         QByteArray body;
-        QDataStream s(&body, QIODevice::WriteOnly);
-        s.setByteOrder(QDataStream::LittleEndian);
-        s.setVersion(QDataStream::Qt_6_0);
-        s << static_cast<uint32_t>(State::CHAR_BUFFER_SIZE + State::kLegacyTileColorsCount);
+        QDataStream body_stream(&body, QIODevice::WriteOnly);
+        body_stream.setByteOrder(QDataStream::LittleEndian);
+        body_stream.setVersion(QDataStream::Qt_6_0);
+        body_stream << static_cast<uint32_t>(State::CHAR_BUFFER_SIZE + State::kLegacyTileColorsCount);
         body.append(QByteArray(State::CHAR_BUFFER_SIZE + State::kLegacyTileColorsCount, '\x22'));
         body.append('\x00');
-        const QByteArray extraChars = buildRawClipEnvelope(
+        const QByteArray extra_chars = BuildRawClipEnvelope(
             kClipMagic, 3U, 0, 0, 4, 0, 1, 32, 1, 1, 1, body);
-        QVERIFY(!ClipboardCodec::deserialize(extraChars).isOk());
+        QVERIFY(!ClipboardCodec::deserialize(extra_chars).isOk());
     }
 }
 
 void TestClipboardAndNetwork::testCutAndPasteCommandsDualPlaneUndoRedo()
 {
     State state(QString(), QSize(6, 4));
-    const State::MapBuffer map0Tiles(24U, 0x05U);
-    const State::ColorMapBuffer map0Colors(24U, 0x03U);
-    State::MapBuffer map1Tiles(24U, 0x40U);
-    State::ColorMapBuffer map1Colors(24U, 0x09U);
+    const State::MapBuffer map0_tiles(24U, 0x05U);
+    const State::ColorMapBuffer map0_colors(24U, 0x03U);
+    State::MapBuffer map1_tiles(24U, 0x40U);
+    State::ColorMapBuffer map1_colors(24U, 0x09U);
     for (size_t i = 0U; i < 24U; ++i) {
-        map1Tiles[i] = static_cast<uint16_t>(0x40U + i);
-        map1Colors[i] = static_cast<uint8_t>((i + 1U) & 0x0FU);
+        map1_tiles[i] = static_cast<uint16_t>(0x40U + i);
+        map1_colors[i] = static_cast<uint8_t>((i + 1U) & 0x0FU);
     }
-    QVERIFY(state.replaceMaps(QSize(6, 4), { map0Tiles, map1Tiles }, { map0Colors, map1Colors }));
+    QVERIFY(state.replaceMaps(QSize(6, 4), { map0_tiles, map1_tiles }, { map0_colors, map1_colors }));
     state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
     state.clearUndoStack();
 
     // 1. Cross-map paste with mapColors from Map 1 (1,1) 2x2 onto Map 0 (2,1).
-    State::CopyRange sel { };
-    sel.type = State::CopyRange::MAP;
-    sel.offset = 1 * 6 + 1;
-    sel.blockSize = 2;
-    sel.skip = 4;
-    sel.count = 2;
-    sel.sourceRowWidth = 6;
+    State::CopyRange selection { };
+    selection.type = State::CopyRange::MAP;
+    selection.offset = 1 * 6 + 1;
+    selection.blockSize = 2;
+    selection.skip = 4;
+    selection.count = 2;
+    selection.sourceRowWidth = 6;
     state.setMapIndex(1);
-    const ClipboardPayload clip = ClipboardCodec::fromStateSelection(state, sel);
+    const ClipboardPayload clip = ClipboardCodec::fromStateSelection(state, selection);
     QCOMPARE(clip.mapColors.size(), static_cast<size_t>(4));
 
     state.setMapIndex(0);
     state.paste(1 * 6 + 2, clip);
-    QCOMPARE(state.getTileIndexFromMap(0, QPoint(2, 1)), static_cast<int>(map1Tiles[7]));
-    QCOMPARE(state.getColorFromMap(0, QPoint(2, 1)), static_cast<int>(map1Colors[7]));
-    QCOMPARE(state.getColorFromMap(0, QPoint(3, 2)), static_cast<int>(map1Colors[14]));
+    QCOMPARE(state.getTileIndexFromMap(0, QPoint(2, 1)), static_cast<int>(map1_tiles[7]));
+    QCOMPARE(state.getColorFromMap(0, QPoint(2, 1)), static_cast<int>(map1_colors[7]));
+    QCOMPARE(state.getColorFromMap(0, QPoint(3, 2)), static_cast<int>(map1_colors[14]));
     QCOMPARE(state.getColorFromMap(0, QPoint(0, 0)), 3);
 
     // Undo/redo restores both planes cleanly.
     state.undo();
-    QCOMPARE(state.mapAt(0), map0Tiles);
-    QCOMPARE(state.colorMapAt(0), map0Colors);
+    QCOMPARE(state.mapAt(0), map0_tiles);
+    QCOMPARE(state.colorMapAt(0), map0_colors);
     state.redo();
-    QCOMPARE(state.getColorFromMap(0, QPoint(2, 1)), static_cast<int>(map1Colors[7]));
+    QCOMPARE(state.getColorFromMap(0, QPoint(2, 1)), static_cast<int>(map1_colors[7]));
 
     // 2. Tile-only paste (empty mapColors) leaves target _colorMaps untouched.
-    const State::ColorMapBuffer colorsBeforeTileOnly = state.colorMapAt(0);
-    ClipboardPayload tileOnlyClip = clip;
-    tileOnlyClip.mapColors.clear();
-    state.paste(0, tileOnlyClip);
-    QCOMPARE(state.getTileIndexFromMap(0, QPoint(0, 0)), static_cast<int>(map1Tiles[7]));
-    QCOMPARE(state.colorMapAt(0), colorsBeforeTileOnly);
+    const State::ColorMapBuffer colors_before_tile_only = state.colorMapAt(0);
+    ClipboardPayload tile_only_clip = clip;
+    tile_only_clip.mapColors.clear();
+    state.paste(0, tile_only_clip);
+    QCOMPARE(state.getTileIndexFromMap(0, QPoint(0, 0)), static_cast<int>(map1_tiles[7]));
+    QCOMPARE(state.colorMapAt(0), colors_before_tile_only);
 
     // 3. CutCommand in PER_CHAR clears tiles to 0U and resets colors to TILE_COLORS_DEFAULT.
-    const State::MapBuffer tilesBeforeCut = state.mapAt(0);
-    const State::ColorMapBuffer colorsBeforeCut = state.colorMapAt(0);
-    State::CopyRange cutSel { };
-    cutSel.type = State::CopyRange::MAP;
-    cutSel.offset = 1 * 6 + 2;
-    cutSel.blockSize = 2;
-    cutSel.skip = 4;
-    cutSel.count = 2;
-    cutSel.sourceRowWidth = 6;
-    state.cut(cutSel);
+    const State::MapBuffer tiles_before_cut = state.mapAt(0);
+    const State::ColorMapBuffer colors_before_cut = state.colorMapAt(0);
+    State::CopyRange cut_selection { };
+    cut_selection.type = State::CopyRange::MAP;
+    cut_selection.offset = 1 * 6 + 2;
+    cut_selection.blockSize = 2;
+    cut_selection.skip = 4;
+    cut_selection.count = 2;
+    cut_selection.sourceRowWidth = 6;
+    state.cut(cut_selection);
     for (int y = 1; y <= 2; ++y) {
         for (int x = 2; x <= 3; ++x) {
             QCOMPARE(state.getTileIndexFromMap(0, QPoint(x, y)), 0);
@@ -854,8 +862,8 @@ void TestClipboardAndNetwork::testCutAndPasteCommandsDualPlaneUndoRedo()
         }
     }
     state.undo();
-    QCOMPARE(state.mapAt(0), tilesBeforeCut);
-    QCOMPARE(state.colorMapAt(0), colorsBeforeCut);
+    QCOMPARE(state.mapAt(0), tiles_before_cut);
+    QCOMPARE(state.colorMapAt(0), colors_before_cut);
     state.redo();
     QCOMPARE(state.getTileIndexFromMap(0, QPoint(2, 1)), 0);
     QCOMPARE(state.getColorFromMap(0, QPoint(2, 1)), static_cast<int>(State::TILE_COLORS_DEFAULT));
@@ -866,92 +874,92 @@ void TestClipboardAndNetwork::testC64PreviewColorRamInPerCharMode()
     State state;
     state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
     state.setPenColorDirect(State::PEN_FOREGROUND, 7U); // Yellow
-    for (int t = 0; t < State::TILE_COLORS_BUFFER_SIZE; ++t) {
-        state.setTileColorDirect(t, 2U); // Stale PER_TILE Red must be ignored
+    for (int tile_index = 0; tile_index < State::TILE_COLORS_BUFFER_SIZE; ++tile_index) {
+        state.setTileColorDirect(tile_index, 2U); // Stale PER_TILE Red must be ignored
     }
 
-    const std::array<QSize, 4> tileSizes = {
+    static constexpr std::array<QSize, 4> kTileSizes = {
         QSize(1, 1),
         QSize(2, 2),
         QSize(7, 4),
         QSize(7, 7),
     };
-    for (const QSize& tileSize : tileSizes) {
-        QVERIFY(state.setTilePropertiesDirect(State::TileProperties { tileSize, 1 }));
-        const auto colorRam = vchar64::buildC64PreviewColorRam(state);
-        QCOMPARE(colorRam.size(), static_cast<size_t>(1000));
-        for (size_t idx = 0U; idx < 1000U; ++idx) {
-            QCOMPARE(colorRam[idx], static_cast<uint8_t>(7U));
+    for (const QSize& tile_size : kTileSizes) {
+        QVERIFY(state.setTilePropertiesDirect(State::TileProperties { tile_size, 1 }));
+        const vchar64::C64ScreenBuffer color_ram = vchar64::buildC64PreviewColorRam(state);
+        QCOMPARE(color_ram.size(), static_cast<size_t>(1000));
+        for (size_t cell_index = 0U; cell_index < 1000U; ++cell_index) {
+            QCOMPARE(color_ram[cell_index], static_cast<uint8_t>(7U));
         }
     }
 }
 
 void TestClipboardAndNetwork::testClipboardCodecAdversarialFuzzRejection()
 {
-    const QByteArray dummyCharsBody(
+    const QByteArray dummy_chars_body(
         static_cast<qsizetype>(State::CHAR_BUFFER_SIZE + State::kLegacyTileColorsCount),
         '\x11');
 
-    // (1) Empty buffer
+    // (1) Empty buffer.
     QVERIFY(!ClipboardCodec::deserialize(QByteArray { }).isOk());
 
-    // (2) Raw sizeof(State::CopyRange) C-struct bytes
+    // (2) Raw sizeof(State::CopyRange) C-struct bytes.
     {
-        State::CopyRange legacyStruct { };
-        legacyStruct.offset = 0;
-        legacyStruct.blockSize = 8;
-        legacyStruct.count = 1;
-        legacyStruct.type = State::CopyRange::CHARS;
-        legacyStruct.tileProperties = State::TileProperties { QSize(1, 1), 1 };
-        QByteArray rawStruct(reinterpret_cast<const char*>(&legacyStruct), sizeof(legacyStruct));
-        QVERIFY(!ClipboardCodec::deserialize(rawStruct).isOk());
+        State::CopyRange legacy_struct { };
+        legacy_struct.offset = 0;
+        legacy_struct.blockSize = 8;
+        legacy_struct.count = 1;
+        legacy_struct.type = State::CopyRange::CHARS;
+        legacy_struct.tileProperties = State::TileProperties { QSize(1, 1), 1 };
+        QByteArray raw_struct(reinterpret_cast<const char*>(&legacy_struct), sizeof(legacy_struct));
+        QVERIFY(!ClipboardCodec::deserialize(raw_struct).isOk());
     }
 
-    // (3) Bad magic "VC64NOPE"
+    // (3) Bad magic "VC64NOPE".
     {
-        constexpr char badMagic[8] = { 'V', 'C', '6', '4', 'N', 'O', 'P', 'E' };
-        const QByteArray bad = buildRawClipEnvelope(
-            badMagic, 2U, 0, 0, 1, 0, 1, 32, 1, 1, 1, dummyCharsBody);
+        static constexpr char kBadMagic[8] = { 'V', 'C', '6', '4', 'N', 'O', 'P', 'E' };
+        const QByteArray bad = BuildRawClipEnvelope(
+            kBadMagic, 2U, 0, 0, 1, 0, 1, 32, 1, 1, 1, dummy_chars_body);
         QVERIFY(!ClipboardCodec::deserialize(bad).isOk());
     }
 
-    // (4) Unsupported versions 1 and 99
-    for (uint32_t badVer : { 1U, 99U }) {
-        const QByteArray bad = buildRawClipEnvelope(
-            kClipMagic, badVer, 0, 0, 1, 0, 1, 32, 1, 1, 1, dummyCharsBody);
+    // (4) Unsupported versions 1 and 99.
+    for (uint32_t bad_version : { 1U, 99U }) {
+        const QByteArray bad = BuildRawClipEnvelope(
+            kClipMagic, bad_version, 0, 0, 1, 0, 1, 32, 1, 1, 1, dummy_chars_body);
         QVERIFY(!ClipboardCodec::deserialize(bad).isOk());
     }
 
-    // (5) Out-of-range BufferType = 77 and -1
-    for (int32_t badType : { 77, -1 }) {
-        const QByteArray bad = buildRawClipEnvelope(
-            kClipMagic, 2U, badType, 0, 1, 0, 1, 32, 1, 1, 1, dummyCharsBody);
+    // (5) Out-of-range BufferType = 77 and -1.
+    for (int32_t bad_type : { 77, -1 }) {
+        const QByteArray bad = BuildRawClipEnvelope(
+            kClipMagic, 2U, bad_type, 0, 1, 0, 1, 32, 1, 1, 1, dummy_chars_body);
         QVERIFY(!ClipboardCodec::deserialize(bad).isOk());
     }
 
-    // (6) Negative offset = -1, blockSize = -4, skip = -1, count = INT_MIN
+    // (6) Negative offset = -1, blockSize = -4, skip = -1, count = INT_MIN.
     {
         QVERIFY(!ClipboardCodec::deserialize(
-            buildRawClipEnvelope(kClipMagic, 2U, 0, -1, 1, 0, 1, 32, 1, 1, 1, dummyCharsBody))
+            BuildRawClipEnvelope(kClipMagic, 2U, 0, -1, 1, 0, 1, 32, 1, 1, 1, dummy_chars_body))
                 .isOk());
         QVERIFY(!ClipboardCodec::deserialize(
-            buildRawClipEnvelope(kClipMagic, 2U, 0, 0, -4, 0, 1, 32, 1, 1, 1, dummyCharsBody))
+            BuildRawClipEnvelope(kClipMagic, 2U, 0, 0, -4, 0, 1, 32, 1, 1, 1, dummy_chars_body))
                 .isOk());
         QVERIFY(!ClipboardCodec::deserialize(
-            buildRawClipEnvelope(kClipMagic, 2U, 0, 0, 1, -1, 1, 32, 1, 1, 1, dummyCharsBody))
+            BuildRawClipEnvelope(kClipMagic, 2U, 0, 0, 1, -1, 1, 32, 1, 1, 1, dummy_chars_body))
                 .isOk());
         QVERIFY(!ClipboardCodec::deserialize(
-            buildRawClipEnvelope(kClipMagic, 2U, 0, 0, 1, 0, INT_MIN, 32, 1, 1, 1, dummyCharsBody))
+            BuildRawClipEnvelope(kClipMagic, 2U, 0, 0, 1, 0, INT_MIN, 32, 1, 1, 1, dummy_chars_body))
                 .isOk());
     }
 
-    // (7) Invalid tile dimensions: (tw=0, th=2), (tw=33, th=33), and bad interleaved
+    // (7) Invalid tile dimensions: (width=0, height=2), (width=33, height=33), and bad interleaved.
     {
         QVERIFY(!ClipboardCodec::deserialize(
-            buildRawClipEnvelope(kClipMagic, 2U, 1, 0, 1, 0, 1, 8, 0, 2, 1, dummyCharsBody))
+            BuildRawClipEnvelope(kClipMagic, 2U, 1, 0, 1, 0, 1, 8, 0, 2, 1, dummy_chars_body))
                 .isOk());
         QVERIFY(!ClipboardCodec::deserialize(
-            buildRawClipEnvelope(
+            BuildRawClipEnvelope(
                 kClipMagic,
                 2U,
                 1,
@@ -963,71 +971,71 @@ void TestClipboardAndNetwork::testClipboardCodecAdversarialFuzzRejection()
                 State::MAX_TILE_WIDTH + 1,
                 State::MAX_TILE_HEIGHT + 1,
                 1,
-                dummyCharsBody))
+                dummy_chars_body))
                 .isOk());
         QVERIFY(!ClipboardCodec::deserialize(
-            buildRawClipEnvelope(kClipMagic, 2U, 1, 0, 1, 0, 1, 8, 2, 2, 0, dummyCharsBody))
+            BuildRawClipEnvelope(kClipMagic, 2U, 1, 0, 1, 0, 1, 8, 2, 2, 0, dummy_chars_body))
                 .isOk());
     }
 
-    // (8) Integer-overflowing MAP dimensions: blockSize = 65536, count = 65536 (4 GiB > kMaxMapCells)
+    // (8) Integer-overflowing MAP dimensions: blockSize = 65536, count = 65536 (4 GiB > kMaxMapCells).
     {
-        QByteArray mapBody;
-        QDataStream bodyStream(&mapBody, QIODevice::WriteOnly);
-        bodyStream.setByteOrder(QDataStream::LittleEndian);
-        bodyStream.setVersion(QDataStream::Qt_6_0);
-        bodyStream << static_cast<uint32_t>(64U);
-        mapBody.append(QByteArray(64, '\x00'));
+        QByteArray map_body;
+        QDataStream body_stream(&map_body, QIODevice::WriteOnly);
+        body_stream.setByteOrder(QDataStream::LittleEndian);
+        body_stream.setVersion(QDataStream::Qt_6_0);
+        body_stream << static_cast<uint32_t>(64U);
+        map_body.append(QByteArray(64, '\x00'));
 
-        const QByteArray hugeSpan = buildRawClipEnvelope(
-            kClipMagic, 2U, 2, 0, 65536, 0, 65536, 65536, 1, 1, 1, mapBody);
-        QVERIFY(!ClipboardCodec::deserialize(hugeSpan).isOk());
+        const QByteArray huge_span = BuildRawClipEnvelope(
+            kClipMagic, 2U, 2, 0, 65536, 0, 65536, 65536, 1, 1, 1, map_body);
+        QVERIFY(!ClipboardCodec::deserialize(huge_span).isOk());
 
-        // Also test declaredMapSize > 16 MiB cap before allocation
-        QByteArray hugeDeclaredBody;
-        QDataStream hugeBodyStream(&hugeDeclaredBody, QIODevice::WriteOnly);
-        hugeBodyStream.setByteOrder(QDataStream::LittleEndian);
-        hugeBodyStream.setVersion(QDataStream::Qt_6_0);
-        hugeBodyStream << static_cast<uint32_t>(20U * 1024U * 1024U);
-        hugeDeclaredBody.append(QByteArray(64, '\x00'));
+        // Also test declared map size > 16 MiB cap before allocation.
+        QByteArray huge_declared_body;
+        QDataStream huge_body_stream(&huge_declared_body, QIODevice::WriteOnly);
+        huge_body_stream.setByteOrder(QDataStream::LittleEndian);
+        huge_body_stream.setVersion(QDataStream::Qt_6_0);
+        huge_body_stream << static_cast<uint32_t>(20U * 1024U * 1024U);
+        huge_declared_body.append(QByteArray(64, '\x00'));
 
-        const QByteArray hugeDeclared = buildRawClipEnvelope(
-            kClipMagic, 2U, 2, 0, 1, 0, 1, 1, 1, 1, 1, hugeDeclaredBody);
-        QVERIFY(!ClipboardCodec::deserialize(hugeDeclared).isOk());
+        const QByteArray huge_declared = BuildRawClipEnvelope(
+            kClipMagic, 2U, 2, 0, 1, 0, 1, 1, 1, 1, 1, huge_declared_body);
+        QVERIFY(!ClipboardCodec::deserialize(huge_declared).isOk());
     }
 
-    // (9) Truncated payload (declared = 2048, actual = 64 bytes)
+    // (9) Truncated payload (declared = 2048, actual = 64 bytes).
     {
-        QByteArray truncatedMapBody;
-        QDataStream ts(&truncatedMapBody, QIODevice::WriteOnly);
-        ts.setByteOrder(QDataStream::LittleEndian);
-        ts.setVersion(QDataStream::Qt_6_0);
-        ts << static_cast<uint32_t>(2048U);
-        truncatedMapBody.append(QByteArray(64, '\x2A'));
+        QByteArray truncated_map_body;
+        QDataStream truncated_stream(&truncated_map_body, QIODevice::WriteOnly);
+        truncated_stream.setByteOrder(QDataStream::LittleEndian);
+        truncated_stream.setVersion(QDataStream::Qt_6_0);
+        truncated_stream << static_cast<uint32_t>(2048U);
+        truncated_map_body.append(QByteArray(64, '\x2A'));
 
-        const QByteArray truncatedMap = buildRawClipEnvelope(
-            kClipMagic, 2U, 2, 0, 32, 0, 64, 32, 1, 1, 1, truncatedMapBody);
-        QVERIFY(!ClipboardCodec::deserialize(truncatedMap).isOk());
+        const QByteArray truncated_map = BuildRawClipEnvelope(
+            kClipMagic, 2U, 2, 0, 32, 0, 64, 32, 1, 1, 1, truncated_map_body);
+        QVERIFY(!ClipboardCodec::deserialize(truncated_map).isOk());
 
-        const QByteArray truncatedChars = buildRawClipEnvelope(
+        const QByteArray truncated_chars = BuildRawClipEnvelope(
             kClipMagic, 2U, 0, 0, 8, 0, 1, 32, 1, 1, 1, QByteArray(64, '\x2A'));
-        QVERIFY(!ClipboardCodec::deserialize(truncatedChars).isOk());
+        QVERIFY(!ClipboardCodec::deserialize(truncated_chars).isOk());
     }
 
-    // (10) Deterministic PRNG fuzz buffers (0..512 bytes, 500 iterations)
+    // (10) Deterministic PRNG fuzz buffers (0..512 bytes, 500 iterations).
     {
         std::mt19937 rng(0x56433634U);
-        std::uniform_int_distribution<int> lenDist(0, 512);
-        std::uniform_int_distribution<int> byteDist(0, 255);
+        std::uniform_int_distribution<int> length_dist(0, 512);
+        std::uniform_int_distribution<int> byte_dist(0, 255);
 
-        for (int iter = 0; iter < 500; ++iter) {
-            const int len = lenDist(rng);
-            QByteArray fuzz(len, '\0');
-            for (int b = 0; b < len; ++b) {
-                fuzz[b] = static_cast<char>(static_cast<uint8_t>(byteDist(rng)));
+        for (int iteration = 0; iteration < 500; ++iteration) {
+            const int length = length_dist(rng);
+            QByteArray fuzz(length, '\0');
+            for (int byte_index = 0; byte_index < length; ++byte_index) {
+                fuzz[byte_index] = static_cast<char>(static_cast<uint8_t>(byte_dist(rng)));
             }
-            const auto res = ClipboardCodec::deserialize(fuzz);
-            QVERIFY(!res.isOk());
+            const vchar64::Result<ClipboardPayload> fuzz_result = ClipboardCodec::deserialize(fuzz);
+            QVERIFY(!fuzz_result.isOk());
         }
     }
 }
@@ -1036,110 +1044,110 @@ void TestClipboardAndNetwork::testC64PreviewBuildersAll64TileSizesAnd7x4_7x7Regr
 {
     State state;
 
-    // Sweep all 64 tile sizes (1x1..8x8) x interleaved in {1, maxTiles} x {GLOBAL, PER_TILE}
-    for (int tw = 1; tw <= 8; ++tw) {
-        for (int th = 1; th <= 8; ++th) {
-            const int maxInterleaved = std::min(256 / (tw * th), State::kMaxInterleaved);
-            const std::array<int, 2> interleaves { 1, maxInterleaved };
+    // Sweep all 64 tile sizes (1x1..8x8) x interleaved in {1, maxTiles} x {GLOBAL, PER_TILE}.
+    for (int tile_width = 1; tile_width <= 8; ++tile_width) {
+        for (int tile_height = 1; tile_height <= 8; ++tile_height) {
+            const int max_interleaved = std::min(256 / (tile_width * tile_height), State::kMaxInterleaved);
+            const std::array<int, 2> interleaves { 1, max_interleaved };
 
             for (const int interleaved : interleaves) {
-                const State::TileProperties props { QSize(tw, th), interleaved };
-                QVERIFY(state.setTilePropertiesDirect(props));
+                const State::TileProperties tile_properties { QSize(tile_width, tile_height), interleaved };
+                QVERIFY(state.setTilePropertiesDirect(tile_properties));
 
-                // (1) FOREGROUND_COLOR_GLOBAL (pen = 3)
+                // (1) FOREGROUND_COLOR_GLOBAL (pen = 3).
                 state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
                 state.setPenColorDirect(State::PEN_FOREGROUND, 3U);
 
-                const auto screen = buildC64PreviewScreen(state);
-                const auto globalColors = buildC64PreviewColorRam(state);
+                const vchar64::C64ScreenBuffer screen = vchar64::buildC64PreviewScreen(state);
+                const vchar64::C64ScreenBuffer global_colors = vchar64::buildC64PreviewColorRam(state);
                 QCOMPARE(screen.size(), 1000U);
-                QCOMPARE(globalColors.size(), 1000U);
+                QCOMPARE(global_colors.size(), 1000U);
 
-                // Rows 0..7: cols 0..31 == 0..255, cols 32..39 == 0x20
-                for (int r = 0; r < 8; ++r) {
-                    for (int c = 0; c < 32; ++c) {
-                        const auto idx = static_cast<size_t>(r * 40 + c);
-                        QCOMPARE(screen[idx], static_cast<uint8_t>(r * 32 + c));
+                // Rows 0..7: cols 0..31 == 0..255, cols 32..39 == 0x20.
+                for (int row = 0; row < 8; ++row) {
+                    for (int col = 0; col < 32; ++col) {
+                        const size_t cell_index = static_cast<size_t>(row * 40 + col);
+                        QCOMPARE(screen[cell_index], static_cast<uint8_t>(row * 32 + col));
                     }
-                    for (int c = 32; c < 40; ++c) {
-                        const auto idx = static_cast<size_t>(r * 40 + c);
-                        QCOMPARE(screen[idx], static_cast<uint8_t>(0x20U));
+                    for (int col = 32; col < 40; ++col) {
+                        const size_t cell_index = static_cast<size_t>(row * 40 + col);
+                        QCOMPARE(screen[cell_index], static_cast<uint8_t>(0x20U));
                     }
                 }
 
-                // Rows 8..11 ([320..480)): all 0x20
-                for (size_t idx = 320U; idx < 480U; ++idx) {
-                    QCOMPARE(screen[idx], static_cast<uint8_t>(0x20U));
+                // Rows 8..11 ([320..480)): all 0x20.
+                for (size_t cell_index = 320U; cell_index < 480U; ++cell_index) {
+                    QCOMPARE(screen[cell_index], static_cast<uint8_t>(0x20U));
                 }
 
-                for (size_t idx = 0; idx < 1000U; ++idx) {
-                    QCOMPARE(globalColors[idx], static_cast<uint8_t>(3U));
+                for (size_t cell_index = 0; cell_index < 1000U; ++cell_index) {
+                    QCOMPARE(global_colors[cell_index], static_cast<uint8_t>(3U));
                 }
 
-                // (2) FOREGROUND_COLOR_PER_TILE with high-nibble bits set before State masking
+                // (2) FOREGROUND_COLOR_PER_TILE with high-nibble bits set before State masking.
                 state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
-                for (int t = 0; t < State::TILE_COLORS_BUFFER_SIZE; ++t) {
-                    state.setTileColorDirect(t, static_cast<uint8_t>((static_cast<unsigned int>(t) % 16U) | 0xF0U));
+                for (int tile_index = 0; tile_index < State::TILE_COLORS_BUFFER_SIZE; ++tile_index) {
+                    state.setTileColorDirect(tile_index, static_cast<uint8_t>((static_cast<unsigned int>(tile_index) % 16U) | 0xF0U));
                 }
 
-                const auto perTileColors = buildC64PreviewColorRam(state);
-                for (size_t idx = 0; idx < 1000U; ++idx) {
-                    QVERIFY(perTileColors[idx] <= 0x0FU);
+                const vchar64::C64ScreenBuffer per_tile_colors = vchar64::buildC64PreviewColorRam(state);
+                for (size_t cell_index = 0; cell_index < 1000U; ++cell_index) {
+                    QVERIFY(per_tile_colors[cell_index] <= 0x0FU);
                 }
             }
         }
     }
 
-    // Explicit regression check #1: 7x4 tiles (9 tiles = 4 + 4 + 1 across rows 12..23)
+    // Explicit regression check #1: 7x4 tiles (9 tiles = 4 + 4 + 1 across rows 12..23).
     {
-        const State::TileProperties props7x4 { QSize(7, 4), 1 };
-        const auto screen7x4 = buildC64PreviewScreen(props7x4);
+        const State::TileProperties tile_properties_7x4 { QSize(7, 4), 1 };
+        const vchar64::C64ScreenBuffer screen_7x4 = vchar64::buildC64PreviewScreen(tile_properties_7x4);
 
-        // Tile #0 starts at row 12, col 0 -> char 0; Tile #3 at row 12, col 21 -> char 84
-        QCOMPARE(screen7x4[12U * 40U + 0U], static_cast<uint8_t>(0U));
-        QCOMPARE(screen7x4[12U * 40U + 21U], static_cast<uint8_t>(3U * 28U));
-        // Cols 28..39 in rows 12..19 remain 0x20 because 28 + 7 = 35 > 32 wraps to col 0!
-        for (int r = 12; r < 20; ++r) {
-            for (int c = 28; c < 40; ++c) {
-                QCOMPARE(screen7x4[static_cast<size_t>(r * 40 + c)], static_cast<uint8_t>(0x20U));
+        // Tile #0 starts at row 12, col 0 -> char 0; Tile #3 at row 12, col 21 -> char 84.
+        QCOMPARE(screen_7x4[12U * 40U + 0U], static_cast<uint8_t>(0U));
+        QCOMPARE(screen_7x4[12U * 40U + 21U], static_cast<uint8_t>(3U * 28U));
+        // Cols 28..39 in rows 12..19 remain 0x20 because 28 + 7 = 35 > 32 wraps to col 0.
+        for (int row = 12; row < 20; ++row) {
+            for (int col = 28; col < 40; ++col) {
+                QCOMPARE(screen_7x4[static_cast<size_t>(row * 40 + col)], static_cast<uint8_t>(0x20U));
             }
         }
-        // Tile #8 (9th tile) lands at row 20..23, cols 0..6 (chars 224..251)
-        QCOMPARE(screen7x4[20U * 40U + 0U], static_cast<uint8_t>(8U * 28U));
-        QCOMPARE(screen7x4[23U * 40U + 6U], static_cast<uint8_t>(8U * 28U + 27U));
-        for (int r = 20; r <= 23; ++r) {
-            for (int c = 7; c < 40; ++c) {
-                QCOMPARE(screen7x4[static_cast<size_t>(r * 40 + c)], static_cast<uint8_t>(0x20U));
+        // Tile #8 (9th tile) lands at row 20..23, cols 0..6 (chars 224..251).
+        QCOMPARE(screen_7x4[20U * 40U + 0U], static_cast<uint8_t>(8U * 28U));
+        QCOMPARE(screen_7x4[23U * 40U + 6U], static_cast<uint8_t>(8U * 28U + 27U));
+        for (int row = 20; row <= 23; ++row) {
+            for (int col = 7; col < 40; ++col) {
+                QCOMPARE(screen_7x4[static_cast<size_t>(row * 40 + col)], static_cast<uint8_t>(0x20U));
             }
         }
-        // Row 24 ([960..1000)) untouched (0x20)
-        for (size_t idx = 960U; idx < 1000U; ++idx) {
-            QCOMPARE(screen7x4[idx], static_cast<uint8_t>(0x20U));
+        // Row 24 ([960..1000)) untouched (0x20).
+        for (size_t cell_index = 960U; cell_index < 1000U; ++cell_index) {
+            QCOMPARE(screen_7x4[cell_index], static_cast<uint8_t>(0x20U));
         }
     }
 
     // Explicit regression check #2: 7x7 tiles (5 tiles exist, 4 fit in rows 12..18;
-    // tile #4 at row 19 has 19 + 7 = 26 > 25 and is rejected whole without partial writes!)
+    // tile #4 at row 19 has 19 + 7 = 26 > 25 and is rejected whole without partial writes).
     {
         QVERIFY(state.setTilePropertiesDirect(State::TileProperties { QSize(7, 7), 1 }));
         state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
-        for (int t = 0; t < 5; ++t) {
-            state.setTileColorDirect(t, static_cast<uint8_t>(t + 1));
+        for (int tile_index = 0; tile_index < 5; ++tile_index) {
+            state.setTileColorDirect(tile_index, static_cast<uint8_t>(tile_index + 1));
         }
 
-        const auto screen7x7 = buildC64PreviewScreen(state);
-        const auto color7x7 = buildC64PreviewColorRam(state);
+        const vchar64::C64ScreenBuffer screen_7x7 = vchar64::buildC64PreviewScreen(state);
+        const vchar64::C64ScreenBuffer color_7x7 = vchar64::buildC64PreviewColorRam(state);
 
-        // Tiles 0..3 occupy rows 12..18, cols 0..27
-        QCOMPARE(screen7x7[12U * 40U + 0U], static_cast<uint8_t>(0U));
-        QCOMPARE(screen7x7[18U * 40U + 27U], static_cast<uint8_t>(3U * 49U + 48U));
-        QCOMPARE(color7x7[12U * 40U + 0U], static_cast<uint8_t>(1U));
-        QCOMPARE(color7x7[18U * 40U + 27U], static_cast<uint8_t>(4U));
+        // Tiles 0..3 occupy rows 12..18, cols 0..27.
+        QCOMPARE(screen_7x7[12U * 40U + 0U], static_cast<uint8_t>(0U));
+        QCOMPARE(screen_7x7[18U * 40U + 27U], static_cast<uint8_t>(3U * 49U + 48U));
+        QCOMPARE(color_7x7[12U * 40U + 0U], static_cast<uint8_t>(1U));
+        QCOMPARE(color_7x7[18U * 40U + 27U], static_cast<uint8_t>(4U));
 
-        // Rows 19..24 ([760..1000)) must have ZERO partial tile glyphs (all 0x20, default color 0x08)!
-        for (size_t idx = 760U; idx < 1000U; ++idx) {
-            QCOMPARE(screen7x7[idx], static_cast<uint8_t>(0x20U));
-            QCOMPARE(color7x7[idx], static_cast<uint8_t>(0x08U));
+        // Rows 19..24 ([760..1000)) must have zero partial tile glyphs (all 0x20, default color 0x08).
+        for (size_t cell_index = 760U; cell_index < 1000U; ++cell_index) {
+            QCOMPARE(screen_7x7[cell_index], static_cast<uint8_t>(0x20U));
+            QCOMPARE(color_7x7[cell_index], static_cast<uint8_t>(0x08U));
         }
     }
 }
@@ -1156,146 +1164,146 @@ void TestClipboardAndNetwork::testServerPreviewAsyncConnectAnd1400BytePingPongBa
     state.setPenColorDirect(State::PEN_MULTICOLOR1, 9U);
     state.setPenColorDirect(State::PEN_MULTICOLOR2, 10U);
 
-    State::CharsetBuffer customCharset = State::makeDefaultCharsetBuffer();
-    for (size_t i = 0; i < customCharset.size(); ++i) {
-        customCharset[i] = static_cast<uint8_t>((i * 19U + 5U) & 0xFFU);
+    State::CharsetBuffer custom_charset = State::makeDefaultCharsetBuffer();
+    for (size_t i = 0; i < custom_charset.size(); ++i) {
+        custom_charset[i] = static_cast<uint8_t>((i * 19U + 5U) & 0xFFU);
     }
-    state.setCharsetBytes(customCharset.data(), customCharset.size());
-    for (int t = 0; t < 64; ++t) {
-        state.setTileColorDirect(t, static_cast<uint8_t>((t + 2) & 0x0F));
+    state.setCharsetBytes(custom_charset.data(), custom_charset.size());
+    for (int tile_index = 0; tile_index < 64; ++tile_index) {
+        state.setTileColorDirect(tile_index, static_cast<uint8_t>((tile_index + 2) & 0x0F));
     }
 
     ServerPreview preview;
     preview.setActiveState(&state);
     QCOMPARE(preview.activeState(), &state);
 
-    QSignalSpy connectedSpy(&preview, &ServerPreview::previewConnected);
-    QSignalSpy errorSpy(&preview, &ServerPreview::previewError);
+    QSignalSpy connected_spy(&preview, &ServerPreview::previewConnected);
+    QSignalSpy error_spy(&preview, &ServerPreview::previewError);
 
     preview.connectPreview(QStringLiteral("127.0.0.1"), server.serverPort());
 
     QTRY_VERIFY(server.hasPendingConnections());
-    QTcpSocket* serverSocket = server.nextPendingConnection();
-    QVERIFY(serverSocket != nullptr);
-    QTRY_COMPARE(connectedSpy.count(), 1);
-    QCOMPARE(errorSpy.count(), 0);
+    QTcpSocket* const server_socket = server.nextPendingConnection();
+    QVERIFY(server_socket != nullptr);
+    QTRY_COMPARE(connected_spy.count(), 1);
+    QCOMPARE(error_spy.count(), 0);
     QVERIFY(preview.isConnected());
 
-    // First window MUST pause after 128-char TYPE_SET_CHARS (1,027 B) + 2B TYPE_PING = 1,029 bytes!
-    QTRY_COMPARE(serverSocket->bytesAvailable(), 1029);
+    // First window must pause after 128-char TYPE_SET_CHARS (1,027 B) + 2B TYPE_PING = 1,029 bytes.
+    QTRY_COMPARE(server_socket->bytesAvailable(), 1029);
     QVERIFY(preview.isAwaitingPong());
 
-    MockContikiPreviewServer contiki(serverSocket, /*autoPong=*/false);
-    QVERIFY2(contiki.parseError().isEmpty(), qPrintable(contiki.parseError()));
+    MockContikiPreviewServer contiki(server_socket, /*auto_pong=*/false);
+    QVERIFY2(contiki.parse_error().isEmpty(), qPrintable(contiki.parse_error()));
     QCOMPARE(contiki.packets().size(), 2U);
-    QCOMPARE(contiki.maxObservedWindowBytes(), 1029);
+    QCOMPARE(contiki.max_observed_window_bytes(), 1029);
 
     const ParsedWirePacket& chunk0 = contiki.packets()[0];
     QCOMPARE(chunk0.type, static_cast<uint8_t>(TYPE_SET_CHARS));
-    QCOMPARE(chunk0.addrOrIdx, static_cast<uint16_t>(0U));
+    QCOMPARE(chunk0.address_or_index, static_cast<uint16_t>(0U));
     QCOMPARE(chunk0.count, static_cast<uint16_t>(128U));
     QCOMPARE(chunk0.payload.size(), 1024);
     QCOMPARE(
-        std::memcmp(chunk0.payload.constData(), customCharset.data(), 1024U),
+        std::memcmp(chunk0.payload.constData(), custom_charset.data(), 1024U),
         0);
 
     const ParsedWirePacket& ping0 = contiki.packets()[1];
     QCOMPARE(ping0.type, static_cast<uint8_t>(TYPE_PING));
-    QCOMPARE(contiki.pendingPongTokens().size(), 1U);
+    QCOMPARE(contiki.pending_pong_tokens().size(), 1U);
 
-    // Enable auto-PONG and verify the rest of the initial sync drains within <= 1,400B windows!
-    contiki.setAutoPong(true);
+    // Enable auto-PONG and verify the rest of the initial sync drains within <= 1,400B windows.
+    contiki.SetAutoPong(true);
     QTRY_VERIFY(
         !preview.isAwaitingPong()
         && preview.queuedBytes() == 0U
-        && contiki.hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
-    QVERIFY2(contiki.parseError().isEmpty(), qPrintable(contiki.parseError()));
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
+    QVERIFY2(contiki.parse_error().isEmpty(), qPrintable(contiki.parse_error()));
     QVERIFY2(
-        contiki.maxObservedWindowBytes() <= VCHAR64_SERVER_BUFFER_SIZE,
-        qPrintable(QStringLiteral("Window exceeded 1,400B: %1").arg(contiki.maxObservedWindowBytes())));
+        contiki.max_observed_window_bytes() <= VCHAR64_SERVER_BUFFER_SIZE,
+        qPrintable(QStringLiteral("Window exceeded 1,400B: %1").arg(contiki.max_observed_window_bytes())));
 
-    bool sawSecondCharsChunk = false;
-    bool sawScreenSliceA5E0 = false;
-    bool sawColorSliceD9E0 = false;
+    bool saw_second_chars_chunk = false;
+    bool saw_screen_slice_a5e0 = false;
+    bool saw_color_slice_d9e0 = false;
 
-    const auto expectedScreen = buildC64PreviewScreen(state);
-    const auto expectedColorRam = buildC64PreviewColorRam(state);
+    const vchar64::C64ScreenBuffer expected_screen = vchar64::buildC64PreviewScreen(state);
+    const vchar64::C64ScreenBuffer expected_color_ram = vchar64::buildC64PreviewColorRam(state);
 
-    for (const ParsedWirePacket& pkt : contiki.packets()) {
-        if (pkt.type == static_cast<uint8_t>(TYPE_SET_CHARS)
-            && pkt.addrOrIdx == 128U
-            && pkt.count == 128U) {
-            sawSecondCharsChunk = true;
-            QCOMPARE(pkt.payload.size(), 1024);
+    for (const ParsedWirePacket& packet : contiki.packets()) {
+        if (packet.type == static_cast<uint8_t>(TYPE_SET_CHARS)
+            && packet.address_or_index == 128U
+            && packet.count == 128U) {
+            saw_second_chars_chunk = true;
+            QCOMPARE(packet.payload.size(), 1024);
             QCOMPARE(
-                std::memcmp(pkt.payload.constData(), customCharset.data() + 1024U, 1024U),
+                std::memcmp(packet.payload.constData(), custom_charset.data() + 1024U, 1024U),
                 0);
-        } else if (pkt.type == static_cast<uint8_t>(TYPE_SET_MEM)
-            && pkt.addrOrIdx == 0xA5E0U
-            && pkt.count == 520U) {
-            sawScreenSliceA5E0 = true;
+        } else if (packet.type == static_cast<uint8_t>(TYPE_SET_MEM)
+            && packet.address_or_index == 0xA5E0U
+            && packet.count == 520U) {
+            saw_screen_slice_a5e0 = true;
             QCOMPARE(
-                std::memcmp(pkt.payload.constData(), expectedScreen.data() + 480U, 520U),
+                std::memcmp(packet.payload.constData(), expected_screen.data() + 480U, 520U),
                 0);
-        } else if (pkt.type == static_cast<uint8_t>(TYPE_SET_MEM)
-            && pkt.addrOrIdx == 0xD9E0U
-            && pkt.count == 520U) {
-            sawColorSliceD9E0 = true;
+        } else if (packet.type == static_cast<uint8_t>(TYPE_SET_MEM)
+            && packet.address_or_index == 0xD9E0U
+            && packet.count == 520U) {
+            saw_color_slice_d9e0 = true;
             QCOMPARE(
-                std::memcmp(pkt.payload.constData(), expectedColorRam.data() + 480U, 520U),
+                std::memcmp(packet.payload.constData(), expected_color_ram.data() + 480U, 520U),
                 0);
         }
     }
 
-    QVERIFY(sawSecondCharsChunk);
-    QVERIFY(sawScreenSliceA5E0);
-    QVERIFY(sawColorSliceD9E0);
+    QVERIFY(saw_second_chars_chunk);
+    QVERIFY(saw_screen_slice_a5e0);
+    QVERIFY(saw_color_slice_d9e0);
 
-    // Also verify active-document switching via setActiveState(&stateB) detaches old state cleanly.
+    // Also verify active-document switching via setActiveState(&state_b) detaches old state cleanly.
     // Note: because 1,054 unacknowledged bytes from Window #3 are still in flight, ServerPreview
-    // rightly emits a 2-byte TYPE_PING barrier before stateB's 1,027-byte TYPE_SET_CHARS chunk 0!
-    contiki.clearRecordedPackets();
-    State stateB;
-    const uint8_t sentinelB = 0xA5U;
-    stateB.setCharsetBytes(&sentinelB, 1U);
-    preview.setActiveState(&stateB);
+    // rightly emits a 2-byte TYPE_PING barrier before state_b's 1,027-byte TYPE_SET_CHARS chunk 0.
+    contiki.ClearRecordedPackets();
+    State state_b;
+    const uint8_t sentinel_b = 0xA5U;
+    state_b.setCharsetBytes(&sentinel_b, 1U);
+    preview.setActiveState(&state_b);
 
     QTRY_VERIFY(
         !preview.isAwaitingPong()
         && preview.queuedBytes() == 0U
-        && contiki.hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
-    QVERIFY(contiki.maxObservedWindowBytes() <= VCHAR64_SERVER_BUFFER_SIZE);
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
+    QVERIFY(contiki.max_observed_window_bytes() <= VCHAR64_SERVER_BUFFER_SIZE);
 
-    bool sawStateBChars = false;
-    for (const ParsedWirePacket& pkt : contiki.packets()) {
-        if (pkt.type == static_cast<uint8_t>(TYPE_SET_CHARS)
-            && pkt.addrOrIdx == 0U
-            && pkt.count == 128U) {
-            sawStateBChars = true;
-            QCOMPARE(static_cast<uint8_t>(pkt.payload.at(0)), sentinelB);
+    bool saw_state_b_chars = false;
+    for (const ParsedWirePacket& packet : contiki.packets()) {
+        if (packet.type == static_cast<uint8_t>(TYPE_SET_CHARS)
+            && packet.address_or_index == 0U
+            && packet.count == 128U) {
+            saw_state_b_chars = true;
+            QCOMPARE(static_cast<uint8_t>(packet.payload.at(0)), sentinel_b);
         }
     }
-    QVERIFY(sawStateBChars);
+    QVERIFY(saw_state_b_chars);
 
-    contiki.clearRecordedPackets();
+    contiki.ClearRecordedPackets();
     state.setColorForPen(State::PEN_BACKGROUND, 3);
-    // TCP ordering fence on active stateB: if detached `state` emitted any wire
-    // bytes, they would arrive ahead of stateB's $D021 poke.
-    stateB.setColorForPen(State::PEN_BACKGROUND, 11);
+    // TCP ordering fence on active state_b: if detached `state` emitted any wire
+    // bytes, they would arrive ahead of state_b's $D021 poke.
+    state_b.setColorForPen(State::PEN_BACKGROUND, 11);
     QTRY_VERIFY(
         !preview.isAwaitingPong()
         && preview.queuedBytes() == 0U
-        && contiki.hasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD021U));
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD021U));
     // PEN_BACKGROUND emits exactly $D020 (border) and $D021 (background); zero packets from detached `state`.
     QCOMPARE(contiki.packets().size(), static_cast<size_t>(2U));
-    QCOMPARE(contiki.packets()[0].addrOrIdx, static_cast<uint16_t>(0xD020U));
-    QCOMPARE(contiki.packets()[0].valueOrToken, static_cast<uint8_t>(11U));
-    QCOMPARE(contiki.packets()[1].addrOrIdx, static_cast<uint16_t>(0xD021U));
-    QCOMPARE(contiki.packets()[1].valueOrToken, static_cast<uint8_t>(11U));
+    QCOMPARE(contiki.packets()[0].address_or_index, static_cast<uint16_t>(0xD020U));
+    QCOMPARE(contiki.packets()[0].value_or_token, static_cast<uint8_t>(11U));
+    QCOMPARE(contiki.packets()[1].address_or_index, static_cast<uint16_t>(0xD021U));
+    QCOMPARE(contiki.packets()[1].value_or_token, static_cast<uint8_t>(11U));
 
-    QSignalSpy disconnectedSpy(&preview, &ServerPreview::previewDisconnected);
+    QSignalSpy disconnected_spy(&preview, &ServerPreview::previewDisconnected);
     preview.disconnectPreview();
-    QTRY_COMPARE(disconnectedSpy.count(), 1);
+    QTRY_COMPARE(disconnected_spy.count(), 1);
 }
 
 void TestClipboardAndNetwork::testServerPreviewProtoFillEndianPens012AndTilePropsRefresh()
@@ -1309,84 +1317,84 @@ void TestClipboardAndNetwork::testServerPreviewProtoFillEndianPens012AndTileProp
     state.setPenColorDirect(State::PEN_FOREGROUND, 1U);
 
     LoopbackPreviewHarness harness;
-    QVERIFY(harness.connectWithState(&state));
+    QVERIFY(harness.ConnectWithState(&state));
     ServerPreview& preview = harness.preview;
     MockContikiPreviewServer& contiki = *harness.contiki;
-    contiki.clearRecordedPackets();
+    contiki.ClearRecordedPackets();
 
-    // (1) PEN_BACKGROUND (2), PEN_MULTICOLOR1 (5), PEN_MULTICOLOR2 (7), PEN_FOREGROUND (14)
+    // (1) PEN_BACKGROUND (2), PEN_MULTICOLOR1 (5), PEN_MULTICOLOR2 (7), PEN_FOREGROUND (14).
     state.setColorForPen(State::PEN_BACKGROUND, 2);
     state.setColorForPen(State::PEN_MULTICOLOR1, 5);
     state.setColorForPen(State::PEN_MULTICOLOR2, 7);
     state.setColorForPen(State::PEN_FOREGROUND, 14);
 
-    // (2) Toggle Multicolor ON -> pokes 0xD016 with 0x18
+    // (2) Toggle Multicolor ON -> pokes 0xD016 with 0x18.
     state.setMulticolorMode(true);
 
-    // (3) Change TileProperties from 1x1 to 7x4 -> 520-byte TYPE_SET_MEM to 0xA5E0
+    // (3) Change TileProperties from 1x1 to 7x4 -> 520-byte TYPE_SET_MEM to 0xA5E0.
     state.setTileProperties(State::TileProperties { QSize(7, 4), 1 });
 
     QTRY_VERIFY(
         !preview.isAwaitingPong()
         && preview.queuedBytes() == 0U
-        && contiki.hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
-    QVERIFY2(contiki.parseError().isEmpty(), qPrintable(contiki.parseError()));
-    QVERIFY(contiki.maxObservedWindowBytes() <= VCHAR64_SERVER_BUFFER_SIZE);
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
+    QVERIFY2(contiki.parse_error().isEmpty(), qPrintable(contiki.parse_error()));
+    QVERIFY(contiki.max_observed_window_bytes() <= VCHAR64_SERVER_BUFFER_SIZE);
 
-    bool sawD020Bg = false;
-    bool sawD021Bg = false;
-    bool sawD022Mc1 = false;
-    bool sawD023Mc2 = false;
-    bool sawD800Fill1000LE = false;
-    bool sawD016Multicolor = false;
-    bool sawA5E0TileProps7x4 = false;
+    bool saw_d020_bg = false;
+    bool saw_d021_bg = false;
+    bool saw_d022_mc1 = false;
+    bool saw_d023_mc2 = false;
+    bool saw_d800_fill_1000_le = false;
+    bool saw_d016_multicolor = false;
+    bool saw_a5e0_tile_props_7x4 = false;
 
-    const QByteArray expectedPokeD020("\x05\x20\xD0\x02", 4);
-    const QByteArray expectedPokeD021("\x05\x21\xD0\x02", 4);
-    const QByteArray expectedFillD800("\x06\x00\xD8\x0E\xE8\x03", 6);
-    const auto expected7x4Screen = buildC64PreviewScreen(state);
+    const QByteArray expected_poke_d020("\x05\x20\xD0\x02", 4);
+    const QByteArray expected_poke_d021("\x05\x21\xD0\x02", 4);
+    const QByteArray expected_fill_d800("\x06\x00\xD8\x0E\xE8\x03", 6);
+    const vchar64::C64ScreenBuffer expected_7x4_screen = vchar64::buildC64PreviewScreen(state);
 
-    for (const ParsedWirePacket& pkt : contiki.packets()) {
-        if (pkt.type == static_cast<uint8_t>(TYPE_POKE)) {
-            if (pkt.addrOrIdx == 0xD020U && pkt.valueOrToken == 2U) {
-                QCOMPARE(pkt.rawFrame, expectedPokeD020);
-                sawD020Bg = true;
-            } else if (pkt.addrOrIdx == 0xD021U && pkt.valueOrToken == 2U) {
-                QCOMPARE(pkt.rawFrame, expectedPokeD021);
-                sawD021Bg = true;
-            } else if (pkt.addrOrIdx == 0xD022U && pkt.valueOrToken == 5U) {
-                sawD022Mc1 = true;
-            } else if (pkt.addrOrIdx == 0xD023U && pkt.valueOrToken == 7U) {
-                sawD023Mc2 = true;
-            } else if (pkt.addrOrIdx == 0xD016U && pkt.valueOrToken == 0x18U) {
-                sawD016Multicolor = true;
+    for (const ParsedWirePacket& packet : contiki.packets()) {
+        if (packet.type == static_cast<uint8_t>(TYPE_POKE)) {
+            if (packet.address_or_index == 0xD020U && packet.value_or_token == 2U) {
+                QCOMPARE(packet.raw_frame, expected_poke_d020);
+                saw_d020_bg = true;
+            } else if (packet.address_or_index == 0xD021U && packet.value_or_token == 2U) {
+                QCOMPARE(packet.raw_frame, expected_poke_d021);
+                saw_d021_bg = true;
+            } else if (packet.address_or_index == 0xD022U && packet.value_or_token == 5U) {
+                saw_d022_mc1 = true;
+            } else if (packet.address_or_index == 0xD023U && packet.value_or_token == 7U) {
+                saw_d023_mc2 = true;
+            } else if (packet.address_or_index == 0xD016U && packet.value_or_token == 0x18U) {
+                saw_d016_multicolor = true;
             }
-        } else if (pkt.type == static_cast<uint8_t>(TYPE_FILL)) {
-            if (pkt.addrOrIdx == 0xD800U && pkt.valueOrToken == 14U && pkt.count == 1000U) {
-                QCOMPARE(pkt.rawFrame, expectedFillD800);
-                sawD800Fill1000LE = true;
+        } else if (packet.type == static_cast<uint8_t>(TYPE_FILL)) {
+            if (packet.address_or_index == 0xD800U && packet.value_or_token == 14U && packet.count == 1000U) {
+                QCOMPARE(packet.raw_frame, expected_fill_d800);
+                saw_d800_fill_1000_le = true;
             }
-        } else if (pkt.type == static_cast<uint8_t>(TYPE_SET_MEM)) {
-            if (pkt.addrOrIdx == 0xA5E0U && pkt.count == 520U) {
-                QCOMPARE(static_cast<uint8_t>(pkt.rawFrame.at(1)), static_cast<uint8_t>(0xE0U));
-                QCOMPARE(static_cast<uint8_t>(pkt.rawFrame.at(2)), static_cast<uint8_t>(0xA5U));
-                QCOMPARE(static_cast<uint8_t>(pkt.rawFrame.at(3)), static_cast<uint8_t>(0x08U));
-                QCOMPARE(static_cast<uint8_t>(pkt.rawFrame.at(4)), static_cast<uint8_t>(0x02U));
-                sawA5E0TileProps7x4 = true;
+        } else if (packet.type == static_cast<uint8_t>(TYPE_SET_MEM)) {
+            if (packet.address_or_index == 0xA5E0U && packet.count == 520U) {
+                QCOMPARE(static_cast<uint8_t>(packet.raw_frame.at(1)), static_cast<uint8_t>(0xE0U));
+                QCOMPARE(static_cast<uint8_t>(packet.raw_frame.at(2)), static_cast<uint8_t>(0xA5U));
+                QCOMPARE(static_cast<uint8_t>(packet.raw_frame.at(3)), static_cast<uint8_t>(0x08U));
+                QCOMPARE(static_cast<uint8_t>(packet.raw_frame.at(4)), static_cast<uint8_t>(0x02U));
+                saw_a5e0_tile_props_7x4 = true;
                 QCOMPARE(
-                    std::memcmp(pkt.payload.constData(), expected7x4Screen.data() + 480U, 520U),
+                    std::memcmp(packet.payload.constData(), expected_7x4_screen.data() + 480U, 520U),
                     0);
             }
         }
     }
 
-    QVERIFY(sawD020Bg);
-    QVERIFY(sawD021Bg);
-    QVERIFY(sawD022Mc1);
-    QVERIFY(sawD023Mc2);
-    QVERIFY(sawD800Fill1000LE);
-    QVERIFY(sawD016Multicolor);
-    QVERIFY(sawA5E0TileProps7x4);
+    QVERIFY(saw_d020_bg);
+    QVERIFY(saw_d021_bg);
+    QVERIFY(saw_d022_mc1);
+    QVERIFY(saw_d023_mc2);
+    QVERIFY(saw_d800_fill_1000_le);
+    QVERIFY(saw_d016_multicolor);
+    QVERIFY(saw_a5e0_tile_props_7x4);
 
     preview.disconnectPreview();
 }
@@ -1395,13 +1403,13 @@ void TestClipboardAndNetwork::testServerPreview256KiBStalledModemBackpressureCoa
 {
     State state;
     LoopbackPreviewHarness harness;
-    QVERIFY(harness.connectWithState(&state));
+    QVERIFY(harness.ConnectWithState(&state));
     ServerPreview& preview = harness.preview;
     MockContikiPreviewServer& contiki = *harness.contiki;
 
-    // Simulate stalled C64 Wi-Fi modem: withhold TYPE_PONG while firing 600 charsetUpdated() mutations (> 1.2 MiB)
-    contiki.clearRecordedPackets();
-    contiki.setAutoPong(false);
+    // Simulate stalled C64 Wi-Fi modem: withhold TYPE_PONG while firing 600 charsetUpdated() mutations (> 1.2 MiB).
+    contiki.ClearRecordedPackets();
+    contiki.SetAutoPong(false);
 
     for (int i = 1; i <= 600; ++i) {
         const uint8_t marker = (i == 600)
@@ -1421,30 +1429,30 @@ void TestClipboardAndNetwork::testServerPreview256KiBStalledModemBackpressureCoa
     QVERIFY(preview.isAwaitingPong());
     QVERIFY(preview.queuedBytes() <= ServerPreview::kMaxBackpressureBytes);
 
-    // Clear initial stalled packet #1 so we observe ONLY the coalesced full sync sent after PONG recovery!
-    contiki.clearRecordedPackets();
-    contiki.setAutoPong(true);
+    // Clear initial stalled packet #1 so we observe only the coalesced full sync sent after PONG recovery.
+    contiki.ClearRecordedPackets();
+    contiki.SetAutoPong(true);
 
     QTRY_VERIFY(!preview.isAwaitingPong() && !preview.isFullSyncPending() && preview.queuedBytes() == 0U);
-    QVERIFY2(contiki.parseError().isEmpty(), qPrintable(contiki.parseError()));
-    QVERIFY(contiki.maxObservedWindowBytes() <= VCHAR64_SERVER_BUFFER_SIZE);
+    QVERIFY2(contiki.parse_error().isEmpty(), qPrintable(contiki.parse_error()));
+    QVERIFY(contiki.max_observed_window_bytes() <= VCHAR64_SERVER_BUFFER_SIZE);
 
-    bool sawCoalescedSentinel0x99 = false;
-    for (const ParsedWirePacket& pkt : contiki.packets()) {
-        if (pkt.type == static_cast<uint8_t>(TYPE_SET_CHARS)
-            && pkt.addrOrIdx == 0U
-            && pkt.count == 128U
-            && !pkt.payload.isEmpty()
-            && static_cast<uint8_t>(pkt.payload.at(0)) == 0x99U) {
-            sawCoalescedSentinel0x99 = true;
+    bool saw_coalesced_sentinel_0x99 = false;
+    for (const ParsedWirePacket& packet : contiki.packets()) {
+        if (packet.type == static_cast<uint8_t>(TYPE_SET_CHARS)
+            && packet.address_or_index == 0U
+            && packet.count == 128U
+            && !packet.payload.isEmpty()
+            && static_cast<uint8_t>(packet.payload.at(0)) == 0x99U) {
+            saw_coalesced_sentinel_0x99 = true;
         }
     }
-    QVERIFY(sawCoalescedSentinel0x99);
+    QVERIFY(saw_coalesced_sentinel_0x99);
 
-    // Disconnect and reconnect to confirm clean state reset and zero memory leaks under ASan
-    QSignalSpy disconnectedSpy(&preview, &ServerPreview::previewDisconnected);
+    // Disconnect and reconnect to confirm clean state reset and zero memory leaks under ASan.
+    QSignalSpy disconnected_spy(&preview, &ServerPreview::previewDisconnected);
     preview.disconnectPreview();
-    QTRY_COMPARE(disconnectedSpy.count(), 1);
+    QTRY_COMPARE(disconnected_spy.count(), 1);
     QCOMPARE(preview.queuedBytes(), 0U);
     QVERIFY(!preview.isFullSyncPending());
 }
@@ -1459,147 +1467,147 @@ void TestClipboardAndNetwork::testServerPreviewEcmSafeModeTransitionsAndD024Poke
     state.setPenColorDirect(State::PEN_MULTICOLOR2, 5U);
     state.setPenColorDirect(State::PEN_BACKGROUND3, 7U);
 
-    State::CharsetBuffer customCharset = State::makeDefaultCharsetBuffer();
-    for (size_t i = 0; i < customCharset.size(); ++i) {
-        customCharset[i] = static_cast<uint8_t>((i * 13U + 3U) & 0xFFU);
+    State::CharsetBuffer custom_charset = State::makeDefaultCharsetBuffer();
+    for (size_t i = 0; i < custom_charset.size(); ++i) {
+        custom_charset[i] = static_cast<uint8_t>((i * 13U + 3U) & 0xFFU);
     }
-    state.setCharsetBytes(customCharset.data(), customCharset.size());
+    state.setCharsetBytes(custom_charset.data(), custom_charset.size());
 
     LoopbackPreviewHarness harness;
-    QVERIFY(harness.connectWithState(&state));
+    QVERIFY(harness.ConnectWithState(&state));
     ServerPreview& preview = harness.preview;
     MockContikiPreviewServer& contiki = *harness.contiki;
-    QVERIFY2(contiki.parseError().isEmpty(), qPrintable(contiki.parseError()));
-    QVERIFY(contiki.maxObservedWindowBytes() <= VCHAR64_SERVER_BUFFER_SIZE);
+    QVERIFY2(contiki.parse_error().isEmpty(), qPrintable(contiki.parse_error()));
+    QVERIFY(contiki.max_observed_window_bytes() <= VCHAR64_SERVER_BUFFER_SIZE);
 
     // Initial ECM sync must transmit only 64 chars (512 bytes) and poke $D024, $D016=0x08 before $D011=0x5B.
-    int setCharsCount = 0;
-    bool saw64CharSync = false;
-    bool sawD024Poke = false;
-    int idxD016Initial = -1;
-    int idxD011Initial = -1;
+    int set_chars_count = 0;
+    bool saw_64_char_sync = false;
+    bool saw_d024_poke = false;
+    int d016_initial_index = -1;
+    int d011_initial_index = -1;
     for (size_t i = 0; i < contiki.packets().size(); ++i) {
-        const ParsedWirePacket& pkt = contiki.packets()[i];
-        if (pkt.type == static_cast<uint8_t>(TYPE_SET_CHARS)) {
-            ++setCharsCount;
-            if (pkt.addrOrIdx == 0U && pkt.count == 64U) {
-                saw64CharSync = true;
-                QCOMPARE(pkt.payload.size(), 512);
+        const ParsedWirePacket& packet = contiki.packets()[i];
+        if (packet.type == static_cast<uint8_t>(TYPE_SET_CHARS)) {
+            ++set_chars_count;
+            if (packet.address_or_index == 0U && packet.count == 64U) {
+                saw_64_char_sync = true;
+                QCOMPARE(packet.payload.size(), 512);
                 QCOMPARE(
-                    std::memcmp(pkt.payload.constData(), customCharset.data(), 512U),
+                    std::memcmp(packet.payload.constData(), custom_charset.data(), 512U),
                     0);
             }
-        } else if (pkt.type == static_cast<uint8_t>(TYPE_POKE)) {
-            if (pkt.addrOrIdx == 0xD024U && pkt.valueOrToken == 7U) {
-                sawD024Poke = true;
-            } else if (pkt.addrOrIdx == 0xD016U && pkt.valueOrToken == 0x08U) {
-                idxD016Initial = static_cast<int>(i);
-            } else if (pkt.addrOrIdx == 0xD011U && pkt.valueOrToken == 0x5BU) {
-                idxD011Initial = static_cast<int>(i);
+        } else if (packet.type == static_cast<uint8_t>(TYPE_POKE)) {
+            if (packet.address_or_index == 0xD024U && packet.value_or_token == 7U) {
+                saw_d024_poke = true;
+            } else if (packet.address_or_index == 0xD016U && packet.value_or_token == 0x08U) {
+                d016_initial_index = static_cast<int>(i);
+            } else if (packet.address_or_index == 0xD011U && packet.value_or_token == 0x5BU) {
+                d011_initial_index = static_cast<int>(i);
             }
         }
     }
-    QCOMPARE(setCharsCount, 1);
-    QVERIFY(saw64CharSync);
-    QVERIFY(sawD024Poke);
-    QVERIFY(idxD016Initial >= 0);
-    QVERIFY(idxD011Initial > idxD016Initial);
+    QCOMPARE(set_chars_count, 1);
+    QVERIFY(saw_64_char_sync);
+    QVERIFY(saw_d024_poke);
+    QVERIFY(d016_initial_index >= 0);
+    QVERIFY(d011_initial_index > d016_initial_index);
 
     // Transition ECM -> MULTICOLOR: $D011=0x1B must arrive strictly before $D016=0x18 (zero duplicates).
-    contiki.clearRecordedPackets();
+    contiki.ClearRecordedPackets();
     state.setCharacterMode(State::CHARACTER_MODE_MULTICOLOR);
     QTRY_VERIFY(
         !preview.isAwaitingPong()
         && preview.queuedBytes() == 0U
-        && contiki.hasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD016U));
-    QVERIFY2(contiki.parseError().isEmpty(), qPrintable(contiki.parseError()));
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD016U));
+    QVERIFY2(contiki.parse_error().isEmpty(), qPrintable(contiki.parse_error()));
 
-    int d011Count = 0;
-    int d016Count = 0;
-    int idxD011 = -1;
-    int idxD016 = -1;
+    int d011_count = 0;
+    int d016_count = 0;
+    int d011_index = -1;
+    int d016_index = -1;
     for (size_t i = 0; i < contiki.packets().size(); ++i) {
-        const ParsedWirePacket& pkt = contiki.packets()[i];
-        if (pkt.type == static_cast<uint8_t>(TYPE_POKE) && pkt.addrOrIdx == 0xD011U) {
-            ++d011Count;
-            QCOMPARE(pkt.valueOrToken, static_cast<uint8_t>(0x1BU));
-            idxD011 = static_cast<int>(i);
-        } else if (pkt.type == static_cast<uint8_t>(TYPE_POKE) && pkt.addrOrIdx == 0xD016U) {
-            ++d016Count;
-            QCOMPARE(pkt.valueOrToken, static_cast<uint8_t>(0x18U));
-            idxD016 = static_cast<int>(i);
+        const ParsedWirePacket& packet = contiki.packets()[i];
+        if (packet.type == static_cast<uint8_t>(TYPE_POKE) && packet.address_or_index == 0xD011U) {
+            ++d011_count;
+            QCOMPARE(packet.value_or_token, static_cast<uint8_t>(0x1BU));
+            d011_index = static_cast<int>(i);
+        } else if (packet.type == static_cast<uint8_t>(TYPE_POKE) && packet.address_or_index == 0xD016U) {
+            ++d016_count;
+            QCOMPARE(packet.value_or_token, static_cast<uint8_t>(0x18U));
+            d016_index = static_cast<int>(i);
         }
     }
-    QCOMPARE(d011Count, 1);
-    QCOMPARE(d016Count, 1);
-    QVERIFY(idxD011 >= 0);
-    QVERIFY(idxD016 > idxD011);
+    QCOMPARE(d011_count, 1);
+    QCOMPARE(d016_count, 1);
+    QVERIFY(d011_index >= 0);
+    QVERIFY(d016_index > d011_index);
 
     // Transition MULTICOLOR -> ECM: $D016=0x08 must arrive strictly before $D011=0x5B (zero duplicates).
-    contiki.clearRecordedPackets();
+    contiki.ClearRecordedPackets();
     state.setCharacterMode(State::CHARACTER_MODE_EXTENDED_COLOR);
     QTRY_VERIFY(
         !preview.isAwaitingPong()
         && preview.queuedBytes() == 0U
-        && contiki.hasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD011U));
-    QVERIFY2(contiki.parseError().isEmpty(), qPrintable(contiki.parseError()));
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD011U));
+    QVERIFY2(contiki.parse_error().isEmpty(), qPrintable(contiki.parse_error()));
 
-    d011Count = 0;
-    d016Count = 0;
-    idxD011 = -1;
-    idxD016 = -1;
+    d011_count = 0;
+    d016_count = 0;
+    d011_index = -1;
+    d016_index = -1;
     for (size_t i = 0; i < contiki.packets().size(); ++i) {
-        const ParsedWirePacket& pkt = contiki.packets()[i];
-        if (pkt.type == static_cast<uint8_t>(TYPE_POKE) && pkt.addrOrIdx == 0xD016U) {
-            ++d016Count;
-            QCOMPARE(pkt.valueOrToken, static_cast<uint8_t>(0x08U));
-            idxD016 = static_cast<int>(i);
-        } else if (pkt.type == static_cast<uint8_t>(TYPE_POKE) && pkt.addrOrIdx == 0xD011U) {
-            ++d011Count;
-            QCOMPARE(pkt.valueOrToken, static_cast<uint8_t>(0x5BU));
-            idxD011 = static_cast<int>(i);
+        const ParsedWirePacket& packet = contiki.packets()[i];
+        if (packet.type == static_cast<uint8_t>(TYPE_POKE) && packet.address_or_index == 0xD016U) {
+            ++d016_count;
+            QCOMPARE(packet.value_or_token, static_cast<uint8_t>(0x08U));
+            d016_index = static_cast<int>(i);
+        } else if (packet.type == static_cast<uint8_t>(TYPE_POKE) && packet.address_or_index == 0xD011U) {
+            ++d011_count;
+            QCOMPARE(packet.value_or_token, static_cast<uint8_t>(0x5BU));
+            d011_index = static_cast<int>(i);
         }
     }
-    QCOMPARE(d016Count, 1);
-    QCOMPARE(d011Count, 1);
-    QVERIFY(idxD016 >= 0);
-    QVERIFY(idxD011 > idxD016);
+    QCOMPARE(d016_count, 1);
+    QCOMPARE(d011_count, 1);
+    QVERIFY(d016_index >= 0);
+    QVERIFY(d011_index > d016_index);
 
-    // Color RAM bit-3 crossing (< 8 -> >= 8) in Multicolor mode must NOT emit spurious $D011/$D016 pokes.
-    contiki.clearRecordedPackets();
+    // Color RAM bit-3 crossing (< 8 -> >= 8) in Multicolor mode must not emit spurious $D011/$D016 pokes.
+    contiki.ClearRecordedPackets();
     state.setCharacterMode(State::CHARACTER_MODE_MULTICOLOR);
     QTRY_VERIFY(
         !preview.isAwaitingPong()
         && preview.queuedBytes() == 0U
-        && contiki.hasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD016U));
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD016U));
     state.setTileColorDirect(0, 3U);
-    contiki.clearRecordedPackets();
+    contiki.ClearRecordedPackets();
     state.setColorForPen(State::PEN_FOREGROUND, 12, 0);
     QTRY_VERIFY(
         !preview.isAwaitingPong()
         && preview.queuedBytes() == 0U
-        && contiki.hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xD800U));
-    QVERIFY(!contiki.hasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD011U));
-    QVERIFY(!contiki.hasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD016U));
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xD800U));
+    QVERIFY(!contiki.HasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD011U));
+    QVERIFY(!contiki.HasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD016U));
 
     // Live PEN_BACKGROUND3 ($D024) poke.
-    contiki.clearRecordedPackets();
+    contiki.ClearRecordedPackets();
     state.setColorForPen(State::PEN_BACKGROUND3, 13);
     QTRY_VERIFY(
         !preview.isAwaitingPong()
         && preview.queuedBytes() == 0U
-        && contiki.hasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD024U));
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD024U));
 
-    bool sawD024Update = false;
-    const QByteArray expectedPokeD024("\x05\x24\xD0\x0D", 4);
-    for (const ParsedWirePacket& pkt : contiki.packets()) {
-        if (pkt.type == static_cast<uint8_t>(TYPE_POKE) && pkt.addrOrIdx == 0xD024U) {
-            QCOMPARE(pkt.valueOrToken, static_cast<uint8_t>(13U));
-            QCOMPARE(pkt.rawFrame, expectedPokeD024);
-            sawD024Update = true;
+    bool saw_d024_update = false;
+    const QByteArray expected_poke_d024("\x05\x24\xD0\x0D", 4);
+    for (const ParsedWirePacket& packet : contiki.packets()) {
+        if (packet.type == static_cast<uint8_t>(TYPE_POKE) && packet.address_or_index == 0xD024U) {
+            QCOMPARE(packet.value_or_token, static_cast<uint8_t>(13U));
+            QCOMPARE(packet.raw_frame, expected_poke_d024);
+            saw_d024_update = true;
         }
     }
-    QVERIFY(sawD024Update);
+    QVERIFY(saw_d024_update);
 
     preview.disconnectPreview();
 }
@@ -1611,36 +1619,36 @@ void TestClipboardAndNetwork::testServerPreviewEcmTileUpdatedDedupAndBytesUpdate
     QVERIFY(state.setTilePropertiesDirect(State::TileProperties { QSize(1, 1), 1 }));
 
     State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
-    for (int g = 0; g < State::ECM_CHAR_COUNT; ++g) {
-        std::fill_n(charset.data() + static_cast<size_t>(g) * 8U, 8U, static_cast<uint8_t>(g + 0x10));
+    for (int glyph = 0; glyph < State::ECM_CHAR_COUNT; ++glyph) {
+        std::fill_n(charset.data() + static_cast<size_t>(glyph) * 8U, 8U, static_cast<uint8_t>(glyph + 0x10));
     }
     state.setCharsetBytes(charset.data(), charset.size());
 
     LoopbackPreviewHarness harness;
-    QVERIFY(harness.connectWithState(&state));
+    QVERIFY(harness.ConnectWithState(&state));
     ServerPreview& preview = harness.preview;
     MockContikiPreviewServer& contiki = *harness.contiki;
 
     // (1) Single aliased tileUpdated(65) emits TYPE_SET_CHAR for glyph 1 (65 & 0x3F), never 65.
-    contiki.clearRecordedPackets();
+    contiki.ClearRecordedPackets();
     preview.tileUpdated(65);
     QTRY_VERIFY(
         !preview.isAwaitingPong()
         && preview.queuedBytes() == 0U
-        && contiki.hasPacket(static_cast<uint8_t>(TYPE_SET_CHAR), 1U));
-    QVERIFY(!contiki.hasPacket(static_cast<uint8_t>(TYPE_SET_CHAR), 65U));
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_SET_CHAR), 1U));
+    QVERIFY(!contiki.HasPacket(static_cast<uint8_t>(TYPE_SET_CHAR), 65U));
     {
-        int setCharCount = 0;
-        for (const ParsedWirePacket& pkt : contiki.packets()) {
-            if (pkt.type == static_cast<uint8_t>(TYPE_SET_CHAR)) {
-                ++setCharCount;
-                QCOMPARE(pkt.addrOrIdx, static_cast<uint16_t>(1U));
+        int set_char_count = 0;
+        for (const ParsedWirePacket& packet : contiki.packets()) {
+            if (packet.type == static_cast<uint8_t>(TYPE_SET_CHAR)) {
+                ++set_char_count;
+                QCOMPARE(packet.address_or_index, static_cast<uint16_t>(1U));
                 QCOMPARE(
-                    std::memcmp(pkt.payload.constData(), state.getCharAtIndex(1), 8U),
+                    std::memcmp(packet.payload.constData(), state.getCharAtIndex(1), 8U),
                     0);
             }
         }
-        QCOMPARE(setCharCount, 1);
+        QCOMPARE(set_char_count, 1);
     }
 
     // (2) Bank-crossing 3x3 tile 7 (logical chars 63..71 -> physical glyphs {63, 0..7}).
@@ -1648,27 +1656,27 @@ void TestClipboardAndNetwork::testServerPreviewEcmTileUpdatedDedupAndBytesUpdate
     QTRY_VERIFY(
         !preview.isAwaitingPong()
         && preview.queuedBytes() == 0U
-        && contiki.hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
-    contiki.clearRecordedPackets();
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
+    contiki.ClearRecordedPackets();
 
     preview.tileUpdated(7);
     QTRY_VERIFY(
         !preview.isAwaitingPong()
         && preview.queuedBytes() == 0U
-        && contiki.hasPacket(static_cast<uint8_t>(TYPE_SET_CHAR), 7U));
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_SET_CHAR), 7U));
     {
-        std::set<uint16_t> emittedChars;
-        int setCharCount = 0;
-        for (const ParsedWirePacket& pkt : contiki.packets()) {
-            if (pkt.type == static_cast<uint8_t>(TYPE_SET_CHAR)) {
-                ++setCharCount;
-                QVERIFY(pkt.addrOrIdx < static_cast<uint16_t>(State::ECM_CHAR_COUNT));
-                emittedChars.insert(pkt.addrOrIdx);
+        std::set<uint16_t> emitted_chars;
+        int set_char_count = 0;
+        for (const ParsedWirePacket& packet : contiki.packets()) {
+            if (packet.type == static_cast<uint8_t>(TYPE_SET_CHAR)) {
+                ++set_char_count;
+                QVERIFY(packet.address_or_index < static_cast<uint16_t>(State::ECM_CHAR_COUNT));
+                emitted_chars.insert(packet.address_or_index);
             }
         }
-        const std::set<uint16_t> expectedChars { 0U, 1U, 2U, 3U, 4U, 5U, 6U, 7U, 63U };
-        QCOMPARE(setCharCount, 9);
-        QCOMPARE(emittedChars, expectedChars);
+        const std::set<uint16_t> expected_chars { 0U, 1U, 2U, 3U, 4U, 5U, 6U, 7U, 63U };
+        QCOMPARE(set_char_count, 9);
+        QCOMPARE(emitted_chars, expected_chars);
     }
 
     // (3) Self-aliased 2x2 interleaved=64 tile 0 (0, 64, 128, 192 -> all glyph 0): deduplicated to 1 packet.
@@ -1676,53 +1684,53 @@ void TestClipboardAndNetwork::testServerPreviewEcmTileUpdatedDedupAndBytesUpdate
     QTRY_VERIFY(
         !preview.isAwaitingPong()
         && preview.queuedBytes() == 0U
-        && contiki.hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
-    contiki.clearRecordedPackets();
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
+    contiki.ClearRecordedPackets();
 
     preview.tileUpdated(0);
     preview.colorPropertiesUpdated(State::PEN_BACKGROUND); // TCP ordering fence
     QTRY_VERIFY(
         !preview.isAwaitingPong()
         && preview.queuedBytes() == 0U
-        && contiki.hasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD021U));
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD021U));
     {
-        int setCharCount = 0;
-        for (const ParsedWirePacket& pkt : contiki.packets()) {
-            if (pkt.type == static_cast<uint8_t>(TYPE_SET_CHAR)) {
-                ++setCharCount;
-                QCOMPARE(pkt.addrOrIdx, static_cast<uint16_t>(0U));
+        int set_char_count = 0;
+        for (const ParsedWirePacket& packet : contiki.packets()) {
+            if (packet.type == static_cast<uint8_t>(TYPE_SET_CHAR)) {
+                ++set_char_count;
+                QCOMPARE(packet.address_or_index, static_cast<uint16_t>(0U));
             }
         }
-        QCOMPARE(setCharCount, 1);
+        QCOMPARE(set_char_count, 1);
     }
 
     // (4) bytesUpdated(pos, count) clamps at 512 (ECM_CHAR_BUFFER_SIZE) and early-returns for pos >= 512.
-    contiki.clearRecordedPackets();
+    contiki.ClearRecordedPackets();
     preview.bytesUpdated(510, 8);
     QTRY_VERIFY(
         !preview.isAwaitingPong()
         && preview.queuedBytes() == 0U
-        && contiki.hasPacket(static_cast<uint8_t>(TYPE_SET_CHARS), 63U));
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_SET_CHARS), 63U));
     {
-        int setCharsCount = 0;
-        for (const ParsedWirePacket& pkt : contiki.packets()) {
-            if (pkt.type == static_cast<uint8_t>(TYPE_SET_CHARS)) {
-                ++setCharsCount;
-                QCOMPARE(pkt.addrOrIdx, static_cast<uint16_t>(63U));
-                QCOMPARE(pkt.count, static_cast<uint16_t>(1U));
+        int set_chars_count = 0;
+        for (const ParsedWirePacket& packet : contiki.packets()) {
+            if (packet.type == static_cast<uint8_t>(TYPE_SET_CHARS)) {
+                ++set_chars_count;
+                QCOMPARE(packet.address_or_index, static_cast<uint16_t>(63U));
+                QCOMPARE(packet.count, static_cast<uint16_t>(1U));
             }
         }
-        QCOMPARE(setCharsCount, 1);
+        QCOMPARE(set_chars_count, 1);
     }
 
-    contiki.clearRecordedPackets();
+    contiki.ClearRecordedPackets();
     preview.bytesUpdated(512, 8);
     preview.bytesUpdated(600, 16);
     preview.colorPropertiesUpdated(State::PEN_BACKGROUND); // TCP ordering fence
     QTRY_VERIFY(
         !preview.isAwaitingPong()
         && preview.queuedBytes() == 0U
-        && contiki.hasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD021U));
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD021U));
     // Only the two PEN_BACKGROUND fence pokes ($D020/$D021) arrived; zero SET_CHAR(S).
     QCOMPARE(contiki.packets().size(), static_cast<size_t>(2U));
     QCOMPARE(contiki.packets()[0].type, static_cast<uint8_t>(TYPE_POKE));
@@ -1733,33 +1741,33 @@ void TestClipboardAndNetwork::testServerPreviewEcmTileUpdatedDedupAndBytesUpdate
 
 void TestClipboardAndNetwork::testAutoUpdaterOfflineHttpsSchemeEnforcement()
 {
-    const QUrl defaultUrl(QString::fromLatin1(AutoUpdater::kDefaultManifestUrl));
-    QVERIFY(defaultUrl.isValid());
-    QCOMPARE(defaultUrl.scheme(), QStringLiteral("https"));
+    const QUrl default_url(QString::fromLatin1(AutoUpdater::kDefaultManifestUrl));
+    QVERIFY(default_url.isValid());
+    QCOMPARE(default_url.scheme(), QStringLiteral("https"));
     QCOMPARE(
-        defaultUrl.toString(),
+        default_url.toString(),
         QStringLiteral("https://ricardoquesada.github.io/vchar64/LATEST_VERSION.txt"));
-    QVERIFY(AutoUpdater::isStrictHttpsUrl(defaultUrl));
+    QVERIFY(AutoUpdater::isStrictHttpsUrl(default_url));
 
     AutoUpdater updater;
-    QSignalSpy availableSpy(&updater, &AutoUpdater::updateAvailable);
-    QSignalSpy upToDateSpy(&updater, &AutoUpdater::upToDate);
-    QSignalSpy failedSpy(&updater, &AutoUpdater::checkFailed);
+    QSignalSpy available_spy(&updater, &AutoUpdater::updateAvailable);
+    QSignalSpy up_to_date_spy(&updater, &AutoUpdater::upToDate);
+    QSignalSpy failed_spy(&updater, &AutoUpdater::checkFailed);
 
-    const std::array<QUrl, 3> rejectedUrls {
+    const std::array<QUrl, 3> rejected_urls {
         QUrl(QStringLiteral("http://127.0.0.1:9/LATEST_VERSION.txt")),
         QUrl(QStringLiteral("file:///etc/passwd")),
         QUrl(QStringLiteral("ftp://example.com/LATEST_VERSION.txt")),
     };
 
-    int expectedFailures = 0;
-    for (const QUrl& badUrl : rejectedUrls) {
-        QVERIFY(!AutoUpdater::isStrictHttpsUrl(badUrl));
-        updater.checkUpdate(badUrl);
-        ++expectedFailures;
-        QCOMPARE(failedSpy.count(), expectedFailures);
-        QCOMPARE(availableSpy.count(), 0);
-        QCOMPARE(upToDateSpy.count(), 0);
+    int expected_failures = 0;
+    for (const QUrl& bad_url : rejected_urls) {
+        QVERIFY(!AutoUpdater::isStrictHttpsUrl(bad_url));
+        updater.checkUpdate(bad_url);
+        ++expected_failures;
+        QCOMPARE(failed_spy.count(), expected_failures);
+        QCOMPARE(available_spy.count(), 0);
+        QCOMPARE(up_to_date_spy.count(), 0);
     }
 }
 
@@ -1768,28 +1776,28 @@ void TestClipboardAndNetwork::testAutoUpdaterOffline64KiBStreamingCap()
     AutoUpdater updater;
     updater.setCurrentVersion(QStringLiteral("1.0.0"));
 
-    QSignalSpy availableSpy(&updater, &AutoUpdater::updateAvailable);
-    QSignalSpy failedSpy(&updater, &AutoUpdater::checkFailed);
+    QSignalSpy available_spy(&updater, &AutoUpdater::updateAvailable);
+    QSignalSpy failed_spy(&updater, &AutoUpdater::checkFailed);
 
-    const QByteArray chunk32KiB(32 * 1024, 'A');
-    const QByteArray chunk1Byte(1, 'B');
+    const QByteArray chunk_32_kib(32 * 1024, 'A');
+    const QByteArray chunk_1_byte(1, 'B');
 
     updater.beginStreamingCheck();
     QVERIFY(updater.isInProgress());
 
-    // 32 KiB + 32 KiB == 65,536 bytes (exact 64 KiB cap): still accepted
-    QVERIFY(updater.ingestResponseChunk(chunk32KiB));
+    // 32 KiB + 32 KiB == 65,536 bytes (exact 64 KiB cap): still accepted.
+    QVERIFY(updater.ingestResponseChunk(chunk_32_kib));
     QCOMPARE(updater.bufferedResponseBytes(), 32 * 1024);
-    QVERIFY(updater.ingestResponseChunk(chunk32KiB));
+    QVERIFY(updater.ingestResponseChunk(chunk_32_kib));
     QCOMPARE(updater.bufferedResponseBytes(), 64 * 1024);
-    QCOMPARE(failedSpy.count(), 0);
+    QCOMPARE(failed_spy.count(), 0);
 
-    // + 1 byte == 65,537 bytes (> 64 KiB): immediately aborts, clears buffer, emits checkFailed!
-    QVERIFY(!updater.ingestResponseChunk(chunk1Byte));
+    // + 1 byte == 65,537 bytes (> 64 KiB): immediately aborts, clears buffer, emits checkFailed.
+    QVERIFY(!updater.ingestResponseChunk(chunk_1_byte));
     QVERIFY(!updater.isInProgress());
     QCOMPARE(updater.bufferedResponseBytes(), 0);
-    QCOMPARE(failedSpy.count(), 1);
-    QCOMPARE(availableSpy.count(), 0);
+    QCOMPARE(failed_spy.count(), 1);
+    QCOMPARE(available_spy.count(), 0);
 }
 
 void TestClipboardAndNetwork::testAutoUpdaterHtmlSanitizationStrictHttpsUrlAndSignals()
@@ -1797,13 +1805,13 @@ void TestClipboardAndNetwork::testAutoUpdaterHtmlSanitizationStrictHttpsUrlAndSi
     AutoUpdater updater;
     updater.setCurrentVersion(QStringLiteral("1.0.0"));
 
-    // (A) Newer version 1.2.0 with HTTPS release URL and HTML changelog containing <script>
+    // (A) Newer version 1.2.0 with HTTPS release URL and HTML changelog containing <script>.
     {
-        QSignalSpy availableSpy(&updater, &AutoUpdater::updateAvailable);
-        QSignalSpy upToDateSpy(&updater, &AutoUpdater::upToDate);
-        QSignalSpy failedSpy(&updater, &AutoUpdater::checkFailed);
+        QSignalSpy available_spy(&updater, &AutoUpdater::updateAvailable);
+        QSignalSpy up_to_date_spy(&updater, &AutoUpdater::upToDate);
+        QSignalSpy failed_spy(&updater, &AutoUpdater::checkFailed);
 
-        const QByteArray manifestA = QByteArrayLiteral(
+        const QByteArray manifest_a = QByteArrayLiteral(
             "stable_version: 1.2.0\n"
             "stable_url: https://github.com/ricardoquesada/vchar64/releases/tag/v1.2.0\n"
             "changes:\n"
@@ -1813,13 +1821,13 @@ void TestClipboardAndNetwork::testAutoUpdaterHtmlSanitizationStrictHttpsUrlAndSi
             "</ul>\n"
             "<script>evil()</script>\n");
 
-        updater.processManifestPayload(manifestA);
+        updater.processManifestPayload(manifest_a);
 
-        QCOMPARE(availableSpy.count(), 1);
-        QCOMPARE(upToDateSpy.count(), 0);
-        QCOMPARE(failedSpy.count(), 0);
+        QCOMPARE(available_spy.count(), 1);
+        QCOMPARE(up_to_date_spy.count(), 0);
+        QCOMPARE(failed_spy.count(), 0);
 
-        const auto info = availableSpy.at(0).at(0).value<UpdateInfo>();
+        const UpdateInfo info = available_spy.at(0).at(0).value<UpdateInfo>();
         QCOMPARE(info.version, QStringLiteral("1.2.0"));
         QCOMPARE(
             info.httpsDownloadUrl,
@@ -1834,149 +1842,149 @@ void TestClipboardAndNetwork::testAutoUpdaterHtmlSanitizationStrictHttpsUrlAndSi
         QVERIFY(!info.plainTextChanges.contains(QStringLiteral("evil"), Qt::CaseInsensitive));
     }
 
-    // (B) Equal (1.0.0) and older (0.9.5) versions emit upToDate() and zero updateAvailable
-    for (const QByteArray& ver : { QByteArrayLiteral("1.0.0"), QByteArrayLiteral("0.9.5") }) {
-        QSignalSpy availableSpy(&updater, &AutoUpdater::updateAvailable);
-        QSignalSpy upToDateSpy(&updater, &AutoUpdater::upToDate);
-        QSignalSpy failedSpy(&updater, &AutoUpdater::checkFailed);
+    // (B) Equal (1.0.0) and older (0.9.5) versions emit upToDate() and zero updateAvailable.
+    for (const QByteArray& version_text : { QByteArrayLiteral("1.0.0"), QByteArrayLiteral("0.9.5") }) {
+        QSignalSpy available_spy(&updater, &AutoUpdater::updateAvailable);
+        QSignalSpy up_to_date_spy(&updater, &AutoUpdater::upToDate);
+        QSignalSpy failed_spy(&updater, &AutoUpdater::checkFailed);
 
-        const QByteArray manifestB = QByteArrayLiteral("stable_version: ") + ver
+        const QByteArray manifest_b = QByteArrayLiteral("stable_version: ") + version_text
             + QByteArrayLiteral("\nstable_url: https://github.com/ricardoquesada/vchar64/releases\nchanges:\nNone\n");
-        updater.processManifestPayload(manifestB);
+        updater.processManifestPayload(manifest_b);
 
-        QCOMPARE(upToDateSpy.count(), 1);
-        QCOMPARE(availableSpy.count(), 0);
-        QCOMPARE(failedSpy.count(), 0);
+        QCOMPARE(up_to_date_spy.count(), 1);
+        QCOMPARE(available_spy.count(), 0);
+        QCOMPARE(failed_spy.count(), 0);
     }
 
-    // (C) Unsafe stable_url schemes/paths are strictly rejected (never emitting updateAvailable)
-    const std::array<QByteArray, 4> unsafeUrls {
+    // (C) Unsafe stable_url schemes/paths are strictly rejected (never emitting updateAvailable).
+    const std::array<QByteArray, 4> unsafe_urls {
         QByteArrayLiteral("http://evil.com/v.exe"),
         QByteArrayLiteral("file:///Applications/Calculator.app"),
         QByteArrayLiteral("javascript:alert(1)"),
         QByteArrayLiteral("/tmp/local_binary"),
     };
 
-    for (const QByteArray& unsafeUrl : unsafeUrls) {
-        QVERIFY(!AutoUpdater::isStrictHttpsUrl(QUrl(QString::fromUtf8(unsafeUrl), QUrl::StrictMode)));
+    for (const QByteArray& unsafe_url : unsafe_urls) {
+        QVERIFY(!AutoUpdater::isStrictHttpsUrl(QUrl(QString::fromUtf8(unsafe_url), QUrl::StrictMode)));
 
-        QSignalSpy availableSpy(&updater, &AutoUpdater::updateAvailable);
-        QSignalSpy upToDateSpy(&updater, &AutoUpdater::upToDate);
-        QSignalSpy failedSpy(&updater, &AutoUpdater::checkFailed);
+        QSignalSpy available_spy(&updater, &AutoUpdater::updateAvailable);
+        QSignalSpy up_to_date_spy(&updater, &AutoUpdater::upToDate);
+        QSignalSpy failed_spy(&updater, &AutoUpdater::checkFailed);
 
-        const QByteArray manifestC = QByteArrayLiteral("stable_version: 1.2.0\nstable_url: ")
-            + unsafeUrl
+        const QByteArray manifest_c = QByteArrayLiteral("stable_version: 1.2.0\nstable_url: ")
+            + unsafe_url
             + QByteArrayLiteral("\nchanges:\n<li>Update</li>\n");
-        updater.processManifestPayload(manifestC);
+        updater.processManifestPayload(manifest_c);
 
-        QCOMPARE(availableSpy.count(), 0);
-        QCOMPARE(upToDateSpy.count(), 0);
-        QCOMPARE(failedSpy.count(), 1);
+        QCOMPARE(available_spy.count(), 0);
+        QCOMPARE(up_to_date_spy.count(), 0);
+        QCOMPARE(failed_spy.count(), 1);
     }
 }
 
 void TestClipboardAndNetwork::testClipboardCodecEcmBankMirroring()
 {
-    State ecmState;
-    ecmState.setCharacterModeDirect(State::CHARACTER_MODE_EXTENDED_COLOR);
-    QVERIFY(ecmState.setTilePropertiesDirect(State::TileProperties { QSize(1, 1), 1 }));
+    State ecm_state;
+    ecm_state.setCharacterModeDirect(State::CHARACTER_MODE_EXTENDED_COLOR);
+    QVERIFY(ecm_state.setTilePropertiesDirect(State::TileProperties { QSize(1, 1), 1 }));
 
     // Seed physical glyphs 0..63 with distinct patterns while keeping bytes 512..2047 zeroed.
     State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
-    for (int g = 0; g < State::ECM_CHAR_COUNT; ++g) {
-        std::fill_n(charset.data() + static_cast<size_t>(g) * 8U, 8U, static_cast<uint8_t>(g + 1));
+    for (int glyph = 0; glyph < State::ECM_CHAR_COUNT; ++glyph) {
+        std::fill_n(charset.data() + static_cast<size_t>(glyph) * 8U, 8U, static_cast<uint8_t>(glyph + 1));
     }
     std::fill_n(charset.data() + 1U * 8U, 8U, uint8_t { 0x11U });
     std::fill_n(charset.data() + 5U * 8U, 8U, uint8_t { 0x55U });
     std::fill_n(charset.data() + 63U * 8U, 8U, uint8_t { 0x3FU });
-    ecmState.setCharsetBytes(charset.data(), charset.size());
-    ecmState.setTileColorDirect(69, 14U);
-    ecmState.setTileColorDirect(193, 10U);
+    ecm_state.setCharsetBytes(charset.data(), charset.size());
+    ecm_state.setTileColorDirect(69, 14U);
+    ecm_state.setTileColorDirect(193, 10U);
 
     // 1. CHARS selection from bank 1 (offset 69 -> physical glyph 5).
     {
-        State::CopyRange charRange { };
-        charRange.type = State::CopyRange::CHARS;
-        charRange.offset = 69;
-        charRange.blockSize = 1;
-        charRange.skip = 0;
-        charRange.count = 1;
-        charRange.sourceRowWidth = 16;
-        charRange.tileProperties = ecmState.tileProperties();
+        State::CopyRange char_range { };
+        char_range.type = State::CopyRange::CHARS;
+        char_range.offset = 69;
+        char_range.blockSize = 1;
+        char_range.skip = 0;
+        char_range.count = 1;
+        char_range.sourceRowWidth = 16;
+        char_range.tileProperties = ecm_state.tileProperties();
 
-        const ClipboardPayload encoded = ClipboardCodec::fromStateSelection(ecmState, charRange);
+        const ClipboardPayload encoded = ClipboardCodec::fromStateSelection(ecm_state, char_range);
         const QByteArray wire = ClipboardCodec::serialize(encoded);
-        const auto decodedRes = ClipboardCodec::deserialize(wire);
-        QVERIFY2(decodedRes.isOk(), qPrintable(decodedRes.errorMessage()));
-        const ClipboardPayload& decoded = decodedRes.value();
+        const vchar64::Result<ClipboardPayload> decoded_result = ClipboardCodec::deserialize(wire);
+        QVERIFY2(decoded_result.isOk(), qPrintable(decoded_result.errorMessage()));
+        const ClipboardPayload& decoded = decoded_result.value();
 
         // All 256 slots must mirror physical glyphs 0..63 across all 4 banks.
-        for (int c = 0; c < 256; ++c) {
-            const int phys = c & 0x3F;
+        for (int char_index = 0; char_index < 256; ++char_index) {
+            const int physical_char = char_index & 0x3F;
             for (size_t row = 0; row < 8U; ++row) {
                 QCOMPARE(
-                    decoded.charset[static_cast<size_t>(c) * 8U + row],
-                    ecmState.charset()[static_cast<size_t>(phys) * 8U + row]);
+                    decoded.charset[static_cast<size_t>(char_index) * 8U + row],
+                    ecm_state.charset()[static_cast<size_t>(physical_char) * 8U + row]);
             }
         }
-        for (int bankSlot : { 5, 69, 133, 197 }) {
-            QCOMPARE(decoded.charset[static_cast<size_t>(bankSlot) * 8U], uint8_t { 0x55U });
+        for (int bank_slot : { 5, 69, 133, 197 }) {
+            QCOMPARE(decoded.charset[static_cast<size_t>(bank_slot) * 8U], uint8_t { 0x55U });
         }
 
         // Paste into Hi-Res at char 69 -> copies valid glyph 5 bytes (0x55) instead of zeros.
-        State hiresTarget;
-        hiresTarget.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
-        hiresTarget.paste(69, decoded);
+        State hires_target;
+        hires_target.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        hires_target.paste(69, decoded);
         for (size_t row = 0; row < 8U; ++row) {
-            QCOMPARE(hiresTarget.charset()[69U * 8U + row], uint8_t { 0x55U });
+            QCOMPARE(hires_target.charset()[69U * 8U + row], uint8_t { 0x55U });
         }
-        QCOMPARE(hiresTarget.tileColors()[69], uint8_t { 14U });
+        QCOMPARE(hires_target.tileColors()[69], uint8_t { 14U });
 
         // Paste into ECM at char 133 -> writes physical glyph 5 (133 & 0x3F) cleanly.
-        State ecmTarget;
-        ecmTarget.setCharacterModeDirect(State::CHARACTER_MODE_EXTENDED_COLOR);
-        ecmTarget.paste(133, decoded);
+        State ecm_target;
+        ecm_target.setCharacterModeDirect(State::CHARACTER_MODE_EXTENDED_COLOR);
+        ecm_target.paste(133, decoded);
         for (size_t row = 0; row < 8U; ++row) {
-            QCOMPARE(ecmTarget.charset()[5U * 8U + row], uint8_t { 0x55U });
-            QCOMPARE(ecmTarget.charset()[133U * 8U + row], uint8_t { 0x00U });
+            QCOMPARE(ecm_target.charset()[5U * 8U + row], uint8_t { 0x55U });
+            QCOMPARE(ecm_target.charset()[133U * 8U + row], uint8_t { 0x00U });
         }
-        QCOMPARE(ecmTarget.tileColors()[133], uint8_t { 14U });
+        QCOMPARE(ecm_target.tileColors()[133], uint8_t { 14U });
     }
 
     // 2. TILES selection from bank 3 (tile 193 -> physical glyph 1).
     {
-        State::CopyRange tileRange { };
-        tileRange.type = State::CopyRange::TILES;
-        tileRange.offset = 193;
-        tileRange.blockSize = 1;
-        tileRange.skip = 0;
-        tileRange.count = 1;
-        tileRange.sourceRowWidth = 16;
-        tileRange.tileProperties = ecmState.tileProperties();
+        State::CopyRange tile_range { };
+        tile_range.type = State::CopyRange::TILES;
+        tile_range.offset = 193;
+        tile_range.blockSize = 1;
+        tile_range.skip = 0;
+        tile_range.count = 1;
+        tile_range.sourceRowWidth = 16;
+        tile_range.tileProperties = ecm_state.tileProperties();
 
-        const ClipboardPayload encoded = ClipboardCodec::fromStateSelection(ecmState, tileRange);
-        for (int bankSlot : { 1, 65, 129, 193 }) {
-            QCOMPARE(encoded.charset[static_cast<size_t>(bankSlot) * 8U], uint8_t { 0x11U });
+        const ClipboardPayload encoded = ClipboardCodec::fromStateSelection(ecm_state, tile_range);
+        for (int bank_slot : { 1, 65, 129, 193 }) {
+            QCOMPARE(encoded.charset[static_cast<size_t>(bank_slot) * 8U], uint8_t { 0x11U });
         }
     }
 
     // 3. MAP selection preserves bank bits (7..6) intact.
     {
-        State::MapBuffer mapCells(40U * 25U, 0x20U);
-        mapCells[0] = 0x41U; // bank 1, glyph 1
-        mapCells[1] = 0x85U; // bank 2, glyph 5
-        mapCells[2] = 0xFFU; // bank 3, glyph 63
-        QVERIFY(ecmState.replaceMap(QSize(40, 25), mapCells));
+        State::MapBuffer map_cells(40U * 25U, 0x20U);
+        map_cells[0] = 0x41U; // bank 1, glyph 1
+        map_cells[1] = 0x85U; // bank 2, glyph 5
+        map_cells[2] = 0xFFU; // bank 3, glyph 63
+        QVERIFY(ecm_state.replaceMap(QSize(40, 25), map_cells));
 
-        State::CopyRange mapRange { };
-        mapRange.type = State::CopyRange::MAP;
-        mapRange.offset = 0;
-        mapRange.blockSize = 3;
-        mapRange.skip = 37;
-        mapRange.count = 1;
-        mapRange.sourceRowWidth = 40;
+        State::CopyRange map_range { };
+        map_range.type = State::CopyRange::MAP;
+        map_range.offset = 0;
+        map_range.blockSize = 3;
+        map_range.skip = 37;
+        map_range.count = 1;
+        map_range.sourceRowWidth = 40;
 
-        const ClipboardPayload encoded = ClipboardCodec::fromStateSelection(ecmState, mapRange);
+        const ClipboardPayload encoded = ClipboardCodec::fromStateSelection(ecm_state, map_range);
         QCOMPARE(encoded.mapCells.size(), static_cast<size_t>(3));
         QCOMPARE(encoded.mapCells[0], uint16_t { 0x41U });
         QCOMPARE(encoded.mapCells[1], uint16_t { 0x85U });
@@ -1995,19 +2003,19 @@ void TestClipboardAndNetwork::testClipboardCodecCrossMapCopyPaste()
     QVERIFY(state.replaceMaps(QSize(10, 6), { map0, map1 }));
     state.clearUndoStack();
 
-    State::CopyRange sel { };
-    sel.type = State::CopyRange::MAP;
-    sel.offset = 1 * 10 + 2; // (2, 1) on Map 0
-    sel.blockSize = 3;
-    sel.skip = 7;
-    sel.count = 2;
-    sel.sourceRowWidth = 10;
+    State::CopyRange selection { };
+    selection.type = State::CopyRange::MAP;
+    selection.offset = 1 * 10 + 2; // (2, 1) on Map 0
+    selection.blockSize = 3;
+    selection.skip = 7;
+    selection.count = 2;
+    selection.sourceRowWidth = 10;
 
-    const ClipboardPayload encoded = ClipboardCodec::fromStateSelection(state, sel);
+    const ClipboardPayload encoded = ClipboardCodec::fromStateSelection(state, selection);
     const QByteArray wire = ClipboardCodec::serialize(encoded);
-    const auto decodedRes = ClipboardCodec::deserialize(wire);
-    QVERIFY2(decodedRes.isOk(), qPrintable(decodedRes.errorMessage()));
-    const ClipboardPayload& decoded = decodedRes.value();
+    const vchar64::Result<ClipboardPayload> decoded_result = ClipboardCodec::deserialize(wire);
+    QVERIFY2(decoded_result.isOk(), qPrintable(decoded_result.errorMessage()));
+    const ClipboardPayload& decoded = decoded_result.value();
 
     // Switch to Map 1 and paste at (4, 2) -> offset 24.
     state.setMapIndex(1);
@@ -2019,9 +2027,9 @@ void TestClipboardAndNetwork::testClipboardCodecCrossMapCopyPaste()
         for (int x = 0; x < 10; ++x) {
             const uint16_t actual = state.mapAt(1)[static_cast<size_t>(y * 10 + x)];
             if (x >= 4 && x <= 6 && y >= 2 && y <= 3) {
-                const int srcX = (x - 4) + 2;
-                const int srcY = (y - 2) + 1;
-                QCOMPARE(actual, map0[static_cast<size_t>(srcY * 10 + srcX)]);
+                const int src_x = (x - 4) + 2;
+                const int src_y = (y - 2) + 1;
+                QCOMPARE(actual, map0[static_cast<size_t>(src_y * 10 + src_x)]);
             } else {
                 QCOMPARE(actual, static_cast<uint16_t>(0xAAU));
             }
@@ -2049,160 +2057,160 @@ void TestClipboardAndNetwork::testClipboardCodecV4ArbitraryTilesAnd16BitMapRound
 
     // 1. v4 TILES (300 2x2 Arbitrary tiles) round-trip.
     {
-        ClipboardPayload tilesPayload;
-        tilesPayload.type = State::CopyRange::TILES;
-        tilesPayload.offset = 0;
-        tilesPayload.blockSize = 300;
-        tilesPayload.skip = 0;
-        tilesPayload.count = 1;
-        tilesPayload.sourceRowWidth = 300;
-        tilesPayload.tileProperties = State::TileProperties {
+        ClipboardPayload tiles_payload;
+        tiles_payload.type = State::CopyRange::TILES;
+        tiles_payload.offset = 0;
+        tiles_payload.blockSize = 300;
+        tiles_payload.skip = 0;
+        tiles_payload.count = 1;
+        tiles_payload.sourceRowWidth = 300;
+        tiles_payload.tileProperties = State::TileProperties {
             QSize(2, 2),
             1,
             State::TILE_LAYOUT_ARBITRARY,
             300
         };
-        for (size_t i = 0U; i < tilesPayload.charset.size(); ++i) {
-            tilesPayload.charset[i] = static_cast<uint8_t>((i * 13U + 5U) & 0xFFU);
+        for (size_t i = 0U; i < tiles_payload.charset.size(); ++i) {
+            tiles_payload.charset[i] = static_cast<uint8_t>((i * 13U + 5U) & 0xFFU);
         }
-        tilesPayload.tileColors = State::makeDefaultTileColorsBuffer();
-        for (size_t t = 0U; t < 300U; ++t) {
-            tilesPayload.tileColors[t] = static_cast<uint8_t>((t * 7U + 1U) & 0x0FU);
+        tiles_payload.tileColors = State::makeDefaultTileColorsBuffer();
+        for (size_t tile_index = 0U; tile_index < 300U; ++tile_index) {
+            tiles_payload.tileColors[tile_index] = static_cast<uint8_t>((tile_index * 7U + 1U) & 0x0FU);
         }
-        tilesPayload.tileTable.resize(300U * 4U);
-        for (size_t i = 0U; i < tilesPayload.tileTable.size(); ++i) {
-            tilesPayload.tileTable[i] = static_cast<uint8_t>((i * 3U + 2U) & 0xFFU);
+        tiles_payload.tileTable.resize(300U * 4U);
+        for (size_t i = 0U; i < tiles_payload.tileTable.size(); ++i) {
+            tiles_payload.tileTable[i] = static_cast<uint8_t>((i * 3U + 2U) & 0xFFU);
         }
 
-        const QByteArray wire = ClipboardCodec::serialize(tilesPayload);
-        const auto decodedRes = ClipboardCodec::deserialize(wire);
-        QVERIFY2(decodedRes.isOk(), qPrintable(decodedRes.errorMessage()));
-        const ClipboardPayload& decoded = decodedRes.value();
+        const QByteArray wire = ClipboardCodec::serialize(tiles_payload);
+        const vchar64::Result<ClipboardPayload> decoded_result = ClipboardCodec::deserialize(wire);
+        QVERIFY2(decoded_result.isOk(), qPrintable(decoded_result.errorMessage()));
+        const ClipboardPayload& decoded = decoded_result.value();
         QCOMPARE(decoded.type, State::CopyRange::TILES);
-        QCOMPARE(decoded.tileProperties, tilesPayload.tileProperties);
+        QCOMPARE(decoded.tileProperties, tiles_payload.tileProperties);
         QCOMPARE(decoded.tileProperties.tileCount, 300);
-        QCOMPARE(decoded.tileTable, tilesPayload.tileTable);
-        QCOMPARE(decoded.tileColors, tilesPayload.tileColors);
-        QCOMPARE(decoded.charset, tilesPayload.charset);
+        QCOMPARE(decoded.tileTable, tiles_payload.tileTable);
+        QCOMPARE(decoded.tileColors, tiles_payload.tileColors);
+        QCOMPARE(decoded.charset, tiles_payload.charset);
     }
 
     // 2. v4 MAP (16-bit 300..1023 + PER_CHAR colors) & non-tile Arbitrary selection safety.
     {
         State state(QString(), QSize(4, 3));
         QVERIFY(state.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 1024 }));
-        State::MapBuffer mapTiles = {
+        State::MapBuffer map_tiles = {
             299U, 300U, 450U, 0U,
             500U, 1023U, 1U, 2U,
             3U, 4U, 5U, 6U
         };
-        State::ColorMapBuffer mapColors = {
+        State::ColorMapBuffer map_colors = {
             1U, 2U, 14U, 15U,
             7U, 9U, 3U, 4U,
             5U, 6U, 8U, 10U
         };
-        QVERIFY(state.replaceMap(QSize(4, 3), mapTiles, mapColors));
+        QVERIFY(state.replaceMap(QSize(4, 3), map_tiles, map_colors));
         state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
 
-        State::CopyRange mapSel { };
-        mapSel.type = State::CopyRange::MAP;
-        mapSel.offset = 0;
-        mapSel.blockSize = 3;
-        mapSel.skip = 1;
-        mapSel.count = 2;
-        mapSel.sourceRowWidth = 4;
+        State::CopyRange map_selection { };
+        map_selection.type = State::CopyRange::MAP;
+        map_selection.offset = 0;
+        map_selection.blockSize = 3;
+        map_selection.skip = 1;
+        map_selection.count = 2;
+        map_selection.sourceRowWidth = 4;
 
-        const ClipboardPayload mapPayload = ClipboardCodec::fromStateSelection(state, mapSel);
-        QCOMPARE(mapPayload.tileProperties.layoutMode, State::TILE_LAYOUT_FORMULA);
-        QCOMPARE(mapPayload.tileProperties.tileCount, 0);
+        const ClipboardPayload map_payload = ClipboardCodec::fromStateSelection(state, map_selection);
+        QCOMPARE(map_payload.tileProperties.layoutMode, State::TILE_LAYOUT_FORMULA);
+        QCOMPARE(map_payload.tileProperties.tileCount, 0);
 
-        const QByteArray mapWire = ClipboardCodec::serialize(mapPayload);
-        const auto decodedMapRes = ClipboardCodec::deserialize(mapWire);
-        QVERIFY2(decodedMapRes.isOk(), qPrintable(decodedMapRes.errorMessage()));
-        const ClipboardPayload& decodedMap = decodedMapRes.value();
-        QCOMPARE(decodedMap.mapCells, (State::MapBuffer { 299U, 300U, 450U, 500U, 1023U, 1U }));
-        QCOMPARE(decodedMap.mapColors, (State::ColorMapBuffer { 1U, 2U, 14U, 7U, 9U, 3U }));
+        const QByteArray map_wire = ClipboardCodec::serialize(map_payload);
+        const vchar64::Result<ClipboardPayload> decoded_map_result = ClipboardCodec::deserialize(map_wire);
+        QVERIFY2(decoded_map_result.isOk(), qPrintable(decoded_map_result.errorMessage()));
+        const ClipboardPayload& decoded_map = decoded_map_result.value();
+        QCOMPARE(decoded_map.mapCells, (State::MapBuffer { 299U, 300U, 450U, 500U, 1023U, 1U }));
+        QCOMPARE(decoded_map.mapColors, (State::ColorMapBuffer { 1U, 2U, 14U, 7U, 9U, 3U }));
 
         // Also confirm CHARS selection from Arbitrary state normalizes layoutMode=0, tileCount=0.
-        State::CopyRange charSel { };
-        charSel.type = State::CopyRange::CHARS;
-        charSel.offset = 0;
-        charSel.blockSize = 4;
-        charSel.skip = 28;
-        charSel.count = 2;
-        charSel.sourceRowWidth = 32;
-        const ClipboardPayload charsPayload = ClipboardCodec::fromStateSelection(state, charSel);
-        QCOMPARE(charsPayload.tileProperties.layoutMode, State::TILE_LAYOUT_FORMULA);
-        QCOMPARE(charsPayload.tileProperties.tileCount, 0);
-        const auto decodedCharsRes = ClipboardCodec::deserialize(ClipboardCodec::serialize(charsPayload));
-        QVERIFY2(decodedCharsRes.isOk(), qPrintable(decodedCharsRes.errorMessage()));
+        State::CopyRange char_selection { };
+        char_selection.type = State::CopyRange::CHARS;
+        char_selection.offset = 0;
+        char_selection.blockSize = 4;
+        char_selection.skip = 28;
+        char_selection.count = 2;
+        char_selection.sourceRowWidth = 32;
+        const ClipboardPayload chars_payload = ClipboardCodec::fromStateSelection(state, char_selection);
+        QCOMPARE(chars_payload.tileProperties.layoutMode, State::TILE_LAYOUT_FORMULA);
+        QCOMPARE(chars_payload.tileProperties.tileCount, 0);
+        const vchar64::Result<ClipboardPayload> decoded_chars_result = ClipboardCodec::deserialize(ClipboardCodec::serialize(chars_payload));
+        QVERIFY2(decoded_chars_result.isOk(), qPrintable(decoded_chars_result.errorMessage()));
     }
 
     // 3. v4 adversarial rejections.
     {
-        // Truncated below 60-byte header
-        QByteArray shortV4 = buildRawClipEnvelopeV4(
+        // Truncated below 60-byte header.
+        QByteArray short_v4 = BuildRawClipEnvelopeV4(
             kClipMagic, 4U, 0, 0, 1, 0, 1, 32, 1, 1, 1, 0U, 0U, QByteArray { });
-        QCOMPARE(shortV4.size(), static_cast<qsizetype>(56));
-        QVERIFY(!ClipboardCodec::deserialize(shortV4).isOk());
+        QCOMPARE(short_v4.size(), static_cast<qsizetype>(56));
+        QVERIFY(!ClipboardCodec::deserialize(short_v4).isOk());
 
-        // Odd byte_count on v4 MAP
-        QByteArray oddMapBody;
-        QDataStream ms(&oddMapBody, QIODevice::WriteOnly);
-        ms.setByteOrder(QDataStream::LittleEndian);
-        ms.setVersion(QDataStream::Qt_6_0);
-        ms << static_cast<quint32>(3U);
-        oddMapBody.append(QByteArray(3, '\x01'));
-        ms << static_cast<quint32>(0U);
+        // Odd byte_count on v4 MAP.
+        QByteArray odd_map_body;
+        QDataStream odd_map_stream(&odd_map_body, QIODevice::WriteOnly);
+        odd_map_stream.setByteOrder(QDataStream::LittleEndian);
+        odd_map_stream.setVersion(QDataStream::Qt_6_0);
+        odd_map_stream << static_cast<quint32>(3U);
+        odd_map_body.append(QByteArray(3, '\x01'));
+        odd_map_stream << static_cast<quint32>(0U);
         QVERIFY(!ClipboardCodec::deserialize(
-            buildRawClipEnvelopeV4(kClipMagic, 4U, 2, 0, 1, 0, 1, 1, 1, 1, 1, 0U, 0U, oddMapBody))
+            BuildRawClipEnvelopeV4(kClipMagic, 4U, 2, 0, 1, 0, 1, 1, 1, 1, 1, 0U, 0U, odd_map_body))
                 .isOk());
 
-        // layoutMode > 1
-        QByteArray tilesBody;
-        QDataStream ts(&tilesBody, QIODevice::WriteOnly);
-        ts.setByteOrder(QDataStream::LittleEndian);
-        ts.setVersion(QDataStream::Qt_6_0);
-        ts << static_cast<quint32>(State::CHAR_BUFFER_SIZE + 256);
-        tilesBody.append(QByteArray(State::CHAR_BUFFER_SIZE + 256, '\x00'));
+        // layoutMode > 1.
+        QByteArray tiles_body;
+        QDataStream tiles_stream(&tiles_body, QIODevice::WriteOnly);
+        tiles_stream.setByteOrder(QDataStream::LittleEndian);
+        tiles_stream.setVersion(QDataStream::Qt_6_0);
+        tiles_stream << static_cast<quint32>(State::CHAR_BUFFER_SIZE + 256);
+        tiles_body.append(QByteArray(State::CHAR_BUFFER_SIZE + 256, '\x00'));
         QVERIFY(!ClipboardCodec::deserialize(
-            buildRawClipEnvelopeV4(kClipMagic, 4U, 1, 0, 1, 0, 1, 1, 1, 1, 1, 2U, 1U, tilesBody))
+            BuildRawClipEnvelopeV4(kClipMagic, 4U, 1, 0, 1, 0, 1, 1, 1, 1, 1, 2U, 1U, tiles_body))
                 .isOk());
 
-        // Arbitrary TILES with tileCount == 0 or tileCount == 1,025
+        // Arbitrary TILES with tileCount == 0 or tileCount == 1,025.
         QVERIFY(!ClipboardCodec::deserialize(
-            buildRawClipEnvelopeV4(kClipMagic, 4U, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1U, 0U, tilesBody))
+            BuildRawClipEnvelopeV4(kClipMagic, 4U, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1U, 0U, tiles_body))
                 .isOk());
         QVERIFY(!ClipboardCodec::deserialize(
-            buildRawClipEnvelopeV4(kClipMagic, 4U, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1U, 1025U, tilesBody))
+            BuildRawClipEnvelopeV4(kClipMagic, 4U, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1U, 1025U, tiles_body))
                 .isOk());
 
-        // Truncated tileTable (Arbitrary 2x2, tileCount=2 requires 2048 + 2 + 8 = 2058, give 2050)
-        QByteArray truncTableBody;
-        QDataStream tts(&truncTableBody, QIODevice::WriteOnly);
-        tts.setByteOrder(QDataStream::LittleEndian);
-        tts.setVersion(QDataStream::Qt_6_0);
-        tts << static_cast<quint32>(State::CHAR_BUFFER_SIZE + 2 + 8);
-        truncTableBody.append(QByteArray(State::CHAR_BUFFER_SIZE + 2, '\x00'));
+        // Truncated tileTable (Arbitrary 2x2, tileCount=2 requires 2048 + 2 + 8 = 2058, give 2050).
+        QByteArray truncated_table_body;
+        QDataStream truncated_table_stream(&truncated_table_body, QIODevice::WriteOnly);
+        truncated_table_stream.setByteOrder(QDataStream::LittleEndian);
+        truncated_table_stream.setVersion(QDataStream::Qt_6_0);
+        truncated_table_stream << static_cast<quint32>(State::CHAR_BUFFER_SIZE + 2 + 8);
+        truncated_table_body.append(QByteArray(State::CHAR_BUFFER_SIZE + 2, '\x00'));
         QVERIFY(!ClipboardCodec::deserialize(
-            buildRawClipEnvelopeV4(kClipMagic, 4U, 1, 0, 1, 0, 1, 1, 2, 2, 1, 1U, 2U, truncTableBody))
+            BuildRawClipEnvelopeV4(kClipMagic, 4U, 1, 0, 1, 0, 1, 1, 2, 2, 1, 1U, 2U, truncated_table_body))
                 .isOk());
 
-        // Multi-row TILES overrun (count=2, skip=15, tileCount=4 -> span exceeds tileCount)
-        QByteArray fourTileBody;
-        QDataStream fts(&fourTileBody, QIODevice::WriteOnly);
-        fts.setByteOrder(QDataStream::LittleEndian);
-        fts.setVersion(QDataStream::Qt_6_0);
-        const quint32 fourTileBytes = static_cast<quint32>(State::CHAR_BUFFER_SIZE + 4 + 4 * 2 * 2);
-        fts << fourTileBytes;
-        fourTileBody.append(QByteArray(static_cast<int>(fourTileBytes), '\x00'));
-        const auto multiRowOverrun = ClipboardCodec::deserialize(
-            buildRawClipEnvelopeV4(kClipMagic, 4U, 1, 0, 1, 15, 2, 16, 2, 2, 1, 1U, 4U, fourTileBody));
-        QVERIFY(!multiRowOverrun.isOk());
-        QCOMPARE(multiRowOverrun.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
+        // Multi-row TILES overrun (count=2, skip=15, tileCount=4 -> span exceeds tileCount).
+        QByteArray four_tile_body;
+        QDataStream four_tile_stream(&four_tile_body, QIODevice::WriteOnly);
+        four_tile_stream.setByteOrder(QDataStream::LittleEndian);
+        four_tile_stream.setVersion(QDataStream::Qt_6_0);
+        const quint32 four_tile_bytes = static_cast<quint32>(State::CHAR_BUFFER_SIZE + 4 + 4 * 2 * 2);
+        four_tile_stream << four_tile_bytes;
+        four_tile_body.append(QByteArray(static_cast<int>(four_tile_bytes), '\x00'));
+        const vchar64::Result<ClipboardPayload> multi_row_overrun = ClipboardCodec::deserialize(
+            BuildRawClipEnvelopeV4(kClipMagic, 4U, 1, 0, 1, 15, 2, 16, 2, 2, 1, 1U, 4U, four_tile_body));
+        QVERIFY(!multi_row_overrun.isOk());
+        QCOMPARE(multi_row_overrun.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
 
-        // Abusive single-row skip (> State::kMaxArbitraryTiles)
-        const auto abusiveSkip = ClipboardCodec::deserialize(
-            buildRawClipEnvelopeV4(
+        // Abusive single-row skip (> State::kMaxArbitraryTiles).
+        const vchar64::Result<ClipboardPayload> abusive_skip = ClipboardCodec::deserialize(
+            BuildRawClipEnvelopeV4(
                 kClipMagic,
                 4U,
                 1,
@@ -2216,9 +2224,9 @@ void TestClipboardAndNetwork::testClipboardCodecV4ArbitraryTilesAnd16BitMapRound
                 1,
                 1U,
                 4U,
-                fourTileBody));
-        QVERIFY(!abusiveSkip.isOk());
-        QCOMPARE(abusiveSkip.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
+                four_tile_body));
+        QVERIFY(!abusive_skip.isOk());
+        QCOMPARE(abusive_skip.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
     }
 
     // 4. TilesetWidget-style single-row TILES copy/paste when tileCount < _tileColumns
@@ -2227,12 +2235,12 @@ void TestClipboardAndNetwork::testClipboardCodecV4ArbitraryTilesAnd16BitMapRound
         State state;
         QVERIFY(state.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 4 }));
         state.resetCharsetBuffer();
-        State::CharsetBuffer seededCharset = State::makeDefaultCharsetBuffer();
-        seededCharset[10U * 8U] = 0xAAU;
-        seededCharset[11U * 8U] = 0xBBU;
-        seededCharset[12U * 8U] = 0xCCU;
-        seededCharset[13U * 8U] = 0xDDU;
-        state.setCharsetBytes(seededCharset.data(), seededCharset.size());
+        State::CharsetBuffer seeded_charset = State::makeDefaultCharsetBuffer();
+        seeded_charset[10U * 8U] = 0xAAU;
+        seeded_charset[11U * 8U] = 0xBBU;
+        seeded_charset[12U * 8U] = 0xCCU;
+        seeded_charset[13U * 8U] = 0xDDU;
+        state.setCharsetBytes(seeded_charset.data(), seeded_charset.size());
         state.setTileCharIndex(0, 0, 0, 10, false);
         state.setTileCharIndex(0, 1, 0, 11, false);
         state.setTileCharIndex(0, 0, 1, 12, false);
@@ -2240,21 +2248,21 @@ void TestClipboardAndNetwork::testClipboardCodecV4ArbitraryTilesAnd16BitMapRound
         state.setTileColorDirect(0, 7U);
         state.clearUndoStack();
 
-        State::CopyRange sel { };
-        sel.type = State::CopyRange::TILES;
-        sel.offset = 0;
-        sel.blockSize = 1;
-        sel.skip = 15;
-        sel.count = 1;
-        sel.sourceRowWidth = 16;
-        sel.tileProperties = state.getTileProperties();
+        State::CopyRange selection { };
+        selection.type = State::CopyRange::TILES;
+        selection.offset = 0;
+        selection.blockSize = 1;
+        selection.skip = 15;
+        selection.count = 1;
+        selection.sourceRowWidth = 16;
+        selection.tileProperties = state.getTileProperties();
 
-        const ClipboardPayload payload = ClipboardCodec::fromStateSelection(state, sel);
+        const ClipboardPayload payload = ClipboardCodec::fromStateSelection(state, selection);
         const QByteArray wire = ClipboardCodec::serialize(payload);
-        const auto decodedRes = ClipboardCodec::deserialize(wire);
-        QVERIFY2(decodedRes.isOk(), qPrintable(decodedRes.errorMessage()));
+        const vchar64::Result<ClipboardPayload> decoded_result = ClipboardCodec::deserialize(wire);
+        QVERIFY2(decoded_result.isOk(), qPrintable(decoded_result.errorMessage()));
 
-        const ClipboardPayload& decoded = decodedRes.value();
+        const ClipboardPayload& decoded = decoded_result.value();
         QCOMPARE(decoded.offset, 0);
         QCOMPARE(decoded.blockSize, 1);
         QCOMPARE(decoded.skip, 15);
@@ -2279,21 +2287,21 @@ void TestClipboardAndNetwork::testPasteLegacyCharOffsetVsExplicitTileIndexPayloa
         state.resetCharsetBuffer();
         state.clearUndoStack();
 
-        ClipboardPayload tilePayload { };
-        tilePayload.type = State::CopyRange::TILES;
-        tilePayload.offset = 0;
-        tilePayload.blockSize = 1;
-        tilePayload.skip = 0;
-        tilePayload.count = 1;
-        tilePayload.sourceRowWidth = 1;
-        tilePayload.tileProperties = State::TileProperties { QSize(3, 3), 1 };
-        tilePayload.charset = State::makeDefaultCharsetBuffer();
-        tilePayload.charset[0 * 8] = 0xAAU; // src tile 0 char 0
-        tilePayload.charset[8 * 8] = 0x55U; // src tile 0 char 8
-        tilePayload.tileColors = State::makeDefaultTileColorsBuffer();
-        tilePayload.tileColors[0] = 0x0DU;
+        ClipboardPayload tile_payload { };
+        tile_payload.type = State::CopyRange::TILES;
+        tile_payload.offset = 0;
+        tile_payload.blockSize = 1;
+        tile_payload.skip = 0;
+        tile_payload.count = 1;
+        tile_payload.sourceRowWidth = 1;
+        tile_payload.tileProperties = State::TileProperties { QSize(3, 3), 1 };
+        tile_payload.charset = State::makeDefaultCharsetBuffer();
+        tile_payload.charset[0 * 8] = 0xAAU; // src tile 0 char 0
+        tile_payload.charset[8 * 8] = 0x55U; // src tile 0 char 8
+        tile_payload.tileColors = State::makeDefaultTileColorsBuffer();
+        tile_payload.tileColors[0] = 0x0DU;
 
-        state.paste(7, tilePayload);
+        state.paste(7, tile_payload);
         QCOMPARE(state.charset()[63U * 8U], static_cast<uint8_t>(0xAAU));
         QCOMPARE(state.charset()[71U * 8U], static_cast<uint8_t>(0x55U));
         QCOMPARE(state.tileColors()[7], static_cast<uint8_t>(0x0DU));
@@ -2301,233 +2309,233 @@ void TestClipboardAndNetwork::testPasteLegacyCharOffsetVsExplicitTileIndexPayloa
 
     // 2. Arbitrary -> Arbitrary paste(tileIndex, ClipboardPayload) at tile 290.
     {
-        State src;
-        QVERIFY(src.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 10 }));
-        src.resetCharsetBuffer();
-        src.setTileCharIndex(5, 0, 0, 10, false);
-        src.setTileCharIndex(5, 1, 0, 11, false);
-        src.setTileCharIndex(5, 0, 1, 10, false);
-        src.setTileCharIndex(5, 1, 1, 12, false);
-        src.setTileColorDirect(5, 14U);
+        State source_state;
+        QVERIFY(source_state.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 10 }));
+        source_state.resetCharsetBuffer();
+        source_state.setTileCharIndex(5, 0, 0, 10, false);
+        source_state.setTileCharIndex(5, 1, 0, 11, false);
+        source_state.setTileCharIndex(5, 0, 1, 10, false);
+        source_state.setTileCharIndex(5, 1, 1, 12, false);
+        source_state.setTileColorDirect(5, 14U);
 
-        State::CharsetBuffer srcCharset = State::makeDefaultCharsetBuffer();
-        srcCharset[10U * 8U] = 0xA1U;
-        srcCharset[11U * 8U] = 0xB2U;
-        srcCharset[12U * 8U] = 0xC3U;
-        srcCharset[99U * 8U] = 0xFFU;
-        src.setCharsetBytes(srcCharset.data(), srcCharset.size());
+        State::CharsetBuffer source_charset = State::makeDefaultCharsetBuffer();
+        source_charset[10U * 8U] = 0xA1U;
+        source_charset[11U * 8U] = 0xB2U;
+        source_charset[12U * 8U] = 0xC3U;
+        source_charset[99U * 8U] = 0xFFU;
+        source_state.setCharsetBytes(source_charset.data(), source_charset.size());
 
-        State::CopyRange sel { };
-        sel.type = State::CopyRange::TILES;
-        sel.offset = 5;
-        sel.blockSize = 1;
-        sel.skip = 0;
-        sel.count = 1;
-        sel.sourceRowWidth = 1;
-        sel.tileProperties = src.getTileProperties();
-        const ClipboardPayload payload = ClipboardCodec::fromStateSelection(src, sel);
+        State::CopyRange selection { };
+        selection.type = State::CopyRange::TILES;
+        selection.offset = 5;
+        selection.blockSize = 1;
+        selection.skip = 0;
+        selection.count = 1;
+        selection.sourceRowWidth = 1;
+        selection.tileProperties = source_state.getTileProperties();
+        const ClipboardPayload payload = ClipboardCodec::fromStateSelection(source_state, selection);
 
-        State dst;
-        QVERIFY(dst.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 300 }));
-        State::CharsetBuffer dstSeed(static_cast<size_t>(State::CHAR_BUFFER_SIZE), uint8_t { 0x55U });
-        dst.setCharsetBytes(dstSeed.data(), dstSeed.size());
-        dst.setTileCharIndex(290, 0, 0, 1, false);
-        dst.setTileColorDirect(290, 3U);
-        dst.clearUndoStack();
+        State target_state;
+        QVERIFY(target_state.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 300 }));
+        State::CharsetBuffer target_seed(static_cast<size_t>(State::CHAR_BUFFER_SIZE), uint8_t { 0x55U });
+        target_state.setCharsetBytes(target_seed.data(), target_seed.size());
+        target_state.setTileCharIndex(290, 0, 0, 1, false);
+        target_state.setTileColorDirect(290, 3U);
+        target_state.clearUndoStack();
 
-        const auto beforeTable = dst.tileTable();
-        const auto beforeColors = dst.tileColors();
-        const auto beforeCharset = dst.charset();
+        const std::vector<uint16_t> before_table = target_state.tileTable();
+        const State::TileColorsBuffer before_colors = target_state.tileColors();
+        const State::CharsetBuffer before_charset = target_state.charset();
 
-        dst.paste(290, payload);
-        QCOMPARE(dst.getTileCharIndex(290, 0, 0), 10);
-        QCOMPARE(dst.getTileCharIndex(290, 1, 0), 11);
-        QCOMPARE(dst.getTileCharIndex(290, 0, 1), 10);
-        QCOMPARE(dst.getTileCharIndex(290, 1, 1), 12);
-        QCOMPARE(dst.tileColors()[290], static_cast<uint8_t>(14U));
-        QCOMPARE(dst.charset()[10U * 8U], static_cast<uint8_t>(0xA1U));
-        QCOMPARE(dst.charset()[11U * 8U], static_cast<uint8_t>(0xB2U));
-        QCOMPARE(dst.charset()[12U * 8U], static_cast<uint8_t>(0xC3U));
-        QCOMPARE(dst.charset()[99U * 8U], static_cast<uint8_t>(0x55U));
+        target_state.paste(290, payload);
+        QCOMPARE(target_state.getTileCharIndex(290, 0, 0), 10);
+        QCOMPARE(target_state.getTileCharIndex(290, 1, 0), 11);
+        QCOMPARE(target_state.getTileCharIndex(290, 0, 1), 10);
+        QCOMPARE(target_state.getTileCharIndex(290, 1, 1), 12);
+        QCOMPARE(target_state.tileColors()[290], static_cast<uint8_t>(14U));
+        QCOMPARE(target_state.charset()[10U * 8U], static_cast<uint8_t>(0xA1U));
+        QCOMPARE(target_state.charset()[11U * 8U], static_cast<uint8_t>(0xB2U));
+        QCOMPARE(target_state.charset()[12U * 8U], static_cast<uint8_t>(0xC3U));
+        QCOMPARE(target_state.charset()[99U * 8U], static_cast<uint8_t>(0x55U));
 
-        dst.undo();
-        QCOMPARE(dst.tileTable(), beforeTable);
-        QCOMPARE(dst.tileColors(), beforeColors);
-        QCOMPARE(dst.charset(), beforeCharset);
+        target_state.undo();
+        QCOMPARE(target_state.tileTable(), before_table);
+        QCOMPARE(target_state.tileColors(), before_colors);
+        QCOMPARE(target_state.charset(), before_charset);
 
-        dst.redo();
-        QCOMPARE(dst.getTileCharIndex(290, 0, 0), 10);
-        QCOMPARE(dst.getTileCharIndex(290, 1, 1), 12);
-        QCOMPARE(dst.tileColors()[290], static_cast<uint8_t>(14U));
+        target_state.redo();
+        QCOMPARE(target_state.getTileCharIndex(290, 0, 0), 10);
+        QCOMPARE(target_state.getTileCharIndex(290, 1, 1), 12);
+        QCOMPARE(target_state.tileColors()[290], static_cast<uint8_t>(14U));
     }
 
     // 3. Cross-mode paste: Formulaic -> Arbitrary and Arbitrary -> Formulaic.
     {
-        State formulaSrc;
-        QVERIFY(formulaSrc.setTilePropertiesDirect({ QSize(2, 2), 1 }));
-        State::CharsetBuffer fCharset = State::makeDefaultCharsetBuffer();
-        fCharset[4U * 8U] = 0x11U;
-        fCharset[5U * 8U] = 0x22U;
-        fCharset[6U * 8U] = 0x33U;
-        fCharset[7U * 8U] = 0x44U;
-        formulaSrc.setCharsetBytes(fCharset.data(), fCharset.size());
-        formulaSrc.setTileColorDirect(1, 6U);
+        State formula_source;
+        QVERIFY(formula_source.setTilePropertiesDirect({ QSize(2, 2), 1 }));
+        State::CharsetBuffer formula_charset = State::makeDefaultCharsetBuffer();
+        formula_charset[4U * 8U] = 0x11U;
+        formula_charset[5U * 8U] = 0x22U;
+        formula_charset[6U * 8U] = 0x33U;
+        formula_charset[7U * 8U] = 0x44U;
+        formula_source.setCharsetBytes(formula_charset.data(), formula_charset.size());
+        formula_source.setTileColorDirect(1, 6U);
 
-        State::CopyRange fSel { };
-        fSel.type = State::CopyRange::TILES;
-        fSel.offset = 1;
-        fSel.blockSize = 1;
-        fSel.count = 1;
-        fSel.sourceRowWidth = 1;
-        fSel.tileProperties = formulaSrc.getTileProperties();
-        const ClipboardPayload fPayload = ClipboardCodec::fromStateSelection(formulaSrc, fSel);
+        State::CopyRange formula_selection { };
+        formula_selection.type = State::CopyRange::TILES;
+        formula_selection.offset = 1;
+        formula_selection.blockSize = 1;
+        formula_selection.count = 1;
+        formula_selection.sourceRowWidth = 1;
+        formula_selection.tileProperties = formula_source.getTileProperties();
+        const ClipboardPayload formula_payload = ClipboardCodec::fromStateSelection(formula_source, formula_selection);
 
-        State arbDst;
-        QVERIFY(arbDst.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 10 }));
-        const int beforeDstChar0 = arbDst.getTileCharIndex(2, 0, 0);
-        arbDst.clearUndoStack();
-        arbDst.paste(2, fPayload);
-        QCOMPARE(arbDst.getTileCharIndex(2, 0, 0), 4);
-        QCOMPARE(arbDst.getTileCharIndex(2, 1, 1), 7);
-        QCOMPARE(arbDst.charset()[4U * 8U], static_cast<uint8_t>(0x11U));
-        QCOMPARE(arbDst.tileColors()[2], static_cast<uint8_t>(6U));
-        arbDst.undo();
-        QCOMPARE(arbDst.getTileCharIndex(2, 0, 0), beforeDstChar0);
+        State arbitrary_target;
+        QVERIFY(arbitrary_target.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 10 }));
+        const int before_target_char0 = arbitrary_target.getTileCharIndex(2, 0, 0);
+        arbitrary_target.clearUndoStack();
+        arbitrary_target.paste(2, formula_payload);
+        QCOMPARE(arbitrary_target.getTileCharIndex(2, 0, 0), 4);
+        QCOMPARE(arbitrary_target.getTileCharIndex(2, 1, 1), 7);
+        QCOMPARE(arbitrary_target.charset()[4U * 8U], static_cast<uint8_t>(0x11U));
+        QCOMPARE(arbitrary_target.tileColors()[2], static_cast<uint8_t>(6U));
+        arbitrary_target.undo();
+        QCOMPARE(arbitrary_target.getTileCharIndex(2, 0, 0), before_target_char0);
 
-        // Arbitrary -> Formulaic
-        State aSrc;
-        QVERIFY(aSrc.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 4 }));
-        aSrc.setTileCharIndex(0, 0, 0, 20, false);
-        aSrc.setTileCharIndex(0, 1, 0, 21, false);
-        aSrc.setTileCharIndex(0, 0, 1, 22, false);
-        aSrc.setTileCharIndex(0, 1, 1, 23, false);
-        aSrc.setTileColorDirect(0, 9U);
-        State::CharsetBuffer aCharset = State::makeDefaultCharsetBuffer();
-        aCharset[20U * 8U] = 0x99U;
-        aCharset[23U * 8U] = 0x77U;
-        aSrc.setCharsetBytes(aCharset.data(), aCharset.size());
-        State::CopyRange aSel { };
-        aSel.type = State::CopyRange::TILES;
-        aSel.offset = 0;
-        aSel.blockSize = 1;
-        aSel.count = 1;
-        aSel.sourceRowWidth = 1;
-        aSel.tileProperties = aSrc.getTileProperties();
-        const ClipboardPayload aPayload = ClipboardCodec::fromStateSelection(aSrc, aSel);
+        // Arbitrary -> Formulaic.
+        State arbitrary_source;
+        QVERIFY(arbitrary_source.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 4 }));
+        arbitrary_source.setTileCharIndex(0, 0, 0, 20, false);
+        arbitrary_source.setTileCharIndex(0, 1, 0, 21, false);
+        arbitrary_source.setTileCharIndex(0, 0, 1, 22, false);
+        arbitrary_source.setTileCharIndex(0, 1, 1, 23, false);
+        arbitrary_source.setTileColorDirect(0, 9U);
+        State::CharsetBuffer arbitrary_charset = State::makeDefaultCharsetBuffer();
+        arbitrary_charset[20U * 8U] = 0x99U;
+        arbitrary_charset[23U * 8U] = 0x77U;
+        arbitrary_source.setCharsetBytes(arbitrary_charset.data(), arbitrary_charset.size());
+        State::CopyRange arbitrary_selection { };
+        arbitrary_selection.type = State::CopyRange::TILES;
+        arbitrary_selection.offset = 0;
+        arbitrary_selection.blockSize = 1;
+        arbitrary_selection.count = 1;
+        arbitrary_selection.sourceRowWidth = 1;
+        arbitrary_selection.tileProperties = arbitrary_source.getTileProperties();
+        const ClipboardPayload arbitrary_payload = ClipboardCodec::fromStateSelection(arbitrary_source, arbitrary_selection);
 
-        State formulaDst;
-        QVERIFY(formulaDst.setTilePropertiesDirect({ QSize(2, 2), 1 }));
-        formulaDst.clearUndoStack();
-        formulaDst.paste(3, aPayload);
-        QCOMPARE(formulaDst.charset()[12U * 8U], static_cast<uint8_t>(0x99U));
-        QCOMPARE(formulaDst.charset()[15U * 8U], static_cast<uint8_t>(0x77U));
-        QCOMPARE(formulaDst.tileColors()[3], static_cast<uint8_t>(9U));
-        formulaDst.undo();
-        QCOMPARE(formulaDst.charset()[12U * 8U], static_cast<uint8_t>(0U));
+        State formula_target;
+        QVERIFY(formula_target.setTilePropertiesDirect({ QSize(2, 2), 1 }));
+        formula_target.clearUndoStack();
+        formula_target.paste(3, arbitrary_payload);
+        QCOMPARE(formula_target.charset()[12U * 8U], static_cast<uint8_t>(0x99U));
+        QCOMPARE(formula_target.charset()[15U * 8U], static_cast<uint8_t>(0x77U));
+        QCOMPARE(formula_target.tileColors()[3], static_cast<uint8_t>(9U));
+        formula_target.undo();
+        QCOMPARE(formula_target.charset()[12U * 8U], static_cast<uint8_t>(0U));
     }
 
     // 4. Multi-row (2x2 rectangle, blockSize=2, count=2, skip=14) Arbitrary TILES paste with partial boundary clipping.
     {
-        State src;
-        QVERIFY(src.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 300 }));
-        src.resetCharsetBuffer();
+        State source_state;
+        QVERIFY(source_state.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 300 }));
+        source_state.resetCharsetBuffer();
 
-        State::CharsetBuffer srcCharset = State::makeDefaultCharsetBuffer();
-        for (uint8_t g = 1U; g <= 16U; ++g) {
-            srcCharset[static_cast<size_t>(g) * 8U] = static_cast<uint8_t>(0xA0U + g);
+        State::CharsetBuffer source_charset = State::makeDefaultCharsetBuffer();
+        for (uint8_t glyph = 1U; glyph <= 16U; ++glyph) {
+            source_charset[static_cast<size_t>(glyph) * 8U] = static_cast<uint8_t>(0xA0U + glyph);
         }
-        src.setCharsetBytes(srcCharset.data(), srcCharset.size());
+        source_state.setCharsetBytes(source_charset.data(), source_charset.size());
 
-        const std::array<int, 4> copiedTiles = { 0, 1, 16, 17 };
-        for (size_t idx = 0U; idx < copiedTiles.size(); ++idx) {
-            const int tile = copiedTiles[idx];
-            const int baseChar = static_cast<int>(idx) * 4 + 1;
-            src.setTileCharIndex(tile, 0, 0, baseChar, false);
-            src.setTileCharIndex(tile, 1, 0, baseChar + 1, false);
-            src.setTileCharIndex(tile, 0, 1, baseChar + 2, false);
-            src.setTileCharIndex(tile, 1, 1, baseChar + 3, false);
-            src.setTileColorDirect(tile, static_cast<uint8_t>(idx + 2U));
+        static constexpr std::array<int, 4> kCopiedTiles = { 0, 1, 16, 17 };
+        for (size_t i = 0U; i < kCopiedTiles.size(); ++i) {
+            const int tile = kCopiedTiles[i];
+            const int base_char = static_cast<int>(i) * 4 + 1;
+            source_state.setTileCharIndex(tile, 0, 0, base_char, false);
+            source_state.setTileCharIndex(tile, 1, 0, base_char + 1, false);
+            source_state.setTileCharIndex(tile, 0, 1, base_char + 2, false);
+            source_state.setTileCharIndex(tile, 1, 1, base_char + 3, false);
+            source_state.setTileColorDirect(tile, static_cast<uint8_t>(i + 2U));
         }
 
-        State::CopyRange sel { };
-        sel.type = State::CopyRange::TILES;
-        sel.offset = 0;
-        sel.blockSize = 2;
-        sel.skip = 14;
-        sel.count = 2;
-        sel.sourceRowWidth = 16;
-        sel.tileProperties = src.getTileProperties();
+        State::CopyRange selection { };
+        selection.type = State::CopyRange::TILES;
+        selection.offset = 0;
+        selection.blockSize = 2;
+        selection.skip = 14;
+        selection.count = 2;
+        selection.sourceRowWidth = 16;
+        selection.tileProperties = source_state.getTileProperties();
 
-        const ClipboardPayload payload = ClipboardCodec::fromStateSelection(src, sel);
+        const ClipboardPayload payload = ClipboardCodec::fromStateSelection(source_state, selection);
         const QByteArray wire = ClipboardCodec::serialize(payload);
-        const auto decodedRes = ClipboardCodec::deserialize(wire);
-        QVERIFY2(decodedRes.isOk(), qPrintable(decodedRes.errorMessage()));
-        const ClipboardPayload& decoded = decodedRes.value();
+        const vchar64::Result<ClipboardPayload> decoded_result = ClipboardCodec::deserialize(wire);
+        QVERIFY2(decoded_result.isOk(), qPrintable(decoded_result.errorMessage()));
+        const ClipboardPayload& decoded = decoded_result.value();
 
         // Paste at tile 3 in a 20-tile Arbitrary document:
         // Row 0 -> dst tiles 3, 4 (from src 0, 1).
         // Row 1 (+16 stride) -> dst tile 19 (from src 16); dst tile 20 (src 17) is clipped.
-        State dst;
-        QVERIFY(dst.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 20 }));
-        State::CharsetBuffer dstSeed(static_cast<size_t>(State::CHAR_BUFFER_SIZE), uint8_t { 0x55U });
-        dst.setCharsetBytes(dstSeed.data(), dstSeed.size());
-        for (int t = 0; t < 20; ++t) {
+        State target_state;
+        QVERIFY(target_state.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 20 }));
+        State::CharsetBuffer target_seed(static_cast<size_t>(State::CHAR_BUFFER_SIZE), uint8_t { 0x55U });
+        target_state.setCharsetBytes(target_seed.data(), target_seed.size());
+        for (int tile_index = 0; tile_index < 20; ++tile_index) {
             for (int y = 0; y < 2; ++y) {
                 for (int x = 0; x < 2; ++x) {
-                    dst.setTileCharIndex(t, x, y, 200 + t, false);
+                    target_state.setTileCharIndex(tile_index, x, y, 200 + tile_index, false);
                 }
             }
-            dst.setTileColorDirect(t, 1U);
+            target_state.setTileColorDirect(tile_index, 1U);
         }
-        dst.clearUndoStack();
+        target_state.clearUndoStack();
 
-        const auto beforeTable = dst.tileTable();
-        const auto beforeColors = dst.tileColors();
-        const auto beforeCharset = dst.charset();
+        const std::vector<uint16_t> before_table = target_state.tileTable();
+        const State::TileColorsBuffer before_colors = target_state.tileColors();
+        const State::CharsetBuffer before_charset = target_state.charset();
 
-        dst.paste(3, decoded);
+        target_state.paste(3, decoded);
 
         // Row 0 landed on tiles 3 and 4.
-        QCOMPARE(dst.getTileCharIndex(3, 0, 0), 1);
-        QCOMPARE(dst.getTileCharIndex(3, 1, 1), 4);
-        QCOMPARE(dst.tileColors()[3], static_cast<uint8_t>(2U));
-        QCOMPARE(dst.getTileCharIndex(4, 0, 0), 5);
-        QCOMPARE(dst.getTileCharIndex(4, 1, 1), 8);
-        QCOMPARE(dst.tileColors()[4], static_cast<uint8_t>(3U));
+        QCOMPARE(target_state.getTileCharIndex(3, 0, 0), 1);
+        QCOMPARE(target_state.getTileCharIndex(3, 1, 1), 4);
+        QCOMPARE(target_state.tileColors()[3], static_cast<uint8_t>(2U));
+        QCOMPARE(target_state.getTileCharIndex(4, 0, 0), 5);
+        QCOMPARE(target_state.getTileCharIndex(4, 1, 1), 8);
+        QCOMPARE(target_state.tileColors()[4], static_cast<uint8_t>(3U));
 
         // Stride-skipped tiles (5..18) remain untouched.
-        for (int t = 5; t <= 18; ++t) {
-            QCOMPARE(dst.getTileCharIndex(t, 0, 0), 200 + t);
-            QCOMPARE(dst.tileColors()[static_cast<size_t>(t)], static_cast<uint8_t>(1U));
+        for (int tile_index = 5; tile_index <= 18; ++tile_index) {
+            QCOMPARE(target_state.getTileCharIndex(tile_index, 0, 0), 200 + tile_index);
+            QCOMPARE(target_state.tileColors()[static_cast<size_t>(tile_index)], static_cast<uint8_t>(1U));
         }
 
         // Row 1 landed on tile 19 (from src 16); src 17 was clipped past maxTiles().
-        QCOMPARE(dst.getTileCharIndex(19, 0, 0), 9);
-        QCOMPARE(dst.getTileCharIndex(19, 1, 1), 12);
-        QCOMPARE(dst.tileColors()[19], static_cast<uint8_t>(4U));
+        QCOMPARE(target_state.getTileCharIndex(19, 0, 0), 9);
+        QCOMPARE(target_state.getTileCharIndex(19, 1, 1), 12);
+        QCOMPARE(target_state.tileColors()[19], static_cast<uint8_t>(4U));
 
         // Charset glyphs for tiles 0, 1, 16 (chars 1..12) were copied; clipped tile 17 glyphs (13..16) were not.
-        for (int g = 1; g <= 12; ++g) {
+        for (int glyph = 1; glyph <= 12; ++glyph) {
             QCOMPARE(
-                dst.charset()[static_cast<size_t>(g) * 8U],
-                static_cast<uint8_t>(0xA0U + static_cast<unsigned int>(g)));
+                target_state.charset()[static_cast<size_t>(glyph) * 8U],
+                static_cast<uint8_t>(0xA0U + static_cast<unsigned int>(glyph)));
         }
-        for (int g = 13; g <= 16; ++g) {
-            QCOMPARE(dst.charset()[static_cast<size_t>(g) * 8U], static_cast<uint8_t>(0x55U));
+        for (int glyph = 13; glyph <= 16; ++glyph) {
+            QCOMPARE(target_state.charset()[static_cast<size_t>(glyph) * 8U], static_cast<uint8_t>(0x55U));
         }
 
         // Undo/redo restores and reapplies cleanly.
-        dst.undo();
-        QCOMPARE(dst.tileTable(), beforeTable);
-        QCOMPARE(dst.tileColors(), beforeColors);
-        QCOMPARE(dst.charset(), beforeCharset);
+        target_state.undo();
+        QCOMPARE(target_state.tileTable(), before_table);
+        QCOMPARE(target_state.tileColors(), before_colors);
+        QCOMPARE(target_state.charset(), before_charset);
 
-        dst.redo();
-        QCOMPARE(dst.getTileCharIndex(3, 0, 0), 1);
-        QCOMPARE(dst.getTileCharIndex(4, 0, 0), 5);
-        QCOMPARE(dst.getTileCharIndex(19, 0, 0), 9);
-        QCOMPARE(dst.tileColors()[19], static_cast<uint8_t>(4U));
-        QCOMPARE(dst.charset()[13U * 8U], static_cast<uint8_t>(0x55U));
+        target_state.redo();
+        QCOMPARE(target_state.getTileCharIndex(3, 0, 0), 1);
+        QCOMPARE(target_state.getTileCharIndex(4, 0, 0), 5);
+        QCOMPARE(target_state.getTileCharIndex(19, 0, 0), 9);
+        QCOMPARE(target_state.tileColors()[19], static_cast<uint8_t>(4U));
+        QCOMPARE(target_state.charset()[13U * 8U], static_cast<uint8_t>(0x55U));
     }
 }
 
@@ -2540,8 +2548,8 @@ void TestClipboardAndNetwork::testC64PreviewBuildersArbitraryAndFitGuard()
             State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 300 }));
         state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
 
-        for (int t = 0; t < 300; ++t) {
-            state.setTileColorDirect(t, static_cast<uint8_t>((t % 15) + 1));
+        for (int tile_index = 0; tile_index < 300; ++tile_index) {
+            state.setTileColorDirect(tile_index, static_cast<uint8_t>((tile_index % 15) + 1));
         }
         state.setTileCharIndex(0, 0, 0, 1, false);
         state.setTileCharIndex(0, 1, 0, 2, false);
@@ -2567,21 +2575,21 @@ void TestClipboardAndNetwork::testC64PreviewBuildersArbitraryAndFitGuard()
 
         state.setTileCharIndex(299, 0, 0, 30, false);
 
-        const vchar64::C64ScreenBuffer screen = buildC64PreviewScreen(state);
-        const vchar64::C64ScreenBuffer colorRam = buildC64PreviewColorRam(state);
+        const vchar64::C64ScreenBuffer screen = vchar64::buildC64PreviewScreen(state);
+        const vchar64::C64ScreenBuffer color_ram = vchar64::buildC64PreviewColorRam(state);
 
         // Rows 0..7: raw charset 0..255 in cols 0..31, 0x20 in cols 32..39.
-        for (int r = 0; r < 8; ++r) {
-            for (int c = 0; c < 32; ++c) {
-                QCOMPARE(screen[static_cast<size_t>(r * 40 + c)], static_cast<uint8_t>(r * 32 + c));
+        for (int row = 0; row < 8; ++row) {
+            for (int col = 0; col < 32; ++col) {
+                QCOMPARE(screen[static_cast<size_t>(row * 40 + col)], static_cast<uint8_t>(row * 32 + col));
             }
-            for (int c = 32; c < 40; ++c) {
-                QCOMPARE(screen[static_cast<size_t>(r * 40 + c)], uint8_t { 0x20U });
+            for (int col = 32; col < 40; ++col) {
+                QCOMPARE(screen[static_cast<size_t>(row * 40 + col)], uint8_t { 0x20U });
             }
         }
         // Rows 8..11: blank separator.
-        for (size_t idx = 320U; idx < 480U; ++idx) {
-            QCOMPARE(screen[idx], uint8_t { 0x20U });
+        for (size_t cell_index = 320U; cell_index < 480U; ++cell_index) {
+            QCOMPARE(screen[cell_index], uint8_t { 0x20U });
         }
 
         // Tile 0 at row 12..13, cols 0..1 -> { 1, 2, 1, 2 }.
@@ -2589,93 +2597,93 @@ void TestClipboardAndNetwork::testC64PreviewBuildersArbitraryAndFitGuard()
         QCOMPARE(screen[12U * 40U + 1U], uint8_t { 2U });
         QCOMPARE(screen[13U * 40U + 0U], uint8_t { 1U });
         QCOMPARE(screen[13U * 40U + 1U], uint8_t { 2U });
-        QCOMPARE(colorRam[12U * 40U + 0U], static_cast<uint8_t>(state.tileColors()[0] & 0x0FU));
-        QCOMPARE(colorRam[13U * 40U + 1U], static_cast<uint8_t>(state.tileColors()[0] & 0x0FU));
+        QCOMPARE(color_ram[12U * 40U + 0U], static_cast<uint8_t>(state.tileColors()[0] & 0x0FU));
+        QCOMPARE(color_ram[13U * 40U + 1U], static_cast<uint8_t>(state.tileColors()[0] & 0x0FU));
 
         // Tile 25 at row 14..15, cols 18..19 -> { 9, 9, 9, 9 }.
         QCOMPARE(screen[14U * 40U + 18U], uint8_t { 9U });
         QCOMPARE(screen[14U * 40U + 19U], uint8_t { 9U });
         QCOMPARE(screen[15U * 40U + 18U], uint8_t { 9U });
         QCOMPARE(screen[15U * 40U + 19U], uint8_t { 9U });
-        QCOMPARE(colorRam[14U * 40U + 18U], static_cast<uint8_t>(state.tileColors()[25] & 0x0FU));
-        QCOMPARE(colorRam[15U * 40U + 19U], static_cast<uint8_t>(state.tileColors()[25] & 0x0FU));
+        QCOMPARE(color_ram[14U * 40U + 18U], static_cast<uint8_t>(state.tileColors()[25] & 0x0FU));
+        QCOMPARE(color_ram[15U * 40U + 19U], static_cast<uint8_t>(state.tileColors()[25] & 0x0FU));
 
         // Tile 95 at row 22..23, cols 30..31 -> { 14, 15, 16, 17 }.
         QCOMPARE(screen[22U * 40U + 30U], uint8_t { 14U });
         QCOMPARE(screen[22U * 40U + 31U], uint8_t { 15U });
         QCOMPARE(screen[23U * 40U + 30U], uint8_t { 16U });
         QCOMPARE(screen[23U * 40U + 31U], uint8_t { 17U });
-        QCOMPARE(colorRam[22U * 40U + 30U], static_cast<uint8_t>(state.tileColors()[95] & 0x0FU));
+        QCOMPARE(color_ram[22U * 40U + 30U], static_cast<uint8_t>(state.tileColors()[95] & 0x0FU));
 
         // Charset color region rows 0..7 reflects lowest referencing tile (char 9 -> tile 25).
-        QCOMPARE(colorRam[9U], static_cast<uint8_t>(state.tileColors()[25] & 0x0FU));
-        QCOMPARE(colorRam[1U], static_cast<uint8_t>(state.tileColors()[0] & 0x0FU));
+        QCOMPARE(color_ram[9U], static_cast<uint8_t>(state.tileColors()[25] & 0x0FU));
+        QCOMPARE(color_ram[1U], static_cast<uint8_t>(state.tileColors()[0] & 0x0FU));
 
         // Row 24 ([960..1000)) must remain untouched by tile 96+ (all 0x20 / 0x08).
-        for (size_t idx = 960U; idx < 1000U; ++idx) {
-            QCOMPARE(screen[idx], uint8_t { 0x20U });
-            QCOMPARE(colorRam[idx], uint8_t { 0x08U });
+        for (size_t cell_index = 960U; cell_index < 1000U; ++cell_index) {
+            QCOMPARE(screen[cell_index], uint8_t { 0x20U });
+            QCOMPARE(color_ram[cell_index], uint8_t { 0x08U });
         }
-        for (size_t idx = 0U; idx < 1000U; ++idx) {
-            QVERIFY(colorRam[idx] <= uint8_t { 0x0FU });
+        for (size_t cell_index = 0U; cell_index < 1000U; ++cell_index) {
+            QVERIFY(color_ram[cell_index] <= uint8_t { 0x0FU });
         }
     }
 
     // 2. 1x1 Arbitrary with 1,024 tiles (places 416 tiles across rows 12..24, cols 0..31).
     {
-        State state1x1;
-        QVERIFY(state1x1.setTilePropertiesDirect(
+        State state_1x1;
+        QVERIFY(state_1x1.setTilePropertiesDirect(
             State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, State::kMaxArbitraryTiles }));
-        state1x1.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
-        for (int t = 0; t < State::kMaxArbitraryTiles; ++t) {
-            state1x1.setTileCharIndex(t, 0, 0, t & 0xFF, false);
-            state1x1.setTileColorDirect(t, static_cast<uint8_t>(t & 0x0F));
+        state_1x1.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+        for (int tile_index = 0; tile_index < State::kMaxArbitraryTiles; ++tile_index) {
+            state_1x1.setTileCharIndex(tile_index, 0, 0, tile_index & 0xFF, false);
+            state_1x1.setTileColorDirect(tile_index, static_cast<uint8_t>(tile_index & 0x0F));
         }
 
-        const vchar64::C64ScreenBuffer screen1x1 = buildC64PreviewScreen(state1x1);
-        const vchar64::C64ScreenBuffer color1x1 = buildC64PreviewColorRam(state1x1);
+        const vchar64::C64ScreenBuffer screen_1x1 = vchar64::buildC64PreviewScreen(state_1x1);
+        const vchar64::C64ScreenBuffer color_1x1 = vchar64::buildC64PreviewColorRam(state_1x1);
 
         // Tile 415 lands at row 24, col 31.
-        QCOMPARE(screen1x1[24U * 40U + 31U], static_cast<uint8_t>(415U & 0xFFU));
-        QCOMPARE(color1x1[24U * 40U + 31U], static_cast<uint8_t>(415U & 0x0FU));
-        for (int r = 12; r < 25; ++r) {
-            for (int c = 32; c < 40; ++c) {
-                QCOMPARE(screen1x1[static_cast<size_t>(r * 40 + c)], uint8_t { 0x20U });
-                QCOMPARE(color1x1[static_cast<size_t>(r * 40 + c)], uint8_t { 0x08U });
+        QCOMPARE(screen_1x1[24U * 40U + 31U], static_cast<uint8_t>(415U & 0xFFU));
+        QCOMPARE(color_1x1[24U * 40U + 31U], static_cast<uint8_t>(415U & 0x0FU));
+        for (int row = 12; row < 25; ++row) {
+            for (int col = 32; col < 40; ++col) {
+                QCOMPARE(screen_1x1[static_cast<size_t>(row * 40 + col)], uint8_t { 0x20U });
+                QCOMPARE(color_1x1[static_cast<size_t>(row * 40 + col)], uint8_t { 0x08U });
             }
         }
     }
 
     // 3. 8x8 Arbitrary with 1,024 tiles stops safely after row 12..19 (cols 0..31); [800..1000) untouched.
     {
-        State state8x8;
-        QVERIFY(state8x8.setTilePropertiesDirect(
+        State state_8x8;
+        QVERIFY(state_8x8.setTilePropertiesDirect(
             State::TileProperties { QSize(8, 8), 1, State::TILE_LAYOUT_ARBITRARY, State::kMaxArbitraryTiles }));
-        state8x8.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
-        state8x8.setTileCharIndex(0, 0, 0, 0x41, false);
-        state8x8.setTileCharIndex(3, 7, 7, 0x5A, false);
-        state8x8.setTileCharIndex(4, 0, 0, 0x7F, false);
-        state8x8.setTileColorDirect(3, 5U);
-        state8x8.setTileColorDirect(4, 12U);
+        state_8x8.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+        state_8x8.setTileCharIndex(0, 0, 0, 0x41, false);
+        state_8x8.setTileCharIndex(3, 7, 7, 0x5A, false);
+        state_8x8.setTileCharIndex(4, 0, 0, 0x7F, false);
+        state_8x8.setTileColorDirect(3, 5U);
+        state_8x8.setTileColorDirect(4, 12U);
 
-        const vchar64::C64ScreenBuffer screen8x8 = buildC64PreviewScreen(state8x8);
-        const vchar64::C64ScreenBuffer color8x8 = buildC64PreviewColorRam(state8x8);
+        const vchar64::C64ScreenBuffer screen_8x8 = vchar64::buildC64PreviewScreen(state_8x8);
+        const vchar64::C64ScreenBuffer color_8x8 = vchar64::buildC64PreviewColorRam(state_8x8);
 
-        QCOMPARE(screen8x8[12U * 40U + 0U], uint8_t { 0x41U });
-        QCOMPARE(screen8x8[19U * 40U + 31U], uint8_t { 0x5AU });
-        QCOMPARE(color8x8[19U * 40U + 31U], uint8_t { 5U });
-        for (size_t idx = 800U; idx < 1000U; ++idx) {
-            QCOMPARE(screen8x8[idx], uint8_t { 0x20U });
-            QCOMPARE(color8x8[idx], uint8_t { 0x08U });
+        QCOMPARE(screen_8x8[12U * 40U + 0U], uint8_t { 0x41U });
+        QCOMPARE(screen_8x8[19U * 40U + 31U], uint8_t { 0x5AU });
+        QCOMPARE(color_8x8[19U * 40U + 31U], uint8_t { 5U });
+        for (size_t cell_index = 800U; cell_index < 1000U; ++cell_index) {
+            QCOMPARE(screen_8x8[cell_index], uint8_t { 0x20U });
+            QCOMPARE(color_8x8[cell_index], uint8_t { 0x08U });
         }
     }
 
     // 4. 1-arg TileProperties overload leaves Arbitrary tile region blank rather than synthesizing.
     {
-        const vchar64::C64ScreenBuffer blankArb = buildC64PreviewScreen(
+        const vchar64::C64ScreenBuffer blank_arbitrary = vchar64::buildC64PreviewScreen(
             State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 300 });
-        for (size_t idx = 480U; idx < 1000U; ++idx) {
-            QCOMPARE(blankArb[idx], uint8_t { 0x20U });
+        for (size_t cell_index = 480U; cell_index < 1000U; ++cell_index) {
+            QCOMPARE(blank_arbitrary[cell_index], uint8_t { 0x20U });
         }
     }
 }
@@ -2717,115 +2725,115 @@ void TestClipboardAndNetwork::testServerPreviewArbitraryTileUpdatedAndCompositio
     preview.connectPreview(QStringLiteral("127.0.0.1"), server.serverPort());
 
     QTRY_VERIFY(server.hasPendingConnections());
-    QTcpSocket* serverSocket = server.nextPendingConnection();
-    QVERIFY(serverSocket != nullptr);
+    QTcpSocket* const server_socket = server.nextPendingConnection();
+    QVERIFY(server_socket != nullptr);
 
-    MockContikiPreviewServer contiki(serverSocket, /*autoPong=*/true);
+    MockContikiPreviewServer contiki(server_socket, /*auto_pong=*/true);
     QTRY_VERIFY(
         preview.isConnected()
         && !preview.isAwaitingPong()
         && preview.queuedBytes() == 0U
-        && contiki.hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
-    QVERIFY2(contiki.parseError().isEmpty(), qPrintable(contiki.parseError()));
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
+    QVERIFY2(contiki.parse_error().isEmpty(), qPrintable(contiki.parse_error()));
 
     // 1. tileUpdated(0) on { 5, 5, 5, 5 } must deduplicate to a single TYPE_SET_CHAR(5) packet.
-    contiki.clearRecordedPackets();
+    contiki.ClearRecordedPackets();
     emit state.tileUpdated(0);
     preview.colorPropertiesUpdated(State::PEN_BACKGROUND); // TCP ordering fence
     QTRY_VERIFY(
         !preview.isAwaitingPong()
         && preview.queuedBytes() == 0U
-        && contiki.hasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD021U));
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD021U));
     {
-        int setCharCount = 0;
-        for (const ParsedWirePacket& pkt : contiki.packets()) {
-            if (pkt.type == static_cast<uint8_t>(TYPE_SET_CHAR)) {
-                ++setCharCount;
-                QCOMPARE(pkt.addrOrIdx, static_cast<uint16_t>(5U));
-                QCOMPARE(std::memcmp(pkt.payload.constData(), state.getCharAtIndex(5), 8U), 0);
+        int set_char_count = 0;
+        for (const ParsedWirePacket& packet : contiki.packets()) {
+            if (packet.type == static_cast<uint8_t>(TYPE_SET_CHAR)) {
+                ++set_char_count;
+                QCOMPARE(packet.address_or_index, static_cast<uint16_t>(5U));
+                QCOMPARE(std::memcmp(packet.payload.constData(), state.getCharAtIndex(5), 8U), 0);
             }
         }
-        QCOMPARE(setCharCount, 1);
+        QCOMPARE(set_char_count, 1);
     }
 
     // 2. tileUpdated(1) on { 5, 6, 7, 8 } emits 4 distinct TYPE_SET_CHAR packets.
-    contiki.clearRecordedPackets();
+    contiki.ClearRecordedPackets();
     emit state.tileUpdated(1);
     preview.colorPropertiesUpdated(State::PEN_BACKGROUND); // TCP ordering fence
     QTRY_VERIFY(
         !preview.isAwaitingPong()
         && preview.queuedBytes() == 0U
-        && contiki.hasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD021U));
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD021U));
     {
-        std::set<uint16_t> sentSet;
-        int setCharCount = 0;
-        for (const ParsedWirePacket& pkt : contiki.packets()) {
-            if (pkt.type == static_cast<uint8_t>(TYPE_SET_CHAR)) {
-                ++setCharCount;
-                sentSet.insert(pkt.addrOrIdx);
+        std::set<uint16_t> sent_chars;
+        int set_char_count = 0;
+        for (const ParsedWirePacket& packet : contiki.packets()) {
+            if (packet.type == static_cast<uint8_t>(TYPE_SET_CHAR)) {
+                ++set_char_count;
+                sent_chars.insert(packet.address_or_index);
             }
         }
-        QCOMPARE(setCharCount, 4);
-        QCOMPARE(sentSet, (std::set<uint16_t> { 5U, 6U, 7U, 8U }));
+        QCOMPARE(set_char_count, 4);
+        QCOMPARE(sent_chars, (std::set<uint16_t> { 5U, 6U, 7U, 8U }));
     }
 
     // 3. setTileCharIndex(1, 0, 0, 9, false) emits tileCompositionUpdated(1) -> updates 0xA5E0, 0xD800, 0xD9E0.
-    contiki.clearRecordedPackets();
+    contiki.ClearRecordedPackets();
     state.setTileCharIndex(1, 0, 0, 9, false);
     QTRY_VERIFY(
         !preview.isAwaitingPong()
         && preview.queuedBytes() == 0U
-        && contiki.hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U)
-        && contiki.hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xD800U)
-        && contiki.hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xD9E0U));
-    QVERIFY2(contiki.parseError().isEmpty(), qPrintable(contiki.parseError()));
-    QVERIFY(contiki.maxObservedWindowBytes() <= VCHAR64_SERVER_BUFFER_SIZE);
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U)
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xD800U)
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xD9E0U));
+    QVERIFY2(contiki.parse_error().isEmpty(), qPrintable(contiki.parse_error()));
+    QVERIFY(contiki.max_observed_window_bytes() <= VCHAR64_SERVER_BUFFER_SIZE);
 
-    const vchar64::C64ScreenBuffer expectedScreen = buildC64PreviewScreen(state);
-    const vchar64::C64ScreenBuffer expectedColorRam = buildC64PreviewColorRam(state);
-    bool sawUpdatedA5E0 = false;
-    bool sawUpdatedD800 = false;
-    bool sawUpdatedD9E0 = false;
-    for (const ParsedWirePacket& pkt : contiki.packets()) {
-        if (pkt.type == static_cast<uint8_t>(TYPE_SET_MEM) && pkt.addrOrIdx == 0xA5E0U) {
-            QCOMPARE(pkt.count, static_cast<uint16_t>(520U));
-            QCOMPARE(static_cast<uint8_t>(pkt.payload.at(2)), uint8_t { 9U });
-            QCOMPARE(std::memcmp(pkt.payload.constData(), expectedScreen.data() + 480U, 520U), 0);
-            sawUpdatedA5E0 = true;
-        } else if (pkt.type == static_cast<uint8_t>(TYPE_SET_MEM) && pkt.addrOrIdx == 0xD800U) {
-            QCOMPARE(pkt.count, static_cast<uint16_t>(320U));
-            QCOMPARE(static_cast<uint8_t>(pkt.payload.at(9)), uint8_t { 5U });
-            QCOMPARE(std::memcmp(pkt.payload.constData(), expectedColorRam.data(), 320U), 0);
-            sawUpdatedD800 = true;
-        } else if (pkt.type == static_cast<uint8_t>(TYPE_SET_MEM) && pkt.addrOrIdx == 0xD9E0U) {
-            QCOMPARE(pkt.count, static_cast<uint16_t>(520U));
-            QCOMPARE(std::memcmp(pkt.payload.constData(), expectedColorRam.data() + 480U, 520U), 0);
-            sawUpdatedD9E0 = true;
+    const vchar64::C64ScreenBuffer expected_screen = vchar64::buildC64PreviewScreen(state);
+    const vchar64::C64ScreenBuffer expected_color_ram = vchar64::buildC64PreviewColorRam(state);
+    bool saw_updated_a5e0 = false;
+    bool saw_updated_d800 = false;
+    bool saw_updated_d9e0 = false;
+    for (const ParsedWirePacket& packet : contiki.packets()) {
+        if (packet.type == static_cast<uint8_t>(TYPE_SET_MEM) && packet.address_or_index == 0xA5E0U) {
+            QCOMPARE(packet.count, static_cast<uint16_t>(520U));
+            QCOMPARE(static_cast<uint8_t>(packet.payload.at(2)), uint8_t { 9U });
+            QCOMPARE(std::memcmp(packet.payload.constData(), expected_screen.data() + 480U, 520U), 0);
+            saw_updated_a5e0 = true;
+        } else if (packet.type == static_cast<uint8_t>(TYPE_SET_MEM) && packet.address_or_index == 0xD800U) {
+            QCOMPARE(packet.count, static_cast<uint16_t>(320U));
+            QCOMPARE(static_cast<uint8_t>(packet.payload.at(9)), uint8_t { 5U });
+            QCOMPARE(std::memcmp(packet.payload.constData(), expected_color_ram.data(), 320U), 0);
+            saw_updated_d800 = true;
+        } else if (packet.type == static_cast<uint8_t>(TYPE_SET_MEM) && packet.address_or_index == 0xD9E0U) {
+            QCOMPARE(packet.count, static_cast<uint16_t>(520U));
+            QCOMPARE(std::memcmp(packet.payload.constData(), expected_color_ram.data() + 480U, 520U), 0);
+            saw_updated_d9e0 = true;
         }
     }
-    QVERIFY(sawUpdatedA5E0);
-    QVERIFY(sawUpdatedD800);
-    QVERIFY(sawUpdatedD9E0);
+    QVERIFY(saw_updated_a5e0);
+    QVERIFY(saw_updated_d800);
+    QVERIFY(saw_updated_d9e0);
 
     // 4. tileAdd() emits tileCompositionUpdated(-1) -> updates 0xA5E0 with tile 4 at cols 8..9.
-    contiki.clearRecordedPackets();
+    contiki.ClearRecordedPackets();
     state.tileAdd();
     QTRY_VERIFY(
         !preview.isAwaitingPong()
         && preview.queuedBytes() == 0U
-        && contiki.hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
-    QVERIFY2(contiki.parseError().isEmpty(), qPrintable(contiki.parseError()));
-    QVERIFY(contiki.maxObservedWindowBytes() <= VCHAR64_SERVER_BUFFER_SIZE);
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
+    QVERIFY2(contiki.parse_error().isEmpty(), qPrintable(contiki.parse_error()));
+    QVERIFY(contiki.max_observed_window_bytes() <= VCHAR64_SERVER_BUFFER_SIZE);
 
-    const vchar64::C64ScreenBuffer expectedAddedScreen = buildC64PreviewScreen(state);
-    bool sawAddedTileA5E0 = false;
-    for (const ParsedWirePacket& pkt : contiki.packets()) {
-        if (pkt.type == static_cast<uint8_t>(TYPE_SET_MEM) && pkt.addrOrIdx == 0xA5E0U) {
-            QCOMPARE(std::memcmp(pkt.payload.constData(), expectedAddedScreen.data() + 480U, 520U), 0);
-            sawAddedTileA5E0 = true;
+    const vchar64::C64ScreenBuffer expected_added_screen = vchar64::buildC64PreviewScreen(state);
+    bool saw_added_tile_a5e0 = false;
+    for (const ParsedWirePacket& packet : contiki.packets()) {
+        if (packet.type == static_cast<uint8_t>(TYPE_SET_MEM) && packet.address_or_index == 0xA5E0U) {
+            QCOMPARE(std::memcmp(packet.payload.constData(), expected_added_screen.data() + 480U, 520U), 0);
+            saw_added_tile_a5e0 = true;
         }
     }
-    QVERIFY(sawAddedTileA5E0);
+    QVERIFY(saw_added_tile_a5e0);
 
     preview.disconnectPreview();
 }
@@ -2837,30 +2845,30 @@ void TestClipboardAndNetwork::testClipboardCodecV5BitmapCharset16BitTilesAndScre
     // 1. v5 TILES round-trip: 1,000-char Bitmap charset (8,000 B), 16-bit LE tileTable (chars >= 256),
     //    and per-tile Screen RAM colors.
     {
-        ClipboardPayload tilesPayload;
-        tilesPayload.type = State::CopyRange::TILES;
-        tilesPayload.offset = 0;
-        tilesPayload.blockSize = 300;
-        tilesPayload.skip = 0;
-        tilesPayload.count = 1;
-        tilesPayload.sourceRowWidth = 300;
-        tilesPayload.tileProperties = State::TileProperties {
+        ClipboardPayload tiles_payload;
+        tiles_payload.type = State::CopyRange::TILES;
+        tiles_payload.offset = 0;
+        tiles_payload.blockSize = 300;
+        tiles_payload.skip = 0;
+        tiles_payload.count = 1;
+        tiles_payload.sourceRowWidth = 300;
+        tiles_payload.tileProperties = State::TileProperties {
             QSize(2, 1),
             1,
             State::TILE_LAYOUT_ARBITRARY,
             300
         };
-        tilesPayload.charset = State::makeDefaultCharsetBuffer(1000);
-        tilesPayload.charset[999U * 8U + 7U] = 0xC3U;
-        tilesPayload.tileColors = State::makeDefaultTileColorsBuffer(300);
-        tilesPayload.tileColors[299] = 0x0EU;
-        tilesPayload.tileScreenColors = State::makeDefaultTileScreenColorsBuffer(300);
-        tilesPayload.tileScreenColors[299] = 0x7AU;
-        tilesPayload.tileTable.resize(300U * 2U, uint16_t { 0U });
-        tilesPayload.tileTable[299U * 2U + 0U] = 512U;
-        tilesPayload.tileTable[299U * 2U + 1U] = 999U;
+        tiles_payload.charset = State::makeDefaultCharsetBuffer(1000);
+        tiles_payload.charset[999U * 8U + 7U] = 0xC3U;
+        tiles_payload.tileColors = State::makeDefaultTileColorsBuffer(300);
+        tiles_payload.tileColors[299] = 0x0EU;
+        tiles_payload.tileScreenColors = State::makeDefaultTileScreenColorsBuffer(300);
+        tiles_payload.tileScreenColors[299] = 0x7AU;
+        tiles_payload.tileTable.resize(300U * 2U, uint16_t { 0U });
+        tiles_payload.tileTable[299U * 2U + 0U] = 512U;
+        tiles_payload.tileTable[299U * 2U + 1U] = 999U;
 
-        const QByteArray encoded = ClipboardCodec::serialize(tilesPayload);
+        const QByteArray encoded = ClipboardCodec::serialize(tiles_payload);
         const vchar64::Result<ClipboardPayload> decoded = ClipboardCodec::deserialize(encoded);
         QVERIFY2(decoded.isOk(), decoded.isOk() ? "" : qPrintable(decoded.error().detail));
         QCOMPARE(decoded.value().charset.size(), static_cast<size_t>(1000 * 8));
@@ -2878,23 +2886,23 @@ void TestClipboardAndNetwork::testClipboardCodecV5BitmapCharset16BitTilesAndScre
 
     // 2. v5 MAP round-trip with 16-bit tiles + $D800 mapColors + Screen RAM mapScreenColors.
     {
-        ClipboardPayload mapPayload;
-        mapPayload.type = State::CopyRange::MAP;
-        mapPayload.offset = 0;
-        mapPayload.blockSize = 3;
-        mapPayload.skip = 0;
-        mapPayload.count = 2;
-        mapPayload.sourceRowWidth = 3;
-        mapPayload.mapCells = { 10U, 500U, 1500U, 2000U, 3000U, 4095U };
-        mapPayload.mapColors = { 1U, 2U, 3U, 13U, 14U, 15U };
-        mapPayload.mapScreenColors = { 0x10U, 0x23U, 0x45U, 0x67U, 0x89U, 0xABU };
+        ClipboardPayload map_payload;
+        map_payload.type = State::CopyRange::MAP;
+        map_payload.offset = 0;
+        map_payload.blockSize = 3;
+        map_payload.skip = 0;
+        map_payload.count = 2;
+        map_payload.sourceRowWidth = 3;
+        map_payload.mapCells = { 10U, 500U, 1500U, 2000U, 3000U, 4095U };
+        map_payload.mapColors = { 1U, 2U, 3U, 13U, 14U, 15U };
+        map_payload.mapScreenColors = { 0x10U, 0x23U, 0x45U, 0x67U, 0x89U, 0xABU };
 
-        const QByteArray encoded = ClipboardCodec::serialize(mapPayload);
+        const QByteArray encoded = ClipboardCodec::serialize(map_payload);
         const vchar64::Result<ClipboardPayload> decoded = ClipboardCodec::deserialize(encoded);
         QVERIFY2(decoded.isOk(), decoded.isOk() ? "" : qPrintable(decoded.error().detail));
-        QCOMPARE(decoded.value().mapCells, mapPayload.mapCells);
-        QCOMPARE(decoded.value().mapColors, mapPayload.mapColors);
-        QCOMPARE(decoded.value().mapScreenColors, mapPayload.mapScreenColors);
+        QCOMPARE(decoded.value().mapCells, map_payload.mapCells);
+        QCOMPARE(decoded.value().mapColors, map_payload.mapColors);
+        QCOMPARE(decoded.value().mapScreenColors, map_payload.mapScreenColors);
 
         // Truncated before screen-color trailer must fail cleanly.
         const QByteArray truncated = encoded.left(encoded.size() - 3);
@@ -2903,21 +2911,21 @@ void TestClipboardAndNetwork::testClipboardCodecV5BitmapCharset16BitTilesAndScre
 
     // 3. v5 CHARS round-trip with >2,048 B charset + tileScreenColors.
     {
-        ClipboardPayload charsPayload;
-        charsPayload.type = State::CopyRange::CHARS;
-        charsPayload.offset = 300;
-        charsPayload.blockSize = 16;
-        charsPayload.skip = 0;
-        charsPayload.count = 1;
-        charsPayload.sourceRowWidth = 32;
-        charsPayload.charset = State::makeDefaultCharsetBuffer(512);
-        charsPayload.charset[315U * 8U] = 0x99U;
-        charsPayload.tileColors = State::makeDefaultTileColorsBuffer(512);
-        charsPayload.tileColors[315] = 0x0BU;
-        charsPayload.tileScreenColors = State::makeDefaultTileScreenColorsBuffer(512);
-        charsPayload.tileScreenColors[315] = 0xE2U;
+        ClipboardPayload chars_payload;
+        chars_payload.type = State::CopyRange::CHARS;
+        chars_payload.offset = 300;
+        chars_payload.blockSize = 16;
+        chars_payload.skip = 0;
+        chars_payload.count = 1;
+        chars_payload.sourceRowWidth = 32;
+        chars_payload.charset = State::makeDefaultCharsetBuffer(512);
+        chars_payload.charset[315U * 8U] = 0x99U;
+        chars_payload.tileColors = State::makeDefaultTileColorsBuffer(512);
+        chars_payload.tileColors[315] = 0x0BU;
+        chars_payload.tileScreenColors = State::makeDefaultTileScreenColorsBuffer(512);
+        chars_payload.tileScreenColors[315] = 0xE2U;
 
-        const QByteArray encoded = ClipboardCodec::serialize(charsPayload);
+        const QByteArray encoded = ClipboardCodec::serialize(chars_payload);
         const vchar64::Result<ClipboardPayload> decoded = ClipboardCodec::deserialize(encoded);
         QVERIFY2(decoded.isOk(), decoded.isOk() ? "" : qPrintable(decoded.error().detail));
         QCOMPARE(decoded.value().charset.size(), static_cast<size_t>(512 * 8));
@@ -2932,40 +2940,40 @@ void TestClipboardAndNetwork::testServerPreviewBitmapModeGuardNoWirePackets()
     QVERIFY2(server.listen(QHostAddress::LocalHost, 0), qPrintable(server.errorString()));
 
     State state;
-    State::CharsetBuffer bitmapCharset = State::makeDefaultCharsetBuffer(1000);
-    bitmapCharset[0] = 0xAAU;
-    bitmapCharset[999U * 8U] = 0x55U;
-    State::TileColorsBuffer tileColors = State::makeDefaultTileColorsBuffer(1000);
-    State::TileScreenColorsBuffer screenColors = State::makeDefaultTileScreenColorsBuffer(1000);
-    const State::TileProperties props { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 1000 };
+    State::CharsetBuffer bitmap_charset = State::makeDefaultCharsetBuffer(1000);
+    bitmap_charset[0] = 0xAAU;
+    bitmap_charset[999U * 8U] = 0x55U;
+    State::TileColorsBuffer tile_colors = State::makeDefaultTileColorsBuffer(1000);
+    State::TileScreenColorsBuffer screen_colors = State::makeDefaultTileScreenColorsBuffer(1000);
+    const State::TileProperties tile_properties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 1000 };
     const State::MapBuffer map(40U * 25U, uint16_t { 0U });
     QVERIFY(state.assignImportedBuffers(
-        bitmapCharset,
-        tileColors,
+        bitmap_charset,
+        tile_colors,
         QSize(40, 25),
         { map },
         { },
-        props,
+        tile_properties,
         { },
         State::CHARACTER_MODE_BITMAP_HIRES,
-        screenColors,
+        screen_colors,
         { }));
     QVERIFY(state.isBitmapHiResMode());
 
     ServerPreview preview;
     preview.setActiveState(&state);
 
-    QSignalSpy connectedSpy(&preview, &ServerPreview::previewConnected);
+    QSignalSpy connected_spy(&preview, &ServerPreview::previewConnected);
     preview.connectPreview(QStringLiteral("127.0.0.1"), server.serverPort());
-    QTRY_VERIFY(connectedSpy.count() == 1 && server.hasPendingConnections());
+    QTRY_VERIFY(connected_spy.count() == 1 && server.hasPendingConnections());
 
-    QTcpSocket* serverSock = server.nextPendingConnection();
-    QVERIFY(serverSock != nullptr);
-    MockContikiPreviewServer contiki(serverSock, true, &server);
+    QTcpSocket* const server_socket = server.nextPendingConnection();
+    QVERIFY(server_socket != nullptr);
+    MockContikiPreviewServer contiki(server_socket, /*auto_pong=*/true, &server);
 
     // 1. onConnected() in Bitmap Hi-Res must transmit zero bytes.
     QCoreApplication::processEvents();
-    QVERIFY2(contiki.parseError().isEmpty(), qPrintable(contiki.parseError()));
+    QVERIFY2(contiki.parse_error().isEmpty(), qPrintable(contiki.parse_error()));
     QCOMPARE(contiki.packets().size(), static_cast<size_t>(0));
     QCOMPARE(preview.queuedBytes(), static_cast<size_t>(0));
 
@@ -3002,50 +3010,50 @@ void TestClipboardAndNetwork::testServerPreviewBitmapModeGuardNoWirePackets()
     QTRY_VERIFY(
         !preview.isAwaitingPong()
         && preview.queuedBytes() == 0U
-        && contiki.hasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD011U)
-        && contiki.hasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD016U));
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD011U)
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD016U));
     QVERIFY(!contiki.packets().empty());
     QCOMPARE(contiki.packets().front().type, static_cast<uint8_t>(TYPE_SET_CHARS));
-    QCOMPARE(contiki.packets().front().addrOrIdx, static_cast<uint16_t>(0U));
+    QCOMPARE(contiki.packets().front().address_or_index, static_cast<uint16_t>(0U));
 
-    contiki.clearRecordedPackets();
+    contiki.ClearRecordedPackets();
     preview.fileLoaded();
     QTRY_VERIFY(
         !preview.isAwaitingPong()
         && preview.queuedBytes() == 0U
-        && contiki.hasPacket(static_cast<uint8_t>(TYPE_SET_CHARS), 0U)
-        && contiki.hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
-    QVERIFY2(contiki.parseError().isEmpty(), qPrintable(contiki.parseError()));
-    QVERIFY(contiki.maxObservedWindowBytes() <= VCHAR64_SERVER_BUFFER_SIZE);
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_SET_CHARS), 0U)
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
+    QVERIFY2(contiki.parse_error().isEmpty(), qPrintable(contiki.parse_error()));
+    QVERIFY(contiki.max_observed_window_bytes() <= VCHAR64_SERVER_BUFFER_SIZE);
 
     preview.disconnectPreview();
 }
 
 void TestClipboardAndNetwork::testClipboardCodecInterleavedMax255Enforcement()
 {
-    ClipboardPayload validPayload;
-    validPayload.type = State::CopyRange::TILES;
-    validPayload.offset = 0;
-    validPayload.blockSize = 1;
-    validPayload.skip = 0;
-    validPayload.count = 1;
-    validPayload.sourceRowWidth = 1;
-    validPayload.tileProperties = State::TileProperties { QSize(2, 1), 255, State::TILE_LAYOUT_FORMULA, 0 };
-    validPayload.charset = State::makeDefaultCharsetBuffer(512);
-    validPayload.tileColors = State::makeDefaultTileColorsBuffer(512);
-    validPayload.tileScreenColors = State::makeDefaultTileScreenColorsBuffer(512);
+    ClipboardPayload valid_payload;
+    valid_payload.type = State::CopyRange::TILES;
+    valid_payload.offset = 0;
+    valid_payload.blockSize = 1;
+    valid_payload.skip = 0;
+    valid_payload.count = 1;
+    valid_payload.sourceRowWidth = 1;
+    valid_payload.tileProperties = State::TileProperties { QSize(2, 1), 255, State::TILE_LAYOUT_FORMULA, 0 };
+    valid_payload.charset = State::makeDefaultCharsetBuffer(512);
+    valid_payload.tileColors = State::makeDefaultTileColorsBuffer(512);
+    valid_payload.tileScreenColors = State::makeDefaultTileScreenColorsBuffer(512);
 
-    const QByteArray encodedValid = ClipboardCodec::serialize(validPayload);
-    const vchar64::Result<ClipboardPayload> decodedValid = ClipboardCodec::deserialize(encodedValid);
-    QVERIFY2(decodedValid.isOk(), decodedValid.isOk() ? "" : qPrintable(decodedValid.error().detail));
-    QCOMPARE(decodedValid.value().tileProperties.interleaved, 255);
+    const QByteArray encoded_valid = ClipboardCodec::serialize(valid_payload);
+    const vchar64::Result<ClipboardPayload> decoded_valid = ClipboardCodec::deserialize(encoded_valid);
+    QVERIFY2(decoded_valid.isOk(), decoded_valid.isOk() ? "" : qPrintable(decoded_valid.error().detail));
+    QCOMPARE(decoded_valid.value().tileProperties.interleaved, 255);
 
-    ClipboardPayload invalidPayload = validPayload;
-    invalidPayload.tileProperties.interleaved = 256;
-    const QByteArray encodedInvalid = ClipboardCodec::serialize(invalidPayload);
-    const vchar64::Result<ClipboardPayload> decodedInvalid = ClipboardCodec::deserialize(encodedInvalid);
-    QVERIFY(!decodedInvalid.isOk());
-    QCOMPARE(decodedInvalid.error().code, vchar64::ErrorCode::InvalidDimensions);
+    ClipboardPayload invalid_payload = valid_payload;
+    invalid_payload.tileProperties.interleaved = 256;
+    const QByteArray encoded_invalid = ClipboardCodec::serialize(invalid_payload);
+    const vchar64::Result<ClipboardPayload> decoded_invalid = ClipboardCodec::deserialize(encoded_invalid);
+    QVERIFY(!decoded_invalid.isOk());
+    QCOMPARE(decoded_invalid.error().code, vchar64::ErrorCode::InvalidDimensions);
 }
 
 void TestClipboardAndNetwork::testServerPreviewFlushesQueuedTextPacketsWhenEnteringBitmapMode()
@@ -3059,16 +3067,16 @@ void TestClipboardAndNetwork::testServerPreviewFlushesQueuedTextPacketsWhenEnter
     ServerPreview preview;
     preview.setActiveState(&state);
 
-    QSignalSpy connectedSpy(&preview, &ServerPreview::previewConnected);
+    QSignalSpy connected_spy(&preview, &ServerPreview::previewConnected);
     preview.connectPreview(QStringLiteral("127.0.0.1"), server.serverPort());
-    QTRY_VERIFY(connectedSpy.count() == 1 && server.hasPendingConnections());
+    QTRY_VERIFY(connected_spy.count() == 1 && server.hasPendingConnections());
 
-    QTcpSocket* serverSock = server.nextPendingConnection();
-    QVERIFY(serverSock != nullptr);
+    QTcpSocket* const server_socket = server.nextPendingConnection();
+    QVERIFY(server_socket != nullptr);
     // Manual PONG mode holds backpressure so Text packets accumulate in _txQueue.
-    MockContikiPreviewServer contiki(serverSock, /*autoPong=*/false, &server);
+    MockContikiPreviewServer contiki(server_socket, /*auto_pong=*/false, &server);
 
-    QTRY_VERIFY(preview.isAwaitingPong() && !contiki.pendingPongTokens().empty());
+    QTRY_VERIFY(preview.isAwaitingPong() && !contiki.pending_pong_tokens().empty());
     // Queue additional Text updates while awaiting PONG.
     preview.charsetUpdated();
     preview.tilePropertiesUpdated();
@@ -3081,24 +3089,24 @@ void TestClipboardAndNetwork::testServerPreviewFlushesQueuedTextPacketsWhenEnter
     QVERIFY(!preview.isFullSyncPending());
 
     // Acknowledge the in-flight PING from before the mode switch; zero stale Text packets may drain.
-    contiki.clearRecordedPackets();
-    for (const uint8_t token : contiki.pendingPongTokens()) {
-        contiki.sendPong(token);
+    contiki.ClearRecordedPackets();
+    for (const uint8_t token : contiki.pending_pong_tokens()) {
+        contiki.SendPong(token);
     }
     QTRY_VERIFY(!preview.isAwaitingPong());
-    QVERIFY2(contiki.parseError().isEmpty(), qPrintable(contiki.parseError()));
+    QVERIFY2(contiki.parse_error().isEmpty(), qPrintable(contiki.parse_error()));
     QCOMPARE(contiki.packets().size(), static_cast<size_t>(0));
     QCOMPARE(preview.queuedBytes(), static_cast<size_t>(0));
 
     // 2. Return to Text Hi-Res (layout_or_buffers_changed queues charset/screen packets and triggers PING),
     //    call fileLoaded() while awaiting PONG to set _fullSyncPending = true,
     //    then transition directly to Bitmap Multicolor and invoke fileLoaded().
-    const size_t priorPings = contiki.pendingPongTokens().size();
+    const size_t prior_pings = contiki.pending_pong_tokens().size();
     state.setCharacterMode(State::CHARACTER_MODE_HIRES);
-    QTRY_VERIFY(preview.isAwaitingPong() && contiki.pendingPongTokens().size() > priorPings);
+    QTRY_VERIFY(preview.isAwaitingPong() && contiki.pending_pong_tokens().size() > prior_pings);
     QVERIFY(!contiki.packets().empty());
     QCOMPARE(contiki.packets().front().type, static_cast<uint8_t>(TYPE_SET_CHARS));
-    QCOMPARE(contiki.packets().front().addrOrIdx, static_cast<uint16_t>(0U));
+    QCOMPARE(contiki.packets().front().address_or_index, static_cast<uint16_t>(0U));
     preview.fileLoaded();
     QVERIFY(preview.isFullSyncPending());
 
@@ -3107,21 +3115,21 @@ void TestClipboardAndNetwork::testServerPreviewFlushesQueuedTextPacketsWhenEnter
     QCOMPARE(preview.queuedBytes(), static_cast<size_t>(0));
     QVERIFY(!preview.isFullSyncPending());
 
-    contiki.clearRecordedPackets();
-    contiki.sendPong(contiki.pendingPongTokens().back());
+    contiki.ClearRecordedPackets();
+    contiki.SendPong(contiki.pending_pong_tokens().back());
     QTRY_VERIFY(!preview.isAwaitingPong());
     // Graceful TCP FIN fence: peer observes disconnect only after every preceding byte is delivered.
     preview.disconnectPreview();
-    QTRY_COMPARE(serverSock->state(), QAbstractSocket::UnconnectedState);
-    QVERIFY2(contiki.parseError().isEmpty(), qPrintable(contiki.parseError()));
+    QTRY_COMPARE(server_socket->state(), QAbstractSocket::UnconnectedState);
+    QVERIFY2(contiki.parse_error().isEmpty(), qPrintable(contiki.parse_error()));
     QCOMPARE(contiki.packets().size(), static_cast<size_t>(0));
 }
 
 void TestClipboardAndNetwork::testClipboardCodec32x32ArbitraryRoundTripAndPaste()
 {
-    constexpr size_t kArea = 32U * 32U;
+    constexpr size_t kTileArea = 32U * 32U;
 
-    State src;
+    State source_state;
     State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(2048);
     // Seed distinctive bytes in the four corner glyph slots used by tiles 0 and 1.
     std::fill_n(charset.data() + 10U * 8U, 8U, uint8_t { 0x11U });
@@ -3129,33 +3137,33 @@ void TestClipboardAndNetwork::testClipboardCodec32x32ArbitraryRoundTripAndPaste(
     std::fill_n(charset.data() + 1000U * 8U, 8U, uint8_t { 0x33U });
     std::fill_n(charset.data() + 2047U * 8U, 8U, uint8_t { 0x44U });
 
-    State::TileColorsBuffer tileColors = State::makeDefaultTileColorsBuffer(4);
-    tileColors = { 0x05U, 0x09U, 0x02U, 0x0CU };
-    State::TileScreenColorsBuffer tileScreenColors = State::makeDefaultTileScreenColorsBuffer(4);
-    tileScreenColors = { 0x12U, 0x34U, 0x56U, 0x78U };
+    State::TileColorsBuffer tile_colors = State::makeDefaultTileColorsBuffer(4);
+    tile_colors = { 0x05U, 0x09U, 0x02U, 0x0CU };
+    State::TileScreenColorsBuffer tile_screen_colors = State::makeDefaultTileScreenColorsBuffer(4);
+    tile_screen_colors = { 0x12U, 0x34U, 0x56U, 0x78U };
 
-    std::vector<uint16_t> tileTable(4U * kArea, uint16_t { 0U });
-    // Tile 0 corners
-    tileTable[0U] = 10U;
-    tileTable[31U] = 500U;
-    tileTable[31U * 32U] = 1000U;
-    tileTable[31U * 32U + 31U] = 2047U;
-    // Tile 1 corners
-    tileTable[kArea + 0U] = 2047U;
-    tileTable[kArea + 31U] = 1000U;
-    tileTable[kArea + 31U * 32U] = 500U;
-    tileTable[kArea + 31U * 32U + 31U] = 10U;
+    std::vector<uint16_t> tile_table(4U * kTileArea, uint16_t { 0U });
+    // Tile 0 corners.
+    tile_table[0U] = 10U;
+    tile_table[31U] = 500U;
+    tile_table[31U * 32U] = 1000U;
+    tile_table[31U * 32U + 31U] = 2047U;
+    // Tile 1 corners.
+    tile_table[kTileArea + 0U] = 2047U;
+    tile_table[kTileArea + 31U] = 1000U;
+    tile_table[kTileArea + 31U * 32U] = 500U;
+    tile_table[kTileArea + 31U * 32U + 31U] = 10U;
 
-    QVERIFY(src.assignImportedBuffers(
+    QVERIFY(source_state.assignImportedBuffers(
         charset,
-        tileColors,
+        tile_colors,
         QSize(4, 1),
         { State::MapBuffer { 0U, 1U, 2U, 3U } },
         { },
         State::TileProperties { QSize(32, 32), 1, State::TILE_LAYOUT_ARBITRARY, 4 },
-        tileTable,
+        tile_table,
         State::CHARACTER_MODE_BITMAP_HIRES,
-        tileScreenColors,
+        tile_screen_colors,
         { State::ScreenColorMapBuffer(4U, State::kDefaultScreenColor) }));
 
     State::CopyRange range { };
@@ -3165,69 +3173,69 @@ void TestClipboardAndNetwork::testClipboardCodec32x32ArbitraryRoundTripAndPaste(
     range.count = 1;
     range.sourceRowWidth = 2;
     range.type = State::CopyRange::TILES;
-    range.tileProperties = src.tileProperties();
+    range.tileProperties = source_state.tileProperties();
 
-    const ClipboardPayload payload = ClipboardCodec::fromStateSelection(src, range);
+    const ClipboardPayload payload = ClipboardCodec::fromStateSelection(source_state, range);
     const QByteArray wire = ClipboardCodec::serialize(payload);
-    const vchar64::Result<ClipboardPayload> decodedRes = ClipboardCodec::deserialize(wire);
-    QVERIFY2(decodedRes.isOk(), decodedRes.isOk() ? "" : qPrintable(decodedRes.error().detail));
+    const vchar64::Result<ClipboardPayload> decoded_result = ClipboardCodec::deserialize(wire);
+    QVERIFY2(decoded_result.isOk(), decoded_result.isOk() ? "" : qPrintable(decoded_result.error().detail));
 
-    const ClipboardPayload& decoded = decodedRes.value();
-    QCOMPARE(decoded.tileProperties, src.tileProperties());
-    QCOMPARE(decoded.tileTable, tileTable);
+    const ClipboardPayload& decoded = decoded_result.value();
+    QCOMPARE(decoded.tileProperties, source_state.tileProperties());
+    QCOMPARE(decoded.tileTable, tile_table);
     QCOMPARE(decoded.charset, charset);
     QCOMPARE(decoded.tileColors.size(), static_cast<size_t>(State::kMaxArbitraryTiles));
     QCOMPARE(decoded.tileColors[0U], uint8_t { 0x05U });
     QCOMPARE(decoded.tileColors[1U], uint8_t { 0x09U });
-    QCOMPARE(decoded.tileScreenColors, tileScreenColors);
+    QCOMPARE(decoded.tileScreenColors, tile_screen_colors);
 
     // Paste copied tiles 0..1 into destination tiles 2..3 of a seeded 32x32 Arbitrary Bitmap State.
-    State dst;
-    QVERIFY(dst.assignImportedBuffers(
+    State target_state;
+    QVERIFY(target_state.assignImportedBuffers(
         State::makeDefaultCharsetBuffer(2048),
         State::makeDefaultTileColorsBuffer(4),
         QSize(4, 1),
         { State::MapBuffer { 0U, 1U, 2U, 3U } },
         { },
         State::TileProperties { QSize(32, 32), 1, State::TILE_LAYOUT_ARBITRARY, 4 },
-        std::vector<uint16_t>(4U * kArea, uint16_t { 1U }),
+        std::vector<uint16_t>(4U * kTileArea, uint16_t { 1U }),
         State::CHARACTER_MODE_BITMAP_HIRES,
         State::makeDefaultTileScreenColorsBuffer(4),
         { State::ScreenColorMapBuffer(4U, State::kDefaultScreenColor) }));
-    dst.clearUndoStack();
+    target_state.clearUndoStack();
 
-    const State::CharsetBuffer dstCharsetBefore = dst.charset();
-    const std::vector<uint16_t> dstTableBefore = dst.tileTable();
+    const State::CharsetBuffer target_charset_before = target_state.charset();
+    const std::vector<uint16_t> target_table_before = target_state.tileTable();
 
-    dst.paste(2, decoded);
-    QCOMPARE(dst.getTileCharIndex(2, 0, 0), 10);
-    QCOMPARE(dst.getTileCharIndex(2, 31, 0), 500);
-    QCOMPARE(dst.getTileCharIndex(2, 0, 31), 1000);
-    QCOMPARE(dst.getTileCharIndex(2, 31, 31), 2047);
-    QCOMPARE(dst.getTileCharIndex(3, 0, 0), 2047);
-    QCOMPARE(dst.getTileCharIndex(3, 31, 31), 10);
-    QCOMPARE(dst.charset()[2047U * 8U], uint8_t { 0x44U });
-    QCOMPARE(dst.tileColors()[2U], uint8_t { 0x05U });
-    QCOMPARE(dst.tileColors()[3U], uint8_t { 0x09U });
-    QCOMPARE(dst.getScreenColorForTile(2), uint8_t { 0x12U });
-    QCOMPARE(dst.getScreenColorForTile(3), uint8_t { 0x34U });
+    target_state.paste(2, decoded);
+    QCOMPARE(target_state.getTileCharIndex(2, 0, 0), 10);
+    QCOMPARE(target_state.getTileCharIndex(2, 31, 0), 500);
+    QCOMPARE(target_state.getTileCharIndex(2, 0, 31), 1000);
+    QCOMPARE(target_state.getTileCharIndex(2, 31, 31), 2047);
+    QCOMPARE(target_state.getTileCharIndex(3, 0, 0), 2047);
+    QCOMPARE(target_state.getTileCharIndex(3, 31, 31), 10);
+    QCOMPARE(target_state.charset()[2047U * 8U], uint8_t { 0x44U });
+    QCOMPARE(target_state.tileColors()[2U], uint8_t { 0x05U });
+    QCOMPARE(target_state.tileColors()[3U], uint8_t { 0x09U });
+    QCOMPARE(target_state.getScreenColorForTile(2), uint8_t { 0x12U });
+    QCOMPARE(target_state.getScreenColorForTile(3), uint8_t { 0x34U });
 
-    dst.undo();
-    QCOMPARE(dst.charset(), dstCharsetBefore);
-    QCOMPARE(dst.tileTable(), dstTableBefore);
+    target_state.undo();
+    QCOMPARE(target_state.charset(), target_charset_before);
+    QCOMPARE(target_state.tileTable(), target_table_before);
 
-    dst.redo();
-    QCOMPARE(dst.getTileCharIndex(2, 31, 31), 2047);
-    QCOMPARE(dst.charset()[2047U * 8U], uint8_t { 0x44U });
+    target_state.redo();
+    QCOMPARE(target_state.getTileCharIndex(2, 31, 31), 2047);
+    QCOMPARE(target_state.charset()[2047U * 8U], uint8_t { 0x44U });
 
     // Invalid (33, 1) and (1, 33) envelopes must be rejected with ErrorCode::InvalidDimensions.
-    for (const QSize badSize : { QSize(State::MAX_TILE_WIDTH + 1, 1), QSize(1, State::MAX_TILE_HEIGHT + 1) }) {
-        ClipboardPayload invalidPayload = payload;
-        invalidPayload.tileProperties.size = badSize;
-        const QByteArray invalidWire = ClipboardCodec::serialize(invalidPayload);
-        const vchar64::Result<ClipboardPayload> invalidRes = ClipboardCodec::deserialize(invalidWire);
-        QVERIFY(!invalidRes.isOk());
-        QCOMPARE(invalidRes.error().code, vchar64::ErrorCode::InvalidDimensions);
+    for (const QSize bad_size : { QSize(State::MAX_TILE_WIDTH + 1, 1), QSize(1, State::MAX_TILE_HEIGHT + 1) }) {
+        ClipboardPayload invalid_payload = payload;
+        invalid_payload.tileProperties.size = bad_size;
+        const QByteArray invalid_wire = ClipboardCodec::serialize(invalid_payload);
+        const vchar64::Result<ClipboardPayload> invalid_result = ClipboardCodec::deserialize(invalid_wire);
+        QVERIFY(!invalid_result.isOk());
+        QCOMPARE(invalid_result.error().code, vchar64::ErrorCode::InvalidDimensions);
     }
 }
 
@@ -3236,20 +3244,20 @@ void TestClipboardAndNetwork::testC64PreviewBuilders32x13And32x32BoundsSafety()
     // (1) 32x13 Arbitrary Text State (exact fit in C64 preview rows 12..24, cols 0..31):
     //     tile 0 fills rows 12..24 cols 0..31, cols 32..39 remain 0x20, tile 1 is not placed.
     {
-        constexpr int kTw = 32;
-        constexpr int kTh = 13;
-        constexpr size_t kArea = static_cast<size_t>(kTw * kTh);
+        constexpr int kTileWidth = 32;
+        constexpr int kTileHeight = 13;
+        constexpr size_t kTileArea = static_cast<size_t>(kTileWidth * kTileHeight);
 
         State state;
-        std::vector<uint16_t> tileTable(2U * kArea, uint16_t { 0x41U });
-        for (size_t i = 0U; i < kArea; ++i) {
-            tileTable[i] = static_cast<uint16_t>((i + 1U) & 0xFFU);
-            tileTable[kArea + i] = uint16_t { 0xEEU };
+        std::vector<uint16_t> tile_table(2U * kTileArea, uint16_t { 0x41U });
+        for (size_t i = 0U; i < kTileArea; ++i) {
+            tile_table[i] = static_cast<uint16_t>((i + 1U) & 0xFFU);
+            tile_table[kTileArea + i] = uint16_t { 0xEEU };
         }
-        tileTable[0U] = 0x11U; // (0, 0)
-        tileTable[31U] = 0x22U; // (31, 0)
-        tileTable[12U * 32U] = 0x33U; // (0, 12)
-        tileTable[12U * 32U + 31U] = 0x44U; // (31, 12)
+        tile_table[0U] = 0x11U; // (0, 0)
+        tile_table[31U] = 0x22U; // (31, 0)
+        tile_table[12U * 32U] = 0x33U; // (0, 12)
+        tile_table[12U * 32U + 31U] = 0x44U; // (31, 12)
 
         State::TileColorsBuffer colors = State::makeDefaultTileColorsBuffer();
         colors[0U] = 5U;
@@ -3260,33 +3268,33 @@ void TestClipboardAndNetwork::testC64PreviewBuilders32x13And32x32BoundsSafety()
             QSize(2, 1),
             { State::MapBuffer { 0U, 1U } },
             { },
-            State::TileProperties { QSize(kTw, kTh), 1, State::TILE_LAYOUT_ARBITRARY, 2 },
-            tileTable,
+            State::TileProperties { QSize(kTileWidth, kTileHeight), 1, State::TILE_LAYOUT_ARBITRARY, 2 },
+            tile_table,
             State::CHARACTER_MODE_HIRES));
         state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
 
         const vchar64::C64ScreenBuffer screen = vchar64::buildC64PreviewScreen(state);
-        for (int r = 0; r < kTh; ++r) {
-            for (int c = 0; c < kTw; ++c) {
-                const size_t screenOff = static_cast<size_t>((vchar64::kC64TileStartRow + r) * vchar64::kC64ScreenCols + c);
-                const uint8_t expectedChar = static_cast<uint8_t>(tileTable[static_cast<size_t>(r * kTw + c)] & 0xFFU);
-                QCOMPARE(screen[screenOff], expectedChar);
+        for (int row = 0; row < kTileHeight; ++row) {
+            for (int col = 0; col < kTileWidth; ++col) {
+                const size_t screen_offset = static_cast<size_t>((vchar64::kC64TileStartRow + row) * vchar64::kC64ScreenCols + col);
+                const uint8_t expected_char = static_cast<uint8_t>(tile_table[static_cast<size_t>(row * kTileWidth + col)] & 0xFFU);
+                QCOMPARE(screen[screen_offset], expected_char);
             }
-            for (int c = kTw; c < vchar64::kC64ScreenCols; ++c) {
-                const size_t screenOff = static_cast<size_t>((vchar64::kC64TileStartRow + r) * vchar64::kC64ScreenCols + c);
-                QCOMPARE(screen[screenOff], uint8_t { 0x20U });
+            for (int col = kTileWidth; col < vchar64::kC64ScreenCols; ++col) {
+                const size_t screen_offset = static_cast<size_t>((vchar64::kC64TileStartRow + row) * vchar64::kC64ScreenCols + col);
+                QCOMPARE(screen[screen_offset], uint8_t { 0x20U });
             }
         }
 
-        const vchar64::C64ScreenBuffer colorRam = vchar64::buildC64PreviewColorRam(state);
-        for (int r = 0; r < kTh; ++r) {
-            for (int c = 0; c < kTw; ++c) {
-                const size_t off = static_cast<size_t>((vchar64::kC64TileStartRow + r) * vchar64::kC64ScreenCols + c);
-                QCOMPARE(colorRam[off], uint8_t { 0x05U });
+        const vchar64::C64ScreenBuffer color_ram = vchar64::buildC64PreviewColorRam(state);
+        for (int row = 0; row < kTileHeight; ++row) {
+            for (int col = 0; col < kTileWidth; ++col) {
+                const size_t screen_offset = static_cast<size_t>((vchar64::kC64TileStartRow + row) * vchar64::kC64ScreenCols + col);
+                QCOMPARE(color_ram[screen_offset], uint8_t { 0x05U });
             }
-            for (int c = kTw; c < vchar64::kC64ScreenCols; ++c) {
-                const size_t off = static_cast<size_t>((vchar64::kC64TileStartRow + r) * vchar64::kC64ScreenCols + c);
-                QCOMPARE(colorRam[off], uint8_t { 0x08U });
+            for (int col = kTileWidth; col < vchar64::kC64ScreenCols; ++col) {
+                const size_t screen_offset = static_cast<size_t>((vchar64::kC64TileStartRow + row) * vchar64::kC64ScreenCols + col);
+                QCOMPARE(color_ram[screen_offset], uint8_t { 0x08U });
             }
         }
     }
@@ -3308,19 +3316,19 @@ void TestClipboardAndNetwork::testC64PreviewBuilders32x13And32x32BoundsSafety()
         state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
 
         const vchar64::C64ScreenBuffer screen = vchar64::buildC64PreviewScreen(state);
-        for (int r = 0; r < vchar64::kC64CharsetRows; ++r) {
-            for (int c = 0; c < vchar64::kC64CharsetCols; ++c) {
-                const size_t off = static_cast<size_t>(r * vchar64::kC64ScreenCols + c);
-                QCOMPARE(screen[off], static_cast<uint8_t>(r * vchar64::kC64CharsetCols + c));
+        for (int row = 0; row < vchar64::kC64CharsetRows; ++row) {
+            for (int col = 0; col < vchar64::kC64CharsetCols; ++col) {
+                const size_t screen_offset = static_cast<size_t>(row * vchar64::kC64ScreenCols + col);
+                QCOMPARE(screen[screen_offset], static_cast<uint8_t>(row * vchar64::kC64CharsetCols + col));
             }
         }
-        for (size_t off = vchar64::kC64TileRegionOffset; off < vchar64::kC64ScreenBytes; ++off) {
-            QCOMPARE(screen[off], uint8_t { 0x20U });
+        for (size_t screen_offset = vchar64::kC64TileRegionOffset; screen_offset < vchar64::kC64ScreenBytes; ++screen_offset) {
+            QCOMPARE(screen[screen_offset], uint8_t { 0x20U });
         }
 
-        const vchar64::C64ScreenBuffer colorRam = vchar64::buildC64PreviewColorRam(state);
-        for (size_t off = vchar64::kC64TileRegionOffset; off < vchar64::kC64ScreenBytes; ++off) {
-            QCOMPARE(colorRam[off], uint8_t { 0x08U });
+        const vchar64::C64ScreenBuffer color_ram = vchar64::buildC64PreviewColorRam(state);
+        for (size_t screen_offset = vchar64::kC64TileRegionOffset; screen_offset < vchar64::kC64ScreenBytes; ++screen_offset) {
+            QCOMPARE(color_ram[screen_offset], uint8_t { 0x08U });
         }
     }
 
@@ -3331,10 +3339,10 @@ void TestClipboardAndNetwork::testC64PreviewBuilders32x13And32x32BoundsSafety()
              QSize(State::MAX_TILE_WIDTH + 1, 1),
              QSize(1, State::MAX_TILE_HEIGHT + 1),
          }) {
-        const State::TileProperties props { size, 1, State::TILE_LAYOUT_FORMULA, 0 };
-        const vchar64::C64ScreenBuffer screen = vchar64::buildC64PreviewScreen(props);
-        for (size_t off = vchar64::kC64TileRegionOffset; off < vchar64::kC64ScreenBytes; ++off) {
-            QCOMPARE(screen[off], uint8_t { 0x20U });
+        const State::TileProperties tile_properties { size, 1, State::TILE_LAYOUT_FORMULA, 0 };
+        const vchar64::C64ScreenBuffer screen = vchar64::buildC64PreviewScreen(tile_properties);
+        for (size_t screen_offset = vchar64::kC64TileRegionOffset; screen_offset < vchar64::kC64ScreenBytes; ++screen_offset) {
+            QCOMPARE(screen[screen_offset], uint8_t { 0x20U });
         }
     }
 }
@@ -3353,20 +3361,20 @@ void TestClipboardAndNetwork::testLivePreviewPerCharDefColorRamAndServerPackets(
 
     // Verify pure buildC64PreviewColorRam() writes per-char colors in both charset (rows 0..7)
     // and multi-char tile preview (rows 12..24).
-    const vchar64::C64ScreenBuffer colorRam = vchar64::buildC64PreviewColorRam(state);
-    QCOMPARE(colorRam[1U], uint8_t { 0x03U });
-    QCOMPARE(colorRam[2U], uint8_t { 0x0AU });
+    const vchar64::C64ScreenBuffer color_ram = vchar64::buildC64PreviewColorRam(state);
+    QCOMPARE(color_ram[1U], uint8_t { 0x03U });
+    QCOMPARE(color_ram[2U], uint8_t { 0x0AU });
     const size_t tile0_col0 = static_cast<size_t>(vchar64::kC64TileStartRow * vchar64::kC64ScreenCols + 0);
     const size_t tile0_col1 = static_cast<size_t>(vchar64::kC64TileStartRow * vchar64::kC64ScreenCols + 1);
-    QCOMPARE(colorRam[tile0_col0], uint8_t { 0x03U });
-    QCOMPARE(colorRam[tile0_col1], uint8_t { 0x0AU });
+    QCOMPARE(color_ram[tile0_col0], uint8_t { 0x03U });
+    QCOMPARE(color_ram[tile0_col1], uint8_t { 0x0AU });
 
     // Verify ServerPreview emits TYPE_SET_MEM to $D800 on charColorUpdated in PER_CHAR_DEF.
     LoopbackPreviewHarness harness;
-    QVERIFY(harness.connectWithState(&state));
+    QVERIFY(harness.ConnectWithState(&state));
     ServerPreview& preview = harness.preview;
-    MockContikiPreviewServer& mockServer = *harness.contiki;
-    mockServer.clearRecordedPackets();
+    MockContikiPreviewServer& mock_server = *harness.contiki;
+    mock_server.ClearRecordedPackets();
 
     // Update char 2's color via undoable API -> emits charColorUpdated(2) -> sends exactly 2 $D800 TYPE_SET_MEM packets.
     state.setColorForPenForChar(State::PEN_FOREGROUND, 0x0EU, 2);
@@ -3374,24 +3382,24 @@ void TestClipboardAndNetwork::testLivePreviewPerCharDefColorRamAndServerPackets(
     QTRY_VERIFY(
         !preview.isAwaitingPong()
         && preview.queuedBytes() == 0U
-        && mockServer.hasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD021U));
+        && mock_server.HasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD021U));
 
-    int charsetColorMemCount = 0;
-    int tileColorMemCount = 0;
-    for (const ParsedWirePacket& pkt : mockServer.packets()) {
-        if (pkt.type == TYPE_SET_MEM && pkt.addrOrIdx == 0xD800U) {
-            ++charsetColorMemCount;
-            QCOMPARE(static_cast<uint8_t>(pkt.payload.at(2)), uint8_t { 0x0EU });
+    int charset_color_mem_count = 0;
+    int tile_color_mem_count = 0;
+    for (const ParsedWirePacket& packet : mock_server.packets()) {
+        if (packet.type == TYPE_SET_MEM && packet.address_or_index == 0xD800U) {
+            ++charset_color_mem_count;
+            QCOMPARE(static_cast<uint8_t>(packet.payload.at(2)), uint8_t { 0x0EU });
         }
-        if (pkt.type == TYPE_SET_MEM
-            && pkt.addrOrIdx == static_cast<uint16_t>(0xD800U + vchar64::kC64TileRegionOffset)) {
-            ++tileColorMemCount;
-            QCOMPARE(static_cast<uint8_t>(pkt.payload.at(0)), uint8_t { 0x03U });
-            QCOMPARE(static_cast<uint8_t>(pkt.payload.at(1)), uint8_t { 0x0EU });
+        if (packet.type == TYPE_SET_MEM
+            && packet.address_or_index == static_cast<uint16_t>(0xD800U + vchar64::kC64TileRegionOffset)) {
+            ++tile_color_mem_count;
+            QCOMPARE(static_cast<uint8_t>(packet.payload.at(0)), uint8_t { 0x03U });
+            QCOMPARE(static_cast<uint8_t>(packet.payload.at(1)), uint8_t { 0x0EU });
         }
     }
-    QCOMPARE(charsetColorMemCount, 1);
-    QCOMPARE(tileColorMemCount, 1);
+    QCOMPARE(charset_color_mem_count, 1);
+    QCOMPARE(tile_color_mem_count, 1);
 
     preview.disconnectPreview();
 }
@@ -3399,15 +3407,15 @@ void TestClipboardAndNetwork::testLivePreviewPerCharDefColorRamAndServerPackets(
 void TestClipboardAndNetwork::testClipboardCodecCharsMetadataPreservationAndBackCompat()
 {
     // (1) CHARS round-trip with _charColors, _charScreenColors, and _charMaterials in v5 flags.
-    State src;
-    src.setCharacterModeDirect(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
-    src.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR_DEF);
-    src.setCharColorDirect(4, 0x0CU);
-    src.setCharScreenColorDirect(4, 0x72U);
-    src.setCharMaterialDirect(4, 0x0BU);
-    State::CharsetBuffer srcCharset = src.charset();
-    std::fill_n(srcCharset.data() + 4U * 8U, 8U, uint8_t { 0xA5U });
-    src.setCharsetBytes(srcCharset.data(), srcCharset.size());
+    State source_state;
+    source_state.setCharacterModeDirect(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+    source_state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR_DEF);
+    source_state.setCharColorDirect(4, 0x0CU);
+    source_state.setCharScreenColorDirect(4, 0x72U);
+    source_state.setCharMaterialDirect(4, 0x0BU);
+    State::CharsetBuffer source_charset = source_state.charset();
+    std::fill_n(source_charset.data() + 4U * 8U, 8U, uint8_t { 0xA5U });
+    source_state.setCharsetBytes(source_charset.data(), source_charset.size());
 
     State::CopyRange range { };
     range.type = State::CopyRange::CHARS;
@@ -3416,7 +3424,7 @@ void TestClipboardAndNetwork::testClipboardCodecCharsMetadataPreservationAndBack
     range.skip = 0;
     range.count = 1;
 
-    const ClipboardPayload payload = ClipboardCodec::fromStateSelection(src, range);
+    const ClipboardPayload payload = ClipboardCodec::fromStateSelection(source_state, range);
     QVERIFY(!payload.charColors.empty());
     QVERIFY(!payload.charScreenColors.empty());
     QVERIFY(!payload.charMaterials.empty());
@@ -3431,32 +3439,32 @@ void TestClipboardAndNetwork::testClipboardCodecCharsMetadataPreservationAndBack
     QCOMPARE(decoded.value().charScreenColors[4], uint8_t { 0x72U });
     QCOMPARE(decoded.value().charMaterials[4], uint8_t { 0x0BU });
 
-    // Paste into destination State at char 10 + Undo/Redo!
-    State dst;
-    dst.setCharacterModeDirect(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
-    dst.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR_DEF);
-    dst.clearUndoStack();
-    dst.paste(10, decoded.value());
-    QCOMPARE(dst.charset()[10U * 8U], uint8_t { 0xA5U });
-    QCOMPARE(dst.charColors()[10], uint8_t { 0x0CU });
-    QCOMPARE(dst.getScreenColorForChar(10), uint8_t { 0x72U });
-    QCOMPARE(dst.getCharMaterial(10), uint8_t { 0x0BU });
-    dst.undo();
-    QCOMPARE(dst.charColors()[10], State::TILE_COLORS_DEFAULT);
-    QCOMPARE(dst.getCharMaterial(10), uint8_t { 0U });
+    // Paste into destination State at char 10 and verify Undo/Redo.
+    State target_state;
+    target_state.setCharacterModeDirect(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+    target_state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR_DEF);
+    target_state.clearUndoStack();
+    target_state.paste(10, decoded.value());
+    QCOMPARE(target_state.charset()[10U * 8U], uint8_t { 0xA5U });
+    QCOMPARE(target_state.charColors()[10], uint8_t { 0x0CU });
+    QCOMPARE(target_state.getScreenColorForChar(10), uint8_t { 0x72U });
+    QCOMPARE(target_state.getCharMaterial(10), uint8_t { 0x0BU });
+    target_state.undo();
+    QCOMPARE(target_state.charColors()[10], State::TILE_COLORS_DEFAULT);
+    QCOMPARE(target_state.getCharMaterial(10), uint8_t { 0U });
 
     // (2) Backwards compatibility: v5 payload with flags == 0 (no char metadata) still deserializes cleanly.
-    ClipboardPayload legacyV5;
-    legacyV5.type = State::CopyRange::CHARS;
-    legacyV5.offset = 0;
-    legacyV5.blockSize = 1;
-    legacyV5.count = 1;
-    const QByteArray legacyWire = ClipboardCodec::serialize(legacyV5);
-    const vchar64::Result<ClipboardPayload> legacyDecoded = ClipboardCodec::deserialize(legacyWire);
-    QVERIFY(legacyDecoded.isOk());
-    QVERIFY(legacyDecoded.value().charColors.empty());
-    QVERIFY(legacyDecoded.value().charScreenColors.empty());
-    QVERIFY(legacyDecoded.value().charMaterials.empty());
+    ClipboardPayload legacy_v5;
+    legacy_v5.type = State::CopyRange::CHARS;
+    legacy_v5.offset = 0;
+    legacy_v5.blockSize = 1;
+    legacy_v5.count = 1;
+    const QByteArray legacy_wire = ClipboardCodec::serialize(legacy_v5);
+    const vchar64::Result<ClipboardPayload> legacy_decoded = ClipboardCodec::deserialize(legacy_wire);
+    QVERIFY(legacy_decoded.isOk());
+    QVERIFY(legacy_decoded.value().charColors.empty());
+    QVERIFY(legacy_decoded.value().charScreenColors.empty());
+    QVERIFY(legacy_decoded.value().charMaterials.empty());
 }
 
 void TestClipboardAndNetwork::testClipboardCodecTightMapOffsetAndSkipRejection()
@@ -3472,26 +3480,26 @@ void TestClipboardAndNetwork::testClipboardCodecTightMapOffsetAndSkipRejection()
     tight_bad_offset.sourceRowWidth = 2;
     tight_bad_offset.mapCells = { 1U, 2U, 3U, 4U };
     const QByteArray wire_bad_offset = ClipboardCodec::serialize(tight_bad_offset);
-    const auto res_bad_offset = ClipboardCodec::deserialize(wire_bad_offset);
-    QVERIFY(!res_bad_offset.isOk());
-    QCOMPARE(res_bad_offset.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
+    const vchar64::Result<ClipboardPayload> bad_offset_result = ClipboardCodec::deserialize(wire_bad_offset);
+    QVERIFY(!bad_offset_result.isOk());
+    QCOMPARE(bad_offset_result.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
 
     ClipboardPayload tight_bad_skip = tight_bad_offset;
     tight_bad_skip.offset = 0;
     tight_bad_skip.skip = 1; // invalid for tight payload
     const QByteArray wire_bad_skip = ClipboardCodec::serialize(tight_bad_skip);
-    const auto res_bad_skip = ClipboardCodec::deserialize(wire_bad_skip);
-    QVERIFY(!res_bad_skip.isOk());
-    QCOMPARE(res_bad_skip.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
+    const vchar64::Result<ClipboardPayload> bad_skip_result = ClipboardCodec::deserialize(wire_bad_skip);
+    QVERIFY(!bad_skip_result.isOk());
+    QCOMPARE(bad_skip_result.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
 
     // Valid tight payload (offset == 0, skip == 0) still deserializes cleanly.
     ClipboardPayload tight_valid = tight_bad_offset;
     tight_valid.offset = 0;
     tight_valid.skip = 0;
     const QByteArray wire_valid = ClipboardCodec::serialize(tight_valid);
-    const auto res_valid = ClipboardCodec::deserialize(wire_valid);
-    QVERIFY(res_valid.isOk());
-    QCOMPARE(res_valid.value().mapCells, tight_valid.mapCells);
+    const vchar64::Result<ClipboardPayload> valid_result = ClipboardCodec::deserialize(wire_valid);
+    QVERIFY(valid_result.isOk());
+    QCOMPARE(valid_result.value().mapCells, tight_valid.mapCells);
 }
 
 void TestClipboardAndNetwork::testServerPreviewErrorsTimeoutsFragmentationAndResync()
@@ -3531,7 +3539,7 @@ void TestClipboardAndNetwork::testServerPreviewErrorsTimeoutsFragmentationAndRes
     {
         State state;
         LoopbackPreviewHarness harness1;
-        QVERIFY(harness1.connectWithState(&state));
+        QVERIFY(harness1.ConnectWithState(&state));
 
         QTcpServer server2;
         QVERIFY(server2.listen(QHostAddress::LocalHost, 0));
@@ -3542,10 +3550,10 @@ void TestClipboardAndNetwork::testServerPreviewErrorsTimeoutsFragmentationAndRes
 
         QTRY_VERIFY(server2.hasPendingConnections() && connected_spy.count() == 1);
         QCOMPARE(disconnected_spy.count(), 1);
-        QTcpSocket* const sock2 = server2.nextPendingConnection();
-        QVERIFY(sock2 != nullptr);
-        MockContikiPreviewServer contiki2(sock2, /*autoPong=*/true, &server2);
-        QTRY_VERIFY(contiki2.hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
+        QTcpSocket* const second_socket = server2.nextPendingConnection();
+        QVERIFY(second_socket != nullptr);
+        MockContikiPreviewServer contiki2(second_socket, /*auto_pong=*/true, &server2);
+        QTRY_VERIFY(contiki2.HasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
         harness1.preview.disconnectPreview();
     }
 
@@ -3574,7 +3582,7 @@ void TestClipboardAndNetwork::testServerPreviewErrorsTimeoutsFragmentationAndRes
         State state;
         LoopbackPreviewHarness harness;
         harness.preview.setPongTimeoutMs(50);
-        QVERIFY(harness.connectWithState(&state, /*auto_pong=*/false, /*wait_initial_sync=*/false));
+        QVERIFY(harness.ConnectWithState(&state, /*auto_pong=*/false, /*wait_initial_sync=*/false));
         QTRY_VERIFY(harness.preview.isAwaitingPong());
 
         QSignalSpy error_spy(&harness.preview, &ServerPreview::previewError);
@@ -3587,40 +3595,40 @@ void TestClipboardAndNetwork::testServerPreviewErrorsTimeoutsFragmentationAndRes
     {
         State state;
         LoopbackPreviewHarness harness;
-        QVERIFY(harness.connectWithState(&state, /*auto_pong=*/false, /*wait_initial_sync=*/false));
-        QTRY_VERIFY(harness.preview.isAwaitingPong() && !harness.contiki->pendingPongTokens().empty());
+        QVERIFY(harness.ConnectWithState(&state, /*auto_pong=*/false, /*wait_initial_sync=*/false));
+        QTRY_VERIFY(harness.preview.isAwaitingPong() && !harness.contiki->pending_pong_tokens().empty());
 
-        const uint8_t expected_token = harness.contiki->pendingPongTokens().front();
+        const uint8_t expected_token = harness.contiki->pending_pong_tokens().front();
         // Send a stale/wrong token first -> must be ignored (still awaiting PONG).
-        harness.contiki->sendPong(static_cast<uint8_t>(expected_token ^ 0xFFU));
-        if (harness.serverSocket->bytesToWrite() > 0) {
-            QVERIFY(harness.serverSocket->waitForBytesWritten(1000));
+        harness.contiki->SendPong(static_cast<uint8_t>(expected_token ^ 0xFFU));
+        if (harness.server_socket->bytesToWrite() > 0) {
+            QVERIFY(harness.server_socket->waitForBytesWritten(1000));
         }
         QCoreApplication::processEvents();
         QVERIFY(harness.preview.isAwaitingPong());
-        QCOMPARE(harness.contiki->pendingPongTokens().size(), static_cast<size_t>(1U));
+        QCOMPARE(harness.contiki->pending_pong_tokens().size(), static_cast<size_t>(1U));
 
         // Send the real TYPE_PONG split across two 1-byte TCP writes.
         const char type_byte = static_cast<char>(TYPE_PONG);
         const char token_byte = static_cast<char>(expected_token);
-        harness.serverSocket->write(&type_byte, 1);
-        harness.serverSocket->flush();
-        if (harness.serverSocket->bytesToWrite() > 0) {
-            QVERIFY(harness.serverSocket->waitForBytesWritten(1000));
+        harness.server_socket->write(&type_byte, 1);
+        harness.server_socket->flush();
+        if (harness.server_socket->bytesToWrite() > 0) {
+            QVERIFY(harness.server_socket->waitForBytesWritten(1000));
         }
         QCoreApplication::processEvents();
         QVERIFY(harness.preview.isAwaitingPong());
-        QCOMPARE(harness.contiki->pendingPongTokens().size(), static_cast<size_t>(1U));
+        QCOMPARE(harness.contiki->pending_pong_tokens().size(), static_cast<size_t>(1U));
 
-        harness.serverSocket->write(&token_byte, 1);
-        harness.serverSocket->flush();
-        QTRY_VERIFY(harness.contiki->pendingPongTokens().size() >= 2U);
+        harness.server_socket->write(&token_byte, 1);
+        harness.server_socket->flush();
+        QTRY_VERIFY(harness.contiki->pending_pong_tokens().size() >= 2U);
 
-        harness.contiki->setAutoPong(true);
+        harness.contiki->SetAutoPong(true);
         QTRY_VERIFY(
             !harness.preview.isAwaitingPong()
             && harness.preview.queuedBytes() == 0U
-            && harness.contiki->hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
+            && harness.contiki->HasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
         harness.preview.disconnectPreview();
     }
 
@@ -3628,13 +3636,13 @@ void TestClipboardAndNetwork::testServerPreviewErrorsTimeoutsFragmentationAndRes
     {
         State state;
         LoopbackPreviewHarness harness;
-        QVERIFY(harness.connectWithState(&state));
+        QVERIFY(harness.ConnectWithState(&state));
 
         QSignalSpy error_spy(&harness.preview, &ServerPreview::previewError);
         QSignalSpy disconnected_spy(&harness.preview, &ServerPreview::previewDisconnected);
         const char invalid_byte = static_cast<char>(0xFFU);
-        harness.serverSocket->write(&invalid_byte, 1);
-        harness.serverSocket->flush();
+        harness.server_socket->write(&invalid_byte, 1);
+        harness.server_socket->flush();
 
         QTRY_VERIFY(error_spy.count() >= 1 && disconnected_spy.count() >= 1);
         QVERIFY(!harness.preview.isConnected());
@@ -3642,7 +3650,7 @@ void TestClipboardAndNetwork::testServerPreviewErrorsTimeoutsFragmentationAndRes
     {
         State state;
         LoopbackPreviewHarness harness;
-        QVERIFY(harness.connectWithState(&state));
+        QVERIFY(harness.ConnectWithState(&state));
 
         QSignalSpy error_spy(&harness.preview, &ServerPreview::previewError);
         QSignalSpy disconnected_spy(&harness.preview, &ServerPreview::previewDisconnected);
@@ -3652,8 +3660,8 @@ void TestClipboardAndNetwork::testServerPreviewErrorsTimeoutsFragmentationAndRes
             flood.append(static_cast<char>(TYPE_PONG));
             flood.append(static_cast<char>(i & 0xFF));
         }
-        harness.serverSocket->write(flood);
-        harness.serverSocket->flush();
+        harness.server_socket->write(flood);
+        harness.server_socket->flush();
 
         QTRY_VERIFY(error_spy.count() >= 1 && disconnected_spy.count() >= 1);
         QVERIFY(!harness.preview.isConnected());
@@ -3663,8 +3671,8 @@ void TestClipboardAndNetwork::testServerPreviewErrorsTimeoutsFragmentationAndRes
     {
         auto owned_state = std::make_unique<State>();
         LoopbackPreviewHarness harness;
-        QVERIFY(harness.connectWithState(owned_state.get()));
-        harness.contiki->clearRecordedPackets();
+        QVERIFY(harness.ConnectWithState(owned_state.get()));
+        harness.contiki->ClearRecordedPackets();
 
         owned_state.reset();
         QCOMPARE(harness.preview.activeState(), nullptr);
@@ -3672,7 +3680,7 @@ void TestClipboardAndNetwork::testServerPreviewErrorsTimeoutsFragmentationAndRes
         harness.preview.charsetUpdated();
         // Graceful TCP FIN fence guarantees zero bytes arrived prior to disconnect.
         harness.preview.disconnectPreview();
-        QTRY_COMPARE(harness.serverSocket->state(), QAbstractSocket::UnconnectedState);
+        QTRY_COMPARE(harness.server_socket->state(), QAbstractSocket::UnconnectedState);
         QVERIFY(harness.contiki->packets().empty());
     }
 
@@ -3681,23 +3689,23 @@ void TestClipboardAndNetwork::testServerPreviewErrorsTimeoutsFragmentationAndRes
         State state;
         state.setCharacterModeDirect(State::CHARACTER_MODE_EXTENDED_COLOR);
         LoopbackPreviewHarness harness;
-        QVERIFY(harness.connectWithState(&state));
-        QVERIFY(!harness.contiki->hasPacket(static_cast<uint8_t>(TYPE_SET_CHARS), 128U));
+        QVERIFY(harness.ConnectWithState(&state));
+        QVERIFY(!harness.contiki->HasPacket(static_cast<uint8_t>(TYPE_SET_CHARS), 128U));
 
-        harness.contiki->clearRecordedPackets();
+        harness.contiki->ClearRecordedPackets();
         state.setCharacterMode(State::CHARACTER_MODE_HIRES);
         QTRY_VERIFY(
             !harness.preview.isAwaitingPong()
             && harness.preview.queuedBytes() == 0U
-            && harness.contiki->hasPacket(static_cast<uint8_t>(TYPE_SET_CHARS), 128U)
-            && harness.contiki->hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
+            && harness.contiki->HasPacket(static_cast<uint8_t>(TYPE_SET_CHARS), 128U)
+            && harness.contiki->HasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
         harness.preview.disconnectPreview();
     }
     {
         State state;
         state.setCharacterModeDirect(State::CHARACTER_MODE_BITMAP_HIRES);
         LoopbackPreviewHarness harness;
-        QVERIFY(harness.connectWithState(&state, /*auto_pong=*/true, /*wait_initial_sync=*/false));
+        QVERIFY(harness.ConnectWithState(&state, /*auto_pong=*/true, /*wait_initial_sync=*/false));
         QCoreApplication::processEvents();
         QVERIFY(harness.contiki->packets().empty());
 
@@ -3705,12 +3713,12 @@ void TestClipboardAndNetwork::testServerPreviewErrorsTimeoutsFragmentationAndRes
         QTRY_VERIFY(
             !harness.preview.isAwaitingPong()
             && harness.preview.queuedBytes() == 0U
-            && harness.contiki->hasPacket(static_cast<uint8_t>(TYPE_SET_CHARS), 0U)
-            && harness.contiki->hasPacket(static_cast<uint8_t>(TYPE_SET_CHARS), 128U)
-            && harness.contiki->hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
+            && harness.contiki->HasPacket(static_cast<uint8_t>(TYPE_SET_CHARS), 0U)
+            && harness.contiki->HasPacket(static_cast<uint8_t>(TYPE_SET_CHARS), 128U)
+            && harness.contiki->HasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
         QVERIFY(!harness.contiki->packets().empty());
         QCOMPARE(harness.contiki->packets().front().type, static_cast<uint8_t>(TYPE_SET_CHARS));
-        QCOMPARE(harness.contiki->packets().front().addrOrIdx, static_cast<uint16_t>(0U));
+        QCOMPARE(harness.contiki->packets().front().address_or_index, static_cast<uint16_t>(0U));
         harness.preview.disconnectPreview();
     }
 }
@@ -3724,8 +3732,8 @@ void TestClipboardAndNetwork::testServerPreviewSkipsIdenticalColorRamOnTileSelec
     state.setTileColorDirect(2, 5U);
 
     LoopbackPreviewHarness harness;
-    QVERIFY(harness.connectWithState(&state));
-    harness.contiki->clearRecordedPackets();
+    QVERIFY(harness.ConnectWithState(&state));
+    harness.contiki->ClearRecordedPackets();
 
     // Selecting different tiles in PER_TILE mode emits colorPropertiesUpdated(PEN_FOREGROUND)
     // for UI swatches, but Color RAM has not changed -> zero TYPE_SET_MEM packets transmitted.
@@ -3735,16 +3743,16 @@ void TestClipboardAndNetwork::testServerPreviewSkipsIdenticalColorRamOnTileSelec
     QTRY_VERIFY(
         !harness.preview.isAwaitingPong()
         && harness.preview.queuedBytes() == 0U
-        && harness.contiki->hasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD021U));
-    QVERIFY(!harness.contiki->hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xD800U));
-    QVERIFY(!harness.contiki->hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xD9E0U));
+        && harness.contiki->HasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD021U));
+    QVERIFY(!harness.contiki->HasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xD800U));
+    QVERIFY(!harness.contiki->HasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xD9E0U));
 
-    // Mutating tile 2's actual color changes Color RAM -> TYPE_SET_MEM IS transmitted.
+    // Mutating tile 2's actual color changes Color RAM -> TYPE_SET_MEM is transmitted.
     state.setColorForPen(State::PEN_FOREGROUND, 7);
     QTRY_VERIFY(
         !harness.preview.isAwaitingPong()
         && harness.preview.queuedBytes() == 0U
-        && harness.contiki->hasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xD800U));
+        && harness.contiki->HasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xD800U));
     harness.preview.disconnectPreview();
 }
 
@@ -3753,7 +3761,7 @@ void TestClipboardAndNetwork::testClipboardCodecV5AdversarialRejection()
     // Wire header layout for v5:
     //   [0..7]   magic (8 B)
     //   [8..11]  version = 5 (quint32 LE)
-    //   [12..47] type, offset, blockSize, skip, count, sourceRowWidth, tw, th, interleaved (9 x qint32 LE)
+    //   [12..47] type, offset, blockSize, skip, count, sourceRowWidth, tile_width, tile_height, interleaved (9 x qint32 LE)
     //   [48]     layout_mode (quint8)
     //   [49]     flags (quint8)
     //   [50..51] reserved1, reserved2
@@ -3809,39 +3817,39 @@ void TestClipboardAndNetwork::testClipboardCodecV5AdversarialRejection()
     {
         QByteArray bad = valid_chars;
         bad[kFlagsOffset] = static_cast<char>(0x80U);
-        const auto res = ClipboardCodec::deserialize(bad);
-        QVERIFY(!res.isOk());
-        QCOMPARE(res.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
+        const vchar64::Result<ClipboardPayload> decoded_result = ClipboardCodec::deserialize(bad);
+        QVERIFY(!decoded_result.isOk());
+        QCOMPARE(decoded_result.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
     }
     {
         QByteArray bad = valid_tiles;
         bad[kFlagsOffset] = static_cast<char>(0x02U); // CHAR_COLORS bit illegal on TILES
-        const auto res = ClipboardCodec::deserialize(bad);
-        QVERIFY(!res.isOk());
-        QCOMPARE(res.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
+        const vchar64::Result<ClipboardPayload> decoded_result = ClipboardCodec::deserialize(bad);
+        QVERIFY(!decoded_result.isOk());
+        QCOMPARE(decoded_result.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
     }
     {
         QByteArray bad = valid_map;
         bad[kFlagsOffset] = static_cast<char>(0x01U); // SCREEN_COLORS flag illegal on MAP
-        const auto res = ClipboardCodec::deserialize(bad);
-        QVERIFY(!res.isOk());
-        QCOMPARE(res.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
+        const vchar64::Result<ClipboardPayload> decoded_result = ClipboardCodec::deserialize(bad);
+        QVERIFY(!decoded_result.isOk());
+        QCOMPARE(decoded_result.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
     }
 
     // 2. Invalid wire_charset_bytes: != 0 on MAP; 0, non-multiple of 8, or > 32768 on CHARS/TILES.
     {
         QByteArray bad = valid_map;
         qToLittleEndian<quint32>(8U, reinterpret_cast<uchar*>(bad.data() + kCharsetBytesOffset));
-        const auto res = ClipboardCodec::deserialize(bad);
-        QVERIFY(!res.isOk());
-        QCOMPARE(res.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
+        const vchar64::Result<ClipboardPayload> decoded_result = ClipboardCodec::deserialize(bad);
+        QVERIFY(!decoded_result.isOk());
+        QCOMPARE(decoded_result.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
     }
     for (const quint32 bad_charset_bytes : { 0U, 13U, static_cast<quint32>(State::kMaxBitmapChars * 8 + 8) }) {
         QByteArray bad = valid_chars;
         qToLittleEndian<quint32>(bad_charset_bytes, reinterpret_cast<uchar*>(bad.data() + kCharsetBytesOffset));
-        const auto res = ClipboardCodec::deserialize(bad);
-        QVERIFY(!res.isOk());
-        QCOMPARE(res.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
+        const vchar64::Result<ClipboardPayload> decoded_result = ClipboardCodec::deserialize(bad);
+        QVERIFY(!decoded_result.isOk());
+        QCOMPARE(decoded_result.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
     }
 
     // 3. Out-of-bounds 16-bit tileTable char index (>= char_count = 256) rejected.
@@ -3849,9 +3857,9 @@ void TestClipboardAndNetwork::testClipboardCodecV5AdversarialRejection()
         QByteArray bad = valid_tiles;
         // Last 2 bytes of valid_tiles hold tileTable[3] (16-bit LE).
         qToLittleEndian<quint16>(256U, reinterpret_cast<uchar*>(bad.data() + bad.size() - 2));
-        const auto res = ClipboardCodec::deserialize(bad);
-        QVERIFY(!res.isOk());
-        QCOMPARE(res.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
+        const vchar64::Result<ClipboardPayload> decoded_result = ClipboardCodec::deserialize(bad);
+        QVERIFY(!decoded_result.isOk());
+        QCOMPARE(decoded_result.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
     }
 
     // 4. Mismatched MAP screen_color_bytes (!= 0 && != expected_cell_count = 4) rejected.
@@ -3860,25 +3868,25 @@ void TestClipboardAndNetwork::testClipboardCodecV5AdversarialRejection()
         // Trailer layout at end of valid_map: [screen_color_bytes:4B][screen_colors:4B]
         const qsizetype screen_count_offset = bad.size() - 8;
         qToLittleEndian<quint32>(3U, reinterpret_cast<uchar*>(bad.data() + screen_count_offset));
-        const auto res = ClipboardCodec::deserialize(bad);
-        QVERIFY(!res.isOk());
-        QCOMPARE(res.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
+        const vchar64::Result<ClipboardPayload> decoded_result = ClipboardCodec::deserialize(bad);
+        QVERIFY(!decoded_result.isOk());
+        QCOMPARE(decoded_result.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
     }
 
     // 5. Trailing garbage byte appended to CHARS and MAP payloads rejected.
     {
         QByteArray bad = valid_chars;
         bad.append('\xEE');
-        const auto res = ClipboardCodec::deserialize(bad);
-        QVERIFY(!res.isOk());
-        QCOMPARE(res.error().code, vchar64::ErrorCode::FileTooSmall);
+        const vchar64::Result<ClipboardPayload> decoded_result = ClipboardCodec::deserialize(bad);
+        QVERIFY(!decoded_result.isOk());
+        QCOMPARE(decoded_result.error().code, vchar64::ErrorCode::FileTooSmall);
     }
     {
         QByteArray bad = valid_map;
         bad.append('\xEE');
-        const auto res = ClipboardCodec::deserialize(bad);
-        QVERIFY(!res.isOk());
-        QCOMPARE(res.error().code, vchar64::ErrorCode::FileTooSmall);
+        const vchar64::Result<ClipboardPayload> decoded_result = ClipboardCodec::deserialize(bad);
+        QVERIFY(!decoded_result.isOk());
+        QCOMPARE(decoded_result.error().code, vchar64::ErrorCode::FileTooSmall);
     }
 }
 

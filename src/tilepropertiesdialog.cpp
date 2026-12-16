@@ -23,6 +23,7 @@ limitations under the License.
 #include <cstdint>
 
 #include <QComboBox>
+#include <QDialog>
 #include <QLabel>
 #include <QLatin1Char>
 #include <QSignalBlocker>

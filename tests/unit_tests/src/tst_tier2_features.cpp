@@ -14,8 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-#include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -25,7 +25,10 @@ limitations under the License.
 #include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QObject>
+#include <QPoint>
 #include <QProcess>
+#include <QRect>
 #include <QSize>
 #include <QString>
 #include <QTemporaryDir>
@@ -36,22 +39,17 @@ limitations under the License.
 #include "core/crtfilter.h"
 #include "core/entitylayer.h"
 #include "core/imageconverter.h"
+#include "core/result.h"
 #include "palette.h"
 #include "preview/vicemonitorpreview.h"
 #include "state.h"
 #include "stateexport.h"
 #include "stateimport.h"
+#include "test_helpers.h"
 
 namespace {
 
-[[nodiscard]] QByteArray ReadAllFile(const QString& path)
-{
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly)) {
-        return { };
-    }
-    return f.readAll();
-}
+using ::vchar64::test::ReadWholeFile;
 
 } // namespace
 
@@ -71,7 +69,15 @@ private slots:
 
 void TestTier2Features::testAsmDialectsMapOrderAndRle()
 {
-    using namespace vchar64;
+    using vchar64::AsmDialect;
+    using vchar64::DecodeRle;
+    using vchar64::EncodeRle;
+    using vchar64::FormatAsmHexConst;
+    using vchar64::FormatAsmLabel;
+    using vchar64::GetAsmDialectSpec;
+    using vchar64::MapExportOrder;
+    using vchar64::ParseAsmDialectName;
+    using vchar64::ReorderMapCells;
 
     AsmDialect parsed = AsmDialect::k64tass;
     QVERIFY(!ParseAsmDialectName(QStringLiteral("default"), &parsed));
@@ -89,8 +95,8 @@ void TestTier2Features::testAsmDialectsMapOrderAndRle()
     QVERIFY(!ParseAsmDialectName(QStringLiteral("unknown_asm"), &parsed));
 
     // Verify 64tass is the default ExportProperties dialect and formats cleanly.
-    const State::ExportProperties default_props;
-    QCOMPARE(default_props.asmDialect, AsmDialect::k64tass);
+    const State::ExportProperties default_export_properties;
+    QCOMPARE(default_export_properties.asmDialect, AsmDialect::k64tass);
     QCOMPARE(FormatAsmHexConst(AsmDialect::k64tass, QStringLiteral("ENT_BAT"), 0x05U, 2),
         QStringLiteral("ENT_BAT = $05"));
     QCOMPARE(FormatAsmLabel(AsmDialect::k64tass, QStringLiteral("my_map")), QStringLiteral("my_map"));
@@ -108,10 +114,10 @@ void TestTier2Features::testAsmDialectsMapOrderAndRle()
     //  4  5  6  7
     //  8  9 10 11
     const std::vector<uint8_t> row_major = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 };
-    const std::vector<uint8_t> col_major = ReorderMapCells(
+    const std::vector<uint8_t> column_major = ReorderMapCells(
         row_major, QSize(4, 3), MapExportOrder::kColumnMajor, QSize(2, 2));
-    const std::vector<uint8_t> expected_col = { 0, 4, 8, 1, 5, 9, 2, 6, 10, 3, 7, 11 };
-    QCOMPARE(col_major, expected_col);
+    const std::vector<uint8_t> expected_column_major = { 0, 4, 8, 1, 5, 9, 2, 6, 10, 3, 7, 11 };
+    QCOMPARE(column_major, expected_column_major);
 
     // 2x2 rooms with bottom edge rooms of height 1:
     // Room(0,0): 0,1,4,5 | Room(1,0): 2,3,6,7 | Room(0,1): 8,9 | Room(1,1): 10,11
@@ -139,20 +145,30 @@ void TestTier2Features::testAsmDialectsMapOrderAndRle()
     QCOMPARE(decoded, payload);
 
     // Empty input -> single 0x00 sentinel.
-    const std::vector<uint8_t> empty_enc = EncodeRle(std::vector<uint8_t> { });
-    QCOMPARE(empty_enc.size(), size_t { 1U });
-    QCOMPARE(empty_enc[0], uint8_t { 0x00U });
-    QVERIFY(DecodeRle(empty_enc.data(), empty_enc.size(), &decoded));
+    const std::vector<uint8_t> empty_encoded = EncodeRle(std::vector<uint8_t> { });
+    QCOMPARE(empty_encoded.size(), size_t { 1U });
+    QCOMPARE(empty_encoded[0], uint8_t { 0x00U });
+    QVERIFY(DecodeRle(empty_encoded.data(), empty_encoded.size(), &decoded));
     QVERIFY(decoded.empty());
 
     // Truncated stream must fail cleanly.
-    const std::array<uint8_t, 2> bad_rle = { 0x05U, 0x11U };
-    QVERIFY(!DecodeRle(bad_rle.data(), bad_rle.size(), &decoded));
+    static constexpr std::array<uint8_t, 2> kTruncatedRle = { 0x05U, 0x11U };
+    QVERIFY(!DecodeRle(kTruncatedRle.data(), kTruncatedRle.size(), &decoded));
 }
 
 void TestTier2Features::testEntityLayerCommandsAndExports()
 {
-    using namespace vchar64;
+    using vchar64::AsmDialect;
+    using vchar64::DeserializeEntityLayerChunk;
+    using vchar64::EntitySortOrder;
+    using vchar64::EntityType;
+    using vchar64::MakeDefaultEntityTypes;
+    using vchar64::MapEntity;
+    using vchar64::MapEntityLayer;
+    using vchar64::MapTriggerZone;
+    using vchar64::Result;
+    using vchar64::SerializeEntityLayerChunk;
+    using vchar64::SortEntitiesForExport;
 
     State state;
     state.setMapSize(QSize(16, 12));
@@ -201,8 +217,8 @@ void TestTier2Features::testEntityLayerCommandsAndExports()
 
     // Map flip mirrors entity X coordinates cleanly and is undoable.
     state.mapFlipHorizontally(QRect());
-    QCOMPARE(state.entityLayer(0).entities[0].x, uint16_t { 5U }); // 15 - 10 = 5
-    QCOMPARE(state.entityLayer(0).entities[1].x, uint16_t { 13U }); // 15 - 2 = 13
+    QCOMPARE(state.entityLayer(0).entities[0].x, uint16_t { 5U }); // 15 - 10 = 5.
+    QCOMPARE(state.entityLayer(0).entities[1].x, uint16_t { 13U }); // 15 - 2 = 13.
     state.undo();
     QCOMPARE(state.entityLayer(0).entities[0].x, uint16_t { 10U });
 
@@ -215,28 +231,28 @@ void TestTier2Features::testEntityLayerCommandsAndExports()
     QCOMPARE(decoded_layers, state.entityLayers());
 
     // RAW, PRG, ASM (KickAssembler), and C entity exports.
-    QTemporaryDir tmp_dir;
-    QVERIFY(tmp_dir.isValid());
-    const QString raw_path = tmp_dir.filePath(QStringLiteral("ents.raw"));
-    const QString prg_path = tmp_dir.filePath(QStringLiteral("ents.prg"));
-    const QString asm_path = tmp_dir.filePath(QStringLiteral("ents.asm"));
-    const QString c_path = tmp_dir.filePath(QStringLiteral("ents.c"));
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+    const QString raw_path = temp_dir.filePath(QStringLiteral("ents.raw"));
+    const QString prg_path = temp_dir.filePath(QStringLiteral("ents.prg"));
+    const QString asm_path = temp_dir.filePath(QStringLiteral("ents.asm"));
+    const QString c_path = temp_dir.filePath(QStringLiteral("ents.c"));
 
-    const Result<qint64> raw_res = StateExport::saveEntitiesRaw(
+    const Result<qint64> raw_result = StateExport::saveEntitiesRaw(
         raw_path, layer, types, QSize(16, 12), QSize(8, 6), EntitySortOrder::kByX);
-    QVERIFY(raw_res.isOk());
-    const QByteArray raw_bytes = ReadAllFile(raw_path);
+    QVERIFY(raw_result.isOk());
+    const QByteArray raw_bytes = ReadWholeFile(raw_path);
     QVERIFY(raw_bytes.size() > 10);
 
-    const Result<qint64> prg_res = StateExport::saveEntitiesPRG(
+    const Result<qint64> prg_result = StateExport::saveEntitiesPRG(
         prg_path, layer, types, QSize(16, 12), QSize(8, 6), EntitySortOrder::kByX, 0x5C00U);
-    QVERIFY(prg_res.isOk());
-    const QByteArray prg_bytes = ReadAllFile(prg_path);
+    QVERIFY(prg_result.isOk());
+    const QByteArray prg_bytes = ReadWholeFile(prg_path);
     QCOMPARE(prg_bytes.size(), raw_bytes.size() + 2);
     QCOMPARE(static_cast<uint8_t>(prg_bytes[0]), uint8_t { 0x00U });
     QCOMPARE(static_cast<uint8_t>(prg_bytes[1]), uint8_t { 0x5CU });
 
-    const Result<qint64> asm_res = StateExport::saveEntitiesAsm(
+    const Result<qint64> asm_result = StateExport::saveEntitiesAsm(
         asm_path,
         layer,
         types,
@@ -245,13 +261,13 @@ void TestTier2Features::testEntityLayerCommandsAndExports()
         EntitySortOrder::kByX,
         QStringLiteral("level1_entities"),
         AsmDialect::kKickAssembler);
-    QVERIFY(asm_res.isOk());
-    const QString asm_text = QString::fromUtf8(ReadAllFile(asm_path));
+    QVERIFY(asm_result.isOk());
+    const QString asm_text = QString::fromUtf8(ReadWholeFile(asm_path));
     QVERIFY(asm_text.contains(QStringLiteral(".const ENT_PLAYER = $00")));
     QVERIFY(asm_text.contains(QStringLiteral("$ff")));
     QVERIFY(asm_text.contains(QStringLiteral("BossGate")));
 
-    const Result<qint64> c_res = StateExport::saveEntitiesC(
+    const Result<qint64> c_result = StateExport::saveEntitiesC(
         c_path,
         layer,
         types,
@@ -259,129 +275,129 @@ void TestTier2Features::testEntityLayerCommandsAndExports()
         QSize(8, 6),
         EntitySortOrder::kByX,
         QStringLiteral("level1_entities"));
-    QVERIFY(c_res.isOk());
-    const QString c_text = QString::fromUtf8(ReadAllFile(c_path));
+    QVERIFY(c_result.isOk());
+    const QString c_text = QString::fromUtf8(ReadWholeFile(c_path));
     QVERIFY(c_text.contains(QStringLiteral("#define ENT_PLAYER 0U")));
     QVERIFY(c_text.contains(QStringLiteral("level1_entities_zones")));
 }
 
 void TestTier2Features::testVariableMapsColorOverridesFlexiGridV6RoundTrip()
 {
-    QTemporaryDir tmp_dir;
-    QVERIFY(tmp_dir.isValid());
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
 
     // 1. Default uniform project stays v5 for backwards compatibility.
     {
         State uniform_state;
-        const QString v5_path = tmp_dir.filePath(QStringLiteral("uniform.vchar64proj"));
+        const QString v5_path = temp_dir.filePath(QStringLiteral("uniform.vchar64proj"));
         QVERIFY(uniform_state.saveProject(v5_path).isOk());
-        const QByteArray raw = ReadAllFile(v5_path);
+        const QByteArray raw = ReadWholeFile(v5_path);
         QVERIFY(raw.size() >= static_cast<qsizetype>(sizeof(StateImport::VChar64Header)));
         QCOMPARE(static_cast<uint8_t>(raw[5]), uint8_t { 5U });
     }
 
     // 2. Project with variable per-map sizes, per-map $D021-$D024 override, Flexi-Grid,
     //    entities, and extended export options saves as v6 and round-trips completely.
-    State src;
-    src.setColorForPen(State::PEN_BACKGROUND, 0);
-    src.setColorForPen(State::PEN_MULTICOLOR1, 11);
-    src.setColorForPen(State::PEN_MULTICOLOR2, 12);
-    src.setMapSize(QSize(20, 12));
-    src.mapPaint(QPoint(3, 4), 7, false);
+    State source_state;
+    source_state.setColorForPen(State::PEN_BACKGROUND, 0);
+    source_state.setColorForPen(State::PEN_MULTICOLOR1, 11);
+    source_state.setColorForPen(State::PEN_MULTICOLOR2, 12);
+    source_state.setMapSize(QSize(20, 12));
+    source_state.mapPaint(QPoint(3, 4), 7, false);
 
-    src.mapAdd();
-    QCOMPARE(src.getMapIndex(), 1);
-    src.setActiveMapSize(QSize(40, 15));
-    QVERIFY(!src.hasUniformMapSizes());
-    QCOMPARE(src.getMapSize(0), QSize(20, 12));
-    QCOMPARE(src.getMapSize(1), QSize(40, 15));
-    src.mapPaint(QPoint(35, 14), 19, false);
+    source_state.mapAdd();
+    QCOMPARE(source_state.getMapIndex(), 1);
+    source_state.setActiveMapSize(QSize(40, 15));
+    QVERIFY(!source_state.hasUniformMapSizes());
+    QCOMPARE(source_state.getMapSize(0), QSize(20, 12));
+    QCOMPARE(source_state.getMapSize(1), QSize(40, 15));
+    source_state.mapPaint(QPoint(35, 14), 19, false);
 
     // Undo/Redo active map resize preserves map 0 and map 1 independently.
-    src.undo(); // undo paint
-    src.undo(); // undo setActiveMapSize
-    QVERIFY(src.hasUniformMapSizes());
-    src.redo(); // redo setActiveMapSize
-    src.redo(); // redo paint
-    QCOMPARE(src.getMapSize(1), QSize(40, 15));
-    QCOMPARE(src.getTileIndexFromMap(1, QPoint(35, 14)), 19);
+    source_state.undo(); // Undo paint.
+    source_state.undo(); // Undo setActiveMapSize.
+    QVERIFY(source_state.hasUniformMapSizes());
+    source_state.redo(); // Redo setActiveMapSize.
+    source_state.redo(); // Redo paint.
+    QCOMPARE(source_state.getMapSize(1), QSize(40, 15));
+    QCOMPARE(source_state.getTileIndexFromMap(1, QPoint(35, 14)), 19);
 
     // Per-map $D021-$D024 color override on map 1.
-    State::MapColorOverride ov;
-    ov.enabled = true;
-    ov.penColors = { 6U, 14U, 3U, 7U, 1U };
-    src.setMapColorOverride(1, ov);
-    QCOMPARE(src.getGlobalColorForPen(State::PEN_BACKGROUND), 6);
-    QCOMPARE(src.getGlobalColorForPen(State::PEN_MULTICOLOR1), 14);
-    src.setMapIndex(0);
-    QCOMPARE(src.getGlobalColorForPen(State::PEN_BACKGROUND), 0);
-    QCOMPARE(src.getGlobalColorForPen(State::PEN_MULTICOLOR1), 11);
-    src.setMapIndex(1);
-    QCOMPARE(src.getGlobalColorForPen(State::PEN_BACKGROUND), 6);
+    State::MapColorOverride color_override;
+    color_override.enabled = true;
+    color_override.penColors = { 6U, 14U, 3U, 7U, 1U };
+    source_state.setMapColorOverride(1, color_override);
+    QCOMPARE(source_state.getGlobalColorForPen(State::PEN_BACKGROUND), 6);
+    QCOMPARE(source_state.getGlobalColorForPen(State::PEN_MULTICOLOR1), 14);
+    source_state.setMapIndex(0);
+    QCOMPARE(source_state.getGlobalColorForPen(State::PEN_BACKGROUND), 0);
+    QCOMPARE(source_state.getGlobalColorForPen(State::PEN_MULTICOLOR1), 11);
+    source_state.setMapIndex(1);
+    QCOMPARE(source_state.getGlobalColorForPen(State::PEN_BACKGROUND), 6);
 
     // Flexi-Grid config.
     State::FlexiGridConfig grid;
     grid.enabled = true;
     grid.roomSize = QSize(10, 5);
     grid.showRoomIndices = true;
-    src.setFlexiGrid(grid);
+    source_state.setFlexiGrid(grid);
 
     // Entities & trigger zones on map 1.
-    src.setEntityTypes(vchar64::MakeDefaultEntityTypes());
+    source_state.setEntityTypes(vchar64::MakeDefaultEntityTypes());
     vchar64::MapEntityLayer layer1;
     layer1.entities.push_back(vchar64::MapEntity { 12U, 7U, 1U, { 9U, 2U, 0U, 0U } });
     layer1.zones.push_back(vchar64::MapTriggerZone { 0U, 0U, 10U, 5U, 42U, QStringLiteral("RoomZero") });
-    src.setMapEntityLayer(1, layer1);
+    source_state.setMapEntityLayer(1, layer1);
 
     // Extended export properties.
-    State::ExportProperties ep = src.getExportProperties();
-    ep.asmDialect = vchar64::AsmDialect::kKickAssembler;
-    ep.mapExportOrder = vchar64::MapExportOrder::kRoomSliced;
-    ep.rleCompressMap = true;
-    ep.bundleSingleFile = true;
-    ep.entitySortOrder = vchar64::EntitySortOrder::kByRoom;
-    ep.entitiesAddress = 0x5E00U;
-    src.setExportProperties(ep);
+    State::ExportProperties export_properties = source_state.getExportProperties();
+    export_properties.asmDialect = vchar64::AsmDialect::kKickAssembler;
+    export_properties.mapExportOrder = vchar64::MapExportOrder::kRoomSliced;
+    export_properties.rleCompressMap = true;
+    export_properties.bundleSingleFile = true;
+    export_properties.entitySortOrder = vchar64::EntitySortOrder::kByRoom;
+    export_properties.entitiesAddress = 0x5E00U;
+    source_state.setExportProperties(export_properties);
 
-    const QString v6_path = tmp_dir.filePath(QStringLiteral("tier2_v6.vchar64proj"));
-    QVERIFY(src.saveProject(v6_path).isOk());
+    const QString v6_path = temp_dir.filePath(QStringLiteral("tier2_v6.vchar64proj"));
+    QVERIFY(source_state.saveProject(v6_path).isOk());
 
-    const QByteArray v6_raw = ReadAllFile(v6_path);
+    const QByteArray v6_raw = ReadWholeFile(v6_path);
     QCOMPARE(static_cast<uint8_t>(v6_raw[5]), uint8_t { 6U });
 
-    State dst;
-    const vchar64::Result<vchar64::ImportReport> load_res = dst.openFile(v6_path);
-    QVERIFY2(load_res.isOk(), qPrintable(load_res.errorMessage()));
+    State loaded_state;
+    const vchar64::Result<vchar64::ImportReport> load_result = loaded_state.openFile(v6_path);
+    QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
 
-    QCOMPARE(dst.getMapCount(), 2);
-    QCOMPARE(dst.getMapSize(0), QSize(20, 12));
-    QCOMPARE(dst.getMapSize(1), QSize(40, 15));
-    QCOMPARE(dst.getTileIndexFromMap(0, QPoint(3, 4)), 7);
-    QCOMPARE(dst.getTileIndexFromMap(1, QPoint(35, 14)), 19);
+    QCOMPARE(loaded_state.getMapCount(), 2);
+    QCOMPARE(loaded_state.getMapSize(0), QSize(20, 12));
+    QCOMPARE(loaded_state.getMapSize(1), QSize(40, 15));
+    QCOMPARE(loaded_state.getTileIndexFromMap(0, QPoint(3, 4)), 7);
+    QCOMPARE(loaded_state.getTileIndexFromMap(1, QPoint(35, 14)), 19);
 
-    QVERIFY(!dst.mapColorOverride(0).enabled);
-    QVERIFY(dst.mapColorOverride(1).enabled);
-    QCOMPARE(dst.mapColorOverride(1).penColors, ov.penColors);
-    dst.setMapIndex(1);
-    QCOMPARE(dst.getGlobalColorForPen(State::PEN_BACKGROUND), 6);
+    QVERIFY(!loaded_state.mapColorOverride(0).enabled);
+    QVERIFY(loaded_state.mapColorOverride(1).enabled);
+    QCOMPARE(loaded_state.mapColorOverride(1).penColors, color_override.penColors);
+    loaded_state.setMapIndex(1);
+    QCOMPARE(loaded_state.getGlobalColorForPen(State::PEN_BACKGROUND), 6);
 
-    QCOMPARE(dst.flexiGrid(), grid);
-    QCOMPARE(dst.entityTypes(), src.entityTypes());
-    QCOMPARE(dst.entityLayer(1), layer1);
+    QCOMPARE(loaded_state.flexiGrid(), grid);
+    QCOMPARE(loaded_state.entityTypes(), source_state.entityTypes());
+    QCOMPARE(loaded_state.entityLayer(1), layer1);
 
-    const State::ExportProperties dst_ep = dst.getExportProperties();
-    QCOMPARE(dst_ep.asmDialect, vchar64::AsmDialect::kKickAssembler);
-    QCOMPARE(dst_ep.mapExportOrder, vchar64::MapExportOrder::kRoomSliced);
-    QCOMPARE(dst_ep.rleCompressMap, true);
-    QCOMPARE(dst_ep.bundleSingleFile, true);
-    QCOMPARE(dst_ep.entitySortOrder, vchar64::EntitySortOrder::kByRoom);
-    QCOMPARE(dst_ep.entitiesAddress, uint16_t { 0x5E00U });
+    const State::ExportProperties loaded_export_properties = loaded_state.getExportProperties();
+    QCOMPARE(loaded_export_properties.asmDialect, vchar64::AsmDialect::kKickAssembler);
+    QCOMPARE(loaded_export_properties.mapExportOrder, vchar64::MapExportOrder::kRoomSliced);
+    QCOMPARE(loaded_export_properties.rleCompressMap, true);
+    QCOMPARE(loaded_export_properties.bundleSingleFile, true);
+    QCOMPARE(loaded_export_properties.entitySortOrder, vchar64::EntitySortOrder::kByRoom);
+    QCOMPARE(loaded_export_properties.entitiesAddress, uint16_t { 0x5E00U });
 }
 
 void TestTier2Features::testSingleFileBundleAndDialectsExport()
 {
-    QTemporaryDir tmp_dir;
-    QVERIFY(tmp_dir.isValid());
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
 
     State state;
     state.setMapSize(QSize(8, 4));
@@ -391,44 +407,44 @@ void TestTier2Features::testSingleFileBundleAndDialectsExport()
     layer.entities.push_back(vchar64::MapEntity { 2U, 1U, 0U, { 1U, 2U, 0U, 0U } });
     state.setMapEntityLayer(0, layer);
 
-    State::ExportProperties props = state.getExportProperties();
-    props.features = static_cast<uint16_t>(
+    State::ExportProperties export_properties = state.getExportProperties();
+    export_properties.features = static_cast<uint16_t>(
         State::EXPORT_FEATURE_CHARSET | State::EXPORT_FEATURE_MAP | State::EXPORT_FEATURE_ENTITIES);
-    props.asmDialect = vchar64::AsmDialect::kKickAssembler;
-    props.mapExportOrder = vchar64::MapExportOrder::kColumnMajor;
-    props.rleCompressMap = true;
-    props.bundleSingleFile = true;
-    props.entitySortOrder = vchar64::EntitySortOrder::kByX;
+    export_properties.asmDialect = vchar64::AsmDialect::kKickAssembler;
+    export_properties.mapExportOrder = vchar64::MapExportOrder::kColumnMajor;
+    export_properties.rleCompressMap = true;
+    export_properties.bundleSingleFile = true;
+    export_properties.entitySortOrder = vchar64::EntitySortOrder::kByX;
 
-    const QString bundle_asm = tmp_dir.filePath(QStringLiteral("level_bundle.asm"));
-    QVERIFY(state.exportAsm(bundle_asm, props).isOk());
-    const QString asm_out = QString::fromUtf8(ReadAllFile(bundle_asm));
-    QVERIFY(asm_out.contains(QStringLiteral("//")));
-    QVERIFY(asm_out.contains(QStringLiteral(".const ENT_PLAYER = $00")));
-    QVERIFY(asm_out.contains(QStringLiteral("charset:")));
-    QVERIFY(asm_out.contains(QStringLiteral("map:")));
-    QVERIFY(asm_out.contains(QStringLiteral("entities:")));
+    const QString bundle_asm = temp_dir.filePath(QStringLiteral("level_bundle.asm"));
+    QVERIFY(state.exportAsm(bundle_asm, export_properties).isOk());
+    const QString asm_output = QString::fromUtf8(ReadWholeFile(bundle_asm));
+    QVERIFY(asm_output.contains(QStringLiteral("//")));
+    QVERIFY(asm_output.contains(QStringLiteral(".const ENT_PLAYER = $00")));
+    QVERIFY(asm_output.contains(QStringLiteral("charset:")));
+    QVERIFY(asm_output.contains(QStringLiteral("map:")));
+    QVERIFY(asm_output.contains(QStringLiteral("entities:")));
 
     // Verify ACME and DASM dialect syntax directives.
-    props.asmDialect = vchar64::AsmDialect::kAcme;
-    const QString acme_asm = tmp_dir.filePath(QStringLiteral("level_acme.asm"));
-    QVERIFY(state.exportAsm(acme_asm, props).isOk());
-    QVERIFY(QString::fromUtf8(ReadAllFile(acme_asm)).contains(QStringLiteral("!byte ")));
+    export_properties.asmDialect = vchar64::AsmDialect::kAcme;
+    const QString acme_asm = temp_dir.filePath(QStringLiteral("level_acme.asm"));
+    QVERIFY(state.exportAsm(acme_asm, export_properties).isOk());
+    QVERIFY(QString::fromUtf8(ReadWholeFile(acme_asm)).contains(QStringLiteral("!byte ")));
 
-    props.asmDialect = vchar64::AsmDialect::kDasm;
-    const QString dasm_asm = tmp_dir.filePath(QStringLiteral("level_dasm.asm"));
-    QVERIFY(state.exportAsm(dasm_asm, props).isOk());
-    QVERIFY(QString::fromUtf8(ReadAllFile(dasm_asm)).contains(QStringLiteral("    dc.b ")));
+    export_properties.asmDialect = vchar64::AsmDialect::kDasm;
+    const QString dasm_asm = temp_dir.filePath(QStringLiteral("level_dasm.asm"));
+    QVERIFY(state.exportAsm(dasm_asm, export_properties).isOk());
+    QVERIFY(QString::fromUtf8(ReadWholeFile(dasm_asm)).contains(QStringLiteral("    dc.b ")));
 
     // Single-file C17 bundle.
-    const QString bundle_c = tmp_dir.filePath(QStringLiteral("level_bundle.c"));
-    QVERIFY(state.exportC(bundle_c, props).isOk());
-    const QString c_out = QString::fromUtf8(ReadAllFile(bundle_c));
-    QVERIFY(c_out.contains(QStringLiteral("#include <stdint.h>")));
-    QVERIFY(c_out.contains(QStringLiteral("#define ENT_PLAYER 0U")));
-    QVERIFY(c_out.contains(QStringLiteral("charset")));
-    QVERIFY(c_out.contains(QStringLiteral("map")));
-    QVERIFY(c_out.contains(QStringLiteral("entities")));
+    const QString bundle_c = temp_dir.filePath(QStringLiteral("level_bundle.c"));
+    QVERIFY(state.exportC(bundle_c, export_properties).isOk());
+    const QString c_output = QString::fromUtf8(ReadWholeFile(bundle_c));
+    QVERIFY(c_output.contains(QStringLiteral("#include <stdint.h>")));
+    QVERIFY(c_output.contains(QStringLiteral("#define ENT_PLAYER 0U")));
+    QVERIFY(c_output.contains(QStringLiteral("charset")));
+    QVERIFY(c_output.contains(QStringLiteral("map")));
+    QVERIFY(c_output.contains(QStringLiteral("entities")));
 }
 
 void TestTier2Features::testPetsciiImageConversion()
@@ -445,55 +461,55 @@ void TestTier2Features::testPetsciiImageConversion()
         fixed_charset[3U * 8U + row] = 0xAAU;
     }
 
-    QImage img(16, 8, QImage::Format_ARGB32);
-    const QColor c_black = Palette::getColor(0);
-    const QColor c_white = Palette::getColor(1);
-    const QColor c_red = Palette::getColor(2);
-    img.fill(c_black);
+    QImage image(16, 8, QImage::Format_ARGB32);
+    const QColor black_color = Palette::getColor(0);
+    const QColor white_color = Palette::getColor(1);
+    const QColor red_color = Palette::getColor(2);
+    image.fill(black_color);
 
     // Cell (0,0): solid white -> matches glyph 1, fg 1.
     for (int y = 0; y < 8; ++y) {
         for (int x = 0; x < 8; ++x) {
-            img.setPixelColor(x, y, c_white);
+            image.setPixelColor(x, y, white_color);
         }
     }
     // Cell (1,0): vertical stripes (0xAA = bits 7,5,3,1) in red -> matches glyph 3, fg 2.
     for (int y = 0; y < 8; ++y) {
         for (int x = 0; x < 8; ++x) {
-            img.setPixelColor(8 + x, y, (x % 2 == 0) ? c_red : c_black);
+            image.setPixelColor(8 + x, y, (x % 2 == 0) ? red_color : black_color);
         }
     }
 
-    vchar64::ImageConversionOptions opts;
-    opts.scaleMode = vchar64::ImageScaleMode::kOriginal;
-    opts.petsciiMode = true;
-    opts.registerMode = vchar64::RegisterSelectionMode::kManual;
-    opts.manualBgColors[0] = 0U;
-    opts.customFixedCharset = fixed_charset;
+    vchar64::ImageConversionOptions options;
+    options.scaleMode = vchar64::ImageScaleMode::kOriginal;
+    options.petsciiMode = true;
+    options.registerMode = vchar64::RegisterSelectionMode::kManual;
+    options.manualBgColors[0] = 0U;
+    options.customFixedCharset = fixed_charset;
 
-    const vchar64::Result<vchar64::ImageConversionOutput> out = vchar64::convertImageToState(img, opts);
-    QVERIFY2(out.isOk(), qPrintable(out.errorMessage()));
-    QVERIFY(out.value().state != nullptr);
+    const vchar64::Result<vchar64::ImageConversionOutput> conversion_result = vchar64::convertImageToState(image, options);
+    QVERIFY2(conversion_result.isOk(), qPrintable(conversion_result.errorMessage()));
+    QVERIFY(conversion_result.value().state != nullptr);
 
-    const State& st = *out.value().state;
-    QCOMPARE(st.characterMode(), State::CHARACTER_MODE_HIRES);
-    QCOMPARE(st.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR);
-    QCOMPARE(st.getMapSize(), QSize(2, 1));
-    QCOMPARE(st.getTileIndexFromMap(QPoint(0, 0)), 1);
-    QCOMPARE(st.getColorFromMap(QPoint(0, 0)), 1);
-    QCOMPARE(st.getTileIndexFromMap(QPoint(1, 0)), 3);
-    QCOMPARE(st.getColorFromMap(QPoint(1, 0)), 2);
-    QCOMPARE(st.charset(), fixed_charset);
+    const State& converted_state = *conversion_result.value().state;
+    QCOMPARE(converted_state.characterMode(), State::CHARACTER_MODE_HIRES);
+    QCOMPARE(converted_state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR);
+    QCOMPARE(converted_state.getMapSize(), QSize(2, 1));
+    QCOMPARE(converted_state.getTileIndexFromMap(QPoint(0, 0)), 1);
+    QCOMPARE(converted_state.getColorFromMap(QPoint(0, 0)), 1);
+    QCOMPARE(converted_state.getTileIndexFromMap(QPoint(1, 0)), 3);
+    QCOMPARE(converted_state.getColorFromMap(QPoint(1, 0)), 2);
+    QCOMPARE(converted_state.charset(), fixed_charset);
 }
 
 void TestTier2Features::testLuminanceVplAndCrtFilter()
 {
     // 1. Luminance order is a valid bijection over 0..15 from Black (0) to White (1).
     std::array<bool, Palette::kColorCount> seen { };
-    for (int color_idx : Palette::kLuminanceOrder) {
-        QVERIFY(color_idx >= 0 && color_idx < Palette::kColorCount);
-        QVERIFY(!seen[static_cast<size_t>(color_idx)]);
-        seen[static_cast<size_t>(color_idx)] = true;
+    for (int color_index : Palette::kLuminanceOrder) {
+        QVERIFY(color_index >= 0 && color_index < Palette::kColorCount);
+        QVERIFY(!seen[static_cast<size_t>(color_index)]);
+        seen[static_cast<size_t>(color_index)] = true;
     }
     QCOMPARE(Palette::kLuminanceOrder.front(), 0);
     QCOMPARE(Palette::kLuminanceOrder.back(), 1);
@@ -517,13 +533,13 @@ void TestTier2Features::testLuminanceVplAndCrtFilter()
                                   "00 88 FF\n"
                                   "BB BB BB\n";
     std::array<QColor, Palette::kColorCount> parsed_colors;
-    QString err;
-    QVERIFY2(Palette::parseVpl(sample_vpl, &parsed_colors, &err), qPrintable(err));
+    QString error_message;
+    QVERIFY2(Palette::parseVpl(sample_vpl, &parsed_colors, &error_message), qPrintable(error_message));
     QCOMPARE(parsed_colors[2], QColor(0x88, 0x00, 0x00));
     QCOMPARE(parsed_colors[14], QColor(0x00, 0x88, 0xFF));
 
     // Malformed VPL must fail.
-    QVERIFY(!Palette::parseVpl(QByteArray("00 00 00\nGG 00 00\n"), &parsed_colors, &err));
+    QVERIFY(!Palette::parseVpl(QByteArray("00 00 00\nGG 00 00\n"), &parsed_colors, &error_message));
 
     Palette::setCustomPalette(parsed_colors);
     QVERIFY(Palette::hasCustomPalette());
@@ -543,11 +559,11 @@ void TestTier2Features::testLuminanceVplAndCrtFilter()
             sharp.setPixelColor(x, y, (x < 8) ? QColor(200, 40, 40) : QColor(40, 200, 200));
         }
     }
-    vchar64::CrtFilterOptions crt_opts;
-    crt_opts.enabled = true;
-    crt_opts.palChromaBleed = true;
-    crt_opts.scanlines = true;
-    const QImage filtered = vchar64::ApplyCrtPalEffect(sharp, crt_opts);
+    vchar64::CrtFilterOptions crt_options;
+    crt_options.enabled = true;
+    crt_options.palChromaBleed = true;
+    crt_options.scanlines = true;
+    const QImage filtered = vchar64::ApplyCrtPalEffect(sharp, crt_options);
     QCOMPARE(filtered.size(), sharp.size());
     // Boundary pixel x=7 should shift toward cyan compared to interior x=2.
     QVERIFY(filtered.pixelColor(7, 0).green() > filtered.pixelColor(2, 0).green());
@@ -558,41 +574,41 @@ void TestTier2Features::testLuminanceVplAndCrtFilter()
 void TestTier2Features::testViceBinaryMonitorPackets()
 {
     const QByteArray payload("\x12\x34\x56", 3);
-    const QByteArray pkt = ViceMonitorPreview::makeMemorySetPacket(0xD020U, payload, true, 7U);
+    const QByteArray packet = ViceMonitorPreview::makeMemorySetPacket(0xD020U, payload, true, 7U);
     // 11-byte header + 8-byte memory-set header + 3 payload bytes = 22 bytes.
-    QCOMPARE(pkt.size(), 22);
-    QCOMPARE(static_cast<uint8_t>(pkt[0]), ViceMonitorPreview::kStxByte);
-    QCOMPARE(static_cast<uint8_t>(pkt[1]), ViceMonitorPreview::kApiVersion);
-    QCOMPARE(qFromLittleEndian<uint32_t>(pkt.constData() + 2), uint32_t { 11U });
-    QCOMPARE(qFromLittleEndian<uint32_t>(pkt.constData() + 6), uint32_t { 7U });
-    QCOMPARE(static_cast<uint8_t>(pkt[10]), ViceMonitorPreview::kCmdMemorySet);
-    QCOMPARE(static_cast<uint8_t>(pkt[11]), uint8_t { 1U }); // sideEffects
-    QCOMPARE(qFromLittleEndian<uint16_t>(pkt.constData() + 12), uint16_t { 0xD020U });
-    QCOMPARE(qFromLittleEndian<uint16_t>(pkt.constData() + 14), uint16_t { 0xD022U });
-    QCOMPARE(static_cast<uint8_t>(pkt[19]), uint8_t { 0x12U });
-    QCOMPARE(static_cast<uint8_t>(pkt[21]), uint8_t { 0x56U });
+    QCOMPARE(packet.size(), 22);
+    QCOMPARE(static_cast<uint8_t>(packet[0]), ViceMonitorPreview::kStxByte);
+    QCOMPARE(static_cast<uint8_t>(packet[1]), ViceMonitorPreview::kApiVersion);
+    QCOMPARE(qFromLittleEndian<uint32_t>(packet.constData() + 2), uint32_t { 11U });
+    QCOMPARE(qFromLittleEndian<uint32_t>(packet.constData() + 6), uint32_t { 7U });
+    QCOMPARE(static_cast<uint8_t>(packet[10]), ViceMonitorPreview::kCmdMemorySet);
+    QCOMPARE(static_cast<uint8_t>(packet[11]), uint8_t { 1U }); // Side effects flag.
+    QCOMPARE(qFromLittleEndian<uint16_t>(packet.constData() + 12), uint16_t { 0xD020U });
+    QCOMPARE(qFromLittleEndian<uint16_t>(packet.constData() + 14), uint16_t { 0xD022U });
+    QCOMPARE(static_cast<uint8_t>(packet[19]), uint8_t { 0x12U });
+    QCOMPARE(static_cast<uint8_t>(packet[21]), uint8_t { 0x56U });
 
     // Verify full sync packet generation across all 5 VIC-II modes.
-    const std::array<State::CharacterMode, 5> all_modes = {
+    static constexpr std::array<State::CharacterMode, 5> kAllModes = {
         State::CHARACTER_MODE_HIRES,
         State::CHARACTER_MODE_MULTICOLOR,
         State::CHARACTER_MODE_EXTENDED_COLOR,
         State::CHARACTER_MODE_BITMAP_HIRES,
         State::CHARACTER_MODE_BITMAP_MULTICOLOR,
     };
-    for (State::CharacterMode mode : all_modes) {
-        State st;
-        st.setCharacterMode(mode);
-        uint32_t req_id = 1U;
-        const std::vector<QByteArray> frames = ViceMonitorPreview::buildFullSyncPackets(st, &req_id);
+    for (State::CharacterMode mode : kAllModes) {
+        State state;
+        state.setCharacterMode(mode);
+        uint32_t request_id = 1U;
+        const std::vector<QByteArray> frames = ViceMonitorPreview::buildFullSyncPackets(state, &request_id);
         QVERIFY(frames.size() >= 6U);
-        QCOMPARE(req_id, static_cast<uint32_t>(1U + frames.size()));
+        QCOMPARE(request_id, static_cast<uint32_t>(1U + frames.size()));
 
         // Find the $D011 register frame and check BMM/ECM bits.
         bool found_d011 = false;
         for (const QByteArray& frame : frames) {
-            const uint16_t addr = qFromLittleEndian<uint16_t>(frame.constData() + 12);
-            if (addr == 0xD011U) {
+            const uint16_t address = qFromLittleEndian<uint16_t>(frame.constData() + 12);
+            if (address == 0xD011U) {
                 found_d011 = true;
                 const uint8_t d011 = static_cast<uint8_t>(frame[19]);
                 QCOMPARE((d011 & 0x20U) != 0U, State::isBitmapMode(mode));
@@ -608,41 +624,41 @@ void TestTier2Features::testHeadlessCliEndToEnd()
     const QString cli_path = QStringLiteral(VCHAR64_CLI_PATH);
     QVERIFY2(QFile::exists(cli_path), qPrintable(QStringLiteral("Missing CLI binary: ") + cli_path));
 
-    QTemporaryDir tmp_dir;
-    QVERIFY(tmp_dir.isValid());
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
 
-    State proj;
-    proj.setMapSize(QSize(16, 10));
-    proj.mapPaint(QPoint(2, 3), 9, false);
-    proj.setEntityTypes(vchar64::MakeDefaultEntityTypes());
+    State project_state;
+    project_state.setMapSize(QSize(16, 10));
+    project_state.mapPaint(QPoint(2, 3), 9, false);
+    project_state.setEntityTypes(vchar64::MakeDefaultEntityTypes());
     vchar64::MapEntityLayer layer;
     layer.entities.push_back(vchar64::MapEntity { 4U, 5U, 1U, { 2U, 3U, 0U, 0U } });
-    proj.setMapEntityLayer(0, layer);
-    const QString proj_path = tmp_dir.filePath(QStringLiteral("sample.vchar64proj"));
-    QVERIFY(proj.saveProject(proj_path).isOk());
+    project_state.setMapEntityLayer(0, layer);
+    const QString project_path = temp_dir.filePath(QStringLiteral("sample.vchar64proj"));
+    QVERIFY(project_state.saveProject(project_path).isOk());
 
-    // 1. `vchar64-cli info --json`
+    // 1. `vchar64-cli info --json`.
     {
-        QProcess proc;
-        proc.start(cli_path, { QStringLiteral("info"), proj_path, QStringLiteral("--json") });
-        QVERIFY(proc.waitForFinished(10000));
-        QCOMPARE(proc.exitCode(), 0);
-        const QJsonDocument info_doc = QJsonDocument::fromJson(proc.readAllStandardOutput());
-        QVERIFY(info_doc.isObject());
-        QCOMPARE(info_doc.object().value(QStringLiteral("mapCount")).toInt(), 1);
+        QProcess process;
+        process.start(cli_path, { QStringLiteral("info"), project_path, QStringLiteral("--json") });
+        QVERIFY(process.waitForFinished(10000));
+        QCOMPARE(process.exitCode(), 0);
+        const QJsonDocument info_document = QJsonDocument::fromJson(process.readAllStandardOutput());
+        QVERIFY(info_document.isObject());
+        QCOMPARE(info_document.object().value(QStringLiteral("mapCount")).toInt(), 1);
     }
 
-    // 2. `vchar64-cli export --format asm --dialect kickasm --map-order column-major --rle --bundle`
-    const QString asm_out = tmp_dir.filePath(QStringLiteral("cli_out.asm"));
+    // 2. `vchar64-cli export --format asm --dialect kickasm --map-order column-major --rle --bundle`.
+    const QString asm_output_path = temp_dir.filePath(QStringLiteral("cli_out.asm"));
     {
-        QProcess proc;
-        proc.start(
+        QProcess process;
+        process.start(
             cli_path,
             {
                 QStringLiteral("export"),
-                proj_path,
+                project_path,
                 QStringLiteral("-o"),
-                asm_out,
+                asm_output_path,
                 QStringLiteral("--format"),
                 QStringLiteral("asm"),
                 QStringLiteral("--dialect"),
@@ -656,9 +672,9 @@ void TestTier2Features::testHeadlessCliEndToEnd()
                 QStringLiteral("--entity-sort"),
                 QStringLiteral("x"),
             });
-        QVERIFY(proc.waitForFinished(10000));
-        QCOMPARE(proc.exitCode(), 0);
-        const QString text = QString::fromUtf8(ReadAllFile(asm_out));
+        QVERIFY(process.waitForFinished(10000));
+        QCOMPARE(process.exitCode(), 0);
+        const QString text = QString::fromUtf8(ReadWholeFile(asm_output_path));
         QVERIFY(text.contains(QStringLiteral(".const ENT_ENEMY = $01")));
         QVERIFY(text.contains(QStringLiteral("map:")));
     }

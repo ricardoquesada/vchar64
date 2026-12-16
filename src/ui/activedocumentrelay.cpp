@@ -19,7 +19,11 @@ limitations under the License.
 
 #include "ui/activedocumentrelay.h"
 
+#include <QMetaObject>
+#include <QObject>
 #include <QUndoStack>
+
+#include "state.h"
 
 ActiveDocumentRelay::ActiveDocumentRelay(QObject* parent)
     : QObject(parent)

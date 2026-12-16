@@ -16,14 +16,15 @@ limitations under the License.
 
 // Pure headless static RAM analyzer for VICE C64/C128 snapshots. Performs
 // active VIC-II pinning, register-safe 6502 static VIC-II write clustering,
-// 8-byte glyph periodicity charset detection, 21x3 spatial variance sprite
-// bank detection, two-pass multi-threshold map discovery with non-dominant
-// duplicate-half visual cropping, and 256-page memory classification.
+// 8-byte glyph periodicity charset detection, two-pass multi-threshold map
+// discovery with non-dominant duplicate-half visual cropping, and 256-page
+// memory classification.
 
 #include "vice/vicememoryanalyzer.h"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstddef>
@@ -204,13 +205,13 @@ constexpr int kPassAMaxMapCandidates = 12;
     }
 }
 
-// Returns true if `target_addr` is one of the tracked VIC-II / CIA2 registers
-// (`$D018`, `$DD00`, or `$D021`–`$D026`).
-[[nodiscard]] constexpr bool IsTrackedVicOrCia2Register(uint16_t target_addr) noexcept
+// Returns true if `target_address` is one of the tracked VIC-II / CIA2
+// registers (`$D018`, `$DD00`, or `$D021`–`$D026`).
+[[nodiscard]] constexpr bool IsTrackedVicOrCia2Register(uint16_t target_address) noexcept
 {
-    return (target_addr == 0xD018U)
-        || (target_addr == 0xDD00U)
-        || (target_addr >= 0xD021U && target_addr <= 0xD026U);
+    return (target_address == 0xD018U)
+        || (target_address == 0xDD00U)
+        || (target_address >= 0xD021U && target_address <= 0xD026U);
 }
 
 // Single tracked 6502 static write to a VIC-II or CIA2 hardware register.
@@ -272,7 +273,8 @@ void ApplyWriteToCluster(
 // three registers and register-clobbering loads/transfers/ALU ops invalidate
 // their target register so stale immediates never leak across branches or
 // subroutines. Clusters writes within 48 bytes and rejects single-register
-// hits and standalone $DD00-only writes (Kernal/IEC noise).
+// hits and standalone $DD00-only writes (Kernal/IEC noise). Returns the
+// ranked register clusters, referenced charset slots, and cancellation status.
 [[nodiscard]] Static6502ScanOutput Scan6502StaticVicClusters(
     const uint8_t* ram_64k,
     uint8_t fallback_vic_bank,
@@ -283,9 +285,9 @@ void ApplyWriteToCluster(
         return output;
     }
 
-    std::optional<uint8_t> reg_a;
-    std::optional<uint8_t> reg_x;
-    std::optional<uint8_t> reg_y;
+    std::optional<uint8_t> register_a;
+    std::optional<uint8_t> register_x;
+    std::optional<uint8_t> register_y;
     int load_pc_a = -kRamSizeBytes;
     int load_pc_x = -kRamSizeBytes;
     int load_pc_y = -kRamSizeBytes;
@@ -302,49 +304,49 @@ void ApplyWriteToCluster(
 
         const uint8_t opcode = ram_64k[pc];
         if (opcode == 0xA9U && (pc + 1) < kRamSizeBytes) {
-            reg_a = ram_64k[pc + 1];
+            register_a = ram_64k[pc + 1];
             load_pc_a = pc;
             pc += 2;
             continue;
         }
         if (opcode == 0xA2U && (pc + 1) < kRamSizeBytes) {
-            reg_x = ram_64k[pc + 1];
+            register_x = ram_64k[pc + 1];
             load_pc_x = pc;
             pc += 2;
             continue;
         }
         if (opcode == 0xA0U && (pc + 1) < kRamSizeBytes) {
-            reg_y = ram_64k[pc + 1];
+            register_y = ram_64k[pc + 1];
             load_pc_y = pc;
             pc += 2;
             continue;
         }
 
         if ((opcode == 0x8DU || opcode == 0x8EU || opcode == 0x8CU) && (pc + 2) < kRamSizeBytes) {
-            const uint16_t target_addr = static_cast<uint16_t>(
+            const uint16_t target_address = static_cast<uint16_t>(
                 static_cast<uint16_t>(ram_64k[pc + 1])
                 | static_cast<uint16_t>(static_cast<uint16_t>(ram_64k[pc + 2]) << 8U));
 
-            std::optional<uint8_t> matched_val;
+            std::optional<uint8_t> matched_value;
             int matched_load_pc = -kRamSizeBytes;
             if (opcode == 0x8DU) {
-                matched_val = reg_a;
+                matched_value = register_a;
                 matched_load_pc = load_pc_a;
             } else if (opcode == 0x8EU) {
-                matched_val = reg_x;
+                matched_value = register_x;
                 matched_load_pc = load_pc_x;
             } else {
-                matched_val = reg_y;
+                matched_value = register_y;
                 matched_load_pc = load_pc_y;
             }
 
-            if (matched_val.has_value()
+            if (matched_value.has_value()
                 && (pc - matched_load_pc) <= kMaxLoadToStoreDistance
-                && IsTrackedVicOrCia2Register(target_addr)) {
+                && IsTrackedVicOrCia2Register(target_address)) {
                 writes.push_back(StaticVicWrite {
                     static_cast<uint16_t>(pc),
-                    target_addr,
-                    *matched_val,
+                    target_address,
+                    *matched_value,
                 });
             }
             pc += 3;
@@ -352,18 +354,18 @@ void ApplyWriteToCluster(
         }
 
         if (Is6502ControlFlowOpcode(opcode)) {
-            reg_a.reset();
-            reg_x.reset();
-            reg_y.reset();
+            register_a.reset();
+            register_x.reset();
+            register_y.reset();
         } else {
             if (Clobbers6502Accumulator(opcode)) {
-                reg_a.reset();
+                register_a.reset();
             }
             if (Clobbers6502RegisterX(opcode)) {
-                reg_x.reset();
+                register_x.reset();
             }
             if (Clobbers6502RegisterY(opcode)) {
-                reg_y.reset();
+                register_y.reset();
             }
         }
         ++pc;
@@ -393,17 +395,17 @@ void ApplyWriteToCluster(
     // isolated hits, while recording `$D018`-referenced charset slots for boosting.
     for (const RawCluster& raw : raw_clusters) {
         const vchar64::vice::VicRegisterCluster& cluster = raw.cluster;
-        const std::optional<uint16_t> referenced_cs = cluster.resolvedCharsetAddress(fallback_vic_bank);
-        if (referenced_cs.has_value()) {
-            const size_t slot = static_cast<size_t>(*referenced_cs) / static_cast<size_t>(kCharsetSlotBytes);
+        const std::optional<uint16_t> referenced_charset = cluster.resolvedCharsetAddress(fallback_vic_bank);
+        if (referenced_charset.has_value()) {
+            const size_t slot = static_cast<size_t>(*referenced_charset) / static_cast<size_t>(kCharsetSlotBytes);
             if (slot < output.referenced_charset_slots.size()) {
                 output.referenced_charset_slots[slot] = true;
             }
         }
 
-        const int reg_count = cluster.registerCount();
-        const bool is_dd00_only = cluster.dd00.has_value() && reg_count == 1;
-        if (is_dd00_only || reg_count < 2) {
+        const int register_count = cluster.registerCount();
+        const bool is_dd00_only = cluster.dd00.has_value() && register_count == 1;
+        if (is_dd00_only || register_count < 2) {
             continue;
         }
         output.clusters.push_back(cluster);
@@ -446,18 +448,16 @@ void ApplyWriteToCluster(
         return false;
     }
 
-    const double inv_nz = 1.0 / static_cast<double>(non_zero_pairs);
-    const double ratio_01 = static_cast<double>(pair_counts[1]) * inv_nz;
-    const double ratio_10 = static_cast<double>(pair_counts[2]) * inv_nz;
-    const double ratio_11 = static_cast<double>(pair_counts[3]) * inv_nz;
+    const double inverse_non_zero_pairs = 1.0 / static_cast<double>(non_zero_pairs);
+    const double ratio_01 = static_cast<double>(pair_counts[1]) * inverse_non_zero_pairs;
+    const double ratio_10 = static_cast<double>(pair_counts[2]) * inverse_non_zero_pairs;
+    const double ratio_11 = static_cast<double>(pair_counts[3]) * inverse_non_zero_pairs;
 
     return (std::abs(ratio_01 - ratio_10) >= 0.10)
         || (ratio_01 >= 0.25 && ratio_10 >= 0.25 && ratio_11 >= 0.20);
 }
 
-// Evaluates one 2 KiB slot (`$0000`–`$F800`) using 8-byte vertical periodicity
-// gap across non-uniform glyphs, Shannon entropy, distinct byte count,
-// non-zero byte dominance, and 6502 code cadence.
+// Statistical and structural metrics computed for a single 2 KiB charset slot.
 struct CharsetSlotMetrics {
     double periodicity_gap = 0.0;
     double entropy = 0.0;
@@ -468,35 +468,38 @@ struct CharsetSlotMetrics {
     bool multicolor_hint = false;
 };
 
+// Evaluates one 2 KiB slot (`$0000`–`$F800`) and returns its 8-byte vertical
+// periodicity gap across non-uniform glyphs, Shannon entropy, distinct byte
+// count, non-zero byte dominance, 6502 code cadence, and multicolor hint.
 [[nodiscard]] CharsetSlotMetrics ComputeCharsetSlotMetrics(const uint8_t* block_2048) noexcept
 {
     CharsetSlotMetrics metrics;
 
-    std::array<int, 256> freq { };
+    std::array<int, 256> byte_frequencies { };
     for (int byte_offset = 0; byte_offset < kCharsetSlotBytes; ++byte_offset) {
-        ++freq[block_2048[byte_offset]];
+        ++byte_frequencies[block_2048[byte_offset]];
     }
 
-    int max_non_zero_freq = 0;
-    constexpr double kInvBlockLen = 1.0 / static_cast<double>(kCharsetSlotBytes);
-    for (size_t value = 0U; value < freq.size(); ++value) {
-        const int count = freq[value];
+    int max_non_zero_count = 0;
+    constexpr double kInverseBlockLength = 1.0 / static_cast<double>(kCharsetSlotBytes);
+    for (size_t value = 0U; value < byte_frequencies.size(); ++value) {
+        const int count = byte_frequencies[value];
         if (count == 0) {
             continue;
         }
         ++metrics.distinct_bytes;
-        if (value != 0U && count > max_non_zero_freq) {
-            max_non_zero_freq = count;
+        if (value != 0U && count > max_non_zero_count) {
+            max_non_zero_count = count;
         }
-        const double prob = static_cast<double>(count) * kInvBlockLen;
-        metrics.entropy -= prob * std::log2(prob);
+        const double probability = static_cast<double>(count) * kInverseBlockLength;
+        metrics.entropy -= probability * std::log2(probability);
     }
     // Measure non-zero byte dominance separately from zero padding: sparse
     // zero-padded charsets (like Boulder Dash or Super Mario) have high zero
     // ratios yet low non-zero dominance (<= 0.35), whereas repetitive map or
     // fill runs concentrate on a single non-zero tile index and are rejected.
-    metrics.max_non_zero_ratio = static_cast<double>(max_non_zero_freq) * kInvBlockLen;
-    metrics.zero_ratio = static_cast<double>(freq[0]) * kInvBlockLen;
+    metrics.max_non_zero_ratio = static_cast<double>(max_non_zero_count) * kInverseBlockLength;
+    metrics.zero_ratio = static_cast<double>(byte_frequencies[0]) * kInverseBlockLength;
 
     // Compare vertical bit correlation inside each non-uniform 8-byte glyph
     // (row r vs row r+1 for r in 0..6) against the inter-glyph boundary
@@ -542,20 +545,20 @@ struct CharsetSlotMetrics {
     }
 
     if (intra_total_bits > 0 && inter_total_bits > 0) {
-        const double intra_corr = static_cast<double>(intra_same_bits) / static_cast<double>(intra_total_bits);
-        const double inter_corr = static_cast<double>(inter_same_bits) / static_cast<double>(inter_total_bits);
-        metrics.periodicity_gap = intra_corr - inter_corr;
+        const double intra_correlation = static_cast<double>(intra_same_bits) / static_cast<double>(intra_total_bits);
+        const double inter_correlation = static_cast<double>(inter_same_bits) / static_cast<double>(inter_total_bits);
+        metrics.periodicity_gap = intra_correlation - inter_correlation;
     }
 
     // Count 6502 `LD{A,X,Y} #imm; ST{A,X,Y} abs/zp` cadences to penalize/reject code pages.
     for (int offset = 0; offset <= kCharsetSlotBytes - 3; ++offset) {
-        const uint8_t first_op = block_2048[offset];
-        if (first_op != 0xA9U && first_op != 0xA2U && first_op != 0xA0U) {
+        const uint8_t first_opcode = block_2048[offset];
+        if (first_opcode != 0xA9U && first_opcode != 0xA2U && first_opcode != 0xA0U) {
             continue;
         }
-        const uint8_t next_op = block_2048[offset + 2];
-        if (next_op == 0x8DU || next_op == 0x8EU || next_op == 0x8CU
-            || next_op == 0x85U || next_op == 0x86U || next_op == 0x84U) {
+        const uint8_t next_opcode = block_2048[offset + 2];
+        if (next_opcode == 0x8DU || next_opcode == 0x8EU || next_opcode == 0x8CU
+            || next_opcode == 0x85U || next_opcode == 0x86U || next_opcode == 0x84U) {
             ++metrics.code_hits;
         }
     }
@@ -564,37 +567,44 @@ struct CharsetSlotMetrics {
     return metrics;
 }
 
+// Output of the 2 KiB charset slot detector, pairing ranked discoveries with
+// cooperative cancellation status.
+struct CharsetDetectionOutput {
+    std::vector<vchar64::vice::CharsetDiscovery> discoveries;
+    bool canceled = false;
+};
+
 // Scans all 32 2 KiB slots (`$0000`–`$F800`) for candidate charsets and pins
-// the active VIC-II charset at index 0 when scanning RAM Bank 0 in Text/ECM mode.
-[[nodiscard]] std::vector<vchar64::vice::CharsetDiscovery> DetectCharsets(
+// the active VIC-II charset at index 0 when scanning RAM Bank 0 in Text/ECM
+// mode. Returns ranked discoveries plus whether cancellation interrupted the
+// scan.
+[[nodiscard]] CharsetDetectionOutput DetectCharsets(
     const uint8_t* ram_64k,
     int ram_bank,
     const vchar64::vice::ActiveVicSummary& active_vic,
     const std::array<bool, kCharsetSlotCount>& referenced_charset_slots,
-    const std::atomic<bool>* cancel_flag,
-    bool* out_canceled)
+    const std::atomic<bool>* cancel_flag)
 {
-    std::vector<vchar64::vice::CharsetDiscovery> discoveries;
+    CharsetDetectionOutput output;
     if (ram_64k == nullptr) {
-        return discoveries;
+        return output;
     }
 
     const bool pin_active_charset = (ram_bank == 0) && !active_vic.isBitmapMode;
-    const uint16_t active_aligned_addr = static_cast<uint16_t>(active_vic.charsetAddress & 0xF800U);
+    const uint16_t active_aligned_address = static_cast<uint16_t>(active_vic.charsetAddress & 0xF800U);
 
     for (int slot = 0; slot < kCharsetSlotCount; ++slot) {
         if (IsCanceled(cancel_flag)) {
-            if (out_canceled != nullptr) {
-                *out_canceled = true;
-            }
-            return { };
+            output.discoveries.clear();
+            output.canceled = true;
+            return output;
         }
 
-        const uint16_t slot_addr = static_cast<uint16_t>(slot * kCharsetSlotBytes);
-        const bool is_active = pin_active_charset && (slot_addr == active_aligned_addr);
-        const bool is_ref_6502 = referenced_charset_slots[static_cast<size_t>(slot)];
+        const uint16_t slot_address = static_cast<uint16_t>(slot * kCharsetSlotBytes);
+        const bool is_active = pin_active_charset && (slot_address == active_aligned_address);
+        const bool is_referenced_by_6502 = referenced_charset_slots[static_cast<size_t>(slot)];
 
-        const CharsetSlotMetrics metrics = ComputeCharsetSlotMetrics(ram_64k + slot_addr);
+        const CharsetSlotMetrics metrics = ComputeCharsetSlotMetrics(ram_64k + slot_address);
         const bool passes_heuristics = (metrics.entropy >= kMinCharsetEntropy)
             && (metrics.distinct_bytes >= kMinCharsetDistinctBytes)
             && (metrics.max_non_zero_ratio <= kMaxCharsetNonZeroByteRatio)
@@ -607,16 +617,16 @@ struct CharsetSlotMetrics {
         }
 
         vchar64::vice::CharsetDiscovery discovery;
-        discovery.address = is_active ? active_vic.charsetAddress : slot_addr;
+        discovery.address = is_active ? active_vic.charsetAddress : slot_address;
         discovery.periodicityGap = metrics.periodicity_gap;
         discovery.entropy = metrics.entropy;
         discovery.distinctBytes = metrics.distinct_bytes;
         discovery.maxNonZeroByteRatio = metrics.max_non_zero_ratio;
         discovery.multicolorHint = metrics.multicolor_hint;
         discovery.isActiveVic = is_active;
-        discovery.referencedBy6502 = is_ref_6502;
+        discovery.referencedBy6502 = is_referenced_by_6502;
         discovery.score = metrics.periodicity_gap
-            + (is_ref_6502 ? kCharsetD018Boost : 0.0)
+            + (is_referenced_by_6502 ? kCharsetD018Boost : 0.0)
             - (static_cast<double>(metrics.code_hits) * kCharsetCodePenaltyPerHit);
         if (is_active) {
             discovery.suggestedCharacterMode = active_vic.characterMode;
@@ -624,12 +634,12 @@ struct CharsetSlotMetrics {
             discovery.suggestedCharacterMode = static_cast<uint8_t>(
                 metrics.multicolor_hint ? State::CHARACTER_MODE_MULTICOLOR : State::CHARACTER_MODE_HIRES);
         }
-        discoveries.push_back(discovery);
+        output.discoveries.push_back(discovery);
     }
 
     std::sort(
-        discoveries.begin(),
-        discoveries.end(),
+        output.discoveries.begin(),
+        output.discoveries.end(),
         [](const vchar64::vice::CharsetDiscovery& left, const vchar64::vice::CharsetDiscovery& right) {
             if (left.isActiveVic != right.isActiveVic) {
                 return left.isActiveVic > right.isActiveVic;
@@ -640,12 +650,12 @@ struct CharsetSlotMetrics {
             return left.address < right.address;
         });
 
-    return discoveries;
+    return output;
 }
 
 // Annotates a raw `ViceMapCandidate` with non-dominant duplicate-half metrics
-// and translates RAM half 0 accurately into visual map coordinates for
-// `kRowMajor`, `kRowMajorFlipY`, and `kColumnMajor`.
+// and translates RAM half 0 into visual map coordinates for `kRowMajor`,
+// `kRowMajorFlipY`, and `kColumnMajor`. Returns the annotated `MapDiscovery`.
 [[nodiscard]] vchar64::vice::MapDiscovery AnnotateMapDiscovery(
     const uint8_t* ram_64k,
     const vchar64::ViceMapCandidate& candidate,
@@ -666,30 +676,30 @@ struct CharsetSlotMetrics {
     }
 
     const bool is_column_major = (map_layout == vchar64::vice::ViceMapLayout::kColumnMajor);
-    const int primary_dim = is_column_major ? candidate.width : candidate.height;
-    if (primary_dim < kMinDuplicateHalfDimension) {
+    const int primary_dimension = is_column_major ? candidate.width : candidate.height;
+    if (primary_dimension < kMinDuplicateHalfDimension) {
         return discovery;
     }
 
-    const int half_primary = primary_dim / 2;
-    const int secondary_dim = is_column_major ? candidate.height : candidate.width;
-    const int half_cells = half_primary * secondary_dim;
+    const int half_primary = primary_dimension / 2;
+    const int secondary_dimension = is_column_major ? candidate.height : candidate.width;
+    const int half_cells = half_primary * secondary_dimension;
     const int full_cells = half_cells * 2;
     if (half_cells <= 0 || (static_cast<int>(candidate.address) + full_cells) > kRamSizeBytes) {
         return discovery;
     }
 
     const uint8_t* const map_base = ram_64k + candidate.address;
-    std::array<int, 256> freq { };
+    std::array<int, 256> tile_frequencies { };
     for (int cell = 0; cell < full_cells; ++cell) {
-        ++freq[map_base[cell]];
+        ++tile_frequencies[map_base[cell]];
     }
 
     uint8_t dominant = 0U;
-    int max_freq = -1;
-    for (size_t tile_value = 0U; tile_value < freq.size(); ++tile_value) {
-        if (freq[tile_value] > max_freq) {
-            max_freq = freq[tile_value];
+    int max_frequency = -1;
+    for (size_t tile_value = 0U; tile_value < tile_frequencies.size(); ++tile_value) {
+        if (tile_frequencies[tile_value] > max_frequency) {
+            max_frequency = tile_frequencies[tile_value];
             dominant = static_cast<uint8_t>(tile_value);
         }
     }
@@ -738,18 +748,19 @@ struct CharsetSlotMetrics {
     return discovery;
 }
 
-// Marks all 256-byte pages overlapping `[start_addr, start_addr + length)` with `kind`.
+// Marks all 256-byte pages overlapping `[start_address, start_address + byte_length)`
+// with `kind`.
 void MarkPages(
     std::array<vchar64::vice::MemoryRegionKind, kPageCount>& page_map,
-    int start_addr,
+    int start_address,
     int byte_length,
     vchar64::vice::MemoryRegionKind kind) noexcept
 {
     if (byte_length <= 0) {
         return;
     }
-    const int clamped_start = std::clamp(start_addr, 0, kRamSizeBytes - 1);
-    const int clamped_end = std::clamp(start_addr + byte_length, clamped_start, kRamSizeBytes);
+    const int clamped_start = std::clamp(start_address, 0, kRamSizeBytes - 1);
+    const int clamped_end = std::clamp(start_address + byte_length, clamped_start, kRamSizeBytes);
     if (clamped_end <= clamped_start) {
         return;
     }
@@ -760,9 +771,9 @@ void MarkPages(
     }
 }
 
-// Classifies all 256 256-byte pages (`$0000`–`$FFFF`) from baseline byte/code
-// heuristics overlaid with discovered maps, sprite banks, charsets, and active
-// VIC-II regions.
+// Classifies all 256 256-byte pages (`$0000`–`$FFFF`) from baseline byte and
+// 6502 code heuristics overlaid with discovered maps, charsets, and active
+// VIC-II regions. Returns the resulting 256-entry page map.
 [[nodiscard]] std::array<vchar64::vice::MemoryRegionKind, kPageCount> ClassifyMemoryPages(
     const uint8_t* ram_64k,
     int ram_bank,
@@ -780,17 +791,17 @@ void MarkPages(
         int non_zero_bytes = 0;
         int code_patterns = 0;
         for (int offset = 0; offset < kPageSizeBytes; ++offset) {
-            const uint8_t byte_val = page_data[offset];
-            if (byte_val != 0U) {
+            const uint8_t byte_value = page_data[offset];
+            if (byte_value != 0U) {
                 ++non_zero_bytes;
             }
             if (offset <= kPageSizeBytes - 3) {
-                if ((byte_val == 0xA9U || byte_val == 0xA2U || byte_val == 0xA0U)
+                if ((byte_value == 0xA9U || byte_value == 0xA2U || byte_value == 0xA0U)
                     && (page_data[offset + 2] == 0x8DU || page_data[offset + 2] == 0x8EU
                         || page_data[offset + 2] == 0x8CU || page_data[offset + 2] == 0x85U
                         || page_data[offset + 2] == 0x86U || page_data[offset + 2] == 0x84U)) {
                     ++code_patterns;
-                } else if (byte_val == 0x20U || byte_val == 0x4CU) {
+                } else if (byte_value == 0x20U || byte_value == 0x4CU) {
                     const uint8_t high_byte = page_data[offset + 2];
                     if (high_byte >= 0x08U && high_byte <= 0xF8U) {
                         ++code_patterns;
@@ -808,24 +819,24 @@ void MarkPages(
     }
 
     // 2. Overlay discovered map candidates.
-    for (const vchar64::vice::MapDiscovery& map_disc : analysis.mapDiscoveries) {
+    for (const vchar64::vice::MapDiscovery& map_discovery : analysis.mapDiscoveries) {
         MarkPages(
             page_map,
-            static_cast<int>(map_disc.address),
-            map_disc.byteLength,
+            static_cast<int>(map_discovery.address),
+            map_discovery.byteLength,
             vchar64::vice::MemoryRegionKind::kMapData);
     }
 
     // 3. Overlay discovered 2 KiB charsets.
-    for (const vchar64::vice::CharsetDiscovery& charset_disc : analysis.charsets) {
+    for (const vchar64::vice::CharsetDiscovery& charset_discovery : analysis.charsets) {
         MarkPages(
             page_map,
-            static_cast<int>(charset_disc.address),
+            static_cast<int>(charset_discovery.address),
             kCharsetSlotBytes,
             vchar64::vice::MemoryRegionKind::kCharset);
     }
 
-    // 5. Pin active VIC-II Screen RAM and Charset/Bitmap on RAM Bank 0.
+    // 4. Pin active VIC-II Screen RAM and Charset/Bitmap on RAM Bank 0.
     if (ram_bank == 0) {
         MarkPages(
             page_map,
@@ -924,7 +935,7 @@ std::optional<uint16_t> VicRegisterCluster::resolvedScreenAddress(
 ActiveVicSummary BuildActiveVicSummary(const ViceSnapshot& snapshot) noexcept
 {
     const ViceSnapshotInfo& info = snapshot.info();
-    const std::array<uint8_t, 64>& regs = snapshot.rawVicRegisters();
+    const std::array<uint8_t, 64>& vic_registers = snapshot.rawVicRegisters();
 
     ActiveVicSummary summary;
     summary.vicBank = info.vicBank;
@@ -935,10 +946,10 @@ ActiveVicSummary BuildActiveVicSummary(const ViceSnapshot& snapshot) noexcept
     summary.isBitmapMode = info.detectedBitmapMode;
     summary.isSeuck = info.isSeuck;
     summary.vicBgColors = {
-        static_cast<uint8_t>(regs[0x21U] & 0x0FU),
-        static_cast<uint8_t>(regs[0x22U] & 0x0FU),
-        static_cast<uint8_t>(regs[0x23U] & 0x0FU),
-        static_cast<uint8_t>(regs[0x24U] & 0x0FU),
+        static_cast<uint8_t>(vic_registers[0x21U] & 0x0FU),
+        static_cast<uint8_t>(vic_registers[0x22U] & 0x0FU),
+        static_cast<uint8_t>(vic_registers[0x23U] & 0x0FU),
+        static_cast<uint8_t>(vic_registers[0x24U] & 0x0FU),
     };
     return summary;
 }
@@ -975,24 +986,23 @@ ViceAnalysisResult AnalyzeViceSnapshot(
     result.vicClusters = std::move(scan_6502.clusters);
 
     // Step 2: 8-byte periodicity charset detector across all 32 2 KiB slots.
-    bool canceled = false;
-    result.charsets = DetectCharsets(
+    CharsetDetectionOutput charset_detection = DetectCharsets(
         ram_64k,
         result.ramBank,
         result.activeVic,
         scan_6502.referenced_charset_slots,
-        cancel_flag,
-        &canceled);
-    if (canceled) {
+        cancel_flag);
+    if (charset_detection.canceled) {
         result.wasCanceled = true;
         return result;
     }
+    result.charsets = std::move(charset_detection.discoveries);
 
     // Step 3: Pass-A multi-threshold compact map discovery (`<= 63` and `<= 79`),
     // excluding discovered charsets.
     std::vector<std::pair<int, int>> pass_a_excludes;
-    for (const CharsetDiscovery& charset_disc : result.charsets) {
-        pass_a_excludes.emplace_back(static_cast<int>(charset_disc.address), kCharsetSlotBytes);
+    for (const CharsetDiscovery& charset_discovery : result.charsets) {
+        pass_a_excludes.emplace_back(static_cast<int>(charset_discovery.address), kCharsetSlotBytes);
     }
     if (result.ramBank == 0 && result.activeVic.isBitmapMode) {
         pass_a_excludes.emplace_back(static_cast<int>(result.activeVic.bitmapAddress), 8192);
@@ -1015,10 +1025,10 @@ ViceAnalysisResult AnalyzeViceSnapshot(
             return result;
         }
 
-        for (const ViceMapCandidate& cand : raw_candidates) {
+        for (const ViceMapCandidate& candidate : raw_candidates) {
             const MapDiscovery annotated = AnnotateMapDiscovery(
                 ram_64k,
-                cand,
+                candidate,
                 ceiling,
                 ViceMapLayout::kRowMajor);
 
@@ -1057,7 +1067,7 @@ ViceAnalysisResult AnalyzeViceSnapshot(
     }
     result.mapDiscoveries = std::move(merged_maps);
 
-    // Step 5: 256-page classification (`$0000`–`$FFFF`).
+    // Step 4: 256-page classification (`$0000`–`$FFFF`).
     result.pageMap = ClassifyMemoryPages(ram_64k, result.ramBank, result);
     return result;
 }
@@ -1100,14 +1110,14 @@ ViceMapScanResult ScanViceMapDiscoveries(
     }
 
     result.mapDiscoveries.reserve(raw_candidates.size());
-    for (const ViceMapCandidate& cand : raw_candidates) {
+    for (const ViceMapCandidate& candidate : raw_candidates) {
         if (IsCanceled(cancel_flag)) {
             result.mapDiscoveries.clear();
             result.wasCanceled = true;
             return result;
         }
         result.mapDiscoveries.push_back(
-            AnnotateMapDiscovery(ram_64k, cand, result.maxTileIndex, map_layout));
+            AnnotateMapDiscovery(ram_64k, candidate, result.maxTileIndex, map_layout));
     }
     return result;
 }

@@ -23,10 +23,15 @@ limitations under the License.
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
+#include <QByteArray>
 #include <QChar>
+#include <QColor>
 #include <QLatin1Char>
 #include <QLatin1StringView>
+#include <QString>
+#include <QtTypes>
 
 namespace vchar64 {
 
@@ -36,10 +41,10 @@ namespace {
 
     struct DefaultMaterialSpec {
         QLatin1StringView name;
-        uint8_t r;
-        uint8_t g;
-        uint8_t b;
-        uint8_t a;
+        uint8_t red;
+        uint8_t green;
+        uint8_t blue;
+        uint8_t alpha;
     };
 
     constexpr std::array<DefaultMaterialSpec, MaterialPalette::kMaterialCount> kDefaultMaterials { {
@@ -69,7 +74,7 @@ MaterialPalette::MaterialPalette()
         const DefaultMaterialSpec& spec = kDefaultMaterials[static_cast<size_t>(i)];
         entries[static_cast<size_t>(i)] = MaterialDefinition {
             QString::fromLatin1(spec.name.data(), static_cast<qsizetype>(spec.name.size())),
-            QColor(spec.r, spec.g, spec.b, spec.a),
+            QColor(spec.red, spec.green, spec.blue, spec.alpha),
         };
     }
 }
@@ -83,10 +88,10 @@ QString MaterialPalette::sanitizeName(const QString& raw_name)
 {
     QString filtered;
     filtered.reserve(std::min<qsizetype>(raw_name.size(), kMaxNameLength));
-    for (const QChar ch : raw_name) {
-        const ushort code = ch.unicode();
-        if (code >= 0x20U && code <= 0x7EU) {
-            filtered.append(ch);
+    for (const QChar character : raw_name) {
+        const ushort unicode_code = character.unicode();
+        if (unicode_code >= 0x20U && unicode_code <= 0x7EU) {
+            filtered.append(character);
         }
     }
     filtered = filtered.trimmed();
@@ -106,12 +111,13 @@ QString MaterialPalette::macroIdentifier(int id) const
     QString suffix;
     suffix.reserve(cleaned.size());
     bool last_was_underscore = false;
-    for (const QChar ch : cleaned) {
-        const ushort code = ch.unicode();
-        const bool is_alpha = (code >= 'A' && code <= 'Z') || (code >= 'a' && code <= 'z');
-        const bool is_digit = (code >= '0' && code <= '9');
+    for (const QChar character : cleaned) {
+        const ushort unicode_code = character.unicode();
+        const bool is_alpha = (unicode_code >= 'A' && unicode_code <= 'Z')
+            || (unicode_code >= 'a' && unicode_code <= 'z');
+        const bool is_digit = (unicode_code >= '0' && unicode_code <= '9');
         if (is_alpha || is_digit) {
-            suffix.append(ch.toUpper());
+            suffix.append(character.toUpper());
             last_was_underscore = false;
         } else if (!last_was_underscore && !suffix.isEmpty()) {
             suffix.append(QLatin1Char('_'));
@@ -129,14 +135,14 @@ QString MaterialPalette::macroIdentifier(int id) const
 
 QColor MaterialPalette::colorForId(int id) const noexcept
 {
-    const int clamped = static_cast<int>(static_cast<unsigned int>(id) & 0x0FU);
-    return entries[static_cast<size_t>(clamped)].color;
+    const int clamped_id = static_cast<int>(static_cast<unsigned int>(id) & 0x0FU);
+    return entries[static_cast<size_t>(clamped_id)].color;
 }
 
 QString MaterialPalette::nameForId(int id) const
 {
-    const int clamped = static_cast<int>(static_cast<unsigned int>(id) & 0x0FU);
-    return entries[static_cast<size_t>(clamped)].name;
+    const int clamped_id = static_cast<int>(static_cast<unsigned int>(id) & 0x0FU);
+    return entries[static_cast<size_t>(clamped_id)].name;
 }
 
 bool MaterialPalette::isDefault() const noexcept
@@ -170,11 +176,11 @@ QByteArray MaterialPalette::serializeChunk() const
         payload.append(static_cast<char>(static_cast<uint8_t>(std::clamp(color.alpha(), 0, 255))));
 
         const QByteArray name_ascii = sanitizeName(entry.name).toLatin1();
-        const uint8_t name_len = static_cast<uint8_t>(
+        const uint8_t name_length = static_cast<uint8_t>(
             std::min<qsizetype>(name_ascii.size(), kMaxNameLength));
-        payload.append(static_cast<char>(name_len));
-        if (name_len > 0U) {
-            payload.append(name_ascii.constData(), static_cast<qsizetype>(name_len));
+        payload.append(static_cast<char>(name_length));
+        if (name_length > 0U) {
+            payload.append(name_ascii.constData(), static_cast<qsizetype>(name_length));
         }
     }
 
@@ -187,38 +193,38 @@ bool MaterialPalette::deserializeChunk(const QByteArray& payload, MaterialPalett
         return false;
     }
 
-    const uchar* const bytes = reinterpret_cast<const uchar*>(payload.constData());
-    const uint8_t version = bytes[0];
-    const uint8_t count = bytes[1];
-    if (version != kMaterialChunkVersion || count == 0U || count > kMaterialCount) {
+    const uchar* const payload_bytes = reinterpret_cast<const uchar*>(payload.constData());
+    const uint8_t version = payload_bytes[0];
+    const uint8_t material_count = payload_bytes[1];
+    if (version != kMaterialChunkVersion || material_count == 0U || material_count > kMaterialCount) {
         return false;
     }
 
     MaterialPalette parsed = makeDefault();
     qsizetype offset = 2;
-    for (int i = 0; i < static_cast<int>(count); ++i) {
+    for (int i = 0; i < static_cast<int>(material_count); ++i) {
         if (offset + 5 > payload.size()) {
             return false;
         }
-        const uint8_t r = bytes[offset];
-        const uint8_t g = bytes[offset + 1];
-        const uint8_t b = bytes[offset + 2];
-        const uint8_t a = bytes[offset + 3];
-        const uint8_t name_len = bytes[offset + 4];
+        const uint8_t red = payload_bytes[offset];
+        const uint8_t green = payload_bytes[offset + 1];
+        const uint8_t blue = payload_bytes[offset + 2];
+        const uint8_t alpha = payload_bytes[offset + 3];
+        const uint8_t name_length = payload_bytes[offset + 4];
         offset += 5;
-        if (name_len > kMaxNameLength || offset + static_cast<qsizetype>(name_len) > payload.size()) {
+        if (name_length > kMaxNameLength || offset + static_cast<qsizetype>(name_length) > payload.size()) {
             return false;
         }
         QString name;
-        if (name_len > 0U) {
+        if (name_length > 0U) {
             name = sanitizeName(QString::fromLatin1(
-                reinterpret_cast<const char*>(bytes + offset),
-                static_cast<qsizetype>(name_len)));
-            offset += static_cast<qsizetype>(name_len);
+                reinterpret_cast<const char*>(payload_bytes + offset),
+                static_cast<qsizetype>(name_length)));
+            offset += static_cast<qsizetype>(name_length);
         }
         parsed.entries[static_cast<size_t>(i)] = MaterialDefinition {
             name,
-            QColor(r, g, b, a),
+            QColor(red, green, blue, alpha),
         };
     }
 

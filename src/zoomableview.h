@@ -14,12 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file zoomableview.h
- * @brief Interface shared by every zoomable canvas (map, tile editor, charset, tileset).
- */
-
-#pragma once
+#ifndef VCHAR64_ZOOMABLEVIEW_H_
+#define VCHAR64_ZOOMABLEVIEW_H_
 
 #include <optional>
 
@@ -27,45 +23,41 @@ limitations under the License.
 
 #include "core/viewportcamera.h"
 
-/**
- * @brief Non-`QObject` zoom interface that lets `MainWindow` drive any canvas uniformly.
- *
- * Implementers also declare a `zoomChanged(qreal)` Qt signal (an interface cannot
- * declare signals because it is not a `QObject`). Zoom is expressed in logical screen
- * pixels per C64 pixel, so `1.0` is "Actual Size" (shown as `100%`).
- *
- * Example:
- * @code
- * if (auto* view = dynamic_cast<ZoomableView*>(focused_widget)) {
- *     view->zoomIn(); // 200% -> 250%
- * }
- * @endcode
- */
+// Non-`QObject` zoom interface shared by every zoomable canvas (map, tile
+// editor, charset, tileset) so `MainWindow` can drive any canvas uniformly.
+//
+// Implementers also declare a `zoomChanged(qreal)` Qt signal (an interface
+// cannot declare signals because it is not a `QObject`). Zoom is expressed in
+// logical screen pixels per C64 pixel, so `1.0` is Actual Size (shown as
+// `100%`).
+//
+// Example:
+//   if (auto* view = dynamic_cast<ZoomableView*>(focused_widget)) {
+//       view->zoomIn(); // 200% -> 250%
+//   }
 class ZoomableView {
 public:
     virtual ~ZoomableView() = default;
 
-    /** @brief Current magnification (logical px per C64 px). */
+    // Returns the current magnification (logical px per C64 px).
     [[nodiscard]] virtual qreal zoomFactor() const = 0;
 
-    /**
-     * @brief Applies a clamped magnification.
-     * @param zoom Target magnification (logical px per C64 px).
-     * @param anchorPx Optional point (widget-local px) that stays fixed on screen;
-     *        `std::nullopt` anchors at the center of the visible area.
-     */
+    // Applies a clamped magnification `zoom` (logical px per C64 px). When
+    // `anchorPx` is set, that widget-local pixel stays fixed on screen;
+    // `std::nullopt` anchors at the center of the visible area.
     virtual void setZoomFactor(qreal zoom, std::optional<QPointF> anchorPx) = 0;
 
-    /** @brief Fits the whole content into the visible area (snapped down when crisp zoom is on). */
+    // Fits the whole content into the visible area, snapped down when crisp
+    // zoom is enabled.
     virtual void zoomToFit() = 0;
 
-    /** @brief Increases zoom by one `ViewportCamera::kZoomStep`. */
+    // Increases zoom by one `ViewportCamera::kZoomStep`.
     virtual void zoomIn() { setZoomFactor(zoomFactor() * ViewportCamera::kZoomStep, std::nullopt); }
 
-    /** @brief Decreases zoom by one `ViewportCamera::kZoomStep`. */
+    // Decreases zoom by one `ViewportCamera::kZoomStep`.
     virtual void zoomOut() { setZoomFactor(zoomFactor() / ViewportCamera::kZoomStep, std::nullopt); }
 
-    /** @brief Resets zoom to one logical screen pixel per C64 pixel (`100%`). */
+    // Resets zoom to one logical screen pixel per C64 pixel (`100%`).
     virtual void zoomToActualSize() { setZoomFactor(1.0, std::nullopt); }
 
 protected:
@@ -73,3 +65,5 @@ protected:
     ZoomableView(const ZoomableView&) = default;
     ZoomableView& operator=(const ZoomableView&) = default;
 };
+
+#endif // VCHAR64_ZOOMABLEVIEW_H_

@@ -14,16 +14,14 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file entityeditordialog.h
- * @brief Dialog for defining 8-bit Entity Types and editing placed map entities & trigger zones (`vchar64`).
- */
+#ifndef VCHAR64_ENTITYEDITORDIALOG_H_
+#define VCHAR64_ENTITYEDITORDIALOG_H_
 
-#pragma once
-
+#include <cstdint>
 #include <vector>
 
 #include <QDialog>
+#include <QString>
 
 #include "core/entitylayer.h"
 
@@ -36,9 +34,8 @@ class QSpinBox;
 class QTabWidget;
 class State;
 
-/**
- * @brief Configures project-wide 8-bit `EntityType` archetypes and edits entities & trigger zones on the active map.
- */
+// Configures project-wide 8-bit `EntityType` archetypes and edits placed map
+// entities and trigger zones on the active map.
 class EntityEditorDialog : public QDialog {
     Q_OBJECT
 
@@ -82,7 +79,7 @@ private:
 
     QTabWidget* _tabs = nullptr;
 
-    // Entity Types tab controls
+    // Entity Types tab controls.
     QListWidget* _typesList = nullptr;
     QSpinBox* _typeIdSpin = nullptr;
     QLineEdit* _typeNameEdit = nullptr;
@@ -91,7 +88,7 @@ private:
     QLineEdit* _paramNameEdits[4] { nullptr, nullptr, nullptr, nullptr };
     QSpinBox* _paramDefaultSpins[4] { nullptr, nullptr, nullptr, nullptr };
 
-    // Placed Entities tab controls
+    // Placed Entities tab controls.
     QListWidget* _entitiesList = nullptr;
     QSpinBox* _entXSpin = nullptr;
     QSpinBox* _entYSpin = nullptr;
@@ -99,7 +96,7 @@ private:
     QLabel* _entParamLabels[4] { nullptr, nullptr, nullptr, nullptr };
     QSpinBox* _entParamSpins[4] { nullptr, nullptr, nullptr, nullptr };
 
-    // Trigger Zones tab controls
+    // Trigger Zones tab controls.
     QListWidget* _zonesList = nullptr;
     QLineEdit* _zoneNameEdit = nullptr;
     QSpinBox* _zoneXSpin = nullptr;
@@ -110,3 +107,5 @@ private:
 
     bool _updatingUi = false;
 };
+
+#endif // VCHAR64_ENTITYEDITORDIALOG_H_

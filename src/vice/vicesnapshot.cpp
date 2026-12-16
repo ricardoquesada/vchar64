@@ -37,6 +37,7 @@ limitations under the License.
 #include <QIODevice>
 #include <QString>
 #include <QtEndian>
+#include <QtGlobal>
 
 #include "core/result.h"
 #include "state.h"
@@ -51,7 +52,7 @@ constexpr std::array<char, 13> kViceVersionMagic = {
 };
 constexpr char kViceC64Mem[] = "C64MEM";
 constexpr char kViceC128Mem[] = "C128MEM";
-constexpr char kViceVicII[] = "VIC-II";
+constexpr char kViceVic2[] = "VIC-II";
 constexpr char kViceCia2[] = "CIA2";
 constexpr char kSeuckSignature[] = "PRESS FIRE TO COMMENCE SUPADEATH";
 
@@ -63,6 +64,7 @@ constexpr qint64 kMinCia2PayloadSize = static_cast<qint64>(
 constexpr qint64 kC64CpuHeaderBytes = 4;
 
 // Ensures `device` is open for reading without reopening already-open streams.
+// Returns true when `device` is readable.
 [[nodiscard]] bool EnsureOpenReadOnly(QIODevice& device)
 {
     if (device.isOpen()) {
@@ -71,8 +73,9 @@ constexpr qint64 kC64CpuHeaderBytes = 4;
     return device.open(QIODevice::ReadOnly);
 }
 
-// Reads exactly `byte_count` bytes into `dst`, returning false on EOF or short reads.
-[[nodiscard]] bool ReadExactBytes(QIODevice& device, void* dst, qint64 byte_count)
+// Reads exactly `byte_count` bytes into `dest`, returning false on negative
+// counts, EOF, or short reads.
+[[nodiscard]] bool ReadExactBytes(QIODevice& device, void* dest, qint64 byte_count)
 {
     if (byte_count < 0) {
         return false;
@@ -80,7 +83,7 @@ constexpr qint64 kC64CpuHeaderBytes = 4;
     if (byte_count == 0) {
         return true;
     }
-    return device.read(static_cast<char*>(dst), byte_count) == byte_count;
+    return device.read(static_cast<char*>(dest), byte_count) == byte_count;
 }
 
 // Returns true when any byte in `bank` is non-zero.
@@ -91,7 +94,8 @@ constexpr qint64 kC64CpuHeaderBytes = 4;
 }
 
 // Decodes hardware telemetry (VIC bank, SEUCK detection, display mode, and
-// charset/bitmap/screen addresses) identically for .vsf files and raw live dumps.
+// charset, bitmap, and screen addresses) identically for `.vsf` files and raw
+// live dumps. Returns the populated `ViceSnapshotInfo`.
 [[nodiscard]] vchar64::vice::ViceSnapshotInfo BuildViceSnapshotInfo(
     const uint8_t* bank0_ram,
     const uint8_t* vic_registers,
@@ -99,7 +103,7 @@ constexpr qint64 kC64CpuHeaderBytes = 4;
     bool is_c128) noexcept
 {
     const uint8_t vic_bank = static_cast<uint8_t>(3U - (cia2_ora & 0x03U));
-    const uint16_t bank_addr = static_cast<uint16_t>(static_cast<unsigned int>(vic_bank) * 16384U);
+    const uint16_t bank_address = static_cast<uint16_t>(static_cast<unsigned int>(vic_bank) * 16384U);
 
     const bool is_seuck = std::memcmp(
                               kSeuckSignature,
@@ -124,9 +128,9 @@ constexpr qint64 kC64CpuHeaderBytes = 4;
 
     const uint16_t charset_offset = static_cast<uint16_t>(
         ((vic_registers[0x18] & 0x0EU) >> 1U) * 2048U);
-    const uint16_t detected_charset_addr = is_seuck
+    const uint16_t detected_charset_address = is_seuck
         ? uint16_t { 0xF800U }
-        : static_cast<uint16_t>(bank_addr + charset_offset);
+        : static_cast<uint16_t>(bank_address + charset_offset);
 
     // VIC-II Bitmap Mode ignores $D018 bits 1..2 (unlike Text Mode's 2 KiB charset
     // slots) and selects strictly between two 8 KiB offsets ($0000 or $2000) via
@@ -135,20 +139,20 @@ constexpr qint64 kC64CpuHeaderBytes = 4;
     const uint16_t bitmap_offset = ((vic_registers[0x18] & 0x08U) != 0U)
         ? uint16_t { 0x2000U }
         : uint16_t { 0x0000U };
-    const uint16_t detected_bitmap_addr = static_cast<uint16_t>(bank_addr + bitmap_offset);
+    const uint16_t detected_bitmap_address = static_cast<uint16_t>(bank_address + bitmap_offset);
 
     const uint16_t screen_offset = static_cast<uint16_t>((vic_registers[0x18] >> 4U) * 1024U);
-    const uint16_t detected_screen_addr = is_seuck
+    const uint16_t detected_screen_address = is_seuck
         ? uint16_t { 0xEC00U }
-        : static_cast<uint16_t>(bank_addr + screen_offset);
+        : static_cast<uint16_t>(bank_address + screen_offset);
 
     vchar64::vice::ViceSnapshotInfo info { };
     info.isC128 = is_c128;
     info.isSeuck = is_seuck;
     info.vicBank = vic_bank;
-    info.detectedCharsetAddress = detected_charset_addr;
-    info.detectedBitmapAddress = detected_bitmap_addr;
-    info.detectedScreenRamAddress = detected_screen_addr;
+    info.detectedCharsetAddress = detected_charset_address;
+    info.detectedBitmapAddress = detected_bitmap_address;
+    info.detectedScreenRamAddress = detected_screen_address;
     info.detectedVideoMode = static_cast<uint8_t>(detected_mode);
     info.detectedBitmapMode = detected_bitmap_mode;
     return info;
@@ -161,8 +165,8 @@ void CopySnapshotToLegacyBuffers(
     uint8_t* buffer_64k,
     uint16_t* out_charset_address,
     uint16_t* out_screen_ram_address,
-    uint8_t* out_color_ram_buf,
-    uint8_t* out_vic_registers_buf,
+    uint8_t* out_color_ram_buffer,
+    uint8_t* out_vic_registers_buffer,
     vchar64::vice::ViceSnapshotInfo* out_info) noexcept
 {
     std::memcpy(buffer_64k, snapshot.ramBankData(0), vchar64::vice::kViceRamBankBytes);
@@ -179,10 +183,10 @@ void CopySnapshotToLegacyBuffers(
     }
 
     const std::array<uint8_t, 1024>& color_ram = snapshot.colorRam();
-    std::memcpy(out_color_ram_buf, color_ram.data(), color_ram.size());
+    std::memcpy(out_color_ram_buffer, color_ram.data(), color_ram.size());
 
-    const std::array<uint8_t, 64>& vic_regs = snapshot.rawVicRegisters();
-    std::memcpy(out_vic_registers_buf, vic_regs.data(), vic_regs.size());
+    const std::array<uint8_t, 64>& vic_registers = snapshot.rawVicRegisters();
+    std::memcpy(out_vic_registers_buffer, vic_registers.data(), vic_registers.size());
 
     if (out_info != nullptr) {
         *out_info = info;
@@ -242,8 +246,8 @@ Result<std::shared_ptr<const ViceSnapshot>> ViceSnapshot::loadFromDevice(
     }
 
     // Optional 21-byte VICE Version block immediately following the main header.
-    const qint64 pos_after_header = device.pos();
-    if (file_size - pos_after_header >= static_cast<qint64>(sizeof(VICESnapshotVersion))) {
+    const qint64 offset_after_header = device.pos();
+    if (file_size - offset_after_header >= static_cast<qint64>(sizeof(VICESnapshotVersion))) {
         VICESnapshotVersion version { };
         if (!ReadExactBytes(device, &version, static_cast<qint64>(sizeof(version)))) {
             return Result<std::shared_ptr<const ViceSnapshot>>::err(
@@ -251,7 +255,7 @@ Result<std::shared_ptr<const ViceSnapshot>> ViceSnapshot::loadFromDevice(
                 QStringLiteral("Failed to inspect VICE version header"));
         }
         if (std::memcmp(version.id, kViceVersionMagic.data(), kViceVersionMagic.size()) != 0) {
-            if (!device.seek(pos_after_header)) {
+            if (!device.seek(offset_after_header)) {
                 return Result<std::shared_ptr<const ViceSnapshot>>::err(
                     ErrorCode::FileReadFailed,
                     QStringLiteral("Failed to rewind after optional VICE version check"));
@@ -315,7 +319,7 @@ Result<std::shared_ptr<const ViceSnapshot>> ViceSnapshot::loadFromDevice(
             cia2_offset = payload_offset;
             cia2_payload_size = payload_size;
         } else if (vic2_offset == -1
-            && std::memcmp(module.moduleName, kViceVicII, sizeof(kViceVicII)) == 0) {
+            && std::memcmp(module.moduleName, kViceVic2, sizeof(kViceVic2)) == 0) {
             vic2_offset = payload_offset;
             vic2_payload_size = payload_size;
         }
@@ -509,8 +513,8 @@ bool ViceSnapshot::isRamBankNonEmpty(int bank_index) const noexcept
 
 const uint8_t* ViceSnapshot::ramBankData(int bank_index) const noexcept
 {
-    const int clamped = std::clamp(bank_index, 0, ramBankCount() - 1);
-    return _ramBanks[static_cast<size_t>(clamped)].data();
+    const int clamped_index = std::clamp(bank_index, 0, ramBankCount() - 1);
+    return _ramBanks[static_cast<size_t>(clamped_index)].data();
 }
 
 const std::array<uint8_t, 1024>& ViceSnapshot::colorRam() const noexcept
@@ -548,15 +552,15 @@ Result<ImportReport> ParseViceSnapshotToBuffers(
     uint8_t* buffer_64k,
     uint16_t* out_charset_address,
     uint16_t* out_screen_ram_address,
-    uint8_t* out_color_ram_buf,
-    uint8_t* out_vic_registers_buf,
+    uint8_t* out_color_ram_buffer,
+    uint8_t* out_vic_registers_buffer,
     ViceSnapshotInfo* out_info)
 {
     if (buffer_64k == nullptr
         || out_charset_address == nullptr
         || out_screen_ram_address == nullptr
-        || out_color_ram_buf == nullptr
-        || out_vic_registers_buf == nullptr) {
+        || out_color_ram_buffer == nullptr
+        || out_vic_registers_buffer == nullptr) {
         return Result<ImportReport>::err(
             ErrorCode::InvalidDimensions,
             QStringLiteral("Null output buffer passed to ParseViceSnapshotToBuffers"));
@@ -572,8 +576,8 @@ Result<ImportReport> ParseViceSnapshotToBuffers(
         buffer_64k,
         out_charset_address,
         out_screen_ram_address,
-        out_color_ram_buf,
-        out_vic_registers_buf,
+        out_color_ram_buffer,
+        out_vic_registers_buffer,
         out_info);
 
     ImportReport report;
@@ -586,15 +590,15 @@ Result<ImportReport> ParseViceSnapshotToBuffers(
     uint8_t* buffer_64k,
     uint16_t* out_charset_address,
     uint16_t* out_screen_ram_address,
-    uint8_t* out_color_ram_buf,
-    uint8_t* out_vic_registers_buf,
+    uint8_t* out_color_ram_buffer,
+    uint8_t* out_vic_registers_buffer,
     ViceSnapshotInfo* out_info)
 {
     if (buffer_64k == nullptr
         || out_charset_address == nullptr
         || out_screen_ram_address == nullptr
-        || out_color_ram_buf == nullptr
-        || out_vic_registers_buf == nullptr) {
+        || out_color_ram_buffer == nullptr
+        || out_vic_registers_buffer == nullptr) {
         return Result<ImportReport>::err(
             ErrorCode::InvalidDimensions,
             QStringLiteral("Null output buffer passed to ParseViceSnapshotToBuffers"));
@@ -610,8 +614,8 @@ Result<ImportReport> ParseViceSnapshotToBuffers(
         buffer_64k,
         out_charset_address,
         out_screen_ram_address,
-        out_color_ram_buf,
-        out_vic_registers_buf,
+        out_color_ram_buffer,
+        out_vic_registers_buffer,
         out_info);
 
     ImportReport report;

@@ -22,13 +22,21 @@ limitations under the License.
 #include <array>
 #include <cstddef>
 
+#include <QByteArray>
+#include <QColor>
 #include <QCoreApplication>
 #include <QFile>
+#include <QIODevice>
+#include <QLatin1Char>
+#include <QList>
+#include <QString>
 #include <QStringList>
 
 #include "state.h"
 
 namespace {
+
+constexpr qint64 kMaxVplFileBytes = 64 * 1024;
 
 constexpr std::array<std::array<QColor, Palette::kColorCount>, Palette::kPaletteCount> kPalettes = { {
     { {
@@ -252,15 +260,15 @@ bool Palette::parseVpl(
         return false;
     }
 
-    std::array<QColor, kColorCount> parsed { };
+    std::array<QColor, kColorCount> parsed_colors { };
     int parsed_count = 0;
 
     const QList<QByteArray> lines = content.split('\n');
     for (const QByteArray& raw_line : lines) {
         QString line = QString::fromLatin1(raw_line).trimmed();
-        const qsizetype hash_pos = line.indexOf(QLatin1Char('#'));
-        if (hash_pos >= 0) {
-            line = line.left(hash_pos).trimmed();
+        const qsizetype comment_index = line.indexOf(QLatin1Char('#'));
+        if (comment_index >= 0) {
+            line = line.left(comment_index).trimmed();
         }
         if (line.isEmpty()) {
             continue;
@@ -277,19 +285,22 @@ bool Palette::parseVpl(
             return false;
         }
 
-        bool ok_r = false;
-        bool ok_g = false;
-        bool ok_b = false;
-        const int r = tokens[0].toInt(&ok_r, 16);
-        const int g = tokens[1].toInt(&ok_g, 16);
-        const int b = tokens[2].toInt(&ok_b, 16);
-        if (!ok_r || !ok_g || !ok_b || r < 0 || r > 255 || g < 0 || g > 255 || b < 0 || b > 255) {
+        bool red_ok = false;
+        bool green_ok = false;
+        bool blue_ok = false;
+        const int red = tokens[0].toInt(&red_ok, 16);
+        const int green = tokens[1].toInt(&green_ok, 16);
+        const int blue = tokens[2].toInt(&blue_ok, 16);
+        if (!red_ok || !green_ok || !blue_ok
+            || red < 0 || red > 255
+            || green < 0 || green > 255
+            || blue < 0 || blue > 255) {
             if (out_error != nullptr) {
                 *out_error = QStringLiteral("Invalid hex RGB values in VPL line: '%1'").arg(line);
             }
             return false;
         }
-        parsed[static_cast<size_t>(parsed_count)] = QColor(r, g, b);
+        parsed_colors[static_cast<size_t>(parsed_count)] = QColor(red, green, blue);
         ++parsed_count;
     }
 
@@ -300,7 +311,7 @@ bool Palette::parseVpl(
         return false;
     }
 
-    *out_colors = parsed;
+    *out_colors = parsed_colors;
     return true;
 }
 
@@ -313,12 +324,12 @@ bool Palette::loadVplFile(const QString& filename, QString* out_error)
         }
         return false;
     }
-    const QByteArray data = file.read(64 * 1024);
-    std::array<QColor, kColorCount> parsed { };
-    if (!parseVpl(data, &parsed, out_error)) {
+    const QByteArray file_content = file.read(kMaxVplFileBytes);
+    std::array<QColor, kColorCount> parsed_colors { };
+    if (!parseVpl(file_content, &parsed_colors, out_error)) {
         return false;
     }
-    setCustomPalette(parsed);
+    setCustomPalette(parsed_colors);
     return true;
 }
 

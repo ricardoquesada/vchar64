@@ -14,24 +14,22 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file vicememoryanalyzer.h
- * @brief Pure, stateless, thread-safe, cancelable static RAM analyzer for VICE
- *        C64/C128 snapshots (`vchar64_vice`).
- *
- * Performs two-pass structural discovery over a 64 KiB RAM bank without using
- * `QImage`, `Palette`, `Preferences`, or `Qt6::Widgets`, making it safe to run
- * directly on background `QThreadPool` workers:
- * - **Pass A (`AnalyzeViceSnapshot`)**: Active VIC-II pinning, register-safe
- *   6502 static VIC-II write-cluster scanning, 8-byte periodicity charset
- *   detection, multi-threshold compact map discovery (`<= 63` and `<= 79`),
- *   and 256-page classification.
- * - **Pass B (`ScanViceMapDiscoveries`)**: Interactive Tile-Table-aware map
- *   scanning with non-dominant duplicate-half detection and exact visual
- *   coordinate mapping for `kRowMajor`, `kRowMajorFlipY`, and `kColumnMajor`.
- */
+#ifndef VCHAR64_VICE_VICEMEMORYANALYZER_H_
+#define VCHAR64_VICE_VICEMEMORYANALYZER_H_
 
-#pragma once
+// Stateless, thread-safe, cancelable static RAM analyzer for VICE C64/C128
+// snapshots (vchar64_vice).
+//
+// Performs two-pass structural discovery over a 64 KiB RAM bank without using
+// QImage, Palette, Preferences, or Qt6::Widgets so it can run directly on
+// background QThreadPool workers:
+// - Pass A (AnalyzeViceSnapshot): active VIC-II pinning, register-safe 6502
+//   static VIC-II write-cluster scanning, 8-byte periodicity charset
+//   detection, multi-threshold compact map discovery (<= 63 and <= 79), and
+//   256-page classification.
+// - Pass B (ScanViceMapDiscoveries): interactive Tile-Table-aware map scanning
+//   with non-dominant duplicate-half detection and exact visual coordinate
+//   mapping for kRowMajor, kRowMajorFlipY, and kColumnMajor.
 
 #include <array>
 #include <atomic>
@@ -47,7 +45,8 @@ limitations under the License.
 
 namespace vchar64::vice {
 
-/** @brief High-level semantic classification of a 256-byte page (`$0000`–`$FFFF`) for the 64 KiB Memory Map Bar. */
+// High-level semantic classification of a 256-byte page ($0000..$FFFF) for the
+// 64 KiB Memory Map Bar.
 enum class MemoryRegionKind : uint8_t {
     kEmpty = 0,
     kCode6502 = 1,
@@ -59,7 +58,8 @@ enum class MemoryRegionKind : uint8_t {
     kUnknownData = 7,
 };
 
-/** @brief Active VIC-II hardware telemetry pinned directly from `$D011`/`$D015`/`$D016`/`$D018`/`$D021`–`$D026`/`$DD00`. */
+// Active VIC-II hardware telemetry pinned directly from $D011, $D015, $D016,
+// $D018, $D021..$D026, and $DD00.
 struct ActiveVicSummary {
     uint8_t vicBank = 0U;
     uint16_t charsetAddress = 0x1000U;
@@ -68,72 +68,118 @@ struct ActiveVicSummary {
     uint8_t characterMode = 0U;
     bool isBitmapMode = false;
     bool isSeuck = false;
-    std::array<uint8_t, 4> vicBgColors { 0U, 0U, 0U, 0U }; /**< `$D021`..`$D024` masked `& 0x0FU`. */
+    // $D021..$D024 masked with & 0x0FU.
+    std::array<uint8_t, 4> vicBgColors { 0U, 0U, 0U, 0U };
 
     [[nodiscard]] bool operator==(const ActiveVicSummary&) const = default;
 };
 
-/** @brief Candidate 2 KiB charset slot (`$0000`–`$F800`) scored by 8-byte glyph periodicity. */
+// Candidate 2 KiB charset slot ($0000..$F800) scored by 8-byte glyph
+// periodicity.
 struct CharsetDiscovery {
-    uint16_t address = 0x0000U; /**< 2 KiB aligned start address (`slot * 2048`). */
-    double score = 0.0; /**< Ranking score combining periodicity gap, `$D018` ref boost, and code penalty. */
-    double periodicityGap = 0.0; /**< `intra_glyph_vertical_corr - inter_glyph_boundary_corr` across non-uniform glyphs. */
-    double entropy = 0.0; /**< Shannon byte entropy in bits (`0..8`). */
-    int distinctBytes = 0; /**< Count of distinct byte values observed in the 2 KiB block (`0..256`). */
-    double maxNonZeroByteRatio = 0.0; /**< Maximum frequency ratio of any non-zero byte (`0.0..1.0`). */
-    bool multicolorHint = false; /**< True when 2-bit pair statistics suggest 4x8 Multicolor tiles over 1bpp fonts. */
-    bool isActiveVic = false; /**< True when pinned as the live `$D018`/`$DD00` VIC-II charset on RAM Bank 0. */
-    bool referencedBy6502 = false; /**< True when a 6502 `$D018` write resolves to this 2 KiB slot. */
-    uint8_t suggestedCharacterMode = 0U; /**< Suggested `State::CharacterMode` when applying this discovery. */
+    // 2 KiB aligned start address (slot * 2048).
+    uint16_t address = 0x0000U;
+    // Ranking score combining periodicity gap, $D018 ref boost, and code
+    // penalty.
+    double score = 0.0;
+    // Difference (intra_glyph_vertical_corr - inter_glyph_boundary_corr) across
+    // non-uniform glyphs.
+    double periodicityGap = 0.0;
+    // Shannon byte entropy in bits (0..8).
+    double entropy = 0.0;
+    // Count of distinct byte values observed in the 2 KiB block (0..256).
+    int distinctBytes = 0;
+    // Maximum frequency ratio of any non-zero byte (0.0..1.0).
+    double maxNonZeroByteRatio = 0.0;
+    // True when 2-bit pair statistics suggest 4x8 Multicolor tiles over 1bpp
+    // fonts.
+    bool multicolorHint = false;
+    // True when pinned as the live $D018/$DD00 VIC-II charset on RAM Bank 0.
+    bool isActiveVic = false;
+    // True when a 6502 $D018 write resolves to this 2 KiB slot.
+    bool referencedBy6502 = false;
+    // Suggested State::CharacterMode when applying this discovery.
+    uint8_t suggestedCharacterMode = 0U;
 
     [[nodiscard]] bool operator==(const CharsetDiscovery&) const = default;
 };
 
-/** @brief Clustered 6502 static immediate writes to VIC-II / CIA2 configuration registers within 48 bytes. */
+// Clustered 6502 static immediate writes to VIC-II / CIA2 configuration
+// registers within 48 bytes.
 struct VicRegisterCluster {
-    uint16_t codeAddress = 0x0000U; /**< Address of the first matched `STA`/`STX`/`STY` instruction in the cluster. */
-    std::optional<uint8_t> d018; /**< Raw 8-bit `$D018` VIC memory pointer register. */
-    std::optional<uint8_t> dd00; /**< Raw 8-bit `$DD00` CIA2 VIC bank register. */
-    std::optional<uint8_t> d021; /**< `$D021` background color (`0..15`). */
-    std::optional<uint8_t> d022; /**< `$D022` multicolor 1 / ECM BG1 (`0..15`). */
-    std::optional<uint8_t> d023; /**< `$D023` multicolor 2 / ECM BG2 (`0..15`). */
-    std::optional<uint8_t> d024; /**< `$D024` ECM BG3 (`0..15`). */
-    std::optional<uint8_t> d025; /**< `$D025` sprite multicolor 0 (`0..15`). */
-    std::optional<uint8_t> d026; /**< `$D026` sprite multicolor 1 (`0..15`). */
+    // Address of the first matched STA/STX/STY instruction in the cluster.
+    uint16_t codeAddress = 0x0000U;
+    // Raw 8-bit $D018 VIC memory pointer register.
+    std::optional<uint8_t> d018;
+    // Raw 8-bit $DD00 CIA2 VIC bank register.
+    std::optional<uint8_t> dd00;
+    // $D021 background color (0..15).
+    std::optional<uint8_t> d021;
+    // $D022 multicolor 1 / ECM BG1 (0..15).
+    std::optional<uint8_t> d022;
+    // $D023 multicolor 2 / ECM BG2 (0..15).
+    std::optional<uint8_t> d023;
+    // $D024 ECM BG3 (0..15).
+    std::optional<uint8_t> d024;
+    // $D025 sprite multicolor 0 (0..15).
+    std::optional<uint8_t> d025;
+    // $D026 sprite multicolor 1 (0..15).
+    std::optional<uint8_t> d026;
 
-    /** @brief Number of distinct target VIC-II / CIA2 registers captured in this cluster. */
+    // Returns the number of distinct target VIC-II / CIA2 registers captured in
+    // this cluster.
     [[nodiscard]] int registerCount() const noexcept;
-    /** @brief Returns `true` if any background/multicolor register (`$D021`–`$D024`) is present. */
+    // Returns true if any background or multicolor register ($D021..$D024) is
+    // present.
     [[nodiscard]] bool hasBgPalette() const noexcept;
-    /** @brief Resolves the 16 KiB VIC bank (`0..3`), falling back to `fallbackVicBank` if `$DD00` is absent. */
+    // Resolves the 16 KiB VIC bank (0..3), falling back to fallbackVicBank if
+    // $DD00 is absent.
     [[nodiscard]] uint8_t resolvedVicBank(uint8_t fallbackVicBank) const noexcept;
-    /** @brief Resolves the 2 KiB charset address if `$D018` is present. */
+    // Resolves the 2 KiB charset address if $D018 is present.
     [[nodiscard]] std::optional<uint16_t> resolvedCharsetAddress(uint8_t fallbackVicBank) const noexcept;
-    /** @brief Resolves the 1 KiB screen RAM address if `$D018` is present. */
+    // Resolves the 1 KiB screen RAM address if $D018 is present.
     [[nodiscard]] std::optional<uint16_t> resolvedScreenAddress(uint8_t fallbackVicBank) const noexcept;
 
     [[nodiscard]] bool operator==(const VicRegisterCluster&) const = default;
 };
 
-/** @brief Candidate level-map hypothesis augmented with non-dominant duplicate-half crop detection. */
+// Candidate level-map hypothesis augmented with non-dominant duplicate-half
+// crop detection.
 struct MapDiscovery {
-    uint16_t address = 0x0000U; /**< Start address in 64 KiB RAM (`$0000`–`$FFFF`). */
-    int width = 16; /**< Candidate map width in tiles/characters. */
-    int height = 16; /**< Candidate map height in tiles/characters. */
-    int byteLength = 0; /**< Contiguous valid RAM run length in bytes. */
-    int distinctValues = 0; /**< Distinct tile/character indices observed in the run. */
-    double score = 0.0; /**< Spatial coherence ranking score from `ScanViceMapCandidates()`. */
-    int maxTileIndexUsed = 255; /**< Ceiling `maxTileIndex` that isolated this candidate. */
-    bool isDuplicateHalf = false; /**< True when RAM half 0 and RAM half 1 share `>= 70%` of non-dominant cells (`>= 32` pairs). */
-    double nonDominantMatch = 0.0; /**< Fraction of non-dominant half-to-half cell pairs that match (`0.0..1.0`). */
-    int nonDominantPairs = 0; /**< Count of half-to-half cell pairs where `a != dominantTile || b != dominantTile`. */
-    uint8_t dominantTile = 0U; /**< Most frequent byte in the candidate map region. */
-    std::optional<QRect> suggestedUniqueCrop; /**< Visual tile-coordinate crop isolating RAM half 0 (`QRect(0, 0, W, H/2)` for `kRowMajor`, `QRect(0, H - H/2, W, H/2)` for `kRowMajorFlipY`, `QRect(0, 0, W/2, H)` for `kColumnMajor`). */
+    // Start address in 64 KiB RAM ($0000..$FFFF).
+    uint16_t address = 0x0000U;
+    // Candidate map width in tiles or characters.
+    int width = 16;
+    // Candidate map height in tiles or characters.
+    int height = 16;
+    // Contiguous valid RAM run length in bytes.
+    int byteLength = 0;
+    // Distinct tile or character indices observed in the run.
+    int distinctValues = 0;
+    // Spatial coherence ranking score from ScanViceMapCandidates().
+    double score = 0.0;
+    // Ceiling maxTileIndex that isolated this candidate.
+    int maxTileIndexUsed = 255;
+    // True when RAM half 0 and RAM half 1 share >= 70% of non-dominant cells
+    // (>= 32 pairs).
+    bool isDuplicateHalf = false;
+    // Fraction of non-dominant half-to-half cell pairs that match (0.0..1.0).
+    double nonDominantMatch = 0.0;
+    // Count of half-to-half cell pairs where a != dominantTile ||
+    // b != dominantTile.
+    int nonDominantPairs = 0;
+    // Most frequent byte in the candidate map region.
+    uint8_t dominantTile = 0U;
+    // Visual tile-coordinate crop isolating RAM half 0: QRect(0, 0, W, H/2) for
+    // kRowMajor, QRect(0, H - H/2, W, H/2) for kRowMajorFlipY, and
+    // QRect(0, 0, W/2, H) for kColumnMajor.
+    std::optional<QRect> suggestedUniqueCrop;
 
     [[nodiscard]] bool operator==(const MapDiscovery&) const = default;
 };
 
-/** @brief Complete Pass-A static RAM analysis output for one 64 KiB bank of a `ViceSnapshot`. */
+// Complete Pass-A static RAM analysis output for one 64 KiB bank of a
+// ViceSnapshot.
 struct ViceAnalysisResult {
     int ramBank = 0;
     bool wasCanceled = false;
@@ -144,7 +190,8 @@ struct ViceAnalysisResult {
     std::array<MemoryRegionKind, 256> pageMap { };
 };
 
-/** @brief Pass-B interactive map discovery output for a caller-specified tile ceiling and layout. */
+// Pass-B interactive map discovery output for a caller-specified tile ceiling
+// and layout.
 struct ViceMapScanResult {
     int ramBank = 0;
     int maxTileIndex = 255;
@@ -153,35 +200,29 @@ struct ViceMapScanResult {
     std::vector<MapDiscovery> mapDiscoveries;
 };
 
-/**
- * @brief Builds the pinned active VIC-II hardware telemetry summary directly from
- *        `snapshot`'s parsed telemetry and raw `$D000`–`$D03F` register file.
- */
+// Builds the pinned active VIC-II hardware telemetry summary directly from
+// snapshot's parsed telemetry and raw $D000..$D03F register file.
 [[nodiscard]] ActiveVicSummary BuildActiveVicSummary(const ViceSnapshot& snapshot) noexcept;
 
-/**
- * @brief Pass A (Snapshot Open): Performs active VIC-II pinning, register-safe
- *        6502 VIC-II scanning, 8-byte periodicity charset detection, 21x3
- *        spatial variance sprite-bank detection, multi-threshold map discovery
- *        (`<= 63` and `<= 79`), and 256-page classification on `ramBank`.
- *
- * Pure, stateless, and thread-safe; checks `cancelFlag` cooperatively in every
- * loop and returns immediately with `wasCanceled == true` when canceled.
- */
+// Pass A (Snapshot Open): performs active VIC-II pinning, register-safe 6502
+// VIC-II scanning, 8-byte periodicity charset detection, 21x3 spatial variance
+// sprite-bank detection, multi-threshold map discovery (<= 63 and <= 79), and
+// 256-page classification on ramBank.
+//
+// Pure, stateless, and thread-safe; checks cancelFlag cooperatively in every
+// loop and returns immediately with wasCanceled == true when canceled.
 [[nodiscard]] ViceAnalysisResult AnalyzeViceSnapshot(
     const ViceSnapshot& snapshot,
     int ramBank = 0,
     const std::atomic<bool>* cancelFlag = nullptr);
 
-/**
- * @brief Pass B (Interactive Tile-Table Refresh): Re-scans `ramBank` for map
- *        candidates using the user's exact `maxTileIndex`, `mapLayout`, and
- *        `excludeRanges`, annotating each candidate with non-dominant
- *        duplicate-half detection and layout-aware `suggestedUniqueCrop`.
- *
- * Pure, stateless, and thread-safe; checks `cancelFlag` cooperatively in every
- * loop and returns immediately with `wasCanceled == true` when canceled.
- */
+// Pass B (Interactive Tile-Table Refresh): re-scans ramBank for map candidates
+// using the user's exact maxTileIndex, mapLayout, and excludeRanges, annotating
+// each candidate with non-dominant duplicate-half detection and layout-aware
+// suggestedUniqueCrop.
+//
+// Pure, stateless, and thread-safe; checks cancelFlag cooperatively in every
+// loop and returns immediately with wasCanceled == true when canceled.
 [[nodiscard]] ViceMapScanResult ScanViceMapDiscoveries(
     const ViceSnapshot& snapshot,
     int ramBank,
@@ -192,3 +233,5 @@ struct ViceMapScanResult {
     int maxCandidates = 12);
 
 } // namespace vchar64::vice
+
+#endif // VCHAR64_VICE_VICEMEMORYANALYZER_H_

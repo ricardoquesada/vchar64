@@ -16,15 +16,21 @@ limitations under the License.
 
 #include "hardwareprofiledialog.h"
 
+#include <cstddef>
+#include <vector>
+
 #include <QCheckBox>
+#include <QColor>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPainter>
 #include <QPixmap>
+#include <QString>
 #include <QVBoxLayout>
 
+#include "core/hardwareprofile.h"
 #include "state.h"
 
 HardwareProfileDialog::HardwareProfileDialog(const State* state, QWidget* parent)
@@ -42,17 +48,17 @@ HardwareProfileDialog::HardwareProfileDialog(const State* state, QWidget* parent
         ? state->hardwarePlatform()
         : vchar64::HardwarePlatform::kC64VicII;
 
-    int active_idx = 0;
+    int active_index = 0;
     const std::vector<vchar64::HardwareProfile>& profiles = vchar64::AllHardwareProfiles();
     for (size_t i = 0U; i < profiles.size(); ++i) {
         _platformCombo->addItem(
             QString::fromLatin1(profiles[i].displayName),
             static_cast<int>(profiles[i].platform));
         if (profiles[i].platform == active_platform) {
-            active_idx = static_cast<int>(i);
+            active_index = static_cast<int>(i);
         }
     }
-    _platformCombo->setCurrentIndex(active_idx);
+    _platformCombo->setCurrentIndex(active_index);
     row->addWidget(_platformCombo, 1);
     root->addLayout(row);
 
@@ -78,7 +84,7 @@ HardwareProfileDialog::HardwareProfileDialog(const State* state, QWidget* parent
     root->addWidget(buttons);
 
     connect(_platformCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &HardwareProfileDialog::onPlatformChanged);
-    onPlatformChanged(active_idx);
+    onPlatformChanged(active_index);
 }
 
 vchar64::HardwarePlatform HardwareProfileDialog::selectedPlatform() const noexcept
@@ -96,31 +102,37 @@ void HardwareProfileDialog::onPlatformChanged(int index)
     if (index < 0) {
         return;
     }
-    const auto platform = static_cast<vchar64::HardwarePlatform>(_platformCombo->itemData(index).toInt());
-    const vchar64::HardwareProfile& p = vchar64::GetHardwareProfile(platform);
+    const vchar64::HardwarePlatform platform = static_cast<vchar64::HardwarePlatform>(
+        _platformCombo->itemData(index).toInt());
+    const vchar64::HardwareProfile& profile = vchar64::GetHardwareProfile(platform);
 
     _specsLabel->setText(
         tr("<b>CPU:</b> %1 &nbsp;|&nbsp; <b>Screen:</b> %2x%3 chars &nbsp;|&nbsp; "
            "<b>Charset:</b> %4 glyphs<br>"
            "<b>Native Palette:</b> %5 colors &nbsp;|&nbsp; "
            "<b>Bit-7 PF Select:</b> %6 &nbsp;|&nbsp; <b>Bit-3 MC Gate:</b> %7")
-            .arg(QString::fromLatin1(p.cpuFamily))
-            .arg(p.defaultScreenChars.width())
-            .arg(p.defaultScreenChars.height())
-            .arg(p.defaultCharsetSize)
-            .arg(p.nativePaletteSize)
-            .arg(p.usesBit7ColorSelect ? tr("Yes") : tr("No"))
-            .arg(p.supportsMulticolorBit3 ? tr("Yes") : tr("No")));
+            .arg(QString::fromLatin1(profile.cpuFamily))
+            .arg(profile.defaultScreenChars.width())
+            .arg(profile.defaultScreenChars.height())
+            .arg(profile.defaultCharsetSize)
+            .arg(profile.nativePaletteSize)
+            .arg(profile.usesBit7ColorSelect ? tr("Yes") : tr("No"))
+            .arg(profile.supportsMulticolorBit3 ? tr("Yes") : tr("No")));
 
-    constexpr int kSwatchW = 28;
-    constexpr int kSwatchH = 28;
-    QPixmap strip(16 * kSwatchW, kSwatchH);
+    constexpr int kSwatchWidth = 28;
+    constexpr int kSwatchHeight = 28;
+    QPixmap strip(16 * kSwatchWidth, kSwatchHeight);
     strip.fill(Qt::transparent);
     QPainter painter(&strip);
     for (int i = 0; i < 16; ++i) {
-        painter.fillRect(i * kSwatchW, 0, kSwatchW, kSwatchH, p.previewPalette16[static_cast<size_t>(i)]);
+        painter.fillRect(
+            i * kSwatchWidth,
+            0,
+            kSwatchWidth,
+            kSwatchHeight,
+            profile.previewPalette16[static_cast<size_t>(i)]);
         painter.setPen(QColor(30, 30, 30));
-        painter.drawRect(i * kSwatchW, 0, kSwatchW - 1, kSwatchH - 1);
+        painter.drawRect(i * kSwatchWidth, 0, kSwatchWidth - 1, kSwatchHeight - 1);
     }
     _palettePreviewLabel->setPixmap(strip);
 }

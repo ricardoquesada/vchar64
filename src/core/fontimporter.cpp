@@ -74,8 +74,8 @@ constexpr int kC64ScreenColumns = 40;
 // Half-pixel tolerance prevents subpixel AA rounding at exact tile edges from flagging false clips.
 constexpr qreal kClipTolerancePx = 0.5;
 constexpr unsigned int kColorNibbleMask = 0x0FU;
-constexpr unsigned int kMcColorMask = 0x07U;
-constexpr unsigned int kMcBit3Flag = 0x08U;
+constexpr unsigned int kMulticolorColorMask = 0x07U;
+constexpr unsigned int kMulticolorBit3Flag = 0x08U;
 
 // Returns true when `mode` is supported by the TTF font importer (all modes except ECM).
 [[nodiscard]] constexpr bool IsSupportedFontMode(State::CharacterMode mode) noexcept
@@ -124,16 +124,17 @@ constexpr unsigned int kMcBit3Flag = 0x08U;
     return static_cast<uint8_t>(((red * 77U) + (green * 150U) + (blue * 29U) + 128U) >> 8U);
 }
 
-// Computes the horizontal target left coordinate inside `[pad_x_before, pad_x_before + usable_w)`
-// for a glyph whose tight ink width is `glyph_width`.
+// Computes the horizontal target left coordinate inside
+// `[padding_left, padding_left + usable_width)` for a glyph whose tight ink
+// width is `glyph_width`.
 [[nodiscard]] qreal ResolveTargetLeft(
     vchar64::FontHorizontalAlignment alignment,
-    int pad_x_before,
-    int usable_w,
+    int padding_left,
+    int usable_width,
     qreal glyph_width) noexcept
 {
-    const qreal base_left = static_cast<qreal>(pad_x_before);
-    const qreal free_space = static_cast<qreal>(usable_w) - glyph_width;
+    const qreal base_left = static_cast<qreal>(padding_left);
+    const qreal free_space = static_cast<qreal>(usable_width) - glyph_width;
     switch (alignment) {
     case vchar64::FontHorizontalAlignment::kLeft:
         return base_left;
@@ -166,7 +167,7 @@ constexpr unsigned int kMcBit3Flag = 0x08U;
         return 0.0;
     }
 
-    int squared_err = 0;
+    int squared_error = 0;
     for (size_t row = 0U; row < 8U; ++row) {
         const uint8_t byte_a = glyph_a[row];
         const uint8_t byte_b = glyph_b[row];
@@ -178,10 +179,10 @@ constexpr unsigned int kMcBit3Flag = 0x08U;
             const int pen_a = static_cast<int>((static_cast<unsigned int>(byte_a) >> shift) & 0x03U);
             const int pen_b = static_cast<int>((static_cast<unsigned int>(byte_b) >> shift) & 0x03U);
             const int delta = pen_a - pen_b;
-            squared_err += delta * delta;
+            squared_error += delta * delta;
         }
     }
-    return static_cast<double>(squared_err);
+    return static_cast<double>(squared_error);
 }
 
 // Quantizes one 8x8 grayscale cell at `(cell_x, cell_y)` into an MSB-first 1bpp C64 glyph.
@@ -196,48 +197,49 @@ constexpr unsigned int kMcBit3Flag = 0x08U;
     const int base_y = cell_y * 8;
     for (int local_y = 0; local_y < 8; ++local_y) {
         const uint8_t* const row = coverage.constScanLine(base_y + local_y) + base_x;
-        uint8_t byte_val = 0U;
+        uint8_t row_byte = 0U;
         for (int local_x = 0; local_x < 8; ++local_x) {
             if (static_cast<int>(row[local_x]) >= threshold) {
                 const unsigned int shift = static_cast<unsigned int>(7 - local_x);
-                byte_val = static_cast<uint8_t>(byte_val | static_cast<uint8_t>(1U << shift));
+                row_byte = static_cast<uint8_t>(row_byte | static_cast<uint8_t>(1U << shift));
             }
         }
-        glyph[static_cast<size_t>(local_y)] = byte_val;
+        glyph[static_cast<size_t>(local_y)] = row_byte;
     }
     return glyph;
 }
 
 // Quantizes one 4x8 grayscale cell at `(cell_x, cell_y)` into an MSB-first 2bpp C64 glyph
-// using ordered cutpoints `1 <= c1 <= c2 <= c3 <= 255` (guaranteeing coverage 0 maps to pen 00).
+// using ordered cutpoints `1 <= cutpoint_1 <= cutpoint_2 <= cutpoint_3 <= 255`
+// (guaranteeing coverage 0 maps to pen 00).
 [[nodiscard]] State::CharGlyph QuantizeCellTwoBpp(
     const QImage& coverage,
     int cell_x,
     int cell_y,
-    int c1,
-    int c2,
-    int c3) noexcept
+    int cutpoint_1,
+    int cutpoint_2,
+    int cutpoint_3) noexcept
 {
     State::CharGlyph glyph { };
     const int base_x = cell_x * 4;
     const int base_y = cell_y * 8;
     for (int local_y = 0; local_y < 8; ++local_y) {
         const uint8_t* const row = coverage.constScanLine(base_y + local_y) + base_x;
-        uint8_t byte_val = 0U;
+        uint8_t row_byte = 0U;
         for (int local_x = 0; local_x < 4; ++local_x) {
             const int value = static_cast<int>(row[local_x]);
             unsigned int pen = 0U;
-            if (value >= c3) {
+            if (value >= cutpoint_3) {
                 pen = 3U;
-            } else if (value >= c2) {
+            } else if (value >= cutpoint_2) {
                 pen = 2U;
-            } else if (value >= c1) {
+            } else if (value >= cutpoint_1) {
                 pen = 1U;
             }
             const unsigned int shift = static_cast<unsigned int>(6 - (local_x * 2));
-            byte_val = static_cast<uint8_t>(byte_val | static_cast<uint8_t>(pen << shift));
+            row_byte = static_cast<uint8_t>(row_byte | static_cast<uint8_t>(pen << shift));
         }
-        glyph[static_cast<size_t>(local_y)] = byte_val;
+        glyph[static_cast<size_t>(local_y)] = row_byte;
     }
     return glyph;
 }
@@ -263,14 +265,14 @@ constexpr unsigned int kMcBit3Flag = 0x08U;
     if (layout == vchar64::FontMapLayout::kSingleScrollerRow) {
         return QSize(glyph_count, 1);
     }
-    const int preferred_cols = std::max(kMinSpecimenColumns, kC64ScreenColumns / tile_width_chars);
-    const int cols = std::min(glyph_count, preferred_cols);
-    const int rows = (glyph_count + cols - 1) / cols;
-    return QSize(cols, rows);
+    const int preferred_columns = std::max(kMinSpecimenColumns, kC64ScreenColumns / tile_width_chars);
+    const int columns = std::min(glyph_count, preferred_columns);
+    const int rows = (glyph_count + columns - 1) / columns;
+    return QSize(columns, rows);
 }
 
 // Extracts native TrueType left bearings, horizontal advances, and sparse
-// kerning pairs into result using a kerning-enabled copy of raster_font.
+// kerning pairs into `result` using a kerning-enabled copy of `raster_font`.
 // Disables standard and contextual ligatures on Qt >= 6.7 so ligature
 // substitution cannot distort separate-tile pair deltas.
 void ExtractNativeTrueTypeKerning(
@@ -306,11 +308,11 @@ void ExtractNativeTrueTypeKerning(
         const QRectF& rect = glyph_rects[index];
         if (!rect.isEmpty()) {
             if (std::isfinite(rect.left())) {
-                const qreal clamped_lsb = std::clamp(
+                const qreal clamped_left_bearing = std::clamp(
                     rect.left(),
                     static_cast<qreal>(-vchar64::FontKerningTable::kMaxDeltaPx),
                     static_cast<qreal>(vchar64::FontKerningTable::kMaxDeltaPx));
-                result.nativeLeftBearingsPx[index] = qRound(clamped_lsb);
+                result.nativeLeftBearingsPx[index] = qRound(clamped_left_bearing);
             }
             if (static_cast<int>(nonblank_indices.size())
                 < vchar64::FontKerningTable::kMaxTrueTypePairGlyphs) {
@@ -320,15 +322,15 @@ void ExtractNativeTrueTypeKerning(
             }
         }
 
-        const qreal raw_adv = kern_metrics.horizontalAdvance(glyph_strings[index]);
-        if (std::isfinite(raw_adv)) {
-            raw_advances[index] = raw_adv;
+        const qreal raw_advance = kern_metrics.horizontalAdvance(glyph_strings[index]);
+        if (std::isfinite(raw_advance)) {
+            raw_advances[index] = raw_advance;
             raw_advance_valid[index] = true;
-            const qreal clamped_adv = std::clamp(
-                raw_adv,
+            const qreal clamped_advance = std::clamp(
+                raw_advance,
                 qreal { 0.0 },
                 static_cast<qreal>(vchar64::FontKerningTable::kMaxAdvancePx));
-            result.nativeAdvancesPx[index] = qRound(clamped_adv);
+            result.nativeAdvancesPx[index] = qRound(clamped_advance);
         } else {
             result.nativeAdvancesPx[index] = std::clamp(
                 tile_pixel_width,
@@ -339,22 +341,22 @@ void ExtractNativeTrueTypeKerning(
 
     // Compute pair deltas from unrounded qreal single-glyph advances so double
     // rounding cannot introduce spurious +/-1 px errors.
-    for (const size_t left_idx : nonblank_indices) {
-        if (!raw_advance_valid[left_idx]) {
+    for (const size_t left_index : nonblank_indices) {
+        if (!raw_advance_valid[left_index]) {
             continue;
         }
-        const QString& left_str = glyph_strings[left_idx];
-        const qreal left_adv = raw_advances[left_idx];
-        for (const size_t right_idx : nonblank_indices) {
-            if (!raw_advance_valid[right_idx]) {
+        const QString& left_string = glyph_strings[left_index];
+        const qreal left_advance = raw_advances[left_index];
+        for (const size_t right_index : nonblank_indices) {
+            if (!raw_advance_valid[right_index]) {
                 continue;
             }
-            const qreal right_adv = raw_advances[right_idx];
-            const qreal pair_adv = kern_metrics.horizontalAdvance(left_str + glyph_strings[right_idx]);
-            if (!std::isfinite(pair_adv)) {
+            const qreal right_advance = raw_advances[right_index];
+            const qreal pair_advance = kern_metrics.horizontalAdvance(left_string + glyph_strings[right_index]);
+            if (!std::isfinite(pair_advance)) {
                 continue;
             }
-            const qreal raw_delta = pair_adv - left_adv - right_adv;
+            const qreal raw_delta = pair_advance - left_advance - right_advance;
             if (!std::isfinite(raw_delta)) {
                 continue;
             }
@@ -365,8 +367,8 @@ void ExtractNativeTrueTypeKerning(
             const int rounded_delta = qRound(clamped_delta);
             if (rounded_delta != 0) {
                 result.nativeKerningPairs.push_back(vchar64::KerningPair {
-                    static_cast<uint16_t>(left_idx),
-                    static_cast<uint16_t>(right_idx),
+                    static_cast<uint16_t>(left_index),
+                    static_cast<uint16_t>(right_index),
                     static_cast<int16_t>(rounded_delta) });
             }
         }
@@ -441,10 +443,10 @@ Result<RasterizedFontSet> rasterizeFontGlyphs(
     const int padding_px = std::clamp(options.paddingPx, 0, kMaxPaddingPx);
 
     const int tile_pixel_height = tile_height_chars * 8;
-    const int eff_pad_y = std::clamp(padding_px, 0, std::max(0, tile_pixel_height - 1));
-    const int pad_y_before = eff_pad_y / 2;
-    const int usable_h = std::max(1, tile_pixel_height - eff_pad_y);
-    const int aa_halo_px = options.antialias ? 1 : 0;
+    const int effective_padding_y = std::clamp(padding_px, 0, std::max(0, tile_pixel_height - 1));
+    const int padding_top = effective_padding_y / 2;
+    const int usable_height = std::max(1, tile_pixel_height - effective_padding_y);
+    const int antialias_halo_px = options.antialias ? 1 : 0;
 
     QFont font = base_font;
     font.setKerning(false);
@@ -459,15 +461,15 @@ Result<RasterizedFontSet> rasterizeFontGlyphs(
 
     // Pass 1: Measure the collective vertical ink span at a trial pixel size so
     // font leading and unused descenders do not waste vertical tile resolution.
-    const int trial_pixel_size = std::max(8, usable_h);
+    const int trial_pixel_size = std::max(8, usable_height);
     font.setPixelSize(trial_pixel_size);
     const QFontMetricsF trial_metrics(font, &metric_device);
 
     bool has_trial_ink = false;
     qreal trial_min_top = std::numeric_limits<qreal>::max();
     qreal trial_max_bottom = std::numeric_limits<qreal>::lowest();
-    for (const QString& glyph_str : glyph_strings) {
-        const QRectF rect = trial_metrics.tightBoundingRect(glyph_str);
+    for (const QString& glyph_string : glyph_strings) {
+        const QRectF rect = trial_metrics.tightBoundingRect(glyph_string);
         if (rect.isEmpty()
             || !std::isfinite(rect.top())
             || !std::isfinite(rect.bottom())) {
@@ -480,11 +482,11 @@ Result<RasterizedFontSet> rasterizeFontGlyphs(
 
     // Fall back to a finite pixel size when all glyphs are blank or report non-finite bounds,
     // and clamp scaled metrics to [kMinPixelSize, kMaxPixelSize] before qRound() to avoid UB.
-    const qreal fallback_px = static_cast<qreal>(usable_h) * (static_cast<qreal>(scale_percent) / 100.0);
+    const qreal fallback_px = static_cast<qreal>(usable_height) * (static_cast<qreal>(scale_percent) / 100.0);
     int resolved_pixel_size = std::clamp(qRound(fallback_px), kMinPixelSize, kMaxPixelSize);
     if (has_trial_ink && (trial_max_bottom - trial_min_top) > 0.0) {
         const qreal ink_span = trial_max_bottom - trial_min_top;
-        const qreal target_span = static_cast<qreal>(std::max(1, usable_h - aa_halo_px));
+        const qreal target_span = static_cast<qreal>(std::max(1, usable_height - antialias_halo_px));
         const qreal scaled = static_cast<qreal>(trial_pixel_size)
             * (target_span / ink_span)
             * (static_cast<qreal>(scale_percent) / 100.0);
@@ -529,21 +531,22 @@ Result<RasterizedFontSet> rasterizeFontGlyphs(
             max_ink_width,
             qreal { 0.0 },
             static_cast<qreal>(State::MAX_TILE_WIDTH * 8));
-        const int required_display_w = static_cast<int>(std::ceil(clamped_ink_width)) + aa_halo_px + padding_px;
-        auto_tile_width_chars = std::clamp((required_display_w + 7) / 8, 1, State::MAX_TILE_WIDTH);
+        const int required_display_width = static_cast<int>(std::ceil(clamped_ink_width))
+            + antialias_halo_px + padding_px;
+        auto_tile_width_chars = std::clamp((required_display_width + 7) / 8, 1, State::MAX_TILE_WIDTH);
     }
 
     const int tile_width_chars = options.autoTileWidth ? auto_tile_width_chars : manual_tile_width_chars;
     const int tile_pixel_width = tile_width_chars * 8;
-    const int eff_pad_x = std::clamp(padding_px, 0, std::max(0, tile_pixel_width - 1));
-    const int pad_x_before = eff_pad_x / 2;
-    const int usable_w = std::max(1, tile_pixel_width - eff_pad_x);
+    const int effective_padding_x = std::clamp(padding_px, 0, std::max(0, tile_pixel_width - 1));
+    const int padding_left = effective_padding_x / 2;
+    const int usable_width = std::max(1, tile_pixel_width - effective_padding_x);
 
     const qreal baseline_y = has_final_ink
-        ? (static_cast<qreal>(pad_y_before)
-              + ((static_cast<qreal>(usable_h) - (final_max_bottom - final_min_top)) * 0.5)
+        ? (static_cast<qreal>(padding_top)
+              + ((static_cast<qreal>(usable_height) - (final_max_bottom - final_min_top)) * 0.5)
               - final_min_top)
-        : (static_cast<qreal>(pad_y_before) + (static_cast<qreal>(usable_h) * 0.5));
+        : (static_cast<qreal>(padding_top) + (static_cast<qreal>(usable_height) * 0.5));
 
     // Render onto a single reusable display-resolution RGB32 surface to avoid platform
     // QPainter-on-Grayscale8 slow paths and CoreText smoothing quirks.
@@ -554,7 +557,7 @@ Result<RasterizedFontSet> rasterizeFontGlyphs(
             QStringLiteral("Failed to allocate font rasterization scratch image"));
     }
 
-    const int out_width = tile_width_chars * cell_pixel_width;
+    const int output_width = tile_width_chars * cell_pixel_width;
 
     RasterizedFontSet result;
     result.tileWidthChars = tile_width_chars;
@@ -565,7 +568,7 @@ Result<RasterizedFontSet> rasterizeFontGlyphs(
     result.glyphs.reserve(static_cast<size_t>(glyph_count));
 
     for (int index = 0; index < glyph_count; ++index) {
-        QImage coverage(out_width, tile_pixel_height, QImage::Format_Grayscale8);
+        QImage coverage(output_width, tile_pixel_height, QImage::Format_Grayscale8);
         if (coverage.isNull()) {
             return Result<RasterizedFontSet>::err(
                 ErrorCode::InvalidDimensions,
@@ -583,7 +586,7 @@ Result<RasterizedFontSet> rasterizeFontGlyphs(
             continue;
         }
 
-        const qreal target_left = ResolveTargetLeft(options.alignment, pad_x_before, usable_w, rect.width());
+        const qreal target_left = ResolveTargetLeft(options.alignment, padding_left, usable_width, rect.width());
         const qreal origin_x = target_left - rect.left();
         const qreal rendered_left = target_left;
         const qreal rendered_right = target_left + rect.width();
@@ -604,18 +607,18 @@ Result<RasterizedFontSet> rasterizeFontGlyphs(
         }
 
         for (int y = 0; y < tile_pixel_height; ++y) {
-            const QRgb* const src_line = static_cast<const QRgb*>(static_cast<const void*>(scratch.constScanLine(y)));
-            uint8_t* const dst_line = coverage.scanLine(y);
+            const QRgb* const source_line = static_cast<const QRgb*>(static_cast<const void*>(scratch.constScanLine(y)));
+            uint8_t* const dest_line = coverage.scanLine(y);
             if (!is_multicolor) {
                 for (int x = 0; x < tile_pixel_width; ++x) {
-                    dst_line[x] = ExtractRgb32Luma(src_line[x]);
+                    dest_line[x] = ExtractRgb32Luma(source_line[x]);
                 }
             } else {
                 // Horizontal 2:1 box-average with +1 rounding so 1 px stems stay visible under NoAntialias.
-                for (int mx = 0; mx < out_width; ++mx) {
-                    const unsigned int p0 = ExtractRgb32Luma(src_line[mx * 2]);
-                    const unsigned int p1 = ExtractRgb32Luma(src_line[(mx * 2) + 1]);
-                    dst_line[mx] = static_cast<uint8_t>((p0 + p1 + 1U) / 2U);
+                for (int pixel_pair_x = 0; pixel_pair_x < output_width; ++pixel_pair_x) {
+                    const unsigned int left_luma = ExtractRgb32Luma(source_line[pixel_pair_x * 2]);
+                    const unsigned int right_luma = ExtractRgb32Luma(source_line[(pixel_pair_x * 2) + 1]);
+                    dest_line[pixel_pair_x] = static_cast<uint8_t>((left_luma + right_luma + 1U) / 2U);
                 }
             }
         }
@@ -653,12 +656,12 @@ Result<FontImportOutput> convertRasterizedFontToState(
             QStringLiteral("Extended Color Mode is not supported by TTF font import"));
     }
 
-    const bool is_text_mc = (options.characterMode == State::CHARACTER_MODE_MULTICOLOR);
-    const bool is_bitmap_hr = (options.characterMode == State::CHARACTER_MODE_BITMAP_HIRES);
-    const bool is_bitmap_mc = (options.characterMode == State::CHARACTER_MODE_BITMAP_MULTICOLOR);
-    const bool is_bitmap = is_bitmap_hr || is_bitmap_mc;
-    const bool is_multicolor = is_text_mc || is_bitmap_mc;
-    const int expected_cell_px_w = is_multicolor ? 4 : 8;
+    const bool is_text_multicolor = (options.characterMode == State::CHARACTER_MODE_MULTICOLOR);
+    const bool is_bitmap_hires = (options.characterMode == State::CHARACTER_MODE_BITMAP_HIRES);
+    const bool is_bitmap_multicolor = (options.characterMode == State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+    const bool is_bitmap = is_bitmap_hires || is_bitmap_multicolor;
+    const bool is_multicolor = is_text_multicolor || is_bitmap_multicolor;
+    const int expected_cell_pixel_width = is_multicolor ? 4 : 8;
     const int max_allowed_tiles = State::maxAllowedTiles(options.characterMode);
     const int char_limit = State::maxChars(options.characterMode);
 
@@ -671,52 +674,52 @@ Result<FontImportOutput> convertRasterizedFontToState(
                 .arg(max_allowed_tiles));
     }
 
-    const int tile_w = rasterized.tileWidthChars;
-    const int tile_h = rasterized.tileHeightChars;
-    if (tile_w < 1 || tile_w > State::MAX_TILE_WIDTH
-        || tile_h < 1 || tile_h > State::MAX_TILE_HEIGHT) {
+    const int tile_width = rasterized.tileWidthChars;
+    const int tile_height = rasterized.tileHeightChars;
+    if (tile_width < 1 || tile_width > State::MAX_TILE_WIDTH
+        || tile_height < 1 || tile_height > State::MAX_TILE_HEIGHT) {
         return Result<FontImportOutput>::err(
             ErrorCode::InvalidDimensions,
             QStringLiteral("Tile dimensions (%1x%2) out of range [1..%3]")
-                .arg(tile_w)
-                .arg(tile_h)
+                .arg(tile_width)
+                .arg(tile_height)
                 .arg(State::MAX_TILE_WIDTH));
     }
 
-    if (rasterized.cellPixelWidth != expected_cell_px_w) {
+    if (rasterized.cellPixelWidth != expected_cell_pixel_width) {
         return Result<FontImportOutput>::err(
             ErrorCode::InvalidDimensions,
             QStringLiteral("Rasterized cell pixel width (%1) does not match mode requirement (%2)")
                 .arg(rasterized.cellPixelWidth)
-                .arg(expected_cell_px_w));
+                .arg(expected_cell_pixel_width));
     }
 
-    const int expected_img_w = tile_w * expected_cell_px_w;
-    const int expected_img_h = tile_h * 8;
+    const int expected_image_width = tile_width * expected_cell_pixel_width;
+    const int expected_image_height = tile_height * 8;
     for (size_t index = 0U; index < rasterized.glyphs.size(); ++index) {
         const QImage& coverage = rasterized.glyphs[index].coverage;
         if (coverage.isNull()
             || coverage.format() != QImage::Format_Grayscale8
-            || coverage.width() != expected_img_w
-            || coverage.height() != expected_img_h) {
+            || coverage.width() != expected_image_width
+            || coverage.height() != expected_image_height) {
             return Result<FontImportOutput>::err(
                 ErrorCode::InvalidDimensions,
                 QStringLiteral("Glyph %1 bitmap must be non-null Format_Grayscale8 of size %2x%3")
                     .arg(index)
-                    .arg(expected_img_w)
-                    .arg(expected_img_h));
+                    .arg(expected_image_width)
+                    .arg(expected_image_height));
         }
     }
 
     const int threshold = std::clamp(options.threshold, 1, 255);
-    // Clamp c1 to at least 1 so threshold == 1 (threshold / 2 == 0) never maps
+    // Clamp cutpoint_1 to at least 1 so threshold == 1 (threshold / 2 == 0) never maps
     // zero-coverage background pixels to pen 01.
-    const int c1 = std::max(1, threshold / 2);
-    const int c2 = std::max(c1, threshold);
-    const int c3 = std::max(c2, threshold + ((255 - threshold) / 2));
+    const int cutpoint_1 = std::max(1, threshold / 2);
+    const int cutpoint_2 = std::max(cutpoint_1, threshold);
+    const int cutpoint_3 = std::max(cutpoint_2, threshold + ((255 - threshold) / 2));
 
     const int glyph_count = static_cast<int>(rasterized.glyphs.size());
-    const int tile_area = tile_w * tile_h;
+    const int tile_area = tile_width * tile_height;
 
     std::vector<State::CharGlyph> unique_glyphs;
     std::vector<uint64_t> packed_bits;
@@ -731,44 +734,44 @@ Result<FontImportOutput> convertRasterizedFontToState(
     weights.push_back(kReservedBlankWeight);
     glyph_to_id.emplace(0ULL, 0);
 
-    std::vector<int> tile_cell_gids(
+    std::vector<int> tile_cell_glyph_ids(
         static_cast<size_t>(glyph_count) * static_cast<size_t>(tile_area),
         0);
 
     for (int tile_index = 0; tile_index < glyph_count; ++tile_index) {
         const QImage& coverage = rasterized.glyphs[static_cast<size_t>(tile_index)].coverage;
         const size_t tile_base = static_cast<size_t>(tile_index) * static_cast<size_t>(tile_area);
-        for (int cell_y = 0; cell_y < tile_h; ++cell_y) {
-            for (int cell_x = 0; cell_x < tile_w; ++cell_x) {
+        for (int cell_y = 0; cell_y < tile_height; ++cell_y) {
+            for (int cell_x = 0; cell_x < tile_width; ++cell_x) {
                 const State::CharGlyph cell_glyph = is_multicolor
-                    ? QuantizeCellTwoBpp(coverage, cell_x, cell_y, c1, c2, c3)
+                    ? QuantizeCellTwoBpp(coverage, cell_x, cell_y, cutpoint_1, cutpoint_2, cutpoint_3)
                     : QuantizeCellOneBpp(coverage, cell_x, cell_y, threshold);
                 const uint64_t key = PackGlyphBits(cell_glyph);
 
-                int gid = 0;
+                int glyph_id = 0;
                 const auto found = glyph_to_id.find(key);
                 if (found != glyph_to_id.end()) {
-                    gid = found->second;
+                    glyph_id = found->second;
                 } else {
-                    gid = static_cast<int>(unique_glyphs.size());
-                    glyph_to_id.emplace(key, gid);
+                    glyph_id = static_cast<int>(unique_glyphs.size());
+                    glyph_to_id.emplace(key, glyph_id);
                     unique_glyphs.push_back(cell_glyph);
                     packed_bits.push_back(key);
                     weights.push_back(0);
                 }
 
-                if (weights[static_cast<size_t>(gid)] < kReservedBlankWeight) {
-                    ++weights[static_cast<size_t>(gid)];
+                if (weights[static_cast<size_t>(glyph_id)] < kReservedBlankWeight) {
+                    ++weights[static_cast<size_t>(glyph_id)];
                 }
-                const size_t sub_index = static_cast<size_t>((cell_y * tile_w) + cell_x);
-                tile_cell_gids[tile_base + sub_index] = gid;
+                const size_t sub_index = static_cast<size_t>((cell_y * tile_width) + cell_x);
+                tile_cell_glyph_ids[tile_base + sub_index] = glyph_id;
             }
         }
     }
 
     const int unique_count = static_cast<int>(unique_glyphs.size());
     FontImportStats stats;
-    stats.tileSizeChars = QSize(tile_w, tile_h);
+    stats.tileSizeChars = QSize(tile_width, tile_height);
     stats.glyphCount = glyph_count;
     stats.autoTileWidthChars = rasterized.autoTileWidthChars;
     stats.resolvedPixelSize = rasterized.resolvedPixelSize;
@@ -777,19 +780,19 @@ Result<FontImportOutput> convertRasterizedFontToState(
     stats.charLimit = char_limit;
 
     State::CharsetBuffer charset;
-    std::vector<uint16_t> tile_table(tile_cell_gids.size(), 0U);
+    std::vector<uint16_t> tile_table(tile_cell_glyph_ids.size(), 0U);
 
     if (unique_count <= char_limit) {
         stats.finalCharCount = unique_count;
         charset = State::makeDefaultCharsetBuffer(is_bitmap ? std::max(1, unique_count) : 256);
-        for (int gid = 0; gid < unique_count; ++gid) {
+        for (int glyph_id = 0; glyph_id < unique_count; ++glyph_id) {
             std::copy_n(
-                unique_glyphs[static_cast<size_t>(gid)].data(),
+                unique_glyphs[static_cast<size_t>(glyph_id)].data(),
                 8U,
-                charset.data() + (static_cast<size_t>(gid) * 8U));
+                charset.data() + (static_cast<size_t>(glyph_id) * 8U));
         }
-        for (size_t index = 0U; index < tile_cell_gids.size(); ++index) {
-            tile_table[index] = static_cast<uint16_t>(tile_cell_gids[index]);
+        for (size_t index = 0U; index < tile_cell_glyph_ids.size(); ++index) {
+            tile_table[index] = static_cast<uint16_t>(tile_cell_glyph_ids[index]);
         }
     } else if (!options.forceFitCharLimit) {
         // Keep the preview State valid by clamping excess glyph refs to `char_limit - 1`.
@@ -797,15 +800,16 @@ Result<FontImportOutput> convertRasterizedFontToState(
         stats.exceededCharLimit = true;
         stats.finalCharCount = char_limit;
         charset = State::makeDefaultCharsetBuffer(is_bitmap ? char_limit : 256);
-        for (int gid = 0; gid < char_limit; ++gid) {
+        for (int glyph_id = 0; glyph_id < char_limit; ++glyph_id) {
             std::copy_n(
-                unique_glyphs[static_cast<size_t>(gid)].data(),
+                unique_glyphs[static_cast<size_t>(glyph_id)].data(),
                 8U,
-                charset.data() + (static_cast<size_t>(gid) * 8U));
+                charset.data() + (static_cast<size_t>(glyph_id) * 8U));
         }
-        const int max_valid_gid = char_limit - 1;
-        for (size_t index = 0U; index < tile_cell_gids.size(); ++index) {
-            tile_table[index] = static_cast<uint16_t>(std::min(tile_cell_gids[index], max_valid_gid));
+        const int max_valid_glyph_id = char_limit - 1;
+        for (size_t index = 0U; index < tile_cell_glyph_ids.size(); ++index) {
+            tile_table[index] = static_cast<uint16_t>(
+                std::min(tile_cell_glyph_ids[index], max_valid_glyph_id));
         }
     } else {
         // Bitmap mode pre-clusters directly at char_limit (4,096) to avoid O(4096^2) hierarchical merging.
@@ -813,9 +817,9 @@ Result<FontImportOutput> convertRasterizedFontToState(
             ? char_limit
             : kPreClusterTextThreshold;
         std::vector<int> survivors;
-        std::vector<int> gid_remap;
+        std::vector<int> glyph_id_remap;
         if (!is_multicolor) {
-            gid_remap = mergeItemsToBudget(
+            glyph_id_remap = mergeItemsToBudget(
                 weights,
                 pre_cluster_threshold,
                 char_limit,
@@ -825,7 +829,7 @@ Result<FontImportOutput> convertRasterizedFontToState(
                 },
                 survivors);
         } else {
-            gid_remap = mergeItemsToBudget(
+            glyph_id_remap = mergeItemsToBudget(
                 weights,
                 pre_cluster_threshold,
                 char_limit,
@@ -849,18 +853,19 @@ Result<FontImportOutput> convertRasterizedFontToState(
         stats.mergedCharsCount = unique_count - final_count;
         charset = State::makeDefaultCharsetBuffer(is_bitmap ? std::max(1, final_count) : 256);
         for (int slot = 0; slot < final_count; ++slot) {
-            const int orig_gid = survivors[static_cast<size_t>(slot)];
+            const int original_glyph_id = survivors[static_cast<size_t>(slot)];
             std::copy_n(
-                unique_glyphs[static_cast<size_t>(orig_gid)].data(),
+                unique_glyphs[static_cast<size_t>(original_glyph_id)].data(),
                 8U,
                 charset.data() + (static_cast<size_t>(slot) * 8U));
         }
-        for (size_t index = 0U; index < tile_cell_gids.size(); ++index) {
-            tile_table[index] = static_cast<uint16_t>(gid_remap[static_cast<size_t>(tile_cell_gids[index])]);
+        for (size_t index = 0U; index < tile_cell_glyph_ids.size(); ++index) {
+            tile_table[index] = static_cast<uint16_t>(
+                glyph_id_remap[static_cast<size_t>(tile_cell_glyph_ids[index])]);
         }
     }
 
-    const QSize map_size = ResolveFontMapDimensions(glyph_count, tile_w, options.mapLayout);
+    const QSize map_size = ResolveFontMapDimensions(glyph_count, tile_width, options.mapLayout);
     stats.mapSizeTiles = map_size;
 
     const size_t total_map_cells = static_cast<size_t>(map_size.width()) * static_cast<size_t>(map_size.height());
@@ -870,38 +875,38 @@ Result<FontImportOutput> convertRasterizedFontToState(
         map_cells[static_cast<size_t>(index)] = static_cast<uint16_t>(index);
     }
 
-    const uint8_t bg = static_cast<uint8_t>(options.backgroundColor & kColorNibbleMask);
-    const uint8_t fg = static_cast<uint8_t>(options.foregroundColor & kColorNibbleMask);
-    const uint8_t mc1 = static_cast<uint8_t>(options.multicolor1Color & kColorNibbleMask);
-    const uint8_t mc2 = static_cast<uint8_t>(options.multicolor2Color & kColorNibbleMask);
+    const uint8_t background_color = static_cast<uint8_t>(options.backgroundColor & kColorNibbleMask);
+    const uint8_t foreground_color = static_cast<uint8_t>(options.foregroundColor & kColorNibbleMask);
+    const uint8_t multicolor1_color = static_cast<uint8_t>(options.multicolor1Color & kColorNibbleMask);
+    const uint8_t multicolor2_color = static_cast<uint8_t>(options.multicolor2Color & kColorNibbleMask);
 
-    const uint8_t pen_bg = bg;
-    const uint8_t pen_mc1 = is_bitmap_hr ? fg : mc1;
-    const uint8_t pen_mc2 = is_bitmap_hr ? bg : mc2;
-    const uint8_t pen_fg = is_text_mc
-        ? static_cast<uint8_t>((fg & kMcColorMask) | kMcBit3Flag)
-        : fg;
+    const uint8_t pen_background = background_color;
+    const uint8_t pen_multicolor1 = is_bitmap_hires ? foreground_color : multicolor1_color;
+    const uint8_t pen_multicolor2 = is_bitmap_hires ? background_color : multicolor2_color;
+    const uint8_t pen_foreground = is_text_multicolor
+        ? static_cast<uint8_t>((foreground_color & kMulticolorColorMask) | kMulticolorBit3Flag)
+        : foreground_color;
 
     State::TileColorsBuffer tile_colors = State::makeDefaultTileColorsBuffer(max_allowed_tiles);
-    std::fill_n(tile_colors.begin(), static_cast<size_t>(glyph_count), pen_fg);
-    State::ColorMapBuffer color_cells(total_map_cells, pen_fg);
+    std::fill_n(tile_colors.begin(), static_cast<size_t>(glyph_count), pen_foreground);
+    State::ColorMapBuffer color_cells(total_map_cells, pen_foreground);
 
     State::TileScreenColorsBuffer tile_screen_colors;
     std::vector<State::ScreenColorMapBuffer> screen_color_maps;
     if (is_bitmap) {
-        const uint8_t packed_screen_color = is_bitmap_hr
-            ? PackScreenColor(fg, bg)
-            : PackScreenColor(mc1, mc2);
+        const uint8_t packed_screen_color = is_bitmap_hires
+            ? PackScreenColor(foreground_color, background_color)
+            : PackScreenColor(multicolor1_color, multicolor2_color);
         tile_screen_colors = State::makeDefaultTileScreenColorsBuffer(max_allowed_tiles);
         std::fill_n(tile_screen_colors.begin(), static_cast<size_t>(glyph_count), packed_screen_color);
         screen_color_maps.emplace_back(total_map_cells, packed_screen_color);
     }
 
-    State::TileProperties tile_props;
-    tile_props.size = QSize(tile_w, tile_h);
-    tile_props.interleaved = 1;
-    tile_props.layoutMode = State::TILE_LAYOUT_ARBITRARY;
-    tile_props.tileCount = glyph_count;
+    State::TileProperties tile_properties;
+    tile_properties.size = QSize(tile_width, tile_height);
+    tile_properties.interleaved = 1;
+    tile_properties.layoutMode = State::TILE_LAYOUT_ARBITRARY;
+    tile_properties.tileCount = glyph_count;
 
     std::vector<State::MapBuffer> maps;
     maps.push_back(std::move(map_cells));
@@ -917,7 +922,7 @@ Result<FontImportOutput> convertRasterizedFontToState(
             map_size,
             std::move(maps),
             std::move(color_maps),
-            tile_props,
+            tile_properties,
             std::move(tile_table),
             options.characterMode,
             std::move(tile_screen_colors),
@@ -928,10 +933,10 @@ Result<FontImportOutput> convertRasterizedFontToState(
     }
 
     state->setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
-    state->setPenColorDirect(State::PEN_BACKGROUND, pen_bg);
-    state->setPenColorDirect(State::PEN_MULTICOLOR1, pen_mc1);
-    state->setPenColorDirect(State::PEN_MULTICOLOR2, pen_mc2);
-    state->setPenColorDirect(State::PEN_FOREGROUND, pen_fg);
+    state->setPenColorDirect(State::PEN_BACKGROUND, pen_background);
+    state->setPenColorDirect(State::PEN_MULTICOLOR1, pen_multicolor1);
+    state->setPenColorDirect(State::PEN_MULTICOLOR2, pen_multicolor2);
+    state->setPenColorDirect(State::PEN_FOREGROUND, pen_foreground);
 
     // Run optical kerning after pen setup so shouldBeDisplayedInMulticolor2()
     // reads the committed Text Multicolor foreground color bit 3.
@@ -941,10 +946,10 @@ Result<FontImportOutput> convertRasterizedFontToState(
         code_points.push_back(glyph.codePoint);
     }
 
-    const int tile_pixel_width = tile_w * 8;
-    const size_t glyph_count_sz = static_cast<size_t>(glyph_count);
+    const int tile_pixel_width = tile_width * 8;
+    const size_t glyph_count_size = static_cast<size_t>(glyph_count);
     const bool apply_truetype_override = (options.kerningAlgorithm == FontKerningAlgorithm::kTrueType)
-        && (rasterized.nativeAdvancesPx.size() == glyph_count_sz);
+        && (rasterized.nativeAdvancesPx.size() == glyph_count_size);
 
     OpticalKerningOptions optical_options;
     optical_options.trackingPx = std::clamp(options.paddingPx, 0, FontKerningTable::kMaxTrackingPx);
@@ -958,15 +963,15 @@ Result<FontImportOutput> convertRasterizedFontToState(
 
     if (apply_truetype_override) {
         const std::vector<uint16_t>& committed_tile_table = state->tileTable();
-        const size_t tile_area_sz = static_cast<size_t>(tile_area);
-        const bool has_left_bearings = (rasterized.nativeLeftBearingsPx.size() == glyph_count_sz);
-        for (size_t index = 0U; index < glyph_count_sz; ++index) {
-            const size_t tile_base = index * tile_area_sz;
+        const size_t tile_area_size = static_cast<size_t>(tile_area);
+        const bool has_left_bearings = (rasterized.nativeLeftBearingsPx.size() == glyph_count_size);
+        for (size_t index = 0U; index < glyph_count_size; ++index) {
+            const size_t tile_base = index * tile_area_size;
             // Check pinned blank glyph slot 0U instead of leftMargin == 0 so non-blank
-            // italic glyphs touching x == 0 still apply 0 - native_lsb.
+            // italic glyphs touching x == 0 still apply 0 - native_left_bearing.
             bool tile_is_blank = true;
-            for (size_t sub = 0U; sub < tile_area_sz; ++sub) {
-                if (committed_tile_table[tile_base + sub] != 0U) {
+            for (size_t cell_offset = 0U; cell_offset < tile_area_size; ++cell_offset) {
+                if (committed_tile_table[tile_base + cell_offset] != 0U) {
                     tile_is_blank = false;
                     break;
                 }
@@ -976,9 +981,9 @@ Result<FontImportOutput> convertRasterizedFontToState(
                 kerning_table.glyphs[index].leftMargin = 0;
             } else {
                 const int optical_ink_min_x = static_cast<int>(kerning_table.glyphs[index].leftMargin);
-                const int native_lsb = has_left_bearings ? rasterized.nativeLeftBearingsPx[index] : 0;
+                const int native_left_bearing = has_left_bearings ? rasterized.nativeLeftBearingsPx[index] : 0;
                 const int clamped_left_margin = std::clamp(
-                    optical_ink_min_x - native_lsb,
+                    optical_ink_min_x - native_left_bearing,
                     -tile_pixel_width,
                     tile_pixel_width);
                 kerning_table.glyphs[index].leftMargin = static_cast<int16_t>(clamped_left_margin);
@@ -1001,14 +1006,14 @@ Result<FontImportOutput> convertRasterizedFontToState(
     stats.kerningPairCount = static_cast<int>(state->fontKerning().pairs.size());
     stats.kerningPairSearchTruncated = pair_search_truncated;
 
-    State::ExportProperties export_props = state->exportProperties();
-    export_props.features = static_cast<uint16_t>(
-        State::EXPORT_FEATURE_CHARSET
-        | State::EXPORT_FEATURE_TILES
-        | State::EXPORT_FEATURE_MAP
-        | State::EXPORT_FEATURE_KERNING
-        | (is_bitmap ? State::EXPORT_FEATURE_SCREEN_COLORS : 0U));
-    state->setExportPropertiesDirect(export_props);
+    State::ExportProperties export_properties = state->exportProperties();
+    export_properties.features = static_cast<uint16_t>(
+        static_cast<unsigned int>(State::EXPORT_FEATURE_CHARSET)
+        | static_cast<unsigned int>(State::EXPORT_FEATURE_TILES)
+        | static_cast<unsigned int>(State::EXPORT_FEATURE_MAP)
+        | static_cast<unsigned int>(State::EXPORT_FEATURE_KERNING)
+        | (is_bitmap ? static_cast<unsigned int>(State::EXPORT_FEATURE_SCREEN_COLORS) : 0U));
+    state->setExportPropertiesDirect(export_properties);
     state->clearUndoStack();
 
     FontImportOutput output;

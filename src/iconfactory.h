@@ -14,23 +14,21 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file iconfactory.h
- * @brief HiDPI, palette-aware symbolic vector icons rendered with `QPainter`.
- *
- * Replaces legacy 22x22 raster PNGs with crisp 1x/2x vector glyphs tinted from
- * `QPalette::WindowText` (Normal and Disabled) so toolbars adapt automatically
- * to light and dark themes without requiring `Qt6::Svg`.
- */
+#ifndef VCHAR64_ICONFACTORY_H_
+#define VCHAR64_ICONFACTORY_H_
 
-#pragma once
+// HiDPI, palette-aware symbolic vector icons rendered with `QPainter`.
+//
+// Replaces legacy 22x22 raster PNGs with crisp 1x/2x vector glyphs tinted from
+// `QPalette::WindowText` (Normal and Disabled) so toolbars adapt automatically
+// to light and dark themes without requiring `Qt6::Svg`.
 
 #include <QIcon>
 #include <QPalette>
 
 namespace vchar64::icons {
 
-/** @brief Symbolic toolbar and action glyphs supported by `CreateSymbolicIcon()`. */
+// Symbolic toolbar and action glyphs supported by `CreateSymbolicIcon()`.
 enum class Glyph {
     NewDocument,
     OpenDocument,
@@ -60,13 +58,13 @@ enum class Glyph {
     PlayAnim,
 };
 
-/**
- * @brief Renders a crisp HiDPI `QIcon` for `glyph` tinted from `palette`.
- *
- * Populates both `QIcon::Normal` (`WindowText`) and `QIcon::Disabled`
- * (`Disabled, WindowText`) states at 2x device pixel ratio so icons stay sharp
- * on Retina displays and legible in both Light and Dark modes.
- */
+// Renders a crisp HiDPI `QIcon` for `glyph` tinted from `palette`.
+//
+// Populates both `QIcon::Normal` (`WindowText`) and `QIcon::Disabled`
+// (`Disabled, WindowText`) states at 2x device pixel ratio so icons stay sharp
+// on Retina displays and legible in both Light and Dark modes.
 [[nodiscard]] QIcon CreateSymbolicIcon(Glyph glyph, const QPalette& palette, int logicalSize = 18);
 
 } // namespace vchar64::icons
+
+#endif // VCHAR64_ICONFACTORY_H_

@@ -14,16 +14,13 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-#pragma once
+#ifndef VCHAR64_CORE_TILESETGRIDLAYOUT_H_
+#define VCHAR64_CORE_TILESETGRIDLAYOUT_H_
 
-/**
- * @file tilesetgridlayout.h
- * @brief Pure responsive grid layout, fit-all zoom, and reflow scroll math for `TilesetWidget`.
- *
- * Lives in `vchar64_core` (zero `Qt6::Widgets` dependency) so viewport reflow,
- * widget-bound safety clamping, fit-all zoom optimization, and reflow-aware scroll
- * anchoring are unit-tested headlessly under `QTEST_GUILESS_MAIN`.
- */
+// Pure responsive grid layout, fit-all zoom, and reflow scroll math for
+// `TilesetWidget` with zero `Qt6::Widgets` dependency so viewport reflow,
+// widget-bound safety clamping, fit-all zoom optimization, and reflow-aware
+// scroll anchoring are unit-tested headlessly under `QTEST_GUILESS_MAIN`.
 
 #include <optional>
 
@@ -32,12 +29,9 @@ limitations under the License.
 
 namespace vchar64 {
 
-/**
- * @brief Grid dimensions produced by responsive tileset layout.
- *
- * `tileColumns x tileRows` counts logical tiles, while `charColumns x charRows`
- * expresses the same sheet in 8x8 C64 character cells (`tileColumns * tileWidthChars`).
- */
+// Grid dimensions produced by responsive tileset layout. `tileColumns x
+// tileRows` counts logical tiles, while `charColumns x charRows` expresses the
+// same sheet in 8x8 C64 character cells (`tileColumns * tileWidthChars`).
 struct TilesetGridMetrics {
     int tileColumns = 1;
     int tileRows = 1;
@@ -47,17 +41,16 @@ struct TilesetGridMetrics {
     [[nodiscard]] bool operator==(const TilesetGridMetrics&) const noexcept = default;
 };
 
-/**
- * @brief Computes responsive tileset column and row counts for the available viewport width.
- *
- * Packs as many `tileWidthChars * 8` C64-pixel tiles across `viewportWidthPx` at `zoomLevel`
- * as fit without overflowing `viewportWidthPx` (matching `std::ceil` widget rounding), clamped
- * to `[1, maxTiles]`. When `viewportWidthPx <= 0` (pre-layout or detached widget), falls back
- * to a 4:1 landscape grid that preserves classic `1x1` (`32x8`), `2x2` (`16x4`), and `4x4`
- * (`8x2`) layouts while keeping large tiles horizontal.
- *
- * Example: 47 tiles of `12x12` chars in a `720 px` viewport at `0.5` zoom -> `14 cols x 4 rows`.
- */
+// Computes responsive tileset column and row counts for the available viewport
+// width. Packs as many `tileWidthChars * 8` C64-pixel tiles across
+// `viewportWidthPx` at `zoomLevel` as fit without overflowing
+// `viewportWidthPx` (matching `std::ceil` widget rounding), clamped to
+// `[1, maxTiles]`. When `viewportWidthPx <= 0` (pre-layout or detached widget),
+// falls back to a 4:1 landscape grid that preserves classic 1x1 (32x8), 2x2
+// (16x4), and 4x4 (8x2) layouts while keeping large tiles horizontal.
+//
+// Example: 47 tiles of 12x12 chars in a 720 px viewport at 0.5 zoom ->
+// 14 cols x 4 rows.
 [[nodiscard]] TilesetGridMetrics ComputeResponsiveTilesetGrid(
     int viewportWidthPx,
     int tileWidthChars,
@@ -66,12 +59,10 @@ struct TilesetGridMetrics {
     qreal zoomLevel,
     int borderOffsetPx) noexcept;
 
-/**
- * @brief Clamps `requestedZoom` into `[minZoom, maxZoom]` and below `maxWidgetPx` after reflow.
- *
- * Prevents extreme sheets (such as 4,096 tiles at `32x32` chars) from exceeding Qt's
- * `QWIDGETSIZE_MAX` coordinate ceiling when zooming in reduces the reflowed column count.
- */
+// Clamps `requestedZoom` into `[minZoom, maxZoom]` and below `maxWidgetPx`
+// after reflow. Prevents extreme sheets (such as 4,096 tiles at 32x32 chars)
+// from exceeding Qt's `QWIDGETSIZE_MAX` coordinate ceiling when zooming in
+// reduces the reflowed column count.
 [[nodiscard]] qreal ComputeMaxSafeTilesetZoom(
     int viewportWidthPx,
     int tileWidthChars,
@@ -83,13 +74,11 @@ struct TilesetGridMetrics {
     qreal minZoom,
     qreal maxZoom) noexcept;
 
-/**
- * @brief Returns the largest zoom in `[minZoom, maxZoom]` that fits all tiles inside the viewport.
- *
- * Evaluates every Pareto-optimal `(cols, rows)` breakpoint in `O(sqrt(maxTiles))` time so
- * every tile fits simultaneously within `viewportWidthPx x viewportHeightPx` without scrolling.
- * Returns `std::nullopt` when either viewport dimension is `<= 0`.
- */
+// Returns the largest zoom in `[minZoom, maxZoom]` that fits all tiles inside
+// the viewport, evaluating every Pareto-optimal `(cols, rows)` breakpoint in
+// O(sqrt(maxTiles)) time so every tile fits simultaneously within
+// `viewportWidthPx x viewportHeightPx` without scrolling. Returns
+// `std::nullopt` when either viewport dimension is `<= 0`.
 [[nodiscard]] std::optional<qreal> ComputeFitAllTilesetZoom(
     int viewportWidthPx,
     int viewportHeightPx,
@@ -100,13 +89,11 @@ struct TilesetGridMetrics {
     qreal minZoom,
     qreal maxZoom) noexcept;
 
-/**
- * @brief Computes the scroll offset that keeps the tile under `anchorViewport` fixed after zoom/reflow.
- *
- * Delegates to `vchar64::nav::AnchoredScrollOffset()` when `oldTileColumns == newTileColumns`.
- * When columns reflow, resolves the anchored tile index and local vertical offset before the
- * transition and places that same tile back under `anchorViewport.y()` in the new row layout.
- */
+// Computes the scroll offset that keeps the tile under `anchorViewport` fixed
+// after zoom or reflow. Delegates to `vchar64::nav::AnchoredScrollOffset()`
+// when `oldTileColumns == newTileColumns`. When columns reflow, resolves the
+// anchored tile index and local vertical offset before the transition and
+// places that same tile back under `anchorViewport.y()` in the new row layout.
 [[nodiscard]] QPointF ComputeReflowedScrollOffset(
     const QPointF& oldScroll,
     const QPointF& anchorViewport,
@@ -121,3 +108,5 @@ struct TilesetGridMetrics {
     int borderOffsetPx) noexcept;
 
 } // namespace vchar64
+
+#endif // VCHAR64_CORE_TILESETGRIDLAYOUT_H_

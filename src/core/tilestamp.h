@@ -14,14 +14,14 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file tilestamp.h
- * @brief Rectangular multi-tile map brush stamps, stamp memory, and raster shape helpers (`vchar64_core`).
- */
+#ifndef VCHAR64_CORE_TILESTAMP_H_
+#define VCHAR64_CORE_TILESTAMP_H_
 
-#pragma once
+// Rectangular multi-tile map brush stamps, stamp memory, and raster shape
+// helpers.
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -32,41 +32,46 @@ limitations under the License.
 
 namespace vchar64 {
 
-/**
- * @brief Rectangular `width x height` tile stamp used by `MapWidget` Paint, Line, Rect, and Fill tools.
- *
- * Stores row-major 16-bit tile indices and optional parallel `$D800` Color RAM and
- * Bitmap Screen RAM planes captured from the map or tileset.
- */
+// Rectangular `width x height` tile stamp used by `MapWidget` Paint, Line,
+// Rect, and Fill tools. Stores row-major 16-bit tile indices and optional
+// parallel `$D800` Color RAM and Bitmap Screen RAM planes captured from the
+// map or tileset.
 struct TileStamp {
     int width = 0;
     int height = 0;
     std::vector<uint16_t> tiles;
-    std::vector<uint8_t> colors; /**< Optional per-cell 4-bit `$D800` colors (same size as `tiles` or empty). */
-    std::vector<uint8_t> screenColors; /**< Optional per-cell Screen RAM colors (same size as `tiles` or empty). */
+    // Optional per-cell 4-bit `$D800` colors (same size as `tiles` or empty).
+    std::vector<uint8_t> colors;
+    // Optional per-cell Screen RAM colors (same size as `tiles` or empty).
+    std::vector<uint8_t> screenColors;
 
-    /** @brief Constructs a `1x1` stamp containing `tileIndex`. */
+    // Constructs a 1x1 stamp containing `tileIndex`.
     [[nodiscard]] static TileStamp fromSingleTile(uint16_t tileIndex);
 
-    /** @brief Returns true when `width > 0`, `height > 0`, and `tiles.size() == width * height`. */
+    // Returns true when `width > 0`, `height > 0`, and
+    // `tiles.size() == width * height`.
     [[nodiscard]] bool isValid() const noexcept;
 
-    /** @brief Returns true when the stamp spans more than one tile cell (`width > 1 || height > 1`). */
+    // Returns true when the stamp spans more than one tile cell
+    // (`width > 1 || height > 1`).
     [[nodiscard]] bool isMultiTile() const noexcept;
 
-    /** @brief Returns the tile at `(x, y)` wrapped modulo `(width, height)`. */
+    // Returns the tile at `(x, y)` wrapped modulo `(width, height)`.
     [[nodiscard]] uint16_t tileAtWrapped(int x, int y) const noexcept;
 
-    /** @brief Returns the optional `$D800` color at `(x, y)` wrapped modulo `(width, height)`. */
+    // Returns the optional `$D800` color at `(x, y)` wrapped modulo
+    // `(width, height)`.
     [[nodiscard]] std::optional<uint8_t> colorAtWrapped(int x, int y) const noexcept;
 
-    /** @brief Returns the optional Screen RAM color at `(x, y)` wrapped modulo `(width, height)`. */
+    // Returns the optional Screen RAM color at `(x, y)` wrapped modulo
+    // `(width, height)`.
     [[nodiscard]] std::optional<uint8_t> screenColorAtWrapped(int x, int y) const noexcept;
 
-    /** @brief Picks a cell index in `[0, tiles.size())` deterministically from `seed` for Random Stamp mode. */
+    // Picks a cell index in `[0, tiles.size())` deterministically from `seed`
+    // for Random Stamp mode.
     [[nodiscard]] size_t pickRandomCellIndex(uint32_t seed) const noexcept;
 
-    /** @brief Clamps all tile indices to `[0, maxTiles - 1]`. */
+    // Clamps all tile indices to `[0, maxTiles - 1]`.
     void clampTiles(int maxTiles) noexcept;
 
     [[nodiscard]] bool operator==(const TileStamp& other) const noexcept
@@ -84,7 +89,7 @@ struct TileStamp {
     }
 };
 
-/** @brief Nine-slot (`1..9`) stamp memory bank for instant level-design brush recall. */
+// Nine-slot (1..9) stamp memory bank for instant level-design brush recall.
 struct StampMemory {
     static constexpr int kSlotCount = 9;
 
@@ -96,10 +101,14 @@ struct StampMemory {
     void clearAll();
 };
 
-/** @brief Computes 8-connected Bresenham grid cells along the segment from `start` to `end` (inclusive). */
+// Computes 8-connected Bresenham grid cells along the segment from `start` to
+// `end` (inclusive).
 [[nodiscard]] std::vector<QPoint> ComputeBresenhamLine(const QPoint& start, const QPoint& end);
 
-/** @brief Computes grid cells forming a filled or hollow 1-cell-thick rectangle over `rect`. */
+// Computes grid cells forming a filled or hollow 1-cell-thick rectangle over
+// `rect`.
 [[nodiscard]] std::vector<QPoint> ComputeRectPoints(const QRect& rect, bool filled);
 
 } // namespace vchar64
+
+#endif // VCHAR64_CORE_TILESTAMP_H_

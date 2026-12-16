@@ -14,22 +14,26 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file utils.h
- * @brief 8-bit ASCII-to-screencode conversion helpers for Commodore and Atari mappings.
- */
+// 8-bit ASCII-to-screencode conversion helpers for Commodore and Atari
+// mappings.
 
-#pragma once
+#ifndef VCHAR64_UTILS_H_
+#define VCHAR64_UTILS_H_
 
 #include <QtGlobal>
 
 class State;
 
-/** @brief Maps a printable ASCII code to a C64 screen code, probing the active charset if needed. */
+// Maps a printable ASCII code to a C64 screen code, probing the active charset
+// if needed.
 [[nodiscard]] quint8 utilsAsciiToScreenCode(const State* state, quint8 ascii);
 
-/** @brief Maps a printable ASCII code to its standard Commodore 8-bit PETSCII screen code. */
+// Maps a printable ASCII code to its standard Commodore 8-bit PETSCII screen
+// code.
 [[nodiscard]] quint8 utilsAsciiToCommodore8Bit(quint8 ascii);
 
-/** @brief Maps a printable ASCII code to its standard Atari 8-bit ATASCII internal screen code. */
+// Maps a printable ASCII code to its standard Atari 8-bit ATASCII internal
+// screen code.
 [[nodiscard]] quint8 utilsAsciiToAtari8Bit(quint8 ascii);
+
+#endif // VCHAR64_UTILS_H_

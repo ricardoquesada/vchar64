@@ -22,40 +22,49 @@ limitations under the License.
 // deduplication limits backed by headless vchar64::ImageConverter.
 
 #include "importimagedialog.h"
+#include "ui_importimagedialog.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <utility>
 
+#include <QBoxLayout>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
+#include <QImage>
 #include <QImageReader>
 #include <QLabel>
+#include <QLayout>
 #include <QLineEdit>
 #include <QMouseEvent>
+#include <QObject>
 #include <QPoint>
 #include <QPushButton>
+#include <QRect>
 #include <QSignalBlocker>
 #include <QSize>
 #include <QSlider>
 #include <QSpinBox>
+#include <QString>
 #include <QTimer>
+#include <QWidget>
 
 #include "colorrectwidget.h"
 #include "core/documentimagerenderer.h"
+#include "core/imageconverter.h"
 #include "core/result.h"
 #include "importimagepreviewwidget.h"
 #include "preferences.h"
 #include "selectcolordialog.h"
 #include "state.h"
-#include "ui_importimagedialog.h"
 
 namespace {
 
@@ -212,8 +221,8 @@ ImportImageDialog::ImportImageDialog(QWidget* parent)
     ui->widgetD024->setInteractive(true);
     ui->widgetGlobalFg->setInteractive(true);
 
-    const QString last_dir = Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Image);
-    ui->lineEditFilename->setText(last_dir);
+    const QString last_directory = Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Image);
+    ui->lineEditFilename->setText(last_directory);
 
     _debounceTimer->setSingleShot(true);
     _debounceTimer->setInterval(kConversionDebounceMs);
@@ -315,7 +324,7 @@ void ImportImageDialog::mousePressEvent(QMouseEvent* event)
         }
     }
 
-    const bool is_text_mc = (CharacterModeForIndex(ui->comboCharacterMode->currentIndex())
+    const bool is_text_multicolor = (CharacterModeForIndex(ui->comboCharacterMode->currentIndex())
         == State::CHARACTER_MODE_MULTICOLOR);
     const std::array<ColorRectWidget*, 5> register_swatches = {
         ui->widgetD021,
@@ -335,21 +344,21 @@ void ImportImageDialog::mousePressEvent(QMouseEvent* event)
         // Switch to Manual register mode during picking so live preview reflects the chosen swatch;
         // canceling restores both the prior color and prior register selection mode.
         const int previous_register_index = ui->comboRegisterMode->currentIndex();
-        const bool mask_text_mc_fg = (swatch_index == 4U) && is_text_mc;
+        const bool mask_text_multicolor_foreground = (swatch_index == 4U) && is_text_multicolor;
         uint8_t& target_color = (swatch_index < 4U)
             ? _manualBgColors[swatch_index]
             : _manualGlobalFg;
         const uint8_t previous_color = target_color;
 
         {
-            const QSignalBlocker block_reg(ui->comboRegisterMode);
+            const QSignalBlocker block_register_mode(ui->comboRegisterMode);
             ui->comboRegisterMode->setCurrentIndex(2);
         }
 
         const SelectColorDialog::LivePickResult pick = SelectColorDialog::pickLiveColor(
             this,
             previous_color,
-            mask_text_mc_fg,
+            mask_text_multicolor_foreground,
             [this, &target_color](uint8_t color_index) {
                 target_color = color_index;
                 updateSwatchDisplay();
@@ -365,7 +374,7 @@ void ImportImageDialog::mousePressEvent(QMouseEvent* event)
         } else {
             target_color = previous_color;
             {
-                const QSignalBlocker block_reg(ui->comboRegisterMode);
+                const QSignalBlocker block_register_mode(ui->comboRegisterMode);
                 ui->comboRegisterMode->setCurrentIndex(previous_register_index);
             }
             if (pick.previewChanged) {
@@ -633,31 +642,31 @@ void ImportImageDialog::runConversionNow()
 void ImportImageDialog::updateControlStates()
 {
     const State::CharacterMode char_mode = CharacterModeForIndex(ui->comboCharacterMode->currentIndex());
-    const State::ForegroundColorMode fg_mode = ForegroundModeForIndex(ui->comboForegroundMode->currentIndex());
+    const State::ForegroundColorMode foreground_mode = ForegroundModeForIndex(ui->comboForegroundMode->currentIndex());
     const vchar64::ImageScaleMode scale_mode = ScaleModeForIndex(ui->comboScaleMode->currentIndex());
     const vchar64::ImageDitherMode dither_mode = DitherModeForIndex(ui->comboDitherMode->currentIndex());
 
-    const bool is_text_mc = (char_mode == State::CHARACTER_MODE_MULTICOLOR);
+    const bool is_text_multicolor = (char_mode == State::CHARACTER_MODE_MULTICOLOR);
     const bool is_ecm = (char_mode == State::CHARACTER_MODE_EXTENDED_COLOR);
-    const bool is_bitmap_hr = (char_mode == State::CHARACTER_MODE_BITMAP_HIRES);
-    const bool is_bitmap_mc = (char_mode == State::CHARACTER_MODE_BITMAP_MULTICOLOR);
-    const bool is_bitmap = is_bitmap_hr || is_bitmap_mc;
-    const bool is_mc_geometry = is_text_mc || is_bitmap_mc;
-    const bool is_global_fg = (fg_mode == State::FOREGROUND_COLOR_GLOBAL);
+    const bool is_bitmap_hires = (char_mode == State::CHARACTER_MODE_BITMAP_HIRES);
+    const bool is_bitmap_multicolor = (char_mode == State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+    const bool is_bitmap = is_bitmap_hires || is_bitmap_multicolor;
+    const bool is_multicolor_geometry = is_text_multicolor || is_bitmap_multicolor;
+    const bool is_global_foreground = (foreground_mode == State::FOREGROUND_COLOR_GLOBAL);
 
     ui->spinCustomCharsW->setEnabled(scale_mode == vchar64::ImageScaleMode::kCustomChars);
     ui->spinCustomCharsH->setEnabled(scale_mode == vchar64::ImageScaleMode::kCustomChars);
-    ui->checkBoxDoubleWideMc->setEnabled(is_mc_geometry && scale_mode == vchar64::ImageScaleMode::kOriginal);
+    ui->checkBoxDoubleWideMc->setEnabled(is_multicolor_geometry && scale_mode == vchar64::ImageScaleMode::kOriginal);
 
     const bool dither_enabled = (dither_mode != vchar64::ImageDitherMode::kNone);
     ui->sliderDitherStrength->setEnabled(dither_enabled);
     ui->spinDitherStrength->setEnabled(dither_enabled);
 
-    ui->widgetD021->setEnabled(!is_bitmap_hr);
-    ui->widgetD022->setEnabled(is_text_mc || is_ecm || (is_bitmap && is_global_fg));
-    ui->widgetD023->setEnabled(is_text_mc || is_ecm || (is_bitmap && is_global_fg));
+    ui->widgetD021->setEnabled(!is_bitmap_hires);
+    ui->widgetD022->setEnabled(is_text_multicolor || is_ecm || (is_bitmap && is_global_foreground));
+    ui->widgetD023->setEnabled(is_text_multicolor || is_ecm || (is_bitmap && is_global_foreground));
     ui->widgetD024->setEnabled(is_ecm);
-    ui->widgetGlobalFg->setEnabled(is_global_fg && !is_bitmap_hr);
+    ui->widgetGlobalFg->setEnabled(is_global_foreground && !is_bitmap_hires);
     ui->widgetAlphaMatte->setEnabled(true);
 
     // Update spinMaxChars ceiling (64 in ECM, 4,096 in Bitmap, 256 in Text HR/MC).
@@ -666,10 +675,10 @@ void ImportImageDialog::updateControlStates()
     if (ui->spinMaxChars->maximum() != new_max_chars) {
         const QSignalBlocker block_max(ui->spinMaxChars);
         const int previous_max = ui->spinMaxChars->maximum();
-        const int previous_val = ui->spinMaxChars->value();
-        const bool was_at_max = (previous_val == previous_max);
+        const int previous_value = ui->spinMaxChars->value();
+        const bool was_at_max = (previous_value == previous_max);
         ui->spinMaxChars->setMaximum(new_max_chars);
-        if (is_bitmap && previous_val <= 256) {
+        if (is_bitmap && previous_value <= 256) {
             ui->spinMaxChars->setValue(kDefaultBitmapMaxChars);
         } else if (was_at_max) {
             ui->spinMaxChars->setValue(new_max_chars);
@@ -691,27 +700,27 @@ void ImportImageDialog::updateControlStates()
 
 void ImportImageDialog::updateSwatchDisplay()
 {
-    const bool is_text_mc = (CharacterModeForIndex(ui->comboCharacterMode->currentIndex())
+    const bool is_text_multicolor = (CharacterModeForIndex(ui->comboCharacterMode->currentIndex())
         == State::CHARACTER_MODE_MULTICOLOR);
     const bool use_resolved = (_imageLoaded
         && _output.state != nullptr
         && RegisterModeForIndex(ui->comboRegisterMode->currentIndex()) != vchar64::RegisterSelectionMode::kManual);
 
-    const std::array<uint8_t, 4>& bg_colors = use_resolved
+    const std::array<uint8_t, 4>& background_colors = use_resolved
         ? _output.stats.resolvedBgColors
         : _manualBgColors;
-    const uint8_t raw_global_fg = use_resolved
+    const uint8_t raw_global_foreground = use_resolved
         ? _output.stats.resolvedGlobalForeground
         : _manualGlobalFg;
-    const uint8_t display_global_fg = is_text_mc
-        ? static_cast<uint8_t>(raw_global_fg & 0x07U)
-        : static_cast<uint8_t>(raw_global_fg & 0x0FU);
+    const uint8_t display_global_foreground = is_text_multicolor
+        ? static_cast<uint8_t>(raw_global_foreground & 0x07U)
+        : static_cast<uint8_t>(raw_global_foreground & 0x0FU);
 
-    ui->widgetD021->setColorIndex(static_cast<int>(bg_colors[0] & 0x0FU));
-    ui->widgetD022->setColorIndex(static_cast<int>(bg_colors[1] & 0x0FU));
-    ui->widgetD023->setColorIndex(static_cast<int>(bg_colors[2] & 0x0FU));
-    ui->widgetD024->setColorIndex(static_cast<int>(bg_colors[3] & 0x0FU));
-    ui->widgetGlobalFg->setColorIndex(static_cast<int>(display_global_fg & 0x0FU));
+    ui->widgetD021->setColorIndex(static_cast<int>(background_colors[0] & 0x0FU));
+    ui->widgetD022->setColorIndex(static_cast<int>(background_colors[1] & 0x0FU));
+    ui->widgetD023->setColorIndex(static_cast<int>(background_colors[2] & 0x0FU));
+    ui->widgetD024->setColorIndex(static_cast<int>(background_colors[3] & 0x0FU));
+    ui->widgetGlobalFg->setColorIndex(static_cast<int>(display_global_foreground & 0x0FU));
     ui->widgetAlphaMatte->setColorIndex(static_cast<int>(_alphaMatteColor & 0x0FU));
 }
 
@@ -792,14 +801,14 @@ void ImportImageDialog::updateSelectionLabel()
 void ImportImageDialog::resetColorAdjustments()
 {
     {
-        const QSignalBlocker block_b_slider(ui->sliderBrightness);
-        const QSignalBlocker block_b_spin(ui->spinBrightness);
-        const QSignalBlocker block_c_slider(ui->sliderContrast);
-        const QSignalBlocker block_c_spin(ui->spinContrast);
-        const QSignalBlocker block_s_slider(ui->sliderSaturation);
-        const QSignalBlocker block_s_spin(ui->spinSaturation);
-        const QSignalBlocker block_g_slider(ui->sliderGamma);
-        const QSignalBlocker block_g_spin(ui->doubleSpinGamma);
+        const QSignalBlocker block_brightness_slider(ui->sliderBrightness);
+        const QSignalBlocker block_brightness_spin(ui->spinBrightness);
+        const QSignalBlocker block_contrast_slider(ui->sliderContrast);
+        const QSignalBlocker block_contrast_spin(ui->spinContrast);
+        const QSignalBlocker block_saturation_slider(ui->sliderSaturation);
+        const QSignalBlocker block_saturation_spin(ui->spinSaturation);
+        const QSignalBlocker block_gamma_slider(ui->sliderGamma);
+        const QSignalBlocker block_gamma_spin(ui->doubleSpinGamma);
 
         ui->sliderBrightness->setValue(0);
         ui->spinBrightness->setValue(0);
@@ -875,9 +884,9 @@ vchar64::ImageConversionOptions ImportImageDialog::buildConversionOptions() cons
     options.scaleMode = ScaleModeForIndex(ui->comboScaleMode->currentIndex());
     options.customCharSize = QSize(ui->spinCustomCharsW->value(), ui->spinCustomCharsH->value());
     options.smoothScaling = ui->checkBoxSmoothScaling->isChecked();
-    const bool is_mc_geometry = (options.characterMode == State::CHARACTER_MODE_MULTICOLOR
+    const bool is_multicolor_geometry = (options.characterMode == State::CHARACTER_MODE_MULTICOLOR
         || options.characterMode == State::CHARACTER_MODE_BITMAP_MULTICOLOR);
-    options.doubleWideSourcePixels = (is_mc_geometry
+    options.doubleWideSourcePixels = (is_multicolor_geometry
         && options.scaleMode == vchar64::ImageScaleMode::kOriginal
         && ui->checkBoxDoubleWideMc->isChecked());
     // Always crop to the selected region (preserveFullCanvasMap is reserved for fixed 40x25 Koala imports).

@@ -14,18 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file mainwindow.h
- * @brief Top-level desktop application shell and `DocumentSession` RAII owner (`vchar64` GUI target).
- *
- * Orchestrates multiple concurrent `State` documents via a central document tab bar
- * above the primary `MapWidget` canvas, routes active-document signals exclusively
- * through `ActiveDocumentRelay` (`O(1)` connections regardless of open tab count),
- * wires `ClipboardCodec` MIME Copy/Cut/Paste, and manages target-explicit save and
- * close lifecycles.
- */
-
-#pragma once
+#ifndef VCHAR64_MAINWINDOW_H_
+#define VCHAR64_MAINWINDOW_H_
 
 #include <memory>
 #include <vector>
@@ -43,22 +33,22 @@ limitations under the License.
 #include "state.h"
 
 QT_BEGIN_NAMESPACE
-class QUndoView;
+class QCloseEvent;
 class QComboBox;
+class QDragEnterEvent;
+class QDragLeaveEvent;
+class QDropEvent;
+class QEvent;
+class QKeyEvent;
 class QLabel;
 class QLineEdit;
 class QMenu;
+class QResizeEvent;
 class QSpinBox;
 class QStackedWidget;
 class QTabBar;
 class QToolButton;
-class QEvent;
-class QCloseEvent;
-class QDragEnterEvent;
-class QDragLeaveEvent;
-class QDropEvent;
-class QKeyEvent;
-class QResizeEvent;
+class QUndoView;
 QT_END_NAMESPACE
 
 namespace Ui {
@@ -67,7 +57,6 @@ class MainWindow;
 
 class ActiveDocumentRelay;
 class BigCharWidget;
-class State;
 class WelcomeWidget;
 class ZoomableView;
 struct UpdateInfo;
@@ -76,69 +65,57 @@ namespace vchar64 {
 struct AssetOptimizationOptions;
 struct AssetOptimizationPlan;
 struct AssetOptimizationStats;
-}
+} // namespace vchar64
 
-/**
- * @brief Primary application window owning open `DocumentSession` instances, docks, and actions.
- *
- * Ownership model:
- *
- * - Each open project lives in a `DocumentSession` owning `std::unique_ptr<State>`,
- *   indexed 1:1 with `_documentTabBar`.
- * - The central `MapWidget` and all dock canvases (`BigCharWidget`, `CharsetWidget`,
- *   `TilesetWidget`, `PaletteWidget`) observe the active document exclusively through
- *   `ActiveDocumentRelay` using non-owning `QPointer<State>` references.
- */
+// Primary desktop application window owning open DocumentSession instances,
+// docks, and actions.
+//
+// Ownership model:
+// - Each open project lives in a DocumentSession owning std::unique_ptr<State>,
+//   indexed 1:1 with _documentTabBar above the primary MapWidget canvas.
+// - The central MapWidget and all dock canvases (BigCharWidget, CharsetWidget,
+//   TilesetWidget, PaletteWidget) observe the active document exclusively
+//   through ActiveDocumentRelay using non-owning QPointer<State> references.
+// - Wires ClipboardCodec MIME Copy/Cut/Paste and manages target-explicit save
+//   and close lifecycles.
 class MainWindow : public QMainWindow {
     Q_OBJECT
-
-    static constexpr int MAX_RECENT_FILES = 20;
 
 public:
     static MainWindow* getInstance();
     static void deleteInstance();
 
-    /**
-     * @brief Adopts exclusive RAII ownership of @p state into an MDI DocumentSession.
-     */
+    // Adopts exclusive RAII ownership of state into a DocumentSession.
     BigCharWidget* adoptDocument(std::unique_ptr<State> state);
 
-    /**
-     * @brief Saves @p targetState in place (or prompts Save As if never saved).
-     *
-     * Operates explicitly on @p targetState even when its MDI subwindow is inactive.
-     * @return true if the document was saved cleanly; false on user cancel or I/O error.
-     */
+    // Saves targetState in place (or prompts Save As if never saved). Operates
+    // explicitly on targetState even when its document tab is inactive. Returns
+    // true if the document was saved cleanly, or false on user cancel or I/O
+    // error.
     bool saveDocument(State* targetState);
 
-    /**
-     * @brief Prompts for a destination path and saves @p targetState as a `.vchar64proj`.
-     * @return true if saved cleanly; false on user cancel or I/O error.
-     */
+    // Prompts for a destination path and saves targetState as a .vchar64proj
+    // file. Returns true if saved cleanly, or false on user cancel or I/O error.
     bool saveAsDocument(State* targetState);
 
-    /**
-     * @brief Prompts to save @p targetState if modified, then closes its tab and destroys its session.
-     * @return true if the document closed cleanly; false if the user canceled or saving failed.
-     */
+    // Prompts to save the document at index if modified, then closes its tab
+    // and destroys its session. Returns true if the document closed cleanly, or
+    // false if the user canceled or saving failed.
     bool closeDocument(int index);
 
-    /**
-     * @brief Prompts to save every dirty document before closing any tab; aborts with all
-     *        documents intact if any prompt is canceled or fails to save.
-     * @return true if all documents closed cleanly; false if closing was canceled.
-     */
+    // Prompts to save every dirty document before closing any tab. Aborts with
+    // all documents intact if any prompt is canceled or fails to save. Returns
+    // true if all documents closed cleanly, or false if closing was canceled.
     bool closeAllDocuments();
 
     void openDefaultDocument();
     void readSettings();
-    /** @brief Returns true when no persisted geometry exists or the restored window is maximized. */
+    // Returns true when no persisted geometry exists or the restored window is
+    // maximized.
     [[nodiscard]] bool shouldStartMaximized() const noexcept { return _startMaximized; }
-    /**
-     * @brief Applies a palette swatch click to the active pen and, when `MapWidget`
-     *        is focused in `SELECT_MODE` under `FOREGROUND_COLOR_PER_CHAR`, recolors
-     *        the selected map cells in a single undo macro.
-     */
+    // Applies a palette swatch click to the active pen. When MapWidget is
+    // focused in SELECT_MODE under FOREGROUND_COLOR_PER_CHAR, recolors the
+    // selected map cells in a single undo macro.
     void applyPaletteColor(int pen, int color);
 
 public slots:
@@ -155,11 +132,14 @@ public slots:
     void onActiveStateChanged(State* state);
     void onCharIndexUpdated(int charIndex);
     void onTileIndexUpdated(int tileIndex);
-    /** @brief Synchronizes map tabs, map menu actions, and the status bar when the active map changes. */
+    // Synchronizes map tabs, map menu actions, and the status bar when the
+    // active map changes.
     void onMapIndexUpdated(int mapIndex);
-    /** @brief Synchronizes mode controls, pen labels/enables, status bar, and tile transforms with `mode`. */
+    // Synchronizes mode controls, pen labels and enables, the status bar, and
+    // tile transforms with mode.
     void onCharacterModeChanged(State::CharacterMode mode);
-    /** @brief Refreshes pen enables, tile transforms, and color UI when Multicolor status changes. */
+    // Refreshes pen enables, tile transforms, and color UI when Multicolor
+    // status changes.
     void onMulticolorModeToggled(bool newvalue);
     void onTilePropertiesUpdated();
     void onTileCompositionUpdated(int tileIndex);
@@ -211,33 +191,42 @@ protected:
     void selectSameTileInMap();
     void setupTileEditorDock();
     void setupMapWorkspace();
-    /** @brief Rebuilds `View -> Layouts` with built-in presets and user-saved layouts. */
+    // Rebuilds View -> Layouts with built-in presets and user-saved layouts.
     void rebuildLayoutsMenu();
-    /** @brief Applies one of the built-in workspace layout presets (`Map`, `Tile`, `Charset`). */
+    // Applies one of the built-in workspace layout presets (Map, Tile,
+    // Charset).
     void applyLayoutPreset(int presetIndex);
-    /** @brief Prompts before discarding unsaved edits on `state`. Returns true if closing may proceed. */
+    // Prompts before discarding unsaved edits on state. Returns true if closing
+    // may proceed.
     [[nodiscard]] bool maybeSaveDocument(State* state);
-    /** @brief Confirms save/discard for every dirty session without closing any tab. */
+    // Confirms save or discard for every dirty session without closing any tab.
     [[nodiscard]] bool confirmSaveAllDocuments();
-    /** @brief Tears down all open sessions and tabs without prompting. */
+    // Tears down all open sessions and tabs without prompting.
     void closeAllDocumentsWithoutPrompt();
-    /** @brief Opens an untitled project, optionally seeded from embedded resource @p resourcePath. */
+    // Opens an untitled project, optionally seeded from embedded resource
+    // resourcePath.
     void createUntitledProject(const QString& resourcePath = QString());
-    /** @brief Resizes the active document's map width (`isWidth == true`) or height and reverts spinboxes on rejection. */
+    // Resizes the active document's map width (when isWidth is true) or height
+    // and reverts spinboxes on rejection.
     void resizeMapDimension(bool isWidth, int newValue);
-    /** @brief Schedules repaints for the palette grid and all 5 pen color swatches. */
+    // Schedules repaints for the palette grid and all 5 pen color swatches.
     void repaintColorDock();
-    /** @brief Activates the document at `index` in `_sessions` (or clears the relay when `-1`). */
+    // Activates the document at index in _sessions (or clears the relay when
+    // index is -1).
     void activateDocumentIndex(int index);
-    /** @brief Updates the active session's file path, display title, and tab label/tooltip. */
+    // Updates the target session's file path, display title, and tab
+    // label/tooltip.
     void setDocumentPathAndTitle(State* targetState, const QString& filePath, const QString& title);
-    /** @brief Refreshes tab titles (`*` dirty suffix) and tooltips from `_sessions`. */
+    // Refreshes tab titles (with * dirty suffix) and tooltips from _sessions.
     void syncDocumentTabs();
-    /** @brief Updates `_mapTabBar` tab count, custom names, tooltips, and selection from `State` with signals blocked. */
+    // Updates _mapTabBar tab count, custom names, tooltips, and selection from
+    // State with signals blocked.
     void syncMapTabs();
-    /** @brief Prompts to rename map `mapIndex` (clearing the input resets to the default `Map N` label). */
+    // Prompts to rename map mapIndex; clearing the input resets to the default
+    // "Map N" label.
     void promptRenameMap(int mapIndex);
-    /** @brief Enables or disables map add, duplicate, delete, and navigation actions for the active document. */
+    // Enables or disables map add, duplicate, delete, and navigation actions
+    // for the active document.
     void updateMapActions();
     void checkForUpdates();
 
@@ -249,69 +238,81 @@ protected:
 
     void activateRadioButtonIndex(int pen);
     void syncPenSelectionControls(const State* state);
-    /**
-     * @brief Enables pen controls valid for the active mode/tile and falls back to `PEN_FOREGROUND` if needed.
-     * @return `true` if the selected pen fell back to `PEN_FOREGROUND`; `false` otherwise.
-     */
+    // Enables pen controls valid for the active mode/tile and falls back to
+    // PEN_FOREGROUND if needed. Returns true if the selected pen fell back to
+    // PEN_FOREGROUND.
     bool updatePenControls(State* state);
-    /** @brief Enables or disables tile rotation and spatial transform actions based on mode and ECM/arbitrary glyph aliasing. */
+    // Enables or disables tile rotation and spatial transform actions based on
+    // mode and ECM/arbitrary glyph aliasing.
     void updateTileTransformActions(const State* state);
-    /** @brief Enables or disables arbitrary tile composition management actions (`Add`, `Duplicate`, `Delete`, `Detach`). */
+    // Enables or disables arbitrary tile composition management actions (Add,
+    // Duplicate, Delete, Detach).
     void updateTileCompositionActions(const State* state);
-    /** @brief Enables or disables `Tools` menu actions (such as `Sort Tiles by Color`) for `state`. */
+    // Enables or disables Tools menu actions (such as Sort Tiles by Color) for
+    // state.
     void updateToolsActions(const State* state);
-    /** @brief Applies lossless asset optimization options to the active document and updates the status bar. */
+    // Applies lossless asset optimization options to the active document and
+    // updates the status bar.
     void applyOptimization(const vchar64::AssetOptimizationOptions& options, const QString& undoText);
-    /** @brief Applies a precomputed optimization plan to the active document and updates the status bar. */
+    // Applies a precomputed optimization plan to the active document and
+    // updates the status bar.
     void applyOptimizationPlan(vchar64::AssetOptimizationPlan plan, const QString& undoText);
-    /** @brief Displays a human-readable status-bar summary for completed asset optimization stats. */
+    // Displays a human-readable status-bar summary for completed asset
+    // optimization stats.
     void reportOptimizationStats(const vchar64::AssetOptimizationStats& stats);
-    /** @brief Synchronizes `actionEditMode_Compose` checked/enabled state with the active document and editor. */
+    // Synchronizes actionEditMode_Compose checked/enabled state with the active
+    // document and editor.
     void syncEditModeAction(const State* state);
     void activatePalette(int paletteIndex);
 
     void updateMenus();
     void updateUndoRedoActions(const State* state);
     void updateWindowModifiedFlag();
-    /** @brief Returns the last-focused canvas as a `ZoomableView`, falling back to the map. */
+    // Returns the last-focused canvas as a ZoomableView, falling back to the
+    // map.
     [[nodiscard]] ZoomableView* activeZoomableView() const;
-    /** @brief Refreshes the status-bar zoom label from `activeZoomableView()`. */
+    // Refreshes the status-bar zoom label from activeZoomableView().
     void updateZoomStatus();
 
-    /** @brief Switches the active map tool and synchronizes menu/toolbar check states. */
+    // Synchronizes the map tool options bar with mode.
     void syncMapToolOptionsBar(MapWidget::MapMode mode);
+    // Switches the active map tool and synchronizes menu/toolbar check states.
     void setMapMode(MapWidget::MapMode mode);
     void closeEvent(QCloseEvent* event) override;
     void changeEvent(QEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
-    /** @brief Applies crisp HiDPI palette-tinted vector icons to toolbar and menu actions. */
+    // Applies crisp HiDPI palette-tinted vector icons to toolbar and menu
+    // actions.
     void applySymbolicIcons();
-    /** @brief Accepts drags carrying at least one file `FileUtils::classifyDroppedFiles()` allows. */
+    // Accepts drags carrying at least one file allowed by
+    // FileUtils::classifyDroppedFiles().
     void dragEnterEvent(QDragEnterEvent* event) override;
-    /** @brief Hides the drag-and-drop overlay when a drag leaves the window. */
+    // Hides the drag-and-drop overlay when a drag leaves the window.
     void dragLeaveEvent(QDragLeaveEvent* event) override;
-    /** @brief Accepts the drop and queues `processDroppedFiles()` so modal UI never runs inside the drop. */
+    // Accepts the drop and queues processDroppedFiles() so modal UI never runs
+    // inside the drop handler.
     void dropEvent(QDropEvent* event) override;
-    /** @brief Displays a translucent drop-target overlay describing what the dragged files will do. */
+    // Displays a translucent drop-target overlay describing what the dragged
+    // files will do.
     void showDropOverlay(const QList<FileUtils::DroppedFile>& files);
-    /** @brief Hides the drag-and-drop overlay. */
+    // Hides the drag-and-drop overlay.
     void hideDropOverlay();
-    /** @brief Opens or imports each classified dropped file, in order. */
+    // Opens or imports each classified dropped file in order.
     void processDroppedFiles(const QList<FileUtils::DroppedFile>& files);
-    /** @brief Runs the VICE snapshot import dialog, pre-loaded with @p preselectedPath if non-empty. */
+    // Runs the VICE snapshot import dialog, pre-loaded with preselectedPath if
+    // non-empty.
     void runImportVICEDialog(const QString& preselectedPath);
-    /** @brief Runs the Koala import dialog, pre-loaded with @p preselectedPath if non-empty. */
+    // Runs the Koala import dialog, pre-loaded with preselectedPath if
+    // non-empty.
     void runImportKoalaDialog(const QString& preselectedPath);
-    /**
-     * @brief Runs the modal image import dialog, optionally pre-loaded with @p preselectedPath,
-     *        and adopts the resulting `State` into a new MDI document on acceptance.
-     */
+    // Runs the modal image import dialog, optionally pre-loaded with
+    // preselectedPath, and adopts the resulting State into a new document on
+    // acceptance.
     void runImportImageDialog(const QString& preselectedPath = QString());
-    /**
-     * @brief Runs the modal TTF/OTF font import dialog, optionally pre-loaded with @p preselectedPath,
-     *        and adopts the resulting untitled `State` into a new MDI document on acceptance.
-     */
+    // Runs the modal TTF/OTF font import dialog, optionally pre-loaded with
+    // preselectedPath, and adopts the resulting untitled State into a new
+    // document on acceptance.
     void runImportFontDialog(const QString& preselectedPath = QString());
     bool eventFilter(QObject* watched, QEvent* event) override;
 
@@ -320,9 +321,10 @@ protected:
 
     [[nodiscard]] State::CopyRange copySelectionToClipboard(const State* state);
     [[nodiscard]] bool hasValidClipboardPayload() const;
-    /** @brief Pastes VChar64 clipboard data; when `tileRefsOnly` is true, pastes only tile char references/colors. */
+    // Pastes VChar64 clipboard data; when tileRefsOnly is true, pastes only
+    // tile character references and colors.
     void pasteFromClipboard(bool tileRefsOnly);
-    /** @brief Synchronizes enabled state of `Paste` and `Paste Tile References Only`. */
+    // Synchronizes enabled state of Paste and Paste Tile References Only.
     void updatePasteActions();
 
 private slots:
@@ -353,15 +355,15 @@ private slots:
     void on_actionPrevious_Tile_triggered();
     void on_actionImportVICESnapshot_triggered();
     void on_actionReset_Layout_triggered();
-    /** @brief Zooms the last-focused canvas in by one 1.25x step. */
+    // Zooms the last-focused canvas in by one 1.25x step.
     void on_actionZoom_In_triggered();
-    /** @brief Zooms the last-focused canvas out by one 1.25x step. */
+    // Zooms the last-focused canvas out by one 1.25x step.
     void on_actionZoom_Out_triggered();
-    /** @brief Fits the last-focused canvas's content into its visible area. */
+    // Fits the last-focused canvas's content into its visible area.
     void on_actionZoom_To_Fit_triggered();
-    /** @brief Resets the last-focused canvas to one logical px per C64 px (100%). */
+    // Resets the last-focused canvas to one logical px per C64 px (100%).
     void on_actionZoom_Actual_Size_triggered();
-    /** @brief Shows `Selection: WxH` in the status bar for multi-cell map selections. */
+    // Shows "Selection: WxH" in the status bar for multi-cell map selections.
     void onMapSelectionSizeChanged(QSize selectionSize);
     void on_actionClose_triggered();
     void on_actionClose_All_triggered();
@@ -376,15 +378,15 @@ private slots:
     void onTileNameEditingFinished();
 
     void on_actionMap_Properties_triggered();
-    /** @brief Appends a blank map via `State::mapAdd()`. */
+    // Appends a blank map via State::mapAdd().
     void on_actionAdd_Map_triggered();
-    /** @brief Duplicates the active map via `State::mapDuplicate()`. */
+    // Duplicates the active map via State::mapDuplicate().
     void on_actionDuplicate_Map_triggered();
-    /** @brief Deletes the active map via `State::mapDelete()`. */
+    // Deletes the active map via State::mapDelete().
     void on_actionDelete_Map_triggered();
-    /** @brief Advances to the next map (wrapping around). */
+    // Advances to the next map, wrapping around.
     void on_actionNext_Map_triggered();
-    /** @brief Moves to the previous map (wrapping around). */
+    // Moves to the previous map, wrapping around.
     void on_actionPrevious_Map_triggered();
 
     void onMapSizeUpdated();
@@ -401,6 +403,8 @@ private:
         QString title;
         std::vector<QMetaObject::Connection> sessionConnections;
     };
+
+    static constexpr int MAX_RECENT_FILES = 20;
 
     [[nodiscard]] DocumentSession* findSessionByState(const State* targetState) noexcept;
     [[nodiscard]] const DocumentSession* findSessionByState(const State* targetState) const noexcept;
@@ -496,3 +500,5 @@ private:
     QColor _lastIconNormalColor;
     QColor _lastIconDisabledColor;
 };
+
+#endif // VCHAR64_MAINWINDOW_H_

@@ -21,12 +21,17 @@ limitations under the License.
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 
+#include <QCursor>
 #include <QEvent>
 #include <QGestureEvent>
 #include <QMouseEvent>
 #include <QNativeGestureEvent>
+#include <QObject>
 #include <QPinchGesture>
+#include <QPointF>
+#include <QTimer>
 #include <QWheelEvent>
 #include <QWidget>
 
@@ -43,7 +48,7 @@ constexpr int kWheelIdleTimeoutMs = 150;
 // still in top-level window coordinates rather than child-local coordinates, so
 // widgets offset from the window's top-left (such as `BigCharWidget` inside
 // `QMdiArea` or bottom docks) must derive local coordinates from `globalPosition()`.
-[[nodiscard]] QPointF NativeGestureLocalPos(const QWidget* target, const QNativeGestureEvent* event)
+[[nodiscard]] QPointF NativeGestureLocalPosition(const QWidget* target, const QNativeGestureEvent* event)
 {
     if (target == nullptr) {
         return event->position();
@@ -107,7 +112,7 @@ bool ViewportNavigator::handleNativeGesture(QNativeGestureEvent* event)
     case Qt::ZoomNativeGesture:
         _nativeGestureActive = true;
         beginZoomInteraction();
-        emit zoomBy(vchar64::nav::NativeZoomMultiplier(event->value()), NativeGestureLocalPos(_target, event));
+        emit zoomBy(vchar64::nav::NativeZoomMultiplier(event->value()), NativeGestureLocalPosition(_target, event));
         event->accept();
         return true;
     case Qt::EndNativeGesture:
@@ -116,7 +121,7 @@ bool ViewportNavigator::handleNativeGesture(QNativeGestureEvent* event)
         event->accept();
         return true;
     case Qt::SmartZoomNativeGesture:
-        emit smartZoomRequested(NativeGestureLocalPos(_target, event));
+        emit smartZoomRequested(NativeGestureLocalPosition(_target, event));
         event->accept();
         return true;
     case Qt::PanNativeGesture: {
@@ -226,9 +231,9 @@ bool ViewportNavigator::handleMouseMove(QMouseEvent* event)
         _cursorBeforePan.reset();
         return false;
     }
-    const QPointF global_pos = event->globalPosition();
-    const QPointF delta = global_pos - *_panLastPos;
-    _panLastPos = global_pos;
+    const QPointF global_position = event->globalPosition();
+    const QPointF delta = global_position - *_panLastPos;
+    _panLastPos = global_position;
     if (!delta.isNull()) {
         emit panBy(delta);
     }

@@ -14,7 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-#pragma once
+#ifndef VCHAR64_SERVERCONNECTDIALOG_H_
+#define VCHAR64_SERVERCONNECTDIALOG_H_
 
 #include <QDialog>
 
@@ -37,3 +38,5 @@ private:
 
     Ui::ConnectDialog* ui;
 };
+
+#endif // VCHAR64_SERVERCONNECTDIALOG_H_

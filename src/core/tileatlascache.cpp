@@ -19,45 +19,52 @@ limitations under the License.
 #include "core/tileatlascache.h"
 
 #include <algorithm>
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
+#include <vector>
+
+#include <QImage>
+#include <QRect>
+#include <QSize>
 
 #include "core/documentimagerenderer.h"
 #include "palette.h"
+#include "state.h"
 
 // Checks the contiguous tile-sheet pixel count in 64-bit division form to prevent
 // integer overflow while enforcing the 64 MiB base-atlas and 16 MiB color-layer caps.
 bool TileAtlasCache::canCacheAtlas(const State& state, bool for_color_layer) noexcept
 {
-    const State::TileProperties tile_props = state.getTileProperties();
-    const int tile_width = std::clamp(tile_props.size.width(), 1, State::MAX_TILE_WIDTH);
-    const int tile_height = std::clamp(tile_props.size.height(), 1, State::MAX_TILE_HEIGHT);
+    const State::TileProperties tile_properties = state.getTileProperties();
+    const int tile_width = std::clamp(tile_properties.size.width(), 1, State::MAX_TILE_WIDTH);
+    const int tile_height = std::clamp(tile_properties.size.height(), 1, State::MAX_TILE_HEIGHT);
     const int max_tiles = std::clamp(state.maxTiles(), 1, kMaxTiles);
     const int columns = (max_tiles > 1024) ? 64 : ((max_tiles > 256) ? 32 : 16);
     const int sheet_rows = std::max(1, (max_tiles + columns - 1) / columns);
 
-    const uint64_t width_px = static_cast<uint64_t>(columns)
+    const uint64_t width_pixels = static_cast<uint64_t>(columns)
         * static_cast<uint64_t>(tile_width)
         * 8ULL;
-    const uint64_t height_px = static_cast<uint64_t>(sheet_rows)
+    const uint64_t height_pixels = static_cast<uint64_t>(sheet_rows)
         * static_cast<uint64_t>(tile_height)
         * 8ULL;
-    if (width_px == 0ULL || height_px == 0ULL) {
+    if (width_pixels == 0ULL || height_pixels == 0ULL) {
         return false;
     }
 
-    const uint64_t limit_px = for_color_layer
+    const uint64_t limit_pixels = for_color_layer
         ? static_cast<uint64_t>(kMaxColorLayerPixels)
         : static_cast<uint64_t>(kMaxAtlasPixels);
-    return width_px <= (limit_px / height_px);
+    return width_pixels <= (limit_pixels / height_pixels);
 }
 
 void TileAtlasCache::markTileDirty(int tile_index) noexcept
 {
     if (tile_index >= 0 && tile_index < kMaxTiles) {
-        const size_t idx = static_cast<size_t>(tile_index);
-        _dirtyTiles.set(idx);
-        _tilesToExpandChars.set(idx);
+        const size_t slot_index = static_cast<size_t>(tile_index);
+        _dirtyTiles.set(slot_index);
+        _tilesToExpandChars.set(slot_index);
     }
 }
 
@@ -71,16 +78,16 @@ void TileAtlasCache::markTilesDirtyForChars(int first_char, int char_count, cons
         return;
     }
 
-    const State::TileProperties tile_props = state.getTileProperties();
+    const State::TileProperties tile_properties = state.getTileProperties();
     const int active_tile_count = std::clamp(state.maxTiles(), 1, kMaxTiles);
     const int active_char_count = std::clamp(state.activeCharCount(), 1, State::kMaxBitmapChars);
     if (_cachedTileTableRevision != state.tileTableRevision()
         || _cachedContext.characterMode != state.characterMode()
-        || _cachedContext.layoutMode != tile_props.layoutMode
+        || _cachedContext.layoutMode != tile_properties.layoutMode
         || _cachedContext.tileCount != active_tile_count
         || _cachedContext.activeCharCount != active_char_count
-        || _cachedContext.tileSize != tile_props.size
-        || _cachedContext.interleaved != std::clamp(tile_props.interleaved, 1, State::kMaxBitmapChars)
+        || _cachedContext.tileSize != tile_properties.size
+        || _cachedContext.interleaved != std::clamp(tile_properties.interleaved, 1, State::kMaxBitmapChars)
         || _charToTiles.empty()) {
         rebuildReverseIndex(state);
     }
@@ -95,12 +102,12 @@ void TileAtlasCache::markTilesDirtyForChars(int first_char, int char_count, cons
         if (effective_char < 0 || effective_char >= active_char_count) {
             continue;
         }
-        const size_t effective_idx = static_cast<size_t>(effective_char);
-        if (visited_chars.test(effective_idx) || effective_idx >= _charToTiles.size()) {
+        const size_t effective_char_index = static_cast<size_t>(effective_char);
+        if (visited_chars.test(effective_char_index) || effective_char_index >= _charToTiles.size()) {
             continue;
         }
-        visited_chars.set(effective_idx);
-        for (const uint16_t tile_id : _charToTiles[effective_idx]) {
+        visited_chars.set(effective_char_index);
+        for (const uint16_t tile_id : _charToTiles[effective_char_index]) {
             if (static_cast<int>(tile_id) < kMaxTiles) {
                 _dirtyTiles.set(static_cast<size_t>(tile_id));
             }
@@ -154,7 +161,7 @@ void TileAtlasCache::sync(const State& state)
     // register changes separately from global foreground pen changes so picking a foreground
     // swatch in PER_CHAR mode updates base `_atlas` without invalidating any of the 16 per-color layers.
     const bool shared_context_changed = hasSharedContextChanged(_cachedContext, current);
-    const bool global_fg_changed = hasGlobalForegroundChanged(_cachedContext, current);
+    const bool global_foreground_changed = hasGlobalForegroundChanged(_cachedContext, current);
 
     _columns = columns;
     _tilePixelWidth = tile_width * 8;
@@ -231,20 +238,20 @@ void TileAtlasCache::sync(const State& state)
                 for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
                     const int raw_char = state.getTileCharIndex(tile_index, sub_x, sub_y);
                     if (raw_char >= 0 && raw_char < active_chars) {
-                        const int eff_char = state.effectiveCharIndex(raw_char);
-                        if (eff_char >= 0 && eff_char < active_chars) {
-                            dirty_effective_chars.set(static_cast<size_t>(eff_char));
+                        const int effective_char = state.effectiveCharIndex(raw_char);
+                        if (effective_char >= 0 && effective_char < active_chars) {
+                            dirty_effective_chars.set(static_cast<size_t>(effective_char));
                         }
                     }
                 }
             }
         }
         if (dirty_effective_chars.any()) {
-            for (size_t eff_char = 0U; eff_char < static_cast<size_t>(active_chars); ++eff_char) {
-                if (!dirty_effective_chars.test(eff_char)) {
+            for (size_t effective_char_index = 0U; effective_char_index < static_cast<size_t>(active_chars); ++effective_char_index) {
+                if (!dirty_effective_chars.test(effective_char_index)) {
                     continue;
                 }
-                for (const uint16_t sibling_tile : _charToTiles[eff_char]) {
+                for (const uint16_t sibling_tile : _charToTiles[effective_char_index]) {
                     if (static_cast<int>(sibling_tile) < max_tiles) {
                         _dirtyTiles.set(static_cast<size_t>(sibling_tile));
                     }
@@ -254,7 +261,7 @@ void TileAtlasCache::sync(const State& state)
     }
 
     // 2. Propagate expanded partial _dirtyTiles (or shared context invalidation)
-    // to initialized per-color layers BEFORE global_fg_changed sets all _dirtyTiles bits.
+    // to initialized per-color layers BEFORE global_foreground_changed sets all _dirtyTiles bits.
     // Bitmap modes, non-PER_CHAR modes, and over-budget sheets never retain _colorLayers
     // because callers use the base atlas or direct single-tile scratch buffers.
     if (state.isBitmapMode()
@@ -276,7 +283,7 @@ void TileAtlasCache::sync(const State& state)
     }
 
     // 3. Apply full or global-foreground invalidation to the base atlas.
-    if (_allDirty || shared_context_changed || global_fg_changed) {
+    if (_allDirty || shared_context_changed || global_foreground_changed) {
         _dirtyTiles.set();
         _allDirty = false;
         _cachedContext = current;
@@ -311,7 +318,7 @@ const QImage& TileAtlasCache::atlasImageForColor(const State& state, int color)
     // Mask to 4 bits and lazily allocate/rasterize only the requested C64 color
     // sheet so unused colors consume zero memory and foreground pen changes only
     // rebuild the base atlas.
-    const size_t color_idx = static_cast<size_t>(static_cast<unsigned int>(color) & 0x0FU);
+    const size_t color_index = static_cast<size_t>(static_cast<unsigned int>(color) & 0x0FU);
     if (_cachedContext.state != &state || _allDirty || _dirtyTiles.any()
         || _cachedTileTableRevision != state.tileTableRevision()
         || hasContextChanged(state)) {
@@ -324,7 +331,7 @@ const QImage& TileAtlasCache::atlasImageForColor(const State& state, int color)
     const int sheet_rows = std::max(1, (_maxTiles + _columns - 1) / _columns);
     const QSize required_atlas_size(_columns * _tilePixelWidth, sheet_rows * _tilePixelHeight);
 
-    ColorLayer& layer = _colorLayers[color_idx];
+    ColorLayer& layer = _colorLayers[color_index];
     if (!layer.initialized
         || layer.atlas.size() != required_atlas_size
         || layer.atlas.format() != QImage::Format_ARGB32_Premultiplied) {
@@ -340,9 +347,9 @@ const QImage& TileAtlasCache::atlasImageForColor(const State& state, int color)
     }
 
     if (layer.dirty_tiles.any()) {
-        const State::TileProperties tile_props = state.getTileProperties();
-        const int tile_width = std::clamp(tile_props.size.width(), 1, State::MAX_TILE_WIDTH);
-        const int tile_height = std::clamp(tile_props.size.height(), 1, State::MAX_TILE_HEIGHT);
+        const State::TileProperties tile_properties = state.getTileProperties();
+        const int tile_width = std::clamp(tile_properties.size.width(), 1, State::MAX_TILE_WIDTH);
+        const int tile_height = std::clamp(tile_properties.size.height(), 1, State::MAX_TILE_HEIGHT);
 
         for (int tile_index = 0; tile_index < _maxTiles; ++tile_index) {
             if (!layer.dirty_tiles.test(static_cast<size_t>(tile_index))) {
@@ -354,7 +361,7 @@ const QImage& TileAtlasCache::atlasImageForColor(const State& state, int color)
                 tile_index,
                 tile_width,
                 tile_height,
-                static_cast<int>(color_idx));
+                static_cast<int>(color_index));
         }
         layer.dirty_tiles.reset();
     }
@@ -384,23 +391,23 @@ bool TileAtlasCache::isTileDirty(int tile_index) const noexcept
 
 bool TileAtlasCache::isColorLayerInitialized(int color) const noexcept
 {
-    const size_t color_idx = static_cast<size_t>(static_cast<unsigned int>(color) & 0x0FU);
-    return _colorLayers[color_idx].initialized;
+    const size_t color_index = static_cast<size_t>(static_cast<unsigned int>(color) & 0x0FU);
+    return _colorLayers[color_index].initialized;
 }
 
 TileAtlasCache::AtlasContext TileAtlasCache::captureAtlasContext(const State& state) noexcept
 {
-    const State::TileProperties tile_props = state.getTileProperties();
-    const int tile_width = std::clamp(tile_props.size.width(), 1, State::MAX_TILE_WIDTH);
-    const int tile_height = std::clamp(tile_props.size.height(), 1, State::MAX_TILE_HEIGHT);
+    const State::TileProperties tile_properties = state.getTileProperties();
+    const int tile_width = std::clamp(tile_properties.size.width(), 1, State::MAX_TILE_WIDTH);
+    const int tile_height = std::clamp(tile_properties.size.height(), 1, State::MAX_TILE_HEIGHT);
     const int active_tile_count = std::clamp(state.maxTiles(), 1, kMaxTiles);
     const int active_char_count = std::clamp(state.activeCharCount(), 1, State::kMaxBitmapChars);
     return AtlasContext {
         &state,
         Palette::activePalette(),
         QSize(tile_width, tile_height),
-        std::clamp(tile_props.interleaved, 1, State::kMaxBitmapChars),
-        tile_props.layoutMode,
+        std::clamp(tile_properties.interleaved, 1, State::kMaxBitmapChars),
+        tile_properties.layoutMode,
         active_tile_count,
         active_char_count,
         state.characterMode(),
@@ -456,26 +463,26 @@ void TileAtlasCache::rebuildReverseIndex(const State& state)
         bucket.clear();
     }
 
-    const State::TileProperties tile_props = state.getTileProperties();
-    const int tile_width = std::clamp(tile_props.size.width(), 1, State::MAX_TILE_WIDTH);
-    const int tile_height = std::clamp(tile_props.size.height(), 1, State::MAX_TILE_HEIGHT);
+    const State::TileProperties tile_properties = state.getTileProperties();
+    const int tile_width = std::clamp(tile_properties.size.width(), 1, State::MAX_TILE_WIDTH);
+    const int tile_height = std::clamp(tile_properties.size.height(), 1, State::MAX_TILE_HEIGHT);
     const int max_tiles = std::clamp(state.maxTiles(), 1, kMaxTiles);
 
     for (int tile_index = 0; tile_index < max_tiles; ++tile_index) {
-        const uint16_t tile_u16 = static_cast<uint16_t>(tile_index);
+        const uint16_t tile_id = static_cast<uint16_t>(tile_index);
         for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
             for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
                 const int raw_char = state.getTileCharIndex(tile_index, sub_x, sub_y);
                 if (raw_char < 0 || raw_char >= active_chars) {
                     continue;
                 }
-                const int eff_char = state.effectiveCharIndex(raw_char);
-                if (eff_char < 0 || eff_char >= active_chars) {
+                const int effective_char = state.effectiveCharIndex(raw_char);
+                if (effective_char < 0 || effective_char >= active_chars) {
                     continue;
                 }
-                std::vector<uint16_t>& bucket = _charToTiles[static_cast<size_t>(eff_char)];
-                if (bucket.empty() || bucket.back() != tile_u16) {
-                    bucket.push_back(tile_u16);
+                std::vector<uint16_t>& bucket = _charToTiles[static_cast<size_t>(effective_char)];
+                if (bucket.empty() || bucket.back() != tile_id) {
+                    bucket.push_back(tile_id);
                 }
             }
         }

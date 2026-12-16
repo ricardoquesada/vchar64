@@ -14,12 +14,10 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file externalcommandsdialog.h
- * @brief Dialog for configuring and running Tiled-style External Build/Run Commands (`F5`) (`vchar64`).
- */
+#ifndef VCHAR64_EXTERNALCOMMANDSDIALOG_H_
+#define VCHAR64_EXTERNALCOMMANDSDIALOG_H_
 
-#pragma once
+// Dialog and configuration for Tiled-style External Build/Run Commands (`F5`).
 
 #include <QDialog>
 #include <QString>
@@ -28,7 +26,7 @@ class QCheckBox;
 class QLineEdit;
 class QPlainTextEdit;
 
-/** @brief Persisted external command specification (`F5` Build & Run integration). */
+// Persisted external command specification (`F5` Build & Run integration).
 struct ExternalCommandConfig {
     QString name;
     QString commandLine;
@@ -37,10 +35,9 @@ struct ExternalCommandConfig {
     bool exportBeforeRun = true;
 };
 
-/**
- * @brief Configures the active external command (`%projectfile`, `%projectdir`, `%projectname`,
- *        `%exportfile`, `%exportdir`, `%clibin`) and displays command stdout/stderr output.
- */
+// Configures the active external command (`%projectfile`, `%projectdir`,
+// `%projectname`, `%exportfile`, `%exportdir`, `%clibin`) and displays command
+// stdout/stderr output.
 class ExternalCommandsDialog : public QDialog {
     Q_OBJECT
 
@@ -50,7 +47,8 @@ public:
 
     [[nodiscard]] ExternalCommandConfig commandConfig() const;
 
-    /** @brief Expands `%projectfile`, `%projectdir`, `%projectname`, `%exportfile`, `%exportdir`, `%clibin`. */
+    // Expands `%projectfile`, `%projectdir`, `%projectname`, `%exportfile`,
+    // `%exportdir`, and `%clibin`.
     [[nodiscard]] static QString expandMacros(
         const QString& commandTemplate,
         const QString& projectFile,
@@ -64,3 +62,5 @@ private:
     QCheckBox* _saveBeforeCheck = nullptr;
     QCheckBox* _exportBeforeCheck = nullptr;
 };
+
+#endif // VCHAR64_EXTERNALCOMMANDSDIALOG_H_

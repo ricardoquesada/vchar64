@@ -29,16 +29,21 @@ limitations under the License.
 #include <QContextMenuEvent>
 #include <QEvent>
 #include <QGuiApplication>
+#include <QImage>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPalette>
 #include <QPen>
+#include <QPoint>
 #include <QPointF>
+#include <QRect>
 #include <QRectF>
+#include <QSize>
 #include <QSizePolicy>
 #include <QWheelEvent>
+#include <QWidget>
 
 namespace {
 
@@ -277,15 +282,15 @@ void ImportImagePreviewWidget::paintEvent(QPaintEvent* event)
 
             if (draw_vertical) {
                 for (int logical_x = 0; logical_x <= logical.width(); logical_x += step_x) {
-                    const qreal px = draw_rect.left() + (static_cast<qreal>(logical_x) * scale_x);
-                    painter.drawLine(QPointF(px, draw_rect.top()), QPointF(px, draw_rect.bottom()));
+                    const qreal screen_x = draw_rect.left() + (static_cast<qreal>(logical_x) * scale_x);
+                    painter.drawLine(QPointF(screen_x, draw_rect.top()), QPointF(screen_x, draw_rect.bottom()));
                 }
             }
 
             if (draw_horizontal) {
                 for (int logical_y = 0; logical_y <= logical.height(); logical_y += step_y) {
-                    const qreal py = draw_rect.top() + (static_cast<qreal>(logical_y) * scale_y);
-                    painter.drawLine(QPointF(draw_rect.left(), py), QPointF(draw_rect.right(), py));
+                    const qreal screen_y = draw_rect.top() + (static_cast<qreal>(logical_y) * scale_y);
+                    painter.drawLine(QPointF(draw_rect.left(), screen_y), QPointF(draw_rect.right(), screen_y));
                 }
             }
         }
@@ -297,13 +302,13 @@ void ImportImagePreviewWidget::paintEvent(QPaintEvent* event)
         painter.setPen(selection_pen);
         painter.setBrush(QColor(149, 195, 244, 64));
 
-        const qreal sel_x = draw_rect.left()
+        const qreal selection_x = draw_rect.left()
             + (static_cast<qreal>(_selectedRegion.x() * kCharPixelSize) * scale_x);
-        const qreal sel_y = draw_rect.top()
+        const qreal selection_y = draw_rect.top()
             + (static_cast<qreal>(_selectedRegion.y() * kCharPixelSize) * scale_y);
-        const qreal sel_w = static_cast<qreal>(_selectedRegion.width() * kCharPixelSize) * scale_x;
-        const qreal sel_h = static_cast<qreal>(_selectedRegion.height() * kCharPixelSize) * scale_y;
-        painter.drawRect(QRectF(sel_x, sel_y, sel_w, sel_h));
+        const qreal selection_width = static_cast<qreal>(_selectedRegion.width() * kCharPixelSize) * scale_x;
+        const qreal selection_height = static_cast<qreal>(_selectedRegion.height() * kCharPixelSize) * scale_y;
+        painter.drawRect(QRectF(selection_x, selection_y, selection_width, selection_height));
     }
 }
 
@@ -435,11 +440,11 @@ QRectF ImportImagePreviewWidget::targetRect() const noexcept
     const qreal scale_x = static_cast<qreal>(width()) / static_cast<qreal>(logical.width());
     const qreal scale_y = static_cast<qreal>(height()) / static_cast<qreal>(logical.height());
     const qreal scale = std::min(scale_x, scale_y);
-    const qreal draw_w = static_cast<qreal>(logical.width()) * scale;
-    const qreal draw_h = static_cast<qreal>(logical.height()) * scale;
-    const qreal offset_x = (static_cast<qreal>(width()) - draw_w) * 0.5;
-    const qreal offset_y = (static_cast<qreal>(height()) - draw_h) * 0.5;
-    return QRectF(offset_x, offset_y, draw_w, draw_h);
+    const qreal draw_width = static_cast<qreal>(logical.width()) * scale;
+    const qreal draw_height = static_cast<qreal>(logical.height()) * scale;
+    const qreal offset_x = (static_cast<qreal>(width()) - draw_width) * 0.5;
+    const qreal offset_y = (static_cast<qreal>(height()) - draw_height) * 0.5;
+    return QRectF(offset_x, offset_y, draw_width, draw_height);
 }
 
 // Maps a widget-local pointer coordinate to the nearest clamped character cell.
@@ -455,16 +460,16 @@ QPoint ImportImagePreviewWidget::mapWidgetPosToChar(const QPointF& pos) const no
 
     // Match paintEvent()'s exact per-character pixel pitch (8 logical px per cell)
     // so hit-testing stays aligned even when logical dimensions are not multiples of 8.
-    const qreal cell_w = (draw_rect.width() * static_cast<qreal>(kCharPixelSize))
+    const qreal cell_width = (draw_rect.width() * static_cast<qreal>(kCharPixelSize))
         / static_cast<qreal>(logical.width());
-    const qreal cell_h = (draw_rect.height() * static_cast<qreal>(kCharPixelSize))
+    const qreal cell_height = (draw_rect.height() * static_cast<qreal>(kCharPixelSize))
         / static_cast<qreal>(logical.height());
     const int char_x = std::clamp(
-        static_cast<int>(std::floor((pos.x() - draw_rect.left()) / cell_w)),
+        static_cast<int>(std::floor((pos.x() - draw_rect.left()) / cell_width)),
         0,
         char_grid.width() - 1);
     const int char_y = std::clamp(
-        static_cast<int>(std::floor((pos.y() - draw_rect.top()) / cell_h)),
+        static_cast<int>(std::floor((pos.y() - draw_rect.top()) / cell_height)),
         0,
         char_grid.height() - 1);
     return QPoint(char_x, char_y);
@@ -490,22 +495,22 @@ QPoint ImportImagePreviewWidget::mapWidgetPosToCell(const QPointF& pos) const no
 
     const int step_x = std::max(1, _cellPixelSize.width());
     const int step_y = std::max(1, _cellPixelSize.height());
-    const int grid_cols = std::max(1, logical.width() / step_x);
+    const int grid_columns = std::max(1, logical.width() / step_x);
     const int grid_rows = std::max(1, logical.height() / step_y);
-    const qreal cell_w = (draw_rect.width() * static_cast<qreal>(step_x))
+    const qreal cell_width = (draw_rect.width() * static_cast<qreal>(step_x))
         / static_cast<qreal>(logical.width());
-    const qreal cell_h = (draw_rect.height() * static_cast<qreal>(step_y))
+    const qreal cell_height = (draw_rect.height() * static_cast<qreal>(step_y))
         / static_cast<qreal>(logical.height());
-    if (cell_w <= 0.0 || cell_h <= 0.0) {
+    if (cell_width <= 0.0 || cell_height <= 0.0) {
         return QPoint(-1, -1);
     }
 
     const int cell_x = std::clamp(
-        static_cast<int>(std::floor((pos.x() - draw_rect.left()) / cell_w)),
+        static_cast<int>(std::floor((pos.x() - draw_rect.left()) / cell_width)),
         0,
-        grid_cols - 1);
+        grid_columns - 1);
     const int cell_y = std::clamp(
-        static_cast<int>(std::floor((pos.y() - draw_rect.top()) / cell_h)),
+        static_cast<int>(std::floor((pos.y() - draw_rect.top()) / cell_height)),
         0,
         grid_rows - 1);
     return QPoint(cell_x, cell_y);

@@ -14,13 +14,14 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-#pragma once
+#ifndef VCHAR64_EXPORTIMAGEDIALOG_H_
+#define VCHAR64_EXPORTIMAGEDIALOG_H_
 
 #include <QDialog>
 
 namespace Ui {
 class ExportImageDialog;
-}
+} // namespace Ui
 
 class State;
 
@@ -39,5 +40,7 @@ private:
     void updateButtons();
 
     Ui::ExportImageDialog* ui;
-    State* _state; // weak ref
+    State* _state; // Non-owning.
 };
+
+#endif // VCHAR64_EXPORTIMAGEDIALOG_H_

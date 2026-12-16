@@ -19,12 +19,22 @@ limitations under the License.
 #include "core/charsetimagecache.h"
 
 #include <algorithm>
+#include <bitset>
 #include <cstddef>
+#include <cstdint>
 #include <vector>
+
+#include <QImage>
 
 #include "core/documentimagerenderer.h"
 #include "palette.h"
 #include "state.h"
+
+namespace {
+
+constexpr unsigned int kEcmPhysicalCharMask = 0x3FU;
+
+} // namespace
 
 void CharsetImageCache::markCharDirty(int char_index) noexcept
 {
@@ -36,13 +46,13 @@ void CharsetImageCache::markCharDirty(int char_index) noexcept
     }
 }
 
-void CharsetImageCache::markBytesDirty(int pos, int count) noexcept
+void CharsetImageCache::markBytesDirty(int byte_offset, int byte_count) noexcept
 {
-    if (_allDirty || count <= 0) {
+    if (_allDirty || byte_count <= 0) {
         return;
     }
-    const int first_char = std::max(0, pos / 8);
-    const int last_char = std::min(State::kMaxBitmapChars - 1, (pos + count - 1) / 8);
+    const int first_char = std::max(0, byte_offset / 8);
+    const int last_char = std::min(State::kMaxBitmapChars - 1, (byte_offset + byte_count - 1) / 8);
     for (int char_index = first_char; char_index <= last_char; ++char_index) {
         _dirtyChars.set(static_cast<size_t>(char_index));
     }
@@ -58,9 +68,9 @@ void CharsetImageCache::markTileDirty(const State& state, int tile_index) noexce
         return;
     }
 
-    const State::TileProperties tile_props = state.getTileProperties();
-    const int tile_width = std::clamp(tile_props.size.width(), 1, State::MAX_TILE_WIDTH);
-    const int tile_height = std::clamp(tile_props.size.height(), 1, State::MAX_TILE_HEIGHT);
+    const State::TileProperties tile_properties = state.getTileProperties();
+    const int tile_width = std::clamp(tile_properties.size.width(), 1, State::MAX_TILE_WIDTH);
+    const int tile_height = std::clamp(tile_properties.size.height(), 1, State::MAX_TILE_HEIGHT);
     const int active_chars = std::clamp(state.activeCharCount(), 1, State::kMaxBitmapChars);
     for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
         for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
@@ -76,24 +86,24 @@ const QImage& CharsetImageCache::sync(const State& state)
 {
     const int active_palette = Palette::activePalette();
     const State::CharacterMode char_mode = state.characterMode();
-    const State::ForegroundColorMode fg_mode = state.getForegroundColorMode();
+    const State::ForegroundColorMode foreground_mode = state.getForegroundColorMode();
     const int active_chars = std::clamp(state.activeCharCount(), 1, State::kMaxBitmapChars);
-    const State::TileProperties tile_props = state.getTileProperties();
-    const uint64_t tile_table_rev = state.tileTableRevision();
+    const State::TileProperties tile_properties = state.getTileProperties();
+    const uint64_t tile_table_revision = state.tileTableRevision();
 
-    const bool tile_context_affects_charset = (fg_mode == State::FOREGROUND_COLOR_PER_TILE);
+    const bool tile_context_affects_charset = (foreground_mode == State::FOREGROUND_COLOR_PER_TILE);
     const bool tile_context_changed = tile_context_affects_charset
-        && (_cachedTileSize != tile_props.size
-            || _cachedInterleaved != tile_props.interleaved
-            || _cachedLayoutMode != tile_props.layoutMode
-            || _cachedTileTableRevision != tile_table_rev);
+        && (_cachedTileSize != tile_properties.size
+            || _cachedInterleaved != tile_properties.interleaved
+            || _cachedLayoutMode != tile_properties.layoutMode
+            || _cachedTileTableRevision != tile_table_revision);
 
     const bool needs_full_rebuild = _allDirty
         || _image.isNull()
         || _cachedState != &state
         || _cachedPaletteIndex != active_palette
         || _cachedCharacterMode != char_mode
-        || _cachedFgMode != fg_mode
+        || _cachedFgMode != foreground_mode
         || _cachedActiveCharCount != active_chars
         || tile_context_changed;
 
@@ -109,24 +119,24 @@ const QImage& CharsetImageCache::sync(const State& state)
         _cachedState = &state;
         _cachedPaletteIndex = active_palette;
         _cachedCharacterMode = char_mode;
-        _cachedFgMode = fg_mode;
+        _cachedFgMode = foreground_mode;
         _cachedActiveCharCount = active_chars;
-        _cachedTileSize = tile_props.size;
-        _cachedInterleaved = tile_props.interleaved;
-        _cachedLayoutMode = tile_props.layoutMode;
-        _cachedTileTableRevision = tile_table_rev;
+        _cachedTileSize = tile_properties.size;
+        _cachedInterleaved = tile_properties.interleaved;
+        _cachedLayoutMode = tile_properties.layoutMode;
+        _cachedTileTableRevision = tile_table_revision;
         _dirtyChars.reset();
         _allDirty = false;
         _lastSyncedCharCount = active_chars;
         return _image;
     }
 
-    // Keep cached tile metadata current even when fg_mode is not PER_TILE so a later
+    // Keep cached tile metadata current even when foreground_mode is not PER_TILE so a later
     // switch compares cleanly without stale fields.
-    _cachedTileSize = tile_props.size;
-    _cachedInterleaved = tile_props.interleaved;
-    _cachedLayoutMode = tile_props.layoutMode;
-    _cachedTileTableRevision = tile_table_rev;
+    _cachedTileSize = tile_properties.size;
+    _cachedInterleaved = tile_properties.interleaved;
+    _cachedLayoutMode = tile_properties.layoutMode;
+    _cachedTileTableRevision = tile_table_revision;
 
     if (!_dirtyChars.any()) {
         _lastSyncedCharCount = 0;
@@ -134,18 +144,18 @@ const QImage& CharsetImageCache::sync(const State& state)
     }
 
     // In ECM mode, editing any physical glyph (0..63) updates all four background banks
-    // (phys, phys + 64, phys + 128, phys + 192) on the 256-glyph sheet.
+    // (physical_char, physical_char + 64, physical_char + 128, physical_char + 192) on the 256-glyph sheet.
     if (state.isExtendedColorMode()) {
         std::bitset<State::kMaxBitmapChars> expanded { };
         for (int char_index = 0; char_index < active_chars; ++char_index) {
             if (!_dirtyChars.test(static_cast<size_t>(char_index))) {
                 continue;
             }
-            const int phys = static_cast<int>(static_cast<unsigned int>(char_index) & 0x3FU);
+            const int physical_char = static_cast<int>(static_cast<unsigned int>(char_index) & kEcmPhysicalCharMask);
             for (int bank = 0; bank < 4; ++bank) {
-                const int logical = (bank * State::ECM_CHAR_COUNT) + phys;
-                if (logical < active_chars) {
-                    expanded.set(static_cast<size_t>(logical));
+                const int logical_char = (bank * State::ECM_CHAR_COUNT) + physical_char;
+                if (logical_char < active_chars) {
+                    expanded.set(static_cast<size_t>(logical_char));
                 }
             }
         }

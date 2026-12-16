@@ -19,6 +19,8 @@ limitations under the License.
 // and `vchar64::nav` (wheel / pinch interpretation, crisp-zoom snapping, and
 // anchored scroll-area compensation).
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <optional>
@@ -100,8 +102,8 @@ void TestViewportNavigation::cameraMapsContentAndScreen()
 
 void TestViewportNavigation::cameraAnchoredZoomKeepsAnchorFixed_data()
 {
-    QTest::addColumn<qreal>("startZoom");
-    QTest::addColumn<qreal>("targetZoom");
+    QTest::addColumn<qreal>("start_zoom");
+    QTest::addColumn<qreal>("target_zoom");
     QTest::addColumn<QPointF>("anchor");
 
     // Golden example from the design doc: zoom 2 -> 3 anchored at (480, 300).
@@ -114,18 +116,18 @@ void TestViewportNavigation::cameraAnchoredZoomKeepsAnchorFixed_data()
 
 void TestViewportNavigation::cameraAnchoredZoomKeepsAnchorFixed()
 {
-    QFETCH(qreal, startZoom);
-    QFETCH(qreal, targetZoom);
+    QFETCH(qreal, start_zoom);
+    QFETCH(qreal, target_zoom);
     QFETCH(QPointF, anchor);
 
     const QSizeF viewport(640.0, 400.0);
     const QSizeF content(320.0, 200.0);
-    ViewportCamera camera(startZoom);
+    ViewportCamera camera(start_zoom);
     camera.centerOn(content);
 
     const QPointF content_under_anchor = camera.screenToContent(anchor, viewport);
-    QVERIFY(camera.setZoom(targetZoom, viewport, content, anchor));
-    QVERIFY(NearlyEqual(camera.zoom(), targetZoom));
+    QVERIFY(camera.setZoom(target_zoom, viewport, content, anchor));
+    QVERIFY(NearlyEqual(camera.zoom(), target_zoom));
     QVERIFY(NearlyEqualPoint(camera.contentToScreen(content_under_anchor, viewport), anchor, 1e-6));
 }
 
@@ -228,10 +230,10 @@ void TestViewportNavigation::cameraEnsureVisibleNarrowViewportAndFitZoomRejectsN
     QVERIFY(NearlyEqualPoint(screen_pos, QPointF(5.0, 5.0)));
 
     // fitZoom must reject NaN viewport, content, or margin instead of returning NaN.
-    const qreal nan_val = std::numeric_limits<qreal>::quiet_NaN();
-    QVERIFY(!camera.fitZoom(QSizeF(nan_val, 200.0), content, 0.0).has_value());
-    QVERIFY(!camera.fitZoom(QSizeF(320.0, 200.0), QSizeF(nan_val, 200.0), 0.0).has_value());
-    QVERIFY(!camera.fitZoom(QSizeF(320.0, 200.0), content, nan_val).has_value());
+    const qreal nan_value = std::numeric_limits<qreal>::quiet_NaN();
+    QVERIFY(!camera.fitZoom(QSizeF(nan_value, 200.0), content, 0.0).has_value());
+    QVERIFY(!camera.fitZoom(QSizeF(320.0, 200.0), QSizeF(nan_value, 200.0), 0.0).has_value());
+    QVERIFY(!camera.fitZoom(QSizeF(320.0, 200.0), content, nan_value).has_value());
 }
 
 void TestViewportNavigation::wheelZoomTrackpadEqualsOneNotch()
@@ -301,7 +303,7 @@ void TestViewportNavigation::nativeZoomMultiplier()
 void TestViewportNavigation::nearestCrispZoom_data()
 {
     QTest::addColumn<qreal>("zoom");
-    QTest::addColumn<qreal>("devicePixelRatio");
+    QTest::addColumn<qreal>("device_pixel_ratio");
     QTest::addColumn<qreal>("expected");
 
     QTest::newRow("retina 3.09") << 3.09 << 2.0 << 3.0;
@@ -318,18 +320,18 @@ void TestViewportNavigation::nearestCrispZoom_data()
 void TestViewportNavigation::nearestCrispZoom()
 {
     QFETCH(qreal, zoom);
-    QFETCH(qreal, devicePixelRatio);
+    QFETCH(qreal, device_pixel_ratio);
     QFETCH(qreal, expected);
 
     const qreal snapped = vchar64::nav::NearestCrispZoom(
-        zoom, devicePixelRatio, ViewportCamera::kMinZoom, ViewportCamera::kMaxZoom);
+        zoom, device_pixel_ratio, ViewportCamera::kMinZoom, ViewportCamera::kMaxZoom);
     QVERIFY2(NearlyEqual(snapped, expected), qPrintable(QStringLiteral("got %1").arg(snapped)));
 }
 
 void TestViewportNavigation::floorCrispZoom_data()
 {
     QTest::addColumn<qreal>("zoom");
-    QTest::addColumn<qreal>("devicePixelRatio");
+    QTest::addColumn<qreal>("device_pixel_ratio");
     QTest::addColumn<qreal>("expected");
 
     QTest::newRow("standard 3.9") << 3.9 << 1.0 << 3.0;
@@ -342,11 +344,11 @@ void TestViewportNavigation::floorCrispZoom_data()
 void TestViewportNavigation::floorCrispZoom()
 {
     QFETCH(qreal, zoom);
-    QFETCH(qreal, devicePixelRatio);
+    QFETCH(qreal, device_pixel_ratio);
     QFETCH(qreal, expected);
 
     const qreal snapped = vchar64::nav::FloorCrispZoom(
-        zoom, devicePixelRatio, ViewportCamera::kMinZoom, ViewportCamera::kMaxZoom);
+        zoom, device_pixel_ratio, ViewportCamera::kMinZoom, ViewportCamera::kMaxZoom);
     QVERIFY2(NearlyEqual(snapped, expected), qPrintable(QStringLiteral("got %1").arg(snapped)));
 }
 
@@ -421,32 +423,32 @@ void TestViewportNavigation::tilesetGridResponsiveReflow()
 
     // Exact std::ceil boundary & monotonicity check across fractional zooms (guarantees zero
     // horizontal scrollbar jitter and zero vertical scrollbar oscillation).
-    const qreal test_zooms[] = { 0.5, 0.6, 0.75, 1.0, 1.33, 2.0, 3.0 };
-    for (const qreal zoom : test_zooms) {
-        int prev_cols = 47;
-        int prev_rows = 1;
+    static constexpr std::array<qreal, 7> kTestZooms = { 0.5, 0.6, 0.75, 1.0, 1.33, 2.0, 3.0 };
+    for (const qreal zoom : kTestZooms) {
+        int previous_columns = 47;
+        int previous_rows = 1;
         for (int width = 1200; width >= 40; width -= 7) {
             const TilesetGridMetrics grid = ComputeResponsiveTilesetGrid(width, 12, 12, 47, zoom, kOffset);
             QVERIFY(grid.tileColumns >= 1 && grid.tileColumns <= 47);
-            QVERIFY(grid.tileColumns <= prev_cols);
-            QVERIFY(grid.tileRows >= prev_rows);
-            prev_cols = grid.tileColumns;
-            prev_rows = grid.tileRows;
+            QVERIFY(grid.tileColumns <= previous_columns);
+            QVERIFY(grid.tileRows >= previous_rows);
+            previous_columns = grid.tileColumns;
+            previous_rows = grid.tileRows;
 
-            const qreal rendered_w = std::ceil(static_cast<qreal>(grid.charColumns * 8 + kOffset * 2) * zoom);
+            const qreal rendered_width = std::ceil(static_cast<qreal>(grid.charColumns * 8 + kOffset * 2) * zoom);
             if (grid.tileColumns > 1) {
                 QVERIFY2(
-                    rendered_w <= static_cast<qreal>(width),
+                    rendered_width <= static_cast<qreal>(width),
                     qPrintable(QStringLiteral("width=%1 zoom=%2 cols=%3 rendered=%4")
                             .arg(width)
                             .arg(zoom)
                             .arg(grid.tileColumns)
-                            .arg(rendered_w)));
+                            .arg(rendered_width)));
             }
             if (grid.tileColumns < 47) {
-                const qreal next_w = std::ceil(
+                const qreal next_width = std::ceil(
                     static_cast<qreal>((grid.tileColumns + 1) * 12 * 8 + kOffset * 2) * zoom);
-                QVERIFY(next_w > static_cast<qreal>(width));
+                QVERIFY(next_width > static_cast<qreal>(width));
             }
         }
     }
@@ -505,36 +507,43 @@ void TestViewportNavigation::tilesetGridFitAllZoom()
 
     // Verify O(sqrt(N)) solver matches exhaustive brute-force across diverse aspect ratios and tile counts,
     // and guarantees every tile fits inside both viewport axes (before and after crisp floor snapping).
-    struct Case {
-        int viewport_w;
-        int viewport_h;
-        int tile_w;
-        int tile_h;
+    struct FitAllCase {
+        int viewport_width;
+        int viewport_height;
+        int tile_width;
+        int tile_height;
         int max_tiles;
     };
-    const Case cases[] = {
+    static constexpr std::array<FitAllCase, 6> kCases = { {
         { 720, 220, 12, 12, 47 },
         { 720, 220, 1, 1, 256 },
         { 720, 220, 2, 2, 64 },
         { 260, 600, 3, 5, 95 },
         { 900, 300, 4, 2, 1000 },
         { 500, 400, 8, 8, 1 },
-    };
+    } };
 
-    for (const Case& tc : cases) {
+    for (const FitAllCase& test_case : kCases) {
         const std::optional<qreal> fit = ComputeFitAllTilesetZoom(
-            tc.viewport_w, tc.viewport_h, tc.tile_w, tc.tile_h, tc.max_tiles, kOffset, kMinZoom, kMaxZoom);
+            test_case.viewport_width,
+            test_case.viewport_height,
+            test_case.tile_width,
+            test_case.tile_height,
+            test_case.max_tiles,
+            kOffset,
+            kMinZoom,
+            kMaxZoom);
         QVERIFY(fit.has_value());
 
         qreal brute_best = 0.0;
-        for (int cols = 1; cols <= tc.max_tiles; ++cols) {
-            const int rows = (tc.max_tiles + cols - 1) / cols;
-            const qreal logical_w = static_cast<qreal>(cols * tc.tile_w * 8 + kOffset * 2);
-            const qreal logical_h = static_cast<qreal>(rows * tc.tile_h * 8 + kOffset * 2);
-            const qreal z = std::min(
-                static_cast<qreal>(tc.viewport_w) / logical_w,
-                static_cast<qreal>(tc.viewport_h) / logical_h);
-            brute_best = std::max(brute_best, z);
+        for (int columns = 1; columns <= test_case.max_tiles; ++columns) {
+            const int rows = (test_case.max_tiles + columns - 1) / columns;
+            const qreal logical_width = static_cast<qreal>(columns * test_case.tile_width * 8 + kOffset * 2);
+            const qreal logical_height = static_cast<qreal>(rows * test_case.tile_height * 8 + kOffset * 2);
+            const qreal candidate_zoom = std::min(
+                static_cast<qreal>(test_case.viewport_width) / logical_width,
+                static_cast<qreal>(test_case.viewport_height) / logical_height);
+            brute_best = std::max(brute_best, candidate_zoom);
         }
         const qreal expected = std::clamp(brute_best, kMinZoom, kMaxZoom);
         QVERIFY2(
@@ -543,20 +552,30 @@ void TestViewportNavigation::tilesetGridFitAllZoom()
 
         if (brute_best >= kMinZoom) {
             const TilesetGridMetrics grid = ComputeResponsiveTilesetGrid(
-                tc.viewport_w, tc.tile_w, tc.tile_h, tc.max_tiles, *fit, kOffset);
-            const qreal rendered_w = std::ceil(static_cast<qreal>(grid.charColumns * 8 + kOffset * 2) * (*fit));
-            const qreal rendered_h = std::ceil(static_cast<qreal>(grid.charRows * 8 + kOffset * 2) * (*fit));
-            QVERIFY(rendered_w <= static_cast<qreal>(tc.viewport_w));
-            QVERIFY(rendered_h <= static_cast<qreal>(tc.viewport_h));
+                test_case.viewport_width,
+                test_case.tile_width,
+                test_case.tile_height,
+                test_case.max_tiles,
+                *fit,
+                kOffset);
+            const qreal rendered_width = std::ceil(static_cast<qreal>(grid.charColumns * 8 + kOffset * 2) * (*fit));
+            const qreal rendered_height = std::ceil(static_cast<qreal>(grid.charRows * 8 + kOffset * 2) * (*fit));
+            QVERIFY(rendered_width <= static_cast<qreal>(test_case.viewport_width));
+            QVERIFY(rendered_height <= static_cast<qreal>(test_case.viewport_height));
 
             // Flooring to crisp zoom preserves the fit-all guarantee.
             const qreal crisp = vchar64::nav::FloorCrispZoom(*fit, 2.0, kMinZoom, kMaxZoom);
             const TilesetGridMetrics crisp_grid = ComputeResponsiveTilesetGrid(
-                tc.viewport_w, tc.tile_w, tc.tile_h, tc.max_tiles, crisp, kOffset);
+                test_case.viewport_width,
+                test_case.tile_width,
+                test_case.tile_height,
+                test_case.max_tiles,
+                crisp,
+                kOffset);
             QVERIFY(std::ceil(static_cast<qreal>(crisp_grid.charColumns * 8 + kOffset * 2) * crisp)
-                <= static_cast<qreal>(tc.viewport_w));
+                <= static_cast<qreal>(test_case.viewport_width));
             QVERIFY(std::ceil(static_cast<qreal>(crisp_grid.charRows * 8 + kOffset * 2) * crisp)
-                <= static_cast<qreal>(tc.viewport_h));
+                <= static_cast<qreal>(test_case.viewport_height));
         }
     }
 
@@ -586,31 +605,31 @@ void TestViewportNavigation::tilesetGridReflowedScrollOffset()
 
     // Reflowing from 7 cols to 14 cols (zooming 1.0 -> 0.5) keeps the anchored tile at anchor.y().
     // Tile 23 is at (col 2, row 3) in a 7-col grid, and moves to (col 9, row 1) in a 14-col grid.
-    constexpr int kTileW = 12;
-    constexpr int kTileH = 12;
-    constexpr qreal kTilePx = 96.0;
+    constexpr int kTileWidth = 12;
+    constexpr int kTileHeight = 12;
+    constexpr qreal kTilePixels = 96.0;
     const qreal local_y = 30.0;
     const QPointF tile23_scroll(0.0, 200.0);
-    const QPointF tile23_content(2.0 * kTilePx + 40.0 + kOffset, 3.0 * kTilePx + local_y + kOffset);
+    const QPointF tile23_content(2.0 * kTilePixels + 40.0 + kOffset, 3.0 * kTilePixels + local_y + kOffset);
     const QPointF tile23_anchor = tile23_content * 1.0 - tile23_scroll;
 
     const QPointF reflowed_out = ComputeReflowedScrollOffset(
-        tile23_scroll, tile23_anchor, 1.0, 0.5, 7, 7, 14, kTileW, kTileH, 47, kOffset);
+        tile23_scroll, tile23_anchor, 1.0, 0.5, 7, 7, 14, kTileWidth, kTileHeight, 47, kOffset);
     QVERIFY(NearlyEqual(reflowed_out.x(), 0.0));
-    const qreal expected_y_out = (1.0 * kTilePx + local_y + kOffset) * 0.5 - tile23_anchor.y();
+    const qreal expected_y_out = (1.0 * kTilePixels + local_y + kOffset) * 0.5 - tile23_anchor.y();
     QVERIFY(NearlyEqual(reflowed_out.y(), expected_y_out));
 
     // Reflowing down to 1 column preserves both vertical and horizontal offsets inside the anchored tile.
     const QPointF reflowed_single = ComputeReflowedScrollOffset(
-        tile23_scroll, tile23_anchor, 1.0, 4.0, 7, 7, 1, kTileW, kTileH, 47, kOffset);
+        tile23_scroll, tile23_anchor, 1.0, 4.0, 7, 7, 1, kTileWidth, kTileHeight, 47, kOffset);
     const qreal expected_x_single = (40.0 + kOffset) * 4.0 - tile23_anchor.x();
-    const qreal expected_y_single = (23.0 * kTilePx + local_y + kOffset) * 4.0 - tile23_anchor.y();
+    const qreal expected_y_single = (23.0 * kTilePixels + local_y + kOffset) * 4.0 - tile23_anchor.y();
     QVERIFY(NearlyEqual(reflowed_single.x(), expected_x_single));
     QVERIFY(NearlyEqual(reflowed_single.y(), expected_y_single));
 
     // Invalid zooms leave the scroll offset untouched.
     QVERIFY(NearlyEqualPoint(
-        ComputeReflowedScrollOffset(old_scroll, anchor, 0.0, 1.0, 7, 7, 14, kTileW, kTileH, 47, kOffset),
+        ComputeReflowedScrollOffset(old_scroll, anchor, 0.0, 1.0, 7, 7, 14, kTileWidth, kTileHeight, 47, kOffset),
         old_scroll));
 }
 

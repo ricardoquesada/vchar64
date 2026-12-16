@@ -15,16 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file serverpreview.h
- * @brief Asynchronous `QTcpSocket` client for C64 Contiki `vchar64d` live preview (`vchar64_net`).
- *
- * Bridges active `State` document mutations over TCP port `6464` to real Commodore 64
- * hardware (RR-Net / Ultimate64 / 64NIC+) or VICE using non-blocking event-loop I/O,
- * `1,400`-byte Contiki uIP window tracking, and `256 KiB` backpressure coalescing.
- */
-
-#pragma once
+#ifndef VCHAR64_SERVERPREVIEW_H_
+#define VCHAR64_SERVERPREVIEW_H_
 
 #include <cstddef>
 #include <cstdint>
@@ -48,36 +40,42 @@ QT_BEGIN_NAMESPACE
 class QTcpSocket;
 QT_END_NAMESPACE
 
-/**
- * @brief Asynchronous TCP live-preview client for Contiki `server/vchar64d.c`.
- *
- * Enforces Contiki's 1,400-byte uIP receive window via 2-byte `TYPE_PING` /
- * `TYPE_PONG` barriers, splits `TYPE_SET_CHARS` transfers into `<= 128`-glyph
- * packets, caps inbound receive buffering, enforces connection and PONG watchdogs,
- * and bounds queued delta memory to `256 KiB` under stalled-modem backpressure by
- * coalescing into `_fullSyncPending`. Because `vchar64d` supports C64 text modes
- * only, Bitmap modes (`CHARACTER_MODE_BITMAP_HIRES` / `CHARACTER_MODE_BITMAP_MULTICOLOR`)
- * are safely treated as guarded no-ops.
- */
+// Asynchronous TCP live-preview client for Contiki server/vchar64d.c.
+//
+// Bridges active State document mutations over TCP port 6464 to real Commodore
+// 64 hardware (RR-Net, Ultimate64, 64NIC+) or VICE using non-blocking
+// event-loop I/O. Enforces Contiki's 1,400-byte uIP receive window via 2-byte
+// TYPE_PING / TYPE_PONG barriers, splits TYPE_SET_CHARS transfers into
+// <= 128-glyph packets, caps inbound receive buffering, enforces connection
+// and PONG watchdogs, and bounds queued delta memory to 256 KiB under
+// stalled-modem backpressure by coalescing into _fullSyncPending. Because
+// vchar64d supports C64 text modes only, Bitmap modes
+// (CHARACTER_MODE_BITMAP_HIRES / CHARACTER_MODE_BITMAP_MULTICOLOR) are safely
+// treated as guarded no-ops.
 class ServerPreview : public QObject {
     Q_OBJECT
 
 public:
-    /** @brief Maximum bytes (`1,400`) transmitted per window, including the trailing 2-byte `TYPE_PING`. */
+    // Maximum bytes (1,400) transmitted per window, including the trailing
+    // 2-byte TYPE_PING.
     static constexpr int kContikiWindowBytes = VCHAR64_SERVER_BUFFER_SIZE;
-    /** @brief Wire size in bytes (`2`) of a `TYPE_PING` or `TYPE_PONG` barrier frame. */
+    // Wire size in bytes (2) of a TYPE_PING or TYPE_PONG barrier frame.
     static constexpr int kPingFrameBytes = 2;
-    /** @brief Maximum glyphs (`128`, `1,027` wire bytes) per `TYPE_SET_CHARS` packet so each packet fits in `1,398` B. */
+    // Maximum glyphs (128, 1,027 wire bytes) per TYPE_SET_CHARS packet so each
+    // packet fits within 1,398 bytes.
     static constexpr int kMaxCharsPerPacket = 128;
-    /** @brief Maximum queued delta bytes (`256 KiB`) before pending edits coalesce into a single `_fullSyncPending`. */
+    // Maximum queued delta bytes (256 KiB) before pending edits coalesce into
+    // a single _fullSyncPending.
     static constexpr size_t kMaxBackpressureBytes = 256U * 1024U;
-    /** @brief Default timeout (`10,000` ms) waiting for TCP connect handshake completion. */
+    // Default timeout (10,000 ms) waiting for TCP connect handshake completion.
     static constexpr int kConnectTimeoutMs = 10000;
-    /** @brief Default watchdog timeout (`10,000` ms) waiting for `TYPE_PONG` before declaring the link stalled. */
+    // Default watchdog timeout (10,000 ms) waiting for TYPE_PONG before
+    // declaring the link stalled.
     static constexpr int kPongTimeoutMs = 10000;
-    /** @brief Maximum bytes accepted into `_rxBuffer` before aborting a misbehaving peer. */
+    // Maximum bytes accepted into _rxBuffer before aborting a misbehaving peer.
     static constexpr qsizetype kMaxRxBufferBytes = 64;
-    /** @brief Socket read-buffer ceiling (`256` bytes) bounding kernel-to-Qt receive buffering. */
+    // Socket read-buffer ceiling (256 bytes) bounding kernel-to-Qt receive
+    // buffering.
     static constexpr qint64 kSocketReadBufferBytes = 256;
 
     static ServerPreview* getInstance();
@@ -96,22 +94,22 @@ public:
     [[nodiscard]] bool isConnected() const;
     [[nodiscard]] bool isConnecting() const;
 
-    /** @brief Overrides the TCP connect timeout in milliseconds (clamped to `>= 1` ms; for tests). */
+    // Overrides the TCP connect timeout in milliseconds (clamped to >= 1 ms;
+    // for tests).
     void setConnectTimeoutMs(int timeoutMs) noexcept;
-    /** @brief Overrides the PONG watchdog timeout in milliseconds (clamped to `>= 1` ms; for tests). */
+    // Overrides the PONG watchdog timeout in milliseconds (clamped to >= 1 ms;
+    // for tests).
     void setPongTimeoutMs(int timeoutMs) noexcept;
 
-    /** @brief Returns total bytes currently buffered in `_txQueue` awaiting Contiki window credit. */
+    // Returns total bytes currently buffered in _txQueue awaiting Contiki
+    // window credit.
     [[nodiscard]] size_t queuedBytes() const noexcept { return _queuedBytes; }
-    /** @brief Returns `true` when transmit is paused awaiting a 2-byte `TYPE_PONG` matching `_expectedPongToken`. */
+    // Returns true when transmit is paused awaiting a 2-byte TYPE_PONG
+    // matching _expectedPongToken.
     [[nodiscard]] bool isAwaitingPong() const noexcept { return _awaitingPong; }
-    /** @brief Returns `true` when backpressure dropped intermediate deltas in favor of a coalesced full sync. */
+    // Returns true when backpressure dropped intermediate deltas in favor of a
+    // coalesced full sync.
     [[nodiscard]] bool isFullSyncPending() const noexcept { return _fullSyncPending; }
-
-signals:
-    void previewConnected();
-    void previewDisconnected();
-    void previewError(const QString& message);
 
 public slots:
     void fileLoaded();
@@ -120,10 +118,16 @@ public slots:
     void tileUpdated(int tileIndex);
     void colorPropertiesUpdated(int pen);
     void charColorUpdated(int charIndex);
-    /** @brief Triggers a full text-mode resync on text mode transitions (clears queues as a guarded no-op in Bitmap modes). */
+    // Triggers a full text-mode resync on text mode transitions; clears queues
+    // as a guarded no-op in Bitmap modes.
     void characterModeUpdated(State::CharacterMode mode);
     void tilePropertiesUpdated();
     void tileCompositionUpdated(int tileIndex);
+
+signals:
+    void previewConnected();
+    void previewDisconnected();
+    void previewError(const QString& message);
 
 private slots:
     void onConnected();
@@ -145,7 +149,7 @@ private:
     void sendPingBarrier();
     void writeRawToSocket(const QByteArray& bytes);
 
-    // Wire-packet builders (little-endian, zero host-pointer struct packing)
+    // Wire-packet builders (little-endian, zero host-pointer struct packing).
     [[nodiscard]] static QByteArray makePokePacket(quint16 addr, uint8_t value);
     [[nodiscard]] static QByteArray makeFillPacket(quint16 addr, uint8_t value, quint16 count);
     [[nodiscard]] static QByteArray makeSetMemPacket(quint16 addr, const uint8_t* data, quint16 count);
@@ -194,3 +198,5 @@ private:
 
     static ServerPreview* _instance;
 };
+
+#endif // VCHAR64_SERVERPREVIEW_H_

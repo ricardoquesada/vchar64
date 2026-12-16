@@ -14,12 +14,11 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file fontkerningdialog.h
- * @brief Modal Font Kerning and Proportional Spacing editor (`Tile -> Font Kerning...`).
- */
+#ifndef VCHAR64_FONTKERNINGDIALOG_H_
+#define VCHAR64_FONTKERNINGDIALOG_H_
 
-#pragma once
+// Modal Font Kerning and Proportional Spacing editor (`Tile -> Font Kerning...`)
+// and its virtualized table models.
 
 #include <cstddef>
 #include <cstdint>
@@ -36,17 +35,15 @@ limitations under the License.
 
 namespace Ui {
 class FontKerningDialog;
-}
+} // namespace Ui
 
 class QItemSelection;
 class State;
 
-/**
- * @brief Virtualized table model exposing `FontKerningTable::glyphs` directly.
- *
- * Avoids allocating `QTableWidgetItem`s so 4,096-tile projects refresh in O(1).
- * Holds a non-owning table pointer that the dialog detaches before teardown.
- */
+// Virtualized table model exposing `FontKerningTable::glyphs` directly.
+//
+// Avoids allocating `QTableWidgetItem`s so 4,096-tile projects refresh in O(1).
+// Holds a non-owning table pointer that the dialog detaches before teardown.
 class GlyphMetricsTableModel : public QAbstractTableModel {
     Q_OBJECT
 
@@ -71,27 +68,28 @@ public:
     [[nodiscard]] Qt::ItemFlags flags(const QModelIndex& index) const override;
     bool setData(const QModelIndex& index, const QVariant& value, int role = Qt::EditRole) override;
 
-    /** @brief Resets the model in O(1) after bulk replacement or enable/disable transitions. */
+    // Resets the model in O(1) after bulk replacement or enable/disable
+    // transitions.
     void reload();
-    /** @brief Clears the non-owning table pointer before `_workingKerning` destruction. */
+    // Clears the non-owning table pointer before `_workingKerning` destruction.
     void detachTable();
 
 signals:
-    /** @brief Emitted when the user edits a tile's Unicode character label inline. */
+    // Emitted when the user edits a tile's Unicode character label inline.
     void glyphLabelChanged(int tileIndex);
-    /** @brief Emitted when any glyph metric (`Char`, `Left Margin`, or `Advance`) changes. */
+    // Emitted when any glyph metric (`Char`, `Left Margin`, or `Advance`)
+    // changes.
     void metricsEdited();
 
 private:
     vchar64::FontKerningTable* _table = nullptr;
 };
 
-/**
- * @brief Filterable virtualized table model backed by `FontKerningTable::pairs`.
- *
- * Rebuilds a filtered index list in O(N + P) on filter changes or resets.
- * Deletes pairs via `beginResetModel()`/`endResetModel()` when inline `Delta (px)` becomes `0`.
- */
+// Filterable virtualized table model backed by `FontKerningTable::pairs`.
+//
+// Rebuilds a filtered index list in O(N + P) on filter changes or resets.
+// Deletes pairs via `beginResetModel()`/`endResetModel()` when inline
+// `Delta (px)` becomes `0`.
 class KerningPairsTableModel : public QAbstractTableModel {
     Q_OBJECT
 
@@ -115,28 +113,35 @@ public:
     [[nodiscard]] Qt::ItemFlags flags(const QModelIndex& index) const override;
     bool setData(const QModelIndex& index, const QVariant& value, int role = Qt::EditRole) override;
 
-    /** @brief Filters visible pairs by tile index, character label, or two-character digram. */
+    // Filters visible pairs by tile index, character label, or two-character
+    // digram.
     void setFilterText(const QString& filterText);
-    /** @brief Rebuilds visible pair indices after structural changes to `FontKerningTable::pairs`. */
+    // Rebuilds visible pair indices after structural changes to
+    // `FontKerningTable::pairs`.
     void reload();
-    /** @brief Emits `dataChanged` on one visible row after an in-place pair delta update. */
+    // Emits `dataChanged` on one visible row after an in-place pair delta
+    // update.
     void notifyPairDeltaUpdated(uint16_t leftTile, uint16_t rightTile);
-    /** @brief Refreshes tile label text and re-applies any active filter after a `Char` edit. */
+    // Refreshes tile label text and re-applies any active filter after a `Char`
+    // edit.
     void notifyLabelsChanged();
-    /** @brief Clears the non-owning table pointer before `_workingKerning` destruction. */
+    // Clears the non-owning table pointer before `_workingKerning` destruction.
     void detachTable();
 
-    /** @brief Writes `(leftTile, rightTile, deltaPx)` for visible `row`. Returns `false` if out of range. */
+    // Writes `(leftTile, rightTile, deltaPx)` for visible `row`. Returns
+    // `false` if `row` is out of range.
     [[nodiscard]] bool pairAtRow(
         int row,
         uint16_t& leftTile,
         uint16_t& rightTile,
         int16_t& deltaPx) const noexcept;
-    /** @brief Finds the visible row for `(leftTile, rightTile)` in O(log P), or `-1` if absent. */
+    // Finds the visible row for `(leftTile, rightTile)` in O(log P), or returns
+    // `-1` if absent.
     [[nodiscard]] int findRowForPair(uint16_t leftTile, uint16_t rightTile) const noexcept;
 
 signals:
-    /** @brief Emitted after an inline delta edit succeeds (`newDeltaPx == 0` marks deletion). */
+    // Emitted after an inline delta edit succeeds (`newDeltaPx == 0` marks
+    // deletion).
     void pairEdited(uint16_t leftTile, uint16_t rightTile, int newDeltaPx);
 
 private:
@@ -147,13 +152,12 @@ private:
     std::vector<size_t> _visiblePairIndices;
 };
 
-/**
- * @brief Modal editor for proportional glyph metrics and sparse pairwise kerning.
- *
- * Edits a local `_workingKerning` copy of `State::fontKerning()`. Auto-initializes
- * unlabeled projects optically while leaving `State` untouched on Cancel. Accepting
- * commits all edits as one undoable `SetFontKerningCommand`.
- */
+// Modal editor for proportional glyph metrics and sparse pairwise kerning.
+//
+// Edits a local `_workingKerning` copy of `State::fontKerning()`.
+// Auto-initializes unlabeled projects optically while leaving `State` untouched
+// on Cancel. Accepting commits all edits as one undoable
+// `SetFontKerningCommand`.
 class FontKerningDialog : public QDialog {
     Q_OBJECT
 
@@ -203,3 +207,5 @@ private:
     GlyphMetricsTableModel* _glyphsModel = nullptr;
     KerningPairsTableModel* _pairsModel = nullptr;
 };
+
+#endif // VCHAR64_FONTKERNINGDIALOG_H_

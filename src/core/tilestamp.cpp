@@ -23,29 +23,36 @@ limitations under the License.
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <vector>
+
+#include <QPoint>
+#include <QRect>
 
 namespace vchar64 {
 
 namespace {
 
+    // Returns `value` reduced modulo `modulus` into `[0, modulus)`, or 0 when `modulus <= 0`.
     [[nodiscard]] int PositiveModulo(int value, int modulus) noexcept
     {
         if (modulus <= 0) {
             return 0;
         }
-        const int rem = value % modulus;
-        return (rem < 0) ? (rem + modulus) : rem;
+        const int remainder = value % modulus;
+        return (remainder < 0) ? (remainder + modulus) : remainder;
     }
 
+    // Applies a Murmur3-style 32-bit finalizer mix to `value` and returns the scrambled hash.
     [[nodiscard]] uint32_t MixHash32(uint32_t value) noexcept
     {
-        uint32_t x = value + 0x9E3779B9U;
-        x ^= x >> 16U;
-        x *= 0x85EBCA6BU;
-        x ^= x >> 13U;
-        x *= 0xC2B2AE35U;
-        x ^= x >> 16U;
-        return x;
+        uint32_t mixed = value + 0x9E3779B9U;
+        mixed ^= mixed >> 16U;
+        mixed *= 0x85EBCA6BU;
+        mixed ^= mixed >> 13U;
+        mixed *= 0xC2B2AE35U;
+        mixed ^= mixed >> 16U;
+        return mixed;
     }
 
 } // namespace
@@ -87,9 +94,9 @@ uint16_t TileStamp::tileAtWrapped(int x, int y) const noexcept
     if (!isValid()) {
         return 0U;
     }
-    const int wx = PositiveModulo(x, width);
-    const int wy = PositiveModulo(y, height);
-    return tiles[static_cast<size_t>(wy) * static_cast<size_t>(width) + static_cast<size_t>(wx)];
+    const int wrapped_x = PositiveModulo(x, width);
+    const int wrapped_y = PositiveModulo(y, height);
+    return tiles[static_cast<size_t>(wrapped_y) * static_cast<size_t>(width) + static_cast<size_t>(wrapped_x)];
 }
 
 std::optional<uint8_t> TileStamp::colorAtWrapped(int x, int y) const noexcept
@@ -97,9 +104,9 @@ std::optional<uint8_t> TileStamp::colorAtWrapped(int x, int y) const noexcept
     if (!isValid() || colors.empty()) {
         return std::nullopt;
     }
-    const int wx = PositiveModulo(x, width);
-    const int wy = PositiveModulo(y, height);
-    return colors[static_cast<size_t>(wy) * static_cast<size_t>(width) + static_cast<size_t>(wx)];
+    const int wrapped_x = PositiveModulo(x, width);
+    const int wrapped_y = PositiveModulo(y, height);
+    return colors[static_cast<size_t>(wrapped_y) * static_cast<size_t>(width) + static_cast<size_t>(wrapped_x)];
 }
 
 std::optional<uint8_t> TileStamp::screenColorAtWrapped(int x, int y) const noexcept
@@ -107,9 +114,9 @@ std::optional<uint8_t> TileStamp::screenColorAtWrapped(int x, int y) const noexc
     if (!isValid() || screenColors.empty()) {
         return std::nullopt;
     }
-    const int wx = PositiveModulo(x, width);
-    const int wy = PositiveModulo(y, height);
-    return screenColors[static_cast<size_t>(wy) * static_cast<size_t>(width) + static_cast<size_t>(wx)];
+    const int wrapped_x = PositiveModulo(x, width);
+    const int wrapped_y = PositiveModulo(y, height);
+    return screenColors[static_cast<size_t>(wrapped_y) * static_cast<size_t>(width) + static_cast<size_t>(wrapped_x)];
 }
 
 size_t TileStamp::pickRandomCellIndex(uint32_t seed) const noexcept
@@ -162,31 +169,31 @@ void StampMemory::clearAll()
 std::vector<QPoint> ComputeBresenhamLine(const QPoint& start, const QPoint& end)
 {
     std::vector<QPoint> points;
-    int x0 = start.x();
-    int y0 = start.y();
-    const int x1 = end.x();
-    const int y1 = end.y();
+    int current_x = start.x();
+    int current_y = start.y();
+    const int end_x = end.x();
+    const int end_y = end.y();
 
-    const int dx = std::abs(x1 - x0);
-    const int dy = -std::abs(y1 - y0);
-    const int step_x = (x0 < x1) ? 1 : -1;
-    const int step_y = (y0 < y1) ? 1 : -1;
-    int error = dx + dy;
+    const int delta_x = std::abs(end_x - current_x);
+    const int delta_y = -std::abs(end_y - current_y);
+    const int step_x = (current_x < end_x) ? 1 : -1;
+    const int step_y = (current_y < end_y) ? 1 : -1;
+    int error = delta_x + delta_y;
 
-    points.reserve(static_cast<size_t>(std::max(dx, -dy) + 1));
+    points.reserve(static_cast<size_t>(std::max(delta_x, -delta_y) + 1));
     while (true) {
-        points.emplace_back(x0, y0);
-        if (x0 == x1 && y0 == y1) {
+        points.emplace_back(current_x, current_y);
+        if (current_x == end_x && current_y == end_y) {
             break;
         }
         const int doubled_error = 2 * error;
-        if (doubled_error >= dy) {
-            error += dy;
-            x0 += step_x;
+        if (doubled_error >= delta_y) {
+            error += delta_y;
+            current_x += step_x;
         }
-        if (doubled_error <= dx) {
-            error += dx;
-            y0 += step_y;
+        if (doubled_error <= delta_x) {
+            error += delta_x;
+            current_y += step_y;
         }
     }
     return points;

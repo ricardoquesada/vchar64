@@ -14,12 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file bigcharwidget.h
- * @brief Tile Inspector magnified pixel and composition editor dock canvas (`vchar64` GUI target).
- */
-
-#pragma once
+#ifndef VCHAR64_BIGCHARWIDGET_H_
+#define VCHAR64_BIGCHARWIDGET_H_
 
 #include <optional>
 
@@ -42,45 +38,49 @@ class QDropEvent;
 class QEvent;
 QT_END_NAMESPACE
 
-/**
- * @brief Magnified tile pixel and composition editor dock canvas.
- *
- * Binds exclusively to the active document via `ActiveDocumentRelay::setActiveState()`.
- * Supports both pixel bitmap painting (`PIXEL_PAINT_MODE`) and Arbitrary tile
- * sub-character stamping/drag-and-drop (`TILE_COMPOSE_MODE`). Pan and zoom come from
- * `ViewportCanvas`: the tile auto-fits the dock until the user pinches, `Cmd`+scrolls,
- * or pans, after which the view stays where they put it.
- */
+// Magnified tile pixel and composition editor dock canvas.
+//
+// Binds exclusively to the active document via
+// `ActiveDocumentRelay::setActiveState()`. Supports both pixel bitmap painting
+// (`PIXEL_PAINT_MODE`) and Arbitrary tile sub-character stamping/drag-and-drop
+// (`TILE_COMPOSE_MODE`). Pan and zoom come from `ViewportCanvas`: the tile
+// auto-fits the dock until the user pinches, `Cmd`+scrolls, or pans, after
+// which the view stays where they put it.
 class BigCharWidget : public ViewportCanvas {
     Q_OBJECT
 
 public:
-    /** @brief Interactive edit mode: pixel painting, pixel flood fill, or arbitrary tile composition. */
+    // Interactive edit mode: pixel painting, pixel flood fill, or arbitrary
+    // tile composition.
     enum EditMode {
         PIXEL_PAINT_MODE = 0,
         TILE_COMPOSE_MODE = 1,
         PIXEL_FILL_MODE = 2,
     };
 
-    /** @brief MIME type carrying a `0..4095` char index (4-byte LE `qint32` or decimal ASCII) for drag-and-drop into `BigCharWidget`. */
+    // MIME type carrying a `0..4095` char index (4-byte LE `qint32` or decimal
+    // ASCII) for drag-and-drop into `BigCharWidget`.
     static constexpr const char* kCharIndexMimeType = "application/x-vchar64-char-index";
 
     explicit BigCharWidget(QWidget* parent = nullptr);
     ~BigCharWidget() override;
 
-    /** @brief Returns the tile index (`0 .. maxTiles() - 1`) currently magnified in this inspector. */
+    // Returns the tile index (`0 .. maxTiles() - 1`) currently magnified in
+    // this inspector.
     [[nodiscard]] int getTileIndex() const noexcept;
 
-    /** @brief Switches between pixel painting and sub-char composition (`TILE_COMPOSE_MODE` requires Arbitrary layout). */
+    // Switches between pixel painting and sub-char composition
+    // (`TILE_COMPOSE_MODE` requires Arbitrary layout).
     void setEditMode(EditMode mode);
-    /** @brief Returns the active edit mode (`PIXEL_PAINT_MODE`, `PIXEL_FILL_MODE`, or `TILE_COMPOSE_MODE`). */
+    // Returns the active edit mode (`PIXEL_PAINT_MODE`, `PIXEL_FILL_MODE`, or
+    // `TILE_COMPOSE_MODE`).
     [[nodiscard]] EditMode editMode() const noexcept;
-    /** @brief Sets the pixel brush size (`1` for 1x1 pixel, `2` for 2x2 pixel block). */
+    // Sets the pixel brush size (`1` for 1x1 pixel, `2` for 2x2 pixel block).
     void setBrushSize(int size);
     [[nodiscard]] int brushSize() const noexcept { return _brushSize; }
 
 public slots:
-    /** @brief Rebinds the inspector to `state` (or `nullptr` when all documents close). */
+    // Rebinds the inspector to `state` (or `nullptr` when all documents close).
     void setActiveState(State* state);
     void onTileIndexUpdated(int tileIndex);
     void onTilePropertiesUpdated();
@@ -95,7 +95,7 @@ public slots:
     void onFileLoaded();
 
 protected:
-    /** @brief The magnified tile in C64 pixels: `(8 * width) x (8 * height)`. */
+    // Returns the magnified tile size in C64 pixels: `(8 * width) x (8 * height)`.
     [[nodiscard]] QSizeF contentSize() const override;
     void paintEvent(QPaintEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
@@ -114,12 +114,15 @@ protected:
     void paintDropTarget(QPainter& painter);
     void paintSeparators(QPainter& painter, const QRectF& exposedLogical);
     void paintFocus(QPainter& painter);
-    /** @brief Screen-space `$XX` char badges, so their font stays readable at any zoom. */
+    // Draws screen-space `$XX` char badges so their font stays readable at any
+    // zoom level.
     void paintComposeBadges(QPainter& painter, const QRectF& exposedLogical);
 
-    /** @brief C64 pixel under `pos`, clamped to the tile (drag continuation). */
+    // Returns the C64 pixel under `pos`, clamped to the tile for drag
+    // continuation.
     [[nodiscard]] QPoint clampedPixelAt(const QPointF& pos) const;
-    /** @brief Tile sub-char cell under `pos`, or `std::nullopt` outside the tile. */
+    // Returns the tile sub-char cell under `pos`, or `std::nullopt` outside the
+    // tile.
     [[nodiscard]] std::optional<QPoint> subCellAt(const QPointF& pos) const;
 
     bool paintPixel(int x, int y, int pen, bool mergeable);
@@ -134,7 +137,7 @@ protected:
     QPoint _dropTargetCell { -1, -1 };
 
     State::TileProperties _tileProperties { { 1, 1 }, 1 };
-    QPointer<State> _state; // non-owning; owned by MainWindow::DocumentSession
+    QPointer<State> _state; // Non-owning; owned by MainWindow::DocumentSession.
     // Reusable <= 256 KiB premultiplied tile buffer for single-blit painting.
     QImage _tileBuffer;
     bool _tileBufferDirty = true;
@@ -143,3 +146,5 @@ protected:
     bool _draggingContent = false;
     bool _commandMergeable = false;
 };
+
+#endif // VCHAR64_BIGCHARWIDGET_H_

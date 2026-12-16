@@ -14,7 +14,10 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-#pragma once
+#ifndef VCHAR64_EXPORTDIALOG_H_
+#define VCHAR64_EXPORTDIALOG_H_
+
+// Export dialog and hexadecimal address spin box for C64 project assets.
 
 #include <cstddef>
 
@@ -29,13 +32,12 @@ class QPushButton;
 
 namespace Ui {
 class ExportDialog;
-}
+} // namespace Ui
 
 class State;
 
-/**
- * @brief Hexadecimal 16-bit C64 address spin box displaying 4-digit uppercase hex (e.g. `$4C00`).
- */
+// Hexadecimal 16-bit C64 address spin box displaying 4-digit uppercase hex
+// (for example, `$4C00`).
 class HexAddressSpinBox : public QSpinBox {
     Q_OBJECT
 
@@ -71,7 +73,7 @@ private:
     [[nodiscard]] QString buildBaseFilePath() const;
 
     Ui::ExportDialog* ui;
-    State* _state; // weak ref
+    State* _state; // Non-owning.
     QPushButton* _exportButton = nullptr;
     size_t _kerningPayloadBytes = 0U;
     QComboBox* _asmDialectCombo = nullptr;
@@ -82,3 +84,5 @@ private:
     QComboBox* _entitySortCombo = nullptr;
     HexAddressSpinBox* _entitiesAddressSpin = nullptr;
 };
+
+#endif // VCHAR64_EXPORTDIALOG_H_

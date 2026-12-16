@@ -14,13 +14,14 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-#pragma once
+#ifndef VCHAR64_ABOUTDIALOG_H_
+#define VCHAR64_ABOUTDIALOG_H_
 
 #include <QDialog>
 
 namespace Ui {
 class AboutDialog;
-}
+} // namespace Ui
 
 class AboutDialog final : public QDialog {
     Q_OBJECT
@@ -32,3 +33,5 @@ public:
 private:
     Ui::AboutDialog* ui;
 };
+
+#endif // VCHAR64_ABOUTDIALOG_H_

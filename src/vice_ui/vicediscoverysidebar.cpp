@@ -18,8 +18,8 @@ limitations under the License.
 // showing pinned Active VIC-II telemetry, UI-thread deferred Charset 32x32
 // thumbnails (honoring the VIC-II & 0x07 multicolor foreground mask), 6502
 // VIC-II Palette swatch strips, canonical "mapCandidateListWidget" World Map
-// thumbnails with 1-click duplicate-half crop chip and Pass-A hint, Sprite
-// Banks with mini-icons, Undo Last Auto-Apply, and kSpritesOnly filtering.
+// thumbnails with 1-click duplicate-half crop chip and Pass-A hint, and Undo
+// Last Auto-Apply.
 
 #include "vice_ui/vicediscoverysidebar.h"
 
@@ -27,41 +27,47 @@ limitations under the License.
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include <QAbstractItemView>
 #include <QColor>
 #include <QFont>
 #include <QFrame>
-#include <QHBoxLayout>
 #include <QIcon>
 #include <QImage>
 #include <QLabel>
+#include <QLatin1Char>
 #include <QListView>
 #include <QListWidget>
 #include <QListWidgetItem>
 #include <QPainter>
 #include <QPixmap>
 #include <QPushButton>
+#include <QRect>
 #include <QRgb>
 #include <QScrollArea>
 #include <QShowEvent>
 #include <QSignalBlocker>
+#include <QSize>
 #include <QSizePolicy>
+#include <QString>
 #include <QStringList>
 #include <QStyle>
 #include <QVBoxLayout>
+#include <QWidget>
 
 #include "palette.h"
 #include "state.h"
+#include "vice/vicememoryanalyzer.h"
 #include "vice/vicemerge.h"
 #include "vice/vicesnapshot.h"
 #include "vice_ui/viceuicommon.h"
 
 namespace {
 
-using vchar64::vice::ui::FormatHex2;
-using vchar64::vice::ui::FormatHex4;
+using ::vchar64::vice::ui::FormatHex2;
+using ::vchar64::vice::ui::FormatHex4;
 
 constexpr int kSidebarMinWidthPx = 220;
 constexpr int kSidebarPreferredWidthPx = 276;
@@ -105,17 +111,18 @@ constexpr int kPaletteRowHeightPx = 36;
     return header;
 }
 
-// Renders a compact horizontal strip of C64 color swatches (12x12 px each) into a QIcon.
+// Renders a compact horizontal strip of C64 color swatches (12x12 px each) and
+// returns it as a QIcon, or a null QIcon when `color_indices` is empty.
 [[nodiscard]] QIcon RenderSwatchStripIcon(const std::vector<uint8_t>& color_indices)
 {
     if (color_indices.empty()) {
         return QIcon();
     }
     const int count = static_cast<int>(color_indices.size());
-    const int strip_w = (count * kSwatchChipSizePx) + ((count - 1) * kSwatchChipGapPx) + 2;
-    const int strip_h = kSwatchChipSizePx + 2;
+    const int strip_width = (count * kSwatchChipSizePx) + ((count - 1) * kSwatchChipGapPx) + 2;
+    const int strip_height = kSwatchChipSizePx + 2;
 
-    QPixmap pixmap(strip_w, strip_h);
+    QPixmap pixmap(strip_width, strip_height);
     pixmap.fill(Qt::transparent);
 
     QPainter painter(&pixmap);
@@ -144,24 +151,29 @@ constexpr int kPaletteRowHeightPx = 36;
         return QIcon();
     }
 
-    const QRgb bg_rgb = (preview_state != nullptr)
+    const QRgb background_rgb = (preview_state != nullptr)
         ? Palette::getColor(preview_state->getGlobalColorForPen(State::PEN_BACKGROUND)).rgba()
         : Palette::getColor(static_cast<int>(active_vic.vicBgColors[0] & 0x0FU)).rgba();
-    const QRgb mc1_rgb = (preview_state != nullptr)
+    const QRgb multicolor1_rgb = (preview_state != nullptr)
         ? Palette::getColor(preview_state->getGlobalColorForPen(State::PEN_MULTICOLOR1)).rgba()
         : Palette::getColor(static_cast<int>(active_vic.vicBgColors[1] & 0x0FU)).rgba();
-    const QRgb mc2_rgb = (preview_state != nullptr)
+    const QRgb multicolor2_rgb = (preview_state != nullptr)
         ? Palette::getColor(preview_state->getGlobalColorForPen(State::PEN_MULTICOLOR2)).rgba()
         : Palette::getColor(static_cast<int>(active_vic.vicBgColors[2] & 0x0FU)).rgba();
-    const int raw_fg = (preview_state != nullptr)
+    const int raw_foreground = (preview_state != nullptr)
         ? preview_state->getGlobalColorForPen(State::PEN_FOREGROUND)
         : 1;
     // In VIC-II Multicolor character mode, pen 11 masks the foreground color with & 0x07
     // (colors 0..7) so bit 3 acts as the multicolor flag; Hi-Res uses the full 4-bit color.
-    const QRgb fg_rgb = Palette::getColor(raw_fg & 0x0F).rgba();
-    const QRgb mc_fg_rgb = Palette::getColor(raw_fg & 0x07).rgba();
+    const QRgb foreground_rgb = Palette::getColor(raw_foreground & 0x0F).rgba();
+    const QRgb multicolor_foreground_rgb = Palette::getColor(raw_foreground & 0x07).rgba();
 
-    const std::array<QRgb, 4> mc_palette { bg_rgb, mc1_rgb, mc2_rgb, mc_fg_rgb };
+    const std::array<QRgb, 4> multicolor_palette {
+        background_rgb,
+        multicolor1_rgb,
+        multicolor2_rgb,
+        multicolor_foreground_rgb,
+    };
 
     // Collect up to 16 visually informative glyphs (non-blank and non-solid-0xFF).
     std::array<int, 16> chosen_glyphs { };
@@ -176,11 +188,11 @@ constexpr int kPaletteRowHeightPx = 36;
                                       + static_cast<size_t>(char_index) * 8U
                                       + static_cast<size_t>(row))
                 & 0xFFFFU;
-            const uint8_t byte_val = ram_64k[offset];
-            if (byte_val != 0x00U) {
+            const uint8_t byte_value = ram_64k[offset];
+            if (byte_value != 0x00U) {
                 all_zero = false;
             }
-            if (byte_val != 0xFFU) {
+            if (byte_value != 0xFFU) {
                 all_ff = false;
             }
         }
@@ -199,7 +211,7 @@ constexpr int kPaletteRowHeightPx = 36;
     }
 
     QImage image(kCharsetThumbSizePx, kCharsetThumbSizePx, QImage::Format_ARGB32);
-    image.fill(bg_rgb);
+    image.fill(background_rgb);
 
     for (int slot = 0; slot < 16; ++slot) {
         const int glyph_index = chosen_glyphs[static_cast<size_t>(slot)];
@@ -219,14 +231,14 @@ constexpr int kPaletteRowHeightPx = 36;
                 for (unsigned int pair_index = 0U; pair_index < 4U; ++pair_index) {
                     const unsigned int shift = 6U - (pair_index * 2U);
                     const size_t pen_bits = static_cast<size_t>((static_cast<unsigned int>(row_byte) >> shift) & 0x03U);
-                    const QRgb pixel_rgb = mc_palette[pen_bits];
+                    const QRgb pixel_rgb = multicolor_palette[pen_bits];
                     dest[pair_index * 2U] = pixel_rgb;
                     dest[pair_index * 2U + 1U] = pixel_rgb;
                 }
             } else {
                 for (unsigned int bit = 0U; bit < 8U; ++bit) {
                     const bool is_set = ((static_cast<unsigned int>(row_byte) >> (7U - bit)) & 0x01U) != 0U;
-                    dest[bit] = is_set ? fg_rgb : bg_rgb;
+                    dest[bit] = is_set ? foreground_rgb : background_rgb;
                 }
             }
         }
@@ -241,7 +253,8 @@ constexpr int kPaletteRowHeightPx = 36;
     return QIcon(pixmap);
 }
 
-// Collects ordered palette swatch color indices from a 6502 VIC-II cluster ($D021..$D024).
+// Collects and returns ordered palette swatch color indices from a 6502 VIC-II
+// cluster ($D021..$D024).
 [[nodiscard]] std::vector<uint8_t> ClusterSwatchColors(const vchar64::vice::VicRegisterCluster& cluster)
 {
     std::vector<uint8_t> colors;
@@ -261,33 +274,34 @@ constexpr int kPaletteRowHeightPx = 36;
     return colors;
 }
 
-// Formats a concise 1-line summary for one 6502 VIC-II register cluster card.
+// Formats and returns a concise 1-line summary for one 6502 VIC-II register
+// cluster card.
 [[nodiscard]] QString FormatPaletteClusterLabel(
     const vchar64::vice::VicRegisterCluster& cluster,
     uint8_t fallback_vic_bank)
 {
     QStringList parts;
     if (cluster.hasBgPalette()) {
-        QStringList bg_vals;
+        QStringList background_values;
         if (cluster.d021.has_value()) {
-            bg_vals.append(QString::number(*cluster.d021));
+            background_values.append(QString::number(*cluster.d021));
         }
         if (cluster.d022.has_value()) {
-            bg_vals.append(QString::number(*cluster.d022));
+            background_values.append(QString::number(*cluster.d022));
         }
         if (cluster.d023.has_value()) {
-            bg_vals.append(QString::number(*cluster.d023));
+            background_values.append(QString::number(*cluster.d023));
         }
         if (cluster.d024.has_value()) {
-            bg_vals.append(QString::number(*cluster.d024));
+            background_values.append(QString::number(*cluster.d024));
         }
-        parts.append(ViceDiscoverySidebar::tr("BG %1").arg(bg_vals.join(QLatin1Char(','))));
+        parts.append(ViceDiscoverySidebar::tr("BG %1").arg(background_values.join(QLatin1Char(','))));
     }
     if (parts.isEmpty() && cluster.d018.has_value()) {
-        const std::optional<uint16_t> cs_addr = cluster.resolvedCharsetAddress(fallback_vic_bank);
-        if (cs_addr.has_value()) {
+        const std::optional<uint16_t> charset_address = cluster.resolvedCharsetAddress(fallback_vic_bank);
+        if (charset_address.has_value()) {
             parts.append(QStringLiteral("$D018=%1 (CS %2)")
-                    .arg(FormatHex2(*cluster.d018), FormatHex4(*cs_addr)));
+                    .arg(FormatHex2(*cluster.d018), FormatHex4(*charset_address)));
         } else {
             parts.append(QStringLiteral("$D018=%1").arg(FormatHex2(*cluster.d018)));
         }
@@ -295,7 +309,8 @@ constexpr int kPaletteRowHeightPx = 36;
     return QStringLiteral("%1 — %2").arg(FormatHex4(cluster.codeAddress), parts.join(QStringLiteral(" · ")));
 }
 
-// Formats a detailed tooltip listing every register written in a 6502 VIC-II cluster.
+// Formats and returns a detailed tooltip listing every register written in a
+// 6502 VIC-II cluster.
 [[nodiscard]] QString FormatPaletteClusterTooltip(
     const vchar64::vice::VicRegisterCluster& cluster,
     uint8_t fallback_vic_bank)
@@ -321,13 +336,13 @@ constexpr int kPaletteRowHeightPx = 36;
         lines.append(QStringLiteral("$D026 (SP MC1): %1").arg(*cluster.d026));
     }
     if (cluster.d018.has_value()) {
-        const std::optional<uint16_t> cs_addr = cluster.resolvedCharsetAddress(fallback_vic_bank);
-        const std::optional<uint16_t> sr_addr = cluster.resolvedScreenAddress(fallback_vic_bank);
+        const std::optional<uint16_t> charset_address = cluster.resolvedCharsetAddress(fallback_vic_bank);
+        const std::optional<uint16_t> screen_address = cluster.resolvedScreenAddress(fallback_vic_bank);
         lines.append(QStringLiteral("$D018=%1 (CS %2, SR %3)")
                 .arg(
                     FormatHex2(*cluster.d018),
-                    cs_addr.has_value() ? FormatHex4(*cs_addr) : QStringLiteral("?"),
-                    sr_addr.has_value() ? FormatHex4(*sr_addr) : QStringLiteral("?")));
+                    charset_address.has_value() ? FormatHex4(*charset_address) : QStringLiteral("?"),
+                    screen_address.has_value() ? FormatHex4(*screen_address) : QStringLiteral("?")));
     }
     if (cluster.dd00.has_value()) {
         lines.append(QStringLiteral("$DD00=%1 (VIC Bank %2)")
@@ -491,7 +506,7 @@ void ViceDiscoverySidebar::refreshThumbnails(
         const int count = std::min(_mapCandidateListWidget->count(), static_cast<int>(_mapDiscoveries.size()));
         for (int row = 0; row < count; ++row) {
             const vchar64::vice::MapDiscovery& discovery = _mapDiscoveries[static_cast<size_t>(row)];
-            const QImage thumb = vchar64::RenderViceMapCandidateThumbnail(
+            const QImage thumbnail = vchar64::RenderViceMapCandidateThumbnail(
                 micro_atlas,
                 ram_64k,
                 discovery.address,
@@ -504,12 +519,12 @@ void ViceDiscoverySidebar::refreshThumbnails(
 
             QPixmap padded(kMapThumbWidthPx, kMapThumbHeightPx);
             padded.fill(QColor(24, 24, 24));
-            if (!thumb.isNull()) {
+            if (!thumbnail.isNull()) {
                 QPainter painter(&padded);
                 painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
-                const int offset_x = (kMapThumbWidthPx - thumb.width()) / 2;
-                const int offset_y = (kMapThumbHeightPx - thumb.height()) / 2;
-                painter.drawImage(offset_x, offset_y, thumb);
+                const int offset_x = (kMapThumbWidthPx - thumbnail.width()) / 2;
+                const int offset_y = (kMapThumbHeightPx - thumbnail.height()) / 2;
+                painter.drawImage(offset_x, offset_y, thumbnail);
                 painter.end();
             }
 
@@ -688,7 +703,7 @@ void ViceDiscoverySidebar::buildUi()
     connect(_undoAutoApplyButton, &QPushButton::clicked, this, &ViceDiscoverySidebar::undoAutoApplyRequested);
     root_layout->addWidget(_undoAutoApplyButton);
 
-    // Scrollable container hosting all 5 grouped discovery sections.
+    // Scrollable container hosting all 4 grouped discovery sections.
     _scrollArea = new QScrollArea(this);
     _scrollArea->setWidgetResizable(true);
     _scrollArea->setFrameShape(QFrame::NoFrame);
@@ -832,7 +847,7 @@ void ViceDiscoverySidebar::rebuildActiveVicCard()
     const QString bank_suffix = _isC128
         ? tr(" · C128 B%1").arg(_ramBank)
         : QString();
-    const QString primary_addr = _activeVic.isBitmapMode
+    const QString primary_address = _activeVic.isBitmapMode
         ? tr("BM %1").arg(FormatHex4(_activeVic.bitmapAddress))
         : tr("CS %1").arg(FormatHex4(_activeVic.charsetAddress));
     _activeVicButton->setText(
@@ -840,16 +855,16 @@ void ViceDiscoverySidebar::rebuildActiveVicCard()
             .arg(VideoModeShortName(_activeVic.characterMode))
             .arg(_activeVic.vicBank)
             .arg(bank_suffix)
-            .arg(primary_addr)
+            .arg(primary_address)
             .arg(FormatHex4(_activeVic.screenRamAddress)));
 
-    const std::vector<uint8_t> bg_colors {
+    const std::vector<uint8_t> background_colors {
         _activeVic.vicBgColors[0],
         _activeVic.vicBgColors[1],
         _activeVic.vicBgColors[2],
         _activeVic.vicBgColors[3],
     };
-    _activeVicButton->setIcon(RenderSwatchStripIcon(bg_colors));
+    _activeVicButton->setIcon(RenderSwatchStripIcon(background_colors));
     _activeVicButton->setIconSize(QSize(58, kSwatchChipSizePx + 2));
     _activeVicButton->setToolTip(tr("Click to jump back to live VIC-II hardware settings"));
 }

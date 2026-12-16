@@ -24,10 +24,12 @@ limitations under the License.
 #include <QColorDialog>
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QDialog>
 #include <QLocale>
 #include <QPixmap>
 #include <QPushButton>
 #include <QSize>
+#include <QString>
 #include <QToolButton>
 
 #include "autoupdater.h"

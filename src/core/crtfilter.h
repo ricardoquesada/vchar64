@@ -14,32 +14,36 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file crtfilter.h
- * @brief Headless PAL chroma-bleed and CRT scanline preview post-processor (`vchar64_core`).
- */
+#ifndef VCHAR64_CORE_CRTFILTER_H_
+#define VCHAR64_CORE_CRTFILTER_H_
 
-#pragma once
+// Headless PAL chroma-bleed and CRT scanline preview post-processor.
 
 #include <QImage>
 
 namespace vchar64 {
 
-/** @brief Configuration for the PAL / CRT preview filter. */
+// Configuration for the PAL and CRT preview filter.
 struct CrtFilterOptions {
     bool enabled = true;
-    bool palChromaBleed = true; /**< Subtle horizontal YUV chroma mixing approximating PAL delay-line blending. */
-    bool scanlines = true; /**< Subtle odd-row scanline darkening when output height >= 2x source height. */
-    double scanlineStrength = 0.22; /**< `[0.0, 0.6]` darkening ratio applied to alternate display rows. */
-    double chromaBleedWeight = 0.28; /**< `[0.0, 0.5]` horizontal neighbor chroma blend weight. */
+    // Enables subtle horizontal YUV chroma mixing approximating PAL delay-line
+    // blending.
+    bool palChromaBleed = true;
+    // Enables subtle odd-row scanline darkening when output height is at least
+    // 2x the source height.
+    bool scanlines = true;
+    // Darkening ratio in [0.0, 0.6] applied to alternate display rows.
+    double scanlineStrength = 0.22;
+    // Horizontal neighbor chroma blend weight in [0.0, 0.5].
+    double chromaBleedWeight = 0.28;
 };
 
-/**
- * @brief Applies authentic PAL horizontal chroma blending (and optional scanlines) to `source`.
- *
- * Operates on `QImage::Format_RGB32` / `QImage::Format_ARGB32` purely on CPU with zero
- * `Qt6::Widgets` dependency so both canvas previews and headless exports/tests can share it.
- */
+// Applies PAL horizontal chroma blending (and optional scanlines) to `source`.
+// Operates on `QImage::Format_RGB32` and `QImage::Format_ARGB32` purely on CPU
+// with zero `Qt6::Widgets` dependency so canvas previews and headless exports
+// share the same implementation.
 [[nodiscard]] QImage ApplyCrtPalEffect(const QImage& source, const CrtFilterOptions& options = { });
 
 } // namespace vchar64
+
+#endif // VCHAR64_CORE_CRTFILTER_H_

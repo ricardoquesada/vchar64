@@ -14,12 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file welcomewidget.h
- * @brief Empty-state welcome surface shown in the central area when no project is open.
- */
-
-#pragma once
+#ifndef VCHAR64_WELCOMEWIDGET_H_
+#define VCHAR64_WELCOMEWIDGET_H_
 
 #include <QString>
 #include <QStringList>
@@ -31,19 +27,19 @@ class QListWidget;
 class QListWidgetItem;
 QT_END_NAMESPACE
 
-/**
- * @brief Centered start screen offering New, Open, Import Image, Import Font, and Recent Files.
- *
- * Displayed inside the central `QStackedWidget` whenever `MainWindow` has zero open
- * documents, and hidden automatically as soon as any document tab is opened.
- */
+// Centered empty-state start screen offering New, Open, Import Image, Import
+// Font, and Recent Files.
+//
+// Displayed inside the central `QStackedWidget` whenever `MainWindow` has zero
+// open documents, and hidden automatically as soon as any document tab is
+// opened.
 class WelcomeWidget : public QWidget {
     Q_OBJECT
 
 public:
     explicit WelcomeWidget(QWidget* parent = nullptr);
 
-    /** @brief Replaces the clickable recent-files list with `filePaths`. */
+    // Replaces the clickable recent-files list with `filePaths`.
     void setRecentFiles(const QStringList& filePaths);
 
 signals:
@@ -62,3 +58,5 @@ private:
     QLabel* _recentHeader = nullptr;
     QListWidget* _recentList = nullptr;
 };
+
+#endif // VCHAR64_WELCOMEWIDGET_H_

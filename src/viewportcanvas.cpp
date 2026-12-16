@@ -20,19 +20,27 @@ limitations under the License.
 #include "viewportcanvas.h"
 
 #include <cmath>
+#include <optional>
 
+#include <QAbstractAnimation>
 #include <QColor>
 #include <QEasingCurve>
 #include <QPainter>
 #include <QPalette>
 #include <QPen>
+#include <QPointF>
+#include <QRect>
+#include <QRectF>
 #include <QResizeEvent>
 #include <QRgb>
+#include <QSizeF>
 #include <QSizePolicy>
 #include <QVariant>
 #include <QVariantAnimation>
+#include <QWidget>
 
 #include "core/navigationinput.h"
+#include "core/viewportcamera.h"
 #include "preferences.h"
 #include "viewportnavigator.h"
 

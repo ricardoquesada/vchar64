@@ -16,20 +16,31 @@ limitations under the License.
 
 #include "keymapeditordialog.h"
 
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
+#include <QByteArray>
+#include <QChar>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFile>
 #include <QFileDialog>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QIODevice>
 #include <QLabel>
+#include <QLatin1Char>
+#include <QLatin1StringView>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSaveFile>
+#include <QString>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QVBoxLayout>
 
+#include "core/keymap.h"
 #include "preferences.h"
 #include "state.h"
 
@@ -53,7 +64,7 @@ KeyMapEditorDialog::KeyMapEditorDialog(const State* state, QWidget* parent)
     QHBoxLayout* const top_row = new QHBoxLayout();
     top_row->addWidget(new QLabel(tr("Key Map Preset:"), this));
     _presetCombo = new QComboBox(this);
-    const vchar64::KeyMapPreset presets[] = {
+    static constexpr std::array<vchar64::KeyMapPreset, 7> kPresets = {
         vchar64::KeyMapPreset::kC64UpperScreen,
         vchar64::KeyMapPreset::kC64LowerScreen,
         vchar64::KeyMapPreset::kPetsciiUnshifted,
@@ -62,22 +73,22 @@ KeyMapEditorDialog::KeyMapEditorDialog(const State* state, QWidget* parent)
         vchar64::KeyMapPreset::kAsciiIdentity,
         vchar64::KeyMapPreset::kUserCustom,
     };
-    int active_idx = 0;
-    for (int i = 0; i < static_cast<int>(std::size(presets)); ++i) {
+    int active_index = 0;
+    for (size_t i = 0U; i < kPresets.size(); ++i) {
         _presetCombo->addItem(
-            QString::fromLatin1(vchar64::KeyMapPresetDisplayName(presets[i])),
-            static_cast<int>(presets[i]));
-        if (presets[i] == _config.preset) {
-            active_idx = i;
+            QString::fromLatin1(vchar64::KeyMapPresetDisplayName(kPresets[i])),
+            static_cast<int>(kPresets[i]));
+        if (kPresets[i] == _config.preset) {
+            active_index = static_cast<int>(i);
         }
     }
-    _presetCombo->setCurrentIndex(active_idx);
+    _presetCombo->setCurrentIndex(active_index);
     top_row->addWidget(_presetCombo, 1);
 
-    QPushButton* const load_btn = new QPushButton(tr("Load .kmp..."), this);
-    QPushButton* const save_btn = new QPushButton(tr("Save .kmp..."), this);
-    top_row->addWidget(load_btn);
-    top_row->addWidget(save_btn);
+    QPushButton* const load_button = new QPushButton(tr("Load .kmp..."), this);
+    QPushButton* const save_button = new QPushButton(tr("Save .kmp..."), this);
+    top_row->addWidget(load_button);
+    top_row->addWidget(save_button);
     root->addLayout(top_row);
 
     _table = new QTableWidget(kPrintableCount, 3, this);
@@ -95,8 +106,8 @@ KeyMapEditorDialog::KeyMapEditorDialog(const State* state, QWidget* parent)
 
     connect(_presetCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &KeyMapEditorDialog::onPresetChanged);
     connect(_table, &QTableWidget::cellChanged, this, &KeyMapEditorDialog::onCellChanged);
-    connect(load_btn, &QPushButton::clicked, this, &KeyMapEditorDialog::onLoadKmp);
-    connect(save_btn, &QPushButton::clicked, this, &KeyMapEditorDialog::onSaveKmp);
+    connect(load_button, &QPushButton::clicked, this, &KeyMapEditorDialog::onLoadKmp);
+    connect(save_button, &QPushButton::clicked, this, &KeyMapEditorDialog::onSaveKmp);
 
     populateTable();
 }
@@ -106,7 +117,8 @@ void KeyMapEditorDialog::onPresetChanged(int index)
     if (_updatingUi || index < 0) {
         return;
     }
-    const auto preset = static_cast<vchar64::KeyMapPreset>(_presetCombo->itemData(index).toInt());
+    const vchar64::KeyMapPreset preset = static_cast<vchar64::KeyMapPreset>(
+        _presetCombo->itemData(index).toInt());
     _config.preset = preset;
     if (preset != vchar64::KeyMapPreset::kUserCustom) {
         _config.customTable = vchar64::BuildKeyMapPresetTable(preset);
@@ -133,12 +145,12 @@ void KeyMapEditorDialog::onCellChanged(int row, int column)
         base = 16;
     }
     bool ok = false;
-    const uint val = raw.toUInt(&ok, base);
+    const uint parsed_code = raw.toUInt(&ok, base);
     const int ascii = kFirstPrintableAscii + row;
-    if (!ok || val > 0xFFU) {
+    if (!ok || parsed_code > 0xFFU) {
         _updatingUi = true;
-        const uint8_t prev = vchar64::MapAsciiWithKeyMap(_config, static_cast<uint8_t>(ascii));
-        item->setText(QStringLiteral("$%1").arg(static_cast<int>(prev), 2, 16, QLatin1Char('0')).toUpper());
+        const uint8_t previous_code = vchar64::MapAsciiWithKeyMap(_config, static_cast<uint8_t>(ascii));
+        item->setText(QStringLiteral("$%1").arg(static_cast<int>(previous_code), 2, 16, QLatin1Char('0')).toUpper());
         _updatingUi = false;
         return;
     }
@@ -147,15 +159,15 @@ void KeyMapEditorDialog::onCellChanged(int row, int column)
         _config.customTable = vchar64::BuildKeyMapPresetTable(_config.preset);
         _config.preset = vchar64::KeyMapPreset::kUserCustom;
         _updatingUi = true;
-        const int custom_idx = _presetCombo->findData(static_cast<int>(vchar64::KeyMapPreset::kUserCustom));
-        if (custom_idx >= 0) {
-            _presetCombo->setCurrentIndex(custom_idx);
+        const int custom_index = _presetCombo->findData(static_cast<int>(vchar64::KeyMapPreset::kUserCustom));
+        if (custom_index >= 0) {
+            _presetCombo->setCurrentIndex(custom_index);
         }
         _updatingUi = false;
     }
-    _config.customTable[static_cast<size_t>(ascii)] = static_cast<uint8_t>(val);
+    _config.customTable[static_cast<size_t>(ascii)] = static_cast<uint8_t>(parsed_code);
     _updatingUi = true;
-    item->setText(QStringLiteral("$%1").arg(static_cast<int>(val), 2, 16, QLatin1Char('0')).toUpper());
+    item->setText(QStringLiteral("$%1").arg(static_cast<int>(parsed_code), 2, 16, QLatin1Char('0')).toUpper());
     _updatingUi = false;
 }
 
@@ -175,16 +187,16 @@ void KeyMapEditorDialog::onLoadKmp()
         return;
     }
     vchar64::KeyMapConfig parsed;
-    QString err;
-    if (!vchar64::ParseKeyMapText(file.readAll(), &parsed, &err)) {
-        QMessageBox::warning(this, tr("Invalid Key Map"), err);
+    QString error_message;
+    if (!vchar64::ParseKeyMapText(file.readAll(), &parsed, &error_message)) {
+        QMessageBox::warning(this, tr("Invalid Key Map"), error_message);
         return;
     }
     _config = parsed;
     _updatingUi = true;
-    const int idx = _presetCombo->findData(static_cast<int>(_config.preset));
-    if (idx >= 0) {
-        _presetCombo->setCurrentIndex(idx);
+    const int preset_index = _presetCombo->findData(static_cast<int>(_config.preset));
+    if (preset_index >= 0) {
+        _presetCombo->setCurrentIndex(preset_index);
     }
     _updatingUi = false;
     populateTable();
@@ -223,15 +235,15 @@ void KeyMapEditorDialog::populateTable()
             QStringLiteral("$%1 (%2)").arg(ascii, 2, 16, QLatin1Char('0')).toUpper().arg(ascii));
         hex_item->setFlags(hex_item->flags() & ~Qt::ItemIsEditable);
 
-        QTableWidgetItem* const ch_item = new QTableWidgetItem(QString(QChar::fromLatin1(static_cast<char>(ascii))));
-        ch_item->setFlags(ch_item->flags() & ~Qt::ItemIsEditable);
-        ch_item->setTextAlignment(Qt::AlignCenter);
+        QTableWidgetItem* const char_item = new QTableWidgetItem(QString(QChar::fromLatin1(static_cast<char>(ascii))));
+        char_item->setFlags(char_item->flags() & ~Qt::ItemIsEditable);
+        char_item->setTextAlignment(Qt::AlignCenter);
 
         QTableWidgetItem* const map_item = new QTableWidgetItem(
             QStringLiteral("$%1").arg(static_cast<int>(code), 2, 16, QLatin1Char('0')).toUpper());
 
         _table->setItem(i, 0, hex_item);
-        _table->setItem(i, 1, ch_item);
+        _table->setItem(i, 1, char_item);
         _table->setItem(i, 2, map_item);
     }
     _updatingUi = false;

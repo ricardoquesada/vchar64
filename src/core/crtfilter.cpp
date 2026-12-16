@@ -17,16 +17,19 @@ limitations under the License.
 #include "core/crtfilter.h"
 
 #include <algorithm>
-#include <cstdint>
+#include <cstddef>
 #include <vector>
 
+#include <QImage>
 #include <QRgb>
 
 namespace vchar64 {
 
 namespace {
 
-    inline int ClampByte(double value) noexcept
+    // Rounds `value` to the nearest integer and clamps it to the 8-bit channel
+    // range [0, 255].
+    [[nodiscard]] int ClampByte(double value) noexcept
     {
         return std::clamp(static_cast<int>(value + 0.5), 0, 255);
     }
@@ -39,72 +42,76 @@ QImage ApplyCrtPalEffect(const QImage& source, const CrtFilterOptions& options)
         return source;
     }
 
-    QImage img = (source.format() == QImage::Format_RGB32 || source.format() == QImage::Format_ARGB32)
+    QImage image = (source.format() == QImage::Format_RGB32 || source.format() == QImage::Format_ARGB32)
         ? source.copy()
         : source.convertToFormat(QImage::Format_ARGB32);
 
-    const int width = img.width();
-    const int height = img.height();
+    const int width = image.width();
+    const int height = image.height();
     if (width <= 0 || height <= 0) {
-        return img;
+        return image;
     }
 
     // Pass 1: PAL horizontal chroma bleed in YUV space (preserves crisp luma Y while
     // blending U/V horizontally across adjacent pixels, reproducing classic C64 dither mixing).
     if (options.palChromaBleed && width >= 2) {
-        const double w_neighbor = std::clamp(options.chromaBleedWeight, 0.0, 0.45);
-        const double w_center = 1.0 - 2.0 * w_neighbor;
+        const double neighbor_weight = std::clamp(options.chromaBleedWeight, 0.0, 0.45);
+        const double center_weight = 1.0 - 2.0 * neighbor_weight;
 
         std::vector<double> row_y(static_cast<size_t>(width));
         std::vector<double> row_u(static_cast<size_t>(width));
         std::vector<double> row_v(static_cast<size_t>(width));
 
         for (int y = 0; y < height; ++y) {
-            QRgb* const scan = reinterpret_cast<QRgb*>(img.scanLine(y));
+            QRgb* const scanline = static_cast<QRgb*>(static_cast<void*>(image.scanLine(y)));
             for (int x = 0; x < width; ++x) {
-                const QRgb px = scan[x];
-                const double r = static_cast<double>(qRed(px));
-                const double g = static_cast<double>(qGreen(px));
-                const double b = static_cast<double>(qBlue(px));
-                row_y[static_cast<size_t>(x)] = 0.299 * r + 0.587 * g + 0.114 * b;
-                row_u[static_cast<size_t>(x)] = -0.14713 * r - 0.28886 * g + 0.436 * b;
-                row_v[static_cast<size_t>(x)] = 0.615 * r - 0.51499 * g - 0.10001 * b;
+                const QRgb pixel = scanline[x];
+                const double red = static_cast<double>(qRed(pixel));
+                const double green = static_cast<double>(qGreen(pixel));
+                const double blue = static_cast<double>(qBlue(pixel));
+                row_y[static_cast<size_t>(x)] = 0.299 * red + 0.587 * green + 0.114 * blue;
+                row_u[static_cast<size_t>(x)] = -0.14713 * red - 0.28886 * green + 0.436 * blue;
+                row_v[static_cast<size_t>(x)] = 0.615 * red - 0.51499 * green - 0.10001 * blue;
             }
 
             for (int x = 0; x < width; ++x) {
-                const size_t x_l = static_cast<size_t>(std::max(0, x - 1));
-                const size_t x_c = static_cast<size_t>(x);
-                const size_t x_r = static_cast<size_t>(std::min(width - 1, x + 1));
+                const size_t left_x = static_cast<size_t>(std::max(0, x - 1));
+                const size_t center_x = static_cast<size_t>(x);
+                const size_t right_x = static_cast<size_t>(std::min(width - 1, x + 1));
 
-                const double y_val = row_y[x_c];
-                const double u_val = w_neighbor * row_u[x_l] + w_center * row_u[x_c] + w_neighbor * row_u[x_r];
-                const double v_val = w_neighbor * row_v[x_l] + w_center * row_v[x_c] + w_neighbor * row_v[x_r];
+                const double luma = row_y[center_x];
+                const double chroma_u = neighbor_weight * row_u[left_x]
+                    + center_weight * row_u[center_x]
+                    + neighbor_weight * row_u[right_x];
+                const double chroma_v = neighbor_weight * row_v[left_x]
+                    + center_weight * row_v[center_x]
+                    + neighbor_weight * row_v[right_x];
 
-                const int r = ClampByte(y_val + 1.13983 * v_val);
-                const int g = ClampByte(y_val - 0.39465 * u_val - 0.58060 * v_val);
-                const int b = ClampByte(y_val + 2.03211 * u_val);
-                scan[x] = qRgba(r, g, b, qAlpha(scan[x]));
+                const int red = ClampByte(luma + 1.13983 * chroma_v);
+                const int green = ClampByte(luma - 0.39465 * chroma_u - 0.58060 * chroma_v);
+                const int blue = ClampByte(luma + 2.03211 * chroma_u);
+                scanline[x] = qRgba(red, green, blue, qAlpha(scanline[x]));
             }
         }
     }
 
     // Pass 2: Subtle CRT scanlines on alternating display rows.
     if (options.scanlines && height >= 2) {
-        const double factor = 1.0 - std::clamp(options.scanlineStrength, 0.0, 0.6);
+        const double scanline_scale = 1.0 - std::clamp(options.scanlineStrength, 0.0, 0.6);
         for (int y = 1; y < height; y += 2) {
-            QRgb* const scan = reinterpret_cast<QRgb*>(img.scanLine(y));
+            QRgb* const scanline = static_cast<QRgb*>(static_cast<void*>(image.scanLine(y)));
             for (int x = 0; x < width; ++x) {
-                const QRgb px = scan[x];
-                scan[x] = qRgba(
-                    ClampByte(static_cast<double>(qRed(px)) * factor),
-                    ClampByte(static_cast<double>(qGreen(px)) * factor),
-                    ClampByte(static_cast<double>(qBlue(px)) * factor),
-                    qAlpha(px));
+                const QRgb pixel = scanline[x];
+                scanline[x] = qRgba(
+                    ClampByte(static_cast<double>(qRed(pixel)) * scanline_scale),
+                    ClampByte(static_cast<double>(qGreen(pixel)) * scanline_scale),
+                    ClampByte(static_cast<double>(qBlue(pixel)) * scanline_scale),
+                    qAlpha(pixel));
             }
         }
     }
 
-    return img;
+    return image;
 }
 
 } // namespace vchar64

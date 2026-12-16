@@ -19,8 +19,10 @@ limitations under the License.
 #include "swappensdialog.h"
 
 #include <QComboBox>
+#include <QDialog>
 #include <QDialogButtonBox>
 #include <QFormLayout>
+#include <QString>
 #include <QVBoxLayout>
 
 #include "state.h"

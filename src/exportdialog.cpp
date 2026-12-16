@@ -299,8 +299,8 @@ void UpdateAssetRow(
 
     const QString effective_base = has_valid_destination ? actual_base_path : preview_base_path;
     if (is_multi_map) {
-        for (int map_idx = 0; map_idx < map_count; ++map_idx) {
-            record_file(State::mapFilenameFixSuffix(effective_base, map_idx, map_count, row.feature));
+        for (int map_index = 0; map_index < map_count; ++map_index) {
+            record_file(State::mapFilenameFixSuffix(effective_base, map_index, map_count, row.feature));
         }
     } else {
         record_file(State::filenameFixSuffix(effective_base, row.feature));
@@ -396,18 +396,18 @@ ExportDialog::ExportDialog(State* state, QWidget* parent)
     ui->checkBox_tileTags->setChecked((initial_features & State::EXPORT_FEATURE_TILE_TAGS) != 0U);
 
     // Contextual tooltips for color planes based on the document's active foreground color mode.
-    const State::ForegroundColorMode fg_mode = _state->getForegroundColorMode();
-    const QString active_mode_name = ForegroundModeDisplayName(fg_mode);
-    if (fg_mode == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
+    const State::ForegroundColorMode foreground_mode = _state->getForegroundColorMode();
+    const QString active_mode_name = ForegroundModeDisplayName(foreground_mode);
+    if (foreground_mode == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
         ui->checkBox_tileColors->setText(tr("Char Colors"));
         ui->checkBox_tileColors->setToolTip(tr("Per-character foreground colors (active document color mode)"));
-    } else if (fg_mode == State::FOREGROUND_COLOR_PER_TILE) {
+    } else if (foreground_mode == State::FOREGROUND_COLOR_PER_TILE) {
         ui->checkBox_tileColors->setToolTip(tr("Per-tile foreground colors (active document color mode)"));
     } else {
         ui->checkBox_tileColors->setToolTip(
             tr("Per-tile foreground colors (document currently uses %1 color mode)").arg(active_mode_name));
     }
-    if (fg_mode == State::FOREGROUND_COLOR_PER_CHAR) {
+    if (foreground_mode == State::FOREGROUND_COLOR_PER_CHAR) {
         ui->checkBox_charColors->setToolTip(tr("Per-map cell Color RAM ($D800) values (active document color mode)"));
     } else {
         ui->checkBox_charColors->setToolTip(
@@ -532,12 +532,12 @@ ExportDialog::ExportDialog(State* state, QWidget* parent)
     if (QBoxLayout* const root_layout = qobject_cast<QBoxLayout*>(layout())) {
         const State::ExportProperties& saved = _state->exportProperties();
         QGroupBox* const pipeline_group = new QGroupBox(tr("Dialect, Map Layout & Entities"), this);
-        QFormLayout* const p_form = new QFormLayout(pipeline_group);
+        QFormLayout* const pipeline_form = new QFormLayout(pipeline_group);
 
         _asmDialectCombo = new QComboBox(pipeline_group);
-        for (int d = 0; d <= static_cast<int>(vchar64::AsmDialect::kDasm); ++d) {
-            const vchar64::AsmDialectSpec& spec = vchar64::GetAsmDialectSpec(static_cast<vchar64::AsmDialect>(d));
-            _asmDialectCombo->addItem(QString::fromLatin1(spec.displayName), d);
+        for (int dialect_index = 0; dialect_index <= static_cast<int>(vchar64::AsmDialect::kDasm); ++dialect_index) {
+            const vchar64::AsmDialectSpec& spec = vchar64::GetAsmDialectSpec(static_cast<vchar64::AsmDialect>(dialect_index));
+            _asmDialectCombo->addItem(QString::fromLatin1(spec.displayName), dialect_index);
         }
         _asmDialectCombo->setCurrentIndex(static_cast<int>(saved.asmDialect));
 
@@ -555,7 +555,7 @@ ExportDialog::ExportDialog(State* state, QWidget* parent)
         flags_row->addWidget(_rleCheck);
         flags_row->addWidget(_bundleCheck);
 
-        QHBoxLayout* const ent_row = new QHBoxLayout();
+        QHBoxLayout* const entities_row = new QHBoxLayout();
         _entitiesCheck = new QCheckBox(tr("Export Entities (-entities)"), pipeline_group);
         _entitiesCheck->setChecked((saved.features & State::EXPORT_FEATURE_ENTITIES) != 0U);
         _entitySortCombo = new QComboBox(pipeline_group);
@@ -566,14 +566,14 @@ ExportDialog::ExportDialog(State* state, QWidget* parent)
         _entitySortCombo->setCurrentIndex(static_cast<int>(saved.entitySortOrder));
         _entitiesAddressSpin = new HexAddressSpinBox(pipeline_group);
         _entitiesAddressSpin->setValue(saved.entitiesAddress);
-        ent_row->addWidget(_entitiesCheck);
-        ent_row->addWidget(_entitySortCombo);
-        ent_row->addWidget(_entitiesAddressSpin);
+        entities_row->addWidget(_entitiesCheck);
+        entities_row->addWidget(_entitySortCombo);
+        entities_row->addWidget(_entitiesAddressSpin);
 
-        p_form->addRow(tr("ASM Dialect:"), _asmDialectCombo);
-        p_form->addRow(tr("Map Order:"), _mapOrderCombo);
-        p_form->addRow(tr("Options:"), flags_row);
-        p_form->addRow(tr("Entities:"), ent_row);
+        pipeline_form->addRow(tr("ASM Dialect:"), _asmDialectCombo);
+        pipeline_form->addRow(tr("Map Order:"), _mapOrderCombo);
+        pipeline_form->addRow(tr("Options:"), flags_row);
+        pipeline_form->addRow(tr("Entities:"), entities_row);
 
         connect(_entitiesCheck, &QCheckBox::toggled, this, &ExportDialog::updatePreview);
         connect(_bundleCheck, &QCheckBox::toggled, this, &ExportDialog::updatePreview);
@@ -852,17 +852,17 @@ void ExportDialog::updatePreview()
     const int map_count = _state->getMapCount();
     const bool export_all_maps = (map_count > 1) && ui->radioButton_exportAllMaps->isChecked();
 
-    State::ExportProperties preview_props = _state->getExportProperties();
+    State::ExportProperties preview_properties = _state->getExportProperties();
     if (_state->isExtendedColorMode()) {
         if (ui->radioButton_ecm256Chars->isChecked()) {
-            preview_props.features = static_cast<uint16_t>(
-                preview_props.features | State::EXPORT_FEATURE_ECM_FULL_CHARSET);
+            preview_properties.features = static_cast<uint16_t>(
+                preview_properties.features | State::EXPORT_FEATURE_ECM_FULL_CHARSET);
         } else {
-            preview_props.features = static_cast<uint16_t>(
-                preview_props.features & ~State::EXPORT_FEATURE_ECM_FULL_CHARSET);
+            preview_properties.features = static_cast<uint16_t>(
+                preview_properties.features & ~State::EXPORT_FEATURE_ECM_FULL_CHARSET);
         }
     }
-    const auto map_width = static_cast<State::MapExportWidth>(ui->comboBox_mapWidth->currentData().toInt());
+    const State::MapExportWidth map_width = static_cast<State::MapExportWidth>(ui->comboBox_mapWidth->currentData().toInt());
     const bool use_16bit_map = (map_width == State::MapExportWidth::k16Bit)
         || (map_width == State::MapExportWidth::kAuto && _state->maxTiles() > 256);
 
@@ -886,7 +886,7 @@ void ExportDialog::updatePreview()
             State::EXPORT_FEATURE_CHARSET,
             true,
             false,
-            _state->exportCharsetByteCount(preview_props),
+            _state->exportCharsetByteCount(preview_properties),
             QString(),
         },
         {
@@ -1003,11 +1003,10 @@ void ExportDialog::updatePreview()
     ui->widget_ecmCharsetSize->setEnabled(ui->checkBox_charset->isChecked());
 
     if (_asmDialectCombo != nullptr) {
-        _asmDialectCombo->setEnabled(selectedFormat() == State::EXPORT_FORMAT_ASM);
+        _asmDialectCombo->setEnabled(format == State::EXPORT_FORMAT_ASM);
     }
     if (_bundleCheck != nullptr) {
-        const int fmt = selectedFormat();
-        _bundleCheck->setEnabled(fmt == State::EXPORT_FORMAT_ASM || fmt == State::EXPORT_FORMAT_C);
+        _bundleCheck->setEnabled(format == State::EXPORT_FORMAT_ASM || format == State::EXPORT_FORMAT_C);
     }
     if (_entitiesAddressSpin != nullptr && _entitiesCheck != nullptr) {
         _entitiesAddressSpin->setVisible(is_prg);

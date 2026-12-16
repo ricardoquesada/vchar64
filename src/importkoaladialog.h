@@ -14,12 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file importkoaladialog.h
- * @brief Interactive C64 Koala Painter import dialog backed by `vchar64::ImageConverter`.
- */
-
-#pragma once
+#ifndef VCHAR64_IMPORTKOALADIALOG_H_
+#define VCHAR64_IMPORTKOALADIALOG_H_
 
 #include <array>
 #include <cstdint>
@@ -35,17 +31,16 @@ class QMouseEvent;
 
 namespace Ui {
 class ImportKoalaDialog;
-}
+} // namespace Ui
 
-/**
- * @brief Modal importer for `10,002`- and `10,003`-byte Koala Painter multicolor bitmaps.
- *
- * Decodes Koala files via `StateImport::loadKoala()` and `vchar64::decodeKoalaToIndexed()`,
- * converts via `vchar64::convertIndexedToState()` (with `preserveFullCanvasMap = true` so
- * cropped regions keep the full `40x25` map layout), previews both panes in
- * `ImportImagePreviewWidget` using `DocumentImageRenderer::renderMap()`, and adopts
- * the resulting `State` into `MainWindow`.
- */
+// Modal importer for 10,002- and 10,003-byte Koala Painter multicolor bitmaps.
+//
+// Decodes Koala files via `StateImport::loadKoala()` and
+// `vchar64::decodeKoalaToIndexed()`, converts via
+// `vchar64::convertIndexedToState()` (with `preserveFullCanvasMap = true` so
+// cropped regions keep the full 40x25 map layout), previews both panes in
+// `ImportImagePreviewWidget` using `DocumentImageRenderer::renderMap()`, and
+// adopts the resulting `State` into `MainWindow`.
 class ImportKoalaDialog : public QDialog {
     Q_OBJECT
 
@@ -54,12 +49,9 @@ public:
     ~ImportKoalaDialog() override;
 
     [[nodiscard]] const QString& getFilepath() const noexcept;
-    /**
-     * @brief Loads and validates @p filepath exactly as if it had been picked with Browse.
-     *
-     * Used by drag-and-drop to open the dialog pre-loaded; invalid files show the
-     * dialog's normal invalid-file state.
-     */
+    // Loads and validates `filepath` exactly as if it had been picked with
+    // Browse. Used by drag-and-drop to open the dialog pre-loaded; invalid
+    // files show the dialog's normal invalid-file state.
     void setFilepath(const QString& filepath);
 
 protected:
@@ -87,3 +79,5 @@ private:
     vchar64::IndexedC64Image _indexedKoala;
     vchar64::ImageConversionOutput _output;
 };
+
+#endif // VCHAR64_IMPORTKOALADIALOG_H_

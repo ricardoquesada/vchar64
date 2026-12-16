@@ -14,16 +14,12 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-#pragma once
+#ifndef VCHAR64_CORE_RESULT_H_
+#define VCHAR64_CORE_RESULT_H_
 
-/**
- * @file result.h
- * @brief Zero-overhead, exception-free error propagation primitives for `vchar64_core` and `vchar64_net`.
- *
- * Replaces C++ exceptions (unsupported across Qt meta-object signal/slot boundaries)
- * and direct UI side effects (`MainWindow` status-bar messages or modal dialogs) inside
- * headless parsers, exporters, and clipboard codecs.
- */
+// Zero-overhead, exception-free error propagation primitives for `vchar64_core`
+// and `vchar64_net`, avoiding C++ exceptions across Qt signal/slot boundaries
+// and direct UI side effects inside headless parsers, exporters, and codecs.
 
 #include <utility>
 #include <variant>
@@ -34,9 +30,7 @@ limitations under the License.
 
 namespace vchar64 {
 
-/**
- * @brief Structured domain and I/O error codes returned by headless core operations.
- */
+// Structured domain and I/O error codes returned by headless core operations.
 enum class ErrorCode {
     FileOpenFailed,
     FileReadFailed,
@@ -53,46 +47,42 @@ enum class ErrorCode {
     UnsupportedFormat,
 };
 
-/**
- * @brief Pairs a machine-testable ErrorCode with a human-readable diagnostic message.
- */
+// Pairs a machine-testable `ErrorCode` with a human-readable diagnostic
+// message.
 struct IoError {
     ErrorCode code = ErrorCode::FileOpenFailed;
     QString detail;
 };
 
-/**
- * @brief Non-fatal diagnostics and byte statistics produced by binary importers.
- *
- * `warnings` collects user-visible truncation notices (for example, when a PC CharPad
- * `.ctm` file exceeds 256 C64 hardware glyphs or tiles and is clamped during import).
- */
+// Non-fatal diagnostics and byte statistics produced by binary importers.
+// `warnings` collects user-visible truncation notices (for example, when a PC
+// CharPad `.ctm` file exceeds 256 C64 hardware glyphs or tiles and is clamped
+// during import).
 struct ImportReport {
     qint64 bytesRead = 0;
     QStringList warnings;
 };
 
-/**
- * @brief Value-semantic, exception-free result wrapper holding either `T` or `IoError`.
- *
- * Marked `[[nodiscard]]` so callers cannot silently ignore I/O or validation failures.
- */
+// Value-semantic, exception-free result wrapper holding either `T` or
+// `IoError`. Marked `[[nodiscard]]` so callers cannot silently ignore I/O or
+// validation failures.
 template <typename T>
 class [[nodiscard]] Result {
 public:
-    /** @brief Constructs a successful result owning `value`. */
+    // Constructs a successful result owning `value`.
     static Result ok(T value)
     {
         return Result(std::move(value));
     }
 
-    /** @brief Constructs a failed result with `code` and an optional diagnostic `detail`. */
+    // Constructs a failed result with `code` and an optional diagnostic
+    // `detail`.
     static Result err(ErrorCode code, QString detail = { })
     {
         return Result(IoError { code, std::move(detail) });
     }
 
-    /** @brief Returns `true` when this result holds a valid `T` value. */
+    // Returns true when this result holds a valid `T` value.
     [[nodiscard]] bool isOk() const noexcept
     {
         return std::holds_alternative<T>(_storage);
@@ -103,39 +93,39 @@ public:
         return isOk();
     }
 
-    /** @brief Accesses the contained value; requires `isOk() == true`. */
+    // Accesses the contained value; requires `isOk() == true`.
     [[nodiscard]] const T& value() const&
     {
         return std::get<T>(_storage);
     }
 
-    /** @brief Accesses the mutable contained value; requires `isOk() == true`. */
+    // Accesses the mutable contained value; requires `isOk() == true`.
     [[nodiscard]] T& value() &
     {
         return std::get<T>(_storage);
     }
 
-    /** @brief Moves out the contained value; requires `isOk() == true`. */
+    // Moves out the contained value; requires `isOk() == true`.
     [[nodiscard]] T&& value() &&
     {
         return std::get<T>(std::move(_storage));
     }
 
-    /** @brief Accesses the failure payload; requires `isOk() == false`. */
+    // Accesses the failure payload; requires `isOk() == false`.
     [[nodiscard]] const IoError& error() const&
     {
         return std::get<IoError>(_storage);
     }
 
-    /** @brief Returns `error().detail` on failure, or an empty `QString` on success. */
+    // Returns `error().detail` on failure, or an empty `QString` on success.
     [[nodiscard]] QString errorMessage() const
     {
         return isOk() ? QString { } : std::get<IoError>(_storage).detail;
     }
 
 private:
-    explicit Result(T val)
-        : _storage(std::move(val))
+    explicit Result(T value)
+        : _storage(std::move(value))
     {
     }
 
@@ -147,9 +137,8 @@ private:
     std::variant<T, IoError> _storage;
 };
 
-/**
- * @brief `void` specialization of `Result` for fallible operations with no return value.
- */
+// `void` specialization of `Result` for fallible operations with no return
+// value.
 template <>
 class [[nodiscard]] Result<void> {
 public:
@@ -198,3 +187,5 @@ private:
 };
 
 } // namespace vchar64
+
+#endif // VCHAR64_CORE_RESULT_H_

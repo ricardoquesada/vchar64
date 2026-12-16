@@ -14,13 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file hardwareprofiledialog.h
- * @brief Dialog for selecting a project's target 8-bit retro hardware profile
- *        (C64 VIC-II, Atari 8-bit ANTIC/GTIA, C16/Plus4 TED, C128 VDC, ZX Spectrum).
- */
-
-#pragma once
+#ifndef VCHAR64_HARDWAREPROFILEDIALOG_H_
+#define VCHAR64_HARDWAREPROFILEDIALOG_H_
 
 #include <QDialog>
 
@@ -31,10 +26,9 @@ class QComboBox;
 class QLabel;
 class State;
 
-/**
- * @brief Displays hardware specifications and authentic palette previews for each
- *        supported 8-bit platform and allows binding the project's `HardwarePlatform`.
- */
+// Displays hardware specifications and authentic palette previews for each
+// supported 8-bit platform (C64 VIC-II, Atari 8-bit ANTIC/GTIA, C16/Plus4 TED,
+// C128 VDC, ZX Spectrum) and allows binding the project's `HardwarePlatform`.
 class HardwareProfileDialog : public QDialog {
     Q_OBJECT
 
@@ -54,3 +48,5 @@ private:
     QLabel* _palettePreviewLabel = nullptr;
     QCheckBox* _applyPaletteCheck = nullptr;
 };
+
+#endif // VCHAR64_HARDWAREPROFILEDIALOG_H_

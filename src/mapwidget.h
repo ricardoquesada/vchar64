@@ -14,12 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file mapwidget.h
- * @brief Viewport-clipped, `TileAtlasCache`-backed C64 tile map dock canvas (`vchar64`).
- */
-
-#pragma once
+#ifndef VCHAR64_MAPWIDGET_H_
+#define VCHAR64_MAPWIDGET_H_
 
 #include <cstdint>
 #include <optional>
@@ -42,20 +38,19 @@ limitations under the License.
 #include "state.h"
 #include "viewportcanvas.h"
 
-/**
- * @brief Viewport-clipped, dirty-atlas-backed C64 tile map editor widget.
- *
- * Binds to the active document via `ActiveDocumentRelay` and restricts `paintEvent()`
- * blits and grid lines to the exposed viewport (`O(visible_cells)` on `4096 x 4096` maps).
- * Uses `TileAtlasCache` when the sheet fits within memory caps, or falls back to reusable
- * single-tile and 1-pixel-per-sub-char micro-thumbnail scratch buffers without allocating
- * an atlas. Pan and zoom come from `ViewportCanvas`, with per-document camera memory.
- */
+// Viewport-clipped, dirty-atlas-backed C64 tile map editor widget.
+//
+// Binds to the active document via ActiveDocumentRelay and restricts
+// paintEvent() blits and grid lines to the exposed viewport (O(visible_cells)
+// on 4096 x 4096 maps). Uses TileAtlasCache when the sheet fits within memory
+// caps, or falls back to reusable single-tile and 1-pixel-per-sub-char
+// micro-thumbnail scratch buffers without allocating an atlas. Pan and zoom
+// come from ViewportCanvas, with per-document camera memory.
 class MapWidget : public ViewportCanvas {
     Q_OBJECT
 
 public:
-    /** @brief Interactive mouse/keyboard tool active on the map canvas. */
+    // Interactive mouse and keyboard tool active on the map canvas.
     enum MapMode {
         PAINT_MODE,
         SELECT_MODE,
@@ -69,67 +64,78 @@ public:
     explicit MapWidget(QWidget* parent = nullptr);
 
     void enableGrid(bool enabled);
-    /** @brief Toggles the C64 40x25-character (320x200 px) screen-boundary overlay. */
+    // Toggles the C64 40x25-character (320x200 px) screen-boundary overlay.
     void enableScreenGrid(bool enabled);
-    /** @brief Toggles the interactive corner minimap overlay. */
+    // Toggles the interactive corner minimap overlay.
     void enableMinimap(bool enabled);
-    /** @brief Toggles the Material Vision (`M`) per-character collision overlay. */
+    // Toggles the Material Vision (M) per-character collision overlay.
     void enableMaterialVision(bool enabled);
     [[nodiscard]] bool isMaterialVisionEnabled() const noexcept { return _displayMaterialVision; }
-    /** @brief Toggles the Entity & Trigger Zone overlay across all map modes. */
+    // Toggles the Entity and Trigger Zone overlay across all map modes.
     void enableDisplayEntities(bool enabled);
     [[nodiscard]] bool isDisplayEntitiesEnabled() const noexcept { return _displayEntities; }
-    /** @brief Toggles authentic PAL horizontal chroma bleed and CRT scanline preview. */
+    // Toggles authentic PAL horizontal chroma bleed and CRT scanline preview.
     void enableCrtPreview(bool enabled);
     [[nodiscard]] bool isCrtPreviewEnabled() const noexcept { return _displayCrtPreview; }
-    /** @brief Starts or stops live 50/60 Hz playback of tile and charset pixel-cycling animations. */
+    // Starts or stops live 50/60 Hz playback of tile and charset pixel-cycling
+    // animations.
     void setAnimationPlaying(bool playing);
     [[nodiscard]] bool isAnimationPlaying() const noexcept { return _animationPlaying; }
-    /** @brief Selects the active 8-bit `EntityType::typeId` placed by `ENTITY_MODE`. */
+    // Selects the active 8-bit EntityType::typeId placed by ENTITY_MODE.
     void setActiveEntityTypeId(uint8_t typeId) noexcept { _activeEntityTypeId = typeId; }
     [[nodiscard]] uint8_t activeEntityTypeId() const noexcept { return _activeEntityTypeId; }
     void setMode(MapMode mode);
     [[nodiscard]] MapMode getMode() const noexcept { return _mode; }
 
-    /** @brief Sets the active multi-tile brush stamp (captured from Tileset or Map). */
+    // Sets the active multi-tile brush stamp captured from Tileset or Map.
     void setActiveStamp(const vchar64::TileStamp& stamp);
     [[nodiscard]] const vchar64::TileStamp& activeStamp() const noexcept { return _activeStamp; }
-    /** @brief Enables or disables Random Stamp mode when painting/filling with a multi-tile stamp. */
+    // Enables or disables Random Stamp mode when painting or filling with a
+    // multi-tile stamp.
     void setRandomStampMode(bool enabled);
     [[nodiscard]] bool isRandomStampMode() const noexcept { return _randomStampMode; }
-    /** @brief Stores the active stamp (or current selection in Select mode) into Stamp Memory slot `0..8`. */
+    // Stores the active stamp (or current selection in Select mode) into Stamp
+    // Memory slot 0..8.
     void storeStampSlot(int slotIndex);
-    /** @brief Recalls Stamp Memory slot `0..8` as the active brush stamp. */
+    // Recalls Stamp Memory slot 0..8 as the active brush stamp.
     bool recallStampSlot(int slotIndex);
     [[nodiscard]] const vchar64::StampMemory& stampMemory() const noexcept { return _stampMemory; }
 
-    /** @brief Selects the active TerrainSet index and 1-based terrain ID used by `TERRAIN_MODE`. */
+    // Selects the active TerrainSet index and 1-based terrain ID used by
+    // TERRAIN_MODE.
     void setActiveTerrain(int terrainSetIndex, uint8_t terrainId);
     [[nodiscard]] int activeTerrainSetIndex() const noexcept { return _activeTerrainSetIndex; }
     [[nodiscard]] uint8_t activeTerrainId() const noexcept { return _activeTerrainId; }
 
-    /** @brief Highlights specific map cells (used by Select Same Tile and Find Tile/Char in Map). */
+    // Highlights specific map cells (used by Select Same Tile and Find
+    // Tile/Char in Map).
     void setHighlightedCells(std::vector<QPoint> cells);
     void clearHighlightedCells();
     [[nodiscard]] const std::vector<QPoint>& highlightedCells() const noexcept { return _highlightedCells; }
-    /** @brief Selects/highlights every cell in the active map equal to `tileIndex` (or active tile if `< 0`). */
+    // Selects and highlights every cell in the active map equal to tileIndex
+    // (or the active tile if tileIndex < 0).
     int selectSameTile(int tileIndex = -1);
 
-    /** @brief Returns the normalized map cell rectangle covered by the current cursor or selection. */
+    // Returns the normalized map cell rectangle covered by the current cursor
+    // or selection.
     [[nodiscard]] QRect selectedCellRect() const noexcept;
-    /** @brief Populates `copyRange` (`CopyRange::MAP`) for the current cursor or rectangular selection. */
+    // Populates copyRange (CopyRange::MAP) for the current cursor or
+    // rectangular selection.
     void getSelectionRange(State::CopyRange* copyRange) const;
-    /** @brief Returns the linear row-major map cell index (`y * mapWidth + x`) at the top-left of the selection. */
+    // Returns the linear row-major map cell index (y * mapWidth + x) at the
+    // top-left of the selection.
     [[nodiscard]] int getCursorPos() const noexcept;
     [[nodiscard]] QPoint getCursorCoord() const noexcept { return _cursorPos; }
 
 public slots:
-    /** @brief Switches the observed `State` document (or `nullptr`) and invalidates `_atlasCache`. */
+    // Switches the observed State document (or nullptr) and invalidates
+    // _atlasCache.
     void setActiveState(State* state);
     void onTilePropertiesUpdated();
     void onTileCompositionUpdated(int tileIndex);
     void onMapSizeUpdated();
-    /** @brief Clears transient drag/selection state and repaints for `mapIndex` without invalidating `_atlasCache`. */
+    // Clears transient drag/selection state and repaints for mapIndex without
+    // invalidating _atlasCache.
     void onMapIndexUpdated(int mapIndex);
     void onMapContentUpdated();
     void onCharacterModeChanged(State::CharacterMode mode);
@@ -142,18 +148,22 @@ public slots:
     void onEntityLayerUpdated();
     void onAnimationsUpdated();
     void onTileUpdated(int tileIndex);
-    /** @brief Repaints the ghost paint brush preview when the active tile changes while hovering. */
+    // Repaints the ghost paint brush preview when the active tile changes while
+    // hovering.
     void onTileIndexUpdated(int tileIndex);
     void onBytesUpdated(int pos, int count);
     void onCharsetUpdated();
     void onFileLoaded();
 
 signals:
-    /** @brief Emitted when the rectangular selection size changes; `QSize()` when nothing is selected. */
+    // Emitted when the rectangular selection size changes; QSize() when nothing
+    // is selected.
     void selectionSizeChanged(QSize size);
-    /** @brief Emitted when an in-canvas shortcut (e.g. Escape in Text mode) requests switching tools. */
+    // Emitted when an in-canvas shortcut (for example, Escape in Text mode)
+    // requests switching tools.
     void modeChangeRequested(MapWidget::MapMode mode);
-    /** @brief Emitted when the active multi-tile stamp changes (e.g. RMB drag capture or slot recall). */
+    // Emitted when the active multi-tile stamp changes (for example, RMB drag
+    // capture or slot recall).
     void activeStampChanged(const vchar64::TileStamp& stamp);
 
 protected:
@@ -168,42 +178,51 @@ protected:
     void keyReleaseEvent(QKeyEvent* event) override;
 
 private:
-    /** @brief Map cell under `pos`, or `std::nullopt` over the desk area outside the map. */
+    // Returns the map cell under pos, or std::nullopt over the desk area
+    // outside the map.
     [[nodiscard]] std::optional<QPoint> cellAt(const QPointF& pos) const;
-    /** @brief Map cell under `pos`, clamped to the map edges (drag continuation). */
+    // Returns the map cell under pos, clamped to the map edges for drag
+    // continuation.
     [[nodiscard]] QPoint clampedCellAt(const QPointF& pos) const;
-    /** @brief Content-space (C64 px) rectangle of map cell `cell`. */
+    // Returns the content-space (C64 px) rectangle of map cell.
     [[nodiscard]] QRectF cellContentRect(const QPoint& cell) const;
-    /** @brief Emits `selectionSizeChanged()` if the visible selection size differs from the last report. */
+    // Emits selectionSizeChanged() if the visible selection size differs from
+    // the last report.
     void reportSelectionSize();
-    /** @brief Returns the screen-space rectangle of the corner minimap overlay (empty when hidden/too small). */
+    // Returns the screen-space rectangle of the corner minimap overlay (empty
+    // when hidden or too small).
     [[nodiscard]] QRectF minimapRect() const;
-    /** @brief Rebuilds the corner minimap in `O(minimap_pixels)` via zero-alloc direct pixel sampling. */
+    // Rebuilds the corner minimap in O(minimap_pixels) via zero-alloc direct
+    // pixel sampling.
     void syncMinimapImage(const State& state);
-    /** @brief Draws the corner minimap overlay and current viewport indicator in screen space. */
+    // Draws the corner minimap overlay and current viewport indicator in screen
+    // space.
     void paintMinimap(QPainter& painter, const State& state);
-    /** @brief Pans the camera so the content point corresponding to `screenPos` inside the minimap is centered. */
+    // Pans the camera so the content point corresponding to screenPos inside
+    // the minimap is centered.
     void panToMinimapPos(const QPointF& screenPos);
 
-    /** @brief Captures a rectangular `TileStamp` from `region` of the active map. */
+    // Captures a rectangular TileStamp from region of the active map.
     [[nodiscard]] vchar64::TileStamp captureMapStamp(const State& state, const QRect& region) const;
-    /** @brief Builds `MapCellEdit` entries for stamping `_activeStamp` at `origin` (or picking one random tile). */
+    // Builds MapCellEdit entries for stamping _activeStamp at origin (or
+    // picking one random tile).
     void appendStampEdits(
         const State& state,
         const QPoint& origin,
         std::vector<State::MapCellEdit>* outEdits);
-    /** @brief Builds a single-cell `MapCellEdit` using `tileIndex` and optional stamp or active `$D800`/Screen colors. */
+    // Builds a single-cell MapCellEdit using tileIndex and optional stamp or
+    // active $D800/Screen colors.
     [[nodiscard]] State::MapCellEdit makeCellEdit(
         const State& state,
         const QPoint& coord,
         uint16_t tileIndex,
         std::optional<uint8_t> stampColor = std::nullopt,
         std::optional<uint8_t> stampScreenColor = std::nullopt) const;
-    /** @brief Paints `_activeStamp` at `origin`, or a Bresenham line when `Shift` is held. */
+    // Paints _activeStamp at origin, or a Bresenham line when Shift is held.
     void paintStampAt(State& state, const QPoint& origin, bool mergeable);
-    /** @brief Applies a Terrain Brush edit (or erase when `erase == true`) at `cell`. */
+    // Applies a Terrain Brush edit (or erases when erase is true) at cell.
     void paintTerrainAt(State& state, const QPoint& cell, bool erase, bool mergeable);
-    /** @brief Draws a translucent ghost preview of a single tile at `cell`. */
+    // Draws a translucent ghost preview of a single tile at cell.
     void drawGhostTile(
         QPainter& painter,
         const State& state,
@@ -214,7 +233,7 @@ private:
         bool usePerCharColors,
         int tileWidth,
         int tileHeight);
-    /** @brief Draws the Material Vision overlay across exposed map cells. */
+    // Draws the Material Vision overlay across exposed map cells.
     void paintMaterialVision(
         QPainter& painter,
         const State& state,
@@ -224,19 +243,22 @@ private:
         int lastRow,
         int tileWidth,
         int tileHeight);
-    /** @brief Draws highlighted cells (Find Usage / Select Same Tile) across exposed map cells. */
+    // Draws highlighted cells (Find Usage / Select Same Tile) across exposed
+    // map cells.
     void paintHighlightedCells(
         QPainter& painter,
         int tilePixelWidth,
         int tilePixelHeight);
-    /** @brief Draws Flexi-Grid room boundaries and optional `R0`, `R1`, ... room index badges. */
+    // Draws Flexi-Grid room boundaries and optional R0, R1, ... room index
+    // badges.
     void paintFlexiGrid(
         QPainter& painter,
         const State& state,
         const QRectF& exposedLogical,
         int tilePixelWidth,
         int tilePixelHeight);
-    /** @brief Draws non-destructive cycled charset glyphs over animated cells during playback. */
+    // Draws non-destructive cycled charset glyphs over animated cells during
+    // playback.
     void paintCycledCharsetOverlay(
         QPainter& painter,
         const State& state,
@@ -246,7 +268,7 @@ private:
         int endRow,
         int tileWidth,
         int tileHeight);
-    /** @brief Draws 8-bit Entity badges and Trigger Zones. */
+    // Draws 8-bit Entity badges and Trigger Zones.
     void paintEntitiesAndZones(
         QPainter& painter,
         const State& state,
@@ -308,3 +330,5 @@ private:
     bool _animationPlaying = false;
     uint64_t _animFrameTick = 0ULL;
 };
+
+#endif // VCHAR64_MAPWIDGET_H_

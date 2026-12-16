@@ -16,10 +16,16 @@ limitations under the License.
 
 // Pure wheel / gesture value interpretation and crisp-zoom snapping helpers.
 
-#include "navigationinput.h"
+#include "core/navigationinput.h"
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
+
+#include <QPoint>
+#include <QPointF>
+#include <Qt>
+#include <QtTypes>
 
 namespace {
 

@@ -14,20 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file vicecharsettab.h
- * @brief VICE Snapshot Studio Tab 1: side-by-side Charset (`16x16`) & Screen RAM
- *        (`40x25` / Tile Map) free-camera inspector (`vchar64_ui`).
- *
- * Passively synchronized from `vchar64::vice::ViceRipSession` under
- * `QSignalBlocker`, emitting clean intent signals back to `ImportVICEDialog`.
- * Preserves all required `objectName`s and houses `Allow unaligned` and custom
- * `Color RAM @` inside a collapsible `Advanced RAM Options` drawer that stays
- * instantiated for `findChild` lookup and auto-expands whenever a non-default
- * advanced setting is active.
- */
-
-#pragma once
+#ifndef VCHAR64_VICE_UI_VICECHARSETTAB_H_
+#define VCHAR64_VICE_UI_VICECHARSETTAB_H_
 
 #include <array>
 #include <vector>
@@ -52,17 +40,21 @@ namespace vchar64::vice {
 class ViceRipSession;
 } // namespace vchar64::vice
 
-/**
- * @brief Workspace Tab 1 hosting side-by-side `ViceViewportCanvas` previews for
- *        the `16x16` Charset and active Screen RAM (with optional Active VIC-II
- *        Sprite Overlay), VIC Bank quick pills, clickable palette override
- *        swatches, and a collapsible `Advanced RAM Options` drawer.
- */
+// VICE Snapshot Studio Tab 1 hosting side-by-side ViceViewportCanvas previews
+// for the 16x16 Charset and active Screen RAM (40x25 or Tile Map), VIC Bank
+// quick pills, clickable palette override swatches, and a collapsible Advanced
+// RAM Options drawer.
+//
+// Passively synchronized from vchar64::vice::ViceRipSession under
+// QSignalBlocker, emitting intent signals back to ImportVICEDialog. Preserves
+// all required objectNames and keeps Allow unaligned and custom Color RAM
+// controls instantiated inside the drawer for findChild lookup, auto-expanding
+// whenever a non-default advanced setting is active.
 class ViceCharsetTab : public QWidget {
     Q_OBJECT
 
 public:
-    /** @brief Clickable Tab 1 palette swatch identifiers (`$D021`–`$D024` + Global FG). */
+    // Clickable Tab 1 palette swatch identifiers ($D021..$D024 plus Global FG).
     enum class SwatchSlot : int {
         kBg = 0,
         kMc1 = 1,
@@ -74,57 +66,64 @@ public:
     explicit ViceCharsetTab(QWidget* parent = nullptr);
     ~ViceCharsetTab() override;
 
-    /** @brief Passively synchronizes all controls, swatches, and canvases from `session`. */
+    // Passively synchronizes all controls, swatches, and canvases from session.
     void syncFromSession(
         vchar64::vice::ViceRipSession& session,
         bool allowUnaligned,
         bool validSnapshot);
 
-    /** @brief Syncs Grid checkbox and both Tab 1 canvases programmatically without emitting signals. */
+    // Syncs the Grid checkbox and both Tab 1 canvases programmatically without
+    // emitting signals.
     void setGridVisible(bool visible);
-    /** @brief Syncs CRT preview checkbox and both Tab 1 canvases programmatically without emitting signals. */
+    // Syncs the CRT preview checkbox and both Tab 1 canvases programmatically
+    // without emitting signals.
     void setCrtPreviewEnabled(bool enabled);
 
-    /** @brief Highlights a character index (`0..255`) inside `charsetPreview` and scrolls it into view. */
+    // Highlights a character index (0..255) inside charsetPreview and scrolls
+    // it into view.
     void highlightCharIndex(int charIndex);
 
-    /** @brief Detaches preview sources when no valid snapshot is loaded. */
+    // Detaches preview sources when no valid snapshot is loaded.
     void clearPreviews();
 
 signals:
-    /** @brief Emitted synchronously on discrete Charset address changes. */
+    // Emitted synchronously on discrete Charset address changes.
     void charsetAddressChanged(int address);
-    /** @brief Emitted continuously during `charsetSlider` drags (routed through 16 ms coalescing). */
+    // Emitted continuously during charsetSlider drags (routed through 16 ms
+    // coalescing).
     void charsetAddressDragged(int address);
-    /** @brief Emitted synchronously on discrete Screen RAM address changes. */
+    // Emitted synchronously on discrete Screen RAM address changes.
     void screenAddressChanged(int address);
-    /** @brief Emitted continuously during `screenSlider` drags (routed through 16 ms coalescing). */
+    // Emitted continuously during screenSlider drags (routed through 16 ms
+    // coalescing).
     void screenAddressDragged(int address);
-    /** @brief Emitted when a slider drag finishes so pending syncs flush immediately. */
+    // Emitted when a slider drag finishes so pending syncs flush immediately.
     void addressDragFinished();
 
-    /** @brief Emitted when `allowUnalignedCheck` or a fine address step toggles unaligned addressing. */
+    // Emitted when allowUnalignedCheck or a fine address step toggles unaligned
+    // addressing.
     void allowUnalignedToggled(bool enabled);
-    /** @brief Emitted when one of the 4 VIC Bank quick buttons (`0..3`) is clicked. */
+    // Emitted when one of the 4 VIC Bank quick buttons (0..3) is clicked.
     void vicBankSelected(int bankIndex);
-    /** @brief Emitted when `charModeCombo` changes (`0=Hi-Res, 1=Multicolor, 2=ECM`). */
+    // Emitted when charModeCombo changes (0=Hi-Res, 1=Multicolor, 2=ECM).
     void charModeChanged(int comboIndex);
-    /** @brief Emitted when `fgModeCombo` changes (`0..3` legacy combo index order). */
+    // Emitted when fgModeCombo changes (0..3 legacy combo index order).
     void fgModeChanged(int comboIndex);
-    /** @brief Emitted when custom `Color RAM @` checkbox or address spinbox changes. */
+    // Emitted when the custom Color RAM checkbox or address spinbox changes.
     void customColorRamChanged(bool enabled, int address);
 
-    /** @brief Emitted when `displayGridCheck` toggles. */
+    // Emitted when displayGridCheck toggles.
     void gridToggled(bool visible);
-    /** @brief Emitted when `displayCrtCheck` toggles. */
+    // Emitted when displayCrtCheck toggles.
     void crtPreviewToggled(bool enabled);
 
-    /** @brief Emitted when a clickable palette swatch (`SwatchSlot`) is clicked. */
+    // Emitted when a clickable palette swatch (SwatchSlot) is clicked.
     void swatchClicked(int swatchSlot);
-    /** @brief Emitted when `resetColorsButton` is clicked. */
+    // Emitted when resetColorsButton is clicked.
     void resetColorsRequested();
 
-    /** @brief Emitted when the user focuses/edits Charset vs Screen controls (for Memory Map Bar routing). */
+    // Emitted when the user focuses or edits Charset versus Screen controls for
+    // Memory Map Bar routing.
     void focusedPointerChanged(ViceMemoryMapBar::PinKind kind);
 
 private slots:
@@ -184,3 +183,5 @@ private:
     QCheckBox* _customColorRamCheck = nullptr;
     QSpinBox* _colorRamAddrSpin = nullptr;
 };
+
+#endif // VCHAR64_VICE_UI_VICECHARSETTAB_H_

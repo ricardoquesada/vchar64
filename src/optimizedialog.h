@@ -14,7 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-#pragma once
+#ifndef VCHAR64_OPTIMIZEDIALOG_H_
+#define VCHAR64_OPTIMIZEDIALOG_H_
 
 #include <memory>
 #include <optional>
@@ -29,29 +30,24 @@ class OptimizeDialog;
 
 class State;
 
-/**
- * @brief Modal dialog for configuring and live-previewing lossless asset optimization.
- */
+// Modal dialog for configuring and live-previewing lossless asset optimization.
 class OptimizeDialog : public QDialog {
     Q_OBJECT
 
 public:
-    /**
-     * @brief Constructs the dialog and computes initial dry-run metrics from `state`.
-     * @param state Non-owning read-only document model (`nullptr` disables `OK` and clears stats).
-     * @param parent Optional parent widget.
-     */
+    // Constructs the dialog and computes initial dry-run metrics from state.
+    // state is a non-owning read-only document model; nullptr disables OK and
+    // clears stats.
     explicit OptimizeDialog(const State* state, QWidget* parent = nullptr);
     ~OptimizeDialog() override;
 
-    /** @brief Returns the user-selected optimization options (sanitized for the active color mode). */
+    // Returns the user-selected optimization options, sanitized for the active
+    // color mode.
     [[nodiscard]] vchar64::AssetOptimizationOptions options() const;
-    /**
-     * @brief Moves out the latest dry-run optimization plan computed by the live preview.
-     *
-     * Allows `MainWindow` to apply the already-planned snapshot on acceptance without
-     * running `vchar64::planAssetOptimization()` a second time.
-     */
+    // Moves out the latest dry-run optimization plan computed by the live
+    // preview so MainWindow can apply the already-planned snapshot on
+    // acceptance without running vchar64::planAssetOptimization() a second
+    // time.
     [[nodiscard]] std::optional<vchar64::AssetOptimizationPlan> takePlannedResult() noexcept;
 
 private:
@@ -60,6 +56,8 @@ private:
     void updatePreview();
 
     std::unique_ptr<Ui::OptimizeDialog> _ui;
-    const State* _state = nullptr; // non-owning read-only document ref
+    const State* _state = nullptr; // Non-owning read-only document reference.
     std::optional<vchar64::AssetOptimizationPlan> _cachedPlan;
 };
+
+#endif // VCHAR64_OPTIMIZEDIALOG_H_

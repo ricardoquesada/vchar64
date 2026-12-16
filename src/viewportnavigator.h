@@ -14,12 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file viewportnavigator.h
- * @brief Event filter translating trackpad / mouse input into pan and zoom signals.
- */
-
-#pragma once
+#ifndef VCHAR64_VIEWPORTNAVIGATOR_H_
+#define VCHAR64_VIEWPORTNAVIGATOR_H_
 
 #include <optional>
 
@@ -38,47 +34,54 @@ class QWheelEvent;
 class QWidget;
 QT_END_NAMESPACE
 
-/**
- * @brief Translates pinch, smart zoom, wheel, and middle-drag input on one widget into signals.
- *
- * C++ port of Pixem's `ViewportZoomController`. Raw event values are interpreted by the
- * headless `vchar64::nav` helpers; this class only does the Qt event plumbing.
- *
- * | Input                                   | Signal                                  |
- * |-----------------------------------------|-----------------------------------------|
- * | `ZoomNativeGesture` / `QPinchGesture`   | `zoomBy(exp(value), fingers)`           |
- * | `Ctrl`/`Cmd` + wheel                    | `zoomBy(1.25^(delta/120), cursor)`      |
- * | `SmartZoomNativeGesture`                | `smartZoomRequested(cursor)`            |
- * | Plain wheel (`Mode::FreeCamera` only)   | `panBy(delta)`                          |
- * | `PanNativeGesture`, middle-button drag  | `panBy(delta)`                          |
- *
- * Anchors are reported in the target widget's local coordinates. `gestureStarted()` /
- * `gestureEnded()` bracket each zoom interaction (native gesture phases, or a 150 ms
- * idle timeout for wheels, which have no phases) so canvases can snap to crisp zoom.
- */
+// Event filter that translates pinch, smart zoom, wheel, and middle-drag input
+// on a single widget into pan and zoom signals.
+//
+// C++ port of Pixem's `ViewportZoomController`. Raw event values are
+// interpreted by the headless `vchar64::nav` helpers; this class handles only
+// the Qt event plumbing.
+//
+//   Input                                   | Signal
+//   ----------------------------------------|----------------------------------
+//   `ZoomNativeGesture` / `QPinchGesture`   | `zoomBy(exp(value), fingers)`
+//   `Ctrl`/`Cmd` + wheel                    | `zoomBy(1.25^(delta/120), cursor)`
+//   `SmartZoomNativeGesture`                | `smartZoomRequested(cursor)`
+//   Plain wheel (`Mode::FreeCamera` only)   | `panBy(delta)`
+//   `PanNativeGesture`, middle-button drag  | `panBy(delta)`
+//
+// Anchors are reported in the target widget's local coordinates.
+// `gestureStarted()` and `gestureEnded()` bracket each zoom interaction
+// (native gesture phases, or a 150 ms idle timeout for wheels, which have no
+// phases) so canvases can snap to crisp zoom.
 class ViewportNavigator : public QObject {
     Q_OBJECT
 
 public:
-    /** @brief How plain (unmodified) wheel events are treated. */
+    // Controls how plain (unmodified) wheel events are handled.
     enum class Mode {
-        FreeCamera, ///< Plain wheel pans the camera (map, tile editor).
-        ScrollArea, ///< Plain wheel is left to the enclosing `QScrollArea` (charset, tileset).
+        // Plain wheel pans the camera (map, tile editor).
+        FreeCamera,
+        // Plain wheel is left to the enclosing `QScrollArea` (charset,
+        // tileset).
+        ScrollArea,
     };
 
-    /** @brief Installs the filter on `target` (also the `QObject` parent). */
+    // Installs the filter on `target`, which also serves as the `QObject`
+    // parent.
     ViewportNavigator(QWidget* target, Mode mode);
 
 signals:
-    /** @brief Multiply the zoom by `factor`, keeping `anchorPx` (target-local) fixed. */
+    // Emitted to multiply the zoom by `factor`, keeping `anchorPx`
+    // (target-local) fixed.
     void zoomBy(qreal factor, QPointF anchorPx);
-    /** @brief Move the content by `deltaPx` logical pixels. */
+    // Emitted to move the content by `deltaPx` logical pixels.
     void panBy(QPointF deltaPx);
-    /** @brief Toggle between "fit" and the previous zoom, anchored at `anchorPx`. */
+    // Emitted to toggle between fit-to-view and the previous zoom, anchored at
+    // `anchorPx`.
     void smartZoomRequested(QPointF anchorPx);
-    /** @brief A zoom interaction began (cancel any snap animation). */
+    // Emitted when a zoom interaction begins (cancel any snap animation).
     void gestureStarted();
-    /** @brief A zoom interaction ended (snap to crisp zoom if enabled). */
+    // Emitted when a zoom interaction ends (snap to crisp zoom if enabled).
     void gestureEnded();
 
 protected:
@@ -102,3 +105,5 @@ private:
     std::optional<QPointF> _panLastPos;
     std::optional<QCursor> _cursorBeforePan;
 };
+
+#endif // VCHAR64_VIEWPORTNAVIGATOR_H_

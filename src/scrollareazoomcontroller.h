@@ -14,12 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-/**
- * @file scrollareazoomcontroller.h
- * @brief Cursor-anchored pinch / Cmd+scroll zoom for widgets hosted inside a `QScrollArea`.
- */
-
-#pragma once
+#ifndef VCHAR64_SCROLLAREAZOOMCONTROLLER_H_
+#define VCHAR64_SCROLLAREAZOOMCONTROLLER_H_
 
 #include <functional>
 #include <optional>
@@ -36,62 +32,50 @@ QT_END_NAMESPACE
 class ViewportNavigator;
 class ZoomableView;
 
-/**
- * @brief Connects a `ViewportNavigator` to a scroll-area-hosted `ZoomableView` (charset, tileset).
- *
- * The browsers keep their native scrollbars ("Strategy A"): plain scrolling is left to
- * `QScrollArea`, while pinch, `Ctrl`/`Cmd`+wheel, smart zoom, and middle-drag panning are
- * routed through this controller. Zoom changes keep the point under the cursor fixed by
- * compensating the scrollbars (see `rescaleAnchored()`), and snap to crisp zoom when the
- * gesture ends if `Preferences::getSnapZoomToPixels()` is enabled.
- */
+// Connects a ViewportNavigator to a scroll-area-hosted ZoomableView (charset,
+// tileset) for cursor-anchored pinch and Ctrl/Cmd+scroll zoom.
+//
+// The browsers keep their native scrollbars ("Strategy A"): plain scrolling is
+// left to QScrollArea, while pinch, Ctrl/Cmd+wheel, smart zoom, and
+// middle-drag panning are routed through this controller. Zoom changes keep
+// the point under the cursor fixed by compensating the scrollbars (see
+// rescaleAnchored()), and snap to crisp zoom when the gesture ends if
+// Preferences::getSnapZoomToPixels() is enabled.
 class ScrollAreaZoomController : public QObject {
     Q_OBJECT
 
 public:
-    /** @brief Smallest browser magnification (half a screen px per C64 px). */
+    // Smallest browser magnification (half a screen px per C64 px).
     static constexpr qreal kMinBrowserZoom = 0.5;
-    /** @brief Largest browser magnification. */
+    // Largest browser magnification.
     static constexpr qreal kMaxBrowserZoom = 16.0;
 
-    /**
-     * @brief Creates the controller (parented to `content`) and its navigator.
-     * @param content Widget placed inside a `QScrollArea` (via `setWidget()` / `.ui`).
-     * @param view The same object seen through its `ZoomableView` interface.
-     */
+    // Creates the controller (parented to content) and its navigator. content
+    // is the widget placed inside a QScrollArea (via setWidget() / .ui), and
+    // view is the same object seen through its ZoomableView interface.
     ScrollAreaZoomController(QWidget* content, ZoomableView* view);
 
-    /** @brief Returns the `QScrollArea` whose viewport hosts `content`, or `nullptr`. */
+    // Returns the QScrollArea whose viewport hosts content, or nullptr.
     [[nodiscard]] static QScrollArea* findEnclosingScrollArea(const QWidget* content);
 
-    /**
-     * @brief Clamps `zoom` to `[kMinBrowserZoom, kMaxBrowserZoom]`.
-     * @return The clamped zoom, or `std::nullopt` when `zoom` is not finite.
-     */
+    // Clamps zoom to [kMinBrowserZoom, kMaxBrowserZoom]. Returns the clamped
+    // zoom, or std::nullopt when zoom is not finite.
     [[nodiscard]] static std::optional<qreal> clampBrowserZoom(qreal zoom) noexcept;
 
-    /**
-     * @brief Returns the zoom that fits `contentWidth` C64 px to the hosting viewport width.
-     *
-     * Snapped down to a crisp zoom when `Preferences::getSnapZoomToPixels()` is enabled.
-     * Returns `std::nullopt` when `content` is not hosted in a scroll area.
-     */
+    // Returns the zoom that fits contentWidth C64 px to the hosting viewport
+    // width, snapped down to a crisp zoom when
+    // Preferences::getSnapZoomToPixels() is enabled. Returns std::nullopt when
+    // content is not hosted in a scroll area.
     [[nodiscard]] static std::optional<qreal> fitWidthZoom(const QWidget* content, qreal contentWidth);
 
-    /**
-     * @brief Applies a zoom change while keeping `anchorContentPx` fixed on screen.
-     *
-     * Steps: record the scroll offset, run `applyZoom` (which must update the widget's
-     * minimum size), resize the widget synchronously so `QScrollArea` recomputes its
-     * scrollbar ranges, then move the scrollbars with `vchar64::nav::AnchoredScrollOffset()`.
-     *
-     * @param content Scroll-area-hosted widget being rescaled.
-     * @param oldZoom Magnification before the change.
-     * @param newZoom Magnification after the change.
-     * @param anchorContentPx Point in `content` coordinates to keep fixed; `std::nullopt`
-     *        anchors at the center of the visible area.
-     * @param applyZoom Callback that stores `newZoom` and updates geometry.
-     */
+    // Applies a zoom change while keeping anchorContentPx fixed on screen.
+    //
+    // Records the scroll offset, runs applyZoom (which must store newZoom and
+    // update the widget's minimum size and geometry), resizes content
+    // synchronously so QScrollArea recomputes its scrollbar ranges, then moves
+    // the scrollbars with vchar64::nav::AnchoredScrollOffset(). Passing
+    // std::nullopt for anchorContentPx anchors at the center of the visible
+    // area.
     static void rescaleAnchored(
         QWidget* content,
         qreal oldZoom,
@@ -109,8 +93,10 @@ private:
     QPointer<QWidget> _content;
     ZoomableView* _view = nullptr;
     ViewportNavigator* _navigator = nullptr;
-    // Last zoom anchor stored in scroll-area viewport coordinates so it stays valid
-    // after intermediate zoom steps shift `_content->pos()`.
+    // Last zoom anchor stored in scroll-area viewport coordinates so it stays
+    // valid after intermediate zoom steps shift _content->pos().
     std::optional<QPointF> _lastAnchorViewport;
     std::optional<qreal> _zoomBeforeSmartFit;
 };
+
+#endif // VCHAR64_SCROLLAREAZOOMCONTROLLER_H_

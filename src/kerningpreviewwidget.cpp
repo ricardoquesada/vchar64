@@ -36,6 +36,7 @@ limitations under the License.
 
 #include <QColor>
 #include <QHideEvent>
+#include <QImage>
 #include <QKeyEvent>
 #include <QList>
 #include <QMouseEvent>
@@ -50,10 +51,13 @@ limitations under the License.
 #include <QShowEvent>
 #include <QSize>
 #include <QSizePolicy>
+#include <QString>
 #include <QTimer>
+#include <QWidget>
 #include <QtGlobal>
 
 #include "core/documentimagerenderer.h"
+#include "core/fontkerning.h"
 #include "palette.h"
 #include "state.h"
 
@@ -133,11 +137,11 @@ struct TileHorizontalInkBounds {
             }
 
             if (is_multicolor) {
-                for (int mc_x = 0; mc_x < 4; ++mc_x) {
-                    const unsigned int shift = static_cast<unsigned int>(6 - (mc_x * 2));
+                for (int pair_x = 0; pair_x < 4; ++pair_x) {
+                    const unsigned int shift = static_cast<unsigned int>(6 - (pair_x * 2));
                     if (((static_cast<unsigned int>(combined_rows) >> shift) & 0x03U) != 0U) {
-                        min_x = std::min(min_x, base_x + (mc_x * 2));
-                        max_x = std::max(max_x, base_x + (mc_x * 2) + 1);
+                        min_x = std::min(min_x, base_x + (pair_x * 2));
+                        max_x = std::max(max_x, base_x + (pair_x * 2) + 1);
                     }
                 }
             } else {
@@ -167,6 +171,24 @@ struct TileHorizontalInkBounds {
 
 } // namespace
 
+KerningPreviewWidget::KerningPreviewWidget(QWidget* parent)
+    : QWidget(parent)
+    , _scrollTimer(new QTimer(this))
+{
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    setFocusPolicy(Qt::NoFocus);
+
+    _scrollTimer->setInterval(kScrollIntervalMs);
+    connect(_scrollTimer, &QTimer::timeout, this, &KerningPreviewWidget::onScrollTick);
+}
+
+KerningPreviewWidget::~KerningPreviewWidget()
+{
+    if (_scrollTimer != nullptr) {
+        _scrollTimer->stop();
+    }
+}
+
 QString KerningPreviewWidget::clampSampleText(const QString& text, int max_code_points)
 {
     if (max_code_points <= 0 || text.isEmpty()) {
@@ -185,24 +207,6 @@ QString KerningPreviewWidget::clampSampleText(const QString& text, int max_code_
         clamped.append(QString::fromUcs4(&scalar, 1));
     }
     return clamped;
-}
-
-KerningPreviewWidget::KerningPreviewWidget(QWidget* parent)
-    : QWidget(parent)
-    , _scrollTimer(new QTimer(this))
-{
-    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    setFocusPolicy(Qt::NoFocus);
-
-    _scrollTimer->setInterval(kScrollIntervalMs);
-    connect(_scrollTimer, &QTimer::timeout, this, &KerningPreviewWidget::onScrollTick);
-}
-
-KerningPreviewWidget::~KerningPreviewWidget()
-{
-    if (_scrollTimer != nullptr) {
-        _scrollTimer->stop();
-    }
 }
 
 void KerningPreviewWidget::setState(State* state)
@@ -378,30 +382,30 @@ void KerningPreviewWidget::paintEvent(QPaintEvent* event)
     }
 
     // Rebuild layout if tile dimensions on the bound State changed between paints.
-    const State::TileProperties props = _state->getTileProperties();
-    const int current_tile_w = std::clamp(props.size.width(), 1, State::MAX_TILE_WIDTH);
-    const int current_tile_h = std::clamp(props.size.height(), 1, State::MAX_TILE_HEIGHT);
-    if (current_tile_w != _tileWidthChars || current_tile_h != _tileHeightChars) {
+    const State::TileProperties tile_properties = _state->getTileProperties();
+    const int current_tile_width = std::clamp(tile_properties.size.width(), 1, State::MAX_TILE_WIDTH);
+    const int current_tile_height = std::clamp(tile_properties.size.height(), 1, State::MAX_TILE_HEIGHT);
+    if (current_tile_width != _tileWidthChars || current_tile_height != _tileHeightChars) {
         rebuildLayout();
     }
 
     // Bitmap Hi-Res disables PEN_BACKGROUND and uses PEN_MULTICOLOR2 (Screen RAM
     // low nibble) as the tile background color. Read the first placed tile's color
     // so text remains visible when users customize Bitmap Hi-Res backgrounds.
-    const int bg_color_index = _state->isBitmapHiResMode()
+    const int background_color_index = _state->isBitmapHiResMode()
         ? _state->getColorForPen(
               State::PEN_MULTICOLOR2,
               !_placements.empty() ? static_cast<int>(_placements.front().tileIndex) : _state->getTileIndex())
         : _state->getGlobalColorForPen(State::PEN_BACKGROUND);
-    const QColor bg_color = Palette::getColor(bg_color_index);
-    painter.fillRect(event->rect(), bg_color);
+    const QColor background_color = Palette::getColor(background_color_index);
+    painter.fillRect(event->rect(), background_color);
 
     if (width() <= 2 || height() <= 2) {
         return;
     }
 
     if (_placements.empty()) {
-        painter.setPen(ResolveContrastingHintColor(bg_color));
+        painter.setPen(ResolveContrastingHintColor(background_color));
         const QString hint_text = _sampleText.isEmpty()
             ? tr("Enter sample text to preview kerning")
             : tr("No matching glyphs in sample text");
@@ -425,8 +429,8 @@ void KerningPreviewWidget::paintEvent(QPaintEvent* event)
     }
 
     const int max_tiles = _state->maxTiles();
-    const qreal scaled_tile_w = static_cast<qreal>(layout.tilePixelWidth) * layout.scale;
-    const qreal scaled_tile_h = static_cast<qreal>(layout.tilePixelHeight) * layout.scale;
+    const qreal scaled_tile_width = static_cast<qreal>(layout.tilePixelWidth) * layout.scale;
+    const qreal scaled_tile_height = static_cast<qreal>(layout.tilePixelHeight) * layout.scale;
     const qreal copy_step_screen = static_cast<qreal>(layout.loopWidthPx) * layout.scale;
     const qreal widget_width = static_cast<qreal>(width());
 
@@ -435,15 +439,15 @@ void KerningPreviewWidget::paintEvent(QPaintEvent* event)
 
     // Pass 1: Composite transparent tile bitmaps onto the C64 background.
     painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
-    for (int copy_idx = 0; copy_idx < layout.copyCount; ++copy_idx) {
-        const qreal copy_origin_x = layout.firstCopyOriginX + (static_cast<qreal>(copy_idx) * copy_step_screen);
+    for (int copy_index = 0; copy_index < layout.copyCount; ++copy_index) {
+        const qreal copy_origin_x = layout.firstCopyOriginX + (static_cast<qreal>(copy_index) * copy_step_screen);
         for (const GlyphPlacement& placement : _placements) {
             if (static_cast<int>(placement.tileIndex) >= max_tiles) {
                 continue;
             }
 
             const qreal dest_x = copy_origin_x + (static_cast<qreal>(placement.drawX) * layout.scale);
-            if ((dest_x + scaled_tile_w) < 0.0 || dest_x > widget_width) {
+            if ((dest_x + scaled_tile_width) < 0.0 || dest_x > widget_width) {
                 continue;
             }
 
@@ -460,19 +464,19 @@ void KerningPreviewWidget::paintEvent(QPaintEvent* event)
                 layout.tileHeightChars,
                 true);
 
-            painter.drawImage(QRectF(dest_x, layout.originY, scaled_tile_w, scaled_tile_h), _tileScratch);
+            painter.drawImage(QRectF(dest_x, layout.originY, scaled_tile_width, scaled_tile_height), _tileScratch);
         }
     }
 
     // Pass 2: Draw dashed cursor and dotted un-kerned advance vertical guides.
     if (_showGuides) {
         const qreal guide_top = std::max<qreal>(2.0, layout.originY - 4.0);
-        const qreal guide_bottom = std::min<qreal>(static_cast<qreal>(height() - 2), layout.originY + scaled_tile_h + 4.0);
+        const qreal guide_bottom = std::min<qreal>(static_cast<qreal>(height() - 2), layout.originY + scaled_tile_height + 4.0);
         const QPen cursor_pen(QColor(80, 220, 255, 200), 1.0, Qt::DashLine);
         const QPen advance_pen(QColor(255, 210, 80, 180), 1.0, Qt::DotLine);
 
-        for (int copy_idx = 0; copy_idx < layout.copyCount; ++copy_idx) {
-            const qreal copy_origin_x = layout.firstCopyOriginX + (static_cast<qreal>(copy_idx) * copy_step_screen);
+        for (int copy_index = 0; copy_index < layout.copyCount; ++copy_index) {
+            const qreal copy_origin_x = layout.firstCopyOriginX + (static_cast<qreal>(copy_index) * copy_step_screen);
             for (const GlyphPlacement& placement : _placements) {
                 const qreal cursor_screen_x = copy_origin_x + (static_cast<qreal>(placement.cursorX) * layout.scale);
                 if (cursor_screen_x >= -2.0 && cursor_screen_x <= widget_width + 2.0) {
@@ -493,12 +497,12 @@ void KerningPreviewWidget::paintEvent(QPaintEvent* event)
     // Pass 3: Highlight matching kerning seams with a dark halo for contrast.
     if (_hasSelectedPair && _placements.size() >= 2U) {
         const qreal seam_top = std::max<qreal>(2.0, layout.originY - 6.0);
-        const qreal seam_bottom = std::min<qreal>(static_cast<qreal>(height() - 2), layout.originY + scaled_tile_h + 6.0);
+        const qreal seam_bottom = std::min<qreal>(static_cast<qreal>(height() - 2), layout.originY + scaled_tile_height + 6.0);
         const QPen halo_pen(QColor(0, 0, 0, 190), 4.0, Qt::SolidLine);
         const QPen accent_pen(QColor(255, 96, 96, 240), 2.0, Qt::SolidLine);
 
-        for (int copy_idx = 0; copy_idx < layout.copyCount; ++copy_idx) {
-            const qreal copy_origin_x = layout.firstCopyOriginX + (static_cast<qreal>(copy_idx) * copy_step_screen);
+        for (int copy_index = 0; copy_index < layout.copyCount; ++copy_index) {
+            const qreal copy_origin_x = layout.firstCopyOriginX + (static_cast<qreal>(copy_index) * copy_step_screen);
             for (size_t index = 0U; index + 1U < _placements.size(); ++index) {
                 if (static_cast<int>(_placements[index].tileIndex) != _selectedLeftTile
                     || static_cast<int>(_placements[index + 1U].tileIndex) != _selectedRightTile) {
@@ -557,8 +561,8 @@ void KerningPreviewWidget::mousePressEvent(QMouseEvent* event)
     qreal best_distance = std::numeric_limits<qreal>::max();
     size_t best_index = _placements.size();
 
-    for (int copy_idx = 0; copy_idx < layout.copyCount; ++copy_idx) {
-        const qreal copy_origin_x = layout.firstCopyOriginX + (static_cast<qreal>(copy_idx) * copy_step_screen);
+    for (int copy_index = 0; copy_index < layout.copyCount; ++copy_index) {
+        const qreal copy_origin_x = layout.firstCopyOriginX + (static_cast<qreal>(copy_index) * copy_step_screen);
         for (size_t index = 0U; index + 1U < _placements.size(); ++index) {
             const qreal seam_screen_x = copy_origin_x
                 + (static_cast<qreal>(_placements[index].seamX) * layout.scale);
@@ -657,14 +661,14 @@ void KerningPreviewWidget::rebuildLayout()
         return;
     }
 
-    const State::TileProperties props = _state->getTileProperties();
-    _tileWidthChars = std::clamp(props.size.width(), 1, State::MAX_TILE_WIDTH);
-    _tileHeightChars = std::clamp(props.size.height(), 1, State::MAX_TILE_HEIGHT);
-    const int tile_px_w = _tileWidthChars * kCharPixelDimension;
+    const State::TileProperties tile_properties = _state->getTileProperties();
+    _tileWidthChars = std::clamp(tile_properties.size.width(), 1, State::MAX_TILE_WIDTH);
+    _tileHeightChars = std::clamp(tile_properties.size.height(), 1, State::MAX_TILE_HEIGHT);
+    const int tile_pixel_width = _tileWidthChars * kCharPixelDimension;
 
     const vchar64::FontKerningTable empty_table;
-    const vchar64::FontKerningTable* const table_ptr = activeKerningTable();
-    const vchar64::FontKerningTable& table = (table_ptr != nullptr) ? *table_ptr : empty_table;
+    const vchar64::FontKerningTable* const active_table = activeKerningTable();
+    const vchar64::FontKerningTable& table = (active_table != nullptr) ? *active_table : empty_table;
 
     const std::vector<uint16_t> mapped_tiles = vchar64::mapSampleTextToTiles(*_state, table, _sampleText);
     if (mapped_tiles.empty()) {
@@ -680,19 +684,19 @@ void KerningPreviewWidget::rebuildLayout()
     int max_visible_x = 0;
 
     for (size_t index = 0U; index < mapped_tiles.size(); ++index) {
-        const uint16_t tile_idx = mapped_tiles[index];
-        const bool has_metric = table.enabled && (static_cast<size_t>(tile_idx) < table.glyphs.size());
-        const int left_margin = has_metric ? static_cast<int>(table.glyphs[tile_idx].leftMargin) : 0;
-        const int advance_width = has_metric ? static_cast<int>(table.glyphs[tile_idx].advanceWidth) : tile_px_w;
+        const uint16_t tile_index = mapped_tiles[index];
+        const bool has_metric = table.enabled && (static_cast<size_t>(tile_index) < table.glyphs.size());
+        const int left_margin = has_metric ? static_cast<int>(table.glyphs[tile_index].leftMargin) : 0;
+        const int advance_width = has_metric ? static_cast<int>(table.glyphs[tile_index].advanceWidth) : tile_pixel_width;
         const int pair_delta = (has_metric && (index + 1U) < mapped_tiles.size())
-            ? static_cast<int>(table.pairDelta(tile_idx, mapped_tiles[index + 1U]))
+            ? static_cast<int>(table.pairDelta(tile_index, mapped_tiles[index + 1U]))
             : 0;
 
         const int draw_x = cursor_x - left_margin;
         const int seam_x = cursor_x + advance_width + pair_delta;
 
         _placements.push_back(GlyphPlacement {
-            tile_idx,
+            tile_index,
             cursor_x,
             draw_x,
             advance_width,
@@ -700,12 +704,12 @@ void KerningPreviewWidget::rebuildLayout()
             seam_x,
         });
 
-        auto bounds_it = ink_bounds_cache.find(tile_idx);
+        auto bounds_it = ink_bounds_cache.find(tile_index);
         if (bounds_it == ink_bounds_cache.end()) {
             bounds_it = ink_bounds_cache
                             .emplace(
-                                tile_idx,
-                                FindTileInkHorizontalBounds(*_state, static_cast<int>(tile_idx), _tileWidthChars, _tileHeightChars))
+                                tile_index,
+                                FindTileInkHorizontalBounds(*_state, static_cast<int>(tile_index), _tileWidthChars, _tileHeightChars))
                             .first;
         }
         if (bounds_it->second.has_ink) {
@@ -731,25 +735,25 @@ KerningPreviewWidget::ViewportLayout KerningPreviewWidget::computeViewportLayout
     layout.tilePixelWidth = _tileWidthChars * kCharPixelDimension;
     layout.tilePixelHeight = _tileHeightChars * kCharPixelDimension;
 
-    const qreal avail_w = std::max<qreal>(1.0, static_cast<qreal>(width()));
-    const qreal avail_h = std::max<qreal>(1.0, static_cast<qreal>(height()) - (2.0 * kVerticalMarginPx));
+    const qreal available_width = std::max<qreal>(1.0, static_cast<qreal>(width()));
+    const qreal available_height = std::max<qreal>(1.0, static_cast<qreal>(height()) - (2.0 * kVerticalMarginPx));
 
     if (_autoFit) {
-        const qreal scale_y = avail_h / static_cast<qreal>(layout.tilePixelHeight);
+        const qreal scale_y = available_height / static_cast<qreal>(layout.tilePixelHeight);
         if (_scrolling) {
             layout.scale = std::clamp(scale_y, kMinAutoFitScale, static_cast<qreal>(kMaxZoom));
         } else {
-            const qreal total_logical_w = static_cast<qreal>(
+            const qreal total_logical_width = static_cast<qreal>(
                 _leadingInsetPx + _contentRightPx + kTrailingHorizontalInsetPx);
-            const qreal scale_x = avail_w / std::max<qreal>(1.0, total_logical_w);
+            const qreal scale_x = available_width / std::max<qreal>(1.0, total_logical_width);
             layout.scale = std::clamp(std::min(scale_x, scale_y), kMinAutoFitScale, static_cast<qreal>(kMaxZoom));
         }
     } else {
         layout.scale = static_cast<qreal>(_zoom);
     }
 
-    const qreal scaled_tile_h = static_cast<qreal>(layout.tilePixelHeight) * layout.scale;
-    layout.originY = (static_cast<qreal>(height()) - scaled_tile_h) * 0.5;
+    const qreal scaled_tile_height = static_cast<qreal>(layout.tilePixelHeight) * layout.scale;
+    layout.originY = (static_cast<qreal>(height()) - scaled_tile_height) * 0.5;
 
     const int strip_width = std::max(0, std::max(_totalAdvancePx, _contentRightPx));
     const int gap_px = std::max({ layout.tilePixelWidth, kMinScrollGapPx, _leadingInsetPx });
@@ -763,19 +767,19 @@ KerningPreviewWidget::ViewportLayout KerningPreviewWidget::computeViewportLayout
         return layout;
     }
 
-    const qreal loop_w_real = static_cast<qreal>(layout.loopWidthPx);
-    const qreal wrapped_offset = (loop_w_real > 0.0)
-        ? std::fmod(std::max<qreal>(0.0, _scrollOffsetPx), loop_w_real)
+    const qreal loop_width_real = static_cast<qreal>(layout.loopWidthPx);
+    const qreal wrapped_offset = (loop_width_real > 0.0)
+        ? std::fmod(std::max<qreal>(0.0, _scrollOffsetPx), loop_width_real)
         : 0.0;
     layout.firstCopyOriginX = (static_cast<qreal>(_leadingInsetPx) - wrapped_offset) * layout.scale;
 
-    const qreal copy_step_screen = loop_w_real * layout.scale;
+    const qreal copy_step_screen = loop_width_real * layout.scale;
     if (copy_step_screen <= 0.0) {
         layout.copyCount = 1;
         return layout;
     }
 
-    const qreal span_to_cover = std::max<qreal>(0.0, avail_w - layout.firstCopyOriginX);
+    const qreal span_to_cover = std::max<qreal>(0.0, available_width - layout.firstCopyOriginX);
     const int needed_copies = static_cast<int>(std::ceil(span_to_cover / copy_step_screen)) + 2;
     layout.copyCount = std::clamp(needed_copies, 1, kMaxScrollCopies);
     return layout;

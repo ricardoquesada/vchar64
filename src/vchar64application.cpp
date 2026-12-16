@@ -18,6 +18,7 @@ limitations under the License.
 
 #include "vchar64application.h"
 
+#include <QApplication>
 #include <QEvent>
 #include <QFileOpenEvent>
 #include <QMetaMethod>
