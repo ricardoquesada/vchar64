@@ -65,8 +65,8 @@ limitations under the License.
 #include <QStackedWidget>
 #include <QString>
 #include <QStringList>
+#include <QTabBar>
 #include <QTimer>
-#include <QToolButton>
 #include <QVBoxLayout>
 #include <QWidget>
 #include <QtGlobal>
@@ -286,14 +286,6 @@ ImportVICEDialog::ImportVICEDialog(
 
     if (!preselected_path.isEmpty()) {
         setFilepath(preselected_path);
-    } else {
-        const QString last_path = Preferences::getInstance().getLastViceSnapshotPath();
-        if (!last_path.isEmpty()) {
-            const QFileInfo info(last_path);
-            if (info.exists() && info.isFile()) {
-                setFilepath(last_path);
-            }
-        }
     }
 }
 
@@ -471,17 +463,14 @@ void ImportVICEDialog::buildUi()
     root_layout->setContentsMargins(10, 8, 10, 8);
     root_layout->setSpacing(6);
 
-    const QString pill_toggle_style = QStringLiteral(
-        "QPushButton, QToolButton { min-width: 0px; padding: 4px 10px; border: 1px solid rgba(150, 156, 168, 85); border-radius: 4px; }"
-        "QPushButton:checked { background-color: rgba(88, 132, 206, 110); border-color: rgba(130, 175, 245, 210); font-weight: bold; }");
-
-    // 1. Single-Row Top Header Bar.
+    // 1. Single-Row Top Header Bar (native platform controls, no button stylesheets
+    // so QMacStyle renders native Aqua push buttons, segmented QTabBar, and menu button).
     auto* const header_row = new QHBoxLayout();
     header_row->setSpacing(6);
 
     _browseBtn = new QPushButton(tr("Open .vsf..."), this);
     _browseBtn->setObjectName(QStringLiteral("browseButton"));
-    _browseBtn->setStyleSheet(QStringLiteral("QPushButton { min-width: 0px; padding: 4px 10px; }"));
+    _browseBtn->setAutoDefault(false);
     header_row->addWidget(_browseBtn);
 
     _filepathEdit = new QLineEdit(this);
@@ -502,56 +491,31 @@ void ImportVICEDialog::buildUi()
     _ramBankCombo->setVisible(false);
     header_row->addWidget(_ramBankCombo);
 
-    // Centered Segmented Stage Bar: Charset | Tileset | Map | Bitmap.
-    _stageButtonGroup = new QButtonGroup(this);
-    _stageButtonGroup->setExclusive(true);
-
-    _stageCharsetBtn = new QPushButton(tr("Charset"), this);
-    _stageCharsetBtn->setObjectName(QStringLiteral("stageCharsetButton"));
-    _stageCharsetBtn->setCheckable(true);
-    _stageCharsetBtn->setChecked(true);
-    _stageCharsetBtn->setStyleSheet(pill_toggle_style);
-
-    _stageTilesetBtn = new QPushButton(tr("Tileset"), this);
-    _stageTilesetBtn->setObjectName(QStringLiteral("stageTilesetButton"));
-    _stageTilesetBtn->setCheckable(true);
-    _stageTilesetBtn->setStyleSheet(pill_toggle_style);
-
-    _stageMapBtn = new QPushButton(tr("Map"), this);
-    _stageMapBtn->setObjectName(QStringLiteral("stageMapButton"));
-    _stageMapBtn->setCheckable(true);
-    _stageMapBtn->setStyleSheet(pill_toggle_style);
-
-    _stageBitmapBtn = new QPushButton(tr("Bitmap"), this);
-    _stageBitmapBtn->setObjectName(QStringLiteral("stageBitmapButton"));
-    _stageBitmapBtn->setCheckable(true);
-    _stageBitmapBtn->setStyleSheet(pill_toggle_style);
-
-    _stageButtonGroup->addButton(_stageCharsetBtn, static_cast<int>(ViceViewportToolbar::StageKind::kCharset));
-    _stageButtonGroup->addButton(_stageTilesetBtn, static_cast<int>(ViceViewportToolbar::StageKind::kTileset));
-    _stageButtonGroup->addButton(_stageMapBtn, static_cast<int>(ViceViewportToolbar::StageKind::kMap));
-    _stageButtonGroup->addButton(_stageBitmapBtn, static_cast<int>(ViceViewportToolbar::StageKind::kBitmap));
-
-    header_row->addWidget(_stageCharsetBtn);
-    header_row->addWidget(_stageTilesetBtn);
-    header_row->addWidget(_stageMapBtn);
-    header_row->addWidget(_stageBitmapBtn);
+    // Native segmented stage switcher (renders as NSSegmentedControl on macOS).
+    _stageTabBar = new QTabBar(this);
+    _stageTabBar->setObjectName(QStringLiteral("stageTabBar"));
+    _stageTabBar->setExpanding(false);
+    _stageTabBar->setDrawBase(false);
+    _stageTabBar->setUsesScrollButtons(false);
+    _stageTabBar->addTab(tr("Charset"));
+    _stageTabBar->addTab(tr("Tileset"));
+    _stageTabBar->addTab(tr("Map"));
+    _stageTabBar->addTab(tr("Bitmap"));
+    _stageTabBar->setCurrentIndex(static_cast<int>(ViceViewportToolbar::StageKind::kCharset));
+    header_row->addWidget(_stageTabBar);
     header_row->addSpacing(8);
 
     _toggleMemoryMapBtn = new QPushButton(tr("RAM Map"), this);
     _toggleMemoryMapBtn->setObjectName(QStringLiteral("toggleMemoryMapButton"));
+    _toggleMemoryMapBtn->setAutoDefault(false);
     _toggleMemoryMapBtn->setCheckable(true);
     _toggleMemoryMapBtn->setChecked(false);
-    _toggleMemoryMapBtn->setStyleSheet(pill_toggle_style);
     _toggleMemoryMapBtn->setToolTip(tr("Show or hide the interactive 64 KiB visual memory map"));
     header_row->addWidget(_toggleMemoryMapBtn);
 
-    _recipesMenuBtn = new QToolButton(this);
+    _recipesMenuBtn = new QPushButton(tr("Recipes"), this);
     _recipesMenuBtn->setObjectName(QStringLiteral("recipesMenuButton"));
-    _recipesMenuBtn->setText(tr("Recipes"));
-    _recipesMenuBtn->setPopupMode(QToolButton::InstantPopup);
-    _recipesMenuBtn->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    _recipesMenuBtn->setStyleSheet(pill_toggle_style);
+    _recipesMenuBtn->setAutoDefault(false);
     _recipesMenuBtn->setToolTip(tr("Presets, .vchar64vice.json recipes, and Reset to Live VIC-II"));
     _recipesMenu = new QMenu(_recipesMenuBtn);
     _recipesMenu->setObjectName(QStringLiteral("recipesMenu"));
@@ -688,6 +652,8 @@ QWidget* ImportVICEDialog::buildStageArea()
     _duplicateHalfBannerLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     _applyDuplicateHalfCropBtn = new QPushButton(_duplicateHalfBanner);
     _applyDuplicateHalfCropBtn->setObjectName(QStringLiteral("applyDuplicateHalfCropButton"));
+    _applyDuplicateHalfCropBtn->setAutoDefault(false);
+    _applyDuplicateHalfCropBtn->setAttribute(Qt::WA_MacSmallSize);
     banner_row->addWidget(_duplicateHalfBannerLabel, 1);
     banner_row->addWidget(_applyDuplicateHalfCropBtn);
     _duplicateHalfBanner->setVisible(false);
@@ -804,6 +770,7 @@ QWidget* ImportVICEDialog::buildDestinationFooter()
     _actionPlanLabel->setWordWrap(true);
     _cancelBtn = new QPushButton(tr("Cancel"), footer_box);
     _cancelBtn->setObjectName(QStringLiteral("cancelButton"));
+    _cancelBtn->setAutoDefault(false);
     _importBtn = new QPushButton(tr("Import as New Project"), footer_box);
     _importBtn->setObjectName(QStringLiteral("importButton"));
     _importBtn->setDefault(true);
@@ -824,8 +791,10 @@ void ImportVICEDialog::connectSignals()
     connect(_browseBtn, &QPushButton::clicked, this, &ImportVICEDialog::onBrowseClicked);
     connect(_filepathEdit, &QLineEdit::editingFinished, this, &ImportVICEDialog::onFilepathEditingFinished);
     connect(_ramBankCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &ImportVICEDialog::onRamBankChanged);
-    connect(_stageButtonGroup, &QButtonGroup::idClicked, this, [this](int id) {
-        setActiveStage(static_cast<ViceViewportToolbar::StageKind>(id), true);
+    connect(_stageTabBar, &QTabBar::currentChanged, this, [this](int index) {
+        if (index >= 0 && index <= static_cast<int>(ViceViewportToolbar::StageKind::kBitmap)) {
+            setActiveStage(static_cast<ViceViewportToolbar::StageKind>(index), true);
+        }
     });
     connect(_toggleMemoryMapBtn, &QPushButton::toggled, this, [this](bool checked) {
         if (_memoryMapPanel != nullptr) {
@@ -1441,9 +1410,9 @@ void ImportVICEDialog::setActiveStage(ViceViewportToolbar::StageKind stage, bool
     _activeStage = stage;
     const int stage_idx = static_cast<int>(stage);
 
-    if (QAbstractButton* const btn = _stageButtonGroup->button(stage_idx)) {
-        const QSignalBlocker blocker(_stageButtonGroup);
-        btn->setChecked(true);
+    if (_stageTabBar != nullptr && _stageTabBar->currentIndex() != stage_idx) {
+        const QSignalBlocker blocker(_stageTabBar);
+        _stageTabBar->setCurrentIndex(stage_idx);
     }
     _stageCanvasStack->setCurrentIndex(stage_idx);
     _viewportToolbar->setStage(stage);

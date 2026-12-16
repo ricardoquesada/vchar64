@@ -22,10 +22,10 @@ limitations under the License.
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
-#include <QPushButton>
 #include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QString>
+#include <QToolButton>
 
 #include "vice_ui/viceuicommon.h"
 
@@ -40,6 +40,24 @@ using ::vchar64::vice::ui::FormatHex4;
     divider->setFrameShape(QFrame::VLine);
     divider->setFrameShadow(QFrame::Sunken);
     return divider;
+}
+
+// Builds a native auto-raise toolbar button (no stylesheet so QMacStyle and
+// Fusion draw clean native hover/checked states).
+[[nodiscard]] QToolButton* MakeToolbarButton(
+    const QString& text,
+    QWidget* parent,
+    const QString& object_name,
+    bool checkable = false)
+{
+    auto* const btn = new QToolButton(parent);
+    btn->setObjectName(object_name);
+    btn->setText(text);
+    btn->setAutoRaise(true);
+    btn->setCheckable(checkable);
+    btn->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    btn->setAttribute(Qt::WA_MacSmallSize);
+    return btn;
 }
 
 } // namespace
@@ -140,54 +158,24 @@ void ViceViewportToolbar::buildUi()
 {
     auto* const row = new QHBoxLayout(this);
     row->setContentsMargins(2, 2, 2, 2);
-    row->setSpacing(4);
+    row->setSpacing(3);
 
-    const QString btn_style = QStringLiteral(
-        "QPushButton { min-width: 0px; padding: 2px 8px; border: 1px solid rgba(150, 156, 168, 70); border-radius: 4px; }"
-        "QPushButton:checked { background-color: rgba(110, 145, 200, 80); border-color: rgba(150, 185, 235, 180); }");
-
-    _zoomFitBtn = new QPushButton(tr("Fit"), this);
-    _zoomFitBtn->setObjectName(QStringLiteral("viewportZoomFitButton"));
-    _zoomFitBtn->setStyleSheet(btn_style);
-
-    _zoom100Btn = new QPushButton(tr("100%"), this);
-    _zoom100Btn->setObjectName(QStringLiteral("viewportZoom100Button"));
-    _zoom100Btn->setStyleSheet(btn_style);
-
-    _zoom200Btn = new QPushButton(tr("200%"), this);
-    _zoom200Btn->setObjectName(QStringLiteral("viewportZoom200Button"));
-    _zoom200Btn->setStyleSheet(btn_style);
-
-    _gridBtn = new QPushButton(tr("Grid"), this);
-    _gridBtn->setObjectName(QStringLiteral("viewportGridButton"));
-    _gridBtn->setCheckable(true);
-    _gridBtn->setStyleSheet(btn_style);
-
-    _crtBtn = new QPushButton(tr("CRT"), this);
-    _crtBtn->setObjectName(QStringLiteral("viewportCrtButton"));
-    _crtBtn->setCheckable(true);
-    _crtBtn->setStyleSheet(btn_style);
+    _zoomFitBtn = MakeToolbarButton(tr("Fit"), this, QStringLiteral("viewportZoomFitButton"));
+    _zoom100Btn = MakeToolbarButton(tr("100%"), this, QStringLiteral("viewportZoom100Button"));
+    _zoom200Btn = MakeToolbarButton(tr("200%"), this, QStringLiteral("viewportZoom200Button"));
+    _gridBtn = MakeToolbarButton(tr("Grid"), this, QStringLiteral("viewportGridButton"), true);
+    _crtBtn = MakeToolbarButton(tr("CRT"), this, QStringLiteral("viewportCrtButton"), true);
     _crtBtn->setToolTip(tr("Preview PAL chroma bleed and CRT scanlines"));
 
-    _splitMapBtn = new QPushButton(tr("Split Map"), this);
-    _splitMapBtn->setObjectName(QStringLiteral("tilesetSplitMapButton"));
-    _splitMapBtn->setCheckable(true);
-    _splitMapBtn->setStyleSheet(btn_style);
+    _splitMapBtn = MakeToolbarButton(tr("Split Map"), this, QStringLiteral("tilesetSplitMapButton"), true);
     _splitMapBtn->setToolTip(tr("Show live Map preview beside the Tileset while adjusting tile parameters"));
 
-    _cropToggleBtn = new QPushButton(tr("Crop"), this);
-    _cropToggleBtn->setObjectName(QStringLiteral("mapCropToggleButton"));
-    _cropToggleBtn->setCheckable(true);
-    _cropToggleBtn->setStyleSheet(btn_style);
+    _cropToggleBtn = MakeToolbarButton(tr("Crop"), this, QStringLiteral("mapCropToggleButton"), true);
     _cropToggleBtn->setToolTip(tr("Drag on the map to select a non-destructive sub-region crop (right-click clears crop)"));
 
-    _clearCropBtn = new QPushButton(tr("Clear Crop"), this);
-    _clearCropBtn->setObjectName(QStringLiteral("mapClearCropButton"));
-    _clearCropBtn->setStyleSheet(btn_style);
+    _clearCropBtn = MakeToolbarButton(tr("Clear Crop"), this, QStringLiteral("mapClearCropButton"));
 
-    _inspectTileBtn = new QPushButton(tr("Inspect Tile"), this);
-    _inspectTileBtn->setObjectName(QStringLiteral("inspectTileButton"));
-    _inspectTileBtn->setStyleSheet(btn_style);
+    _inspectTileBtn = MakeToolbarButton(tr("Inspect Tile"), this, QStringLiteral("inspectTileButton"));
     _inspectTileBtn->setToolTip(tr("Jump to the Tileset stage and highlight the clicked map tile"));
 
     _hoverLabel = new QLabel(tr("Alt+Wheel: scrub RAM"), this);
@@ -212,15 +200,15 @@ void ViceViewportToolbar::buildUi()
 
 void ViceViewportToolbar::connectSignals()
 {
-    connect(_zoomFitBtn, &QPushButton::clicked, this, &ViceViewportToolbar::zoomFitRequested);
-    connect(_zoom100Btn, &QPushButton::clicked, this, &ViceViewportToolbar::zoom100Requested);
-    connect(_zoom200Btn, &QPushButton::clicked, this, &ViceViewportToolbar::zoom200Requested);
-    connect(_gridBtn, &QPushButton::toggled, this, &ViceViewportToolbar::gridToggled);
-    connect(_crtBtn, &QPushButton::toggled, this, &ViceViewportToolbar::crtPreviewToggled);
-    connect(_splitMapBtn, &QPushButton::toggled, this, &ViceViewportToolbar::splitMapToggled);
-    connect(_cropToggleBtn, &QPushButton::toggled, this, &ViceViewportToolbar::cropModeToggled);
-    connect(_clearCropBtn, &QPushButton::clicked, this, &ViceViewportToolbar::clearCropRequested);
-    connect(_inspectTileBtn, &QPushButton::clicked, this, [this]() {
+    connect(_zoomFitBtn, &QToolButton::clicked, this, &ViceViewportToolbar::zoomFitRequested);
+    connect(_zoom100Btn, &QToolButton::clicked, this, &ViceViewportToolbar::zoom100Requested);
+    connect(_zoom200Btn, &QToolButton::clicked, this, &ViceViewportToolbar::zoom200Requested);
+    connect(_gridBtn, &QToolButton::toggled, this, &ViceViewportToolbar::gridToggled);
+    connect(_crtBtn, &QToolButton::toggled, this, &ViceViewportToolbar::crtPreviewToggled);
+    connect(_splitMapBtn, &QToolButton::toggled, this, &ViceViewportToolbar::splitMapToggled);
+    connect(_cropToggleBtn, &QToolButton::toggled, this, &ViceViewportToolbar::cropModeToggled);
+    connect(_clearCropBtn, &QToolButton::clicked, this, &ViceViewportToolbar::clearCropRequested);
+    connect(_inspectTileBtn, &QToolButton::clicked, this, [this]() {
         if (_inspectedTileIndex >= 0) {
             emit inspectTileRequested(_inspectedTileIndex);
         }

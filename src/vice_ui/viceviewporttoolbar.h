@@ -28,7 +28,7 @@ limitations under the License.
 #include <QWidget>
 
 class QLabel;
-class QPushButton;
+class QToolButton;
 
 class ViceViewportToolbar : public QWidget {
     Q_OBJECT
@@ -83,16 +83,16 @@ private:
     bool _hasActiveCrop = false;
     int _inspectedTileIndex = -1;
 
-    QPushButton* _zoomFitBtn = nullptr;
-    QPushButton* _zoom100Btn = nullptr;
-    QPushButton* _zoom200Btn = nullptr;
-    QPushButton* _gridBtn = nullptr;
-    QPushButton* _crtBtn = nullptr;
+    QToolButton* _zoomFitBtn = nullptr;
+    QToolButton* _zoom100Btn = nullptr;
+    QToolButton* _zoom200Btn = nullptr;
+    QToolButton* _gridBtn = nullptr;
+    QToolButton* _crtBtn = nullptr;
 
-    QPushButton* _splitMapBtn = nullptr;
-    QPushButton* _cropToggleBtn = nullptr;
-    QPushButton* _clearCropBtn = nullptr;
-    QPushButton* _inspectTileBtn = nullptr;
+    QToolButton* _splitMapBtn = nullptr;
+    QToolButton* _cropToggleBtn = nullptr;
+    QToolButton* _clearCropBtn = nullptr;
+    QToolButton* _inspectTileBtn = nullptr;
 
     QLabel* _hoverLabel = nullptr;
 };

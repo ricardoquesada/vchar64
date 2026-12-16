@@ -117,6 +117,40 @@ constexpr int kSwatchGapPx = 2;
     return line;
 }
 
+// Builds a compact native push button without CSS overrides so QMacStyle
+// preserves native macOS Aqua button rendering.
+[[nodiscard]] QPushButton* MakeCompactPushButton(
+    const QString& text,
+    QWidget* parent,
+    const QString& object_name = QString())
+{
+    auto* const btn = new QPushButton(text, parent);
+    if (!object_name.isEmpty()) {
+        btn->setObjectName(object_name);
+    }
+    btn->setAutoDefault(false);
+    btn->setAttribute(Qt::WA_MacSmallSize);
+    btn->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+    return btn;
+}
+
+// Builds a compact native step button (`<` / `>`) for address spinboxes.
+[[nodiscard]] QToolButton* MakeStepToolButton(
+    const QString& text,
+    QWidget* parent,
+    const QString& object_name = QString())
+{
+    auto* const btn = new QToolButton(parent);
+    if (!object_name.isEmpty()) {
+        btn->setObjectName(object_name);
+    }
+    btn->setText(text);
+    btn->setAutoRaise(true);
+    btn->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    btn->setAttribute(Qt::WA_MacSmallSize);
+    return btn;
+}
+
 // Sizes a compact QListWidget cleanly to its items up to `max_height_px` so the
 // outer QScrollArea handles vertical scrolling without nested scrollbars.
 void FitListHeight(QListWidget* list_widget, int row_height_px, int max_height_px)
@@ -1082,9 +1116,7 @@ void ViceInspectorPanel::buildUi()
     scenes_header->addWidget(_scanStatusLabel);
     scenes_header->addStretch(1);
 
-    _undoAutoApplyBtn = new QPushButton(tr("Undo"), content);
-    _undoAutoApplyBtn->setObjectName(QStringLiteral("undoAutoApplyButton"));
-    _undoAutoApplyBtn->setStyleSheet(QStringLiteral("QPushButton { min-width: 0px; padding: 2px 8px; }"));
+    _undoAutoApplyBtn = MakeCompactPushButton(tr("Undo"), content, QStringLiteral("undoAutoApplyButton"));
     _undoAutoApplyBtn->setToolTip(tr("Revert the last 1-click Scene or Candidate auto-apply"));
     _undoAutoApplyBtn->setEnabled(false);
     _undoAutoApplyBtn->setVisible(false);
@@ -1122,8 +1154,6 @@ QWidget* ViceInspectorPanel::buildCharsetPage()
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(6);
 
-    const QString step_btn_style = QStringLiteral("QPushButton { min-width: 0px; padding: 2px 7px; }");
-
     // Candidates: Detected Charsets.
     layout->addWidget(MakeSectionHeader(tr("Detected Charsets"), page));
     _charsetListWidget = new QListWidget(page);
@@ -1156,11 +1186,9 @@ QWidget* ViceInspectorPanel::buildCharsetPage()
     auto* const cs_row = new QHBoxLayout();
     cs_row->setSpacing(4);
     cs_row->addWidget(new QLabel(tr("Charset:"), page));
-    _charsetPrevBtn = new QPushButton(tr("<"), page);
-    _charsetPrevBtn->setStyleSheet(step_btn_style);
+    _charsetPrevBtn = MakeStepToolButton(tr("<"), page);
     _charsetAddrSpin = MakeHexSpinBox(page, QStringLiteral("charsetAddrSpin"), kMaxCharsetOffset, 2048, 0x1000);
-    _charsetNextBtn = new QPushButton(tr(">"), page);
-    _charsetNextBtn->setStyleSheet(step_btn_style);
+    _charsetNextBtn = MakeStepToolButton(tr(">"), page);
     cs_row->addWidget(_charsetPrevBtn);
     cs_row->addWidget(_charsetAddrSpin, 1);
     cs_row->addWidget(_charsetNextBtn);
@@ -1178,11 +1206,9 @@ QWidget* ViceInspectorPanel::buildCharsetPage()
     auto* const sr_row = new QHBoxLayout();
     sr_row->setSpacing(4);
     sr_row->addWidget(new QLabel(tr("Screen:"), page));
-    _screenPrevBtn = new QPushButton(tr("<"), page);
-    _screenPrevBtn->setStyleSheet(step_btn_style);
+    _screenPrevBtn = MakeStepToolButton(tr("<"), page);
     _screenAddrSpin = MakeHexSpinBox(page, QStringLiteral("screenAddrSpin"), kMaxScreenRamOffset, 1024, 0x0400);
-    _screenNextBtn = new QPushButton(tr(">"), page);
-    _screenNextBtn->setStyleSheet(step_btn_style);
+    _screenNextBtn = MakeStepToolButton(tr(">"), page);
     sr_row->addWidget(_screenPrevBtn);
     sr_row->addWidget(_screenAddrSpin, 1);
     sr_row->addWidget(_screenNextBtn);
@@ -1244,9 +1270,7 @@ QWidget* ViceInspectorPanel::buildCharsetPage()
     _swatchBg3 = MakeSwatchWidget(page, QStringLiteral("swatchBg3"), tr("ECM Background 3 ($D024). Click to override."));
     _labelFg = new QLabel(tr("FG:"), page);
     _swatchFg = MakeSwatchWidget(page, QStringLiteral("swatchFg"), tr("Global foreground pen color. Click to override."));
-    _resetColorsBtn = new QPushButton(tr("Reset Colors"), page);
-    _resetColorsBtn->setObjectName(QStringLiteral("resetColorsButton"));
-    _resetColorsBtn->setStyleSheet(step_btn_style);
+    _resetColorsBtn = MakeCompactPushButton(tr("Reset Colors"), page, QStringLiteral("resetColorsButton"));
     swatch_row2->addWidget(_labelBg3);
     swatch_row2->addWidget(_swatchBg3);
     swatch_row2->addWidget(_labelFg);
@@ -1259,6 +1283,8 @@ QWidget* ViceInspectorPanel::buildCharsetPage()
     _charsetAdvancedToggle = new QToolButton(page);
     _charsetAdvancedToggle->setObjectName(QStringLiteral("charsetAdvancedToggleButton"));
     _charsetAdvancedToggle->setText(tr("Advanced RAM Options"));
+    _charsetAdvancedToggle->setAutoRaise(true);
+    _charsetAdvancedToggle->setAttribute(Qt::WA_MacSmallSize);
     _charsetAdvancedToggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     _charsetAdvancedToggle->setArrowType(Qt::RightArrow);
     _charsetAdvancedToggle->setCheckable(true);
@@ -1276,10 +1302,11 @@ QWidget* ViceInspectorPanel::buildCharsetPage()
     bank_row->setSpacing(3);
     static constexpr std::array<const char*, 4> kBankLabels { "B0", "B1", "B2", "B3" };
     for (size_t i = 0U; i < _vicBankBtns.size(); ++i) {
-        auto* const btn = new QPushButton(QString::fromLatin1(kBankLabels[i]), _charsetAdvancedDrawer);
-        btn->setObjectName(QStringLiteral("vicBankButton%1").arg(i));
+        auto* const btn = MakeCompactPushButton(
+            QString::fromLatin1(kBankLabels[i]),
+            _charsetAdvancedDrawer,
+            QStringLiteral("vicBankButton%1").arg(i));
         btn->setCheckable(true);
-        btn->setStyleSheet(step_btn_style);
         btn->setToolTip(tr("VIC Bank %1 ($%2)").arg(i).arg(static_cast<unsigned int>(i) * 0x4000U, 4, 16, QLatin1Char('0')).toUpper());
         _vicBankBtns[i] = btn;
         bank_row->addWidget(btn);
@@ -1336,15 +1363,11 @@ QWidget* ViceInspectorPanel::buildTilesetPage()
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(6);
 
-    const QString step_btn_style = QStringLiteral("QPushButton { min-width: 0px; padding: 2px 7px; }");
-
     // Candidates: Detected Tilesets + Scan button.
     auto* const header = new QHBoxLayout();
     header->addWidget(MakeSectionHeader(tr("Detected Tilesets"), page));
     header->addStretch(1);
-    _scanTilesetsBtn = new QPushButton(tr("Scan Tilesets"), page);
-    _scanTilesetsBtn->setObjectName(QStringLiteral("scanTilesetsButton"));
-    _scanTilesetsBtn->setStyleSheet(step_btn_style);
+    _scanTilesetsBtn = MakeCompactPushButton(tr("Scan Tilesets"), page, QStringLiteral("scanTilesetsButton"));
     _scanTilesetsBtn->setToolTip(tr("Rescan 64 KiB RAM for tile tables using the active Charset"));
     header->addWidget(_scanTilesetsBtn);
     layout->addLayout(header);
@@ -1389,13 +1412,9 @@ QWidget* ViceInspectorPanel::buildTilesetPage()
     auto* const addr_row = new QHBoxLayout();
     addr_row->setSpacing(4);
     addr_row->addWidget(new QLabel(tr("Address:"), _tileTableControlsWidget));
-    _tileTablePrevBtn = new QPushButton(tr("<"), _tileTableControlsWidget);
-    _tileTablePrevBtn->setObjectName(QStringLiteral("tileTablePrevButton"));
-    _tileTablePrevBtn->setStyleSheet(step_btn_style);
+    _tileTablePrevBtn = MakeStepToolButton(tr("<"), _tileTableControlsWidget, QStringLiteral("tileTablePrevButton"));
     _tileTableAddrSpin = MakeHexSpinBox(_tileTableControlsWidget, QStringLiteral("tileTableAddrSpin"), 0xFFFF, 64, 0x3000);
-    _tileTableNextBtn = new QPushButton(tr(">"), _tileTableControlsWidget);
-    _tileTableNextBtn->setObjectName(QStringLiteral("tileTableNextButton"));
-    _tileTableNextBtn->setStyleSheet(step_btn_style);
+    _tileTableNextBtn = MakeStepToolButton(tr(">"), _tileTableControlsWidget, QStringLiteral("tileTableNextButton"));
     addr_row->addWidget(_tileTablePrevBtn);
     addr_row->addWidget(_tileTableAddrSpin, 1);
     addr_row->addWidget(_tileTableNextBtn);
@@ -1449,6 +1468,8 @@ QWidget* ViceInspectorPanel::buildTilesetPage()
     _tilesAdvancedToggle = new QToolButton(page);
     _tilesAdvancedToggle->setObjectName(QStringLiteral("tilesAdvancedToggleButton"));
     _tilesAdvancedToggle->setText(tr("Colors && Materials RAM"));
+    _tilesAdvancedToggle->setAutoRaise(true);
+    _tilesAdvancedToggle->setAttribute(Qt::WA_MacSmallSize);
     _tilesAdvancedToggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     _tilesAdvancedToggle->setArrowType(Qt::RightArrow);
     _tilesAdvancedToggle->setCheckable(true);
@@ -1495,15 +1516,11 @@ QWidget* ViceInspectorPanel::buildMapPage()
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(6);
 
-    const QString step_btn_style = QStringLiteral("QPushButton { min-width: 0px; padding: 2px 7px; }");
-
     // Candidates: Detected Maps + Scan button.
     auto* const header = new QHBoxLayout();
     header->addWidget(MakeSectionHeader(tr("Detected Maps"), page));
     header->addStretch(1);
-    _scanMapsBtn = new QPushButton(tr("Scan Maps"), page);
-    _scanMapsBtn->setObjectName(QStringLiteral("scanMapsButton"));
-    _scanMapsBtn->setStyleSheet(step_btn_style);
+    _scanMapsBtn = MakeCompactPushButton(tr("Scan Maps"), page, QStringLiteral("scanMapsButton"));
     _scanMapsBtn->setToolTip(tr("Scan 64 KiB RAM for level maps matching the active tile count"));
     header->addWidget(_scanMapsBtn);
     layout->addLayout(header);
@@ -1524,7 +1541,8 @@ QWidget* ViceInspectorPanel::buildMapPage()
 
     _duplicateHalfCropBtn = new QPushButton(page);
     _duplicateHalfCropBtn->setObjectName(QStringLiteral("duplicateHalfCropButton"));
-    _duplicateHalfCropBtn->setStyleSheet(step_btn_style);
+    _duplicateHalfCropBtn->setAutoDefault(false);
+    _duplicateHalfCropBtn->setAttribute(Qt::WA_MacSmallSize);
     _duplicateHalfCropBtn->setVisible(false);
     layout->addWidget(_duplicateHalfCropBtn);
 
@@ -1554,13 +1572,9 @@ QWidget* ViceInspectorPanel::buildMapPage()
     auto* const addr_row = new QHBoxLayout();
     addr_row->setSpacing(4);
     addr_row->addWidget(new QLabel(tr("Address:"), _customMapControlsWidget));
-    _mapPrevBtn = new QPushButton(tr("<"), _customMapControlsWidget);
-    _mapPrevBtn->setObjectName(QStringLiteral("mapPrevButton"));
-    _mapPrevBtn->setStyleSheet(step_btn_style);
+    _mapPrevBtn = MakeStepToolButton(tr("<"), _customMapControlsWidget, QStringLiteral("mapPrevButton"));
     _mapAddrSpin = MakeHexSpinBox(_customMapControlsWidget, QStringLiteral("mapAddrSpin"), 0xFFFF, 16, 0xE000);
-    _mapNextBtn = new QPushButton(tr(">"), _customMapControlsWidget);
-    _mapNextBtn->setObjectName(QStringLiteral("mapNextButton"));
-    _mapNextBtn->setStyleSheet(step_btn_style);
+    _mapNextBtn = MakeStepToolButton(tr(">"), _customMapControlsWidget, QStringLiteral("mapNextButton"));
     addr_row->addWidget(_mapPrevBtn);
     addr_row->addWidget(_mapAddrSpin, 1);
     addr_row->addWidget(_mapNextBtn);
@@ -1593,12 +1607,8 @@ QWidget* ViceInspectorPanel::buildMapPage()
     _mapWidthSpin->setRange(1, kMaxUiMapDimension);
     _mapWidthSpin->setValue(16);
     _mapWidthSpin->setPrefix(tr("W:"));
-    _mapWidthHalfBtn = new QPushButton(tr("1/2 W"), _customMapControlsWidget);
-    _mapWidthHalfBtn->setObjectName(QStringLiteral("mapWidthHalfButton"));
-    _mapWidthHalfBtn->setStyleSheet(step_btn_style);
-    _mapWidthDoubleBtn = new QPushButton(tr("2x W"), _customMapControlsWidget);
-    _mapWidthDoubleBtn->setObjectName(QStringLiteral("mapWidthDoubleButton"));
-    _mapWidthDoubleBtn->setStyleSheet(step_btn_style);
+    _mapWidthHalfBtn = MakeCompactPushButton(tr("1/2 W"), _customMapControlsWidget, QStringLiteral("mapWidthHalfButton"));
+    _mapWidthDoubleBtn = MakeCompactPushButton(tr("2x W"), _customMapControlsWidget, QStringLiteral("mapWidthDoubleButton"));
     w_row->addWidget(_mapWidthSpin, 1);
     w_row->addWidget(_mapWidthHalfBtn);
     w_row->addWidget(_mapWidthDoubleBtn);
@@ -1611,9 +1621,7 @@ QWidget* ViceInspectorPanel::buildMapPage()
     _mapHeightSpin->setRange(1, kMaxUiMapDimension);
     _mapHeightSpin->setValue(25);
     _mapHeightSpin->setPrefix(tr("H:"));
-    _mapAutoHeightBtn = new QPushButton(tr("Auto H"), _customMapControlsWidget);
-    _mapAutoHeightBtn->setObjectName(QStringLiteral("mapAutoHeightButton"));
-    _mapAutoHeightBtn->setStyleSheet(step_btn_style);
+    _mapAutoHeightBtn = MakeCompactPushButton(tr("Auto H"), _customMapControlsWidget, QStringLiteral("mapAutoHeightButton"));
     h_row->addWidget(_mapHeightSpin, 1);
     h_row->addWidget(_mapAutoHeightBtn);
     cm->addLayout(h_row);
@@ -1645,8 +1653,6 @@ QWidget* ViceInspectorPanel::buildBitmapPage()
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(6);
 
-    const QString step_btn_style = QStringLiteral("QPushButton { min-width: 0px; padding: 2px 7px; }");
-
     layout->addWidget(MakeSectionHeader(tr("Detected Bitmaps"), page));
     _bitmapsEmptyHint = new QLabel(tr("No 8 KiB bitmap detected automatically. Set Bitmap and Screen RAM addresses below."), page);
     _bitmapsEmptyHint->setWordWrap(true);
@@ -1667,11 +1673,9 @@ QWidget* ViceInspectorPanel::buildBitmapPage()
     auto* const bm_row = new QHBoxLayout();
     bm_row->setSpacing(4);
     bm_row->addWidget(new QLabel(tr("Bitmap:"), page));
-    _bitmapPrevBtn = new QPushButton(tr("<"), page);
-    _bitmapPrevBtn->setStyleSheet(step_btn_style);
+    _bitmapPrevBtn = MakeStepToolButton(tr("<"), page);
     _bitmapAddrSpin = MakeHexSpinBox(page, QStringLiteral("bitmapAddrSpin"), kMaxCharsetOffset, 0x2000, 0x2000);
-    _bitmapNextBtn = new QPushButton(tr(">"), page);
-    _bitmapNextBtn->setStyleSheet(step_btn_style);
+    _bitmapNextBtn = MakeStepToolButton(tr(">"), page);
     bm_row->addWidget(_bitmapPrevBtn);
     bm_row->addWidget(_bitmapAddrSpin, 1);
     bm_row->addWidget(_bitmapNextBtn);
@@ -1688,11 +1692,9 @@ QWidget* ViceInspectorPanel::buildBitmapPage()
     auto* const sr_row = new QHBoxLayout();
     sr_row->setSpacing(4);
     sr_row->addWidget(new QLabel(tr("Screen:"), page));
-    _bitmapScreenPrevBtn = new QPushButton(tr("<"), page);
-    _bitmapScreenPrevBtn->setStyleSheet(step_btn_style);
+    _bitmapScreenPrevBtn = MakeStepToolButton(tr("<"), page);
     _bitmapScreenAddrSpin = MakeHexSpinBox(page, QStringLiteral("bitmapScreenAddrSpin"), kMaxScreenRamOffset, 0x0400, 0x0400);
-    _bitmapScreenNextBtn = new QPushButton(tr(">"), page);
-    _bitmapScreenNextBtn->setStyleSheet(step_btn_style);
+    _bitmapScreenNextBtn = MakeStepToolButton(tr(">"), page);
     sr_row->addWidget(_bitmapScreenPrevBtn);
     sr_row->addWidget(_bitmapScreenAddrSpin, 1);
     sr_row->addWidget(_bitmapScreenNextBtn);
@@ -1724,6 +1726,8 @@ QWidget* ViceInspectorPanel::buildBitmapPage()
     _bitmapAdvancedToggle = new QToolButton(page);
     _bitmapAdvancedToggle->setObjectName(QStringLiteral("bitmapAdvancedToggleButton"));
     _bitmapAdvancedToggle->setText(tr("Advanced RAM Options"));
+    _bitmapAdvancedToggle->setAutoRaise(true);
+    _bitmapAdvancedToggle->setAttribute(Qt::WA_MacSmallSize);
     _bitmapAdvancedToggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     _bitmapAdvancedToggle->setArrowType(Qt::RightArrow);
     _bitmapAdvancedToggle->setCheckable(true);
@@ -1790,12 +1794,12 @@ void ViceInspectorPanel::connectSignals()
     });
 
     // Stage 0: Charset & Screen address controls.
-    connect(_charsetPrevBtn, &QPushButton::clicked, this, [this]() {
+    connect(_charsetPrevBtn, &QToolButton::clicked, this, [this]() {
         emit focusedPointerChanged(ViceMemoryMapBar::PinKind::kCharset);
         const int step = std::max(1, _charsetAddrSpin->singleStep());
         _charsetAddrSpin->setValue(std::clamp(_charsetAddrSpin->value() - step, 0, _charsetAddrSpin->maximum()));
     });
-    connect(_charsetNextBtn, &QPushButton::clicked, this, [this]() {
+    connect(_charsetNextBtn, &QToolButton::clicked, this, [this]() {
         emit focusedPointerChanged(ViceMemoryMapBar::PinKind::kCharset);
         const int step = std::max(1, _charsetAddrSpin->singleStep());
         _charsetAddrSpin->setValue(std::clamp(_charsetAddrSpin->value() + step, 0, _charsetAddrSpin->maximum()));
@@ -1848,12 +1852,12 @@ void ViceInspectorPanel::connectSignals()
         _charsetAddrSpin->setValue(target);
     });
 
-    connect(_screenPrevBtn, &QPushButton::clicked, this, [this]() {
+    connect(_screenPrevBtn, &QToolButton::clicked, this, [this]() {
         emit focusedPointerChanged(ViceMemoryMapBar::PinKind::kScreenRam);
         const int step = std::max(1, _screenAddrSpin->singleStep());
         _screenAddrSpin->setValue(std::clamp(_screenAddrSpin->value() - step, 0, _screenAddrSpin->maximum()));
     });
-    connect(_screenNextBtn, &QPushButton::clicked, this, [this]() {
+    connect(_screenNextBtn, &QToolButton::clicked, this, [this]() {
         emit focusedPointerChanged(ViceMemoryMapBar::PinKind::kScreenRam);
         const int step = std::max(1, _screenAddrSpin->singleStep());
         _screenAddrSpin->setValue(std::clamp(_screenAddrSpin->value() + step, 0, _screenAddrSpin->maximum()));
@@ -1997,11 +2001,11 @@ void ViceInspectorPanel::connectSignals()
             emit tileTableModeToggled(true);
         }
     });
-    connect(_tileTablePrevBtn, &QPushButton::clicked, this, [this]() {
+    connect(_tileTablePrevBtn, &QToolButton::clicked, this, [this]() {
         const int step = std::max(1, _tileTableAddrSpin->singleStep());
         _tileTableAddrSpin->setValue(std::clamp(_tileTableAddrSpin->value() - step, 0, _tileTableAddrSpin->maximum()));
     });
-    connect(_tileTableNextBtn, &QPushButton::clicked, this, [this]() {
+    connect(_tileTableNextBtn, &QToolButton::clicked, this, [this]() {
         const int step = std::max(1, _tileTableAddrSpin->singleStep());
         _tileTableAddrSpin->setValue(std::clamp(_tileTableAddrSpin->value() + step, 0, _tileTableAddrSpin->maximum()));
     });
@@ -2111,11 +2115,11 @@ void ViceInspectorPanel::connectSignals()
             emit mapSourceChanged(true);
         }
     });
-    connect(_mapPrevBtn, &QPushButton::clicked, this, [this]() {
+    connect(_mapPrevBtn, &QToolButton::clicked, this, [this]() {
         const int step = std::max(1, _mapAddrSpin->singleStep());
         _mapAddrSpin->setValue(std::clamp(_mapAddrSpin->value() - step, 0, _mapAddrSpin->maximum()));
     });
-    connect(_mapNextBtn, &QPushButton::clicked, this, [this]() {
+    connect(_mapNextBtn, &QToolButton::clicked, this, [this]() {
         const int step = std::max(1, _mapAddrSpin->singleStep());
         _mapAddrSpin->setValue(std::clamp(_mapAddrSpin->value() + step, 0, _mapAddrSpin->maximum()));
     });
@@ -2200,11 +2204,11 @@ void ViceInspectorPanel::connectSignals()
             emit bitmapDiscoveryActivated(_bitmaps[static_cast<size_t>(idx)]);
         }
     });
-    connect(_bitmapPrevBtn, &QPushButton::clicked, this, [this]() {
+    connect(_bitmapPrevBtn, &QToolButton::clicked, this, [this]() {
         const int step = _allowUnaligned ? 256 : 0x2000;
         _bitmapAddrSpin->setValue(std::clamp(_bitmapAddrSpin->value() - step, 0, _bitmapAddrSpin->maximum()));
     });
-    connect(_bitmapNextBtn, &QPushButton::clicked, this, [this]() {
+    connect(_bitmapNextBtn, &QToolButton::clicked, this, [this]() {
         const int step = _allowUnaligned ? 256 : 0x2000;
         _bitmapAddrSpin->setValue(std::clamp(_bitmapAddrSpin->value() + step, 0, _bitmapAddrSpin->maximum()));
     });
@@ -2232,11 +2236,11 @@ void ViceInspectorPanel::connectSignals()
         }
         emit addressDragFinished();
     });
-    connect(_bitmapScreenPrevBtn, &QPushButton::clicked, this, [this]() {
+    connect(_bitmapScreenPrevBtn, &QToolButton::clicked, this, [this]() {
         const int step = _allowUnaligned ? 256 : 1024;
         _bitmapScreenAddrSpin->setValue(std::clamp(_bitmapScreenAddrSpin->value() - step, 0, _bitmapScreenAddrSpin->maximum()));
     });
-    connect(_bitmapScreenNextBtn, &QPushButton::clicked, this, [this]() {
+    connect(_bitmapScreenNextBtn, &QToolButton::clicked, this, [this]() {
         const int step = _allowUnaligned ? 256 : 1024;
         _bitmapScreenAddrSpin->setValue(std::clamp(_bitmapScreenAddrSpin->value() + step, 0, _bitmapScreenAddrSpin->maximum()));
     });

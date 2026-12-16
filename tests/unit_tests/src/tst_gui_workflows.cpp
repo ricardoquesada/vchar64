@@ -1113,21 +1113,24 @@ void TestGuiWorkflows::testViceDialogModesColorPreservationPresetsAndCreateNew()
 
         QCOMPARE(vice_dialog.selectedTarget(), ViceImportTarget::kNewProject);
         const QStackedWidget* const stage_stack = vice_dialog.findChild<QStackedWidget*>(QStringLiteral("stageCanvasStack"));
-        const QPushButton* const charset_stage_btn = vice_dialog.findChild<QPushButton*>(QStringLiteral("stageCharsetButton"));
-        QVERIFY(stage_stack != nullptr && charset_stage_btn != nullptr);
+        const QTabBar* const stage_tabs = vice_dialog.findChild<QTabBar*>(QStringLiteral("stageTabBar"));
+        QVERIFY(stage_stack != nullptr && stage_tabs != nullptr);
         QCOMPARE(stage_stack->currentIndex(), 0);
-        QVERIFY(charset_stage_btn->isChecked());
+        QCOMPARE(stage_tabs->currentIndex(), 0);
 
-        // Accept to persist Q2 last snapshot path.
+        // Accept to persist last snapshot directory and path.
         vice_dialog.accept();
         QCOMPARE(Preferences::getInstance().getLastViceSnapshotPath(), demo_vsf);
     }
 
-    // Fresh dialog auto-preloads demo_vsf when file exists on disk.
+    // Fresh dialog without preselected_path opens cleanly empty (does not auto-open last .vsf).
     {
-        ImportVICEDialog auto_dialog(main_window);
-        QVERIFY(auto_dialog.previewState() != nullptr);
-        QCOMPARE(auto_dialog.getFilepath(), demo_vsf);
+        ImportVICEDialog fresh_dialog(main_window);
+        QVERIFY(fresh_dialog.previewState() == nullptr);
+        QVERIFY(fresh_dialog.getFilepath().isEmpty());
+        const QPushButton* const import_button = fresh_dialog.findChild<QPushButton*>(QStringLiteral("importButton"));
+        QVERIFY(import_button != nullptr);
+        QVERIFY(!import_button->isEnabled());
     }
 
     // Deleted last-snapshot file causes no crash and leaves empty/invalid state.
@@ -1278,24 +1281,20 @@ void TestGuiWorkflows::testViceDialogModesColorPreservationPresetsAndCreateNew()
         // Stage 2 (Map) hides Custom RAM Map controls in Live Screen mode, reveals them in
         // Custom RAM Map mode, updates slider singleStep + pageStep, snaps slider drags/clicks,
         // wires < / > step buttons, and avoids artificial 50px clipping on 1/2 W / 2x W buttons.
-        QPushButton* const stage_charset_btn = vice_dialog.findChild<QPushButton*>(QStringLiteral("stageCharsetButton"));
-        QPushButton* const stage_tileset_btn = vice_dialog.findChild<QPushButton*>(QStringLiteral("stageTilesetButton"));
-        QPushButton* const stage_map_btn = vice_dialog.findChild<QPushButton*>(QStringLiteral("stageMapButton"));
-        QPushButton* const stage_bitmap_btn = vice_dialog.findChild<QPushButton*>(QStringLiteral("stageBitmapButton"));
+        QTabBar* const stage_tabs = vice_dialog.findChild<QTabBar*>(QStringLiteral("stageTabBar"));
         QRadioButton* const custom_map_radio = vice_dialog.findChild<QRadioButton*>(QStringLiteral("mapSourceCustomRadio"));
         QWidget* const custom_map_controls = vice_dialog.findChild<QWidget*>(QStringLiteral("customMapControlsWidget"));
-        QPushButton* const map_prev_btn = vice_dialog.findChild<QPushButton*>(QStringLiteral("mapPrevButton"));
+        QToolButton* const map_prev_btn = vice_dialog.findChild<QToolButton*>(QStringLiteral("mapPrevButton"));
         QSpinBox* const map_addr_spin = vice_dialog.findChild<QSpinBox*>(QStringLiteral("mapAddrSpin"));
-        QPushButton* const map_next_btn = vice_dialog.findChild<QPushButton*>(QStringLiteral("mapNextButton"));
+        QToolButton* const map_next_btn = vice_dialog.findChild<QToolButton*>(QStringLiteral("mapNextButton"));
         QSlider* const map_slider = vice_dialog.findChild<QSlider*>(QStringLiteral("mapSlider"));
         QComboBox* const map_step_combo = vice_dialog.findChild<QComboBox*>(QStringLiteral("mapStepCombo"));
         QPushButton* const half_w_btn = vice_dialog.findChild<QPushButton*>(QStringLiteral("mapWidthHalfButton"));
         QPushButton* const double_w_btn = vice_dialog.findChild<QPushButton*>(QStringLiteral("mapWidthDoubleButton"));
         QPushButton* const toggle_memory_map_btn = vice_dialog.findChild<QPushButton*>(QStringLiteral("toggleMemoryMapButton"));
         QWidget* const memory_map_panel = vice_dialog.findChild<QWidget*>(QStringLiteral("memoryMapPanel"));
-        QToolButton* const recipes_btn = vice_dialog.findChild<QToolButton*>(QStringLiteral("recipesMenuButton"));
-        QVERIFY(stage_charset_btn && stage_tileset_btn && stage_map_btn && stage_bitmap_btn
-            && custom_map_radio && custom_map_controls && map_prev_btn && map_addr_spin
+        QPushButton* const recipes_btn = vice_dialog.findChild<QPushButton*>(QStringLiteral("recipesMenuButton"));
+        QVERIFY(stage_tabs && custom_map_radio && custom_map_controls && map_prev_btn && map_addr_spin
             && map_next_btn && map_slider && map_step_combo && half_w_btn && double_w_btn
             && toggle_memory_map_btn && memory_map_panel && recipes_btn);
 
@@ -1308,7 +1307,7 @@ void TestGuiWorkflows::testViceDialogModesColorPreservationPresetsAndCreateNew()
         QApplication::processEvents();
         QVERIFY(!memory_map_panel->isVisible());
 
-        stage_map_btn->click();
+        stage_tabs->setCurrentIndex(2); // Map
         QApplication::processEvents();
         QVERIFY(!custom_map_controls->isVisible());
         custom_map_radio->setChecked(true);
@@ -1357,11 +1356,11 @@ void TestGuiWorkflows::testViceDialogModesColorPreservationPresetsAndCreateNew()
         QRadioButton* const tile_table_radio = vice_dialog.findChild<QRadioButton*>(QStringLiteral("layoutTileTableRadio"));
         ViceViewportCanvas* const tileset_canvas = vice_dialog.findChild<ViceViewportCanvas*>(QStringLiteral("tilesetPreview"));
         ViceViewportCanvas* const split_map_canvas = vice_dialog.findChild<ViceViewportCanvas*>(QStringLiteral("tilesetSplitMapPreview"));
-        QPushButton* const split_map_btn = vice_dialog.findChild<QPushButton*>(QStringLiteral("tilesetSplitMapButton"));
+        QToolButton* const split_map_btn = vice_dialog.findChild<QToolButton*>(QStringLiteral("tilesetSplitMapButton"));
         QVERIFY(tile_table_radio && tileset_canvas && split_map_canvas && split_map_btn);
 
         vice_dialog.resize(1280, 860);
-        stage_tileset_btn->click();
+        stage_tabs->setCurrentIndex(1); // Tileset
         QApplication::processEvents();
         QVERIFY2(
             tileset_canvas->height() >= 400,
@@ -1378,8 +1377,8 @@ void TestGuiWorkflows::testViceDialogModesColorPreservationPresetsAndCreateNew()
         // Tile Table < / > step buttons and slider snapping honor singleStep (64 B).
         tile_table_radio->setChecked(true);
         QApplication::processEvents();
-        QPushButton* const tile_prev_btn = vice_dialog.findChild<QPushButton*>(QStringLiteral("tileTablePrevButton"));
-        QPushButton* const tile_next_btn = vice_dialog.findChild<QPushButton*>(QStringLiteral("tileTableNextButton"));
+        QToolButton* const tile_prev_btn = vice_dialog.findChild<QToolButton*>(QStringLiteral("tileTablePrevButton"));
+        QToolButton* const tile_next_btn = vice_dialog.findChild<QToolButton*>(QStringLiteral("tileTableNextButton"));
         QSpinBox* const tile_addr_spin = vice_dialog.findChild<QSpinBox*>(QStringLiteral("tileTableAddrSpin"));
         QSlider* const tile_slider = vice_dialog.findChild<QSlider*>(QStringLiteral("tileTableSlider"));
         QVERIFY(tile_prev_btn && tile_next_btn && tile_addr_spin && tile_slider);
@@ -1394,12 +1393,12 @@ void TestGuiWorkflows::testViceDialogModesColorPreservationPresetsAndCreateNew()
         QCOMPARE(tile_slider->value(), 0x3040);
 
         // Switching to Bitmap stage enters Bitmap mode cleanly; returning to Charset stage exits it.
-        stage_bitmap_btn->click();
+        stage_tabs->setCurrentIndex(3); // Bitmap
         QApplication::processEvents();
         QVERIFY(vice_dialog.previewState()->isBitmapMode());
 
         // Mode-aware palette swatches on Stage 0 hide unused MC1/MC2/BG3 in Hi-Res and show them in MC/ECM.
-        stage_charset_btn->click();
+        stage_tabs->setCurrentIndex(0); // Charset
         QApplication::processEvents();
         QVERIFY(!vice_dialog.previewState()->isBitmapMode());
         QComboBox* const char_mode_combo = vice_dialog.findChild<QComboBox*>(QStringLiteral("charModeCombo"));
@@ -1586,11 +1585,11 @@ void TestGuiWorkflows::testViceDialogModesColorPreservationPresetsAndCreateNew()
         QSpinBox* const bitmap_addr_spin = vice_dialog.findChild<QSpinBox*>(QStringLiteral("bitmapAddrSpin"));
         QSpinBox* const bitmap_screen_addr_spin = vice_dialog.findChild<QSpinBox*>(QStringLiteral("bitmapScreenAddrSpin"));
         QCheckBox* const unaligned_check = vice_dialog.findChild<QCheckBox*>(QStringLiteral("allowUnalignedCheck"));
-        QPushButton* const stage_bitmap_btn = vice_dialog.findChild<QPushButton*>(QStringLiteral("stageBitmapButton"));
+        QTabBar* const stage_tabs = vice_dialog.findChild<QTabBar*>(QStringLiteral("stageTabBar"));
         ViceViewportCanvas* const bitmap_preview
             = vice_dialog.findChild<ViceViewportCanvas*>(QStringLiteral("bitmapPreview"));
         QVERIFY(charset_addr_spin && charset_slider && screen_addr_spin && screen_slider
-            && bitmap_addr_spin && bitmap_screen_addr_spin && unaligned_check && stage_bitmap_btn && bitmap_preview);
+            && bitmap_addr_spin && bitmap_screen_addr_spin && unaligned_check && stage_tabs && bitmap_preview);
 
         // Constructor initializes aligned maxima.
         QCOMPARE(bitmap_addr_spin->maximum(), 0xF800);
@@ -1604,7 +1603,7 @@ void TestGuiWorkflows::testViceDialogModesColorPreservationPresetsAndCreateNew()
         QCOMPARE(bitmap_screen_addr_spin->maximum(), 0xFC00);
 
         // Ensure Bitmap stage active and test upper-bound stepUp() + wheel scrub while aligned.
-        stage_bitmap_btn->click();
+        stage_tabs->setCurrentIndex(3); // Bitmap
         QApplication::processEvents();
         charset_addr_spin->setValue(0xF800);
         screen_addr_spin->setValue(0xFC00);
@@ -1793,11 +1792,14 @@ void TestGuiWorkflows::testMainWindowViceIncrementalMergeUndoRedo()
     Preferences::getInstance().setLastViceSnapshotPath(vsf_path);
 
     bool dialog_driven = false;
-    QTimer::singleShot(0, [&dialog_driven]() {
+    bool opened_empty = false;
+    QTimer::singleShot(0, [&dialog_driven, &opened_empty, &vsf_path]() {
         auto* const vice_dialog = qobject_cast<ImportVICEDialog*>(QApplication::activeModalWidget());
         if (vice_dialog == nullptr) {
             return;
         }
+        opened_empty = vice_dialog->getFilepath().isEmpty() && (vice_dialog->previewState() == nullptr);
+        vice_dialog->setFilepath(vsf_path);
         QRadioButton* const current_radio = vice_dialog->findChild<QRadioButton*>(QStringLiteral("targetCurrentProjectRadio"));
         QCheckBox* const charset_check = vice_dialog->findChild<QCheckBox*>(QStringLiteral("footerCharsetCheck"));
         QCheckBox* const map_check = vice_dialog->findChild<QCheckBox*>(QStringLiteral("footerMapCheck"));
@@ -1820,6 +1822,7 @@ void TestGuiWorkflows::testMainWindowViceIncrementalMergeUndoRedo()
     vice_action->trigger();
     QApplication::processEvents();
 
+    QVERIFY(opened_empty);
     QVERIFY(dialog_driven);
     QCOMPARE(relay->activeState(), active_state);
     QCOMPARE(doc_tab_bar->count(), initial_doc_tabs);
@@ -1869,8 +1872,7 @@ void TestGuiWorkflows::testViceDialogTab3MapRipperRamboAndFullAssetMerge()
     vice_dialog.show();
     QApplication::processEvents();
 
-    QPushButton* const stage_tileset_btn = vice_dialog.findChild<QPushButton*>(QStringLiteral("stageTilesetButton"));
-    QPushButton* const stage_map_btn = vice_dialog.findChild<QPushButton*>(QStringLiteral("stageMapButton"));
+    QTabBar* const stage_tabs = vice_dialog.findChild<QTabBar*>(QStringLiteral("stageTabBar"));
     QSpinBox* const charset_addr_spin = vice_dialog.findChild<QSpinBox*>(QStringLiteral("charsetAddrSpin"));
     QComboBox* const char_mode_combo = vice_dialog.findChild<QComboBox*>(QStringLiteral("charModeCombo"));
     QRadioButton* const tile_table_radio = vice_dialog.findChild<QRadioButton*>(QStringLiteral("layoutTileTableRadio"));
@@ -1894,7 +1896,7 @@ void TestGuiWorkflows::testViceDialogTab3MapRipperRamboAndFullAssetMerge()
     QCheckBox* const footer_materials_check = vice_dialog.findChild<QCheckBox*>(QStringLiteral("footerMaterialsCheck"));
     QCheckBox* const footer_map_check = vice_dialog.findChild<QCheckBox*>(QStringLiteral("footerMapCheck"));
     QPushButton* const import_button = vice_dialog.findChild<QPushButton*>(QStringLiteral("importButton"));
-    QVERIFY(stage_tileset_btn && stage_map_btn && charset_addr_spin && char_mode_combo && tile_table_radio
+    QVERIFY(stage_tabs && charset_addr_spin && char_mode_combo && tile_table_radio
         && tile_addr_spin && tile_width_spin && tile_height_spin && tile_count_spin && tile_layout_combo
         && materials_check && materials_addr_spin && materials_high_nibble_check
         && map_custom_radio && map_addr_spin && map_width_spin && map_height_spin && map_layout_combo
@@ -1904,7 +1906,7 @@ void TestGuiWorkflows::testViceDialogTab3MapRipperRamboAndFullAssetMerge()
     // 1. Configure Rambo gameplay charset ($D000), 8x8 Flip-Y tileset ($EF00, N=68), and Materials.
     charset_addr_spin->setValue(0xD000);
     char_mode_combo->setCurrentIndex(1); // Multicolor
-    stage_tileset_btn->click();
+    stage_tabs->setCurrentIndex(1); // Tileset
     tile_table_radio->setChecked(true);
     tile_addr_spin->setValue(0xEF00);
     tile_width_spin->setValue(8);
@@ -1918,7 +1920,7 @@ void TestGuiWorkflows::testViceDialogTab3MapRipperRamboAndFullAssetMerge()
     // 2. Switch to Map stage, scan RAM asynchronously, and activate Rambo's $E000 (16x238) candidate.
     ViceInspectorPanel* const inspector = vice_dialog.findChild<ViceInspectorPanel*>(QStringLiteral("viceInspectorPanel"));
     QVERIFY(inspector != nullptr);
-    stage_map_btn->click();
+    stage_tabs->setCurrentIndex(2); // Map
     scan_maps_button->click();
     QTRY_VERIFY_WITH_TIMEOUT(!inspector->isScanning() && candidate_list->count() > 0, 3000);
 
@@ -2578,9 +2580,9 @@ void TestGuiWorkflows::testViceStudioWidgetsStandalone()
         // ViceViewportToolbar stage-contextual buttons.
         ViceViewportToolbar toolbar;
         toolbar.show();
-        QPushButton* const split_btn = toolbar.findChild<QPushButton*>(QStringLiteral("tilesetSplitMapButton"));
-        QPushButton* const crop_btn = toolbar.findChild<QPushButton*>(QStringLiteral("mapCropToggleButton"));
-        QPushButton* const inspect_btn = toolbar.findChild<QPushButton*>(QStringLiteral("inspectTileButton"));
+        QToolButton* const split_btn = toolbar.findChild<QToolButton*>(QStringLiteral("tilesetSplitMapButton"));
+        QToolButton* const crop_btn = toolbar.findChild<QToolButton*>(QStringLiteral("mapCropToggleButton"));
+        QToolButton* const inspect_btn = toolbar.findChild<QToolButton*>(QStringLiteral("inspectTileButton"));
         QVERIFY(split_btn && crop_btn && inspect_btn);
         toolbar.setStage(ViceViewportToolbar::StageKind::kCharset);
         QVERIFY(!split_btn->isVisible() && !crop_btn->isVisible() && !inspect_btn->isVisible());
@@ -2693,9 +2695,7 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
         QListWidget* const map_list = vice_dialog.findChild<QListWidget*>(QStringLiteral("mapCandidateListWidget"));
         QPushButton* const undo_button = vice_dialog.findChild<QPushButton*>(QStringLiteral("undoAutoApplyButton"));
         QPushButton* const crop_chip_button = vice_dialog.findChild<QPushButton*>(QStringLiteral("duplicateHalfCropButton"));
-        QPushButton* const stage_charset_btn = vice_dialog.findChild<QPushButton*>(QStringLiteral("stageCharsetButton"));
-        QPushButton* const stage_tileset_btn = vice_dialog.findChild<QPushButton*>(QStringLiteral("stageTilesetButton"));
-        QPushButton* const stage_map_btn = vice_dialog.findChild<QPushButton*>(QStringLiteral("stageMapButton"));
+        QTabBar* const stage_tabs = vice_dialog.findChild<QTabBar*>(QStringLiteral("stageTabBar"));
         QStackedWidget* const stage_stack = vice_dialog.findChild<QStackedWidget*>(QStringLiteral("stageCanvasStack"));
         QSpinBox* const charset_addr_spin = vice_dialog.findChild<QSpinBox*>(QStringLiteral("charsetAddrSpin"));
         QComboBox* const char_mode_combo = vice_dialog.findChild<QComboBox*>(QStringLiteral("charModeCombo"));
@@ -2710,13 +2710,13 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
         QLabel* const plan_label = vice_dialog.findChild<QLabel*>(QStringLiteral("actionPlanLabel"));
         ViceViewportCanvas* const tileset_canvas = vice_dialog.findChild<ViceViewportCanvas*>(QStringLiteral("tilesetPreview"));
         ViceViewportCanvas* const map_canvas = vice_dialog.findChild<ViceViewportCanvas*>(QStringLiteral("mapPreview"));
-        QPushButton* const clear_crop_button = vice_dialog.findChild<QPushButton*>(QStringLiteral("mapClearCropButton"));
-        QPushButton* const inspect_tile_button = vice_dialog.findChild<QPushButton*>(QStringLiteral("inspectTileButton"));
+        QToolButton* const clear_crop_button = vice_dialog.findChild<QToolButton*>(QStringLiteral("mapClearCropButton"));
+        QToolButton* const inspect_tile_button = vice_dialog.findChild<QToolButton*>(QStringLiteral("inspectTileButton"));
         QPushButton* const banner_crop_button = vice_dialog.findChild<QPushButton*>(QStringLiteral("applyDuplicateHalfCropButton"));
-        QPushButton* const crt_btn = vice_dialog.findChild<QPushButton*>(QStringLiteral("viewportCrtButton"));
-        QPushButton* const grid_btn = vice_dialog.findChild<QPushButton*>(QStringLiteral("viewportGridButton"));
+        QToolButton* const crt_btn = vice_dialog.findChild<QToolButton*>(QStringLiteral("viewportCrtButton"));
+        QToolButton* const grid_btn = vice_dialog.findChild<QToolButton*>(QStringLiteral("viewportGridButton"));
         QVERIFY(inspector && scene_list && charset_list && palette_list && map_list && undo_button
-            && crop_chip_button && stage_charset_btn && stage_tileset_btn && stage_map_btn && stage_stack
+            && crop_chip_button && stage_tabs && stage_stack
             && charset_addr_spin && char_mode_combo && foreground_mode_combo && tile_radio
             && tile_addr_spin && tile_width_spin && tile_height_spin && tile_count_spin
             && tile_layout_combo && map_layout_combo && plan_label && tileset_canvas && map_canvas
@@ -2801,7 +2801,7 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
 
         // Configure Rambo 8x8 Flip-Y Tile Table -> triggers async Pass-B map discovery.
         foreground_mode_combo->setCurrentIndex(2); // Global
-        stage_tileset_btn->click();
+        stage_tabs->setCurrentIndex(1); // Tileset
         tile_radio->setChecked(true);
         tile_addr_spin->setValue(0xEF00);
         tile_width_spin->setValue(8);
@@ -2809,7 +2809,7 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
         tile_count_spin->setValue(68);
         tile_layout_combo->setCurrentIndex(1); // Interleaved (Flip-Y)
 
-        stage_map_btn->click();
+        stage_tabs->setCurrentIndex(2); // Map
         QTRY_VERIFY_WITH_TIMEOUT(!inspector->isScanning() && map_list->count() > 0, 5000);
         int e000_row = -1;
         for (int row = 0; row < map_list->count(); ++row) {
@@ -2841,7 +2841,7 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
         QCOMPARE(*tileset_canvas->highlightedCell(), QPoint(expected_tile % tileset_cols, expected_tile / tileset_cols));
 
         // Toggle Grid + CRT preview and grab canvases cleanly.
-        stage_map_btn->click();
+        stage_tabs->setCurrentIndex(2); // Map
         grid_btn->setChecked(true);
         crt_btn->setChecked(true);
         QApplication::processEvents();
@@ -2960,7 +2960,7 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
         QApplication::processEvents();
 
         ViceInspectorPanel* const inspector = vice_dialog.findChild<ViceInspectorPanel*>(QStringLiteral("viceInspectorPanel"));
-        QPushButton* const stage_map_btn = vice_dialog.findChild<QPushButton*>(QStringLiteral("stageMapButton"));
+        QTabBar* const stage_tabs = vice_dialog.findChild<QTabBar*>(QStringLiteral("stageTabBar"));
         QRadioButton* const map_screen_radio = vice_dialog.findChild<QRadioButton*>(QStringLiteral("mapSourceScreenRadio"));
         QRadioButton* const map_custom_radio = vice_dialog.findChild<QRadioButton*>(QStringLiteral("mapSourceCustomRadio"));
         ViceViewportCanvas* const map_canvas = vice_dialog.findChild<ViceViewportCanvas*>(QStringLiteral("mapPreview"));
@@ -2969,7 +2969,7 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
         QCheckBox* const footer_tileset_check = vice_dialog.findChild<QCheckBox*>(QStringLiteral("footerTilesetCheck"));
         QCheckBox* const footer_map_check = vice_dialog.findChild<QCheckBox*>(QStringLiteral("footerMapCheck"));
         QLabel* const plan_label = vice_dialog.findChild<QLabel*>(QStringLiteral("actionPlanLabel"));
-        QVERIFY(inspector && stage_map_btn && map_screen_radio && map_custom_radio && map_canvas
+        QVERIFY(inspector && stage_tabs && map_screen_radio && map_custom_radio && map_canvas
             && hover_label && standard_layout_radio && footer_tileset_check && footer_map_check && plan_label);
 
         QTRY_VERIFY_WITH_TIMEOUT(!inspector->isScanning(), 5000);
@@ -2979,7 +2979,7 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
         QCOMPARE(vice_dialog.previewState()->getMapSize(), QSize(16, 238));
 
         // Finding 1a: Switch from Flip-Y Custom Map back to Live Screen RAM while 8x8 tiles are active.
-        stage_map_btn->click();
+        stage_tabs->setCurrentIndex(2); // Map
         map_screen_radio->setChecked(true);
         QApplication::processEvents();
         QCOMPARE(vice_dialog.previewState()->getMapSize(), QSize(5, 3));
@@ -3056,13 +3056,13 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
         QPushButton* const toggle_memory_map_btn = vice_dialog.findChild<QPushButton*>(QStringLiteral("toggleMemoryMapButton"));
         ViceMemoryMapBar* const bar = vice_dialog.findChild<ViceMemoryMapBar*>(QStringLiteral("viceMemoryMapBar"));
         QStackedWidget* const stage_stack = vice_dialog.findChild<QStackedWidget*>(QStringLiteral("stageCanvasStack"));
-        QPushButton* const stage_charset_btn = vice_dialog.findChild<QPushButton*>(QStringLiteral("stageCharsetButton"));
+        QTabBar* const stage_tabs = vice_dialog.findChild<QTabBar*>(QStringLiteral("stageTabBar"));
         QSpinBox* const charset_addr_spin = vice_dialog.findChild<QSpinBox*>(QStringLiteral("charsetAddrSpin"));
         QSpinBox* const screen_addr_spin = vice_dialog.findChild<QSpinBox*>(QStringLiteral("screenAddrSpin"));
         QSpinBox* const tile_addr_spin = vice_dialog.findChild<QSpinBox*>(QStringLiteral("tileTableAddrSpin"));
         QRadioButton* const map_custom_radio = vice_dialog.findChild<QRadioButton*>(QStringLiteral("mapSourceCustomRadio"));
         QSpinBox* const map_addr_spin = vice_dialog.findChild<QSpinBox*>(QStringLiteral("mapAddrSpin"));
-        QVERIFY(inspector && toggle_memory_map_btn && bar && stage_stack && stage_charset_btn
+        QVERIFY(inspector && toggle_memory_map_btn && bar && stage_stack && stage_tabs
             && charset_addr_spin && screen_addr_spin && tile_addr_spin && map_custom_radio && map_addr_spin);
 
         toggle_memory_map_btn->click();
@@ -3088,7 +3088,7 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
         QCOMPARE(map_addr_spin->value(), 0xE000);
 
         // Focus Screen RAM on Stage 0, click unclassified $0800 region -> moves Screen RAM without moving Charset.
-        stage_charset_btn->click();
+        stage_tabs->setCurrentIndex(0); // Charset
         screen_addr_spin->setValue(0x4400);
         const int charset_before_unclassified = charset_addr_spin->value();
         QTest::mouseClick(bar, Qt::LeftButton, Qt::NoModifier, bar->pointForAddress(0x0800U));
@@ -3179,16 +3179,16 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
         QCheckBox* const allow_unaligned_check = bitmap_dialog.findChild<QCheckBox*>(QStringLiteral("allowUnalignedCheck"));
         QToolButton* const advanced_toggle = bitmap_dialog.findChild<QToolButton*>(QStringLiteral("charsetAdvancedToggleButton"));
         QWidget* const advanced_drawer = bitmap_dialog.findChild<QWidget*>(QStringLiteral("charsetAdvancedDrawer"));
-        QPushButton* const crop_toggle = bitmap_dialog.findChild<QPushButton*>(QStringLiteral("mapCropToggleButton"));
-        QPushButton* const inspect_button = bitmap_dialog.findChild<QPushButton*>(QStringLiteral("inspectTileButton"));
+        QToolButton* const crop_toggle = bitmap_dialog.findChild<QToolButton*>(QStringLiteral("mapCropToggleButton"));
+        QToolButton* const inspect_button = bitmap_dialog.findChild<QToolButton*>(QStringLiteral("inspectTileButton"));
         ViceViewportCanvas* const map_canvas = bitmap_dialog.findChild<ViceViewportCanvas*>(QStringLiteral("mapPreview"));
         QRadioButton* const bitmap_hires_radio = bitmap_dialog.findChild<QRadioButton*>(QStringLiteral("bitmapHiResRadio"));
         QRadioButton* const bitmap_multicolor_radio = bitmap_dialog.findChild<QRadioButton*>(QStringLiteral("bitmapMulticolorRadio"));
-        QPushButton* const stage_charset_btn = bitmap_dialog.findChild<QPushButton*>(QStringLiteral("stageCharsetButton"));
+        QTabBar* const stage_tabs = bitmap_dialog.findChild<QTabBar*>(QStringLiteral("stageTabBar"));
         QVERIFY(inspector && toggle_memory_map_btn && bar && char_mode_combo && charset_addr_spin
             && allow_unaligned_check && advanced_toggle && advanced_drawer && crop_toggle
             && inspect_button && map_canvas && bitmap_hires_radio && bitmap_multicolor_radio
-            && stage_charset_btn);
+            && stage_tabs);
 
         toggle_memory_map_btn->click();
         QApplication::processEvents();
@@ -3254,7 +3254,7 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
 
         // Rising-edge Advanced RAM Options drawer: checking allowUnaligned expands it,
         // manual collapse stays collapsed across subsequent charsetAddrSpin steps.
-        stage_charset_btn->click();
+        stage_tabs->setCurrentIndex(0); // Charset
         QApplication::processEvents();
         QVERIFY(!advanced_drawer->isVisible());
         allow_unaligned_check->setChecked(true);
@@ -3286,10 +3286,10 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
         ViceInspectorPanel* const inspector = bd_dialog.findChild<ViceInspectorPanel*>(QStringLiteral("viceInspectorPanel"));
         QListWidget* const charset_list = bd_dialog.findChild<QListWidget*>(QStringLiteral("charsetCandidateListWidget"));
         QListWidget* const tileset_list = bd_dialog.findChild<QListWidget*>(QStringLiteral("tilesetCandidateListWidget"));
-        QPushButton* const stage_tileset_btn = bd_dialog.findChild<QPushButton*>(QStringLiteral("stageTilesetButton"));
-        QPushButton* const split_map_btn = bd_dialog.findChild<QPushButton*>(QStringLiteral("tilesetSplitMapButton"));
+        QTabBar* const stage_tabs = bd_dialog.findChild<QTabBar*>(QStringLiteral("stageTabBar"));
+        QToolButton* const split_map_btn = bd_dialog.findChild<QToolButton*>(QStringLiteral("tilesetSplitMapButton"));
         ViceViewportCanvas* const split_map_canvas = bd_dialog.findChild<ViceViewportCanvas*>(QStringLiteral("tilesetSplitMapPreview"));
-        QVERIFY(inspector && charset_list && tileset_list && stage_tileset_btn && split_map_btn && split_map_canvas);
+        QVERIFY(inspector && charset_list && tileset_list && stage_tabs && split_map_btn && split_map_canvas);
 
         QTRY_VERIFY_WITH_TIMEOUT(!inspector->isScanning() && tileset_list->count() >= 1, 5000);
 
@@ -3305,7 +3305,7 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
         QVERIFY2(found_half_3000, "Expected $3000 [128c] half-charset in Boulder Dash");
 
         // Switch to Tileset stage, apply discovered Screen 2x2 tileset, toggle Split Map, and accept.
-        stage_tileset_btn->click();
+        stage_tabs->setCurrentIndex(1); // Tileset
         QApplication::processEvents();
         int screen_2x2_row = -1;
         for (int row = 0; row < tileset_list->count(); ++row) {
@@ -3494,7 +3494,7 @@ void TestGuiWorkflows::testViceStudioPonytailAuditRegressions()
         QPushButton* const toggle_memory_map_btn = vice_dialog.findChild<QPushButton*>(QStringLiteral("toggleMemoryMapButton"));
         ViceMemoryMapBar* const memory_bar = vice_dialog.findChild<ViceMemoryMapBar*>(QStringLiteral("viceMemoryMapBar"));
         QStackedWidget* const stage_stack = vice_dialog.findChild<QStackedWidget*>(QStringLiteral("stageCanvasStack"));
-        QPushButton* const stage_tileset_btn = vice_dialog.findChild<QPushButton*>(QStringLiteral("stageTilesetButton"));
+        QTabBar* const stage_tabs = vice_dialog.findChild<QTabBar*>(QStringLiteral("stageTabBar"));
         QCheckBox* const allow_unaligned_check = vice_dialog.findChild<QCheckBox*>(QStringLiteral("allowUnalignedCheck"));
         QSpinBox* const map_addr_spin = vice_dialog.findChild<QSpinBox*>(QStringLiteral("mapAddrSpin"));
         QSpinBox* const map_width_spin = vice_dialog.findChild<QSpinBox*>(QStringLiteral("mapWidthSpin"));
@@ -3508,7 +3508,7 @@ void TestGuiWorkflows::testViceStudioPonytailAuditRegressions()
         QComboBox* const tile_layout_combo = vice_dialog.findChild<QComboBox*>(QStringLiteral("tileLayoutCombo"));
         QLabel* const hover_label = vice_dialog.findChild<QLabel*>(QStringLiteral("viewportHoverLabel"));
         ViceViewportCanvas* const tileset_canvas = vice_dialog.findChild<ViceViewportCanvas*>(QStringLiteral("tilesetPreview"));
-        QVERIFY(inspector && toggle_memory_map_btn && memory_bar && stage_stack && stage_tileset_btn
+        QVERIFY(inspector && toggle_memory_map_btn && memory_bar && stage_stack && stage_tabs
             && allow_unaligned_check && map_addr_spin && map_width_spin && map_height_spin
             && scan_maps_button && tile_table_radio && tile_table_addr_spin && tile_width_spin
             && tile_height_spin && tile_count_spin && tile_layout_combo && hover_label && tileset_canvas);
@@ -3547,7 +3547,7 @@ void TestGuiWorkflows::testViceStudioPonytailAuditRegressions()
         }
 
         // Finding #8: Planar vs Interleaved tile table addresses on hover.
-        stage_tileset_btn->click();
+        stage_tabs->setCurrentIndex(1); // Tileset
         tile_table_radio->setChecked(true);
         tile_table_addr_spin->setValue(0x3000);
         tile_width_spin->setValue(2);
@@ -4734,12 +4734,12 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
             bd_dialog.resize(1280, 860);
             bd_dialog.show();
             ViceInspectorPanel* const bd_inspector = bd_dialog.findChild<ViceInspectorPanel*>(QStringLiteral("viceInspectorPanel"));
-            QPushButton* const bd_stage_tileset_btn = bd_dialog.findChild<QPushButton*>(QStringLiteral("stageTilesetButton"));
-            QPushButton* const bd_split_map_btn = bd_dialog.findChild<QPushButton*>(QStringLiteral("tilesetSplitMapButton"));
+            QTabBar* const bd_stage_tabs = bd_dialog.findChild<QTabBar*>(QStringLiteral("stageTabBar"));
+            QToolButton* const bd_split_map_btn = bd_dialog.findChild<QToolButton*>(QStringLiteral("tilesetSplitMapButton"));
             QListWidget* const bd_tilesets = bd_dialog.findChild<QListWidget*>(QStringLiteral("tilesetCandidateListWidget"));
-            if (bd_inspector && bd_stage_tileset_btn && bd_split_map_btn && bd_tilesets) {
+            if (bd_inspector && bd_stage_tabs && bd_split_map_btn && bd_tilesets) {
                 QTRY_VERIFY_WITH_TIMEOUT(!bd_inspector->isScanning() && bd_tilesets->count() > 0, 5000);
-                bd_stage_tileset_btn->click();
+                bd_stage_tabs->setCurrentIndex(1); // Tileset
                 QApplication::processEvents();
                 for (int row = 0; row < bd_tilesets->count(); ++row) {
                     if (bd_tilesets->item(row)->text().contains(QStringLiteral("Screen 2x2"))) {
@@ -4749,7 +4749,7 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
                     }
                 }
                 bd_split_map_btn->click();
-                if (QPushButton* const bd_grid_btn = bd_dialog.findChild<QPushButton*>(QStringLiteral("viewportGridButton"))) {
+                if (QToolButton* const bd_grid_btn = bd_dialog.findChild<QToolButton*>(QStringLiteral("viewportGridButton"))) {
                     bd_grid_btn->setChecked(true);
                 }
                 if (ViceViewportCanvas* const bd_tileset_canvas = bd_dialog.findChild<ViceViewportCanvas*>(QStringLiteral("tilesetPreview"))) {
@@ -4776,14 +4776,14 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
             rambo_dialog.show();
             ViceInspectorPanel* const rambo_inspector = rambo_dialog.findChild<ViceInspectorPanel*>(QStringLiteral("viceInspectorPanel"));
             QPushButton* const rambo_ram_map_btn = rambo_dialog.findChild<QPushButton*>(QStringLiteral("toggleMemoryMapButton"));
-            QPushButton* const rambo_stage_map_btn = rambo_dialog.findChild<QPushButton*>(QStringLiteral("stageMapButton"));
+            QTabBar* const rambo_stage_tabs = rambo_dialog.findChild<QTabBar*>(QStringLiteral("stageTabBar"));
             QListWidget* const rambo_candidates = rambo_dialog.findChild<QListWidget*>(QStringLiteral("mapCandidateListWidget"));
             ViceViewportCanvas* const rambo_map_canvas = rambo_dialog.findChild<ViceViewportCanvas*>(QStringLiteral("mapPreview"));
-            if (rambo_inspector && rambo_ram_map_btn && rambo_stage_map_btn && rambo_candidates && rambo_map_canvas) {
+            if (rambo_inspector && rambo_ram_map_btn && rambo_stage_tabs && rambo_candidates && rambo_map_canvas) {
                 rambo_ram_map_btn->click();
                 QTRY_VERIFY_WITH_TIMEOUT(!rambo_inspector->isScanning(), 5000);
                 QVERIFY(rambo_dialog.importRecipeFromFile(rambo_recipe_path));
-                rambo_stage_map_btn->click();
+                rambo_stage_tabs->setCurrentIndex(2); // Map
                 QTRY_VERIFY_WITH_TIMEOUT(!rambo_inspector->isScanning() && rambo_candidates->count() > 0, 5000);
                 for (int candidate_row = 0; candidate_row < rambo_candidates->count(); ++candidate_row) {
                     if (rambo_candidates->item(candidate_row)->text().startsWith(QStringLiteral("$E000 (16x238)"))) {

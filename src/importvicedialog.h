@@ -50,7 +50,6 @@ limitations under the License.
 #include "vice_ui/vicememorymapbar.h"
 #include "vice_ui/viceviewporttoolbar.h"
 
-class QButtonGroup;
 class QCheckBox;
 class QComboBox;
 class QFrame;
@@ -61,7 +60,7 @@ class QPushButton;
 class QRadioButton;
 class QSplitter;
 class QStackedWidget;
-class QToolButton;
+class QTabBar;
 class QWidget;
 class ViceInspectorPanel;
 class ViceViewportCanvas;
@@ -253,13 +252,9 @@ private:
     QLineEdit* _filepathEdit = nullptr;
     QLabel* _hardwarePillLabel = nullptr;
     QComboBox* _ramBankCombo = nullptr;
-    QButtonGroup* _stageButtonGroup = nullptr;
-    QPushButton* _stageCharsetBtn = nullptr;
-    QPushButton* _stageTilesetBtn = nullptr;
-    QPushButton* _stageMapBtn = nullptr;
-    QPushButton* _stageBitmapBtn = nullptr;
+    QTabBar* _stageTabBar = nullptr;
     QPushButton* _toggleMemoryMapBtn = nullptr;
-    QToolButton* _recipesMenuBtn = nullptr;
+    QPushButton* _recipesMenuBtn = nullptr;
     QMenu* _recipesMenu = nullptr;
     QLabel* _labelError = nullptr;
 
