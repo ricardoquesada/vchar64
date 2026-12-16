@@ -512,6 +512,7 @@ private slots:
     void testVChar64V6PerCharDefAndMetadataChunksValidationAndRejection();
     void testCtm4AndCtm5MultiCharColorMode2PerCharDef();
     void testPreAllocationEofGuardsRejectHugeTruncatedHeaders();
+    void testVChar64V6VariableMapSizesMap0LargerAndOomGuard();
     void testRawAndPrgBoundaryAndWarningCases();
 };
 
@@ -4400,6 +4401,130 @@ void StateImportTest::testPreAllocationEofGuardsRejectHugeTruncatedHeaders()
         QVERIFY(!load_result.isOk());
         QCOMPARE(load_result.error().code, vchar64::ErrorCode::FileReadFailed);
         QVERIFY(device.bytes_read() <= static_cast<qint64>(raw.size()) * 2);
+    }
+}
+
+void StateImportTest::testVChar64V6VariableMapSizesMap0LargerAndOomGuard()
+{
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    // 1. Save & reload a v6 project with Map 0 (40x25) larger than Map 1 (20x12).
+    {
+        State source_state;
+        QCOMPARE(source_state.getMapSize(0), QSize(40, 25));
+        source_state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+        source_state.mapPaint(QPoint(0, 0), 3, false);
+        source_state.mapPaint(QPoint(15, 10), 42, false);
+        source_state.mapPaint(QPoint(39, 24), 17, false);
+
+        source_state.mapAdd();
+        QCOMPARE(source_state.getMapIndex(), 1);
+        source_state.setActiveMapSize(QSize(20, 12));
+        QVERIFY(!source_state.hasUniformMapSizes());
+        source_state.mapPaint(QPoint(0, 0), 9, false);
+        source_state.mapPaint(QPoint(7, 5), 31, false);
+        source_state.mapPaint(QPoint(19, 11), 25, false);
+
+        const QString project_path = temp_dir.filePath(QStringLiteral("var_map0_larger.vchar64proj"));
+        const vchar64::Result<qint64> save_result = StateExport::saveVChar64(source_state, project_path);
+        QVERIFY2(save_result.isOk(), qPrintable(save_result.isOk() ? QString() : save_result.error().detail));
+
+        State reloaded;
+        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(reloaded, project_path);
+        QVERIFY2(load_result.isOk(), qPrintable(load_result.isOk() ? QString() : load_result.error().detail));
+        QCOMPARE(reloaded.getMapCount(), 2);
+        QCOMPARE(reloaded.getMapSize(0), QSize(40, 25));
+        QCOMPARE(reloaded.getMapSize(1), QSize(20, 12));
+        QCOMPARE(reloaded.maps(), source_state.maps());
+        QCOMPARE(reloaded.colorMaps(), source_state.colorMaps());
+        QCOMPARE(reloaded.getTileIndexFromMap(0, QPoint(0, 0)), 3);
+        QCOMPARE(reloaded.getTileIndexFromMap(0, QPoint(15, 10)), 42);
+        QCOMPARE(reloaded.getTileIndexFromMap(0, QPoint(39, 24)), 17);
+        QCOMPARE(reloaded.getTileIndexFromMap(1, QPoint(0, 0)), 9);
+        QCOMPARE(reloaded.getTileIndexFromMap(1, QPoint(7, 5)), 31);
+        QCOMPARE(reloaded.getTileIndexFromMap(1, QPoint(19, 11)), 25);
+    }
+
+    // 2. Variable-size v6 file where num_maps * header_map_cells > kMaxTotalMapCells
+    //    (5 * 4096 * 4096 = 80 MiB > 64 MiB), while actual per-map dimensions are 2x2.
+    {
+        StateImport::VChar64Header header { };
+        std::memcpy(header.id, "VChar", 5);
+        header.version = 6U;
+        header.num_chars = qToLittleEndian<quint16>(256U);
+        header.tile_width = 1U;
+        header.tile_height = 1U;
+        header.char_interleaved = 1U;
+        header.map_width = qToLittleEndian<quint16>(4096U);
+        header.map_height = qToLittleEndian<quint16>(4096U);
+        header.num_maps = 5U;
+
+        StateImport::VChar64V5ExtHeader ext_header = MakeV5ExtHeader(0U, 1U, 256U, 256U);
+        ext_header.reserved[0] = 1U;
+        ext_header.reserved[1] = 0U;
+        ext_header.reserved[4] = StateImport::kV6FlagVariableMapSizes;
+
+        QByteArray raw(reinterpret_cast<const char*>(&header), static_cast<qsizetype>(sizeof(header)));
+        raw.append(reinterpret_cast<const char*>(&ext_header), static_cast<qsizetype>(sizeof(ext_header)));
+        raw.append(2048, '\x00');
+        raw.append(256, '\x05');
+        for (int map_index = 0; map_index < 5; ++map_index) {
+            AppendCtm9Le16(raw, 2U);
+            AppendCtm9Le16(raw, 2U);
+        }
+        raw.append(5 * 4, '\x07'); // Map cells.
+        raw.append(5 * 4, '\x03'); // Color map cells.
+
+        QBuffer input_buffer(&raw);
+        State loaded;
+        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(loaded, input_buffer);
+        QVERIFY2(load_result.isOk(), qPrintable(load_result.isOk() ? QString() : load_result.error().detail));
+        QCOMPARE(loaded.getMapCount(), 5);
+        for (int map_index = 0; map_index < 5; ++map_index) {
+            QCOMPARE(loaded.getMapSize(map_index), QSize(2, 2));
+        }
+    }
+
+    // 3. Crafted truncated ~2.5 KiB variable-size v6 file with header.map_width=1,
+    //    map_height=1 and per-map entry 4096x4096 must be rejected with FileReadFailed
+    //    before allocating map buffers, leaving existing state untouched.
+    {
+        State state;
+        QVERIFY(state.replaceMap(QSize(4, 3), State::MapBuffer(12U, uint16_t { 0x2AU })));
+
+        StateImport::VChar64Header header { };
+        std::memcpy(header.id, "VChar", 5);
+        header.version = 6U;
+        header.num_chars = qToLittleEndian<quint16>(256U);
+        header.tile_width = 1U;
+        header.tile_height = 1U;
+        header.char_interleaved = 1U;
+        header.map_width = qToLittleEndian<quint16>(1U);
+        header.map_height = qToLittleEndian<quint16>(1U);
+        header.num_maps = 1U;
+
+        StateImport::VChar64V5ExtHeader ext_header = MakeV5ExtHeader(0U, 1U, 256U, 256U);
+        ext_header.reserved[0] = 1U;
+        ext_header.reserved[1] = 0U;
+        ext_header.reserved[4] = StateImport::kV6FlagVariableMapSizes;
+
+        QByteArray raw(reinterpret_cast<const char*>(&header), static_cast<qsizetype>(sizeof(header)));
+        raw.append(reinterpret_cast<const char*>(&ext_header), static_cast<qsizetype>(sizeof(ext_header)));
+        raw.append(2048, '\x00');
+        raw.append(256, '\x0B');
+        AppendCtm9Le16(raw, 4096U);
+        AppendCtm9Le16(raw, 4096U);
+        raw.append(128, '\x01'); // Total ~2,484 bytes (< 2.5 KiB) vs 32 MiB required.
+        QVERIFY(raw.size() < 2600);
+
+        CountingBufferDevice device(raw);
+        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, device);
+        QVERIFY(!load_result.isOk());
+        QCOMPARE(load_result.error().code, vchar64::ErrorCode::FileReadFailed);
+        QVERIFY(device.bytes_read() <= static_cast<qint64>(raw.size()));
+        QCOMPARE(state.mapSize(), QSize(4, 3));
+        QCOMPARE(state.map(), State::MapBuffer(12U, uint16_t { 0x2AU }));
     }
 }
 

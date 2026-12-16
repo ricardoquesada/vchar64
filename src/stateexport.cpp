@@ -44,6 +44,7 @@ limitations under the License.
 #include <QLatin1Char>
 #include <QLatin1String>
 #include <QSaveFile>
+#include <QSet>
 #include <QSize>
 #include <QString>
 #include <QStringList>
@@ -907,9 +908,32 @@ template <typename ElementT>
     return payload;
 }
 
-// Packs a map's entity layer into compact binary bytes for RAW/PRG export and
-// returns the serialized buffer:
-// `[x_lo, (x_hi if width>255), y_lo, (y_hi if height>255), typeId, p0..pN]... + 0xFF sentinel`.
+// Appends an incremental numeric suffix to `base_macro` until the identifier is
+// absent from `used_macros`, trying `preferred_suffix` first so single
+// collisions preserve `<BASE>_<id>` while secondary collisions advance until
+// unique. Inserts and returns the unique identifier.
+[[nodiscard]] QString DeduplicateMacroIdentifier(
+    const QString& base_macro,
+    int preferred_suffix,
+    QSet<QString>& used_macros)
+{
+    QString candidate = base_macro;
+    int suffix = preferred_suffix;
+    while (used_macros.contains(candidate)) {
+        candidate = QStringLiteral("%1_%2").arg(base_macro).arg(suffix);
+        ++suffix;
+    }
+    used_macros.insert(candidate);
+    return candidate;
+}
+
+// Packs a map's entity layer and trigger zones into compact binary bytes for
+// RAW/PRG export and returns the serialized buffer:
+//   entities: `[x_lo, (x_hi if wide), y_lo, (y_hi if wide), typeId, p0..pN]...`
+//             + `0xFF, 0xFF` (if wide) or `0xFF` (if narrow)
+//   zones:    `[x_lo, (x_hi if wide), y_lo, (y_hi if wide), w_lo, (w_hi if wide),
+//              h_lo, (h_hi if wide), tag]...`
+//             + `0xFF, 0xFF` (if wide) or `0xFF` (if narrow).
 [[nodiscard]] std::vector<uint8_t> SerializeEntitiesBinary(
     const vchar64::MapEntityLayer& layer,
     const std::vector<vchar64::EntityType>& types,
@@ -931,7 +955,7 @@ template <typename ElementT>
     };
 
     std::vector<uint8_t> bytes;
-    bytes.reserve(sorted.size() * 8U + 1U);
+    bytes.reserve(sorted.size() * 9U + layer.zones.size() * 9U + 4U);
     for (const vchar64::MapEntity& entity : sorted) {
         if (wide_coords) {
             bytes.push_back(static_cast<uint8_t>(entity.x & 0xFFU));
@@ -949,7 +973,299 @@ template <typename ElementT>
         }
     }
     bytes.push_back(0xFFU);
+    if (wide_coords) {
+        bytes.push_back(0xFFU);
+    }
+
+    for (const vchar64::MapTriggerZone& zone : layer.zones) {
+        if (wide_coords) {
+            bytes.push_back(static_cast<uint8_t>(zone.x & 0xFFU));
+            bytes.push_back(static_cast<uint8_t>((zone.x >> 8U) & 0xFFU));
+            bytes.push_back(static_cast<uint8_t>(zone.y & 0xFFU));
+            bytes.push_back(static_cast<uint8_t>((zone.y >> 8U) & 0xFFU));
+            bytes.push_back(static_cast<uint8_t>(zone.width & 0xFFU));
+            bytes.push_back(static_cast<uint8_t>((zone.width >> 8U) & 0xFFU));
+            bytes.push_back(static_cast<uint8_t>(zone.height & 0xFFU));
+            bytes.push_back(static_cast<uint8_t>((zone.height >> 8U) & 0xFFU));
+        } else {
+            bytes.push_back(static_cast<uint8_t>(zone.x & 0xFFU));
+            bytes.push_back(static_cast<uint8_t>(zone.y & 0xFFU));
+            bytes.push_back(static_cast<uint8_t>(zone.width & 0xFFU));
+            bytes.push_back(static_cast<uint8_t>(zone.height & 0xFFU));
+        }
+        bytes.push_back(zone.tag);
+    }
+    bytes.push_back(0xFFU);
+    if (wide_coords) {
+        bytes.push_back(0xFFU);
+    }
     return bytes;
+}
+
+// Atomically writes a map's entity and trigger zone tables as 6502 assembly
+// using `dialect`. When `emit_type_constants` is false (subsequent maps in a
+// single-file bundle), omits `ENT_*` constant definitions while keeping exact
+// symbol references consistent with the first map.
+[[nodiscard]] vchar64::Result<qint64> SaveEntitiesAsmImpl(
+    const QString& filename,
+    const vchar64::MapEntityLayer& layer,
+    const std::vector<vchar64::EntityType>& types,
+    const QSize& map_size,
+    const QSize& room_size,
+    vchar64::EntitySortOrder sort_order,
+    const QString& label,
+    vchar64::AsmDialect dialect,
+    bool emit_type_constants)
+{
+    QSaveFile save_file(filename);
+    if (!save_file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        return vchar64::Result<qint64>::err(
+            vchar64::ErrorCode::FileOpenFailed,
+            QStringLiteral("Failed to open ASM entities file '%1' for writing: %2")
+                .arg(filename, save_file.errorString()));
+    }
+
+    const QString clean_label = StateExport::sanitizeCIdentifier(label);
+    const vchar64::AsmDialectSpec& spec = vchar64::GetAsmDialectSpec(dialect);
+    const std::vector<vchar64::MapEntity> sorted = vchar64::SortEntitiesForExport(
+        layer.entities, sort_order, map_size, room_size);
+    const bool wide_coords = (map_size.width() > 255 || map_size.height() > 255);
+
+    QTextStream out(&save_file);
+    out << spec.commentPrefix << "Exported using VChar64 v" << EffectiveAppVersion() << "\n";
+    out << spec.commentPrefix << "Entities: " << sorted.size()
+        << ", Trigger Zones: " << layer.zones.size() << "\n";
+
+    QSet<QString> used_macros;
+    std::vector<std::pair<uint8_t, QString>> type_macros;
+    if (!types.empty()) {
+        if (emit_type_constants) {
+            out << spec.commentPrefix << "Entity Type IDs\n";
+        }
+        for (const vchar64::EntityType& entity_type : types) {
+            const QString macro = DeduplicateMacroIdentifier(
+                entity_type.macroIdentifier(),
+                static_cast<int>(entity_type.typeId),
+                used_macros);
+            type_macros.emplace_back(entity_type.typeId, macro);
+            if (emit_type_constants) {
+                out << vchar64::FormatAsmHexConst(dialect, macro, entity_type.typeId, 2) << "\n";
+            }
+        }
+        if (emit_type_constants) {
+            out << "\n";
+        }
+    }
+
+    const auto macro_for_type = [&type_macros](uint8_t type_id) -> QString {
+        for (const auto& [id, macro] : type_macros) {
+            if (id == type_id) {
+                return macro;
+            }
+        }
+        return QStringLiteral("$%1").arg(QString::number(type_id, 16).rightJustified(2, QLatin1Char('0')));
+    };
+    const auto param_count_for_type = [&types](uint8_t type_id) -> int {
+        for (const vchar64::EntityType& entity_type : types) {
+            if (entity_type.typeId == type_id) {
+                return std::clamp(static_cast<int>(entity_type.paramCount), 0, vchar64::EntityType::kMaxParams);
+            }
+        }
+        return 2;
+    };
+
+    out << vchar64::FormatAsmLabel(dialect, clean_label) << "\n";
+    for (const vchar64::MapEntity& entity : sorted) {
+        if (wide_coords) {
+            out << spec.wordDirective
+                << "$" << QString::number(entity.x, 16).rightJustified(4, QLatin1Char('0'))
+                << ", $" << QString::number(entity.y, 16).rightJustified(4, QLatin1Char('0')) << "\n";
+            out << spec.byteDirective << macro_for_type(entity.typeId);
+        } else {
+            out << spec.byteDirective
+                << "$" << QString::number(entity.x & 0xFFU, 16).rightJustified(2, QLatin1Char('0'))
+                << ", $" << QString::number(entity.y & 0xFFU, 16).rightJustified(2, QLatin1Char('0'))
+                << ", " << macro_for_type(entity.typeId);
+        }
+        const int param_count = param_count_for_type(entity.typeId);
+        for (int param_index = 0; param_index < param_count; ++param_index) {
+            out << ", $"
+                << QString::number(entity.params[static_cast<size_t>(param_index)], 16)
+                       .rightJustified(2, QLatin1Char('0'));
+        }
+        out << "\n";
+    }
+    if (wide_coords) {
+        out << spec.wordDirective << "$ffff\t" << spec.commentPrefix << "end sentinel\n";
+    } else {
+        out << spec.byteDirective << "$ff\t" << spec.commentPrefix << "end sentinel\n";
+    }
+    out << vchar64::FormatAsmDecConst(dialect, clean_label.toUpper() + QStringLiteral("_COUNT"), sorted.size()) << "\n";
+
+    if (!layer.zones.empty()) {
+        out << "\n"
+            << vchar64::FormatAsmLabel(dialect, clean_label + QStringLiteral("_zones")) << "\n";
+        for (const vchar64::MapTriggerZone& zone : layer.zones) {
+            if (wide_coords) {
+                out << spec.wordDirective
+                    << "$" << QString::number(zone.x, 16).rightJustified(4, QLatin1Char('0'))
+                    << ", $" << QString::number(zone.y, 16).rightJustified(4, QLatin1Char('0'))
+                    << ", $" << QString::number(zone.width, 16).rightJustified(4, QLatin1Char('0'))
+                    << ", $" << QString::number(zone.height, 16).rightJustified(4, QLatin1Char('0')) << "\n";
+                out << spec.byteDirective
+                    << "$" << QString::number(zone.tag, 16).rightJustified(2, QLatin1Char('0'));
+            } else {
+                out << spec.byteDirective
+                    << "$" << QString::number(zone.x & 0xFFU, 16).rightJustified(2, QLatin1Char('0'))
+                    << ", $" << QString::number(zone.y & 0xFFU, 16).rightJustified(2, QLatin1Char('0'))
+                    << ", $" << QString::number(zone.width & 0xFFU, 16).rightJustified(2, QLatin1Char('0'))
+                    << ", $" << QString::number(zone.height & 0xFFU, 16).rightJustified(2, QLatin1Char('0'))
+                    << ", $" << QString::number(zone.tag, 16).rightJustified(2, QLatin1Char('0'));
+            }
+            if (!zone.name.isEmpty()) {
+                out << "\t" << spec.commentPrefix << SanitizeTileNameForComment(zone.name, false);
+            }
+            out << "\n";
+        }
+        out << vchar64::FormatAsmDecConst(
+            dialect, clean_label.toUpper() + QStringLiteral("_ZONES_COUNT"), layer.zones.size())
+            << "\n";
+    }
+
+    out.flush();
+    if (out.status() != QTextStream::Ok || save_file.error() != QFileDevice::NoError) {
+        const QString error_message = save_file.errorString();
+        save_file.cancelWriting();
+        return vchar64::Result<qint64>::err(
+            vchar64::ErrorCode::FileWriteFailed,
+            QStringLiteral("Stream error while writing ASM entities '%1': %2").arg(filename, error_message));
+    }
+    const qint64 bytes_written = save_file.pos();
+    if (!save_file.commit()) {
+        return vchar64::Result<qint64>::err(
+            vchar64::ErrorCode::FileCommitFailed,
+            QStringLiteral("Failed to commit ASM entities '%1': %2").arg(filename, save_file.errorString()));
+    }
+    return vchar64::Result<qint64>::ok(bytes_written);
+}
+
+// Atomically writes a map's entity and trigger zone tables as strict ISO C17.
+// When `emit_type_constants` is false (subsequent maps in a single-file bundle),
+// omits `#define ENT_*` directives while keeping symbol references consistent.
+[[nodiscard]] vchar64::Result<qint64> SaveEntitiesCImpl(
+    const QString& filename,
+    const vchar64::MapEntityLayer& layer,
+    const std::vector<vchar64::EntityType>& types,
+    const QSize& map_size,
+    const QSize& room_size,
+    vchar64::EntitySortOrder sort_order,
+    const QString& label,
+    bool emit_type_constants)
+{
+    QSaveFile save_file(filename);
+    if (!save_file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        return vchar64::Result<qint64>::err(
+            vchar64::ErrorCode::FileOpenFailed,
+            QStringLiteral("Failed to open C entities file '%1' for writing: %2")
+                .arg(filename, save_file.errorString()));
+    }
+
+    const QString clean_label = StateExport::sanitizeCIdentifier(label);
+    const std::vector<vchar64::MapEntity> sorted = vchar64::SortEntitiesForExport(
+        layer.entities, sort_order, map_size, room_size);
+
+    QTextStream out(&save_file);
+    out << "/* Exported using VChar64 v" << EffectiveAppVersion() << " */\n";
+    out << "#include <stdint.h>\n\n";
+
+    QSet<QString> used_macros;
+    std::vector<std::pair<uint8_t, QString>> type_macros;
+    for (const vchar64::EntityType& entity_type : types) {
+        const QString macro = DeduplicateMacroIdentifier(
+            entity_type.macroIdentifier(),
+            static_cast<int>(entity_type.typeId),
+            used_macros);
+        type_macros.emplace_back(entity_type.typeId, macro);
+        if (emit_type_constants) {
+            out << "#define " << macro << " " << static_cast<unsigned int>(entity_type.typeId) << "U\n";
+        }
+    }
+    if (emit_type_constants && !type_macros.empty()) {
+        out << "\n";
+    }
+
+    const auto macro_for_type = [&type_macros](uint8_t type_id) -> QString {
+        for (const auto& [id, macro] : type_macros) {
+            if (id == type_id) {
+                return macro;
+            }
+        }
+        return QStringLiteral("%1U").arg(static_cast<unsigned int>(type_id));
+    };
+
+    out << "#define " << clean_label.toUpper() << "_COUNT " << sorted.size() << "U\n";
+    if (!sorted.empty()) {
+        out << "typedef struct {\n"
+            << "    uint16_t x;\n"
+            << "    uint16_t y;\n"
+            << "    uint8_t type;\n"
+            << "    uint8_t params[4];\n"
+            << "} " << clean_label << "_entry_t;\n\n";
+        out << "const " << clean_label << "_entry_t " << clean_label << "[" << sorted.size() << "] = {\n";
+        for (size_t i = 0U; i < sorted.size(); ++i) {
+            const vchar64::MapEntity& entity = sorted[i];
+            out << "    { " << entity.x << "U, " << entity.y << "U, " << macro_for_type(entity.typeId)
+                << ", { " << static_cast<unsigned int>(entity.params[0]) << "U, "
+                << static_cast<unsigned int>(entity.params[1]) << "U, "
+                << static_cast<unsigned int>(entity.params[2]) << "U, "
+                << static_cast<unsigned int>(entity.params[3]) << "U } }";
+            if (i + 1U < sorted.size()) {
+                out << ",";
+            }
+            out << "\n";
+        }
+        out << "};\n";
+    } else {
+        out << "/* No entities placed on this map. */\n";
+    }
+
+    if (!layer.zones.empty()) {
+        out << "\n#define " << clean_label.toUpper() << "_ZONES_COUNT " << layer.zones.size() << "U\n";
+        out << "typedef struct {\n"
+            << "    uint16_t x;\n"
+            << "    uint16_t y;\n"
+            << "    uint16_t w;\n"
+            << "    uint16_t h;\n"
+            << "    uint8_t tag;\n"
+            << "} " << clean_label << "_zone_t;\n\n";
+        out << "const " << clean_label << "_zone_t " << clean_label << "_zones[" << layer.zones.size() << "] = {\n";
+        for (size_t i = 0U; i < layer.zones.size(); ++i) {
+            const vchar64::MapTriggerZone& zone = layer.zones[i];
+            out << "    { " << zone.x << "U, " << zone.y << "U, " << zone.width << "U, " << zone.height << "U, "
+                << static_cast<unsigned int>(zone.tag) << "U }";
+            if (i + 1U < layer.zones.size()) {
+                out << ",";
+            }
+            out << "\n";
+        }
+        out << "};\n";
+    }
+
+    out.flush();
+    if (out.status() != QTextStream::Ok || save_file.error() != QFileDevice::NoError) {
+        const QString error_message = save_file.errorString();
+        save_file.cancelWriting();
+        return vchar64::Result<qint64>::err(
+            vchar64::ErrorCode::FileWriteFailed,
+            QStringLiteral("Stream error while writing C entities '%1': %2").arg(filename, error_message));
+    }
+    const qint64 bytes_written = save_file.pos();
+    if (!save_file.commit()) {
+        return vchar64::Result<qint64>::err(
+            vchar64::ErrorCode::FileCommitFailed,
+            QStringLiteral("Failed to commit C entities '%1': %2").arg(filename, save_file.errorString()));
+    }
+    return vchar64::Result<qint64>::ok(bytes_written);
 }
 
 // Exports either the active plane or every plane in `planes` for `format`, applying
@@ -1071,6 +1387,442 @@ template <typename BufferT>
         if (!status.isOk()) {
             return status;
         }
+    }
+    return vchar64::Result<void>::ok();
+}
+
+// Writes all enabled asset sections as individual files derived from `filename`.
+// When `persist_state_properties` is false (staging for a single-file bundle),
+// leaves `state`'s saved export settings and undo stack untouched. When
+// `bundling_active` is true, emits `ENT_*` constants only for the first
+// exported entity map so merged multi-map bundles never redefine constants.
+[[nodiscard]] vchar64::Result<void> ExportProjectAssetsUnbundled(
+    State& state,
+    const QString& filename,
+    const State::ExportProperties& properties,
+    State::ExportFormat format,
+    bool persist_state_properties,
+    bool bundling_active)
+{
+    if ((properties.features & State::EXPORT_FEATURE_CHARSET) != 0U) {
+        const vchar64::Result<void> status = WriteSection8(
+            format,
+            State::filenameFixSuffix(filename, State::EXPORT_FEATURE_CHARSET),
+            state.charset().data(),
+            state.exportCharsetByteCount(properties),
+            QStringLiteral("charset"),
+            properties.addresses[0],
+            properties.asmDialect);
+        if (!status.isOk()) {
+            return status;
+        }
+    }
+
+    if ((properties.features & State::EXPORT_FEATURE_MAP) != 0U) {
+        const bool use_16bit_map = (properties.mapWidth == State::MapExportWidth::k16Bit)
+            || (properties.mapWidth == State::MapExportWidth::kAuto && state.maxTiles() > 256);
+        const vchar64::Result<void> status = ExportMapBuffers(
+            state,
+            format,
+            filename,
+            properties,
+            State::EXPORT_FEATURE_MAP,
+            QLatin1String("map"),
+            properties.addresses[1],
+            use_16bit_map,
+            state.maps(),
+            state.map());
+        if (!status.isOk()) {
+            return status;
+        }
+    }
+
+    if ((properties.features & State::EXPORT_FEATURE_COLORS) != 0U) {
+        vchar64::Result<void> status = vchar64::Result<void>::ok();
+        if (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
+            const size_t char_color_count = static_cast<size_t>(state.activeCharCount());
+            const State::CharColorsBuffer& char_colors = state.charColors();
+            std::vector<uint8_t> char_color_bytes(char_color_count, State::TILE_COLORS_DEFAULT);
+            const size_t copy_count = std::min(char_color_count, char_colors.size());
+            for (size_t i = 0U; i < copy_count; ++i) {
+                char_color_bytes[i] = static_cast<uint8_t>(char_colors[i] & 0x0FU);
+            }
+            status = WriteSection8(
+                format,
+                State::filenameFixSuffix(filename, State::EXPORT_FEATURE_COLORS),
+                char_color_bytes.data(),
+                char_color_bytes.size(),
+                QStringLiteral("colors"),
+                properties.addresses[2],
+                properties.asmDialect);
+        } else {
+            status = WriteSection8(
+                format,
+                State::filenameFixSuffix(filename, State::EXPORT_FEATURE_COLORS),
+                state.tileColors().data(),
+                state.exportTileColorsByteCount(),
+                QStringLiteral("colors"),
+                properties.addresses[2],
+                properties.asmDialect);
+        }
+        if (!status.isOk()) {
+            return status;
+        }
+    }
+
+    if ((properties.features & State::EXPORT_FEATURE_CHAR_COLORS) != 0U) {
+        const vchar64::Result<void> status = ExportMapBuffers(
+            state,
+            format,
+            filename,
+            properties,
+            State::EXPORT_FEATURE_CHAR_COLORS,
+            QLatin1String("char_colors"),
+            properties.addresses[2],
+            false,
+            state.colorMaps(),
+            state.colorMap());
+        if (!status.isOk()) {
+            return status;
+        }
+    }
+
+    if ((properties.features & State::EXPORT_FEATURE_TILES) != 0U) {
+        const bool use_16bit_tiles = (state.activeCharCount() > 256);
+        std::vector<uint16_t> tiles_words;
+        if (state.isArbitraryTileLayout()) {
+            tiles_words = state.tileTable();
+        } else {
+            const State::TileProperties tile_properties = state.tileProperties();
+            const int tile_width = std::max(1, tile_properties.size.width());
+            const int tile_height = std::max(1, tile_properties.size.height());
+            const int num_tiles = std::max(1, state.maxTiles());
+            const int active_chars = state.activeCharCount();
+            tiles_words.resize(
+                static_cast<size_t>(num_tiles) * static_cast<size_t>(tile_width) * static_cast<size_t>(tile_height),
+                uint16_t { 0U });
+            size_t destination_index = 0U;
+            for (int tile_index = 0; tile_index < num_tiles; ++tile_index) {
+                for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
+                    for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
+                        const int char_index = state.getTileCharIndex(tile_index, sub_x, sub_y);
+                        tiles_words[destination_index++] = (char_index >= 0 && char_index < active_chars)
+                            ? static_cast<uint16_t>(char_index)
+                            : uint16_t { 0U };
+                    }
+                }
+            }
+        }
+
+        const State::TileProperties tile_properties = state.tileProperties();
+        const size_t tile_area = static_cast<size_t>(std::max(1, tile_properties.size.width()))
+            * static_cast<size_t>(std::max(1, tile_properties.size.height()));
+        const QString tiles_filename = State::filenameFixSuffix(filename, State::EXPORT_FEATURE_TILES);
+        const bool emit_named_comments = state.hasNonDefaultTileNames()
+            && (format == State::EXPORT_FORMAT_ASM || format == State::EXPORT_FORMAT_C);
+
+        vchar64::Result<void> status = vchar64::Result<void>::ok();
+        if (use_16bit_tiles) {
+            if (emit_named_comments && format == State::EXPORT_FORMAT_ASM) {
+                status = ToVoidResult(StateExport::saveTilesAsm16(
+                    tiles_filename,
+                    tiles_words.data(),
+                    tiles_words.size(),
+                    tile_area,
+                    state.tileNames(),
+                    QStringLiteral("tiles"),
+                    properties.asmDialect));
+            } else if (emit_named_comments && format == State::EXPORT_FORMAT_C) {
+                status = ToVoidResult(StateExport::saveTilesC16(
+                    tiles_filename,
+                    tiles_words.data(),
+                    tiles_words.size(),
+                    tile_area,
+                    state.tileNames(),
+                    QStringLiteral("tiles")));
+            } else {
+                status = WriteSection16(
+                    format,
+                    tiles_filename,
+                    tiles_words.data(),
+                    tiles_words.size(),
+                    QStringLiteral("tiles"),
+                    properties.addresses[3],
+                    properties.asmDialect);
+            }
+        } else {
+            std::vector<uint8_t> tiles_bytes(tiles_words.size(), 0U);
+            for (size_t i = 0U; i < tiles_words.size(); ++i) {
+                tiles_bytes[i] = static_cast<uint8_t>(tiles_words[i] & 0xFFU);
+            }
+            if (emit_named_comments && format == State::EXPORT_FORMAT_ASM) {
+                status = ToVoidResult(StateExport::saveTilesAsm(
+                    tiles_filename,
+                    tiles_bytes.data(),
+                    tiles_bytes.size(),
+                    tile_area,
+                    state.tileNames(),
+                    QStringLiteral("tiles"),
+                    properties.asmDialect));
+            } else if (emit_named_comments && format == State::EXPORT_FORMAT_C) {
+                status = ToVoidResult(StateExport::saveTilesC(
+                    tiles_filename,
+                    tiles_bytes.data(),
+                    tiles_bytes.size(),
+                    tile_area,
+                    state.tileNames(),
+                    QStringLiteral("tiles")));
+            } else {
+                status = WriteSection8(
+                    format,
+                    tiles_filename,
+                    tiles_bytes.data(),
+                    tiles_bytes.size(),
+                    QStringLiteral("tiles"),
+                    properties.addresses[3],
+                    properties.asmDialect);
+            }
+        }
+        if (!status.isOk()) {
+            return status;
+        }
+    }
+
+    if ((properties.features & State::EXPORT_FEATURE_SCREEN_COLORS) != 0U) {
+        vchar64::Result<void> status = vchar64::Result<void>::ok();
+        if (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR
+            && !state.screenColorMaps().empty()) {
+            const State::ScreenColorMapBuffer* active_screen_map = state.screenColorMapAt(state.getMapIndex());
+            if (active_screen_map != nullptr) {
+                status = ExportMapBuffers(
+                    state,
+                    format,
+                    filename,
+                    properties,
+                    State::EXPORT_FEATURE_SCREEN_COLORS,
+                    QLatin1String("screen_colors"),
+                    properties.addresses[4],
+                    false,
+                    state.screenColorMaps(),
+                    *active_screen_map);
+            }
+        } else if (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
+            const State::CharScreenColorsBuffer& char_screen_colors = state.charScreenColors();
+            const size_t screen_colors_count = static_cast<size_t>(state.activeCharCount());
+            std::vector<uint8_t> screen_colors_bytes(screen_colors_count, State::kDefaultScreenColor);
+            const size_t copy_count = std::min(screen_colors_count, char_screen_colors.size());
+            std::copy_n(char_screen_colors.begin(), copy_count, screen_colors_bytes.begin());
+            status = WriteSection8(
+                format,
+                State::filenameFixSuffix(filename, State::EXPORT_FEATURE_SCREEN_COLORS),
+                screen_colors_bytes.data(),
+                screen_colors_bytes.size(),
+                QStringLiteral("screen_colors"),
+                properties.addresses[4],
+                properties.asmDialect);
+        } else {
+            const State::TileScreenColorsBuffer& tile_screen_colors = state.tileScreenColors();
+            const size_t screen_colors_count = state.exportTileColorsByteCount();
+            std::vector<uint8_t> screen_colors_bytes(screen_colors_count, State::kDefaultScreenColor);
+            const size_t copy_count = std::min(screen_colors_count, tile_screen_colors.size());
+            std::copy_n(tile_screen_colors.begin(), copy_count, screen_colors_bytes.begin());
+            status = WriteSection8(
+                format,
+                State::filenameFixSuffix(filename, State::EXPORT_FEATURE_SCREEN_COLORS),
+                screen_colors_bytes.data(),
+                screen_colors_bytes.size(),
+                QStringLiteral("screen_colors"),
+                properties.addresses[4],
+                properties.asmDialect);
+        }
+        if (!status.isOk()) {
+            return status;
+        }
+    }
+
+    if ((properties.features & State::EXPORT_FEATURE_CHAR_MATERIALS) != 0U) {
+        const size_t char_count = static_cast<size_t>(state.activeCharCount());
+        std::vector<uint8_t> materials_bytes(char_count, 0U);
+        for (size_t i = 0U; i < char_count; ++i) {
+            materials_bytes[i] = static_cast<uint8_t>(
+                state.getCharMaterial(static_cast<int>(i)) & State::kMaxCharMaterial);
+        }
+        const QString materials_filename = State::filenameFixSuffix(
+            filename,
+            State::EXPORT_FEATURE_CHAR_MATERIALS);
+        vchar64::Result<void> status = vchar64::Result<void>::ok();
+        if (format == State::EXPORT_FORMAT_ASM && state.materialPalette().hasAnyNamedMaterial()) {
+            status = ToVoidResult(StateExport::saveMaterialsAsm(
+                materials_filename,
+                materials_bytes.data(),
+                materials_bytes.size(),
+                state.materialPalette(),
+                QStringLiteral("materials"),
+                properties.asmDialect));
+        } else if (format == State::EXPORT_FORMAT_C && state.materialPalette().hasAnyNamedMaterial()) {
+            status = ToVoidResult(StateExport::saveMaterialsC(
+                materials_filename,
+                materials_bytes.data(),
+                materials_bytes.size(),
+                state.materialPalette(),
+                QStringLiteral("materials")));
+        } else {
+            status = WriteSection8(
+                format,
+                materials_filename,
+                materials_bytes.data(),
+                materials_bytes.size(),
+                QStringLiteral("materials"),
+                properties.addresses[6],
+                properties.asmDialect);
+        }
+        if (!status.isOk()) {
+            return status;
+        }
+    }
+
+    if ((properties.features & State::EXPORT_FEATURE_TILE_TAGS) != 0U) {
+        const size_t tile_count = static_cast<size_t>(state.maxTiles());
+        std::vector<uint8_t> tags_bytes(tile_count, 0U);
+        for (size_t i = 0U; i < tile_count; ++i) {
+            tags_bytes[i] = state.getTileTag(static_cast<int>(i));
+        }
+        const vchar64::Result<void> status = WriteSection8(
+            format,
+            State::filenameFixSuffix(filename, State::EXPORT_FEATURE_TILE_TAGS),
+            tags_bytes.data(),
+            tags_bytes.size(),
+            QStringLiteral("tile_tags"),
+            properties.addresses[7],
+            properties.asmDialect);
+        if (!status.isOk()) {
+            return status;
+        }
+    }
+
+    if ((properties.features & State::EXPORT_FEATURE_ENTITIES) != 0U) {
+        const int map_count = state.getMapCount();
+        const bool current_only = (map_count <= 1)
+            || ((properties.features & State::EXPORT_FEATURE_CURRENT_MAP_ONLY) != 0U);
+        const int start_map = current_only ? state.getMapIndex() : 0;
+        const int end_map = current_only ? (state.getMapIndex() + 1) : map_count;
+
+        for (int map_index = start_map; map_index < end_map; ++map_index) {
+            const bool is_first_emitted_map = (map_index == start_map);
+            const bool emit_type_constants = !bundling_active || is_first_emitted_map;
+            const QString target_file = current_only
+                ? State::filenameFixSuffix(filename, State::EXPORT_FEATURE_ENTITIES)
+                : State::mapFilenameFixSuffix(filename, map_index, map_count, State::EXPORT_FEATURE_ENTITIES);
+            const QString target_label = current_only
+                ? QStringLiteral("entities")
+                : MapExportLabel(map_index, map_count, QLatin1String("entities"));
+            vchar64::Result<qint64> entities_result = vchar64::Result<qint64>::err(
+                vchar64::ErrorCode::InvalidExportFormat,
+                QStringLiteral("Unknown export format"));
+            switch (format) {
+            case State::EXPORT_FORMAT_RAW:
+                entities_result = StateExport::saveEntitiesRaw(
+                    target_file,
+                    state.entityLayer(map_index),
+                    state.entityTypes(),
+                    state.getMapSize(map_index),
+                    state.flexiGrid().roomSize,
+                    properties.entitySortOrder);
+                break;
+            case State::EXPORT_FORMAT_PRG:
+                entities_result = StateExport::saveEntitiesPRG(
+                    target_file,
+                    state.entityLayer(map_index),
+                    state.entityTypes(),
+                    state.getMapSize(map_index),
+                    state.flexiGrid().roomSize,
+                    properties.entitySortOrder,
+                    properties.entitiesAddress);
+                break;
+            case State::EXPORT_FORMAT_ASM:
+                entities_result = SaveEntitiesAsmImpl(
+                    target_file,
+                    state.entityLayer(map_index),
+                    state.entityTypes(),
+                    state.getMapSize(map_index),
+                    state.flexiGrid().roomSize,
+                    properties.entitySortOrder,
+                    target_label,
+                    properties.asmDialect,
+                    emit_type_constants);
+                break;
+            case State::EXPORT_FORMAT_C:
+                entities_result = SaveEntitiesCImpl(
+                    target_file,
+                    state.entityLayer(map_index),
+                    state.entityTypes(),
+                    state.getMapSize(map_index),
+                    state.flexiGrid().roomSize,
+                    properties.entitySortOrder,
+                    target_label,
+                    emit_type_constants);
+                break;
+            }
+            const vchar64::Result<void> status = ToVoidResult(entities_result);
+            if (!status.isOk()) {
+                return status;
+            }
+        }
+    }
+
+    if ((properties.features & State::EXPORT_FEATURE_KERNING) != 0U) {
+        const QString kerning_filename = State::filenameFixSuffix(
+            filename,
+            State::EXPORT_FEATURE_KERNING);
+        const State::TileProperties tile_properties = state.tileProperties();
+        const int tile_width_chars = tile_properties.size.width();
+        const int tile_height_chars = tile_properties.size.height();
+        vchar64::Result<qint64> kerning_result = vchar64::Result<qint64>::err(
+            vchar64::ErrorCode::InvalidExportFormat,
+            QStringLiteral("Unknown export format"));
+        switch (format) {
+        case State::EXPORT_FORMAT_RAW:
+            kerning_result = StateExport::saveKerningRaw(
+                kerning_filename,
+                state.fontKerning(),
+                tile_width_chars,
+                tile_height_chars);
+            break;
+        case State::EXPORT_FORMAT_PRG:
+            kerning_result = StateExport::saveKerningPRG(
+                kerning_filename,
+                state.fontKerning(),
+                tile_width_chars,
+                tile_height_chars,
+                properties.addresses[5]);
+            break;
+        case State::EXPORT_FORMAT_ASM:
+            kerning_result = StateExport::saveKerningAsm(
+                kerning_filename,
+                state.fontKerning(),
+                tile_width_chars,
+                tile_height_chars,
+                properties.asmDialect);
+            break;
+        case State::EXPORT_FORMAT_C:
+            kerning_result = StateExport::saveKerningC(
+                kerning_filename,
+                state.fontKerning(),
+                tile_width_chars,
+                tile_height_chars);
+            break;
+        }
+        const vchar64::Result<void> status = ToVoidResult(kerning_result);
+        if (!status.isOk()) {
+            return status;
+        }
+    }
+
+    if (persist_state_properties) {
+        state.setExportedFilenameDirect(filename);
+        State::ExportProperties updated_properties = properties;
+        updated_properties.format = format;
+        state.setExportProperties(updated_properties);
     }
     return vchar64::Result<void>::ok();
 }
@@ -1777,17 +2529,14 @@ vchar64::Result<qint64> StateExport::saveMaterialsAsm(
     out << spec.commentPrefix << "Exported using VChar64 v" << EffectiveAppVersion() << "\n";
     out << spec.commentPrefix << "Total bytes: " << buffer_size << "\n";
 
-    std::vector<QString> used_macros;
+    QSet<QString> used_macros;
     bool wrote_macro_header = false;
     for (int material_id = 0; material_id < vchar64::MaterialPalette::kMaterialCount; ++material_id) {
-        QString macro = material_palette.macroIdentifier(material_id);
-        if (macro.isEmpty()) {
+        const QString base_macro = material_palette.macroIdentifier(material_id);
+        if (base_macro.isEmpty()) {
             continue;
         }
-        if (std::find(used_macros.begin(), used_macros.end(), macro) != used_macros.end()) {
-            macro += QStringLiteral("_%1").arg(material_id);
-        }
-        used_macros.push_back(macro);
+        const QString macro = DeduplicateMacroIdentifier(base_macro, material_id, used_macros);
         if (!wrote_macro_header) {
             out << spec.commentPrefix << "Material IDs\n";
             wrote_macro_header = true;
@@ -1838,10 +2587,10 @@ vchar64::Result<qint64> StateExport::saveMaterialsC(
     const vchar64::MaterialPalette& material_palette,
     const QString& label)
 {
-    if (buffer == nullptr && buffer_size > 0U) {
+    if (buffer == nullptr || buffer_size == 0U) {
         return vchar64::Result<qint64>::err(
             vchar64::ErrorCode::InvalidDimensions,
-            QStringLiteral("Null buffer passed to saveMaterialsC"));
+            QStringLiteral("Cannot export empty C materials array"));
     }
 
     QSaveFile save_file(filename);
@@ -1856,17 +2605,14 @@ vchar64::Result<qint64> StateExport::saveMaterialsC(
     out << "/* Exported by VChar64 " << VCHAR64_VERSION << " */\n";
     out << "#include <stdint.h>\n\n";
 
-    std::vector<QString> used_macros;
+    QSet<QString> used_macros;
     bool wrote_macro_header = false;
     for (int material_id = 0; material_id < vchar64::MaterialPalette::kMaterialCount; ++material_id) {
-        QString macro = material_palette.macroIdentifier(material_id);
-        if (macro.isEmpty()) {
+        const QString base_macro = material_palette.macroIdentifier(material_id);
+        if (base_macro.isEmpty()) {
             continue;
         }
-        if (std::find(used_macros.begin(), used_macros.end(), macro) != used_macros.end()) {
-            macro += QStringLiteral("_%1").arg(material_id);
-        }
-        used_macros.push_back(macro);
+        const QString macro = DeduplicateMacroIdentifier(base_macro, material_id, used_macros);
         if (!wrote_macro_header) {
             out << "/* Material IDs */\n";
             wrote_macro_header = true;
@@ -1986,7 +2732,8 @@ vchar64::Result<qint64> StateExport::saveKerningAsm(
     const QString& filename,
     const vchar64::FontKerningTable& table,
     int tile_width_chars,
-    int tile_height_chars)
+    int tile_height_chars,
+    vchar64::AsmDialect dialect)
 {
     const vchar64::Result<PreparedKerningExport> prepared_result = PrepareKerningExport(
         table,
@@ -2012,16 +2759,18 @@ vchar64::Result<qint64> StateExport::saveKerningAsm(
     const size_t pair_count = normalized_table.pairs.size();
     const bool uses_16bit_indices = prepared.index_width_16;
     const bool uses_16bit_metrics = prepared.metric_width_16;
+    const vchar64::AsmDialectSpec& spec = vchar64::GetAsmDialectSpec(dialect);
 
     QTextStream out(&save_file);
-    out << "; Exported using VChar64 v" << EffectiveAppVersion() << "\n";
-    out << "; Kerning: " << glyph_count << " glyphs, " << pair_count << " pairs, "
+    out << spec.commentPrefix << "Exported using VChar64 v" << EffectiveAppVersion() << "\n";
+    out << spec.commentPrefix << "Kerning: " << glyph_count << " glyphs, " << pair_count << " pairs, "
         << tile_width_chars << "x" << tile_height_chars << " chars, tracking "
         << static_cast<unsigned int>(normalized_table.defaultTrackingPx) << " px ("
         << (uses_16bit_indices ? "16-bit" : "8-bit") << " indices, "
         << (uses_16bit_metrics ? "16-bit" : "8-bit") << " metrics)\n";
 
-    out << "kerning_header:\n.byte ";
+    out << vchar64::FormatAsmLabel(dialect, QStringLiteral("kerning_header")) << "\n";
+    out << spec.byteDirective;
     for (size_t i = 0U; i < 8U; ++i) {
         if (i != 0U) {
             out << ",";
@@ -2031,11 +2780,11 @@ vchar64::Result<qint64> StateExport::saveKerningAsm(
     out << "\n";
 
     const size_t metric_columns = uses_16bit_metrics ? 8U : 16U;
-    const char* const metric_directive = uses_16bit_metrics ? ".word " : ".byte ";
+    const char* const metric_directive = uses_16bit_metrics ? spec.wordDirective : spec.byteDirective;
 
     // Emit unsigned two's-complement hex ($fa or $fffa) so all 6502 assemblers
     // produce bytes identical to serializeKerningBinary().
-    out << "kerning_left_margins:\n";
+    out << vchar64::FormatAsmLabel(dialect, QStringLiteral("kerning_left_margins")) << "\n";
     for (size_t offset = 0U; offset < glyph_count;) {
         out << metric_directive;
         size_t col = 0U;
@@ -2050,10 +2799,10 @@ vchar64::Result<qint64> StateExport::saveKerningAsm(
                 out << FormatAsmHexByte(static_cast<uint8_t>(static_cast<int8_t>(left_margin)));
             }
         }
-        out << "\t; " << (offset - col) << "\n";
+        out << "\t" << spec.commentPrefix << (offset - col) << "\n";
     }
 
-    out << "kerning_advance_widths:\n";
+    out << vchar64::FormatAsmLabel(dialect, QStringLiteral("kerning_advance_widths")) << "\n";
     for (size_t offset = 0U; offset < glyph_count;) {
         out << metric_directive;
         size_t col = 0U;
@@ -2068,43 +2817,45 @@ vchar64::Result<qint64> StateExport::saveKerningAsm(
                 out << FormatAsmHexByte(static_cast<uint8_t>(advance_width & 0xFFU));
             }
         }
-        out << "\t; " << (offset - col) << "\n";
+        out << "\t" << spec.commentPrefix << (offset - col) << "\n";
     }
 
-    out << "kerning_pairs:\n";
+    out << vchar64::FormatAsmLabel(dialect, QStringLiteral("kerning_pairs")) << "\n";
     if (pair_count == 0U) {
-        out << "; (none)\n";
+        out << spec.commentPrefix << "(none)\n";
     } else {
+        const QString comment_prefix = QString::fromLatin1(spec.commentPrefix);
         for (const vchar64::KerningPair& pair : normalized_table.pairs) {
             const char32_t left_code_point = normalized_table.glyphs[pair.leftTile].codePoint;
             const char32_t right_code_point = normalized_table.glyphs[pair.rightTile].codePoint;
-            const QString comment = QStringLiteral("; %1 + %2 -> %3 px")
+            const QString comment = QStringLiteral("%1%2 + %3 -> %4 px")
                                         .arg(
+                                            comment_prefix,
                                             FormatKerningTileAnnotation(pair.leftTile, left_code_point, false),
                                             FormatKerningTileAnnotation(pair.rightTile, right_code_point, false))
                                         .arg(pair.deltaPx);
             if (!uses_16bit_indices && !uses_16bit_metrics) {
-                out << ".byte "
+                out << spec.byteDirective
                     << FormatAsmHexByte(static_cast<uint8_t>(pair.leftTile & 0xFFU)) << ","
                     << FormatAsmHexByte(static_cast<uint8_t>(pair.rightTile & 0xFFU)) << ","
                     << FormatAsmHexByte(static_cast<uint8_t>(static_cast<int8_t>(pair.deltaPx)))
                     << " " << comment << "\n";
             } else if (!uses_16bit_indices && uses_16bit_metrics) {
-                out << ".byte "
+                out << spec.byteDirective
                     << FormatAsmHexByte(static_cast<uint8_t>(pair.leftTile & 0xFFU)) << ","
                     << FormatAsmHexByte(static_cast<uint8_t>(pair.rightTile & 0xFFU))
                     << " " << comment << "\n";
-                out << ".word " << FormatAsmHexWord(static_cast<uint16_t>(pair.deltaPx)) << "\n";
+                out << spec.wordDirective << FormatAsmHexWord(static_cast<uint16_t>(pair.deltaPx)) << "\n";
             } else if (uses_16bit_indices && !uses_16bit_metrics) {
-                out << ".word "
+                out << spec.wordDirective
                     << FormatAsmHexWord(pair.leftTile) << ","
                     << FormatAsmHexWord(pair.rightTile)
                     << " " << comment << "\n";
-                out << ".byte "
+                out << spec.byteDirective
                     << FormatAsmHexByte(static_cast<uint8_t>(static_cast<int8_t>(pair.deltaPx)))
                     << "\n";
             } else {
-                out << ".word "
+                out << spec.wordDirective
                     << FormatAsmHexWord(pair.leftTile) << ","
                     << FormatAsmHexWord(pair.rightTile) << ","
                     << FormatAsmHexWord(static_cast<uint16_t>(pair.deltaPx))
@@ -2113,8 +2864,8 @@ vchar64::Result<qint64> StateExport::saveKerningAsm(
         }
     }
 
-    out << "KERNING_GLYPH_COUNT = " << glyph_count << "\n";
-    out << "KERNING_PAIR_COUNT = " << pair_count << "\n";
+    out << vchar64::FormatAsmDecConst(dialect, QStringLiteral("KERNING_GLYPH_COUNT"), glyph_count) << "\n";
+    out << vchar64::FormatAsmDecConst(dialect, QStringLiteral("KERNING_PAIR_COUNT"), pair_count) << "\n";
     out.flush();
 
     if (out.status() != QTextStream::Ok || save_file.error() != QFileDevice::NoError) {
@@ -2309,127 +3060,16 @@ vchar64::Result<qint64> StateExport::saveEntitiesAsm(
     const QString& label,
     vchar64::AsmDialect dialect)
 {
-    QSaveFile save_file(filename);
-    if (!save_file.open(QIODevice::WriteOnly | QIODevice::Text)) {
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::FileOpenFailed,
-            QStringLiteral("Failed to open ASM entities file '%1' for writing: %2")
-                .arg(filename, save_file.errorString()));
-    }
-
-    const QString clean_label = sanitizeCIdentifier(label);
-    const vchar64::AsmDialectSpec& spec = vchar64::GetAsmDialectSpec(dialect);
-    const std::vector<vchar64::MapEntity> sorted = vchar64::SortEntitiesForExport(
-        layer.entities, sort_order, map_size, room_size);
-    const bool wide_coords = (map_size.width() > 255 || map_size.height() > 255);
-
-    QTextStream out(&save_file);
-    out << spec.commentPrefix << "Exported using VChar64 v" << EffectiveAppVersion() << "\n";
-    out << spec.commentPrefix << "Entities: " << sorted.size()
-        << ", Trigger Zones: " << layer.zones.size() << "\n";
-
-    std::vector<QString> used_macros;
-    std::vector<std::pair<uint8_t, QString>> type_macros;
-    if (!types.empty()) {
-        out << spec.commentPrefix << "Entity Type IDs\n";
-        for (const vchar64::EntityType& entity_type : types) {
-            QString macro = entity_type.macroIdentifier();
-            if (std::find(used_macros.begin(), used_macros.end(), macro) != used_macros.end()) {
-                macro += QStringLiteral("_%1").arg(static_cast<int>(entity_type.typeId));
-            }
-            used_macros.push_back(macro);
-            type_macros.emplace_back(entity_type.typeId, macro);
-            out << vchar64::FormatAsmHexConst(dialect, macro, entity_type.typeId, 2) << "\n";
-        }
-        out << "\n";
-    }
-
-    const auto macro_for_type = [&type_macros](uint8_t type_id) -> QString {
-        for (const auto& [id, macro] : type_macros) {
-            if (id == type_id) {
-                return macro;
-            }
-        }
-        return QStringLiteral("$%1").arg(QString::number(type_id, 16).rightJustified(2, QLatin1Char('0')));
-    };
-    const auto param_count_for_type = [&types](uint8_t type_id) -> int {
-        for (const vchar64::EntityType& entity_type : types) {
-            if (entity_type.typeId == type_id) {
-                return std::clamp(static_cast<int>(entity_type.paramCount), 0, vchar64::EntityType::kMaxParams);
-            }
-        }
-        return 2;
-    };
-
-    out << vchar64::FormatAsmLabel(dialect, clean_label) << "\n";
-    for (const vchar64::MapEntity& entity : sorted) {
-        if (wide_coords) {
-            out << spec.wordDirective
-                << "$" << QString::number(entity.x, 16).rightJustified(4, QLatin1Char('0'))
-                << ", $" << QString::number(entity.y, 16).rightJustified(4, QLatin1Char('0')) << "\n";
-            out << spec.byteDirective << macro_for_type(entity.typeId);
-        } else {
-            out << spec.byteDirective
-                << "$" << QString::number(entity.x & 0xFFU, 16).rightJustified(2, QLatin1Char('0'))
-                << ", $" << QString::number(entity.y & 0xFFU, 16).rightJustified(2, QLatin1Char('0'))
-                << ", " << macro_for_type(entity.typeId);
-        }
-        const int param_count = param_count_for_type(entity.typeId);
-        for (int param_index = 0; param_index < param_count; ++param_index) {
-            out << ", $"
-                << QString::number(entity.params[static_cast<size_t>(param_index)], 16)
-                       .rightJustified(2, QLatin1Char('0'));
-        }
-        out << "\n";
-    }
-    out << spec.byteDirective << "$ff\t" << spec.commentPrefix << "end sentinel\n";
-    out << vchar64::FormatAsmDecConst(dialect, clean_label.toUpper() + QStringLiteral("_COUNT"), sorted.size()) << "\n";
-
-    if (!layer.zones.empty()) {
-        out << "\n"
-            << vchar64::FormatAsmLabel(dialect, clean_label + QStringLiteral("_zones")) << "\n";
-        for (const vchar64::MapTriggerZone& zone : layer.zones) {
-            if (wide_coords) {
-                out << spec.wordDirective
-                    << "$" << QString::number(zone.x, 16).rightJustified(4, QLatin1Char('0'))
-                    << ", $" << QString::number(zone.y, 16).rightJustified(4, QLatin1Char('0'))
-                    << ", $" << QString::number(zone.width, 16).rightJustified(4, QLatin1Char('0'))
-                    << ", $" << QString::number(zone.height, 16).rightJustified(4, QLatin1Char('0')) << "\n";
-                out << spec.byteDirective
-                    << "$" << QString::number(zone.tag, 16).rightJustified(2, QLatin1Char('0'));
-            } else {
-                out << spec.byteDirective
-                    << "$" << QString::number(zone.x & 0xFFU, 16).rightJustified(2, QLatin1Char('0'))
-                    << ", $" << QString::number(zone.y & 0xFFU, 16).rightJustified(2, QLatin1Char('0'))
-                    << ", $" << QString::number(zone.width & 0xFFU, 16).rightJustified(2, QLatin1Char('0'))
-                    << ", $" << QString::number(zone.height & 0xFFU, 16).rightJustified(2, QLatin1Char('0'))
-                    << ", $" << QString::number(zone.tag, 16).rightJustified(2, QLatin1Char('0'));
-            }
-            if (!zone.name.isEmpty()) {
-                out << "\t" << spec.commentPrefix << SanitizeTileNameForComment(zone.name, false);
-            }
-            out << "\n";
-        }
-        out << vchar64::FormatAsmDecConst(
-            dialect, clean_label.toUpper() + QStringLiteral("_ZONES_COUNT"), layer.zones.size())
-            << "\n";
-    }
-
-    out.flush();
-    if (out.status() != QTextStream::Ok || save_file.error() != QFileDevice::NoError) {
-        const QString error_message = save_file.errorString();
-        save_file.cancelWriting();
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::FileWriteFailed,
-            QStringLiteral("Stream error while writing ASM entities '%1': %2").arg(filename, error_message));
-    }
-    const qint64 bytes_written = save_file.pos();
-    if (!save_file.commit()) {
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::FileCommitFailed,
-            QStringLiteral("Failed to commit ASM entities '%1': %2").arg(filename, save_file.errorString()));
-    }
-    return vchar64::Result<qint64>::ok(bytes_written);
+    return SaveEntitiesAsmImpl(
+        filename,
+        layer,
+        types,
+        map_size,
+        room_size,
+        sort_order,
+        label,
+        dialect,
+        /*emit_type_constants=*/true);
 }
 
 vchar64::Result<qint64> StateExport::saveEntitiesC(
@@ -2441,109 +3081,15 @@ vchar64::Result<qint64> StateExport::saveEntitiesC(
     vchar64::EntitySortOrder sort_order,
     const QString& label)
 {
-    QSaveFile save_file(filename);
-    if (!save_file.open(QIODevice::WriteOnly | QIODevice::Text)) {
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::FileOpenFailed,
-            QStringLiteral("Failed to open C entities file '%1' for writing: %2")
-                .arg(filename, save_file.errorString()));
-    }
-
-    const QString clean_label = sanitizeCIdentifier(label);
-    const std::vector<vchar64::MapEntity> sorted = vchar64::SortEntitiesForExport(
-        layer.entities, sort_order, map_size, room_size);
-
-    QTextStream out(&save_file);
-    out << "/* Exported using VChar64 v" << EffectiveAppVersion() << " */\n";
-    out << "#include <stdint.h>\n\n";
-
-    std::vector<QString> used_macros;
-    std::vector<std::pair<uint8_t, QString>> type_macros;
-    for (const vchar64::EntityType& entity_type : types) {
-        QString macro = entity_type.macroIdentifier();
-        if (std::find(used_macros.begin(), used_macros.end(), macro) != used_macros.end()) {
-            macro += QStringLiteral("_%1").arg(static_cast<int>(entity_type.typeId));
-        }
-        used_macros.push_back(macro);
-        type_macros.emplace_back(entity_type.typeId, macro);
-        out << "#define " << macro << " " << static_cast<unsigned int>(entity_type.typeId) << "U\n";
-    }
-    if (!type_macros.empty()) {
-        out << "\n";
-    }
-
-    const auto macro_for_type = [&type_macros](uint8_t type_id) -> QString {
-        for (const auto& [id, macro] : type_macros) {
-            if (id == type_id) {
-                return macro;
-            }
-        }
-        return QStringLiteral("%1U").arg(static_cast<unsigned int>(type_id));
-    };
-
-    out << "#define " << clean_label.toUpper() << "_COUNT " << sorted.size() << "U\n";
-    if (!sorted.empty()) {
-        out << "typedef struct {\n"
-            << "    uint16_t x;\n"
-            << "    uint16_t y;\n"
-            << "    uint8_t type;\n"
-            << "    uint8_t params[4];\n"
-            << "} " << clean_label << "_entry_t;\n\n";
-        out << "const " << clean_label << "_entry_t " << clean_label << "[" << sorted.size() << "] = {\n";
-        for (size_t i = 0U; i < sorted.size(); ++i) {
-            const vchar64::MapEntity& entity = sorted[i];
-            out << "    { " << entity.x << "U, " << entity.y << "U, " << macro_for_type(entity.typeId)
-                << ", { " << static_cast<unsigned int>(entity.params[0]) << "U, "
-                << static_cast<unsigned int>(entity.params[1]) << "U, "
-                << static_cast<unsigned int>(entity.params[2]) << "U, "
-                << static_cast<unsigned int>(entity.params[3]) << "U } }";
-            if (i + 1U < sorted.size()) {
-                out << ",";
-            }
-            out << "\n";
-        }
-        out << "};\n";
-    } else {
-        out << "/* No entities placed on this map. */\n";
-    }
-
-    if (!layer.zones.empty()) {
-        out << "\n#define " << clean_label.toUpper() << "_ZONES_COUNT " << layer.zones.size() << "U\n";
-        out << "typedef struct {\n"
-            << "    uint16_t x;\n"
-            << "    uint16_t y;\n"
-            << "    uint16_t w;\n"
-            << "    uint16_t h;\n"
-            << "    uint8_t tag;\n"
-            << "} " << clean_label << "_zone_t;\n\n";
-        out << "const " << clean_label << "_zone_t " << clean_label << "_zones[" << layer.zones.size() << "] = {\n";
-        for (size_t i = 0U; i < layer.zones.size(); ++i) {
-            const vchar64::MapTriggerZone& zone = layer.zones[i];
-            out << "    { " << zone.x << "U, " << zone.y << "U, " << zone.width << "U, " << zone.height << "U, "
-                << static_cast<unsigned int>(zone.tag) << "U }";
-            if (i + 1U < layer.zones.size()) {
-                out << ",";
-            }
-            out << "\n";
-        }
-        out << "};\n";
-    }
-
-    out.flush();
-    if (out.status() != QTextStream::Ok || save_file.error() != QFileDevice::NoError) {
-        const QString error_message = save_file.errorString();
-        save_file.cancelWriting();
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::FileWriteFailed,
-            QStringLiteral("Stream error while writing C entities '%1': %2").arg(filename, error_message));
-    }
-    const qint64 bytes_written = save_file.pos();
-    if (!save_file.commit()) {
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::FileCommitFailed,
-            QStringLiteral("Failed to commit C entities '%1': %2").arg(filename, save_file.errorString()));
-    }
-    return vchar64::Result<qint64>::ok(bytes_written);
+    return SaveEntitiesCImpl(
+        filename,
+        layer,
+        types,
+        map_size,
+        room_size,
+        sort_order,
+        label,
+        /*emit_type_constants=*/true);
 }
 
 vchar64::Result<void> StateExport::exportProjectAssets(
@@ -2575,12 +3121,14 @@ vchar64::Result<void> StateExport::exportProjectAssets(
         State::ExportProperties unbundled = properties;
         unbundled.bundleSingleFile = false;
 
-        // Track filenames in deterministic section order by running the unbundled export into temp_dir.
-        const State::ExportProperties saved_properties = state.exportProperties();
-        const QString saved_exported = state.getExportedFilename();
-        const vchar64::Result<void> staged_status = exportProjectAssets(state, staged_base, unbundled, format);
-        state.setExportPropertiesDirect(saved_properties);
-        state.setExportedFilenameDirect(saved_exported);
+        // Stage individual sections without mutating state or pushing undo commands.
+        const vchar64::Result<void> staged_status = ExportProjectAssetsUnbundled(
+            state,
+            staged_base,
+            unbundled,
+            format,
+            /*persist_state_properties=*/false,
+            /*bundling_active=*/true);
         if (!staged_status.isOk()) {
             return staged_status;
         }
@@ -2608,9 +3156,22 @@ vchar64::Result<void> StateExport::exportProjectAssets(
         for (const QString& part_filename : generated_files) {
             QFile part_file(staging_directory.filePath(part_filename));
             if (!part_file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-                continue;
+                const QString error_message = part_file.errorString();
+                out_file.cancelWriting();
+                return vchar64::Result<void>::err(
+                    vchar64::ErrorCode::FileReadFailed,
+                    QStringLiteral("Failed to read staged export section '%1': %2")
+                        .arg(part_filename, error_message));
             }
             QString text = QString::fromUtf8(part_file.readAll());
+            if (part_file.error() != QFileDevice::NoError) {
+                const QString error_message = part_file.errorString();
+                out_file.cancelWriting();
+                return vchar64::Result<void>::err(
+                    vchar64::ErrorCode::FileReadFailed,
+                    QStringLiteral("Error while reading staged export section '%1': %2")
+                        .arg(part_filename, error_message));
+            }
             if (format == State::EXPORT_FORMAT_C) {
                 text.replace(QStringLiteral("#include <stdint.h>\n"), QString());
             }
@@ -2637,418 +3198,11 @@ vchar64::Result<void> StateExport::exportProjectAssets(
         return vchar64::Result<void>::ok();
     }
 
-    if ((properties.features & State::EXPORT_FEATURE_CHARSET) != 0U) {
-        const vchar64::Result<void> status = WriteSection8(
-            format,
-            State::filenameFixSuffix(filename, State::EXPORT_FEATURE_CHARSET),
-            state.charset().data(),
-            state.exportCharsetByteCount(properties),
-            QStringLiteral("charset"),
-            properties.addresses[0],
-            properties.asmDialect);
-        if (!status.isOk()) {
-            return status;
-        }
-    }
-
-    if ((properties.features & State::EXPORT_FEATURE_MAP) != 0U) {
-        const bool use_16bit_map = (properties.mapWidth == State::MapExportWidth::k16Bit)
-            || (properties.mapWidth == State::MapExportWidth::kAuto && state.maxTiles() > 256);
-        const vchar64::Result<void> status = ExportMapBuffers(
-            state,
-            format,
-            filename,
-            properties,
-            State::EXPORT_FEATURE_MAP,
-            QLatin1String("map"),
-            properties.addresses[1],
-            use_16bit_map,
-            state.maps(),
-            state.map());
-        if (!status.isOk()) {
-            return status;
-        }
-    }
-
-    if ((properties.features & State::EXPORT_FEATURE_COLORS) != 0U) {
-        vchar64::Result<void> status = vchar64::Result<void>::ok();
-        if (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
-            const size_t char_color_count = static_cast<size_t>(state.activeCharCount());
-            const State::CharColorsBuffer& char_colors = state.charColors();
-            std::vector<uint8_t> char_color_bytes(char_color_count, State::TILE_COLORS_DEFAULT);
-            const size_t copy_count = std::min(char_color_count, char_colors.size());
-            for (size_t i = 0U; i < copy_count; ++i) {
-                char_color_bytes[i] = static_cast<uint8_t>(char_colors[i] & 0x0FU);
-            }
-            status = WriteSection8(
-                format,
-                State::filenameFixSuffix(filename, State::EXPORT_FEATURE_COLORS),
-                char_color_bytes.data(),
-                char_color_bytes.size(),
-                QStringLiteral("colors"),
-                properties.addresses[2],
-                properties.asmDialect);
-        } else {
-            status = WriteSection8(
-                format,
-                State::filenameFixSuffix(filename, State::EXPORT_FEATURE_COLORS),
-                state.tileColors().data(),
-                state.exportTileColorsByteCount(),
-                QStringLiteral("colors"),
-                properties.addresses[2],
-                properties.asmDialect);
-        }
-        if (!status.isOk()) {
-            return status;
-        }
-    }
-
-    if ((properties.features & State::EXPORT_FEATURE_CHAR_COLORS) != 0U) {
-        const vchar64::Result<void> status = ExportMapBuffers(
-            state,
-            format,
-            filename,
-            properties,
-            State::EXPORT_FEATURE_CHAR_COLORS,
-            QLatin1String("char_colors"),
-            properties.addresses[2],
-            false,
-            state.colorMaps(),
-            state.colorMap());
-        if (!status.isOk()) {
-            return status;
-        }
-    }
-
-    if ((properties.features & State::EXPORT_FEATURE_TILES) != 0U) {
-        const bool use_16bit_tiles = (state.activeCharCount() > 256);
-        std::vector<uint16_t> tiles_words;
-        if (state.isArbitraryTileLayout()) {
-            tiles_words = state.tileTable();
-        } else {
-            const State::TileProperties tile_properties = state.tileProperties();
-            const int tile_width = std::max(1, tile_properties.size.width());
-            const int tile_height = std::max(1, tile_properties.size.height());
-            const int num_tiles = std::max(1, state.maxTiles());
-            const int active_chars = state.activeCharCount();
-            tiles_words.resize(
-                static_cast<size_t>(num_tiles) * static_cast<size_t>(tile_width) * static_cast<size_t>(tile_height),
-                uint16_t { 0U });
-            size_t destination_index = 0U;
-            for (int tile_index = 0; tile_index < num_tiles; ++tile_index) {
-                for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
-                    for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
-                        const int char_index = state.getTileCharIndex(tile_index, sub_x, sub_y);
-                        tiles_words[destination_index++] = (char_index >= 0 && char_index < active_chars)
-                            ? static_cast<uint16_t>(char_index)
-                            : uint16_t { 0U };
-                    }
-                }
-            }
-        }
-
-        const State::TileProperties tile_properties = state.tileProperties();
-        const size_t tile_area = static_cast<size_t>(std::max(1, tile_properties.size.width()))
-            * static_cast<size_t>(std::max(1, tile_properties.size.height()));
-        const QString tiles_filename = State::filenameFixSuffix(filename, State::EXPORT_FEATURE_TILES);
-        const bool emit_named_comments = state.hasNonDefaultTileNames()
-            && (format == State::EXPORT_FORMAT_ASM || format == State::EXPORT_FORMAT_C);
-
-        vchar64::Result<void> status = vchar64::Result<void>::ok();
-        if (use_16bit_tiles) {
-            if (emit_named_comments && format == State::EXPORT_FORMAT_ASM) {
-                status = ToVoidResult(saveTilesAsm16(
-                    tiles_filename,
-                    tiles_words.data(),
-                    tiles_words.size(),
-                    tile_area,
-                    state.tileNames(),
-                    QStringLiteral("tiles"),
-                    properties.asmDialect));
-            } else if (emit_named_comments && format == State::EXPORT_FORMAT_C) {
-                status = ToVoidResult(saveTilesC16(
-                    tiles_filename,
-                    tiles_words.data(),
-                    tiles_words.size(),
-                    tile_area,
-                    state.tileNames(),
-                    QStringLiteral("tiles")));
-            } else {
-                status = WriteSection16(
-                    format,
-                    tiles_filename,
-                    tiles_words.data(),
-                    tiles_words.size(),
-                    QStringLiteral("tiles"),
-                    properties.addresses[3],
-                    properties.asmDialect);
-            }
-        } else {
-            std::vector<uint8_t> tiles_bytes(tiles_words.size(), 0U);
-            for (size_t i = 0U; i < tiles_words.size(); ++i) {
-                tiles_bytes[i] = static_cast<uint8_t>(tiles_words[i] & 0xFFU);
-            }
-            if (emit_named_comments && format == State::EXPORT_FORMAT_ASM) {
-                status = ToVoidResult(saveTilesAsm(
-                    tiles_filename,
-                    tiles_bytes.data(),
-                    tiles_bytes.size(),
-                    tile_area,
-                    state.tileNames(),
-                    QStringLiteral("tiles"),
-                    properties.asmDialect));
-            } else if (emit_named_comments && format == State::EXPORT_FORMAT_C) {
-                status = ToVoidResult(saveTilesC(
-                    tiles_filename,
-                    tiles_bytes.data(),
-                    tiles_bytes.size(),
-                    tile_area,
-                    state.tileNames(),
-                    QStringLiteral("tiles")));
-            } else {
-                status = WriteSection8(
-                    format,
-                    tiles_filename,
-                    tiles_bytes.data(),
-                    tiles_bytes.size(),
-                    QStringLiteral("tiles"),
-                    properties.addresses[3],
-                    properties.asmDialect);
-            }
-        }
-        if (!status.isOk()) {
-            return status;
-        }
-    }
-
-    if ((properties.features & State::EXPORT_FEATURE_SCREEN_COLORS) != 0U) {
-        vchar64::Result<void> status = vchar64::Result<void>::ok();
-        if (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR
-            && !state.screenColorMaps().empty()) {
-            const State::ScreenColorMapBuffer* active_screen_map = state.screenColorMapAt(state.getMapIndex());
-            if (active_screen_map != nullptr) {
-                status = ExportMapBuffers(
-                    state,
-                    format,
-                    filename,
-                    properties,
-                    State::EXPORT_FEATURE_SCREEN_COLORS,
-                    QLatin1String("screen_colors"),
-                    properties.addresses[4],
-                    false,
-                    state.screenColorMaps(),
-                    *active_screen_map);
-            }
-        } else if (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
-            const State::CharScreenColorsBuffer& char_screen_colors = state.charScreenColors();
-            const size_t screen_colors_count = static_cast<size_t>(state.activeCharCount());
-            std::vector<uint8_t> screen_colors_bytes(screen_colors_count, State::kDefaultScreenColor);
-            const size_t copy_count = std::min(screen_colors_count, char_screen_colors.size());
-            std::copy_n(char_screen_colors.begin(), copy_count, screen_colors_bytes.begin());
-            status = WriteSection8(
-                format,
-                State::filenameFixSuffix(filename, State::EXPORT_FEATURE_SCREEN_COLORS),
-                screen_colors_bytes.data(),
-                screen_colors_bytes.size(),
-                QStringLiteral("screen_colors"),
-                properties.addresses[4],
-                properties.asmDialect);
-        } else {
-            const State::TileScreenColorsBuffer& tile_screen_colors = state.tileScreenColors();
-            const size_t screen_colors_count = state.exportTileColorsByteCount();
-            std::vector<uint8_t> screen_colors_bytes(screen_colors_count, State::kDefaultScreenColor);
-            const size_t copy_count = std::min(screen_colors_count, tile_screen_colors.size());
-            std::copy_n(tile_screen_colors.begin(), copy_count, screen_colors_bytes.begin());
-            status = WriteSection8(
-                format,
-                State::filenameFixSuffix(filename, State::EXPORT_FEATURE_SCREEN_COLORS),
-                screen_colors_bytes.data(),
-                screen_colors_bytes.size(),
-                QStringLiteral("screen_colors"),
-                properties.addresses[4],
-                properties.asmDialect);
-        }
-        if (!status.isOk()) {
-            return status;
-        }
-    }
-
-    if ((properties.features & State::EXPORT_FEATURE_CHAR_MATERIALS) != 0U) {
-        const size_t char_count = static_cast<size_t>(state.activeCharCount());
-        std::vector<uint8_t> materials_bytes(char_count, 0U);
-        for (size_t i = 0U; i < char_count; ++i) {
-            materials_bytes[i] = static_cast<uint8_t>(
-                state.getCharMaterial(static_cast<int>(i)) & State::kMaxCharMaterial);
-        }
-        const QString materials_filename = State::filenameFixSuffix(
-            filename,
-            State::EXPORT_FEATURE_CHAR_MATERIALS);
-        vchar64::Result<void> status = vchar64::Result<void>::ok();
-        if (format == State::EXPORT_FORMAT_ASM && state.materialPalette().hasAnyNamedMaterial()) {
-            status = ToVoidResult(saveMaterialsAsm(
-                materials_filename,
-                materials_bytes.data(),
-                materials_bytes.size(),
-                state.materialPalette(),
-                QStringLiteral("materials"),
-                properties.asmDialect));
-        } else if (format == State::EXPORT_FORMAT_C && state.materialPalette().hasAnyNamedMaterial()) {
-            status = ToVoidResult(saveMaterialsC(
-                materials_filename,
-                materials_bytes.data(),
-                materials_bytes.size(),
-                state.materialPalette(),
-                QStringLiteral("materials")));
-        } else {
-            status = WriteSection8(
-                format,
-                materials_filename,
-                materials_bytes.data(),
-                materials_bytes.size(),
-                QStringLiteral("materials"),
-                properties.addresses[6],
-                properties.asmDialect);
-        }
-        if (!status.isOk()) {
-            return status;
-        }
-    }
-
-    if ((properties.features & State::EXPORT_FEATURE_TILE_TAGS) != 0U) {
-        const size_t tile_count = static_cast<size_t>(state.maxTiles());
-        std::vector<uint8_t> tags_bytes(tile_count, 0U);
-        for (size_t i = 0U; i < tile_count; ++i) {
-            tags_bytes[i] = state.getTileTag(static_cast<int>(i));
-        }
-        const vchar64::Result<void> status = WriteSection8(
-            format,
-            State::filenameFixSuffix(filename, State::EXPORT_FEATURE_TILE_TAGS),
-            tags_bytes.data(),
-            tags_bytes.size(),
-            QStringLiteral("tile_tags"),
-            properties.addresses[7],
-            properties.asmDialect);
-        if (!status.isOk()) {
-            return status;
-        }
-    }
-
-    if ((properties.features & State::EXPORT_FEATURE_ENTITIES) != 0U) {
-        const int map_count = state.getMapCount();
-        const bool current_only = (map_count <= 1)
-            || ((properties.features & State::EXPORT_FEATURE_CURRENT_MAP_ONLY) != 0U);
-        const int start_map = current_only ? state.getMapIndex() : 0;
-        const int end_map = current_only ? (state.getMapIndex() + 1) : map_count;
-
-        for (int map_index = start_map; map_index < end_map; ++map_index) {
-            const QString target_file = current_only
-                ? State::filenameFixSuffix(filename, State::EXPORT_FEATURE_ENTITIES)
-                : State::mapFilenameFixSuffix(filename, map_index, map_count, State::EXPORT_FEATURE_ENTITIES);
-            const QString target_label = current_only
-                ? QStringLiteral("entities")
-                : MapExportLabel(map_index, map_count, QLatin1String("entities"));
-            vchar64::Result<qint64> entities_result = vchar64::Result<qint64>::err(
-                vchar64::ErrorCode::InvalidExportFormat,
-                QStringLiteral("Unknown export format"));
-            switch (format) {
-            case State::EXPORT_FORMAT_RAW:
-                entities_result = saveEntitiesRaw(
-                    target_file,
-                    state.entityLayer(map_index),
-                    state.entityTypes(),
-                    state.getMapSize(map_index),
-                    state.flexiGrid().roomSize,
-                    properties.entitySortOrder);
-                break;
-            case State::EXPORT_FORMAT_PRG:
-                entities_result = saveEntitiesPRG(
-                    target_file,
-                    state.entityLayer(map_index),
-                    state.entityTypes(),
-                    state.getMapSize(map_index),
-                    state.flexiGrid().roomSize,
-                    properties.entitySortOrder,
-                    properties.entitiesAddress);
-                break;
-            case State::EXPORT_FORMAT_ASM:
-                entities_result = saveEntitiesAsm(
-                    target_file,
-                    state.entityLayer(map_index),
-                    state.entityTypes(),
-                    state.getMapSize(map_index),
-                    state.flexiGrid().roomSize,
-                    properties.entitySortOrder,
-                    target_label,
-                    properties.asmDialect);
-                break;
-            case State::EXPORT_FORMAT_C:
-                entities_result = saveEntitiesC(
-                    target_file,
-                    state.entityLayer(map_index),
-                    state.entityTypes(),
-                    state.getMapSize(map_index),
-                    state.flexiGrid().roomSize,
-                    properties.entitySortOrder,
-                    target_label);
-                break;
-            }
-            const vchar64::Result<void> status = ToVoidResult(entities_result);
-            if (!status.isOk()) {
-                return status;
-            }
-        }
-    }
-
-    if ((properties.features & State::EXPORT_FEATURE_KERNING) != 0U) {
-        const QString kerning_filename = State::filenameFixSuffix(
-            filename,
-            State::EXPORT_FEATURE_KERNING);
-        const State::TileProperties tile_properties = state.tileProperties();
-        const int tile_width_chars = tile_properties.size.width();
-        const int tile_height_chars = tile_properties.size.height();
-        vchar64::Result<qint64> kerning_result = vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::InvalidExportFormat,
-            QStringLiteral("Unknown export format"));
-        switch (format) {
-        case State::EXPORT_FORMAT_RAW:
-            kerning_result = saveKerningRaw(
-                kerning_filename,
-                state.fontKerning(),
-                tile_width_chars,
-                tile_height_chars);
-            break;
-        case State::EXPORT_FORMAT_PRG:
-            kerning_result = saveKerningPRG(
-                kerning_filename,
-                state.fontKerning(),
-                tile_width_chars,
-                tile_height_chars,
-                properties.addresses[5]);
-            break;
-        case State::EXPORT_FORMAT_ASM:
-            kerning_result = saveKerningAsm(
-                kerning_filename,
-                state.fontKerning(),
-                tile_width_chars,
-                tile_height_chars);
-            break;
-        case State::EXPORT_FORMAT_C:
-            kerning_result = saveKerningC(
-                kerning_filename,
-                state.fontKerning(),
-                tile_width_chars,
-                tile_height_chars);
-            break;
-        }
-        const vchar64::Result<void> status = ToVoidResult(kerning_result);
-        if (!status.isOk()) {
-            return status;
-        }
-    }
-
-    state.setExportedFilenameDirect(filename);
-    State::ExportProperties updated_properties = properties;
-    updated_properties.format = format;
-    state.setExportProperties(updated_properties);
-    return vchar64::Result<void>::ok();
+    return ExportProjectAssetsUnbundled(
+        state,
+        filename,
+        properties,
+        format,
+        /*persist_state_properties=*/true,
+        /*bundling_active=*/false);
 }

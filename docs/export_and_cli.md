@@ -176,7 +176,6 @@ vchar64-cli <info|export> <project> [options]
 | `--map-width` | `auto`, `8`, `16` | Forces 8-bit or 16-bit map cell width. |
 | `--current-map` | `0`, `1`, … | Exports only the specified 0-based map index. |
 | `--entity-sort` | `none`, `x`, `y`, `room` | Entity table export sort order. |
-| `--vpl` | `<palette.vpl>` | Loads a custom VICE `.vpl` palette before exporting. |
 
 ### Makefile Integration Example
 

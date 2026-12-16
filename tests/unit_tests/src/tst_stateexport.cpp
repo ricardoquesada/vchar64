@@ -58,8 +58,11 @@ limitations under the License.
 #include <unistd.h>
 #endif
 
+#include "core/asmdialect.h"
 #include "core/documentimagerenderer.h"
+#include "core/entitylayer.h"
 #include "core/fontkerning.h"
+#include "core/materialpalette.h"
 #include "core/result.h"
 #include "palette.h"
 #include "state.h"
@@ -125,6 +128,10 @@ private slots:
     void testExportPerCharDefColorsMaterialsTileTagsAndNamedTileComments();
     void testSaveVChar64PromotesToV6ForCustomAddresses4();
     void testSaveTilesAsm16AndC16AndStateExportByteCounts();
+    void testWideMapEntitiesSentinelAndTriggerZonesBinaryAndAsm();
+    void testSaveKerningAsmRespectsAsmDialects();
+    void testBundledMultiMapEntitiesDeduplicatesConstantsAndSingleUndoStep();
+    void testCollidingMaterialAndEntityMacrosAndEmptyMaterialsC();
 };
 
 void TestStateExport::initTestCase()
@@ -2594,6 +2601,262 @@ void TestStateExport::testSaveTilesAsm16AndC16AndStateExportByteCounts()
                 bitmap_state.exportScreenColorsByteCount());
         }
     }
+}
+
+void TestStateExport::testWideMapEntitiesSentinelAndTriggerZonesBinaryAndAsm()
+{
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    const std::vector<vchar64::EntityType> types = vchar64::MakeDefaultEntityTypes();
+    vchar64::MapEntityLayer wide_layer;
+    // Place an entity at x=255 (0x00FF) on a 512x16 wide map so low byte 0xFF
+    // would collide with a 1-byte sentinel.
+    wide_layer.entities.push_back(vchar64::MapEntity { 255U, 3U, 1U, { 0x11U, 0x22U, 0U, 0U } });
+    wide_layer.zones.push_back(vchar64::MapTriggerZone { 260U, 4U, 300U, 10U, 7U, QStringLiteral("Airlock") });
+
+    const QSize wide_size(512, 16);
+    const QSize room_size(40, 16);
+
+    const QString raw_path = temp_dir.filePath(QStringLiteral("wide_ent.raw"));
+    QVERIFY(StateExport::saveEntitiesRaw(
+        raw_path, wide_layer, types, wide_size, room_size, vchar64::EntitySortOrder::kByX)
+            .isOk());
+    const QByteArray expected_wide_raw = QByteArray::fromHex(
+        "ff000300011122" // Entity: x=255 LE, y=3 LE, type=1 (Enemy), params={0x11, 0x22}
+        "ffff" // Wide entity end sentinel
+        "040104002c010a0007" // Zone: x=260 LE, y=4 LE, w=300 LE, h=10 LE, tag=7
+        "ffff"); // Wide zone end sentinel
+    QCOMPARE(ReadWholeFile(raw_path), expected_wide_raw);
+
+    const QString prg_path = temp_dir.filePath(QStringLiteral("wide_ent.prg"));
+    QVERIFY(StateExport::saveEntitiesPRG(
+        prg_path, wide_layer, types, wide_size, room_size, vchar64::EntitySortOrder::kByX, 0x5C00U)
+            .isOk());
+    const QByteArray prg_bytes = ReadWholeFile(prg_path);
+    QCOMPARE(prg_bytes.size(), expected_wide_raw.size() + 2);
+    QCOMPARE(static_cast<uint8_t>(prg_bytes[0]), uint8_t { 0x00U });
+    QCOMPARE(static_cast<uint8_t>(prg_bytes[1]), uint8_t { 0x5CU });
+    QCOMPARE(prg_bytes.mid(2), expected_wide_raw);
+
+    const QString asm_tass_path = temp_dir.filePath(QStringLiteral("wide_ent_64tass.asm"));
+    QVERIFY(StateExport::saveEntitiesAsm(
+        asm_tass_path,
+        wide_layer,
+        types,
+        wide_size,
+        room_size,
+        vchar64::EntitySortOrder::kByX,
+        QStringLiteral("wide_ents"),
+        vchar64::AsmDialect::k64tass)
+            .isOk());
+    const QString asm_tass = QString::fromUtf8(ReadWholeFile(asm_tass_path));
+    QVERIFY(asm_tass.contains(QStringLiteral(".word $00ff, $0003")));
+    QVERIFY(asm_tass.contains(QStringLiteral(".word $ffff\t; end sentinel")));
+    QVERIFY(!asm_tass.contains(QStringLiteral(".byte $ff\t; end sentinel")));
+
+    const QString asm_acme_path = temp_dir.filePath(QStringLiteral("wide_ent_acme.asm"));
+    QVERIFY(StateExport::saveEntitiesAsm(
+        asm_acme_path,
+        wide_layer,
+        types,
+        wide_size,
+        room_size,
+        vchar64::EntitySortOrder::kByX,
+        QStringLiteral("wide_ents"),
+        vchar64::AsmDialect::kAcme)
+            .isOk());
+    const QString asm_acme = QString::fromUtf8(ReadWholeFile(asm_acme_path));
+    QVERIFY(asm_acme.contains(QStringLiteral("!word $ffff\t; end sentinel")));
+}
+
+void TestStateExport::testSaveKerningAsmRespectsAsmDialects()
+{
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    vchar64::FontKerningTable table;
+    table.enabled = true;
+    table.defaultTrackingPx = 1U;
+    table.glyphs = {
+        vchar64::GlyphSpacingMetric { 0, 7U, U'A' },
+        vchar64::GlyphSpacingMetric { 1, 6U, U'V' },
+        vchar64::GlyphSpacingMetric { 0, 5U, U'T' },
+    };
+    table.setPairDelta(0U, 1U, -2);
+
+    // 1. KickAssembler: `//` comments, `.const` constants, `label:` labels, `.byte` directives.
+    const QString kick_path = temp_dir.filePath(QStringLiteral("kern_kick.asm"));
+    QVERIFY(StateExport::saveKerningAsm(kick_path, table, 1, 1, vchar64::AsmDialect::kKickAssembler).isOk());
+    const QString kick_text = QString::fromUtf8(ReadWholeFile(kick_path));
+    QVERIFY(kick_text.contains(QStringLiteral("// Exported using VChar64")));
+    QVERIFY(kick_text.contains(QStringLiteral("kerning_header:\n.byte ")));
+    QVERIFY(kick_text.contains(QStringLiteral("kerning_pairs:\n")));
+    QVERIFY(kick_text.contains(QStringLiteral("// tile 0 ('A') + tile 1 ('V') -> -2 px")));
+    QVERIFY(kick_text.contains(QStringLiteral(".const KERNING_GLYPH_COUNT = 3\n")));
+    QVERIFY(kick_text.contains(QStringLiteral(".const KERNING_PAIR_COUNT = 1\n")));
+    QVERIFY(!kick_text.contains(QStringLiteral("; ")));
+
+    // 2. ACME: `;` comments, `!byte` directives, uncolonized labels, plain `=` constants.
+    const QString acme_path = temp_dir.filePath(QStringLiteral("kern_acme.asm"));
+    QVERIFY(StateExport::saveKerningAsm(acme_path, table, 1, 1, vchar64::AsmDialect::kAcme).isOk());
+    const QString acme_text = QString::fromUtf8(ReadWholeFile(acme_path));
+    QVERIFY(acme_text.contains(QStringLiteral("; Exported using VChar64")));
+    QVERIFY(acme_text.contains(QStringLiteral("kerning_header\n!byte ")));
+    QVERIFY(acme_text.contains(QStringLiteral("kerning_left_margins\n!byte ")));
+    QVERIFY(acme_text.contains(QStringLiteral("KERNING_GLYPH_COUNT = 3\n")));
+    QVERIFY(acme_text.contains(QStringLiteral("KERNING_PAIR_COUNT = 1\n")));
+
+    // 3. DASM: `;` comments, `    dc.b` directives, colonized labels, plain `=` constants.
+    const QString dasm_path = temp_dir.filePath(QStringLiteral("kern_dasm.asm"));
+    QVERIFY(StateExport::saveKerningAsm(dasm_path, table, 1, 1, vchar64::AsmDialect::kDasm).isOk());
+    const QString dasm_text = QString::fromUtf8(ReadWholeFile(dasm_path));
+    QVERIFY(dasm_text.contains(QStringLiteral("; Exported using VChar64")));
+    QVERIFY(dasm_text.contains(QStringLiteral("kerning_header:\n    dc.b ")));
+    QVERIFY(dasm_text.contains(QStringLiteral("kerning_advance_widths:\n    dc.b ")));
+    QVERIFY(dasm_text.contains(QStringLiteral("KERNING_GLYPH_COUNT = 3\n")));
+    QVERIFY(dasm_text.contains(QStringLiteral("KERNING_PAIR_COUNT = 1\n")));
+
+    // 4. exportProjectAssets forwards properties.asmDialect into saveKerningAsm.
+    State state;
+    state.setFontKerningDirect(table);
+    State::ExportProperties export_properties = state.exportProperties();
+    export_properties.features = static_cast<uint16_t>(State::EXPORT_FEATURE_KERNING);
+    export_properties.asmDialect = vchar64::AsmDialect::kAcme;
+    const QString base_path = temp_dir.filePath(QStringLiteral("proj.asm"));
+    QVERIFY(StateExport::exportProjectAssets(state, base_path, export_properties, State::EXPORT_FORMAT_ASM).isOk());
+    const QString exported_kern = QString::fromUtf8(ReadWholeFile(temp_dir.filePath(QStringLiteral("proj-kerning.asm"))));
+    QVERIFY(exported_kern.contains(QStringLiteral("!byte ")));
+}
+
+void TestStateExport::testBundledMultiMapEntitiesDeduplicatesConstantsAndSingleUndoStep()
+{
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    State state;
+    state.setMapSize(QSize(8, 4));
+    state.mapAdd();
+    QCOMPARE(state.getMapCount(), 2);
+
+    state.setEntityTypes(vchar64::MakeDefaultEntityTypes());
+    vchar64::MapEntityLayer layer0;
+    layer0.entities.push_back(vchar64::MapEntity { 1U, 1U, 0U, { 1U, 0U, 0U, 0U } });
+    state.setMapEntityLayer(0, layer0);
+
+    vchar64::MapEntityLayer layer1;
+    layer1.entities.push_back(vchar64::MapEntity { 3U, 2U, 1U, { 2U, 5U, 0U, 0U } });
+    state.setMapEntityLayer(1, layer1);
+
+    state.clearUndoStack();
+    QCOMPARE(state.undoStack()->count(), 0);
+
+    State::ExportProperties export_properties = state.exportProperties();
+    export_properties.features = static_cast<uint16_t>(
+        State::EXPORT_FEATURE_CHARSET | State::EXPORT_FEATURE_MAP | State::EXPORT_FEATURE_ENTITIES);
+    export_properties.asmDialect = vchar64::AsmDialect::kKickAssembler;
+    export_properties.bundleSingleFile = true;
+
+    const QString bundle_asm_path = temp_dir.filePath(QStringLiteral("multimap_bundle.asm"));
+    QVERIFY(StateExport::exportProjectAssets(state, bundle_asm_path, export_properties, State::EXPORT_FORMAT_ASM).isOk());
+    QCOMPARE(state.undoStack()->count(), 1);
+
+    const QString asm_text = QString::fromUtf8(ReadWholeFile(bundle_asm_path));
+    QCOMPARE(asm_text.count(QStringLiteral(".const ENT_PLAYER = $00")), 1);
+    QCOMPARE(asm_text.count(QStringLiteral(".const ENT_ENEMY = $01")), 1);
+    QCOMPARE(asm_text.count(QStringLiteral(".const ENT_ITEM = $02")), 1);
+    QCOMPARE(asm_text.count(QStringLiteral(".const ENT_DOOR = $03")), 1);
+    QVERIFY(asm_text.contains(QStringLiteral("entities01:")));
+    QVERIFY(asm_text.contains(QStringLiteral("entities02:")));
+    QVERIFY(asm_text.contains(QStringLiteral("ENT_ENEMY")));
+
+    // Bundled ISO C17 with 2 maps emits `#define ENT_*` once, pushes 1 undo step, and compiles cleanly.
+    const QString bundle_c_path = temp_dir.filePath(QStringLiteral("multimap_bundle.c"));
+    QVERIFY(StateExport::exportProjectAssets(state, bundle_c_path, export_properties, State::EXPORT_FORMAT_C).isOk());
+    QCOMPARE(state.undoStack()->count(), 2);
+
+    const QString c_text = QString::fromUtf8(ReadWholeFile(bundle_c_path));
+    QCOMPARE(c_text.count(QStringLiteral("#define ENT_PLAYER 0U")), 1);
+    QCOMPARE(c_text.count(QStringLiteral("#define ENT_ENEMY 1U")), 1);
+    QVERIFY(c_text.contains(QStringLiteral("entities01[1]")));
+    QVERIFY(c_text.contains(QStringLiteral("entities02[1]")));
+    VerifyC17SyntaxWithHostCompiler(FindC17Compiler(), bundle_c_path);
+}
+
+void TestStateExport::testCollidingMaterialAndEntityMacrosAndEmptyMaterialsC()
+{
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    // 1. Colliding material names ("Solid", "Solid 2", "Solid") produce 3 distinct macros.
+    vchar64::MaterialPalette palette = vchar64::MaterialPalette::makeDefault();
+    for (int i = 0; i < vchar64::MaterialPalette::kMaterialCount; ++i) {
+        palette.entries[static_cast<size_t>(i)].name.clear();
+    }
+    palette.entries[0].name = QStringLiteral("Solid");
+    palette.entries[1].name = QStringLiteral("Solid 2");
+    palette.entries[2].name = QStringLiteral("Solid");
+
+    static constexpr std::array<uint8_t, 4> kMaterialBytes = { 0U, 1U, 2U, 0U };
+    const QString mat_asm_path = temp_dir.filePath(QStringLiteral("mat_collide.asm"));
+    QVERIFY(StateExport::saveMaterialsAsm(
+        mat_asm_path, kMaterialBytes.data(), kMaterialBytes.size(), palette, QStringLiteral("materials"))
+            .isOk());
+    const QString mat_asm = QString::fromUtf8(ReadWholeFile(mat_asm_path));
+    QVERIFY(mat_asm.contains(QStringLiteral("MAT_SOLID = $00")));
+    QVERIFY(mat_asm.contains(QStringLiteral("MAT_SOLID_2 = $01")));
+    QVERIFY(mat_asm.contains(QStringLiteral("MAT_SOLID_3 = $02")));
+
+    const QString mat_c_path = temp_dir.filePath(QStringLiteral("mat_collide.c"));
+    QVERIFY(StateExport::saveMaterialsC(
+        mat_c_path, kMaterialBytes.data(), kMaterialBytes.size(), palette, QStringLiteral("materials"))
+            .isOk());
+    const QString mat_c = QString::fromUtf8(ReadWholeFile(mat_c_path));
+    QVERIFY(mat_c.contains(QStringLiteral("#define MAT_SOLID 0U")));
+    QVERIFY(mat_c.contains(QStringLiteral("#define MAT_SOLID_2 1U")));
+    QVERIFY(mat_c.contains(QStringLiteral("#define MAT_SOLID_3 2U")));
+    VerifyC17SyntaxWithHostCompiler(FindC17Compiler(), mat_c_path);
+
+    // 2. Empty materials C export is rejected before touching disk.
+    const QString empty_mat_c_path = temp_dir.filePath(QStringLiteral("mat_empty.c"));
+    const vchar64::Result<qint64> empty_result = StateExport::saveMaterialsC(
+        empty_mat_c_path, kMaterialBytes.data(), 0U, palette, QStringLiteral("materials"));
+    QVERIFY(!empty_result.isOk());
+    QCOMPARE(empty_result.error().code, vchar64::ErrorCode::InvalidDimensions);
+    QVERIFY(!QFileInfo::exists(empty_mat_c_path));
+
+    // 3. Colliding entity names ("Solid", "Solid 2", "Solid") produce 3 distinct macros.
+    std::vector<vchar64::EntityType> colliding_types(3U);
+    colliding_types[0].typeId = 0U;
+    colliding_types[0].name = QStringLiteral("Solid");
+    colliding_types[1].typeId = 1U;
+    colliding_types[1].name = QStringLiteral("Solid 2");
+    colliding_types[2].typeId = 2U;
+    colliding_types[2].name = QStringLiteral("Solid");
+
+    vchar64::MapEntityLayer layer;
+    layer.entities.push_back(vchar64::MapEntity { 1U, 1U, 0U, { 0U, 0U, 0U, 0U } });
+    layer.entities.push_back(vchar64::MapEntity { 2U, 1U, 1U, { 0U, 0U, 0U, 0U } });
+    layer.entities.push_back(vchar64::MapEntity { 3U, 1U, 2U, { 0U, 0U, 0U, 0U } });
+
+    const QString ent_asm_path = temp_dir.filePath(QStringLiteral("ent_collide.asm"));
+    QVERIFY(StateExport::saveEntitiesAsm(
+        ent_asm_path, layer, colliding_types, QSize(16, 16), QSize(8, 8), vchar64::EntitySortOrder::kByX, QStringLiteral("ents"))
+            .isOk());
+    const QString ent_asm = QString::fromUtf8(ReadWholeFile(ent_asm_path));
+    QVERIFY(ent_asm.contains(QStringLiteral("ENT_SOLID = $00")));
+    QVERIFY(ent_asm.contains(QStringLiteral("ENT_SOLID_2 = $01")));
+    QVERIFY(ent_asm.contains(QStringLiteral("ENT_SOLID_3 = $02")));
+
+    const QString ent_c_path = temp_dir.filePath(QStringLiteral("ent_collide.c"));
+    QVERIFY(StateExport::saveEntitiesC(
+        ent_c_path, layer, colliding_types, QSize(16, 16), QSize(8, 8), vchar64::EntitySortOrder::kByX, QStringLiteral("ents"))
+            .isOk());
+    const QString ent_c = QString::fromUtf8(ReadWholeFile(ent_c_path));
+    QVERIFY(ent_c.contains(QStringLiteral("#define ENT_SOLID 0U")));
+    QVERIFY(ent_c.contains(QStringLiteral("#define ENT_SOLID_2 1U")));
+    QVERIFY(ent_c.contains(QStringLiteral("#define ENT_SOLID_3 2U")));
+    VerifyC17SyntaxWithHostCompiler(FindC17Compiler(), ent_c_path);
 }
 
 QTEST_GUILESS_MAIN(TestStateExport)

@@ -1500,7 +1500,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
         }
 
         const uint64_t total_map_cells = static_cast<uint64_t>(num_maps) * map_cell_count;
-        if (total_map_cells > static_cast<uint64_t>(State::kMaxTotalMapCells)) {
+        if (!v6_variable_map_sizes && total_map_cells > static_cast<uint64_t>(State::kMaxTotalMapCells)) {
             return vchar64::Result<vchar64::ImportReport>::err(
                 vchar64::ErrorCode::InvalidDimensions,
                 QStringLiteral("VChar64 aggregate map cell count exceeds maximum"));
@@ -1532,12 +1532,17 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
 
         // Verify remaining device bytes before allocating staged_tile_table,
         // staged_maps, staged_color_maps, or staged_screen_color_maps so a
-        // crafted header cannot trigger multi-gigabyte allocations.
-        const uint64_t required_payload_bytes = (header.version >= 5U)
-            ? (tile_table_bytes
-                  + (static_cast<uint64_t>(v5_map_cell_width) + 1ULL) * total_map_cells
-                  + screen_colors_bytes)
-            : total_map_cells;
+        // crafted header cannot trigger multi-gigabyte allocations. For v6
+        // variable-size maps, check only the fixed tile-table and per-map
+        // dimension table bytes here, then re-verify exact map and screen-color
+        // bytes once the per-map dimensions have been read.
+        const uint64_t required_payload_bytes = v6_variable_map_sizes
+            ? (tile_table_bytes + static_cast<uint64_t>(num_maps) * 4ULL)
+            : ((header.version >= 5U)
+                      ? (tile_table_bytes
+                            + (static_cast<uint64_t>(v5_map_cell_width) + 1ULL) * total_map_cells
+                            + screen_colors_bytes)
+                      : total_map_cells);
         if (!device.isSequential()) {
             const qint64 map_bytes_available = device.size() - device.pos();
             if (map_bytes_available < 0
@@ -1624,6 +1629,21 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                 staged_map_sizes[static_cast<size_t>(map_index)] = QSize(current_map_width, current_map_height);
             }
             staged_map_size = staged_map_sizes[0];
+            if (!device.isSequential()) {
+                const uint64_t variable_screen_colors_bytes = v6_has_screen_colors
+                    ? (static_cast<uint64_t>(v5_colors_count) + variable_total_cells)
+                    : 0ULL;
+                const uint64_t required_variable_payload = (static_cast<uint64_t>(v5_map_cell_width) + 1ULL)
+                        * variable_total_cells
+                    + variable_screen_colors_bytes;
+                const qint64 map_bytes_available = device.size() - device.pos();
+                if (map_bytes_available < 0
+                    || static_cast<uint64_t>(map_bytes_available) < required_variable_payload) {
+                    return vchar64::Result<vchar64::ImportReport>::err(
+                        vchar64::ErrorCode::FileReadFailed,
+                        QStringLiteral("Truncated VChar64 v6 variable-size map or screen-color payload"));
+                }
+            }
         }
 
         staged_maps.clear();

@@ -242,7 +242,14 @@ void TestTier2Features::testEntityLayerCommandsAndExports()
         raw_path, layer, types, QSize(16, 12), QSize(8, 6), EntitySortOrder::kByX);
     QVERIFY(raw_result.isOk());
     const QByteArray raw_bytes = ReadWholeFile(raw_path);
-    QVERIFY(raw_bytes.size() > 10);
+    const QByteArray expected_raw = QByteArray::fromHex(
+        "02080001" // (2, 8), Player (1 param: 1)
+        "09010207" // (9, 1), Item (1 param: 7)
+        "0a02010304" // (10, 2), Enemy (2 params: 3, 4)
+        "ff" // Entity end sentinel
+        "0101040305" // Trigger zone: (1, 1, 4x3, tag=5)
+        "ff"); // Trigger zone end sentinel
+    QCOMPARE(raw_bytes, expected_raw);
 
     const Result<qint64> prg_result = StateExport::saveEntitiesPRG(
         prg_path, layer, types, QSize(16, 12), QSize(8, 6), EntitySortOrder::kByX, 0x5C00U);
@@ -677,6 +684,104 @@ void TestTier2Features::testHeadlessCliEndToEnd()
         const QString text = QString::fromUtf8(ReadWholeFile(asm_output_path));
         QVERIFY(text.contains(QStringLiteral(".const ENT_ENEMY = $01")));
         QVERIFY(text.contains(QStringLiteral("map:")));
+    }
+
+    // 3. `vchar64-cli export --format prg --addr 0x2000 --sections charset` emits 0x00, 0x20 header.
+    {
+        const QString prg_base = temp_dir.filePath(QStringLiteral("cli_addr_hex.prg"));
+        QProcess process;
+        process.start(
+            cli_path,
+            {
+                QStringLiteral("export"),
+                project_path,
+                QStringLiteral("-o"),
+                prg_base,
+                QStringLiteral("--format"),
+                QStringLiteral("prg"),
+                QStringLiteral("--addr"),
+                QStringLiteral("0x2000"),
+                QStringLiteral("--sections"),
+                QStringLiteral("charset"),
+            });
+        QVERIFY(process.waitForFinished(10000));
+        QCOMPARE(process.exitCode(), 0);
+        const QByteArray prg_bytes = ReadWholeFile(temp_dir.filePath(QStringLiteral("cli_addr_hex-charset.prg")));
+        QVERIFY(prg_bytes.size() >= 2);
+        QCOMPARE(static_cast<uint8_t>(prg_bytes[0]), uint8_t { 0x00U });
+        QCOMPARE(static_cast<uint8_t>(prg_bytes[1]), uint8_t { 0x20U });
+    }
+
+    // 4. `--addr $4000` emits 0x00, 0x40 header (and applies to entities PRG too).
+    {
+        const QString prg_base = temp_dir.filePath(QStringLiteral("cli_addr_dollar.prg"));
+        QProcess process;
+        process.start(
+            cli_path,
+            {
+                QStringLiteral("export"),
+                project_path,
+                QStringLiteral("-o"),
+                prg_base,
+                QStringLiteral("--format"),
+                QStringLiteral("prg"),
+                QStringLiteral("--addr"),
+                QStringLiteral("$4000"),
+                QStringLiteral("--sections"),
+                QStringLiteral("charset,entities"),
+            });
+        QVERIFY(process.waitForFinished(10000));
+        QCOMPARE(process.exitCode(), 0);
+        const QByteArray charset_prg = ReadWholeFile(temp_dir.filePath(QStringLiteral("cli_addr_dollar-charset.prg")));
+        QVERIFY(charset_prg.size() >= 2);
+        QCOMPARE(static_cast<uint8_t>(charset_prg[0]), uint8_t { 0x00U });
+        QCOMPARE(static_cast<uint8_t>(charset_prg[1]), uint8_t { 0x40U });
+        const QByteArray entities_prg = ReadWholeFile(temp_dir.filePath(QStringLiteral("cli_addr_dollar-entities.prg")));
+        QVERIFY(entities_prg.size() >= 2);
+        QCOMPARE(static_cast<uint8_t>(entities_prg[0]), uint8_t { 0x00U });
+        QCOMPARE(static_cast<uint8_t>(entities_prg[1]), uint8_t { 0x40U });
+    }
+
+    // 5. Invalid `--addr bogus` exits with code 2.
+    {
+        const QString prg_base = temp_dir.filePath(QStringLiteral("cli_addr_bad.prg"));
+        QProcess process;
+        process.start(
+            cli_path,
+            {
+                QStringLiteral("export"),
+                project_path,
+                QStringLiteral("-o"),
+                prg_base,
+                QStringLiteral("--format"),
+                QStringLiteral("prg"),
+                QStringLiteral("--addr"),
+                QStringLiteral("bogus"),
+                QStringLiteral("--sections"),
+                QStringLiteral("charset"),
+            });
+        QVERIFY(process.waitForFinished(10000));
+        QCOMPARE(process.exitCode(), 2);
+    }
+
+    // 6. Empty `--sections ","` exits with code 2.
+    {
+        const QString prg_base = temp_dir.filePath(QStringLiteral("cli_sections_empty.prg"));
+        QProcess process;
+        process.start(
+            cli_path,
+            {
+                QStringLiteral("export"),
+                project_path,
+                QStringLiteral("-o"),
+                prg_base,
+                QStringLiteral("--format"),
+                QStringLiteral("prg"),
+                QStringLiteral("--sections"),
+                QStringLiteral(","),
+            });
+        QVERIFY(process.waitForFinished(10000));
+        QCOMPARE(process.exitCode(), 2);
     }
 }
 

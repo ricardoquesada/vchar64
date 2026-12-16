@@ -220,15 +220,17 @@ public:
         int tileHeightChars,
         uint16_t address);
 
-    // Atomically writes `table` as 6502 `.byte`/`.word` assembly matching
-    // `serializeKerningBinary()` byte-for-byte. Emits unsigned two's-complement
-    // hex literals (`$fa`/`$fffa`) across all four adaptive `(index, metric)`
-    // width layouts and sanitizes inline Unicode code-point annotations.
+    // Atomically writes `table` as 6502 assembly matching
+    // `serializeKerningBinary()` byte-for-byte using `dialect`. Emits unsigned
+    // two's-complement hex literals (`$fa`/`$fffa`) across all four adaptive
+    // `(index, metric)` width layouts and sanitizes inline Unicode code-point
+    // annotations.
     [[nodiscard]] static vchar64::Result<qint64> saveKerningAsm(
         const QString& filename,
         const vchar64::FontKerningTable& table,
         int tileWidthChars,
-        int tileHeightChars);
+        int tileHeightChars,
+        vchar64::AsmDialect dialect = vchar64::AsmDialect::k64tass);
 
     // Atomically writes `table` as strict ISO C17 `stdint.h` arrays
     // (`kerning_header`, `kerning_left_margins`, `kerning_advance_widths`,
@@ -262,7 +264,7 @@ public:
         uint16_t address);
 
     // Atomically writes a map's 8-bit entity and trigger zone table as 6502
-    // assembly (`ENT_<NAME>` constants and `$ff` sentinel).
+    // assembly (`ENT_<NAME>` constants and `$ff`/`$ffff` sentinel).
     [[nodiscard]] static vchar64::Result<qint64> saveEntitiesAsm(
         const QString& filename,
         const vchar64::MapEntityLayer& layer,

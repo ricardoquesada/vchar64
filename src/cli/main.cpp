@@ -18,9 +18,12 @@ limitations under the License.
 // `vchar64_core` (zero Qt6::Widgets or display-server dependencies) for
 // Makefiles, CI pipelines, and External Commands.
 
+#include <algorithm>
 #include <cstdint>
 #include <iostream>
+#include <iterator>
 
+#include <QChar>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QCoreApplication>
@@ -35,6 +38,7 @@ limitations under the License.
 #include <QString>
 #include <QStringList>
 #include <Qt>
+#include <QtGlobal>
 
 #include "core/animation.h"
 #include "core/asmdialect.h"
@@ -42,7 +46,6 @@ limitations under the License.
 #include "core/hardwareprofile.h"
 #include "core/keymap.h"
 #include "core/result.h"
-#include "palette.h"
 #include "state.h"
 #include "stateexport.h"
 #include "stateimport.h"
@@ -67,9 +70,55 @@ namespace {
     return "unknown";
 }
 
+// Parses a PRG load address from `$XXXX`, `0xXXXX`/`0XXXXX`, or decimal
+// `0..65535` into `*out_address`. Returns false on empty input, negative signs,
+// non-digit characters, or values exceeding 65535.
+[[nodiscard]] bool ParseLoadAddress(const QString& raw, uint16_t* out_address)
+{
+    if (out_address == nullptr) {
+        return false;
+    }
+    const QString trimmed = raw.trimmed();
+    if (trimmed.isEmpty()) {
+        return false;
+    }
+
+    int base = 10;
+    QString digits = trimmed;
+    if (trimmed.startsWith(QLatin1Char('$'))) {
+        base = 16;
+        digits = trimmed.mid(1);
+    } else if (trimmed.startsWith(QLatin1StringView("0x"), Qt::CaseInsensitive)) {
+        base = 16;
+        digits = trimmed.mid(2);
+    }
+    if (digits.isEmpty()) {
+        return false;
+    }
+
+    for (const QChar character : digits) {
+        const char16_t code_unit = character.unicode();
+        const bool is_decimal_digit = (code_unit >= u'0' && code_unit <= u'9');
+        const bool is_hex_letter = (code_unit >= u'a' && code_unit <= u'f')
+            || (code_unit >= u'A' && code_unit <= u'F');
+        if (!is_decimal_digit && !(base == 16 && is_hex_letter)) {
+            return false;
+        }
+    }
+
+    bool parsed_ok = false;
+    const qulonglong parsed_value = digits.toULongLong(&parsed_ok, base);
+    if (!parsed_ok || parsed_value > 0xFFFFULL) {
+        return false;
+    }
+    *out_address = static_cast<uint16_t>(parsed_value);
+    return true;
+}
+
 // Parses a comma-separated `--sections` specification into a bitmask of
 // `State::EXPORT_FEATURE_*` flags stored in `*out_mask`. Returns false and
-// writes a diagnostic to `*out_error` when any section name is unrecognized.
+// writes a diagnostic to `*out_error` when any section name is unrecognized
+// or no sections remain after parsing.
 [[nodiscard]] bool ParseSectionsFlag(const QString& spec, uint16_t* out_mask, QString* out_error)
 {
     if (out_mask == nullptr) {
@@ -118,6 +167,12 @@ namespace {
             }
             return false;
         }
+    }
+    if (mask == 0U) {
+        if (out_error != nullptr) {
+            *out_error = QStringLiteral("No export sections specified.");
+        }
+        return false;
     }
     *out_mask = mask;
     return true;
@@ -241,10 +296,6 @@ int main(int argc, char* argv[])
         QStringLiteral("current-map"),
         QStringLiteral("Export only the specified 0-based map index."),
         QStringLiteral("index"));
-    const QCommandLineOption vpl_option(
-        QStringLiteral("vpl"),
-        QStringLiteral("Load a custom VICE .vpl palette file before exporting."),
-        QStringLiteral("file"));
     const QCommandLineOption json_option(
         QStringLiteral("json"),
         QStringLiteral("Format 'info' output as JSON."));
@@ -261,7 +312,6 @@ int main(int argc, char* argv[])
         entity_sort_option,
         map_width_option,
         current_map_option,
-        vpl_option,
         json_option,
     });
 
@@ -275,14 +325,6 @@ int main(int argc, char* argv[])
 
     const QString command = positional[0].trimmed().toLower();
     const QString project_path = positional[1];
-
-    if (parser.isSet(vpl_option)) {
-        QString vpl_error;
-        if (!Palette::loadVplFile(parser.value(vpl_option), &vpl_error)) {
-            std::cerr << "Error loading VPL palette: " << vpl_error.toStdString() << "\n";
-            return 1;
-        }
-    }
 
     State state;
     const vchar64::Result<vchar64::ImportReport> load_result = state.openFile(project_path);
@@ -311,6 +353,19 @@ int main(int argc, char* argv[])
     const QFileInfo output_file_info(raw_output_path);
 
     State::ExportProperties export_properties = state.exportProperties();
+    if (parser.isSet(address_option)) {
+        uint16_t load_address = 0U;
+        if (!ParseLoadAddress(parser.value(address_option), &load_address)) {
+            std::cerr << "Error: invalid --addr '" << parser.value(address_option).toStdString()
+                      << "' (expected $XXXX, 0xXXXX, or 0..65535).\n";
+            return 2;
+        }
+        std::fill_n(
+            export_properties.addresses,
+            std::size(export_properties.addresses),
+            load_address);
+        export_properties.entitiesAddress = load_address;
+    }
     if (parser.isSet(sections_option)) {
         uint16_t mask = 0U;
         QString sections_error;
