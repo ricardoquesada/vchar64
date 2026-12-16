@@ -3421,6 +3421,7 @@ void MainWindow::setupMapWorkspace()
     auto* edit_terrain_button = new QToolButton(terrain_options);
     edit_terrain_button->setText(tr("Edit Terrain Sets..."));
     edit_terrain_button->setToolTip(tr("Define Edge 4-bit or Corner 4-bit autotile sets and tag tiles"));
+    edit_terrain_button->setAutoRaise(true);
     edit_terrain_button->setFocusPolicy(Qt::NoFocus);
     terrain_options_layout->addWidget(edit_terrain_button);
     connect(edit_terrain_button, &QToolButton::clicked, this, &MainWindow::runTerrainEditorDialog);
@@ -3451,6 +3452,7 @@ void MainWindow::setupMapWorkspace()
     auto* edit_entity_button = new QToolButton(entity_options);
     edit_entity_button->setText(tr("Edit Entities..."));
     edit_entity_button->setToolTip(tr("Configure Entity Types, placed entities, and trigger zones"));
+    edit_entity_button->setAutoRaise(true);
     edit_entity_button->setFocusPolicy(Qt::NoFocus);
     entity_options_layout->addWidget(edit_entity_button);
     connect(edit_entity_button, &QToolButton::clicked, this, &MainWindow::runEntityEditorDialog);

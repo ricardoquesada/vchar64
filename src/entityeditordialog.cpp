@@ -26,11 +26,14 @@ limitations under the License.
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QLabel>
 #include <QLatin1Char>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QListWidgetItem>
+#include <QPainter>
+#include <QPixmap>
 #include <QPushButton>
 #include <QSize>
 #include <QSpinBox>
@@ -41,6 +44,25 @@ limitations under the License.
 
 #include "core/entitylayer.h"
 #include "state.h"
+
+namespace {
+
+constexpr int kColorSwatchWidthPx = 16;
+constexpr int kColorSwatchHeightPx = 14;
+
+// Renders a solid color swatch icon for a native QPushButton without
+// applying a stylesheet that overrides platform button chrome.
+[[nodiscard]] QIcon BuildColorSwatchIcon(const QColor& color)
+{
+    QPixmap pixmap(kColorSwatchWidthPx, kColorSwatchHeightPx);
+    pixmap.fill(color.isValid() ? color : QColor(128, 128, 128));
+    QPainter painter(&pixmap);
+    painter.setPen(QColor(0, 0, 0, 120));
+    painter.drawRect(0, 0, kColorSwatchWidthPx - 1, kColorSwatchHeightPx - 1);
+    return QIcon(pixmap);
+}
+
+} // namespace
 
 EntityEditorDialog::EntityEditorDialog(State* state, QWidget* parent)
     : QDialog(parent)
@@ -77,6 +99,8 @@ EntityEditorDialog::EntityEditorDialog(State* state, QWidget* parent)
     _typeNameEdit = new QLineEdit(types_tab);
     _typeNameEdit->setMaxLength(vchar64::EntityType::kMaxNameLength);
     _typeColorBtn = new QPushButton(tr("Pick Color..."), types_tab);
+    _typeColorBtn->setAutoDefault(false);
+    _typeColorBtn->setIconSize(QSize(kColorSwatchWidthPx, kColorSwatchHeightPx));
     _typeParamCountSpin = new QSpinBox(types_tab);
     _typeParamCountSpin->setRange(0, vchar64::EntityType::kMaxParams);
     type_form->addRow(tr("Type ID (0..255):"), _typeIdSpin);
@@ -479,12 +503,14 @@ void EntityEditorDialog::syncTypeEditors()
         const vchar64::EntityType& entity_type = _types[static_cast<size_t>(row)];
         _typeIdSpin->setValue(static_cast<int>(entity_type.typeId));
         _typeNameEdit->setText(entity_type.name);
-        _typeColorBtn->setStyleSheet(QStringLiteral("background-color: %1;").arg(entity_type.color.name()));
+        _typeColorBtn->setIcon(BuildColorSwatchIcon(entity_type.color));
         _typeParamCountSpin->setValue(static_cast<int>(entity_type.paramCount));
         for (int param_index = 0; param_index < vchar64::EntityType::kMaxParams; ++param_index) {
             _paramNameEdits[param_index]->setText(entity_type.paramNames[static_cast<size_t>(param_index)]);
             _paramDefaultSpins[param_index]->setValue(static_cast<int>(entity_type.defaultParams[static_cast<size_t>(param_index)]));
         }
+    } else {
+        _typeColorBtn->setIcon(QIcon());
     }
     _updatingUi = false;
 }

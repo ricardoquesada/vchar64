@@ -26,28 +26,37 @@ limitations under the License.
 #include <QDialogButtonBox>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPainter>
+#include <QPixmap>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSignalBlocker>
+#include <QSize>
 #include <QString>
 #include <QVBoxLayout>
 #include <QWidget>
 
 namespace {
 
-// Returns a QPushButton stylesheet rendering `color` as a solid swatch, or a
-// dashed transparent box when `color` has zero alpha.
-[[nodiscard]] QString SwatchButtonStyle(const QColor& color)
+constexpr int kMaterialSwatchWidthPx = 32;
+constexpr int kMaterialSwatchHeightPx = 14;
+
+// Renders a solid color swatch icon for a native QPushButton, or returns an
+// empty icon when `color` is transparent so the button displays "Off".
+[[nodiscard]] QIcon BuildMaterialSwatchIcon(const QColor& color)
 {
     if (color.alpha() == 0) {
-        return QStringLiteral(
-            "QPushButton { background-color: transparent; border: 1px dashed #888; min-width: 40px; }");
+        return QIcon();
     }
-    return QStringLiteral(
-        "QPushButton { background-color: %1; border: 1px solid #444; min-width: 40px; }")
-        .arg(color.name(QColor::HexRgb));
+    QPixmap pixmap(kMaterialSwatchWidthPx, kMaterialSwatchHeightPx);
+    pixmap.fill(QColor(color.red(), color.green(), color.blue(), 255));
+    QPainter painter(&pixmap);
+    painter.setPen(QColor(0, 0, 0, 120));
+    painter.drawRect(0, 0, kMaterialSwatchWidthPx - 1, kMaterialSwatchHeightPx - 1);
+    return QIcon(pixmap);
 }
 
 } // namespace
@@ -91,7 +100,10 @@ MaterialPaletteDialog::MaterialPaletteDialog(
         grid->addWidget(id_label, row, 0);
 
         auto* const color_button = new QPushButton(grid_host);
-        color_button->setFixedHeight(22);
+        color_button->setAutoDefault(false);
+        color_button->setAttribute(Qt::WA_MacSmallSize);
+        color_button->setIconSize(QSize(kMaterialSwatchWidthPx, kMaterialSwatchHeightPx));
+        color_button->setMinimumWidth(52);
         color_button->setToolTip(tr("Pick Material Vision overlay color (ID 0 supports transparent)"));
         _colorButtons[static_cast<size_t>(material_id)] = color_button;
         grid->addWidget(color_button, row, 1);
@@ -165,7 +177,7 @@ void MaterialPaletteDialog::syncRow(int material_id)
 {
     const vchar64::MaterialDefinition& entry = _workingPalette.entries[static_cast<size_t>(material_id)];
     QPushButton* const color_button = _colorButtons[static_cast<size_t>(material_id)];
-    color_button->setStyleSheet(SwatchButtonStyle(entry.color));
+    color_button->setIcon(BuildMaterialSwatchIcon(entry.color));
     color_button->setText((entry.color.alpha() == 0) ? tr("Off") : QString());
 
     QLineEdit* const name_edit = _nameEdits[static_cast<size_t>(material_id)];
