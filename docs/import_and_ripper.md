@@ -30,7 +30,7 @@ Save a snapshot in VICE (`Snapshot -> Save snapshot image...`) and drop the `.vs
 ### Open a Snapshot, Switch C128 Banks, and Manage Recipes
 
 1. Drop a `.vsf` file onto VChar64 or select **`File -> Import VICE Snapshot...`**.
-2. VChar64 parses `C64MEM` or `C128MEM` (both 128 KiB 2-bank and 256 KiB 4-bank snapshots), `$D800` Color RAM, and VIC-II display registers (`$D011`–`$D024`). It remembers the last opened `.vsf` path and reloads it automatically when you reopen the dialog.
+2. VChar64 parses `C64MEM` or `C128MEM` (both 128 KiB 2-bank and 256 KiB 4-bank snapshots), `$D800` Color RAM, and VIC-II display registers (`$D011`–`$D024`). Clicking **Open .vsf...** starts in the last snapshot folder, while opening **`File -> Import VICE Snapshot...`** starts cleanly empty until you choose or drop a file.
 3. For Commodore 128 snapshots, use the **RAM Bank** selector (`Bank 0`–`Bank 3`) in the top header bar to switch banks. Empty banks show an `(empty)` label.
 4. Read the compact **Hardware Pill** in the top header bar to see the machine and bank (`C64`, `C128 B0–B3`), decoded video mode, and active `CS`/`BM`/`SR` addresses (hover for VIC Bank and raw `$D011`/`$D016`/`$D018`/`$D021`–`$D024` register values).
 5. Open the **`Recipes`** menu in the top-right corner to load, save, or delete local presets, import or export `.vchar64vice.json` recipe files, or click **Reset to Live VIC-II** to restore detected hardware values. Each recipe stores RAM bank, addresses, video mode, palette overrides, tile table settings, and map crop region. Try the bundled *Rambo* starter recipe at [`examples/rambo_gameplay.vchar64vice.json`](https://github.com/ricardoquesada/vchar64/blob/main/examples/rambo_gameplay.vchar64vice.json).
