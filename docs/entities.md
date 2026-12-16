@@ -113,8 +113,8 @@ Edit every Trigger Zone on the current map:
 
 ### Binary / ASM Layout
 
-- On maps `<= 255×255`, VChar64 writes compact 8-bit coordinates: `x, y, typeId, p0..pN` (only the `paramCount` active parameter bytes), ending with `$ff`. Zones write `x, y, w, h, tag`.
-- On wide maps (`width > 255` or `height > 255`), VChar64 upgrades coordinates to 16-bit little-endian `.word` values automatically for both entities and trigger zones.
+- On maps `<= 255×255`, VChar64 writes compact 8-bit coordinates: `x, y, typeId, p0..pN` (only the `paramCount` active parameter bytes), ending with `$ff`. In RAW and PRG binary exports, trigger zones follow immediately after the entity end sentinel as `x, y, w, h, tag` records terminated by a `$ff` zone end sentinel.
+- On wide maps (`width > 255` or `height > 255`), VChar64 upgrades coordinates to 16-bit little-endian `.word` values automatically for both entities and trigger zones, and emits a 2-byte `$ffff` (`0xFFFF`) end sentinel instead of 1-byte `$ff`.
 
 === "6502 Assembly (64tass)"
 

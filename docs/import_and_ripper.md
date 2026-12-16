@@ -16,9 +16,9 @@ VChar64 opens and imports classic Commodore 64 formats, modern bitmap images, an
 | **VChar64 Project** | `.vchar64proj` | `File -> Open` or Drag & Drop | Full lossless project storage (`v1–v6`) with all metadata chunks. |
 | **CharPad / CharPad Pro** | `.ctm` (`v4`, `v5`, `v9`) | `File -> Open` or Drag & Drop | Migrating existing CharPad projects while preserving Arbitrary tiles, materials (`CHARMATRS`), tags (`TILETAGS`), and names (`TILENAMES`). |
 | **VICE Snapshot Studio** | `.vsf` (`C64` / `C128`) | `File -> Import VICE Snapshot...` or Drag & Drop | Extracting or merging charsets, `1×1`–`16×16` tilesets, RAM colors, materials, cropped world maps, and bitmaps across C64 and C128 RAM banks. |
-| **Modern Images & PETSCII** | `.png`, `.bmp`, `.jpg`, `.gif` | `File -> Import Image...` | Converting hand-drawn pixel art, concept paintings, or photos into C64 Text, Bitmap, or PETSCII screens. |
-| **Koala Painter** | `.koa`, `.kla` | `File -> Import Koala...` or Drag & Drop | Editing or repurposing `10,002` / `10,003`-byte C64 multicolor bitmaps. |
-| **TrueType / OpenType Font** | `.ttf`, `.otf` | `File -> Import TrueType Font...` | Generating proportional `8×8`..`32×32` game fonts with automatic kerning tables for title screens and RPG dialogue. |
+| **Modern Images & PETSCII** | `.png`, `.bmp`, `.jpg`, `.gif` | `File -> Import Image (PNG/BMP/JPG)...` | Converting hand-drawn pixel art, concept paintings, or photos into C64 Text, Bitmap, or PETSCII screens. |
+| **Koala Painter** | `.koa`, `.kla` | `File -> Import Koala Image...` or Drag & Drop | Editing or repurposing `10,002` / `10,003`-byte C64 multicolor bitmaps. |
+| **TrueType / OpenType Font** | `.ttf`, `.otf` | `File -> Import TTF Font...` | Generating proportional `8×8`..`32×32` game fonts with automatic kerning tables for title screens and RPG dialogue. |
 | **Raw / PRG / Atari Font** | `.raw`, `.bin`, `.prg`, `.64c`, `.fnt` | `File -> Open` or `File -> Import Binary...` | Loading standalone charsets, Atari `.fnt` fonts, or assembling a project from separate charset, map, and color binaries. |
 
 ---
@@ -30,7 +30,7 @@ Save a snapshot in VICE (`Snapshot -> Save snapshot image...`) and drop the `.vs
 ### Open a Snapshot, Switch C128 Banks, and Load Recipes
 
 1. Drop a `.vsf` file onto VChar64 or select **`File -> Import VICE Snapshot...`**.
-2. VChar64 parses `C64MEM` or `C128MEM` (both 128 KiB 2-bank and 256 KiB 4-bank snapshots), `$D800` Color RAM, and all VIC-II registers (`$D011`–`$D02E`). It remembers the last opened `.vsf` path and loads it again automatically when you reopen the dialog.
+2. VChar64 parses `C64MEM` or `C128MEM` (both 128 KiB 2-bank and 256 KiB 4-bank snapshots), `$D800` Color RAM, and VIC-II display registers (`$D011`–`$D024`). It remembers the last opened `.vsf` path and loads it again automatically when you reopen the dialog.
 3. For Commodore 128 snapshots, use the **RAM Bank** selector (`Bank 0`–`Bank 3`) in the top bar to switch banks. Empty banks show an `(empty)` label.
 4. Read the **Hardware Telemetry Bar** to see the machine badge (`[C64]`, `[C128 B0–B3]`, or `[SEUCK]`) and active 16 KiB **VIC Bank**. It also shows the decoded video mode (`$D011`, `$D016`, `$D018`) and background colors.
 5. Save reusable presets locally with **Preset** (`Load`, `Save...`, `Delete`), or click **Reset to VIC-II** to restore detected hardware values.
@@ -46,7 +46,7 @@ Two-column VICE Snapshot Studio (`ImportVICEDialog`) showing the 64 KiB Memory M
 
 The Studio uses a two-column layout (`1280×860` default). It places a **64 KiB Visual Memory Map Bar** on top and a collapsible **Smart Discovery** sidebar on the left:
 
-- **64 KiB Visual Memory Map Bar (`$0000`–`$FFFF`)**: Paints all 256 memory pages by detected content type. Regions cover 6502 code, charsets, screen RAM, tile tables, world maps, bitmaps, and empty pages. Active pointer pins (`CS`, `SR`, `TL`, `MP`) mark your current addresses.
+- **64 KiB Visual Memory Map Bar (`$0000`–`$FFFF`)**: Paints all 256 memory pages by detected content type. Regions cover 6502 code, charsets, screen RAM, world maps, bitmaps, and empty pages. Active pointer pins (`CS`, `SR`, `TL`, `MP`) mark your current addresses.
     - Click any classified region to jump its matching pointer and switch directly to that asset tab.
     - Click an unclassified region to move the active tab's focused address pointer.
     - Drag any pin (`CS`, `SR`, `TL`, `MP`) across the bar to scrub through RAM live.
@@ -98,7 +98,7 @@ Use the bottom **Import Destination & Assets** panel to choose where ripped asse
 - **Create New Project** *(default from Main Window)*: Opens a new project tab with only the assets you check (`Charset`/`Bitmap`, `Tileset`, `Materials`, `Map`, and `VIC Colors`). Any active map crop applies automatically to the imported map.
 - **Import into Current Project**: Merges selected assets directly into your open `.vchar64proj` inside **one single `Ctrl+Z` Undo step** without creating a new tab.
     - **Charset (`256 chars`)**: Replaces character pixels in Text or ECM projects while keeping existing Materials, Terrains, Tile Tags, Tile Names, Maps, and Animations intact.
-    - **Tileset**: Replaces tile dimensions, Arbitrary tile composition table, and ripped tile or char colors in one undoable step. Checking **Tileset** also unlocks **Map** when the snapshot uses a different tile size (such as importing `8×8` tiles and maps into a `1×1` project).
+    - **Tileset**: Replaces tile dimensions, Arbitrary tile composition table, and ripped tile or char colors in one undoable step. Checking **Tileset** (or **Tileset (1x1)** when merging a Standard `1×1` snapshot into a multi-char project) also unlocks **Map** when the snapshot uses a different tile size.
     - **Materials**: Replaces the 256-entry 4-bit character materials table from Tab 2's **Materials @** RAM source.
     - **Map**: Select **New Map Tab** to append the ripped or cropped map as a new tab, even with different dimensions (such as `16×119` into `40×200`). Select **Replace Active Map** to overwrite and resize only the active map.
     - **VIC Colors**: Updates `$D021–$D024` in Text or ECM projects, or `$D021` only in Bitmap Multicolor targets.
@@ -108,9 +108,9 @@ Use the bottom **Import Destination & Assets** panel to choose where ripped asse
 
 ## Import Modern Images and PETSCII Conversion
 
-Select **`File -> Import Image...`** to convert `.png`, `.bmp`, `.jpg`, or `.gif` artwork into authentic C64 graphics:
+Select **`File -> Import Image (PNG/BMP/JPG)...`** to convert `.png`, `.bmp`, `.jpg`, or `.gif` artwork into authentic C64 graphics:
 
-- **Target Modes**: Convert images to **Text Hi-Res**, **Text Multicolor**, **ECM**, **Bitmap Hi-Res (`320×200`)**, **Bitmap Multicolor (`160×200`)**, or **PETSCII Art**. PETSCII mode matches each `8×8` cell to C64 ROM glyphs.
+- **Target Modes**: Convert images to **Text Hi-Res**, **Text Multicolor**, **ECM**, **Bitmap Hi-Res (`320×200`)**, **Bitmap Multicolor (`160×200`)**, or **PETSCII Art**. PETSCII mode matches each `8×8` cell to embedded C64 ROM glyphs (`Upper / Graphics` or `Lower / Upper`) across all comparison metrics, respects the source crop region, and disables controls that do not apply to PETSCII.
 - **Character Budgeting**: In Character modes, VChar64 merges similar `8×8` cells automatically to fit within the 256-character VIC-II hardware limit.
 - **Dithering and Palette**: Choose nearest-color, ordered Bayer, or Floyd-Steinberg dithering using your active palette (`Colodore`, `Pepto`, `VICE`, or custom `.vpl`), and lock or auto-select background registers.
 
@@ -120,7 +120,7 @@ Select **`File -> Import Image...`** to convert `.png`, `.bmp`, `.jpg`, or `.gif
 
 Use the Font Importer and Font Kerning editor when building proportional bitmap fonts for C64 RPG dialogue, intro scrollers, or title screens:
 
-1. Select **`File -> Import TrueType Font...`** and pick a system font or load an external `.ttf` or `.otf` file.
+1. Select **`File -> Import TTF Font...`** and pick a system font or load an external `.ttf` or `.otf` file.
 2. Pick a **Characters Preset** (`Uppercase`, `Alphanumeric`, `C64 Screen Codes`, `Printable ASCII`, or `Custom`) and set **Height (chars)** (`1` for `8px`, `2` for `16px`, up to `32`).
 3. Leave **Auto Width** checked to size tiles automatically, choose **Hi-Res** or **Multicolor**, and pick **Optical (Pixel Silhouette)** or **TrueType Native (TTF)** kerning.
 4. Inspect the live glyph grid, character budget (`Chars: 127 / 256`), and **Kerned Preview** banner, then click **Import**.
@@ -128,7 +128,7 @@ Use the Font Importer and Font Kerning editor when building proportional bitmap 
 ![TrueType Font Import Dialog](assets/screenshot_import_ttf.png)
 
 /// caption
-TrueType Font Importer (`File -> Import TrueType Font...`) converting `Arial Bold.ttf` into a `2×2` (`16×16 px`) Hi-Res alphanumeric font with live optical kerning ([`examples/demo_ttf_proportional_font.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_ttf_proportional_font.vchar64proj)).
+TrueType Font Importer (`File -> Import TTF Font...`) converting `Arial Bold.ttf` into a `2×2` (`16×16 px`) Hi-Res alphanumeric font with live optical kerning ([`examples/demo_ttf_proportional_font.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_ttf_proportional_font.vchar64proj)).
 ///
 
 5. Open **`Tile -> Font Kerning...`** to test sample phrases live, adjust per-glyph **Left Margin** and **Advance** widths, fine-tune pair **Delta (px)** offsets, or run **Auto-Calculate (Optical)** again.
@@ -146,6 +146,6 @@ Font Kerning Editor (`Tile -> Font Kerning...`) inspecting the 47 glyphs and 383
 
 After ripping a snapshot or importing an image, run **`Tools -> Optimize / Compress...`** to reclaim C64 RAM:
 
-- Deletes unused characters and unused tiles while re-indexing every map cell and tile reference.
+- Deletes unused characters and unused tiles while re-indexing every map cell, tile reference, animation, and terrain rule (keeping referenced animation frames intact).
 - Merges pixel-identical duplicate characters and tiles.
 - Shows exact before/after counts and byte savings before applying in a single undoable step.

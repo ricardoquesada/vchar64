@@ -74,7 +74,7 @@ Use the **Contiki TCP/IP server** for live previews on a real Commodore 64 CRT o
 
 1. Build or load `vchar64-server` from VChar64's `server/` directory on your Commodore 64.
 2. Read the IP address shown on your C64 screen.
-3. In VChar64, select **`Preview -> Connect...`**, enter your C64's IP address, and click **Connect**.
+3. In VChar64, select **`Preview -> TCP/IP Server -> Connect`**, enter your C64's IP address, and click **Connect**.
 4. VChar64 streams live charset, tile, color, and `40×25` screen updates over TCP while honoring the C64 receive buffer.
 
 ```mermaid

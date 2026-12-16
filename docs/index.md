@@ -53,7 +53,7 @@ Inspect charset editing, TrueType font import, level maps, collision overlays, a
 
 === "TrueType Fonts"
 
-    Convert system or external `.ttf` and `.otf` fonts into C64 charsets, tiles, specimen grids, and optical kerning tables (`File -> Import TrueType Font...`).
+    Convert system or external `.ttf` and `.otf` fonts into C64 charsets, tiles, specimen grids, and optical kerning tables (`File -> Import TTF Font...`).
 
     ![TrueType Font Import Dialog](assets/screenshot_import_ttf.png){ loading=lazy }
 
@@ -122,7 +122,7 @@ Inspect charset editing, TrueType font import, level maps, collision overlays, a
 | :material-wall: **4-Bit Edge & Corner Terrains** | Tag tiles with 4-bit `NESW` edges or `NW/NE/SW/SE` corners and paint connected walls, rivers, and roads (++a++). |
 | :material-map-marker-radius: **8-Bit Entities, Zones & Rooms** | Define compact 8-bit Entity types (up to 4 byte parameters), draw Trigger Zones (++shift++ + drag), overlay Flexi-Grid rooms, and export sorted tables. |
 | :material-play-box-multiple: **Tile & Charset Animations** | Build PAL `50 Hz` or NTSC `60 Hz` tile sequences and zero-extra-char charset pixel cycles with live playback (++p++). |
-| :material-memory: **Advanced VICE Snapshot Ripper** | Rip charsets, maps, `1×1..4×4` tile tables, custom Color RAM, and `40×25` bitmaps from `.vsf` snapshots. |
+| :material-memory: **VICE Snapshot Studio** | Rip or merge charsets, maps, `1×1..16×16` tile tables, custom Color RAM, materials, and `40×25` bitmaps from `.vsf` snapshots. |
 | :material-chip: **Hardware Profiles & Key Maps** | Switch between C64 VIC-II, Atari 8-bit ANTIC/GTIA, C16/Plus4 TED, C128 VDC, and ZX Spectrum, plus 7 Text Mode Key Map presets and `.kmp` files. |
 | :material-console: **Multi-Dialect Export & CLI** | Export to RAW, PRG, 64tass, KickAssembler, ca65, ACME, DASM, and ISO C17 via GUI, External Commands (++f5++), or `vchar64-cli`. |
 
@@ -161,7 +161,7 @@ Every example shown in this documentation ships inside the repository's `example
 | [`demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj) | Complete showcase with Materials, Entities, Trigger Zone, Animations, and Flexi-Grid. | [Materials](materials.md), [Entities](entities.md), [Animations](animations_and_preview.md) |
 | [`demo_dungeon_terrains.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_dungeon_terrains.vchar64proj) | 16-pattern Edge 4-bit (`NESW`) Stone Wall terrain set and autotiled dungeon fortress. | [Terrains & Autotiling](terrains.md) |
 | [`demo_ttf_proportional_font.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_ttf_proportional_font.vchar64proj) | TrueType imported `2×2` Hi-Res alphanumeric font with 383 optical kerning pairs. | [TrueType Fonts & Kerning](import_and_ripper.md#import-truetype-fonts-and-font-kerning) |
-| [`demo_vice_snapshot_rip.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_vice_snapshot_rip.vchar64proj) | Ripped VICE snapshot containing Charset, Screen RAM, and Entities. | [VICE Snapshot Importer](import_and_ripper.md#the-vice-snapshot-importer-vsf) |
+| [`demo_vice_snapshot_rip.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_vice_snapshot_rip.vchar64proj) | Ripped VICE snapshot containing Charset, Screen RAM, and VIC Colors. | [VICE Snapshot Studio](import_and_ripper.md#the-vice-snapshot-importer-vsf) |
 | [`demo_atari_antic_profile.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_atari_antic_profile.vchar64proj) | Atari 8-bit ANTIC/GTIA hardware profile with Atari internal Key Map and `1×1` font. | [Hardware Profiles & Key Maps](hardware_and_keymaps.md) |
 
 ---

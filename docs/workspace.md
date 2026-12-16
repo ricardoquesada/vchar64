@@ -34,7 +34,7 @@ VChar64 began as a dedicated Commodore 64 charset editor. You can still work dir
 Select **`View -> Layouts -> Charset Design`** to expand the **Charset** and **Tileset** docks across the bottom while keeping **Tile Inspector** large on the left:
 
 - **Pixel Editing in Tile Inspector**: Left-click to paint the active VIC-II pen, or right-click to paint Background (`$D021`). Toggle **Pixel Flood Fill**, **`1×1`/`2×2` Brush**, or **H/V Symmetry** from the Tile Inspector toolbar.
-- **Fast Glyph Transforms (`Tile` menu)**: Flip horizontally or vertically, rotate 90 degrees, shift pixels with wraparound (for scrolling charsets), invert bits, or swap pen colors (`Colors -> Swap Pens...`).
+- **Fast Glyph Transforms (`Tile` menu)**: Flip horizontally or vertically, rotate 90 degrees, shift pixels with wraparound (for scrolling charsets), invert bits, or swap pen colors (`Tile -> Swap Pens...`).
 - **Tile Compose Mode**: For `2×2` or larger demoscene fonts, build glyphs from shared `8×8` characters in the **Charset** dock so duplicate corners and borders reuse one character slot.
 - **Direct Binary Round-Trip**: Open or export raw `2 KiB` charsets (`.raw`, `.64c`, `.prg`, or Atari `.fnt`) directly when you only need character data.
 
@@ -115,4 +115,4 @@ One `.vchar64proj` v6 file holds up to **255 maps** with independent dimensions.
 
 - **Select Same Tile** (++s++): Highlights every cell on the active map that matches the selected tile.
 - **Find Current Tile in Map** / **Find Current Char in Tileset & Map** (`Map` menu): Highlights every cell using that tile or glyph before you delete it.
-- **Optimize / Compress** (`Tools -> Optimize / Compress...`): Deletes duplicate or unused tiles and characters, keeps index `0` fixed when requested, and previews exact byte savings before applying.
+- **Optimize / Compress** (`Tools -> Optimize / Compress...`): Deletes duplicate or unused tiles and characters, keeps index `0` fixed when requested, preserves animation frames while remapping animations and terrains, and previews exact byte savings before applying.

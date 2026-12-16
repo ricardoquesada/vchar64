@@ -14,18 +14,21 @@ VChar64 is a multiplatform (Linux, macOS, Windows) desktop editor for creating C
 
 ## Layered Target Architecture
 
-`src/CMakeLists.txt` enforces a strict 3-target acyclic dependency graph so core domain logic and network protocols can be unit-tested headlessly without a window server:
+`src/CMakeLists.txt` enforces a strict layered acyclic dependency graph so core domain logic, VICE snapshot parsing, and network protocols can be unit-tested headlessly without a window server:
 
 1. **`vchar64_core` (`STATIC`)**: Headless C64/VIC-II document model (`State`), `QUndoCommand`s (`commands.*`), cached rasterizers (`CharsetImageCache`, `TileAtlasCache`, `DocumentImageRenderer`), `ClipboardCodec`, file importers/exporters (`StateImport`, `StateExport`, `FileUtils`), `Palette`, and `ActiveDocumentRelay`. Links **only** `Qt6::Core` and `Qt6::Gui` — never `Qt6::Widgets` or `Qt6::Network`.
-2. **`vchar64_net` (`STATIC`)**: Headless Contiki TCP live preview (`ServerPreview`, `ILivePreviewSink`, C89 wire protocol in `serverprotocol.h`) and HTTPS `AutoUpdater`. Links **only** `vchar64_core` and `Qt6::Network`.
-3. **`vchar64` (`EXECUTABLE`)**: Desktop `Qt6::Widgets` MDI shell (`MainWindow`), canvas/palette widgets, and dialogs.
+2. **`vchar64_vice` (`STATIC`)**: Headless VICE snapshot (`.vsf`) parser, smart discovery scanners, map/tileset ripper, and JSON recipe serialization (`src/vice/`). Links **only** `vchar64_core`, `Qt6::Core`, and `Qt6::Gui`.
+3. **`vchar64_net` (`STATIC`)**: Headless Contiki TCP live preview (`ServerPreview`, C89 wire protocol in `serverprotocol.h`) and HTTPS `AutoUpdater`. Links **only** `vchar64_core` and `Qt6::Network`.
+4. **`vchar64_ui` (`STATIC`)**: Desktop `Qt6::Widgets` MDI shell (`MainWindow`), canvas/palette widgets, VICE Snapshot Studio UI (`src/vice_ui/`), and dialogs. Links `vchar64_core`, `vchar64_vice`, `vchar64_net`, and `Qt6::Widgets`.
+5. **`vchar64` (`EXECUTABLE`)**: Thin desktop launcher linking `vchar64_ui`.
+6. **`vchar64-cli` (`EXECUTABLE`)**: Headless asset inspection and export CLI (`src/cli/`) linking **only** `vchar64_core`, `Qt6::Core`, and `Qt6::Gui`.
 
 All library, executable, and test targets link privately against `vchar64_warnings` (`cmake/VChar64CompilerOptions.cmake`), enabling `-Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Wnon-virtual-dtor -Wold-style-cast -Wcast-align -Woverloaded-virtual -Wnull-dereference -Wformat=2`. Every change must compile with zero warnings.
 
 ## Directory Structure
 
-- `src/`: Application source code (`src/core/`, `src/preview/`, `src/ui/`, widgets, and dialogs).
-- `tests/unit_tests/`: Headless Qt Test suites (`tst_state_and_commands`, `tst_stateimport`, `tst_stateexport`, `tst_assetoptimizer`, `tst_imageconverter`, `tst_viewport_navigation`, `tst_clipboard_and_network`).
+- `src/`: Application source code (`src/cli/`, `src/core/`, `src/preview/`, `src/ui/`, `src/vice/`, `src/vice_ui/`, widgets, and dialogs).
+- `tests/unit_tests/`: 15 headless Qt Test suites (`tst_state_and_commands`, `tst_stateimport`, `tst_stateexport`, `tst_assetoptimizer`, `tst_imageconverter`, `tst_fontimporter`, `tst_fontimporter_raster`, `tst_fontkerning`, `tst_viewport_navigation`, `tst_clipboard_and_network`, `tst_tier1_features`, `tst_tier2_features`, `tst_tier3_features`, `tst_vice_studio`, `tst_gui_workflows`).
 - `translations/`: Qt Linguist translation catalogs (`vchar64_es.ts`).
 - `server/`: Commodore 64 / Contiki TCP/IP live-preview receiver.
 - `cmake/`: Shared compiler warning, sanitizer, and macOS SDK CMake modules.
@@ -69,7 +72,7 @@ VChar64 pairs `.clang-format` (`BasedOnStyle: WebKit`) layout with **Google C++ 
 
 ### 1. Naming Boundary (`.h` vs `.cpp`)
 
-- **Headers (`src/**/*.h`)**: Preserve existing Qt/project API names for classes (`PascalCase`), methods/signals/slots (`camelCase`), and member fields (`_camelCase` or `ui`) so public contracts, Qt `moc`/`uic` bindings, and unit tests remain stable.
+- **Headers (`src/**/*.h`)**: Preserve existing Qt/project API names for classes (`PascalCase`), methods/signals/slots (`camelCase`), and member fields (`_camelCase` or `ui`) so public contracts, Qt `moc`/`uic` bindings, and unit tests remain stable. Use `#ifndef VCHAR64_..._H_` include guards (matching the file path) and consistent section ordering (`public` -> `public slots` -> `signals` -> `protected` -> `private slots` -> `private`).
 - **`.cpp` Internals (`src/**/*.cpp`)**:
     - **Parameters & local variables**: `lower_snake_case` with descriptive domain names (`is_multicolor`, `tile_width`, `char_bytes`, `active_palette`). Avoid cryptic abbreviations (`ismc`, `tw`, `chardef`, `res`, `ret`, `tmp`, standalone `idx`).
     - **File-local helper functions & types**: `PascalCase` (`ResolveCharPixelColorIndex`, `StartupBanner`), with `lower_snake_case` fields on file-local structs.
@@ -92,5 +95,5 @@ VChar64 pairs `.clang-format` (`BasedOnStyle: WebKit`) layout with **Google C++ 
 ### 4. Comments, Licenses & Qt Translations
 
 - **License headers**: Preserve the Apache 2.0 `/*** ... ***/` copyright block at the top of every source file.
-- **Google-style `//` prose comments in `.cpp` files**: Below the license header, use `//` line comments written in clear, complete sentences explaining *what* and *why* (including what returned values represent on non-trivial helpers). Do not use Doxygen tags (`@file`, `@brief`, `@param`, `@return`) or `/* ... */` block comments in `.cpp` files.
+- **Google-style `//` prose comments**: Below the license header, use `//` line comments in both `.h` and `.cpp` files (except the C89 wire protocol header `src/serverprotocol.h`) written in clear, complete sentences explaining *what* and *why* (including what returned values represent on non-trivial helpers). Do not use Doxygen tags (`@file`, `@brief`, `@param`, `@return`) or `/* ... */` block comments.
 - **Translation stability**: Never alter string literals or context names passed to `tr(...)`, `QCoreApplication::translate(...)`, or `QT_TR_NOOP(...)` during refactors unless intentionally updating `translations/vchar64_es.ts`. Keep `tr(...)` calls inside `QObject` subclass methods (or qualify explicitly as `ClassName::tr(...)` in helpers) so Qt `lupdate` preserves the translation context.

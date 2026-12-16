@@ -37,7 +37,7 @@ Open **`Colors -> Palette`** to change how the 16 colors appear on your monitor.
 
 - **Built-in C64 Palettes**: Choose **Colodore**, **Pepto**, **VICE**, **CCS64**, **Frodo**, or **Grayscale**.
 - **Sort by Luminance (Ramp)** (`Colors -> Palette -> Sort by Luminance (Ramp)`): Sorts palette swatches from darkest (`Black`, `Blue`, `Brown`) to brightest (`Yellow`, `White`). Use this when picking shading gradients or anti-aliasing ramps without changing VIC-II color numbers.
-- **Custom VICE Palette (`.vpl`)**: Select **`Colors -> Palette -> Load Custom VICE Palette (.vpl)...`** to load a custom VICE `.vpl` palette file (or pass `--vpl mypalette.vpl` to `vchar64-cli`).
+- **Custom VICE Palette (`.vpl`)**: Select **`Colors -> Palette -> Load Custom VICE Palette (.vpl)...`** to load a custom VICE `.vpl` palette file.
 
 ---
 

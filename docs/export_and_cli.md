@@ -32,7 +32,7 @@ Select only the sections your game needs (each section writes a suffix like `-ch
 - **Colors / Screen Colors / Char Colors**: `$D800` Color RAM, Bitmap Screen RAM color nibbles, or per-character attribute bytes.
 - **Materials**: 4-bit character material table plus `MAT_<NAME>` constants.
 - **Tile Tags**: 8-bit per-tile gameplay tags.
-- **Entities & Trigger Zones**: Sorted entity spawn records, trigger zone rectangles, and `ENT_<NAME>` constants.
+- **Entities & Trigger Zones**: Sorted entity spawn records, trigger zone rectangles (included in ASM, C, RAW, and PRG exports), and `ENT_<NAME>` constants.
 - **Font Kerning**: Adaptive-width proportional font kerning header, margins, advances, and pair offsets.
 
 ---
@@ -140,8 +140,8 @@ Use External Commands to assemble your game and launch VICE directly from inside
 | `%exportdir` | Directory of the last exported output |
 | `%clibin` | Full path to the bundled `vchar64-cli` executable |
 
-3. Check **Save project before running** or **Quick-export before running**.
-4. Press ++f5++ (`Tools -> Run External Command`) to save, export, assemble, and launch your build. VChar64 shows command stdout and stderr inside the dialog.
+3. Check **Save project before running** or **Run quick export before running**.
+4. Press ++f5++ (`Tools -> Run External Command`) to save, export, assemble, and launch your build. VChar64 expands macros in a single pass with automatic shell quoting and runs the command asynchronously in a non-modal output window with **Terminate** and **Close** controls.
 
 ```bash
 # Example External Command (64tass + VICE):
@@ -168,8 +168,8 @@ vchar64-cli <info|export> <project> [options]
 | `export <project>` | `-o`, `--out <path>` | Output base filename or destination directory (required for `export`). |
 | `-f`, `--format` | `raw`, `prg`, `asm`, `c` | Target export format. |
 | `--dialect` | `64tass`, `kickasm`, `ca65`, `acme`, `dasm` | 6502 assembler syntax for `asm` (default: `64tass`). |
-| `--addr` | `$2000` or `0x2000` | Load address for `prg`. |
-| `--sections` | `all` or comma list: `charset`, `map`, `colors`, `char-colors`, `tiles`, `screen-colors`, `materials`, `tile-tags`, `kerning`, `entities` | Sections to emit. |
+| `--addr` | `$2000`, `0x2000`, or decimal (`0..65535`) | Load address applied to all exported `prg` sections. |
+| `--sections` | `all` or comma list: `charset`, `map`, `colors`, `char-colors`, `tiles`, `screen-colors`, `materials`, `tile-tags`, `kerning`, `entities` | Sections to emit (rejects empty lists). |
 | `--map-order` | `row-major`, `column-major`, `room-sliced` | Map cell serialization order. |
 | `--rle` | *(flag)* | Compresses exported map and color planes with PackBits RLE. |
 | `--bundle` | *(flag)* | Combines all ASM or C sections into one output file. |
