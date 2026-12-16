@@ -84,6 +84,7 @@ limitations under the License.
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTemporaryDir>
+#include <QTextBrowser>
 #include <QTimer>
 #include <QToolButton>
 #include <QWheelEvent>
@@ -125,6 +126,7 @@ limitations under the License.
 #include "stateimport.h"
 #include "terraineditordialog.h"
 #include "ui/activedocumentrelay.h"
+#include "updatedialog.h"
 #include "vice/vicememoryanalyzer.h"
 #include "vice/vicemerge.h"
 #include "vice/viceripper.h"
@@ -631,6 +633,7 @@ private slots:
     void testViceDialogStandard1x1MergeInto2x2AndRecipeBounds();
     void testMainWindowTabLifecycleExternalPathsAndMapSwitch();
     void testAnimationEditorMultiSourceTilePreviewAndTerrainLazyPaint();
+    void testUpdateDialogAndHelpMenuCheckAction();
     void testCaptureDocumentationScreenshots();
 };
 
@@ -4338,6 +4341,58 @@ void TestGuiWorkflows::testAnimationEditorMultiSourceTilePreviewAndTerrainLazyPa
         QVERIFY(!large_dialog.grab().isNull());
         QVERIFY(!canvas->grab().isNull());
     }
+}
+
+void TestGuiWorkflows::testUpdateDialogAndHelpMenuCheckAction()
+{
+    // 1. UpdateDialog displays GitHub release metadata, plaintext notes, fallback text, and HTTPS gating.
+    UpdateInfo info;
+    info.version = QStringLiteral("1.9.0");
+    info.releaseName = QStringLiteral("VChar64 v1.9.0");
+    info.publishedAt = QStringLiteral("2026-12-15T18:30:00Z");
+    info.plainTextChanges = QStringLiteral("Highlights\n- [NEW] GitHub Releases update check");
+    info.httpsDownloadUrl = QUrl(QStringLiteral("https://github.com/ricardoquesada/vchar64/releases/tag/v1.9.0"));
+
+    UpdateDialog dialog(info);
+    dialog.show();
+    QApplication::processEvents();
+
+    QLabel* const title_label = dialog.findChild<QLabel*>(QStringLiteral("label"));
+    QLabel* const new_version_label = dialog.findChild<QLabel*>(QStringLiteral("labelNewVersion"));
+    QLabel* const published_label = dialog.findChild<QLabel*>(QStringLiteral("labelPublishedDate"));
+    QTextBrowser* const notes_browser = dialog.findChild<QTextBrowser*>(QStringLiteral("textBrowserChanges"));
+    QPushButton* const download_button = dialog.findChild<QPushButton*>(QStringLiteral("pushButtonDownload"));
+    QVERIFY(title_label && new_version_label && published_label && notes_browser && download_button);
+
+    QVERIFY(title_label->text().contains(QStringLiteral("VChar64 v1.9.0")));
+    QVERIFY(new_version_label->text().contains(QStringLiteral("v1.9.0")));
+    QVERIFY(published_label->isVisible());
+    QCOMPARE(notes_browser->toPlainText(), info.plainTextChanges);
+    QVERIFY(download_button->isEnabled());
+    QVERIFY(download_button->toolTip().contains(QStringLiteral("https://github.com/ricardoquesada/vchar64/releases/tag/v1.9.0")));
+
+    // Empty release notes fall back cleanly; non-HTTPS URL disables download button.
+    dialog.setChanges(QString());
+    QVERIFY(!notes_browser->toPlainText().isEmpty());
+    dialog.setPublishedAt(QString());
+    QVERIFY(!published_label->isVisible());
+    dialog.setUpdateURL(QUrl(QStringLiteral("http://insecure.example.com/v1.9.0")));
+    QVERIFY(!download_button->isEnabled());
+
+    // 2. MainWindow exposes Help -> Check for Updates... and shows UpdateDialog non-modally.
+    MainWindow* const main_window = MainWindow::getInstance();
+    QVERIFY(main_window != nullptr);
+    QAction* const check_updates_action = main_window->findChild<QAction*>(QStringLiteral("actionCheckForUpdates"));
+    QVERIFY(check_updates_action != nullptr);
+
+    main_window->onUpdateAvailable(info);
+    QApplication::processEvents();
+    UpdateDialog* const live_dialog = main_window->findChild<UpdateDialog*>();
+    QVERIFY(live_dialog != nullptr);
+    QVERIFY(live_dialog->isVisible());
+    QVERIFY(!live_dialog->isModal());
+    live_dialog->close();
+    QApplication::processEvents();
 }
 
 void TestGuiWorkflows::testCaptureDocumentationScreenshots()

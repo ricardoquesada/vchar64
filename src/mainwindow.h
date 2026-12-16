@@ -58,6 +58,7 @@ class MainWindow;
 
 class ActiveDocumentRelay;
 class BigCharWidget;
+class UpdateDialog;
 class WelcomeWidget;
 class ZoomableView;
 struct UpdateInfo;
@@ -131,6 +132,7 @@ public slots:
     void onUpdateAvailable(const UpdateInfo& info);
     void onUpdateUpToDate();
     void onUpdateCheckFailed(const QString& reason);
+    void onCheckForUpdatesRequested();
     void documentWasModified();
     void onActiveStateChanged(State* state);
     void onCharIndexUpdated(int charIndex);
@@ -420,6 +422,8 @@ private:
     bool _isShuttingDown = false;
     bool _startMaximized = true;
     bool _previewErrorActive = false;
+    bool _manualUpdateCheckPending = false;
+    QPointer<UpdateDialog> _updateDialog;
 
     QVector<QAction*> _recentFiles;
 

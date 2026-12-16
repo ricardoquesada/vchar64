@@ -79,24 +79,12 @@ Apply the `asd-ste100` skill (when available) and enforce both rules below:
 - **Prefer ("what" + ASD-STE100)**:
   `* [NEW] Place entities and trigger zones on maps (press N) and export entity tables to RAW, PRG, ASM, or C.`
 
-## 5. Update LATEST_VERSION.txt (Stable Releases Only)
+## 5. Verify and Notify User
 
-For stable releases, update `LATEST_VERSION.txt` (read by the HTTPS Auto
-Updater):
-
-- Update `stable_version: x.y.z`.
-- Update `stable_url: https://github.com/ricardoquesada/vchar64/releases/tag/vx.y.z`.
-- Update the `changes:` `<ul>...</ul>` list with concise user-facing highlights
-  from `CHANGELOG` (the updater converts `<li>` items to plain-text bullets).
-
-Do not update `LATEST_VERSION.txt` for pre-releases or unreleased development
-bumps unless the user explicitly asks.
-
-## 6. Verify and Notify User
-
-1. Verify that `CMakeLists.txt` and `src/res/Info.plist` (and
-   `LATEST_VERSION.txt`, if updated) match the new version and contain no stale
-   previous version strings.
+1. Verify that `CMakeLists.txt` and `src/res/Info.plist` match the new version
+   and contain no stale previous version strings. (AutoUpdater reads the
+   published GitHub Release directly, so no separate version manifest file is
+   needed.)
 2. Rebuild and run the headless unit test suite to verify the version bump
    builds cleanly and passes all tests:
 

@@ -30,9 +30,11 @@ limitations under the License.
 
 class QNetworkReply;
 
-// Sanitized, HTTPS-validated release update metadata emitted by `AutoUpdater`.
+// Sanitized, HTTPS-validated GitHub release metadata emitted by `AutoUpdater`.
 struct UpdateInfo {
     QString version;
+    QString releaseName;
+    QString publishedAt;
     QString plainTextChanges;
     QUrl httpsDownloadUrl;
 
@@ -41,22 +43,22 @@ struct UpdateInfo {
 
 Q_DECLARE_METATYPE(UpdateInfo)
 
-// Headless HTTPS release-manifest checker (`vchar64_net`).
+// Headless asynchronous HTTPS GitHub Releases update checker (`vchar64_net`).
 //
-// Enforces HTTPS-only request and download URLs
+// Queries the GitHub Releases API asynchronously without blocking the UI
+// thread, enforces HTTPS-only request and release URLs
 // (`QNetworkRequest::NoLessSafeRedirectPolicy`), a 10-second transfer timeout,
-// a 64 KiB streaming response cap, and HTML-to-plaintext changelog
-// sanitization with zero `Qt6::Widgets` or `QSettings` dependencies.
+// a 256 KiB streaming response cap, and HTML/Markdown-to-plaintext release
+// notes sanitization with zero `Qt6::Widgets` or `QSettings` dependencies.
 class AutoUpdater : public QObject {
     Q_OBJECT
 
 public:
-    // Canonical HTTPS endpoint hosting the `stable_version:` / `stable_url:` /
-    // `changes:` manifest.
-    static constexpr const char* kDefaultManifestUrl = "https://ricardoquesada.github.io/vchar64/LATEST_VERSION.txt";
-    // Hard streaming response cap (64 KiB) preventing memory exhaustion from
-    // rogue servers.
-    static constexpr qsizetype kMaxResponseBytes = 64 * 1024;
+    // Canonical GitHub REST API endpoint returning the latest published release.
+    static constexpr const char* kDefaultReleaseApiUrl = "https://api.github.com/repos/ricardoquesada/vchar64/releases/latest";
+    // Hard streaming response cap (256 KiB) preventing memory exhaustion while
+    // accommodating GitHub Releases JSON payloads with multiple platform assets.
+    static constexpr qsizetype kMaxResponseBytes = 256 * 1024;
     // Default transfer timeout (10,000 ms) applied to both `QNetworkRequest`
     // and `_timeoutTimer`.
     static constexpr int kDefaultTransferTimeoutMs = 10000;
@@ -78,10 +80,11 @@ public:
     [[nodiscard]] bool isInProgress() const noexcept { return _inProgress; }
     [[nodiscard]] qsizetype bufferedResponseBytes() const noexcept { return _rawResponse.size(); }
 
-    // Starts an asynchronous HTTPS update check against `kDefaultManifestUrl`.
+    // Starts a non-blocking asynchronous HTTPS update check against
+    // `kDefaultReleaseApiUrl`.
     void checkUpdate();
-    // Starts an asynchronous HTTPS update check against `requestedUrl` (rejects
-    // non-HTTPS immediately).
+    // Starts a non-blocking asynchronous HTTPS update check against
+    // `requestedUrl` (rejects non-HTTPS immediately).
     void checkUpdate(const QUrl& requestedUrl);
 
     // Resets streaming accumulators for deterministic offline chunk-ingestion
@@ -90,16 +93,16 @@ public:
     // Appends `chunk` while enforcing `kMaxResponseBytes`; aborts and returns
     // `false` on overflow.
     bool ingestResponseChunk(QByteArrayView chunk);
-    // Parses a complete UTF-8 manifest, validates semantic version and HTTPS
-    // download URL, and emits results.
-    void processManifestPayload(const QByteArray& utf8Manifest);
+    // Parses a complete UTF-8 GitHub release JSON payload, validates semantic
+    // version and HTTPS release URL, and emits results.
+    void processReleasePayload(const QByteArray& utf8Json);
 
     // Verifies `url.isValid()`, non-relative URI, `"https"` scheme, and
     // non-empty host.
     [[nodiscard]] static bool isStrictHttpsUrl(const QUrl& url) noexcept;
-    // Converts untrusted HTML changelog markup into plain text so UI views
-    // never execute rich-text tags.
-    [[nodiscard]] static QString sanitizeChangelogHtmlToPlainText(const QString& rawChanges);
+    // Converts untrusted GitHub release notes (Markdown and/or HTML) into clean
+    // plain text so UI views never execute rich-text tags or external fetches.
+    [[nodiscard]] static QString sanitizeReleaseNotesToPlainText(const QString& rawNotes);
 
 signals:
     void updateAvailable(const UpdateInfo& info);

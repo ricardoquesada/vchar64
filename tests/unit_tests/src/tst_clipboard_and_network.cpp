@@ -450,8 +450,8 @@ private slots:
     void testC64PreviewBuildersArbitraryAndFitGuard();
     void testServerPreviewArbitraryTileUpdatedAndCompositionUpdated();
     void testAutoUpdaterOfflineHttpsSchemeEnforcement();
-    void testAutoUpdaterOffline64KiBStreamingCap();
-    void testAutoUpdaterHtmlSanitizationStrictHttpsUrlAndSignals();
+    void testAutoUpdaterOffline256KiBStreamingCap();
+    void testAutoUpdaterGitHubReleaseJsonSanitizationAndSignals();
     void testClipboardCodecV5BitmapCharset16BitTilesAndScreenColors();
     void testClipboardCodecInterleavedMax255Enforcement();
     void testServerPreviewBitmapModeGuardNoWirePackets();
@@ -1742,12 +1742,12 @@ void TestClipboardAndNetwork::testServerPreviewEcmTileUpdatedDedupAndBytesUpdate
 
 void TestClipboardAndNetwork::testAutoUpdaterOfflineHttpsSchemeEnforcement()
 {
-    const QUrl default_url(QString::fromLatin1(AutoUpdater::kDefaultManifestUrl));
+    const QUrl default_url(QString::fromLatin1(AutoUpdater::kDefaultReleaseApiUrl));
     QVERIFY(default_url.isValid());
     QCOMPARE(default_url.scheme(), QStringLiteral("https"));
     QCOMPARE(
         default_url.toString(),
-        QStringLiteral("https://ricardoquesada.github.io/vchar64/LATEST_VERSION.txt"));
+        QStringLiteral("https://api.github.com/repos/ricardoquesada/vchar64/releases/latest"));
     QVERIFY(AutoUpdater::isStrictHttpsUrl(default_url));
 
     AutoUpdater updater;
@@ -1756,9 +1756,9 @@ void TestClipboardAndNetwork::testAutoUpdaterOfflineHttpsSchemeEnforcement()
     QSignalSpy failed_spy(&updater, &AutoUpdater::checkFailed);
 
     const std::array<QUrl, 3> rejected_urls {
-        QUrl(QStringLiteral("http://127.0.0.1:9/LATEST_VERSION.txt")),
+        QUrl(QStringLiteral("http://127.0.0.1:9/releases/latest")),
         QUrl(QStringLiteral("file:///etc/passwd")),
-        QUrl(QStringLiteral("ftp://example.com/LATEST_VERSION.txt")),
+        QUrl(QStringLiteral("ftp://example.com/releases/latest")),
     };
 
     int expected_failures = 0;
@@ -1780,7 +1780,7 @@ void TestClipboardAndNetwork::testAutoUpdaterOfflineHttpsSchemeEnforcement()
     AutoUpdater::deleteInstance();
 }
 
-void TestClipboardAndNetwork::testAutoUpdaterOffline64KiBStreamingCap()
+void TestClipboardAndNetwork::testAutoUpdaterOffline256KiBStreamingCap()
 {
     AutoUpdater updater;
     updater.setCurrentVersion(QStringLiteral("1.0.0"));
@@ -1788,20 +1788,20 @@ void TestClipboardAndNetwork::testAutoUpdaterOffline64KiBStreamingCap()
     QSignalSpy available_spy(&updater, &AutoUpdater::updateAvailable);
     QSignalSpy failed_spy(&updater, &AutoUpdater::checkFailed);
 
-    const QByteArray chunk_32_kib(32 * 1024, 'A');
+    const QByteArray chunk_128_kib(128 * 1024, 'A');
     const QByteArray chunk_1_byte(1, 'B');
 
     updater.beginStreamingCheck();
     QVERIFY(updater.isInProgress());
 
-    // 32 KiB + 32 KiB == 65,536 bytes (exact 64 KiB cap): still accepted.
-    QVERIFY(updater.ingestResponseChunk(chunk_32_kib));
-    QCOMPARE(updater.bufferedResponseBytes(), 32 * 1024);
-    QVERIFY(updater.ingestResponseChunk(chunk_32_kib));
-    QCOMPARE(updater.bufferedResponseBytes(), 64 * 1024);
+    // 128 KiB + 128 KiB == 262,144 bytes (exact 256 KiB cap): still accepted.
+    QVERIFY(updater.ingestResponseChunk(chunk_128_kib));
+    QCOMPARE(updater.bufferedResponseBytes(), 128 * 1024);
+    QVERIFY(updater.ingestResponseChunk(chunk_128_kib));
+    QCOMPARE(updater.bufferedResponseBytes(), 256 * 1024);
     QCOMPARE(failed_spy.count(), 0);
 
-    // + 1 byte == 65,537 bytes (> 64 KiB): immediately aborts, clears buffer, emits checkFailed.
+    // + 1 byte == 262,145 bytes (> 256 KiB): immediately aborts, clears buffer, emits checkFailed.
     QVERIFY(!updater.ingestResponseChunk(chunk_1_byte));
     QVERIFY(!updater.isInProgress());
     QCOMPARE(updater.bufferedResponseBytes(), 0);
@@ -1809,28 +1809,29 @@ void TestClipboardAndNetwork::testAutoUpdaterOffline64KiBStreamingCap()
     QCOMPARE(available_spy.count(), 0);
 }
 
-void TestClipboardAndNetwork::testAutoUpdaterHtmlSanitizationStrictHttpsUrlAndSignals()
+void TestClipboardAndNetwork::testAutoUpdaterGitHubReleaseJsonSanitizationAndSignals()
 {
     AutoUpdater updater;
     updater.setCurrentVersion(QStringLiteral("1.0.0"));
 
-    // (A) Newer version 1.2.0 with HTTPS release URL and HTML changelog containing <script>.
+    // (A) Newer GitHub release v1.2.0 with Markdown + embedded HTML/<script> release notes.
     {
         QSignalSpy available_spy(&updater, &AutoUpdater::updateAvailable);
         QSignalSpy up_to_date_spy(&updater, &AutoUpdater::upToDate);
         QSignalSpy failed_spy(&updater, &AutoUpdater::checkFailed);
 
-        const QByteArray manifest_a = QByteArrayLiteral(
-            "stable_version: 1.2.0\n"
-            "stable_url: https://github.com/ricardoquesada/vchar64/releases/tag/v1.2.0\n"
-            "changes:\n"
-            "<ul>\n"
-            "<li>[NEW] Fast <b>Atlas</b></li>\n"
-            "<li>[FIX] CTM5 bounds</li>\n"
-            "</ul>\n"
-            "<script>evil()</script>\n");
+        const QByteArray payload_a = QByteArrayLiteral(
+            "{\n"
+            "  \"tag_name\": \"v1.2.0\",\n"
+            "  \"name\": \"VChar64 v1.2.0\",\n"
+            "  \"published_at\": \"2026-12-15T18:30:00Z\",\n"
+            "  \"draft\": false,\n"
+            "  \"prerelease\": false,\n"
+            "  \"html_url\": \"https://github.com/ricardoquesada/vchar64/releases/tag/v1.2.0\",\n"
+            "  \"body\": \"## Highlights\\r\\n* **[NEW]** Fast `Atlas` ([docs](https://example.com))\\r\\n<ul><li>[FIX] CTM5 <b>bounds</b></li></ul><script>evil()</script>\"\n"
+            "}\n");
 
-        updater.processManifestPayload(manifest_a);
+        updater.processReleasePayload(payload_a);
 
         QCOMPARE(available_spy.count(), 1);
         QCOMPARE(up_to_date_spy.count(), 0);
@@ -1838,12 +1839,14 @@ void TestClipboardAndNetwork::testAutoUpdaterHtmlSanitizationStrictHttpsUrlAndSi
 
         const UpdateInfo info = available_spy.at(0).at(0).value<UpdateInfo>();
         QCOMPARE(info.version, QStringLiteral("1.2.0"));
+        QCOMPARE(info.releaseName, QStringLiteral("VChar64 v1.2.0"));
+        QCOMPARE(info.publishedAt, QStringLiteral("2026-12-15T18:30:00Z"));
         QCOMPARE(
             info.httpsDownloadUrl,
             QUrl(QStringLiteral("https://github.com/ricardoquesada/vchar64/releases/tag/v1.2.0")));
         QCOMPARE(
             info.plainTextChanges,
-            QStringLiteral("- [NEW] Fast Atlas\n- [FIX] CTM5 bounds"));
+            QStringLiteral("Highlights\n- [NEW] Fast Atlas (docs)\n- [FIX] CTM5 bounds"));
         QVERIFY(!info.plainTextChanges.contains(QStringLiteral("<ul>"), Qt::CaseInsensitive));
         QVERIFY(!info.plainTextChanges.contains(QStringLiteral("<li>"), Qt::CaseInsensitive));
         QVERIFY(!info.plainTextChanges.contains(QStringLiteral("<b>"), Qt::CaseInsensitive));
@@ -1851,22 +1854,27 @@ void TestClipboardAndNetwork::testAutoUpdaterHtmlSanitizationStrictHttpsUrlAndSi
         QVERIFY(!info.plainTextChanges.contains(QStringLiteral("evil"), Qt::CaseInsensitive));
     }
 
-    // (B) Equal (1.0.0) and older (0.9.5) versions emit upToDate() and zero updateAvailable.
-    for (const QByteArray& version_text : { QByteArrayLiteral("1.0.0"), QByteArrayLiteral("0.9.5") }) {
+    // (B) Equal (v1.0.0), older (0.9.5), draft, prerelease, and SemVer prerelease tags emit upToDate().
+    const std::array<QByteArray, 5> up_to_date_payloads {
+        QByteArrayLiteral("{\"tag_name\":\"v1.0.0\",\"html_url\":\"https://github.com/ricardoquesada/vchar64/releases/tag/v1.0.0\",\"body\":\"\"}"),
+        QByteArrayLiteral("{\"tag_name\":\"0.9.5\",\"html_url\":\"https://github.com/ricardoquesada/vchar64/releases/tag/v0.9.5\",\"body\":\"\"}"),
+        QByteArrayLiteral("{\"tag_name\":\"v2.0.0\",\"draft\":true,\"html_url\":\"https://github.com/ricardoquesada/vchar64/releases/tag/v2.0.0\",\"body\":\"\"}"),
+        QByteArrayLiteral("{\"tag_name\":\"v2.0.0\",\"prerelease\":true,\"html_url\":\"https://github.com/ricardoquesada/vchar64/releases/tag/v2.0.0\",\"body\":\"\"}"),
+        QByteArrayLiteral("{\"tag_name\":\"v2.0.0-beta.1\",\"html_url\":\"https://github.com/ricardoquesada/vchar64/releases/tag/v2.0.0-beta.1\",\"body\":\"\"}"),
+    };
+    for (const QByteArray& payload : up_to_date_payloads) {
         QSignalSpy available_spy(&updater, &AutoUpdater::updateAvailable);
         QSignalSpy up_to_date_spy(&updater, &AutoUpdater::upToDate);
         QSignalSpy failed_spy(&updater, &AutoUpdater::checkFailed);
 
-        const QByteArray manifest_b = QByteArrayLiteral("stable_version: ") + version_text
-            + QByteArrayLiteral("\nstable_url: https://github.com/ricardoquesada/vchar64/releases\nchanges:\nNone\n");
-        updater.processManifestPayload(manifest_b);
+        updater.processReleasePayload(payload);
 
         QCOMPARE(up_to_date_spy.count(), 1);
         QCOMPARE(available_spy.count(), 0);
         QCOMPARE(failed_spy.count(), 0);
     }
 
-    // (C) Unsafe stable_url schemes/paths are strictly rejected (never emitting updateAvailable).
+    // (C) Unsafe html_url schemes/paths are strictly rejected (never emitting updateAvailable).
     const std::array<QByteArray, 4> unsafe_urls {
         QByteArrayLiteral("http://evil.com/v.exe"),
         QByteArrayLiteral("file:///Applications/Calculator.app"),
@@ -1881,10 +1889,28 @@ void TestClipboardAndNetwork::testAutoUpdaterHtmlSanitizationStrictHttpsUrlAndSi
         QSignalSpy up_to_date_spy(&updater, &AutoUpdater::upToDate);
         QSignalSpy failed_spy(&updater, &AutoUpdater::checkFailed);
 
-        const QByteArray manifest_c = QByteArrayLiteral("stable_version: 1.2.0\nstable_url: ")
+        const QByteArray payload_c = QByteArrayLiteral("{\"tag_name\":\"v1.2.0\",\"html_url\":\"")
             + unsafe_url
-            + QByteArrayLiteral("\nchanges:\n<li>Update</li>\n");
-        updater.processManifestPayload(manifest_c);
+            + QByteArrayLiteral("\",\"body\":\"Update\"}");
+        updater.processReleasePayload(payload_c);
+
+        QCOMPARE(available_spy.count(), 0);
+        QCOMPARE(up_to_date_spy.count(), 0);
+        QCOMPARE(failed_spy.count(), 1);
+    }
+
+    // (D) Malformed JSON and missing/invalid tag_name emit checkFailed.
+    const std::array<QByteArray, 3> malformed_payloads {
+        QByteArrayLiteral("not json at all"),
+        QByteArrayLiteral("[]"),
+        QByteArrayLiteral("{\"tag_name\":\"not-a-version\",\"html_url\":\"https://github.com/ricardoquesada/vchar64/releases\"}"),
+    };
+    for (const QByteArray& bad_payload : malformed_payloads) {
+        QSignalSpy available_spy(&updater, &AutoUpdater::updateAvailable);
+        QSignalSpy up_to_date_spy(&updater, &AutoUpdater::upToDate);
+        QSignalSpy failed_spy(&updater, &AutoUpdater::checkFailed);
+
+        updater.processReleasePayload(bad_payload);
 
         QCOMPARE(available_spy.count(), 0);
         QCOMPARE(up_to_date_spy.count(), 0);

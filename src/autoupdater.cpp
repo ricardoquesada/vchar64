@@ -14,11 +14,13 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Implementation of the hardened HTTPS release-manifest checker (vchar64_net).
+// Implementation of the hardened asynchronous GitHub Releases update checker
+// (`vchar64_net`).
 //
-// Enforces NoLessSafeRedirectPolicy, a 64 KiB streaming response budget,
-// 10-second inactivity/transfer timeouts, and tag-stripping HTML-to-plaintext
-// changelog conversion before emitting UpdateInfo to GUI listeners.
+// Queries the GitHub REST API asynchronously on Qt's network backend, enforces
+// NoLessSafeRedirectPolicy, a 256 KiB streaming response budget, 10-second
+// inactivity/transfer timeouts, and tag-stripping HTML/Markdown-to-plaintext
+// release notes sanitization before emitting UpdateInfo to GUI listeners.
 
 #include "autoupdater.h"
 
@@ -28,6 +30,9 @@ limitations under the License.
 #include <QByteArrayView>
 #include <QCoreApplication>
 #include <QIODevice>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
 #include <QLatin1Char>
 #include <QLatin1String>
 #include <QMetaType>
@@ -38,13 +43,54 @@ limitations under the License.
 #include <QString>
 #include <QStringList>
 #include <QUrl>
+#include <QVariant>
 #include <QVersionNumber>
 
 namespace {
 
-constexpr QLatin1String kVersionPrefix("stable_version:");
-constexpr QLatin1String kUrlPrefix("stable_url:");
-constexpr QLatin1String kChangesPrefix("changes:");
+// Strips a leading 'v'/'V' prefix from a Git tag or version string.
+[[nodiscard]] QString StripLeadingVersionPrefix(const QString& raw_version)
+{
+    QString trimmed = raw_version.trimmed();
+    if (trimmed.size() >= 2 && (trimmed.startsWith(QLatin1Char('v')) || trimmed.startsWith(QLatin1Char('V')))) {
+        trimmed.remove(0, 1);
+    }
+    return trimmed;
+}
+
+// Parses `raw_version` into a numeric `QVersionNumber` and reports whether a
+// SemVer pre-release suffix (such as `-beta.1` or `-rc.2`) follows the core
+// version. Returns a null `QVersionNumber` when the tag is invalid.
+[[nodiscard]] QVersionNumber ParseSemanticVersion(
+    const QString& raw_version,
+    QString* normalized_out,
+    bool* is_prerelease_suffix_out)
+{
+    const QString stripped = StripLeadingVersionPrefix(raw_version);
+    if (stripped.isEmpty()) {
+        return { };
+    }
+
+    qsizetype suffix_index = 0;
+    const QVersionNumber parsed = QVersionNumber::fromString(stripped, &suffix_index);
+    if (parsed.isNull()) {
+        return { };
+    }
+
+    const QString suffix = stripped.mid(suffix_index).trimmed();
+    const bool has_prerelease_suffix = suffix.startsWith(QLatin1Char('-'));
+    if (!suffix.isEmpty() && !has_prerelease_suffix && !suffix.startsWith(QLatin1Char('+'))) {
+        return { };
+    }
+
+    if (normalized_out != nullptr) {
+        *normalized_out = stripped.left(suffix_index);
+    }
+    if (is_prerelease_suffix_out != nullptr) {
+        *is_prerelease_suffix_out = has_prerelease_suffix;
+    }
+    return parsed;
+}
 
 } // namespace
 
@@ -100,7 +146,7 @@ void AutoUpdater::setCurrentVersion(const QString& version)
 
 void AutoUpdater::checkUpdate()
 {
-    checkUpdate(QUrl(QString::fromLatin1(kDefaultManifestUrl), QUrl::StrictMode));
+    checkUpdate(QUrl(QString::fromLatin1(kDefaultReleaseApiUrl), QUrl::StrictMode));
 }
 
 void AutoUpdater::checkUpdate(const QUrl& requested_url)
@@ -150,7 +196,7 @@ bool AutoUpdater::ingestResponseChunk(QByteArrayView chunk)
             active_reply->deleteLater();
         }
 
-        failCheck(tr("Update manifest exceeded maximum allowed size of 64 KiB."));
+        failCheck(tr("Release response exceeded maximum allowed size of 256 KiB."));
         return false;
     }
 
@@ -158,75 +204,72 @@ bool AutoUpdater::ingestResponseChunk(QByteArrayView chunk)
     return true;
 }
 
-void AutoUpdater::processManifestPayload(const QByteArray& utf8_manifest)
+void AutoUpdater::processReleasePayload(const QByteArray& utf8_json)
 {
     _inProgress = false;
 
-    if (utf8_manifest.size() > kMaxResponseBytes) {
-        failCheck(tr("Update manifest exceeded maximum allowed size of 64 KiB."));
+    if (utf8_json.size() > kMaxResponseBytes) {
+        failCheck(tr("Release response exceeded maximum allowed size of 256 KiB."));
         return;
     }
 
-    QString manifest_text = QString::fromUtf8(utf8_manifest);
-    manifest_text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
-    manifest_text.replace(QLatin1Char('\r'), QLatin1Char('\n'));
-
-    QString raw_version;
-    QString raw_url;
-    QStringList raw_changes_lines;
-    bool in_changes = false;
-
-    const QStringList lines = manifest_text.split(QLatin1Char('\n'));
-    for (const QString& line : lines) {
-        const QString trimmed = line.trimmed();
-        if (trimmed.startsWith(QLatin1Char('#'))) {
-            continue;
-        }
-
-        if (in_changes) {
-            raw_changes_lines.append(line);
-            continue;
-        }
-
-        if (trimmed.isEmpty()) {
-            continue;
-        }
-        if (trimmed.startsWith(kVersionPrefix)) {
-            raw_version = trimmed.mid(kVersionPrefix.size()).trimmed();
-        } else if (trimmed.startsWith(kUrlPrefix)) {
-            raw_url = trimmed.mid(kUrlPrefix.size()).trimmed();
-        } else if (trimmed.startsWith(kChangesPrefix)) {
-            in_changes = true;
-            const QString inline_changes = trimmed.mid(kChangesPrefix.size()).trimmed();
-            if (!inline_changes.isEmpty()) {
-                raw_changes_lines.append(inline_changes);
-            }
-        }
-    }
-
-    const QVersionNumber new_version = QVersionNumber::fromString(raw_version);
-    const QVersionNumber current_version = QVersionNumber::fromString(_currentVersion);
-    if (raw_version.isEmpty() || new_version.isNull() || current_version.isNull()) {
-        failCheck(tr("Invalid or missing version number in update manifest."));
+    QJsonParseError parse_error;
+    const QJsonDocument document = QJsonDocument::fromJson(utf8_json, &parse_error);
+    if (parse_error.error != QJsonParseError::NoError || !document.isObject()) {
+        failCheck(tr("Invalid JSON response from GitHub Releases."));
         return;
     }
 
-    if (new_version <= current_version) {
+    const QJsonObject release = document.object();
+    if (release.value(QStringLiteral("draft")).toBool(false)
+        || release.value(QStringLiteral("prerelease")).toBool(false)) {
         emit upToDate();
         emit updateCheckFinished();
         return;
     }
 
-    const QUrl parsed_download_url(raw_url, QUrl::StrictMode);
-    if (raw_url.isEmpty() || !isStrictHttpsUrl(parsed_download_url)) {
-        failCheck(tr("Rejected non-HTTPS or invalid update download URL."));
+    const QString raw_tag = release.value(QStringLiteral("tag_name")).toString().trimmed();
+    QString normalized_new_version;
+    bool is_prerelease_tag = false;
+    const QVersionNumber new_version = ParseSemanticVersion(
+        raw_tag,
+        &normalized_new_version,
+        &is_prerelease_tag);
+
+    QString normalized_current_version;
+    const QVersionNumber current_version = ParseSemanticVersion(
+        _currentVersion,
+        &normalized_current_version,
+        nullptr);
+
+    if (raw_tag.isEmpty() || new_version.isNull() || current_version.isNull()) {
+        failCheck(tr("Invalid or missing version tag in GitHub release response."));
         return;
     }
 
+    if (is_prerelease_tag || new_version <= current_version) {
+        emit upToDate();
+        emit updateCheckFinished();
+        return;
+    }
+
+    const QString raw_url = release.value(QStringLiteral("html_url")).toString().trimmed();
+    const QUrl parsed_download_url(raw_url, QUrl::StrictMode);
+    if (raw_url.isEmpty() || !isStrictHttpsUrl(parsed_download_url)) {
+        failCheck(tr("Rejected non-HTTPS or invalid release URL."));
+        return;
+    }
+
+    const QString raw_name = release.value(QStringLiteral("name")).toString().trimmed();
+
     UpdateInfo info;
-    info.version = raw_version;
-    info.plainTextChanges = sanitizeChangelogHtmlToPlainText(
-        raw_changes_lines.join(QLatin1Char('\n')));
+    info.version = normalized_new_version;
+    info.releaseName = raw_name.isEmpty()
+        ? QStringLiteral("VChar64 v%1").arg(normalized_new_version)
+        : raw_name;
+    info.publishedAt = release.value(QStringLiteral("published_at")).toString().trimmed();
+    info.plainTextChanges = sanitizeReleaseNotesToPlainText(
+        release.value(QStringLiteral("body")).toString());
     info.httpsDownloadUrl = parsed_download_url;
 
     emit updateAvailable(info);
@@ -241,13 +284,13 @@ bool AutoUpdater::isStrictHttpsUrl(const QUrl& url) noexcept
         && !url.host().isEmpty();
 }
 
-QString AutoUpdater::sanitizeChangelogHtmlToPlainText(const QString& raw_changes)
+QString AutoUpdater::sanitizeReleaseNotesToPlainText(const QString& raw_notes)
 {
-    if (raw_changes.isEmpty()) {
+    if (raw_notes.isEmpty()) {
         return { };
     }
 
-    QString text = raw_changes;
+    QString text = raw_notes;
     text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
     text.replace(QLatin1Char('\r'), QLatin1Char('\n'));
 
@@ -264,13 +307,19 @@ QString AutoUpdater::sanitizeChangelogHtmlToPlainText(const QString& raw_changes
     text.replace(break_tag_regex, QStringLiteral("\n"));
 
     const QRegularExpression block_close_tag_regex(
-        QStringLiteral("</(p|li|div|tr|h[1-6])\\s*>"),
+        QStringLiteral("</(p|li|div|tr|h[1-6])\\s*>[ \\t]*\\n?"),
         QRegularExpression::CaseInsensitiveOption);
     text.replace(block_close_tag_regex, QStringLiteral("\n"));
 
-    // Convert <li> list items into plain-text "- " bullets.
+    // Strip list container tags before converting <li> so <ul><li> does not leave a blank line.
+    const QRegularExpression list_container_tag_regex(
+        QStringLiteral("</?(?:ul|ol)(?:\\s[^>]*)?>"),
+        QRegularExpression::CaseInsensitiveOption);
+    text.remove(list_container_tag_regex);
+
+    // Convert <li> list items into plain-text "- " bullets without doubling a preceding newline.
     const QRegularExpression list_item_open_tag_regex(
-        QStringLiteral("<li(?:\\s[^>]*)?>"),
+        QStringLiteral("(?:\\n[ \\t]*)?<li(?:\\s[^>]*)?>"),
         QRegularExpression::CaseInsensitiveOption);
     text.replace(list_item_open_tag_regex, QStringLiteral("\n- "));
 
@@ -279,6 +328,18 @@ QString AutoUpdater::sanitizeChangelogHtmlToPlainText(const QString& raw_changes
         QStringLiteral("<[A-Za-z!/?][^>]*>"));
     text.remove(any_html_tag_regex);
 
+    // Strip Markdown images (`![alt](url)` -> `alt`) and links (`[label](url)` -> `label`).
+    const QRegularExpression markdown_image_regex(QStringLiteral("!\\[([^\\]]*)\\]\\([^)]*\\)"));
+    text.replace(markdown_image_regex, QStringLiteral("\\1"));
+    const QRegularExpression markdown_link_regex(QStringLiteral("\\[([^\\]]+)\\]\\([^)]*\\)"));
+    text.replace(markdown_link_regex, QStringLiteral("\\1"));
+
+    // Strip common inline Markdown emphasis and code backticks.
+    const QRegularExpression markdown_bold_regex(QStringLiteral("\\*\\*([^*]+)\\*\\*|__([^_]+)__"));
+    text.replace(markdown_bold_regex, QStringLiteral("\\1\\2"));
+    const QRegularExpression markdown_code_regex(QStringLiteral("`([^`]+)`"));
+    text.replace(markdown_code_regex, QStringLiteral("\\1"));
+
     // Decode common safe non-markup entities in plain text.
     text.replace(QStringLiteral("&nbsp;"), QStringLiteral(" "), Qt::CaseInsensitive);
     text.replace(QStringLiteral("&quot;"), QStringLiteral("\""), Qt::CaseInsensitive);
@@ -286,21 +347,33 @@ QString AutoUpdater::sanitizeChangelogHtmlToPlainText(const QString& raw_changes
     text.replace(QStringLiteral("&apos;"), QStringLiteral("'"), Qt::CaseInsensitive);
     text.replace(QStringLiteral("&amp;"), QStringLiteral("&"), Qt::CaseInsensitive);
 
-    const QRegularExpression bullet_spacing_regex(QStringLiteral("^-\\s+"));
+    const QRegularExpression heading_prefix_regex(QStringLiteral("^#{1,6}\\s+"));
+    const QRegularExpression bullet_prefix_regex(QStringLiteral("^[-*+]\\s+"));
     QStringList cleaned_lines;
     const QStringList raw_lines = text.split(QLatin1Char('\n'));
     cleaned_lines.reserve(raw_lines.size());
 
+    bool previous_was_blank = true;
     for (const QString& raw_line : raw_lines) {
         QString line = raw_line.trimmed();
         if (line.isEmpty()) {
+            if (!previous_was_blank) {
+                cleaned_lines.append(QString());
+                previous_was_blank = true;
+            }
             continue;
         }
-        line.replace(bullet_spacing_regex, QStringLiteral("- "));
+        line.replace(heading_prefix_regex, QString());
+        line.replace(bullet_prefix_regex, QStringLiteral("- "));
         if (line == QStringLiteral("-")) {
             continue;
         }
         cleaned_lines.append(line);
+        previous_was_blank = false;
+    }
+
+    while (!cleaned_lines.isEmpty() && cleaned_lines.last().isEmpty()) {
+        cleaned_lines.removeLast();
     }
 
     return cleaned_lines.join(QLatin1Char('\n'));
@@ -328,10 +401,27 @@ void AutoUpdater::httpFinished()
         return;
     }
 
+    const int http_status = finished_reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    if (!was_timed_out && http_status == 404) {
+        _inProgress = false;
+        _rawResponse.clear();
+        finished_reply->deleteLater();
+        emit upToDate();
+        emit updateCheckFinished();
+        return;
+    }
+
     if (was_timed_out || finished_reply->error() != QNetworkReply::NoError) {
-        const QString error_message = was_timed_out
-            ? tr("Update check timed out after %1 ms.").arg(kDefaultTransferTimeoutMs)
-            : finished_reply->errorString();
+        QString error_message;
+        if (was_timed_out) {
+            error_message = tr("Update check timed out after %1 ms.").arg(kDefaultTransferTimeoutMs);
+        } else if (http_status == 429
+            || (http_status == 403
+                && finished_reply->rawHeader(QByteArrayLiteral("X-RateLimit-Remaining")) == QByteArrayLiteral("0"))) {
+            error_message = tr("GitHub API rate limit exceeded. Please try again later.");
+        } else {
+            error_message = finished_reply->errorString();
+        }
         _rawResponse.clear();
         finished_reply->deleteLater();
         failCheck(error_message);
@@ -358,7 +448,7 @@ void AutoUpdater::httpFinished()
     _rawResponse.clear();
     _inProgress = false;
 
-    processManifestPayload(complete_payload);
+    processReleasePayload(complete_payload);
 }
 
 void AutoUpdater::httpReadyRead()
@@ -392,6 +482,18 @@ void AutoUpdater::startRequest(const QUrl& requested_url)
     _qnam.clearAccessCache();
 
     QNetworkRequest request(requested_url);
+    const QString app_version = _currentVersion.isEmpty()
+        ? QStringLiteral(VCHAR64_VERSION)
+        : _currentVersion;
+    request.setHeader(
+        QNetworkRequest::UserAgentHeader,
+        QStringLiteral("VChar64/%1").arg(app_version));
+    request.setRawHeader(
+        QByteArrayLiteral("Accept"),
+        QByteArrayLiteral("application/vnd.github+json"));
+    request.setRawHeader(
+        QByteArrayLiteral("X-GitHub-Api-Version"),
+        QByteArrayLiteral("2022-11-28"));
     request.setAttribute(
         QNetworkRequest::RedirectPolicyAttribute,
         QNetworkRequest::NoLessSafeRedirectPolicy);

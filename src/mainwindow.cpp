@@ -896,19 +896,72 @@ void MainWindow::serverPreviewError(const QString& message)
 
 void MainWindow::onUpdateAvailable(const UpdateInfo& info)
 {
+    _manualUpdateCheckPending = false;
     Preferences::getInstance().setLastUpdateCheckDate(QDateTime::currentDateTime());
-    UpdateDialog dialog(info, this);
-    dialog.exec();
+    showMessageOnStatusBar(tr("VChar64 v%1 is available on GitHub").arg(info.version));
+
+    if (_updateDialog.isNull()) {
+        auto* const dialog = new UpdateDialog(info, this);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setModal(false);
+        _updateDialog = dialog;
+    } else {
+        _updateDialog->setUpdateInfo(info);
+    }
+    _updateDialog->show();
+    _updateDialog->raise();
+    _updateDialog->activateWindow();
 }
 
 void MainWindow::onUpdateUpToDate()
 {
     Preferences::getInstance().setLastUpdateCheckDate(QDateTime::currentDateTime());
+    if (_manualUpdateCheckPending) {
+        _manualUpdateCheckPending = false;
+        const QString message = tr("You are already using the latest version of VChar64 (v%1).")
+                                    .arg(QStringLiteral(VCHAR64_VERSION));
+        showMessageOnStatusBar(message);
+        auto* const box = new QMessageBox(
+            QMessageBox::Information,
+            tr("Check for Updates"),
+            message,
+            QMessageBox::Ok,
+            this);
+        box->setAttribute(Qt::WA_DeleteOnClose);
+        box->setModal(false);
+        box->show();
+    }
 }
 
 void MainWindow::onUpdateCheckFailed(const QString& reason)
 {
     qWarning() << "Update check failed:" << reason;
+    if (_manualUpdateCheckPending) {
+        _manualUpdateCheckPending = false;
+        showMessageOnStatusBar(tr("Update check failed: %1").arg(reason));
+        auto* const box = new QMessageBox(
+            QMessageBox::Warning,
+            tr("Check for Updates"),
+            tr("Could not check GitHub for updates.\n\n%1").arg(reason),
+            QMessageBox::Ok,
+            this);
+        box->setAttribute(Qt::WA_DeleteOnClose);
+        box->setModal(false);
+        box->show();
+    }
+}
+
+void MainWindow::onCheckForUpdatesRequested()
+{
+    AutoUpdater& updater = AutoUpdater::getInstance();
+    if (updater.isInProgress()) {
+        showMessageOnStatusBar(tr("Already checking for updates..."));
+        return;
+    }
+
+    _manualUpdateCheckPending = true;
+    showMessageOnStatusBar(tr("Checking GitHub for updates..."));
+    updater.checkUpdate();
 }
 
 void MainWindow::documentWasModified()
@@ -1544,13 +1597,18 @@ void MainWindow::createActions()
         pasteFromClipboard(true);
     });
 
-    // Help -> Keyboard Shortcuts reference dialog.
+    // Help -> Keyboard Shortcuts reference dialog & non-blocking Check for Updates.
     auto* const shortcuts_action = new QAction(tr("Keyboard Shortcuts..."), this);
     _ui->menuHelp->insertAction(_ui->actionReportBug, shortcuts_action);
     connect(shortcuts_action, &QAction::triggered, this, [this]() {
         ShortcutsDialog dialog(this);
         dialog.exec();
     });
+
+    auto* const check_updates_action = new QAction(tr("Check for Updates..."), this);
+    check_updates_action->setObjectName(QStringLiteral("actionCheckForUpdates"));
+    _ui->menuHelp->addAction(check_updates_action);
+    connect(check_updates_action, &QAction::triggered, this, &MainWindow::onCheckForUpdatesRequested);
 
     connect(&Preferences::getInstance(), &Preferences::gridColorChanged, this, [this](const QColor&) {
         _ui->charsetWidget->update();

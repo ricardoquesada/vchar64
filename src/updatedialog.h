@@ -26,8 +26,8 @@ namespace Ui {
 class UpdateDialog;
 }
 
-// Modal dialog that displays sanitized release notes and opens HTTPS-verified
-// download URLs.
+// Dialog displaying sanitized GitHub release notes and opening HTTPS-verified
+// release URLs.
 //
 // Renders release notes strictly via `QTextBrowser::setPlainText()` (never
 // `setHtml()`) and re-verifies `AutoUpdater::isStrictHttpsUrl()` before
@@ -40,13 +40,15 @@ public:
     explicit UpdateDialog(const UpdateInfo& info, QWidget* parent = nullptr);
     ~UpdateDialog() override;
 
-    // Populates version, plaintext changelog, and validated HTTPS download URL
-    // from `info`.
+    // Populates release title, version, publish date, plaintext release notes,
+    // and validated HTTPS release URL from `info`.
     void setUpdateInfo(const UpdateInfo& info);
     // Renders `plainTextChanges` as plain text (rich-text/HTML rendering
     // disabled).
     void setChanges(const QString& plainTextChanges);
     void setNewVersion(const QString& newVersion);
+    void setReleaseName(const QString& releaseName);
+    void setPublishedAt(const QString& isoPublishedAt);
     // Stores `url` and enables the Download button only when
     // `AutoUpdater::isStrictHttpsUrl(url)` holds.
     void setUpdateURL(const QUrl& url);
