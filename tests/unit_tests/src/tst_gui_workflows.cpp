@@ -106,7 +106,7 @@ limitations under the License.
 #include "core/tileatlascache.h"
 #include "entityeditordialog.h"
 #include "exportdialog.h"
-#include "externalcommandsdialog.h"
+#include "externalcommand.h"
 #include "fontkerningdialog.h"
 #include "hardwareprofiledialog.h"
 #include "importfontdialog.h"
@@ -120,6 +120,7 @@ limitations under the License.
 #include "materialpalettedialog.h"
 #include "palette.h"
 #include "preferences.h"
+#include "preferencesdialog.h"
 #include "selectcolordialog.h"
 #include "state.h"
 #include "stateexport.h"
@@ -3631,7 +3632,8 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
 
 void TestGuiWorkflows::testExternalCommandsMacroQuotingAndSafety()
 {
-    // 1. Dialog config round-trip (non-modal).
+    // 1. Unified PreferencesDialog tab selection, External Command config round-trip,
+    //    and macOS PreferencesRole menu-role isolation.
     {
         ExternalCommandConfig initial;
         initial.name = QStringLiteral("Build & Run");
@@ -3640,13 +3642,28 @@ void TestGuiWorkflows::testExternalCommandsMacroQuotingAndSafety()
         initial.saveBeforeRun = true;
         initial.exportBeforeRun = false;
 
-        ExternalCommandsDialog dialog(initial);
-        const ExternalCommandConfig round_trip = dialog.commandConfig();
+        PreferencesDialog dialog(nullptr, PreferencesDialog::Tab::ExternalCommand);
+        QCOMPARE(dialog.currentTab(), PreferencesDialog::Tab::ExternalCommand);
+        dialog.setExternalCommandConfig(initial);
+        const ExternalCommandConfig round_trip = dialog.externalCommandConfig();
         QCOMPARE(round_trip.name, initial.name);
         QCOMPARE(round_trip.commandLine, initial.commandLine);
         QCOMPARE(round_trip.workingDirectory, initial.workingDirectory);
         QCOMPARE(round_trip.saveBeforeRun, initial.saveBeforeRun);
         QCOMPARE(round_trip.exportBeforeRun, initial.exportBeforeRun);
+
+        dialog.selectTab(PreferencesDialog::Tab::General);
+        QCOMPARE(dialog.currentTab(), PreferencesDialog::Tab::General);
+
+        MainWindow* const main_window = MainWindow::getInstance();
+        QVERIFY(main_window != nullptr);
+        QAction* const preferences_action = main_window->findChild<QAction*>(QStringLiteral("actionPreferences"));
+        QAction* const external_settings_action = main_window->findChild<QAction*>(
+            QStringLiteral("actionExternalCommandSettings"));
+        QVERIFY(preferences_action != nullptr);
+        QVERIFY(external_settings_action != nullptr);
+        QCOMPARE(preferences_action->menuRole(), QAction::PreferencesRole);
+        QCOMPARE(external_settings_action->menuRole(), QAction::NoRole);
     }
 
     const QString spaced_project = QStringLiteral("/tmp/vchar64 test/My Game.vchar64proj");
@@ -3657,7 +3674,7 @@ void TestGuiWorkflows::testExternalCommandsMacroQuotingAndSafety()
 
     // 2. shellQuote = false expands raw paths cleanly for working directories.
     QCOMPARE(
-        ExternalCommandsDialog::expandMacros(
+        ExternalCommand::expandMacros(
             QStringLiteral("%projectdir"),
             spaced_project,
             spaced_export,
@@ -3665,7 +3682,7 @@ void TestGuiWorkflows::testExternalCommandsMacroQuotingAndSafety()
             false),
         expected_project_dir);
     QCOMPARE(
-        ExternalCommandsDialog::expandMacros(
+        ExternalCommand::expandMacros(
             QStringLiteral("%exportdir/%projectname"),
             spaced_project,
             spaced_export,
@@ -3674,7 +3691,7 @@ void TestGuiWorkflows::testExternalCommandsMacroQuotingAndSafety()
         expected_export_dir + QStringLiteral("/My Game"));
 
     // 3. Empty project_file / export_file expand to empty strings, never ".".
-    const QString empty_raw = ExternalCommandsDialog::expandMacros(
+    const QString empty_raw = ExternalCommand::expandMacros(
         QStringLiteral("[%projectfile|%projectdir|%projectname|%exportfile|%exportdir]"),
         QString(),
         QString(),
@@ -3683,7 +3700,7 @@ void TestGuiWorkflows::testExternalCommandsMacroQuotingAndSafety()
     QCOMPARE(empty_raw, QStringLiteral("[||||]"));
     QVERIFY(!empty_raw.contains(QLatin1Char('.')));
 
-    const QString empty_quoted = ExternalCommandsDialog::expandMacros(
+    const QString empty_quoted = ExternalCommand::expandMacros(
         QStringLiteral("%projectfile %projectdir %projectname %exportfile %exportdir"),
         QString(),
         QString(),
@@ -3698,7 +3715,7 @@ void TestGuiWorkflows::testExternalCommandsMacroQuotingAndSafety()
 
     // 4. Single-pass scan never double-expands a path containing %clibin or %exportfile.
     const QString nested_macro_project = QStringLiteral("/tmp/%clibin_%exportfile/My Game.vchar64proj");
-    const QString single_pass_raw = ExternalCommandsDialog::expandMacros(
+    const QString single_pass_raw = ExternalCommand::expandMacros(
         QStringLiteral("%projectfile"),
         nested_macro_project,
         spaced_export,
@@ -3706,7 +3723,7 @@ void TestGuiWorkflows::testExternalCommandsMacroQuotingAndSafety()
         false);
     QCOMPARE(single_pass_raw, nested_macro_project);
 
-    const QString single_pass_quoted = ExternalCommandsDialog::expandMacros(
+    const QString single_pass_quoted = ExternalCommand::expandMacros(
         QStringLiteral("%projectfile"),
         nested_macro_project,
         spaced_export,
@@ -3724,7 +3741,7 @@ void TestGuiWorkflows::testExternalCommandsMacroQuotingAndSafety()
     //    and pre-quoted "%projectfile" templates.
 #ifndef Q_OS_WIN
     QCOMPARE(
-        ExternalCommandsDialog::expandMacros(
+        ExternalCommand::expandMacros(
             QStringLiteral("%clibin info %projectfile --out %exportfile"),
             spaced_project,
             spaced_export,
@@ -3734,7 +3751,7 @@ void TestGuiWorkflows::testExternalCommandsMacroQuotingAndSafety()
 
     const QString cmdsub_project = QStringLiteral("/tmp/level$(id).vchar64proj");
     QCOMPARE(
-        ExternalCommandsDialog::expandMacros(
+        ExternalCommand::expandMacros(
             QStringLiteral("build %projectfile"),
             cmdsub_project,
             QString(),
@@ -3744,7 +3761,7 @@ void TestGuiWorkflows::testExternalCommandsMacroQuotingAndSafety()
 
     const QString quote_injection_project = QStringLiteral("/tmp/a'b;rm.vchar64proj");
     QCOMPARE(
-        ExternalCommandsDialog::expandMacros(
+        ExternalCommand::expandMacros(
             QStringLiteral("build %projectfile"),
             quote_injection_project,
             QString(),
@@ -3754,7 +3771,7 @@ void TestGuiWorkflows::testExternalCommandsMacroQuotingAndSafety()
 
     // Pre-quoted "%projectfile" replaces the double quotes with single quotes so $() is never
     // left inside double quotes where /bin/sh would evaluate command substitution.
-    const QString prequoted_full = ExternalCommandsDialog::expandMacros(
+    const QString prequoted_full = ExternalCommand::expandMacros(
         QStringLiteral("build \"%projectfile\""),
         cmdsub_project,
         QString(),
@@ -3763,7 +3780,7 @@ void TestGuiWorkflows::testExternalCommandsMacroQuotingAndSafety()
     QCOMPARE(prequoted_full, QStringLiteral("build '/tmp/level$(id).vchar64proj'"));
     QVERIFY(!prequoted_full.contains(QLatin1Char('"')));
 
-    const QString prequoted_suffix = ExternalCommandsDialog::expandMacros(
+    const QString prequoted_suffix = ExternalCommand::expandMacros(
         QStringLiteral("build \"%projectfile.bak\""),
         cmdsub_project,
         QString(),
@@ -3771,7 +3788,7 @@ void TestGuiWorkflows::testExternalCommandsMacroQuotingAndSafety()
         true);
     QCOMPARE(prequoted_suffix, QStringLiteral("build '/tmp/level$(id).vchar64proj'\".bak\""));
 
-    const QString prequoted_prefix = ExternalCommandsDialog::expandMacros(
+    const QString prequoted_prefix = ExternalCommand::expandMacros(
         QStringLiteral("build \"out_%projectfile\""),
         cmdsub_project,
         QString(),
@@ -3779,7 +3796,7 @@ void TestGuiWorkflows::testExternalCommandsMacroQuotingAndSafety()
         true);
     QCOMPARE(prequoted_prefix, QStringLiteral("build \"out_\"'/tmp/level$(id).vchar64proj'"));
 
-    const QString single_prequoted = ExternalCommandsDialog::expandMacros(
+    const QString single_prequoted = ExternalCommand::expandMacros(
         QStringLiteral("build '%projectfile'"),
         quote_injection_project,
         QString(),

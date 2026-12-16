@@ -171,7 +171,7 @@ set(VCHAR64_UI_SOURCES
     entityeditordialog.cpp entityeditordialog.h
     exportdialog.cpp exportdialog.h
     exportimagedialog.cpp exportimagedialog.h
-    externalcommandsdialog.cpp externalcommandsdialog.h
+    externalcommand.cpp externalcommand.h
     fontkerningdialog.cpp fontkerningdialog.h
     hardwareprofiledialog.cpp hardwareprofiledialog.h
     iconfactory.cpp iconfactory.h

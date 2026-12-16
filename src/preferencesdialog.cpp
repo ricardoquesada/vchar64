@@ -1,5 +1,5 @@
 /****************************************************************************
-Copyright 2016 Ricardo Quesada
+Copyright 2016-2026 Ricardo Quesada
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -14,7 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// PreferencesDialog implementation managing grid color, startup session, and update settings.
+// Unified PreferencesDialog managing startup, interface, update, and external
+// build/run command (`F5`) settings.
 
 #include "preferencesdialog.h"
 #include "ui_preferencesdialog.h"
@@ -25,37 +26,50 @@ limitations under the License.
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDialog>
+#include <QLineEdit>
 #include <QLocale>
 #include <QPixmap>
 #include <QPushButton>
 #include <QSize>
 #include <QString>
+#include <QTabWidget>
 #include <QToolButton>
 
 #include "autoupdater.h"
+#include "externalcommand.h"
 #include "preferences.h"
 
-PreferencesDialog::PreferencesDialog(QWidget* parent)
+PreferencesDialog::PreferencesDialog(QWidget* parent, Tab initial_tab)
     : QDialog(parent)
     , ui(new Ui::PreferencesDialog)
 {
     ui->setupUi(this);
 
     connect(ui->toolButtonSelectColor, &QToolButton::clicked, this, &PreferencesDialog::onSelectColor);
-    connect(ui->checkBoxSnapZoom, &QCheckBox::toggled, this, &PreferencesDialog::onSnapZoomToPixels);
     connect(ui->pushButtonCheckNow, &QPushButton::clicked, this, &PreferencesDialog::onUpdateNow);
-    connect(ui->checkBoxStartupFiles, &QCheckBox::toggled, this, &PreferencesDialog::onStartUpFiles);
-    connect(ui->checkBoxAutoCheck, &QCheckBox::toggled, this, &PreferencesDialog::onAutoCheckUpdates);
+
     AutoUpdater& updater = AutoUpdater::getInstance();
     connect(&updater, &AutoUpdater::updateAvailable, this, &PreferencesDialog::onUpdateAvailable);
     connect(&updater, &AutoUpdater::upToDate, this, &PreferencesDialog::onUpdateUpToDate);
     connect(&updater, &AutoUpdater::checkFailed, this, &PreferencesDialog::onUpdateCheckFailed);
     connect(&updater, &AutoUpdater::updateCheckFinished, this, &PreferencesDialog::onUpdateCheckFinished);
 
-    setGridColor(Preferences::getInstance().getGridColor());
-    ui->checkBoxSnapZoom->setChecked(Preferences::getInstance().getSnapZoomToPixels());
-    ui->checkBoxStartupFiles->setChecked(Preferences::getInstance().getOpenLastFiles());
-    ui->checkBoxAutoCheck->setChecked(Preferences::getInstance().getCheckUpdates());
+    const Preferences& preferences = Preferences::getInstance();
+    _selectedGridColor = preferences.getGridColor();
+    updateGridColorSwatch(_selectedGridColor);
+    ui->checkBoxSnapZoom->setChecked(preferences.getSnapZoomToPixels());
+    ui->checkBoxStartupFiles->setChecked(preferences.getOpenLastFiles());
+    ui->checkBoxAutoCheck->setChecked(preferences.getCheckUpdates());
+
+    ExternalCommandConfig external_config;
+    external_config.name = preferences.getExternalCommandName();
+    external_config.commandLine = preferences.getExternalCommandLine();
+    external_config.workingDirectory = preferences.getExternalCommandWorkDir();
+    external_config.saveBeforeRun = preferences.getExternalCommandSaveBefore();
+    external_config.exportBeforeRun = preferences.getExternalCommandExportBefore();
+    setExternalCommandConfig(external_config);
+
+    selectTab(initial_tab);
 
     if (updater.isInProgress()) {
         ui->pushButtonCheckNow->setEnabled(false);
@@ -70,30 +84,69 @@ PreferencesDialog::~PreferencesDialog()
     delete ui;
 }
 
-void PreferencesDialog::onSelectColor()
+void PreferencesDialog::selectTab(Tab tab)
 {
-    const QColor color = QColorDialog::getColor(
-        Preferences::getInstance().getGridColor(),
-        this,
-        tr("Select Grid Color"));
-    if (color.isValid()) {
-        setGridColor(color);
+    const int tab_index = static_cast<int>(tab);
+    if (tab_index >= 0 && tab_index < ui->tabWidget->count()) {
+        ui->tabWidget->setCurrentIndex(tab_index);
     }
 }
 
-void PreferencesDialog::onSnapZoomToPixels(bool checked)
+PreferencesDialog::Tab PreferencesDialog::currentTab() const
 {
-    Preferences::getInstance().setSnapZoomToPixels(checked);
+    return ui->tabWidget->currentIndex() == static_cast<int>(Tab::ExternalCommand)
+        ? Tab::ExternalCommand
+        : Tab::General;
 }
 
-void PreferencesDialog::onStartUpFiles(bool checked)
+ExternalCommandConfig PreferencesDialog::externalCommandConfig() const
 {
-    Preferences::getInstance().setOpenLastFiles(checked);
+    ExternalCommandConfig config;
+    config.name = ui->lineEditExternalName->text().trimmed();
+    config.commandLine = ui->lineEditExternalCommand->text().trimmed();
+    config.workingDirectory = ui->lineEditExternalWorkDir->text().trimmed();
+    config.saveBeforeRun = ui->checkBoxExternalSaveBefore->isChecked();
+    config.exportBeforeRun = ui->checkBoxExternalExportBefore->isChecked();
+    return config;
 }
 
-void PreferencesDialog::onAutoCheckUpdates(bool checked)
+void PreferencesDialog::setExternalCommandConfig(const ExternalCommandConfig& config)
 {
-    Preferences::getInstance().setCheckUpdates(checked);
+    ui->lineEditExternalName->setText(config.name);
+    ui->lineEditExternalCommand->setText(config.commandLine);
+    ui->lineEditExternalWorkDir->setText(config.workingDirectory);
+    ui->checkBoxExternalSaveBefore->setChecked(config.saveBeforeRun);
+    ui->checkBoxExternalExportBefore->setChecked(config.exportBeforeRun);
+}
+
+void PreferencesDialog::accept()
+{
+    Preferences& preferences = Preferences::getInstance();
+    preferences.setGridColor(_selectedGridColor);
+    preferences.setSnapZoomToPixels(ui->checkBoxSnapZoom->isChecked());
+    preferences.setOpenLastFiles(ui->checkBoxStartupFiles->isChecked());
+    preferences.setCheckUpdates(ui->checkBoxAutoCheck->isChecked());
+
+    const ExternalCommandConfig external_config = externalCommandConfig();
+    preferences.setExternalCommandName(external_config.name);
+    preferences.setExternalCommandLine(external_config.commandLine);
+    preferences.setExternalCommandWorkDir(external_config.workingDirectory);
+    preferences.setExternalCommandSaveBefore(external_config.saveBeforeRun);
+    preferences.setExternalCommandExportBefore(external_config.exportBeforeRun);
+
+    QDialog::accept();
+}
+
+void PreferencesDialog::onSelectColor()
+{
+    const QColor color = QColorDialog::getColor(
+        _selectedGridColor,
+        this,
+        tr("Select Grid Color"));
+    if (color.isValid()) {
+        _selectedGridColor = color;
+        updateGridColorSwatch(color);
+    }
 }
 
 void PreferencesDialog::onUpdateNow()
@@ -152,12 +205,10 @@ void PreferencesDialog::onUpdateCheckFinished()
 }
 
 // Color swatch icon recipe adapted from http://stackoverflow.com/a/15081186.
-void PreferencesDialog::setGridColor(const QColor& color)
+void PreferencesDialog::updateGridColorSwatch(const QColor& color)
 {
     const QSize icon_size = ui->toolButtonSelectColor->iconSize();
     QPixmap swatch_pixmap(icon_size - QSize(2, 2));
     swatch_pixmap.fill(color);
     ui->toolButtonSelectColor->setIcon(swatch_pixmap);
-
-    Preferences::getInstance().setGridColor(color);
 }

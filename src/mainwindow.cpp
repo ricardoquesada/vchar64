@@ -126,7 +126,7 @@ limitations under the License.
 #include "entityeditordialog.h"
 #include "exportdialog.h"
 #include "exportimagedialog.h"
-#include "externalcommandsdialog.h"
+#include "externalcommand.h"
 #include "fileutils.h"
 #include "fontkerningdialog.h"
 #include "hardwareprofiledialog.h"
@@ -1576,6 +1576,7 @@ void MainWindow::createActions()
         connect(swatch, &ColorRectWidget::penClicked, this, &MainWindow::activateRadioButtonIndex);
     }
 
+    _ui->actionPreferences->setMenuRole(QAction::PreferencesRole);
     _ui->actionPreferences->setShortcut(QKeySequence::Preferences);
     // Platform zoom keys plus Ctrl/Cmd+= so zooming in does not require Shift.
     _ui->actionZoom_In->setShortcuts({ QKeySequence(QKeySequence::ZoomIn), QKeySequence(Qt::CTRL | Qt::Key_Equal) });
@@ -2113,7 +2114,11 @@ void MainWindow::createActions()
     _actionRunExternalCommand->setToolTip(
         tr("Save/export and execute configured external assembler or emulator command (F5)"));
     connect(_actionRunExternalCommand, &QAction::triggered, this, &MainWindow::runExternalCommand);
-    _actionConfigureExternalCommand = _ui->menuTools->addAction(tr("Configure External Command..."));
+    _actionConfigureExternalCommand = _ui->menuTools->addAction(tr("External Command Settings..."));
+    _actionConfigureExternalCommand->setObjectName(QStringLiteral("actionExternalCommandSettings"));
+    // Keep this action in Tools on macOS; Qt's TextHeuristicRole otherwise
+    // treats "Settings"/"Configure" as PreferencesRole and hijacks Cmd+,.
+    _actionConfigureExternalCommand->setMenuRole(QAction::NoRole);
     connect(
         _actionConfigureExternalCommand,
         &QAction::triggered,
@@ -2975,26 +2980,17 @@ void MainWindow::runLoadVplPaletteDialog()
 
 void MainWindow::runConfigureExternalCommandDialog()
 {
-    Preferences& preferences = Preferences::getInstance();
-    ExternalCommandConfig config;
-    config.name = preferences.getExternalCommandName();
-    config.commandLine = preferences.getExternalCommandLine();
-    config.workingDirectory = preferences.getExternalCommandWorkDir();
-    config.saveBeforeRun = preferences.getExternalCommandSaveBefore();
-    config.exportBeforeRun = preferences.getExternalCommandExportBefore();
-
-    ExternalCommandsDialog dialog(config, this);
+    PreferencesDialog dialog(this, PreferencesDialog::Tab::ExternalCommand);
     if (dialog.exec() != QDialog::Accepted) {
         return;
     }
 
-    const ExternalCommandConfig updated_config = dialog.commandConfig();
-    preferences.setExternalCommandName(updated_config.name);
-    preferences.setExternalCommandLine(updated_config.commandLine);
-    preferences.setExternalCommandWorkDir(updated_config.workingDirectory);
-    preferences.setExternalCommandSaveBefore(updated_config.saveBeforeRun);
-    preferences.setExternalCommandExportBefore(updated_config.exportBeforeRun);
-    showMessageOnStatusBar(tr("Saved external command: %1").arg(updated_config.name));
+    const ExternalCommandConfig updated_config = dialog.externalCommandConfig();
+    if (!updated_config.name.isEmpty()) {
+        showMessageOnStatusBar(tr("Saved external command: %1").arg(updated_config.name));
+    } else if (!updated_config.commandLine.isEmpty()) {
+        showMessageOnStatusBar(tr("Saved external command."));
+    }
 }
 
 void MainWindow::runExternalCommand()
@@ -3035,13 +3031,13 @@ void MainWindow::runExternalCommand()
 #endif
     const QString cli_binary_path = QDir(QCoreApplication::applicationDirPath()).filePath(cli_name);
 
-    const QString expanded_command = ExternalCommandsDialog::expandMacros(
+    const QString expanded_command = ExternalCommand::expandMacros(
         preferences.getExternalCommandLine(),
         project_file,
         export_file,
         cli_binary_path,
         true);
-    QString working_directory = ExternalCommandsDialog::expandMacros(
+    QString working_directory = ExternalCommand::expandMacros(
         preferences.getExternalCommandWorkDir(),
         project_file,
         export_file,
@@ -5601,7 +5597,7 @@ void MainWindow::on_actionCloneCurrentProject_triggered()
 
 void MainWindow::on_actionPreferences_triggered()
 {
-    PreferencesDialog dialog(this);
+    PreferencesDialog dialog(this, PreferencesDialog::Tab::General);
     dialog.exec();
 }
 

@@ -1,5 +1,5 @@
 /****************************************************************************
-Copyright 2016 Ricardo Quesada
+Copyright 2016-2026 Ricardo Quesada
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -17,7 +17,13 @@ limitations under the License.
 #ifndef VCHAR64_PREFERENCESDIALOG_H_
 #define VCHAR64_PREFERENCESDIALOG_H_
 
+// Unified Preferences dialog covering General settings (startup, interface,
+// updates) and External Build / Run Commands (`F5`).
+
+#include <QColor>
 #include <QDialog>
+
+#include "externalcommand.h"
 
 namespace Ui {
 class PreferencesDialog;
@@ -27,14 +33,24 @@ class PreferencesDialog : public QDialog {
     Q_OBJECT
 
 public:
-    explicit PreferencesDialog(QWidget* parent = nullptr);
+    enum class Tab {
+        General = 0,
+        ExternalCommand = 1,
+    };
+
+    explicit PreferencesDialog(QWidget* parent = nullptr, Tab initialTab = Tab::General);
     ~PreferencesDialog() override;
+
+    void selectTab(Tab tab);
+    [[nodiscard]] Tab currentTab() const;
+
+    [[nodiscard]] ExternalCommandConfig externalCommandConfig() const;
+    void setExternalCommandConfig(const ExternalCommandConfig& config);
+
+    void accept() override;
 
 private slots:
     void onSelectColor();
-    void onSnapZoomToPixels(bool checked);
-    void onStartUpFiles(bool checked);
-    void onAutoCheckUpdates(bool checked);
     void onUpdateNow();
     void onUpdateAvailable();
     void onUpdateUpToDate();
@@ -42,9 +58,10 @@ private slots:
     void onUpdateCheckFinished();
 
 private:
-    void setGridColor(const QColor& color);
+    void updateGridColorSwatch(const QColor& color);
 
     Ui::PreferencesDialog* ui;
+    QColor _selectedGridColor;
     bool _manualCheckPending = false;
 };
 

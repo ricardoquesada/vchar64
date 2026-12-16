@@ -14,23 +14,20 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-#include "externalcommandsdialog.h"
+// Single-pass macro expansion and host shell-quoting helpers for External Build
+// and Run Commands (`F5`).
+
+#include "externalcommand.h"
 
 #include <array>
 #include <cstddef>
 
 #include <QChar>
-#include <QCheckBox>
-#include <QDialogButtonBox>
 #include <QFileInfo>
-#include <QFormLayout>
-#include <QLabel>
 #include <QLatin1Char>
 #include <QLatin1StringView>
-#include <QLineEdit>
 #include <QString>
 #include <QStringView>
-#include <QVBoxLayout>
 
 namespace {
 
@@ -188,63 +185,9 @@ void AppendWindowsInsideDoubleQuotes(
 
 } // namespace
 
-ExternalCommandsDialog::ExternalCommandsDialog(const ExternalCommandConfig& initial, QWidget* parent)
-    : QDialog(parent)
-{
-    setWindowTitle(tr("External Build / Run Command (F5)"));
-    resize(560, 260);
+namespace ExternalCommand {
 
-    QVBoxLayout* const root = new QVBoxLayout(this);
-    QFormLayout* const form = new QFormLayout();
-
-    _nameEdit = new QLineEdit(initial.name, this);
-    _nameEdit->setPlaceholderText(tr("Build & Run in VICE"));
-
-    _commandEdit = new QLineEdit(initial.commandLine, this);
-    _commandEdit->setPlaceholderText(QStringLiteral("make run"));
-
-    _workDirEdit = new QLineEdit(initial.workingDirectory, this);
-    _workDirEdit->setPlaceholderText(QStringLiteral("%projectdir"));
-
-    _saveBeforeCheck = new QCheckBox(tr("Save project before running"), this);
-    _saveBeforeCheck->setChecked(initial.saveBeforeRun);
-
-    _exportBeforeCheck = new QCheckBox(tr("Run quick export before running"), this);
-    _exportBeforeCheck->setChecked(initial.exportBeforeRun);
-
-    form->addRow(tr("Label:"), _nameEdit);
-    form->addRow(tr("Command:"), _commandEdit);
-    form->addRow(tr("Working Dir:"), _workDirEdit);
-    form->addRow(QString(), _saveBeforeCheck);
-    form->addRow(QString(), _exportBeforeCheck);
-    root->addLayout(form);
-
-    QLabel* const help_label = new QLabel(
-        tr("Available macros: %projectfile, %projectdir, %projectname, %exportfile, %exportdir, %clibin"),
-        this);
-    help_label->setWordWrap(true);
-    root->addWidget(help_label);
-
-    QDialogButtonBox* const buttons = new QDialogButtonBox(
-        QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
-        this);
-    connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
-    root->addWidget(buttons);
-}
-
-ExternalCommandConfig ExternalCommandsDialog::commandConfig() const
-{
-    ExternalCommandConfig config;
-    config.name = _nameEdit->text().trimmed();
-    config.commandLine = _commandEdit->text().trimmed();
-    config.workingDirectory = _workDirEdit->text().trimmed();
-    config.saveBeforeRun = _saveBeforeCheck->isChecked();
-    config.exportBeforeRun = _exportBeforeCheck->isChecked();
-    return config;
-}
-
-QString ExternalCommandsDialog::expandMacros(
+QString expandMacros(
     const QString& command_template,
     const QString& project_file,
     const QString& export_file,
@@ -414,3 +357,5 @@ QString ExternalCommandsDialog::expandMacros(
 
     return expanded;
 }
+
+} // namespace ExternalCommand

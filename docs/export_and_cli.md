@@ -128,7 +128,7 @@ Check **Single-File Bundle** (for ASM or C) to write every enabled section into 
 
 Use External Commands to assemble your game and launch VICE directly from inside VChar64:
 
-1. Select **`Tools -> Configure External Command...`**.
+1. Open **`Preferences -> External Command (F5)`** (or select **`Tools -> External Command Settings...`**).
 2. Enter your command using built-in macro placeholders:
 
 | Macro | Expands To |
