@@ -178,6 +178,9 @@ private slots:
 
     // Phase 6 Ponytail Audit regression tests (Findings #1, #7, #11)
     void testPonytailAuditRegressions();
+
+    // Heuristics Engine v2: Tilesets, Bitmaps, Visual-Seam Layouts & Scene Bundles
+    void testViceHeuristicsV2TilesetsBitmapsAndScenes();
 };
 
 void TestViceStudio::initTestCase()
@@ -2223,7 +2226,7 @@ void TestViceStudio::testViceMemoryAnalyzerSevenSnapshotAccuracyMatrix()
         QCOMPARE(analysis.pageMap[0xF8], MemoryRegionKind::kCharset);
     }
 
-    // 5. super-mario-vice3.6.vsf (C64, Active $F800 MC, $C800 charset, 0 clusters).
+    // 5. super-mario-vice3.6.vsf (C64, Active $F800 MC, $C800 sprites rejected, $0000 ZP rejected).
     {
         const vchar64::Result<std::shared_ptr<const ViceSnapshot>> loaded
             = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/super-mario-vice3.6.vsf")));
@@ -2233,7 +2236,9 @@ void TestViceStudio::testViceMemoryAnalyzerSevenSnapshotAccuracyMatrix()
         QCOMPARE(analysis.activeVic.charsetAddress, uint16_t { 0xF800U });
         QVERIFY(!analysis.charsets.empty());
         QCOMPARE(analysis.charsets[0].address, uint16_t { 0xF800U });
-        QVERIFY(find_charset(analysis, 0xC800U) != nullptr);
+        QCOMPARE(find_charset(analysis, 0x0000U), nullptr);
+        QCOMPARE(find_charset(analysis, 0xC800U), nullptr);
+        QCOMPARE(analysis.pageMap[0xC8], MemoryRegionKind::kSpriteData);
 
         QVERIFY(analysis.vicClusters.empty());
         QCOMPARE(analysis.pageMap[0xF8], MemoryRegionKind::kCharset);
@@ -3757,6 +3762,189 @@ void TestViceStudio::testPonytailAuditRegressions()
             QVERIFY(discovery_end <= 0xD000U || discovery_start >= 0xD800U);
             QVERIFY(discovery_end <= 0x7800U || discovery_start >= 0x8000U);
         }
+    }
+}
+
+void TestViceStudio::testViceHeuristicsV2TilesetsBitmapsAndScenes()
+{
+    using vchar64::vice::AnalyzeViceSnapshot;
+    using vchar64::vice::BitmapDiscovery;
+    using vchar64::vice::MapDiscovery;
+    using vchar64::vice::MemoryRegionKind;
+    using vchar64::vice::ScanViceTilesetDiscoveries;
+    using vchar64::vice::TilesetDiscovery;
+    using vchar64::vice::TilesetSourceKind;
+    using vchar64::vice::ViceAnalysisResult;
+    using vchar64::vice::ViceMapLayout;
+    using vchar64::vice::ViceRipSession;
+    using vchar64::vice::ViceSceneDiscovery;
+    using vchar64::vice::ViceSnapshot;
+    using vchar64::vice::ViceTileLayout;
+    using vchar64::vice::ViceTilesetScanResult;
+
+    // 1. rambo.vsf: dormant $EF00 68x 8x8 Flip-Y tile table, Flip-Y map layout,
+    //    kTileTable page classification, and synthesized Gameplay Scene Bundle.
+    {
+        const vchar64::Result<std::shared_ptr<const ViceSnapshot>> loaded
+            = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/rambo.vsf")));
+        QVERIFY(loaded.isOk());
+
+        const ViceAnalysisResult analysis = AnalyzeViceSnapshot(*loaded.value(), 0);
+        QVERIFY(!analysis.wasCanceled);
+
+        // Dormant $EF00 8x8 Flip-Y tile table discovered automatically.
+        const TilesetDiscovery* rambo_tiles = nullptr;
+        for (const TilesetDiscovery& ts : analysis.tilesets) {
+            if (ts.address == 0xEF00U && ts.tileSize == QSize(8, 8)) {
+                rambo_tiles = &ts;
+                break;
+            }
+        }
+        QVERIFY2(rambo_tiles != nullptr, "Expected automatic discovery of Rambo $EF00 8x8 tile table");
+        QCOMPARE(rambo_tiles->sourceKind, TilesetSourceKind::kRamTileTable);
+        QCOMPARE(rambo_tiles->charsetAddress, uint16_t { 0xD000U });
+        QVERIFY(rambo_tiles->tileCount >= 67 && rambo_tiles->tileCount <= 68);
+        QCOMPARE(rambo_tiles->layout, ViceTileLayout::kInterleavedRowMajorFlipY);
+        QCOMPARE(analysis.pageMap[0xEF], MemoryRegionKind::kTileTable);
+
+        // $E000 map layout inferred as Flip-Y with matching bottom-half unique crop.
+        const MapDiscovery* rambo_map = nullptr;
+        for (const MapDiscovery& mp : analysis.mapDiscoveries) {
+            if (mp.address == 0xE000U && mp.width == 16 && mp.height == 238) {
+                rambo_map = &mp;
+                break;
+            }
+        }
+        QVERIFY(rambo_map != nullptr);
+        QVERIFY(rambo_map->layoutInferred);
+        QCOMPARE(rambo_map->suggestedLayout, ViceMapLayout::kRowMajorFlipY);
+        QCOMPARE(rambo_map->suggestedUniqueCrop, std::optional<QRect> { QRect(0, 119, 16, 119) });
+
+        // Scene #0 is Live VIC-II; at least one Gameplay Scene Bundle pairs $D000 + $EF00 + $E000.
+        QVERIFY(analysis.scenes.size() >= 2U);
+        QVERIFY(analysis.scenes[0].isLiveVic);
+        const ViceSceneDiscovery* gameplay_scene = nullptr;
+        for (const ViceSceneDiscovery& scene : analysis.scenes) {
+            if (!scene.isLiveVic && scene.hasTileset && scene.hasCustomMap
+                && scene.recipe.config.charsetOrBitmapAddress == 0xD000U
+                && scene.recipe.config.tileTableAddress == 0xEF00U) {
+                gameplay_scene = &scene;
+                break;
+            }
+        }
+        QVERIFY2(gameplay_scene != nullptr, "Expected synthesized Rambo Gameplay Scene Bundle");
+        QCOMPARE(gameplay_scene->recipe.config.tileSize, QSize(8, 8));
+        QVERIFY(gameplay_scene->recipe.config.tileCount >= 67 && gameplay_scene->recipe.config.tileCount <= 68);
+        QCOMPARE(gameplay_scene->recipe.config.tileLayout, ViceTileLayout::kInterleavedRowMajorFlipY);
+        QCOMPARE(gameplay_scene->recipe.config.mapRamAddress, 0xE000);
+        QCOMPARE(gameplay_scene->recipe.config.mapLayout, ViceMapLayout::kRowMajorFlipY);
+        QVERIFY(gameplay_scene->recipe.paletteOverrides.vicBgColors.has_value());
+
+        // Pass-B interactive tileset rescan + cancellation.
+        const ViceTilesetScanResult pass_b_tiles = ScanViceTilesetDiscoveries(
+            *loaded.value(),
+            0,
+            0xD000U,
+            analysis.activeVic.screenRamAddress,
+            true,
+            analysis.mapDiscoveries);
+        QVERIFY(!pass_b_tiles.wasCanceled);
+        QVERIFY(!pass_b_tiles.tilesets.empty());
+
+        std::atomic<bool> cancel_now { true };
+        const ViceTilesetScanResult canceled_tiles = ScanViceTilesetDiscoveries(
+            *loaded.value(),
+            0,
+            0xD000U,
+            analysis.activeVic.screenRamAddress,
+            true,
+            analysis.mapDiscoveries,
+            { },
+            &cancel_now);
+        QVERIFY(canceled_tiles.wasCanceled);
+        QVERIFY(canceled_tiles.tilesets.empty());
+    }
+
+    // 2. boulder_dash.vsf: $3000 recognized as half-charset + 2x2 live-screen tileset (y_off=1, 7 tiles).
+    {
+        const vchar64::Result<std::shared_ptr<const ViceSnapshot>> loaded
+            = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/boulder_dash.vsf")));
+        QVERIFY(loaded.isOk());
+
+        const ViceAnalysisResult analysis = AnalyzeViceSnapshot(*loaded.value(), 0);
+        QVERIFY(!analysis.wasCanceled);
+        QVERIFY(!analysis.charsets.empty());
+        QCOMPARE(analysis.charsets[0].address, uint16_t { 0x3000U });
+        QVERIFY(analysis.charsets[0].isHalfCharset);
+
+        const TilesetDiscovery* bd_tiles = nullptr;
+        for (const TilesetDiscovery& ts : analysis.tilesets) {
+            if (ts.sourceKind == TilesetSourceKind::kLiveScreenBlocks && ts.tileSize == QSize(2, 2)) {
+                bd_tiles = &ts;
+                break;
+            }
+        }
+        QVERIFY2(bd_tiles != nullptr, "Expected live-screen 2x2 tileset detection on Boulder Dash");
+        QCOMPARE(bd_tiles->screenOffsetY, 1);
+        QCOMPARE(bd_tiles->tileCount, 7);
+        QVERIFY(bd_tiles->isFormulaic);
+        QCOMPARE(bd_tiles->extractedMapSize, QSize(20, 12));
+        QCOMPARE(bd_tiles->extractedTileTable.size(), static_cast<size_t>(7 * 4));
+        QCOMPARE(bd_tiles->extractedMapCells.size(), static_cast<size_t>(20 * 12));
+
+        // Verify applying the upgraded live-screen Scene Bundle builds a valid 2x2 Arbitrary tileset State.
+        QVERIFY(analysis.scenes.size() >= 2U);
+        const ViceSceneDiscovery& upgraded = analysis.scenes[1];
+        QVERIFY(upgraded.hasTileset);
+        ViceRipSession session;
+        session.setSnapshot(loaded.value());
+        session.setConfig(upgraded.recipe.config);
+        QVERIFY(session.syncDirtyStages() != 0U);
+        QVERIFY(session.previewState() != nullptr);
+        QCOMPARE(session.previewState()->getTileProperties().size, QSize(2, 2));
+        QCOMPARE(session.previewState()->maxTiles(), 7);
+        QCOMPARE(session.previewState()->getMapSize(), QSize(20, 12));
+    }
+
+    // 3. Synthetic dormant 8 KiB Bitmap detection (stride-320 vertical continuity).
+    {
+        std::array<uint8_t, 65536> ram { };
+        // Paint smooth vertical gradients / stripes across 40x25 bitmap cells at $4000..$5F3F.
+        for (int row = 0; row < 25; ++row) {
+            for (int col = 0; col < 40; ++col) {
+                const int cell = row * 40 + col;
+                const uint8_t pattern = static_cast<uint8_t>(((col * 7 + (row / 2) * 3) & 0x7F) | 0x81);
+                for (int py = 0; py < 8; ++py) {
+                    const uint8_t shift = static_cast<uint8_t>((py < 4) ? pattern : static_cast<uint8_t>(pattern ^ 0x01U));
+                    ram[static_cast<size_t>(0x4000 + cell * 8 + py)] = shift;
+                }
+            }
+        }
+        std::array<uint8_t, 1024> cram { };
+        std::array<uint8_t, 64> vic { };
+        vic[0x11] = 0x1BU; // Active text mode so $4000 bitmap is dormant.
+        vic[0x16] = 0x08U;
+        vic[0x18] = 0x14U;
+        const auto snap_res = ViceSnapshot::fromRawMemory(
+            std::vector<std::array<uint8_t, 65536>> { ram },
+            cram,
+            vic,
+            0x03U,
+            false,
+            QStringLiteral("synthetic_dormant_bitmap"));
+        QVERIFY(snap_res.isOk());
+
+        const ViceAnalysisResult analysis = AnalyzeViceSnapshot(*snap_res.value(), 0);
+        QVERIFY(!analysis.wasCanceled);
+        bool found_bitmap_4000 = false;
+        for (const BitmapDiscovery& bm : analysis.bitmaps) {
+            if (bm.address == 0x4000U && !bm.isActiveVic) {
+                found_bitmap_4000 = true;
+                break;
+            }
+        }
+        QVERIFY2(found_bitmap_4000, "Expected dormant 8 KiB bitmap detection at $4000");
+        QCOMPARE(analysis.pageMap[0x40], MemoryRegionKind::kBitmap);
     }
 }
 

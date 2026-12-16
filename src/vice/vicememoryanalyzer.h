@@ -20,16 +20,18 @@ limitations under the License.
 // Stateless, thread-safe, cancelable static RAM analyzer for VICE C64/C128
 // snapshots (vchar64_vice).
 //
-// Performs two-pass structural discovery over a 64 KiB RAM bank without using
-// QImage, Palette, Preferences, or Qt6::Widgets so it can run directly on
-// background QThreadPool workers:
+// Performs multi-stage structural discovery over a 64 KiB RAM bank without
+// using QImage, Palette, Preferences, or Qt6::Widgets so it can run directly
+// on background QThreadPool workers:
 // - Pass A (AnalyzeViceSnapshot): active VIC-II pinning, register-safe 6502
-//   static VIC-II write-cluster scanning, 8-byte periodicity charset
-//   detection, multi-threshold compact map discovery (<= 63 and <= 79), and
-//   256-page classification.
-// - Pass B (ScanViceMapDiscoveries): interactive Tile-Table-aware map scanning
-//   with non-dominant duplicate-half detection and exact visual coordinate
-//   mapping for kRowMajor, kRowMajorFlipY, and kColumnMajor.
+//   static VIC-II write-cluster scanning ($D011/$D016/$D018/$DD00/$D021..$D024),
+//   half/full 1bpp+2bpp charset detection with sprite & bitmap rejection, 8 KiB
+//   bitmap detection, live-screen & dormant visual-seam tileset detection,
+//   multi-threshold & reverse-lookup map discovery with visual-seam orientation
+//   inference, cross-layer Scene Bundle synthesis, and 256-page classification.
+// - Pass B (ScanViceTilesetDiscoveries / ScanViceMapDiscoveries): interactive
+//   tileset and map rescans targeting the user's active charset, tileset, and
+//   map layout.
 
 #include <array>
 #include <atomic>
@@ -39,6 +41,8 @@ limitations under the License.
 #include <vector>
 
 #include <QRect>
+#include <QSize>
+#include <QString>
 
 #include "vice/viceripper.h"
 #include "vice/vicesnapshot.h"
@@ -55,6 +59,18 @@ enum class MemoryRegionKind : uint8_t {
     kMapData = 4,
     kBitmap = 5,
     kUnknownData = 6,
+    kTileTable = 7,
+    kSpriteData = 8,
+};
+
+// Provenance of an auto-detected multi-character tileset.
+enum class TilesetSourceKind : uint8_t {
+    // Contiguous RAM tile table decoded directly from 64 KiB RAM.
+    kRamTileTable = 0,
+    // Unique multi-character blocks extracted directly from live Screen RAM.
+    kLiveScreenBlocks = 1,
+    // Structural Shoot-'Em-Up Construction Kit (SEUCK) block layout.
+    kSeuckBlocks = 2,
 };
 
 // Active VIC-II hardware telemetry pinned directly from $D011, $D016,
@@ -74,25 +90,29 @@ struct ActiveVicSummary {
 };
 
 // Candidate 2 KiB charset slot ($0000..$F800) scored by 8-byte glyph
-// periodicity.
+// periodicity (1bpp and 2bpp, full 2 KiB or half 1 KiB).
 struct CharsetDiscovery {
     // 2 KiB aligned start address (slot * 2048).
     uint16_t address = 0x0000U;
     // Ranking score combining periodicity gap, $D018 ref boost, and code
     // penalty.
     double score = 0.0;
+    // Normalized confidence in [0.0, 1.0] for UI badges.
+    double confidence = 0.0;
     // Difference (intra_glyph_vertical_corr - inter_glyph_boundary_corr) across
     // non-uniform glyphs.
     double periodicityGap = 0.0;
     // Shannon byte entropy in bits (0..8).
     double entropy = 0.0;
-    // Count of distinct byte values observed in the 2 KiB block (0..256).
+    // Count of distinct byte values observed in the evaluated block (0..256).
     int distinctBytes = 0;
     // Maximum frequency ratio of any non-zero byte (0.0..1.0).
     double maxNonZeroByteRatio = 0.0;
     // True when 2-bit pair statistics suggest 4x8 Multicolor tiles over 1bpp
     // fonts.
     bool multicolorHint = false;
+    // True when only the first 1 KiB (128 glyphs) contains clean charset data.
+    bool isHalfCharset = false;
     // True when pinned as the live $D018/$DD00 VIC-II charset on RAM Bank 0.
     bool isActiveVic = false;
     // True when a 6502 $D018 write resolves to this 2 KiB slot.
@@ -103,11 +123,55 @@ struct CharsetDiscovery {
     [[nodiscard]] bool operator==(const CharsetDiscovery&) const = default;
 };
 
+// Candidate 8 KiB VIC-II bitmap slot ($0000..$E000) detected via active
+// hardware state or stride-320 vertical continuity.
+struct BitmapDiscovery {
+    uint16_t address = 0x2000U;
+    uint16_t screenRamAddress = 0x0400U;
+    double score = 0.0;
+    double stride320Correlation = 0.0;
+    bool isActiveVic = false;
+    bool suggestedMulticolor = false;
+
+    [[nodiscard]] bool operator==(const BitmapDiscovery&) const = default;
+};
+
+// Candidate multi-character tileset detected from RAM or live Screen RAM.
+struct TilesetDiscovery {
+    TilesetSourceKind sourceKind = TilesetSourceKind::kRamTileTable;
+    uint16_t address = 0x0000U;
+    uint16_t charsetAddress = 0x1000U;
+    QSize tileSize { 2, 2 };
+    int tileCount = 64;
+    ViceTileLayout layout = ViceTileLayout::kInterleavedRowMajor;
+    double score = 0.0;
+    double seamGap = 0.0;
+    double mapCoherence = 0.0;
+    // Top-row HUD skip (0..4) for kLiveScreenBlocks extractions.
+    int screenOffsetY = 0;
+    // True when live-screen blocks follow a regular charset stride pattern.
+    bool isFormulaic = false;
+    // Dimensions of extractedMapCells for kLiveScreenBlocks extractions.
+    QSize extractedMapSize { 0, 0 };
+    // Explicit row-major tile table for kLiveScreenBlocks extractions.
+    std::vector<uint16_t> extractedTileTable;
+    // Explicit tile-ID map buffer for kLiveScreenBlocks extractions.
+    std::vector<uint16_t> extractedMapCells;
+    // Explicit 4-bit color map buffer for kLiveScreenBlocks extractions.
+    std::vector<uint8_t> extractedMapColors;
+
+    [[nodiscard]] bool operator==(const TilesetDiscovery&) const = default;
+};
+
 // Clustered 6502 static immediate writes to VIC-II / CIA2 configuration
 // registers within 48 bytes.
 struct VicRegisterCluster {
     // Address of the first matched STA/STX/STY instruction in the cluster.
     uint16_t codeAddress = 0x0000U;
+    // Raw 8-bit $D011 VIC control register 1 (ECM bit 6, BMM bit 5).
+    std::optional<uint8_t> d011;
+    // Raw 8-bit $D016 VIC control register 2 (MCM bit 4).
+    std::optional<uint8_t> d016;
     // Raw 8-bit $D018 VIC memory pointer register.
     std::optional<uint8_t> d018;
     // Raw 8-bit $DD00 CIA2 VIC bank register.
@@ -134,12 +198,14 @@ struct VicRegisterCluster {
     [[nodiscard]] std::optional<uint16_t> resolvedCharsetAddress(uint8_t fallbackVicBank) const noexcept;
     // Resolves the 1 KiB screen RAM address if $D018 is present.
     [[nodiscard]] std::optional<uint16_t> resolvedScreenAddress(uint8_t fallbackVicBank) const noexcept;
+    // Resolves State::CharacterMode when $D011 and/or $D016 are captured.
+    [[nodiscard]] std::optional<uint8_t> resolvedCharacterMode() const noexcept;
 
     [[nodiscard]] bool operator==(const VicRegisterCluster&) const = default;
 };
 
-// Candidate level-map hypothesis augmented with non-dominant duplicate-half
-// crop detection.
+// Candidate level-map hypothesis augmented with orientation inference and
+// non-dominant duplicate-half crop detection.
 struct MapDiscovery {
     // Start address in 64 KiB RAM ($0000..$FFFF).
     uint16_t address = 0x0000U;
@@ -155,6 +221,12 @@ struct MapDiscovery {
     double score = 0.0;
     // Ceiling maxTileIndex that isolated this candidate.
     int maxTileIndexUsed = 255;
+    // Suggested map layout inferred via inter-tile visual seam continuity.
+    ViceMapLayout suggestedLayout = ViceMapLayout::kRowMajor;
+    // True when suggestedLayout was verified via visual tile-seam continuity.
+    bool layoutInferred = false;
+    // True when found via live-screen tile-ID reverse lookup in RAM.
+    bool matchedLiveScreen = false;
     // True when RAM half 0 and RAM half 1 share >= 70% of non-dominant cells
     // (>= 32 pairs).
     bool isDuplicateHalf = false;
@@ -173,6 +245,21 @@ struct MapDiscovery {
     [[nodiscard]] bool operator==(const MapDiscovery&) const = default;
 };
 
+// Cross-linked 1-click Scene Bundle pairing a coherent Charset, Palette/Mode,
+// optional Tileset, and optional Map (or Bitmap) into an actionable recipe.
+struct ViceSceneDiscovery {
+    QString title;
+    QString subtitle;
+    bool isLiveVic = false;
+    bool isBitmap = false;
+    bool hasTileset = false;
+    bool hasCustomMap = false;
+    double confidence = 0.0;
+    ViceRipRecipe recipe { };
+
+    [[nodiscard]] bool operator==(const ViceSceneDiscovery&) const = default;
+};
+
 // Complete Pass-A static RAM analysis output for one 64 KiB bank of a
 // ViceSnapshot.
 struct ViceAnalysisResult {
@@ -180,9 +267,21 @@ struct ViceAnalysisResult {
     bool wasCanceled = false;
     ActiveVicSummary activeVic { };
     std::vector<CharsetDiscovery> charsets;
+    std::vector<BitmapDiscovery> bitmaps;
+    std::vector<TilesetDiscovery> tilesets;
     std::vector<VicRegisterCluster> vicClusters;
     std::vector<MapDiscovery> mapDiscoveries;
+    std::vector<ViceSceneDiscovery> scenes;
     std::array<MemoryRegionKind, 256> pageMap { };
+};
+
+// Pass-B interactive tileset discovery output targeting an explicit charset and
+// optional map context.
+struct ViceTilesetScanResult {
+    int ramBank = 0;
+    uint16_t charsetAddress = 0x1000U;
+    bool wasCanceled = false;
+    std::vector<TilesetDiscovery> tilesets;
 };
 
 // Pass-B interactive map discovery output for a caller-specified tile ceiling
@@ -200,8 +299,10 @@ struct ViceMapScanResult {
 [[nodiscard]] ActiveVicSummary BuildActiveVicSummary(const ViceSnapshot& snapshot) noexcept;
 
 // Pass A (Snapshot Open): performs active VIC-II pinning, register-safe 6502
-// VIC-II scanning, 8-byte periodicity charset detection, multi-threshold map
-// discovery (<= 63 and <= 79), and 256-page classification on ramBank.
+// VIC-II scanning, half/full 1bpp+2bpp charset detection with sprite & bitmap
+// rejection, 8 KiB bitmap detection, live-screen & dormant tileset detection,
+// multi-threshold map discovery with visual-seam orientation inference, Scene
+// Bundle synthesis, and 256-page classification on ramBank.
 //
 // Pure, stateless, and thread-safe; checks cancelFlag cooperatively in every
 // loop and returns immediately with wasCanceled == true when canceled.
@@ -209,6 +310,20 @@ struct ViceMapScanResult {
     const ViceSnapshot& snapshot,
     int ramBank = 0,
     const std::atomic<bool>* cancelFlag = nullptr);
+
+// Pass B (Interactive Tileset Rescan): scans ramBank for live-screen and RAM
+// tile tables paired against charsetAddress (and optional pairedMaps) using
+// visual pixel-seam continuity.
+[[nodiscard]] ViceTilesetScanResult ScanViceTilesetDiscoveries(
+    const ViceSnapshot& snapshot,
+    int ramBank,
+    uint16_t charsetAddress,
+    uint16_t screenRamAddress,
+    bool isMulticolor,
+    const std::vector<MapDiscovery>& pairedMaps = { },
+    const std::vector<std::pair<int, int>>& excludeRanges = { },
+    const std::atomic<bool>* cancelFlag = nullptr,
+    int maxCandidates = 8);
 
 // Pass B (Interactive Tile-Table Refresh): re-scans ramBank for map candidates
 // using the user's exact maxTileIndex, mapLayout, and excludeRanges, annotating

@@ -15,10 +15,12 @@ limitations under the License.
 ****************************************************************************/
 
 // Pure headless static RAM analyzer for VICE C64/C128 snapshots. Performs
-// active VIC-II pinning, register-safe 6502 static VIC-II write clustering,
-// 8-byte glyph periodicity charset detection, two-pass multi-threshold map
-// discovery with non-dominant duplicate-half visual cropping, and 256-page
-// memory classification.
+// active VIC-II pinning, register-safe 6502 static VIC-II write clustering
+// ($D011/$D016/$D018/$DD00/$D021..$D024), half/full 1bpp+2bpp charset
+// detection with sprite and bitmap rejection, 8 KiB bitmap detection,
+// live-screen and dormant visual-seam tileset detection, multi-threshold and
+// reverse-lookup map discovery with visual-seam orientation inference,
+// cross-layer Scene Bundle synthesis, and 256-page memory classification.
 
 #include "vice/vicememoryanalyzer.h"
 
@@ -29,16 +31,23 @@ limitations under the License.
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
 
+#include <QLatin1Char>
 #include <QRect>
+#include <QSize>
+#include <QString>
+#include <QStringList>
 
 #include "state.h"
 #include "vice/vicemerge.h"
 #include "vice/viceripper.h"
+#include "vice/viceripsession.h"
 #include "vice/vicesnapshot.h"
+#include "vice/vicetilesetscanner.h"
 
 namespace {
 
@@ -47,6 +56,9 @@ constexpr int kPageCount = 256;
 constexpr int kPageSizeBytes = 256;
 constexpr int kCharsetSlotCount = 32;
 constexpr int kCharsetSlotBytes = 2048;
+constexpr int kHalfCharsetBytes = 1024;
+constexpr int kBitmapSlotCount = 8;
+constexpr int kBitmapSlotBytes = 8192;
 
 // 6502 static scanner thresholds.
 constexpr int kMaxLoadToStoreDistance = 16;
@@ -57,10 +69,9 @@ constexpr double kMinCharsetEntropy = 2.2;
 constexpr int kMinCharsetDistinctBytes = 24;
 constexpr double kMaxCharsetNonZeroByteRatio = 0.35;
 constexpr double kMaxCharsetZeroByteRatio = 0.85;
-constexpr double kMinCharsetPeriodicityGap = 0.045;
-constexpr int kMaxCharset6502CodeHits = 12;
+constexpr double kMinCharsetPeriodicityGap = 0.048;
 constexpr double kCharsetD018Boost = 0.08;
-constexpr double kCharsetCodePenaltyPerHit = 0.01;
+constexpr double kCharsetCodePenaltyPerHit = 0.012;
 
 // Non-dominant duplicate-half map detector thresholds.
 constexpr int kMinDuplicateHalfDimension = 16;
@@ -68,13 +79,37 @@ constexpr int kMinNonDominantPairs = 32;
 constexpr double kMinNonDominantMatchRatio = 0.70;
 
 // Pass-A multi-threshold tile ceilings and map exclusion heuristics.
-constexpr std::array<int, 2> kPassAMapCeilings { 63, 79 };
+constexpr std::array<int, 4> kPassAMapCeilings { 31, 63, 79, 127 };
 constexpr int kPassAMaxMapCandidates = 12;
 
 // Returns true when cooperative cancellation has been requested by the caller.
 [[nodiscard]] inline bool IsCanceled(const std::atomic<bool>* cancel_flag) noexcept
 {
     return cancel_flag != nullptr && cancel_flag->load(std::memory_order_relaxed);
+}
+
+// Formats a 16-bit C64 address as `$XXXX` for Scene Bundle titles/subtitles.
+[[nodiscard]] QString FormatHex4(uint16_t address)
+{
+    return QStringLiteral("$%1").arg(static_cast<unsigned int>(address), 4, 16, QLatin1Char('0')).toUpper();
+}
+
+// Returns a concise mode tag for Scene Bundle descriptions.
+[[nodiscard]] QString ShortModeTag(uint8_t mode)
+{
+    switch (static_cast<State::CharacterMode>(mode)) {
+    case State::CHARACTER_MODE_MULTICOLOR:
+        return QStringLiteral("MC");
+    case State::CHARACTER_MODE_EXTENDED_COLOR:
+        return QStringLiteral("ECM");
+    case State::CHARACTER_MODE_BITMAP_HIRES:
+        return QStringLiteral("Bitmap HR");
+    case State::CHARACTER_MODE_BITMAP_MULTICOLOR:
+        return QStringLiteral("Bitmap MC");
+    case State::CHARACTER_MODE_HIRES:
+    default:
+        return QStringLiteral("HR");
+    }
 }
 
 // Returns true if `opcode` is a 6502 control-flow instruction (BRK, JSR, RTI,
@@ -206,10 +241,12 @@ constexpr int kPassAMaxMapCandidates = 12;
 }
 
 // Returns true if `target_address` is one of the tracked VIC-II / CIA2
-// registers (`$D018`, `$DD00`, or `$D021`–`$D024`).
+// registers (`$D011`, `$D016`, `$D018`, `$DD00`, or `$D021`–`$D024`).
 [[nodiscard]] constexpr bool IsTrackedVicOrCia2Register(uint16_t target_address) noexcept
 {
-    return (target_address == 0xD018U)
+    return (target_address == 0xD011U)
+        || (target_address == 0xD016U)
+        || (target_address == 0xD018U)
         || (target_address == 0xDD00U)
         || (target_address >= 0xD021U && target_address <= 0xD024U);
 }
@@ -236,6 +273,12 @@ void ApplyWriteToCluster(
     uint8_t value) noexcept
 {
     switch (target_register) {
+    case 0xD011U:
+        cluster.d011 = value;
+        break;
+    case 0xD016U:
+        cluster.d016 = value;
+        break;
     case 0xD018U:
         cluster.d018 = value;
         break;
@@ -259,16 +302,7 @@ void ApplyWriteToCluster(
     }
 }
 
-// Performs a register-safe linear 6502 static scan over 64 KiB RAM. Tracks
-// exact immediate load -> absolute store pairs ($A9->$8D, $A2->$8E, $A0->$8C),
-// advancing +2 on immediate loads, +3 on absolute stores (with a strict
-// `pc + 2 < 65536` bounds guard so trailing opcodes near $FFFF never read
-// past RAM), and +1 on unknown bytes. Control-flow opcodes invalidate all
-// three registers and register-clobbering loads/transfers/ALU ops invalidate
-// their target register so stale immediates never leak across branches or
-// subroutines. Clusters writes within 48 bytes and rejects single-register
-// hits and standalone $DD00-only writes (Kernal/IEC noise). Returns the
-// ranked register clusters, referenced charset slots, and cancellation status.
+// Performs a register-safe linear 6502 static scan over 64 KiB RAM.
 [[nodiscard]] Static6502ScanOutput Scan6502StaticVicClusters(
     const uint8_t* ram_64k,
     uint8_t fallback_vic_bank,
@@ -398,8 +432,8 @@ void ApplyWriteToCluster(
         }
 
         const int register_count = cluster.registerCount();
-        const bool is_dd00_only = cluster.dd00.has_value() && register_count == 1;
-        if (is_dd00_only || register_count < 2) {
+        const bool has_palette_or_memory = cluster.hasBgPalette() || cluster.d018.has_value();
+        if (!has_palette_or_memory || register_count < 2) {
             continue;
         }
         output.clusters.push_back(cluster);
@@ -423,22 +457,23 @@ void ApplyWriteToCluster(
     return output;
 }
 
-// Estimates whether a 2 KiB charset block is likely 2bpp 4x8 Multicolor tiles
+// Estimates whether a charset block is likely 2bpp 4x8 Multicolor tiles
 // rather than a 1bpp Hi-Res font using 2-bit pair asymmetry (`01` vs `10`) and
 // three-color pair richness (`01`, `10`, `11`).
-[[nodiscard]] bool EstimateMulticolorCharsetHint(const uint8_t* block_2048) noexcept
+[[nodiscard]] bool EstimateMulticolorCharsetHint(const uint8_t* block, int byte_count) noexcept
 {
     std::array<int, 4> pair_counts { };
-    for (int byte_offset = 0; byte_offset < kCharsetSlotBytes; ++byte_offset) {
-        const uint8_t glyph_byte = block_2048[byte_offset];
+    for (int byte_offset = 0; byte_offset < byte_count; ++byte_offset) {
+        const uint8_t glyph_byte = block[byte_offset];
         ++pair_counts[static_cast<size_t>((glyph_byte >> 6U) & 0x03U)];
         ++pair_counts[static_cast<size_t>((glyph_byte >> 4U) & 0x03U)];
         ++pair_counts[static_cast<size_t>((glyph_byte >> 2U) & 0x03U)];
         ++pair_counts[static_cast<size_t>(glyph_byte & 0x03U)];
     }
 
+    const int min_pairs = std::max(64, byte_count / 16);
     const int non_zero_pairs = pair_counts[1] + pair_counts[2] + pair_counts[3];
-    if (non_zero_pairs < 128) {
+    if (non_zero_pairs < min_pairs) {
         return false;
     }
 
@@ -451,31 +486,43 @@ void ApplyWriteToCluster(
         || (ratio_01 >= 0.25 && ratio_10 >= 0.25 && ratio_11 >= 0.20);
 }
 
-// Statistical and structural metrics computed for a single 2 KiB charset slot.
+// Statistical and structural metrics computed for a 1 KiB (128 glyphs) or
+// 2 KiB (256 glyphs) charset block.
 struct CharsetSlotMetrics {
     double periodicity_gap = 0.0;
+    double gap_1bpp = 0.0;
+    double gap_2bpp = 0.0;
     double entropy = 0.0;
     int distinct_bytes = 0;
     double max_non_zero_ratio = 0.0;
     double zero_ratio = 0.0;
-    int code_hits = 0;
+    double stride1_corr = 0.0;
+    double stride3_corr = 0.0;
+    double sprite_pad63_ratio = 0.0;
+    int abs_load_store_hits = 0;
+    int control_flow_hits = 0;
+    bool is_sprite_block = false;
+    bool is_code_block = false;
     bool multicolor_hint = false;
 };
 
-// Evaluates one 2 KiB slot (`$0000`–`$F800`) and returns its 8-byte vertical
-// periodicity gap across non-uniform glyphs, Shannon entropy, distinct byte
-// count, non-zero byte dominance, 6502 code cadence, and multicolor hint.
-[[nodiscard]] CharsetSlotMetrics ComputeCharsetSlotMetrics(const uint8_t* block_2048) noexcept
+// Evaluates a 1 KiB or 2 KiB candidate charset block and computes combined
+// 1bpp + 2bpp 8-byte periodicity, stride-1 vs stride-3 sprite discrimination,
+// and instruction-coherent 6502 code metrics.
+[[nodiscard]] CharsetSlotMetrics ComputeCharsetBlockMetrics(
+    const uint8_t* block,
+    int byte_count) noexcept
 {
     CharsetSlotMetrics metrics;
+    const int glyph_count = byte_count / 8;
 
     std::array<int, 256> byte_frequencies { };
-    for (int byte_offset = 0; byte_offset < kCharsetSlotBytes; ++byte_offset) {
-        ++byte_frequencies[block_2048[byte_offset]];
+    for (int byte_offset = 0; byte_offset < byte_count; ++byte_offset) {
+        ++byte_frequencies[block[byte_offset]];
     }
 
     int max_non_zero_count = 0;
-    constexpr double kInverseBlockLength = 1.0 / static_cast<double>(kCharsetSlotBytes);
+    const double inverse_block_length = 1.0 / static_cast<double>(byte_count);
     for (size_t value = 0U; value < byte_frequencies.size(); ++value) {
         const int count = byte_frequencies[value];
         if (count == 0) {
@@ -485,34 +532,66 @@ struct CharsetSlotMetrics {
         if (value != 0U && count > max_non_zero_count) {
             max_non_zero_count = count;
         }
-        const double probability = static_cast<double>(count) * kInverseBlockLength;
+        const double probability = static_cast<double>(count) * inverse_block_length;
         metrics.entropy -= probability * std::log2(probability);
     }
-    // Measure non-zero byte dominance separately from zero padding: sparse
-    // zero-padded charsets (like Boulder Dash or Super Mario) have high zero
-    // ratios yet low non-zero dominance (<= 0.35), whereas repetitive map or
-    // fill runs concentrate on a single non-zero tile index and are rejected.
-    metrics.max_non_zero_ratio = static_cast<double>(max_non_zero_count) * kInverseBlockLength;
-    metrics.zero_ratio = static_cast<double>(byte_frequencies[0]) * kInverseBlockLength;
+    metrics.max_non_zero_ratio = static_cast<double>(max_non_zero_count) * inverse_block_length;
+    metrics.zero_ratio = static_cast<double>(byte_frequencies[0]) * inverse_block_length;
 
-    // Compare vertical bit correlation inside each non-uniform 8-byte glyph
-    // (row r vs row r+1 for r in 0..6) against the inter-glyph boundary
-    // (row 7 vs next glyph row 0). Uniform glyphs (all 0x00 or solid bands)
-    // are skipped because constant rows inflate both intra- and inter-glyph
-    // similarity artificially. Real 8x8 charsets exhibit a strong positive
-    // periodicity gap, while screen maps and tile tables have near-zero gap.
-    int intra_same_bits = 0;
-    int intra_total_bits = 0;
-    int inter_same_bits = 0;
-    int inter_total_bits = 0;
+    // Stride-1 (8x8 charset row) vs Stride-3 (24x21 hardware sprite row)
+    // bit correlation over non-empty byte pairs.
+    int s1_same = 0;
+    int s1_total = 0;
+    int s3_same = 0;
+    int s3_total = 0;
+    for (int i = 0; i < byte_count - 3; ++i) {
+        const uint8_t cur = block[i];
+        const uint8_t next1 = block[i + 1];
+        if (cur != 0U || next1 != 0U) {
+            s1_same += 8 - std::popcount(static_cast<uint8_t>(cur ^ next1));
+            s1_total += 8;
+        }
+        const uint8_t next3 = block[i + 3];
+        if (cur != 0U || next3 != 0U) {
+            s3_same += 8 - std::popcount(static_cast<uint8_t>(cur ^ next3));
+            s3_total += 8;
+        }
+    }
+    metrics.stride1_corr = (s1_total > 0) ? (static_cast<double>(s1_same) / static_cast<double>(s1_total)) : 0.0;
+    metrics.stride3_corr = (s3_total > 0) ? (static_cast<double>(s3_same) / static_cast<double>(s3_total)) : 0.0;
 
-    for (int glyph = 0; glyph < 256; ++glyph) {
+    // 64-byte hardware sprite padding check (every 64th byte offset 63 is unused).
+    const int sprite_slots = byte_count / 64;
+    if (sprite_slots >= 16) {
+        std::array<int, 256> pad_freq { };
+        int max_pad = 0;
+        for (int s = 0; s < sprite_slots; ++s) {
+            const uint8_t pad = block[s * 64 + 63];
+            max_pad = std::max(max_pad, ++pad_freq[pad]);
+        }
+        metrics.sprite_pad63_ratio = static_cast<double>(max_pad) / static_cast<double>(sprite_slots);
+    }
+    metrics.is_sprite_block = (metrics.stride3_corr > metrics.stride1_corr + 0.015)
+        || (metrics.stride3_corr > metrics.stride1_corr - 0.005
+            && metrics.sprite_pad63_ratio >= 0.85
+            && metrics.zero_ratio > 0.35);
+
+    // Compare 1bpp and 2bpp vertical continuity inside each non-uniform 8-byte
+    // glyph against the inter-glyph boundary (row 7 -> next glyph row 0).
+    int intra_same_1bpp = 0;
+    int intra_same_2bpp = 0;
+    int intra_pairs = 0;
+    int inter_same_1bpp = 0;
+    int inter_same_2bpp = 0;
+    int inter_pairs = 0;
+
+    for (int glyph = 0; glyph < glyph_count; ++glyph) {
         const int glyph_base = glyph * 8;
-        const uint8_t first_row = block_2048[glyph_base];
+        const uint8_t first_row = block[glyph_base];
         bool all_same = true;
         bool any_non_zero = (first_row != 0U);
         for (int row = 1; row < 8; ++row) {
-            const uint8_t row_byte = block_2048[glyph_base + row];
+            const uint8_t row_byte = block[glyph_base + row];
             if (row_byte != first_row) {
                 all_same = false;
             }
@@ -525,58 +604,246 @@ struct CharsetSlotMetrics {
         }
 
         for (int row = 0; row < 7; ++row) {
-            const uint8_t diff = static_cast<uint8_t>(
-                block_2048[glyph_base + row] ^ block_2048[glyph_base + row + 1]);
-            intra_same_bits += 8 - std::popcount(diff);
-            intra_total_bits += 8;
+            const uint8_t diff = static_cast<uint8_t>(block[glyph_base + row] ^ block[glyph_base + row + 1]);
+            intra_same_1bpp += 8 - std::popcount(diff);
+            const uint8_t pair_diff = static_cast<uint8_t>((diff | (diff >> 1U)) & 0x55U);
+            intra_same_2bpp += 4 - std::popcount(pair_diff);
+            ++intra_pairs;
         }
-        if (glyph < 255) {
-            const uint8_t boundary_diff = static_cast<uint8_t>(
-                block_2048[glyph_base + 7] ^ block_2048[glyph_base + 8]);
-            inter_same_bits += 8 - std::popcount(boundary_diff);
-            inter_total_bits += 8;
-        }
-    }
-
-    if (intra_total_bits > 0 && inter_total_bits > 0) {
-        const double intra_correlation = static_cast<double>(intra_same_bits) / static_cast<double>(intra_total_bits);
-        const double inter_correlation = static_cast<double>(inter_same_bits) / static_cast<double>(inter_total_bits);
-        metrics.periodicity_gap = intra_correlation - inter_correlation;
-    }
-
-    // Count 6502 `LD{A,X,Y} #imm; ST{A,X,Y} abs/zp` cadences to penalize/reject code pages.
-    for (int offset = 0; offset <= kCharsetSlotBytes - 3; ++offset) {
-        const uint8_t first_opcode = block_2048[offset];
-        if (first_opcode != 0xA9U && first_opcode != 0xA2U && first_opcode != 0xA0U) {
-            continue;
-        }
-        const uint8_t next_opcode = block_2048[offset + 2];
-        if (next_opcode == 0x8DU || next_opcode == 0x8EU || next_opcode == 0x8CU
-            || next_opcode == 0x85U || next_opcode == 0x86U || next_opcode == 0x84U) {
-            ++metrics.code_hits;
+        if (glyph < glyph_count - 1) {
+            const uint8_t bdiff = static_cast<uint8_t>(block[glyph_base + 7] ^ block[glyph_base + 8]);
+            inter_same_1bpp += 8 - std::popcount(bdiff);
+            const uint8_t pair_diff = static_cast<uint8_t>((bdiff | (bdiff >> 1U)) & 0x55U);
+            inter_same_2bpp += 4 - std::popcount(pair_diff);
+            ++inter_pairs;
         }
     }
 
-    metrics.multicolor_hint = EstimateMulticolorCharsetHint(block_2048);
+    if (intra_pairs > 0 && inter_pairs > 0) {
+        metrics.gap_1bpp = (static_cast<double>(intra_same_1bpp) / static_cast<double>(intra_pairs * 8))
+            - (static_cast<double>(inter_same_1bpp) / static_cast<double>(inter_pairs * 8));
+        metrics.gap_2bpp = (static_cast<double>(intra_same_2bpp) / static_cast<double>(intra_pairs * 4))
+            - (static_cast<double>(inter_same_2bpp) / static_cast<double>(inter_pairs * 4));
+        metrics.periodicity_gap = std::max(metrics.gap_1bpp, metrics.gap_2bpp * 0.72);
+    }
+
+    // Instruction-coherent 6502 code check: requires valid RAM/I/O target
+    // high bytes on `LD{A,X,Y} #imm; ST{A,X,Y} abs` and valid `JSR/JMP/RTS/RTI`
+    // control-flow density rather than matching dithered pixel pairs.
+    for (int offset = 0; offset <= byte_count - 5; ++offset) {
+        const uint8_t op = block[offset];
+        if (op == 0x20U || op == 0x4CU) {
+            const uint8_t hi = block[offset + 2];
+            if (hi >= 0x08U && hi <= 0xFBU) {
+                ++metrics.control_flow_hits;
+            }
+        } else if (op == 0x60U || op == 0x40U) {
+            ++metrics.control_flow_hits;
+        } else if (op == 0xA9U || op == 0xA2U || op == 0xA0U) {
+            const uint8_t st = block[offset + 2];
+            if (st == 0x8DU || st == 0x8EU || st == 0x8CU) {
+                const uint8_t hi = block[offset + 4];
+                if (hi >= 0x02U) {
+                    ++metrics.abs_load_store_hits;
+                }
+            }
+        }
+    }
+    const int scale_div = (byte_count >= kCharsetSlotBytes) ? 1 : 2;
+    metrics.is_code_block = (metrics.abs_load_store_hits >= (8 / scale_div))
+        || (metrics.abs_load_store_hits >= (4 / scale_div) && metrics.control_flow_hits >= (35 / scale_div))
+        || (metrics.control_flow_hits >= (180 / scale_div));
+
+    metrics.multicolor_hint = EstimateMulticolorCharsetHint(block, byte_count);
     return metrics;
 }
 
+// Evaluates whether `metrics` satisfies charset structural thresholds.
+[[nodiscard]] bool PassesCharsetHeuristics(const CharsetSlotMetrics& metrics, int min_distinct) noexcept
+{
+    return (metrics.entropy >= kMinCharsetEntropy)
+        && (metrics.distinct_bytes >= min_distinct)
+        && (metrics.max_non_zero_ratio <= kMaxCharsetNonZeroByteRatio)
+        && (metrics.zero_ratio <= kMaxCharsetZeroByteRatio)
+        && (metrics.periodicity_gap >= kMinCharsetPeriodicityGap)
+        && !metrics.is_code_block
+        && !metrics.is_sprite_block;
+}
+
+// Output of the 8 KiB bitmap detector.
+struct BitmapDetectionOutput {
+    std::vector<vchar64::vice::BitmapDiscovery> discoveries;
+    std::array<bool, kBitmapSlotCount> detected_bitmap_slots { };
+    bool canceled = false;
+};
+
+// Scans all 8 VIC-II-aligned 8 KiB bitmap slots (`$0000..$E000`) for active or
+// dormant C64 40x25 bitmaps using intra-cell continuity and stride-320
+// vertical row-7 -> row-0 continuity across the 40-column screen matrix.
+[[nodiscard]] BitmapDetectionOutput DetectBitmaps(
+    const uint8_t* ram_64k,
+    int ram_bank,
+    const vchar64::vice::ActiveVicSummary& active_vic,
+    const std::vector<vchar64::vice::VicRegisterCluster>& vic_clusters,
+    const std::atomic<bool>* cancel_flag)
+{
+    BitmapDetectionOutput output;
+    if (ram_64k == nullptr) {
+        return output;
+    }
+
+    const bool pin_active_bitmap = (ram_bank == 0) && active_vic.isBitmapMode;
+    const uint16_t active_bitmap_aligned = static_cast<uint16_t>(active_vic.bitmapAddress & 0xE000U);
+
+    for (int slot = 0; slot < kBitmapSlotCount; ++slot) {
+        if (IsCanceled(cancel_flag)) {
+            output.discoveries.clear();
+            output.canceled = true;
+            return output;
+        }
+        const uint16_t slot_address = static_cast<uint16_t>(slot * kBitmapSlotBytes);
+        const bool is_active = pin_active_bitmap && (slot_address == active_bitmap_aligned);
+        if (slot == 0 && !is_active) {
+            continue;
+        }
+
+        const uint8_t* const blk = ram_64k + slot_address;
+        std::array<int, 256> freq { };
+        int non_zero_bytes = 0;
+        for (int i = 0; i < 8000; ++i) {
+            ++freq[blk[i]];
+            if (blk[i] != 0U) {
+                ++non_zero_bytes;
+            }
+        }
+        int distinct = 0;
+        double entropy = 0.0;
+        constexpr double kInv8000 = 1.0 / 8000.0;
+        for (int count : freq) {
+            if (count > 0) {
+                ++distinct;
+                const double p = static_cast<double>(count) * kInv8000;
+                entropy -= p * std::log2(p);
+            }
+        }
+
+        // Measure intra-cell vertical correlation vs stride-320 (next screen row)
+        // continuity vs horizontal cell-edge continuity across the 1,000 cells.
+        int intra_same = 0;
+        int intra_total = 0;
+        int s320_same = 0;
+        int s320_total = 0;
+        int s8_same = 0;
+        int s8_total = 0;
+
+        for (int cell = 0; cell < 1000; ++cell) {
+            const int base = cell * 8;
+            for (int r = 0; r < 7; ++r) {
+                if (blk[base + r] != 0U || blk[base + r + 1] != 0U) {
+                    intra_same += 8 - std::popcount(static_cast<uint8_t>(blk[base + r] ^ blk[base + r + 1]));
+                    intra_total += 8;
+                }
+            }
+            if (cell + 40 < 1000) {
+                const uint8_t b7 = blk[base + 7];
+                const uint8_t next_row0 = blk[(cell + 40) * 8];
+                if (b7 != 0U || next_row0 != 0U) {
+                    s320_same += 8 - std::popcount(static_cast<uint8_t>(b7 ^ next_row0));
+                    s320_total += 8;
+                }
+            }
+            if (cell + 1 < 1000) {
+                const uint8_t b7 = blk[base + 7];
+                const uint8_t next_c0 = blk[(cell + 1) * 8];
+                if (b7 != 0U || next_c0 != 0U) {
+                    s8_same += 8 - std::popcount(static_cast<uint8_t>(b7 ^ next_c0));
+                    s8_total += 8;
+                }
+            }
+        }
+
+        const double intra_corr = (intra_total > 0) ? (static_cast<double>(intra_same) / static_cast<double>(intra_total)) : 0.0;
+        const double s320_corr = (s320_total > 0) ? (static_cast<double>(s320_same) / static_cast<double>(s320_total)) : 0.0;
+        const double s8_corr = (s8_total > 0) ? (static_cast<double>(s8_same) / static_cast<double>(s8_total)) : 0.0;
+
+        // A true 320x200 / 160x200 bitmap has strong vertical continuity both
+        // within cells AND across 320-byte screen-row boundaries, significantly
+        // exceeding random cell-to-cell boundary correlation (s8_corr).
+        const bool passes = (non_zero_bytes >= 1600)
+            && (distinct >= 32)
+            && (entropy >= 2.5)
+            && (intra_corr >= 0.72)
+            && (s320_corr >= 0.68)
+            && ((s320_corr - s8_corr) >= 0.065);
+
+        if (!is_active && !passes) {
+            continue;
+        }
+
+        vchar64::vice::BitmapDiscovery discovery;
+        discovery.address = is_active ? active_vic.bitmapAddress : slot_address;
+        discovery.isActiveVic = is_active;
+        discovery.stride320Correlation = s320_corr;
+        discovery.score = is_active ? 2.0 : (s320_corr + (s320_corr - s8_corr) * 2.0);
+        if (is_active) {
+            discovery.screenRamAddress = active_vic.screenRamAddress;
+            discovery.suggestedMulticolor = (active_vic.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_MULTICOLOR));
+        } else {
+            // Look for a 6502 cluster targeting the same 16 KiB VIC bank.
+            const uint8_t target_bank = static_cast<uint8_t>((slot_address >> 14U) & 0x03U);
+            discovery.screenRamAddress = static_cast<uint16_t>(static_cast<uint32_t>(target_bank) * 0x4000U + 0x0400U);
+            discovery.suggestedMulticolor = EstimateMulticolorCharsetHint(blk, 4096);
+            for (const vchar64::vice::VicRegisterCluster& cluster : vic_clusters) {
+                if (cluster.resolvedVicBank(active_vic.vicBank) == target_bank) {
+                    if (const std::optional<uint16_t> sr = cluster.resolvedScreenAddress(active_vic.vicBank)) {
+                        discovery.screenRamAddress = *sr;
+                    }
+                    if (const std::optional<uint8_t> mode = cluster.resolvedCharacterMode()) {
+                        discovery.suggestedMulticolor = (*mode == static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_MULTICOLOR))
+                            || (*mode == static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR));
+                    }
+                    break;
+                }
+            }
+        }
+
+        output.detected_bitmap_slots[static_cast<size_t>(slot)] = true;
+        output.discoveries.push_back(discovery);
+    }
+
+    std::sort(
+        output.discoveries.begin(),
+        output.discoveries.end(),
+        [](const vchar64::vice::BitmapDiscovery& lhs, const vchar64::vice::BitmapDiscovery& rhs) {
+            if (lhs.isActiveVic != rhs.isActiveVic) {
+                return lhs.isActiveVic > rhs.isActiveVic;
+            }
+            if (lhs.score != rhs.score) {
+                return lhs.score > rhs.score;
+            }
+            return lhs.address < rhs.address;
+        });
+
+    return output;
+}
+
 // Output of the 2 KiB charset slot detector, pairing ranked discoveries with
-// cooperative cancellation status.
+// detected sprite slots and cancellation status.
 struct CharsetDetectionOutput {
     std::vector<vchar64::vice::CharsetDiscovery> discoveries;
+    std::array<bool, kCharsetSlotCount> sprite_slots { };
     bool canceled = false;
 };
 
 // Scans all 32 2 KiB slots (`$0000`–`$F800`) for candidate charsets and pins
 // the active VIC-II charset at index 0 when scanning RAM Bank 0 in Text/ECM
-// mode. Returns ranked discoveries plus whether cancellation interrupted the
-// scan.
+// mode.
 [[nodiscard]] CharsetDetectionOutput DetectCharsets(
     const uint8_t* ram_64k,
     int ram_bank,
     const vchar64::vice::ActiveVicSummary& active_vic,
     const std::array<bool, kCharsetSlotCount>& referenced_charset_slots,
+    const std::array<bool, kBitmapSlotCount>& detected_bitmap_slots,
     const std::atomic<bool>* cancel_flag)
 {
     CharsetDetectionOutput output;
@@ -598,35 +865,64 @@ struct CharsetDetectionOutput {
         const bool is_active = pin_active_charset && (slot_address == active_aligned_address);
         const bool is_referenced_by_6502 = referenced_charset_slots[static_cast<size_t>(slot)];
 
-        const CharsetSlotMetrics metrics = ComputeCharsetSlotMetrics(ram_64k + slot_address);
-        const bool passes_heuristics = (metrics.entropy >= kMinCharsetEntropy)
-            && (metrics.distinct_bytes >= kMinCharsetDistinctBytes)
-            && (metrics.max_non_zero_ratio <= kMaxCharsetNonZeroByteRatio)
-            && (metrics.zero_ratio <= kMaxCharsetZeroByteRatio)
-            && (metrics.periodicity_gap >= kMinCharsetPeriodicityGap)
-            && (metrics.code_hits < kMaxCharset6502CodeHits);
+        // Never treat Zero Page / Stack / Screen ($0000-$07FF) as a charset unless active VIC.
+        if (slot == 0 && !is_active) {
+            continue;
+        }
 
+        // Exclude slots inside a strongly detected 8 KiB bitmap unless active text charset.
+        const size_t bitmap_slot = static_cast<size_t>(slot / 4);
+        if (!is_active && detected_bitmap_slots[bitmap_slot]) {
+            continue;
+        }
+
+        const CharsetSlotMetrics full_metrics = ComputeCharsetBlockMetrics(ram_64k + slot_address, kCharsetSlotBytes);
+        if (full_metrics.is_sprite_block && !is_active) {
+            output.sprite_slots[static_cast<size_t>(slot)] = true;
+            continue;
+        }
+
+        const bool passes_full = PassesCharsetHeuristics(full_metrics, kMinCharsetDistinctBytes);
+        bool is_half_charset = false;
+        CharsetSlotMetrics chosen_metrics = full_metrics;
+
+        if (!passes_full) {
+            // Check the first 1 KiB (128 glyphs) for games that pack 128 chars
+            // in the first half and 6502 code/tables in the second half (e.g., Boulder Dash $3000).
+            const CharsetSlotMetrics half_metrics = ComputeCharsetBlockMetrics(ram_64k + slot_address, kHalfCharsetBytes);
+            if (PassesCharsetHeuristics(half_metrics, 20) && half_metrics.periodicity_gap >= 0.065) {
+                chosen_metrics = half_metrics;
+                is_half_charset = true;
+            }
+        }
+
+        const bool passes_heuristics = passes_full || is_half_charset;
         if (!is_active && !passes_heuristics) {
             continue;
         }
 
         vchar64::vice::CharsetDiscovery discovery;
         discovery.address = is_active ? active_vic.charsetAddress : slot_address;
-        discovery.periodicityGap = metrics.periodicity_gap;
-        discovery.entropy = metrics.entropy;
-        discovery.distinctBytes = metrics.distinct_bytes;
-        discovery.maxNonZeroByteRatio = metrics.max_non_zero_ratio;
-        discovery.multicolorHint = metrics.multicolor_hint;
+        discovery.periodicityGap = chosen_metrics.periodicity_gap;
+        discovery.entropy = chosen_metrics.entropy;
+        discovery.distinctBytes = chosen_metrics.distinct_bytes;
+        discovery.maxNonZeroByteRatio = chosen_metrics.max_non_zero_ratio;
+        discovery.multicolorHint = chosen_metrics.multicolor_hint;
+        discovery.isHalfCharset = is_half_charset;
         discovery.isActiveVic = is_active;
         discovery.referencedBy6502 = is_referenced_by_6502;
-        discovery.score = metrics.periodicity_gap
+        discovery.score = chosen_metrics.periodicity_gap
             + (is_referenced_by_6502 ? kCharsetD018Boost : 0.0)
-            - (static_cast<double>(metrics.code_hits) * kCharsetCodePenaltyPerHit);
+            - (static_cast<double>(chosen_metrics.abs_load_store_hits) * kCharsetCodePenaltyPerHit);
+        discovery.confidence = std::clamp(
+            is_active ? 1.0 : (discovery.score / 0.25),
+            0.15,
+            1.0);
         if (is_active) {
             discovery.suggestedCharacterMode = active_vic.characterMode;
         } else {
             discovery.suggestedCharacterMode = static_cast<uint8_t>(
-                metrics.multicolor_hint ? State::CHARACTER_MODE_MULTICOLOR : State::CHARACTER_MODE_HIRES);
+                chosen_metrics.multicolor_hint ? State::CHARACTER_MODE_MULTICOLOR : State::CHARACTER_MODE_HIRES);
         }
         output.discoveries.push_back(discovery);
     }
@@ -649,7 +945,7 @@ struct CharsetDetectionOutput {
 
 // Annotates a raw `ViceMapCandidate` with non-dominant duplicate-half metrics
 // and translates RAM half 0 into visual map coordinates for `kRowMajor`,
-// `kRowMajorFlipY`, and `kColumnMajor`. Returns the annotated `MapDiscovery`.
+// `kRowMajorFlipY`, and `kColumnMajor`.
 [[nodiscard]] vchar64::vice::MapDiscovery AnnotateMapDiscovery(
     const uint8_t* ram_64k,
     const vchar64::ViceMapCandidate& candidate,
@@ -664,6 +960,7 @@ struct CharsetDetectionOutput {
     discovery.distinctValues = candidate.distinctValues;
     discovery.score = candidate.score;
     discovery.maxTileIndexUsed = max_tile_index_used;
+    discovery.suggestedLayout = map_layout;
 
     if (ram_64k == nullptr || candidate.width < 1 || candidate.height < 1) {
         return discovery;
@@ -699,10 +996,6 @@ struct CharsetDetectionOutput {
     }
     discovery.dominantTile = dominant;
 
-    // Count matching pairs strictly where at least one half differs from the
-    // dominant background tile. Raw cell equality would falsely flag sparse
-    // maps dominated by empty space, whereas requiring >= 32 non-dominant
-    // pairs with >= 70% agreement isolates true mirrored/duplicated maps.
     int non_dominant_pairs = 0;
     int non_dominant_matches = 0;
     for (int cell = 0; cell < half_cells; ++cell) {
@@ -725,8 +1018,6 @@ struct CharsetDetectionOutput {
         && discovery.nonDominantMatch >= kMinNonDominantMatchRatio) {
         discovery.isDuplicateHalf = true;
         if (map_layout == vchar64::vice::ViceMapLayout::kRowMajorFlipY) {
-            // Under RowMajorFlipY, visual row y reads RAM row (height - 1 - y),
-            // so RAM half 0 occupies visual rows [height - halfH, height).
             discovery.suggestedUniqueCrop = QRect(
                 0,
                 candidate.height - half_primary,
@@ -740,6 +1031,28 @@ struct CharsetDetectionOutput {
     }
 
     return discovery;
+}
+
+// Re-computes `suggestedUniqueCrop` on an existing `MapDiscovery` after
+// visual-seam orientation inference updates `suggestedLayout`.
+void RefreshDuplicateHalfCropForLayout(vchar64::vice::MapDiscovery& discovery) noexcept
+{
+    if (!discovery.isDuplicateHalf) {
+        return;
+    }
+    const bool is_col_major = (discovery.suggestedLayout == vchar64::vice::ViceMapLayout::kColumnMajor);
+    const int primary_dim = is_col_major ? discovery.width : discovery.height;
+    const int half_primary = primary_dim / 2;
+    if (half_primary < 1) {
+        return;
+    }
+    if (discovery.suggestedLayout == vchar64::vice::ViceMapLayout::kRowMajorFlipY) {
+        discovery.suggestedUniqueCrop = QRect(0, discovery.height - half_primary, discovery.width, half_primary);
+    } else if (is_col_major) {
+        discovery.suggestedUniqueCrop = QRect(0, 0, half_primary, discovery.height);
+    } else {
+        discovery.suggestedUniqueCrop = QRect(0, 0, discovery.width, half_primary);
+    }
 }
 
 // Marks all 256-byte pages overlapping `[start_address, start_address + byte_length)`
@@ -765,13 +1078,43 @@ void MarkPages(
     }
 }
 
+// Identifies 256-byte pages that look like 6502 executable code so dormant
+// tile-table scanners skip code regions.
+[[nodiscard]] std::vector<std::pair<int, int>> CollectBaselineCodeRanges(const uint8_t* ram_64k)
+{
+    std::vector<std::pair<int, int>> code_ranges;
+    for (int page = 0; page < kPageCount; ++page) {
+        const uint8_t* const page_data = ram_64k + page * kPageSizeBytes;
+        int code_patterns = 0;
+        for (int offset = 0; offset <= kPageSizeBytes - 3; ++offset) {
+            const uint8_t byte_value = page_data[offset];
+            if ((byte_value == 0xA9U || byte_value == 0xA2U || byte_value == 0xA0U)
+                && (page_data[offset + 2] == 0x8DU || page_data[offset + 2] == 0x8EU
+                    || page_data[offset + 2] == 0x8CU || page_data[offset + 2] == 0x85U
+                    || page_data[offset + 2] == 0x86U || page_data[offset + 2] == 0x84U)) {
+                ++code_patterns;
+            } else if (byte_value == 0x20U || byte_value == 0x4CU) {
+                const uint8_t high_byte = page_data[offset + 2];
+                if (high_byte >= 0x08U && high_byte <= 0xF8U) {
+                    ++code_patterns;
+                }
+            }
+        }
+        if (code_patterns >= 6) {
+            code_ranges.emplace_back(page * kPageSizeBytes, kPageSizeBytes);
+        }
+    }
+    return code_ranges;
+}
+
 // Classifies all 256 256-byte pages (`$0000`–`$FFFF`) from baseline byte and
-// 6502 code heuristics overlaid with discovered maps, charsets, and active
-// VIC-II regions. Returns the resulting 256-entry page map.
+// 6502 code heuristics overlaid with sprites, maps, tile tables, charsets,
+// bitmaps, and active VIC-II regions.
 [[nodiscard]] std::array<vchar64::vice::MemoryRegionKind, kPageCount> ClassifyMemoryPages(
     const uint8_t* ram_64k,
     int ram_bank,
-    const vchar64::vice::ViceAnalysisResult& analysis) noexcept
+    const vchar64::vice::ViceAnalysisResult& analysis,
+    const std::array<bool, kCharsetSlotCount>& sprite_slots) noexcept
 {
     std::array<vchar64::vice::MemoryRegionKind, kPageCount> page_map { };
     page_map.fill(vchar64::vice::MemoryRegionKind::kEmpty);
@@ -812,7 +1155,18 @@ void MarkPages(
         }
     }
 
-    // 2. Overlay discovered map candidates.
+    // 2. Overlay detected sprite blocks.
+    for (int slot = 0; slot < kCharsetSlotCount; ++slot) {
+        if (sprite_slots[static_cast<size_t>(slot)]) {
+            MarkPages(
+                page_map,
+                slot * kCharsetSlotBytes,
+                kCharsetSlotBytes,
+                vchar64::vice::MemoryRegionKind::kSpriteData);
+        }
+    }
+
+    // 3. Overlay discovered map candidates.
     for (const vchar64::vice::MapDiscovery& map_discovery : analysis.mapDiscoveries) {
         MarkPages(
             page_map,
@@ -821,7 +1175,30 @@ void MarkPages(
             vchar64::vice::MemoryRegionKind::kMapData);
     }
 
-    // 3. Overlay discovered 2 KiB charsets.
+    // 4. Overlay discovered RAM tile tables.
+    for (const vchar64::vice::TilesetDiscovery& tileset_discovery : analysis.tilesets) {
+        if (tileset_discovery.sourceKind == vchar64::vice::TilesetSourceKind::kRamTileTable) {
+            const int bytes = tileset_discovery.tileCount
+                * std::max(1, tileset_discovery.tileSize.width())
+                * std::max(1, tileset_discovery.tileSize.height());
+            MarkPages(
+                page_map,
+                static_cast<int>(tileset_discovery.address),
+                bytes,
+                vchar64::vice::MemoryRegionKind::kTileTable);
+        }
+    }
+
+    // 5. Overlay discovered 8 KiB bitmaps.
+    for (const vchar64::vice::BitmapDiscovery& bitmap_discovery : analysis.bitmaps) {
+        MarkPages(
+            page_map,
+            static_cast<int>(bitmap_discovery.address),
+            kBitmapSlotBytes,
+            vchar64::vice::MemoryRegionKind::kBitmap);
+    }
+
+    // 6. Overlay discovered 2 KiB charsets.
     for (const vchar64::vice::CharsetDiscovery& charset_discovery : analysis.charsets) {
         MarkPages(
             page_map,
@@ -830,7 +1207,7 @@ void MarkPages(
             vchar64::vice::MemoryRegionKind::kCharset);
     }
 
-    // 4. Pin active VIC-II Screen RAM and Charset/Bitmap on RAM Bank 0.
+    // 7. Pin active VIC-II Screen RAM and Charset/Bitmap on RAM Bank 0.
     if (ram_bank == 0) {
         MarkPages(
             page_map,
@@ -841,7 +1218,7 @@ void MarkPages(
             MarkPages(
                 page_map,
                 static_cast<int>(analysis.activeVic.bitmapAddress),
-                8192,
+                kBitmapSlotBytes,
                 vchar64::vice::MemoryRegionKind::kBitmap);
         } else {
             MarkPages(
@@ -853,6 +1230,267 @@ void MarkPages(
     }
 
     return page_map;
+}
+
+// Synthesizes 1-click Scene Bundles pairing coherent Charset + Palette/Mode +
+// Tileset + Map (or Bitmap) discoveries. Scene #0 is always the pinned Live
+// VIC-II Screen.
+[[nodiscard]] std::vector<vchar64::vice::ViceSceneDiscovery> SynthesizeSceneBundles(
+    const vchar64::vice::ViceSnapshot& snapshot,
+    const vchar64::vice::ViceAnalysisResult& analysis)
+{
+    std::vector<vchar64::vice::ViceSceneDiscovery> scenes;
+
+    // Scene 0: Always pin Live VIC-II Screen.
+    {
+        vchar64::vice::ViceSceneDiscovery live_scene;
+        live_scene.isLiveVic = true;
+        live_scene.isBitmap = analysis.activeVic.isBitmapMode;
+        live_scene.confidence = 1.0;
+        live_scene.recipe.config = vchar64::vice::ViceRipSession::makeDefaultConfig(snapshot);
+        live_scene.recipe.config.ramBank = analysis.ramBank;
+        if (analysis.activeVic.isBitmapMode) {
+            live_scene.title = QStringLiteral("Live VIC-II Bitmap");
+            live_scene.subtitle = QStringLiteral("%1 · BM %2 · SR %3")
+                                      .arg(
+                                          ShortModeTag(analysis.activeVic.characterMode),
+                                          FormatHex4(analysis.activeVic.bitmapAddress),
+                                          FormatHex4(analysis.activeVic.screenRamAddress));
+        } else {
+            live_scene.title = analysis.activeVic.isSeuck
+                ? QStringLiteral("Live SEUCK Screen")
+                : QStringLiteral("Live VIC-II Screen");
+            live_scene.subtitle = QStringLiteral("%1 · CS %2 · SR %3")
+                                      .arg(
+                                          ShortModeTag(analysis.activeVic.characterMode),
+                                          FormatHex4(analysis.activeVic.charsetAddress),
+                                          FormatHex4(analysis.activeVic.screenRamAddress));
+        }
+        scenes.push_back(std::move(live_scene));
+    }
+
+    // Check for an upgraded live-screen tileset scene (e.g., Boulder Dash 2x2).
+    // Prioritize tilesets grounded directly in live Screen RAM (kLiveScreenBlocks
+    // or a RAM table paired with a reverse-lookup live-screen map).
+    if (!analysis.activeVic.isBitmapMode) {
+        const vchar64::vice::TilesetDiscovery* best_live_tileset = nullptr;
+        for (const vchar64::vice::TilesetDiscovery& ts : analysis.tilesets) {
+            if (ts.charsetAddress != analysis.activeVic.charsetAddress) {
+                continue;
+            }
+            if (ts.sourceKind == vchar64::vice::TilesetSourceKind::kLiveScreenBlocks) {
+                best_live_tileset = &ts;
+                break;
+            }
+        }
+        if (best_live_tileset == nullptr) {
+            bool has_live_reverse_map = false;
+            for (const vchar64::vice::MapDiscovery& mp : analysis.mapDiscoveries) {
+                if (mp.matchedLiveScreen) {
+                    has_live_reverse_map = true;
+                    break;
+                }
+            }
+            if (has_live_reverse_map) {
+                for (const vchar64::vice::TilesetDiscovery& ts : analysis.tilesets) {
+                    if (ts.charsetAddress == analysis.activeVic.charsetAddress
+                        && ts.sourceKind == vchar64::vice::TilesetSourceKind::kRamTileTable) {
+                        best_live_tileset = &ts;
+                        break;
+                    }
+                }
+            }
+        }
+        if (best_live_tileset != nullptr) {
+            const vchar64::vice::TilesetDiscovery& ts = *best_live_tileset;
+            vchar64::vice::ViceSceneDiscovery upgraded;
+            upgraded.isLiveVic = false;
+            upgraded.hasTileset = true;
+            upgraded.confidence = std::clamp(ts.score, 0.5, 0.98);
+            upgraded.recipe.config = vchar64::vice::ViceRipSession::makeDefaultConfig(snapshot);
+            upgraded.recipe.config.ramBank = analysis.ramBank;
+            upgraded.recipe.config.useTileTable = true;
+            upgraded.recipe.config.tileSize = ts.tileSize;
+            upgraded.recipe.config.tileCount = ts.tileCount;
+            upgraded.recipe.config.tileLayout = ts.layout;
+
+            if (ts.sourceKind == vchar64::vice::TilesetSourceKind::kLiveScreenBlocks) {
+                upgraded.recipe.config.tileTableAddress = ts.address;
+                upgraded.recipe.config.customTileTableOverride = ts.extractedTileTable;
+                upgraded.recipe.config.customMapCellsOverride = ts.extractedMapCells;
+                upgraded.recipe.config.customMapColorsOverride = ts.extractedMapColors;
+                upgraded.recipe.config.mapSize = ts.extractedMapSize;
+                upgraded.recipe.config.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_TILE);
+                upgraded.title = QStringLiteral("Live Screen + %1x%2 Tileset")
+                                     .arg(ts.tileSize.width())
+                                     .arg(ts.tileSize.height());
+                upgraded.subtitle = QStringLiteral("CS %1 · %2 unique tiles · %3x%4")
+                                        .arg(FormatHex4(ts.charsetAddress))
+                                        .arg(ts.tileCount)
+                                        .arg(ts.extractedMapSize.width())
+                                        .arg(ts.extractedMapSize.height());
+                scenes.push_back(std::move(upgraded));
+            } else if (ts.sourceKind == vchar64::vice::TilesetSourceKind::kRamTileTable) {
+                upgraded.recipe.config.tileTableAddress = ts.address;
+                for (const vchar64::vice::MapDiscovery& mp : analysis.mapDiscoveries) {
+                    if (mp.matchedLiveScreen) {
+                        upgraded.hasCustomMap = true;
+                        upgraded.recipe.config.mapRamAddress = static_cast<int32_t>(mp.address);
+                        upgraded.recipe.config.mapSize = QSize(mp.width, mp.height);
+                        upgraded.recipe.config.mapLayout = mp.suggestedLayout;
+                        upgraded.recipe.config.mapCropRect = mp.suggestedUniqueCrop;
+                        break;
+                    }
+                }
+                upgraded.title = upgraded.hasCustomMap
+                    ? QStringLiteral("Live Level + %1x%2 Tiles").arg(ts.tileSize.width()).arg(ts.tileSize.height())
+                    : QStringLiteral("Live Screen + %1x%2 Table").arg(ts.tileSize.width()).arg(ts.tileSize.height());
+                upgraded.subtitle = QStringLiteral("CS %1 · TL %2 (%3x %4x%5)")
+                                        .arg(FormatHex4(ts.charsetAddress), FormatHex4(ts.address))
+                                        .arg(ts.tileCount)
+                                        .arg(ts.tileSize.width())
+                                        .arg(ts.tileSize.height());
+                scenes.push_back(std::move(upgraded));
+            }
+        }
+    }
+
+    // Synthesize dormant / hidden level scenes for non-active charsets that have
+    // a discovered RAM tileset paired with a map (e.g., Rambo gameplay level).
+    for (const vchar64::vice::TilesetDiscovery& ts : analysis.tilesets) {
+        if (ts.sourceKind != vchar64::vice::TilesetSourceKind::kRamTileTable) {
+            continue;
+        }
+        if (ts.charsetAddress == analysis.activeVic.charsetAddress && !analysis.activeVic.isBitmapMode) {
+            continue;
+        }
+        // Find matching CharsetDiscovery.
+        const vchar64::vice::CharsetDiscovery* matched_charset = nullptr;
+        for (const vchar64::vice::CharsetDiscovery& cs : analysis.charsets) {
+            if (cs.address == ts.charsetAddress) {
+                matched_charset = &cs;
+                break;
+            }
+        }
+        if (matched_charset == nullptr) {
+            continue;
+        }
+
+        // Find best matching map whose max tile count fits ts.tileCount.
+        const vchar64::vice::MapDiscovery* matched_map = nullptr;
+        for (const vchar64::vice::MapDiscovery& mp : analysis.mapDiscoveries) {
+            if (mp.maxTileIndexUsed <= ts.tileCount + 16 && mp.byteLength >= 256) {
+                matched_map = &mp;
+                break;
+            }
+        }
+        if (matched_map == nullptr && ts.score < 0.50) {
+            continue;
+        }
+
+        vchar64::vice::ViceSceneDiscovery dormant;
+        dormant.isLiveVic = false;
+        dormant.hasTileset = true;
+        dormant.hasCustomMap = (matched_map != nullptr);
+        dormant.confidence = std::clamp(ts.score, 0.35, 0.99);
+
+        dormant.recipe.config = vchar64::vice::ViceRipSession::makeDefaultConfig(snapshot);
+        dormant.recipe.config.ramBank = analysis.ramBank;
+        dormant.recipe.config.pictureRipMode = false;
+        dormant.recipe.config.charsetOrBitmapAddress = matched_charset->address;
+        dormant.recipe.config.characterMode = matched_charset->suggestedCharacterMode;
+        dormant.recipe.config.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_GLOBAL);
+        dormant.recipe.config.useTileTable = true;
+        dormant.recipe.config.tileTableAddress = ts.address;
+        dormant.recipe.config.tileSize = ts.tileSize;
+        dormant.recipe.config.tileCount = ts.tileCount;
+        dormant.recipe.config.tileLayout = ts.layout;
+
+        // Attach best 6502 palette cluster (preferring one with >= 3 BG colors).
+        for (const vchar64::vice::VicRegisterCluster& cluster : analysis.vicClusters) {
+            if (cluster.hasBgPalette()) {
+                std::array<uint8_t, 4> bg = analysis.activeVic.vicBgColors;
+                if (cluster.d021.has_value()) {
+                    bg[0] = *cluster.d021;
+                }
+                if (cluster.d022.has_value()) {
+                    bg[1] = *cluster.d022;
+                }
+                if (cluster.d023.has_value()) {
+                    bg[2] = *cluster.d023;
+                }
+                if (cluster.d024.has_value()) {
+                    bg[3] = *cluster.d024;
+                }
+                dormant.recipe.paletteOverrides.vicBgColors = bg;
+                if (const std::optional<uint8_t> cluster_mode = cluster.resolvedCharacterMode()) {
+                    const auto mode = static_cast<State::CharacterMode>(*cluster_mode);
+                    const bool downgrade_mc = matched_charset->multicolorHint
+                        && (mode == State::CHARACTER_MODE_HIRES);
+                    if (!State::isBitmapMode(mode) && !downgrade_mc) {
+                        dormant.recipe.config.characterMode = *cluster_mode;
+                    }
+                }
+                break;
+            }
+        }
+
+        if (matched_map != nullptr) {
+            dormant.recipe.config.mapRamAddress = static_cast<int32_t>(matched_map->address);
+            dormant.recipe.config.mapSize = QSize(matched_map->width, matched_map->height);
+            dormant.recipe.config.mapLayout = matched_map->suggestedLayout;
+            dormant.recipe.config.mapCropRect = matched_map->suggestedUniqueCrop;
+        }
+
+        const QSize effective_map_size = (matched_map != nullptr && matched_map->suggestedUniqueCrop.has_value())
+            ? matched_map->suggestedUniqueCrop->size()
+            : ((matched_map != nullptr) ? QSize(matched_map->width, matched_map->height) : QSize(40, 25));
+
+        dormant.title = dormant.hasCustomMap
+            ? QStringLiteral("Detected Level @ %1").arg(FormatHex4(matched_map->address))
+            : QStringLiteral("Detected Tileset @ %1").arg(FormatHex4(ts.address));
+        QStringList sub_parts;
+        sub_parts.append(QStringLiteral("CS %1 %2")
+                .arg(FormatHex4(matched_charset->address), ShortModeTag(dormant.recipe.config.characterMode)));
+        sub_parts.append(QStringLiteral("%1x %2x%3 @ %4")
+                .arg(ts.tileCount)
+                .arg(ts.tileSize.width())
+                .arg(ts.tileSize.height())
+                .arg(FormatHex4(ts.address)));
+        if (matched_map != nullptr) {
+            sub_parts.append(QStringLiteral("Map %1x%2")
+                    .arg(effective_map_size.width())
+                    .arg(effective_map_size.height()));
+        }
+        dormant.subtitle = sub_parts.join(QStringLiteral(" · "));
+        scenes.push_back(std::move(dormant));
+        if (scenes.size() >= 4U) {
+            break;
+        }
+    }
+
+    // Add dormant 8 KiB bitmap scenes if found.
+    for (const vchar64::vice::BitmapDiscovery& bm : analysis.bitmaps) {
+        if (bm.isActiveVic || scenes.size() >= 4U) {
+            continue;
+        }
+        vchar64::vice::ViceSceneDiscovery bm_scene;
+        bm_scene.isBitmap = true;
+        bm_scene.confidence = std::clamp(bm.score * 0.5, 0.3, 0.95);
+        bm_scene.recipe.config = vchar64::vice::ViceRipSession::makeDefaultConfig(snapshot);
+        bm_scene.recipe.config.ramBank = analysis.ramBank;
+        bm_scene.recipe.config.pictureRipMode = true;
+        bm_scene.recipe.config.charsetOrBitmapAddress = bm.address;
+        bm_scene.recipe.config.screenRamAddress = bm.screenRamAddress;
+        bm_scene.recipe.config.characterMode = static_cast<uint8_t>(
+            bm.suggestedMulticolor ? State::CHARACTER_MODE_BITMAP_MULTICOLOR : State::CHARACTER_MODE_BITMAP_HIRES);
+        bm_scene.title = QStringLiteral("Detected Bitmap @ %1").arg(FormatHex4(bm.address));
+        bm_scene.subtitle = QStringLiteral("%1 · SR %2")
+                                .arg(ShortModeTag(bm_scene.recipe.config.characterMode), FormatHex4(bm.screenRamAddress));
+        scenes.push_back(std::move(bm_scene));
+    }
+
+    return scenes;
 }
 
 } // namespace
@@ -920,6 +1558,29 @@ std::optional<uint16_t> VicRegisterCluster::resolvedScreenAddress(
     return static_cast<uint16_t>(bank_base + offset);
 }
 
+std::optional<uint8_t> VicRegisterCluster::resolvedCharacterMode() const noexcept
+{
+    if (!d011.has_value() && !d016.has_value()) {
+        return std::nullopt;
+    }
+    const bool is_ecm = d011.has_value() && (((*d011 >> 6U) & 0x01U) != 0U);
+    const bool is_bmm = d011.has_value() && (((*d011 >> 5U) & 0x01U) != 0U);
+    const bool is_mcm = d016.has_value() && (((*d016 >> 4U) & 0x01U) != 0U);
+
+    if (is_ecm) {
+        return static_cast<uint8_t>(State::CHARACTER_MODE_EXTENDED_COLOR);
+    }
+    if (is_bmm) {
+        return static_cast<uint8_t>(
+            is_mcm ? State::CHARACTER_MODE_BITMAP_MULTICOLOR : State::CHARACTER_MODE_BITMAP_HIRES);
+    }
+    if (!d016.has_value()) {
+        return std::nullopt;
+    }
+    return static_cast<uint8_t>(
+        is_mcm ? State::CHARACTER_MODE_MULTICOLOR : State::CHARACTER_MODE_HIRES);
+}
+
 ActiveVicSummary BuildActiveVicSummary(const ViceSnapshot& snapshot) noexcept
 {
     const ViceSnapshotInfo& info = snapshot.info();
@@ -973,12 +1634,26 @@ ViceAnalysisResult AnalyzeViceSnapshot(
     }
     result.vicClusters = std::move(scan_6502.clusters);
 
-    // Step 2: 8-byte periodicity charset detector across all 32 2 KiB slots.
+    // Step 2: 8 KiB bitmap detector (active VIC-II + stride-320 dormant scan).
+    BitmapDetectionOutput bitmap_detection = DetectBitmaps(
+        ram_64k,
+        result.ramBank,
+        result.activeVic,
+        result.vicClusters,
+        cancel_flag);
+    if (bitmap_detection.canceled) {
+        result.wasCanceled = true;
+        return result;
+    }
+    result.bitmaps = std::move(bitmap_detection.discoveries);
+
+    // Step 3: Half/Full 1bpp+2bpp charset detector with sprite & bitmap rejection.
     CharsetDetectionOutput charset_detection = DetectCharsets(
         ram_64k,
         result.ramBank,
         result.activeVic,
         scan_6502.referenced_charset_slots,
+        bitmap_detection.detected_bitmap_slots,
         cancel_flag);
     if (charset_detection.canceled) {
         result.wasCanceled = true;
@@ -986,14 +1661,19 @@ ViceAnalysisResult AnalyzeViceSnapshot(
     }
     result.charsets = std::move(charset_detection.discoveries);
 
-    // Step 3: Pass-A multi-threshold compact map discovery (`<= 63` and `<= 79`),
-    // excluding discovered charsets.
+    // Step 4: Pass-A multi-threshold compact map discovery (`<= 31, 63, 79, 127`),
+    // excluding discovered charsets, sprites, and bitmaps.
     std::vector<std::pair<int, int>> pass_a_excludes;
     for (const CharsetDiscovery& charset_discovery : result.charsets) {
         pass_a_excludes.emplace_back(static_cast<int>(charset_discovery.address), kCharsetSlotBytes);
     }
-    if (result.ramBank == 0 && result.activeVic.isBitmapMode) {
-        pass_a_excludes.emplace_back(static_cast<int>(result.activeVic.bitmapAddress), 8192);
+    for (int slot = 0; slot < kCharsetSlotCount; ++slot) {
+        if (charset_detection.sprite_slots[static_cast<size_t>(slot)]) {
+            pass_a_excludes.emplace_back(slot * kCharsetSlotBytes, kCharsetSlotBytes);
+        }
+    }
+    for (const BitmapDiscovery& bitmap_discovery : result.bitmaps) {
+        pass_a_excludes.emplace_back(static_cast<int>(bitmap_discovery.address), kBitmapSlotBytes);
     }
 
     std::vector<MapDiscovery> merged_maps;
@@ -1053,10 +1733,204 @@ ViceAnalysisResult AnalyzeViceSnapshot(
     if (static_cast<int>(merged_maps.size()) > kPassAMaxMapCandidates) {
         merged_maps.resize(static_cast<size_t>(kPassAMaxMapCandidates));
     }
+
+    // Step 5a: Live-Screen Tileset & Reverse-Lookup Map Detection (Bank 0, Text/ECM).
+    std::vector<TilesetDiscovery> all_tilesets;
+    if (result.ramBank == 0 && !result.activeVic.isBitmapMode) {
+        LiveScreenTilesetOutput live_tiles = DetectLiveScreenTilesets(
+            ram_64k,
+            snapshot.colorRam().data(),
+            result.activeVic.screenRamAddress,
+            result.activeVic.charsetAddress,
+            pass_a_excludes,
+            cancel_flag);
+        if (live_tiles.canceled) {
+            result.wasCanceled = true;
+            return result;
+        }
+        for (TilesetDiscovery& ts : live_tiles.tilesets) {
+            all_tilesets.push_back(std::move(ts));
+        }
+        for (MapDiscovery& rev_map : live_tiles.reverseLookupMaps) {
+            merged_maps.insert(merged_maps.begin(), std::move(rev_map));
+        }
+    }
+
+    // Step 5b: Dormant RAM Tile Table Scanner against top discovered charsets
+    // (skipping code pages, charsets, bitmaps, and active screen; each
+    // hypothesis excludes its own paired map range inside DetectDormantTileTables).
+    std::vector<std::pair<int, int>> dormant_excludes = pass_a_excludes;
+    const std::vector<std::pair<int, int>> code_ranges = CollectBaselineCodeRanges(ram_64k);
+    dormant_excludes.insert(dormant_excludes.end(), code_ranges.begin(), code_ranges.end());
+    if (result.ramBank == 0) {
+        dormant_excludes.emplace_back(static_cast<int>(result.activeVic.screenRamAddress), 1024);
+    }
+
+    const size_t charsets_to_probe = std::min<size_t>(result.charsets.size(), 3U);
+    for (size_t i = 0U; i < charsets_to_probe; ++i) {
+        if (IsCanceled(cancel_flag)) {
+            result.wasCanceled = true;
+            return result;
+        }
+        const CharsetDiscovery& cs = result.charsets[i];
+        const bool is_mc = (cs.suggestedCharacterMode == static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR))
+            || cs.multicolorHint;
+        const std::unique_ptr<CharsetSeamLuts> seam_luts = BuildCharsetSeamLuts(ram_64k + cs.address, is_mc);
+        const std::vector<TilesetDiscovery> dormant_tables = DetectDormantTileTables(
+            ram_64k,
+            cs.address,
+            *seam_luts,
+            merged_maps,
+            dormant_excludes,
+            cancel_flag,
+            4);
+        if (IsCanceled(cancel_flag)) {
+            result.wasCanceled = true;
+            return result;
+        }
+        for (const TilesetDiscovery& ts : dormant_tables) {
+            // Refine paired maps' orientation via visual pixel-seam continuity!
+            for (MapDiscovery& mp : merged_maps) {
+                if (!mp.layoutInferred && mp.maxTileIndexUsed <= ts.tileCount + 16) {
+                    const InferredMapLayout inferred = InferMapLayoutByVisualSeams(
+                        ram_64k,
+                        mp,
+                        ts,
+                        *seam_luts);
+                    if (inferred.confident) {
+                        mp.suggestedLayout = inferred.layout;
+                        mp.layoutInferred = true;
+                        RefreshDuplicateHalfCropForLayout(mp);
+                    }
+                }
+            }
+            all_tilesets.push_back(ts);
+        }
+    }
+
+    std::sort(
+        all_tilesets.begin(),
+        all_tilesets.end(),
+        [](const TilesetDiscovery& lhs, const TilesetDiscovery& rhs) {
+            if (lhs.score != rhs.score) {
+                return lhs.score > rhs.score;
+            }
+            return lhs.address < rhs.address;
+        });
+    // Keep only the highest-scoring charset pairing for each RAM tile table
+    // address & tile dimension so dormant tables do not attach redundantly to
+    // unrelated charsets.
+    std::vector<TilesetDiscovery> deduped_tilesets;
+    deduped_tilesets.reserve(all_tilesets.size());
+    for (TilesetDiscovery& candidate : all_tilesets) {
+        bool duplicate = false;
+        if (candidate.sourceKind == TilesetSourceKind::kRamTileTable) {
+            for (const TilesetDiscovery& kept : deduped_tilesets) {
+                if (kept.sourceKind == TilesetSourceKind::kRamTileTable
+                    && kept.address == candidate.address
+                    && kept.tileSize == candidate.tileSize) {
+                    duplicate = true;
+                    break;
+                }
+            }
+        }
+        if (!duplicate) {
+            deduped_tilesets.push_back(std::move(candidate));
+        }
+    }
+    all_tilesets = std::move(deduped_tilesets);
+    if (all_tilesets.size() > 8U) {
+        all_tilesets.resize(8U);
+    }
+
+    result.tilesets = std::move(all_tilesets);
     result.mapDiscoveries = std::move(merged_maps);
 
-    // Step 4: 256-page classification (`$0000`–`$FFFF`).
-    result.pageMap = ClassifyMemoryPages(ram_64k, result.ramBank, result);
+    // Step 6: Cross-layer Scene Bundle synthesis.
+    result.scenes = SynthesizeSceneBundles(snapshot, result);
+
+    // Step 7: 256-page classification (`$0000`–`$FFFF`).
+    result.pageMap = ClassifyMemoryPages(ram_64k, result.ramBank, result, charset_detection.sprite_slots);
+    return result;
+}
+
+ViceTilesetScanResult ScanViceTilesetDiscoveries(
+    const ViceSnapshot& snapshot,
+    int ram_bank,
+    uint16_t charset_address,
+    uint16_t screen_ram_address,
+    bool is_multicolor,
+    const std::vector<MapDiscovery>& paired_maps,
+    const std::vector<std::pair<int, int>>& exclude_ranges,
+    const std::atomic<bool>* cancel_flag,
+    int max_candidates)
+{
+    ViceTilesetScanResult result;
+    const int bank_count = std::max(1, snapshot.ramBankCount());
+    result.ramBank = std::clamp(ram_bank, 0, bank_count - 1);
+    result.charsetAddress = charset_address;
+
+    if (IsCanceled(cancel_flag)) {
+        result.wasCanceled = true;
+        return result;
+    }
+
+    const uint8_t* const ram_64k = snapshot.ramBankData(result.ramBank);
+    if (ram_64k == nullptr) {
+        return result;
+    }
+
+    std::vector<std::pair<int, int>> all_excludes = exclude_ranges;
+    all_excludes.emplace_back(static_cast<int>(charset_address), kCharsetSlotBytes);
+
+    LiveScreenTilesetOutput live_tiles = DetectLiveScreenTilesets(
+        ram_64k,
+        snapshot.colorRam().data(),
+        screen_ram_address,
+        charset_address,
+        all_excludes,
+        cancel_flag);
+    if (live_tiles.canceled) {
+        result.wasCanceled = true;
+        return result;
+    }
+
+    const std::vector<std::pair<int, int>> code_ranges = CollectBaselineCodeRanges(ram_64k);
+    all_excludes.insert(all_excludes.end(), code_ranges.begin(), code_ranges.end());
+    all_excludes.emplace_back(static_cast<int>(screen_ram_address), 1024);
+
+    const std::unique_ptr<CharsetSeamLuts> seam_luts = BuildCharsetSeamLuts(
+        ram_64k + (charset_address & 0xF800U),
+        is_multicolor);
+    std::vector<TilesetDiscovery> dormant = DetectDormantTileTables(
+        ram_64k,
+        charset_address,
+        *seam_luts,
+        paired_maps,
+        all_excludes,
+        cancel_flag,
+        std::max(1, max_candidates));
+    if (IsCanceled(cancel_flag)) {
+        result.wasCanceled = true;
+        return result;
+    }
+
+    result.tilesets = std::move(live_tiles.tilesets);
+    for (TilesetDiscovery& ts : dormant) {
+        result.tilesets.push_back(std::move(ts));
+    }
+    std::sort(
+        result.tilesets.begin(),
+        result.tilesets.end(),
+        [](const TilesetDiscovery& lhs, const TilesetDiscovery& rhs) {
+            if (lhs.score != rhs.score) {
+                return lhs.score > rhs.score;
+            }
+            return lhs.address < rhs.address;
+        });
+    if (static_cast<int>(result.tilesets.size()) > std::max(1, max_candidates)) {
+        result.tilesets.resize(static_cast<size_t>(std::max(1, max_candidates)));
+    }
     return result;
 }
 

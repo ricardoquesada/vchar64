@@ -107,6 +107,15 @@ struct ViceRipConfig {
     QSize mapSize { 40, 25 };
     // Non-destructive tile-coordinate sub-region crop applied at finalize time.
     std::optional<QRect> mapCropRect;
+    // Optional explicit row-major tile table (tileCount * tileW * tileH
+    // entries) overriding RAM lookup when useTileTable is true (for example,
+    // tiles extracted directly from live Screen RAM).
+    std::vector<uint16_t> customTileTableOverride;
+    // Optional explicit map tile-ID buffer (mapSize.width() * mapSize.height()
+    // entries) paired with customTileTableOverride.
+    std::vector<uint16_t> customMapCellsOverride;
+    // Optional explicit 4-bit color map paired with customMapCellsOverride.
+    std::vector<uint8_t> customMapColorsOverride;
 
     [[nodiscard]] bool operator==(const ViceRipConfig&) const = default;
 };

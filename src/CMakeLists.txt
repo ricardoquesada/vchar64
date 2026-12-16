@@ -109,6 +109,8 @@ set(VCHAR64_VICE_SOURCES
     vice/viceripsession.h
     vice/vicesnapshot.cpp
     vice/vicesnapshot.h
+    vice/vicetilesetscanner.cpp
+    vice/vicetilesetscanner.h
 )
 
 qt_add_library(vchar64_vice STATIC

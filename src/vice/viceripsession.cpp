@@ -252,7 +252,8 @@ void ViceRipSession::setConfig(const ViceRipConfig& incoming_config)
         || (next_config.mapRamAddress >= 0 && old_config.map16BitLE != next_config.map16BitLE)
         || (old_config.mapLayout != next_config.mapLayout)
         || (old_config.ramBank != next_config.ramBank)
-        || (old_config.pictureRipMode != next_config.pictureRipMode);
+        || (old_config.pictureRipMode != next_config.pictureRipMode)
+        || (old_config.customMapCellsOverride != next_config.customMapCellsOverride);
     if (map_identity_changed
         && old_config.mapCropRect.has_value()
         && next_config.mapCropRect == old_config.mapCropRect) {
@@ -314,7 +315,8 @@ void ViceRipSession::setConfig(const ViceRipConfig& incoming_config)
     const bool tile_size_changed = (old_config.tileSize != next_config.tileSize);
     const bool tile_count_changed = (old_config.tileCount != next_config.tileCount);
     const bool tile_data_changed = (old_config.tileTableAddress != next_config.tileTableAddress)
-        || (old_config.tileLayout != next_config.tileLayout);
+        || (old_config.tileLayout != next_config.tileLayout)
+        || (old_config.customTileTableOverride != next_config.customTileTableOverride);
 
     if (!next_config.pictureRipMode) {
         if (tile_toggle_changed
@@ -351,7 +353,9 @@ void ViceRipSession::setConfig(const ViceRipConfig& incoming_config)
         const bool map_address_changed = (old_config.mapRamAddress != next_config.mapRamAddress);
         const bool map_size_changed = (old_config.mapSize != next_config.mapSize);
         const bool map_format_changed = (old_config.mapLayout != next_config.mapLayout)
-            || (old_config.map16BitLE != next_config.map16BitLE);
+            || (old_config.map16BitLE != next_config.map16BitLE)
+            || (old_config.customMapCellsOverride != next_config.customMapCellsOverride)
+            || (old_config.customMapColorsOverride != next_config.customMapColorsOverride);
         if (map_address_changed || map_size_changed || map_format_changed) {
             added_stages |= StageMask(RipDirtyStage::kMap);
             if (UsesPerTileGuessedColors(next_config)) {

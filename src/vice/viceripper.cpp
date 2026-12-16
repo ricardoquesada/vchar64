@@ -186,6 +186,10 @@ RippedTilesetData RipTilesetTable(
         State::TILE_LAYOUT_ARBITRARY,
         tile_count
     };
+    if (config.customTileTableOverride.size() == entry_count) {
+        result.tileTable = config.customTileTableOverride;
+        return result;
+    }
     result.tileTable.assign(entry_count, 0U);
     if (ram_64k == nullptr) {
         return result;
@@ -286,6 +290,28 @@ RippedMapData RipMapBuffers(
     const size_t map_cells_count = static_cast<size_t>(map_width) * static_cast<size_t>(map_height);
 
     result.mapSize = QSize(map_width, map_height);
+    if (!config.customMapCellsOverride.empty()
+        && config.customMapCellsOverride.size() == map_cells_count) {
+        result.mapCells = config.customMapCellsOverride;
+        const int max_valid_cell = config.useTileTable
+            ? std::clamp(config.tileCount, 1, State::kMaxArbitraryTiles)
+            : 256;
+        for (uint16_t& cell : result.mapCells) {
+            if (static_cast<int>(cell) >= max_valid_cell) {
+                cell = 0U;
+            }
+        }
+        if (config.customMapColorsOverride.size() == map_cells_count) {
+            result.colorCells = config.customMapColorsOverride;
+            for (uint8_t& color_entry : result.colorCells) {
+                color_entry = static_cast<uint8_t>(color_entry & 0x0FU);
+            }
+        } else {
+            result.colorCells.assign(map_cells_count, State::TILE_COLORS_DEFAULT);
+        }
+        return result;
+    }
+
     result.mapCells.assign(map_cells_count, 0U);
     result.colorCells.assign(map_cells_count, State::TILE_COLORS_DEFAULT);
 
