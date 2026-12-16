@@ -56,6 +56,8 @@ public:
         14, 5, 10, 15, 3, 7, 13, 1
     };
 
+    Palette() = delete;
+
     // Returns the active palette's QColor for colorIndex & 0x0F.
     [[nodiscard]] static const QColor& getColor(int colorIndex);
 

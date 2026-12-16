@@ -75,6 +75,10 @@ class ViceRipSession {
 public:
     ViceRipSession() = default;
 
+    // Not copyable or movable.
+    ViceRipSession(const ViceRipSession&) = delete;
+    ViceRipSession& operator=(const ViceRipSession&) = delete;
+
     // Builds the default VIC-II ViceRipConfig matching snapshot's live hardware
     // state.
     [[nodiscard]] static ViceRipConfig makeDefaultConfig(const ViceSnapshot& snapshot) noexcept;

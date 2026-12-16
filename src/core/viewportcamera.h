@@ -48,6 +48,9 @@ public:
     // Creates a camera at `zoom` (clamped) centered on content origin `(0, 0)`.
     explicit ViewportCamera(qreal zoom = 2.0) noexcept;
 
+    ViewportCamera(const ViewportCamera&) noexcept = default;
+    ViewportCamera& operator=(const ViewportCamera&) noexcept = default;
+
     [[nodiscard]] qreal zoom() const noexcept { return _zoom; }
     [[nodiscard]] QPointF viewCenter() const noexcept { return _viewCenter; }
 

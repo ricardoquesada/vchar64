@@ -41,6 +41,12 @@ limitations under the License.
 //   painter.drawImage(QPointF(2, 2), cache.sync(state)); // Reuses cache.
 class CharsetImageCache {
 public:
+    CharsetImageCache() = default;
+
+    // Not copyable or movable.
+    CharsetImageCache(const CharsetImageCache&) = delete;
+    CharsetImageCache& operator=(const CharsetImageCache&) = delete;
+
     // Forces a full sheet rebuild on the next `sync()`.
     void invalidate() noexcept
     {

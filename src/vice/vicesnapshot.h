@@ -204,6 +204,10 @@ public:
         bool isC128,
         const QString& sourceLabel);
 
+    // Not copyable or movable.
+    ViceSnapshot(const ViceSnapshot&) = delete;
+    ViceSnapshot& operator=(const ViceSnapshot&) = delete;
+
     // Returns the number of available contiguous 64 KiB RAM banks (1 for C64, 2
     // or 4 for C128).
     [[nodiscard]] int ramBankCount() const noexcept;

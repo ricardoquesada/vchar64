@@ -49,6 +49,10 @@ public:
 
     TileAtlasCache() = default;
 
+    // Not copyable or movable.
+    TileAtlasCache(const TileAtlasCache&) = delete;
+    TileAtlasCache& operator=(const TileAtlasCache&) = delete;
+
     // Returns true when the contiguous tile sheet fits within `kMaxAtlasPixels`
     // (or `kMaxColorLayerPixels` when `forColorLayer` is true).
     [[nodiscard]] static bool canCacheAtlas(

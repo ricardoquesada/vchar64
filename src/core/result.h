@@ -82,6 +82,11 @@ public:
         return Result(IoError { code, std::move(detail) });
     }
 
+    Result(const Result&) = default;
+    Result& operator=(const Result&) = default;
+    Result(Result&&) = default;
+    Result& operator=(Result&&) = default;
+
     // Returns true when this result holds a valid `T` value.
     [[nodiscard]] bool isOk() const noexcept
     {
@@ -151,6 +156,11 @@ public:
     {
         return Result(IoError { code, std::move(detail) });
     }
+
+    Result(const Result&) = default;
+    Result& operator=(const Result&) = default;
+    Result(Result&&) = default;
+    Result& operator=(Result&&) = default;
 
     [[nodiscard]] bool isOk() const noexcept
     {

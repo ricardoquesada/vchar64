@@ -65,6 +65,8 @@ class StateImport {
 public:
     using KoalaBitmap = KoalaBitmapData;
 
+    StateImport() = delete;
+
     // Loads up to 2,048 raw glyph bytes from `device` (or `filename`) into
     // `state`. Payloads smaller than 2,048 bytes zero-pad the remaining glyphs;
     // payloads larger than 2,048 bytes clamp to 256 characters and record a
