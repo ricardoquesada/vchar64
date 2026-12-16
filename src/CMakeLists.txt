@@ -203,13 +203,11 @@ set(VCHAR64_UI_SOURCES
     tilesetwidget.cpp tilesetwidget.h
     updatedialog.cpp updatedialog.h
     vchar64application.cpp vchar64application.h
-    vice_ui/vicecharsettab.cpp vice_ui/vicecharsettab.h
-    vice_ui/vicediscoverysidebar.cpp vice_ui/vicediscoverysidebar.h
-    vice_ui/vicemaptab.cpp vice_ui/vicemaptab.h
+    vice_ui/viceinspectorpanel.cpp vice_ui/viceinspectorpanel.h
     vice_ui/vicememorymapbar.cpp vice_ui/vicememorymapbar.h
-    vice_ui/vicetilestab.cpp vice_ui/vicetilestab.h
     vice_ui/viceuicommon.h
     vice_ui/viceviewportcanvas.cpp vice_ui/viceviewportcanvas.h
+    vice_ui/viceviewporttoolbar.cpp vice_ui/viceviewporttoolbar.h
     viewportcanvas.cpp viewportcanvas.h
     viewportnavigator.cpp viewportnavigator.h
     welcomewidget.cpp welcomewidget.h

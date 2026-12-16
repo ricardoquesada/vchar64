@@ -17,14 +17,15 @@ limitations under the License.
 #ifndef VCHAR64_IMPORTVICEDIALOG_H_
 #define VCHAR64_IMPORTVICEDIALOG_H_
 
-// Two-column VICE Snapshot Studio dialog and destination enum (`vchar64_ui`).
+// Guided-Stage 2-Pane VICE Snapshot Workbench dialog (`vchar64_ui`).
 //
-// Thin Studio shell coordinating headless `vchar64::vice::ViceRipSession`, a
-// private 1-thread cancelable `QThreadPool` for async Pass-A/Pass-B static RAM
-// analysis (`ViceMemoryAnalyzer`), interactive 64 KiB `ViceMemoryMapBar`,
-// collapsible `ViceDiscoverySidebar`, three workspace tabs (`ViceCharsetTab`,
-// `ViceTilesTab`, `ViceMapTab`), C128 RAM bank switching, versioned
-// `.vchar64vice.json` recipe export/import, and the destination footer.
+// Coordinates headless `vchar64::vice::ViceRipSession`, a private 1-thread
+// cancelable `QThreadPool` running `ViceMemoryAnalyzer` (Pass A full analysis,
+// Pass B interactive Tileset scan, and Pass B interactive Map scan), a single
+// top header bar with segmented stages (`Charset | Tileset | Map | Bitmap`),
+// a consolidated `Recipes` menu, an opt-in 64 KiB `ViceMemoryMapBar`, shared
+// `ViceViewportToolbar`, 4 stage canvases (`ViceViewportCanvas`), right-hand
+// `ViceInspectorPanel`, and a slim Destination & Asset Checklist footer.
 
 #include <atomic>
 #include <cstdint>
@@ -33,6 +34,7 @@ limitations under the License.
 #include <vector>
 
 #include <QDialog>
+#include <QPoint>
 #include <QRect>
 #include <QSize>
 #include <QString>
@@ -46,21 +48,23 @@ limitations under the License.
 #include "vice/viceripper.h"
 #include "vice/viceripsession.h"
 #include "vice_ui/vicememorymapbar.h"
-#include "vice_ui/vicetilestab.h"
+#include "vice_ui/viceviewporttoolbar.h"
 
+class QButtonGroup;
 class QCheckBox;
 class QComboBox;
+class QFrame;
 class QLabel;
 class QLineEdit;
+class QMenu;
 class QPushButton;
 class QRadioButton;
-class QResizeEvent;
 class QSplitter;
-class QTabWidget;
+class QStackedWidget;
+class QToolButton;
 class QWidget;
-class ViceCharsetTab;
-class ViceDiscoverySidebar;
-class ViceMapTab;
+class ViceInspectorPanel;
+class ViceViewportCanvas;
 
 // Selected destination when `ImportVICEDialog` is accepted.
 enum class ViceImportTarget : uint8_t {
@@ -68,29 +72,18 @@ enum class ViceImportTarget : uint8_t {
     kCurrentProject = 1, // Merge `takeMergePayload()` into the active document.
 };
 
-// Interactive 2-column VICE Snapshot Studio dialog for inspecting, discovering,
-// cropping, cherry-picking, and importing C64/C128 assets from a VICE `.vsf`
-// snapshot.
+// Interactive 2-pane VICE Snapshot Workbench dialog for inspecting,
+// auto-detecting, cropping, cherry-picking, and importing C64/C128 assets from
+// a VICE `.vsf` snapshot.
 class ImportVICEDialog : public QDialog {
     Q_OBJECT
 
 public:
-    // Constructs the VICE Snapshot Studio dialog.
-    //
-    // `activeState` optionally enables "Import into Current Project" and live
-    // `CheckViceMergeCompatibility()` diagnostics, with `activeDocumentTitle`
-    // displayed in target/plan labels. `preselectedPath` loads an explicit
-    // `.vsf` file immediately; when empty, the dialog auto-loads
-    // `Preferences::getLastViceSnapshotPath()` if that file still exists on
-    // disk.
     explicit ImportVICEDialog(
         QWidget* parent = nullptr,
         const State* activeState = nullptr,
         const QString& activeDocumentTitle = QString(),
         const QString& preselectedPath = QString());
-    // Stops coalesced drag timers, cancels queued/in-flight background analysis
-    // (`_analysisPool.clear()` and `_analysisPool.waitForDone()`), and
-    // disconnects child-widget signals before `~QWidget()` destroys children.
     ~ImportVICEDialog() override;
 
     // Returns the currently selected `.vsf` snapshot path.
@@ -108,9 +101,7 @@ public:
     // Returns whether the dialog targets a new project or the active project.
     [[nodiscard]] ViceImportTarget selectedTarget() const noexcept;
 
-    // Transfers ownership of the finalized new-project `State` after
-    // `Accepted`. Returns `nullptr` if canceled, Current Project was chosen, or
-    // the state was already consumed.
+    // Transfers ownership of the finalized new-project `State` after `Accepted`.
     [[nodiscard]] std::unique_ptr<State> takeImportedState() noexcept;
 
     // Transfers the staged `ViceMergePayload` for Current Project merge.
@@ -120,66 +111,60 @@ public:
     // compatibility guards.
     [[nodiscard]] vchar64::ViceMergeSelection mergeSelection() const noexcept;
 
-    // Writes the active `ViceRipRecipe` as indented schema-v2 JSON to
-    // `filepath`.
+    // Writes the active `ViceRipRecipe` as indented schema-v2 JSON to `filepath`.
     [[nodiscard]] bool exportRecipeToFile(const QString& filepath) const;
 
     // Reads and applies a v1/v2 `.vchar64vice.json` recipe from `filepath`.
-    // When `errorMessage` is non-null, populates a diagnostic string on failure.
     [[nodiscard]] bool importRecipeFromFile(
         const QString& filepath,
         QString* errorMessage = nullptr);
 
-    // Flushes pending syncs, finalizes the new-project `State` or merge
-    // payload, persists snapshot preferences and dialog geometry, and accepts
-    // the dialog.
     void accept() override;
-
-    // Persists dialog geometry on close (`accept` or `reject`).
     void done(int resultCode) override;
-
-protected:
-    void resizeEvent(QResizeEvent* event) override;
 
 private:
     void buildUi();
+    [[nodiscard]] QWidget* buildStageArea();
     [[nodiscard]] QWidget* buildDestinationFooter();
     void connectSignals();
-    void connectHeaderSignals();
-    void connectWorkspaceSignals();
-    void connectFooterSignals();
     void applyInitialGeometry();
-    void applyResponsiveSidebarState();
-    void setSidebarVisibleExplicit(bool visible, bool persistPreference);
+    void rebuildRecipesMenu();
 
     bool loadSnapshotFile(const QString& filepath);
     void resetPreviewOnError(const QString& message);
     void applyDetectedVicDefaults(int ramBank = 0);
 
+    void setActiveStage(ViceViewportToolbar::StageKind stage, bool syncModeConfig);
+    [[nodiscard]] ViceViewportCanvas* primaryCanvasForCurrentStage() const noexcept;
+
     void scheduleCoalescedSync();
     void flushPendingSync();
     void flushPendingSyncInternal(bool keepDragActive);
     void onDragCoalesceTimeout();
-    void requestSidebarThumbnailRefresh();
-    void flushDeferredSidebarThumbnails();
+    void requestInspectorThumbnailRefresh();
+    void flushDeferredThumbnails();
     void applyConfigChange(const vchar64::vice::ViceRipConfig& cfg, bool fromDrag = false);
     void syncAllUiFromSession(uint32_t executedStages);
-    void refreshTelemetryBar();
+    void syncCanvasesFromSession();
+    void clearAllCanvases();
+    void refreshHeaderTelemetry();
     void refreshMemoryMapBarPins();
     void refreshRamBankCombo();
-    void refreshPresetCombo();
     void refreshMapDuplicateHalfBanner();
     void updateFooterSummaryAndButtons();
 
     void cancelAllAnalysis();
-    void cancelPassBAnalysis();
+    void cancelPassBTilesetAnalysis();
+    void cancelPassBMapAnalysis();
     void restorePassAMapDiscoveries();
     void startPassAAnalysis();
+    void startPassBTilesetScan();
     void startPassBMapScan();
     void onPassAAnalysisFinished(vchar64::vice::ViceAnalysisResult analysis);
+    void onPassBTilesetScanFinished(vchar64::vice::ViceTilesetScanResult scanResult);
     void onPassBMapScanFinished(vchar64::vice::ViceMapScanResult scanResult);
 
-    [[nodiscard]] ViceMemoryMapBar::PinKind activePinForCurrentTab() const noexcept;
+    [[nodiscard]] ViceMemoryMapBar::PinKind activePinForCurrentStage() const noexcept;
     [[nodiscard]] vchar64::vice::ViceRipRecipe captureCurrentRecipe() const;
     void applyRecipe(const vchar64::vice::ViceRipRecipe& recipe, bool recordUndo);
     void commitUndoAutoApplyIfChanged(const vchar64::vice::ViceRipRecipe& beforeRecipe);
@@ -189,7 +174,6 @@ private:
     void onBrowseClicked();
     void onFilepathEditingFinished();
     void onRamBankChanged(int index);
-    void onTabChanged(int index);
     void onAllowUnalignedToggled(bool checked);
     void onGridToggled(bool checked);
     void onCrtPreviewToggled(bool checked);
@@ -197,23 +181,32 @@ private:
     void onResetColorsClicked();
     void onResetToVicClicked();
     void onTargetRadioChanged();
-    void onLoadRipPreset();
+    void onLoadNamedPreset(const QString& presetName);
     void onSaveRipPreset();
-    void onDeleteRipPreset();
+    void onDeleteNamedPreset(const QString& presetName);
     void onImportRecipeClicked();
     void onExportRecipeClicked();
 
-    void onActiveVicDiscoveryActivated();
+    void onSceneActivated(const vchar64::vice::ViceSceneDiscovery& scene);
     void onCharsetDiscoveryActivated(const vchar64::vice::CharsetDiscovery& discovery);
     void onPaletteClusterActivated(const vchar64::vice::VicRegisterCluster& cluster);
+    void onTilesetDiscoveryActivated(const vchar64::vice::TilesetDiscovery& discovery);
     void onMapDiscoveryActivated(const vchar64::vice::MapDiscovery& discovery);
     void onMapDuplicateHalfCropActivated(const vchar64::vice::MapDiscovery& discovery, const QRect& crop);
+    void onBitmapDiscoveryActivated(const vchar64::vice::BitmapDiscovery& discovery);
     void onUndoAutoApplyRequested();
 
     void onMemoryMapRegionActivated(vchar64::vice::MemoryRegionKind kind, uint16_t address);
     void onMemoryMapPinClicked(ViceMemoryMapBar::PinKind kind, uint16_t address);
     void onMemoryMapPinDragged(ViceMemoryMapBar::PinKind kind, uint16_t address);
     void onMemoryMapPinDragFinished(ViceMemoryMapBar::PinKind kind, uint16_t address);
+
+    void onCharsetCanvasHovered(const QPoint& cell);
+    void onScreenCanvasHovered(const QPoint& cell);
+    void onScreenCanvasCellActivated(const QPoint& cell);
+    void onTilesetCanvasHovered(const QPoint& cell);
+    void onMapCanvasHovered(const QPoint& cell);
+    void onMapCanvasCellActivated(const QPoint& cell);
 
     const State* _activeState = nullptr;
     QString _activeDocumentTitle;
@@ -228,59 +221,68 @@ private:
     bool _allowUnaligned = false;
     bool _gridVisible = false;
     bool _crtPreviewEnabled = false;
+    bool _splitMapVisible = false;
     bool _pendingUiRefresh = false;
     bool _dragInProgress = false;
-    bool _sidebarThumbnailsDirty = false;
-    bool _sidebarPrefVisible = true;
-    bool _userToggledSidebarInSession = false;
-    ViceMemoryMapBar::PinKind _focusedTab1Pin = ViceMemoryMapBar::PinKind::kCharset;
+    bool _thumbnailsDirty = false;
+    ViceViewportToolbar::StageKind _activeStage = ViceViewportToolbar::StageKind::kCharset;
+    ViceMemoryMapBar::PinKind _focusedCharsetStagePin = ViceMemoryMapBar::PinKind::kCharset;
 
     uint64_t _passAGeneration = 0U;
-    uint64_t _passBGeneration = 0U;
+    uint64_t _passBTilesetGeneration = 0U;
+    uint64_t _passBMapGeneration = 0U;
     std::shared_ptr<std::atomic<bool>> _activePassACancel;
-    std::shared_ptr<std::atomic<bool>> _activePassBCancel;
+    std::shared_ptr<std::atomic<bool>> _activePassBTilesetCancel;
+    std::shared_ptr<std::atomic<bool>> _activePassBMapCancel;
     bool _passAInFlight = false;
-    bool _passBInFlight = false;
+    bool _passBTilesetInFlight = false;
+    bool _passBMapInFlight = false;
     bool _hasPassBMapResults = false;
     std::optional<vchar64::vice::ViceAnalysisResult> _lastAnalysisResult;
+    std::vector<vchar64::vice::TilesetDiscovery> _lastPassBTilesets;
     std::vector<vchar64::vice::MapDiscovery> _lastPassBMapDiscoveries;
     std::optional<vchar64::vice::ViceRipRecipe> _undoAutoApplyRecipe;
+    std::optional<vchar64::vice::MapDiscovery> _activeDuplicateHalfBanner;
 
     std::unique_ptr<State> _finalizedImportedState;
     vchar64::ViceMergePayload _finalizedMergePayload;
     vchar64::ViceMergeSelection _finalizedMergeSelection;
 
-    // Top bar, telemetry, collapsible Presets/Recipes & 64 KiB Memory Map Bar.
-    QLineEdit* _filepathEdit = nullptr;
+    // 1. Single-row Top Header Bar.
     QPushButton* _browseBtn = nullptr;
-    QLabel* _ramBankLabel = nullptr;
+    QLineEdit* _filepathEdit = nullptr;
+    QLabel* _hardwarePillLabel = nullptr;
     QComboBox* _ramBankCombo = nullptr;
-    QPushButton* _toggleSidebarBtn = nullptr;
+    QButtonGroup* _stageButtonGroup = nullptr;
+    QPushButton* _stageCharsetBtn = nullptr;
+    QPushButton* _stageTilesetBtn = nullptr;
+    QPushButton* _stageMapBtn = nullptr;
+    QPushButton* _stageBitmapBtn = nullptr;
     QPushButton* _toggleMemoryMapBtn = nullptr;
-    QPushButton* _togglePresetsBtn = nullptr;
-    QWidget* _presetsDrawer = nullptr;
-    QComboBox* _presetCombo = nullptr;
-    QPushButton* _loadPresetBtn = nullptr;
-    QPushButton* _savePresetBtn = nullptr;
-    QPushButton* _delPresetBtn = nullptr;
-    QPushButton* _importRecipeBtn = nullptr;
-    QPushButton* _exportRecipeBtn = nullptr;
-    QPushButton* _resetVicBtn = nullptr;
+    QToolButton* _recipesMenuBtn = nullptr;
+    QMenu* _recipesMenu = nullptr;
     QLabel* _labelError = nullptr;
-    QLabel* _telemetryLine1 = nullptr;
-    QLabel* _telemetryLine2 = nullptr;
+
+    // 2. Collapsible 64 KiB Memory Map Strip.
     QWidget* _memoryMapPanel = nullptr;
     ViceMemoryMapBar* _memoryMapBar = nullptr;
 
-    // Two-column Studio Splitter (Discovery Sidebar + 3 Workspace Tabs).
-    QSplitter* _studioSplitter = nullptr;
-    ViceDiscoverySidebar* _discoverySidebar = nullptr;
-    QTabWidget* _tabWidget = nullptr;
-    ViceCharsetTab* _charsetTab = nullptr;
-    ViceTilesTab* _tilesTab = nullptr;
-    ViceMapTab* _mapTab = nullptr;
+    // 3. 2-Pane Workbench Splitter (Left/Center Stage + Right Inspector).
+    QSplitter* _workbenchSplitter = nullptr;
+    ViceViewportToolbar* _viewportToolbar = nullptr;
+    QStackedWidget* _stageCanvasStack = nullptr;
+    ViceViewportCanvas* _charsetCanvas = nullptr;
+    ViceViewportCanvas* _screenCanvas = nullptr;
+    ViceViewportCanvas* _tilesetCanvas = nullptr;
+    ViceViewportCanvas* _tilesetSplitMapCanvas = nullptr;
+    QFrame* _duplicateHalfBanner = nullptr;
+    QLabel* _duplicateHalfBannerLabel = nullptr;
+    QPushButton* _applyDuplicateHalfCropBtn = nullptr;
+    ViceViewportCanvas* _mapCanvas = nullptr;
+    ViceViewportCanvas* _bitmapCanvas = nullptr;
+    ViceInspectorPanel* _inspectorPanel = nullptr;
 
-    // Footer: Destination & Asset Checklist.
+    // 4. Slim Destination & Asset Checklist Footer.
     QWidget* _targetRowWidget = nullptr;
     QRadioButton* _targetNewProjectRadio = nullptr;
     QRadioButton* _targetCurrentProjectRadio = nullptr;
@@ -288,9 +290,7 @@ private:
     QCheckBox* _footerTilesetCheck = nullptr;
     QCheckBox* _footerMaterialsCheck = nullptr;
     QCheckBox* _footerMapCheck = nullptr;
-    QWidget* _mapMergeModeWidget = nullptr;
-    QRadioButton* _mapAddTabRadio = nullptr;
-    QRadioButton* _mapReplaceActiveRadio = nullptr;
+    QComboBox* _mapMergeModeCombo = nullptr;
     QCheckBox* _footerVicColorsCheck = nullptr;
     QLabel* _incompatibilityLabel = nullptr;
     QLabel* _actionPlanLabel = nullptr;

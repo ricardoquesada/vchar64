@@ -1,0 +1,353 @@
+/****************************************************************************
+Copyright 2026 Ricardo Quesada
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+****************************************************************************/
+
+#ifndef VCHAR64_VICE_UI_VICEINSPECTORPANEL_H_
+#define VCHAR64_VICE_UI_VICEINSPECTORPANEL_H_
+
+// Right-hand scrollable Context Inspector for the VICE Snapshot Workbench
+// (`vchar64_ui`).
+//
+// Pairs a top pinned "Detected Scenes" strip (1-click cross-linked asset
+// bundles + Undo Last Auto-Apply) with a stage-scoped QStackedWidget
+// (Charset | Tileset | Map | Bitmap). Each stage presents its auto-detected
+// visual candidates directly above its fine-tune RAM and geometry controls.
+
+#include <array>
+#include <cstdint>
+#include <vector>
+
+#include <QRect>
+#include <QSize>
+#include <QString>
+#include <QWidget>
+
+#include "vice/vicememoryanalyzer.h"
+#include "vice/viceripper.h"
+#include "vice_ui/vicememorymapbar.h"
+#include "vice_ui/viceviewporttoolbar.h"
+
+class ColorRectWidget;
+class QCheckBox;
+class QComboBox;
+class QLabel;
+class QListWidget;
+class QListWidgetItem;
+class QPushButton;
+class QRadioButton;
+class QScrollArea;
+class QSlider;
+class QSpinBox;
+class QStackedWidget;
+class QToolButton;
+class State;
+
+namespace vchar64::vice {
+class ViceRipSession;
+class ViceSnapshot;
+} // namespace vchar64::vice
+
+class ViceInspectorPanel : public QWidget {
+    Q_OBJECT
+
+public:
+    // Clickable palette swatch identifiers ($D021..$D024 plus Global FG).
+    enum class SwatchSlot : int {
+        kBg = 0,
+        kMc1 = 1,
+        kMc2 = 2,
+        kBg3 = 3,
+        kFg = 4,
+    };
+
+    explicit ViceInspectorPanel(QWidget* parent = nullptr);
+    ~ViceInspectorPanel() override;
+
+    // Switches the active stage page (Charset, Tileset, Map, or Bitmap).
+    void setStage(ViceViewportToolbar::StageKind stage);
+
+    // Passively synchronizes all inspector controls from `session` under
+    // QSignalBlocker.
+    void syncFromSession(
+        vchar64::vice::ViceRipSession& session,
+        bool allowUnaligned,
+        bool validSnapshot);
+
+    // Populates the pinned Live VIC-II Scene #0 immediately on snapshot load
+    // before Pass-A background analysis finishes.
+    void setActiveVicSummary(
+        const vchar64::vice::ActiveVicSummary& summary,
+        bool isC128 = false,
+        int ramBank = 0);
+
+    // Populates all discovery lists (Scenes, Charsets, Palettes, Tilesets,
+    // Maps, Bitmaps) from a completed Pass-A analysis result.
+    void setAnalysisResult(const vchar64::vice::ViceAnalysisResult& result);
+
+    // Replaces only the Tileset candidates (e.g., after Pass-B tileset scan).
+    void setTilesetDiscoveries(const std::vector<vchar64::vice::TilesetDiscovery>& tilesets);
+
+    // Replaces only the Map candidates (e.g., after Pass-B map scan).
+    void setMapDiscoveries(
+        const std::vector<vchar64::vice::MapDiscovery>& discoveries,
+        bool isPassA = false);
+
+    // Re-renders UI-thread thumbnails for Charset, Tileset, Map, and Bitmap
+    // candidates against the active preview State and snapshot.
+    void refreshThumbnails(
+        const State* previewState,
+        const vchar64::vice::ViceSnapshot* snapshot,
+        int ramBank,
+        vchar64::vice::ViceMapLayout mapLayout = vchar64::vice::ViceMapLayout::kRowMajor,
+        bool map16BitLE = false);
+
+    // Clears all discovered lists and resets scanning state.
+    void clearAnalysis();
+
+    // Displays or hides the non-blocking scanning status label.
+    void setScanning(bool scanning, const QString& message = QString());
+    [[nodiscard]] bool isScanning() const noexcept;
+
+    // Enables or disables the 1-click Undo button on the Detected Scenes bar.
+    void setCanUndoAutoApply(bool enabled);
+    [[nodiscard]] bool canUndoAutoApply() const noexcept;
+
+    // Remembered parameter helpers used when toggling modes or scrubbing.
+    [[nodiscard]] int rememberedCharsetStep() const noexcept;
+    [[nodiscard]] int rememberedScreenStep() const noexcept;
+    [[nodiscard]] int rememberedTileTableAddress() const noexcept;
+    [[nodiscard]] QSize rememberedTileSize() const noexcept;
+    [[nodiscard]] int rememberedTileCount() const noexcept;
+    [[nodiscard]] vchar64::vice::ViceTileLayout rememberedTileLayout() const noexcept;
+    [[nodiscard]] int rememberedCustomMapAddress() const noexcept;
+    [[nodiscard]] QSize rememberedCustomMapSize() const noexcept;
+    [[nodiscard]] vchar64::vice::ViceMapLayout rememberedMapLayout() const noexcept;
+    [[nodiscard]] int rememberedMapStep() const noexcept;
+    [[nodiscard]] bool isMap16BitChecked() const noexcept;
+    [[nodiscard]] bool isBitmapMulticolorChecked() const noexcept;
+
+    // Accessors for candidate lists & state (used by dialog & tests).
+    [[nodiscard]] QListWidget* sceneListWidget() const noexcept;
+    [[nodiscard]] QListWidget* charsetCandidateListWidget() const noexcept;
+    [[nodiscard]] QListWidget* tilesetCandidateListWidget() const noexcept;
+    [[nodiscard]] QListWidget* mapCandidateListWidget() const noexcept;
+    [[nodiscard]] QListWidget* bitmapCandidateListWidget() const noexcept;
+    [[nodiscard]] const std::vector<vchar64::vice::ViceSceneDiscovery>& sceneDiscoveries() const noexcept;
+    [[nodiscard]] const std::vector<vchar64::vice::CharsetDiscovery>& charsetDiscoveries() const noexcept;
+    [[nodiscard]] const std::vector<vchar64::vice::TilesetDiscovery>& tilesetDiscoveries() const noexcept;
+    [[nodiscard]] const std::vector<vchar64::vice::MapDiscovery>& mapDiscoveries() const noexcept;
+    [[nodiscard]] const std::vector<vchar64::vice::BitmapDiscovery>& bitmapDiscoveries() const noexcept;
+
+    [[nodiscard]] QSize sizeHint() const override;
+
+signals:
+    // Detected Scenes & Discovery activations.
+    void sceneActivated(const vchar64::vice::ViceSceneDiscovery& scene);
+    void undoAutoApplyRequested();
+    void charsetDiscoveryActivated(const vchar64::vice::CharsetDiscovery& discovery);
+    void paletteClusterActivated(const vchar64::vice::VicRegisterCluster& cluster);
+    void tilesetDiscoveryActivated(const vchar64::vice::TilesetDiscovery& discovery);
+    void mapDiscoveryActivated(const vchar64::vice::MapDiscovery& discovery);
+    void mapDuplicateHalfCropActivated(
+        const vchar64::vice::MapDiscovery& discovery,
+        const QRect& suggestedCrop);
+    void bitmapDiscoveryActivated(const vchar64::vice::BitmapDiscovery& discovery);
+
+    // Stage 1: Charset & Screen parameters.
+    void charsetAddressChanged(int address);
+    void charsetAddressDragged(int address);
+    void screenAddressChanged(int address);
+    void screenAddressDragged(int address);
+    void addressDragFinished();
+    void allowUnalignedToggled(bool enabled);
+    void vicBankSelected(int bankIndex);
+    void charModeChanged(int comboIndex);
+    void fgModeChanged(int comboIndex);
+    void customColorRamChanged(bool enabled, int address);
+    void swatchClicked(int swatchSlot);
+    void resetColorsRequested();
+    void focusedPointerChanged(ViceMemoryMapBar::PinKind kind);
+
+    // Stage 2: Tileset parameters.
+    void tileTableModeToggled(bool useTileTable);
+    void tileTableAddressChanged(int address);
+    void tileTableAddressDragged(int address);
+    void tileGeometryChanged(QSize tileSize, int tileCount, vchar64::vice::ViceTileLayout layout);
+    void tileColorRamChanged(bool enabled, int address);
+    void materialsRamChanged(bool enabled, int address, bool highNibble);
+    void scanTilesetsRequested();
+
+    // Stage 3: Map parameters.
+    void mapSourceChanged(bool customMap);
+    void mapAddressChanged(int address);
+    void mapAddressDragged(int address);
+    void mapGeometryChanged(QSize mapSize, vchar64::vice::ViceMapLayout layout, bool map16BitLE);
+    void autoHeightRequested();
+    void scanMapsRequested();
+
+    // Stage 4: Bitmap parameters.
+    void bitmapAddressChanged(int address);
+    void bitmapAddressDragged(int address);
+    void bitmapScreenAddressChanged(int address);
+    void bitmapModeChanged(bool multicolor);
+
+private:
+    void buildUi();
+    [[nodiscard]] QWidget* buildCharsetPage();
+    [[nodiscard]] QWidget* buildTilesetPage();
+    [[nodiscard]] QWidget* buildMapPage();
+    [[nodiscard]] QWidget* buildBitmapPage();
+    void connectSignals();
+
+    void rebuildSceneList();
+    void rebuildCharsetList();
+    void rebuildPaletteList();
+    void rebuildTilesetList();
+    void rebuildMapList();
+    void rebuildBitmapList();
+    void updateDuplicateHalfCropChip();
+    void updateAdvancedDrawerUi(QToolButton* toggleBtn, QWidget* drawer, bool expanded);
+
+    ViceViewportToolbar::StageKind _stage = ViceViewportToolbar::StageKind::kCharset;
+    bool _allowUnaligned = false;
+    bool _validSnapshot = false;
+    bool _hadNonDefaultCharsetAdvanced = false;
+    bool _hadNonDefaultTilesAdvanced = false;
+
+    vchar64::vice::ActiveVicSummary _activeVic { };
+    bool _hasActiveVic = false;
+    bool _isC128 = false;
+    int _ramBank = 0;
+
+    std::vector<vchar64::vice::ViceSceneDiscovery> _scenes;
+    std::vector<vchar64::vice::CharsetDiscovery> _charsets;
+    std::vector<vchar64::vice::VicRegisterCluster> _paletteClusters;
+    std::vector<vchar64::vice::TilesetDiscovery> _tilesets;
+    std::vector<vchar64::vice::MapDiscovery> _mapDiscoveries;
+    std::vector<vchar64::vice::BitmapDiscovery> _bitmaps;
+
+    bool _scanning = false;
+    QString _scanningMessage;
+    bool _isPassAMapList = true;
+    int _cropCandidateIndex = -1;
+
+    // Top pinned Detected Scenes section.
+    QLabel* _scanStatusLabel = nullptr;
+    QPushButton* _undoAutoApplyBtn = nullptr;
+    QListWidget* _sceneListWidget = nullptr;
+
+    QScrollArea* _scrollArea = nullptr;
+    QStackedWidget* _stageStack = nullptr;
+
+    // Stage 0: Charset & Screen.
+    QListWidget* _charsetListWidget = nullptr;
+    QWidget* _palettesSection = nullptr;
+    QListWidget* _paletteListWidget = nullptr;
+    QPushButton* _charsetPrevBtn = nullptr;
+    QSpinBox* _charsetAddrSpin = nullptr;
+    QPushButton* _charsetNextBtn = nullptr;
+    QSlider* _charsetSlider = nullptr;
+    QPushButton* _screenPrevBtn = nullptr;
+    QSpinBox* _screenAddrSpin = nullptr;
+    QPushButton* _screenNextBtn = nullptr;
+    QSlider* _screenSlider = nullptr;
+    QComboBox* _charModeCombo = nullptr;
+    QComboBox* _fgModeCombo = nullptr;
+    QLabel* _labelBg = nullptr;
+    ColorRectWidget* _swatchBg = nullptr;
+    QLabel* _labelMc1 = nullptr;
+    ColorRectWidget* _swatchMc1 = nullptr;
+    QLabel* _labelMc2 = nullptr;
+    ColorRectWidget* _swatchMc2 = nullptr;
+    QLabel* _labelBg3 = nullptr;
+    ColorRectWidget* _swatchBg3 = nullptr;
+    QLabel* _labelFg = nullptr;
+    ColorRectWidget* _swatchFg = nullptr;
+    QPushButton* _resetColorsBtn = nullptr;
+    QToolButton* _charsetAdvancedToggle = nullptr;
+    QWidget* _charsetAdvancedDrawer = nullptr;
+    std::array<QPushButton*, 4> _vicBankBtns { };
+    QCheckBox* _allowUnalignedCheck = nullptr;
+    QComboBox* _charsetStepCombo = nullptr;
+    QComboBox* _screenStepCombo = nullptr;
+    QCheckBox* _customColorRamCheck = nullptr;
+    QSpinBox* _colorRamAddrSpin = nullptr;
+
+    // Stage 1: Tileset.
+    QPushButton* _scanTilesetsBtn = nullptr;
+    QLabel* _tilesetsEmptyHint = nullptr;
+    QListWidget* _tilesetListWidget = nullptr;
+    QRadioButton* _layoutStandardRadio = nullptr;
+    QRadioButton* _layoutTileTableRadio = nullptr;
+    QWidget* _tileTableControlsWidget = nullptr;
+    QPushButton* _tileTablePrevBtn = nullptr;
+    QSpinBox* _tileTableAddrSpin = nullptr;
+    QPushButton* _tileTableNextBtn = nullptr;
+    QSlider* _tileTableSlider = nullptr;
+    QSpinBox* _tileWidthSpin = nullptr;
+    QSpinBox* _tileHeightSpin = nullptr;
+    QSpinBox* _tileCountSpin = nullptr;
+    QComboBox* _tileLayoutCombo = nullptr;
+    QToolButton* _tilesAdvancedToggle = nullptr;
+    QWidget* _tilesAdvancedDrawer = nullptr;
+    QCheckBox* _tileColorRamCheck = nullptr;
+    QSpinBox* _tileColorRamAddrSpin = nullptr;
+    QCheckBox* _materialsRamCheck = nullptr;
+    QSpinBox* _materialsRamAddrSpin = nullptr;
+    QCheckBox* _materialsHighNibbleCheck = nullptr;
+
+    // Stage 2: Map.
+    QPushButton* _scanMapsBtn = nullptr;
+    QLabel* _mapsEmptyHint = nullptr;
+    QListWidget* _mapCandidateListWidget = nullptr;
+    QPushButton* _duplicateHalfCropBtn = nullptr;
+    QRadioButton* _mapSourceScreenRadio = nullptr;
+    QRadioButton* _mapSourceCustomRadio = nullptr;
+    QWidget* _customMapControlsWidget = nullptr;
+    QPushButton* _mapPrevBtn = nullptr;
+    QSpinBox* _mapAddrSpin = nullptr;
+    QPushButton* _mapNextBtn = nullptr;
+    QSlider* _mapSlider = nullptr;
+    QComboBox* _mapStepCombo = nullptr;
+    QSpinBox* _mapWidthSpin = nullptr;
+    QPushButton* _mapWidthHalfBtn = nullptr;
+    QPushButton* _mapWidthDoubleBtn = nullptr;
+    QSpinBox* _mapHeightSpin = nullptr;
+    QPushButton* _mapAutoHeightBtn = nullptr;
+    QComboBox* _mapLayoutCombo = nullptr;
+    QCheckBox* _map16BitCheck = nullptr;
+
+    // Stage 3: Bitmap.
+    QLabel* _bitmapsEmptyHint = nullptr;
+    QListWidget* _bitmapListWidget = nullptr;
+    QPushButton* _bitmapPrevBtn = nullptr;
+    QSpinBox* _bitmapAddrSpin = nullptr;
+    QPushButton* _bitmapNextBtn = nullptr;
+    QSlider* _bitmapSlider = nullptr;
+    QPushButton* _bitmapScreenPrevBtn = nullptr;
+    QSpinBox* _bitmapScreenAddrSpin = nullptr;
+    QPushButton* _bitmapScreenNextBtn = nullptr;
+    QRadioButton* _bitmapHiResRadio = nullptr;
+    QRadioButton* _bitmapMulticolorRadio = nullptr;
+    QWidget* _bitmapBgRowWidget = nullptr;
+    ColorRectWidget* _bitmapSwatchBg = nullptr;
+    QToolButton* _bitmapAdvancedToggle = nullptr;
+    QWidget* _bitmapAdvancedDrawer = nullptr;
+    QCheckBox* _bitmapAllowUnalignedCheck = nullptr;
+    QCheckBox* _bitmapCustomColorRamCheck = nullptr;
+    QSpinBox* _bitmapColorRamAddrSpin = nullptr;
+};
+
+#endif // VCHAR64_VICE_UI_VICEINSPECTORPANEL_H_
