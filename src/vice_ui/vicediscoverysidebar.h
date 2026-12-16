@@ -34,6 +34,7 @@ class QListWidgetItem;
 class QPushButton;
 class QScrollArea;
 class QShowEvent;
+class QToolButton;
 class State;
 
 namespace vchar64::vice {
@@ -78,6 +79,11 @@ public:
     // Updates whether Tab 2's Tile Table is active, controlling the Pass-A
     // contextual map hint.
     void setTileTableActive(bool useTileTable);
+
+    // Expands or collapses the Candidate Maps section body in the sidebar.
+    void setMapsSectionExpanded(bool expanded);
+    // Returns true when the Candidate Maps section body is expanded.
+    [[nodiscard]] bool isMapsSectionExpanded() const noexcept;
 
     // Re-renders UI-thread Charset 32x32 thumbnails (honoring the VIC-II & 0x07
     // multicolor foreground mask) and World Map thumbnails against the active
@@ -172,6 +178,7 @@ private:
     QString _scanningMessage;
     bool _useTileTable = false;
     bool _isPassAMapList = true;
+    bool _mapsExpanded = true;
     int _cropCandidateIndex = -1;
 
     QLabel* _statusLabel = nullptr;
@@ -190,7 +197,8 @@ private:
     QListWidget* _paletteListWidget = nullptr;
 
     QWidget* _mapsSection = nullptr;
-    QLabel* _mapsHeaderLabel = nullptr;
+    QToolButton* _mapsToggleButton = nullptr;
+    QWidget* _mapsBodyWidget = nullptr;
     QLabel* _passAMapHintLabel = nullptr;
     QListWidget* _mapCandidateListWidget = nullptr;
     QPushButton* _duplicateHalfCropButton = nullptr;

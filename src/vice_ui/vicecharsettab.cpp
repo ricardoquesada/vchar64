@@ -178,7 +178,8 @@ void ViceCharsetTab::syncFromSession(
         _vicBankBtns[bank_index]->setChecked(static_cast<int>(bank_index) == current_bank);
     }
 
-    // Sync clickable palette swatches from effective VIC registers and global foreground.
+    // Sync clickable palette swatches from effective VIC registers and global foreground,
+    // showing only the swatches relevant to the active video mode.
     const std::array<uint8_t, 64> vic_registers = session.effectiveVicRegisters();
     const uint8_t effective_foreground = vchar64::vice::EffectiveGlobalForeground(session.paletteOverrides());
     _swatchBg->setColorIndex(static_cast<int>(vic_registers[0x21U] & 0x0FU));
@@ -186,6 +187,26 @@ void ViceCharsetTab::syncFromSession(
     _swatchMc2->setColorIndex(static_cast<int>(vic_registers[0x23U] & 0x0FU));
     _swatchBg3->setColorIndex(static_cast<int>(vic_registers[0x24U] & 0x0FU));
     _swatchFg->setColorIndex(static_cast<int>(effective_foreground & 0x0FU));
+
+    const bool is_multicolor_text = !is_bitmap
+        && (config.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR));
+    const bool is_ecm_text = !is_bitmap
+        && (config.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_EXTENDED_COLOR));
+    const bool show_mc12 = is_multicolor_text || is_ecm_text;
+    const bool show_bg3 = is_ecm_text;
+    const bool show_fg = !is_bitmap;
+
+    _labelBg->setText(is_ecm_text ? tr("BG0:") : tr("BG:"));
+    _labelMc1->setText(is_ecm_text ? tr("BG1:") : tr("MC1:"));
+    _labelMc2->setText(is_ecm_text ? tr("BG2:") : tr("MC2:"));
+    _labelMc1->setVisible(show_mc12);
+    _swatchMc1->setVisible(show_mc12);
+    _labelMc2->setVisible(show_mc12);
+    _swatchMc2->setVisible(show_mc12);
+    _labelBg3->setVisible(show_bg3);
+    _swatchBg3->setVisible(show_bg3);
+    _labelFg->setVisible(show_fg);
+    _swatchFg->setVisible(show_fg);
 
     // Update enabled states across all controls.
     _charsetPrevBtn->setEnabled(valid_snapshot);
@@ -312,10 +333,10 @@ void ViceCharsetTab::clearPreviews()
         _bitmapCharsetHintLabel->setVisible(false);
     }
     if (_charsetHoverLabel != nullptr) {
-        _charsetHoverLabel->setText(tr("Hover: --"));
+        _charsetHoverLabel->setText(tr("Alt+Wheel: scrub RAM"));
     }
     if (_screenHoverLabel != nullptr) {
-        _screenHoverLabel->setText(tr("Hover: --"));
+        _screenHoverLabel->setText(tr("Click cell to inspect glyph"));
     }
 }
 
@@ -387,7 +408,7 @@ void ViceCharsetTab::onCharsetHovered(const QPoint& cell)
 {
     const State* const preview_state = _charsetPreview->sourceState();
     if (cell.x() < 0 || cell.y() < 0 || !_validSnapshot || preview_state == nullptr) {
-        _charsetHoverLabel->setText(tr("Hover: --"));
+        _charsetHoverLabel->setText(tr("Alt+Wheel: scrub RAM"));
         return;
     }
 
@@ -404,13 +425,13 @@ void ViceCharsetTab::onScreenHovered(const QPoint& cell)
 {
     const State* const preview_state = _screenPreview->sourceState();
     if (cell.x() < 0 || cell.y() < 0 || !_validSnapshot || preview_state == nullptr) {
-        _screenHoverLabel->setText(tr("Hover: --"));
+        _screenHoverLabel->setText(tr("Click cell to inspect glyph"));
         return;
     }
 
     const QSize map_size = preview_state->getMapSize();
     if (cell.x() >= map_size.width() || cell.y() >= map_size.height()) {
-        _screenHoverLabel->setText(tr("Hover: --"));
+        _screenHoverLabel->setText(tr("Click cell to inspect glyph"));
         return;
     }
 
@@ -419,7 +440,7 @@ void ViceCharsetTab::onScreenHovered(const QPoint& cell)
     const State::MapBuffer& map_cells = preview_state->map();
     const State::ColorMapBuffer& color_cells = preview_state->colorMap();
     if (offset >= map_cells.size()) {
-        _screenHoverLabel->setText(tr("Hover: --"));
+        _screenHoverLabel->setText(tr("Click cell to inspect glyph"));
         return;
     }
 
@@ -484,19 +505,23 @@ void ViceCharsetTab::buildUi()
     main_layout->setContentsMargins(6, 6, 6, 6);
     main_layout->setSpacing(6);
 
+    const QString compact_step_btn_style = QStringLiteral("QPushButton { min-width: 0px; padding: 2px 7px; }");
+    const QString compact_pill_style = QStringLiteral("QPushButton { min-width: 0px; padding: 2px 7px; }");
+
     auto* const preview_row = new QHBoxLayout();
     preview_row->setSpacing(10);
 
-    // Left pane: 16x16 Charset free-camera canvas.
+    // Left pane: 16x16 Charset free-camera canvas + 1-row address scrubber.
     auto* const left_column = new QVBoxLayout();
     left_column->setSpacing(4);
     auto* const charset_header = new QHBoxLayout();
     charset_header->addWidget(new QLabel(tr("Charset (16x16)"), this));
     charset_header->addStretch(1);
-    _charsetHoverLabel = new QLabel(tr("Hover: --"), this);
+    _charsetHoverLabel = new QLabel(tr("Alt+Wheel: scrub RAM"), this);
     _charsetHoverLabel->setObjectName(QStringLiteral("charsetHoverLabel"));
     _charsetHoverLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     _charsetHoverLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    _charsetHoverLabel->setStyleSheet(QStringLiteral("QLabel { color: palette(placeholderText); }"));
     charset_header->addWidget(_charsetHoverLabel, 1);
     left_column->addLayout(charset_header);
 
@@ -518,34 +543,26 @@ void ViceCharsetTab::buildUi()
     auto* const charset_controls_row = new QHBoxLayout();
     charset_controls_row->setSpacing(4);
     _charsetPrevBtn = new QPushButton(tr("<"), this);
-    _charsetPrevBtn->setFixedWidth(26);
+    _charsetPrevBtn->setStyleSheet(compact_step_btn_style);
+    _charsetPrevBtn->setToolTip(tr("Previous charset address"));
     _charsetAddrSpin = MakeHexSpinBox(this, QStringLiteral("charsetAddrSpin"), kMaxCharsetOffset, 2048, 0x1000);
     _charsetNextBtn = new QPushButton(tr(">"), this);
-    _charsetNextBtn->setFixedWidth(26);
-    _charsetStepCombo = new QComboBox(this);
-    _charsetStepCombo->setObjectName(QStringLiteral("charsetStepCombo"));
-    _charsetStepCombo->addItem(tr("2K ($800)"), 2048);
-    _charsetStepCombo->addItem(tr("256 B ($100)"), 256);
-    _charsetStepCombo->addItem(tr("64 B ($40)"), 64);
-    _charsetStepCombo->addItem(tr("8 B ($08)"), 8);
-    _charsetStepCombo->addItem(tr("1 B ($01)"), 1);
-    charset_controls_row->addWidget(_charsetPrevBtn);
-    charset_controls_row->addWidget(_charsetAddrSpin);
-    charset_controls_row->addWidget(_charsetNextBtn);
-    charset_controls_row->addWidget(new QLabel(tr("Step:"), this));
-    charset_controls_row->addWidget(_charsetStepCombo);
-    left_column->addLayout(charset_controls_row);
-
+    _charsetNextBtn->setStyleSheet(compact_step_btn_style);
+    _charsetNextBtn->setToolTip(tr("Next charset address"));
     _charsetSlider = new QSlider(Qt::Horizontal, this);
     _charsetSlider->setObjectName(QStringLiteral("charsetSlider"));
     _charsetSlider->setRange(0, kMaxCharsetOffset);
     _charsetSlider->setSingleStep(2048);
     _charsetSlider->setPageStep(2048);
     _charsetSlider->setValue(0x1000);
-    left_column->addWidget(_charsetSlider);
+    charset_controls_row->addWidget(_charsetPrevBtn);
+    charset_controls_row->addWidget(_charsetAddrSpin);
+    charset_controls_row->addWidget(_charsetNextBtn);
+    charset_controls_row->addWidget(_charsetSlider, 1);
+    left_column->addLayout(charset_controls_row);
     preview_row->addLayout(left_column, 2);
 
-    // Right pane: Screen RAM / Tile Map free-camera canvas.
+    // Right pane: Screen RAM / Tile Map free-camera canvas + 1-row address scrubber.
     auto* const right_column = new QVBoxLayout();
     right_column->setSpacing(4);
     auto* const screen_header = new QHBoxLayout();
@@ -554,10 +571,11 @@ void ViceCharsetTab::buildUi()
     _screenTitleLabel->setObjectName(QStringLiteral("screenTitleLabel"));
     _screenTitleLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     screen_header->addWidget(_screenTitleLabel, 1);
-    _screenHoverLabel = new QLabel(tr("Hover: --"), this);
+    _screenHoverLabel = new QLabel(tr("Click cell to inspect glyph"), this);
     _screenHoverLabel->setObjectName(QStringLiteral("screenHoverLabel"));
     _screenHoverLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     _screenHoverLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    _screenHoverLabel->setStyleSheet(QStringLiteral("QLabel { color: palette(placeholderText); }"));
     screen_header->addWidget(_screenHoverLabel, 1);
     right_column->addLayout(screen_header);
 
@@ -571,37 +589,28 @@ void ViceCharsetTab::buildUi()
     auto* const screen_controls_row = new QHBoxLayout();
     screen_controls_row->setSpacing(4);
     _screenPrevBtn = new QPushButton(tr("<"), this);
-    _screenPrevBtn->setFixedWidth(26);
+    _screenPrevBtn->setStyleSheet(compact_step_btn_style);
+    _screenPrevBtn->setToolTip(tr("Previous screen RAM address"));
     _screenAddrSpin = MakeHexSpinBox(this, QStringLiteral("screenAddrSpin"), kMaxScreenRamOffset, 1024, 0x0400);
     _screenNextBtn = new QPushButton(tr(">"), this);
-    _screenNextBtn->setFixedWidth(26);
-    _screenStepCombo = new QComboBox(this);
-    _screenStepCombo->setObjectName(QStringLiteral("screenStepCombo"));
-    _screenStepCombo->addItem(tr("1K ($400)"), 1024);
-    _screenStepCombo->addItem(tr("256 B ($100)"), 256);
-    _screenStepCombo->addItem(tr("64 B ($40)"), 64);
-    _screenStepCombo->addItem(tr("8 B ($08)"), 8);
-    _screenStepCombo->addItem(tr("1 B ($01)"), 1);
-    screen_controls_row->addWidget(_screenPrevBtn);
-    screen_controls_row->addWidget(_screenAddrSpin);
-    screen_controls_row->addWidget(_screenNextBtn);
-    screen_controls_row->addWidget(new QLabel(tr("Step:"), this));
-    screen_controls_row->addWidget(_screenStepCombo);
-    screen_controls_row->addStretch(1);
-    right_column->addLayout(screen_controls_row);
-
+    _screenNextBtn->setStyleSheet(compact_step_btn_style);
+    _screenNextBtn->setToolTip(tr("Next screen RAM address"));
     _screenSlider = new QSlider(Qt::Horizontal, this);
     _screenSlider->setObjectName(QStringLiteral("screenSlider"));
     _screenSlider->setRange(0, kMaxScreenRamOffset);
     _screenSlider->setSingleStep(1024);
     _screenSlider->setPageStep(1024);
     _screenSlider->setValue(0x0400);
-    right_column->addWidget(_screenSlider);
+    screen_controls_row->addWidget(_screenPrevBtn);
+    screen_controls_row->addWidget(_screenAddrSpin);
+    screen_controls_row->addWidget(_screenNextBtn);
+    screen_controls_row->addWidget(_screenSlider, 1);
+    right_column->addLayout(screen_controls_row);
     preview_row->addLayout(right_column, 3);
 
     main_layout->addLayout(preview_row, 1);
 
-    // Mode and Foreground Color row.
+    // Row 1 below previews: Mode, Foreground Color, Grid/CRT toggles, and Advanced RAM toggle.
     auto* const mode_row = new QHBoxLayout();
     mode_row->setSpacing(6);
     mode_row->addWidget(new QLabel(tr("Mode:"), this));
@@ -620,6 +629,14 @@ void ViceCharsetTab::buildUi()
     _fgModeCombo->addItem(tr("Global"));
     _fgModeCombo->addItem(tr("Per Char (Charset RAM)"));
     mode_row->addWidget(_fgModeCombo);
+
+    _displayGridCheck = new QCheckBox(tr("Grid"), this);
+    _displayGridCheck->setObjectName(QStringLiteral("displayGridCheck"));
+    _displayCrtCheck = new QCheckBox(tr("CRT"), this);
+    _displayCrtCheck->setObjectName(QStringLiteral("displayCrtCheck"));
+    _displayCrtCheck->setToolTip(tr("Preview PAL chroma bleed and CRT scanlines"));
+    mode_row->addWidget(_displayGridCheck);
+    mode_row->addWidget(_displayCrtCheck);
     mode_row->addStretch(1);
 
     _advancedToggleBtn = new QToolButton(this);
@@ -632,57 +649,33 @@ void ViceCharsetTab::buildUi()
     mode_row->addWidget(_advancedToggleBtn);
     main_layout->addLayout(mode_row);
 
-    // VIC Bank quick buttons and Grid/CRT display toggles row.
-    auto* const bank_row = new QHBoxLayout();
-    bank_row->setSpacing(6);
-    bank_row->addWidget(new QLabel(tr("VIC Bank:"), this));
-    static constexpr std::array<const char*, 4> kBankLabels {
-        "B0 $0000",
-        "B1 $4000",
-        "B2 $8000",
-        "B3 $C000",
-    };
-    const QString compact_pill_style = QStringLiteral("QPushButton { min-width: 0px; padding: 2px 7px; }");
-    for (size_t bank_index = 0U; bank_index < _vicBankBtns.size(); ++bank_index) {
-        auto* const bank_button = new QPushButton(QString::fromLatin1(kBankLabels[bank_index]), this);
-        bank_button->setObjectName(QStringLiteral("vicBankButton%1").arg(bank_index));
-        bank_button->setCheckable(true);
-        bank_button->setStyleSheet(compact_pill_style);
-        _vicBankBtns[bank_index] = bank_button;
-        bank_row->addWidget(bank_button);
-    }
-    _displayGridCheck = new QCheckBox(tr("Grid"), this);
-    _displayGridCheck->setObjectName(QStringLiteral("displayGridCheck"));
-    _displayCrtCheck = new QCheckBox(tr("CRT"), this);
-    _displayCrtCheck->setObjectName(QStringLiteral("displayCrtCheck"));
-    _displayCrtCheck->setToolTip(tr("Preview PAL chroma bleed and CRT scanlines"));
-    bank_row->addWidget(_displayGridCheck);
-    bank_row->addWidget(_displayCrtCheck);
-    bank_row->addStretch(1);
-    main_layout->addLayout(bank_row);
-
-    // Clickable VIC-II palette swatch overrides row.
+    // Row 2 below previews: Clickable VIC-II palette swatch overrides.
     auto* const palette_row = new QHBoxLayout();
     palette_row->setSpacing(6);
     palette_row->addWidget(new QLabel(tr("Palette:"), this));
 
-    palette_row->addWidget(new QLabel(tr("BG:"), this));
+    _labelBg = new QLabel(tr("BG:"), this);
+    palette_row->addWidget(_labelBg);
     _swatchBg = MakeSwatchWidget(this, QStringLiteral("swatchBg"), tr("Background color ($D021). Click to override."));
     palette_row->addWidget(_swatchBg);
 
-    palette_row->addWidget(new QLabel(tr("MC1:"), this));
+    _labelMc1 = new QLabel(tr("MC1:"), this);
+    palette_row->addWidget(_labelMc1);
     _swatchMc1 = MakeSwatchWidget(this, QStringLiteral("swatchMc1"), tr("Multicolor 1 / ECM BG1 ($D022). Click to override."));
     palette_row->addWidget(_swatchMc1);
 
-    palette_row->addWidget(new QLabel(tr("MC2:"), this));
+    _labelMc2 = new QLabel(tr("MC2:"), this);
+    palette_row->addWidget(_labelMc2);
     _swatchMc2 = MakeSwatchWidget(this, QStringLiteral("swatchMc2"), tr("Multicolor 2 / ECM BG2 ($D023). Click to override."));
     palette_row->addWidget(_swatchMc2);
 
-    palette_row->addWidget(new QLabel(tr("BG3:"), this));
+    _labelBg3 = new QLabel(tr("BG3:"), this);
+    palette_row->addWidget(_labelBg3);
     _swatchBg3 = MakeSwatchWidget(this, QStringLiteral("swatchBg3"), tr("ECM Background 3 ($D024). Click to override."));
     palette_row->addWidget(_swatchBg3);
 
-    palette_row->addWidget(new QLabel(tr("FG:"), this));
+    _labelFg = new QLabel(tr("FG:"), this);
+    palette_row->addWidget(_labelFg);
     _swatchFg = MakeSwatchWidget(this, QStringLiteral("swatchFg"), tr("Global foreground pen color. Click to override."));
     palette_row->addWidget(_swatchFg);
 
@@ -692,24 +685,70 @@ void ViceCharsetTab::buildUi()
     palette_row->addStretch(1);
     main_layout->addLayout(palette_row);
 
-    // Collapsible Advanced RAM Options drawer (always instantiated for findChild lookup,
-    // collapsed by default until expanded or triggered by a non-default option).
+    // Collapsible Advanced RAM Options drawer (VIC Bank, fine Steps, Allow unaligned, custom Color RAM).
+    // Always instantiated for findChild lookup, collapsed by default for calm initial UX.
     _advancedDrawer = new QFrame(this);
     _advancedDrawer->setObjectName(QStringLiteral("charsetAdvancedDrawer"));
-    auto* const advanced_layout = new QHBoxLayout(_advancedDrawer);
-    advanced_layout->setContentsMargins(4, 2, 4, 2);
-    advanced_layout->setSpacing(10);
+    static_cast<QFrame*>(_advancedDrawer)->setFrameShape(QFrame::StyledPanel);
+    auto* const advanced_vbox = new QVBoxLayout(_advancedDrawer);
+    advanced_vbox->setContentsMargins(8, 5, 8, 5);
+    advanced_vbox->setSpacing(4);
 
+    auto* const bank_row = new QHBoxLayout();
+    bank_row->setSpacing(6);
+    bank_row->addWidget(new QLabel(tr("VIC Bank:"), _advancedDrawer));
+    static constexpr std::array<const char*, 4> kBankLabels {
+        "B0 $0000",
+        "B1 $4000",
+        "B2 $8000",
+        "B3 $C000",
+    };
+    for (size_t bank_index = 0U; bank_index < _vicBankBtns.size(); ++bank_index) {
+        auto* const bank_button = new QPushButton(QString::fromLatin1(kBankLabels[bank_index]), _advancedDrawer);
+        bank_button->setObjectName(QStringLiteral("vicBankButton%1").arg(bank_index));
+        bank_button->setCheckable(true);
+        bank_button->setStyleSheet(compact_pill_style);
+        _vicBankBtns[bank_index] = bank_button;
+        bank_row->addWidget(bank_button);
+    }
+    bank_row->addSpacing(8);
     _allowUnalignedCheck = new QCheckBox(tr("Allow unaligned"), _advancedDrawer);
     _allowUnalignedCheck->setObjectName(QStringLiteral("allowUnalignedCheck"));
     _customColorRamCheck = new QCheckBox(tr("Color RAM @"), _advancedDrawer);
     _customColorRamCheck->setObjectName(QStringLiteral("customColorRamCheck"));
     _colorRamAddrSpin = MakeHexSpinBox(_advancedDrawer, QStringLiteral("colorRamAddrSpin"), 0xFFFF, 256, 0xD800);
+    bank_row->addWidget(_allowUnalignedCheck);
+    bank_row->addWidget(_customColorRamCheck);
+    bank_row->addWidget(_colorRamAddrSpin);
+    bank_row->addStretch(1);
+    advanced_vbox->addLayout(bank_row);
 
-    advanced_layout->addWidget(_allowUnalignedCheck);
-    advanced_layout->addWidget(_customColorRamCheck);
-    advanced_layout->addWidget(_colorRamAddrSpin);
-    advanced_layout->addStretch(1);
+    auto* const steps_row = new QHBoxLayout();
+    steps_row->setSpacing(6);
+    _charsetStepCombo = new QComboBox(_advancedDrawer);
+    _charsetStepCombo->setObjectName(QStringLiteral("charsetStepCombo"));
+    _charsetStepCombo->addItem(tr("2K ($800)"), 2048);
+    _charsetStepCombo->addItem(tr("256 B ($100)"), 256);
+    _charsetStepCombo->addItem(tr("64 B ($40)"), 64);
+    _charsetStepCombo->addItem(tr("8 B ($08)"), 8);
+    _charsetStepCombo->addItem(tr("1 B ($01)"), 1);
+
+    _screenStepCombo = new QComboBox(_advancedDrawer);
+    _screenStepCombo->setObjectName(QStringLiteral("screenStepCombo"));
+    _screenStepCombo->addItem(tr("1K ($400)"), 1024);
+    _screenStepCombo->addItem(tr("256 B ($100)"), 256);
+    _screenStepCombo->addItem(tr("64 B ($40)"), 64);
+    _screenStepCombo->addItem(tr("8 B ($08)"), 8);
+    _screenStepCombo->addItem(tr("1 B ($01)"), 1);
+
+    steps_row->addWidget(new QLabel(tr("Charset Step:"), _advancedDrawer));
+    steps_row->addWidget(_charsetStepCombo);
+    steps_row->addSpacing(10);
+    steps_row->addWidget(new QLabel(tr("Screen Step:"), _advancedDrawer));
+    steps_row->addWidget(_screenStepCombo);
+    steps_row->addStretch(1);
+    advanced_vbox->addLayout(steps_row);
+
     _advancedDrawer->setVisible(false);
     main_layout->addWidget(_advancedDrawer);
 }

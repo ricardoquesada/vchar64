@@ -37,14 +37,14 @@ limitations under the License.
 #include <QButtonGroup>
 #include <QByteArray>
 #include <QCheckBox>
+#include <QColor>
 #include <QComboBox>
 #include <QFile>
 #include <QFileDevice>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFont>
 #include <QFrame>
-#include <QGridLayout>
-#include <QGroupBox>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QIODevice>
@@ -200,6 +200,33 @@ void ExitBitmapModeToText(vchar64::vice::ViceRipConfig& config) noexcept
         }
     }
     return page_match;
+}
+
+// Builds a compact colored swatch chip + label pair for the RAM Map legend.
+[[nodiscard]] QWidget* MakeLegendChip(
+    const QColor& swatch_color,
+    const QString& label_text,
+    QWidget* parent_widget)
+{
+    auto* const chip = new QWidget(parent_widget);
+    auto* const chip_layout = new QHBoxLayout(chip);
+    chip_layout->setContentsMargins(0, 0, 0, 0);
+    chip_layout->setSpacing(4);
+
+    auto* const swatch = new QLabel(chip);
+    swatch->setFixedSize(9, 9);
+    swatch->setStyleSheet(
+        QStringLiteral("background-color: %1; border: 1px solid rgba(255, 255, 255, 70); border-radius: 2px;")
+            .arg(swatch_color.name()));
+
+    auto* const text_label = new QLabel(label_text, chip);
+    QFont label_font = text_label->font();
+    label_font.setPointSize(std::max(8, label_font.pointSize() - 1));
+    text_label->setFont(label_font);
+
+    chip_layout->addWidget(swatch);
+    chip_layout->addWidget(text_label);
+    return chip;
 }
 
 } // namespace
@@ -426,10 +453,15 @@ void ImportVICEDialog::resizeEvent(QResizeEvent* event)
 void ImportVICEDialog::buildUi()
 {
     auto* const root_layout = new QVBoxLayout(this);
-    root_layout->setContentsMargins(8, 8, 8, 8);
+    root_layout->setContentsMargins(10, 8, 10, 8);
     root_layout->setSpacing(6);
 
-    // 1. Top File, C128 Bank, Discovery Toggle, Recipe & Reset Bar.
+    const QString toolbar_toggle_style = QStringLiteral(
+        "QPushButton { min-width: 0px; padding: 3px 9px; border: 1px solid rgba(150, 156, 168, 90); border-radius: 4px; }"
+        "QPushButton:checked { background-color: rgba(130, 145, 170, 65); border-color: rgba(165, 180, 210, 165); }");
+    const QString compact_bar_btn_style = QStringLiteral("QPushButton { min-width: 0px; padding: 2px 8px; }");
+
+    // 1. Top File, C128 Bank, and Calm Progressive-Disclosure Toolbar Row.
     auto* const file_row = new QHBoxLayout();
     file_row->setSpacing(6);
     file_row->addWidget(new QLabel(tr("Snapshot:"), this));
@@ -453,8 +485,31 @@ void ImportVICEDialog::buildUi()
     _toggleSidebarBtn = new QPushButton(tr("Discovery"), this);
     _toggleSidebarBtn->setObjectName(QStringLiteral("toggleSidebarButton"));
     _toggleSidebarBtn->setCheckable(true);
-    _toggleSidebarBtn->setToolTip(tr("Show or hide the Smart Discovery sidebar"));
+    _toggleSidebarBtn->setStyleSheet(toolbar_toggle_style);
+    _toggleSidebarBtn->setToolTip(tr("Show or hide auto-detected charsets, palettes, and maps"));
     file_row->addWidget(_toggleSidebarBtn);
+
+    _toggleMemoryMapBtn = new QPushButton(tr("RAM Map"), this);
+    _toggleMemoryMapBtn->setObjectName(QStringLiteral("toggleMemoryMapButton"));
+    _toggleMemoryMapBtn->setCheckable(true);
+    _toggleMemoryMapBtn->setChecked(false);
+    _toggleMemoryMapBtn->setStyleSheet(toolbar_toggle_style);
+    _toggleMemoryMapBtn->setToolTip(tr("Show or hide the interactive 64 KiB visual memory map"));
+    file_row->addWidget(_toggleMemoryMapBtn);
+
+    _togglePresetsBtn = new QPushButton(tr("Presets"), this);
+    _togglePresetsBtn->setObjectName(QStringLiteral("togglePresetsButton"));
+    _togglePresetsBtn->setCheckable(true);
+    _togglePresetsBtn->setChecked(false);
+    _togglePresetsBtn->setStyleSheet(toolbar_toggle_style);
+    _togglePresetsBtn->setToolTip(tr("Show or hide saved presets and JSON rip recipes"));
+    file_row->addWidget(_togglePresetsBtn);
+
+    _resetVicBtn = new QPushButton(tr("Reset"), this);
+    _resetVicBtn->setObjectName(QStringLiteral("resetVicButton"));
+    _resetVicBtn->setStyleSheet(compact_bar_btn_style);
+    _resetVicBtn->setToolTip(tr("Reset all settings to the snapshot's live VIC-II hardware state"));
+    file_row->addWidget(_resetVicBtn);
     root_layout->addLayout(file_row);
 
     _labelError = new QLabel(this);
@@ -464,12 +519,12 @@ void ImportVICEDialog::buildUi()
     _labelError->setVisible(false);
     root_layout->addWidget(_labelError);
 
-    // 2. Compact Hardware Telemetry + Presets / Recipes Bar.
+    // 2. Slim 1-Line Hardware Summary Bar (raw register bytes moved to tooltip).
     auto* const telemetry_frame = new QFrame(this);
     telemetry_frame->setFrameShape(QFrame::StyledPanel);
-    auto* const telemetry_layout = new QVBoxLayout(telemetry_frame);
-    telemetry_layout->setContentsMargins(8, 4, 8, 4);
-    telemetry_layout->setSpacing(3);
+    auto* const telemetry_row = new QHBoxLayout(telemetry_frame);
+    telemetry_row->setContentsMargins(8, 4, 8, 4);
+    telemetry_row->setSpacing(10);
 
     _telemetryLine1 = new QLabel(
         tr("No VICE snapshot loaded. Browse for a .vsf file to inspect RAM, tiles, and bitmaps."),
@@ -477,64 +532,105 @@ void ImportVICEDialog::buildUi()
     _telemetryLine1->setObjectName(QStringLiteral("telemetryLine1"));
     _telemetryLine1->setTextInteractionFlags(Qt::TextSelectableByMouse);
     _telemetryLine1->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    telemetry_layout->addWidget(_telemetryLine1);
+    telemetry_row->addWidget(_telemetryLine1, 1);
 
-    auto* const telemetry_row2 = new QHBoxLayout();
-    telemetry_row2->setSpacing(5);
-    _telemetryLine2 = new QLabel(tr("BG: $00  MC1: $00  MC2: $00  BG3: $00"), telemetry_frame);
+    _telemetryLine2 = new QLabel(tr("BG $00 · MC1 $00 · MC2 $00 · BG3 $00"), telemetry_frame);
     _telemetryLine2->setObjectName(QStringLiteral("telemetryLine2"));
     _telemetryLine2->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    _telemetryLine2->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    telemetry_row2->addWidget(_telemetryLine2, 1);
+    _telemetryLine2->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    QFont telemetry_muted_font = _telemetryLine2->font();
+    telemetry_muted_font.setPointSize(std::max(8, telemetry_muted_font.pointSize() - 1));
+    _telemetryLine2->setFont(telemetry_muted_font);
+    _telemetryLine2->setStyleSheet(QStringLiteral("QLabel { color: palette(placeholderText); }"));
+    telemetry_row->addWidget(_telemetryLine2);
+    root_layout->addWidget(telemetry_frame);
 
-    telemetry_row2->addWidget(new QLabel(tr("Preset:"), telemetry_frame));
-    _presetCombo = new QComboBox(telemetry_frame);
+    // 3. Collapsible Presets & JSON Recipes Drawer (hidden by default for calm initial UX).
+    _presetsDrawer = new QFrame(this);
+    _presetsDrawer->setObjectName(QStringLiteral("presetsDrawer"));
+    static_cast<QFrame*>(_presetsDrawer)->setFrameShape(QFrame::StyledPanel);
+    auto* const presets_row = new QHBoxLayout(_presetsDrawer);
+    presets_row->setContentsMargins(8, 4, 8, 4);
+    presets_row->setSpacing(6);
+
+    presets_row->addWidget(new QLabel(tr("Preset:"), _presetsDrawer));
+    _presetCombo = new QComboBox(_presetsDrawer);
     _presetCombo->setObjectName(QStringLiteral("presetCombo"));
-    _presetCombo->setMinimumWidth(90);
-    const QString compact_bar_btn_style = QStringLiteral("QPushButton { min-width: 0px; padding: 2px 7px; }");
-    _loadPresetBtn = new QPushButton(tr("Load"), telemetry_frame);
+    _presetCombo->setMinimumWidth(140);
+    _loadPresetBtn = new QPushButton(tr("Load"), _presetsDrawer);
     _loadPresetBtn->setObjectName(QStringLiteral("loadPresetButton"));
     _loadPresetBtn->setStyleSheet(compact_bar_btn_style);
-    _savePresetBtn = new QPushButton(tr("Save..."), telemetry_frame);
+    _savePresetBtn = new QPushButton(tr("Save..."), _presetsDrawer);
     _savePresetBtn->setObjectName(QStringLiteral("savePresetButton"));
     _savePresetBtn->setStyleSheet(compact_bar_btn_style);
-    _delPresetBtn = new QPushButton(tr("Delete"), telemetry_frame);
+    _delPresetBtn = new QPushButton(tr("Delete"), _presetsDrawer);
     _delPresetBtn->setObjectName(QStringLiteral("deletePresetButton"));
     _delPresetBtn->setStyleSheet(compact_bar_btn_style);
-    _importRecipeBtn = new QPushButton(tr("Import JSON..."), telemetry_frame);
+
+    auto* const recipe_divider = new QFrame(_presetsDrawer);
+    recipe_divider->setFrameShape(QFrame::VLine);
+    recipe_divider->setFrameShadow(QFrame::Sunken);
+
+    _importRecipeBtn = new QPushButton(tr("Import JSON..."), _presetsDrawer);
     _importRecipeBtn->setObjectName(QStringLiteral("importRecipeButton"));
     _importRecipeBtn->setStyleSheet(compact_bar_btn_style);
     _importRecipeBtn->setToolTip(tr("Import a shareable .vchar64vice.json rip recipe"));
-    _exportRecipeBtn = new QPushButton(tr("Export JSON..."), telemetry_frame);
+    _exportRecipeBtn = new QPushButton(tr("Export JSON..."), _presetsDrawer);
     _exportRecipeBtn->setObjectName(QStringLiteral("exportRecipeButton"));
     _exportRecipeBtn->setStyleSheet(compact_bar_btn_style);
     _exportRecipeBtn->setToolTip(tr("Export the active configuration as a .vchar64vice.json rip recipe"));
-    _resetVicBtn = new QPushButton(tr("Reset to VIC-II"), telemetry_frame);
-    _resetVicBtn->setObjectName(QStringLiteral("resetVicButton"));
-    _resetVicBtn->setStyleSheet(compact_bar_btn_style);
 
-    telemetry_row2->addWidget(_presetCombo);
-    telemetry_row2->addWidget(_loadPresetBtn);
-    telemetry_row2->addWidget(_savePresetBtn);
-    telemetry_row2->addWidget(_delPresetBtn);
-    telemetry_row2->addWidget(_importRecipeBtn);
-    telemetry_row2->addWidget(_exportRecipeBtn);
-    telemetry_row2->addWidget(_resetVicBtn);
-    telemetry_layout->addLayout(telemetry_row2);
-    root_layout->addWidget(telemetry_frame);
+    presets_row->addWidget(_presetCombo);
+    presets_row->addWidget(_loadPresetBtn);
+    presets_row->addWidget(_savePresetBtn);
+    presets_row->addWidget(_delPresetBtn);
+    presets_row->addWidget(recipe_divider);
+    presets_row->addWidget(_importRecipeBtn);
+    presets_row->addWidget(_exportRecipeBtn);
+    presets_row->addStretch(1);
+    _presetsDrawer->setVisible(false);
+    root_layout->addWidget(_presetsDrawer);
 
-    // 3. Interactive 64 KiB Visual Memory Map Bar ($0000-$FFFF).
-    _memoryMapBar = new ViceMemoryMapBar(this);
+    // 4. Collapsible Interactive 64 KiB Visual Memory Map Panel with Legend (hidden by default).
+    _memoryMapPanel = new QFrame(this);
+    _memoryMapPanel->setObjectName(QStringLiteral("memoryMapPanel"));
+    static_cast<QFrame*>(_memoryMapPanel)->setFrameShape(QFrame::StyledPanel);
+    auto* const memory_panel_layout = new QVBoxLayout(_memoryMapPanel);
+    memory_panel_layout->setContentsMargins(6, 4, 6, 4);
+    memory_panel_layout->setSpacing(3);
+
+    _memoryMapBar = new ViceMemoryMapBar(_memoryMapPanel);
     _memoryMapBar->setObjectName(QStringLiteral("viceMemoryMapBar"));
-    root_layout->addWidget(_memoryMapBar);
+    memory_panel_layout->addWidget(_memoryMapBar);
 
-    // 4. 2-Column Studio Splitter (Smart Discovery Sidebar + 3 Workspace Tabs).
+    auto* const legend_row = new QHBoxLayout();
+    legend_row->setContentsMargins(6, 0, 6, 0);
+    legend_row->setSpacing(10);
+    using vchar64::vice::MemoryRegionKind;
+    legend_row->addWidget(MakeLegendChip(ViceMemoryMapBar::regionKindColor(MemoryRegionKind::kCharset), tr("Charset"), _memoryMapPanel));
+    legend_row->addWidget(MakeLegendChip(ViceMemoryMapBar::regionKindColor(MemoryRegionKind::kScreenRam), tr("Screen RAM"), _memoryMapPanel));
+    legend_row->addWidget(MakeLegendChip(ViceMemoryMapBar::regionKindColor(MemoryRegionKind::kMapData), tr("Map Data"), _memoryMapPanel));
+    legend_row->addWidget(MakeLegendChip(ViceMemoryMapBar::regionKindColor(MemoryRegionKind::kBitmap), tr("Bitmap"), _memoryMapPanel));
+    legend_row->addWidget(MakeLegendChip(ViceMemoryMapBar::regionKindColor(MemoryRegionKind::kCode6502), tr("6502 Code"), _memoryMapPanel));
+    legend_row->addStretch(1);
+    auto* const memory_hint = new QLabel(
+        tr("$0000–$FFFF (4 x 16 KiB VIC Banks) · Click a region or drag pins (CS/SR/TL/MP)"),
+        _memoryMapPanel);
+    memory_hint->setFont(telemetry_muted_font);
+    memory_hint->setStyleSheet(QStringLiteral("QLabel { color: palette(placeholderText); }"));
+    legend_row->addWidget(memory_hint);
+    memory_panel_layout->addLayout(legend_row);
+    _memoryMapPanel->setVisible(false);
+    root_layout->addWidget(_memoryMapPanel);
+
+    // 5. 2-Column Studio Splitter (Auto-Detected Sidebar + 3 Workspace Tabs).
     _studioSplitter = new QSplitter(Qt::Horizontal, this);
     _studioSplitter->setObjectName(QStringLiteral("studioSplitter"));
     _studioSplitter->setChildrenCollapsible(false);
 
     _discoverySidebar = new ViceDiscoverySidebar(_studioSplitter);
     _discoverySidebar->setObjectName(QStringLiteral("viceDiscoverySidebar"));
+    _discoverySidebar->setMapsSectionExpanded(false);
 
     _tabWidget = new QTabWidget(_studioSplitter);
     _tabWidget->setObjectName(QStringLiteral("viceTabWidget"));
@@ -558,33 +654,34 @@ void ImportVICEDialog::buildUi()
     _studioSplitter->setSizes({ kSidebarDefaultWidthPx, kDefaultStudioWidthPx - kSidebarDefaultWidthPx });
     root_layout->addWidget(_studioSplitter, 1);
 
-    // 5. Persistent Destination & Asset Checklist Footer.
+    // 6. Persistent Destination & Asset Checklist Footer.
     root_layout->addWidget(buildDestinationFooter());
 }
 
 QWidget* ImportVICEDialog::buildDestinationFooter()
 {
-    auto* const footer_box = new QGroupBox(tr("Import Destination && Assets"), this);
+    auto* const footer_box = new QFrame(this);
     footer_box->setObjectName(QStringLiteral("destinationFooterBox"));
+    footer_box->setFrameShape(QFrame::StyledPanel);
     auto* const footer_layout = new QVBoxLayout(footer_box);
-    footer_layout->setContentsMargins(8, 5, 8, 5);
-    footer_layout->setSpacing(4);
+    footer_layout->setContentsMargins(10, 6, 10, 6);
+    footer_layout->setSpacing(5);
 
-    // Target radios.
+    // Target radios (hidden when no active project is open to merge into).
     _targetRowWidget = new QWidget(footer_box);
     auto* const target_row = new QHBoxLayout(_targetRowWidget);
     target_row->setContentsMargins(0, 0, 0, 0);
     target_row->setSpacing(12);
-    target_row->addWidget(new QLabel(tr("Target:"), _targetRowWidget));
+    target_row->addWidget(new QLabel(tr("Destination:"), _targetRowWidget));
 
     auto* const target_group = new QButtonGroup(_targetRowWidget);
     _targetNewProjectRadio = new QRadioButton(tr("Create New Project"), _targetRowWidget);
     _targetNewProjectRadio->setObjectName(QStringLiteral("targetNewProjectRadio"));
 
     const QString project_label = (_activeState != nullptr)
-        ? tr("Import into Current Project (\"%1\")")
+        ? tr("Merge into Current Project (\"%1\")")
               .arg(_activeDocumentTitle.isEmpty() ? tr("(untitled)") : _activeDocumentTitle)
-        : tr("Import into Current Project (no open project)");
+        : tr("Merge into Current Project (no open project)");
     _targetCurrentProjectRadio = new QRadioButton(project_label, _targetRowWidget);
     _targetCurrentProjectRadio->setObjectName(QStringLiteral("targetCurrentProjectRadio"));
     _targetCurrentProjectRadio->setEnabled(_activeState != nullptr);
@@ -596,13 +693,14 @@ QWidget* ImportVICEDialog::buildDestinationFooter()
     target_row->addWidget(_targetNewProjectRadio);
     target_row->addWidget(_targetCurrentProjectRadio);
     target_row->addStretch(1);
+    _targetRowWidget->setVisible(_activeState != nullptr);
     footer_layout->addWidget(_targetRowWidget);
 
-    // Asset checklist grid.
-    auto* const grid = new QGridLayout();
-    grid->setContentsMargins(0, 0, 0, 0);
-    grid->setHorizontalSpacing(14);
-    grid->setVerticalSpacing(3);
+    // Single-row Asset checklist (irrelevant unavailable items hidden automatically).
+    auto* const assets_row = new QHBoxLayout();
+    assets_row->setContentsMargins(0, 0, 0, 0);
+    assets_row->setSpacing(14);
+    assets_row->addWidget(new QLabel(tr("Include:"), footer_box));
 
     _footerCharsetCheck = new QCheckBox(tr("Charset (256 chars)"), footer_box);
     _footerCharsetCheck->setObjectName(QStringLiteral("footerCharsetCheck"));
@@ -635,18 +733,19 @@ QWidget* ImportVICEDialog::buildDestinationFooter()
     map_mode_layout->addWidget(_mapAddTabRadio);
     map_mode_layout->addWidget(_mapReplaceActiveRadio);
 
-    _footerVicColorsCheck = new QCheckBox(tr("VIC Colors ($D021-$D024)"), footer_box);
+    _footerVicColorsCheck = new QCheckBox(tr("Colors"), footer_box);
     _footerVicColorsCheck->setObjectName(QStringLiteral("footerVicColorsCheck"));
+    _footerVicColorsCheck->setToolTip(tr("Import VIC-II background and multicolor registers ($D021-$D024)"));
     _footerVicColorsCheck->setChecked(true);
 
-    grid->addWidget(_footerCharsetCheck, 0, 0);
-    grid->addWidget(_footerTilesetCheck, 0, 1);
-    grid->addWidget(_footerMaterialsCheck, 0, 2);
-    grid->addWidget(_footerVicColorsCheck, 1, 0);
-    grid->addWidget(_footerMapCheck, 1, 1);
-    grid->addWidget(_mapMergeModeWidget, 1, 2);
-    grid->setColumnStretch(3, 1);
-    footer_layout->addLayout(grid);
+    assets_row->addWidget(_footerCharsetCheck);
+    assets_row->addWidget(_footerTilesetCheck);
+    assets_row->addWidget(_footerMaterialsCheck);
+    assets_row->addWidget(_footerMapCheck);
+    assets_row->addWidget(_mapMergeModeWidget);
+    assets_row->addWidget(_footerVicColorsCheck);
+    assets_row->addStretch(1);
+    footer_layout->addLayout(assets_row);
 
     _incompatibilityLabel = new QLabel(footer_box);
     _incompatibilityLabel->setObjectName(QStringLiteral("incompatibilityLabel"));
@@ -657,7 +756,7 @@ QWidget* ImportVICEDialog::buildDestinationFooter()
 
     auto* const action_row = new QHBoxLayout();
     action_row->setSpacing(8);
-    _actionPlanLabel = new QLabel(tr("Plan: Select a VICE snapshot (.vsf) to import."), footer_box);
+    _actionPlanLabel = new QLabel(tr("Select a VICE snapshot (.vsf) to import."), footer_box);
     _actionPlanLabel->setObjectName(QStringLiteral("actionPlanLabel"));
     _actionPlanLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     _actionPlanLabel->setWordWrap(true);
@@ -692,6 +791,16 @@ void ImportVICEDialog::connectHeaderSignals()
     connect(_ramBankCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &ImportVICEDialog::onRamBankChanged);
     connect(_toggleSidebarBtn, &QPushButton::clicked, this, [this](bool checked) {
         setSidebarVisibleExplicit(checked, true);
+    });
+    connect(_toggleMemoryMapBtn, &QPushButton::toggled, this, [this](bool checked) {
+        if (_memoryMapPanel != nullptr) {
+            _memoryMapPanel->setVisible(checked);
+        }
+    });
+    connect(_togglePresetsBtn, &QPushButton::toggled, this, [this](bool checked) {
+        if (_presetsDrawer != nullptr) {
+            _presetsDrawer->setVisible(checked);
+        }
     });
     connect(_loadPresetBtn, &QPushButton::clicked, this, &ImportVICEDialog::onLoadRipPreset);
     connect(_savePresetBtn, &QPushButton::clicked, this, &ImportVICEDialog::onSaveRipPreset);
@@ -1350,7 +1459,8 @@ void ImportVICEDialog::refreshTelemetryBar()
     if (!_validVICEFile || !snapshot) {
         _telemetryLine1->setText(
             tr("No VICE snapshot loaded. Browse for a .vsf file to inspect RAM, tiles, and bitmaps."));
-        _telemetryLine2->setText(tr("BG: $00  MC1: $00  MC2: $00  BG3: $00"));
+        _telemetryLine1->setToolTip(QString());
+        _telemetryLine2->setText(tr("BG $00 · MC1 $00 · MC2 $00 · BG3 $00"));
         return;
     }
 
@@ -1364,17 +1474,18 @@ void ImportVICEDialog::refreshTelemetryBar()
     const unsigned int bank_end = bank_start + 0x3FFFU;
 
     _telemetryLine1->setText(
-        tr("%1%2 VIC Bank %3 (%4-%5) | $D011=%6 $D016=%7 $D018=%8 (%9)")
-            .arg(machine_tag, seuck_tag)
+        tr("%1%2 %3 · VIC Bank %4 (%5–%6)")
+            .arg(machine_tag, seuck_tag, VideoModeDisplayName(info.detectedVideoMode))
             .arg(static_cast<int>(info.vicBank))
-            .arg(FormatHex4(bank_start), FormatHex4(bank_end))
+            .arg(FormatHex4(bank_start), FormatHex4(bank_end)));
+    _telemetryLine1->setToolTip(
+        tr("Hardware VIC-II Registers: $D011=%1  $D016=%2  $D018=%3")
             .arg(FormatHex2(raw_registers[0x11U]))
             .arg(FormatHex2(raw_registers[0x16U]))
-            .arg(FormatHex2(raw_registers[0x18U]))
-            .arg(VideoModeDisplayName(info.detectedVideoMode)));
+            .arg(FormatHex2(raw_registers[0x18U])));
 
     _telemetryLine2->setText(
-        tr("BG:%1 MC1:%2 MC2:%3 BG3:%4")
+        tr("BG %1 · MC1 %2 · MC2 %3 · BG3 %4")
             .arg(FormatHex2(raw_registers[0x21U] & 0x0FU))
             .arg(FormatHex2(raw_registers[0x22U] & 0x0FU))
             .arg(FormatHex2(raw_registers[0x23U] & 0x0FU))
@@ -1562,10 +1673,12 @@ void ImportVICEDialog::updateFooterSummaryAndButtons()
                 || (!compatibility.canMergeMap && compatibility.canMergeMapIfTilesetImported)
                 || (!is_bitmap && config.tileOrCharColorRamAddress >= 0));
         _footerTilesetCheck->setEnabled(tileset_can_merge);
+        _footerTilesetCheck->setVisible(tileset_can_merge || is_tile_table);
         if (!is_tile_table && tileset_can_merge) {
             _footerTilesetCheck->setText(tr("Tileset (1x1)"));
         }
         _footerMaterialsCheck->setEnabled(_validVICEFile && has_materials && compatibility.canMergeMaterials);
+        _footerMaterialsCheck->setVisible(has_materials);
         const bool tileset_selected = _footerTilesetCheck->isEnabled() && _footerTilesetCheck->isChecked();
         const bool map_can_merge = compatibility.canMergeMap
             || (tileset_selected && compatibility.canMergeTileset && compatibility.canMergeMapIfTilesetImported);
@@ -1573,8 +1686,8 @@ void ImportVICEDialog::updateFooterSummaryAndButtons()
         _footerVicColorsCheck->setEnabled(_validVICEFile && compatibility.canMergeVicColors);
         _footerVicColorsCheck->setText(
             compatibility.vicColorsBgOnly
-                ? tr("VIC Color ($D021 only)")
-                : tr("VIC Colors ($D021-$D024)"));
+                ? tr("Background Color ($D021)")
+                : tr("Colors"));
         const bool hide_resolved_tile_mismatch = !compatibility.canMergeMap
             && map_can_merge
             && compatibility.canMergeCharset;
@@ -1584,13 +1697,15 @@ void ImportVICEDialog::updateFooterSummaryAndButtons()
     } else {
         _footerCharsetCheck->setEnabled(_validVICEFile);
         _footerTilesetCheck->setEnabled(_validVICEFile && is_tile_table);
+        _footerTilesetCheck->setVisible(is_tile_table);
         _footerMaterialsCheck->setEnabled(_validVICEFile && has_materials);
+        _footerMaterialsCheck->setVisible(has_materials);
         _footerMapCheck->setEnabled(
             _validVICEFile
             && (!is_bitmap || _footerCharsetCheck->isChecked())
             && (!is_tile_table || _footerTilesetCheck->isChecked()));
         _footerVicColorsCheck->setEnabled(_validVICEFile);
-        _footerVicColorsCheck->setText(tr("VIC Colors ($D021-$D024)"));
+        _footerVicColorsCheck->setText(tr("Colors"));
         _incompatibilityLabel->clear();
         _incompatibilityLabel->setVisible(false);
     }
@@ -1873,6 +1988,9 @@ void ImportVICEDialog::onPassAAnalysisFinished(vchar64::vice::ViceAnalysisResult
     if (_hasPassBMapResults) {
         const bool is_pass_a = false;
         _discoverySidebar->setMapDiscoveries(_lastPassBMapDiscoveries, is_pass_a);
+        if (!_lastPassBMapDiscoveries.empty()) {
+            _discoverySidebar->setMapsSectionExpanded(true);
+        }
     }
     if (_passBInFlight) {
         _discoverySidebar->setScanning(true, tr("Scanning RAM for maps..."));
@@ -1895,6 +2013,9 @@ void ImportVICEDialog::onPassBMapScanFinished(vchar64::vice::ViceMapScanResult s
     _lastPassBMapDiscoveries = std::move(scan_result.mapDiscoveries);
     const bool is_pass_a = false;
     _discoverySidebar->setMapDiscoveries(_lastPassBMapDiscoveries, is_pass_a);
+    if (!_lastPassBMapDiscoveries.empty()) {
+        _discoverySidebar->setMapsSectionExpanded(true);
+    }
     if (!_passAInFlight) {
         _discoverySidebar->setScanning(false);
     }
@@ -2135,8 +2256,11 @@ void ImportVICEDialog::onRamBankChanged(int index)
     }
 }
 
-void ImportVICEDialog::onTabChanged(int)
+void ImportVICEDialog::onTabChanged(int index)
 {
+    if (index == kTabMap && _discoverySidebar != nullptr) {
+        _discoverySidebar->setMapsSectionExpanded(true);
+    }
     refreshMemoryMapBarPins();
 }
 

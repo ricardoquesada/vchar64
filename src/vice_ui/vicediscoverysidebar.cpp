@@ -54,6 +54,7 @@ limitations under the License.
 #include <QString>
 #include <QStringList>
 #include <QStyle>
+#include <QToolButton>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -70,12 +71,12 @@ using ::vchar64::vice::ui::FormatHex2;
 using ::vchar64::vice::ui::FormatHex4;
 
 constexpr int kSidebarMinWidthPx = 220;
-constexpr int kSidebarPreferredWidthPx = 276;
+constexpr int kSidebarPreferredWidthPx = 264;
 constexpr int kCharsetThumbSizePx = 32;
-constexpr int kMapThumbWidthPx = 144;
-constexpr int kMapThumbHeightPx = 96;
-constexpr int kMapGridWidthPx = 188;
-constexpr int kMapGridHeightPx = 124;
+constexpr int kMapThumbWidthPx = 128;
+constexpr int kMapThumbHeightPx = 72;
+constexpr int kMapGridWidthPx = 176;
+constexpr int kMapGridHeightPx = 98;
 constexpr int kSwatchChipSizePx = 12;
 constexpr int kSwatchChipGapPx = 2;
 constexpr int kCharsetRowHeightPx = 42;
@@ -88,13 +89,13 @@ constexpr int kPaletteRowHeightPx = 36;
     case State::CHARACTER_MODE_HIRES:
         return ViceDiscoverySidebar::tr("Text Hi-Res");
     case State::CHARACTER_MODE_MULTICOLOR:
-        return ViceDiscoverySidebar::tr("Text MC");
+        return ViceDiscoverySidebar::tr("Text Multicolor");
     case State::CHARACTER_MODE_EXTENDED_COLOR:
-        return ViceDiscoverySidebar::tr("ECM");
+        return ViceDiscoverySidebar::tr("Extended Color");
     case State::CHARACTER_MODE_BITMAP_HIRES:
-        return ViceDiscoverySidebar::tr("Bitmap HR");
+        return ViceDiscoverySidebar::tr("Bitmap Hi-Res");
     case State::CHARACTER_MODE_BITMAP_MULTICOLOR:
-        return ViceDiscoverySidebar::tr("Bitmap MC");
+        return ViceDiscoverySidebar::tr("Bitmap Multicolor");
     default:
         return ViceDiscoverySidebar::tr("Text Hi-Res");
     }
@@ -295,18 +296,17 @@ constexpr int kPaletteRowHeightPx = 36;
         if (cluster.d024.has_value()) {
             background_values.append(QString::number(*cluster.d024));
         }
-        parts.append(ViceDiscoverySidebar::tr("BG %1").arg(background_values.join(QLatin1Char(','))));
+        parts.append(ViceDiscoverySidebar::tr("BG %1").arg(background_values.join(QStringLiteral(", "))));
     }
     if (parts.isEmpty() && cluster.d018.has_value()) {
         const std::optional<uint16_t> charset_address = cluster.resolvedCharsetAddress(fallback_vic_bank);
         if (charset_address.has_value()) {
-            parts.append(QStringLiteral("$D018=%1 (CS %2)")
-                    .arg(FormatHex2(*cluster.d018), FormatHex4(*charset_address)));
+            parts.append(ViceDiscoverySidebar::tr("Charset %1").arg(FormatHex4(*charset_address)));
         } else {
             parts.append(QStringLiteral("$D018=%1").arg(FormatHex2(*cluster.d018)));
         }
     }
-    return QStringLiteral("%1 — %2").arg(FormatHex4(cluster.codeAddress), parts.join(QStringLiteral(" · ")));
+    return QStringLiteral("%1 · %2").arg(FormatHex4(cluster.codeAddress), parts.join(QStringLiteral(" · ")));
 }
 
 // Formats and returns a detailed tooltip listing every register written in a
@@ -451,6 +451,24 @@ void ViceDiscoverySidebar::setTileTableActive(bool use_tile_table)
     updatePassAMapHint();
 }
 
+void ViceDiscoverySidebar::setMapsSectionExpanded(bool expanded)
+{
+    _mapsExpanded = expanded;
+    if (_mapsToggleButton != nullptr) {
+        const QSignalBlocker blocker(_mapsToggleButton);
+        _mapsToggleButton->setChecked(expanded);
+        _mapsToggleButton->setArrowType(expanded ? Qt::DownArrow : Qt::RightArrow);
+    }
+    if (_mapsBodyWidget != nullptr) {
+        _mapsBodyWidget->setVisible(expanded);
+    }
+}
+
+bool ViceDiscoverySidebar::isMapsSectionExpanded() const noexcept
+{
+    return _mapsExpanded;
+}
+
 void ViceDiscoverySidebar::refreshThumbnails(
     const State* preview_state,
     const vchar64::vice::ViceSnapshot* snapshot,
@@ -519,6 +537,9 @@ void ViceDiscoverySidebar::refreshThumbnails(
                 const int offset_x = (kMapThumbWidthPx - thumbnail.width()) / 2;
                 const int offset_y = (kMapThumbHeightPx - thumbnail.height()) / 2;
                 painter.drawImage(offset_x, offset_y, thumbnail);
+                painter.setPen(QColor(95, 102, 114, 170));
+                painter.setBrush(Qt::NoBrush);
+                painter.drawRect(0, 0, kMapThumbWidthPx - 1, kMapThumbHeightPx - 1);
                 painter.end();
             }
 
@@ -570,6 +591,7 @@ void ViceDiscoverySidebar::setCanUndoAutoApply(bool enabled)
 {
     if (_undoAutoApplyButton != nullptr) {
         _undoAutoApplyButton->setEnabled(enabled);
+        _undoAutoApplyButton->setVisible(enabled);
     }
 }
 
@@ -675,8 +697,8 @@ void ViceDiscoverySidebar::buildUi()
     root_layout->setContentsMargins(6, 6, 6, 6);
     root_layout->setSpacing(6);
 
-    // Header row: title + status indicator + Undo Last Auto-Apply action.
-    auto* const title_label = new QLabel(tr("Smart Discovery"), this);
+    // Header row: title + status indicator + Undo Last Pick action (visible only when undoable).
+    auto* const title_label = new QLabel(tr("Found in Snapshot"), this);
     QFont title_font = title_label->font();
     title_font.setBold(true);
     title_label->setFont(title_font);
@@ -688,12 +710,14 @@ void ViceDiscoverySidebar::buildUi()
     QFont status_font = _statusLabel->font();
     status_font.setPointSize(std::max(8, status_font.pointSize() - 1));
     _statusLabel->setFont(status_font);
+    _statusLabel->setStyleSheet(QStringLiteral("QLabel { color: palette(placeholderText); }"));
     root_layout->addWidget(_statusLabel);
 
-    _undoAutoApplyButton = new QPushButton(tr("Undo Last Auto-Apply"), this);
+    _undoAutoApplyButton = new QPushButton(tr("Undo Last Pick"), this);
     _undoAutoApplyButton->setObjectName(QStringLiteral("undoAutoApplyButton"));
     _undoAutoApplyButton->setEnabled(false);
-    _undoAutoApplyButton->setToolTip(tr("Revert the previous 1-click Smart Discovery change"));
+    _undoAutoApplyButton->setVisible(false);
+    _undoAutoApplyButton->setToolTip(tr("Revert the previous 1-click sidebar selection"));
     connect(_undoAutoApplyButton, &QPushButton::clicked, this, &ViceDiscoverySidebar::undoAutoApplyRequested);
     root_layout->addWidget(_undoAutoApplyButton);
 
@@ -709,12 +733,12 @@ void ViceDiscoverySidebar::buildUi()
     body_layout->setContentsMargins(0, 2, 2, 4);
     body_layout->setSpacing(10);
 
-    // Section 1: Active VIC-II (Pinned).
+    // Section 1: Live Screen (current VIC-II hardware display).
     _activeVicSection = new QWidget(scroll_body);
     auto* const active_vic_layout = new QVBoxLayout(_activeVicSection);
     active_vic_layout->setContentsMargins(0, 0, 0, 0);
     active_vic_layout->setSpacing(4);
-    active_vic_layout->addWidget(MakeSectionHeader(tr("Active VIC-II (Pinned)"), _activeVicSection));
+    active_vic_layout->addWidget(MakeSectionHeader(tr("Live Screen"), _activeVicSection));
 
     _activeVicButton = new QPushButton(_activeVicSection);
     _activeVicButton->setObjectName(QStringLiteral("activeVicDiscoveryButton"));
@@ -747,12 +771,12 @@ void ViceDiscoverySidebar::buildUi()
     charsets_layout->addWidget(_charsetListWidget);
     body_layout->addWidget(_charsetsSection);
 
-    // Section 3: 6502 In-Game Palettes.
+    // Section 3: Color Palettes detected in game code.
     _palettesSection = new QWidget(scroll_body);
     auto* const palettes_layout = new QVBoxLayout(_palettesSection);
     palettes_layout->setContentsMargins(0, 0, 0, 0);
     palettes_layout->setSpacing(4);
-    _palettesHeaderLabel = MakeSectionHeader(tr("6502 In-Game Palettes"), _palettesSection);
+    _palettesHeaderLabel = MakeSectionHeader(tr("Color Palettes"), _palettesSection);
     palettes_layout->addWidget(_palettesHeaderLabel);
 
     _paletteListWidget = new QListWidget(_palettesSection);
@@ -770,26 +794,46 @@ void ViceDiscoverySidebar::buildUi()
     palettes_layout->addWidget(_paletteListWidget);
     body_layout->addWidget(_palettesSection);
 
-    // Section 4: World Maps (canonical "mapCandidateListWidget" + 1-click Crop chip + Pass-A hint).
+    // Section 4: Candidate Maps (collapsible header + canonical "mapCandidateListWidget" + crop chip + hint).
     _mapsSection = new QWidget(scroll_body);
     auto* const maps_layout = new QVBoxLayout(_mapsSection);
     maps_layout->setContentsMargins(0, 0, 0, 0);
     maps_layout->setSpacing(4);
-    _mapsHeaderLabel = MakeSectionHeader(tr("World Maps"), _mapsSection);
-    maps_layout->addWidget(_mapsHeaderLabel);
+
+    _mapsToggleButton = new QToolButton(_mapsSection);
+    _mapsToggleButton->setObjectName(QStringLiteral("mapsSectionToggleButton"));
+    _mapsToggleButton->setText(tr("Candidate Maps"));
+    _mapsToggleButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    _mapsToggleButton->setArrowType(Qt::DownArrow);
+    _mapsToggleButton->setCheckable(true);
+    _mapsToggleButton->setChecked(true);
+    _mapsToggleButton->setAutoRaise(true);
+    QFont maps_header_font = _mapsToggleButton->font();
+    maps_header_font.setBold(true);
+    maps_header_font.setPointSize(std::max(8, maps_header_font.pointSize() - 1));
+    _mapsToggleButton->setFont(maps_header_font);
+    _mapsToggleButton->setToolTip(tr("Show or hide candidate world maps detected in RAM"));
+    connect(_mapsToggleButton, &QToolButton::toggled, this, &ViceDiscoverySidebar::setMapsSectionExpanded);
+    maps_layout->addWidget(_mapsToggleButton);
+
+    _mapsBodyWidget = new QWidget(_mapsSection);
+    auto* const maps_body_layout = new QVBoxLayout(_mapsBodyWidget);
+    maps_body_layout->setContentsMargins(0, 0, 0, 0);
+    maps_body_layout->setSpacing(4);
 
     _passAMapHintLabel = new QLabel(
-        tr("Pass-A preview uses 1x1 chars. Configure a Tile Table in Tab 2 to decode multi-char maps."),
-        _mapsSection);
+        tr("Previewing as 1x1 chars. For multi-char game maps, configure a Tile Table in Tiles & Bitmap."),
+        _mapsBodyWidget);
     _passAMapHintLabel->setObjectName(QStringLiteral("passAMapHintLabel"));
     _passAMapHintLabel->setWordWrap(true);
     QFont hint_font = _passAMapHintLabel->font();
     hint_font.setPointSize(std::max(8, hint_font.pointSize() - 1));
     _passAMapHintLabel->setFont(hint_font);
+    _passAMapHintLabel->setStyleSheet(QStringLiteral("QLabel { color: palette(placeholderText); }"));
     _passAMapHintLabel->setVisible(false);
-    maps_layout->addWidget(_passAMapHintLabel);
+    maps_body_layout->addWidget(_passAMapHintLabel);
 
-    _mapCandidateListWidget = new QListWidget(_mapsSection);
+    _mapCandidateListWidget = new QListWidget(_mapsBodyWidget);
     _mapCandidateListWidget->setObjectName(QStringLiteral("mapCandidateListWidget"));
     _mapCandidateListWidget->setViewMode(QListView::IconMode);
     _mapCandidateListWidget->setFlow(QListView::TopToBottom);
@@ -807,9 +851,9 @@ void ViceDiscoverySidebar::buildUi()
         connect(_mapCandidateListWidget, &QListWidget::itemClicked, this, &ViceDiscoverySidebar::onMapItemActivated);
     }
     connect(_mapCandidateListWidget, &QListWidget::currentRowChanged, this, &ViceDiscoverySidebar::onMapCurrentRowChanged);
-    maps_layout->addWidget(_mapCandidateListWidget);
+    maps_body_layout->addWidget(_mapCandidateListWidget);
 
-    _duplicateHalfCropButton = new QPushButton(_mapsSection);
+    _duplicateHalfCropButton = new QPushButton(_mapsBodyWidget);
     _duplicateHalfCropButton->setObjectName(QStringLiteral("duplicateHalfCropButton"));
     _duplicateHalfCropButton->setVisible(false);
     connect(
@@ -817,7 +861,8 @@ void ViceDiscoverySidebar::buildUi()
         &QPushButton::clicked,
         this,
         &ViceDiscoverySidebar::onDuplicateHalfCropClicked);
-    maps_layout->addWidget(_duplicateHalfCropButton);
+    maps_body_layout->addWidget(_duplicateHalfCropButton);
+    maps_layout->addWidget(_mapsBodyWidget);
     body_layout->addWidget(_mapsSection);
 
     body_layout->addStretch(1);
@@ -842,10 +887,10 @@ void ViceDiscoverySidebar::rebuildActiveVicCard()
         ? tr(" · C128 B%1").arg(_ramBank)
         : QString();
     const QString primary_address = _activeVic.isBitmapMode
-        ? tr("BM %1").arg(FormatHex4(_activeVic.bitmapAddress))
-        : tr("CS %1").arg(FormatHex4(_activeVic.charsetAddress));
+        ? tr("Bitmap %1").arg(FormatHex4(_activeVic.bitmapAddress))
+        : tr("Charset %1").arg(FormatHex4(_activeVic.charsetAddress));
     _activeVicButton->setText(
-        tr("%1 (Bank %2%3)\n%4 · SR %5")
+        tr("%1 (Bank %2%3)\n%4 · Screen %5")
             .arg(VideoModeShortName(_activeVic.characterMode))
             .arg(_activeVic.vicBank)
             .arg(bank_suffix)
@@ -877,12 +922,12 @@ void ViceDiscoverySidebar::rebuildCharsetList()
         if (discovery.isActiveVic) {
             tags.append(tr("Active"));
         }
-        tags.append(discovery.multicolorHint ? QStringLiteral("MC?") : QStringLiteral("HR?"));
+        tags.append(discovery.multicolorHint ? tr("Multicolor") : tr("Hi-Res"));
         if (discovery.referencedBy6502) {
-            tags.append(tr("6502 ref"));
+            tags.append(tr("Code ref"));
         }
 
-        const QString label = QStringLiteral("%1  [%2]")
+        const QString label = QStringLiteral("%1 · %2")
                                   .arg(FormatHex4(discovery.address), tags.join(QStringLiteral(" · ")));
         auto* const item = new QListWidgetItem(label);
         item->setData(Qt::UserRole, static_cast<int>(index));
@@ -922,7 +967,7 @@ void ViceDiscoverySidebar::rebuildPaletteList()
     }
 
     if (_palettesHeaderLabel != nullptr) {
-        _palettesHeaderLabel->setText(tr("6502 In-Game Palettes (%1)").arg(_paletteClusters.size()));
+        _palettesHeaderLabel->setText(tr("Color Palettes (%1)").arg(_paletteClusters.size()));
     }
     ResizeListToContent(_paletteListWidget, kPaletteRowHeightPx);
 }
@@ -968,8 +1013,8 @@ void ViceDiscoverySidebar::rebuildMapList()
         _mapCandidateListWidget->addItem(item);
     }
 
-    if (_mapsHeaderLabel != nullptr) {
-        _mapsHeaderLabel->setText(tr("World Maps (%1)").arg(_mapDiscoveries.size()));
+    if (_mapsToggleButton != nullptr) {
+        _mapsToggleButton->setText(tr("Candidate Maps (%1)").arg(_mapDiscoveries.size()));
     }
     ResizeListToContent(_mapCandidateListWidget, kMapGridHeightPx);
 }
@@ -1051,9 +1096,14 @@ void ViceDiscoverySidebar::updateStatusSummary()
         _statusLabel->setText(tr("Load a .vsf snapshot to scan 64 KiB RAM."));
         return;
     }
-    _statusLabel->setText(
-        tr("Found %1 charset(s), %2 palette(s), %3 map(s)")
-            .arg(_charsets.size())
-            .arg(_paletteClusters.size())
-            .arg(_mapDiscoveries.size()));
+    const QString charset_count = (_charsets.size() == 1U)
+        ? tr("1 charset")
+        : tr("%1 charsets").arg(_charsets.size());
+    const QString palette_count = (_paletteClusters.size() == 1U)
+        ? tr("1 palette")
+        : tr("%1 palettes").arg(_paletteClusters.size());
+    const QString map_count = (_mapDiscoveries.size() == 1U)
+        ? tr("1 map")
+        : tr("%1 maps").arg(_mapDiscoveries.size());
+    _statusLabel->setText(QStringLiteral("%1 · %2 · %3").arg(charset_count, palette_count, map_count));
 }

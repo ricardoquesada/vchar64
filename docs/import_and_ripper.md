@@ -32,30 +32,30 @@ Save a snapshot in VICE (`Snapshot -> Save snapshot image...`) and drop the `.vs
 1. Drop a `.vsf` file onto VChar64 or select **`File -> Import VICE Snapshot...`**.
 2. VChar64 parses `C64MEM` or `C128MEM` (both 128 KiB 2-bank and 256 KiB 4-bank snapshots), `$D800` Color RAM, and VIC-II display registers (`$D011`–`$D024`). It remembers the last opened `.vsf` path and loads it again automatically when you reopen the dialog.
 3. For Commodore 128 snapshots, use the **RAM Bank** selector (`Bank 0`–`Bank 3`) in the top bar to switch banks. Empty banks show an `(empty)` label.
-4. Read the **Hardware Telemetry Bar** to see the machine badge (`[C64]`, `[C128 B0–B3]`, or `[SEUCK]`) and active 16 KiB **VIC Bank**. It also shows the decoded video mode (`$D011`, `$D016`, `$D018`) and background colors.
-5. Save reusable presets locally with **Preset** (`Load`, `Save...`, `Delete`), or click **Reset to VIC-II** to restore detected hardware values.
-6. Click **Export JSON...** and **Import JSON...** to share complete extraction configurations as `.vchar64vice.json` recipe files. Each recipe stores RAM bank, addresses, video mode, palette overrides, tile table settings, and map crop region. Try the bundled *Rambo* starter recipe at [`examples/rambo_gameplay.vchar64vice.json`](https://github.com/ricardoquesada/vchar64/blob/main/examples/rambo_gameplay.vchar64vice.json).
+4. Read the single-line **Hardware Summary Bar** to see the machine badge (`[C64]`, `[C128 B0–B3]`, or `[SEUCK]`), decoded video mode, active 16 KiB **VIC Bank**, and background colors (hover for raw `$D011`/`$D016`/`$D018` register values).
+5. Click **Presets** in the top bar to reveal saved local presets (`Load`, `Save...`, `Delete`) and JSON recipe buttons, or click **Reset** to restore detected hardware values.
+6. Inside **Presets**, click **Export JSON...** and **Import JSON...** to share complete extraction configurations as `.vchar64vice.json` recipe files. Each recipe stores RAM bank, addresses, video mode, palette overrides, tile table settings, and map crop region. Try the bundled *Rambo* starter recipe at [`examples/rambo_gameplay.vchar64vice.json`](https://github.com/ricardoquesada/vchar64/blob/main/examples/rambo_gameplay.vchar64vice.json).
 
 ![VICE Snapshot Studio — Charset & Screen Tab](assets/screenshot_vice_ripper.png)
 
 /// caption
-Two-column VICE Snapshot Studio (`ImportVICEDialog`) showing the 64 KiB Memory Map Bar, Smart Discovery sidebar, and dual Charset and Screen canvases ([`examples/demo_vice_snapshot_rip.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_vice_snapshot_rip.vchar64proj)).
+Two-column VICE Snapshot Studio (`ImportVICEDialog`) in its default view showing the Found in Snapshot sidebar, single-line summary bar, dual Charset and Screen canvases, and clean footer ([`examples/demo_vice_snapshot_rip.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_vice_snapshot_rip.vchar64proj)).
 ///
 
-### 64 KiB Visual Memory Map Bar and Smart Discovery Sidebar
+### 64 KiB Visual Memory Map Bar and Found in Snapshot Sidebar
 
-The Studio uses a two-column layout (`1280×860` default). It places a **64 KiB Visual Memory Map Bar** on top and a collapsible **Smart Discovery** sidebar on the left:
+The Studio uses a two-column layout (`1280×860` default) with progressive disclosure so common imports stay uncluttered while power tools remain one click away:
 
-- **64 KiB Visual Memory Map Bar (`$0000`–`$FFFF`)**: Paints all 256 memory pages by detected content type. Regions cover 6502 code, charsets, screen RAM, world maps, bitmaps, and empty pages. Active pointer pins (`CS`, `SR`, `TL`, `MP`) mark your current addresses.
+- **Collapsible 64 KiB Visual Memory Map (`RAM Map`)**: Click **RAM Map** in the top bar to reveal the 256-page visual memory map (`$0000`–`$FFFF`) with its color legend. Regions cover 6502 code, charsets, screen RAM, world maps, bitmaps, and empty pages, with draggable pointer pins (`CS`, `SR`, `TL`, `MP`).
     - Click any classified region to jump its matching pointer and switch directly to that asset tab.
     - Click an unclassified region to move the active tab's focused address pointer.
     - Drag any pin (`CS`, `SR`, `TL`, `MP`) across the bar to scrub through RAM live.
-- **Collapsible Smart Discovery Sidebar**: Click **Discovery** in the top bar to show or hide the left sidebar. It collapses automatically below `1000 px` width. A background analyzer scans the active 64 KiB bank without blocking you.
-    - **Active VIC-II (Pinned)**: Restores the live VIC-II screen, charset, and palette with one click.
-    - **Charsets**: Lists detected 2 KiB charsets with `32×32` mini-thumbnails, Hi-Res/Multicolor hints, and 6502 `$D018` reference tags.
-    - **6502 In-Game Palettes**: Scans 6502 code for hidden `$D021`–`$D024` and `$D018` write clusters (such as gameplay palettes hidden behind a title screen). Click any palette card to apply those colors immediately.
-    - **World Maps**: Shows candidate map thumbnails discovered in RAM. When a map contains a duplicated backup half, a one-click **Crop** chip isolates the unique map region.
-    - **Undo Last Auto-Apply**: Click **Undo Last Auto-Apply** at the top of the sidebar to revert the previous one-click discovery change.
+- **Collapsible Found in Snapshot Sidebar (`Discovery`)**: Click **Discovery** in the top bar to show or hide the left sidebar. It collapses automatically below `1000 px` width. A background analyzer scans the active 64 KiB bank without blocking you.
+    - **Live Screen**: Restores the live VIC-II screen, charset, and palette with one click.
+    - **Charsets**: Lists detected 2 KiB charsets with `32×32` mini-thumbnails, Hi-Res/Multicolor labels, and code-reference tags.
+    - **Color Palettes**: Scans 6502 code for hidden `$D021`–`$D024` and `$D018` write clusters (such as gameplay palettes hidden behind a title screen). Click any palette card to apply those colors immediately.
+    - **Candidate Maps**: Collapsible section (expanded automatically on the **Map** tab or after a Tile-Table scan) showing map thumbnails discovered in RAM. When a map contains a duplicated backup half, a one-click **Crop** chip isolates the unique map region.
+    - **Undo Last Pick**: Appears at the top of the sidebar whenever a one-click sidebar selection can be reverted.
 
 ### Free-Camera Navigation Across All Canvases
 
@@ -70,39 +70,38 @@ Every preview canvas in the Studio uses VChar64's free-camera viewport engine:
 
 - **Tab 1 — `Charset & Screen`**: Inspect `16×16` Charset and `40×25` Screen RAM canvases side by side.
     - **Inspect and Cross-Link**: Move the pointer over either canvas to read exact `Char #`, `Tile #`, and `$xxxx` RAM addresses. Click any cell in Screen RAM to highlight its character glyph in the Charset canvas.
-    - **VIC Bank Selection**: Click **B0 `$0000`** through **B3 `$C000`** to jump between 16 KiB VIC-II banks.
-    - **Video Mode and Palette Overrides**: Switch **Mode** (`Hi-Res`, `Multicolor`, `Extended Color (ECM)`) and **FG Color** (`One Per Char ($D800)`, `One Per Tile`, `Global`, or `Per Char (Charset RAM)`). Click any **Palette** swatch (`BG`, `MC1`, `MC2`, `BG3`, `FG`) to override preview colors, and click **Reset Colors** to restore snapshot defaults.
-    - **Advanced RAM Options**: Expand the collapsible **Advanced RAM Options** drawer to enable **Allow unaligned** addressing or read **Color RAM @** from main RAM instead of `$D800`.
+    - **Video Mode and Palette Overrides**: Switch **Mode** (`Hi-Res`, `Multicolor`, `Extended Color (ECM)`) and **FG Color** (`One Per Char ($D800)`, `One Per Tile`, `Global`, or `Per Char (Charset RAM)`). The **Palette** row displays only the swatches used by the active mode (`BG`/`FG` in Hi-Res, plus `MC1`/`MC2` in Multicolor or `BG0`–`BG3` in ECM). Click any swatch to override preview colors, and click **Reset Colors** to restore snapshot defaults.
+    - **Advanced RAM Options**: Expand the collapsible **Advanced RAM Options** drawer to jump between 16 KiB **VIC Banks** (**B0 `$0000`**–**B3 `$C000`**), adjust fine **Charset/Screen Step** increments, enable **Allow unaligned** addressing, or read **Color RAM @** from main RAM instead of `$D800`.
 - **Tab 2 — `Tiles & Bitmap`**: Choose a tile or bitmap layout and optional RAM attribute tables:
     - **Standard 1x1 Chars**: Uses the `40×25` character layout configured on Tab 1.
-    - **Tile Table (`1x1..16x16`)**: Set **Tile Table @** (`$0000–$FFFF`), width (`W:1..16`), height (`H:1..16`), count (`N:1..1024`), and **Layout** (`Interleaved (Row-Major)`, `Interleaved (Flip-Y)`, `Interleaved (Col-Major)`, or `Planar (CharPad)`). This supports `2×2`/`4×4` games and `8×8` (`64×64 px`) tile games like *Rambo*.
+    - **Tile Table (`1x1..16x16`)**: Set **Tile Table @** (`$0000–$FFFF`, with `<` / `>` step buttons and slider), width (`W:1..16`), height (`H:1..16`), count (`N:1..1024`), and **Layout** (`Interleaved (Row-Major)`, `Interleaved (Flip-Y)`, `Interleaved (Col-Major)`, or `Planar (CharPad)`). This supports `2×2`/`4×4` games and `8×8` (`64×64 px`) tile games like *Rambo*.
     - **Advanced RAM Options**: Expand **Advanced RAM Options** to read **Tile/Char Colors @** or **Materials @** (256 4-bit character materials) from main RAM. Check **High Nibble (bits 4-7)** for packed CharPad-style tables.
-    - **40x25 Bitmap Picture Rip**: Enter **Bitmap @** and **Screen @**, then choose **Hi-Res (320x200)** or **Multicolor (160x200)** to preview and rip full-screen C64 bitmaps.
+    - **Bitmap Picture (`40x25`)**: Enter **Bitmap @** and **Screen @**, then choose **Hi-Res (320x200)** or **Multicolor (160x200)** to preview and rip full-screen C64 bitmaps.
 - **Tab 3 — `Map`**: Discover, inspect, and crop scrolling or multi-room level maps anywhere in 64 KiB RAM.
-    - **Live Screen RAM vs. Custom RAM Map**: Keep **Live Screen RAM** for standard `40×25` screens. Select **Custom RAM Map @** to set an independent `$0000–$FFFF` map address.
+    - **Live Screen RAM vs. Custom RAM Map**: Keep **Live Screen RAM** for standard `40×25` screens (custom address/dimension controls stay hidden until needed). Select **Custom RAM Map** to reveal the `$0000–$FFFF` address scrubber (`<`/`>`, slider, and `Step:`) and custom geometry controls.
     - **Dimensions and Layout**: Set **W:** (`1..512`, with `1/2 W` and `2x W` buttons) and **H:** (`1..512`), or click **Auto H** to fit contiguous valid tiles. Choose **Row-Major**, **Row-Major (Flip-Y)**, or **Column-Major**, and check **16-bit LE** for 16-bit indices.
-    - **Scan Maps and Sidebar Shortcut**: Click **Scan Maps** to run a tile-range map scan into the Smart Discovery sidebar. When the sidebar is hidden, click **Show Discovered Maps** above the canvas to open it directly.
-    - **Non-Destructive Map Crop**: Click **Crop** and drag across the map canvas to draw a rectangular sub-region crop. Right-click or click **Clear Crop** to clear it. When Smart Discovery detects a duplicated backup half (such as *Rambo*'s `$E000` `16×238` map), click the one-click **Crop** banner or sidebar chip. This isolates the unique `16×119` half without changing the live preview.
+    - **Scan Maps and Sidebar Shortcut**: Click **Scan Maps** to run a tile-range map scan into the **Candidate Maps** section of the sidebar. When the sidebar is hidden, click **Show Discovered Maps** above the canvas to open it directly.
+    - **Non-Destructive Map Crop**: Click **Crop** and drag across the map canvas to draw a rectangular sub-region crop. Right-click or click **Clear Crop** to clear it. When discovery detects a duplicated backup half (such as *Rambo*'s `$E000` `16×238` map), click the one-click **Crop** banner or sidebar chip. This isolates the unique `16×119` half without changing the live preview.
     - **Map-to-Tileset Cross-Link**: Click any cell on the map to switch to Tab 2 and center that tile. You can also click **Inspect Tile in Tileset**.
 
-![VICE Snapshot Studio — Rambo Gameplay Recipe, Smart Discovery, and Map Crop](assets/screenshot_vice_ripper_map.png)
+![VICE Snapshot Studio — Rambo Gameplay Recipe, RAM Map, and Map Crop](assets/screenshot_vice_ripper_map.png)
 
 /// caption
-Tab 3 (`Map`) on `tests/rambo.vsf` with [`examples/rambo_gameplay.vchar64vice.json`](https://github.com/ricardoquesada/vchar64/blob/main/examples/rambo_gameplay.vchar64vice.json). Shows Memory Map Bar pins, Smart Discovery (`$D000` charset, `$1745` palette), and the `16×119` map crop overlay.
+Tab 3 (`Map`) on `tests/rambo.vsf` with [`examples/rambo_gameplay.vchar64vice.json`](https://github.com/ricardoquesada/vchar64/blob/main/examples/rambo_gameplay.vchar64vice.json) and **RAM Map** expanded. Shows the 64 KiB Memory Map Bar with legend, `$D000` charset, `$1745` palette, and `16×119` map crop overlay.
 ///
 
-### Incremental Project Merge (`Import into Current Project`)
+### Incremental Project Merge (`Merge into Current Project`)
 
-Use the bottom **Import Destination & Assets** panel to choose where ripped assets go:
+Use the bottom **Destination & Include** panel to choose where ripped assets go (only assets available for the current mode appear in the checklist):
 
-- **Create New Project** *(default from Main Window)*: Opens a new project tab with only the assets you check (`Charset`/`Bitmap`, `Tileset`, `Materials`, `Map`, and `VIC Colors`). Any active map crop applies automatically to the imported map.
-- **Import into Current Project**: Merges selected assets directly into your open `.vchar64proj` inside **one single `Ctrl+Z` Undo step** without creating a new tab.
+- **Create New Project** *(default from Main Window)*: Opens a new project tab with only the assets you check (`Charset`/`Bitmap`, `Tileset`, `Materials`, `Map`, and `Colors`). Any active map crop applies automatically to the imported map.
+- **Merge into Current Project**: Merges selected assets directly into your open `.vchar64proj` inside **one single `Ctrl+Z` Undo step** without creating a new tab.
     - **Charset (`256 chars`)**: Replaces character pixels in Text or ECM projects while keeping existing Materials, Terrains, Tile Tags, Tile Names, Maps, and Animations intact.
     - **Tileset**: Replaces tile dimensions, Arbitrary tile composition table, and ripped tile or char colors in one undoable step. Checking **Tileset** (or **Tileset (1x1)** when merging a Standard `1×1` snapshot into a multi-char project) also unlocks **Map** when the snapshot uses a different tile size.
     - **Materials**: Replaces the 256-entry 4-bit character materials table from Tab 2's **Materials @** RAM source.
     - **Map**: Select **New Map Tab** to append the ripped or cropped map as a new tab, even with different dimensions (such as `16×119` into `40×200`). Select **Replace Active Map** to overwrite and resize only the active map.
-    - **VIC Colors**: Updates `$D021–$D024` in Text or ECM projects, or `$D021` only in Bitmap Multicolor targets.
-    - **Safety Guards and Action Plan**: When either source or target uses Bitmap mode, incompatible `Charset`, `Tileset`, `Materials`, and `Map` boxes disable automatically. Check the **Plan:** bar to inspect cropped dimensions and active-map resizes before clicking **Import into Project**.
+    - **Colors**: Updates `$D021–$D024` in Text or ECM projects, or `$D021` only in Bitmap Multicolor targets.
+    - **Safety Guards and Action Plan**: When either source or target uses Bitmap mode, incompatible checkboxes disable automatically. Check the **Plan:** bar to inspect cropped dimensions and active-map resizes before clicking **Import into Project**.
 
 ---
 

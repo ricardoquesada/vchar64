@@ -170,10 +170,15 @@ private:
     QComboBox* _fgModeCombo = nullptr;
     std::array<QPushButton*, 4> _vicBankBtns { };
 
+    QLabel* _labelBg = nullptr;
     ColorRectWidget* _swatchBg = nullptr;
+    QLabel* _labelMc1 = nullptr;
     ColorRectWidget* _swatchMc1 = nullptr;
+    QLabel* _labelMc2 = nullptr;
     ColorRectWidget* _swatchMc2 = nullptr;
+    QLabel* _labelBg3 = nullptr;
     ColorRectWidget* _swatchBg3 = nullptr;
+    QLabel* _labelFg = nullptr;
     ColorRectWidget* _swatchFg = nullptr;
     QPushButton* _resetColorsBtn = nullptr;
 

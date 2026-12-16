@@ -26,6 +26,7 @@ limitations under the License.
 class QCheckBox;
 class QComboBox;
 class QLabel;
+class QPushButton;
 class QRadioButton;
 class QSlider;
 class QSpinBox;
@@ -141,7 +142,9 @@ private:
     QRadioButton* _layoutBitmapRadio = nullptr;
     QStackedWidget* _layoutControlsStack = nullptr;
 
+    QPushButton* _tileTablePrevBtn = nullptr;
     QSpinBox* _tileTableAddrSpin = nullptr;
+    QPushButton* _tileTableNextBtn = nullptr;
     QSpinBox* _tileWidthSpin = nullptr;
     QSpinBox* _tileHeightSpin = nullptr;
     QSpinBox* _tileCountSpin = nullptr;

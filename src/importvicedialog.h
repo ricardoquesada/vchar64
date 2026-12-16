@@ -250,12 +250,15 @@ private:
     vchar64::ViceMergePayload _finalizedMergePayload;
     vchar64::ViceMergeSelection _finalizedMergeSelection;
 
-    // Top bar, telemetry, and 64 KiB Memory Map Bar.
+    // Top bar, telemetry, collapsible Presets/Recipes & 64 KiB Memory Map Bar.
     QLineEdit* _filepathEdit = nullptr;
     QPushButton* _browseBtn = nullptr;
     QLabel* _ramBankLabel = nullptr;
     QComboBox* _ramBankCombo = nullptr;
     QPushButton* _toggleSidebarBtn = nullptr;
+    QPushButton* _toggleMemoryMapBtn = nullptr;
+    QPushButton* _togglePresetsBtn = nullptr;
+    QWidget* _presetsDrawer = nullptr;
     QComboBox* _presetCombo = nullptr;
     QPushButton* _loadPresetBtn = nullptr;
     QPushButton* _savePresetBtn = nullptr;
@@ -266,6 +269,7 @@ private:
     QLabel* _labelError = nullptr;
     QLabel* _telemetryLine1 = nullptr;
     QLabel* _telemetryLine2 = nullptr;
+    QWidget* _memoryMapPanel = nullptr;
     ViceMemoryMapBar* _memoryMapBar = nullptr;
 
     // Two-column Studio Splitter (Discovery Sidebar + 3 Workspace Tabs).

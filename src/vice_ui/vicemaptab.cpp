@@ -123,6 +123,8 @@ void ViceMapTab::syncFromSession(
     const bool custom_enabled = valid_snapshot && !is_bitmap && is_custom_map;
     _mapSourceScreenRadio->setEnabled(valid_snapshot && !is_bitmap);
     _mapSourceCustomRadio->setEnabled(valid_snapshot && !is_bitmap);
+    _liveScreenHintLabel->setVisible(!is_custom_map);
+    _customMapControlsWidget->setVisible(is_custom_map);
     _mapPrevBtn->setEnabled(custom_enabled);
     _mapAddrSpin->setEnabled(custom_enabled);
     _mapNextBtn->setEnabled(custom_enabled);
@@ -236,7 +238,7 @@ void ViceMapTab::clearPreview()
         _tab3MapPreview->setSource(nullptr, nullptr);
     }
     if (_tab3MapHoverLabel != nullptr) {
-        _tab3MapHoverLabel->setText(tr("Hover: --"));
+        _tab3MapHoverLabel->setText(tr("Click cell to inspect tile"));
     }
     if (_inspectTileBtn != nullptr) {
         _inspectTileBtn->setText(tr("Inspect Tile in Tileset"));
@@ -301,13 +303,13 @@ void ViceMapTab::onMapHovered(const QPoint& cell)
 {
     const State* const preview_state = _tab3MapPreview->sourceState();
     if (cell.x() < 0 || cell.y() < 0 || !_validSnapshot || preview_state == nullptr) {
-        _tab3MapHoverLabel->setText(tr("Hover: --"));
+        _tab3MapHoverLabel->setText(tr("Click cell to inspect tile"));
         return;
     }
 
     const QSize map_size = preview_state->getMapSize();
     if (cell.x() >= map_size.width() || cell.y() >= map_size.height()) {
-        _tab3MapHoverLabel->setText(tr("Hover: --"));
+        _tab3MapHoverLabel->setText(tr("Click cell to inspect tile"));
         return;
     }
 
@@ -315,7 +317,7 @@ void ViceMapTab::onMapHovered(const QPoint& cell)
         + static_cast<size_t>(cell.x());
     const State::MapBuffer& map_cells = preview_state->map();
     if (offset >= map_cells.size()) {
-        _tab3MapHoverLabel->setText(tr("Hover: --"));
+        _tab3MapHoverLabel->setText(tr("Click cell to inspect tile"));
         return;
     }
 
@@ -397,30 +399,75 @@ void ViceMapTab::buildUi()
 
     const QString compact_button_style = QStringLiteral("QPushButton { min-width: 0px; padding: 2px 8px; }");
 
-    // Row 1: Map source (Live Screen RAM vs Custom RAM Map) + address scrub + Scan/Sidebar buttons.
+    // Row 1: Map source (Live Screen RAM vs Custom RAM Map) + Scan button.
     auto* const source_row = new QHBoxLayout();
-    source_row->setSpacing(6);
-    source_row->addWidget(new QLabel(tr("Source:"), this));
+    source_row->setSpacing(8);
+    source_row->addWidget(new QLabel(tr("Map Source:"), this));
 
     auto* const source_group = new QButtonGroup(this);
     _mapSourceScreenRadio = new QRadioButton(tr("Live Screen RAM"), this);
     _mapSourceScreenRadio->setObjectName(QStringLiteral("mapSourceScreenRadio"));
-    _mapSourceCustomRadio = new QRadioButton(tr("Custom RAM Map @"), this);
+    _mapSourceCustomRadio = new QRadioButton(tr("Custom RAM Map"), this);
     _mapSourceCustomRadio->setObjectName(QStringLiteral("mapSourceCustomRadio"));
     _mapSourceScreenRadio->setChecked(true);
     source_group->addButton(_mapSourceScreenRadio, 0);
     source_group->addButton(_mapSourceCustomRadio, 1);
 
-    _mapPrevBtn = new QPushButton(tr("<"), this);
+    _scanMapsBtn = new QPushButton(tr("Scan Maps"), this);
+    _scanMapsBtn->setObjectName(QStringLiteral("scanMapsButton"));
+    _scanMapsBtn->setToolTip(
+        tr("Scan 64 KiB RAM for contiguous regions of valid tile indices and update Candidate Maps"));
+
+    _showDiscoveredMapsBtn = new QPushButton(tr("Show Discovered Maps"), this);
+    _showDiscoveredMapsBtn->setObjectName(QStringLiteral("showDiscoveredMapsButton"));
+    _showDiscoveredMapsBtn->setToolTip(tr("Open the sidebar to browse detected maps"));
+    _showDiscoveredMapsBtn->setVisible(false);
+
+    source_row->addWidget(_mapSourceScreenRadio);
+    source_row->addWidget(_mapSourceCustomRadio);
+    source_row->addStretch(1);
+    source_row->addWidget(_scanMapsBtn);
+    main_layout->addLayout(source_row);
+
+    // Friendly 1-line hint shown in Live Screen mode instead of disabled expert controls.
+    _liveScreenHintLabel = new QLabel(
+        tr("Showing the live screen. Use Crop below to trim a sub-region, or choose Custom RAM Map (or Scan Maps) to rip larger scrolling levels."),
+        this);
+    _liveScreenHintLabel->setObjectName(QStringLiteral("liveScreenHintLabel"));
+    _liveScreenHintLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    _liveScreenHintLabel->setStyleSheet(QStringLiteral("QLabel { color: palette(placeholderText); }"));
+    _liveScreenHintLabel->setToolTip(_liveScreenHintLabel->text());
+    main_layout->addWidget(_liveScreenHintLabel);
+
+    // Collapsible Custom RAM Map controls (hidden in Live Screen mode so no greyed-out controls clutter the tab).
+    _customMapControlsWidget = new QWidget(this);
+    _customMapControlsWidget->setObjectName(QStringLiteral("customMapControlsWidget"));
+    auto* const custom_map_layout = new QVBoxLayout(_customMapControlsWidget);
+    custom_map_layout->setContentsMargins(0, 0, 0, 0);
+    custom_map_layout->setSpacing(4);
+
+    // Custom Row A: Address + < / > + Slider + Step all on one sleek line.
+    auto* const slider_row = new QHBoxLayout();
+    slider_row->setSpacing(6);
+    slider_row->addWidget(new QLabel(tr("Address:"), _customMapControlsWidget));
+    _mapPrevBtn = new QPushButton(tr("<"), _customMapControlsWidget);
     _mapPrevBtn->setObjectName(QStringLiteral("mapPrevButton"));
     _mapPrevBtn->setStyleSheet(compact_button_style);
     _mapPrevBtn->setToolTip(tr("Step map address backward by Step"));
-    _mapAddrSpin = MakeHexSpinBox(this, QStringLiteral("mapAddrSpin"), 0xFFFF, 16, 0xE000);
-    _mapNextBtn = new QPushButton(tr(">"), this);
+    _mapAddrSpin = MakeHexSpinBox(_customMapControlsWidget, QStringLiteral("mapAddrSpin"), 0xFFFF, 16, 0xE000);
+    _mapNextBtn = new QPushButton(tr(">"), _customMapControlsWidget);
     _mapNextBtn->setObjectName(QStringLiteral("mapNextButton"));
     _mapNextBtn->setStyleSheet(compact_button_style);
     _mapNextBtn->setToolTip(tr("Step map address forward by Step"));
-    _mapStepCombo = new QComboBox(this);
+
+    _mapSlider = new QSlider(Qt::Horizontal, _customMapControlsWidget);
+    _mapSlider->setObjectName(QStringLiteral("mapSlider"));
+    _mapSlider->setRange(0, 0xFFFF);
+    _mapSlider->setSingleStep(16);
+    _mapSlider->setPageStep(16);
+    _mapSlider->setValue(0xE000);
+
+    _mapStepCombo = new QComboBox(_customMapControlsWidget);
     _mapStepCombo->setObjectName(QStringLiteral("mapStepCombo"));
     _mapStepCombo->addItem(tr("16 B ($10)"), 16);
     _mapStepCombo->addItem(tr("1 B ($01)"), 1);
@@ -428,72 +475,48 @@ void ViceMapTab::buildUi()
     _mapStepCombo->addItem(tr("256 B ($100)"), 256);
     _mapStepCombo->addItem(tr("1 KiB ($400)"), 1024);
 
-    _scanMapsBtn = new QPushButton(tr("Scan Maps"), this);
-    _scanMapsBtn->setObjectName(QStringLiteral("scanMapsButton"));
-    _scanMapsBtn->setToolTip(
-        tr("Scan 64 KiB RAM for contiguous regions of valid tile indices and update Discovered Maps"));
-
-    _showDiscoveredMapsBtn = new QPushButton(tr("Show Discovered Maps"), this);
-    _showDiscoveredMapsBtn->setObjectName(QStringLiteral("showDiscoveredMapsButton"));
-    _showDiscoveredMapsBtn->setToolTip(tr("Open the Smart Discovery sidebar to browse detected world maps"));
-    _showDiscoveredMapsBtn->setVisible(false);
-
-    source_row->addWidget(_mapSourceScreenRadio);
-    source_row->addWidget(_mapSourceCustomRadio);
-    source_row->addWidget(_mapPrevBtn);
-    source_row->addWidget(_mapAddrSpin);
-    source_row->addWidget(_mapNextBtn);
-    source_row->addStretch(1);
-    source_row->addWidget(_scanMapsBtn);
-    main_layout->addLayout(source_row);
-
-    auto* const slider_row = new QHBoxLayout();
-    slider_row->setSpacing(6);
-    _mapSlider = new QSlider(Qt::Horizontal, this);
-    _mapSlider->setObjectName(QStringLiteral("mapSlider"));
-    _mapSlider->setRange(0, 0xFFFF);
-    _mapSlider->setSingleStep(16);
-    _mapSlider->setPageStep(16);
-    _mapSlider->setValue(0xE000);
+    slider_row->addWidget(_mapPrevBtn);
+    slider_row->addWidget(_mapAddrSpin);
+    slider_row->addWidget(_mapNextBtn);
     slider_row->addWidget(_mapSlider, 1);
-    slider_row->addWidget(new QLabel(tr("Step:"), this));
+    slider_row->addWidget(new QLabel(tr("Step:"), _customMapControlsWidget));
     slider_row->addWidget(_mapStepCombo);
-    main_layout->addLayout(slider_row);
+    custom_map_layout->addLayout(slider_row);
 
-    // Row 2: Width / 1/2 W / 2x W / Height / Auto H / Layout / 16-bit LE.
+    // Custom Row B: Width / 1/2 W / 2x W / Height / Auto H / Layout / 16-bit LE.
     auto* const dimensions_row = new QHBoxLayout();
     dimensions_row->setSpacing(6);
-    _mapWidthSpin = new QSpinBox(this);
+    _mapWidthSpin = new QSpinBox(_customMapControlsWidget);
     _mapWidthSpin->setObjectName(QStringLiteral("mapWidthSpin"));
     _mapWidthSpin->setRange(1, kMaxUiMapDimension);
     _mapWidthSpin->setValue(16);
     _mapWidthSpin->setPrefix(tr("W:"));
 
-    _mapWidthHalfBtn = new QPushButton(tr("1/2 W"), this);
+    _mapWidthHalfBtn = new QPushButton(tr("1/2 W"), _customMapControlsWidget);
     _mapWidthHalfBtn->setObjectName(QStringLiteral("mapWidthHalfButton"));
     _mapWidthHalfBtn->setToolTip(tr("Halve map width"));
-    _mapWidthDoubleBtn = new QPushButton(tr("2x W"), this);
+    _mapWidthDoubleBtn = new QPushButton(tr("2x W"), _customMapControlsWidget);
     _mapWidthDoubleBtn->setObjectName(QStringLiteral("mapWidthDoubleButton"));
     _mapWidthDoubleBtn->setToolTip(tr("Double map width"));
 
-    _mapHeightSpin = new QSpinBox(this);
+    _mapHeightSpin = new QSpinBox(_customMapControlsWidget);
     _mapHeightSpin->setObjectName(QStringLiteral("mapHeightSpin"));
     _mapHeightSpin->setRange(1, kMaxUiMapDimension);
     _mapHeightSpin->setValue(25);
     _mapHeightSpin->setPrefix(tr("H:"));
 
-    _mapAutoHeightBtn = new QPushButton(tr("Auto H"), this);
+    _mapAutoHeightBtn = new QPushButton(tr("Auto H"), _customMapControlsWidget);
     _mapAutoHeightBtn->setObjectName(QStringLiteral("mapAutoHeightButton"));
     _mapAutoHeightBtn->setToolTip(
         tr("Auto-fit map height to contiguous valid tile indices starting at Map @"));
 
-    _mapLayoutCombo = new QComboBox(this);
+    _mapLayoutCombo = new QComboBox(_customMapControlsWidget);
     _mapLayoutCombo->setObjectName(QStringLiteral("mapLayoutCombo"));
     _mapLayoutCombo->addItem(tr("Row-Major"));
     _mapLayoutCombo->addItem(tr("Row-Major (Flip-Y)"));
     _mapLayoutCombo->addItem(tr("Column-Major"));
 
-    _map16BitCheck = new QCheckBox(tr("16-bit LE"), this);
+    _map16BitCheck = new QCheckBox(tr("16-bit LE"), _customMapControlsWidget);
     _map16BitCheck->setObjectName(QStringLiteral("map16BitCheck"));
     _map16BitCheck->setToolTip(tr("Read 2-byte little-endian tile indices instead of 1-byte indices"));
 
@@ -502,11 +525,14 @@ void ViceMapTab::buildUi()
     dimensions_row->addWidget(_mapWidthDoubleBtn);
     dimensions_row->addWidget(_mapHeightSpin);
     dimensions_row->addWidget(_mapAutoHeightBtn);
-    dimensions_row->addWidget(new QLabel(tr("Layout:"), this));
+    dimensions_row->addWidget(new QLabel(tr("Layout:"), _customMapControlsWidget));
     dimensions_row->addWidget(_mapLayoutCombo);
     dimensions_row->addWidget(_map16BitCheck);
     dimensions_row->addStretch(1);
-    main_layout->addLayout(dimensions_row);
+    custom_map_layout->addLayout(dimensions_row);
+
+    _customMapControlsWidget->setVisible(false);
+    main_layout->addWidget(_customMapControlsWidget);
 
     // Optional 1-click duplicate-half crop suggestion banner.
     _duplicateHalfBanner = new QFrame(this);
@@ -531,10 +557,11 @@ void ViceMapTab::buildUi()
     _tab3MapTitleLabel = new QLabel(tr("Map Overview (40x25)"), this);
     _tab3MapTitleLabel->setObjectName(QStringLiteral("tab3MapTitleLabel"));
     _tab3MapTitleLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    _tab3MapHoverLabel = new QLabel(tr("Hover: --"), this);
+    _tab3MapHoverLabel = new QLabel(tr("Click cell to inspect tile"), this);
     _tab3MapHoverLabel->setObjectName(QStringLiteral("tab3MapHoverLabel"));
     _tab3MapHoverLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     _tab3MapHoverLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    _tab3MapHoverLabel->setStyleSheet(QStringLiteral("QLabel { color: palette(placeholderText); }"));
     map_header->addWidget(_tab3MapTitleLabel, 1);
     map_header->addWidget(_tab3MapHoverLabel, 1);
     map_header->addWidget(_showDiscoveredMapsBtn);

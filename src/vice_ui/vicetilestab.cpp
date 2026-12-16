@@ -32,6 +32,7 @@ limitations under the License.
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPoint>
+#include <QPushButton>
 #include <QRadioButton>
 #include <QSignalBlocker>
 #include <QSize>
@@ -218,7 +219,9 @@ void ViceTilesTab::syncFromSession(
     _layoutStandardRadio->setEnabled(valid_snapshot);
     _layoutTileTableRadio->setEnabled(valid_snapshot);
     _layoutBitmapRadio->setEnabled(valid_snapshot);
+    _tileTablePrevBtn->setEnabled(valid_snapshot);
     _tileTableAddrSpin->setEnabled(valid_snapshot);
+    _tileTableNextBtn->setEnabled(valid_snapshot);
     _tileWidthSpin->setEnabled(valid_snapshot);
     _tileHeightSpin->setEnabled(valid_snapshot);
     _tileCountSpin->setEnabled(valid_snapshot);
@@ -322,7 +325,7 @@ void ViceTilesTab::clearPreview()
         _tab2Preview->setSource(nullptr, nullptr);
     }
     if (_tab2HoverLabel != nullptr) {
-        _tab2HoverLabel->setText(tr("Hover: --"));
+        _tab2HoverLabel->setText(tr("Alt+Wheel: scrub RAM"));
     }
 }
 
@@ -381,7 +384,7 @@ void ViceTilesTab::onTab2Hovered(const QPoint& cell)
 {
     const State* const preview_state = _tab2Preview->sourceState();
     if (cell.x() < 0 || cell.y() < 0 || !_validSnapshot || preview_state == nullptr) {
-        _tab2HoverLabel->setText(tr("Hover: --"));
+        _tab2HoverLabel->setText(tr("Alt+Wheel: scrub RAM"));
         return;
     }
 
@@ -392,7 +395,7 @@ void ViceTilesTab::onTab2Hovered(const QPoint& cell)
         const int tile_columns = std::max(1, 32 / tile_width);
         const int tile_index = cell.y() * tile_columns + cell.x();
         if (tile_index < 0 || tile_index >= preview_state->maxTiles()) {
-            _tab2HoverLabel->setText(tr("Hover: --"));
+            _tab2HoverLabel->setText(tr("Alt+Wheel: scrub RAM"));
             return;
         }
         const QString address_text = FormatTileTableAddressLabel(
@@ -408,7 +411,7 @@ void ViceTilesTab::onTab2Hovered(const QPoint& cell)
     } else {
         const QSize map_size = preview_state->getMapSize();
         if (cell.x() >= map_size.width() || cell.y() >= map_size.height()) {
-            _tab2HoverLabel->setText(tr("Hover: --"));
+            _tab2HoverLabel->setText(tr("Alt+Wheel: scrub RAM"));
             return;
         }
         const int cell_index = cell.y() * map_size.width() + cell.x();
@@ -428,16 +431,18 @@ void ViceTilesTab::buildUi()
     main_layout->setContentsMargins(6, 6, 6, 6);
     main_layout->setSpacing(6);
 
+    const QString compact_step_btn_style = QStringLiteral("QPushButton { min-width: 0px; padding: 2px 7px; }");
+
     auto* const radio_row = new QHBoxLayout();
     radio_row->setSpacing(10);
-    radio_row->addWidget(new QLabel(tr("Asset Layout:"), this));
+    radio_row->addWidget(new QLabel(tr("Layout:"), this));
 
     auto* const layout_group = new QButtonGroup(this);
     _layoutStandardRadio = new QRadioButton(tr("Standard 1x1 Chars"), this);
     _layoutStandardRadio->setObjectName(QStringLiteral("layoutStandardRadio"));
     _layoutTileTableRadio = new QRadioButton(tr("Tile Table (1x1..16x16)"), this);
     _layoutTileTableRadio->setObjectName(QStringLiteral("layoutTileTableRadio"));
-    _layoutBitmapRadio = new QRadioButton(tr("40x25 Bitmap Picture Rip"), this);
+    _layoutBitmapRadio = new QRadioButton(tr("Bitmap Picture (40x25)"), this);
     _layoutBitmapRadio->setObjectName(QStringLiteral("layoutBitmapRadio"));
     _layoutStandardRadio->setChecked(true);
 
@@ -445,10 +450,19 @@ void ViceTilesTab::buildUi()
     layout_group->addButton(_layoutTileTableRadio, 1);
     layout_group->addButton(_layoutBitmapRadio, 2);
 
+    _advancedToggleBtn = new QToolButton(this);
+    _advancedToggleBtn->setObjectName(QStringLiteral("tilesAdvancedToggleButton"));
+    _advancedToggleBtn->setText(tr("Advanced RAM Options"));
+    _advancedToggleBtn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    _advancedToggleBtn->setArrowType(Qt::RightArrow);
+    _advancedToggleBtn->setCheckable(true);
+    _advancedToggleBtn->setChecked(false);
+
     radio_row->addWidget(_layoutStandardRadio);
     radio_row->addWidget(_layoutTileTableRadio);
     radio_row->addWidget(_layoutBitmapRadio);
     radio_row->addStretch(1);
+    radio_row->addWidget(_advancedToggleBtn);
     main_layout->addLayout(radio_row);
 
     _layoutControlsStack = new QStackedWidget(this);
@@ -459,9 +473,10 @@ void ViceTilesTab::buildUi()
     auto* const standard_layout = new QHBoxLayout(standard_page);
     standard_layout->setContentsMargins(0, 2, 0, 2);
     auto* const standard_hint = new QLabel(
-        tr("Standard 1x1 Screen RAM mode: use Tab 1 for Charset/Screen RAM or expand Advanced RAM Options for RAM Colors/Materials."),
+        tr("Using standard 1x1 characters from Charset & Screen. Pick Tile Table for multi-char game tiles (2x2..8x8) or Bitmap Picture for full-screen art."),
         standard_page);
     standard_hint->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    standard_hint->setStyleSheet(QStringLiteral("QLabel { color: palette(placeholderText); }"));
     standard_hint->setToolTip(standard_hint->text());
     standard_layout->addWidget(standard_hint, 1);
     _layoutControlsStack->addWidget(standard_page);
@@ -474,7 +489,15 @@ void ViceTilesTab::buildUi()
     auto* const tile_row = new QHBoxLayout();
     tile_row->setSpacing(6);
     tile_row->addWidget(new QLabel(tr("Tile Table @:"), tile_page));
+    _tileTablePrevBtn = new QPushButton(tr("<"), tile_page);
+    _tileTablePrevBtn->setObjectName(QStringLiteral("tileTablePrevButton"));
+    _tileTablePrevBtn->setStyleSheet(compact_step_btn_style);
+    _tileTablePrevBtn->setToolTip(tr("Step tile table address backward ($40 bytes)"));
     _tileTableAddrSpin = MakeHexSpinBox(tile_page, QStringLiteral("tileTableAddrSpin"), 0xFFFF, 64, 0x3000);
+    _tileTableNextBtn = new QPushButton(tr(">"), tile_page);
+    _tileTableNextBtn->setObjectName(QStringLiteral("tileTableNextButton"));
+    _tileTableNextBtn->setStyleSheet(compact_step_btn_style);
+    _tileTableNextBtn->setToolTip(tr("Step tile table address forward ($40 bytes)"));
     _tileWidthSpin = new QSpinBox(tile_page);
     _tileWidthSpin->setObjectName(QStringLiteral("tileWidthSpin"));
     _tileWidthSpin->setRange(1, kMaxUiTileDimension);
@@ -496,7 +519,9 @@ void ViceTilesTab::buildUi()
     _tileLayoutCombo->addItem(tr("Interleaved (Flip-Y)"));
     _tileLayoutCombo->addItem(tr("Interleaved (Col-Major)"));
     _tileLayoutCombo->addItem(tr("Planar (CharPad)"));
+    tile_row->addWidget(_tileTablePrevBtn);
     tile_row->addWidget(_tileTableAddrSpin);
+    tile_row->addWidget(_tileTableNextBtn);
     tile_row->addWidget(_tileWidthSpin);
     tile_row->addWidget(_tileHeightSpin);
     tile_row->addWidget(_tileCountSpin);
@@ -509,6 +534,7 @@ void ViceTilesTab::buildUi()
     _tileTableSlider->setObjectName(QStringLiteral("tileTableSlider"));
     _tileTableSlider->setRange(0, 0xFFFF);
     _tileTableSlider->setSingleStep(64);
+    _tileTableSlider->setPageStep(64);
     _tileTableSlider->setValue(0x3000);
     tile_layout->addWidget(_tileTableSlider);
     _layoutControlsStack->addWidget(tile_page);
@@ -545,8 +571,9 @@ void ViceTilesTab::buildUi()
     // Collapsible Advanced RAM Options drawer (always instantiated so findChild resolves all controls).
     _advancedDrawer = new QFrame(this);
     _advancedDrawer->setObjectName(QStringLiteral("tilesAdvancedDrawer"));
+    static_cast<QFrame*>(_advancedDrawer)->setFrameShape(QFrame::StyledPanel);
     auto* const attributes_row = new QHBoxLayout(_advancedDrawer);
-    attributes_row->setContentsMargins(4, 2, 4, 2);
+    attributes_row->setContentsMargins(8, 4, 8, 4);
     attributes_row->setSpacing(6);
 
     _tileColorRamCheck = new QCheckBox(tr("Tile/Char Colors @"), _advancedDrawer);
@@ -573,28 +600,20 @@ void ViceTilesTab::buildUi()
     _advancedDrawer->setVisible(false);
     main_layout->addWidget(_advancedDrawer);
 
-    // Tab 2 live preview header + Advanced RAM toggle + free-camera ViceViewportCanvas.
+    // Tab 2 live preview header + free-camera ViceViewportCanvas.
     auto* const tab2_header = new QHBoxLayout();
     tab2_header->setSpacing(6);
     _tab2PreviewTitleLabel = new QLabel(tr("Screen Preview (40x25)"), this);
     _tab2PreviewTitleLabel->setObjectName(QStringLiteral("tab2PreviewTitleLabel"));
     _tab2PreviewTitleLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    _tab2HoverLabel = new QLabel(tr("Hover: --"), this);
+    _tab2HoverLabel = new QLabel(tr("Alt+Wheel: scrub RAM"), this);
     _tab2HoverLabel->setObjectName(QStringLiteral("tab2HoverLabel"));
     _tab2HoverLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     _tab2HoverLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-
-    _advancedToggleBtn = new QToolButton(this);
-    _advancedToggleBtn->setObjectName(QStringLiteral("tilesAdvancedToggleButton"));
-    _advancedToggleBtn->setText(tr("Advanced RAM Options"));
-    _advancedToggleBtn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    _advancedToggleBtn->setArrowType(Qt::RightArrow);
-    _advancedToggleBtn->setCheckable(true);
-    _advancedToggleBtn->setChecked(false);
+    _tab2HoverLabel->setStyleSheet(QStringLiteral("QLabel { color: palette(placeholderText); }"));
 
     tab2_header->addWidget(_tab2PreviewTitleLabel, 1);
     tab2_header->addWidget(_tab2HoverLabel, 1);
-    tab2_header->addWidget(_advancedToggleBtn);
     main_layout->addLayout(tab2_header);
 
     _tab2Preview = new ViceViewportCanvas(this);
@@ -626,6 +645,20 @@ void ViceTilesTab::connectSignals()
         }
     });
 
+    connect(_tileTablePrevBtn, &QPushButton::clicked, this, [this]() {
+        const int step = std::max(1, _tileTableAddrSpin->singleStep());
+        _tileTableAddrSpin->setValue(std::clamp(
+            _tileTableAddrSpin->value() - step,
+            _tileTableAddrSpin->minimum(),
+            _tileTableAddrSpin->maximum()));
+    });
+    connect(_tileTableNextBtn, &QPushButton::clicked, this, [this]() {
+        const int step = std::max(1, _tileTableAddrSpin->singleStep());
+        _tileTableAddrSpin->setValue(std::clamp(
+            _tileTableAddrSpin->value() + step,
+            _tileTableAddrSpin->minimum(),
+            _tileTableAddrSpin->maximum()));
+    });
     connect(_tileTableAddrSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int value) {
         {
             const QSignalBlocker slider_blocker(_tileTableSlider);
@@ -634,18 +667,32 @@ void ViceTilesTab::connectSignals()
         emit tileTableAddressChanged(value);
     });
     connect(_tileTableSlider, &QSlider::sliderMoved, this, [this](int value) {
+        const int step = std::max(1, _tileTableAddrSpin->singleStep());
+        const int target = AlignAddressDown(value, step, _tileTableAddrSpin->maximum());
         {
             const QSignalBlocker spin_blocker(_tileTableAddrSpin);
-            _tileTableAddrSpin->setValue(value);
+            _tileTableAddrSpin->setValue(target);
         }
-        emit tileTableAddressDragged(value);
+        emit tileTableAddressDragged(target);
     });
-    connect(_tileTableSlider, &QSlider::sliderReleased, this, &ViceTilesTab::addressDragFinished);
+    connect(_tileTableSlider, &QSlider::sliderReleased, this, [this]() {
+        if (_tileTableSlider->value() != _tileTableAddrSpin->value()) {
+            const QSignalBlocker slider_blocker(_tileTableSlider);
+            _tileTableSlider->setValue(_tileTableAddrSpin->value());
+        }
+        emit addressDragFinished();
+    });
     connect(_tileTableSlider, &QSlider::valueChanged, this, [this](int value) {
         if (_tileTableSlider->isSliderDown()) {
             return;
         }
-        _tileTableAddrSpin->setValue(value);
+        const int step = std::max(1, _tileTableAddrSpin->singleStep());
+        const int target = AlignAddressDown(value, step, _tileTableAddrSpin->maximum());
+        if (_tileTableSlider->value() != target) {
+            const QSignalBlocker slider_blocker(_tileTableSlider);
+            _tileTableSlider->setValue(target);
+        }
+        _tileTableAddrSpin->setValue(target);
     });
 
     const auto emit_tile_geometry = [this]() {
