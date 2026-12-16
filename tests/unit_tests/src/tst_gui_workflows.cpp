@@ -73,6 +73,7 @@ limitations under the License.
 #include <QSize>
 #include <QSlider>
 #include <QSpinBox>
+#include <QStackedWidget>
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QString>
@@ -1290,6 +1291,39 @@ void TestGuiWorkflows::testViceDialogModesColorPreservationPresetsAndCreateNew()
 
         QVERIFY(half_w_btn->maximumWidth() >= half_w_btn->sizeHint().width());
         QVERIFY(double_w_btn->maximumWidth() >= double_w_btn->sizeHint().width());
+
+        // Tab 2 (Tiles & Bitmap) controls stack stays compact in all 3 modes (no word-wrap
+        // vertical inflation stealing height from tab2Preview).
+        QTabWidget* const vice_tabs = vice_dialog.findChild<QTabWidget*>(QStringLiteral("viceTabWidget"));
+        QStackedWidget* const controls_stack = vice_dialog.findChild<QStackedWidget*>(QStringLiteral("layoutControlsStack"));
+        QRadioButton* const tile_table_radio = vice_dialog.findChild<QRadioButton*>(QStringLiteral("layoutTileTableRadio"));
+        QRadioButton* const bitmap_radio = vice_dialog.findChild<QRadioButton*>(QStringLiteral("layoutBitmapRadio"));
+        ViceViewportCanvas* const tab2_canvas = vice_dialog.findChild<ViceViewportCanvas*>(QStringLiteral("tab2Preview"));
+        QVERIFY(vice_tabs && controls_stack && tile_table_radio && bitmap_radio && tab2_canvas);
+
+        vice_dialog.resize(1280, 860);
+        vice_tabs->setCurrentIndex(1);
+        QApplication::processEvents();
+        QVERIFY2(
+            controls_stack->height() <= 100,
+            qPrintable(QStringLiteral("Standard stack height inflated to %1").arg(controls_stack->height())));
+
+        tile_table_radio->setChecked(true);
+        QApplication::processEvents();
+        QVERIFY2(
+            controls_stack->height() <= 100,
+            qPrintable(QStringLiteral("Tile Table stack height inflated to %1").arg(controls_stack->height())));
+        QVERIFY2(
+            tab2_canvas->height() > controls_stack->height() * 3,
+            qPrintable(QStringLiteral("tab2Preview height (%1) starved by controls_stack (%2)")
+                    .arg(tab2_canvas->height())
+                    .arg(controls_stack->height())));
+
+        bitmap_radio->setChecked(true);
+        QApplication::processEvents();
+        QVERIFY2(
+            controls_stack->height() <= 100,
+            qPrintable(QStringLiteral("Bitmap stack height inflated to %1").arg(controls_stack->height())));
     }
 
     // 5. Create New Project Finalization & takeImportedState() Ownership.

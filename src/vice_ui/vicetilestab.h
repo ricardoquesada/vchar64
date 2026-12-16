@@ -129,6 +129,7 @@ private slots:
 private:
     void buildUi();
     void connectSignals();
+    void setActiveLayoutStackPage(int pageIndex);
     void updateAdvancedDrawerUi(bool expanded);
 
     bool _allowUnaligned = false;

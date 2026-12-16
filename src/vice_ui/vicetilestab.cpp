@@ -158,13 +158,13 @@ void ViceTilesTab::syncFromSession(
 
         if (is_bitmap) {
             _layoutBitmapRadio->setChecked(true);
-            _layoutControlsStack->setCurrentIndex(2);
+            setActiveLayoutStackPage(2);
         } else if (is_tile_table) {
             _layoutTileTableRadio->setChecked(true);
-            _layoutControlsStack->setCurrentIndex(1);
+            setActiveLayoutStackPage(1);
         } else {
             _layoutStandardRadio->setChecked(true);
-            _layoutControlsStack->setCurrentIndex(0);
+            setActiveLayoutStackPage(0);
         }
 
         // Keep Tab 2 bitmap upper bounds strictly aligned with Tab 1 across all updates.
@@ -461,8 +461,8 @@ void ViceTilesTab::buildUi()
     auto* const standard_hint = new QLabel(
         tr("Standard 1x1 Screen RAM mode: use Tab 1 for Charset/Screen RAM or expand Advanced RAM Options for RAM Colors/Materials."),
         standard_page);
-    standard_hint->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    standard_hint->setWordWrap(true);
+    standard_hint->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    standard_hint->setToolTip(standard_hint->text());
     standard_layout->addWidget(standard_hint, 1);
     _layoutControlsStack->addWidget(standard_page);
 
@@ -539,6 +539,7 @@ void ViceTilesTab::buildUi()
     _layoutControlsStack->addWidget(bitmap_page);
 
     _layoutControlsStack->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
+    setActiveLayoutStackPage(0);
     main_layout->addWidget(_layoutControlsStack);
 
     // Collapsible Advanced RAM Options drawer (always instantiated so findChild resolves all controls).
@@ -608,19 +609,19 @@ void ViceTilesTab::connectSignals()
 {
     connect(_layoutStandardRadio, &QRadioButton::toggled, this, [this](bool checked) {
         if (checked) {
-            _layoutControlsStack->setCurrentIndex(0);
+            setActiveLayoutStackPage(0);
             emit layoutModeChanged(LayoutMode::kStandard);
         }
     });
     connect(_layoutTileTableRadio, &QRadioButton::toggled, this, [this](bool checked) {
         if (checked) {
-            _layoutControlsStack->setCurrentIndex(1);
+            setActiveLayoutStackPage(1);
             emit layoutModeChanged(LayoutMode::kTileTable);
         }
     });
     connect(_layoutBitmapRadio, &QRadioButton::toggled, this, [this](bool checked) {
         if (checked) {
-            _layoutControlsStack->setCurrentIndex(2);
+            setActiveLayoutStackPage(2);
             emit layoutModeChanged(LayoutMode::kBitmap);
         }
     });
@@ -724,6 +725,23 @@ void ViceTilesTab::connectSignals()
 
     connect(_tab2Preview, &ViceViewportCanvas::addressScrubStepped, this, &ViceTilesTab::onTab2ScrubStepped);
     connect(_tab2Preview, &ViceViewportCanvas::hoveredCellChanged, this, &ViceTilesTab::onTab2Hovered);
+}
+
+void ViceTilesTab::setActiveLayoutStackPage(int page_index)
+{
+    if (_layoutControlsStack == nullptr) {
+        return;
+    }
+    for (int index = 0; index < _layoutControlsStack->count(); ++index) {
+        if (QWidget* const page = _layoutControlsStack->widget(index)) {
+            const bool is_active = (index == page_index);
+            page->setSizePolicy(
+                is_active ? QSizePolicy::Expanding : QSizePolicy::Ignored,
+                is_active ? QSizePolicy::Maximum : QSizePolicy::Ignored);
+        }
+    }
+    _layoutControlsStack->setCurrentIndex(page_index);
+    _layoutControlsStack->updateGeometry();
 }
 
 void ViceTilesTab::updateAdvancedDrawerUi(bool expanded)
