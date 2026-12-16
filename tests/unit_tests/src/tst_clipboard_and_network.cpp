@@ -40,6 +40,7 @@ limitations under the License.
 #include <QCoreApplication>
 #include <QDataStream>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QHostAddress>
 #include <QIODevice>
@@ -52,6 +53,7 @@ limitations under the License.
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QUrl>
 #include <QtEndian>
 #include <QtGlobal>
@@ -452,6 +454,7 @@ private slots:
     void testAutoUpdaterOfflineHttpsSchemeEnforcement();
     void testAutoUpdaterOffline256KiBStreamingCap();
     void testAutoUpdaterGitHubReleaseJsonSanitizationAndSignals();
+    void testAutoUpdaterLazyBackgroundWorkerThreadAndSafeTeardown();
     void testClipboardCodecV5BitmapCharset16BitTilesAndScreenColors();
     void testClipboardCodecInterleavedMax255Enforcement();
     void testServerPreviewBitmapModeGuardNoWirePackets();
@@ -1915,6 +1918,57 @@ void TestClipboardAndNetwork::testAutoUpdaterGitHubReleaseJsonSanitizationAndSig
         QCOMPARE(available_spy.count(), 0);
         QCOMPARE(up_to_date_spy.count(), 0);
         QCOMPARE(failed_spy.count(), 1);
+    }
+}
+
+void TestClipboardAndNetwork::testAutoUpdaterLazyBackgroundWorkerThreadAndSafeTeardown()
+{
+    // Obtain an unused local loopback port so the HTTPS request never leaves localhost.
+    QTcpServer probe_server;
+    QVERIFY(probe_server.listen(QHostAddress::LocalHost, 0));
+    const quint16 closed_port = probe_server.serverPort();
+    probe_server.close();
+
+    const QUrl local_https_url(
+        QStringLiteral("https://127.0.0.1:%1/repos/ricardoquesada/vchar64/releases/latest")
+            .arg(closed_port));
+
+    // (1) Construction and rejected non-HTTPS URLs must NOT spawn a background thread.
+    AutoUpdater updater;
+    QCOMPARE(updater.workerThread(), nullptr);
+    QVERIFY(!updater.isInProgress());
+
+    updater.checkUpdate(QUrl(QStringLiteral("http://127.0.0.1/latest")));
+    QCOMPARE(updater.workerThread(), nullptr);
+    QVERIFY(!updater.isInProgress());
+
+    // (2) Valid HTTPS check lazily starts a dedicated worker thread off the GUI thread
+    //     and returns immediately without blocking.
+    QSignalSpy failed_spy(&updater, &AutoUpdater::checkFailed);
+    QSignalSpy finished_spy(&updater, &AutoUpdater::updateCheckFinished);
+
+    QElapsedTimer call_timer;
+    call_timer.start();
+    updater.checkUpdate(local_https_url);
+    const qint64 dispatch_ms = call_timer.elapsed();
+
+    QVERIFY(updater.isInProgress());
+    QVERIFY(updater.workerThread() != nullptr);
+    QVERIFY(updater.workerThread() != QThread::currentThread());
+    QVERIFY2(dispatch_ms < 500, "AutoUpdater::checkUpdate() blocked the calling thread");
+
+    // (3) Async failure from refused loopback port completes cleanly on the main thread.
+    QVERIFY(finished_spy.wait(5000));
+    QCOMPARE(failed_spy.count(), 1);
+    QCOMPARE(finished_spy.count(), 1);
+    QVERIFY(!updater.isInProgress());
+
+    // (4) Mid-flight destruction cleanly aborts and joins the worker thread.
+    {
+        AutoUpdater ephemeral;
+        ephemeral.checkUpdate(local_https_url);
+        QVERIFY(ephemeral.workerThread() != nullptr);
+        QVERIFY(ephemeral.workerThread() != QThread::currentThread());
     }
 }
 

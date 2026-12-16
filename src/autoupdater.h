@@ -22,13 +22,11 @@ limitations under the License.
 #include <QByteArray>
 #include <QByteArrayView>
 #include <QMetaType>
-#include <QNetworkAccessManager>
 #include <QObject>
 #include <QString>
-#include <QTimer>
 #include <QUrl>
 
-class QNetworkReply;
+class QThread;
 
 // Sanitized, HTTPS-validated GitHub release metadata emitted by `AutoUpdater`.
 struct UpdateInfo {
@@ -79,6 +77,9 @@ public:
 
     [[nodiscard]] bool isInProgress() const noexcept { return _inProgress; }
     [[nodiscard]] qsizetype bufferedResponseBytes() const noexcept { return _rawResponse.size(); }
+    // Returns the dedicated background network thread once lazily started, or
+    // `nullptr` before the first HTTPS request is dispatched.
+    [[nodiscard]] const QThread* workerThread() const noexcept { return _workerThread; }
 
     // Starts a non-blocking asynchronous HTTPS update check against
     // `kDefaultReleaseApiUrl`.
@@ -110,26 +111,23 @@ signals:
     void checkFailed(const QString& reason);
     void updateCheckFinished();
 
-private slots:
-    void httpFinished();
-    void httpReadyRead();
-    void onTransferTimeout();
-
 private:
-    void startRequest(const QUrl& requestedUrl);
+    class NetworkWorker;
+    struct WorkerResult;
+
+    void ensureWorkerStarted();
+    void handleWorkerResult(const WorkerResult& result);
     void failCheck(const QString& reason);
 
     static AutoUpdater* _instance;
 
     QString _currentVersion;
 
-    QNetworkAccessManager _qnam;
-    QNetworkReply* _reply = nullptr;
-    QTimer _timeoutTimer;
+    QThread* _workerThread = nullptr;
+    NetworkWorker* _worker = nullptr;
 
     QByteArray _rawResponse;
     bool _oversizeAborted = false;
-    bool _timedOut = false;
     bool _inProgress = false;
 };
 

@@ -17,7 +17,9 @@ limitations under the License.
 // Implementation of the hardened asynchronous GitHub Releases update checker
 // (`vchar64_net`).
 //
-// Queries the GitHub REST API asynchronously on Qt's network backend, enforces
+// Queries the GitHub REST API on a lazily-started dedicated background QThread
+// so macOS system proxy/PAC evaluation, Keychain root-CA loading, TLS
+// handshakes, and socket I/O never block the GUI main thread. Enforces
 // NoLessSafeRedirectPolicy, a 256 KiB streaming response budget, 10-second
 // inactivity/transfer timeouts, and tag-stripping HTML/Markdown-to-plaintext
 // release notes sanitization before emitting UpdateInfo to GUI listeners.
@@ -25,6 +27,9 @@ limitations under the License.
 #include "autoupdater.h"
 
 #include <algorithm>
+#include <atomic>
+#include <memory>
+#include <utility>
 
 #include <QByteArray>
 #include <QByteArrayView>
@@ -35,13 +40,17 @@ limitations under the License.
 #include <QJsonParseError>
 #include <QLatin1Char>
 #include <QLatin1String>
+#include <QMetaObject>
 #include <QMetaType>
+#include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QObject>
 #include <QRegularExpression>
 #include <QString>
 #include <QStringList>
+#include <QThread>
+#include <QTimer>
 #include <QUrl>
 #include <QVariant>
 #include <QVersionNumber>
@@ -94,6 +103,270 @@ namespace {
 
 } // namespace
 
+struct AutoUpdater::WorkerResult {
+    enum class Status {
+        kPayload,
+        kUpToDate,
+        kTimedOut,
+        kOversize,
+        kRateLimited,
+        kNonHttpsRedirect,
+        kNetworkError,
+    };
+
+    Status status = Status::kNetworkError;
+    QByteArray payload;
+    QString error_string;
+};
+
+// Background-thread worker owning `QNetworkAccessManager`, `QNetworkReply`, and
+// the inactivity `QTimer`. Moving all network object creation and `get()` calls
+// off the GUI thread prevents macOS system proxy/PAC lookups and Keychain/TLS
+// initialization from stalling the UI.
+class AutoUpdater::NetworkWorker : public QObject {
+public:
+    explicit NetworkWorker(AutoUpdater* owner)
+        : QObject(nullptr)
+        , _owner(owner)
+    {
+    }
+
+    ~NetworkWorker() override
+    {
+        shutdown();
+    }
+
+    NetworkWorker(const NetworkWorker&) = delete;
+    NetworkWorker& operator=(const NetworkWorker&) = delete;
+
+    // Signals the worker from the owning thread that teardown has begun so
+    // pending callbacks skip work and never post back after shutdown starts.
+    void requestShutdown() noexcept
+    {
+        _shuttingDown.store(true, std::memory_order_release);
+    }
+
+    // Executes an HTTPS GET on the worker thread.
+    void startRequest(const QUrl& requested_url, const QString& app_version)
+    {
+        if (_shuttingDown.load(std::memory_order_acquire)) {
+            return;
+        }
+
+        if (!_qnam) {
+            _qnam = std::make_unique<QNetworkAccessManager>(this);
+        }
+        if (!_timeoutTimer) {
+            _timeoutTimer = std::make_unique<QTimer>(this);
+            _timeoutTimer->setSingleShot(true);
+            connect(_timeoutTimer.get(), &QTimer::timeout, this, [this]() {
+                onTransferTimeout();
+            });
+        }
+
+        abortActiveReply();
+        _rawResponse.clear();
+        _oversizeAborted = false;
+        _timedOut = false;
+
+        QNetworkRequest request(requested_url);
+        request.setHeader(
+            QNetworkRequest::UserAgentHeader,
+            QStringLiteral("VChar64/%1").arg(app_version));
+        request.setRawHeader(
+            QByteArrayLiteral("Accept"),
+            QByteArrayLiteral("application/vnd.github+json"));
+        request.setRawHeader(
+            QByteArrayLiteral("X-GitHub-Api-Version"),
+            QByteArrayLiteral("2022-11-28"));
+        request.setAttribute(
+            QNetworkRequest::RedirectPolicyAttribute,
+            QNetworkRequest::NoLessSafeRedirectPolicy);
+        request.setAttribute(
+            QNetworkRequest::CacheLoadControlAttribute,
+            QNetworkRequest::AlwaysNetwork);
+        request.setMaximumRedirectsAllowed(AutoUpdater::kMaxRedirects);
+        request.setTransferTimeout(AutoUpdater::kDefaultTransferTimeoutMs);
+
+        _reply = _qnam->get(request);
+        _reply->setReadBufferSize(static_cast<qint64>(AutoUpdater::kMaxResponseBytes) + 1);
+        connect(_reply, &QIODevice::readyRead, this, [this]() {
+            onReadyRead();
+        });
+        connect(_reply, &QNetworkReply::finished, this, [this]() {
+            onFinished();
+        });
+
+        _timeoutTimer->start(AutoUpdater::kDefaultTransferTimeoutMs);
+    }
+
+    // Tears down all network objects on the worker thread before thread exit.
+    void shutdown()
+    {
+        _shuttingDown.store(true, std::memory_order_release);
+        if (_timeoutTimer) {
+            _timeoutTimer->stop();
+        }
+        abortActiveReply();
+        _rawResponse.clear();
+        _timeoutTimer.reset();
+        _qnam.reset();
+    }
+
+private:
+    void abortActiveReply()
+    {
+        if (_reply != nullptr) {
+            // Detach signals BEFORE calling `abort()` because
+            // `QNetworkReply::abort()` can synchronously emit `finished()`.
+            QNetworkReply* const active_reply = _reply;
+            _reply = nullptr;
+            active_reply->disconnect(this);
+            active_reply->abort();
+            active_reply->deleteLater();
+        }
+    }
+
+    bool appendChunkBounded(QByteArrayView chunk)
+    {
+        if (chunk.isEmpty()) {
+            return true;
+        }
+        if (chunk.size() > (AutoUpdater::kMaxResponseBytes - _rawResponse.size())) {
+            if (_timeoutTimer) {
+                _timeoutTimer->stop();
+            }
+            _oversizeAborted = true;
+            _rawResponse.clear();
+            abortActiveReply();
+            deliverResult(WorkerResult { WorkerResult::Status::kOversize, { }, { } });
+            return false;
+        }
+        _rawResponse.append(chunk.data(), chunk.size());
+        return true;
+    }
+
+    void onReadyRead()
+    {
+        if (_shuttingDown.load(std::memory_order_acquire) || _reply == nullptr || _oversizeAborted) {
+            return;
+        }
+        if (_timeoutTimer) {
+            _timeoutTimer->start(AutoUpdater::kDefaultTransferTimeoutMs);
+        }
+        const qint64 remaining = (static_cast<qint64>(AutoUpdater::kMaxResponseBytes) + 1)
+            - static_cast<qint64>(_rawResponse.size());
+        const QByteArray chunk = _reply->read(std::max<qint64>(1, remaining));
+        static_cast<void>(appendChunkBounded(chunk));
+    }
+
+    void onTransferTimeout()
+    {
+        if (_shuttingDown.load(std::memory_order_acquire)) {
+            return;
+        }
+        _timedOut = true;
+        if (_reply != nullptr) {
+            _reply->abort();
+        } else {
+            deliverResult(WorkerResult { WorkerResult::Status::kTimedOut, { }, { } });
+        }
+    }
+
+    void onFinished()
+    {
+        if (_timeoutTimer) {
+            _timeoutTimer->stop();
+        }
+
+        QNetworkReply* const finished_reply = _reply;
+        _reply = nullptr;
+
+        if (finished_reply == nullptr) {
+            return;
+        }
+
+        if (_shuttingDown.load(std::memory_order_acquire) || _oversizeAborted) {
+            _rawResponse.clear();
+            finished_reply->deleteLater();
+            return;
+        }
+
+        const bool was_timed_out = _timedOut;
+        const int http_status = finished_reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+
+        if (!was_timed_out && http_status == 404) {
+            _rawResponse.clear();
+            finished_reply->deleteLater();
+            deliverResult(WorkerResult { WorkerResult::Status::kUpToDate, { }, { } });
+            return;
+        }
+
+        if (was_timed_out || finished_reply->error() != QNetworkReply::NoError) {
+            WorkerResult result;
+            if (was_timed_out) {
+                result.status = WorkerResult::Status::kTimedOut;
+            } else if (http_status == 429
+                || (http_status == 403
+                    && finished_reply->rawHeader(QByteArrayLiteral("X-RateLimit-Remaining")) == QByteArrayLiteral("0"))) {
+                result.status = WorkerResult::Status::kRateLimited;
+            } else {
+                result.status = WorkerResult::Status::kNetworkError;
+                result.error_string = finished_reply->errorString();
+            }
+            _rawResponse.clear();
+            finished_reply->deleteLater();
+            deliverResult(std::move(result));
+            return;
+        }
+
+        if (!AutoUpdater::isStrictHttpsUrl(finished_reply->url())) {
+            _rawResponse.clear();
+            finished_reply->deleteLater();
+            deliverResult(WorkerResult { WorkerResult::Status::kNonHttpsRedirect, { }, { } });
+            return;
+        }
+
+        const qint64 remaining = (static_cast<qint64>(AutoUpdater::kMaxResponseBytes) + 1)
+            - static_cast<qint64>(_rawResponse.size());
+        const QByteArray trailing_bytes = finished_reply->read(std::max<qint64>(1, remaining));
+        finished_reply->deleteLater();
+
+        if (!appendChunkBounded(trailing_bytes)) {
+            return;
+        }
+
+        WorkerResult result;
+        result.status = WorkerResult::Status::kPayload;
+        result.payload = std::move(_rawResponse);
+        _rawResponse.clear();
+        deliverResult(std::move(result));
+    }
+
+    void deliverResult(WorkerResult result)
+    {
+        if (_shuttingDown.load(std::memory_order_acquire) || _owner == nullptr) {
+            return;
+        }
+        AutoUpdater* const owner = _owner;
+        QMetaObject::invokeMethod(
+            owner,
+            [owner, delivered = std::move(result)]() {
+                owner->handleWorkerResult(delivered);
+            },
+            Qt::QueuedConnection);
+    }
+
+    AutoUpdater* _owner = nullptr;
+    std::atomic<bool> _shuttingDown { false };
+    std::unique_ptr<QNetworkAccessManager> _qnam;
+    std::unique_ptr<QTimer> _timeoutTimer;
+    QNetworkReply* _reply = nullptr;
+    QByteArray _rawResponse;
+    bool _oversizeAborted = false;
+    bool _timedOut = false;
+};
+
 AutoUpdater* AutoUpdater::_instance = nullptr;
 
 AutoUpdater& AutoUpdater::getInstance()
@@ -120,19 +393,19 @@ AutoUpdater::AutoUpdater(QObject* parent)
     , _currentVersion(QStringLiteral(VCHAR64_VERSION))
 {
     qRegisterMetaType<UpdateInfo>();
-
-    _timeoutTimer.setSingleShot(true);
-    connect(&_timeoutTimer, &QTimer::timeout, this, &AutoUpdater::onTransferTimeout);
 }
 
 AutoUpdater::~AutoUpdater()
 {
-    _timeoutTimer.stop();
-    if (_reply != nullptr) {
-        _reply->disconnect(this);
-        _reply->abort();
-        _reply->deleteLater();
-        _reply = nullptr;
+    if (_worker != nullptr) {
+        _worker->requestShutdown();
+    }
+    if (_workerThread != nullptr) {
+        _workerThread->quit();
+        _workerThread->wait();
+        delete _workerThread;
+        _workerThread = nullptr;
+        _worker = nullptr;
     }
     if (_instance == this) {
         _instance = nullptr;
@@ -161,14 +434,24 @@ void AutoUpdater::checkUpdate(const QUrl& requested_url)
     }
 
     beginStreamingCheck();
-    startRequest(requested_url);
+    ensureWorkerStarted();
+
+    const QString app_version = _currentVersion.isEmpty()
+        ? QStringLiteral(VCHAR64_VERSION)
+        : _currentVersion;
+    NetworkWorker* const worker = _worker;
+    QMetaObject::invokeMethod(
+        worker,
+        [worker, requested_url, app_version]() {
+            worker->startRequest(requested_url, app_version);
+        },
+        Qt::QueuedConnection);
 }
 
 void AutoUpdater::beginStreamingCheck() noexcept
 {
     _rawResponse.clear();
     _oversizeAborted = false;
-    _timedOut = false;
     _inProgress = true;
 }
 
@@ -179,23 +462,9 @@ bool AutoUpdater::ingestResponseChunk(QByteArrayView chunk)
     }
 
     if (chunk.size() > (kMaxResponseBytes - _rawResponse.size())) {
-        _timeoutTimer.stop();
         _oversizeAborted = true;
         _inProgress = false;
         _rawResponse.clear();
-
-        if (_reply != nullptr) {
-            // Detach `_reply` signals BEFORE calling `abort()` because
-            // `QNetworkReply::abort()` synchronously emits `finished()` on the
-            // current call stack; disconnecting first prevents re-entrant
-            // double `failCheck()` emission.
-            QNetworkReply* active_reply = _reply;
-            _reply = nullptr;
-            active_reply->disconnect(this);
-            active_reply->abort();
-            active_reply->deleteLater();
-        }
-
         failCheck(tr("Release response exceeded maximum allowed size of 256 KiB."));
         return false;
     }
@@ -379,133 +648,59 @@ QString AutoUpdater::sanitizeReleaseNotesToPlainText(const QString& raw_notes)
     return cleaned_lines.join(QLatin1Char('\n'));
 }
 
-void AutoUpdater::httpFinished()
+void AutoUpdater::ensureWorkerStarted()
 {
-    _timeoutTimer.stop();
-
-    QNetworkReply* finished_reply = _reply;
-    _reply = nullptr;
-
-    if (finished_reply == nullptr) {
-        _inProgress = false;
+    if (_workerThread != nullptr) {
         return;
     }
 
-    const bool was_oversize = _oversizeAborted;
-    const bool was_timed_out = _timedOut;
+    _workerThread = new QThread();
+    _workerThread->setObjectName(QStringLiteral("VChar64AutoUpdaterWorker"));
+    _worker = new NetworkWorker(this);
+    _worker->moveToThread(_workerThread);
 
-    if (was_oversize) {
-        _inProgress = false;
-        _rawResponse.clear();
-        finished_reply->deleteLater();
+    NetworkWorker* const worker = _worker;
+    connect(
+        _workerThread,
+        &QThread::finished,
+        _workerThread,
+        [worker]() {
+            worker->shutdown();
+            delete worker;
+        },
+        Qt::DirectConnection);
+
+    _workerThread->start();
+}
+
+void AutoUpdater::handleWorkerResult(const WorkerResult& result)
+{
+    switch (result.status) {
+    case WorkerResult::Status::kPayload:
+        processReleasePayload(result.payload);
         return;
-    }
-
-    const int http_status = finished_reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-    if (!was_timed_out && http_status == 404) {
+    case WorkerResult::Status::kUpToDate:
         _inProgress = false;
         _rawResponse.clear();
-        finished_reply->deleteLater();
         emit upToDate();
         emit updateCheckFinished();
         return;
-    }
-
-    if (was_timed_out || finished_reply->error() != QNetworkReply::NoError) {
-        QString error_message;
-        if (was_timed_out) {
-            error_message = tr("Update check timed out after %1 ms.").arg(kDefaultTransferTimeoutMs);
-        } else if (http_status == 429
-            || (http_status == 403
-                && finished_reply->rawHeader(QByteArrayLiteral("X-RateLimit-Remaining")) == QByteArrayLiteral("0"))) {
-            error_message = tr("GitHub API rate limit exceeded. Please try again later.");
-        } else {
-            error_message = finished_reply->errorString();
-        }
-        _rawResponse.clear();
-        finished_reply->deleteLater();
-        failCheck(error_message);
+    case WorkerResult::Status::kTimedOut:
+        failCheck(tr("Update check timed out after %1 ms.").arg(kDefaultTransferTimeoutMs));
         return;
-    }
-
-    if (!isStrictHttpsUrl(finished_reply->url())) {
-        _rawResponse.clear();
-        finished_reply->deleteLater();
+    case WorkerResult::Status::kOversize:
+        failCheck(tr("Release response exceeded maximum allowed size of 256 KiB."));
+        return;
+    case WorkerResult::Status::kRateLimited:
+        failCheck(tr("GitHub API rate limit exceeded. Please try again later."));
+        return;
+    case WorkerResult::Status::kNonHttpsRedirect:
         failCheck(tr("Update check redirected to non-HTTPS endpoint."));
         return;
-    }
-
-    const qint64 remaining = (static_cast<qint64>(kMaxResponseBytes) + 1)
-        - static_cast<qint64>(_rawResponse.size());
-    const QByteArray trailing_bytes = finished_reply->read(std::max<qint64>(1, remaining));
-    finished_reply->deleteLater();
-
-    if (!ingestResponseChunk(trailing_bytes)) {
+    case WorkerResult::Status::kNetworkError:
+        failCheck(result.error_string);
         return;
     }
-
-    const QByteArray complete_payload = _rawResponse;
-    _rawResponse.clear();
-    _inProgress = false;
-
-    processReleasePayload(complete_payload);
-}
-
-void AutoUpdater::httpReadyRead()
-{
-    if (_reply == nullptr || _oversizeAborted) {
-        return;
-    }
-
-    _timeoutTimer.start(kDefaultTransferTimeoutMs);
-    const qint64 remaining = (static_cast<qint64>(kMaxResponseBytes) + 1)
-        - static_cast<qint64>(_rawResponse.size());
-    const QByteArray chunk = _reply->read(std::max<qint64>(1, remaining));
-    static_cast<void>(ingestResponseChunk(chunk));
-}
-
-void AutoUpdater::onTransferTimeout()
-{
-    if (!_inProgress) {
-        return;
-    }
-    _timedOut = true;
-    if (_reply != nullptr) {
-        _reply->abort();
-    } else {
-        failCheck(tr("Update check timed out after %1 ms.").arg(kDefaultTransferTimeoutMs));
-    }
-}
-
-void AutoUpdater::startRequest(const QUrl& requested_url)
-{
-    _qnam.clearAccessCache();
-
-    QNetworkRequest request(requested_url);
-    const QString app_version = _currentVersion.isEmpty()
-        ? QStringLiteral(VCHAR64_VERSION)
-        : _currentVersion;
-    request.setHeader(
-        QNetworkRequest::UserAgentHeader,
-        QStringLiteral("VChar64/%1").arg(app_version));
-    request.setRawHeader(
-        QByteArrayLiteral("Accept"),
-        QByteArrayLiteral("application/vnd.github+json"));
-    request.setRawHeader(
-        QByteArrayLiteral("X-GitHub-Api-Version"),
-        QByteArrayLiteral("2022-11-28"));
-    request.setAttribute(
-        QNetworkRequest::RedirectPolicyAttribute,
-        QNetworkRequest::NoLessSafeRedirectPolicy);
-    request.setMaximumRedirectsAllowed(kMaxRedirects);
-    request.setTransferTimeout(kDefaultTransferTimeoutMs);
-
-    _reply = _qnam.get(request);
-    _reply->setReadBufferSize(static_cast<qint64>(kMaxResponseBytes) + 1);
-    connect(_reply, &QIODevice::readyRead, this, &AutoUpdater::httpReadyRead);
-    connect(_reply, &QNetworkReply::finished, this, &AutoUpdater::httpFinished);
-
-    _timeoutTimer.start(kDefaultTransferTimeoutMs);
 }
 
 void AutoUpdater::failCheck(const QString& reason)

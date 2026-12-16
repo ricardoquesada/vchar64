@@ -954,12 +954,12 @@ void MainWindow::onUpdateCheckFailed(const QString& reason)
 void MainWindow::onCheckForUpdatesRequested()
 {
     AutoUpdater& updater = AutoUpdater::getInstance();
+    _manualUpdateCheckPending = true;
     if (updater.isInProgress()) {
         showMessageOnStatusBar(tr("Already checking for updates..."));
         return;
     }
 
-    _manualUpdateCheckPending = true;
     showMessageOnStatusBar(tr("Checking GitHub for updates..."));
     updater.checkUpdate();
 }
@@ -1425,7 +1425,9 @@ MainWindow::MainWindow(QWidget* parent)
     setupMapWorkspace();
     setupStatusBar();
     wireActiveDocumentRelay();
-    checkForUpdates();
+    // Defer the automatic startup update check until after the window is shown
+    // and the event loop is running so launch stays responsive.
+    QTimer::singleShot(1500, this, &MainWindow::checkForUpdates);
 
     _ui->charsetWidget->installEventFilter(this);
     _ui->tilesetWidget->installEventFilter(this);
