@@ -14,8 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Guided-Stage 2-Pane VICE Snapshot Workbench coordinator (`vchar64_ui`).
-
 #include "importvicedialog.h"
 
 #include <algorithm>
@@ -196,18 +194,18 @@ void ClearExtractedTileOverrides(vchar64::vice::ViceRipConfig& config) noexcept
     uint16_t address) noexcept
 {
     const uint32_t target = static_cast<uint32_t>(address);
-    for (const vchar64::vice::TilesetDiscovery& disc : discoveries) {
-        if (disc.sourceKind != vchar64::vice::TilesetSourceKind::kRamTileTable) {
+    for (const vchar64::vice::TilesetDiscovery& discovery : discoveries) {
+        if (discovery.sourceKind != vchar64::vice::TilesetSourceKind::kRamTileTable) {
             continue;
         }
-        const uint32_t start = static_cast<uint32_t>(disc.address);
-        const uint32_t len = static_cast<uint32_t>(
-            std::max(1, disc.tileCount)
-            * std::max(1, disc.tileSize.width())
-            * std::max(1, disc.tileSize.height()));
-        const uint32_t end = std::min<uint32_t>(65536U, start + len);
+        const uint32_t start = static_cast<uint32_t>(discovery.address);
+        const uint32_t byte_length = static_cast<uint32_t>(
+            std::max(1, discovery.tileCount)
+            * std::max(1, discovery.tileSize.width())
+            * std::max(1, discovery.tileSize.height()));
+        const uint32_t end = std::min<uint32_t>(65536U, start + byte_length);
         if (target >= start && target < end) {
-            return &disc;
+            return &discovery;
         }
     }
     return nullptr;
@@ -862,12 +860,12 @@ void ImportVICEDialog::connectSignals()
         if (!_validVICEFile) {
             return;
         }
-        vchar64::vice::ViceRipConfig cfg = _session.config();
+        vchar64::vice::ViceRipConfig config = _session.config();
         const int step = _inspectorPanel->rememberedCharsetStep();
-        const int max_off = _allowUnaligned ? 0xFFFF : kMaxCharsetOffset;
-        cfg.charsetOrBitmapAddress = static_cast<uint16_t>(std::clamp(static_cast<int>(cfg.charsetOrBitmapAddress) + delta * step, 0, max_off));
+        const int max_offset = _allowUnaligned ? 0xFFFF : kMaxCharsetOffset;
+        config.charsetOrBitmapAddress = static_cast<uint16_t>(std::clamp(static_cast<int>(config.charsetOrBitmapAddress) + delta * step, 0, max_offset));
         _focusedCharsetStagePin = ViceMemoryMapBar::PinKind::kCharset;
-        applyConfigChange(cfg);
+        applyConfigChange(config);
     });
     connect(_screenCanvas, &ViceViewportCanvas::hoveredCellChanged, this, &ImportVICEDialog::onScreenCanvasHovered);
     connect(_screenCanvas, &ViceViewportCanvas::cellActivated, this, &ImportVICEDialog::onScreenCanvasCellActivated);
@@ -875,23 +873,23 @@ void ImportVICEDialog::connectSignals()
         if (!_validVICEFile) {
             return;
         }
-        vchar64::vice::ViceRipConfig cfg = _session.config();
+        vchar64::vice::ViceRipConfig config = _session.config();
         const int step = _inspectorPanel->rememberedScreenStep();
-        const int max_off = _allowUnaligned ? 0xFFFF : kMaxScreenRamOffset;
-        cfg.screenRamAddress = static_cast<uint16_t>(std::clamp(static_cast<int>(cfg.screenRamAddress) + delta * step, 0, max_off));
+        const int max_offset = _allowUnaligned ? 0xFFFF : kMaxScreenRamOffset;
+        config.screenRamAddress = static_cast<uint16_t>(std::clamp(static_cast<int>(config.screenRamAddress) + delta * step, 0, max_offset));
         _focusedCharsetStagePin = ViceMemoryMapBar::PinKind::kScreenRam;
-        applyConfigChange(cfg);
+        applyConfigChange(config);
     });
     connect(_tilesetCanvas, &ViceViewportCanvas::hoveredCellChanged, this, &ImportVICEDialog::onTilesetCanvasHovered);
     connect(_tilesetCanvas, &ViceViewportCanvas::addressScrubStepped, this, [this](int delta) {
         if (!_validVICEFile) {
             return;
         }
-        vchar64::vice::ViceRipConfig cfg = _session.config();
-        if (cfg.useTileTable && !cfg.pictureRipMode) {
-            ClearExtractedTileOverrides(cfg);
-            cfg.tileTableAddress = static_cast<uint16_t>(std::clamp(static_cast<int>(cfg.tileTableAddress) + delta * 64, 0, 0xFFFF));
-            applyConfigChange(cfg);
+        vchar64::vice::ViceRipConfig config = _session.config();
+        if (config.useTileTable && !config.pictureRipMode) {
+            ClearExtractedTileOverrides(config);
+            config.tileTableAddress = static_cast<uint16_t>(std::clamp(static_cast<int>(config.tileTableAddress) + delta * 64, 0, 0xFFFF));
+            applyConfigChange(config);
         }
     });
     connect(_mapCanvas, &ViceViewportCanvas::hoveredCellChanged, this, &ImportVICEDialog::onMapCanvasHovered);
@@ -900,26 +898,26 @@ void ImportVICEDialog::connectSignals()
         if (!_validVICEFile) {
             return;
         }
-        vchar64::vice::ViceRipConfig cfg = _session.config();
-        if (cfg.mapRamAddress >= 0) {
-            ClearExtractedTileOverrides(cfg);
+        vchar64::vice::ViceRipConfig config = _session.config();
+        if (config.mapRamAddress >= 0) {
+            ClearExtractedTileOverrides(config);
             const int step = _inspectorPanel->rememberedMapStep();
-            cfg.mapRamAddress = std::clamp(cfg.mapRamAddress + delta * step, 0, 0xFFFF);
-            applyConfigChange(cfg);
+            config.mapRamAddress = std::clamp(config.mapRamAddress + delta * step, 0, 0xFFFF);
+            applyConfigChange(config);
         } else {
             const int step = _inspectorPanel->rememberedScreenStep();
-            const int max_off = _allowUnaligned ? 0xFFFF : kMaxScreenRamOffset;
-            cfg.screenRamAddress = static_cast<uint16_t>(std::clamp(static_cast<int>(cfg.screenRamAddress) + delta * step, 0, max_off));
-            applyConfigChange(cfg);
+            const int max_offset = _allowUnaligned ? 0xFFFF : kMaxScreenRamOffset;
+            config.screenRamAddress = static_cast<uint16_t>(std::clamp(static_cast<int>(config.screenRamAddress) + delta * step, 0, max_offset));
+            applyConfigChange(config);
         }
     });
     connect(_mapCanvas, &ViceViewportCanvas::cropRectChanged, this, [this](std::optional<QRect> crop) {
         if (!_validVICEFile) {
             return;
         }
-        vchar64::vice::ViceRipConfig cfg = _session.config();
-        cfg.mapCropRect = crop;
-        applyConfigChange(cfg);
+        vchar64::vice::ViceRipConfig config = _session.config();
+        config.mapCropRect = crop;
+        applyConfigChange(config);
     });
     connect(_applyDuplicateHalfCropBtn, &QPushButton::clicked, this, [this]() {
         if (_activeDuplicateHalfBanner.has_value() && _activeDuplicateHalfBanner->suggestedUniqueCrop.has_value()) {
@@ -930,11 +928,11 @@ void ImportVICEDialog::connectSignals()
         if (!_validVICEFile) {
             return;
         }
-        vchar64::vice::ViceRipConfig cfg = _session.config();
+        vchar64::vice::ViceRipConfig config = _session.config();
         const int step = _allowUnaligned ? 256 : 0x2000;
-        const int max_off = _allowUnaligned ? 0xFFFF : kMaxCharsetOffset;
-        cfg.charsetOrBitmapAddress = static_cast<uint16_t>(std::clamp(static_cast<int>(cfg.charsetOrBitmapAddress) + delta * step, 0, max_off));
-        applyConfigChange(cfg);
+        const int max_offset = _allowUnaligned ? 0xFFFF : kMaxCharsetOffset;
+        config.charsetOrBitmapAddress = static_cast<uint16_t>(std::clamp(static_cast<int>(config.charsetOrBitmapAddress) + delta * step, 0, max_offset));
+        applyConfigChange(config);
     });
 
     // Right Context Inspector: Scenes & Discoveries.
@@ -998,30 +996,30 @@ void ImportVICEDialog::connectSignals()
         cfg.screenRamAddress = static_cast<uint16_t>(bank_base + (cfg.screenRamAddress & 0x3FFFU));
         applyConfigChange(cfg);
     });
-    connect(_inspectorPanel, &ViceInspectorPanel::charModeChanged, this, [this](int idx) {
+    connect(_inspectorPanel, &ViceInspectorPanel::charModeChanged, this, [this](int mode_index) {
         if (!_validVICEFile) {
             return;
         }
-        vchar64::vice::ViceRipConfig cfg = _session.config();
-        ExitBitmapModeToText(cfg);
-        cfg.characterMode = static_cast<uint8_t>(std::clamp(idx, 0, 2));
-        applyConfigChange(cfg);
+        vchar64::vice::ViceRipConfig config = _session.config();
+        ExitBitmapModeToText(config);
+        config.characterMode = static_cast<uint8_t>(std::clamp(mode_index, 0, 2));
+        applyConfigChange(config);
     });
-    connect(_inspectorPanel, &ViceInspectorPanel::fgModeChanged, this, [this](int idx) {
+    connect(_inspectorPanel, &ViceInspectorPanel::fgModeChanged, this, [this](int mode_index) {
         if (!_validVICEFile) {
             return;
         }
-        vchar64::vice::ViceRipConfig cfg = _session.config();
-        cfg.foregroundColorMode = static_cast<uint8_t>(vchar64::vice::ForegroundModeForLegacyComboIndex(idx));
-        applyConfigChange(cfg);
+        vchar64::vice::ViceRipConfig config = _session.config();
+        config.foregroundColorMode = static_cast<uint8_t>(vchar64::vice::ForegroundModeForLegacyComboIndex(mode_index));
+        applyConfigChange(config);
     });
     connect(_inspectorPanel, &ViceInspectorPanel::customColorRamChanged, this, [this](bool enabled, int address) {
         if (!_validVICEFile) {
             return;
         }
-        vchar64::vice::ViceRipConfig cfg = _session.config();
-        cfg.colorRamAddress = enabled ? std::clamp(address, 0, 0xFFFF) : -1;
-        applyConfigChange(cfg);
+        vchar64::vice::ViceRipConfig config = _session.config();
+        config.colorRamAddress = enabled ? std::clamp(address, 0, 0xFFFF) : -1;
+        applyConfigChange(config);
     });
     connect(_inspectorPanel, &ViceInspectorPanel::swatchClicked, this, &ImportVICEDialog::onColorSwatchClicked);
     connect(_inspectorPanel, &ViceInspectorPanel::resetColorsRequested, this, &ImportVICEDialog::onResetColorsClicked);
@@ -1036,94 +1034,94 @@ void ImportVICEDialog::connectSignals()
         if (!_validVICEFile) {
             return;
         }
-        vchar64::vice::ViceRipConfig cfg = _session.config();
-        ExitBitmapModeToText(cfg);
-        ClearExtractedTileOverrides(cfg);
-        cfg.useTileTable = use_tile_table;
+        vchar64::vice::ViceRipConfig config = _session.config();
+        ExitBitmapModeToText(config);
+        ClearExtractedTileOverrides(config);
+        config.useTileTable = use_tile_table;
         if (use_tile_table) {
-            cfg.tileTableAddress = static_cast<uint16_t>(std::clamp(_inspectorPanel->rememberedTileTableAddress(), 0, 0xFFFF));
-            cfg.tileSize = _inspectorPanel->rememberedTileSize();
-            cfg.tileCount = _inspectorPanel->rememberedTileCount();
-            cfg.tileLayout = _inspectorPanel->rememberedTileLayout();
+            config.tileTableAddress = static_cast<uint16_t>(std::clamp(_inspectorPanel->rememberedTileTableAddress(), 0, 0xFFFF));
+            config.tileSize = _inspectorPanel->rememberedTileSize();
+            config.tileCount = _inspectorPanel->rememberedTileCount();
+            config.tileLayout = _inspectorPanel->rememberedTileLayout();
             {
-                const QSignalBlocker b(_footerTilesetCheck);
+                const QSignalBlocker blocker(_footerTilesetCheck);
                 _footerTilesetCheck->setChecked(true);
             }
         } else {
             {
-                const QSignalBlocker b(_footerTilesetCheck);
+                const QSignalBlocker blocker(_footerTilesetCheck);
                 _footerTilesetCheck->setChecked(false);
             }
         }
-        if (cfg.mapRamAddress < 0) {
-            cfg.mapSize = LiveScreenMapDimensions(cfg);
+        if (config.mapRamAddress < 0) {
+            config.mapSize = LiveScreenMapDimensions(config);
         }
-        applyConfigChange(cfg);
+        applyConfigChange(config);
         if (use_tile_table) {
             startPassBMapScan();
         } else {
             restorePassAMapDiscoveries();
         }
     });
-    connect(_inspectorPanel, &ViceInspectorPanel::tileTableAddressChanged, this, [this](int addr) {
+    connect(_inspectorPanel, &ViceInspectorPanel::tileTableAddressChanged, this, [this](int address) {
         if (!_validVICEFile) {
             return;
         }
-        vchar64::vice::ViceRipConfig cfg = _session.config();
-        ExitBitmapModeToText(cfg);
-        ClearExtractedTileOverrides(cfg);
-        cfg.useTileTable = true;
-        cfg.tileTableAddress = static_cast<uint16_t>(std::clamp(addr, 0, 0xFFFF));
-        applyConfigChange(cfg);
+        vchar64::vice::ViceRipConfig config = _session.config();
+        ExitBitmapModeToText(config);
+        ClearExtractedTileOverrides(config);
+        config.useTileTable = true;
+        config.tileTableAddress = static_cast<uint16_t>(std::clamp(address, 0, 0xFFFF));
+        applyConfigChange(config);
     });
-    connect(_inspectorPanel, &ViceInspectorPanel::tileTableAddressDragged, this, [this](int addr) {
+    connect(_inspectorPanel, &ViceInspectorPanel::tileTableAddressDragged, this, [this](int address) {
         if (!_validVICEFile) {
             return;
         }
-        vchar64::vice::ViceRipConfig cfg = _session.config();
-        ExitBitmapModeToText(cfg);
-        ClearExtractedTileOverrides(cfg);
-        cfg.useTileTable = true;
-        cfg.tileTableAddress = static_cast<uint16_t>(std::clamp(addr, 0, 0xFFFF));
-        applyConfigChange(cfg, true);
+        vchar64::vice::ViceRipConfig config = _session.config();
+        ExitBitmapModeToText(config);
+        ClearExtractedTileOverrides(config);
+        config.useTileTable = true;
+        config.tileTableAddress = static_cast<uint16_t>(std::clamp(address, 0, 0xFFFF));
+        applyConfigChange(config, /*coalesce_drag=*/true);
     });
     connect(_inspectorPanel, &ViceInspectorPanel::tileGeometryChanged, this, [this](QSize tile_size, int tile_count, vchar64::vice::ViceTileLayout layout) {
         if (!_validVICEFile) {
             return;
         }
-        vchar64::vice::ViceRipConfig cfg = _session.config();
-        ExitBitmapModeToText(cfg);
-        ClearExtractedTileOverrides(cfg);
-        cfg.useTileTable = true;
-        cfg.tileSize = tile_size;
-        cfg.tileCount = tile_count;
-        cfg.tileLayout = layout;
-        if (cfg.mapRamAddress < 0) {
-            cfg.mapSize = LiveScreenMapDimensions(cfg);
+        vchar64::vice::ViceRipConfig config = _session.config();
+        ExitBitmapModeToText(config);
+        ClearExtractedTileOverrides(config);
+        config.useTileTable = true;
+        config.tileSize = tile_size;
+        config.tileCount = tile_count;
+        config.tileLayout = layout;
+        if (config.mapRamAddress < 0) {
+            config.mapSize = LiveScreenMapDimensions(config);
         }
-        applyConfigChange(cfg);
+        applyConfigChange(config);
         startPassBMapScan();
     });
-    connect(_inspectorPanel, &ViceInspectorPanel::tileColorRamChanged, this, [this](bool enabled, int addr) {
+    connect(_inspectorPanel, &ViceInspectorPanel::tileColorRamChanged, this, [this](bool enabled, int address) {
         if (!_validVICEFile) {
             return;
         }
-        vchar64::vice::ViceRipConfig cfg = _session.config();
-        cfg.tileOrCharColorRamAddress = enabled ? std::clamp(addr, 0, 0xFFFF) : -1;
-        applyConfigChange(cfg);
+        vchar64::vice::ViceRipConfig config = _session.config();
+        config.tileOrCharColorRamAddress = enabled ? std::clamp(address, 0, 0xFFFF) : -1;
+        applyConfigChange(config);
     });
-    connect(_inspectorPanel, &ViceInspectorPanel::materialsRamChanged, this, [this](bool enabled, int addr, bool high_nibble) {
+    connect(_inspectorPanel, &ViceInspectorPanel::materialsRamChanged, this, [this](bool enabled, int address, bool high_nibble) {
         if (!_validVICEFile) {
             return;
         }
-        vchar64::vice::ViceRipConfig cfg = _session.config();
-        cfg.charMaterialsRamAddress = enabled ? std::clamp(addr, 0, 0xFFFF) : -1;
-        cfg.charMaterialsHighNibble = high_nibble;
+        vchar64::vice::ViceRipConfig config = _session.config();
+        config.charMaterialsRamAddress = enabled ? std::clamp(address, 0, 0xFFFF) : -1;
+        config.charMaterialsHighNibble = high_nibble;
         {
-            const QSignalBlocker b(_footerMaterialsCheck);
+            const QSignalBlocker blocker(_footerMaterialsCheck);
             _footerMaterialsCheck->setChecked(enabled);
         }
-        applyConfigChange(cfg);
+        applyConfigChange(config);
     });
 
     // Right Context Inspector: Stage 3 (Map).
@@ -2480,8 +2478,8 @@ void ImportVICEDialog::onColorSwatchClicked(int swatch_slot)
     if (swatch_slot == static_cast<int>(ViceInspectorPanel::SwatchSlot::kFg)) {
         current_color = static_cast<int>(vchar64::vice::EffectiveGlobalForeground(overrides));
     } else {
-        const int idx = std::clamp(swatch_slot, 0, 3);
-        current_color = static_cast<int>(vic[static_cast<size_t>(0x21 + idx)] & 0x0FU);
+        const int register_index = std::clamp(swatch_slot, 0, 3);
+        current_color = static_cast<int>(vic[static_cast<size_t>(0x21 + register_index)] & 0x0FU);
     }
 
     SelectColorDialog color_dialog(this);
@@ -2731,7 +2729,7 @@ void ImportVICEDialog::onTilesetDiscoveryActivated(const vchar64::vice::TilesetD
     }
 
     {
-        const QSignalBlocker b(_footerTilesetCheck);
+        const QSignalBlocker blocker(_footerTilesetCheck);
         _footerTilesetCheck->setChecked(true);
     }
     setActiveStage(ViceViewportToolbar::StageKind::kTileset, false);
@@ -2927,51 +2925,51 @@ void ImportVICEDialog::onCharsetCanvasHovered(const QPoint& cell)
 
 void ImportVICEDialog::onScreenCanvasHovered(const QPoint& cell)
 {
-    const State* const st = _session.previewState();
-    if (!_validVICEFile || st == nullptr || cell.x() < 0 || cell.y() < 0) {
+    const State* const preview_state = _session.previewState();
+    if (!_validVICEFile || preview_state == nullptr || cell.x() < 0 || cell.y() < 0) {
         _viewportToolbar->setHoverText(tr("Click screen cell to highlight glyph"));
         return;
     }
-    const QSize sz = st->getMapSize();
-    if (cell.x() >= sz.width() || cell.y() >= sz.height()) {
+    const QSize map_size = preview_state->getMapSize();
+    if (cell.x() >= map_size.width() || cell.y() >= map_size.height()) {
         return;
     }
-    const size_t idx = static_cast<size_t>(cell.y()) * static_cast<size_t>(sz.width()) + static_cast<size_t>(cell.x());
-    if (idx < st->map().size()) {
-        const unsigned int val = st->map()[idx];
-        const unsigned int addr = (static_cast<unsigned int>(_session.config().screenRamAddress) + static_cast<unsigned int>(idx)) & 0xFFFFU;
-        _viewportToolbar->setHoverText(tr("Screen (%1,%2) -> #%3 @ %4").arg(cell.x()).arg(cell.y()).arg(FormatHex2(val), FormatHex4(addr)));
+    const size_t cell_index = static_cast<size_t>(cell.y()) * static_cast<size_t>(map_size.width()) + static_cast<size_t>(cell.x());
+    if (cell_index < preview_state->map().size()) {
+        const unsigned int screen_code = preview_state->map()[cell_index];
+        const unsigned int address = (static_cast<unsigned int>(_session.config().screenRamAddress) + static_cast<unsigned int>(cell_index)) & 0xFFFFU;
+        _viewportToolbar->setHoverText(tr("Screen (%1,%2) -> #%3 @ %4").arg(cell.x()).arg(cell.y()).arg(FormatHex2(screen_code), FormatHex4(address)));
     }
 }
 
 void ImportVICEDialog::onScreenCanvasCellActivated(const QPoint& cell)
 {
-    const State* const st = _session.previewState();
-    if (!_validVICEFile || st == nullptr || cell.x() < 0 || cell.y() < 0) {
+    const State* const preview_state = _session.previewState();
+    if (!_validVICEFile || preview_state == nullptr || cell.x() < 0 || cell.y() < 0) {
         return;
     }
-    const QSize sz = st->getMapSize();
-    if (cell.x() >= sz.width() || cell.y() >= sz.height()) {
+    const QSize map_size = preview_state->getMapSize();
+    if (cell.x() >= map_size.width() || cell.y() >= map_size.height()) {
         return;
     }
-    const size_t idx = static_cast<size_t>(cell.y()) * static_cast<size_t>(sz.width()) + static_cast<size_t>(cell.x());
-    if (idx < st->map().size()) {
-        const int ch = static_cast<int>(st->map()[idx]);
-        if (ch >= 256) {
+    const size_t cell_index = static_cast<size_t>(cell.y()) * static_cast<size_t>(map_size.width()) + static_cast<size_t>(cell.x());
+    if (cell_index < preview_state->map().size()) {
+        const int char_index = static_cast<int>(preview_state->map()[cell_index]);
+        if (char_index >= 256) {
             _charsetCanvas->setHighlightedCell(std::nullopt, false);
-            _viewportToolbar->setHoverText(tr("Bitmap cell #%1 (outside 0..255 charset view)").arg(ch));
+            _viewportToolbar->setHoverText(tr("Bitmap cell #%1 (outside 0..255 charset view)").arg(char_index));
             return;
         }
-        _charsetCanvas->setHighlightedTileIndex(ch, true);
-        const unsigned int addr = (static_cast<unsigned int>(_session.config().charsetOrBitmapAddress) + static_cast<unsigned int>(ch) * 8U) & 0xFFFFU;
-        _viewportToolbar->setHoverText(tr("Char #%1 @ %2").arg(FormatHex2(static_cast<unsigned int>(ch)), FormatHex4(addr)));
+        _charsetCanvas->setHighlightedTileIndex(char_index, true);
+        const unsigned int address = (static_cast<unsigned int>(_session.config().charsetOrBitmapAddress) + static_cast<unsigned int>(char_index) * 8U) & 0xFFFFU;
+        _viewportToolbar->setHoverText(tr("Char #%1 @ %2").arg(FormatHex2(static_cast<unsigned int>(char_index)), FormatHex4(address)));
     }
 }
 
 void ImportVICEDialog::onTilesetCanvasHovered(const QPoint& cell)
 {
-    const State* const st = _session.previewState();
-    if (!_validVICEFile || st == nullptr || cell.x() < 0 || cell.y() < 0) {
+    const State* const preview_state = _session.previewState();
+    if (!_validVICEFile || preview_state == nullptr || cell.x() < 0 || cell.y() < 0) {
         _viewportToolbar->setHoverText(tr("Alt+Wheel: scrub Tile Table RAM"));
         return;
     }
@@ -2979,59 +2977,59 @@ void ImportVICEDialog::onTilesetCanvasHovered(const QPoint& cell)
     if (grid.width() <= 0) {
         return;
     }
-    const int idx = cell.y() * grid.width() + cell.x();
-    if (idx >= 0 && idx < st->maxTiles()) {
-        _viewportToolbar->setHoverText(FormatTilesetTileHoverText(_session.config(), idx));
+    const int tile_index = cell.y() * grid.width() + cell.x();
+    if (tile_index >= 0 && tile_index < preview_state->maxTiles()) {
+        _viewportToolbar->setHoverText(FormatTilesetTileHoverText(_session.config(), tile_index));
     }
 }
 
 void ImportVICEDialog::onMapCanvasHovered(const QPoint& cell)
 {
-    const State* const st = _session.previewState();
-    if (!_validVICEFile || st == nullptr || cell.x() < 0 || cell.y() < 0) {
+    const State* const preview_state = _session.previewState();
+    if (!_validVICEFile || preview_state == nullptr || cell.x() < 0 || cell.y() < 0) {
         _viewportToolbar->setHoverText(tr("Click map cell to inspect tile"));
         return;
     }
-    const QSize sz = st->getMapSize();
-    if (cell.x() >= sz.width() || cell.y() >= sz.height()) {
+    const QSize map_size = preview_state->getMapSize();
+    if (cell.x() >= map_size.width() || cell.y() >= map_size.height()) {
         return;
     }
-    const size_t offset = static_cast<size_t>(cell.y()) * static_cast<size_t>(sz.width()) + static_cast<size_t>(cell.x());
-    if (offset >= st->map().size()) {
+    const size_t offset = static_cast<size_t>(cell.y()) * static_cast<size_t>(map_size.width()) + static_cast<size_t>(cell.x());
+    if (offset >= preview_state->map().size()) {
         return;
     }
-    const unsigned int tile = st->map()[offset];
-    const vchar64::vice::ViceRipConfig& cfg = _session.config();
-    const bool is_custom = (cfg.mapRamAddress >= 0);
-    const unsigned int base = is_custom ? static_cast<unsigned int>(cfg.mapRamAddress) : static_cast<unsigned int>(cfg.screenRamAddress);
-    const unsigned int stride = (is_custom && cfg.map16BitLE) ? 2U : 1U;
-    const size_t src_idx = vchar64::vice::MapSourceCellIndex(
+    const unsigned int tile = preview_state->map()[offset];
+    const vchar64::vice::ViceRipConfig& config = _session.config();
+    const bool is_custom = (config.mapRamAddress >= 0);
+    const unsigned int base = is_custom ? static_cast<unsigned int>(config.mapRamAddress) : static_cast<unsigned int>(config.screenRamAddress);
+    const unsigned int stride = (is_custom && config.map16BitLE) ? 2U : 1U;
+    const size_t source_index = vchar64::vice::MapSourceCellIndex(
         cell.x(),
         cell.y(),
-        sz.width(),
-        sz.height(),
-        is_custom ? cfg.mapLayout : vchar64::vice::ViceMapLayout::kRowMajor);
-    const unsigned int ram_addr = (base + static_cast<unsigned int>(src_idx) * stride) & 0xFFFFU;
+        map_size.width(),
+        map_size.height(),
+        is_custom ? config.mapLayout : vchar64::vice::ViceMapLayout::kRowMajor);
+    const unsigned int ram_address = (base + static_cast<unsigned int>(source_index) * stride) & 0xFFFFU;
     _viewportToolbar->setHoverText(
         tr("Map (%1,%2) -> Tile #%3 @ %4")
             .arg(cell.x())
             .arg(cell.y())
-            .arg(tile > 0xFFU ? FormatHex4(tile) : FormatHex2(tile), FormatHex4(ram_addr)));
+            .arg(tile > 0xFFU ? FormatHex4(tile) : FormatHex2(tile), FormatHex4(ram_address)));
 }
 
 void ImportVICEDialog::onMapCanvasCellActivated(const QPoint& cell)
 {
-    const State* const st = _session.previewState();
-    if (!_validVICEFile || st == nullptr || _session.config().pictureRipMode || cell.x() < 0 || cell.y() < 0) {
+    const State* const preview_state = _session.previewState();
+    if (!_validVICEFile || preview_state == nullptr || _session.config().pictureRipMode || cell.x() < 0 || cell.y() < 0) {
         return;
     }
-    const QSize sz = st->getMapSize();
-    if (cell.x() >= sz.width() || cell.y() >= sz.height()) {
+    const QSize map_size = preview_state->getMapSize();
+    if (cell.x() >= map_size.width() || cell.y() >= map_size.height()) {
         return;
     }
-    const size_t offset = static_cast<size_t>(cell.y()) * static_cast<size_t>(sz.width()) + static_cast<size_t>(cell.x());
-    if (offset < st->map().size()) {
+    const size_t offset = static_cast<size_t>(cell.y()) * static_cast<size_t>(map_size.width()) + static_cast<size_t>(cell.x());
+    if (offset < preview_state->map().size()) {
         _mapCanvas->setHighlightedCell(cell, false);
-        _viewportToolbar->setInspectedTile(static_cast<int>(st->map()[offset]));
+        _viewportToolbar->setInspectedTile(static_cast<int>(preview_state->map()[offset]));
     }
 }

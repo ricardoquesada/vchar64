@@ -3925,20 +3925,20 @@ void TestViceStudio::testViceHeuristicsV2TilesetsBitmapsAndScenes()
         vic[0x11] = 0x1BU; // Active text mode so $4000 bitmap is dormant.
         vic[0x16] = 0x08U;
         vic[0x18] = 0x14U;
-        const auto snap_res = ViceSnapshot::fromRawMemory(
+        const vchar64::Result<std::shared_ptr<const ViceSnapshot>> snapshot = ViceSnapshot::fromRawMemory(
             std::vector<std::array<uint8_t, 65536>> { ram },
             cram,
             vic,
             0x03U,
-            false,
+            /*isC128=*/false,
             QStringLiteral("synthetic_dormant_bitmap"));
-        QVERIFY(snap_res.isOk());
+        QVERIFY(snapshot.isOk());
 
-        const ViceAnalysisResult analysis = AnalyzeViceSnapshot(*snap_res.value(), 0);
+        const ViceAnalysisResult analysis = AnalyzeViceSnapshot(*snapshot.value(), 0);
         QVERIFY(!analysis.wasCanceled);
         bool found_bitmap_4000 = false;
-        for (const BitmapDiscovery& bm : analysis.bitmaps) {
-            if (bm.address == 0x4000U && !bm.isActiveVic) {
+        for (const BitmapDiscovery& bitmap : analysis.bitmaps) {
+            if (bitmap.address == 0x4000U && !bitmap.isActiveVic) {
                 found_bitmap_4000 = true;
                 break;
             }

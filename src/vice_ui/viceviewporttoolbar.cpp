@@ -14,9 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Shared single-row viewport toolbar for all 4 stages of the VICE Snapshot
-// Workbench.
-
 #include "vice_ui/viceviewporttoolbar.h"
 
 #include <QFrame>
@@ -50,14 +47,14 @@ using ::vchar64::vice::ui::FormatHex4;
     const QString& object_name,
     bool checkable = false)
 {
-    auto* const btn = new QToolButton(parent);
-    btn->setObjectName(object_name);
-    btn->setText(text);
-    btn->setAutoRaise(true);
-    btn->setCheckable(checkable);
-    btn->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    btn->setAttribute(Qt::WA_MacSmallSize);
-    return btn;
+    auto* const button = new QToolButton(parent);
+    button->setObjectName(object_name);
+    button->setText(text);
+    button->setAutoRaise(true);
+    button->setCheckable(checkable);
+    button->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    button->setAttribute(Qt::WA_MacSmallSize);
+    return button;
 }
 
 } // namespace
@@ -163,14 +160,14 @@ void ViceViewportToolbar::buildUi()
     _zoomFitBtn = MakeToolbarButton(tr("Fit"), this, QStringLiteral("viewportZoomFitButton"));
     _zoom100Btn = MakeToolbarButton(tr("100%"), this, QStringLiteral("viewportZoom100Button"));
     _zoom200Btn = MakeToolbarButton(tr("200%"), this, QStringLiteral("viewportZoom200Button"));
-    _gridBtn = MakeToolbarButton(tr("Grid"), this, QStringLiteral("viewportGridButton"), true);
-    _crtBtn = MakeToolbarButton(tr("CRT"), this, QStringLiteral("viewportCrtButton"), true);
+    _gridBtn = MakeToolbarButton(tr("Grid"), this, QStringLiteral("viewportGridButton"), /*checkable=*/true);
+    _crtBtn = MakeToolbarButton(tr("CRT"), this, QStringLiteral("viewportCrtButton"), /*checkable=*/true);
     _crtBtn->setToolTip(tr("Preview PAL chroma bleed and CRT scanlines"));
 
-    _splitMapBtn = MakeToolbarButton(tr("Split Map"), this, QStringLiteral("tilesetSplitMapButton"), true);
+    _splitMapBtn = MakeToolbarButton(tr("Split Map"), this, QStringLiteral("tilesetSplitMapButton"), /*checkable=*/true);
     _splitMapBtn->setToolTip(tr("Show live Map preview beside the Tileset while adjusting tile parameters"));
 
-    _cropToggleBtn = MakeToolbarButton(tr("Crop"), this, QStringLiteral("mapCropToggleButton"), true);
+    _cropToggleBtn = MakeToolbarButton(tr("Crop"), this, QStringLiteral("mapCropToggleButton"), /*checkable=*/true);
     _cropToggleBtn->setToolTip(tr("Drag on the map to select a non-destructive sub-region crop (right-click clears crop)"));
 
     _clearCropBtn = MakeToolbarButton(tr("Clear Crop"), this, QStringLiteral("mapClearCropButton"));

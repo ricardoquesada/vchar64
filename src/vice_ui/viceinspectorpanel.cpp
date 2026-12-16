@@ -14,8 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Right-hand scrollable Context Inspector for the VICE Snapshot Workbench.
-
 #include "vice_ui/viceinspectorpanel.h"
 
 #include <algorithm>
@@ -124,14 +122,14 @@ constexpr int kSwatchGapPx = 2;
     QWidget* parent,
     const QString& object_name = QString())
 {
-    auto* const btn = new QPushButton(text, parent);
+    auto* const button = new QPushButton(text, parent);
     if (!object_name.isEmpty()) {
-        btn->setObjectName(object_name);
+        button->setObjectName(object_name);
     }
-    btn->setAutoDefault(false);
-    btn->setAttribute(Qt::WA_MacSmallSize);
-    btn->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
-    return btn;
+    button->setAutoDefault(false);
+    button->setAttribute(Qt::WA_MacSmallSize);
+    button->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+    return button;
 }
 
 // Builds a compact native step button (`<` / `>`) for address spinboxes.
@@ -140,15 +138,15 @@ constexpr int kSwatchGapPx = 2;
     QWidget* parent,
     const QString& object_name = QString())
 {
-    auto* const btn = new QToolButton(parent);
+    auto* const button = new QToolButton(parent);
     if (!object_name.isEmpty()) {
-        btn->setObjectName(object_name);
+        button->setObjectName(object_name);
     }
-    btn->setText(text);
-    btn->setAutoRaise(true);
-    btn->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    btn->setAttribute(Qt::WA_MacSmallSize);
-    return btn;
+    button->setText(text);
+    button->setAutoRaise(true);
+    button->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    button->setAttribute(Qt::WA_MacSmallSize);
+    return button;
 }
 
 // Sizes a compact QListWidget cleanly to its items up to `max_height_px` so the
@@ -169,9 +167,9 @@ void FitListHeight(QListWidget* list_widget, int row_height_px, int max_height_p
 }
 
 // Maps combo index to ViceTileLayout.
-[[nodiscard]] constexpr vchar64::vice::ViceTileLayout TileLayoutForComboIndex(int idx) noexcept
+[[nodiscard]] constexpr vchar64::vice::ViceTileLayout TileLayoutForComboIndex(int combo_index) noexcept
 {
-    switch (idx) {
+    switch (combo_index) {
     case 1:
         return vchar64::vice::ViceTileLayout::kInterleavedRowMajorFlipY;
     case 2:
@@ -184,9 +182,9 @@ void FitListHeight(QListWidget* list_widget, int row_height_px, int max_height_p
 }
 
 // Maps combo index to ViceMapLayout.
-[[nodiscard]] constexpr vchar64::vice::ViceMapLayout MapLayoutForComboIndex(int idx) noexcept
+[[nodiscard]] constexpr vchar64::vice::ViceMapLayout MapLayoutForComboIndex(int combo_index) noexcept
 {
-    switch (idx) {
+    switch (combo_index) {
     case 1:
         return vchar64::vice::ViceMapLayout::kRowMajorFlipY;
     case 2:
@@ -269,7 +267,7 @@ void ResetStepToAligned(QComboBox* step_combo, QSpinBox* spin, QSlider* slider, 
     if (ram_64k == nullptr) {
         return QIcon();
     }
-    const std::array<QRgb, 4> pal = ResolveMiniPalette(preview_state, active_vic, multicolor_hint);
+    const std::array<QRgb, 4> palette = ResolveMiniPalette(preview_state, active_vic, multicolor_hint);
 
     std::array<int, 16> glyphs { };
     std::array<bool, 256> used { };
@@ -277,12 +275,12 @@ void ResetStepToAligned(QComboBox* step_combo, QSpinBox* spin, QSlider* slider, 
     for (int ch = 0; ch < 256 && count < 16; ++ch) {
         bool all_zero = true;
         bool all_ff = true;
-        for (int r = 0; r < 8; ++r) {
-            const uint8_t b = ram_64k[(static_cast<size_t>(charset_address) + static_cast<size_t>(ch) * 8U + static_cast<size_t>(r)) & 0xFFFFU];
-            if (b != 0x00U) {
+        for (int row = 0; row < 8; ++row) {
+            const uint8_t row_byte = ram_64k[(static_cast<size_t>(charset_address) + static_cast<size_t>(ch) * 8U + static_cast<size_t>(row)) & 0xFFFFU];
+            if (row_byte != 0x00U) {
                 all_zero = false;
             }
-            if (b != 0xFFU) {
+            if (row_byte != 0xFFU) {
                 all_ff = false;
             }
         }
@@ -297,35 +295,35 @@ void ResetStepToAligned(QComboBox* step_combo, QSpinBox* spin, QSlider* slider, 
         }
     }
 
-    QImage img(32, 32, QImage::Format_ARGB32);
-    img.fill(pal[0]);
+    QImage image(32, 32, QImage::Format_ARGB32);
+    image.fill(palette[0]);
     for (int slot = 0; slot < 16; ++slot) {
-        const int g = glyphs[static_cast<size_t>(slot)];
-        const int tx = (slot % 4) * 8;
-        const int ty = (slot / 4) * 8;
+        const int glyph_index = glyphs[static_cast<size_t>(slot)];
+        const int tile_x = (slot % 4) * 8;
+        const int tile_y = (slot / 4) * 8;
         for (int row = 0; row < 8; ++row) {
-            const uint8_t rb = ram_64k[(static_cast<size_t>(charset_address) + static_cast<size_t>(g) * 8U + static_cast<size_t>(row)) & 0xFFFFU];
-            QRgb* const dst = static_cast<QRgb*>(static_cast<void*>(img.scanLine(ty + row))) + tx;
+            const uint8_t row_byte = ram_64k[(static_cast<size_t>(charset_address) + static_cast<size_t>(glyph_index) * 8U + static_cast<size_t>(row)) & 0xFFFFU];
+            QRgb* const dst = static_cast<QRgb*>(static_cast<void*>(image.scanLine(tile_y + row))) + tile_x;
             if (multicolor_hint) {
-                for (unsigned int p = 0U; p < 4U; ++p) {
-                    const QRgb col = pal[(static_cast<unsigned int>(rb) >> (6U - p * 2U)) & 0x03U];
-                    dst[p * 2U] = col;
-                    dst[p * 2U + 1U] = col;
+                for (unsigned int pair_index = 0U; pair_index < 4U; ++pair_index) {
+                    const QRgb pixel_color = palette[(static_cast<unsigned int>(row_byte) >> (6U - pair_index * 2U)) & 0x03U];
+                    dst[pair_index * 2U] = pixel_color;
+                    dst[pair_index * 2U + 1U] = pixel_color;
                 }
             } else {
-                for (unsigned int b = 0U; b < 8U; ++b) {
-                    dst[b] = (((static_cast<unsigned int>(rb) >> (7U - b)) & 0x01U) != 0U) ? pal[3] : pal[0];
+                for (unsigned int bit = 0U; bit < 8U; ++bit) {
+                    dst[bit] = (((static_cast<unsigned int>(row_byte) >> (7U - bit)) & 0x01U) != 0U) ? palette[3] : palette[0];
                 }
             }
         }
     }
 
-    QPixmap pm = QPixmap::fromImage(img.scaled(kCharsetThumbPx, kCharsetThumbPx, Qt::IgnoreAspectRatio, Qt::FastTransformation));
-    QPainter painter(&pm);
+    QPixmap pixmap = QPixmap::fromImage(image.scaled(kCharsetThumbPx, kCharsetThumbPx, Qt::IgnoreAspectRatio, Qt::FastTransformation));
+    QPainter painter(&pixmap);
     painter.setPen(QColor(115, 125, 140, 180));
-    painter.drawRect(0, 0, pm.width() - 1, pm.height() - 1);
+    painter.drawRect(0, 0, pixmap.width() - 1, pixmap.height() - 1);
     painter.end();
-    return QIcon(pm);
+    return QIcon(pixmap);
 }
 
 // Renders a horizontal strip of C64 palette swatches.
@@ -334,20 +332,20 @@ void ResetStepToAligned(QComboBox* step_combo, QSpinBox* spin, QSlider* slider, 
     if (colors.empty()) {
         return QIcon();
     }
-    const int n = static_cast<int>(colors.size());
-    const int w = n * kSwatchChipPx + (n - 1) * kSwatchGapPx + 2;
-    const int h = kSwatchChipPx + 2;
-    QPixmap pm(w, h);
-    pm.fill(Qt::transparent);
-    QPainter painter(&pm);
-    for (int i = 0; i < n; ++i) {
+    const int swatch_count = static_cast<int>(colors.size());
+    const int strip_width = swatch_count * kSwatchChipPx + (swatch_count - 1) * kSwatchGapPx + 2;
+    const int strip_height = kSwatchChipPx + 2;
+    QPixmap pixmap(strip_width, strip_height);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    for (int i = 0; i < swatch_count; ++i) {
         const int x = 1 + i * (kSwatchChipPx + kSwatchGapPx);
         painter.fillRect(QRect(x, 1, kSwatchChipPx, kSwatchChipPx), Palette::getColor(static_cast<int>(colors[static_cast<size_t>(i)] & 0x0FU)));
         painter.setPen(QColor(22, 24, 28, 220));
         painter.drawRect(QRect(x, 1, kSwatchChipPx - 1, kSwatchChipPx - 1));
     }
     painter.end();
-    return QIcon(pm);
+    return QIcon(pixmap);
 }
 
 // Renders a 56x28 thumbnail showing the first 2 decoded tiles of a TilesetDiscovery.
@@ -360,72 +358,72 @@ void ResetStepToAligned(QComboBox* step_combo, QSpinBox* spin, QSlider* slider, 
     if (ram_64k == nullptr) {
         return QIcon();
     }
-    const int tw = std::clamp(discovery.tileSize.width(), 1, 16);
-    const int th = std::clamp(discovery.tileSize.height(), 1, 16);
-    const int tile_area = tw * th;
+    const int tile_width = std::clamp(discovery.tileSize.width(), 1, 16);
+    const int tile_height = std::clamp(discovery.tileSize.height(), 1, 16);
+    const int tile_area = tile_width * tile_height;
     const int count = std::max(1, discovery.tileCount);
-    const bool is_mc = (preview_state != nullptr)
+    const bool is_multicolor = (preview_state != nullptr)
         ? (preview_state->characterMode() == State::CHARACTER_MODE_MULTICOLOR)
         : (active_vic.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR));
-    const std::array<QRgb, 4> pal = ResolveMiniPalette(preview_state, active_vic, is_mc);
+    const std::array<QRgb, 4> palette = ResolveMiniPalette(preview_state, active_vic, is_multicolor);
 
     const int tiles_to_draw = std::min(count, 2);
     QImage strip(kTilesetThumbW, kTilesetThumbH, QImage::Format_ARGB32);
-    strip.fill(pal[0]);
+    strip.fill(palette[0]);
 
-    const int slot_w = kTilesetThumbW / 2;
+    const int slot_width = kTilesetThumbW / 2;
     QPainter strip_painter(&strip);
 
-    for (int t = 0; t < tiles_to_draw; ++t) {
-        QImage tile_img(tw * 8, th * 8, QImage::Format_ARGB32);
-        tile_img.fill(pal[0]);
-        for (int sy = 0; sy < th; ++sy) {
-            for (int sx = 0; sx < tw; ++sx) {
+    for (int tile_index = 0; tile_index < tiles_to_draw; ++tile_index) {
+        QImage tile_image(tile_width * 8, tile_height * 8, QImage::Format_ARGB32);
+        tile_image.fill(palette[0]);
+        for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
+            for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
                 uint8_t ch = 0U;
                 if (discovery.sourceKind == vchar64::vice::TilesetSourceKind::kLiveScreenBlocks
-                    && static_cast<size_t>((t + 1) * tile_area) <= discovery.extractedTileTable.size()) {
-                    ch = static_cast<uint8_t>(discovery.extractedTileTable[static_cast<size_t>(t * tile_area + sy * tw + sx)] & 0xFFU);
+                    && static_cast<size_t>((tile_index + 1) * tile_area) <= discovery.extractedTileTable.size()) {
+                    ch = static_cast<uint8_t>(discovery.extractedTileTable[static_cast<size_t>(tile_index * tile_area + sub_y * tile_width + sub_x)] & 0xFFU);
                 } else {
-                    int off = 0;
+                    int char_offset = 0;
                     switch (discovery.layout) {
                     case vchar64::vice::ViceTileLayout::kInterleavedRowMajorFlipY:
-                        off = t * tile_area + (th - 1 - sy) * tw + sx;
+                        char_offset = tile_index * tile_area + (tile_height - 1 - sub_y) * tile_width + sub_x;
                         break;
                     case vchar64::vice::ViceTileLayout::kInterleavedColMajor:
-                        off = t * tile_area + sx * th + sy;
+                        char_offset = tile_index * tile_area + sub_x * tile_height + sub_y;
                         break;
                     case vchar64::vice::ViceTileLayout::kPlanarRowMajor:
-                        off = (sy * tw + sx) * count + t;
+                        char_offset = (sub_y * tile_width + sub_x) * count + tile_index;
                         break;
                     case vchar64::vice::ViceTileLayout::kInterleavedRowMajor:
                     default:
-                        off = t * tile_area + sy * tw + sx;
+                        char_offset = tile_index * tile_area + sub_y * tile_width + sub_x;
                         break;
                     }
-                    ch = ram_64k[(static_cast<size_t>(discovery.address) + static_cast<size_t>(off)) & 0xFFFFU];
+                    ch = ram_64k[(static_cast<size_t>(discovery.address) + static_cast<size_t>(char_offset)) & 0xFFFFU];
                 }
 
                 for (int row = 0; row < 8; ++row) {
-                    const uint8_t rb = ram_64k[(static_cast<size_t>(discovery.charsetAddress) + static_cast<size_t>(ch) * 8U + static_cast<size_t>(row)) & 0xFFFFU];
-                    QRgb* const dst = static_cast<QRgb*>(static_cast<void*>(tile_img.scanLine(sy * 8 + row))) + sx * 8;
-                    if (is_mc) {
-                        for (unsigned int p = 0U; p < 4U; ++p) {
-                            const QRgb col = pal[(static_cast<unsigned int>(rb) >> (6U - p * 2U)) & 0x03U];
-                            dst[p * 2U] = col;
-                            dst[p * 2U + 1U] = col;
+                    const uint8_t row_byte = ram_64k[(static_cast<size_t>(discovery.charsetAddress) + static_cast<size_t>(ch) * 8U + static_cast<size_t>(row)) & 0xFFFFU];
+                    QRgb* const dst = static_cast<QRgb*>(static_cast<void*>(tile_image.scanLine(sub_y * 8 + row))) + sub_x * 8;
+                    if (is_multicolor) {
+                        for (unsigned int pair_index = 0U; pair_index < 4U; ++pair_index) {
+                            const QRgb pixel_color = palette[(static_cast<unsigned int>(row_byte) >> (6U - pair_index * 2U)) & 0x03U];
+                            dst[pair_index * 2U] = pixel_color;
+                            dst[pair_index * 2U + 1U] = pixel_color;
                         }
                     } else {
-                        for (unsigned int b = 0U; b < 8U; ++b) {
-                            dst[b] = (((static_cast<unsigned int>(rb) >> (7U - b)) & 0x01U) != 0U) ? pal[3] : pal[0];
+                        for (unsigned int bit = 0U; bit < 8U; ++bit) {
+                            dst[bit] = (((static_cast<unsigned int>(row_byte) >> (7U - bit)) & 0x01U) != 0U) ? palette[3] : palette[0];
                         }
                     }
                 }
             }
         }
-        const QImage scaled = tile_img.scaled(slot_w - 2, kTilesetThumbH - 2, Qt::KeepAspectRatio, Qt::FastTransformation);
-        const int dx = t * slot_w + (slot_w - scaled.width()) / 2;
-        const int dy = (kTilesetThumbH - scaled.height()) / 2;
-        strip_painter.drawImage(dx, dy, scaled);
+        const QImage scaled = tile_image.scaled(slot_width - 2, kTilesetThumbH - 2, Qt::KeepAspectRatio, Qt::FastTransformation);
+        const int draw_x = tile_index * slot_width + (slot_width - scaled.width()) / 2;
+        const int draw_y = (kTilesetThumbH - scaled.height()) / 2;
+        strip_painter.drawImage(draw_x, draw_y, scaled);
     }
     strip_painter.setPen(QColor(115, 125, 140, 180));
     strip_painter.drawRect(0, 0, kTilesetThumbW - 1, kTilesetThumbH - 1);
@@ -857,20 +855,20 @@ void ViceInspectorPanel::refreshThumbnails(
     }
 
     // 1. Charset thumbnails.
-    const int cs_count = std::min(_charsetListWidget->count(), static_cast<int>(_charsets.size()));
-    for (int i = 0; i < cs_count; ++i) {
+    const int charset_count = std::min(_charsetListWidget->count(), static_cast<int>(_charsets.size()));
+    for (int i = 0; i < charset_count; ++i) {
         if (QListWidgetItem* const item = _charsetListWidget->item(i)) {
-            const vchar64::vice::CharsetDiscovery& cs = _charsets[static_cast<size_t>(i)];
-            const bool mc = cs.isActiveVic
+            const vchar64::vice::CharsetDiscovery& charset = _charsets[static_cast<size_t>(i)];
+            const bool is_multicolor = charset.isActiveVic
                 ? (_activeVic.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR))
-                : cs.multicolorHint;
-            item->setIcon(RenderCharsetThumb(ram_64k, cs.address, mc, preview_state, _activeVic));
+                : charset.multicolorHint;
+            item->setIcon(RenderCharsetThumb(ram_64k, charset.address, is_multicolor, preview_state, _activeVic));
         }
     }
 
     // 2. Tileset thumbnails.
-    const int ts_count = std::min(_tilesetListWidget->count(), static_cast<int>(_tilesets.size()));
-    for (int i = 0; i < ts_count; ++i) {
+    const int tileset_count = std::min(_tilesetListWidget->count(), static_cast<int>(_tilesets.size()));
+    for (int i = 0; i < tileset_count; ++i) {
         if (QListWidgetItem* const item = _tilesetListWidget->item(i)) {
             item->setIcon(RenderTilesetThumb(ram_64k, _tilesets[static_cast<size_t>(i)], preview_state, _activeVic));
         }
@@ -882,14 +880,14 @@ void ViceInspectorPanel::refreshThumbnails(
         const int map_count = std::min(_mapCandidateListWidget->count(), static_cast<int>(_mapDiscoveries.size()));
         for (int i = 0; i < map_count; ++i) {
             if (QListWidgetItem* const item = _mapCandidateListWidget->item(i)) {
-                const vchar64::vice::MapDiscovery& mp = _mapDiscoveries[static_cast<size_t>(i)];
-                const vchar64::vice::ViceMapLayout effective_layout = mp.layoutInferred ? mp.suggestedLayout : map_layout;
+                const vchar64::vice::MapDiscovery& discovery = _mapDiscoveries[static_cast<size_t>(i)];
+                const vchar64::vice::ViceMapLayout effective_layout = discovery.layoutInferred ? discovery.suggestedLayout : map_layout;
                 const QImage thumb = vchar64::RenderViceMapCandidateThumbnail(
                     atlas,
                     ram_64k,
-                    mp.address,
-                    mp.width,
-                    mp.height,
+                    discovery.address,
+                    discovery.width,
+                    discovery.height,
                     effective_layout,
                     map_16bit_le,
                     kMapThumbW,
@@ -902,8 +900,8 @@ void ViceInspectorPanel::refreshThumbnails(
     }
 
     // 4. Bitmap thumbnails.
-    const int bm_count = std::min(_bitmapListWidget->count(), static_cast<int>(_bitmaps.size()));
-    for (int i = 0; i < bm_count; ++i) {
+    const int bitmap_count = std::min(_bitmapListWidget->count(), static_cast<int>(_bitmaps.size()));
+    for (int i = 0; i < bitmap_count; ++i) {
         if (QListWidgetItem* const item = _bitmapListWidget->item(i)) {
             item->setIcon(RenderBitmapThumb(ram_64k, snapshot->colorRam().data(), _bitmaps[static_cast<size_t>(i)], _activeVic));
         }
@@ -983,9 +981,9 @@ int ViceInspectorPanel::rememberedTileTableAddress() const noexcept
 
 QSize ViceInspectorPanel::rememberedTileSize() const noexcept
 {
-    const int w = (_tileWidthSpin != nullptr) ? _tileWidthSpin->value() : 2;
-    const int h = (_tileHeightSpin != nullptr) ? _tileHeightSpin->value() : 2;
-    return QSize(w, h);
+    const int width = (_tileWidthSpin != nullptr) ? _tileWidthSpin->value() : 2;
+    const int height = (_tileHeightSpin != nullptr) ? _tileHeightSpin->value() : 2;
+    return QSize(width, height);
 }
 
 int ViceInspectorPanel::rememberedTileCount() const noexcept
@@ -1767,9 +1765,9 @@ void ViceInspectorPanel::connectSignals()
         if (item == nullptr) {
             return;
         }
-        const int idx = item->data(Qt::UserRole).toInt();
-        if (idx >= 0 && static_cast<size_t>(idx) < _scenes.size()) {
-            emit sceneActivated(_scenes[static_cast<size_t>(idx)]);
+        const int scene_index = item->data(Qt::UserRole).toInt();
+        if (scene_index >= 0 && static_cast<size_t>(scene_index) < _scenes.size()) {
+            emit sceneActivated(_scenes[static_cast<size_t>(scene_index)]);
         }
     });
 
@@ -1778,18 +1776,18 @@ void ViceInspectorPanel::connectSignals()
         if (item == nullptr) {
             return;
         }
-        const int idx = item->data(Qt::UserRole).toInt();
-        if (idx >= 0 && static_cast<size_t>(idx) < _charsets.size()) {
-            emit charsetDiscoveryActivated(_charsets[static_cast<size_t>(idx)]);
+        const int charset_index = item->data(Qt::UserRole).toInt();
+        if (charset_index >= 0 && static_cast<size_t>(charset_index) < _charsets.size()) {
+            emit charsetDiscoveryActivated(_charsets[static_cast<size_t>(charset_index)]);
         }
     });
     connect(_paletteListWidget, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
         if (item == nullptr) {
             return;
         }
-        const int idx = item->data(Qt::UserRole).toInt();
-        if (idx >= 0 && static_cast<size_t>(idx) < _paletteClusters.size()) {
-            emit paletteClusterActivated(_paletteClusters[static_cast<size_t>(idx)]);
+        const int palette_index = item->data(Qt::UserRole).toInt();
+        if (palette_index >= 0 && static_cast<size_t>(palette_index) < _paletteClusters.size()) {
+            emit paletteClusterActivated(_paletteClusters[static_cast<size_t>(palette_index)]);
         }
     });
 
@@ -1804,13 +1802,13 @@ void ViceInspectorPanel::connectSignals()
         const int step = std::max(1, _charsetAddrSpin->singleStep());
         _charsetAddrSpin->setValue(std::clamp(_charsetAddrSpin->value() + step, 0, _charsetAddrSpin->maximum()));
     });
-    connect(_charsetAddrSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int val) {
+    connect(_charsetAddrSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int address) {
         {
-            const QSignalBlocker b(_charsetSlider);
-            _charsetSlider->setValue(val);
+            const QSignalBlocker blocker(_charsetSlider);
+            _charsetSlider->setValue(address);
         }
         emit focusedPointerChanged(ViceMemoryMapBar::PinKind::kCharset);
-        emit charsetAddressChanged(val);
+        emit charsetAddressChanged(address);
     });
     connect(_charsetAddrSpin, &QSpinBox::editingFinished, this, [this]() {
         if (!_allowUnaligned) {
@@ -1820,12 +1818,12 @@ void ViceInspectorPanel::connectSignals()
             }
         }
     });
-    connect(_charsetSlider, &QSlider::sliderMoved, this, [this](int val) {
+    connect(_charsetSlider, &QSlider::sliderMoved, this, [this](int address) {
         const int step = _allowUnaligned ? std::max(1, _charsetAddrSpin->singleStep()) : 2048;
-        const int max_off = _allowUnaligned ? 0xFFFF : kMaxCharsetOffset;
-        const int target = AlignAddressDown(val, step, max_off);
+        const int max_offset = _allowUnaligned ? 0xFFFF : kMaxCharsetOffset;
+        const int target = AlignAddressDown(address, step, max_offset);
         {
-            const QSignalBlocker b(_charsetAddrSpin);
+            const QSignalBlocker blocker(_charsetAddrSpin);
             _charsetAddrSpin->setValue(target);
         }
         emit focusedPointerChanged(ViceMemoryMapBar::PinKind::kCharset);
@@ -1833,20 +1831,20 @@ void ViceInspectorPanel::connectSignals()
     });
     connect(_charsetSlider, &QSlider::sliderReleased, this, [this]() {
         if (_charsetSlider->value() != _charsetAddrSpin->value()) {
-            const QSignalBlocker b(_charsetSlider);
+            const QSignalBlocker blocker(_charsetSlider);
             _charsetSlider->setValue(_charsetAddrSpin->value());
         }
         emit addressDragFinished();
     });
-    connect(_charsetSlider, &QSlider::valueChanged, this, [this](int val) {
+    connect(_charsetSlider, &QSlider::valueChanged, this, [this](int address) {
         if (_charsetSlider->isSliderDown()) {
             return;
         }
         const int step = _allowUnaligned ? std::max(1, _charsetAddrSpin->singleStep()) : 2048;
-        const int max_off = _allowUnaligned ? 0xFFFF : kMaxCharsetOffset;
-        const int target = AlignAddressDown(val, step, max_off);
+        const int max_offset = _allowUnaligned ? 0xFFFF : kMaxCharsetOffset;
+        const int target = AlignAddressDown(address, step, max_offset);
         if (_charsetSlider->value() != target) {
-            const QSignalBlocker b(_charsetSlider);
+            const QSignalBlocker blocker(_charsetSlider);
             _charsetSlider->setValue(target);
         }
         _charsetAddrSpin->setValue(target);
@@ -1862,13 +1860,13 @@ void ViceInspectorPanel::connectSignals()
         const int step = std::max(1, _screenAddrSpin->singleStep());
         _screenAddrSpin->setValue(std::clamp(_screenAddrSpin->value() + step, 0, _screenAddrSpin->maximum()));
     });
-    connect(_screenAddrSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int val) {
+    connect(_screenAddrSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int address) {
         {
-            const QSignalBlocker b(_screenSlider);
-            _screenSlider->setValue(val);
+            const QSignalBlocker blocker(_screenSlider);
+            _screenSlider->setValue(address);
         }
         emit focusedPointerChanged(ViceMemoryMapBar::PinKind::kScreenRam);
-        emit screenAddressChanged(val);
+        emit screenAddressChanged(address);
     });
     connect(_screenAddrSpin, &QSpinBox::editingFinished, this, [this]() {
         if (!_allowUnaligned) {
@@ -1878,12 +1876,12 @@ void ViceInspectorPanel::connectSignals()
             }
         }
     });
-    connect(_screenSlider, &QSlider::sliderMoved, this, [this](int val) {
+    connect(_screenSlider, &QSlider::sliderMoved, this, [this](int address) {
         const int step = _allowUnaligned ? std::max(1, _screenAddrSpin->singleStep()) : 1024;
-        const int max_off = _allowUnaligned ? 0xFFFF : kMaxScreenRamOffset;
-        const int target = AlignAddressDown(val, step, max_off);
+        const int max_offset = _allowUnaligned ? 0xFFFF : kMaxScreenRamOffset;
+        const int target = AlignAddressDown(address, step, max_offset);
         {
-            const QSignalBlocker b(_screenAddrSpin);
+            const QSignalBlocker blocker(_screenAddrSpin);
             _screenAddrSpin->setValue(target);
         }
         emit focusedPointerChanged(ViceMemoryMapBar::PinKind::kScreenRam);
@@ -1891,20 +1889,20 @@ void ViceInspectorPanel::connectSignals()
     });
     connect(_screenSlider, &QSlider::sliderReleased, this, [this]() {
         if (_screenSlider->value() != _screenAddrSpin->value()) {
-            const QSignalBlocker b(_screenSlider);
+            const QSignalBlocker blocker(_screenSlider);
             _screenSlider->setValue(_screenAddrSpin->value());
         }
         emit addressDragFinished();
     });
-    connect(_screenSlider, &QSlider::valueChanged, this, [this](int val) {
+    connect(_screenSlider, &QSlider::valueChanged, this, [this](int address) {
         if (_screenSlider->isSliderDown()) {
             return;
         }
         const int step = _allowUnaligned ? std::max(1, _screenAddrSpin->singleStep()) : 1024;
-        const int max_off = _allowUnaligned ? 0xFFFF : kMaxScreenRamOffset;
-        const int target = AlignAddressDown(val, step, max_off);
+        const int max_offset = _allowUnaligned ? 0xFFFF : kMaxScreenRamOffset;
+        const int target = AlignAddressDown(address, step, max_offset);
         if (_screenSlider->value() != target) {
-            const QSignalBlocker b(_screenSlider);
+            const QSignalBlocker blocker(_screenSlider);
             _screenSlider->setValue(target);
         }
         _screenAddrSpin->setValue(target);
@@ -1986,9 +1984,9 @@ void ViceInspectorPanel::connectSignals()
         if (item == nullptr) {
             return;
         }
-        const int idx = item->data(Qt::UserRole).toInt();
-        if (idx >= 0 && static_cast<size_t>(idx) < _tilesets.size()) {
-            emit tilesetDiscoveryActivated(_tilesets[static_cast<size_t>(idx)]);
+        const int tileset_index = item->data(Qt::UserRole).toInt();
+        if (tileset_index >= 0 && static_cast<size_t>(tileset_index) < _tilesets.size()) {
+            emit tilesetDiscoveryActivated(_tilesets[static_cast<size_t>(tileset_index)]);
         }
     });
     connect(_layoutStandardRadio, &QRadioButton::toggled, this, [this](bool checked) {
@@ -2009,52 +2007,52 @@ void ViceInspectorPanel::connectSignals()
         const int step = std::max(1, _tileTableAddrSpin->singleStep());
         _tileTableAddrSpin->setValue(std::clamp(_tileTableAddrSpin->value() + step, 0, _tileTableAddrSpin->maximum()));
     });
-    connect(_tileTableAddrSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int val) {
+    connect(_tileTableAddrSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int address) {
         {
-            const QSignalBlocker b(_tileTableSlider);
-            _tileTableSlider->setValue(val);
+            const QSignalBlocker blocker(_tileTableSlider);
+            _tileTableSlider->setValue(address);
         }
-        emit tileTableAddressChanged(val);
+        emit tileTableAddressChanged(address);
     });
-    connect(_tileTableSlider, &QSlider::sliderMoved, this, [this](int val) {
+    connect(_tileTableSlider, &QSlider::sliderMoved, this, [this](int address) {
         const int step = std::max(1, _tileTableAddrSpin->singleStep());
-        const int target = AlignAddressDown(val, step, _tileTableAddrSpin->maximum());
+        const int target = AlignAddressDown(address, step, _tileTableAddrSpin->maximum());
         {
-            const QSignalBlocker b(_tileTableAddrSpin);
+            const QSignalBlocker blocker(_tileTableAddrSpin);
             _tileTableAddrSpin->setValue(target);
         }
         emit tileTableAddressDragged(target);
     });
     connect(_tileTableSlider, &QSlider::sliderReleased, this, [this]() {
         if (_tileTableSlider->value() != _tileTableAddrSpin->value()) {
-            const QSignalBlocker b(_tileTableSlider);
+            const QSignalBlocker blocker(_tileTableSlider);
             _tileTableSlider->setValue(_tileTableAddrSpin->value());
         }
         emit addressDragFinished();
     });
-    connect(_tileTableSlider, &QSlider::valueChanged, this, [this](int val) {
+    connect(_tileTableSlider, &QSlider::valueChanged, this, [this](int address) {
         if (_tileTableSlider->isSliderDown()) {
             return;
         }
         const int step = std::max(1, _tileTableAddrSpin->singleStep());
-        const int target = AlignAddressDown(val, step, _tileTableAddrSpin->maximum());
+        const int target = AlignAddressDown(address, step, _tileTableAddrSpin->maximum());
         if (_tileTableSlider->value() != target) {
-            const QSignalBlocker b(_tileTableSlider);
+            const QSignalBlocker blocker(_tileTableSlider);
             _tileTableSlider->setValue(target);
         }
         _tileTableAddrSpin->setValue(target);
     });
 
-    const auto emit_tile_geom = [this]() {
+    const auto emit_tile_geometry = [this]() {
         emit tileGeometryChanged(
             QSize(_tileWidthSpin->value(), _tileHeightSpin->value()),
             _tileCountSpin->value(),
             TileLayoutForComboIndex(_tileLayoutCombo->currentIndex()));
     };
-    connect(_tileWidthSpin, qOverload<int>(&QSpinBox::valueChanged), this, [emit_tile_geom](int) { emit_tile_geom(); });
-    connect(_tileHeightSpin, qOverload<int>(&QSpinBox::valueChanged), this, [emit_tile_geom](int) { emit_tile_geom(); });
-    connect(_tileCountSpin, qOverload<int>(&QSpinBox::valueChanged), this, [emit_tile_geom](int) { emit_tile_geom(); });
-    connect(_tileLayoutCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [emit_tile_geom](int) { emit_tile_geom(); });
+    connect(_tileWidthSpin, qOverload<int>(&QSpinBox::valueChanged), this, [emit_tile_geometry](int) { emit_tile_geometry(); });
+    connect(_tileHeightSpin, qOverload<int>(&QSpinBox::valueChanged), this, [emit_tile_geometry](int) { emit_tile_geometry(); });
+    connect(_tileCountSpin, qOverload<int>(&QSpinBox::valueChanged), this, [emit_tile_geometry](int) { emit_tile_geometry(); });
+    connect(_tileLayoutCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [emit_tile_geometry](int) { emit_tile_geometry(); });
 
     connect(_tilesAdvancedToggle, &QToolButton::toggled, this, [this](bool expanded) {
         updateAdvancedDrawerUi(_tilesAdvancedToggle, _tilesAdvancedDrawer, expanded);
@@ -2063,9 +2061,9 @@ void ViceInspectorPanel::connectSignals()
         _tileColorRamAddrSpin->setEnabled(_validSnapshot && checked);
         emit tileColorRamChanged(checked, _tileColorRamAddrSpin->value());
     });
-    connect(_tileColorRamAddrSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int val) {
+    connect(_tileColorRamAddrSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int address) {
         if (_tileColorRamCheck->isChecked()) {
-            emit tileColorRamChanged(true, val);
+            emit tileColorRamChanged(true, address);
         }
     });
     connect(_materialsRamCheck, &QCheckBox::toggled, this, [this](bool checked) {
@@ -2073,9 +2071,9 @@ void ViceInspectorPanel::connectSignals()
         _materialsHighNibbleCheck->setEnabled(_validSnapshot && checked);
         emit materialsRamChanged(checked, _materialsRamAddrSpin->value(), _materialsHighNibbleCheck->isChecked());
     });
-    connect(_materialsRamAddrSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int val) {
+    connect(_materialsRamAddrSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int address) {
         if (_materialsRamCheck->isChecked()) {
-            emit materialsRamChanged(true, val, _materialsHighNibbleCheck->isChecked());
+            emit materialsRamChanged(true, address, _materialsHighNibbleCheck->isChecked());
         }
     });
     connect(_materialsHighNibbleCheck, &QCheckBox::toggled, this, [this](bool checked) {
@@ -2090,18 +2088,18 @@ void ViceInspectorPanel::connectSignals()
         if (item == nullptr) {
             return;
         }
-        const int idx = item->data(Qt::UserRole).toInt();
-        if (idx >= 0 && static_cast<size_t>(idx) < _mapDiscoveries.size()) {
-            _cropCandidateIndex = idx;
+        const int map_index = item->data(Qt::UserRole).toInt();
+        if (map_index >= 0 && static_cast<size_t>(map_index) < _mapDiscoveries.size()) {
+            _cropCandidateIndex = map_index;
             updateDuplicateHalfCropChip();
-            emit mapDiscoveryActivated(_mapDiscoveries[static_cast<size_t>(idx)]);
+            emit mapDiscoveryActivated(_mapDiscoveries[static_cast<size_t>(map_index)]);
         }
     });
     connect(_duplicateHalfCropBtn, &QPushButton::clicked, this, [this]() {
         if (_cropCandidateIndex >= 0 && static_cast<size_t>(_cropCandidateIndex) < _mapDiscoveries.size()) {
-            const vchar64::vice::MapDiscovery& mp = _mapDiscoveries[static_cast<size_t>(_cropCandidateIndex)];
-            if (mp.isDuplicateHalf && mp.suggestedUniqueCrop.has_value()) {
-                emit mapDuplicateHalfCropActivated(mp, *mp.suggestedUniqueCrop);
+            const vchar64::vice::MapDiscovery& discovery = _mapDiscoveries[static_cast<size_t>(_cropCandidateIndex)];
+            if (discovery.isDuplicateHalf && discovery.suggestedUniqueCrop.has_value()) {
+                emit mapDuplicateHalfCropActivated(discovery, *discovery.suggestedUniqueCrop);
             }
         }
     });
@@ -2123,20 +2121,20 @@ void ViceInspectorPanel::connectSignals()
         const int step = std::max(1, _mapAddrSpin->singleStep());
         _mapAddrSpin->setValue(std::clamp(_mapAddrSpin->value() + step, 0, _mapAddrSpin->maximum()));
     });
-    connect(_mapAddrSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int val) {
+    connect(_mapAddrSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int address) {
         {
-            const QSignalBlocker b(_mapSlider);
-            _mapSlider->setValue(val);
+            const QSignalBlocker blocker(_mapSlider);
+            _mapSlider->setValue(address);
         }
         if (_mapSourceCustomRadio->isChecked()) {
-            emit mapAddressChanged(val);
+            emit mapAddressChanged(address);
         }
     });
-    connect(_mapSlider, &QSlider::sliderMoved, this, [this](int val) {
+    connect(_mapSlider, &QSlider::sliderMoved, this, [this](int address) {
         const int step = std::max(1, _mapAddrSpin->singleStep());
-        const int target = AlignAddressDown(val, step, _mapAddrSpin->maximum());
+        const int target = AlignAddressDown(address, step, _mapAddrSpin->maximum());
         {
-            const QSignalBlocker b(_mapAddrSpin);
+            const QSignalBlocker blocker(_mapAddrSpin);
             _mapAddrSpin->setValue(target);
         }
         if (_mapSourceCustomRadio->isChecked()) {
@@ -2145,28 +2143,28 @@ void ViceInspectorPanel::connectSignals()
     });
     connect(_mapSlider, &QSlider::sliderReleased, this, [this]() {
         if (_mapSlider->value() != _mapAddrSpin->value()) {
-            const QSignalBlocker b(_mapSlider);
+            const QSignalBlocker blocker(_mapSlider);
             _mapSlider->setValue(_mapAddrSpin->value());
         }
         emit addressDragFinished();
     });
-    connect(_mapSlider, &QSlider::valueChanged, this, [this](int val) {
+    connect(_mapSlider, &QSlider::valueChanged, this, [this](int address) {
         if (_mapSlider->isSliderDown()) {
             return;
         }
         const int step = std::max(1, _mapAddrSpin->singleStep());
-        const int target = AlignAddressDown(val, step, _mapAddrSpin->maximum());
+        const int target = AlignAddressDown(address, step, _mapAddrSpin->maximum());
         if (_mapSlider->value() != target) {
-            const QSignalBlocker b(_mapSlider);
+            const QSignalBlocker blocker(_mapSlider);
             _mapSlider->setValue(target);
         }
         _mapAddrSpin->setValue(target);
     });
-    connect(_mapStepCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
-        if (idx < 0) {
+    connect(_mapStepCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int step_index) {
+        if (step_index < 0) {
             return;
         }
-        const int step = _mapStepCombo->itemData(idx).toInt();
+        const int step = _mapStepCombo->itemData(step_index).toInt();
         if (step > 0) {
             _mapAddrSpin->setSingleStep(step);
             _mapSlider->setSingleStep(step);
@@ -2174,7 +2172,7 @@ void ViceInspectorPanel::connectSignals()
         }
     });
 
-    const auto emit_map_geom = [this]() {
+    const auto emit_map_geometry = [this]() {
         if (_mapSourceCustomRadio->isChecked()) {
             emit mapGeometryChanged(
                 QSize(_mapWidthSpin->value(), _mapHeightSpin->value()),
@@ -2182,26 +2180,26 @@ void ViceInspectorPanel::connectSignals()
                 _map16BitCheck->isChecked());
         }
     };
-    connect(_mapWidthSpin, qOverload<int>(&QSpinBox::valueChanged), this, [emit_map_geom](int) { emit_map_geom(); });
+    connect(_mapWidthSpin, qOverload<int>(&QSpinBox::valueChanged), this, [emit_map_geometry](int) { emit_map_geometry(); });
     connect(_mapWidthHalfBtn, &QPushButton::clicked, this, [this]() {
         _mapWidthSpin->setValue(std::max(1, _mapWidthSpin->value() / 2));
     });
     connect(_mapWidthDoubleBtn, &QPushButton::clicked, this, [this]() {
         _mapWidthSpin->setValue(std::min(kMaxUiMapDimension, _mapWidthSpin->value() * 2));
     });
-    connect(_mapHeightSpin, qOverload<int>(&QSpinBox::valueChanged), this, [emit_map_geom](int) { emit_map_geom(); });
+    connect(_mapHeightSpin, qOverload<int>(&QSpinBox::valueChanged), this, [emit_map_geometry](int) { emit_map_geometry(); });
     connect(_mapAutoHeightBtn, &QPushButton::clicked, this, &ViceInspectorPanel::autoHeightRequested);
-    connect(_mapLayoutCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [emit_map_geom](int) { emit_map_geom(); });
-    connect(_map16BitCheck, &QCheckBox::toggled, this, [emit_map_geom](bool) { emit_map_geom(); });
+    connect(_mapLayoutCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [emit_map_geometry](int) { emit_map_geometry(); });
+    connect(_map16BitCheck, &QCheckBox::toggled, this, [emit_map_geometry](bool) { emit_map_geometry(); });
 
     // Stage 3: Bitmap candidates & controls.
     connect(_bitmapListWidget, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
         if (item == nullptr) {
             return;
         }
-        const int idx = item->data(Qt::UserRole).toInt();
-        if (idx >= 0 && static_cast<size_t>(idx) < _bitmaps.size()) {
-            emit bitmapDiscoveryActivated(_bitmaps[static_cast<size_t>(idx)]);
+        const int bitmap_index = item->data(Qt::UserRole).toInt();
+        if (bitmap_index >= 0 && static_cast<size_t>(bitmap_index) < _bitmaps.size()) {
+            emit bitmapDiscoveryActivated(_bitmaps[static_cast<size_t>(bitmap_index)]);
         }
     });
     connect(_bitmapPrevBtn, &QToolButton::clicked, this, [this]() {
@@ -2212,26 +2210,26 @@ void ViceInspectorPanel::connectSignals()
         const int step = _allowUnaligned ? 256 : 0x2000;
         _bitmapAddrSpin->setValue(std::clamp(_bitmapAddrSpin->value() + step, 0, _bitmapAddrSpin->maximum()));
     });
-    connect(_bitmapAddrSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int val) {
+    connect(_bitmapAddrSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int address) {
         {
-            const QSignalBlocker b(_bitmapSlider);
-            _bitmapSlider->setValue(val);
+            const QSignalBlocker blocker(_bitmapSlider);
+            _bitmapSlider->setValue(address);
         }
-        emit bitmapAddressChanged(val);
+        emit bitmapAddressChanged(address);
     });
-    connect(_bitmapSlider, &QSlider::sliderMoved, this, [this](int val) {
+    connect(_bitmapSlider, &QSlider::sliderMoved, this, [this](int address) {
         const int step = _allowUnaligned ? 256 : 0x2000;
-        const int max_off = _allowUnaligned ? 0xFFFF : kMaxCharsetOffset;
-        const int target = AlignAddressDown(val, step, max_off);
+        const int max_offset = _allowUnaligned ? 0xFFFF : kMaxCharsetOffset;
+        const int target = AlignAddressDown(address, step, max_offset);
         {
-            const QSignalBlocker b(_bitmapAddrSpin);
+            const QSignalBlocker blocker(_bitmapAddrSpin);
             _bitmapAddrSpin->setValue(target);
         }
         emit bitmapAddressDragged(target);
     });
     connect(_bitmapSlider, &QSlider::sliderReleased, this, [this]() {
         if (_bitmapSlider->value() != _bitmapAddrSpin->value()) {
-            const QSignalBlocker b(_bitmapSlider);
+            const QSignalBlocker blocker(_bitmapSlider);
             _bitmapSlider->setValue(_bitmapAddrSpin->value());
         }
         emit addressDragFinished();

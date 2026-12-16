@@ -14,9 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Single-pass macro expansion and host shell-quoting helpers for External Build
-// and Run Commands (`F5`).
-
 #include "externalcommand.h"
 
 #include <array>
@@ -223,78 +220,78 @@ QString expandMacros(
     bool in_single_quote = false;
     bool just_opened_quote = false;
 
-    qsizetype pos = 0;
-    while (pos < length) {
-        const QChar current = template_view.at(pos);
+    qsizetype cursor = 0;
+    while (cursor < length) {
+        const QChar current = template_view.at(cursor);
 
         if (current == QLatin1Char('%')) {
-            qsizetype matched_len = 0;
+            qsizetype matched_length = 0;
             size_t matched_index = 0U;
-            const QStringView remaining = template_view.mid(pos);
+            const QStringView remaining = template_view.mid(cursor);
             for (size_t i = 0U; i < kMacroTokens.size(); ++i) {
                 if (remaining.startsWith(kMacroTokens[i])) {
-                    matched_len = kMacroTokens[i].size();
+                    matched_length = kMacroTokens[i].size();
                     matched_index = i;
                     break;
                 }
             }
 
-            if (matched_len > 0) {
+            if (matched_length > 0) {
                 const QString& raw_value = macro_values[matched_index];
-                const qsizetype next_pos = pos + matched_len;
-                const bool has_next = (next_pos < length);
+                const qsizetype next_cursor = cursor + matched_length;
+                const bool has_next = (next_cursor < length);
 
                 if (!shell_quote) {
                     expanded.append(raw_value);
-                    pos = next_pos;
+                    cursor = next_cursor;
                     just_opened_quote = false;
                     continue;
                 }
 
 #ifdef Q_OS_WIN
                 if (in_double_quote && just_opened_quote && has_next
-                    && template_view.at(next_pos) == QLatin1Char('"')) {
+                    && template_view.at(next_cursor) == QLatin1Char('"')) {
                     expanded.chop(1);
                     expanded.append(QuoteShellArgument(raw_value));
-                    pos = next_pos + 1;
+                    cursor = next_cursor + 1;
                     in_double_quote = false;
                     just_opened_quote = false;
                     continue;
                 }
                 if (in_double_quote) {
                     const bool followed_by_closing_quote = has_next
-                        && template_view.at(next_pos) == QLatin1Char('"');
+                        && template_view.at(next_cursor) == QLatin1Char('"');
                     AppendWindowsInsideDoubleQuotes(expanded, raw_value, followed_by_closing_quote);
-                    pos = next_pos;
+                    cursor = next_cursor;
                     just_opened_quote = false;
                     continue;
                 }
                 expanded.append(QuoteShellArgument(raw_value));
-                pos = next_pos;
+                cursor = next_cursor;
                 just_opened_quote = false;
                 continue;
 #else
                 if (in_single_quote) {
                     if (just_opened_quote && has_next
-                        && template_view.at(next_pos) == QLatin1Char('\'')) {
+                        && template_view.at(next_cursor) == QLatin1Char('\'')) {
                         expanded.chop(1);
                         expanded.append(QuoteShellArgument(raw_value));
-                        pos = next_pos + 1;
+                        cursor = next_cursor + 1;
                         in_single_quote = false;
                         just_opened_quote = false;
                     } else {
                         expanded.append(EscapeInsideSingleQuotes(raw_value));
-                        pos = next_pos;
+                        cursor = next_cursor;
                         just_opened_quote = false;
                     }
                     continue;
                 }
                 if (in_double_quote) {
                     if (just_opened_quote && has_next
-                        && template_view.at(next_pos) == QLatin1Char('"')) {
+                        && template_view.at(next_cursor) == QLatin1Char('"')) {
                         expanded.chop(1);
                         expanded.append(QuoteShellArgument(raw_value));
-                        pos = next_pos + 1;
+                        cursor = next_cursor + 1;
                         in_double_quote = false;
                         just_opened_quote = false;
                         continue;
@@ -305,19 +302,19 @@ QString expandMacros(
                         expanded.append(QLatin1Char('"'));
                     }
                     expanded.append(QuoteShellArgument(raw_value));
-                    if (has_next && template_view.at(next_pos) == QLatin1Char('"')) {
-                        pos = next_pos + 1;
+                    if (has_next && template_view.at(next_cursor) == QLatin1Char('"')) {
+                        cursor = next_cursor + 1;
                         in_double_quote = false;
                         just_opened_quote = false;
                     } else {
                         expanded.append(QLatin1Char('"'));
-                        pos = next_pos;
+                        cursor = next_cursor;
                         just_opened_quote = true;
                     }
                     continue;
                 }
                 expanded.append(QuoteShellArgument(raw_value));
-                pos = next_pos;
+                cursor = next_cursor;
                 just_opened_quote = false;
                 continue;
 #endif
@@ -326,10 +323,10 @@ QString expandMacros(
 
         if (shell_quote) {
 #ifndef Q_OS_WIN
-            if (current == QLatin1Char('\\') && !in_single_quote && pos + 1 < length) {
+            if (current == QLatin1Char('\\') && !in_single_quote && cursor + 1 < length) {
                 expanded.append(current);
-                expanded.append(template_view.at(pos + 1));
-                pos += 2;
+                expanded.append(template_view.at(cursor + 1));
+                cursor += 2;
                 just_opened_quote = false;
                 continue;
             }
@@ -337,7 +334,7 @@ QString expandMacros(
                 in_single_quote = !in_single_quote;
                 just_opened_quote = in_single_quote;
                 expanded.append(current);
-                ++pos;
+                ++cursor;
                 continue;
             }
 #endif
@@ -345,14 +342,14 @@ QString expandMacros(
                 in_double_quote = !in_double_quote;
                 just_opened_quote = in_double_quote;
                 expanded.append(current);
-                ++pos;
+                ++cursor;
                 continue;
             }
         }
 
         expanded.append(current);
         just_opened_quote = false;
-        ++pos;
+        ++cursor;
     }
 
     return expanded;

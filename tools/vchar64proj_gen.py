@@ -139,7 +139,14 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-  """Parses CLI arguments and generates the VChar64 project file."""
+  """Parses CLI arguments and generates the VChar64 project file.
+
+  Args:
+    argv: Optional argument sequence; when None, reads from `sys.argv[1:]`.
+
+  Returns:
+    Process exit code (0 on success).
+  """
   parsed_args = _build_parser().parse_args(argv)
   generate_project(
       charset_path=parsed_args.charset,

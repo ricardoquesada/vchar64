@@ -14,14 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Pure headless static RAM analyzer for VICE C64/C128 snapshots. Performs
-// active VIC-II pinning, register-safe 6502 static VIC-II write clustering
-// ($D011/$D016/$D018/$DD00/$D021..$D024), half/full 1bpp+2bpp charset
-// detection with sprite and bitmap rejection, 8 KiB bitmap detection,
-// live-screen and dormant visual-seam tileset detection, multi-threshold and
-// reverse-lookup map discovery with visual-seam orientation inference,
-// cross-layer Scene Bundle synthesis, and 256-page memory classification.
-
 #include "vice/vicememoryanalyzer.h"
 
 #include <algorithm>
@@ -631,19 +623,19 @@ struct CharsetSlotMetrics {
     // high bytes on `LD{A,X,Y} #imm; ST{A,X,Y} abs` and valid `JSR/JMP/RTS/RTI`
     // control-flow density rather than matching dithered pixel pairs.
     for (int offset = 0; offset <= byte_count - 5; ++offset) {
-        const uint8_t op = block[offset];
-        if (op == 0x20U || op == 0x4CU) {
-            const uint8_t hi = block[offset + 2];
-            if (hi >= 0x08U && hi <= 0xFBU) {
+        const uint8_t opcode = block[offset];
+        if (opcode == 0x20U || opcode == 0x4CU) {
+            const uint8_t target_high_byte = block[offset + 2];
+            if (target_high_byte >= 0x08U && target_high_byte <= 0xFBU) {
                 ++metrics.control_flow_hits;
             }
-        } else if (op == 0x60U || op == 0x40U) {
+        } else if (opcode == 0x60U || opcode == 0x40U) {
             ++metrics.control_flow_hits;
-        } else if (op == 0xA9U || op == 0xA2U || op == 0xA0U) {
-            const uint8_t st = block[offset + 2];
-            if (st == 0x8DU || st == 0x8EU || st == 0x8CU) {
-                const uint8_t hi = block[offset + 4];
-                if (hi >= 0x02U) {
+        } else if (opcode == 0xA9U || opcode == 0xA2U || opcode == 0xA0U) {
+            const uint8_t store_opcode = block[offset + 2];
+            if (store_opcode == 0x8DU || store_opcode == 0x8EU || store_opcode == 0x8CU) {
+                const uint8_t target_high_byte = block[offset + 4];
+                if (target_high_byte >= 0x02U) {
                     ++metrics.abs_load_store_hits;
                 }
             }
