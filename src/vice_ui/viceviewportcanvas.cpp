@@ -185,6 +185,7 @@ void ViceViewportCanvas::setViewMode(ViewMode mode)
         return;
     }
     _viewMode = mode;
+    _crtCacheValid = false;
     _cropDragging = false;
     _highlightedCell.reset();
     if (_viewMode != ViewMode::WorldMap) {
@@ -202,6 +203,7 @@ ViceViewportCanvas::ViewMode ViceViewportCanvas::viewMode() const noexcept
 void ViceViewportCanvas::refreshContent()
 {
     _charsetImageDirty = true;
+    _crtCacheValid = false;
     if (_state != nullptr) {
         const QSize grid = gridDimensions();
         const QRect grid_bounds(QPoint(0, 0), grid);
@@ -260,6 +262,7 @@ void ViceViewportCanvas::setCrtPreviewEnabled(bool enabled)
         return;
     }
     _displayCrtPreview = enabled;
+    _crtCacheValid = false;
     update();
 }
 
@@ -739,9 +742,14 @@ void ViceViewportCanvas::leaveEvent(QEvent* event)
 
 void ViceViewportCanvas::paintCharsetContent(QPainter& painter, const QRectF& exposed_logical)
 {
+    const bool was_charset_dirty = _charsetImageDirty;
+    const CharsetCacheKey previous_charset_key = _cachedCharsetKey;
     const QImage charset_image = renderedCharsetImage();
     if (charset_image.isNull()) {
         return;
+    }
+    if (was_charset_dirty || (_cachedCharsetKey != previous_charset_key)) {
+        _crtCacheValid = false;
     }
 
     const QRectF content_rect(0.0, 0.0, static_cast<qreal>(charset_image.width()), static_cast<qreal>(charset_image.height()));
@@ -750,12 +758,47 @@ void ViceViewportCanvas::paintCharsetContent(QPainter& painter, const QRectF& ex
     }
 
     if (_displayCrtPreview) {
-        vchar64::CrtFilterOptions crt_options;
-        crt_options.enabled = true;
-        crt_options.palChromaBleed = true;
-        crt_options.scanlines = false;
-        const QImage filtered = vchar64::ApplyCrtPalEffect(charset_image, crt_options);
-        painter.drawImage(content_rect, filtered);
+        const QSize region_pixel_size = charset_image.size();
+        const CrtCacheKey crt_key {
+            _viewMode,
+            0,
+            kCharsetGridCols,
+            0,
+            kCharsetGridRows,
+            Palette::activePalette(),
+            region_pixel_size,
+            _displayCrtPreview,
+        };
+        bool crt_ready = _crtCacheValid
+            && (_crtCacheKey == crt_key)
+            && (_crtScratchBuffer.size() == region_pixel_size)
+            && (_crtScratchBuffer.format() == QImage::Format_ARGB32);
+
+        if (!crt_ready) {
+            if (EnsureScratchBuffer(
+                    _crtScratchBuffer,
+                    region_pixel_size.width(),
+                    region_pixel_size.height(),
+                    QImage::Format_ARGB32)) {
+                QPainter crt_painter(&_crtScratchBuffer);
+                crt_painter.setCompositionMode(QPainter::CompositionMode_Source);
+                crt_painter.drawImage(0, 0, charset_image);
+                crt_painter.end();
+
+                vchar64::CrtFilterOptions crt_options;
+                crt_options.enabled = true;
+                crt_options.palChromaBleed = true;
+                crt_options.scanlines = false;
+                vchar64::ApplyCrtPalEffectInPlace(_crtScratchBuffer, crt_options);
+                _crtCacheKey = crt_key;
+                _crtCacheValid = true;
+                crt_ready = true;
+            } else {
+                _crtCacheValid = false;
+            }
+        }
+
+        painter.drawImage(content_rect, crt_ready ? _crtScratchBuffer : charset_image);
         if (zoomFactor() >= kMinScanlineZoom) {
             PaintContentScanlines(painter, 0.0, content_rect.width(), 0, charset_image.height());
         }
@@ -846,95 +889,126 @@ void ViceViewportCanvas::paintGridContent(QPainter& painter, const QRectF& expos
 
     // Allocate _crtScratchBuffer as straight Format_ARGB32 (not premultiplied)
     // and cap the region at kMaxCrtRegionDimension (2048x2048 C64 px) so
-    // ApplyCrtPalEffect() runs in place without a convertToFormat() copy.
-    // Scanlines stay disabled inside the PAL filter and are painted directly in
-    // content space at zoom >= kMinScanlineZoom (2.0) to avoid moire aliasing.
-    if (use_crt_path && EnsureScratchBuffer(_crtScratchBuffer, crt_region_width, crt_region_height, QImage::Format_ARGB32)) {
-        if (is_tileset) {
-            _crtScratchBuffer.fill(background_rgba);
-        }
-        if (use_direct_viewport) {
-            for (int row = start_row; row < end_row; ++row) {
-                for (int col = start_col; col < end_col; ++col) {
-                    const QPoint cell(col, row);
-                    const int tile_index = resolve_cell_tile(cell);
-                    if (tile_index < 0) {
-                        continue;
-                    }
-                    const int forced_foreground = use_per_char_colors ? _state->getColorFromMap(cell) : -1;
-                    const int forced_screen = (use_per_char_colors && _state->isBitmapMode())
-                        ? _state->getScreenColorFromMap(cell)
-                        : -1;
-                    DocumentImageRenderer::drawTileToImage(
-                        *_state,
-                        _crtScratchBuffer,
-                        (col - start_col) * tile_pixel_width,
-                        (row - start_row) * tile_pixel_height,
-                        tile_index,
-                        tile_width,
-                        tile_height,
-                        false,
-                        forced_foreground,
-                        forced_screen);
+    // ApplyCrtPalEffectInPlace() filters directly with zero copy, and cache the
+    // filtered image across hover and crop-box repaints. Scanlines stay disabled
+    // inside the PAL filter and are painted directly in content space at
+    // zoom >= kMinScanlineZoom (2.0) to avoid moire aliasing.
+    if (use_crt_path) {
+        const QSize region_pixel_size(crt_region_width, crt_region_height);
+        const CrtCacheKey crt_key {
+            _viewMode,
+            start_col,
+            end_col,
+            start_row,
+            end_row,
+            Palette::activePalette(),
+            region_pixel_size,
+            _displayCrtPreview,
+        };
+        const bool atlas_changed = !use_direct_viewport && (_atlasCache->lastSyncedTileCount() > 0);
+        bool crt_ready = _crtCacheValid
+            && !atlas_changed
+            && (_crtCacheKey == crt_key)
+            && (_crtScratchBuffer.size() == region_pixel_size)
+            && (_crtScratchBuffer.format() == QImage::Format_ARGB32);
+
+        if (!crt_ready) {
+            if (EnsureScratchBuffer(_crtScratchBuffer, crt_region_width, crt_region_height, QImage::Format_ARGB32)) {
+                if (is_tileset) {
+                    _crtScratchBuffer.fill(background_rgba);
                 }
-            }
-        } else {
-            QPainter crt_painter(&_crtScratchBuffer);
-            const QImage& base_atlas = _atlasCache->atlasImage();
-            std::array<const QImage*, 16> color_atlases { };
-            for (int row = start_row; row < end_row; ++row) {
-                for (int col = start_col; col < end_col; ++col) {
-                    const QPoint cell(col, row);
-                    const int tile_index = resolve_cell_tile(cell);
-                    if (tile_index < 0) {
-                        continue;
-                    }
-                    const QImage* atlas = &base_atlas;
-                    if (use_per_char_colors) {
-                        const size_t color_index = static_cast<size_t>(
-                            static_cast<unsigned int>(_state->getColorFromMap(cell)) & 0x0FU);
-                        if (color_atlases[color_index] == nullptr) {
-                            color_atlases[color_index] = &_atlasCache->atlasImageForColor(
+                if (use_direct_viewport) {
+                    for (int row = start_row; row < end_row; ++row) {
+                        for (int col = start_col; col < end_col; ++col) {
+                            const QPoint cell(col, row);
+                            const int tile_index = resolve_cell_tile(cell);
+                            if (tile_index < 0) {
+                                continue;
+                            }
+                            const int forced_foreground = use_per_char_colors ? _state->getColorFromMap(cell) : -1;
+                            const int forced_screen = (use_per_char_colors && _state->isBitmapMode())
+                                ? _state->getScreenColorFromMap(cell)
+                                : -1;
+                            DocumentImageRenderer::drawTileToImage(
                                 *_state,
-                                static_cast<int>(color_index));
-                        }
-                        atlas = color_atlases[color_index];
-                    }
-                    if (atlas != nullptr && !atlas->isNull()) {
-                        crt_painter.drawImage(
-                            QRect(
+                                _crtScratchBuffer,
                                 (col - start_col) * tile_pixel_width,
                                 (row - start_row) * tile_pixel_height,
-                                tile_pixel_width,
-                                tile_pixel_height),
-                            *atlas,
-                            _atlasCache->sourceRectForTile(tile_index));
+                                tile_index,
+                                tile_width,
+                                tile_height,
+                                false,
+                                forced_foreground,
+                                forced_screen);
+                        }
                     }
+                } else {
+                    QPainter crt_painter(&_crtScratchBuffer);
+                    const QImage& base_atlas = _atlasCache->atlasImage();
+                    std::array<const QImage*, 16> color_atlases { };
+                    for (int row = start_row; row < end_row; ++row) {
+                        for (int col = start_col; col < end_col; ++col) {
+                            const QPoint cell(col, row);
+                            const int tile_index = resolve_cell_tile(cell);
+                            if (tile_index < 0) {
+                                continue;
+                            }
+                            const QImage* atlas = &base_atlas;
+                            if (use_per_char_colors) {
+                                const size_t color_index = static_cast<size_t>(
+                                    static_cast<unsigned int>(_state->getColorFromMap(cell)) & 0x0FU);
+                                if (color_atlases[color_index] == nullptr) {
+                                    color_atlases[color_index] = &_atlasCache->atlasImageForColor(
+                                        *_state,
+                                        static_cast<int>(color_index));
+                                }
+                                atlas = color_atlases[color_index];
+                            }
+                            if (atlas != nullptr && !atlas->isNull()) {
+                                crt_painter.drawImage(
+                                    QRect(
+                                        (col - start_col) * tile_pixel_width,
+                                        (row - start_row) * tile_pixel_height,
+                                        tile_pixel_width,
+                                        tile_pixel_height),
+                                    *atlas,
+                                    _atlasCache->sourceRectForTile(tile_index));
+                            }
+                        }
+                    }
+                    crt_painter.end();
                 }
+
+                vchar64::CrtFilterOptions crt_options;
+                crt_options.enabled = true;
+                crt_options.palChromaBleed = true;
+                crt_options.scanlines = false;
+                vchar64::ApplyCrtPalEffectInPlace(_crtScratchBuffer, crt_options);
+                _crtCacheKey = crt_key;
+                _crtCacheValid = true;
+                crt_ready = true;
+            } else {
+                _crtCacheValid = false;
             }
-            crt_painter.end();
         }
 
-        vchar64::CrtFilterOptions crt_options;
-        crt_options.enabled = true;
-        crt_options.palChromaBleed = true;
-        crt_options.scanlines = false;
-        const QImage filtered = vchar64::ApplyCrtPalEffect(_crtScratchBuffer, crt_options);
-        const qreal dest_left = static_cast<qreal>(start_col * tile_pixel_width);
-        const qreal dest_top = static_cast<qreal>(start_row * tile_pixel_height);
-        painter.drawImage(
-            QRectF(dest_left, dest_top, static_cast<qreal>(crt_region_width), static_cast<qreal>(crt_region_height)),
-            filtered);
+        if (crt_ready) {
+            const qreal dest_left = static_cast<qreal>(start_col * tile_pixel_width);
+            const qreal dest_top = static_cast<qreal>(start_row * tile_pixel_height);
+            painter.drawImage(
+                QRectF(dest_left, dest_top, static_cast<qreal>(crt_region_width), static_cast<qreal>(crt_region_height)),
+                _crtScratchBuffer);
 
-        if (zoom >= kMinScanlineZoom) {
-            PaintContentScanlines(
-                painter,
-                dest_left,
-                static_cast<qreal>(crt_region_width),
-                start_row * tile_pixel_height,
-                end_row * tile_pixel_height);
+            if (zoom >= kMinScanlineZoom) {
+                PaintContentScanlines(
+                    painter,
+                    dest_left,
+                    static_cast<qreal>(crt_region_width),
+                    start_row * tile_pixel_height,
+                    end_row * tile_pixel_height);
+            }
+            return;
         }
-        return;
     }
 
     if (use_zoomed_out_sampler) {

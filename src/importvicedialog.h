@@ -39,6 +39,7 @@ limitations under the License.
 #include <QThreadPool>
 #include <QTimer>
 
+#include "core/result.h"
 #include "state.h"
 #include "vice/vicememoryanalyzer.h"
 #include "vice/vicemerge.h"
@@ -104,8 +105,7 @@ public:
     // `nullptr` if no valid `.vsf` is loaded.
     [[nodiscard]] const State* previewState() const;
 
-    // Returns whether the dialog targets a new project or the active
-    // project/sprite bank.
+    // Returns whether the dialog targets a new project or the active project.
     [[nodiscard]] ViceImportTarget selectedTarget() const noexcept;
 
     // Transfers ownership of the finalized new-project `State` after
@@ -113,8 +113,7 @@ public:
     // the state was already consumed.
     [[nodiscard]] std::unique_ptr<State> takeImportedState() noexcept;
 
-    // Transfers the staged `ViceMergePayload` for Current Project / Sprite
-    // Editor merge.
+    // Transfers the staged `ViceMergePayload` for Current Project merge.
     [[nodiscard]] vchar64::ViceMergePayload takeMergePayload() noexcept;
 
     // Returns the active `ViceMergeSelection` reflecting user checkboxes and
@@ -126,7 +125,10 @@ public:
     [[nodiscard]] bool exportRecipeToFile(const QString& filepath) const;
 
     // Reads and applies a v1/v2 `.vchar64vice.json` recipe from `filepath`.
-    [[nodiscard]] bool importRecipeFromFile(const QString& filepath);
+    // When `errorMessage` is non-null, populates a diagnostic string on failure.
+    [[nodiscard]] bool importRecipeFromFile(
+        const QString& filepath,
+        QString* errorMessage = nullptr);
 
     // Flushes pending syncs, finalizes the new-project `State` or merge
     // payload, persists snapshot preferences and dialog geometry, and accepts
@@ -182,7 +184,7 @@ private:
     void applyRecipe(const vchar64::vice::ViceRipRecipe& recipe, bool recordUndo);
     void commitUndoAutoApplyIfChanged(const vchar64::vice::ViceRipRecipe& beforeRecipe);
     void applyAddressToPin(ViceMemoryMapBar::PinKind kind, uint16_t address, bool fromDrag);
-    void finalizeAcceptedResult();
+    [[nodiscard]] vchar64::Result<void> finalizeAcceptedResult();
 
     void onBrowseClicked();
     void onFilepathEditingFinished();

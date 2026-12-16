@@ -206,12 +206,12 @@ constexpr int kPassAMaxMapCandidates = 12;
 }
 
 // Returns true if `target_address` is one of the tracked VIC-II / CIA2
-// registers (`$D018`, `$DD00`, or `$D021`–`$D026`).
+// registers (`$D018`, `$DD00`, or `$D021`–`$D024`).
 [[nodiscard]] constexpr bool IsTrackedVicOrCia2Register(uint16_t target_address) noexcept
 {
     return (target_address == 0xD018U)
         || (target_address == 0xDD00U)
-        || (target_address >= 0xD021U && target_address <= 0xD026U);
+        || (target_address >= 0xD021U && target_address <= 0xD024U);
 }
 
 // Single tracked 6502 static write to a VIC-II or CIA2 hardware register.
@@ -253,12 +253,6 @@ void ApplyWriteToCluster(
         break;
     case 0xD024U:
         cluster.d024 = static_cast<uint8_t>(value & 0x0FU);
-        break;
-    case 0xD025U:
-        cluster.d025 = static_cast<uint8_t>(value & 0x0FU);
-        break;
-    case 0xD026U:
-        cluster.d026 = static_cast<uint8_t>(value & 0x0FU);
         break;
     default:
         break;
@@ -884,12 +878,6 @@ int VicRegisterCluster::registerCount() const noexcept
         ++count;
     }
     if (d024.has_value()) {
-        ++count;
-    }
-    if (d025.has_value()) {
-        ++count;
-    }
-    if (d026.has_value()) {
         ++count;
     }
     return count;

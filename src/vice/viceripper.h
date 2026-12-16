@@ -167,7 +167,7 @@ struct RippedPaletteData {
     State::ForegroundColorMode foregroundColorMode = State::FOREGROUND_COLOR_PER_CHAR;
 };
 
-// Returns a copy of rawVicRegisters with any active $D021..$D026 overrides
+// Returns a copy of rawVicRegisters with any active $D021..$D024 overrides
 // applied (& 0x0FU).
 [[nodiscard]] std::array<uint8_t, 64> ApplyPaletteOverridesToVicRegisters(
     const std::array<uint8_t, 64>& rawVicRegisters,

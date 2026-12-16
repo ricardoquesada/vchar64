@@ -17,10 +17,10 @@ limitations under the License.
 // Thin 2-column VICE Snapshot Studio shell coordinating headless
 // vchar64::vice::ViceRipSession, a private 1-thread cancelable QThreadPool
 // running ViceMemoryAnalyzer (Pass A & Pass B), interactive 64 KiB
-// ViceMemoryMapBar, collapsible ViceDiscoverySidebar, four modular workspace
-// tabs (ViceCharsetTab, ViceTilesTab, ViceMapTab, ViceSpritesTab), C128 RAM
-// bank switching, versioned .vchar64vice.json recipes, and the Destination &
-// Asset Checklist footer.
+// ViceMemoryMapBar, collapsible ViceDiscoverySidebar, three modular workspace
+// tabs (ViceCharsetTab, ViceTilesTab, ViceMapTab), C128 RAM bank switching,
+// versioned .vchar64vice.json recipes, and the Destination & Asset Checklist
+// footer.
 
 #include "importvicedialog.h"
 
@@ -39,6 +39,7 @@ limitations under the License.
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFile>
+#include <QFileDevice>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFrame>
@@ -59,6 +60,7 @@ limitations under the License.
 #include <QRadioButton>
 #include <QRect>
 #include <QResizeEvent>
+#include <QSaveFile>
 #include <QScreen>
 #include <QSignalBlocker>
 #include <QSize>
@@ -70,6 +72,7 @@ limitations under the License.
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <QtGlobal>
 
 #include "core/result.h"
 #include "preferences.h"
@@ -102,6 +105,7 @@ constexpr int kDragCoalesceIntervalMs = 16;
 constexpr int kMaxCharsetOffset = 0xF800; // 65536 - 2048
 constexpr int kMaxScreenRamOffset = 0xFC00; // 65536 - 1024
 constexpr int kMaxUiMapDim = 512;
+constexpr qint64 kMaxRecipeFileBytes = 1024 * 1024; // 1 MiB
 
 constexpr int kTabCharsetScreen = 0;
 constexpr int kTabTilesBitmap = 1;
@@ -323,29 +327,57 @@ bool ImportVICEDialog::exportRecipeToFile(const QString& filepath) const
     const vchar64::vice::ViceRipRecipe recipe = captureCurrentRecipe();
     const bool compact_json = false;
     const QByteArray payload = vchar64::vice::SerializeViceRipRecipeJson(recipe, compact_json);
-    QFile file(filepath);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+    QSaveFile file(filepath);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
         return false;
     }
     const qint64 written = file.write(payload);
-    file.close();
-    return written == payload.size();
+    if (written != payload.size() || file.error() != QFileDevice::NoError) {
+        file.cancelWriting();
+        return false;
+    }
+    return file.commit();
 }
 
-bool ImportVICEDialog::importRecipeFromFile(const QString& filepath)
+bool ImportVICEDialog::importRecipeFromFile(const QString& filepath, QString* error_message)
 {
     if (filepath.isEmpty()) {
+        if (error_message != nullptr) {
+            *error_message = tr("Recipe file path is empty.");
+        }
         return false;
     }
     QFile file(filepath);
     if (!file.open(QIODevice::ReadOnly)) {
+        if (error_message != nullptr) {
+            *error_message = tr("Could not open recipe file: %1").arg(file.errorString());
+        }
+        return false;
+    }
+    if (file.size() > kMaxRecipeFileBytes) {
+        if (error_message != nullptr) {
+            *error_message = tr("Recipe file exceeds the maximum supported size of 1 MiB (%1 bytes).")
+                                 .arg(file.size());
+        }
+        file.close();
         return false;
     }
     const QByteArray payload = file.readAll();
+    const bool read_failed = (file.error() != QFileDevice::NoError);
+    const QString read_error = file.errorString();
     file.close();
+    if (read_failed) {
+        if (error_message != nullptr) {
+            *error_message = tr("Could not read recipe file: %1").arg(read_error);
+        }
+        return false;
+    }
 
     const vchar64::Result<vchar64::vice::ViceRipRecipe> parsed = vchar64::vice::DeserializeViceRipRecipeJson(payload);
     if (!parsed.isOk()) {
+        if (error_message != nullptr) {
+            *error_message = parsed.error().detail;
+        }
         return false;
     }
     const bool record_undo = false;
@@ -361,7 +393,11 @@ void ImportVICEDialog::accept()
         return;
     }
 
-    finalizeAcceptedResult();
+    const vchar64::Result<void> result = finalizeAcceptedResult();
+    if (!result.isOk()) {
+        QMessageBox::warning(this, tr("Import Error"), result.error().detail);
+        return;
+    }
 
     const std::shared_ptr<const vchar64::vice::ViceSnapshot>& snapshot = _session.snapshot();
     if (!_filepath.isEmpty() && (!snapshot || !snapshot->isLiveCapture())) {
@@ -534,7 +570,7 @@ QWidget* ImportVICEDialog::buildDestinationFooter()
     footer_layout->setContentsMargins(8, 5, 8, 5);
     footer_layout->setSpacing(4);
 
-    // Target radios (hidden in kSpritesOnly mode).
+    // Target radios.
     _targetRowWidget = new QWidget(footer_box);
     auto* const target_row = new QHBoxLayout(_targetRowWidget);
     target_row->setContentsMargins(0, 0, 0, 0);
@@ -1520,7 +1556,15 @@ void ImportVICEDialog::updateFooterSummaryAndButtons()
 
     if (is_current_project) {
         _footerCharsetCheck->setEnabled(_validVICEFile && compatibility.canMergeCharset);
-        _footerTilesetCheck->setEnabled(_validVICEFile && is_tile_table && compatibility.canMergeTileset);
+        const bool tileset_can_merge = _validVICEFile
+            && compatibility.canMergeTileset
+            && (is_tile_table
+                || (!compatibility.canMergeMap && compatibility.canMergeMapIfTilesetImported)
+                || (!is_bitmap && config.tileOrCharColorRamAddress >= 0));
+        _footerTilesetCheck->setEnabled(tileset_can_merge);
+        if (!is_tile_table && tileset_can_merge) {
+            _footerTilesetCheck->setText(tr("Tileset (1x1)"));
+        }
         _footerMaterialsCheck->setEnabled(_validVICEFile && has_materials && compatibility.canMergeMaterials);
         const bool tileset_selected = _footerTilesetCheck->isEnabled() && _footerTilesetCheck->isChecked();
         const bool map_can_merge = compatibility.canMergeMap
@@ -2007,14 +2051,16 @@ void ImportVICEDialog::applyAddressToPin(
     }
 }
 
-void ImportVICEDialog::finalizeAcceptedResult()
+vchar64::Result<void> ImportVICEDialog::finalizeAcceptedResult()
 {
     _finalizedImportedState.reset();
     _finalizedMergePayload = vchar64::ViceMergePayload { };
     _finalizedMergeSelection = vchar64::ViceMergeSelection { };
 
     if (!_validVICEFile || _session.previewState() == nullptr) {
-        return;
+        return vchar64::Result<void>::err(
+            vchar64::ErrorCode::InvalidDimensions,
+            tr("No synchronized VICE snapshot preview is available to import."));
     }
 
     const std::shared_ptr<const vchar64::vice::ViceSnapshot>& snapshot = _session.snapshot();
@@ -2035,15 +2081,17 @@ void ImportVICEDialog::finalizeAcceptedResult()
 
     if (selectedTarget() == ViceImportTarget::kNewProject) {
         vchar64::Result<std::unique_ptr<State>> finalized = _session.buildFinalizedNewProjectState(selection);
-        if (finalized.isOk()) {
-            _finalizedImportedState = std::move(finalized.value());
+        if (!finalized.isOk()) {
+            return vchar64::Result<void>::err(finalized.error().code, finalized.error().detail);
         }
-        return;
+        _finalizedImportedState = std::move(finalized.value());
+        return vchar64::Result<void>::ok();
     }
 
     vchar64::ViceMergePayload payload = _session.buildFinalizedMergePayload(selection);
     _finalizedMergePayload = std::move(payload);
     _finalizedMergeSelection = std::move(selection);
+    return vchar64::Result<void>::ok();
 }
 
 void ImportVICEDialog::onBrowseClicked()
@@ -2273,11 +2321,12 @@ void ImportVICEDialog::onImportRecipeClicked()
     if (picked.isEmpty()) {
         return;
     }
-    if (!importRecipeFromFile(picked)) {
-        QMessageBox::warning(
-            this,
-            tr("Import Recipe Failed"),
-            tr("Could not load a valid VChar64 VICE rip recipe from:\n%1").arg(picked));
+    QString error_message;
+    if (!importRecipeFromFile(picked, &error_message)) {
+        const QString detail = error_message.isEmpty()
+            ? tr("Could not load a valid VChar64 VICE rip recipe from:\n%1").arg(picked)
+            : tr("Could not load a valid VChar64 VICE rip recipe from:\n%1\n\n%2").arg(picked, error_message);
+        QMessageBox::warning(this, tr("Import Recipe Failed"), detail);
     }
 }
 
@@ -2491,14 +2540,6 @@ void ImportVICEDialog::onMemoryMapRegionActivated(
         applyAddressToPin(ViceMemoryMapBar::PinKind::kScreenRam, address, from_drag);
         _tabWidget->setCurrentIndex(kTabCharsetScreen);
         break;
-    case vchar64::vice::MemoryRegionKind::kTileTable: {
-        const QSignalBlocker block_tileset(_footerTilesetCheck);
-        _footerTilesetCheck->setChecked(true);
-        applyAddressToPin(ViceMemoryMapBar::PinKind::kTileTable, address, from_drag);
-        _tabWidget->setCurrentIndex(kTabTilesBitmap);
-        startPassBMapScan();
-        break;
-    }
     case vchar64::vice::MemoryRegionKind::kMapData: {
         // Match clicked page against active Pass-B or Pass-A map discoveries first
         // so discovered map dimensions and non-page-aligned offsets are preserved

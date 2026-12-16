@@ -3618,21 +3618,21 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
         }
 
         // Save the full ripped project (including active VIC sprites + linked entities) as a demo example!
-        QFile vsf_file(vsf_path);
-        std::vector<uint8_t> ram(65536U, 0U);
-        std::array<uint8_t, 1024> color_ram { };
-        std::array<uint8_t, 64> vic_registers { };
-        uint16_t charset_address = 0x2000U;
-        uint16_t screen_address = 0x0400U;
-        QVERIFY(vchar64::vice::ParseViceSnapshotToBuffers(vsf_file, ram.data(), &charset_address, &screen_address, color_ram.data(), vic_registers.data()).isOk());
+        const vchar64::Result<std::shared_ptr<const vchar64::vice::ViceSnapshot>> snapshot_result
+            = vchar64::vice::ViceSnapshot::loadFromFile(vsf_path);
+        QVERIFY(snapshot_result.isOk());
+        const vchar64::vice::ViceSnapshot& snapshot = *snapshot_result.value();
+        const vchar64::vice::ViceSnapshotInfo& info = snapshot.info();
         vchar64::vice::ViceRipConfig rip_config;
-        rip_config.charsetOrBitmapAddress = charset_address;
-        rip_config.screenRamAddress = screen_address;
+        rip_config.charsetOrBitmapAddress = info.detectedBitmapMode
+            ? info.detectedBitmapAddress
+            : info.detectedCharsetAddress;
+        rip_config.screenRamAddress = info.detectedScreenRamAddress;
         rip_config.colorRamAddress = -1;
         rip_config.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_HIRES);
         rip_config.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_CHAR);
         State ripped_state;
-        QVERIFY(vchar64::vice::RipFromViceSnapshot(ripped_state, ram.data(), color_ram.data(), vic_registers.data(), rip_config).isOk());
+        QVERIFY(vchar64::vice::RipFromViceSnapshot(ripped_state, snapshot, rip_config).isOk());
         SaveDemoExampleIfRequested(ripped_state, QStringLiteral("demo_vice_snapshot_rip.vchar64proj"));
     }
 

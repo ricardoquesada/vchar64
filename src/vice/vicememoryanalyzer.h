@@ -52,14 +52,13 @@ enum class MemoryRegionKind : uint8_t {
     kCode6502 = 1,
     kCharset = 2,
     kScreenRam = 3,
-    kTileTable = 4,
-    kMapData = 5,
-    kBitmap = 6,
-    kUnknownData = 7,
+    kMapData = 4,
+    kBitmap = 5,
+    kUnknownData = 6,
 };
 
-// Active VIC-II hardware telemetry pinned directly from $D011, $D015, $D016,
-// $D018, $D021..$D026, and $DD00.
+// Active VIC-II hardware telemetry pinned directly from $D011, $D016,
+// $D018, $D021..$D024, and $DD00.
 struct ActiveVicSummary {
     uint8_t vicBank = 0U;
     uint16_t charsetAddress = 0x1000U;
@@ -121,10 +120,6 @@ struct VicRegisterCluster {
     std::optional<uint8_t> d023;
     // $D024 ECM BG3 (0..15).
     std::optional<uint8_t> d024;
-    // $D025 sprite multicolor 0 (0..15).
-    std::optional<uint8_t> d025;
-    // $D026 sprite multicolor 1 (0..15).
-    std::optional<uint8_t> d026;
 
     // Returns the number of distinct target VIC-II / CIA2 registers captured in
     // this cluster.
@@ -205,9 +200,8 @@ struct ViceMapScanResult {
 [[nodiscard]] ActiveVicSummary BuildActiveVicSummary(const ViceSnapshot& snapshot) noexcept;
 
 // Pass A (Snapshot Open): performs active VIC-II pinning, register-safe 6502
-// VIC-II scanning, 8-byte periodicity charset detection, 21x3 spatial variance
-// sprite-bank detection, multi-threshold map discovery (<= 63 and <= 79), and
-// 256-page classification on ramBank.
+// VIC-II scanning, 8-byte periodicity charset detection, multi-threshold map
+// discovery (<= 63 and <= 79), and 256-page classification on ramBank.
 //
 // Pure, stateless, and thread-safe; checks cancelFlag cooperatively in every
 // loop and returns immediately with wasCanceled == true when canceled.

@@ -19,8 +19,7 @@ limitations under the License.
 //
 // Enforces moduleLength >= sizeof(VICESnapshotModule) to prevent zero-length
 // module infinite loops, accepts both 35-byte CIA2 v1.0 and 39-byte CIA2 v1.1+
-// payloads, streams RAM banks directly into heap-owned vectors, and guarantees
-// atomic zero-mutation error semantics in ParseViceSnapshotToBuffers().
+// payloads, and streams RAM banks directly into heap-owned vectors.
 
 #include "vice/vicesnapshot.h"
 
@@ -156,41 +155,6 @@ constexpr qint64 kC64CpuHeaderBytes = 4;
     info.detectedVideoMode = static_cast<uint8_t>(detected_mode);
     info.detectedBitmapMode = detected_bitmap_mode;
     return info;
-}
-
-// Copies Bank 0 RAM, addresses, Color RAM, VIC registers, and optional telemetry
-// atomically from a validated ViceSnapshot into caller output buffers.
-void CopySnapshotToLegacyBuffers(
-    const vchar64::vice::ViceSnapshot& snapshot,
-    uint8_t* buffer_64k,
-    uint16_t* out_charset_address,
-    uint16_t* out_screen_ram_address,
-    uint8_t* out_color_ram_buffer,
-    uint8_t* out_vic_registers_buffer,
-    vchar64::vice::ViceSnapshotInfo* out_info) noexcept
-{
-    std::memcpy(buffer_64k, snapshot.ramBankData(0), vchar64::vice::kViceRamBankBytes);
-
-    const vchar64::vice::ViceSnapshotInfo& info = snapshot.info();
-    if (info.isSeuck) {
-        *out_charset_address = 0xF800U;
-        *out_screen_ram_address = 0xEC00U;
-    } else {
-        *out_charset_address = info.detectedBitmapMode
-            ? info.detectedBitmapAddress
-            : info.detectedCharsetAddress;
-        *out_screen_ram_address = info.detectedScreenRamAddress;
-    }
-
-    const std::array<uint8_t, 1024>& color_ram = snapshot.colorRam();
-    std::memcpy(out_color_ram_buffer, color_ram.data(), color_ram.size());
-
-    const std::array<uint8_t, 64>& vic_registers = snapshot.rawVicRegisters();
-    std::memcpy(out_vic_registers_buffer, vic_registers.data(), vic_registers.size());
-
-    if (out_info != nullptr) {
-        *out_info = info;
-    }
 }
 
 } // namespace
@@ -545,82 +509,6 @@ const QString& ViceSnapshot::sourceLabel() const noexcept
 qint64 ViceSnapshot::bytesRead() const noexcept
 {
     return _bytesRead;
-}
-
-Result<ImportReport> ParseViceSnapshotToBuffers(
-    QIODevice& device,
-    uint8_t* buffer_64k,
-    uint16_t* out_charset_address,
-    uint16_t* out_screen_ram_address,
-    uint8_t* out_color_ram_buffer,
-    uint8_t* out_vic_registers_buffer,
-    ViceSnapshotInfo* out_info)
-{
-    if (buffer_64k == nullptr
-        || out_charset_address == nullptr
-        || out_screen_ram_address == nullptr
-        || out_color_ram_buffer == nullptr
-        || out_vic_registers_buffer == nullptr) {
-        return Result<ImportReport>::err(
-            ErrorCode::InvalidDimensions,
-            QStringLiteral("Null output buffer passed to ParseViceSnapshotToBuffers"));
-    }
-
-    const Result<std::shared_ptr<const ViceSnapshot>> loaded = ViceSnapshot::loadFromDevice(device);
-    if (!loaded.isOk()) {
-        return Result<ImportReport>::err(loaded.error().code, loaded.error().detail);
-    }
-
-    CopySnapshotToLegacyBuffers(
-        *loaded.value(),
-        buffer_64k,
-        out_charset_address,
-        out_screen_ram_address,
-        out_color_ram_buffer,
-        out_vic_registers_buffer,
-        out_info);
-
-    ImportReport report;
-    report.bytesRead = loaded.value()->bytesRead();
-    return Result<ImportReport>::ok(std::move(report));
-}
-
-Result<ImportReport> ParseViceSnapshotToBuffers(
-    const QString& filename,
-    uint8_t* buffer_64k,
-    uint16_t* out_charset_address,
-    uint16_t* out_screen_ram_address,
-    uint8_t* out_color_ram_buffer,
-    uint8_t* out_vic_registers_buffer,
-    ViceSnapshotInfo* out_info)
-{
-    if (buffer_64k == nullptr
-        || out_charset_address == nullptr
-        || out_screen_ram_address == nullptr
-        || out_color_ram_buffer == nullptr
-        || out_vic_registers_buffer == nullptr) {
-        return Result<ImportReport>::err(
-            ErrorCode::InvalidDimensions,
-            QStringLiteral("Null output buffer passed to ParseViceSnapshotToBuffers"));
-    }
-
-    const Result<std::shared_ptr<const ViceSnapshot>> loaded = ViceSnapshot::loadFromFile(filename);
-    if (!loaded.isOk()) {
-        return Result<ImportReport>::err(loaded.error().code, loaded.error().detail);
-    }
-
-    CopySnapshotToLegacyBuffers(
-        *loaded.value(),
-        buffer_64k,
-        out_charset_address,
-        out_screen_ram_address,
-        out_color_ram_buffer,
-        out_vic_registers_buffer,
-        out_info);
-
-    ImportReport report;
-    report.bytesRead = loaded.value()->bytesRead();
-    return Result<ImportReport>::ok(std::move(report));
 }
 
 } // namespace vchar64::vice

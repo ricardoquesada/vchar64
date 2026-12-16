@@ -329,12 +329,6 @@ constexpr int kPaletteRowHeightPx = 36;
     if (cluster.d024.has_value()) {
         lines.append(QStringLiteral("$D024 (BG3): %1").arg(*cluster.d024));
     }
-    if (cluster.d025.has_value()) {
-        lines.append(QStringLiteral("$D025 (SP MC0): %1").arg(*cluster.d025));
-    }
-    if (cluster.d026.has_value()) {
-        lines.append(QStringLiteral("$D026 (SP MC1): %1").arg(*cluster.d026));
-    }
     if (cluster.d018.has_value()) {
         const std::optional<uint16_t> charset_address = cluster.resolvedCharsetAddress(fallback_vic_bank);
         const std::optional<uint16_t> screen_address = cluster.resolvedScreenAddress(fallback_vic_bank);

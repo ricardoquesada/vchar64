@@ -35,6 +35,7 @@ limitations under the License.
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -617,13 +618,22 @@ Result<std::unique_ptr<State>> ViceRipSession::buildFinalizedNewProjectState(
             }
         }
         if (!want_map) {
-            const size_t blank_cells = 40U * 25U;
-            const uint16_t blank_tile = (!result_state->isBitmapMode() && result_state->maxTiles() > 0x20)
-                ? uint16_t { 0x20U }
-                : uint16_t { 0U };
+            constexpr size_t kBlankCells = 40U * 25U;
+            State::MapBuffer blank_map;
+            if (result_state->isBitmapMode()) {
+                // Keep the 1:1 40x25 bitmap cell identity mapping (0..999) intact
+                // while replaceMap() resets Screen RAM and Color RAM to defaults.
+                blank_map.resize(kBlankCells);
+                std::iota(blank_map.begin(), blank_map.end(), uint16_t { 0U });
+            } else {
+                const uint16_t blank_tile = (result_state->maxTiles() > 0x20)
+                    ? uint16_t { 0x20U }
+                    : uint16_t { 0U };
+                blank_map.assign(kBlankCells, blank_tile);
+            }
             static_cast<void>(result_state->replaceMap(
                 QSize(40, 25),
-                State::MapBuffer(blank_cells, blank_tile)));
+                std::move(blank_map)));
         } else {
             const std::optional<QRect> crop = ResolveEffectiveCropRect(
                 _config.mapCropRect,

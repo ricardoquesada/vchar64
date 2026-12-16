@@ -47,7 +47,7 @@ class ViceSnapshot;
 //    Pass-A finishes.
 // 2. Charsets: UI-thread deferred 32x32 mini-thumbnails, hex address, "MC?" or
 //    "HR?", and "6502 ref".
-// 3. 6502 In-Game Palettes: $D021..$D026 swatch strips and code address.
+// 3. 6502 In-Game Palettes: $D021..$D024 swatch strips and code address.
 // 4. World Maps: canonical "mapCandidateListWidget" (QListWidget) with
 //    aspect-preserving thumbnails, exact "$XXXX (WxH)" labels, contextual
 //    Pass-A tile-table hint, and 1-click duplicate-half crop chip.

@@ -18,7 +18,7 @@ limitations under the License.
 #define VCHAR64_VICE_VICESNAPSHOT_H_
 
 // Immutable VICE .vsf (C64 and C128 2-bank/4-bank) snapshot container,
-// raw-memory factory, packed wire structs, and buffer parser (vchar64_vice).
+// raw-memory factory, and packed wire structs (vchar64_vice).
 //
 // Links strictly against vchar64_core, Qt6::Core, and Qt6::Gui (zero
 // Qt6::Widgets and zero Qt6::Network dependencies).
@@ -154,9 +154,6 @@ struct VICESnapshotVICII {
 
 // Decoded hardware telemetry extracted from a VICE .vsf snapshot or live RAM
 // dump.
-//
-// Written atomically by ParseViceSnapshotToBuffers() only on success so error
-// paths leave caller structs untouched.
 struct ViceSnapshotInfo {
     // True when loaded from C128MEM or constructed with isC128 = true.
     bool isC128 = false;
@@ -245,30 +242,6 @@ private:
     QString _sourceLabel;
     qint64 _bytesRead = 0;
 };
-
-// Extracts Bank 0 64 KiB RAM, VIC-II charset and screen pointers, Color RAM,
-// VIC registers, and optional ViceSnapshotInfo from a .vsf stream.
-//
-// All caller output buffers, including optional outInfo, are written atomically
-// only on success so error paths leave caller state untouched.
-[[nodiscard]] Result<ImportReport> ParseViceSnapshotToBuffers(
-    QIODevice& device,
-    uint8_t* buffer64k,
-    uint16_t* outCharsetAddress,
-    uint16_t* outScreenRamAddress,
-    uint8_t* outColorRamBuf,
-    uint8_t* outVicRegistersBuf,
-    ViceSnapshotInfo* outInfo = nullptr);
-
-// Filepath overload of ParseViceSnapshotToBuffers().
-[[nodiscard]] Result<ImportReport> ParseViceSnapshotToBuffers(
-    const QString& filename,
-    uint8_t* buffer64k,
-    uint16_t* outCharsetAddress,
-    uint16_t* outScreenRamAddress,
-    uint8_t* outColorRamBuf,
-    uint8_t* outVicRegistersBuf,
-    ViceSnapshotInfo* outInfo = nullptr);
 
 } // namespace vchar64::vice
 

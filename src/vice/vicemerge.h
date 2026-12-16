@@ -196,17 +196,6 @@ struct ViceTileMicroAtlas {
 // fast map previews.
 [[nodiscard]] ViceTileMicroAtlas BuildViceTileMicroAtlas(const State& state);
 
-// Renders a bounded bird's-eye overview of state's active map.
-//
-// Uses full pixel-exact DocumentImageRenderer::renderMap() for small maps
-// (<= 1,024 x 1,024 px) and switches to fast micro-thumbnail blitting
-// (1..maxPixelsPerChar px per char, capped at maxOutputDim) for huge
-// multi-screen maps such as Rambo's 16x238 (1,024 x 15,232 px) world.
-[[nodiscard]] QImage RenderViceMapOverview(
-    const State& state,
-    int maxPixelsPerChar = 2,
-    int maxOutputDim = 2048);
-
 // Renders a fast aspect-preserving preview thumbnail of a candidate RAM map
 // directly from ram64k using a precomputed ViceTileMicroAtlas.
 [[nodiscard]] QImage RenderViceMapCandidateThumbnail(

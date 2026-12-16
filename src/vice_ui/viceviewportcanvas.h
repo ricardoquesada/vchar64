@@ -193,6 +193,19 @@ private:
         [[nodiscard]] bool operator==(const CharsetCacheKey&) const = default;
     };
 
+    struct CrtCacheKey {
+        ViewMode viewMode = ViewMode::ScreenMap;
+        int startCol = 0;
+        int endCol = 0;
+        int startRow = 0;
+        int endRow = 0;
+        int paletteId = -1;
+        QSize regionPixelSize;
+        bool crtEnabled = false;
+
+        [[nodiscard]] bool operator==(const CrtCacheKey&) const = default;
+    };
+
     void paintCharsetContent(QPainter& painter, const QRectF& exposedLogical);
     void paintGridContent(QPainter& painter, const QRectF& exposedLogical);
     void paintGridLines(QPainter& painter, int startCol, int endCol, int startRow, int endRow) const;
@@ -228,6 +241,8 @@ private:
 
     // Reusable scratch buffers matching MapWidget's allocation discipline.
     QImage _crtScratchBuffer;
+    CrtCacheKey _crtCacheKey { };
+    bool _crtCacheValid = false;
     QImage _zoomedOutScratchBuffer;
     QImage _tileScratchBuffer;
     QImage _tileMicroScratchBuffer;

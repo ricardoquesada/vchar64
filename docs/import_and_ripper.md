@@ -53,7 +53,7 @@ The Studio uses a two-column layout (`1280×860` default). It places a **64 KiB 
 - **Collapsible Smart Discovery Sidebar**: Click **Discovery** in the top bar to show or hide the left sidebar. It collapses automatically below `1000 px` width. A background analyzer scans the active 64 KiB bank without blocking you.
     - **Active VIC-II (Pinned)**: Restores the live VIC-II screen, charset, and palette with one click.
     - **Charsets**: Lists detected 2 KiB charsets with `32×32` mini-thumbnails, Hi-Res/Multicolor hints, and 6502 `$D018` reference tags.
-    - **6502 In-Game Palettes**: Scans 6502 code for hidden `$D021`–`$D026` and `$D018` write clusters (such as gameplay palettes hidden behind a title screen). Click any palette card to apply those colors immediately.
+    - **6502 In-Game Palettes**: Scans 6502 code for hidden `$D021`–`$D024` and `$D018` write clusters (such as gameplay palettes hidden behind a title screen). Click any palette card to apply those colors immediately.
     - **World Maps**: Shows candidate map thumbnails discovered in RAM. When a map contains a duplicated backup half, a one-click **Crop** chip isolates the unique map region.
     - **Undo Last Auto-Apply**: Click **Undo Last Auto-Apply** at the top of the sidebar to revert the previous one-click discovery change.
 

@@ -275,8 +275,6 @@ QString ViceMemoryMapBar::regionKindDisplayName(vchar64::vice::MemoryRegionKind 
         return tr("Charset");
     case MemoryRegionKind::kScreenRam:
         return tr("Screen RAM");
-    case MemoryRegionKind::kTileTable:
-        return tr("Tile Table");
     case MemoryRegionKind::kMapData:
         return tr("Map Data");
     case MemoryRegionKind::kBitmap:
@@ -299,8 +297,6 @@ QColor ViceMemoryMapBar::regionKindColor(vchar64::vice::MemoryRegionKind kind) n
         return QColor::fromRgb(kColorCharset);
     case MemoryRegionKind::kScreenRam:
         return QColor::fromRgb(kColorScreenRam);
-    case MemoryRegionKind::kTileTable:
-        return QColor::fromRgb(kColorTileTable);
     case MemoryRegionKind::kMapData:
         return QColor::fromRgb(kColorMapData);
     case MemoryRegionKind::kBitmap:
@@ -754,8 +750,6 @@ uint16_t ViceMemoryMapBar::resolveClickedRegionAddress(
     case MemoryRegionKind::kScreenRam:
         // Align to exact 1 KiB VIC-II screen RAM slot.
         return static_cast<uint16_t>((clamped_page / 4) * 0x0400);
-    case MemoryRegionKind::kTileTable:
-        return contiguousRangeForPage(clamped_page).first;
     case MemoryRegionKind::kMapData:
         // Preserve the exact clicked 256-byte page so callers can match adjacent
         // map discoveries by [start, end) range containment.
