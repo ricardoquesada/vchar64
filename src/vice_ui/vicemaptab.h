@@ -154,7 +154,9 @@ private:
 
     QRadioButton* _mapSourceScreenRadio = nullptr;
     QRadioButton* _mapSourceCustomRadio = nullptr;
+    QPushButton* _mapPrevBtn = nullptr;
     QSpinBox* _mapAddrSpin = nullptr;
+    QPushButton* _mapNextBtn = nullptr;
     QComboBox* _mapStepCombo = nullptr;
     QSlider* _mapSlider = nullptr;
     QPushButton* _scanMapsBtn = nullptr;

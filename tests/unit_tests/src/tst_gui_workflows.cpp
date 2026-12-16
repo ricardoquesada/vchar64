@@ -1193,17 +1193,103 @@ void TestGuiWorkflows::testViceDialogModesColorPreservationPresetsAndCreateNew()
         QCheckBox* const unaligned_check = vice_dialog.findChild<QCheckBox*>(QStringLiteral("allowUnalignedCheck"));
         QSpinBox* const charset_addr_spin = vice_dialog.findChild<QSpinBox*>(QStringLiteral("charsetAddrSpin"));
         QSpinBox* const screen_addr_spin = vice_dialog.findChild<QSpinBox*>(QStringLiteral("screenAddrSpin"));
-        QVERIFY(charset_step_combo && screen_step_combo && unaligned_check && charset_addr_spin && screen_addr_spin);
-        charset_step_combo->setCurrentIndex(3); // 8 B ($08) -> auto-checks Allow unaligned
-        screen_step_combo->setCurrentIndex(3); // 8 B ($08)
+        QSlider* const charset_slider = vice_dialog.findChild<QSlider*>(QStringLiteral("charsetSlider"));
+        QSlider* const screen_slider = vice_dialog.findChild<QSlider*>(QStringLiteral("screenSlider"));
+        QVERIFY(charset_step_combo && screen_step_combo && unaligned_check && charset_addr_spin
+            && screen_addr_spin && charset_slider && screen_slider);
+        QCOMPARE(charset_slider->pageStep(), 2048);
+        QCOMPARE(screen_slider->pageStep(), 1024);
+
+        charset_step_combo->setCurrentIndex(1); // 256 B ($100) -> auto-checks Allow unaligned
+        screen_step_combo->setCurrentIndex(2); // 64 B ($40)
         QVERIFY(unaligned_check->isChecked());
+        QCOMPARE(charset_addr_spin->singleStep(), 256);
+        QCOMPARE(charset_slider->singleStep(), 256);
+        QCOMPARE(charset_slider->pageStep(), 256);
+        QCOMPARE(screen_addr_spin->singleStep(), 64);
+        QCOMPARE(screen_slider->singleStep(), 64);
+        QCOMPARE(screen_slider->pageStep(), 64);
+
+        // Tab 1 sliders snap to the selected Step during drag and value changes even when unaligned.
+        charset_slider->setSliderDown(true);
+        charset_slider->setSliderPosition(0x127B);
+        emit charset_slider->sliderMoved(0x127B);
+        QCOMPARE(charset_addr_spin->value(), 0x1200);
+        charset_slider->setSliderDown(false);
+        emit charset_slider->sliderReleased();
+        QCOMPARE(charset_slider->value(), 0x1200);
+
+        screen_slider->setValue(0x047B);
+        QCOMPARE(screen_addr_spin->value(), 0x0440);
+        QCOMPARE(screen_slider->value(), 0x0440);
+
+        charset_step_combo->setCurrentIndex(3); // 8 B ($08)
+        screen_step_combo->setCurrentIndex(3); // 8 B ($08)
         QCOMPARE(charset_addr_spin->singleStep(), 8);
         QCOMPARE(screen_addr_spin->singleStep(), 8);
         unaligned_check->setChecked(false);
         QCOMPARE(charset_step_combo->currentIndex(), 0);
         QCOMPARE(screen_step_combo->currentIndex(), 0);
         QCOMPARE(charset_addr_spin->singleStep(), 2048);
+        QCOMPARE(charset_slider->pageStep(), 2048);
         QCOMPARE(screen_addr_spin->singleStep(), 1024);
+        QCOMPARE(screen_slider->pageStep(), 1024);
+
+        // Tab 3 (Map) Step combo updates slider singleStep + pageStep, snaps slider drag/clicks,
+        // wires < / > step buttons, and avoids artificial 50px clipping on 1/2 W / 2x W buttons.
+        QRadioButton* const custom_map_radio = vice_dialog.findChild<QRadioButton*>(QStringLiteral("mapSourceCustomRadio"));
+        QPushButton* const map_prev_btn = vice_dialog.findChild<QPushButton*>(QStringLiteral("mapPrevButton"));
+        QSpinBox* const map_addr_spin = vice_dialog.findChild<QSpinBox*>(QStringLiteral("mapAddrSpin"));
+        QPushButton* const map_next_btn = vice_dialog.findChild<QPushButton*>(QStringLiteral("mapNextButton"));
+        QSlider* const map_slider = vice_dialog.findChild<QSlider*>(QStringLiteral("mapSlider"));
+        QComboBox* const map_step_combo = vice_dialog.findChild<QComboBox*>(QStringLiteral("mapStepCombo"));
+        QPushButton* const half_w_btn = vice_dialog.findChild<QPushButton*>(QStringLiteral("mapWidthHalfButton"));
+        QPushButton* const double_w_btn = vice_dialog.findChild<QPushButton*>(QStringLiteral("mapWidthDoubleButton"));
+        QVERIFY(custom_map_radio && map_prev_btn && map_addr_spin && map_next_btn && map_slider
+            && map_step_combo && half_w_btn && double_w_btn);
+
+        QVERIFY(!map_prev_btn->isEnabled());
+        QVERIFY(!map_next_btn->isEnabled());
+        custom_map_radio->setChecked(true);
+        QApplication::processEvents();
+        QVERIFY(map_prev_btn->isEnabled());
+        QVERIFY(map_next_btn->isEnabled());
+        QCOMPARE(map_slider->singleStep(), 16);
+        QCOMPARE(map_slider->pageStep(), 16);
+
+        map_step_combo->setCurrentIndex(4); // 1 KiB ($400)
+        QCOMPARE(map_addr_spin->singleStep(), 1024);
+        QCOMPARE(map_slider->singleStep(), 1024);
+        QCOMPARE(map_slider->pageStep(), 1024);
+
+        map_slider->setSliderDown(true);
+        map_slider->setSliderPosition(0xC5AB);
+        emit map_slider->sliderMoved(0xC5AB);
+        QCOMPARE(map_addr_spin->value(), 0xC400);
+        map_slider->setSliderDown(false);
+        emit map_slider->sliderReleased();
+        QCOMPARE(map_slider->value(), 0xC400);
+
+        map_slider->setValue(0xC9FF);
+        QCOMPARE(map_addr_spin->value(), 0xC800);
+        QCOMPARE(map_slider->value(), 0xC800);
+
+        map_next_btn->click();
+        QCOMPARE(map_addr_spin->value(), 0xCC00);
+        map_prev_btn->click();
+        QCOMPARE(map_addr_spin->value(), 0xC800);
+
+        map_step_combo->setCurrentIndex(1); // 1 B ($01)
+        QCOMPARE(map_slider->singleStep(), 1);
+        QCOMPARE(map_slider->pageStep(), 1);
+        map_addr_spin->setValue(0xC006);
+        map_next_btn->click();
+        QCOMPARE(map_addr_spin->value(), 0xC007);
+        map_prev_btn->click();
+        QCOMPARE(map_addr_spin->value(), 0xC006);
+
+        QVERIFY(half_w_btn->maximumWidth() >= half_w_btn->sizeHint().width());
+        QVERIFY(double_w_btn->maximumWidth() >= double_w_btn->sizeHint().width());
     }
 
     // 5. Create New Project Finalization & takeImportedState() Ownership.

@@ -53,6 +53,7 @@ limitations under the License.
 
 namespace {
 
+using ::vchar64::vice::ui::AlignAddressDown;
 using ::vchar64::vice::ui::FormatHex2;
 using ::vchar64::vice::ui::FormatHex4;
 using ::vchar64::vice::ui::MakeHexSpinBox;
@@ -122,7 +123,9 @@ void ViceMapTab::syncFromSession(
     const bool custom_enabled = valid_snapshot && !is_bitmap && is_custom_map;
     _mapSourceScreenRadio->setEnabled(valid_snapshot && !is_bitmap);
     _mapSourceCustomRadio->setEnabled(valid_snapshot && !is_bitmap);
+    _mapPrevBtn->setEnabled(custom_enabled);
     _mapAddrSpin->setEnabled(custom_enabled);
+    _mapNextBtn->setEnabled(custom_enabled);
     _mapStepCombo->setEnabled(custom_enabled);
     _mapSlider->setEnabled(custom_enabled);
     _mapWidthSpin->setEnabled(custom_enabled);
@@ -274,6 +277,7 @@ void ViceMapTab::onMapStepChanged(int index)
     if (step > 0) {
         _mapAddrSpin->setSingleStep(step);
         _mapSlider->setSingleStep(step);
+        _mapSlider->setPageStep(step);
     }
 }
 
@@ -391,6 +395,8 @@ void ViceMapTab::buildUi()
     main_layout->setContentsMargins(6, 6, 6, 6);
     main_layout->setSpacing(6);
 
+    const QString compact_button_style = QStringLiteral("QPushButton { min-width: 0px; padding: 2px 8px; }");
+
     // Row 1: Map source (Live Screen RAM vs Custom RAM Map) + address scrub + Scan/Sidebar buttons.
     auto* const source_row = new QHBoxLayout();
     source_row->setSpacing(6);
@@ -405,7 +411,15 @@ void ViceMapTab::buildUi()
     source_group->addButton(_mapSourceScreenRadio, 0);
     source_group->addButton(_mapSourceCustomRadio, 1);
 
+    _mapPrevBtn = new QPushButton(tr("<"), this);
+    _mapPrevBtn->setObjectName(QStringLiteral("mapPrevButton"));
+    _mapPrevBtn->setStyleSheet(compact_button_style);
+    _mapPrevBtn->setToolTip(tr("Step map address backward by Step"));
     _mapAddrSpin = MakeHexSpinBox(this, QStringLiteral("mapAddrSpin"), 0xFFFF, 16, 0xE000);
+    _mapNextBtn = new QPushButton(tr(">"), this);
+    _mapNextBtn->setObjectName(QStringLiteral("mapNextButton"));
+    _mapNextBtn->setStyleSheet(compact_button_style);
+    _mapNextBtn->setToolTip(tr("Step map address forward by Step"));
     _mapStepCombo = new QComboBox(this);
     _mapStepCombo->setObjectName(QStringLiteral("mapStepCombo"));
     _mapStepCombo->addItem(tr("16 B ($10)"), 16);
@@ -426,7 +440,9 @@ void ViceMapTab::buildUi()
 
     source_row->addWidget(_mapSourceScreenRadio);
     source_row->addWidget(_mapSourceCustomRadio);
+    source_row->addWidget(_mapPrevBtn);
     source_row->addWidget(_mapAddrSpin);
+    source_row->addWidget(_mapNextBtn);
     source_row->addStretch(1);
     source_row->addWidget(_scanMapsBtn);
     main_layout->addLayout(source_row);
@@ -437,7 +453,7 @@ void ViceMapTab::buildUi()
     _mapSlider->setObjectName(QStringLiteral("mapSlider"));
     _mapSlider->setRange(0, 0xFFFF);
     _mapSlider->setSingleStep(16);
-    _mapSlider->setPageStep(0x0400);
+    _mapSlider->setPageStep(16);
     _mapSlider->setValue(0xE000);
     slider_row->addWidget(_mapSlider, 1);
     slider_row->addWidget(new QLabel(tr("Step:"), this));
@@ -455,11 +471,9 @@ void ViceMapTab::buildUi()
 
     _mapWidthHalfBtn = new QPushButton(tr("1/2 W"), this);
     _mapWidthHalfBtn->setObjectName(QStringLiteral("mapWidthHalfButton"));
-    _mapWidthHalfBtn->setMaximumWidth(50);
     _mapWidthHalfBtn->setToolTip(tr("Halve map width"));
     _mapWidthDoubleBtn = new QPushButton(tr("2x W"), this);
     _mapWidthDoubleBtn->setObjectName(QStringLiteral("mapWidthDoubleButton"));
-    _mapWidthDoubleBtn->setMaximumWidth(50);
     _mapWidthDoubleBtn->setToolTip(tr("Double map width"));
 
     _mapHeightSpin = new QSpinBox(this);
@@ -535,7 +549,6 @@ void ViceMapTab::buildUi()
     main_layout->addWidget(_tab3MapPreview, 1);
 
     // Free-camera viewport and Crop toolbar.
-    const QString compact_button_style = QStringLiteral("QPushButton { min-width: 0px; padding: 2px 8px; }");
     auto* const toolbar_row = new QHBoxLayout();
     toolbar_row->setSpacing(4);
     _zoomFitBtn = new QPushButton(tr("Fit"), this);
@@ -601,6 +614,20 @@ void ViceMapTab::connectSignals()
         }
     });
 
+    connect(_mapPrevBtn, &QPushButton::clicked, this, [this]() {
+        const int step = std::max(1, _mapAddrSpin->singleStep());
+        _mapAddrSpin->setValue(std::clamp(
+            _mapAddrSpin->value() - step,
+            _mapAddrSpin->minimum(),
+            _mapAddrSpin->maximum()));
+    });
+    connect(_mapNextBtn, &QPushButton::clicked, this, [this]() {
+        const int step = std::max(1, _mapAddrSpin->singleStep());
+        _mapAddrSpin->setValue(std::clamp(
+            _mapAddrSpin->value() + step,
+            _mapAddrSpin->minimum(),
+            _mapAddrSpin->maximum()));
+    });
     connect(_mapAddrSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int value) {
         {
             const QSignalBlocker slider_blocker(_mapSlider);
@@ -611,20 +638,34 @@ void ViceMapTab::connectSignals()
         }
     });
     connect(_mapSlider, &QSlider::sliderMoved, this, [this](int value) {
+        const int step = std::max(1, _mapAddrSpin->singleStep());
+        const int target = AlignAddressDown(value, step, _mapAddrSpin->maximum());
         {
             const QSignalBlocker spin_blocker(_mapAddrSpin);
-            _mapAddrSpin->setValue(value);
+            _mapAddrSpin->setValue(target);
         }
         if (_mapSourceCustomRadio->isChecked()) {
-            emit mapAddressDragged(value);
+            emit mapAddressDragged(target);
         }
     });
-    connect(_mapSlider, &QSlider::sliderReleased, this, &ViceMapTab::addressDragFinished);
+    connect(_mapSlider, &QSlider::sliderReleased, this, [this]() {
+        if (_mapSlider->value() != _mapAddrSpin->value()) {
+            const QSignalBlocker slider_blocker(_mapSlider);
+            _mapSlider->setValue(_mapAddrSpin->value());
+        }
+        emit addressDragFinished();
+    });
     connect(_mapSlider, &QSlider::valueChanged, this, [this](int value) {
         if (_mapSlider->isSliderDown()) {
             return;
         }
-        _mapAddrSpin->setValue(value);
+        const int step = std::max(1, _mapAddrSpin->singleStep());
+        const int target = AlignAddressDown(value, step, _mapAddrSpin->maximum());
+        if (_mapSlider->value() != target) {
+            const QSignalBlocker slider_blocker(_mapSlider);
+            _mapSlider->setValue(target);
+        }
+        _mapAddrSpin->setValue(target);
     });
     connect(_mapStepCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &ViceMapTab::onMapStepChanged);
 

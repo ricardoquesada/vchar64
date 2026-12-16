@@ -74,6 +74,7 @@ void ResetAddressStepToAligned(
     step_combo->setCurrentIndex(0);
     address_spin->setSingleStep(aligned_step);
     slider->setSingleStep(aligned_step);
+    slider->setPageStep(aligned_step);
 }
 
 } // namespace
@@ -329,6 +330,7 @@ void ViceCharsetTab::onCharsetStepChanged(int index)
     }
     _charsetAddrSpin->setSingleStep(step);
     _charsetSlider->setSingleStep(step);
+    _charsetSlider->setPageStep(step);
     emit focusedPointerChanged(ViceMemoryMapBar::PinKind::kCharset);
     if (step < 2048 && !_allowUnaligned) {
         _allowUnalignedCheck->setChecked(true);
@@ -346,6 +348,7 @@ void ViceCharsetTab::onScreenStepChanged(int index)
     }
     _screenAddrSpin->setSingleStep(step);
     _screenSlider->setSingleStep(step);
+    _screenSlider->setPageStep(step);
     emit focusedPointerChanged(ViceMemoryMapBar::PinKind::kScreenRam);
     if (step < 1024 && !_allowUnaligned) {
         _allowUnalignedCheck->setChecked(true);
@@ -537,7 +540,7 @@ void ViceCharsetTab::buildUi()
     _charsetSlider->setObjectName(QStringLiteral("charsetSlider"));
     _charsetSlider->setRange(0, kMaxCharsetOffset);
     _charsetSlider->setSingleStep(2048);
-    _charsetSlider->setPageStep(0x4000);
+    _charsetSlider->setPageStep(2048);
     _charsetSlider->setValue(0x1000);
     left_column->addWidget(_charsetSlider);
     preview_row->addLayout(left_column, 2);
@@ -591,7 +594,7 @@ void ViceCharsetTab::buildUi()
     _screenSlider->setObjectName(QStringLiteral("screenSlider"));
     _screenSlider->setRange(0, kMaxScreenRamOffset);
     _screenSlider->setSingleStep(1024);
-    _screenSlider->setPageStep(0x4000);
+    _screenSlider->setPageStep(1024);
     _screenSlider->setValue(0x0400);
     right_column->addWidget(_screenSlider);
     preview_row->addLayout(right_column, 3);
@@ -740,9 +743,9 @@ void ViceCharsetTab::connectSignals()
         }
     });
     connect(_charsetSlider, &QSlider::sliderMoved, this, [this](int value) {
-        const int target = _allowUnaligned
-            ? std::clamp(value, 0, 0xFFFF)
-            : AlignAddressDown(value, 2048, kMaxCharsetOffset);
+        const int step = _allowUnaligned ? std::max(1, _charsetAddrSpin->singleStep()) : 2048;
+        const int max_offset = _allowUnaligned ? 0xFFFF : kMaxCharsetOffset;
+        const int target = AlignAddressDown(value, step, max_offset);
         {
             const QSignalBlocker spin_blocker(_charsetAddrSpin);
             _charsetAddrSpin->setValue(target);
@@ -750,14 +753,24 @@ void ViceCharsetTab::connectSignals()
         emit focusedPointerChanged(ViceMemoryMapBar::PinKind::kCharset);
         emit charsetAddressDragged(target);
     });
-    connect(_charsetSlider, &QSlider::sliderReleased, this, &ViceCharsetTab::addressDragFinished);
+    connect(_charsetSlider, &QSlider::sliderReleased, this, [this]() {
+        if (_charsetSlider->value() != _charsetAddrSpin->value()) {
+            const QSignalBlocker slider_blocker(_charsetSlider);
+            _charsetSlider->setValue(_charsetAddrSpin->value());
+        }
+        emit addressDragFinished();
+    });
     connect(_charsetSlider, &QSlider::valueChanged, this, [this](int value) {
         if (_charsetSlider->isSliderDown()) {
             return;
         }
-        const int target = _allowUnaligned
-            ? std::clamp(value, 0, 0xFFFF)
-            : AlignAddressDown(value, 2048, kMaxCharsetOffset);
+        const int step = _allowUnaligned ? std::max(1, _charsetAddrSpin->singleStep()) : 2048;
+        const int max_offset = _allowUnaligned ? 0xFFFF : kMaxCharsetOffset;
+        const int target = AlignAddressDown(value, step, max_offset);
+        if (_charsetSlider->value() != target) {
+            const QSignalBlocker slider_blocker(_charsetSlider);
+            _charsetSlider->setValue(target);
+        }
         _charsetAddrSpin->setValue(target);
     });
     connect(_charsetStepCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &ViceCharsetTab::onCharsetStepChanged);
@@ -794,9 +807,9 @@ void ViceCharsetTab::connectSignals()
         }
     });
     connect(_screenSlider, &QSlider::sliderMoved, this, [this](int value) {
-        const int target = _allowUnaligned
-            ? std::clamp(value, 0, 0xFFFF)
-            : AlignAddressDown(value, 1024, kMaxScreenRamOffset);
+        const int step = _allowUnaligned ? std::max(1, _screenAddrSpin->singleStep()) : 1024;
+        const int max_offset = _allowUnaligned ? 0xFFFF : kMaxScreenRamOffset;
+        const int target = AlignAddressDown(value, step, max_offset);
         {
             const QSignalBlocker spin_blocker(_screenAddrSpin);
             _screenAddrSpin->setValue(target);
@@ -804,14 +817,24 @@ void ViceCharsetTab::connectSignals()
         emit focusedPointerChanged(ViceMemoryMapBar::PinKind::kScreenRam);
         emit screenAddressDragged(target);
     });
-    connect(_screenSlider, &QSlider::sliderReleased, this, &ViceCharsetTab::addressDragFinished);
+    connect(_screenSlider, &QSlider::sliderReleased, this, [this]() {
+        if (_screenSlider->value() != _screenAddrSpin->value()) {
+            const QSignalBlocker slider_blocker(_screenSlider);
+            _screenSlider->setValue(_screenAddrSpin->value());
+        }
+        emit addressDragFinished();
+    });
     connect(_screenSlider, &QSlider::valueChanged, this, [this](int value) {
         if (_screenSlider->isSliderDown()) {
             return;
         }
-        const int target = _allowUnaligned
-            ? std::clamp(value, 0, 0xFFFF)
-            : AlignAddressDown(value, 1024, kMaxScreenRamOffset);
+        const int step = _allowUnaligned ? std::max(1, _screenAddrSpin->singleStep()) : 1024;
+        const int max_offset = _allowUnaligned ? 0xFFFF : kMaxScreenRamOffset;
+        const int target = AlignAddressDown(value, step, max_offset);
+        if (_screenSlider->value() != target) {
+            const QSignalBlocker slider_blocker(_screenSlider);
+            _screenSlider->setValue(target);
+        }
         _screenAddrSpin->setValue(target);
     });
     connect(_screenStepCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &ViceCharsetTab::onScreenStepChanged);
