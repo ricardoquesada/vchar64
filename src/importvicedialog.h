@@ -33,13 +33,25 @@ limitations under the License.
 #include <optional>
 #include <vector>
 
+#include <QCheckBox>
+#include <QComboBox>
 #include <QDialog>
+#include <QFrame>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMenu>
 #include <QPoint>
+#include <QPushButton>
+#include <QRadioButton>
 #include <QRect>
 #include <QSize>
+#include <QSplitter>
+#include <QStackedWidget>
 #include <QString>
+#include <QTabBar>
 #include <QThreadPool>
 #include <QTimer>
+#include <QWidget>
 
 #include "core/result.h"
 #include "state.h"
@@ -50,18 +62,6 @@ limitations under the License.
 #include "vice_ui/vicememorymapbar.h"
 #include "vice_ui/viceviewporttoolbar.h"
 
-class QCheckBox;
-class QComboBox;
-class QFrame;
-class QLabel;
-class QLineEdit;
-class QMenu;
-class QPushButton;
-class QRadioButton;
-class QSplitter;
-class QStackedWidget;
-class QTabBar;
-class QWidget;
 class ViceInspectorPanel;
 class ViceViewportCanvas;
 

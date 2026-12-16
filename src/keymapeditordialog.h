@@ -17,12 +17,12 @@ limitations under the License.
 #ifndef VCHAR64_KEYMAPEDITORDIALOG_H_
 #define VCHAR64_KEYMAPEDITORDIALOG_H_
 
+#include <QComboBox>
 #include <QDialog>
+#include <QTableWidget>
 
 #include "core/keymap.h"
 
-class QComboBox;
-class QTableWidget;
 class State;
 
 // Configures a project's `vchar64::KeyMapConfig` with 7 built-in Text Mode

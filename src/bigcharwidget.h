@@ -19,6 +19,11 @@ limitations under the License.
 
 #include <optional>
 
+#include <QDragEnterEvent>
+#include <QDragLeaveEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
+#include <QEvent>
 #include <QImage>
 #include <QPoint>
 #include <QPointF>
@@ -29,14 +34,6 @@ limitations under the License.
 
 #include "state.h"
 #include "viewportcanvas.h"
-
-QT_BEGIN_NAMESPACE
-class QDragEnterEvent;
-class QDragLeaveEvent;
-class QDragMoveEvent;
-class QDropEvent;
-class QEvent;
-QT_END_NAMESPACE
 
 // Magnified tile pixel and composition editor dock canvas.
 //

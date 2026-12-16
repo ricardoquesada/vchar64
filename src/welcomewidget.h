@@ -17,15 +17,12 @@ limitations under the License.
 #ifndef VCHAR64_WELCOMEWIDGET_H_
 #define VCHAR64_WELCOMEWIDGET_H_
 
+#include <QLabel>
+#include <QListWidget>
+#include <QListWidgetItem>
 #include <QString>
 #include <QStringList>
 #include <QWidget>
-
-QT_BEGIN_NAMESPACE
-class QLabel;
-class QListWidget;
-class QListWidgetItem;
-QT_END_NAMESPACE
 
 // Centered empty-state start screen offering New, Open, Import Image, Import
 // Font, and Recent Files.

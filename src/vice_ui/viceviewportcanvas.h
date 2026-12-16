@@ -22,7 +22,11 @@ limitations under the License.
 #include <optional>
 #include <vector>
 
+#include <QEvent>
 #include <QImage>
+#include <QMouseEvent>
+#include <QPaintEvent>
+#include <QPainter>
 #include <QPoint>
 #include <QPointF>
 #include <QRect>
@@ -34,10 +38,6 @@ limitations under the License.
 #include "vice/viceripper.h"
 #include "viewportcanvas.h"
 
-class QEvent;
-class QMouseEvent;
-class QPaintEvent;
-class QPainter;
 class TileAtlasCache;
 
 // Multi-mode free-camera preview canvas for VICE Snapshot Studio Tabs 1-3.

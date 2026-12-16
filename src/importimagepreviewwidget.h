@@ -17,18 +17,17 @@ limitations under the License.
 #ifndef VCHAR64_IMPORTIMAGEPREVIEWWIDGET_H_
 #define VCHAR64_IMPORTIMAGEPREVIEWWIDGET_H_
 
+#include <QContextMenuEvent>
+#include <QEvent>
 #include <QImage>
+#include <QMouseEvent>
+#include <QPaintEvent>
 #include <QPoint>
 #include <QRect>
+#include <QRectF>
 #include <QSize>
+#include <QWheelEvent>
 #include <QWidget>
-
-class QContextMenuEvent;
-class QEvent;
-class QMouseEvent;
-class QPaintEvent;
-class QRectF;
-class QWheelEvent;
 
 // Renders a `QImage` scaled to fit while preserving aspect ratio, with optional
 // 2x horizontal Multicolor pixel stretch, character/tile grid overlay, opt-in

@@ -26,6 +26,7 @@ limitations under the License.
 
 #include <QAbstractTableModel>
 #include <QDialog>
+#include <QItemSelection>
 #include <QModelIndex>
 #include <QPointer>
 #include <QString>
@@ -37,7 +38,6 @@ namespace Ui {
 class FontKerningDialog;
 } // namespace Ui
 
-class QItemSelection;
 class State;
 
 // Virtualized table model exposing `FontKerningTable::glyphs` directly.

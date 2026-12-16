@@ -18,12 +18,9 @@ limitations under the License.
 #define VCHAR64_SHORTCUTSDIALOG_H_
 
 #include <QDialog>
-
-QT_BEGIN_NAMESPACE
-class QLineEdit;
-class QString;
-class QTreeWidget;
-QT_END_NAMESPACE
+#include <QLineEdit>
+#include <QString>
+#include <QTreeWidget>
 
 // Filterable modal reference dialog listing VChar64 keyboard shortcuts and
 // trackpad/mouse gestures.

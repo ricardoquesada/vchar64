@@ -20,19 +20,16 @@ limitations under the License.
 #include <optional>
 
 #include <QCursor>
+#include <QEvent>
+#include <QGestureEvent>
+#include <QMouseEvent>
+#include <QNativeGestureEvent>
 #include <QObject>
 #include <QPointF>
 #include <QPointer>
 #include <QTimer>
-
-QT_BEGIN_NAMESPACE
-class QEvent;
-class QGestureEvent;
-class QMouseEvent;
-class QNativeGestureEvent;
-class QWheelEvent;
-class QWidget;
-QT_END_NAMESPACE
+#include <QWheelEvent>
+#include <QWidget>
 
 // Event filter that translates pinch, smart zoom, wheel, and middle-drag input
 // on a single widget into pan and zoom signals.

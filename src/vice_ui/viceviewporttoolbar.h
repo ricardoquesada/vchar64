@@ -24,11 +24,10 @@ limitations under the License.
 // contextual stage tools (Split Map on Tileset; Crop / Clear Crop / Inspect
 // Tile on Map), and the right-aligned hover coordinate / hex readout.
 
+#include <QLabel>
 #include <QString>
+#include <QToolButton>
 #include <QWidget>
-
-class QLabel;
-class QToolButton;
 
 class ViceViewportToolbar : public QWidget {
     Q_OBJECT

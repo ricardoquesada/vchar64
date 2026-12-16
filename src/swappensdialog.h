@@ -17,9 +17,9 @@ limitations under the License.
 #ifndef VCHAR64_SWAPPENSDIALOG_H_
 #define VCHAR64_SWAPPENSDIALOG_H_
 
+#include <QComboBox>
 #include <QDialog>
 
-class QComboBox;
 class State;
 
 // Modal dialog for swapping pixel values between two VIC-II pens (`penA`,

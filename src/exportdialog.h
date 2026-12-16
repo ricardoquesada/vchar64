@@ -21,14 +21,13 @@ limitations under the License.
 
 #include <cstddef>
 
+#include <QCheckBox>
+#include <QComboBox>
 #include <QDialog>
+#include <QEvent>
+#include <QPushButton>
 #include <QSpinBox>
 #include <QString>
-
-class QCheckBox;
-class QComboBox;
-class QEvent;
-class QPushButton;
 
 namespace Ui {
 class ExportDialog;

@@ -20,12 +20,11 @@ limitations under the License.
 #include <array>
 
 #include <QDialog>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPushButton>
 
 #include "core/materialpalette.h"
-
-class QLabel;
-class QLineEdit;
-class QPushButton;
 
 // Modal dialog for editing the 16-entry vchar64::MaterialPalette (names,
 // Material Vision colors, and ASM/C macro preview).

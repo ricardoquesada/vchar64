@@ -21,17 +21,17 @@ limitations under the License.
 #include <cstdint>
 #include <memory>
 
+#include <QCheckBox>
+#include <QComboBox>
 #include <QDialog>
 #include <QImage>
+#include <QMouseEvent>
 #include <QRect>
 #include <QString>
+#include <QTimer>
 
 #include "core/imageconverter.h"
 
-class QCheckBox;
-class QComboBox;
-class QMouseEvent;
-class QTimer;
 class State;
 
 namespace Ui {

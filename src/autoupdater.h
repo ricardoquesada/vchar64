@@ -24,9 +24,8 @@ limitations under the License.
 #include <QMetaType>
 #include <QObject>
 #include <QString>
+#include <QThread>
 #include <QUrl>
-
-class QThread;
 
 // Sanitized, HTTPS-validated GitHub release metadata emitted by `AutoUpdater`.
 struct UpdateInfo {
@@ -58,7 +57,7 @@ public:
     // accommodating GitHub Releases JSON payloads with multiple platform assets.
     static constexpr qsizetype kMaxResponseBytes = 256 * 1024;
     // Default transfer timeout (10,000 ms) applied to both `QNetworkRequest`
-    // and `_timeoutTimer`.
+    // and the background worker's inactivity timer.
     static constexpr int kDefaultTransferTimeoutMs = 10000;
     // Maximum HTTPS-to-HTTPS redirect hops (3) permitted per check.
     static constexpr int kMaxRedirects = 3;

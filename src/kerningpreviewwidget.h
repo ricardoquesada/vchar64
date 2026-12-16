@@ -20,19 +20,19 @@ limitations under the License.
 #include <cstdint>
 #include <vector>
 
+#include <QHideEvent>
 #include <QImage>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QPaintEvent>
 #include <QPointer>
+#include <QShowEvent>
 #include <QString>
+#include <QTimer>
 #include <QWidget>
 
 #include "core/fontkerning.h"
 
-class QHideEvent;
-class QKeyEvent;
-class QMouseEvent;
-class QPaintEvent;
-class QShowEvent;
-class QTimer;
 class State;
 
 // Renders a live sample string with proportional glyph metrics and pairwise

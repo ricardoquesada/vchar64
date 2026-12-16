@@ -25,6 +25,9 @@ limitations under the License.
 #include <vector>
 
 #include <QColor>
+#include <QEvent>
+#include <QMouseEvent>
+#include <QPaintEvent>
 #include <QPoint>
 #include <QPointF>
 #include <QRect>
@@ -34,10 +37,6 @@ limitations under the License.
 #include <QtGlobal>
 
 #include "vice/vicememoryanalyzer.h"
-
-class QEvent;
-class QMouseEvent;
-class QPaintEvent;
 
 // Interactive 36 px 64 KiB C64/C128 RAM heatmap ($0000..$FFFF) and asset pin
 // scrubber for VICE Snapshot Studio.

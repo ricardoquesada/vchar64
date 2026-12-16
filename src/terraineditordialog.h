@@ -21,12 +21,12 @@ limitations under the License.
 #include <vector>
 
 #include <QDialog>
+#include <QLabel>
+#include <QListWidget>
+#include <QSpinBox>
 
 #include "core/terrainset.h"
 
-class QLabel;
-class QListWidget;
-class QSpinBox;
 class State;
 class TerrainTilesetCanvas;
 

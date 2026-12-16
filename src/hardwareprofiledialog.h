@@ -17,13 +17,13 @@ limitations under the License.
 #ifndef VCHAR64_HARDWAREPROFILEDIALOG_H_
 #define VCHAR64_HARDWAREPROFILEDIALOG_H_
 
+#include <QCheckBox>
+#include <QComboBox>
 #include <QDialog>
+#include <QLabel>
 
 #include "core/hardwareprofile.h"
 
-class QCheckBox;
-class QComboBox;
-class QLabel;
 class State;
 
 // Displays hardware specifications and authentic palette previews for each

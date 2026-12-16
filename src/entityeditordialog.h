@@ -20,18 +20,18 @@ limitations under the License.
 #include <cstdint>
 #include <vector>
 
+#include <QComboBox>
 #include <QDialog>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QPushButton>
+#include <QSpinBox>
 #include <QString>
+#include <QTabWidget>
 
 #include "core/entitylayer.h"
 
-class QComboBox;
-class QLabel;
-class QLineEdit;
-class QListWidget;
-class QPushButton;
-class QSpinBox;
-class QTabWidget;
 class State;
 
 // Configures project-wide 8-bit `EntityType` archetypes and edits placed map

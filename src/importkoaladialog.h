@@ -22,12 +22,11 @@ limitations under the License.
 #include <memory>
 
 #include <QDialog>
+#include <QMouseEvent>
 #include <QRect>
 #include <QString>
 
 #include "core/imageconverter.h"
-
-class QMouseEvent;
 
 namespace Ui {
 class ImportKoalaDialog;

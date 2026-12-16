@@ -20,10 +20,12 @@ limitations under the License.
 #include <optional>
 #include <vector>
 
+#include <QEvent>
 #include <QImage>
 #include <QPoint>
 #include <QPointF>
 #include <QPointer>
+#include <QShowEvent>
 #include <QSize>
 #include <QWidget>
 
@@ -32,11 +34,6 @@ limitations under the License.
 #include "core/tilestamp.h"
 #include "state.h"
 #include "zoomableview.h"
-
-QT_BEGIN_NAMESPACE
-class QEvent;
-class QShowEvent;
-QT_END_NAMESPACE
 
 // Displays all addressable tiles (1..4,096) of the active document in a
 // responsive zoomable grid.

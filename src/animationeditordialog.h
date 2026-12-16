@@ -19,18 +19,18 @@ limitations under the License.
 
 #include <cstdint>
 
+#include <QCheckBox>
+#include <QComboBox>
 #include <QDialog>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QSpinBox>
+#include <QTabWidget>
 #include <QTimer>
 
 #include "core/animation.h"
 
-class QCheckBox;
-class QComboBox;
-class QLabel;
-class QLineEdit;
-class QListWidget;
-class QSpinBox;
-class QTabWidget;
 class State;
 
 // Edits a project's `vchar64::AnimationSet` (PAL/NTSC timing, tile frame

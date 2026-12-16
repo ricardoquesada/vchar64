@@ -19,16 +19,16 @@ limitations under the License.
 
 #include <array>
 
+#include <QCheckBox>
+#include <QComboBox>
 #include <QDialog>
+#include <QSpinBox>
 
-class QCheckBox;
-class QComboBox;
-class QSpinBox;
 class State;
 
 namespace Ui {
 class MapPropertiesDialog;
-}
+} // namespace Ui
 
 class MapPropertiesDialog : public QDialog {
     Q_OBJECT

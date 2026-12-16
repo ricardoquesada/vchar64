@@ -23,11 +23,8 @@ limitations under the License.
 #include <QObject>
 #include <QPointF>
 #include <QPointer>
-
-QT_BEGIN_NAMESPACE
-class QScrollArea;
-class QWidget;
-QT_END_NAMESPACE
+#include <QScrollArea>
+#include <QWidget>
 
 class ViewportNavigator;
 class ZoomableView;

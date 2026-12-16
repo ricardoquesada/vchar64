@@ -22,13 +22,13 @@ limitations under the License.
 
 #include <QDialog>
 #include <QFont>
+#include <QMouseEvent>
 #include <QString>
+#include <QTimer>
 
 #include "core/fontimporter.h"
 #include "core/fontkerning.h"
 
-class QMouseEvent;
-class QTimer;
 class State;
 
 namespace Ui {

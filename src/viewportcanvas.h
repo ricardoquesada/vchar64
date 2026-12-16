@@ -19,20 +19,17 @@ limitations under the License.
 
 #include <optional>
 
+#include <QPainter>
 #include <QPointF>
 #include <QRect>
 #include <QRectF>
+#include <QResizeEvent>
 #include <QSizeF>
+#include <QVariantAnimation>
 #include <QWidget>
 
 #include "core/viewportcamera.h"
 #include "zoomableview.h"
-
-QT_BEGIN_NAMESPACE
-class QPainter;
-class QResizeEvent;
-class QVariantAnimation;
-QT_END_NAMESPACE
 
 class ViewportNavigator;
 

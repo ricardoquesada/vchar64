@@ -20,41 +20,38 @@ limitations under the License.
 #include <memory>
 #include <vector>
 
+#include <QCloseEvent>
 #include <QColor>
+#include <QComboBox>
+#include <QDragEnterEvent>
+#include <QDragLeaveEvent>
+#include <QDropEvent>
+#include <QEvent>
+#include <QKeyEvent>
+#include <QLabel>
+#include <QLineEdit>
 #include <QMainWindow>
+#include <QMenu>
 #include <QMetaObject>
 #include <QPointer>
+#include <QResizeEvent>
 #include <QSize>
+#include <QSpinBox>
+#include <QStackedWidget>
 #include <QString>
 #include <QStringList>
+#include <QTabBar>
+#include <QToolButton>
+#include <QUndoView>
 #include <QVector>
 
 #include "fileutils.h"
 #include "mapwidget.h"
 #include "state.h"
 
-QT_BEGIN_NAMESPACE
-class QCloseEvent;
-class QComboBox;
-class QDragEnterEvent;
-class QDragLeaveEvent;
-class QDropEvent;
-class QEvent;
-class QKeyEvent;
-class QLabel;
-class QLineEdit;
-class QMenu;
-class QResizeEvent;
-class QSpinBox;
-class QStackedWidget;
-class QTabBar;
-class QToolButton;
-class QUndoView;
-QT_END_NAMESPACE
-
 namespace Ui {
 class MainWindow;
-}
+} // namespace Ui
 
 class ActiveDocumentRelay;
 class BigCharWidget;

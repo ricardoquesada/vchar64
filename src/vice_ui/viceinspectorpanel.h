@@ -29,9 +29,21 @@ limitations under the License.
 #include <cstdint>
 #include <vector>
 
+#include <QCheckBox>
+#include <QComboBox>
+#include <QLabel>
+#include <QListWidget>
+#include <QListWidgetItem>
+#include <QPushButton>
+#include <QRadioButton>
 #include <QRect>
+#include <QScrollArea>
 #include <QSize>
+#include <QSlider>
+#include <QSpinBox>
+#include <QStackedWidget>
 #include <QString>
+#include <QToolButton>
 #include <QWidget>
 
 #include "vice/vicememoryanalyzer.h"
@@ -40,18 +52,6 @@ limitations under the License.
 #include "vice_ui/viceviewporttoolbar.h"
 
 class ColorRectWidget;
-class QCheckBox;
-class QComboBox;
-class QLabel;
-class QListWidget;
-class QListWidgetItem;
-class QPushButton;
-class QRadioButton;
-class QScrollArea;
-class QSlider;
-class QSpinBox;
-class QStackedWidget;
-class QToolButton;
 class State;
 
 namespace vchar64::vice {

@@ -18,11 +18,12 @@ limitations under the License.
 #define VCHAR64_IMPORTBINARYDIALOG_H_
 
 #include <QDialog>
+#include <QLineEdit>
+#include <QPushButton>
 #include <QString>
 
-class QLineEdit;
-class QPushButton;
-
+// Modal dialog for importing raw binary charset, screen-map, and per-tile color
+// dumps into a new 40-column document.
 class ImportBinaryDialog : public QDialog {
     Q_OBJECT
 
