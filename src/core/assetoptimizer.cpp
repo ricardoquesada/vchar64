@@ -14,20 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Stateless 5-stage asset optimization planner for VChar64:
-//   1. Remove Unused Tiles
-//   2. Remove Duplicate Tiles
-//   3. Remove Unused Chars
-//   4. Remove Duplicate Chars
-//   5. Sort Tiles (Color RAM, Palette Luminance, or Map Usage)
-//
-// Preserves VIC-II hardware semantics across Hi-Res, Multicolor (bit-3 1bpp/2bpp
-// split in FOREGROUND_COLOR_PER_TILE and FOREGROUND_COLOR_PER_CHAR_DEF), Extended
-// Color Mode (0..63 glyph pool, 0xC0 bank bits, and split-screen bytes 512..2047),
-// Bitmap Hi-Res / Bitmap Multicolor (up to 4,096 chars/tiles and Screen RAM color
-// planes), character materials, tile tags, tile names, and Formulaic/Arbitrary
-// layout conversions.
-
 #include "core/assetoptimizer.h"
 
 #include <algorithm>

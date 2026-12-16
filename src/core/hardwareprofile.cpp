@@ -14,8 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Hardware profile registry and authentic 8-bit native palette generators.
-
 #include "core/hardwareprofile.h"
 
 #include <algorithm>

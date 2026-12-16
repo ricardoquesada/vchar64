@@ -14,14 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Interactive C64 Koala Painter multicolor bitmap-to-charset conversion dialog.
-//
-// Decodes 10,002/10,003-byte Koala files via StateImport::loadKoala() and
-// vchar64::decodeKoalaToIndexed(), delegates quantization and deduplication to
-// vchar64::convertIndexedToState(), renders both panes with
-// ImportImagePreviewWidget and DocumentImageRenderer::renderMap(), and adopts
-// the resulting std::unique_ptr<State> via MainWindow::adoptDocument().
-
 #include "importkoaladialog.h"
 #include "ui_importkoaladialog.h"
 

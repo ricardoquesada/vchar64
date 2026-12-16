@@ -14,8 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Modal dialog for swapping pixel values between two VIC-II pens.
-
 #include "swappensdialog.h"
 
 #include <QComboBox>

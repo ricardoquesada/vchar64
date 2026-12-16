@@ -14,12 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Atomic (QSaveFile) binary, source-code, and PNG writers for StateExport.
-//
-// All disk writes stage through QSaveFile, explicitly convert multi-byte fields
-// with qToLittleEndian, call cancelWriting() on partial write or stream errors,
-// and atomically rename into place via commit().
-
 #include "stateexport.h"
 
 #include <algorithm>

@@ -14,8 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Implementation of expanded Text Mode key maps and `.kmp` serialization.
-
 #include "core/keymap.h"
 
 #include <array>

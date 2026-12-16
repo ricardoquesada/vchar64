@@ -14,8 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// TilesetWidget implementation for dirty-atlas blitting, selection, and zoom geometry.
-
 #include "tilesetwidget.h"
 
 #include <algorithm>

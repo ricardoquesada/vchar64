@@ -14,12 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Modal PNG image export dialog for tileset and screen-map rendering.
-//
-// Pre-populates target .png paths via FileUtils::replaceExtension(), invokes
-// State::exportPNG() (delegating to headless DocumentImageRenderer), and
-// reports Result<void> status or failure diagnostics on MainWindow::statusBar().
-
 #include "exportimagedialog.h"
 #include "ui_exportimagedialog.h"
 

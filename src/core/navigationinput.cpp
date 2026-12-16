@@ -14,8 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Pure wheel / gesture value interpretation and crisp-zoom snapping helpers.
-
 #include "core/navigationinput.h"
 
 #include <algorithm>

@@ -14,8 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Implementation of the 16-swatch C64 VIC-II color picker dialog.
-
 #include "selectcolordialog.h"
 #include "ui_selectcolordialog.h"
 

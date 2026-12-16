@@ -14,13 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Interactive modal TrueType/OpenType font-to-C64 importer dialog.
-//
-// Combines system font discovery (monospaced by default) and external .ttf/.otf
-// loading with 40 ms debounced conversion, a <= 64 MiB Stage-1 raster cache for
-// instant threshold/color/layout updates, VIC-II swatches, a bounded preview grid,
-// and opt-in Force Fit gating.
-
 #include "importfontdialog.h"
 #include "ui_importfontdialog.h"
 

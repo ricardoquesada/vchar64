@@ -14,9 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Implements ActiveDocumentRelay, maintaining O(1) signal connections exclusively
-// to the single active MDI State document and its QUndoStack.
-
 #include "ui/activedocumentrelay.h"
 
 #include <QMetaObject>

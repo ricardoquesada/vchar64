@@ -14,12 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// ViceViewportCanvas implementation: free-camera VICE Studio preview canvas
-// supporting LIFO Alt+wheel RAM scrubbing, MapWidget-parity TileAtlasCache,
-// direct-viewport, zoomed-out, and content-space PAL-CRT rendering, Tab 1 16x16
-// Bitmap-color-aware Charset sheets, cross-link highlights, and non-destructive
-// interactive Map Crop overlays.
-
 #include "vice_ui/viceviewportcanvas.h"
 
 #include <algorithm>

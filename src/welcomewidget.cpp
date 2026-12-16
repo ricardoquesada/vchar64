@@ -14,9 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// WelcomeWidget implementation: empty-state start surface for creating,
-// opening, or importing projects and jumping into recent files.
-
 #include "welcomewidget.h"
 
 #include <QFileInfo>

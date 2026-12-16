@@ -14,8 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// TilePropertiesDialog implementation for editing tile dimensions and interleave distance.
-
 #include "tilepropertiesdialog.h"
 #include "ui_tilepropertiesdialog.h"
 

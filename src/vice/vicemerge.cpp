@@ -14,9 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Headless VICE snapshot asset filtering, compatibility checks, cancelable RAM
-// map candidate scanning, and atomic undoable incremental project merge engine.
-
 #include "vice/vicemerge.h"
 
 #include <algorithm>

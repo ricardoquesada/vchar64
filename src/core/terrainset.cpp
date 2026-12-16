@@ -14,9 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// C64-native 4-bit Edge (NESW) and Corner (Wang) Terrain autotiling solver and
-// v6 "TRRN" metadata chunk serialization.
-
 #include "core/terrainset.h"
 
 #include <algorithm>

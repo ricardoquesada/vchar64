@@ -14,8 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Headless tileset and visual-seam layout scanner for VICE C64/C128 snapshots.
-
 #include "vice/vicetilesetscanner.h"
 
 #include <algorithm>

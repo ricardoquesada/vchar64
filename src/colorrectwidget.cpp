@@ -14,8 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// ColorRectWidget swatch painting for live State pens and static C64 color indices.
-
 #include "colorrectwidget.h"
 
 #include <QColor>

@@ -14,20 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Incremental dirty-stage VICE snapshot ripping session and non-destructive
-// crop-aware New Project / Merge finalizers for vchar64_vice.
-//
-// Core invariants enforced by ViceRipSession:
-// - Deterministic 5-stage execution order: kCharset -> kTileset -> kMaterials
-//   -> kMap -> kPalette so tileset geometry updates before map cell validation
-//   and palette guessing reads the freshly ripped map.
-// - Zero undo history pollution: all preview updates use direct non-undo State
-//   mutators (undoStack()->count() stays 0).
-// - Explicit TileAtlasCache invalidation: because direct State mutators emit
-//   no signals, markAllDirty() is invoked explicitly only on kAll, kCharset,
-//   kTileset, or kPalette stages (zero tiles rasterized on pure map or material
-//   updates).
-
 #include "vice/viceripsession.h"
 
 #include <algorithm>

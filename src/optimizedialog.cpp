@@ -14,9 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Modal dialog for configuring lossless asset optimization and displaying
-// live dry-run character/tile impact statistics via vchar64::planAssetOptimization().
-
 #include "optimizedialog.h"
 #include "ui_optimizedialog.h"
 

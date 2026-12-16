@@ -14,15 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Implements the live font-kerning preview widget shared by ImportFontDialog
-// and FontKerningDialog.
-//
-// Composites transparent tiles onto the C64 background through one reusable
-// ARGB32 scratch buffer (<= 256 KiB). Clears the scratch buffer before each
-// drawTileToImage() call so Formulaic overflow sub-cells never leak stale pixels.
-// Supports auto-fit or 1x..4x zoom, negative left-bearing insets, cursor and
-// advance guides, interactive seam nudging, and visibility-gated 60 FPS scroll.
-
 #include "kerningpreviewwidget.h"
 
 #include <algorithm>

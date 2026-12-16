@@ -14,8 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// MapWidget implementation for viewport-clipped atlas rendering and brush/fill/select tools.
-
 #include "mapwidget.h"
 
 #include <algorithm>

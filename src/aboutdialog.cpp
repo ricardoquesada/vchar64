@@ -14,8 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// AboutDialog implementation displaying CMake-injected version and Git revision metadata.
-
 #include "aboutdialog.h"
 #include "ui_aboutdialog.h"
 

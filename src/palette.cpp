@@ -14,8 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Static VIC-II RGB color tables and runtime-localized C64 color name lookup.
-
 #include "palette.h"
 
 #include <algorithm>

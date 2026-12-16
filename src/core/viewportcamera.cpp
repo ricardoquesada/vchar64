@@ -14,9 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// ViewportCamera implementation: anchored zoom, clamped overscroll panning,
-// fit-to-viewport, and minimal-pan cursor following.
-
 #include "core/viewportcamera.h"
 
 #include <algorithm>

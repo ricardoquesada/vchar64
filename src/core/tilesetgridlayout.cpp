@@ -14,9 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Pure responsive grid layout, safe-zoom clamping, fit-all optimization, and
-// reflow-aware scroll anchoring for TilesetWidget.
-
 #include "core/tilesetgridlayout.h"
 
 #include <algorithm>

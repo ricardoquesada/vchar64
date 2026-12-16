@@ -14,8 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// CharsetWidget implementation for dynamic glyph-sheet rendering, zoom scaling, and selection.
-
 #include "charsetwidget.h"
 
 #include <algorithm>

@@ -14,9 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Unified PreferencesDialog managing startup, interface, update, and external
-// build/run command (`F5`) settings.
-
 #include "preferencesdialog.h"
 #include "ui_preferencesdialog.h"
 

@@ -14,11 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// ViceMemoryMapBar implementation: 36 px interactive 64 KiB visual memory map
-// bar painting all 256 pages color-coded by MemoryRegionKind, stacked active
-// asset pins (CS/SR/TL/MP), hover tooltips, deterministic click routing, and
-// smooth pin dragging.
-
 #include "vice_ui/vicememorymapbar.h"
 
 #include <algorithm>

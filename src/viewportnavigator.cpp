@@ -14,9 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// ViewportNavigator implementation: Qt event plumbing for native trackpad
-// gestures, the QPinchGesture fallback, wheel zoom/pan, and middle-drag panning.
-
 #include "viewportnavigator.h"
 
 #include <algorithm>

@@ -14,13 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Immutable VICE .vsf snapshot parser (C64, C128 2-bank 128 KiB and 4-bank
-// 256 KiB) and network-free raw-memory factory for vchar64_vice.
-//
-// Enforces moduleLength >= sizeof(VICESnapshotModule) to prevent zero-length
-// module infinite loops, accepts both 35-byte CIA2 v1.0 and 39-byte CIA2 v1.1+
-// payloads, and streams RAM banks directly into heap-owned vectors.
-
 #include "vice/vicesnapshot.h"
 
 #include <algorithm>

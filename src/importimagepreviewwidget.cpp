@@ -14,11 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Shared QImage preview widget supporting 2:1 Multicolor aspect display,
-// configurable character/tile grid overlays, opt-in cell hover tracking,
-// trackpad-friendly wheel scrubbing, and interactive character-unit drag
-// selection with right-click clearing.
-
 #include "importimagepreviewwidget.h"
 
 #include <algorithm>

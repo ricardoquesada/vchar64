@@ -14,14 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Implements the modal editor for proportional glyph metrics and pairwise kerning.
-//
-// Edits a local FontKerningTable copy through two virtualized QAbstractTableModel
-// subclasses so 4,096-tile and 65,535-pair tables stay responsive without
-// QTableWidgetItem allocations. Synchronizes seam selection and keyboard nudging
-// with KerningPreviewWidget and commits on OK via one State::setFontKerning()
-// command.
-
 #include "fontkerningdialog.h"
 #include "ui_fontkerningdialog.h"
 

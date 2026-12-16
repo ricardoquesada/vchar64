@@ -14,8 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Bounds-checked 40x25 C64 Screen RAM and $D800 Color RAM layout generators (vchar64_net).
-
 #include "preview/c64previewlayout.h"
 
 #include <cstddef>

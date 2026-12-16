@@ -14,12 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Interactive zoomed pixel-grid canvas for the Tile Inspector dock.
-//
-// Rasterizes the active tile (up to 32x32 chars) into a reusable <= 256 KiB
-// buffer for a single nearest-neighbor blit, clips pixel-grid and separator
-// overlays to the exposed viewport, and submits undoable PaintTileCommand strokes.
-
 #include "bigcharwidget.h"
 
 #include <algorithm>

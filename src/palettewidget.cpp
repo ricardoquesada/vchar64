@@ -14,8 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// PaletteWidget implementation for 16-color VIC-II swatch rendering and selection.
-
 #include "palettewidget.h"
 
 #include <algorithm>

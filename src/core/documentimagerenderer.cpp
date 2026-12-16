@@ -14,12 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Headless QImage::Format_ARGB32 scanline renderer for charset, tileset, and map PNGs.
-//
-// Uses straight (unpremultiplied) Format_ARGB32 so transparent background pixels (0x00000000)
-// and opaque VIC-II palette colors serialize losslessly through Qt's PNG writer without
-// touching QPixmap or requiring an active QGuiApplication QPA plugin.
-
 #include "core/documentimagerenderer.h"
 
 #include <algorithm>

@@ -14,11 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// GUI-layer QSettings persistence facade.
-//
-// Clamps persisted palette indices to [0, Palette::kPaletteCount - 1] and update-check
-// day deltas to [0, 36500] to guard against corrupted or out-of-range configuration entries.
-
 #include "preferences.h"
 
 #include <algorithm>

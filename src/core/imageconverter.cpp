@@ -14,16 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Headless RGB/RGBA and Koala Painter image-to-charset/tilemap conversion engine.
-//
-// Implements Pass 0 (alpha-matte-before-scale, brightness/contrast/Rec. 709
-// saturation/gamma), Pass 1 (shared $D021..$D024 register selection), Pass 2
-// (joint WxH tile $D800 + ECM 0xC0 bank solver, Bitmap Hi-Res/Multicolor
-// VmxHi:VmxLo + CmxLo solver, cell-aware dithering, and Koala heuristics),
-// Pass 3 (exact glyph dedup and opt-in O(U^2) weighted pixel merge up to 4,096
-// cells in Bitmap modes), and Pass 4 (TILE_LAYOUT_ARBITRARY WxH tile assembly,
-// dedup, opt-in merge, overflow clamping, and atomic State::assignImportedBuffers).
-
 #include "core/imageconverter.h"
 
 #include <algorithm>

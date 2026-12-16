@@ -14,13 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Modal dialog configuring RAW, PRG, 6502 ASM, and ISO C17 asset exports.
-//
-// Splits export destination into Folder + Base name, places the Format selector
-// above a unified Assets table that shows live output filenames, exact byte
-// footprints, overwrite counts, and contextual PRG load-address spin boxes
-// (hidden for Raw/ASM/C and disabled for unchecked assets).
-
 #include "exportdialog.h"
 #include "ui_exportdialog.h"
 

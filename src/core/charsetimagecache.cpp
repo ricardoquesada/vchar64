@@ -14,8 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Implements CharsetImageCache staleness checks, full rebuilds, and incremental glyph updates.
-
 #include "core/charsetimagecache.h"
 
 #include <algorithm>

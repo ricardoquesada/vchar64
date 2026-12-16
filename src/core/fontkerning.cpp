@@ -14,9 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Implements headless proportional glyph metrics, the optical pixel-silhouette
-// kerning solver, sample-text tile mapping, and adaptive binary serialization.
-
 #include "core/fontkerning.h"
 
 #include <algorithm>

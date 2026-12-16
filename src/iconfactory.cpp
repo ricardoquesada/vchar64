@@ -14,8 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// HiDPI symbolic vector icon renderer using QPainter paths tinted from QPalette.
-
 #include "iconfactory.h"
 
 #include <QColor>

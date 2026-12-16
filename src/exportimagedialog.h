@@ -25,6 +25,7 @@ class ExportImageDialog;
 
 class State;
 
+// Modal PNG image export dialog for tileset and screen-map rendering.
 class ExportImageDialog : public QDialog {
     Q_OBJECT
 

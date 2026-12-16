@@ -14,8 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// CPU scanline rasterizer for the dirty-tracked VIC-II tile sheet cache.
-
 #include "core/tileatlascache.h"
 
 #include <algorithm>

@@ -14,8 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Implementation of C64 tile frame-sequence and charset pixel-cycling animations.
-
 #include "core/animation.h"
 
 #include <algorithm>

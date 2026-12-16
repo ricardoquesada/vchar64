@@ -14,8 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// QApplication subclass intercepting macOS Finder QEvent::FileOpen events.
-
 #include "vchar64application.h"
 
 #include <QApplication>

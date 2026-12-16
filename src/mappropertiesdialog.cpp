@@ -14,8 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// MapPropertiesDialog implementation for per-map dimensions, $D021-$D024 overrides, and Flexi-Grid.
-
 #include "mappropertiesdialog.h"
 #include "ui_mappropertiesdialog.h"
 

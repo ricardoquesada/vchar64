@@ -14,8 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// 8-bit ASCII-to-screen-code conversion helpers delegating to `core/keymap.h`.
-
 #include "utils.h"
 
 #include <array>

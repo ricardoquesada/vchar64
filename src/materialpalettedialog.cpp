@@ -14,8 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Modal dialog for editing named & color-coded 16-entry C64 Material Vision definitions.
-
 #include "materialpalettedialog.h"
 
 #include <cstddef>

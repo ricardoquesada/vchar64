@@ -14,16 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Two-stage headless TrueType/OpenType font-to-C64 importer.
-//
-// Stage 1 (`rasterizeFontGlyphs`) calibrates glyph ink bounds across the full
-// character set onto a shared baseline with symmetric per-axis padding. It outputs
-// `Format_Grayscale8` coverage bitmaps with 2:1 horizontal box-averaging in
-// Multicolor modes. Stage 2 (`convertRasterizedFontToState`) runs pure-CPU 1bpp
-// and 2bpp quantization, pins blank slot 0, reduces over-budget charsets on
-// demand through `vchar64::mergeItemsToBudget()`, builds 1:1 Arbitrary tiles and
-// specimen/scroller maps, and commits an untitled `State`.
-
 #include "core/fontimporter.h"
 
 #include <algorithm>

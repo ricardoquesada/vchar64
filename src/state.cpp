@@ -14,15 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Implementation of the headless C64 / VIC-II State document model
-// (vchar64_core).
-//
-// Implements VIC-II Multicolor bit-pair pixel transforms (reverseCharRowBits,
-// 2-pass horizontal shifts, Color RAM bit-3 gating, square Hi-Res rotation
-// guard), iterative BFS map flood-fill (collectFloodFillRegion),
-// destination-stride clipboard pasting (_pasteMap), and QUndoStack command
-// orchestration.
-
 #include "state.h"
 
 #include <algorithm>

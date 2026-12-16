@@ -14,13 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Modal dialog for importing raw binary charset, screen-map, and per-tile color dumps.
-//
-// Assembles a new 40-column State document using std::unique_ptr<State> RAII,
-// computes ceiling map row counts clamped to State::kMaxMapDim so trailing map
-// bytes are preserved, masks imported color bytes to 4-bit C64 indices (& 0x0FU),
-// and transfers document ownership via MainWindow::adoptDocument().
-
 #include "importbinarydialog.h"
 
 #include <algorithm>

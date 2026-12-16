@@ -14,10 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// ScrollAreaZoomController implementation: cursor-anchored zoom with scrollbar
-// compensation, middle-drag panning, smart zoom, and crisp-zoom snapping for the
-// scroll-area-hosted charset and tileset browsers.
-
 #include "scrollareazoomcontroller.h"
 
 #include <algorithm>

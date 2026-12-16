@@ -23,6 +23,8 @@ namespace Ui {
 class AboutDialog;
 } // namespace Ui
 
+// Modal About dialog displaying CMake-injected version and Git revision
+// metadata.
 class AboutDialog final : public QDialog {
     Q_OBJECT
 

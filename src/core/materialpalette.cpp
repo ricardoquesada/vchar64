@@ -14,9 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Named and color-coded 16-entry C64 character material definitions and v6
-// "MTNM" metadata chunk serialization.
-
 #include "core/materialpalette.h"
 
 #include <algorithm>

@@ -14,9 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// ViewportCanvas implementation: camera ownership, navigator wiring, crisp-zoom
-// snap animation, auto-fit, desk backdrop painting, and hit-test helpers.
-
 #include "viewportcanvas.h"
 
 #include <cmath>

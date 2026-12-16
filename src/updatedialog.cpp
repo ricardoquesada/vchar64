@@ -14,9 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// UpdateDialog implementation presenting GitHub release notes and launching
-// HTTPS-verified release URLs.
-
 #include "updatedialog.h"
 #include "ui_updatedialog.h"
 

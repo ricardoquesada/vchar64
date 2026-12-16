@@ -14,8 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Interactive C64 4-bit Edge (NESW) and Corner (Wang) Terrain Set editor dialog.
-
 #include "terraineditordialog.h"
 
 #include <algorithm>

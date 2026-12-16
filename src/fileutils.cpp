@@ -14,9 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Boundary-safe home-path shortening, multi-dot extension replacement, and drag-and-drop
-// file classification helpers.
-
 #include "fileutils.h"
 
 #include <algorithm>

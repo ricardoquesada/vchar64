@@ -14,16 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Implementation of the hardened asynchronous GitHub Releases update checker
-// (`vchar64_net`).
-//
-// Queries the GitHub REST API on a lazily-started dedicated background QThread
-// so macOS system proxy/PAC evaluation, Keychain root-CA loading, TLS
-// handshakes, and socket I/O never block the GUI main thread. Enforces
-// NoLessSafeRedirectPolicy, a 256 KiB streaming response budget, 10-second
-// inactivity/transfer timeouts, and tag-stripping HTML/Markdown-to-plaintext
-// release notes sanitization before emitting UpdateInfo to GUI listeners.
-
 #include "autoupdater.h"
 
 #include <algorithm>

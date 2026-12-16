@@ -14,9 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Multi-tile stamp helpers, 9-slot stamp memory, and Bresenham/rectangle grid
-// rasterizers for MapWidget.
-
 #include "core/tilestamp.h"
 
 #include <algorithm>

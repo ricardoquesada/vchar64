@@ -14,9 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Modular headless VICE snapshot asset rippers and versioned v1/v2 recipe JSON
-// serialization codec for vchar64_vice.
-
 #include "vice/viceripper.h"
 
 #include <algorithm>

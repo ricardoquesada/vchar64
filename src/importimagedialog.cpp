@@ -14,13 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Interactive modal PNG/BMP/JPG/GIF/WEBP image-to-charset/tilemap converter dialog.
-//
-// Hosts synchronized dual ImportImagePreviewWidget panes (Pass 0 adjusted source
-// vs. DocumentImageRenderer::renderMap()), 40ms debounced slider controls,
-// VIC-II/foreground/tile/scale/dither/register selectors, and gated lossy
-// deduplication limits backed by headless vchar64::ImageConverter.
-
 #include "importimagedialog.h"
 #include "ui_importimagedialog.h"
 
