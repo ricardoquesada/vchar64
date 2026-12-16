@@ -65,30 +65,55 @@ struct ResolvedCharColors {
     return (width_px * 4ULL) <= (kMaxRenderedImageBytes / height_px);
 }
 
-// Returns the ARGB32 fill color for pen 00 (transparent black or the state background).
+// Resolves global pen `pen` (0..4) for `map_index`, respecting that map's
+// optional MapColorOverride when `map_index >= 0` and falling back to the
+// active map's global color when `map_index < 0`.
+[[nodiscard]] int ResolveGlobalPenForMap(const State& state, int pen, int map_index) noexcept
+{
+    if (pen < 0 || pen >= State::PEN_MAX) {
+        return 0;
+    }
+    if (map_index < 0) {
+        return state.getGlobalColorForPen(pen);
+    }
+    const State::MapColorOverride& override_config = state.mapColorOverride(map_index);
+    if (override_config.enabled) {
+        return static_cast<int>(override_config.penColors[static_cast<size_t>(pen)] & 0x0FU);
+    }
+    return static_cast<int>(state.basePenColor(pen));
+}
+
+// Returns the ARGB32 fill color for pen 00 (transparent black or the map/state background).
 // All palette colors have alpha == 255, so straight ARGB32 and premultiplied ARGB32 are identical.
-[[nodiscard]] QRgb ResolveBackgroundRgb(const State& state, bool transparent_background)
+[[nodiscard]] QRgb ResolveBackgroundRgb(
+    const State& state,
+    bool transparent_background,
+    int map_index = -1)
 {
     if (transparent_background) {
         return qRgba(0, 0, 0, 0);
     }
-    return Palette::getColor(state.getGlobalColorForPen(State::PEN_BACKGROUND)).rgba();
+    return Palette::getColor(ResolveGlobalPenForMap(state, State::PEN_BACKGROUND, map_index)).rgba();
 }
 
 // Resolves all active VIC-II pen RGB colors for one character or tile across all 5 VIC-II modes.
 // Pass `char_index < 0` to resolve shared tile-level colors without PER_CHAR_DEF lookup.
+// Pass `map_index >= 0` to resolve global/override registers for that specific map tab.
 [[nodiscard]] ResolvedCharColors ResolveCharColors(
     const State& state,
     int char_index,
     int tile_index,
     bool transparent_background,
     int forced_foreground_color,
-    int forced_screen_color)
+    int forced_screen_color,
+    int map_index = -1)
 {
     ResolvedCharColors colors;
+    const State::ForegroundColorMode fg_mode = state.getForegroundColorMode();
     const bool use_per_char_def = (char_index >= 0)
         && (forced_foreground_color < 0)
-        && (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        && (fg_mode == State::FOREGROUND_COLOR_PER_CHAR_DEF);
+    const bool is_per_tile = (fg_mode == State::FOREGROUND_COLOR_PER_TILE);
 
     if (state.isBitmapHiResMode()) {
         int vmx_hi = 0;
@@ -100,9 +125,12 @@ struct ResolvedCharColors {
             const uint8_t screen_color = state.getScreenColorForChar(char_index);
             vmx_hi = static_cast<int>((static_cast<unsigned int>(screen_color) >> 4U) & 0x0FU);
             vmx_lo = static_cast<int>(static_cast<unsigned int>(screen_color) & 0x0FU);
-        } else {
+        } else if (is_per_tile) {
             vmx_hi = state.getColorForPen(State::PEN_MULTICOLOR1, tile_index);
             vmx_lo = state.getColorForPen(State::PEN_MULTICOLOR2, tile_index);
+        } else {
+            vmx_hi = ResolveGlobalPenForMap(state, State::PEN_MULTICOLOR1, map_index);
+            vmx_lo = ResolveGlobalPenForMap(state, State::PEN_MULTICOLOR2, map_index);
         }
         colors.background_rgb = transparent_background
             ? qRgba(0, 0, 0, 0)
@@ -122,17 +150,22 @@ struct ResolvedCharColors {
             const uint8_t screen_color = state.getScreenColorForChar(char_index);
             vmx_hi = static_cast<int>((static_cast<unsigned int>(screen_color) >> 4U) & 0x0FU);
             vmx_lo = static_cast<int>(static_cast<unsigned int>(screen_color) & 0x0FU);
-        } else {
+        } else if (is_per_tile) {
             vmx_hi = state.getColorForPen(State::PEN_MULTICOLOR1, tile_index);
             vmx_lo = state.getColorForPen(State::PEN_MULTICOLOR2, tile_index);
+        } else {
+            vmx_hi = ResolveGlobalPenForMap(state, State::PEN_MULTICOLOR1, map_index);
+            vmx_lo = ResolveGlobalPenForMap(state, State::PEN_MULTICOLOR2, map_index);
         }
         // Bitmap Multicolor uses full 4-bit Color RAM (0..15) with no bit-3 gating.
         const int cmx_lo = (forced_foreground_color >= 0)
             ? static_cast<int>(static_cast<unsigned int>(forced_foreground_color) & 0x0FU)
             : (use_per_char_def
                       ? state.getColorForPenForChar(State::PEN_FOREGROUND, char_index)
-                      : state.getColorForPen(State::PEN_FOREGROUND, tile_index));
-        colors.background_rgb = ResolveBackgroundRgb(state, transparent_background);
+                      : (is_per_tile
+                                ? state.getColorForPen(State::PEN_FOREGROUND, tile_index)
+                                : ResolveGlobalPenForMap(state, State::PEN_FOREGROUND, map_index)));
+        colors.background_rgb = ResolveBackgroundRgb(state, transparent_background, map_index);
         colors.multicolor_palette = {
             colors.background_rgb,
             Palette::getColor(vmx_hi).rgba(),
@@ -146,18 +179,26 @@ struct ResolvedCharColors {
         ? static_cast<int>(static_cast<unsigned int>(forced_foreground_color) & 0x0FU)
         : (use_per_char_def
                   ? state.getColorForPenForChar(State::PEN_FOREGROUND, char_index)
-                  : state.getColorForPen(State::PEN_FOREGROUND, tile_index));
+                  : (is_per_tile
+                            ? state.getColorForPen(State::PEN_FOREGROUND, tile_index)
+                            : ResolveGlobalPenForMap(state, State::PEN_FOREGROUND, map_index)));
     if (forced_foreground_color >= 0) {
         colors.is_multicolor = state.isMulticolorMode() && (raw_foreground >= 8);
     } else if (use_per_char_def) {
         colors.is_multicolor = state.shouldBeDisplayedInMulticolorForChar(char_index);
-    } else {
+    } else if (is_per_tile) {
         colors.is_multicolor = state.shouldBeDisplayedInMulticolor2(tile_index);
+    } else {
+        colors.is_multicolor = state.isMulticolorMode() && (raw_foreground >= 8);
     }
 
-    const QRgb base_background_rgb = ResolveBackgroundRgb(state, transparent_background);
-    const QRgb multicolor1_rgb = Palette::getColor(state.getGlobalColorForPen(State::PEN_MULTICOLOR1)).rgba();
-    const QRgb multicolor2_rgb = Palette::getColor(state.getGlobalColorForPen(State::PEN_MULTICOLOR2)).rgba();
+    const QRgb base_background_rgb = ResolveBackgroundRgb(state, transparent_background, map_index);
+    const QRgb multicolor1_rgb = Palette::getColor(
+        ResolveGlobalPenForMap(state, State::PEN_MULTICOLOR1, map_index))
+                                     .rgba();
+    const QRgb multicolor2_rgb = Palette::getColor(
+        ResolveGlobalPenForMap(state, State::PEN_MULTICOLOR2, map_index))
+                                     .rgba();
 
     colors.is_ecm = state.isExtendedColorMode();
     if (colors.is_ecm) {
@@ -166,7 +207,7 @@ struct ResolvedCharColors {
             base_background_rgb,
             multicolor1_rgb,
             multicolor2_rgb,
-            Palette::getColor(state.getGlobalColorForPen(State::PEN_BACKGROUND3)).rgba(),
+            Palette::getColor(ResolveGlobalPenForMap(state, State::PEN_BACKGROUND3, map_index)).rgba(),
         };
         const size_t bank = (char_index >= 0)
             ? static_cast<size_t>((static_cast<unsigned int>(char_index) >> 6U) & 0x03U)
@@ -188,6 +229,43 @@ struct ResolvedCharColors {
         foreground_multicolor_rgb,
     };
     return colors;
+}
+
+// Writes one 8x8 glyph from caller-supplied `glyph_bytes` into a validated
+// 32-bit `image` rect at `(dest_pixel_x, dest_pixel_y)` using pre-resolved
+// `colors`.
+void BlitGlyphBytesWithResolvedColors(
+    QImage& image,
+    int dest_pixel_x,
+    int dest_pixel_y,
+    const uint8_t glyph_bytes[8],
+    int char_index,
+    const ResolvedCharColors& colors)
+{
+    const QRgb background_rgb = (colors.is_ecm && char_index >= 0)
+        ? colors.ecm_backgrounds[static_cast<size_t>((static_cast<unsigned int>(char_index) >> 6U) & 0x03U)]
+        : colors.background_rgb;
+
+    for (int row = 0; row < 8; ++row) {
+        const uint8_t row_byte = glyph_bytes[row];
+        QRgb* const scanline = static_cast<QRgb*>(static_cast<void*>(image.scanLine(dest_pixel_y + row)));
+        QRgb* dest_pixels = scanline + dest_pixel_x;
+
+        if (colors.is_multicolor) {
+            for (unsigned int pair_index = 0; pair_index < 4U; ++pair_index) {
+                const unsigned int shift = 6U - (pair_index * 2U);
+                const size_t pen_bits = static_cast<size_t>((row_byte >> shift) & 0x03U);
+                const QRgb pixel_rgb = colors.multicolor_palette[pen_bits];
+                dest_pixels[pair_index * 2U] = pixel_rgb;
+                dest_pixels[pair_index * 2U + 1U] = pixel_rgb;
+            }
+        } else {
+            for (unsigned int bit = 0; bit < 8U; ++bit) {
+                const bool is_pixel_set = ((row_byte >> (7U - bit)) & 0x01U) != 0U;
+                dest_pixels[bit] = is_pixel_set ? colors.foreground_hires_rgb : background_rgb;
+            }
+        }
+    }
 }
 
 // Rasterizes one 8x8 glyph using pre-resolved `colors`, filling overflow sub-cells with
@@ -227,28 +305,67 @@ void BlitCharWithResolvedColors(
         return;
     }
 
-    const QRgb background_rgb = colors.is_ecm
-        ? colors.ecm_backgrounds[static_cast<size_t>((static_cast<unsigned int>(char_index) >> 6U) & 0x03U)]
-        : colors.background_rgb;
+    BlitGlyphBytesWithResolvedColors(
+        image,
+        dest_pixel_x,
+        dest_pixel_y,
+        charset.data() + char_byte_base,
+        char_index,
+        colors);
+}
 
-    for (int row = 0; row < 8; ++row) {
-        const uint8_t row_byte = charset[char_byte_base + static_cast<size_t>(row)];
-        QRgb* const scanline = static_cast<QRgb*>(static_cast<void*>(image.scanLine(dest_pixel_y + row)));
-        QRgb* dest_pixels = scanline + dest_pixel_x;
+// Rasterizes all `tile_width x tile_height` sub-characters of `tile_index`
+// using optional per-map color overrides for `map_index` (active map when < 0).
+void DrawTileToImageForMap(
+    const State& state,
+    QImage& image,
+    int dest_pixel_x,
+    int dest_pixel_y,
+    int tile_index,
+    int tile_width,
+    int tile_height,
+    bool transparent_background,
+    int forced_foreground_color,
+    int forced_screen_color,
+    int map_index)
+{
+    if (image.isNull()) {
+        return;
+    }
 
-        if (colors.is_multicolor) {
-            for (unsigned int pair_index = 0; pair_index < 4U; ++pair_index) {
-                const unsigned int shift = 6U - (pair_index * 2U);
-                const size_t pen_bits = static_cast<size_t>((row_byte >> shift) & 0x03U);
-                const QRgb pixel_rgb = colors.multicolor_palette[pen_bits];
-                dest_pixels[pair_index * 2U] = pixel_rgb;
-                dest_pixels[pair_index * 2U + 1U] = pixel_rgb;
-            }
-        } else {
-            for (unsigned int bit = 0; bit < 8U; ++bit) {
-                const bool is_pixel_set = ((row_byte >> (7U - bit)) & 0x01U) != 0U;
-                dest_pixels[bit] = is_pixel_set ? colors.foreground_hires_rgb : background_rgb;
-            }
+    const bool use_per_char_def = (forced_foreground_color < 0)
+        && (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF);
+    const ResolvedCharColors shared_colors = use_per_char_def
+        ? ResolvedCharColors { }
+        : ResolveCharColors(
+              state,
+              -1,
+              tile_index,
+              transparent_background,
+              forced_foreground_color,
+              forced_screen_color,
+              map_index);
+
+    for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
+        for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
+            const int char_index = state.getTileCharIndex(tile_index, sub_x, sub_y);
+            const ResolvedCharColors colors = use_per_char_def
+                ? ResolveCharColors(
+                      state,
+                      char_index,
+                      tile_index,
+                      transparent_background,
+                      forced_foreground_color,
+                      forced_screen_color,
+                      map_index)
+                : shared_colors;
+            BlitCharWithResolvedColors(
+                state,
+                image,
+                dest_pixel_x + sub_x * 8,
+                dest_pixel_y + sub_y * 8,
+                char_index,
+                colors);
         }
     }
 }
@@ -436,7 +553,7 @@ QImage DocumentImageRenderer::renderMap(const State& state, int map_index, bool 
     if (image.isNull()) {
         return QImage { };
     }
-    image.fill(ResolveBackgroundRgb(state, transparent_background));
+    image.fill(ResolveBackgroundRgb(state, transparent_background, clamped_map_index));
 
     const bool is_per_char = (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
     const bool is_bitmap = state.isBitmapMode();
@@ -451,7 +568,7 @@ QImage DocumentImageRenderer::renderMap(const State& state, int map_index, bool 
             const int forced_screen_color = (is_per_char && is_bitmap)
                 ? state.getScreenColorFromMap(clamped_map_index, cell_position)
                 : -1;
-            drawTileToImage(
+            DrawTileToImageForMap(
                 state,
                 image,
                 map_x * tile_pixel_width,
@@ -461,7 +578,8 @@ QImage DocumentImageRenderer::renderMap(const State& state, int map_index, bool 
                 tile_height,
                 transparent_background,
                 forced_foreground,
-                forced_screen_color);
+                forced_screen_color,
+                clamped_map_index);
         }
     }
     return image;
@@ -531,6 +649,57 @@ void DocumentImageRenderer::drawCharToImage(
     BlitCharWithResolvedColors(state, image, dest_pixel_x, dest_pixel_y, char_index, colors);
 }
 
+void DocumentImageRenderer::drawCharGlyphToImage(
+    const State& state,
+    QImage& target,
+    int dest_x,
+    int dest_y,
+    const uint8_t glyph_bytes[8],
+    int char_index,
+    int tile_index,
+    int map_index,
+    const QPoint& map_coord)
+{
+    if (target.isNull() || glyph_bytes == nullptr || target.depth() != 32
+        || dest_x < 0 || dest_y < 0
+        || dest_x + 8 > target.width() || dest_y + 8 > target.height()) {
+        return;
+    }
+
+    const int resolved_map_index = (map_index >= 0)
+        ? std::clamp(map_index, 0, state.getMapCount() - 1)
+        : -1;
+    const int effective_map_for_cell = (resolved_map_index >= 0)
+        ? resolved_map_index
+        : state.getMapIndex();
+
+    int resolved_tile_index = tile_index;
+    if (resolved_tile_index < 0
+        && state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_TILE
+        && char_index >= 0 && char_index < state.activeCharCount()) {
+        resolved_tile_index = state.getTileIndexFromCharIndex(char_index);
+    }
+
+    const bool has_map_coord = (map_coord.x() >= 0 && map_coord.y() >= 0);
+    const bool use_per_char = (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR) && has_map_coord;
+    const int forced_foreground_color = use_per_char
+        ? state.getColorFromMap(effective_map_for_cell, map_coord)
+        : -1;
+    const int forced_screen_color = (use_per_char && state.isBitmapMode())
+        ? state.getScreenColorFromMap(effective_map_for_cell, map_coord)
+        : -1;
+
+    const ResolvedCharColors colors = ResolveCharColors(
+        state,
+        char_index,
+        resolved_tile_index,
+        /*transparent_background=*/false,
+        forced_foreground_color,
+        forced_screen_color,
+        resolved_map_index);
+    BlitGlyphBytesWithResolvedColors(target, dest_x, dest_y, glyph_bytes, char_index, colors);
+}
+
 void DocumentImageRenderer::drawTileToImage(
     const State& state,
     QImage& image,
@@ -543,43 +712,18 @@ void DocumentImageRenderer::drawTileToImage(
     int forced_foreground_color,
     int forced_screen_color)
 {
-    if (image.isNull()) {
-        return;
-    }
-
-    const bool use_per_char_def = (forced_foreground_color < 0)
-        && (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF);
-    const ResolvedCharColors shared_colors = use_per_char_def
-        ? ResolvedCharColors { }
-        : ResolveCharColors(
-              state,
-              -1,
-              tile_index,
-              transparent_background,
-              forced_foreground_color,
-              forced_screen_color);
-
-    for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
-        for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
-            const int char_index = state.getTileCharIndex(tile_index, sub_x, sub_y);
-            const ResolvedCharColors colors = use_per_char_def
-                ? ResolveCharColors(
-                      state,
-                      char_index,
-                      tile_index,
-                      transparent_background,
-                      forced_foreground_color,
-                      forced_screen_color)
-                : shared_colors;
-            BlitCharWithResolvedColors(
-                state,
-                image,
-                dest_pixel_x + sub_x * 8,
-                dest_pixel_y + sub_y * 8,
-                char_index,
-                colors);
-        }
-    }
+    DrawTileToImageForMap(
+        state,
+        image,
+        dest_pixel_x,
+        dest_pixel_y,
+        tile_index,
+        tile_width,
+        tile_height,
+        transparent_background,
+        forced_foreground_color,
+        forced_screen_color,
+        /*map_index=*/-1);
 }
 
 QRgb DocumentImageRenderer::sampleTileCenterPixel(

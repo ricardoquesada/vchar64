@@ -22,6 +22,7 @@ set(VCHAR64_CORE_SOURCES
     core/asmdialect.h
     core/assetoptimizer.cpp
     core/assetoptimizer.h
+    core/binaryio.h
     core/budgetmerger.h
     core/charsetimagecache.cpp
     core/charsetimagecache.h

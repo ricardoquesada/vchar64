@@ -17,6 +17,7 @@ limitations under the License.
 #ifndef VCHAR64_CORE_DOCUMENTIMAGERENDERER_H_
 #define VCHAR64_CORE_DOCUMENTIMAGERENDERER_H_
 
+#include <cstdint>
 #include <vector>
 
 #include <QImage>
@@ -77,6 +78,26 @@ public:
         bool transparentBackground = false,
         int forcedForegroundColor = -1,
         int forcedScreenColor = -1);
+
+    // Rasterizes a caller-supplied 8-byte glyph (`glyphBytes`, such as an
+    // evaluated pixel-cycled animation frame) into `target` at `(destX, destY)`
+    // using direct ARGB32 scanlines. Resolves all five VIC-II display modes
+    // (Hi-Res, Multicolor including Color RAM bit-3 gating, Extended Color
+    // 4-bank backgrounds, Bitmap Hi-Res, and Bitmap Multicolor) and all four
+    // foreground color modes (`GLOBAL`, `PER_TILE`, `PER_CHAR`, `PER_CHAR_DEF`).
+    // When `mapCoord.x() >= 0 && mapCoord.y() >= 0` in `FOREGROUND_COLOR_PER_CHAR`
+    // mode, samples per-cell `$D800` and Bitmap Screen RAM colors from
+    // `mapIndex` (active map when `< 0`).
+    static void drawCharGlyphToImage(
+        const State& state,
+        QImage& target,
+        int destX,
+        int destY,
+        const uint8_t glyphBytes[8],
+        int charIndex,
+        int tileIndex = -1,
+        int mapIndex = -1,
+        const QPoint& mapCoord = QPoint(-1, -1));
 
     // Rasterizes all `tileWidth x tileHeight` sub-characters of `tileIndex`
     // into `image` starting at pixel coordinates `(destPixelX, destPixelY)`.

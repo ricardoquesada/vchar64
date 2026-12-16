@@ -46,7 +46,9 @@ limitations under the License.
 #include <QSize>
 #include <QString>
 
+#include "core/animation.h"
 #include "core/fontkerning.h"
+#include "core/terrainset.h"
 #include "palette.h"
 #include "state.h"
 
@@ -72,6 +74,8 @@ struct WorkingState {
     std::vector<uint16_t> tile_table;
     std::vector<State::MapBuffer> maps;
     vchar64::FontKerningTable font_kerning;
+    vchar64::AnimationSet animation_set;
+    std::vector<vchar64::TerrainSet> terrain_sets;
     int tile_count = 0;
     int tile_width = 1;
     int tile_height = 1;
@@ -171,6 +175,16 @@ void MarkActivePhysicalSlots(
                 }
             }
         }
+        for (const vchar64::TileAnimation& animation : work.animation_set.tileAnimations) {
+            if (static_cast<int>(animation.sourceTile) < pool_size) {
+                out_active[static_cast<size_t>(animation.sourceTile)] = true;
+            }
+            for (const vchar64::TileAnimationFrame& frame : animation.frames) {
+                if (static_cast<int>(frame.tileIndex) < pool_size) {
+                    out_active[static_cast<size_t>(frame.tileIndex)] = true;
+                }
+            }
+        }
     } else {
         for (int tile_index = 0; tile_index < work.tile_count; ++tile_index) {
             for (int sub_y = 0; sub_y < work.tile_height; ++sub_y) {
@@ -186,6 +200,15 @@ void MarkActivePhysicalSlots(
                     }
                 }
             }
+        }
+    }
+
+    for (const vchar64::CharCycleAnimation& cycle : work.animation_set.charCycles) {
+        const int physical_char = is_ecm
+            ? static_cast<int>(static_cast<unsigned int>(cycle.charIndex) & kEcmPhysicalCharMask)
+            : static_cast<int>(cycle.charIndex);
+        if (physical_char >= 0 && physical_char < pool_size) {
+            out_active[static_cast<size_t>(physical_char)] = true;
         }
     }
 
@@ -504,6 +527,69 @@ void RemapMaps(
     }
 }
 
+// Remaps every TerrainSet's tile masks and emptyTile through `tile_remap`.
+void RemapTerrainSets(
+    std::vector<vchar64::TerrainSet>& terrain_sets,
+    const std::vector<int>& tile_remap)
+{
+    for (vchar64::TerrainSet& terrain_set : terrain_sets) {
+        terrain_set.remapTileIndices(tile_remap);
+    }
+}
+
+// Remaps every TileAnimation's sourceTile and frame tileIndex through `tile_remap`.
+void RemapTileAnimations(
+    vchar64::AnimationSet& animation_set,
+    const std::vector<int>& tile_remap) noexcept
+{
+    const auto remap_tile = [&](uint16_t tile_index) noexcept -> uint16_t {
+        if (static_cast<size_t>(tile_index) < tile_remap.size()) {
+            const int mapped = tile_remap[static_cast<size_t>(tile_index)];
+            if (mapped >= 0) {
+                return static_cast<uint16_t>(mapped);
+            }
+        }
+        return uint16_t { 0U };
+    };
+
+    for (vchar64::TileAnimation& animation : animation_set.tileAnimations) {
+        animation.sourceTile = remap_tile(animation.sourceTile);
+        for (vchar64::TileAnimationFrame& frame : animation.frames) {
+            frame.tileIndex = remap_tile(frame.tileIndex);
+        }
+    }
+}
+
+// Remaps every CharCycleAnimation's charIndex through `physical_remap`,
+// preserving ECM background bank bits (0xC0) when `is_ecm` is true.
+void RemapCharCycleAnimations(
+    vchar64::AnimationSet& animation_set,
+    const std::vector<int>& physical_remap,
+    bool is_ecm) noexcept
+{
+    for (vchar64::CharCycleAnimation& cycle : animation_set.charCycles) {
+        const int old_physical_char = is_ecm
+            ? static_cast<int>(static_cast<unsigned int>(cycle.charIndex) & kEcmPhysicalCharMask)
+            : static_cast<int>(cycle.charIndex);
+        if (old_physical_char < 0 || static_cast<size_t>(old_physical_char) >= physical_remap.size()) {
+            cycle.charIndex = uint16_t { 0U };
+            continue;
+        }
+        const int new_physical_char = physical_remap[static_cast<size_t>(old_physical_char)];
+        if (new_physical_char < 0) {
+            cycle.charIndex = uint16_t { 0U };
+            continue;
+        }
+        if (is_ecm) {
+            const unsigned int bank = static_cast<unsigned int>(cycle.charIndex) & kEcmBankMask;
+            cycle.charIndex = static_cast<uint16_t>(
+                bank | (static_cast<unsigned int>(new_physical_char) & kEcmPhysicalCharMask));
+        } else {
+            cycle.charIndex = static_cast<uint16_t>(new_physical_char);
+        }
+    }
+}
+
 // Remaps 1x1 non-ECM Formulaic tile metadata (`tile_colors`, `tile_screen_colors`,
 // `tile_tags`, `tile_names`), map cells, font kerning, and cursor indices through `physical_remap`.
 // When `is_survivor != nullptr`, only surviving source slots copy metadata into their
@@ -587,6 +673,8 @@ void RemapFormulaOneByOneTileMetadata(
     }
 
     RemapMaps(work.maps, physical_remap, pool_size);
+    RemapTerrainSets(work.terrain_sets, physical_remap);
+    RemapTileAnimations(work.animation_set, physical_remap);
 
     std::vector<int> new_to_old(static_cast<size_t>(work.tile_count), -1);
     for (int char_index = 0; char_index < pool_size; ++char_index) {
@@ -656,6 +744,8 @@ void CompactSurvivingTiles(
     }
 
     RemapMaps(work.maps, tile_remap, old_count);
+    RemapTerrainSets(work.terrain_sets, tile_remap);
+    RemapTileAnimations(work.animation_set, tile_remap);
     work.font_kerning.remapTilesFromSurvivors(survivors, new_count, work.tile_width * 8);
 
     if (work.tile_index >= 0 && work.tile_index < old_count
@@ -699,6 +789,16 @@ void ApplyUnusedTilesStage(
         for (const uint16_t cell : map_buffer) {
             if (cell < static_cast<uint16_t>(old_count)) {
                 used[static_cast<size_t>(cell)] = true;
+            }
+        }
+    }
+    for (const vchar64::TileAnimation& animation : work.animation_set.tileAnimations) {
+        if (animation.sourceTile < static_cast<uint16_t>(old_count)) {
+            used[static_cast<size_t>(animation.sourceTile)] = true;
+        }
+        for (const vchar64::TileAnimationFrame& frame : animation.frames) {
+            if (frame.tileIndex < static_cast<uint16_t>(old_count)) {
+                used[static_cast<size_t>(frame.tileIndex)] = true;
             }
         }
     }
@@ -852,6 +952,16 @@ void ApplyUnusedCharsStage(
                 }
             }
         }
+        for (const vchar64::TileAnimation& animation : work.animation_set.tileAnimations) {
+            if (static_cast<int>(animation.sourceTile) < pool_size) {
+                referenced[static_cast<size_t>(animation.sourceTile)] = true;
+            }
+            for (const vchar64::TileAnimationFrame& frame : animation.frames) {
+                if (static_cast<int>(frame.tileIndex) < pool_size) {
+                    referenced[static_cast<size_t>(frame.tileIndex)] = true;
+                }
+            }
+        }
     } else {
         for (const uint16_t cell_char : work.tile_table) {
             const int physical_char = is_ecm
@@ -860,6 +970,14 @@ void ApplyUnusedCharsStage(
             if (physical_char >= 0 && physical_char < pool_size) {
                 referenced[static_cast<size_t>(physical_char)] = true;
             }
+        }
+    }
+    for (const vchar64::CharCycleAnimation& cycle : work.animation_set.charCycles) {
+        const int physical_char = is_ecm
+            ? static_cast<int>(static_cast<unsigned int>(cycle.charIndex) & kEcmPhysicalCharMask)
+            : static_cast<int>(cycle.charIndex);
+        if (physical_char >= 0 && physical_char < pool_size) {
+            referenced[static_cast<size_t>(physical_char)] = true;
         }
     }
 
@@ -925,6 +1043,7 @@ void ApplyUnusedCharsStage(
     }
     work.charset = std::move(new_charset);
     RemapCharIndexedBuffers(work, physical_remap, nullptr, is_ecm);
+    RemapCharCycleAnimations(work.animation_set, physical_remap, is_ecm);
 
     if (is_one_by_one_formula) {
         RemapFormulaOneByOneTileMetadata(work, physical_remap, nullptr, pool_size);
@@ -1082,6 +1201,7 @@ void ApplyDuplicateCharsStage(
     }
     work.charset = std::move(new_charset);
     RemapCharIndexedBuffers(work, physical_remap, &is_survivor, is_ecm);
+    RemapCharCycleAnimations(work.animation_set, physical_remap, is_ecm);
 
     if (work.tile_properties.layoutMode == State::TILE_LAYOUT_FORMULA) {
         // Stay 1x1 non-ECM Formulaic when colors matched or FG mode is non-PER_TILE.
@@ -1328,6 +1448,8 @@ void ApplySortTilesStage(
         State::CharColorsBuffer new_char_colors = work.char_colors;
         State::CharScreenColorsBuffer new_char_screen_colors = work.char_screen_colors;
         std::vector<uint8_t> new_char_materials = work.char_materials;
+        std::vector<int> char_old_to_new(static_cast<size_t>(work.char_count));
+        std::iota(char_old_to_new.begin(), char_old_to_new.end(), 0);
         for (int new_tile_index = 0; new_tile_index < count; ++new_tile_index) {
             const int old_tile_index = order[static_cast<size_t>(new_tile_index)];
             for (int cell = 0; cell < work.tile_area; ++cell) {
@@ -1341,6 +1463,7 @@ void ApplySortTilesStage(
                     && new_char >= 0 && new_char < work.char_count) {
                     const size_t old_char_slot = static_cast<size_t>(old_char);
                     const size_t new_char_slot = static_cast<size_t>(new_char);
+                    char_old_to_new[old_char_slot] = new_char;
                     std::copy_n(
                         work.charset.data() + old_char_slot * 8U,
                         8U,
@@ -1367,9 +1490,12 @@ void ApplySortTilesStage(
         work.char_colors = std::move(new_char_colors);
         work.char_screen_colors = std::move(new_char_screen_colors);
         work.char_materials = std::move(new_char_materials);
+        RemapCharCycleAnimations(work.animation_set, char_old_to_new, false);
     }
 
     RemapMaps(work.maps, old_to_new, count);
+    RemapTerrainSets(work.terrain_sets, old_to_new);
+    RemapTileAnimations(work.animation_set, old_to_new);
     work.font_kerning.remapTilesFromSurvivors(order, count, work.tile_width * 8);
     work.tile_index = old_to_new[static_cast<size_t>(work.tile_index)];
 
@@ -1457,6 +1583,8 @@ AssetOptimizationPlan planAssetOptimization(
     work.tile_table = state.tileTable();
     work.maps = state.maps();
     work.font_kerning = state.fontKerning();
+    work.animation_set = state.animationSet();
+    work.terrain_sets = state.terrainSets();
     work.tile_count = tiles_before;
     work.tile_width = std::max(1, original_properties.size.width());
     work.tile_height = std::max(1, original_properties.size.height());
@@ -1539,7 +1667,9 @@ AssetOptimizationPlan planAssetOptimization(
         || (work.tile_tags != state.tileTags())
         || (work.tile_names != state.tileNames())
         || (work.maps != state.maps())
-        || (work.font_kerning != state.fontKerning());
+        || (work.font_kerning != state.fontKerning())
+        || (work.animation_set != state.animationSet())
+        || (work.terrain_sets != state.terrainSets());
 
     // Do not convert a Formulaic document to Arbitrary when all stages were a no-op.
     if (preconverted_formulaic && !any_stage_effect && !content_changed) {
@@ -1571,6 +1701,8 @@ AssetOptimizationPlan planAssetOptimization(
         plan.afterSnapshot.tileTable = std::move(work.tile_table);
         plan.afterSnapshot.maps = std::move(work.maps);
         plan.afterSnapshot.fontKerning = std::move(work.font_kerning);
+        plan.afterSnapshot.animationSet = std::move(work.animation_set);
+        plan.afterSnapshot.terrainSets = std::move(work.terrain_sets);
         plan.afterSnapshot.charIndex = std::clamp(work.char_index, 0, char_count - 1);
         plan.afterSnapshot.tileIndex = std::clamp(work.tile_index, 0, std::max(1, work.tile_count) - 1);
     } else {
@@ -1586,6 +1718,8 @@ AssetOptimizationPlan planAssetOptimization(
         plan.afterSnapshot.tileTable = state.tileTable();
         plan.afterSnapshot.maps = state.maps();
         plan.afterSnapshot.fontKerning = state.fontKerning();
+        plan.afterSnapshot.animationSet = state.animationSet();
+        plan.afterSnapshot.terrainSets = state.terrainSets();
         plan.afterSnapshot.charIndex = state.getCharIndex();
         plan.afterSnapshot.tileIndex = state.getTileIndex();
     }

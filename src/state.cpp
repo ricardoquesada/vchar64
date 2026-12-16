@@ -180,6 +180,122 @@ void DeletePlaneColumn(std::vector<T>& plane, int width, int height, int col)
     plane = std::move(resized);
 }
 
+// Shifts entities and trigger zones when a blank row is inserted at `row`,
+// keeping all coordinates within `new_size`.
+void ShiftEntityLayerOnRowInsert(vchar64::MapEntityLayer& layer, int row, const QSize& new_size)
+{
+    for (vchar64::MapEntity& entity : layer.entities) {
+        if (static_cast<int>(entity.y) >= row) {
+            entity.y = static_cast<uint16_t>(static_cast<int>(entity.y) + 1);
+        }
+    }
+    for (vchar64::MapTriggerZone& zone : layer.zones) {
+        const int top = static_cast<int>(zone.y);
+        const int bottom = top + static_cast<int>(zone.height);
+        if (top >= row) {
+            zone.y = static_cast<uint16_t>(top + 1);
+        } else if (bottom > row) {
+            zone.height = static_cast<uint16_t>(static_cast<int>(zone.height) + 1);
+        }
+    }
+    layer.clampToMapSize(new_size);
+}
+
+// Drops or shifts entities and trigger zones when `row` is deleted, keeping
+// all surviving coordinates within `new_size`.
+void ShiftEntityLayerOnRowDelete(vchar64::MapEntityLayer& layer, int row, const QSize& new_size)
+{
+    std::vector<vchar64::MapEntity> kept_entities;
+    kept_entities.reserve(layer.entities.size());
+    for (vchar64::MapEntity entity : layer.entities) {
+        const int entity_y = static_cast<int>(entity.y);
+        if (entity_y == row) {
+            continue;
+        }
+        if (entity_y > row) {
+            entity.y = static_cast<uint16_t>(entity_y - 1);
+        }
+        kept_entities.push_back(entity);
+    }
+    layer.entities = std::move(kept_entities);
+
+    std::vector<vchar64::MapTriggerZone> kept_zones;
+    kept_zones.reserve(layer.zones.size());
+    for (vchar64::MapTriggerZone zone : layer.zones) {
+        const int top = static_cast<int>(zone.y);
+        const int bottom = top + static_cast<int>(zone.height);
+        if (top > row) {
+            zone.y = static_cast<uint16_t>(top - 1);
+            kept_zones.push_back(std::move(zone));
+        } else if (bottom <= row) {
+            kept_zones.push_back(std::move(zone));
+        } else if (zone.height > 1U) {
+            zone.height = static_cast<uint16_t>(static_cast<int>(zone.height) - 1);
+            kept_zones.push_back(std::move(zone));
+        }
+    }
+    layer.zones = std::move(kept_zones);
+    layer.clampToMapSize(new_size);
+}
+
+// Shifts entities and trigger zones when a blank column is inserted at `col`,
+// keeping all coordinates within `new_size`.
+void ShiftEntityLayerOnColumnInsert(vchar64::MapEntityLayer& layer, int col, const QSize& new_size)
+{
+    for (vchar64::MapEntity& entity : layer.entities) {
+        if (static_cast<int>(entity.x) >= col) {
+            entity.x = static_cast<uint16_t>(static_cast<int>(entity.x) + 1);
+        }
+    }
+    for (vchar64::MapTriggerZone& zone : layer.zones) {
+        const int left = static_cast<int>(zone.x);
+        const int right = left + static_cast<int>(zone.width);
+        if (left >= col) {
+            zone.x = static_cast<uint16_t>(left + 1);
+        } else if (right > col) {
+            zone.width = static_cast<uint16_t>(static_cast<int>(zone.width) + 1);
+        }
+    }
+    layer.clampToMapSize(new_size);
+}
+
+// Drops or shifts entities and trigger zones when `col` is deleted, keeping
+// all surviving coordinates within `new_size`.
+void ShiftEntityLayerOnColumnDelete(vchar64::MapEntityLayer& layer, int col, const QSize& new_size)
+{
+    std::vector<vchar64::MapEntity> kept_entities;
+    kept_entities.reserve(layer.entities.size());
+    for (vchar64::MapEntity entity : layer.entities) {
+        const int entity_x = static_cast<int>(entity.x);
+        if (entity_x == col) {
+            continue;
+        }
+        if (entity_x > col) {
+            entity.x = static_cast<uint16_t>(entity_x - 1);
+        }
+        kept_entities.push_back(entity);
+    }
+    layer.entities = std::move(kept_entities);
+
+    std::vector<vchar64::MapTriggerZone> kept_zones;
+    kept_zones.reserve(layer.zones.size());
+    for (vchar64::MapTriggerZone zone : layer.zones) {
+        const int left = static_cast<int>(zone.x);
+        const int right = left + static_cast<int>(zone.width);
+        if (left > col) {
+            zone.x = static_cast<uint16_t>(left - 1);
+            kept_zones.push_back(std::move(zone));
+        } else if (right <= col) {
+            kept_zones.push_back(std::move(zone));
+        } else if (zone.width > 1U) {
+            zone.width = static_cast<uint16_t>(static_cast<int>(zone.width) - 1);
+            kept_zones.push_back(std::move(zone));
+        }
+    }
+    layer.zones = std::move(kept_zones);
+    layer.clampToMapSize(new_size);
+}
+
 constexpr char kHello64[] = "                                        "
                             "    **** COMMODORE 64 BASIC V2 ****     "
                             "                                        "
@@ -779,9 +895,11 @@ vchar64::Result<vchar64::ImportReport> State::openFile(const QString& filename)
         return result;
     }
 
-    _keyboardMapping = (filetype == ImportedFileType::kRaw && suffix == QStringLiteral("fnt"))
-        ? KEYBOARD_MAPPING_ATARI8
-        : KEYBOARD_MAPPING_C64;
+    if (filetype != ImportedFileType::kVChar64) {
+        _keyboardMapping = (filetype == ImportedFileType::kRaw && suffix == QStringLiteral("fnt"))
+            ? KEYBOARD_MAPPING_ATARI8
+            : KEYBOARD_MAPPING_C64;
+    }
 
     // Built-in Qt resource files (":/...") do not bind save/export paths.
     if (!filename.startsWith(QLatin1Char(':'))) {
@@ -1273,7 +1391,7 @@ bool State::shouldBeDisplayedInMulticolor2(int tile_index) const noexcept
         return shouldBeDisplayedInMulticolorForChar(_resolveLeadCharForTile(tile_index));
     }
     if (_foregroundColorMode != FOREGROUND_COLOR_PER_TILE) {
-        return (_penColors[PEN_FOREGROUND] & 0x0FU) >= 8U;
+        return getGlobalColorForPen(PEN_FOREGROUND) >= 8;
     }
     if (_tileColors.empty()) {
         return false;
@@ -1309,7 +1427,7 @@ bool State::shouldBeDisplayedInMulticolorForChar(int char_index) const noexcept
             : std::clamp(_charIndex, 0, activeCharCount() - 1);
         return shouldBeDisplayedInMulticolor2(getTileIndexFromCharIndex(resolved_char));
     }
-    return (_penColors[PEN_FOREGROUND] & 0x0FU) >= 8U;
+    return getGlobalColorForPen(PEN_FOREGROUND) >= 8;
 }
 
 void State::setTileProperties(const TileProperties& properties)
@@ -2107,7 +2225,10 @@ void State::mapFillRectIncremental(const QRect& region, int start_tile_index)
 void State::mapInsertRow(int row)
 {
     const QSize new_size(_mapSize.width(), _mapSize.height() + 1);
-    if (!canResizeMapsTo(new_size)) {
+    const bool can_resize = hasUniformMapSizes()
+        ? canResizeMapsTo(new_size)
+        : canResizeActiveMapTo(new_size);
+    if (!can_resize) {
         return;
     }
     const int clamped_row = std::clamp(row, 0, _mapSize.height());
@@ -2126,7 +2247,10 @@ void State::mapDeleteRow(int row)
 void State::mapInsertColumn(int col)
 {
     const QSize new_size(_mapSize.width() + 1, _mapSize.height());
-    if (!canResizeMapsTo(new_size)) {
+    const bool can_resize = hasUniformMapSizes()
+        ? canResizeMapsTo(new_size)
+        : canResizeActiveMapTo(new_size);
+    if (!can_resize) {
         return;
     }
     const int clamped_col = std::clamp(col, 0, _mapSize.width());
@@ -2863,6 +2987,9 @@ bool State::assignImportedBuffers(
     _terrainSets.clear();
     _flexiGrid = { };
     _entityTypes.clear();
+    _animationSet = { };
+    _hardwarePlatform = vchar64::HardwarePlatform::kC64VicII;
+    _keyMapConfig = { };
     _mapIndex = 0;
 
     const int limit = maxTiles();
@@ -4726,45 +4853,6 @@ void State::_mapInsert(
     emit contentsChanged();
 }
 
-void State::_restoreMaps(
-    const std::vector<MapBuffer>& maps,
-    const std::vector<ColorMapBuffer>& color_maps,
-    const QSize& size,
-    const std::vector<ScreenColorMapBuffer>* screen_color_maps)
-{
-    if (!AreValidMapBuffers(size, maps, color_maps, /*require_color_maps=*/true)) {
-        return;
-    }
-    if (screen_color_maps != nullptr
-        && !screen_color_maps->empty()
-        && !AreValidMapBuffers(size, maps, *screen_color_maps, /*require_color_maps=*/true)) {
-        return;
-    }
-
-    // Restore all map buffers, color-map buffers, and shared dimensions in one pass so
-    // SetMapSizeCommand::undo() avoids double reallocation and duplicate signals.
-    _maps = maps;
-    _colorMaps = color_maps;
-    _mapNames.resize(_maps.size());
-    _mapSizes.assign(_maps.size(), size);
-    _mapColorOverrides.resize(_maps.size());
-    _mapEntityLayers.resize(_maps.size());
-    for (ColorMapBuffer& color_buffer : _colorMaps) {
-        for (uint8_t& color_entry : color_buffer) {
-            color_entry &= 0x0FU;
-        }
-    }
-    if (screen_color_maps != nullptr) {
-        _screenColorMaps = *screen_color_maps;
-    }
-    _mapSize = size;
-    _mapIndex = std::clamp(_mapIndex, 0, static_cast<int>(_maps.size()) - 1);
-
-    emit mapSizeUpdated();
-    emit mapContentUpdated();
-    emit contentsChanged();
-}
-
 void State::_pasteCharsPayload(int dst_char_start, const ClipboardPayload& payload)
 {
     const int src_char_count = static_cast<int>(payload.charset.size() / 8U);
@@ -5191,29 +5279,6 @@ void State::_cutTiles(const CopyRange& copy_range)
     } else {
         emit charsetUpdated();
     }
-    emit contentsChanged();
-}
-
-void State::_setTileCharIndex(int tile_index, int sub_x, int sub_y, uint16_t char_index)
-{
-    if (!isArbitraryTileLayout() || !isValidTileIndex(tile_index)) {
-        return;
-    }
-    const int tile_width = _tileProperties.size.width();
-    const int tile_height = _tileProperties.size.height();
-    if (sub_x < 0 || sub_x >= tile_width || sub_y < 0 || sub_y >= tile_height) {
-        return;
-    }
-    if (static_cast<int>(char_index) >= activeCharCount()) {
-        return;
-    }
-    const size_t offset = TileTableOffset(tile_index, sub_x, sub_y, tile_width, tile_height);
-    if (offset >= _tileTable.size()) {
-        return;
-    }
-    _tileTable[offset] = char_index;
-    ++_tileTableRevision;
-    emit tileCompositionUpdated(tile_index);
     emit contentsChanged();
 }
 
@@ -5806,15 +5871,16 @@ void State::_applyOptimizationSnapshot(const AssetOptimizationSnapshot& snapshot
     const bool kerning_changed = (_fontKerning != next_kerning);
     _fontKerning = std::move(next_kerning);
 
-    bool terrain_sets_changed = false;
     const int current_max_tiles = maxTiles();
-    for (vchar64::TerrainSet& terrain_set : _terrainSets) {
-        const vchar64::TerrainSet before_clamp = terrain_set;
+    std::vector<vchar64::TerrainSet> next_terrain_sets = snapshot.terrainSets;
+    for (vchar64::TerrainSet& terrain_set : next_terrain_sets) {
         terrain_set.clampTileIndices(current_max_tiles);
-        if (terrain_set != before_clamp) {
-            terrain_sets_changed = true;
-        }
     }
+    const bool terrain_sets_changed = (_terrainSets != next_terrain_sets);
+    _terrainSets = std::move(next_terrain_sets);
+
+    const bool animations_changed = (_animationSet != snapshot.animationSet);
+    _animationSet = snapshot.animationSet;
 
     // Clamp cursors before emitting tilePropertiesUpdated() so BigCharWidget
     // and TilesetWidget never observe an out-of-range _tileIndex.
@@ -5844,6 +5910,9 @@ void State::_applyOptimizationSnapshot(const AssetOptimizationSnapshot& snapshot
     }
     if (terrain_sets_changed) {
         emit terrainSetsUpdated();
+    }
+    if (animations_changed) {
+        emit animationsUpdated();
     }
     emit contentsChanged();
 }
@@ -6231,7 +6300,7 @@ void State::_charsSwapPens(const std::vector<int>& char_indices, int pen_a, int 
     }
 }
 
-State::FullAssetSnapshot State::_captureFullAssetSnapshot() const
+State::FullAssetSnapshot State::_captureFullAssetSnapshot(bool include_maps) const
 {
     FullAssetSnapshot snapshot;
     snapshot.charset = _charset;
@@ -6243,9 +6312,12 @@ State::FullAssetSnapshot State::_captureFullAssetSnapshot() const
     snapshot.tileTags = _tileTags;
     snapshot.tileNames = _tileNames;
     snapshot.tileTable = _tileTable;
-    snapshot.maps = _maps;
+    if (include_maps) {
+        snapshot.maps = _maps;
+    }
     snapshot.fontKerning = _fontKerning;
     snapshot.terrainSets = _terrainSets;
+    snapshot.animationSet = _animationSet;
     snapshot.charIndex = _charIndex;
     snapshot.tileIndex = _tileIndex;
     return snapshot;
@@ -6263,21 +6335,30 @@ void State::_restoreFullAssetSnapshot(const FullAssetSnapshot& snapshot)
     _tileNames = snapshot.tileNames;
     _tileTable = snapshot.tileTable;
     ++_tileTableRevision;
-    _maps = snapshot.maps;
+    if (!snapshot.maps.empty()) {
+        _maps = snapshot.maps;
+    }
     _fontKerning = snapshot.fontKerning;
     _terrainSets = snapshot.terrainSets;
+    _animationSet = snapshot.animationSet;
     _charIndex = std::clamp(snapshot.charIndex, 0, std::max(0, activeCharCount() - 1));
     _tileIndex = std::clamp(snapshot.tileIndex, 0, std::max(0, maxTiles() - 1));
 
     emit charsetUpdated();
     emit tileCompositionUpdated(-1);
     emit mapContentUpdated();
+    emit colorPropertiesUpdated(PEN_FOREGROUND);
+    if (isBitmapMode()) {
+        emit colorPropertiesUpdated(PEN_MULTICOLOR1);
+        emit colorPropertiesUpdated(PEN_MULTICOLOR2);
+    }
     emit charColorUpdated(-1);
     emit charMaterialUpdated(-1);
     emit tileTagUpdated(-1);
     emit tileNameUpdated(-1);
     emit fontKerningUpdated();
     emit terrainSetsUpdated();
+    emit animationsUpdated();
     emit charIndexUpdated(_charIndex);
     emit tileIndexUpdated(_tileIndex);
     emit contentsChanged();
@@ -6562,13 +6643,93 @@ void State::_charInsertAt(int char_index)
                 cell = shift_ref(cell);
             }
         }
+        for (vchar64::TileAnimation& animation : _animationSet.tileAnimations) {
+            animation.sourceTile = shift_ref(animation.sourceTile);
+            for (vchar64::TileAnimationFrame& frame : animation.frames) {
+                frame.tileIndex = shift_ref(frame.tileIndex);
+            }
+        }
+        if (!is_extended_color_mode) {
+            if (static_cast<int>(_tileColors.size()) >= limit) {
+                for (int i = limit - 1; i > char_index; --i) {
+                    _tileColors[static_cast<size_t>(i)] = _tileColors[static_cast<size_t>(i - 1)];
+                }
+                _tileColors[static_cast<size_t>(char_index)] = TILE_COLORS_DEFAULT;
+            }
+            if (static_cast<int>(_tileScreenColors.size()) >= limit) {
+                for (int i = limit - 1; i > char_index; --i) {
+                    _tileScreenColors[static_cast<size_t>(i)] = _tileScreenColors[static_cast<size_t>(i - 1)];
+                }
+                _tileScreenColors[static_cast<size_t>(char_index)] = kDefaultScreenColor;
+            }
+            if (!_tileTags.empty()) {
+                if (static_cast<int>(_tileTags.size()) < limit) {
+                    _tileTags.resize(static_cast<size_t>(limit), 0U);
+                }
+                for (int i = limit - 1; i > char_index; --i) {
+                    _tileTags[static_cast<size_t>(i)] = _tileTags[static_cast<size_t>(i - 1)];
+                }
+                _tileTags[static_cast<size_t>(char_index)] = 0U;
+                if (!hasNonDefaultTileTags()) {
+                    _tileTags.clear();
+                }
+            }
+            if (!_tileNames.empty()) {
+                if (static_cast<int>(_tileNames.size()) < limit) {
+                    _tileNames.resize(static_cast<size_t>(limit));
+                }
+                for (int i = limit - 1; i > char_index; --i) {
+                    _tileNames[static_cast<size_t>(i)] = _tileNames[static_cast<size_t>(i - 1)];
+                }
+                _tileNames[static_cast<size_t>(char_index)].clear();
+                if (!hasNonDefaultTileNames()) {
+                    _tileNames.clear();
+                }
+            }
+            if (!_fontKerning.isEmpty()) {
+                std::vector<int> new_to_old(static_cast<size_t>(limit), -1);
+                for (int i = 0; i < char_index; ++i) {
+                    new_to_old[static_cast<size_t>(i)] = i;
+                }
+                for (int i = char_index + 1; i < limit; ++i) {
+                    new_to_old[static_cast<size_t>(i)] = i - 1;
+                }
+                _fontKerning.remapTilesFromSurvivors(new_to_old, maxTiles(), _tileProperties.size.width() * 8);
+            }
+            if (!_terrainSets.empty()) {
+                std::vector<int> old_to_new(static_cast<size_t>(limit), -1);
+                for (int i = 0; i < char_index; ++i) {
+                    old_to_new[static_cast<size_t>(i)] = i;
+                }
+                for (int i = char_index; i < limit - 1; ++i) {
+                    old_to_new[static_cast<size_t>(i)] = i + 1;
+                }
+                for (vchar64::TerrainSet& terrain_set : _terrainSets) {
+                    terrain_set.remapTileIndices(old_to_new);
+                }
+            }
+        }
+    }
+
+    for (vchar64::CharCycleAnimation& cycle : _animationSet.charCycles) {
+        cycle.charIndex = shift_ref(cycle.charIndex);
     }
 
     emit charsetUpdated();
     emit tileCompositionUpdated(-1);
     emit mapContentUpdated();
+    emit colorPropertiesUpdated(PEN_FOREGROUND);
+    if (isBitmapMode()) {
+        emit colorPropertiesUpdated(PEN_MULTICOLOR1);
+        emit colorPropertiesUpdated(PEN_MULTICOLOR2);
+    }
     emit charColorUpdated(-1);
     emit charMaterialUpdated(-1);
+    emit tileTagUpdated(-1);
+    emit tileNameUpdated(-1);
+    emit fontKerningUpdated();
+    emit terrainSetsUpdated();
+    emit animationsUpdated();
     emit contentsChanged();
 }
 
@@ -6634,13 +6795,93 @@ void State::_charDeleteAt(int char_index)
                 cell = shift_ref(cell);
             }
         }
+        for (vchar64::TileAnimation& animation : _animationSet.tileAnimations) {
+            animation.sourceTile = shift_ref(animation.sourceTile);
+            for (vchar64::TileAnimationFrame& frame : animation.frames) {
+                frame.tileIndex = shift_ref(frame.tileIndex);
+            }
+        }
+        if (!is_extended_color_mode) {
+            if (static_cast<int>(_tileColors.size()) >= limit) {
+                for (int i = char_index; i < limit - 1; ++i) {
+                    _tileColors[static_cast<size_t>(i)] = _tileColors[static_cast<size_t>(i + 1)];
+                }
+                _tileColors[static_cast<size_t>(limit - 1)] = TILE_COLORS_DEFAULT;
+            }
+            if (static_cast<int>(_tileScreenColors.size()) >= limit) {
+                for (int i = char_index; i < limit - 1; ++i) {
+                    _tileScreenColors[static_cast<size_t>(i)] = _tileScreenColors[static_cast<size_t>(i + 1)];
+                }
+                _tileScreenColors[static_cast<size_t>(limit - 1)] = kDefaultScreenColor;
+            }
+            if (!_tileTags.empty()) {
+                if (static_cast<int>(_tileTags.size()) < limit) {
+                    _tileTags.resize(static_cast<size_t>(limit), 0U);
+                }
+                for (int i = char_index; i < limit - 1; ++i) {
+                    _tileTags[static_cast<size_t>(i)] = _tileTags[static_cast<size_t>(i + 1)];
+                }
+                _tileTags[static_cast<size_t>(limit - 1)] = 0U;
+                if (!hasNonDefaultTileTags()) {
+                    _tileTags.clear();
+                }
+            }
+            if (!_tileNames.empty()) {
+                if (static_cast<int>(_tileNames.size()) < limit) {
+                    _tileNames.resize(static_cast<size_t>(limit));
+                }
+                for (int i = char_index; i < limit - 1; ++i) {
+                    _tileNames[static_cast<size_t>(i)] = _tileNames[static_cast<size_t>(i + 1)];
+                }
+                _tileNames[static_cast<size_t>(limit - 1)].clear();
+                if (!hasNonDefaultTileNames()) {
+                    _tileNames.clear();
+                }
+            }
+            if (!_fontKerning.isEmpty()) {
+                std::vector<int> new_to_old(static_cast<size_t>(limit), -1);
+                for (int i = 0; i < char_index; ++i) {
+                    new_to_old[static_cast<size_t>(i)] = i;
+                }
+                for (int i = char_index; i < limit - 1; ++i) {
+                    new_to_old[static_cast<size_t>(i)] = i + 1;
+                }
+                _fontKerning.remapTilesFromSurvivors(new_to_old, maxTiles(), _tileProperties.size.width() * 8);
+            }
+            if (!_terrainSets.empty()) {
+                std::vector<int> old_to_new(static_cast<size_t>(limit), -1);
+                for (int i = 0; i < char_index; ++i) {
+                    old_to_new[static_cast<size_t>(i)] = i;
+                }
+                for (int i = char_index + 1; i < limit; ++i) {
+                    old_to_new[static_cast<size_t>(i)] = i - 1;
+                }
+                for (vchar64::TerrainSet& terrain_set : _terrainSets) {
+                    terrain_set.remapTileIndices(old_to_new);
+                }
+            }
+        }
+    }
+
+    for (vchar64::CharCycleAnimation& cycle : _animationSet.charCycles) {
+        cycle.charIndex = shift_ref(cycle.charIndex);
     }
 
     emit charsetUpdated();
     emit tileCompositionUpdated(-1);
     emit mapContentUpdated();
+    emit colorPropertiesUpdated(PEN_FOREGROUND);
+    if (isBitmapMode()) {
+        emit colorPropertiesUpdated(PEN_MULTICOLOR1);
+        emit colorPropertiesUpdated(PEN_MULTICOLOR2);
+    }
     emit charColorUpdated(-1);
     emit charMaterialUpdated(-1);
+    emit tileTagUpdated(-1);
+    emit tileNameUpdated(-1);
+    emit fontKerningUpdated();
+    emit terrainSetsUpdated();
+    emit animationsUpdated();
     emit contentsChanged();
 }
 
@@ -7394,9 +7635,11 @@ void State::_setCharacterMode(CharacterMode mode)
             _charColors.resize(char_count, TILE_COLORS_DEFAULT);
         }
         _charScreenColors.assign(char_count, init_screen);
-        const size_t expected_cells = static_cast<size_t>(_mapSize.width())
-            * static_cast<size_t>(_mapSize.height());
-        _screenColorMaps.assign(_maps.size(), ScreenColorMapBuffer(expected_cells, init_screen));
+        _screenColorMaps.clear();
+        _screenColorMaps.reserve(_maps.size());
+        for (const MapBuffer& map_buffer : _maps) {
+            _screenColorMaps.emplace_back(map_buffer.size(), init_screen);
+        }
         layout_or_buffers_changed = true;
     } else if (was_bitmap && !now_bitmap) {
         if (_charset.size() != static_cast<size_t>(CHAR_BUFFER_SIZE)) {
@@ -7647,10 +7890,20 @@ void State::_setColorForPenForChar(int pen, int color, int char_index)
         return;
     }
 
-    if ((_penColors[static_cast<size_t>(pen)] & 0x0FU) == masked_color) {
+    const bool use_map_override = _mapIndex >= 0
+        && static_cast<size_t>(_mapIndex) < _mapColorOverrides.size()
+        && _mapColorOverrides[static_cast<size_t>(_mapIndex)].enabled;
+    const uint8_t current_color = use_map_override
+        ? static_cast<uint8_t>(_mapColorOverrides[static_cast<size_t>(_mapIndex)].penColors[static_cast<size_t>(pen)] & 0x0FU)
+        : static_cast<uint8_t>(_penColors[static_cast<size_t>(pen)] & 0x0FU);
+    if (current_color == masked_color) {
         return;
     }
-    _penColors[static_cast<size_t>(pen)] = masked_color;
+    if (use_map_override) {
+        _mapColorOverrides[static_cast<size_t>(_mapIndex)].penColors[static_cast<size_t>(pen)] = masked_color;
+    } else {
+        _penColors[static_cast<size_t>(pen)] = masked_color;
+    }
     emit colorPropertiesUpdated(pen);
     emit contentsChanged();
 }
@@ -7814,53 +8067,6 @@ void State::_setMapSize(const QSize& map_size)
 
     emit mapSizeUpdated();
     emit entityLayerUpdated();
-    emit contentsChanged();
-}
-
-void State::_setMap(const MapBuffer& map_cells, const QSize& size)
-{
-    if (_mapSize != size) {
-        return;
-    }
-    const size_t expected_cells = static_cast<size_t>(size.width()) * static_cast<size_t>(size.height());
-    if (map_cells.size() != expected_cells) {
-        return;
-    }
-    _currentMap() = map_cells;
-    emit mapContentUpdated();
-    emit contentsChanged();
-}
-
-void State::_setColorMap(const ColorMapBuffer& color_cells, const QSize& size)
-{
-    if (_mapSize != size) {
-        return;
-    }
-    const size_t expected_cells = static_cast<size_t>(size.width()) * static_cast<size_t>(size.height());
-    if (color_cells.size() != expected_cells) {
-        return;
-    }
-    ColorMapBuffer& active_color_map = _currentColorMap();
-    for (size_t i = 0U; i < expected_cells; ++i) {
-        active_color_map[i] = static_cast<uint8_t>(color_cells[i] & 0x0FU);
-    }
-    emit mapContentUpdated();
-    emit contentsChanged();
-}
-
-void State::_setScreenColorMap(const ScreenColorMapBuffer& screen_color_cells, const QSize& size)
-{
-    if (_screenColorMaps.empty() || _mapSize != size) {
-        return;
-    }
-    const size_t expected_cells = static_cast<size_t>(size.width()) * static_cast<size_t>(size.height());
-    if (screen_color_cells.size() != expected_cells) {
-        return;
-    }
-    const size_t active_map_index = static_cast<size_t>(
-        std::clamp(_mapIndex, 0, static_cast<int>(_screenColorMaps.size()) - 1));
-    _screenColorMaps[active_map_index] = screen_color_cells;
-    emit mapContentUpdated();
     emit contentsChanged();
 }
 
@@ -8139,48 +8345,109 @@ void State::_fillMapRectIncremental(
     emit contentsChanged();
 }
 
-void State::_insertMapRow(int row)
+void State::_insertMapRow(int row, bool single_map_only)
 {
+    const bool uniform_maps = !single_map_only && hasUniformMapSizes();
     const QSize new_size(_mapSize.width(), _mapSize.height() + 1);
-    if (!canResizeMapsTo(new_size)) {
+    const bool can_resize = uniform_maps ? canResizeMapsTo(new_size) : canResizeActiveMapTo(new_size);
+    if (!can_resize) {
         return;
     }
     const int clamped_row = std::clamp(row, 0, _mapSize.height());
-    for (MapBuffer& map_buffer : _maps) {
-        InsertPlaneRow(map_buffer, _mapSize.width(), clamped_row, static_cast<uint16_t>(0U));
+    if (uniform_maps) {
+        for (MapBuffer& map_buffer : _maps) {
+            InsertPlaneRow(map_buffer, _mapSize.width(), clamped_row, static_cast<uint16_t>(0U));
+        }
+        for (ColorMapBuffer& color_buffer : _colorMaps) {
+            InsertPlaneRow(color_buffer, _mapSize.width(), clamped_row, TILE_COLORS_DEFAULT);
+        }
+        for (ScreenColorMapBuffer& screen_color_buffer : _screenColorMaps) {
+            InsertPlaneRow(screen_color_buffer, _mapSize.width(), clamped_row, kDefaultScreenColor);
+        }
+        _mapSize = new_size;
+        _mapSizes.assign(_maps.size(), _mapSize);
+        for (vchar64::MapEntityLayer& layer : _mapEntityLayers) {
+            ShiftEntityLayerOnRowInsert(layer, clamped_row, new_size);
+        }
+    } else {
+        const size_t active = static_cast<size_t>(std::clamp(_mapIndex, 0, static_cast<int>(_maps.size()) - 1));
+        InsertPlaneRow(_maps[active], _mapSize.width(), clamped_row, static_cast<uint16_t>(0U));
+        if (active < _colorMaps.size()) {
+            InsertPlaneRow(_colorMaps[active], _mapSize.width(), clamped_row, TILE_COLORS_DEFAULT);
+        }
+        if (active < _screenColorMaps.size()) {
+            InsertPlaneRow(_screenColorMaps[active], _mapSize.width(), clamped_row, kDefaultScreenColor);
+        }
+        if (_mapSizes.size() != _maps.size()) {
+            _mapSizes.resize(_maps.size(), _mapSize);
+        }
+        _mapSizes[active] = new_size;
+        _mapSize = new_size;
+        if (active < _mapEntityLayers.size()) {
+            ShiftEntityLayerOnRowInsert(_mapEntityLayers[active], clamped_row, new_size);
+        }
     }
-    for (ColorMapBuffer& color_buffer : _colorMaps) {
-        InsertPlaneRow(color_buffer, _mapSize.width(), clamped_row, TILE_COLORS_DEFAULT);
-    }
-    for (ScreenColorMapBuffer& screen_color_buffer : _screenColorMaps) {
-        InsertPlaneRow(screen_color_buffer, _mapSize.width(), clamped_row, kDefaultScreenColor);
-    }
-    _mapSize = new_size;
-    _mapSizes.assign(_maps.size(), _mapSize);
     emit mapSizeUpdated();
     emit mapContentUpdated();
+    emit entityLayerUpdated();
     emit contentsChanged();
 }
 
-void State::_deleteMapRow(int row)
+void State::_deleteMapRow(
+    int row,
+    bool single_map_only,
+    const std::vector<vchar64::MapEntityLayer>* restore_entity_layers)
 {
     if (_mapSize.height() <= 1) {
         return;
     }
+    const bool uniform_maps = !single_map_only && hasUniformMapSizes();
     const int clamped_row = std::clamp(row, 0, _mapSize.height() - 1);
-    for (MapBuffer& map_buffer : _maps) {
-        DeletePlaneRow(map_buffer, _mapSize.width(), clamped_row);
+    const QSize new_size(_mapSize.width(), _mapSize.height() - 1);
+    if (uniform_maps) {
+        for (MapBuffer& map_buffer : _maps) {
+            DeletePlaneRow(map_buffer, _mapSize.width(), clamped_row);
+        }
+        for (ColorMapBuffer& color_buffer : _colorMaps) {
+            DeletePlaneRow(color_buffer, _mapSize.width(), clamped_row);
+        }
+        for (ScreenColorMapBuffer& screen_color_buffer : _screenColorMaps) {
+            DeletePlaneRow(screen_color_buffer, _mapSize.width(), clamped_row);
+        }
+        _mapSize = new_size;
+        _mapSizes.assign(_maps.size(), _mapSize);
+        if (restore_entity_layers != nullptr && restore_entity_layers->size() == _mapEntityLayers.size()) {
+            _mapEntityLayers = *restore_entity_layers;
+        } else {
+            for (vchar64::MapEntityLayer& layer : _mapEntityLayers) {
+                ShiftEntityLayerOnRowDelete(layer, clamped_row, new_size);
+            }
+        }
+    } else {
+        const size_t active = static_cast<size_t>(std::clamp(_mapIndex, 0, static_cast<int>(_maps.size()) - 1));
+        DeletePlaneRow(_maps[active], _mapSize.width(), clamped_row);
+        if (active < _colorMaps.size()) {
+            DeletePlaneRow(_colorMaps[active], _mapSize.width(), clamped_row);
+        }
+        if (active < _screenColorMaps.size()) {
+            DeletePlaneRow(_screenColorMaps[active], _mapSize.width(), clamped_row);
+        }
+        if (_mapSizes.size() != _maps.size()) {
+            _mapSizes.resize(_maps.size(), _mapSize);
+        }
+        _mapSizes[active] = new_size;
+        _mapSize = new_size;
+        if (active < _mapEntityLayers.size()) {
+            if (restore_entity_layers != nullptr && !restore_entity_layers->empty()) {
+                _mapEntityLayers[active] = (*restore_entity_layers)[0];
+            } else {
+                ShiftEntityLayerOnRowDelete(_mapEntityLayers[active], clamped_row, new_size);
+            }
+        }
     }
-    for (ColorMapBuffer& color_buffer : _colorMaps) {
-        DeletePlaneRow(color_buffer, _mapSize.width(), clamped_row);
-    }
-    for (ScreenColorMapBuffer& screen_color_buffer : _screenColorMaps) {
-        DeletePlaneRow(screen_color_buffer, _mapSize.width(), clamped_row);
-    }
-    _mapSize.setHeight(_mapSize.height() - 1);
-    _mapSizes.assign(_maps.size(), _mapSize);
     emit mapSizeUpdated();
     emit mapContentUpdated();
+    emit entityLayerUpdated();
     emit contentsChanged();
 }
 
@@ -8188,84 +8455,189 @@ void State::_restoreMapRow(
     int row,
     const std::vector<MapBuffer>& rows,
     const std::vector<ColorMapBuffer>& color_rows,
-    const std::vector<ScreenColorMapBuffer>& screen_rows)
+    const std::vector<ScreenColorMapBuffer>& screen_rows,
+    bool single_map_only,
+    const std::vector<vchar64::MapEntityLayer>* restore_entity_layers)
 {
+    const bool uniform_maps = !single_map_only && hasUniformMapSizes();
     const QSize new_size(_mapSize.width(), _mapSize.height() + 1);
-    if (!canResizeMapsTo(new_size)) {
+    const bool can_resize = uniform_maps ? canResizeMapsTo(new_size) : canResizeActiveMapTo(new_size);
+    if (!can_resize) {
         return;
     }
     const int width = _mapSize.width();
     const int clamped_row = std::clamp(row, 0, _mapSize.height());
     const size_t row_offset = static_cast<size_t>(clamped_row) * static_cast<size_t>(width);
 
-    for (size_t i = 0U; i < _maps.size(); ++i) {
-        InsertPlaneRow(_maps[i], width, clamped_row, static_cast<uint16_t>(0U));
-        if (i < rows.size() && rows[i].size() == static_cast<size_t>(width)) {
-            std::copy_n(rows[i].data(), static_cast<size_t>(width), _maps[i].data() + row_offset);
+    if (uniform_maps) {
+        for (size_t i = 0U; i < _maps.size(); ++i) {
+            InsertPlaneRow(_maps[i], width, clamped_row, static_cast<uint16_t>(0U));
+            if (i < rows.size() && rows[i].size() == static_cast<size_t>(width)) {
+                std::copy_n(rows[i].data(), static_cast<size_t>(width), _maps[i].data() + row_offset);
+            }
         }
-    }
-    for (size_t i = 0U; i < _colorMaps.size(); ++i) {
-        InsertPlaneRow(_colorMaps[i], width, clamped_row, TILE_COLORS_DEFAULT);
-        if (i < color_rows.size() && color_rows[i].size() == static_cast<size_t>(width)) {
-            std::copy_n(color_rows[i].data(), static_cast<size_t>(width), _colorMaps[i].data() + row_offset);
+        for (size_t i = 0U; i < _colorMaps.size(); ++i) {
+            InsertPlaneRow(_colorMaps[i], width, clamped_row, TILE_COLORS_DEFAULT);
+            if (i < color_rows.size() && color_rows[i].size() == static_cast<size_t>(width)) {
+                std::copy_n(color_rows[i].data(), static_cast<size_t>(width), _colorMaps[i].data() + row_offset);
+            }
         }
-    }
-    for (size_t i = 0U; i < _screenColorMaps.size(); ++i) {
-        InsertPlaneRow(_screenColorMaps[i], width, clamped_row, kDefaultScreenColor);
-        if (i < screen_rows.size() && screen_rows[i].size() == static_cast<size_t>(width)) {
-            std::copy_n(screen_rows[i].data(), static_cast<size_t>(width), _screenColorMaps[i].data() + row_offset);
+        for (size_t i = 0U; i < _screenColorMaps.size(); ++i) {
+            InsertPlaneRow(_screenColorMaps[i], width, clamped_row, kDefaultScreenColor);
+            if (i < screen_rows.size() && screen_rows[i].size() == static_cast<size_t>(width)) {
+                std::copy_n(screen_rows[i].data(), static_cast<size_t>(width), _screenColorMaps[i].data() + row_offset);
+            }
+        }
+        _mapSize = new_size;
+        _mapSizes.assign(_maps.size(), _mapSize);
+        if (restore_entity_layers != nullptr && restore_entity_layers->size() == _mapEntityLayers.size()) {
+            _mapEntityLayers = *restore_entity_layers;
+        } else {
+            for (vchar64::MapEntityLayer& layer : _mapEntityLayers) {
+                ShiftEntityLayerOnRowInsert(layer, clamped_row, new_size);
+            }
+        }
+    } else {
+        const size_t active = static_cast<size_t>(std::clamp(_mapIndex, 0, static_cast<int>(_maps.size()) - 1));
+        InsertPlaneRow(_maps[active], width, clamped_row, static_cast<uint16_t>(0U));
+        if (!rows.empty() && rows[0].size() == static_cast<size_t>(width)) {
+            std::copy_n(rows[0].data(), static_cast<size_t>(width), _maps[active].data() + row_offset);
+        }
+        if (active < _colorMaps.size()) {
+            InsertPlaneRow(_colorMaps[active], width, clamped_row, TILE_COLORS_DEFAULT);
+            if (!color_rows.empty() && color_rows[0].size() == static_cast<size_t>(width)) {
+                std::copy_n(color_rows[0].data(), static_cast<size_t>(width), _colorMaps[active].data() + row_offset);
+            }
+        }
+        if (active < _screenColorMaps.size()) {
+            InsertPlaneRow(_screenColorMaps[active], width, clamped_row, kDefaultScreenColor);
+            if (!screen_rows.empty() && screen_rows[0].size() == static_cast<size_t>(width)) {
+                std::copy_n(screen_rows[0].data(), static_cast<size_t>(width), _screenColorMaps[active].data() + row_offset);
+            }
+        }
+        if (_mapSizes.size() != _maps.size()) {
+            _mapSizes.resize(_maps.size(), _mapSize);
+        }
+        _mapSizes[active] = new_size;
+        _mapSize = new_size;
+        if (active < _mapEntityLayers.size()) {
+            if (restore_entity_layers != nullptr && !restore_entity_layers->empty()) {
+                _mapEntityLayers[active] = (*restore_entity_layers)[0];
+            } else {
+                ShiftEntityLayerOnRowInsert(_mapEntityLayers[active], clamped_row, new_size);
+            }
         }
     }
 
-    _mapSize = new_size;
-    _mapSizes.assign(_maps.size(), _mapSize);
     emit mapSizeUpdated();
     emit mapContentUpdated();
+    emit entityLayerUpdated();
     emit contentsChanged();
 }
 
-void State::_insertMapColumn(int col)
+void State::_insertMapColumn(int col, bool single_map_only)
 {
+    const bool uniform_maps = !single_map_only && hasUniformMapSizes();
     const QSize new_size(_mapSize.width() + 1, _mapSize.height());
-    if (!canResizeMapsTo(new_size)) {
+    const bool can_resize = uniform_maps ? canResizeMapsTo(new_size) : canResizeActiveMapTo(new_size);
+    if (!can_resize) {
         return;
     }
     const int clamped_col = std::clamp(col, 0, _mapSize.width());
-    for (MapBuffer& map_buffer : _maps) {
-        InsertPlaneColumn(map_buffer, _mapSize.width(), _mapSize.height(), clamped_col, static_cast<uint16_t>(0U));
+    if (uniform_maps) {
+        for (MapBuffer& map_buffer : _maps) {
+            InsertPlaneColumn(map_buffer, _mapSize.width(), _mapSize.height(), clamped_col, static_cast<uint16_t>(0U));
+        }
+        for (ColorMapBuffer& color_buffer : _colorMaps) {
+            InsertPlaneColumn(color_buffer, _mapSize.width(), _mapSize.height(), clamped_col, TILE_COLORS_DEFAULT);
+        }
+        for (ScreenColorMapBuffer& screen_color_buffer : _screenColorMaps) {
+            InsertPlaneColumn(screen_color_buffer, _mapSize.width(), _mapSize.height(), clamped_col, kDefaultScreenColor);
+        }
+        _mapSize = new_size;
+        _mapSizes.assign(_maps.size(), _mapSize);
+        for (vchar64::MapEntityLayer& layer : _mapEntityLayers) {
+            ShiftEntityLayerOnColumnInsert(layer, clamped_col, new_size);
+        }
+    } else {
+        const size_t active = static_cast<size_t>(std::clamp(_mapIndex, 0, static_cast<int>(_maps.size()) - 1));
+        InsertPlaneColumn(_maps[active], _mapSize.width(), _mapSize.height(), clamped_col, static_cast<uint16_t>(0U));
+        if (active < _colorMaps.size()) {
+            InsertPlaneColumn(_colorMaps[active], _mapSize.width(), _mapSize.height(), clamped_col, TILE_COLORS_DEFAULT);
+        }
+        if (active < _screenColorMaps.size()) {
+            InsertPlaneColumn(_screenColorMaps[active], _mapSize.width(), _mapSize.height(), clamped_col, kDefaultScreenColor);
+        }
+        if (_mapSizes.size() != _maps.size()) {
+            _mapSizes.resize(_maps.size(), _mapSize);
+        }
+        _mapSizes[active] = new_size;
+        _mapSize = new_size;
+        if (active < _mapEntityLayers.size()) {
+            ShiftEntityLayerOnColumnInsert(_mapEntityLayers[active], clamped_col, new_size);
+        }
     }
-    for (ColorMapBuffer& color_buffer : _colorMaps) {
-        InsertPlaneColumn(color_buffer, _mapSize.width(), _mapSize.height(), clamped_col, TILE_COLORS_DEFAULT);
-    }
-    for (ScreenColorMapBuffer& screen_color_buffer : _screenColorMaps) {
-        InsertPlaneColumn(screen_color_buffer, _mapSize.width(), _mapSize.height(), clamped_col, kDefaultScreenColor);
-    }
-    _mapSize = new_size;
-    _mapSizes.assign(_maps.size(), _mapSize);
     emit mapSizeUpdated();
     emit mapContentUpdated();
+    emit entityLayerUpdated();
     emit contentsChanged();
 }
 
-void State::_deleteMapColumn(int col)
+void State::_deleteMapColumn(
+    int col,
+    bool single_map_only,
+    const std::vector<vchar64::MapEntityLayer>* restore_entity_layers)
 {
     if (_mapSize.width() <= 1) {
         return;
     }
+    const bool uniform_maps = !single_map_only && hasUniformMapSizes();
     const int clamped_col = std::clamp(col, 0, _mapSize.width() - 1);
-    for (MapBuffer& map_buffer : _maps) {
-        DeletePlaneColumn(map_buffer, _mapSize.width(), _mapSize.height(), clamped_col);
+    const QSize new_size(_mapSize.width() - 1, _mapSize.height());
+    if (uniform_maps) {
+        for (MapBuffer& map_buffer : _maps) {
+            DeletePlaneColumn(map_buffer, _mapSize.width(), _mapSize.height(), clamped_col);
+        }
+        for (ColorMapBuffer& color_buffer : _colorMaps) {
+            DeletePlaneColumn(color_buffer, _mapSize.width(), _mapSize.height(), clamped_col);
+        }
+        for (ScreenColorMapBuffer& screen_color_buffer : _screenColorMaps) {
+            DeletePlaneColumn(screen_color_buffer, _mapSize.width(), _mapSize.height(), clamped_col);
+        }
+        _mapSize = new_size;
+        _mapSizes.assign(_maps.size(), _mapSize);
+        if (restore_entity_layers != nullptr && restore_entity_layers->size() == _mapEntityLayers.size()) {
+            _mapEntityLayers = *restore_entity_layers;
+        } else {
+            for (vchar64::MapEntityLayer& layer : _mapEntityLayers) {
+                ShiftEntityLayerOnColumnDelete(layer, clamped_col, new_size);
+            }
+        }
+    } else {
+        const size_t active = static_cast<size_t>(std::clamp(_mapIndex, 0, static_cast<int>(_maps.size()) - 1));
+        DeletePlaneColumn(_maps[active], _mapSize.width(), _mapSize.height(), clamped_col);
+        if (active < _colorMaps.size()) {
+            DeletePlaneColumn(_colorMaps[active], _mapSize.width(), _mapSize.height(), clamped_col);
+        }
+        if (active < _screenColorMaps.size()) {
+            DeletePlaneColumn(_screenColorMaps[active], _mapSize.width(), _mapSize.height(), clamped_col);
+        }
+        if (_mapSizes.size() != _maps.size()) {
+            _mapSizes.resize(_maps.size(), _mapSize);
+        }
+        _mapSizes[active] = new_size;
+        _mapSize = new_size;
+        if (active < _mapEntityLayers.size()) {
+            if (restore_entity_layers != nullptr && !restore_entity_layers->empty()) {
+                _mapEntityLayers[active] = (*restore_entity_layers)[0];
+            } else {
+                ShiftEntityLayerOnColumnDelete(_mapEntityLayers[active], clamped_col, new_size);
+            }
+        }
     }
-    for (ColorMapBuffer& color_buffer : _colorMaps) {
-        DeletePlaneColumn(color_buffer, _mapSize.width(), _mapSize.height(), clamped_col);
-    }
-    for (ScreenColorMapBuffer& screen_color_buffer : _screenColorMaps) {
-        DeletePlaneColumn(screen_color_buffer, _mapSize.width(), _mapSize.height(), clamped_col);
-    }
-    _mapSize.setWidth(_mapSize.width() - 1);
-    _mapSizes.assign(_maps.size(), _mapSize);
     emit mapSizeUpdated();
     emit mapContentUpdated();
+    emit entityLayerUpdated();
     emit contentsChanged();
 }
 
@@ -8273,44 +8645,94 @@ void State::_restoreMapColumn(
     int col,
     const std::vector<MapBuffer>& cols,
     const std::vector<ColorMapBuffer>& color_cols,
-    const std::vector<ScreenColorMapBuffer>& screen_cols)
+    const std::vector<ScreenColorMapBuffer>& screen_cols,
+    bool single_map_only,
+    const std::vector<vchar64::MapEntityLayer>* restore_entity_layers)
 {
+    const bool uniform_maps = !single_map_only && hasUniformMapSizes();
     const QSize new_size(_mapSize.width() + 1, _mapSize.height());
-    if (!canResizeMapsTo(new_size)) {
+    const bool can_resize = uniform_maps ? canResizeMapsTo(new_size) : canResizeActiveMapTo(new_size);
+    if (!can_resize) {
         return;
     }
     const int height = _mapSize.height();
     const int new_width = new_size.width();
     const int clamped_col = std::clamp(col, 0, _mapSize.width());
 
-    for (size_t i = 0U; i < _maps.size(); ++i) {
-        InsertPlaneColumn(_maps[i], _mapSize.width(), height, clamped_col, static_cast<uint16_t>(0U));
-        if (i < cols.size() && cols[i].size() == static_cast<size_t>(height)) {
-            for (int row = 0; row < height; ++row) {
-                _maps[i][static_cast<size_t>(row) * static_cast<size_t>(new_width) + static_cast<size_t>(clamped_col)] = cols[i][static_cast<size_t>(row)];
+    if (uniform_maps) {
+        for (size_t i = 0U; i < _maps.size(); ++i) {
+            InsertPlaneColumn(_maps[i], _mapSize.width(), height, clamped_col, static_cast<uint16_t>(0U));
+            if (i < cols.size() && cols[i].size() == static_cast<size_t>(height)) {
+                for (int row = 0; row < height; ++row) {
+                    _maps[i][static_cast<size_t>(row) * static_cast<size_t>(new_width) + static_cast<size_t>(clamped_col)] = cols[i][static_cast<size_t>(row)];
+                }
             }
         }
-    }
-    for (size_t i = 0U; i < _colorMaps.size(); ++i) {
-        InsertPlaneColumn(_colorMaps[i], _mapSize.width(), height, clamped_col, TILE_COLORS_DEFAULT);
-        if (i < color_cols.size() && color_cols[i].size() == static_cast<size_t>(height)) {
-            for (int row = 0; row < height; ++row) {
-                _colorMaps[i][static_cast<size_t>(row) * static_cast<size_t>(new_width) + static_cast<size_t>(clamped_col)] = color_cols[i][static_cast<size_t>(row)];
+        for (size_t i = 0U; i < _colorMaps.size(); ++i) {
+            InsertPlaneColumn(_colorMaps[i], _mapSize.width(), height, clamped_col, TILE_COLORS_DEFAULT);
+            if (i < color_cols.size() && color_cols[i].size() == static_cast<size_t>(height)) {
+                for (int row = 0; row < height; ++row) {
+                    _colorMaps[i][static_cast<size_t>(row) * static_cast<size_t>(new_width) + static_cast<size_t>(clamped_col)] = color_cols[i][static_cast<size_t>(row)];
+                }
             }
         }
-    }
-    for (size_t i = 0U; i < _screenColorMaps.size(); ++i) {
-        InsertPlaneColumn(_screenColorMaps[i], _mapSize.width(), height, clamped_col, kDefaultScreenColor);
-        if (i < screen_cols.size() && screen_cols[i].size() == static_cast<size_t>(height)) {
+        for (size_t i = 0U; i < _screenColorMaps.size(); ++i) {
+            InsertPlaneColumn(_screenColorMaps[i], _mapSize.width(), height, clamped_col, kDefaultScreenColor);
+            if (i < screen_cols.size() && screen_cols[i].size() == static_cast<size_t>(height)) {
+                for (int row = 0; row < height; ++row) {
+                    _screenColorMaps[i][static_cast<size_t>(row) * static_cast<size_t>(new_width) + static_cast<size_t>(clamped_col)] = screen_cols[i][static_cast<size_t>(row)];
+                }
+            }
+        }
+        _mapSize = new_size;
+        _mapSizes.assign(_maps.size(), _mapSize);
+        if (restore_entity_layers != nullptr && restore_entity_layers->size() == _mapEntityLayers.size()) {
+            _mapEntityLayers = *restore_entity_layers;
+        } else {
+            for (vchar64::MapEntityLayer& layer : _mapEntityLayers) {
+                ShiftEntityLayerOnColumnInsert(layer, clamped_col, new_size);
+            }
+        }
+    } else {
+        const size_t active = static_cast<size_t>(std::clamp(_mapIndex, 0, static_cast<int>(_maps.size()) - 1));
+        InsertPlaneColumn(_maps[active], _mapSize.width(), height, clamped_col, static_cast<uint16_t>(0U));
+        if (!cols.empty() && cols[0].size() == static_cast<size_t>(height)) {
             for (int row = 0; row < height; ++row) {
-                _screenColorMaps[i][static_cast<size_t>(row) * static_cast<size_t>(new_width) + static_cast<size_t>(clamped_col)] = screen_cols[i][static_cast<size_t>(row)];
+                _maps[active][static_cast<size_t>(row) * static_cast<size_t>(new_width) + static_cast<size_t>(clamped_col)] = cols[0][static_cast<size_t>(row)];
+            }
+        }
+        if (active < _colorMaps.size()) {
+            InsertPlaneColumn(_colorMaps[active], _mapSize.width(), height, clamped_col, TILE_COLORS_DEFAULT);
+            if (!color_cols.empty() && color_cols[0].size() == static_cast<size_t>(height)) {
+                for (int row = 0; row < height; ++row) {
+                    _colorMaps[active][static_cast<size_t>(row) * static_cast<size_t>(new_width) + static_cast<size_t>(clamped_col)] = color_cols[0][static_cast<size_t>(row)];
+                }
+            }
+        }
+        if (active < _screenColorMaps.size()) {
+            InsertPlaneColumn(_screenColorMaps[active], _mapSize.width(), height, clamped_col, kDefaultScreenColor);
+            if (!screen_cols.empty() && screen_cols[0].size() == static_cast<size_t>(height)) {
+                for (int row = 0; row < height; ++row) {
+                    _screenColorMaps[active][static_cast<size_t>(row) * static_cast<size_t>(new_width) + static_cast<size_t>(clamped_col)] = screen_cols[0][static_cast<size_t>(row)];
+                }
+            }
+        }
+        if (_mapSizes.size() != _maps.size()) {
+            _mapSizes.resize(_maps.size(), _mapSize);
+        }
+        _mapSizes[active] = new_size;
+        _mapSize = new_size;
+        if (active < _mapEntityLayers.size()) {
+            if (restore_entity_layers != nullptr && !restore_entity_layers->empty()) {
+                _mapEntityLayers[active] = (*restore_entity_layers)[0];
+            } else {
+                ShiftEntityLayerOnColumnInsert(_mapEntityLayers[active], clamped_col, new_size);
             }
         }
     }
 
-    _mapSize = new_size;
-    _mapSizes.assign(_maps.size(), _mapSize);
     emit mapSizeUpdated();
     emit mapContentUpdated();
+    emit entityLayerUpdated();
     emit contentsChanged();
 }

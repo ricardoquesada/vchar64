@@ -26,64 +26,14 @@ limitations under the License.
 
 #include <QByteArray>
 #include <QString>
-#include <QtEndian>
-#include <QtGlobal>
+#include <QtTypes>
+
+#include "core/binaryio.h"
 
 namespace {
 
 constexpr uint8_t kAnimationChunkVersion = 1U;
-constexpr size_t kMaxNameBytes = 32U;
-
-// Appends `value` as two little-endian bytes to `output`.
-void AppendUint16Le(QByteArray& output, uint16_t value)
-{
-    std::array<char, 2> buffer { };
-    qToLittleEndian<quint16>(value, reinterpret_cast<uchar*>(buffer.data()));
-    output.append(buffer.data(), 2);
-}
-
-// Reads one byte from `input` at `offset` into `out_value` and advances
-// `offset`. Returns false if `input` has no remaining bytes.
-[[nodiscard]] bool ReadUint8(const QByteArray& input, size_t& offset, uint8_t* out_value) noexcept
-{
-    if (offset >= static_cast<size_t>(input.size())) {
-        return false;
-    }
-    *out_value = static_cast<uint8_t>(static_cast<unsigned char>(input[static_cast<qsizetype>(offset++)]));
-    return true;
-}
-
-// Reads a 16-bit little-endian integer from `input` at `offset` into
-// `out_value` and advances `offset` by 2. Returns false if fewer than two bytes
-// remain.
-[[nodiscard]] bool ReadUint16Le(const QByteArray& input, size_t& offset, uint16_t* out_value) noexcept
-{
-    if (offset + 2U > static_cast<size_t>(input.size())) {
-        return false;
-    }
-    *out_value = qFromLittleEndian<quint16>(
-        reinterpret_cast<const uchar*>(input.constData() + static_cast<qsizetype>(offset)));
-    offset += 2U;
-    return true;
-}
-
-// Trims `name`, keeps printable ASCII bytes (0x20..0x7E), and caps the result
-// at `kMaxNameBytes` bytes.
-[[nodiscard]] QByteArray SanitizeAsciiName(const QString& name)
-{
-    QByteArray sanitized;
-    const QByteArray latin1_bytes = name.trimmed().toLatin1();
-    for (char character : latin1_bytes) {
-        const unsigned char unsigned_byte = static_cast<unsigned char>(character);
-        if (unsigned_byte >= 0x20U && unsigned_byte <= 0x7EU) {
-            sanitized.append(character);
-            if (static_cast<size_t>(sanitized.size()) >= kMaxNameBytes) {
-                break;
-            }
-        }
-    }
-    return sanitized;
-}
+constexpr int kMaxNameLength = 32;
 
 // Returns `byte_value` rotated left by `bit_count` bits (modulo 8).
 [[nodiscard]] uint8_t RotateLeftByte(uint8_t byte_value, unsigned int bit_count) noexcept
@@ -216,7 +166,8 @@ QByteArray SerializeAnimationChunk(const AnimationSet& animation_set)
 
     for (size_t i = 0U; i < tile_count; ++i) {
         const TileAnimation& animation = animation_set.tileAnimations[i];
-        const QByteArray name = SanitizeAsciiName(animation.name);
+        const QByteArray name = SanitizePrintableAsciiBytes(
+            animation.name, static_cast<size_t>(kMaxNameLength));
         payload.append(static_cast<char>(static_cast<uint8_t>(name.size())));
         payload.append(name);
         AppendUint16Le(payload, animation.sourceTile);
@@ -231,7 +182,8 @@ QByteArray SerializeAnimationChunk(const AnimationSet& animation_set)
 
     for (size_t i = 0U; i < cycle_count; ++i) {
         const CharCycleAnimation& cycle = animation_set.charCycles[i];
-        const QByteArray name = SanitizeAsciiName(cycle.name);
+        const QByteArray name = SanitizePrintableAsciiBytes(
+            cycle.name, static_cast<size_t>(kMaxNameLength));
         payload.append(static_cast<char>(static_cast<uint8_t>(name.size())));
         payload.append(name);
         AppendUint16Le(payload, cycle.charIndex);
@@ -271,16 +223,22 @@ bool DeserializeAnimationChunk(const QByteArray& payload, AnimationSet* out_set)
     parsed.tileAnimations.reserve(tile_count);
     parsed.charCycles.reserve(cycle_count);
 
+    const size_t payload_size = static_cast<size_t>(payload.size());
     for (uint16_t i = 0U; i < tile_count; ++i) {
         uint8_t name_length = 0U;
-        if (!ReadUint8(payload, offset, &name_length) || offset + name_length > static_cast<size_t>(payload.size())) {
+        if (!ReadUint8(payload, offset, &name_length)
+            || payload_size - offset < static_cast<size_t>(name_length)) {
             return false;
         }
         TileAnimation animation;
-        animation.name = QString::fromLatin1(
-            payload.constData() + static_cast<qsizetype>(offset),
-            static_cast<qsizetype>(name_length));
-        offset += name_length;
+        if (name_length > 0U) {
+            animation.name = SanitizePrintableAsciiName(
+                QString::fromLatin1(
+                    payload.constData() + static_cast<qsizetype>(offset),
+                    static_cast<qsizetype>(name_length)),
+                kMaxNameLength);
+            offset += static_cast<size_t>(name_length);
+        }
 
         uint8_t ping_pong = 0U;
         uint16_t frame_count = 0U;
@@ -306,14 +264,19 @@ bool DeserializeAnimationChunk(const QByteArray& payload, AnimationSet* out_set)
 
     for (uint16_t i = 0U; i < cycle_count; ++i) {
         uint8_t name_length = 0U;
-        if (!ReadUint8(payload, offset, &name_length) || offset + name_length > static_cast<size_t>(payload.size())) {
+        if (!ReadUint8(payload, offset, &name_length)
+            || payload_size - offset < static_cast<size_t>(name_length)) {
             return false;
         }
         CharCycleAnimation cycle;
-        cycle.name = QString::fromLatin1(
-            payload.constData() + static_cast<qsizetype>(offset),
-            static_cast<qsizetype>(name_length));
-        offset += name_length;
+        if (name_length > 0U) {
+            cycle.name = SanitizePrintableAsciiName(
+                QString::fromLatin1(
+                    payload.constData() + static_cast<qsizetype>(offset),
+                    static_cast<qsizetype>(name_length)),
+                kMaxNameLength);
+            offset += static_cast<size_t>(name_length);
+        }
 
         uint8_t direction_raw = 0U;
         uint8_t multicolor_raw = 0U;

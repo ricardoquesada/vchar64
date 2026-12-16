@@ -529,11 +529,13 @@ public:
 
 private:
     State* _state;
+    int _mapIndex = 0;
     int _pen;
     int _old = 0;
     int _new;
     int _tileIdx;
     bool _isCharTarget = false;
+    bool _targetsGlobalPen = false;
     bool _captured = false;
 };
 
@@ -725,8 +727,9 @@ private:
     bool _captured = false;
 };
 
-// Inserts or deletes a single row or column across all project maps and color
-// planes.
+// Inserts or deletes a single row or column across all project maps (when
+// dimensions are uniform) or only the active map (when maps are heterogeneous),
+// preserving color planes and entity layers losslessly on undo().
 class ModifyMapRowColCommand : public QUndoCommand {
 public:
     enum class Operation {
@@ -749,11 +752,14 @@ private:
     Operation _operation;
     int _index = 0;
     int _resolvedIndex = 0;
-    // Stores only the single deleted row/column slice per map on Delete operations
+    int _mapIndex = 0;
+    bool _singleMapOnly = false;
+    // Stores only the single deleted row/column slice per affected map on Delete operations
     // (0 bytes stored for Insert operations, which undo by deleting the inserted slice).
     std::vector<State::MapBuffer> _deletedMaps;
     std::vector<State::ColorMapBuffer> _deletedColorMaps;
     std::vector<State::ScreenColorMapBuffer> _deletedScreenColorMaps;
+    std::vector<vchar64::MapEntityLayer> _oldEntityLayers;
     bool _captured = false;
     bool _applied = false;
 };

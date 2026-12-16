@@ -32,8 +32,9 @@ limitations under the License.
 #include <QRect>
 #include <QSize>
 #include <QString>
-#include <QtEndian>
-#include <QtGlobal>
+#include <QtTypes>
+
+#include "core/binaryio.h"
 
 namespace vchar64 {
 
@@ -63,71 +64,38 @@ namespace {
         { 0xC8, 0xD6, 0xE5 },
     } };
 
-    // Appends `value` as two little-endian bytes to `output`.
-    void AppendUint16Le(QByteArray* output, uint16_t value)
-    {
-        std::array<uint8_t, 2> buffer { };
-        qToLittleEndian<quint16>(value, buffer.data());
-        output->append(reinterpret_cast<const char*>(buffer.data()), 2);
-    }
-
-    // Reads one byte from `payload` at `offset` into `out_value` and advances
-    // `offset`. Returns false if `payload` has no remaining bytes.
-    [[nodiscard]] bool ReadUint8(const QByteArray& payload, qsizetype* offset, uint8_t* out_value)
-    {
-        if (*offset + 1 > payload.size()) {
-            return false;
-        }
-        *out_value = static_cast<uint8_t>(static_cast<uchar>(payload[*offset]));
-        *offset += 1;
-        return true;
-    }
-
-    // Reads a 16-bit little-endian integer from `payload` at `offset` into
-    // `out_value` and advances `offset` by 2. Returns false if fewer than two
-    // bytes remain.
-    [[nodiscard]] bool ReadUint16Le(const QByteArray& payload, qsizetype* offset, uint16_t* out_value)
-    {
-        if (*offset + 2 > payload.size()) {
-            return false;
-        }
-        const uchar* const bytes = reinterpret_cast<const uchar*>(payload.constData() + *offset);
-        *out_value = qFromLittleEndian<quint16>(bytes);
-        *offset += 2;
-        return true;
-    }
-
     // Appends a length-prefixed printable-ASCII string (at most
     // `EntityType::kMaxNameLength` bytes) to `output`.
-    void AppendAsciiString(QByteArray* output, const QString& text)
+    void AppendAsciiString(QByteArray& output, const QString& text)
     {
-        const QByteArray ascii = EntityType::sanitizeName(text).toLatin1();
-        const uint8_t length = static_cast<uint8_t>(
-            std::min<qsizetype>(ascii.size(), EntityType::kMaxNameLength));
-        output->append(static_cast<char>(length));
+        const QByteArray ascii = SanitizePrintableAsciiBytes(
+            text, static_cast<size_t>(EntityType::kMaxNameLength));
+        const uint8_t length = static_cast<uint8_t>(ascii.size());
+        output.append(static_cast<char>(length));
         if (length > 0U) {
-            output->append(ascii.constData(), static_cast<qsizetype>(length));
+            output.append(ascii);
         }
     }
 
     // Reads a length-prefixed printable-ASCII string from `payload` at `offset`
-    // into `out_text` and advances `offset`. Returns false if the buffer is
+    // into `*out_text` and advances `offset`. Returns false if the buffer is
     // truncated or the length exceeds `EntityType::kMaxNameLength`.
-    [[nodiscard]] bool ReadAsciiString(const QByteArray& payload, qsizetype* offset, QString* out_text)
+    [[nodiscard]] bool ReadAsciiString(const QByteArray& payload, size_t& offset, QString* out_text)
     {
         uint8_t length = 0U;
+        const size_t payload_size = static_cast<size_t>(payload.size());
         if (!ReadUint8(payload, offset, &length)
-            || length > EntityType::kMaxNameLength
-            || *offset + static_cast<qsizetype>(length) > payload.size()) {
+            || length > static_cast<uint8_t>(EntityType::kMaxNameLength)
+            || payload_size - offset < static_cast<size_t>(length)) {
             return false;
         }
         if (length == 0U) {
             out_text->clear();
         } else {
             *out_text = EntityType::sanitizeName(QString::fromLatin1(
-                payload.constData() + *offset,
+                payload.constData() + static_cast<qsizetype>(offset),
                 static_cast<qsizetype>(length)));
-            *offset += static_cast<qsizetype>(length);
+            offset += static_cast<size_t>(length);
         }
         return true;
     }
@@ -136,19 +104,7 @@ namespace {
 
 QString EntityType::sanitizeName(const QString& raw_name)
 {
-    QString filtered;
-    filtered.reserve(std::min<qsizetype>(raw_name.size(), kMaxNameLength));
-    for (const QChar character : raw_name) {
-        const ushort code = character.unicode();
-        if (code >= 0x20U && code <= 0x7EU) {
-            filtered.append(character);
-        }
-    }
-    filtered = filtered.trimmed();
-    if (filtered.size() > kMaxNameLength) {
-        filtered.truncate(kMaxNameLength);
-    }
-    return filtered;
+    return SanitizePrintableAsciiName(raw_name, kMaxNameLength);
 }
 
 QColor EntityType::defaultColor(uint8_t id) noexcept
@@ -452,7 +408,7 @@ QByteArray SerializeEntityLayerChunk(
 
     const uint16_t type_count = static_cast<uint16_t>(
         std::min<size_t>(types.size(), static_cast<size_t>(EntityType::kMaxTypes)));
-    AppendUint16Le(&payload, type_count);
+    AppendUint16Le(payload, type_count);
 
     for (size_t i = 0U; i < static_cast<size_t>(type_count); ++i) {
         const EntityType& type = types[i];
@@ -467,23 +423,23 @@ QByteArray SerializeEntityLayerChunk(
         for (size_t param_index = 0U; param_index < static_cast<size_t>(EntityType::kMaxParams); ++param_index) {
             payload.append(static_cast<char>(type.defaultParams[param_index]));
         }
-        AppendAsciiString(&payload, type.name);
+        AppendAsciiString(payload, type.name);
         for (size_t param_index = 0U; param_index < static_cast<size_t>(EntityType::kMaxParams); ++param_index) {
-            AppendAsciiString(&payload, type.paramNames[param_index]);
+            AppendAsciiString(payload, type.paramNames[param_index]);
         }
     }
 
     const uint16_t layer_count = static_cast<uint16_t>(std::min<size_t>(map_layers.size(), 255U));
-    AppendUint16Le(&payload, layer_count);
+    AppendUint16Le(payload, layer_count);
     for (size_t layer_index = 0U; layer_index < static_cast<size_t>(layer_count); ++layer_index) {
         const MapEntityLayer& layer = map_layers[layer_index];
         const uint16_t entity_count = static_cast<uint16_t>(
             std::min<size_t>(layer.entities.size(), MapEntityLayer::kMaxEntitiesPerMap));
-        AppendUint16Le(&payload, entity_count);
+        AppendUint16Le(payload, entity_count);
         for (size_t entity_index = 0U; entity_index < static_cast<size_t>(entity_count); ++entity_index) {
             const MapEntity& entity = layer.entities[entity_index];
-            AppendUint16Le(&payload, entity.x);
-            AppendUint16Le(&payload, entity.y);
+            AppendUint16Le(payload, entity.x);
+            AppendUint16Le(payload, entity.y);
             payload.append(static_cast<char>(entity.typeId));
             for (size_t param_index = 0U; param_index < static_cast<size_t>(EntityType::kMaxParams); ++param_index) {
                 payload.append(static_cast<char>(entity.params[param_index]));
@@ -492,15 +448,15 @@ QByteArray SerializeEntityLayerChunk(
 
         const uint16_t zone_count = static_cast<uint16_t>(
             std::min<size_t>(layer.zones.size(), MapEntityLayer::kMaxZonesPerMap));
-        AppendUint16Le(&payload, zone_count);
+        AppendUint16Le(payload, zone_count);
         for (size_t zone_index = 0U; zone_index < static_cast<size_t>(zone_count); ++zone_index) {
             const MapTriggerZone& zone = layer.zones[zone_index];
-            AppendUint16Le(&payload, zone.x);
-            AppendUint16Le(&payload, zone.y);
-            AppendUint16Le(&payload, std::max<uint16_t>(1U, zone.width));
-            AppendUint16Le(&payload, std::max<uint16_t>(1U, zone.height));
+            AppendUint16Le(payload, zone.x);
+            AppendUint16Le(payload, zone.y);
+            AppendUint16Le(payload, std::max<uint16_t>(1U, zone.width));
+            AppendUint16Le(payload, std::max<uint16_t>(1U, zone.height));
             payload.append(static_cast<char>(zone.tag));
-            AppendAsciiString(&payload, zone.name);
+            AppendAsciiString(payload, zone.name);
         }
     }
 
@@ -517,12 +473,12 @@ bool DeserializeEntityLayerChunk(
         return false;
     }
 
-    qsizetype offset = 0;
+    size_t offset = 0U;
     uint8_t version = 0U;
     uint16_t type_count = 0U;
-    if (!ReadUint8(payload, &offset, &version)
+    if (!ReadUint8(payload, offset, &version)
         || (version != kEntityChunkVersion && version != 2U)
-        || !ReadUint16Le(payload, &offset, &type_count)
+        || !ReadUint16Le(payload, offset, &type_count)
         || type_count > static_cast<uint16_t>(EntityType::kMaxTypes)) {
         return false;
     }
@@ -534,32 +490,32 @@ bool DeserializeEntityLayerChunk(
         uint8_t red = 0U;
         uint8_t green = 0U;
         uint8_t blue = 0U;
-        if (!ReadUint8(payload, &offset, &type.typeId)
-            || !ReadUint8(payload, &offset, &red)
-            || !ReadUint8(payload, &offset, &green)
-            || !ReadUint8(payload, &offset, &blue)
-            || !ReadUint8(payload, &offset, &type.paramCount)
+        if (!ReadUint8(payload, offset, &type.typeId)
+            || !ReadUint8(payload, offset, &red)
+            || !ReadUint8(payload, offset, &green)
+            || !ReadUint8(payload, offset, &blue)
+            || !ReadUint8(payload, offset, &type.paramCount)
             || type.paramCount > static_cast<uint8_t>(EntityType::kMaxParams)) {
             return false;
         }
         type.color = QColor(red, green, blue);
         for (size_t param_index = 0U; param_index < static_cast<size_t>(EntityType::kMaxParams); ++param_index) {
-            if (!ReadUint8(payload, &offset, &type.defaultParams[param_index])) {
+            if (!ReadUint8(payload, offset, &type.defaultParams[param_index])) {
                 return false;
             }
         }
-        if (!ReadAsciiString(payload, &offset, &type.name)) {
+        if (!ReadAsciiString(payload, offset, &type.name)) {
             return false;
         }
         for (size_t param_index = 0U; param_index < static_cast<size_t>(EntityType::kMaxParams); ++param_index) {
-            if (!ReadAsciiString(payload, &offset, &type.paramNames[param_index])) {
+            if (!ReadAsciiString(payload, offset, &type.paramNames[param_index])) {
                 return false;
             }
         }
         if (version >= 2U) {
             // Skip legacy v2 trailing 16-bit LE preview index for backward compatibility.
             uint16_t ignored_preview_index = 0xFFFFU;
-            if (!ReadUint16Le(payload, &offset, &ignored_preview_index)) {
+            if (!ReadUint16Le(payload, offset, &ignored_preview_index)) {
                 return false;
             }
         }
@@ -567,14 +523,14 @@ bool DeserializeEntityLayerChunk(
     }
 
     uint16_t layer_count = 0U;
-    if (!ReadUint16Le(payload, &offset, &layer_count) || layer_count > 255U) {
+    if (!ReadUint16Le(payload, offset, &layer_count) || layer_count > 255U) {
         return false;
     }
 
     std::vector<MapEntityLayer> parsed_layers(map_count);
     for (uint16_t layer_index = 0U; layer_index < layer_count; ++layer_index) {
         uint16_t entity_count = 0U;
-        if (!ReadUint16Le(payload, &offset, &entity_count)
+        if (!ReadUint16Le(payload, offset, &entity_count)
             || entity_count > static_cast<uint16_t>(MapEntityLayer::kMaxEntitiesPerMap)) {
             return false;
         }
@@ -582,13 +538,13 @@ bool DeserializeEntityLayerChunk(
         layer.entities.reserve(entity_count);
         for (uint16_t entity_index = 0U; entity_index < entity_count; ++entity_index) {
             MapEntity entity;
-            if (!ReadUint16Le(payload, &offset, &entity.x)
-                || !ReadUint16Le(payload, &offset, &entity.y)
-                || !ReadUint8(payload, &offset, &entity.typeId)) {
+            if (!ReadUint16Le(payload, offset, &entity.x)
+                || !ReadUint16Le(payload, offset, &entity.y)
+                || !ReadUint8(payload, offset, &entity.typeId)) {
                 return false;
             }
             for (size_t param_index = 0U; param_index < static_cast<size_t>(EntityType::kMaxParams); ++param_index) {
-                if (!ReadUint8(payload, &offset, &entity.params[param_index])) {
+                if (!ReadUint8(payload, offset, &entity.params[param_index])) {
                     return false;
                 }
             }
@@ -596,19 +552,19 @@ bool DeserializeEntityLayerChunk(
         }
 
         uint16_t zone_count = 0U;
-        if (!ReadUint16Le(payload, &offset, &zone_count)
+        if (!ReadUint16Le(payload, offset, &zone_count)
             || zone_count > static_cast<uint16_t>(MapEntityLayer::kMaxZonesPerMap)) {
             return false;
         }
         layer.zones.reserve(zone_count);
         for (uint16_t zone_index = 0U; zone_index < zone_count; ++zone_index) {
             MapTriggerZone zone;
-            if (!ReadUint16Le(payload, &offset, &zone.x)
-                || !ReadUint16Le(payload, &offset, &zone.y)
-                || !ReadUint16Le(payload, &offset, &zone.width)
-                || !ReadUint16Le(payload, &offset, &zone.height)
-                || !ReadUint8(payload, &offset, &zone.tag)
-                || !ReadAsciiString(payload, &offset, &zone.name)) {
+            if (!ReadUint16Le(payload, offset, &zone.x)
+                || !ReadUint16Le(payload, offset, &zone.y)
+                || !ReadUint16Le(payload, offset, &zone.width)
+                || !ReadUint16Le(payload, offset, &zone.height)
+                || !ReadUint8(payload, offset, &zone.tag)
+                || !ReadAsciiString(payload, offset, &zone.name)) {
                 return false;
             }
             zone.width = std::max<uint16_t>(1U, zone.width);
@@ -621,7 +577,7 @@ bool DeserializeEntityLayerChunk(
         }
     }
 
-    if (offset != payload.size()) {
+    if (offset != static_cast<size_t>(payload.size())) {
         return false;
     }
 

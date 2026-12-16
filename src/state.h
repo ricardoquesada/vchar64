@@ -643,6 +643,7 @@ public:
         std::vector<MapBuffer> maps;
         vchar64::FontKerningTable fontKerning;
         std::vector<vchar64::TerrainSet> terrainSets;
+        vchar64::AnimationSet animationSet;
         int charIndex = 0;
         int tileIndex = 0;
     };
@@ -666,8 +667,9 @@ public:
     //
     // Captures _charset, _tileColors, _tileScreenColors, _charColors,
     // _charScreenColors, _charMaterials, _tileTags, _tileNames,
-    // _tileProperties, _tileTable, _maps, _fontKerning, and cursor indices so
-    // optimization and undo()/redo() replay deterministically.
+    // _tileProperties, _tileTable, _maps, _fontKerning, _animationSet,
+    // _terrainSets, and cursor indices so optimization and undo()/redo()
+    // replay deterministically.
     struct AssetOptimizationSnapshot {
         CharsetBuffer charset;
         TileColorsBuffer tileColors;
@@ -681,6 +683,8 @@ public:
         std::vector<uint16_t> tileTable;
         std::vector<MapBuffer> maps;
         vchar64::FontKerningTable fontKerning;
+        vchar64::AnimationSet animationSet;
+        std::vector<vchar64::TerrainSet> terrainSets;
         int charIndex = 0;
         int tileIndex = 0;
     };
@@ -1221,9 +1225,6 @@ public:
     [[nodiscard]] int getMapIndex() const noexcept { return _mapIndex; }
     // Returns the total number of maps in the project (1..kMaxMaps).
     [[nodiscard]] int getMapCount() const noexcept { return static_cast<int>(_maps.size()); }
-    // Returns all per-map custom names (empty strings mean default "Map N") in
-    // tab order.
-    [[nodiscard]] const std::vector<QString>& mapNames() const noexcept { return _mapNames; }
     // Returns the custom name for `mapIndex`, or an empty string if unnamed or
     // out of range.
     [[nodiscard]] QString getMapName(int mapIndex) const;
@@ -1727,13 +1728,6 @@ protected:
         const QSize& mapSize = QSize(),
         const MapColorOverride* colorOverride = nullptr,
         const vchar64::MapEntityLayer* entityLayer = nullptr);
-    // Atomically restores all _maps, _colorMaps, optional _screenColorMaps, and
-    // _mapSize for SetMapSizeCommand::undo().
-    void _restoreMaps(
-        const std::vector<MapBuffer>& maps,
-        const std::vector<ColorMapBuffer>& colorMaps,
-        const QSize& size,
-        const std::vector<ScreenColorMapBuffer>* screenColorMaps = nullptr);
 
     void _pasteCharsPayload(int dstCharStart, const ClipboardPayload& payload);
     void _pasteTilesPayload(int dstTileIndex, const ClipboardPayload& payload, bool tileRefsOnly = false);
@@ -1745,7 +1739,6 @@ protected:
         const uint8_t* screenColorBuffer = nullptr);
     void _cutChars(const CopyRange& copyRange);
     void _cutTiles(const CopyRange& copyRange);
-    void _setTileCharIndex(int tileIndex, int subX, int subY, uint16_t charIndex);
     void _setTileTableRow(int tileIndex, const std::vector<uint16_t>& chars);
     void _tileInsert(
         int insertIndex,
@@ -1811,7 +1804,7 @@ protected:
     void _tileReflectVertically(int tileIndex);
     void _tileFloodFill(int tileIndex, const QPoint& pixelPos, int pen);
     void _charsSwapPens(const std::vector<int>& charIndices, int penA, int penB);
-    [[nodiscard]] FullAssetSnapshot _captureFullAssetSnapshot() const;
+    [[nodiscard]] FullAssetSnapshot _captureFullAssetSnapshot(bool includeMaps = true) const;
     void _restoreFullAssetSnapshot(const FullAssetSnapshot& snapshot);
     void _swapChars(int charA, int charB);
     void _swapTiles(int tileA, int tileB);
@@ -1869,13 +1862,6 @@ protected:
     void _setFontKerning(const vchar64::FontKerningTable& kerning);
 
     void _setMapSize(const QSize& mapSize);
-    void _setMap(const MapBuffer& mapCells, const QSize& size);
-    // Replaces the active map's $D800 color plane with & 0x0FU-masked
-    // `colorCells` when size == _mapSize.
-    void _setColorMap(const ColorMapBuffer& colorCells, const QSize& size);
-    // Replaces the active map's Screen RAM color plane when _screenColorMaps is
-    // allocated and size == _mapSize.
-    void _setScreenColorMap(const ScreenColorMapBuffer& screenColorCells, const QSize& size);
     // Restores tile, optional color, and optional screen-color planes on the
     // active map with a single signal pair.
     void _restoreActiveMapPlanes(
@@ -1923,20 +1909,30 @@ protected:
         uint8_t colorValue = TILE_COLORS_DEFAULT,
         bool applyScreenColor = false,
         uint8_t screenColorValue = kDefaultScreenColor);
-    void _insertMapRow(int row);
-    void _deleteMapRow(int row);
+    void _insertMapRow(int row, bool singleMapOnly = false);
+    void _deleteMapRow(
+        int row,
+        bool singleMapOnly = false,
+        const std::vector<vchar64::MapEntityLayer>* restoreEntityLayers = nullptr);
     void _restoreMapRow(
         int row,
         const std::vector<MapBuffer>& rows,
         const std::vector<ColorMapBuffer>& colorRows,
-        const std::vector<ScreenColorMapBuffer>& screenRows);
-    void _insertMapColumn(int col);
-    void _deleteMapColumn(int col);
+        const std::vector<ScreenColorMapBuffer>& screenRows,
+        bool singleMapOnly = false,
+        const std::vector<vchar64::MapEntityLayer>* restoreEntityLayers = nullptr);
+    void _insertMapColumn(int col, bool singleMapOnly = false);
+    void _deleteMapColumn(
+        int col,
+        bool singleMapOnly = false,
+        const std::vector<vchar64::MapEntityLayer>* restoreEntityLayers = nullptr);
     void _restoreMapColumn(
         int col,
         const std::vector<MapBuffer>& cols,
         const std::vector<ColorMapBuffer>& colorCols,
-        const std::vector<ScreenColorMapBuffer>& screenCols);
+        const std::vector<ScreenColorMapBuffer>& screenCols,
+        bool singleMapOnly = false,
+        const std::vector<vchar64::MapEntityLayer>* restoreEntityLayers = nullptr);
 
     CharsetBuffer _charset;
     TileColorsBuffer _tileColors;

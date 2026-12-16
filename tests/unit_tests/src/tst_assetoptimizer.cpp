@@ -28,6 +28,7 @@ limitations under the License.
 #include <vector>
 
 #include <QByteArray>
+#include <QColor>
 #include <QImage>
 #include <QObject>
 #include <QSignalSpy>
@@ -36,9 +37,11 @@ limitations under the License.
 #include <QStringList>
 #include <QtTest>
 
+#include "core/animation.h"
 #include "core/assetoptimizer.h"
 #include "core/documentimagerenderer.h"
 #include "core/result.h"
+#include "core/terrainset.h"
 #include "palette.h"
 #include "state.h"
 #include "stateimport.h"
@@ -132,6 +135,7 @@ private slots:
     void testBitmapModesOptimizationScreenColorsAnd16BitTileTable();
     void testPerCharDefAndMetadataPreservationAndConflictGuards();
     void testFormulaicNoOpDoesNotConvertToArbitrary();
+    void testAnimationPreservationRemapAndTerrainSetUndo();
 
 private:
     int _savedPalette = Palette::PEPTO;
@@ -1832,6 +1836,218 @@ void TestAssetOptimizer::testFormulaicNoOpDoesNotConvertToArbitrary()
     QVERIFY(!plan.stats.convertedToArbitrary);
     QCOMPARE(plan.afterSnapshot.tileProperties.layoutMode, State::TILE_LAYOUT_FORMULA);
     QCOMPARE(state.getUndoStack()->count(), 0);
+}
+
+void TestAssetOptimizer::testAnimationPreservationRemapAndTerrainSetUndo()
+{
+    // 1. Arbitrary layout: unused-tile removal preserves animation frame tiles,
+    //    unused-char removal preserves CharCycleAnimation slots, sorting remaps
+    //    both AnimationSet and TerrainSet, and Undo restores TerrainSet masks losslessly.
+    {
+        State state;
+        State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(256);
+        const State::CharGlyph glyph_src = MakeGlyph(11U);
+        const State::CharGlyph glyph_unused = MakeGlyph(22U);
+        const State::CharGlyph glyph_frame1 = MakeGlyph(33U);
+        const State::CharGlyph glyph_frame2 = MakeGlyph(44U);
+        const State::CharGlyph glyph_terrain = MakeGlyph(55U);
+        const State::CharGlyph glyph_cycle_only = MakeGlyph(66U);
+
+        WriteGlyph(charset, 1, glyph_src);
+        WriteGlyph(charset, 2, glyph_unused);
+        WriteGlyph(charset, 3, glyph_frame1);
+        WriteGlyph(charset, 4, glyph_frame2);
+        WriteGlyph(charset, 5, glyph_terrain);
+        WriteGlyph(charset, 10, glyph_cycle_only);
+
+        // Tiles: 0=blank, 1=sourceTile (map x1), 2=unused (removed), 3=anim frame1,
+        // 4=anim frame2, 5=terrain tile (map x3 -> sorts before tile 1 under kMapUsageDescending!).
+        State::TileProperties tile_properties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 6 };
+        std::vector<uint16_t> tile_table { 0U, 1U, 2U, 3U, 4U, 5U };
+        State::MapBuffer map { 0U, 1U, 5U, 5U, 5U };
+        QVERIFY(state.assignImportedBuffers(
+            charset,
+            State::makeDefaultTileColorsBuffer(),
+            QSize(5, 1),
+            { map },
+            { },
+            tile_properties,
+            tile_table,
+            State::CHARACTER_MODE_HIRES));
+
+        vchar64::AnimationSet anim_set;
+        anim_set.tileAnimations.push_back(vchar64::TileAnimation {
+            QStringLiteral("Wave"),
+            1U,
+            {
+                vchar64::TileAnimationFrame { 1U, 8U },
+                vchar64::TileAnimationFrame { 3U, 8U },
+                vchar64::TileAnimationFrame { 4U, 8U },
+            },
+            false });
+        anim_set.charCycles.push_back(vchar64::CharCycleAnimation {
+            QStringLiteral("Cascade"),
+            10U,
+            vchar64::CycleDirection::kDown,
+            4U,
+            false });
+        state.setAnimationSetDirect(anim_set);
+
+        vchar64::TerrainSet terrain_set;
+        terrain_set.name = QStringLiteral("Cave");
+        terrain_set.emptyTile = 0U;
+        terrain_set.terrains.push_back(vchar64::TerrainEntry { QStringLiteral("Rock"), QColor(Qt::gray) });
+        terrain_set.tileMasks[2U] = vchar64::TerrainTileMask { 1U, { 1U, 0U, 0U, 0U } };
+        terrain_set.tileMasks[5U] = vchar64::TerrainTileMask { 1U, { 1U, 1U, 1U, 1U } };
+        state.setTerrainSetsDirect({ terrain_set });
+        state.clearUndoStack();
+
+        const MapRenderSnapshot before_pixels = SnapshotMaps(state);
+        const std::vector<vchar64::TerrainSet> before_terrains = state.terrainSets();
+        const vchar64::AnimationSet before_animations = state.animationSet();
+
+        QSignalSpy spy_terrains(&state, &State::terrainSetsUpdated);
+        QSignalSpy spy_anims(&state, &State::animationsUpdated);
+
+        vchar64::AssetOptimizationOptions options;
+        options.removeUnusedTiles = true;
+        options.removeDuplicateTiles = false;
+        options.removeUnusedChars = true;
+        options.removeDuplicateChars = false;
+        options.tileSortMode = vchar64::TileSortMode::kMapUsageDescending;
+        options.keepIndexZero = true;
+
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
+        QVERIFY(stats.changed);
+        QCOMPARE(stats.unusedTilesRemoved, 1); // Only tile 2 removed; tiles 3 & 4 survived!
+        QCOMPARE(state.maxTiles(), 5);
+        QVERIFY(spy_terrains.count() >= 1);
+        QVERIFY(spy_anims.count() >= 1);
+        AssertMapPixelsEqual(state, before_pixels);
+
+        // Tile 5 had highest map usage (3) -> sorted to tile 1; TerrainSet mask moved to tile 1,
+        // and removed tile 2's mask was dropped.
+        QCOMPARE(state.terrainSets().size(), static_cast<size_t>(1U));
+        QCOMPARE(state.terrainSets()[0].tileMasks.size(), static_cast<size_t>(1U));
+        QVERIFY(state.terrainSets()[0].tileMasks.count(1U) == 1U);
+        QCOMPARE(state.terrainSets()[0].tileMasks.at(1U).edgeBitmask(), static_cast<uint8_t>(0x0FU));
+
+        // AnimationSet sourceTile and frames remapped to tiles whose glyphs match originals.
+        QCOMPARE(state.animationSet().tileAnimations.size(), static_cast<size_t>(1U));
+        const vchar64::TileAnimation& remapped_anim = state.animationSet().tileAnimations[0];
+        QCOMPARE(remapped_anim.frames.size(), static_cast<size_t>(3U));
+        const auto read_tile_glyph = [&](uint16_t tile_index) -> State::CharGlyph {
+            const int char_index = state.getTileCharIndex(static_cast<int>(tile_index), 0, 0);
+            State::CharGlyph out { };
+            std::copy_n(state.getCharAtIndex(char_index), 8U, out.data());
+            return out;
+        };
+        QCOMPARE(read_tile_glyph(remapped_anim.sourceTile), glyph_src);
+        QCOMPARE(read_tile_glyph(remapped_anim.frames[0].tileIndex), glyph_src);
+        QCOMPARE(read_tile_glyph(remapped_anim.frames[1].tileIndex), glyph_frame1);
+        QCOMPARE(read_tile_glyph(remapped_anim.frames[2].tileIndex), glyph_frame2);
+
+        // Standalone CharCycleAnimation char 10 survived Stage 3 and remapped to a compacted slot.
+        QCOMPARE(state.animationSet().charCycles.size(), static_cast<size_t>(1U));
+        const uint16_t remapped_cycle_char = state.animationSet().charCycles[0].charIndex;
+        QVERIFY(remapped_cycle_char < 10U);
+        State::CharGlyph actual_cycle_glyph { };
+        std::copy_n(state.getCharAtIndex(static_cast<int>(remapped_cycle_char)), 8U, actual_cycle_glyph.data());
+        QCOMPARE(actual_cycle_glyph, glyph_cycle_only);
+
+        // Undo restores TerrainSet (including tile 2's dropped mask!) and AnimationSet bit-for-bit.
+        state.undo();
+        QCOMPARE(state.maxTiles(), 6);
+        QCOMPARE(state.terrainSets(), before_terrains);
+        QCOMPARE(state.animationSet(), before_animations);
+        AssertMapPixelsEqual(state, before_pixels);
+
+        // Redo reapplies deterministically.
+        state.redo();
+        QCOMPARE(state.maxTiles(), 5);
+        QVERIFY(state.terrainSets()[0].tileMasks.count(1U) == 1U);
+        QCOMPARE(state.terrainSets()[0].tileMasks.size(), static_cast<size_t>(1U));
+    }
+
+    // 2. 1x1 Formulaic removeUnusedChars preserves animation frame tiles and ECM charCycle bank bits.
+    {
+        State state;
+        State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(256);
+        const State::CharGlyph glyph_a = MakeGlyph(71U);
+        const State::CharGlyph glyph_b = MakeGlyph(72U);
+        WriteGlyph(charset, 4, glyph_a);
+        WriteGlyph(charset, 8, glyph_b);
+        QVERIFY(state.assignImportedBuffers(
+            charset,
+            State::makeDefaultTileColorsBuffer(),
+            QSize(2, 1),
+            { State::MapBuffer { 0U, 4U } },
+            { },
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 },
+            { },
+            State::CHARACTER_MODE_HIRES));
+
+        vchar64::AnimationSet anim_set;
+        anim_set.tileAnimations.push_back(vchar64::TileAnimation {
+            QStringLiteral("Blink"),
+            4U,
+            { vchar64::TileAnimationFrame { 4U, 6U }, vchar64::TileAnimationFrame { 8U, 6U } },
+            false });
+        state.setAnimationSetDirect(anim_set);
+        state.clearUndoStack();
+
+        vchar64::AssetOptimizationOptions options;
+        options.removeUnusedChars = true;
+        options.keepIndexZero = true;
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
+        QVERIFY(stats.changed);
+        // Char 4 -> 1, Char 8 -> 2 (both survived!).
+        QCOMPARE(state.animationSet().tileAnimations[0].sourceTile, static_cast<uint16_t>(1U));
+        QCOMPARE(state.animationSet().tileAnimations[0].frames[1].tileIndex, static_cast<uint16_t>(2U));
+        State::CharGlyph frame2_glyph { };
+        std::copy_n(state.getCharAtIndex(2), 8U, frame2_glyph.data());
+        QCOMPARE(frame2_glyph, glyph_b);
+
+        state.undo();
+        QCOMPARE(state.animationSet(), anim_set);
+    }
+
+    // 3. ECM CharCycleAnimation preserves 0xC0 bank bits when physical slots compact.
+    {
+        State state;
+        State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(256);
+        const State::CharGlyph ecm_cycle_glyph = MakeGlyph(88U);
+        WriteGlyph(charset, 5, ecm_cycle_glyph); // physical slot 5 -> bank 2 logical index 128 + 5 = 133
+        QVERIFY(state.assignImportedBuffers(
+            charset,
+            State::makeDefaultTileColorsBuffer(),
+            QSize(2, 1),
+            { State::MapBuffer { 0U, 1U } },
+            { },
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 2 },
+            std::vector<uint16_t> { 0U, 133U },
+            State::CHARACTER_MODE_EXTENDED_COLOR));
+
+        vchar64::AnimationSet anim_set;
+        anim_set.charCycles.push_back(vchar64::CharCycleAnimation {
+            QStringLiteral("EcmWater"),
+            133U, // bank 2 (0x80) | phys 5
+            vchar64::CycleDirection::kLeft,
+            3U,
+            false });
+        state.setAnimationSetDirect(anim_set);
+        state.clearUndoStack();
+
+        vchar64::AssetOptimizationOptions options;
+        options.removeUnusedChars = true;
+        options.keepIndexZero = true;
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
+        QVERIFY(stats.changed);
+        // Physical slot 5 compacted to 1 while preserving bank 2 (0x80 | 1 == 129).
+        QCOMPARE(state.animationSet().charCycles[0].charIndex, static_cast<uint16_t>(129U));
+        state.undo();
+        QCOMPARE(state.animationSet().charCycles[0].charIndex, static_cast<uint16_t>(133U));
+    }
 }
 
 QTEST_GUILESS_MAIN(TestAssetOptimizer)
