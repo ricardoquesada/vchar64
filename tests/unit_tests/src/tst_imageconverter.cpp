@@ -38,6 +38,7 @@ limitations under the License.
 #include <QImage>
 #include <QImageReader>
 #include <QObject>
+#include <QPoint>
 #include <QRect>
 #include <QRgb>
 #include <QSize>
@@ -150,6 +151,7 @@ private slots:
     void testBitmapFullScreen1000CellsForceFitAndRepoFixtures();
     void testRejectPerCharDefAndBlendOddIndexedColumns();
     void testForceFitMulticolorCrossPaletteAndPerCharTileMerge();
+    void testPetsciiBundledRomsMetricsAndCrop();
 
 private:
     int _savedPalette = Palette::PEPTO;
@@ -2499,6 +2501,122 @@ void TestImageConverter::testForceFitMulticolorCrossPaletteAndPerCharTileMerge()
         QVERIFY2(convert_result.isOk(), qPrintable(convert_result.errorMessage()));
         QVERIFY(!convert_result.value().stats.exceededTileLimit);
         QVERIFY(convert_result.value().stats.finalTileCount <= State::kMaxArbitraryTiles);
+    }
+}
+
+void TestImageConverter::testPetsciiBundledRomsMetricsAndCrop()
+{
+    // Exact C64 chargen ROM bitmaps:
+    // - Uppercase 'A': glyph 0x01 in c64-chargen-uppercase.bin, glyph 0x41 in c64-chargen-lowercase.bin.
+    // - Lowercase 'a': glyph 0x01 in c64-chargen-lowercase.bin.
+    static constexpr std::array<uint8_t, 8> kGlyphUpperA = { 0x18U, 0x3CU, 0x66U, 0x7EU, 0x66U, 0x66U, 0x66U, 0x00U };
+    static constexpr std::array<uint8_t, 8> kGlyphLowerA = { 0x00U, 0x00U, 0x3CU, 0x06U, 0x3EU, 0x66U, 0x3EU, 0x00U };
+
+    const auto stamp_glyph = [](QImage& target, int cell_x, int cell_y, const std::array<uint8_t, 8>& rows, int bg, int fg) {
+        const QColor bg_color = Palette::getColor(bg);
+        const QColor fg_color = Palette::getColor(fg);
+        for (int local_y = 0; local_y < 8; ++local_y) {
+            const uint8_t row_bits = rows[static_cast<size_t>(local_y)];
+            for (int local_x = 0; local_x < 8; ++local_x) {
+                const bool is_set = (row_bits & (0x80U >> static_cast<unsigned int>(local_x))) != 0U;
+                target.setPixelColor((cell_x * 8) + local_x, (cell_y * 8) + local_y, is_set ? fg_color : bg_color);
+            }
+        }
+    };
+
+    // 1. Headless PETSCII conversion using bundled Uppercase AND Lowercase ROMs
+    //    (empty customFixedCharset proves vchar64_core links and registers :/res/c64-chargen-*.bin).
+    QImage sample(16, 8, QImage::Format_ARGB32);
+    stamp_glyph(sample, 0, 0, kGlyphUpperA, 6, 7); // Yellow 'A' on Blue
+    stamp_glyph(sample, 1, 0, kGlyphLowerA, 6, 5); // Green 'a' on Blue
+
+    vchar64::ImageConversionOptions uppercase_options;
+    uppercase_options.scaleMode = vchar64::ImageScaleMode::kOriginal;
+    uppercase_options.petsciiMode = true;
+    uppercase_options.petsciiLowercase = false;
+    uppercase_options.registerMode = vchar64::RegisterSelectionMode::kManual;
+    uppercase_options.manualBgColors[0] = 6U;
+    QVERIFY(uppercase_options.customFixedCharset.empty());
+
+    const vchar64::Result<vchar64::ImageConversionOutput> uppercase_result = vchar64::convertImageToState(
+        sample, uppercase_options);
+    QVERIFY2(uppercase_result.isOk(), qPrintable(uppercase_result.errorMessage()));
+    const State& uppercase_state = *uppercase_result.value().state;
+    QCOMPARE(uppercase_state.characterMode(), State::CHARACTER_MODE_HIRES);
+    QCOMPARE(uppercase_state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR);
+    QCOMPARE(uppercase_state.getGlobalColorForPen(State::PEN_BACKGROUND), 6);
+    QCOMPARE(uppercase_state.mapSize(), QSize(2, 1));
+    QCOMPARE(uppercase_state.getTileIndexFromMap(QPoint(0, 0)), 0x01);
+    QCOMPARE(uppercase_state.getColorFromMap(QPoint(0, 0)), 7);
+
+    vchar64::ImageConversionOptions lowercase_options = uppercase_options;
+    lowercase_options.petsciiLowercase = true;
+    const vchar64::Result<vchar64::ImageConversionOutput> lowercase_result = vchar64::convertImageToState(
+        sample, lowercase_options);
+    QVERIFY2(lowercase_result.isOk(), qPrintable(lowercase_result.errorMessage()));
+    const State& lowercase_state = *lowercase_result.value().state;
+    QCOMPARE(lowercase_state.characterMode(), State::CHARACTER_MODE_HIRES);
+    QCOMPARE(lowercase_state.mapSize(), QSize(2, 1));
+    QCOMPARE(lowercase_state.getTileIndexFromMap(QPoint(0, 0)), 0x41);
+    QCOMPARE(lowercase_state.getColorFromMap(QPoint(0, 0)), 7);
+    QCOMPARE(lowercase_state.getTileIndexFromMap(QPoint(1, 0)), 0x01);
+    QCOMPARE(lowercase_state.getColorFromMap(QPoint(1, 0)), 5);
+    QVERIFY(uppercase_state.charset() != lowercase_state.charset());
+
+    // 2. PETSCII with ColorDistanceMetric::kNeighbor and kPaletteCycle must not bypass
+    //    the PETSCII ROM converter even when characterMode is Multicolor.
+    for (const vchar64::ColorDistanceMetric metric : {
+             vchar64::ColorDistanceMetric::kNeighbor,
+             vchar64::ColorDistanceMetric::kPaletteCycle,
+         }) {
+        vchar64::ImageConversionOptions metric_options = uppercase_options;
+        metric_options.characterMode = State::CHARACTER_MODE_MULTICOLOR;
+        metric_options.colorMetric = metric;
+        const vchar64::Result<vchar64::ImageConversionOutput> metric_result = vchar64::convertImageToState(
+            sample, metric_options);
+        QVERIFY2(metric_result.isOk(), qPrintable(metric_result.errorMessage()));
+        const State& metric_state = *metric_result.value().state;
+        QCOMPARE(metric_state.characterMode(), State::CHARACTER_MODE_HIRES);
+        QCOMPARE(metric_state.getTileIndexFromMap(QPoint(0, 0)), 0x01);
+        QCOMPARE(metric_state.getColorFromMap(QPoint(0, 0)), 7);
+        QCOMPARE(metric_state.charset(), uppercase_state.charset());
+    }
+
+    // 3. PETSCII with sourceCharRegion crops both the auto-background histogram and
+    //    the output map dimensions/content strictly to the intersected region.
+    {
+        QImage padded(32, 24, QImage::Format_ARGB32); // 4x3 chars
+        padded.fill(Palette::getColor(2)); // Dominant Red (640 px) outside crop
+        stamp_glyph(padded, 1, 1, kGlyphUpperA, 6, 7); // Yellow 'A' on Blue inside crop
+        stamp_glyph(padded, 2, 1, kGlyphLowerA, 6, 13); // Light Green 'a' on Blue inside crop
+
+        vchar64::ImageConversionOptions crop_options;
+        crop_options.scaleMode = vchar64::ImageScaleMode::kOriginal;
+        crop_options.petsciiMode = true;
+        crop_options.petsciiLowercase = true;
+        crop_options.registerMode = vchar64::RegisterSelectionMode::kAutoMostUsed;
+        crop_options.sourceCharRegion = QRect(1, 1, 2, 1);
+
+        const vchar64::Result<vchar64::ImageConversionOutput> crop_result = vchar64::convertImageToState(
+            padded, crop_options);
+        QVERIFY2(crop_result.isOk(), qPrintable(crop_result.errorMessage()));
+        const State& crop_state = *crop_result.value().state;
+        QCOMPARE(crop_result.value().stats.mapSizeChars, QSize(2, 1));
+        QCOMPARE(crop_result.value().stats.mapSizeTiles, QSize(2, 1));
+        QCOMPARE(crop_state.mapSize(), QSize(2, 1));
+        QCOMPARE(crop_state.getGlobalColorForPen(State::PEN_BACKGROUND), 6); // Blue inside crop, not outer Red
+        QCOMPARE(crop_state.getTileIndexFromMap(QPoint(0, 0)), 0x41);
+        QCOMPARE(crop_state.getColorFromMap(QPoint(0, 0)), 7);
+        QCOMPARE(crop_state.getTileIndexFromMap(QPoint(1, 0)), 0x01);
+        QCOMPARE(crop_state.getColorFromMap(QPoint(1, 0)), 13);
+
+        // Completely out-of-bounds sourceCharRegion fails cleanly.
+        vchar64::ImageConversionOptions out_of_bounds_options = crop_options;
+        out_of_bounds_options.sourceCharRegion = QRect(10, 10, 2, 2);
+        const vchar64::Result<vchar64::ImageConversionOutput> oob_result = vchar64::convertImageToState(
+            padded, out_of_bounds_options);
+        QVERIFY(!oob_result.isOk());
+        QCOMPARE(oob_result.error().code, vchar64::ErrorCode::InvalidDimensions);
     }
 }
 

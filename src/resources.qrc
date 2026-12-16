@@ -1,7 +1,5 @@
 <RCC>
     <qresource prefix="/">
-        <file>res/c64-chargen-lowercase.bin</file>
-        <file>res/c64-chargen-uppercase.bin</file>
         <file>res/logo512.png</file>
     </qresource>
 </RCC>

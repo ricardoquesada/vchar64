@@ -43,6 +43,7 @@ limitations under the License.
 
 #include <QByteArray>
 #include <QColor>
+#include <QDir>
 #include <QFile>
 #include <QIODevice>
 #include <QImage>
@@ -58,7 +59,25 @@ limitations under the License.
 #include "state.h"
 #include "stateimport.h"
 
+// Expands `Q_INIT_RESOURCE` at global scope so `qInitResources_petscii_roms`
+// resolves in the global namespace rather than an unnamed or project namespace.
+inline void InitPetsciiRomsResource()
+{
+    Q_INIT_RESOURCE(petscii_roms);
+}
+
 namespace {
+
+// Ensures bundled C64 PETSCII ROM resources compiled into static `vchar64_core`
+// are registered once per process before opening `:/res/c64-chargen-*.bin`.
+void EnsurePetsciiRomsRegistered()
+{
+    static const bool kRegistered = []() {
+        InitPetsciiRomsResource();
+        return true;
+    }();
+    static_cast<void>(kRegistered);
+}
 
 constexpr int kColorCount = Palette::kColorCount;
 constexpr int kKoalaWidth = 160;
@@ -230,6 +249,7 @@ struct UniqueTileEntry {
 
 struct SampleGrid {
     const std::vector<RgbPixel>& sample_rgb;
+    const std::vector<LabColor>* sample_lab = nullptr;
     const std::vector<uint8_t>* sample_indices = nullptr;
     int chars_width = 0;
     int chars_height = 0;
@@ -268,6 +288,19 @@ struct SampleGrid {
         const int pixel_y = (char_y * 8) + local_y;
         const int pixel_x = (char_x * cell_pixel_width) + local_x;
         return sample_rgb[static_cast<size_t>((pixel_y * grid_width) + pixel_x)];
+    }
+
+    [[nodiscard]] const LabColor* ReadLab(int char_x, int char_y, int local_x, int local_y) const noexcept
+    {
+        if (sample_lab == nullptr) {
+            return nullptr;
+        }
+        if (char_x < 0 || char_x >= chars_width || char_y < 0 || char_y >= chars_height) {
+            return &palette.lab[static_cast<size_t>(alpha_matte_color & kColorNibbleMask)];
+        }
+        const int pixel_y = (char_y * 8) + local_y;
+        const int pixel_x = (char_x * cell_pixel_width) + local_x;
+        return &(*sample_lab)[static_cast<size_t>((pixel_y * grid_width) + pixel_x)];
     }
 
     [[nodiscard]] uint8_t ReadColorIndex(int char_x, int char_y, int local_x, int local_y) const noexcept
@@ -410,11 +443,13 @@ struct SampleGrid {
     return (delta_l * delta_l) + (delta_a * delta_a) + (delta_b * delta_b);
 }
 
-// Returns the active C64 palette index (0..15) closest to `pixel` under `metric`.
+// Returns the active C64 palette index (0..15) closest to `pixel` under `metric`,
+// reusing `cached_pixel_lab` when non-null to skip redundant CIELAB conversion.
 [[nodiscard]] uint8_t FindClosestPaletteColor(
     const RgbPixel& pixel,
     const PaletteInfo& palette,
-    vchar64::ColorDistanceMetric metric) noexcept
+    vchar64::ColorDistanceMetric metric,
+    const LabColor* cached_pixel_lab = nullptr) noexcept
 {
     const vchar64::ColorDistanceMetric effective_metric = (metric == vchar64::ColorDistanceMetric::kPaletteCycle
                                                               || metric == vchar64::ColorDistanceMetric::kNeighbor)
@@ -422,8 +457,8 @@ struct SampleGrid {
         : metric;
 
     LabColor pixel_lab { };
-    const LabColor* lab_ptr = nullptr;
-    if (effective_metric == vchar64::ColorDistanceMetric::kPerceptualLab) {
+    const LabColor* lab_ptr = cached_pixel_lab;
+    if (lab_ptr == nullptr && effective_metric == vchar64::ColorDistanceMetric::kPerceptualLab) {
         pixel_lab = RgbToLab(pixel.r, pixel.g, pixel.b);
         lab_ptr = &pixel_lab;
     }
@@ -682,7 +717,11 @@ struct SampleGrid {
                 for (int local_x = 0; local_x < grid.cell_pixel_width; ++local_x) {
                     const uint8_t color_index = (grid.sample_indices != nullptr)
                         ? grid.ReadColorIndex(char_x, char_y, local_x, local_y)
-                        : FindClosestPaletteColor(grid.ReadRgb(char_x, char_y, local_x, local_y), grid.palette, metric);
+                        : FindClosestPaletteColor(
+                              grid.ReadRgb(char_x, char_y, local_x, local_y),
+                              grid.palette,
+                              metric,
+                              grid.ReadLab(char_x, char_y, local_x, local_y));
                     crop_histogram[static_cast<size_t>(color_index & kColorNibbleMask)]++;
                 }
             }
@@ -1033,17 +1072,18 @@ void QuantizeKoalaCell(
         | (static_cast<unsigned int>(vmx_lo) & kColorNibbleMask));
 }
 
-// Computes distances from `pixel` to all 16 C64 palette entries while converting
-// `pixel` to CIELAB at most once when `use_lab` is true.
+// Computes distances from `pixel` to all 16 C64 palette entries while reusing
+// `cached_pixel_lab` when non-null (otherwise converting to CIELAB at most once).
 [[nodiscard]] std::array<double, kColorCount> ComputePixelPaletteDistances(
     const RgbPixel& pixel,
     const PaletteInfo& palette,
     vchar64::ColorDistanceMetric metric,
-    bool use_lab) noexcept
+    bool use_lab,
+    const LabColor* cached_pixel_lab = nullptr) noexcept
 {
     LabColor pixel_lab { };
-    const LabColor* lab_ptr = nullptr;
-    if (use_lab) {
+    const LabColor* lab_ptr = cached_pixel_lab;
+    if (use_lab && lab_ptr == nullptr) {
         pixel_lab = RgbToLab(pixel.r, pixel.g, pixel.b);
         lab_ptr = &pixel_lab;
     }
@@ -1067,8 +1107,9 @@ void QuantizeKoalaCell(
     for (int local_y = 0; local_y < 8; ++local_y) {
         for (int local_x = 0; local_x < grid.cell_pixel_width; ++local_x) {
             const RgbPixel pixel = grid.ReadRgb(char_x, char_y, local_x, local_y);
+            const LabColor* const lab_ptr = grid.ReadLab(char_x, char_y, local_x, local_y);
             out_distances[static_cast<size_t>(pixel_count++)] = ComputePixelPaletteDistances(
-                pixel, grid.palette, grid.rgb_metric, use_lab);
+                pixel, grid.palette, grid.rgb_metric, use_lab, lab_ptr);
         }
     }
     return pixel_count;
@@ -1150,7 +1191,8 @@ void QuantizeKoalaCell(
             for (int local_y = 0; local_y < 8; ++local_y) {
                 for (int local_x = 0; local_x < grid.cell_pixel_width; ++local_x) {
                     const RgbPixel pixel = grid.ReadRgb(char_x, char_y, local_x, local_y);
-                    distances.push_back(ComputePixelPaletteDistances(pixel, grid.palette, grid.rgb_metric, use_lab));
+                    const LabColor* const lab_ptr = grid.ReadLab(char_x, char_y, local_x, local_y);
+                    distances.push_back(ComputePixelPaletteDistances(pixel, grid.palette, grid.rgb_metric, use_lab, lab_ptr));
                 }
             }
         }
@@ -1179,7 +1221,8 @@ void QuantizeKoalaCell(
             for (int local_y = 0; local_y < 8; ++local_y) {
                 for (int local_x = 0; local_x < grid.cell_pixel_width; ++local_x) {
                     const RgbPixel pixel = grid.ReadRgb(char_x, char_y, local_x, local_y);
-                    distances.push_back(ComputePixelPaletteDistances(pixel, grid.palette, grid.rgb_metric, use_lab));
+                    const LabColor* const lab_ptr = grid.ReadLab(char_x, char_y, local_x, local_y);
+                    distances.push_back(ComputePixelPaletteDistances(pixel, grid.palette, grid.rgb_metric, use_lab, lab_ptr));
                 }
             }
         }
@@ -1558,6 +1601,84 @@ void SolveTilePlacements(
     }
 }
 
+// Matches `target_pixel` against the legal VIC-II colors for `placement` / `sub_index`,
+// ORs its encoded 1bpp or 2bpp pen bits into `out_row_byte` at `local_x`, and returns
+// the selected C64 palette index (0..15). Reuses `cached_pixel_lab` when non-null.
+[[nodiscard]] uint8_t QuantizeSinglePixel(
+    const SampleGrid& grid,
+    const std::array<uint8_t, 4>& resolved_bg,
+    const SolvedPlacement& placement,
+    size_t sub_index,
+    int local_x,
+    const RgbPixel& target_pixel,
+    const LabColor* cached_pixel_lab,
+    uint8_t& out_row_byte) noexcept
+{
+    const bool use_lab = (grid.rgb_metric == vchar64::ColorDistanceMetric::kPerceptualLab);
+    LabColor target_lab { };
+    const LabColor* target_lab_ptr = cached_pixel_lab;
+    if (use_lab && target_lab_ptr == nullptr) {
+        target_lab = RgbToLab(target_pixel.r, target_pixel.g, target_pixel.b);
+        target_lab_ptr = &target_lab;
+    }
+
+    if (grid.is_multicolor_geometry) {
+        const uint8_t vmx_hi = static_cast<uint8_t>(
+            (static_cast<unsigned int>(placement.screen_color) >> 4U) & kColorNibbleMask);
+        const uint8_t vmx_lo = static_cast<uint8_t>(placement.screen_color & kColorNibbleMask);
+        const std::array<uint8_t, 4> legal = grid.is_bitmap_multicolor
+            ? std::array<uint8_t, 4> {
+                  resolved_bg[0],
+                  vmx_hi,
+                  vmx_lo,
+                  static_cast<uint8_t>(placement.foreground & kColorNibbleMask),
+              }
+            : std::array<uint8_t, 4> {
+                  resolved_bg[0],
+                  resolved_bg[1],
+                  resolved_bg[2],
+                  static_cast<uint8_t>(placement.foreground & kMulticolorColorMask),
+              };
+        unsigned int best_pen = 0U;
+        double best_distance = std::numeric_limits<double>::max();
+        for (unsigned int pen = 0U; pen < 4U; ++pen) {
+            const double distance = ComputeColorDistance(
+                target_pixel, legal[pen], grid.palette, grid.rgb_metric, target_lab_ptr);
+            if (distance < best_distance) {
+                best_distance = distance;
+                best_pen = pen;
+            }
+        }
+        const unsigned int shift = static_cast<unsigned int>(6 - (local_x * 2));
+        out_row_byte = static_cast<uint8_t>(out_row_byte | static_cast<uint8_t>(best_pen << shift));
+        return legal[best_pen];
+    }
+
+    uint8_t bg_color = 0U;
+    uint8_t fg_color = 1U;
+    if (grid.is_bitmap_hires) {
+        bg_color = static_cast<uint8_t>(placement.screen_color & kColorNibbleMask);
+        fg_color = static_cast<uint8_t>(
+            (static_cast<unsigned int>(placement.screen_color) >> 4U) & kColorNibbleMask);
+    } else {
+        const int bank = grid.is_ecm
+            ? static_cast<int>((static_cast<unsigned int>(placement.sub_banks[sub_index]) >> 6U) & 0x03U)
+            : 0;
+        bg_color = resolved_bg[static_cast<size_t>(bank)];
+        fg_color = placement.foreground;
+    }
+    const double bg_distance = ComputeColorDistance(
+        target_pixel, bg_color, grid.palette, grid.rgb_metric, target_lab_ptr);
+    const double fg_distance = ComputeColorDistance(
+        target_pixel, fg_color, grid.palette, grid.rgb_metric, target_lab_ptr);
+    if (fg_distance < bg_distance) {
+        const unsigned int shift = static_cast<unsigned int>(7 - local_x);
+        out_row_byte = static_cast<uint8_t>(out_row_byte | static_cast<uint8_t>(1U << shift));
+        return fg_color;
+    }
+    return bg_color;
+}
+
 // Runs cell-aware Floyd-Steinberg dithering across the quantized map grid.
 // Steps over 4x8 fat pixels in Multicolor/Bitmap Multicolor or 8x8 pixels in
 // Hi-Res/ECM/Bitmap Hi-Res and clamps diffused error to `64.0 * dither_strength`.
@@ -1620,74 +1741,20 @@ void QuantizePlacementsFloydSteinberg(
                 static_cast<uint8_t>(adjusted_b),
             };
 
-            const bool use_lab = (grid.rgb_metric == vchar64::ColorDistanceMetric::kPerceptualLab);
-            LabColor target_lab { };
-            const LabColor* target_lab_ptr = nullptr;
-            if (use_lab) {
-                target_lab = RgbToLab(target_pixel.r, target_pixel.g, target_pixel.b);
-                target_lab_ptr = &target_lab;
-            }
-
-            uint8_t chosen_color = 0U;
-            if (grid.is_multicolor_geometry) {
-                const uint8_t vmx_hi = static_cast<uint8_t>(
-                    (static_cast<unsigned int>(placement.screen_color) >> 4U) & kColorNibbleMask);
-                const uint8_t vmx_lo = static_cast<uint8_t>(placement.screen_color & kColorNibbleMask);
-                const std::array<uint8_t, 4> legal = grid.is_bitmap_multicolor
-                    ? std::array<uint8_t, 4> {
-                          resolved_bg[0],
-                          vmx_hi,
-                          vmx_lo,
-                          static_cast<uint8_t>(placement.foreground & kColorNibbleMask),
-                      }
-                    : std::array<uint8_t, 4> {
-                          resolved_bg[0],
-                          resolved_bg[1],
-                          resolved_bg[2],
-                          static_cast<uint8_t>(placement.foreground & kMulticolorColorMask),
-                      };
-                unsigned int best_pen = 0U;
-                double best_distance = std::numeric_limits<double>::max();
-                for (unsigned int pen = 0U; pen < 4U; ++pen) {
-                    const double distance = ComputeColorDistance(
-                        target_pixel, legal[pen], grid.palette, grid.rgb_metric, target_lab_ptr);
-                    if (distance < best_distance) {
-                        best_distance = distance;
-                        best_pen = pen;
-                    }
-                }
-                chosen_color = legal[best_pen];
-                const unsigned int shift = static_cast<unsigned int>(6 - (local_x * 2));
-                placement.sub_glyphs[sub_index][static_cast<size_t>(local_y)] = static_cast<uint8_t>(
-                    placement.sub_glyphs[sub_index][static_cast<size_t>(local_y)]
-                    | static_cast<uint8_t>(best_pen << shift));
-            } else {
-                uint8_t bg_color = 0U;
-                uint8_t fg_color = 1U;
-                if (grid.is_bitmap_hires) {
-                    bg_color = static_cast<uint8_t>(placement.screen_color & kColorNibbleMask);
-                    fg_color = static_cast<uint8_t>(
-                        (static_cast<unsigned int>(placement.screen_color) >> 4U) & kColorNibbleMask);
-                } else {
-                    const int bank = grid.is_ecm
-                        ? static_cast<int>((static_cast<unsigned int>(placement.sub_banks[sub_index]) >> 6U) & 0x03U)
-                        : 0;
-                    bg_color = resolved_bg[static_cast<size_t>(bank)];
-                    fg_color = placement.foreground;
-                }
-                const double bg_distance = ComputeColorDistance(
-                    target_pixel, bg_color, grid.palette, grid.rgb_metric, target_lab_ptr);
-                const double fg_distance = ComputeColorDistance(
-                    target_pixel, fg_color, grid.palette, grid.rgb_metric, target_lab_ptr);
-                const bool is_fg = fg_distance < bg_distance;
-                chosen_color = is_fg ? fg_color : bg_color;
-                if (is_fg) {
-                    const unsigned int shift = static_cast<unsigned int>(7 - local_x);
-                    placement.sub_glyphs[sub_index][static_cast<size_t>(local_y)] = static_cast<uint8_t>(
-                        placement.sub_glyphs[sub_index][static_cast<size_t>(local_y)]
-                        | static_cast<uint8_t>(1U << shift));
-                }
-            }
+            const LabColor* const target_lab_ptr = (target_pixel.r == base_pixel.r
+                                                       && target_pixel.g == base_pixel.g
+                                                       && target_pixel.b == base_pixel.b)
+                ? grid.ReadLab(char_x, char_y, local_x, local_y)
+                : nullptr;
+            const uint8_t chosen_color = QuantizeSinglePixel(
+                grid,
+                resolved_bg,
+                placement,
+                sub_index,
+                local_x,
+                target_pixel,
+                target_lab_ptr,
+                placement.sub_glyphs[sub_index][static_cast<size_t>(local_y)]);
 
             const RgbPixel& chosen_rgb = grid.palette.rgb[static_cast<size_t>(chosen_color)];
             const double error_r = std::clamp(
@@ -1773,6 +1840,10 @@ void QuantizePlacementsToGlyphs(
         return;
     }
 
+    const bool use_bayer = !is_dither_disabled
+        && (options.ditherMode == vchar64::ImageDitherMode::kBayer2x2
+            || options.ditherMode == vchar64::ImageDitherMode::kBayer4x4);
+
     for (int tile_y = 0; tile_y < grid.map_height; ++tile_y) {
         for (int tile_x = 0; tile_x < grid.map_width; ++tile_x) {
             const size_t placement_index = static_cast<size_t>((tile_y * grid.map_width) + tile_x);
@@ -1791,17 +1862,13 @@ void QuantizePlacementsToGlyphs(
                         continue;
                     }
                     const size_t sub_index = static_cast<size_t>((sub_y * grid.tile_width) + sub_x);
-                    const int bank = grid.is_ecm
-                        ? static_cast<int>((static_cast<unsigned int>(placement.sub_banks[sub_index]) >> 6U) & 0x03U)
-                        : 0;
 
                     for (int local_y = 0; local_y < 8; ++local_y) {
                         uint8_t row_byte = 0U;
                         for (int local_x = 0; local_x < grid.cell_pixel_width; ++local_x) {
-                            RgbPixel target_pixel = grid.ReadRgb(char_x, char_y, local_x, local_y);
-                            if (!is_dither_disabled
-                                && (options.ditherMode == vchar64::ImageDitherMode::kBayer2x2
-                                    || options.ditherMode == vchar64::ImageDitherMode::kBayer4x4)) {
+                            const RgbPixel base_pixel = grid.ReadRgb(char_x, char_y, local_x, local_y);
+                            RgbPixel target_pixel = base_pixel;
+                            if (use_bayer) {
                                 double norm_threshold = 0.0;
                                 if (options.ditherMode == vchar64::ImageDitherMode::kBayer2x2) {
                                     const int matrix_value = kBayer2x2[static_cast<size_t>(local_y & 1)][static_cast<size_t>(local_x & 1)];
@@ -1816,59 +1883,20 @@ void QuantizePlacementsToGlyphs(
                                 target_pixel.b = static_cast<uint8_t>(std::clamp(static_cast<int>(std::lround(static_cast<double>(target_pixel.b) + delta)), 0, 255));
                             }
 
-                            const bool use_lab = (grid.rgb_metric == vchar64::ColorDistanceMetric::kPerceptualLab);
-                            LabColor target_lab { };
-                            const LabColor* target_lab_ptr = nullptr;
-                            if (use_lab) {
-                                target_lab = RgbToLab(target_pixel.r, target_pixel.g, target_pixel.b);
-                                target_lab_ptr = &target_lab;
-                            }
-
-                            if (grid.is_multicolor_geometry) {
-                                const uint8_t vmx_hi = static_cast<uint8_t>(
-                                    (static_cast<unsigned int>(placement.screen_color) >> 4U) & kColorNibbleMask);
-                                const uint8_t vmx_lo = static_cast<uint8_t>(placement.screen_color & kColorNibbleMask);
-                                const std::array<uint8_t, 4> legal = grid.is_bitmap_multicolor
-                                    ? std::array<uint8_t, 4> {
-                                          resolved_bg[0],
-                                          vmx_hi,
-                                          vmx_lo,
-                                          static_cast<uint8_t>(placement.foreground & kColorNibbleMask),
-                                      }
-                                    : std::array<uint8_t, 4> {
-                                          resolved_bg[0],
-                                          resolved_bg[1],
-                                          resolved_bg[2],
-                                          static_cast<uint8_t>(placement.foreground & kMulticolorColorMask),
-                                      };
-                                unsigned int best_pen = 0U;
-                                double best_distance = std::numeric_limits<double>::max();
-                                for (unsigned int pen = 0U; pen < 4U; ++pen) {
-                                    const double distance = ComputeColorDistance(
-                                        target_pixel, legal[pen], grid.palette, grid.rgb_metric, target_lab_ptr);
-                                    if (distance < best_distance) {
-                                        best_distance = distance;
-                                        best_pen = pen;
-                                    }
-                                }
-                                const unsigned int shift = static_cast<unsigned int>(6 - (local_x * 2));
-                                row_byte = static_cast<uint8_t>(row_byte | static_cast<uint8_t>(best_pen << shift));
-                            } else {
-                                const uint8_t bg_color = grid.is_bitmap_hires
-                                    ? static_cast<uint8_t>(placement.screen_color & kColorNibbleMask)
-                                    : resolved_bg[static_cast<size_t>(bank)];
-                                const uint8_t fg_color = grid.is_bitmap_hires
-                                    ? static_cast<uint8_t>((static_cast<unsigned int>(placement.screen_color) >> 4U) & kColorNibbleMask)
-                                    : placement.foreground;
-                                const double bg_distance = ComputeColorDistance(
-                                    target_pixel, bg_color, grid.palette, grid.rgb_metric, target_lab_ptr);
-                                const double fg_distance = ComputeColorDistance(
-                                    target_pixel, fg_color, grid.palette, grid.rgb_metric, target_lab_ptr);
-                                if (fg_distance < bg_distance) {
-                                    const unsigned int shift = static_cast<unsigned int>(7 - local_x);
-                                    row_byte = static_cast<uint8_t>(row_byte | static_cast<uint8_t>(1U << shift));
-                                }
-                            }
+                            const LabColor* const target_lab_ptr = (target_pixel.r == base_pixel.r
+                                                                       && target_pixel.g == base_pixel.g
+                                                                       && target_pixel.b == base_pixel.b)
+                                ? grid.ReadLab(char_x, char_y, local_x, local_y)
+                                : nullptr;
+                            static_cast<void>(QuantizeSinglePixel(
+                                grid,
+                                resolved_bg,
+                                placement,
+                                sub_index,
+                                local_x,
+                                target_pixel,
+                                target_lab_ptr,
+                                row_byte));
                         }
                         placement.sub_glyphs[sub_index][static_cast<size_t>(local_y)] = row_byte;
                     }
@@ -1878,12 +1906,24 @@ void QuantizePlacementsToGlyphs(
     }
 }
 
+// Counts differing 2-bit pixel pairs between two packed 64-bit Multicolor glyphs in
+// 4 instructions. Because every differing pair adds `0.5 * (lhs_err + rhs_err) + 1.0 >= 1.0`,
+// this count is an exact admissible lower bound for `ComputeGlyphPairError` in Multicolor modes.
+[[nodiscard]] double ComputeTwoBppLowerBound(uint64_t bits_a, uint64_t bits_b) noexcept
+{
+    const uint64_t diff = bits_a ^ bits_b;
+    const uint64_t differing_pairs = (diff | (diff >> 1U)) & 0x5555555555555555ULL;
+    return static_cast<double>(std::popcount(differing_pairs));
+}
+
 // Computes symmetric perceptual merge error between two glyphs: Hamming bit distance
 // in Text Hi-Res/ECM, contrast-weighted Hamming in Bitmap Hi-Res, or CIELAB Delta-E^2
 // over 2bpp pixel pairs in Text/Bitmap Multicolor using each glyph's representative colors.
 [[nodiscard]] double ComputeGlyphPairError(
     const UniqueGlyphEntry& lhs,
     const UniqueGlyphEntry& rhs,
+    uint64_t lhs_bits,
+    uint64_t rhs_bits,
     const SampleGrid& grid,
     const std::array<uint8_t, 4>& resolved_bg,
     const PaletteInfo& palette,
@@ -1900,19 +1940,15 @@ void QuantizePlacementsToGlyphs(
                 * (palette.lab_distance_sq[static_cast<size_t>(lhs_lo)][static_cast<size_t>(lhs_hi)]
                     + palette.lab_distance_sq[static_cast<size_t>(rhs_lo)][static_cast<size_t>(rhs_hi)])
             + 1.0;
-        uint64_t lhs_bits = 0ULL;
-        uint64_t rhs_bits = 0ULL;
-        std::memcpy(&lhs_bits, lhs.glyph.data(), sizeof(uint64_t));
-        std::memcpy(&rhs_bits, rhs.glyph.data(), sizeof(uint64_t));
         return static_cast<double>(std::popcount(lhs_bits ^ rhs_bits)) * bit_weight;
     }
 
     if (!grid.is_multicolor_geometry) {
-        uint64_t lhs_bits = 0ULL;
-        uint64_t rhs_bits = 0ULL;
-        std::memcpy(&lhs_bits, lhs.glyph.data(), sizeof(uint64_t));
-        std::memcpy(&rhs_bits, rhs.glyph.data(), sizeof(uint64_t));
         return static_cast<double>(std::popcount(lhs_bits ^ rhs_bits));
+    }
+
+    if (lhs_bits == rhs_bits) {
+        return 0.0;
     }
 
     const std::array<uint8_t, 4> lhs_colors = grid.is_bitmap_multicolor
@@ -1983,41 +2019,65 @@ void QuantizePlacementsToGlyphs(
     std::vector<int>& out_survivors)
 {
     std::vector<int> weights(entries.size(), 0);
+    std::vector<uint64_t> packed_bits(entries.size(), 0ULL);
     for (size_t entry_index = 0U; entry_index < entries.size(); ++entry_index) {
         weights[entry_index] = entries[entry_index].weight;
+        std::memcpy(&packed_bits[entry_index], entries[entry_index].glyph.data(), sizeof(uint64_t));
+    }
+
+    const auto pair_error = [&](int lhs, int rhs, double cutoff) -> double {
+        const size_t lhs_slot = static_cast<size_t>(lhs);
+        const size_t rhs_slot = static_cast<size_t>(rhs);
+        return ComputeGlyphPairError(
+            entries[lhs_slot],
+            entries[rhs_slot],
+            packed_bits[lhs_slot],
+            packed_bits[rhs_slot],
+            grid,
+            resolved_bg,
+            palette,
+            cutoff);
+    };
+
+    if (grid.is_multicolor_geometry) {
+        return vchar64::mergeItemsToBudget(
+            weights,
+            kPreClusterCharThreshold,
+            target_count,
+            pair_error,
+            out_survivors,
+            [&](int lhs, int rhs) -> double {
+                return ComputeTwoBppLowerBound(
+                    packed_bits[static_cast<size_t>(lhs)],
+                    packed_bits[static_cast<size_t>(rhs)]);
+            });
     }
 
     return vchar64::mergeItemsToBudget(
         weights,
         kPreClusterCharThreshold,
         target_count,
-        [&](int lhs, int rhs, double cutoff) -> double {
-            return ComputeGlyphPairError(
-                entries[static_cast<size_t>(lhs)],
-                entries[static_cast<size_t>(rhs)],
-                grid,
-                resolved_bg,
-                palette,
-                cutoff);
-        },
+        pair_error,
         out_survivors);
 }
 
-// Rasterizes `tile`'s character cells into a flat array of C64 color indices
-// (0..15) for perceptual tile-merge comparison.
-[[nodiscard]] std::vector<uint8_t> RenderTilePixels(
+// Rasterizes `tile`'s character cells into `dst_pixels` (flat C64 color indices 0..15)
+// and accumulates its 16-bin color histogram in `out_histogram` for perceptual tile merging.
+void RenderTilePixelsInto(
     const UniqueTileEntry& tile,
     int tile_area,
     const State::CharsetBuffer& charset,
     const SampleGrid& grid,
     const std::array<uint8_t, 4>& resolved_bg,
-    bool color_agnostic)
+    bool color_agnostic,
+    uint8_t* dst_pixels,
+    std::array<int, kColorCount>& out_histogram)
 {
     static constexpr std::array<uint8_t, 4> kCanonicalMcPalette = { 0U, 2U, 5U, 1U };
     static constexpr std::array<uint8_t, 4> kCanonicalEcmBgPalette = { 0U, 2U, 5U, 6U };
 
     const size_t pixels_per_cell = grid.is_multicolor_geometry ? 32U : 64U;
-    std::vector<uint8_t> rendered_pixels(static_cast<size_t>(tile_area) * pixels_per_cell, 0U);
+    out_histogram.fill(0);
     const uint8_t fg_color = grid.is_text_multicolor
         ? static_cast<uint8_t>(tile.visual_foreground & kMulticolorColorMask)
         : static_cast<uint8_t>(tile.visual_foreground & kColorNibbleMask);
@@ -2037,6 +2097,7 @@ void QuantizePlacementsToGlyphs(
             : (grid.is_bitmap_hires ? vmx_hi : fg_color);
         const size_t glyph_base = static_cast<size_t>(physical_char) * 8U;
         if (glyph_base + 8U > charset.size()) {
+            out_histogram[0] += static_cast<int>(pixels_per_cell);
             continue;
         }
         const size_t dst_cell_base = static_cast<size_t>(sub) * pixels_per_cell;
@@ -2052,30 +2113,33 @@ void QuantizePlacementsToGlyphs(
                 for (unsigned int pair = 0U; pair < 4U; ++pair) {
                     const unsigned int shift = 6U - (pair * 2U);
                     const unsigned int pen = (static_cast<unsigned int>(row_byte) >> shift) & 0x03U;
-                    rendered_pixels[dst_cell_base + (row * 4U) + pair] = mc_colors[pen];
+                    const uint8_t color = mc_colors[pen];
+                    dst_pixels[dst_cell_base + (row * 4U) + pair] = color;
+                    ++out_histogram[static_cast<size_t>(color)];
                 }
             } else {
                 for (unsigned int bit = 0U; bit < 8U; ++bit) {
                     const bool is_fg = ((static_cast<unsigned int>(row_byte) >> (7U - bit)) & 0x01U) != 0U;
-                    rendered_pixels[dst_cell_base + (row * 8U) + bit] = is_fg ? hires_fg_color : bg_color;
+                    const uint8_t color = is_fg ? hires_fg_color : bg_color;
+                    dst_pixels[dst_cell_base + (row * 8U) + bit] = color;
+                    ++out_histogram[static_cast<size_t>(color)];
                 }
             }
         }
     }
-    return rendered_pixels;
 }
 
 // Returns the summed squared CIELAB distance between two rendered tile pixel
 // arrays, terminating early once `cutoff` is reached.
 [[nodiscard]] double ComputeRenderedTileError(
-    const std::vector<uint8_t>& lhs_pixels,
-    const std::vector<uint8_t>& rhs_pixels,
+    const uint8_t* lhs_pixels,
+    const uint8_t* rhs_pixels,
+    size_t pixel_count,
     const PaletteInfo& palette,
     double cutoff) noexcept
 {
     double total_error = 0.0;
-    const size_t count = lhs_pixels.size();
-    for (size_t pixel_index = 0U; pixel_index < count; ++pixel_index) {
+    for (size_t pixel_index = 0U; pixel_index < pixel_count; ++pixel_index) {
         const uint8_t lhs_color = lhs_pixels[pixel_index];
         const uint8_t rhs_color = rhs_pixels[pixel_index];
         if (lhs_color != rhs_color) {
@@ -2089,8 +2153,9 @@ void QuantizePlacementsToGlyphs(
 }
 
 // Merges `tiles` down to at most `max_allowed_tiles` surviving tiles using
-// rendered pixel distance. Returns the old-to-new tile index remap and
-// populates `out_survivors` with the original indices of surviving tiles.
+// rendered pixel distance over a single contiguous pixel buffer and an
+// admissible 16-bin histogram L1 lower bound. Returns the old-to-new tile index
+// remap and populates `out_survivors` with the original indices of surviving tiles.
 [[nodiscard]] std::vector<int> MergeTilesToBudget(
     const std::vector<UniqueTileEntry>& tiles,
     int tile_area,
@@ -2102,12 +2167,38 @@ void QuantizePlacementsToGlyphs(
     const PaletteInfo& palette,
     std::vector<int>& out_survivors)
 {
-    std::vector<std::vector<uint8_t>> rendered;
-    rendered.reserve(tiles.size());
+    const size_t pixels_per_cell = grid.is_multicolor_geometry ? 32U : 64U;
+    const size_t tile_pixel_count = static_cast<size_t>(tile_area) * pixels_per_cell;
+    std::vector<uint8_t> rendered_buffer(tiles.size() * tile_pixel_count, 0U);
+    std::vector<std::array<int, kColorCount>> histograms(tiles.size());
     std::vector<int> weights(tiles.size(), 0);
     for (size_t tile_index = 0U; tile_index < tiles.size(); ++tile_index) {
-        rendered.push_back(RenderTilePixels(tiles[tile_index], tile_area, charset, grid, resolved_bg, color_agnostic));
+        RenderTilePixelsInto(
+            tiles[tile_index],
+            tile_area,
+            charset,
+            grid,
+            resolved_bg,
+            color_agnostic,
+            rendered_buffer.data() + (tile_index * tile_pixel_count),
+            histograms[tile_index]);
         weights[tile_index] = tiles[tile_index].weight;
+    }
+
+    // For every mismatched pixel (a != b), d^2(a, b) >= 0.5 * (min_dist[a] + min_dist[b]).
+    // Grouping by color gives E(A, B) >= 0.5 * sum_c(min_dist[c] * |hist_A[c] - hist_B[c]|).
+    // Scaling by slightly below 0.5 absorbs IEEE-754 summation rounding so the bound
+    // stays strictly admissible.
+    std::array<double, kColorCount> half_min_color_dist { };
+    for (int color = 0; color < kColorCount; ++color) {
+        double min_dist = std::numeric_limits<double>::max();
+        for (int other = 0; other < kColorCount; ++other) {
+            if (other == color) {
+                continue;
+            }
+            min_dist = std::min(min_dist, palette.lab_distance_sq[static_cast<size_t>(color)][static_cast<size_t>(other)]);
+        }
+        half_min_color_dist[static_cast<size_t>(color)] = min_dist * (0.5 * (1.0 - 1e-9));
     }
 
     return vchar64::mergeItemsToBudget(
@@ -2116,12 +2207,25 @@ void QuantizePlacementsToGlyphs(
         max_allowed_tiles,
         [&](int lhs, int rhs, double cutoff) -> double {
             return ComputeRenderedTileError(
-                rendered[static_cast<size_t>(lhs)],
-                rendered[static_cast<size_t>(rhs)],
+                rendered_buffer.data() + (static_cast<size_t>(lhs) * tile_pixel_count),
+                rendered_buffer.data() + (static_cast<size_t>(rhs) * tile_pixel_count),
+                tile_pixel_count,
                 palette,
                 cutoff);
         },
-        out_survivors);
+        out_survivors,
+        [&](int lhs, int rhs) -> double {
+            const std::array<int, kColorCount>& hist_lhs = histograms[static_cast<size_t>(lhs)];
+            const std::array<int, kColorCount>& hist_rhs = histograms[static_cast<size_t>(rhs)];
+            double lower_bound = 0.0;
+            for (size_t color = 0U; color < static_cast<size_t>(kColorCount); ++color) {
+                const int diff = std::abs(hist_lhs[color] - hist_rhs[color]);
+                if (diff != 0) {
+                    lower_bound += static_cast<double>(diff) * half_min_color_dist[color];
+                }
+            }
+            return lower_bound;
+        });
 }
 
 // Pass 3: Deduplicates solved cell glyphs (or assigns sequential slots), clamps or
@@ -2687,8 +2791,31 @@ void QuantizePlacementsToGlyphs(
         ? vchar64::ColorDistanceMetric::kPerceptualLab
         : options.colorMetric;
 
+    // Strictly restrict Text MC Koala cell heuristics to CHARACTER_MODE_MULTICOLOR so
+    // indexed Bitmap Multicolor conversions are never hijacked by Text MC 0..7 color rules.
+    const bool use_koala_cell_path = (sample_indices != nullptr)
+        && is_text_multicolor
+        && (tile_width == 1)
+        && (tile_height == 1)
+        && (options.foregroundColorMode != State::FOREGROUND_COLOR_GLOBAL)
+        && (options.colorMetric == vchar64::ColorDistanceMetric::kLuminance
+            || options.colorMetric == vchar64::ColorDistanceMetric::kPaletteCycle
+            || options.colorMetric == vchar64::ColorDistanceMetric::kNeighbor);
+
+    const bool skip_lab_precompute = use_koala_cell_path
+        && (options.ditherMode == vchar64::ImageDitherMode::kNone || options.ditherStrength <= 0);
+    std::vector<LabColor> sample_lab;
+    if (rgb_metric == vchar64::ColorDistanceMetric::kPerceptualLab && !skip_lab_precompute) {
+        sample_lab.resize(sample_rgb.size());
+        for (size_t pixel_index = 0U; pixel_index < sample_rgb.size(); ++pixel_index) {
+            const RgbPixel& pixel = sample_rgb[pixel_index];
+            sample_lab[pixel_index] = RgbToLab(pixel.r, pixel.g, pixel.b);
+        }
+    }
+
     const SampleGrid grid {
         sample_rgb,
+        sample_lab.empty() ? nullptr : &sample_lab,
         sample_indices,
         chars_width,
         chars_height,
@@ -2767,17 +2894,6 @@ void QuantizePlacementsToGlyphs(
         && options.registerMode != vchar64::RegisterSelectionMode::kManual) {
         solved_global_fg = SolveGlobalForeground(grid, resolved_bg);
     }
-
-    // Strictly restrict Text MC Koala cell heuristics to CHARACTER_MODE_MULTICOLOR so
-    // indexed Bitmap Multicolor conversions are never hijacked by Text MC 0..7 color rules.
-    const bool use_koala_cell_path = (sample_indices != nullptr)
-        && is_text_multicolor
-        && (tile_width == 1)
-        && (tile_height == 1)
-        && (options.foregroundColorMode != State::FOREGROUND_COLOR_GLOBAL)
-        && (options.colorMetric == vchar64::ColorDistanceMetric::kLuminance
-            || options.colorMetric == vchar64::ColorDistanceMetric::kPaletteCycle
-            || options.colorMetric == vchar64::ColorDistanceMetric::kNeighbor);
 
     std::vector<int> koala_high_colors(static_cast<size_t>(total_placements), -1);
     SolveTilePlacements(
@@ -2999,25 +3115,27 @@ Result<ImageConversionOutput> convertImageToState(
         }
     }
 
-    if (options.colorMetric == ColorDistanceMetric::kPaletteCycle
-        || options.colorMetric == ColorDistanceMetric::kNeighbor) {
-        IndexedC64Image quantized;
-        quantized.width = grid_width;
-        quantized.height = grid_height;
-        quantized.doubleWidePixels = is_multicolor_geometry;
-        quantized.pixels.resize(sample_rgb.size());
-        for (size_t pixel_index = 0U; pixel_index < sample_rgb.size(); ++pixel_index) {
-            quantized.pixels[pixel_index] = FindClosestPaletteColor(
-                sample_rgb[pixel_index], palette, ColorDistanceMetric::kPerceptualLab);
+    if (options.petsciiMode) {
+        EnsurePetsciiRomsRegistered();
+
+        const QRect full_char_rect(0, 0, geometry.chars_width, geometry.chars_height);
+        const QRect crop_rect = (options.sourceCharRegion.isValid() && !options.sourceCharRegion.isEmpty())
+            ? options.sourceCharRegion.intersected(full_char_rect)
+            : full_char_rect;
+        if (crop_rect.isEmpty()) {
+            return Result<ImageConversionOutput>::err(
+                ErrorCode::InvalidDimensions,
+                QStringLiteral("Cropped character region is empty or outside canvas bounds"));
         }
 
-        ImageConversionOptions indexed_options = options;
-        indexed_options.scaleMode = ImageScaleMode::kOriginal;
-        indexed_options.doubleWideSourcePixels = is_multicolor_geometry;
-        return convertIndexedToState(quantized, indexed_options, document_name);
-    }
+        const int map_width = crop_rect.width();
+        const int map_height = crop_rect.height();
+        if (map_width <= 0 || map_height <= 0 || map_width > State::kMaxMapDim || map_height > State::kMaxMapDim) {
+            return Result<ImageConversionOutput>::err(
+                ErrorCode::InvalidDimensions,
+                QStringLiteral("Output map dimensions (%1x%2) out of bounds").arg(map_width).arg(map_height));
+        }
 
-    if (options.petsciiMode) {
         std::vector<uint8_t> rom_charset;
         if (options.customFixedCharset.size() == static_cast<size_t>(State::CHAR_BUFFER_SIZE)) {
             rom_charset = options.customFixedCharset;
@@ -3047,42 +3165,81 @@ Result<ImageConversionOutput> convertImageToState(
             ? ColorDistanceMetric::kPerceptualLab
             : options.colorMetric;
 
-        uint8_t bg_color = static_cast<uint8_t>(options.manualBgColors[0] & 0x0FU);
+        const int crop_start_x = crop_rect.x();
+        const int crop_start_y = crop_rect.y();
+        const int crop_pixel_width = map_width * 8;
+        const int crop_pixel_height = map_height * 8;
+        const bool use_lab = (effective_metric == ColorDistanceMetric::kPerceptualLab);
+
+        std::vector<LabColor> crop_lab;
+        if (use_lab) {
+            crop_lab.resize(static_cast<size_t>(crop_pixel_width) * static_cast<size_t>(crop_pixel_height));
+            for (int row = 0; row < crop_pixel_height; ++row) {
+                const int src_y = (crop_start_y * 8) + row;
+                const size_t src_row_offset = (static_cast<size_t>(src_y) * static_cast<size_t>(grid_width))
+                    + static_cast<size_t>(crop_start_x * 8);
+                const size_t dst_row_offset = static_cast<size_t>(row) * static_cast<size_t>(crop_pixel_width);
+                for (int col = 0; col < crop_pixel_width; ++col) {
+                    const RgbPixel& pixel = sample_rgb[src_row_offset + static_cast<size_t>(col)];
+                    crop_lab[dst_row_offset + static_cast<size_t>(col)] = RgbToLab(pixel.r, pixel.g, pixel.b);
+                }
+            }
+        }
+
+        uint8_t bg_color = static_cast<uint8_t>(options.manualBgColors[0] & kColorNibbleMask);
         if (options.registerMode != RegisterSelectionMode::kManual) {
-            std::array<uint64_t, 16> color_histogram { };
-            for (const RgbPixel& pixel : sample_rgb) {
-                const uint8_t quantized_color = FindClosestPaletteColor(pixel, palette, effective_metric);
-                ++color_histogram[quantized_color];
+            std::array<uint64_t, kColorCount> color_histogram { };
+            for (int row = 0; row < crop_pixel_height; ++row) {
+                const int src_y = (crop_start_y * 8) + row;
+                const size_t src_row_offset = (static_cast<size_t>(src_y) * static_cast<size_t>(grid_width))
+                    + static_cast<size_t>(crop_start_x * 8);
+                const size_t lab_row_offset = static_cast<size_t>(row) * static_cast<size_t>(crop_pixel_width);
+                for (int col = 0; col < crop_pixel_width; ++col) {
+                    const RgbPixel& pixel = sample_rgb[src_row_offset + static_cast<size_t>(col)];
+                    const LabColor* const lab_ptr = use_lab
+                        ? &crop_lab[lab_row_offset + static_cast<size_t>(col)]
+                        : nullptr;
+                    const uint8_t quantized_color = FindClosestPaletteColor(pixel, palette, effective_metric, lab_ptr);
+                    ++color_histogram[quantized_color];
+                }
             }
             bg_color = static_cast<uint8_t>(
                 std::distance(color_histogram.begin(), std::max_element(color_histogram.begin(), color_histogram.end())));
         }
 
-        const int map_width = geometry.chars_width;
-        const int map_height = geometry.chars_height;
         State::MapBuffer map_cells(static_cast<size_t>(map_width) * static_cast<size_t>(map_height), 0x20U);
         State::ColorMapBuffer color_cells(static_cast<size_t>(map_width) * static_cast<size_t>(map_height), 1U);
 
-        std::array<double, 64> bg_errors { };
-        std::array<std::array<double, 64>, 16> fg_errors { };
-        for (int char_y = 0; char_y < map_height; ++char_y) {
-            for (int char_x = 0; char_x < map_width; ++char_x) {
+        // Pixel-major foreground error deltas relative to `bg_color`:
+        // `score(glyph, fg) = base_bg_sum + sum_{bit set at px} (fg_error[px][fg] - bg_error[px])`.
+        std::array<std::array<double, kColorCount>, 64> pixel_deltas { };
+        for (int map_y = 0; map_y < map_height; ++map_y) {
+            const int src_char_y = crop_start_y + map_y;
+            for (int map_x = 0; map_x < map_width; ++map_x) {
+                const int src_char_x = crop_start_x + map_x;
+                double base_bg_sum = 0.0;
                 for (int local_y = 0; local_y < 8; ++local_y) {
-                    const int src_y = char_y * 8 + local_y;
+                    const int src_y = (src_char_y * 8) + local_y;
+                    const int crop_y = (map_y * 8) + local_y;
+                    const size_t src_row_base = (static_cast<size_t>(src_y) * static_cast<size_t>(grid_width))
+                        + static_cast<size_t>(src_char_x * 8);
+                    const size_t lab_row_base = (static_cast<size_t>(crop_y) * static_cast<size_t>(crop_pixel_width))
+                        + static_cast<size_t>(map_x * 8);
+                    const size_t pixel_row_base = static_cast<size_t>(local_y * 8);
                     for (int local_x = 0; local_x < 8; ++local_x) {
-                        const RgbPixel& src = sample_rgb[static_cast<size_t>(src_y * grid_width + char_x * 8 + local_x)];
-                        const size_t pixel_index = static_cast<size_t>(local_y * 8 + local_x);
-                        LabColor pixel_lab { };
-                        const LabColor* lab_ptr = nullptr;
-                        if (effective_metric == ColorDistanceMetric::kPerceptualLab) {
-                            pixel_lab = RgbToLab(src.r, src.g, src.b);
-                            lab_ptr = &pixel_lab;
-                        }
-                        bg_errors[pixel_index] = ComputeColorDistance(
-                            src, static_cast<int>(bg_color), palette, effective_metric, lab_ptr);
-                        for (int fg = 0; fg < 16; ++fg) {
-                            fg_errors[static_cast<size_t>(fg)][pixel_index] = ComputeColorDistance(
+                        const RgbPixel& src = sample_rgb[src_row_base + static_cast<size_t>(local_x)];
+                        const LabColor* const lab_ptr = use_lab
+                            ? &crop_lab[lab_row_base + static_cast<size_t>(local_x)]
+                            : nullptr;
+                        std::array<double, kColorCount>& pixel_fg_errors = pixel_deltas[pixel_row_base + static_cast<size_t>(local_x)];
+                        for (int fg = 0; fg < kColorCount; ++fg) {
+                            pixel_fg_errors[static_cast<size_t>(fg)] = ComputeColorDistance(
                                 src, fg, palette, effective_metric, lab_ptr);
+                        }
+                        const double bg_error = pixel_fg_errors[static_cast<size_t>(bg_color)];
+                        base_bg_sum += bg_error;
+                        for (int fg = 0; fg < kColorCount; ++fg) {
+                            pixel_fg_errors[static_cast<size_t>(fg)] -= bg_error;
                         }
                     }
                 }
@@ -3092,28 +3249,22 @@ Result<ImageConversionOutput> convertImageToState(
                 uint8_t best_fg = 1U;
 
                 for (int glyph = 0; glyph < 256; ++glyph) {
-                    const uint8_t* const glyph_bytes = rom_charset.data() + static_cast<size_t>(glyph) * 8U;
-                    double clear_sum = 0.0;
-                    std::array<double, 16> set_sums { };
+                    const uint8_t* const glyph_bytes = rom_charset.data() + (static_cast<size_t>(glyph) * 8U);
+                    std::array<double, kColorCount> delta_sums { };
                     for (int local_y = 0; local_y < 8; ++local_y) {
-                        const uint8_t row_bits = glyph_bytes[local_y];
+                        uint8_t row_bits = glyph_bytes[local_y];
                         const size_t row_offset = static_cast<size_t>(local_y * 8);
-                        for (int local_x = 0; local_x < 8; ++local_x) {
-                            const size_t pixel_index = row_offset + static_cast<size_t>(local_x);
-                            if ((row_bits & (0x80U >> static_cast<unsigned int>(local_x))) != 0U) {
-                                for (size_t fg = 0U; fg < 16U; ++fg) {
-                                    set_sums[fg] += fg_errors[fg][pixel_index];
-                                }
-                            } else {
-                                clear_sum += bg_errors[pixel_index];
+                        while (row_bits != 0U) {
+                            const unsigned int local_x = static_cast<unsigned int>(std::countl_zero(row_bits));
+                            row_bits = static_cast<uint8_t>(static_cast<unsigned int>(row_bits) ^ (0x80U >> local_x));
+                            const std::array<double, kColorCount>& pixel_delta = pixel_deltas[row_offset + static_cast<size_t>(local_x)];
+                            for (size_t fg = 0U; fg < static_cast<size_t>(kColorCount); ++fg) {
+                                delta_sums[fg] += pixel_delta[fg];
                             }
                         }
                     }
-                    if (clear_sum >= best_score) {
-                        continue;
-                    }
-                    for (int fg = 0; fg < 16; ++fg) {
-                        const double score = clear_sum + set_sums[static_cast<size_t>(fg)];
+                    for (int fg = 0; fg < kColorCount; ++fg) {
+                        const double score = base_bg_sum + delta_sums[static_cast<size_t>(fg)];
                         if (score < best_score) {
                             best_score = score;
                             best_glyph = static_cast<uint16_t>(glyph);
@@ -3122,8 +3273,8 @@ Result<ImageConversionOutput> convertImageToState(
                     }
                 }
 
-                const size_t cell_offset = static_cast<size_t>(char_y) * static_cast<size_t>(map_width)
-                    + static_cast<size_t>(char_x);
+                const size_t cell_offset = (static_cast<size_t>(map_y) * static_cast<size_t>(map_width))
+                    + static_cast<size_t>(map_x);
                 map_cells[cell_offset] = best_glyph;
                 color_cells[cell_offset] = best_fg;
             }
@@ -3163,6 +3314,24 @@ Result<ImageConversionOutput> convertImageToState(
         output.stats.finalTileCount = 256;
         output.stats.resolvedBgColors[0] = bg_color;
         return Result<ImageConversionOutput>::ok(std::move(output));
+    }
+
+    if (options.colorMetric == ColorDistanceMetric::kPaletteCycle
+        || options.colorMetric == ColorDistanceMetric::kNeighbor) {
+        IndexedC64Image quantized;
+        quantized.width = grid_width;
+        quantized.height = grid_height;
+        quantized.doubleWidePixels = is_multicolor_geometry;
+        quantized.pixels.resize(sample_rgb.size());
+        for (size_t pixel_index = 0U; pixel_index < sample_rgb.size(); ++pixel_index) {
+            quantized.pixels[pixel_index] = FindClosestPaletteColor(
+                sample_rgb[pixel_index], palette, ColorDistanceMetric::kPerceptualLab);
+        }
+
+        ImageConversionOptions indexed_options = options;
+        indexed_options.scaleMode = ImageScaleMode::kOriginal;
+        indexed_options.doubleWideSourcePixels = is_multicolor_geometry;
+        return convertIndexedToState(quantized, indexed_options, document_name);
     }
 
     return ConvertSampleGridToState(

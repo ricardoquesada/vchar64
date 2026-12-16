@@ -65,6 +65,7 @@ set(VCHAR64_CORE_SOURCES
     fileutils.h
     palette.cpp
     palette.h
+    petscii_roms.qrc
     state.cpp
     state.h
     stateexport.cpp

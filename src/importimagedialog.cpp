@@ -247,10 +247,10 @@ ImportImageDialog::ImportImageDialog(QWidget* parent)
         }
         connect(_petsciiCheck, &QCheckBox::toggled, this, [this](bool checked) {
             _petsciiCaseCombo->setEnabled(checked);
-            scheduleConversion();
+            runConversionNow();
         });
         connect(_petsciiCaseCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
-            scheduleConversion();
+            runConversionNow();
         });
     }
 
@@ -578,7 +578,7 @@ void ImportImageDialog::runConversionNow()
 
     vchar64::ImageConversionOptions options = buildConversionOptions();
 
-    ui->widgetSource->setDoubleWideMulticolor(options.doubleWideSourcePixels);
+    ui->widgetSource->setDoubleWideMulticolor(!options.petsciiMode && options.doubleWideSourcePixels);
     ui->widgetSource->setCellPixelSize(QSize(kCharPixelDimension, kCharPixelDimension));
     const vchar64::Result<QImage> source_preview = vchar64::prepareSourcePreviewImage(_sourceImage, options);
     if (!source_preview.isOk()) {
@@ -622,7 +622,7 @@ void ImportImageDialog::runConversionNow()
     // Mirror auto-selected registers back into manual swatches so switching to Manual starts from them.
     if (options.registerMode != vchar64::RegisterSelectionMode::kManual) {
         _manualBgColors = _output.stats.resolvedBgColors;
-        _manualGlobalFg = (options.characterMode == State::CHARACTER_MODE_MULTICOLOR)
+        _manualGlobalFg = (!options.petsciiMode && options.characterMode == State::CHARACTER_MODE_MULTICOLOR)
             ? static_cast<uint8_t>(_output.stats.resolvedGlobalForeground & 0x07U)
             : static_cast<uint8_t>(_output.stats.resolvedGlobalForeground & 0x0FU);
     }
@@ -630,10 +630,11 @@ void ImportImageDialog::runConversionNow()
     updateSwatchDisplay();
 
     const QImage map_preview = DocumentImageRenderer::renderMap(*_output.state, 0, false);
+    const QSize effective_tile_size = options.petsciiMode ? QSize(1, 1) : options.tileSize;
     ui->widgetConverted->setDoubleWideMulticolor(false);
     ui->widgetConverted->setCellPixelSize(QSize(
-        options.tileSize.width() * kCharPixelDimension,
-        options.tileSize.height() * kCharPixelDimension));
+        effective_tile_size.width() * kCharPixelDimension,
+        effective_tile_size.height() * kCharPixelDimension));
     ui->widgetConverted->setImage(map_preview);
 
     updateStatsDisplay();
@@ -641,6 +642,7 @@ void ImportImageDialog::runConversionNow()
 
 void ImportImageDialog::updateControlStates()
 {
+    const bool is_petscii = (_petsciiCheck != nullptr) && _petsciiCheck->isChecked();
     const State::CharacterMode char_mode = CharacterModeForIndex(ui->comboCharacterMode->currentIndex());
     const State::ForegroundColorMode foreground_mode = ForegroundModeForIndex(ui->comboForegroundMode->currentIndex());
     const vchar64::ImageScaleMode scale_mode = ScaleModeForIndex(ui->comboScaleMode->currentIndex());
@@ -654,19 +656,29 @@ void ImportImageDialog::updateControlStates()
     const bool is_multicolor_geometry = is_text_multicolor || is_bitmap_multicolor;
     const bool is_global_foreground = (foreground_mode == State::FOREGROUND_COLOR_GLOBAL);
 
+    if (_petsciiCaseCombo != nullptr) {
+        _petsciiCaseCombo->setEnabled(is_petscii);
+    }
+    ui->comboCharacterMode->setEnabled(!is_petscii);
+    ui->comboForegroundMode->setEnabled(!is_petscii);
+    ui->spinTileWidth->setEnabled(!is_petscii);
+    ui->spinTileHeight->setEnabled(!is_petscii);
+
     ui->spinCustomCharsW->setEnabled(scale_mode == vchar64::ImageScaleMode::kCustomChars);
     ui->spinCustomCharsH->setEnabled(scale_mode == vchar64::ImageScaleMode::kCustomChars);
-    ui->checkBoxDoubleWideMc->setEnabled(is_multicolor_geometry && scale_mode == vchar64::ImageScaleMode::kOriginal);
+    ui->checkBoxDoubleWideMc->setEnabled(
+        !is_petscii && is_multicolor_geometry && scale_mode == vchar64::ImageScaleMode::kOriginal);
 
-    const bool dither_enabled = (dither_mode != vchar64::ImageDitherMode::kNone);
+    ui->comboDitherMode->setEnabled(!is_petscii);
+    const bool dither_enabled = !is_petscii && (dither_mode != vchar64::ImageDitherMode::kNone);
     ui->sliderDitherStrength->setEnabled(dither_enabled);
     ui->spinDitherStrength->setEnabled(dither_enabled);
 
-    ui->widgetD021->setEnabled(!is_bitmap_hires);
-    ui->widgetD022->setEnabled(is_text_multicolor || is_ecm || (is_bitmap && is_global_foreground));
-    ui->widgetD023->setEnabled(is_text_multicolor || is_ecm || (is_bitmap && is_global_foreground));
-    ui->widgetD024->setEnabled(is_ecm);
-    ui->widgetGlobalFg->setEnabled(is_global_foreground && !is_bitmap_hires);
+    ui->widgetD021->setEnabled(is_petscii || !is_bitmap_hires);
+    ui->widgetD022->setEnabled(!is_petscii && (is_text_multicolor || is_ecm || (is_bitmap && is_global_foreground)));
+    ui->widgetD023->setEnabled(!is_petscii && (is_text_multicolor || is_ecm || (is_bitmap && is_global_foreground)));
+    ui->widgetD024->setEnabled(!is_petscii && is_ecm);
+    ui->widgetGlobalFg->setEnabled(!is_petscii && is_global_foreground && !is_bitmap_hires);
     ui->widgetAlphaMatte->setEnabled(true);
 
     // Update spinMaxChars ceiling (64 in ECM, 4,096 in Bitmap, 256 in Text HR/MC).
@@ -685,11 +697,13 @@ void ImportImageDialog::updateControlStates()
         }
     }
 
-    const bool dedup_chars = ui->checkBoxDedupChars->isChecked();
+    ui->checkBoxDedupChars->setEnabled(!is_petscii);
+    const bool dedup_chars = !is_petscii && ui->checkBoxDedupChars->isChecked();
     ui->checkBoxForceFitChars->setEnabled(dedup_chars);
     ui->spinMaxChars->setEnabled(dedup_chars);
 
-    const bool dedup_tiles = ui->checkBoxDedupTiles->isChecked();
+    ui->checkBoxDedupTiles->setEnabled(!is_petscii);
+    const bool dedup_tiles = !is_petscii && ui->checkBoxDedupTiles->isChecked();
     ui->checkBoxForceFitTiles->setEnabled(dedup_tiles);
     ui->checkBoxForceFitTiles->setText(
         tr("Force fit <= %1 tiles").arg(State::maxAllowedTiles(char_mode)));
@@ -884,9 +898,11 @@ vchar64::ImageConversionOptions ImportImageDialog::buildConversionOptions() cons
     options.scaleMode = ScaleModeForIndex(ui->comboScaleMode->currentIndex());
     options.customCharSize = QSize(ui->spinCustomCharsW->value(), ui->spinCustomCharsH->value());
     options.smoothScaling = ui->checkBoxSmoothScaling->isChecked();
+    const bool is_petscii = (_petsciiCheck != nullptr) && _petsciiCheck->isChecked();
     const bool is_multicolor_geometry = (options.characterMode == State::CHARACTER_MODE_MULTICOLOR
         || options.characterMode == State::CHARACTER_MODE_BITMAP_MULTICOLOR);
-    options.doubleWideSourcePixels = (is_multicolor_geometry
+    options.doubleWideSourcePixels = (!is_petscii
+        && is_multicolor_geometry
         && options.scaleMode == vchar64::ImageScaleMode::kOriginal
         && ui->checkBoxDoubleWideMc->isChecked());
     // Always crop to the selected region (preserveFullCanvasMap is reserved for fixed 40x25 Koala imports).

@@ -38,10 +38,16 @@ struct CrtFilterOptions {
     double chromaBleedWeight = 0.28;
 };
 
-// Applies PAL horizontal chroma blending (and optional scanlines) to `source`.
-// Operates on `QImage::Format_RGB32` and `QImage::Format_ARGB32` purely on CPU
-// with zero `Qt6::Widgets` dependency so canvas previews and headless exports
-// share the same implementation.
+// Applies PAL horizontal chroma blending (and optional scanlines) to `image`
+// directly in place with zero copy when `image` is already `QImage::Format_RGB32`
+// or `QImage::Format_ARGB32` (other formats convert once to `Format_ARGB32`).
+// Operates purely on CPU with zero `Qt6::Widgets` dependency so canvas previews
+// and headless exports share the same implementation.
+void ApplyCrtPalEffectInPlace(QImage& image, const CrtFilterOptions& options = { });
+
+// Applies PAL horizontal chroma blending (and optional scanlines) to a copy of
+// `source`, returning the filtered image (or `source` unchanged if null or
+// disabled).
 [[nodiscard]] QImage ApplyCrtPalEffect(const QImage& source, const CrtFilterOptions& options = { });
 
 } // namespace vchar64
