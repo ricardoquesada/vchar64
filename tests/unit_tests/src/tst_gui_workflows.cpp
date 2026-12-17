@@ -38,6 +38,7 @@ limitations under the License.
 #include <QColor>
 #include <QComboBox>
 #include <QCoreApplication>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QEvent>
 #include <QFile>
@@ -127,6 +128,7 @@ limitations under the License.
 #include "stateexport.h"
 #include "stateimport.h"
 #include "terraineditordialog.h"
+#include "tilepropertiesdialog.h"
 #include "ui/activedocumentrelay.h"
 #include "updatedialog.h"
 #include "vice/vicememoryanalyzer.h"
@@ -670,6 +672,7 @@ private slots:
     void testMainWindowTabLifecycleExternalPathsAndMapSwitch();
     void testAnimationEditorMultiSourceTilePreviewAndTerrainLazyPaint();
     void testUpdateDialogAndHelpMenuCheckAction();
+    void testFormulaicTilePropertiesAndViceDialogWorkflow();
     void testCaptureDocumentationScreenshots();
 };
 
@@ -2080,7 +2083,7 @@ void TestGuiWorkflows::testViceStudioWidgetsStandalone()
     rip_config.charsetOrBitmapAddress = 0xD000U;
     rip_config.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR);
     rip_config.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_GLOBAL);
-    rip_config.useTileTable = true;
+    rip_config.tilesetMode = vchar64::vice::ViceTilesetMode::kTileTable;
     rip_config.tileTableAddress = 0xEF00U;
     rip_config.tileSize = QSize(8, 8);
     rip_config.tileCount = 68;
@@ -3304,21 +3307,23 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
         }
         QVERIFY2(found_half_3000, "Expected $3000 [128c] half-charset in Boulder Dash");
 
-        // Switch to Tileset stage, apply discovered Screen 2x2 tileset, toggle Split Map, and accept.
+        // Switch to Tileset stage, apply discovered Formulaic 2x2 2D-Sheet tileset, toggle Split Map, and accept.
         stage_tabs->setCurrentIndex(1); // Tileset
         QApplication::processEvents();
-        int screen_2x2_row = -1;
+        int formulaic_2x2_row = -1;
         for (int row = 0; row < tileset_list->count(); ++row) {
-            if (tileset_list->item(row)->text().contains(QStringLiteral("Screen 2x2"))) {
-                screen_2x2_row = row;
+            if (tileset_list->item(row)->text().contains(QStringLiteral("Formulaic 2x2"))) {
+                formulaic_2x2_row = row;
                 break;
             }
         }
-        QVERIFY2(screen_2x2_row >= 0, "Expected Screen 2x2 tileset card on Boulder Dash");
-        emit tileset_list->itemClicked(tileset_list->item(screen_2x2_row));
+        QVERIFY2(formulaic_2x2_row >= 0, "Expected Formulaic 2x2 tileset card on Boulder Dash");
+        emit tileset_list->itemClicked(tileset_list->item(formulaic_2x2_row));
         QApplication::processEvents();
         QCOMPARE(bd_dialog.previewState()->getTileProperties().size, QSize(2, 2));
-        QCOMPARE(bd_dialog.previewState()->maxTiles(), 7);
+        QCOMPARE(bd_dialog.previewState()->getTileProperties().layoutMode, State::TILE_LAYOUT_FORMULA_SHEET);
+        QCOMPARE(bd_dialog.previewState()->getTileProperties().interleaved, 16);
+        QCOMPARE(bd_dialog.previewState()->maxTiles(), 64);
         QCOMPARE(bd_dialog.previewState()->getMapSize(), QSize(20, 12));
 
         split_map_btn->click();
@@ -3330,7 +3335,9 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
         std::unique_ptr<State> finalized_bd = bd_dialog.takeImportedState();
         QVERIFY(finalized_bd != nullptr);
         QCOMPARE(finalized_bd->getTileProperties().size, QSize(2, 2));
-        QCOMPARE(finalized_bd->maxTiles(), 7);
+        QCOMPARE(finalized_bd->getTileProperties().layoutMode, State::TILE_LAYOUT_FORMULA_SHEET);
+        QCOMPARE(finalized_bd->getTileProperties().interleaved, 16);
+        QCOMPARE(finalized_bd->maxTiles(), 64);
         QCOMPARE(finalized_bd->getMapSize(), QSize(20, 12));
     }
 
@@ -4982,6 +4989,86 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
         terrain_dialog.show();
         QApplication::processEvents();
         SaveScreenshotIfRequested(&terrain_dialog, QStringLiteral("screenshot_terrain_editor.png"));
+    }
+}
+
+void TestGuiWorkflows::testFormulaicTilePropertiesAndViceDialogWorkflow()
+{
+    ScopedVicePreferencesGuard pref_guard;
+
+    // 1. TilePropertiesDialog: switch to Formulaic (2D Charset Sheet) and verify State updates cleanly.
+    {
+        State state;
+        TilePropertiesDialog dialog(&state);
+        dialog.show();
+        QApplication::processEvents();
+
+        QComboBox* const layout_combo = dialog.findChild<QComboBox*>(QStringLiteral("comboBoxLayoutMode"));
+        QSpinBox* const width_spin = dialog.findChild<QSpinBox*>(QStringLiteral("spinBoxSizeX"));
+        QSpinBox* const height_spin = dialog.findChild<QSpinBox*>(QStringLiteral("spinBoxSizeY"));
+        QSpinBox* const interleaved_spin = dialog.findChild<QSpinBox*>(QStringLiteral("spinBoxInterleaved"));
+        QVERIFY(layout_combo != nullptr);
+        QVERIFY(width_spin != nullptr);
+        QVERIFY(height_spin != nullptr);
+        QVERIFY(interleaved_spin != nullptr);
+
+        width_spin->setValue(2);
+        height_spin->setValue(2);
+        const int sheet_idx = layout_combo->findData(QVariant(static_cast<int>(State::TILE_LAYOUT_FORMULA_SHEET)));
+        QVERIFY(sheet_idx >= 0);
+        layout_combo->setCurrentIndex(sheet_idx);
+        QApplication::processEvents();
+        QCOMPARE(interleaved_spin->value(), 16);
+
+        QDialogButtonBox* const button_box = dialog.findChild<QDialogButtonBox*>(QStringLiteral("buttonBox"));
+        QVERIFY(button_box != nullptr);
+        QPushButton* const ok_button = button_box->button(QDialogButtonBox::Ok);
+        QVERIFY(ok_button != nullptr);
+        ok_button->click();
+        QApplication::processEvents();
+        QCOMPARE(state.getTileProperties().layoutMode, State::TILE_LAYOUT_FORMULA_SHEET);
+        QCOMPARE(state.getTileProperties().size, QSize(2, 2));
+        QCOMPARE(state.getTileProperties().interleaved, 16);
+        QCOMPARE(state.maxTiles(), 64);
+    }
+
+    // 2. ImportVICEDialog: 1x1 -> Formulaic (Linear / Interleaved / 2D Sheet) -> finalize native Formulaic State.
+    {
+        const QString bd_path = QStringLiteral(SOURCE_DIR "/tests/boulder_dash.vsf");
+        QVERIFY(QFileInfo::exists(bd_path));
+
+        ImportVICEDialog dialog(nullptr, nullptr, QString(), bd_path);
+        dialog.show();
+        QApplication::processEvents();
+
+        QRadioButton* const formulaic_radio = dialog.findChild<QRadioButton*>(QStringLiteral("layoutFormulaicRadio"));
+        QComboBox* const pattern_combo = dialog.findChild<QComboBox*>(QStringLiteral("formulaicPatternCombo"));
+        QSpinBox* const tile_w_spin = dialog.findChild<QSpinBox*>(QStringLiteral("tileWidthSpin"));
+        QSpinBox* const tile_h_spin = dialog.findChild<QSpinBox*>(QStringLiteral("tileHeightSpin"));
+        QSpinBox* const stride_spin = dialog.findChild<QSpinBox*>(QStringLiteral("tileInterleavedSpin"));
+        QVERIFY(formulaic_radio != nullptr);
+        QVERIFY(pattern_combo != nullptr);
+        QVERIFY(tile_w_spin != nullptr);
+        QVERIFY(tile_h_spin != nullptr);
+        QVERIFY(stride_spin != nullptr);
+
+        formulaic_radio->click();
+        QApplication::processEvents();
+        tile_w_spin->setValue(2);
+        tile_h_spin->setValue(2);
+        pattern_combo->setCurrentIndex(2); // 2D Sheet (defaults to 16 cols)
+        QApplication::processEvents();
+        QCOMPARE(stride_spin->value(), 16);
+
+        // Verify accepting produces a native 2x2 16-col 2D-Sheet State.
+        dialog.accept();
+        QApplication::processEvents();
+        const std::unique_ptr<State> finalized = dialog.takeImportedState();
+        QVERIFY(finalized != nullptr);
+        QCOMPARE(finalized->getTileProperties().layoutMode, State::TILE_LAYOUT_FORMULA_SHEET);
+        QCOMPARE(finalized->getTileProperties().size, QSize(2, 2));
+        QCOMPARE(finalized->getTileProperties().interleaved, 16);
+        QCOMPARE(finalized->maxTiles(), 64);
     }
 }
 

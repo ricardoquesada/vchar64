@@ -102,9 +102,21 @@ struct InferredMapLayout {
     const std::atomic<bool>* cancel_flag = nullptr,
     int max_candidates = 6);
 
+// Evaluates a 2 KiB charset directly for native VChar64 Formulaic tile
+// structure (Linear, Interleaved, and 2D Charset Sheet) using precomputed
+// visual pixel-seam LUTs and optional paired dormant maps.
+[[nodiscard]] std::vector<TilesetDiscovery> DetectFormulaicCharsets(
+    const uint8_t* ram_64k,
+    uint16_t charset_address,
+    uint8_t character_mode,
+    const CharsetSeamLuts& seam_luts,
+    const std::vector<MapDiscovery>& paired_maps,
+    const std::atomic<bool>* cancel_flag = nullptr,
+    int max_candidates = 2);
+
 // Evaluates inter-tile visual pixel-seam continuity across non-identical
 // adjacent cells in `map_discovery` to infer `kRowMajor`, `kRowMajorFlipY`, or
-// `kColumnMajor`.
+// `kColumnMajor` for either RAM-backed or Formulaic tilesets.
 [[nodiscard]] InferredMapLayout InferMapLayoutByVisualSeams(
     const uint8_t* ram_64k,
     const MapDiscovery& map_discovery,

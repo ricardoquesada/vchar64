@@ -147,6 +147,148 @@ constexpr std::array<std::pair<int, int>, 6> kDormantTileSizes { {
     return ReadRam(ram_64k, table_address + offset);
 }
 
+// Computes the character index for visual coordinates `(sub_x, sub_y)` inside
+// `tile_index` for either a RAM-backed tile table (`kRamTileTable` /
+// `kSeuckBlocks`) or a native Formulaic tileset (`kFormulaicCharset`).
+[[nodiscard]] inline uint8_t ReadTilesetChar(
+    const uint8_t* ram_64k,
+    const vchar64::vice::TilesetDiscovery& tileset,
+    int tile_index,
+    int sub_x,
+    int sub_y) noexcept
+{
+    if (tileset.sourceKind == vchar64::vice::TilesetSourceKind::kFormulaicCharset) {
+        const State::TileProperties props {
+            tileset.tileSize,
+            tileset.tileInterleaved,
+            tileset.formulaicLayoutMode,
+            0
+        };
+        const int ch = State::formulaTileCharIndex(props, tile_index, sub_x, sub_y, 256);
+        return (ch >= 0) ? static_cast<uint8_t>(ch & 0xFF) : uint8_t { 0U };
+    }
+    return ReadTileCharFromRam(
+        ram_64k,
+        static_cast<int>(tileset.address),
+        tile_index,
+        sub_x,
+        sub_y,
+        tileset.tileSize.width(),
+        tileset.tileSize.height(),
+        tileset.tileCount,
+        tileset.layout);
+}
+
+// Evaluates visual seam continuity between the outer edges of two tiles
+// (`top_tile` visually above `bottom_tile`) using a TilesetDiscovery.
+[[nodiscard]] std::pair<int, int> TilesetVerticalBorderMatch(
+    const uint8_t* ram_64k,
+    const vchar64::vice::TilesetDiscovery& tileset,
+    int top_tile,
+    int bottom_tile,
+    const vchar64::vice::CharsetSeamLuts& seam_luts) noexcept
+{
+    const int tile_width = tileset.tileSize.width();
+    const int tile_height = tileset.tileSize.height();
+    int sum = 0;
+    int count = 0;
+    for (int x = 0; x < tile_width; ++x) {
+        const uint8_t top_char = ReadTilesetChar(ram_64k, tileset, top_tile, x, tile_height - 1);
+        const uint8_t bottom_char = ReadTilesetChar(ram_64k, tileset, bottom_tile, x, 0);
+        const int8_t similarity = seam_luts.vSeam[static_cast<size_t>(top_char) * 256U + bottom_char];
+        if (similarity >= 0) {
+            sum += static_cast<int>(similarity);
+            ++count;
+        }
+    }
+    return { sum, count };
+}
+
+// Evaluates visual seam continuity between the outer edges of two horizontally
+// adjacent tiles (`left_tile` visually left of `right_tile`) using a TilesetDiscovery.
+[[nodiscard]] std::pair<int, int> TilesetHorizontalBorderMatch(
+    const uint8_t* ram_64k,
+    const vchar64::vice::TilesetDiscovery& tileset,
+    int left_tile,
+    int right_tile,
+    const vchar64::vice::CharsetSeamLuts& seam_luts) noexcept
+{
+    const int tile_width = tileset.tileSize.width();
+    const int tile_height = tileset.tileSize.height();
+    int sum = 0;
+    int count = 0;
+    for (int y = 0; y < tile_height; ++y) {
+        const uint8_t left_char = ReadTilesetChar(ram_64k, tileset, left_tile, tile_width - 1, y);
+        const uint8_t right_char = ReadTilesetChar(ram_64k, tileset, right_tile, 0, y);
+        const int8_t similarity = seam_luts.hSeam[static_cast<size_t>(left_char) * 256U + right_char];
+        if (similarity >= 0) {
+            sum += static_cast<int>(similarity);
+            ++count;
+        }
+    }
+    return { sum, count };
+}
+
+// Samples non-identical adjacent tile pairs on `map_discovery` to score how
+// smoothly a Formulaic tileset joins across map boundaries. Returns [0.0, 1.0].
+[[nodiscard]] double ScoreFormulaicMapCoherence(
+    const uint8_t* ram_64k,
+    const vchar64::vice::TilesetDiscovery& tileset,
+    const vchar64::vice::MapDiscovery& map_discovery,
+    const vchar64::vice::CharsetSeamLuts& seam_luts) noexcept
+{
+    const int map_w = map_discovery.width;
+    const int map_h = map_discovery.height;
+    const int tile_count = tileset.tileCount;
+    if (map_w < 2 || map_h < 2 || tile_count < 2) {
+        return 0.0;
+    }
+    const int map_start = static_cast<int>(map_discovery.address);
+    if (map_start + map_w * map_h > kRamSizeBytes) {
+        return 0.0;
+    }
+
+    const int row_step = std::max(1, (map_h - 1) / 32);
+    int rm_sum = 0;
+    int rm_count = 0;
+    int fy_sum = 0;
+    int fy_count = 0;
+    int h_sum = 0;
+    int h_count = 0;
+
+    for (int y = 0; y < map_h - 1; y += row_step) {
+        for (int x = 0; x < map_w; ++x) {
+            const int t0 = static_cast<int>(ram_64k[map_start + y * map_w + x]);
+            const int t1 = static_cast<int>(ram_64k[map_start + (y + 1) * map_w + x]);
+            if (t0 < tile_count && t1 < tile_count && t0 != t1) {
+                const std::pair<int, int> rm = TilesetVerticalBorderMatch(ram_64k, tileset, t0, t1, seam_luts);
+                rm_sum += rm.first;
+                rm_count += rm.second;
+                const std::pair<int, int> fy = TilesetVerticalBorderMatch(ram_64k, tileset, t1, t0, seam_luts);
+                fy_sum += fy.first;
+                fy_count += fy.second;
+            }
+            if (x + 1 < map_w) {
+                const int tr = static_cast<int>(ram_64k[map_start + y * map_w + x + 1]);
+                if (t0 < tile_count && tr < tile_count && t0 != tr) {
+                    const std::pair<int, int> hm = TilesetHorizontalBorderMatch(ram_64k, tileset, t0, tr, seam_luts);
+                    h_sum += hm.first;
+                    h_count += hm.second;
+                }
+            }
+        }
+    }
+
+    if (rm_count < 8 && h_count < 8) {
+        return 0.0;
+    }
+    const double v_rm = (rm_count >= 8) ? (static_cast<double>(rm_sum) / (100.0 * static_cast<double>(rm_count))) : 0.0;
+    const double v_fy = (fy_count >= 8) ? (static_cast<double>(fy_sum) / (100.0 * static_cast<double>(fy_count))) : 0.0;
+    const double h_avg = (h_count >= 8) ? (static_cast<double>(h_sum) / (100.0 * static_cast<double>(h_count))) : 0.0;
+    const double best_v = std::max(v_rm, v_fy);
+    return (h_count >= 8 && rm_count >= 8) ? (0.60 * best_v + 0.40 * h_avg) : std::max(best_v, h_avg);
+}
+
 // Returns the byte length occupied by a RAM tile table discovery.
 [[nodiscard]] int TilesetByteLength(const vchar64::vice::TilesetDiscovery& discovery) noexcept
 {
@@ -546,16 +688,12 @@ constexpr std::array<std::pair<int, int>, 6> kDormantTileSizes { {
         std::vector<uint8_t> block(static_cast<size_t>(tile_area), 0U);
         for (int sy = 0; sy < tile_h; ++sy) {
             for (int sx = 0; sx < tile_w; ++sx) {
-                block[static_cast<size_t>(sy * tile_w + sx)] = ReadTileCharFromRam(
+                block[static_cast<size_t>(sy * tile_w + sx)] = ReadTilesetChar(
                     ram_64k,
-                    static_cast<int>(tileset.address),
+                    tileset,
                     t,
                     sx,
-                    sy,
-                    tile_w,
-                    tile_h,
-                    tile_count,
-                    tileset.layout);
+                    sy);
             }
         }
         block_to_tile.try_emplace(std::move(block), t);
@@ -981,6 +1119,9 @@ LiveScreenTilesetOutput DetectLiveScreenTilesets(
         double score = 0.0;
         double reuse_ratio = 0.0;
         bool is_formulaic = false;
+        bool is_native_formulaic = false;
+        State::TileLayoutMode formulaic_layout = State::TILE_LAYOUT_FORMULA;
+        int formulaic_interleaved = 1;
         std::vector<std::vector<uint8_t>> unique_blocks;
         std::vector<std::vector<uint8_t>> top_non_const_blocks;
         std::vector<uint16_t> map_cells;
@@ -996,6 +1137,8 @@ LiveScreenTilesetOutput DetectLiveScreenTilesets(
         }
         const int cols = kScreenWidth / tile_w;
         const int tile_area = tile_w * tile_h;
+        const int max_linear_tiles = std::max(1, 256 / tile_area);
+        const int max_interleaved = std::clamp(max_linear_tiles, 1, State::kMaxInterleaved);
 
         for (int offset_y = 0; offset_y <= std::min(4, tile_h); ++offset_y) {
             const int rows = (kScreenHeight - offset_y) / tile_h;
@@ -1009,6 +1152,7 @@ LiveScreenTilesetOutput DetectLiveScreenTilesets(
             std::map<std::vector<uint8_t>, uint16_t> block_to_id;
             std::vector<uint16_t> map_cells(static_cast<size_t>(total_cells), 0U);
             std::vector<uint8_t> map_colors(static_cast<size_t>(total_cells), State::TILE_COLORS_DEFAULT);
+            std::vector<uint8_t> top_left_chars(static_cast<size_t>(total_cells), 0U);
 
             int non_const_instances = 0;
             for (int r = 0; r < rows; ++r) {
@@ -1041,8 +1185,10 @@ LiveScreenTilesetOutput DetectLiveScreenTilesets(
                     if (inserted) {
                         ordered_unique.push_back(block);
                     }
-                    map_cells[static_cast<size_t>(r * cols + c)] = it->second;
-                    map_colors[static_cast<size_t>(r * cols + c)] = cell_color;
+                    const size_t cell_idx = static_cast<size_t>(r * cols + c);
+                    map_cells[cell_idx] = it->second;
+                    map_colors[cell_idx] = cell_color;
+                    top_left_chars[cell_idx] = first_char;
                 }
             }
 
@@ -1054,40 +1200,128 @@ LiveScreenTilesetOutput DetectLiveScreenTilesets(
 
             const double reuse_ratio = static_cast<double>(non_const_instances)
                 / static_cast<double>(unique_non_const);
-            if (reuse_ratio < 2.2) {
-                continue;
-            }
 
-            // Check formulaic charset block regularity (stride-16 or contiguous).
-            int formulaic_blocks = 0;
+            // Evaluate native VChar64 Formulaic layouts:
+            // 1) Linear (interleaved = 1, base aligned to tile_area)
+            // 2) Interleaved (interleaved = S in 2..max_interleaved)
+            // 3) 2D Charset Sheet (row stride = 16 or 32)
+            int linear_matches = 0;
+            int sheet16_matches = 0;
+            int sheet32_matches = 0;
+            std::array<int, 256> interleaved_votes { };
+
             for (const auto& [blk, count] : block_counts) {
                 (void)count;
                 const int base_char = static_cast<int>(blk[0]);
-                bool matches_stride16 = true;
-                bool matches_linear = true;
-                for (int sy = 0; sy < tile_h; ++sy) {
-                    for (int sx = 0; sx < tile_w; ++sx) {
-                        const int actual = static_cast<int>(blk[static_cast<size_t>(sy * tile_w + sx)]);
-                        if (actual != ((base_char + sy * 16 + sx) & 0xFF)) {
-                            matches_stride16 = false;
+
+                // Linear check.
+                if ((base_char % tile_area) == 0 && (base_char + tile_area) <= 256) {
+                    bool ok = true;
+                    for (int sy = 0; sy < tile_h && ok; ++sy) {
+                        for (int sx = 0; sx < tile_w; ++sx) {
+                            if (static_cast<int>(blk[static_cast<size_t>(sy * tile_w + sx)]) != (base_char + sy * tile_w + sx)) {
+                                ok = false;
+                                break;
+                            }
                         }
-                        if (actual != ((base_char + sy * tile_w + sx) & 0xFF)) {
-                            matches_linear = false;
+                    }
+                    if (ok) {
+                        ++linear_matches;
+                    }
+                }
+
+                // 2D Sheet (R = 16 and R = 32) checks.
+                auto matches_sheet = [&](int row_stride) -> bool {
+                    if (row_stride < tile_w) {
+                        return false;
+                    }
+                    const int col_in_sheet = base_char % row_stride;
+                    const int row_in_sheet = base_char / row_stride;
+                    if ((col_in_sheet % tile_w) != 0 || (row_in_sheet % tile_h) != 0) {
+                        return false;
+                    }
+                    for (int sy = 0; sy < tile_h; ++sy) {
+                        for (int sx = 0; sx < tile_w; ++sx) {
+                            const int expected = base_char + sy * row_stride + sx;
+                            if (expected >= 256
+                                || static_cast<int>(blk[static_cast<size_t>(sy * tile_w + sx)]) != expected) {
+                                return false;
+                            }
+                        }
+                    }
+                    return true;
+                };
+                if (matches_sheet(16)) {
+                    ++sheet16_matches;
+                }
+                if (matches_sheet(32)) {
+                    ++sheet32_matches;
+                }
+
+                // Interleaved check (vote on S = blk[1] - blk[0] in [2..max_interleaved]).
+                if (tile_area >= 2 && base_char < max_linear_tiles) {
+                    const int step = static_cast<int>(blk[1]) - base_char;
+                    if (step >= 2 && step <= max_interleaved && (base_char + (tile_area - 1) * step) < 256) {
+                        bool ok = true;
+                        for (int sy = 0; sy < tile_h && ok; ++sy) {
+                            for (int sx = 0; sx < tile_w; ++sx) {
+                                const int expected = base_char + (sy * tile_w + sx) * step;
+                                if (static_cast<int>(blk[static_cast<size_t>(sy * tile_w + sx)]) != expected) {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if (ok) {
+                            ++interleaved_votes[static_cast<size_t>(step)];
                         }
                     }
                 }
-                if (matches_stride16 || matches_linear) {
-                    ++formulaic_blocks;
+            }
+
+            int best_interleaved_stride = 0;
+            int best_interleaved_matches = 0;
+            for (int step = 2; step <= max_interleaved; ++step) {
+                if (interleaved_votes[static_cast<size_t>(step)] > best_interleaved_matches) {
+                    best_interleaved_matches = interleaved_votes[static_cast<size_t>(step)];
+                    best_interleaved_stride = step;
                 }
             }
-            const double formulaic_ratio = static_cast<double>(formulaic_blocks)
-                / static_cast<double>(unique_non_const);
-            const bool is_formulaic = (formulaic_ratio >= 0.60);
 
-            // Rank by compression / reuse ratio, penalizing large offsets slightly
-            // unless they dramatically reduce unique block count (like Boulder Dash y_off=1).
-            const double score = std::log2(reuse_ratio)
-                + (is_formulaic ? 0.65 : 0.0)
+            // Pick best native formulaic candidate (tie-break: Linear > Sheet-16 > Interleaved > Sheet-32).
+            int best_native_matches = linear_matches;
+            State::TileLayoutMode best_native_layout = State::TILE_LAYOUT_FORMULA;
+            int best_native_stride = 1;
+            if (sheet16_matches > best_native_matches) {
+                best_native_matches = sheet16_matches;
+                best_native_layout = State::TILE_LAYOUT_FORMULA_SHEET;
+                best_native_stride = 16;
+            }
+            if (best_interleaved_matches > best_native_matches) {
+                best_native_matches = best_interleaved_matches;
+                best_native_layout = State::TILE_LAYOUT_FORMULA;
+                best_native_stride = best_interleaved_stride;
+            }
+            if (sheet32_matches > best_native_matches) {
+                best_native_matches = sheet32_matches;
+                best_native_layout = State::TILE_LAYOUT_FORMULA_SHEET;
+                best_native_stride = 32;
+            }
+
+            const double native_ratio = static_cast<double>(best_native_matches)
+                / static_cast<double>(unique_non_const);
+            const bool is_native_formulaic = (native_ratio >= 0.75)
+                && (best_native_matches >= 3)
+                && (reuse_ratio >= 1.5 || best_native_matches >= 6);
+
+            if (!is_native_formulaic && reuse_ratio < 2.2) {
+                continue;
+            }
+
+            // Rank by compression / reuse ratio, rewarding native formulaic layouts
+            // and penalizing large offsets unless they dramatically improve fit.
+            const double score = std::log2(std::max(1.1, reuse_ratio))
+                + (is_native_formulaic ? 0.95 : 0.0)
                 - 0.05 * static_cast<double>(offset_y);
 
             if (!best_screen.valid || score > best_screen.score) {
@@ -1109,16 +1343,36 @@ LiveScreenTilesetOutput DetectLiveScreenTilesets(
                     top_blocks.push_back(ranked_blocks[k].second);
                 }
 
+                std::vector<uint16_t> resolved_map_cells = std::move(map_cells);
+                if (is_native_formulaic) {
+                    const State::TileProperties formula_props {
+                        QSize(tile_w, tile_h),
+                        best_native_stride,
+                        best_native_layout,
+                        0
+                    };
+                    for (size_t cell_idx = 0U; cell_idx < resolved_map_cells.size(); ++cell_idx) {
+                        resolved_map_cells[cell_idx] = static_cast<uint16_t>(
+                            State::formulaTileFromCharIndex(
+                                formula_props,
+                                static_cast<int>(top_left_chars[cell_idx]),
+                                256));
+                    }
+                }
+
                 best_screen.valid = true;
                 best_screen.tile_w = tile_w;
                 best_screen.tile_h = tile_h;
                 best_screen.offset_y = offset_y;
                 best_screen.score = score;
                 best_screen.reuse_ratio = reuse_ratio;
-                best_screen.is_formulaic = is_formulaic;
+                best_screen.is_formulaic = is_native_formulaic;
+                best_screen.is_native_formulaic = is_native_formulaic;
+                best_screen.formulaic_layout = best_native_layout;
+                best_screen.formulaic_interleaved = best_native_stride;
                 best_screen.unique_blocks = std::move(ordered_unique);
                 best_screen.top_non_const_blocks = std::move(top_blocks);
-                best_screen.map_cells = std::move(map_cells);
+                best_screen.map_cells = std::move(resolved_map_cells);
                 best_screen.map_colors = std::move(map_colors);
                 best_screen.map_size = QSize(cols, rows);
             }
@@ -1129,7 +1383,48 @@ LiveScreenTilesetOutput DetectLiveScreenTilesets(
         return output;
     }
 
-    // 1. Try to locate a RAM-backed tile table containing these exact screen blocks.
+    // 1. If the live screen obeys a native VChar64 Formulaic layout (Linear,
+    //    Interleaved, or 2D Charset Sheet such as Boulder Dash's 16-col grid),
+    //    emit a native kFormulaicCharset discovery and search RAM for any
+    //    off-screen world map using those formulaic tile indices.
+    if (best_screen.is_native_formulaic) {
+        const State::TileProperties formula_props {
+            QSize(best_screen.tile_w, best_screen.tile_h),
+            best_screen.formulaic_interleaved,
+            best_screen.formulaic_layout,
+            0
+        };
+        TilesetDiscovery formula_tileset;
+        formula_tileset.sourceKind = TilesetSourceKind::kFormulaicCharset;
+        formula_tileset.address = charset_address;
+        formula_tileset.charsetAddress = charset_address;
+        formula_tileset.tileSize = QSize(best_screen.tile_w, best_screen.tile_h);
+        formula_tileset.tileCount = State::formulaMaxTiles(formula_props, 256);
+        formula_tileset.layout = ViceTileLayout::kInterleavedRowMajor;
+        formula_tileset.formulaicLayoutMode = best_screen.formulaic_layout;
+        formula_tileset.tileInterleaved = best_screen.formulaic_interleaved;
+        formula_tileset.score = 0.72 + std::min(0.26, 0.08 * best_screen.score);
+        formula_tileset.screenOffsetY = best_screen.offset_y;
+        formula_tileset.isFormulaic = true;
+        formula_tileset.extractedMapSize = best_screen.map_size;
+        formula_tileset.extractedMapCells = std::move(best_screen.map_cells);
+        formula_tileset.extractedMapColors = std::move(best_screen.map_colors);
+
+        const std::optional<MapDiscovery> rev_map = FindWorldMapMatchingLiveScreen(
+            ram_64k,
+            excluded,
+            screen_ram_address,
+            formula_tileset,
+            best_screen.offset_y);
+        if (rev_map.has_value()) {
+            output.reverseLookupMaps.push_back(*rev_map);
+        }
+        output.tilesets.push_back(std::move(formula_tileset));
+        return output;
+    }
+
+    // 2. Otherwise try to locate a RAM-backed tile table containing these exact
+    //    screen blocks.
     const std::optional<TilesetDiscovery> ram_match = SearchRamForLiveScreenBlocks(
         ram_64k,
         excluded,
@@ -1155,9 +1450,8 @@ LiveScreenTilesetOutput DetectLiveScreenTilesets(
         }
     }
 
-    // 2. Emit a screen-extracted tileset when reuse is strong (e.g., Boulder Dash
-    //    2x2 formulaic tiles where 220 cells collapse to 7 unique tiles).
-    if (best_screen.reuse_ratio >= 3.2 || (best_screen.is_formulaic && best_screen.reuse_ratio >= 2.4)) {
+    // 3. Emit a screen-extracted arbitrary tileset when reuse is strong.
+    if (best_screen.reuse_ratio >= 3.2) {
         TilesetDiscovery screen_tileset;
         screen_tileset.sourceKind = TilesetSourceKind::kLiveScreenBlocks;
         screen_tileset.address = screen_ram_address;
@@ -1167,7 +1461,7 @@ LiveScreenTilesetOutput DetectLiveScreenTilesets(
         screen_tileset.layout = ViceTileLayout::kInterleavedRowMajor;
         screen_tileset.score = 0.55 + std::min(0.45, 0.12 * best_screen.score);
         screen_tileset.screenOffsetY = best_screen.offset_y;
-        screen_tileset.isFormulaic = best_screen.is_formulaic;
+        screen_tileset.isFormulaic = false;
         screen_tileset.extractedMapSize = best_screen.map_size;
         screen_tileset.extractedTileTable.reserve(
             best_screen.unique_blocks.size()
@@ -1324,6 +1618,315 @@ std::vector<TilesetDiscovery> DetectDormantTileTables(
     return results;
 }
 
+std::vector<TilesetDiscovery> DetectFormulaicCharsets(
+    const uint8_t* ram_64k,
+    uint16_t charset_address,
+    uint8_t character_mode,
+    const CharsetSeamLuts& seam_luts,
+    const std::vector<MapDiscovery>& paired_maps,
+    const std::atomic<bool>* cancel_flag,
+    int max_candidates)
+{
+    std::vector<TilesetDiscovery> results;
+    if (ram_64k == nullptr || max_candidates <= 0 || IsCanceled(cancel_flag)) {
+        return results;
+    }
+
+    const int char_budget = FormulaicCharBudget(character_mode);
+    static constexpr std::array<std::pair<int, int>, 5> kFormulaicTileSizes { {
+        { 2, 2 },
+        { 3, 3 },
+        { 4, 4 },
+        { 4, 2 },
+        { 2, 4 },
+    } };
+
+    std::vector<TilesetDiscovery> raw_candidates;
+    for (const auto& [tile_w, tile_h] : kFormulaicTileSizes) {
+        if (IsCanceled(cancel_flag)) {
+            return { };
+        }
+        const int tile_area = tile_w * tile_h;
+        if (tile_area > char_budget) {
+            continue;
+        }
+
+        // Build candidate (layoutMode, stride) hypotheses:
+        // - Linear (interleaved = 1)
+        // - 2D Sheet (rowStride = 16, 32)
+        // - Interleaved (canonical max_interleaved, 64, 32, 16, plus observed map max + 1)
+        struct FormulaHypothesis {
+            State::TileLayoutMode layout = State::TILE_LAYOUT_FORMULA;
+            int stride = 1;
+        };
+        std::vector<FormulaHypothesis> hypotheses;
+        auto push_unique = [&hypotheses](State::TileLayoutMode layout, int stride) {
+            for (const FormulaHypothesis& existing : hypotheses) {
+                if (existing.layout == layout && existing.stride == stride) {
+                    return;
+                }
+            }
+            hypotheses.push_back(FormulaHypothesis { layout, stride });
+        };
+
+        push_unique(State::TILE_LAYOUT_FORMULA, 1);
+        for (const int row_stride : { 16, 32 }) {
+            if (row_stride >= tile_w && row_stride <= char_budget && (char_budget / row_stride) >= tile_h) {
+                push_unique(State::TILE_LAYOUT_FORMULA_SHEET, row_stride);
+            }
+        }
+        const int max_interleaved = FormulaicMaxInterleaved(QSize(tile_w, tile_h), character_mode, State::TILE_LAYOUT_FORMULA);
+        for (const int stride : { max_interleaved, 64, 32, 16 }) {
+            if (stride >= 2 && stride <= max_interleaved) {
+                push_unique(State::TILE_LAYOUT_FORMULA, stride);
+            }
+        }
+        for (size_t i = 0U; i < std::min<size_t>(paired_maps.size(), 4U); ++i) {
+            const int obs_stride = ObservedMaxTileInMap(ram_64k, paired_maps[i]) + 1;
+            if (obs_stride >= 2 && obs_stride <= max_interleaved) {
+                push_unique(State::TILE_LAYOUT_FORMULA, obs_stride);
+            }
+        }
+
+        for (const FormulaHypothesis& hyp : hypotheses) {
+            const State::TileProperties props {
+                QSize(tile_w, tile_h),
+                hyp.stride,
+                hyp.layout,
+                0
+            };
+            const int tile_count = State::formulaMaxTiles(props, char_budget);
+            const int sample_tiles = std::min(tile_count, (hyp.layout == State::TILE_LAYOUT_FORMULA && hyp.stride > 1) ? hyp.stride : tile_count);
+            if (sample_tiles < 6) {
+                continue;
+            }
+
+            int active_tiles = 0;
+            int v_intra_sum = 0;
+            int v_intra_count = 0;
+            int v_intra_total = 0;
+            int v_inter_sum = 0;
+            int v_inter_count = 0;
+            int v_inter_total = 0;
+            int v_cross_sum = 0;
+            int v_cross_count = 0;
+            int h_intra_sum = 0;
+            int h_intra_count = 0;
+            int h_intra_total = 0;
+            int h_inter_sum = 0;
+            int h_inter_count = 0;
+            int h_inter_total = 0;
+            int h_cross_sum = 0;
+            int h_cross_count = 0;
+
+            const int tiles_per_row = (hyp.layout == State::TILE_LAYOUT_FORMULA_SHEET)
+                ? std::max(1, hyp.stride / tile_w)
+                : 1;
+
+            for (int t = 0; t < sample_tiles; ++t) {
+                int non_empty_in_tile = 0;
+                for (int y = 0; y < tile_h; ++y) {
+                    for (int x = 0; x < tile_w; ++x) {
+                        const int ch = State::formulaTileCharIndex(props, t, x, y, char_budget);
+                        if (ch < 0 || ch >= 256) {
+                            continue;
+                        }
+                        const bool ch_non_empty = seam_luts.nonEmptyGlyph[static_cast<size_t>(ch)];
+                        if (ch_non_empty) {
+                            ++non_empty_in_tile;
+                        }
+
+                        if (y + 1 < tile_h) {
+                            const int below = State::formulaTileCharIndex(props, t, x, y + 1, char_budget);
+                            if (below >= 0 && below < 256) {
+                                if (ch_non_empty || seam_luts.nonEmptyGlyph[static_cast<size_t>(below)]) {
+                                    ++v_intra_total;
+                                }
+                                const int8_t sim = seam_luts.vSeam[static_cast<size_t>(ch) * 256U + static_cast<size_t>(below)];
+                                if (sim >= 0) {
+                                    v_intra_sum += static_cast<int>(sim);
+                                    ++v_intra_count;
+                                }
+                            }
+                            if (t + 1 < sample_tiles) {
+                                const int cross_below = State::formulaTileCharIndex(props, t + 1, x, y + 1, char_budget);
+                                if (cross_below >= 0 && cross_below < 256) {
+                                    const int8_t sim = seam_luts.vSeam[static_cast<size_t>(ch) * 256U + static_cast<size_t>(cross_below)];
+                                    if (sim >= 0) {
+                                        v_cross_sum += static_cast<int>(sim);
+                                        ++v_cross_count;
+                                    }
+                                }
+                            }
+                        } else {
+                            const int next_v_tile = (hyp.layout == State::TILE_LAYOUT_FORMULA_SHEET)
+                                ? (t + tiles_per_row)
+                                : (t + 1);
+                            if (next_v_tile < sample_tiles) {
+                                const int next_top = State::formulaTileCharIndex(props, next_v_tile, x, 0, char_budget);
+                                if (next_top >= 0 && next_top < 256) {
+                                    if (ch_non_empty || seam_luts.nonEmptyGlyph[static_cast<size_t>(next_top)]) {
+                                        ++v_inter_total;
+                                    }
+                                    const int8_t sim = seam_luts.vSeam[static_cast<size_t>(ch) * 256U + static_cast<size_t>(next_top)];
+                                    if (sim >= 0) {
+                                        v_inter_sum += static_cast<int>(sim);
+                                        ++v_inter_count;
+                                    }
+                                }
+                            }
+                        }
+
+                        if (x + 1 < tile_w) {
+                            const int right = State::formulaTileCharIndex(props, t, x + 1, y, char_budget);
+                            if (right >= 0 && right < 256) {
+                                if (ch_non_empty || seam_luts.nonEmptyGlyph[static_cast<size_t>(right)]) {
+                                    ++h_intra_total;
+                                }
+                                const int8_t sim = seam_luts.hSeam[static_cast<size_t>(ch) * 256U + static_cast<size_t>(right)];
+                                if (sim >= 0) {
+                                    h_intra_sum += static_cast<int>(sim);
+                                    ++h_intra_count;
+                                }
+                            }
+                            if (t + 1 < sample_tiles) {
+                                const int cross_right = State::formulaTileCharIndex(props, t + 1, x + 1, y, char_budget);
+                                if (cross_right >= 0 && cross_right < 256) {
+                                    const int8_t sim = seam_luts.hSeam[static_cast<size_t>(ch) * 256U + static_cast<size_t>(cross_right)];
+                                    if (sim >= 0) {
+                                        h_cross_sum += static_cast<int>(sim);
+                                        ++h_cross_count;
+                                    }
+                                }
+                            }
+                        } else if (t + 1 < sample_tiles) {
+                            const int next_left = State::formulaTileCharIndex(props, t + 1, 0, y, char_budget);
+                            if (next_left >= 0 && next_left < 256) {
+                                if (ch_non_empty || seam_luts.nonEmptyGlyph[static_cast<size_t>(next_left)]) {
+                                    ++h_inter_total;
+                                }
+                                const int8_t sim = seam_luts.hSeam[static_cast<size_t>(ch) * 256U + static_cast<size_t>(next_left)];
+                                if (sim >= 0) {
+                                    h_inter_sum += static_cast<int>(sim);
+                                    ++h_inter_count;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (non_empty_in_tile >= 2) {
+                    ++active_tiles;
+                }
+            }
+
+            if (active_tiles < 6 || v_intra_count < 16 || h_intra_count < 16) {
+                continue;
+            }
+
+            const double v_intra = static_cast<double>(v_intra_sum) / (100.0 * static_cast<double>(v_intra_count));
+            const double h_intra = static_cast<double>(h_intra_sum) / (100.0 * static_cast<double>(h_intra_count));
+
+            const double v_intra_active = static_cast<double>(v_intra_count) / static_cast<double>(std::max(1, v_intra_total));
+            const double v_inter_active = static_cast<double>(v_inter_count) / static_cast<double>(std::max(1, v_inter_total));
+            const double h_intra_active = static_cast<double>(h_intra_count) / static_cast<double>(std::max(1, h_intra_total));
+            const double h_inter_active = static_cast<double>(h_inter_count) / static_cast<double>(std::max(1, h_inter_total));
+
+            double v_gap = 0.0;
+            if (v_inter_count >= 8) {
+                const double v_inter = static_cast<double>(v_inter_sum) / (100.0 * static_cast<double>(v_inter_count));
+                v_gap = v_intra - v_inter;
+            } else if (v_inter_total >= 8 && v_intra_active >= 0.45 && v_inter_active <= 0.15) {
+                // Framed tiles with solid interior seams and blank outer borders.
+                v_gap = 0.25 * (v_intra_active - v_inter_active) * v_intra;
+            } else {
+                continue;
+            }
+            if (v_cross_count >= 8) {
+                // Same-offset cross-tile baseline cancels global polarity halves
+                // (e.g., C64 ROM 0..127 normal vs 128..255 reverse-video chars).
+                const double v_cross = static_cast<double>(v_cross_sum) / (100.0 * static_cast<double>(v_cross_count));
+                v_gap = std::min(v_gap, v_intra - v_cross);
+            }
+
+            double h_gap = 0.0;
+            if (h_inter_count >= 8) {
+                const double h_inter = static_cast<double>(h_inter_sum) / (100.0 * static_cast<double>(h_inter_count));
+                h_gap = h_intra - h_inter;
+            } else if (h_inter_total >= 8 && h_intra_active >= 0.45 && h_inter_active <= 0.15) {
+                h_gap = 0.25 * (h_intra_active - h_inter_active) * h_intra;
+            } else {
+                continue;
+            }
+            if (h_cross_count >= 8) {
+                const double h_cross = static_cast<double>(h_cross_sum) / (100.0 * static_cast<double>(h_cross_count));
+                h_gap = std::min(h_gap, h_intra - h_cross);
+            }
+
+            if (v_intra < 0.50 || v_gap < 0.050) {
+                continue;
+            }
+
+            TilesetDiscovery cand;
+            cand.sourceKind = TilesetSourceKind::kFormulaicCharset;
+            cand.address = charset_address;
+            cand.charsetAddress = charset_address;
+            cand.tileSize = QSize(tile_w, tile_h);
+            cand.tileCount = tile_count;
+            cand.layout = ViceTileLayout::kInterleavedRowMajor;
+            cand.formulaicLayoutMode = hyp.layout;
+            cand.tileInterleaved = hyp.stride;
+            cand.isFormulaic = true;
+            cand.seamGap = 0.60 * v_gap + 0.40 * h_gap;
+
+            double best_map_coherence = 0.0;
+            for (const MapDiscovery& mp : paired_maps) {
+                if (mp.maxTileIndexUsed < tile_count && mp.byteLength >= 64) {
+                    best_map_coherence = std::max(
+                        best_map_coherence,
+                        ScoreFormulaicMapCoherence(ram_64k, cand, mp, seam_luts));
+                }
+            }
+            cand.mapCoherence = best_map_coherence;
+
+            const bool passes_h_gate = (h_intra >= 0.45 && h_gap >= 0.040);
+            const bool passes_map_gate = (best_map_coherence >= 0.48);
+            if (!passes_h_gate && !passes_map_gate) {
+                continue;
+            }
+
+            // Prefer compact tile dimensions (2x2 over 4x4) and canonical 16-col sheets on ties.
+            const double compact_bonus = (tile_area <= 4) ? 0.05 : 0.0;
+            const double sheet16_bonus = (hyp.layout == State::TILE_LAYOUT_FORMULA_SHEET && hyp.stride == 16) ? 0.02 : 0.0;
+            cand.score = 0.34 * v_intra
+                + 0.24 * h_intra
+                + 0.50 * std::max(0.0, v_gap)
+                + 0.35 * std::max(0.0, h_gap)
+                + 0.28 * best_map_coherence
+                + compact_bonus
+                + sheet16_bonus;
+            raw_candidates.push_back(std::move(cand));
+        }
+    }
+
+    std::sort(
+        raw_candidates.begin(),
+        raw_candidates.end(),
+        [](const TilesetDiscovery& lhs, const TilesetDiscovery& rhs) {
+            if (lhs.score != rhs.score) {
+                return lhs.score > rhs.score;
+            }
+            return (lhs.tileSize.width() * lhs.tileSize.height()) < (rhs.tileSize.width() * rhs.tileSize.height());
+        });
+
+    for (TilesetDiscovery& cand : raw_candidates) {
+        results.push_back(std::move(cand));
+        if (static_cast<int>(results.size()) >= max_candidates) {
+            break;
+        }
+    }
+    return results;
+}
+
 InferredMapLayout InferMapLayoutByVisualSeams(
     const uint8_t* ram_64k,
     const MapDiscovery& map_discovery,
@@ -1331,7 +1934,10 @@ InferredMapLayout InferMapLayoutByVisualSeams(
     const CharsetSeamLuts& seam_luts) noexcept
 {
     InferredMapLayout result;
-    if (ram_64k == nullptr || tileset.sourceKind != TilesetSourceKind::kRamTileTable) {
+    if (ram_64k == nullptr
+        || (tileset.sourceKind != TilesetSourceKind::kRamTileTable
+            && tileset.sourceKind != TilesetSourceKind::kSeuckBlocks
+            && tileset.sourceKind != TilesetSourceKind::kFormulaicCharset)) {
         return result;
     }
     const int map_w = map_discovery.width;
@@ -1346,7 +1952,6 @@ InferredMapLayout InferMapLayoutByVisualSeams(
         return result;
     }
 
-    const int table_addr = static_cast<int>(tileset.address);
     const int row_step = std::max(1, (map_h - 1) / 48);
 
     int rm_sum = 0;
@@ -1361,13 +1966,11 @@ InferredMapLayout InferMapLayoutByVisualSeams(
             if (t0 >= tile_count || t1 >= tile_count || t0 == t1) {
                 continue;
             }
-            const std::pair<int, int> rm = TileVerticalBorderMatch(
-                ram_64k, table_addr, t0, t1, tile_w, tile_h, tile_count, tileset.layout, seam_luts);
+            const std::pair<int, int> rm = TilesetVerticalBorderMatch(ram_64k, tileset, t0, t1, seam_luts);
             rm_sum += rm.first;
             rm_count += rm.second;
 
-            const std::pair<int, int> fy = TileVerticalBorderMatch(
-                ram_64k, table_addr, t1, t0, tile_w, tile_h, tile_count, tileset.layout, seam_luts);
+            const std::pair<int, int> fy = TilesetVerticalBorderMatch(ram_64k, tileset, t1, t0, seam_luts);
             fy_sum += fy.first;
             fy_count += fy.second;
         }
@@ -1383,14 +1986,12 @@ InferredMapLayout InferMapLayoutByVisualSeams(
             const int t_below = static_cast<int>(ram_64k[map_start + x * map_h + y + 1]);
             const int t_right = static_cast<int>(ram_64k[map_start + (x + 1) * map_h + y]);
             if (t0 < tile_count && t_below < tile_count && t0 != t_below) {
-                const std::pair<int, int> vm = TileVerticalBorderMatch(
-                    ram_64k, table_addr, t0, t_below, tile_w, tile_h, tile_count, tileset.layout, seam_luts);
+                const std::pair<int, int> vm = TilesetVerticalBorderMatch(ram_64k, tileset, t0, t_below, seam_luts);
                 cm_sum += vm.first;
                 cm_count += vm.second;
             }
             if (t0 < tile_count && t_right < tile_count && t0 != t_right) {
-                const std::pair<int, int> hm = TileHorizontalBorderMatch(
-                    ram_64k, table_addr, t0, t_right, tile_w, tile_h, tile_count, tileset.layout, seam_luts);
+                const std::pair<int, int> hm = TilesetHorizontalBorderMatch(ram_64k, tileset, t0, t_right, seam_luts);
                 cm_sum += hm.first;
                 cm_count += hm.second;
             }

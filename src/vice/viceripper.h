@@ -42,6 +42,16 @@ limitations under the License.
 
 namespace vchar64::vice {
 
+// Tileset composition strategy used when ripping non-bitmap VICE snapshots.
+enum class ViceTilesetMode : uint8_t {
+    // Standard 1x1 character mode (TILE_LAYOUT_FORMULA, 1x1, interleaved = 1).
+    kStandard1x1 = 0,
+    // Formulaic multi-character tiles (Linear, Interleaved, or 2D Charset Sheet).
+    kFormulaic = 1,
+    // Explicit RAM or screen-extracted Arbitrary tile table (TILE_LAYOUT_ARBITRARY).
+    kTileTable = 2,
+};
+
 // Byte layout of multi-character tile definitions inside C64 RAM.
 enum class ViceTileLayout : uint8_t {
     // Contiguous W*H bytes per tile, row-major top-to-bottom.
@@ -82,8 +92,14 @@ struct ViceRipConfig {
     uint8_t foregroundColorMode = 2U;
     // True rips a 40x25 Bitmap Hi-Res or Bitmap Multicolor screen.
     bool pictureRipMode = false;
-    // True rips an Arbitrary 1x1..32x32 tile table from tileTableAddress.
-    bool useTileTable = false;
+    // Active non-bitmap tileset composition mode (1x1, Formulaic, or Tile Table).
+    ViceTilesetMode tilesetMode = ViceTilesetMode::kStandard1x1;
+    // Formulaic layout variant when tilesetMode == kFormulaic:
+    // TILE_LAYOUT_FORMULA (Linear/Interleaved) or TILE_LAYOUT_FORMULA_SHEET (2D Sheet).
+    State::TileLayoutMode formulaicLayoutMode = State::TILE_LAYOUT_FORMULA;
+    // Formulaic stride when tilesetMode == kFormulaic:
+    // 1 = Linear, 2..max = Interleaved, or sheet row stride (W..255, e.g. 16) for 2D Sheet.
+    int tileInterleaved = 1;
     uint16_t tileTableAddress = 0x0000U;
     QSize tileSize { 1, 1 };
     // Number of tiles to rip in Arbitrary Tile Table mode (1..1,024).
@@ -108,7 +124,7 @@ struct ViceRipConfig {
     // Non-destructive tile-coordinate sub-region crop applied at finalize time.
     std::optional<QRect> mapCropRect;
     // Optional explicit row-major tile table (tileCount * tileW * tileH
-    // entries) overriding RAM lookup when useTileTable is true (for example,
+    // entries) overriding RAM lookup when tilesetMode == kTileTable (for example,
     // tiles extracted directly from live Screen RAM).
     std::vector<uint16_t> customTileTableOverride;
     // Optional explicit map tile-ID buffer (mapSize.width() * mapSize.height()
@@ -221,6 +237,31 @@ struct RippedPaletteData {
         return 2;
     }
 }
+
+// Returns the addressable character budget for Formulaic tiles in `characterMode`
+// (64 in Extended Color Mode, 256 otherwise).
+[[nodiscard]] constexpr int FormulaicCharBudget(uint8_t characterMode) noexcept
+{
+    return (characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_EXTENDED_COLOR))
+        ? State::ECM_CHAR_COUNT
+        : 256;
+}
+
+// Returns the maximum valid Formulaic stride (or 2D Sheet row stride) for
+// `(tileSize, characterMode, layoutMode)`.
+[[nodiscard]] int FormulaicMaxInterleaved(
+    QSize tileSize,
+    uint8_t characterMode,
+    State::TileLayoutMode layoutMode = State::TILE_LAYOUT_FORMULA) noexcept;
+
+// Builds validated `State::TileProperties` for a `kFormulaic` `ViceRipConfig`.
+[[nodiscard]] State::TileProperties BuildFormulaicTileProperties(
+    const ViceRipConfig& config) noexcept;
+
+// Returns the maximum addressable tile count for `config` (1,000 in Bitmap,
+// `tileCount` in Tile Table, `State::formulaMaxTiles()` in Formulaic, or 256 in
+// Standard 1x1).
+[[nodiscard]] int EffectiveMaxTilesForConfig(const ViceRipConfig& config) noexcept;
 
 // Returns true when config's charset or screen address requires unaligned RAM
 // addressing.

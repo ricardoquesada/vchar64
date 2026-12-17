@@ -115,6 +115,54 @@ uint8_t EffectiveGlobalForeground(const VicePaletteOverrides& overrides) noexcep
     return State::TILE_COLORS_DEFAULT;
 }
 
+int FormulaicMaxInterleaved(
+    QSize tile_size,
+    uint8_t character_mode,
+    State::TileLayoutMode layout_mode) noexcept
+{
+    const int tile_width = std::clamp(tile_size.width(), 1, State::MAX_TILE_WIDTH);
+    const int tile_height = std::clamp(tile_size.height(), 1, State::MAX_TILE_HEIGHT);
+    const int budget = FormulaicCharBudget(character_mode);
+    if (layout_mode == State::TILE_LAYOUT_FORMULA_SHEET) {
+        return std::clamp(budget, tile_width, State::kMaxInterleaved);
+    }
+    return std::clamp(budget / (tile_width * tile_height), 1, State::kMaxInterleaved);
+}
+
+State::TileProperties BuildFormulaicTileProperties(const ViceRipConfig& config) noexcept
+{
+    const int tile_width = std::clamp(config.tileSize.width(), 1, State::MAX_TILE_WIDTH);
+    const int tile_height = std::clamp(config.tileSize.height(), 1, State::MAX_TILE_HEIGHT);
+    const State::TileLayoutMode layout_mode = (config.formulaicLayoutMode == State::TILE_LAYOUT_FORMULA_SHEET)
+        ? State::TILE_LAYOUT_FORMULA_SHEET
+        : State::TILE_LAYOUT_FORMULA;
+    const int min_stride = (layout_mode == State::TILE_LAYOUT_FORMULA_SHEET) ? tile_width : 1;
+    const int max_stride = std::max(
+        min_stride,
+        FormulaicMaxInterleaved(QSize(tile_width, tile_height), config.characterMode, layout_mode));
+    const int clamped_stride = std::clamp(config.tileInterleaved, min_stride, max_stride);
+    return State::TileProperties {
+        QSize(tile_width, tile_height),
+        clamped_stride,
+        layout_mode,
+        0
+    };
+}
+
+int EffectiveMaxTilesForConfig(const ViceRipConfig& config) noexcept
+{
+    if (config.pictureRipMode) {
+        return kBitmapScreenCells;
+    }
+    if (config.tilesetMode == ViceTilesetMode::kTileTable) {
+        return std::clamp(config.tileCount, 1, State::kMaxArbitraryTiles);
+    }
+    if (config.tilesetMode == ViceTilesetMode::kFormulaic) {
+        return State::formulaMaxTiles(BuildFormulaicTileProperties(config), 256);
+    }
+    return 256;
+}
+
 bool RecipeRequiresUnalignedAddresses(const ViceRipConfig& config) noexcept
 {
     return ((config.charsetOrBitmapAddress % 2048U) != 0U)
@@ -161,13 +209,18 @@ RippedTilesetData RipTilesetTable(
         return result;
     }
 
-    if (!config.useTileTable) {
+    if (config.tilesetMode == ViceTilesetMode::kStandard1x1) {
         result.tileProperties = State::TileProperties {
             QSize(1, 1),
             1,
             State::TILE_LAYOUT_FORMULA,
             0
         };
+        return result;
+    }
+
+    if (config.tilesetMode == ViceTilesetMode::kFormulaic) {
+        result.tileProperties = BuildFormulaicTileProperties(config);
         return result;
     }
 
@@ -290,9 +343,7 @@ RippedMapData RipMapBuffers(
     if (!config.customMapCellsOverride.empty()
         && config.customMapCellsOverride.size() == map_cells_count) {
         result.mapCells = config.customMapCellsOverride;
-        const int max_valid_cell = config.useTileTable
-            ? std::clamp(config.tileCount, 1, State::kMaxArbitraryTiles)
-            : 256;
+        const int max_valid_cell = EffectiveMaxTilesForConfig(config);
         for (uint16_t& cell : result.mapCells) {
             if (static_cast<int>(cell) >= max_valid_cell) {
                 cell = 0U;
@@ -323,9 +374,40 @@ RippedMapData RipMapBuffers(
         ? config.mapLayout
         : ViceMapLayout::kRowMajor;
     const bool effective_16bit_le = is_custom_map && config.map16BitLE;
-    const int max_valid_cell = config.useTileTable
-        ? std::clamp(config.tileCount, 1, State::kMaxArbitraryTiles)
-        : 256;
+    const int max_valid_cell = EffectiveMaxTilesForConfig(config);
+
+    // When inspecting Live Screen RAM in Formulaic multi-char mode, sample each
+    // tile's top-left (x * W, y * H) screen cell and invert the active formula
+    // (Linear, Interleaved, or 2D Sheet) back into a native tile index.
+    if (!is_custom_map && config.tilesetMode == ViceTilesetMode::kFormulaic) {
+        const State::TileProperties formula_props = BuildFormulaicTileProperties(config);
+        const int tile_width = std::max(1, formula_props.size.width());
+        const int tile_height = std::max(1, formula_props.size.height());
+        const bool is_ecm = (config.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_EXTENDED_COLOR));
+        const int char_budget = is_ecm ? State::ECM_CHAR_COUNT : 256;
+        for (int y = 0; y < map_height; ++y) {
+            for (int x = 0; x < map_width; ++x) {
+                const size_t dest_index = static_cast<size_t>(y) * static_cast<size_t>(map_width)
+                    + static_cast<size_t>(x);
+                const int screen_x = x * tile_width;
+                const int screen_y = y * tile_height;
+                const size_t screen_index = static_cast<size_t>(screen_y * 40 + screen_x);
+                uint8_t top_left_char = ReadRamByte(ram_64k, map_base + static_cast<uint32_t>(screen_index));
+                if (is_ecm) {
+                    top_left_char = static_cast<uint8_t>(top_left_char & 0x3FU);
+                }
+                const int tile_id = State::formulaTileFromCharIndex(
+                    formula_props,
+                    static_cast<int>(top_left_char),
+                    char_budget);
+                result.mapCells[dest_index] = (tile_id >= 0 && tile_id < max_valid_cell)
+                    ? static_cast<uint16_t>(tile_id)
+                    : uint16_t { 0U };
+                result.colorCells[dest_index] = ReadColorRamNibble(ram_64k, color_ram_1024, config, screen_index);
+            }
+        }
+        return result;
+    }
 
     for (int y = 0; y < map_height; ++y) {
         for (int x = 0; x < map_width; ++x) {
@@ -396,7 +478,7 @@ RippedPaletteData RipPaletteAndColorTables(
         result.foregroundColorMode = State::FOREGROUND_COLOR_PER_CHAR;
     }
 
-    const size_t tile_color_count = config.useTileTable
+    const size_t tile_color_count = (config.tilesetMode == ViceTilesetMode::kTileTable)
         ? static_cast<size_t>(std::clamp(config.tileCount, 1, State::kMaxArbitraryTiles))
         : static_cast<size_t>(State::kLegacyTileColorsCount);
     result.tileColors.assign(tile_color_count, State::TILE_COLORS_DEFAULT);
@@ -572,7 +654,14 @@ QJsonObject SerializeViceRipRecipe(const ViceRipRecipe& recipe)
         : State::FOREGROUND_COLOR_PER_CHAR;
     const int legacy_foreground_mode = LegacyComboIndexForForegroundMode(foreground_mode);
 
-    const bool use_tile_table = !is_bitmap && config.useTileTable;
+    const ViceTilesetMode effective_tileset_mode = is_bitmap
+        ? ViceTilesetMode::kStandard1x1
+        : config.tilesetMode;
+    const bool use_tile_table = (effective_tileset_mode == ViceTilesetMode::kTileTable);
+    const State::TileLayoutMode serialized_formulaic_layout = (config.formulaicLayoutMode == State::TILE_LAYOUT_FORMULA_SHEET)
+        ? State::TILE_LAYOUT_FORMULA_SHEET
+        : State::TILE_LAYOUT_FORMULA;
+    const int serialized_interleaved = std::clamp(config.tileInterleaved, 1, State::kMaxInterleaved);
     const bool map_source_custom = !is_bitmap && (config.mapRamAddress >= 0);
 
     QJsonObject json_object;
@@ -588,6 +677,11 @@ QJsonObject SerializeViceRipRecipe(const ViceRipRecipe& recipe)
         QStringLiteral("colorAddr"),
         (config.colorRamAddress >= 0) ? std::clamp(config.colorRamAddress, 0, 0xFFFF) : -1);
     json_object.insert(QStringLiteral("useTileTable"), use_tile_table);
+    if (effective_tileset_mode == ViceTilesetMode::kFormulaic) {
+        json_object.insert(QStringLiteral("tilesetMode"), static_cast<int>(effective_tileset_mode));
+        json_object.insert(QStringLiteral("formulaicLayout"), static_cast<int>(serialized_formulaic_layout));
+        json_object.insert(QStringLiteral("tileInterleaved"), serialized_interleaved);
+    }
     json_object.insert(QStringLiteral("tileTableAddr"), static_cast<int>(config.tileTableAddress));
     json_object.insert(QStringLiteral("tileW"), std::clamp(config.tileSize.width(), 1, State::MAX_TILE_WIDTH));
     json_object.insert(QStringLiteral("tileH"), std::clamp(config.tileSize.height(), 1, State::MAX_TILE_HEIGHT));
@@ -699,10 +793,27 @@ Result<ViceRipRecipe> DeserializeViceRipRecipe(const QJsonObject& json_object)
     const int raw_color_address = json_object.value(QStringLiteral("colorAddr")).toInt(-1);
     config.colorRamAddress = (raw_color_address >= 0) ? std::clamp(raw_color_address, 0, 0xFFFF) : -1;
 
-    config.useTileTable = !picture_rip && json_object.value(QStringLiteral("useTileTable")).toBool(false);
+    if (picture_rip) {
+        config.tilesetMode = ViceTilesetMode::kStandard1x1;
+    } else if (json_object.contains(QStringLiteral("tilesetMode"))) {
+        const int raw_tileset_mode = std::clamp(json_object.value(QStringLiteral("tilesetMode")).toInt(0), 0, 2);
+        config.tilesetMode = static_cast<ViceTilesetMode>(raw_tileset_mode);
+    } else {
+        config.tilesetMode = json_object.value(QStringLiteral("useTileTable")).toBool(false)
+            ? ViceTilesetMode::kTileTable
+            : ViceTilesetMode::kStandard1x1;
+    }
+    const int raw_formulaic_layout = json_object.value(QStringLiteral("formulaicLayout")).toInt(0);
+    config.formulaicLayoutMode = (raw_formulaic_layout == static_cast<int>(State::TILE_LAYOUT_FORMULA_SHEET))
+        ? State::TILE_LAYOUT_FORMULA_SHEET
+        : State::TILE_LAYOUT_FORMULA;
+    config.tileInterleaved = std::clamp(
+        json_object.value(QStringLiteral("tileInterleaved")).toInt((config.formulaicLayoutMode == State::TILE_LAYOUT_FORMULA_SHEET) ? 16 : 1),
+        1,
+        State::kMaxInterleaved);
     config.tileTableAddress = static_cast<uint16_t>(
         std::clamp(json_object.value(QStringLiteral("tileTableAddr")).toInt(0), 0, 0xFFFF));
-    const int default_tile_dimension = config.useTileTable ? 2 : 1;
+    const int default_tile_dimension = (config.tilesetMode != ViceTilesetMode::kStandard1x1) ? 2 : 1;
     const int tile_width = std::clamp(
         json_object.value(QStringLiteral("tileW")).toInt(default_tile_dimension),
         1,
@@ -744,7 +855,7 @@ Result<ViceRipRecipe> DeserializeViceRipRecipe(const QJsonObject& json_object)
             config.mapSize = QSize(
                 std::clamp(json_object.value(QStringLiteral("mapWidth")).toInt(40), 1, State::kMaxMapDim),
                 std::clamp(json_object.value(QStringLiteral("mapHeight")).toInt(25), 1, State::kMaxMapDim));
-        } else if (config.useTileTable) {
+        } else if (config.tilesetMode != ViceTilesetMode::kStandard1x1) {
             config.mapSize = QSize(std::max(1, 40 / tile_width), std::max(1, 25 / tile_height));
         } else {
             config.mapSize = QSize(40, 25);

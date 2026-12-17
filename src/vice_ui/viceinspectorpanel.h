@@ -131,6 +131,8 @@ public:
     [[nodiscard]] QSize rememberedTileSize() const noexcept;
     [[nodiscard]] int rememberedTileCount() const noexcept;
     [[nodiscard]] vchar64::vice::ViceTileLayout rememberedTileLayout() const noexcept;
+    [[nodiscard]] State::TileLayoutMode rememberedFormulaicLayoutMode() const noexcept;
+    [[nodiscard]] int rememberedTileInterleaved() const noexcept;
     [[nodiscard]] int rememberedCustomMapAddress() const noexcept;
     [[nodiscard]] QSize rememberedCustomMapSize() const noexcept;
     [[nodiscard]] vchar64::vice::ViceMapLayout rememberedMapLayout() const noexcept;
@@ -181,7 +183,8 @@ signals:
     void focusedPointerChanged(ViceMemoryMapBar::PinKind kind);
 
     // Stage 2: Tileset parameters.
-    void tileTableModeToggled(bool useTileTable);
+    void tilesetModeChanged(vchar64::vice::ViceTilesetMode mode);
+    void formulaicGeometryChanged(QSize tileSize, State::TileLayoutMode layoutMode, int interleaved);
     void tileTableAddressChanged(int address);
     void tileTableAddressDragged(int address);
     void tileGeometryChanged(QSize tileSize, int tileCount, vchar64::vice::ViceTileLayout layout);
@@ -219,6 +222,7 @@ private:
     void rebuildBitmapList();
     void updateDuplicateHalfCropChip();
     void updateAdvancedDrawerUi(QToolButton* toggleBtn, QWidget* drawer, bool expanded);
+    void updateFormulaicControlsUi(uint8_t characterMode);
 
     ViceViewportToolbar::StageKind _stage = ViceViewportToolbar::StageKind::kCharset;
     bool _allowUnaligned = false;
@@ -290,7 +294,14 @@ private:
     QLabel* _tilesetsEmptyHint = nullptr;
     QListWidget* _tilesetListWidget = nullptr;
     QRadioButton* _layoutStandardRadio = nullptr;
+    QRadioButton* _layoutFormulaicRadio = nullptr;
     QRadioButton* _layoutTileTableRadio = nullptr;
+    QWidget* _tileGeometryWidget = nullptr;
+    QWidget* _formulaicControlsWidget = nullptr;
+    QComboBox* _formulaicPatternCombo = nullptr;
+    QLabel* _tileInterleavedLabel = nullptr;
+    QSpinBox* _tileInterleavedSpin = nullptr;
+    QLabel* _formulaicSummaryLabel = nullptr;
     QWidget* _tileTableControlsWidget = nullptr;
     QToolButton* _tileTablePrevBtn = nullptr;
     QSpinBox* _tileTableAddrSpin = nullptr;
@@ -300,6 +311,7 @@ private:
     QSpinBox* _tileHeightSpin = nullptr;
     QSpinBox* _tileCountSpin = nullptr;
     QComboBox* _tileLayoutCombo = nullptr;
+    uint8_t _cachedCharacterMode = 0U;
     QToolButton* _tilesAdvancedToggle = nullptr;
     QWidget* _tilesAdvancedDrawer = nullptr;
     QCheckBox* _tileColorRamCheck = nullptr;

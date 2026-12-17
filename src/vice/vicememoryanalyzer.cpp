@@ -563,10 +563,11 @@ struct CharsetSlotMetrics {
         }
         metrics.sprite_pad63_ratio = static_cast<double>(max_pad) / static_cast<double>(sprite_slots);
     }
-    metrics.is_sprite_block = (metrics.stride3_corr > metrics.stride1_corr + 0.015)
-        || (metrics.stride3_corr > metrics.stride1_corr - 0.005
-            && metrics.sprite_pad63_ratio >= 0.85
-            && metrics.zero_ratio > 0.35);
+    metrics.is_sprite_block = (metrics.distinct_bytes >= 16)
+        && ((metrics.stride3_corr > metrics.stride1_corr + 0.015)
+            || (metrics.stride3_corr > metrics.stride1_corr - 0.005
+                && metrics.sprite_pad63_ratio >= 0.85
+                && metrics.zero_ratio > 0.35));
 
     // Compare 1bpp and 2bpp vertical continuity inside each non-uniform 8-byte
     // glyph against the inter-glyph boundary (row 7 -> next glyph row 0).
@@ -1167,9 +1168,10 @@ void MarkPages(
             vchar64::vice::MemoryRegionKind::kMapData);
     }
 
-    // 4. Overlay discovered RAM tile tables.
+    // 4. Overlay discovered RAM tile tables (including SEUCK 5x5 block tables).
     for (const vchar64::vice::TilesetDiscovery& tileset_discovery : analysis.tilesets) {
-        if (tileset_discovery.sourceKind == vchar64::vice::TilesetSourceKind::kRamTileTable) {
+        if (tileset_discovery.sourceKind == vchar64::vice::TilesetSourceKind::kRamTileTable
+            || tileset_discovery.sourceKind == vchar64::vice::TilesetSourceKind::kSeuckBlocks) {
             const int bytes = tileset_discovery.tileCount
                 * std::max(1, tileset_discovery.tileSize.width())
                 * std::max(1, tileset_discovery.tileSize.height());
@@ -1261,18 +1263,30 @@ void MarkPages(
         scenes.push_back(std::move(live_scene));
     }
 
-    // Check for an upgraded live-screen tileset scene (e.g., Boulder Dash 2x2).
-    // Prioritize tilesets grounded directly in live Screen RAM (kLiveScreenBlocks
-    // or a RAM table paired with a reverse-lookup live-screen map).
+    // Check for an upgraded live-screen tileset scene (SEUCK 5x5 blocks,
+    // native Formulaic Linear/Interleaved/2D-Sheet such as Boulder Dash,
+    // live-screen arbitrary blocks, or a RAM table paired with a live-screen map).
     if (!analysis.activeVic.isBitmapMode) {
         const vchar64::vice::TilesetDiscovery* best_live_tileset = nullptr;
         for (const vchar64::vice::TilesetDiscovery& ts : analysis.tilesets) {
             if (ts.charsetAddress != analysis.activeVic.charsetAddress) {
                 continue;
             }
-            if (ts.sourceKind == vchar64::vice::TilesetSourceKind::kLiveScreenBlocks) {
+            if (ts.sourceKind == vchar64::vice::TilesetSourceKind::kSeuckBlocks) {
                 best_live_tileset = &ts;
                 break;
+            }
+        }
+        if (best_live_tileset == nullptr) {
+            for (const vchar64::vice::TilesetDiscovery& ts : analysis.tilesets) {
+                if (ts.charsetAddress != analysis.activeVic.charsetAddress) {
+                    continue;
+                }
+                if (ts.sourceKind == vchar64::vice::TilesetSourceKind::kFormulaicCharset
+                    || ts.sourceKind == vchar64::vice::TilesetSourceKind::kLiveScreenBlocks) {
+                    best_live_tileset = &ts;
+                    break;
+                }
             }
         }
         if (best_live_tileset == nullptr) {
@@ -1298,15 +1312,80 @@ void MarkPages(
             vchar64::vice::ViceSceneDiscovery upgraded;
             upgraded.isLiveVic = false;
             upgraded.hasTileset = true;
-            upgraded.confidence = std::clamp(ts.score, 0.5, 0.98);
+            upgraded.confidence = std::clamp(ts.score, 0.5, 0.99);
             upgraded.recipe.config = vchar64::vice::ViceRipSession::makeDefaultConfig(snapshot);
             upgraded.recipe.config.ramBank = analysis.ramBank;
-            upgraded.recipe.config.useTileTable = true;
             upgraded.recipe.config.tileSize = ts.tileSize;
             upgraded.recipe.config.tileCount = ts.tileCount;
             upgraded.recipe.config.tileLayout = ts.layout;
 
-            if (ts.sourceKind == vchar64::vice::TilesetSourceKind::kLiveScreenBlocks) {
+            if (ts.sourceKind == vchar64::vice::TilesetSourceKind::kSeuckBlocks) {
+                upgraded.recipe.config.tilesetMode = vchar64::vice::ViceTilesetMode::kTileTable;
+                upgraded.recipe.config.tileTableAddress = ts.address;
+                if (ts.tileColorRamAddress >= 0) {
+                    upgraded.recipe.config.tileOrCharColorRamAddress = ts.tileColorRamAddress;
+                    upgraded.recipe.config.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_TILE);
+                }
+                for (const vchar64::vice::MapDiscovery& mp : analysis.mapDiscoveries) {
+                    if (mp.matchedLiveScreen) {
+                        upgraded.hasCustomMap = true;
+                        upgraded.recipe.config.mapRamAddress = static_cast<int32_t>(mp.address);
+                        upgraded.recipe.config.mapSize = QSize(mp.width, mp.height);
+                        upgraded.recipe.config.mapLayout = mp.suggestedLayout;
+                        upgraded.recipe.config.mapCropRect = mp.suggestedUniqueCrop;
+                        break;
+                    }
+                }
+                upgraded.title = QStringLiteral("SEUCK Level (5x5 Blocks)");
+                upgraded.subtitle = upgraded.hasCustomMap
+                    ? QStringLiteral("CS %1 · TL %2 (128x 5x5) · Map %3x%4")
+                          .arg(FormatHex4(ts.charsetAddress), FormatHex4(ts.address))
+                          .arg(upgraded.recipe.config.mapSize.width())
+                          .arg(upgraded.recipe.config.mapSize.height())
+                    : QStringLiteral("CS %1 · TL %2 (128x 5x5)")
+                          .arg(FormatHex4(ts.charsetAddress), FormatHex4(ts.address));
+                scenes.push_back(std::move(upgraded));
+            } else if (ts.sourceKind == vchar64::vice::TilesetSourceKind::kFormulaicCharset) {
+                upgraded.recipe.config.tilesetMode = vchar64::vice::ViceTilesetMode::kFormulaic;
+                upgraded.recipe.config.formulaicLayoutMode = ts.formulaicLayoutMode;
+                upgraded.recipe.config.tileInterleaved = ts.tileInterleaved;
+                for (const vchar64::vice::MapDiscovery& mp : analysis.mapDiscoveries) {
+                    if (mp.matchedLiveScreen) {
+                        upgraded.hasCustomMap = true;
+                        upgraded.recipe.config.mapRamAddress = static_cast<int32_t>(mp.address);
+                        upgraded.recipe.config.mapSize = QSize(mp.width, mp.height);
+                        upgraded.recipe.config.mapLayout = mp.suggestedLayout;
+                        upgraded.recipe.config.mapCropRect = mp.suggestedUniqueCrop;
+                        break;
+                    }
+                }
+                if (!upgraded.hasCustomMap && !ts.extractedMapCells.empty()) {
+                    if (ts.screenOffsetY > 0) {
+                        upgraded.recipe.config.customMapCellsOverride = ts.extractedMapCells;
+                        upgraded.recipe.config.customMapColorsOverride = ts.extractedMapColors;
+                    }
+                    upgraded.recipe.config.mapSize = ts.extractedMapSize;
+                    upgraded.recipe.config.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_TILE);
+                } else if (!upgraded.hasCustomMap) {
+                    upgraded.recipe.config.mapSize = QSize(
+                        std::max(1, 40 / std::max(1, ts.tileSize.width())),
+                        std::max(1, 25 / std::max(1, ts.tileSize.height())));
+                }
+                const QString pattern_tag = (ts.formulaicLayoutMode == State::TILE_LAYOUT_FORMULA_SHEET)
+                    ? QStringLiteral("%1-col Sheet").arg(ts.tileInterleaved)
+                    : ((ts.tileInterleaved <= 1)
+                              ? QStringLiteral("Linear")
+                              : QStringLiteral("Interleaved +%1").arg(ts.tileInterleaved));
+                upgraded.title = upgraded.hasCustomMap
+                    ? QStringLiteral("Live Level + %1x%2 Formulaic").arg(ts.tileSize.width()).arg(ts.tileSize.height())
+                    : QStringLiteral("Live Screen + %1x%2 Formulaic").arg(ts.tileSize.width()).arg(ts.tileSize.height());
+                upgraded.subtitle = QStringLiteral("CS %1 · %2 · %3x%4")
+                                        .arg(FormatHex4(ts.charsetAddress), pattern_tag)
+                                        .arg(upgraded.recipe.config.mapSize.width())
+                                        .arg(upgraded.recipe.config.mapSize.height());
+                scenes.push_back(std::move(upgraded));
+            } else if (ts.sourceKind == vchar64::vice::TilesetSourceKind::kLiveScreenBlocks) {
+                upgraded.recipe.config.tilesetMode = vchar64::vice::ViceTilesetMode::kTileTable;
                 upgraded.recipe.config.tileTableAddress = ts.address;
                 upgraded.recipe.config.customTileTableOverride = ts.extractedTileTable;
                 upgraded.recipe.config.customMapCellsOverride = ts.extractedMapCells;
@@ -1323,6 +1402,7 @@ void MarkPages(
                                         .arg(ts.extractedMapSize.height());
                 scenes.push_back(std::move(upgraded));
             } else if (ts.sourceKind == vchar64::vice::TilesetSourceKind::kRamTileTable) {
+                upgraded.recipe.config.tilesetMode = vchar64::vice::ViceTilesetMode::kTileTable;
                 upgraded.recipe.config.tileTableAddress = ts.address;
                 for (const vchar64::vice::MapDiscovery& mp : analysis.mapDiscoveries) {
                     if (mp.matchedLiveScreen) {
@@ -1348,9 +1428,11 @@ void MarkPages(
     }
 
     // Synthesize dormant / hidden level scenes for non-active charsets that have
-    // a discovered RAM tileset paired with a map (e.g., Rambo gameplay level).
+    // a discovered RAM tileset or Formulaic charset paired with a map (e.g.,
+    // Rambo gameplay level or dormant Formulaic level).
     for (const vchar64::vice::TilesetDiscovery& ts : analysis.tilesets) {
-        if (ts.sourceKind != vchar64::vice::TilesetSourceKind::kRamTileTable) {
+        if (ts.sourceKind != vchar64::vice::TilesetSourceKind::kRamTileTable
+            && ts.sourceKind != vchar64::vice::TilesetSourceKind::kFormulaicCharset) {
             continue;
         }
         if (ts.charsetAddress == analysis.activeVic.charsetAddress && !analysis.activeVic.isBitmapMode) {
@@ -1392,11 +1474,17 @@ void MarkPages(
         dormant.recipe.config.charsetOrBitmapAddress = matched_charset->address;
         dormant.recipe.config.characterMode = matched_charset->suggestedCharacterMode;
         dormant.recipe.config.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_GLOBAL);
-        dormant.recipe.config.useTileTable = true;
-        dormant.recipe.config.tileTableAddress = ts.address;
         dormant.recipe.config.tileSize = ts.tileSize;
         dormant.recipe.config.tileCount = ts.tileCount;
         dormant.recipe.config.tileLayout = ts.layout;
+        if (ts.sourceKind == vchar64::vice::TilesetSourceKind::kFormulaicCharset) {
+            dormant.recipe.config.tilesetMode = vchar64::vice::ViceTilesetMode::kFormulaic;
+            dormant.recipe.config.formulaicLayoutMode = ts.formulaicLayoutMode;
+            dormant.recipe.config.tileInterleaved = ts.tileInterleaved;
+        } else {
+            dormant.recipe.config.tilesetMode = vchar64::vice::ViceTilesetMode::kTileTable;
+            dormant.recipe.config.tileTableAddress = ts.address;
+        }
 
         // Attach best 6502 palette cluster (preferring one with >= 3 BG colors).
         for (const vchar64::vice::VicRegisterCluster& cluster : analysis.vicClusters) {
@@ -1438,23 +1526,50 @@ void MarkPages(
             ? matched_map->suggestedUniqueCrop->size()
             : ((matched_map != nullptr) ? QSize(matched_map->width, matched_map->height) : QSize(40, 25));
 
-        dormant.title = dormant.hasCustomMap
-            ? QStringLiteral("Detected Level @ %1").arg(FormatHex4(matched_map->address))
-            : QStringLiteral("Detected Tileset @ %1").arg(FormatHex4(ts.address));
-        QStringList sub_parts;
-        sub_parts.append(QStringLiteral("CS %1 %2")
-                .arg(FormatHex4(matched_charset->address), ShortModeTag(dormant.recipe.config.characterMode)));
-        sub_parts.append(QStringLiteral("%1x %2x%3 @ %4")
-                .arg(ts.tileCount)
-                .arg(ts.tileSize.width())
-                .arg(ts.tileSize.height())
-                .arg(FormatHex4(ts.address)));
-        if (matched_map != nullptr) {
-            sub_parts.append(QStringLiteral("Map %1x%2")
-                    .arg(effective_map_size.width())
-                    .arg(effective_map_size.height()));
+        if (ts.sourceKind == vchar64::vice::TilesetSourceKind::kFormulaicCharset) {
+            const QString pattern_tag = (ts.formulaicLayoutMode == State::TILE_LAYOUT_FORMULA_SHEET)
+                ? QStringLiteral("%1-col Sheet").arg(ts.tileInterleaved)
+                : ((ts.tileInterleaved <= 1)
+                          ? QStringLiteral("Linear")
+                          : QStringLiteral("+%1").arg(ts.tileInterleaved));
+            dormant.title = dormant.hasCustomMap
+                ? QStringLiteral("Detected Formulaic Level @ %1").arg(FormatHex4(matched_map->address))
+                : QStringLiteral("Detected Formulaic %1x%2 @ %3")
+                      .arg(ts.tileSize.width())
+                      .arg(ts.tileSize.height())
+                      .arg(FormatHex4(ts.charsetAddress));
+            QStringList sub_parts;
+            sub_parts.append(QStringLiteral("CS %1 %2")
+                    .arg(FormatHex4(matched_charset->address), ShortModeTag(dormant.recipe.config.characterMode)));
+            sub_parts.append(QStringLiteral("%1x%2 %3")
+                    .arg(ts.tileSize.width())
+                    .arg(ts.tileSize.height())
+                    .arg(pattern_tag));
+            if (matched_map != nullptr) {
+                sub_parts.append(QStringLiteral("Map %1x%2")
+                        .arg(effective_map_size.width())
+                        .arg(effective_map_size.height()));
+            }
+            dormant.subtitle = sub_parts.join(QStringLiteral(" · "));
+        } else {
+            dormant.title = dormant.hasCustomMap
+                ? QStringLiteral("Detected Level @ %1").arg(FormatHex4(matched_map->address))
+                : QStringLiteral("Detected Tileset @ %1").arg(FormatHex4(ts.address));
+            QStringList sub_parts;
+            sub_parts.append(QStringLiteral("CS %1 %2")
+                    .arg(FormatHex4(matched_charset->address), ShortModeTag(dormant.recipe.config.characterMode)));
+            sub_parts.append(QStringLiteral("%1x %2x%3 @ %4")
+                    .arg(ts.tileCount)
+                    .arg(ts.tileSize.width())
+                    .arg(ts.tileSize.height())
+                    .arg(FormatHex4(ts.address)));
+            if (matched_map != nullptr) {
+                sub_parts.append(QStringLiteral("Map %1x%2")
+                        .arg(effective_map_size.width())
+                        .arg(effective_map_size.height()));
+            }
+            dormant.subtitle = sub_parts.join(QStringLiteral(" · "));
         }
-        dormant.subtitle = sub_parts.join(QStringLiteral(" · "));
         scenes.push_back(std::move(dormant));
         if (scenes.size() >= 4U) {
             break;
@@ -1726,9 +1841,81 @@ ViceAnalysisResult AnalyzeViceSnapshot(
         merged_maps.resize(static_cast<size_t>(kPassAMaxMapCandidates));
     }
 
-    // Step 5a: Live-Screen Tileset & Reverse-Lookup Map Detection (Bank 0, Text/ECM).
+    // Step 5a: Structural SEUCK 5x5 Block Table ($1A00) + Background Map ($0900)
+    // and Live-Screen Tileset & Reverse-Lookup Map Detection (Bank 0, Text/ECM).
     std::vector<TilesetDiscovery> all_tilesets;
-    if (result.ramBank == 0 && !result.activeVic.isBitmapMode) {
+    constexpr uint16_t kSeuckBlocksAddress = 0x1A00U;
+    constexpr int kSeuckBlockCount = 128;
+    constexpr int kSeuckBlockBytes = kSeuckBlockCount * 25;
+    constexpr int32_t kSeuckBlockColorsAddress = 0xB749;
+    constexpr uint16_t kSeuckMapAddress = 0x0900U;
+    constexpr int kSeuckMapWidth = 8;
+    constexpr int kSeuckMapHeight = 544;
+    constexpr int kSeuckMapBytes = kSeuckMapWidth * kSeuckMapHeight;
+
+    bool has_seuck_blocks = false;
+    if (result.ramBank == 0 && result.activeVic.isSeuck) {
+        bool any_non_zero_block = false;
+        for (int i = 0; i < kSeuckBlockBytes; ++i) {
+            if (ram_64k[kSeuckBlocksAddress + i] != 0U) {
+                any_non_zero_block = true;
+                break;
+            }
+        }
+        if (any_non_zero_block) {
+            has_seuck_blocks = true;
+            TilesetDiscovery seuck_ts;
+            seuck_ts.sourceKind = TilesetSourceKind::kSeuckBlocks;
+            seuck_ts.address = kSeuckBlocksAddress;
+            seuck_ts.charsetAddress = result.activeVic.charsetAddress;
+            seuck_ts.tileSize = QSize(5, 5);
+            seuck_ts.tileCount = kSeuckBlockCount;
+            seuck_ts.layout = ViceTileLayout::kInterleavedRowMajor;
+            seuck_ts.tileColorRamAddress = kSeuckBlockColorsAddress;
+            seuck_ts.score = 1.0;
+            all_tilesets.push_back(std::move(seuck_ts));
+
+            // Verify SEUCK background map at $0900..$19FF (8x544 Flip-Y, tile IDs 0..127).
+            bool valid_seuck_map = true;
+            bool any_non_zero_map = false;
+            int max_seuck_tid = 0;
+            for (int i = 0; i < kSeuckMapBytes; ++i) {
+                const uint8_t tid = ram_64k[kSeuckMapAddress + i];
+                if (tid >= static_cast<uint8_t>(kSeuckBlockCount)) {
+                    valid_seuck_map = false;
+                    break;
+                }
+                if (tid != 0U) {
+                    any_non_zero_map = true;
+                    max_seuck_tid = std::max(max_seuck_tid, static_cast<int>(tid));
+                }
+            }
+            if (valid_seuck_map && any_non_zero_map) {
+                MapDiscovery seuck_map;
+                seuck_map.address = kSeuckMapAddress;
+                seuck_map.width = kSeuckMapWidth;
+                seuck_map.height = kSeuckMapHeight;
+                seuck_map.byteLength = kSeuckMapBytes;
+                seuck_map.maxTileIndexUsed = max_seuck_tid;
+                seuck_map.suggestedLayout = ViceMapLayout::kRowMajorFlipY;
+                seuck_map.layoutInferred = true;
+                seuck_map.matchedLiveScreen = true;
+                seuck_map.score = 24.0;
+                merged_maps.erase(
+                    std::remove_if(
+                        merged_maps.begin(),
+                        merged_maps.end(),
+                        [](const MapDiscovery& existing) {
+                            return existing.address >= kSeuckMapAddress
+                                && existing.address < (kSeuckMapAddress + kSeuckMapBytes);
+                        }),
+                    merged_maps.end());
+                merged_maps.insert(merged_maps.begin(), std::move(seuck_map));
+            }
+        }
+    }
+
+    if (result.ramBank == 0 && !result.activeVic.isBitmapMode && !has_seuck_blocks) {
         LiveScreenTilesetOutput live_tiles = DetectLiveScreenTilesets(
             ram_64k,
             snapshot.colorRam().data(),
@@ -1748,14 +1935,18 @@ ViceAnalysisResult AnalyzeViceSnapshot(
         }
     }
 
-    // Step 5b: Dormant RAM Tile Table Scanner against top discovered charsets
-    // (skipping code pages, charsets, bitmaps, and active screen; each
-    // hypothesis excludes its own paired map range inside DetectDormantTileTables).
+    // Step 5b: Dormant RAM Tile Table & Formulaic Charset Scanner against top
+    // discovered charsets (skipping code pages, charsets, bitmaps, SEUCK tables,
+    // and active screen).
     std::vector<std::pair<int, int>> dormant_excludes = pass_a_excludes;
     const std::vector<std::pair<int, int>> code_ranges = CollectBaselineCodeRanges(ram_64k);
     dormant_excludes.insert(dormant_excludes.end(), code_ranges.begin(), code_ranges.end());
     if (result.ramBank == 0) {
         dormant_excludes.emplace_back(static_cast<int>(result.activeVic.screenRamAddress), 1024);
+    }
+    if (has_seuck_blocks) {
+        dormant_excludes.emplace_back(static_cast<int>(kSeuckBlocksAddress), kSeuckBlockBytes);
+        dormant_excludes.emplace_back(static_cast<int>(kSeuckMapAddress), kSeuckMapBytes);
     }
 
     const size_t charsets_to_probe = std::min<size_t>(result.charsets.size(), 3U);
@@ -1798,6 +1989,48 @@ ViceAnalysisResult AnalyzeViceSnapshot(
             }
             all_tilesets.push_back(ts);
         }
+
+        // Probe dormant Formulaic charset layouts (Linear, Interleaved, 2D Sheet)
+        // when this charset does not already have a stronger live/SEUCK discovery.
+        const bool has_live_for_charset = std::any_of(
+            all_tilesets.begin(),
+            all_tilesets.end(),
+            [&cs](const TilesetDiscovery& existing) {
+                return existing.charsetAddress == cs.address
+                    && (existing.sourceKind == TilesetSourceKind::kFormulaicCharset
+                        || existing.sourceKind == TilesetSourceKind::kSeuckBlocks);
+            });
+        if (!has_live_for_charset) {
+            const std::vector<TilesetDiscovery> formulaic_candidates = DetectFormulaicCharsets(
+                ram_64k,
+                cs.address,
+                cs.suggestedCharacterMode,
+                *seam_luts,
+                merged_maps,
+                cancel_flag,
+                2);
+            if (IsCanceled(cancel_flag)) {
+                result.wasCanceled = true;
+                return result;
+            }
+            for (const TilesetDiscovery& ts : formulaic_candidates) {
+                for (MapDiscovery& mp : merged_maps) {
+                    if (!mp.layoutInferred && mp.maxTileIndexUsed < ts.tileCount) {
+                        const InferredMapLayout inferred = InferMapLayoutByVisualSeams(
+                            ram_64k,
+                            mp,
+                            ts,
+                            *seam_luts);
+                        if (inferred.confident) {
+                            mp.suggestedLayout = inferred.layout;
+                            mp.layoutInferred = true;
+                            RefreshDuplicateHalfCropForLayout(mp);
+                        }
+                    }
+                }
+                all_tilesets.push_back(ts);
+            }
+        }
     }
 
     std::sort(
@@ -1821,6 +2054,17 @@ ViceAnalysisResult AnalyzeViceSnapshot(
                 if (kept.sourceKind == TilesetSourceKind::kRamTileTable
                     && kept.address == candidate.address
                     && kept.tileSize == candidate.tileSize) {
+                    duplicate = true;
+                    break;
+                }
+            }
+        } else if (candidate.sourceKind == TilesetSourceKind::kFormulaicCharset) {
+            for (const TilesetDiscovery& kept : deduped_tilesets) {
+                if (kept.sourceKind == TilesetSourceKind::kFormulaicCharset
+                    && kept.charsetAddress == candidate.charsetAddress
+                    && kept.tileSize == candidate.tileSize
+                    && kept.formulaicLayoutMode == candidate.formulaicLayoutMode
+                    && kept.tileInterleaved == candidate.tileInterleaved) {
                     duplicate = true;
                     break;
                 }
@@ -1907,7 +2151,55 @@ ViceTilesetScanResult ScanViceTilesetDiscoveries(
         return result;
     }
 
+    std::vector<TilesetDiscovery> formulaic = DetectFormulaicCharsets(
+        ram_64k,
+        charset_address,
+        static_cast<uint8_t>(is_multicolor ? State::CHARACTER_MODE_MULTICOLOR : State::CHARACTER_MODE_HIRES),
+        *seam_luts,
+        paired_maps,
+        cancel_flag,
+        2);
+    if (IsCanceled(cancel_flag)) {
+        result.wasCanceled = true;
+        return result;
+    }
+
     result.tilesets = std::move(live_tiles.tilesets);
+    if (result.ramBank == 0 && snapshot.info().isSeuck && charset_address == 0xF800U) {
+        bool any_seuck_block = false;
+        for (int i = 0; i < 128 * 25; ++i) {
+            if (ram_64k[0x1A00 + i] != 0U) {
+                any_seuck_block = true;
+                break;
+            }
+        }
+        if (any_seuck_block) {
+            TilesetDiscovery seuck_ts;
+            seuck_ts.sourceKind = TilesetSourceKind::kSeuckBlocks;
+            seuck_ts.address = 0x1A00U;
+            seuck_ts.charsetAddress = 0xF800U;
+            seuck_ts.tileSize = QSize(5, 5);
+            seuck_ts.tileCount = 128;
+            seuck_ts.layout = ViceTileLayout::kInterleavedRowMajor;
+            seuck_ts.tileColorRamAddress = 0xB749;
+            seuck_ts.score = 1.0;
+            result.tilesets.insert(result.tilesets.begin(), std::move(seuck_ts));
+        }
+    }
+    for (TilesetDiscovery& ts : formulaic) {
+        const bool already_present = std::any_of(
+            result.tilesets.begin(),
+            result.tilesets.end(),
+            [&ts](const TilesetDiscovery& existing) {
+                return existing.sourceKind == TilesetSourceKind::kFormulaicCharset
+                    && existing.tileSize == ts.tileSize
+                    && existing.formulaicLayoutMode == ts.formulaicLayoutMode
+                    && existing.tileInterleaved == ts.tileInterleaved;
+            });
+        if (!already_present) {
+            result.tilesets.push_back(std::move(ts));
+        }
+    }
     for (TilesetDiscovery& ts : dormant) {
         result.tilesets.push_back(std::move(ts));
     }

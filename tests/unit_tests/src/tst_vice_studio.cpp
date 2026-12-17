@@ -65,6 +65,7 @@ limitations under the License.
 #include "vice/viceripper.h"
 #include "vice/viceripsession.h"
 #include "vice/vicesnapshot.h"
+#include "vice/vicetilesetscanner.h"
 
 namespace {
 
@@ -181,6 +182,8 @@ private slots:
 
     // Heuristics Engine v2: Tilesets, Bitmaps, Visual-Seam Layouts & Scene Bundles
     void testViceHeuristicsV2TilesetsBitmapsAndScenes();
+    void testFormulaicRipRecipeSessionAndMerge();
+    void testFormulaicAndSeuckHeuristics();
 };
 
 void TestViceStudio::initTestCase()
@@ -752,7 +755,7 @@ void TestViceStudio::testViceRipOnePerTileGuessedColors()
         config.charsetOrBitmapAddress = 0x2000U;
         config.screenRamAddress = static_cast<uint16_t>(kScreenAddr);
         config.colorRamAddress = -1;
-        config.useTileTable = true;
+        config.tilesetMode = vchar64::vice::ViceTilesetMode::kTileTable;
         config.tileTableAddress = 0x3000U;
         config.tileSize = QSize(2, 2);
         config.tileCount = 16;
@@ -816,7 +819,7 @@ void TestViceStudio::testViceSnapshotRipperModes()
     vchar64::vice::ViceRipConfig tile_config;
     tile_config.charsetOrBitmapAddress = odd_charset;
     tile_config.screenRamAddress = odd_screen;
-    tile_config.useTileTable = true;
+    tile_config.tilesetMode = vchar64::vice::ViceTilesetMode::kTileTable;
     tile_config.tileTableAddress = tile_table_address;
     tile_config.tileSize = QSize(2, 2);
     tile_config.tileCount = 16;
@@ -1338,7 +1341,7 @@ void TestViceStudio::testViceRamboFullAssetRipAndMapScanner()
     config.screenRamAddress = screen_address;
     config.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR);
     config.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_GLOBAL);
-    config.useTileTable = true;
+    config.tilesetMode = vchar64::vice::ViceTilesetMode::kTileTable;
     config.tileTableAddress = 0xEF00U;
     config.tileSize = QSize(8, 8);
     config.tileCount = 68;
@@ -1417,7 +1420,7 @@ void TestViceStudio::testViceExtendedTileMapColorsAndMaterialsRip()
     }
 
     vchar64::vice::ViceRipConfig config;
-    config.useTileTable = true;
+    config.tilesetMode = vchar64::vice::ViceTilesetMode::kTileTable;
     config.tileTableAddress = 0x3000U;
     config.tileSize = QSize(2, 2);
     config.tileCount = 4;
@@ -1888,7 +1891,7 @@ void TestViceStudio::testViceRipRecipeV1V2SerializationAndAdversarialJson()
         recipe.config.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR);
         recipe.config.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_GLOBAL);
         recipe.config.pictureRipMode = false;
-        recipe.config.useTileTable = true;
+        recipe.config.tilesetMode = vchar64::vice::ViceTilesetMode::kTileTable;
         recipe.config.tileTableAddress = 0xEF00U;
         recipe.config.tileSize = QSize(8, 8);
         recipe.config.tileCount = 68;
@@ -2190,7 +2193,7 @@ void TestViceStudio::testViceMemoryAnalyzerSevenSnapshotAccuracyMatrix()
         rambo_config.screenRamAddress = analysis.activeVic.screenRamAddress;
         rambo_config.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR);
         rambo_config.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_GLOBAL);
-        rambo_config.useTileTable = true;
+        rambo_config.tilesetMode = vchar64::vice::ViceTilesetMode::kTileTable;
         rambo_config.tileTableAddress = 0xEF00U;
         rambo_config.tileSize = QSize(8, 8);
         rambo_config.tileCount = 68;
@@ -2569,7 +2572,7 @@ void TestViceStudio::testViceRipSessionDirtyStagesCacheIsolationAndOracle()
     config.screenRamAddress = rambo_snapshot->info().detectedScreenRamAddress;
     config.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR);
     config.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_GLOBAL);
-    config.useTileTable = true;
+    config.tilesetMode = vchar64::vice::ViceTilesetMode::kTileTable;
     config.tileTableAddress = 0xEF00U;
     config.tileSize = QSize(8, 8);
     config.tileCount = 68;
@@ -2916,7 +2919,7 @@ void TestViceStudio::testViceRipSessionDirtyStagesCacheIsolationAndOracle()
         tile_table_session.setSnapshot(snapshot_result.value());
         ViceRipConfig tile_config;
         tile_config.screenRamAddress = 0x0400U;
-        tile_config.useTileTable = true;
+        tile_config.tilesetMode = vchar64::vice::ViceTilesetMode::kTileTable;
         tile_config.tileTableAddress = 0x3000U;
         tile_config.tileSize = QSize(8, 8);
         tile_config.tileCount = 68;
@@ -2926,7 +2929,7 @@ void TestViceStudio::testViceRipSessionDirtyStagesCacheIsolationAndOracle()
         QCOMPARE(tile_table_session.previewState()->getTileProperties().layoutMode, State::TILE_LAYOUT_ARBITRARY);
         QCOMPARE(tile_table_session.previewState()->getTileIndexFromMap(QPoint(0, 0)), 0);
 
-        tile_config.useTileTable = false;
+        tile_config.tilesetMode = vchar64::vice::ViceTilesetMode::kStandard1x1;
         tile_table_session.setConfig(tile_config);
         const uint32_t executed = tile_table_session.syncDirtyStages();
         QVERIFY(vchar64::vice::HasDirtyStage(executed, RipDirtyStage::kTileset));
@@ -2965,7 +2968,7 @@ void TestViceStudio::testViceRipSessionDirtyStagesCacheIsolationAndOracle()
                 stress_config.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR);
                 break;
             case 2:
-                stress_config.useTileTable = true;
+                stress_config.tilesetMode = vchar64::vice::ViceTilesetMode::kTileTable;
                 stress_config.tileTableAddress = 0x2000U;
                 stress_config.tileSize = QSize(2, 2);
                 stress_config.tileCount = 32;
@@ -2993,7 +2996,7 @@ void TestViceStudio::testViceRipSessionDirtyStagesCacheIsolationAndOracle()
                 stress_config.pictureRipMode = false;
                 stress_config.ramBank = 0;
                 stress_config.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_HIRES);
-                stress_config.useTileTable = false;
+                stress_config.tilesetMode = vchar64::vice::ViceTilesetMode::kStandard1x1;
                 stress_config.mapRamAddress = -1;
                 stress_config.mapSize = QSize(40, 25);
                 stress_config.charMaterialsRamAddress = -1;
@@ -3242,7 +3245,7 @@ void TestViceStudio::testStarterRecipeRamboGameplay()
     QCOMPARE(recipe.config.characterMode, static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR));
     QCOMPARE(recipe.config.foregroundColorMode, static_cast<uint8_t>(State::FOREGROUND_COLOR_GLOBAL));
     QVERIFY(!recipe.config.pictureRipMode);
-    QVERIFY(recipe.config.useTileTable);
+    QCOMPARE(recipe.config.tilesetMode, vchar64::vice::ViceTilesetMode::kTileTable);
     QCOMPARE(recipe.config.tileTableAddress, uint16_t { 0xEF00U });
     QCOMPARE(recipe.config.tileSize, QSize(8, 8));
     QCOMPARE(recipe.config.tileCount, 68);
@@ -3473,7 +3476,7 @@ void TestViceStudio::testBuildFinalizedNewProjectStateHonorsImportTilesetFalse()
     config.charsetOrBitmapAddress = 0x2000U;
     config.screenRamAddress = 0x0400U;
     config.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_TILE);
-    config.useTileTable = true;
+    config.tilesetMode = vchar64::vice::ViceTilesetMode::kTileTable;
     config.tileTableAddress = kTileTableAddress;
     config.tileSize = QSize(2, 2);
     config.tileCount = 300;
@@ -3879,7 +3882,7 @@ void TestViceStudio::testViceHeuristicsV2TilesetsBitmapsAndScenes()
         QVERIFY(canceled_tiles.tilesets.empty());
     }
 
-    // 2. boulder_dash.vsf: $3000 recognized as half-charset + 2x2 live-screen tileset (y_off=1, 7 tiles).
+    // 2. boulder_dash.vsf: $3000 recognized as half-charset + native 2x2 16-col 2D-Sheet Formulaic tileset (y_off=1, 64 tiles).
     {
         const vchar64::Result<std::shared_ptr<const ViceSnapshot>> loaded
             = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/boulder_dash.vsf")));
@@ -3893,31 +3896,41 @@ void TestViceStudio::testViceHeuristicsV2TilesetsBitmapsAndScenes()
 
         const TilesetDiscovery* bd_tiles = nullptr;
         for (const TilesetDiscovery& ts : analysis.tilesets) {
-            if (ts.sourceKind == TilesetSourceKind::kLiveScreenBlocks && ts.tileSize == QSize(2, 2)) {
+            if (ts.sourceKind == TilesetSourceKind::kFormulaicCharset && ts.tileSize == QSize(2, 2)) {
                 bd_tiles = &ts;
                 break;
             }
         }
-        QVERIFY2(bd_tiles != nullptr, "Expected live-screen 2x2 tileset detection on Boulder Dash");
+        QVERIFY2(bd_tiles != nullptr, "Expected native 2D-Sheet 2x2 Formulaic detection on Boulder Dash");
         QCOMPARE(bd_tiles->screenOffsetY, 1);
-        QCOMPARE(bd_tiles->tileCount, 7);
+        QCOMPARE(bd_tiles->formulaicLayoutMode, State::TILE_LAYOUT_FORMULA_SHEET);
+        QCOMPARE(bd_tiles->tileInterleaved, 16);
+        QCOMPARE(bd_tiles->tileCount, 64);
         QVERIFY(bd_tiles->isFormulaic);
         QCOMPARE(bd_tiles->extractedMapSize, QSize(20, 12));
-        QCOMPARE(bd_tiles->extractedTileTable.size(), static_cast<size_t>(7 * 4));
+        QVERIFY(bd_tiles->extractedTileTable.empty());
         QCOMPARE(bd_tiles->extractedMapCells.size(), static_cast<size_t>(20 * 12));
 
-        // Verify applying the upgraded live-screen Scene Bundle builds a valid 2x2 Arbitrary tileset State.
+        // Verify applying the upgraded live-screen Scene Bundle builds a native 2x2 2D-Sheet State.
         QVERIFY(analysis.scenes.size() >= 2U);
         const ViceSceneDiscovery& upgraded = analysis.scenes[1];
         QVERIFY(upgraded.hasTileset);
+        QCOMPARE(upgraded.recipe.config.tilesetMode, vchar64::vice::ViceTilesetMode::kFormulaic);
+        QCOMPARE(upgraded.recipe.config.formulaicLayoutMode, State::TILE_LAYOUT_FORMULA_SHEET);
+        QCOMPARE(upgraded.recipe.config.tileInterleaved, 16);
         ViceRipSession session;
         session.setSnapshot(loaded.value());
         session.setConfig(upgraded.recipe.config);
         QVERIFY(session.syncDirtyStages() != 0U);
         QVERIFY(session.previewState() != nullptr);
+        QCOMPARE(session.previewState()->getTileProperties().layoutMode, State::TILE_LAYOUT_FORMULA_SHEET);
         QCOMPARE(session.previewState()->getTileProperties().size, QSize(2, 2));
-        QCOMPARE(session.previewState()->maxTiles(), 7);
+        QCOMPARE(session.previewState()->getTileProperties().interleaved, 16);
+        QCOMPARE(session.previewState()->maxTiles(), 64);
         QCOMPARE(session.previewState()->getMapSize(), QSize(20, 12));
+        // Confirm tile 18 resolves to exact Boulder Dash chars ($44, $45, $54, $55).
+        QCOMPARE(session.previewState()->getTileCharIndex(18, 0, 0), 0x44);
+        QCOMPARE(session.previewState()->getTileCharIndex(18, 1, 1), 0x55);
     }
 
     // 3. Synthetic dormant 8 KiB Bitmap detection (stride-320 vertical continuity).
@@ -3959,6 +3972,411 @@ void TestViceStudio::testViceHeuristicsV2TilesetsBitmapsAndScenes()
         }
         QVERIFY2(found_bitmap_4000, "Expected dormant 8 KiB bitmap detection at $4000");
         QCOMPARE(analysis.pageMap[0x40], MemoryRegionKind::kBitmap);
+    }
+}
+
+void TestViceStudio::testFormulaicRipRecipeSessionAndMerge()
+{
+    using vchar64::vice::DeserializeViceRipRecipeJson;
+    using vchar64::vice::RipDirtyStage;
+    using vchar64::vice::RipFromViceSnapshot;
+    using vchar64::vice::SerializeViceRipRecipe;
+    using vchar64::vice::SerializeViceRipRecipeJson;
+    using vchar64::vice::ViceRipConfig;
+    using vchar64::vice::ViceRipRecipe;
+    using vchar64::vice::ViceRipSession;
+    using vchar64::vice::ViceSnapshot;
+    using vchar64::vice::ViceTilesetMode;
+
+    std::array<uint8_t, 65536> ram { };
+    std::array<uint8_t, 1024> cram { };
+    std::array<uint8_t, 64> vic { };
+    for (int ch = 0; ch < 256; ++ch) {
+        for (int row = 0; row < 8; ++row) {
+            ram[static_cast<size_t>(0x2000 + ch * 8 + row)] = static_cast<uint8_t>((ch ^ (row * 17)) & 0xFF);
+        }
+    }
+
+    auto stamp_tile_to_screen = [&](int tx, int ty, const State::TileProperties& props, int tile_id, uint8_t color) {
+        const int tw = props.size.width();
+        const int th = props.size.height();
+        for (int sy = 0; sy < th; ++sy) {
+            for (int sx = 0; sx < tw; ++sx) {
+                const int screen_idx = (ty * th + sy) * 40 + (tx * tw + sx);
+                ram[static_cast<size_t>(0x0400 + screen_idx)] = static_cast<uint8_t>(
+                    State::formulaTileCharIndex(props, tile_id, sx, sy, 256));
+                cram[static_cast<size_t>(screen_idx)] = color;
+            }
+        }
+    };
+
+    const State::TileProperties linear_2x2 { QSize(2, 2), 1, State::TILE_LAYOUT_FORMULA, 0 };
+    stamp_tile_to_screen(0, 0, linear_2x2, 5, 0x0EU);
+    stamp_tile_to_screen(1, 0, linear_2x2, 12, 0x07U);
+
+    ram[0x5000] = 3U;
+    ram[0x5001] = 17U;
+    ram[0x5002] = 63U;
+    ram[0x5003] = 99U; // >= 64 -> clamped to 0.
+
+    ViceRipConfig linear_cfg;
+    linear_cfg.charsetOrBitmapAddress = 0x2000U;
+    linear_cfg.screenRamAddress = 0x0400U;
+    linear_cfg.tilesetMode = ViceTilesetMode::kFormulaic;
+    linear_cfg.formulaicLayoutMode = State::TILE_LAYOUT_FORMULA;
+    linear_cfg.tileSize = QSize(2, 2);
+    linear_cfg.tileInterleaved = 1;
+    linear_cfg.mapSize = QSize(20, 12);
+
+    State linear_state;
+    QVERIFY(RipFromViceSnapshot(linear_state, ram.data(), cram.data(), vic.data(), linear_cfg).isOk());
+    QCOMPARE(linear_state.getTileProperties(), linear_2x2);
+    QCOMPARE(linear_state.maxTiles(), 64);
+    QCOMPARE(linear_state.getTileIndexFromMap(QPoint(0, 0)), 5);
+    QCOMPARE(linear_state.getTileIndexFromMap(QPoint(1, 0)), 12);
+    QCOMPARE(linear_state.getColorFromMap(QPoint(0, 0)), 0x0E);
+    QCOMPARE(linear_state.getColorFromMap(QPoint(1, 0)), 0x07);
+
+    // Custom RAM map rip in Formulaic Interleaved +64 mode.
+    ViceRipConfig interleaved_cfg = linear_cfg;
+    interleaved_cfg.tileInterleaved = 64;
+    interleaved_cfg.mapRamAddress = 0x5000;
+    interleaved_cfg.mapSize = QSize(4, 2);
+
+    State interleaved_state;
+    QVERIFY(RipFromViceSnapshot(interleaved_state, ram.data(), cram.data(), vic.data(), interleaved_cfg).isOk());
+    QCOMPARE(interleaved_state.getTileProperties().layoutMode, State::TILE_LAYOUT_FORMULA);
+    QCOMPARE(interleaved_state.getTileProperties().interleaved, 64);
+    QCOMPARE(interleaved_state.getTileCharIndex(3, 0, 0), 3);
+    QCOMPARE(interleaved_state.getTileCharIndex(3, 1, 0), 67);
+    QCOMPARE(interleaved_state.getTileCharIndex(3, 0, 1), 131);
+    QCOMPARE(interleaved_state.getTileCharIndex(3, 1, 1), 195);
+    QCOMPARE(interleaved_state.getTileIndexFromMap(QPoint(0, 0)), 3);
+    QCOMPARE(interleaved_state.getTileIndexFromMap(QPoint(1, 0)), 17);
+    QCOMPARE(interleaved_state.getTileIndexFromMap(QPoint(2, 0)), 63);
+    QCOMPARE(interleaved_state.getTileIndexFromMap(QPoint(3, 0)), 0);
+
+    // 2. Live-screen 2D Sheet (16-col) reconstruction.
+    const State::TileProperties sheet_2x2 { QSize(2, 2), 16, State::TILE_LAYOUT_FORMULA_SHEET, 0 };
+    stamp_tile_to_screen(0, 0, sheet_2x2, 18, 0x0AU);
+    stamp_tile_to_screen(1, 0, sheet_2x2, 24, 0x0DU);
+
+    ViceRipConfig sheet_cfg = linear_cfg;
+    sheet_cfg.formulaicLayoutMode = State::TILE_LAYOUT_FORMULA_SHEET;
+    sheet_cfg.tileInterleaved = 16;
+
+    State sheet_state;
+    QVERIFY(RipFromViceSnapshot(sheet_state, ram.data(), cram.data(), vic.data(), sheet_cfg).isOk());
+    QCOMPARE(sheet_state.getTileProperties(), sheet_2x2);
+    QCOMPARE(sheet_state.getTileIndexFromMap(QPoint(0, 0)), 18);
+    QCOMPARE(sheet_state.getTileIndexFromMap(QPoint(1, 0)), 24);
+    QCOMPARE(sheet_state.getTileCharIndex(18, 0, 0), 0x44);
+    QCOMPARE(sheet_state.getTileCharIndex(18, 1, 1), 0x55);
+
+    // 3. Recipe v2 JSON round-trip for Formulaic (Linear, Interleaved, 2D Sheet).
+    for (const ViceRipConfig& sample_cfg : { linear_cfg, interleaved_cfg, sheet_cfg }) {
+        ViceRipRecipe recipe;
+        recipe.config = sample_cfg;
+        const QJsonObject obj = SerializeViceRipRecipe(recipe);
+        QCOMPARE(obj.value(QStringLiteral("schemaVersion")).toInt(), 2);
+        QCOMPARE(obj.value(QStringLiteral("useTileTable")).toBool(true), false);
+        QCOMPARE(obj.value(QStringLiteral("tilesetMode")).toInt(-1), static_cast<int>(ViceTilesetMode::kFormulaic));
+        const QByteArray bytes = SerializeViceRipRecipeJson(recipe, false);
+        const vchar64::Result<ViceRipRecipe> parsed = DeserializeViceRipRecipeJson(bytes);
+        QVERIFY(parsed.isOk());
+        QCOMPARE(parsed.value(), recipe);
+    }
+
+    // 4. Session dirty-stage tracking & finalize without Tileset drops Formulaic 2x2 back to 1x1.
+    const auto snap = ViceSnapshot::fromRawMemory({ ram }, cram, vic, 0x03U, false, QStringLiteral("FormulaicTest"));
+    QVERIFY(snap.isOk());
+    ViceRipSession session;
+    session.setSnapshot(snap.value());
+    session.setConfig(linear_cfg);
+    QVERIFY(session.syncDirtyStages() != 0U);
+    session.setConfig(sheet_cfg);
+    const uint32_t dirty = session.syncDirtyStages();
+    QVERIFY(vchar64::vice::HasDirtyStage(dirty, RipDirtyStage::kTileset));
+    QVERIFY(vchar64::vice::HasDirtyStage(dirty, RipDirtyStage::kMap));
+    QCOMPARE(session.previewState()->getTileProperties(), sheet_2x2);
+
+    vchar64::ViceMergeSelection no_tileset_sel;
+    no_tileset_sel.importCharset = true;
+    no_tileset_sel.importTileset = false;
+    no_tileset_sel.importMap = false;
+    const auto finalized_1x1 = session.buildFinalizedNewProjectState(no_tileset_sel);
+    QVERIFY(finalized_1x1.isOk());
+    QCOMPARE(finalized_1x1.value()->getTileProperties(), (State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 }));
+
+    // 5. Merge compatibility: matching Formulaic Sheet merges map directly; layout mismatch requires Tileset.
+    vchar64::ViceMergeSelection all_sel;
+    all_sel.importCharset = true;
+    all_sel.importTileset = true;
+    all_sel.importMap = true;
+    const vchar64::ViceMergePayload sheet_payload = session.buildFinalizedMergePayload(all_sel);
+
+    State matching_target;
+    QVERIFY(matching_target.assignImportedBuffers(
+        State::makeDefaultCharsetBuffer(),
+        State::makeDefaultTileColorsBuffer(),
+        QSize(20, 12),
+        { State::MapBuffer(240U, 0U) },
+        { },
+        sheet_2x2,
+        { },
+        State::CHARACTER_MODE_HIRES));
+    const vchar64::ViceMergeCompatibility match_compat = vchar64::CheckViceMergeCompatibility(matching_target, sheet_payload);
+    QVERIFY(match_compat.canMergeMap);
+
+    State mismatched_target;
+    QVERIFY(mismatched_target.assignImportedBuffers(
+        State::makeDefaultCharsetBuffer(),
+        State::makeDefaultTileColorsBuffer(),
+        QSize(20, 12),
+        { State::MapBuffer(240U, 0U) },
+        { },
+        linear_2x2,
+        { },
+        State::CHARACTER_MODE_HIRES));
+    const vchar64::ViceMergeCompatibility mismatch_compat = vchar64::CheckViceMergeCompatibility(mismatched_target, sheet_payload);
+    QVERIFY(!mismatch_compat.canMergeMap);
+    QVERIFY(mismatch_compat.canMergeMapIfTilesetImported);
+
+    vchar64::ViceMergeSelection merge_tiles_and_map;
+    merge_tiles_and_map.importTileset = true;
+    merge_tiles_and_map.importMap = true;
+    QVERIFY(vchar64::ApplyViceMergeToState(mismatched_target, sheet_payload, merge_tiles_and_map).isOk());
+    QCOMPARE(mismatched_target.getTileProperties(), sheet_2x2);
+    QCOMPARE(mismatched_target.getTileIndexFromMap(QPoint(0, 0)), 18);
+    mismatched_target.undo();
+    QCOMPARE(mismatched_target.getTileProperties(), linear_2x2);
+}
+
+void TestViceStudio::testFormulaicAndSeuckHeuristics()
+{
+    using vchar64::vice::AnalyzeViceSnapshot;
+    using vchar64::vice::MapDiscovery;
+    using vchar64::vice::MemoryRegionKind;
+    using vchar64::vice::TilesetDiscovery;
+    using vchar64::vice::TilesetSourceKind;
+    using vchar64::vice::ViceAnalysisResult;
+    using vchar64::vice::ViceMapLayout;
+    using vchar64::vice::ViceRipSession;
+    using vchar64::vice::ViceSceneDiscovery;
+    using vchar64::vice::ViceSnapshot;
+    using vchar64::vice::ViceTilesetMode;
+
+    // 1. Real SEUCK snapshot (tests/seuck_game.vsf): structural $1A00 128x 5x5 blocks,
+    //    $B749 per-tile colors, $0900 8x544 Flip-Y background map, and 1-click SEUCK Level scene.
+    {
+        const auto loaded = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/seuck_game.vsf")));
+        QVERIFY(loaded.isOk());
+
+        const ViceAnalysisResult analysis = AnalyzeViceSnapshot(*loaded.value(), 0);
+        QVERIFY(!analysis.wasCanceled);
+        QVERIFY(analysis.activeVic.isSeuck);
+
+        const TilesetDiscovery* seuck_ts = nullptr;
+        for (const TilesetDiscovery& ts : analysis.tilesets) {
+            if (ts.sourceKind == TilesetSourceKind::kSeuckBlocks) {
+                seuck_ts = &ts;
+                break;
+            }
+        }
+        QVERIFY2(seuck_ts != nullptr, "Expected structural SEUCK 5x5 tileset discovery");
+        QCOMPARE(seuck_ts->address, uint16_t { 0x1A00U });
+        QCOMPARE(seuck_ts->charsetAddress, uint16_t { 0xF800U });
+        QCOMPARE(seuck_ts->tileSize, QSize(5, 5));
+        QCOMPARE(seuck_ts->tileCount, 128);
+        QCOMPARE(seuck_ts->tileColorRamAddress, int32_t { 0xB749 });
+
+        const MapDiscovery* seuck_map = nullptr;
+        for (const MapDiscovery& mp : analysis.mapDiscoveries) {
+            if (mp.address == 0x0900U) {
+                seuck_map = &mp;
+                break;
+            }
+        }
+        QVERIFY2(seuck_map != nullptr, "Expected SEUCK $0900 background map discovery");
+        QCOMPARE(seuck_map->width, 8);
+        QCOMPARE(seuck_map->height, 544);
+        QCOMPARE(seuck_map->suggestedLayout, ViceMapLayout::kRowMajorFlipY);
+        QVERIFY(seuck_map->matchedLiveScreen);
+        QCOMPARE(analysis.pageMap[0x1A], MemoryRegionKind::kTileTable);
+        QCOMPARE(analysis.pageMap[0x09], MemoryRegionKind::kMapData);
+
+        QVERIFY(analysis.scenes.size() >= 2U);
+        const ViceSceneDiscovery& seuck_scene = analysis.scenes[1];
+        QVERIFY(seuck_scene.hasTileset);
+        QVERIFY(seuck_scene.hasCustomMap);
+        QCOMPARE(seuck_scene.recipe.config.tilesetMode, ViceTilesetMode::kTileTable);
+        QCOMPARE(seuck_scene.recipe.config.tileTableAddress, uint16_t { 0x1A00U });
+        QCOMPARE(seuck_scene.recipe.config.tileSize, QSize(5, 5));
+        QCOMPARE(seuck_scene.recipe.config.tileCount, 128);
+        QCOMPARE(seuck_scene.recipe.config.tileOrCharColorRamAddress, int32_t { 0xB749 });
+        QCOMPARE(seuck_scene.recipe.config.mapRamAddress, int32_t { 0x0900 });
+        QCOMPARE(seuck_scene.recipe.config.mapSize, QSize(8, 544));
+        QCOMPARE(seuck_scene.recipe.config.mapLayout, ViceMapLayout::kRowMajorFlipY);
+
+        ViceRipSession session;
+        session.setSnapshot(loaded.value());
+        session.setConfig(seuck_scene.recipe.config);
+        QVERIFY(session.syncDirtyStages() != 0U);
+        QCOMPARE(session.previewState()->maxTiles(), 128);
+        QCOMPARE(session.previewState()->getTileProperties().size, QSize(5, 5));
+        QCOMPARE(session.previewState()->getMapSize(), QSize(8, 544));
+        QCOMPARE(session.previewState()->tileColors()[1], uint8_t { 0x0AU });
+    }
+
+    // 2. Synthetic live-screen Linear 2x2 (4t..4t+3) + reverse-lookup RAM world map at $6000 (24x20).
+    {
+        std::array<uint8_t, 65536> ram { };
+        std::array<uint8_t, 1024> cram { };
+        cram.fill(0x0EU);
+        std::array<uint8_t, 64> vic { };
+        vic[0x11] = 0x1BU;
+        vic[0x16] = 0x08U;
+        vic[0x18] = 0x18U;
+
+        const State::TileProperties linear_2x2 { QSize(2, 2), 1, State::TILE_LAYOUT_FORMULA, 0 };
+        for (int y = 0; y < 20; ++y) {
+            for (int x = 0; x < 24; ++x) {
+                const uint8_t tid = static_cast<uint8_t>(1 + ((x * 3 + y * 5) % 10));
+                ram[static_cast<size_t>(0x6000 + y * 24 + x)] = tid;
+                if (x < 20 && y < 12) {
+                    for (int sy = 0; sy < 2; ++sy) {
+                        for (int sx = 0; sx < 2; ++sx) {
+                            const int screen_idx = (y * 2 + sy) * 40 + (x * 2 + sx);
+                            ram[static_cast<size_t>(0x0400 + screen_idx)] = static_cast<uint8_t>(
+                                State::formulaTileCharIndex(linear_2x2, tid, sx, sy, 256));
+                        }
+                    }
+                }
+            }
+        }
+        const auto snap = ViceSnapshot::fromRawMemory({ ram }, cram, vic, 0x03U, false, QStringLiteral("SynthLinear2x2"));
+        QVERIFY(snap.isOk());
+
+        const ViceAnalysisResult analysis = AnalyzeViceSnapshot(*snap.value(), 0);
+        const TilesetDiscovery* linear_ts = nullptr;
+        for (const TilesetDiscovery& ts : analysis.tilesets) {
+            if (ts.sourceKind == TilesetSourceKind::kFormulaicCharset) {
+                linear_ts = &ts;
+                break;
+            }
+        }
+        QVERIFY2(linear_ts != nullptr, "Expected live-screen Linear 2x2 Formulaic detection");
+        QCOMPARE(linear_ts->formulaicLayoutMode, State::TILE_LAYOUT_FORMULA);
+        QCOMPARE(linear_ts->tileInterleaved, 1);
+        QCOMPARE(linear_ts->tileSize, QSize(2, 2));
+        QCOMPARE(linear_ts->tileCount, 64);
+
+        bool found_world_map_6000 = false;
+        for (const MapDiscovery& mp : analysis.mapDiscoveries) {
+            if (mp.address == 0x6000U && mp.width == 24 && mp.matchedLiveScreen) {
+                found_world_map_6000 = true;
+                break;
+            }
+        }
+        QVERIFY2(found_world_map_6000, "Expected reverse-lookup world map at $6000 for Formulaic live screen");
+    }
+
+    // 3. Synthetic live-screen Interleaved +64 2x2 (t, t+64, t+128, t+192) with 1-row HUD (offset_y = 1).
+    {
+        std::array<uint8_t, 65536> ram { };
+        std::array<uint8_t, 1024> cram { };
+        cram.fill(0x0FU);
+        std::array<uint8_t, 64> vic { };
+        vic[0x11] = 0x1BU;
+        vic[0x16] = 0x08U;
+        vic[0x18] = 0x18U;
+
+        for (int x = 0; x < 40; ++x) {
+            ram[static_cast<size_t>(0x0400 + x)] = 0x20U;
+        }
+        const State::TileProperties interleaved_64 { QSize(2, 2), 64, State::TILE_LAYOUT_FORMULA, 0 };
+        for (int y = 0; y < 12; ++y) {
+            for (int x = 0; x < 20; ++x) {
+                const int tid = 1 + ((x * 5 + y * 3) % 8);
+                for (int sy = 0; sy < 2; ++sy) {
+                    for (int sx = 0; sx < 2; ++sx) {
+                        const int screen_idx = (1 + y * 2 + sy) * 40 + (x * 2 + sx);
+                        ram[static_cast<size_t>(0x0400 + screen_idx)] = static_cast<uint8_t>(
+                            State::formulaTileCharIndex(interleaved_64, tid, sx, sy, 256));
+                    }
+                }
+            }
+        }
+        const auto snap = ViceSnapshot::fromRawMemory({ ram }, cram, vic, 0x03U, false, QStringLiteral("SynthInterleaved64"));
+        QVERIFY(snap.isOk());
+
+        const ViceAnalysisResult analysis = AnalyzeViceSnapshot(*snap.value(), 0);
+        const TilesetDiscovery* il_ts = nullptr;
+        for (const TilesetDiscovery& ts : analysis.tilesets) {
+            if (ts.sourceKind == TilesetSourceKind::kFormulaicCharset) {
+                il_ts = &ts;
+                break;
+            }
+        }
+        QVERIFY2(il_ts != nullptr, "Expected live-screen Interleaved +64 Formulaic detection");
+        QCOMPARE(il_ts->formulaicLayoutMode, State::TILE_LAYOUT_FORMULA);
+        QCOMPARE(il_ts->tileInterleaved, 64);
+        QCOMPARE(il_ts->screenOffsetY, 1);
+        QCOMPARE(il_ts->tileSize, QSize(2, 2));
+    }
+
+    // 4. Synthetic dormant Linear 2x2 charset detected via DetectFormulaicCharsets()
+    //    AND negative control: standard 1x1 C64 ROM font yields zero Formulaic false positives.
+    {
+        std::array<uint8_t, 65536> ram { };
+        constexpr std::array<uint8_t, 8> kLeftMasks { 0x1FU, 0x03U, 0x3DU, 0x07U, 0x55U, 0x2BU, 0x71U, 0x0FU };
+        constexpr std::array<uint8_t, 8> kRightMasks { 0xF8U, 0xC0U, 0xBCU, 0xE0U, 0xAAU, 0xD4U, 0x8EU, 0xF0U };
+        for (int t = 0; t < 24; ++t) {
+            const uint8_t fill_l = kLeftMasks[static_cast<size_t>(t % 8)];
+            const uint8_t fill_r = kRightMasks[static_cast<size_t>(t % 8)];
+            const int top_start = 1 + (t % 4);
+            const int bot_end = 6 - (t % 4);
+            const uint8_t c_tl = static_cast<uint8_t>(t * 4 + 0);
+            const uint8_t c_tr = static_cast<uint8_t>(t * 4 + 1);
+            const uint8_t c_bl = static_cast<uint8_t>(t * 4 + 2);
+            const uint8_t c_br = static_cast<uint8_t>(t * 4 + 3);
+            for (int row = 0; row < 8; ++row) {
+                ram[static_cast<size_t>(0x2000 + c_tl * 8 + row)] = (row >= top_start) ? fill_l : uint8_t { 0x00U };
+                ram[static_cast<size_t>(0x2000 + c_tr * 8 + row)] = (row >= top_start) ? fill_r : uint8_t { 0x00U };
+                ram[static_cast<size_t>(0x2000 + c_bl * 8 + row)] = (row <= bot_end) ? fill_l : uint8_t { 0x00U };
+                ram[static_cast<size_t>(0x2000 + c_br * 8 + row)] = (row <= bot_end) ? fill_r : uint8_t { 0x00U };
+            }
+        }
+        const auto seam_luts = vchar64::vice::BuildCharsetSeamLuts(ram.data() + 0x2000, false);
+        const std::vector<TilesetDiscovery> detected = vchar64::vice::DetectFormulaicCharsets(
+            ram.data(),
+            0x2000U,
+            static_cast<uint8_t>(State::CHARACTER_MODE_HIRES),
+            *seam_luts,
+            { },
+            nullptr,
+            2);
+        QVERIFY2(!detected.empty(), "Expected dormant 2x2 Linear Formulaic charset detection");
+        QCOMPARE(detected[0].tileSize, QSize(2, 2));
+        QCOMPARE(detected[0].formulaicLayoutMode, State::TILE_LAYOUT_FORMULA);
+        QCOMPARE(detected[0].tileInterleaved, 1);
+
+        QFile chargen(QStringLiteral(SOURCE_DIR "/src/res/c64-chargen-uppercase.bin"));
+        QVERIFY(chargen.open(QIODevice::ReadOnly));
+        const QByteArray rom_bytes = chargen.read(2048);
+        QCOMPARE(rom_bytes.size(), 2048);
+        std::array<uint8_t, 65536> rom_ram { };
+        std::memcpy(rom_ram.data() + 0x2000, rom_bytes.constData(), 2048U);
+        const auto rom_luts = vchar64::vice::BuildCharsetSeamLuts(rom_ram.data() + 0x2000, false);
+        const std::vector<TilesetDiscovery> rom_detected = vchar64::vice::DetectFormulaicCharsets(
+            rom_ram.data(),
+            0x2000U,
+            static_cast<uint8_t>(State::CHARACTER_MODE_HIRES),
+            *rom_luts,
+            { },
+            nullptr,
+            2);
+        QVERIFY2(rom_detected.empty(), "Standard 1x1 C64 ROM font must not produce Formulaic false positives");
     }
 }
 

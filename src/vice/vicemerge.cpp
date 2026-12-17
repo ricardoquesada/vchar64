@@ -471,16 +471,36 @@ ViceMergeCompatibility CheckViceMergeCompatibility(
         return compatibility;
     }
 
-    const bool is_source_multi_char_arbitrary = (source_tile_properties.layoutMode == State::TILE_LAYOUT_ARBITRARY)
-        && (source_tile_properties.size.width() * source_tile_properties.size.height() > 1);
-    if (is_source_multi_char_arbitrary && !target.isArbitraryTileLayout()) {
-        compatibility.canMergeMap = false;
-        compatibility.canMergeMapIfTilesetImported = true;
-        compatibility.incompatibilityReason = QStringLiteral(
-            "Multi-character (%1x%2) Arbitrary Tile Table maps require an Arbitrary tileset project (check Tileset too to replace the project tileset).")
-                                                  .arg(source_tile_properties.size.width())
-                                                  .arg(source_tile_properties.size.height());
-        return compatibility;
+    const bool is_source_multi_char = (source_tile_properties.size.width() * source_tile_properties.size.height() > 1)
+        || (source_tile_properties.layoutMode == State::TILE_LAYOUT_FORMULA_SHEET)
+        || (source_tile_properties.interleaved != 1);
+    if (is_source_multi_char) {
+        if (source_tile_properties.layoutMode != target_tile_properties.layoutMode) {
+            compatibility.canMergeMap = false;
+            compatibility.canMergeMapIfTilesetImported = true;
+            if (source_tile_properties.layoutMode == State::TILE_LAYOUT_ARBITRARY) {
+                compatibility.incompatibilityReason = QStringLiteral(
+                    "Multi-character (%1x%2) Arbitrary Tile Table maps require an Arbitrary tileset project (check Tileset too to replace the project tileset).")
+                                                          .arg(source_tile_properties.size.width())
+                                                          .arg(source_tile_properties.size.height());
+            } else {
+                compatibility.incompatibilityReason = QStringLiteral(
+                    "Map tile layout mismatch for %1x%2 tiles (check Tileset too to replace the project tileset).")
+                                                          .arg(source_tile_properties.size.width())
+                                                          .arg(source_tile_properties.size.height());
+            }
+            return compatibility;
+        }
+        if (source_tile_properties.layoutMode != State::TILE_LAYOUT_ARBITRARY
+            && source_tile_properties.interleaved != target_tile_properties.interleaved) {
+            compatibility.canMergeMap = false;
+            compatibility.canMergeMapIfTilesetImported = true;
+            compatibility.incompatibilityReason = QStringLiteral(
+                "Map tile stride mismatch: snapshot uses stride %1 while the current project uses stride %2 (check Tileset too to replace the project tileset).")
+                                                      .arg(source_tile_properties.interleaved)
+                                                      .arg(target_tile_properties.interleaved);
+            return compatibility;
+        }
     }
 
     return compatibility;

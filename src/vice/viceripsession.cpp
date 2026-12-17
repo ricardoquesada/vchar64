@@ -282,6 +282,15 @@ void ViceRipSession::setConfig(const ViceRipConfig& incoming_config)
                 | StageMask(RipDirtyStage::kPalette);
         } else {
             added_stages |= StageMask(RipDirtyStage::kCharset);
+            const bool ecm_toggled = (old_effective_mode == State::CHARACTER_MODE_EXTENDED_COLOR)
+                != (new_effective_mode == State::CHARACTER_MODE_EXTENDED_COLOR);
+            if (ecm_toggled && next_config.tilesetMode == ViceTilesetMode::kFormulaic) {
+                // ECM restricts Formulaic char budget (256 -> 64), which may clamp
+                // tileInterleaved and live-screen inverse tile IDs.
+                added_stages |= StageMask(RipDirtyStage::kTileset)
+                    | StageMask(RipDirtyStage::kMap)
+                    | StageMask(RipDirtyStage::kPalette);
+            }
         }
     }
 
@@ -297,21 +306,26 @@ void ViceRipSession::setConfig(const ViceRipConfig& incoming_config)
     }
 
     // 3. Tileset composition and explicit tile/char color RAM table.
-    const bool tile_toggle_changed = (old_config.useTileTable != next_config.useTileTable);
+    const bool tile_mode_changed = (old_config.tilesetMode != next_config.tilesetMode);
     const bool tile_size_changed = (old_config.tileSize != next_config.tileSize);
     const bool tile_count_changed = (old_config.tileCount != next_config.tileCount);
+    const bool tile_formulaic_changed = (old_config.formulaicLayoutMode != next_config.formulaicLayoutMode)
+        || (old_config.tileInterleaved != next_config.tileInterleaved);
     const bool tile_data_changed = (old_config.tileTableAddress != next_config.tileTableAddress)
         || (old_config.tileLayout != next_config.tileLayout)
         || (old_config.customTileTableOverride != next_config.customTileTableOverride);
 
     if (!next_config.pictureRipMode) {
-        if (tile_toggle_changed
-            || (next_config.useTileTable && (tile_size_changed || tile_count_changed || tile_data_changed))) {
+        const bool formulaic_dirty = (next_config.tilesetMode == ViceTilesetMode::kFormulaic)
+            && (tile_size_changed || tile_formulaic_changed);
+        const bool table_dirty = (next_config.tilesetMode == ViceTilesetMode::kTileTable)
+            && (tile_size_changed || tile_count_changed || tile_data_changed);
+        if (tile_mode_changed || formulaic_dirty || table_dirty) {
             added_stages |= StageMask(RipDirtyStage::kTileset);
-            if (tile_toggle_changed || tile_count_changed || tile_size_changed) {
+            if (tile_mode_changed || formulaic_dirty || tile_count_changed || tile_size_changed) {
                 added_stages |= StageMask(RipDirtyStage::kMap);
             }
-            if (tile_toggle_changed || tile_count_changed) {
+            if (tile_mode_changed || formulaic_dirty || tile_count_changed) {
                 added_stages |= StageMask(RipDirtyStage::kPalette);
             }
         }
@@ -585,16 +599,21 @@ Result<std::unique_ptr<State>> ViceRipSession::buildFinalizedNewProjectState(
         if (!want_charset) {
             LoadDefaultC64RomCharset(*result_state);
         }
-        bool dropped_arbitrary_tileset = false;
-        if (!want_tileset && !result_state->isBitmapMode() && result_state->isArbitraryTileLayout()) {
-            // Drop the preview's Arbitrary tile table before blank-map replacement
-            // and uncropped entity projection so tile size, maxTiles(), and colors
-            // reflect standard 1x1 Formulaic layout.
+        bool dropped_non_standard_tileset = false;
+        const State::TileProperties preview_tile_props = result_state->getTileProperties();
+        const bool is_non_standard_tileset = result_state->isArbitraryTileLayout()
+            || (preview_tile_props.layoutMode != State::TILE_LAYOUT_FORMULA)
+            || (preview_tile_props.size != QSize(1, 1))
+            || (preview_tile_props.interleaved != 1);
+        if (!want_tileset && !result_state->isBitmapMode() && is_non_standard_tileset) {
+            // Drop the preview's multi-char/Arbitrary tileset before blank-map
+            // replacement so tile size, maxTiles(), and colors reflect standard
+            // 1x1 Formulaic layout.
             static_cast<void>(result_state->setTileTableDirect(
                 State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 },
                 { }));
             result_state->setTileColorsDirect(nullptr, 0U);
-            dropped_arbitrary_tileset = true;
+            dropped_non_standard_tileset = true;
         }
         if (!want_materials) {
             result_state->setCharMaterialsDirect(nullptr, 0U);
@@ -639,7 +658,7 @@ Result<std::unique_ptr<State>> ViceRipSession::buildFinalizedNewProjectState(
                     result_state->colorMap(),
                     source_screen_colors,
                     *crop);
-                if (dropped_arbitrary_tileset) {
+                if (dropped_non_standard_tileset) {
                     for (uint16_t& cell : cropped.map_cells) {
                         if (cell >= 256U) {
                             cell = 0U;
@@ -655,7 +674,7 @@ Result<std::unique_ptr<State>> ViceRipSession::buildFinalizedNewProjectState(
                         ErrorCode::InvalidDimensions,
                         QStringLiteral("Failed to apply map crop rectangle to finalized VICE state"));
                 }
-            } else if (dropped_arbitrary_tileset) {
+            } else if (dropped_non_standard_tileset) {
                 // Clamp any cell referencing a dropped >255 arbitrary tile so 1x1 Formulaic
                 // map invariants hold even when a headless caller requests importMap alone.
                 State::MapBuffer clamped_map = result_state->map();

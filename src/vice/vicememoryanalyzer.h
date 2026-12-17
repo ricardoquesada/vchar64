@@ -71,6 +71,8 @@ enum class TilesetSourceKind : uint8_t {
     kLiveScreenBlocks = 1,
     // Structural Shoot-'Em-Up Construction Kit (SEUCK) block layout.
     kSeuckBlocks = 2,
+    // Native VChar64 Formulaic charset (Linear, Interleaved, or 2D Sheet).
+    kFormulaicCharset = 3,
 };
 
 // Active VIC-II hardware telemetry pinned directly from $D011, $D016,
@@ -144,6 +146,11 @@ struct TilesetDiscovery {
     QSize tileSize { 2, 2 };
     int tileCount = 64;
     ViceTileLayout layout = ViceTileLayout::kInterleavedRowMajor;
+    // Formulaic layout variant and stride when sourceKind == kFormulaicCharset.
+    State::TileLayoutMode formulaicLayoutMode = State::TILE_LAYOUT_FORMULA;
+    int tileInterleaved = 1;
+    // Optional RAM address (0..0xFFFF) of per-tile colors (e.g. SEUCK $B749).
+    int32_t tileColorRamAddress = -1;
     double score = 0.0;
     double seamGap = 0.0;
     double mapCoherence = 0.0;
