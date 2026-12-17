@@ -342,6 +342,113 @@ struct ScopedDarkFusionThemeRestore {
     return true;
 }
 
+// Writes a valid synthetic C64 VICE .vsf snapshot with a 2x2 300-tile table at
+// $3000, a 24x20 16-bit LE Row-Major world map at $8000 (with tile IDs >= 256),
+// and a live 40x25 Screen RAM viewport at $0400 anchored at camera (2, 4).
+// Returns true on success.
+[[nodiscard]] bool WriteSynthetic16BitMapViceSnapshot(const QString& path)
+{
+    QFile output_file(path);
+    if (!output_file.open(QIODevice::WriteOnly)) {
+        return false;
+    }
+
+    vchar64::vice::VICESnapshotHeader header { };
+    std::memcpy(header.id, "VICE Snapshot File\032", 19);
+    header.major = 1U;
+    header.minor = 1U;
+    std::memcpy(header.machine, "C64", 3);
+    output_file.write(reinterpret_cast<const char*>(&header), sizeof(header));
+
+    const auto write_module = [&](const char* name, const void* payload, size_t payload_size) {
+        vchar64::vice::VICESnapshotModule module_header { };
+        std::strncpy(module_header.moduleName, name, sizeof(module_header.moduleName) - 1);
+        module_header.major = 1U;
+        module_header.minor = 1U;
+        module_header.length = qToLittleEndian<quint32>(static_cast<quint32>(sizeof(module_header) + payload_size));
+        output_file.write(reinterpret_cast<const char*>(&module_header), sizeof(module_header));
+        output_file.write(reinterpret_cast<const char*>(payload), static_cast<qint64>(payload_size));
+    };
+
+    auto c64_mem = std::make_unique<vchar64::vice::VICESnapshotC64Mem>();
+    std::memset(c64_mem.get(), 0, sizeof(*c64_mem));
+
+    // Deterministic Hi-Res charset at $2000 with non-zero glyphs.
+    for (int ch = 0; ch < 256; ++ch) {
+        for (int row = 0; row < 8; ++row) {
+            c64_mem->ram[0x2000 + ch * 8 + row] = static_cast<uint8_t>(((ch * 31 + row * 17) ^ 0x5A) | 0x01);
+        }
+    }
+
+    // 300-tile 2x2 interleaved row-major tile table at $3000..$34AF (unique per tile).
+    constexpr int kTileCount = 300;
+    for (int tile_id = 0; tile_id < kTileCount; ++tile_id) {
+        const size_t base = 0x3000U + static_cast<size_t>(tile_id) * 4U;
+        c64_mem->ram[base + 0U] = static_cast<uint8_t>(tile_id & 0xFF);
+        c64_mem->ram[base + 1U] = static_cast<uint8_t>((tile_id >> 8) + 1);
+        c64_mem->ram[base + 2U] = static_cast<uint8_t>((tile_id * 5 + 7) & 0xFF);
+        c64_mem->ram[base + 3U] = static_cast<uint8_t>((tile_id * 11 + 13) & 0xFF);
+    }
+
+    // 24x20 16-bit LE Row-Major world map at $8000..$83BF bounded by 0xFFFF sentinels.
+    constexpr int kMapWidth = 24;
+    constexpr int kMapHeight = 20;
+    c64_mem->ram[0x7FFE] = 0xFFU;
+    c64_mem->ram[0x7FFF] = 0xFFU;
+    c64_mem->ram[0x83C0] = 0xFFU;
+    c64_mem->ram[0x83C1] = 0xFFU;
+    for (int y = 0; y < kMapHeight; ++y) {
+        for (int x = 0; x < kMapWidth; ++x) {
+            uint16_t tile_id = static_cast<uint16_t>(1 + ((x * 19 + y * 37 + (x ^ y) * 11) % (kTileCount - 1)));
+            if (x == 0 && y == 0) {
+                tile_id = 275U;
+            } else if (x == 5 && y == 5) {
+                tile_id = 290U;
+            }
+            const size_t addr = 0x8000U + static_cast<size_t>(y * kMapWidth + x) * 2U;
+            c64_mem->ram[addr] = static_cast<uint8_t>(tile_id & 0xFFU);
+            c64_mem->ram[addr + 1U] = static_cast<uint8_t>((tile_id >> 8U) & 0xFFU);
+        }
+    }
+
+    // Render live 40x25 Screen RAM at $0400 from viewport camera (camX = 2, camY = 4).
+    constexpr int kCamX = 2;
+    constexpr int kCamY = 4;
+    for (int screen_y = 0; screen_y < 25; ++screen_y) {
+        const int map_y = kCamY + (screen_y / 2);
+        const int tile_sub_y = screen_y % 2;
+        for (int screen_x = 0; screen_x < 40; ++screen_x) {
+            const int map_x = kCamX + (screen_x / 2);
+            const int tile_sub_x = screen_x % 2;
+            const size_t map_addr = 0x8000U + static_cast<size_t>(map_y * kMapWidth + map_x) * 2U;
+            const uint16_t tile_id = static_cast<uint16_t>(
+                static_cast<uint16_t>(c64_mem->ram[map_addr])
+                | static_cast<uint16_t>(static_cast<uint16_t>(c64_mem->ram[map_addr + 1U]) << 8U));
+            const size_t tile_base = 0x3000U + static_cast<size_t>(tile_id) * 4U;
+            c64_mem->ram[0x0400 + screen_y * 40 + screen_x]
+                = c64_mem->ram[tile_base + static_cast<size_t>(tile_sub_y * 2 + tile_sub_x)];
+        }
+    }
+
+    write_module("C64MEM", c64_mem.get(), sizeof(*c64_mem));
+
+    vchar64::vice::VICESnapshotCIA2 cia2 { };
+    cia2.ora = 0x03U; // VIC bank 0 ($0000..$3FFF)
+    write_module("CIA2", &cia2, sizeof(cia2));
+
+    auto vic = std::make_unique<vchar64::vice::VICESnapshotVICII>();
+    std::memset(vic.get(), 0, sizeof(*vic));
+    vic->registers[0x11] = 0x1BU; // Standard text mode
+    vic->registers[0x16] = 0x08U; // Hi-Res
+    vic->registers[0x18] = 0x18U; // Screen = $0400, Charset = $2000
+    vic->registers[0x21] = 0U;
+    for (size_t i = 0U; i < 1024U; ++i) {
+        vic->color_ram[i] = 1U;
+    }
+    write_module("VIC-II", vic.get(), sizeof(*vic));
+    return true;
+}
+
 // RAII guard isolating live QSettings VICE snapshot path, snapshot directory,
 // dialog geometry, sidebar visibility, and any test-created VICE rip presets
 // so GUI tests never pollute user preferences.
@@ -673,6 +780,7 @@ private slots:
     void testAnimationEditorMultiSourceTilePreviewAndTerrainLazyPaint();
     void testUpdateDialogAndHelpMenuCheckAction();
     void testFormulaicTilePropertiesAndViceDialogWorkflow();
+    void testViceScreenAnchoredMapDiscoveryWorkflow();
     void testCaptureDocumentationScreenshots();
 };
 
@@ -5069,6 +5177,378 @@ void TestGuiWorkflows::testFormulaicTilePropertiesAndViceDialogWorkflow()
         QCOMPARE(finalized->getTileProperties().size, QSize(2, 2));
         QCOMPARE(finalized->getTileProperties().interleaved, 16);
         QCOMPARE(finalized->maxTiles(), 64);
+    }
+}
+
+void TestGuiWorkflows::testViceScreenAnchoredMapDiscoveryWorkflow()
+{
+    ScopedVicePreferencesGuard prefs_guard;
+
+    // GUI-01: Rambo Pass-B Scan Maps -> [Live Match] + Flip-Y (no duplicate badge) -> click -> verify inspector & previewState().
+    {
+        const QString rambo_vsf_path = QStringLiteral(SOURCE_DIR "/tests/rambo-game.vsf");
+        QVERIFY2(QFileInfo::exists(rambo_vsf_path), qPrintable(rambo_vsf_path));
+        const vchar64::Result<std::shared_ptr<const vchar64::vice::ViceSnapshot>> rambo_loaded
+            = vchar64::vice::ViceSnapshot::loadFromFile(rambo_vsf_path);
+        QVERIFY2(rambo_loaded.isOk(), qPrintable(rambo_loaded.errorMessage()));
+        const uint8_t* const ram_bank_0 = rambo_loaded.value()->ramBankData(0);
+        QVERIFY(ram_bank_0 != nullptr);
+
+        ImportVICEDialog dialog(nullptr, nullptr, QString(), rambo_vsf_path);
+        dialog.resize(1280, 860);
+        dialog.show();
+        QApplication::processEvents();
+
+        ViceInspectorPanel* const inspector = dialog.findChild<ViceInspectorPanel*>(QStringLiteral("viceInspectorPanel"));
+        QTabBar* const stage_tab_bar = dialog.findChild<QTabBar*>(QStringLiteral("stageTabBar"));
+        QSpinBox* const charset_addr_spin = dialog.findChild<QSpinBox*>(QStringLiteral("charsetAddrSpin"));
+        QSpinBox* const screen_addr_spin = dialog.findChild<QSpinBox*>(QStringLiteral("screenAddrSpin"));
+        QComboBox* const char_mode_combo = dialog.findChild<QComboBox*>(QStringLiteral("charModeCombo"));
+        QRadioButton* const layout_tile_table_radio = dialog.findChild<QRadioButton*>(QStringLiteral("layoutTileTableRadio"));
+        QSpinBox* const tile_table_addr_spin = dialog.findChild<QSpinBox*>(QStringLiteral("tileTableAddrSpin"));
+        QSpinBox* const tile_width_spin = dialog.findChild<QSpinBox*>(QStringLiteral("tileWidthSpin"));
+        QSpinBox* const tile_height_spin = dialog.findChild<QSpinBox*>(QStringLiteral("tileHeightSpin"));
+        QSpinBox* const tile_count_spin = dialog.findChild<QSpinBox*>(QStringLiteral("tileCountSpin"));
+        QComboBox* const tile_layout_combo = dialog.findChild<QComboBox*>(QStringLiteral("tileLayoutCombo"));
+        QPushButton* const scan_maps_btn = dialog.findChild<QPushButton*>(QStringLiteral("scanMapsButton"));
+        QListWidget* const map_list = dialog.findChild<QListWidget*>(QStringLiteral("mapCandidateListWidget"));
+        QPushButton* const crop_btn = dialog.findChild<QPushButton*>(QStringLiteral("duplicateHalfCropButton"));
+        QRadioButton* const map_source_custom_radio = dialog.findChild<QRadioButton*>(QStringLiteral("mapSourceCustomRadio"));
+        QSpinBox* const map_addr_spin = dialog.findChild<QSpinBox*>(QStringLiteral("mapAddrSpin"));
+        QSpinBox* const map_width_spin = dialog.findChild<QSpinBox*>(QStringLiteral("mapWidthSpin"));
+        QSpinBox* const map_height_spin = dialog.findChild<QSpinBox*>(QStringLiteral("mapHeightSpin"));
+        QComboBox* const map_layout_combo = dialog.findChild<QComboBox*>(QStringLiteral("mapLayoutCombo"));
+        QCheckBox* const map_16bit_check = dialog.findChild<QCheckBox*>(QStringLiteral("map16BitCheck"));
+
+        QVERIFY(inspector != nullptr);
+        QVERIFY(stage_tab_bar != nullptr);
+        QVERIFY(charset_addr_spin != nullptr);
+        QVERIFY(screen_addr_spin != nullptr);
+        QVERIFY(char_mode_combo != nullptr);
+        QVERIFY(layout_tile_table_radio != nullptr);
+        QVERIFY(tile_table_addr_spin != nullptr);
+        QVERIFY(tile_width_spin != nullptr);
+        QVERIFY(tile_height_spin != nullptr);
+        QVERIFY(tile_count_spin != nullptr);
+        QVERIFY(tile_layout_combo != nullptr);
+        QVERIFY(scan_maps_btn != nullptr);
+        QVERIFY(map_list != nullptr);
+        QVERIFY(crop_btn != nullptr);
+        QVERIFY(map_source_custom_radio != nullptr);
+        QVERIFY(map_addr_spin != nullptr);
+        QVERIFY(map_width_spin != nullptr);
+        QVERIFY(map_height_spin != nullptr);
+        QVERIFY(map_layout_combo != nullptr);
+        QVERIFY(map_16bit_check != nullptr);
+
+        // Wait for Pass-A completion before mutating controls so onPassAAnalysisFinished cannot race.
+        QTRY_VERIFY_WITH_TIMEOUT(!inspector->isScanning(), 5000);
+
+        // Configure Rambo Charset ($D000 MC) & Screen ($4000).
+        charset_addr_spin->setValue(0xD000);
+        screen_addr_spin->setValue(0x4000);
+        char_mode_combo->setCurrentIndex(1); // Multicolor
+
+        // Switch to Tileset stage and configure Rambo $EF00 8x8 Flip-Y (67 tiles).
+        stage_tab_bar->setCurrentIndex(1);
+        layout_tile_table_radio->click();
+        tile_table_addr_spin->setValue(0xEF00);
+        tile_width_spin->setValue(8);
+        tile_height_spin->setValue(8);
+        tile_count_spin->setValue(67);
+        tile_layout_combo->setCurrentIndex(1); // Interleaved (Flip-Y)
+
+        // Switch to Map stage, trigger explicit Pass-B Scan Maps, and wait for completion.
+        stage_tab_bar->setCurrentIndex(2);
+        scan_maps_btn->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!inspector->isScanning() && map_list->count() > 0, 5000);
+
+        QListWidgetItem* const top_item = map_list->item(0);
+        QVERIFY(top_item != nullptr);
+        const QString top_text = top_item->text();
+        QVERIFY2(top_text.startsWith(QStringLiteral("$E000 (16x238)")), qPrintable(top_text));
+        QVERIFY2(top_text.contains(QStringLiteral("Live Match")), qPrintable(top_text));
+        QVERIFY2(top_text.contains(QStringLiteral("Flip-Y")), qPrintable(top_text));
+        QCOMPARE(top_text.count(QStringLiteral("Flip-Y")), 1);
+        QVERIFY2(top_text.contains(QStringLiteral("Dup")), qPrintable(top_text));
+        QVERIFY(!top_item->icon().isNull());
+
+        // Click top card and verify synced inspector controls + Flip-Y previewState() cell contents.
+        emit map_list->itemClicked(top_item);
+        QApplication::processEvents();
+
+        QVERIFY(map_source_custom_radio->isChecked());
+        QCOMPARE(map_addr_spin->value(), 0xE000);
+        QCOMPARE(map_width_spin->value(), 16);
+        QCOMPARE(map_height_spin->value(), 238);
+        QCOMPARE(map_layout_combo->currentIndex(), 1); // Row-Major (Flip-Y)
+        QCOMPARE(map_16bit_check->isChecked(), false);
+        QVERIFY(crop_btn->isVisible());
+        QVERIFY2(crop_btn->text().contains(QStringLiteral("16x119")), qPrintable(crop_btn->text()));
+
+        const State* const preview = dialog.previewState();
+        QVERIFY(preview != nullptr);
+        QCOMPARE(preview->getMapSize(), QSize(16, 238));
+        for (int x = 0; x < 16; ++x) {
+            QCOMPARE(preview->getTileIndexFromMap(QPoint(x, 237)), static_cast<int>(ram_bank_0[0xE000U + static_cast<size_t>(x)]));
+            QCOMPARE(preview->getTileIndexFromMap(QPoint(x, 0)), static_cast<int>(ram_bank_0[0xEED0U + static_cast<size_t>(x)]));
+        }
+    }
+
+    // GUI-02: 16-bit LE badges, thumbnail precedence (effective_16bit), and activation propagation.
+    {
+        // Part 1 & 2: Standalone ViceInspectorPanel badge formatting + effective_16bit thumbnail precedence.
+        std::vector<std::array<uint8_t, 65536>> banks(1U);
+        banks[0].fill(0U);
+        // Charset at $2000: char 0 = solid background (0x00), char 1 = solid foreground (0xFF).
+        for (size_t row = 0U; row < 8U; ++row) {
+            banks[0][0x2000U + row] = 0x00U;
+            banks[0][0x2008U + row] = 0xFFU;
+        }
+        // 300-tile 2x2 table at $3000:
+        // Tile 0 & Tile 4 = solid black [0,0,0,0]; Tile 1 & Tile 260 (0x0104) = solid white [1,1,1,1].
+        constexpr int kTileCount = 300;
+        for (int tile_id = 0; tile_id < kTileCount; ++tile_id) {
+            const uint8_t ch = (tile_id == 1 || tile_id == 260) ? 1U : 0U;
+            const size_t base = 0x3000U + static_cast<size_t>(tile_id) * 4U;
+            banks[0][base + 0U] = ch;
+            banks[0][base + 1U] = ch;
+            banks[0][base + 2U] = ch;
+            banks[0][base + 3U] = ch;
+        }
+        // Fill $6000, $7000, and $8000 (512 bytes each = 16x16 in 16-bit LE) with repeating [0x04, 0x01]:
+        // - In 8-bit mode: alternating Tile 4 (black) and Tile 1 (white) -> vertical stripes.
+        // - In 16-bit LE mode: every cell is 0x0104 = Tile 260 (white) -> solid white.
+        for (const uint16_t base_addr : { static_cast<uint16_t>(0x6000U), static_cast<uint16_t>(0x7000U), static_cast<uint16_t>(0x8000U) }) {
+            for (size_t i = 0U; i < 512U; i += 2U) {
+                banks[0][static_cast<size_t>(base_addr) + i] = 0x04U;
+                banks[0][static_cast<size_t>(base_addr) + i + 1U] = 0x01U;
+            }
+        }
+
+        std::array<uint8_t, 1024> color_ram { };
+        color_ram.fill(1U);
+        std::array<uint8_t, 64> vic_regs { };
+        vic_regs[0x11] = 0x1BU;
+        vic_regs[0x16] = 0x08U;
+        vic_regs[0x18] = 0x18U;
+        vic_regs[0x21] = 0U;
+
+        const vchar64::Result<std::shared_ptr<const vchar64::vice::ViceSnapshot>> synth_snap_res
+            = vchar64::vice::ViceSnapshot::fromRawMemory(
+                std::move(banks),
+                color_ram,
+                vic_regs,
+                0x03U,
+                false,
+                QStringLiteral("Synthetic16BitThumb"));
+        QVERIFY(synth_snap_res.isOk());
+
+        vchar64::vice::ViceRipSession synth_session;
+        synth_session.setSnapshot(synth_snap_res.value());
+        vchar64::vice::ViceRipConfig synth_cfg = vchar64::vice::ViceRipSession::makeDefaultConfig(*synth_snap_res.value());
+        synth_cfg.charsetOrBitmapAddress = 0x2000U;
+        synth_cfg.screenRamAddress = 0x0400U;
+        synth_cfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_HIRES);
+        synth_cfg.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_GLOBAL);
+        synth_cfg.tilesetMode = vchar64::vice::ViceTilesetMode::kTileTable;
+        synth_cfg.tileTableAddress = 0x3000U;
+        synth_cfg.tileSize = QSize(2, 2);
+        synth_cfg.tileCount = kTileCount;
+        synth_cfg.tileLayout = vchar64::vice::ViceTileLayout::kInterleavedRowMajor;
+        synth_session.setConfig(synth_cfg);
+        QVERIFY(synth_session.syncDirtyStages() != 0U);
+        const State* const synth_preview = synth_session.previewState();
+        QVERIFY(synth_preview != nullptr);
+
+        ViceInspectorPanel standalone_inspector;
+        standalone_inspector.show();
+        standalone_inspector.setStage(ViceViewportToolbar::StageKind::kMap);
+
+        vchar64::vice::MapDiscovery live_8bit;
+        live_8bit.address = 0x6000U;
+        live_8bit.width = 16;
+        live_8bit.height = 16;
+        live_8bit.suggestedLayout = vchar64::vice::ViceMapLayout::kRowMajorFlipY;
+        live_8bit.layoutInferred = true;
+        live_8bit.matchedLiveScreen = true;
+        live_8bit.is16BitLE = false;
+        live_8bit.screenMatchRatio = 0.94;
+
+        vchar64::vice::MapDiscovery live_16bit;
+        live_16bit.address = 0x7000U;
+        live_16bit.width = 16;
+        live_16bit.height = 16;
+        live_16bit.suggestedLayout = vchar64::vice::ViceMapLayout::kRowMajor;
+        live_16bit.layoutInferred = true;
+        live_16bit.matchedLiveScreen = true;
+        live_16bit.is16BitLE = true;
+        live_16bit.screenMatchRatio = 1.0;
+
+        vchar64::vice::MapDiscovery live_structural;
+        live_structural.address = 0x0900U;
+        live_structural.width = 8;
+        live_structural.height = 32;
+        live_structural.suggestedLayout = vchar64::vice::ViceMapLayout::kRowMajorFlipY;
+        live_structural.layoutInferred = true;
+        live_structural.matchedLiveScreen = true;
+        live_structural.is16BitLE = false;
+        live_structural.screenMatchRatio = 0.0;
+
+        vchar64::vice::MapDiscovery stat_fallback;
+        stat_fallback.address = 0x8000U;
+        stat_fallback.width = 16;
+        stat_fallback.height = 16;
+        stat_fallback.suggestedLayout = vchar64::vice::ViceMapLayout::kRowMajor;
+        stat_fallback.layoutInferred = false;
+        stat_fallback.matchedLiveScreen = false;
+        stat_fallback.is16BitLE = false;
+        stat_fallback.screenMatchRatio = 0.0;
+
+        standalone_inspector.setMapDiscoveries({ live_8bit, live_16bit, live_structural, stat_fallback }, false);
+        QListWidget* const list = standalone_inspector.mapCandidateListWidget();
+        QVERIFY(list != nullptr);
+        QCOMPARE(list->count(), 4);
+
+        const QString text0 = list->item(0)->text();
+        QVERIFY2(text0.contains(QStringLiteral("Live Match 94%")), qPrintable(text0));
+        QCOMPARE(text0.count(QStringLiteral("Flip-Y")), 1);
+        QVERIFY2(!text0.contains(QStringLiteral("16-bit")), qPrintable(text0));
+
+        const QString text1 = list->item(1)->text();
+        QVERIFY2(text1.contains(QStringLiteral("Live Match 100%")), qPrintable(text1));
+        QVERIFY2(text1.contains(QStringLiteral("Row-Major")), qPrintable(text1));
+        QVERIFY2(text1.contains(QStringLiteral("16-bit")), qPrintable(text1));
+
+        const QString text2 = list->item(2)->text();
+        QVERIFY2(text2.contains(QStringLiteral("Live Match")), qPrintable(text2));
+        QVERIFY2(!text2.contains(QStringLiteral("0%")), qPrintable(text2));
+        QCOMPARE(text2.count(QStringLiteral("Flip-Y")), 1);
+
+        const QString text3 = list->item(3)->text();
+        QVERIFY2(!text3.contains(QStringLiteral("Live Match")), qPrintable(text3));
+        QVERIFY2(!text3.contains(QStringLiteral("16-bit")), qPrintable(text3));
+
+        standalone_inspector.refreshThumbnails(synth_preview, synth_snap_res.value().get(), 0, vchar64::vice::ViceMapLayout::kRowMajor, false);
+        const QImage img0_ui_false = list->item(0)->icon().pixmap(48, 48).toImage();
+        const QImage img1_ui_false = list->item(1)->icon().pixmap(48, 48).toImage();
+        const QImage img3_ui_false = list->item(3)->icon().pixmap(48, 48).toImage();
+        QVERIFY(!img0_ui_false.isNull());
+        QVERIFY(!img1_ui_false.isNull());
+        QVERIFY(!img3_ui_false.isNull());
+        QVERIFY(img0_ui_false != img1_ui_false);
+
+        standalone_inspector.refreshThumbnails(synth_preview, synth_snap_res.value().get(), 0, vchar64::vice::ViceMapLayout::kRowMajor, true);
+        const QImage img0_ui_true = list->item(0)->icon().pixmap(48, 48).toImage();
+        const QImage img1_ui_true = list->item(1)->icon().pixmap(48, 48).toImage();
+        const QImage img3_ui_true = list->item(3)->icon().pixmap(48, 48).toImage();
+        QCOMPARE(img0_ui_false, img0_ui_true);
+        QCOMPARE(img1_ui_false, img1_ui_true);
+        QVERIFY(img3_ui_false != img3_ui_true);
+
+        // Part 3: ImportVICEDialog end-to-end 16-bit LE discovery + onMapDiscoveryActivated & onMapDuplicateHalfCropActivated.
+        QTemporaryDir temp_dir;
+        QVERIFY(temp_dir.isValid());
+        const QString synth_vsf_path = temp_dir.filePath(QStringLiteral("synthetic_16bit_map.vsf"));
+        QVERIFY(WriteSynthetic16BitMapViceSnapshot(synth_vsf_path));
+
+        ImportVICEDialog dialog(nullptr, nullptr, QString(), synth_vsf_path);
+        dialog.resize(1280, 860);
+        dialog.show();
+        QApplication::processEvents();
+
+        ViceInspectorPanel* const inspector = dialog.findChild<ViceInspectorPanel*>(QStringLiteral("viceInspectorPanel"));
+        QTabBar* const stage_tab_bar = dialog.findChild<QTabBar*>(QStringLiteral("stageTabBar"));
+        QRadioButton* const layout_tile_table_radio = dialog.findChild<QRadioButton*>(QStringLiteral("layoutTileTableRadio"));
+        QSpinBox* const tile_table_addr_spin = dialog.findChild<QSpinBox*>(QStringLiteral("tileTableAddrSpin"));
+        QSpinBox* const tile_width_spin = dialog.findChild<QSpinBox*>(QStringLiteral("tileWidthSpin"));
+        QSpinBox* const tile_height_spin = dialog.findChild<QSpinBox*>(QStringLiteral("tileHeightSpin"));
+        QSpinBox* const tile_count_spin = dialog.findChild<QSpinBox*>(QStringLiteral("tileCountSpin"));
+        QComboBox* const tile_layout_combo = dialog.findChild<QComboBox*>(QStringLiteral("tileLayoutCombo"));
+        QPushButton* const scan_maps_btn = dialog.findChild<QPushButton*>(QStringLiteral("scanMapsButton"));
+        QListWidget* const map_list = dialog.findChild<QListWidget*>(QStringLiteral("mapCandidateListWidget"));
+        QRadioButton* const map_source_custom_radio = dialog.findChild<QRadioButton*>(QStringLiteral("mapSourceCustomRadio"));
+        QSpinBox* const map_addr_spin = dialog.findChild<QSpinBox*>(QStringLiteral("mapAddrSpin"));
+        QSpinBox* const map_width_spin = dialog.findChild<QSpinBox*>(QStringLiteral("mapWidthSpin"));
+        QSpinBox* const map_height_spin = dialog.findChild<QSpinBox*>(QStringLiteral("mapHeightSpin"));
+        QCheckBox* const map_16bit_check = dialog.findChild<QCheckBox*>(QStringLiteral("map16BitCheck"));
+
+        QVERIFY(inspector != nullptr);
+        QVERIFY(stage_tab_bar != nullptr);
+        QVERIFY(layout_tile_table_radio != nullptr);
+        QVERIFY(tile_table_addr_spin != nullptr);
+        QVERIFY(tile_width_spin != nullptr);
+        QVERIFY(tile_height_spin != nullptr);
+        QVERIFY(tile_count_spin != nullptr);
+        QVERIFY(tile_layout_combo != nullptr);
+        QVERIFY(scan_maps_btn != nullptr);
+        QVERIFY(map_list != nullptr);
+        QVERIFY(map_source_custom_radio != nullptr);
+        QVERIFY(map_addr_spin != nullptr);
+        QVERIFY(map_width_spin != nullptr);
+        QVERIFY(map_height_spin != nullptr);
+        QVERIFY(map_16bit_check != nullptr);
+
+        QTRY_VERIFY_WITH_TIMEOUT(!inspector->isScanning(), 5000);
+
+        stage_tab_bar->setCurrentIndex(1);
+        layout_tile_table_radio->click();
+        tile_table_addr_spin->setValue(0x3000);
+        tile_width_spin->setValue(2);
+        tile_height_spin->setValue(2);
+        tile_count_spin->setValue(300);
+        tile_layout_combo->setCurrentIndex(0); // Interleaved (Row-Major)
+
+        stage_tab_bar->setCurrentIndex(2);
+        scan_maps_btn->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!inspector->isScanning() && map_list->count() > 0, 5000);
+
+        QListWidgetItem* const top_16bit_item = map_list->item(0);
+        QVERIFY(top_16bit_item != nullptr);
+        const QString top_16bit_text = top_16bit_item->text();
+        QVERIFY2(top_16bit_text.startsWith(QStringLiteral("$8000 (24x20)")), qPrintable(top_16bit_text));
+        QVERIFY2(top_16bit_text.contains(QStringLiteral("Live Match 100%")), qPrintable(top_16bit_text));
+        QVERIFY2(top_16bit_text.contains(QStringLiteral("16-bit")), qPrintable(top_16bit_text));
+
+        // Verify onMapDiscoveryActivated propagates is16BitLE == true into config, checkbox, and previewState().
+        emit map_list->itemClicked(top_16bit_item);
+        QApplication::processEvents();
+
+        QVERIFY(map_source_custom_radio->isChecked());
+        QCOMPARE(map_16bit_check->isChecked(), true);
+        QCOMPARE(map_addr_spin->value(), 0x8000);
+        QCOMPARE(map_width_spin->value(), 24);
+        QCOMPARE(map_height_spin->value(), 20);
+
+        const State* const preview_16bit = dialog.previewState();
+        QVERIFY(preview_16bit != nullptr);
+        QCOMPARE(preview_16bit->getMapSize(), QSize(24, 20));
+        QCOMPARE(preview_16bit->getTileIndexFromMap(QPoint(0, 0)), 275);
+        QCOMPARE(preview_16bit->getTileIndexFromMap(QPoint(5, 5)), 290);
+
+        // Verify onMapDuplicateHalfCropActivated also propagates is16BitLE == true.
+        map_16bit_check->setChecked(false);
+        QApplication::processEvents();
+        QCOMPARE(map_16bit_check->isChecked(), false);
+        QVERIFY(!inspector->mapDiscoveries().empty());
+        const vchar64::vice::MapDiscovery crop_disc = inspector->mapDiscoveries()[0];
+        QVERIFY(crop_disc.is16BitLE);
+        emit inspector->mapDuplicateHalfCropActivated(crop_disc, QRect(0, 0, 24, 10));
+        QApplication::processEvents();
+
+        QCOMPARE(map_16bit_check->isChecked(), true);
+        ViceViewportCanvas* const map_canvas = dialog.findChild<ViceViewportCanvas*>(QStringLiteral("mapPreview"));
+        QVERIFY(map_canvas != nullptr);
+        QCOMPARE(map_canvas->cropRect(), std::optional<QRect> { QRect(0, 0, 24, 10) });
+
+        // Finalizing applies the non-destructive crop while preserving 16-bit LE tile IDs >= 256.
+        dialog.accept();
+        QApplication::processEvents();
+        const std::unique_ptr<State> finalized_cropped = dialog.takeImportedState();
+        QVERIFY(finalized_cropped != nullptr);
+        QCOMPARE(finalized_cropped->getMapSize(), QSize(24, 10));
+        QCOMPARE(finalized_cropped->getTileIndexFromMap(QPoint(0, 0)), 275);
+        QCOMPARE(finalized_cropped->getTileIndexFromMap(QPoint(5, 5)), 290);
     }
 }
 

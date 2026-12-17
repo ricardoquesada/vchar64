@@ -918,6 +918,9 @@ void ViceInspectorPanel::refreshThumbnails(
             if (QListWidgetItem* const item = _mapCandidateListWidget->item(i)) {
                 const vchar64::vice::MapDiscovery& discovery = _mapDiscoveries[static_cast<size_t>(i)];
                 const vchar64::vice::ViceMapLayout effective_layout = discovery.layoutInferred ? discovery.suggestedLayout : map_layout;
+                // Honor a live match's verified cell width so an 8-bit hit renders
+                // cleanly even when the UI 16-bit checkbox is enabled.
+                const bool effective_16bit = discovery.matchedLiveScreen ? discovery.is16BitLE : map_16bit_le;
                 const QImage thumb = vchar64::RenderViceMapCandidateThumbnail(
                     atlas,
                     ram_64k,
@@ -925,7 +928,7 @@ void ViceInspectorPanel::refreshThumbnails(
                     discovery.width,
                     discovery.height,
                     effective_layout,
-                    map_16bit_le,
+                    effective_16bit,
                     kMapThumbW,
                     kMapThumbH);
                 if (!thumb.isNull()) {
@@ -2594,8 +2597,19 @@ void ViceInspectorPanel::rebuildMapList()
                             .arg(mp.width)
                             .arg(mp.height);
         QStringList details;
-        if (mp.layoutInferred && mp.suggestedLayout != vchar64::vice::ViceMapLayout::kRowMajor) {
+        if (mp.matchedLiveScreen) {
+            // Structural SEUCK matches set matchedLiveScreen with a zero match ratio.
+            if (mp.screenMatchRatio > 0.0) {
+                details.append(tr("Live Match %1%").arg(static_cast<int>(mp.screenMatchRatio * 100.0 + 0.5)));
+            } else {
+                details.append(tr("Live Match"));
+            }
             details.append(MapLayoutShortName(mp.suggestedLayout));
+        } else if (mp.layoutInferred && mp.suggestedLayout != vchar64::vice::ViceMapLayout::kRowMajor) {
+            details.append(MapLayoutShortName(mp.suggestedLayout));
+        }
+        if (mp.is16BitLE) {
+            details.append(tr("16-bit"));
         }
         if (mp.isDuplicateHalf) {
             details.append(tr("Dup %1%").arg(static_cast<int>(mp.nonDominantMatch * 100.0 + 0.5)));

@@ -2169,9 +2169,11 @@ void ImportVICEDialog::startPassBMapScan()
     _passBMapInFlight = true;
     _inspectorPanel->setScanning(true, tr("Scanning maps..."));
 
+    // Capture a value snapshot of cfg so the worker runs screen-anchored
+    // matching safely off the UI thread.
     QObject* const receiver = this;
     QPointer<ImportVICEDialog> weak_self(this);
-    _analysisPool.start([receiver, weak_self, snapshot, ram_bank, max_tile, map_layout, excludes = std::move(excludes), generation, cancel_flag]() {
+    _analysisPool.start([receiver, weak_self, snapshot, cfg, ram_bank, max_tile, map_layout, excludes = std::move(excludes), generation, cancel_flag]() {
         if (cancel_flag->load(std::memory_order_relaxed)) {
             return;
         }
@@ -2181,7 +2183,9 @@ void ImportVICEDialog::startPassBMapScan()
             max_tile,
             map_layout,
             excludes,
-            cancel_flag.get());
+            cancel_flag.get(),
+            12,
+            &cfg);
         if (scan_result.wasCanceled || cancel_flag->load(std::memory_order_relaxed)) {
             return;
         }
@@ -2833,7 +2837,7 @@ void ImportVICEDialog::onMapDiscoveryActivated(const vchar64::vice::MapDiscovery
     if (discovery.layoutInferred) {
         cfg.mapLayout = discovery.suggestedLayout;
     }
-    cfg.map16BitLE = false;
+    cfg.map16BitLE = discovery.is16BitLE;
     cfg.mapCropRect.reset();
     setActiveStage(ViceViewportToolbar::StageKind::kMap, false);
     applyConfigChange(cfg);
@@ -2856,7 +2860,7 @@ void ImportVICEDialog::onMapDuplicateHalfCropActivated(
     if (discovery.layoutInferred) {
         cfg.mapLayout = discovery.suggestedLayout;
     }
-    cfg.map16BitLE = false;
+    cfg.map16BitLE = discovery.is16BitLE;
     cfg.mapCropRect = crop;
     setActiveStage(ViceViewportToolbar::StageKind::kMap, false);
     applyConfigChange(cfg);
