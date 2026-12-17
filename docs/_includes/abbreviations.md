@@ -1,7 +1,7 @@
 *[VIC-II]: Video Interface Chip II (MOS 6567/6569), the graphics chip inside the Commodore 64 and Commodore 128.
 *[ECM]: Extended Color Mode ($D011 bit 6), limiting the charset to 64 glyphs while allowing 4 independent background colors per cell.
 *[MCM]: Multicolor Mode ($D016 bit 4), trading horizontal resolution (4x8 double-wide pixels) for up to 4 colors per character cell.
-*[CTM]: CharPad project file format (v4, v5, and v9 / CharPad Pro).
+*[CTM]: CharPad project file format (v4–v9 / CharPad Pro).
 *[PRG]: Commodore binary program format with a 2-byte little-endian load address header.
 *[PETSCII]: PET Standard Code of Information Interchange, Commodore's 8-bit character encoding.
 *[VPL]: VICE Palette file (`.vpl`) defining custom RGB values for all 16 VIC-II colors.

@@ -15,8 +15,8 @@ limitations under the License.
 ****************************************************************************/
 
 // Headless binary file parsers and packed on-disk wire headers for
-// `vchar64_core`, covering VChar64 projects (v1-v6), CharPad CTM (v4, v5, and
-// v9), Koala Painter bitmaps, and C64 PRG/raw charsets.
+// `vchar64_core`, covering VChar64 projects (v1-v6), CharPad CTM (v4-v9),
+// Koala Painter bitmaps, and C64 PRG/raw charsets.
 
 #ifndef VCHAR64_STATEIMPORT_H_
 #define VCHAR64_STATEIMPORT_H_
@@ -92,20 +92,23 @@ public:
         const QString& filename,
         quint16* outAddress = nullptr);
 
-    // Loads a CharPad `.ctm` v4 (24-byte header), v5 (20-byte header), or v9
-    // (19-byte header) project.
+    // Loads a CharPad `.ctm` v4 (24-byte header), v5 (20-byte header), v6
+    // (10-byte header), v7 (12-byte header), v8 (14-byte header, version 8 or
+    // prototype 82), or v9 (19-byte header) project.
     //
-    // Peeks only the 4-byte `"CTM"` + version prefix before dispatching to
-    // `loadCTM4()`, `loadCTM5()`, or `loadCTM9()`, avoiding cross-struct
-    // reinterpret-cast UB across differently sized headers. `loadCTM4()` and
-    // `loadCTM5()` preserve high-nybble character materials (`_charMaterials`)
-    // and per-character colors (`FOREGROUND_COLOR_PER_CHAR_DEF`); `loadCTM5()`
-    // supports both expanded (`Formulaic`) and unexpanded Tile System
-    // (`Arbitrary`, 1..1,024 tiles) files. `loadCTM9()` supports all five
-    // CharPad Pro display modes (`Text_HR`, `Text_MC`, `Text_EC`, `Bitmap_HR`,
-    // and `Bitmap_MC`) with block-framed `$DA $Bn` payloads, up to 4,096 Bitmap
-    // cells/tiles, per-char colors (`FOREGROUND_COLOR_PER_CHAR_DEF`),
-    // `CHARMATRS`, `TILETAGS`, and `TILENAMES`.
+    // Peeks only the 4-byte `"CTM"` + version prefix before dispatching to the
+    // matching version loader, avoiding cross-struct reinterpret-cast UB across
+    // differently sized headers. `loadCTM4()` and `loadCTM5()` preserve
+    // high-nybble character materials (`_charMaterials`) and per-character
+    // colors (`FOREGROUND_COLOR_PER_CHAR_DEF`); `loadCTM5()` supports both
+    // expanded (`Formulaic`) and unexpanded Tile System (`Arbitrary`,
+    // 1..1,024 tiles) files. `loadCTM6()` (Hi-Res/Multicolor) and `loadCTM7()`
+    // (adding ECM) parse block-framed `$DA $Bn` payloads with combined
+    // `CHARATTS` (`MMMMCCCC`), `TILETAGS`, and `TILENAMES`. `loadCTM8()` and
+    // `loadCTM9()` support all five CharPad Pro display modes (`Text_HR`,
+    // `Text_MC`, `Text_EC`, `Bitmap_HR`, and `Bitmap_MC`) with up to 4,096
+    // Bitmap cells/tiles, separate `CHARMATRS`, `MTRXCOLRS_*`, `TILETAGS`, and
+    // `TILENAMES` (plus Flexi-Grid settings in v9).
     [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadCTM(
         State& state,
         QIODevice& device);
@@ -169,6 +172,41 @@ public:
         uint16_t map_height; // 16-bit LE map height.
     };
     static_assert(sizeof(CTMHeader5) == 20, "Invalid CTMHeader5 size");
+
+    // Packed 10-byte CharPad v6 file header (`"CTM\x06"`).
+    struct CTMHeader6 {
+        char id[3]; // "CTM".
+        uint8_t version; // Version 6.
+        uint8_t bg_colors[3]; // VIC Bg0 ($D021), Bg1 ($D022), Bg2 ($D023).
+        uint8_t char_color; // Character colour (0-15, used when color_method == 0).
+        uint8_t color_method; // 0 = Per-project, 1 = Per-tile, 2 = Per-char.
+        uint8_t flags; // Bit 0: MCMODE (Multicolour), bit 1: TILESYS (Tile System enable).
+    };
+    static_assert(sizeof(CTMHeader6) == 10, "Invalid CTMHeader6 size");
+
+    // Packed 12-byte CharPad v7 file header (`"CTM\x07"`).
+    struct CTMHeader7 {
+        char id[3]; // "CTM".
+        uint8_t version; // Version 7.
+        uint8_t bg_colors[4]; // VIC Bg0 ($D021), Bg1 ($D022), Bg2 ($D023), Bg3 ($D024).
+        uint8_t char_color; // Character colour (0-15, used when color_method == 0).
+        uint8_t color_method; // 0 = Per-project, 1 = Per-tile, 2 = Per-char.
+        uint8_t display_mode; // 0 = Hi-res, 1 = Multi-colour, 2 = Extended Colour.
+        uint8_t flags; // Bit 0: TILESYS (Tile System enable).
+    };
+    static_assert(sizeof(CTMHeader7) == 12, "Invalid CTMHeader7 size");
+
+    // Packed 14-byte CharPad Pro v8 file header (`"CTM\x08"` or prototype `"CTM\x52"` [82]).
+    struct CTMHeader8 {
+        char id[3]; // "CTM".
+        uint8_t version; // Version 8 (or 82 from an earlier CharPad 3.0 prototype).
+        uint8_t display_mode; // 0 = Text_HR, 1 = Text_MC, 2 = Text_EC, 3 = Bitmap_HR, 4 = Bitmap_MC.
+        uint8_t color_method; // 0 = Per-project, 1 = Per-tile, 2 = Per-char.
+        uint8_t flags; // Bit 0: TILESYS (Tile System enable).
+        uint8_t bg_colors[4]; // VIC Bg0 ($D021), Bg1 ($D022), Bg2 ($D023), Bg3 ($D024).
+        uint8_t proj_colors[3]; // Per-project colors: [0]=CmxLo, [1]=VmxLo, [2]=VmxHi.
+    };
+    static_assert(sizeof(CTMHeader8) == 14, "Invalid CTMHeader8 size");
 
     // Packed 19-byte CharPad Pro v9 file header (`"CTM\x09"`).
     struct CTMHeader9 {
@@ -241,6 +279,15 @@ private:
         State& state,
         QIODevice& device);
     [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadCTM5(
+        State& state,
+        QIODevice& device);
+    [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadCTM6(
+        State& state,
+        QIODevice& device);
+    [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadCTM7(
+        State& state,
+        QIODevice& device);
+    [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadCTM8(
         State& state,
         QIODevice& device);
     [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadCTM9(
