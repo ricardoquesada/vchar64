@@ -158,7 +158,11 @@ int EffectiveMaxTilesForConfig(const ViceRipConfig& config) noexcept
         return std::clamp(config.tileCount, 1, State::kMaxArbitraryTiles);
     }
     if (config.tilesetMode == ViceTilesetMode::kFormulaic) {
-        return State::formulaMaxTiles(BuildFormulaicTileProperties(config), 256);
+        // Match RipTilesetTable() and FindMapsMatchingLiveScreen() by honoring
+        // ECM's 64-character budget instead of assuming 256 glyphs.
+        return State::formulaMaxTiles(
+            BuildFormulaicTileProperties(config),
+            FormulaicCharBudget(config.characterMode));
     }
     return 256;
 }

@@ -26,6 +26,7 @@ limitations under the License.
 #include <map>
 #include <memory>
 #include <optional>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -155,7 +156,8 @@ constexpr std::array<std::pair<int, int>, 6> kDormantTileSizes { {
     const vchar64::vice::TilesetDiscovery& tileset,
     int tile_index,
     int sub_x,
-    int sub_y) noexcept
+    int sub_y,
+    int char_budget = 256) noexcept
 {
     if (tileset.sourceKind == vchar64::vice::TilesetSourceKind::kFormulaicCharset) {
         const State::TileProperties props {
@@ -164,7 +166,7 @@ constexpr std::array<std::pair<int, int>, 6> kDormantTileSizes { {
             tileset.formulaicLayoutMode,
             0
         };
-        const int ch = State::formulaTileCharIndex(props, tile_index, sub_x, sub_y, 256);
+        const int ch = State::formulaTileCharIndex(props, tile_index, sub_x, sub_y, char_budget);
         return (ch >= 0) ? static_cast<uint8_t>(ch & 0xFF) : uint8_t { 0U };
     }
     return ReadTileCharFromRam(
@@ -186,15 +188,16 @@ constexpr std::array<std::pair<int, int>, 6> kDormantTileSizes { {
     const vchar64::vice::TilesetDiscovery& tileset,
     int top_tile,
     int bottom_tile,
-    const vchar64::vice::CharsetSeamLuts& seam_luts) noexcept
+    const vchar64::vice::CharsetSeamLuts& seam_luts,
+    int char_budget = 256) noexcept
 {
     const int tile_width = tileset.tileSize.width();
     const int tile_height = tileset.tileSize.height();
     int sum = 0;
     int count = 0;
     for (int x = 0; x < tile_width; ++x) {
-        const uint8_t top_char = ReadTilesetChar(ram_64k, tileset, top_tile, x, tile_height - 1);
-        const uint8_t bottom_char = ReadTilesetChar(ram_64k, tileset, bottom_tile, x, 0);
+        const uint8_t top_char = ReadTilesetChar(ram_64k, tileset, top_tile, x, tile_height - 1, char_budget);
+        const uint8_t bottom_char = ReadTilesetChar(ram_64k, tileset, bottom_tile, x, 0, char_budget);
         const int8_t similarity = seam_luts.vSeam[static_cast<size_t>(top_char) * 256U + bottom_char];
         if (similarity >= 0) {
             sum += static_cast<int>(similarity);
@@ -211,15 +214,16 @@ constexpr std::array<std::pair<int, int>, 6> kDormantTileSizes { {
     const vchar64::vice::TilesetDiscovery& tileset,
     int left_tile,
     int right_tile,
-    const vchar64::vice::CharsetSeamLuts& seam_luts) noexcept
+    const vchar64::vice::CharsetSeamLuts& seam_luts,
+    int char_budget = 256) noexcept
 {
     const int tile_width = tileset.tileSize.width();
     const int tile_height = tileset.tileSize.height();
     int sum = 0;
     int count = 0;
     for (int y = 0; y < tile_height; ++y) {
-        const uint8_t left_char = ReadTilesetChar(ram_64k, tileset, left_tile, tile_width - 1, y);
-        const uint8_t right_char = ReadTilesetChar(ram_64k, tileset, right_tile, 0, y);
+        const uint8_t left_char = ReadTilesetChar(ram_64k, tileset, left_tile, tile_width - 1, y, char_budget);
+        const uint8_t right_char = ReadTilesetChar(ram_64k, tileset, right_tile, 0, y, char_budget);
         const int8_t similarity = seam_luts.hSeam[static_cast<size_t>(left_char) * 256U + right_char];
         if (similarity >= 0) {
             sum += static_cast<int>(similarity);
@@ -235,7 +239,8 @@ constexpr std::array<std::pair<int, int>, 6> kDormantTileSizes { {
     const uint8_t* ram_64k,
     const vchar64::vice::TilesetDiscovery& tileset,
     const vchar64::vice::MapDiscovery& map_discovery,
-    const vchar64::vice::CharsetSeamLuts& seam_luts) noexcept
+    const vchar64::vice::CharsetSeamLuts& seam_luts,
+    int char_budget = 256) noexcept
 {
     const int map_w = map_discovery.width;
     const int map_h = map_discovery.height;
@@ -261,17 +266,17 @@ constexpr std::array<std::pair<int, int>, 6> kDormantTileSizes { {
             const int t0 = static_cast<int>(ram_64k[map_start + y * map_w + x]);
             const int t1 = static_cast<int>(ram_64k[map_start + (y + 1) * map_w + x]);
             if (t0 < tile_count && t1 < tile_count && t0 != t1) {
-                const std::pair<int, int> rm = TilesetVerticalBorderMatch(ram_64k, tileset, t0, t1, seam_luts);
+                const std::pair<int, int> rm = TilesetVerticalBorderMatch(ram_64k, tileset, t0, t1, seam_luts, char_budget);
                 rm_sum += rm.first;
                 rm_count += rm.second;
-                const std::pair<int, int> fy = TilesetVerticalBorderMatch(ram_64k, tileset, t1, t0, seam_luts);
+                const std::pair<int, int> fy = TilesetVerticalBorderMatch(ram_64k, tileset, t1, t0, seam_luts, char_budget);
                 fy_sum += fy.first;
                 fy_count += fy.second;
             }
             if (x + 1 < map_w) {
                 const int tr = static_cast<int>(ram_64k[map_start + y * map_w + x + 1]);
                 if (t0 < tile_count && tr < tile_count && t0 != tr) {
-                    const std::pair<int, int> hm = TilesetHorizontalBorderMatch(ram_64k, tileset, t0, tr, seam_luts);
+                    const std::pair<int, int> hm = TilesetHorizontalBorderMatch(ram_64k, tileset, t0, tr, seam_luts, char_budget);
                     h_sum += hm.first;
                     h_count += hm.second;
                 }
@@ -387,12 +392,15 @@ constexpr std::array<std::pair<int, int>, 6> kDormantTileSizes { {
     return { sum, count };
 }
 
-// Computes the exact maximum byte value observed inside a map candidate's RAM
-// footprint.
+// Computes the exact maximum byte value observed inside an 8-bit map
+// candidate's RAM footprint. Returns 0 for 16-bit LE maps.
 [[nodiscard]] int ObservedMaxTileInMap(
     const uint8_t* ram_64k,
     const vchar64::vice::MapDiscovery& map_discovery) noexcept
 {
+    if (map_discovery.is16BitLE) {
+        return 0;
+    }
     const int cells = std::max(1, map_discovery.width) * std::max(1, map_discovery.height);
     const int start = static_cast<int>(map_discovery.address);
     const int end = std::min(kRamSizeBytes, start + cells);
@@ -660,178 +668,2141 @@ constexpr std::array<std::pair<int, int>, 6> kDormantTileSizes { {
     return discovery;
 }
 
-// Reverse-maps live Screen RAM cells into tile IDs using a discovered RAM tile
-// table, then searches 64 KiB RAM for a world map containing that tile grid.
-[[nodiscard]] std::optional<vchar64::vice::MapDiscovery> FindWorldMapMatchingLiveScreen(
-    const uint8_t* ram_64k,
-    const std::vector<uint8_t>& excluded,
-    uint16_t screen_ram_address,
+// Builds a `ViceRipConfig` from a Pass-A `TilesetDiscovery` so live-screen
+// reverse-lookup routes through the shared `FindMapsMatchingLiveScreen` solver.
+[[nodiscard]] vchar64::vice::ViceRipConfig BuildRipConfigFromTilesetDiscovery(
     const vchar64::vice::TilesetDiscovery& tileset,
-    int screen_offset_y)
+    uint16_t screen_ram_address,
+    uint8_t character_mode) noexcept
 {
-    const int tile_w = tileset.tileSize.width();
-    const int tile_h = tileset.tileSize.height();
-    const int tile_count = tileset.tileCount;
-    if (tile_w < 1 || tile_h < 1 || tile_count < 4 || tile_count > 256) {
-        return std::nullopt;
+    vchar64::vice::ViceRipConfig config;
+    config.charsetOrBitmapAddress = tileset.charsetAddress;
+    config.screenRamAddress = screen_ram_address;
+    config.characterMode = character_mode;
+    config.tileSize = tileset.tileSize;
+    config.tileCount = tileset.tileCount;
+    config.tileLayout = tileset.layout;
+    if (tileset.sourceKind == vchar64::vice::TilesetSourceKind::kFormulaicCharset) {
+        config.tilesetMode = vchar64::vice::ViceTilesetMode::kFormulaic;
+        config.formulaicLayoutMode = tileset.formulaicLayoutMode;
+        config.tileInterleaved = tileset.tileInterleaved;
+    } else {
+        config.tilesetMode = vchar64::vice::ViceTilesetMode::kTileTable;
+        config.tileTableAddress = tileset.address;
     }
-    const int cols = kScreenWidth / tile_w;
-    const int rows = (kScreenHeight - screen_offset_y) / tile_h;
-    if (cols < 5 || rows < 4) {
-        return std::nullopt;
+    return config;
+}
+
+// Flat tile catalog and 1-to-many character-block equivalence table built in
+// Stage 1 of `FindMapsMatchingLiveScreen`.
+struct ScreenAnchoredTileCatalog {
+    int tile_w = 1;
+    int tile_h = 1;
+    int tile_area = 1;
+    int tile_count = 0;
+    // True when ECM screen bytes must be masked with `& 0x3FU` (bits 6..7
+    // hold background color selectors).
+    bool mask_screen_ecm = false;
+    bool has_per_tile_colors = false;
+    // Row-major `tile_count * tile_area` character matrix; tile `t` occupies
+    // `[t * tile_area, (t + 1) * tile_area)`.
+    std::vector<uint8_t> flat_tiles;
+    // Maps each tile ID to a compact visual equivalence class so aliased tiles
+    // with identical characters count as one pattern in Stage 4 checks.
+    std::vector<int> tile_to_class_id;
+    int class_count = 0;
+    // 1-to-many lookup mapping each `W * H` character block to all matching
+    // tile IDs, preserving aliases that differ only in color or collision.
+    std::map<std::vector<uint8_t>, std::vector<uint16_t>> block_to_tiles;
+    // 4-bit foreground color nibble per tile when FOREGROUND_COLOR_PER_TILE is active.
+    std::vector<uint8_t> per_tile_colors;
+};
+
+// Reads one 4-bit Screen Color RAM nibble honoring custom RAM
+// (`colorRamAddress >= 0`) or the 1,024-byte hardware `$D800` buffer.
+[[nodiscard]] inline uint8_t ReadScreenColorNibble(
+    const uint8_t* ram_64k,
+    const uint8_t* color_ram_1024,
+    const vchar64::vice::ViceRipConfig& config,
+    int screen_idx) noexcept
+{
+    if (config.colorRamAddress >= 0) {
+        return static_cast<uint8_t>(ReadRam(ram_64k, config.colorRamAddress + screen_idx) & 0x0FU);
+    }
+    if (color_ram_1024 != nullptr && screen_idx >= 0 && screen_idx < 1024) {
+        return static_cast<uint8_t>(color_ram_1024[static_cast<size_t>(screen_idx)] & 0x0FU);
+    }
+    return State::TILE_COLORS_DEFAULT;
+}
+
+// Narrows duplicate-character tile candidates to those matching the majority
+// Screen Color RAM nibble inside `[scr_x0..scr_x0+vis_w) x [scr_y0..scr_y0+vis_h)`.
+// Retains the unfiltered candidate set if the intersection is empty.
+void NarrowCandidatesByColorRam(
+    const uint8_t* ram_64k,
+    const uint8_t* color_ram_1024,
+    const vchar64::vice::ViceRipConfig& config,
+    const ScreenAnchoredTileCatalog& catalog,
+    int scr_x0,
+    int scr_y0,
+    int vis_w,
+    int vis_h,
+    std::vector<uint16_t>& candidates)
+{
+    if (!catalog.has_per_tile_colors || candidates.size() <= 1U) {
+        return;
+    }
+    if (config.colorRamAddress < 0 && color_ram_1024 == nullptr) {
+        return;
+    }
+    std::array<int, 16> color_hist { };
+    for (int dy = 0; dy < vis_h; ++dy) {
+        for (int dx = 0; dx < vis_w; ++dx) {
+            const int screen_idx = (scr_y0 + dy) * kScreenWidth + (scr_x0 + dx);
+            const uint8_t nibble = ReadScreenColorNibble(ram_64k, color_ram_1024, config, screen_idx);
+            ++color_hist[static_cast<size_t>(nibble)];
+        }
+    }
+    uint8_t majority_color = 0U;
+    int majority_count = -1;
+    for (size_t c = 0U; c < color_hist.size(); ++c) {
+        if (color_hist[c] > majority_count) {
+            majority_count = color_hist[c];
+            majority_color = static_cast<uint8_t>(c);
+        }
+    }
+    std::vector<uint16_t> filtered;
+    filtered.reserve(candidates.size());
+    for (const uint16_t tid : candidates) {
+        if (static_cast<size_t>(tid) < catalog.per_tile_colors.size()
+            && catalog.per_tile_colors[static_cast<size_t>(tid)] == majority_color) {
+            filtered.push_back(tid);
+        }
+    }
+    if (!filtered.empty()) {
+        candidates = std::move(filtered);
+    }
+}
+
+// Builds the Stage 1 flat tile catalog and 1-to-many equivalence map for
+// `active_config`. `force_mask_screen_ecm` and `standard_1x1_tile_count`
+// configure the two-pass ECM 1x1 search (raw 8-bit first, then 6-bit masked).
+// Returns `std::nullopt` when geometry or tile count is invalid.
+[[nodiscard]] std::optional<ScreenAnchoredTileCatalog> BuildScreenAnchoredTileCatalog(
+    const uint8_t* ram_64k,
+    const vchar64::vice::ViceRipConfig& active_config,
+    bool force_mask_screen_ecm,
+    int standard_1x1_tile_count)
+{
+    ScreenAnchoredTileCatalog catalog;
+    const bool is_ecm = (active_config.characterMode
+        == static_cast<uint8_t>(State::CHARACTER_MODE_EXTENDED_COLOR));
+
+    if (active_config.tilesetMode == vchar64::vice::ViceTilesetMode::kStandard1x1) {
+        catalog.tile_w = 1;
+        catalog.tile_h = 1;
+        catalog.tile_area = 1;
+        catalog.tile_count = std::clamp(standard_1x1_tile_count, 2, 256);
+        catalog.mask_screen_ecm = force_mask_screen_ecm;
+        catalog.flat_tiles.resize(static_cast<size_t>(catalog.tile_count));
+        catalog.tile_to_class_id.resize(static_cast<size_t>(catalog.tile_count));
+        for (int t = 0; t < catalog.tile_count; ++t) {
+            catalog.flat_tiles[static_cast<size_t>(t)] = static_cast<uint8_t>(t);
+            catalog.tile_to_class_id[static_cast<size_t>(t)] = t;
+        }
+        catalog.class_count = catalog.tile_count;
+        return catalog;
     }
 
-    // Build lookup from row-major block bytes -> tile index.
-    std::map<std::vector<uint8_t>, int> block_to_tile;
-    const int tile_area = tile_w * tile_h;
-    for (int t = 0; t < tile_count; ++t) {
-        std::vector<uint8_t> block(static_cast<size_t>(tile_area), 0U);
-        for (int sy = 0; sy < tile_h; ++sy) {
-            for (int sx = 0; sx < tile_w; ++sx) {
-                block[static_cast<size_t>(sy * tile_w + sx)] = ReadTilesetChar(
-                    ram_64k,
-                    tileset,
-                    t,
-                    sx,
-                    sy);
+    const int raw_w = active_config.tileSize.width();
+    const int raw_h = active_config.tileSize.height();
+    if (raw_w < 1 || raw_w > State::MAX_TILE_WIDTH || raw_h < 1 || raw_h > State::MAX_TILE_HEIGHT) {
+        return std::nullopt;
+    }
+    catalog.tile_w = raw_w;
+    catalog.tile_h = raw_h;
+    catalog.tile_area = raw_w * raw_h;
+
+    if (active_config.tilesetMode == vchar64::vice::ViceTilesetMode::kTileTable) {
+        catalog.tile_count = std::clamp(active_config.tileCount, 1, State::kMaxArbitraryTiles);
+        if (catalog.tile_count < 2) {
+            return std::nullopt;
+        }
+        const vchar64::vice::RippedTilesetData ripped = vchar64::vice::RipTilesetTable(ram_64k, active_config);
+        const size_t expected_entries = static_cast<size_t>(catalog.tile_count) * static_cast<size_t>(catalog.tile_area);
+        if (ripped.tileTable.size() != expected_entries) {
+            return std::nullopt;
+        }
+        catalog.flat_tiles.resize(expected_entries, 0U);
+        for (size_t i = 0U; i < expected_entries; ++i) {
+            catalog.flat_tiles[i] = static_cast<uint8_t>(ripped.tileTable[i] & 0xFFU);
+        }
+    } else {
+        const State::TileProperties props = vchar64::vice::BuildFormulaicTileProperties(active_config);
+        const int char_budget = vchar64::vice::FormulaicCharBudget(active_config.characterMode);
+        catalog.tile_count = State::formulaMaxTiles(props, char_budget);
+        if (catalog.tile_count < 2) {
+            return std::nullopt;
+        }
+        catalog.flat_tiles.resize(
+            static_cast<size_t>(catalog.tile_count) * static_cast<size_t>(catalog.tile_area),
+            0U);
+        for (int t = 0; t < catalog.tile_count; ++t) {
+            for (int sy = 0; sy < catalog.tile_h; ++sy) {
+                for (int sx = 0; sx < catalog.tile_w; ++sx) {
+                    const int ch = State::formulaTileCharIndex(props, t, sx, sy, char_budget);
+                    const size_t dst = static_cast<size_t>(t * catalog.tile_area + sy * catalog.tile_w + sx);
+                    catalog.flat_tiles[dst] = (ch >= 0) ? static_cast<uint8_t>(ch & 0xFF) : uint8_t { 0U };
+                }
             }
         }
-        block_to_tile.try_emplace(std::move(block), t);
     }
 
-    std::vector<int> screen_tiles(static_cast<size_t>(cols * rows), -1);
-    int matched_cells = 0;
-    for (int r = 0; r < rows; ++r) {
-        for (int c = 0; c < cols; ++c) {
-            std::vector<uint8_t> block(static_cast<size_t>(tile_area), 0U);
-            for (int sy = 0; sy < tile_h; ++sy) {
-                for (int sx = 0; sx < tile_w; ++sx) {
-                    const int screen_pos = (screen_offset_y + r * tile_h + sy) * kScreenWidth + (c * tile_w + sx);
-                    block[static_cast<size_t>(sy * tile_w + sx)] = ReadRam(ram_64k, static_cast<int>(screen_ram_address) + screen_pos);
-                }
-            }
-            const auto it = block_to_tile.find(block);
-            if (it != block_to_tile.end()) {
-                screen_tiles[static_cast<size_t>(r * cols + c)] = it->second;
-                ++matched_cells;
-            }
-        }
-    }
-
-    if (matched_cells < (cols * rows) / 2) {
-        return std::nullopt;
-    }
-
-    // Pick a non-constant horizontal anchor run of 6 matched tiles on a row.
-    constexpr int kAnchorLen = 6;
-    int anchor_row = -1;
-    int anchor_col = -1;
-    std::array<uint8_t, kAnchorLen> anchor_bytes { };
-    for (int r = 0; r < rows && anchor_row < 0; ++r) {
-        for (int c = 0; c + kAnchorLen <= cols; ++c) {
-            bool all_valid = true;
-            std::array<uint8_t, kAnchorLen> candidate { };
-            int distinct = 0;
-            for (int k = 0; k < kAnchorLen; ++k) {
-                const int tid = screen_tiles[static_cast<size_t>(r * cols + c + k)];
-                if (tid < 0 || tid > 255) {
-                    all_valid = false;
-                    break;
-                }
-                candidate[static_cast<size_t>(k)] = static_cast<uint8_t>(tid);
-                bool seen = false;
-                for (int p = 0; p < k; ++p) {
-                    if (candidate[static_cast<size_t>(p)] == candidate[static_cast<size_t>(k)]) {
-                        seen = true;
-                        break;
-                    }
-                }
-                if (!seen) {
-                    ++distinct;
-                }
-            }
-            if (all_valid && distinct >= 3) {
-                anchor_row = r;
-                anchor_col = c;
-                anchor_bytes = candidate;
+    if (is_ecm) {
+        // Mask ECM screen bytes only when every tile definition uses 6-bit char
+        // indices (< 64); tile tables embedding BG bits 6..7 compare unmasked.
+        bool all_under_64 = true;
+        for (const uint8_t ch : catalog.flat_tiles) {
+            if (ch >= static_cast<uint8_t>(State::ECM_CHAR_COUNT)) {
+                all_under_64 = false;
                 break;
             }
         }
-    }
-    if (anchor_row < 0) {
-        return std::nullopt;
+        catalog.mask_screen_ecm = all_under_64;
     }
 
-    // Search RAM for the anchor run and test map widths in [cols, 128].
-    for (int addr = 0x0800; addr + kAnchorLen <= kRamSizeBytes; ++addr) {
-        if (excluded[static_cast<size_t>(addr)] != 0U || ram_64k[addr] != anchor_bytes[0]) {
+    catalog.tile_to_class_id.assign(static_cast<size_t>(catalog.tile_count), -1);
+    std::vector<uint8_t> block(static_cast<size_t>(catalog.tile_area), 0U);
+    for (int t = 0; t < catalog.tile_count; ++t) {
+        const size_t base = static_cast<size_t>(t) * static_cast<size_t>(catalog.tile_area);
+        for (int k = 0; k < catalog.tile_area; ++k) {
+            block[static_cast<size_t>(k)] = catalog.flat_tiles[base + static_cast<size_t>(k)];
+        }
+        std::vector<uint16_t>& bucket = catalog.block_to_tiles[block];
+        int class_id = 0;
+        if (bucket.empty()) {
+            class_id = catalog.class_count++;
+        } else {
+            class_id = catalog.tile_to_class_id[static_cast<size_t>(bucket[0])];
+        }
+        bucket.push_back(static_cast<uint16_t>(t));
+        catalog.tile_to_class_id[static_cast<size_t>(t)] = class_id;
+    }
+
+    if (active_config.foregroundColorMode == static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_TILE)
+        && active_config.tileOrCharColorRamAddress >= 0) {
+        catalog.has_per_tile_colors = true;
+        catalog.per_tile_colors.resize(static_cast<size_t>(catalog.tile_count), State::TILE_COLORS_DEFAULT);
+        for (int t = 0; t < catalog.tile_count; ++t) {
+            catalog.per_tile_colors[static_cast<size_t>(t)] = static_cast<uint8_t>(
+                ReadRam(ram_64k, active_config.tileOrCharColorRamAddress + t) & 0x0FU);
+        }
+    }
+
+    return catalog;
+}
+
+// One decoded tile position in the Stage 2 screen constraint grid.
+struct ConstraintCell {
+    std::vector<uint16_t> candidates;
+    // Shared equivalence class ID, or -1 if candidates span multiple classes.
+    int single_class_id = -1;
+    bool is_border = false;
+    // True when any candidate belongs to the screen's most frequent class.
+    bool is_dominant = false;
+};
+
+// Stage 2 decoded screen grid (including clipped outer border tiles) for one
+// candidate scroll phase `(phase_x, phase_y)`.
+struct ConstraintGrid {
+    int phase_x = 0;
+    int phase_y = 0;
+    int rows = 0;
+    int cols = 0;
+    std::vector<ConstraintCell> cells;
+    int total_valid_cells = 0;
+    // Most frequent visual class on screen (sky/background); guards Stage 4
+    // against matching zeroed or uniform RAM.
+    int dominant_class_id = -1;
+    int non_dominant_total = 0;
+    int distinct_grid_classes = 0;
+};
+
+// Finalizes class frequency statistics (`dominant_class_id`, `is_dominant`,
+// `non_dominant_total`, `distinct_grid_classes`) on `grid`.
+void FinalizeConstraintGridStats(
+    const ScreenAnchoredTileCatalog& catalog,
+    ConstraintGrid& grid)
+{
+    std::vector<int> class_counts(static_cast<size_t>(std::max(1, catalog.class_count)), 0);
+    grid.total_valid_cells = 0;
+    grid.distinct_grid_classes = 0;
+    for (ConstraintCell& cell : grid.cells) {
+        if (cell.candidates.empty()) {
             continue;
         }
-        bool anchor_match = true;
-        for (int k = 1; k < kAnchorLen; ++k) {
-            if (ram_64k[addr + k] != anchor_bytes[static_cast<size_t>(k)]) {
-                anchor_match = false;
+        ++grid.total_valid_cells;
+        const int first_class = catalog.tile_to_class_id[static_cast<size_t>(cell.candidates[0])];
+        bool same_class = true;
+        for (size_t i = 1U; i < cell.candidates.size(); ++i) {
+            if (catalog.tile_to_class_id[static_cast<size_t>(cell.candidates[i])] != first_class) {
+                same_class = false;
                 break;
             }
         }
-        if (!anchor_match) {
-            continue;
+        cell.single_class_id = same_class ? first_class : -1;
+        if (same_class && first_class >= 0 && first_class < catalog.class_count) {
+            if (class_counts[static_cast<size_t>(first_class)] == 0) {
+                ++grid.distinct_grid_classes;
+            }
+            ++class_counts[static_cast<size_t>(first_class)];
         }
+    }
 
-        for (int width = cols; width <= 128; ++width) {
-            int verified = 0;
-            int total = 0;
-            const int origin = addr - anchor_row * width - anchor_col;
-            if (origin < 0x0800) {
+    // Fallback if every decoded cell was a multi-class border fragment.
+    if (grid.distinct_grid_classes == 0 && grid.total_valid_cells > 0) {
+        for (const ConstraintCell& cell : grid.cells) {
+            if (cell.candidates.empty()) {
                 continue;
             }
-            for (int r = 0; r < rows; ++r) {
-                for (int c = 0; c < cols; ++c) {
-                    const int expected_tile = screen_tiles[static_cast<size_t>(r * cols + c)];
-                    if (expected_tile < 0) {
-                        continue;
+            const int cid = catalog.tile_to_class_id[static_cast<size_t>(cell.candidates[0])];
+            if (cid >= 0 && cid < catalog.class_count) {
+                if (class_counts[static_cast<size_t>(cid)] == 0) {
+                    ++grid.distinct_grid_classes;
+                }
+                ++class_counts[static_cast<size_t>(cid)];
+            }
+        }
+    }
+
+    int dom_class = -1;
+    int dom_count = 0;
+    for (int cid = 0; cid < catalog.class_count; ++cid) {
+        if (class_counts[static_cast<size_t>(cid)] > dom_count) {
+            dom_count = class_counts[static_cast<size_t>(cid)];
+            dom_class = cid;
+        }
+    }
+    grid.dominant_class_id = dom_class;
+    grid.non_dominant_total = 0;
+    for (ConstraintCell& cell : grid.cells) {
+        if (cell.candidates.empty()) {
+            continue;
+        }
+        bool has_dom = false;
+        if (dom_class >= 0) {
+            for (const uint16_t tid : cell.candidates) {
+                if (catalog.tile_to_class_id[static_cast<size_t>(tid)] == dom_class) {
+                    has_dom = true;
+                    break;
+                }
+            }
+        }
+        cell.is_dominant = has_dom;
+        if (!has_dom) {
+            ++grid.non_dominant_total;
+        }
+    }
+}
+
+// Stage 2: Evaluates scroll phases `(px, py) in [0..tile_w-1] x [0..tile_h-1]`
+// and builds extended `ConstraintGrid`s (full tiles plus clipped border tiles)
+// for up to the top 2 phases.
+[[nodiscard]] std::vector<ConstraintGrid> DecodeScreenConstraintGrids(
+    const uint8_t* ram_64k,
+    const uint8_t* color_ram_1024,
+    const vchar64::vice::ViceRipConfig& active_config,
+    const ScreenAnchoredTileCatalog& catalog,
+    const std::array<uint8_t, kScreenBytes>& screen_chars,
+    const std::atomic<bool>* cancel_flag)
+{
+    std::vector<ConstraintGrid> grids;
+    const int tile_w = catalog.tile_w;
+    const int tile_h = catalog.tile_h;
+    const int min_cells_required = (tile_w >= 6 || tile_h >= 6) ? 4 : 6;
+
+    if (tile_w == 1 && tile_h == 1) {
+        ConstraintGrid grid;
+        grid.phase_x = 0;
+        grid.phase_y = 0;
+        grid.rows = kScreenHeight;
+        grid.cols = kScreenWidth;
+        grid.cells.resize(static_cast<size_t>(kScreenBytes));
+        if (active_config.tilesetMode == vchar64::vice::ViceTilesetMode::kStandard1x1) {
+            // Standard 1x1 maps store raw character indices directly (identity catalog).
+            for (int i = 0; i < kScreenBytes; ++i) {
+                const uint8_t ch = screen_chars[static_cast<size_t>(i)];
+                if (static_cast<int>(ch) < catalog.tile_count) {
+                    grid.cells[static_cast<size_t>(i)].candidates.push_back(static_cast<uint16_t>(ch));
+                }
+            }
+        } else {
+            // 1x1 kTileTable and kFormulaic configs can remap characters >= tile_count,
+            // alias tiles by color, or use 16-bit IDs, so look up block_to_tiles.
+            std::vector<uint8_t> single_block(1U, 0U);
+            for (int i = 0; i < kScreenBytes; ++i) {
+                single_block[0] = screen_chars[static_cast<size_t>(i)];
+                const auto it = catalog.block_to_tiles.find(single_block);
+                if (it != catalog.block_to_tiles.end()) {
+                    ConstraintCell& cell = grid.cells[static_cast<size_t>(i)];
+                    cell.candidates = it->second;
+                    NarrowCandidatesByColorRam(
+                        ram_64k,
+                        color_ram_1024,
+                        active_config,
+                        catalog,
+                        i % kScreenWidth,
+                        i / kScreenWidth,
+                        1,
+                        1,
+                        cell.candidates);
+                }
+            }
+        }
+        FinalizeConstraintGridStats(catalog, grid);
+        if (grid.total_valid_cells >= min_cells_required && grid.non_dominant_total > 0) {
+            grids.push_back(std::move(grid));
+        }
+        return grids;
+    }
+
+    struct PhaseScore {
+        int score = 0;
+        int phase_x = 0;
+        int phase_y = 0;
+    };
+    std::vector<PhaseScore> scored_phases;
+    const int min_full_matches = (tile_w >= 6 || tile_h >= 6) ? 2 : 4;
+    std::vector<uint8_t> block(static_cast<size_t>(catalog.tile_area), 0U);
+
+    for (int py = 0; py < tile_h; ++py) {
+        for (int px = 0; px < tile_w; ++px) {
+            if (IsCanceled(cancel_flag)) {
+                return { };
+            }
+            const int full_cols = (kScreenWidth - px) / tile_w;
+            const int full_rows = (kScreenHeight - py) / tile_h;
+            if (full_cols <= 0 || full_rows <= 0) {
+                continue;
+            }
+            int total_full = 0;
+            int non_const_full = 0;
+            for (int r = 0; r < full_rows; ++r) {
+                for (int c = 0; c < full_cols; ++c) {
+                    const int scr_x0 = px + c * tile_w;
+                    const int scr_y0 = py + r * tile_h;
+                    bool all_same = true;
+                    uint8_t first_ch = 0U;
+                    for (int sy = 0; sy < tile_h; ++sy) {
+                        for (int sx = 0; sx < tile_w; ++sx) {
+                            const uint8_t ch = screen_chars[static_cast<size_t>((scr_y0 + sy) * kScreenWidth + (scr_x0 + sx))];
+                            if (sy == 0 && sx == 0) {
+                                first_ch = ch;
+                            } else if (ch != first_ch) {
+                                all_same = false;
+                            }
+                            block[static_cast<size_t>(sy * tile_w + sx)] = ch;
+                        }
                     }
-                    const int cell_addr = origin + r * width + c;
-                    if (cell_addr < 0 || cell_addr >= kRamSizeBytes) {
-                        continue;
-                    }
-                    ++total;
-                    if (static_cast<int>(ram_64k[cell_addr]) == expected_tile) {
-                        ++verified;
+                    if (catalog.block_to_tiles.find(block) != catalog.block_to_tiles.end()) {
+                        ++total_full;
+                        if (!all_same) {
+                            ++non_const_full;
+                        }
                     }
                 }
             }
-            if (total >= 16 && verified * 100 >= total * 70) {
-                // Expand height forward while bytes stay within [0, tile_count - 1].
-                int height = rows;
-                while (origin + (height + 1) * width <= kRamSizeBytes && height < 256) {
-                    bool row_valid = true;
-                    for (int x = 0; x < width; ++x) {
-                        if (static_cast<int>(ram_64k[origin + height * width + x]) >= tile_count) {
-                            row_valid = false;
+            if (total_full >= min_full_matches) {
+                // Weight non-constant tiles 4x so uniform background fills do
+                // not outscore the true scroll alignment.
+                scored_phases.push_back(PhaseScore { non_const_full * 4 + total_full, px, py });
+            }
+        }
+    }
+
+    std::sort(
+        scored_phases.begin(),
+        scored_phases.end(),
+        [](const PhaseScore& lhs, const PhaseScore& rhs) {
+            if (lhs.score != rhs.score) {
+                return lhs.score > rhs.score;
+            }
+            const int lhs_sum = lhs.phase_x + lhs.phase_y;
+            const int rhs_sum = rhs.phase_x + rhs.phase_y;
+            if (lhs_sum != rhs_sum) {
+                return lhs_sum < rhs_sum;
+            }
+            if (lhs.phase_y != rhs.phase_y) {
+                return lhs.phase_y < rhs.phase_y;
+            }
+            return lhs.phase_x < rhs.phase_x;
+        });
+
+    const size_t keep_phases = std::min<size_t>(scored_phases.size(), 2U);
+    const int min_border_chars = std::max(2, catalog.tile_area / 6);
+    const bool can_narrow_color = catalog.has_per_tile_colors
+        && (active_config.colorRamAddress >= 0 || color_ram_1024 != nullptr);
+
+    for (size_t phase_idx = 0U; phase_idx < keep_phases; ++phase_idx) {
+        if (IsCanceled(cancel_flag)) {
+            return { };
+        }
+        const int px = scored_phases[phase_idx].phase_x;
+        const int py = scored_phases[phase_idx].phase_y;
+        const int full_cols = (kScreenWidth - px) / tile_w;
+        const int full_rows = (kScreenHeight - py) / tile_h;
+        const bool has_left = (px > 0);
+        const bool has_right = (px + full_cols * tile_w < kScreenWidth);
+        const bool has_top = (py > 0);
+        const bool has_bottom = (py + full_rows * tile_h < kScreenHeight);
+
+        const int c_min = has_left ? -1 : 0;
+        const int c_max = has_right ? full_cols : (full_cols - 1);
+        const int r_min = has_top ? -1 : 0;
+        const int r_max = has_bottom ? full_rows : (full_rows - 1);
+
+        ConstraintGrid grid;
+        grid.phase_x = px;
+        grid.phase_y = py;
+        grid.cols = c_max - c_min + 1;
+        grid.rows = r_max - r_min + 1;
+        grid.cells.resize(static_cast<size_t>(grid.rows * grid.cols));
+
+        for (int r = r_min; r <= r_max; ++r) {
+            const int tile_sy0 = (r < 0) ? (tile_h - py) : 0;
+            const int tile_sy1 = (r == full_rows) ? (kScreenHeight - (py + full_rows * tile_h)) : tile_h;
+            const int scr_y0 = (r < 0) ? 0 : (py + r * tile_h);
+            const int vis_h = tile_sy1 - tile_sy0;
+
+            for (int c = c_min; c <= c_max; ++c) {
+                const int tile_sx0 = (c < 0) ? (tile_w - px) : 0;
+                const int tile_sx1 = (c == full_cols) ? (kScreenWidth - (px + full_cols * tile_w)) : tile_w;
+                const int scr_x0 = (c < 0) ? 0 : (px + c * tile_w);
+                const int vis_w = tile_sx1 - tile_sx0;
+
+                ConstraintCell& cell = grid.cells[static_cast<size_t>((r - r_min) * grid.cols + (c - c_min))];
+                const bool is_full = (vis_w == tile_w && vis_h == tile_h);
+                if (is_full) {
+                    for (int sy = 0; sy < tile_h; ++sy) {
+                        for (int sx = 0; sx < tile_w; ++sx) {
+                            block[static_cast<size_t>(sy * tile_w + sx)]
+                                = screen_chars[static_cast<size_t>((scr_y0 + sy) * kScreenWidth + (scr_x0 + sx))];
+                        }
+                    }
+                    const auto it = catalog.block_to_tiles.find(block);
+                    if (it != catalog.block_to_tiles.end()) {
+                        cell.candidates = it->second;
+                        NarrowCandidatesByColorRam(
+                            ram_64k,
+                            color_ram_1024,
+                            active_config,
+                            catalog,
+                            scr_x0,
+                            scr_y0,
+                            vis_w,
+                            vis_h,
+                            cell.candidates);
+                    }
+                } else if (vis_w * vis_h >= min_border_chars) {
+                    // Decode clipped border fragments with enough visible characters
+                    // to stay narrow (<= 8 candidates), boosting signal on large tiles.
+                    std::vector<uint16_t> matches;
+                    matches.reserve(10U);
+                    for (int t = 0; t < catalog.tile_count; ++t) {
+                        const size_t base = static_cast<size_t>(t) * static_cast<size_t>(catalog.tile_area);
+                        bool ok = true;
+                        for (int dy = 0; dy < vis_h && ok; ++dy) {
+                            const size_t tile_row = base + static_cast<size_t>((tile_sy0 + dy) * tile_w + tile_sx0);
+                            const size_t scr_row = static_cast<size_t>((scr_y0 + dy) * kScreenWidth + scr_x0);
+                            for (int dx = 0; dx < vis_w; ++dx) {
+                                if (catalog.flat_tiles[tile_row + static_cast<size_t>(dx)]
+                                    != screen_chars[scr_row + static_cast<size_t>(dx)]) {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if (ok) {
+                            matches.push_back(static_cast<uint16_t>(t));
+                            if (!can_narrow_color && matches.size() > 8U) {
+                                break;
+                            }
+                        }
+                    }
+                    if (!matches.empty()) {
+                        NarrowCandidatesByColorRam(
+                            ram_64k,
+                            color_ram_1024,
+                            active_config,
+                            catalog,
+                            scr_x0,
+                            scr_y0,
+                            vis_w,
+                            vis_h,
+                            matches);
+                        if (!matches.empty() && matches.size() <= 8U) {
+                            cell.candidates = std::move(matches);
+                            cell.is_border = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        FinalizeConstraintGridStats(catalog, grid);
+        if (grid.total_valid_cells >= min_cells_required && grid.non_dominant_total > 0) {
+            grids.push_back(std::move(grid));
+        }
+    }
+
+    return grids;
+}
+
+// Stack-inline candidate matcher (1..4 tile IDs) for hot RAM anchor/probe loops.
+struct InlineCandidates {
+    std::array<uint16_t, 4> ids { };
+    uint8_t count = 0U;
+
+    [[nodiscard]] inline bool matches(uint16_t value) const noexcept
+    {
+        for (uint8_t i = 0U; i < count; ++i) {
+            if (ids[i] == value) {
+                return true;
+            }
+        }
+        return false;
+    }
+};
+
+// Packs a `ConstraintCell` with `1..4` candidates into an `InlineCandidates`.
+[[nodiscard]] inline InlineCandidates MakeInlineCandidates(const ConstraintCell& cell) noexcept
+{
+    InlineCandidates out;
+    const size_t n = std::min<size_t>(cell.candidates.size(), 4U);
+    out.count = static_cast<uint8_t>(n);
+    for (size_t i = 0U; i < n; ++i) {
+        out.ids[i] = cell.candidates[i];
+    }
+    return out;
+}
+
+// Reads one 8-bit or 16-bit little-endian tile index from `[addr, addr + cell_bytes)`.
+[[nodiscard]] inline uint16_t ReadMapCell(
+    const uint8_t* ram_64k,
+    int addr,
+    int cell_bytes) noexcept
+{
+    if (cell_bytes == 2) {
+        const uint16_t lo = static_cast<uint16_t>(ram_64k[static_cast<size_t>(addr)]);
+        const uint16_t hi = static_cast<uint16_t>(ram_64k[static_cast<size_t>(addr + 1)]);
+        return static_cast<uint16_t>(lo | static_cast<uint16_t>(hi << 8U));
+    }
+    return static_cast<uint16_t>(ram_64k[static_cast<size_t>(addr)]);
+}
+
+// Returns true when `value` belongs to `cell.candidates`.
+[[nodiscard]] inline bool CellMatchesValue(
+    const ConstraintCell& cell,
+    uint16_t value) noexcept
+{
+    for (const uint16_t cand : cell.candidates) {
+        if (cand == value) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Single cross-axis cell checked in O(1) to reject wrong map strides early.
+struct ProbePoint {
+    int r = 0;
+    int c = 0;
+    InlineCandidates candidates { };
+};
+
+// Pass 3A primary anchor: 3..6 contiguous grid cells along one row or column.
+struct ContiguousAnchor {
+    int r = 0;
+    int c = 0;
+    int length = 0;
+    std::array<InlineCandidates, 6> run { };
+    std::array<ProbePoint, 2> probes { };
+    int probe_count = 0;
+    int score = 0;
+};
+
+// Pass 3B fallback anchor: two non-dominant cells separated by `gap` cells on
+// one row or column, tolerating animated tiles and moving char-based actors.
+struct GappedAnchor {
+    int r1 = 0;
+    int c1 = 0;
+    int gap = 2;
+    InlineCandidates cand1 { };
+    InlineCandidates cand2 { };
+    std::array<ProbePoint, 2> probes { };
+    int probe_count = 0;
+    int score = 0;
+};
+
+// Stage 4 verified 2D viewport hit passed into Stage 5 boundary expansion.
+struct VerifiedViewportHit {
+    // Signed RAM address of constraint grid cell (0, 0); may be negative when
+    // occluded or clipped leading cells project below $0000.
+    int viewport_origin_addr = 0;
+    int stride = 0;
+    vchar64::vice::ViceMapLayout layout = vchar64::vice::ViceMapLayout::kRowMajor;
+    int cell_bytes = 1;
+    // Matched bounding box used to anchor Stage 5 camera-offset expansion.
+    int min_matched_r = 0;
+    int max_matched_r = 0;
+    int min_matched_c = 0;
+    int max_matched_c = 0;
+    int matched_cells = 0;
+    int total_valid_cells = 0;
+    double match_ratio = 0.0;
+    int matched_zero_count = 0;
+    // True when tile 0 is absent or not the dominant screen class; guards Stage 5
+    // zero-padding scoring from penalizing valid sky/background strips.
+    bool zero_is_not_dominant = true;
+};
+
+// Selects up to 2 diverse cross-axis probe cells (`pr != anchor_r` for
+// horizontal anchors, `pc != anchor_c` for vertical anchors) with `1..4`
+// candidates, preferring rare non-dominant full tiles on distinct rows/cols.
+// `anchor_salt` diversifies ties per anchor; returns the probe count written
+// to `out_probes` (0..2).
+[[nodiscard]] int SelectCrossAxisProbes(
+    const ConstraintGrid& grid,
+    const ScreenAnchoredTileCatalog& catalog,
+    const std::vector<int>& class_freqs,
+    bool is_col_major,
+    int anchor_r,
+    int anchor_c,
+    int anchor_salt,
+    std::array<ProbePoint, 2>& out_probes)
+{
+    struct CandidateProbe {
+        int r = 0;
+        int c = 0;
+        int score = 0;
+    };
+    std::vector<CandidateProbe> candidates;
+    for (int r = 0; r < grid.rows; ++r) {
+        if (!is_col_major && r == anchor_r) {
+            continue;
+        }
+        for (int c = 0; c < grid.cols; ++c) {
+            if (is_col_major && c == anchor_c) {
+                continue;
+            }
+            const ConstraintCell& cell = grid.cells[static_cast<size_t>(r * grid.cols + c)];
+            if (cell.candidates.empty() || cell.candidates.size() > 4U) {
+                continue;
+            }
+            const int cid = catalog.tile_to_class_id[static_cast<size_t>(cell.candidates[0])];
+            const int freq = (cid >= 0 && cid < static_cast<int>(class_freqs.size()))
+                ? class_freqs[static_cast<size_t>(cid)]
+                : 100;
+            const int cross_dist = is_col_major ? std::abs(c - anchor_c) : std::abs(r - anchor_r);
+            int score = (!cell.is_dominant ? 300 : 0)
+                + (cell.candidates.size() == 1U ? 80 : -static_cast<int>(cell.candidates.size()) * 25)
+                + (!cell.is_border ? 40 : 0)
+                + std::max(0, 60 - freq * 2)
+                - cross_dist * 3;
+            // Deterministic diversity across anchors so one sprite cannot defeat all anchors.
+            if (((r * 7 + c * 13 + anchor_salt * 5) & 3) == 0) {
+                score += 15;
+            }
+            candidates.push_back(CandidateProbe { r, c, score });
+        }
+    }
+    if (candidates.empty()) {
+        return 0;
+    }
+    std::sort(
+        candidates.begin(),
+        candidates.end(),
+        [](const CandidateProbe& lhs, const CandidateProbe& rhs) {
+            if (lhs.score != rhs.score) {
+                return lhs.score > rhs.score;
+            }
+            if (lhs.r != rhs.r) {
+                return lhs.r < rhs.r;
+            }
+            return lhs.c < rhs.c;
+        });
+
+    const CandidateProbe& p0 = candidates[0];
+    out_probes[0] = ProbePoint {
+        p0.r,
+        p0.c,
+        MakeInlineCandidates(grid.cells[static_cast<size_t>(p0.r * grid.cols + p0.c)])
+    };
+    int count = 1;
+
+    // Prefer Probe 1 on both a different row and a different column from Probe 0.
+    int second_idx = -1;
+    for (size_t i = 1U; i < candidates.size(); ++i) {
+        if (candidates[i].r != p0.r && candidates[i].c != p0.c) {
+            second_idx = static_cast<int>(i);
+            break;
+        }
+    }
+    if (second_idx < 0 && candidates.size() > 1U) {
+        second_idx = 1;
+    }
+    if (second_idx >= 0) {
+        const CandidateProbe& p1 = candidates[static_cast<size_t>(second_idx)];
+        out_probes[1] = ProbePoint {
+            p1.r,
+            p1.c,
+            MakeInlineCandidates(grid.cells[static_cast<size_t>(p1.r * grid.cols + p1.c)])
+        };
+        count = 2;
+    }
+    return count;
+}
+
+// Selects up to `max_count` highest-scoring elements from evenly spaced
+// buckets across `items`, preserving spatial spread across the screen.
+template <typename T>
+[[nodiscard]] std::vector<T> SelectBestPerBucket(const std::vector<T>& items, size_t max_count)
+{
+    if (max_count == 0U) {
+        return { };
+    }
+    if (items.size() <= max_count) {
+        return items;
+    }
+    std::vector<T> selected;
+    selected.reserve(max_count);
+    for (size_t bucket = 0U; bucket < max_count; ++bucket) {
+        const size_t start = (bucket * items.size()) / max_count;
+        const size_t end = ((bucket + 1U) * items.size()) / max_count;
+        size_t best_index = start;
+        for (size_t i = start + 1U; i < end; ++i) {
+            if (items[i].score > items[best_index].score) {
+                best_index = i;
+            }
+        }
+        selected.push_back(items[best_index]);
+    }
+    return selected;
+}
+
+// Extracts up to 6 diverse contiguous runs (`L in [3..6]`) along distinct
+// rows (horizontal) or distinct columns (vertical).
+[[nodiscard]] std::vector<ContiguousAnchor> ExtractContiguousAnchors(
+    const ConstraintGrid& grid,
+    const ScreenAnchoredTileCatalog& catalog,
+    const std::vector<int>& class_freqs,
+    bool is_col_major)
+{
+    const int num_lines = is_col_major ? grid.cols : grid.rows;
+    const int line_len = is_col_major ? grid.rows : grid.cols;
+    if (num_lines < 2 || line_len < 3) {
+        return { };
+    }
+
+    std::vector<ContiguousAnchor> line_anchors;
+    line_anchors.reserve(static_cast<size_t>(num_lines));
+
+    for (int line = 0; line < num_lines; ++line) {
+        ContiguousAnchor best_on_line;
+        bool has_best = false;
+        const int max_len = std::min(6, line_len);
+
+        for (int len = max_len; len >= 3; --len) {
+            for (int pos = 0; pos + len <= line_len; ++pos) {
+                bool valid = true;
+                std::array<int, 6> classes { };
+                int distinct = 0;
+                int non_dom = 0;
+                int fanout = 0;
+                int borders = 0;
+
+                for (int k = 0; k < len; ++k) {
+                    const int r = is_col_major ? (pos + k) : line;
+                    const int c = is_col_major ? line : (pos + k);
+                    const ConstraintCell& cell = grid.cells[static_cast<size_t>(r * grid.cols + c)];
+                    if (cell.candidates.empty() || cell.candidates.size() > 4U) {
+                        valid = false;
+                        break;
+                    }
+                    const int cid = catalog.tile_to_class_id[static_cast<size_t>(cell.candidates[0])];
+                    classes[static_cast<size_t>(k)] = cid;
+                    bool seen = false;
+                    for (int prev = 0; prev < k; ++prev) {
+                        if (classes[static_cast<size_t>(prev)] == cid) {
+                            seen = true;
                             break;
                         }
                     }
-                    if (!row_valid) {
-                        break;
+                    if (!seen) {
+                        ++distinct;
                     }
-                    ++height;
+                    if (!cell.is_dominant) {
+                        ++non_dom;
+                    }
+                    fanout += static_cast<int>(cell.candidates.size());
+                    if (cell.is_border) {
+                        ++borders;
+                    }
                 }
-                vchar64::vice::MapDiscovery found;
-                found.address = static_cast<uint16_t>(origin);
-                found.width = width;
-                found.height = height;
-                found.byteLength = width * height;
-                found.maxTileIndexUsed = tile_count - 1;
-                found.suggestedLayout = vchar64::vice::ViceMapLayout::kRowMajor;
-                found.layoutInferred = true;
-                found.matchedLiveScreen = true;
-                found.score = 18.0 + std::log2(static_cast<double>(std::max(1, found.byteLength)));
-                return found;
+                if (!valid || distinct < 2) {
+                    continue;
+                }
+
+                const int score = (distinct >= 3 ? 1000 : 0)
+                    + len * 100
+                    + non_dom * 45
+                    + distinct * 30
+                    - fanout * 8
+                    - borders * 12;
+                if (!has_best || score > best_on_line.score) {
+                    best_on_line.r = is_col_major ? pos : line;
+                    best_on_line.c = is_col_major ? line : pos;
+                    best_on_line.length = len;
+                    best_on_line.score = score;
+                    for (int k = 0; k < len; ++k) {
+                        const int r = is_col_major ? (pos + k) : line;
+                        const int c = is_col_major ? line : (pos + k);
+                        best_on_line.run[static_cast<size_t>(k)]
+                            = MakeInlineCandidates(grid.cells[static_cast<size_t>(r * grid.cols + c)]);
+                    }
+                    has_best = true;
+                }
+            }
+        }
+
+        if (has_best) {
+            best_on_line.probe_count = SelectCrossAxisProbes(
+                grid,
+                catalog,
+                class_freqs,
+                is_col_major,
+                best_on_line.r,
+                best_on_line.c,
+                line,
+                best_on_line.probes);
+            if (best_on_line.probe_count > 0) {
+                line_anchors.push_back(best_on_line);
             }
         }
     }
-    return std::nullopt;
+
+    // Spread up to 6 anchors evenly across the screen so a HUD or local sprite
+    // cluster cannot occlude every anchor.
+    constexpr size_t kMaxContiguousAnchors = 6U;
+    return SelectBestPerBucket(line_anchors, kMaxContiguousAnchors);
+}
+
+// Extracts diverse non-dominant gapped pairs `(pos1, pos1 + gap)` with
+// `gap in [2..6]` spread across distinct lines, column parities, and gaps for
+// animated / heavily occluded scenes when contiguous runs fail.
+[[nodiscard]] std::vector<GappedAnchor> ExtractGappedAnchors(
+    const ConstraintGrid& grid,
+    const ScreenAnchoredTileCatalog& catalog,
+    const std::vector<int>& class_freqs,
+    bool is_col_major,
+    size_t max_anchors)
+{
+    const int num_lines = is_col_major ? grid.cols : grid.rows;
+    const int line_len = is_col_major ? grid.rows : grid.cols;
+    if (num_lines < 2 || line_len < 3) {
+        return { };
+    }
+
+    std::vector<GappedAnchor> line_pairs;
+    line_pairs.reserve(static_cast<size_t>(num_lines));
+
+    for (int line = 0; line < num_lines; ++line) {
+        const int preferred_gap = 2 + (line % 5);
+        const int preferred_parity = line % 3;
+        GappedAnchor best_pair;
+        bool has_best = false;
+
+        for (int gap = 2; gap <= std::min(6, line_len - 1); ++gap) {
+            for (int pos = 0; pos + gap < line_len; ++pos) {
+                const int r1 = is_col_major ? pos : line;
+                const int c1 = is_col_major ? line : pos;
+                const int r2 = is_col_major ? (pos + gap) : line;
+                const int c2 = is_col_major ? line : (pos + gap);
+                const ConstraintCell& cell1 = grid.cells[static_cast<size_t>(r1 * grid.cols + c1)];
+                const ConstraintCell& cell2 = grid.cells[static_cast<size_t>(r2 * grid.cols + c2)];
+                if (cell1.candidates.empty() || cell1.candidates.size() > 4U
+                    || cell2.candidates.empty() || cell2.candidates.size() > 4U) {
+                    continue;
+                }
+                if (cell1.is_dominant || cell2.is_dominant) {
+                    continue;
+                }
+                const int cid1 = catalog.tile_to_class_id[static_cast<size_t>(cell1.candidates[0])];
+                const int cid2 = catalog.tile_to_class_id[static_cast<size_t>(cell2.candidates[0])];
+                if (cid1 == cid2) {
+                    continue;
+                }
+                const int freq1 = (cid1 >= 0 && cid1 < static_cast<int>(class_freqs.size()))
+                    ? class_freqs[static_cast<size_t>(cid1)]
+                    : 100;
+                const int freq2 = (cid2 >= 0 && cid2 < static_cast<int>(class_freqs.size()))
+                    ? class_freqs[static_cast<size_t>(cid2)]
+                    : 100;
+                const int score = std::max(0, 80 - freq1 * 2)
+                    + std::max(0, 80 - freq2 * 2)
+                    + (gap == preferred_gap ? 45 : 0)
+                    + ((pos % 3) == preferred_parity ? 35 : 0)
+                    - static_cast<int>(cell1.candidates.size() + cell2.candidates.size()) * 15
+                    - (cell1.is_border ? 20 : 0)
+                    - (cell2.is_border ? 20 : 0);
+                if (!has_best || score > best_pair.score) {
+                    best_pair.r1 = r1;
+                    best_pair.c1 = c1;
+                    best_pair.gap = gap;
+                    best_pair.cand1 = MakeInlineCandidates(cell1);
+                    best_pair.cand2 = MakeInlineCandidates(cell2);
+                    best_pair.score = score;
+                    has_best = true;
+                }
+            }
+        }
+
+        if (has_best) {
+            best_pair.probe_count = SelectCrossAxisProbes(
+                grid,
+                catalog,
+                class_freqs,
+                is_col_major,
+                best_pair.r1,
+                best_pair.c1,
+                line + 17,
+                best_pair.probes);
+            if (best_pair.probe_count > 0) {
+                line_pairs.push_back(best_pair);
+            }
+        }
+    }
+
+    return SelectBestPerBucket(line_pairs, max_anchors);
+}
+
+// Skip C64 zero-page, stack, and KERNAL vectors ($0000..$03FF) while keeping
+// $0400..$07FF searchable for games that relocate Screen RAM to VIC Banks 1..3.
+constexpr int kMapScanStartAddr = 0x0400;
+constexpr int kMaxMapStride = 512;
+constexpr int kMaxVerificationsPerPass = 4096;
+
+// Stage 4: Runs fuzzy 2D viewport verification with a two-tier confidence gate
+// (high-confidence >= 65% and partial/animated-scene >= 50%). Returns a
+// `VerifiedViewportHit` on acceptance, or `std::nullopt` on rejection.
+[[nodiscard]] std::optional<VerifiedViewportHit> VerifyViewportHit(
+    const uint8_t* ram_64k,
+    const std::vector<uint8_t>& excluded,
+    const ScreenAnchoredTileCatalog& catalog,
+    const ConstraintGrid& grid,
+    int viewport_origin_addr,
+    int stride,
+    vchar64::vice::ViceMapLayout layout,
+    int cell_bytes) noexcept
+{
+    const bool is_col_major = (layout == vchar64::vice::ViceMapLayout::kColumnMajor);
+    const int sign = (layout == vchar64::vice::ViceMapLayout::kRowMajorFlipY) ? -1 : 1;
+    const int min_partial_matches = (grid.total_valid_cells + 1) / 2;
+
+    int matched = 0;
+    int non_dom_matched = 0;
+    int remaining = grid.total_valid_cells;
+    int min_r = grid.rows;
+    int max_r = -1;
+    int min_c = grid.cols;
+    int max_c = -1;
+    int matched_zero_count = 0;
+
+    static_assert(State::kMaxArbitraryTiles <= 1024);
+    std::array<uint64_t, 16> seen_class_bits { };
+    int distinct_matched_classes = 0;
+
+    for (int r = 0; r < grid.rows; ++r) {
+        for (int c = 0; c < grid.cols; ++c) {
+            const ConstraintCell& cell = grid.cells[static_cast<size_t>(r * grid.cols + c)];
+            if (cell.candidates.empty()) {
+                continue;
+            }
+
+            const int cell_addr = is_col_major
+                ? (viewport_origin_addr + c * stride * cell_bytes + r * cell_bytes)
+                : (viewport_origin_addr + sign * r * stride * cell_bytes + c * cell_bytes);
+
+            bool cell_matched = false;
+            uint16_t ram_val = 0U;
+            // Count out-of-bounds and excluded cells as misses (they still
+            // decrement `remaining`) so partial overlaps cannot inflate match_ratio.
+            if (cell_addr >= kMapScanStartAddr
+                && cell_addr <= kRamSizeBytes - cell_bytes
+                && excluded[static_cast<size_t>(cell_addr)] == 0U
+                && (cell_bytes == 1 || excluded[static_cast<size_t>(cell_addr + 1)] == 0U)) {
+                ram_val = ReadMapCell(ram_64k, cell_addr, cell_bytes);
+                cell_matched = CellMatchesValue(cell, ram_val);
+            }
+
+            --remaining;
+            if (cell_matched) {
+                ++matched;
+                if (!cell.is_dominant) {
+                    ++non_dom_matched;
+                }
+                if (ram_val == 0U) {
+                    ++matched_zero_count;
+                }
+                if (r < min_r) {
+                    min_r = r;
+                }
+                if (r > max_r) {
+                    max_r = r;
+                }
+                if (c < min_c) {
+                    min_c = c;
+                }
+                if (c > max_c) {
+                    max_c = c;
+                }
+                if (static_cast<int>(ram_val) < catalog.tile_count) {
+                    const int cid = catalog.tile_to_class_id[static_cast<size_t>(ram_val)];
+                    if (cid >= 0 && cid < 1024) {
+                        const size_t word = static_cast<size_t>(cid) >> 6U;
+                        const uint64_t bit = uint64_t { 1U } << (static_cast<unsigned int>(cid) & 63U);
+                        if ((seen_class_bits[word] & bit) == 0U) {
+                            seen_class_bits[word] |= bit;
+                            ++distinct_matched_classes;
+                        }
+                    }
+                }
+            }
+
+            if (matched + remaining < min_partial_matches) {
+                return std::nullopt;
+            }
+        }
+    }
+
+    if (max_r < min_r || max_c < min_c) {
+        return std::nullopt;
+    }
+
+    const int matched_span = is_col_major ? (max_r - min_r + 1) : (max_c - min_c + 1);
+    if (matched_span > stride) {
+        return std::nullopt;
+    }
+
+    const double match_ratio = static_cast<double>(matched) / static_cast<double>(grid.total_valid_cells);
+    const double non_dom_ratio = (grid.non_dominant_total > 0)
+        ? (static_cast<double>(non_dom_matched) / static_cast<double>(grid.non_dominant_total))
+        : 0.0;
+
+    // Two-tier confidence gate: high-confidence (>= 65%) covers normal and
+    // sprite-occluded screens; partial (>= 50% with >= 3 distinct classes)
+    // rescues animated tiles and moving char-based actors while non-dominant
+    // floors block blank-sky false positives.
+    const bool is_large_tile = (catalog.tile_w >= 6 || catalog.tile_h >= 6);
+    const int high_min_valid = is_large_tile ? 4 : 6;
+    const int high_min_classes = (grid.distinct_grid_classes >= 4) ? 3 : 2;
+    const bool passes_high = (grid.total_valid_cells >= high_min_valid)
+        && (match_ratio >= 0.65)
+        && (non_dom_ratio >= 0.55)
+        && (distinct_matched_classes >= high_min_classes);
+
+    const int partial_min_matched = is_large_tile ? 5 : 6;
+    const bool passes_partial = (match_ratio >= 0.50)
+        && (non_dom_ratio >= 0.45)
+        && (matched >= partial_min_matched)
+        && (distinct_matched_classes >= 3);
+
+    if (!passes_high && !passes_partial) {
+        return std::nullopt;
+    }
+
+    VerifiedViewportHit hit;
+    hit.viewport_origin_addr = viewport_origin_addr;
+    hit.stride = stride;
+    hit.layout = layout;
+    hit.cell_bytes = cell_bytes;
+    hit.min_matched_r = min_r;
+    hit.max_matched_r = max_r;
+    hit.min_matched_c = min_c;
+    hit.max_matched_c = max_c;
+    hit.matched_cells = matched;
+    hit.total_valid_cells = grid.total_valid_cells;
+    hit.match_ratio = match_ratio;
+    hit.matched_zero_count = matched_zero_count;
+    hit.zero_is_not_dominant = (matched_zero_count == 0)
+        || (grid.dominant_class_id < 0)
+        || (catalog.tile_to_class_id[0] != grid.dominant_class_id);
+    return hit;
+}
+
+// Packs `(viewport_origin_addr, stride, layout)` into a 64-bit deduplication
+// key. Adds a `+0x400000` bias so negative signed origins pack cleanly into
+// the low 24 bits without collisions.
+[[nodiscard]] inline uint64_t PackViewportHitKey(
+    int viewport_origin_addr,
+    int stride,
+    vchar64::vice::ViceMapLayout layout) noexcept
+{
+    const uint64_t biased_origin = static_cast<uint64_t>(static_cast<int64_t>(viewport_origin_addr) + 0x400000LL) & 0xFFFFFFULL;
+    const uint64_t packed_stride = static_cast<uint64_t>(stride & 0xFFF) << 24U;
+    const uint64_t packed_layout = static_cast<uint64_t>(static_cast<uint8_t>(layout) & 0x0FU) << 36U;
+    return biased_origin | packed_stride | packed_layout;
+}
+
+// Stage 3 anchor strategy: primary contiguous runs (Pass 3A) or gapped pairs
+// (Pass 3B fallback run only when Pass 3A yields zero hits globally).
+enum class AnchorSearchMode {
+    kContiguous,
+    kGapped,
+};
+
+// Shared Stage 3 scan context and verification budget for one `(grid, axis)` pass.
+struct AxisSearchState {
+    const uint8_t* ram_64k = nullptr;
+    const std::vector<uint8_t>& excluded;
+    const ScreenAnchoredTileCatalog& catalog;
+    const ConstraintGrid& grid;
+    bool is_col_major = false;
+    int cell_bytes = 1;
+    const std::atomic<bool>* cancel_flag = nullptr;
+    std::vector<VerifiedViewportHit>& verified_hits;
+    std::unordered_set<uint64_t> evaluated_keys;
+    int total_verifications = 0;
+};
+
+// Tests candidate strides `[min_stride..kMaxMapStride]` and layout signs for a
+// matched anchor at `anchor_addr`, running O(1) dual cross-axis probes before
+// invoking Stage 4 `VerifyViewportHit`. Returns false if canceled.
+[[nodiscard]] bool ProbeAnchorStridesAndVerify(
+    AxisSearchState& state,
+    int anchor_addr,
+    int anchor_r,
+    int anchor_c,
+    int min_stride,
+    const std::array<ProbePoint, 2>& probes,
+    int probe_count,
+    int& anchor_verifications,
+    int per_anchor_cap)
+{
+    const int sign_count = state.is_col_major ? 1 : 2;
+    const int cell_bytes = state.cell_bytes;
+    for (int stride = min_stride; stride <= kMaxMapStride; ++stride) {
+        if (state.total_verifications >= kMaxVerificationsPerPass
+            || anchor_verifications >= per_anchor_cap) {
+            break;
+        }
+        for (int sign_index = 0; sign_index < sign_count; ++sign_index) {
+            const int sign = (sign_index == 0) ? 1 : -1;
+            bool probe_hit = false;
+            for (int probe_index = 0; probe_index < probe_count; ++probe_index) {
+                const ProbePoint& probe = probes[static_cast<size_t>(probe_index)];
+                const int dr = probe.r - anchor_r;
+                const int dc = probe.c - anchor_c;
+                const int probe_addr = state.is_col_major
+                    ? (anchor_addr + dc * stride * cell_bytes + dr * cell_bytes)
+                    : (anchor_addr + sign * dr * stride * cell_bytes + dc * cell_bytes);
+                if (probe_addr >= kMapScanStartAddr
+                    && probe_addr <= kRamSizeBytes - cell_bytes
+                    && state.excluded[static_cast<size_t>(probe_addr)] == 0U
+                    && (cell_bytes == 1 || state.excluded[static_cast<size_t>(probe_addr + 1)] == 0U)
+                    && probe.candidates.matches(ReadMapCell(state.ram_64k, probe_addr, cell_bytes))) {
+                    probe_hit = true;
+                    break;
+                }
+            }
+            if (!probe_hit) {
+                continue;
+            }
+            if (state.total_verifications >= kMaxVerificationsPerPass
+                || anchor_verifications >= per_anchor_cap) {
+                break;
+            }
+            const int origin_addr = state.is_col_major
+                ? (anchor_addr - anchor_c * stride * cell_bytes - anchor_r * cell_bytes)
+                : (anchor_addr - sign * anchor_r * stride * cell_bytes - anchor_c * cell_bytes);
+            const vchar64::vice::ViceMapLayout layout = state.is_col_major
+                ? vchar64::vice::ViceMapLayout::kColumnMajor
+                : ((sign > 0) ? vchar64::vice::ViceMapLayout::kRowMajor : vchar64::vice::ViceMapLayout::kRowMajorFlipY);
+            const uint64_t key = PackViewportHitKey(origin_addr, stride, layout);
+            if (!state.evaluated_keys.insert(key).second) {
+                continue;
+            }
+            ++state.total_verifications;
+            ++anchor_verifications;
+            if ((state.total_verifications & 0xFF) == 0 && IsCanceled(state.cancel_flag)) {
+                return false;
+            }
+            const std::optional<VerifiedViewportHit> verified = VerifyViewportHit(
+                state.ram_64k,
+                state.excluded,
+                state.catalog,
+                state.grid,
+                origin_addr,
+                stride,
+                layout,
+                cell_bytes);
+            if (verified.has_value()) {
+                state.verified_hits.push_back(*verified);
+            }
+        }
+    }
+    return true;
+}
+
+// Stage 3: Scans 64 KiB RAM along one layout axis (`is_col_major == false` for
+// Row-Major + Flip-Y, `true` for Column-Major) using either Pass 3A contiguous
+// anchors or Pass 3B gapped fallback anchors with O(1) dual cross-axis probes.
+void SearchAxisForViewportHits(
+    const uint8_t* ram_64k,
+    const std::vector<uint8_t>& excluded,
+    const ScreenAnchoredTileCatalog& catalog,
+    const ConstraintGrid& grid,
+    bool is_col_major,
+    int cell_bytes,
+    AnchorSearchMode search_mode,
+    const std::atomic<bool>* cancel_flag,
+    std::vector<VerifiedViewportHit>& verified_hits)
+{
+    std::vector<int> class_freqs(static_cast<size_t>(std::max(1, catalog.class_count)), 0);
+    for (const ConstraintCell& cell : grid.cells) {
+        if (!cell.candidates.empty()) {
+            const int cid = catalog.tile_to_class_id[static_cast<size_t>(cell.candidates[0])];
+            if (cid >= 0 && cid < catalog.class_count) {
+                ++class_freqs[static_cast<size_t>(cid)];
+            }
+        }
+    }
+
+    AxisSearchState state {
+        ram_64k,
+        excluded,
+        catalog,
+        grid,
+        is_col_major,
+        cell_bytes,
+        cancel_flag,
+        verified_hits,
+        { },
+        0,
+    };
+    state.evaluated_keys.reserve(1024U);
+
+    if (search_mode == AnchorSearchMode::kContiguous) {
+        // Pass 3A: Contiguous 3..6-cell anchors.
+        const std::vector<ContiguousAnchor> anchors = ExtractContiguousAnchors(
+            grid,
+            catalog,
+            class_freqs,
+            is_col_major);
+        if (anchors.empty()) {
+            return;
+        }
+        const int per_anchor_cap = std::max(512, kMaxVerificationsPerPass / static_cast<int>(anchors.size()));
+
+        for (const ContiguousAnchor& anchor : anchors) {
+            if (IsCanceled(cancel_flag) || state.total_verifications >= kMaxVerificationsPerPass) {
+                return;
+            }
+            int anchor_verifications = 0;
+            const int max_addr = kRamSizeBytes - anchor.length * cell_bytes;
+            const int min_stride = std::max(4, anchor.length);
+
+            for (int addr = kMapScanStartAddr; addr <= max_addr; ++addr) {
+                if ((addr & 0x0FFF) == 0 && IsCanceled(cancel_flag)) {
+                    return;
+                }
+                if (excluded[static_cast<size_t>(addr)] != 0U
+                    || (cell_bytes == 2 && excluded[static_cast<size_t>(addr + 1)] != 0U)
+                    || !anchor.run[0].matches(ReadMapCell(ram_64k, addr, cell_bytes))) {
+                    continue;
+                }
+                bool run_ok = true;
+                for (int k = 1; k < anchor.length; ++k) {
+                    const int c_addr = addr + k * cell_bytes;
+                    if (excluded[static_cast<size_t>(c_addr)] != 0U
+                        || (cell_bytes == 2 && excluded[static_cast<size_t>(c_addr + 1)] != 0U)
+                        || !anchor.run[static_cast<size_t>(k)].matches(ReadMapCell(ram_64k, c_addr, cell_bytes))) {
+                        run_ok = false;
+                        break;
+                    }
+                }
+                if (!run_ok) {
+                    continue;
+                }
+                if (!ProbeAnchorStridesAndVerify(
+                        state,
+                        addr,
+                        anchor.r,
+                        anchor.c,
+                        min_stride,
+                        anchor.probes,
+                        anchor.probe_count,
+                        anchor_verifications,
+                        per_anchor_cap)) {
+                    return;
+                }
+                if (anchor_verifications >= per_anchor_cap
+                    || state.total_verifications >= kMaxVerificationsPerPass) {
+                    break;
+                }
+            }
+        }
+        return;
+    }
+
+    // Pass 3B: Gapped-anchor fallback when Pass 3A yields zero hits globally
+    // (rescues animated tile cycling and moving char-based actors).
+    const size_t initial_hits = verified_hits.size();
+    const std::vector<GappedAnchor> gapped_anchors = ExtractGappedAnchors(
+        grid,
+        catalog,
+        class_freqs,
+        is_col_major,
+        12U);
+    if (gapped_anchors.empty()) {
+        return;
+    }
+    const int per_anchor_cap = std::max(256, kMaxVerificationsPerPass / static_cast<int>(gapped_anchors.size()));
+
+    for (size_t gapped_index = 0U; gapped_index < gapped_anchors.size(); ++gapped_index) {
+        // Stop after wave 1 (6 anchors) if this axis already found verified hits.
+        if (gapped_index == 6U && verified_hits.size() > initial_hits) {
+            break;
+        }
+        if (IsCanceled(cancel_flag) || state.total_verifications >= kMaxVerificationsPerPass) {
+            return;
+        }
+        const GappedAnchor& anchor = gapped_anchors[gapped_index];
+        int anchor_verifications = 0;
+        const int max_addr = kRamSizeBytes - (anchor.gap + 1) * cell_bytes;
+        const int min_stride = std::max(4, anchor.gap + 1);
+
+        for (int addr = kMapScanStartAddr; addr <= max_addr; ++addr) {
+            if ((addr & 0x0FFF) == 0 && IsCanceled(cancel_flag)) {
+                return;
+            }
+            if (excluded[static_cast<size_t>(addr)] != 0U
+                || (cell_bytes == 2 && excluded[static_cast<size_t>(addr + 1)] != 0U)
+                || !anchor.cand1.matches(ReadMapCell(ram_64k, addr, cell_bytes))) {
+                continue;
+            }
+            const int addr2 = addr + anchor.gap * cell_bytes;
+            if (excluded[static_cast<size_t>(addr2)] != 0U
+                || (cell_bytes == 2 && excluded[static_cast<size_t>(addr2 + 1)] != 0U)
+                || !anchor.cand2.matches(ReadMapCell(ram_64k, addr2, cell_bytes))) {
+                continue;
+            }
+            if (!ProbeAnchorStridesAndVerify(
+                    state,
+                    addr,
+                    anchor.r1,
+                    anchor.c1,
+                    min_stride,
+                    anchor.probes,
+                    anchor.probe_count,
+                    anchor_verifications,
+                    per_anchor_cap)) {
+                return;
+            }
+            if (anchor_verifications >= per_anchor_cap
+                || state.total_verifications >= kMaxVerificationsPerPass) {
+                break;
+            }
+        }
+    }
+}
+
+// Evaluates horizontal visual seam similarity between two flat-catalog tiles.
+// Returns `{similarity_sum, compared_edge_count}` over non-empty glyph borders.
+[[nodiscard]] std::pair<int, int> FlatTileHorizontalSeam(
+    const ScreenAnchoredTileCatalog& catalog,
+    int left_tile,
+    int right_tile,
+    const vchar64::vice::CharsetSeamLuts& seam_luts) noexcept
+{
+    const int tile_width = catalog.tile_w;
+    const int tile_height = catalog.tile_h;
+    const int tile_area = catalog.tile_area;
+    int sum = 0;
+    int count = 0;
+    for (int y = 0; y < tile_height; ++y) {
+        const uint8_t left_char = catalog.flat_tiles[static_cast<size_t>(left_tile * tile_area + y * tile_width + (tile_width - 1))];
+        const uint8_t right_char = catalog.flat_tiles[static_cast<size_t>(right_tile * tile_area + y * tile_width)];
+        const int8_t similarity = seam_luts.hSeam[static_cast<size_t>(left_char) * 256U + static_cast<size_t>(right_char)];
+        if (similarity >= 0) {
+            sum += static_cast<int>(similarity);
+            ++count;
+        }
+    }
+    return { sum, count };
+}
+
+// Evaluates vertical visual seam similarity between two flat-catalog tiles.
+// Returns `{similarity_sum, compared_edge_count}` over non-empty glyph borders.
+[[nodiscard]] std::pair<int, int> FlatTileVerticalSeam(
+    const ScreenAnchoredTileCatalog& catalog,
+    int top_tile,
+    int bottom_tile,
+    const vchar64::vice::CharsetSeamLuts& seam_luts) noexcept
+{
+    const int tile_width = catalog.tile_w;
+    const int tile_height = catalog.tile_h;
+    const int tile_area = catalog.tile_area;
+    int sum = 0;
+    int count = 0;
+    for (int x = 0; x < tile_width; ++x) {
+        const uint8_t top_char = catalog.flat_tiles[static_cast<size_t>(top_tile * tile_area + (tile_height - 1) * tile_width + x)];
+        const uint8_t bottom_char = catalog.flat_tiles[static_cast<size_t>(bottom_tile * tile_area + x)];
+        const int8_t similarity = seam_luts.vSeam[static_cast<size_t>(top_char) * 256U + static_cast<size_t>(bottom_char)];
+        if (similarity >= 0) {
+            sum += static_cast<int>(similarity);
+            ++count;
+        }
+    }
+    return { sum, count };
+}
+
+// Validity and all-zero classification for one map strip in Stage 5.
+struct StripCheckResult {
+    bool valid = false;
+    bool all_zero = true;
+};
+
+// Checks whether a single `stride`-cell map strip at `addr` is valid, in-bounds,
+// unexcluded, not in a 6502 code page (when `check_code_pages` is true), and
+// whether all of its cells are zero.
+[[nodiscard]] StripCheckResult CheckMapStripValid(
+    const uint8_t* ram_64k,
+    int addr,
+    int stride,
+    int cell_bytes,
+    int tile_count,
+    const std::vector<uint8_t>& excluded,
+    const std::array<uint8_t, 256>& code_pages,
+    bool check_code_pages) noexcept
+{
+    const int strip_bytes = stride * cell_bytes;
+    if (addr < 0x0400 || addr + strip_bytes > kRamSizeBytes) {
+        return StripCheckResult { false, false };
+    }
+    bool all_zero = true;
+    for (int k = 0; k < stride; ++k) {
+        const int c_addr = addr + k * cell_bytes;
+        if (excluded[static_cast<size_t>(c_addr)] != 0U
+            || (cell_bytes == 2 && excluded[static_cast<size_t>(c_addr + 1)] != 0U)) {
+            return StripCheckResult { false, false };
+        }
+        if (check_code_pages) {
+            if (code_pages[static_cast<size_t>(c_addr >> 8)] != 0U
+                || (cell_bytes == 2 && code_pages[static_cast<size_t>((c_addr + 1) >> 8)] != 0U)) {
+                return StripCheckResult { false, false };
+            }
+        }
+        const uint16_t val = ReadMapCell(ram_64k, c_addr, cell_bytes);
+        if (static_cast<int>(val) >= tile_count) {
+            return StripCheckResult { false, false };
+        }
+        if (val != 0U) {
+            all_zero = false;
+        }
+    }
+    return StripCheckResult { true, all_zero };
+}
+
+// Returns true when the single cell at `addr` is out of bounds, excluded, in a
+// 6502 code page, or holds a tile index `>= tile_count`.
+[[nodiscard]] bool IsHardInvalidCell(
+    const uint8_t* ram_64k,
+    int addr,
+    int cell_bytes,
+    int tile_count,
+    const std::vector<uint8_t>& excluded,
+    const std::array<uint8_t, 256>& code_pages) noexcept
+{
+    if (addr < 0x0400 || addr + cell_bytes > kRamSizeBytes) {
+        return true;
+    }
+    if (excluded[static_cast<size_t>(addr)] != 0U
+        || (cell_bytes == 2 && excluded[static_cast<size_t>(addr + 1)] != 0U)) {
+        return true;
+    }
+    if (code_pages[static_cast<size_t>(addr >> 8)] != 0U
+        || (cell_bytes == 2 && code_pages[static_cast<size_t>((addr + 1) >> 8)] != 0U)) {
+        return true;
+    }
+    return static_cast<int>(ReadMapCell(ram_64k, addr, cell_bytes)) >= tile_count;
+}
+
+// Expands outward from `start_addr` in whole-strip `step_bytes` increments
+// (`-strip_bytes` backward or `+strip_bytes` forward), stopping on invalid
+// strips and rewinding trailing runs of all-zero padding strips. Returns the
+// number of valid strips added after any zero-padding rewind.
+[[nodiscard]] int ExpandValidStrips(
+    const uint8_t* ram_64k,
+    int start_addr,
+    int step_bytes,
+    int stride,
+    int cell_bytes,
+    int tile_count,
+    const std::vector<uint8_t>& excluded,
+    const std::array<uint8_t, 256>& code_pages,
+    int max_strips,
+    int zero_strip_threshold,
+    bool allow_interior_zero_bridge) noexcept
+{
+    int expanded_strips = 0;
+    int zero_run = 0;
+    int current_addr = start_addr;
+    while (expanded_strips < max_strips) {
+        const StripCheckResult strip_check = CheckMapStripValid(
+            ram_64k,
+            current_addr,
+            stride,
+            cell_bytes,
+            tile_count,
+            excluded,
+            code_pages,
+            /*check_code_pages=*/true);
+        if (!strip_check.valid) {
+            break;
+        }
+        ++expanded_strips;
+        if (strip_check.all_zero) {
+            ++zero_run;
+            if (!allow_interior_zero_bridge && zero_run >= zero_strip_threshold) {
+                expanded_strips -= zero_run;
+                zero_run = 0;
+                break;
+            }
+        } else {
+            zero_run = 0;
+        }
+        current_addr += step_bytes;
+    }
+    if (zero_run >= zero_strip_threshold) {
+        expanded_strips -= zero_run;
+    }
+    return expanded_strips;
+}
+
+// Stage 5: Expands every verified viewport hit backward and forward, solves
+// `camX` / `camY` via boundary cleanliness + O(1) pre-aggregated visual wrap
+// seam drop, deduplicates expanded discoveries, and scores them.
+[[nodiscard]] std::vector<vchar64::vice::MapDiscovery> ExpandAndScoreViewportHits(
+    const uint8_t* ram_64k,
+    const vchar64::vice::ViceRipConfig& active_config,
+    const ScreenAnchoredTileCatalog& catalog,
+    const std::array<uint8_t, kScreenBytes>& screen_chars,
+    const std::vector<uint8_t>& excluded,
+    const std::vector<VerifiedViewportHit>& hits,
+    const std::atomic<bool>* cancel_flag,
+    int max_candidates)
+{
+    if (hits.empty()) {
+        return { };
+    }
+
+    const std::vector<std::pair<int, int>> code_ranges = vchar64::vice::CollectBaselineCodeRanges(ram_64k);
+    std::array<uint8_t, 256> code_pages { };
+    for (const std::pair<int, int>& range : code_ranges) {
+        const int page = range.first / 256;
+        if (page >= 0 && page < 256) {
+            code_pages[static_cast<size_t>(page)] = 1U;
+        }
+    }
+
+    bool any_multi_cam = false;
+    for (const VerifiedViewportHit& hit : hits) {
+        const bool is_col_major = (hit.layout == vchar64::vice::ViceMapLayout::kColumnMajor);
+        const int matched_span = is_col_major
+            ? (hit.max_matched_r - hit.min_matched_r + 1)
+            : (hit.max_matched_c - hit.min_matched_c + 1);
+        if (hit.stride - matched_span > 0) {
+            any_multi_cam = true;
+            break;
+        }
+    }
+
+    std::unique_ptr<vchar64::vice::CharsetSeamLuts> seam_luts;
+    if (any_multi_cam) {
+        const State::CharsetBuffer charset_bytes = vchar64::vice::RipCharsetBytes(ram_64k, active_config);
+        const bool is_multicolor = (active_config.characterMode
+            == static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR));
+        seam_luts = vchar64::vice::BuildCharsetSeamLuts(charset_bytes.data(), is_multicolor);
+    }
+
+    std::vector<vchar64::vice::MapDiscovery> expanded_maps;
+    expanded_maps.reserve(hits.size());
+
+    for (const VerifiedViewportHit& hit : hits) {
+        if (IsCanceled(cancel_flag)) {
+            return { };
+        }
+        const bool is_col_major = (hit.layout == vchar64::vice::ViceMapLayout::kColumnMajor);
+        const int stride = hit.stride;
+        const int cell_bytes = hit.cell_bytes;
+        const int strip_bytes = stride * cell_bytes;
+        const int matched_span = is_col_major
+            ? (hit.max_matched_r - hit.min_matched_r + 1)
+            : (hit.max_matched_c - hit.min_matched_c + 1);
+        const int max_cam = stride - matched_span;
+        if (max_cam < 0) {
+            continue;
+        }
+
+        int low_ram_strip_base = 0;
+        int high_ram_strip_base = 0;
+        int viewport_strips = 0;
+        if (is_col_major) {
+            low_ram_strip_base = hit.viewport_origin_addr + hit.min_matched_c * strip_bytes + hit.min_matched_r * cell_bytes;
+            high_ram_strip_base = hit.viewport_origin_addr + hit.max_matched_c * strip_bytes + hit.min_matched_r * cell_bytes;
+            viewport_strips = hit.max_matched_c - hit.min_matched_c + 1;
+        } else {
+            const int sign = (hit.layout == vchar64::vice::ViceMapLayout::kRowMajorFlipY) ? -1 : 1;
+            const int addr_min_r = hit.viewport_origin_addr + sign * hit.min_matched_r * strip_bytes + hit.min_matched_c * cell_bytes;
+            const int addr_max_r = hit.viewport_origin_addr + sign * hit.max_matched_r * strip_bytes + hit.min_matched_c * cell_bytes;
+            low_ram_strip_base = std::min(addr_min_r, addr_max_r);
+            high_ram_strip_base = std::max(addr_min_r, addr_max_r);
+            viewport_strips = hit.max_matched_r - hit.min_matched_r + 1;
+        }
+        // Reject hits whose bounding-box strip range falls outside searchable
+        // RAM; this guarantees `band_start >= 0x0400` and `band_end <= 65536`
+        // before all Stage 5 residue seam reads.
+        if (low_ram_strip_base < kMapScanStartAddr
+            || high_ram_strip_base > kRamSizeBytes - matched_span * cell_bytes) {
+            continue;
+        }
+
+        // Precompute O(1)-per-cam wrap-seam residue table over up to 64 sampled
+        // strips inside the contiguous valid band around `low_ram_strip_base`.
+        std::vector<int> residue_sum;
+        std::vector<int> residue_count;
+        int total_seam_sum = 0;
+        int total_seam_count = 0;
+        if (max_cam > 0 && seam_luts != nullptr) {
+            residue_sum.assign(static_cast<size_t>(stride), 0);
+            residue_count.assign(static_cast<size_t>(stride), 0);
+
+            const int ref_addr = low_ram_strip_base;
+            const int max_band_bytes = 64 * strip_bytes;
+            int band_start = ref_addr;
+            int zero_run_bytes = 0;
+            while (band_start - cell_bytes >= 0x0400 && (ref_addr - (band_start - cell_bytes)) <= max_band_bytes) {
+                const int next_a = band_start - cell_bytes;
+                if (IsHardInvalidCell(ram_64k, next_a, cell_bytes, catalog.tile_count, excluded, code_pages)) {
+                    break;
+                }
+                if (ReadMapCell(ram_64k, next_a, cell_bytes) == 0U) {
+                    zero_run_bytes += cell_bytes;
+                    if (zero_run_bytes >= 32) {
+                        band_start += zero_run_bytes - cell_bytes;
+                        break;
+                    }
+                } else {
+                    zero_run_bytes = 0;
+                }
+                band_start = next_a;
+            }
+
+            int band_end = high_ram_strip_base + matched_span * cell_bytes;
+            zero_run_bytes = 0;
+            while (band_end + cell_bytes <= kRamSizeBytes && (band_end - ref_addr) <= max_band_bytes) {
+                if (IsHardInvalidCell(ram_64k, band_end, cell_bytes, catalog.tile_count, excluded, code_pages)) {
+                    break;
+                }
+                if (ReadMapCell(ram_64k, band_end, cell_bytes) == 0U) {
+                    zero_run_bytes += cell_bytes;
+                    if (zero_run_bytes >= 32) {
+                        band_end -= (zero_run_bytes - cell_bytes);
+                        break;
+                    }
+                } else {
+                    zero_run_bytes = 0;
+                }
+                band_end += cell_bytes;
+            }
+
+            const int total_band_strips = (band_end - band_start + strip_bytes - 1) / strip_bytes;
+            const int step_strips = std::max(1, total_band_strips / 64);
+            for (int s = 0; s < total_band_strips; s += step_strips) {
+                for (int k = 0; k < stride; ++k) {
+                    const int a_addr = band_start + s * strip_bytes + k * cell_bytes;
+                    const int b_addr = a_addr + cell_bytes;
+                    if (b_addr + cell_bytes > band_end) {
+                        break;
+                    }
+                    const int t_a = static_cast<int>(ReadMapCell(ram_64k, a_addr, cell_bytes));
+                    const int t_b = static_cast<int>(ReadMapCell(ram_64k, b_addr, cell_bytes));
+                    if (t_a >= catalog.tile_count || t_b >= catalog.tile_count || t_a == t_b) {
+                        continue;
+                    }
+                    const std::pair<int, int> seam = is_col_major
+                        ? FlatTileVerticalSeam(catalog, t_a, t_b, *seam_luts)
+                        : FlatTileHorizontalSeam(catalog, t_a, t_b, *seam_luts);
+                    if (seam.second > 0) {
+                        const int delta_cells = (a_addr - ref_addr) / cell_bytes;
+                        const int mod_raw = delta_cells % stride;
+                        const int residue = (mod_raw < 0) ? (mod_raw + stride) : mod_raw;
+                        residue_sum[static_cast<size_t>(residue)] += seam.first;
+                        residue_count[static_cast<size_t>(residue)] += seam.second;
+                        total_seam_sum += seam.first;
+                        total_seam_count += seam.second;
+                    }
+                }
+            }
+        }
+
+        const int zero_strip_threshold = std::max(1, (32 + strip_bytes - 1) / strip_bytes);
+        constexpr int kMaxPrimaryDim = 1024;
+
+        struct EvaluatedCam {
+            bool valid = false;
+            bool viewport_clean = false;
+            int start_addr = 0;
+            int total_strips = 0;
+            double score = -1e9;
+        };
+        EvaluatedCam best_clean;
+        EvaluatedCam best_any;
+
+        for (int cam = 0; cam <= max_cam; ++cam) {
+            const int vp_start = low_ram_strip_base - cam * cell_bytes;
+            const int vp_end_strip = high_ram_strip_base - cam * cell_bytes;
+            if (vp_start < 0x0400 || vp_end_strip + strip_bytes > kRamSizeBytes) {
+                continue;
+            }
+
+            // Check whether every strip in the verified viewport band stays within
+            // valid tile bounds and unexcluded RAM (code pages exempt inside viewport).
+            bool viewport_clean = true;
+            for (int strip_addr = vp_start; strip_addr <= vp_end_strip; strip_addr += strip_bytes) {
+                const StripCheckResult chk = CheckMapStripValid(
+                    ram_64k,
+                    strip_addr,
+                    stride,
+                    cell_bytes,
+                    catalog.tile_count,
+                    excluded,
+                    code_pages,
+                    /*check_code_pages=*/false);
+                if (!chk.valid) {
+                    viewport_clean = false;
+                    break;
+                }
+            }
+
+            // Expand backward and forward in whole-stride steps.
+            // When tile 0 is an active viewport background (>= 10% of matched
+            // cells) and the tileset has a real ceiling (< 256), allow bridging
+            // interior empty-space runs (e.g. SEUCK) and rewind only leading or
+            // trailing zero-padding left at the final boundary.
+            const bool allow_interior_zero_bridge = (catalog.tile_count < 256)
+                && (hit.matched_zero_count * 10 >= hit.matched_cells);
+            const int back_strips = ExpandValidStrips(
+                ram_64k,
+                vp_start - strip_bytes,
+                -strip_bytes,
+                stride,
+                cell_bytes,
+                catalog.tile_count,
+                excluded,
+                code_pages,
+                kMaxPrimaryDim - viewport_strips,
+                zero_strip_threshold,
+                allow_interior_zero_bridge);
+            const int forward_strips = ExpandValidStrips(
+                ram_64k,
+                vp_end_strip + strip_bytes,
+                strip_bytes,
+                stride,
+                cell_bytes,
+                catalog.tile_count,
+                excluded,
+                code_pages,
+                kMaxPrimaryDim - viewport_strips - back_strips,
+                zero_strip_threshold,
+                allow_interior_zero_bridge);
+
+            const int start_addr = vp_start - back_strips * strip_bytes;
+            const int total_strips = viewport_strips + back_strips + forward_strips;
+            const int end_addr = start_addr + total_strips * strip_bytes;
+            if (start_addr < 0x0400 || end_addr > kRamSizeBytes || total_strips < 2) {
+                continue;
+            }
+
+            double cam_score = 0.0;
+            const int prev_cell = start_addr - cell_bytes;
+            const int next_cell = end_addr;
+            const bool prev_hard = IsHardInvalidCell(ram_64k, prev_cell, cell_bytes, catalog.tile_count, excluded, code_pages);
+            const bool next_hard = IsHardInvalidCell(ram_64k, next_cell, cell_bytes, catalog.tile_count, excluded, code_pages);
+
+            // 1. Hard boundary cleanliness.
+            if (prev_hard) {
+                cam_score += 0.50;
+            }
+            if (next_hard) {
+                cam_score += 0.50;
+            }
+
+            // 2. Zero-padding cleanliness (only when tile 0 is absent or non-dominant).
+            if (hit.zero_is_not_dominant) {
+                const uint16_t first_cell_val = ReadMapCell(ram_64k, start_addr, cell_bytes);
+                const uint16_t last_cell_val = ReadMapCell(ram_64k, end_addr - cell_bytes, cell_bytes);
+                if (!prev_hard && prev_cell >= 0x0400 && ReadMapCell(ram_64k, prev_cell, cell_bytes) == 0U) {
+                    cam_score += (first_cell_val != 0U) ? 0.35 : -0.25;
+                } else if (first_cell_val == 0U && prev_hard) {
+                    cam_score -= 0.15;
+                }
+                if (!next_hard && next_cell <= kRamSizeBytes - cell_bytes && ReadMapCell(ram_64k, next_cell, cell_bytes) == 0U) {
+                    cam_score += (last_cell_val != 0U) ? 0.35 : -0.25;
+                } else if (last_cell_val == 0U && next_hard) {
+                    cam_score -= 0.15;
+                }
+
+                // Penalize an all-zero leading or trailing strip left over against a hard stop.
+                const StripCheckResult first_strip = CheckMapStripValid(
+                    ram_64k, start_addr, stride, cell_bytes, catalog.tile_count, excluded, code_pages, false);
+                const StripCheckResult last_strip = CheckMapStripValid(
+                    ram_64k, end_addr - strip_bytes, stride, cell_bytes, catalog.tile_count, excluded, code_pages, false);
+                if (first_strip.all_zero) {
+                    cam_score -= 0.30;
+                }
+                if (last_strip.all_zero) {
+                    cam_score -= 0.30;
+                }
+            }
+
+            // 3. Visual wrap-seam discontinuity in O(1) from pre-aggregated residues.
+            // Residue `wrap_m` locates the seam between cell `stride - 1` of one
+            // strip and cell `0` of the next strip for camera offset `cam`.
+            if (max_cam > 0 && !residue_count.empty()) {
+                const int wrap_m = (stride - 1 - cam) % stride;
+                const int wrap_count = residue_count[static_cast<size_t>(wrap_m)];
+                const int interior_count = total_seam_count - wrap_count;
+                if (wrap_count >= 4 && interior_count >= 8) {
+                    const double wrap_avg = static_cast<double>(residue_sum[static_cast<size_t>(wrap_m)])
+                        / (100.0 * static_cast<double>(wrap_count));
+                    const double interior_avg = static_cast<double>(total_seam_sum - residue_sum[static_cast<size_t>(wrap_m)])
+                        / (100.0 * static_cast<double>(interior_count));
+                    cam_score += 1.20 * (interior_avg - wrap_avg);
+                }
+            }
+
+            // 4. Alignment tie-breaker.
+            if ((start_addr & 0xFF) == 0) {
+                cam_score += 0.04;
+            } else if ((start_addr & 0x0F) == 0) {
+                cam_score += 0.02;
+            }
+
+            if (viewport_clean && (!best_clean.valid || cam_score > best_clean.score)) {
+                best_clean = EvaluatedCam { true, true, start_addr, total_strips, cam_score };
+            }
+            if (!best_any.valid || cam_score > best_any.score) {
+                best_any = EvaluatedCam { true, viewport_clean, start_addr, total_strips, cam_score };
+            }
+        }
+
+        const EvaluatedCam& chosen = best_clean.valid ? best_clean : best_any;
+        if (!chosen.valid) {
+            continue;
+        }
+
+        const int map_w = is_col_major ? chosen.total_strips : stride;
+        const int map_h = is_col_major ? stride : chosen.total_strips;
+        const int total_cells = map_w * map_h;
+        const int byte_len = total_cells * cell_bytes;
+
+        std::vector<uint8_t> seen_tiles(static_cast<size_t>(catalog.tile_count), 0U);
+        int distinct_values = 0;
+        for (int i = 0; i < total_cells; ++i) {
+            const uint16_t val = ReadMapCell(ram_64k, chosen.start_addr + i * cell_bytes, cell_bytes);
+            if (static_cast<int>(val) < catalog.tile_count && seen_tiles[static_cast<size_t>(val)] == 0U) {
+                seen_tiles[static_cast<size_t>(val)] = 1U;
+                ++distinct_values;
+            }
+        }
+
+        vchar64::vice::MapDiscovery discovery;
+        discovery.address = static_cast<uint16_t>(chosen.start_addr);
+        discovery.width = map_w;
+        discovery.height = map_h;
+        discovery.byteLength = byte_len;
+        discovery.distinctValues = distinct_values;
+        discovery.maxTileIndexUsed = catalog.tile_count - 1;
+        discovery.suggestedLayout = hit.layout;
+        discovery.layoutInferred = true;
+        discovery.matchedLiveScreen = true;
+        discovery.is16BitLE = (cell_bytes == 2);
+        discovery.screenMatchRatio = hit.match_ratio;
+
+        double score = 20.0 + 4.0 * hit.match_ratio + std::log2(static_cast<double>(std::max(1, byte_len)));
+        // Demote 40x25 double-buffer copies of Screen RAM so true larger world
+        // maps rank ahead of mirror buffers.
+        if (active_config.tilesetMode == vchar64::vice::ViceTilesetMode::kStandard1x1
+            && !discovery.is16BitLE
+            && discovery.width == kScreenWidth
+            && discovery.height == kScreenHeight
+            && (chosen.start_addr + kScreenBytes) <= kRamSizeBytes) {
+            int mirror_matches = 0;
+            for (int i = 0; i < kScreenBytes; ++i) {
+                const uint8_t raw_byte = ram_64k[static_cast<size_t>(chosen.start_addr + i)];
+                const uint8_t map_byte = catalog.mask_screen_ecm ? static_cast<uint8_t>(raw_byte & 0x3FU) : raw_byte;
+                if (map_byte == screen_chars[static_cast<size_t>(i)]) {
+                    ++mirror_matches;
+                }
+            }
+            if (mirror_matches * 100 >= kScreenBytes * 98) {
+                score -= 4.0;
+            }
+        }
+        discovery.score = score;
+
+        bool merged = false;
+        for (vchar64::vice::MapDiscovery& existing : expanded_maps) {
+            if (existing.address == discovery.address
+                && existing.width == discovery.width
+                && existing.height == discovery.height
+                && existing.suggestedLayout == discovery.suggestedLayout
+                && existing.is16BitLE == discovery.is16BitLE) {
+                if (discovery.screenMatchRatio > existing.screenMatchRatio
+                    || (discovery.screenMatchRatio == existing.screenMatchRatio && discovery.score > existing.score)) {
+                    existing = discovery;
+                }
+                merged = true;
+                break;
+            }
+        }
+        if (!merged) {
+            expanded_maps.push_back(discovery);
+        }
+    }
+
+    std::sort(
+        expanded_maps.begin(),
+        expanded_maps.end(),
+        [](const vchar64::vice::MapDiscovery& lhs, const vchar64::vice::MapDiscovery& rhs) {
+            if (lhs.score != rhs.score) {
+                return lhs.score > rhs.score;
+            }
+            if (lhs.screenMatchRatio != rhs.screenMatchRatio) {
+                return lhs.screenMatchRatio > rhs.screenMatchRatio;
+            }
+            return lhs.address < rhs.address;
+        });
+
+    if (static_cast<int>(expanded_maps.size()) > max_candidates) {
+        expanded_maps.resize(static_cast<size_t>(max_candidates));
+    }
+    return expanded_maps;
+}
+
+// Executes Stages 1-5 of Screen-Anchored Map Discovery for one ECM masking
+// configuration (`force_mask_screen_ecm` and `standard_1x1_tile_count`).
+// Returns up to `max_candidates` ranked discoveries, or empty on cancellation.
+[[nodiscard]] std::vector<vchar64::vice::MapDiscovery> RunScreenAnchoredSearchPass(
+    const uint8_t* ram_64k,
+    const uint8_t* color_ram_1024,
+    const vchar64::vice::ViceRipConfig& active_config,
+    const std::vector<uint8_t>& excluded,
+    const std::atomic<bool>* cancel_flag,
+    int max_candidates,
+    bool force_mask_screen_ecm,
+    int standard_1x1_tile_count)
+{
+    const std::optional<ScreenAnchoredTileCatalog> catalog_opt = BuildScreenAnchoredTileCatalog(
+        ram_64k,
+        active_config,
+        force_mask_screen_ecm,
+        standard_1x1_tile_count);
+    if (!catalog_opt.has_value() || IsCanceled(cancel_flag)) {
+        return { };
+    }
+    const ScreenAnchoredTileCatalog& catalog = *catalog_opt;
+
+    std::array<uint8_t, kScreenBytes> screen_chars { };
+    const int screen_base = static_cast<int>(active_config.screenRamAddress);
+    for (int i = 0; i < kScreenBytes; ++i) {
+        const uint8_t raw = ReadRam(ram_64k, screen_base + i);
+        screen_chars[static_cast<size_t>(i)] = catalog.mask_screen_ecm ? static_cast<uint8_t>(raw & 0x3FU) : raw;
+    }
+
+    const std::vector<ConstraintGrid> grids = DecodeScreenConstraintGrids(
+        ram_64k,
+        color_ram_1024,
+        active_config,
+        catalog,
+        screen_chars,
+        cancel_flag);
+    if (grids.empty() || IsCanceled(cancel_flag)) {
+        return { };
+    }
+
+    std::array<int, 2> cell_width_order { 1, 2 };
+    int cell_width_passes = 2;
+    if (catalog.tile_count > 256) {
+        cell_width_order[0] = 2;
+        cell_width_passes = 1;
+    } else if (active_config.map16BitLE) {
+        cell_width_order[0] = 2;
+        cell_width_order[1] = 1;
+        cell_width_passes = 2;
+    }
+
+    std::vector<VerifiedViewportHit> verified_hits;
+    for (int pass = 0; pass < cell_width_passes; ++pass) {
+        if (IsCanceled(cancel_flag)) {
+            return { };
+        }
+        const int cell_bytes = cell_width_order[static_cast<size_t>(pass)];
+        // Pass 3A (Contiguous 3..6-cell anchors) followed by Pass 3B
+        // (Gapped-anchor fallback only when Pass 3A yields zero hits across all
+        // phases and axes).
+        for (const AnchorSearchMode mode : { AnchorSearchMode::kContiguous, AnchorSearchMode::kGapped }) {
+            if (mode == AnchorSearchMode::kGapped && !verified_hits.empty()) {
+                break;
+            }
+            for (const ConstraintGrid& grid : grids) {
+                for (const bool is_col_major : { false, true }) {
+                    SearchAxisForViewportHits(
+                        ram_64k,
+                        excluded,
+                        catalog,
+                        grid,
+                        is_col_major,
+                        cell_bytes,
+                        mode,
+                        cancel_flag,
+                        verified_hits);
+                    if (IsCanceled(cancel_flag)) {
+                        return { };
+                    }
+                }
+            }
+        }
+        if (!verified_hits.empty()) {
+            break;
+        }
+    }
+
+    if (verified_hits.empty() || IsCanceled(cancel_flag)) {
+        return { };
+    }
+
+    return ExpandAndScoreViewportHits(
+        ram_64k,
+        active_config,
+        catalog,
+        screen_chars,
+        excluded,
+        verified_hits,
+        cancel_flag,
+        max_candidates);
 }
 
 // Evaluates a single candidate RAM tile table window `[addr, addr + size)`
@@ -1094,18 +3065,138 @@ std::unique_ptr<CharsetSeamLuts> BuildCharsetSeamLuts(
     return luts;
 }
 
+std::vector<std::pair<int, int>> CollectBaselineCodeRanges(const uint8_t* ram_64k)
+{
+    std::vector<std::pair<int, int>> code_ranges;
+    if (ram_64k == nullptr) {
+        return code_ranges;
+    }
+    constexpr int kPageCount = 256;
+    constexpr int kPageSizeBytes = 256;
+    for (int page = 0; page < kPageCount; ++page) {
+        const uint8_t* const page_data = ram_64k + static_cast<size_t>(page) * static_cast<size_t>(kPageSizeBytes);
+        int code_patterns = 0;
+        int high_bit_bytes = 0;
+        for (int offset = 0; offset < kPageSizeBytes; ++offset) {
+            const uint8_t byte_value = page_data[offset];
+            if (byte_value >= 0x80U) {
+                ++high_bit_bytes;
+            }
+            if (offset > kPageSizeBytes - 3) {
+                continue;
+            }
+            if ((byte_value == 0xA9U || byte_value == 0xA2U || byte_value == 0xA0U)
+                && (page_data[offset + 2] == 0x8DU || page_data[offset + 2] == 0x8EU
+                    || page_data[offset + 2] == 0x8CU || page_data[offset + 2] == 0x85U
+                    || page_data[offset + 2] == 0x86U || page_data[offset + 2] == 0x84U)) {
+                ++code_patterns;
+            } else if (byte_value == 0x20U || byte_value == 0x4CU) {
+                const uint8_t high_byte = page_data[offset + 2];
+                if (high_byte >= 0x08U
+                    && high_byte <= 0xF8U
+                    && !(page_data[offset + 1] == byte_value && high_byte == byte_value)) {
+                    ++code_patterns;
+                }
+            }
+        }
+        // Genuine 6502 code always contains load/store/branch opcodes >= 0x80;
+        // requiring >= 16 high-bit bytes prevents 0x20 space or low-ID map pages
+        // from being misclassified as executable code.
+        if (code_patterns >= 6 && high_bit_bytes >= 16) {
+            code_ranges.emplace_back(page * kPageSizeBytes, kPageSizeBytes);
+        }
+    }
+    return code_ranges;
+}
+
+std::vector<MapDiscovery> FindMapsMatchingLiveScreen(
+    const uint8_t* ram_64k,
+    const uint8_t* color_ram_1024,
+    const ViceRipConfig& active_config,
+    const std::vector<std::pair<int, int>>& exclude_ranges,
+    const std::atomic<bool>* cancel_flag,
+    int max_candidates)
+{
+    if (ram_64k == nullptr || max_candidates <= 0 || active_config.pictureRipMode || IsCanceled(cancel_flag)) {
+        return { };
+    }
+
+    // Auto-exclude active Screen RAM, Charset, and RAM Tile Table so direct
+    // callers with empty `exclude_ranges` never self-match Screen RAM or expand
+    // into the active Tile Table.
+    std::vector<std::pair<int, int>> all_excludes = exclude_ranges;
+    all_excludes.emplace_back(static_cast<int>(active_config.screenRamAddress), kScreenBytes);
+    all_excludes.emplace_back(static_cast<int>(active_config.charsetOrBitmapAddress), State::CHAR_BUFFER_SIZE);
+    if (active_config.tilesetMode == ViceTilesetMode::kTileTable
+        && active_config.customTileTableOverride.empty()) {
+        const int tile_width = active_config.tileSize.width();
+        const int tile_height = active_config.tileSize.height();
+        if (tile_width >= 1 && tile_width <= State::MAX_TILE_WIDTH && tile_height >= 1 && tile_height <= State::MAX_TILE_HEIGHT) {
+            const int tile_count = std::clamp(active_config.tileCount, 1, State::kMaxArbitraryTiles);
+            all_excludes.emplace_back(static_cast<int>(active_config.tileTableAddress), tile_count * tile_width * tile_height);
+        }
+    }
+    const std::vector<uint8_t> excluded = BuildExclusionMask(all_excludes);
+
+    const bool is_ecm = (active_config.characterMode
+        == static_cast<uint8_t>(State::CHARACTER_MODE_EXTENDED_COLOR));
+    if (active_config.tilesetMode == ViceTilesetMode::kStandard1x1 && is_ecm) {
+        // Two-pass ECM 1x1 search: check raw 8-bit bytes first (for maps that
+        // store ECM BG bits 6..7 directly), then fall back to 6-bit masked chars.
+        std::vector<MapDiscovery> raw_results = RunScreenAnchoredSearchPass(
+            ram_64k,
+            color_ram_1024,
+            active_config,
+            excluded,
+            cancel_flag,
+            max_candidates,
+            /*force_mask_screen_ecm=*/false,
+            /*standard_1x1_tile_count=*/256);
+        if (!raw_results.empty() || IsCanceled(cancel_flag)) {
+            return raw_results;
+        }
+        return RunScreenAnchoredSearchPass(
+            ram_64k,
+            color_ram_1024,
+            active_config,
+            excluded,
+            cancel_flag,
+            max_candidates,
+            /*force_mask_screen_ecm=*/true,
+            /*standard_1x1_tile_count=*/State::ECM_CHAR_COUNT);
+    }
+
+    return RunScreenAnchoredSearchPass(
+        ram_64k,
+        color_ram_1024,
+        active_config,
+        excluded,
+        cancel_flag,
+        max_candidates,
+        /*force_mask_screen_ecm=*/false,
+        /*standard_1x1_tile_count=*/256);
+}
+
 LiveScreenTilesetOutput DetectLiveScreenTilesets(
     const uint8_t* ram_64k,
     const uint8_t* color_ram_1024,
     uint16_t screen_ram_address,
     uint16_t charset_address,
     const std::vector<std::pair<int, int>>& exclude_ranges,
-    const std::atomic<bool>* cancel_flag)
+    const std::atomic<bool>* cancel_flag,
+    uint8_t character_mode,
+    bool search_reverse_maps)
 {
     LiveScreenTilesetOutput output;
     if (ram_64k == nullptr) {
         return output;
     }
+
+    // ECM limits addressable glyphs to 64 (bits 0..5) and stores background
+    // color selectors in bits 6..7 of each Screen RAM byte.
+    const bool is_ecm = (character_mode
+        == static_cast<uint8_t>(State::CHARACTER_MODE_EXTENDED_COLOR));
+    const int char_budget = FormulaicCharBudget(character_mode);
 
     std::vector<std::pair<int, int>> all_excludes = exclude_ranges;
     all_excludes.emplace_back(static_cast<int>(screen_ram_address), 1024);
@@ -1137,7 +3228,7 @@ LiveScreenTilesetOutput DetectLiveScreenTilesets(
         }
         const int cols = kScreenWidth / tile_w;
         const int tile_area = tile_w * tile_h;
-        const int max_linear_tiles = std::max(1, 256 / tile_area);
+        const int max_linear_tiles = std::max(1, char_budget / tile_area);
         const int max_interleaved = std::clamp(max_linear_tiles, 1, State::kMaxInterleaved);
 
         for (int offset_y = 0; offset_y <= std::min(4, tile_h); ++offset_y) {
@@ -1164,7 +3255,8 @@ LiveScreenTilesetOutput DetectLiveScreenTilesets(
                     for (int sy = 0; sy < tile_h; ++sy) {
                         for (int sx = 0; sx < tile_w; ++sx) {
                             const int screen_index = (offset_y + r * tile_h + sy) * kScreenWidth + (c * tile_w + sx);
-                            const uint8_t ch = ReadRam(ram_64k, static_cast<int>(screen_ram_address) + screen_index);
+                            const uint8_t raw_ch = ReadRam(ram_64k, static_cast<int>(screen_ram_address) + screen_index);
+                            const uint8_t ch = is_ecm ? static_cast<uint8_t>(raw_ch & 0x3FU) : raw_ch;
                             if (sy == 0 && sx == 0) {
                                 first_char = ch;
                                 if (color_ram_1024 != nullptr && screen_index < kScreenBytes) {
@@ -1215,7 +3307,7 @@ LiveScreenTilesetOutput DetectLiveScreenTilesets(
                 const int base_char = static_cast<int>(blk[0]);
 
                 // Linear check.
-                if ((base_char % tile_area) == 0 && (base_char + tile_area) <= 256) {
+                if ((base_char % tile_area) == 0 && (base_char + tile_area) <= char_budget) {
                     bool ok = true;
                     for (int sy = 0; sy < tile_h && ok; ++sy) {
                         for (int sx = 0; sx < tile_w; ++sx) {
@@ -1243,7 +3335,7 @@ LiveScreenTilesetOutput DetectLiveScreenTilesets(
                     for (int sy = 0; sy < tile_h; ++sy) {
                         for (int sx = 0; sx < tile_w; ++sx) {
                             const int expected = base_char + sy * row_stride + sx;
-                            if (expected >= 256
+                            if (expected >= char_budget
                                 || static_cast<int>(blk[static_cast<size_t>(sy * tile_w + sx)]) != expected) {
                                 return false;
                             }
@@ -1261,7 +3353,7 @@ LiveScreenTilesetOutput DetectLiveScreenTilesets(
                 // Interleaved check (vote on S = blk[1] - blk[0] in [2..max_interleaved]).
                 if (tile_area >= 2 && base_char < max_linear_tiles) {
                     const int step = static_cast<int>(blk[1]) - base_char;
-                    if (step >= 2 && step <= max_interleaved && (base_char + (tile_area - 1) * step) < 256) {
+                    if (step >= 2 && step <= max_interleaved && (base_char + (tile_area - 1) * step) < char_budget) {
                         bool ok = true;
                         for (int sy = 0; sy < tile_h && ok; ++sy) {
                             for (int sx = 0; sx < tile_w; ++sx) {
@@ -1356,7 +3448,7 @@ LiveScreenTilesetOutput DetectLiveScreenTilesets(
                             State::formulaTileFromCharIndex(
                                 formula_props,
                                 static_cast<int>(top_left_chars[cell_idx]),
-                                256));
+                                char_budget));
                     }
                 }
 
@@ -1399,7 +3491,7 @@ LiveScreenTilesetOutput DetectLiveScreenTilesets(
         formula_tileset.address = charset_address;
         formula_tileset.charsetAddress = charset_address;
         formula_tileset.tileSize = QSize(best_screen.tile_w, best_screen.tile_h);
-        formula_tileset.tileCount = State::formulaMaxTiles(formula_props, 256);
+        formula_tileset.tileCount = State::formulaMaxTiles(formula_props, char_budget);
         formula_tileset.layout = ViceTileLayout::kInterleavedRowMajor;
         formula_tileset.formulaicLayoutMode = best_screen.formulaic_layout;
         formula_tileset.tileInterleaved = best_screen.formulaic_interleaved;
@@ -1410,14 +3502,25 @@ LiveScreenTilesetOutput DetectLiveScreenTilesets(
         formula_tileset.extractedMapCells = std::move(best_screen.map_cells);
         formula_tileset.extractedMapColors = std::move(best_screen.map_colors);
 
-        const std::optional<MapDiscovery> rev_map = FindWorldMapMatchingLiveScreen(
-            ram_64k,
-            excluded,
-            screen_ram_address,
-            formula_tileset,
-            best_screen.offset_y);
-        if (rev_map.has_value()) {
-            output.reverseLookupMaps.push_back(*rev_map);
+        if (search_reverse_maps) {
+            const ViceRipConfig formula_config = BuildRipConfigFromTilesetDiscovery(
+                formula_tileset,
+                screen_ram_address,
+                character_mode);
+            std::vector<MapDiscovery> rev_maps = FindMapsMatchingLiveScreen(
+                ram_64k,
+                color_ram_1024,
+                formula_config,
+                exclude_ranges,
+                cancel_flag,
+                2);
+            if (IsCanceled(cancel_flag)) {
+                output.canceled = true;
+                return output;
+            }
+            for (MapDiscovery& rev_map : rev_maps) {
+                output.reverseLookupMaps.push_back(std::move(rev_map));
+            }
         }
         output.tilesets.push_back(std::move(formula_tileset));
         return output;
@@ -1439,14 +3542,25 @@ LiveScreenTilesetOutput DetectLiveScreenTilesets(
     }
     if (ram_match.has_value()) {
         output.tilesets.push_back(*ram_match);
-        const std::optional<MapDiscovery> rev_map = FindWorldMapMatchingLiveScreen(
-            ram_64k,
-            excluded,
-            screen_ram_address,
-            *ram_match,
-            best_screen.offset_y);
-        if (rev_map.has_value()) {
-            output.reverseLookupMaps.push_back(*rev_map);
+        if (search_reverse_maps) {
+            const ViceRipConfig ram_config = BuildRipConfigFromTilesetDiscovery(
+                *ram_match,
+                screen_ram_address,
+                character_mode);
+            std::vector<MapDiscovery> rev_maps = FindMapsMatchingLiveScreen(
+                ram_64k,
+                color_ram_1024,
+                ram_config,
+                exclude_ranges,
+                cancel_flag,
+                2);
+            if (IsCanceled(cancel_flag)) {
+                output.canceled = true;
+                return output;
+            }
+            for (MapDiscovery& rev_map : rev_maps) {
+                output.reverseLookupMaps.push_back(std::move(rev_map));
+            }
         }
     }
 
@@ -1503,6 +3617,9 @@ std::vector<TilesetDiscovery> DetectDormantTileTables(
     std::vector<CountHypothesis> count_hypotheses;
     for (size_t i = 0U; i < std::min<size_t>(paired_maps.size(), 4U); ++i) {
         const MapDiscovery& map_disc = paired_maps[i];
+        if (map_disc.is16BitLE) {
+            continue;
+        }
         const int observed_max = ObservedMaxTileInMap(ram_64k, map_disc);
         const int exact_count = std::clamp(observed_max + 1, 8, 256);
         bool exists = false;
@@ -1682,6 +3799,9 @@ std::vector<TilesetDiscovery> DetectFormulaicCharsets(
             }
         }
         for (size_t i = 0U; i < std::min<size_t>(paired_maps.size(), 4U); ++i) {
+            if (paired_maps[i].is16BitLE) {
+                continue;
+            }
             const int obs_stride = ObservedMaxTileInMap(ram_64k, paired_maps[i]) + 1;
             if (obs_stride >= 2 && obs_stride <= max_interleaved) {
                 push_unique(State::TILE_LAYOUT_FORMULA, obs_stride);
@@ -1880,10 +4000,13 @@ std::vector<TilesetDiscovery> DetectFormulaicCharsets(
 
             double best_map_coherence = 0.0;
             for (const MapDiscovery& mp : paired_maps) {
+                if (mp.is16BitLE) {
+                    continue;
+                }
                 if (mp.maxTileIndexUsed < tile_count && mp.byteLength >= 64) {
                     best_map_coherence = std::max(
                         best_map_coherence,
-                        ScoreFormulaicMapCoherence(ram_64k, cand, mp, seam_luts));
+                        ScoreFormulaicMapCoherence(ram_64k, cand, mp, seam_luts, char_budget));
                 }
             }
             cand.mapCoherence = best_map_coherence;
@@ -1935,6 +4058,7 @@ InferredMapLayout InferMapLayoutByVisualSeams(
 {
     InferredMapLayout result;
     if (ram_64k == nullptr
+        || map_discovery.is16BitLE
         || (tileset.sourceKind != TilesetSourceKind::kRamTileTable
             && tileset.sourceKind != TilesetSourceKind::kSeuckBlocks
             && tileset.sourceKind != TilesetSourceKind::kFormulaicCharset)) {

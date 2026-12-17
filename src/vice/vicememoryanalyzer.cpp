@@ -23,6 +23,7 @@ limitations under the License.
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -936,44 +937,39 @@ struct CharsetDetectionOutput {
     return output;
 }
 
-// Annotates a raw `ViceMapCandidate` with non-dominant duplicate-half metrics
-// and translates RAM half 0 into visual map coordinates for `kRowMajor`,
-// `kRowMajorFlipY`, and `kColumnMajor`.
-[[nodiscard]] vchar64::vice::MapDiscovery AnnotateMapDiscovery(
+// Annotates an existing 8-bit `MapDiscovery` in place with non-dominant
+// duplicate-half metrics and a layout-aware `suggestedUniqueCrop`. Skips
+// 16-bit LE maps because duplicate-half analysis operates on single-byte cells.
+void AnnotateDuplicateHalf(
     const uint8_t* ram_64k,
-    const vchar64::ViceMapCandidate& candidate,
-    int max_tile_index_used,
-    vchar64::vice::ViceMapLayout map_layout) noexcept
+    vchar64::vice::MapDiscovery& discovery) noexcept
 {
-    vchar64::vice::MapDiscovery discovery;
-    discovery.address = candidate.address;
-    discovery.width = candidate.width;
-    discovery.height = candidate.height;
-    discovery.byteLength = candidate.byteLength;
-    discovery.distinctValues = candidate.distinctValues;
-    discovery.score = candidate.score;
-    discovery.maxTileIndexUsed = max_tile_index_used;
-    discovery.suggestedLayout = map_layout;
+    discovery.isDuplicateHalf = false;
+    discovery.nonDominantMatch = 0.0;
+    discovery.nonDominantPairs = 0;
+    discovery.dominantTile = 0U;
+    discovery.suggestedUniqueCrop.reset();
 
-    if (ram_64k == nullptr || candidate.width < 1 || candidate.height < 1) {
-        return discovery;
+    if (ram_64k == nullptr || discovery.is16BitLE || discovery.width < 1 || discovery.height < 1) {
+        return;
     }
 
+    const vchar64::vice::ViceMapLayout map_layout = discovery.suggestedLayout;
     const bool is_column_major = (map_layout == vchar64::vice::ViceMapLayout::kColumnMajor);
-    const int primary_dimension = is_column_major ? candidate.width : candidate.height;
+    const int primary_dimension = is_column_major ? discovery.width : discovery.height;
     if (primary_dimension < kMinDuplicateHalfDimension) {
-        return discovery;
+        return;
     }
 
     const int half_primary = primary_dimension / 2;
-    const int secondary_dimension = is_column_major ? candidate.height : candidate.width;
+    const int secondary_dimension = is_column_major ? discovery.height : discovery.width;
     const int half_cells = half_primary * secondary_dimension;
     const int full_cells = half_cells * 2;
-    if (half_cells <= 0 || (static_cast<int>(candidate.address) + full_cells) > kRamSizeBytes) {
-        return discovery;
+    if (half_cells <= 0 || (static_cast<int>(discovery.address) + full_cells) > kRamSizeBytes) {
+        return;
     }
 
-    const uint8_t* const map_base = ram_64k + candidate.address;
+    const uint8_t* const map_base = ram_64k + discovery.address;
     std::array<int, 256> tile_frequencies { };
     for (int cell = 0; cell < full_cells; ++cell) {
         ++tile_frequencies[map_base[cell]];
@@ -1013,16 +1009,36 @@ struct CharsetDetectionOutput {
         if (map_layout == vchar64::vice::ViceMapLayout::kRowMajorFlipY) {
             discovery.suggestedUniqueCrop = QRect(
                 0,
-                candidate.height - half_primary,
-                candidate.width,
+                discovery.height - half_primary,
+                discovery.width,
                 half_primary);
         } else if (map_layout == vchar64::vice::ViceMapLayout::kColumnMajor) {
-            discovery.suggestedUniqueCrop = QRect(0, 0, half_primary, candidate.height);
+            discovery.suggestedUniqueCrop = QRect(0, 0, half_primary, discovery.height);
         } else {
-            discovery.suggestedUniqueCrop = QRect(0, 0, candidate.width, half_primary);
+            discovery.suggestedUniqueCrop = QRect(0, 0, discovery.width, half_primary);
         }
     }
+}
 
+// Annotates a raw `ViceMapCandidate` with non-dominant duplicate-half metrics
+// and translates RAM half 0 into visual map coordinates for `kRowMajor`,
+// `kRowMajorFlipY`, and `kColumnMajor`.
+[[nodiscard]] vchar64::vice::MapDiscovery AnnotateMapDiscovery(
+    const uint8_t* ram_64k,
+    const vchar64::ViceMapCandidate& candidate,
+    int max_tile_index_used,
+    vchar64::vice::ViceMapLayout map_layout) noexcept
+{
+    vchar64::vice::MapDiscovery discovery;
+    discovery.address = candidate.address;
+    discovery.width = candidate.width;
+    discovery.height = candidate.height;
+    discovery.byteLength = candidate.byteLength;
+    discovery.distinctValues = candidate.distinctValues;
+    discovery.score = candidate.score;
+    discovery.maxTileIndexUsed = max_tile_index_used;
+    discovery.suggestedLayout = map_layout;
+    AnnotateDuplicateHalf(ram_64k, discovery);
     return discovery;
 }
 
@@ -1069,35 +1085,6 @@ void MarkPages(
     for (int page = first_page; page <= last_page; ++page) {
         page_map[static_cast<size_t>(page)] = kind;
     }
-}
-
-// Identifies 256-byte pages that look like 6502 executable code so dormant
-// tile-table scanners skip code regions.
-[[nodiscard]] std::vector<std::pair<int, int>> CollectBaselineCodeRanges(const uint8_t* ram_64k)
-{
-    std::vector<std::pair<int, int>> code_ranges;
-    for (int page = 0; page < kPageCount; ++page) {
-        const uint8_t* const page_data = ram_64k + page * kPageSizeBytes;
-        int code_patterns = 0;
-        for (int offset = 0; offset <= kPageSizeBytes - 3; ++offset) {
-            const uint8_t byte_value = page_data[offset];
-            if ((byte_value == 0xA9U || byte_value == 0xA2U || byte_value == 0xA0U)
-                && (page_data[offset + 2] == 0x8DU || page_data[offset + 2] == 0x8EU
-                    || page_data[offset + 2] == 0x8CU || page_data[offset + 2] == 0x85U
-                    || page_data[offset + 2] == 0x86U || page_data[offset + 2] == 0x84U)) {
-                ++code_patterns;
-            } else if (byte_value == 0x20U || byte_value == 0x4CU) {
-                const uint8_t high_byte = page_data[offset + 2];
-                if (high_byte >= 0x08U && high_byte <= 0xF8U) {
-                    ++code_patterns;
-                }
-            }
-        }
-        if (code_patterns >= 6) {
-            code_ranges.emplace_back(page * kPageSizeBytes, kPageSizeBytes);
-        }
-    }
-    return code_ranges;
 }
 
 // Classifies all 256 256-byte pages (`$0000`–`$FFFF`) from baseline byte and
@@ -1332,6 +1319,7 @@ void MarkPages(
                         upgraded.recipe.config.mapRamAddress = static_cast<int32_t>(mp.address);
                         upgraded.recipe.config.mapSize = QSize(mp.width, mp.height);
                         upgraded.recipe.config.mapLayout = mp.suggestedLayout;
+                        upgraded.recipe.config.map16BitLE = mp.is16BitLE;
                         upgraded.recipe.config.mapCropRect = mp.suggestedUniqueCrop;
                         break;
                     }
@@ -1355,6 +1343,7 @@ void MarkPages(
                         upgraded.recipe.config.mapRamAddress = static_cast<int32_t>(mp.address);
                         upgraded.recipe.config.mapSize = QSize(mp.width, mp.height);
                         upgraded.recipe.config.mapLayout = mp.suggestedLayout;
+                        upgraded.recipe.config.map16BitLE = mp.is16BitLE;
                         upgraded.recipe.config.mapCropRect = mp.suggestedUniqueCrop;
                         break;
                     }
@@ -1410,6 +1399,7 @@ void MarkPages(
                         upgraded.recipe.config.mapRamAddress = static_cast<int32_t>(mp.address);
                         upgraded.recipe.config.mapSize = QSize(mp.width, mp.height);
                         upgraded.recipe.config.mapLayout = mp.suggestedLayout;
+                        upgraded.recipe.config.map16BitLE = mp.is16BitLE;
                         upgraded.recipe.config.mapCropRect = mp.suggestedUniqueCrop;
                         break;
                     }
@@ -1519,6 +1509,7 @@ void MarkPages(
             dormant.recipe.config.mapRamAddress = static_cast<int32_t>(matched_map->address);
             dormant.recipe.config.mapSize = QSize(matched_map->width, matched_map->height);
             dormant.recipe.config.mapLayout = matched_map->suggestedLayout;
+            dormant.recipe.config.map16BitLE = matched_map->is16BitLE;
             dormant.recipe.config.mapCropRect = matched_map->suggestedUniqueCrop;
         }
 
@@ -1922,7 +1913,8 @@ ViceAnalysisResult AnalyzeViceSnapshot(
             result.activeVic.screenRamAddress,
             result.activeVic.charsetAddress,
             pass_a_excludes,
-            cancel_flag);
+            cancel_flag,
+            result.activeVic.characterMode);
         if (live_tiles.canceled) {
             result.wasCanceled = true;
             return result;
@@ -1930,8 +1922,39 @@ ViceAnalysisResult AnalyzeViceSnapshot(
         for (TilesetDiscovery& ts : live_tiles.tilesets) {
             all_tilesets.push_back(std::move(ts));
         }
-        for (MapDiscovery& rev_map : live_tiles.reverseLookupMaps) {
-            merged_maps.insert(merged_maps.begin(), std::move(rev_map));
+        if (!live_tiles.reverseLookupMaps.empty()) {
+            for (MapDiscovery& rev_map : live_tiles.reverseLookupMaps) {
+                AnnotateDuplicateHalf(ram_64k, rev_map);
+            }
+            // Drop statistical candidates that duplicate or strongly overlap
+            // (>= 50% byte span) a verified live-screen map before pinning.
+            merged_maps.erase(
+                std::remove_if(
+                    merged_maps.begin(),
+                    merged_maps.end(),
+                    [&live_tiles](const MapDiscovery& existing) {
+                        const int ex_start = static_cast<int>(existing.address);
+                        const int ex_len = std::max(1, existing.byteLength);
+                        const int ex_end = ex_start + ex_len;
+                        for (const MapDiscovery& pinned : live_tiles.reverseLookupMaps) {
+                            if (existing.address == pinned.address && existing.width == pinned.width) {
+                                return true;
+                            }
+                            const int pin_start = static_cast<int>(pinned.address);
+                            const int pin_len = std::max(1, pinned.byteLength);
+                            const int pin_end = pin_start + pin_len;
+                            const int overlap = std::min(ex_end, pin_end) - std::max(ex_start, pin_start);
+                            if (overlap > 0 && overlap * 2 >= std::min(ex_len, pin_len)) {
+                                return true;
+                            }
+                        }
+                        return false;
+                    }),
+                merged_maps.end());
+            merged_maps.insert(
+                merged_maps.begin(),
+                std::make_move_iterator(live_tiles.reverseLookupMaps.begin()),
+                std::make_move_iterator(live_tiles.reverseLookupMaps.end()));
         }
     }
 
@@ -2119,13 +2142,16 @@ ViceTilesetScanResult ScanViceTilesetDiscoveries(
     std::vector<std::pair<int, int>> all_excludes = exclude_ranges;
     all_excludes.emplace_back(static_cast<int>(charset_address), kCharsetSlotBytes);
 
+    // Skip reverse map lookup because Pass-B tileset scans discard reverseLookupMaps.
     LiveScreenTilesetOutput live_tiles = DetectLiveScreenTilesets(
         ram_64k,
         snapshot.colorRam().data(),
         screen_ram_address,
         charset_address,
         all_excludes,
-        cancel_flag);
+        cancel_flag,
+        static_cast<uint8_t>(is_multicolor ? State::CHARACTER_MODE_MULTICOLOR : State::CHARACTER_MODE_HIRES),
+        /*search_reverse_maps=*/false);
     if (live_tiles.canceled) {
         result.wasCanceled = true;
         return result;
@@ -2225,7 +2251,8 @@ ViceMapScanResult ScanViceMapDiscoveries(
     ViceMapLayout map_layout,
     const std::vector<std::pair<int, int>>& exclude_ranges,
     const std::atomic<bool>* cancel_flag,
-    int max_candidates)
+    int max_candidates,
+    const ViceRipConfig* active_config)
 {
     ViceMapScanResult result;
     const int bank_count = std::max(1, snapshot.ramBankCount());
@@ -2244,26 +2271,94 @@ ViceMapScanResult ScanViceMapDiscoveries(
     }
 
     const int capped_candidates = std::max(1, max_candidates);
-    const std::vector<ViceMapCandidate> raw_candidates = ScanViceMapCandidates(
-        ram_64k,
-        result.maxTileIndex,
-        exclude_ranges,
-        capped_candidates,
-        cancel_flag);
-    if (IsCanceled(cancel_flag)) {
-        result.wasCanceled = true;
-        return result;
+
+    // Run screen-anchored discovery first when an active non-bitmap config is
+    // available, pinning verified live-screen matches above statistical hits.
+    std::vector<MapDiscovery> live_matches;
+    if (active_config != nullptr && !active_config->pictureRipMode) {
+        live_matches = FindMapsMatchingLiveScreen(
+            ram_64k,
+            snapshot.colorRam().data(),
+            *active_config,
+            exclude_ranges,
+            cancel_flag,
+            std::min(4, capped_candidates));
+        if (IsCanceled(cancel_flag)) {
+            result.wasCanceled = true;
+            return result;
+        }
+        for (MapDiscovery& live_map : live_matches) {
+            AnnotateDuplicateHalf(ram_64k, live_map);
+        }
     }
 
-    result.mapDiscoveries.reserve(raw_candidates.size());
-    for (const ViceMapCandidate& candidate : raw_candidates) {
+    // Skip 8-bit statistical scanning when a >256-tile config already found
+    // live matches, preventing noisy 1-byte fragments from crowding 16-bit hits.
+    const bool skip_8bit_statistical = (active_config != nullptr)
+        && (EffectiveMaxTilesForConfig(*active_config) > 256)
+        && !live_matches.empty();
+
+    result.mapDiscoveries.reserve(static_cast<size_t>(capped_candidates));
+    for (MapDiscovery& live_map : live_matches) {
+        if (static_cast<int>(result.mapDiscoveries.size()) >= capped_candidates) {
+            break;
+        }
+        result.mapDiscoveries.push_back(std::move(live_map));
+    }
+
+    if (!skip_8bit_statistical && static_cast<int>(result.mapDiscoveries.size()) < capped_candidates) {
+        const std::vector<ViceMapCandidate> raw_candidates = ScanViceMapCandidates(
+            ram_64k,
+            result.maxTileIndex,
+            exclude_ranges,
+            capped_candidates,
+            cancel_flag);
         if (IsCanceled(cancel_flag)) {
             result.mapDiscoveries.clear();
             result.wasCanceled = true;
             return result;
         }
-        result.mapDiscoveries.push_back(
-            AnnotateMapDiscovery(ram_64k, candidate, result.maxTileIndex, map_layout));
+
+        // Append non-overlapping statistical candidates as fallback; deduplicate
+        // against pinned maps by (address, width) and >= 50% overlap on 16-bit hits.
+        const size_t pinned_count = result.mapDiscoveries.size();
+        for (const ViceMapCandidate& candidate : raw_candidates) {
+            if (IsCanceled(cancel_flag)) {
+                result.mapDiscoveries.clear();
+                result.wasCanceled = true;
+                return result;
+            }
+            if (static_cast<int>(result.mapDiscoveries.size()) >= capped_candidates) {
+                break;
+            }
+
+            const int stat_start = static_cast<int>(candidate.address);
+            const int stat_len = std::max(1, candidate.byteLength);
+            const int stat_end = stat_start + stat_len;
+            bool overlaps_pinned = false;
+            for (size_t i = 0U; i < pinned_count; ++i) {
+                const MapDiscovery& pinned = result.mapDiscoveries[i];
+                if (candidate.address == pinned.address && candidate.width == pinned.width) {
+                    overlaps_pinned = true;
+                    break;
+                }
+                if (pinned.is16BitLE) {
+                    const int pin_start = static_cast<int>(pinned.address);
+                    const int pin_len = std::max(1, pinned.byteLength);
+                    const int pin_end = pin_start + pin_len;
+                    const int overlap = std::min(stat_end, pin_end) - std::max(stat_start, pin_start);
+                    if (overlap > 0 && overlap * 2 >= std::min(stat_len, pin_len)) {
+                        overlaps_pinned = true;
+                        break;
+                    }
+                }
+            }
+            if (overlaps_pinned) {
+                continue;
+            }
+            result.mapDiscoveries.push_back(
+                AnnotateMapDiscovery(ram_64k, candidate, result.maxTileIndex, map_layout));
+        }
     }
     return result;
 }

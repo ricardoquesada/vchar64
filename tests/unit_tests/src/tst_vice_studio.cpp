@@ -184,6 +184,7 @@ private slots:
     void testViceHeuristicsV2TilesetsBitmapsAndScenes();
     void testFormulaicRipRecipeSessionAndMerge();
     void testFormulaicAndSeuckHeuristics();
+    void testScreenAnchoredMapDiscoveryRealAndSynthetic();
 };
 
 void TestViceStudio::initTestCase()
@@ -4377,6 +4378,1436 @@ void TestViceStudio::testFormulaicAndSeuckHeuristics()
             nullptr,
             2);
         QVERIFY2(rom_detected.empty(), "Standard 1x1 C64 ROM font must not produce Formulaic false positives");
+    }
+}
+
+void TestViceStudio::testScreenAnchoredMapDiscoveryRealAndSynthetic()
+{
+    using vchar64::vice::AnalyzeViceSnapshot;
+    using vchar64::vice::BuildCharsetSeamLuts;
+    using vchar64::vice::CharsetSeamLuts;
+    using vchar64::vice::CollectBaselineCodeRanges;
+    using vchar64::vice::DetectDormantTileTables;
+    using vchar64::vice::DetectFormulaicCharsets;
+    using vchar64::vice::DetectLiveScreenTilesets;
+    using vchar64::vice::EffectiveMaxTilesForConfig;
+    using vchar64::vice::FindMapsMatchingLiveScreen;
+    using vchar64::vice::InferMapLayoutByVisualSeams;
+    using vchar64::vice::InferredMapLayout;
+    using vchar64::vice::LiveScreenTilesetOutput;
+    using vchar64::vice::MapDiscovery;
+    using vchar64::vice::RipMapBuffers;
+    using vchar64::vice::RippedMapData;
+    using vchar64::vice::ScanViceMapDiscoveries;
+    using vchar64::vice::ScanViceTilesetDiscoveries;
+    using vchar64::vice::TilesetDiscovery;
+    using vchar64::vice::TilesetSourceKind;
+    using vchar64::vice::ViceMapLayout;
+    using vchar64::vice::ViceMapScanResult;
+    using vchar64::vice::ViceRipConfig;
+    using vchar64::vice::ViceSnapshot;
+    using vchar64::vice::ViceTileLayout;
+    using vchar64::vice::ViceTilesetMode;
+    using vchar64::vice::ViceTilesetScanResult;
+
+    // TC-01: Real Rambo (tests/rambo-game.vsf) via Pass-B ScanViceMapDiscoveries.
+    // Verifies mid-scroll phase=(5,2), clipped borders (23/24), inclusive camX=10,
+    // $EEE0..$EEFF 32B zero rewind, Flip-Y layout override, and duplicate-half crop.
+    {
+        const auto loaded = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/rambo-game.vsf")));
+        QVERIFY(loaded.isOk());
+
+        ViceRipConfig cfg;
+        cfg.ramBank = 0;
+        cfg.charsetOrBitmapAddress = 0xD000U;
+        cfg.screenRamAddress = 0x4000U;
+        cfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR);
+        cfg.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_GLOBAL);
+        cfg.tilesetMode = ViceTilesetMode::kTileTable;
+        cfg.tileTableAddress = 0xEF00U;
+        cfg.tileSize = QSize(8, 8);
+        cfg.tileCount = 67;
+        cfg.tileLayout = ViceTileLayout::kInterleavedRowMajorFlipY;
+        cfg.mapLayout = ViceMapLayout::kRowMajor; // Deliberately wrong UI default.
+
+        const std::vector<std::pair<int, int>> excludes {
+            { 0xD000, 2048 },
+            { 0xEF00, 67 * 64 },
+        };
+        const ViceMapScanResult result = ScanViceMapDiscoveries(
+            *loaded.value(),
+            0,
+            66,
+            ViceMapLayout::kRowMajor,
+            excludes,
+            nullptr,
+            12,
+            &cfg);
+        QVERIFY(!result.wasCanceled);
+        QVERIFY(!result.mapDiscoveries.empty());
+
+        const MapDiscovery& top = result.mapDiscoveries[0];
+        QCOMPARE(top.address, uint16_t { 0xE000U });
+        QCOMPARE(top.width, 16);
+        QCOMPARE(top.height, 238);
+        QCOMPARE(top.byteLength, 3808);
+        QCOMPARE(top.suggestedLayout, ViceMapLayout::kRowMajorFlipY);
+        QVERIFY(top.layoutInferred);
+        QVERIFY(top.matchedLiveScreen);
+        QVERIFY(!top.is16BitLE);
+        QVERIFY(top.screenMatchRatio >= 0.95);
+        QVERIFY(top.isDuplicateHalf);
+        QVERIFY(top.nonDominantMatch >= 0.95);
+        QCOMPARE(top.suggestedUniqueCrop, std::optional<QRect> { QRect(0, 119, 16, 119) });
+
+        int e000_count = 0;
+        for (const MapDiscovery& mp : result.mapDiscoveries) {
+            if (mp.address == 0xE000U && mp.width == 16) {
+                ++e000_count;
+            }
+        }
+        QCOMPARE(e000_count, 1);
+
+        // Verify empty caller excludeRanges produces identical $E000 recovery via auto-exclusion.
+        const ViceMapScanResult auto_excl = ScanViceMapDiscoveries(
+            *loaded.value(),
+            0,
+            66,
+            ViceMapLayout::kRowMajor,
+            { },
+            nullptr,
+            12,
+            &cfg);
+        QVERIFY(!auto_excl.mapDiscoveries.empty());
+        QCOMPARE(auto_excl.mapDiscoveries[0].address, uint16_t { 0xE000U });
+        QCOMPARE(auto_excl.mapDiscoveries[0].width, 16);
+        QCOMPARE(auto_excl.mapDiscoveries[0].height, 238);
+        QCOMPARE(auto_excl.mapDiscoveries[0].suggestedLayout, ViceMapLayout::kRowMajorFlipY);
+    }
+
+    // TC-02: Real SEUCK (tests/seuck_game.vsf) direct FindMapsMatchingLiveScreen
+    // call with empty excludeRanges, proving auto-exclusion stops cleanly at $1A00.
+    {
+        const auto loaded = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/seuck_game.vsf")));
+        QVERIFY(loaded.isOk());
+        const uint8_t* const ram = loaded.value()->ramBankData(0);
+        const uint8_t* const cram = loaded.value()->colorRam().data();
+        QVERIFY(ram != nullptr);
+
+        ViceRipConfig cfg;
+        cfg.charsetOrBitmapAddress = 0xF800U;
+        cfg.screenRamAddress = 0xEC00U;
+        cfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR);
+        cfg.tilesetMode = ViceTilesetMode::kTileTable;
+        cfg.tileTableAddress = 0x1A00U;
+        cfg.tileSize = QSize(5, 5);
+        cfg.tileCount = 128;
+        cfg.tileLayout = ViceTileLayout::kInterleavedRowMajor;
+
+        const std::vector<MapDiscovery> discoveries = FindMapsMatchingLiveScreen(
+            ram,
+            cram,
+            cfg,
+            { },
+            nullptr,
+            4);
+        QVERIFY(!discoveries.empty());
+        const MapDiscovery& top = discoveries[0];
+        QCOMPARE(top.address, uint16_t { 0x0900U });
+        QCOMPARE(top.width, 8);
+        QCOMPARE(top.height, 544);
+        QCOMPARE(top.byteLength, 4352);
+        QCOMPARE(top.suggestedLayout, ViceMapLayout::kRowMajorFlipY);
+        QVERIFY(top.layoutInferred);
+        QVERIFY(top.matchedLiveScreen);
+        QVERIFY(!top.is16BitLE);
+        QCOMPARE(top.screenMatchRatio, 1.0);
+    }
+
+    // TC-03: Synthetic Column-Major Horizontal Scroller (kColumnMajor) with
+    // non-zero scroll phase (1, 1), camera (12, 3), and ~10% sprite occlusion.
+    {
+        auto ram = std::make_unique<std::array<uint8_t, 65536>>();
+        ram->fill(0U);
+        std::array<uint8_t, 1024> cram { };
+        cram.fill(0x0FU);
+
+        // Populate 2x2 Formulaic Linear charset at $2000 for tiles 1..40:
+        // top/bottom rows vary smoothly by tile group so interior vertical seams
+        // match strongly while column wraps (y=17 -> y=0) drop sharply.
+        for (int t = 1; t <= 40; ++t) {
+            const uint8_t row_pattern = (t <= 20) ? uint8_t { 0xAAU } : uint8_t { 0x55U };
+            for (int sy = 0; sy < 2; ++sy) {
+                for (int sx = 0; sx < 2; ++sx) {
+                    const int ch = t * 4 + sy * 2 + sx;
+                    for (int r = 0; r < 8; ++r) {
+                        (*ram)[static_cast<size_t>(0x2000 + ch * 8 + r)] = row_pattern;
+                    }
+                }
+            }
+        }
+
+        constexpr int kMapAddr = 0x7000;
+        constexpr int kMapW = 48;
+        constexpr int kMapH = 18;
+        // Hard invalid sentinels immediately before and after the map.
+        for (int i = 0; i < 32; ++i) {
+            (*ram)[static_cast<size_t>(kMapAddr - 32 + i)] = 0xFFU;
+            (*ram)[static_cast<size_t>(kMapAddr + kMapW * kMapH + i)] = 0xFFU;
+        }
+        for (int x = 0; x < kMapW; ++x) {
+            for (int y = 0; y < kMapH; ++y) {
+                // Upper rows (0..8) use tiles 1..20, lower rows (9..17) use tiles 21..40.
+                const int base = (y < 9) ? 1 : 21;
+                const uint8_t tid = static_cast<uint8_t>(base + ((x * 7 + y * 3 + (x / 4)) % 20));
+                (*ram)[static_cast<size_t>(kMapAddr + x * kMapH + y)] = tid;
+            }
+        }
+
+        // Render 40x25 Screen RAM at $0400 from cam=(12, 3), phase=(1, 1).
+        const State::TileProperties linear_2x2 { QSize(2, 2), 1, State::TILE_LAYOUT_FORMULA, 0 };
+        constexpr int kCamX = 12;
+        constexpr int kCamY = 3;
+        constexpr int kPhaseX = 1;
+        constexpr int kPhaseY = 1;
+        for (int sy = 0; sy < 25; ++sy) {
+            const int ty_rel = (sy < kPhaseY) ? -1 : ((sy - kPhaseY) / 2);
+            const int sub_y = (sy < kPhaseY) ? (2 - kPhaseY + sy) : ((sy - kPhaseY) % 2);
+            const int map_y = kCamY + ty_rel;
+            for (int sx = 0; sx < 40; ++sx) {
+                const int tx_rel = (sx < kPhaseX) ? -1 : ((sx - kPhaseX) / 2);
+                const int sub_x = (sx < kPhaseX) ? (2 - kPhaseX + sx) : ((sx - kPhaseX) % 2);
+                const int map_x = kCamX + tx_rel;
+                const uint8_t tid = (*ram)[static_cast<size_t>(kMapAddr + map_x * kMapH + map_y)];
+                const int ch = State::formulaTileCharIndex(linear_2x2, tid, sub_x, sub_y, 256);
+                (*ram)[static_cast<size_t>(0x0400 + sy * 40 + sx)] = static_cast<uint8_t>(ch);
+            }
+        }
+
+        // Apply ~10% simulated software-sprite occlusion (22 of 228 full cells):
+        // alternate between valid Formulaic sprite tile 61 (chars 0xF4..0xF7,
+        // exercising Stage 4 fuzzy mismatch tolerance) and unmapped sprite bytes
+        // 0xF5/0xF6 (exercising Stage 2 unmapped-cell skipping).
+        for (int r = 0; r < 12; ++r) {
+            for (int c = 0; c < 19; ++c) {
+                if (((r * 19 + c) % 10) == 4) {
+                    const int scr_y0 = kPhaseY + r * 2;
+                    const int scr_x0 = kPhaseX + c * 2;
+                    if (((r + c) & 1) == 0) {
+                        (*ram)[static_cast<size_t>(0x0400 + scr_y0 * 40 + scr_x0)] = 0xF4U;
+                        (*ram)[static_cast<size_t>(0x0400 + scr_y0 * 40 + scr_x0 + 1)] = 0xF5U;
+                        (*ram)[static_cast<size_t>(0x0400 + (scr_y0 + 1) * 40 + scr_x0)] = 0xF6U;
+                        (*ram)[static_cast<size_t>(0x0400 + (scr_y0 + 1) * 40 + scr_x0 + 1)] = 0xF7U;
+                    } else {
+                        (*ram)[static_cast<size_t>(0x0400 + scr_y0 * 40 + scr_x0)] = 0xF5U;
+                        (*ram)[static_cast<size_t>(0x0400 + scr_y0 * 40 + scr_x0 + 1)] = 0xF6U;
+                    }
+                }
+            }
+        }
+
+        ViceRipConfig cfg;
+        cfg.charsetOrBitmapAddress = 0x2000U;
+        cfg.screenRamAddress = 0x0400U;
+        cfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_HIRES);
+        cfg.tilesetMode = ViceTilesetMode::kFormulaic;
+        cfg.formulaicLayoutMode = State::TILE_LAYOUT_FORMULA;
+        cfg.tileSize = QSize(2, 2);
+        cfg.tileInterleaved = 1;
+
+        const std::vector<MapDiscovery> discoveries = FindMapsMatchingLiveScreen(
+            ram->data(),
+            cram.data(),
+            cfg,
+            { },
+            nullptr,
+            4);
+        QVERIFY(!discoveries.empty());
+        const MapDiscovery& top = discoveries[0];
+        QCOMPARE(top.address, uint16_t { 0x7000U });
+        QCOMPARE(top.width, kMapW);
+        QCOMPARE(top.height, kMapH);
+        QCOMPARE(top.byteLength, kMapW * kMapH);
+        QCOMPARE(top.suggestedLayout, ViceMapLayout::kColumnMajor);
+        QVERIFY(top.layoutInferred);
+        QVERIFY(top.matchedLiveScreen);
+        QVERIFY(!top.is16BitLE);
+        QVERIFY(top.screenMatchRatio >= 0.85 && top.screenMatchRatio < 1.0);
+    }
+
+    // TC-04: Synthetic 16-bit LE Map (tileCount = 300) with aliased tiles,
+    // per-tile Color RAM disambiguation (hardware & custom RAM), Pass-B merge,
+    // tileCount <= 256 16-bit LE branch, paired_maps 1-byte consumer safety, and
+    // RipMapBuffers 16-bit LE fidelity.
+    {
+        auto ram = std::make_unique<std::array<uint8_t, 65536>>();
+        ram->fill(0U);
+        std::array<uint8_t, 1024> cram { };
+        cram.fill(0x01U);
+
+        // 2x2 Arbitrary Tile Table at $3000 with 300 tiles ($3000..$34AF) and
+        // per-tile colors at $3600..$372B.
+        constexpr int kTileTableAddr = 0x3000;
+        constexpr int kTileColorsAddr = 0x3600;
+        constexpr int kTileCount = 300;
+        for (int t = 0; t < kTileCount; ++t) {
+            const uint8_t c0 = static_cast<uint8_t>(1 + (t % 120));
+            const uint8_t c1 = static_cast<uint8_t>(121 + (t / 120) * 31 + (t % 29));
+            const uint8_t c2 = static_cast<uint8_t>(1 + ((t * 7 + 3) % 250));
+            const uint8_t c3 = static_cast<uint8_t>(1 + ((t * 13 + 5) % 250));
+            (*ram)[static_cast<size_t>(kTileTableAddr + t * 4 + 0)] = c0;
+            (*ram)[static_cast<size_t>(kTileTableAddr + t * 4 + 1)] = c1;
+            (*ram)[static_cast<size_t>(kTileTableAddr + t * 4 + 2)] = c2;
+            (*ram)[static_cast<size_t>(kTileTableAddr + t * 4 + 3)] = c3;
+            (*ram)[static_cast<size_t>(kTileColorsAddr + t)] = static_cast<uint8_t>(1 + (t % 14));
+        }
+        // Aliased Pair A: Tile 5 & Tile 275 share identical 4 chars, distinct colors (2 vs 5).
+        for (int k = 0; k < 4; ++k) {
+            (*ram)[static_cast<size_t>(kTileTableAddr + 275 * 4 + k)]
+                = (*ram)[static_cast<size_t>(kTileTableAddr + 5 * 4 + k)];
+        }
+        (*ram)[static_cast<size_t>(kTileColorsAddr + 5)] = 2U;
+        (*ram)[static_cast<size_t>(kTileColorsAddr + 275)] = 5U;
+
+        // Aliased Pair B: Tile 12 & Tile 280 share identical 4 chars AND identical color (7).
+        for (int k = 0; k < 4; ++k) {
+            (*ram)[static_cast<size_t>(kTileTableAddr + 280 * 4 + k)]
+                = (*ram)[static_cast<size_t>(kTileTableAddr + 12 * 4 + k)];
+        }
+        (*ram)[static_cast<size_t>(kTileColorsAddr + 12)] = 7U;
+        (*ram)[static_cast<size_t>(kTileColorsAddr + 280)] = 7U;
+
+        // 24x20 16-bit LE Row-Major map at $8000..$83BF (960 bytes), bounded by 0xFFFF,
+        // plus a swapped-alias decoy at $9000..$93BF (swapping Tile 5 <-> Tile 275)
+        // so Color RAM disambiguation is proven non-vacuously.
+        constexpr int kMapAddr = 0x8000;
+        constexpr int kSwappedDecoyAddr = 0x9000;
+        constexpr int kMapW = 24;
+        constexpr int kMapH = 20;
+        for (int i = 0; i < 16; ++i) {
+            (*ram)[static_cast<size_t>(kMapAddr - 16 + i)] = 0xFFU;
+            (*ram)[static_cast<size_t>(kMapAddr + kMapW * kMapH * 2 + i)] = 0xFFU;
+            (*ram)[static_cast<size_t>(kSwappedDecoyAddr - 16 + i)] = 0xFFU;
+            (*ram)[static_cast<size_t>(kSwappedDecoyAddr + kMapW * kMapH * 2 + i)] = 0xFFU;
+        }
+        for (int y = 0; y < kMapH; ++y) {
+            for (int x = 0; x < kMapW; ++x) {
+                uint16_t tid = static_cast<uint16_t>(1 + ((x * 11 + y * 19) % 298));
+                if (y >= 5 && y <= 12 && x == 4) {
+                    tid = 275U;
+                } else if (y >= 5 && y <= 12 && x == 5) {
+                    tid = 5U;
+                } else if (x == 6 && y == 6) {
+                    tid = 280U;
+                } else if (x == 7 && y == 6) {
+                    tid = 12U;
+                }
+                const size_t addr = static_cast<size_t>(kMapAddr + (y * kMapW + x) * 2);
+                (*ram)[addr] = static_cast<uint8_t>(tid & 0xFFU);
+                (*ram)[addr + 1U] = static_cast<uint8_t>((tid >> 8U) & 0xFFU);
+
+                uint16_t decoy_tid = tid;
+                if (decoy_tid == 275U) {
+                    decoy_tid = 5U;
+                } else if (decoy_tid == 5U) {
+                    decoy_tid = 275U;
+                }
+                const size_t decoy_addr = static_cast<size_t>(kSwappedDecoyAddr + (y * kMapW + x) * 2);
+                (*ram)[decoy_addr] = static_cast<uint8_t>(decoy_tid & 0xFFU);
+                (*ram)[decoy_addr + 1U] = static_cast<uint8_t>((decoy_tid >> 8U) & 0xFFU);
+            }
+        }
+
+        // Render sub-viewport (camX = 2, camY = 4) onto full 40x25 Screen RAM $0400,
+        // hardware Color RAM, and custom RAM-backed Color RAM at $6000.
+        constexpr int kCamX = 2;
+        constexpr int kCamY = 4;
+        for (int sy = 0; sy < 25; ++sy) {
+            const int map_y = kCamY + (sy / 2);
+            const int sub_y = sy % 2;
+            for (int sx = 0; sx < 40; ++sx) {
+                const int map_x = kCamX + (sx / 2);
+                const int sub_x = sx % 2;
+                const size_t cell_addr = static_cast<size_t>(kMapAddr + (map_y * kMapW + map_x) * 2);
+                const uint16_t tid = static_cast<uint16_t>(
+                    static_cast<uint16_t>((*ram)[cell_addr])
+                    | static_cast<uint16_t>(static_cast<uint16_t>((*ram)[cell_addr + 1U]) << 8U));
+                const uint8_t ch = (*ram)[static_cast<size_t>(kTileTableAddr + static_cast<int>(tid) * 4 + sub_y * 2 + sub_x)];
+                const uint8_t col = (*ram)[static_cast<size_t>(kTileColorsAddr + static_cast<int>(tid))];
+                const size_t scr_idx = static_cast<size_t>(sy * 40 + sx);
+                (*ram)[0x0400U + scr_idx] = ch;
+                cram[scr_idx] = col;
+                (*ram)[0x6000U + scr_idx] = col;
+            }
+        }
+
+        ViceRipConfig cfg;
+        cfg.charsetOrBitmapAddress = 0x2000U;
+        cfg.screenRamAddress = 0x0400U;
+        cfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_HIRES);
+        cfg.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_TILE);
+        cfg.tilesetMode = ViceTilesetMode::kTileTable;
+        cfg.tileTableAddress = kTileTableAddr;
+        cfg.tileOrCharColorRamAddress = kTileColorsAddr;
+        cfg.tileSize = QSize(2, 2);
+        cfg.tileCount = kTileCount;
+        cfg.tileLayout = ViceTileLayout::kInterleavedRowMajor;
+
+        // 4a. Direct FindMapsMatchingLiveScreen with hardware Color RAM:
+        // $8000 must strictly outrank the swapped-alias decoy at $9000.
+        const std::vector<MapDiscovery> discoveries = FindMapsMatchingLiveScreen(
+            ram->data(),
+            cram.data(),
+            cfg,
+            { },
+            nullptr,
+            4);
+        QVERIFY(discoveries.size() >= 2U);
+        const MapDiscovery& top = discoveries[0];
+        QCOMPARE(top.address, uint16_t { 0x8000U });
+        QCOMPARE(top.width, kMapW);
+        QCOMPARE(top.height, kMapH);
+        QCOMPARE(top.byteLength, kMapW * kMapH * 2);
+        QCOMPARE(top.suggestedLayout, ViceMapLayout::kRowMajor);
+        QVERIFY(top.layoutInferred);
+        QVERIFY(top.matchedLiveScreen);
+        QVERIFY(top.is16BitLE);
+        QCOMPARE(top.screenMatchRatio, 1.0);
+        const auto decoy_it = std::find_if(
+            discoveries.begin(),
+            discoveries.end(),
+            [](const MapDiscovery& mp) { return mp.address == uint16_t { 0x9000U }; });
+        QVERIFY(decoy_it != discoveries.end());
+        QVERIFY(decoy_it->screenMatchRatio < 1.0);
+        QVERIFY(top.score > decoy_it->score);
+
+        // 4a-ii. Custom RAM-backed colorRamAddress = 0x6000 with nullptr hardware cram
+        // must also narrow aliases so $8000 strictly outranks $9000.
+        ViceRipConfig custom_cram_cfg = cfg;
+        custom_cram_cfg.colorRamAddress = 0x6000;
+        const std::vector<MapDiscovery> custom_cram_disc = FindMapsMatchingLiveScreen(
+            ram->data(),
+            nullptr,
+            custom_cram_cfg,
+            { },
+            nullptr,
+            4);
+        QVERIFY(custom_cram_disc.size() >= 2U);
+        QCOMPARE(custom_cram_disc[0].address, uint16_t { 0x8000U });
+        QVERIFY(custom_cram_disc[0].is16BitLE);
+        QCOMPARE(custom_cram_disc[0].screenMatchRatio, 1.0);
+        const auto custom_decoy_it = std::find_if(
+            custom_cram_disc.begin(),
+            custom_cram_disc.end(),
+            [](const MapDiscovery& mp) { return mp.address == uint16_t { 0x9000U }; });
+        QVERIFY(custom_decoy_it != custom_cram_disc.end());
+        QVERIFY(custom_decoy_it->screenMatchRatio < 1.0);
+        QVERIFY(custom_cram_disc[0].score > custom_decoy_it->score);
+
+        // 4a-iii. Mismatched-color fallback: color 0x0F matches neither Tile 5 (2)
+        // nor Tile 275 (5), so the unfiltered char equivalence class is retained
+        // and both $8000 and $9000 achieve 100% match.
+        std::array<uint8_t, 1024> wrong_cram { };
+        wrong_cram.fill(0x0FU);
+        const std::vector<MapDiscovery> fallback_disc = FindMapsMatchingLiveScreen(
+            ram->data(),
+            wrong_cram.data(),
+            cfg,
+            { },
+            nullptr,
+            4);
+        QVERIFY(fallback_disc.size() >= 2U);
+        QCOMPARE(fallback_disc[0].screenMatchRatio, 1.0);
+        QCOMPARE(fallback_disc[1].screenMatchRatio, 1.0);
+
+        // 4b. Pass-B ScanViceMapDiscoveries with &cfg (unclamped tileCount=300).
+        std::array<uint8_t, 64> vic_regs { };
+        vic_regs[0x11] = 0x1BU;
+        vic_regs[0x16] = 0x08U;
+        vic_regs[0x18] = 0x18U;
+        const auto snap_res = ViceSnapshot::fromRawMemory(
+            { *ram },
+            cram,
+            vic_regs,
+            0x03U,
+            false,
+            QStringLiteral("Synth16BitLE"));
+        QVERIFY(snap_res.isOk());
+
+        const ViceMapScanResult pass_b = ScanViceMapDiscoveries(
+            *snap_res.value(),
+            0,
+            299,
+            ViceMapLayout::kRowMajor,
+            { },
+            nullptr,
+            12,
+            &cfg);
+        QVERIFY(!pass_b.wasCanceled);
+        QVERIFY(!pass_b.mapDiscoveries.empty());
+        QCOMPARE(pass_b.mapDiscoveries[0].address, uint16_t { 0x8000U });
+        QCOMPARE(pass_b.mapDiscoveries[0].width, kMapW);
+        QCOMPARE(pass_b.mapDiscoveries[0].height, kMapH);
+        QVERIFY(pass_b.mapDiscoveries[0].is16BitLE);
+        QVERIFY(!pass_b.mapDiscoveries[0].isDuplicateHalf);
+        QVERIFY(!pass_b.mapDiscoveries[0].suggestedUniqueCrop.has_value());
+        for (size_t i = 1U; i < pass_b.mapDiscoveries.size(); ++i) {
+            const MapDiscovery& other = pass_b.mapDiscoveries[i];
+            const int overlap = std::min(static_cast<int>(other.address) + other.byteLength, kMapAddr + 960)
+                - std::max(static_cast<int>(other.address), kMapAddr);
+            QVERIFY(overlap <= 0 || overlap * 2 < std::min(other.byteLength, 960));
+        }
+
+        // 4b-ii. activeConfig.map16BitLE == true with tileCount <= 256 (128 tiles)
+        // exercises the cell_bytes = 2-first branch and 16-bit overlap dedup.
+        {
+            auto ram_128 = std::make_unique<std::array<uint8_t, 65536>>(*ram);
+            for (int y = 0; y < kMapH; ++y) {
+                for (int x = 0; x < kMapW; ++x) {
+                    const uint16_t tid = static_cast<uint16_t>(1 + ((x * 7 + y * 13) % 120));
+                    const size_t addr = static_cast<size_t>(kMapAddr + (y * kMapW + x) * 2);
+                    (*ram_128)[addr] = static_cast<uint8_t>(tid & 0xFFU);
+                    (*ram_128)[addr + 1U] = 0U;
+                }
+            }
+            for (int sy = 0; sy < 25; ++sy) {
+                const int map_y = kCamY + (sy / 2);
+                const int sub_y = sy % 2;
+                for (int sx = 0; sx < 40; ++sx) {
+                    const int map_x = kCamX + (sx / 2);
+                    const int sub_x = sx % 2;
+                    const uint16_t tid = (*ram_128)[static_cast<size_t>(kMapAddr + (map_y * kMapW + map_x) * 2)];
+                    (*ram_128)[static_cast<size_t>(0x0400 + sy * 40 + sx)]
+                        = (*ram_128)[static_cast<size_t>(kTileTableAddr + static_cast<int>(tid) * 4 + sub_y * 2 + sub_x)];
+                }
+            }
+            ViceRipConfig cfg_128 = cfg;
+            cfg_128.tileCount = 128;
+            cfg_128.map16BitLE = true;
+            cfg_128.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_GLOBAL);
+            cfg_128.tileOrCharColorRamAddress = -1;
+            const auto snap_128 = ViceSnapshot::fromRawMemory(
+                { *ram_128 },
+                cram,
+                vic_regs,
+                0x03U,
+                false,
+                QStringLiteral("Synth16BitLE128"));
+            QVERIFY(snap_128.isOk());
+            const ViceMapScanResult res_128 = ScanViceMapDiscoveries(
+                *snap_128.value(),
+                0,
+                127,
+                ViceMapLayout::kRowMajor,
+                { },
+                nullptr,
+                12,
+                &cfg_128);
+            QVERIFY(!res_128.mapDiscoveries.empty());
+            QCOMPARE(res_128.mapDiscoveries[0].address, uint16_t { 0x8000U });
+            QVERIFY(res_128.mapDiscoveries[0].is16BitLE);
+            for (size_t i = 1U; i < res_128.mapDiscoveries.size(); ++i) {
+                const MapDiscovery& other = res_128.mapDiscoveries[i];
+                const int overlap = std::min(static_cast<int>(other.address) + other.byteLength, kMapAddr + 960)
+                    - std::max(static_cast<int>(other.address), kMapAddr);
+                QVERIFY(overlap <= 0 || overlap * 2 < std::min(other.byteLength, 960));
+            }
+        }
+
+        // 4c. 1-byte paired_maps consumers safely skip 16-bit LE discoveries.
+        const std::vector<MapDiscovery> paired_16bit { top };
+        const std::unique_ptr<CharsetSeamLuts> seam_luts = BuildCharsetSeamLuts(ram->data() + 0x2000, false);
+        const std::vector<TilesetDiscovery> dormant_res = DetectDormantTileTables(
+            ram->data(),
+            0x2000U,
+            *seam_luts,
+            paired_16bit,
+            { });
+        (void)dormant_res;
+        const std::vector<TilesetDiscovery> formulaic_res = DetectFormulaicCharsets(
+            ram->data(),
+            0x2000U,
+            static_cast<uint8_t>(State::CHARACTER_MODE_HIRES),
+            *seam_luts,
+            paired_16bit);
+        (void)formulaic_res;
+
+        TilesetDiscovery dummy_ts;
+        dummy_ts.sourceKind = TilesetSourceKind::kRamTileTable;
+        dummy_ts.address = kTileTableAddr;
+        dummy_ts.tileSize = QSize(2, 2);
+        dummy_ts.tileCount = kTileCount;
+        const InferredMapLayout inferred = InferMapLayoutByVisualSeams(
+            ram->data(),
+            top,
+            dummy_ts,
+            *seam_luts);
+        QVERIFY(!inferred.confident);
+        QCOMPARE(inferred.layout, ViceMapLayout::kRowMajor);
+
+        const ViceTilesetScanResult ts_scan = ScanViceTilesetDiscoveries(
+            *snap_res.value(),
+            0,
+            0x2000U,
+            0x0400U,
+            false,
+            paired_16bit);
+        QVERIFY(!ts_scan.wasCanceled);
+
+        // 4d. RipMapBuffers round-trip preserves 16-bit LE tile IDs >= 256, and
+        // Pass-A AnalyzeViceSnapshot exercises Stage 3's 8-bit -> 16-bit LE fallback
+        // plus SynthesizeSceneBundles map16BitLE propagation.
+        ViceRipConfig rip_cfg = cfg;
+        rip_cfg.mapRamAddress = kMapAddr;
+        rip_cfg.mapSize = QSize(kMapW, kMapH);
+        rip_cfg.mapLayout = top.suggestedLayout;
+        rip_cfg.map16BitLE = top.is16BitLE;
+        const RippedMapData ripped_map = RipMapBuffers(ram->data(), cram.data(), rip_cfg);
+        QCOMPARE(ripped_map.mapSize, QSize(kMapW, kMapH));
+        QCOMPARE(ripped_map.mapCells[static_cast<size_t>(6 * kMapW + 4)], uint16_t { 275U });
+        QCOMPARE(ripped_map.mapCells[static_cast<size_t>(6 * kMapW + 6)], uint16_t { 280U });
+
+        {
+            auto pass_a_ram = std::make_unique<std::array<uint8_t, 65536>>();
+            pass_a_ram->fill(0U);
+            std::array<uint8_t, 1024> pass_a_cram { };
+            pass_a_cram.fill(0x0EU);
+            std::array<uint8_t, 64> pass_a_vic { };
+            pass_a_vic[0x11] = 0x1BU;
+            pass_a_vic[0x16] = 0x08U;
+            pass_a_vic[0x18] = 0x18U;
+
+            constexpr int kPassAMapAddr = 0x6000;
+            constexpr int kPassAMapW = 24;
+            constexpr int kPassAMapH = 20;
+            for (int i = 0; i < 16; ++i) {
+                (*pass_a_ram)[static_cast<size_t>(kPassAMapAddr - 16 + i)] = 0xFFU;
+                (*pass_a_ram)[static_cast<size_t>(kPassAMapAddr + kPassAMapW * kPassAMapH * 2 + i)] = 0xFFU;
+            }
+            const State::TileProperties linear_2x2 { QSize(2, 2), 1, State::TILE_LAYOUT_FORMULA, 0 };
+            for (int y = 0; y < kPassAMapH; ++y) {
+                for (int x = 0; x < kPassAMapW; ++x) {
+                    const uint16_t tid = static_cast<uint16_t>(1 + ((x * 3 + y * 5) % 10));
+                    const size_t cell_addr = static_cast<size_t>(kPassAMapAddr + (y * kPassAMapW + x) * 2);
+                    (*pass_a_ram)[cell_addr] = static_cast<uint8_t>(tid & 0xFFU);
+                    (*pass_a_ram)[cell_addr + 1U] = 0U;
+                    if (x < 20 && y < 12) {
+                        for (int sy = 0; sy < 2; ++sy) {
+                            for (int sx = 0; sx < 2; ++sx) {
+                                const int scr_idx = (y * 2 + sy) * 40 + (x * 2 + sx);
+                                (*pass_a_ram)[static_cast<size_t>(0x0400 + scr_idx)] = static_cast<uint8_t>(
+                                    State::formulaTileCharIndex(linear_2x2, static_cast<int>(tid), sx, sy, 256));
+                            }
+                        }
+                    }
+                }
+            }
+            const auto pass_a_snap = ViceSnapshot::fromRawMemory(
+                { *pass_a_ram },
+                pass_a_cram,
+                pass_a_vic,
+                0x03U,
+                false,
+                QStringLiteral("SynthPassA16BitLE"));
+            QVERIFY(pass_a_snap.isOk());
+
+            const vchar64::vice::ViceAnalysisResult pass_a = AnalyzeViceSnapshot(*pass_a_snap.value(), 0);
+            const auto live_16_it = std::find_if(
+                pass_a.mapDiscoveries.begin(),
+                pass_a.mapDiscoveries.end(),
+                [](const MapDiscovery& mp) {
+                    return mp.address == uint16_t { 0x6000U }
+                    && mp.width == kPassAMapW
+                        && mp.height == kPassAMapH
+                        && mp.matchedLiveScreen
+                        && mp.is16BitLE;
+                });
+            QVERIFY2(live_16_it != pass_a.mapDiscoveries.end(), "Expected Pass-A 8-bit -> 16-bit LE fallback hit at $6000");
+
+            const auto scene_16_it = std::find_if(
+                pass_a.scenes.begin(),
+                pass_a.scenes.end(),
+                [](const vchar64::vice::ViceSceneDiscovery& scene) {
+                    return scene.hasCustomMap
+                        && scene.recipe.config.mapRamAddress == kPassAMapAddr
+                        && scene.recipe.config.map16BitLE;
+                });
+            QVERIFY2(scene_16_it != pass_a.scenes.end(), "Expected SynthesizeSceneBundles to propagate map16BitLE == true");
+        }
+    }
+
+    // TC-05: Synthetic ECM 1x1 Raw-vs-Masked, Screen Self-Match Exclusion,
+    // Zero-Gap Guard, and EffectiveMaxTilesForConfig ECM parity.
+    {
+        // 5a: Bare 6-bit ECM 1x1 map at $5000 (48x30) surrounded by zero padding.
+        auto ram = std::make_unique<std::array<uint8_t, 65536>>();
+        ram->fill(0U);
+        std::array<uint8_t, 1024> cram { };
+        cram.fill(0x0EU);
+
+        constexpr int kMapAddr = 0x5000;
+        constexpr int kMapW = 48;
+        constexpr int kMapH = 30;
+        for (int y = 0; y < kMapH; ++y) {
+            for (int x = 0; x < kMapW; ++x) {
+                (*ram)[static_cast<size_t>(kMapAddr + y * kMapW + x)]
+                    = static_cast<uint8_t>(1 + ((x * 5 + y * 11) % 63));
+            }
+        }
+        // Copy (camX = 4, camY = 2) to Screen RAM $0400 with ECM BG bits 6..7 set.
+        for (int y = 0; y < 25; ++y) {
+            for (int x = 0; x < 40; ++x) {
+                const uint8_t bare = (*ram)[static_cast<size_t>(kMapAddr + (y + 2) * kMapW + (x + 4))];
+                const uint8_t bg_bits = static_cast<uint8_t>(((x + y) & 3) << 6);
+                (*ram)[static_cast<size_t>(0x0400 + y * 40 + x)] = static_cast<uint8_t>(bare | bg_bits);
+            }
+        }
+
+        ViceRipConfig ecm_cfg;
+        ecm_cfg.charsetOrBitmapAddress = 0x2000U;
+        ecm_cfg.screenRamAddress = 0x0400U;
+        ecm_cfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_EXTENDED_COLOR);
+        ecm_cfg.tilesetMode = ViceTilesetMode::kStandard1x1;
+
+        const std::vector<MapDiscovery> bare_disc = FindMapsMatchingLiveScreen(
+            ram->data(),
+            cram.data(),
+            ecm_cfg,
+            { },
+            nullptr,
+            4);
+        QVERIFY(!bare_disc.empty());
+        for (const MapDiscovery& mp : bare_disc) {
+            QVERIFY(mp.address != 0x0400U);
+        }
+        QCOMPARE(bare_disc[0].address, uint16_t { 0x5000U });
+        QCOMPARE(bare_disc[0].width, kMapW);
+        QCOMPARE(bare_disc[0].height, kMapH);
+        QCOMPARE(bare_disc[0].byteLength, kMapW * kMapH);
+        QCOMPARE(bare_disc[0].suggestedLayout, ViceMapLayout::kRowMajor);
+        QVERIFY(bare_disc[0].matchedLiveScreen);
+        QVERIFY(!bare_disc[0].is16BitLE);
+        QCOMPARE(bare_disc[0].screenMatchRatio, 1.0);
+
+        // 5b: Raw 8-bit ECM 1x1 map (BG selectors stored in map at $5000) beats
+        // bare-6-bit-only decoy at $7000 via raw pass before & 0x3F fallback.
+        for (int y = 0; y < kMapH; ++y) {
+            for (int x = 0; x < kMapW; ++x) {
+                const uint8_t bare = (*ram)[static_cast<size_t>(kMapAddr + y * kMapW + x)];
+                (*ram)[static_cast<size_t>(0x7000 + y * kMapW + x)] = bare;
+                const uint8_t bg_bits = static_cast<uint8_t>((((x - 4) + (y - 2)) & 3) << 6);
+                (*ram)[static_cast<size_t>(kMapAddr + y * kMapW + x)] = static_cast<uint8_t>(bare | bg_bits);
+            }
+        }
+        const std::vector<MapDiscovery> raw_disc = FindMapsMatchingLiveScreen(
+            ram->data(),
+            cram.data(),
+            ecm_cfg,
+            { },
+            nullptr,
+            4);
+        QVERIFY(!raw_disc.empty());
+        QCOMPARE(raw_disc[0].address, uint16_t { 0x5000U });
+        QCOMPARE(raw_disc[0].width, kMapW);
+        QCOMPARE(raw_disc[0].height, kMapH);
+        QCOMPARE(raw_disc[0].screenMatchRatio, 1.0);
+
+        // 5c: EffectiveMaxTilesForConfig ECM parity.
+        ViceRipConfig formula_ecm;
+        formula_ecm.tilesetMode = ViceTilesetMode::kFormulaic;
+        formula_ecm.formulaicLayoutMode = State::TILE_LAYOUT_FORMULA;
+        formula_ecm.tileSize = QSize(2, 2);
+        formula_ecm.tileInterleaved = 1;
+        formula_ecm.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_EXTENDED_COLOR);
+        QCOMPARE(EffectiveMaxTilesForConfig(formula_ecm), 16);
+
+        formula_ecm.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_HIRES);
+        QCOMPARE(EffectiveMaxTilesForConfig(formula_ecm), 64);
+
+        QCOMPARE(EffectiveMaxTilesForConfig(ecm_cfg), 256);
+    }
+
+    // TC-06: Synthetic Animated Tiles & Moving Hero (~58% Partial-Tier +
+    // Gapped Anchors + Dominant-Sky Rejection + Aliased Blank Rejection).
+    {
+        auto ram = std::make_unique<std::array<uint8_t, 65536>>();
+        ram->fill(0U);
+        std::array<uint8_t, 1024> cram { };
+        cram.fill(0x0EU);
+
+        constexpr int kMapAddr = 0x6800;
+        constexpr int kDecoyAddr = 0x9000;
+        constexpr int kMapW = 24;
+        constexpr int kMapH = 20;
+        for (int i = 0; i < 32; ++i) {
+            (*ram)[static_cast<size_t>(kMapAddr - 32 + i)] = 0xFFU;
+            (*ram)[static_cast<size_t>(kMapAddr + kMapW * kMapH + i)] = 0xFFU;
+            (*ram)[static_cast<size_t>(kDecoyAddr - 32 + i)] = 0xFFU;
+            (*ram)[static_cast<size_t>(kDecoyAddr + kMapW * kMapH + i)] = 0xFFU;
+        }
+
+        // Fill $6800 with ~35% dominant sky (tile 1) and ~65% diverse terrain (2..25).
+        for (int y = 0; y < kMapH; ++y) {
+            for (int x = 0; x < kMapW; ++x) {
+                const bool is_sky = (y < 7) || ((x + y) % 5 == 0);
+                const uint8_t tid = is_sky
+                    ? uint8_t { 1U }
+                    : static_cast<uint8_t>(2 + ((x * 5 + y * 7) % 24));
+                (*ram)[static_cast<size_t>(kMapAddr + y * kMapW + x)] = tid;
+                // Decoy at $9000 matches dominant sky tile 1 everywhere sky appears,
+                // and mismatches every non-dominant cell (tile 45).
+                (*ram)[static_cast<size_t>(kDecoyAddr + y * kMapW + x)] = is_sky ? uint8_t { 1U } : uint8_t { 45U };
+            }
+        }
+
+        // Render viewport (camX = 2, camY = 4) (20x12 full tiles) onto $0400,
+        // mutating 42% of cells (every (r + c) % 3 == 0 plus extra cells) to break
+        // every 3-cell contiguous horizontal & vertical run.
+        const State::TileProperties linear_2x2 { QSize(2, 2), 1, State::TILE_LAYOUT_FORMULA, 0 };
+        constexpr int kCamX = 2;
+        constexpr int kCamY = 4;
+        int mutated_count = 0;
+        for (int r = 0; r < 12; ++r) {
+            for (int c = 0; c < 20; ++c) {
+                uint8_t tid = (*ram)[static_cast<size_t>(kMapAddr + (kCamY + r) * kMapW + (kCamX + c))];
+                const bool mutate = (((r + c) % 3) == 0) || ((((r * 20 + c) % 11) == 1) && mutated_count < 101);
+                if (mutate) {
+                    tid = static_cast<uint8_t>(26 + ((r * 7 + c * 3) % 10));
+                    ++mutated_count;
+                }
+                for (int sy = 0; sy < 2; ++sy) {
+                    for (int sx = 0; sx < 2; ++sx) {
+                        const int scr_idx = (r * 2 + sy) * 40 + (c * 2 + sx);
+                        (*ram)[static_cast<size_t>(0x0400 + scr_idx)] = static_cast<uint8_t>(
+                            State::formulaTileCharIndex(linear_2x2, tid, sx, sy, 256));
+                    }
+                }
+            }
+        }
+
+        ViceRipConfig cfg;
+        cfg.charsetOrBitmapAddress = 0x2000U;
+        cfg.screenRamAddress = 0x0400U;
+        cfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_HIRES);
+        cfg.tilesetMode = ViceTilesetMode::kFormulaic;
+        cfg.formulaicLayoutMode = State::TILE_LAYOUT_FORMULA;
+        cfg.tileSize = QSize(2, 2);
+        cfg.tileInterleaved = 1;
+
+        const std::vector<MapDiscovery> discoveries = FindMapsMatchingLiveScreen(
+            ram->data(),
+            cram.data(),
+            cfg,
+            { },
+            nullptr,
+            4);
+        QVERIFY(!discoveries.empty());
+        QCOMPARE(discoveries[0].address, uint16_t { 0x6800U });
+        QCOMPARE(discoveries[0].width, kMapW);
+        QCOMPARE(discoveries[0].height, kMapH);
+        QCOMPARE(discoveries[0].suggestedLayout, ViceMapLayout::kRowMajor);
+        QVERIFY(discoveries[0].matchedLiveScreen);
+        QVERIFY(discoveries[0].screenMatchRatio >= 0.50 && discoveries[0].screenMatchRatio < 0.65);
+        for (const MapDiscovery& mp : discoveries) {
+            QVERIFY(mp.address != uint16_t { 0x9000U });
+        }
+
+        // Second decoy: aliased blank tiles {0, 1} sharing identical 4 chars
+        // must count as 1 visual equivalence class and be rejected.
+        auto alias_ram = std::make_unique<std::array<uint8_t, 65536>>();
+        alias_ram->fill(0U);
+        for (int t = 0; t < 16; ++t) {
+            for (int k = 0; k < 4; ++k) {
+                (*alias_ram)[static_cast<size_t>(0x3000 + t * 4 + k)] = (t <= 1)
+                    ? uint8_t { 0x20U }
+                    : static_cast<uint8_t>(0x40 + t * 4 + k);
+            }
+        }
+        // Screen filled 100% with blank space char 0x20 (matches aliased {0, 1}).
+        for (int i = 0; i < 1000; ++i) {
+            (*alias_ram)[static_cast<size_t>(0x0400 + i)] = 0x20U;
+        }
+        // RAM region alternating 0 and 1 (70%+ match if aliases weren't collapsed).
+        for (int i = 0; i < 1024; ++i) {
+            (*alias_ram)[static_cast<size_t>(0x6000 + i)] = static_cast<uint8_t>(i & 1);
+        }
+        ViceRipConfig alias_cfg;
+        alias_cfg.charsetOrBitmapAddress = 0x2000U;
+        alias_cfg.screenRamAddress = 0x0400U;
+        alias_cfg.tilesetMode = ViceTilesetMode::kTileTable;
+        alias_cfg.tileTableAddress = 0x3000U;
+        alias_cfg.tileSize = QSize(2, 2);
+        alias_cfg.tileCount = 16;
+        alias_cfg.tileLayout = ViceTileLayout::kInterleavedRowMajor;
+        const std::vector<MapDiscovery> alias_disc = FindMapsMatchingLiveScreen(
+            alias_ram->data(),
+            cram.data(),
+            alias_cfg,
+            { },
+            nullptr,
+            4);
+        QVERIFY(alias_disc.empty());
+    }
+
+    // TC-07: Unaligned Charset $FC00 ASan Safety (Stage 5 RipCharsetBytes guard).
+    {
+        auto ram = std::make_unique<std::array<uint8_t, 65536>>();
+        ram->fill(0U);
+        std::array<uint8_t, 1024> cram { };
+        cram.fill(0x0FU);
+        for (int i = 0; i < 1024; ++i) {
+            (*ram)[static_cast<size_t>(0xFC00 + i)] = static_cast<uint8_t>((i * 17 + 3) & 0xFF);
+        }
+
+        constexpr int kMapAddr = 0x6000;
+        constexpr int kMapW = 32;
+        constexpr int kMapH = 16;
+        for (int i = 0; i < 32; ++i) {
+            (*ram)[static_cast<size_t>(kMapAddr - 32 + i)] = 0xFFU;
+            (*ram)[static_cast<size_t>(kMapAddr + kMapW * kMapH + i)] = 0xFFU;
+        }
+        for (int y = 0; y < kMapH; ++y) {
+            for (int x = 0; x < kMapW; ++x) {
+                (*ram)[static_cast<size_t>(kMapAddr + y * kMapW + x)]
+                    = static_cast<uint8_t>(1 + ((x * 3 + y * 7) % 24));
+            }
+        }
+        const State::TileProperties linear_2x2 { QSize(2, 2), 1, State::TILE_LAYOUT_FORMULA, 0 };
+        for (int r = 0; r < 12; ++r) {
+            for (int c = 0; c < 20; ++c) {
+                const uint8_t tid = (*ram)[static_cast<size_t>(kMapAddr + (r + 2) * kMapW + (c + 5))];
+                for (int sy = 0; sy < 2; ++sy) {
+                    for (int sx = 0; sx < 2; ++sx) {
+                        (*ram)[static_cast<size_t>(0x0400 + (r * 2 + sy) * 40 + (c * 2 + sx))]
+                            = static_cast<uint8_t>(State::formulaTileCharIndex(linear_2x2, tid, sx, sy, 256));
+                    }
+                }
+            }
+        }
+
+        ViceRipConfig cfg;
+        cfg.charsetOrBitmapAddress = 0xFC00U;
+        cfg.screenRamAddress = 0x0400U;
+        cfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_HIRES);
+        cfg.tilesetMode = ViceTilesetMode::kFormulaic;
+        cfg.formulaicLayoutMode = State::TILE_LAYOUT_FORMULA;
+        cfg.tileSize = QSize(2, 2);
+        cfg.tileInterleaved = 1;
+
+        const std::vector<MapDiscovery> discoveries = FindMapsMatchingLiveScreen(
+            ram->data(),
+            cram.data(),
+            cfg,
+            { },
+            nullptr,
+            4);
+        QVERIFY(!discoveries.empty());
+        QCOMPARE(discoveries[0].address, uint16_t { 0x6000U });
+        QCOMPARE(discoveries[0].width, kMapW);
+        QCOMPARE(discoveries[0].height, kMapH);
+        QCOMPARE(discoveries[0].suggestedLayout, ViceMapLayout::kRowMajor);
+    }
+
+    // TC-08: 1x1 Double-Buffer Screen Mirror -4.0 Penalty.
+    {
+        auto ram = std::make_unique<std::array<uint8_t, 65536>>();
+        ram->fill(0U);
+        std::array<uint8_t, 1024> cram { };
+        cram.fill(0x0FU);
+
+        constexpr int kWorldAddr = 0x4000;
+        constexpr int kWorldW = 60;
+        constexpr int kWorldH = 35;
+        for (int y = 0; y < kWorldH; ++y) {
+            for (int x = 0; x < kWorldW; ++x) {
+                (*ram)[static_cast<size_t>(kWorldAddr + y * kWorldW + x)]
+                    = static_cast<uint8_t>(1 + ((x * 7 + y * 13) % 120));
+            }
+        }
+        // Copy (camX = 8, camY = 4) into both Screen RAM ($0400) and double-buffer ($2000).
+        for (int y = 0; y < 25; ++y) {
+            for (int x = 0; x < 40; ++x) {
+                const uint8_t ch = (*ram)[static_cast<size_t>(kWorldAddr + (y + 4) * kWorldW + (x + 8))];
+                (*ram)[static_cast<size_t>(0x0400 + y * 40 + x)] = ch;
+                (*ram)[static_cast<size_t>(0x2000 + y * 40 + x)] = ch;
+            }
+        }
+
+        ViceRipConfig cfg;
+        cfg.charsetOrBitmapAddress = 0x1000U;
+        cfg.screenRamAddress = 0x0400U;
+        cfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_HIRES);
+        cfg.tilesetMode = ViceTilesetMode::kStandard1x1;
+
+        const std::vector<MapDiscovery> discoveries = FindMapsMatchingLiveScreen(
+            ram->data(),
+            cram.data(),
+            cfg,
+            { },
+            nullptr,
+            4);
+        QVERIFY(!discoveries.empty());
+        QCOMPARE(discoveries[0].address, uint16_t { 0x4000U });
+        QCOMPARE(discoveries[0].width, kWorldW);
+        QCOMPARE(discoveries[0].height, kWorldH);
+        for (const MapDiscovery& mp : discoveries) {
+            if (mp.address == 0x2000U) {
+                QVERIFY(discoveries[0].score > mp.score);
+            }
+        }
+    }
+
+    // TC-09: Negative Control (tests/boulder_dash.vsf) — object-ID cave RAM
+    // must yield zero false-positive live matches.
+    {
+        const auto loaded = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/boulder_dash.vsf")));
+        QVERIFY(loaded.isOk());
+
+        ViceRipConfig cfg;
+        cfg.charsetOrBitmapAddress = 0x3000U;
+        cfg.screenRamAddress = 0x0C00U;
+        cfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR);
+        cfg.tilesetMode = ViceTilesetMode::kFormulaic;
+        cfg.formulaicLayoutMode = State::TILE_LAYOUT_FORMULA_SHEET;
+        cfg.tileSize = QSize(2, 2);
+        cfg.tileInterleaved = 16;
+
+        const std::vector<MapDiscovery> live_disc = FindMapsMatchingLiveScreen(
+            loaded.value()->ramBankData(0),
+            loaded.value()->colorRam().data(),
+            cfg,
+            { },
+            nullptr,
+            4);
+        QVERIFY(live_disc.empty());
+
+        const ViceMapScanResult pass_b = ScanViceMapDiscoveries(
+            *loaded.value(),
+            0,
+            63,
+            ViceMapLayout::kRowMajor,
+            { },
+            nullptr,
+            12,
+            &cfg);
+        QVERIFY(!pass_b.wasCanceled);
+        for (const MapDiscovery& mp : pass_b.mapDiscoveries) {
+            QVERIFY(!mp.matchedLiveScreen);
+        }
+    }
+
+    // TC-10: Cooperative Cancellation & Boundary Guards.
+    {
+        const auto loaded = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/rambo-game.vsf")));
+        QVERIFY(loaded.isOk());
+
+        ViceRipConfig cfg;
+        cfg.charsetOrBitmapAddress = 0xD000U;
+        cfg.screenRamAddress = 0x4000U;
+        cfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR);
+        cfg.tilesetMode = ViceTilesetMode::kTileTable;
+        cfg.tileTableAddress = 0xEF00U;
+        cfg.tileSize = QSize(8, 8);
+        cfg.tileCount = 67;
+        cfg.tileLayout = ViceTileLayout::kInterleavedRowMajorFlipY;
+
+        std::atomic<bool> cancel_flag { true };
+        const std::vector<MapDiscovery> canceled_direct = FindMapsMatchingLiveScreen(
+            loaded.value()->ramBankData(0),
+            loaded.value()->colorRam().data(),
+            cfg,
+            { },
+            &cancel_flag,
+            4);
+        QVERIFY(canceled_direct.empty());
+
+        const ViceMapScanResult canceled_pass_b = ScanViceMapDiscoveries(
+            *loaded.value(),
+            0,
+            66,
+            ViceMapLayout::kRowMajor,
+            { },
+            &cancel_flag,
+            12,
+            &cfg);
+        QVERIFY(canceled_pass_b.wasCanceled);
+        QVERIFY(canceled_pass_b.mapDiscoveries.empty());
+
+        // Null guards.
+        QVERIFY(FindMapsMatchingLiveScreen(nullptr, nullptr, cfg, { }).empty());
+        QVERIFY(CollectBaselineCodeRanges(nullptr).empty());
+
+        // pictureRipMode == true skips FindMapsMatchingLiveScreen cleanly.
+        ViceRipConfig bitmap_cfg = cfg;
+        bitmap_cfg.pictureRipMode = true;
+        QVERIFY(FindMapsMatchingLiveScreen(loaded.value()->ramBankData(0), loaded.value()->colorRam().data(), bitmap_cfg, { }).empty());
+        const ViceMapScanResult bitmap_scan = ScanViceMapDiscoveries(
+            *loaded.value(),
+            0,
+            66,
+            ViceMapLayout::kRowMajor,
+            { },
+            nullptr,
+            4,
+            &bitmap_cfg);
+        QVERIFY(!bitmap_scan.wasCanceled);
+        for (const MapDiscovery& mp : bitmap_scan.mapDiscoveries) {
+            QVERIFY(!mp.matchedLiveScreen);
+        }
+
+        // Out-of-bounds tileSize (0x0, 17x17, and MAX_TILE_WIDTH+1 x MAX_TILE_HEIGHT+1)
+        // returns empty safely without UB or divide-by-zero.
+        ViceRipConfig zero_tile_cfg = cfg;
+        zero_tile_cfg.tileSize = QSize(0, 0);
+        QVERIFY(FindMapsMatchingLiveScreen(loaded.value()->ramBankData(0), loaded.value()->colorRam().data(), zero_tile_cfg, { }).empty());
+
+        ViceRipConfig huge_tile_cfg = cfg;
+        huge_tile_cfg.tileSize = QSize(17, 17);
+        QVERIFY(FindMapsMatchingLiveScreen(loaded.value()->ramBankData(0), loaded.value()->colorRam().data(), huge_tile_cfg, { }).empty());
+
+        ViceRipConfig over_max_tile_cfg = cfg;
+        over_max_tile_cfg.tileSize = QSize(State::MAX_TILE_WIDTH + 1, State::MAX_TILE_HEIGHT + 1);
+        QVERIFY(FindMapsMatchingLiveScreen(loaded.value()->ramBankData(0), loaded.value()->colorRam().data(), over_max_tile_cfg, { }).empty());
+    }
+
+    // TC-11: Near-$0000/$0400 Partial Viewport Match (viewport_origin_addr < 0)
+    // ASan+UBSan Regression (both Row-Major and Column-Major).
+    {
+        const State::TileProperties linear_2x2 { QSize(2, 2), 1, State::TILE_LAYOUT_FORMULA, 0 };
+        auto tile_at = [](int r, int c) -> uint8_t {
+            // Non-linear hash avoids periodic self-similarity across shifted rows/columns.
+            return static_cast<uint8_t>(1 + ((r * 17 + c * 31 + r * c * 7 + (r * r) * 3) % 59));
+        };
+
+        auto run_near_zero_case = [&](bool is_col_major) {
+            auto ram = std::make_unique<std::array<uint8_t, 65536>>();
+            ram->fill(0xFFU);
+            std::array<uint8_t, 1024> cram { };
+            cram.fill(0x0EU);
+
+            // Populate non-empty charset at $D000 so CharsetSeamLuts has active edges.
+            for (int i = 0; i < 2048; ++i) {
+                (*ram)[static_cast<size_t>(0xD000 + i)] = static_cast<uint8_t>((i * 13 + 7) & 0xFF);
+            }
+
+            // Render 20x12 tiles onto live Screen RAM at $E000 (leaving $0400..$1FFF unexcluded).
+            for (int r = 0; r < 12; ++r) {
+                for (int c = 0; c < 20; ++c) {
+                    const uint8_t tid = tile_at(r, c);
+                    for (int sy = 0; sy < 2; ++sy) {
+                        for (int sx = 0; sx < 2; ++sx) {
+                            const int scr_idx = (r * 2 + sy) * 40 + (c * 2 + sx);
+                            (*ram)[static_cast<size_t>(0xE000 + scr_idx)] = static_cast<uint8_t>(
+                                State::formulaTileCharIndex(linear_2x2, tid, sx, sy, 256));
+                        }
+                    }
+                }
+            }
+
+            // Plant a partial viewport matching origin = -2, stride = 512:
+            // Row-Major: (r=0,c=2)->$0000, (r=1,c=0)->$01FE, (r=2,c=2)->$0400, (r=3,c=0)->$05FE.
+            // Col-Major: (c=0,r=2)->$0000, (c=1,r=0)->$01FE, (c=2,r=2)->$0400, (c=3,r=0)->$05FE.
+            // Even with cell_addr >= $0400, rows/cols >= 2 match >80% of cells and yield
+            // low_ram_strip_base = $03FE < $0400, exercising Stage 5's early guard cleanly.
+            constexpr int kOrigin = -2;
+            constexpr int kStride = 512;
+            for (int r = 0; r < 12; ++r) {
+                for (int c = 0; c < 20; ++c) {
+                    const int addr = is_col_major
+                        ? (kOrigin + c * kStride + r)
+                        : (kOrigin + r * kStride + c);
+                    if (addr >= 0 && addr < 65536) {
+                        (*ram)[static_cast<size_t>(addr)] = tile_at(r, c);
+                    }
+                }
+            }
+
+            ViceRipConfig cfg;
+            cfg.charsetOrBitmapAddress = 0xD000U;
+            cfg.screenRamAddress = 0xE000U;
+            cfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_HIRES);
+            cfg.tilesetMode = ViceTilesetMode::kFormulaic;
+            cfg.formulaicLayoutMode = State::TILE_LAYOUT_FORMULA;
+            cfg.tileSize = QSize(2, 2);
+            cfg.tileInterleaved = 1;
+
+            const std::vector<MapDiscovery> discoveries = FindMapsMatchingLiveScreen(
+                ram->data(),
+                cram.data(),
+                cfg,
+                { },
+                nullptr,
+                4);
+            QVERIFY2(
+                discoveries.empty(),
+                qPrintable(discoveries.empty()
+                        ? QString()
+                        : QStringLiteral("Unexpected hit at $%1 (%2x%3) ratio=%4")
+                              .arg(discoveries[0].address, 4, 16, QLatin1Char('0'))
+                              .arg(discoveries[0].width)
+                              .arg(discoveries[0].height)
+                              .arg(discoveries[0].screenMatchRatio)));
+        };
+
+        run_near_zero_case(/*is_col_major=*/false);
+        run_near_zero_case(/*is_col_major=*/true);
+    }
+
+    // TC-12: 1x1 kTileTable Indirection Map (non-identity chars >= tileCount,
+    // per-tile Color RAM disambiguation, and 16-bit LE tileCount > 256).
+    {
+        // 12a: 8-bit 1x1 kTileTable (32 tiles) with remapped chars >= 0x80 and
+        // aliased tiles {30, 31} sharing char 0xC0 disambiguated via Color RAM.
+        auto ram = std::make_unique<std::array<uint8_t, 65536>>();
+        ram->fill(0xFFU);
+        std::array<uint8_t, 1024> cram { };
+        cram.fill(0x01U);
+
+        for (int i = 0; i < 2048; ++i) {
+            (*ram)[static_cast<size_t>(0x2000 + i)] = static_cast<uint8_t>((i * 19 + 5) & 0xFF);
+        }
+
+        constexpr int kTileTableAddr = 0x3000;
+        constexpr int kTileColorAddr = 0x3800;
+        constexpr int kTileCount = 32;
+        for (int t = 0; t < kTileCount; ++t) {
+            const uint8_t ch = (t >= 30) ? uint8_t { 0xC0U } : static_cast<uint8_t>(0x80 + t);
+            (*ram)[static_cast<size_t>(kTileTableAddr + t)] = ch;
+            uint8_t color = static_cast<uint8_t>(1 + (t % 14));
+            if (t == 30) {
+                color = 2U;
+            } else if (t == 31) {
+                color = 7U;
+            }
+            (*ram)[static_cast<size_t>(kTileColorAddr + t)] = color;
+        }
+
+        constexpr int kMapAddr = 0x6000;
+        constexpr int kDecoyAddr = 0x8000;
+        constexpr int kMapW = 48;
+        constexpr int kMapH = 30;
+        for (int y = 0; y < kMapH; ++y) {
+            for (int x = 0; x < kMapW; ++x) {
+                const uint32_t cell_hash = (static_cast<uint32_t>(x) * 2654435761U)
+                    ^ (static_cast<uint32_t>(y) * 2246822519U);
+                uint8_t tid = 0U;
+                if ((cell_hash % 5U) < 2U) {
+                    tid = static_cast<uint8_t>(1U + ((cell_hash >> 3U) % 29U));
+                } else {
+                    tid = (((cell_hash >> 8U) & 1U) == 0U) ? uint8_t { 30U } : uint8_t { 31U };
+                }
+                (*ram)[static_cast<size_t>(kMapAddr + y * kMapW + x)] = tid;
+                // Decoy swaps aliased tiles 30 <-> 31 (only 40% match after Color RAM narrowing).
+                uint8_t decoy_tid = tid;
+                if (tid == 30U) {
+                    decoy_tid = 31U;
+                } else if (tid == 31U) {
+                    decoy_tid = 30U;
+                }
+                (*ram)[static_cast<size_t>(kDecoyAddr + y * kMapW + x)] = decoy_tid;
+            }
+        }
+
+        constexpr int kCamX = 4;
+        constexpr int kCamY = 3;
+        for (int y = 0; y < 25; ++y) {
+            for (int x = 0; x < 40; ++x) {
+                const uint8_t tid = (*ram)[static_cast<size_t>(kMapAddr + (kCamY + y) * kMapW + (kCamX + x))];
+                const size_t scr_idx = static_cast<size_t>(y * 40 + x);
+                (*ram)[0x0400U + scr_idx] = (*ram)[static_cast<size_t>(kTileTableAddr + tid)];
+                cram[scr_idx] = (*ram)[static_cast<size_t>(kTileColorAddr + tid)];
+            }
+        }
+
+        ViceRipConfig cfg;
+        cfg.charsetOrBitmapAddress = 0x2000U;
+        cfg.screenRamAddress = 0x0400U;
+        cfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_HIRES);
+        cfg.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_TILE);
+        cfg.tileOrCharColorRamAddress = kTileColorAddr;
+        cfg.tilesetMode = ViceTilesetMode::kTileTable;
+        cfg.tileTableAddress = kTileTableAddr;
+        cfg.tileSize = QSize(1, 1);
+        cfg.tileCount = kTileCount;
+        cfg.tileLayout = ViceTileLayout::kInterleavedRowMajor;
+
+        const std::vector<MapDiscovery> discoveries = FindMapsMatchingLiveScreen(
+            ram->data(),
+            cram.data(),
+            cfg,
+            { },
+            nullptr,
+            4);
+        QVERIFY(!discoveries.empty());
+        QCOMPARE(discoveries[0].address, uint16_t { kMapAddr });
+        QCOMPARE(discoveries[0].width, kMapW);
+        QCOMPARE(discoveries[0].height, kMapH);
+        QCOMPARE(discoveries[0].byteLength, kMapW * kMapH);
+        QCOMPARE(discoveries[0].suggestedLayout, ViceMapLayout::kRowMajor);
+        QVERIFY(discoveries[0].matchedLiveScreen);
+        QVERIFY(!discoveries[0].is16BitLE);
+        QCOMPARE(discoveries[0].screenMatchRatio, 1.0);
+        for (const MapDiscovery& mp : discoveries) {
+            QVERIFY2(
+                mp.address != uint16_t { kDecoyAddr },
+                qPrintable(QStringLiteral("Unexpected decoy at $%1 (%2x%3) ratio=%4 layout=%5")
+                        .arg(mp.address, 4, 16, QLatin1Char('0'))
+                        .arg(mp.width)
+                        .arg(mp.height)
+                        .arg(mp.screenMatchRatio)
+                        .arg(static_cast<int>(mp.suggestedLayout))));
+        }
+
+        // 12b: 16-bit LE 1x1 kTileTable with tileCount = 300 (> 256) using tile IDs 260..299.
+        auto ram16 = std::make_unique<std::array<uint8_t, 65536>>();
+        ram16->fill(0xFFU);
+        std::array<uint8_t, 1024> cram16 { };
+        cram16.fill(0x0EU);
+        for (int i = 0; i < 2048; ++i) {
+            (*ram16)[static_cast<size_t>(0x2000 + i)] = static_cast<uint8_t>((i * 23 + 3) & 0xFF);
+        }
+        constexpr int kTileCount16 = 300;
+        for (int t = 0; t < kTileCount16; ++t) {
+            // Map tile IDs 0..259 to chars 0x00..0x9F (repeating) and 260..299 uniquely to 0xA0..0xC7.
+            const uint8_t ch = (t >= 260)
+                ? static_cast<uint8_t>(0xA0 + (t - 260))
+                : static_cast<uint8_t>(t % 0xA0);
+            (*ram16)[static_cast<size_t>(kTileTableAddr + t)] = ch;
+        }
+        constexpr int kMap16Addr = 0x7000;
+        constexpr int kMap16W = 44;
+        constexpr int kMap16H = 28;
+        for (int y = 0; y < kMap16H; ++y) {
+            for (int x = 0; x < kMap16W; ++x) {
+                const uint16_t tid = static_cast<uint16_t>(260 + ((x * 7 + y * 13) % 40));
+                const size_t dst = static_cast<size_t>(kMap16Addr + (y * kMap16W + x) * 2);
+                (*ram16)[dst] = static_cast<uint8_t>(tid & 0xFFU);
+                (*ram16)[dst + 1U] = static_cast<uint8_t>((tid >> 8U) & 0xFFU);
+            }
+        }
+        for (int y = 0; y < 25; ++y) {
+            for (int x = 0; x < 40; ++x) {
+                const size_t src = static_cast<size_t>(kMap16Addr + ((y + 1) * kMap16W + (x + 2)) * 2);
+                const uint16_t tid = static_cast<uint16_t>((*ram16)[src] | (static_cast<uint16_t>((*ram16)[src + 1U]) << 8U));
+                (*ram16)[static_cast<size_t>(0x0400 + y * 40 + x)] = (*ram16)[static_cast<size_t>(kTileTableAddr + tid)];
+            }
+        }
+
+        ViceRipConfig cfg16;
+        cfg16.charsetOrBitmapAddress = 0x2000U;
+        cfg16.screenRamAddress = 0x0400U;
+        cfg16.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_HIRES);
+        cfg16.tilesetMode = ViceTilesetMode::kTileTable;
+        cfg16.tileTableAddress = kTileTableAddr;
+        cfg16.tileSize = QSize(1, 1);
+        cfg16.tileCount = kTileCount16;
+        cfg16.tileLayout = ViceTileLayout::kInterleavedRowMajor;
+
+        const std::vector<MapDiscovery> disc16 = FindMapsMatchingLiveScreen(
+            ram16->data(),
+            cram16.data(),
+            cfg16,
+            { },
+            nullptr,
+            4);
+        QVERIFY(!disc16.empty());
+        QCOMPARE(disc16[0].address, uint16_t { kMap16Addr });
+        QCOMPARE(disc16[0].width, kMap16W);
+        QCOMPARE(disc16[0].height, kMap16H);
+        QCOMPARE(disc16[0].byteLength, kMap16W * kMap16H * 2);
+        QCOMPARE(disc16[0].suggestedLayout, ViceMapLayout::kRowMajor);
+        QVERIFY(disc16[0].matchedLiveScreen);
+        QVERIFY(disc16[0].is16BitLE);
+        QCOMPARE(disc16[0].screenMatchRatio, 1.0);
+    }
+
+    // TC-13: Pass-A DetectLiveScreenTilesets on ECM 2x2 Formulaic screen with
+    // non-zero background color selector bits (6..7) set, plus
+    // `search_reverse_maps = false` skip behavior.
+    {
+        auto ram = std::make_unique<std::array<uint8_t, 65536>>();
+        ram->fill(0xFFU);
+        std::array<uint8_t, 1024> cram { };
+        cram.fill(0x0EU);
+
+        for (int i = 0; i < 2048; ++i) {
+            (*ram)[static_cast<size_t>(0x2000 + i)] = static_cast<uint8_t>((i * 29 + 7) & 0xFF);
+        }
+
+        constexpr int kMapAddr = 0x6000;
+        constexpr int kMapW = 32;
+        constexpr int kMapH = 18;
+        for (int y = 0; y < kMapH; ++y) {
+            for (int x = 0; x < kMapW; ++x) {
+                const uint32_t cell_hash = (static_cast<uint32_t>(x) * 2654435761U)
+                    ^ (static_cast<uint32_t>(y) * 2246822519U);
+                (*ram)[static_cast<size_t>(kMapAddr + y * kMapW + x)]
+                    = static_cast<uint8_t>(1U + ((cell_hash >> 4U) % 15U));
+            }
+        }
+
+        const State::TileProperties ecm_linear_2x2 { QSize(2, 2), 1, State::TILE_LAYOUT_FORMULA, 0 };
+        constexpr int kCamX = 6;
+        constexpr int kCamY = 3;
+        for (int r = 0; r < 12; ++r) {
+            for (int c = 0; c < 20; ++c) {
+                const uint8_t tid = (*ram)[static_cast<size_t>(kMapAddr + (kCamY + r) * kMapW + (kCamX + c))];
+                for (int sy = 0; sy < 2; ++sy) {
+                    for (int sx = 0; sx < 2; ++sx) {
+                        const int ch = State::formulaTileCharIndex(ecm_linear_2x2, tid, sx, sy, State::ECM_CHAR_COUNT);
+                        QVERIFY(ch >= 0 && ch < State::ECM_CHAR_COUNT);
+                        // Vary non-zero ECM background selector bits (6..7) across
+                        // sub-chars inside each 2x2 block so unmasked reads fail.
+                        const uint8_t bg_bits = static_cast<uint8_t>((1 + ((r + c + sy * 2 + sx) % 3)) << 6U);
+                        const int scr_idx = (r * 2 + sy) * 40 + (c * 2 + sx);
+                        (*ram)[static_cast<size_t>(0x0400 + scr_idx)] = static_cast<uint8_t>(ch) | bg_bits;
+                    }
+                }
+            }
+        }
+
+        const std::vector<std::pair<int, int>> excludes {
+            { 0x2000, State::CHAR_BUFFER_SIZE },
+        };
+        const LiveScreenTilesetOutput ecm_pass_a = DetectLiveScreenTilesets(
+            ram->data(),
+            cram.data(),
+            0x0400U,
+            0x2000U,
+            excludes,
+            nullptr,
+            static_cast<uint8_t>(State::CHARACTER_MODE_EXTENDED_COLOR));
+        QVERIFY(!ecm_pass_a.canceled);
+        QCOMPARE(ecm_pass_a.tilesets.size(), size_t { 1U });
+        QCOMPARE(ecm_pass_a.tilesets[0].sourceKind, TilesetSourceKind::kFormulaicCharset);
+        QCOMPARE(ecm_pass_a.tilesets[0].tileSize, QSize(2, 2));
+        QCOMPARE(ecm_pass_a.tilesets[0].tileCount, 16);
+        QCOMPARE(ecm_pass_a.tilesets[0].formulaicLayoutMode, State::TILE_LAYOUT_FORMULA);
+        QCOMPARE(ecm_pass_a.tilesets[0].tileInterleaved, 1);
+        QVERIFY(!ecm_pass_a.reverseLookupMaps.empty());
+        QCOMPARE(ecm_pass_a.reverseLookupMaps[0].address, uint16_t { kMapAddr });
+        QCOMPARE(ecm_pass_a.reverseLookupMaps[0].width, kMapW);
+        QCOMPARE(ecm_pass_a.reverseLookupMaps[0].height, kMapH);
+        QCOMPARE(ecm_pass_a.reverseLookupMaps[0].suggestedLayout, ViceMapLayout::kRowMajor);
+        QVERIFY(ecm_pass_a.reverseLookupMaps[0].matchedLiveScreen);
+        QVERIFY(!ecm_pass_a.reverseLookupMaps[0].is16BitLE);
+        QCOMPARE(ecm_pass_a.reverseLookupMaps[0].screenMatchRatio, 1.0);
+
+        // Passing `search_reverse_maps = false` skips reverse map discovery while
+        // still detecting the ECM 2x2 Formulaic tileset.
+        const LiveScreenTilesetOutput ecm_tilesets_only = DetectLiveScreenTilesets(
+            ram->data(),
+            cram.data(),
+            0x0400U,
+            0x2000U,
+            excludes,
+            nullptr,
+            static_cast<uint8_t>(State::CHARACTER_MODE_EXTENDED_COLOR),
+            /*search_reverse_maps=*/false);
+        QVERIFY(!ecm_tilesets_only.canceled);
+        QCOMPARE(ecm_tilesets_only.tilesets.size(), size_t { 1U });
+        QCOMPARE(ecm_tilesets_only.tilesets[0].tileCount, 16);
+        QVERIFY(ecm_tilesets_only.reverseLookupMaps.empty());
     }
 }
 

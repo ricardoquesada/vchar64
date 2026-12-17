@@ -23,8 +23,11 @@ limitations under the License.
 // Provides:
 // - Precomputed 256x256 character edge-similarity LUTs (1bpp Hi-Res and 2bpp
 //   Multicolor) for O(1) visual pixel-seam scoring.
+// - Baseline 6502 code-page classification so RAM scanners stop before code.
+// - Screen-anchored 5-stage map discovery (FindMapsMatchingLiveScreen) matching
+//   live Screen RAM against 64 KiB RAM across all layouts and 8/16-bit cells.
 // - Live-screen 2D block decomposition (HUD-offset-aware, formulaic and
-//   RAM-backed interleaved/planar tile tables, plus live-screen reverse-lookup
+//   RAM-backed interleaved/planar tile tables, plus optional reverse-lookup
 //   world map detection).
 // - Dormant RAM tile-table discovery coupled with discovered charsets and maps
 //   via intra-vs-inter-tile visual seam periodicity and map-edge coherence.
@@ -77,18 +80,46 @@ struct InferredMapLayout {
     const uint8_t* charset_2048,
     bool is_multicolor);
 
+// Classifies 256-byte pages containing 6502 code so tile and map scanners stop
+// before code regions. Returns `(start_address, 256)` byte ranges, or empty if
+// `ram64k` is null.
+[[nodiscard]] std::vector<std::pair<int, int>> CollectBaselineCodeRanges(
+    const uint8_t* ram64k);
+
+// Searches 64 KiB RAM (`$0400..$FFFF`) for contiguous uncompressed 8-bit or
+// 16-bit LE maps (`kRowMajor`, `kRowMajorFlipY`, or `kColumnMajor`) matching
+// live 40x25 Screen RAM decoded through `activeConfig`.
+//
+// Auto-excludes active Screen RAM, Charset, and non-overridden RAM Tile Table
+// in addition to `excludeRanges`. Handles sub-tile scroll phases, clipped
+// border tiles, color-narrowed tile aliases, ECM masking, and cancellation.
+//
+// Returns up to `maxCandidates` discoveries ranked by match ratio and span, or
+// empty on cancellation, `pictureRipMode`, or non-contiguous/remapped maps.
+[[nodiscard]] std::vector<MapDiscovery> FindMapsMatchingLiveScreen(
+    const uint8_t* ram64k,
+    const uint8_t* colorRam1024,
+    const ViceRipConfig& activeConfig,
+    const std::vector<std::pair<int, int>>& excludeRanges,
+    const std::atomic<bool>* cancelFlag = nullptr,
+    int maxCandidates = 4);
+
 // Inspects active Screen RAM (40x25) for repeating multi-character blocks
-// across HUD vertical offsets (0..4) and dimensions (2x2..4x4), searches 64 KiB
-// RAM for matching interleaved/planar tile tables, extracts formulaic or
-// screen-composed tilesets, and searches RAM for world maps containing the
-// reverse-mapped live screen.
+// across HUD vertical offsets (0..4) and dimensions (2x2..4x4), searches RAM
+// for matching tile tables, and extracts formulaic or screen-composed tilesets.
+//
+// `character_mode` selects ECM 64-character budgeting and `& 0x3F` screen
+// masking. Set `search_reverse_maps` to false when callers discard
+// `reverseLookupMaps` (for example, interactive Pass-B tileset rescans).
 [[nodiscard]] LiveScreenTilesetOutput DetectLiveScreenTilesets(
     const uint8_t* ram_64k,
     const uint8_t* color_ram_1024,
     uint16_t screen_ram_address,
     uint16_t charset_address,
     const std::vector<std::pair<int, int>>& exclude_ranges,
-    const std::atomic<bool>* cancel_flag = nullptr);
+    const std::atomic<bool>* cancel_flag = nullptr,
+    uint8_t character_mode = 0U,
+    bool search_reverse_maps = true);
 
 // Scans 64 KiB RAM for dormant multi-character tile tables paired with
 // `charset_address` and optional `paired_maps`, ranking candidates by visual

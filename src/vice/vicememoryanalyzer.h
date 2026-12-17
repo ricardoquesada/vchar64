@@ -31,7 +31,7 @@ limitations under the License.
 //   inference, cross-layer Scene Bundle synthesis, and 256-page classification.
 // - Pass B (ScanViceTilesetDiscoveries / ScanViceMapDiscoveries): interactive
 //   tileset and map rescans targeting the user's active charset, tileset, and
-//   map layout.
+//   map layout, combining screen-anchored live matching with statistical fallback.
 
 #include <array>
 #include <atomic>
@@ -224,16 +224,21 @@ struct MapDiscovery {
     int byteLength = 0;
     // Distinct tile or character indices observed in the run.
     int distinctValues = 0;
-    // Spatial coherence ranking score from ScanViceMapCandidates().
+    // Ranking score from ScanViceMapCandidates() or FindMapsMatchingLiveScreen().
     double score = 0.0;
     // Ceiling maxTileIndex that isolated this candidate.
     int maxTileIndexUsed = 255;
-    // Suggested map layout inferred via inter-tile visual seam continuity.
+    // Suggested map layout inferred from visual seams or live Screen RAM.
     ViceMapLayout suggestedLayout = ViceMapLayout::kRowMajor;
-    // True when suggestedLayout was verified via visual tile-seam continuity.
+    // True when visual seam scoring or live-screen matching verified suggestedLayout.
     bool layoutInferred = false;
-    // True when found via live-screen tile-ID reverse lookup in RAM.
+    // True when live-screen tile-ID reverse lookup found this map in RAM.
     bool matchedLiveScreen = false;
+    // True when the discovered map stores 2-byte little-endian tile indices.
+    bool is16BitLE = false;
+    // Fraction [0.0, 1.0] of decoded visible screen tiles verified in RAM.
+    // Set when matchedLiveScreen is true; remains 0.0 for structural SEUCK maps.
+    double screenMatchRatio = 0.0;
     // True when RAM half 0 and RAM half 1 share >= 70% of non-dominant cells
     // (>= 32 pairs).
     bool isDuplicateHalf = false;
@@ -332,10 +337,14 @@ struct ViceMapScanResult {
     const std::atomic<bool>* cancelFlag = nullptr,
     int maxCandidates = 8);
 
-// Pass B (Interactive Tile-Table Refresh): re-scans ramBank for map candidates
-// using the user's exact maxTileIndex, mapLayout, and excludeRanges, annotating
-// each candidate with non-dominant duplicate-half detection and layout-aware
-// suggestedUniqueCrop.
+// Pass B (Interactive Map Rescan): scans ramBank for world maps using
+// maxTileIndex, mapLayout, and excludeRanges, then annotates duplicate halves.
+//
+// When activeConfig is non-null and not in pictureRipMode, runs
+// FindMapsMatchingLiveScreen() first and pins verified matches at the top.
+// Appends deduplicated statistical candidates from ScanViceMapCandidates() as
+// fallback, skipping 8-bit statistical scanning when a >256-tile config finds
+// live matches.
 //
 // Pure, stateless, and thread-safe; checks cancelFlag cooperatively in every
 // loop and returns immediately with wasCanceled == true when canceled.
@@ -346,7 +355,8 @@ struct ViceMapScanResult {
     ViceMapLayout mapLayout,
     const std::vector<std::pair<int, int>>& excludeRanges = { },
     const std::atomic<bool>* cancelFlag = nullptr,
-    int maxCandidates = 12);
+    int maxCandidates = 12,
+    const ViceRipConfig* activeConfig = nullptr);
 
 } // namespace vchar64::vice
 
