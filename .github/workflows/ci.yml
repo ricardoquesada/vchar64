@@ -77,6 +77,8 @@ jobs:
       - name: Build
         run: cmake --build build --config Release
       - name: Test
+        env:
+          QT_FORCE_STDERR_LOGGING: 1
         run: ctest --test-dir build --output-on-failure --build-config Release
 
   build-macos:

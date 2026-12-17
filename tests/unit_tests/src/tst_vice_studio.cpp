@@ -3212,7 +3212,7 @@ void TestViceStudio::testStarterRecipeRamboGameplay()
     QVERIFY2(QFileInfo::exists(rambo_path), qPrintable(rambo_path));
 
     QFile recipe_file(recipe_path);
-    QVERIFY2(recipe_file.open(QIODevice::ReadOnly), qPrintable(recipe_file.errorString()));
+    QVERIFY2(recipe_file.open(QIODevice::ReadOnly | QIODevice::Text), qPrintable(recipe_file.errorString()));
     const QByteArray recipe_bytes = recipe_file.readAll();
 
     const vchar64::Result<ViceRipRecipe> decoded = vchar64::vice::DeserializeViceRipRecipeJson(recipe_bytes);

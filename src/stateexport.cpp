@@ -1012,7 +1012,7 @@ template <typename ElementT>
     bool emit_type_constants)
 {
     QSaveFile save_file(filename);
-    if (!save_file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+    if (!save_file.open(QIODevice::WriteOnly)) {
         return vchar64::Result<qint64>::err(
             vchar64::ErrorCode::FileOpenFailed,
             QStringLiteral("Failed to open ASM entities file '%1' for writing: %2")
@@ -1157,7 +1157,7 @@ template <typename ElementT>
     bool emit_type_constants)
 {
     QSaveFile save_file(filename);
-    if (!save_file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+    if (!save_file.open(QIODevice::WriteOnly)) {
         return vchar64::Result<qint64>::err(
             vchar64::ErrorCode::FileOpenFailed,
             QStringLiteral("Failed to open C entities file '%1' for writing: %2")
@@ -2510,7 +2510,7 @@ vchar64::Result<qint64> StateExport::saveMaterialsAsm(
     }
 
     QSaveFile save_file(filename);
-    if (!save_file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+    if (!save_file.open(QIODevice::WriteOnly)) {
         return vchar64::Result<qint64>::err(
             vchar64::ErrorCode::FileOpenFailed,
             QStringLiteral("Failed to open ASM file '%1' for writing: %2")
@@ -2588,7 +2588,7 @@ vchar64::Result<qint64> StateExport::saveMaterialsC(
     }
 
     QSaveFile save_file(filename);
-    if (!save_file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+    if (!save_file.open(QIODevice::WriteOnly)) {
         return vchar64::Result<qint64>::err(
             vchar64::ErrorCode::FileOpenFailed,
             QStringLiteral("Failed to open C file '%1' for writing: %2")
@@ -3131,7 +3131,7 @@ vchar64::Result<void> StateExport::exportProjectAssets(
         const QDir staging_directory(temp_dir.path());
         const QStringList generated_files = staging_directory.entryList(QDir::Files, QDir::Name);
         QSaveFile out_file(filename);
-        if (!out_file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        if (!out_file.open(QIODevice::WriteOnly)) {
             return vchar64::Result<void>::err(
                 vchar64::ErrorCode::FileOpenFailed,
                 QStringLiteral("Failed to open bundled export file '%1': %2")

@@ -28,9 +28,21 @@ vchar64_add_core_unit_test(tst_stateimport src/tst_stateimport.cpp)
 vchar64_add_core_unit_test(tst_stateexport src/tst_stateexport.cpp)
 vchar64_add_core_unit_test(tst_assetoptimizer src/tst_assetoptimizer.cpp)
 vchar64_add_core_unit_test(tst_fontimporter src/tst_fontimporter.cpp)
+# Offscreen QPA tests on Windows use QBasicFontDatabase, which requires
+# QT_QPA_FONTDIR to discover host TrueType fonts (C:/Windows/Fonts).
+set(_vchar64_offscreen_env "QT_QPA_PLATFORM=offscreen")
+if(WIN32)
+    set(_vchar64_win_sysroot "$ENV{SystemRoot}")
+    if(_vchar64_win_sysroot STREQUAL "")
+        set(_vchar64_win_sysroot "C:/Windows")
+    endif()
+    file(TO_CMAKE_PATH "${_vchar64_win_sysroot}/Fonts" _vchar64_win_fonts_dir)
+    list(APPEND _vchar64_offscreen_env "QT_QPA_FONTDIR=${_vchar64_win_fonts_dir}")
+endif()
+
 vchar64_add_core_unit_test(tst_fontimporter_raster src/tst_fontimporter_raster.cpp)
 set_tests_properties(tst_fontimporter_raster PROPERTIES
-    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    ENVIRONMENT "${_vchar64_offscreen_env}"
 )
 vchar64_add_core_unit_test(tst_fontkerning src/tst_fontkerning.cpp)
 vchar64_add_core_unit_test(tst_imageconverter src/tst_imageconverter.cpp)
@@ -135,5 +147,5 @@ target_link_libraries(tst_gui_workflows PRIVATE
 
 add_test(NAME tst_gui_workflows COMMAND tst_gui_workflows)
 set_tests_properties(tst_gui_workflows PROPERTIES
-    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    ENVIRONMENT "${_vchar64_offscreen_env}"
 )

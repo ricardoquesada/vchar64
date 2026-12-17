@@ -30,6 +30,7 @@ limitations under the License.
 #include <QImage>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QtTest>
 
 #include "core/fontimporter.h"
@@ -80,6 +81,26 @@ void TestFontImporterRaster::initTestCase()
 {
     QVERIFY(qobject_cast<QGuiApplication*>(QCoreApplication::instance()) != nullptr);
     _testFont = QFontDatabase::systemFont(QFontDatabase::GeneralFont);
+
+    const QStringList families = QFontDatabase::families();
+    QVERIFY2(!families.isEmpty(), "No fonts available in QFontDatabase (check QT_QPA_FONTDIR)");
+    if (!families.contains(_testFont.family(), Qt::CaseInsensitive)) {
+        // Windows offscreen QBasicFontDatabase maps only scanned TTF family names,
+        // not logical Win32 aliases like "MS Shell Dlg 2".
+        QString selected_family;
+        for (const QString& candidate : {
+                 QStringLiteral("Arial"),
+                 QStringLiteral("Segoe UI"),
+                 QStringLiteral("Liberation Sans"),
+                 QStringLiteral("DejaVu Sans"),
+                 QStringLiteral("Helvetica") }) {
+            if (families.contains(candidate, Qt::CaseInsensitive)) {
+                selected_family = candidate;
+                break;
+            }
+        }
+        _testFont = QFont(selected_family.isEmpty() ? families.first() : selected_family);
+    }
 }
 
 void TestFontImporterRaster::testRejectionsAndValidation()
