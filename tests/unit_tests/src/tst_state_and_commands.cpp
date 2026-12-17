@@ -67,6 +67,7 @@ limitations under the License.
 
 #include "commands.h"
 #include "core/animation.h"
+#include "core/assetoptimizer.h"
 #include "core/charsetimagecache.h"
 #include "core/clipboardcodec.h"
 #include "core/documentimagerenderer.h"
@@ -82,6 +83,8 @@ limitations under the License.
 #include "fileutils.h"
 #include "palette.h"
 #include "state.h"
+#include "stateexport.h"
+#include "stateimport.h"
 #include "ui/activedocumentrelay.h"
 #include "utils.h"
 
@@ -223,6 +226,7 @@ private slots:
     void testMapColorOverrideCommandsMulticolorGatingAndRenderer();
     void testOpenFilePreservesAtariKeymapAndAssignImportedResetsTier3();
     void testCharInsertDelete1x1TileMetadataAndSnapshotMapsOptimization();
+    void testFormulaicSheetLayoutPersistenceOptimizerAndClipboard();
 };
 
 void TestStateAndCommands::initTestCase()
@@ -8302,6 +8306,123 @@ void TestStateAndCommands::testCharInsertDelete1x1TileMetadataAndSnapshotMapsOpt
         state.undo();
         QCOMPARE(state.map(), (State::MapBuffer { 1U, 2U }));
     }
+}
+
+void TestStateAndCommands::testFormulaicSheetLayoutPersistenceOptimizerAndClipboard()
+{
+    // 1. 2D Charset Sheet geometry & exact inverse mapping (Boulder Dash 16-col 2x2).
+    const State::TileProperties sheet_2x2 { QSize(2, 2), 16, State::TILE_LAYOUT_FORMULA_SHEET, 0 };
+    QCOMPARE(State::formulaMaxTiles(sheet_2x2, 256), 64);
+    QCOMPARE(State::formulaTileCharIndex(sheet_2x2, 0, 0, 0, 256), 0x00);
+    QCOMPARE(State::formulaTileCharIndex(sheet_2x2, 0, 1, 0, 256), 0x01);
+    QCOMPARE(State::formulaTileCharIndex(sheet_2x2, 0, 0, 1, 256), 0x10);
+    QCOMPARE(State::formulaTileCharIndex(sheet_2x2, 0, 1, 1, 256), 0x11);
+    QCOMPARE(State::formulaTileCharIndex(sheet_2x2, 18, 0, 0, 256), 0x44);
+    QCOMPARE(State::formulaTileCharIndex(sheet_2x2, 18, 1, 0, 256), 0x45);
+    QCOMPARE(State::formulaTileCharIndex(sheet_2x2, 18, 0, 1, 256), 0x54);
+    QCOMPARE(State::formulaTileCharIndex(sheet_2x2, 18, 1, 1, 256), 0x55);
+    QCOMPARE(State::formulaTileCharIndex(sheet_2x2, 24, 0, 0, 256), 0x60);
+    QCOMPARE(State::formulaTileCharIndex(sheet_2x2, 63, 1, 1, 256), 0xFF);
+    QCOMPARE(State::formulaTileFromCharIndex(sheet_2x2, 0x44, 256), 18);
+    QCOMPARE(State::formulaTileFromCharIndex(sheet_2x2, 0x55, 256), 18);
+    QCOMPARE(State::formulaTileFromCharIndex(sheet_2x2, 0x60, 256), 24);
+
+    // Non-dividing 3x3 on 16-col sheet -> 5x5 = 25 disjoint tiles.
+    const State::TileProperties sheet_3x3 { QSize(3, 3), 16, State::TILE_LAYOUT_FORMULA_SHEET, 0 };
+    QCOMPARE(State::formulaMaxTiles(sheet_3x3, 256), 25);
+    QCOMPARE(State::formulaTileCharIndex(sheet_3x3, 5, 0, 0, 256), 3 * 16);
+    QCOMPARE(State::formulaTileCharIndex(sheet_3x3, 5, 2, 2, 256), 5 * 16 + 2);
+
+    // 2. State lifecycle, copyTileFromIndex/copyTileToIndex, and .vchar64proj v6 round-trip.
+    State state;
+    State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(256);
+    for (int ch = 0; ch < 256; ++ch) {
+        for (int row = 0; row < 8; ++row) {
+            charset[static_cast<size_t>(ch * 8 + row)] = static_cast<uint8_t>((ch + row * 3) & 0xFF);
+        }
+    }
+    State::MapBuffer map_cells { 18U, 24U, 0U, 63U };
+    QVERIFY(state.assignImportedBuffers(
+        charset,
+        State::makeDefaultTileColorsBuffer(),
+        QSize(2, 2),
+        { map_cells },
+        { },
+        sheet_2x2,
+        { },
+        State::CHARACTER_MODE_MULTICOLOR));
+    QCOMPARE(state.maxTiles(), 64);
+    QVERIFY(!state.isArbitraryTileLayout());
+    QCOMPARE(state.getTileCharIndex(18, 0, 0), 0x44);
+    QCOMPARE(state.getTileCharIndex(18, 1, 1), 0x55);
+    QCOMPARE(state.getTileIndexFromCharIndex(0x55), 18);
+    QVERIFY(!state.hasAliasedSubChars(18));
+
+    std::array<uint8_t, 32> copied_tile { };
+    state.copyTileFromIndex(18, copied_tile.data(), static_cast<int>(copied_tile.size()));
+    QCOMPARE(copied_tile[0], charset[0x44 * 8]);
+    QCOMPARE(copied_tile[8], charset[0x45 * 8]);
+    QCOMPARE(copied_tile[16], charset[0x54 * 8]);
+    QCOMPARE(copied_tile[24], charset[0x55 * 8]);
+
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+    const QString proj_path = temp_dir.filePath(QStringLiteral("sheet_roundtrip.vchar64proj"));
+    QVERIFY(StateExport::saveVChar64(state, proj_path).isOk());
+
+    State reloaded;
+    QVERIFY(StateImport::loadVChar64(reloaded, proj_path).isOk());
+    QCOMPARE(reloaded.getTileProperties(), sheet_2x2);
+    QCOMPARE(reloaded.maxTiles(), 64);
+    QCOMPARE(reloaded.charset(), charset);
+    QCOMPARE(reloaded.map(), map_cells);
+    QCOMPARE(reloaded.getTileCharIndex(18, 1, 1), 0x55);
+
+    // 3. Raw binary export produces byte-for-byte identical charset and map (no tile table).
+    State::ExportProperties export_props = reloaded.exportProperties();
+    export_props.format = State::EXPORT_FORMAT_RAW;
+    export_props.features = static_cast<uint16_t>(State::EXPORT_FEATURE_CHARSET | State::EXPORT_FEATURE_MAP);
+    reloaded.setExportProperties(export_props);
+    const QString raw_base = temp_dir.filePath(QStringLiteral("sheet_export.bin"));
+    QVERIFY(StateExport::exportProjectAssets(reloaded, raw_base, export_props, State::EXPORT_FORMAT_RAW).isOk());
+    QFile exported_charset_file(State::filenameFixSuffix(raw_base, State::EXPORT_FEATURE_CHARSET));
+    QVERIFY(exported_charset_file.open(QIODevice::ReadOnly));
+    const QByteArray exported_charset = exported_charset_file.readAll();
+    QCOMPARE(static_cast<size_t>(exported_charset.size()), charset.size());
+    QCOMPARE(std::memcmp(exported_charset.constData(), charset.data(), charset.size()), 0);
+    QFile exported_map_file(State::filenameFixSuffix(raw_base, State::EXPORT_FEATURE_MAP));
+    QVERIFY(exported_map_file.open(QIODevice::ReadOnly));
+    const QByteArray exported_map = exported_map_file.readAll();
+    QCOMPARE(exported_map.size(), 4);
+    QCOMPARE(static_cast<uint8_t>(exported_map[0]), uint8_t { 18U });
+    QCOMPARE(static_cast<uint8_t>(exported_map[1]), uint8_t { 24U });
+    QCOMPARE(static_cast<uint8_t>(exported_map[2]), uint8_t { 0U });
+    QCOMPARE(static_cast<uint8_t>(exported_map[3]), uint8_t { 63U });
+
+    // 4. AssetOptimizer preserves TILE_LAYOUT_FORMULA_SHEET during in-place tile sorting.
+    vchar64::AssetOptimizationOptions sort_opts;
+    sort_opts.tileSortMode = vchar64::TileSortMode::kMapUsageDescending;
+    const vchar64::AssetOptimizationPlan plan = vchar64::planAssetOptimization(reloaded, sort_opts);
+    QCOMPARE(plan.afterSnapshot.tileProperties.layoutMode, State::TILE_LAYOUT_FORMULA_SHEET);
+    QCOMPARE(plan.afterSnapshot.tileProperties.interleaved, 16);
+    QVERIFY(!plan.stats.convertedToArbitrary);
+
+    // 5. ClipboardCodec round-trip for TILE_LAYOUT_FORMULA_SHEET tiles.
+    ClipboardPayload clip_in;
+    clip_in.type = State::CopyRange::TILES;
+    clip_in.offset = 18;
+    clip_in.blockSize = 1;
+    clip_in.skip = 0;
+    clip_in.count = 1;
+    clip_in.sourceRowWidth = 8;
+    clip_in.tileProperties = sheet_2x2;
+    clip_in.charset = charset;
+    clip_in.tileColors = reloaded.tileColors();
+    const QByteArray encoded_clip = ClipboardCodec::serialize(clip_in);
+    QVERIFY(!encoded_clip.isEmpty());
+    const vchar64::Result<ClipboardPayload> decoded_clip = ClipboardCodec::deserialize(encoded_clip);
+    QVERIFY(decoded_clip.isOk());
+    QCOMPARE(decoded_clip.value().tileProperties, sheet_2x2);
 }
 
 QTEST_GUILESS_MAIN(TestStateAndCommands)

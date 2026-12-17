@@ -342,6 +342,13 @@ constexpr std::array<StartupBanner, 2> kStartupBanners = { {
         const int max_interleaved = std::min(State::maxChars(mode), State::kMaxInterleaved);
         return properties.interleaved >= 1 && properties.interleaved <= max_interleaved;
     }
+    if (properties.layoutMode == State::TILE_LAYOUT_FORMULA_SHEET) {
+        if (State::isBitmapMode(mode)) {
+            return false;
+        }
+        const int max_stride = std::min(State::maxChars(mode), State::kMaxInterleaved);
+        return properties.interleaved >= tile_width && properties.interleaved <= max_stride;
+    }
     if (properties.layoutMode == State::TILE_LAYOUT_ARBITRARY) {
         return properties.interleaved == 1
             && properties.tileCount >= 1
@@ -2363,13 +2370,95 @@ void State::clearUndoStack()
     _undoStack->clear();
 }
 
+int State::formulaMaxTiles(const TileProperties& properties, int char_count) noexcept
+{
+    const int safe_chars = std::max(1, char_count);
+    const int tile_width = std::max(1, properties.size.width());
+    const int tile_height = std::max(1, properties.size.height());
+    if (properties.layoutMode == TILE_LAYOUT_FORMULA_SHEET) {
+        const int row_stride = std::max(tile_width, properties.interleaved);
+        const int tiles_per_row = std::max(1, row_stride / tile_width);
+        const int char_rows = safe_chars / row_stride;
+        const int tile_rows = char_rows / tile_height;
+        return std::max(1, tiles_per_row * tile_rows);
+    }
+    const int area = tile_width * tile_height;
+    return std::max(1, safe_chars / area);
+}
+
+int State::formulaTileCharIndex(
+    const TileProperties& properties,
+    int tile_index,
+    int sub_x,
+    int sub_y,
+    int char_count) noexcept
+{
+    const int tile_width = properties.size.width();
+    const int tile_height = properties.size.height();
+    const int max_tiles = formulaMaxTiles(properties, char_count);
+    if (tile_index < 0 || tile_index >= max_tiles
+        || sub_x < 0 || sub_x >= tile_width
+        || sub_y < 0 || sub_y >= tile_height
+        || char_count <= 0) {
+        return -1;
+    }
+
+    int char_index = -1;
+    if (properties.layoutMode == TILE_LAYOUT_FORMULA_SHEET) {
+        const int row_stride = std::max(tile_width, properties.interleaved);
+        const int tiles_per_row = std::max(1, row_stride / tile_width);
+        const int tile_col = tile_index % tiles_per_row;
+        const int tile_row = tile_index / tiles_per_row;
+        char_index = (tile_row * tile_height + sub_y) * row_stride + (tile_col * tile_width + sub_x);
+    } else {
+        const int tile_area = tile_width * tile_height;
+        const int step = std::max(1, properties.interleaved);
+        const int base_char = (step == 1) ? (tile_index * tile_area) : tile_index;
+        char_index = base_char + (sub_y * tile_width + sub_x) * step;
+    }
+    if (char_index < 0 || char_index >= char_count) {
+        return -1;
+    }
+    return char_index;
+}
+
+int State::formulaTileFromCharIndex(
+    const TileProperties& properties,
+    int char_index,
+    int char_count) noexcept
+{
+    const int safe_chars = std::max(1, char_count);
+    const int clamped_char = std::clamp(char_index, 0, safe_chars - 1);
+    const int max_tile_index = std::max(1, formulaMaxTiles(properties, safe_chars)) - 1;
+    const int tile_width = std::max(1, properties.size.width());
+    const int tile_height = std::max(1, properties.size.height());
+
+    if (properties.layoutMode == TILE_LAYOUT_FORMULA_SHEET) {
+        const int row_stride = std::max(tile_width, properties.interleaved);
+        const int tiles_per_row = std::max(1, row_stride / tile_width);
+        const int char_rows = std::max(1, safe_chars / row_stride);
+        const int tile_rows = std::max(1, char_rows / tile_height);
+        const int char_row = clamped_char / row_stride;
+        const int char_col = clamped_char % row_stride;
+        const int tile_row = std::clamp(char_row / tile_height, 0, tile_rows - 1);
+        const int tile_col = std::clamp(char_col / tile_width, 0, tiles_per_row - 1);
+        return std::clamp(tile_row * tiles_per_row + tile_col, 0, max_tile_index);
+    }
+
+    if (properties.interleaved <= 1) {
+        const int area = tile_width * tile_height;
+        return std::clamp(clamped_char / area, 0, max_tile_index);
+    }
+    const int step = std::max(1, properties.interleaved);
+    return std::clamp(clamped_char % step, 0, max_tile_index);
+}
+
 int State::maxTiles() const noexcept
 {
     if (_tileProperties.layoutMode == TILE_LAYOUT_ARBITRARY) {
         return std::clamp(_tileProperties.tileCount, 1, maxAllowedTiles());
     }
-    const int area = std::max(1, _tileProperties.size.width() * _tileProperties.size.height());
-    return std::max(1, activeCharCount() / area);
+    return formulaMaxTiles(_tileProperties, activeCharCount());
 }
 
 bool State::isValidTileIndex(int tile_index) const noexcept
@@ -2395,15 +2484,7 @@ int State::getTileCharIndex(int tile_index, int sub_x, int sub_y) const noexcept
         return static_cast<int>(_tileTable[offset]);
     }
 
-    const int tile_area = tile_width * tile_height;
-    const int base_char = (_tileProperties.interleaved == 1)
-        ? (tile_index * tile_area)
-        : tile_index;
-    const int char_index = base_char + (sub_y * tile_width + sub_x) * _tileProperties.interleaved;
-    if (char_index < 0 || char_index >= activeCharCount()) {
-        return -1;
-    }
-    return char_index;
+    return formulaTileCharIndex(_tileProperties, tile_index, sub_x, sub_y, activeCharCount());
 }
 
 std::vector<int> State::tilesReferencingChar(int char_index) const
@@ -2486,13 +2567,7 @@ int State::getTileIndexFromCharIndex(int char_index) const noexcept
         }
         return 0;
     }
-    const int max_tile_index = std::max(1, maxTiles()) - 1;
-    if (_tileProperties.interleaved == 1) {
-        const int area = std::max(1, _tileProperties.size.width() * _tileProperties.size.height());
-        return std::clamp(clamped_char / area, 0, max_tile_index);
-    }
-    const int step = std::max(1, _tileProperties.interleaved);
-    return std::clamp(clamped_char % step, 0, max_tile_index);
+    return formulaTileFromCharIndex(_tileProperties, clamped_char, activeCharCount());
 }
 
 int State::effectiveCharIndex(int char_index) const noexcept
@@ -2511,11 +2586,12 @@ bool State::hasAliasedSubChars(int tile_index) const noexcept
     }
     if (!isArbitraryTileLayout()
         && (_characterMode != CHARACTER_MODE_EXTENDED_COLOR
-            || (_tileProperties.interleaved == 1
+            || (_tileProperties.layoutMode == TILE_LAYOUT_FORMULA
+                && _tileProperties.interleaved == 1
                 && (_tileProperties.size.width() * _tileProperties.size.height()) <= ECM_CHAR_COUNT))) {
-        // Contiguous Formulaic tiles (and non-ECM interleaved Formulaic tiles)
-        // never repeat a physical glyph slot within one tile, provided an ECM
-        // tile does not wrap past 64 physical glyphs.
+        // Non-ECM Formulaic tiles (Linear, Interleaved, and 2D Sheet) never repeat
+        // a physical glyph slot within one tile, and Linear ECM tiles never wrap
+        // when W * H <= 64.
         return false;
     }
 
@@ -2558,9 +2634,9 @@ void State::copyTileFromIndex(int tile_index, uint8_t* buffer, int buffer_size) 
         return;
     }
 
-    // Bypass the contiguous block copy in ECM and Arbitrary mode because tiles
-    // may wrap across 64-glyph ECM banks or reference non-contiguous slots.
-    if (!isArbitraryTileLayout() && !isExtendedColorMode() && _tileProperties.interleaved == 1) {
+    // Bypass the contiguous block copy in ECM, 2D Sheet, and Arbitrary mode because
+    // tiles may wrap across 64-glyph ECM banks or reference non-contiguous slots.
+    if (_tileProperties.layoutMode == TILE_LAYOUT_FORMULA && !isExtendedColorMode() && _tileProperties.interleaved == 1) {
         const size_t src_base = static_cast<size_t>(tile_index * tile_area * 8);
         const size_t bytes_to_copy = std::min(
             static_cast<size_t>(tile_area * 8),
@@ -2595,9 +2671,9 @@ void State::copyTileToIndex(int tile_index, const uint8_t* buffer, int buffer_si
         return;
     }
 
-    // Bypass the contiguous block copy in ECM and Arbitrary mode because tiles
-    // may wrap across 64-glyph ECM banks or reference non-contiguous slots.
-    if (!isArbitraryTileLayout() && !isExtendedColorMode() && _tileProperties.interleaved == 1) {
+    // Bypass the contiguous block copy in ECM, 2D Sheet, and Arbitrary mode because
+    // tiles may wrap across 64-glyph ECM banks or reference non-contiguous slots.
+    if (_tileProperties.layoutMode == TILE_LAYOUT_FORMULA && !isExtendedColorMode() && _tileProperties.interleaved == 1) {
         const size_t dst_base = static_cast<size_t>(tile_index * tile_area * 8);
         const size_t bytes_to_copy = std::min(
             static_cast<size_t>(tile_area * 8),
@@ -4016,7 +4092,7 @@ void State::replaceTileset(
 
     const int new_max_tiles = (new_tile_properties.layoutMode == TILE_LAYOUT_ARBITRARY)
         ? std::clamp(new_tile_properties.tileCount, 1, maxAllowedTiles(_characterMode))
-        : std::max(1, activeCharCount() / std::max(1, static_cast<int>(tile_area)));
+        : formulaMaxTiles(new_tile_properties, activeCharCount());
     const size_t target_tile_color_count = std::max(
         static_cast<size_t>(kLegacyTileColorsCount),
         static_cast<size_t>(new_max_tiles));
@@ -4980,7 +5056,7 @@ void State::_pasteTilesPayload(int dst_tile_start, const ClipboardPayload& paylo
     const int dst_char_count = activeCharCount();
     const int src_max_tiles = (payload.tileProperties.layoutMode == TILE_LAYOUT_ARBITRARY)
         ? std::clamp(payload.tileProperties.tileCount, 1, kMaxBitmapTiles)
-        : std::max(1, src_char_count / tile_area);
+        : formulaMaxTiles(payload.tileProperties, src_char_count);
     const bool src_is_arbitrary = (payload.tileProperties.layoutMode == TILE_LAYOUT_ARBITRARY);
     const bool dst_is_arbitrary = isArbitraryTileLayout();
     const bool was_multicolor = shouldBeDisplayedInMulticolor2(_tileIndex);
@@ -5018,13 +5094,12 @@ void State::_pasteTilesPayload(int dst_tile_start, const ClipboardPayload& paylo
                             src_char_index = static_cast<int>(payload.tileTable[src_offset]);
                         }
                     } else {
-                        const int src_base = (payload.tileProperties.interleaved == 1)
-                            ? (src_tile * tile_area)
-                            : src_tile;
-                        const int candidate = src_base + (sub_y * tile_width + sub_x) * payload.tileProperties.interleaved;
-                        if (candidate >= 0 && candidate < src_char_count) {
-                            src_char_index = candidate;
-                        }
+                        src_char_index = formulaTileCharIndex(
+                            payload.tileProperties,
+                            src_tile,
+                            sub_x,
+                            sub_y,
+                            src_char_count);
                     }
 
                     if (dst_is_arbitrary) {
@@ -6400,7 +6475,7 @@ void State::_swapChars(int char_a, int char_b)
             entry = remap_char_code(entry);
         }
         ++_tileTableRevision;
-    } else if (_tileProperties.size == QSize(1, 1) && _tileProperties.interleaved == 1) {
+    } else if (_tileProperties.layoutMode == TILE_LAYOUT_FORMULA && _tileProperties.size == QSize(1, 1) && _tileProperties.interleaved == 1) {
         for (MapBuffer& map_buffer : _maps) {
             for (uint16_t& cell : map_buffer) {
                 cell = remap_char_code(cell);
@@ -6628,7 +6703,7 @@ void State::_charInsertAt(int char_index)
             entry = shift_ref(entry);
         }
         ++_tileTableRevision;
-    } else if (_tileProperties.size == QSize(1, 1) && _tileProperties.interleaved == 1) {
+    } else if (_tileProperties.layoutMode == TILE_LAYOUT_FORMULA && _tileProperties.size == QSize(1, 1) && _tileProperties.interleaved == 1) {
         for (MapBuffer& map_buffer : _maps) {
             for (uint16_t& cell : map_buffer) {
                 cell = shift_ref(cell);
@@ -6780,7 +6855,7 @@ void State::_charDeleteAt(int char_index)
             entry = shift_ref(entry);
         }
         ++_tileTableRevision;
-    } else if (_tileProperties.size == QSize(1, 1) && _tileProperties.interleaved == 1) {
+    } else if (_tileProperties.layoutMode == TILE_LAYOUT_FORMULA && _tileProperties.size == QSize(1, 1) && _tileProperties.interleaved == 1) {
         for (MapBuffer& map_buffer : _maps) {
             for (uint16_t& cell : map_buffer) {
                 cell = shift_ref(cell);

@@ -1955,6 +1955,7 @@ vchar64::Result<qint64> StateExport::saveVChar64(
         || has_hardware_profile_chunk
         || has_key_map_chunk;
     const bool needs_v6 = state.isBitmapMode()
+        || (tile_properties.layoutMode == State::TILE_LAYOUT_FORMULA_SHEET)
         || active_chars > 256
         || !has_uniform_map_sizes
         || !screen_color_maps.empty()
@@ -2012,7 +2013,7 @@ vchar64::Result<qint64> StateExport::saveVChar64(
     header.num_maps = static_cast<uint8_t>(maps.size());
 
     StateImport::VChar64V5ExtHeader ext_header { };
-    ext_header.tile_layout_mode = is_arbitrary ? 1U : 0U;
+    ext_header.tile_layout_mode = static_cast<uint8_t>(tile_properties.layoutMode);
     ext_header.map_cell_width = map_cell_width;
     ext_header.num_tiles = qToLittleEndian<quint16>(static_cast<quint16>(num_tiles));
     ext_header.colors_count = qToLittleEndian<quint16>(colors_count);

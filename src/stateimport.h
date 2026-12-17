@@ -256,7 +256,7 @@ public:
     // Packed 16-byte extension header immediately following `VChar64Header` in
     // `.vchar64proj` v5-v6.
     struct VChar64V5ExtHeader {
-        uint8_t tile_layout_mode; // 0 = Formulaic, 1 = Arbitrary.
+        uint8_t tile_layout_mode; // 0 = Formulaic, 1 = Arbitrary, 2 = Formulaic 2D Sheet.
         uint8_t map_cell_width; // 1 = uint8_t map cells (num_tiles <= 256), 2 = uint16_t LE map cells.
         uint16_t num_tiles; // 16-bit LE active tile count (1..1,024 in v5; 1..4,096 in v6 Bitmap).
         uint16_t colors_count; // 16-bit LE tile-colors block size in bytes.

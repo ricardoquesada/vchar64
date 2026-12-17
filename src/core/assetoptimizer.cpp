@@ -126,15 +126,12 @@ struct WorkingState {
         return static_cast<int>(work.tile_table[offset]);
     }
 
-    const int base_char = (work.tile_properties.interleaved == 1)
-        ? (tile_index * work.tile_area)
-        : tile_index;
-    const int char_index = base_char
-        + (sub_y * work.tile_width + sub_x) * work.tile_properties.interleaved;
-    if (char_index < 0 || char_index >= work.char_count) {
-        return -1;
-    }
-    return char_index;
+    return State::formulaTileCharIndex(
+        work.tile_properties,
+        tile_index,
+        sub_x,
+        sub_y,
+        work.char_count);
 }
 
 // Marks physical glyph slots (`0..pool_size - 1`) that are either referenced by
@@ -693,7 +690,7 @@ void CompactSurvivingTiles(
     const int old_count = work.tile_count;
     const int new_count = static_cast<int>(survivors.size());
 
-    if (work.tile_properties.layoutMode == State::TILE_LAYOUT_FORMULA) {
+    if (work.tile_properties.layoutMode != State::TILE_LAYOUT_ARBITRARY) {
         ConvertToArbitrary(work);
     }
 
@@ -1427,9 +1424,10 @@ void ApplySortTilesStage(
         }
         work.tile_table = std::move(new_table);
     } else {
-        // Disjoint Formulaic tiles (`interleaved == 1` or `>= maxTiles()`) own non-overlapping
-        // glyph blocks, so permuting `_charset` slots alongside `_tileColors` and `_maps`
-        // preserves `TILE_LAYOUT_FORMULA` without converting to `Arbitrary`.
+        // Disjoint Formulaic tiles (Linear, >= maxTiles() Interleaved, and 2D Sheet)
+        // own non-overlapping glyph slots, so permuting `_charset` slots alongside
+        // `_tileColors` and `_maps` preserves Formulaic layout without converting to
+        // `Arbitrary`.
         State::CharsetBuffer new_charset = work.charset;
         State::CharColorsBuffer new_char_colors = work.char_colors;
         State::CharScreenColorsBuffer new_char_screen_colors = work.char_screen_colors;
@@ -1438,37 +1436,45 @@ void ApplySortTilesStage(
         std::iota(char_old_to_new.begin(), char_old_to_new.end(), 0);
         for (int new_tile_index = 0; new_tile_index < count; ++new_tile_index) {
             const int old_tile_index = order[static_cast<size_t>(new_tile_index)];
-            for (int cell = 0; cell < work.tile_area; ++cell) {
-                const int old_char = (work.tile_properties.interleaved == 1)
-                    ? (old_tile_index * work.tile_area + cell)
-                    : (old_tile_index + cell * work.tile_properties.interleaved);
-                const int new_char = (work.tile_properties.interleaved == 1)
-                    ? (new_tile_index * work.tile_area + cell)
-                    : (new_tile_index + cell * work.tile_properties.interleaved);
-                if (old_char >= 0 && old_char < work.char_count
-                    && new_char >= 0 && new_char < work.char_count) {
-                    const size_t old_char_slot = static_cast<size_t>(old_char);
-                    const size_t new_char_slot = static_cast<size_t>(new_char);
-                    char_old_to_new[old_char_slot] = new_char;
-                    std::copy_n(
-                        work.charset.data() + old_char_slot * 8U,
-                        8U,
-                        new_charset.data() + new_char_slot * 8U);
-                    if (old_char_slot < work.char_colors.size() && new_char_slot < new_char_colors.size()) {
-                        new_char_colors[new_char_slot] = work.char_colors[old_char_slot];
+            for (int sub_y = 0; sub_y < work.tile_height; ++sub_y) {
+                for (int sub_x = 0; sub_x < work.tile_width; ++sub_x) {
+                    const int old_char = State::formulaTileCharIndex(
+                        work.tile_properties,
+                        old_tile_index,
+                        sub_x,
+                        sub_y,
+                        work.char_count);
+                    const int new_char = State::formulaTileCharIndex(
+                        work.tile_properties,
+                        new_tile_index,
+                        sub_x,
+                        sub_y,
+                        work.char_count);
+                    if (old_char >= 0 && old_char < work.char_count
+                        && new_char >= 0 && new_char < work.char_count) {
+                        const size_t old_char_slot = static_cast<size_t>(old_char);
+                        const size_t new_char_slot = static_cast<size_t>(new_char);
+                        char_old_to_new[old_char_slot] = new_char;
+                        std::copy_n(
+                            work.charset.data() + old_char_slot * 8U,
+                            8U,
+                            new_charset.data() + new_char_slot * 8U);
+                        if (old_char_slot < work.char_colors.size() && new_char_slot < new_char_colors.size()) {
+                            new_char_colors[new_char_slot] = work.char_colors[old_char_slot];
+                        }
+                        if (old_char_slot < work.char_screen_colors.size()
+                            && new_char_slot < new_char_screen_colors.size()) {
+                            new_char_screen_colors[new_char_slot] = work.char_screen_colors[old_char_slot];
+                        }
+                        if (old_char_slot < work.char_materials.size() && new_char_slot < new_char_materials.size()) {
+                            new_char_materials[new_char_slot] = work.char_materials[old_char_slot];
+                        }
+                    } else if (new_char >= 0 && new_char < work.char_count) {
+                        std::fill_n(
+                            new_charset.data() + static_cast<size_t>(new_char) * 8U,
+                            8U,
+                            uint8_t { 0U });
                     }
-                    if (old_char_slot < work.char_screen_colors.size()
-                        && new_char_slot < new_char_screen_colors.size()) {
-                        new_char_screen_colors[new_char_slot] = work.char_screen_colors[old_char_slot];
-                    }
-                    if (old_char_slot < work.char_materials.size() && new_char_slot < new_char_materials.size()) {
-                        new_char_materials[new_char_slot] = work.char_materials[old_char_slot];
-                    }
-                } else if (new_char >= 0 && new_char < work.char_count) {
-                    std::fill_n(
-                        new_charset.data() + static_cast<size_t>(new_char) * 8U,
-                        8U,
-                        uint8_t { 0U });
                 }
             }
         }
@@ -1485,11 +1491,16 @@ void ApplySortTilesStage(
     work.font_kerning.remapTilesFromSurvivors(order, count, work.tile_width * 8);
     work.tile_index = old_to_new[static_cast<size_t>(work.tile_index)];
 
-    if (work.tile_properties.layoutMode == State::TILE_LAYOUT_FORMULA) {
-        const int top_left_char = (work.tile_properties.interleaved == 1)
-            ? (work.tile_index * work.tile_area)
-            : work.tile_index;
-        work.char_index = std::clamp(top_left_char, 0, work.char_count - 1);
+    if (work.tile_properties.layoutMode != State::TILE_LAYOUT_ARBITRARY) {
+        const int top_left_char = State::formulaTileCharIndex(
+            work.tile_properties,
+            work.tile_index,
+            0,
+            0,
+            work.char_count);
+        if (top_left_char >= 0) {
+            work.char_index = std::clamp(top_left_char, 0, work.char_count - 1);
+        }
     }
 }
 
@@ -1597,11 +1608,14 @@ AssetOptimizationPlan planAssetOptimization(
     // - char-pool-overflowing interleaved strides (where trailing cells exceed `char_count - 1`), or
     // - multi-char compaction (`area > 1` with unused/duplicate char stripping).
     bool preconverted_formulaic = false;
-    if (any_operation_requested && work.tile_properties.layoutMode == State::TILE_LAYOUT_FORMULA) {
-        const bool is_overlapping_interleave = (work.tile_area > 1)
+    if (any_operation_requested && work.tile_properties.layoutMode != State::TILE_LAYOUT_ARBITRARY) {
+        const bool is_1d_formula = (work.tile_properties.layoutMode == State::TILE_LAYOUT_FORMULA);
+        const bool is_overlapping_interleave = is_1d_formula
+            && (work.tile_area > 1)
             && (work.tile_properties.interleaved > 1)
             && (work.tile_properties.interleaved < tiles_before);
-        const bool overflows_char_pool = (work.tile_area > 1)
+        const bool overflows_char_pool = is_1d_formula
+            && (work.tile_area > 1)
             && (work.tile_properties.interleaved > 1)
             && ((tiles_before - 1) + (work.tile_area - 1) * work.tile_properties.interleaved >= char_count);
         const bool is_multi_char_operation = (work.tile_area > 1)

@@ -1927,7 +1927,10 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
         }
         bytes_consumed += static_cast<qint64>(sizeof(ext_header));
 
-        if (ext_header.tile_layout_mode > static_cast<uint8_t>(State::TILE_LAYOUT_ARBITRARY)) {
+        const uint8_t max_layout_mode = (header.version >= 6U)
+            ? static_cast<uint8_t>(State::TILE_LAYOUT_FORMULA_SHEET)
+            : static_cast<uint8_t>(State::TILE_LAYOUT_ARBITRARY);
+        if (ext_header.tile_layout_mode > max_layout_mode) {
             return vchar64::Result<vchar64::ImportReport>::err(
                 vchar64::ErrorCode::HeaderOutOfBounds,
                 QStringLiteral("Invalid VChar64 v%1 tile_layout_mode %2")
@@ -1953,8 +1956,23 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                     .arg(header.version)
                     .arg(v5_num_tiles));
         }
-        if (staged_layout_mode == State::TILE_LAYOUT_FORMULA) {
-            const int expected_formula_tiles = std::max(1, effective_chars / (tile_width * tile_height));
+        if (staged_layout_mode == State::TILE_LAYOUT_FORMULA
+            || staged_layout_mode == State::TILE_LAYOUT_FORMULA_SHEET) {
+            if (staged_layout_mode == State::TILE_LAYOUT_FORMULA_SHEET && interleaved < tile_width) {
+                return vchar64::Result<vchar64::ImportReport>::err(
+                    vchar64::ErrorCode::HeaderOutOfBounds,
+                    QStringLiteral("Invalid VChar64 v%1 2D Sheet row stride %2 (must be >= tile width %3)")
+                        .arg(header.version)
+                        .arg(interleaved)
+                        .arg(tile_width));
+            }
+            const State::TileProperties formula_props {
+                QSize(tile_width, tile_height),
+                interleaved,
+                staged_layout_mode,
+                0
+            };
+            const int expected_formula_tiles = State::formulaMaxTiles(formula_props, effective_chars);
             if (v5_num_tiles != expected_formula_tiles) {
                 return vchar64::Result<vchar64::ImportReport>::err(
                     vchar64::ErrorCode::HeaderOutOfBounds,
@@ -2613,7 +2631,12 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
 
     const State::TileProperties tile_properties = (header.version >= 5U && staged_layout_mode == State::TILE_LAYOUT_ARBITRARY)
         ? State::TileProperties { QSize(tile_width, tile_height), 1, State::TILE_LAYOUT_ARBITRARY, v5_num_tiles }
-        : State::TileProperties { QSize(tile_width, tile_height), interleaved, State::TILE_LAYOUT_FORMULA, 0 };
+        : State::TileProperties {
+              QSize(tile_width, tile_height),
+              interleaved,
+              (header.version >= 5U) ? staged_layout_mode : State::TILE_LAYOUT_FORMULA,
+              0
+          };
     const bool assigned = v6_variable_map_sizes
         ? state.assignImportedBuffersVariableMaps(
               staged_charset,

@@ -345,13 +345,15 @@ public:
         FOREGROUND_COLOR_PER_CHAR_DEF = 3,
     };
 
-    // Selects whether tile sub-characters follow arithmetic progression or an
+    // Selects whether tile sub-characters follow a formulaic progression or an
     // explicit _tileTable.
     enum TileLayoutMode : uint8_t {
-        // Formulaic Linear (interleaved == 1) or Interleaved progression.
+        // Formulaic 1D Linear (interleaved == 1) or Interleaved progression.
         TILE_LAYOUT_FORMULA = 0,
         // Explicit _tileTable[tile * W * H + y * W + x] lookup (1..1,024 tiles).
         TILE_LAYOUT_ARBITRARY = 1,
+        // Formulaic 2D Charset Sheet (row stride stored in interleaved, default 16).
+        TILE_LAYOUT_FORMULA_SHEET = 2,
     };
     Q_ENUM(TileLayoutMode)
 
@@ -425,14 +427,16 @@ public:
     // In TILE_LAYOUT_FORMULA, when interleaved == 1, a tile's W * H constituent
     // characters occupy contiguous indices [tileIdx * W * H .. + W * H - 1];
     // when interleaved > 1, constituent characters step across charset banks by
-    // interleaved. In TILE_LAYOUT_ARBITRARY, interleaved must be 1 and
-    // tileCount (1..1,024) indexes _tileTable.
+    // interleaved. In TILE_LAYOUT_FORMULA_SHEET, interleaved holds the 2D sheet
+    // row stride in characters (W..255, default 16) so tile (tc, tr) occupies
+    // (tr * H + subY) * stride + (tc * W + subX). In TILE_LAYOUT_ARBITRARY,
+    // interleaved must be 1 and tileCount (1..1,024) indexes _tileTable.
     struct TileProperties {
         QSize size { 1, 1 };
         int interleaved = 1;
         TileLayoutMode layoutMode = TILE_LAYOUT_FORMULA;
         // Active tile count in TILE_LAYOUT_ARBITRARY (1..kMaxArbitraryTiles);
-        // ignored in TILE_LAYOUT_FORMULA.
+        // ignored in Formulaic layout modes.
         int tileCount = 0;
 
         [[nodiscard]] bool operator==(const TileProperties& other) const noexcept
@@ -440,7 +444,7 @@ public:
             if (size != other.size || interleaved != other.interleaved || layoutMode != other.layoutMode) {
                 return false;
             }
-            return (layoutMode == TILE_LAYOUT_FORMULA) || (tileCount == other.tileCount);
+            return (layoutMode != TILE_LAYOUT_ARBITRARY) || (tileCount == other.tileCount);
         }
 
         [[nodiscard]] bool operator!=(const TileProperties& other) const noexcept
@@ -1162,8 +1166,29 @@ public:
     [[nodiscard]] QUndoStack* undoStack() const noexcept { return _undoStack.get(); }
     void clearUndoStack();
 
+    // Returns the maximum addressable tile count for a Formulaic layout
+    // (`TILE_LAYOUT_FORMULA` or `TILE_LAYOUT_FORMULA_SHEET`) over `charCount`
+    // characters (minimum 1).
+    [[nodiscard]] static int formulaMaxTiles(const TileProperties& properties, int charCount) noexcept;
+    // Resolves the character index in `[0, charCount)` for `(tileIndex, subX,
+    // subY)` in a Formulaic layout (`TILE_LAYOUT_FORMULA` or
+    // `TILE_LAYOUT_FORMULA_SHEET`), or -1 if out of bounds.
+    [[nodiscard]] static int formulaTileCharIndex(
+        const TileProperties& properties,
+        int tileIndex,
+        int subX,
+        int subY,
+        int charCount) noexcept;
+    // Maps a character index in `[0, charCount)` back to its owning tile index
+    // in `[0, formulaMaxTiles(properties, charCount) - 1]` for a Formulaic
+    // layout (`TILE_LAYOUT_FORMULA` or `TILE_LAYOUT_FORMULA_SHEET`).
+    [[nodiscard]] static int formulaTileFromCharIndex(
+        const TileProperties& properties,
+        int charIndex,
+        int charCount) noexcept;
+
     // Returns the number of addressable tiles (1..maxAllowedTiles() in
-    // Arbitrary, activeCharCount() / (W * H) in Formulaic).
+    // Arbitrary, formulaMaxTiles() in Formulaic modes).
     [[nodiscard]] int maxTiles() const noexcept;
     // Returns true when explicit Arbitrary Tile Composition mode is active.
     [[nodiscard]] bool isArbitraryTileLayout() const noexcept

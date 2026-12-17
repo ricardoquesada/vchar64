@@ -443,15 +443,14 @@ QByteArray ClipboardCodec::serialize(const ClipboardPayload& payload)
             static_cast<size_t>(State::kMaxBitmapChars));
         wire_charset_bytes = static_cast<quint32>(clamped_chars * 8U);
         if (payload.type == State::CopyRange::TILES) {
-            wire_layout_mode = (payload.tileProperties.layoutMode == State::TILE_LAYOUT_ARBITRARY) ? 1U : 0U;
-            if (wire_layout_mode == 1U) {
+            wire_layout_mode = static_cast<quint8>(payload.tileProperties.layoutMode);
+            if (wire_layout_mode == static_cast<quint8>(State::TILE_LAYOUT_ARBITRARY)) {
                 wire_tile_count = static_cast<quint32>(
                     std::clamp(payload.tileProperties.tileCount, 1, State::kMaxBitmapTiles));
             } else {
-                const int area = std::max(1, payload.tileProperties.size.width() * payload.tileProperties.size.height());
                 const size_t formula_tiles = std::max<size_t>(
                     static_cast<size_t>(State::kLegacyTileColorsCount),
-                    clamped_chars / static_cast<size_t>(area));
+                    static_cast<size_t>(State::formulaMaxTiles(payload.tileProperties, static_cast<int>(clamped_chars))));
                 wire_tile_count = static_cast<quint32>(
                     std::clamp<size_t>(formula_tiles, 1U, static_cast<size_t>(State::kMaxBitmapTiles)));
             }
@@ -708,7 +707,7 @@ vchar64::Result<ClipboardPayload> ClipboardCodec::deserialize(const QByteArray& 
     }
 
     if (version >= 4U) {
-        if (layout_mode > 1U) {
+        if (layout_mode > static_cast<quint8>(State::TILE_LAYOUT_FORMULA_SHEET)) {
             return vchar64::Result<ClipboardPayload>::err(
                 vchar64::ErrorCode::HeaderOutOfBounds,
                 QStringLiteral("Invalid tile layoutMode %1 in clipboard payload").arg(layout_mode));
@@ -716,7 +715,7 @@ vchar64::Result<ClipboardPayload> ClipboardCodec::deserialize(const QByteArray& 
         if (raw_type == static_cast<qint32>(State::CopyRange::TILES)) {
             const quint32 max_allowed_tiles = (version >= 5U)
                 ? static_cast<quint32>(State::kMaxBitmapTiles)
-                : ((layout_mode == 1U)
+                : ((layout_mode == static_cast<quint8>(State::TILE_LAYOUT_ARBITRARY))
                           ? static_cast<quint32>(State::kMaxArbitraryTiles)
                           : static_cast<quint32>(State::kLegacyTileColorsCount));
             if (wire_tile_count == 0U || wire_tile_count > max_allowed_tiles) {
@@ -724,10 +723,15 @@ vchar64::Result<ClipboardPayload> ClipboardCodec::deserialize(const QByteArray& 
                     vchar64::ErrorCode::HeaderOutOfBounds,
                     QStringLiteral("Invalid tileCount %1 in clipboard payload").arg(wire_tile_count));
             }
-            if (layout_mode == 1U && interleaved != 1) {
+            if (layout_mode == static_cast<quint8>(State::TILE_LAYOUT_ARBITRARY) && interleaved != 1) {
                 return vchar64::Result<ClipboardPayload>::err(
                     vchar64::ErrorCode::HeaderOutOfBounds,
                     QStringLiteral("Arbitrary clipboard payload requires interleaved == 1"));
+            }
+            if (layout_mode == static_cast<quint8>(State::TILE_LAYOUT_FORMULA_SHEET) && interleaved < tile_width) {
+                return vchar64::Result<ClipboardPayload>::err(
+                    vchar64::ErrorCode::HeaderOutOfBounds,
+                    QStringLiteral("2D Sheet clipboard payload requires row stride >= tile width"));
             }
         } else if (layout_mode != 0U || wire_tile_count != 0U) {
             return vchar64::Result<ClipboardPayload>::err(

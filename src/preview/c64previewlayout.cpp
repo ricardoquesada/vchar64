@@ -41,6 +41,9 @@ namespace {
         if (tile_properties.layoutMode == State::TILE_LAYOUT_FORMULA) {
             return tile_properties.interleaved >= 1 && tile_properties.interleaved <= 256;
         }
+        if (tile_properties.layoutMode == State::TILE_LAYOUT_FORMULA_SHEET) {
+            return tile_properties.interleaved >= tile_width && tile_properties.interleaved <= 255;
+        }
         if (tile_properties.layoutMode == State::TILE_LAYOUT_ARBITRARY) {
             return tile_properties.interleaved == 1
                 && tile_properties.tileCount >= 1
@@ -69,15 +72,15 @@ C64ScreenBuffer buildC64PreviewScreen(const State::TileProperties& tile_properti
     C64ScreenBuffer screen { };
     FillPreviewCharsetRows(screen);
 
-    if (tile_properties.layoutMode != State::TILE_LAYOUT_FORMULA
+    if ((tile_properties.layoutMode != State::TILE_LAYOUT_FORMULA
+            && tile_properties.layoutMode != State::TILE_LAYOUT_FORMULA_SHEET)
         || !HasValidTileGeometry(tile_properties)) {
         return screen;
     }
 
     const int tile_width = tile_properties.size.width();
     const int tile_height = tile_properties.size.height();
-    const int chars_per_tile = tile_width * tile_height;
-    const int max_tiles = 256 / chars_per_tile;
+    const int max_tiles = State::formulaMaxTiles(tile_properties, 256);
 
     int col = 0;
     int row = kC64TileStartRow;
@@ -93,13 +96,12 @@ C64ScreenBuffer buildC64PreviewScreen(const State::TileProperties& tile_properti
             break;
         }
 
-        int char_index = (tile_properties.interleaved == 1) ? (tile_index * chars_per_tile) : tile_index;
-        for (int cell = 0; cell < chars_per_tile; ++cell) {
-            const int local_col = col + (cell % tile_width);
-            const int local_row = row + (cell / tile_width);
-            const size_t offset = static_cast<size_t>(local_row * kC64ScreenCols + local_col);
-            screen[offset] = static_cast<uint8_t>(static_cast<unsigned int>(char_index) & 0xFFU);
-            char_index += tile_properties.interleaved;
+        for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
+            for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
+                const int char_index = State::formulaTileCharIndex(tile_properties, tile_index, sub_x, sub_y, 256);
+                const size_t offset = static_cast<size_t>((row + sub_y) * kC64ScreenCols + (col + sub_x));
+                screen[offset] = (char_index >= 0) ? static_cast<uint8_t>(static_cast<unsigned int>(char_index) & 0xFFU) : uint8_t { 0U };
+            }
         }
 
         col += tile_width;

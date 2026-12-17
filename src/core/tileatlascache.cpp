@@ -218,7 +218,8 @@ void TileAtlasCache::sync(const State& state)
     // tiles via `_charToTiles` and leaves `_tilesToExpandChars` clear.
     const bool has_shared_chars = state.isExtendedColorMode()
         || state.isArbitraryTileLayout()
-        || ((tile_width * tile_height > 1)
+        || ((current.layoutMode == State::TILE_LAYOUT_FORMULA)
+            && (tile_width * tile_height > 1)
             && (current.interleaved > 1)
             && (current.interleaved < max_tiles));
     if (!_allDirty && !shared_context_changed
