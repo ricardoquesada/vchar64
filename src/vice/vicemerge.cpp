@@ -589,7 +589,7 @@ std::vector<ViceMapCandidate> ScanViceMapCandidates(
 
     constexpr int kRamBytes = 65536;
     constexpr int kMinRunBytes = 64;
-    constexpr int kZeroGapSplitThreshold = 64;
+    constexpr int kZeroGapSplitThreshold = 32;
     constexpr int kMaxCandidateHeight = 512;
     static constexpr std::array<int, 23> kStandardWidths {
         8, 10, 12, 14, 15, 16, 18, 20, 24, 25, 28, 30, 32, 36, 40, 48, 50, 60, 64, 80, 96, 100, 128
@@ -843,9 +843,9 @@ int EstimateViceMapHeight(
         ++valid_cells;
         if (value == 0U) {
             ++trailing_zeros;
-            // Stop at a large trailing zero-filled RAM gap (at least 64 cells
+            // Stop at a large trailing zero-filled RAM gap (at least 32 cells
             // and at least 2 full rows).
-            if (trailing_zeros >= std::max(64, map_width * 2)) {
+            if (trailing_zeros >= std::max(32, map_width * 2)) {
                 valid_cells -= trailing_zeros;
                 break;
             }

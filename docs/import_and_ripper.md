@@ -93,7 +93,7 @@ Switch stages at any time with the segmented stage bar in the top header:
 ![VICE Snapshot Studio — Map Stage with RAM Map and Crop Overlay](assets/screenshot_vice_ripper_map.png)
 
 /// caption
-**Map** stage on `tests/rambo.vsf` with **RAM Map** expanded. Shows the 1-click **Detected Level @ `$E000`** scene bundle (`CS $D000 MC · 67x 8x8 @ $EF00 · Map 16x119`), the 64 KiB Memory Map Bar with **Tile Table** and **Sprites** bands, **Detected Maps**, and the non-destructive `16×119` crop overlay.
+**Map** stage on `tests/rambo-hiscores.vsf` with **RAM Map** expanded. Shows the 1-click **Detected Level @ `$E000`** scene bundle (`CS $D000 MC · 67x 8x8 @ $EF00 · Map 16x119`), the 64 KiB Memory Map Bar with **Tile Table** and **Sprites** bands, **Detected Maps**, and the non-destructive `16×119` crop overlay.
 ///
 
 ### Destination & Include Footer (`New Project` or `Merge into Current Project`)

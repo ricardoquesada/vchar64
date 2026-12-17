@@ -1855,7 +1855,7 @@ void TestGuiWorkflows::testViceDialogTab3MapRipperRamboAndFullAssetMerge()
     ScopedVicePreferencesGuard prefs_guard;
     Preferences::getInstance().setLastViceSnapshotPath(QString());
 
-    const QString rambo_path = QStringLiteral(SOURCE_DIR "/tests/rambo.vsf");
+    const QString rambo_path = QStringLiteral(SOURCE_DIR "/tests/rambo-hiscores.vsf");
     QVERIFY2(QFileInfo::exists(rambo_path), qPrintable(rambo_path));
 
     // Active 1x1 Formulaic project to verify Tileset + Materials + Map incremental merge.
@@ -2067,7 +2067,7 @@ void TestGuiWorkflows::testViceStudioWidgetsStandalone()
     }
 
     // Load real Rambo snapshot for canvas, memory map bar, and discovery sidebar tests.
-    const QString rambo_path = QStringLiteral(SOURCE_DIR "/tests/rambo.vsf");
+    const QString rambo_path = QStringLiteral(SOURCE_DIR "/tests/rambo-hiscores.vsf");
     QVERIFY2(QFileInfo::exists(rambo_path), qPrintable(rambo_path));
     const vchar64::Result<std::shared_ptr<const vchar64::vice::ViceSnapshot>> rambo_load_result
         = vchar64::vice::ViceSnapshot::loadFromFile(rambo_path);
@@ -2501,20 +2501,20 @@ void TestGuiWorkflows::testViceStudioWidgetsStandalone()
         QCOMPARE(charset_spy.count(), 1);
         QCOMPARE(charset_spy.at(0).at(0).value<vchar64::vice::CharsetDiscovery>().address, uint16_t { 0xD000U });
 
-        // Verify 6502 Palette card ($1745) emits paletteClusterActivated.
+        // Verify 6502 Palette card ($1C90) emits paletteClusterActivated.
         QSignalSpy palette_spy(&inspector, &ViceInspectorPanel::paletteClusterActivated);
-        int palette_1745_row = -1;
+        int palette_row = -1;
         for (int row = 0; row < palette_list->count(); ++row) {
-            if (palette_list->item(row)->text().contains(QStringLiteral("$1745"))) {
-                palette_1745_row = row;
+            if (palette_list->item(row)->text().contains(QStringLiteral("$1C90"))) {
+                palette_row = row;
                 break;
             }
         }
-        QVERIFY(palette_1745_row >= 0);
-        emit palette_list->itemClicked(palette_list->item(palette_1745_row));
+        QVERIFY(palette_row >= 0);
+        emit palette_list->itemClicked(palette_list->item(palette_row));
         QCOMPARE(palette_spy.count(), 1);
         const vchar64::vice::VicRegisterCluster cluster = palette_spy.at(0).at(0).value<vchar64::vice::VicRegisterCluster>();
-        QCOMPARE(cluster.codeAddress, uint16_t { 0x1745U });
+        QCOMPARE(cluster.codeAddress, uint16_t { 0x1C90U });
         QCOMPARE(cluster.d021, std::optional<uint8_t> { 11U });
         QCOMPARE(cluster.d022, std::optional<uint8_t> { 0U });
         QCOMPARE(cluster.d023, std::optional<uint8_t> { 8U });
@@ -2633,7 +2633,7 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
     Preferences::getInstance().setViceDialogGeometry(QByteArray());
     Preferences::getInstance().setViceSidebarVisible(true);
 
-    const QString rambo_path = QStringLiteral(SOURCE_DIR "/tests/rambo.vsf");
+    const QString rambo_path = QStringLiteral(SOURCE_DIR "/tests/rambo-hiscores.vsf");
     const QString race128_path = QStringLiteral(SOURCE_DIR "/tests/the_race_128_vice3.vsf");
     const QString bluemax_path = QStringLiteral(SOURCE_DIR "/tests/bluemax.vsf");
     const QString mario_path = QStringLiteral(SOURCE_DIR "/tests/super-mario-vice3.6.vsf");
@@ -2672,8 +2672,8 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
     }
     Preferences::getInstance().setViceDialogGeometry(QByteArray());
 
-    // 2. Async Smart Discovery on rambo.vsf: 1-click Gameplay Scene Bundle + Undo,
-    //    Charset ($D000), 6502 Palette ($1745), Tileset ($EF00), Pass-B 8x8 Flip-Y -> 1-click "Crop 16x119",
+    // 2. Async Smart Discovery on rambo-hiscores.vsf: 1-click Gameplay Scene Bundle + Undo,
+    //    Charset ($D000), 6502 Palette ($1C90), Tileset ($EF00), Pass-B 8x8 Flip-Y -> 1-click "Crop 16x119",
     //    Map -> Inspect Tile -> Tileset cross-link, CRT/Grid paint, and cropped New Project + Merge finalization.
     {
         State merge_target;
@@ -2769,25 +2769,25 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
         QVERIFY(vice_dialog.previewState()->isMulticolorMode());
         QVERIFY(undo_button->isEnabled());
 
-        // Click discovered $1745 6502 Palette card ($D021=11, $D022=0, $D023=8).
+        // Click discovered $1C90 6502 Palette card ($D021=11, $D022=0, $D023=8).
         const int bg_before_palette = vice_dialog.previewState()->getGlobalColorForPen(State::PEN_BACKGROUND);
-        int palette_1745_row = -1;
+        int palette_row = -1;
         for (int row = 0; row < palette_list->count(); ++row) {
-            if (palette_list->item(row)->text().contains(QStringLiteral("$1745"))) {
-                palette_1745_row = row;
+            if (palette_list->item(row)->text().contains(QStringLiteral("$1C90"))) {
+                palette_row = row;
                 break;
             }
         }
-        QVERIFY(palette_1745_row >= 0);
-        emit palette_list->itemClicked(palette_list->item(palette_1745_row));
+        QVERIFY(palette_row >= 0);
+        emit palette_list->itemClicked(palette_list->item(palette_row));
         QCOMPARE(vice_dialog.previewState()->getGlobalColorForPen(State::PEN_BACKGROUND), 11);
         QCOMPARE(vice_dialog.previewState()->getGlobalColorForPen(State::PEN_MULTICOLOR1), 0);
         QCOMPARE(vice_dialog.previewState()->getGlobalColorForPen(State::PEN_MULTICOLOR2), 8);
 
         // Finding 3 regression: double-click / double-activation of the same discovery card
         // must not clobber "Undo Last Auto-Apply" with a no-op snapshot.
-        emit palette_list->itemActivated(palette_list->item(palette_1745_row));
-        emit palette_list->itemClicked(palette_list->item(palette_1745_row));
+        emit palette_list->itemActivated(palette_list->item(palette_row));
+        emit palette_list->itemClicked(palette_list->item(palette_row));
         QVERIFY(undo_button->isEnabled());
 
         // Click "Undo" -> restores original prior palette & disables Undo button.
@@ -2795,8 +2795,8 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
         QCOMPARE(vice_dialog.previewState()->getGlobalColorForPen(State::PEN_BACKGROUND), bg_before_palette);
         QVERIFY(!undo_button->isEnabled());
 
-        // Re-apply $1745 gameplay palette.
-        emit palette_list->itemClicked(palette_list->item(palette_1745_row));
+        // Re-apply $1C90 gameplay palette.
+        emit palette_list->itemClicked(palette_list->item(palette_row));
         QCOMPARE(vice_dialog.previewState()->getGlobalColorForPen(State::PEN_BACKGROUND), 11);
 
         // Configure Rambo 8x8 Flip-Y Tile Table -> triggers async Pass-B map discovery.
@@ -3353,7 +3353,7 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
 void TestGuiWorkflows::testViceStudioPonytailAuditRegressions()
 {
     ScopedVicePreferencesGuard prefs_guard;
-    const QString rambo_path = QStringLiteral(SOURCE_DIR "/tests/rambo.vsf");
+    const QString rambo_path = QStringLiteral(SOURCE_DIR "/tests/rambo-hiscores.vsf");
     QVERIFY2(QFileInfo::exists(rambo_path), qPrintable(rambo_path));
 
     // 1. Finding #2: Clicking a Bitmap Screen cell >= 256 clears charset highlight
@@ -3483,7 +3483,7 @@ void TestGuiWorkflows::testViceStudioPonytailAuditRegressions()
         QCOMPARE(drag_done_spy.at(0).at(1).value<uint16_t>(), uint16_t { 0x2600U });
     }
 
-    // 3. Findings #3, #4, #7, #8 end-to-end inside ImportVICEDialog on rambo.vsf.
+    // 3. Findings #3, #4, #7, #8 end-to-end inside ImportVICEDialog on rambo-hiscores.vsf.
     {
         ImportVICEDialog vice_dialog(nullptr, nullptr, QString(), rambo_path);
         vice_dialog.resize(1280, 860);
@@ -4760,10 +4760,10 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
             }
         }
 
-        // Shot 11c: Map stage on real tests/rambo.vsf using 1-click Gameplay Scene Bundle
-        // at 1280x860 with right Context Inspector, 64 KiB Memory Map Bar, $1745 gameplay palette,
+        // Shot 11c: Map stage on real tests/rambo-hiscores.vsf using 1-click Gameplay Scene Bundle
+        // at 1280x860 with right Context Inspector, 64 KiB Memory Map Bar, $1C90 gameplay palette,
         // and non-destructive 16x119 crop overlay!
-        const QString rambo_vsf_path = QStringLiteral(SOURCE_DIR "/tests/rambo.vsf");
+        const QString rambo_vsf_path = QStringLiteral(SOURCE_DIR "/tests/rambo-hiscores.vsf");
         const QString rambo_recipe_path = QStringLiteral(SOURCE_DIR "/examples/rambo_gameplay.vchar64vice.json");
         if (QFileInfo::exists(rambo_vsf_path) && QFileInfo::exists(rambo_recipe_path)) {
             Preferences::getInstance().setViceDialogGeometry(QByteArray());

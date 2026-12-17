@@ -192,10 +192,12 @@ void TestViceStudio::initTestCase()
 
 void TestViceStudio::testGoldenViceSnapshotC64AndC128Corpus()
 {
-    static constexpr std::array<const char*, 7> kSnapshotRelativePaths = {
+    static constexpr std::array<const char*, 9> kSnapshotRelativePaths = {
         "tests/bluemax.vsf",
         "tests/boulder_dash.vsf",
-        "tests/rambo.vsf",
+        "tests/rambo-bitmap.vsf",
+        "tests/rambo-game.vsf",
+        "tests/rambo-hiscores.vsf",
         "tests/seuck_game.vsf",
         "tests/super-mario-vice3.6.vsf",
         "tests/world_cup_carnival.vsf",
@@ -229,10 +231,11 @@ void TestViceStudio::testGoldenViceSnapshotC64AndC128Corpus()
             QVERIFY(nibble <= 0x0FU);
         }
 
+        const bool expected_bitmap = relative_path.endsWith(QStringLiteral("rambo-bitmap.vsf"));
         const bool expected_seuck = relative_path.endsWith(QStringLiteral("seuck_game.vsf"));
         const bool expected_c128 = relative_path.endsWith(QStringLiteral("the_race_128_vice3.vsf"));
         QVERIFY(info.vicBank <= 3U);
-        QCOMPARE(info.detectedBitmapMode, false);
+        QCOMPARE(info.detectedBitmapMode, expected_bitmap);
         QCOMPARE(info.isSeuck, expected_seuck);
         QCOMPARE(info.isC128, expected_c128);
         QCOMPARE(snapshot.isLiveCapture(), false);
@@ -241,6 +244,17 @@ void TestViceStudio::testGoldenViceSnapshotC64AndC128Corpus()
         if (expected_seuck) {
             QCOMPARE(info.detectedCharsetAddress, static_cast<uint16_t>(0xF800U));
             QCOMPARE(info.detectedScreenRamAddress, static_cast<uint16_t>(0xEC00U));
+        } else if (expected_bitmap) {
+            QCOMPARE(info.detectedVideoMode, static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_MULTICOLOR));
+            QCOMPARE(info.detectedBitmapAddress, static_cast<uint16_t>(0x4000U));
+            QCOMPARE(info.detectedScreenRamAddress, static_cast<uint16_t>(0x6000U));
+        } else if (relative_path.endsWith(QStringLiteral("rambo-game.vsf"))) {
+            QCOMPARE(info.detectedVideoMode, static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR));
+            QCOMPARE(info.detectedCharsetAddress, static_cast<uint16_t>(0x7800U));
+            QCOMPARE(info.detectedScreenRamAddress, static_cast<uint16_t>(0x4000U));
+            QCOMPARE(static_cast<uint8_t>(snapshot.rawVicRegisters()[0x21] & 0x0FU), static_cast<uint8_t>(11U));
+            QCOMPARE(static_cast<uint8_t>(snapshot.rawVicRegisters()[0x22] & 0x0FU), static_cast<uint8_t>(0U));
+            QCOMPARE(static_cast<uint8_t>(snapshot.rawVicRegisters()[0x23] & 0x0FU), static_cast<uint8_t>(8U));
         }
     }
 }
@@ -1288,7 +1302,7 @@ void TestViceStudio::testApplyViceMergeToStateEndToEndAndUndoRedo()
 
 void TestViceStudio::testViceRamboFullAssetRipAndMapScanner()
 {
-    const QString rambo_path = SourcePath(QStringLiteral("tests/rambo.vsf"));
+    const QString rambo_path = SourcePath(QStringLiteral("tests/rambo-hiscores.vsf"));
     QVERIFY2(QFile::exists(rambo_path), qPrintable(rambo_path));
 
     const vchar64::Result<std::shared_ptr<const vchar64::vice::ViceSnapshot>> loaded
@@ -1789,7 +1803,7 @@ void TestViceStudio::testViceSnapshotC128MultiBankAndFromRawMemory()
 void TestViceStudio::testViceMapScanCancel()
 {
     // Cooperative cancellation in ScanViceMapCandidates().
-    const QString rambo_path = SourcePath(QStringLiteral("tests/rambo.vsf"));
+    const QString rambo_path = SourcePath(QStringLiteral("tests/rambo-hiscores.vsf"));
     const vchar64::Result<std::shared_ptr<const vchar64::vice::ViceSnapshot>> snapshot_result
         = vchar64::vice::ViceSnapshot::loadFromFile(rambo_path);
     QVERIFY(snapshot_result.isOk());
@@ -2092,10 +2106,10 @@ void TestViceStudio::testViceMemoryAnalyzerSevenSnapshotAccuracyMatrix()
         QCOMPARE(analysis.pageMap[0x30], MemoryRegionKind::kCharset);
     }
 
-    // 3. rambo.vsf (C64, Active $7800 ECM, hidden $D000 MC charset, $1745/$1705 6502, Pass A & B maps).
+    // 3. rambo-hiscores.vsf (C64, Active $7800 ECM, hidden $D000 MC charset, $1C90/$1C50 6502, Pass A & B maps).
     {
         const vchar64::Result<std::shared_ptr<const ViceSnapshot>> loaded
-            = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/rambo.vsf")));
+            = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/rambo-hiscores.vsf")));
         QVERIFY2(loaded.isOk(), qPrintable(loaded.isOk() ? QString() : loaded.errorMessage()));
         const ViceAnalysisResult analysis = vchar64::vice::AnalyzeViceSnapshot(*loaded.value(), 0);
         QVERIFY(!analysis.wasCanceled);
@@ -2116,14 +2130,14 @@ void TestViceStudio::testViceMemoryAnalyzerSevenSnapshotAccuracyMatrix()
         QCOMPARE(find_charset(analysis, 0xF000U), nullptr);
         QCOMPARE(find_charset(analysis, 0xF800U), nullptr);
 
-        const VicRegisterCluster* const palette_cluster = find_cluster(analysis, 0x1745U);
+        const VicRegisterCluster* const palette_cluster = find_cluster(analysis, 0x1C90U);
         QVERIFY(palette_cluster != nullptr);
         QCOMPARE(palette_cluster->d021, std::optional<uint8_t> { 11U });
         QCOMPARE(palette_cluster->d022, std::optional<uint8_t> { 0U });
         QCOMPARE(palette_cluster->d023, std::optional<uint8_t> { 8U });
         QCOMPARE(palette_cluster->registerCount(), 3);
 
-        const VicRegisterCluster* const bank_cluster = find_cluster(analysis, 0x1705U);
+        const VicRegisterCluster* const bank_cluster = find_cluster(analysis, 0x1C50U);
         QVERIFY(bank_cluster != nullptr);
         QVERIFY(bank_cluster->d018.has_value());
         QVERIFY(bank_cluster->dd00.has_value());
@@ -2484,7 +2498,7 @@ void TestViceStudio::testViceMemoryAnalyzerAdversarialAndCancellation()
     // 4. Cooperative cancellation across AnalyzeViceSnapshot(), ScanViceMapDiscoveries(), and ScanViceMapCandidates().
     {
         const vchar64::Result<std::shared_ptr<const ViceSnapshot>> loaded
-            = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/rambo.vsf")));
+            = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/rambo-hiscores.vsf")));
         QVERIFY(loaded.isOk());
 
         const std::atomic<bool> cancel_true { true };
@@ -2542,7 +2556,7 @@ void TestViceStudio::testViceRipSessionDirtyStagesCacheIsolationAndOracle()
     };
 
     const vchar64::Result<std::shared_ptr<const ViceSnapshot>> rambo_result
-        = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/rambo.vsf")));
+        = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/rambo-hiscores.vsf")));
     QVERIFY(rambo_result.isOk());
     const std::shared_ptr<const ViceSnapshot> rambo_snapshot = rambo_result.value();
 
@@ -3207,7 +3221,7 @@ void TestViceStudio::testStarterRecipeRamboGameplay()
     using vchar64::vice::ViceTileLayout;
 
     const QString recipe_path = SourcePath(QStringLiteral("examples/rambo_gameplay.vchar64vice.json"));
-    const QString rambo_path = SourcePath(QStringLiteral("tests/rambo.vsf"));
+    const QString rambo_path = SourcePath(QStringLiteral("tests/rambo-hiscores.vsf"));
     QVERIFY2(QFileInfo::exists(recipe_path), qPrintable(recipe_path));
     QVERIFY2(QFileInfo::exists(rambo_path), qPrintable(rambo_path));
 
@@ -3269,7 +3283,7 @@ void TestViceStudio::testStarterRecipeRamboGameplay()
     QCOMPARE(finalized_state.charset().size(), static_cast<size_t>(State::CHAR_BUFFER_SIZE));
     QCOMPARE(std::memcmp(finalized_state.charset().data(), ram + 0xD000U, State::CHAR_BUFFER_SIZE), 0);
 
-    // Verify $1745 gameplay palette ($D021=11, $D022=0, $D023=8, global FG=13).
+    // Verify $1C90 gameplay palette ($D021=11, $D022=0, $D023=8, global FG=13).
     QCOMPARE(finalized_state.getGlobalColorForPen(State::PEN_BACKGROUND), 11);
     QCOMPARE(finalized_state.getGlobalColorForPen(State::PEN_MULTICOLOR1), 0);
     QCOMPARE(finalized_state.getGlobalColorForPen(State::PEN_MULTICOLOR2), 8);
@@ -3677,7 +3691,7 @@ void TestViceStudio::testPonytailAuditRegressions()
     //    Custom Map `map16BitLE` toggles (`mapRamAddress >= 0`), while preserving
     //    the crop across unrelated changes.
     {
-        const QString rambo_path = SourcePath(QStringLiteral("tests/rambo.vsf"));
+        const QString rambo_path = SourcePath(QStringLiteral("tests/rambo-hiscores.vsf"));
         const vchar64::Result<std::shared_ptr<const ViceSnapshot>> snapshot_result
             = ViceSnapshot::loadFromFile(rambo_path);
         QVERIFY2(snapshot_result.isOk(), qPrintable(snapshot_result.isOk() ? QString() : snapshot_result.errorMessage()));
@@ -3735,7 +3749,7 @@ void TestViceStudio::testPonytailAuditRegressions()
 
     // 2. Finding #7: Pass-B map discovery excludes Pass-A charsets so charsets do not masquerade as maps.
     {
-        const QString rambo_path = SourcePath(QStringLiteral("tests/rambo.vsf"));
+        const QString rambo_path = SourcePath(QStringLiteral("tests/rambo-hiscores.vsf"));
         const vchar64::Result<std::shared_ptr<const ViceSnapshot>> snapshot_result
             = ViceSnapshot::loadFromFile(rambo_path);
         QVERIFY(snapshot_result.isOk());
@@ -3782,11 +3796,11 @@ void TestViceStudio::testViceHeuristicsV2TilesetsBitmapsAndScenes()
     using vchar64::vice::ViceTileLayout;
     using vchar64::vice::ViceTilesetScanResult;
 
-    // 1. rambo.vsf: dormant $EF00 68x 8x8 Flip-Y tile table, Flip-Y map layout,
+    // 1. rambo-hiscores.vsf: dormant $EF00 68x 8x8 Flip-Y tile table, Flip-Y map layout,
     //    kTileTable page classification, and synthesized Gameplay Scene Bundle.
     {
         const vchar64::Result<std::shared_ptr<const ViceSnapshot>> loaded
-            = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/rambo.vsf")));
+            = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/rambo-hiscores.vsf")));
         QVERIFY(loaded.isOk());
 
         const ViceAnalysisResult analysis = AnalyzeViceSnapshot(*loaded.value(), 0);
