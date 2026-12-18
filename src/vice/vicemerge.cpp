@@ -967,24 +967,45 @@ QImage RenderViceMapCandidateThumbnail(
     // Compute a readable preview window so extreme aspect ratios (such as Rambo's
     // 16x238 tall vertical scroller or a 256x12 horizontal scroller) fill the
     // candidate thumbnail crisply instead of collapsing into a narrow sliver.
-    const int full_source_width = map_width * tile_width;
-    const int full_source_height = map_height * tile_height;
-    const int window_source_width = (full_source_width > full_source_height * 2)
-        ? std::min(full_source_width, std::max(tile_width, (full_source_height * max_width) / max_height))
+    const int64_t full_source_width = static_cast<int64_t>(map_width) * static_cast<int64_t>(tile_width);
+    const int64_t full_source_height = static_cast<int64_t>(map_height) * static_cast<int64_t>(tile_height);
+    const int64_t window_source_width = (full_source_width > full_source_height * 2)
+        ? std::min(
+              full_source_width,
+              std::max<int64_t>(
+                  tile_width,
+                  static_cast<int64_t>(
+                      (static_cast<double>(full_source_height) * static_cast<double>(max_width))
+                      / static_cast<double>(max_height))))
         : full_source_width;
-    const int window_source_height = (full_source_height > full_source_width * 2)
-        ? std::min(full_source_height, std::max(tile_height, (full_source_width * max_height) / max_width))
+    const int64_t window_source_height = (full_source_height > full_source_width * 2)
+        ? std::min(
+              full_source_height,
+              std::max<int64_t>(
+                  tile_height,
+                  static_cast<int64_t>(
+                      (static_cast<double>(full_source_width) * static_cast<double>(max_height))
+                      / static_cast<double>(max_width))))
         : full_source_height;
 
-    int dest_width = max_width;
-    int dest_height = max_height;
-    if (window_source_width * max_height >= window_source_height * max_width) {
-        dest_width = max_width;
-        dest_height = std::clamp((window_source_height * max_width) / std::max(1, window_source_width), 24, max_height);
-    } else {
-        dest_height = max_height;
-        dest_width = std::clamp((window_source_width * max_height) / std::max(1, window_source_height), 24, max_width);
-    }
+    const double safe_window_width = static_cast<double>(std::max<int64_t>(1, window_source_width));
+    const double safe_window_height = static_cast<double>(std::max<int64_t>(1, window_source_height));
+    const bool fit_width = (safe_window_width * static_cast<double>(max_height))
+        >= (safe_window_height * static_cast<double>(max_width));
+    const int min_dest_width = std::min(24, max_width);
+    const int min_dest_height = std::min(24, max_height);
+    const int dest_width = fit_width
+        ? max_width
+        : static_cast<int>(std::clamp(
+              (safe_window_width * static_cast<double>(max_height)) / safe_window_height,
+              static_cast<double>(min_dest_width),
+              static_cast<double>(max_width)));
+    const int dest_height = fit_width
+        ? static_cast<int>(std::clamp(
+              (safe_window_height * static_cast<double>(max_width)) / safe_window_width,
+              static_cast<double>(min_dest_height),
+              static_cast<double>(max_height)))
+        : max_height;
 
     QImage thumbnail(dest_width, dest_height, QImage::Format_ARGB32);
     if (thumbnail.isNull()) {
@@ -994,15 +1015,23 @@ QImage RenderViceMapCandidateThumbnail(
 
     const uint32_t map_base = static_cast<uint32_t>(map_address);
     for (int pixel_y = 0; pixel_y < dest_height; ++pixel_y) {
-        const int source_y = static_cast<int>((static_cast<int64_t>(pixel_y) * window_source_height) / dest_height);
-        const int map_y = std::clamp(source_y / tile_height, 0, map_height - 1);
-        const int tile_y = source_y % tile_height;
+        const int64_t source_y = (static_cast<int64_t>(pixel_y) * window_source_height)
+            / static_cast<int64_t>(dest_height);
+        const int map_y = static_cast<int>(std::clamp<int64_t>(
+            source_y / static_cast<int64_t>(tile_height),
+            0,
+            static_cast<int64_t>(map_height - 1)));
+        const int tile_y = static_cast<int>(source_y % static_cast<int64_t>(tile_height));
         QRgb* const dest_line = static_cast<QRgb*>(static_cast<void*>(thumbnail.scanLine(pixel_y)));
 
         for (int pixel_x = 0; pixel_x < dest_width; ++pixel_x) {
-            const int source_x = static_cast<int>((static_cast<int64_t>(pixel_x) * window_source_width) / dest_width);
-            const int map_x = std::clamp(source_x / tile_width, 0, map_width - 1);
-            const int tile_x = source_x % tile_width;
+            const int64_t source_x = (static_cast<int64_t>(pixel_x) * window_source_width)
+                / static_cast<int64_t>(dest_width);
+            const int map_x = static_cast<int>(std::clamp<int64_t>(
+                source_x / static_cast<int64_t>(tile_width),
+                0,
+                static_cast<int64_t>(map_width - 1)));
+            const int tile_x = static_cast<int>(source_x % static_cast<int64_t>(tile_width));
 
             const size_t source_index = vice::MapSourceCellIndex(map_x, map_y, map_width, map_height, layout);
 

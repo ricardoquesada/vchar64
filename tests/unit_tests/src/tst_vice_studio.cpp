@@ -212,6 +212,9 @@ private slots:
     void testViceMergeValidateTilePropertiesAndTableBoundsNoEmptyMacro();
     void testViceRipMapBuffers40x25GuardAndDormantSceneSizing();
     void testViceMergeEcmModeBlockingAndHardwarePlatformWarning();
+
+    // Wave 3 audit regressions (Downgrade #3: RenderViceMapCandidateThumbnail clamp UB)
+    void testRenderViceMapCandidateThumbnailSmallMaxDimensionsAndExtremeAspects();
 };
 
 void TestViceStudio::initTestCase()
@@ -6586,6 +6589,65 @@ void TestViceStudio::testViceMergeEcmModeBlockingAndHardwarePlatformWarning()
         const vchar64::Result<vchar64::ImportReport> merged = vchar64::ApplyViceMergeToState(atari_target, payload, sel);
         QVERIFY2(merged.isOk(), qPrintable(merged.errorMessage()));
         QVERIFY(!merged.value().warnings.isEmpty());
+    }
+}
+
+void TestViceStudio::testRenderViceMapCandidateThumbnailSmallMaxDimensionsAndExtremeAspects()
+{
+    State state;
+    state.setTileProperties(State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 });
+    state.setColorForPen(State::PEN_BACKGROUND, 0);
+    state.setColorForPen(State::PEN_FOREGROUND, 1);
+    // Paint tile 1 solid foreground so rendered thumbnail has non-background pixels.
+    QList<QPoint> full_glyph_pixels;
+    full_glyph_pixels.reserve(64);
+    for (int y = 0; y < 8; ++y) {
+        for (int x = 0; x < 8; ++x) {
+            full_glyph_pixels.append(QPoint(x, y));
+        }
+    }
+    state.tilePaintPixels(1, full_glyph_pixels, State::PEN_FOREGROUND, false);
+
+    const vchar64::ViceTileMicroAtlas atlas = vchar64::BuildViceTileMicroAtlas(state);
+    QVERIFY(!atlas.tiles.empty());
+
+    std::array<uint8_t, 65536> ram { };
+    ram.fill(1U);
+
+    // Every maxThumbWidth/maxThumbHeight < 24 used to trigger std::clamp(hi < lo) UB!
+    const std::array<QSize, 5> small_bounds = {
+        QSize(1, 1),
+        QSize(16, 16),
+        QSize(20, 20),
+        QSize(23, 12),
+        QSize(12, 23),
+    };
+    const std::array<QSize, 3> map_shapes = {
+        QSize(40, 25),
+        QSize(256, 2), // Extreme wide aspect ratio
+        QSize(2, 256), // Extreme tall aspect ratio
+    };
+
+    for (const QSize& bounds : small_bounds) {
+        for (const QSize& map_shape : map_shapes) {
+            const QImage thumb = vchar64::RenderViceMapCandidateThumbnail(
+                atlas,
+                ram.data(),
+                0x2000U,
+                map_shape.width(),
+                map_shape.height(),
+                vchar64::vice::ViceMapLayout::kRowMajor,
+                false,
+                bounds.width(),
+                bounds.height());
+            QVERIFY(!thumb.isNull());
+            QVERIFY(thumb.width() >= 1);
+            QVERIFY(thumb.height() >= 1);
+            QVERIFY(thumb.width() <= std::max(16, bounds.width()));
+            QVERIFY(thumb.height() <= std::max(16, bounds.height()));
+            // Verify non-background pixels actually rendered.
+            QVERIFY(thumb.pixel(0, 0) != atlas.backgroundRgb);
+        }
     }
 }
 
