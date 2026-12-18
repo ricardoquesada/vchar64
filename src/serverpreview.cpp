@@ -258,7 +258,12 @@ void ServerPreview::disconnectPreview()
     if (socket_state == QAbstractSocket::ConnectedState) {
         _socket->disconnectFromHost();
     } else if (socket_state != QAbstractSocket::UnconnectedState) {
+        const bool was_connecting = (socket_state == QAbstractSocket::HostLookupState
+            || socket_state == QAbstractSocket::ConnectingState);
         _socket->abort();
+        if (was_connecting) {
+            emit previewDisconnected();
+        }
     }
 }
 

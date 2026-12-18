@@ -469,6 +469,7 @@ private slots:
     void testClipboardCodecV5AdversarialRejection();
     void testC64PreviewBuildersFormulaSheetAndOutOfBoundsFallback();
     void testC64PreviewColorRamArbitraryBeyond256TilesBoundsSafety();
+    void testServerPreviewDisconnectWhileConnectingEmitsDisconnected();
 
 private:
     QTemporaryDir temp_settings_dir_;
@@ -4149,6 +4150,31 @@ void TestClipboardAndNetwork::testC64PreviewColorRamArbitraryBeyond256TilesBound
     const vchar64::C64ScreenBuffer color_ram = vchar64::buildC64PreviewColorRam(state);
     // Top charset grid row 0, col 5 corresponds to char index 5 -> tile 400 -> color 13.
     QCOMPARE(color_ram[5U], uint8_t { 13U });
+}
+
+void TestClipboardAndNetwork::testServerPreviewDisconnectWhileConnectingEmitsDisconnected()
+{
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+
+    ServerPreview preview;
+    QSignalSpy disconnected_spy(&preview, &ServerPreview::previewDisconnected);
+    QSignalSpy error_spy(&preview, &ServerPreview::previewError);
+
+    preview.connectPreview(QStringLiteral("127.0.0.1"), server.serverPort());
+    QVERIFY(preview.isConnecting());
+
+    // Canceling an in-flight connection must emit previewDisconnected() once so
+    // MainWindow resets "Cancel Connection" back to "Connect".
+    preview.disconnectPreview();
+    QCOMPARE(disconnected_spy.count(), 1);
+    QCOMPARE(error_spy.count(), 0);
+    QVERIFY(!preview.isConnecting());
+    QVERIFY(!preview.isConnected());
+
+    // Calling disconnectPreview() again while already disconnected must not emit spuriously.
+    preview.disconnectPreview();
+    QCOMPARE(disconnected_spy.count(), 1);
 }
 
 QTEST_GUILESS_MAIN(TestClipboardAndNetwork)
