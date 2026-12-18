@@ -34,6 +34,7 @@ limitations under the License.
 #include <QSize>
 #include <QSpinBox>
 #include <QString>
+#include <QUndoStack>
 
 #include "palette.h"
 #include "state.h"
@@ -150,19 +151,19 @@ void MapPropertiesDialog::accept()
     }
     const QSize new_size(ui->spinBox_width->value(), ui->spinBox_height->value());
     const bool resize_current_only = (_resizeCurrentOnlyCheck != nullptr) && _resizeCurrentOnlyCheck->isChecked();
-    if (resize_current_only) {
-        if (!_state->canResizeActiveMapTo(new_size)) {
-            QMessageBox::warning(
-                this,
-                tr("Map Properties"),
-                tr("Cannot resize map to %1 x %2: total cells across all maps would exceed the 64 MiB limit.")
-                    .arg(new_size.width())
-                    .arg(new_size.height()));
-            return;
-        }
-        _state->setActiveMapSize(new_size);
-    } else {
-        if (!_state->canResizeMapsTo(new_size)) {
+    const bool size_changed = (new_size != _state->getMapSize());
+    if (size_changed) {
+        if (resize_current_only) {
+            if (!_state->canResizeActiveMapTo(new_size)) {
+                QMessageBox::warning(
+                    this,
+                    tr("Map Properties"),
+                    tr("Cannot resize map to %1 x %2: total cells across all maps would exceed the 64 MiB limit.")
+                        .arg(new_size.width())
+                        .arg(new_size.height()));
+                return;
+            }
+        } else if (!_state->canResizeMapsTo(new_size)) {
             QMessageBox::warning(
                 this,
                 tr("Map Properties"),
@@ -172,27 +173,58 @@ void MapPropertiesDialog::accept()
                     .arg(new_size.height()));
             return;
         }
-        _state->setMapSize(new_size);
     }
 
+    bool color_override_changed = false;
+    State::MapColorOverride next_color_override = _state->mapColorOverride();
     if (_colorOverrideCheck != nullptr) {
-        State::MapColorOverride color_override = _state->mapColorOverride();
-        color_override.enabled = _colorOverrideCheck->isChecked();
-        for (size_t i = 0U; i < kOverridePenIds.size(); ++i) {
-            if (_overridePenCombos[i] != nullptr) {
-                color_override.penColors[static_cast<size_t>(kOverridePenIds[i])] = static_cast<uint8_t>(_overridePenCombos[i]->currentIndex() & 0x0F);
+        next_color_override.enabled = _colorOverrideCheck->isChecked();
+        if (next_color_override.enabled) {
+            for (size_t i = 0U; i < kOverridePenIds.size(); ++i) {
+                if (_overridePenCombos[i] != nullptr) {
+                    next_color_override.penColors[static_cast<size_t>(kOverridePenIds[i])] = static_cast<uint8_t>(_overridePenCombos[i]->currentIndex() & 0x0F);
+                }
+            }
+            next_color_override.penColors[State::PEN_FOREGROUND] = _state->basePenColor(State::PEN_FOREGROUND);
+        }
+        for (uint8_t& pen_color : next_color_override.penColors) {
+            pen_color &= 0x0FU;
+        }
+        color_override_changed = (next_color_override != _state->mapColorOverride());
+    }
+
+    bool flexi_grid_changed = false;
+    State::FlexiGridConfig next_flexi_grid = _state->flexiGrid();
+    if (_flexiGridCheck != nullptr) {
+        next_flexi_grid.enabled = _flexiGridCheck->isChecked();
+        next_flexi_grid.roomSize = QSize(
+            std::clamp(_flexiRoomWSpin->value(), 1, State::kMaxMapDim),
+            std::clamp(_flexiRoomHSpin->value(), 1, State::kMaxMapDim));
+        next_flexi_grid.showRoomIndices = _flexiShowIndicesCheck->isChecked();
+        flexi_grid_changed = (next_flexi_grid != _state->flexiGrid());
+    }
+
+    if (size_changed || color_override_changed || flexi_grid_changed) {
+        QUndoStack* const undo_stack = _state->getUndoStack();
+        if (undo_stack != nullptr) {
+            undo_stack->beginMacro(tr("Map Properties"));
+        }
+        if (size_changed) {
+            if (resize_current_only) {
+                _state->setActiveMapSize(new_size);
+            } else {
+                _state->setMapSize(new_size);
             }
         }
-        color_override.penColors[State::PEN_FOREGROUND] = _state->basePenColor(State::PEN_FOREGROUND);
-        _state->setMapColorOverride(_state->getMapIndex(), color_override);
-    }
-
-    if (_flexiGridCheck != nullptr) {
-        State::FlexiGridConfig flexi_grid;
-        flexi_grid.enabled = _flexiGridCheck->isChecked();
-        flexi_grid.roomSize = QSize(_flexiRoomWSpin->value(), _flexiRoomHSpin->value());
-        flexi_grid.showRoomIndices = _flexiShowIndicesCheck->isChecked();
-        _state->setFlexiGrid(flexi_grid);
+        if (color_override_changed) {
+            _state->setMapColorOverride(_state->getMapIndex(), next_color_override);
+        }
+        if (flexi_grid_changed) {
+            _state->setFlexiGrid(next_flexi_grid);
+        }
+        if (undo_stack != nullptr) {
+            undo_stack->endMacro();
+        }
     }
 
     QDialog::accept();

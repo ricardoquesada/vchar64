@@ -182,8 +182,8 @@ void BigCharWidget::setActiveState(State* state)
     if (state != nullptr) {
         _tileProperties = state->getTileProperties();
         _tileIndex = state->getTileIndex();
-        if (!state->isArbitraryTileLayout()) {
-            _editMode = PIXEL_PAINT_MODE;
+        if (_editMode == TILE_COMPOSE_MODE && !state->isArbitraryTileLayout()) {
+            setEditMode(PIXEL_PAINT_MODE);
         }
         _cursorPos = QPoint(
             std::clamp(_cursorPos.x(), 0, std::max(0, 8 * _tileProperties.size.width() - 1)),
@@ -194,7 +194,7 @@ void BigCharWidget::setActiveState(State* state)
         zoomToFit();
     } else {
         _tileIndex = 0;
-        _editMode = PIXEL_PAINT_MODE;
+        setEditMode(PIXEL_PAINT_MODE);
     }
 
     update();
@@ -222,8 +222,8 @@ void BigCharWidget::onTilePropertiesUpdated()
     _tileProperties = _state->getTileProperties();
     _tileIndex = _state->getTileIndex();
     _tileBufferDirty = true;
-    if (!_state->isArbitraryTileLayout()) {
-        _editMode = PIXEL_PAINT_MODE;
+    if (_editMode == TILE_COMPOSE_MODE && !_state->isArbitraryTileLayout()) {
+        setEditMode(PIXEL_PAINT_MODE);
     }
     _cursorPos = QPoint(
         std::clamp(_cursorPos.x(), 0, std::max(0, 8 * _tileProperties.size.width() - 1)),

@@ -754,6 +754,7 @@ private slots:
     void testMapWidget4096ZoomedOutPaintMaterialVisionRectAndShiftLine();
     void testModalReentrancyDeferredFileOpenAndOptimizeTargetIsolation();
     void testImportKoalaDialogTakeImportedStateAndAdoption();
+    void testWave2UiDialogsMapTextBigCharViceCropAndWinArgs();
     void testCaptureDocumentationScreenshots();
 
 private:
@@ -6320,6 +6321,359 @@ void TestGuiWorkflows::testImportKoalaDialogTakeImportedStateAndAdoption()
         QVERIFY(adopted_state->getLoadedFilename().isEmpty());
 
         QVERIFY(main_window->closeDocument(adopted_index));
+    }
+}
+
+void TestGuiWorkflows::testWave2UiDialogsMapTextBigCharViceCropAndWinArgs()
+{
+    MainWindow* const main_window = MainWindow::getInstance();
+    main_window->resize(1280, 800);
+    main_window->show();
+    QApplication::processEvents();
+
+    // 1. B-24: Windows cmd.exe native arguments wrapper uses `/S /C "..."` without MSVCRT `\"` escaping.
+    {
+        const QString expanded = QStringLiteral("\"C:\\My Tools\\vchar64-cli.exe\" export \"C:\\My Game\\proj.vchar64proj\"");
+        const QString native_args = ExternalCommand::buildWindowsCmdNativeArguments(expanded);
+        QCOMPARE(native_args, QStringLiteral("/S /C \"") + expanded + QLatin1Char('"'));
+        QVERIFY(!native_args.contains(QStringLiteral("\\\"")));
+    }
+
+    // 2. B-34: MapPropertiesDialog must not dirty clean documents when override is disabled,
+    //    and must group multi-property edits into a single atomic undo macro.
+    {
+        State state;
+        state.setPenColorDirect(State::PEN_BACKGROUND, 2U); // Differs from default MapColorOverride {1,5,7,11,6}
+        state.setPenColorDirect(State::PEN_MULTICOLOR1, 3U);
+        state.setPenColorDirect(State::PEN_FOREGROUND, 4U);
+        state.clearUndoStack();
+        QVERIFY(state.getUndoStack()->isClean());
+
+        // Opening and accepting unchanged MapPropertiesDialog pushes 0 commands and preserves disabled penColors.
+        const State::MapColorOverride before_override = state.mapColorOverride();
+        {
+            MapPropertiesDialog unchanged_dialog(&state, main_window);
+            unchanged_dialog.show();
+            QApplication::processEvents();
+            static_cast<QDialog*>(&unchanged_dialog)->accept();
+        }
+        QCOMPARE(state.getUndoStack()->count(), 0);
+        QVERIFY(state.getUndoStack()->isClean());
+        QCOMPARE(state.mapColorOverride(), before_override);
+
+        // Changing size + enabling color override + enabling Flexi-Grid pushes ONE single undo macro!
+        {
+            MapPropertiesDialog edit_dialog(&state, main_window);
+            edit_dialog.show();
+            QApplication::processEvents();
+
+            QSpinBox* const width_spin = edit_dialog.findChild<QSpinBox*>(QStringLiteral("spinBox_width"));
+            QSpinBox* const height_spin = edit_dialog.findChild<QSpinBox*>(QStringLiteral("spinBox_height"));
+            QVERIFY(width_spin != nullptr && height_spin != nullptr);
+            width_spin->setValue(24);
+            height_spin->setValue(18);
+
+            const QList<QCheckBox*> checks = edit_dialog.findChildren<QCheckBox*>();
+            QCheckBox* color_override_check = nullptr;
+            QCheckBox* flexi_check = nullptr;
+            for (QCheckBox* const check : checks) {
+                if (check->text().contains(QStringLiteral("$D021"))) {
+                    color_override_check = check;
+                } else if (check->text().contains(QStringLiteral("Flexi-Grid"))) {
+                    flexi_check = check;
+                }
+            }
+            QVERIFY(color_override_check != nullptr && flexi_check != nullptr);
+            color_override_check->setChecked(true);
+            flexi_check->setChecked(true);
+            static_cast<QDialog*>(&edit_dialog)->accept();
+        }
+
+        QCOMPARE(state.getUndoStack()->count(), 1);
+        QCOMPARE(state.getMapSize(), QSize(24, 18));
+        QVERIFY(state.mapColorOverride().enabled);
+        QVERIFY(state.flexiGrid().enabled);
+
+        // One single undo() reverts all three properties atomically!
+        state.undo();
+        QCOMPARE(state.getMapSize(), QSize(40, 25));
+        QVERIFY(!state.mapColorOverride().enabled);
+        QVERIFY(!state.flexiGrid().enabled);
+        QVERIFY(state.getUndoStack()->isClean());
+    }
+
+    // 3. B-28: MapWidget TEXT_MODE with an active selection clears selection AND advances caret on typing/Enter,
+    //    while unmodified arrow keys dismiss selection without moving the caret.
+    {
+        auto doc = std::make_unique<State>();
+        State* const state = doc.get();
+        state->setMapSize(QSize(10, 6));
+        main_window->adoptDocument(std::move(doc));
+        QApplication::processEvents();
+
+        MapWidget* const map_widget = main_window->findChild<MapWidget*>();
+        QVERIFY(map_widget != nullptr);
+        map_widget->setMode(MapWidget::TEXT_MODE);
+        map_widget->setFocus();
+        QApplication::processEvents();
+
+        // Start at (1, 1) via arrows, then create a 2x1 selection via Shift+Right -> (1, 1)..(2, 1).
+        QTest::keyClick(map_widget, Qt::Key_Right);
+        QTest::keyClick(map_widget, Qt::Key_Down);
+        QCOMPARE(map_widget->getCursorCoord(), QPoint(1, 1));
+        QTest::keyClick(map_widget, Qt::Key_Right, Qt::ShiftModifier);
+        QCOMPARE(map_widget->selectedCellRect(), QRect(1, 1, 2, 1));
+
+        // Type 'a' then 'b': 'a' must land at (1, 1) and 'b' at (2, 1) (NOT overwrite (1, 1)!).
+        QTest::keyClicks(map_widget, QStringLiteral("a"));
+        QCOMPARE(map_widget->selectedCellRect(), QRect(2, 1, 1, 1));
+        QCOMPARE(map_widget->getCursorCoord(), QPoint(2, 1));
+        QTest::keyClicks(map_widget, QStringLiteral("b"));
+        QCOMPARE(map_widget->getCursorCoord(), QPoint(3, 1));
+        QCOMPARE(state->getTileIndexFromMap(QPoint(1, 1)), 1); // C64 Upper/Graphics screen code for 'a'
+        QCOMPARE(state->getTileIndexFromMap(QPoint(2, 1)), 2); // C64 Upper/Graphics screen code for 'b'
+
+        // With a new active selection at (3, 1)..(4, 1), pressing Return must clear selection AND advance to (0, 2).
+        QTest::keyClick(map_widget, Qt::Key_Right, Qt::ShiftModifier);
+        QCOMPARE(map_widget->selectedCellRect(), QRect(3, 1, 2, 1));
+        QTest::keyClick(map_widget, Qt::Key_Return);
+        QCOMPARE(map_widget->selectedCellRect(), QRect(0, 2, 1, 1));
+        QCOMPARE(map_widget->getCursorCoord(), QPoint(0, 2));
+
+        // With an active selection at (0, 2)..(1, 2), unmodified Right arrow dismisses selection without moving caret.
+        QTest::keyClick(map_widget, Qt::Key_Right, Qt::ShiftModifier);
+        QCOMPARE(map_widget->selectedCellRect(), QRect(0, 2, 2, 1));
+        QTest::keyClick(map_widget, Qt::Key_Right, Qt::NoModifier);
+        QCOMPARE(map_widget->selectedCellRect(), QRect(0, 2, 1, 1));
+        QCOMPARE(map_widget->getCursorCoord(), QPoint(0, 2));
+
+        state->clearUndoStack();
+        QTabBar* doc_tab_bar = nullptr;
+        for (QTabBar* const tab_bar : main_window->findChildren<QTabBar*>()) {
+            if (tab_bar->tabsClosable()) {
+                doc_tab_bar = tab_bar;
+                break;
+            }
+        }
+        QVERIFY(doc_tab_bar != nullptr);
+        QVERIFY(main_window->closeDocument(doc_tab_bar->currentIndex()));
+    }
+
+    // 4. B-29: BigCharWidget preserves PIXEL_FILL_MODE & PointingHandCursor on Formulaic tile-property updates,
+    //    while resetting TILE_COMPOSE_MODE -> PIXEL_PAINT_MODE via setEditMode() when leaving Arbitrary or on nullptr.
+    {
+        BigCharWidget big_char(main_window);
+        State formula_a;
+        State formula_b;
+        State arbitrary_state;
+        QVERIFY(arbitrary_state.setTileTableDirect(
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 4 },
+            { 0U, 1U, 2U, 3U }));
+
+        big_char.setActiveState(&formula_a);
+        big_char.setEditMode(BigCharWidget::PIXEL_FILL_MODE);
+        QCOMPARE(big_char.editMode(), BigCharWidget::PIXEL_FILL_MODE);
+        QCOMPARE(big_char.cursor().shape(), Qt::PointingHandCursor);
+
+        // Changing Formulaic tile properties must NOT silently revert PIXEL_FILL_MODE!
+        QVERIFY(formula_a.setTilePropertiesDirect(State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_FORMULA, 0 }));
+        big_char.onTilePropertiesUpdated();
+        QCOMPARE(big_char.editMode(), BigCharWidget::PIXEL_FILL_MODE);
+        QCOMPARE(big_char.cursor().shape(), Qt::PointingHandCursor);
+
+        // Switching to another Formulaic state preserves PIXEL_FILL_MODE.
+        big_char.setActiveState(&formula_b);
+        QCOMPARE(big_char.editMode(), BigCharWidget::PIXEL_FILL_MODE);
+        QCOMPARE(big_char.cursor().shape(), Qt::PointingHandCursor);
+
+        // Switching to nullptr resets via setEditMode(PIXEL_PAINT_MODE) and unsets cursor.
+        big_char.setActiveState(nullptr);
+        QCOMPARE(big_char.editMode(), BigCharWidget::PIXEL_PAINT_MODE);
+        QVERIFY(!big_char.testAttribute(Qt::WA_SetCursor));
+
+        // Leaving Arbitrary TILE_COMPOSE_MODE to Formulaic resets to PIXEL_PAINT_MODE.
+        big_char.setActiveState(&arbitrary_state);
+        big_char.setEditMode(BigCharWidget::TILE_COMPOSE_MODE);
+        QCOMPARE(big_char.editMode(), BigCharWidget::TILE_COMPOSE_MODE);
+        big_char.setActiveState(&formula_a);
+        QCOMPARE(big_char.editMode(), BigCharWidget::PIXEL_PAINT_MODE);
+    }
+
+    // 5. B-30: ImportVICEDialog disarms _mapCanvas crop mode when leaving Stage 2 (Map) and on resetPreviewOnError().
+    {
+        QTemporaryDir temp_dir;
+        QVERIFY(temp_dir.isValid());
+        const QString vsf_path = temp_dir.filePath(QStringLiteral("crop_stage_sync.vsf"));
+        QVERIFY(WriteSyntheticViceSnapshot(vsf_path, /*bitmapMode=*/false, 0x00U));
+
+        ImportVICEDialog vice_dialog(main_window, nullptr, QString(), vsf_path);
+        vice_dialog.resize(1200, 800);
+        vice_dialog.show();
+        QApplication::processEvents();
+
+        ViceInspectorPanel* const inspector = vice_dialog.findChild<ViceInspectorPanel*>(QStringLiteral("viceInspectorPanel"));
+        QTabBar* const stage_tabs = vice_dialog.findChild<QTabBar*>(QStringLiteral("stageTabBar"));
+        QToolButton* const crop_toggle = vice_dialog.findChild<QToolButton*>(QStringLiteral("mapCropToggleButton"));
+        ViceViewportCanvas* const map_canvas = vice_dialog.findChild<ViceViewportCanvas*>(QStringLiteral("mapPreview"));
+        QVERIFY(inspector != nullptr && stage_tabs != nullptr && crop_toggle != nullptr && map_canvas != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(!inspector->isScanning(), 5000);
+
+        // Switch to Stage 2 (Map) and arm Crop mode.
+        stage_tabs->setCurrentIndex(static_cast<int>(ViceViewportToolbar::StageKind::kMap));
+        QApplication::processEvents();
+        crop_toggle->setChecked(true);
+        QVERIFY(crop_toggle->isChecked());
+        QVERIFY(map_canvas->isCropModeEnabled());
+
+        // Leave Stage 2 for Stage 0 (Charset) and return: BOTH toggle button and map canvas must be disarmed!
+        stage_tabs->setCurrentIndex(static_cast<int>(ViceViewportToolbar::StageKind::kCharset));
+        QApplication::processEvents();
+        QVERIFY(!crop_toggle->isChecked());
+        QVERIFY(!map_canvas->isCropModeEnabled());
+
+        stage_tabs->setCurrentIndex(static_cast<int>(ViceViewportToolbar::StageKind::kMap));
+        QApplication::processEvents();
+        QVERIFY(!crop_toggle->isChecked());
+        QVERIFY(!map_canvas->isCropModeEnabled());
+
+        // Re-arm Crop mode and load a corrupt file to trigger resetPreviewOnError(): both must disarm.
+        crop_toggle->setChecked(true);
+        QVERIFY(map_canvas->isCropModeEnabled());
+        const QString bad_vsf = temp_dir.filePath(QStringLiteral("corrupt.vsf"));
+        {
+            QFile f(bad_vsf);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("NOT_A_VSF");
+        }
+        vice_dialog.setFilepath(bad_vsf);
+        QApplication::processEvents();
+        QVERIFY(!crop_toggle->isChecked());
+        QVERIFY(!map_canvas->isCropModeEnabled());
+    }
+
+    // 6. B-32: EntityEditorDialog::onAddType() avoids uint8_t wraparound ID collisions ({0, 255} -> 1, {254, 255} -> 0)
+    //    and onTypeFieldEdited() rejects duplicate IDs cleanly.
+    {
+        auto find_add_button = [](EntityEditorDialog& dlg) -> QPushButton* {
+            for (QPushButton* const btn : dlg.findChildren<QPushButton*>()) {
+                if (btn->text() == QStringLiteral("Add")) {
+                    return btn;
+                }
+            }
+            return nullptr;
+        };
+
+        // Case A: {0, 255} -> adding picks lowest unused ID 1 (NOT wraparound duplicate 0!).
+        {
+            State state;
+            state.setEntityDataDirect(
+                {
+                    vchar64::EntityType { 0U, QStringLiteral("Zero"), QColor(255, 0, 0), 0U, { }, { } },
+                    vchar64::EntityType { 255U, QStringLiteral("Max"), QColor(0, 255, 0), 0U, { }, { } },
+                },
+                state.entityLayers());
+            EntityEditorDialog dlg(&state, main_window);
+            QPushButton* const add_btn = find_add_button(dlg);
+            QVERIFY(add_btn != nullptr);
+            add_btn->click();
+            QCOMPARE(dlg.entityTypes().size(), size_t { 3U });
+            QCOMPARE(dlg.entityTypes().back().typeId, uint8_t { 1U });
+
+            // Attempt to edit the newly created type's ID spinbox to duplicate ID 255 -> rejected & reverted to 1!
+            QTabWidget* const tabs = dlg.findChild<QTabWidget*>();
+            QVERIFY(tabs != nullptr);
+            const QList<QSpinBox*> spins = tabs->widget(0)->findChildren<QSpinBox*>();
+            QVERIFY(!spins.isEmpty());
+            QSpinBox* const type_id_spin = spins.first();
+            QCOMPARE(type_id_spin->value(), 1);
+            type_id_spin->setValue(255);
+            QCOMPARE(dlg.entityTypes().back().typeId, uint8_t { 1U });
+            QCOMPARE(type_id_spin->value(), 1);
+        }
+
+        // Case B: {254, 255} -> adding picks lowest unused ID 0 (NOT duplicate 255!).
+        {
+            State state;
+            state.setEntityDataDirect(
+                {
+                    vchar64::EntityType { 254U, QStringLiteral("NearMax"), QColor(255, 0, 0), 0U, { }, { } },
+                    vchar64::EntityType { 255U, QStringLiteral("Max"), QColor(0, 255, 0), 0U, { }, { } },
+                },
+                state.entityLayers());
+            EntityEditorDialog dlg(&state, main_window);
+            QPushButton* const add_btn = find_add_button(dlg);
+            QVERIFY(add_btn != nullptr);
+            add_btn->click();
+            QCOMPARE(dlg.entityTypes().size(), size_t { 3U });
+            QCOMPARE(dlg.entityTypes().back().typeId, uint8_t { 0U });
+        }
+
+        // Case C: all 256 IDs (0..255) occupied -> clicking Add returns early without creating duplicates.
+        {
+            State state;
+            std::vector<vchar64::EntityType> full_types;
+            full_types.reserve(256U);
+            for (int id = 0; id < 256; ++id) {
+                full_types.push_back(vchar64::EntityType {
+                    static_cast<uint8_t>(id),
+                    QStringLiteral("Type%1").arg(id),
+                    QColor(128, 128, 128),
+                    0U,
+                    { },
+                    { } });
+            }
+            state.setEntityDataDirect(std::move(full_types), state.entityLayers());
+            EntityEditorDialog dlg(&state, main_window);
+            QPushButton* const add_btn = find_add_button(dlg);
+            QVERIFY(add_btn != nullptr);
+            add_btn->click();
+            QCOMPARE(dlg.entityTypes().size(), size_t { 256U });
+        }
+
+        // Case D: typing multi-digit ID "10" into _typeIdSpin when {0, 1, 2, 3} exist must NOT
+        // snap back on the intermediate '1' keystroke (keyboardTracking == false), while committing
+        // duplicate "2" on Return must still be rejected.
+        {
+            State state;
+            state.setEntityDataDirect(
+                {
+                    vchar64::EntityType { 0U, QStringLiteral("T0"), QColor(255, 0, 0), 0U, { }, { } },
+                    vchar64::EntityType { 1U, QStringLiteral("T1"), QColor(0, 255, 0), 0U, { }, { } },
+                    vchar64::EntityType { 2U, QStringLiteral("T2"), QColor(0, 0, 255), 0U, { }, { } },
+                    vchar64::EntityType { 3U, QStringLiteral("T3"), QColor(255, 255, 0), 0U, { }, { } },
+                },
+                state.entityLayers());
+            EntityEditorDialog dlg(&state, main_window);
+            dlg.show();
+            QApplication::processEvents();
+
+            QPushButton* const add_btn = find_add_button(dlg);
+            QVERIFY(add_btn != nullptr);
+            add_btn->click();
+            QCOMPARE(dlg.entityTypes().back().typeId, uint8_t { 4U });
+
+            QTabWidget* const tabs = dlg.findChild<QTabWidget*>();
+            QVERIFY(tabs != nullptr);
+            const QList<QSpinBox*> spins = tabs->widget(0)->findChildren<QSpinBox*>();
+            QVERIFY(!spins.isEmpty());
+            QSpinBox* const type_id_spin = spins.first();
+            QVERIFY(!type_id_spin->keyboardTracking());
+            QCOMPARE(type_id_spin->value(), 4);
+
+            type_id_spin->setFocus();
+            type_id_spin->selectAll();
+            QTest::keyClicks(type_id_spin, QStringLiteral("10"));
+            QTest::keyClick(type_id_spin, Qt::Key_Return);
+            QCOMPARE(type_id_spin->value(), 10);
+            QCOMPARE(dlg.entityTypes().back().typeId, uint8_t { 10U });
+
+            // Typing existing duplicate ID "2" and pressing Return must revert back to 10.
+            type_id_spin->selectAll();
+            QTest::keyClicks(type_id_spin, QStringLiteral("2"));
+            QTest::keyClick(type_id_spin, Qt::Key_Return);
+            QCOMPARE(type_id_spin->value(), 10);
+            QCOMPARE(dlg.entityTypes().back().typeId, uint8_t { 10U });
+        }
     }
 }
 

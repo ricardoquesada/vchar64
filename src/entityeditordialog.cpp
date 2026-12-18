@@ -17,6 +17,7 @@ limitations under the License.
 #include "entityeditordialog.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -95,6 +96,7 @@ EntityEditorDialog::EntityEditorDialog(State* state, QWidget* parent)
     QFormLayout* const type_form = new QFormLayout();
     _typeIdSpin = new QSpinBox(types_tab);
     _typeIdSpin->setRange(0, 255);
+    _typeIdSpin->setKeyboardTracking(false);
     _typeNameEdit = new QLineEdit(types_tab);
     _typeNameEdit->setMaxLength(vchar64::EntityType::kMaxNameLength);
     _typeColorBtn = new QPushButton(tr("Pick Color..."), types_tab);
@@ -239,12 +241,21 @@ void EntityEditorDialog::onAddType()
     if (_types.size() >= static_cast<size_t>(vchar64::EntityType::kMaxTypes)) {
         return;
     }
-    uint8_t next_id = 0U;
+    std::array<bool, 256> used { };
     for (const vchar64::EntityType& entity_type : _types) {
-        if (entity_type.typeId >= next_id && next_id < 255U) {
-            next_id = static_cast<uint8_t>(entity_type.typeId + 1U);
+        used[entity_type.typeId] = true;
+    }
+    int available_id = -1;
+    for (int candidate = 0; candidate < 256; ++candidate) {
+        if (!used[static_cast<size_t>(candidate)]) {
+            available_id = candidate;
+            break;
         }
     }
+    if (available_id < 0) {
+        return;
+    }
+    const uint8_t next_id = static_cast<uint8_t>(available_id);
     vchar64::EntityType created;
     created.typeId = next_id;
     created.name = tr("Entity%1").arg(static_cast<int>(next_id));
@@ -306,7 +317,21 @@ void EntityEditorDialog::onTypeFieldEdited()
         return;
     }
     vchar64::EntityType& entity_type = _types[static_cast<size_t>(row)];
-    entity_type.typeId = static_cast<uint8_t>(_typeIdSpin->value());
+    const uint8_t requested_id = static_cast<uint8_t>(_typeIdSpin->value());
+    bool duplicate_id = false;
+    for (size_t i = 0U; i < _types.size(); ++i) {
+        if (static_cast<int>(i) != row && _types[i].typeId == requested_id) {
+            duplicate_id = true;
+            break;
+        }
+    }
+    if (duplicate_id) {
+        _updatingUi = true;
+        _typeIdSpin->setValue(static_cast<int>(entity_type.typeId));
+        _updatingUi = false;
+    } else {
+        entity_type.typeId = requested_id;
+    }
     entity_type.name = vchar64::EntityType::sanitizeName(_typeNameEdit->text());
     entity_type.paramCount = static_cast<uint8_t>(_typeParamCountSpin->value());
     for (int param_index = 0; param_index < vchar64::EntityType::kMaxParams; ++param_index) {

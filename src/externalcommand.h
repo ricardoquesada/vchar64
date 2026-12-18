@@ -44,6 +44,10 @@ namespace ExternalCommand {
     const QString& cliBinary,
     bool shellQuote = false);
 
+// Formats raw Windows `cmd.exe` native arguments (`/S /C "<expandedCommand>"`)
+// for `QProcess::setNativeArguments()`, avoiding MSVCRT `\"` re-quoting.
+[[nodiscard]] QString buildWindowsCmdNativeArguments(const QString& expandedCommand);
+
 } // namespace ExternalCommand
 
 #endif // VCHAR64_EXTERNALCOMMAND_H_

@@ -318,6 +318,9 @@ ImportVICEDialog::~ImportVICEDialog()
     _dragCoalesceTimer.stop();
     cancelAllAnalysis();
     _analysisPool.waitForDone();
+    // Detach all preview canvases before member `_session` destruction frees
+    // the preview State so child widgets never observe a dangling pointer.
+    clearAllCanvases();
 
     for (QObject* const child : findChildren<QObject*>()) {
         child->disconnect(this);
@@ -1404,6 +1407,7 @@ bool ImportVICEDialog::loadSnapshotFile(const QString& filepath)
 
     _labelError->clear();
     _labelError->setVisible(false);
+    clearAllCanvases();
     _session.setSnapshot(loaded.value());
     _validVICEFile = true;
     applyDetectedVicDefaults(0);
@@ -1415,6 +1419,12 @@ void ImportVICEDialog::resetPreviewOnError(const QString& message)
 {
     _validVICEFile = false;
     cancelAllAnalysis();
+    _viewportToolbar->setCropModeEnabled(false);
+    _mapCanvas->setCropModeEnabled(false);
+    // Detach all preview canvases before releasing the session's preview State
+    // so synchronous layout/resize events triggered below cannot dereference a
+    // freed State pointer.
+    clearAllCanvases();
     _session.setSnapshot(nullptr);
     _lastAnalysisResult.reset();
     _lastPassBTilesets.clear();
@@ -1429,7 +1439,6 @@ void ImportVICEDialog::resetPreviewOnError(const QString& message)
     _memoryMapBar->setPins({ });
     _inspectorPanel->clearAnalysis();
     _inspectorPanel->setCanUndoAutoApply(false);
-    clearAllCanvases();
     refreshRamBankCombo();
     refreshHeaderTelemetry();
     syncAllUiFromSession(0U);
@@ -1483,6 +1492,9 @@ void ImportVICEDialog::setActiveStage(ViceViewportToolbar::StageKind stage, bool
         _stageTabBar->setCurrentIndex(stage_index);
     }
     _stageCanvasStack->setCurrentIndex(stage_index);
+    if (stage != ViceViewportToolbar::StageKind::kMap) {
+        _mapCanvas->setCropModeEnabled(false);
+    }
     _viewportToolbar->setStage(stage);
     _inspectorPanel->setStage(stage);
 
@@ -1908,8 +1920,18 @@ void ImportVICEDialog::updateFooterSummaryAndButtons()
 
         const bool show_incompat = !compat.incompatibilityReason.isEmpty()
             && !(!compat.canMergeMap && map_ok);
-        _incompatibilityLabel->setText(show_incompat ? compat.incompatibilityReason : QString());
-        _incompatibilityLabel->setVisible(show_incompat);
+        QString footer_notice;
+        if (show_incompat) {
+            footer_notice = compat.incompatibilityReason;
+        }
+        if (!compat.compatibilityWarning.isEmpty()) {
+            if (!footer_notice.isEmpty()) {
+                footer_notice.append(QLatin1Char(' '));
+            }
+            footer_notice.append(compat.compatibilityWarning);
+        }
+        _incompatibilityLabel->setText(footer_notice);
+        _incompatibilityLabel->setVisible(!footer_notice.isEmpty());
     } else {
         _footerCharsetCheck->setEnabled(_validVICEFile);
         _footerTilesetCheck->setVisible(is_tile_table);

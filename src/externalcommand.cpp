@@ -355,4 +355,9 @@ QString expandMacros(
     return expanded;
 }
 
+QString buildWindowsCmdNativeArguments(const QString& expanded_command)
+{
+    return QStringLiteral("/S /C \"") + expanded_command + QLatin1Char('"');
+}
+
 } // namespace ExternalCommand

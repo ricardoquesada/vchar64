@@ -354,7 +354,9 @@ public:
         connect(_closeButton, &QPushButton::clicked, this, &QWidget::close);
 
 #ifdef Q_OS_WIN
-        _process->start(QStringLiteral("cmd.exe"), { QStringLiteral("/C"), expanded_command });
+        _process->setProgram(QStringLiteral("cmd.exe"));
+        _process->setNativeArguments(ExternalCommand::buildWindowsCmdNativeArguments(expanded_command));
+        _process->start();
 #else
         _process->start(QStringLiteral("/bin/sh"), { QStringLiteral("-c"), expanded_command });
 #endif

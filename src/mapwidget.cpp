@@ -2036,18 +2036,22 @@ void MapWidget::keyPressEvent(QKeyEvent* event)
         is_selecting = is_arrow_key && ((event->modifiers() & Qt::ShiftModifier) != 0);
     }
 
-    if (_selection.active && !is_selecting) {
-        _selection.clear();
-    } else if (is_selecting) {
+    if (is_selecting) {
         _selection.stepWithShift(_cursorPos, cursor_delta, _mapSize.width(), _mapSize.height());
     } else {
-        _cursorPos += cursor_delta;
-        _cursorPos = QPoint(
-            std::clamp(_cursorPos.x(), 0, std::max(0, _mapSize.width() - 1)),
-            std::clamp(_cursorPos.y(), 0, std::max(0, _mapSize.height() - 1)));
+        const bool dismissed_selection_with_arrow = _selection.active && is_arrow_key;
+        if (_selection.active) {
+            _selection.clear();
+        }
+        if (!dismissed_selection_with_arrow) {
+            _cursorPos += cursor_delta;
+            _cursorPos = QPoint(
+                std::clamp(_cursorPos.x(), 0, std::max(0, _mapSize.width() - 1)),
+                std::clamp(_cursorPos.y(), 0, std::max(0, _mapSize.height() - 1)));
 
-        MainWindow::getInstance()->showMessageOnStatusBar(
-            MapCellStatusMessage(*state, _cursorPos, _displayScreenGrid));
+            MainWindow::getInstance()->showMessageOnStatusBar(
+                MapCellStatusMessage(*state, _cursorPos, _displayScreenGrid));
+        }
     }
 
     if (_mode == SELECT_MODE && _cursorPos != old_cursor_pos) {
