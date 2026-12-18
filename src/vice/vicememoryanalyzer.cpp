@@ -1564,11 +1564,17 @@ void AppendDormantTilesetScenes(
             dormant.recipe.config.mapLayout = matched_map->suggestedLayout;
             dormant.recipe.config.map16BitLE = matched_map->is16BitLE;
             dormant.recipe.config.mapCropRect = matched_map->suggestedUniqueCrop;
+        } else {
+            const int tile_width = std::max(1, dormant.recipe.config.tileSize.width());
+            const int tile_height = std::max(1, dormant.recipe.config.tileSize.height());
+            dormant.recipe.config.mapSize = QSize(
+                std::max(1, 40 / tile_width),
+                std::max(1, 25 / tile_height));
         }
 
         const QSize effective_map_size = (matched_map != nullptr && matched_map->suggestedUniqueCrop.has_value())
             ? matched_map->suggestedUniqueCrop->size()
-            : ((matched_map != nullptr) ? QSize(matched_map->width, matched_map->height) : QSize(40, 25));
+            : ((matched_map != nullptr) ? QSize(matched_map->width, matched_map->height) : dormant.recipe.config.mapSize);
         const QSize* const map_size_for_subtitle = (matched_map != nullptr) ? &effective_map_size : nullptr;
 
         if (tileset.sourceKind == vchar64::vice::TilesetSourceKind::kFormulaicCharset) {

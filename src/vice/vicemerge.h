@@ -94,6 +94,8 @@ struct ViceMergePayload {
     bool hasExplicitTileOrCharColors = false;
     // Optional 256-byte 4-bit character materials table.
     std::vector<uint8_t> charMaterials;
+    // Source VIC-II character mode (Hi-Res, Multicolor, Extended Color, or Bitmap).
+    State::CharacterMode characterMode = State::CHARACTER_MODE_HIRES;
     bool isBitmapSource = false;
     // $D021..$D024 background and multicolor register values.
     std::array<uint8_t, 4> vicBgColors { 0U, 0U, 0U, 0U };
@@ -112,6 +114,9 @@ struct ViceMergeCompatibility {
     // True in Bitmap Multicolor targets ($D021 only).
     bool vicColorsBgOnly = false;
     QString incompatibilityReason;
+    // Non-fatal compatibility warning (for example, merging C64 VIC-II assets
+    // into a non-VIC-II HardwarePlatform project).
+    QString compatibilityWarning;
 };
 
 // Candidate level-map hypothesis detected inside a 64 KiB C64 RAM dump.

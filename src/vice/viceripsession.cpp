@@ -718,6 +718,7 @@ ViceMergePayload ViceRipSession::buildFinalizedMergePayload(
         return payload;
     }
 
+    payload.characterMode = _previewState->characterMode();
     payload.isBitmapSource = _previewState->isBitmapMode();
     payload.charset = _previewState->charset();
     payload.tileProperties = _previewState->getTileProperties();

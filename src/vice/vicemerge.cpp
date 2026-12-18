@@ -35,6 +35,7 @@ limitations under the License.
 #include <QtGlobal>
 
 #include "core/documentimagerenderer.h"
+#include "core/hardwareprofile.h"
 #include "core/result.h"
 #include "palette.h"
 #include "state.h"
@@ -150,21 +151,21 @@ private:
 
     if (selection.importTileset) {
         const State::TileProperties& tile_properties = payload.tileProperties;
-        if (tile_properties.size.width() < 1 || tile_properties.size.width() > State::MAX_TILE_WIDTH
-            || tile_properties.size.height() < 1 || tile_properties.size.height() > State::MAX_TILE_HEIGHT) {
+        if (!State::isValidTileProperties(tile_properties, target.characterMode())) {
             return vchar64::Result<void>::err(
                 vchar64::ErrorCode::InvalidDimensions,
-                QStringLiteral("VICE tileset dimensions (%1x%2) are out of valid bounds.")
+                QStringLiteral("VICE tileset properties (%1x%2, layout=%3, interleaved=%4, count=%5) are out of valid bounds.")
                     .arg(tile_properties.size.width())
-                    .arg(tile_properties.size.height()));
+                    .arg(tile_properties.size.height())
+                    .arg(static_cast<int>(tile_properties.layoutMode))
+                    .arg(tile_properties.interleaved)
+                    .arg(tile_properties.tileCount));
         }
         if (tile_properties.layoutMode == State::TILE_LAYOUT_ARBITRARY) {
-            const int max_allowed = State::maxAllowedTiles(target.characterMode());
             const size_t expected_entries = static_cast<size_t>(tile_properties.tileCount)
                 * static_cast<size_t>(tile_properties.size.width())
                 * static_cast<size_t>(tile_properties.size.height());
-            if (tile_properties.tileCount < 1 || tile_properties.tileCount > max_allowed
-                || payload.tileTable.size() != expected_entries) {
+            if (payload.tileTable.size() != expected_entries) {
                 return vchar64::Result<void>::err(
                     vchar64::ErrorCode::InvalidDimensions,
                     QStringLiteral("VICE arbitrary tile table size (%1) does not match %2 tiles of %3x%4.")
@@ -172,6 +173,16 @@ private:
                         .arg(tile_properties.tileCount)
                         .arg(tile_properties.size.width())
                         .arg(tile_properties.size.height()));
+            }
+            const int char_limit = target.activeCharCount();
+            for (const uint16_t entry : payload.tileTable) {
+                if (static_cast<int>(entry) >= char_limit) {
+                    return vchar64::Result<void>::err(
+                        vchar64::ErrorCode::InvalidDimensions,
+                        QStringLiteral("VICE arbitrary tile table references out-of-range character index %1 (limit %2).")
+                            .arg(entry)
+                            .arg(char_limit));
+                }
             }
         }
     }
@@ -409,6 +420,12 @@ ViceMergeCompatibility CheckViceMergeCompatibility(
     const ViceMergePayload& payload)
 {
     ViceMergeCompatibility compatibility;
+    if (target.hardwarePlatform() != HardwarePlatform::kC64VicII) {
+        const HardwareProfile& profile = target.hardwareProfile();
+        compatibility.compatibilityWarning = QStringLiteral(
+            "Target project uses %1; C64 VIC-II snapshot colors and character conventions may differ.")
+                                                 .arg(QString::fromLatin1(profile.displayName));
+    }
 
     if (target.isBitmapMode()) {
         compatibility.canMergeCharset = false;
@@ -430,7 +447,8 @@ ViceMergeCompatibility CheckViceMergeCompatibility(
         return compatibility;
     }
 
-    if (payload.isBitmapSource) {
+    const bool source_is_bitmap = payload.isBitmapSource || State::isBitmapMode(payload.characterMode);
+    if (source_is_bitmap) {
         compatibility.canMergeCharset = false;
         compatibility.canMergeTileset = false;
         compatibility.canMergeMaterials = false;
@@ -440,6 +458,24 @@ ViceMergeCompatibility CheckViceMergeCompatibility(
         compatibility.vicColorsBgOnly = false;
         compatibility.incompatibilityReason = QStringLiteral(
             "40x25 Bitmap Picture Rip cannot merge its bitmap or map into a Text/ECM project; use Create New Project or merge only VIC colors.");
+        return compatibility;
+    }
+
+    const bool target_is_ecm = target.isExtendedColorMode();
+    const bool source_is_ecm = (payload.characterMode == State::CHARACTER_MODE_EXTENDED_COLOR);
+    if (target_is_ecm != source_is_ecm) {
+        compatibility.canMergeCharset = false;
+        compatibility.canMergeTileset = false;
+        compatibility.canMergeMaterials = false;
+        compatibility.canMergeMap = false;
+        compatibility.canMergeMapIfTilesetImported = false;
+        compatibility.canMergeVicColors = true;
+        compatibility.vicColorsBgOnly = false;
+        compatibility.incompatibilityReason = target_is_ecm
+            ? QStringLiteral(
+                  "Standard 256-character snapshots cannot merge charsets, tilesets, materials, or maps into an Extended Color Mode (64-char ECM) project; use Create New Project or merge only VIC colors.")
+            : QStringLiteral(
+                  "Extended Color Mode (64-char ECM) snapshots cannot merge charsets, tilesets, materials, or maps into a standard 256-character project; use Create New Project or merge only VIC colors.");
         return compatibility;
     }
 
@@ -518,6 +554,9 @@ Result<ImportReport> ApplyViceMergeToState(
     }
 
     ImportReport report;
+    if (!compatibility.compatibilityWarning.isEmpty()) {
+        report.warnings.append(compatibility.compatibilityWarning);
+    }
 
     // Pre-check whether any selected section will actually push a QUndoCommand
     // onto target BEFORE opening ScopedUndoMacro, preventing empty Qt 6 undo

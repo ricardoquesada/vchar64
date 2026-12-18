@@ -207,6 +207,11 @@ private slots:
     // Wave 1 audit regressions (CL-01, B-20)
     void testViceMergeTileColorsNoShrinkAndUnbundledExportSafety();
     void testLiveScreenTilesetScannerNearTopOfRamNoClampUb();
+
+    // Wave 2 audit regressions (B-21, B-22, CL-05)
+    void testViceMergeValidateTilePropertiesAndTableBoundsNoEmptyMacro();
+    void testViceRipMapBuffers40x25GuardAndDormantSceneSizing();
+    void testViceMergeEcmModeBlockingAndHardwarePlatformWarning();
 };
 
 void TestViceStudio::initTestCase()
@@ -6259,6 +6264,329 @@ void TestViceStudio::testLiveScreenTilesetScannerNearTopOfRamNoClampUb()
     QCOMPARE(discovery.tileSize, QSize(2, 2));
     QCOMPARE(discovery.tileCount, 12);
     QVERIFY(static_cast<int>(discovery.address) + discovery.tileCount * 4 <= 65536);
+}
+
+void TestViceStudio::testViceMergeValidateTilePropertiesAndTableBoundsNoEmptyMacro()
+{
+    State target;
+    target.mapPaint(QPoint(0, 0), 5, false);
+    target.mapPaint(QPoint(1, 0), 9, false);
+    target.undo(); // Create a redo entry so we verify failed validation preserves Redo history!
+    QCOMPARE(target.undoStack()->count(), 2);
+    QCOMPARE(target.undoStack()->index(), 1);
+    QVERIFY(target.undoStack()->canRedo());
+
+    vchar64::ViceMergeSelection selection;
+    selection.importTileset = true;
+
+    // 1. Out-of-bounds tile dimensions (33x32 -> > MAX_TILE_WIDTH & > kMaxTileArea) fail before opening undo macro.
+    {
+        vchar64::ViceMergePayload bad_area;
+        bad_area.tileProperties = State::TileProperties {
+            QSize(State::MAX_TILE_WIDTH + 1, State::MAX_TILE_HEIGHT),
+            1,
+            State::TILE_LAYOUT_FORMULA,
+            0,
+        };
+        const vchar64::Result<vchar64::ImportReport> result = vchar64::ApplyViceMergeToState(target, bad_area, selection);
+        QVERIFY(!result.isOk());
+        QCOMPARE(target.undoStack()->count(), 2);
+        QCOMPARE(target.undoStack()->index(), 1);
+        QVERIFY(target.undoStack()->canRedo());
+    }
+
+    // 1b. Invalid TileLayoutMode enum value fails cleanly before opening undo macro.
+    {
+        vchar64::ViceMergePayload bad_layout;
+        bad_layout.tileProperties = State::TileProperties {
+            QSize(1, 1),
+            1,
+            static_cast<State::TileLayoutMode>(99),
+            0,
+        };
+        const vchar64::Result<vchar64::ImportReport> result = vchar64::ApplyViceMergeToState(target, bad_layout, selection);
+        QVERIFY(!result.isOk());
+        QCOMPARE(target.undoStack()->count(), 2);
+        QVERIFY(target.undoStack()->canRedo());
+    }
+
+    // 2. Invalid FORMULA_SHEET stride (< tile_width) fails cleanly before opening undo macro.
+    {
+        vchar64::ViceMergePayload bad_sheet;
+        bad_sheet.tileProperties = State::TileProperties {
+            QSize(4, 2),
+            2, // Invalid: interleaved < tile_width (4)
+            State::TILE_LAYOUT_FORMULA_SHEET,
+            0,
+        };
+        const vchar64::Result<vchar64::ImportReport> result = vchar64::ApplyViceMergeToState(target, bad_sheet, selection);
+        QVERIFY(!result.isOk());
+        QCOMPARE(target.undoStack()->count(), 2);
+        QVERIFY(target.undoStack()->canRedo());
+    }
+
+    // 3. Invalid Arbitrary interleaved (!= 1) fails cleanly.
+    {
+        vchar64::ViceMergePayload bad_interleaved;
+        bad_interleaved.tileProperties = State::TileProperties {
+            QSize(2, 2),
+            4, // Invalid for Arbitrary (must be 1)
+            State::TILE_LAYOUT_ARBITRARY,
+            2,
+        };
+        bad_interleaved.tileTable.assign(8U, 0U);
+        const vchar64::Result<vchar64::ImportReport> result = vchar64::ApplyViceMergeToState(target, bad_interleaved, selection);
+        QVERIFY(!result.isOk());
+        QCOMPARE(target.undoStack()->count(), 2);
+        QVERIFY(target.undoStack()->canRedo());
+    }
+
+    // 4. Out-of-range tileTable entry (>= target.activeCharCount()) fails cleanly without mutating target.
+    {
+        vchar64::ViceMergePayload bad_table;
+        bad_table.tileProperties = State::TileProperties {
+            QSize(2, 2),
+            1,
+            State::TILE_LAYOUT_ARBITRARY,
+            2,
+        };
+        bad_table.tileTable = { 0U, 1U, 2U, 3U, 4U, 256U, 6U, 7U };
+        const vchar64::Result<vchar64::ImportReport> result = vchar64::ApplyViceMergeToState(target, bad_table, selection);
+        QVERIFY(!result.isOk());
+        QCOMPARE(target.undoStack()->count(), 2);
+        QVERIFY(target.undoStack()->canRedo());
+        QCOMPARE(target.tileProperties().layoutMode, State::TILE_LAYOUT_FORMULA);
+    }
+}
+
+void TestViceStudio::testViceRipMapBuffers40x25GuardAndDormantSceneSizing()
+{
+    // 1. Live-screen Formulaic 2x2 rip with oversized mapSize (40x25 -> screen_x up to 78, screen_y up to 48)
+    //    must clamp out-of-range cells (screen_x >= 40 || screen_y >= 25) to tile 0 & default color,
+    //    never reading past the 1,000-byte Screen RAM ($0400..$07E7).
+    std::vector<uint8_t> ram_64k(65536U, 0xFFU); // Fill RAM outside Screen RAM with 0xFF sentinel!
+    std::vector<uint8_t> color_ram(1024U, 0x05U);
+    constexpr uint16_t kScreenRam = 0x0400U;
+    std::fill_n(ram_64k.data() + kScreenRam, 1000U, uint8_t { 0U });
+    // Put tile 7 (top-left char 28 = 7 * 4) at valid tile cell (19, 12) -> screen (38, 24).
+    ram_64k[kScreenRam + 24U * 40U + 38U] = 28U;
+    color_ram[24U * 40U + 38U] = 0x0EU;
+
+    vchar64::vice::ViceRipConfig config;
+    config.screenRamAddress = kScreenRam;
+    config.mapRamAddress = -1; // Live Screen RAM
+    config.tilesetMode = vchar64::vice::ViceTilesetMode::kFormulaic;
+    config.tileSize = QSize(2, 2);
+    config.tileInterleaved = 1;
+    config.formulaicLayoutMode = State::TILE_LAYOUT_FORMULA;
+    config.mapSize = QSize(40, 25); // Intentionally oversized for 2x2 live screen (valid bounds: 20x12..13)
+
+    const vchar64::vice::RippedMapData ripped = vchar64::vice::RipMapBuffers(
+        ram_64k.data(),
+        color_ram.data(),
+        config);
+    QCOMPARE(ripped.mapSize, QSize(40, 25));
+    // Valid cell (19, 12) -> screen (38, 24) resolves tile 7 and color 0x0E.
+    QCOMPARE(ripped.mapCells[12U * 40U + 19U], uint16_t { 7U });
+    QCOMPARE(ripped.colorCells[12U * 40U + 19U], uint8_t { 0x0EU });
+    // Out-of-bounds cell (20, 0) -> screen_x == 40 MUST NOT alias row 1 or read 0xFF!
+    QCOMPARE(ripped.mapCells[0U * 40U + 20U], uint16_t { 0U });
+    QCOMPARE(ripped.colorCells[0U * 40U + 20U], uint8_t { State::TILE_COLORS_DEFAULT });
+    // Out-of-bounds cell (0, 13) -> screen_y == 26 MUST NOT read past Screen RAM!
+    QCOMPARE(ripped.mapCells[13U * 40U + 0U], uint16_t { 0U });
+    QCOMPARE(ripped.colorCells[13U * 40U + 0U], uint8_t { State::TILE_COLORS_DEFAULT });
+
+    // 2. AnalyzeViceSnapshot dormant multi-char scenes without matched maps must size mapSize == (40/W, 25/H).
+    //    Verify both real corpus snapshot and an independent deterministic synthetic dormant 2x2 charset
+    //    with no RAM maps so neither assertion can pass vacuously.
+    auto verify_dormant_scenes = [](const vchar64::vice::ViceAnalysisResult& analysis, int* out_multichar_count) {
+        int multichar_count = 0;
+        for (const vchar64::vice::ViceSceneDiscovery& scene : analysis.scenes) {
+            if (!scene.isLiveVic && scene.hasTileset && !scene.hasCustomMap && scene.recipe.config.mapRamAddress < 0) {
+                const int tile_w = std::max(1, scene.recipe.config.tileSize.width());
+                const int tile_h = std::max(1, scene.recipe.config.tileSize.height());
+                QCOMPARE(scene.recipe.config.mapSize, QSize(std::max(1, 40 / tile_w), std::max(1, 25 / tile_h)));
+                if (tile_w > 1 || tile_h > 1) {
+                    ++multichar_count;
+                }
+            }
+        }
+        if (out_multichar_count != nullptr) {
+            *out_multichar_count = multichar_count;
+        }
+    };
+
+    const QString boulder_path = SourcePath(QStringLiteral("tests/boulder_dash.vsf"));
+    const auto snapshot_result = vchar64::vice::ViceSnapshot::loadFromFile(boulder_path);
+    QVERIFY2(snapshot_result.isOk(), qPrintable(snapshot_result.errorMessage()));
+    verify_dormant_scenes(vchar64::vice::AnalyzeViceSnapshot(*snapshot_result.value()), nullptr);
+
+    {
+        // Active VIC points at $1000 (d018 = 0x14) with empty Screen RAM ($0400) and zero map candidates;
+        // dormant Linear 2x2 Formulaic charset resides at $2000 with >= 24 distinct byte values.
+        std::array<uint8_t, 65536> synth_ram { };
+        std::array<uint8_t, 1024> synth_color_ram { };
+        synth_color_ram.fill(0x0FU);
+        const std::array<uint8_t, 64> vic_registers = MakeStandardTextVicRegisters(/*d018=*/0x14U);
+        constexpr std::array<uint8_t, 16> kLeftMasks {
+            0x01U, 0x03U, 0x05U, 0x07U, 0x09U, 0x0BU, 0x0DU, 0x0FU,
+            0x13U, 0x17U, 0x1BU, 0x1FU, 0x25U, 0x2BU, 0x3DU, 0x71U
+        };
+        constexpr std::array<uint8_t, 16> kRightMasks {
+            0x80U, 0xC0U, 0xA0U, 0xE0U, 0x90U, 0xD0U, 0xB0U, 0xF0U,
+            0xC8U, 0xE8U, 0xD8U, 0xF8U, 0xA4U, 0xD4U, 0xBCU, 0x8EU
+        };
+        for (int tile_index = 0; tile_index < 48; ++tile_index) {
+            const uint8_t left_fill = kLeftMasks[static_cast<size_t>(tile_index % 16)];
+            const uint8_t right_fill = kRightMasks[static_cast<size_t>(tile_index % 16)];
+            const int top_start = 1 + (tile_index % 4);
+            const int bottom_end = 6 - (tile_index % 4);
+            const uint8_t char_tl = static_cast<uint8_t>(tile_index * 4 + 0);
+            const uint8_t char_tr = static_cast<uint8_t>(tile_index * 4 + 1);
+            const uint8_t char_bl = static_cast<uint8_t>(tile_index * 4 + 2);
+            const uint8_t char_br = static_cast<uint8_t>(tile_index * 4 + 3);
+            for (int row = 0; row < 8; ++row) {
+                synth_ram[static_cast<size_t>(0x2000 + char_tl * 8 + row)] = (row >= top_start) ? left_fill : uint8_t { 0x00U };
+                synth_ram[static_cast<size_t>(0x2000 + char_tr * 8 + row)] = (row >= top_start) ? right_fill : uint8_t { 0x00U };
+                synth_ram[static_cast<size_t>(0x2000 + char_bl * 8 + row)] = (row <= bottom_end) ? left_fill : uint8_t { 0x00U };
+                synth_ram[static_cast<size_t>(0x2000 + char_br * 8 + row)] = (row <= bottom_end) ? right_fill : uint8_t { 0x00U };
+            }
+        }
+        const auto synth_snapshot = vchar64::vice::ViceSnapshot::fromRawMemory(
+            { synth_ram },
+            synth_color_ram,
+            vic_registers,
+            /*cia2Ora=*/0x03U,
+            /*isC128=*/false,
+            QStringLiteral("SynthDormantUnmatched2x2"));
+        QVERIFY2(synth_snapshot.isOk(), qPrintable(synth_snapshot.errorMessage()));
+        const vchar64::vice::ViceAnalysisResult synth_analysis = vchar64::vice::AnalyzeViceSnapshot(*synth_snapshot.value());
+        int synth_dormant_multichar = 0;
+        for (const vchar64::vice::ViceSceneDiscovery& scene : synth_analysis.scenes) {
+            if (!scene.isLiveVic && scene.hasTileset && !scene.hasCustomMap && scene.recipe.config.mapRamAddress < 0) {
+                if (scene.recipe.config.tileSize == QSize(2, 2)) {
+                    QCOMPARE(scene.recipe.config.mapSize, QSize(20, 12));
+                    ++synth_dormant_multichar;
+                }
+            }
+        }
+        QVERIFY2(synth_dormant_multichar > 0, "Expected synthetic unmatched dormant 2x2 scene with mapSize 20x12");
+        int verified_synth_multichar = 0;
+        verify_dormant_scenes(synth_analysis, &verified_synth_multichar);
+        QVERIFY(verified_synth_multichar >= synth_dormant_multichar);
+    }
+}
+
+void TestViceStudio::testViceMergeEcmModeBlockingAndHardwarePlatformWarning()
+{
+    // 1. Standard 256-char payload -> ECM target: blocks charset/tileset/materials/map, allows VIC colors only.
+    {
+        State ecm_target;
+        ecm_target.setCharacterModeDirect(State::CHARACTER_MODE_EXTENDED_COLOR);
+        vchar64::ViceMergePayload hires_payload;
+        hires_payload.characterMode = State::CHARACTER_MODE_HIRES;
+        hires_payload.charset = State::makeDefaultCharsetBuffer();
+        hires_payload.tileProperties = State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 };
+        hires_payload.mapSize = QSize(40, 25);
+        hires_payload.mapCells.assign(1000U, 0U);
+        hires_payload.vicBgColors = { 0U, 2U, 5U, 6U };
+
+        const vchar64::ViceMergeCompatibility compat = vchar64::CheckViceMergeCompatibility(ecm_target, hires_payload);
+        QVERIFY(!compat.canMergeCharset);
+        QVERIFY(!compat.canMergeTileset);
+        QVERIFY(!compat.canMergeMaterials);
+        QVERIFY(!compat.canMergeMap);
+        QVERIFY(!compat.canMergeMapIfTilesetImported);
+        QVERIFY(compat.canMergeVicColors);
+        QVERIFY(!compat.incompatibilityReason.isEmpty());
+        QVERIFY(compat.compatibilityWarning.isEmpty());
+
+        vchar64::ViceMergeSelection merge_tileset;
+        merge_tileset.importTileset = true;
+        QVERIFY(!vchar64::ApplyViceMergeToState(ecm_target, hires_payload, merge_tileset).isOk());
+
+        // VIC-II colors-only merge still succeeds cleanly.
+        vchar64::ViceMergeSelection merge_colors;
+        merge_colors.importVicColors = true;
+        QVERIFY(vchar64::ApplyViceMergeToState(ecm_target, hires_payload, merge_colors).isOk());
+    }
+
+    // 2. ECM payload -> Standard Hi-Res target: also blocked; ECM -> ECM allowed!
+    {
+        State hires_target;
+        State ecm_target;
+        ecm_target.setCharacterModeDirect(State::CHARACTER_MODE_EXTENDED_COLOR);
+
+        vchar64::ViceMergePayload ecm_payload;
+        ecm_payload.characterMode = State::CHARACTER_MODE_EXTENDED_COLOR;
+        ecm_payload.charset = State::makeDefaultCharsetBuffer();
+        ecm_payload.tileProperties = State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 };
+        ecm_payload.mapSize = QSize(40, 25);
+        ecm_payload.mapCells.assign(1000U, 0U);
+
+        const vchar64::ViceMergeCompatibility mismatch = vchar64::CheckViceMergeCompatibility(hires_target, ecm_payload);
+        QVERIFY(!mismatch.canMergeCharset);
+        QVERIFY(!mismatch.canMergeTileset);
+        QVERIFY(!mismatch.canMergeMap);
+        QVERIFY(!mismatch.incompatibilityReason.isEmpty());
+
+        const vchar64::ViceMergeCompatibility matched = vchar64::CheckViceMergeCompatibility(ecm_target, ecm_payload);
+        QVERIFY(matched.canMergeCharset);
+        QVERIFY(matched.canMergeTileset);
+        QVERIFY(matched.canMergeMap);
+        QVERIFY(matched.incompatibilityReason.isEmpty());
+    }
+
+    // 3. ViceRipSession::buildFinalizedMergePayload() populates payload.characterMode accurately.
+    {
+        std::vector<std::array<uint8_t, 65536>> banks(1U);
+        banks[0].fill(0U);
+        std::array<uint8_t, 1024> color_ram { };
+        color_ram.fill(1U);
+        std::array<uint8_t, 64> vic_regs { };
+        vic_regs[0x11] = 0x5BU; // ECM bit 6 set
+        vic_regs[0x16] = 0x08U;
+        vic_regs[0x18] = 0x18U;
+        const auto snap_res = vchar64::vice::ViceSnapshot::fromRawMemory(
+            std::move(banks), color_ram, vic_regs, 0x03U, false, QStringLiteral("EcmModeCheck"));
+        QVERIFY(snap_res.isOk());
+
+        vchar64::vice::ViceRipSession session;
+        session.setSnapshot(snap_res.value());
+        vchar64::vice::ViceRipConfig cfg = vchar64::vice::ViceRipSession::makeDefaultConfig(*snap_res.value());
+        cfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_EXTENDED_COLOR);
+        session.setConfig(cfg);
+        QVERIFY(session.syncDirtyStages() != 0U);
+
+        vchar64::ViceMergeSelection sel;
+        sel.importCharset = true;
+        const vchar64::ViceMergePayload built = session.buildFinalizedMergePayload(sel);
+        QCOMPARE(built.characterMode, State::CHARACTER_MODE_EXTENDED_COLOR);
+    }
+
+    // 4. Non-VIC-II target HardwarePlatform (Atari 8-bit) produces a clear compatibilityWarning and report warning.
+    {
+        State atari_target;
+        atari_target.setHardwarePlatformDirect(vchar64::HardwarePlatform::kAtari8BitAntic);
+
+        vchar64::ViceMergePayload payload;
+        payload.characterMode = State::CHARACTER_MODE_HIRES;
+        payload.charset = State::makeDefaultCharsetBuffer();
+        payload.charset[0] = 0xAAU;
+        payload.tileProperties = State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 };
+
+        const vchar64::ViceMergeCompatibility compat = vchar64::CheckViceMergeCompatibility(atari_target, payload);
+        QVERIFY(compat.canMergeCharset);
+        QVERIFY(compat.incompatibilityReason.isEmpty());
+        QVERIFY(!compat.compatibilityWarning.isEmpty());
+        QVERIFY(compat.compatibilityWarning.contains(QStringLiteral("Atari")));
+
+        vchar64::ViceMergeSelection sel;
+        sel.importCharset = true;
+        const vchar64::Result<vchar64::ImportReport> merged = vchar64::ApplyViceMergeToState(atari_target, payload, sel);
+        QVERIFY2(merged.isOk(), qPrintable(merged.errorMessage()));
+        QVERIFY(!merged.value().warnings.isEmpty());
+    }
 }
 
 QTEST_GUILESS_MAIN(TestViceStudio)

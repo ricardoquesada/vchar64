@@ -403,9 +403,14 @@ RippedMapData RipMapBuffers(
             for (int x = 0; x < map_width; ++x) {
                 const size_t dest_index = static_cast<size_t>(y) * static_cast<size_t>(map_width)
                     + static_cast<size_t>(x);
-                const int screen_x = x * tile_width;
-                const int screen_y = y * tile_height;
-                const size_t screen_index = static_cast<size_t>(screen_y * 40 + screen_x);
+                const size_t screen_x = static_cast<size_t>(x) * static_cast<size_t>(tile_width);
+                const size_t screen_y = static_cast<size_t>(y) * static_cast<size_t>(tile_height);
+                if (screen_x >= 40U || screen_y >= 25U) {
+                    result.mapCells[dest_index] = uint16_t { 0U };
+                    result.colorCells[dest_index] = State::TILE_COLORS_DEFAULT;
+                    continue;
+                }
+                const size_t screen_index = screen_y * 40U + screen_x;
                 uint8_t top_left_char = ReadRamByte(ram_64k, map_base + static_cast<uint32_t>(screen_index));
                 if (is_ecm) {
                     top_left_char = static_cast<uint8_t>(top_left_char & 0x3FU);
