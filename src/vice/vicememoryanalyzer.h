@@ -44,6 +44,7 @@ limitations under the License.
 #include <QSize>
 #include <QString>
 
+#include "state.h"
 #include "vice/viceripper.h"
 #include "vice/vicesnapshot.h"
 
@@ -309,6 +310,13 @@ struct ViceMapScanResult {
 // Builds the pinned active VIC-II hardware telemetry summary directly from
 // snapshot's parsed telemetry and raw $D000..$D03F register file.
 [[nodiscard]] ActiveVicSummary BuildActiveVicSummary(const ViceSnapshot& snapshot) noexcept;
+
+// Copies `discovery`'s charset address, tile dimensions, count, layout, mode,
+// formulaic parameters, table address, and optional per-tile color RAM onto
+// `config` without modifying map or screen-override buffers.
+void ApplyTilesetDiscoveryToConfig(
+    const TilesetDiscovery& discovery,
+    ViceRipConfig& config) noexcept;
 
 // Pass A (Snapshot Open): performs active VIC-II pinning, register-safe 6502
 // VIC-II scanning, half/full 1bpp+2bpp charset detection with sprite & bitmap
