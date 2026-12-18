@@ -482,16 +482,22 @@ struct SampleGrid {
     const int cell_pixel_width = (is_multicolor_geometry && options.doubleWideSourcePixels) ? 4 : 8;
     constexpr int kCellPixelHeight = 8;
 
-    int chars_width = 0;
-    int chars_height = 0;
+    int64_t chars_width_i64 = 0;
+    int64_t chars_height_i64 = 0;
     switch (options.scaleMode) {
     case vchar64::ImageScaleMode::kOriginal:
-        chars_width = std::max(1, (source_size.width() + cell_pixel_width - 1) / cell_pixel_width);
-        chars_height = std::max(1, (source_size.height() + kCellPixelHeight - 1) / kCellPixelHeight);
+        chars_width_i64 = std::max<int64_t>(
+            1,
+            (static_cast<int64_t>(source_size.width()) + static_cast<int64_t>(cell_pixel_width) - 1)
+                / static_cast<int64_t>(cell_pixel_width));
+        chars_height_i64 = std::max<int64_t>(
+            1,
+            (static_cast<int64_t>(source_size.height()) + static_cast<int64_t>(kCellPixelHeight) - 1)
+                / static_cast<int64_t>(kCellPixelHeight));
         break;
     case vchar64::ImageScaleMode::kFitC64Screen:
-        chars_width = 40;
-        chars_height = 25;
+        chars_width_i64 = 40;
+        chars_height_i64 = 25;
         break;
     case vchar64::ImageScaleMode::kCustomChars:
         if (options.customCharSize.width() <= 0 || options.customCharSize.height() <= 0) {
@@ -499,23 +505,29 @@ struct SampleGrid {
                 vchar64::ErrorCode::InvalidDimensions,
                 QStringLiteral("Custom character dimensions must be positive"));
         }
-        chars_width = options.customCharSize.width();
-        chars_height = options.customCharSize.height();
+        chars_width_i64 = static_cast<int64_t>(options.customCharSize.width());
+        chars_height_i64 = static_cast<int64_t>(options.customCharSize.height());
         break;
+    default:
+        return vchar64::Result<TargetCanvasGeometry>::err(
+            vchar64::ErrorCode::InvalidDimensions,
+            QStringLiteral("Unsupported image scale mode"));
     }
 
-    const int64_t total_chars = static_cast<int64_t>(chars_width) * static_cast<int64_t>(chars_height);
-    if (chars_width > vchar64::kMaxOutputCharsPerAxis
-        || chars_height > vchar64::kMaxOutputCharsPerAxis
-        || total_chars > static_cast<int64_t>(vchar64::kMaxOutputTotalChars)) {
+    if (chars_width_i64 > static_cast<int64_t>(vchar64::kMaxOutputCharsPerAxis)
+        || chars_height_i64 > static_cast<int64_t>(vchar64::kMaxOutputCharsPerAxis)
+        || (chars_width_i64 * chars_height_i64) > static_cast<int64_t>(vchar64::kMaxOutputTotalChars)) {
         return vchar64::Result<TargetCanvasGeometry>::err(
             vchar64::ErrorCode::InvalidDimensions,
             QStringLiteral("Target canvas (%1x%2 chars) exceeds maximum bounds (%3 chars/axis, %4 total)")
-                .arg(chars_width)
-                .arg(chars_height)
+                .arg(chars_width_i64)
+                .arg(chars_height_i64)
                 .arg(vchar64::kMaxOutputCharsPerAxis)
                 .arg(vchar64::kMaxOutputTotalChars));
     }
+
+    const int chars_width = static_cast<int>(chars_width_i64);
+    const int chars_height = static_cast<int>(chars_height_i64);
 
     TargetCanvasGeometry geometry;
     geometry.chars_width = chars_width;
@@ -3385,19 +3397,26 @@ Result<ImageConversionOutput> convertIndexedToState(
                                      && (indexed.doubleWidePixels || options.doubleWideSourcePixels))
         ? 4
         : 8;
-    const int chars_width = std::max(1, (indexed.width + cell_pixel_width - 1) / cell_pixel_width);
-    const int chars_height = std::max(1, (indexed.height + 7) / 8);
+    const int64_t chars_width_i64 = std::max<int64_t>(
+        1,
+        (static_cast<int64_t>(indexed.width) + static_cast<int64_t>(cell_pixel_width) - 1)
+            / static_cast<int64_t>(cell_pixel_width));
+    const int64_t chars_height_i64 = std::max<int64_t>(
+        1,
+        (static_cast<int64_t>(indexed.height) + 7) / 8);
 
-    const int64_t total_chars = static_cast<int64_t>(chars_width) * static_cast<int64_t>(chars_height);
-    if (chars_width > kMaxOutputCharsPerAxis
-        || chars_height > kMaxOutputCharsPerAxis
-        || total_chars > static_cast<int64_t>(kMaxOutputTotalChars)) {
+    if (chars_width_i64 > static_cast<int64_t>(kMaxOutputCharsPerAxis)
+        || chars_height_i64 > static_cast<int64_t>(kMaxOutputCharsPerAxis)
+        || (chars_width_i64 * chars_height_i64) > static_cast<int64_t>(kMaxOutputTotalChars)) {
         return Result<ImageConversionOutput>::err(
             ErrorCode::InvalidDimensions,
             QStringLiteral("Indexed image character grid (%1x%2) exceeds maximum bounds")
-                .arg(chars_width)
-                .arg(chars_height));
+                .arg(chars_width_i64)
+                .arg(chars_height_i64));
     }
+
+    const int chars_width = static_cast<int>(chars_width_i64);
+    const int chars_height = static_cast<int>(chars_height_i64);
 
     const PaletteInfo palette = BuildActivePaletteInfo();
     const int sample_cell_width = is_multicolor_geometry ? 4 : 8;

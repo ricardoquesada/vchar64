@@ -153,6 +153,7 @@ private slots:
     void testForceFitMulticolorCrossPaletteAndPerCharTileMerge();
     void testPetsciiBundledRomsMetricsAndCrop();
     void testPetsciiBlankCellsMapToSpaceNotAtSign();
+    void testComputeTargetCanvasAndIndexedDimensionOverflowGuards();
 
 private:
     int _savedPalette = Palette::PEPTO;
@@ -2464,25 +2465,48 @@ void TestImageConverter::testForceFitMulticolorCrossPaletteAndPerCharTileMerge()
     // 2. FOREGROUND_COLOR_PER_CHAR forceFitTileLimit: color-agnostic tile merging pairs
     //    nearly identical shapes even when their first-seen cell colors differ.
     {
-        // Build 3 distinct 2x2 Hi-Res tiles (4x2 chars = 32x16 px -> 2x1 tiles? Need > 1024 for Text!).
-        // Verify clean PER_CHAR forceFitTileLimit completion on a 1,030-tile 2x2 Hi-Res grid.
-        constexpr int kTileCols = 52;
-        constexpr int kTileRows = 20; // 1,040 tiles (> 1,024 Text tile cap)
+        // Build 32 x 33 = 1,056 unique 2x1 Hi-Res tiles using only 65 unique sub-cell
+        // glyphs (32 left + 33 right << 256 char limit) so Pass 3 performs zero char
+        // merges and Pass 4 (MergeTilesToBudget) MUST merge 32 tiles down to 1,024.
+        // Left glyphs 0 and 1 differ by exactly 1 pixel while painted in different colors
+        // (White vs Yellow); all other distinct glyph pairs differ by >= 4 pixels.
+        constexpr int kTileCols = 32;
+        constexpr int kTileRows = 33; // 1,056 unique 2x1 tiles (> 1,024 Text tile cap).
         QImage grid_image(kTileCols * 16, kTileRows * 8, QImage::Format_ARGB32);
         grid_image.fill(Palette::getColor(0).rgba());
         for (int tile_y = 0; tile_y < kTileRows; ++tile_y) {
             for (int tile_x = 0; tile_x < kTileCols; ++tile_x) {
-                const int tile_id = (tile_y * kTileCols) + tile_x;
-                const QColor foreground_color = Palette::getColor(1 + (tile_id % 15));
+                const int color_index = (tile_x == 0)
+                    ? 1 // White
+                    : ((tile_x == 1) ? 7 : (1 + ((tile_x + tile_y) % 15))); // Yellow vs varied
+                const QColor foreground_color = Palette::getColor(color_index);
                 const int origin_x = tile_x * 16;
                 const int origin_y = tile_y * 8;
-                // Encode unique 12-bit pattern across row 0 of sub-cells (0,0) and (1,0).
-                for (int bit = 0; bit < 12; ++bit) {
-                    if (((tile_id >> bit) & 1) != 0) {
-                        grid_image.setPixelColor(origin_x + bit, origin_y, foreground_color);
+
+                // Left sub-cell (0,0): sentinel at (0,7).
+                grid_image.setPixelColor(origin_x, origin_y + 7, foreground_color);
+                if (tile_x == 1) {
+                    // Differs from tile_x == 0 by exactly 1 pixel at (1,0).
+                    grid_image.setPixelColor(origin_x + 1, origin_y, foreground_color);
+                } else if (tile_x >= 2) {
+                    for (int bit = 0; bit < 5; ++bit) {
+                        if (((tile_x >> bit) & 1) != 0) {
+                            for (int px = 2; px < 6; ++px) {
+                                grid_image.setPixelColor(origin_x + px, origin_y + 1 + bit, foreground_color);
+                            }
+                        }
                     }
                 }
+
+                // Right sub-cell (1,0): sentinel at (15,7) + 4-pixel-per-bit code for tile_y (0..32).
                 grid_image.setPixelColor(origin_x + 15, origin_y + 7, foreground_color);
+                for (int bit = 0; bit < 6; ++bit) {
+                    if (((tile_y >> bit) & 1) != 0) {
+                        for (int px = 2; px < 6; ++px) {
+                            grid_image.setPixelColor(origin_x + 8 + px, origin_y + bit, foreground_color);
+                        }
+                    }
+                }
             }
         }
 
@@ -2500,8 +2524,26 @@ void TestImageConverter::testForceFitMulticolorCrossPaletteAndPerCharTileMerge()
 
         const vchar64::Result<vchar64::ImageConversionOutput> convert_result = vchar64::convertImageToState(grid_image, options);
         QVERIFY2(convert_result.isOk(), qPrintable(convert_result.errorMessage()));
-        QVERIFY(!convert_result.value().stats.exceededTileLimit);
-        QVERIFY(convert_result.value().stats.finalTileCount <= State::kMaxArbitraryTiles);
+        const vchar64::ImageConversionStats& stats = convert_result.value().stats;
+        QCOMPARE(stats.mergedCharsCount, 0);
+        QCOMPARE(stats.finalCharCount, 65);
+        QCOMPARE(stats.uniqueTilesBeforeMerge, kTileCols * kTileRows);
+        QVERIFY(stats.uniqueTilesBeforeMerge > State::kMaxArbitraryTiles);
+        QCOMPARE(stats.mergedTilesCount, (kTileCols * kTileRows) - State::kMaxArbitraryTiles);
+        QVERIFY(stats.mergedTilesCount > 0);
+        QVERIFY(!stats.exceededTileLimit);
+        QCOMPARE(stats.finalTileCount, State::kMaxArbitraryTiles);
+
+        // All 32 merges must pair the 1-pixel-apart cross-color (tile_x == 0 vs tile_x == 1)
+        // tiles rather than same-color >=4-pixel-apart tiles.
+        const State& state = *convert_result.value().state;
+        int merged_cross_color_pairs = 0;
+        for (int tile_y = 0; tile_y < kTileRows; ++tile_y) {
+            if (state.getTileIndexFromMap(QPoint(0, tile_y)) == state.getTileIndexFromMap(QPoint(1, tile_y))) {
+                ++merged_cross_color_pairs;
+            }
+        }
+        QCOMPARE(merged_cross_color_pairs, (kTileCols * kTileRows) - State::kMaxArbitraryTiles);
     }
 }
 
@@ -2658,6 +2700,45 @@ void TestImageConverter::testPetsciiBlankCellsMapToSpaceNotAtSign()
         // Middle contrasting cell (1, 0) must pick a solid glyph (0xA0 inverted space) in contrast_color.
         QCOMPARE(state.getTileIndexFromMap(QPoint(1, 0)), 0xA0);
         QCOMPARE(state.getColorFromMap(QPoint(1, 0)), static_cast<int>(contrast_color));
+    }
+}
+
+void TestImageConverter::testComputeTargetCanvasAndIndexedDimensionOverflowGuards()
+{
+    // 1. Custom char canvas at INT_MAX must fail closed via int64_t bounds checks without UB.
+    {
+        QImage image(8, 8, QImage::Format_ARGB32);
+        image.fill(Qt::black);
+        vchar64::ImageConversionOptions options;
+        options.scaleMode = vchar64::ImageScaleMode::kCustomChars;
+        options.customCharSize = QSize(std::numeric_limits<int>::max(), std::numeric_limits<int>::max());
+        const vchar64::Result<vchar64::ImageConversionOutput> result = vchar64::convertImageToState(image, options);
+        QVERIFY(!result.isOk());
+        QCOMPARE(result.error().code, vchar64::ErrorCode::InvalidDimensions);
+    }
+
+    // 2. Invalid ImageScaleMode enumerator fails closed cleanly.
+    {
+        QImage image(8, 8, QImage::Format_ARGB32);
+        image.fill(Qt::black);
+        vchar64::ImageConversionOptions options;
+        options.scaleMode = static_cast<vchar64::ImageScaleMode>(99);
+        const vchar64::Result<vchar64::ImageConversionOutput> result = vchar64::convertImageToState(image, options);
+        QVERIFY(!result.isOk());
+        QCOMPARE(result.error().code, vchar64::ErrorCode::InvalidDimensions);
+    }
+
+    // 3. Indexed image exceeding kMaxOutputCharsPerAxis (odd pixel width testing ceiling div)
+    //    fails closed with InvalidDimensions.
+    {
+        vchar64::IndexedC64Image indexed;
+        indexed.width = (vchar64::kMaxOutputCharsPerAxis * 8) + 1;
+        indexed.height = 1;
+        indexed.pixels.assign(static_cast<size_t>(indexed.width), uint8_t { 0U });
+        vchar64::ImageConversionOptions options;
+        const vchar64::Result<vchar64::ImageConversionOutput> result = vchar64::convertIndexedToState(indexed, options);
+        QVERIFY(!result.isOk());
+        QCOMPARE(result.error().code, vchar64::ErrorCode::InvalidDimensions);
     }
 }
 
