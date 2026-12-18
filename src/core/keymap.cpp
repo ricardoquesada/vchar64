@@ -28,6 +28,8 @@ limitations under the License.
 #include <Qt>
 #include <QtTypes>
 
+#include "core/binaryio.h"
+
 namespace {
 
 constexpr uint8_t kKeyMapChunkVersion = 1U;
@@ -234,7 +236,7 @@ bool ParseKeyMapText(const QByteArray& content, KeyMapConfig* out_config, QStrin
         const QString key_text = line.left(equals_index).trimmed();
         const QString value_text = line.mid(equals_index + 1).trimmed();
         if (key_text.compare(QLatin1String("name"), Qt::CaseInsensitive) == 0) {
-            parsed.customName = value_text.left(32);
+            parsed.customName = SanitizePrintableAsciiName(value_text, 32);
             continue;
         }
         uint8_t ascii_key = 0U;
@@ -267,9 +269,10 @@ QByteArray FormatKeyMapText(const KeyMapConfig& config)
         : BuildKeyMapPresetTable(config.preset);
     QByteArray output;
     output.append("# VChar64 Key Map (.kmp)\n");
-    if (!config.customName.isEmpty()) {
+    const QString sanitized_name = SanitizePrintableAsciiName(config.customName, 32);
+    if (!sanitized_name.isEmpty()) {
         output.append("name=");
-        output.append(config.customName.toUtf8());
+        output.append(sanitized_name.toLatin1());
         output.append("\n");
     }
     for (uint8_t ascii = 0x20U; ascii <= 0x7EU; ++ascii) {
@@ -286,7 +289,7 @@ QByteArray SerializeKeyMapChunk(const KeyMapConfig& config)
     QByteArray payload;
     payload.append(static_cast<char>(kKeyMapChunkVersion));
     payload.append(static_cast<char>(static_cast<uint8_t>(config.preset)));
-    const QByteArray encoded_name = config.customName.trimmed().toLatin1().left(32);
+    const QByteArray encoded_name = SanitizePrintableAsciiBytes(config.customName, 32U);
     payload.append(static_cast<char>(static_cast<uint8_t>(encoded_name.size())));
     payload.append(encoded_name);
     if (config.preset == KeyMapPreset::kUserCustom) {
@@ -305,17 +308,23 @@ bool DeserializeKeyMapChunk(const QByteArray& payload, KeyMapConfig* out_config)
     const uint8_t name_length = static_cast<uint8_t>(static_cast<unsigned char>(payload[2]));
     if (version != kKeyMapChunkVersion
         || preset_raw > static_cast<uint8_t>(KeyMapPreset::kUserCustom)
-        || 3 + name_length > payload.size()) {
+        || name_length > 32U) {
+        return false;
+    }
+
+    const KeyMapPreset preset = static_cast<KeyMapPreset>(preset_raw);
+    const qsizetype expected_size = static_cast<qsizetype>(3U + name_length)
+        + (preset == KeyMapPreset::kUserCustom ? 128 : 0);
+    if (payload.size() != expected_size) {
         return false;
     }
 
     KeyMapConfig parsed;
-    parsed.preset = static_cast<KeyMapPreset>(preset_raw);
-    parsed.customName = QString::fromLatin1(payload.constData() + 3, static_cast<qsizetype>(name_length));
+    parsed.preset = preset;
+    parsed.customName = SanitizePrintableAsciiName(
+        QString::fromLatin1(payload.constData() + 3, static_cast<qsizetype>(name_length)),
+        32);
     if (parsed.preset == KeyMapPreset::kUserCustom) {
-        if (3 + name_length + 128 > payload.size()) {
-            return false;
-        }
         for (size_t i = 0U; i < 128U; ++i) {
             parsed.customTable[i] = static_cast<uint8_t>(
                 static_cast<unsigned char>(payload[static_cast<qsizetype>(3 + name_length + static_cast<int>(i))]));

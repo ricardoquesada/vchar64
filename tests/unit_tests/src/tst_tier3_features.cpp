@@ -28,6 +28,7 @@ limitations under the License.
 #include <QObject>
 #include <QPoint>
 #include <QProcess>
+#include <QScopeGuard>
 #include <QSize>
 #include <QString>
 #include <QTemporaryDir>
@@ -40,6 +41,7 @@ limitations under the License.
 #include "core/materialpalette.h"
 #include "core/result.h"
 #include "core/terrainset.h"
+#include "palette.h"
 #include "state.h"
 #include "stateexport.h"
 #include "stateimport.h"
@@ -160,6 +162,32 @@ void TestTier3Features::testCharCycleAnimationsHrAndMc()
 
 void TestTier3Features::testHardwareProfilesAndPalettes()
 {
+    // Verify C64 VIC-II profile uses a fixed canonical Pepto RGB table and is immune to
+    // any active custom palette loaded in Palette before/during GetHardwareProfile().
+    const int saved_palette = Palette::activePalette();
+    const bool had_custom = Palette::hasCustomPalette();
+    std::array<QColor, Palette::kColorCount> saved_colors { };
+    for (int i = 0; i < Palette::kColorCount; ++i) {
+        saved_colors[static_cast<size_t>(i)] = Palette::getColor(i);
+    }
+    const auto restore_palette = qScopeGuard([&]() {
+        if (had_custom) {
+            Palette::setCustomPalette(saved_colors);
+        } else {
+            Palette::setActivePalette(saved_palette);
+        }
+    });
+
+    std::array<QColor, Palette::kColorCount> sentinel_palette { };
+    sentinel_palette.fill(QColor(0x12, 0x34, 0x56));
+    Palette::setCustomPalette(sentinel_palette);
+
+    const vchar64::HardwareProfile& c64 = vchar64::GetHardwareProfile(vchar64::HardwarePlatform::kC64VicII);
+    QCOMPARE(c64.previewPalette16[0], QColor(0x00, 0x00, 0x00));
+    QCOMPARE(c64.previewPalette16[1], QColor(0xFF, 0xFF, 0xFF));
+    QCOMPARE(c64.previewPalette16[2], QColor(0x68, 0x37, 0x2B));
+    QCOMPARE(c64.previewPalette16[6], QColor(0x35, 0x28, 0x79));
+
     QCOMPARE(vchar64::AllHardwareProfiles().size(), size_t { 5U });
 
     const vchar64::HardwareProfile& atari = vchar64::GetHardwareProfile(vchar64::HardwarePlatform::kAtari8BitAntic);
@@ -257,15 +285,60 @@ void TestTier3Features::testStateUndoRedoAndV6RoundTrip()
 
     state.setHardwarePlatform(vchar64::HardwarePlatform::kAtari8BitAntic);
     QCOMPARE(state.hardwarePlatform(), vchar64::HardwarePlatform::kAtari8BitAntic);
+    QCOMPARE(state.getKeyboardMapping(), State::KEYBOARD_MAPPING_ATARI8);
     state.undo();
     QCOMPARE(state.hardwarePlatform(), vchar64::HardwarePlatform::kC64VicII);
+    QCOMPARE(state.getKeyboardMapping(), State::KEYBOARD_MAPPING_C64);
     state.redo();
     QCOMPARE(state.hardwarePlatform(), vchar64::HardwarePlatform::kAtari8BitAntic);
+    QCOMPARE(state.getKeyboardMapping(), State::KEYBOARD_MAPPING_ATARI8);
+
+    // Bidirectional SetKeyMapConfigCommand::undo() / redo() with _keyboardMapping restoration.
+    {
+        State keymap_state;
+        vchar64::KeyMapConfig lower_cfg;
+        lower_cfg.preset = vchar64::KeyMapPreset::kC64LowerScreen;
+        lower_cfg.customTable = vchar64::BuildKeyMapPresetTable(lower_cfg.preset);
+        keymap_state.setKeyMapConfig(lower_cfg);
+        QCOMPARE(keymap_state.getKeyboardMapping(), State::KEYBOARD_MAPPING_C64);
+
+        vchar64::KeyMapConfig atari_cfg;
+        atari_cfg.preset = vchar64::KeyMapPreset::kAtari8BitInternal;
+        atari_cfg.customTable = vchar64::BuildKeyMapPresetTable(atari_cfg.preset);
+        keymap_state.setKeyMapConfig(atari_cfg);
+        QCOMPARE(keymap_state.keyMapConfig(), atari_cfg);
+        QCOMPARE(keymap_state.getKeyboardMapping(), State::KEYBOARD_MAPPING_ATARI8);
+
+        keymap_state.undo();
+        QCOMPARE(keymap_state.keyMapConfig(), lower_cfg);
+        QCOMPARE(keymap_state.getKeyboardMapping(), State::KEYBOARD_MAPPING_C64);
+        keymap_state.redo();
+        QCOMPARE(keymap_state.keyMapConfig(), atari_cfg);
+        QCOMPARE(keymap_state.getKeyboardMapping(), State::KEYBOARD_MAPPING_ATARI8);
+
+        // Reverse direction: kAtari8BitInternal -> kC64UpperScreen -> undo -> redo.
+        vchar64::KeyMapConfig upper_cfg;
+        upper_cfg.preset = vchar64::KeyMapPreset::kC64UpperScreen;
+        upper_cfg.customTable = vchar64::BuildKeyMapPresetTable(upper_cfg.preset);
+        keymap_state.setKeyMapConfig(upper_cfg);
+        QCOMPARE(keymap_state.getKeyboardMapping(), State::KEYBOARD_MAPPING_C64);
+
+        keymap_state.undo();
+        QCOMPARE(keymap_state.keyMapConfig(), atari_cfg);
+        QCOMPARE(keymap_state.getKeyboardMapping(), State::KEYBOARD_MAPPING_ATARI8);
+        keymap_state.redo();
+        QCOMPARE(keymap_state.keyMapConfig(), upper_cfg);
+        QCOMPARE(keymap_state.getKeyboardMapping(), State::KEYBOARD_MAPPING_C64);
+    }
 
     vchar64::KeyMapConfig keymap_config;
     keymap_config.preset = vchar64::KeyMapPreset::kPetsciiUnshifted;
     keymap_config.customTable = vchar64::BuildKeyMapPresetTable(keymap_config.preset);
     state.setKeyMapConfig(keymap_config);
+    QCOMPARE(state.keyMapConfig(), keymap_config);
+    state.undo();
+    QVERIFY(state.keyMapConfig().isDefault());
+    state.redo();
     QCOMPARE(state.keyMapConfig(), keymap_config);
 
     // 3. Full v6 .vchar64proj round-trip.
@@ -427,6 +500,48 @@ void TestTier3Features::testKmpParserEqualsLiteralAndRejectsNonAsciiQuotedTokens
         vchar64::KeyMapConfig parsed;
         QString error_message;
         QVERIFY(!vchar64::ParseKeyMapText(high_latin1_kmp, &parsed, &error_message));
+    }
+
+    // 3. Wave 3: FormatKeyMapText sanitizes CR/LF from customName to prevent .kmp line injection.
+    {
+        vchar64::KeyMapConfig hostile;
+        hostile.preset = vchar64::KeyMapPreset::kUserCustom;
+        hostile.customName = QStringLiteral("Evil\n$41=$99\r\nName");
+        hostile.customTable = vchar64::BuildKeyMapPresetTable(vchar64::KeyMapPreset::kC64UpperScreen);
+        const uint8_t expected_a = hostile.customTable[static_cast<size_t>('A')];
+        QVERIFY(expected_a != 0x99U);
+
+        const QByteArray formatted = vchar64::FormatKeyMapText(hostile);
+        QVERIFY(!formatted.contains("\n$41=$99"));
+
+        vchar64::KeyMapConfig reparsed;
+        QString error_message;
+        QVERIFY2(vchar64::ParseKeyMapText(formatted, &reparsed, &error_message), qPrintable(error_message));
+        QVERIFY(!reparsed.customName.contains(QLatin1Char('\n')));
+        QVERIFY(!reparsed.customName.contains(QLatin1Char('\r')));
+        QCOMPARE(reparsed.customTable[static_cast<size_t>('A')], expected_a);
+
+        // DeserializeKeyMapChunk rejects name_length > 32, rejects trailing bytes, and sanitizes control chars.
+        QByteArray overlong_chunk;
+        overlong_chunk.append(static_cast<char>(1)); // version
+        overlong_chunk.append(static_cast<char>(static_cast<uint8_t>(vchar64::KeyMapPreset::kC64UpperScreen)));
+        overlong_chunk.append(static_cast<char>(33)); // > 32 max name length
+        overlong_chunk.append(QByteArray(33, 'A'));
+        vchar64::KeyMapConfig decoded;
+        QVERIFY(!vchar64::DeserializeKeyMapChunk(overlong_chunk, &decoded));
+
+        QByteArray valid_chunk = vchar64::SerializeKeyMapChunk(hostile);
+        QByteArray trailing_chunk = valid_chunk;
+        trailing_chunk.append('\x00');
+        QVERIFY(!vchar64::DeserializeKeyMapChunk(trailing_chunk, &decoded));
+
+        QByteArray control_name_chunk;
+        control_name_chunk.append(static_cast<char>(1));
+        control_name_chunk.append(static_cast<char>(static_cast<uint8_t>(vchar64::KeyMapPreset::kC64UpperScreen)));
+        control_name_chunk.append(static_cast<char>(6));
+        control_name_chunk.append("A\nB\rC ", 6);
+        QVERIFY(vchar64::DeserializeKeyMapChunk(control_name_chunk, &decoded));
+        QCOMPARE(decoded.customName, QStringLiteral("ABC"));
     }
 }
 

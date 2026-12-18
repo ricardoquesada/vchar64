@@ -81,14 +81,14 @@ struct HardwareProfile {
 };
 
 // Returns the static `HardwareProfile` descriptor for `platform`.
-[[nodiscard]] const HardwareProfile& GetHardwareProfile(HardwarePlatform platform) noexcept;
+[[nodiscard]] const HardwareProfile& GetHardwareProfile(HardwarePlatform platform);
 
 // Returns all built-in hardware profiles in enum order.
 [[nodiscard]] const std::vector<HardwareProfile>& AllHardwareProfiles();
 
 // Parses a case-insensitive CLI platform name (`c64`, `atari`, `ted`, `c16`,
 // `vdc`, `c128`, or `zx`) into `outPlatform`.
-[[nodiscard]] bool ParseHardwarePlatformName(const QString& name, HardwarePlatform* outPlatform) noexcept;
+[[nodiscard]] bool ParseHardwarePlatformName(const QString& name, HardwarePlatform* outPlatform);
 
 // Serializes `platform` into a v6 "HWP0" metadata chunk payload.
 [[nodiscard]] QByteArray SerializeHardwareProfileChunk(HardwarePlatform platform);

@@ -90,6 +90,32 @@ constexpr double kPi = 3.14159265358979323846;
         std::clamp(static_cast<int>(std::lround(blue * 255.0)), 0, 255));
 }
 
+// Returns the canonical built-in C64 VIC-II Pepto 16-color RGB palette.
+// Using a fixed compile-time table keeps `AllHardwareProfiles()` pure and
+// immune to whatever custom `.vpl` or preset palette happens to be active on
+// first call.
+[[nodiscard]] std::array<QColor, 16> MakeC64VicIIPalette() noexcept
+{
+    return { {
+        QColor(0x00, 0x00, 0x00), // 0: Black.
+        QColor(0xFF, 0xFF, 0xFF), // 1: White.
+        QColor(0x68, 0x37, 0x2B), // 2: Red.
+        QColor(0x70, 0xA4, 0xB2), // 3: Cyan.
+        QColor(0x6F, 0x3D, 0x86), // 4: Violet.
+        QColor(0x58, 0x8D, 0x43), // 5: Green.
+        QColor(0x35, 0x28, 0x79), // 6: Blue.
+        QColor(0xB8, 0xC7, 0x6F), // 7: Yellow.
+        QColor(0x6F, 0x4F, 0x25), // 8: Orange.
+        QColor(0x43, 0x39, 0x00), // 9: Brown.
+        QColor(0x9A, 0x67, 0x59), // 10: Light Red.
+        QColor(0x44, 0x44, 0x44), // 11: Dark Grey.
+        QColor(0x6C, 0x6C, 0x6C), // 12: Grey.
+        QColor(0x9A, 0xD2, 0x84), // 13: Light Green.
+        QColor(0x6C, 0x5E, 0xB5), // 14: Light Blue.
+        QColor(0x95, 0x95, 0x95), // 15: Light Grey.
+    } };
+}
+
 // Returns the standard 16-color Commodore 128 VDC RGBI palette.
 [[nodiscard]] std::array<QColor, 16> MakeVdcPalette() noexcept
 {
@@ -158,9 +184,7 @@ constexpr double kPi = 3.14159265358979323846;
     c64.usesBit7ColorSelect = false;
     c64.supportsMulticolorBit3 = true;
     c64.attributeModel = HardwareAttributeModel::kVicIIColorRam4Bit;
-    for (int i = 0; i < 16; ++i) {
-        c64.previewPalette16[static_cast<size_t>(i)] = Palette::getColor(i);
-    }
+    c64.previewPalette16 = MakeC64VicIIPalette();
     profiles.push_back(c64);
 
     // 1: Atari 8-bit ANTIC Mode 4/5.
@@ -252,7 +276,7 @@ QColor HardwareProfile::nativeColor(int index) const noexcept
     return Palette::getColor(index);
 }
 
-const HardwareProfile& GetHardwareProfile(HardwarePlatform platform) noexcept
+const HardwareProfile& GetHardwareProfile(HardwarePlatform platform)
 {
     const std::vector<HardwareProfile>& profiles = AllHardwareProfiles();
     const size_t platform_index = static_cast<size_t>(platform);
@@ -266,7 +290,7 @@ const std::vector<HardwareProfile>& AllHardwareProfiles()
     return *kProfiles;
 }
 
-bool ParseHardwarePlatformName(const QString& name, HardwarePlatform* out_platform) noexcept
+bool ParseHardwarePlatformName(const QString& name, HardwarePlatform* out_platform)
 {
     if (out_platform == nullptr) {
         return false;
