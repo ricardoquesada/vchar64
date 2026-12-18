@@ -145,6 +145,9 @@ TilePropertiesDialog::~TilePropertiesDialog()
 
 void TilePropertiesDialog::on_buttonBox_accepted()
 {
+    if (_state.isNull()) {
+        return;
+    }
     const int tile_width = ui->spinBoxSizeX->value();
     const int tile_height = ui->spinBoxSizeY->value();
     const State::TileLayoutMode layout_mode = SelectedTileLayoutMode(ui->comboBoxLayoutMode);

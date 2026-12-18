@@ -73,7 +73,6 @@ private:
     void syncEntityEditors();
     void syncZoneEditors();
 
-    State* _state = nullptr;
     std::vector<vchar64::EntityType> _types;
     vchar64::MapEntityLayer _layer;
 

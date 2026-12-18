@@ -84,7 +84,9 @@ int main(int argc, char* argv[])
     main_window->readSettings();
 
     // Connect Finder file-open routing before showing the window so early macOS
-    // QEvent::FileOpen arrivals during startup are never dropped.
+    // QEvent::FileOpen arrivals during startup are never dropped. MainWindow's
+    // openExternalPaths() defers paths whenever a modal dialog is active and
+    // flushes them safely once modal execution completes.
     bool opened_external_file = false;
     QObject::connect(
         &app,

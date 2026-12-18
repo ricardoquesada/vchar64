@@ -66,7 +66,6 @@ constexpr int kColorSwatchHeightPx = 14;
 
 EntityEditorDialog::EntityEditorDialog(State* state, QWidget* parent)
     : QDialog(parent)
-    , _state(state)
     , _types(state != nullptr ? state->entityTypes() : std::vector<vchar64::EntityType> { })
     , _layer(state != nullptr ? state->entityLayer() : vchar64::MapEntityLayer { })
 {

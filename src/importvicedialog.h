@@ -41,6 +41,7 @@ limitations under the License.
 #include <QLineEdit>
 #include <QMenu>
 #include <QPoint>
+#include <QPointer>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QRect>
@@ -224,7 +225,7 @@ private:
     void onMapCanvasHovered(const QPoint& cell);
     void onMapCanvasCellActivated(const QPoint& cell);
 
-    const State* _activeState = nullptr;
+    QPointer<const State> _activeState;
     QString _activeDocumentTitle;
 
     vchar64::vice::ViceRipSession _session;

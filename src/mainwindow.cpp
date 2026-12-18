@@ -499,17 +499,18 @@ bool MainWindow::saveDocument(State* target_state)
 
 bool MainWindow::saveAsDocument(State* target_state)
 {
-    if (target_state == nullptr) {
+    QPointer<State> guarded_state(target_state);
+    if (!isLiveSessionState(guarded_state)) {
         return false;
     }
 
-    if (target_state == getState()) {
+    if (guarded_state.data() == getState()) {
         commitPendingMetadataEdits();
     }
 
-    QString suggested_path = target_state->getSavedFilename();
+    QString suggested_path = guarded_state->getSavedFilename();
     if (suggested_path.isEmpty()) {
-        suggested_path = target_state->getLoadedFilename();
+        suggested_path = guarded_state->getLoadedFilename();
     }
 
     if (!suggested_path.isEmpty() && !suggested_path.startsWith(QLatin1String(":/"))) {
@@ -527,11 +528,11 @@ bool MainWindow::saveAsDocument(State* target_state)
         tr("Save Project"),
         suggested_path,
         tr("VChar64 project(*.vchar64proj)"));
-    if (filename.isEmpty()) {
+    if (filename.isEmpty() || !isLiveSessionState(guarded_state)) {
         return false;
     }
 
-    const vchar64::Result<void> save_result = target_state->saveProject(filename);
+    const vchar64::Result<void> save_result = guarded_state->saveProject(filename);
     if (!save_result.isOk()) {
         QMessageBox::warning(
             this,
@@ -543,7 +544,7 @@ bool MainWindow::saveAsDocument(State* target_state)
 
     const QFileInfo saved_info(filename);
     Preferences::getInstance().setLastDirectory(Preferences::FileDialogKind::Project, saved_info.absolutePath());
-    setDocumentPathAndTitle(target_state, saved_info.filePath(), saved_info.baseName());
+    setDocumentPathAndTitle(guarded_state.data(), saved_info.filePath(), saved_info.baseName());
 
     setRecentFile(filename);
     updateWindowModifiedFlag();
@@ -556,13 +557,16 @@ bool MainWindow::closeDocument(int index)
         return false;
     }
 
-    State* const closing_state = _sessions[static_cast<size_t>(index)].state.get();
-    if (!maybeSaveDocument(closing_state)) {
+    const QPointer<State> closing_state(_sessions[static_cast<size_t>(index)].state.get());
+    if (!maybeSaveDocument(closing_state.data())) {
         return false;
+    }
+    if (closing_state.isNull()) {
+        return true;
     }
 
     // Re-locate by pointer in case saveAsDocument() or another event reordered tabs.
-    const int current_index = findSessionIndexByState(closing_state);
+    const int current_index = findSessionIndexByState(closing_state.data());
     if (current_index < 0) {
         return true;
     }
@@ -635,6 +639,19 @@ void MainWindow::openDefaultDocument()
 bool MainWindow::openExternalPaths(const QStringList& paths)
 {
     if (paths.isEmpty()) {
+        return false;
+    }
+
+    // Defer external open requests (e.g. macOS Finder QEvent::FileOpen) while
+    // an application-modal dialog is executing so nested modal event loops
+    // never open, switch, or destroy documents underneath active callers.
+    if (QWidget* const active_modal = QApplication::activeModalWidget(); active_modal != nullptr) {
+        for (const QString& raw_path : paths) {
+            if (!raw_path.isEmpty() && !_deferredExternalPaths.contains(raw_path)) {
+                _deferredExternalPaths.append(raw_path);
+            }
+        }
+        watchActiveModalWidget(active_modal);
         return false;
     }
 
@@ -728,7 +745,14 @@ void MainWindow::readSettings()
         _ui->actionPalette_5,
     };
     const int palette_index = std::clamp(preferences.getPalette(), 0, Palette::kPaletteCount - 1);
-    actions[static_cast<size_t>(palette_index)]->trigger();
+    const QString custom_vpl_path = preferences.getCustomVplPath();
+    // Apply the persisted built-in palette without triggering activatePalette(),
+    // which clears `palette/customVplPath` for explicit user menu selections.
+    Palette::setActivePalette(palette_index);
+    for (size_t i = 0U; i < actions.size(); ++i) {
+        const QSignalBlocker blocker(actions[i]);
+        actions[i]->setChecked(static_cast<int>(i) == palette_index);
+    }
 
     const bool luminance_order = preferences.getPaletteLuminanceOrder();
     if (_actionPaletteLuminanceOrder != nullptr) {
@@ -737,8 +761,7 @@ void MainWindow::readSettings()
     }
     _ui->paletteWidget->setLuminanceOrder(luminance_order);
 
-    const QString custom_vpl_path = preferences.getCustomVplPath();
-    if (!custom_vpl_path.isEmpty() && QFileInfo::exists(custom_vpl_path)) {
+    if (!custom_vpl_path.isEmpty() && QFileInfo(custom_vpl_path).isFile()) {
         if (Palette::loadVplFile(custom_vpl_path)) {
             for (QAction* const preset_action : actions) {
                 const QSignalBlocker blocker(preset_action);
@@ -746,6 +769,12 @@ void MainWindow::readSettings()
             }
         }
     }
+
+    _ui->dockWidget_colors->update();
+    _ui->tilesetWidget->update();
+    _ui->charsetWidget->update();
+    _ui->tileEditorWidget->update();
+    _ui->mapWidget->update();
 
     const bool crt_preview = preferences.getCrtPreviewEnabled();
     if (_actionToggleCrtPreview != nullptr) {
@@ -1442,6 +1471,13 @@ MainWindow::~MainWindow()
 {
     _isShuttingDown = true;
 
+    if (_observedModalWidget != nullptr) {
+        _observedModalWidget->removeEventFilter(this);
+        disconnect(_observedModalWidgetConnection);
+        _observedModalWidget.clear();
+    }
+    _deferredExternalPaths.clear();
+
     if (_activeRelay) {
         _activeRelay->setActiveState(nullptr);
     }
@@ -1778,27 +1814,27 @@ void MainWindow::createActions()
     connect(_ui->actionRemove_Duplicate_Chars, &QAction::triggered, this, [this]() {
         vchar64::AssetOptimizationOptions options;
         options.removeDuplicateChars = true;
-        applyOptimization(options, tr("Remove Duplicate Chars"));
+        applyOptimization(getState(), options, tr("Remove Duplicate Chars"));
     });
     connect(_ui->actionRemove_Duplicate_Tiles, &QAction::triggered, this, [this]() {
         vchar64::AssetOptimizationOptions options;
         options.removeDuplicateTiles = true;
-        applyOptimization(options, tr("Remove Duplicate Tiles"));
+        applyOptimization(getState(), options, tr("Remove Duplicate Tiles"));
     });
     connect(_ui->actionRemove_Unused_Chars, &QAction::triggered, this, [this]() {
         vchar64::AssetOptimizationOptions options;
         options.removeUnusedChars = true;
-        applyOptimization(options, tr("Remove Unused Chars"));
+        applyOptimization(getState(), options, tr("Remove Unused Chars"));
     });
     connect(_ui->actionRemove_Unused_Tiles, &QAction::triggered, this, [this]() {
         vchar64::AssetOptimizationOptions options;
         options.removeUnusedTiles = true;
-        applyOptimization(options, tr("Remove Unused Tiles"));
+        applyOptimization(getState(), options, tr("Remove Unused Tiles"));
     });
     connect(_ui->actionSort_Tiles_By_Color, &QAction::triggered, this, [this]() {
         vchar64::AssetOptimizationOptions options;
         options.tileSortMode = vchar64::TileSortMode::kColorIndex;
-        applyOptimization(options, tr("Sort Tiles by Color"));
+        applyOptimization(getState(), options, tr("Sort Tiles by Color"));
     });
 
     ServerPreview* const server_preview = ServerPreview::getInstance();
@@ -2783,87 +2819,94 @@ void MainWindow::setMaterialVisionEnabled(bool enabled)
 
 void MainWindow::runMaterialPaletteDialog()
 {
-    State* const state = getState();
-    if (state == nullptr) {
+    const QPointer<State> target_state(getState());
+    if (!isLiveSessionState(target_state)) {
         return;
     }
-    MaterialPaletteDialog dialog(state->materialPalette(), this);
-    if (dialog.exec() == QDialog::Accepted) {
-        state->setMaterialPalette(dialog.resultPalette());
+    MaterialPaletteDialog dialog(target_state->materialPalette(), this);
+    if (dialog.exec() == QDialog::Accepted && isLiveSessionState(target_state)) {
+        target_state->setMaterialPalette(dialog.resultPalette());
     }
 }
 
 void MainWindow::runTerrainEditorDialog()
 {
-    State* const state = getState();
-    if (state == nullptr) {
+    const QPointer<State> target_state(getState());
+    if (!isLiveSessionState(target_state)) {
         return;
     }
-    TerrainEditorDialog dialog(*state, this);
-    if (dialog.exec() == QDialog::Accepted) {
-        state->setTerrainSets(dialog.resultTerrainSets());
-        syncTerrainSelector(state);
+    TerrainEditorDialog dialog(*target_state, this);
+    if (dialog.exec() == QDialog::Accepted && isLiveSessionState(target_state)) {
+        target_state->setTerrainSets(dialog.resultTerrainSets());
+        if (target_state.data() == getState()) {
+            syncTerrainSelector(target_state.data());
+        }
     }
 }
 
 void MainWindow::runEntityEditorDialog()
 {
-    State* const state = getState();
-    if (state == nullptr) {
+    const QPointer<State> target_state(getState());
+    if (!isLiveSessionState(target_state)) {
         return;
     }
-    EntityEditorDialog dialog(state, this);
-    if (dialog.exec() != QDialog::Accepted) {
+    const int target_map_index = target_state->getMapIndex();
+    EntityEditorDialog dialog(target_state.data(), this);
+    if (dialog.exec() != QDialog::Accepted || !isLiveSessionState(target_state)) {
         return;
     }
 
-    const bool types_changed = (dialog.entityTypes() != state->entityTypes());
-    const bool layer_changed = (dialog.editedLayer() != state->entityLayer());
+    const bool map_index_valid = (target_map_index >= 0 && target_map_index < target_state->getMapCount());
+    const bool types_changed = (dialog.entityTypes() != target_state->entityTypes());
+    const bool layer_changed = map_index_valid
+        && (dialog.editedLayer() != target_state->entityLayer(target_map_index));
     if (!types_changed && !layer_changed) {
         return;
     }
 
-    QUndoStack* const undo_stack = state->getUndoStack();
+    QUndoStack* const undo_stack = target_state->getUndoStack();
     if (types_changed && layer_changed && undo_stack != nullptr) {
         undo_stack->beginMacro(tr("Edit Entities & Trigger Zones"));
-        state->setEntityTypes(dialog.entityTypes());
-        state->setMapEntityLayer(state->getMapIndex(), dialog.editedLayer());
+        target_state->setEntityTypes(dialog.entityTypes());
+        target_state->setMapEntityLayer(target_map_index, dialog.editedLayer());
         undo_stack->endMacro();
     } else if (types_changed) {
-        state->setEntityTypes(dialog.entityTypes());
+        target_state->setEntityTypes(dialog.entityTypes());
     } else {
-        state->setMapEntityLayer(state->getMapIndex(), dialog.editedLayer());
+        target_state->setMapEntityLayer(target_map_index, dialog.editedLayer());
     }
-    syncEntityTypeSelector(state);
+    if (target_state.data() == getState()) {
+        syncEntityTypeSelector(target_state.data());
+    }
 }
 
 void MainWindow::runAnimationEditorDialog()
 {
-    State* const state = getState();
-    if (state == nullptr) {
+    const QPointer<State> target_state(getState());
+    if (!isLiveSessionState(target_state)) {
         return;
     }
-    AnimationEditorDialog dialog(state, this);
-    if (dialog.exec() != QDialog::Accepted) {
+    AnimationEditorDialog dialog(target_state.data(), this);
+    if (dialog.exec() != QDialog::Accepted || !isLiveSessionState(target_state)) {
         return;
     }
-    if (dialog.animationSet() != state->animationSet()) {
-        state->setAnimationSet(dialog.animationSet());
+    if (dialog.animationSet() != target_state->animationSet()) {
+        target_state->setAnimationSet(dialog.animationSet());
     }
 }
 
 void MainWindow::runKeyMapEditorDialog()
 {
-    State* const state = getState();
-    if (state == nullptr) {
+    const QPointer<State> target_state(getState());
+    if (!isLiveSessionState(target_state)) {
         return;
     }
-    KeyMapEditorDialog dialog(state, this);
-    if (dialog.exec() != QDialog::Accepted) {
+    KeyMapEditorDialog dialog(target_state.data(), this);
+    if (dialog.exec() != QDialog::Accepted || !isLiveSessionState(target_state)) {
         return;
     }
-    if (dialog.keyMapConfig() != state->keyMapConfig()) {
-        state->setKeyMapConfig(dialog.keyMapConfig());
+    if (dialog.keyMapConfig() != target_state->keyMapConfig()) {
+        target_state->setKeyMapConfig(dialog.keyMapConfig());
         showMessageOnStatusBar(
             tr("Text Key Map set to %1")
                 .arg(QString::fromLatin1(vchar64::KeyMapPresetDisplayName(dialog.keyMapConfig().preset))));
@@ -2872,17 +2915,17 @@ void MainWindow::runKeyMapEditorDialog()
 
 void MainWindow::runHardwareProfileDialog()
 {
-    State* const state = getState();
-    if (state == nullptr) {
+    const QPointer<State> target_state(getState());
+    if (!isLiveSessionState(target_state)) {
         return;
     }
-    HardwareProfileDialog dialog(state, this);
-    if (dialog.exec() != QDialog::Accepted) {
+    HardwareProfileDialog dialog(target_state.data(), this);
+    if (dialog.exec() != QDialog::Accepted || !isLiveSessionState(target_state)) {
         return;
     }
     const vchar64::HardwarePlatform chosen = dialog.selectedPlatform();
-    if (chosen != state->hardwarePlatform()) {
-        state->setHardwarePlatform(chosen);
+    if (chosen != target_state->hardwarePlatform()) {
+        target_state->setHardwarePlatform(chosen);
     }
     const vchar64::HardwareProfile& profile = vchar64::GetHardwareProfile(chosen);
     if (dialog.applyPaletteRequested()) {
@@ -2905,13 +2948,13 @@ void MainWindow::runHardwareProfileDialog()
 
 void MainWindow::runSwapPensDialog()
 {
-    State* const state = getState();
-    if (state == nullptr) {
+    const QPointer<State> target_state(getState());
+    if (!isLiveSessionState(target_state)) {
         return;
     }
     const std::vector<int> selected_chars = _ui->charsetWidget->selectedCharIndices();
-    SwapPensDialog dialog(*state, selected_chars.size() > 1U, this);
-    if (dialog.exec() != QDialog::Accepted) {
+    SwapPensDialog dialog(*target_state, selected_chars.size() > 1U, this);
+    if (dialog.exec() != QDialog::Accepted || !isLiveSessionState(target_state)) {
         return;
     }
     const int pen_a = dialog.penA();
@@ -2921,19 +2964,19 @@ void MainWindow::runSwapPensDialog()
     }
     switch (dialog.scope()) {
     case SwapPensDialog::Scope::kActiveTile:
-        state->tileSwapPens(state->getTileIndex(), pen_a, pen_b);
+        target_state->tileSwapPens(target_state->getTileIndex(), pen_a, pen_b);
         break;
     case SwapPensDialog::Scope::kSelectedChars:
-        state->charsSwapPens(selected_chars, pen_a, pen_b);
+        target_state->charsSwapPens(selected_chars, pen_a, pen_b);
         break;
     case SwapPensDialog::Scope::kAllChars: {
         std::vector<int> all_chars;
-        const int count = state->isExtendedColorMode() ? State::ECM_CHAR_COUNT : state->activeCharCount();
+        const int count = target_state->isExtendedColorMode() ? State::ECM_CHAR_COUNT : target_state->activeCharCount();
         all_chars.reserve(static_cast<size_t>(count));
         for (int i = 0; i < count; ++i) {
             all_chars.push_back(i);
         }
-        state->charsSwapPens(all_chars, pen_a, pen_b);
+        target_state->charsSwapPens(all_chars, pen_a, pen_b);
         break;
     }
     }
@@ -3003,27 +3046,30 @@ void MainWindow::runExternalCommand()
         }
     }
 
-    State* const state = getState();
-    if (state != nullptr && preferences.getExternalCommandSaveBefore() && state->isModified()) {
-        if (!saveDocument(state)) {
+    const QPointer<State> target_state(getState());
+    if (isLiveSessionState(target_state) && preferences.getExternalCommandSaveBefore() && target_state->isModified()) {
+        if (!saveDocument(target_state.data())) {
             return;
         }
     }
-    if (state != nullptr && preferences.getExternalCommandExportBefore() && !state->getExportedFilename().isEmpty()) {
-        const vchar64::Result<void> export_result = state->export_();
+    if (isLiveSessionState(target_state)
+        && preferences.getExternalCommandExportBefore()
+        && !target_state->getExportedFilename().isEmpty()) {
+        const vchar64::Result<void> export_result = target_state->export_();
         if (!export_result.isOk()) {
             QMessageBox::warning(this, tr("External Command Export Failed"), export_result.errorMessage());
             return;
         }
     }
 
-    QString project_file = (state != nullptr)
-        ? (!state->getSavedFilename().isEmpty() ? state->getSavedFilename() : state->getLoadedFilename())
+    const State* const live_state = isLiveSessionState(target_state) ? target_state.data() : nullptr;
+    QString project_file = (live_state != nullptr)
+        ? (!live_state->getSavedFilename().isEmpty() ? live_state->getSavedFilename() : live_state->getLoadedFilename())
         : QString();
     if (!FileUtils::isDirectlyOpenablePath(project_file)) {
         project_file.clear();
     }
-    const QString export_file = (state != nullptr) ? state->getExportedFilename() : QString();
+    const QString export_file = (live_state != nullptr) ? live_state->getExportedFilename() : QString();
 #ifdef Q_OS_WIN
     const QString cli_name = QStringLiteral("vchar64-cli.exe");
 #else
@@ -3589,23 +3635,27 @@ void MainWindow::applyLayoutPreset(int preset_index)
 
 bool MainWindow::maybeSaveDocument(State* state)
 {
-    if (state != nullptr && state == getState()) {
+    const QPointer<State> guarded_state(state);
+    if (!isLiveSessionState(guarded_state)) {
+        return true;
+    }
+    if (guarded_state.data() == getState()) {
         commitPendingMetadataEdits();
     }
-    if (state == nullptr || !state->isModified()) {
+    if (!guarded_state->isModified()) {
         return true;
     }
 
-    QString document_path = state->getSavedFilename();
+    QString document_path = guarded_state->getSavedFilename();
     if (document_path.isEmpty()) {
-        document_path = state->getLoadedFilename();
+        document_path = guarded_state->getLoadedFilename();
     }
     QString document_name;
     if (!document_path.isEmpty()
         && document_path != QLatin1String("untitled")
         && !document_path.startsWith(QLatin1String(":/"))) {
         document_name = QFileInfo(document_path).fileName();
-    } else if (const DocumentSession* const session = findSessionByState(state);
+    } else if (const DocumentSession* const session = findSessionByState(guarded_state.data());
         session != nullptr && !session->title.isEmpty()) {
         document_name = session->title;
     } else {
@@ -3619,7 +3669,10 @@ bool MainWindow::maybeSaveDocument(State* state)
         QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
 
     if (choice == QMessageBox::Save) {
-        return saveDocument(state);
+        if (!isLiveSessionState(guarded_state)) {
+            return true;
+        }
+        return saveDocument(guarded_state.data());
     }
     return choice == QMessageBox::Discard;
 }
@@ -3838,13 +3891,13 @@ void MainWindow::syncMapTabs()
 
 void MainWindow::promptRenameMap(int map_index)
 {
-    State* const state = getState();
-    if (state == nullptr || map_index < 0 || map_index >= state->getMapCount()) {
+    const QPointer<State> target_state(getState());
+    if (!isLiveSessionState(target_state) || map_index < 0 || map_index >= target_state->getMapCount()) {
         return;
     }
 
     bool accepted = false;
-    const QString current_name = state->getMapName(map_index);
+    const QString current_name = target_state->getMapName(map_index);
     const QString new_name = QInputDialog::getText(
         this,
         tr("Rename Map %1").arg(map_index + 1),
@@ -3852,10 +3905,10 @@ void MainWindow::promptRenameMap(int map_index)
         QLineEdit::Normal,
         current_name,
         &accepted);
-    if (!accepted) {
+    if (!accepted || !isLiveSessionState(target_state) || map_index >= target_state->getMapCount()) {
         return;
     }
-    state->mapRename(map_index, new_name);
+    target_state->mapRename(map_index, new_name);
 }
 
 void MainWindow::updateMapActions()
@@ -4189,24 +4242,28 @@ void MainWindow::updateToolsActions(const State* state)
     }
 }
 
-void MainWindow::applyOptimization(const vchar64::AssetOptimizationOptions& options, const QString& undo_text)
+void MainWindow::applyOptimization(
+    State* target_state,
+    const vchar64::AssetOptimizationOptions& options,
+    const QString& undo_text)
 {
-    State* const state = getState();
-    if (state == nullptr) {
+    if (target_state == nullptr || findSessionByState(target_state) == nullptr) {
         return;
     }
 
-    reportOptimizationStats(state->optimizeAssets(options, undo_text));
+    reportOptimizationStats(target_state->optimizeAssets(options, undo_text));
 }
 
-void MainWindow::applyOptimizationPlan(vchar64::AssetOptimizationPlan plan, const QString& undo_text)
+void MainWindow::applyOptimizationPlan(
+    State* target_state,
+    vchar64::AssetOptimizationPlan plan,
+    const QString& undo_text)
 {
-    State* const state = getState();
-    if (state == nullptr) {
+    if (target_state == nullptr || findSessionByState(target_state) == nullptr) {
         return;
     }
 
-    reportOptimizationStats(state->applyOptimizationPlan(std::move(plan), undo_text));
+    reportOptimizationStats(target_state->applyOptimizationPlan(std::move(plan), undo_text));
 }
 
 void MainWindow::reportOptimizationStats(const vchar64::AssetOptimizationStats& stats)
@@ -4778,15 +4835,15 @@ void MainWindow::processDroppedFiles(const QList<FileUtils::DroppedFile>& files)
 // or merges selected assets into the active State in one atomic Undo macro.
 void MainWindow::runImportVICEDialog(const QString& preselected_path)
 {
-    State* const active_state = getState();
+    const QPointer<State> target_state(getState());
     QString active_title;
-    if (const DocumentSession* const session = findSessionByState(active_state)) {
+    if (const DocumentSession* const session = findSessionByState(target_state.data())) {
         active_title = session->title;
     }
 
     ImportVICEDialog dialog(
         this,
-        active_state,
+        target_state.data(),
         active_title,
         preselected_path);
     if (dialog.exec() != QDialog::Accepted) {
@@ -4804,14 +4861,14 @@ void MainWindow::runImportVICEDialog(const QString& preselected_path)
         return;
     }
 
-    if (active_state == nullptr) {
+    if (!isLiveSessionState(target_state)) {
         return;
     }
 
     const vchar64::ViceMergePayload payload = dialog.takeMergePayload();
     const vchar64::ViceMergeSelection selection = dialog.mergeSelection();
     const vchar64::Result<vchar64::ImportReport> merge_result = vchar64::ApplyViceMergeToState(
-        *active_state,
+        *target_state,
         payload,
         selection);
     if (!merge_result.isOk()) {
@@ -4833,10 +4890,18 @@ void MainWindow::runImportKoalaDialog(const QString& preselected_path)
 {
     ImportKoalaDialog dialog(this);
     dialog.setFilepath(preselected_path);
-    if (dialog.exec() == QDialog::Accepted) {
-        const QString filepath = dialog.getFilepath();
-        setDocumentPathAndTitle(getState(), QString(), QFileInfo(filepath).baseName());
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
     }
+
+    std::unique_ptr<State> imported_state = dialog.takeImportedState();
+    State* const raw_state = imported_state.get();
+    if (adoptDocument(std::move(imported_state)) == nullptr) {
+        return;
+    }
+
+    const QString filepath = dialog.getFilepath();
+    setDocumentPathAndTitle(raw_state, QString(), QFileInfo(filepath).baseName());
 }
 
 // Opens ImportImageDialog modally (optionally pre-loaded via drag-and-drop), transfers
@@ -4884,6 +4949,14 @@ void MainWindow::runImportFontDialog(const QString& preselected_path)
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event)
 {
+    if (_observedModalWidget != nullptr
+        && watched == _observedModalWidget
+        && (event->type() == QEvent::Hide || event->type() == QEvent::Close)) {
+        _observedModalWidget->removeEventFilter(this);
+        disconnect(_observedModalWidgetConnection);
+        _observedModalWidget.clear();
+        scheduleDeferredExternalPathsFlush();
+    }
     if (event->type() == QEvent::FocusIn
         && (watched == _ui->charsetWidget
             || watched == _ui->tilesetWidget
@@ -5140,21 +5213,21 @@ void MainWindow::on_actionExport_triggered()
 
 void MainWindow::on_actionExportAs_triggered()
 {
-    State* const state = getState();
-    if (state == nullptr) {
+    const QPointer<State> target_state(getState());
+    if (!isLiveSessionState(target_state)) {
         return;
     }
-    ExportDialog dialog(state, this);
+    ExportDialog dialog(target_state.data(), this);
     dialog.exec();
 }
 
 void MainWindow::on_actionExportAsImage_triggered()
 {
-    State* const state = getState();
-    if (state == nullptr) {
+    const QPointer<State> target_state(getState());
+    if (!isLiveSessionState(target_state)) {
         return;
     }
-    ExportImageDialog dialog(state, this);
+    ExportImageDialog dialog(target_state.data(), this);
     dialog.exec();
 }
 
@@ -5219,16 +5292,18 @@ void MainWindow::on_actionClearRecentFiles_triggered()
 
 void MainWindow::on_actionTilesProperties_triggered()
 {
-    if (State* const state = getState()) {
-        TilePropertiesDialog dialog(state, this);
+    const QPointer<State> target_state(getState());
+    if (isLiveSessionState(target_state)) {
+        TilePropertiesDialog dialog(target_state.data(), this);
         dialog.exec();
     }
 }
 
 void MainWindow::on_actionFontKerning_triggered()
 {
-    if (State* const state = getState()) {
-        FontKerningDialog dialog(state, this);
+    const QPointer<State> target_state(getState());
+    if (isLiveSessionState(target_state)) {
+        FontKerningDialog dialog(target_state.data(), this);
         dialog.exec();
     }
 }
@@ -5476,8 +5551,9 @@ void MainWindow::onTileNameEditingFinished()
 
 void MainWindow::on_actionMap_Properties_triggered()
 {
-    if (State* const state = getState()) {
-        MapPropertiesDialog dialog(state, this);
+    const QPointer<State> target_state(getState());
+    if (isLiveSessionState(target_state)) {
+        MapPropertiesDialog dialog(target_state.data(), this);
         dialog.exec();
     }
 }
@@ -5605,18 +5681,18 @@ void MainWindow::on_actionPreferences_triggered()
 
 void MainWindow::on_actionOptimize_Compress_triggered()
 {
-    const State* const state = getState();
-    if (state == nullptr) {
+    const QPointer<State> target_state(getState());
+    if (!isLiveSessionState(target_state)) {
         return;
     }
 
-    OptimizeDialog dialog(state, this);
-    if (dialog.exec() == QDialog::Accepted) {
+    OptimizeDialog dialog(target_state.data(), this);
+    if (dialog.exec() == QDialog::Accepted && isLiveSessionState(target_state)) {
         if (std::optional<vchar64::AssetOptimizationPlan> plan = dialog.takePlannedResult();
             plan.has_value()) {
-            applyOptimizationPlan(std::move(*plan), tr("Optimize Assets"));
+            applyOptimizationPlan(target_state.data(), std::move(*plan), tr("Optimize Assets"));
         } else {
-            applyOptimization(dialog.options(), tr("Optimize Assets"));
+            applyOptimization(target_state.data(), dialog.options(), tr("Optimize Assets"));
         }
     }
 }
@@ -5651,4 +5727,61 @@ int MainWindow::findSessionIndexByState(const State* target_state) const noexcep
 bool MainWindow::hasOpenDocuments() const noexcept
 {
     return !_sessions.empty();
+}
+
+bool MainWindow::isLiveSessionState(const QPointer<State>& target_state) const noexcept
+{
+    return !target_state.isNull() && findSessionByState(target_state.data()) != nullptr;
+}
+
+void MainWindow::watchActiveModalWidget(QWidget* modal_widget)
+{
+    if (modal_widget == nullptr || _observedModalWidget == modal_widget) {
+        return;
+    }
+    if (_observedModalWidget != nullptr) {
+        _observedModalWidget->removeEventFilter(this);
+        disconnect(_observedModalWidgetConnection);
+    }
+    _observedModalWidget = modal_widget;
+    modal_widget->installEventFilter(this);
+    _observedModalWidgetConnection = connect(
+        modal_widget,
+        &QObject::destroyed,
+        this,
+        [this]() {
+            _observedModalWidget.clear();
+            scheduleDeferredExternalPathsFlush();
+        });
+}
+
+void MainWindow::scheduleDeferredExternalPathsFlush()
+{
+    if (_deferredExternalPathsFlushScheduled || _deferredExternalPaths.isEmpty()) {
+        return;
+    }
+    _deferredExternalPathsFlushScheduled = true;
+    QTimer::singleShot(0, this, [this]() {
+        _deferredExternalPathsFlushScheduled = false;
+        flushDeferredExternalPaths();
+    });
+}
+
+void MainWindow::flushDeferredExternalPaths()
+{
+    if (_isShuttingDown || _deferredExternalPaths.isEmpty()) {
+        return;
+    }
+    if (QWidget* const active_modal = QApplication::activeModalWidget(); active_modal != nullptr) {
+        watchActiveModalWidget(active_modal);
+        return;
+    }
+    if (_observedModalWidget != nullptr) {
+        _observedModalWidget->removeEventFilter(this);
+        disconnect(_observedModalWidgetConnection);
+        _observedModalWidget.clear();
+    }
+    QStringList queued_paths;
+    queued_paths.swap(_deferredExternalPaths);
+    static_cast<void>(openExternalPaths(queued_paths));
 }

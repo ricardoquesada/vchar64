@@ -25,6 +25,7 @@ limitations under the License.
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QPointer>
 #include <QSpinBox>
 #include <QTabWidget>
 #include <QTimer>
@@ -72,7 +73,7 @@ private:
     void syncCycleEditors();
     void updatePreviewPixmap();
 
-    const State* _state = nullptr;
+    QPointer<const State> _state;
     vchar64::AnimationSet _animSet;
 
     QComboBox* _videoStandardCombo = nullptr;

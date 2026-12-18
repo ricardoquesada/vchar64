@@ -22,6 +22,7 @@ limitations under the License.
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
+#include <QPointer>
 #include <QSpinBox>
 
 class State;
@@ -44,7 +45,7 @@ private:
 
     Ui::MapPropertiesDialog* ui;
 
-    State* _state;
+    QPointer<State> _state;
     QCheckBox* _resizeCurrentOnlyCheck = nullptr;
     QCheckBox* _colorOverrideCheck = nullptr;
     std::array<QComboBox*, 4> _overridePenCombos { nullptr, nullptr, nullptr, nullptr };

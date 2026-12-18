@@ -50,7 +50,6 @@ private:
     [[nodiscard]] vchar64::TerrainSet* currentSet() noexcept;
     [[nodiscard]] int currentTerrainId() const noexcept;
 
-    const State& _state;
     std::vector<vchar64::TerrainSet> _workingSets;
     QListWidget* _setList = nullptr;
     QListWidget* _terrainList = nullptr;

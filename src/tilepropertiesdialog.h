@@ -18,6 +18,7 @@ limitations under the License.
 #define VCHAR64_TILEPROPERTIESDIALOG_H_
 
 #include <QDialog>
+#include <QPointer>
 
 namespace Ui {
 class TilePropertiesDialog;
@@ -44,7 +45,7 @@ private:
     void updateModeControls();
 
     Ui::TilePropertiesDialog* ui;
-    State* _state; // Non-owning reference.
+    QPointer<State> _state; // Non-owning reference.
     int _maxUsedMapTile = 0;
 };
 

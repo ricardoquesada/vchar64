@@ -28,6 +28,8 @@ limitations under the License.
 
 #include "core/imageconverter.h"
 
+class State;
+
 namespace Ui {
 class ImportKoalaDialog;
 } // namespace Ui
@@ -39,7 +41,8 @@ class ImportKoalaDialog;
 // `vchar64::convertIndexedToState()` (with `preserveFullCanvasMap = true` so
 // cropped regions keep the full 40x25 map layout), previews both panes in
 // `ImportImagePreviewWidget` using `DocumentImageRenderer::renderMap()`, and
-// adopts the resulting `State` into `MainWindow`.
+// returns ownership of the resulting `State` to the caller via
+// `takeImportedState()`.
 class ImportKoalaDialog : public QDialog {
     Q_OBJECT
 
@@ -48,6 +51,9 @@ public:
     ~ImportKoalaDialog() override;
 
     [[nodiscard]] const QString& getFilepath() const noexcept;
+    // Transfers ownership of the converted `State` after acceptance so
+    // `MainWindow` can adopt and title the exact imported instance.
+    [[nodiscard]] std::unique_ptr<State> takeImportedState() noexcept;
     // Loads and validates `filepath` exactly as if it had been picked with
     // Browse. Used by drag-and-drop to open the dialog pre-loaded; invalid
     // files show the dialog's normal invalid-file state.

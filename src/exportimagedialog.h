@@ -18,6 +18,7 @@ limitations under the License.
 #define VCHAR64_EXPORTIMAGEDIALOG_H_
 
 #include <QDialog>
+#include <QPointer>
 
 namespace Ui {
 class ExportImageDialog;
@@ -41,7 +42,7 @@ private:
     void updateButtons();
 
     Ui::ExportImageDialog* ui;
-    State* _state; // Non-owning.
+    QPointer<State> _state; // Non-owning.
 };
 
 #endif // VCHAR64_EXPORTIMAGEDIALOG_H_

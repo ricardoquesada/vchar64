@@ -45,7 +45,6 @@ limitations under the License.
 #include "core/imageconverter.h"
 #include "core/result.h"
 #include "importimagepreviewwidget.h"
-#include "mainwindow.h"
 #include "preferences.h"
 #include "selectcolordialog.h"
 #include "state.h"
@@ -89,6 +88,11 @@ ImportKoalaDialog::~ImportKoalaDialog() = default;
 const QString& ImportKoalaDialog::getFilepath() const noexcept
 {
     return _filepath;
+}
+
+std::unique_ptr<State> ImportKoalaDialog::takeImportedState() noexcept
+{
+    return std::move(_output.state);
 }
 
 void ImportKoalaDialog::setFilepath(const QString& filepath)
@@ -430,7 +434,6 @@ void ImportKoalaDialog::onImportClicked()
         Preferences::getInstance().setLastDirectory(Preferences::FileDialogKind::Koala, info.absolutePath());
     }
 
-    MainWindow::getInstance()->adoptDocument(std::move(_output.state));
     accept();
 }
 

@@ -129,6 +129,10 @@ void ExportImageDialog::on_pushBrowse_clicked()
 
 void ExportImageDialog::accept()
 {
+    if (_state.isNull()) {
+        reject();
+        return;
+    }
     QString filename = ui->editFilename->text().trimmed();
     if (filename.isEmpty() || QFileInfo(filename).isDir()) {
         QMessageBox::warning(this, tr("Export Failed"), tr("Please enter a valid destination filename."));
@@ -167,6 +171,10 @@ void ExportImageDialog::accept()
         }
     }
 
+    if (_state.isNull()) {
+        reject();
+        return;
+    }
     auto* main_window = qobject_cast<MainWindow*>(parent());
 
     const vchar64::Result<void> result = _state->exportPNG(
@@ -198,5 +206,5 @@ void ExportImageDialog::updateButtons()
     const bool tileset_checked = ui->checkBox_tileset->isChecked();
     const bool has_filename = !ui->editFilename->text().trimmed().isEmpty();
     ui->widget_mapExportScope->setEnabled(map_checked);
-    ui->buttonBox->button(QDialogButtonBox::Save)->setEnabled(has_filename && (map_checked || tileset_checked));
+    ui->buttonBox->button(QDialogButtonBox::Save)->setEnabled(!_state.isNull() && has_filename && (map_checked || tileset_checked));
 }

@@ -411,6 +411,20 @@ bool ImportVICEDialog::importRecipeFromFile(const QString& filepath, QString* er
         }
         return false;
     }
+    const QFileInfo file_info(filepath);
+    if (!file_info.exists() || !file_info.isFile()) {
+        if (error_message != nullptr) {
+            *error_message = tr("Recipe file path is not a regular file.");
+        }
+        return false;
+    }
+    if (file_info.size() > kMaxRecipeFileBytes) {
+        if (error_message != nullptr) {
+            *error_message = tr("Recipe file exceeds the maximum supported size of 1 MiB (%1 bytes).")
+                                 .arg(file_info.size());
+        }
+        return false;
+    }
     QFile file(filepath);
     if (!file.open(QIODevice::ReadOnly)) {
         if (error_message != nullptr) {
@@ -418,21 +432,20 @@ bool ImportVICEDialog::importRecipeFromFile(const QString& filepath, QString* er
         }
         return false;
     }
-    if (file.size() > kMaxRecipeFileBytes) {
-        if (error_message != nullptr) {
-            *error_message = tr("Recipe file exceeds the maximum supported size of 1 MiB (%1 bytes).")
-                                 .arg(file.size());
-        }
-        file.close();
-        return false;
-    }
-    const QByteArray payload = file.readAll();
+    const QByteArray payload = file.read(kMaxRecipeFileBytes + 1);
     const bool read_failed = (file.error() != QFileDevice::NoError);
     const QString read_error = file.errorString();
     file.close();
     if (read_failed) {
         if (error_message != nullptr) {
             *error_message = tr("Could not read recipe file: %1").arg(read_error);
+        }
+        return false;
+    }
+    if (payload.size() > kMaxRecipeFileBytes) {
+        if (error_message != nullptr) {
+            *error_message = tr("Recipe file exceeds the maximum supported size of 1 MiB (%1 bytes).")
+                                 .arg(payload.size());
         }
         return false;
     }
@@ -1846,6 +1859,14 @@ void ImportVICEDialog::updateFooterSummaryAndButtons()
     const bool is_bitmap = config.pictureRipMode;
     const bool is_tile_table = !is_bitmap && (config.tilesetMode != vchar64::vice::ViceTilesetMode::kStandard1x1);
     const bool has_materials = !is_bitmap && (config.charMaterialsRamAddress >= 0);
+    if (_activeState.isNull()) {
+        _targetCurrentProjectRadio->setEnabled(false);
+        if (_targetCurrentProjectRadio->isChecked()) {
+            const QSignalBlocker block_new(_targetNewProjectRadio);
+            const QSignalBlocker block_cur(_targetCurrentProjectRadio);
+            _targetNewProjectRadio->setChecked(true);
+        }
+    }
     const bool is_current_project = (selectedTarget() == ViceImportTarget::kCurrentProject);
 
     const std::optional<QRect> effective_crop = _session.effectiveMapCropRect();
@@ -2472,6 +2493,12 @@ vchar64::Result<void> ImportVICEDialog::finalizeAcceptedResult()
         }
         _finalizedImportedState = std::move(finalized.value());
         return vchar64::Result<void>::ok();
+    }
+
+    if (_activeState.isNull()) {
+        return vchar64::Result<void>::err(
+            vchar64::ErrorCode::InvalidDimensions,
+            tr("The target document is no longer open."));
     }
 
     _finalizedMergePayload = _session.buildFinalizedMergePayload(selection);

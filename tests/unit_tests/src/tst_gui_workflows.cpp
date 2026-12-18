@@ -38,8 +38,10 @@ limitations under the License.
 #include <QColor>
 #include <QComboBox>
 #include <QCoreApplication>
+#include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QEvent>
 #include <QFile>
 #include <QFileInfo>
@@ -71,6 +73,7 @@ limitations under the License.
 #include <QRgb>
 #include <QScopeGuard>
 #include <QScrollArea>
+#include <QSettings>
 #include <QSignalSpy>
 #include <QSize>
 #include <QSlider>
@@ -97,6 +100,7 @@ limitations under the License.
 #include <QtTest>
 
 #include "animationeditordialog.h"
+#include "autoupdater.h"
 #include "bigcharwidget.h"
 #include "colorrectwidget.h"
 #include "core/animation.h"
@@ -109,6 +113,7 @@ limitations under the License.
 #include "core/tileatlascache.h"
 #include "entityeditordialog.h"
 #include "exportdialog.h"
+#include "exportimagedialog.h"
 #include "externalcommand.h"
 #include "fontkerningdialog.h"
 #include "hardwareprofiledialog.h"
@@ -119,8 +124,10 @@ limitations under the License.
 #include "importvicedialog.h"
 #include "keymapeditordialog.h"
 #include "mainwindow.h"
+#include "mappropertiesdialog.h"
 #include "mapwidget.h"
 #include "materialpalettedialog.h"
+#include "optimizedialog.h"
 #include "palette.h"
 #include "preferences.h"
 #include "preferencesdialog.h"
@@ -741,14 +748,29 @@ private slots:
     void testUpdateDialogAndHelpMenuCheckAction();
     void testFormulaicTilePropertiesAndViceDialogWorkflow();
     void testViceScreenAnchoredMapDiscoveryWorkflow();
+    void testUpdateAndPreferencesDialogsPlainTextHtmlInjectionGuard();
+    void testKeyMapAndViceRecipeBoundedFileReads();
+    void testMainWindowReadSettingsPreservesCustomVplPalette();
+    void testMapWidget4096ZoomedOutPaintMaterialVisionRectAndShiftLine();
+    void testModalReentrancyDeferredFileOpenAndOptimizeTargetIsolation();
+    void testImportKoalaDialogTakeImportedStateAndAdoption();
     void testCaptureDocumentationScreenshots();
+
+private:
+    QTemporaryDir _tempSettingsDir;
 };
 
 void TestGuiWorkflows::initTestCase()
 {
     QStandardPaths::setTestModeEnabled(true);
+    QVERIFY(_tempSettingsDir.isValid());
+    QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, _tempSettingsDir.path());
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, _tempSettingsDir.path());
     QCoreApplication::setOrganizationName(QStringLiteral("VChar64TestOrg"));
     QCoreApplication::setApplicationName(QStringLiteral("VChar64GuiWorkflowTests"));
+    // Keep headless GUI tests strictly offline: prevent MainWindow's 1.5 s
+    // startup timer from contacting api.github.com / libproxy on fresh QSettings.
+    Preferences::getInstance().setCheckUpdates(false);
     ApplyDarkFusionTheme();
 }
 
@@ -5671,6 +5693,633 @@ void TestGuiWorkflows::testViceScreenAnchoredMapDiscoveryWorkflow()
         QCOMPARE(finalized_cropped->getMapSize(), QSize(24, 10));
         QCOMPARE(finalized_cropped->getTileIndexFromMap(QPoint(0, 0)), 275);
         QCOMPARE(finalized_cropped->getTileIndexFromMap(QPoint(5, 5)), 290);
+    }
+}
+
+void TestGuiWorkflows::testUpdateAndPreferencesDialogsPlainTextHtmlInjectionGuard()
+{
+    // Regression for B-31: untrusted GitHub release strings and network error
+    // payloads must render strictly as Qt::PlainText on all QLabels.
+    const QString injected_html = QStringLiteral("<a href=\"https://evil.example\"><b>Injected</b></a>");
+
+    UpdateInfo info;
+    info.version = injected_html;
+    info.releaseName = injected_html;
+    info.publishedAt = QStringLiteral("2026-12-15T18:30:00Z");
+    info.plainTextChanges = injected_html;
+    info.httpsDownloadUrl = QUrl(
+        QStringLiteral("https://github.com/ricardoquesada/vchar64/releases/tag/%3Cb%3Ev1.9.0%3C/b%3E"));
+
+    UpdateDialog update_dialog(info);
+    QLabel* const title_label = update_dialog.findChild<QLabel*>(QStringLiteral("label"));
+    QLabel* const new_version_label = update_dialog.findChild<QLabel*>(QStringLiteral("labelNewVersion"));
+    QLabel* const current_version_label = update_dialog.findChild<QLabel*>(QStringLiteral("labelCurrentVersion"));
+    QLabel* const published_label = update_dialog.findChild<QLabel*>(QStringLiteral("labelPublishedDate"));
+    QPushButton* const download_button = update_dialog.findChild<QPushButton*>(QStringLiteral("pushButtonDownload"));
+    QVERIFY(title_label && new_version_label && current_version_label && published_label && download_button);
+
+    QCOMPARE(title_label->textFormat(), Qt::PlainText);
+    QCOMPARE(new_version_label->textFormat(), Qt::PlainText);
+    QCOMPARE(current_version_label->textFormat(), Qt::PlainText);
+    QCOMPARE(published_label->textFormat(), Qt::PlainText);
+    QVERIFY(title_label->text().contains(injected_html));
+    QVERIFY(new_version_label->text().contains(injected_html));
+    // Tooltip must keep percent-encoded sequences encoded so QToolTip never
+    // decodes injected HTML tags from remote release URLs.
+    QVERIFY(download_button->toolTip().contains(QStringLiteral("%3Cb%3E")));
+    QVERIFY(!download_button->toolTip().contains(QStringLiteral("<b>")));
+
+    // Arm an offline in-progress update state (no network I/O or worker thread)
+    // so PreferencesDialog sets `_manualCheckPending = true` and exercises the
+    // real label-update path inside `onUpdateCheckFailed()`.
+    AutoUpdater& updater = AutoUpdater::getInstance();
+    updater.beginStreamingCheck();
+    const auto reset_updater = qScopeGuard([&]() {
+        const QSignalBlocker block_updater(&updater);
+        updater.processReleasePayload(QByteArrayLiteral("{\"draft\":true}"));
+    });
+
+    PreferencesDialog prefs_dialog;
+    QLabel* const last_check_label = prefs_dialog.findChild<QLabel*>(QStringLiteral("labelLastCheck"));
+    QVERIFY(last_check_label != nullptr);
+    QCOMPARE(last_check_label->textFormat(), Qt::PlainText);
+    QCOMPARE(last_check_label->text(), QStringLiteral("Checking for updates..."));
+
+    // Invoke the private slot with an HTML-bearing network error string to verify
+    // labelLastCheck updates its text with the raw payload while staying PlainText.
+    QVERIFY(QMetaObject::invokeMethod(&prefs_dialog, "onUpdateCheckFailed", Qt::DirectConnection, Q_ARG(QString, injected_html)));
+    QCOMPARE(last_check_label->textFormat(), Qt::PlainText);
+    QVERIFY2(last_check_label->text().contains(injected_html), qPrintable(last_check_label->text()));
+}
+
+void TestGuiWorkflows::testKeyMapAndViceRecipeBoundedFileReads()
+{
+    // Regression for B-33 and ImportVICEDialog::importRecipeFromFile() sibling:
+    // oversized files and non-regular paths must be rejected without OOM or hang.
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    // 1. KeyMapEditorDialog::loadKmpFromFile() bounded 64 KiB + regular-file check.
+    {
+        State state;
+        KeyMapEditorDialog keymap_dialog(&state);
+
+        // Valid small .kmp loads cleanly.
+        const QString valid_kmp = temp_dir.filePath(QStringLiteral("valid.kmp"));
+        {
+            QFile file(valid_kmp);
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Text));
+            file.write("'A'=$41\n'B'=$42\n");
+        }
+        QString error_message;
+        bool is_parse_error = false;
+        QVERIFY2(keymap_dialog.loadKmpFromFile(valid_kmp, &error_message, &is_parse_error), qPrintable(error_message));
+        QCOMPARE(keymap_dialog.keyMapConfig().customTable['A'], uint8_t { 0x41U });
+
+        // Oversized .kmp (64 KiB + 1 byte) is rejected without altering config.
+        const QString huge_kmp = temp_dir.filePath(QStringLiteral("oversized.kmp"));
+        {
+            QFile file(huge_kmp);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            const QByteArray huge_payload(64 * 1024 + 1, '#');
+            QCOMPARE(file.write(huge_payload), static_cast<qint64>(huge_payload.size()));
+        }
+        error_message.clear();
+        is_parse_error = true;
+        QVERIFY(!keymap_dialog.loadKmpFromFile(huge_kmp, &error_message, &is_parse_error));
+        QVERIFY(!error_message.isEmpty());
+        QVERIFY(!is_parse_error);
+        QCOMPARE(keymap_dialog.keyMapConfig().customTable['A'], uint8_t { 0x41U });
+
+        // Non-regular directory path is rejected cleanly.
+        error_message.clear();
+        QVERIFY(!keymap_dialog.loadKmpFromFile(temp_dir.path(), &error_message, &is_parse_error));
+        QVERIFY(!error_message.isEmpty());
+
+#ifdef Q_OS_UNIX
+        if (QFileInfo::exists(QStringLiteral("/dev/zero"))) {
+            error_message.clear();
+            QVERIFY(!keymap_dialog.loadKmpFromFile(QStringLiteral("/dev/zero"), &error_message, &is_parse_error));
+            QVERIFY(!error_message.isEmpty());
+        }
+#endif
+    }
+
+    // 2. ImportVICEDialog::importRecipeFromFile() bounded 1 MiB + regular-file check.
+    {
+        ImportVICEDialog vice_dialog(nullptr, nullptr, QString(), QString());
+
+        const QString huge_recipe = temp_dir.filePath(QStringLiteral("oversized.vchar64vice.json"));
+        {
+            QFile file(huge_recipe);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            const QByteArray huge_payload(1024 * 1024 + 1, ' ');
+            QCOMPARE(file.write(huge_payload), static_cast<qint64>(huge_payload.size()));
+        }
+        QString error_message;
+        QVERIFY(!vice_dialog.importRecipeFromFile(huge_recipe, &error_message));
+        QVERIFY(!error_message.isEmpty());
+
+        error_message.clear();
+        QVERIFY(!vice_dialog.importRecipeFromFile(temp_dir.path(), &error_message));
+        QVERIFY(!error_message.isEmpty());
+
+#ifdef Q_OS_UNIX
+        if (QFileInfo::exists(QStringLiteral("/dev/zero"))) {
+            error_message.clear();
+            QVERIFY(!vice_dialog.importRecipeFromFile(QStringLiteral("/dev/zero"), &error_message));
+            QVERIFY(!error_message.isEmpty());
+        }
+#endif
+    }
+}
+
+void TestGuiWorkflows::testMainWindowReadSettingsPreservesCustomVplPalette()
+{
+    // Regression for B-23: MainWindow::readSettings() must restore a persisted
+    // custom VICE .vpl palette without clearing `palette/customVplPath`.
+    MainWindow* const main_window = MainWindow::getInstance();
+    QVERIFY(main_window != nullptr);
+
+    Preferences& preferences = Preferences::getInstance();
+    const int saved_palette_pref = preferences.getPalette();
+    const QString saved_vpl_pref = preferences.getCustomVplPath();
+    const bool saved_had_custom = Palette::hasCustomPalette();
+    const int saved_active_palette = Palette::activePalette();
+    std::array<QColor, Palette::kColorCount> saved_custom_colors { };
+    for (int i = 0; i < Palette::kColorCount; ++i) {
+        saved_custom_colors[static_cast<size_t>(i)] = Palette::getColor(i);
+    }
+
+    const auto restore_guard = qScopeGuard([&]() {
+        preferences.setPalette(saved_palette_pref);
+        preferences.setCustomVplPath(saved_vpl_pref);
+        if (saved_had_custom) {
+            Palette::setCustomPalette(saved_custom_colors);
+        } else {
+            Palette::setActivePalette(std::clamp(saved_active_palette, 0, Palette::kPaletteCount - 1));
+        }
+    });
+
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+    const QString vpl_path = temp_dir.filePath(QStringLiteral("custom_b23.vpl"));
+    {
+        QFile vpl_file(vpl_path);
+        QVERIFY(vpl_file.open(QIODevice::WriteOnly | QIODevice::Text));
+        vpl_file.write("# Test custom VPL palette for B-23\n");
+        for (int i = 0; i < Palette::kColorCount; ++i) {
+            const QString line = QStringLiteral("%1 %2 %3\n")
+                                     .arg(12 + i * 8, 2, 16, QLatin1Char('0'))
+                                     .arg(34 + i * 6, 2, 16, QLatin1Char('0'))
+                                     .arg(56 + i * 4, 2, 16, QLatin1Char('0'));
+            vpl_file.write(line.toLatin1());
+        }
+    }
+
+    preferences.setPalette(2);
+    preferences.setCustomVplPath(vpl_path);
+    Palette::setActivePalette(0);
+    QVERIFY(!Palette::hasCustomPalette());
+
+    main_window->readSettings();
+
+    QCOMPARE(preferences.getCustomVplPath(), vpl_path);
+    QVERIFY(Palette::hasCustomPalette());
+    QCOMPARE(Palette::getColor(0), QColor(12, 34, 56));
+    for (int i = 0; i < Palette::kPaletteCount; ++i) {
+        QAction* const preset_action = main_window->findChild<QAction*>(QStringLiteral("actionPalette_%1").arg(i));
+        QVERIFY2(preset_action != nullptr, qPrintable(QStringLiteral("Missing actionPalette_%1").arg(i)));
+        QVERIFY2(!preset_action->isChecked(), qPrintable(QStringLiteral("actionPalette_%1 must be unchecked for custom VPL").arg(i)));
+    }
+
+    // Clearing customVplPath must restore the persisted built-in preset (index 2)
+    // and check exclusively actionPalette_2.
+    preferences.setCustomVplPath(QString());
+    Palette::setActivePalette(0);
+    main_window->readSettings();
+
+    QVERIFY(!Palette::hasCustomPalette());
+    QCOMPARE(Palette::activePalette(), 2);
+    for (int i = 0; i < Palette::kPaletteCount; ++i) {
+        QAction* const preset_action = main_window->findChild<QAction*>(QStringLiteral("actionPalette_%1").arg(i));
+        QVERIFY(preset_action != nullptr);
+        QCOMPARE(preset_action->isChecked(), i == 2);
+    }
+}
+
+void TestGuiWorkflows::testMapWidget4096ZoomedOutPaintMaterialVisionRectAndShiftLine()
+{
+    // Regression for B-27: painting a 4096x4096 map with Material Vision,
+    // RECT_MODE drag preview, and PAINT_MODE Shift-line preview (both zoomed-out
+    // and zoomed-in) must stay bounded without hanging the UI thread.
+    State state;
+    state.setMapSize(QSize(State::kMaxMapDim, State::kMaxMapDim));
+    QCOMPARE(state.getMapSize(), QSize(State::kMaxMapDim, State::kMaxMapDim));
+    state.setCharMaterial(0, 1U);
+    // Give tile 1 solid foreground pixels so ghost-tile previews visibly differ
+    // from blank tile-0 map cells.
+    State::CharsetBuffer charset(static_cast<size_t>(State::CHAR_BUFFER_SIZE), 0U);
+    std::fill_n(charset.data() + 8U, 8U, uint8_t { 0xFFU });
+    state.setCharsetBytes(charset.data(), charset.size());
+    state.setTileIndex(1);
+
+    MapWidget map_widget;
+    map_widget.resize(400, 300);
+    map_widget.setActiveState(&state);
+    map_widget.show();
+    map_widget.zoomToFit();
+    QApplication::processEvents();
+    QVERIFY(map_widget.zoomFactor() * 8.0 <= 1.0);
+    QVERIFY(map_widget.windowHandle() != nullptr);
+
+    const QImage baseline_image = map_widget.grab().toImage();
+    QVERIFY(!baseline_image.isNull());
+
+    QElapsedTimer timer;
+    timer.start();
+
+    // 1. Zoomed-out Material Vision overlay across all 4096x4096 cells.
+    map_widget.enableMaterialVision(true);
+    const QImage material_image = map_widget.grab().toImage();
+    QVERIFY(!material_image.isNull());
+    QVERIFY2(material_image != baseline_image, "Zoomed-out Material Vision overlay did not alter rendered pixels.");
+
+    // 2. Zoomed-out RECT_MODE drag preview spanning the full viewport.
+    map_widget.setMode(MapWidget::RECT_MODE);
+    const QPoint drag_start(24, 24);
+    const QPoint drag_end(map_widget.width() - 24, map_widget.height() - 24);
+    QTest::mousePress(&map_widget, Qt::LeftButton, Qt::NoModifier, drag_start);
+    QTest::mouseMove(&map_widget, drag_end);
+    const QImage rect_image = map_widget.grab().toImage();
+    QVERIFY(!rect_image.isNull());
+    QVERIFY2(rect_image != material_image, "Zoomed-out RECT_MODE drag preview did not alter rendered pixels.");
+    // Cancel the drag via setMode() before releasing LeftButton so we neither
+    // commit a 16M-cell undo patch nor leave QtTest holding LeftButton down.
+    map_widget.setMode(MapWidget::PAINT_MODE);
+    QTest::mouseRelease(&map_widget, Qt::LeftButton, Qt::NoModifier, drag_end);
+
+    // 3. Zoomed-out PAINT_MODE Shift+Click Bresenham line preview across the map.
+    //    Use bottom-left -> top-right so hover stays clear of the bottom-right minimap.
+    map_widget.enableMaterialVision(false);
+    const QPoint line_start(24, map_widget.height() - 24);
+    const QPoint line_end(map_widget.width() - 24, 24);
+    QTest::mouseClick(&map_widget, Qt::LeftButton, Qt::NoModifier, line_start);
+    QTest::mouseMove(&map_widget, line_end);
+    const QImage pre_shift_image = map_widget.grab().toImage();
+    QVERIFY(!pre_shift_image.isNull());
+
+    {
+        QTest::keyPress(map_widget.windowHandle(), Qt::Key_Shift, Qt::ShiftModifier);
+        const auto release_shift = qScopeGuard([&]() {
+            QTest::keyRelease(map_widget.windowHandle(), Qt::Key_Shift, Qt::NoModifier);
+        });
+        QVERIFY2(
+            (QGuiApplication::keyboardModifiers() & Qt::ShiftModifier) != 0,
+            "Shift modifier must be active so MapWidget paints the shift_line branch.");
+        const QImage line_image = map_widget.grab().toImage();
+        QVERIFY(!line_image.isNull());
+        QVERIFY2(line_image != pre_shift_image, "Zoomed-out Shift-line preview did not draw over pre-shift frame.");
+        QVERIFY2(line_image != baseline_image, "Zoomed-out Shift-line preview did not differ from baseline frame.");
+    }
+    QCOMPARE(QGuiApplication::keyboardModifiers() & Qt::ShiftModifier, Qt::NoModifier);
+
+    // 4. Zoomed-in (!use_zoomed_out_sampler) Shift-line viewport clipping:
+    //    keep `_lastPaintAnchor` far offscreen (from Step 3 near map center) and
+    //    pan to the top-left at 1.0x zoom so ~1,700 offscreen Bresenham cells are
+    //    clipped while visible diagonal ghost tiles still render.
+    map_widget.setCameraState(ViewportCanvas::CameraState { 1.0, QPointF(160.0, 120.0) });
+    QApplication::processEvents();
+    QVERIFY(map_widget.zoomFactor() * 8.0 > 1.0);
+    QTest::mouseMove(&map_widget, QPoint(200, 150));
+    const QImage zoomed_in_pre_shift = map_widget.grab().toImage();
+    QVERIFY(!zoomed_in_pre_shift.isNull());
+    {
+        QTest::keyPress(map_widget.windowHandle(), Qt::Key_Shift, Qt::ShiftModifier);
+        const auto release_shift = qScopeGuard([&]() {
+            QTest::keyRelease(map_widget.windowHandle(), Qt::Key_Shift, Qt::NoModifier);
+        });
+        QVERIFY((QGuiApplication::keyboardModifiers() & Qt::ShiftModifier) != 0);
+        const QImage zoomed_in_line_image = map_widget.grab().toImage();
+        QVERIFY(!zoomed_in_line_image.isNull());
+        QVERIFY2(
+            zoomed_in_line_image != zoomed_in_pre_shift,
+            "Zoomed-in clipped Shift-line preview did not draw visible diagonal ghost cells.");
+    }
+    QCOMPARE(QGuiApplication::keyboardModifiers() & Qt::ShiftModifier, Qt::NoModifier);
+
+    // 5. Zoomed-in (!use_zoomed_out_sampler) oversized RECT_MODE preview cap:
+    //    at 0.25x zoom (2 px/tile > 1.0), dragging across a 400x300 viewport spans
+    //    >20,000 visible cells (> kMaxRectPreviewGhostCells == 4,096) and must
+    //    render the translucent rectangle fallback without per-cell ghost blits.
+    map_widget.setCameraState(ViewportCanvas::CameraState { 0.25, QPointF(800.0, 600.0) });
+    QApplication::processEvents();
+    QVERIFY(map_widget.zoomFactor() * 8.0 > 1.0);
+    map_widget.setMode(MapWidget::RECT_MODE);
+    const QImage zoomed_in_pre_rect = map_widget.grab().toImage();
+    QVERIFY(!zoomed_in_pre_rect.isNull());
+    QTest::mousePress(&map_widget, Qt::LeftButton, Qt::NoModifier, QPoint(20, 20));
+    QTest::mouseMove(&map_widget, QPoint(380, 280));
+    const QImage zoomed_in_rect_image = map_widget.grab().toImage();
+    QVERIFY(!zoomed_in_rect_image.isNull());
+    QVERIFY2(
+        zoomed_in_rect_image != zoomed_in_pre_rect,
+        "Zoomed-in oversized RECT_MODE preview cap fallback did not alter rendered pixels.");
+    map_widget.setMode(MapWidget::PAINT_MODE);
+    QTest::mouseRelease(&map_widget, Qt::LeftButton, Qt::NoModifier, QPoint(380, 280));
+
+    QVERIFY2(
+        timer.elapsed() < 5000,
+        qPrintable(QStringLiteral("4096x4096 paint sequence took %1 ms").arg(timer.elapsed())));
+}
+
+void TestGuiWorkflows::testModalReentrancyDeferredFileOpenAndOptimizeTargetIsolation()
+{
+    // Regression for CL-04 + B-25:
+    // 1) openExternalPaths() defers incoming paths while a modal dialog is open
+    //    and flushes them once modal execution finishes.
+    // 2) Switching or closing Document A during OptimizeDialog::exec() must
+    //    never overwrite Document B or trigger UAF.
+    // 3) Modal dialogs storing QPointer<State> survive target State destruction.
+    MainWindow* const main_window = MainWindow::getInstance();
+    QVERIFY(main_window != nullptr);
+    main_window->show();
+    QApplication::processEvents();
+
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    // Prepare a valid project file to open via deferred openExternalPaths().
+    const QString deferred_path = temp_dir.filePath(QStringLiteral("cl04_deferred.vchar64proj"));
+    {
+        State seed_state;
+        seed_state.setMapSize(QSize(4, 4));
+        seed_state.mapPaint(QPoint(0, 0), 3, false);
+        const vchar64::Result<qint64> save_res = StateExport::saveVChar64(seed_state, deferred_path);
+        QVERIFY2(save_res.isOk(), qPrintable(save_res.errorMessage()));
+    }
+
+    QTabBar* doc_tab_bar = nullptr;
+    for (QTabBar* const tab_bar : main_window->findChildren<QTabBar*>()) {
+        if (tab_bar->tabsClosable()) {
+            doc_tab_bar = tab_bar;
+            break;
+        }
+    }
+    QVERIFY(doc_tab_bar != nullptr);
+
+    // 1. Deferred external file open while an application-modal dialog is active.
+    {
+        const int tabs_before = doc_tab_bar->count();
+        QDialog modal_dialog(main_window);
+        modal_dialog.setWindowModality(Qt::ApplicationModal);
+        bool opened_during_modal = true;
+        int tabs_during_modal = -1;
+
+        QTimer::singleShot(0, &modal_dialog, [&]() {
+            opened_during_modal = main_window->openExternalPaths({ deferred_path });
+            tabs_during_modal = doc_tab_bar->count();
+            modal_dialog.accept();
+        });
+        QCOMPARE(modal_dialog.exec(), static_cast<int>(QDialog::Accepted));
+        QVERIFY(!opened_during_modal);
+        QCOMPARE(tabs_during_modal, tabs_before);
+
+        // Once exec() unwinds, the queued path flushes automatically.
+        QTRY_COMPARE_WITH_TIMEOUT(doc_tab_bar->count(), tabs_before + 1, 5000);
+        // Clean up the newly opened deferred tab.
+        QVERIFY(main_window->closeDocument(doc_tab_bar->count() - 1));
+    }
+
+    // 2. B-25: Re-entrant switch to Document B during OptimizeDialog::exec()
+    //    must optimize Document A only and leave Document B untouched.
+    {
+        // Document A: 2x2 map using tile 0 only, with duplicate glyphs so Optimize has work to do.
+        auto doc_a = std::make_unique<State>();
+        State* const state_a = doc_a.get();
+        state_a->setMapSize(QSize(2, 2));
+        State::CharsetBuffer charset_a(static_cast<size_t>(State::CHAR_BUFFER_SIZE), 0U);
+        charset_a[0U * 8U] = 0x55U;
+        charset_a[1U * 8U] = 0x55U; // Duplicate of char 0.
+        charset_a[2U * 8U] = 0xAAU; // Unused char.
+        state_a->setCharsetBytes(charset_a.data(), charset_a.size());
+        state_a->mapPaint(QPoint(0, 0), 0, false);
+        state_a->mapPaint(QPoint(1, 0), 1, false);
+        state_a->clearUndoStack();
+
+        // Document B: distinct marker art (0xCC) and map tile 7 at (0,0).
+        auto doc_b = std::make_unique<State>();
+        State* const state_b = doc_b.get();
+        state_b->setMapSize(QSize(3, 3));
+        State::CharsetBuffer charset_b(static_cast<size_t>(State::CHAR_BUFFER_SIZE), 0U);
+        charset_b[7U * 8U] = 0xCCU;
+        state_b->setCharsetBytes(charset_b.data(), charset_b.size());
+        state_b->mapPaint(QPoint(0, 0), 7, false);
+        state_b->clearUndoStack();
+
+        main_window->adoptDocument(std::move(doc_a));
+        const int index_a = doc_tab_bar->currentIndex();
+        main_window->adoptDocument(std::move(doc_b));
+        const int index_b = doc_tab_bar->currentIndex();
+        QVERIFY(index_a != index_b);
+
+        // Activate Document A and trigger Optimize...
+        doc_tab_bar->setCurrentIndex(index_a);
+        QApplication::processEvents();
+        QAction* const optimize_action = main_window->findChild<QAction*>(QStringLiteral("actionOptimize_Compress"));
+        QVERIFY(optimize_action != nullptr);
+
+        QTimer::singleShot(0, main_window, [&]() {
+            auto* const opt_dialog = qobject_cast<OptimizeDialog*>(QApplication::activeModalWidget());
+            if (opt_dialog != nullptr) {
+                // Switch active tab to Document B while OptimizeDialog is running for Document A.
+                doc_tab_bar->setCurrentIndex(index_b);
+                QApplication::processEvents();
+                opt_dialog->accept();
+            }
+        });
+        optimize_action->trigger();
+        QApplication::processEvents();
+
+        // Document B must be 100% untouched; Document A was the pinned target.
+        QCOMPARE(state_b->getMapSize(), QSize(3, 3));
+        QCOMPARE(state_b->getTileIndexFromMap(QPoint(0, 0)), 7);
+        QCOMPARE(state_b->charset()[7U * 8U], uint8_t { 0xCCU });
+        QCOMPARE(state_b->getUndoStack()->count(), 0);
+        QVERIFY(state_a->getUndoStack()->count() > 0);
+
+        // Also verify closing Document A while OptimizeDialog::exec() is active causes no UAF.
+        state_a->undo();
+        state_a->clearUndoStack();
+        doc_tab_bar->setCurrentIndex(index_a);
+        QApplication::processEvents();
+        const QPointer<State> guard_a(state_a);
+
+        QTimer::singleShot(0, main_window, [&]() {
+            auto* const opt_dialog = qobject_cast<OptimizeDialog*>(QApplication::activeModalWidget());
+            if (opt_dialog != nullptr) {
+                const int cur_a = doc_tab_bar->currentIndex();
+                main_window->closeDocument(cur_a);
+                opt_dialog->accept();
+            }
+        });
+        optimize_action->trigger();
+        QApplication::processEvents();
+
+        QVERIFY(guard_a.isNull());
+        QCOMPARE(state_b->getTileIndexFromMap(QPoint(0, 0)), 7);
+        QCOMPARE(state_b->charset()[7U * 8U], uint8_t { 0xCCU });
+        QCOMPARE(state_b->getUndoStack()->count(), 0);
+
+        // Close Document B cleanly.
+        const int cur_b = doc_tab_bar->currentIndex();
+        QVERIFY(main_window->closeDocument(cur_b));
+    }
+
+    // 3. CL-04: Modal dialogs holding QPointer<State> / QPointer<const State>
+    //    survive target State destruction cleanly without UAF.
+    {
+        auto ephemeral = std::make_unique<State>();
+        ExportDialog export_dialog(ephemeral.get());
+        ExportImageDialog export_image_dialog(ephemeral.get());
+        MapPropertiesDialog map_props_dialog(ephemeral.get());
+        TilePropertiesDialog tile_props_dialog(ephemeral.get());
+        OptimizeDialog optimize_dialog(ephemeral.get());
+        ImportVICEDialog vice_dialog(nullptr, ephemeral.get(), QStringLiteral("Ephemeral"), QString());
+
+        auto* const current_proj_radio = vice_dialog.findChild<QRadioButton*>(QStringLiteral("targetCurrentProjectRadio"));
+        auto* const new_proj_radio = vice_dialog.findChild<QRadioButton*>(QStringLiteral("targetNewProjectRadio"));
+        QVERIFY(current_proj_radio != nullptr && new_proj_radio != nullptr);
+        QVERIFY(current_proj_radio->isEnabled());
+        current_proj_radio->click();
+        QVERIFY(current_proj_radio->isChecked());
+
+        ephemeral.reset();
+        QApplication::processEvents();
+
+        static_cast<QDialog&>(export_dialog).accept();
+        static_cast<QDialog&>(export_image_dialog).accept();
+        static_cast<QDialog&>(map_props_dialog).accept();
+        QVERIFY(QMetaObject::invokeMethod(&tile_props_dialog, "on_buttonBox_accepted", Qt::DirectConnection));
+        QCOMPARE(export_dialog.result(), static_cast<int>(QDialog::Rejected));
+        QCOMPARE(export_image_dialog.result(), static_cast<int>(QDialog::Rejected));
+        QCOMPARE(map_props_dialog.result(), static_cast<int>(QDialog::Rejected));
+        QCOMPARE(optimize_dialog.takePlannedResult().has_value(), true);
+
+        // Triggering footer refresh on ImportVICEDialog after active State dies
+        // must disable Current Project merge and fall back to New Project safely.
+        QCheckBox* const footer_charset_check = vice_dialog.findChild<QCheckBox*>(QStringLiteral("footerCharsetCheck"));
+        if (footer_charset_check != nullptr) {
+            footer_charset_check->toggle();
+        } else {
+            current_proj_radio->click();
+        }
+        QApplication::processEvents();
+        QVERIFY(!current_proj_radio->isEnabled());
+        QVERIFY(new_proj_radio->isChecked());
+    }
+}
+
+void TestGuiWorkflows::testImportKoalaDialogTakeImportedStateAndAdoption()
+{
+    // Regression for CL-04 Koala adoption ownership transfer:
+    // 1) ImportKoalaDialog transfers ownership via takeImportedState() once
+    //    (second call returns nullptr) without mutating MainWindow tabs directly.
+    // 2) MainWindow::runImportKoalaDialog() (via openExternalPaths) adopts and
+    //    titles the exact returned State as an untitled session.
+    MainWindow* const main_window = MainWindow::getInstance();
+    QVERIFY(main_window != nullptr);
+    main_window->show();
+    QApplication::processEvents();
+
+    QTabBar* doc_tab_bar = nullptr;
+    for (QTabBar* const tab_bar : main_window->findChildren<QTabBar*>()) {
+        if (tab_bar->tabsClosable()) {
+            doc_tab_bar = tab_bar;
+            break;
+        }
+    }
+    QVERIFY(doc_tab_bar != nullptr);
+
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+    const QString koa_path = temp_dir.filePath(QStringLiteral("koala_cl04_fixture.koa"));
+    {
+        QByteArray koa_bytes(StateImport::KoalaBitmap::kSizeWithBg, '\0');
+        // Standard Koala load address $6000 (little-endian).
+        koa_bytes[0] = 0x00;
+        koa_bytes[1] = 0x60;
+        // Fill bitmap with two simple repeating patterns (well under 256 unique chars).
+        for (int cell = 0; cell < 1000; ++cell) {
+            const char pattern = ((cell % 2) == 0) ? static_cast<char>(0x55) : static_cast<char>(0xAA);
+            for (int row = 0; row < 8; ++row) {
+                koa_bytes[2 + cell * 8 + row] = pattern;
+            }
+            koa_bytes[2 + 8000 + cell] = static_cast<char>(0x12);
+            koa_bytes[2 + 9000 + cell] = static_cast<char>(0x03);
+        }
+        koa_bytes[2 + 10000] = 0x00;
+
+        QFile koa_file(koa_path);
+        QVERIFY(koa_file.open(QIODevice::WriteOnly));
+        QCOMPARE(koa_file.write(koa_bytes), static_cast<qint64>(koa_bytes.size()));
+    }
+
+    // 1. Direct ImportKoalaDialog::takeImportedState() contract.
+    {
+        const int tabs_before = doc_tab_bar->count();
+        ImportKoalaDialog koala_dialog(main_window);
+        koala_dialog.setFilepath(koa_path);
+
+        QPushButton* const import_button = koala_dialog.findChild<QPushButton*>(QStringLiteral("pushButtonImport"));
+        QVERIFY(import_button != nullptr);
+        QVERIFY(import_button->isEnabled());
+        import_button->click();
+
+        QCOMPARE(koala_dialog.result(), static_cast<int>(QDialog::Accepted));
+        QCOMPARE(doc_tab_bar->count(), tabs_before);
+
+        std::unique_ptr<State> first_take = koala_dialog.takeImportedState();
+        QVERIFY(first_take != nullptr);
+        QCOMPARE(first_take->characterMode(), State::CHARACTER_MODE_MULTICOLOR);
+        QCOMPARE(first_take->getMapSize(), QSize(40, 25));
+        QVERIFY(first_take->getLoadedFilename().isEmpty());
+        QVERIFY(koala_dialog.takeImportedState() == nullptr);
+    }
+
+    // 2. End-to-end MainWindow::runImportKoalaDialog() adoption and tab titling.
+    {
+        const int tabs_before = doc_tab_bar->count();
+        bool clicked_import = false;
+        QTimer::singleShot(0, main_window, [&]() {
+            auto* const koala_dialog = qobject_cast<ImportKoalaDialog*>(QApplication::activeModalWidget());
+            if (koala_dialog != nullptr) {
+                QPushButton* const import_button = koala_dialog->findChild<QPushButton*>(QStringLiteral("pushButtonImport"));
+                if (import_button != nullptr && import_button->isEnabled()) {
+                    clicked_import = true;
+                    import_button->click();
+                } else {
+                    koala_dialog->reject();
+                }
+            }
+        });
+
+        QVERIFY(main_window->openExternalPaths({ koa_path }));
+        QApplication::processEvents();
+
+        QVERIFY(clicked_import);
+        QCOMPARE(doc_tab_bar->count(), tabs_before + 1);
+        const int adopted_index = doc_tab_bar->currentIndex();
+        QCOMPARE(doc_tab_bar->tabText(adopted_index), QStringLiteral("koala_cl04_fixture"));
+        auto* const relay = main_window->findChild<ActiveDocumentRelay*>();
+        QVERIFY(relay != nullptr);
+        State* const adopted_state = relay->activeState();
+        QVERIFY(adopted_state != nullptr);
+        QCOMPARE(adopted_state->characterMode(), State::CHARACTER_MODE_MULTICOLOR);
+        QCOMPARE(adopted_state->getMapSize(), QSize(40, 25));
+        QVERIFY(adopted_state->getLoadedFilename().isEmpty());
+
+        QVERIFY(main_window->closeDocument(adopted_index));
     }
 }
 

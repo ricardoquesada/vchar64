@@ -25,6 +25,7 @@ limitations under the License.
 #include <QComboBox>
 #include <QDialog>
 #include <QEvent>
+#include <QPointer>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QString>
@@ -72,7 +73,7 @@ private:
     [[nodiscard]] QString buildBaseFilePath() const;
 
     Ui::ExportDialog* ui;
-    State* _state; // Non-owning.
+    QPointer<State> _state; // Non-owning.
     QPushButton* _exportButton = nullptr;
     size_t _kerningPayloadBytes = 0U;
     QComboBox* _asmDialectCombo = nullptr;

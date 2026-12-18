@@ -45,6 +45,7 @@ limitations under the License.
 #include <QPainter>
 #include <QPalette>
 #include <QPixmap>
+#include <QPointer>
 #include <QPushButton>
 #include <QRect>
 #include <QScrollArea>
@@ -64,7 +65,7 @@ class TerrainTilesetCanvas : public QWidget {
 public:
     explicit TerrainTilesetCanvas(const State& state, QWidget* parent = nullptr)
         : QWidget(parent)
-        , _state(state)
+        , _state(&state)
     {
         setMouseTracking(true);
         rebuildTileImages();
@@ -385,8 +386,11 @@ private:
 
     void rebuildTileImages()
     {
-        _maxTiles = std::max(1, _state.maxTiles());
-        const State::TileProperties tile_properties = _state.getTileProperties();
+        if (_state.isNull()) {
+            return;
+        }
+        _maxTiles = std::max(1, _state->maxTiles());
+        const State::TileProperties tile_properties = _state->getTileProperties();
         _tileWidth = std::max(1, tile_properties.size.width());
         _tileHeight = std::max(1, tile_properties.size.height());
         _cellPixels = std::clamp(std::max(_tileWidth, _tileHeight) * 16 + 16, 40, 72);
@@ -419,10 +423,10 @@ private:
         }
 
         QImage thumbnail;
-        if (!_tileScratchBuffer.isNull()) {
+        if (!_state.isNull() && !_tileScratchBuffer.isNull()) {
             _tileScratchBuffer.fill(Qt::black);
             DocumentImageRenderer::drawTileToImage(
-                _state,
+                *_state,
                 _tileScratchBuffer,
                 0,
                 0,
@@ -442,7 +446,7 @@ private:
         return _tileThumbnailCache.insert(tile_index, std::move(thumbnail)).value();
     }
 
-    const State& _state;
+    QPointer<const State> _state;
     QHash<int, QImage> _tileThumbnailCache;
     QImage _tileScratchBuffer;
     int _maxTiles = 1;
@@ -457,7 +461,6 @@ private:
 
 TerrainEditorDialog::TerrainEditorDialog(const State& state, QWidget* parent)
     : QDialog(parent)
-    , _state(state)
     , _workingSets(state.terrainSets())
 {
     setWindowTitle(tr("Edit Terrain Sets (Autotiling)"));

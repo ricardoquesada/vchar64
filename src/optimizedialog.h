@@ -21,6 +21,7 @@ limitations under the License.
 #include <optional>
 
 #include <QDialog>
+#include <QPointer>
 
 #include "core/assetoptimizer.h"
 
@@ -56,7 +57,7 @@ private:
     void updatePreview();
 
     std::unique_ptr<Ui::OptimizeDialog> _ui;
-    const State* _state = nullptr; // Non-owning read-only document reference.
+    QPointer<const State> _state; // Non-owning read-only document reference.
     std::optional<vchar64::AssetOptimizationPlan> _cachedPlan;
 };
 

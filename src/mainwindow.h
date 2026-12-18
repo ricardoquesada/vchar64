@@ -110,8 +110,10 @@ public:
     void openDefaultDocument();
     // Classifies external CLI or OS file-open paths via
     // FileUtils::classifyDroppedFiles() and routes them to open or import
-    // dialogs, warning on unsupported or unreadable paths. Returns true if at
-    // least one document was opened, activated, or imported.
+    // dialogs, warning on unsupported or unreadable paths. Defers paths safely
+    // while an application-modal widget is active and flushes them once modal
+    // execution finishes. Returns true if at least one document was opened,
+    // activated, or imported synchronously.
     bool openExternalPaths(const QStringList& paths);
     void readSettings();
     // Returns true when no persisted geometry exists or the restored window is
@@ -252,12 +254,18 @@ protected:
     // Enables or disables Tools menu actions (such as Sort Tiles by Color) for
     // state.
     void updateToolsActions(const State* state);
-    // Applies lossless asset optimization options to the active document and
-    // updates the status bar.
-    void applyOptimization(const vchar64::AssetOptimizationOptions& options, const QString& undoText);
-    // Applies a precomputed optimization plan to the active document and
-    // updates the status bar.
-    void applyOptimizationPlan(vchar64::AssetOptimizationPlan plan, const QString& undoText);
+    // Applies lossless asset optimization options to targetState and updates
+    // the status bar.
+    void applyOptimization(
+        State* targetState,
+        const vchar64::AssetOptimizationOptions& options,
+        const QString& undoText);
+    // Applies a precomputed optimization plan to targetState and updates the
+    // status bar.
+    void applyOptimizationPlan(
+        State* targetState,
+        vchar64::AssetOptimizationPlan plan,
+        const QString& undoText);
     // Displays a human-readable status-bar summary for completed asset
     // optimization stats.
     void reportOptimizationStats(const vchar64::AssetOptimizationStats& stats);
@@ -411,6 +419,10 @@ private:
     [[nodiscard]] const DocumentSession* findSessionByState(const State* targetState) const noexcept;
     [[nodiscard]] int findSessionIndexByState(const State* targetState) const noexcept;
     [[nodiscard]] bool hasOpenDocuments() const noexcept;
+    [[nodiscard]] bool isLiveSessionState(const QPointer<State>& targetState) const noexcept;
+    void watchActiveModalWidget(QWidget* modalWidget);
+    void scheduleDeferredExternalPathsFlush();
+    void flushDeferredExternalPaths();
 
     static MainWindow* _instance;
 
@@ -499,6 +511,10 @@ private:
     bool _reorderingMapTab = false;
 
     QPointer<QWidget> _lastFocusedEditorWidget;
+    QStringList _deferredExternalPaths;
+    QPointer<QWidget> _observedModalWidget;
+    QMetaObject::Connection _observedModalWidgetConnection;
+    bool _deferredExternalPathsFlushScheduled = false;
     QColor _lastIconNormalColor;
     QColor _lastIconDisabledColor;
 };

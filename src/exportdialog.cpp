@@ -659,6 +659,10 @@ void ExportDialog::onCharColorsAddressChanged(int value)
 
 void ExportDialog::accept()
 {
+    if (_state.isNull()) {
+        reject();
+        return;
+    }
     const QString folder = ExpandHomePath(ui->editFolder->text());
     const QString base_name = ui->editBaseName->text().trimmed();
     if (folder.isEmpty() || !QFileInfo(folder).isDir()) {
@@ -810,6 +814,9 @@ void ExportDialog::applyHeaderStyling()
 
 void ExportDialog::updateAddressColumnVisibility(bool adjust_dialog_size)
 {
+    if (_state.isNull()) {
+        return;
+    }
     const bool is_prg = ui->radioButton_prg->isChecked();
     const bool is_bitmap_mode = _state->isBitmapMode();
     const bool has_kerning = _state->hasFontKerning();
@@ -835,6 +842,12 @@ void ExportDialog::updateAddressColumnVisibility(bool adjust_dialog_size)
 
 void ExportDialog::updatePreview()
 {
+    if (_state.isNull()) {
+        if (_exportButton != nullptr) {
+            _exportButton->setEnabled(false);
+        }
+        return;
+    }
     const QString resolved_folder = ExpandHomePath(ui->editFolder->text());
     const bool folder_exists = !resolved_folder.isEmpty() && QFileInfo(resolved_folder).isDir();
     ui->editFolder->setToolTip(

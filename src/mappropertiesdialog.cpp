@@ -144,6 +144,10 @@ MapPropertiesDialog::~MapPropertiesDialog()
 
 void MapPropertiesDialog::accept()
 {
+    if (_state.isNull()) {
+        reject();
+        return;
+    }
     const QSize new_size(ui->spinBox_width->value(), ui->spinBox_height->value());
     const bool resize_current_only = (_resizeCurrentOnlyCheck != nullptr) && _resizeCurrentOnlyCheck->isChecked();
     if (resize_current_only) {
