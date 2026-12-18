@@ -641,7 +641,7 @@ std::vector<ViceMapCandidate> ScanViceMapCandidates(
     std::vector<RawRun> runs;
 
     // Collect contiguous runs of valid tile indices, splitting on interior
-    // zero-filled gaps (>= 64 zero bytes) and trimming leading/trailing zeros.
+    // zero-filled gaps (>= kZeroGapSplitThreshold bytes) and trimming leading/trailing zeros.
     auto emit_trimmed_run = [&](int segment_start, int segment_end) {
         while (segment_start < segment_end && ram_64k[segment_start] == 0U) {
             ++segment_start;

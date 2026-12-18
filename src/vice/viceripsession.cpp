@@ -170,6 +170,25 @@ struct CroppedMapBuffers {
     return cropped;
 }
 
+// Resets map cells with indices >= `max_tiles` (when `max_tiles > 0`) to 0 and
+// returns true if any cell was modified.
+[[nodiscard]] bool ClampOutOfRangeMapCells(
+    State::MapBuffer& map_cells,
+    int max_tiles) noexcept
+{
+    if (max_tiles <= 0) {
+        return false;
+    }
+    bool any_clamped = false;
+    for (uint16_t& cell : map_cells) {
+        if (static_cast<int>(cell) >= max_tiles) {
+            cell = 0U;
+            any_clamped = true;
+        }
+    }
+    return any_clamped;
+}
+
 } // namespace
 
 namespace vchar64::vice {
@@ -600,11 +619,11 @@ Result<std::unique_ptr<State>> ViceRipSession::buildFinalizedNewProjectState(
             LoadDefaultC64RomCharset(*result_state);
         }
         bool dropped_non_standard_tileset = false;
-        const State::TileProperties preview_tile_props = result_state->getTileProperties();
+        const State::TileProperties preview_tile_properties = result_state->getTileProperties();
         const bool is_non_standard_tileset = result_state->isArbitraryTileLayout()
-            || (preview_tile_props.layoutMode != State::TILE_LAYOUT_FORMULA)
-            || (preview_tile_props.size != QSize(1, 1))
-            || (preview_tile_props.interleaved != 1);
+            || (preview_tile_properties.layoutMode != State::TILE_LAYOUT_FORMULA)
+            || (preview_tile_properties.size != QSize(1, 1))
+            || (preview_tile_properties.interleaved != 1);
         if (!want_tileset && !result_state->isBitmapMode() && is_non_standard_tileset) {
             // Drop the preview's multi-char/Arbitrary tileset before blank-map
             // replacement so tile size, maxTiles(), and colors reflect standard
@@ -659,11 +678,9 @@ Result<std::unique_ptr<State>> ViceRipSession::buildFinalizedNewProjectState(
                     source_screen_colors,
                     *crop);
                 if (dropped_non_standard_tileset) {
-                    for (uint16_t& cell : cropped.map_cells) {
-                        if (cell >= 256U) {
-                            cell = 0U;
-                        }
-                    }
+                    static_cast<void>(ClampOutOfRangeMapCells(
+                        cropped.map_cells,
+                        result_state->maxTiles()));
                 }
                 if (!result_state->replaceActiveMapDirect(
                         cropped.map_size,
@@ -675,17 +692,11 @@ Result<std::unique_ptr<State>> ViceRipSession::buildFinalizedNewProjectState(
                         QStringLiteral("Failed to apply map crop rectangle to finalized VICE state"));
                 }
             } else if (dropped_non_standard_tileset) {
-                // Clamp any cell referencing a dropped >255 arbitrary tile so 1x1 Formulaic
-                // map invariants hold even when a headless caller requests importMap alone.
+                // Clamp any cell referencing a dropped out-of-range tile so 1x1
+                // Formulaic (256-cell Text/ECM) map invariants hold even when a
+                // headless caller requests importMap alone.
                 State::MapBuffer clamped_map = result_state->map();
-                bool any_clamped = false;
-                for (uint16_t& cell : clamped_map) {
-                    if (cell >= 256U) {
-                        cell = 0U;
-                        any_clamped = true;
-                    }
-                }
-                if (any_clamped) {
+                if (ClampOutOfRangeMapCells(clamped_map, result_state->maxTiles())) {
                     static_cast<void>(result_state->replaceActiveMapDirect(
                         result_state->getMapSize(),
                         std::move(clamped_map),

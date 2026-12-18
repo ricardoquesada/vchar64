@@ -90,6 +90,16 @@ constexpr uint16_t kMaxAlignedScreenAddress = 0xFC00U;
     return static_cast<uint8_t>(std::clamp(json_object.value(key).toInt(static_cast<int>(fallback)), 0, 15));
 }
 
+// Clamps a serialized integer to a valid `ViceTilesetMode` enumerator.
+[[nodiscard]] vchar64::vice::ViceTilesetMode ViceTilesetModeFromInt(int raw_mode) noexcept
+{
+    const int clamped_mode = std::clamp(
+        raw_mode,
+        static_cast<int>(vchar64::vice::ViceTilesetMode::kStandard1x1),
+        static_cast<int>(vchar64::vice::ViceTilesetMode::kTileTable));
+    return static_cast<vchar64::vice::ViceTilesetMode>(clamped_mode);
+}
+
 } // namespace
 
 namespace vchar64::vice {
@@ -388,7 +398,7 @@ RippedMapData RipMapBuffers(
         const int tile_width = std::max(1, formula_props.size.width());
         const int tile_height = std::max(1, formula_props.size.height());
         const bool is_ecm = (config.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_EXTENDED_COLOR));
-        const int char_budget = is_ecm ? State::ECM_CHAR_COUNT : 256;
+        const int char_budget = FormulaicCharBudget(config.characterMode);
         for (int y = 0; y < map_height; ++y) {
             for (int x = 0; x < map_width; ++x) {
                 const size_t dest_index = static_cast<size_t>(y) * static_cast<size_t>(map_width)
@@ -800,8 +810,8 @@ Result<ViceRipRecipe> DeserializeViceRipRecipe(const QJsonObject& json_object)
     if (picture_rip) {
         config.tilesetMode = ViceTilesetMode::kStandard1x1;
     } else if (json_object.contains(QStringLiteral("tilesetMode"))) {
-        const int raw_tileset_mode = std::clamp(json_object.value(QStringLiteral("tilesetMode")).toInt(0), 0, 2);
-        config.tilesetMode = static_cast<ViceTilesetMode>(raw_tileset_mode);
+        config.tilesetMode = ViceTilesetModeFromInt(
+            json_object.value(QStringLiteral("tilesetMode")).toInt(static_cast<int>(ViceTilesetMode::kStandard1x1)));
     } else {
         config.tilesetMode = json_object.value(QStringLiteral("useTileTable")).toBool(false)
             ? ViceTilesetMode::kTileTable

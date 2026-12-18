@@ -22,6 +22,7 @@ limitations under the License.
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -58,9 +59,21 @@ constexpr size_t kVic2ColorRamBytes = sizeof(vchar64::vice::VICESnapshotVICII::c
 constexpr qint64 kVic2ScMinPayloadSize = static_cast<qint64>(
     kVic2ScColorRamOffset + kVic2ColorRamBytes);
 
+// CIA2 v1.0 snapshots omit the trailing 4-byte v1.1 tastate/tbstate fields.
+constexpr qint64 kMinCia2PayloadSize = static_cast<qint64>(
+    sizeof(vchar64::vice::VICESnapshotCIA2) - 4U);
+
+// Size of the 4-byte CPU port header preceding the 64 KiB RAM block in C64MEM.
+constexpr qint64 kC64CpuHeaderBytes = 4;
+
 // Returns true when all 1,024 bytes starting at `offset` fit in 4-bit C64 Color RAM (`<= 0x0F`).
-[[nodiscard]] bool IsFourBitColorRamSlice(const uint8_t* payload, size_t offset) noexcept
+[[nodiscard]] bool IsFourBitColorRamSlice(
+    std::span<const uint8_t> payload,
+    size_t offset) noexcept
 {
+    if (offset > payload.size() || kVic2ColorRamBytes > payload.size() - offset) {
+        return false;
+    }
     for (size_t i = 0U; i < kVic2ColorRamBytes; ++i) {
         if (payload[offset + i] > 0x0FU) {
             return false;
@@ -68,13 +81,6 @@ constexpr qint64 kVic2ScMinPayloadSize = static_cast<qint64>(
     }
     return true;
 }
-
-// CIA2 v1.0 snapshots omit the trailing 4-byte v1.1 tastate/tbstate fields.
-constexpr qint64 kMinCia2PayloadSize = static_cast<qint64>(
-    sizeof(vchar64::vice::VICESnapshotCIA2) - 4U);
-
-// Size of the 4-byte CPU port header preceding the 64 KiB RAM block in C64MEM.
-constexpr qint64 kC64CpuHeaderBytes = 4;
 
 // Ensures `device` is open for reading without reopening already-open streams.
 // Returns true when `device` is readable.
@@ -297,12 +303,14 @@ Result<std::shared_ptr<const ViceSnapshot>> ViceSnapshot::loadFromDevice(
             && std::memcmp(module.moduleName, kViceCia2, sizeof(kViceCia2)) == 0) {
             cia2_offset = payload_offset;
             cia2_payload_size = payload_size;
-        } else if (vic2_offset == -1
-            && (std::memcmp(module.moduleName, kViceVic2, sizeof(kViceVic2)) == 0
-                || std::memcmp(module.moduleName, kViceVic2Sc, sizeof(kViceVic2Sc)) == 0)) {
-            vic2_offset = payload_offset;
-            vic2_payload_size = payload_size;
-            is_vic2sc_module = (std::memcmp(module.moduleName, kViceVic2Sc, sizeof(kViceVic2Sc)) == 0);
+        } else if (vic2_offset == -1) {
+            const bool matched_vic2sc = (std::memcmp(module.moduleName, kViceVic2Sc, sizeof(kViceVic2Sc)) == 0);
+            if (matched_vic2sc
+                || std::memcmp(module.moduleName, kViceVic2, sizeof(kViceVic2)) == 0) {
+                vic2_offset = payload_offset;
+                vic2_payload_size = payload_size;
+                is_vic2sc_module = matched_vic2sc;
+            }
         }
 
         module_start_offset = next_module_offset;
@@ -379,10 +387,13 @@ Result<std::shared_ptr<const ViceSnapshot>> ViceSnapshot::loadFromDevice(
     // both of which can use module name "VIC-II" v1.3. In `viciisc`, Color RAM
     // sits at offset 761 (all bytes <= 0x0F) while offset 43 holds non-4-bit
     // register/raster state; in classic `vicii`, Color RAM sits at offset 43.
+    const std::span<const uint8_t> vic2_payload(
+        vic2_prefix.data(),
+        static_cast<size_t>(vic2_bytes_to_read));
     const bool use_viciisc_layout = is_vic2sc_module
         || (vic2_bytes_to_read >= kVic2ScMinPayloadSize
-            && !IsFourBitColorRamSlice(vic2_prefix.data(), offsetof(VICESnapshotVICII, color_ram))
-            && IsFourBitColorRamSlice(vic2_prefix.data(), kVic2ScColorRamOffset));
+            && !IsFourBitColorRamSlice(vic2_payload, offsetof(VICESnapshotVICII, color_ram))
+            && IsFourBitColorRamSlice(vic2_payload, kVic2ScColorRamOffset));
     const size_t vic_color_ram_offset = use_viciisc_layout
         ? kVic2ScColorRamOffset
         : offsetof(VICESnapshotVICII, color_ram);
