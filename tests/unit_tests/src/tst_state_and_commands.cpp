@@ -68,6 +68,7 @@ limitations under the License.
 #include "commands.h"
 #include "core/animation.h"
 #include "core/assetoptimizer.h"
+#include "core/binaryio.h"
 #include "core/charsetimagecache.h"
 #include "core/clipboardcodec.h"
 #include "core/documentimagerenderer.h"
@@ -77,6 +78,7 @@ limitations under the License.
 #include "core/hardwareprofile.h"
 #include "core/indexformat.h"
 #include "core/keymap.h"
+#include "core/materialpalette.h"
 #include "core/result.h"
 #include "core/terrainset.h"
 #include "core/tileatlascache.h"
@@ -236,6 +238,7 @@ private slots:
     void testCropMapCrossMapUndoRedoPinning();
     void testTileTransformAndPaintCommandsDeterministicRedo();
     void testSetColorForPenForCharStorageAndUndoOutsidePerCharDef();
+    void testWave3BitmapToTextCleanupNoexceptRelayAndUtilities();
 };
 
 void TestStateAndCommands::initTestCase()
@@ -3701,8 +3704,15 @@ void TestStateAndCommands::testTileLayoutModeTransitionsAndSetTilePropertiesUndo
         QVERIFY(!state.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 0 }));
         QVERIFY(!state.setTilePropertiesDirect({ QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 1025 }));
         QVERIFY(!state.setTilePropertiesDirect({ QSize(2, 2), 2, State::TILE_LAYOUT_ARBITRARY, 10 }));
+        // Use valid stride (16 >= tile width 2) so invalid enumerator 3 exercises the fallback reject.
         QVERIFY(!state.setTilePropertiesDirect(
-            { QSize(2, 2), 1, static_cast<State::TileLayoutMode>(2), 10 }));
+            { QSize(2, 2), 16, static_cast<State::TileLayoutMode>(3), 10 }));
+        // Also verify TILE_LAYOUT_FORMULA_SHEET (2) rejects stride < tile width and accepts valid stride.
+        QVERIFY(!state.setTilePropertiesDirect(
+            { QSize(2, 2), 1, State::TILE_LAYOUT_FORMULA_SHEET, 0 }));
+        QVERIFY(state.setTilePropertiesDirect(
+            { QSize(2, 2), 16, State::TILE_LAYOUT_FORMULA_SHEET, 0 }));
+        QVERIFY(state.setTilePropertiesDirect({ QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 }));
         QVERIFY(!state.isArbitraryTileLayout());
         QCOMPARE(state.maxTiles(), 256);
     }
@@ -9499,6 +9509,201 @@ void TestStateAndCommands::testSetColorForPenForCharStorageAndUndoOutsidePerChar
         QCOMPARE(state.getScreenColorForChar(4), uint8_t { 0xE7U });
         state.undo();
         QCOMPARE(state.getScreenColorForChar(4), uint8_t { 0x27U });
+    }
+}
+
+void TestStateAndCommands::testWave3BitmapToTextCleanupNoexceptRelayAndUtilities()
+{
+    // 1. Invalid CharacterMode must not push a no-op undo command onto QUndoStack.
+    {
+        State state;
+        state.clearUndoStack();
+        state.setCharacterMode(static_cast<State::CharacterMode>(5));
+        QCOMPARE(state.getUndoStack()->count(), 0);
+        QVERIFY(state.getUndoStack()->isClean());
+    }
+
+    // 2. Bitmap -> Text transition clamps terrain sets & animation set, emits all affected
+    //    metadata signals, and restores them losslessly on undo().
+    {
+        State state;
+        const int bitmap_chars = 1200;
+        const int bitmap_tiles = 1200;
+        State::CharsetBuffer bitmap_charset(static_cast<size_t>(bitmap_chars) * 8U, uint8_t { 0xAAU });
+        State::TileColorsBuffer bitmap_tile_colors(static_cast<size_t>(bitmap_tiles), uint8_t { 3U });
+        State::TileScreenColorsBuffer bitmap_tile_screen(static_cast<size_t>(bitmap_tiles), uint8_t { 0x62U });
+        std::vector<uint16_t> bitmap_table(static_cast<size_t>(bitmap_tiles));
+        for (int i = 0; i < bitmap_tiles; ++i) {
+            bitmap_table[static_cast<size_t>(i)] = static_cast<uint16_t>(i);
+        }
+        State::TileProperties bitmap_props { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, bitmap_tiles };
+        QVERIFY(state.assignImportedBuffers(
+            bitmap_charset,
+            bitmap_tile_colors,
+            QSize(4, 2),
+            std::vector<State::MapBuffer> { State::MapBuffer(8U, uint16_t { 1100U }) },
+            std::vector<State::ColorMapBuffer> { State::ColorMapBuffer(8U, uint8_t { 2U }) },
+            bitmap_props,
+            bitmap_table,
+            State::CHARACTER_MODE_BITMAP_HIRES,
+            bitmap_tile_screen,
+            std::vector<State::ScreenColorMapBuffer> { State::ScreenColorMapBuffer(8U, uint8_t { 0x51U }) }));
+
+        state.setCharColorDirect(500, 7U);
+        state.setCharMaterialDirect(500, 3U);
+        state.setTileTagDirect(1100, 9U);
+        state.setTileNameDirect(1100, QStringLiteral("HighTile"));
+
+        vchar64::TerrainSet terrain_set;
+        terrain_set.name = QStringLiteral("Cave");
+        terrain_set.emptyTile = 1150U;
+        terrain_set.tileMasks[1100U] = vchar64::TerrainTileMask { 1U, { 1U, 1U, 1U, 1U } };
+        terrain_set.tileMasks[10U] = vchar64::TerrainTileMask { 1U, { 0U, 0U, 0U, 0U } };
+        state.setTerrainSetsDirect({ terrain_set });
+
+        vchar64::AnimationSet animations;
+        animations.tileAnimations.push_back(
+            vchar64::TileAnimation { QStringLiteral("HighAnim"), 1100U, { { 1100U, 4U }, { 1101U, 4U } }, false });
+        animations.tileAnimations.push_back(
+            vchar64::TileAnimation { QStringLiteral("MixedAnim"), 5U, { { 5U, 4U }, { 1150U, 4U } }, false });
+        animations.charCycles.push_back(
+            vchar64::CharCycleAnimation { QStringLiteral("HighCycle"), 600U, vchar64::CycleDirection::kLeft, 2U, false });
+        animations.charCycles.push_back(
+            vchar64::CharCycleAnimation { QStringLiteral("LowCycle"), 42U, vchar64::CycleDirection::kDown, 2U, false });
+        state.setAnimationSetDirect(animations);
+        state.clearUndoStack();
+
+        QSignalSpy char_color_spy(&state, &State::charColorUpdated);
+        QSignalSpy char_material_spy(&state, &State::charMaterialUpdated);
+        QSignalSpy tile_tag_spy(&state, &State::tileTagUpdated);
+        QSignalSpy tile_name_spy(&state, &State::tileNameUpdated);
+        QSignalSpy terrain_spy(&state, &State::terrainSetsUpdated);
+        QSignalSpy anim_spy(&state, &State::animationsUpdated);
+
+        state.setCharacterMode(State::CHARACTER_MODE_HIRES);
+
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_HIRES);
+        QCOMPARE(state.maxTiles(), State::kMaxArbitraryTiles);
+        QCOMPARE(state.activeCharCount(), 256);
+        QVERIFY(state.charScreenColors().empty());
+        QVERIFY(char_color_spy.count() >= 1);
+        QVERIFY(char_material_spy.count() >= 1);
+        QVERIFY(tile_tag_spy.count() >= 1);
+        QVERIFY(tile_name_spy.count() >= 1);
+        QVERIFY(terrain_spy.count() >= 1);
+        QVERIFY(anim_spy.count() >= 1);
+
+        // High tile terrain references (> 1023) must be clamped/dropped.
+        QCOMPARE(state.terrainSets().size(), size_t { 1U });
+        QCOMPARE(state.terrainSets()[0].emptyTile, uint16_t { 0U });
+        QCOMPARE(state.terrainSets()[0].tileMasks.size(), size_t { 1U });
+        QVERIFY(state.terrainSets()[0].tileMasks.contains(10U));
+        QVERIFY(!state.terrainSets()[0].tileMasks.contains(1100U));
+
+        // High tile animation (>= 1024), high frame (>= 1024), and high char cycle (>= 256) dropped.
+        QCOMPARE(state.animationSet().tileAnimations.size(), size_t { 1U });
+        QCOMPARE(state.animationSet().tileAnimations[0].sourceTile, uint16_t { 5U });
+        QCOMPARE(state.animationSet().tileAnimations[0].frames.size(), size_t { 1U });
+        QCOMPARE(state.animationSet().tileAnimations[0].frames[0].tileIndex, uint16_t { 5U });
+        QCOMPARE(state.animationSet().charCycles.size(), size_t { 1U });
+        QCOMPARE(state.animationSet().charCycles[0].charIndex, uint16_t { 42U });
+
+        // Undo restores full Bitmap mode, terrains, and animations losslessly.
+        state.undo();
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_BITMAP_HIRES);
+        QCOMPARE(state.maxTiles(), bitmap_tiles);
+        QCOMPARE(state.terrainSets().size(), size_t { 1U });
+        QCOMPARE(state.terrainSets()[0].emptyTile, uint16_t { 1150U });
+        QCOMPARE(state.terrainSets()[0].tileMasks.size(), size_t { 2U });
+        QCOMPARE(state.animationSet(), animations);
+    }
+
+    // 3. State::entityLayer() out-of-range returns member empty layer without leaking,
+    //    State::countCharUsagesAcrossMaps() counts accurately via stack bitset, and
+    //    MaterialPalette::isDefault() stays zero-allocation accurate.
+    {
+        State state(QString(), QSize(4, 2));
+        QVERIFY(state.entityLayer(99).isEmpty());
+        QVERIFY(state.entityLayer(-2).isEmpty());
+        QVERIFY(state.setTilePropertiesDirect({ QSize(2, 1), 1, State::TILE_LAYOUT_ARBITRARY, 4 }));
+        QVERIFY(state.setTileTableDirect(
+            { QSize(2, 1), 1, State::TILE_LAYOUT_ARBITRARY, 4 },
+            { 1U, 2U, 3U, 1U, 4U, 5U, 6U, 7U }));
+        QVERIFY(state.replaceMap(QSize(4, 2), State::MapBuffer { 0U, 1U, 2U, 0U, 3U, 1U, 2U, 2U }));
+        // Char 1 is in tiles 0 and 1; map has 2 occurrences of tile 0 and 2 of tile 1 -> 4 usages.
+        QCOMPARE(state.countCharUsagesAcrossMaps(1), 4);
+        QCOMPARE(state.countCharUsagesAcrossMaps(4), 3);
+        QCOMPARE(state.countCharUsagesAcrossMaps(99), 0);
+
+        vchar64::MaterialPalette palette = vchar64::MaterialPalette::makeDefault();
+        QVERIFY(palette.isDefault());
+        palette.entries[1].name = QStringLiteral("CustomSolid");
+        QVERIFY(!palette.isDefault());
+        palette = vchar64::MaterialPalette::makeDefault();
+        palette.entries[2].color = QColor(1, 2, 3, 255);
+        QVERIFY(!palette.isDefault());
+    }
+
+    // 4. ActiveDocumentRelay forwards State::fontKerningUpdated().
+    {
+        State state;
+        ActiveDocumentRelay relay;
+        QSignalSpy kerning_spy(&relay, &ActiveDocumentRelay::fontKerningUpdated);
+        relay.setActiveState(&state);
+
+        vchar64::FontKerningTable kerning;
+        kerning.enabled = true;
+        kerning.defaultTrackingPx = 2U;
+        state.setFontKerning(kerning);
+        QCOMPARE(kerning_spy.count(), 1);
+
+        relay.setActiveState(nullptr);
+        kerning.defaultTrackingPx = 3U;
+        state.setFontKerning(kerning);
+        QCOMPARE(kerning_spy.count(), 1);
+    }
+
+    // 5. SanitizePrintableAsciiName is strictly idempotent across truncation-boundary spaces.
+    {
+        const QString once = vchar64::SanitizePrintableAsciiName(QStringLiteral("Wall Tile"), 5);
+        const QString twice = vchar64::SanitizePrintableAsciiName(once, 5);
+        QCOMPARE(once, QStringLiteral("Wall"));
+        QCOMPARE(twice, once);
+
+        const QString spaced_once = vchar64::SanitizePrintableAsciiName(QStringLiteral("AB   CD"), 5);
+        QCOMPARE(spaced_once, QStringLiteral("AB"));
+        QCOMPARE(vchar64::SanitizePrintableAsciiName(spaced_once, 5), spaced_once);
+    }
+
+    // 6. Palette::parseVpl accepts tab-delimited RGB lines and Palette::loadVplFile rejects >64 KiB files.
+    {
+        QByteArray tab_vpl;
+        tab_vpl.append("# Tab-delimited VICE palette\n");
+        for (int i = 0; i < Palette::kColorCount; ++i) {
+            tab_vpl.append(
+                QStringLiteral("%1\t%2\t\t%3\n")
+                    .arg(i * 10, 2, 16, QLatin1Char('0'))
+                    .arg(i * 12, 2, 16, QLatin1Char('0'))
+                    .arg(i * 14, 2, 16, QLatin1Char('0'))
+                    .toLatin1());
+        }
+        std::array<QColor, Palette::kColorCount> parsed { };
+        QString error;
+        QVERIFY2(Palette::parseVpl(tab_vpl, &parsed, &error), qPrintable(error));
+        QCOMPARE(parsed[5], QColor(50, 60, 70));
+
+        QTemporaryDir temp_dir;
+        QVERIFY(temp_dir.isValid());
+        const QString huge_vpl_path = temp_dir.filePath(QStringLiteral("huge.vpl"));
+        QFile huge_file(huge_vpl_path);
+        QVERIFY(huge_file.open(QIODevice::WriteOnly));
+        huge_file.write(tab_vpl);
+        huge_file.write(QByteArray(70 * 1024, ' '));
+        huge_file.close();
+
+        QString huge_error;
+        QVERIFY(!Palette::loadVplFile(huge_vpl_path, &huge_error));
+        QVERIFY(!huge_error.isEmpty());
     }
 }
 

@@ -135,6 +135,7 @@ private slots:
     void testMapBatchPaintTransformsCropAndFindUsages();
     void testProjectV6PersistenceMtnmAndTrrn();
     void testCorner4ErasePreservesUntaggedNeighbors();
+    void testWave3PaintMapCellsCropAndTransformUndoRedo();
 };
 
 void TestTier1Features::testTileStampAndMemory()
@@ -795,6 +796,153 @@ void TestTier1Features::testCorner4ErasePreservesUntaggedNeighbors()
     QCOMPARE(map[3U * 5U + 1U], uint16_t { 104U });
     QCOMPARE(map[3U * 5U + 2U], uint16_t { 105U });
     QCOMPARE(map[3U * 5U + 3U], uint16_t { 106U });
+}
+
+void TestTier1Features::testWave3PaintMapCellsCropAndTransformUndoRedo()
+{
+    // 1. PaintMapCellsCommand::undo() / redo(): merged self-overlapping cells + cross-map switch.
+    {
+        State state;
+        state.setForegroundColorMode(State::FOREGROUND_COLOR_PER_CHAR);
+        state.setMapSize(QSize(4, 3));
+        state.mapAdd();
+        state.setMapIndex(0);
+        state.mapPaintCells(
+            {
+                State::MapCellEdit { QPoint(1, 0), 11U, true, 2U, false, 0U },
+                State::MapCellEdit { QPoint(2, 1), 12U, true, 4U, false, 0U },
+            },
+            false,
+            QStringLiteral("Seed"));
+        state.getUndoStack()->clear();
+
+        const int orig_tile_0_0 = state.getTileIndexFromMap(0, QPoint(0, 0));
+        QVERIFY(orig_tile_0_0 != 22);
+
+        std::vector<State::MapCellEdit> batch1;
+        batch1.push_back(State::MapCellEdit { QPoint(1, 0), 21U, true, 5U, false, 0U });
+        batch1.push_back(State::MapCellEdit { QPoint(0, 0), 22U, true, 6U, false, 0U });
+        state.mapPaintCells(batch1, false, QStringLiteral("Stamp"));
+
+        // Batch 2 overlaps (1, 0) from batch 1 and touches a new cell (2, 1).
+        std::vector<State::MapCellEdit> batch2;
+        batch2.push_back(State::MapCellEdit { QPoint(1, 0), 31U, true, 7U, false, 0U });
+        batch2.push_back(State::MapCellEdit { QPoint(2, 1), 32U, true, 8U, false, 0U });
+        state.mapPaintCells(batch2, true, QStringLiteral("Stamp"));
+
+        QCOMPARE(state.getUndoStack()->count(), 1);
+        QCOMPARE(state.getTileIndexFromMap(0, QPoint(1, 0)), 31);
+        QCOMPARE(state.getColorFromMap(0, QPoint(1, 0)), 7);
+        QCOMPARE(state.getTileIndexFromMap(0, QPoint(2, 1)), 32);
+        QCOMPARE(state.getColorFromMap(0, QPoint(2, 1)), 8);
+
+        // Switch to Map 1 before undo: undo must restore Map 0's ORIGINAL pre-batch-1 state.
+        state.setMapIndex(1);
+        state.undo();
+        QCOMPARE(state.getMapIndex(), 0);
+        QCOMPARE(state.getTileIndexFromMap(0, QPoint(0, 0)), orig_tile_0_0);
+        QCOMPARE(state.getTileIndexFromMap(0, QPoint(1, 0)), 11);
+        QCOMPARE(state.getColorFromMap(0, QPoint(1, 0)), 2);
+        QCOMPARE(state.getTileIndexFromMap(0, QPoint(2, 1)), 12);
+        QCOMPARE(state.getColorFromMap(0, QPoint(2, 1)), 4);
+
+        // Switch to Map 1 again before redo: redo must restore batch 2's final state on Map 0.
+        state.setMapIndex(1);
+        state.redo();
+        QCOMPARE(state.getMapIndex(), 0);
+        QCOMPARE(state.getTileIndexFromMap(0, QPoint(0, 0)), 22);
+        QCOMPARE(state.getColorFromMap(0, QPoint(0, 0)), 6);
+        QCOMPARE(state.getTileIndexFromMap(0, QPoint(1, 0)), 31);
+        QCOMPARE(state.getColorFromMap(0, QPoint(1, 0)), 7);
+        QCOMPARE(state.getTileIndexFromMap(0, QPoint(2, 1)), 32);
+        QCOMPARE(state.getColorFromMap(0, QPoint(2, 1)), 8);
+    }
+
+    // 2. PaintMapCellsCommand::undo() / redo() in Bitmap mode restores screenColor plane.
+    {
+        State state;
+        state.setCharacterMode(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+        state.setForegroundColorMode(State::FOREGROUND_COLOR_PER_CHAR);
+        state.setMapSize(QSize(4, 3));
+        state.mapPaintCells(
+            { State::MapCellEdit { QPoint(1, 1), 0U, true, 3U, true, 0x24U } },
+            false,
+            QStringLiteral("BmpSeed"));
+        state.getUndoStack()->clear();
+
+        std::vector<State::MapCellEdit> bmp_batch1;
+        bmp_batch1.push_back(State::MapCellEdit { QPoint(1, 1), 5U, true, 9U, true, 0x5AU });
+        state.mapPaintCells(bmp_batch1, false, QStringLiteral("BmpStamp"));
+
+        std::vector<State::MapCellEdit> bmp_batch2;
+        bmp_batch2.push_back(State::MapCellEdit { QPoint(1, 1), 6U, true, 10U, true, 0x7CU });
+        state.mapPaintCells(bmp_batch2, true, QStringLiteral("BmpStamp"));
+        QCOMPARE(state.getUndoStack()->count(), 1);
+        QCOMPARE(state.getScreenColorFromMap(QPoint(1, 1)), uint8_t { 0x7CU });
+
+        state.undo();
+        QCOMPARE(state.getTileIndexFromMap(QPoint(1, 1)), 0);
+        QCOMPARE(state.getColorFromMap(QPoint(1, 1)), 3);
+        QCOMPARE(state.getScreenColorFromMap(QPoint(1, 1)), uint8_t { 0x24U });
+
+        state.redo();
+        QCOMPARE(state.getTileIndexFromMap(QPoint(1, 1)), 6);
+        QCOMPARE(state.getColorFromMap(QPoint(1, 1)), 10);
+        QCOMPARE(state.getScreenColorFromMap(QPoint(1, 1)), uint8_t { 0x7CU });
+    }
+
+    // 3. Heterogeneous multi-map CropMapCommand & TransformMapRegionCommand cross-map undo/redo.
+    {
+        State state;
+        state.setMapSize(QSize(6, 4));
+        state.mapPaint(QPoint(1, 1), 13, false);
+        state.mapPaint(QPoint(3, 2), 14, false);
+        state.mapAdd();
+        state.setActiveMapSize(QSize(8, 5));
+        state.mapPaint(QPoint(7, 4), 29, false);
+        state.setMapIndex(0);
+        state.getUndoStack()->clear();
+
+        // TransformMapRegionCommand (flip H + scroll) across map-tab switch.
+        state.mapFlipHorizontally(QRect(1, 1, 3, 2));
+        QCOMPARE(state.getTileIndexFromMap(0, QPoint(3, 1)), 13);
+        QCOMPARE(state.getTileIndexFromMap(0, QPoint(1, 2)), 14);
+        state.setMapIndex(1);
+        state.undo();
+        QCOMPARE(state.getMapIndex(), 0);
+        QCOMPARE(state.getTileIndexFromMap(0, QPoint(1, 1)), 13);
+        QCOMPARE(state.getTileIndexFromMap(0, QPoint(3, 2)), 14);
+        QCOMPARE(state.getTileIndexFromMap(1, QPoint(7, 4)), 29);
+        state.setMapIndex(1);
+        state.redo();
+        QCOMPARE(state.getMapIndex(), 0);
+        QCOMPARE(state.getTileIndexFromMap(0, QPoint(3, 1)), 13);
+        QCOMPARE(state.getTileIndexFromMap(0, QPoint(1, 2)), 14);
+        state.undo();
+
+        // CropMapCommand on heterogeneous Map 0 across map-tab switch.
+        state.mapCrop(QRect(1, 1, 3, 2));
+        QCOMPARE(state.getMapSize(0), QSize(3, 2));
+        QCOMPARE(state.getMapSize(1), QSize(8, 5));
+        QCOMPARE(state.getTileIndexFromMap(0, QPoint(0, 0)), 13);
+        QCOMPARE(state.getTileIndexFromMap(0, QPoint(2, 1)), 14);
+
+        state.setMapIndex(1);
+        state.undo();
+        QCOMPARE(state.getMapIndex(), 0);
+        QCOMPARE(state.getMapSize(0), QSize(6, 4));
+        QCOMPARE(state.getMapSize(1), QSize(8, 5));
+        QCOMPARE(state.getTileIndexFromMap(0, QPoint(1, 1)), 13);
+        QCOMPARE(state.getTileIndexFromMap(1, QPoint(7, 4)), 29);
+
+        state.setMapIndex(1);
+        state.redo();
+        QCOMPARE(state.getMapIndex(), 0);
+        QCOMPARE(state.getMapSize(0), QSize(3, 2));
+        QCOMPARE(state.getMapSize(1), QSize(8, 5));
+        QCOMPARE(state.getTileIndexFromMap(0, QPoint(0, 0)), 13);
+        QCOMPARE(state.getTileIndexFromMap(1, QPoint(7, 4)), 29);
+    }
 }
 
 QTEST_GUILESS_MAIN(TestTier1Features)

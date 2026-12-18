@@ -68,7 +68,7 @@ public:
     // `_cachedTileTableRevision != state.tileTableRevision()` before resolving
     // dirty tile indices, or falls back to `markAllDirty()` if unbound or
     // already fully dirty.
-    void markTilesDirtyForChars(int firstChar, int charCount, const State& state) noexcept;
+    void markTilesDirtyForChars(int firstChar, int charCount, const State& state);
 
     // Marks all tile slots dirty after bulk charset, color, or mode updates.
     void markAllDirty() noexcept;

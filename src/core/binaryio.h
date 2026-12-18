@@ -107,6 +107,7 @@ inline void AppendUint16Le(QByteArray& out_buffer, uint16_t value)
     filtered = filtered.trimmed();
     if (filtered.size() > max_chars) {
         filtered.truncate(max_chars);
+        filtered = filtered.trimmed();
     }
     return filtered;
 }

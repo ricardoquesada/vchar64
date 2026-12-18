@@ -507,6 +507,8 @@ private:
     State::TileProperties _oldTileProperties { };
     std::vector<State::MapBuffer> _oldMaps;
     vchar64::FontKerningTable _oldFontKerning;
+    std::vector<vchar64::TerrainSet> _oldTerrainSets;
+    vchar64::AnimationSet _oldAnimationSet;
     int _oldCharIndex = 0;
     int _oldTileIndex = 0;
     bool _captured = false;

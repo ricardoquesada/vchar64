@@ -1191,7 +1191,9 @@ void SetCharacterModeCommand::undo()
             &_oldCharScreenColors,
             &_oldCharMaterials,
             &_oldTileTags,
-            &_oldTileNames);
+            &_oldTileNames,
+            &_oldTerrainSets,
+            &_oldAnimationSet);
         return;
     }
     _state->_setCharacterMode(_old);
@@ -1216,6 +1218,8 @@ void SetCharacterModeCommand::redo()
             _oldTileProperties = _state->tileProperties();
             _oldMaps = _state->maps();
             _oldFontKerning = _state->fontKerning();
+            _oldTerrainSets = _state->terrainSets();
+            _oldAnimationSet = _state->animationSet();
             _oldCharIndex = _state->getCharIndex();
             _oldTileIndex = _state->getTileIndex();
         }

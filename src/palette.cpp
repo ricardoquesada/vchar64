@@ -275,7 +275,7 @@ bool Palette::parseVpl(
             break;
         }
 
-        const QStringList tokens = line.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        const QStringList tokens = line.simplified().split(QLatin1Char(' '), Qt::SkipEmptyParts);
         if (tokens.size() < 3) {
             if (out_error != nullptr) {
                 *out_error = QStringLiteral("Malformed VPL color line: '%1'").arg(line);
@@ -322,7 +322,15 @@ bool Palette::loadVplFile(const QString& filename, QString* out_error)
         }
         return false;
     }
-    const QByteArray file_content = file.read(kMaxVplFileBytes);
+    const QByteArray file_content = file.read(kMaxVplFileBytes + 1);
+    if (file_content.size() > kMaxVplFileBytes) {
+        if (out_error != nullptr) {
+            *out_error = QStringLiteral("VPL file '%1' exceeds maximum size of %2 bytes")
+                             .arg(filename)
+                             .arg(kMaxVplFileBytes);
+        }
+        return false;
+    }
     std::array<QColor, kColorCount> parsed_colors { };
     if (!parseVpl(file_content, &parsed_colors, out_error)) {
         return false;

@@ -1013,7 +1013,7 @@ public:
     [[nodiscard]] vchar64::HardwarePlatform hardwarePlatform() const noexcept { return _hardwarePlatform; }
     // Returns the full immutable HardwareProfile descriptor for
     // hardwarePlatform().
-    [[nodiscard]] const vchar64::HardwareProfile& hardwareProfile() const noexcept
+    [[nodiscard]] const vchar64::HardwareProfile& hardwareProfile() const
     {
         return vchar64::GetHardwareProfile(_hardwarePlatform);
     }
@@ -1463,12 +1463,12 @@ public:
     void setTileScreenColorDirect(int tileIdx, uint8_t screenColor) noexcept;
     // Copies up to _charColors.size() 4-bit masked bytes and fills the
     // remainder with TILE_COLORS_DEFAULT.
-    void setCharColorsDirect(const uint8_t* data, size_t count) noexcept;
-    void setCharColorDirect(int charIndex, uint8_t color) noexcept;
+    void setCharColorsDirect(const uint8_t* data, size_t count);
+    void setCharColorDirect(int charIndex, uint8_t color);
     // Copies up to activeCharCount() packed (VmxHi << 4) | VmxLo bytes into
     // _charScreenColors.
-    void setCharScreenColorsDirect(const uint8_t* data, size_t count) noexcept;
-    void setCharScreenColorDirect(int charIndex, uint8_t screenColor) noexcept;
+    void setCharScreenColorsDirect(const uint8_t* data, size_t count);
+    void setCharScreenColorDirect(int charIndex, uint8_t screenColor);
     // Directly sets _charMaterials (& kMaxCharMaterial), keeping it lazy-empty
     // when all zero.
     void setCharMaterialsDirect(const uint8_t* data, size_t count);
@@ -1490,7 +1490,7 @@ public:
         _characterMode = enabled ? CHARACTER_MODE_MULTICOLOR : CHARACTER_MODE_HIRES;
     }
     void setForegroundColorModeDirect(ForegroundColorMode mode) noexcept { _foregroundColorMode = mode; }
-    [[nodiscard]] bool setTilePropertiesDirect(const TileProperties& properties) noexcept;
+    [[nodiscard]] bool setTilePropertiesDirect(const TileProperties& properties);
     // Atomically updates _tileProperties and _tileTable without pushing onto
     // _undoStack or emitting signals.
     //
@@ -1829,7 +1829,9 @@ protected:
         const CharScreenColorsBuffer* charScreenColors = nullptr,
         const std::vector<uint8_t>* charMaterials = nullptr,
         const std::vector<uint8_t>* tileTags = nullptr,
-        const std::vector<QString>* tileNames = nullptr);
+        const std::vector<QString>* tileNames = nullptr,
+        const std::vector<vchar64::TerrainSet>* terrainSets = nullptr,
+        const vchar64::AnimationSet* animationSet = nullptr);
     // Atomically applies an AssetOptimizationSnapshot and emits model/view
     // refresh signals.
     //
@@ -2011,6 +2013,9 @@ protected:
     std::vector<MapColorOverride> _mapColorOverrides;
     // Parallel per-map entity and trigger zone layers.
     std::vector<vchar64::MapEntityLayer> _mapEntityLayers;
+    // Empty fallback returned by `entityLayer()` when out of range (avoids
+    // heap allocation inside a `noexcept` getter).
+    const vchar64::MapEntityLayer _emptyEntityLayer { };
     // Row-major tileCount * W * H character indices (0..maxChars() - 1) in
     // Arbitrary mode.
     std::vector<uint16_t> _tileTable;

@@ -72,6 +72,7 @@ signals:
     void tileIndexUpdated(int tileIndex);
     void mapIndexUpdated(int mapIndex);
     void mapNamesUpdated();
+    void fontKerningUpdated();
     void charColorUpdated(int charIndex);
     void charMaterialUpdated(int charIndex);
     void tileTagUpdated(int tileIndex);

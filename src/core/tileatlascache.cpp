@@ -66,7 +66,7 @@ void TileAtlasCache::markTileDirty(int tile_index) noexcept
     }
 }
 
-void TileAtlasCache::markTilesDirtyForChars(int first_char, int char_count, const State& state) noexcept
+void TileAtlasCache::markTilesDirtyForChars(int first_char, int char_count, const State& state)
 {
     if (_allDirty || _cachedContext.state != &state) {
         markAllDirty();

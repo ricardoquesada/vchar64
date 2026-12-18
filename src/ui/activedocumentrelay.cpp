@@ -47,7 +47,7 @@ void ActiveDocumentRelay::setActiveState(State* next_state)
         return;
     }
 
-    _activeConnections.reserve(30);
+    _activeConnections.reserve(36);
 
     _activeConnections.push_back(
         connect(next_state, &State::fileLoaded, this, &ActiveDocumentRelay::fileLoaded));
@@ -83,6 +83,8 @@ void ActiveDocumentRelay::setActiveState(State* next_state)
         connect(next_state, &State::mapIndexUpdated, this, &ActiveDocumentRelay::mapIndexUpdated));
     _activeConnections.push_back(
         connect(next_state, &State::mapNamesUpdated, this, &ActiveDocumentRelay::mapNamesUpdated));
+    _activeConnections.push_back(
+        connect(next_state, &State::fontKerningUpdated, this, &ActiveDocumentRelay::fontKerningUpdated));
     _activeConnections.push_back(
         connect(next_state, &State::charColorUpdated, this, &ActiveDocumentRelay::charColorUpdated));
     _activeConnections.push_back(

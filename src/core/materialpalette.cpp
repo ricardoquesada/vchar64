@@ -134,8 +134,15 @@ QString MaterialPalette::nameForId(int id) const
 
 bool MaterialPalette::isDefault() const noexcept
 {
-    const MaterialPalette defaults = makeDefault();
-    return *this == defaults;
+    for (size_t i = 0U; i < static_cast<size_t>(kMaterialCount); ++i) {
+        const DefaultMaterialSpec& spec = kDefaultMaterials[i];
+        const MaterialDefinition& entry = entries[i];
+        if (entry.name != spec.name
+            || entry.color != QColor(spec.red, spec.green, spec.blue, spec.alpha)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 bool MaterialPalette::hasAnyNamedMaterial() const noexcept
