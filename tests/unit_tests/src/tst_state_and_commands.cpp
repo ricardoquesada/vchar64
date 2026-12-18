@@ -227,6 +227,7 @@ private slots:
     void testOpenFilePreservesAtariKeymapAndAssignImportedResetsTier3();
     void testCharInsertDelete1x1TileMetadataAndSnapshotMapsOptimization();
     void testFormulaicSheetLayoutPersistenceOptimizerAndClipboard();
+    void testFormulaSheetToBitmapModeConversionPersistenceAndUndo();
 };
 
 void TestStateAndCommands::initTestCase()
@@ -8509,6 +8510,123 @@ void TestStateAndCommands::testFormulaicSheetLayoutPersistenceOptimizerAndClipbo
         const vchar64::Result<ClipboardPayload> decoded_asymmetric = ClipboardCodec::deserialize(encoded_asymmetric);
         QVERIFY2(decoded_asymmetric.isOk(), qPrintable(decoded_asymmetric.errorMessage()));
         QCOMPARE(decoded_asymmetric.value().tileProperties, sheet_2x3);
+    }
+}
+
+void TestStateAndCommands::testFormulaSheetToBitmapModeConversionPersistenceAndUndo()
+{
+    // Regression for B-01: transitioning from Text/ECM `TILE_LAYOUT_FORMULA_SHEET`
+    // to Bitmap Hi-Res or Bitmap Multicolor must materialize a Bitmap-legal
+    // Arbitrary tile table so saveVChar64() -> loadVChar64() round-trips cleanly
+    // and undo() losslessly restores the original 2D sheet layout.
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    const State::TileProperties sheet_2x2 {
+        QSize(2, 2),
+        16,
+        State::TILE_LAYOUT_FORMULA_SHEET,
+        0,
+    };
+
+    for (const State::CharacterMode source_mode : {
+             State::CHARACTER_MODE_HIRES,
+             State::CHARACTER_MODE_EXTENDED_COLOR,
+         }) {
+        for (const State::CharacterMode bitmap_mode : {
+                 State::CHARACTER_MODE_BITMAP_HIRES,
+                 State::CHARACTER_MODE_BITMAP_MULTICOLOR,
+             }) {
+            State state;
+            if (source_mode != State::CHARACTER_MODE_HIRES) {
+                state.setCharacterMode(source_mode);
+            }
+            QVERIFY(state.setTilePropertiesDirect(sheet_2x2));
+            QCOMPARE(state.characterMode(), source_mode);
+            QCOMPARE(state.maxTiles(), 64);
+
+            State::CharsetBuffer charset(static_cast<size_t>(State::CHAR_BUFFER_SIZE), 0U);
+            charset[0x00U * 8U] = 0x11U;
+            charset[0x01U * 8U] = 0x22U;
+            charset[0x10U * 8U] = 0x33U;
+            charset[0x11U * 8U] = 0x44U;
+            charset[0x02U * 8U] = 0x55U;
+            charset[0x03U * 8U] = 0x66U;
+            charset[0x12U * 8U] = 0x77U;
+            charset[0x13U * 8U] = 0x88U;
+            state.setCharsetBytes(charset.data(), charset.size());
+            state.mapPaint(QPoint(0, 0), 0, false);
+            state.mapPaint(QPoint(1, 0), 1, false);
+            state.clearUndoStack();
+
+            QSignalSpy tile_props_spy(&state, &State::tilePropertiesUpdated);
+            QSignalSpy tile_comp_spy(&state, &State::tileCompositionUpdated);
+            const uint64_t rev_before = state.tileTableRevision();
+
+            state.setCharacterMode(bitmap_mode);
+
+            QCOMPARE(state.characterMode(), bitmap_mode);
+            QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_ARBITRARY);
+            QCOMPARE(state.tileProperties().interleaved, 1);
+            QCOMPARE(state.tileProperties().size, QSize(2, 2));
+            QCOMPARE(state.maxTiles(), 64);
+            QVERIFY(state.tileTableRevision() > rev_before);
+            QVERIFY(tile_props_spy.count() >= 1);
+            QVERIFY(tile_comp_spy.count() >= 1);
+
+            // Verify exact 2D sheet mapping was preserved into the Arbitrary tile table.
+            QCOMPARE(state.getTileCharIndex(0, 0, 0), 0x00);
+            QCOMPARE(state.getTileCharIndex(0, 1, 0), 0x01);
+            QCOMPARE(state.getTileCharIndex(0, 0, 1), 0x10);
+            QCOMPARE(state.getTileCharIndex(0, 1, 1), 0x11);
+            QCOMPARE(state.getTileCharIndex(1, 0, 0), 0x02);
+            QCOMPARE(state.getTileCharIndex(1, 1, 0), 0x03);
+            QCOMPARE(state.getTileCharIndex(1, 0, 1), 0x12);
+            QCOMPARE(state.getTileCharIndex(1, 1, 1), 0x13);
+
+            // Save and reload must succeed without HeaderOutOfBounds lockout.
+            const QString project_path = temp_dir.filePath(
+                QStringLiteral("b01_sheet_%1_to_%2.vchar64proj")
+                    .arg(static_cast<int>(source_mode))
+                    .arg(static_cast<int>(bitmap_mode)));
+            const vchar64::Result<qint64> save_result = StateExport::saveVChar64(state, project_path);
+            QVERIFY2(save_result.isOk(), qPrintable(save_result.errorMessage()));
+
+            State reloaded;
+            const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(reloaded, project_path);
+            QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+            QCOMPARE(reloaded.characterMode(), bitmap_mode);
+            QCOMPARE(reloaded.tileProperties().layoutMode, State::TILE_LAYOUT_ARBITRARY);
+            QCOMPARE(reloaded.maxTiles(), 64);
+            QCOMPARE(reloaded.getTileCharIndex(0, 1, 1), 0x11);
+            QCOMPARE(reloaded.getTileCharIndex(1, 1, 1), 0x13);
+            QCOMPARE(reloaded.getTileIndexFromMap(QPoint(1, 0)), 1);
+
+            // Undo must losslessly restore the source mode and TILE_LAYOUT_FORMULA_SHEET.
+            state.undo();
+            QCOMPARE(state.characterMode(), source_mode);
+            QCOMPARE(state.tileProperties(), sheet_2x2);
+            QCOMPARE(state.maxTiles(), 64);
+            QVERIFY(state.tileTable().empty());
+            QCOMPARE(state.getTileCharIndex(0, 1, 1), 0x11);
+            QCOMPARE(state.getTileCharIndex(1, 1, 1), 0x13);
+
+            // Redo must re-apply the exact Bitmap conversion symmetrically, and a
+            // second undo must restore the source sheet layout cleanly again.
+            state.redo();
+            QCOMPARE(state.characterMode(), bitmap_mode);
+            QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_ARBITRARY);
+            QCOMPARE(state.tileProperties().interleaved, 1);
+            QCOMPARE(state.maxTiles(), 64);
+            QCOMPARE(state.getTileCharIndex(0, 1, 1), 0x11);
+            QCOMPARE(state.getTileCharIndex(1, 1, 1), 0x13);
+
+            state.undo();
+            QCOMPARE(state.characterMode(), source_mode);
+            QCOMPARE(state.tileProperties(), sheet_2x2);
+            QCOMPARE(state.maxTiles(), 64);
+            QVERIFY(state.tileTable().empty());
+        }
     }
 }
 

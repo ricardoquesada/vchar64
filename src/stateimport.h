@@ -24,6 +24,7 @@ limitations under the License.
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 
 #include <QIODevice>
 #include <QString>
@@ -275,6 +276,24 @@ public:
     // Bitmask flag in `VChar64V5ExtHeader::reserved[4]` indicating a per-map
     // `(width, height)` size table precedes map buffers.
     static constexpr uint8_t kV6FlagVariableMapSizes = 0x02U;
+
+    // Default upper bound (1 MiB) for a single trailing v6 metadata chunk
+    // payload.
+    static constexpr uint32_t kMaxMetadataChunkBytes = 1024U * 1024U;
+    // Upper bound (32 MiB) for a trailing v6 `"ENTY"` entity-layer chunk
+    // payload, covering up to 255 maps of max entities and trigger zones.
+    static constexpr uint32_t kMaxEntityMetadataChunkBytes = 32U * 1024U * 1024U;
+
+    // Returns the authoritative maximum payload byte size for trailing v6
+    // metadata chunk `fourcc`, enforced symmetrically by both `StateExport` and
+    // `StateImport`.
+    [[nodiscard]] static constexpr uint32_t maxMetadataChunkBytes(std::string_view fourcc) noexcept
+    {
+        if (fourcc == std::string_view("ENTY", 4)) {
+            return kMaxEntityMetadataChunkBytes;
+        }
+        return kMaxMetadataChunkBytes;
+    }
 };
 
 #endif // VCHAR64_STATEIMPORT_H_

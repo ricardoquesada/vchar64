@@ -198,7 +198,7 @@ C64ScreenBuffer buildC64PreviewColorRam(const State& state) noexcept
                     static_cast<unsigned int>(state.getColorForPenForChar(State::PEN_FOREGROUND, char_index)) & 0x0FU);
             } else {
                 const int tile_index = state.getTileIndexFromCharIndex(char_index);
-                if (tile_index >= 0 && tile_index < State::TILE_COLORS_BUFFER_SIZE) {
+                if (tile_index >= 0 && tile_index < static_cast<int>(tile_colors.size())) {
                     color_ram[offset] = static_cast<uint8_t>(
                         tile_colors[static_cast<size_t>(tile_index)] & 0x0FU);
                 }

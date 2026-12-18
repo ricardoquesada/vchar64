@@ -39,6 +39,7 @@ limitations under the License.
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -71,9 +72,6 @@ constexpr uint8_t kCtmBlockTagMask = 0xB0U;
 // Discontinued CharPad 3.0 prototype version tag that shares the exact CTM v8
 // 14-byte header and block layout.
 constexpr uint8_t kCtm8PrototypeVersion = 82U;
-
-// Upper bound (1 MiB) for any single trailing v6 metadata chunk payload.
-constexpr uint32_t kMaxMetadataChunkBytes = 1024U * 1024U;
 
 // Returns true if a seekable `device` has at least `required_bytes` unread bytes
 // remaining (always returns true for sequential devices whose size is unknown).
@@ -3157,9 +3155,11 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                     vchar64::ErrorCode::FileReadFailed,
                     QStringLiteral("Truncated VChar64 v6 metadata chunk header"));
             }
+            const std::string_view chunk_fourcc(chunk_header.data(), 4U);
             const quint32 chunk_length = qFromLittleEndian<quint32>(
                 reinterpret_cast<const uchar*>(chunk_header.data() + 4));
-            if (chunk_length > kMaxMetadataChunkBytes) {
+            const uint32_t max_chunk_bytes = StateImport::maxMetadataChunkBytes(chunk_fourcc);
+            if (chunk_length > max_chunk_bytes) {
                 return vchar64::Result<vchar64::ImportReport>::err(
                     vchar64::ErrorCode::HeaderOutOfBounds,
                     QStringLiteral("VChar64 v6 metadata chunk exceeds maximum size (%1 bytes)")

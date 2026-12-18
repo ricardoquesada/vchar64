@@ -468,6 +468,7 @@ private slots:
     void testServerPreviewSkipsIdenticalColorRamOnTileSelection();
     void testClipboardCodecV5AdversarialRejection();
     void testC64PreviewBuildersFormulaSheetAndOutOfBoundsFallback();
+    void testC64PreviewColorRamArbitraryBeyond256TilesBoundsSafety();
 
 private:
     QTemporaryDir temp_settings_dir_;
@@ -4117,6 +4118,37 @@ void TestClipboardAndNetwork::testC64PreviewBuildersFormulaSheetAndOutOfBoundsFa
             QCOMPARE(screen[offset], uint8_t { 0x20U });
         }
     }
+}
+
+void TestClipboardAndNetwork::testC64PreviewColorRamArbitraryBeyond256TilesBoundsSafety()
+{
+    // Regression for CL-01 (vchar64_net layer): replaceTileset() with explicit
+    // small tile colors followed by growing Arbitrary tiles beyond 256 must
+    // keep `_tileColors` sized safely and `buildC64PreviewColorRam()` must
+    // stay strictly within `tile_colors.size()`.
+    State state;
+    state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+
+    const State::TileProperties small_props { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 64 };
+    std::vector<uint16_t> small_table(64U, 0U);
+    for (size_t i = 0U; i < small_table.size(); ++i) {
+        small_table[i] = static_cast<uint16_t>(i);
+    }
+    const State::TileColorsBuffer small_colors(64U, 4U);
+    const State::ForegroundColorMode per_tile = State::FOREGROUND_COLOR_PER_TILE;
+    state.replaceTileset(small_props, small_table, &small_colors, nullptr, &per_tile);
+    QVERIFY(state.tileColors().size() >= static_cast<size_t>(State::kMaxArbitraryTiles));
+
+    const State::TileProperties grown_props { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 512 };
+    std::vector<uint16_t> grown_table(512U, 0U);
+    grown_table[400] = 5U; // Map char 5 exclusively to tile 400 (> 256).
+    QVERIFY(state.setTileTableDirect(grown_props, std::move(grown_table)));
+    state.setTileColorDirect(400, 13U);
+
+    const vchar64::C64ScreenBuffer color_ram = vchar64::buildC64PreviewColorRam(state);
+    // Top charset grid row 0, col 5 corresponds to char index 5 -> tile 400 -> color 13.
+    QCOMPARE(color_ram[5U], uint8_t { 13U });
 }
 
 QTEST_GUILESS_MAIN(TestClipboardAndNetwork)

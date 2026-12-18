@@ -51,6 +51,7 @@ limitations under the License.
 #include <QtGlobal>
 #include <QtTest>
 
+#include "core/entitylayer.h"
 #include "core/result.h"
 #include "palette.h"
 #include "state.h"
@@ -691,6 +692,7 @@ private slots:
     void testPreAllocationEofGuardsRejectHugeTruncatedHeaders();
     void testVChar64V6VariableMapSizesMap0LargerAndOomGuard();
     void testRawAndPrgBoundaryAndWarningCases();
+    void testVChar64V6EntityChunkOver1MiBRoundTripAndBounds();
 };
 
 void StateImportTest::initTestCase()
@@ -5679,6 +5681,124 @@ void StateImportTest::testCtm678AdversarialRejectionAndStateIsolation()
         QVERIFY(state.screenColorMaps().empty());
         QVERIFY(!state.flexiGrid().enabled);
         QCOMPARE(state.getUndoStack()->count(), 0);
+    }
+}
+
+void StateImportTest::testVChar64V6EntityChunkOver1MiBRoundTripAndBounds()
+{
+    // Regression for B-12: valid multi-map v6 projects whose "ENTY" chunk
+    // exceeds 1 MiB must save and reload losslessly, while oversized non-ENTY
+    // chunks, >32 MiB ENTY chunks, and truncated >1 MiB ENTY chunks still fail
+    // closed before allocation.
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    // 1. Build a 36-map project with 3,600 entities per map (~1.17 MiB ENTY payload).
+    State source_state;
+    source_state.setMapSize(QSize(40, 25));
+    constexpr int kMapCount = 36;
+    constexpr int kEntitiesPerMap = 3600;
+    for (int i = 1; i < kMapCount; ++i) {
+        QVERIFY(source_state.canAddMap());
+        source_state.mapAdd();
+    }
+    QCOMPARE(source_state.getMapCount(), kMapCount);
+
+    std::vector<vchar64::MapEntityLayer> layers(static_cast<size_t>(kMapCount));
+    for (int map_index = 0; map_index < kMapCount; ++map_index) {
+        layers[static_cast<size_t>(map_index)].entities.reserve(static_cast<size_t>(kEntitiesPerMap));
+        for (int entity_index = 0; entity_index < kEntitiesPerMap; ++entity_index) {
+            vchar64::MapEntity entity;
+            entity.x = static_cast<uint16_t>(entity_index % 40);
+            entity.y = static_cast<uint16_t>((entity_index / 40) % 25);
+            entity.typeId = static_cast<uint8_t>((map_index + entity_index) & 0x03);
+            entity.params = {
+                static_cast<uint8_t>(map_index & 0xFF),
+                static_cast<uint8_t>(entity_index & 0xFF),
+                static_cast<uint8_t>((entity_index >> 8) & 0xFF),
+                0xA5U,
+            };
+            layers[static_cast<size_t>(map_index)].entities.push_back(entity);
+        }
+    }
+    source_state.setEntityDataDirect(vchar64::MakeDefaultEntityTypes(), layers);
+
+    const QString project_path = temp_dir.filePath(QStringLiteral("b12_large_entities.vchar64proj"));
+    const vchar64::Result<qint64> save_result = StateExport::saveVChar64(source_state, project_path);
+    QVERIFY2(save_result.isOk(), qPrintable(save_result.errorMessage()));
+    QVERIFY(save_result.value() > static_cast<qint64>(StateImport::kMaxMetadataChunkBytes));
+
+    State reloaded_state;
+    const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(
+        reloaded_state,
+        project_path);
+    QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+    QCOMPARE(reloaded_state.getMapCount(), kMapCount);
+    QCOMPARE(reloaded_state.entityLayer(0).entities.size(), static_cast<size_t>(kEntitiesPerMap));
+    QCOMPARE(reloaded_state.entityLayer(17).entities.size(), static_cast<size_t>(kEntitiesPerMap));
+    QCOMPARE(reloaded_state.entityLayer(35).entities.size(), static_cast<size_t>(kEntitiesPerMap));
+    QCOMPARE(reloaded_state.entityLayer(17).entities[1234], layers[17].entities[1234]);
+    QCOMPARE(reloaded_state.entityLayer(35).entities[3599], layers[35].entities[3599]);
+
+    // 2. Build a minimal valid v6 project baseline so we can append adversarial
+    //    metadata chunk headers directly onto it.
+    State minimal_state;
+    minimal_state.setMapSize(QSize(2, 2));
+    minimal_state.setMapNameDirect(0, QStringLiteral("Base"));
+    const QString base_v6_path = temp_dir.filePath(QStringLiteral("b12_base_v6.vchar64proj"));
+    const vchar64::Result<qint64> base_save = StateExport::saveVChar64(minimal_state, base_v6_path);
+    QVERIFY2(base_save.isOk(), qPrintable(base_save.errorMessage()));
+    QFile base_file(base_v6_path);
+    QVERIFY(base_file.open(QIODevice::ReadOnly));
+    const QByteArray base_v6_bytes = base_file.readAll();
+    base_file.close();
+
+    auto append_chunk_header = [](QByteArray& target, const char fourcc[4], uint32_t length) {
+        target.append(fourcc, 4);
+        std::array<char, 4> len_bytes { };
+        qToLittleEndian<quint32>(length, reinterpret_cast<uchar*>(len_bytes.data()));
+        target.append(len_bytes.data(), 4);
+    };
+
+    // 2a. Non-ENTY chunk exceeding 1 MiB fails closed with HeaderOutOfBounds.
+    {
+        QByteArray bad_non_enty = base_v6_bytes;
+        append_chunk_header(bad_non_enty, "XXXX", StateImport::kMaxMetadataChunkBytes + 1U);
+        bad_non_enty.append(32, '\x00');
+        QBuffer buffer(&bad_non_enty);
+        State target;
+        const vchar64::Result<vchar64::ImportReport> res = StateImport::loadVChar64(target, buffer);
+        QVERIFY(!res.isOk());
+        QCOMPARE(res.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
+    }
+
+    // 2b. ENTY chunk exceeding 32 MiB fails closed with HeaderOutOfBounds.
+    {
+        QByteArray bad_huge_enty = base_v6_bytes;
+        append_chunk_header(bad_huge_enty, "ENTY", StateImport::kMaxEntityMetadataChunkBytes + 1U);
+        bad_huge_enty.append(32, '\x00');
+        QBuffer buffer(&bad_huge_enty);
+        State target;
+        const vchar64::Result<vchar64::ImportReport> res = StateImport::loadVChar64(target, buffer);
+        QVERIFY(!res.isOk());
+        QCOMPARE(res.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
+    }
+
+    // 2c. Truncated ENTY chunk claiming 2 MiB with only 16 trailing bytes fails
+    //     closed before allocation via HasRemainingBytes() without reading the
+    //     trailing payload bytes.
+    {
+        QByteArray truncated_enty = base_v6_bytes;
+        append_chunk_header(truncated_enty, "ENTY", 2U * 1024U * 1024U);
+        const qint64 expected_header_only_bytes = truncated_enty.size();
+        truncated_enty.append(16, '\x55');
+        CountingBufferDevice device(truncated_enty);
+        QVERIFY(device.open(QIODevice::ReadOnly | QIODevice::Unbuffered));
+        State target;
+        const vchar64::Result<vchar64::ImportReport> res = StateImport::loadVChar64(target, device);
+        QVERIFY(!res.isOk());
+        QCOMPARE(res.error().code, vchar64::ErrorCode::FileReadFailed);
+        QCOMPARE(device.bytes_read(), expected_header_only_bytes);
     }
 }
 

@@ -434,15 +434,23 @@ struct PreparedKerningExport {
 }
 
 // Writes one v6 trailing metadata chunk (`4-byte FourCC`, `uint32 LE byte_length`,
-// `payload`), returning false if `fourcc` is not 4 bytes, `payload` overflows
-// uint32_t, or any write fails.
+// `payload`), returning false if `fourcc` is not 4 bytes, `payload` exceeds the
+// authoritative `StateImport::maxMetadataChunkBytes(fourcc)` ceiling (setting
+// `*out_oversized` when non-null), or any write fails.
 [[nodiscard]] bool WriteMetadataChunk(
     QSaveFile& save_file,
     std::string_view fourcc,
-    const QByteArray& payload)
+    const QByteArray& payload,
+    bool* out_oversized = nullptr)
 {
-    if (fourcc.size() != 4U
-        || payload.size() > static_cast<qsizetype>(std::numeric_limits<quint32>::max())) {
+    if (fourcc.size() != 4U || payload.size() < 0) {
+        return false;
+    }
+    const uint32_t max_chunk_bytes = StateImport::maxMetadataChunkBytes(fourcc);
+    if (static_cast<uint64_t>(payload.size()) > static_cast<uint64_t>(max_chunk_bytes)) {
+        if (out_oversized != nullptr) {
+            *out_oversized = true;
+        }
         return false;
     }
     std::array<uint8_t, 4> length_bytes { };
@@ -1451,11 +1459,16 @@ template <typename BufferT>
                 properties.addresses[2],
                 properties.asmDialect);
         } else {
+            const State::TileColorsBuffer& tile_colors = state.tileColors();
+            const size_t tile_color_count = state.exportTileColorsByteCount();
+            std::vector<uint8_t> tile_color_bytes(tile_color_count, State::TILE_COLORS_DEFAULT);
+            const size_t copy_count = std::min(tile_color_count, tile_colors.size());
+            std::copy_n(tile_colors.begin(), copy_count, tile_color_bytes.begin());
             status = WriteSection8(
                 format,
                 State::filenameFixSuffix(filename, State::EXPORT_FEATURE_COLORS),
-                state.tileColors().data(),
-                state.exportTileColorsByteCount(),
+                tile_color_bytes.data(),
+                tile_color_bytes.size(),
                 QStringLiteral("colors"),
                 properties.addresses[2],
                 properties.asmDialect);
@@ -2150,86 +2163,89 @@ vchar64::Result<qint64> StateExport::saveVChar64(
     }
 
     uint64_t metadata_bytes = 0ULL;
+    bool metadata_chunk_oversized = false;
     if (write_ok && has_custom_map_names) {
         const QByteArray map_names_payload = BuildMapNamesChunkPayload(state);
-        write_ok = WriteMetadataChunk(save_file, "MNAM", map_names_payload);
+        write_ok = WriteMetadataChunk(save_file, "MNAM", map_names_payload, &metadata_chunk_oversized);
         metadata_bytes += 8ULL + static_cast<uint64_t>(map_names_payload.size());
     }
     if (write_ok && has_kerning_chunk) {
         const QByteArray kerning_payload = BuildFontKerningChunkPayload(state, export_properties);
-        write_ok = WriteMetadataChunk(save_file, "KERN", kerning_payload);
+        write_ok = WriteMetadataChunk(save_file, "KERN", kerning_payload, &metadata_chunk_oversized);
         metadata_bytes += 8ULL + static_cast<uint64_t>(kerning_payload.size());
     }
     if (write_ok && has_char_colors_chunk) {
         const QByteArray char_colors_payload = BuildCharColorsChunkPayload(state);
-        write_ok = WriteMetadataChunk(save_file, "CHCL", char_colors_payload);
+        write_ok = WriteMetadataChunk(save_file, "CHCL", char_colors_payload, &metadata_chunk_oversized);
         metadata_bytes += 8ULL + static_cast<uint64_t>(char_colors_payload.size());
     }
     if (write_ok && has_char_materials_chunk) {
         const QByteArray char_materials_payload = BuildCharMaterialsChunkPayload(state, export_properties);
-        write_ok = WriteMetadataChunk(save_file, "CHMT", char_materials_payload);
+        write_ok = WriteMetadataChunk(save_file, "CHMT", char_materials_payload, &metadata_chunk_oversized);
         metadata_bytes += 8ULL + static_cast<uint64_t>(char_materials_payload.size());
     }
     if (write_ok && has_tile_tags_chunk) {
         const QByteArray tile_tags_payload = BuildTileTagsChunkPayload(state, export_properties);
-        write_ok = WriteMetadataChunk(save_file, "TLTG", tile_tags_payload);
+        write_ok = WriteMetadataChunk(save_file, "TLTG", tile_tags_payload, &metadata_chunk_oversized);
         metadata_bytes += 8ULL + static_cast<uint64_t>(tile_tags_payload.size());
     }
     if (write_ok && has_tile_names_chunk) {
         const QByteArray tile_names_payload = BuildTileNamesChunkPayload(state);
-        write_ok = WriteMetadataChunk(save_file, "TLNM", tile_names_payload);
+        write_ok = WriteMetadataChunk(save_file, "TLNM", tile_names_payload, &metadata_chunk_oversized);
         metadata_bytes += 8ULL + static_cast<uint64_t>(tile_names_payload.size());
     }
     if (write_ok && has_material_palette_chunk) {
         const QByteArray material_palette_payload = state.materialPalette().serializeChunk();
-        write_ok = WriteMetadataChunk(save_file, "MTNM", material_palette_payload);
+        write_ok = WriteMetadataChunk(save_file, "MTNM", material_palette_payload, &metadata_chunk_oversized);
         metadata_bytes += 8ULL + static_cast<uint64_t>(material_palette_payload.size());
     }
     if (write_ok && has_terrain_sets_chunk) {
         const QByteArray terrain_sets_payload = vchar64::SerializeTerrainSetsChunk(state.terrainSets());
-        write_ok = WriteMetadataChunk(save_file, "TRRN", terrain_sets_payload);
+        write_ok = WriteMetadataChunk(save_file, "TRRN", terrain_sets_payload, &metadata_chunk_oversized);
         metadata_bytes += 8ULL + static_cast<uint64_t>(terrain_sets_payload.size());
     }
     if (write_ok && has_entities_chunk) {
         const QByteArray entities_payload = vchar64::SerializeEntityLayerChunk(
             state.entityTypes(),
             state.entityLayers());
-        write_ok = WriteMetadataChunk(save_file, "ENTY", entities_payload);
+        write_ok = WriteMetadataChunk(save_file, "ENTY", entities_payload, &metadata_chunk_oversized);
         metadata_bytes += 8ULL + static_cast<uint64_t>(entities_payload.size());
     }
     if (write_ok && has_map_color_overrides_chunk) {
         const QByteArray map_color_overrides_payload = BuildMapColorOverridesChunkPayload(state);
-        write_ok = WriteMetadataChunk(save_file, "MCOL", map_color_overrides_payload);
+        write_ok = WriteMetadataChunk(save_file, "MCOL", map_color_overrides_payload, &metadata_chunk_oversized);
         metadata_bytes += 8ULL + static_cast<uint64_t>(map_color_overrides_payload.size());
     }
     if (write_ok && has_flexi_grid_chunk) {
         const QByteArray flexi_grid_payload = BuildFlexiGridChunkPayload(state);
-        write_ok = WriteMetadataChunk(save_file, "FGRD", flexi_grid_payload);
+        write_ok = WriteMetadataChunk(save_file, "FGRD", flexi_grid_payload, &metadata_chunk_oversized);
         metadata_bytes += 8ULL + static_cast<uint64_t>(flexi_grid_payload.size());
     }
     if (write_ok && has_export_options_chunk) {
         const QByteArray export_options_payload = BuildExtendedExportOptionsChunkPayload(export_properties);
-        write_ok = WriteMetadataChunk(save_file, "XOPT", export_options_payload);
+        write_ok = WriteMetadataChunk(save_file, "XOPT", export_options_payload, &metadata_chunk_oversized);
         metadata_bytes += 8ULL + static_cast<uint64_t>(export_options_payload.size());
     }
     if (write_ok && has_animations_chunk) {
         const QByteArray animations_payload = vchar64::SerializeAnimationChunk(state.animationSet());
-        write_ok = WriteMetadataChunk(save_file, "ANIM", animations_payload);
+        write_ok = WriteMetadataChunk(save_file, "ANIM", animations_payload, &metadata_chunk_oversized);
         metadata_bytes += 8ULL + static_cast<uint64_t>(animations_payload.size());
     }
     if (write_ok && has_hardware_profile_chunk) {
         const QByteArray hardware_profile_payload = vchar64::SerializeHardwareProfileChunk(state.hardwarePlatform());
-        write_ok = WriteMetadataChunk(save_file, "HWP0", hardware_profile_payload);
+        write_ok = WriteMetadataChunk(save_file, "HWP0", hardware_profile_payload, &metadata_chunk_oversized);
         metadata_bytes += 8ULL + static_cast<uint64_t>(hardware_profile_payload.size());
     }
     if (write_ok && has_key_map_chunk) {
         const QByteArray key_map_payload = vchar64::SerializeKeyMapChunk(state.keyMapConfig());
-        write_ok = WriteMetadataChunk(save_file, "KMAP", key_map_payload);
+        write_ok = WriteMetadataChunk(save_file, "KMAP", key_map_payload, &metadata_chunk_oversized);
         metadata_bytes += 8ULL + static_cast<uint64_t>(key_map_payload.size());
     }
 
     if (!write_ok) {
-        const QString error_message = save_file.errorString();
+        const QString error_message = metadata_chunk_oversized
+            ? QStringLiteral("Metadata chunk exceeds maximum supported size")
+            : save_file.errorString();
         save_file.cancelWriting();
         return vchar64::Result<qint64>::err(
             vchar64::ErrorCode::FileWriteFailed,

@@ -3564,14 +3564,12 @@ bool State::setTilePropertiesDirect(const TileProperties& properties) noexcept
         return false;
     }
 
-    if (isBitmapMode()) {
-        const size_t min_tiles = static_cast<size_t>(maxAllowedTiles());
-        if (_tileColors.size() < min_tiles) {
-            _tileColors.resize(min_tiles, TILE_COLORS_DEFAULT);
-        }
-        if (_tileScreenColors.size() < min_tiles) {
-            _tileScreenColors.resize(min_tiles, kDefaultScreenColor);
-        }
+    const size_t min_tiles = static_cast<size_t>(maxAllowedTiles());
+    if (_tileColors.size() < min_tiles) {
+        _tileColors.resize(min_tiles, TILE_COLORS_DEFAULT);
+    }
+    if (_tileScreenColors.size() < min_tiles) {
+        _tileScreenColors.resize(min_tiles, kDefaultScreenColor);
     }
 
     std::vector<uint16_t> new_table = vchar64::materializeArbitraryTileTable(*this, properties);
@@ -4109,7 +4107,7 @@ void State::replaceTileset(
         ? std::clamp(new_tile_properties.tileCount, 1, maxAllowedTiles(_characterMode))
         : formulaMaxTiles(new_tile_properties, activeCharCount());
     const size_t target_tile_color_count = std::max(
-        static_cast<size_t>(kLegacyTileColorsCount),
+        static_cast<size_t>(maxAllowedTiles(_characterMode)),
         static_cast<size_t>(new_max_tiles));
 
     if (new_tile_colors != nullptr) {
@@ -7704,6 +7702,19 @@ void State::_setCharacterMode(CharacterMode mode)
     bool kerning_changed = false;
 
     if (!was_bitmap && now_bitmap) {
+        // 2D Charset Sheet layouts are invalid in Bitmap modes; materialize the
+        // exact 2D sheet mapping into an Arbitrary tile table so tiles and maps
+        // stay intact and persist cleanly (SetCharacterModeCommand snapshots
+        // the prior layout for lossless undo).
+        if (_tileProperties.layoutMode == TILE_LAYOUT_FORMULA_SHEET) {
+            TileProperties converted_properties = _tileProperties;
+            converted_properties.layoutMode = TILE_LAYOUT_ARBITRARY;
+            converted_properties.interleaved = 1;
+            converted_properties.tileCount = std::clamp(maxTiles(), 1, maxAllowedTiles());
+            _tileTable = vchar64::materializeArbitraryTileTable(*this, converted_properties);
+            _tileProperties = converted_properties;
+            ++_tileTableRevision;
+        }
         const uint8_t init_screen = (mode == CHARACTER_MODE_BITMAP_HIRES)
             ? PackScreenColor(_penColors[PEN_FOREGROUND], _penColors[PEN_BACKGROUND])
             : PackScreenColor(_penColors[PEN_MULTICOLOR1], _penColors[PEN_MULTICOLOR2]);
@@ -8037,14 +8048,12 @@ void State::_setTileProperties(const TileProperties& properties)
         return;
     }
 
-    if (isBitmapMode()) {
-        const size_t min_tiles = static_cast<size_t>(maxAllowedTiles());
-        if (_tileColors.size() < min_tiles) {
-            _tileColors.resize(min_tiles, TILE_COLORS_DEFAULT);
-        }
-        if (_tileScreenColors.size() < min_tiles) {
-            _tileScreenColors.resize(min_tiles, kDefaultScreenColor);
-        }
+    const size_t min_tiles = static_cast<size_t>(maxAllowedTiles());
+    if (_tileColors.size() < min_tiles) {
+        _tileColors.resize(min_tiles, TILE_COLORS_DEFAULT);
+    }
+    if (_tileScreenColors.size() < min_tiles) {
+        _tileScreenColors.resize(min_tiles, kDefaultScreenColor);
     }
 
     const bool was_arbitrary = isArbitraryTileLayout();
