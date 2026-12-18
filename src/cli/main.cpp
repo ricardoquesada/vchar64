@@ -397,6 +397,10 @@ int main(int argc, char* argv[])
     }
 
     const QString raw_output_path = parser.value(out_option);
+    if (raw_output_path.trimmed().isEmpty()) {
+        std::cerr << "Error: --out <path> must not be empty.\n";
+        return 2;
+    }
     const QFileInfo input_file_info(project_path);
     const QFileInfo output_file_info(raw_output_path);
 
@@ -488,14 +492,25 @@ int main(int argc, char* argv[])
     const QString format_spec = parser.isSet(format_option)
         ? parser.value(format_option).trimmed().toLower()
         : QString();
-    const auto resolve_output_file = [&](const QString& default_extension) -> QString {
+    const auto resolve_output_file = [&](const QString& default_extension, QString* out_error) -> QString {
         if (output_file_info.isDir()
             || raw_output_path.endsWith(QLatin1Char('/'))
             || raw_output_path.endsWith(QLatin1Char('\\'))) {
-            QDir().mkpath(raw_output_path);
+            if (!QDir().mkpath(raw_output_path)) {
+                if (out_error != nullptr) {
+                    *out_error = QStringLiteral("Failed to create output directory '%1'.").arg(raw_output_path);
+                }
+                return QString();
+            }
             return QDir(raw_output_path).filePath(input_file_info.completeBaseName() + default_extension);
         }
-        QDir().mkpath(output_file_info.absolutePath());
+        const QString parent_dir = output_file_info.absolutePath();
+        if (!QDir().mkpath(parent_dir)) {
+            if (out_error != nullptr) {
+                *out_error = QStringLiteral("Failed to create output directory '%1'.").arg(parent_dir);
+            }
+            return QString();
+        }
         return raw_output_path;
     };
 
@@ -533,7 +548,12 @@ int main(int argc, char* argv[])
         return 2;
     }
 
-    const QString output_path = resolve_output_file(default_extension);
+    QString output_dir_error;
+    const QString output_path = resolve_output_file(default_extension, &output_dir_error);
+    if (output_path.isEmpty()) {
+        std::cerr << "Error: " << output_dir_error.toStdString() << "\n";
+        return 1;
+    }
     const vchar64::Result<void> export_result = StateExport::exportProjectAssets(
         state, output_path, export_properties, target_format);
     if (!export_result.isOk()) {

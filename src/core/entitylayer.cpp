@@ -170,17 +170,17 @@ void MapEntityLayer::clampToMapSize(const QSize& map_size)
         entities.end());
 
     zones.erase(
-        std::remove_if(zones.begin(), zones.end(), [width, height](MapTriggerZone& zone) {
-            if (static_cast<int>(zone.x) >= width || static_cast<int>(zone.y) >= height) {
-                return true;
-            }
-            const int max_width = std::max(1, width - static_cast<int>(zone.x));
-            const int max_height = std::max(1, height - static_cast<int>(zone.y));
-            zone.width = static_cast<uint16_t>(std::clamp(static_cast<int>(zone.width), 1, max_width));
-            zone.height = static_cast<uint16_t>(std::clamp(static_cast<int>(zone.height), 1, max_height));
-            return false;
+        std::remove_if(zones.begin(), zones.end(), [width, height](const MapTriggerZone& zone) {
+            return static_cast<int>(zone.x) >= width || static_cast<int>(zone.y) >= height;
         }),
         zones.end());
+
+    for (MapTriggerZone& zone : zones) {
+        const int max_width = std::max(1, width - static_cast<int>(zone.x));
+        const int max_height = std::max(1, height - static_cast<int>(zone.y));
+        zone.width = static_cast<uint16_t>(std::clamp(static_cast<int>(zone.width), 1, max_width));
+        zone.height = static_cast<uint16_t>(std::clamp(static_cast<int>(zone.height), 1, max_height));
+    }
 }
 
 void MapEntityLayer::cropToRect(const QRect& crop_rect)
@@ -331,7 +331,7 @@ std::vector<MapEntity> SortEntitiesForExport(
     return sorted;
 }
 
-bool ParseEntitySortOrderName(const QString& name, EntitySortOrder* out_order) noexcept
+bool ParseEntitySortOrderName(const QString& name, EntitySortOrder* out_order)
 {
     if (out_order == nullptr) {
         return false;

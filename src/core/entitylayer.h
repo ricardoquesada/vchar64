@@ -193,7 +193,7 @@ struct MapEntityLayer {
 
 // Parses a case-insensitive CLI sort order name (`none`, `x`, `y`, or `room`)
 // into `outOrder`.
-[[nodiscard]] bool ParseEntitySortOrderName(const QString& name, EntitySortOrder* outOrder) noexcept;
+[[nodiscard]] bool ParseEntitySortOrderName(const QString& name, EntitySortOrder* outOrder);
 
 // Returns starter entity types (`Player`, `Enemy`, `Item`, and `Door`) for
 // quick setup.

@@ -65,7 +65,7 @@ qt_add_translations(${PROJECT_NAME}
 enable_testing()
 add_subdirectory(tests/unit_tests)
 
-install(TARGETS ${PROJECT_NAME}
+install(TARGETS ${PROJECT_NAME} vchar64-cli
     RUNTIME DESTINATION "${INSTALL_DIR}"
     BUNDLE DESTINATION "${INSTALL_DIR}"
     LIBRARY DESTINATION "${INSTALL_DIR}"

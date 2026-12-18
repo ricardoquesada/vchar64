@@ -34,7 +34,7 @@ struct CrtFilterOptions {
     bool scanlines = true;
     // Darkening ratio in [0.0, 0.6] applied to alternate display rows.
     double scanlineStrength = 0.22;
-    // Horizontal neighbor chroma blend weight in [0.0, 0.5].
+    // Horizontal neighbor chroma blend weight in [0.0, 0.45].
     double chromaBleedWeight = 0.28;
 };
 

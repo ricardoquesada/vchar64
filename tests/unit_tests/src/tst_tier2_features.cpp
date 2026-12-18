@@ -17,6 +17,7 @@ limitations under the License.
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 #include <QByteArray>
@@ -29,6 +30,7 @@ limitations under the License.
 #include <QPoint>
 #include <QProcess>
 #include <QRect>
+#include <QScopeGuard>
 #include <QSize>
 #include <QString>
 #include <QTemporaryDir>
@@ -63,6 +65,7 @@ private slots:
     void testLuminanceVplAndCrtFilter();
     void testHeadlessCliEndToEnd();
     void testHeadlessCliSectionsAllEcmFullAndBundleFailClosed();
+    void testWave3EntityClampCrtNanVplWhitespaceAndCliOutputGuards();
 };
 
 void TestTier2Features::testAsmDialectsMapOrderAndRle()
@@ -176,6 +179,12 @@ void TestTier2Features::testEntityLayerCommandsAndExports()
     QCOMPARE(types[0].macroIdentifier(), QStringLiteral("ENT_PLAYER"));
     state.setEntityTypes(types);
     QCOMPARE(state.entityTypes().size(), types.size());
+
+    // SetEntityTypesCommand::undo() and redo() restore exact entity types list.
+    state.undo();
+    QVERIFY(state.entityTypes().empty());
+    state.redo();
+    QCOMPARE(state.entityTypes(), types);
 
     MapEntityLayer layer;
     layer.entities.push_back(MapEntity { 10U, 2U, 1U, { 3U, 4U, 0U, 0U } });
@@ -340,12 +349,27 @@ void TestTier2Features::testVariableMapsColorOverridesFlexiGridV6RoundTrip()
     source_state.setMapIndex(1);
     QCOMPARE(source_state.getGlobalColorForPen(State::PEN_BACKGROUND), 6);
 
-    // Flexi-Grid config.
+    // SetMapColorOverrideCommand::undo() and redo().
+    source_state.undo();
+    QVERIFY(!source_state.mapColorOverride(1).enabled);
+    QCOMPARE(source_state.getGlobalColorForPen(State::PEN_BACKGROUND), 0);
+    QCOMPARE(source_state.getGlobalColorForPen(State::PEN_MULTICOLOR1), 11);
+    source_state.redo();
+    QVERIFY(source_state.mapColorOverride(1).enabled);
+    QCOMPARE(source_state.mapColorOverride(1).penColors, color_override.penColors);
+    QCOMPARE(source_state.getGlobalColorForPen(State::PEN_BACKGROUND), 6);
+
+    // Flexi-Grid config + SetFlexiGridCommand::undo() and redo().
     State::FlexiGridConfig grid;
     grid.enabled = true;
     grid.roomSize = QSize(10, 5);
     grid.showRoomIndices = true;
     source_state.setFlexiGrid(grid);
+    QCOMPARE(source_state.flexiGrid(), grid);
+    source_state.undo();
+    QVERIFY(!source_state.hasCustomFlexiGrid());
+    source_state.redo();
+    QCOMPARE(source_state.flexiGrid(), grid);
 
     // Entities & trigger zones on map 1.
     source_state.setEntityTypes(vchar64::MakeDefaultEntityTypes());
@@ -913,6 +937,174 @@ void TestTier2Features::testHeadlessCliSectionsAllEcmFullAndBundleFailClosed()
             });
         QVERIFY(process.waitForFinished(10000));
         QCOMPARE(process.exitCode(), 2);
+    }
+}
+
+void TestTier2Features::testWave3EntityClampCrtNanVplWhitespaceAndCliOutputGuards()
+{
+    // 1. MapEntityLayer::clampToMapSize() erases OOB/zero-size zones and clamps edge zones without UB.
+    {
+        vchar64::MapEntityLayer layer;
+        layer.entities.push_back(vchar64::MapEntity { 9U, 7U, 1U, { 0U, 0U, 0U, 0U } }); // In-bounds corner.
+        layer.entities.push_back(vchar64::MapEntity { 10U, 0U, 2U, { 0U, 0U, 0U, 0U } }); // OOB X.
+        layer.entities.push_back(vchar64::MapEntity { 0U, 8U, 3U, { 0U, 0U, 0U, 0U } }); // OOB Y.
+
+        layer.zones.push_back(vchar64::MapTriggerZone { 1U, 1U, 3U, 2U, 1U, QStringLiteral("Inner") });
+        layer.zones.push_back(vchar64::MapTriggerZone { 10U, 1U, 2U, 2U, 2U, QStringLiteral("OobX") });
+        layer.zones.push_back(vchar64::MapTriggerZone { 8U, 6U, 5U, 4U, 3U, QStringLiteral("EdgeClamp") });
+        layer.zones.push_back(vchar64::MapTriggerZone { 2U, 2U, 0U, 3U, 4U, QStringLiteral("ZeroWidth") });
+        layer.zones.push_back(vchar64::MapTriggerZone { 2U, 8U, 3U, 2U, 5U, QStringLiteral("OobY") });
+
+        layer.clampToMapSize(QSize(10, 8));
+        QCOMPARE(layer.entities.size(), size_t { 1U });
+        QCOMPARE(layer.entities[0].x, uint16_t { 9U });
+        QCOMPARE(layer.entities[0].y, uint16_t { 7U });
+
+        QCOMPARE(layer.zones.size(), size_t { 3U });
+        QCOMPARE(layer.zones[0].name, QStringLiteral("Inner"));
+        QCOMPARE(layer.zones[0].width, uint16_t { 3U });
+        QCOMPARE(layer.zones[0].height, uint16_t { 2U });
+        QCOMPARE(layer.zones[1].name, QStringLiteral("EdgeClamp"));
+        QCOMPARE(layer.zones[1].x, uint16_t { 8U });
+        QCOMPARE(layer.zones[1].y, uint16_t { 6U });
+        QCOMPARE(layer.zones[1].width, uint16_t { 2U });
+        QCOMPARE(layer.zones[1].height, uint16_t { 2U });
+        QCOMPARE(layer.zones[2].name, QStringLiteral("ZeroWidth"));
+        QCOMPARE(layer.zones[2].width, uint16_t { 1U });
+        QCOMPARE(layer.zones[2].height, uint16_t { 3U });
+    }
+
+    // 2. CrtFilter guards NaN/+Inf/-Inf options and rounds safely with std::lround.
+    {
+        QImage base(8, 4, QImage::Format_ARGB32);
+        base.fill(QColor(100, 150, 200));
+
+        const float quiet_nan = std::numeric_limits<float>::quiet_NaN();
+        const float pos_inf = std::numeric_limits<float>::infinity();
+        const float neg_inf = -std::numeric_limits<float>::infinity();
+
+        for (const float bad_value : { quiet_nan, pos_inf, neg_inf }) {
+            vchar64::CrtFilterOptions options;
+            options.enabled = true;
+            options.palChromaBleed = true;
+            options.scanlines = true;
+            options.chromaBleedWeight = bad_value;
+            options.scanlineStrength = bad_value;
+
+            const QImage filtered = vchar64::ApplyCrtPalEffect(base, options);
+            QCOMPARE(filtered.size(), base.size());
+            // Non-finite weights sanitize to 0.0f so the original pixel colors remain intact and valid.
+            QCOMPARE(filtered.pixelColor(3, 0), QColor(100, 150, 200));
+            QCOMPARE(filtered.pixelColor(3, 1), QColor(100, 150, 200));
+        }
+    }
+
+    // 3. Palette::parseVpl accepts tab-delimited & mixed-whitespace lines; loadVplFile rejects oversized/missing files.
+    {
+        QByteArray tab_vpl = "# Tab-delimited VICE palette\r\n";
+        for (int i = 0; i < Palette::kColorCount; ++i) {
+            const QString hex = QStringLiteral("%1").arg(i * 16, 2, 16, QLatin1Char('0')).toUpper();
+            tab_vpl += QStringLiteral("\t%1\t  %1 \t %1\t1\n").arg(hex).toUtf8();
+        }
+        std::array<QColor, Palette::kColorCount> parsed;
+        QString error_message;
+        QVERIFY2(Palette::parseVpl(tab_vpl, &parsed, &error_message), qPrintable(error_message));
+        QCOMPARE(parsed[2], QColor(0x20, 0x20, 0x20));
+        QCOMPARE(parsed[15], QColor(0xF0, 0xF0, 0xF0));
+        QVERIFY(!Palette::parseVpl(tab_vpl, nullptr, &error_message));
+
+        const int saved_palette = Palette::activePalette();
+        const bool saved_custom = Palette::hasCustomPalette();
+        std::array<QColor, Palette::kColorCount> saved_colors { };
+        for (int i = 0; i < Palette::kColorCount; ++i) {
+            saved_colors[static_cast<size_t>(i)] = Palette::getColor(i);
+        }
+        const auto restore_palette = qScopeGuard([&]() {
+            if (saved_custom) {
+                Palette::setCustomPalette(saved_colors);
+            } else {
+                Palette::setActivePalette(saved_palette);
+            }
+        });
+
+        QTemporaryDir temp_dir;
+        QVERIFY(temp_dir.isValid());
+        const QString valid_vpl_path = temp_dir.filePath(QStringLiteral("tabs.vpl"));
+        {
+            QFile valid_file(valid_vpl_path);
+            QVERIFY(valid_file.open(QIODevice::WriteOnly));
+            QCOMPARE(valid_file.write(tab_vpl), tab_vpl.size());
+        }
+        QVERIFY2(Palette::loadVplFile(valid_vpl_path, &error_message), qPrintable(error_message));
+        QVERIFY(Palette::hasCustomPalette());
+        QCOMPARE(Palette::getColor(2), QColor(0x20, 0x20, 0x20));
+        QVERIFY(!Palette::loadVplFile(temp_dir.filePath(QStringLiteral("missing.vpl")), &error_message));
+
+        // Oversized (> 64 KiB) VPL file must be rejected explicitly rather than silently truncated.
+        const QString huge_vpl_path = temp_dir.filePath(QStringLiteral("oversized.vpl"));
+        {
+            QFile huge_file(huge_vpl_path);
+            QVERIFY(huge_file.open(QIODevice::WriteOnly));
+            QByteArray huge_payload = tab_vpl;
+            huge_payload.append(QByteArray(70000, '#'));
+            QCOMPARE(huge_file.write(huge_payload), huge_payload.size());
+        }
+        QVERIFY(!Palette::loadVplFile(huge_vpl_path, &error_message));
+        QVERIFY(!error_message.isEmpty());
+    }
+
+    // 4. vchar64-cli rejects empty/whitespace --out (exit 2) and failed parent mkpath (exit 1).
+    {
+        const QString cli_path = QStringLiteral(VCHAR64_CLI_PATH);
+        QVERIFY2(QFile::exists(cli_path), qPrintable(QStringLiteral("Missing CLI binary: ") + cli_path));
+
+        QTemporaryDir temp_dir;
+        QVERIFY(temp_dir.isValid());
+
+        State empty_features_state;
+        State::ExportProperties props = empty_features_state.exportProperties();
+        props.features = 0U;
+        empty_features_state.setExportPropertiesDirect(props);
+        const QString project_path = temp_dir.filePath(QStringLiteral("cli_guard.vchar64proj"));
+        QVERIFY(empty_features_state.saveProject(project_path).isOk());
+
+        for (const QString& empty_out : { QString(), QStringLiteral("   ") }) {
+            QProcess process;
+            process.start(
+                cli_path,
+                {
+                    QStringLiteral("export"),
+                    project_path,
+                    QStringLiteral("--out"),
+                    empty_out,
+                    QStringLiteral("--format"),
+                    QStringLiteral("raw"),
+                });
+            QVERIFY(process.waitForFinished(10000));
+            QCOMPARE(process.exitCode(), 2);
+        }
+
+        // Create a regular file as the parent path component so QDir::mkpath() MUST fail.
+        const QString blocking_file_path = temp_dir.filePath(QStringLiteral("not_a_dir"));
+        {
+            QFile blocker(blocking_file_path);
+            QVERIFY(blocker.open(QIODevice::WriteOnly));
+            blocker.write("block");
+        }
+        const QString unreachable_out = blocking_file_path + QStringLiteral("/nested/out.bin");
+        QProcess mkpath_fail_process;
+        mkpath_fail_process.start(
+            cli_path,
+            {
+                QStringLiteral("export"),
+                project_path,
+                QStringLiteral("--out"),
+                unreachable_out,
+                QStringLiteral("--format"),
+                QStringLiteral("raw"),
+            });
+        QVERIFY(mkpath_fail_process.waitForFinished(10000));
+        QCOMPARE(mkpath_fail_process.exitCode(), 1);
     }
 }
 

@@ -17,6 +17,7 @@ limitations under the License.
 #include "core/crtfilter.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include <QImage>
 #include <QRgb>
@@ -32,10 +33,14 @@ namespace {
     };
 
     // Rounds `value` to the nearest integer and clamps it to the 8-bit channel
-    // range [0, 255].
+    // range [0, 255]. Non-finite inputs return 0 without undefined behavior.
     [[nodiscard]] int ClampByte(float value) noexcept
     {
-        return std::clamp(static_cast<int>(value + 0.5f), 0, 255);
+        if (!std::isfinite(value)) {
+            return 0;
+        }
+        const float clamped = std::clamp(value, 0.0f, 255.0f);
+        return static_cast<int>(std::lround(clamped));
     }
 
     // Converts one packed RGB32/ARGB32 pixel into BT.601 YUV float channels.
@@ -76,7 +81,10 @@ void ApplyCrtPalEffectInPlace(QImage& image, const CrtFilterOptions& options)
     // sliding window so crisp luma Y is preserved while U/V blends horizontally
     // across adjacent pixels with zero per-frame heap allocations.
     if (options.palChromaBleed && width >= 2) {
-        const float neighbor_weight = static_cast<float>(std::clamp(options.chromaBleedWeight, 0.0, 0.45));
+        const double safe_bleed_weight = std::isfinite(options.chromaBleedWeight)
+            ? std::clamp(options.chromaBleedWeight, 0.0, 0.45)
+            : 0.0;
+        const float neighbor_weight = static_cast<float>(safe_bleed_weight);
         const float center_weight = 1.0f - (2.0f * neighbor_weight);
 
         for (int y = 0; y < height; ++y) {
@@ -114,7 +122,10 @@ void ApplyCrtPalEffectInPlace(QImage& image, const CrtFilterOptions& options)
 
     // Pass 2: Subtle CRT scanlines on alternating display rows.
     if (options.scanlines && height >= 2) {
-        const float scanline_scale = 1.0f - static_cast<float>(std::clamp(options.scanlineStrength, 0.0, 0.6));
+        const double safe_scanline_strength = std::isfinite(options.scanlineStrength)
+            ? std::clamp(options.scanlineStrength, 0.0, 0.6)
+            : 0.0;
+        const float scanline_scale = 1.0f - static_cast<float>(safe_scanline_strength);
         for (int y = 1; y < height; y += 2) {
             QRgb* const scanline = static_cast<QRgb*>(static_cast<void*>(image.scanLine(y)));
             for (int x = 0; x < width; ++x) {
