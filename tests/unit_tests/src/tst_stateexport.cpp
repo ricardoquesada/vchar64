@@ -2652,8 +2652,12 @@ void TestStateExport::testWideMapEntitiesSentinelAndTriggerZonesBinaryAndAsm()
             .isOk());
     const QString asm_tass = QString::fromUtf8(ReadWholeFile(asm_tass_path));
     QVERIFY(asm_tass.contains(QStringLiteral(".word $00ff, $0003")));
-    QVERIFY(asm_tass.contains(QStringLiteral(".word $ffff\t; end sentinel")));
+    QCOMPARE(asm_tass.count(QStringLiteral(".word $ffff\t; end sentinel")), 2);
     QVERIFY(!asm_tass.contains(QStringLiteral(".byte $ff\t; end sentinel")));
+    const qsizetype tass_zones_pos = asm_tass.indexOf(QStringLiteral("wide_ents_zones"));
+    const qsizetype tass_zone_sentinel_pos = asm_tass.lastIndexOf(QStringLiteral(".word $ffff\t; end sentinel"));
+    const qsizetype tass_zones_count_pos = asm_tass.indexOf(QStringLiteral("WIDE_ENTS_ZONES_COUNT"));
+    QVERIFY(tass_zones_pos >= 0 && tass_zone_sentinel_pos > tass_zones_pos && tass_zones_count_pos > tass_zone_sentinel_pos);
 
     const QString asm_acme_path = temp_dir.filePath(QStringLiteral("wide_ent_acme.asm"));
     QVERIFY(StateExport::saveEntitiesAsm(
@@ -2667,7 +2671,34 @@ void TestStateExport::testWideMapEntitiesSentinelAndTriggerZonesBinaryAndAsm()
         vchar64::AsmDialect::kAcme)
             .isOk());
     const QString asm_acme = QString::fromUtf8(ReadWholeFile(asm_acme_path));
-    QVERIFY(asm_acme.contains(QStringLiteral("!word $ffff\t; end sentinel")));
+    QCOMPARE(asm_acme.count(QStringLiteral("!word $ffff\t; end sentinel")), 2);
+    const qsizetype acme_zones_pos = asm_acme.indexOf(QStringLiteral("wide_ents_zones"));
+    const qsizetype acme_zone_sentinel_pos = asm_acme.lastIndexOf(QStringLiteral("!word $ffff\t; end sentinel"));
+    const qsizetype acme_zones_count_pos = asm_acme.indexOf(QStringLiteral("WIDE_ENTS_ZONES_COUNT"));
+    QVERIFY(acme_zones_pos >= 0 && acme_zone_sentinel_pos > acme_zones_pos && acme_zones_count_pos > acme_zone_sentinel_pos);
+
+    // Narrow map ASM must also emit matching 1-byte $ff end sentinels for both entities and zones.
+    vchar64::MapEntityLayer narrow_layer;
+    narrow_layer.entities.push_back(vchar64::MapEntity { 12U, 3U, 0U, { 1U, 0U, 0U, 0U } });
+    narrow_layer.zones.push_back(vchar64::MapTriggerZone { 2U, 4U, 8U, 5U, 9U, QStringLiteral("Entry") });
+    const QString narrow_tass_path = temp_dir.filePath(QStringLiteral("narrow_ent_64tass.asm"));
+    QVERIFY(StateExport::saveEntitiesAsm(
+        narrow_tass_path,
+        narrow_layer,
+        types,
+        QSize(40, 25),
+        QSize(40, 25),
+        vchar64::EntitySortOrder::kByX,
+        QStringLiteral("narrow_ents"),
+        vchar64::AsmDialect::k64tass)
+            .isOk());
+    const QString narrow_tass = QString::fromUtf8(ReadWholeFile(narrow_tass_path));
+    QCOMPARE(narrow_tass.count(QStringLiteral(".byte $ff\t; end sentinel")), 2);
+    const qsizetype narrow_zones_pos = narrow_tass.indexOf(QStringLiteral("narrow_ents_zones"));
+    const qsizetype narrow_zone_sentinel_pos = narrow_tass.lastIndexOf(QStringLiteral(".byte $ff\t; end sentinel"));
+    const qsizetype narrow_zones_count_pos = narrow_tass.indexOf(QStringLiteral("NARROW_ENTS_ZONES_COUNT"));
+    QVERIFY(narrow_zones_pos >= 0 && narrow_zone_sentinel_pos > narrow_zones_pos
+        && narrow_zones_count_pos > narrow_zone_sentinel_pos);
 }
 
 void TestStateExport::testSaveKerningAsmRespectsAsmDialects()

@@ -119,6 +119,9 @@ constexpr uint8_t kCtm8PrototypeVersion = 82U;
         }
         offset += static_cast<qsizetype>(byte_length);
     }
+    if (offset != payload.size()) {
+        return false;
+    }
     return true;
 }
 
@@ -3014,7 +3017,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
         staged_maps.reserve(static_cast<size_t>(num_maps));
         const bool is_16bit_map = (header.version >= 5U && v5_map_cell_width == 2U);
         const bool clamp_to_num_tiles = (header.version >= 5U)
-            && (staged_layout_mode == State::TILE_LAYOUT_ARBITRARY || is_v6);
+            && (is_16bit_map || staged_layout_mode == State::TILE_LAYOUT_ARBITRARY || is_v6);
         size_t clamped_map_cells = 0U;
 
         for (uint8_t map_index = 0U; map_index < num_maps; ++map_index) {
@@ -3459,7 +3462,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
         state.setCharColorsDirect(
             staged_char_colors_chunk.char_colors.data(),
             staged_char_colors_chunk.char_colors.size());
-        if (staged_char_colors_chunk.has_screen_colors) {
+        if (is_bitmap_target && staged_char_colors_chunk.has_screen_colors) {
             state.setCharScreenColorsDirect(
                 staged_char_colors_chunk.char_screen_colors.data(),
                 staged_char_colors_chunk.char_screen_colors.size());

@@ -693,6 +693,7 @@ private slots:
     void testVChar64V6VariableMapSizesMap0LargerAndOomGuard();
     void testRawAndPrgBoundaryAndWarningCases();
     void testVChar64V6EntityChunkOver1MiBRoundTripAndBounds();
+    void testWave3V5Formulaic16BitClampV6ChclTextAndMnamTrailing();
 };
 
 void StateImportTest::initTestCase()
@@ -2180,13 +2181,18 @@ void StateImportTest::testVChar64V5ColorTailOomAndTruncation()
         AppendV5ExtHeader(prefix, 0U, 1U, 256U, 256U);
         prefix.append(2048, '\x00');
         prefix.append(256, '\x0B');
-        const qint64 only_one_plane_size = static_cast<qint64>(prefix.size()) + static_cast<qint64>(64ULL * 1024ULL * 1024ULL);
+        const qint64 expected_prefix_bytes = static_cast<qint64>(prefix.size());
+        prefix.append(128, '\x55'); // Unread trailing payload bytes proving pre-allocation reject.
+        const qint64 only_one_plane_size = expected_prefix_bytes + static_cast<qint64>(64ULL * 1024ULL * 1024ULL);
         FakeSizedDevice device(prefix, only_one_plane_size);
+        QVERIFY(device.open(QIODevice::ReadOnly | QIODevice::Unbuffered));
 
         const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, device);
         QVERIFY(!load_result.isOk());
         QCOMPARE(load_result.error().code, vchar64::ErrorCode::FileReadFailed);
-        QVERIFY(device.bytes_read() <= static_cast<qint64>(prefix.size()));
+        QCOMPARE(device.pos(), expected_prefix_bytes);
+        QCOMPARE(device.bytes_read(), expected_prefix_bytes);
+        QVERIFY(device.bytes_read() < static_cast<qint64>(prefix.size()));
         verify_seeded_untouched(state);
     }
 
@@ -3365,12 +3371,16 @@ void StateImportTest::testCtm9AdversarialAndMalformedStreams()
         const qsizetype map_dimensions_offset = raw.size() - 6;
         qToLittleEndian<quint16>(4096U, reinterpret_cast<uchar*>(raw.data() + map_dimensions_offset));
         qToLittleEndian<quint16>(4096U, reinterpret_cast<uchar*>(raw.data() + map_dimensions_offset + 2));
+        const qint64 expected_stop_pos = static_cast<qint64>(map_dimensions_offset + 4);
+        raw.append(62, '\x55'); // 64 trailing map payload bytes that must remain unread.
         CountingBufferDevice device(raw);
+        QVERIFY(device.open(QIODevice::ReadOnly | QIODevice::Unbuffered));
         const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadCTM(state, device);
         QVERIFY(!load_result.isOk());
         QCOMPARE(load_result.error().code, vchar64::ErrorCode::FileReadFailed);
-        // loadCTM() peeks the 4-byte magic/version header and rewinds before dispatching to loadCTM9().
-        QVERIFY(device.bytes_read() <= static_cast<qint64>(raw.size()) * 2);
+        // loadCTM() peeks the 4-byte magic/version header and rewinds before dispatching to LoadCtm9().
+        QCOMPARE(device.pos(), expected_stop_pos);
+        QCOMPARE(device.bytes_read(), expected_stop_pos + 4);
         verify_seeded(state);
     }
 
@@ -4581,14 +4591,19 @@ void StateImportTest::testPreAllocationEofGuardsRejectHugeTruncatedHeaders()
         raw.append(8, '\x00'); // 1 char.
         raw.append(1, '\x01'); // 1 char attrib.
         raw.append(1, '\x00'); // 1 cell attrib.
-        // Missing 16,777,216 map bytes.
+        const qint64 expected_stop_pos = static_cast<qint64>(raw.size());
+        raw.append(64, '\x55'); // Unread trailing payload bytes proving pre-allocation reject.
 
         CountingBufferDevice device(raw);
+        QVERIFY(device.open(QIODevice::ReadOnly | QIODevice::Unbuffered));
         State state;
         const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadCTM(state, device);
         QVERIFY(!load_result.isOk());
         QCOMPARE(load_result.error().code, vchar64::ErrorCode::FileReadFailed);
-        QVERIFY(device.bytes_read() <= static_cast<qint64>(raw.size()) * 2);
+        QCOMPARE(device.pos(), expected_stop_pos);
+        // Header peek reads 4 bytes before seeking back to 0; SkipExactBytes seeks past
+        // the 1-byte cell_attributes block on random-access devices without calling readData().
+        QCOMPARE(device.bytes_read(), expected_stop_pos + 4 - 1);
     }
 
     // 2. Tiny truncated CTM v5 claiming 4096x4096 map & 1024 tiles must fail before allocating buffers.
@@ -4607,14 +4622,17 @@ void StateImportTest::testPreAllocationEofGuardsRejectHugeTruncatedHeaders()
         QByteArray raw(reinterpret_cast<const char*>(&header), static_cast<qsizetype>(sizeof(header)));
         raw.append(8, '\x00'); // 1 char.
         raw.append(1, '\x01'); // 1 char attrib.
-        // Missing tile data and 32 MiB map.
+        const qint64 expected_stop_pos = static_cast<qint64>(raw.size());
+        raw.append(64, '\x55'); // Unread trailing payload bytes proving pre-allocation reject.
 
         CountingBufferDevice device(raw);
+        QVERIFY(device.open(QIODevice::ReadOnly | QIODevice::Unbuffered));
         State state;
         const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadCTM(state, device);
         QVERIFY(!load_result.isOk());
         QCOMPARE(load_result.error().code, vchar64::ErrorCode::FileReadFailed);
-        QVERIFY(device.bytes_read() <= static_cast<qint64>(raw.size()) * 2);
+        QCOMPARE(device.pos(), expected_stop_pos);
+        QCOMPARE(device.bytes_read(), expected_stop_pos + 4);
     }
 }
 
@@ -4729,14 +4747,18 @@ void StateImportTest::testVChar64V6VariableMapSizesMap0LargerAndOomGuard()
         raw.append(256, '\x0B');
         AppendCtm9Le16(raw, 4096U);
         AppendCtm9Le16(raw, 4096U);
-        raw.append(128, '\x01'); // Total ~2,484 bytes (< 2.5 KiB) vs 32 MiB required.
+        const qint64 expected_stop_pos = static_cast<qint64>(raw.size());
+        raw.append(128, '\x01'); // Total ~2,484 bytes (< 2.5 KiB) vs 32 MiB required; trailing 128B stay unread.
         QVERIFY(raw.size() < 2600);
 
         CountingBufferDevice device(raw);
+        QVERIFY(device.open(QIODevice::ReadOnly | QIODevice::Unbuffered));
         const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, device);
         QVERIFY(!load_result.isOk());
         QCOMPARE(load_result.error().code, vchar64::ErrorCode::FileReadFailed);
-        QVERIFY(device.bytes_read() <= static_cast<qint64>(raw.size()));
+        QCOMPARE(device.pos(), expected_stop_pos);
+        QCOMPARE(device.bytes_read(), expected_stop_pos);
+        QVERIFY(device.bytes_read() < static_cast<qint64>(raw.size()));
         QCOMPARE(state.mapSize(), QSize(4, 3));
         QCOMPARE(state.map(), State::MapBuffer(12U, uint16_t { 0x2AU }));
     }
@@ -5571,11 +5593,15 @@ void StateImportTest::testCtm678AdversarialRejectionAndStateIsolation()
             const qsizetype map_dimensions_offset = raw.size() - 6;
             qToLittleEndian<quint16>(4096U, reinterpret_cast<uchar*>(raw.data() + map_dimensions_offset));
             qToLittleEndian<quint16>(4096U, reinterpret_cast<uchar*>(raw.data() + map_dimensions_offset + 2));
+            const qint64 expected_stop_pos = static_cast<qint64>(map_dimensions_offset + 4);
+            raw.append(62, '\x55'); // 64 trailing map payload bytes that must remain unread.
             CountingBufferDevice device(raw);
+            QVERIFY(device.open(QIODevice::ReadOnly | QIODevice::Unbuffered));
             const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadCTM(state, device);
             QVERIFY(!load_result.isOk());
             QCOMPARE(load_result.error().code, vchar64::ErrorCode::FileReadFailed);
-            QVERIFY(device.bytes_read() <= static_cast<qint64>(raw.size()) * 2);
+            QCOMPARE(device.pos(), expected_stop_pos);
+            QCOMPARE(device.bytes_read(), expected_stop_pos + 4);
             const QString isolation_error = DescribeIsolationStateMismatch(state);
             QVERIFY2(isolation_error.isEmpty(), qPrintable(isolation_error));
         }
@@ -5799,6 +5825,129 @@ void StateImportTest::testVChar64V6EntityChunkOver1MiBRoundTripAndBounds()
         QVERIFY(!res.isOk());
         QCOMPARE(res.error().code, vchar64::ErrorCode::FileReadFailed);
         QCOMPARE(device.bytes_read(), expected_header_only_bytes);
+    }
+}
+
+void StateImportTest::testWave3V5Formulaic16BitClampV6ChclTextAndMnamTrailing()
+{
+    auto append_chunk = [](QByteArray& target, const char fourcc[4], const QByteArray& payload) {
+        target.append(fourcc, 4);
+        std::array<char, 4> len_bytes { };
+        qToLittleEndian<quint32>(
+            static_cast<quint32>(payload.size()),
+            reinterpret_cast<uchar*>(len_bytes.data()));
+        target.append(len_bytes.data(), 4);
+        target.append(payload);
+    };
+
+    // 1. VChar64 v5 Formulaic 16-bit map cells exceeding v5_num_tiles (e.g. 0xFFFF)
+    //    must clamp to v5_num_tiles - 1 with a warning.
+    {
+        StateImport::VChar64Header header { };
+        std::memcpy(header.id, "VChar", 5);
+        header.version = 5U;
+        header.num_chars = qToLittleEndian<quint16>(256U);
+        header.tile_width = 2U;
+        header.tile_height = 2U;
+        header.char_interleaved = 1U;
+        header.map_width = qToLittleEndian<quint16>(2U);
+        header.map_height = qToLittleEndian<quint16>(1U);
+        header.num_maps = 1U;
+
+        // Formulaic 2x2 has formulaMaxTiles == 64; use 16-bit map cells (width == 2).
+        QByteArray raw(reinterpret_cast<const char*>(&header), static_cast<qsizetype>(sizeof(header)));
+        AppendV5ExtHeader(raw, /*layout_mode=*/0U, /*map_cell_width=*/2U, /*num_tiles=*/64U, /*colors_count=*/64U);
+        raw.append(2048, '\x00'); // Charset.
+        raw.append(64, '\x01'); // Tile colors.
+        AppendCtm9Le16(raw, 0x0007U); // Cell 0: valid tile 7.
+        AppendCtm9Le16(raw, 0xFFFFU); // Cell 1: out-of-range -> must clamp to 63.
+        raw.append(2, '\x03'); // 2 color-map bytes.
+
+        QBuffer buffer(&raw);
+        State state;
+        const vchar64::Result<vchar64::ImportReport> result = StateImport::loadVChar64(state, buffer);
+        QVERIFY2(result.isOk(), qPrintable(result.isOk() ? QString() : result.error().detail));
+        QCOMPARE(state.maxTiles(), 64);
+        QCOMPARE(state.map()[0], uint16_t { 7U });
+        QCOMPARE(state.map()[1], uint16_t { 63U });
+        QVERIFY(!result.value().warnings.isEmpty());
+    }
+
+    // 2. VChar64 v6 Text/ECM project with CHCL chunk claiming has_screen_colors == 1
+    //    must never populate State::_charScreenColors.
+    for (uint8_t vic_res : { uint8_t { 0U }, uint8_t { 2U } }) {
+        StateImport::VChar64Header header { };
+        std::memcpy(header.id, "VChar", 5);
+        header.version = 6U;
+        header.vic_res = vic_res; // 0=Hi-Res Text, 2=ECM.
+        header.color_mode = 3U; // PER_CHAR_DEF.
+        header.num_chars = qToLittleEndian<quint16>(256U);
+        header.tile_width = 1U;
+        header.tile_height = 1U;
+        header.char_interleaved = 1U;
+        header.map_width = qToLittleEndian<quint16>(2U);
+        header.map_height = qToLittleEndian<quint16>(1U);
+        header.num_maps = 1U;
+
+        StateImport::VChar64V5ExtHeader ext_header = MakeV5ExtHeader(0U, 1U, 256U, 256U);
+        ext_header.reserved[0] = 1U; // v6 tile_table_cell_width = 1.
+        ext_header.reserved[4] = StateImport::kV6FlagHasMetadataChunks;
+
+        QByteArray raw(reinterpret_cast<const char*>(&header), static_cast<qsizetype>(sizeof(header)));
+        raw.append(reinterpret_cast<const char*>(&ext_header), static_cast<qsizetype>(sizeof(ext_header)));
+        raw.append(2048, '\x00'); // Charset.
+        raw.append(256, '\x01'); // Tile colors.
+        raw.append(2, '\x00'); // Map.
+        raw.append(2, '\x01'); // Color map.
+
+        QByteArray chcl;
+        AppendCtm9Le16(chcl, 2U); // count = 2.
+        chcl.append(static_cast<char>(0x05U));
+        chcl.append(static_cast<char>(0x0AU));
+        chcl.append(static_cast<char>(1U)); // has_screen_colors = 1 (illegal/ignored for Text/ECM).
+        chcl.append(static_cast<char>(0x42U));
+        chcl.append(static_cast<char>(0x73U));
+        append_chunk(raw, "CHCL", chcl);
+
+        QBuffer buffer(&raw);
+        State state;
+        const vchar64::Result<vchar64::ImportReport> result = StateImport::loadVChar64(state, buffer);
+        QVERIFY2(result.isOk(), qPrintable(result.isOk() ? QString() : result.error().detail));
+        QCOMPARE(state.charColors()[0], uint8_t { 5U });
+        QCOMPARE(state.charColors()[1], uint8_t { 10U });
+        QVERIFY(state.charScreenColors().empty());
+    }
+
+    // 3. VChar64 v6 MNAM chunk with an extra trailing garbage byte must fail closed.
+    {
+        State source;
+        source.mapRename(0, QStringLiteral("Overworld"));
+        QTemporaryDir temp_dir;
+        QVERIFY(temp_dir.isValid());
+        const QString saved_path = temp_dir.filePath(QStringLiteral("mnam_valid.vchar64proj"));
+        QVERIFY(StateExport::saveVChar64(source, saved_path).isOk());
+
+        QFile saved_file(saved_path);
+        QVERIFY(saved_file.open(QIODevice::ReadOnly));
+        QByteArray bytes = saved_file.readAll();
+
+        const qsizetype mnam_pos = bytes.indexOf("MNAM");
+        QVERIFY(mnam_pos > 0);
+        const quint32 orig_len = qFromLittleEndian<quint32>(
+            reinterpret_cast<const uchar*>(bytes.constData() + mnam_pos + 4));
+        const qsizetype chunk_end = mnam_pos + 8 + static_cast<qsizetype>(orig_len);
+
+        // Append 1 garbage byte to the MNAM chunk payload and bump its length header.
+        qToLittleEndian<quint32>(
+            orig_len + 1U,
+            reinterpret_cast<uchar*>(bytes.data() + mnam_pos + 4));
+        bytes.insert(chunk_end, '\xEE');
+
+        QBuffer buffer(&bytes);
+        State target;
+        const vchar64::Result<vchar64::ImportReport> result = StateImport::loadVChar64(target, buffer);
+        QVERIFY(!result.isOk());
+        QCOMPARE(result.error().code, vchar64::ErrorCode::FileReadFailed);
     }
 }
 

@@ -1130,6 +1130,11 @@ template <typename ElementT>
             }
             out << "\n";
         }
+        if (wide_coords) {
+            out << spec.wordDirective << "$ffff\t" << spec.commentPrefix << "end sentinel\n";
+        } else {
+            out << spec.byteDirective << "$ff\t" << spec.commentPrefix << "end sentinel\n";
+        }
         out << vchar64::FormatAsmDecConst(
             dialect, clean_label.toUpper() + QStringLiteral("_ZONES_COUNT"), layer.zones.size())
             << "\n";
