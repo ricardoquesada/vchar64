@@ -36,6 +36,13 @@ public:
     ~KeyMapEditorDialog() override = default;
 
     [[nodiscard]] const vchar64::KeyMapConfig& keyMapConfig() const noexcept { return _config; }
+    // Loads and parses a `.kmp` file into this dialog with strict regular-file
+    // and 64 KiB byte-cap validation. Returns false without modifying `_config`
+    // if the file is missing, non-regular, oversized, unreadable, or malformed.
+    [[nodiscard]] bool loadKmpFromFile(
+        const QString& path,
+        QString* errorMessage = nullptr,
+        bool* isParseError = nullptr);
 
 private slots:
     void onPresetChanged(int index);

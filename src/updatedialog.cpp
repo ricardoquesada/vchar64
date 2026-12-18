@@ -33,6 +33,13 @@ UpdateDialog::UpdateDialog(QWidget* parent)
 {
     ui->setupUi(this);
 
+    // Enforce plain-text rendering on all labels populated from remote release
+    // metadata so untrusted GitHub JSON cannot inject HTML or rich-text links.
+    ui->label->setTextFormat(Qt::PlainText);
+    ui->labelNewVersion->setTextFormat(Qt::PlainText);
+    ui->labelCurrentVersion->setTextFormat(Qt::PlainText);
+    ui->labelPublishedDate->setTextFormat(Qt::PlainText);
+
     ui->labelCurrentVersion->setText(
         tr("Current version: v%1").arg(QStringLiteral(VCHAR64_VERSION)));
     ui->labelPublishedDate->setVisible(false);
@@ -114,7 +121,8 @@ void UpdateDialog::setUpdateURL(const QUrl& url)
 
     _url = url;
     ui->pushButtonDownload->setEnabled(true);
-    ui->pushButtonDownload->setToolTip(tr("Open %1 in your web browser").arg(url.toString()));
+    ui->pushButtonDownload->setToolTip(
+        tr("Open %1 in your web browser").arg(url.toString(QUrl::FullyEncoded)));
 }
 
 void UpdateDialog::on_pushButtonDownload_clicked()

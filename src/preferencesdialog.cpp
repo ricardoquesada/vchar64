@@ -41,6 +41,7 @@ PreferencesDialog::PreferencesDialog(QWidget* parent, Tab initial_tab)
     , ui(new Ui::PreferencesDialog)
 {
     ui->setupUi(this);
+    ui->labelLastCheck->setTextFormat(Qt::PlainText);
 
     connect(ui->toolButtonSelectColor, &QToolButton::clicked, this, &PreferencesDialog::onSelectColor);
     connect(ui->pushButtonCheckNow, &QPushButton::clicked, this, &PreferencesDialog::onUpdateNow);
@@ -69,6 +70,7 @@ PreferencesDialog::PreferencesDialog(QWidget* parent, Tab initial_tab)
     selectTab(initial_tab);
 
     if (updater.isInProgress()) {
+        _manualCheckPending = true;
         ui->pushButtonCheckNow->setEnabled(false);
         ui->labelLastCheck->setText(tr("Checking for updates..."));
     } else {

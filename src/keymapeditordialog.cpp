@@ -25,7 +25,9 @@ limitations under the License.
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFile>
+#include <QFileDevice>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QIODevice>
@@ -49,6 +51,7 @@ namespace {
 constexpr int kFirstPrintableAscii = 0x20;
 constexpr int kLastPrintableAscii = 0x7E;
 constexpr int kPrintableCount = kLastPrintableAscii - kFirstPrintableAscii + 1;
+constexpr qint64 kMaxKeyMapFileBytes = 64 * 1024;
 
 } // namespace
 
@@ -110,6 +113,83 @@ KeyMapEditorDialog::KeyMapEditorDialog(const State* state, QWidget* parent)
     connect(save_button, &QPushButton::clicked, this, &KeyMapEditorDialog::onSaveKmp);
 
     populateTable();
+}
+
+bool KeyMapEditorDialog::loadKmpFromFile(
+    const QString& path,
+    QString* error_message,
+    bool* is_parse_error)
+{
+    if (is_parse_error != nullptr) {
+        *is_parse_error = false;
+    }
+    if (path.isEmpty()) {
+        if (error_message != nullptr) {
+            *error_message = tr("Key map file path is empty.");
+        }
+        return false;
+    }
+
+    const QFileInfo file_info(path);
+    if (!file_info.exists() || !file_info.isFile()) {
+        if (error_message != nullptr) {
+            *error_message = tr("Selected path is not a regular file.");
+        }
+        return false;
+    }
+    if (file_info.size() > kMaxKeyMapFileBytes) {
+        if (error_message != nullptr) {
+            *error_message = tr("Key map file exceeds the maximum supported size of 64 KiB.");
+        }
+        return false;
+    }
+
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        if (error_message != nullptr) {
+            *error_message = file.errorString();
+        }
+        return false;
+    }
+
+    const QByteArray payload = file.read(kMaxKeyMapFileBytes + 1);
+    const bool read_failed = (file.error() != QFileDevice::NoError);
+    const QString read_error = file.errorString();
+    file.close();
+    if (read_failed) {
+        if (error_message != nullptr) {
+            *error_message = read_error;
+        }
+        return false;
+    }
+    if (payload.size() > kMaxKeyMapFileBytes) {
+        if (error_message != nullptr) {
+            *error_message = tr("Key map file exceeds the maximum supported size of 64 KiB.");
+        }
+        return false;
+    }
+
+    vchar64::KeyMapConfig parsed;
+    QString parse_error;
+    if (!vchar64::ParseKeyMapText(payload, &parsed, &parse_error)) {
+        if (is_parse_error != nullptr) {
+            *is_parse_error = true;
+        }
+        if (error_message != nullptr) {
+            *error_message = parse_error;
+        }
+        return false;
+    }
+
+    _config = parsed;
+    _updatingUi = true;
+    const int preset_index = _presetCombo->findData(static_cast<int>(_config.preset));
+    if (preset_index >= 0) {
+        _presetCombo->setCurrentIndex(preset_index);
+    }
+    _updatingUi = false;
+    populateTable();
+    return true;
 }
 
 void KeyMapEditorDialog::onPresetChanged(int index)
@@ -181,25 +261,14 @@ void KeyMapEditorDialog::onLoadKmp()
     if (path.isEmpty()) {
         return;
     }
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        QMessageBox::warning(this, tr("Load Failed"), file.errorString());
-        return;
-    }
-    vchar64::KeyMapConfig parsed;
     QString error_message;
-    if (!vchar64::ParseKeyMapText(file.readAll(), &parsed, &error_message)) {
-        QMessageBox::warning(this, tr("Invalid Key Map"), error_message);
-        return;
+    bool is_parse_error = false;
+    if (!loadKmpFromFile(path, &error_message, &is_parse_error)) {
+        QMessageBox::warning(
+            this,
+            is_parse_error ? tr("Invalid Key Map") : tr("Load Failed"),
+            error_message);
     }
-    _config = parsed;
-    _updatingUi = true;
-    const int preset_index = _presetCombo->findData(static_cast<int>(_config.preset));
-    if (preset_index >= 0) {
-        _presetCombo->setCurrentIndex(preset_index);
-    }
-    _updatingUi = false;
-    populateTable();
 }
 
 void KeyMapEditorDialog::onSaveKmp()
