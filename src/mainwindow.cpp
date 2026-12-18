@@ -738,23 +738,11 @@ void MainWindow::readSettings()
         restoreState(window_state, kStateVersion);
     }
 
-    const std::array<QAction*, Palette::kPaletteCount> actions = {
-        _ui->actionPalette_0,
-        _ui->actionPalette_1,
-        _ui->actionPalette_2,
-        _ui->actionPalette_3,
-        _ui->actionPalette_4,
-        _ui->actionPalette_5,
-    };
     const int palette_index = std::clamp(preferences.getPalette(), 0, Palette::kPaletteCount - 1);
     const QString custom_vpl_path = preferences.getCustomVplPath();
     // Apply the persisted built-in palette without triggering activatePalette(),
     // which clears `palette/customVplPath` for explicit user menu selections.
     Palette::setActivePalette(palette_index);
-    for (size_t i = 0U; i < actions.size(); ++i) {
-        const QSignalBlocker blocker(actions[i]);
-        actions[i]->setChecked(static_cast<int>(i) == palette_index);
-    }
 
     const bool luminance_order = preferences.getPaletteLuminanceOrder();
     if (_actionPaletteLuminanceOrder != nullptr) {
@@ -764,13 +752,9 @@ void MainWindow::readSettings()
     _ui->paletteWidget->setLuminanceOrder(luminance_order);
 
     if (!custom_vpl_path.isEmpty() && QFileInfo(custom_vpl_path).isFile()) {
-        if (Palette::loadVplFile(custom_vpl_path)) {
-            for (QAction* const preset_action : actions) {
-                const QSignalBlocker blocker(preset_action);
-                preset_action->setChecked(false);
-            }
-        }
+        static_cast<void>(Palette::loadVplFile(custom_vpl_path));
     }
+    syncPaletteMenuActions();
 
     _ui->dockWidget_colors->update();
     _ui->tilesetWidget->update();
@@ -2933,9 +2917,11 @@ void MainWindow::runHardwareProfileDialog()
     if (dialog.applyPaletteRequested()) {
         if (chosen == vchar64::HardwarePlatform::kC64VicII) {
             Palette::clearCustomPalette();
+            Preferences::getInstance().setCustomVplPath(QString());
         } else {
             Palette::setCustomPalette(profile.previewPalette16);
         }
+        syncPaletteMenuActions();
         _ui->dockWidget_colors->update();
         _ui->tilesetWidget->update();
         _ui->charsetWidget->update();
@@ -3002,18 +2988,7 @@ void MainWindow::runLoadVplPaletteDialog()
     }
 
     Preferences::getInstance().setCustomVplPath(path);
-    const std::array<QAction*, Palette::kPaletteCount> actions = {
-        _ui->actionPalette_0,
-        _ui->actionPalette_1,
-        _ui->actionPalette_2,
-        _ui->actionPalette_3,
-        _ui->actionPalette_4,
-        _ui->actionPalette_5,
-    };
-    for (QAction* const action : actions) {
-        const QSignalBlocker blocker(action);
-        action->setChecked(false);
-    }
+    syncPaletteMenuActions();
 
     _ui->dockWidget_colors->update();
     _ui->tilesetWidget->update();
@@ -3077,7 +3052,18 @@ void MainWindow::runExternalCommand()
 #else
     const QString cli_name = QStringLiteral("vchar64-cli");
 #endif
-    const QString cli_binary_path = QDir(QCoreApplication::applicationDirPath()).filePath(cli_name);
+    QString cli_binary_path = QDir(QCoreApplication::applicationDirPath()).filePath(cli_name);
+#ifdef Q_OS_MAC
+    if (!QFileInfo::exists(cli_binary_path)) {
+        const QString bundle_sibling_cli = QDir::cleanPath(
+            QCoreApplication::applicationDirPath() + QStringLiteral("/../../../vchar64-cli"));
+        if (QFileInfo::exists(bundle_sibling_cli)) {
+            cli_binary_path = bundle_sibling_cli;
+        } else {
+            cli_binary_path = cli_name;
+        }
+    }
+#endif
 
     const QString expanded_command = ExternalCommand::expandMacros(
         preferences.getExternalCommandLine(),
@@ -3570,7 +3556,7 @@ void MainWindow::rebuildLayoutsMenu()
             return;
         }
         Preferences::getInstance().saveNamedLayout(name, saveState(kStateVersion));
-        rebuildLayoutsMenu();
+        QMetaObject::invokeMethod(this, &MainWindow::rebuildLayoutsMenu, Qt::QueuedConnection);
     });
 
     QAction* const delete_action = _menuLayouts->addAction(tr("Delete Layout..."));
@@ -3593,7 +3579,7 @@ void MainWindow::rebuildLayoutsMenu()
             return;
         }
         Preferences::getInstance().deleteNamedLayout(chosen);
-        rebuildLayoutsMenu();
+        QMetaObject::invokeMethod(this, &MainWindow::rebuildLayoutsMenu, Qt::QueuedConnection);
     });
 }
 
@@ -4322,7 +4308,7 @@ void MainWindow::syncEditModeAction(const State* state)
     }
 }
 
-void MainWindow::activatePalette(int palette_index)
+void MainWindow::syncPaletteMenuActions()
 {
     const std::array<QAction*, Palette::kPaletteCount> actions = {
         _ui->actionPalette_0,
@@ -4332,14 +4318,20 @@ void MainWindow::activatePalette(int palette_index)
         _ui->actionPalette_4,
         _ui->actionPalette_5,
     };
+    const bool has_custom = Palette::hasCustomPalette();
+    const int active_index = Palette::activePalette();
+    for (size_t i = 0U; i < actions.size(); ++i) {
+        const QSignalBlocker blocker(actions[i]);
+        actions[i]->setChecked(!has_custom && static_cast<int>(i) == active_index);
+    }
+}
 
+void MainWindow::activatePalette(int palette_index)
+{
     const int clamped_index = std::clamp(palette_index, 0, Palette::kPaletteCount - 1);
     Palette::setActivePalette(clamped_index);
     Preferences::getInstance().setCustomVplPath(QString());
-
-    for (size_t i = 0U; i < actions.size(); ++i) {
-        actions[i]->setChecked(static_cast<int>(i) == clamped_index);
-    }
+    syncPaletteMenuActions();
 
     _ui->dockWidget_colors->update();
     _ui->tilesetWidget->update();

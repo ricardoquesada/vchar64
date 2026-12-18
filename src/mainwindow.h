@@ -272,6 +272,9 @@ protected:
     // Synchronizes actionEditMode_Compose checked/enabled state with the active
     // document and editor.
     void syncEditModeAction(const State* state);
+    // Synchronizes built-in Colors -> Palette menu checkmarks against Palette's
+    // active preset vs custom palette state.
+    void syncPaletteMenuActions();
     void activatePalette(int paletteIndex);
 
     void updateMenus();

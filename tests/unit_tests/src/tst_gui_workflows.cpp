@@ -99,6 +99,7 @@ limitations under the License.
 #include <QtGlobal>
 #include <QtTest>
 
+#include "aboutdialog.h"
 #include "animationeditordialog.h"
 #include "autoupdater.h"
 #include "bigcharwidget.h"
@@ -122,6 +123,7 @@ limitations under the License.
 #include "importimagepreviewwidget.h"
 #include "importkoaladialog.h"
 #include "importvicedialog.h"
+#include "kerningpreviewwidget.h"
 #include "keymapeditordialog.h"
 #include "mainwindow.h"
 #include "mappropertiesdialog.h"
@@ -755,6 +757,8 @@ private slots:
     void testModalReentrancyDeferredFileOpenAndOptimizeTargetIsolation();
     void testImportKoalaDialogTakeImportedStateAndAdoption();
     void testWave2UiDialogsMapTextBigCharViceCropAndWinArgs();
+    void testWave3MainWindowPaletteLayoutsAboutTerrainAndKerning();
+    void testWave3ViceStudioBitmapSliderHoverInspectAndBankSwitch();
     void testCaptureDocumentationScreenshots();
 
 private:
@@ -4403,7 +4407,8 @@ void TestGuiWorkflows::testMainWindowTabLifecycleExternalPathsAndMapSwitch()
     QVERIFY(!timer_filter.captured_timer()->isActive());
 
     timer_filter.reset_fire_count();
-    QTest::qWait(60);
+    QCoreApplication::sendPostedEvents();
+    QCoreApplication::processEvents();
     QCOMPARE(timer_filter.fire_count(), 0);
     map_widget->setAnimationPlaying(false);
 }
@@ -4930,15 +4935,18 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
         QSpinBox* const height_spin = font_dialog.findChild<QSpinBox*>(QStringLiteral("spinTileHeight"));
         QVERIFY(height_spin != nullptr);
         height_spin->setValue(2);
+        QPushButton* const import_button = font_dialog.findChild<QPushButton*>(QStringLiteral("pushButtonImport"));
+        QLabel* const tile_stats_label = font_dialog.findChild<QLabel*>(QStringLiteral("labelTileStats"));
+        QVERIFY(import_button != nullptr);
+        QVERIFY(tile_stats_label != nullptr);
         font_dialog.show();
-        QTest::qWait(120);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            import_button->isEnabled() && tile_stats_label->text().contains(QStringLiteral("x2 chars")),
+            5000);
         QApplication::processEvents();
         SaveScreenshotIfRequested(&font_dialog, QStringLiteral("screenshot_import_ttf.png"));
 
         // Click Import directly so the saved .vchar64proj and FontKerningDialog match the dialog 100%!
-        QPushButton* const import_button = font_dialog.findChild<QPushButton*>(QStringLiteral("pushButtonImport"));
-        QVERIFY(import_button != nullptr);
-        QVERIFY(import_button->isEnabled());
         import_button->click();
         QApplication::processEvents();
 
@@ -6674,6 +6682,450 @@ void TestGuiWorkflows::testWave2UiDialogsMapTextBigCharViceCropAndWinArgs()
             QCOMPARE(type_id_spin->value(), 10);
             QCOMPARE(dlg.entityTypes().back().typeId, uint8_t { 10U });
         }
+    }
+}
+
+void TestGuiWorkflows::testWave3MainWindowPaletteLayoutsAboutTerrainAndKerning()
+{
+    MainWindow* const main_window = MainWindow::getInstance();
+    main_window->resize(1280, 800);
+    main_window->show();
+    QApplication::processEvents();
+
+    // Ensure a live document is open for Hardware Profile & Layouts tests.
+    auto document = std::make_unique<State>();
+    State* const open_state = document.get();
+    main_window->adoptDocument(std::move(document));
+    QApplication::processEvents();
+    const auto cleanup_open_doc = qScopeGuard([main_window, open_state]() {
+        if (open_state != nullptr) {
+            open_state->clearUndoStack();
+        }
+        static_cast<void>(main_window->closeAllDocuments());
+        QApplication::processEvents();
+    });
+
+    // 1. CL-06: MainWindow::syncPaletteMenuActions() stays synchronized across
+    //    activatePalette() and runHardwareProfileDialog(), and reverting to C64
+    //    with applyPalette clears Preferences::customVplPath.
+    {
+        Preferences& preferences = Preferences::getInstance();
+        const int saved_palette_pref = preferences.getPalette();
+        const QString saved_vpl_pref = preferences.getCustomVplPath();
+        const bool saved_had_custom = Palette::hasCustomPalette();
+        const int saved_active_palette = Palette::activePalette();
+        std::array<QColor, Palette::kColorCount> saved_colors { };
+        for (int i = 0; i < Palette::kColorCount; ++i) {
+            saved_colors[static_cast<size_t>(i)] = Palette::getColor(i);
+        }
+        const auto restore_palette = qScopeGuard([&]() {
+            preferences.setPalette(saved_palette_pref);
+            preferences.setCustomVplPath(saved_vpl_pref);
+            if (saved_had_custom) {
+                Palette::setCustomPalette(saved_colors);
+            } else {
+                Palette::setActivePalette(std::clamp(saved_active_palette, 0, Palette::kPaletteCount - 1));
+            }
+        });
+
+        QAction* const palette_action_3 = main_window->findChild<QAction*>(QStringLiteral("actionPalette_3"));
+        QVERIFY(palette_action_3 != nullptr);
+        palette_action_3->trigger();
+        QVERIFY(!Palette::hasCustomPalette());
+        QCOMPARE(Palette::activePalette(), 3);
+        for (int i = 0; i < Palette::kPaletteCount; ++i) {
+            QAction* const act = main_window->findChild<QAction*>(QStringLiteral("actionPalette_%1").arg(i));
+            QVERIFY(act != nullptr);
+            QCOMPARE(act->isChecked(), i == 3);
+        }
+
+        QAction* hw_profile_action = nullptr;
+        for (QAction* const act : main_window->findChildren<QAction*>()) {
+            if (act->text() == QStringLiteral("Target Hardware Profile...")) {
+                hw_profile_action = act;
+                break;
+            }
+        }
+        QVERIFY(hw_profile_action != nullptr);
+
+        // Apply Atari 8-bit preview palette -> ALL actionPalette_0..5 must become UNCHECKED.
+        QTimer::singleShot(0, this, []() {
+            auto* const dialog = qobject_cast<HardwareProfileDialog*>(QApplication::activeModalWidget());
+            if (dialog == nullptr) {
+                return;
+            }
+            if (QComboBox* const combo = dialog->findChild<QComboBox*>()) {
+                const int atari_idx = combo->findData(static_cast<int>(vchar64::HardwarePlatform::kAtari8BitAntic));
+                if (atari_idx >= 0) {
+                    combo->setCurrentIndex(atari_idx);
+                }
+            }
+            if (QCheckBox* const check = dialog->findChild<QCheckBox*>()) {
+                check->setChecked(true);
+            }
+            dialog->accept();
+        });
+        hw_profile_action->trigger();
+        QVERIFY(Palette::hasCustomPalette());
+        for (int i = 0; i < Palette::kPaletteCount; ++i) {
+            QAction* const act = main_window->findChild<QAction*>(QStringLiteral("actionPalette_%1").arg(i));
+            QVERIFY(act != nullptr);
+            QVERIFY2(!act->isChecked(), qPrintable(QStringLiteral("actionPalette_%1 stayed checked!").arg(i)));
+        }
+
+        // Reverting to C64 VIC-II with applyPalette clears customVplPath and re-checks active preset.
+        preferences.setCustomVplPath(QStringLiteral("/nonexistent/stale_custom.vpl"));
+        QTimer::singleShot(0, this, []() {
+            auto* const dialog = qobject_cast<HardwareProfileDialog*>(QApplication::activeModalWidget());
+            if (dialog == nullptr) {
+                return;
+            }
+            if (QComboBox* const combo = dialog->findChild<QComboBox*>()) {
+                const int c64_idx = combo->findData(static_cast<int>(vchar64::HardwarePlatform::kC64VicII));
+                if (c64_idx >= 0) {
+                    combo->setCurrentIndex(c64_idx);
+                }
+            }
+            if (QCheckBox* const check = dialog->findChild<QCheckBox*>()) {
+                check->setChecked(true);
+            }
+            dialog->accept();
+        });
+        hw_profile_action->trigger();
+        QVERIFY(!Palette::hasCustomPalette());
+        QVERIFY(preferences.getCustomVplPath().isEmpty());
+        for (int i = 0; i < Palette::kPaletteCount; ++i) {
+            QAction* const act = main_window->findChild<QAction*>(QStringLiteral("actionPalette_%1").arg(i));
+            QVERIFY(act != nullptr);
+            QCOMPARE(act->isChecked(), i == Palette::activePalette());
+        }
+    }
+
+    // 2. Downgrade #2: KerningPreviewWidget::FindTileInkHorizontalBounds() resolves
+    //    multicolor per sub-cell in FOREGROUND_COLOR_PER_CHAR_DEF.
+    {
+        const int saved_palette = Palette::activePalette();
+        const auto restore_palette = qScopeGuard([saved_palette]() {
+            Palette::setActivePalette(saved_palette);
+        });
+        Palette::setActivePalette(Palette::PEPTO);
+
+        State state;
+        state.setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        state.setPenColorDirect(State::PEN_BACKGROUND, 0U); // Black
+        state.setPenColorDirect(State::PEN_MULTICOLOR1, 1U); // White
+        state.setPenColorDirect(State::PEN_MULTICOLOR2, 2U); // Red
+        QVERIFY(state.setTilePropertiesDirect(
+            State::TileProperties { QSize(2, 1), 1, State::TILE_LAYOUT_FORMULA, 0 }));
+
+        const int left_char = state.getTileCharIndex(1, 0, 0);
+        const int right_char = state.getTileCharIndex(1, 1, 0);
+        QVERIFY(left_char >= 0 && right_char >= 0);
+
+        State::CharsetBuffer charset(static_cast<size_t>(State::CHAR_BUFFER_SIZE), 0x00U);
+        // Sub-cell (0,0) blank + Hi-Res color 1 (< 8) -> tile-level multicolor check would return false!
+        // Sub-cell (1,0) byte 0x40 (01_00_00_00) + Multicolor color 9 (>= 8) -> pair 0 covers x=8..9.
+        std::fill_n(charset.data() + static_cast<size_t>(right_char) * 8U, 8U, uint8_t { 0x40U });
+        state.setCharsetBytes(charset.data(), charset.size());
+        state.setCharColorDirect(left_char, 1U);
+        state.setCharColorDirect(right_char, 9U);
+
+        vchar64::FontKerningTable table;
+        table.enabled = true;
+        table.glyphs.assign(static_cast<size_t>(state.maxTiles()), vchar64::GlyphSpacingMetric { 0, 8U, 0U });
+        table.glyphs[1] = vchar64::GlyphSpacingMetric { 16, 1U, U'A' }; // draw_x = -16
+        table.normalize(state.maxTiles(), 16);
+
+        KerningPreviewWidget preview;
+        preview.setAutoFit(false);
+        preview.setZoom(1);
+        preview.setShowGuides(false);
+        preview.setScrolling(false);
+        preview.resize(120, 64);
+        preview.setState(&state);
+        preview.setKerningTable(&table);
+        preview.setSampleText(QStringLiteral("A"));
+        preview.show();
+        QApplication::processEvents();
+
+        const QImage rendered = preview.grab().toImage();
+        QVERIFY(!rendered.isNull());
+        const int mid_y = rendered.height() / 2;
+        const QColor expected_white = Palette::getColor(1);
+        const QColor expected_black = Palette::getColor(0);
+        // With per-sub-cell Multicolor: min_x = 8 -> overhang = 8 -> leadingInset = 12 -> dest_x = -4
+        // -> rendered ink occupies widget x = 4 and x = 5 (NOT x = 3..4 from Hi-Res min_x = 9).
+        QCOMPARE(rendered.pixelColor(3, mid_y), expected_black);
+        QCOMPARE(rendered.pixelColor(4, mid_y), expected_white);
+        QCOMPARE(rendered.pixelColor(5, mid_y), expected_white);
+        QCOMPARE(rendered.pixelColor(6, mid_y), expected_black);
+
+        preview.setKerningTable(nullptr);
+    }
+
+    // 3. Item 10: TerrainEditorDialog constructs TerrainTilesetCanvas without virtual sizeHint() dispatch.
+    {
+        TerrainEditorDialog terrain_dialog(*open_state, main_window);
+        terrain_dialog.show();
+        QApplication::processEvents();
+        QScrollArea* const scroll_area = terrain_dialog.findChild<QScrollArea*>();
+        QVERIFY(scroll_area != nullptr);
+        QWidget* const canvas = scroll_area->widget();
+        QVERIFY(canvas != nullptr);
+        QVERIFY(canvas->sizeHint().isValid());
+        QCOMPARE(canvas->minimumSize(), canvas->sizeHint());
+        QVERIFY(!canvas->grab().isNull());
+    }
+
+    // 4. Item 16: MainWindow::rebuildLayoutsMenu() defers rebuild via Qt::QueuedConnection
+    //    so Save/Delete Layout QAction lambdas never delete their own sender QAction synchronously.
+    {
+        const QString test_layout_name = QStringLiteral("Wave3QueuedLayout");
+        const auto cleanup_layout = qScopeGuard([&test_layout_name]() {
+            Preferences::getInstance().deleteNamedLayout(test_layout_name);
+        });
+        Preferences::getInstance().deleteNamedLayout(test_layout_name);
+
+        auto find_action_by_text = [main_window](const QString& text) -> QAction* {
+            for (QAction* const act : main_window->findChildren<QAction*>()) {
+                if (act->text() == text) {
+                    return act;
+                }
+            }
+            return nullptr;
+        };
+
+        QAction* const save_layout_action = find_action_by_text(QStringLiteral("Save Layout As..."));
+        QVERIFY(save_layout_action != nullptr);
+        const QPointer<QAction> watched_save_action(save_layout_action);
+
+        QTimer::singleShot(0, this, [&test_layout_name]() {
+            auto* const input_dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+            if (input_dialog != nullptr) {
+                input_dialog->setTextValue(test_layout_name);
+                input_dialog->accept();
+            }
+        });
+        save_layout_action->trigger();
+        // Queued rebuild means the sender QAction is STILL alive immediately upon return!
+        QVERIFY2(!watched_save_action.isNull(), "Save Layout QAction was synchronously deleted inside its own slot!");
+        QCoreApplication::processEvents();
+        QVERIFY(Preferences::getInstance().getSavedLayoutNames().contains(test_layout_name));
+
+        QAction* const delete_layout_action = find_action_by_text(QStringLiteral("Delete Layout..."));
+        QVERIFY(delete_layout_action != nullptr);
+        QVERIFY(delete_layout_action->isEnabled());
+        const QPointer<QAction> watched_delete_action(delete_layout_action);
+
+        QTimer::singleShot(0, this, [&test_layout_name]() {
+            auto* const input_dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+            if (input_dialog != nullptr) {
+                input_dialog->setTextValue(test_layout_name);
+                input_dialog->accept();
+            }
+        });
+        delete_layout_action->trigger();
+        QVERIFY2(!watched_delete_action.isNull(), "Delete Layout QAction was synchronously deleted inside its own slot!");
+        QCoreApplication::processEvents();
+        QVERIFY(!Preferences::getInstance().getSavedLayoutNames().contains(test_layout_name));
+    }
+
+    // 5. Item 17: AboutDialog renders extracted QT_TRANSLATE_NOOP HTML template accurately.
+    {
+        AboutDialog about_dialog(main_window);
+        QTextBrowser* const browser = about_dialog.findChild<QTextBrowser*>();
+        QVERIFY(browser != nullptr);
+        const QString rendered_html = browser->toHtml();
+        QVERIFY(rendered_html.contains(QStringLiteral("VChar64")));
+        QVERIFY(rendered_html.contains(QStringLiteral(VCHAR64_VERSION)));
+        QVERIFY(rendered_html.contains(QStringLiteral("Commodore")));
+    }
+}
+
+void TestGuiWorkflows::testWave3ViceStudioBitmapSliderHoverInspectAndBankSwitch()
+{
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    // 1. Downgrade #4: _bitmapSlider valueChanged handles trough clicks/keyboard stepping
+    //    and syncBitmapControls() syncs singleStep/pageStep when _allowUnaligned toggles.
+    {
+        const QString bitmap_vsf = temp_dir.filePath(QStringLiteral("wave3_bitmap_slider.vsf"));
+        QVERIFY(WriteSyntheticViceSnapshot(bitmap_vsf, /*bitmap_multicolor=*/true, 0x00U));
+
+        ImportVICEDialog dialog(nullptr, nullptr, QString(), bitmap_vsf);
+        dialog.resize(1200, 800);
+        dialog.show();
+        QApplication::processEvents();
+
+        ViceInspectorPanel* const inspector = dialog.findChild<ViceInspectorPanel*>(QStringLiteral("viceInspectorPanel"));
+        QTabBar* const stage_tabs = dialog.findChild<QTabBar*>(QStringLiteral("stageTabBar"));
+        QSlider* const bitmap_slider = dialog.findChild<QSlider*>(QStringLiteral("bitmapSlider"));
+        QSpinBox* const bitmap_addr_spin = dialog.findChild<QSpinBox*>(QStringLiteral("bitmapAddrSpin"));
+        QSpinBox* const bitmap_screen_spin = dialog.findChild<QSpinBox*>(QStringLiteral("bitmapScreenAddrSpin"));
+        QSpinBox* const charset_addr_spin = dialog.findChild<QSpinBox*>(QStringLiteral("charsetAddrSpin"));
+        QCheckBox* const unaligned_check = dialog.findChild<QCheckBox*>(QStringLiteral("allowUnalignedCheck"));
+        QVERIFY(inspector && stage_tabs && bitmap_slider && bitmap_addr_spin
+            && bitmap_screen_spin && charset_addr_spin && unaligned_check);
+        QTRY_VERIFY_WITH_TIMEOUT(!inspector->isScanning(), 5000);
+
+        stage_tabs->setCurrentIndex(static_cast<int>(ViceViewportToolbar::StageKind::kBitmap));
+        QApplication::processEvents();
+
+        QVERIFY(!unaligned_check->isChecked());
+        QCOMPARE(bitmap_slider->singleStep(), 0x2000);
+        QCOMPARE(bitmap_slider->pageStep(), 0x2000);
+
+        // Non-drag slider valueChanged (trough click / PageUp) updates spinbox & session cleanly.
+        bitmap_slider->setValue(0x4000);
+        QCOMPARE(bitmap_addr_spin->value(), 0x4000);
+        QCOMPARE(charset_addr_spin->value(), 0x4000);
+
+        // Unaligned slider click while aligned snaps down to $2000 boundary.
+        bitmap_slider->setValue(0x4500);
+        QCOMPARE(bitmap_slider->value(), 0x4000);
+        QCOMPARE(bitmap_addr_spin->value(), 0x4000);
+
+        // Toggling Allow unaligned syncs singleStep/pageStep to 256 and aligns to 256-byte steps.
+        unaligned_check->setChecked(true);
+        QApplication::processEvents();
+        QCOMPARE(bitmap_slider->singleStep(), 256);
+        QCOMPARE(bitmap_slider->pageStep(), 256);
+        QCOMPARE(bitmap_addr_spin->singleStep(), 256);
+        QCOMPARE(bitmap_screen_spin->singleStep(), 256);
+
+        bitmap_slider->setValue(0x4123);
+        QCOMPARE(bitmap_slider->value(), 0x4100);
+        QCOMPARE(bitmap_addr_spin->value(), 0x4100);
+
+        // Toggling Allow unaligned back OFF restores $2000 stepping.
+        unaligned_check->setChecked(false);
+        QApplication::processEvents();
+        QCOMPARE(bitmap_slider->singleStep(), 0x2000);
+        QCOMPARE(bitmap_slider->pageStep(), 0x2000);
+    }
+
+    // 2. Downgrade #5 + Item 18 (const exportRecipeToFile without const_cast):
+    //    onTilesetCanvasHovered() in kStandard1x1 (ViewMode::ScreenMap) maps the 40x25 cell
+    //    accurately, and inspectTileRequested preserves the tile highlight.
+    {
+        const QString demo_vsf = temp_dir.filePath(QStringLiteral("wave3_demo.vsf"));
+        QVERIFY(WriteDemoViceSnapshot(demo_vsf));
+
+        ImportVICEDialog dialog(nullptr, nullptr, QString(), demo_vsf);
+        dialog.resize(1200, 800);
+        dialog.show();
+        QApplication::processEvents();
+
+        ViceInspectorPanel* const inspector = dialog.findChild<ViceInspectorPanel*>(QStringLiteral("viceInspectorPanel"));
+        QTabBar* const stage_tabs = dialog.findChild<QTabBar*>(QStringLiteral("stageTabBar"));
+        ViceViewportCanvas* const tileset_canvas = dialog.findChild<ViceViewportCanvas*>(QStringLiteral("tilesetPreview"));
+        ViceViewportCanvas* const map_canvas = dialog.findChild<ViceViewportCanvas*>(QStringLiteral("mapPreview"));
+        ViceViewportToolbar* const toolbar = dialog.findChild<ViceViewportToolbar*>(QStringLiteral("viceViewportToolbar"));
+        QLabel* const hover_label = dialog.findChild<QLabel*>(QStringLiteral("viewportHoverLabel"));
+        QVERIFY(inspector && stage_tabs && tileset_canvas && map_canvas && toolbar && hover_label);
+        QTRY_VERIFY_WITH_TIMEOUT(!inspector->isScanning(), 5000);
+
+        // Const exportRecipeToFile() works cleanly on a const reference with zero const_cast.
+        const QString recipe_path = temp_dir.filePath(QStringLiteral("wave3_const_recipe.vchar64vice.json"));
+        const ImportVICEDialog& const_dialog = dialog;
+        QVERIFY(const_dialog.exportRecipeToFile(recipe_path));
+        QVERIFY(QFileInfo::exists(recipe_path));
+
+        // Switch to Tileset stage (default kStandard1x1 -> ScreenMap mode).
+        stage_tabs->setCurrentIndex(static_cast<int>(ViceViewportToolbar::StageKind::kTileset));
+        QApplication::processEvents();
+        QCOMPARE(tileset_canvas->viewMode(), ViceViewportCanvas::ViewMode::ScreenMap);
+
+        // Hover cell (5, 11) (linear offset 445 >= 256!) must report Screen (5,11), NOT Tile #$1BD or empty.
+        emit tileset_canvas->hoveredCellChanged(QPoint(5, 11));
+        const QString hover_text = hover_label->text();
+        QVERIFY2(hover_text.startsWith(QStringLiteral("Screen (5,11) -> #")), qPrintable(hover_text));
+
+        // Inspect a non-space tile from Stage 2 (Map) cell (10, 8) (title banner row):
+        // tilesetCanvas must preserve the highlighted cell rather than clearing it!
+        stage_tabs->setCurrentIndex(static_cast<int>(ViceViewportToolbar::StageKind::kMap));
+        QApplication::processEvents();
+        const int banner_tile = dialog.previewState()->getTileIndexFromMap(QPoint(10, 8));
+        QVERIFY(banner_tile != 0x20);
+        map_canvas->setHighlightedCell(QPoint(10, 8), false);
+        emit toolbar->inspectTileRequested(banner_tile);
+        QApplication::processEvents();
+
+        QCOMPARE(stage_tabs->currentIndex(), static_cast<int>(ViceViewportToolbar::StageKind::kTileset));
+        QVERIFY(tileset_canvas->highlightedCell().has_value());
+        QCOMPARE(tileset_canvas->highlightedCell().value(), QPoint(10, 8));
+
+        // Even when highlightedCell() starts empty, setHighlightedTileIndex() in ScreenMap finds a matching cell.
+        tileset_canvas->setHighlightedCell(std::nullopt, false);
+        tileset_canvas->setHighlightedTileIndex(banner_tile, true);
+        QVERIFY(tileset_canvas->highlightedCell().has_value());
+        const QPoint found_cell = tileset_canvas->highlightedCell().value();
+        QCOMPARE(dialog.previewState()->getTileIndexFromMap(found_cell), banner_tile);
+    }
+
+    // 3. Item 18: kLiveScreenBlocks restores Pass-A map discoveries, and C128 RAM bank switch
+    //    clears extracted tile overrides & defers Pass-B map scan until Pass-A finishes.
+    const QString race128_path = QStringLiteral(SOURCE_DIR "/tests/the_race_128_vice3.vsf");
+    if (QFileInfo::exists(race128_path)) {
+        ImportVICEDialog dialog(nullptr, nullptr, QString(), race128_path);
+        dialog.resize(1200, 800);
+        dialog.show();
+        QApplication::processEvents();
+
+        ViceInspectorPanel* const inspector = dialog.findChild<ViceInspectorPanel*>(QStringLiteral("viceInspectorPanel"));
+        QComboBox* const bank_combo = dialog.findChild<QComboBox*>(QStringLiteral("ramBankCombo"));
+        QVERIFY(inspector && bank_combo);
+        QTRY_VERIFY_WITH_TIMEOUT(!inspector->isScanning(), 5000);
+
+        const std::vector<vchar64::vice::MapDiscovery> pass_a_maps = inspector->mapDiscoveries();
+
+        // Trigger a real Pass-B map scan via a RAM tile table discovery (which sets
+        // _hasPassBMapResults = true and replaces the inspector map list with Pass-B results).
+        vchar64::vice::TilesetDiscovery ram_tileset;
+        ram_tileset.sourceKind = vchar64::vice::TilesetSourceKind::kRamTileTable;
+        ram_tileset.address = 0x3000U;
+        ram_tileset.tileSize = QSize(2, 2);
+        ram_tileset.tileCount = 4;
+        emit inspector->tilesetDiscoveryActivated(ram_tileset);
+        QTRY_VERIFY_WITH_TIMEOUT(!inspector->isScanning(), 5000);
+
+        // Inject a distinguishable marker on top of Pass-B results to verify restorePassAMapDiscoveries()
+        // explicitly overwrites inspector's map list with Pass-A discoveries when activating kLiveScreenBlocks.
+        vchar64::vice::MapDiscovery stale_map;
+        stale_map.address = 0xBEEFU;
+        stale_map.width = 16;
+        stale_map.height = 16;
+        inspector->setMapDiscoveries({ stale_map }, /*isPassA=*/false);
+        QCOMPARE(inspector->mapDiscoveries().size(), size_t { 1U });
+        QCOMPARE(inspector->mapDiscoveries()[0].address, uint16_t { 0xBEEFU });
+
+        vchar64::vice::TilesetDiscovery live_blocks;
+        live_blocks.sourceKind = vchar64::vice::TilesetSourceKind::kLiveScreenBlocks;
+        live_blocks.tileSize = QSize(2, 2);
+        live_blocks.tileCount = 2;
+        live_blocks.extractedTileTable = { 1U, 2U, 3U, 4U, 5U, 6U, 7U, 8U };
+        live_blocks.extractedMapSize = QSize(4, 4);
+        live_blocks.extractedMapCells.assign(16U, 1U);
+        live_blocks.extractedMapColors.assign(16U, 1U);
+        emit inspector->tilesetDiscoveryActivated(live_blocks);
+        QApplication::processEvents();
+
+        // Stale $BEEF map discovery must be gone (restored to Pass-A map discoveries).
+        QCOMPARE(inspector->mapDiscoveries().size(), pass_a_maps.size());
+        for (const vchar64::vice::MapDiscovery& map_disc : inspector->mapDiscoveries()) {
+            QVERIFY(map_disc.address != 0xBEEFU);
+        }
+        // Extracted Bank 0 map override (4x4) is currently active.
+        QCOMPARE(dialog.previewState()->getMapSize(), QSize(4, 4));
+
+        // Switching to RAM Bank 1 must clear extracted tile overrides (NOT keep Bank 0's 4x4 override!)
+        // and complete Pass-A cleanly.
+        bank_combo->setCurrentIndex(1);
+        QTRY_VERIFY_WITH_TIMEOUT(!inspector->isScanning(), 5000);
+        QVERIFY(dialog.previewState() != nullptr);
+        QVERIFY(dialog.previewState()->getMapSize() != QSize(4, 4));
     }
 }
 

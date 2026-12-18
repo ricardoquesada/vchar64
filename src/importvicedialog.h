@@ -96,7 +96,7 @@ public:
 
     // Flushes any coalesced drag sync and returns the live preview `State`, or
     // `nullptr` if no valid `.vsf` is loaded.
-    [[nodiscard]] const State* previewState() const;
+    [[nodiscard]] const State* previewState();
 
     // Returns whether the dialog targets a new project or the active project.
     [[nodiscard]] ViceImportTarget selectedTarget() const noexcept;
@@ -254,6 +254,7 @@ private:
     bool _passAInFlight = false;
     bool _passBTilesetInFlight = false;
     bool _passBMapInFlight = false;
+    bool _pendingPassBMapScanAfterPassA = false;
     bool _hasPassBMapResults = false;
     std::optional<vchar64::vice::ViceAnalysisResult> _lastAnalysisResult;
     std::vector<vchar64::vice::TilesetDiscovery> _lastPassBTilesets;

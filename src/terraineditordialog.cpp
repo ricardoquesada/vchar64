@@ -61,7 +61,7 @@ limitations under the License.
 
 // Interactive tileset grid widget that displays tile previews with overlaid
 // Edge (NESW) or Corner (Wang) terrain masks and handles click-to-tag edits.
-class TerrainTilesetCanvas : public QWidget {
+class TerrainTilesetCanvas final : public QWidget {
 public:
     explicit TerrainTilesetCanvas(const State& state, QWidget* parent = nullptr)
         : QWidget(parent)
@@ -83,8 +83,7 @@ public:
 protected:
     [[nodiscard]] QSize sizeHint() const override
     {
-        const int rows = std::max(1, (_maxTiles + kColumns - 1) / kColumns);
-        return QSize(kColumns * _cellPixels + 8, rows * _cellPixels + 8);
+        return computeCanvasSize();
     }
 
     void paintEvent(QPaintEvent* event) override
@@ -384,6 +383,12 @@ private:
     static constexpr int kColumns = 8;
     static constexpr int kMaxCachedThumbnails = 256;
 
+    [[nodiscard]] QSize computeCanvasSize() const noexcept
+    {
+        const int rows = std::max(1, (_maxTiles + kColumns - 1) / kColumns);
+        return QSize(kColumns * _cellPixels + 8, rows * _cellPixels + 8);
+    }
+
     void rebuildTileImages()
     {
         if (_state.isNull()) {
@@ -397,7 +402,7 @@ private:
 
         _tileThumbnailCache.clear();
         _tileScratchBuffer = QImage { };
-        setMinimumSize(sizeHint());
+        setMinimumSize(computeCanvasSize());
     }
 
     // Lazily rasterizes `tile_index` into a bounded thumbnail cache sized to the

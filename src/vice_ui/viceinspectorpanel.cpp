@@ -2221,6 +2221,19 @@ void ViceInspectorPanel::connectBitmapSignals()
         }
         emit addressDragFinished();
     });
+    connect(_bitmapSlider, &QSlider::valueChanged, this, [this](int address) {
+        if (_bitmapSlider->isSliderDown()) {
+            return;
+        }
+        const int step = _allowUnaligned ? 256 : 0x2000;
+        const int max_offset = _allowUnaligned ? 0xFFFF : kMaxCharsetOffset;
+        const int target = AlignAddressDown(address, step, max_offset);
+        if (_bitmapSlider->value() != target) {
+            const QSignalBlocker blocker(_bitmapSlider);
+            _bitmapSlider->setValue(target);
+        }
+        _bitmapAddrSpin->setValue(target);
+    });
     connect(_bitmapScreenPrevBtn, &QToolButton::clicked, this, [this]() {
         const int step = _allowUnaligned ? 256 : 1024;
         _bitmapScreenAddrSpin->setValue(std::clamp(_bitmapScreenAddrSpin->value() - step, 0, _bitmapScreenAddrSpin->maximum()));
@@ -2545,10 +2558,16 @@ void ViceInspectorPanel::syncBitmapControls(vchar64::vice::ViceRipSession& sessi
         const QSignalBlocker bitmap_color_check_blocker(_bitmapCustomColorRamCheck);
         const QSignalBlocker bitmap_color_spin_blocker(_bitmapColorRamAddrSpin);
 
+        const int bitmap_step = _allowUnaligned ? 256 : 0x2000;
+        const int screen_step = _allowUnaligned ? 256 : 1024;
         _bitmapAllowUnalignedCheck->setChecked(_allowUnaligned);
         _bitmapAddrSpin->setMaximum(max_bitmap);
+        _bitmapAddrSpin->setSingleStep(bitmap_step);
         _bitmapSlider->setMaximum(max_bitmap);
+        _bitmapSlider->setSingleStep(bitmap_step);
+        _bitmapSlider->setPageStep(bitmap_step);
         _bitmapScreenAddrSpin->setMaximum(max_screen);
+        _bitmapScreenAddrSpin->setSingleStep(screen_step);
 
         _bitmapAddrSpin->setValue(clamped_bitmap);
         _bitmapSlider->setValue(clamped_bitmap);

@@ -348,10 +348,10 @@ void ImportVICEDialog::setFilepath(const QString& filepath)
     updateFooterSummaryAndButtons();
 }
 
-const State* ImportVICEDialog::previewState() const
+const State* ImportVICEDialog::previewState()
 {
     if (_dragCoalesceTimer.isActive() || _session.hasPendingDirtyStages() || _pendingUiRefresh) {
-        const_cast<ImportVICEDialog*>(this)->flushPendingSync();
+        flushPendingSync();
     }
     return _session.previewState();
 }
@@ -387,9 +387,6 @@ bool ImportVICEDialog::exportRecipeToFile(const QString& filepath) const
 {
     if (filepath.isEmpty()) {
         return false;
-    }
-    if (_dragCoalesceTimer.isActive() || _session.hasPendingDirtyStages()) {
-        const_cast<ImportVICEDialog*>(this)->flushPendingSync();
     }
     const vchar64::vice::ViceRipRecipe recipe = captureCurrentRecipe();
     const bool compact_json = false;
@@ -891,7 +888,11 @@ void ImportVICEDialog::connectSignals()
         if (!_validVICEFile) {
             return;
         }
+        const std::optional<QPoint> map_cell = _mapCanvas->highlightedCell();
         setActiveStage(ViceViewportToolbar::StageKind::kTileset, false);
+        if (_tilesetCanvas->viewMode() == ViceViewportCanvas::ViewMode::ScreenMap && map_cell.has_value()) {
+            _tilesetCanvas->setHighlightedCell(map_cell, false);
+        }
         _tilesetCanvas->setHighlightedTileIndex(tile_index, true);
         _viewportToolbar->setHoverText(FormatTilesetTileHoverText(_session.config(), tile_index));
     });
@@ -2039,6 +2040,7 @@ void ImportVICEDialog::cancelAllAnalysis()
     _passAInFlight = false;
     _passBTilesetInFlight = false;
     _passBMapInFlight = false;
+    _pendingPassBMapScanAfterPassA = false;
     _analysisPool.clear();
 }
 
@@ -2058,6 +2060,7 @@ void ImportVICEDialog::cancelPassBMapAnalysis()
         _activePassBMapCancel->store(true, std::memory_order_relaxed);
     }
     _passBMapInFlight = false;
+    _pendingPassBMapScanAfterPassA = false;
 }
 
 void ImportVICEDialog::restorePassAMapDiscoveries()
@@ -2264,6 +2267,17 @@ void ImportVICEDialog::onPassAAnalysisFinished(vchar64::vice::ViceAnalysisResult
     _memoryMapBar->setPageMap(_lastAnalysisResult->pageMap);
     _inspectorPanel->setAnalysisResult(*_lastAnalysisResult);
 
+    const bool run_deferred_pass_b_map = _pendingPassBMapScanAfterPassA;
+    _pendingPassBMapScanAfterPassA = false;
+    if (run_deferred_pass_b_map) {
+        const vchar64::vice::ViceRipConfig& active_config = _session.config();
+        if (active_config.tilesetMode != vchar64::vice::ViceTilesetMode::kStandard1x1
+            && !active_config.pictureRipMode
+            && active_config.customTileTableOverride.empty()) {
+            startPassBMapScan();
+        }
+    }
+
     if (_hasPassBMapResults) {
         _inspectorPanel->setMapDiscoveries(_lastPassBMapDiscoveries, false);
     }
@@ -2393,12 +2407,17 @@ void ImportVICEDialog::applyRecipe(const vchar64::vice::ViceRipRecipe& recipe, b
 
     if (_validVICEFile && _session.snapshot()) {
         const bool bank_changed = (prev_bank != _session.config().ramBank);
+        const bool wants_pass_b_map = (config.tilesetMode != vchar64::vice::ViceTilesetMode::kStandard1x1
+            && !config.pictureRipMode
+            && config.customTileTableOverride.empty());
         if (bank_changed) {
             startPassAAnalysis();
-        }
-        if (config.tilesetMode != vchar64::vice::ViceTilesetMode::kStandard1x1 && !config.pictureRipMode && config.customTileTableOverride.empty()) {
+            if (wants_pass_b_map) {
+                _pendingPassBMapScanAfterPassA = true;
+            }
+        } else if (wants_pass_b_map) {
             startPassBMapScan();
-        } else if (!bank_changed) {
+        } else {
             restorePassAMapDiscoveries();
         }
     }
@@ -2560,12 +2579,19 @@ void ImportVICEDialog::onRamBankChanged(int index)
         return;
     }
     config.ramBank = bank_index;
+    const bool had_extracted_overrides = !config.customTileTableOverride.empty()
+        || !config.customMapCellsOverride.empty()
+        || !config.customMapColorsOverride.empty();
+    ClearExtractedTileOverrides(config);
+    if (had_extracted_overrides && config.mapRamAddress < 0) {
+        config.mapSize = LiveScreenMapDimensions(config);
+    }
     _undoAutoApplyRecipe.reset();
     _inspectorPanel->setCanUndoAutoApply(false);
     applyConfigChange(config);
     startPassAAnalysis();
     if (config.tilesetMode != vchar64::vice::ViceTilesetMode::kStandard1x1 && !config.pictureRipMode) {
-        startPassBMapScan();
+        _pendingPassBMapScanAfterPassA = true;
     }
 }
 
@@ -2886,6 +2912,8 @@ void ImportVICEDialog::onTilesetDiscoveryActivated(const vchar64::vice::TilesetD
         || discovery.sourceKind == vchar64::vice::TilesetSourceKind::kSeuckBlocks
         || discovery.sourceKind == vchar64::vice::TilesetSourceKind::kFormulaicCharset) {
         startPassBMapScan();
+    } else {
+        restorePassAMapDiscoveries();
     }
 }
 
@@ -3087,6 +3115,46 @@ void ImportVICEDialog::onTilesetCanvasHovered(const QPoint& cell)
     const State* const preview_state = _session.previewState();
     if (!_validVICEFile || preview_state == nullptr || cell.x() < 0 || cell.y() < 0) {
         _viewportToolbar->setHoverText(tr("Alt+Wheel: scrub Tile Table RAM"));
+        return;
+    }
+    if (_tilesetCanvas->viewMode() == ViceViewportCanvas::ViewMode::ScreenMap) {
+        const QSize map_size = preview_state->getMapSize();
+        if (cell.x() >= map_size.width() || cell.y() >= map_size.height()) {
+            return;
+        }
+        const size_t offset = static_cast<size_t>(cell.y()) * static_cast<size_t>(map_size.width())
+            + static_cast<size_t>(cell.x());
+        if (offset >= preview_state->map().size()) {
+            return;
+        }
+        const unsigned int tile = preview_state->map()[offset];
+        const vchar64::vice::ViceRipConfig& config = _session.config();
+        const bool is_custom = !config.pictureRipMode && (config.mapRamAddress >= 0);
+        const unsigned int base = is_custom
+            ? static_cast<unsigned int>(config.mapRamAddress)
+            : static_cast<unsigned int>(config.screenRamAddress);
+        const unsigned int stride = (is_custom && config.map16BitLE) ? 2U : 1U;
+        const size_t source_index = vchar64::vice::MapSourceCellIndex(
+            cell.x(),
+            cell.y(),
+            map_size.width(),
+            map_size.height(),
+            is_custom ? config.mapLayout : vchar64::vice::ViceMapLayout::kRowMajor);
+        const unsigned int ram_address = (base + static_cast<unsigned int>(source_index) * stride) & 0xFFFFU;
+        const QString tile_hex = tile > 0xFFU ? FormatHex4(tile) : FormatHex2(tile);
+        if (is_custom) {
+            _viewportToolbar->setHoverText(
+                tr("Map (%1,%2) -> Tile #%3 @ %4")
+                    .arg(cell.x())
+                    .arg(cell.y())
+                    .arg(tile_hex, FormatHex4(ram_address)));
+        } else {
+            _viewportToolbar->setHoverText(
+                tr("Screen (%1,%2) -> #%3 @ %4")
+                    .arg(cell.x())
+                    .arg(cell.y())
+                    .arg(tile_hex, FormatHex4(ram_address)));
+        }
         return;
     }
     const QSize grid = _tilesetCanvas->gridDimensions();

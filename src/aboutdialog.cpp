@@ -19,27 +19,33 @@ limitations under the License.
 
 #include <QCoreApplication>
 #include <QString>
+#include <QtTranslation>
+
+namespace {
+
+constexpr const char* kHtmlTemplate = QT_TRANSLATE_NOOP(
+    "AboutDialog",
+    "\n"
+    "<p align=\"center\"><img height=\"92\" width=\"92\" src=\":/res/logo512.png\"></p>\n"
+    "<p align=\"center\"><font size=\"+2\"><b>VChar64</b></font><br><i>Version %1</i>%2<br><i>Built: %3</i></p>\n"
+    "<p align=\"center\">Copyright 2015, 2024 <a href=\"http://retro.moe\">Ricardo Quesada</a><br>(see the <a href=\"https://github.com/ricardoquesada/vchar64/blob/master/AUTHORS\">AUTHORS</a> file for a full list of contributors)</p>\n"
+    "<p align=\"center\">You may modify and redistribute this program under the terms of the <a href=\"http://www.apache.org/licenses/LICENSE-2.0\">Apache License v2.0.</a></p>\n"
+    "<p align=\"center\"><a href=\"http://github.com/ricardoquesada/vchar64/\">http://github.com/ricardoquesada/vchar64</a></p>\n"
+    "<p><strong>Thanks for the feedback:</strong>\n"
+    "<ul>\n"
+    " <li><a href=\"http://csdb.dk/\">CSDB</a></li>\n"
+    " <li><a href=\"http://retroinvaders.com/commodoremania/foro/\">Commodore Manía</a></li>\n"
+    " <li><a href=\"http://pungas.space\">Pungas de Villa Martelli</a></li>\n"
+    "</ul>\n"
+    "</p>\n");
+
+} // namespace
 
 AboutDialog::AboutDialog(QWidget* parent)
     : QDialog(parent)
     , ui(new Ui::AboutDialog)
 {
     ui->setupUi(this);
-
-    static constexpr const char* kHtmlTemplate = R"html(
-<p align="center"><img height="92" width="92" src=":/res/logo512.png"></p>
-<p align="center"><font size="+2"><b>VChar64</b></font><br><i>Version %1</i>%2<br><i>Built: %3</i></p>
-<p align="center">Copyright 2015, 2024 <a href="http://retro.moe">Ricardo Quesada</a><br>(see the <a href="https://github.com/ricardoquesada/vchar64/blob/master/AUTHORS">AUTHORS</a> file for a full list of contributors)</p>
-<p align="center">You may modify and redistribute this program under the terms of the <a href="http://www.apache.org/licenses/LICENSE-2.0">Apache License v2.0.</a></p>
-<p align="center"><a href="http://github.com/ricardoquesada/vchar64/">http://github.com/ricardoquesada/vchar64</a></p>
-<p><strong>Thanks for the feedback:</strong>
-<ul>
- <li><a href="http://csdb.dk/">CSDB</a></li>
- <li><a href="http://retroinvaders.com/commodoremania/foro/">Commodore Manía</a></li>
- <li><a href="http://pungas.space">Pungas de Villa Martelli</a></li>
-</ul>
-</p>
-)html";
 
     // VCHAR64_GIT_HASH is injected by CMake (`git rev-parse --short HEAD`) and may
     // be empty when building from a release tarball outside a Git worktree.

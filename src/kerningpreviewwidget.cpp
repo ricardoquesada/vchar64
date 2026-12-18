@@ -91,7 +91,10 @@ struct TileHorizontalInkBounds {
 {
     const int active_chars = state.activeCharCount();
     const bool is_ecm = state.isExtendedColorMode();
-    const bool is_multicolor = state.shouldBeDisplayedInMulticolor2(tile_index);
+    const bool is_per_char_def = (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF);
+    const bool default_multicolor = is_per_char_def
+        ? false
+        : state.shouldBeDisplayedInMulticolor2(tile_index);
 
     int min_x = tile_width_chars * kCharPixelDimension;
     int max_x = -1;
@@ -113,6 +116,10 @@ struct TileHorizontalInkBounds {
                 }
             }
 
+            const bool sub_is_multicolor = is_per_char_def
+                ? state.shouldBeDisplayedInMulticolorForChar(char_index)
+                : default_multicolor;
+
             const int effective_char = state.effectiveCharIndex(char_index);
             const uint8_t* const glyph_bytes = state.getCharAtIndex(effective_char);
             if (glyph_bytes == nullptr) {
@@ -127,7 +134,7 @@ struct TileHorizontalInkBounds {
                 continue;
             }
 
-            if (is_multicolor) {
+            if (sub_is_multicolor) {
                 for (int pair_x = 0; pair_x < 4; ++pair_x) {
                     const unsigned int shift = static_cast<unsigned int>(6 - (pair_x * 2));
                     if (((static_cast<unsigned int>(combined_rows) >> shift) & 0x03U) != 0U) {

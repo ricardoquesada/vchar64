@@ -330,6 +330,42 @@ void ViceViewportCanvas::setHighlightedTileIndex(std::optional<int> tile_index, 
         return;
     }
 
+    if (_viewMode == ViewMode::ScreenMap) {
+        const QSize map_size = _state->getMapSize();
+        const State::MapBuffer& map_buffer = _state->map();
+        const int map_width = map_size.width();
+        const int map_height = map_size.height();
+        if (map_width <= 0 || map_height <= 0) {
+            setHighlightedCell(std::nullopt, false);
+            return;
+        }
+        if (_highlightedCell.has_value()
+            && _highlightedCell->x() >= 0 && _highlightedCell->x() < map_width
+            && _highlightedCell->y() >= 0 && _highlightedCell->y() < map_height) {
+            const size_t current_offset = static_cast<size_t>(_highlightedCell->y())
+                    * static_cast<size_t>(map_width)
+                + static_cast<size_t>(_highlightedCell->x());
+            if (current_offset < map_buffer.size()
+                && static_cast<int>(map_buffer[current_offset]) == *tile_index) {
+                setHighlightedCell(_highlightedCell, scroll_into_view);
+                return;
+            }
+        }
+        const size_t total_cells = std::min(
+            map_buffer.size(),
+            static_cast<size_t>(map_width) * static_cast<size_t>(map_height));
+        for (size_t offset = 0U; offset < total_cells; ++offset) {
+            if (static_cast<int>(map_buffer[offset]) == *tile_index) {
+                const int cell_x = static_cast<int>(offset % static_cast<size_t>(map_width));
+                const int cell_y = static_cast<int>(offset / static_cast<size_t>(map_width));
+                setHighlightedCell(QPoint(cell_x, cell_y), scroll_into_view);
+                return;
+            }
+        }
+        setHighlightedCell(std::nullopt, false);
+        return;
+    }
+
     setHighlightedCell(std::nullopt, false);
 }
 
