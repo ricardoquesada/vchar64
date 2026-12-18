@@ -666,6 +666,8 @@ public:
         std::vector<uint8_t> tileTags;
         std::vector<QString> tileNames;
         vchar64::FontKerningTable fontKerning;
+        std::vector<vchar64::TerrainSet> terrainSets;
+        vchar64::AnimationSet animationSet;
         int tileIndex = 0;
     };
 
@@ -1167,6 +1169,12 @@ public:
     [[nodiscard]] QUndoStack* getUndoStack() const noexcept { return _undoStack.get(); }
     [[nodiscard]] QUndoStack* undoStack() const noexcept { return _undoStack.get(); }
     void clearUndoStack();
+
+    // Returns true when `properties` satisfy tile dimension, area, interleave,
+    // and layout-mode bounds for `mode`.
+    [[nodiscard]] static bool isValidTileProperties(
+        const TileProperties& properties,
+        CharacterMode mode) noexcept;
 
     // Returns the maximum addressable tile count for a Formulaic layout
     // (`TILE_LAYOUT_FORMULA` or `TILE_LAYOUT_FORMULA_SHEET`) over `charCount`
@@ -1781,13 +1789,17 @@ protected:
         const vchar64::GlyphSpacingMetric* insertedMetric = nullptr,
         const vchar64::FontKerningTable* restoreKerning = nullptr,
         uint8_t tileTag = 0U,
-        const QString& tileName = QString());
+        const QString& tileName = QString(),
+        const std::vector<vchar64::TerrainSet>* restoreTerrainSets = nullptr,
+        const vchar64::AnimationSet* restoreAnimationSet = nullptr);
     void _tileRemove(
         int removeIndex,
         int nextTileIndex,
         const std::vector<MapBuffer>* restoreMaps = nullptr,
         const vchar64::FontKerningTable* restoreKerning = nullptr,
-        bool remapMaps = false);
+        bool remapMaps = false,
+        const std::vector<vchar64::TerrainSet>* restoreTerrainSets = nullptr,
+        const vchar64::AnimationSet* restoreAnimationSet = nullptr);
     void _applyDetachTileChars(
         int tileIndex,
         const std::vector<uint16_t>& rowChars,
@@ -1862,8 +1874,12 @@ protected:
     void _setEntityTypes(const std::vector<vchar64::EntityType>& types);
     void _setMapEntityLayer(int mapIndex, const vchar64::MapEntityLayer& layer);
     void _setAnimationSet(const vchar64::AnimationSet& animSet);
-    void _setHardwarePlatform(vchar64::HardwarePlatform platform);
-    void _setKeyMapConfig(const vchar64::KeyMapConfig& config);
+    void _setHardwarePlatform(
+        vchar64::HardwarePlatform platform,
+        const KeyboardMapping* restoreKeyboardMapping = nullptr);
+    void _setKeyMapConfig(
+        const vchar64::KeyMapConfig& config,
+        const KeyboardMapping* restoreKeyboardMapping = nullptr);
     // Replaces _charset bytes directly (requiring an exact size match) and
     // emits charsetUpdated() and contentsChanged().
     void _replaceCharset(const CharsetBuffer& charsetBuf);

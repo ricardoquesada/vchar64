@@ -92,6 +92,7 @@ private:
     int _tileIndex;
     int _pen;
     std::vector<uint8_t> _buffer;
+    std::vector<uint8_t> _afterBuffer;
     QList<QPoint> _points;
     bool _mergeable;
     bool _captured = false;
@@ -187,6 +188,7 @@ private:
     State* _state;
     int _tileIndex;
     std::vector<uint8_t> _buffer;
+    std::vector<uint8_t> _afterBuffer;
     bool _captured = false;
 };
 
@@ -219,6 +221,7 @@ private:
     State* _state;
     int _tileIndex;
     std::vector<uint8_t> _buffer;
+    std::vector<uint8_t> _afterBuffer;
     bool _captured = false;
 };
 
@@ -239,6 +242,7 @@ private:
     State* _state;
     int _tileIndex;
     std::vector<uint8_t> _buffer;
+    std::vector<uint8_t> _afterBuffer;
     bool _captured = false;
 };
 
@@ -281,6 +285,7 @@ private:
     State* _state;
     int _tileIndex;
     std::vector<uint8_t> _buffer;
+    std::vector<uint8_t> _afterBuffer;
     bool _captured = false;
 };
 
@@ -367,6 +372,8 @@ private:
     std::vector<State::MapBuffer> _oldMaps;
     vchar64::FontKerningTable _beforeKerning;
     vchar64::GlyphSpacingMetric _insertedMetric;
+    std::vector<vchar64::TerrainSet> _beforeTerrainSets;
+    vchar64::AnimationSet _beforeAnimationSet;
     bool _isDuplicate = false;
     bool _captured = false;
 };
@@ -390,6 +397,8 @@ private:
     QString _deletedName;
     std::vector<State::MapBuffer> _oldMaps;
     vchar64::FontKerningTable _beforeKerning;
+    std::vector<vchar64::TerrainSet> _beforeTerrainSets;
+    vchar64::AnimationSet _beforeAnimationSet;
     bool _captured = false;
 };
 
@@ -994,6 +1003,7 @@ private:
     QPoint _pixelPos;
     int _pen = 0;
     std::vector<uint8_t> _buffer;
+    std::vector<uint8_t> _afterBuffer;
     bool _captured = false;
 };
 
@@ -1009,6 +1019,7 @@ private:
     State* _state;
     int _tileIndex = 0;
     std::vector<uint8_t> _buffer;
+    std::vector<uint8_t> _afterBuffer;
     bool _captured = false;
 };
 
@@ -1047,6 +1058,7 @@ private:
     int _penA = 0;
     int _penB = 0;
     State::CharsetBuffer _beforeCharset;
+    State::CharsetBuffer _afterCharset;
     bool _captured = false;
 };
 
@@ -1157,6 +1169,7 @@ public:
 
 private:
     State* _state;
+    int _mapIndex = 0;
     QRect _region;
     std::vector<QSize> _oldMapSizes;
     std::vector<State::MapBuffer> _oldMaps;
@@ -1320,6 +1333,7 @@ private:
     State* _state;
     vchar64::HardwarePlatform _before = vchar64::HardwarePlatform::kC64VicII;
     vchar64::HardwarePlatform _after = vchar64::HardwarePlatform::kC64VicII;
+    State::KeyboardMapping _beforeKeyboardMapping = State::KEYBOARD_MAPPING_C64;
     bool _captured = false;
 };
 
@@ -1334,6 +1348,7 @@ private:
     State* _state;
     vchar64::KeyMapConfig _before;
     vchar64::KeyMapConfig _after;
+    State::KeyboardMapping _beforeKeyboardMapping = State::KEYBOARD_MAPPING_C64;
     bool _captured = false;
 };
 

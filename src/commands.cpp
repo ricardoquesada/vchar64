@@ -233,12 +233,20 @@ void PaintTileCommand::undo()
 
 void PaintTileCommand::redo()
 {
-    if (!_captured && _state->isValidTileIndex(_tileIndex)) {
+    if (!_captured) {
+        if (!_state->isValidTileIndex(_tileIndex)) {
+            return;
+        }
         CaptureTileBuffer(*_state, _tileIndex, _buffer);
+        _state->_applyTilePoints(_tileIndex, _points, _pen);
+        CaptureTileBuffer(*_state, _tileIndex, _afterBuffer);
         _captured = true;
+        return;
     }
 
-    _state->_applyTilePoints(_tileIndex, _points, _pen);
+    if (!_afterBuffer.empty()) {
+        _state->copyTileToIndex(_tileIndex, _afterBuffer.data(), static_cast<int>(_afterBuffer.size()));
+    }
 }
 
 bool PaintTileCommand::mergeWith(const QUndoCommand* other)
@@ -257,6 +265,9 @@ bool PaintTileCommand::mergeWith(const QUndoCommand* other)
     }
 
     _points.append(other_command->_points);
+    if (!other_command->_afterBuffer.empty()) {
+        _afterBuffer = other_command->_afterBuffer;
+    }
     return true;
 }
 
@@ -485,11 +496,19 @@ void FlipTileHCommand::undo()
 
 void FlipTileHCommand::redo()
 {
-    if (!_captured && _state->isValidTileIndex(_tileIndex) && !_state->hasAliasedSubChars(_tileIndex)) {
+    if (!_captured) {
+        if (!_state->isValidTileIndex(_tileIndex) || _state->hasAliasedSubChars(_tileIndex)) {
+            return;
+        }
         CaptureTileBuffer(*_state, _tileIndex, _buffer);
+        _state->_tileFlipHorizontally(_tileIndex);
+        CaptureTileBuffer(*_state, _tileIndex, _afterBuffer);
         _captured = true;
+        return;
     }
-    _state->_tileFlipHorizontally(_tileIndex);
+    if (!_afterBuffer.empty()) {
+        _state->copyTileToIndex(_tileIndex, _afterBuffer.data(), static_cast<int>(_afterBuffer.size()));
+    }
 }
 
 FlipTileVCommand::FlipTileVCommand(State* state, int tile_index, QUndoCommand* parent)
@@ -527,11 +546,19 @@ void ShiftLeftTileCommand::undo()
 
 void ShiftLeftTileCommand::redo()
 {
-    if (!_captured && _state->isValidTileIndex(_tileIndex) && !_state->hasAliasedSubChars(_tileIndex)) {
+    if (!_captured) {
+        if (!_state->isValidTileIndex(_tileIndex) || _state->hasAliasedSubChars(_tileIndex)) {
+            return;
+        }
         CaptureTileBuffer(*_state, _tileIndex, _buffer);
+        _state->_tileShiftLeft(_tileIndex);
+        CaptureTileBuffer(*_state, _tileIndex, _afterBuffer);
         _captured = true;
+        return;
     }
-    _state->_tileShiftLeft(_tileIndex);
+    if (!_afterBuffer.empty()) {
+        _state->copyTileToIndex(_tileIndex, _afterBuffer.data(), static_cast<int>(_afterBuffer.size()));
+    }
 }
 
 ShiftRightTileCommand::ShiftRightTileCommand(State* state, int tile_index, QUndoCommand* parent)
@@ -551,11 +578,19 @@ void ShiftRightTileCommand::undo()
 
 void ShiftRightTileCommand::redo()
 {
-    if (!_captured && _state->isValidTileIndex(_tileIndex) && !_state->hasAliasedSubChars(_tileIndex)) {
+    if (!_captured) {
+        if (!_state->isValidTileIndex(_tileIndex) || _state->hasAliasedSubChars(_tileIndex)) {
+            return;
+        }
         CaptureTileBuffer(*_state, _tileIndex, _buffer);
+        _state->_tileShiftRight(_tileIndex);
+        CaptureTileBuffer(*_state, _tileIndex, _afterBuffer);
         _captured = true;
+        return;
     }
-    _state->_tileShiftRight(_tileIndex);
+    if (!_afterBuffer.empty()) {
+        _state->copyTileToIndex(_tileIndex, _afterBuffer.data(), static_cast<int>(_afterBuffer.size()));
+    }
 }
 
 ShiftUpTileCommand::ShiftUpTileCommand(State* state, int tile_index, QUndoCommand* parent)
@@ -611,14 +646,19 @@ void RotateTileCommand::undo()
 
 void RotateTileCommand::redo()
 {
-    if (!_state->canRotateTile(_tileIndex)) {
+    if (!_captured) {
+        if (!_state->canRotateTile(_tileIndex)) {
+            return;
+        }
+        CaptureTileBuffer(*_state, _tileIndex, _buffer);
+        _state->_tileRotate(_tileIndex);
+        CaptureTileBuffer(*_state, _tileIndex, _afterBuffer);
+        _captured = true;
         return;
     }
-    if (!_captured) {
-        CaptureTileBuffer(*_state, _tileIndex, _buffer);
-        _captured = true;
+    if (!_afterBuffer.empty()) {
+        _state->copyTileToIndex(_tileIndex, _afterBuffer.data(), static_cast<int>(_afterBuffer.size()));
     }
-    _state->_tileRotate(_tileIndex);
 }
 
 InvertTileCommand::InvertTileCommand(State* state, int tile_index, QUndoCommand* parent)
@@ -818,7 +858,10 @@ void AddTileCommand::undo()
             _insertIndex,
             _previousTileIndex,
             _isDuplicate ? &_oldMaps : nullptr,
-            &_beforeKerning);
+            &_beforeKerning,
+            /*remapMaps=*/false,
+            &_beforeTerrainSets,
+            &_beforeAnimationSet);
     }
 }
 
@@ -834,6 +877,8 @@ void AddTileCommand::redo()
         const size_t tile_area = static_cast<size_t>(tile_width * tile_height);
         _previousTileIndex = _state->getTileIndex();
         _beforeKerning = _state->fontKerning();
+        _beforeTerrainSets = _state->terrainSets();
+        _beforeAnimationSet = _state->animationSet();
         const uint16_t default_advance = static_cast<uint16_t>(tile_width * 8);
 
         if (!_isDuplicate) {
@@ -916,7 +961,9 @@ void DeleteTileCommand::undo()
             nullptr,
             &_beforeKerning,
             _deletedTag,
-            _deletedName);
+            _deletedName,
+            &_beforeTerrainSets,
+            &_beforeAnimationSet);
     }
 }
 
@@ -950,6 +997,8 @@ void DeleteTileCommand::redo()
         _deletedName = _state->getTileName(_tileIndex);
         _oldMaps = _state->maps();
         _beforeKerning = _state->fontKerning();
+        _beforeTerrainSets = _state->terrainSets();
+        _beforeAnimationSet = _state->animationSet();
         _captured = true;
     }
     _state->_tileRemove(_tileIndex, -1, nullptr, nullptr, /*remapMaps=*/true);
@@ -1248,9 +1297,28 @@ void SetColorCommand::redo()
         if (_tileIdx < 0) {
             _tileIdx = _isCharTarget ? _state->getCharIndex() : _state->getTileIndex();
         }
-        _old = _isCharTarget
-            ? _state->getColorForPenForChar(_pen, _tileIdx)
-            : _state->getColorForPen(_pen, _tileIdx);
+        if (_isCharTarget) {
+            const int char_limit = _state->activeCharCount();
+            if (_tileIdx < 0 || _tileIdx >= char_limit) {
+                _tileIdx = std::clamp(_state->getCharIndex(), 0, char_limit - 1);
+            }
+            if (!_targetsGlobalPen) {
+                if (_state->isBitmapMode() && _pen == State::PEN_MULTICOLOR1) {
+                    _old = static_cast<int>((_state->getScreenColorForChar(_tileIdx) >> 4U) & 0x0FU);
+                } else if (_state->isBitmapMode() && _pen == State::PEN_MULTICOLOR2) {
+                    _old = static_cast<int>(_state->getScreenColorForChar(_tileIdx) & 0x0FU);
+                } else {
+                    const State::CharColorsBuffer& char_colors = _state->charColors();
+                    _old = (static_cast<size_t>(_tileIdx) < char_colors.size())
+                        ? static_cast<int>(char_colors[static_cast<size_t>(_tileIdx)] & 0x0FU)
+                        : static_cast<int>(State::TILE_COLORS_DEFAULT & 0x0FU);
+                }
+            } else {
+                _old = _state->getGlobalColorForPen(_pen);
+            }
+        } else {
+            _old = _state->getColorForPen(_pen, _tileIdx);
+        }
         _captured = true;
     } else if (_targetsGlobalPen && _state->getMapIndex() != _mapIndex) {
         _state->_setMapIndex(_mapIndex);
@@ -2238,11 +2306,19 @@ void FloodFillTileCommand::undo()
 
 void FloodFillTileCommand::redo()
 {
-    if (!_captured && _state->isValidTileIndex(_tileIndex)) {
+    if (!_captured) {
+        if (!_state->isValidTileIndex(_tileIndex)) {
+            return;
+        }
         CaptureTileBuffer(*_state, _tileIndex, _buffer);
+        _state->_tileFloodFill(_tileIndex, _pixelPos, _pen);
+        CaptureTileBuffer(*_state, _tileIndex, _afterBuffer);
         _captured = true;
+        return;
     }
-    _state->_tileFloodFill(_tileIndex, _pixelPos, _pen);
+    if (!_afterBuffer.empty()) {
+        _state->copyTileToIndex(_tileIndex, _afterBuffer.data(), static_cast<int>(_afterBuffer.size()));
+    }
 }
 
 ReflectTileHCommand::ReflectTileHCommand(State* state, int tile_index, QUndoCommand* parent)
@@ -2262,11 +2338,19 @@ void ReflectTileHCommand::undo()
 
 void ReflectTileHCommand::redo()
 {
-    if (!_captured && _state->isValidTileIndex(_tileIndex)) {
+    if (!_captured) {
+        if (!_state->isValidTileIndex(_tileIndex)) {
+            return;
+        }
         CaptureTileBuffer(*_state, _tileIndex, _buffer);
+        _state->_tileReflectHorizontally(_tileIndex);
+        CaptureTileBuffer(*_state, _tileIndex, _afterBuffer);
         _captured = true;
+        return;
     }
-    _state->_tileReflectHorizontally(_tileIndex);
+    if (!_afterBuffer.empty()) {
+        _state->copyTileToIndex(_tileIndex, _afterBuffer.data(), static_cast<int>(_afterBuffer.size()));
+    }
 }
 
 ReflectTileVCommand::ReflectTileVCommand(State* state, int tile_index, QUndoCommand* parent)
@@ -2322,9 +2406,14 @@ void SwapPensCommand::redo()
 {
     if (!_captured) {
         _beforeCharset = _state->charset();
+        _state->_charsSwapPens(_charIndices, _penA, _penB);
+        _afterCharset = _state->charset();
         _captured = true;
+        return;
     }
-    _state->_charsSwapPens(_charIndices, _penA, _penB);
+    _state->setCharsetBytes(_afterCharset.data(), _afterCharset.size());
+    emit _state->charsetUpdated();
+    emit _state->contentsChanged();
 }
 
 SwapCharsCommand::SwapCharsCommand(State* state, int char_a, int char_b, QUndoCommand* parent)
@@ -2551,6 +2640,7 @@ void TransformMapRegionCommand::redo()
 CropMapCommand::CropMapCommand(State* state, const QRect& region, QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
+    , _mapIndex(state->getMapIndex())
     , _region(region)
 {
     setText(QObject::tr("Crop Map to Selection"));
@@ -2559,6 +2649,9 @@ CropMapCommand::CropMapCommand(State* state, const QRect& region, QUndoCommand* 
 void CropMapCommand::undo()
 {
     if (_captured) {
+        if (_state->getMapIndex() != _mapIndex) {
+            _state->_setMapIndex(_mapIndex);
+        }
         _state->_restoreMapsVariable(
             _oldMaps,
             _oldColorMaps,
@@ -2570,6 +2663,9 @@ void CropMapCommand::undo()
 
 void CropMapCommand::redo()
 {
+    if (_state->getMapIndex() != _mapIndex) {
+        _state->_setMapIndex(_mapIndex);
+    }
     if (!_captured) {
         _oldMapSizes = _state->mapSizes();
         _oldMaps = _state->maps();
@@ -2849,7 +2945,7 @@ SetHardwarePlatformCommand::SetHardwarePlatformCommand(
 void SetHardwarePlatformCommand::undo()
 {
     if (_captured) {
-        _state->_setHardwarePlatform(_before);
+        _state->_setHardwarePlatform(_before, &_beforeKeyboardMapping);
     }
 }
 
@@ -2857,6 +2953,7 @@ void SetHardwarePlatformCommand::redo()
 {
     if (!_captured) {
         _before = _state->hardwarePlatform();
+        _beforeKeyboardMapping = _state->getKeyboardMapping();
         _captured = true;
     }
     _state->_setHardwarePlatform(_after);
@@ -2876,7 +2973,7 @@ SetKeyMapConfigCommand::SetKeyMapConfigCommand(
 void SetKeyMapConfigCommand::undo()
 {
     if (_captured) {
-        _state->_setKeyMapConfig(_before);
+        _state->_setKeyMapConfig(_before, &_beforeKeyboardMapping);
     }
 }
 
@@ -2884,6 +2981,7 @@ void SetKeyMapConfigCommand::redo()
 {
     if (!_captured) {
         _before = _state->keyMapConfig();
+        _beforeKeyboardMapping = _state->getKeyboardMapping();
         _captured = true;
     }
     _state->_setKeyMapConfig(_after);
