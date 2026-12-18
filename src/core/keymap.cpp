@@ -92,7 +92,11 @@ constexpr std::array<uint8_t, 128> kAsciiToPetscii = {
     if (trimmed_token.size() == 3
         && trimmed_token.startsWith(QLatin1Char('\''))
         && trimmed_token.endsWith(QLatin1Char('\''))) {
-        *out_value = static_cast<uint8_t>(trimmed_token[1].toLatin1());
+        const char16_t code = trimmed_token[1].unicode();
+        if (code < 0x20U || code > 0x7EU) {
+            return false;
+        }
+        *out_value = static_cast<uint8_t>(code);
         return true;
     }
     bool parsed_ok = false;
@@ -215,7 +219,12 @@ bool ParseKeyMapText(const QByteArray& content, KeyMapConfig* out_config, QStrin
         if (line.isEmpty() || line.startsWith(QLatin1Char('#')) || line.startsWith(QLatin1Char(';'))) {
             continue;
         }
-        const qsizetype equals_index = line.indexOf(QLatin1Char('='));
+        const qsizetype equals_search_start = (line.size() >= 4
+                                                  && line[0] == QLatin1Char('\'')
+                                                  && line[2] == QLatin1Char('\''))
+            ? 3
+            : 0;
+        const qsizetype equals_index = line.indexOf(QLatin1Char('='), equals_search_start);
         if (equals_index <= 0) {
             if (out_error != nullptr) {
                 *out_error = QStringLiteral("Invalid keymap entry on line %1 (expected key=value)").arg(line_number + 1);

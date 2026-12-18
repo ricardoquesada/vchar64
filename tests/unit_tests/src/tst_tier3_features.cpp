@@ -56,6 +56,7 @@ private slots:
     void testStateUndoRedoAndV6RoundTrip();
     void testCliTier3Info();
     void testMaterialsTerrainsAndEntitiesWorkflowRegression();
+    void testKmpParserEqualsLiteralAndRejectsNonAsciiQuotedTokens();
 };
 
 void TestTier3Features::testTileAnimationsAndPingPong()
@@ -379,6 +380,54 @@ void TestTier3Features::testMaterialsTerrainsAndEntitiesWorkflowRegression()
     QVERIFY(wide_asm.contains(QStringLiteral(".word $012c, $000c")));
     QVERIFY(wide_asm.contains(QStringLiteral(".word $0118, $000a, $012c, $0012")));
     QVERIFY(wide_asm.contains(QStringLiteral(".byte $04\t// BOSS_ROOM")));
+}
+
+void TestTier3Features::testKmpParserEqualsLiteralAndRejectsNonAsciiQuotedTokens()
+{
+    // 1. B-19: Documented quoted '=' literal ('='=$3D and '=' = $2B) must parse cleanly.
+    {
+        const QByteArray kmp_text = "name=EqualsTest\n'='=$3D\n'A'=$41\n";
+        vchar64::KeyMapConfig parsed;
+        QString error_message;
+        QVERIFY2(vchar64::ParseKeyMapText(kmp_text, &parsed, &error_message), qPrintable(error_message));
+        QCOMPARE(parsed.customName, QStringLiteral("EqualsTest"));
+        QCOMPARE(parsed.customTable[static_cast<size_t>('=')], uint8_t { 0x3DU });
+        QCOMPARE(parsed.customTable[static_cast<size_t>('A')], uint8_t { 0x41U });
+    }
+    {
+        const QByteArray kmp_spaced = "'=' = $2B\n";
+        vchar64::KeyMapConfig parsed;
+        QString error_message;
+        QVERIFY2(vchar64::ParseKeyMapText(kmp_spaced, &parsed, &error_message), qPrintable(error_message));
+        QCOMPARE(parsed.customTable[static_cast<size_t>('=')], uint8_t { 0x2BU });
+    }
+
+    // 2. B-18: Non-Latin-1 Unicode chars ('€'=$42) and NUL/control chars must be rejected
+    //    without silently writing into customTable[0].
+    {
+        const QByteArray euro_kmp = QStringLiteral("'€'=$42\n").toUtf8();
+        vchar64::KeyMapConfig parsed;
+        const uint8_t before_slot0 = parsed.customTable[0];
+        QString error_message;
+        QVERIFY(!vchar64::ParseKeyMapText(euro_kmp, &parsed, &error_message));
+        QVERIFY(!error_message.isEmpty());
+        QCOMPARE(parsed.customTable[0], before_slot0);
+    }
+    {
+        QByteArray nul_kmp;
+        nul_kmp.append('\'');
+        nul_kmp.append('\0');
+        nul_kmp.append("'=$42\n");
+        vchar64::KeyMapConfig parsed;
+        QString error_message;
+        QVERIFY(!vchar64::ParseKeyMapText(nul_kmp, &parsed, &error_message));
+    }
+    {
+        const QByteArray high_latin1_kmp = QStringLiteral("'é'=$42\n").toUtf8();
+        vchar64::KeyMapConfig parsed;
+        QString error_message;
+        QVERIFY(!vchar64::ParseKeyMapText(high_latin1_kmp, &parsed, &error_message));
+    }
 }
 
 QTEST_GUILESS_MAIN(TestTier3Features)

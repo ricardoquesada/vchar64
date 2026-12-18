@@ -287,7 +287,8 @@ namespace {
                     continue;
                 }
                 const uint16_t current_tile = map[CellOffset(cell, map_size)];
-                std::array<uint8_t, 4> corners = CornerSlotsForTile(set, current_tile);
+                const std::array<uint8_t, 4> original_corners = CornerSlotsForTile(set, current_tile);
+                std::array<uint8_t, 4> corners = original_corners;
 
                 // A corner `(corner_x, corner_y)` (where corner_x in {0=W, 1=E},
                 // corner_y in {0=N, 1=S}) of neighbor `(dx, dy)` touches `center` iff
@@ -301,6 +302,10 @@ namespace {
                             corners[static_cast<size_t>(corner_y * 2 + corner_x)] = fill_id;
                         }
                     }
+                }
+
+                if (cell != center && corners == original_corners) {
+                    continue;
                 }
 
                 const std::optional<uint16_t> resolved = ResolveBestCornerTile(set, max_tiles, corners);

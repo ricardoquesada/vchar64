@@ -134,6 +134,7 @@ private slots:
     void testSwapCharsTilesAndInsertDeleteCharSlot();
     void testMapBatchPaintTransformsCropAndFindUsages();
     void testProjectV6PersistenceMtnmAndTrrn();
+    void testCorner4ErasePreservesUntaggedNeighbors();
 };
 
 void TestTier1Features::testTileStampAndMemory()
@@ -752,6 +753,48 @@ void TestTier1Features::testProjectV6PersistenceMtnmAndTrrn()
     QVERIFY(StateImport::loadVChar64(reloaded, v6_path).isOk());
     QCOMPARE(reloaded.materialPalette(), custom_palette);
     QCOMPARE(reloaded.terrainSets(), custom_terrains);
+}
+
+void TestTier1Features::testCorner4ErasePreservesUntaggedNeighbors()
+{
+    const vchar64::TerrainSet corner_set = MakeFullCorner4TerrainSet(16U, 0U);
+    const QSize map_size(5, 5);
+    std::vector<uint16_t> map(25U, 0U);
+
+    // Fill 8 surrounding neighbors of (2, 2) with distinct untagged decorative tiles (100..107),
+    // except east neighbor (3, 2) which has a tagged terrain corner touching (2, 2) (NW+SW = mask 5 -> tile 21).
+    map[1U * 5U + 1U] = 100U; // NW
+    map[1U * 5U + 2U] = 101U; // N
+    map[1U * 5U + 3U] = 102U; // NE
+    map[2U * 5U + 1U] = 103U; // W
+    map[2U * 5U + 2U] = 31U; // Center: full terrain (mask 15 -> 16 + 15)
+    map[2U * 5U + 3U] = 21U; // E: tagged NW+SW touching center
+    map[3U * 5U + 1U] = 104U; // SW
+    map[3U * 5U + 2U] = 105U; // S
+    map[3U * 5U + 3U] = 106U; // SE
+
+    const std::vector<vchar64::TerrainCellUpdate> updates = vchar64::ComputeTerrainPaintUpdates(
+        map,
+        map_size,
+        256,
+        corner_set,
+        QPoint(2, 2),
+        1U,
+        /*erase=*/true);
+    ApplyTerrainUpdates(map, map_size, updates);
+
+    // Center and tagged touching East neighbor are cleared to emptyTile (0).
+    QCOMPARE(map[2U * 5U + 2U], uint16_t { 0U });
+    QCOMPARE(map[2U * 5U + 3U], uint16_t { 0U });
+
+    // All 7 unrelated untagged decorative neighbors MUST be preserved intact!
+    QCOMPARE(map[1U * 5U + 1U], uint16_t { 100U });
+    QCOMPARE(map[1U * 5U + 2U], uint16_t { 101U });
+    QCOMPARE(map[1U * 5U + 3U], uint16_t { 102U });
+    QCOMPARE(map[2U * 5U + 1U], uint16_t { 103U });
+    QCOMPARE(map[3U * 5U + 1U], uint16_t { 104U });
+    QCOMPARE(map[3U * 5U + 2U], uint16_t { 105U });
+    QCOMPARE(map[3U * 5U + 3U], uint16_t { 106U });
 }
 
 QTEST_GUILESS_MAIN(TestTier1Features)
