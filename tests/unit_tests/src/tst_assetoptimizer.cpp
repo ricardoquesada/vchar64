@@ -146,6 +146,7 @@ private slots:
     void testFormulaicNoOpDoesNotConvertToArbitrary();
     void testAnimationPreservationRemapAndTerrainSetUndo();
     void testFormulaSheet1x1RemoveUnusedAndDuplicateChars();
+    void testDuplicateTilesAndCharsGuardTileAnimationsAndCharCycles();
 
 private:
     int _savedPalette = Palette::PEPTO;
@@ -2391,6 +2392,141 @@ void TestAssetOptimizer::testFormulaSheet1x1RemoveUnusedAndDuplicateChars()
             QCOMPARE(state.getTileCharIndex(2, 0, 0), state.getTileCharIndex(19, 0, 0));
             AssertMapPixelsEqual(state, before_images);
         }
+    }
+}
+
+void TestAssetOptimizer::testDuplicateTilesAndCharsGuardTileAnimationsAndCharCycles()
+{
+    // 1. B-13: Stage 2 (removeDuplicateTiles) must not collapse a static tile onto a
+    //    TileAnimation::sourceTile, two distinct TileAnimations sharing frame-0 art,
+    //    or static vs. CharCycleAnimation sub-chars — while still collapsing static duplicates.
+    {
+        State state;
+        State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
+        const State::CharGlyph shared_art = MakeGlyph(0x3CU);
+        const State::CharGlyph frame_a = MakeGlyph(0x5AU);
+        const State::CharGlyph frame_b = MakeGlyph(0xA5U);
+        WriteGlyph(charset, 1, shared_art); // static char
+        WriteGlyph(charset, 2, frame_a);
+        WriteGlyph(charset, 3, frame_b);
+        WriteGlyph(charset, 4, shared_art); // cycled char (identical initial art to char 1!)
+
+        // Tiles:
+        //  0: blank
+        //  1: static tile using char 1
+        //  2: static duplicate of tile 1 (MUST deduplicate onto tile 1!)
+        //  3: TileAnimation A sourceTile using char 1 (MUST NOT merge with tile 1 or tile 4!)
+        //  4: TileAnimation B sourceTile using char 1 (MUST NOT merge with tile 1 or tile 3!)
+        //  5: frame A (char 2)
+        //  6: frame B (char 3)
+        //  7: static tile using cycled char 4 (MUST NOT merge with tile 1!)
+        const std::vector<uint16_t> tile_table { 0U, 1U, 1U, 1U, 1U, 2U, 3U, 4U };
+        const State::TileProperties props { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 8 };
+        QVERIFY(state.assignImportedBuffers(
+            charset,
+            State::makeDefaultTileColorsBuffer(),
+            QSize(4, 2),
+            { State::MapBuffer { 1U, 2U, 3U, 4U, 5U, 6U, 7U, 0U } },
+            { },
+            props,
+            tile_table));
+
+        vchar64::AnimationSet animations;
+        animations.tileAnimations.push_back(vchar64::TileAnimation {
+            QStringLiteral("AnimA"),
+            3U,
+            { { 3U, 4U }, { 5U, 4U } },
+            false });
+        animations.tileAnimations.push_back(vchar64::TileAnimation {
+            QStringLiteral("AnimB"),
+            4U,
+            { { 4U, 4U }, { 6U, 4U } },
+            false });
+        animations.charCycles.push_back(vchar64::CharCycleAnimation {
+            QStringLiteral("WaterCycle"),
+            4U,
+            vchar64::CycleDirection::kDown,
+            3U,
+            false });
+        state.setAnimationSetDirect(animations);
+        state.clearUndoStack();
+
+        vchar64::AssetOptimizationOptions options;
+        options.removeDuplicateTiles = true;
+        options.removeDuplicateChars = true;
+        options.keepIndexZero = true;
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
+
+        // Exactly 1 duplicate tile (tile 2 -> tile 1) removed; 0 duplicate chars removed (char 4 is cycled!).
+        QCOMPARE(stats.duplicateTilesRemoved, 1);
+        QCOMPARE(stats.duplicateCharsRemoved, 0);
+        QCOMPARE(state.maxTiles(), 7);
+
+        // Static map cells (0,0) and (1,0) collapsed to the same unanimated tile.
+        const uint16_t static_tile = state.map()[0];
+        QCOMPARE(state.map()[1], static_tile);
+        const uint16_t anim_a_tile = state.map()[2];
+        const uint16_t anim_b_tile = state.map()[3];
+        const uint16_t cycled_tile = state.map()[6];
+        QVERIFY(static_tile != anim_a_tile);
+        QVERIFY(static_tile != anim_b_tile);
+        QVERIFY(anim_a_tile != anim_b_tile);
+        QVERIFY(static_tile != cycled_tile);
+
+        // ResolveAnimatedTile must keep static tile static and animate AnimA & AnimB distinctly.
+        QCOMPARE(vchar64::ResolveAnimatedTile(state.animationSet(), static_tile, 4ULL), static_tile);
+        QCOMPARE(vchar64::ResolveAnimatedTile(state.animationSet(), anim_a_tile, 4ULL), state.map()[4]);
+        QCOMPARE(vchar64::ResolveAnimatedTile(state.animationSet(), anim_b_tile, 4ULL), state.map()[5]);
+        QCOMPARE(state.getTileCharIndex(cycled_tile, 0, 0), static_cast<int>(state.animationSet().charCycles[0].charIndex));
+        QVERIFY(state.getTileCharIndex(static_tile, 0, 0) != state.getTileCharIndex(cycled_tile, 0, 0));
+    }
+
+    // 2. B-14: Stage 4 in 1x1 non-ECM Formulaic mode must convert to Arbitrary layout
+    //    when a static tile and a TileAnimation::sourceTile share identical glyph art.
+    {
+        State state;
+        State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
+        const State::CharGlyph shared_art = MakeGlyph(0x77U);
+        const State::CharGlyph frame1_art = MakeGlyph(0x99U);
+        WriteGlyph(charset, 1, shared_art); // static tile 1
+        WriteGlyph(charset, 2, shared_art); // animated sourceTile 2
+        WriteGlyph(charset, 3, frame1_art); // animation frame 1
+        const State::TileProperties formula_props { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 };
+        QVERIFY(state.assignImportedBuffers(
+            charset,
+            State::makeDefaultTileColorsBuffer(),
+            QSize(3, 1),
+            { State::MapBuffer { 1U, 2U, 3U } },
+            { },
+            formula_props,
+            { }));
+
+        vchar64::AnimationSet animations;
+        animations.tileAnimations.push_back(vchar64::TileAnimation {
+            QStringLiteral("Sparkle"),
+            2U,
+            { { 2U, 4U }, { 3U, 4U } },
+            false });
+        state.setAnimationSetDirect(animations);
+        state.clearUndoStack();
+
+        vchar64::AssetOptimizationOptions options;
+        options.removeDuplicateChars = true;
+        options.keepIndexZero = true;
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
+
+        QVERIFY(stats.changed);
+        QVERIFY(stats.convertedToArbitrary);
+        QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_ARBITRARY);
+        QCOMPARE(stats.duplicateCharsRemoved, 1);
+        // Tiles 1 and 2 remain distinct tile indices sharing one physical char;
+        // tile 1 stays static while tile 2 animates to tile 3!
+        const uint16_t static_tile = state.map()[0];
+        const uint16_t anim_tile = state.map()[1];
+        QVERIFY(static_tile != anim_tile);
+        QCOMPARE(state.getTileCharIndex(static_tile, 0, 0), state.getTileCharIndex(anim_tile, 0, 0));
+        QCOMPARE(vchar64::ResolveAnimatedTile(state.animationSet(), static_tile, 4ULL), static_tile);
+        QCOMPARE(vchar64::ResolveAnimatedTile(state.animationSet(), anim_tile, 4ULL), state.map()[2]);
     }
 }
 

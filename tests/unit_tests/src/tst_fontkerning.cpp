@@ -303,6 +303,7 @@ private slots:
     void testVChar64V6KernChunkRoundTripAndHardening();
     void testKerningExportersAllFourLayoutsAndFailFastErrors();
     void testOpticalKerningMixedPerCharDefMulticolorSubCells();
+    void testMapSampleTextRespectsCustomKeyMaps();
 };
 
 void TestFontKerning::initTestCase()
@@ -2775,6 +2776,45 @@ void TestFontKerning::testOpticalKerningMixedPerCharDefMulticolorSubCells()
     QCOMPARE(result.table.glyphs.size(), size_t { 1U });
     QCOMPARE(result.table.glyphs[0].leftMargin, int16_t { 7 });
     QCOMPARE(result.table.glyphs[0].advanceWidth, uint16_t { 5U });
+}
+
+void TestFontKerning::testMapSampleTextRespectsCustomKeyMaps()
+{
+    State state;
+    vchar64::FontKerningTable unlabeled_table;
+    unlabeled_table.enabled = true;
+    unlabeled_table.glyphs.assign(256U, vchar64::GlyphSpacingMetric { 0, 8U, 0U });
+
+    // 1. Default C64 Upper/Graphics mapping keeps 'A'..'Z' -> 1..26.
+    QCOMPARE(
+        vchar64::mapSampleTextToTiles(state, unlabeled_table, QStringLiteral("AZ")),
+        (std::vector<uint16_t> { 1U, 26U }));
+
+    // 2. C64 Lower/Upper keymap maps 'A' -> 65 and 'a' -> 1 (must NOT bypass to 1..26).
+    vchar64::KeyMapConfig lower_cfg;
+    lower_cfg.preset = vchar64::KeyMapPreset::kC64LowerScreen;
+    state.setKeyMapConfigDirect(lower_cfg);
+    QCOMPARE(
+        vchar64::mapSampleTextToTiles(state, unlabeled_table, QStringLiteral("Aa")),
+        (std::vector<uint16_t> { 65U, 1U }));
+
+    // 3. Standard ASCII 1:1 keymap maps 'A' -> 65, 'Z' -> 90.
+    vchar64::KeyMapConfig ascii_cfg;
+    ascii_cfg.preset = vchar64::KeyMapPreset::kAsciiIdentity;
+    state.setKeyMapConfigDirect(ascii_cfg);
+    QCOMPARE(
+        vchar64::mapSampleTextToTiles(state, unlabeled_table, QStringLiteral("AZ")),
+        (std::vector<uint16_t> { 65U, 90U }));
+
+    // 4. User custom keymap maps 'A' -> custom screen code 123.
+    vchar64::KeyMapConfig custom_cfg;
+    custom_cfg.preset = vchar64::KeyMapPreset::kUserCustom;
+    custom_cfg.customTable = vchar64::BuildKeyMapPresetTable(vchar64::KeyMapPreset::kC64UpperScreen);
+    custom_cfg.customTable[static_cast<size_t>('A')] = 123U;
+    state.setKeyMapConfigDirect(custom_cfg);
+    QCOMPARE(
+        vchar64::mapSampleTextToTiles(state, unlabeled_table, QStringLiteral("A")),
+        (std::vector<uint16_t> { 123U }));
 }
 
 QTEST_GUILESS_MAIN(TestFontKerning)

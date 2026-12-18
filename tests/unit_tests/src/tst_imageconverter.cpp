@@ -152,6 +152,7 @@ private slots:
     void testRejectPerCharDefAndBlendOddIndexedColumns();
     void testForceFitMulticolorCrossPaletteAndPerCharTileMerge();
     void testPetsciiBundledRomsMetricsAndCrop();
+    void testPetsciiBlankCellsMapToSpaceNotAtSign();
 
 private:
     int _savedPalette = Palette::PEPTO;
@@ -2617,6 +2618,46 @@ void TestImageConverter::testPetsciiBundledRomsMetricsAndCrop()
             padded, out_of_bounds_options);
         QVERIFY(!oob_result.isOk());
         QCOMPARE(oob_result.error().code, vchar64::ErrorCode::InvalidDimensions);
+    }
+}
+
+void TestImageConverter::testPetsciiBlankCellsMapToSpaceNotAtSign()
+{
+    // Solid-background image plus one contrasting foreground cell: blank cells
+    // MUST map to C64 Space (0x20), never '@' (0x00), with fg != bg.
+    for (const uint8_t bg_index : { uint8_t { 0U }, uint8_t { 1U }, uint8_t { 6U } }) {
+        QImage image(24, 8, QImage::Format_ARGB32); // 3x1 cells
+        image.fill(Palette::getColor(static_cast<int>(bg_index)));
+
+        // Paint middle cell (1, 0) solid with contrasting color to ensure non-blank cells still match.
+        const uint8_t contrast_color = (bg_index == 7U) ? uint8_t { 2U } : uint8_t { 7U };
+        const QRgb contrast_rgb = Palette::getColor(static_cast<int>(contrast_color)).rgb();
+        for (int y = 0; y < 8; ++y) {
+            for (int x = 8; x < 16; ++x) {
+                image.setPixel(x, y, contrast_rgb);
+            }
+        }
+
+        vchar64::ImageConversionOptions options;
+        options.scaleMode = vchar64::ImageScaleMode::kOriginal;
+        options.petsciiMode = true;
+        options.registerMode = vchar64::RegisterSelectionMode::kManual;
+        options.manualBgColors[0] = bg_index;
+
+        const vchar64::Result<vchar64::ImageConversionOutput> result = vchar64::convertImageToState(image, options);
+        QVERIFY2(result.isOk(), qPrintable(result.errorMessage()));
+        const State& state = *result.value().state;
+        QCOMPARE(state.getGlobalColorForPen(State::PEN_BACKGROUND), static_cast<int>(bg_index));
+
+        // Blank cells (0, 0) and (2, 0) must be Space (0x20), never '@' (0x00), with fg != bg.
+        QCOMPARE(state.getTileIndexFromMap(QPoint(0, 0)), 0x20);
+        QCOMPARE(state.getTileIndexFromMap(QPoint(2, 0)), 0x20);
+        QVERIFY(state.getColorFromMap(QPoint(0, 0)) != static_cast<int>(bg_index));
+        QVERIFY(state.getColorFromMap(QPoint(2, 0)) != static_cast<int>(bg_index));
+
+        // Middle contrasting cell (1, 0) must pick a solid glyph (0xA0 inverted space) in contrast_color.
+        QCOMPARE(state.getTileIndexFromMap(QPoint(1, 0)), 0xA0);
+        QCOMPARE(state.getColorFromMap(QPoint(1, 0)), static_cast<int>(contrast_color));
     }
 }
 

@@ -3200,6 +3200,30 @@ Result<ImageConversionOutput> convertImageToState(
         State::MapBuffer map_cells(static_cast<size_t>(map_width) * static_cast<size_t>(map_height), 0x20U);
         State::ColorMapBuffer color_cells(static_cast<size_t>(map_width) * static_cast<size_t>(map_height), 1U);
 
+        // Identify the blank glyph slot (preferring 0x20 Space in C64 ROMs) so
+        // blank/solid-background cells map cleanly to Space instead of '@'.
+        const auto is_blank_rom_glyph = [&rom_charset](int glyph_index) noexcept -> bool {
+            const size_t base = static_cast<size_t>(glyph_index) * 8U;
+            for (size_t row = 0U; row < 8U; ++row) {
+                if (rom_charset[base + row] != 0U) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        uint16_t blank_slot = 0x20U;
+        bool has_blank_slot = is_blank_rom_glyph(0x20);
+        if (!has_blank_slot) {
+            for (int glyph = 0; glyph < 256; ++glyph) {
+                if (is_blank_rom_glyph(glyph)) {
+                    blank_slot = static_cast<uint16_t>(glyph);
+                    has_blank_slot = true;
+                    break;
+                }
+            }
+        }
+        const uint8_t default_blank_fg = (bg_color == 1U) ? uint8_t { 0U } : uint8_t { 1U };
+
         // Pixel-major foreground error deltas relative to `bg_color`:
         // `score(glyph, fg) = base_bg_sum + sum_{bit set at px} (fg_error[px][fg] - bg_error[px])`.
         std::array<std::array<double, kColorCount>, 64> pixel_deltas { };
@@ -3234,9 +3258,9 @@ Result<ImageConversionOutput> convertImageToState(
                     }
                 }
 
-                double best_score = std::numeric_limits<double>::max();
-                uint16_t best_glyph = 0x20U;
-                uint8_t best_fg = 1U;
+                double best_score = has_blank_slot ? base_bg_sum : std::numeric_limits<double>::max();
+                uint16_t best_glyph = blank_slot;
+                uint8_t best_fg = default_blank_fg;
 
                 for (int glyph = 0; glyph < 256; ++glyph) {
                     const uint8_t* const glyph_bytes = rom_charset.data() + (static_cast<size_t>(glyph) * 8U);
@@ -3254,6 +3278,9 @@ Result<ImageConversionOutput> convertImageToState(
                         }
                     }
                     for (int fg = 0; fg < kColorCount; ++fg) {
+                        if (fg == static_cast<int>(bg_color)) {
+                            continue;
+                        }
                         const double score = base_bg_sum + delta_sums[static_cast<size_t>(fg)];
                         if (score < best_score) {
                             best_score = score;

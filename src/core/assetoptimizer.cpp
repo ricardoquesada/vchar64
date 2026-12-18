@@ -292,18 +292,20 @@ void ConvertToArbitrary(WorkingState& work)
 
 // Composite key for Stage 4 character deduplication capturing the 8-byte glyph,
 // per-char colors (all 4 ECM banks in ECM mode), per-char materials (all 4 ECM
-// banks in ECM mode), and Bitmap per-char Screen RAM color.
+// banks in ECM mode), Bitmap per-char Screen RAM color, and optional
+// CharCycleAnimation participation.
 struct CharDedupKey {
     uint64_t glyph = 0ULL;
     std::array<uint8_t, 4> colors { };
     std::array<uint8_t, 4> materials { };
     uint8_t screen_color = 0U;
+    uint32_t char_cycle_signature = 0U;
 
     [[nodiscard]] bool operator==(const CharDedupKey& other) const noexcept = default;
 };
 
-// Hashes a `CharDedupKey` by combining its 64-bit glyph bits with packed color
-// and material metadata.
+// Hashes a `CharDedupKey` by combining its 64-bit glyph bits with packed color,
+// material, and char-cycle animation metadata.
 struct CharDedupKeyHash {
     [[nodiscard]] size_t operator()(const CharDedupKey& key) const noexcept
     {
@@ -318,9 +320,49 @@ struct CharDedupKeyHash {
             + 0x9E3779B97F4A7C15ULL
             + (hash_value << 6U)
             + (hash_value >> 2U);
+        hash_value ^= std::hash<uint32_t> { }(key.char_cycle_signature)
+            + 0x9E3779B97F4A7C15ULL
+            + (hash_value << 6U)
+            + (hash_value >> 2U);
         return hash_value;
     }
 };
+
+// Precomputes per-physical-slot CharCycleAnimation participation signatures so
+// static glyphs never deduplicate onto cycled glyphs and distinct cycled slots
+// never collapse onto one physical slot. Returns a pool-sized vector where 0
+// marks an unanimated slot and non-zero uniquely identifies a cycled slot.
+[[nodiscard]] std::vector<uint32_t> BuildCharCycleSignatures(
+    const WorkingState& work,
+    bool is_ecm)
+{
+    const int pool_size = is_ecm ? State::ECM_CHAR_COUNT : work.char_count;
+    std::vector<uint32_t> signatures(static_cast<size_t>(std::max(0, pool_size)), 0U);
+    for (const vchar64::CharCycleAnimation& cycle : work.animation_set.charCycles) {
+        const int physical_char = is_ecm
+            ? static_cast<int>(static_cast<unsigned int>(cycle.charIndex) & kEcmPhysicalCharMask)
+            : static_cast<int>(cycle.charIndex);
+        if (physical_char >= 0 && physical_char < pool_size) {
+            signatures[static_cast<size_t>(physical_char)] = static_cast<uint32_t>(physical_char + 1);
+        }
+    }
+    return signatures;
+}
+
+// Precomputes per-tile TileAnimation sourceTile signatures so static tiles
+// never collapse onto animated source tiles and distinct TileAnimations never
+// collide onto the same sourceTile. Returns a tile_count-sized vector where 0
+// marks a non-source tile and non-zero uniquely identifies a sourceTile.
+[[nodiscard]] std::vector<uint32_t> BuildTileAnimationSourceSignatures(const WorkingState& work)
+{
+    std::vector<uint32_t> signatures(static_cast<size_t>(std::max(0, work.tile_count)), 0U);
+    for (const vchar64::TileAnimation& animation : work.animation_set.tileAnimations) {
+        if (animation.sourceTile < static_cast<uint16_t>(work.tile_count)) {
+            signatures[static_cast<size_t>(animation.sourceTile)] = static_cast<uint32_t>(animation.sourceTile) + 1U;
+        }
+    }
+    return signatures;
+}
 
 // Builds a composite deduplication key for physical glyph slot `physical_char`.
 // In ECM, all 4 logical screen-code banks (`physical_char`, `physical_char+64`,
@@ -330,10 +372,14 @@ struct CharDedupKeyHash {
     const WorkingState& work,
     int physical_char,
     bool is_ecm,
-    State::ForegroundColorMode foreground_mode) noexcept
+    State::ForegroundColorMode foreground_mode,
+    const std::vector<uint32_t>& char_cycle_signatures) noexcept
 {
     CharDedupKey key;
     key.glyph = ReadGlyphKey(work.charset, physical_char);
+    if (physical_char >= 0 && static_cast<size_t>(physical_char) < char_cycle_signatures.size()) {
+        key.char_cycle_signature = char_cycle_signatures[static_cast<size_t>(physical_char)];
+    }
     const bool track_char_colors = (foreground_mode == State::FOREGROUND_COLOR_PER_CHAR_DEF);
 
     if (is_ecm) {
@@ -429,16 +475,19 @@ void RemapCharIndexedBuffers(
 }
 
 // Builds a binary canonical key capturing every sub-cell's ECM bank + 8-byte physical
-// glyph + per-char colors/material and the tile's gated Color RAM, Screen RAM, and tag bytes.
+// glyph + per-char colors/material + char-cycle signature and the tile's gated Color RAM,
+// Screen RAM, tag bytes, and tile-animation source signature.
 // Dormant color entries in `GLOBAL`/`PER_CHAR` modes are masked to `0` so they do
 // not block deduplication, whereas `PER_TILE` and `PER_CHAR_DEF` retain active color planes.
 [[nodiscard]] std::string BuildTileKey(
     const WorkingState& work,
     int tile_index,
     bool is_ecm,
-    State::ForegroundColorMode foreground_mode)
+    State::ForegroundColorMode foreground_mode,
+    const std::vector<uint32_t>& tile_anim_signatures,
+    const std::vector<uint32_t>& char_cycle_signatures)
 {
-    const size_t key_bytes = static_cast<size_t>(work.tile_area) * 12U + 3U;
+    const size_t key_bytes = static_cast<size_t>(work.tile_area) * 16U + 7U;
     std::string key;
     key.resize(key_bytes, '\0');
 
@@ -476,8 +525,14 @@ void RemapCharIndexedBuffers(
                 key[write_pos++] = static_cast<char>(sub_color);
                 key[write_pos++] = static_cast<char>(sub_screen_color);
                 key[write_pos++] = static_cast<char>(sub_material);
+                const uint32_t cycle_signature = (physical_char >= 0
+                                                     && static_cast<size_t>(physical_char) < char_cycle_signatures.size())
+                    ? char_cycle_signatures[static_cast<size_t>(physical_char)]
+                    : 0U;
+                std::memcpy(key.data() + write_pos, &cycle_signature, sizeof(uint32_t));
+                write_pos += sizeof(uint32_t);
             } else {
-                write_pos += 12U;
+                write_pos += 16U;
             }
         }
     }
@@ -496,9 +551,14 @@ void RemapCharIndexedBuffers(
     const uint8_t tile_tag_key = (static_cast<size_t>(tile_index) < work.tile_tags.size())
         ? work.tile_tags[static_cast<size_t>(tile_index)]
         : uint8_t { 0U };
+    const uint32_t tile_anim_signature = (tile_index >= 0
+                                             && static_cast<size_t>(tile_index) < tile_anim_signatures.size())
+        ? tile_anim_signatures[static_cast<size_t>(tile_index)]
+        : 0U;
     key[write_pos++] = static_cast<char>(color_key);
     key[write_pos++] = static_cast<char>(screen_color_key);
-    key[write_pos] = static_cast<char>(tile_tag_key);
+    key[write_pos++] = static_cast<char>(tile_tag_key);
+    std::memcpy(key.data() + write_pos, &tile_anim_signature, sizeof(uint32_t));
     return key;
 }
 
@@ -838,6 +898,9 @@ void ApplyDuplicateTilesStage(
         return;
     }
 
+    const std::vector<uint32_t> tile_anim_signatures = BuildTileAnimationSourceSignatures(work);
+    const std::vector<uint32_t> char_cycle_signatures = BuildCharCycleSignatures(work, is_ecm);
+
     std::unordered_map<std::string, int> seen_keys;
     seen_keys.reserve(static_cast<size_t>(old_count));
     std::vector<int> survivors;
@@ -845,7 +908,13 @@ void ApplyDuplicateTilesStage(
     std::vector<int> tile_remap(static_cast<size_t>(old_count), 0);
 
     for (int tile_index = 0; tile_index < old_count; ++tile_index) {
-        const std::string key = BuildTileKey(work, tile_index, is_ecm, foreground_mode);
+        const std::string key = BuildTileKey(
+            work,
+            tile_index,
+            is_ecm,
+            foreground_mode,
+            tile_anim_signatures,
+            char_cycle_signatures);
         const auto existing = seen_keys.find(key);
         if (existing != seen_keys.end()) {
             tile_remap[static_cast<size_t>(tile_index)] = existing->second;
@@ -1047,33 +1116,44 @@ void ApplyUnusedCharsStage(
 }
 
 // Returns true when `1x1` non-ECM Formulaic has two active duplicate glyphs
-// with differing per-tile colors (`PER_TILE`) or tile tags, requiring conversion
-// to Arbitrary layout so each tile keeps its own color/tag entries.
+// with differing per-tile colors (`PER_TILE`), tile tags, or TileAnimation
+// sourceTile participation, requiring conversion to Arbitrary layout so each
+// tile keeps its own color, tag, and animation identity.
 [[nodiscard]] bool HasPerTileDuplicateColorConflict(
     const WorkingState& work,
     const std::vector<bool>& active,
-    State::ForegroundColorMode foreground_mode)
+    State::ForegroundColorMode foreground_mode,
+    const std::vector<uint32_t>& char_cycle_signatures)
 {
     const int tile_limit = std::min(work.char_count, work.tile_count);
-    std::unordered_map<CharDedupKey, uint32_t, CharDedupKeyHash> seen_tile_metadata;
+    const std::vector<uint32_t> tile_anim_signatures = BuildTileAnimationSourceSignatures(work);
+    std::unordered_map<CharDedupKey, uint64_t, CharDedupKeyHash> seen_tile_metadata;
     seen_tile_metadata.reserve(static_cast<size_t>(tile_limit));
     for (int char_index = 0; char_index < tile_limit; ++char_index) {
         if (!active[static_cast<size_t>(char_index)]) {
             continue;
         }
-        const CharDedupKey key = BuildCharDedupKey(work, char_index, false, foreground_mode);
-        uint32_t metadata_signature = 0U;
+        const CharDedupKey key = BuildCharDedupKey(
+            work,
+            char_index,
+            false,
+            foreground_mode,
+            char_cycle_signatures);
+        uint64_t metadata_signature = 0ULL;
         if (foreground_mode == State::FOREGROUND_COLOR_PER_TILE) {
             if (!work.is_bitmap_hires && static_cast<size_t>(char_index) < work.tile_colors.size()) {
-                metadata_signature = static_cast<uint32_t>(
+                metadata_signature = static_cast<uint64_t>(
                     static_cast<unsigned int>(work.tile_colors[static_cast<size_t>(char_index)]) & kColorNibbleMask);
             }
             if (work.is_bitmap && static_cast<size_t>(char_index) < work.tile_screen_colors.size()) {
-                metadata_signature |= static_cast<uint32_t>(work.tile_screen_colors[static_cast<size_t>(char_index)]) << 8U;
+                metadata_signature |= static_cast<uint64_t>(work.tile_screen_colors[static_cast<size_t>(char_index)]) << 8U;
             }
         }
         if (static_cast<size_t>(char_index) < work.tile_tags.size()) {
-            metadata_signature |= static_cast<uint32_t>(work.tile_tags[static_cast<size_t>(char_index)]) << 16U;
+            metadata_signature |= static_cast<uint64_t>(work.tile_tags[static_cast<size_t>(char_index)]) << 16U;
+        }
+        if (static_cast<size_t>(char_index) < tile_anim_signatures.size()) {
+            metadata_signature |= static_cast<uint64_t>(tile_anim_signatures[static_cast<size_t>(char_index)]) << 32U;
         }
         const auto existing = seen_tile_metadata.find(key);
         if (existing != seen_tile_metadata.end()) {
@@ -1099,17 +1179,21 @@ void ApplyDuplicateCharsStage(
     const int pool_size = is_ecm ? State::ECM_CHAR_COUNT : work.char_count;
     std::vector<bool> active;
     MarkActivePhysicalSlots(work, is_ecm, keep_index_zero, active);
+    const std::vector<uint32_t> char_cycle_signatures = BuildCharCycleSignatures(work, is_ecm);
 
     const bool was_one_by_one_formula = IsOneByOneNonEcmFormulaic(work, is_ecm);
     bool converted_conflict_here = false;
     std::vector<bool> pre_conflict_active = active;
 
     // In `1x1` non-ECM Formulaic mode, tile `i` is locked to char `i`. If two
-    // duplicate glyphs carry different tile colors or tile tags, collapsing them
-    // onto one physical char requires `Arbitrary` layout so each tile keeps its own metadata.
+    // duplicate glyphs carry different tile colors, tile tags, or TileAnimation
+    // sourceTile participation, collapsing them onto one physical char requires
+    // `Arbitrary` layout so each tile keeps its own metadata.
     if (was_one_by_one_formula
-        && (foreground_mode == State::FOREGROUND_COLOR_PER_TILE || !work.tile_tags.empty())) {
-        if (HasPerTileDuplicateColorConflict(work, active, foreground_mode)) {
+        && (foreground_mode == State::FOREGROUND_COLOR_PER_TILE
+            || !work.tile_tags.empty()
+            || !work.animation_set.tileAnimations.empty())) {
+        if (HasPerTileDuplicateColorConflict(work, active, foreground_mode, char_cycle_signatures)) {
             ConvertToArbitrary(work);
             converted_conflict_here = true;
         }
@@ -1133,7 +1217,9 @@ void ApplyDuplicateCharsStage(
         is_survivor[0] = true;
         next_slot = 1;
         if (dedup_active[0]) {
-            seen_glyphs.emplace(BuildCharDedupKey(work, 0, is_ecm, foreground_mode), 0);
+            seen_glyphs.emplace(
+                BuildCharDedupKey(work, 0, is_ecm, foreground_mode, char_cycle_signatures),
+                0);
         }
     }
 
@@ -1142,7 +1228,12 @@ void ApplyDuplicateCharsStage(
         if (!dedup_active[slot]) {
             continue;
         }
-        const CharDedupKey key = BuildCharDedupKey(work, physical_char, is_ecm, foreground_mode);
+        const CharDedupKey key = BuildCharDedupKey(
+            work,
+            physical_char,
+            is_ecm,
+            foreground_mode,
+            char_cycle_signatures);
         const auto existing = seen_glyphs.find(key);
         if (existing != seen_glyphs.end()) {
             physical_remap[slot] = existing->second;

@@ -853,14 +853,15 @@ std::vector<uint16_t> mapSampleTextToTiles(
         return mapped_tiles;
     }
 
-    const bool is_c64_mapping = (state.getKeyboardMapping() == State::KEYBOARD_MAPPING_C64);
+    const bool is_default_c64_mapping = !state.hasCustomKeyMap()
+        && (state.getKeyboardMapping() == State::KEYBOARD_MAPPING_C64);
     for (const uint raw_code_point : code_points) {
         const char32_t code_point = static_cast<char32_t>(raw_code_point);
         if (code_point > 0x7FU) {
             continue;
         }
         int tile_index = -1;
-        if (is_c64_mapping && code_point >= U'A' && code_point <= U'Z') {
+        if (is_default_c64_mapping && code_point >= U'A' && code_point <= U'Z') {
             // Map ASCII 'A'..'Z' to screen codes 1..26 on default C64 Upper/Graphics ROMs
             // instead of PETSCII uppercase graphics at 65..90.
             tile_index = static_cast<int>(code_point - U'A' + 1U);
