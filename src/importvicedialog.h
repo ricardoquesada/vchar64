@@ -122,10 +122,19 @@ public:
     void done(int resultCode) override;
 
 private:
+    enum class ConfigSyncMode : uint8_t {
+        kImmediate = 0,
+        kCoalesceDrag = 1,
+    };
+
     void buildUi();
     [[nodiscard]] QWidget* buildStageArea();
     [[nodiscard]] QWidget* buildDestinationFooter();
     void connectSignals();
+    void connectCharsetSignals();
+    void connectTilesetSignals();
+    void connectMapSignals();
+    void connectBitmapAndFooterSignals();
     void applyInitialGeometry();
     void rebuildRecipesMenu();
 
@@ -142,7 +151,9 @@ private:
     void onDragCoalesceTimeout();
     void requestInspectorThumbnailRefresh();
     void flushDeferredThumbnails();
-    void applyConfigChange(const vchar64::vice::ViceRipConfig& cfg, bool fromDrag = false);
+    void applyConfigChange(
+        const vchar64::vice::ViceRipConfig& config,
+        ConfigSyncMode syncMode = ConfigSyncMode::kImmediate);
     void syncAllUiFromSession(uint32_t executedStages);
     void syncCanvasesFromSession();
     void clearAllCanvases();
@@ -167,7 +178,13 @@ private:
     [[nodiscard]] vchar64::vice::ViceRipRecipe captureCurrentRecipe() const;
     void applyRecipe(const vchar64::vice::ViceRipRecipe& recipe, bool recordUndo);
     void commitUndoAutoApplyIfChanged(const vchar64::vice::ViceRipRecipe& beforeRecipe);
-    void applyAddressToPin(ViceMemoryMapBar::PinKind kind, uint16_t address, bool fromDrag);
+    void applyAddressToPin(
+        ViceMemoryMapBar::PinKind kind,
+        uint16_t address,
+        ConfigSyncMode syncMode = ConfigSyncMode::kImmediate);
+    void applyMapDiscovery(
+        const vchar64::vice::MapDiscovery& discovery,
+        std::optional<QRect> crop);
     [[nodiscard]] vchar64::Result<void> finalizeAcceptedResult();
 
     void onBrowseClicked();

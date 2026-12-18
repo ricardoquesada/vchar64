@@ -21,6 +21,7 @@ limitations under the License.
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include <QAbstractItemView>
@@ -94,6 +95,78 @@ constexpr int kBitmapThumbW = 80;
 constexpr int kBitmapThumbH = 50;
 constexpr int kSwatchChipPx = 12;
 constexpr int kSwatchGapPx = 2;
+
+// Combo-box indices for `_formulaicPatternCombo`.
+enum class FormulaicPatternIndex : int {
+    kLinear = 0,
+    kInterleaved = 1,
+    kSheet = 2,
+};
+
+// Inclusive `[min_stride, max_stride]` bounds for `_tileInterleavedSpin`.
+struct FormulaicStrideRange {
+    int min_stride = 1;
+    int max_stride = 1;
+};
+
+// Maps a `_formulaicPatternCombo` index to `FormulaicPatternIndex`.
+[[nodiscard]] constexpr FormulaicPatternIndex FormulaicPatternFromComboIndex(int combo_index) noexcept
+{
+    switch (combo_index) {
+    case static_cast<int>(FormulaicPatternIndex::kInterleaved):
+        return FormulaicPatternIndex::kInterleaved;
+    case static_cast<int>(FormulaicPatternIndex::kSheet):
+        return FormulaicPatternIndex::kSheet;
+    case static_cast<int>(FormulaicPatternIndex::kLinear):
+    default:
+        return FormulaicPatternIndex::kLinear;
+    }
+}
+
+// Maps a `FormulaicPatternIndex` to its corresponding `State::TileLayoutMode`.
+[[nodiscard]] constexpr State::TileLayoutMode FormulaicLayoutModeForPattern(
+    FormulaicPatternIndex pattern_index) noexcept
+{
+    return (pattern_index == FormulaicPatternIndex::kSheet)
+        ? State::TILE_LAYOUT_FORMULA_SHEET
+        : State::TILE_LAYOUT_FORMULA;
+}
+
+// Computes the valid inclusive `[min_stride, max_stride]` range for
+// `_tileInterleavedSpin` given `tile_size`, `character_mode`, and `pattern_index`.
+[[nodiscard]] FormulaicStrideRange ResolveFormulaicStrideRange(
+    QSize tile_size,
+    uint8_t character_mode,
+    FormulaicPatternIndex pattern_index) noexcept
+{
+    const int raw_max_stride = vchar64::vice::FormulaicMaxInterleaved(
+        tile_size,
+        character_mode,
+        FormulaicLayoutModeForPattern(pattern_index));
+    int min_stride = 1;
+    if (pattern_index == FormulaicPatternIndex::kSheet) {
+        min_stride = std::max(1, tile_size.width());
+    } else if (pattern_index == FormulaicPatternIndex::kInterleaved) {
+        min_stride = std::min(2, raw_max_stride);
+    }
+    return FormulaicStrideRange { min_stride, std::max(min_stride, raw_max_stride) };
+}
+
+// Updates an expandable Advanced drawer button arrow/checked state and drawer visibility.
+void UpdateAdvancedDrawerUi(
+    QToolButton* toggle_button,
+    QWidget* drawer,
+    bool expanded)
+{
+    if (toggle_button != nullptr) {
+        const QSignalBlocker blocker(toggle_button);
+        toggle_button->setChecked(expanded);
+        toggle_button->setArrowType(expanded ? Qt::DownArrow : Qt::RightArrow);
+    }
+    if (drawer != nullptr) {
+        drawer->setVisible(expanded);
+    }
+}
 
 // Builds a bold uppercase-style section header label.
 [[nodiscard]] QLabel* MakeSectionHeader(const QString& title, QWidget* parent)
@@ -353,7 +426,8 @@ void ResetStepToAligned(QComboBox* step_combo, QSpinBox* spin, QSlider* slider, 
     const uint8_t* ram_64k,
     const vchar64::vice::TilesetDiscovery& discovery,
     const State* preview_state,
-    const vchar64::vice::ActiveVicSummary& active_vic)
+    const vchar64::vice::ActiveVicSummary& active_vic,
+    uint8_t character_mode)
 {
     if (ram_64k == nullptr) {
         return QIcon();
@@ -362,9 +436,8 @@ void ResetStepToAligned(QComboBox* step_combo, QSpinBox* spin, QSlider* slider, 
     const int tile_height = std::clamp(discovery.tileSize.height(), 1, 16);
     const int tile_area = tile_width * tile_height;
     const int count = std::max(1, discovery.tileCount);
-    const bool is_multicolor = (preview_state != nullptr)
-        ? (preview_state->characterMode() == State::CHARACTER_MODE_MULTICOLOR)
-        : (active_vic.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR));
+    const bool is_multicolor = (character_mode == static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR));
+    const int formulaic_char_budget = vchar64::vice::FormulaicCharBudget(character_mode);
     const std::array<QRgb, 4> palette = ResolveMiniPalette(preview_state, active_vic, is_multicolor);
 
     const int tiles_to_draw = std::min(count, 2);
@@ -381,13 +454,18 @@ void ResetStepToAligned(QComboBox* step_combo, QSpinBox* spin, QSlider* slider, 
             for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
                 uint8_t ch = 0U;
                 if (discovery.sourceKind == vchar64::vice::TilesetSourceKind::kFormulaicCharset) {
-                    const State::TileProperties props {
+                    const State::TileProperties tile_properties {
                         QSize(tile_width, tile_height),
                         discovery.tileInterleaved,
                         discovery.formulaicLayoutMode,
                         0
                     };
-                    const int resolved = State::formulaTileCharIndex(props, tile_index, sub_x, sub_y, 256);
+                    const int resolved = State::formulaTileCharIndex(
+                        tile_properties,
+                        tile_index,
+                        sub_x,
+                        sub_y,
+                        formulaic_char_budget);
                     ch = (resolved >= 0) ? static_cast<uint8_t>(resolved & 0xFF) : uint8_t { 0U };
                 } else if (discovery.sourceKind == vchar64::vice::TilesetSourceKind::kLiveScreenBlocks
                     && static_cast<size_t>((tile_index + 1) * tile_area) <= discovery.extractedTileTable.size()) {
@@ -518,295 +596,17 @@ void ViceInspectorPanel::syncFromSession(
     _allowUnaligned = allow_unaligned;
     _validSnapshot = valid_snapshot;
 
-    const vchar64::vice::ViceRipConfig& cfg = session.config();
-    const bool is_bitmap = cfg.pictureRipMode;
-    const bool is_formulaic = !is_bitmap && (cfg.tilesetMode == vchar64::vice::ViceTilesetMode::kFormulaic);
-    const bool is_tile_table = !is_bitmap && (cfg.tilesetMode == vchar64::vice::ViceTilesetMode::kTileTable);
-    const bool is_multi_char = is_formulaic || is_tile_table;
-    const bool is_custom_map = !is_bitmap && (cfg.mapRamAddress >= 0);
-    _cachedCharacterMode = cfg.characterMode;
-
-    const int max_cs = _allowUnaligned ? 0xFFFF : kMaxCharsetOffset;
-    const int max_sr = _allowUnaligned ? 0xFFFF : kMaxScreenRamOffset;
-    const int clamped_cs = std::clamp(static_cast<int>(cfg.charsetOrBitmapAddress), 0, max_cs);
-    const int clamped_sr = std::clamp(static_cast<int>(cfg.screenRamAddress), 0, max_sr);
-
-    {
-        const QSignalBlocker b1(_charsetAddrSpin);
-        const QSignalBlocker b2(_charsetSlider);
-        const QSignalBlocker b3(_screenAddrSpin);
-        const QSignalBlocker b4(_screenSlider);
-        const QSignalBlocker b5(_charModeCombo);
-        const QSignalBlocker b6(_fgModeCombo);
-        const QSignalBlocker b7(_allowUnalignedCheck);
-        const QSignalBlocker b8(_customColorRamCheck);
-        const QSignalBlocker b9(_colorRamAddrSpin);
-        const QSignalBlocker b10(_layoutStandardRadio);
-        const QSignalBlocker b10f(_layoutFormulaicRadio);
-        const QSignalBlocker b11(_layoutTileTableRadio);
-        const QSignalBlocker b11p(_formulaicPatternCombo);
-        const QSignalBlocker b11i(_tileInterleavedSpin);
-        const QSignalBlocker b12(_tileTableAddrSpin);
-        const QSignalBlocker b13(_tileTableSlider);
-        const QSignalBlocker b14(_tileWidthSpin);
-        const QSignalBlocker b15(_tileHeightSpin);
-        const QSignalBlocker b16(_tileCountSpin);
-        const QSignalBlocker b17(_tileLayoutCombo);
-        const QSignalBlocker b18(_tileColorRamCheck);
-        const QSignalBlocker b19(_tileColorRamAddrSpin);
-        const QSignalBlocker b20(_materialsRamCheck);
-        const QSignalBlocker b21(_materialsRamAddrSpin);
-        const QSignalBlocker b22(_materialsHighNibbleCheck);
-        const QSignalBlocker b23(_mapSourceScreenRadio);
-        const QSignalBlocker b24(_mapSourceCustomRadio);
-        const QSignalBlocker b25(_mapAddrSpin);
-        const QSignalBlocker b26(_mapSlider);
-        const QSignalBlocker b27(_mapWidthSpin);
-        const QSignalBlocker b28(_mapHeightSpin);
-        const QSignalBlocker b29(_mapLayoutCombo);
-        const QSignalBlocker b30(_map16BitCheck);
-        const QSignalBlocker b31(_bitmapAddrSpin);
-        const QSignalBlocker b32(_bitmapSlider);
-        const QSignalBlocker b33(_bitmapScreenAddrSpin);
-        const QSignalBlocker b34(_bitmapHiResRadio);
-        const QSignalBlocker b35(_bitmapMulticolorRadio);
-        const QSignalBlocker b36(_bitmapAllowUnalignedCheck);
-        const QSignalBlocker b37(_bitmapCustomColorRamCheck);
-        const QSignalBlocker b38(_bitmapColorRamAddrSpin);
-
-        _allowUnalignedCheck->setChecked(_allowUnaligned);
-        _bitmapAllowUnalignedCheck->setChecked(_allowUnaligned);
-        _charsetAddrSpin->setMaximum(max_cs);
-        _charsetSlider->setMaximum(max_cs);
-        _screenAddrSpin->setMaximum(max_sr);
-        _screenSlider->setMaximum(max_sr);
-        _bitmapAddrSpin->setMaximum(max_cs);
-        _bitmapSlider->setMaximum(max_cs);
-        _bitmapScreenAddrSpin->setMaximum(max_sr);
-
-        if (!_allowUnaligned) {
-            ResetStepToAligned(_charsetStepCombo, _charsetAddrSpin, _charsetSlider, 2048);
-            ResetStepToAligned(_screenStepCombo, _screenAddrSpin, _screenSlider, 1024);
-        }
-
-        _charsetAddrSpin->setValue(clamped_cs);
-        _charsetSlider->setValue(clamped_cs);
-        _screenAddrSpin->setValue(clamped_sr);
-        _screenSlider->setValue(clamped_sr);
-        _bitmapAddrSpin->setValue(clamped_cs);
-        _bitmapSlider->setValue(clamped_cs);
-        _bitmapScreenAddrSpin->setValue(clamped_sr);
-
-        if (is_bitmap) {
-            const bool is_bm_mc = (cfg.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_MULTICOLOR))
-                || (cfg.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR));
-            _charModeCombo->setCurrentIndex(is_bm_mc ? 1 : 0);
-            _bitmapMulticolorRadio->setChecked(is_bm_mc);
-            _bitmapHiResRadio->setChecked(!is_bm_mc);
-        } else {
-            _charModeCombo->setCurrentIndex(std::clamp(static_cast<int>(cfg.characterMode), 0, 2));
-            const bool is_bm_mc = (cfg.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR));
-            _bitmapMulticolorRadio->setChecked(is_bm_mc);
-            _bitmapHiResRadio->setChecked(!is_bm_mc);
-        }
-
-        const State::ForegroundColorMode fg_mode = (cfg.foregroundColorMode <= static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_CHAR_DEF))
-            ? static_cast<State::ForegroundColorMode>(cfg.foregroundColorMode)
-            : State::FOREGROUND_COLOR_PER_CHAR;
-        _fgModeCombo->setCurrentIndex(vchar64::vice::LegacyComboIndexForForegroundMode(fg_mode));
-
-        const bool has_custom_cram = (cfg.colorRamAddress >= 0);
-        _customColorRamCheck->setChecked(has_custom_cram);
-        _bitmapCustomColorRamCheck->setChecked(has_custom_cram);
-        if (has_custom_cram) {
-            const int cram_val = std::clamp(cfg.colorRamAddress, 0, 0xFFFF);
-            _colorRamAddrSpin->setValue(cram_val);
-            _bitmapColorRamAddrSpin->setValue(cram_val);
-        }
-
-        // Tileset stage.
-        _layoutStandardRadio->setChecked(!is_multi_char);
-        _layoutFormulaicRadio->setChecked(is_formulaic);
-        _layoutTileTableRadio->setChecked(is_tile_table);
-        _tileTableAddrSpin->setValue(std::clamp(static_cast<int>(cfg.tileTableAddress), 0, 0xFFFF));
-        _tileTableSlider->setValue(std::clamp(static_cast<int>(cfg.tileTableAddress), 0, 0xFFFF));
-        if (valid_snapshot) {
-            _tileWidthSpin->setValue(std::clamp(cfg.tileSize.width(), 1, kMaxUiTileDimension));
-            _tileHeightSpin->setValue(std::clamp(cfg.tileSize.height(), 1, kMaxUiTileDimension));
-        }
-        _tileCountSpin->setValue(std::clamp(cfg.tileCount, 1, State::kMaxArbitraryTiles));
-        _tileLayoutCombo->setCurrentIndex(std::clamp(static_cast<int>(cfg.tileLayout), 0, 3));
-        const int pattern_idx = (cfg.formulaicLayoutMode == State::TILE_LAYOUT_FORMULA_SHEET)
-            ? 2
-            : ((cfg.tileInterleaved > 1) ? 1 : 0);
-        _formulaicPatternCombo->setCurrentIndex(pattern_idx);
-        const int max_stride = vchar64::vice::FormulaicMaxInterleaved(
-            QSize(_tileWidthSpin->value(), _tileHeightSpin->value()),
-            cfg.characterMode,
-            cfg.formulaicLayoutMode);
-        const int min_stride = (pattern_idx == 2)
-            ? _tileWidthSpin->value()
-            : ((pattern_idx == 1) ? std::min(2, max_stride) : 1);
-        _tileInterleavedSpin->setRange(min_stride, std::max(min_stride, max_stride));
-        _tileInterleavedSpin->setValue(std::clamp(cfg.tileInterleaved, min_stride, std::max(min_stride, max_stride)));
-        updateFormulaicControlsUi(cfg.characterMode);
-
-        const bool has_tile_colors = (cfg.tileOrCharColorRamAddress >= 0);
-        _tileColorRamCheck->setChecked(has_tile_colors);
-        if (has_tile_colors) {
-            _tileColorRamAddrSpin->setValue(std::clamp(cfg.tileOrCharColorRamAddress, 0, 0xFFFF));
-        }
-        const bool has_materials = (cfg.charMaterialsRamAddress >= 0);
-        _materialsRamCheck->setChecked(has_materials);
-        if (has_materials) {
-            _materialsRamAddrSpin->setValue(std::clamp(cfg.charMaterialsRamAddress, 0, 0xFFFF));
-        }
-        _materialsHighNibbleCheck->setChecked(cfg.charMaterialsHighNibble);
-
-        // Map stage.
-        _mapSourceCustomRadio->setChecked(is_custom_map);
-        _mapSourceScreenRadio->setChecked(!is_custom_map);
-        if (is_custom_map) {
-            const int map_addr = std::clamp(cfg.mapRamAddress, 0, 0xFFFF);
-            _mapAddrSpin->setValue(map_addr);
-            _mapSlider->setValue(map_addr);
-            _mapWidthSpin->setValue(std::clamp(cfg.mapSize.width(), 1, kMaxUiMapDimension));
-            _mapHeightSpin->setValue(std::clamp(cfg.mapSize.height(), 1, kMaxUiMapDimension));
-        }
-        _mapLayoutCombo->setCurrentIndex(std::clamp(static_cast<int>(cfg.mapLayout), 0, 2));
-        _map16BitCheck->setChecked(cfg.map16BitLE);
-    }
-
-    // Auto-expand Advanced drawers only on rising edge of non-default options.
+    const vchar64::vice::ViceRipConfig& config = session.config();
+    _cachedCharacterMode = config.characterMode;
     if (!valid_snapshot) {
         _hadNonDefaultCharsetAdvanced = false;
         _hadNonDefaultTilesAdvanced = false;
-    } else {
-        const bool has_cs_adv = _allowUnaligned || (cfg.colorRamAddress >= 0);
-        if (has_cs_adv && !_hadNonDefaultCharsetAdvanced && !_charsetAdvancedToggle->isChecked()) {
-            updateAdvancedDrawerUi(_charsetAdvancedToggle, _charsetAdvancedDrawer, true);
-        }
-        _hadNonDefaultCharsetAdvanced = has_cs_adv;
-
-        const bool has_tl_adv = (cfg.tileOrCharColorRamAddress >= 0) || (cfg.charMaterialsRamAddress >= 0);
-        if (has_tl_adv && !_hadNonDefaultTilesAdvanced && !_tilesAdvancedToggle->isChecked()) {
-            updateAdvancedDrawerUi(_tilesAdvancedToggle, _tilesAdvancedDrawer, true);
-        }
-        _hadNonDefaultTilesAdvanced = has_tl_adv;
     }
 
-    // VIC Bank pills.
-    const int current_bank = (clamped_sr >> 14) & 0x03;
-    for (size_t i = 0U; i < _vicBankBtns.size(); ++i) {
-        const QSignalBlocker blocker(_vicBankBtns[i]);
-        _vicBankBtns[i]->setChecked(static_cast<int>(i) == current_bank);
-        _vicBankBtns[i]->setEnabled(valid_snapshot);
-    }
-
-    // Palette swatches.
-    const std::array<uint8_t, 64> vic = session.effectiveVicRegisters();
-    const uint8_t fg = vchar64::vice::EffectiveGlobalForeground(session.paletteOverrides());
-    _swatchBg->setColorIndex(static_cast<int>(vic[0x21U] & 0x0FU));
-    _swatchMc1->setColorIndex(static_cast<int>(vic[0x22U] & 0x0FU));
-    _swatchMc2->setColorIndex(static_cast<int>(vic[0x23U] & 0x0FU));
-    _swatchBg3->setColorIndex(static_cast<int>(vic[0x24U] & 0x0FU));
-    _swatchFg->setColorIndex(static_cast<int>(fg & 0x0FU));
-    _bitmapSwatchBg->setColorIndex(static_cast<int>(vic[0x21U] & 0x0FU));
-
-    const bool is_mc = !is_bitmap && (cfg.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR));
-    const bool is_ecm = !is_bitmap && (cfg.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_EXTENDED_COLOR));
-    _labelBg->setText(is_ecm ? tr("BG0:") : tr("BG:"));
-    _labelMc1->setText(is_ecm ? tr("BG1:") : tr("MC1:"));
-    _labelMc2->setText(is_ecm ? tr("BG2:") : tr("MC2:"));
-    _labelMc1->setVisible(is_mc || is_ecm);
-    _swatchMc1->setVisible(is_mc || is_ecm);
-    _labelMc2->setVisible(is_mc || is_ecm);
-    _swatchMc2->setVisible(is_mc || is_ecm);
-    _labelBg3->setVisible(is_ecm);
-    _swatchBg3->setVisible(is_ecm);
-    _labelFg->setVisible(!is_bitmap);
-    _swatchFg->setVisible(!is_bitmap);
-    _bitmapBgRowWidget->setVisible(_bitmapMulticolorRadio->isChecked());
-
-    // Visibility & enabled states across stages.
-    _tileGeometryWidget->setVisible(is_multi_char);
-    _tileCountSpin->setVisible(is_tile_table);
-    _formulaicControlsWidget->setVisible(is_formulaic);
-    _tileTableControlsWidget->setVisible(is_tile_table);
-    _customMapControlsWidget->setVisible(is_custom_map);
-
-    _charsetPrevBtn->setEnabled(valid_snapshot);
-    _charsetAddrSpin->setEnabled(valid_snapshot);
-    _charsetNextBtn->setEnabled(valid_snapshot);
-    _charsetSlider->setEnabled(valid_snapshot);
-    _screenPrevBtn->setEnabled(valid_snapshot);
-    _screenAddrSpin->setEnabled(valid_snapshot);
-    _screenNextBtn->setEnabled(valid_snapshot);
-    _screenSlider->setEnabled(valid_snapshot);
-    _charModeCombo->setEnabled(valid_snapshot && !is_bitmap);
-    _fgModeCombo->setEnabled(valid_snapshot && !is_bitmap);
-    _swatchBg->setEnabled(valid_snapshot);
-    _swatchMc1->setEnabled(valid_snapshot);
-    _swatchMc2->setEnabled(valid_snapshot);
-    _swatchBg3->setEnabled(valid_snapshot);
-    _swatchFg->setEnabled(valid_snapshot);
-    _resetColorsBtn->setEnabled(valid_snapshot);
-    _allowUnalignedCheck->setEnabled(valid_snapshot);
-    _charsetStepCombo->setEnabled(valid_snapshot);
-    _screenStepCombo->setEnabled(valid_snapshot);
-    _customColorRamCheck->setEnabled(valid_snapshot);
-    _colorRamAddrSpin->setEnabled(valid_snapshot && _customColorRamCheck->isChecked());
-
-    _scanTilesetsBtn->setEnabled(valid_snapshot && !is_bitmap);
-    _layoutStandardRadio->setEnabled(valid_snapshot);
-    _layoutFormulaicRadio->setEnabled(valid_snapshot);
-    _layoutTileTableRadio->setEnabled(valid_snapshot);
-    _tileWidthSpin->setEnabled(valid_snapshot && is_multi_char);
-    _tileHeightSpin->setEnabled(valid_snapshot && is_multi_char);
-    _formulaicPatternCombo->setEnabled(valid_snapshot && is_formulaic);
-    _tileInterleavedSpin->setEnabled(valid_snapshot && is_formulaic && (_formulaicPatternCombo->currentIndex() != 0));
-    _tileTablePrevBtn->setEnabled(valid_snapshot && is_tile_table);
-    _tileTableAddrSpin->setEnabled(valid_snapshot && is_tile_table);
-    _tileTableNextBtn->setEnabled(valid_snapshot && is_tile_table);
-    _tileTableSlider->setEnabled(valid_snapshot && is_tile_table);
-    _tileCountSpin->setEnabled(valid_snapshot && is_tile_table);
-    _tileLayoutCombo->setEnabled(valid_snapshot && is_tile_table);
-    _tileColorRamCheck->setEnabled(valid_snapshot && !is_bitmap);
-    _tileColorRamAddrSpin->setEnabled(valid_snapshot && !is_bitmap && _tileColorRamCheck->isChecked());
-    _materialsRamCheck->setEnabled(valid_snapshot && !is_bitmap);
-    _materialsRamAddrSpin->setEnabled(valid_snapshot && !is_bitmap && _materialsRamCheck->isChecked());
-    _materialsHighNibbleCheck->setEnabled(valid_snapshot && !is_bitmap && _materialsRamCheck->isChecked());
-
-    _scanMapsBtn->setEnabled(valid_snapshot && !is_bitmap);
-    _mapSourceScreenRadio->setEnabled(valid_snapshot && !is_bitmap);
-    _mapSourceCustomRadio->setEnabled(valid_snapshot && !is_bitmap);
-    const bool custom_map_enabled = valid_snapshot && !is_bitmap && is_custom_map;
-    _mapPrevBtn->setEnabled(custom_map_enabled);
-    _mapAddrSpin->setEnabled(custom_map_enabled);
-    _mapNextBtn->setEnabled(custom_map_enabled);
-    _mapSlider->setEnabled(custom_map_enabled);
-    _mapStepCombo->setEnabled(custom_map_enabled);
-    _mapWidthSpin->setEnabled(custom_map_enabled);
-    _mapWidthHalfBtn->setEnabled(custom_map_enabled);
-    _mapWidthDoubleBtn->setEnabled(custom_map_enabled);
-    _mapHeightSpin->setEnabled(custom_map_enabled);
-    _mapAutoHeightBtn->setEnabled(custom_map_enabled);
-    _mapLayoutCombo->setEnabled(custom_map_enabled);
-    _map16BitCheck->setEnabled(custom_map_enabled);
-
-    _bitmapPrevBtn->setEnabled(valid_snapshot);
-    _bitmapAddrSpin->setEnabled(valid_snapshot);
-    _bitmapNextBtn->setEnabled(valid_snapshot);
-    _bitmapSlider->setEnabled(valid_snapshot);
-    _bitmapScreenPrevBtn->setEnabled(valid_snapshot);
-    _bitmapScreenAddrSpin->setEnabled(valid_snapshot);
-    _bitmapScreenNextBtn->setEnabled(valid_snapshot);
-    _bitmapHiResRadio->setEnabled(valid_snapshot);
-    _bitmapMulticolorRadio->setEnabled(valid_snapshot);
-    _bitmapSwatchBg->setEnabled(valid_snapshot);
-    _bitmapAllowUnalignedCheck->setEnabled(valid_snapshot);
-    _bitmapCustomColorRamCheck->setEnabled(valid_snapshot);
-    _bitmapColorRamAddrSpin->setEnabled(valid_snapshot && _bitmapCustomColorRamCheck->isChecked());
+    syncCharsetControls(session);
+    syncTilesetControls(config);
+    syncMapControls(config);
+    syncBitmapControls(session);
 }
 
 void ViceInspectorPanel::setActiveVicSummary(
@@ -903,10 +703,18 @@ void ViceInspectorPanel::refreshThumbnails(
     }
 
     // 2. Tileset thumbnails.
+    const uint8_t tileset_character_mode = (preview_state != nullptr)
+        ? static_cast<uint8_t>(preview_state->characterMode())
+        : _activeVic.characterMode;
     const int tileset_count = std::min(_tilesetListWidget->count(), static_cast<int>(_tilesets.size()));
     for (int i = 0; i < tileset_count; ++i) {
         if (QListWidgetItem* const item = _tilesetListWidget->item(i)) {
-            item->setIcon(RenderTilesetThumb(ram_64k, _tilesets[static_cast<size_t>(i)], preview_state, _activeVic));
+            item->setIcon(RenderTilesetThumb(
+                ram_64k,
+                _tilesets[static_cast<size_t>(i)],
+                preview_state,
+                _activeVic,
+                tileset_character_mode));
         }
     }
 
@@ -1039,14 +847,17 @@ vchar64::vice::ViceTileLayout ViceInspectorPanel::rememberedTileLayout() const n
 
 State::TileLayoutMode ViceInspectorPanel::rememberedFormulaicLayoutMode() const noexcept
 {
-    return (_formulaicPatternCombo != nullptr && _formulaicPatternCombo->currentIndex() == 2)
-        ? State::TILE_LAYOUT_FORMULA_SHEET
-        : State::TILE_LAYOUT_FORMULA;
+    if (_formulaicPatternCombo == nullptr) {
+        return State::TILE_LAYOUT_FORMULA;
+    }
+    return FormulaicLayoutModeForPattern(
+        FormulaicPatternFromComboIndex(_formulaicPatternCombo->currentIndex()));
 }
 
 int ViceInspectorPanel::rememberedTileInterleaved() const noexcept
 {
-    if (_formulaicPatternCombo != nullptr && _formulaicPatternCombo->currentIndex() == 0) {
+    if (_formulaicPatternCombo != nullptr
+        && FormulaicPatternFromComboIndex(_formulaicPatternCombo->currentIndex()) == FormulaicPatternIndex::kLinear) {
         return 1;
     }
     return (_tileInterleavedSpin != nullptr) ? _tileInterleavedSpin->value() : 1;
@@ -1354,14 +1165,14 @@ QWidget* ViceInspectorPanel::buildCharsetPage()
     bank_row->setSpacing(3);
     static constexpr std::array<const char*, 4> kBankLabels { "B0", "B1", "B2", "B3" };
     for (size_t i = 0U; i < _vicBankBtns.size(); ++i) {
-        auto* const btn = MakeCompactPushButton(
+        QPushButton* const button = MakeCompactPushButton(
             QString::fromLatin1(kBankLabels[i]),
             _charsetAdvancedDrawer,
             QStringLiteral("vicBankButton%1").arg(i));
-        btn->setCheckable(true);
-        btn->setToolTip(tr("VIC Bank %1 ($%2)").arg(i).arg(static_cast<unsigned int>(i) * 0x4000U, 4, 16, QLatin1Char('0')).toUpper());
-        _vicBankBtns[i] = btn;
-        bank_row->addWidget(btn);
+        button->setCheckable(true);
+        button->setToolTip(tr("VIC Bank %1 ($%2)").arg(i).arg(static_cast<unsigned int>(i) * 0x4000U, 4, 16, QLatin1Char('0')).toUpper());
+        _vicBankBtns[i] = button;
+        bank_row->addWidget(button);
     }
     bank_row->addStretch(1);
     adv->addLayout(bank_row);
@@ -1463,9 +1274,9 @@ QWidget* ViceInspectorPanel::buildTilesetPage()
 
     // Shared multi-character geometry row (visible for Formulaic and Tile Table).
     _tileGeometryWidget = new QWidget(page);
-    auto* const geom_row = new QHBoxLayout(_tileGeometryWidget);
-    geom_row->setContentsMargins(0, 0, 0, 0);
-    geom_row->setSpacing(4);
+    auto* const geometry_row = new QHBoxLayout(_tileGeometryWidget);
+    geometry_row->setContentsMargins(0, 0, 0, 0);
+    geometry_row->setSpacing(4);
     _tileWidthSpin = new QSpinBox(_tileGeometryWidget);
     _tileWidthSpin->setObjectName(QStringLiteral("tileWidthSpin"));
     _tileWidthSpin->setRange(1, kMaxUiTileDimension);
@@ -1481,29 +1292,29 @@ QWidget* ViceInspectorPanel::buildTilesetPage()
     _tileCountSpin->setRange(1, State::kMaxArbitraryTiles);
     _tileCountSpin->setValue(64);
     _tileCountSpin->setPrefix(tr("N:"));
-    geom_row->addWidget(_tileWidthSpin, 1);
-    geom_row->addWidget(_tileHeightSpin, 1);
-    geom_row->addWidget(_tileCountSpin, 1);
+    geometry_row->addWidget(_tileWidthSpin, 1);
+    geometry_row->addWidget(_tileHeightSpin, 1);
+    geometry_row->addWidget(_tileCountSpin, 1);
     _tileGeometryWidget->setVisible(false);
     layout->addWidget(_tileGeometryWidget);
 
     // Formulaic-specific controls (Linear / Interleaved / 2D Sheet).
     _formulaicControlsWidget = new QWidget(page);
     _formulaicControlsWidget->setObjectName(QStringLiteral("formulaicControlsWidget"));
-    auto* const fm_vbox = new QVBoxLayout(_formulaicControlsWidget);
-    fm_vbox->setContentsMargins(0, 0, 0, 0);
-    fm_vbox->setSpacing(5);
+    auto* const formulaic_layout = new QVBoxLayout(_formulaicControlsWidget);
+    formulaic_layout->setContentsMargins(0, 0, 0, 0);
+    formulaic_layout->setSpacing(5);
 
-    auto* const pat_row = new QHBoxLayout();
-    pat_row->setSpacing(4);
-    pat_row->addWidget(new QLabel(tr("Pattern:"), _formulaicControlsWidget));
+    auto* const pattern_row = new QHBoxLayout();
+    pattern_row->setSpacing(4);
+    pattern_row->addWidget(new QLabel(tr("Pattern:"), _formulaicControlsWidget));
     _formulaicPatternCombo = new QComboBox(_formulaicControlsWidget);
     _formulaicPatternCombo->setObjectName(QStringLiteral("formulaicPatternCombo"));
     _formulaicPatternCombo->addItem(tr("Linear"));
     _formulaicPatternCombo->addItem(tr("Interleaved"));
     _formulaicPatternCombo->addItem(tr("2D Sheet"));
-    pat_row->addWidget(_formulaicPatternCombo, 1);
-    fm_vbox->addLayout(pat_row);
+    pattern_row->addWidget(_formulaicPatternCombo, 1);
+    formulaic_layout->addLayout(pattern_row);
 
     auto* const stride_row = new QHBoxLayout();
     stride_row->setSpacing(4);
@@ -1516,13 +1327,13 @@ QWidget* ViceInspectorPanel::buildTilesetPage()
         tr("Linear = 1; Interleaved = char step between planes (2..max); 2D Sheet = sheet width in chars (e.g. 16)"));
     stride_row->addWidget(_tileInterleavedLabel);
     stride_row->addWidget(_tileInterleavedSpin, 1);
-    fm_vbox->addLayout(stride_row);
+    formulaic_layout->addLayout(stride_row);
 
     _formulaicSummaryLabel = new QLabel(_formulaicControlsWidget);
     _formulaicSummaryLabel->setObjectName(QStringLiteral("formulaicSummaryLabel"));
     _formulaicSummaryLabel->setWordWrap(true);
     _formulaicSummaryLabel->setStyleSheet(QStringLiteral("QLabel { color: palette(placeholderText); font-size: 11px; }"));
-    fm_vbox->addWidget(_formulaicSummaryLabel);
+    formulaic_layout->addWidget(_formulaicSummaryLabel);
 
     _formulaicControlsWidget->setVisible(false);
     layout->addWidget(_formulaicControlsWidget);
@@ -1874,6 +1685,14 @@ void ViceInspectorPanel::connectSignals()
         }
     });
 
+    connectCharsetSignals();
+    connectTilesetSignals();
+    connectMapSignals();
+    connectBitmapSignals();
+}
+
+void ViceInspectorPanel::connectCharsetSignals()
+{
     // Stage 0: Charset & Palette candidates.
     connect(_charsetListWidget, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
         if (item == nullptr) {
@@ -2019,7 +1838,6 @@ void ViceInspectorPanel::connectSignals()
     connect(_swatchMc2, &ColorRectWidget::clicked, this, [this]() { emit swatchClicked(static_cast<int>(SwatchSlot::kMc2)); });
     connect(_swatchBg3, &ColorRectWidget::clicked, this, [this]() { emit swatchClicked(static_cast<int>(SwatchSlot::kBg3)); });
     connect(_swatchFg, &ColorRectWidget::clicked, this, [this]() { emit swatchClicked(static_cast<int>(SwatchSlot::kFg)); });
-    connect(_bitmapSwatchBg, &ColorRectWidget::clicked, this, [this]() { emit swatchClicked(static_cast<int>(SwatchSlot::kBg)); });
     connect(_resetColorsBtn, &QPushButton::clicked, this, &ViceInspectorPanel::resetColorsRequested);
 
     for (size_t i = 0U; i < _vicBankBtns.size(); ++i) {
@@ -2028,10 +1846,9 @@ void ViceInspectorPanel::connectSignals()
         });
     }
     connect(_charsetAdvancedToggle, &QToolButton::toggled, this, [this](bool expanded) {
-        updateAdvancedDrawerUi(_charsetAdvancedToggle, _charsetAdvancedDrawer, expanded);
+        UpdateAdvancedDrawerUi(_charsetAdvancedToggle, _charsetAdvancedDrawer, expanded);
     });
     connect(_allowUnalignedCheck, &QCheckBox::toggled, this, &ViceInspectorPanel::allowUnalignedToggled);
-    connect(_bitmapAllowUnalignedCheck, &QCheckBox::toggled, this, &ViceInspectorPanel::allowUnalignedToggled);
     connect(_charsetStepCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int index) {
         if (index < 0) {
             return;
@@ -2071,17 +1888,10 @@ void ViceInspectorPanel::connectSignals()
             emit customColorRamChanged(true, value);
         }
     });
-    connect(_bitmapCustomColorRamCheck, &QCheckBox::toggled, this, [this](bool checked) {
-        _bitmapColorRamAddrSpin->setEnabled(_validSnapshot && checked);
-        emit customColorRamChanged(checked, _bitmapColorRamAddrSpin->value());
-    });
-    connect(_bitmapColorRamAddrSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int value) {
-        if (_bitmapCustomColorRamCheck->isChecked()) {
-            emit customColorRamChanged(true, value);
-        }
-    });
+}
 
-    // Stage 1: Tileset candidates & controls.
+void ViceInspectorPanel::connectTilesetSignals()
+{
     connect(_scanTilesetsBtn, &QPushButton::clicked, this, &ViceInspectorPanel::scanTilesetsRequested);
     connect(_tilesetListWidget, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
         if (item == nullptr) {
@@ -2153,11 +1963,12 @@ void ViceInspectorPanel::connectSignals()
 
     const auto emit_formulaic_geometry = [this]() {
         const QSize tile_size(_tileWidthSpin->value(), _tileHeightSpin->value());
-        const int pattern_idx = _formulaicPatternCombo->currentIndex();
-        const State::TileLayoutMode layout_mode = (pattern_idx == 2)
-            ? State::TILE_LAYOUT_FORMULA_SHEET
-            : State::TILE_LAYOUT_FORMULA;
-        const int stride = (pattern_idx == 0) ? 1 : _tileInterleavedSpin->value();
+        const FormulaicPatternIndex pattern_index = FormulaicPatternFromComboIndex(
+            _formulaicPatternCombo->currentIndex());
+        const State::TileLayoutMode layout_mode = FormulaicLayoutModeForPattern(pattern_index);
+        const int stride = (pattern_index == FormulaicPatternIndex::kLinear)
+            ? 1
+            : _tileInterleavedSpin->value();
         updateFormulaicControlsUi(_cachedCharacterMode);
         emit formulaicGeometryChanged(tile_size, layout_mode, stride);
     };
@@ -2167,75 +1978,55 @@ void ViceInspectorPanel::connectSignals()
             _tileCountSpin->value(),
             TileLayoutForComboIndex(_tileLayoutCombo->currentIndex()));
     };
-    connect(_tileWidthSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this, emit_formulaic_geometry, emit_tile_table_geometry](int) {
+    const auto on_tile_dimension_changed = [this, emit_formulaic_geometry, emit_tile_table_geometry](int) {
         if (_layoutFormulaicRadio->isChecked()) {
-            const State::TileLayoutMode layout_mode = rememberedFormulaicLayoutMode();
-            const int max_stride = vchar64::vice::FormulaicMaxInterleaved(
+            const FormulaicPatternIndex pattern_index = FormulaicPatternFromComboIndex(
+                _formulaicPatternCombo->currentIndex());
+            const FormulaicStrideRange stride_range = ResolveFormulaicStrideRange(
                 QSize(_tileWidthSpin->value(), _tileHeightSpin->value()),
                 _cachedCharacterMode,
-                layout_mode);
-            const int pattern_idx = _formulaicPatternCombo->currentIndex();
-            const int min_stride = (pattern_idx == 2)
-                ? _tileWidthSpin->value()
-                : ((pattern_idx == 1) ? std::min(2, max_stride) : 1);
+                pattern_index);
             {
                 const QSignalBlocker blocker(_tileInterleavedSpin);
-                _tileInterleavedSpin->setRange(min_stride, std::max(min_stride, max_stride));
-                if (_tileInterleavedSpin->value() < min_stride || _tileInterleavedSpin->value() > max_stride) {
-                    _tileInterleavedSpin->setValue(std::clamp(_tileInterleavedSpin->value(), min_stride, std::max(min_stride, max_stride)));
+                _tileInterleavedSpin->setRange(stride_range.min_stride, stride_range.max_stride);
+                const int clamped_stride = std::clamp(
+                    _tileInterleavedSpin->value(),
+                    stride_range.min_stride,
+                    stride_range.max_stride);
+                if (_tileInterleavedSpin->value() != clamped_stride) {
+                    _tileInterleavedSpin->setValue(clamped_stride);
                 }
             }
             emit_formulaic_geometry();
         } else {
             emit_tile_table_geometry();
         }
-    });
-    connect(_tileHeightSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this, emit_formulaic_geometry, emit_tile_table_geometry](int) {
-        if (_layoutFormulaicRadio->isChecked()) {
-            const State::TileLayoutMode layout_mode = rememberedFormulaicLayoutMode();
-            const int max_stride = vchar64::vice::FormulaicMaxInterleaved(
-                QSize(_tileWidthSpin->value(), _tileHeightSpin->value()),
-                _cachedCharacterMode,
-                layout_mode);
-            const int pattern_idx = _formulaicPatternCombo->currentIndex();
-            const int min_stride = (pattern_idx == 2)
-                ? _tileWidthSpin->value()
-                : ((pattern_idx == 1) ? std::min(2, max_stride) : 1);
-            {
-                const QSignalBlocker blocker(_tileInterleavedSpin);
-                _tileInterleavedSpin->setRange(min_stride, std::max(min_stride, max_stride));
-                if (_tileInterleavedSpin->value() < min_stride || _tileInterleavedSpin->value() > max_stride) {
-                    _tileInterleavedSpin->setValue(std::clamp(_tileInterleavedSpin->value(), min_stride, std::max(min_stride, max_stride)));
-                }
-            }
-            emit_formulaic_geometry();
-        } else {
-            emit_tile_table_geometry();
-        }
-    });
+    };
+    connect(_tileWidthSpin, qOverload<int>(&QSpinBox::valueChanged), this, on_tile_dimension_changed);
+    connect(_tileHeightSpin, qOverload<int>(&QSpinBox::valueChanged), this, on_tile_dimension_changed);
     connect(_formulaicPatternCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, emit_formulaic_geometry](int index) {
+        const FormulaicPatternIndex pattern_index = FormulaicPatternFromComboIndex(index);
         const QSize tile_size(_tileWidthSpin->value(), _tileHeightSpin->value());
-        const State::TileLayoutMode layout_mode = (index == 2)
-            ? State::TILE_LAYOUT_FORMULA_SHEET
-            : State::TILE_LAYOUT_FORMULA;
-        const int max_stride = vchar64::vice::FormulaicMaxInterleaved(tile_size, _cachedCharacterMode, layout_mode);
-        const int min_stride = (index == 2)
-            ? tile_size.width()
-            : ((index == 1) ? std::min(2, max_stride) : 1);
+        const FormulaicStrideRange stride_range = ResolveFormulaicStrideRange(
+            tile_size,
+            _cachedCharacterMode,
+            pattern_index);
         {
             const QSignalBlocker blocker(_tileInterleavedSpin);
-            _tileInterleavedSpin->setRange(min_stride, std::max(min_stride, max_stride));
-            if (index == 0) {
+            _tileInterleavedSpin->setRange(stride_range.min_stride, stride_range.max_stride);
+            if (pattern_index == FormulaicPatternIndex::kLinear) {
                 _tileInterleavedSpin->setValue(1);
-            } else if (index == 1) {
-                const int default_interleaved = std::clamp(max_stride, min_stride, std::max(min_stride, max_stride));
-                _tileInterleavedSpin->setValue(default_interleaved);
+            } else if (pattern_index == FormulaicPatternIndex::kInterleaved) {
+                _tileInterleavedSpin->setValue(stride_range.max_stride);
             } else {
-                const int default_sheet = std::clamp(16, min_stride, std::max(min_stride, max_stride));
+                const int default_sheet = std::clamp(16, stride_range.min_stride, stride_range.max_stride);
                 _tileInterleavedSpin->setValue(default_sheet);
             }
         }
-        _tileInterleavedSpin->setEnabled(_validSnapshot && _layoutFormulaicRadio->isChecked() && index != 0);
+        _tileInterleavedSpin->setEnabled(
+            _validSnapshot
+            && _layoutFormulaicRadio->isChecked()
+            && pattern_index != FormulaicPatternIndex::kLinear);
         emit_formulaic_geometry();
     });
     connect(_tileInterleavedSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this, emit_formulaic_geometry](int) {
@@ -2247,7 +2038,7 @@ void ViceInspectorPanel::connectSignals()
     connect(_tileLayoutCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [emit_tile_table_geometry](int) { emit_tile_table_geometry(); });
 
     connect(_tilesAdvancedToggle, &QToolButton::toggled, this, [this](bool expanded) {
-        updateAdvancedDrawerUi(_tilesAdvancedToggle, _tilesAdvancedDrawer, expanded);
+        UpdateAdvancedDrawerUi(_tilesAdvancedToggle, _tilesAdvancedDrawer, expanded);
     });
     connect(_tileColorRamCheck, &QCheckBox::toggled, this, [this](bool checked) {
         _tileColorRamAddrSpin->setEnabled(_validSnapshot && checked);
@@ -2273,8 +2064,10 @@ void ViceInspectorPanel::connectSignals()
             emit materialsRamChanged(true, _materialsRamAddrSpin->value(), checked);
         }
     });
+}
 
-    // Stage 2: Map candidates & controls.
+void ViceInspectorPanel::connectMapSignals()
+{
     connect(_scanMapsBtn, &QPushButton::clicked, this, &ViceInspectorPanel::scanMapsRequested);
     connect(_mapCandidateListWidget, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
         if (item == nullptr) {
@@ -2383,8 +2176,10 @@ void ViceInspectorPanel::connectSignals()
     connect(_mapAutoHeightBtn, &QPushButton::clicked, this, &ViceInspectorPanel::autoHeightRequested);
     connect(_mapLayoutCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [emit_map_geometry](int) { emit_map_geometry(); });
     connect(_map16BitCheck, &QCheckBox::toggled, this, [emit_map_geometry](bool) { emit_map_geometry(); });
+}
 
-    // Stage 3: Bitmap candidates & controls.
+void ViceInspectorPanel::connectBitmapSignals()
+{
     connect(_bitmapListWidget, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
         if (item == nullptr) {
             return;
@@ -2445,9 +2240,351 @@ void ViceInspectorPanel::connectSignals()
             emit bitmapModeChanged(true);
         }
     });
+    connect(_bitmapSwatchBg, &ColorRectWidget::clicked, this, [this]() { emit swatchClicked(static_cast<int>(SwatchSlot::kBg)); });
     connect(_bitmapAdvancedToggle, &QToolButton::toggled, this, [this](bool expanded) {
-        updateAdvancedDrawerUi(_bitmapAdvancedToggle, _bitmapAdvancedDrawer, expanded);
+        UpdateAdvancedDrawerUi(_bitmapAdvancedToggle, _bitmapAdvancedDrawer, expanded);
     });
+    connect(_bitmapAllowUnalignedCheck, &QCheckBox::toggled, this, &ViceInspectorPanel::allowUnalignedToggled);
+    connect(_bitmapCustomColorRamCheck, &QCheckBox::toggled, this, [this](bool checked) {
+        _bitmapColorRamAddrSpin->setEnabled(_validSnapshot && checked);
+        emit customColorRamChanged(checked, _bitmapColorRamAddrSpin->value());
+    });
+    connect(_bitmapColorRamAddrSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int value) {
+        if (_bitmapCustomColorRamCheck->isChecked()) {
+            emit customColorRamChanged(true, value);
+        }
+    });
+}
+
+void ViceInspectorPanel::syncCharsetControls(vchar64::vice::ViceRipSession& session)
+{
+    const vchar64::vice::ViceRipConfig& config = session.config();
+    const bool is_bitmap = config.pictureRipMode;
+    const int max_charset = _allowUnaligned ? 0xFFFF : kMaxCharsetOffset;
+    const int max_screen = _allowUnaligned ? 0xFFFF : kMaxScreenRamOffset;
+    const int clamped_charset = std::clamp(static_cast<int>(config.charsetOrBitmapAddress), 0, max_charset);
+    const int clamped_screen = std::clamp(static_cast<int>(config.screenRamAddress), 0, max_screen);
+
+    {
+        const QSignalBlocker charset_spin_blocker(_charsetAddrSpin);
+        const QSignalBlocker charset_slider_blocker(_charsetSlider);
+        const QSignalBlocker screen_spin_blocker(_screenAddrSpin);
+        const QSignalBlocker screen_slider_blocker(_screenSlider);
+        const QSignalBlocker char_mode_blocker(_charModeCombo);
+        const QSignalBlocker fg_mode_blocker(_fgModeCombo);
+        const QSignalBlocker allow_unaligned_blocker(_allowUnalignedCheck);
+        const QSignalBlocker custom_color_ram_blocker(_customColorRamCheck);
+        const QSignalBlocker color_ram_spin_blocker(_colorRamAddrSpin);
+
+        _allowUnalignedCheck->setChecked(_allowUnaligned);
+        _charsetAddrSpin->setMaximum(max_charset);
+        _charsetSlider->setMaximum(max_charset);
+        _screenAddrSpin->setMaximum(max_screen);
+        _screenSlider->setMaximum(max_screen);
+
+        if (!_allowUnaligned) {
+            ResetStepToAligned(_charsetStepCombo, _charsetAddrSpin, _charsetSlider, 2048);
+            ResetStepToAligned(_screenStepCombo, _screenAddrSpin, _screenSlider, 1024);
+        }
+
+        _charsetAddrSpin->setValue(clamped_charset);
+        _charsetSlider->setValue(clamped_charset);
+        _screenAddrSpin->setValue(clamped_screen);
+        _screenSlider->setValue(clamped_screen);
+
+        if (is_bitmap) {
+            const bool is_bitmap_multicolor = (config.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_MULTICOLOR))
+                || (config.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR));
+            _charModeCombo->setCurrentIndex(is_bitmap_multicolor ? 1 : 0);
+        } else {
+            _charModeCombo->setCurrentIndex(std::clamp(static_cast<int>(config.characterMode), 0, 2));
+        }
+
+        const State::ForegroundColorMode fg_mode = (config.foregroundColorMode <= static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_CHAR_DEF))
+            ? static_cast<State::ForegroundColorMode>(config.foregroundColorMode)
+            : State::FOREGROUND_COLOR_PER_CHAR;
+        _fgModeCombo->setCurrentIndex(vchar64::vice::LegacyComboIndexForForegroundMode(fg_mode));
+
+        const bool has_custom_color_ram = (config.colorRamAddress >= 0);
+        _customColorRamCheck->setChecked(has_custom_color_ram);
+        if (has_custom_color_ram) {
+            _colorRamAddrSpin->setValue(std::clamp(config.colorRamAddress, 0, 0xFFFF));
+        }
+    }
+
+    // Auto-expand Advanced drawer only on rising edge of non-default options.
+    if (_validSnapshot) {
+        const bool has_charset_advanced = _allowUnaligned || (config.colorRamAddress >= 0);
+        if (has_charset_advanced && !_hadNonDefaultCharsetAdvanced && !_charsetAdvancedToggle->isChecked()) {
+            UpdateAdvancedDrawerUi(_charsetAdvancedToggle, _charsetAdvancedDrawer, true);
+        }
+        _hadNonDefaultCharsetAdvanced = has_charset_advanced;
+    }
+
+    // VIC Bank pills.
+    const int current_bank = (clamped_screen >> 14) & 0x03;
+    for (size_t i = 0U; i < _vicBankBtns.size(); ++i) {
+        const QSignalBlocker blocker(_vicBankBtns[i]);
+        _vicBankBtns[i]->setChecked(static_cast<int>(i) == current_bank);
+        _vicBankBtns[i]->setEnabled(_validSnapshot);
+    }
+
+    // Palette swatches.
+    const std::array<uint8_t, 64> vic = session.effectiveVicRegisters();
+    const uint8_t fg_color = vchar64::vice::EffectiveGlobalForeground(session.paletteOverrides());
+    _swatchBg->setColorIndex(static_cast<int>(vic[0x21U] & 0x0FU));
+    _swatchMc1->setColorIndex(static_cast<int>(vic[0x22U] & 0x0FU));
+    _swatchMc2->setColorIndex(static_cast<int>(vic[0x23U] & 0x0FU));
+    _swatchBg3->setColorIndex(static_cast<int>(vic[0x24U] & 0x0FU));
+    _swatchFg->setColorIndex(static_cast<int>(fg_color & 0x0FU));
+
+    const bool is_multicolor = !is_bitmap && (config.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR));
+    const bool is_ecm = !is_bitmap && (config.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_EXTENDED_COLOR));
+    _labelBg->setText(is_ecm ? tr("BG0:") : tr("BG:"));
+    _labelMc1->setText(is_ecm ? tr("BG1:") : tr("MC1:"));
+    _labelMc2->setText(is_ecm ? tr("BG2:") : tr("MC2:"));
+    _labelMc1->setVisible(is_multicolor || is_ecm);
+    _swatchMc1->setVisible(is_multicolor || is_ecm);
+    _labelMc2->setVisible(is_multicolor || is_ecm);
+    _swatchMc2->setVisible(is_multicolor || is_ecm);
+    _labelBg3->setVisible(is_ecm);
+    _swatchBg3->setVisible(is_ecm);
+    _labelFg->setVisible(!is_bitmap);
+    _swatchFg->setVisible(!is_bitmap);
+
+    _charsetPrevBtn->setEnabled(_validSnapshot);
+    _charsetAddrSpin->setEnabled(_validSnapshot);
+    _charsetNextBtn->setEnabled(_validSnapshot);
+    _charsetSlider->setEnabled(_validSnapshot);
+    _screenPrevBtn->setEnabled(_validSnapshot);
+    _screenAddrSpin->setEnabled(_validSnapshot);
+    _screenNextBtn->setEnabled(_validSnapshot);
+    _screenSlider->setEnabled(_validSnapshot);
+    _charModeCombo->setEnabled(_validSnapshot && !is_bitmap);
+    _fgModeCombo->setEnabled(_validSnapshot && !is_bitmap);
+    _swatchBg->setEnabled(_validSnapshot);
+    _swatchMc1->setEnabled(_validSnapshot);
+    _swatchMc2->setEnabled(_validSnapshot);
+    _swatchBg3->setEnabled(_validSnapshot);
+    _swatchFg->setEnabled(_validSnapshot);
+    _resetColorsBtn->setEnabled(_validSnapshot);
+    _allowUnalignedCheck->setEnabled(_validSnapshot);
+    _charsetStepCombo->setEnabled(_validSnapshot);
+    _screenStepCombo->setEnabled(_validSnapshot);
+    _customColorRamCheck->setEnabled(_validSnapshot);
+    _colorRamAddrSpin->setEnabled(_validSnapshot && _customColorRamCheck->isChecked());
+}
+
+void ViceInspectorPanel::syncTilesetControls(const vchar64::vice::ViceRipConfig& config)
+{
+    const bool is_bitmap = config.pictureRipMode;
+    const bool is_formulaic = !is_bitmap && (config.tilesetMode == vchar64::vice::ViceTilesetMode::kFormulaic);
+    const bool is_tile_table = !is_bitmap && (config.tilesetMode == vchar64::vice::ViceTilesetMode::kTileTable);
+    const bool is_multi_char = is_formulaic || is_tile_table;
+
+    {
+        const QSignalBlocker standard_layout_blocker(_layoutStandardRadio);
+        const QSignalBlocker formulaic_layout_blocker(_layoutFormulaicRadio);
+        const QSignalBlocker tile_table_layout_blocker(_layoutTileTableRadio);
+        const QSignalBlocker formulaic_pattern_blocker(_formulaicPatternCombo);
+        const QSignalBlocker tile_interleaved_blocker(_tileInterleavedSpin);
+        const QSignalBlocker tile_table_spin_blocker(_tileTableAddrSpin);
+        const QSignalBlocker tile_table_slider_blocker(_tileTableSlider);
+        const QSignalBlocker tile_width_blocker(_tileWidthSpin);
+        const QSignalBlocker tile_height_blocker(_tileHeightSpin);
+        const QSignalBlocker tile_count_blocker(_tileCountSpin);
+        const QSignalBlocker tile_layout_blocker(_tileLayoutCombo);
+        const QSignalBlocker tile_color_check_blocker(_tileColorRamCheck);
+        const QSignalBlocker tile_color_spin_blocker(_tileColorRamAddrSpin);
+        const QSignalBlocker materials_check_blocker(_materialsRamCheck);
+        const QSignalBlocker materials_spin_blocker(_materialsRamAddrSpin);
+        const QSignalBlocker materials_nibble_blocker(_materialsHighNibbleCheck);
+
+        _layoutStandardRadio->setChecked(!is_multi_char);
+        _layoutFormulaicRadio->setChecked(is_formulaic);
+        _layoutTileTableRadio->setChecked(is_tile_table);
+        _tileTableAddrSpin->setValue(std::clamp(static_cast<int>(config.tileTableAddress), 0, 0xFFFF));
+        _tileTableSlider->setValue(std::clamp(static_cast<int>(config.tileTableAddress), 0, 0xFFFF));
+        if (_validSnapshot) {
+            _tileWidthSpin->setValue(std::clamp(config.tileSize.width(), 1, kMaxUiTileDimension));
+            _tileHeightSpin->setValue(std::clamp(config.tileSize.height(), 1, kMaxUiTileDimension));
+        }
+        _tileCountSpin->setValue(std::clamp(config.tileCount, 1, State::kMaxArbitraryTiles));
+        _tileLayoutCombo->setCurrentIndex(std::clamp(static_cast<int>(config.tileLayout), 0, 3));
+
+        const FormulaicPatternIndex pattern_index = (config.formulaicLayoutMode == State::TILE_LAYOUT_FORMULA_SHEET)
+            ? FormulaicPatternIndex::kSheet
+            : ((config.tileInterleaved > 1) ? FormulaicPatternIndex::kInterleaved : FormulaicPatternIndex::kLinear);
+        _formulaicPatternCombo->setCurrentIndex(static_cast<int>(pattern_index));
+        const FormulaicStrideRange stride_range = ResolveFormulaicStrideRange(
+            QSize(_tileWidthSpin->value(), _tileHeightSpin->value()),
+            config.characterMode,
+            pattern_index);
+        _tileInterleavedSpin->setRange(stride_range.min_stride, stride_range.max_stride);
+        _tileInterleavedSpin->setValue(
+            std::clamp(config.tileInterleaved, stride_range.min_stride, stride_range.max_stride));
+        updateFormulaicControlsUi(config.characterMode);
+
+        const bool has_tile_colors = (config.tileOrCharColorRamAddress >= 0);
+        _tileColorRamCheck->setChecked(has_tile_colors);
+        if (has_tile_colors) {
+            _tileColorRamAddrSpin->setValue(std::clamp(config.tileOrCharColorRamAddress, 0, 0xFFFF));
+        }
+        const bool has_materials = (config.charMaterialsRamAddress >= 0);
+        _materialsRamCheck->setChecked(has_materials);
+        if (has_materials) {
+            _materialsRamAddrSpin->setValue(std::clamp(config.charMaterialsRamAddress, 0, 0xFFFF));
+        }
+        _materialsHighNibbleCheck->setChecked(config.charMaterialsHighNibble);
+    }
+
+    if (_validSnapshot) {
+        const bool has_tiles_advanced = (config.tileOrCharColorRamAddress >= 0)
+            || (config.charMaterialsRamAddress >= 0);
+        if (has_tiles_advanced && !_hadNonDefaultTilesAdvanced && !_tilesAdvancedToggle->isChecked()) {
+            UpdateAdvancedDrawerUi(_tilesAdvancedToggle, _tilesAdvancedDrawer, true);
+        }
+        _hadNonDefaultTilesAdvanced = has_tiles_advanced;
+    }
+
+    _tileGeometryWidget->setVisible(is_multi_char);
+    _tileCountSpin->setVisible(is_tile_table);
+    _formulaicControlsWidget->setVisible(is_formulaic);
+    _tileTableControlsWidget->setVisible(is_tile_table);
+
+    const FormulaicPatternIndex current_pattern = FormulaicPatternFromComboIndex(
+        _formulaicPatternCombo->currentIndex());
+    _scanTilesetsBtn->setEnabled(_validSnapshot && !is_bitmap);
+    _layoutStandardRadio->setEnabled(_validSnapshot);
+    _layoutFormulaicRadio->setEnabled(_validSnapshot);
+    _layoutTileTableRadio->setEnabled(_validSnapshot);
+    _tileWidthSpin->setEnabled(_validSnapshot && is_multi_char);
+    _tileHeightSpin->setEnabled(_validSnapshot && is_multi_char);
+    _formulaicPatternCombo->setEnabled(_validSnapshot && is_formulaic);
+    _tileInterleavedSpin->setEnabled(
+        _validSnapshot
+        && is_formulaic
+        && (current_pattern != FormulaicPatternIndex::kLinear));
+    _tileTablePrevBtn->setEnabled(_validSnapshot && is_tile_table);
+    _tileTableAddrSpin->setEnabled(_validSnapshot && is_tile_table);
+    _tileTableNextBtn->setEnabled(_validSnapshot && is_tile_table);
+    _tileTableSlider->setEnabled(_validSnapshot && is_tile_table);
+    _tileCountSpin->setEnabled(_validSnapshot && is_tile_table);
+    _tileLayoutCombo->setEnabled(_validSnapshot && is_tile_table);
+    _tileColorRamCheck->setEnabled(_validSnapshot && !is_bitmap);
+    _tileColorRamAddrSpin->setEnabled(_validSnapshot && !is_bitmap && _tileColorRamCheck->isChecked());
+    _materialsRamCheck->setEnabled(_validSnapshot && !is_bitmap);
+    _materialsRamAddrSpin->setEnabled(_validSnapshot && !is_bitmap && _materialsRamCheck->isChecked());
+    _materialsHighNibbleCheck->setEnabled(_validSnapshot && !is_bitmap && _materialsRamCheck->isChecked());
+}
+
+void ViceInspectorPanel::syncMapControls(const vchar64::vice::ViceRipConfig& config)
+{
+    const bool is_bitmap = config.pictureRipMode;
+    const bool is_custom_map = !is_bitmap && (config.mapRamAddress >= 0);
+
+    {
+        const QSignalBlocker screen_source_blocker(_mapSourceScreenRadio);
+        const QSignalBlocker custom_source_blocker(_mapSourceCustomRadio);
+        const QSignalBlocker map_addr_blocker(_mapAddrSpin);
+        const QSignalBlocker map_slider_blocker(_mapSlider);
+        const QSignalBlocker map_width_blocker(_mapWidthSpin);
+        const QSignalBlocker map_height_blocker(_mapHeightSpin);
+        const QSignalBlocker map_layout_blocker(_mapLayoutCombo);
+        const QSignalBlocker map_16bit_blocker(_map16BitCheck);
+
+        _mapSourceCustomRadio->setChecked(is_custom_map);
+        _mapSourceScreenRadio->setChecked(!is_custom_map);
+        if (is_custom_map) {
+            const int map_address = std::clamp(config.mapRamAddress, 0, 0xFFFF);
+            _mapAddrSpin->setValue(map_address);
+            _mapSlider->setValue(map_address);
+            _mapWidthSpin->setValue(std::clamp(config.mapSize.width(), 1, kMaxUiMapDimension));
+            _mapHeightSpin->setValue(std::clamp(config.mapSize.height(), 1, kMaxUiMapDimension));
+        }
+        _mapLayoutCombo->setCurrentIndex(std::clamp(static_cast<int>(config.mapLayout), 0, 2));
+        _map16BitCheck->setChecked(config.map16BitLE);
+    }
+
+    _customMapControlsWidget->setVisible(is_custom_map);
+
+    _scanMapsBtn->setEnabled(_validSnapshot && !is_bitmap);
+    _mapSourceScreenRadio->setEnabled(_validSnapshot && !is_bitmap);
+    _mapSourceCustomRadio->setEnabled(_validSnapshot && !is_bitmap);
+    const bool custom_map_enabled = _validSnapshot && !is_bitmap && is_custom_map;
+    _mapPrevBtn->setEnabled(custom_map_enabled);
+    _mapAddrSpin->setEnabled(custom_map_enabled);
+    _mapNextBtn->setEnabled(custom_map_enabled);
+    _mapSlider->setEnabled(custom_map_enabled);
+    _mapStepCombo->setEnabled(custom_map_enabled);
+    _mapWidthSpin->setEnabled(custom_map_enabled);
+    _mapWidthHalfBtn->setEnabled(custom_map_enabled);
+    _mapWidthDoubleBtn->setEnabled(custom_map_enabled);
+    _mapHeightSpin->setEnabled(custom_map_enabled);
+    _mapAutoHeightBtn->setEnabled(custom_map_enabled);
+    _mapLayoutCombo->setEnabled(custom_map_enabled);
+    _map16BitCheck->setEnabled(custom_map_enabled);
+}
+
+void ViceInspectorPanel::syncBitmapControls(vchar64::vice::ViceRipSession& session)
+{
+    const vchar64::vice::ViceRipConfig& config = session.config();
+    const bool is_bitmap = config.pictureRipMode;
+    const int max_bitmap = _allowUnaligned ? 0xFFFF : kMaxCharsetOffset;
+    const int max_screen = _allowUnaligned ? 0xFFFF : kMaxScreenRamOffset;
+    const int clamped_bitmap = std::clamp(static_cast<int>(config.charsetOrBitmapAddress), 0, max_bitmap);
+    const int clamped_screen = std::clamp(static_cast<int>(config.screenRamAddress), 0, max_screen);
+
+    {
+        const QSignalBlocker bitmap_spin_blocker(_bitmapAddrSpin);
+        const QSignalBlocker bitmap_slider_blocker(_bitmapSlider);
+        const QSignalBlocker bitmap_screen_blocker(_bitmapScreenAddrSpin);
+        const QSignalBlocker bitmap_hires_blocker(_bitmapHiResRadio);
+        const QSignalBlocker bitmap_multicolor_blocker(_bitmapMulticolorRadio);
+        const QSignalBlocker bitmap_unaligned_blocker(_bitmapAllowUnalignedCheck);
+        const QSignalBlocker bitmap_color_check_blocker(_bitmapCustomColorRamCheck);
+        const QSignalBlocker bitmap_color_spin_blocker(_bitmapColorRamAddrSpin);
+
+        _bitmapAllowUnalignedCheck->setChecked(_allowUnaligned);
+        _bitmapAddrSpin->setMaximum(max_bitmap);
+        _bitmapSlider->setMaximum(max_bitmap);
+        _bitmapScreenAddrSpin->setMaximum(max_screen);
+
+        _bitmapAddrSpin->setValue(clamped_bitmap);
+        _bitmapSlider->setValue(clamped_bitmap);
+        _bitmapScreenAddrSpin->setValue(clamped_screen);
+
+        const bool is_bitmap_multicolor = is_bitmap
+            ? ((config.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_MULTICOLOR))
+                  || (config.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR)))
+            : (config.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR));
+        _bitmapMulticolorRadio->setChecked(is_bitmap_multicolor);
+        _bitmapHiResRadio->setChecked(!is_bitmap_multicolor);
+
+        const bool has_custom_color_ram = (config.colorRamAddress >= 0);
+        _bitmapCustomColorRamCheck->setChecked(has_custom_color_ram);
+        if (has_custom_color_ram) {
+            _bitmapColorRamAddrSpin->setValue(std::clamp(config.colorRamAddress, 0, 0xFFFF));
+        }
+    }
+
+    const std::array<uint8_t, 64> vic = session.effectiveVicRegisters();
+    _bitmapSwatchBg->setColorIndex(static_cast<int>(vic[0x21U] & 0x0FU));
+    _bitmapBgRowWidget->setVisible(_bitmapMulticolorRadio->isChecked());
+
+    _bitmapPrevBtn->setEnabled(_validSnapshot);
+    _bitmapAddrSpin->setEnabled(_validSnapshot);
+    _bitmapNextBtn->setEnabled(_validSnapshot);
+    _bitmapSlider->setEnabled(_validSnapshot);
+    _bitmapScreenPrevBtn->setEnabled(_validSnapshot);
+    _bitmapScreenAddrSpin->setEnabled(_validSnapshot);
+    _bitmapScreenNextBtn->setEnabled(_validSnapshot);
+    _bitmapHiResRadio->setEnabled(_validSnapshot);
+    _bitmapMulticolorRadio->setEnabled(_validSnapshot);
+    _bitmapSwatchBg->setEnabled(_validSnapshot);
+    _bitmapAllowUnalignedCheck->setEnabled(_validSnapshot);
+    _bitmapCustomColorRamCheck->setEnabled(_validSnapshot);
+    _bitmapColorRamAddrSpin->setEnabled(_validSnapshot && _bitmapCustomColorRamCheck->isChecked());
 }
 
 void ViceInspectorPanel::rebuildSceneList()
@@ -2476,25 +2613,25 @@ void ViceInspectorPanel::rebuildCharsetList()
     const QSignalBlocker blocker(_charsetListWidget);
     _charsetListWidget->clear();
     for (size_t i = 0U; i < _charsets.size(); ++i) {
-        const vchar64::vice::CharsetDiscovery& cs = _charsets[i];
+        const vchar64::vice::CharsetDiscovery& charset = _charsets[i];
         QStringList tags;
-        if (cs.isActiveVic) {
+        if (charset.isActiveVic) {
             tags.append(tr("Active"));
         }
-        if (cs.referencedBy6502) {
+        if (charset.referencedBy6502) {
             tags.append(tr("6502"));
         }
-        tags.append(cs.multicolorHint ? tr("MC") : tr("HR"));
-        if (cs.isHalfCharset) {
+        tags.append(charset.multicolorHint ? tr("MC") : tr("HR"));
+        if (charset.isHalfCharset) {
             tags.append(tr("128c"));
         }
-        const QString label = QStringLiteral("%1  [%2]").arg(FormatHex4(cs.address), tags.join(QStringLiteral(" · ")));
+        const QString label = QStringLiteral("%1  [%2]").arg(FormatHex4(charset.address), tags.join(QStringLiteral(" · ")));
         auto* const item = new QListWidgetItem(label, _charsetListWidget);
         item->setData(Qt::UserRole, static_cast<int>(i));
         item->setToolTip(tr("Charset @ %1 · Gap %2 · Entropy %3")
-                .arg(FormatHex4(cs.address))
-                .arg(cs.periodicityGap, 0, 'f', 3)
-                .arg(cs.entropy, 0, 'f', 2));
+                .arg(FormatHex4(charset.address))
+                .arg(charset.periodicityGap, 0, 'f', 3)
+                .arg(charset.entropy, 0, 'f', 2));
     }
     FitListHeight(_charsetListWidget, kCharsetThumbPx + 8, 196);
 }
@@ -2504,29 +2641,29 @@ void ViceInspectorPanel::rebuildPaletteList()
     const QSignalBlocker blocker(_paletteListWidget);
     _paletteListWidget->clear();
     for (size_t i = 0U; i < _paletteClusters.size(); ++i) {
-        const vchar64::vice::VicRegisterCluster& cl = _paletteClusters[i];
+        const vchar64::vice::VicRegisterCluster& cluster = _paletteClusters[i];
         std::vector<uint8_t> colors;
-        if (cl.d021.has_value()) {
-            colors.push_back(*cl.d021);
+        if (cluster.d021.has_value()) {
+            colors.push_back(*cluster.d021);
         }
-        if (cl.d022.has_value()) {
-            colors.push_back(*cl.d022);
+        if (cluster.d022.has_value()) {
+            colors.push_back(*cluster.d022);
         }
-        if (cl.d023.has_value()) {
-            colors.push_back(*cl.d023);
+        if (cluster.d023.has_value()) {
+            colors.push_back(*cluster.d023);
         }
-        if (cl.d024.has_value()) {
-            colors.push_back(*cl.d024);
+        if (cluster.d024.has_value()) {
+            colors.push_back(*cluster.d024);
         }
-        QString label = FormatHex4(cl.codeAddress);
+        QString label = FormatHex4(cluster.codeAddress);
         if (!colors.empty()) {
-            QStringList vals;
-            for (const uint8_t c : colors) {
-                vals.append(QString::number(c));
+            QStringList values;
+            for (const uint8_t color : colors) {
+                values.append(QString::number(color));
             }
-            label.append(tr(" · BG %1").arg(vals.join(QStringLiteral(","))));
-        } else if (cl.d018.has_value()) {
-            label.append(QStringLiteral(" · $D018=%1").arg(FormatHex2(*cl.d018)));
+            label.append(tr(" · BG %1").arg(values.join(QStringLiteral(","))));
+        } else if (cluster.d018.has_value()) {
+            label.append(QStringLiteral(" · $D018=%1").arg(FormatHex2(*cluster.d018)));
         }
         auto* const item = new QListWidgetItem(RenderSwatchStripIcon(colors), label, _paletteListWidget);
         item->setData(Qt::UserRole, static_cast<int>(i));
@@ -2540,42 +2677,42 @@ void ViceInspectorPanel::rebuildTilesetList()
     const QSignalBlocker blocker(_tilesetListWidget);
     _tilesetListWidget->clear();
     for (size_t i = 0U; i < _tilesets.size(); ++i) {
-        const vchar64::vice::TilesetDiscovery& ts = _tilesets[i];
+        const vchar64::vice::TilesetDiscovery& tileset = _tilesets[i];
         QString label;
-        if (ts.sourceKind == vchar64::vice::TilesetSourceKind::kFormulaicCharset) {
-            const QString pattern = (ts.formulaicLayoutMode == State::TILE_LAYOUT_FORMULA_SHEET)
-                ? tr("%1-col Sheet").arg(ts.tileInterleaved)
-                : ((ts.tileInterleaved <= 1)
+        if (tileset.sourceKind == vchar64::vice::TilesetSourceKind::kFormulaicCharset) {
+            const QString pattern = (tileset.formulaicLayoutMode == State::TILE_LAYOUT_FORMULA_SHEET)
+                ? tr("%1-col Sheet").arg(tileset.tileInterleaved)
+                : ((tileset.tileInterleaved <= 1)
                           ? tr("Linear")
-                          : tr("Interleaved +%1").arg(ts.tileInterleaved));
+                          : tr("Interleaved +%1").arg(tileset.tileInterleaved));
             label = tr("Formulaic %1x%2 · %3\nCS %4 · %5 tiles")
-                        .arg(ts.tileSize.width())
-                        .arg(ts.tileSize.height())
-                        .arg(pattern, FormatHex4(ts.charsetAddress))
-                        .arg(ts.tileCount);
-        } else if (ts.sourceKind == vchar64::vice::TilesetSourceKind::kSeuckBlocks) {
+                        .arg(tileset.tileSize.width())
+                        .arg(tileset.tileSize.height())
+                        .arg(pattern, FormatHex4(tileset.charsetAddress))
+                        .arg(tileset.tileCount);
+        } else if (tileset.sourceKind == vchar64::vice::TilesetSourceKind::kSeuckBlocks) {
             label = tr("SEUCK %1 · %2x %3x%4\nCS %5 · Colors %6")
-                        .arg(FormatHex4(ts.address))
-                        .arg(ts.tileCount)
-                        .arg(ts.tileSize.width())
-                        .arg(ts.tileSize.height())
+                        .arg(FormatHex4(tileset.address))
+                        .arg(tileset.tileCount)
+                        .arg(tileset.tileSize.width())
+                        .arg(tileset.tileSize.height())
                         .arg(
-                            FormatHex4(ts.charsetAddress),
-                            (ts.tileColorRamAddress >= 0) ? FormatHex4(static_cast<unsigned int>(ts.tileColorRamAddress)) : tr("auto"));
-        } else if (ts.sourceKind == vchar64::vice::TilesetSourceKind::kLiveScreenBlocks) {
+                            FormatHex4(tileset.charsetAddress),
+                            (tileset.tileColorRamAddress >= 0) ? FormatHex4(static_cast<unsigned int>(tileset.tileColorRamAddress)) : tr("auto"));
+        } else if (tileset.sourceKind == vchar64::vice::TilesetSourceKind::kLiveScreenBlocks) {
             label = tr("Screen %1x%2 (%3 tiles)\nCS %4%5")
-                        .arg(ts.tileSize.width())
-                        .arg(ts.tileSize.height())
-                        .arg(ts.tileCount)
-                        .arg(FormatHex4(ts.charsetAddress))
-                        .arg(ts.isFormulaic ? tr(" · Formulaic") : QString());
+                        .arg(tileset.tileSize.width())
+                        .arg(tileset.tileSize.height())
+                        .arg(tileset.tileCount)
+                        .arg(FormatHex4(tileset.charsetAddress))
+                        .arg(tileset.isFormulaic ? tr(" · Formulaic") : QString());
         } else {
             label = tr("%1 · %2x %3x%4\nCS %5 · %6")
-                        .arg(FormatHex4(ts.address))
-                        .arg(ts.tileCount)
-                        .arg(ts.tileSize.width())
-                        .arg(ts.tileSize.height())
-                        .arg(FormatHex4(ts.charsetAddress), TileLayoutShortName(ts.layout));
+                        .arg(FormatHex4(tileset.address))
+                        .arg(tileset.tileCount)
+                        .arg(tileset.tileSize.width())
+                        .arg(tileset.tileSize.height())
+                        .arg(FormatHex4(tileset.charsetAddress), TileLayoutShortName(tileset.layout));
         }
         auto* const item = new QListWidgetItem(label, _tilesetListWidget);
         item->setData(Qt::UserRole, static_cast<int>(i));
@@ -2591,28 +2728,28 @@ void ViceInspectorPanel::rebuildMapList()
     _mapCandidateListWidget->clear();
     _cropCandidateIndex = -1;
     for (size_t i = 0U; i < _mapDiscoveries.size(); ++i) {
-        const vchar64::vice::MapDiscovery& mp = _mapDiscoveries[i];
+        const vchar64::vice::MapDiscovery& map_discovery = _mapDiscoveries[i];
         QString label = QStringLiteral("%1 (%2x%3)")
-                            .arg(FormatHex4(mp.address))
-                            .arg(mp.width)
-                            .arg(mp.height);
+                            .arg(FormatHex4(map_discovery.address))
+                            .arg(map_discovery.width)
+                            .arg(map_discovery.height);
         QStringList details;
-        if (mp.matchedLiveScreen) {
+        if (map_discovery.matchedLiveScreen) {
             // Structural SEUCK matches set matchedLiveScreen with a zero match ratio.
-            if (mp.screenMatchRatio > 0.0) {
-                details.append(tr("Live Match %1%").arg(static_cast<int>(mp.screenMatchRatio * 100.0 + 0.5)));
+            if (map_discovery.screenMatchRatio > 0.0) {
+                details.append(tr("Live Match %1%").arg(static_cast<int>(map_discovery.screenMatchRatio * 100.0 + 0.5)));
             } else {
                 details.append(tr("Live Match"));
             }
-            details.append(MapLayoutShortName(mp.suggestedLayout));
-        } else if (mp.layoutInferred && mp.suggestedLayout != vchar64::vice::ViceMapLayout::kRowMajor) {
-            details.append(MapLayoutShortName(mp.suggestedLayout));
+            details.append(MapLayoutShortName(map_discovery.suggestedLayout));
+        } else if (map_discovery.layoutInferred && map_discovery.suggestedLayout != vchar64::vice::ViceMapLayout::kRowMajor) {
+            details.append(MapLayoutShortName(map_discovery.suggestedLayout));
         }
-        if (mp.is16BitLE) {
+        if (map_discovery.is16BitLE) {
             details.append(tr("16-bit"));
         }
-        if (mp.isDuplicateHalf) {
-            details.append(tr("Dup %1%").arg(static_cast<int>(mp.nonDominantMatch * 100.0 + 0.5)));
+        if (map_discovery.isDuplicateHalf) {
+            details.append(tr("Dup %1%").arg(static_cast<int>(map_discovery.nonDominantMatch * 100.0 + 0.5)));
             if (_cropCandidateIndex < 0) {
                 _cropCandidateIndex = static_cast<int>(i);
             }
@@ -2634,13 +2771,13 @@ void ViceInspectorPanel::rebuildBitmapList()
     const QSignalBlocker blocker(_bitmapListWidget);
     _bitmapListWidget->clear();
     for (size_t i = 0U; i < _bitmaps.size(); ++i) {
-        const vchar64::vice::BitmapDiscovery& bm = _bitmaps[i];
+        const vchar64::vice::BitmapDiscovery& bitmap = _bitmaps[i];
         const QString label = QStringLiteral("%1 (%2)\nSR %3%4")
                                   .arg(
-                                      FormatHex4(bm.address),
-                                      bm.suggestedMulticolor ? tr("MC") : tr("HR"),
-                                      FormatHex4(bm.screenRamAddress),
-                                      bm.isActiveVic ? tr(" · Active") : QString());
+                                      FormatHex4(bitmap.address),
+                                      bitmap.suggestedMulticolor ? tr("MC") : tr("HR"),
+                                      FormatHex4(bitmap.screenRamAddress),
+                                      bitmap.isActiveVic ? tr(" · Active") : QString());
         auto* const item = new QListWidgetItem(label, _bitmapListWidget);
         item->setData(Qt::UserRole, static_cast<int>(i));
     }
@@ -2658,33 +2795,18 @@ void ViceInspectorPanel::updateDuplicateHalfCropChip()
         _duplicateHalfCropBtn->setVisible(false);
         return;
     }
-    const vchar64::vice::MapDiscovery& mp = _mapDiscoveries[static_cast<size_t>(_cropCandidateIndex)];
-    if (!mp.isDuplicateHalf || !mp.suggestedUniqueCrop.has_value()) {
+    const vchar64::vice::MapDiscovery& map_discovery = _mapDiscoveries[static_cast<size_t>(_cropCandidateIndex)];
+    if (!map_discovery.isDuplicateHalf || !map_discovery.suggestedUniqueCrop.has_value()) {
         _duplicateHalfCropBtn->setVisible(false);
         return;
     }
-    const QRect crop = *mp.suggestedUniqueCrop;
+    const QRect crop = *map_discovery.suggestedUniqueCrop;
     _duplicateHalfCropBtn->setText(
         tr("Crop Unique %1x%2 (%3 @ %4)")
             .arg(crop.width())
             .arg(crop.height())
-            .arg(QString::number(static_cast<int>(mp.nonDominantMatch * 100.0 + 0.5)) + QLatin1Char('%'), FormatHex4(mp.address)));
+            .arg(QString::number(static_cast<int>(map_discovery.nonDominantMatch * 100.0 + 0.5)) + QLatin1Char('%'), FormatHex4(map_discovery.address)));
     _duplicateHalfCropBtn->setVisible(true);
-}
-
-void ViceInspectorPanel::updateAdvancedDrawerUi(
-    QToolButton* toggle_btn,
-    QWidget* drawer,
-    bool expanded)
-{
-    if (toggle_btn != nullptr) {
-        const QSignalBlocker blocker(toggle_btn);
-        toggle_btn->setChecked(expanded);
-        toggle_btn->setArrowType(expanded ? Qt::DownArrow : Qt::RightArrow);
-    }
-    if (drawer != nullptr) {
-        drawer->setVisible(expanded);
-    }
 }
 
 void ViceInspectorPanel::updateFormulaicControlsUi(uint8_t character_mode)
@@ -2692,24 +2814,25 @@ void ViceInspectorPanel::updateFormulaicControlsUi(uint8_t character_mode)
     if (_formulaicPatternCombo == nullptr || _tileInterleavedLabel == nullptr || _formulaicSummaryLabel == nullptr) {
         return;
     }
-    const int pattern_idx = _formulaicPatternCombo->currentIndex();
-    const int tile_w = std::max(1, _tileWidthSpin->value());
-    const int tile_h = std::max(1, _tileHeightSpin->value());
-    const State::TileLayoutMode layout_mode = (pattern_idx == 2)
-        ? State::TILE_LAYOUT_FORMULA_SHEET
-        : State::TILE_LAYOUT_FORMULA;
-    const int stride = (pattern_idx == 0) ? 1 : _tileInterleavedSpin->value();
+    const FormulaicPatternIndex pattern_index = FormulaicPatternFromComboIndex(
+        _formulaicPatternCombo->currentIndex());
+    const int tile_width = std::max(1, _tileWidthSpin->value());
+    const int tile_height = std::max(1, _tileHeightSpin->value());
+    const State::TileLayoutMode layout_mode = FormulaicLayoutModeForPattern(pattern_index);
+    const int stride = (pattern_index == FormulaicPatternIndex::kLinear)
+        ? 1
+        : _tileInterleavedSpin->value();
     const int char_budget = vchar64::vice::FormulaicCharBudget(character_mode);
-    const State::TileProperties props { QSize(tile_w, tile_h), stride, layout_mode, 0 };
-    const int max_tiles = State::formulaMaxTiles(props, char_budget);
+    const State::TileProperties tile_properties { QSize(tile_width, tile_height), stride, layout_mode, 0 };
+    const int max_tiles = State::formulaMaxTiles(tile_properties, char_budget);
 
-    if (pattern_idx == 2) {
+    if (pattern_index == FormulaicPatternIndex::kSheet) {
         _tileInterleavedLabel->setText(tr("Cols:"));
         _formulaicSummaryLabel->setText(
             tr("%1 tiles · %2-col sheet (+0, +1, +%2, ...)")
                 .arg(max_tiles)
                 .arg(stride));
-    } else if (pattern_idx == 1) {
+    } else if (pattern_index == FormulaicPatternIndex::kInterleaved) {
         _tileInterleavedLabel->setText(tr("Stride:"));
         _formulaicSummaryLabel->setText(
             tr("%1 tiles · interleaved +%2 per cell")
@@ -2717,7 +2840,7 @@ void ViceInspectorPanel::updateFormulaicControlsUi(uint8_t character_mode)
                 .arg(stride));
     } else {
         _tileInterleavedLabel->setText(tr("Stride:"));
-        const int area = tile_w * tile_h;
+        const int area = tile_width * tile_height;
         _formulaicSummaryLabel->setText(
             tr("%1 tiles · linear (%2t..%2t+%3)")
                 .arg(max_tiles)

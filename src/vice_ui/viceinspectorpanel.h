@@ -46,13 +46,13 @@ limitations under the License.
 #include <QToolButton>
 #include <QWidget>
 
+#include "state.h"
 #include "vice/vicememoryanalyzer.h"
 #include "vice/viceripper.h"
 #include "vice_ui/vicememorymapbar.h"
 #include "vice_ui/viceviewporttoolbar.h"
 
 class ColorRectWidget;
-class State;
 
 namespace vchar64::vice {
 class ViceRipSession;
@@ -213,6 +213,15 @@ private:
     [[nodiscard]] QWidget* buildMapPage();
     [[nodiscard]] QWidget* buildBitmapPage();
     void connectSignals();
+    void connectCharsetSignals();
+    void connectTilesetSignals();
+    void connectMapSignals();
+    void connectBitmapSignals();
+
+    void syncCharsetControls(vchar64::vice::ViceRipSession& session);
+    void syncTilesetControls(const vchar64::vice::ViceRipConfig& config);
+    void syncMapControls(const vchar64::vice::ViceRipConfig& config);
+    void syncBitmapControls(vchar64::vice::ViceRipSession& session);
 
     void rebuildSceneList();
     void rebuildCharsetList();
@@ -221,10 +230,10 @@ private:
     void rebuildMapList();
     void rebuildBitmapList();
     void updateDuplicateHalfCropChip();
-    void updateAdvancedDrawerUi(QToolButton* toggleBtn, QWidget* drawer, bool expanded);
     void updateFormulaicControlsUi(uint8_t characterMode);
 
     ViceViewportToolbar::StageKind _stage = ViceViewportToolbar::StageKind::kCharset;
+    uint8_t _cachedCharacterMode = 0U;
     bool _allowUnaligned = false;
     bool _validSnapshot = false;
     bool _hadNonDefaultCharsetAdvanced = false;
@@ -311,7 +320,6 @@ private:
     QSpinBox* _tileHeightSpin = nullptr;
     QSpinBox* _tileCountSpin = nullptr;
     QComboBox* _tileLayoutCombo = nullptr;
-    uint8_t _cachedCharacterMode = 0U;
     QToolButton* _tilesAdvancedToggle = nullptr;
     QWidget* _tilesAdvancedDrawer = nullptr;
     QCheckBox* _tileColorRamCheck = nullptr;
