@@ -467,6 +467,7 @@ private slots:
     void testServerPreviewErrorsTimeoutsFragmentationAndResync();
     void testServerPreviewSkipsIdenticalColorRamOnTileSelection();
     void testClipboardCodecV5AdversarialRejection();
+    void testC64PreviewBuildersFormulaSheetAndOutOfBoundsFallback();
 
 private:
     QTemporaryDir temp_settings_dir_;
@@ -3976,6 +3977,145 @@ void TestClipboardAndNetwork::testClipboardCodecV5AdversarialRejection()
         const vchar64::Result<ClipboardPayload> decoded_result = ClipboardCodec::deserialize(bad);
         QVERIFY(!decoded_result.isOk());
         QCOMPARE(decoded_result.error().code, vchar64::ErrorCode::FileTooSmall);
+    }
+}
+
+void TestClipboardAndNetwork::testC64PreviewBuildersFormulaSheetAndOutOfBoundsFallback()
+{
+    // 1. Asymmetric 2x3 tiles on a 16-column 2D Charset Sheet (8 tiles/row x 5 rows = 40 tiles)
+    //    verifies row stride, X/Y sub-cell addressing, State/TileProperties overload parity,
+    //    and per-tile Color RAM lookup.
+    {
+        const State::TileProperties sheet_2x3 {
+            QSize(2, 3),
+            16,
+            State::TILE_LAYOUT_FORMULA_SHEET,
+            0,
+        };
+
+        State state;
+        QVERIFY(state.setTilePropertiesDirect(sheet_2x3));
+        QCOMPARE(state.maxTiles(), 40);
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+        for (int tile_index = 0; tile_index < 40; ++tile_index) {
+            state.setTileColorDirect(tile_index, static_cast<uint8_t>((tile_index % 7) + 1));
+        }
+
+        const vchar64::C64ScreenBuffer screen_from_properties = vchar64::buildC64PreviewScreen(sheet_2x3);
+        const vchar64::C64ScreenBuffer screen_from_state = vchar64::buildC64PreviewScreen(state);
+        QCOMPARE(screen_from_state, screen_from_properties);
+
+        const vchar64::C64ScreenBuffer color_ram = vchar64::buildC64PreviewColorRam(state);
+
+        // Tile 0 (sheet col 0, row 0) -> preview rows 12..14, cols 0..1.
+        QCOMPARE(screen_from_state[12U * 40U + 0U], uint8_t { 0x00U });
+        QCOMPARE(screen_from_state[12U * 40U + 1U], uint8_t { 0x01U });
+        QCOMPARE(screen_from_state[13U * 40U + 0U], uint8_t { 0x10U });
+        QCOMPARE(screen_from_state[13U * 40U + 1U], uint8_t { 0x11U });
+        QCOMPARE(screen_from_state[14U * 40U + 0U], uint8_t { 0x20U });
+        QCOMPARE(screen_from_state[14U * 40U + 1U], uint8_t { 0x21U });
+
+        // Tile 1 (sheet col 1, row 0) -> preview rows 12..14, cols 2..3.
+        QCOMPARE(screen_from_state[12U * 40U + 2U], uint8_t { 0x02U });
+        QCOMPARE(screen_from_state[12U * 40U + 3U], uint8_t { 0x03U });
+        QCOMPARE(screen_from_state[13U * 40U + 2U], uint8_t { 0x12U });
+        QCOMPARE(screen_from_state[13U * 40U + 3U], uint8_t { 0x13U });
+        QCOMPARE(screen_from_state[14U * 40U + 2U], uint8_t { 0x22U });
+        QCOMPARE(screen_from_state[14U * 40U + 3U], uint8_t { 0x23U });
+
+        // Tile 9 (sheet col 1, row 1) -> preview rows 12..14, cols 18..19; color = (9 % 7) + 1 = 3.
+        QCOMPARE(screen_from_state[12U * 40U + 18U], uint8_t { 0x32U });
+        QCOMPARE(screen_from_state[12U * 40U + 19U], uint8_t { 0x33U });
+        QCOMPARE(screen_from_state[13U * 40U + 18U], uint8_t { 0x42U });
+        QCOMPARE(screen_from_state[13U * 40U + 19U], uint8_t { 0x43U });
+        QCOMPARE(screen_from_state[14U * 40U + 18U], uint8_t { 0x52U });
+        QCOMPARE(screen_from_state[14U * 40U + 19U], uint8_t { 0x53U });
+        QCOMPARE(color_ram[12U * 40U + 18U], uint8_t { 3U });
+        QCOMPARE(color_ram[14U * 40U + 19U], uint8_t { 3U });
+        // Charset region row 2, col 19 == char 0x53 belongs to tile 9 -> color 3.
+        QCOMPARE(color_ram[2U * 40U + 19U], uint8_t { 3U });
+
+        // Tile 16 wraps to preview band 1 (rows 15..17, cols 0..1) from sheet col 0, row 2.
+        QCOMPARE(screen_from_state[15U * 40U + 0U], uint8_t { 0x60U });
+        QCOMPARE(screen_from_state[17U * 40U + 1U], uint8_t { 0x81U });
+
+        // Tile 39 (last tile: sheet col 7, row 4) -> preview rows 18..20, cols 14..15; color = 5.
+        QCOMPARE(screen_from_state[18U * 40U + 14U], uint8_t { 0xCEU });
+        QCOMPARE(screen_from_state[18U * 40U + 15U], uint8_t { 0xCFU });
+        QCOMPARE(screen_from_state[19U * 40U + 14U], uint8_t { 0xDEU });
+        QCOMPARE(screen_from_state[19U * 40U + 15U], uint8_t { 0xDFU });
+        QCOMPARE(screen_from_state[20U * 40U + 14U], uint8_t { 0xEEU });
+        QCOMPARE(screen_from_state[20U * 40U + 15U], uint8_t { 0xEFU });
+        QCOMPARE(color_ram[18U * 40U + 14U], uint8_t { 5U });
+        QCOMPARE(color_ram[20U * 40U + 15U], uint8_t { 5U });
+
+        // Unused columns and trailing preview rows remain PETSCII space (0x20) / default color (0x08).
+        for (int row = 12; row < 18; ++row) {
+            for (int col = 32; col < vchar64::kC64ScreenCols; ++col) {
+                const size_t offset = static_cast<size_t>(row * vchar64::kC64ScreenCols + col);
+                QCOMPARE(screen_from_state[offset], uint8_t { 0x20U });
+                QCOMPARE(color_ram[offset], uint8_t { 0x08U });
+            }
+        }
+        for (int row = 18; row < 21; ++row) {
+            for (int col = 16; col < vchar64::kC64ScreenCols; ++col) {
+                const size_t offset = static_cast<size_t>(row * vchar64::kC64ScreenCols + col);
+                QCOMPARE(screen_from_state[offset], uint8_t { 0x20U });
+                QCOMPARE(color_ram[offset], uint8_t { 0x08U });
+            }
+        }
+        for (size_t offset = 21U * 40U; offset < vchar64::kC64ScreenBytes; ++offset) {
+            QCOMPARE(screen_from_state[offset], uint8_t { 0x20U });
+            QCOMPARE(color_ram[offset], uint8_t { 0x08U });
+        }
+    }
+
+    // 2. Out-of-bounds sheet sub-cells (2x3 tile on a 128-column sheet: row 2 addresses
+    //    chars 256..257 >= 256) fall back cleanly to 0x20U PETSCII space.
+    {
+        const State::TileProperties overflow_sheet {
+            QSize(2, 3),
+            128,
+            State::TILE_LAYOUT_FORMULA_SHEET,
+            0,
+        };
+        State overflow_state;
+        QVERIFY(overflow_state.setTilePropertiesDirect(overflow_sheet));
+        QCOMPARE(overflow_state.maxTiles(), 1);
+
+        const vchar64::C64ScreenBuffer screen_from_properties = vchar64::buildC64PreviewScreen(overflow_sheet);
+        const vchar64::C64ScreenBuffer screen_from_state = vchar64::buildC64PreviewScreen(overflow_state);
+        QCOMPARE(screen_from_state, screen_from_properties);
+
+        QCOMPARE(screen_from_state[12U * 40U + 0U], uint8_t { 0x00U });
+        QCOMPARE(screen_from_state[12U * 40U + 1U], uint8_t { 0x01U });
+        QCOMPARE(screen_from_state[13U * 40U + 0U], uint8_t { 0x80U });
+        QCOMPARE(screen_from_state[13U * 40U + 1U], uint8_t { 0x81U });
+        // Sub-row 2 exceeds the 256-glyph charset -> formulaTileCharIndex returns -1 -> 0x20U space.
+        QCOMPARE(screen_from_state[14U * 40U + 0U], uint8_t { 0x20U });
+        QCOMPARE(screen_from_state[14U * 40U + 1U], uint8_t { 0x20U });
+
+        for (int row = 12; row < 15; ++row) {
+            for (int col = 2; col < vchar64::kC64ScreenCols; ++col) {
+                const size_t offset = static_cast<size_t>(row * vchar64::kC64ScreenCols + col);
+                QCOMPARE(screen_from_state[offset], uint8_t { 0x20U });
+            }
+        }
+        for (size_t offset = 15U * 40U; offset < vchar64::kC64ScreenBytes; ++offset) {
+            QCOMPARE(screen_from_state[offset], uint8_t { 0x20U });
+        }
+    }
+
+    // 3. Invalid 2D sheet geometry (stride < tile_width or stride > kMaxInterleaved) leaves
+    //    the entire tile preview region clean 0x20U PETSCII space.
+    for (const State::TileProperties& invalid_sheet : {
+             State::TileProperties { QSize(4, 2), 3, State::TILE_LAYOUT_FORMULA_SHEET, 0 },
+             State::TileProperties { QSize(2, 3), State::kMaxInterleaved + 1, State::TILE_LAYOUT_FORMULA_SHEET, 0 },
+         }) {
+        const vchar64::C64ScreenBuffer screen = vchar64::buildC64PreviewScreen(invalid_sheet);
+        for (size_t offset = vchar64::kC64TileRegionOffset; offset < vchar64::kC64ScreenBytes; ++offset) {
+            QCOMPARE(screen[offset], uint8_t { 0x20U });
+        }
     }
 }
 

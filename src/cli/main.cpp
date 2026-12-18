@@ -70,6 +70,20 @@ namespace {
     return "unknown";
 }
 
+// Returns the CLI/JSON identifier string for `mode`, or "unknown" if unrecognized.
+[[nodiscard]] const char* TileLayoutModeName(State::TileLayoutMode mode) noexcept
+{
+    switch (mode) {
+    case State::TILE_LAYOUT_FORMULA:
+        return "formulaic";
+    case State::TILE_LAYOUT_ARBITRARY:
+        return "arbitrary";
+    case State::TILE_LAYOUT_FORMULA_SHEET:
+        return "formulaic-sheet";
+    }
+    return "unknown";
+}
+
 // Parses a PRG load address from `$XXXX`, `0xXXXX`/`0XXXXX`, or decimal
 // `0..65535` into `*out_address`. Returns false on empty input, negative signs,
 // non-digit characters, or values exceeding 65535.
@@ -193,12 +207,9 @@ int RunInfoCommand(const State& state, const QString& project_path, bool json_ou
         json_object.insert(QStringLiteral("tileWidth"), state.tileProperties().size.width());
         json_object.insert(QStringLiteral("tileHeight"), state.tileProperties().size.height());
         json_object.insert(QStringLiteral("arbitraryLayout"), state.isArbitraryTileLayout());
-        const QString layout_name = (state.tileProperties().layoutMode == State::TILE_LAYOUT_ARBITRARY)
-            ? QStringLiteral("arbitrary")
-            : ((state.tileProperties().layoutMode == State::TILE_LAYOUT_FORMULA_SHEET)
-                      ? QStringLiteral("formulaic-sheet")
-                      : QStringLiteral("formulaic"));
-        json_object.insert(QStringLiteral("tileLayoutMode"), layout_name);
+        json_object.insert(
+            QStringLiteral("tileLayoutMode"),
+            QString::fromLatin1(TileLayoutModeName(state.tileProperties().layoutMode)));
         json_object.insert(QStringLiteral("tileInterleaved"), state.tileProperties().interleaved);
         json_object.insert(QStringLiteral("tileAnimations"), static_cast<int>(state.animationSet().tileAnimations.size()));
         json_object.insert(QStringLiteral("charCycles"), static_cast<int>(state.animationSet().charCycles.size()));
@@ -226,14 +237,9 @@ int RunInfoCommand(const State& state, const QString& project_path, bool json_ou
     std::cout << "KeyMap:  " << vchar64::KeyMapPresetDisplayName(state.keyMapConfig().preset) << "\n";
     std::cout << "Mode:    " << CharacterModeName(state.characterMode()) << "\n";
     std::cout << "Chars:   " << state.activeCharCount() << "\n";
-    const char* const layout_label = (state.tileProperties().layoutMode == State::TILE_LAYOUT_ARBITRARY)
-        ? ", arbitrary)\n"
-        : ((state.tileProperties().layoutMode == State::TILE_LAYOUT_FORMULA_SHEET)
-                  ? ", formulaic-sheet)\n"
-                  : ", formulaic)\n");
     std::cout << "Tiles:   " << state.maxTiles()
               << " (" << state.tileProperties().size.width() << "x" << state.tileProperties().size.height()
-              << layout_label;
+              << ", " << TileLayoutModeName(state.tileProperties().layoutMode) << ")\n";
     std::cout << "Anims:   " << state.animationSet().tileAnimations.size()
               << " tile, " << state.animationSet().charCycles.size() << " char-cycles\n";
     std::cout << "Maps:    " << state.getMapCount() << "\n";

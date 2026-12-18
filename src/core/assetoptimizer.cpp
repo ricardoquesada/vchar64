@@ -134,6 +134,18 @@ struct WorkingState {
         work.char_count);
 }
 
+// Returns true when `work` uses a non-ECM `1x1` Formulaic layout
+// (`TILE_LAYOUT_FORMULA` or `TILE_LAYOUT_FORMULA_SHEET`), where tile `i`
+// maps 1:1 to character `i` without an explicit `_tileTable`.
+[[nodiscard]] bool IsOneByOneNonEcmFormulaic(
+    const WorkingState& work,
+    bool is_ecm) noexcept
+{
+    return (work.tile_properties.layoutMode != State::TILE_LAYOUT_ARBITRARY)
+        && (work.tile_area == 1)
+        && !is_ecm;
+}
+
 // Marks physical glyph slots (`0..pool_size - 1`) that are either referenced by
 // active tiles (or `_maps` in `1x1` non-ECM Formulaic), hold non-zero bytes, or
 // are slot `0` pinned by `keep_index_zero`.
@@ -146,9 +158,7 @@ void MarkActivePhysicalSlots(
     const int pool_size = is_ecm ? State::ECM_CHAR_COUNT : work.char_count;
     out_active.assign(static_cast<size_t>(pool_size), false);
 
-    const bool is_one_by_one_formula = (work.tile_properties.layoutMode == State::TILE_LAYOUT_FORMULA)
-        && (work.tile_area == 1)
-        && !is_ecm;
+    const bool is_one_by_one_formula = IsOneByOneNonEcmFormulaic(work, is_ecm);
 
     if (is_one_by_one_formula) {
         for (const State::MapBuffer& map_buffer : work.maps) {
@@ -914,7 +924,7 @@ void RemapCursorCharIndex(
 // `1x1` non-ECM Formulaic) and packs surviving physical glyphs contiguously.
 // In `1x1` non-ECM Formulaic, `_tileTable` is empty and tile `i` maps directly to char `i`,
 // so inspecting `_maps` lets us compact `_charset`, `_tileColors`, `_tileScreenColors`,
-// and `_maps` in place while preserving `TILE_LAYOUT_FORMULA`.
+// and `_maps` in place while preserving Formulaic layout.
 void ApplyUnusedCharsStage(
     WorkingState& work,
     bool is_ecm,
@@ -922,9 +932,7 @@ void ApplyUnusedCharsStage(
     vchar64::AssetOptimizationStats& stats)
 {
     const int pool_size = is_ecm ? State::ECM_CHAR_COUNT : work.char_count;
-    const bool is_one_by_one_formula = (work.tile_properties.layoutMode == State::TILE_LAYOUT_FORMULA)
-        && (work.tile_area == 1)
-        && !is_ecm;
+    const bool is_one_by_one_formula = IsOneByOneNonEcmFormulaic(work, is_ecm);
 
     std::vector<bool> referenced(static_cast<size_t>(pool_size), false);
     if (is_one_by_one_formula) {
@@ -1046,9 +1054,10 @@ void ApplyUnusedCharsStage(
     const std::vector<bool>& active,
     State::ForegroundColorMode foreground_mode)
 {
+    const int tile_limit = std::min(work.char_count, work.tile_count);
     std::unordered_map<CharDedupKey, uint32_t, CharDedupKeyHash> seen_tile_metadata;
-    seen_tile_metadata.reserve(static_cast<size_t>(work.char_count));
-    for (int char_index = 0; char_index < work.char_count; ++char_index) {
+    seen_tile_metadata.reserve(static_cast<size_t>(tile_limit));
+    for (int char_index = 0; char_index < tile_limit; ++char_index) {
         if (!active[static_cast<size_t>(char_index)]) {
             continue;
         }
@@ -1091,9 +1100,7 @@ void ApplyDuplicateCharsStage(
     std::vector<bool> active;
     MarkActivePhysicalSlots(work, is_ecm, keep_index_zero, active);
 
-    const bool was_one_by_one_formula = (work.tile_properties.layoutMode == State::TILE_LAYOUT_FORMULA)
-        && (work.tile_area == 1)
-        && !is_ecm;
+    const bool was_one_by_one_formula = IsOneByOneNonEcmFormulaic(work, is_ecm);
     bool converted_conflict_here = false;
     std::vector<bool> pre_conflict_active = active;
 
@@ -1186,7 +1193,7 @@ void ApplyDuplicateCharsStage(
     RemapCharIndexedBuffers(work, physical_remap, &is_survivor, is_ecm);
     RemapCharCycleAnimations(work.animation_set, physical_remap, is_ecm);
 
-    if (work.tile_properties.layoutMode == State::TILE_LAYOUT_FORMULA) {
+    if (IsOneByOneNonEcmFormulaic(work, is_ecm)) {
         // Stay 1x1 non-ECM Formulaic when colors matched or FG mode is non-PER_TILE.
         RemapFormulaOneByOneTileMetadata(work, physical_remap, &is_survivor, pool_size);
         return;
@@ -1239,6 +1246,76 @@ void ApplyDuplicateCharsStage(
     RemapTileTablePhysicalChars(work.tile_table, physical_remap, is_ecm);
 
     RemapCursorCharIndex(work, physical_remap, is_ecm);
+}
+
+// Permutes charset glyphs, per-character colors/materials, and char-cycle
+// animations across disjoint Formulaic tile slots according to `order`
+// (`order[new_tile_index] == old_tile_index`).
+void PermuteFormulaicTileSlots(
+    WorkingState& work,
+    const std::vector<int>& order,
+    int tile_count)
+{
+    State::CharsetBuffer new_charset = work.charset;
+    State::CharColorsBuffer new_char_colors = work.char_colors;
+    State::CharScreenColorsBuffer new_char_screen_colors = work.char_screen_colors;
+    std::vector<uint8_t> new_char_materials = work.char_materials;
+    std::vector<int> char_old_to_new(static_cast<size_t>(work.char_count));
+    std::iota(char_old_to_new.begin(), char_old_to_new.end(), 0);
+
+    for (int new_tile_index = 0; new_tile_index < tile_count; ++new_tile_index) {
+        const int old_tile_index = order[static_cast<size_t>(new_tile_index)];
+        for (int sub_y = 0; sub_y < work.tile_height; ++sub_y) {
+            for (int sub_x = 0; sub_x < work.tile_width; ++sub_x) {
+                const int old_char = State::formulaTileCharIndex(
+                    work.tile_properties,
+                    old_tile_index,
+                    sub_x,
+                    sub_y,
+                    work.char_count);
+                const int new_char = State::formulaTileCharIndex(
+                    work.tile_properties,
+                    new_tile_index,
+                    sub_x,
+                    sub_y,
+                    work.char_count);
+                if (new_char < 0 || new_char >= work.char_count) {
+                    continue;
+                }
+                const size_t new_char_slot = static_cast<size_t>(new_char);
+                if (old_char < 0 || old_char >= work.char_count) {
+                    std::fill_n(
+                        new_charset.data() + new_char_slot * 8U,
+                        8U,
+                        uint8_t { 0U });
+                    continue;
+                }
+
+                const size_t old_char_slot = static_cast<size_t>(old_char);
+                char_old_to_new[old_char_slot] = new_char;
+                std::copy_n(
+                    work.charset.data() + old_char_slot * 8U,
+                    8U,
+                    new_charset.data() + new_char_slot * 8U);
+                if (old_char_slot < work.char_colors.size() && new_char_slot < new_char_colors.size()) {
+                    new_char_colors[new_char_slot] = work.char_colors[old_char_slot];
+                }
+                if (old_char_slot < work.char_screen_colors.size()
+                    && new_char_slot < new_char_screen_colors.size()) {
+                    new_char_screen_colors[new_char_slot] = work.char_screen_colors[old_char_slot];
+                }
+                if (old_char_slot < work.char_materials.size() && new_char_slot < new_char_materials.size()) {
+                    new_char_materials[new_char_slot] = work.char_materials[old_char_slot];
+                }
+            }
+        }
+    }
+
+    work.charset = std::move(new_charset);
+    work.char_colors = std::move(new_char_colors);
+    work.char_screen_colors = std::move(new_char_screen_colors);
+    work.char_materials = std::move(new_char_materials);
+    RemapCharCycleAnimations(work.animation_set, char_old_to_new, false);
 }
 
 // Stage 5: Reorders active tiles (`[sort_start .. tile_count)`) using `std::stable_sort`.
@@ -1428,61 +1505,7 @@ void ApplySortTilesStage(
         // own non-overlapping glyph slots, so permuting `_charset` slots alongside
         // `_tileColors` and `_maps` preserves Formulaic layout without converting to
         // `Arbitrary`.
-        State::CharsetBuffer new_charset = work.charset;
-        State::CharColorsBuffer new_char_colors = work.char_colors;
-        State::CharScreenColorsBuffer new_char_screen_colors = work.char_screen_colors;
-        std::vector<uint8_t> new_char_materials = work.char_materials;
-        std::vector<int> char_old_to_new(static_cast<size_t>(work.char_count));
-        std::iota(char_old_to_new.begin(), char_old_to_new.end(), 0);
-        for (int new_tile_index = 0; new_tile_index < count; ++new_tile_index) {
-            const int old_tile_index = order[static_cast<size_t>(new_tile_index)];
-            for (int sub_y = 0; sub_y < work.tile_height; ++sub_y) {
-                for (int sub_x = 0; sub_x < work.tile_width; ++sub_x) {
-                    const int old_char = State::formulaTileCharIndex(
-                        work.tile_properties,
-                        old_tile_index,
-                        sub_x,
-                        sub_y,
-                        work.char_count);
-                    const int new_char = State::formulaTileCharIndex(
-                        work.tile_properties,
-                        new_tile_index,
-                        sub_x,
-                        sub_y,
-                        work.char_count);
-                    if (old_char >= 0 && old_char < work.char_count
-                        && new_char >= 0 && new_char < work.char_count) {
-                        const size_t old_char_slot = static_cast<size_t>(old_char);
-                        const size_t new_char_slot = static_cast<size_t>(new_char);
-                        char_old_to_new[old_char_slot] = new_char;
-                        std::copy_n(
-                            work.charset.data() + old_char_slot * 8U,
-                            8U,
-                            new_charset.data() + new_char_slot * 8U);
-                        if (old_char_slot < work.char_colors.size() && new_char_slot < new_char_colors.size()) {
-                            new_char_colors[new_char_slot] = work.char_colors[old_char_slot];
-                        }
-                        if (old_char_slot < work.char_screen_colors.size()
-                            && new_char_slot < new_char_screen_colors.size()) {
-                            new_char_screen_colors[new_char_slot] = work.char_screen_colors[old_char_slot];
-                        }
-                        if (old_char_slot < work.char_materials.size() && new_char_slot < new_char_materials.size()) {
-                            new_char_materials[new_char_slot] = work.char_materials[old_char_slot];
-                        }
-                    } else if (new_char >= 0 && new_char < work.char_count) {
-                        std::fill_n(
-                            new_charset.data() + static_cast<size_t>(new_char) * 8U,
-                            8U,
-                            uint8_t { 0U });
-                    }
-                }
-            }
-        }
-        work.charset = std::move(new_charset);
-        work.char_colors = std::move(new_char_colors);
-        work.char_screen_colors = std::move(new_char_screen_colors);
-        work.char_materials = std::move(new_char_materials);
-        RemapCharCycleAnimations(work.animation_set, char_old_to_new, false);
+        PermuteFormulaicTileSlots(work, order, count);
     }
 
     RemapMaps(work.maps, old_to_new, count);

@@ -25,7 +25,14 @@ namespace vchar64 {
 
 namespace {
 
-    // Returns true if `tile_properties` describes a valid Formulaic or Arbitrary tile grid.
+    // C64 live preview runs strictly in Text/ECM modes where VIC-II Screen RAM
+    // addresses a single 256-glyph charset bank.
+    constexpr int kPreviewCharsetCount = 256;
+
+    // Returns true if `tile_properties` describes a valid Formulaic or Arbitrary
+    // tile grid for C64 live preview. Validates against the 256-char VIC-II
+    // Screen RAM limit (`kPreviewCharsetCount`) for 1D Formulaic interleave and
+    // `State::kMaxInterleaved` (255) for 2D Sheet row stride.
     [[nodiscard]] bool HasValidTileGeometry(const State::TileProperties& tile_properties) noexcept
     {
         const int tile_width = tile_properties.size.width();
@@ -39,10 +46,10 @@ namespace {
             return false;
         }
         if (tile_properties.layoutMode == State::TILE_LAYOUT_FORMULA) {
-            return tile_properties.interleaved >= 1 && tile_properties.interleaved <= 256;
+            return tile_properties.interleaved >= 1 && tile_properties.interleaved <= kPreviewCharsetCount;
         }
         if (tile_properties.layoutMode == State::TILE_LAYOUT_FORMULA_SHEET) {
-            return tile_properties.interleaved >= tile_width && tile_properties.interleaved <= 255;
+            return tile_properties.interleaved >= tile_width && tile_properties.interleaved <= State::kMaxInterleaved;
         }
         if (tile_properties.layoutMode == State::TILE_LAYOUT_ARBITRARY) {
             return tile_properties.interleaved == 1
@@ -80,7 +87,7 @@ C64ScreenBuffer buildC64PreviewScreen(const State::TileProperties& tile_properti
 
     const int tile_width = tile_properties.size.width();
     const int tile_height = tile_properties.size.height();
-    const int max_tiles = State::formulaMaxTiles(tile_properties, 256);
+    const int max_tiles = State::formulaMaxTiles(tile_properties, kPreviewCharsetCount);
 
     int col = 0;
     int row = kC64TileStartRow;
@@ -98,9 +105,16 @@ C64ScreenBuffer buildC64PreviewScreen(const State::TileProperties& tile_properti
 
         for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
             for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
-                const int char_index = State::formulaTileCharIndex(tile_properties, tile_index, sub_x, sub_y, 256);
+                const int char_index = State::formulaTileCharIndex(
+                    tile_properties,
+                    tile_index,
+                    sub_x,
+                    sub_y,
+                    kPreviewCharsetCount);
                 const size_t offset = static_cast<size_t>((row + sub_y) * kC64ScreenCols + (col + sub_x));
-                screen[offset] = (char_index >= 0) ? static_cast<uint8_t>(static_cast<unsigned int>(char_index) & 0xFFU) : uint8_t { 0U };
+                screen[offset] = (char_index >= 0)
+                    ? static_cast<uint8_t>(static_cast<unsigned int>(char_index) & 0xFFU)
+                    : uint8_t { 0x20U };
             }
         }
 

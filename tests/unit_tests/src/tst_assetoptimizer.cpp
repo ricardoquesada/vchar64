@@ -81,6 +81,15 @@ void WriteGlyph(State::CharsetBuffer& charset, int physical_slot, const State::C
     std::copy_n(glyph.data(), 8U, charset.data() + byte_offset);
 }
 
+// Reads and returns the `8x8` glyph at `physical_slot` from `charset`.
+[[nodiscard]] State::CharGlyph ReadGlyph(const State::CharsetBuffer& charset, int physical_slot) noexcept
+{
+    State::CharGlyph glyph { };
+    const size_t byte_offset = static_cast<size_t>(physical_slot) * 8U;
+    std::copy_n(charset.data() + byte_offset, 8U, glyph.data());
+    return glyph;
+}
+
 struct MapRenderSnapshot {
     std::vector<QImage> opaque;
     std::vector<QImage> transparent;
@@ -136,6 +145,7 @@ private slots:
     void testPerCharDefAndMetadataPreservationAndConflictGuards();
     void testFormulaicNoOpDoesNotConvertToArbitrary();
     void testAnimationPreservationRemapAndTerrainSetUndo();
+    void testFormulaSheet1x1RemoveUnusedAndDuplicateChars();
 
 private:
     int _savedPalette = Palette::PEPTO;
@@ -2047,6 +2057,340 @@ void TestAssetOptimizer::testAnimationPreservationRemapAndTerrainSetUndo()
         QCOMPARE(state.animationSet().charCycles[0].charIndex, static_cast<uint16_t>(129U));
         state.undo();
         QCOMPARE(state.animationSet().charCycles[0].charIndex, static_cast<uint16_t>(133U));
+    }
+}
+
+void TestAssetOptimizer::testFormulaSheet1x1RemoveUnusedAndDuplicateChars()
+{
+    // Verify both a dividing sheet stride (16 -> 256 tiles) and a non-dividing
+    // sheet stride (17 -> 15 * 17 = 255 tiles).
+    constexpr std::array<int, 2> kSheetStrides = { 16, 17 };
+
+    for (const int sheet_stride : kSheetStrides) {
+        const int expected_max_tiles = (sheet_stride == 16) ? 256 : 255;
+
+        // 1. removeUnusedChars must preserve referenced glyphs (never zeroing _charset),
+        //    remap _maps and _tileColors, and retain TILE_LAYOUT_FORMULA_SHEET.
+        {
+            State state;
+            state.setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
+            state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+
+            const State::TileProperties tile_properties {
+                QSize(1, 1),
+                sheet_stride,
+                State::TILE_LAYOUT_FORMULA_SHEET,
+                0,
+            };
+
+            State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
+            const State::CharGlyph glyph_first = MakeGlyph(44U);
+            const State::CharGlyph glyph_second = MakeGlyph(55U);
+            const State::CharGlyph glyph_third = MakeGlyph(66U);
+            WriteGlyph(charset, 1, MakeGlyph(11U)); // unused
+            WriteGlyph(charset, 3, glyph_first); // used
+            WriteGlyph(charset, 18, MakeGlyph(22U)); // unused, row 1
+            WriteGlyph(charset, 20, glyph_second); // used, row 1
+            WriteGlyph(charset, 50, MakeGlyph(33U)); // unused
+            WriteGlyph(charset, 240, glyph_third); // used, near end of 255-tile sheet
+
+            State::TileColorsBuffer tile_colors = State::makeDefaultTileColorsBuffer();
+            tile_colors[0] = 0x01U;
+            tile_colors[1] = 0x04U;
+            tile_colors[3] = 0x09U;
+            tile_colors[18] = 0x05U;
+            tile_colors[20] = 0x0CU;
+            tile_colors[50] = 0x06U;
+            tile_colors[240] = 0x0EU;
+
+            const std::vector<State::MapBuffer> maps = {
+                { 3U, 20U, 240U, 20U, 240U, 3U },
+                { 240U, 3U, 20U, 3U, 20U, 240U },
+            };
+
+            QVERIFY(state.assignImportedBuffers(
+                charset,
+                tile_colors,
+                QSize(3, 2),
+                maps,
+                /*newColorMaps=*/ { },
+                tile_properties,
+                /*tileTable=*/ { }));
+            QCOMPARE(state.maxTiles(), expected_max_tiles);
+            state.clearUndoStack();
+
+            const MapRenderSnapshot before_images = SnapshotMaps(state);
+            const State::CharsetBuffer before_charset = state.charset();
+            const State::TileColorsBuffer before_colors = state.tileColors();
+            const std::vector<State::MapBuffer> before_maps = state.maps();
+
+            vchar64::AssetOptimizationOptions options;
+            options.removeUnusedChars = true;
+            options.keepIndexZero = true;
+
+            const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
+            QVERIFY(stats.changed);
+            QVERIFY(!stats.convertedToArbitrary);
+            QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_FORMULA_SHEET);
+            QCOMPARE(state.tileProperties().interleaved, sheet_stride);
+            QCOMPARE(state.maxTiles(), expected_max_tiles);
+            QCOMPARE(stats.activeCharsBefore, 7);
+            QCOMPARE(stats.activeCharsAfter, 4);
+            QCOMPARE(stats.unusedCharsRemoved, 3);
+
+            QCOMPARE(ReadGlyph(state.charset(), 0), MakeSolidGlyph(0U));
+            QCOMPARE(ReadGlyph(state.charset(), 1), glyph_first);
+            QCOMPARE(ReadGlyph(state.charset(), 2), glyph_second);
+            QCOMPARE(ReadGlyph(state.charset(), 3), glyph_third);
+            QCOMPARE(ReadGlyph(state.charset(), 4), MakeSolidGlyph(0U));
+            QCOMPARE(ReadGlyph(state.charset(), 240), MakeSolidGlyph(0U));
+
+            QCOMPARE(state.tileColors()[0], uint8_t { 0x01U });
+            QCOMPARE(state.tileColors()[1], uint8_t { 0x09U });
+            QCOMPARE(state.tileColors()[2], uint8_t { 0x0CU });
+            QCOMPARE(state.tileColors()[3], uint8_t { 0x0EU });
+            QCOMPARE(state.tileColors()[20], State::TILE_COLORS_DEFAULT);
+            QCOMPARE(state.tileColors()[240], State::TILE_COLORS_DEFAULT);
+            QCOMPARE(state.mapAt(0), (State::MapBuffer { 1U, 2U, 3U, 2U, 3U, 1U }));
+            QCOMPARE(state.mapAt(1), (State::MapBuffer { 3U, 1U, 2U, 1U, 2U, 3U }));
+            AssertMapPixelsEqual(state, before_images);
+
+            const State::CharsetBuffer after_charset = state.charset();
+            const State::TileColorsBuffer after_colors = state.tileColors();
+            const std::vector<State::MapBuffer> after_maps = state.maps();
+
+            state.undo();
+            QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_FORMULA_SHEET);
+            QCOMPARE(state.tileProperties().interleaved, sheet_stride);
+            QCOMPARE(state.charset(), before_charset);
+            QCOMPARE(state.tileColors(), before_colors);
+            QCOMPARE(state.maps(), before_maps);
+            AssertMapPixelsEqual(state, before_images);
+
+            state.redo();
+            QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_FORMULA_SHEET);
+            QCOMPARE(state.tileProperties().interleaved, sheet_stride);
+            QCOMPARE(state.charset(), after_charset);
+            QCOMPARE(state.tileColors(), after_colors);
+            QCOMPARE(state.maps(), after_maps);
+            AssertMapPixelsEqual(state, before_images);
+        }
+
+        // 2. removeDuplicateChars deduplicates identical glyphs across sheet rows,
+        //    remaps _maps and _tileColors consistently, and preserves TILE_LAYOUT_FORMULA_SHEET.
+        {
+            State state;
+            state.setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
+            state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+
+            const State::TileProperties tile_properties {
+                QSize(1, 1),
+                sheet_stride,
+                State::TILE_LAYOUT_FORMULA_SHEET,
+                0,
+            };
+
+            State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
+            const State::CharGlyph glyph_alpha = MakeGlyph(71U);
+            const State::CharGlyph glyph_beta = MakeGlyph(83U);
+            const State::CharGlyph glyph_gamma = MakeGlyph(97U);
+            WriteGlyph(charset, 2, glyph_alpha);
+            WriteGlyph(charset, 19, glyph_alpha); // duplicate of slot 2
+            WriteGlyph(charset, 37, glyph_beta);
+            WriteGlyph(charset, 55, glyph_gamma); // unique
+            WriteGlyph(charset, 241, glyph_beta); // duplicate of slot 37
+
+            State::TileColorsBuffer tile_colors = State::makeDefaultTileColorsBuffer();
+            tile_colors[0] = 0x01U;
+            tile_colors[2] = 0x09U;
+            tile_colors[19] = 0x09U;
+            tile_colors[37] = 0x0BU;
+            tile_colors[55] = 0x0DU;
+            tile_colors[241] = 0x0BU;
+
+            const std::vector<State::MapBuffer> maps = {
+                { 2U, 19U, 37U, 241U, 55U, 19U },
+            };
+
+            QVERIFY(state.assignImportedBuffers(
+                charset,
+                tile_colors,
+                QSize(3, 2),
+                maps,
+                /*newColorMaps=*/ { },
+                tile_properties,
+                /*tileTable=*/ { }));
+            QCOMPARE(state.maxTiles(), expected_max_tiles);
+            state.clearUndoStack();
+
+            const MapRenderSnapshot before_images = SnapshotMaps(state);
+            const State::CharsetBuffer before_charset = state.charset();
+            const State::TileColorsBuffer before_colors = state.tileColors();
+            const std::vector<State::MapBuffer> before_maps = state.maps();
+
+            vchar64::AssetOptimizationOptions options;
+            options.removeDuplicateChars = true;
+            options.keepIndexZero = true;
+
+            const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
+            QVERIFY(stats.changed);
+            QVERIFY(!stats.convertedToArbitrary);
+            QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_FORMULA_SHEET);
+            QCOMPARE(state.tileProperties().interleaved, sheet_stride);
+            QCOMPARE(state.maxTiles(), expected_max_tiles);
+            QCOMPARE(stats.activeCharsBefore, 6);
+            QCOMPARE(stats.activeCharsAfter, 4);
+            QCOMPARE(stats.duplicateCharsRemoved, 2);
+
+            QCOMPARE(ReadGlyph(state.charset(), 0), MakeSolidGlyph(0U));
+            QCOMPARE(ReadGlyph(state.charset(), 1), glyph_alpha);
+            QCOMPARE(ReadGlyph(state.charset(), 2), glyph_beta);
+            QCOMPARE(ReadGlyph(state.charset(), 3), glyph_gamma);
+
+            QCOMPARE(state.tileColors()[0], uint8_t { 0x01U });
+            QCOMPARE(state.tileColors()[1], uint8_t { 0x09U });
+            QCOMPARE(state.tileColors()[2], uint8_t { 0x0BU });
+            QCOMPARE(state.tileColors()[3], uint8_t { 0x0DU });
+            QCOMPARE(state.mapAt(0), (State::MapBuffer { 1U, 1U, 2U, 2U, 3U, 1U }));
+            AssertMapPixelsEqual(state, before_images);
+
+            const State::CharsetBuffer after_charset = state.charset();
+            const State::TileColorsBuffer after_colors = state.tileColors();
+            const std::vector<State::MapBuffer> after_maps = state.maps();
+
+            state.undo();
+            QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_FORMULA_SHEET);
+            QCOMPARE(state.tileProperties().interleaved, sheet_stride);
+            QCOMPARE(state.charset(), before_charset);
+            QCOMPARE(state.tileColors(), before_colors);
+            QCOMPARE(state.maps(), before_maps);
+            AssertMapPixelsEqual(state, before_images);
+
+            state.redo();
+            QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_FORMULA_SHEET);
+            QCOMPARE(state.tileProperties().interleaved, sheet_stride);
+            QCOMPARE(state.charset(), after_charset);
+            QCOMPARE(state.tileColors(), after_colors);
+            QCOMPARE(state.maps(), after_maps);
+            AssertMapPixelsEqual(state, before_images);
+        }
+    }
+
+    // 3. Non-dividing 1x1 2D Sheet (stride 17 -> 255 addressable tiles < 256 chars):
+    //    (a) a duplicate residual glyph in unaddressable tail slot 255 with differing
+    //        tile_colors[255] and active tile_tags on tile 2 must NOT trigger Arbitrary conversion;
+    //    (b) a genuine per-tile color/tag conflict between two addressable tiles (< 255)
+    //        MUST convert to Arbitrary while preserving both tiles' metadata.
+    {
+        constexpr int kNonDividingStride = 17;
+        constexpr int kAddressableTiles = 255;
+        const State::TileProperties sheet_properties {
+            QSize(1, 1),
+            kNonDividingStride,
+            State::TILE_LAYOUT_FORMULA_SHEET,
+            0,
+        };
+
+        // 3a. Tail slot 255 duplicates addressable tile 2 with differing color & missing tag.
+        {
+            State state;
+            state.setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
+            state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+
+            State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
+            const State::CharGlyph shared_glyph = MakeGlyph(109U);
+            const State::CharGlyph other_glyph = MakeGlyph(113U);
+            WriteGlyph(charset, 2, shared_glyph);
+            WriteGlyph(charset, 5, other_glyph);
+            WriteGlyph(charset, 255, shared_glyph); // Unaddressable tail char (>= 255).
+
+            State::TileColorsBuffer tile_colors = State::makeDefaultTileColorsBuffer();
+            tile_colors[2] = 0x09U;
+            tile_colors[5] = 0x0CU;
+            tile_colors[255] = 0x0EU; // Differs from tile 2, but slot 255 is unaddressable.
+
+            const std::vector<State::MapBuffer> maps = {
+                { 2U, 5U, 2U, 5U },
+            };
+            QVERIFY(state.assignImportedBuffers(
+                charset,
+                tile_colors,
+                QSize(2, 2),
+                maps,
+                /*newColorMaps=*/ { },
+                sheet_properties,
+                /*tileTable=*/ { }));
+            QCOMPARE(state.maxTiles(), kAddressableTiles);
+            state.setTileTagDirect(2, 7U);
+            state.setTileTagDirect(5, 9U);
+            state.clearUndoStack();
+
+            const MapRenderSnapshot before_images = SnapshotMaps(state);
+            vchar64::AssetOptimizationOptions options;
+            options.removeDuplicateChars = true;
+            options.keepIndexZero = true;
+
+            const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
+            QVERIFY(stats.changed);
+            QVERIFY(!stats.convertedToArbitrary);
+            QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_FORMULA_SHEET);
+            QCOMPARE(state.tileProperties().interleaved, kNonDividingStride);
+            QCOMPARE(state.maxTiles(), kAddressableTiles);
+            QCOMPARE(stats.duplicateCharsRemoved, 1);
+            QCOMPARE(state.getTileTag(1), uint8_t { 7U });
+            QCOMPARE(state.getTileTag(2), uint8_t { 9U });
+            QCOMPARE(state.tileColors()[1], uint8_t { 0x09U });
+            QCOMPARE(state.tileColors()[2], uint8_t { 0x0CU });
+            AssertMapPixelsEqual(state, before_images);
+        }
+
+        // 3b. Two addressable tiles (2 and 19) duplicate glyphs with conflicting color/tag.
+        {
+            State state;
+            state.setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
+            state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+
+            State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
+            const State::CharGlyph shared_glyph = MakeGlyph(127U);
+            WriteGlyph(charset, 2, shared_glyph);
+            WriteGlyph(charset, 19, shared_glyph);
+
+            State::TileColorsBuffer tile_colors = State::makeDefaultTileColorsBuffer();
+            tile_colors[2] = 0x09U;
+            tile_colors[19] = 0x0DU;
+
+            const std::vector<State::MapBuffer> maps = {
+                { 2U, 19U, 19U, 2U },
+            };
+            QVERIFY(state.assignImportedBuffers(
+                charset,
+                tile_colors,
+                QSize(2, 2),
+                maps,
+                /*newColorMaps=*/ { },
+                sheet_properties,
+                /*tileTable=*/ { }));
+            QCOMPARE(state.maxTiles(), kAddressableTiles);
+            state.setTileTagDirect(2, 7U);
+            state.setTileTagDirect(19, 11U);
+            state.clearUndoStack();
+
+            const MapRenderSnapshot before_images = SnapshotMaps(state);
+            vchar64::AssetOptimizationOptions options;
+            options.removeDuplicateChars = true;
+            options.keepIndexZero = true;
+
+            const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
+            QVERIFY(stats.changed);
+            QVERIFY(stats.convertedToArbitrary);
+            QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_ARBITRARY);
+            QCOMPARE(state.tileColors()[2], uint8_t { 0x09U });
+            QCOMPARE(state.tileColors()[19], uint8_t { 0x0DU });
+            QCOMPARE(state.getTileTag(2), uint8_t { 7U });
+            QCOMPARE(state.getTileTag(19), uint8_t { 11U });
+            QCOMPARE(state.getTileCharIndex(2, 0, 0), state.getTileCharIndex(19, 0, 0));
+            AssertMapPixelsEqual(state, before_images);
+        }
     }
 }
 

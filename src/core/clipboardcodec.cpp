@@ -20,7 +20,7 @@ limitations under the License.
 // - Bytes [0..7]:   ASCII magic "VC64CLIP" (8 bytes).
 // - Bytes [8..11]:  uint32_t format version (2, 3, 4, or 5).
 // - Bytes [12..47]: Nine int32_t geometry fields (type, offset, blockSize,
-//                   skip, count, sourceRowWidth, tw, th, interleaved).
+//                   skip, count, sourceRowWidth, tileWidth, tileHeight, interleaved).
 // - Bytes [48..55]: v4+: uint8_t layoutMode, uint8_t flags (v5: bit 0 = hasScreenColors,
 //                   CHARS-only bit 1 = hasCharColors, bit 2 = hasCharScreenColors,
 //                   bit 3 = hasCharMaterials), uint8_t reserved[2], uint32_t tileCount.
@@ -266,7 +266,8 @@ void WritePaddedWordsLe(QDataStream& stream, const std::vector<uint16_t>& source
     const uint64_t expected_char_colors_bytes = has_char_colors ? char_count : 0ULL;
     const uint64_t expected_char_screen_colors_bytes = has_char_screen_colors ? char_count : 0ULL;
     const uint64_t expected_char_materials_bytes = has_char_materials ? char_count : 0ULL;
-    const uint64_t table_entries = (is_v4_plus_tiles && layout_mode == 1U)
+    const uint64_t table_entries = (is_v4_plus_tiles
+                                       && layout_mode == static_cast<quint8>(State::TILE_LAYOUT_ARBITRARY))
         ? (static_cast<uint64_t>(tile_count)
               * static_cast<uint64_t>(payload.tileProperties.size.width())
               * static_cast<uint64_t>(payload.tileProperties.size.height()))
@@ -431,7 +432,7 @@ QByteArray ClipboardCodec::serialize(const ClipboardPayload& payload)
     stream.setVersion(QDataStream::Qt_6_0);
     stream.setByteOrder(QDataStream::LittleEndian);
 
-    quint8 wire_layout_mode = 0U;
+    quint8 wire_layout_mode = static_cast<quint8>(State::TILE_LAYOUT_FORMULA);
     quint8 wire_flags = 0U;
     quint32 wire_tile_count = 0U;
     quint32 wire_charset_bytes = 0U;
@@ -520,7 +521,7 @@ QByteArray ClipboardCodec::serialize(const ClipboardPayload& payload)
     } else if (payload.type == State::CopyRange::TILES) {
         const size_t tile_width = static_cast<size_t>(std::clamp(payload.tileProperties.size.width(), 1, State::MAX_TILE_WIDTH));
         const size_t tile_height = static_cast<size_t>(std::clamp(payload.tileProperties.size.height(), 1, State::MAX_TILE_HEIGHT));
-        const size_t table_entries = (wire_layout_mode == 1U)
+        const size_t table_entries = (wire_layout_mode == static_cast<quint8>(State::TILE_LAYOUT_ARBITRARY))
             ? (static_cast<size_t>(wire_tile_count) * tile_width * tile_height)
             : 0U;
         const size_t table_bytes = table_entries * sizeof(uint16_t);
@@ -628,7 +629,7 @@ vchar64::Result<ClipboardPayload> ClipboardCodec::deserialize(const QByteArray& 
             QStringLiteral("Clipboard buffer smaller than v5 header"));
     }
 
-    quint8 layout_mode = 0U;
+    quint8 layout_mode = static_cast<quint8>(State::TILE_LAYOUT_FORMULA);
     quint8 flags = 0U;
     quint8 reserved1 = 0U;
     quint8 reserved2 = 0U;
@@ -733,7 +734,7 @@ vchar64::Result<ClipboardPayload> ClipboardCodec::deserialize(const QByteArray& 
                     vchar64::ErrorCode::HeaderOutOfBounds,
                     QStringLiteral("2D Sheet clipboard payload requires row stride >= tile width"));
             }
-        } else if (layout_mode != 0U || wire_tile_count != 0U) {
+        } else if (layout_mode != static_cast<quint8>(State::TILE_LAYOUT_FORMULA) || wire_tile_count != 0U) {
             return vchar64::Result<ClipboardPayload>::err(
                 vchar64::ErrorCode::HeaderOutOfBounds,
                 QStringLiteral("Non-tile clipboard payload must have layoutMode=0 and tileCount=0"));

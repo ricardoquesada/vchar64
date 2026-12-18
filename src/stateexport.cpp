@@ -45,6 +45,7 @@ limitations under the License.
 #include <QTemporaryDir>
 #include <QTextStream>
 #include <QtEndian>
+#include <QtGlobal>
 
 #include "core/animation.h"
 #include "core/asmdialect.h"

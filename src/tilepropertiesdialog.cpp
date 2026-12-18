@@ -56,6 +56,20 @@ namespace {
     return static_cast<int>(max_tile);
 }
 
+// Returns the tile layout mode stored in `combo`'s current item user data,
+// defaulting to `TILE_LAYOUT_FORMULA` when `combo` is null or unset.
+[[nodiscard]] State::TileLayoutMode SelectedTileLayoutMode(const QComboBox* combo)
+{
+    if (combo == nullptr) {
+        return State::TILE_LAYOUT_FORMULA;
+    }
+    const QVariant data = combo->currentData();
+    if (!data.isValid()) {
+        return State::TILE_LAYOUT_FORMULA;
+    }
+    return static_cast<State::TileLayoutMode>(data.toInt());
+}
+
 } // namespace
 
 TilePropertiesDialog::TilePropertiesDialog(State* state, QWidget* parent)
@@ -69,9 +83,11 @@ TilePropertiesDialog::TilePropertiesDialog(State* state, QWidget* parent)
     ui->comboBoxLayoutMode->addItem(
         tr("Formulaic (Linear / Interleaved)"),
         QVariant(static_cast<int>(State::TILE_LAYOUT_FORMULA)));
-    ui->comboBoxLayoutMode->addItem(
-        tr("Formulaic (2D Charset Sheet)"),
-        QVariant(static_cast<int>(State::TILE_LAYOUT_FORMULA_SHEET)));
+    if (_state == nullptr || !_state->isBitmapMode()) {
+        ui->comboBoxLayoutMode->addItem(
+            tr("Formulaic (2D Charset Sheet)"),
+            QVariant(static_cast<int>(State::TILE_LAYOUT_FORMULA_SHEET)));
+    }
     ui->comboBoxLayoutMode->addItem(
         tr("Arbitrary Composition"),
         QVariant(static_cast<int>(State::TILE_LAYOUT_ARBITRARY)));
@@ -104,7 +120,7 @@ TilePropertiesDialog::TilePropertiesDialog(State* state, QWidget* parent)
         updateModeControls();
     });
     connect(ui->comboBoxLayoutMode, &QComboBox::currentIndexChanged, this, [this](int) {
-        const auto next_mode = static_cast<State::TileLayoutMode>(ui->comboBoxLayoutMode->currentData().toInt());
+        const State::TileLayoutMode next_mode = SelectedTileLayoutMode(ui->comboBoxLayoutMode);
         updateInterleavedMax();
         if (next_mode == State::TILE_LAYOUT_FORMULA_SHEET && ui->spinBoxInterleaved->value() < 16) {
             const int default_cols = std::clamp(16, ui->spinBoxInterleaved->minimum(), ui->spinBoxInterleaved->maximum());
@@ -131,7 +147,7 @@ void TilePropertiesDialog::on_buttonBox_accepted()
 {
     const int tile_width = ui->spinBoxSizeX->value();
     const int tile_height = ui->spinBoxSizeY->value();
-    const auto layout_mode = static_cast<State::TileLayoutMode>(ui->comboBoxLayoutMode->currentData().toInt());
+    const State::TileLayoutMode layout_mode = SelectedTileLayoutMode(ui->comboBoxLayoutMode);
 
     State::TileProperties properties;
     properties.size = QSize(tile_width, tile_height);
@@ -152,7 +168,7 @@ void TilePropertiesDialog::updateInterleavedMax()
 {
     const int tile_width = std::max(1, ui->spinBoxSizeX->value());
     const int tile_height = std::max(1, ui->spinBoxSizeY->value());
-    const auto layout_mode = static_cast<State::TileLayoutMode>(ui->comboBoxLayoutMode->currentData().toInt());
+    const State::TileLayoutMode layout_mode = SelectedTileLayoutMode(ui->comboBoxLayoutMode);
     const int char_budget = (_state != nullptr)
         ? (_state->isExtendedColorMode() ? State::ECM_CHAR_COUNT : _state->activeCharCount())
         : 256;
@@ -174,7 +190,7 @@ void TilePropertiesDialog::updateModeControls()
 {
     const int tile_width = std::max(1, ui->spinBoxSizeX->value());
     const int tile_height = std::max(1, ui->spinBoxSizeY->value());
-    const auto layout_mode = static_cast<State::TileLayoutMode>(ui->comboBoxLayoutMode->currentData().toInt());
+    const State::TileLayoutMode layout_mode = SelectedTileLayoutMode(ui->comboBoxLayoutMode);
     const bool is_arbitrary = (layout_mode == State::TILE_LAYOUT_ARBITRARY);
     const bool is_sheet = (layout_mode == State::TILE_LAYOUT_FORMULA_SHEET);
 
@@ -187,13 +203,13 @@ void TilePropertiesDialog::updateModeControls()
 
     const int active_chars = (_state != nullptr) ? _state->activeCharCount() : 256;
     const int tile_area = tile_width * tile_height;
-    const State::TileProperties preview_props {
+    const State::TileProperties preview_properties {
         QSize(tile_width, tile_height),
         ui->spinBoxInterleaved->value(),
         layout_mode,
         0
     };
-    const int formula_tiles = State::formulaMaxTiles(preview_props, active_chars);
+    const int formula_tiles = State::formulaMaxTiles(preview_properties, active_chars);
     if (!is_arbitrary) {
         const QSignalBlocker blocker(ui->spinBoxTileCount);
         ui->spinBoxTileCount->setValue(formula_tiles);

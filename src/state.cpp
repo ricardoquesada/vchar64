@@ -357,6 +357,24 @@ constexpr std::array<StartupBanner, 2> kStartupBanners = { {
     return false;
 }
 
+// Effective row stride and horizontal tile capacity for a 2D Charset Sheet.
+struct SheetGridMetrics {
+    int row_stride = 1;
+    int tiles_per_row = 1;
+};
+
+// Computes the character row stride and tiles-per-row for a
+// `TILE_LAYOUT_FORMULA_SHEET` grid given `tile_width`.
+[[nodiscard]] SheetGridMetrics ComputeSheetGridMetrics(
+    const State::TileProperties& properties,
+    int tile_width) noexcept
+{
+    const int safe_tile_width = std::max(1, tile_width);
+    const int row_stride = std::max(safe_tile_width, properties.interleaved);
+    const int tiles_per_row = std::max(1, row_stride / safe_tile_width);
+    return SheetGridMetrics { row_stride, tiles_per_row };
+}
+
 // Packs two 4-bit VIC-II Screen RAM nibbles into `(vmx_hi << 4) | vmx_lo`.
 [[nodiscard]] uint8_t PackScreenColor(int vmx_hi, int vmx_lo) noexcept
 {
@@ -2376,11 +2394,10 @@ int State::formulaMaxTiles(const TileProperties& properties, int char_count) noe
     const int tile_width = std::max(1, properties.size.width());
     const int tile_height = std::max(1, properties.size.height());
     if (properties.layoutMode == TILE_LAYOUT_FORMULA_SHEET) {
-        const int row_stride = std::max(tile_width, properties.interleaved);
-        const int tiles_per_row = std::max(1, row_stride / tile_width);
-        const int char_rows = safe_chars / row_stride;
+        const SheetGridMetrics sheet = ComputeSheetGridMetrics(properties, tile_width);
+        const int char_rows = safe_chars / sheet.row_stride;
         const int tile_rows = char_rows / tile_height;
-        return std::max(1, tiles_per_row * tile_rows);
+        return std::max(1, sheet.tiles_per_row * tile_rows);
     }
     const int area = tile_width * tile_height;
     return std::max(1, safe_chars / area);
@@ -2405,11 +2422,10 @@ int State::formulaTileCharIndex(
 
     int char_index = -1;
     if (properties.layoutMode == TILE_LAYOUT_FORMULA_SHEET) {
-        const int row_stride = std::max(tile_width, properties.interleaved);
-        const int tiles_per_row = std::max(1, row_stride / tile_width);
-        const int tile_col = tile_index % tiles_per_row;
-        const int tile_row = tile_index / tiles_per_row;
-        char_index = (tile_row * tile_height + sub_y) * row_stride + (tile_col * tile_width + sub_x);
+        const SheetGridMetrics sheet = ComputeSheetGridMetrics(properties, tile_width);
+        const int tile_col = tile_index % sheet.tiles_per_row;
+        const int tile_row = tile_index / sheet.tiles_per_row;
+        char_index = (tile_row * tile_height + sub_y) * sheet.row_stride + (tile_col * tile_width + sub_x);
     } else {
         const int tile_area = tile_width * tile_height;
         const int step = std::max(1, properties.interleaved);
@@ -2434,15 +2450,14 @@ int State::formulaTileFromCharIndex(
     const int tile_height = std::max(1, properties.size.height());
 
     if (properties.layoutMode == TILE_LAYOUT_FORMULA_SHEET) {
-        const int row_stride = std::max(tile_width, properties.interleaved);
-        const int tiles_per_row = std::max(1, row_stride / tile_width);
-        const int char_rows = std::max(1, safe_chars / row_stride);
+        const SheetGridMetrics sheet = ComputeSheetGridMetrics(properties, tile_width);
+        const int char_rows = std::max(1, safe_chars / sheet.row_stride);
         const int tile_rows = std::max(1, char_rows / tile_height);
-        const int char_row = clamped_char / row_stride;
-        const int char_col = clamped_char % row_stride;
+        const int char_row = clamped_char / sheet.row_stride;
+        const int char_col = clamped_char % sheet.row_stride;
         const int tile_row = std::clamp(char_row / tile_height, 0, tile_rows - 1);
-        const int tile_col = std::clamp(char_col / tile_width, 0, tiles_per_row - 1);
-        return std::clamp(tile_row * tiles_per_row + tile_col, 0, max_tile_index);
+        const int tile_col = std::clamp(char_col / tile_width, 0, sheet.tiles_per_row - 1);
+        return std::clamp(tile_row * sheet.tiles_per_row + tile_col, 0, max_tile_index);
     }
 
     if (properties.interleaved <= 1) {

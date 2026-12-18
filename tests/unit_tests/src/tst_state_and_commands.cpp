@@ -8333,23 +8333,36 @@ void TestStateAndCommands::testFormulaicSheetLayoutPersistenceOptimizerAndClipbo
     QCOMPARE(State::formulaTileCharIndex(sheet_3x3, 5, 0, 0, 256), 3 * 16);
     QCOMPARE(State::formulaTileCharIndex(sheet_3x3, 5, 2, 2, 256), 5 * 16 + 2);
 
-    // 2. State lifecycle, copyTileFromIndex/copyTileToIndex, and .vchar64proj v6 round-trip.
+    // Asymmetric 2x3 on 16-col sheet -> 8 cols x 5 rows = 40 disjoint tiles
+    // (catches width/height cross-wiring because 3x2 would give 5 cols x 8 rows).
+    const State::TileProperties sheet_2x3 { QSize(2, 3), 16, State::TILE_LAYOUT_FORMULA_SHEET, 0 };
+    QCOMPARE(State::formulaMaxTiles(sheet_2x3, 256), 40);
+    QCOMPARE(State::formulaTileCharIndex(sheet_2x3, 9, 0, 0, 256), 0x32);
+    QCOMPARE(State::formulaTileCharIndex(sheet_2x3, 9, 1, 0, 256), 0x33);
+    QCOMPARE(State::formulaTileCharIndex(sheet_2x3, 9, 0, 1, 256), 0x42);
+    QCOMPARE(State::formulaTileCharIndex(sheet_2x3, 9, 1, 2, 256), 0x53);
+    QCOMPARE(State::formulaTileCharIndex(sheet_2x3, 39, 1, 2, 256), 0xEF);
+    QCOMPARE(State::formulaTileFromCharIndex(sheet_2x3, 0x32, 256), 9);
+    QCOMPARE(State::formulaTileFromCharIndex(sheet_2x3, 0x53, 256), 9);
+    QCOMPARE(State::formulaTileFromCharIndex(sheet_2x3, 0xEF, 256), 39);
+
+    // 2. State lifecycle, copyTileFromIndex, and .vchar64proj v6 round-trip.
     State state;
     State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(256);
-    for (int ch = 0; ch < 256; ++ch) {
+    for (int char_index = 0; char_index < 256; ++char_index) {
         for (int row = 0; row < 8; ++row) {
-            charset[static_cast<size_t>(ch * 8 + row)] = static_cast<uint8_t>((ch + row * 3) & 0xFF);
+            charset[static_cast<size_t>(char_index * 8 + row)] = static_cast<uint8_t>((char_index + row * 3) & 0xFF);
         }
     }
-    State::MapBuffer map_cells { 18U, 24U, 0U, 63U };
+    const State::MapBuffer map_cells { 18U, 24U, 0U, 63U };
     QVERIFY(state.assignImportedBuffers(
         charset,
         State::makeDefaultTileColorsBuffer(),
         QSize(2, 2),
         { map_cells },
-        { },
+        /*newColorMaps=*/ { },
         sheet_2x2,
-        { },
+        /*tileTable=*/ { },
         State::CHARACTER_MODE_MULTICOLOR));
     QCOMPARE(state.maxTiles(), 64);
     QVERIFY(!state.isArbitraryTileLayout());
@@ -8367,11 +8380,13 @@ void TestStateAndCommands::testFormulaicSheetLayoutPersistenceOptimizerAndClipbo
 
     QTemporaryDir temp_dir;
     QVERIFY(temp_dir.isValid());
-    const QString proj_path = temp_dir.filePath(QStringLiteral("sheet_roundtrip.vchar64proj"));
-    QVERIFY(StateExport::saveVChar64(state, proj_path).isOk());
+    const QString project_path = temp_dir.filePath(QStringLiteral("sheet_roundtrip.vchar64proj"));
+    const vchar64::Result<qint64> save_result = StateExport::saveVChar64(state, project_path);
+    QVERIFY2(save_result.isOk(), qPrintable(save_result.errorMessage()));
 
     State reloaded;
-    QVERIFY(StateImport::loadVChar64(reloaded, proj_path).isOk());
+    const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(reloaded, project_path);
+    QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
     QCOMPARE(reloaded.getTileProperties(), sheet_2x2);
     QCOMPARE(reloaded.maxTiles(), 64);
     QCOMPARE(reloaded.charset(), charset);
@@ -8379,12 +8394,17 @@ void TestStateAndCommands::testFormulaicSheetLayoutPersistenceOptimizerAndClipbo
     QCOMPARE(reloaded.getTileCharIndex(18, 1, 1), 0x55);
 
     // 3. Raw binary export produces byte-for-byte identical charset and map (no tile table).
-    State::ExportProperties export_props = reloaded.exportProperties();
-    export_props.format = State::EXPORT_FORMAT_RAW;
-    export_props.features = static_cast<uint16_t>(State::EXPORT_FEATURE_CHARSET | State::EXPORT_FEATURE_MAP);
-    reloaded.setExportProperties(export_props);
+    State::ExportProperties export_properties = reloaded.exportProperties();
+    export_properties.format = State::EXPORT_FORMAT_RAW;
+    export_properties.features = static_cast<uint16_t>(State::EXPORT_FEATURE_CHARSET | State::EXPORT_FEATURE_MAP);
+    reloaded.setExportProperties(export_properties);
     const QString raw_base = temp_dir.filePath(QStringLiteral("sheet_export.bin"));
-    QVERIFY(StateExport::exportProjectAssets(reloaded, raw_base, export_props, State::EXPORT_FORMAT_RAW).isOk());
+    const vchar64::Result<void> export_result = StateExport::exportProjectAssets(
+        reloaded,
+        raw_base,
+        export_properties,
+        State::EXPORT_FORMAT_RAW);
+    QVERIFY2(export_result.isOk(), qPrintable(export_result.errorMessage()));
     QFile exported_charset_file(State::filenameFixSuffix(raw_base, State::EXPORT_FEATURE_CHARSET));
     QVERIFY(exported_charset_file.open(QIODevice::ReadOnly));
     const QByteArray exported_charset = exported_charset_file.readAll();
@@ -8393,36 +8413,103 @@ void TestStateAndCommands::testFormulaicSheetLayoutPersistenceOptimizerAndClipbo
     QFile exported_map_file(State::filenameFixSuffix(raw_base, State::EXPORT_FEATURE_MAP));
     QVERIFY(exported_map_file.open(QIODevice::ReadOnly));
     const QByteArray exported_map = exported_map_file.readAll();
-    QCOMPARE(exported_map.size(), 4);
+    QCOMPARE(exported_map.size(), qsizetype { 4 });
     QCOMPARE(static_cast<uint8_t>(exported_map[0]), uint8_t { 18U });
     QCOMPARE(static_cast<uint8_t>(exported_map[1]), uint8_t { 24U });
     QCOMPARE(static_cast<uint8_t>(exported_map[2]), uint8_t { 0U });
     QCOMPARE(static_cast<uint8_t>(exported_map[3]), uint8_t { 63U });
 
     // 4. AssetOptimizer preserves TILE_LAYOUT_FORMULA_SHEET during in-place tile sorting.
-    vchar64::AssetOptimizationOptions sort_opts;
-    sort_opts.tileSortMode = vchar64::TileSortMode::kMapUsageDescending;
-    const vchar64::AssetOptimizationPlan plan = vchar64::planAssetOptimization(reloaded, sort_opts);
+    vchar64::AssetOptimizationOptions sort_options;
+    sort_options.tileSortMode = vchar64::TileSortMode::kMapUsageDescending;
+    const vchar64::AssetOptimizationPlan plan = vchar64::planAssetOptimization(reloaded, sort_options);
     QCOMPARE(plan.afterSnapshot.tileProperties.layoutMode, State::TILE_LAYOUT_FORMULA_SHEET);
     QCOMPARE(plan.afterSnapshot.tileProperties.interleaved, 16);
     QVERIFY(!plan.stats.convertedToArbitrary);
 
     // 5. ClipboardCodec round-trip for TILE_LAYOUT_FORMULA_SHEET tiles.
-    ClipboardPayload clip_in;
-    clip_in.type = State::CopyRange::TILES;
-    clip_in.offset = 18;
-    clip_in.blockSize = 1;
-    clip_in.skip = 0;
-    clip_in.count = 1;
-    clip_in.sourceRowWidth = 8;
-    clip_in.tileProperties = sheet_2x2;
-    clip_in.charset = charset;
-    clip_in.tileColors = reloaded.tileColors();
-    const QByteArray encoded_clip = ClipboardCodec::serialize(clip_in);
-    QVERIFY(!encoded_clip.isEmpty());
-    const vchar64::Result<ClipboardPayload> decoded_clip = ClipboardCodec::deserialize(encoded_clip);
-    QVERIFY(decoded_clip.isOk());
-    QCOMPARE(decoded_clip.value().tileProperties, sheet_2x2);
+    ClipboardPayload clipboard_input;
+    clipboard_input.type = State::CopyRange::TILES;
+    clipboard_input.offset = 18;
+    clipboard_input.blockSize = 1;
+    clipboard_input.skip = 0;
+    clipboard_input.count = 1;
+    clipboard_input.sourceRowWidth = 8;
+    clipboard_input.tileProperties = sheet_2x2;
+    clipboard_input.charset = charset;
+    clipboard_input.tileColors = reloaded.tileColors();
+    const QByteArray encoded_clipboard = ClipboardCodec::serialize(clipboard_input);
+    QVERIFY(!encoded_clipboard.isEmpty());
+    const vchar64::Result<ClipboardPayload> decoded_clipboard = ClipboardCodec::deserialize(encoded_clipboard);
+    QVERIFY2(decoded_clipboard.isOk(), qPrintable(decoded_clipboard.errorMessage()));
+    QCOMPARE(decoded_clipboard.value().tileProperties, sheet_2x2);
+
+    // 6. Asymmetric 2x3 sheet tiles and non-square 3x2 map round-trip through
+    //    State, copyTileFromIndex, .vchar64proj v6, and ClipboardCodec.
+    {
+        State asymmetric_state;
+        const State::MapBuffer asymmetric_map { 1U, 9U, 15U, 24U, 0U, 39U };
+        QVERIFY(asymmetric_state.assignImportedBuffers(
+            charset,
+            State::makeDefaultTileColorsBuffer(),
+            QSize(3, 2),
+            { asymmetric_map },
+            /*newColorMaps=*/ { },
+            sheet_2x3,
+            /*tileTable=*/ { },
+            State::CHARACTER_MODE_MULTICOLOR));
+        QCOMPARE(asymmetric_state.maxTiles(), 40);
+        QCOMPARE(asymmetric_state.mapSize(), QSize(3, 2));
+        QCOMPARE(asymmetric_state.getTileIndexFromMap(QPoint(2, 0)), 15);
+        QCOMPARE(asymmetric_state.getTileIndexFromMap(QPoint(0, 1)), 24);
+        QCOMPARE(asymmetric_state.getTileIndexFromMap(QPoint(2, 1)), 39);
+        QCOMPARE(asymmetric_state.getTileCharIndex(9, 1, 2), 0x53);
+
+        std::array<uint8_t, 48> copied_asymmetric_tile { };
+        asymmetric_state.copyTileFromIndex(
+            9,
+            copied_asymmetric_tile.data(),
+            static_cast<int>(copied_asymmetric_tile.size()));
+        QCOMPARE(copied_asymmetric_tile[0], charset[0x32 * 8]);
+        QCOMPARE(copied_asymmetric_tile[8], charset[0x33 * 8]);
+        QCOMPARE(copied_asymmetric_tile[16], charset[0x42 * 8]);
+        QCOMPARE(copied_asymmetric_tile[24], charset[0x43 * 8]);
+        QCOMPARE(copied_asymmetric_tile[32], charset[0x52 * 8]);
+        QCOMPARE(copied_asymmetric_tile[40], charset[0x53 * 8]);
+
+        const QString asymmetric_project_path = temp_dir.filePath(QStringLiteral("sheet_2x3_roundtrip.vchar64proj"));
+        const vchar64::Result<qint64> asymmetric_save_result = StateExport::saveVChar64(
+            asymmetric_state,
+            asymmetric_project_path);
+        QVERIFY2(asymmetric_save_result.isOk(), qPrintable(asymmetric_save_result.errorMessage()));
+
+        State reloaded_asymmetric;
+        const vchar64::Result<vchar64::ImportReport> asymmetric_load_result = StateImport::loadVChar64(
+            reloaded_asymmetric,
+            asymmetric_project_path);
+        QVERIFY2(asymmetric_load_result.isOk(), qPrintable(asymmetric_load_result.errorMessage()));
+        QCOMPARE(reloaded_asymmetric.getTileProperties(), sheet_2x3);
+        QCOMPARE(reloaded_asymmetric.maxTiles(), 40);
+        QCOMPARE(reloaded_asymmetric.mapSize(), QSize(3, 2));
+        QCOMPARE(reloaded_asymmetric.map(), asymmetric_map);
+        QCOMPARE(reloaded_asymmetric.getTileCharIndex(9, 1, 2), 0x53);
+
+        ClipboardPayload asymmetric_clipboard_input;
+        asymmetric_clipboard_input.type = State::CopyRange::TILES;
+        asymmetric_clipboard_input.offset = 9;
+        asymmetric_clipboard_input.blockSize = 1;
+        asymmetric_clipboard_input.skip = 0;
+        asymmetric_clipboard_input.count = 1;
+        asymmetric_clipboard_input.sourceRowWidth = 8;
+        asymmetric_clipboard_input.tileProperties = sheet_2x3;
+        asymmetric_clipboard_input.charset = charset;
+        asymmetric_clipboard_input.tileColors = reloaded_asymmetric.tileColors();
+        const QByteArray encoded_asymmetric = ClipboardCodec::serialize(asymmetric_clipboard_input);
+        QVERIFY(!encoded_asymmetric.isEmpty());
+        const vchar64::Result<ClipboardPayload> decoded_asymmetric = ClipboardCodec::deserialize(encoded_asymmetric);
+        QVERIFY2(decoded_asymmetric.isOk(), qPrintable(decoded_asymmetric.errorMessage()));
+        QCOMPARE(decoded_asymmetric.value().tileProperties, sheet_2x3);
+    }
 }
 
 QTEST_GUILESS_MAIN(TestStateAndCommands)

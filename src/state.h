@@ -427,10 +427,12 @@ public:
     // In TILE_LAYOUT_FORMULA, when interleaved == 1, a tile's W * H constituent
     // characters occupy contiguous indices [tileIdx * W * H .. + W * H - 1];
     // when interleaved > 1, constituent characters step across charset banks by
-    // interleaved. In TILE_LAYOUT_FORMULA_SHEET, interleaved holds the 2D sheet
-    // row stride in characters (W..255, default 16) so tile (tc, tr) occupies
-    // (tr * H + subY) * stride + (tc * W + subX). In TILE_LAYOUT_ARBITRARY,
-    // interleaved must be 1 and tileCount (1..1,024) indexes _tileTable.
+    // interleaved. In TILE_LAYOUT_FORMULA_SHEET (valid in Text/ECM modes only;
+    // invalid in Bitmap modes), interleaved holds the 2D sheet row stride in
+    // characters (W..255, default 16) so tile (tileCol, tileRow) occupies
+    // (tileRow * H + subY) * stride + (tileCol * W + subX). In
+    // TILE_LAYOUT_ARBITRARY, interleaved must be 1 and tileCount (1..1,024)
+    // indexes _tileTable.
     struct TileProperties {
         QSize size { 1, 1 };
         int interleaved = 1;
@@ -1168,11 +1170,13 @@ public:
 
     // Returns the maximum addressable tile count for a Formulaic layout
     // (`TILE_LAYOUT_FORMULA` or `TILE_LAYOUT_FORMULA_SHEET`) over `charCount`
-    // characters (minimum 1).
+    // characters (minimum 1; returns 1 when `charCount <= 0`). Passing
+    // `TILE_LAYOUT_ARBITRARY` falls back to 1D Formulaic math.
     [[nodiscard]] static int formulaMaxTiles(const TileProperties& properties, int charCount) noexcept;
     // Resolves the character index in `[0, charCount)` for `(tileIndex, subX,
     // subY)` in a Formulaic layout (`TILE_LAYOUT_FORMULA` or
-    // `TILE_LAYOUT_FORMULA_SHEET`), or -1 if out of bounds.
+    // `TILE_LAYOUT_FORMULA_SHEET`), or -1 if out of bounds or `charCount <= 0`.
+    // Passing `TILE_LAYOUT_ARBITRARY` falls back to 1D Formulaic math.
     [[nodiscard]] static int formulaTileCharIndex(
         const TileProperties& properties,
         int tileIndex,
@@ -1181,7 +1185,9 @@ public:
         int charCount) noexcept;
     // Maps a character index in `[0, charCount)` back to its owning tile index
     // in `[0, formulaMaxTiles(properties, charCount) - 1]` for a Formulaic
-    // layout (`TILE_LAYOUT_FORMULA` or `TILE_LAYOUT_FORMULA_SHEET`).
+    // layout (`TILE_LAYOUT_FORMULA` or `TILE_LAYOUT_FORMULA_SHEET`); returns 0
+    // when `charCount <= 0`. Passing `TILE_LAYOUT_ARBITRARY` falls back to 1D
+    // Formulaic math.
     [[nodiscard]] static int formulaTileFromCharIndex(
         const TileProperties& properties,
         int charIndex,
@@ -1205,8 +1211,8 @@ public:
     // Returns total sub-cell occurrences referencing `charIndex` across all
     // active tiles.
     [[nodiscard]] int charUsageCount(int charIndex) const noexcept;
-    // Returns the explicit row-major composition table (empty in
-    // TILE_LAYOUT_FORMULA).
+    // Returns the explicit row-major composition table (empty in Formulaic
+    // layouts).
     [[nodiscard]] const std::vector<uint16_t>& tileTable() const noexcept { return _tileTable; }
     // Returns the monotonically incremented revision counter for _tileTable and
     // tile layout changes.
