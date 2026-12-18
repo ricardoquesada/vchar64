@@ -616,14 +616,17 @@ inline void AccumulateFormulaicSeamSample(
                 if (page_start >= 0x0800
                     && ((anchor_address - page_start) % tile_area) == 0
                     && (anchor_address - page_start) <= 32 * tile_area
+                    && (((max_hit_address - page_start) / tile_area) + 1) <= 256
                     && !OverlapsExcluded(excluded, page_start, (max_hit_address + tile_area) - page_start)) {
                     table_start = page_start;
                 }
                 const int span_tiles = ((max_hit_address - table_start) / tile_area) + 1;
-                const int rounded_tiles = std::clamp(
-                    std::max(span_tiles, 16),
-                    16,
-                    std::min(256, (kRamSizeBytes - table_start) / tile_area));
+                const int max_fitting_tiles = std::min(256, (kRamSizeBytes - table_start) / tile_area);
+                if (max_fitting_tiles < span_tiles || max_fitting_tiles < 1) {
+                    continue;
+                }
+                const int min_tiles = std::min(16, max_fitting_tiles);
+                const int rounded_tiles = std::clamp(span_tiles, min_tiles, max_fitting_tiles);
                 best_matched_blocks = distinct_matched;
                 best_table_start = table_start;
                 best_table_count = rounded_tiles;

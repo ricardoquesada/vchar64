@@ -52,6 +52,7 @@ limitations under the License.
 #include <QRect>
 #include <QSize>
 #include <QString>
+#include <QTemporaryDir>
 #include <QUndoStack>
 #include <QtEndian>
 #include <QtTest>
@@ -60,6 +61,7 @@ limitations under the License.
 #include "core/result.h"
 #include "core/tileatlascache.h"
 #include "state.h"
+#include "stateexport.h"
 #include "test_helpers.h"
 #include "vice/vicememoryanalyzer.h"
 #include "vice/vicemerge.h"
@@ -201,6 +203,10 @@ private slots:
     void testScreenAnchoredMapDiscoveryEcmAnimatedAndAliasControls();
     void testScreenAnchoredMapDiscoveryBoundsAndCancellation();
     void testEcmFinalizeMapCellClampAndApplyTilesetDiscovery();
+
+    // Wave 1 audit regressions (CL-01, B-20)
+    void testViceMergeTileColorsNoShrinkAndUnbundledExportSafety();
+    void testLiveScreenTilesetScannerNearTopOfRamNoClampUb();
 };
 
 void TestViceStudio::initTestCase()
@@ -6108,6 +6114,151 @@ void TestViceStudio::testEcmFinalizeMapCellClampAndApplyTilesetDiscovery()
         QCOMPARE(config.tileOrCharColorRamAddress, int32_t { 0xB749 });
         QCOMPARE(config.foregroundColorMode, static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_TILE));
     }
+}
+
+void TestViceStudio::testViceMergeTileColorsNoShrinkAndUnbundledExportSafety()
+{
+    State target;
+    target.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+    target.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+
+    // 1. Merge a small 64-tile Arbitrary VICE tileset with explicit tile colors
+    //    and verify Text-mode `_tileColors` does not shrink below 1,024 entries.
+    vchar64::ViceMergePayload payload;
+    payload.isBitmapSource = false;
+    payload.tileProperties = State::TileProperties {
+        QSize(2, 2),
+        1,
+        State::TILE_LAYOUT_ARBITRARY,
+        64,
+    };
+    payload.tileTable.resize(64U * 4U, 0U);
+    for (size_t i = 0U; i < payload.tileTable.size(); ++i) {
+        payload.tileTable[i] = static_cast<uint16_t>(i % 256U);
+    }
+    payload.tileColors.assign(64U, 3U);
+    payload.tileColors[0] = 5U;
+    payload.tileColors[63] = 12U;
+    payload.hasExplicitTileOrCharColors = true;
+    payload.foregroundColorMode = State::FOREGROUND_COLOR_PER_TILE;
+
+    vchar64::ViceMergeSelection selection;
+    selection.importTileset = true;
+    const vchar64::Result<vchar64::ImportReport> merge_result = vchar64::ApplyViceMergeToState(
+        target,
+        payload,
+        selection);
+    QVERIFY2(merge_result.isOk(), qPrintable(merge_result.errorMessage()));
+    QVERIFY(target.tileColors().size() >= static_cast<size_t>(State::kMaxArbitraryTiles));
+    QCOMPARE(target.tileColors()[0], uint8_t { 5U });
+    QCOMPARE(target.tileColors()[63], uint8_t { 12U });
+
+    // 2. Grow Arbitrary tiles beyond 256 via both undoable setTileProperties()
+    //    and setTilePropertiesDirect(), then export unbundled RAW colors.
+    const State::TileProperties grown_properties {
+        QSize(2, 2),
+        1,
+        State::TILE_LAYOUT_ARBITRARY,
+        512,
+    };
+    target.setTileProperties(grown_properties);
+    QVERIFY(target.tileColors().size() >= 512U);
+    target.setTileColorDirect(255, 9U);
+    target.setTileColorDirect(256, 10U);
+    target.setTileColorDirect(511, 14U);
+
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+    const QString base_path = temp_dir.filePath(QStringLiteral("cl01_colors.bin"));
+
+    State::ExportProperties export_properties;
+    export_properties.format = State::EXPORT_FORMAT_RAW;
+    export_properties.features = State::EXPORT_FEATURE_COLORS;
+    const vchar64::Result<void> export_result = StateExport::exportProjectAssets(
+        target,
+        base_path,
+        export_properties,
+        State::EXPORT_FORMAT_RAW);
+    QVERIFY2(export_result.isOk(), qPrintable(export_result.errorMessage()));
+
+    const QString colors_path = State::filenameFixSuffix(base_path, State::EXPORT_FEATURE_COLORS);
+    QFile exported_colors(colors_path);
+    QVERIFY(exported_colors.open(QIODevice::ReadOnly));
+    const QByteArray bytes = exported_colors.readAll();
+    QCOMPARE(bytes.size(), static_cast<qsizetype>(512));
+    QCOMPARE(static_cast<uint8_t>(bytes[0]), uint8_t { 5U });
+    QCOMPARE(static_cast<uint8_t>(bytes[63]), uint8_t { 12U });
+    QCOMPARE(static_cast<uint8_t>(bytes[255]), uint8_t { 9U });
+    QCOMPARE(static_cast<uint8_t>(bytes[256]), uint8_t { 10U });
+    QCOMPARE(static_cast<uint8_t>(bytes[511]), uint8_t { 14U });
+
+    // Also verify setTilePropertiesDirect() enforces the same minimum capacity.
+    const State::TileProperties max_text_properties {
+        QSize(1, 1),
+        1,
+        State::TILE_LAYOUT_ARBITRARY,
+        State::kMaxArbitraryTiles,
+    };
+    QVERIFY(target.setTilePropertiesDirect(max_text_properties));
+    QVERIFY(target.tileColors().size() >= static_cast<size_t>(State::kMaxArbitraryTiles));
+}
+
+void TestViceStudio::testLiveScreenTilesetScannerNearTopOfRamNoClampUb()
+{
+    // Craft a 64 KiB RAM image with 4 non-formulaic 2x2 blocks tiling the live
+    // screen ($0400) and stored at $FFD0..$FFDF so `(65536 - table_start) / 4 == 12 < 16`,
+    // exercising the B-20 `std::clamp` boundary without UB under UBSan/ASan.
+    std::vector<uint8_t> ram_64k(65536U, 0U);
+    std::vector<uint8_t> color_ram(1024U, 1U);
+    constexpr uint16_t kScreenAddress = 0x0400U;
+    constexpr uint16_t kCharsetAddress = 0x2000U;
+    constexpr uint16_t kTopTableAddress = 0xFFD0U;
+
+    const std::array<std::array<uint8_t, 4>, 4> blocks {
+        std::array<uint8_t, 4> { 0x11U, 0x37U, 0x73U, 0xB9U },
+        std::array<uint8_t, 4> { 0x22U, 0x5DU, 0x91U, 0xE4U },
+        std::array<uint8_t, 4> { 0x33U, 0x6AU, 0xA8U, 0xCFU },
+        std::array<uint8_t, 4> { 0x44U, 0x8EU, 0xB2U, 0xF1U },
+    };
+
+    for (int ty = 0; ty < 12; ++ty) {
+        for (int tx = 0; tx < 20; ++tx) {
+            const uint32_t hash = (static_cast<uint32_t>(tx + 1) * 2654435761U)
+                ^ (static_cast<uint32_t>(ty + 1) * 2246822519U);
+            const size_t block_index = static_cast<size_t>((hash >> 24U) & 3U);
+            const std::array<uint8_t, 4>& block = blocks[block_index];
+            const size_t row0 = static_cast<size_t>(kScreenAddress) + static_cast<size_t>(ty * 2 * 40 + tx * 2);
+            const size_t row1 = static_cast<size_t>(kScreenAddress) + static_cast<size_t>((ty * 2 + 1) * 40 + tx * 2);
+            ram_64k[row0] = block[0];
+            ram_64k[row0 + 1U] = block[1];
+            ram_64k[row1] = block[2];
+            ram_64k[row1 + 1U] = block[3];
+        }
+    }
+
+    for (size_t tile_index = 0U; tile_index < blocks.size(); ++tile_index) {
+        const size_t dst = static_cast<size_t>(kTopTableAddress) + tile_index * 4U;
+        std::copy(blocks[tile_index].begin(), blocks[tile_index].end(), ram_64k.begin() + static_cast<ptrdiff_t>(dst));
+    }
+
+    const vchar64::vice::LiveScreenTilesetOutput output = vchar64::vice::DetectLiveScreenTilesets(
+        ram_64k.data(),
+        color_ram.data(),
+        kScreenAddress,
+        kCharsetAddress,
+        { { static_cast<int>(kCharsetAddress), 2048 } },
+        nullptr,
+        static_cast<uint8_t>(State::CHARACTER_MODE_HIRES),
+        vchar64::vice::ReverseMapSearch::kDisabled);
+
+    QVERIFY(!output.canceled);
+    QVERIFY(!output.tilesets.empty());
+    const vchar64::vice::TilesetDiscovery& discovery = output.tilesets.front();
+    QCOMPARE(discovery.sourceKind, vchar64::vice::TilesetSourceKind::kRamTileTable);
+    QCOMPARE(discovery.address, kTopTableAddress);
+    QCOMPARE(discovery.tileSize, QSize(2, 2));
+    QCOMPARE(discovery.tileCount, 12);
+    QVERIFY(static_cast<int>(discovery.address) + discovery.tileCount * 4 <= 65536);
 }
 
 QTEST_GUILESS_MAIN(TestViceStudio)
