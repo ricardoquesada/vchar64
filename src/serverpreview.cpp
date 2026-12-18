@@ -318,7 +318,7 @@ void ServerPreview::bytesUpdated(int byte_offset, int byte_count)
         return;
     }
 
-    const int clamped_end = std::min(byte_offset + byte_count, max_bytes);
+    const int clamped_end = byte_offset + std::min(byte_count, max_bytes - byte_offset);
     const int first_char = byte_offset / 8;
     const int end_char_exclusive = (clamped_end + 7) / 8;
     const int char_count = end_char_exclusive - first_char;
@@ -555,9 +555,25 @@ void ServerPreview::resetTransportState() noexcept
 void ServerPreview::abortTransport(const QString& error_message)
 {
     resetTransportState();
+
+    // Detach and abort `_socket` before emitting `previewError` so slots observe
+    // disconnected state immediately and can safely invoke `connectPreview()`
+    // re-entrantly without the newly created socket being aborted.
+    bool was_connected = false;
+    if (_socket) {
+        std::unique_ptr<QTcpSocket> old_socket = std::move(_socket);
+        was_connected = (old_socket->state() == QAbstractSocket::ConnectedState);
+        old_socket->disconnect(this);
+        if (old_socket->state() != QAbstractSocket::UnconnectedState) {
+            old_socket->abort();
+        }
+        old_socket->setParent(this);
+        old_socket.release()->deleteLater();
+    }
+
     emit previewError(error_message);
-    if (_socket && _socket->state() != QAbstractSocket::UnconnectedState) {
-        _socket->abort();
+    if (was_connected && !_socket) {
+        emit previewDisconnected();
     }
 }
 

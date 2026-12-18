@@ -470,6 +470,7 @@ private slots:
     void testC64PreviewBuildersFormulaSheetAndOutOfBoundsFallback();
     void testC64PreviewColorRamArbitraryBeyond256TilesBoundsSafety();
     void testServerPreviewDisconnectWhileConnectingEmitsDisconnected();
+    void testServerPreviewBytesUpdatedOverflowAndAbortTransportReentrancy();
 
 private:
     QTemporaryDir temp_settings_dir_;
@@ -2257,16 +2258,67 @@ void TestClipboardAndNetwork::testClipboardCodecV4ArbitraryTilesAnd16BitMapRound
             BuildRawClipEnvelopeV4(kClipMagic, 4U, 2, 0, 1, 0, 1, 1, 1, 1, 1, 0U, 0U, odd_map_body))
                 .isOk());
 
-        // layoutMode > 1.
+        // layoutMode > TILE_LAYOUT_FORMULA_SHEET (3U) with matching body size must fail with HeaderOutOfBounds.
         QByteArray tiles_body;
         QDataStream tiles_stream(&tiles_body, QIODevice::WriteOnly);
         tiles_stream.setByteOrder(QDataStream::LittleEndian);
         tiles_stream.setVersion(QDataStream::Qt_6_0);
         tiles_stream << static_cast<quint32>(State::CHAR_BUFFER_SIZE + 256);
         tiles_body.append(QByteArray(State::CHAR_BUFFER_SIZE + 256, '\x00'));
-        QVERIFY(!ClipboardCodec::deserialize(
-            BuildRawClipEnvelopeV4(kClipMagic, 4U, 1, 0, 1, 0, 1, 1, 1, 1, 1, 2U, 1U, tiles_body))
-                .isOk());
+        const vchar64::Result<ClipboardPayload> bad_layout_mode = ClipboardCodec::deserialize(
+            BuildRawClipEnvelopeV4(kClipMagic, 4U, 1, 0, 1, 0, 1, 1, 1, 1, 1, 3U, 256U, tiles_body));
+        QVERIFY(!bad_layout_mode.isOk());
+        QCOMPARE(bad_layout_mode.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
+        QVERIFY2(
+            bad_layout_mode.errorMessage().contains(QStringLiteral("layoutMode")),
+            qPrintable(bad_layout_mode.errorMessage()));
+
+        // TILE_LAYOUT_ARBITRARY (1U) with interleaved != 1 must fail with HeaderOutOfBounds.
+        QByteArray one_arb_body;
+        QDataStream one_arb_stream(&one_arb_body, QIODevice::WriteOnly);
+        one_arb_stream.setByteOrder(QDataStream::LittleEndian);
+        one_arb_stream.setVersion(QDataStream::Qt_6_0);
+        one_arb_stream << static_cast<quint32>(State::CHAR_BUFFER_SIZE + 1 + 4);
+        one_arb_body.append(QByteArray(State::CHAR_BUFFER_SIZE + 1 + 4, '\x00'));
+        const vchar64::Result<ClipboardPayload> bad_arb_interleaved = ClipboardCodec::deserialize(
+            BuildRawClipEnvelopeV4(kClipMagic, 4U, 1, 0, 1, 0, 1, 1, 2, 2, 2, 1U, 1U, one_arb_body));
+        QVERIFY(!bad_arb_interleaved.isOk());
+        QCOMPARE(bad_arb_interleaved.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
+        QVERIFY2(
+            bad_arb_interleaved.errorMessage().contains(QStringLiteral("interleaved")),
+            qPrintable(bad_arb_interleaved.errorMessage()));
+
+        // TILE_LAYOUT_FORMULA_SHEET (2U) with interleaved < tileWidth must fail with HeaderOutOfBounds.
+        const vchar64::Result<ClipboardPayload> bad_sheet_stride = ClipboardCodec::deserialize(
+            BuildRawClipEnvelopeV4(kClipMagic, 4U, 1, 0, 1, 0, 1, 1, 2, 2, 1, 2U, 256U, tiles_body));
+        QVERIFY(!bad_sheet_stride.isOk());
+        QCOMPARE(bad_sheet_stride.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
+        QVERIFY2(
+            bad_sheet_stride.errorMessage().contains(QStringLiteral("row stride")),
+            qPrintable(bad_sheet_stride.errorMessage()));
+
+        // Valid TILE_LAYOUT_FORMULA_SHEET (2x2, interleaved = 16) round-trips cleanly.
+        {
+            ClipboardPayload sheet_payload;
+            sheet_payload.type = State::CopyRange::TILES;
+            sheet_payload.offset = 0;
+            sheet_payload.blockSize = 1;
+            sheet_payload.skip = 0;
+            sheet_payload.count = 1;
+            sheet_payload.sourceRowWidth = 1;
+            sheet_payload.tileProperties = State::TileProperties {
+                QSize(2, 2),
+                16,
+                State::TILE_LAYOUT_FORMULA_SHEET,
+                0
+            };
+            sheet_payload.tileColors = State::makeDefaultTileColorsBuffer();
+            const QByteArray sheet_wire = ClipboardCodec::serialize(sheet_payload);
+            const vchar64::Result<ClipboardPayload> sheet_decoded = ClipboardCodec::deserialize(sheet_wire);
+            QVERIFY2(sheet_decoded.isOk(), qPrintable(sheet_decoded.errorMessage()));
+            QCOMPARE(sheet_decoded.value().tileProperties.layoutMode, State::TILE_LAYOUT_FORMULA_SHEET);
+            QCOMPARE(sheet_decoded.value().tileProperties.interleaved, 16);
+        }
 
         // Arbitrary TILES with tileCount == 0 or tileCount == 1,025.
         QVERIFY(!ClipboardCodec::deserialize(
@@ -4175,6 +4227,74 @@ void TestClipboardAndNetwork::testServerPreviewDisconnectWhileConnectingEmitsDis
     // Calling disconnectPreview() again while already disconnected must not emit spuriously.
     preview.disconnectPreview();
     QCOMPARE(disconnected_spy.count(), 1);
+}
+
+void TestClipboardAndNetwork::testServerPreviewBytesUpdatedOverflowAndAbortTransportReentrancy()
+{
+    // 1. Signed 32-bit int overflow guard in ServerPreview::bytesUpdated(1, INT_MAX):
+    //    must clamp to max_bytes without UB and transmit chars 0..255.
+    {
+        State state;
+        LoopbackPreviewHarness harness;
+        QVERIFY(harness.ConnectWithState(&state, /*auto_pong=*/true, /*wait_initial_sync=*/true));
+        harness.contiki->ClearRecordedPackets();
+
+        harness.preview.bytesUpdated(1, std::numeric_limits<int>::max());
+        QTRY_VERIFY_WITH_TIMEOUT(
+            [&harness]() {
+                int total_chars = 0;
+                for (const ParsedWirePacket& pkt : harness.contiki->packets()) {
+                    if (pkt.type == TYPE_SET_CHARS) {
+                        total_chars += pkt.count;
+                    }
+                }
+                return total_chars == 256;
+            }(),
+            3000);
+    }
+
+    // 2. abortTransport() detaches and aborts _socket BEFORE emitting previewError:
+    //    (a) slot sees !isConnected() && !isConnecting(), and
+    //    (b) re-entrantly invoking connectPreview() from previewError keeps the new socket alive.
+    {
+        State state;
+        LoopbackPreviewHarness harness;
+        QVERIFY(harness.ConnectWithState(&state, /*auto_pong=*/false, /*wait_initial_sync=*/false));
+        QTRY_VERIFY(harness.preview.isAwaitingPong());
+
+        QTcpServer reconnect_server;
+        QVERIFY(reconnect_server.listen(QHostAddress::LocalHost, 0));
+
+        bool observed_connected_in_slot = true;
+        bool observed_connecting_in_slot = true;
+        bool reconnected = false;
+        QObject::connect(
+            &harness.preview,
+            &ServerPreview::previewError,
+            &harness.preview,
+            [&](const QString&) {
+                observed_connected_in_slot = harness.preview.isConnected();
+                observed_connecting_in_slot = harness.preview.isConnecting();
+                if (!reconnected) {
+                    reconnected = true;
+                    harness.preview.connectPreview(
+                        QStringLiteral("127.0.0.1"),
+                        reconnect_server.serverPort());
+                }
+            });
+
+        // Send an invalid wire byte from the stalled peer to trigger abortTransport().
+        const char bad_byte = static_cast<char>(0xFFU);
+        QCOMPARE(harness.server_socket->write(&bad_byte, 1), qint64 { 1 });
+        QVERIFY(harness.server_socket->waitForBytesWritten(1000));
+
+        QTRY_VERIFY(reconnected);
+        QVERIFY(!observed_connected_in_slot);
+        QVERIFY(!observed_connecting_in_slot);
+        // The re-entrant connectPreview() socket must survive and complete its handshake.
+        QTRY_VERIFY_WITH_TIMEOUT(harness.preview.isConnected() || harness.preview.isConnecting(), 2000);
+        harness.preview.disconnectPreview();
+    }
 }
 
 QTEST_GUILESS_MAIN(TestClipboardAndNetwork)
