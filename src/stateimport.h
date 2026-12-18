@@ -27,6 +27,7 @@ limitations under the License.
 
 #include <QIODevice>
 #include <QString>
+#include <QtGlobal>
 
 #include "core/result.h"
 
@@ -98,17 +99,16 @@ public:
     //
     // Peeks only the 4-byte `"CTM"` + version prefix before dispatching to the
     // matching version loader, avoiding cross-struct reinterpret-cast UB across
-    // differently sized headers. `loadCTM4()` and `loadCTM5()` preserve
-    // high-nybble character materials (`_charMaterials`) and per-character
-    // colors (`FOREGROUND_COLOR_PER_CHAR_DEF`); `loadCTM5()` supports both
-    // expanded (`Formulaic`) and unexpanded Tile System (`Arbitrary`,
-    // 1..1,024 tiles) files. `loadCTM6()` (Hi-Res/Multicolor) and `loadCTM7()`
-    // (adding ECM) parse block-framed `$DA $Bn` payloads with combined
-    // `CHARATTS` (`MMMMCCCC`), `TILETAGS`, and `TILENAMES`. `loadCTM8()` and
-    // `loadCTM9()` support all five CharPad Pro display modes (`Text_HR`,
-    // `Text_MC`, `Text_EC`, `Bitmap_HR`, and `Bitmap_MC`) with up to 4,096
-    // Bitmap cells/tiles, separate `CHARMATRS`, `MTRXCOLRS_*`, `TILETAGS`, and
-    // `TILENAMES` (plus Flexi-Grid settings in v9).
+    // differently sized headers. CTM v4 and v5 preserve high-nybble character
+    // materials (`State::charMaterials()`) and per-character colors
+    // (`FOREGROUND_COLOR_PER_CHAR_DEF`); CTM v5 supports both expanded
+    // (`Formulaic`) and unexpanded Tile System (`Arbitrary`, 1..1,024 tiles)
+    // files. CTM v6 (Hi-Res/Multicolor) and v7 (adding ECM) parse block-framed
+    // `$DA $Bn` payloads with combined `CHARATTS` (`MMMMCCCC`), `TILETAGS`, and
+    // `TILENAMES`. CTM v8 and v9 support all five CharPad Pro display modes
+    // (`Text_HR`, `Text_MC`, `Text_EC`, `Bitmap_HR`, and `Bitmap_MC`) with up
+    // to 4,096 Bitmap cells/tiles, separate `CHARMATRS`, `MTRXCOLRS_*`,
+    // `TILETAGS`, and `TILENAMES` (plus Flexi-Grid settings in v9).
     [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadCTM(
         State& state,
         QIODevice& device);
@@ -121,11 +121,13 @@ public:
     // Enforces explicit `qFromLittleEndian` conversion on all 16-bit header
     // fields, validates tile geometry, reads the v5/v6 16-byte
     // `VChar64V5ExtHeader` (layout mode, 1..1,024 tiles in v5 or 1..4,096 in v6
-    // Bitmap modes, 8-bit/16-bit Arbitrary `_tileTable`, 8-bit/16-bit LE map
-    // cells, optional v6 Screen RAM color planes, and optional trailing v6
-    // FourCC metadata chunks `"MNAM"`, `"KERN"`, `"CHCL"`, `"CHMT"`, `"TLTG"`,
-    // and `"TLNM"`), and validates `num_maps` (1..255), `color_mode` (0..3),
-    // and aggregate `kMaxTotalMapCells` bounds before allocating buffers.
+    // Bitmap modes, 8-bit/16-bit Arbitrary `State::tileTable()`, 8-bit/16-bit
+    // LE map cells, optional v6 Screen RAM color planes, and optional trailing
+    // v6 FourCC metadata chunks `"MNAM"`, `"KERN"`, `"CHCL"`, `"CHMT"`,
+    // `"TLTG"`, `"TLNM"`, `"MTNM"`, `"TRRN"`, `"ENTY"`, `"MCOL"`, `"FGRD"`,
+    // `"XOPT"`, `"ANIM"`, `"HWP0"`, and `"KMAP"`), and validates `num_maps`
+    // (1..255), `color_mode` (0..3), and aggregate `kMaxTotalMapCells` bounds
+    // before allocating buffers.
     [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadVChar64(
         State& state,
         QIODevice& device);
@@ -273,26 +275,6 @@ public:
     // Bitmask flag in `VChar64V5ExtHeader::reserved[4]` indicating a per-map
     // `(width, height)` size table precedes map buffers.
     static constexpr uint8_t kV6FlagVariableMapSizes = 0x02U;
-
-private:
-    [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadCTM4(
-        State& state,
-        QIODevice& device);
-    [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadCTM5(
-        State& state,
-        QIODevice& device);
-    [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadCTM6(
-        State& state,
-        QIODevice& device);
-    [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadCTM7(
-        State& state,
-        QIODevice& device);
-    [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadCTM8(
-        State& state,
-        QIODevice& device);
-    [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadCTM9(
-        State& state,
-        QIODevice& device);
 };
 
 #endif // VCHAR64_STATEIMPORT_H_
