@@ -62,6 +62,7 @@ private slots:
     void testPetsciiImageConversion();
     void testLuminanceVplAndCrtFilter();
     void testHeadlessCliEndToEnd();
+    void testHeadlessCliSectionsAllEcmFullAndBundleFailClosed();
 };
 
 void TestTier2Features::testAsmDialectsMapOrderAndRle()
@@ -728,6 +729,187 @@ void TestTier2Features::testHeadlessCliEndToEnd()
                 QStringLiteral("prg"),
                 QStringLiteral("--sections"),
                 QStringLiteral(","),
+            });
+        QVERIFY(process.waitForFinished(10000));
+        QCOMPARE(process.exitCode(), 2);
+    }
+}
+
+void TestTier2Features::testHeadlessCliSectionsAllEcmFullAndBundleFailClosed()
+{
+    const QString cli_path = QStringLiteral(VCHAR64_CLI_PATH);
+    QVERIFY2(QFile::exists(cli_path), qPrintable(QStringLiteral("Missing CLI binary: ") + cli_path));
+
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    // 1. `--sections all` on a Bitmap Multicolor + Kerning project must emit char-colors,
+    //    screen-colors, AND kerning alongside standard sections.
+    {
+        State bitmap_state;
+        bitmap_state.setCharacterModeDirect(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+        bitmap_state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+        bitmap_state.setMapSize(QSize(4, 3));
+        vchar64::FontKerningTable kerning;
+        kerning.enabled = true;
+        kerning.glyphs.assign(static_cast<size_t>(bitmap_state.maxTiles()), vchar64::GlyphSpacingMetric { 0, 8U, 0U });
+        kerning.glyphs[0] = vchar64::GlyphSpacingMetric { 1, 6U, U'A' };
+        kerning.normalize(bitmap_state.maxTiles(), 8);
+        bitmap_state.setFontKerningDirect(kerning);
+
+        const QString bitmap_proj = temp_dir.filePath(QStringLiteral("bitmap_kern.vchar64proj"));
+        QVERIFY(bitmap_state.saveProject(bitmap_proj).isOk());
+
+        const QString all_base = temp_dir.filePath(QStringLiteral("all_out.bin"));
+        QProcess process;
+        process.start(
+            cli_path,
+            {
+                QStringLiteral("export"),
+                bitmap_proj,
+                QStringLiteral("-o"),
+                all_base,
+                QStringLiteral("--format"),
+                QStringLiteral("raw"),
+                QStringLiteral("--sections"),
+                QStringLiteral("all"),
+            });
+        QVERIFY(process.waitForFinished(10000));
+        QCOMPARE(process.exitCode(), 0);
+        QVERIFY(QFileInfo::exists(temp_dir.filePath(QStringLiteral("all_out-charset.bin"))));
+        QVERIFY(QFileInfo::exists(temp_dir.filePath(QStringLiteral("all_out-map.bin"))));
+        QVERIFY(QFileInfo::exists(temp_dir.filePath(QStringLiteral("all_out-char-colors.bin"))));
+        QVERIFY(QFileInfo::exists(temp_dir.filePath(QStringLiteral("all_out-screen-colors.bin"))));
+        QVERIFY(QFileInfo::exists(temp_dir.filePath(QStringLiteral("all_out-kerning.bin"))));
+    }
+
+    // 2. ECM project with saved EXPORT_FEATURE_ECM_FULL_CHARSET: `--sections charset` preserves it
+    //    (2,048 bytes), `--no-ecm-full-charset` overrides to 512 bytes, and `--ecm-full-charset` forces 2,048.
+    {
+        State ecm_state;
+        ecm_state.setCharacterModeDirect(State::CHARACTER_MODE_EXTENDED_COLOR);
+        State::ExportProperties props = ecm_state.exportProperties();
+        props.features = static_cast<uint16_t>(
+            State::EXPORT_FEATURE_CHARSET | State::EXPORT_FEATURE_ECM_FULL_CHARSET);
+        ecm_state.setExportPropertiesDirect(props);
+        const QString ecm_proj = temp_dir.filePath(QStringLiteral("ecm_full.vchar64proj"));
+        QVERIFY(ecm_state.saveProject(ecm_proj).isOk());
+
+        const QString preserved_base = temp_dir.filePath(QStringLiteral("ecm_preserved.bin"));
+        QProcess proc_preserved;
+        proc_preserved.start(
+            cli_path,
+            {
+                QStringLiteral("export"),
+                ecm_proj,
+                QStringLiteral("-o"),
+                preserved_base,
+                QStringLiteral("--format"),
+                QStringLiteral("raw"),
+                QStringLiteral("--sections"),
+                QStringLiteral("charset"),
+            });
+        QVERIFY(proc_preserved.waitForFinished(10000));
+        QCOMPARE(proc_preserved.exitCode(), 0);
+        QCOMPARE(ReadWholeFile(temp_dir.filePath(QStringLiteral("ecm_preserved-charset.bin"))).size(), 2048);
+
+        const QString trimmed_base = temp_dir.filePath(QStringLiteral("ecm_trimmed.bin"));
+        QProcess proc_trimmed;
+        proc_trimmed.start(
+            cli_path,
+            {
+                QStringLiteral("export"),
+                ecm_proj,
+                QStringLiteral("-o"),
+                trimmed_base,
+                QStringLiteral("--format"),
+                QStringLiteral("raw"),
+                QStringLiteral("--sections"),
+                QStringLiteral("charset"),
+                QStringLiteral("--no-ecm-full-charset"),
+            });
+        QVERIFY(proc_trimmed.waitForFinished(10000));
+        QCOMPARE(proc_trimmed.exitCode(), 0);
+        QCOMPARE(ReadWholeFile(temp_dir.filePath(QStringLiteral("ecm_trimmed-charset.bin"))).size(), 512);
+
+        // Save an ECM project without EXPORT_FEATURE_ECM_FULL_CHARSET and force it via --ecm-full-charset.
+        props.features = static_cast<uint16_t>(State::EXPORT_FEATURE_CHARSET);
+        ecm_state.setExportPropertiesDirect(props);
+        const QString ecm_short_proj = temp_dir.filePath(QStringLiteral("ecm_short.vchar64proj"));
+        QVERIFY(ecm_state.saveProject(ecm_short_proj).isOk());
+
+        const QString forced_base = temp_dir.filePath(QStringLiteral("ecm_forced.bin"));
+        QProcess proc_forced;
+        proc_forced.start(
+            cli_path,
+            {
+                QStringLiteral("export"),
+                ecm_short_proj,
+                QStringLiteral("-o"),
+                forced_base,
+                QStringLiteral("--format"),
+                QStringLiteral("raw"),
+                QStringLiteral("--sections"),
+                QStringLiteral("charset"),
+                QStringLiteral("--ecm-full-charset"),
+            });
+        QVERIFY(proc_forced.waitForFinished(10000));
+        QCOMPARE(proc_forced.exitCode(), 0);
+        QCOMPARE(ReadWholeFile(temp_dir.filePath(QStringLiteral("ecm_forced-charset.bin"))).size(), 2048);
+    }
+
+    // 3. Empty/comma-only `--sections`, mutually exclusive `--ecm-full-charset` + `--no-ecm-full-charset`,
+    //    and `--bundle` with `--format raw`/`prg` must fail closed with exit code 2.
+    State plain_state;
+    const QString plain_proj = temp_dir.filePath(QStringLiteral("plain.vchar64proj"));
+    QVERIFY(plain_state.saveProject(plain_proj).isOk());
+
+    for (const QString& bad_sections : { QString(), QStringLiteral(" , ") }) {
+        QProcess process;
+        process.start(
+            cli_path,
+            {
+                QStringLiteral("export"),
+                plain_proj,
+                QStringLiteral("-o"),
+                temp_dir.filePath(QStringLiteral("empty_sec.bin")),
+                QStringLiteral("--format"),
+                QStringLiteral("raw"),
+                QStringLiteral("--sections"),
+                bad_sections,
+            });
+        QVERIFY(process.waitForFinished(10000));
+        QCOMPARE(process.exitCode(), 2);
+    }
+    {
+        QProcess process;
+        process.start(
+            cli_path,
+            {
+                QStringLiteral("export"),
+                plain_proj,
+                QStringLiteral("-o"),
+                temp_dir.filePath(QStringLiteral("conflict_ecm.bin")),
+                QStringLiteral("--format"),
+                QStringLiteral("raw"),
+                QStringLiteral("--ecm-full-charset"),
+                QStringLiteral("--no-ecm-full-charset"),
+            });
+        QVERIFY(process.waitForFinished(10000));
+        QCOMPARE(process.exitCode(), 2);
+    }
+    for (const QString& bad_fmt : { QStringLiteral("raw"), QStringLiteral("prg") }) {
+        QProcess process;
+        process.start(
+            cli_path,
+            {
+                QStringLiteral("export"),
+                plain_proj,
+                QStringLiteral("-o"),
+                temp_dir.filePath(QStringLiteral("bad_bundle_") + bad_fmt),
+                QStringLiteral("--format"),
+                bad_fmt,
+                QStringLiteral("--bundle"),
             });
         QVERIFY(process.waitForFinished(10000));
         QCOMPARE(process.exitCode(), 2);

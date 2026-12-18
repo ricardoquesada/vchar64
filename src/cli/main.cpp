@@ -130,24 +130,43 @@ namespace {
 }
 
 // Parses a comma-separated `--sections` specification into a bitmask of
-// `State::EXPORT_FEATURE_*` flags stored in `*out_mask`. Returns false and
-// writes a diagnostic to `*out_error` when any section name is unrecognized
-// or no sections remain after parsing.
-[[nodiscard]] bool ParseSectionsFlag(const QString& spec, uint16_t* out_mask, QString* out_error)
+// `State::EXPORT_FEATURE_*` flags stored in `*out_mask`, resolving `"all"`
+// against `state` so Bitmap screen colors and font kerning are included when
+// applicable. Returns false and writes a diagnostic to `*out_error` when empty,
+// any section name is unrecognized, or no sections remain after parsing.
+[[nodiscard]] bool ParseSectionsFlag(
+    const QString& spec,
+    const State& state,
+    uint16_t* out_mask,
+    QString* out_error)
 {
     if (out_mask == nullptr) {
         return false;
     }
     const QString trimmed = spec.trimmed().toLower();
-    if (trimmed.isEmpty() || trimmed == QLatin1StringView("all")) {
-        *out_mask = static_cast<uint16_t>(
+    if (trimmed.isEmpty()) {
+        if (out_error != nullptr) {
+            *out_error = QStringLiteral("No export sections specified.");
+        }
+        return false;
+    }
+    if (trimmed == QLatin1StringView("all")) {
+        uint16_t mask = static_cast<uint16_t>(
             State::EXPORT_FEATURE_CHARSET
             | State::EXPORT_FEATURE_MAP
             | State::EXPORT_FEATURE_COLORS
+            | State::EXPORT_FEATURE_CHAR_COLORS
             | State::EXPORT_FEATURE_TILES
             | State::EXPORT_FEATURE_CHAR_MATERIALS
             | State::EXPORT_FEATURE_TILE_TAGS
             | State::EXPORT_FEATURE_ENTITIES);
+        if (state.isBitmapMode() || !state.screenColorMaps().empty()) {
+            mask = static_cast<uint16_t>(mask | State::EXPORT_FEATURE_SCREEN_COLORS);
+        }
+        if (state.hasFontKerning()) {
+            mask = static_cast<uint16_t>(mask | State::EXPORT_FEATURE_KERNING);
+        }
+        *out_mask = mask;
         return true;
     }
 
@@ -155,6 +174,9 @@ namespace {
     const QStringList tokens = trimmed.split(QLatin1Char(','), Qt::SkipEmptyParts);
     for (const QString& raw_token : tokens) {
         const QString token = raw_token.trimmed();
+        if (token.isEmpty()) {
+            continue;
+        }
         if (token == QLatin1StringView("charset")) {
             mask = static_cast<uint16_t>(mask | State::EXPORT_FEATURE_CHARSET);
         } else if (token == QLatin1StringView("map")) {
@@ -302,6 +324,12 @@ int main(int argc, char* argv[])
         QStringLiteral("sections"),
         QStringLiteral("Comma-separated sections (all | charset,map,colors,char-colors,tiles,screen-colors,materials,tile-tags,kerning,entities)."),
         QStringLiteral("list"));
+    const QCommandLineOption ecm_full_charset_option(
+        QStringLiteral("ecm-full-charset"),
+        QStringLiteral("Export all 256 characters (2,048 bytes) in Extended Color Mode instead of 64."));
+    const QCommandLineOption no_ecm_full_charset_option(
+        QStringLiteral("no-ecm-full-charset"),
+        QStringLiteral("Export only the 64 hardware characters (512 bytes) in Extended Color Mode."));
     const QCommandLineOption entity_sort_option(
         QStringLiteral("entity-sort"),
         QStringLiteral("Entity export sort order: none | x | y | room."),
@@ -327,6 +355,8 @@ int main(int argc, char* argv[])
         rle_option,
         bundle_option,
         sections_option,
+        ecm_full_charset_option,
+        no_ecm_full_charset_option,
         entity_sort_option,
         map_width_option,
         current_map_option,
@@ -387,11 +417,24 @@ int main(int argc, char* argv[])
     if (parser.isSet(sections_option)) {
         uint16_t mask = 0U;
         QString sections_error;
-        if (!ParseSectionsFlag(parser.value(sections_option), &mask, &sections_error)) {
+        if (!ParseSectionsFlag(parser.value(sections_option), state, &mask, &sections_error)) {
             std::cerr << "Error: " << sections_error.toStdString() << "\n";
             return 2;
         }
-        export_properties.features = mask;
+        const uint16_t preserved_flags = static_cast<uint16_t>(
+            export_properties.features & State::EXPORT_FEATURE_ECM_FULL_CHARSET);
+        export_properties.features = static_cast<uint16_t>(mask | preserved_flags);
+    }
+    if (parser.isSet(ecm_full_charset_option) && parser.isSet(no_ecm_full_charset_option)) {
+        std::cerr << "Error: --ecm-full-charset and --no-ecm-full-charset cannot be combined.\n";
+        return 2;
+    }
+    if (parser.isSet(ecm_full_charset_option)) {
+        export_properties.features = static_cast<uint16_t>(
+            export_properties.features | State::EXPORT_FEATURE_ECM_FULL_CHARSET);
+    } else if (parser.isSet(no_ecm_full_charset_option)) {
+        export_properties.features = static_cast<uint16_t>(
+            export_properties.features & ~State::EXPORT_FEATURE_ECM_FULL_CHARSET);
     }
     if (parser.isSet(dialect_option)) {
         if (!vchar64::ParseAsmDialectName(parser.value(dialect_option), &export_properties.asmDialect)) {
@@ -481,6 +524,13 @@ int main(int argc, char* argv[])
         default_extension = QStringLiteral(".asm");
     } else if (target_format == State::EXPORT_FORMAT_C) {
         default_extension = QStringLiteral(".c");
+    }
+
+    if (parser.isSet(bundle_option)
+        && target_format != State::EXPORT_FORMAT_ASM
+        && target_format != State::EXPORT_FORMAT_C) {
+        std::cerr << "Error: --bundle is only supported with --format asm or --format c.\n";
+        return 2;
     }
 
     const QString output_path = resolve_output_file(default_extension);
