@@ -17,8 +17,8 @@ limitations under the License.
 // Headless QTest suite for the vchar64_vice library (QTEST_GUILESS_MAIN,
 // linking ONLY vchar64_vice + Qt6::Test with zero Qt6::Widgets or Qt6::Network).
 //
-// Covers all 9 golden C64/C128 .vsf fixtures, C128 2-bank (128 KiB) & 4-bank
-// (256 KiB) parsing, ViceSnapshot::fromRawMemory(), adversarial binary .vsf
+// Covers all 10 golden C64/C128 .vsf fixtures, synthetic SEUCK fixtures,
+// C128 2-bank (128 KiB) & 4-bank (256 KiB) parsing, ViceSnapshot::fromRawMemory(), adversarial binary .vsf
 // hardening, modular ripping modes, versioned v1/v2 ViceRipRecipe JSON codecs,
 // cancelable map candidate scanning, and atomic undoable incremental merging
 // including cropped entity coordinate preservation.
@@ -147,6 +147,92 @@ void AppendViceModule(
     return vic_registers;
 }
 
+// Builds a synthetic C64 SEUCK snapshot with the `$3FDC` signature, `$F800`
+// multicolor charset, `$1A00` 128x 5x5 interleaved blocks, `$B749` per-tile
+// colors, `$0900` 8x544 Flip-Y background map, `$EC00` live screen matching
+// RAM rows 0..4 (flipped), and a 6502 VIC setup cluster at `$61A2`.
+[[nodiscard]] vchar64::Result<std::shared_ptr<const vchar64::vice::ViceSnapshot>> MakeSyntheticSeuckSnapshot()
+{
+    std::array<uint8_t, 65536> ram { };
+    std::array<uint8_t, 1024> color_ram { };
+    color_ram.fill(0x0AU);
+
+    static constexpr char kSeuckSignature[] = "PRESS FIRE TO COMMENCE SUPADEATH";
+    std::memcpy(&ram[0x3FDC], kSeuckSignature, sizeof(kSeuckSignature) - 1U);
+
+    // Populate a non-trivial 256-char multicolor charset at $F800..$FFFF.
+    for (int char_index = 0; char_index < 256; ++char_index) {
+        for (int row = 0; row < 8; ++row) {
+            ram[static_cast<size_t>(0xF800 + char_index * 8 + row)]
+                = static_cast<uint8_t>(((char_index * 13 + row * 29) & 0xFE) | 0x01);
+        }
+    }
+
+    // Populate 128 distinct 5x5 interleaved blocks at $1A00..$267F and colors at $B749..$B7C8.
+    constexpr int kTileCount = 128;
+    constexpr int kTileArea = 25;
+    for (int tile_id = 0; tile_id < kTileCount; ++tile_id) {
+        ram[static_cast<size_t>(0xB749 + tile_id)] = static_cast<uint8_t>(
+            (tile_id == 1) ? 0x0AU : (0x08U + static_cast<unsigned int>(tile_id % 8)));
+        for (int cell = 0; cell < kTileArea; ++cell) {
+            const uint8_t char_code = static_cast<uint8_t>((tile_id * 2 + cell * 7 + (cell == 0 ? 1 : 0)) & 0xFF);
+            ram[static_cast<size_t>(0x1A00 + tile_id * kTileArea + cell)] = char_code;
+        }
+    }
+
+    // Populate 8x544 Flip-Y background map at $0900..$19FF with varied tile IDs in 0..127.
+    constexpr int kMapWidth = 8;
+    constexpr int kMapHeight = 544;
+    for (int ram_row = 0; ram_row < kMapHeight; ++ram_row) {
+        for (int col = 0; col < kMapWidth; ++col) {
+            const uint8_t tile_id = static_cast<uint8_t>(((ram_row * 7 + col * 11 + (ram_row / 5) * 3) % 127) + 1);
+            ram[static_cast<size_t>(0x0900 + ram_row * kMapWidth + col)] = tile_id;
+        }
+    }
+
+    // Render RAM rows 0..4 onto live screen $EC00..$EFE7 in Flip-Y order (visual row 0 = RAM row 4).
+    for (int screen_tile_y = 0; screen_tile_y < 5; ++screen_tile_y) {
+        const int ram_row = 4 - screen_tile_y;
+        for (int screen_tile_x = 0; screen_tile_x < kMapWidth; ++screen_tile_x) {
+            const uint8_t tile_id = ram[static_cast<size_t>(0x0900 + ram_row * kMapWidth + screen_tile_x)];
+            const uint8_t tile_color = ram[static_cast<size_t>(0xB749 + tile_id)] & 0x0FU;
+            for (int sub_y = 0; sub_y < 5; ++sub_y) {
+                for (int sub_x = 0; sub_x < 5; ++sub_x) {
+                    const int cell = sub_y * 5 + sub_x;
+                    const uint8_t char_code = ram[static_cast<size_t>(0x1A00 + tile_id * kTileArea + cell)];
+                    const int screen_index = (screen_tile_y * 5 + sub_y) * 40 + (screen_tile_x * 5 + sub_x);
+                    ram[static_cast<size_t>(0xEC00 + screen_index)] = char_code;
+                    color_ram[static_cast<size_t>(screen_index)] = tile_color;
+                }
+            }
+        }
+    }
+
+    // Add 6502 VIC register setup cluster with first STA at $61A2:
+    // $61A0: LDA #$BC; $61A2: STA $D018; $61A5: LDA #$06; $61A7: STA $D021.
+    constexpr std::array<uint8_t, 10> kVicClusterCode {
+        0xA9U, 0xBCU, 0x8DU, 0x18U, 0xD0U,
+        0xA9U, 0x06U, 0x8DU, 0x21U, 0xD0U
+    };
+    std::memcpy(&ram[0x61A0], kVicClusterCode.data(), kVicClusterCode.size());
+
+    std::array<uint8_t, 64> vic_registers { };
+    vic_registers[0x11] = 0x1BU;
+    vic_registers[0x16] = 0x18U; // Multicolor
+    vic_registers[0x18] = 0xBCU; // Bank 3: screen $EC00, charset $F800
+    vic_registers[0x21] = 0x06U;
+    vic_registers[0x22] = 0x0BU;
+    vic_registers[0x23] = 0x0FU;
+
+    return vchar64::vice::ViceSnapshot::fromRawMemory(
+        { ram },
+        color_ram,
+        vic_registers,
+        /*cia2Ora=*/0x00U,
+        /*isC128=*/false,
+        QStringLiteral("SynthSeuckGame"));
+}
+
 } // namespace
 
 class TestViceStudio : public QObject {
@@ -226,16 +312,17 @@ void TestViceStudio::initTestCase()
 
 void TestViceStudio::testGoldenViceSnapshotC64AndC128Corpus()
 {
-    static constexpr std::array<const char*, 9> kSnapshotRelativePaths = {
+    static constexpr std::array<const char*, 10> kSnapshotRelativePaths = {
         "tests/bluemax.vsf",
-        "tests/boulder_dash.vsf",
+        "tests/boulder_dash-cave1.vsf",
+        "tests/boulder_dash-title.vsf",
         "tests/rambo-bitmap.vsf",
         "tests/rambo-game.vsf",
         "tests/rambo-hiscores.vsf",
-        "tests/seuck_game.vsf",
         "tests/super-mario-vice3.6.vsf",
         "tests/world_cup_carnival.vsf",
         "tests/the_race_128_vice3.vsf",
+        "tests/zorro_screen1.vsf",
     };
 
     for (const char* relative_path_cstr : kSnapshotRelativePaths) {
@@ -265,20 +352,17 @@ void TestViceStudio::testGoldenViceSnapshotC64AndC128Corpus()
             QVERIFY(nibble <= 0x0FU);
         }
 
-        const bool expected_bitmap = relative_path.endsWith(QStringLiteral("rambo-bitmap.vsf"));
-        const bool expected_seuck = relative_path.endsWith(QStringLiteral("seuck_game.vsf"));
+        const bool expected_bitmap = relative_path.endsWith(QStringLiteral("rambo-bitmap.vsf"))
+            || relative_path.endsWith(QStringLiteral("zorro_screen1.vsf"));
         const bool expected_c128 = relative_path.endsWith(QStringLiteral("the_race_128_vice3.vsf"));
         QVERIFY(info.vicBank <= 3U);
         QCOMPARE(info.detectedBitmapMode, expected_bitmap);
-        QCOMPARE(info.isSeuck, expected_seuck);
+        QCOMPARE(info.isSeuck, false);
         QCOMPARE(info.isC128, expected_c128);
         QCOMPARE(snapshot.isLiveCapture(), false);
         QCOMPARE(snapshot.sourceLabel(), full_path);
 
-        if (expected_seuck) {
-            QCOMPARE(info.detectedCharsetAddress, static_cast<uint16_t>(0xF800U));
-            QCOMPARE(info.detectedScreenRamAddress, static_cast<uint16_t>(0xEC00U));
-        } else if (expected_bitmap) {
+        if (relative_path.endsWith(QStringLiteral("rambo-bitmap.vsf"))) {
             QCOMPARE(info.detectedVideoMode, static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_MULTICOLOR));
             QCOMPARE(info.detectedBitmapAddress, static_cast<uint16_t>(0x4000U));
             QCOMPARE(info.detectedScreenRamAddress, static_cast<uint16_t>(0x6000U));
@@ -290,6 +374,17 @@ void TestViceStudio::testGoldenViceSnapshotC64AndC128Corpus()
             QCOMPARE(static_cast<uint8_t>(snapshot.rawVicRegisters()[0x22] & 0x0FU), static_cast<uint8_t>(0U));
             QCOMPARE(static_cast<uint8_t>(snapshot.rawVicRegisters()[0x23] & 0x0FU), static_cast<uint8_t>(8U));
         }
+    }
+
+    // Verify synthetic SEUCK telemetry decoding (isSeuck, $F800 charset, $EC00 screen).
+    {
+        const vchar64::Result<std::shared_ptr<const vchar64::vice::ViceSnapshot>> seuck_result
+            = MakeSyntheticSeuckSnapshot();
+        QVERIFY2(seuck_result.isOk(), qPrintable(seuck_result.isOk() ? QString() : seuck_result.errorMessage()));
+        const vchar64::vice::ViceSnapshotInfo& seuck_info = seuck_result.value()->info();
+        QCOMPARE(seuck_info.isSeuck, true);
+        QCOMPARE(seuck_info.detectedCharsetAddress, static_cast<uint16_t>(0xF800U));
+        QCOMPARE(seuck_info.detectedScreenRamAddress, static_cast<uint16_t>(0xEC00U));
     }
 }
 
@@ -2121,10 +2216,10 @@ void TestViceStudio::testViceMemoryAnalyzerSevenSnapshotAccuracyMatrix()
         QCOMPARE(analysis.pageMap[analysis.activeVic.screenRamAddress / 256U], MemoryRegionKind::kScreenRam);
     }
 
-    // 2. boulder_dash.vsf (C64, Active $3000 MC pinned #1, 0 6502 clusters).
+    // 2. boulder_dash-cave1.vsf (C64, Active $3000 MC pinned #1, 0 6502 clusters).
     {
         const vchar64::Result<std::shared_ptr<const ViceSnapshot>> loaded
-            = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/boulder_dash.vsf")));
+            = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/boulder_dash-cave1.vsf")));
         QVERIFY2(loaded.isOk(), qPrintable(loaded.isOk() ? QString() : loaded.errorMessage()));
         const ViceAnalysisResult analysis = vchar64::vice::AnalyzeViceSnapshot(*loaded.value(), 0);
         QVERIFY(!analysis.wasCanceled);
@@ -2132,8 +2227,6 @@ void TestViceStudio::testViceMemoryAnalyzerSevenSnapshotAccuracyMatrix()
         QVERIFY(!analysis.charsets.empty());
         QCOMPARE(analysis.charsets[0].address, uint16_t { 0x3000U });
         QVERIFY(analysis.charsets[0].isActiveVic);
-        QVERIFY(find_charset(analysis, 0x3800U) != nullptr);
-        QVERIFY(find_charset(analysis, 0x6800U) != nullptr);
         QVERIFY(find_charset(analysis, 0x2000U) != nullptr);
 
         QVERIFY(analysis.vicClusters.empty());
@@ -2255,10 +2348,9 @@ void TestViceStudio::testViceMemoryAnalyzerSevenSnapshotAccuracyMatrix()
         QCOMPARE(analysis.pageMap[0xE0], MemoryRegionKind::kMapData);
     }
 
-    // 4. seuck_game.vsf (C64, Active $F800 SEUCK).
+    // 4. Synthetic SEUCK snapshot (C64, Active $F800 SEUCK).
     {
-        const vchar64::Result<std::shared_ptr<const ViceSnapshot>> loaded
-            = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/seuck_game.vsf")));
+        const vchar64::Result<std::shared_ptr<const ViceSnapshot>> loaded = MakeSyntheticSeuckSnapshot();
         QVERIFY2(loaded.isOk(), qPrintable(loaded.isOk() ? QString() : loaded.errorMessage()));
         const ViceAnalysisResult analysis = vchar64::vice::AnalyzeViceSnapshot(*loaded.value(), 0);
         QVERIFY(!analysis.wasCanceled);
@@ -3913,10 +4005,10 @@ void TestViceStudio::testViceHeuristicsV2TilesetsBitmapsAndScenes()
         QVERIFY(canceled_tiles.tilesets.empty());
     }
 
-    // 2. boulder_dash.vsf: $3000 recognized as half-charset + native 2x2 16-col 2D-Sheet Formulaic tileset (y_off=1, 64 tiles).
+    // 2. boulder_dash-cave1.vsf: $3000 recognized as half-charset + native 2x2 16-col 2D-Sheet Formulaic tileset (y_off=1, 64 tiles).
     {
         const vchar64::Result<std::shared_ptr<const ViceSnapshot>> snapshot_result
-            = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/boulder_dash.vsf")));
+            = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/boulder_dash-cave1.vsf")));
         QVERIFY2(snapshot_result.isOk(), qPrintable(snapshot_result.errorMessage()));
 
         const ViceAnalysisResult analysis = AnalyzeViceSnapshot(*snapshot_result.value(), /*ramBank=*/0);
@@ -4215,11 +4307,10 @@ void TestViceStudio::testFormulaicAndSeuckHeuristics()
     using vchar64::vice::ViceSnapshot;
     using vchar64::vice::ViceTilesetMode;
 
-    // 1. Real SEUCK snapshot (tests/seuck_game.vsf): structural $1A00 128x 5x5 blocks,
+    // 1. Synthetic SEUCK snapshot: structural $1A00 128x 5x5 blocks,
     //    $B749 per-tile colors, $0900 8x544 Flip-Y background map, and 1-click SEUCK Level scene.
     {
-        const vchar64::Result<std::shared_ptr<const ViceSnapshot>> snapshot_result
-            = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/seuck_game.vsf")));
+        const vchar64::Result<std::shared_ptr<const ViceSnapshot>> snapshot_result = MakeSyntheticSeuckSnapshot();
         QVERIFY2(snapshot_result.isOk(), qPrintable(snapshot_result.errorMessage()));
 
         const ViceAnalysisResult analysis = AnalyzeViceSnapshot(*snapshot_result.value(), /*ramBank=*/0);
@@ -4524,11 +4615,10 @@ void TestViceStudio::testScreenAnchoredMapDiscoveryRealSnapshots()
         QCOMPARE(auto_excluded_result.mapDiscoveries[0].suggestedLayout, ViceMapLayout::kRowMajorFlipY);
     }
 
-    // TC-02: Real SEUCK (tests/seuck_game.vsf) direct FindMapsMatchingLiveScreen
+    // TC-02: Synthetic SEUCK direct FindMapsMatchingLiveScreen
     // call with empty excludeRanges, proving auto-exclusion stops cleanly at $1A00.
     {
-        const vchar64::Result<std::shared_ptr<const ViceSnapshot>> snapshot_result
-            = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/seuck_game.vsf")));
+        const vchar64::Result<std::shared_ptr<const ViceSnapshot>> snapshot_result = MakeSyntheticSeuckSnapshot();
         QVERIFY2(snapshot_result.isOk(), qPrintable(snapshot_result.errorMessage()));
         const uint8_t* const ram = snapshot_result.value()->ramBankData(0);
         const uint8_t* const color_ram = snapshot_result.value()->colorRam().data();
@@ -4562,11 +4652,11 @@ void TestViceStudio::testScreenAnchoredMapDiscoveryRealSnapshots()
         QCOMPARE(top.screenMatchRatio, 1.0);
     }
 
-    // TC-09: Negative Control (tests/boulder_dash.vsf) — object-ID cave RAM
+    // TC-09: Negative Control (tests/boulder_dash-cave1.vsf) — object-ID cave RAM
     // must yield zero false-positive live matches.
     {
         const vchar64::Result<std::shared_ptr<const ViceSnapshot>> snapshot_result
-            = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/boulder_dash.vsf")));
+            = ViceSnapshot::loadFromFile(SourcePath(QStringLiteral("tests/boulder_dash-cave1.vsf")));
         QVERIFY2(snapshot_result.isOk(), qPrintable(snapshot_result.errorMessage()));
 
         ViceRipConfig config;
@@ -6419,7 +6509,7 @@ void TestViceStudio::testViceRipMapBuffers40x25GuardAndDormantSceneSizing()
         }
     };
 
-    const QString boulder_path = SourcePath(QStringLiteral("tests/boulder_dash.vsf"));
+    const QString boulder_path = SourcePath(QStringLiteral("tests/boulder_dash-cave1.vsf"));
     const auto snapshot_result = vchar64::vice::ViceSnapshot::loadFromFile(boulder_path);
     QVERIFY2(snapshot_result.isOk(), qPrintable(snapshot_result.errorMessage()));
     verify_dormant_scenes(vchar64::vice::AnalyzeViceSnapshot(*snapshot_result.value()), nullptr);

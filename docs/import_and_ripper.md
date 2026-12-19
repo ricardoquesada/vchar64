@@ -78,7 +78,7 @@ Switch stages at any time with the segmented stage bar in the top header:
 ![VICE Snapshot Studio — Tileset Stage and Split Map Preview](assets/screenshot_vice_ripper_tileset.png)
 
 /// caption
-**Tileset** stage on `tests/boulder_dash.vsf` with **Grid** and **Split Map** enabled, showing the auto-detected `Screen 2x2 (7 tiles)` formulaic tileset on the left and the reconstructed `20×12` cave map on the right alongside **Detected Scenes** and **Detected Tilesets**.
+**Tileset** stage on `tests/boulder_dash-cave1.vsf` with **Grid** and **Split Map** enabled, showing the auto-detected `Screen 2x2 (7 tiles)` formulaic tileset on the left and the reconstructed `20×12` cave map on the right alongside **Detected Scenes** and **Detected Tilesets**.
 ///
 
 - **Stage 3 — `Map`**: Discover, orient, inspect, and crop scrolling or multi-room level maps anywhere in 64 KiB RAM.

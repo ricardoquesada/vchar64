@@ -2735,7 +2735,7 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
     const QString race128_path = QStringLiteral(SOURCE_DIR "/tests/the_race_128_vice3.vsf");
     const QString bluemax_path = QStringLiteral(SOURCE_DIR "/tests/bluemax.vsf");
     const QString mario_path = QStringLiteral(SOURCE_DIR "/tests/super-mario-vice3.6.vsf");
-    const QString boulder_path = QStringLiteral(SOURCE_DIR "/tests/boulder_dash.vsf");
+    const QString boulder_path = QStringLiteral(SOURCE_DIR "/tests/boulder_dash-cave1.vsf");
     QVERIFY2(QFileInfo::exists(rambo_path), qPrintable(rambo_path));
     QVERIFY2(QFileInfo::exists(race128_path), qPrintable(race128_path));
     QVERIFY2(QFileInfo::exists(bluemax_path), qPrintable(bluemax_path));
@@ -3374,7 +3374,7 @@ void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
         QVERIFY(!map_canvas->isCropModeEnabled());
     }
 
-    // 6. Live-screen 2x2 tileset extraction + Split Map preview + New Project finalization on boulder_dash.vsf.
+    // 6. Live-screen 2x2 tileset extraction + Split Map preview + New Project finalization on boulder_dash-cave1.vsf.
     {
         ImportVICEDialog bd_dialog(nullptr, nullptr, QString(), boulder_path);
         bd_dialog.resize(1280, 860);
@@ -4126,7 +4126,7 @@ void TestGuiWorkflows::testViceDialogStandard1x1MergeInto2x2AndRecipeBounds()
     ScopedVicePreferencesGuard prefs_guard;
     Preferences::getInstance().setLastViceSnapshotPath(QString());
 
-    const QString boulder_dash_path = QStringLiteral(SOURCE_DIR "/tests/boulder_dash.vsf");
+    const QString boulder_dash_path = QStringLiteral(SOURCE_DIR "/tests/boulder_dash-cave1.vsf");
     QVERIFY2(QFileInfo::exists(boulder_dash_path), qPrintable(boulder_dash_path));
 
     // Target project has 2x2 tiles while the loaded VICE snapshot defaults to Standard 1x1.
@@ -4824,9 +4824,9 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
         QApplication::processEvents();
         SaveScreenshotIfRequested(&vice_dialog, QStringLiteral("screenshot_vice_ripper.png"));
 
-        // Shot 11b: Tileset stage on real tests/boulder_dash.vsf showcasing automatic live-screen
+        // Shot 11b: Tileset stage on real tests/boulder_dash-cave1.vsf showcasing automatic live-screen
         // 2x2 tileset detection and side-by-side Split Map preview at 1280x860.
-        const QString boulder_vsf_path = QStringLiteral(SOURCE_DIR "/tests/boulder_dash.vsf");
+        const QString boulder_vsf_path = QStringLiteral(SOURCE_DIR "/tests/boulder_dash-cave1.vsf");
         if (QFileInfo::exists(boulder_vsf_path)) {
             Preferences::getInstance().setViceDialogGeometry(QByteArray());
             ImportVICEDialog bd_dialog(
@@ -5158,7 +5158,7 @@ void TestGuiWorkflows::testFormulaicTilePropertiesAndViceDialogWorkflow()
 
     // 2. ImportVICEDialog: 1x1 -> Formulaic (Linear / Interleaved / 2D Sheet) -> finalize native Formulaic State.
     {
-        const QString boulder_dash_path = QStringLiteral(SOURCE_DIR "/tests/boulder_dash.vsf");
+        const QString boulder_dash_path = QStringLiteral(SOURCE_DIR "/tests/boulder_dash-cave1.vsf");
         QVERIFY(QFileInfo::exists(boulder_dash_path));
 
         ImportVICEDialog dialog(nullptr, nullptr, QString(), boulder_dash_path);
@@ -5199,7 +5199,7 @@ void TestGuiWorkflows::testFormulaicTilePropertiesAndViceDialogWorkflow()
     // 3. ECM 64-char Formulaic budget in ImportVICEDialog hover text and ViceInspectorPanel thumbnails.
     {
         // 3a. ImportVICEDialog FormatTilesetTileHoverText respects FormulaicCharBudget(ECM) == 64.
-        const QString boulder_dash_path = QStringLiteral(SOURCE_DIR "/tests/boulder_dash.vsf");
+        const QString boulder_dash_path = QStringLiteral(SOURCE_DIR "/tests/boulder_dash-cave1.vsf");
         QVERIFY(QFileInfo::exists(boulder_dash_path));
 
         ImportVICEDialog dialog(nullptr, nullptr, QString(), boulder_dash_path);
