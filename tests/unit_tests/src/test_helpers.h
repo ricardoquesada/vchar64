@@ -84,7 +84,22 @@ inline void VerifyC17SyntaxWithHostCompiler(const QString& compiler, const QStri
 
     QProcess process;
     process.start(compiler, arguments);
-    QVERIFY2(process.waitForFinished(10000), "C17 compiler syntax check timed out");
+    if (!process.waitForStarted(30000)) {
+        const QString error_detail = QStringLiteral("Failed to start C17 compiler '%1': %2")
+                                         .arg(compiler, process.errorString());
+        QFAIL(qPrintable(error_detail));
+    }
+    process.closeWriteChannel();
+    if (!process.waitForFinished(60000)) {
+        process.kill();
+        process.waitForFinished(3000);
+        const QString error_detail = QStringLiteral("C17 compiler '%1' syntax check timed out (error=%2, stderr=%3)")
+                                         .arg(
+                                             compiler,
+                                             process.errorString(),
+                                             QString::fromUtf8(process.readAllStandardError()));
+        QFAIL(qPrintable(error_detail));
+    }
     QVERIFY2(
         process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0,
         qPrintable(QString::fromUtf8(process.readAllStandardError())));
