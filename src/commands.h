@@ -27,6 +27,7 @@ limitations under the License.
 #define VCHAR64_COMMANDS_H_
 
 #include <cstdint>
+#include <optional>
 #include <unordered_set>
 #include <vector>
 
@@ -457,6 +458,8 @@ private:
     vchar64::FontKerningTable _oldFontKerning;
     std::vector<uint8_t> _oldTileTags;
     std::vector<QString> _oldTileNames;
+    std::vector<vchar64::TerrainSet> _oldTerrainSets;
+    vchar64::AnimationSet _oldAnimationSet;
     bool _captured = false;
 };
 
@@ -816,7 +819,9 @@ public:
         QUndoCommand* parent = nullptr,
         State::ScreenColorMapBuffer initialScreenColorMap = { },
         const QSize& initialMapSize = QSize(),
-        const QString& initialMapName = QString());
+        const QString& initialMapName = QString(),
+        std::optional<State::MapColorOverride> initialColorOverride = std::nullopt,
+        std::optional<vchar64::MapEntityLayer> initialEntityLayer = std::nullopt);
     void undo() override;
     void redo() override;
 
@@ -829,6 +834,8 @@ private:
     State::ScreenColorMapBuffer _initialScreenColorMap;
     QSize _initialMapSize;
     QString _initialMapName;
+    std::optional<State::MapColorOverride> _initialColorOverride;
+    std::optional<vchar64::MapEntityLayer> _initialEntityLayer;
     bool _isDuplicate = false;
     bool _captured = false;
 };
@@ -1050,7 +1057,8 @@ public:
         int penA,
         int penB,
         const QString& text = { },
-        QUndoCommand* parent = nullptr);
+        QUndoCommand* parent = nullptr,
+        int sourceTileIndex = -1);
     void undo() override;
     void redo() override;
 
@@ -1059,6 +1067,7 @@ private:
     std::vector<int> _charIndices;
     int _penA = 0;
     int _penB = 0;
+    int _sourceTileIndex = -1;
     State::CharsetBuffer _beforeCharset;
     State::CharsetBuffer _afterCharset;
     bool _captured = false;

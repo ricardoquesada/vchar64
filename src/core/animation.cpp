@@ -193,7 +193,11 @@ QByteArray SerializeAnimationChunk(const AnimationSet& animation_set)
     return payload;
 }
 
-bool DeserializeAnimationChunk(const QByteArray& payload, AnimationSet* out_set)
+bool DeserializeAnimationChunk(
+    const QByteArray& payload,
+    AnimationSet* out_set,
+    int max_tiles,
+    int max_chars)
 {
     if (out_set == nullptr) {
         return false;
@@ -206,6 +210,7 @@ bool DeserializeAnimationChunk(const QByteArray& payload, AnimationSet* out_set)
     if (!ReadUint8(payload, offset, &version)
         || version != kAnimationChunkVersion
         || !ReadUint8(payload, offset, &standard_raw)
+        || standard_raw > static_cast<uint8_t>(VideoStandard::kNtsc60Hz)
         || !ReadUint16Le(payload, offset, &tile_count)
         || !ReadUint16Le(payload, offset, &cycle_count)) {
         return false;
@@ -215,9 +220,7 @@ bool DeserializeAnimationChunk(const QByteArray& payload, AnimationSet* out_set)
     }
 
     AnimationSet parsed;
-    parsed.videoStandard = (standard_raw == static_cast<uint8_t>(VideoStandard::kNtsc60Hz))
-        ? VideoStandard::kNtsc60Hz
-        : VideoStandard::kPal50Hz;
+    parsed.videoStandard = static_cast<VideoStandard>(standard_raw);
     parsed.tileAnimations.reserve(tile_count);
     parsed.charCycles.reserve(cycle_count);
 
@@ -225,6 +228,7 @@ bool DeserializeAnimationChunk(const QByteArray& payload, AnimationSet* out_set)
     for (uint16_t i = 0U; i < tile_count; ++i) {
         uint8_t name_length = 0U;
         if (!ReadUint8(payload, offset, &name_length)
+            || static_cast<int>(name_length) > kMaxNameLength
             || payload_size - offset < static_cast<size_t>(name_length)) {
             return false;
         }
@@ -242,6 +246,7 @@ bool DeserializeAnimationChunk(const QByteArray& payload, AnimationSet* out_set)
         uint16_t frame_count = 0U;
         if (!ReadUint16Le(payload, offset, &animation.sourceTile)
             || !ReadUint8(payload, offset, &ping_pong)
+            || ping_pong > 1U
             || !ReadUint16Le(payload, offset, &frame_count)
             || frame_count > AnimationSet::kMaxFramesPerAnim) {
             return false;
@@ -255,14 +260,21 @@ bool DeserializeAnimationChunk(const QByteArray& payload, AnimationSet* out_set)
                 return false;
             }
             frame.durationFrames = std::max<uint16_t>(1U, frame.durationFrames);
-            animation.frames.push_back(frame);
+            if (max_tiles <= 0 || static_cast<int>(frame.tileIndex) < max_tiles) {
+                animation.frames.push_back(frame);
+            }
         }
-        parsed.tileAnimations.push_back(std::move(animation));
+        const bool source_in_bounds = (max_tiles <= 0 || static_cast<int>(animation.sourceTile) < max_tiles);
+        const bool lost_all_frames = (frame_count > 0U && animation.frames.empty());
+        if (source_in_bounds && !lost_all_frames) {
+            parsed.tileAnimations.push_back(std::move(animation));
+        }
     }
 
     for (uint16_t i = 0U; i < cycle_count; ++i) {
         uint8_t name_length = 0U;
         if (!ReadUint8(payload, offset, &name_length)
+            || static_cast<int>(name_length) > kMaxNameLength
             || payload_size - offset < static_cast<size_t>(name_length)) {
             return false;
         }
@@ -280,16 +292,22 @@ bool DeserializeAnimationChunk(const QByteArray& payload, AnimationSet* out_set)
         uint8_t multicolor_raw = 0U;
         if (!ReadUint16Le(payload, offset, &cycle.charIndex)
             || !ReadUint8(payload, offset, &direction_raw)
+            || direction_raw > static_cast<uint8_t>(CycleDirection::kRight)
             || !ReadUint16Le(payload, offset, &cycle.intervalFrames)
-            || !ReadUint8(payload, offset, &multicolor_raw)) {
+            || !ReadUint8(payload, offset, &multicolor_raw)
+            || multicolor_raw > 1U) {
             return false;
         }
-        cycle.direction = (direction_raw <= static_cast<uint8_t>(CycleDirection::kRight))
-            ? static_cast<CycleDirection>(direction_raw)
-            : CycleDirection::kDown;
+        cycle.direction = static_cast<CycleDirection>(direction_raw);
         cycle.intervalFrames = std::max<uint16_t>(1U, cycle.intervalFrames);
         cycle.multicolor = (multicolor_raw != 0U);
-        parsed.charCycles.push_back(std::move(cycle));
+        if (max_chars <= 0 || static_cast<int>(cycle.charIndex) < max_chars) {
+            parsed.charCycles.push_back(std::move(cycle));
+        }
+    }
+
+    if (offset != payload_size) {
+        return false;
     }
 
     *out_set = std::move(parsed);

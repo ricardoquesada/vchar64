@@ -1916,6 +1916,20 @@ template <typename HeaderT>
     }
     bytes_consumed += static_cast<qint64>(map_cell_count);
     State::MapBuffer staged_map(raw_map.begin(), raw_map.end());
+    const int max_valid_tile = std::max(1, 256 / (tile_width * tile_height));
+    size_t clamped_map_cells = 0U;
+    for (uint16_t& tile_index : staged_map) {
+        if (tile_index >= static_cast<uint16_t>(max_valid_tile)) {
+            tile_index = static_cast<uint16_t>(max_valid_tile - 1);
+            ++clamped_map_cells;
+        }
+    }
+    if (clamped_map_cells > 0U) {
+        report.warnings.append(
+            QStringLiteral("Clamped %1 CTM v4 map cell(s) exceeding tile count %2.")
+                .arg(clamped_map_cells)
+                .arg(max_valid_tile));
+    }
 
     const State::CharacterMode target_mode = (header.vic_res != 0U)
         ? State::CHARACTER_MODE_MULTICOLOR
@@ -2168,17 +2182,19 @@ template <typename HeaderT>
                     .arg(effective_tiles));
         }
     } else {
+        const int max_valid_tile = std::max(1, 256 / (tile_width * tile_height));
         for (uint16_t& tile_index : staged_map) {
             tile_index = qFromLittleEndian<quint16>(tile_index);
-            if (tile_index > 255U) {
+            if (tile_index >= static_cast<uint16_t>(max_valid_tile)) {
                 ++clamped_map_cells;
+                tile_index = static_cast<uint16_t>(max_valid_tile - 1);
             }
-            tile_index = static_cast<uint16_t>(tile_index & 0xFFU);
         }
         if (clamped_map_cells > 0U) {
             report.warnings.append(
-                QStringLiteral("Clamped %1 CTM v5 map cell(s) exceeding tile index 255.")
-                    .arg(clamped_map_cells));
+                QStringLiteral("Clamped %1 CTM v5 map cell(s) exceeding tile count %2.")
+                    .arg(clamped_map_cells)
+                    .arg(max_valid_tile));
         }
     }
 
@@ -2835,9 +2851,11 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
     std::vector<State::ColorMapBuffer> staged_color_maps;
     std::vector<State::ScreenColorMapBuffer> staged_screen_color_maps;
     std::vector<uint16_t> staged_tile_table;
-    // Initialize v1 maps fresh with space ($20) so high Arbitrary cells never leak
-    // from a previously open document.
-    staged_maps.emplace_back(State::MapBuffer(40U * 25U, uint16_t { 0x20U }));
+    // Initialize v1 maps fresh with space ($20) clamped to the tile budget so
+    // high Arbitrary or out-of-range cells never leak or disagree with preview.
+    const uint16_t v1_default_fill = static_cast<uint16_t>(
+        std::min<int>(0x20, std::max(0, v5_num_tiles - 1)));
+    staged_maps.emplace_back(State::MapBuffer(40U * 25U, v1_default_fill));
 
     if (header.version >= 2U) {
         const uint8_t max_color_mode = is_v6 ? 3U : ((header.version >= 5U) ? 2U : 1U);
@@ -3016,8 +3034,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
         staged_maps.clear();
         staged_maps.reserve(static_cast<size_t>(num_maps));
         const bool is_16bit_map = (header.version >= 5U && v5_map_cell_width == 2U);
-        const bool clamp_to_num_tiles = (header.version >= 5U)
-            && (is_16bit_map || staged_layout_mode == State::TILE_LAYOUT_ARBITRARY || is_v6);
+        const bool clamp_to_num_tiles = true;
         size_t clamped_map_cells = 0U;
 
         for (uint8_t map_index = 0U; map_index < num_maps; ++map_index) {
@@ -3303,7 +3320,11 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                 }
                 has_staged_export_options_chunk = true;
             } else if (std::memcmp(chunk_header.data(), "ANIM", 4) == 0) {
-                if (!vchar64::DeserializeAnimationChunk(chunk_payload, &staged_animations)) {
+                if (!vchar64::DeserializeAnimationChunk(
+                        chunk_payload,
+                        &staged_animations,
+                        v5_num_tiles,
+                        effective_chars)) {
                     return vchar64::Result<vchar64::ImportReport>::err(
                         vchar64::ErrorCode::FileReadFailed,
                         QStringLiteral("Malformed VChar64 v6 ANIM metadata chunk"));

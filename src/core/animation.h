@@ -162,8 +162,14 @@ struct AnimationSet {
 // Serializes `animSet` into a v6 "ANIM" metadata chunk payload.
 [[nodiscard]] QByteArray SerializeAnimationChunk(const AnimationSet& animSet);
 
-// Deserializes a v6 "ANIM" metadata chunk payload into `outSet`.
-[[nodiscard]] bool DeserializeAnimationChunk(const QByteArray& payload, AnimationSet* outSet);
+// Deserializes a v6 "ANIM" metadata chunk payload into `outSet`. Rejects
+// trailing bytes, out-of-range enum encodings, and overlong names; when
+// `maxTiles > 0` or `maxChars > 0`, prunes out-of-range tile or char indices.
+[[nodiscard]] bool DeserializeAnimationChunk(
+    const QByteArray& payload,
+    AnimationSet* outSet,
+    int maxTiles = 0,
+    int maxChars = 0);
 
 } // namespace vchar64
 

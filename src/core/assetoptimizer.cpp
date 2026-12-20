@@ -22,6 +22,7 @@ limitations under the License.
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <numeric>
 #include <string>
 #include <unordered_map>
@@ -364,6 +365,57 @@ struct CharDedupKeyHash {
     return signatures;
 }
 
+// Precomputes collision-free per-tile TerrainSet participation IDs so tiles
+// carrying distinct autotiling masks or `emptyTile` roles are never collapsed
+// together during duplicate tile or 1x1 duplicate char deduplication. Returns
+// a `work.tile_count`-sized vector where 0 marks a tile with no terrain rules.
+[[nodiscard]] std::vector<uint32_t> BuildTileTerrainSignatures(const WorkingState& work)
+{
+    const size_t tile_count = static_cast<size_t>(std::max(0, work.tile_count));
+    std::vector<uint32_t> signatures(tile_count, 0U);
+    if (work.terrain_sets.empty() || tile_count == 0U) {
+        return signatures;
+    }
+
+    std::vector<std::vector<uint64_t>> records_per_tile(tile_count);
+    for (size_t set_index = 0U; set_index < work.terrain_sets.size(); ++set_index) {
+        const vchar64::TerrainSet& terrain_set = work.terrain_sets[set_index];
+        if (static_cast<size_t>(terrain_set.emptyTile) < tile_count) {
+            const uint64_t empty_record = (static_cast<uint64_t>(set_index) << 48U) | (uint64_t { 1U } << 47U);
+            records_per_tile[static_cast<size_t>(terrain_set.emptyTile)].push_back(empty_record);
+        }
+        for (const auto& [tile_id, mask] : terrain_set.tileMasks) {
+            if (static_cast<size_t>(tile_id) >= tile_count || mask.isEmpty()) {
+                continue;
+            }
+            const uint64_t mask_record = (static_cast<uint64_t>(set_index) << 48U)
+                | (uint64_t { 1U } << 46U)
+                | (static_cast<uint64_t>(mask.baseTerrain) << 32U)
+                | (static_cast<uint64_t>(mask.sides[0]) << 24U)
+                | (static_cast<uint64_t>(mask.sides[1]) << 16U)
+                | (static_cast<uint64_t>(mask.sides[2]) << 8U)
+                | static_cast<uint64_t>(mask.sides[3]);
+            records_per_tile[static_cast<size_t>(tile_id)].push_back(mask_record);
+        }
+    }
+
+    std::map<std::vector<uint64_t>, uint32_t> signature_ids;
+    uint32_t next_id = 1U;
+    for (size_t tile_index = 0U; tile_index < tile_count; ++tile_index) {
+        std::vector<uint64_t>& records = records_per_tile[tile_index];
+        if (records.empty()) {
+            continue;
+        }
+        std::sort(records.begin(), records.end());
+        const auto [it, inserted] = signature_ids.emplace(std::move(records), next_id);
+        if (inserted) {
+            ++next_id;
+        }
+        signatures[tile_index] = it->second;
+    }
+    return signatures;
+}
+
 // Builds a composite deduplication key for physical glyph slot `physical_char`.
 // In ECM, all 4 logical screen-code banks (`physical_char`, `physical_char+64`,
 // `physical_char+128`, `physical_char+192`) must match in `_charColors` (when
@@ -485,9 +537,10 @@ void RemapCharIndexedBuffers(
     bool is_ecm,
     State::ForegroundColorMode foreground_mode,
     const std::vector<uint32_t>& tile_anim_signatures,
+    const std::vector<uint32_t>& tile_terrain_signatures,
     const std::vector<uint32_t>& char_cycle_signatures)
 {
-    const size_t key_bytes = static_cast<size_t>(work.tile_area) * 16U + 7U;
+    const size_t key_bytes = static_cast<size_t>(work.tile_area) * 16U + 11U;
     std::string key;
     key.resize(key_bytes, '\0');
 
@@ -555,10 +608,16 @@ void RemapCharIndexedBuffers(
                                              && static_cast<size_t>(tile_index) < tile_anim_signatures.size())
         ? tile_anim_signatures[static_cast<size_t>(tile_index)]
         : 0U;
+    const uint32_t tile_terrain_signature = (tile_index >= 0
+                                                && static_cast<size_t>(tile_index) < tile_terrain_signatures.size())
+        ? tile_terrain_signatures[static_cast<size_t>(tile_index)]
+        : 0U;
     key[write_pos++] = static_cast<char>(color_key);
     key[write_pos++] = static_cast<char>(screen_color_key);
     key[write_pos++] = static_cast<char>(tile_tag_key);
     std::memcpy(key.data() + write_pos, &tile_anim_signature, sizeof(uint32_t));
+    write_pos += sizeof(uint32_t);
+    std::memcpy(key.data() + write_pos, &tile_terrain_signature, sizeof(uint32_t));
     return key;
 }
 
@@ -899,6 +958,7 @@ void ApplyDuplicateTilesStage(
     }
 
     const std::vector<uint32_t> tile_anim_signatures = BuildTileAnimationSourceSignatures(work);
+    const std::vector<uint32_t> tile_terrain_signatures = BuildTileTerrainSignatures(work);
     const std::vector<uint32_t> char_cycle_signatures = BuildCharCycleSignatures(work, is_ecm);
 
     std::unordered_map<std::string, int> seen_keys;
@@ -914,6 +974,7 @@ void ApplyDuplicateTilesStage(
             is_ecm,
             foreground_mode,
             tile_anim_signatures,
+            tile_terrain_signatures,
             char_cycle_signatures);
         const auto existing = seen_keys.find(key);
         if (existing != seen_keys.end()) {
@@ -1116,18 +1177,29 @@ void ApplyUnusedCharsStage(
 }
 
 // Returns true when `1x1` non-ECM Formulaic has two active duplicate glyphs
-// with differing per-tile colors (`PER_TILE`), tile tags, or TileAnimation
-// sourceTile participation, requiring conversion to Arbitrary layout so each
-// tile keeps its own color, tag, and animation identity.
+// with differing per-tile colors (`PER_TILE`), tile tags, TileAnimation
+// sourceTile participation, or TerrainSet masks/emptyTile roles, requiring
+// conversion to Arbitrary layout so each tile keeps its own metadata.
 [[nodiscard]] bool HasPerTileDuplicateColorConflict(
     const WorkingState& work,
     const std::vector<bool>& active,
     State::ForegroundColorMode foreground_mode,
     const std::vector<uint32_t>& char_cycle_signatures)
 {
+    struct TileMetadataSignature {
+        uint64_t core = 0ULL;
+        uint32_t terrain = 0U;
+
+        [[nodiscard]] bool operator!=(const TileMetadataSignature& other) const noexcept
+        {
+            return core != other.core || terrain != other.terrain;
+        }
+    };
+
     const int tile_limit = std::min(work.char_count, work.tile_count);
     const std::vector<uint32_t> tile_anim_signatures = BuildTileAnimationSourceSignatures(work);
-    std::unordered_map<CharDedupKey, uint64_t, CharDedupKeyHash> seen_tile_metadata;
+    const std::vector<uint32_t> tile_terrain_signatures = BuildTileTerrainSignatures(work);
+    std::unordered_map<CharDedupKey, TileMetadataSignature, CharDedupKeyHash> seen_tile_metadata;
     seen_tile_metadata.reserve(static_cast<size_t>(tile_limit));
     for (int char_index = 0; char_index < tile_limit; ++char_index) {
         if (!active[static_cast<size_t>(char_index)]) {
@@ -1139,21 +1211,24 @@ void ApplyUnusedCharsStage(
             false,
             foreground_mode,
             char_cycle_signatures);
-        uint64_t metadata_signature = 0ULL;
+        TileMetadataSignature metadata_signature { };
         if (foreground_mode == State::FOREGROUND_COLOR_PER_TILE) {
             if (!work.is_bitmap_hires && static_cast<size_t>(char_index) < work.tile_colors.size()) {
-                metadata_signature = static_cast<uint64_t>(
+                metadata_signature.core = static_cast<uint64_t>(
                     static_cast<unsigned int>(work.tile_colors[static_cast<size_t>(char_index)]) & kColorNibbleMask);
             }
             if (work.is_bitmap && static_cast<size_t>(char_index) < work.tile_screen_colors.size()) {
-                metadata_signature |= static_cast<uint64_t>(work.tile_screen_colors[static_cast<size_t>(char_index)]) << 8U;
+                metadata_signature.core |= static_cast<uint64_t>(work.tile_screen_colors[static_cast<size_t>(char_index)]) << 8U;
             }
         }
         if (static_cast<size_t>(char_index) < work.tile_tags.size()) {
-            metadata_signature |= static_cast<uint64_t>(work.tile_tags[static_cast<size_t>(char_index)]) << 16U;
+            metadata_signature.core |= static_cast<uint64_t>(work.tile_tags[static_cast<size_t>(char_index)]) << 16U;
         }
         if (static_cast<size_t>(char_index) < tile_anim_signatures.size()) {
-            metadata_signature |= static_cast<uint64_t>(tile_anim_signatures[static_cast<size_t>(char_index)]) << 32U;
+            metadata_signature.core |= static_cast<uint64_t>(tile_anim_signatures[static_cast<size_t>(char_index)]) << 32U;
+        }
+        if (static_cast<size_t>(char_index) < tile_terrain_signatures.size()) {
+            metadata_signature.terrain = tile_terrain_signatures[static_cast<size_t>(char_index)];
         }
         const auto existing = seen_tile_metadata.find(key);
         if (existing != seen_tile_metadata.end()) {
@@ -1186,13 +1261,14 @@ void ApplyDuplicateCharsStage(
     std::vector<bool> pre_conflict_active = active;
 
     // In `1x1` non-ECM Formulaic mode, tile `i` is locked to char `i`. If two
-    // duplicate glyphs carry different tile colors, tile tags, or TileAnimation
-    // sourceTile participation, collapsing them onto one physical char requires
-    // `Arbitrary` layout so each tile keeps its own metadata.
+    // duplicate glyphs carry different tile colors, tile tags, TileAnimation
+    // sourceTile participation, or TerrainSet rules, collapsing them onto one
+    // physical char requires `Arbitrary` layout so each tile keeps its own metadata.
     if (was_one_by_one_formula
         && (foreground_mode == State::FOREGROUND_COLOR_PER_TILE
             || !work.tile_tags.empty()
-            || !work.animation_set.tileAnimations.empty())) {
+            || !work.animation_set.tileAnimations.empty()
+            || !work.terrain_sets.empty())) {
         if (HasPerTileDuplicateColorConflict(work, active, foreground_mode, char_cycle_signatures)) {
             ConvertToArbitrary(work);
             converted_conflict_here = true;

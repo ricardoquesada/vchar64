@@ -1230,7 +1230,7 @@ void StateImportTest::testCtm5ZeroTileWidthClampAndMapCellOver255Warning()
 
     QCOMPARE(state.tileProperties().size, QSize(1, 1));
     QCOMPARE(state.mapSize(), QSize(3, 1));
-    const State::MapBuffer expected_map = { 7U, 0x2AU, 0xFFU };
+    const State::MapBuffer expected_map = { 7U, 0xFFU, 0xFFU };
     QCOMPARE(state.map(), expected_map);
     QVERIFY(!load_result.value().warnings.isEmpty());
 }

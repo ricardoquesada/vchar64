@@ -1097,7 +1097,9 @@ void SetTilePropertiesCommand::undo()
             _oldMaps,
             &_oldFontKerning,
             &_oldTileTags,
-            &_oldTileNames);
+            &_oldTileNames,
+            &_oldTerrainSets,
+            &_oldAnimationSet);
     }
 }
 
@@ -1110,6 +1112,8 @@ void SetTilePropertiesCommand::redo()
         _oldFontKerning = _state->fontKerning();
         _oldTileTags = _state->tileTags();
         _oldTileNames = _state->tileNames();
+        _oldTerrainSets = _state->terrainSets();
+        _oldAnimationSet = _state->animationSet();
         _captured = true;
     }
     _state->_setTileProperties(_new);
@@ -1978,7 +1982,9 @@ AddMapCommand::AddMapCommand(
     QUndoCommand* parent,
     State::ScreenColorMapBuffer initial_screen_color_map,
     const QSize& initial_map_size,
-    const QString& initial_map_name)
+    const QString& initial_map_name,
+    std::optional<State::MapColorOverride> initial_color_override,
+    std::optional<vchar64::MapEntityLayer> initial_entity_layer)
     : QUndoCommand(parent)
     , _state(state)
     , _insertIndex(insert_index)
@@ -1987,6 +1993,8 @@ AddMapCommand::AddMapCommand(
     , _initialScreenColorMap(std::move(initial_screen_color_map))
     , _initialMapSize(initial_map_size)
     , _initialMapName(initial_map_name)
+    , _initialColorOverride(std::move(initial_color_override))
+    , _initialEntityLayer(std::move(initial_entity_layer))
     , _isDuplicate(true)
 {
     setText(text);
@@ -2033,7 +2041,9 @@ void AddMapCommand::redo()
         _initialColorMap,
         _initialScreenColorMap,
         _initialMapName,
-        _initialMapSize);
+        _initialMapSize,
+        _initialColorOverride.has_value() ? &(*_initialColorOverride) : nullptr,
+        _initialEntityLayer.has_value() ? &(*_initialEntityLayer) : nullptr);
 }
 
 DeleteMapCommand::DeleteMapCommand(State* state, QUndoCommand* parent)
@@ -2387,12 +2397,14 @@ SwapPensCommand::SwapPensCommand(
     int pen_a,
     int pen_b,
     const QString& text,
-    QUndoCommand* parent)
+    QUndoCommand* parent,
+    int source_tile_index)
     : QUndoCommand(parent)
     , _state(state)
     , _charIndices(std::move(char_indices))
     , _penA(pen_a)
     , _penB(pen_b)
+    , _sourceTileIndex(source_tile_index)
 {
     setText(text.isEmpty() ? QObject::tr("Swap Pens") : text);
 }
@@ -2410,7 +2422,7 @@ void SwapPensCommand::redo()
 {
     if (!_captured) {
         _beforeCharset = _state->charset();
-        _state->_charsSwapPens(_charIndices, _penA, _penB);
+        _state->_charsSwapPens(_charIndices, _penA, _penB, _sourceTileIndex);
         _afterCharset = _state->charset();
         _captured = true;
         return;

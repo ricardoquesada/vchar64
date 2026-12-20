@@ -153,7 +153,7 @@ void TestStateExport::testSaveVChar64ZeroedReservedEndiannessAndRoundTrip()
     }
     State::MapBuffer map_cells(37U * 19U, 0U);
     for (size_t i = 0; i < map_cells.size(); ++i) {
-        map_cells[i] = static_cast<uint16_t>((i * 11U + 3U) & 0xFFU);
+        map_cells[i] = static_cast<uint16_t>((i * 11U + 3U) % 42U);
     }
 
     QVERIFY(state.setTilePropertiesDirect({ QSize(2, 3), 42 }));
@@ -275,7 +275,7 @@ void TestStateExport::testSaveVChar64V4EcmRoundTripAndNonDestructiveCharset()
     }
     State::MapBuffer map_cells(10U * 8U, 0U);
     for (size_t i = 0; i < map_cells.size(); ++i) {
-        map_cells[i] = static_cast<uint16_t>((i * 7U + 1U) & 0xFFU);
+        map_cells[i] = static_cast<uint16_t>((i * 7U + 1U) % 64U);
     }
 
     QVERIFY(state.setTilePropertiesDirect({ QSize(2, 2), 1 }));

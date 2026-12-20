@@ -1810,7 +1810,9 @@ protected:
         const std::vector<MapBuffer>& maps,
         const vchar64::FontKerningTable* restoreKerning = nullptr,
         const std::vector<uint8_t>* restoreTileTags = nullptr,
-        const std::vector<QString>* restoreTileNames = nullptr);
+        const std::vector<QString>* restoreTileNames = nullptr,
+        const std::vector<vchar64::TerrainSet>* restoreTerrainSets = nullptr,
+        const vchar64::AnimationSet* restoreAnimationSet = nullptr);
     // Atomically restores full document state after undoing a Bitmap/Text mode
     // switch.
     void _restoreCharacterModeSnapshot(
@@ -1848,7 +1850,11 @@ protected:
     void _tileReflectHorizontally(int tileIndex);
     void _tileReflectVertically(int tileIndex);
     void _tileFloodFill(int tileIndex, const QPoint& pixelPos, int pen);
-    void _charsSwapPens(const std::vector<int>& charIndices, int penA, int penB);
+    void _charsSwapPens(
+        const std::vector<int>& charIndices,
+        int penA,
+        int penB,
+        int sourceTileIndex = -1);
     [[nodiscard]] FullAssetSnapshot _captureFullAssetSnapshot(bool includeMaps = true) const;
     void _restoreFullAssetSnapshot(const FullAssetSnapshot& snapshot);
     void _swapChars(int charA, int charB);

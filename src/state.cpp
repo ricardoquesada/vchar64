@@ -630,6 +630,121 @@ bool WriteTilePixelPen(
         + static_cast<size_t>(sub_x);
 }
 
+// Clamps every TerrainSet in `terrain_sets` to `[0, max_tiles - 1]`. Returns
+// true if any TerrainSet changed.
+[[nodiscard]] bool ClampTerrainSetsToMaxTiles(
+    std::vector<vchar64::TerrainSet>& terrain_sets,
+    int max_tiles)
+{
+    bool changed = false;
+    for (vchar64::TerrainSet& terrain_set : terrain_sets) {
+        const vchar64::TerrainSet before = terrain_set;
+        terrain_set.clampTileIndices(max_tiles);
+        if (terrain_set != before) {
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+// Shifts elements inside each `limit`-wide bank (`bank_count` = 4 in ECM, 1
+// otherwise) right by 1 at `char_index`, filling `char_index` with `fill_value`.
+template <typename BufferT, typename ValueT>
+void ShiftBanksRightForInsert(
+    BufferT& buffer,
+    int char_index,
+    int limit,
+    int bank_count,
+    const ValueT& fill_value)
+{
+    for (int bank = 0; bank < bank_count; ++bank) {
+        const size_t bank_offset = static_cast<size_t>(bank) * static_cast<size_t>(limit);
+        if (bank_offset + static_cast<size_t>(limit) > buffer.size()) {
+            continue;
+        }
+        for (int i = limit - 1; i > char_index; --i) {
+            buffer[bank_offset + static_cast<size_t>(i)] = buffer[bank_offset + static_cast<size_t>(i - 1)];
+        }
+        buffer[bank_offset + static_cast<size_t>(char_index)] = fill_value;
+    }
+}
+
+// Shifts elements inside each `limit`-wide bank (`bank_count` = 4 in ECM, 1
+// otherwise) left by 1 starting at `char_index`, filling `limit - 1` with `fill_value`.
+template <typename BufferT, typename ValueT>
+void ShiftBanksLeftForDelete(
+    BufferT& buffer,
+    int char_index,
+    int limit,
+    int bank_count,
+    const ValueT& fill_value)
+{
+    for (int bank = 0; bank < bank_count; ++bank) {
+        const size_t bank_offset = static_cast<size_t>(bank) * static_cast<size_t>(limit);
+        if (bank_offset + static_cast<size_t>(limit) > buffer.size()) {
+            continue;
+        }
+        for (int i = char_index; i < limit - 1; ++i) {
+            buffer[bank_offset + static_cast<size_t>(i)] = buffer[bank_offset + static_cast<size_t>(i + 1)];
+        }
+        buffer[bank_offset + static_cast<size_t>(limit - 1)] = fill_value;
+    }
+}
+
+// Returns true if swapping `pen_a` and `pen_b` across `char_indices` (using
+// `source_tile_index` when tile-scoped) will mutate at least one byte in `state`.
+[[nodiscard]] bool WouldCharsSwapPensModify(
+    const State& state,
+    const std::vector<int>& char_indices,
+    int pen_a,
+    int pen_b,
+    int source_tile_index) noexcept
+{
+    if (char_indices.empty() || pen_a == pen_b
+        || pen_a < 0 || pen_a >= State::PEN_MAX || pen_b < 0 || pen_b >= State::PEN_MAX) {
+        return false;
+    }
+    const int char_limit = state.activeCharCount();
+    const State::CharsetBuffer& charset = state.charset();
+    const unsigned int multicolor_a = static_cast<unsigned int>(pen_a) & 0x03U;
+    const unsigned int multicolor_b = static_cast<unsigned int>(pen_b) & 0x03U;
+    const bool a_is_fg1 = (pen_a == State::PEN_FOREGROUND)
+        || (state.isBitmapHiResMode() && pen_a == State::PEN_MULTICOLOR1);
+    const bool b_is_fg1 = (pen_b == State::PEN_FOREGROUND)
+        || (state.isBitmapHiResMode() && pen_b == State::PEN_MULTICOLOR1);
+
+    for (const int raw_char : char_indices) {
+        if (raw_char < 0 || raw_char >= char_limit) {
+            continue;
+        }
+        const int physical_char = state.effectiveCharIndex(raw_char);
+        if (physical_char < 0 || physical_char >= char_limit) {
+            continue;
+        }
+        const bool is_multicolor = (source_tile_index >= 0
+                                       && state.getForegroundColorMode() != State::FOREGROUND_COLOR_PER_CHAR_DEF)
+            ? state.shouldBeDisplayedInMulticolor2(source_tile_index)
+            : state.shouldBeDisplayedInMulticolorForChar(raw_char);
+        if (!is_multicolor) {
+            if (a_is_fg1 != b_is_fg1) {
+                return true;
+            }
+            continue;
+        }
+        const size_t base = static_cast<size_t>(physical_char) * 8U;
+        for (size_t row = 0U; row < 8U; ++row) {
+            const uint8_t src = charset[base + row];
+            for (unsigned int shift = 0U; shift < 8U; shift += 2U) {
+                const unsigned int bits = (static_cast<unsigned int>(src) >> shift) & 0x03U;
+                if (bits == multicolor_a || bits == multicolor_b) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 // Drops tile animations whose `sourceTile >= max_tiles` and prunes out-of-range
 // animation frames (dropping an animation if all of its frames become invalid).
 // Returns true when `animation_set.tileAnimations` was modified.
@@ -2067,7 +2182,10 @@ void State::mapDuplicate()
         QObject::tr("Duplicate Map #%1").arg(insert_index),
         nullptr,
         std::move(duplicated_screen_colors),
-        _mapSize));
+        _mapSize,
+        QString(),
+        mapColorOverride(_mapIndex),
+        entityLayer(_mapIndex)));
 }
 
 void State::mapDelete()
@@ -3865,6 +3983,8 @@ bool State::setTilePropertiesDirect(const TileProperties& properties)
         }
     }
     _fontKerning.normalize(limit, _tileProperties.size.width() * 8);
+    static_cast<void>(ClampTerrainSetsToMaxTiles(_terrainSets, limit));
+    static_cast<void>(ClampTileAnimations(_animationSet, limit));
     if (_tileIndex >= limit) {
         _tileIndex = limit - 1;
         if (!isArbitraryTileLayout()) {
@@ -3923,6 +4043,8 @@ bool State::setTileTableDirect(const TileProperties& properties, std::vector<uin
         }
     }
     _fontKerning.normalize(limit, _tileProperties.size.width() * 8);
+    static_cast<void>(ClampTerrainSetsToMaxTiles(_terrainSets, limit));
+    static_cast<void>(ClampTileAnimations(_animationSet, limit));
     if (_tileIndex >= limit) {
         _tileIndex = limit - 1;
         if (!isArbitraryTileLayout()) {
@@ -4283,7 +4405,7 @@ void State::tileSwapPens(int tile_index, int pen_a, int pen_b)
             }
         }
     }
-    if (chars.empty()) {
+    if (chars.empty() || !WouldCharsSwapPensModify(*this, chars, pen_a, pen_b, tile_index)) {
         return;
     }
     _undoStack->push(new SwapPensCommand(
@@ -4291,13 +4413,14 @@ void State::tileSwapPens(int tile_index, int pen_a, int pen_b)
         std::move(chars),
         pen_a,
         pen_b,
-        QObject::tr("Swap Pens in Tile #%1").arg(tile_index)));
+        QObject::tr("Swap Pens in Tile #%1").arg(tile_index),
+        nullptr,
+        tile_index));
 }
 
 void State::charsSwapPens(const std::vector<int>& char_indices, int pen_a, int pen_b)
 {
-    if (char_indices.empty() || pen_a == pen_b
-        || pen_a < 0 || pen_a >= PEN_MAX || pen_b < 0 || pen_b >= PEN_MAX) {
+    if (!WouldCharsSwapPensModify(*this, char_indices, pen_a, pen_b, -1)) {
         return;
     }
     _undoStack->push(new SwapPensCommand(this, char_indices, pen_a, pen_b));
@@ -6106,7 +6229,9 @@ void State::_restoreTileProperties(
     const std::vector<MapBuffer>& maps,
     const vchar64::FontKerningTable* restore_kerning,
     const std::vector<uint8_t>* restore_tile_tags,
-    const std::vector<QString>* restore_tile_names)
+    const std::vector<QString>* restore_tile_names,
+    const std::vector<vchar64::TerrainSet>* restore_terrain_sets,
+    const vchar64::AnimationSet* restore_animation_set)
 {
     if (!IsValidTileProperties(properties, _characterMode)) {
         return;
@@ -6140,6 +6265,16 @@ void State::_restoreTileProperties(
     if (restore_tile_names != nullptr && _tileNames != *restore_tile_names) {
         _tileNames = *restore_tile_names;
         tile_names_changed = true;
+    }
+    bool terrain_sets_changed = false;
+    if (restore_terrain_sets != nullptr && _terrainSets != *restore_terrain_sets) {
+        _terrainSets = *restore_terrain_sets;
+        terrain_sets_changed = true;
+    }
+    bool animations_changed = false;
+    if (restore_animation_set != nullptr && _animationSet != *restore_animation_set) {
+        _animationSet = *restore_animation_set;
+        animations_changed = true;
     }
 
     bool kerning_changed = false;
@@ -6178,6 +6313,12 @@ void State::_restoreTileProperties(
     }
     if (tile_names_changed) {
         emit tileNameUpdated(-1);
+    }
+    if (terrain_sets_changed) {
+        emit terrainSetsUpdated();
+    }
+    if (animations_changed) {
+        emit animationsUpdated();
     }
     emit contentsChanged();
 }
@@ -6509,7 +6650,9 @@ void State::_tileFlipHorizontally(int tile_index)
             if (char_index < 0 || char_index >= char_limit) {
                 continue;
             }
-            const bool is_multicolor_char = shouldBeDisplayedInMulticolorForChar(char_index);
+            const bool is_multicolor_char = (_foregroundColorMode == FOREGROUND_COLOR_PER_CHAR_DEF)
+                ? shouldBeDisplayedInMulticolorForChar(char_index)
+                : shouldBeDisplayedInMulticolor2(tile_index);
             const size_t char_base = static_cast<size_t>(effectiveCharIndex(char_index)) * 8U;
             for (size_t row = 0U; row < 8U; ++row) {
                 _charset[char_base + row] = reverseCharRowBits(
@@ -6743,7 +6886,11 @@ void State::_tileFloodFill(int tile_index, const QPoint& pixel_pos, int pen)
     }
 }
 
-void State::_charsSwapPens(const std::vector<int>& char_indices, int pen_a, int pen_b)
+void State::_charsSwapPens(
+    const std::vector<int>& char_indices,
+    int pen_a,
+    int pen_b,
+    int source_tile_index)
 {
     if (char_indices.empty() || pen_a == pen_b
         || pen_a < 0 || pen_a >= PEN_MAX || pen_b < 0 || pen_b >= PEN_MAX) {
@@ -6770,7 +6917,10 @@ void State::_charsSwapPens(const std::vector<int>& char_indices, int pen_a, int 
         }
         seen[static_cast<size_t>(physical_char_index)] = 1U;
 
-        const bool is_multicolor = shouldBeDisplayedInMulticolorForChar(raw_char);
+        const bool is_multicolor = (source_tile_index >= 0
+                                       && _foregroundColorMode != FOREGROUND_COLOR_PER_CHAR_DEF)
+            ? shouldBeDisplayedInMulticolor2(source_tile_index)
+            : shouldBeDisplayedInMulticolorForChar(raw_char);
         const size_t base = static_cast<size_t>(physical_char_index) * 8U;
         if (is_multicolor) {
             for (size_t row = 0U; row < 8U; ++row) {
@@ -7181,7 +7331,9 @@ void State::_swapTiles(int tile_a, int tile_b)
 
 void State::_charInsertAt(int char_index)
 {
-    const int limit = isExtendedColorMode() ? ECM_CHAR_COUNT : activeCharCount();
+    const bool is_extended_color_mode = isExtendedColorMode();
+    const int limit = is_extended_color_mode ? ECM_CHAR_COUNT : activeCharCount();
+    const int bank_count = is_extended_color_mode ? 4 : 1;
     if (char_index < 0 || char_index >= limit) {
         return;
     }
@@ -7193,29 +7345,15 @@ void State::_charInsertAt(int char_index)
     }
     std::fill_n(_charset.data() + static_cast<size_t>(char_index) * 8U, 8U, uint8_t { 0U });
 
-    if (static_cast<int>(_charColors.size()) >= limit) {
-        for (int i = limit - 1; i > char_index; --i) {
-            _charColors[static_cast<size_t>(i)] = _charColors[static_cast<size_t>(i - 1)];
-        }
-        _charColors[static_cast<size_t>(char_index)] = TILE_COLORS_DEFAULT;
-    }
-    if (static_cast<int>(_charScreenColors.size()) >= limit) {
-        for (int i = limit - 1; i > char_index; --i) {
-            _charScreenColors[static_cast<size_t>(i)] = _charScreenColors[static_cast<size_t>(i - 1)];
-        }
-        _charScreenColors[static_cast<size_t>(char_index)] = kDefaultScreenColor;
-    }
+    ShiftBanksRightForInsert(_charColors, char_index, limit, bank_count, TILE_COLORS_DEFAULT);
+    ShiftBanksRightForInsert(_charScreenColors, char_index, limit, bank_count, kDefaultScreenColor);
     if (!_charMaterials.empty()) {
-        if (static_cast<int>(_charMaterials.size()) < limit) {
+        if (static_cast<int>(_charMaterials.size()) < activeCharCount()) {
             _charMaterials.resize(static_cast<size_t>(activeCharCount()), 0U);
         }
-        for (int i = limit - 1; i > char_index; --i) {
-            _charMaterials[static_cast<size_t>(i)] = _charMaterials[static_cast<size_t>(i - 1)];
-        }
-        _charMaterials[static_cast<size_t>(char_index)] = 0U;
+        ShiftBanksRightForInsert(_charMaterials, char_index, limit, bank_count, uint8_t { 0U });
     }
 
-    const bool is_extended_color_mode = isExtendedColorMode();
     const auto shift_ref = [&](uint16_t code) -> uint16_t {
         const uint16_t bank = is_extended_color_mode ? static_cast<uint16_t>(code & 0xC0U) : uint16_t { 0U };
         const int physical_char_index = is_extended_color_mode
@@ -7244,64 +7382,53 @@ void State::_charInsertAt(int char_index)
                 frame.tileIndex = shift_ref(frame.tileIndex);
             }
         }
-        if (!is_extended_color_mode) {
-            if (static_cast<int>(_tileColors.size()) >= limit) {
-                for (int i = limit - 1; i > char_index; --i) {
-                    _tileColors[static_cast<size_t>(i)] = _tileColors[static_cast<size_t>(i - 1)];
-                }
-                _tileColors[static_cast<size_t>(char_index)] = TILE_COLORS_DEFAULT;
+        const int total_tiles = maxTiles();
+        ShiftBanksRightForInsert(_tileColors, char_index, limit, bank_count, TILE_COLORS_DEFAULT);
+        ShiftBanksRightForInsert(_tileScreenColors, char_index, limit, bank_count, kDefaultScreenColor);
+        if (!_tileTags.empty()) {
+            if (static_cast<int>(_tileTags.size()) < total_tiles) {
+                _tileTags.resize(static_cast<size_t>(total_tiles), 0U);
             }
-            if (static_cast<int>(_tileScreenColors.size()) >= limit) {
-                for (int i = limit - 1; i > char_index; --i) {
-                    _tileScreenColors[static_cast<size_t>(i)] = _tileScreenColors[static_cast<size_t>(i - 1)];
-                }
-                _tileScreenColors[static_cast<size_t>(char_index)] = kDefaultScreenColor;
+            ShiftBanksRightForInsert(_tileTags, char_index, limit, bank_count, uint8_t { 0U });
+            if (!hasNonDefaultTileTags()) {
+                _tileTags.clear();
             }
-            if (!_tileTags.empty()) {
-                if (static_cast<int>(_tileTags.size()) < limit) {
-                    _tileTags.resize(static_cast<size_t>(limit), 0U);
-                }
-                for (int i = limit - 1; i > char_index; --i) {
-                    _tileTags[static_cast<size_t>(i)] = _tileTags[static_cast<size_t>(i - 1)];
-                }
-                _tileTags[static_cast<size_t>(char_index)] = 0U;
-                if (!hasNonDefaultTileTags()) {
-                    _tileTags.clear();
-                }
+        }
+        if (!_tileNames.empty()) {
+            if (static_cast<int>(_tileNames.size()) < total_tiles) {
+                _tileNames.resize(static_cast<size_t>(total_tiles));
             }
-            if (!_tileNames.empty()) {
-                if (static_cast<int>(_tileNames.size()) < limit) {
-                    _tileNames.resize(static_cast<size_t>(limit));
-                }
-                for (int i = limit - 1; i > char_index; --i) {
-                    _tileNames[static_cast<size_t>(i)] = _tileNames[static_cast<size_t>(i - 1)];
-                }
-                _tileNames[static_cast<size_t>(char_index)].clear();
-                if (!hasNonDefaultTileNames()) {
-                    _tileNames.clear();
-                }
+            ShiftBanksRightForInsert(_tileNames, char_index, limit, bank_count, QString());
+            if (!hasNonDefaultTileNames()) {
+                _tileNames.clear();
             }
-            if (!_fontKerning.isEmpty()) {
-                std::vector<int> new_to_old(static_cast<size_t>(limit), -1);
+        }
+        if (!_fontKerning.isEmpty()) {
+            std::vector<int> new_to_old(static_cast<size_t>(total_tiles), -1);
+            for (int bank = 0; bank < bank_count; ++bank) {
+                const int bank_offset = bank * limit;
                 for (int i = 0; i < char_index; ++i) {
-                    new_to_old[static_cast<size_t>(i)] = i;
+                    new_to_old[static_cast<size_t>(bank_offset + i)] = bank_offset + i;
                 }
                 for (int i = char_index + 1; i < limit; ++i) {
-                    new_to_old[static_cast<size_t>(i)] = i - 1;
+                    new_to_old[static_cast<size_t>(bank_offset + i)] = bank_offset + i - 1;
                 }
-                _fontKerning.remapTilesFromSurvivors(new_to_old, maxTiles(), _tileProperties.size.width() * 8);
             }
-            if (!_terrainSets.empty()) {
-                std::vector<int> old_to_new(static_cast<size_t>(limit), -1);
+            _fontKerning.remapTilesFromSurvivors(new_to_old, total_tiles, _tileProperties.size.width() * 8);
+        }
+        if (!_terrainSets.empty()) {
+            std::vector<int> old_to_new(static_cast<size_t>(total_tiles), -1);
+            for (int bank = 0; bank < bank_count; ++bank) {
+                const int bank_offset = bank * limit;
                 for (int i = 0; i < char_index; ++i) {
-                    old_to_new[static_cast<size_t>(i)] = i;
+                    old_to_new[static_cast<size_t>(bank_offset + i)] = bank_offset + i;
                 }
                 for (int i = char_index; i < limit - 1; ++i) {
-                    old_to_new[static_cast<size_t>(i)] = i + 1;
+                    old_to_new[static_cast<size_t>(bank_offset + i)] = bank_offset + i + 1;
                 }
-                for (vchar64::TerrainSet& terrain_set : _terrainSets) {
-                    terrain_set.remapTileIndices(old_to_new);
-                }
+            }
+            for (vchar64::TerrainSet& terrain_set : _terrainSets) {
+                terrain_set.remapTileIndices(old_to_new);
             }
         }
     }
@@ -7330,7 +7457,9 @@ void State::_charInsertAt(int char_index)
 
 void State::_charDeleteAt(int char_index)
 {
-    const int limit = isExtendedColorMode() ? ECM_CHAR_COUNT : activeCharCount();
+    const bool is_extended_color_mode = isExtendedColorMode();
+    const int limit = is_extended_color_mode ? ECM_CHAR_COUNT : activeCharCount();
+    const int bank_count = is_extended_color_mode ? 4 : 1;
     if (char_index < 0 || char_index >= limit) {
         return;
     }
@@ -7342,29 +7471,15 @@ void State::_charDeleteAt(int char_index)
     }
     std::fill_n(_charset.data() + static_cast<size_t>(limit - 1) * 8U, 8U, uint8_t { 0U });
 
-    if (static_cast<int>(_charColors.size()) >= limit) {
-        for (int i = char_index; i < limit - 1; ++i) {
-            _charColors[static_cast<size_t>(i)] = _charColors[static_cast<size_t>(i + 1)];
-        }
-        _charColors[static_cast<size_t>(limit - 1)] = TILE_COLORS_DEFAULT;
-    }
-    if (static_cast<int>(_charScreenColors.size()) >= limit) {
-        for (int i = char_index; i < limit - 1; ++i) {
-            _charScreenColors[static_cast<size_t>(i)] = _charScreenColors[static_cast<size_t>(i + 1)];
-        }
-        _charScreenColors[static_cast<size_t>(limit - 1)] = kDefaultScreenColor;
-    }
+    ShiftBanksLeftForDelete(_charColors, char_index, limit, bank_count, TILE_COLORS_DEFAULT);
+    ShiftBanksLeftForDelete(_charScreenColors, char_index, limit, bank_count, kDefaultScreenColor);
     if (!_charMaterials.empty()) {
-        if (static_cast<int>(_charMaterials.size()) < limit) {
+        if (static_cast<int>(_charMaterials.size()) < activeCharCount()) {
             _charMaterials.resize(static_cast<size_t>(activeCharCount()), 0U);
         }
-        for (int i = char_index; i < limit - 1; ++i) {
-            _charMaterials[static_cast<size_t>(i)] = _charMaterials[static_cast<size_t>(i + 1)];
-        }
-        _charMaterials[static_cast<size_t>(limit - 1)] = 0U;
+        ShiftBanksLeftForDelete(_charMaterials, char_index, limit, bank_count, uint8_t { 0U });
     }
 
-    const bool is_extended_color_mode = isExtendedColorMode();
     const auto shift_ref = [&](uint16_t code) -> uint16_t {
         const uint16_t bank = is_extended_color_mode ? static_cast<uint16_t>(code & 0xC0U) : uint16_t { 0U };
         const int physical_char_index = is_extended_color_mode
@@ -7396,64 +7511,53 @@ void State::_charDeleteAt(int char_index)
                 frame.tileIndex = shift_ref(frame.tileIndex);
             }
         }
-        if (!is_extended_color_mode) {
-            if (static_cast<int>(_tileColors.size()) >= limit) {
-                for (int i = char_index; i < limit - 1; ++i) {
-                    _tileColors[static_cast<size_t>(i)] = _tileColors[static_cast<size_t>(i + 1)];
-                }
-                _tileColors[static_cast<size_t>(limit - 1)] = TILE_COLORS_DEFAULT;
+        const int total_tiles = maxTiles();
+        ShiftBanksLeftForDelete(_tileColors, char_index, limit, bank_count, TILE_COLORS_DEFAULT);
+        ShiftBanksLeftForDelete(_tileScreenColors, char_index, limit, bank_count, kDefaultScreenColor);
+        if (!_tileTags.empty()) {
+            if (static_cast<int>(_tileTags.size()) < total_tiles) {
+                _tileTags.resize(static_cast<size_t>(total_tiles), 0U);
             }
-            if (static_cast<int>(_tileScreenColors.size()) >= limit) {
-                for (int i = char_index; i < limit - 1; ++i) {
-                    _tileScreenColors[static_cast<size_t>(i)] = _tileScreenColors[static_cast<size_t>(i + 1)];
-                }
-                _tileScreenColors[static_cast<size_t>(limit - 1)] = kDefaultScreenColor;
+            ShiftBanksLeftForDelete(_tileTags, char_index, limit, bank_count, uint8_t { 0U });
+            if (!hasNonDefaultTileTags()) {
+                _tileTags.clear();
             }
-            if (!_tileTags.empty()) {
-                if (static_cast<int>(_tileTags.size()) < limit) {
-                    _tileTags.resize(static_cast<size_t>(limit), 0U);
-                }
-                for (int i = char_index; i < limit - 1; ++i) {
-                    _tileTags[static_cast<size_t>(i)] = _tileTags[static_cast<size_t>(i + 1)];
-                }
-                _tileTags[static_cast<size_t>(limit - 1)] = 0U;
-                if (!hasNonDefaultTileTags()) {
-                    _tileTags.clear();
-                }
+        }
+        if (!_tileNames.empty()) {
+            if (static_cast<int>(_tileNames.size()) < total_tiles) {
+                _tileNames.resize(static_cast<size_t>(total_tiles));
             }
-            if (!_tileNames.empty()) {
-                if (static_cast<int>(_tileNames.size()) < limit) {
-                    _tileNames.resize(static_cast<size_t>(limit));
-                }
-                for (int i = char_index; i < limit - 1; ++i) {
-                    _tileNames[static_cast<size_t>(i)] = _tileNames[static_cast<size_t>(i + 1)];
-                }
-                _tileNames[static_cast<size_t>(limit - 1)].clear();
-                if (!hasNonDefaultTileNames()) {
-                    _tileNames.clear();
-                }
+            ShiftBanksLeftForDelete(_tileNames, char_index, limit, bank_count, QString());
+            if (!hasNonDefaultTileNames()) {
+                _tileNames.clear();
             }
-            if (!_fontKerning.isEmpty()) {
-                std::vector<int> new_to_old(static_cast<size_t>(limit), -1);
+        }
+        if (!_fontKerning.isEmpty()) {
+            std::vector<int> new_to_old(static_cast<size_t>(total_tiles), -1);
+            for (int bank = 0; bank < bank_count; ++bank) {
+                const int bank_offset = bank * limit;
                 for (int i = 0; i < char_index; ++i) {
-                    new_to_old[static_cast<size_t>(i)] = i;
+                    new_to_old[static_cast<size_t>(bank_offset + i)] = bank_offset + i;
                 }
                 for (int i = char_index; i < limit - 1; ++i) {
-                    new_to_old[static_cast<size_t>(i)] = i + 1;
+                    new_to_old[static_cast<size_t>(bank_offset + i)] = bank_offset + i + 1;
                 }
-                _fontKerning.remapTilesFromSurvivors(new_to_old, maxTiles(), _tileProperties.size.width() * 8);
             }
-            if (!_terrainSets.empty()) {
-                std::vector<int> old_to_new(static_cast<size_t>(limit), -1);
+            _fontKerning.remapTilesFromSurvivors(new_to_old, total_tiles, _tileProperties.size.width() * 8);
+        }
+        if (!_terrainSets.empty()) {
+            std::vector<int> old_to_new(static_cast<size_t>(total_tiles), -1);
+            for (int bank = 0; bank < bank_count; ++bank) {
+                const int bank_offset = bank * limit;
                 for (int i = 0; i < char_index; ++i) {
-                    old_to_new[static_cast<size_t>(i)] = i;
+                    old_to_new[static_cast<size_t>(bank_offset + i)] = bank_offset + i;
                 }
                 for (int i = char_index + 1; i < limit; ++i) {
-                    old_to_new[static_cast<size_t>(i)] = i - 1;
+                    old_to_new[static_cast<size_t>(bank_offset + i)] = bank_offset + i - 1;
                 }
-                for (vchar64::TerrainSet& terrain_set : _terrainSets) {
-                    terrain_set.remapTileIndices(old_to_new);
-                }
+            }
+            for (vchar64::TerrainSet& terrain_set : _terrainSets) {
+                terrain_set.remapTileIndices(old_to_new);
             }
         }
     }
@@ -8669,6 +8773,8 @@ void State::_setTileProperties(const TileProperties& properties)
         _fontKerning.normalize(limit, _tileProperties.size.width() * 8);
         kerning_changed = (_fontKerning != before_kerning);
     }
+    const bool terrain_sets_changed = ClampTerrainSetsToMaxTiles(_terrainSets, limit);
+    const bool animations_changed = ClampTileAnimations(_animationSet, limit);
 
     if (_tileIndex >= limit) {
         _setTileIndex(limit - 1);
@@ -8692,6 +8798,12 @@ void State::_setTileProperties(const TileProperties& properties)
     }
     if (tile_names_changed) {
         emit tileNameUpdated(-1);
+    }
+    if (terrain_sets_changed) {
+        emit terrainSetsUpdated();
+    }
+    if (animations_changed) {
+        emit animationsUpdated();
     }
     emit contentsChanged();
 }
