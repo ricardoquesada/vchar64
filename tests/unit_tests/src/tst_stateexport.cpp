@@ -2846,6 +2846,7 @@ void TestStateExport::testCollidingMaterialAndEntityMacrosAndEmptyMaterialsC()
     QVERIFY(mat_c.contains(QStringLiteral("#define MAT_SOLID 0U")));
     QVERIFY(mat_c.contains(QStringLiteral("#define MAT_SOLID_2 1U")));
     QVERIFY(mat_c.contains(QStringLiteral("#define MAT_SOLID_3 2U")));
+    QVERIFY(mat_c.contains(QStringLiteral("#define MATERIALS_COUNT 4")));
     VerifyC17SyntaxWithHostCompiler(FindC17Compiler(), mat_c_path);
 
     // 2. Empty materials C export is rejected before touching disk.

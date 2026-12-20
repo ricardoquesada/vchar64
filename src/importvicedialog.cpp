@@ -32,29 +32,24 @@ limitations under the License.
 #include <QCheckBox>
 #include <QColor>
 #include <QComboBox>
-#include <QFile>
-#include <QFileDevice>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFont>
 #include <QFrame>
 #include <QGuiApplication>
 #include <QHBoxLayout>
-#include <QIODevice>
 #include <QInputDialog>
 #include <QLabel>
 #include <QLatin1Char>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
-#include <QMetaObject>
 #include <QObject>
 #include <QPoint>
 #include <QPointer>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QRect>
-#include <QSaveFile>
 #include <QScreen>
 #include <QSignalBlocker>
 #include <QSize>
@@ -80,6 +75,7 @@ limitations under the License.
 #include "vice/vicesnapshot.h"
 #include "vice_ui/viceinspectorpanel.h"
 #include "vice_ui/vicememorymapbar.h"
+#include "vice_ui/vicerecipeio.h"
 #include "vice_ui/viceuicommon.h"
 #include "vice_ui/viceviewportcanvas.h"
 #include "vice_ui/viceviewporttoolbar.h"
@@ -98,7 +94,6 @@ constexpr int kDragCoalesceIntervalMs = 16;
 constexpr int kMaxCharsetOffset = 0xF800;
 constexpr int kMaxScreenRamOffset = 0xFC00;
 constexpr int kMaxUiMapDim = 1024;
-constexpr qint64 kMaxRecipeFileBytes = 1024 * 1024;
 
 // Returns a localized concise display name for a decoded State::CharacterMode.
 [[nodiscard]] QString VideoModeShortLabel(uint8_t mode)
@@ -216,6 +211,52 @@ void ClearExtractedTileOverrides(vchar64::vice::ViceRipConfig& config) noexcept
     return nullptr;
 }
 
+// Formats a hover coordinate/tile/RAM readout for a screen or map cell, or
+// returns an empty string when `cell` lies outside `preview_state`'s map bounds.
+[[nodiscard]] QString FormatMapCellHoverText(
+    const State& preview_state,
+    const vchar64::vice::ViceRipConfig& config,
+    const QPoint& cell,
+    bool force_screen_ram,
+    bool force_map_label)
+{
+    const QSize map_size = preview_state.getMapSize();
+    if (cell.x() < 0 || cell.y() < 0
+        || cell.x() >= map_size.width() || cell.y() >= map_size.height()) {
+        return QString();
+    }
+    const size_t offset = static_cast<size_t>(cell.y()) * static_cast<size_t>(map_size.width())
+        + static_cast<size_t>(cell.x());
+    if (offset >= preview_state.map().size()) {
+        return QString();
+    }
+
+    const unsigned int tile = preview_state.map()[offset];
+    const bool is_custom = !force_screen_ram && !config.pictureRipMode && (config.mapRamAddress >= 0);
+    const unsigned int base = is_custom
+        ? static_cast<unsigned int>(config.mapRamAddress)
+        : static_cast<unsigned int>(config.screenRamAddress);
+    const unsigned int stride = (is_custom && config.map16BitLE) ? 2U : 1U;
+    const size_t source_index = vchar64::vice::MapSourceCellIndex(
+        cell.x(),
+        cell.y(),
+        map_size.width(),
+        map_size.height(),
+        is_custom ? config.mapLayout : vchar64::vice::ViceMapLayout::kRowMajor);
+    const unsigned int ram_address = (base + static_cast<unsigned int>(source_index) * stride) & 0xFFFFU;
+    const QString tile_hex = (!force_screen_ram && tile > 0xFFU) ? FormatHex4(tile) : FormatHex2(tile);
+    if (force_map_label || is_custom) {
+        return ImportVICEDialog::tr("Map (%1,%2) -> Tile #%3 @ %4")
+            .arg(cell.x())
+            .arg(cell.y())
+            .arg(tile_hex, FormatHex4(ram_address));
+    }
+    return ImportVICEDialog::tr("Screen (%1,%2) -> #%3 @ %4")
+        .arg(cell.x())
+        .arg(cell.y())
+        .arg(tile_hex, FormatHex4(ram_address));
+}
+
 // Builds a compact colored swatch chip + label pair for the RAM Map legend.
 [[nodiscard]] QWidget* MakeLegendChip(
     const QColor& swatch_color,
@@ -301,7 +342,6 @@ ImportVICEDialog::ImportVICEDialog(
     , _activeState(active_state)
     , _activeDocumentTitle(active_document_title)
 {
-    _analysisPool.setMaxThreadCount(1);
     _dragCoalesceTimer.setSingleShot(true);
     _dragCoalesceTimer.setInterval(kDragCoalesceIntervalMs);
 
@@ -321,7 +361,7 @@ ImportVICEDialog::~ImportVICEDialog()
 {
     _dragCoalesceTimer.stop();
     cancelAllAnalysis();
-    _analysisPool.waitForDone();
+    _scanCoordinator.waitForDone();
     // Detach all preview canvases before member `_session` destruction frees
     // the preview State so child widgets never observe a dangling pointer.
     clearAllCanvases();
@@ -389,80 +429,19 @@ vchar64::ViceMergeSelection ImportVICEDialog::mergeSelection() const noexcept
 
 bool ImportVICEDialog::exportRecipeToFile(const QString& filepath) const
 {
-    if (filepath.isEmpty()) {
-        return false;
-    }
-    const vchar64::vice::ViceRipRecipe recipe = captureCurrentRecipe();
-    const bool compact_json = false;
-    const QByteArray payload = vchar64::vice::SerializeViceRipRecipeJson(recipe, compact_json);
-    QSaveFile file(filepath);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
-        return false;
-    }
-    const qint64 written = file.write(payload);
-    if (written != payload.size() || file.error() != QFileDevice::NoError) {
-        file.cancelWriting();
-        return false;
-    }
-    return file.commit();
+    return vchar64::vice::ui::WriteViceRipRecipeFile(filepath, captureCurrentRecipe());
 }
 
 bool ImportVICEDialog::importRecipeFromFile(const QString& filepath, QString* error_message)
 {
-    if (filepath.isEmpty()) {
-        if (error_message != nullptr) {
-            *error_message = tr("Recipe file path is empty.");
-        }
-        return false;
-    }
-    const QFileInfo file_info(filepath);
-    if (!file_info.exists() || !file_info.isFile()) {
-        if (error_message != nullptr) {
-            *error_message = tr("Recipe file path is not a regular file.");
-        }
-        return false;
-    }
-    if (file_info.size() > kMaxRecipeFileBytes) {
-        if (error_message != nullptr) {
-            *error_message = tr("Recipe file exceeds the maximum supported size of 1 MiB (%1 bytes).")
-                                 .arg(file_info.size());
-        }
-        return false;
-    }
-    QFile file(filepath);
-    if (!file.open(QIODevice::ReadOnly)) {
-        if (error_message != nullptr) {
-            *error_message = tr("Could not open recipe file: %1").arg(file.errorString());
-        }
-        return false;
-    }
-    const QByteArray payload = file.read(kMaxRecipeFileBytes + 1);
-    const bool read_failed = (file.error() != QFileDevice::NoError);
-    const QString read_error = file.errorString();
-    file.close();
-    if (read_failed) {
-        if (error_message != nullptr) {
-            *error_message = tr("Could not read recipe file: %1").arg(read_error);
-        }
-        return false;
-    }
-    if (payload.size() > kMaxRecipeFileBytes) {
-        if (error_message != nullptr) {
-            *error_message = tr("Recipe file exceeds the maximum supported size of 1 MiB (%1 bytes).")
-                                 .arg(payload.size());
-        }
-        return false;
-    }
-
-    const vchar64::Result<vchar64::vice::ViceRipRecipe> parsed = vchar64::vice::DeserializeViceRipRecipeJson(payload);
-    if (!parsed.isOk()) {
-        if (error_message != nullptr) {
-            *error_message = parsed.error().detail;
-        }
+    const std::optional<vchar64::vice::ViceRipRecipe> parsed = vchar64::vice::ui::ReadViceRipRecipeFile(
+        filepath,
+        error_message);
+    if (!parsed.has_value()) {
         return false;
     }
     const bool record_undo = false;
-    applyRecipe(parsed.value(), record_undo);
+    applyRecipe(*parsed, record_undo);
     return true;
 }
 
@@ -486,7 +465,6 @@ void ImportVICEDialog::accept()
         Preferences::getInstance().setLastDirectory(
             Preferences::FileDialogKind::Snapshot,
             file_info.absolutePath());
-        Preferences::getInstance().setLastViceSnapshotPath(_filepath);
     }
 
     QDialog::accept();
@@ -827,6 +805,9 @@ QWidget* ImportVICEDialog::buildDestinationFooter()
 void ImportVICEDialog::connectSignals()
 {
     connect(&_dragCoalesceTimer, &QTimer::timeout, this, &ImportVICEDialog::onDragCoalesceTimeout);
+    connect(&_scanCoordinator, &ViceScanCoordinator::passAFinished, this, &ImportVICEDialog::onPassAAnalysisFinished);
+    connect(&_scanCoordinator, &ViceScanCoordinator::passBTilesetFinished, this, &ImportVICEDialog::onPassBTilesetScanFinished);
+    connect(&_scanCoordinator, &ViceScanCoordinator::passBMapFinished, this, &ImportVICEDialog::onPassBMapScanFinished);
 
     // Top Header Bar.
     connect(_browseBtn, &QPushButton::clicked, this, &ImportVICEDialog::onBrowseClicked);
@@ -1397,7 +1378,6 @@ void ImportVICEDialog::rebuildRecipesMenu()
 
 bool ImportVICEDialog::loadSnapshotFile(const QString& filepath)
 {
-    ++_snapshotLoadRevision;
     _dragCoalesceTimer.stop();
     cancelAllAnalysis();
     _undoAutoApplyRecipe.reset();
@@ -1666,7 +1646,6 @@ void ImportVICEDialog::syncCanvasesFromSession()
     }
 
     const vchar64::vice::ViceRipConfig& config = _session.config();
-    const bool is_custom_map = !config.pictureRipMode && (config.mapRamAddress >= 0);
     TileAtlasCache* const atlas = &_session.tileAtlasCache();
 
     auto sync_canvas = [preview_state, atlas](ViceViewportCanvas* canvas) {
@@ -1682,7 +1661,6 @@ void ImportVICEDialog::syncCanvasesFromSession()
     };
 
     // Stage 0: Charset + Screen.
-    _screenCanvas->setCustomMapActive(is_custom_map);
     sync_canvas(_charsetCanvas);
     sync_canvas(_screenCanvas);
 
@@ -2036,47 +2014,24 @@ void ImportVICEDialog::updateFooterSummaryAndButtons()
 
 void ImportVICEDialog::cancelAllAnalysis()
 {
-    ++_passAGeneration;
-    ++_passBTilesetGeneration;
-    ++_passBMapGeneration;
-    if (_activePassACancel) {
-        _activePassACancel->store(true, std::memory_order_relaxed);
-    }
-    if (_activePassBTilesetCancel) {
-        _activePassBTilesetCancel->store(true, std::memory_order_relaxed);
-    }
-    if (_activePassBMapCancel) {
-        _activePassBMapCancel->store(true, std::memory_order_relaxed);
-    }
-    _passAInFlight = false;
-    _passBTilesetInFlight = false;
-    _passBMapInFlight = false;
+    _scanCoordinator.cancelAll();
     _pendingPassBMapScanAfterPassA = false;
-    _analysisPool.clear();
 }
 
 void ImportVICEDialog::cancelPassBTilesetAnalysis()
 {
-    ++_passBTilesetGeneration;
-    if (_activePassBTilesetCancel) {
-        _activePassBTilesetCancel->store(true, std::memory_order_relaxed);
-    }
-    _passBTilesetInFlight = false;
+    _scanCoordinator.cancelPassBTileset();
 }
 
 void ImportVICEDialog::cancelPassBMapAnalysis()
 {
-    ++_passBMapGeneration;
-    if (_activePassBMapCancel) {
-        _activePassBMapCancel->store(true, std::memory_order_relaxed);
-    }
-    _passBMapInFlight = false;
+    _scanCoordinator.cancelPassBMap();
     _pendingPassBMapScanAfterPassA = false;
 }
 
 void ImportVICEDialog::restorePassAMapDiscoveries()
 {
-    const bool had_pass_b = _hasPassBMapResults || _passBMapInFlight;
+    const bool had_pass_b = _hasPassBMapResults || _scanCoordinator.isPassBMapInFlight();
     cancelPassBMapAnalysis();
     _hasPassBMapResults = false;
     _lastPassBMapDiscoveries.clear();
@@ -2085,7 +2040,7 @@ void ImportVICEDialog::restorePassAMapDiscoveries()
     }
     if (_lastAnalysisResult.has_value()) {
         _inspectorPanel->setMapDiscoveries(_lastAnalysisResult->mapDiscoveries, true);
-        if (!_passAInFlight && !_passBTilesetInFlight) {
+        if (!_scanCoordinator.isPassAInFlight() && !_scanCoordinator.isPassBTilesetInFlight()) {
             _inspectorPanel->setScanning(false);
         }
         requestInspectorThumbnailRefresh();
@@ -2101,11 +2056,7 @@ void ImportVICEDialog::startPassAAnalysis()
     }
 
     cancelAllAnalysis();
-    const uint64_t generation = _passAGeneration;
     const int ram_bank = _session.config().ramBank;
-    auto cancel_flag = std::make_shared<std::atomic<bool>>(false);
-    _activePassACancel = cancel_flag;
-    _passAInFlight = true;
     _hasPassBMapResults = false;
     _lastPassBTilesets.clear();
     _lastPassBMapDiscoveries.clear();
@@ -2117,30 +2068,7 @@ void ImportVICEDialog::startPassAAnalysis()
     const vchar64::vice::ActiveVicSummary active_vic = vchar64::vice::BuildActiveVicSummary(*snapshot);
     _inspectorPanel->setActiveVicSummary(active_vic, snapshot->info().isC128, ram_bank);
     _inspectorPanel->setScanning(true, tr("Scanning 64 KiB RAM..."));
-
-    QObject* const receiver = this;
-    QPointer<ImportVICEDialog> weak_self(this);
-    _analysisPool.start([receiver, weak_self, snapshot, ram_bank, generation, cancel_flag]() {
-        if (cancel_flag->load(std::memory_order_relaxed)) {
-            return;
-        }
-        vchar64::vice::ViceAnalysisResult analysis = vchar64::vice::AnalyzeViceSnapshot(
-            *snapshot,
-            ram_bank,
-            cancel_flag.get());
-        if (analysis.wasCanceled || cancel_flag->load(std::memory_order_relaxed)) {
-            return;
-        }
-        QMetaObject::invokeMethod(
-            receiver,
-            [weak_self, generation, analysis = std::move(analysis)]() mutable {
-                if (weak_self.isNull() || weak_self->_passAGeneration != generation) {
-                    return;
-                }
-                weak_self->onPassAAnalysisFinished(std::move(analysis));
-            },
-            Qt::QueuedConnection);
-    });
+    _scanCoordinator.startPassA(snapshot, ram_bank);
 }
 
 void ImportVICEDialog::startPassBTilesetScan()
@@ -2150,8 +2078,6 @@ void ImportVICEDialog::startPassBTilesetScan()
         return;
     }
 
-    cancelPassBTilesetAnalysis();
-    const uint64_t generation = _passBTilesetGeneration;
     const vchar64::vice::ViceRipConfig config = _session.config();
     const int ram_bank = config.ramBank;
     const uint16_t charset_address = config.charsetOrBitmapAddress;
@@ -2169,39 +2095,15 @@ void ImportVICEDialog::startPassBTilesetScan()
         }
     }
 
-    auto cancel_flag = std::make_shared<std::atomic<bool>>(false);
-    _activePassBTilesetCancel = cancel_flag;
-    _passBTilesetInFlight = true;
     _inspectorPanel->setScanning(true, tr("Scanning tilesets..."));
-
-    QObject* const receiver = this;
-    QPointer<ImportVICEDialog> weak_self(this);
-    _analysisPool.start([receiver, weak_self, snapshot, ram_bank, charset_address, screen_address, is_multicolor, paired_maps = std::move(paired_maps), excludes = std::move(excludes), generation, cancel_flag]() {
-        if (cancel_flag->load(std::memory_order_relaxed)) {
-            return;
-        }
-        vchar64::vice::ViceTilesetScanResult tileset_scan_result = vchar64::vice::ScanViceTilesetDiscoveries(
-            *snapshot,
-            ram_bank,
-            charset_address,
-            screen_address,
-            is_multicolor,
-            paired_maps,
-            excludes,
-            cancel_flag.get());
-        if (tileset_scan_result.wasCanceled || cancel_flag->load(std::memory_order_relaxed)) {
-            return;
-        }
-        QMetaObject::invokeMethod(
-            receiver,
-            [weak_self, generation, tileset_scan_result = std::move(tileset_scan_result)]() mutable {
-                if (weak_self.isNull() || weak_self->_passBTilesetGeneration != generation) {
-                    return;
-                }
-                weak_self->onPassBTilesetScanFinished(std::move(tileset_scan_result));
-            },
-            Qt::QueuedConnection);
-    });
+    _scanCoordinator.startPassBTileset(
+        snapshot,
+        ram_bank,
+        charset_address,
+        screen_address,
+        is_multicolor,
+        std::move(paired_maps),
+        std::move(excludes));
 }
 
 void ImportVICEDialog::startPassBMapScan()
@@ -2211,12 +2113,9 @@ void ImportVICEDialog::startPassBMapScan()
         return;
     }
 
-    cancelPassBMapAnalysis();
-    const uint64_t generation = _passBMapGeneration;
     const vchar64::vice::ViceRipConfig config = _session.config();
     const int ram_bank = config.ramBank;
     const int max_tile_index = std::max(0, vchar64::vice::EffectiveMaxTilesForConfig(config) - 1);
-    const vchar64::vice::ViceMapLayout map_layout = config.mapLayout;
 
     std::vector<std::pair<int, int>> excludes;
     excludes.emplace_back(static_cast<int>(config.charsetOrBitmapAddress), config.pictureRipMode ? 8000 : 2048);
@@ -2230,51 +2129,18 @@ void ImportVICEDialog::startPassBMapScan()
         }
     }
 
-    auto cancel_flag = std::make_shared<std::atomic<bool>>(false);
-    _activePassBMapCancel = cancel_flag;
-    _passBMapInFlight = true;
+    _pendingPassBMapScanAfterPassA = false;
     _inspectorPanel->setScanning(true, tr("Scanning maps..."));
-
-    // Capture a value snapshot of config so the worker runs screen-anchored
-    // matching safely off the UI thread.
-    QObject* const receiver = this;
-    QPointer<ImportVICEDialog> weak_self(this);
-    _analysisPool.start([receiver, weak_self, snapshot, config, ram_bank, max_tile_index, map_layout, excludes = std::move(excludes), generation, cancel_flag]() {
-        if (cancel_flag->load(std::memory_order_relaxed)) {
-            return;
-        }
-        vchar64::vice::ViceMapScanResult scan_result = vchar64::vice::ScanViceMapDiscoveries(
-            *snapshot,
-            ram_bank,
-            max_tile_index,
-            map_layout,
-            excludes,
-            cancel_flag.get(),
-            /*maxCandidates=*/12,
-            &config);
-        if (scan_result.wasCanceled || cancel_flag->load(std::memory_order_relaxed)) {
-            return;
-        }
-        QMetaObject::invokeMethod(
-            receiver,
-            [weak_self, generation, scan_result = std::move(scan_result)]() mutable {
-                if (weak_self.isNull() || weak_self->_passBMapGeneration != generation) {
-                    return;
-                }
-                weak_self->onPassBMapScanFinished(std::move(scan_result));
-            },
-            Qt::QueuedConnection);
-    });
+    _scanCoordinator.startPassBMap(snapshot, config, max_tile_index, std::move(excludes));
 }
 
-void ImportVICEDialog::onPassAAnalysisFinished(vchar64::vice::ViceAnalysisResult analysis)
+void ImportVICEDialog::onPassAAnalysisFinished(const vchar64::vice::ViceAnalysisResult& analysis)
 {
-    _passAInFlight = false;
     if (!_validVICEFile || !_session.snapshot()) {
         return;
     }
 
-    _lastAnalysisResult = std::move(analysis);
+    _lastAnalysisResult = analysis;
     _memoryMapBar->setPageMap(_lastAnalysisResult->pageMap);
     _inspectorPanel->setAnalysisResult(*_lastAnalysisResult);
 
@@ -2292,9 +2158,9 @@ void ImportVICEDialog::onPassAAnalysisFinished(vchar64::vice::ViceAnalysisResult
     if (_hasPassBMapResults) {
         _inspectorPanel->setMapDiscoveries(_lastPassBMapDiscoveries, false);
     }
-    if (_passBMapInFlight) {
+    if (_scanCoordinator.isPassBMapInFlight()) {
         _inspectorPanel->setScanning(true, tr("Scanning maps..."));
-    } else if (_passBTilesetInFlight) {
+    } else if (_scanCoordinator.isPassBTilesetInFlight()) {
         _inspectorPanel->setScanning(true, tr("Scanning tilesets..."));
     }
 
@@ -2302,32 +2168,30 @@ void ImportVICEDialog::onPassAAnalysisFinished(vchar64::vice::ViceAnalysisResult
     refreshMapDuplicateHalfBanner();
 }
 
-void ImportVICEDialog::onPassBTilesetScanFinished(vchar64::vice::ViceTilesetScanResult scan_result)
+void ImportVICEDialog::onPassBTilesetScanFinished(const vchar64::vice::ViceTilesetScanResult& scan_result)
 {
-    _passBTilesetInFlight = false;
     if (!_validVICEFile || !_session.snapshot()) {
         return;
     }
 
-    _lastPassBTilesets = std::move(scan_result.tilesets);
+    _lastPassBTilesets = scan_result.tilesets;
     _inspectorPanel->setTilesetDiscoveries(_lastPassBTilesets);
-    if (!_passAInFlight && !_passBMapInFlight) {
+    if (!_scanCoordinator.isPassAInFlight() && !_scanCoordinator.isPassBMapInFlight()) {
         _inspectorPanel->setScanning(false);
     }
     requestInspectorThumbnailRefresh();
 }
 
-void ImportVICEDialog::onPassBMapScanFinished(vchar64::vice::ViceMapScanResult scan_result)
+void ImportVICEDialog::onPassBMapScanFinished(const vchar64::vice::ViceMapScanResult& scan_result)
 {
-    _passBMapInFlight = false;
     if (!_validVICEFile || !_session.snapshot()) {
         return;
     }
 
     _hasPassBMapResults = true;
-    _lastPassBMapDiscoveries = std::move(scan_result.mapDiscoveries);
+    _lastPassBMapDiscoveries = scan_result.mapDiscoveries;
     _inspectorPanel->setMapDiscoveries(_lastPassBMapDiscoveries, false);
-    if (!_passAInFlight && !_passBTilesetInFlight) {
+    if (!_scanCoordinator.isPassAInFlight() && !_scanCoordinator.isPassBTilesetInFlight()) {
         _inspectorPanel->setScanning(false);
     }
     requestInspectorThumbnailRefresh();
@@ -2623,7 +2487,6 @@ void ImportVICEDialog::onAllowUnalignedToggled(bool checked)
 
 void ImportVICEDialog::onGridToggled(bool checked)
 {
-    _gridVisible = checked;
     _viewportToolbar->setGridVisible(checked);
     for (ViceViewportCanvas* const canvas : { _charsetCanvas, _screenCanvas, _tilesetCanvas, _tilesetSplitMapCanvas, _mapCanvas, _bitmapCanvas }) {
         if (canvas != nullptr) {
@@ -2634,7 +2497,6 @@ void ImportVICEDialog::onGridToggled(bool checked)
 
 void ImportVICEDialog::onCrtPreviewToggled(bool checked)
 {
-    _crtPreviewEnabled = checked;
     _viewportToolbar->setCrtPreviewEnabled(checked);
     for (ViceViewportCanvas* const canvas : { _charsetCanvas, _screenCanvas, _tilesetCanvas, _tilesetSplitMapCanvas, _mapCanvas, _bitmapCanvas }) {
         if (canvas != nullptr) {
@@ -3097,15 +2959,10 @@ void ImportVICEDialog::onScreenCanvasHovered(const QPoint& cell)
         _viewportToolbar->setHoverText(tr("Click screen cell to highlight glyph"));
         return;
     }
-    const QSize map_size = preview_state->getMapSize();
-    if (cell.x() >= map_size.width() || cell.y() >= map_size.height()) {
-        return;
-    }
-    const size_t cell_index = static_cast<size_t>(cell.y()) * static_cast<size_t>(map_size.width()) + static_cast<size_t>(cell.x());
-    if (cell_index < preview_state->map().size()) {
-        const unsigned int screen_code = preview_state->map()[cell_index];
-        const unsigned int address = (static_cast<unsigned int>(_session.config().screenRamAddress) + static_cast<unsigned int>(cell_index)) & 0xFFFFU;
-        _viewportToolbar->setHoverText(tr("Screen (%1,%2) -> #%3 @ %4").arg(cell.x()).arg(cell.y()).arg(FormatHex2(screen_code), FormatHex4(address)));
+    const QString text = FormatMapCellHoverText(
+        *preview_state, _session.config(), cell, /*force_screen_ram=*/true, /*force_map_label=*/false);
+    if (!text.isEmpty()) {
+        _viewportToolbar->setHoverText(text);
     }
 }
 
@@ -3141,42 +2998,10 @@ void ImportVICEDialog::onTilesetCanvasHovered(const QPoint& cell)
         return;
     }
     if (_tilesetCanvas->viewMode() == ViceViewportCanvas::ViewMode::ScreenMap) {
-        const QSize map_size = preview_state->getMapSize();
-        if (cell.x() >= map_size.width() || cell.y() >= map_size.height()) {
-            return;
-        }
-        const size_t offset = static_cast<size_t>(cell.y()) * static_cast<size_t>(map_size.width())
-            + static_cast<size_t>(cell.x());
-        if (offset >= preview_state->map().size()) {
-            return;
-        }
-        const unsigned int tile = preview_state->map()[offset];
-        const vchar64::vice::ViceRipConfig& config = _session.config();
-        const bool is_custom = !config.pictureRipMode && (config.mapRamAddress >= 0);
-        const unsigned int base = is_custom
-            ? static_cast<unsigned int>(config.mapRamAddress)
-            : static_cast<unsigned int>(config.screenRamAddress);
-        const unsigned int stride = (is_custom && config.map16BitLE) ? 2U : 1U;
-        const size_t source_index = vchar64::vice::MapSourceCellIndex(
-            cell.x(),
-            cell.y(),
-            map_size.width(),
-            map_size.height(),
-            is_custom ? config.mapLayout : vchar64::vice::ViceMapLayout::kRowMajor);
-        const unsigned int ram_address = (base + static_cast<unsigned int>(source_index) * stride) & 0xFFFFU;
-        const QString tile_hex = tile > 0xFFU ? FormatHex4(tile) : FormatHex2(tile);
-        if (is_custom) {
-            _viewportToolbar->setHoverText(
-                tr("Map (%1,%2) -> Tile #%3 @ %4")
-                    .arg(cell.x())
-                    .arg(cell.y())
-                    .arg(tile_hex, FormatHex4(ram_address)));
-        } else {
-            _viewportToolbar->setHoverText(
-                tr("Screen (%1,%2) -> #%3 @ %4")
-                    .arg(cell.x())
-                    .arg(cell.y())
-                    .arg(tile_hex, FormatHex4(ram_address)));
+        const QString text = FormatMapCellHoverText(
+            *preview_state, _session.config(), cell, /*force_screen_ram=*/false, /*force_map_label=*/false);
+        if (!text.isEmpty()) {
+            _viewportToolbar->setHoverText(text);
         }
         return;
     }
@@ -3197,31 +3022,11 @@ void ImportVICEDialog::onMapCanvasHovered(const QPoint& cell)
         _viewportToolbar->setHoverText(tr("Click map cell to inspect tile"));
         return;
     }
-    const QSize map_size = preview_state->getMapSize();
-    if (cell.x() >= map_size.width() || cell.y() >= map_size.height()) {
-        return;
+    const QString text = FormatMapCellHoverText(
+        *preview_state, _session.config(), cell, /*force_screen_ram=*/false, /*force_map_label=*/true);
+    if (!text.isEmpty()) {
+        _viewportToolbar->setHoverText(text);
     }
-    const size_t offset = static_cast<size_t>(cell.y()) * static_cast<size_t>(map_size.width()) + static_cast<size_t>(cell.x());
-    if (offset >= preview_state->map().size()) {
-        return;
-    }
-    const unsigned int tile = preview_state->map()[offset];
-    const vchar64::vice::ViceRipConfig& config = _session.config();
-    const bool is_custom = (config.mapRamAddress >= 0);
-    const unsigned int base = is_custom ? static_cast<unsigned int>(config.mapRamAddress) : static_cast<unsigned int>(config.screenRamAddress);
-    const unsigned int stride = (is_custom && config.map16BitLE) ? 2U : 1U;
-    const size_t source_index = vchar64::vice::MapSourceCellIndex(
-        cell.x(),
-        cell.y(),
-        map_size.width(),
-        map_size.height(),
-        is_custom ? config.mapLayout : vchar64::vice::ViceMapLayout::kRowMajor);
-    const unsigned int ram_address = (base + static_cast<unsigned int>(source_index) * stride) & 0xFFFFU;
-    _viewportToolbar->setHoverText(
-        tr("Map (%1,%2) -> Tile #%3 @ %4")
-            .arg(cell.x())
-            .arg(cell.y())
-            .arg(tile > 0xFFU ? FormatHex4(tile) : FormatHex2(tile), FormatHex4(ram_address)));
 }
 
 void ImportVICEDialog::onMapCanvasCellActivated(const QPoint& cell)

@@ -58,9 +58,9 @@ namespace {
 
 } // namespace
 
-void ApplyCrtPalEffectInPlace(QImage& image, const CrtFilterOptions& options)
+void ApplyCrtPalEffectInPlace(QImage& image, double chroma_bleed_weight)
 {
-    if (image.isNull() || !options.enabled) {
+    if (image.isNull()) {
         return;
     }
 
@@ -73,84 +73,50 @@ void ApplyCrtPalEffectInPlace(QImage& image, const CrtFilterOptions& options)
 
     const int width = image.width();
     const int height = image.height();
-    if (width <= 0 || height <= 0) {
+    if (width < 2 || height <= 0) {
         return;
     }
 
-    // Pass 1: PAL horizontal chroma bleed in YUV space using a stack-only 3-pixel
+    // PAL horizontal chroma bleed in YUV space using a stack-only 3-pixel
     // sliding window so crisp luma Y is preserved while U/V blends horizontally
     // across adjacent pixels with zero per-frame heap allocations.
-    if (options.palChromaBleed && width >= 2) {
-        const double safe_bleed_weight = std::isfinite(options.chromaBleedWeight)
-            ? std::clamp(options.chromaBleedWeight, 0.0, 0.45)
-            : 0.0;
-        const float neighbor_weight = static_cast<float>(safe_bleed_weight);
-        const float center_weight = 1.0f - (2.0f * neighbor_weight);
+    const double safe_bleed_weight = std::isfinite(chroma_bleed_weight)
+        ? std::clamp(chroma_bleed_weight, 0.0, 0.45)
+        : 0.0;
+    const float neighbor_weight = static_cast<float>(safe_bleed_weight);
+    const float center_weight = 1.0f - (2.0f * neighbor_weight);
 
-        for (int y = 0; y < height; ++y) {
-            QRgb* const scanline = static_cast<QRgb*>(static_cast<void*>(image.scanLine(y)));
-            YuvPixel curr = RgbToYuv(scanline[0]);
-            float u_prev = curr.u;
-            float v_prev = curr.v;
-            YuvPixel next = RgbToYuv(scanline[1]);
+    for (int y = 0; y < height; ++y) {
+        QRgb* const scanline = static_cast<QRgb*>(static_cast<void*>(image.scanLine(y)));
+        YuvPixel curr = RgbToYuv(scanline[0]);
+        float u_prev = curr.u;
+        float v_prev = curr.v;
+        YuvPixel next = RgbToYuv(scanline[1]);
 
-            for (int x = 0; x < width; ++x) {
-                const float u_next = next.u;
-                const float v_next = next.v;
+        for (int x = 0; x < width; ++x) {
+            const float u_next = next.u;
+            const float v_next = next.v;
 
-                const float chroma_u = (neighbor_weight * u_prev)
-                    + (center_weight * curr.u)
-                    + (neighbor_weight * u_next);
-                const float chroma_v = (neighbor_weight * v_prev)
-                    + (center_weight * curr.v)
-                    + (neighbor_weight * v_next);
+            const float chroma_u = (neighbor_weight * u_prev)
+                + (center_weight * curr.u)
+                + (neighbor_weight * u_next);
+            const float chroma_v = (neighbor_weight * v_prev)
+                + (center_weight * curr.v)
+                + (neighbor_weight * v_next);
 
-                const int red = ClampByte(curr.y + (1.13983f * chroma_v));
-                const int green = ClampByte(curr.y - (0.39465f * chroma_u) - (0.58060f * chroma_v));
-                const int blue = ClampByte(curr.y + (2.03211f * chroma_u));
-                scanline[x] = qRgba(red, green, blue, qAlpha(scanline[x]));
+            const int red = ClampByte(curr.y + (1.13983f * chroma_v));
+            const int green = ClampByte(curr.y - (0.39465f * chroma_u) - (0.58060f * chroma_v));
+            const int blue = ClampByte(curr.y + (2.03211f * chroma_u));
+            scanline[x] = qRgba(red, green, blue, qAlpha(scanline[x]));
 
-                u_prev = curr.u;
-                v_prev = curr.v;
-                curr = next;
-                if (x + 2 < width) {
-                    next = RgbToYuv(scanline[x + 2]);
-                }
+            u_prev = curr.u;
+            v_prev = curr.v;
+            curr = next;
+            if (x + 2 < width) {
+                next = RgbToYuv(scanline[x + 2]);
             }
         }
     }
-
-    // Pass 2: Subtle CRT scanlines on alternating display rows.
-    if (options.scanlines && height >= 2) {
-        const double safe_scanline_strength = std::isfinite(options.scanlineStrength)
-            ? std::clamp(options.scanlineStrength, 0.0, 0.6)
-            : 0.0;
-        const float scanline_scale = 1.0f - static_cast<float>(safe_scanline_strength);
-        for (int y = 1; y < height; y += 2) {
-            QRgb* const scanline = static_cast<QRgb*>(static_cast<void*>(image.scanLine(y)));
-            for (int x = 0; x < width; ++x) {
-                const QRgb pixel = scanline[x];
-                scanline[x] = qRgba(
-                    ClampByte(static_cast<float>(qRed(pixel)) * scanline_scale),
-                    ClampByte(static_cast<float>(qGreen(pixel)) * scanline_scale),
-                    ClampByte(static_cast<float>(qBlue(pixel)) * scanline_scale),
-                    qAlpha(pixel));
-            }
-        }
-    }
-}
-
-QImage ApplyCrtPalEffect(const QImage& source, const CrtFilterOptions& options)
-{
-    if (source.isNull() || !options.enabled) {
-        return source;
-    }
-
-    QImage image = (source.format() == QImage::Format_RGB32 || source.format() == QImage::Format_ARGB32)
-        ? source.copy()
-        : source.convertToFormat(QImage::Format_ARGB32);
-    ApplyCrtPalEffectInPlace(image, options);
-    return image;
 }
 
 } // namespace vchar64

@@ -164,25 +164,12 @@ public:
     // Removes a saved VICE rip preset by name.
     void deleteViceRipPreset(const QString& name);
 
-    // Persists the last opened VICE .vsf snapshot file path for quick
-    // re-import.
-    void setLastViceSnapshotPath(const QString& path);
-    // Returns the last opened VICE .vsf snapshot file path, or empty if unset.
-    [[nodiscard]] QString getLastViceSnapshotPath() const;
-
     // Persists the VICE Snapshot Studio dialog geometry
     // (QWidget::saveGeometry()).
     void setViceDialogGeometry(const QByteArray& geometry);
     // Returns the persisted VICE Snapshot Studio dialog geometry, or empty if
     // unset.
     [[nodiscard]] QByteArray getViceDialogGeometry() const;
-
-    // Persists whether the VICE Snapshot Studio Smart Discovery sidebar is
-    // visible (default true).
-    void setViceSidebarVisible(bool visible);
-    // Returns whether the VICE Snapshot Studio Smart Discovery sidebar is
-    // visible (default true).
-    [[nodiscard]] bool getViceSidebarVisible() const;
 
 signals:
     void gridColorChanged(const QColor& color);

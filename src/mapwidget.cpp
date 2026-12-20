@@ -53,6 +53,7 @@ limitations under the License.
 #include <QUndoStack>
 #include <QWidget>
 
+#include "canvaspainting.h"
 #include "core/animation.h"
 #include "core/crtfilter.h"
 #include "core/documentimagerenderer.h"
@@ -71,7 +72,6 @@ limitations under the License.
 
 namespace {
 
-constexpr int kOffset = 0;
 // Standard C64 screen dimensions in C64 pixels (40x25 characters).
 constexpr qreal kC64ScreenWidthPx = 320.0;
 constexpr qreal kC64ScreenHeightPx = 200.0;
@@ -219,25 +219,6 @@ constexpr int64_t kMaxRectPreviewGhostCells = 4096;
         screen_code = static_cast<quint8>(screen_code - 64U);
     }
     return screen_code;
-}
-
-// Resizes a reusable scratch buffer only when its dimensions or format change.
-// Returns true when usable.
-[[nodiscard]] bool EnsureTileScratchBuffer(
-    QImage& buffer,
-    int pixel_width,
-    int pixel_height,
-    QImage::Format format = QImage::Format_ARGB32_Premultiplied)
-{
-    if (pixel_width <= 0 || pixel_height <= 0) {
-        return false;
-    }
-    if (buffer.width() != pixel_width
-        || buffer.height() != pixel_height
-        || buffer.format() != format) {
-        buffer = QImage(pixel_width, pixel_height, format);
-    }
-    return !buffer.isNull();
 }
 
 // Per-frame cache key for rendered 8x8 pixel-cycled character glyphs in
@@ -397,7 +378,6 @@ void MapWidget::setActiveStamp(const vchar64::TileStamp& stamp)
             _syncingTileFromStamp = false;
         }
     }
-    emit activeStampChanged(_activeStamp);
     update();
 }
 
@@ -764,7 +744,6 @@ void MapWidget::onTileIndexUpdated(int tile_index)
     if (!_syncingTileFromStamp) {
         _activeStamp = vchar64::TileStamp::fromSingleTile(
             static_cast<uint16_t>(std::max(0, tile_index)));
-        emit activeStampChanged(_activeStamp);
     }
     if ((_mode == PAINT_MODE || _mode == RECT_MODE || _mode == FILL_MODE) && _hoverCell.has_value()) {
         update();
@@ -885,10 +864,10 @@ void MapWidget::paintEvent(QPaintEvent* event)
         && crt_region_width > 0 && crt_region_width <= 2048
         && crt_region_height > 0 && crt_region_height <= 2048;
 
+    const int max_tiles = std::max(1, state->maxTiles());
     const bool has_tile_animations = _animationPlaying && !state->animationSet().tileAnimations.empty();
     std::vector<uint16_t> animated_tile_lut;
     if (has_tile_animations) {
-        const int max_tiles = std::max(1, state->maxTiles());
         animated_tile_lut.resize(static_cast<size_t>(max_tiles));
         std::vector<uint8_t> resolved_mask(static_cast<size_t>(max_tiles), 0U);
         for (int tile_index = 0; tile_index < max_tiles; ++tile_index) {
@@ -906,236 +885,61 @@ void MapWidget::paintEvent(QPaintEvent* event)
             animated_tile_lut[slot] = vchar64::ResolveTileAnimation(animation, _animFrameTick);
         }
     }
-    const auto resolve_tile = [&animated_tile_lut](int raw_tile) -> int {
-        if (animated_tile_lut.empty() || raw_tile < 0
-            || static_cast<size_t>(raw_tile) >= animated_tile_lut.size()) {
-            return raw_tile;
-        }
-        return static_cast<int>(animated_tile_lut[static_cast<size_t>(raw_tile)]);
+    const QColor background_color = Palette::getColor(
+        state->getGlobalColorForPen(State::PEN_BACKGROUND));
+    const vchar64::ui::TileGridPaintParams grid_params {
+        state,
+        &_atlasCache,
+        &animated_tile_lut,
+        /*isTilesetGrid=*/false,
+        map_size,
+        start_col,
+        end_col,
+        start_row,
+        end_row,
+        tile_width,
+        tile_height,
+        max_tiles,
+        zoom,
+        width(),
+        height(),
+        use_direct_viewport,
+        use_zoomed_out_sampler,
+        use_micro_thumbnail,
+        use_per_char_colors,
+        background_color.rgb(),
+        background_color.rgba(),
     };
 
     if (use_crt_path
-        && EnsureTileScratchBuffer(
+        && vchar64::ui::EnsureCanvasScratchBuffer(
             _crtScratchBuffer,
             crt_region_width,
             crt_region_height,
             QImage::Format_ARGB32)) {
-        if (use_direct_viewport) {
-            for (int row = start_row; row < end_row; ++row) {
-                for (int col = start_col; col < end_col; ++col) {
-                    const QPoint cell(col, row);
-                    const int tile_index = resolve_tile(state->getTileIndexFromMap(cell));
-                    const int forced_foreground = use_per_char_colors ? state->getColorFromMap(cell) : -1;
-                    const int forced_screen_color = (use_per_char_colors && state->isBitmapMode())
-                        ? state->getScreenColorFromMap(cell)
-                        : -1;
-                    DocumentImageRenderer::drawTileToImage(
-                        *state,
-                        _crtScratchBuffer,
-                        (col - start_col) * tile_pixel_width,
-                        (row - start_row) * tile_pixel_height,
-                        tile_index,
-                        tile_width,
-                        tile_height,
-                        false,
-                        forced_foreground,
-                        forced_screen_color);
-                }
-            }
-        } else {
-            QPainter crt_painter(&_crtScratchBuffer);
-            const QImage& base_atlas = _atlasCache.atlasImage();
-            std::array<const QImage*, 16> color_atlases { };
-            for (int row = start_row; row < end_row; ++row) {
-                for (int col = start_col; col < end_col; ++col) {
-                    const QPoint cell(col, row);
-                    const int tile_index = resolve_tile(state->getTileIndexFromMap(cell));
-                    const QImage* atlas = &base_atlas;
-                    if (use_per_char_colors) {
-                        const size_t color_index = static_cast<size_t>(
-                            static_cast<unsigned int>(state->getColorFromMap(cell)) & 0x0FU);
-                        if (color_atlases[color_index] == nullptr) {
-                            color_atlases[color_index] = &_atlasCache.atlasImageForColor(*state, static_cast<int>(color_index));
-                        }
-                        atlas = color_atlases[color_index];
-                    }
-                    if (atlas != nullptr && !atlas->isNull()) {
-                        crt_painter.drawImage(
-                            QRect(
-                                (col - start_col) * tile_pixel_width,
-                                (row - start_row) * tile_pixel_height,
-                                tile_pixel_width,
-                                tile_pixel_height),
-                            *atlas,
-                            _atlasCache.sourceRectForTile(tile_index));
-                    }
-                }
-            }
-            crt_painter.end();
-        }
-
-        vchar64::CrtFilterOptions crt_options;
-        crt_options.enabled = true;
-        crt_options.palChromaBleed = true;
-        crt_options.scanlines = false;
-        vchar64::ApplyCrtPalEffectInPlace(_crtScratchBuffer, crt_options);
-        const qreal dest_left = static_cast<qreal>(start_col * tile_pixel_width + kOffset);
-        const qreal dest_top = static_cast<qreal>(start_row * tile_pixel_height + kOffset);
+        vchar64::ui::RenderTileGridToBuffer(grid_params, _crtScratchBuffer);
+        vchar64::ApplyCrtPalEffectInPlace(_crtScratchBuffer);
+        const qreal dest_left = static_cast<qreal>(start_col * tile_pixel_width);
+        const qreal dest_top = static_cast<qreal>(start_row * tile_pixel_height);
         painter.drawImage(
             QRectF(dest_left, dest_top, static_cast<qreal>(crt_region_width), static_cast<qreal>(crt_region_height)),
             _crtScratchBuffer);
 
         if (zoom >= 2.0) {
-            // Subtle CRT phosphor scanlines aligned to every C64 raster line.
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(QColor(0, 0, 0, 56));
-            const int first_pixel_y = start_row * tile_pixel_height;
-            const int last_pixel_y = end_row * tile_pixel_height;
-            for (int pixel_y = first_pixel_y; pixel_y < last_pixel_y; ++pixel_y) {
-                painter.fillRect(
-                    QRectF(dest_left, static_cast<qreal>(pixel_y) + 0.65, static_cast<qreal>(crt_region_width), 0.35),
-                    QColor(0, 0, 0, 56));
-            }
-        }
-    } else if (use_zoomed_out_sampler) {
-        if (start_col < end_col && start_row < end_row) {
-            const int visible_cols = end_col - start_col;
-            const int visible_rows = end_row - start_row;
-            const qreal region_left = static_cast<qreal>(start_col * tile_pixel_width + kOffset);
-            const qreal region_top = static_cast<qreal>(start_row * tile_pixel_height + kOffset);
-            const qreal region_width = static_cast<qreal>(visible_cols * tile_pixel_width);
-            const qreal region_height = static_cast<qreal>(visible_rows * tile_pixel_height);
-            const int sample_width = std::clamp(
-                static_cast<int>(std::ceil(region_width * zoom)),
-                1,
-                std::max(1, width()));
-            const int sample_height = std::clamp(
-                static_cast<int>(std::ceil(region_height * zoom)),
-                1,
-                std::max(1, height()));
-
-            if (EnsureTileScratchBuffer(_zoomedOutScratchBuffer, sample_width, sample_height)) {
-                const QRgb background_rgb = Palette::getColor(
-                    state->getGlobalColorForPen(State::PEN_BACKGROUND))
-                                                .rgb();
-                for (int sample_y = 0; sample_y < sample_height; ++sample_y) {
-                    const int row = std::clamp(
-                        start_row + ((sample_y * visible_rows) / sample_height),
-                        0,
-                        map_size.height() - 1);
-                    QRgb* const scanline = static_cast<QRgb*>(
-                        static_cast<void*>(_zoomedOutScratchBuffer.scanLine(sample_y)));
-                    for (int sample_x = 0; sample_x < sample_width; ++sample_x) {
-                        const int col = std::clamp(
-                            start_col + ((sample_x * visible_cols) / sample_width),
-                            0,
-                            map_size.width() - 1);
-                        const QPoint cell(col, row);
-                        const int tile_index = resolve_tile(state->getTileIndexFromMap(cell));
-                        scanline[sample_x] = DocumentImageRenderer::sampleTileCenterPixel(
-                            *state, tile_index, cell, use_per_char_colors, background_rgb);
-                    }
-                }
-                painter.drawImage(
-                    QRectF(region_left, region_top, region_width, region_height),
-                    _zoomedOutScratchBuffer);
-            }
-        }
-    } else if (use_direct_viewport) {
-        QImage& scratch_buffer = use_micro_thumbnail ? _tileMicroScratchBuffer : _tileScratchBuffer;
-        const int scratch_width = use_micro_thumbnail ? tile_width : tile_pixel_width;
-        const int scratch_height = use_micro_thumbnail ? tile_height : tile_pixel_height;
-        if (start_col < end_col && start_row < end_row
-            && EnsureTileScratchBuffer(scratch_buffer, scratch_width, scratch_height)) {
-            const QRgb background_rgba = Palette::getColor(
-                state->getGlobalColorForPen(State::PEN_BACKGROUND))
-                                             .rgba();
-            const bool is_bitmap_mode = state->isBitmapMode();
-
-            bool has_cached_cell = false;
-            int cached_tile_index = -1;
-            int cached_forced_foreground = -1;
-            int cached_forced_screen_color = -1;
-
-            for (int row = start_row; row < end_row; ++row) {
-                const qreal dest_y = static_cast<qreal>(row * tile_pixel_height + kOffset);
-                for (int col = start_col; col < end_col; ++col) {
-                    const QPoint cell(col, row);
-                    const int tile_index = resolve_tile(state->getTileIndexFromMap(cell));
-                    const int forced_foreground = use_per_char_colors ? state->getColorFromMap(cell) : -1;
-                    const int forced_screen_color = (use_per_char_colors && is_bitmap_mode)
-                        ? state->getScreenColorFromMap(cell)
-                        : -1;
-                    // Reuse the scratch image across consecutive identical cells (such as blank runs).
-                    if (!has_cached_cell
-                        || tile_index != cached_tile_index
-                        || forced_foreground != cached_forced_foreground
-                        || forced_screen_color != cached_forced_screen_color) {
-                        if (use_micro_thumbnail) {
-                            DocumentImageRenderer::rasterizeTileMicroThumbnail(
-                                *state,
-                                scratch_buffer,
-                                tile_index,
-                                tile_width,
-                                tile_height,
-                                forced_foreground,
-                                forced_screen_color,
-                                background_rgba);
-                        } else {
-                            DocumentImageRenderer::drawTileToImage(
-                                *state,
-                                scratch_buffer,
-                                0,
-                                0,
-                                tile_index,
-                                tile_width,
-                                tile_height,
-                                false,
-                                forced_foreground,
-                                forced_screen_color);
-                        }
-                        has_cached_cell = true;
-                        cached_tile_index = tile_index;
-                        cached_forced_foreground = forced_foreground;
-                        cached_forced_screen_color = forced_screen_color;
-                    }
-                    const QRectF dest_rect(
-                        static_cast<qreal>(col * tile_pixel_width + kOffset),
-                        dest_y,
-                        static_cast<qreal>(tile_pixel_width),
-                        static_cast<qreal>(tile_pixel_height));
-                    painter.drawImage(dest_rect, scratch_buffer);
-                }
-            }
+            vchar64::ui::PaintCrtContentScanlines(
+                painter,
+                dest_left,
+                static_cast<qreal>(crt_region_width),
+                start_row * tile_pixel_height,
+                end_row * tile_pixel_height);
         }
     } else {
-        // Cache each accessed C64 color sheet for the duration of this paintEvent so
-        // `atlasImageForColor` runs context validation at most 16 times per repaint.
-        const QImage& base_atlas = _atlasCache.atlasImage();
-        std::array<const QImage*, 16> color_atlases { };
-        for (int row = start_row; row < end_row; ++row) {
-            for (int col = start_col; col < end_col; ++col) {
-                const QPoint cell(col, row);
-                const int tile_index = resolve_tile(state->getTileIndexFromMap(cell));
-                const QImage* atlas = &base_atlas;
-                if (use_per_char_colors) {
-                    const size_t color_index = static_cast<size_t>(
-                        static_cast<unsigned int>(state->getColorFromMap(cell)) & 0x0FU);
-                    if (color_atlases[color_index] == nullptr) {
-                        color_atlases[color_index] = &_atlasCache.atlasImageForColor(*state, static_cast<int>(color_index));
-                    }
-                    atlas = color_atlases[color_index];
-                }
-                if (atlas != nullptr && !atlas->isNull()) {
-                    const QRectF dest_rect(
-                        static_cast<qreal>(col * tile_pixel_width + kOffset),
-                        static_cast<qreal>(row * tile_pixel_height + kOffset),
-                        static_cast<qreal>(tile_pixel_width),
-                        static_cast<qreal>(tile_pixel_height));
-                    painter.drawImage(dest_rect, *atlas, _atlasCache.sourceRectForTile(tile_index));
-                }
-            }
-        }
+        const vchar64::ui::TileGridScratchBuffers scratch_buffers {
+            &_zoomedOutScratchBuffer,
+            &_tileScratchBuffer,
+            &_tileMicroScratchBuffer,
+        };
+        vchar64::ui::PaintTileGridNonCrt(painter, grid_params, scratch_buffers);
     }
 
     if (_animationPlaying && !state->animationSet().charCycles.empty() && !use_zoomed_out_sampler) {
@@ -1162,19 +966,19 @@ void MapWidget::paintEvent(QPaintEvent* event)
             painter.setPen(grid_pen);
 
             if (draw_horizontal_grid) {
-                const qreal line_start_x = static_cast<qreal>(start_col * tile_pixel_width + kOffset);
-                const qreal line_end_x = static_cast<qreal>(end_col * tile_pixel_width + kOffset);
+                const qreal line_start_x = static_cast<qreal>(start_col * tile_pixel_width);
+                const qreal line_end_x = static_cast<qreal>(end_col * tile_pixel_width);
                 for (int row = start_row; row <= end_row; ++row) {
-                    const qreal line_y = static_cast<qreal>(row * tile_pixel_height + kOffset);
+                    const qreal line_y = static_cast<qreal>(row * tile_pixel_height);
                     painter.drawLine(QPointF(line_start_x, line_y), QPointF(line_end_x, line_y));
                 }
             }
 
             if (draw_vertical_grid) {
-                const qreal line_start_y = static_cast<qreal>(start_row * tile_pixel_height + kOffset);
-                const qreal line_end_y = static_cast<qreal>(end_row * tile_pixel_height + kOffset);
+                const qreal line_start_y = static_cast<qreal>(start_row * tile_pixel_height);
+                const qreal line_end_y = static_cast<qreal>(end_row * tile_pixel_height);
                 for (int col = start_col; col <= end_col; ++col) {
-                    const qreal line_x = static_cast<qreal>(col * tile_pixel_width + kOffset);
+                    const qreal line_x = static_cast<qreal>(col * tile_pixel_width);
                     painter.drawLine(QPointF(line_x, line_start_y), QPointF(line_x, line_end_y));
                 }
             }
@@ -1247,8 +1051,8 @@ void MapWidget::paintEvent(QPaintEvent* event)
         painter.setPen(zone_pen);
         painter.setBrush(QColor(110, 235, 190, 48));
         painter.drawRect(QRectF(
-            static_cast<qreal>(preview_zone.x() * tile_pixel_width + kOffset),
-            static_cast<qreal>(preview_zone.y() * tile_pixel_height + kOffset),
+            static_cast<qreal>(preview_zone.x() * tile_pixel_width),
+            static_cast<qreal>(preview_zone.y() * tile_pixel_height),
             static_cast<qreal>(preview_zone.width() * tile_pixel_width),
             static_cast<qreal>(preview_zone.height() * tile_pixel_height)));
     }
@@ -1345,16 +1149,16 @@ void MapWidget::paintEvent(QPaintEvent* event)
         painter.setPen(rect_pen);
         painter.setBrush((!draw_per_cell_ghosts && filled) ? QBrush(QColor(120, 220, 255, 64)) : Qt::NoBrush);
         painter.drawRect(QRectF(
-            static_cast<qreal>(preview_rect.x() * tile_pixel_width + kOffset),
-            static_cast<qreal>(preview_rect.y() * tile_pixel_height + kOffset),
+            static_cast<qreal>(preview_rect.x() * tile_pixel_width),
+            static_cast<qreal>(preview_rect.y() * tile_pixel_height),
             static_cast<qreal>(preview_rect.width() * tile_pixel_width),
             static_cast<qreal>(preview_rect.height() * tile_pixel_height)));
     } else if (_hoverCell.has_value()
         && _hoverCell->x() >= 0 && _hoverCell->x() < map_size.width()
         && _hoverCell->y() >= 0 && _hoverCell->y() < map_size.height()) {
         const QRectF hover_rect(
-            static_cast<qreal>(_hoverCell->x() * tile_pixel_width + kOffset),
-            static_cast<qreal>(_hoverCell->y() * tile_pixel_height + kOffset),
+            static_cast<qreal>(_hoverCell->x() * tile_pixel_width),
+            static_cast<qreal>(_hoverCell->y() * tile_pixel_height),
             static_cast<qreal>(tile_pixel_width),
             static_cast<qreal>(tile_pixel_height));
         if (_mode == PAINT_MODE) {
@@ -1369,11 +1173,11 @@ void MapWidget::paintEvent(QPaintEvent* event)
                     painter.setPen(line_pen);
                     painter.setBrush(Qt::NoBrush);
                     const QPointF start_center(
-                        (static_cast<qreal>(_lastPaintAnchor->x()) + 0.5) * static_cast<qreal>(tile_pixel_width) + kOffset,
-                        (static_cast<qreal>(_lastPaintAnchor->y()) + 0.5) * static_cast<qreal>(tile_pixel_height) + kOffset);
+                        (static_cast<qreal>(_lastPaintAnchor->x()) + 0.5) * static_cast<qreal>(tile_pixel_width),
+                        (static_cast<qreal>(_lastPaintAnchor->y()) + 0.5) * static_cast<qreal>(tile_pixel_height));
                     const QPointF end_center(
-                        (static_cast<qreal>(_hoverCell->x()) + 0.5) * static_cast<qreal>(tile_pixel_width) + kOffset,
-                        (static_cast<qreal>(_hoverCell->y()) + 0.5) * static_cast<qreal>(tile_pixel_height) + kOffset);
+                        (static_cast<qreal>(_hoverCell->x()) + 0.5) * static_cast<qreal>(tile_pixel_width),
+                        (static_cast<qreal>(_hoverCell->y()) + 0.5) * static_cast<qreal>(tile_pixel_height));
                     painter.drawLine(start_center, end_center);
                 } else {
                     const std::vector<QPoint> line_cells = vchar64::ComputeBresenhamLine(*_lastPaintAnchor, *_hoverCell);
@@ -1423,8 +1227,8 @@ void MapWidget::paintEvent(QPaintEvent* event)
                 painter.setPen(stamp_pen);
                 painter.setBrush(Qt::NoBrush);
                 painter.drawRect(QRectF(
-                    static_cast<qreal>(_hoverCell->x() * tile_pixel_width + kOffset),
-                    static_cast<qreal>(_hoverCell->y() * tile_pixel_height + kOffset),
+                    static_cast<qreal>(_hoverCell->x() * tile_pixel_width),
+                    static_cast<qreal>(_hoverCell->y() * tile_pixel_height),
                     static_cast<qreal>(visible_width * tile_pixel_width),
                     static_cast<qreal>(visible_height * tile_pixel_height)));
             } else {
@@ -1481,14 +1285,14 @@ void MapWidget::paintEvent(QPaintEvent* event)
         const QRect selection_rect = _selection.normalizedRect(_cursorPos);
         painter.setBrush(QColor(149, 195, 244, 64));
         painter.drawRect(QRectF(
-            static_cast<qreal>(selection_rect.x() * tile_pixel_width + kOffset),
-            static_cast<qreal>(selection_rect.y() * tile_pixel_height + kOffset),
+            static_cast<qreal>(selection_rect.x() * tile_pixel_width),
+            static_cast<qreal>(selection_rect.y() * tile_pixel_height),
             static_cast<qreal>(selection_rect.width() * tile_pixel_width),
             static_cast<qreal>(selection_rect.height() * tile_pixel_height)));
     } else {
         const QRectF cursor_rect(
-            static_cast<qreal>(_cursorPos.x() * tile_pixel_width + kOffset),
-            static_cast<qreal>(_cursorPos.y() * tile_pixel_height + kOffset),
+            static_cast<qreal>(_cursorPos.x() * tile_pixel_width),
+            static_cast<qreal>(_cursorPos.y() * tile_pixel_height),
             static_cast<qreal>(tile_pixel_width),
             static_cast<qreal>(tile_pixel_height));
         if (_mode == TEXT_MODE) {
@@ -1675,26 +1479,12 @@ void MapWidget::mousePressEvent(QMouseEvent* event)
                 std::vector<State::MapCellEdit> edits;
                 edits.reserve(plan.coords.size());
                 for (const QPoint& fill_cell : plan.coords) {
-                    if (_randomStampMode) {
-                        const size_t picked_index = _activeStamp.pickRandomCellIndex(++_randomSeed);
-                        const std::optional<uint8_t> stamp_color = _activeStamp.colors.empty()
-                            ? std::nullopt
-                            : std::optional<uint8_t>(_activeStamp.colors[picked_index]);
-                        const std::optional<uint8_t> stamp_screen_color = _activeStamp.screenColors.empty()
-                            ? std::nullopt
-                            : std::optional<uint8_t>(_activeStamp.screenColors[picked_index]);
-                        edits.push_back(
-                            makeCellEdit(*state, fill_cell, _activeStamp.tiles[picked_index], stamp_color, stamp_screen_color));
-                    } else {
-                        const int delta_x = fill_cell.x() - cell.x();
-                        const int delta_y = fill_cell.y() - cell.y();
-                        edits.push_back(makeCellEdit(
-                            *state,
-                            fill_cell,
-                            _activeStamp.tileAtWrapped(delta_x, delta_y),
-                            _activeStamp.colorAtWrapped(delta_x, delta_y),
-                            _activeStamp.screenColorAtWrapped(delta_x, delta_y)));
-                    }
+                    edits.push_back(makeStampCellEdit(
+                        *state,
+                        fill_cell,
+                        fill_cell.x() - cell.x(),
+                        fill_cell.y() - cell.y(),
+                        _randomStampMode));
                 }
                 state->mapPaintCells(edits, false, tr("Stamp Flood Fill"));
             }
@@ -1864,29 +1654,12 @@ void MapWidget::mouseReleaseEvent(QMouseEvent* event)
         std::vector<State::MapCellEdit> edits;
         edits.reserve(rect_cells.size());
         for (const QPoint& cell : rect_cells) {
-            if (_randomStampMode && _activeStamp.isValid()) {
-                const size_t picked_index = _activeStamp.pickRandomCellIndex(++_randomSeed);
-                const std::optional<uint8_t> stamp_color = _activeStamp.colors.empty()
-                    ? std::nullopt
-                    : std::optional<uint8_t>(_activeStamp.colors[picked_index]);
-                const std::optional<uint8_t> stamp_screen_color = _activeStamp.screenColors.empty()
-                    ? std::nullopt
-                    : std::optional<uint8_t>(_activeStamp.screenColors[picked_index]);
-                edits.push_back(
-                    makeCellEdit(*state, cell, _activeStamp.tiles[picked_index], stamp_color, stamp_screen_color));
-            } else if (_activeStamp.isValid()) {
-                const int delta_x = cell.x() - rect.left();
-                const int delta_y = cell.y() - rect.top();
-                edits.push_back(makeCellEdit(
-                    *state,
-                    cell,
-                    _activeStamp.tileAtWrapped(delta_x, delta_y),
-                    _activeStamp.colorAtWrapped(delta_x, delta_y),
-                    _activeStamp.screenColorAtWrapped(delta_x, delta_y)));
-            } else {
-                edits.push_back(
-                    makeCellEdit(*state, cell, static_cast<uint16_t>(std::max(0, state->getTileIndex()))));
-            }
+            edits.push_back(makeStampCellEdit(
+                *state,
+                cell,
+                cell.x() - rect.left(),
+                cell.y() - rect.top(),
+                _randomStampMode));
         }
         state->mapPaintCells(
             edits,
@@ -2144,8 +1917,8 @@ QPoint MapWidget::clampedCellAt(const QPointF& pos) const
     const qreal tile_pixel_width = static_cast<qreal>(std::max(1, _tileSize.width())) * 8.0;
     const qreal tile_pixel_height = static_cast<qreal>(std::max(1, _tileSize.height())) * 8.0;
 
-    const int raw_col = static_cast<int>(std::floor((content_point.x() - kOffset) / tile_pixel_width));
-    const int raw_row = static_cast<int>(std::floor((content_point.y() - kOffset) / tile_pixel_height));
+    const int raw_col = static_cast<int>(std::floor((content_point.x()) / tile_pixel_width));
+    const int raw_row = static_cast<int>(std::floor((content_point.y()) / tile_pixel_height));
 
     return QPoint(
         std::clamp(raw_col, 0, std::max(0, _mapSize.width() - 1)),
@@ -2157,8 +1930,8 @@ QRectF MapWidget::cellContentRect(const QPoint& cell) const
     const qreal tile_pixel_width = static_cast<qreal>(std::max(1, _tileSize.width())) * 8.0;
     const qreal tile_pixel_height = static_cast<qreal>(std::max(1, _tileSize.height())) * 8.0;
     return QRectF(
-        static_cast<qreal>(cell.x()) * tile_pixel_width + kOffset,
-        static_cast<qreal>(cell.y()) * tile_pixel_height + kOffset,
+        static_cast<qreal>(cell.x()) * tile_pixel_width,
+        static_cast<qreal>(cell.y()) * tile_pixel_height,
         tile_pixel_width,
         tile_pixel_height);
 }
@@ -2206,7 +1979,7 @@ void MapWidget::syncMinimapImage(const State& state)
         return;
     }
 
-    if (!EnsureTileScratchBuffer(_minimapImage, thumbnail_width, thumbnail_height)) {
+    if (!vchar64::ui::EnsureCanvasScratchBuffer(_minimapImage, thumbnail_width, thumbnail_height)) {
         return;
     }
 
@@ -2352,15 +2125,7 @@ void MapWidget::appendStampEdits(
         return;
     }
     if (_randomStampMode && _activeStamp.isMultiTile()) {
-        const size_t picked_index = _activeStamp.pickRandomCellIndex(++_randomSeed);
-        const std::optional<uint8_t> stamp_color = _activeStamp.colors.empty()
-            ? std::nullopt
-            : std::optional<uint8_t>(_activeStamp.colors[picked_index]);
-        const std::optional<uint8_t> stamp_screen_color = _activeStamp.screenColors.empty()
-            ? std::nullopt
-            : std::optional<uint8_t>(_activeStamp.screenColors[picked_index]);
-        out_edits->push_back(
-            makeCellEdit(state, origin, _activeStamp.tiles[picked_index], stamp_color, stamp_screen_color));
+        out_edits->push_back(makeStampCellEdit(state, origin, 0, 0, true));
         return;
     }
 
@@ -2370,14 +2135,37 @@ void MapWidget::appendStampEdits(
             if (!state.isValidMapCoord(dest_cell)) {
                 continue;
             }
-            out_edits->push_back(makeCellEdit(
-                state,
-                dest_cell,
-                _activeStamp.tileAtWrapped(sx, sy),
-                _activeStamp.colorAtWrapped(sx, sy),
-                _activeStamp.screenColorAtWrapped(sx, sy)));
+            out_edits->push_back(makeStampCellEdit(state, dest_cell, sx, sy, false));
         }
     }
+}
+
+State::MapCellEdit MapWidget::makeStampCellEdit(
+    const State& state,
+    const QPoint& coord,
+    int delta_x,
+    int delta_y,
+    bool use_random)
+{
+    if (!_activeStamp.isValid()) {
+        return makeCellEdit(state, coord, static_cast<uint16_t>(std::max(0, state.getTileIndex())));
+    }
+    if (use_random) {
+        const size_t picked_index = _activeStamp.pickRandomCellIndex(++_randomSeed);
+        const std::optional<uint8_t> stamp_color = _activeStamp.colors.empty()
+            ? std::nullopt
+            : std::optional<uint8_t>(_activeStamp.colors[picked_index]);
+        const std::optional<uint8_t> stamp_screen_color = _activeStamp.screenColors.empty()
+            ? std::nullopt
+            : std::optional<uint8_t>(_activeStamp.screenColors[picked_index]);
+        return makeCellEdit(state, coord, _activeStamp.tiles[picked_index], stamp_color, stamp_screen_color);
+    }
+    return makeCellEdit(
+        state,
+        coord,
+        _activeStamp.tileAtWrapped(delta_x, delta_y),
+        _activeStamp.colorAtWrapped(delta_x, delta_y),
+        _activeStamp.screenColorAtWrapped(delta_x, delta_y));
 }
 
 State::MapCellEdit MapWidget::makeCellEdit(
@@ -2422,15 +2210,7 @@ void MapWidget::paintStampAt(State& state, const QPoint& origin, bool mergeable)
         std::vector<State::MapCellEdit> edits;
         edits.reserve(line_cells.size());
         for (const QPoint& cell : line_cells) {
-            if (_randomStampMode && _activeStamp.isValid()) {
-                const size_t picked_index = _activeStamp.pickRandomCellIndex(++_randomSeed);
-                edits.push_back(makeCellEdit(state, cell, _activeStamp.tiles[picked_index]));
-            } else {
-                const uint16_t tile_index = _activeStamp.isValid()
-                    ? _activeStamp.tiles[0]
-                    : static_cast<uint16_t>(std::max(0, state.getTileIndex()));
-                edits.push_back(makeCellEdit(state, cell, tile_index));
-            }
+            edits.push_back(makeStampCellEdit(state, cell, 0, 0, _randomStampMode));
         }
         state.mapPaintCells(edits, false, tr("Draw Tile Line"));
         _lastPaintAnchor = origin;
@@ -2518,8 +2298,8 @@ void MapWidget::drawGhostTile(
     const int tile_pixel_width = tile_width * 8;
     const int tile_pixel_height = tile_height * 8;
     const QRectF dest_rect(
-        static_cast<qreal>(cell.x() * tile_pixel_width + kOffset),
-        static_cast<qreal>(cell.y() * tile_pixel_height + kOffset),
+        static_cast<qreal>(cell.x() * tile_pixel_width),
+        static_cast<qreal>(cell.y() * tile_pixel_height),
         static_cast<qreal>(tile_pixel_width),
         static_cast<qreal>(tile_pixel_height));
 
@@ -2527,7 +2307,7 @@ void MapWidget::drawGhostTile(
         QImage& brush_buffer = use_micro_thumbnail ? _tileMicroScratchBuffer : _tileScratchBuffer;
         const int brush_width = use_micro_thumbnail ? tile_width : tile_pixel_width;
         const int brush_height = use_micro_thumbnail ? tile_height : tile_pixel_height;
-        if (EnsureTileScratchBuffer(brush_buffer, brush_width, brush_height)) {
+        if (vchar64::ui::EnsureCanvasScratchBuffer(brush_buffer, brush_width, brush_height)) {
             const int brush_foreground = use_per_char_colors
                 ? state.getGlobalColorForPen(State::PEN_FOREGROUND)
                 : -1;
@@ -2619,8 +2399,8 @@ void MapWidget::paintMaterialVision(
             }
         }
 
-        const qreal region_left = static_cast<qreal>(first_col * tile_pixel_width + kOffset);
-        const qreal region_top = static_cast<qreal>(first_row * tile_pixel_height + kOffset);
+        const qreal region_left = static_cast<qreal>(first_col * tile_pixel_width);
+        const qreal region_top = static_cast<qreal>(first_row * tile_pixel_height);
         const qreal region_width = static_cast<qreal>(visible_cols * static_cast<int64_t>(tile_pixel_width));
         const qreal region_height = static_cast<qreal>(visible_rows * static_cast<int64_t>(tile_pixel_height));
         const int sample_width = std::clamp(
@@ -2632,7 +2412,7 @@ void MapWidget::paintMaterialVision(
             1,
             std::max(1, height()));
 
-        if (EnsureTileScratchBuffer(_zoomedOutScratchBuffer, sample_width, sample_height)) {
+        if (vchar64::ui::EnsureCanvasScratchBuffer(_zoomedOutScratchBuffer, sample_width, sample_height)) {
             const int64_t total_sub_cols = visible_cols * static_cast<int64_t>(tile_width);
             const int64_t total_sub_rows = visible_rows * static_cast<int64_t>(tile_height);
             for (int sample_y = 0; sample_y < sample_height; ++sample_y) {
@@ -2682,8 +2462,8 @@ void MapWidget::paintMaterialVision(
     for (int row = first_row; row <= last_row; ++row) {
         for (int col = first_col; col <= last_col; ++col) {
             const int tile_index = state.getTileIndexFromMap(QPoint(col, row));
-            const int base_x = col * tile_pixel_width + kOffset;
-            const int base_y = row * tile_pixel_height + kOffset;
+            const int base_x = col * tile_pixel_width;
+            const int base_y = row * tile_pixel_height;
             for (int sy = 0; sy < tile_height; ++sy) {
                 for (int sx = 0; sx < tile_width; ++sx) {
                     const int char_index = state.getTileCharIndex(tile_index, sx, sy);
@@ -2691,25 +2471,17 @@ void MapWidget::paintMaterialVision(
                         continue;
                     }
                     const uint8_t material_id = state.getCharMaterial(char_index);
-                    QColor overlay = material_palette.colorForId(material_id);
-                    if (overlay.alpha() == 0) {
-                        continue;
-                    }
-                    overlay.setAlpha(120);
                     const QRectF char_rect(
                         static_cast<qreal>(base_x + sx * 8),
                         static_cast<qreal>(base_y + sy * 8),
                         8.0,
                         8.0);
-                    painter.fillRect(char_rect, overlay);
-                    if (draw_labels) {
-                        painter.setPen(QColor(255, 255, 255, 230));
-                        painter.drawText(
-                            char_rect,
-                            Qt::AlignCenter,
-                            QString::number(static_cast<int>(material_id), 16).toUpper());
-                        painter.setPen(Qt::NoPen);
-                    }
+                    vchar64::ui::PaintMaterialVisionCharCell(
+                        painter,
+                        char_rect,
+                        material_id,
+                        material_palette,
+                        draw_labels);
                 }
             }
         }
@@ -2739,8 +2511,8 @@ void MapWidget::paintHighlightedCells(
             continue;
         }
         painter.drawRect(QRectF(
-            static_cast<qreal>(cell.x() * tile_pixel_width + kOffset),
-            static_cast<qreal>(cell.y() * tile_pixel_height + kOffset),
+            static_cast<qreal>(cell.x() * tile_pixel_width),
+            static_cast<qreal>(cell.y() * tile_pixel_height),
             static_cast<qreal>(tile_pixel_width),
             static_cast<qreal>(tile_pixel_height)));
     }
@@ -2969,8 +2741,8 @@ void MapWidget::paintCycledCharsetOverlay(
                     }
 
                     const QRectF dest_rect(
-                        static_cast<qreal>(col * tile_pixel_width + sx * 8 + kOffset),
-                        static_cast<qreal>(row * tile_pixel_height + sy * 8 + kOffset),
+                        static_cast<qreal>(col * tile_pixel_width + sx * 8),
+                        static_cast<qreal>(row * tile_pixel_height + sy * 8),
                         8.0,
                         8.0);
                     painter.drawImage(dest_rect, rendered_it->second);
@@ -3022,8 +2794,8 @@ void MapWidget::paintEntitiesAndZones(
             continue;
         }
         const QRectF zone_rect(
-            static_cast<qreal>(zone_left * tile_pixel_width + kOffset),
-            static_cast<qreal>(zone_top * tile_pixel_height + kOffset),
+            static_cast<qreal>(zone_left * tile_pixel_width),
+            static_cast<qreal>(zone_top * tile_pixel_height),
             static_cast<qreal>(static_cast<int>(zone.width) * tile_pixel_width),
             static_cast<qreal>(static_cast<int>(zone.height) * tile_pixel_height));
         QPen zone_pen(QColor(110, 235, 190, 220));
@@ -3059,8 +2831,8 @@ void MapWidget::paintEntitiesAndZones(
         fill_color.setAlpha(205);
 
         const QRectF cell_rect(
-            static_cast<qreal>(entity_x * tile_pixel_width + kOffset) + 0.5,
-            static_cast<qreal>(entity_y * tile_pixel_height + kOffset) + 0.5,
+            static_cast<qreal>(entity_x * tile_pixel_width) + 0.5,
+            static_cast<qreal>(entity_y * tile_pixel_height) + 0.5,
             static_cast<qreal>(tile_pixel_width) - 1.0,
             static_cast<qreal>(tile_pixel_height) - 1.0);
 

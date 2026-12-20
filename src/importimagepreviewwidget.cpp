@@ -22,7 +22,6 @@ limitations under the License.
 #include <QAction>
 #include <QColor>
 #include <QContextMenuEvent>
-#include <QEvent>
 #include <QGuiApplication>
 #include <QImage>
 #include <QMenu>
@@ -37,7 +36,6 @@ limitations under the License.
 #include <QRectF>
 #include <QSize>
 #include <QSizePolicy>
-#include <QWheelEvent>
 #include <QWidget>
 
 namespace {
@@ -48,8 +46,6 @@ constexpr int kCharPixelSize = 8;
 // Suppress grid lines independently per axis when spacing drops below 4 screen pixels
 // so dense 32x32 font or image previews do not fill solidly with grid lines.
 constexpr qreal kMinGridStepScreenPx = 4.0;
-// Standard Qt vertical wheel notch size (eighth-degree units: 15 degrees = 120).
-constexpr int kWheelStepDelta = 120;
 
 } // namespace
 
@@ -81,16 +77,10 @@ void ImportImagePreviewWidget::setImage(const QImage& image)
     } else {
         _selecting = false;
         _selectedRegion = QRect();
-        updateHoveredCell(QPoint(-1, -1));
     }
 
     updateGeometry();
     update();
-}
-
-const QImage& ImportImagePreviewWidget::image() const noexcept
-{
-    return _image;
 }
 
 void ImportImagePreviewWidget::clearImage()
@@ -98,7 +88,6 @@ void ImportImagePreviewWidget::clearImage()
     _image = QImage();
     _selecting = false;
     _selectedRegion = QRect();
-    updateHoveredCell(QPoint(-1, -1));
     updateGeometry();
     update();
 }
@@ -149,23 +138,6 @@ void ImportImagePreviewWidget::setCellPixelSize(const QSize& cell_pixel_size)
     _cellPixelSize = clamped;
     if (_displayGrid) {
         update();
-    }
-}
-
-void ImportImagePreviewWidget::setHoverTrackingEnabled(bool enabled)
-{
-    _hoverTrackingEnabled = enabled;
-    setMouseTracking(enabled);
-    if (!enabled) {
-        updateHoveredCell(QPoint(-1, -1));
-    }
-}
-
-void ImportImagePreviewWidget::setWheelScrubEnabled(bool enabled)
-{
-    _wheelScrubEnabled = enabled;
-    if (!enabled) {
-        _wheelAngleAccum = 0;
     }
 }
 
@@ -334,12 +306,6 @@ void ImportImagePreviewWidget::mousePressEvent(QMouseEvent* event)
 
 void ImportImagePreviewWidget::mouseMoveEvent(QMouseEvent* event)
 {
-    // Emit deduplicated hover updates before the drag-selection guard so hover
-    // readouts work even when selection is disabled or no mouse button is held.
-    if (_hoverTrackingEnabled) {
-        updateHoveredCell(mapWidgetPosToCell(event->position()));
-    }
-
     if (!_selectionEnabled || _image.isNull() || (event->buttons() & Qt::LeftButton) == 0) {
         QWidget::mouseMoveEvent(event);
         return;
@@ -356,37 +322,6 @@ void ImportImagePreviewWidget::mouseMoveEvent(QMouseEvent* event)
 
     emit selectedRegionUpdated(_selectedRegion);
     update();
-}
-
-void ImportImagePreviewWidget::leaveEvent(QEvent* event)
-{
-    if (_hoverTrackingEnabled) {
-        updateHoveredCell(QPoint(-1, -1));
-    }
-    QWidget::leaveEvent(event);
-}
-
-void ImportImagePreviewWidget::wheelEvent(QWheelEvent* event)
-{
-    if (!_wheelScrubEnabled) {
-        QWidget::wheelEvent(event);
-        return;
-    }
-
-    event->accept();
-    const int delta_y = event->angleDelta().y();
-    if (delta_y == 0) {
-        return;
-    }
-
-    // Accumulate fractional vertical angle deltas (macOS trackpads emit sub-120
-    // eighth-degree increments) and emit only whole 120-unit wheel notches.
-    _wheelAngleAccum += delta_y;
-    const int steps = _wheelAngleAccum / kWheelStepDelta;
-    if (steps != 0) {
-        _wheelAngleAccum -= steps * kWheelStepDelta;
-        emit wheelStepped(steps);
-    }
 }
 
 void ImportImagePreviewWidget::contextMenuEvent(QContextMenuEvent* event)
@@ -470,47 +405,6 @@ QPoint ImportImagePreviewWidget::mapWidgetPosToChar(const QPointF& pos) const no
     return QPoint(char_x, char_y);
 }
 
-// Maps a widget-local pointer coordinate to a `_cellPixelSize`-pitched cell,
-// returning `QPoint(-1, -1)` when the image is empty or `pos` lies outside `targetRect()`.
-QPoint ImportImagePreviewWidget::mapWidgetPosToCell(const QPointF& pos) const noexcept
-{
-    if (_image.isNull()) {
-        return QPoint(-1, -1);
-    }
-
-    const QRectF draw_rect = targetRect();
-    if (draw_rect.isEmpty() || !draw_rect.contains(pos)) {
-        return QPoint(-1, -1);
-    }
-
-    const QSize logical = logicalDisplaySize();
-    if (logical.width() <= 0 || logical.height() <= 0) {
-        return QPoint(-1, -1);
-    }
-
-    const int step_x = std::max(1, _cellPixelSize.width());
-    const int step_y = std::max(1, _cellPixelSize.height());
-    const int grid_columns = std::max(1, logical.width() / step_x);
-    const int grid_rows = std::max(1, logical.height() / step_y);
-    const qreal cell_width = (draw_rect.width() * static_cast<qreal>(step_x))
-        / static_cast<qreal>(logical.width());
-    const qreal cell_height = (draw_rect.height() * static_cast<qreal>(step_y))
-        / static_cast<qreal>(logical.height());
-    if (cell_width <= 0.0 || cell_height <= 0.0) {
-        return QPoint(-1, -1);
-    }
-
-    const int cell_x = std::clamp(
-        static_cast<int>(std::floor((pos.x() - draw_rect.left()) / cell_width)),
-        0,
-        grid_columns - 1);
-    const int cell_y = std::clamp(
-        static_cast<int>(std::floor((pos.y() - draw_rect.top()) / cell_height)),
-        0,
-        grid_rows - 1);
-    return QPoint(cell_x, cell_y);
-}
-
 // Returns the inclusive character-coordinate bounding box between `_anchorChar` and `target_char`.
 QRect ImportImagePreviewWidget::buildSelectionFromAnchor(const QPoint& target_char) const noexcept
 {
@@ -525,14 +419,4 @@ QRect ImportImagePreviewWidget::buildSelectionFromAnchor(const QPoint& target_ch
     const int min_y = std::min(clamped_anchor_y, clamped_target_y);
     const int max_y = std::max(clamped_anchor_y, clamped_target_y);
     return QRect(min_x, min_y, (max_x - min_x) + 1, (max_y - min_y) + 1);
-}
-
-// Emits `hoveredCellChanged` only when the hovered cell actually changes.
-void ImportImagePreviewWidget::updateHoveredCell(const QPoint& cell)
-{
-    if (_lastHoveredCell == cell) {
-        return;
-    }
-    _lastHoveredCell = cell;
-    emit hoveredCellChanged(_lastHoveredCell);
 }

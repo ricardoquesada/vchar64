@@ -153,16 +153,8 @@ std::array<uint8_t, 128> BuildKeyMapPresetTable(KeyMapPreset preset) noexcept
     for (uint8_t ascii = 0U; ascii < 128U; ++ascii) {
         switch (preset) {
         case KeyMapPreset::kC64UpperScreen:
-            table[ascii] = PetsciiToC64ScreenCode(kAsciiToPetscii[ascii]);
-            break;
         case KeyMapPreset::kC64LowerScreen:
-            if (ascii >= 'a' && ascii <= 'z') {
-                table[ascii] = static_cast<uint8_t>(ascii - 'a' + 1U);
-            } else if (ascii >= 'A' && ascii <= 'Z') {
-                table[ascii] = static_cast<uint8_t>(ascii - 'A' + 65U);
-            } else {
-                table[ascii] = PetsciiToC64ScreenCode(kAsciiToPetscii[ascii]);
-            }
+            table[ascii] = PetsciiToC64ScreenCode(kAsciiToPetscii[ascii]);
             break;
         case KeyMapPreset::kPetsciiUnshifted:
             if (ascii >= 'a' && ascii <= 'z') {

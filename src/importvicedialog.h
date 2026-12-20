@@ -27,7 +27,6 @@ limitations under the License.
 // `ViceViewportToolbar`, 4 stage canvases (`ViceViewportCanvas`), right-hand
 // `ViceInspectorPanel`, and a slim Destination & Asset Checklist footer.
 
-#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -50,7 +49,6 @@ limitations under the License.
 #include <QStackedWidget>
 #include <QString>
 #include <QTabBar>
-#include <QThreadPool>
 #include <QTimer>
 #include <QWidget>
 
@@ -61,6 +59,7 @@ limitations under the License.
 #include "vice/viceripper.h"
 #include "vice/viceripsession.h"
 #include "vice_ui/vicememorymapbar.h"
+#include "vice_ui/vicescancoordinator.h"
 #include "vice_ui/viceviewporttoolbar.h"
 
 class ViceInspectorPanel;
@@ -171,9 +170,9 @@ private:
     void startPassAAnalysis();
     void startPassBTilesetScan();
     void startPassBMapScan();
-    void onPassAAnalysisFinished(vchar64::vice::ViceAnalysisResult analysis);
-    void onPassBTilesetScanFinished(vchar64::vice::ViceTilesetScanResult scanResult);
-    void onPassBMapScanFinished(vchar64::vice::ViceMapScanResult scanResult);
+    void onPassAAnalysisFinished(const vchar64::vice::ViceAnalysisResult& analysis);
+    void onPassBTilesetScanFinished(const vchar64::vice::ViceTilesetScanResult& scanResult);
+    void onPassBMapScanFinished(const vchar64::vice::ViceMapScanResult& scanResult);
 
     [[nodiscard]] ViceMemoryMapBar::PinKind activePinForCurrentStage() const noexcept;
     [[nodiscard]] vchar64::vice::ViceRipRecipe captureCurrentRecipe() const;
@@ -229,15 +228,12 @@ private:
     QString _activeDocumentTitle;
 
     vchar64::vice::ViceRipSession _session;
-    QThreadPool _analysisPool;
+    ViceScanCoordinator _scanCoordinator;
     QTimer _dragCoalesceTimer;
 
     bool _validVICEFile = false;
     QString _filepath;
-    uint64_t _snapshotLoadRevision = 0U;
     bool _allowUnaligned = false;
-    bool _gridVisible = false;
-    bool _crtPreviewEnabled = false;
     bool _splitMapVisible = false;
     bool _pendingUiRefresh = false;
     bool _dragInProgress = false;
@@ -245,15 +241,6 @@ private:
     ViceViewportToolbar::StageKind _activeStage = ViceViewportToolbar::StageKind::kCharset;
     ViceMemoryMapBar::PinKind _focusedCharsetStagePin = ViceMemoryMapBar::PinKind::kCharset;
 
-    uint64_t _passAGeneration = 0U;
-    uint64_t _passBTilesetGeneration = 0U;
-    uint64_t _passBMapGeneration = 0U;
-    std::shared_ptr<std::atomic<bool>> _activePassACancel;
-    std::shared_ptr<std::atomic<bool>> _activePassBTilesetCancel;
-    std::shared_ptr<std::atomic<bool>> _activePassBMapCancel;
-    bool _passAInFlight = false;
-    bool _passBTilesetInFlight = false;
-    bool _passBMapInFlight = false;
     bool _pendingPassBMapScanAfterPassA = false;
     bool _hasPassBMapResults = false;
     std::optional<vchar64::vice::ViceAnalysisResult> _lastAnalysisResult;

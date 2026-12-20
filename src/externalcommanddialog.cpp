@@ -1,0 +1,233 @@
+/****************************************************************************
+Copyright 2015-2026 Ricardo Quesada
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+****************************************************************************/
+
+#include "externalcommanddialog.h"
+
+#ifndef Q_OS_WIN
+#include <csignal>
+#include <unistd.h>
+#endif
+
+#include <QCloseEvent>
+#include <QCoreApplication>
+#include <QDialogButtonBox>
+#include <QLabel>
+#include <QPlainTextEdit>
+#include <QProcess>
+#include <QPushButton>
+#include <QStringList>
+#include <QTextCursor>
+#include <QTimer>
+#include <QVBoxLayout>
+#include <QWidget>
+
+#include "externalcommand.h"
+
+namespace {
+
+constexpr int kMaxOutputLogBlocks = 10000;
+constexpr int kGracefulTerminateDelayMs = 2000;
+constexpr int kShutdownWaitMs = 1000;
+
+} // namespace
+
+ExternalCommandOutputDialog::ExternalCommandOutputDialog(
+    const QString& command_label,
+    const QString& expanded_command,
+    const QString& working_directory,
+    QWidget* parent)
+    : QDialog(parent)
+    , _commandLabel(command_label)
+{
+    setAttribute(Qt::WA_DeleteOnClose, true);
+    setWindowTitle(QCoreApplication::translate("MainWindow", "%1 (Running...)").arg(_commandLabel));
+    resize(640, 360);
+
+    auto* const output_layout = new QVBoxLayout(this);
+    auto* const command_display = new QLabel(QStringLiteral("$ ") + expanded_command, this);
+    command_display->setTextFormat(Qt::PlainText);
+    command_display->setWordWrap(true);
+    command_display->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    output_layout->addWidget(command_display);
+
+    _statusLabel = new QLabel(QCoreApplication::translate("MainWindow", "Running..."), this);
+    output_layout->addWidget(_statusLabel);
+
+    _outputView = new QPlainTextEdit(this);
+    _outputView->setReadOnly(true);
+    _outputView->setMaximumBlockCount(kMaxOutputLogBlocks);
+    output_layout->addWidget(_outputView, 1);
+
+    auto* const buttons = new QDialogButtonBox(this);
+    _terminateButton = buttons->addButton(
+        QCoreApplication::translate("MainWindow", "Terminate"),
+        QDialogButtonBox::ActionRole);
+    _closeButton = buttons->addButton(QDialogButtonBox::Close);
+    output_layout->addWidget(buttons);
+
+    _process = new QProcess(this);
+    _process->setProcessChannelMode(QProcess::MergedChannels);
+    if (!working_directory.trimmed().isEmpty()) {
+        _process->setWorkingDirectory(working_directory);
+    }
+
+    connect(_process, &QProcess::readyReadStandardOutput, this, [this]() {
+        appendOutput(QString::fromLocal8Bit(_process->readAllStandardOutput()));
+    });
+    connect(_process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (error != QProcess::FailedToStart) {
+            return;
+        }
+        _terminateButton->setEnabled(false);
+        const QString failure_summary = QCoreApplication::translate("MainWindow", "%1 failed to start")
+                                            .arg(_commandLabel);
+        setWindowTitle(failure_summary);
+        _statusLabel->setText(failure_summary);
+        appendOutput(QCoreApplication::translate("MainWindow", "Failed to start command: %1\n")
+                .arg(_process->errorString()));
+        emit statusSummaryChanged(failure_summary);
+    });
+    connect(_process, &QProcess::finished, this, [this](int exit_code, QProcess::ExitStatus exit_status) {
+        appendOutput(QString::fromLocal8Bit(_process->readAllStandardOutput()));
+        _terminateButton->setEnabled(false);
+
+        QString summary;
+        if (_terminatedByUser) {
+            summary = QCoreApplication::translate("MainWindow", "%1 terminated").arg(_commandLabel);
+        } else if (exit_status == QProcess::CrashExit) {
+            summary = QCoreApplication::translate("MainWindow", "%1 crashed (exit code %2)")
+                          .arg(_commandLabel)
+                          .arg(exit_code);
+        } else {
+            summary = QCoreApplication::translate("MainWindow", "%1 finished (exit code %2)")
+                          .arg(_commandLabel)
+                          .arg(exit_code);
+        }
+
+        setWindowTitle(summary);
+        _statusLabel->setText(summary);
+        if (!_hasReceivedOutput) {
+            _outputView->setPlainText(QCoreApplication::translate("MainWindow", "(no output)"));
+        }
+        emit statusSummaryChanged(summary);
+    });
+
+    connect(_terminateButton, &QPushButton::clicked, this, [this]() {
+        if (_process == nullptr || _process->state() == QProcess::NotRunning) {
+            return;
+        }
+        _terminatedByUser = true;
+        _terminateButton->setEnabled(false);
+        _statusLabel->setText(QCoreApplication::translate("MainWindow", "Terminating..."));
+        terminateProcessTree(/*force_kill=*/false);
+        QTimer::singleShot(kGracefulTerminateDelayMs, this, [this]() {
+            if (_process != nullptr && _process->state() != QProcess::NotRunning) {
+                terminateProcessTree(/*force_kill=*/true);
+            }
+        });
+    });
+    connect(_closeButton, &QPushButton::clicked, this, &QWidget::close);
+
+#ifdef Q_OS_WIN
+    _process->setProgram(QStringLiteral("cmd.exe"));
+    _process->setNativeArguments(ExternalCommand::buildWindowsCmdNativeArguments(expanded_command));
+    _process->start();
+#else
+    // Place the shell in its own process group so Terminate / close stops
+    // the entire child tree (e.g., `make` and `x64sc`), not just `/bin/sh`.
+    _process->setChildProcessModifier([]() {
+        static_cast<void>(::setpgid(0, 0));
+    });
+    _process->start(QStringLiteral("/bin/sh"), { QStringLiteral("-c"), expanded_command });
+#endif
+}
+
+ExternalCommandOutputDialog::~ExternalCommandOutputDialog()
+{
+    stopRunningProcess();
+}
+
+void ExternalCommandOutputDialog::reject()
+{
+    close();
+}
+
+void ExternalCommandOutputDialog::closeEvent(QCloseEvent* event)
+{
+    stopRunningProcess();
+    QDialog::closeEvent(event);
+}
+
+void ExternalCommandOutputDialog::appendOutput(const QString& chunk)
+{
+    if (chunk.isEmpty()) {
+        return;
+    }
+    _hasReceivedOutput = true;
+    _outputView->moveCursor(QTextCursor::End);
+    _outputView->insertPlainText(chunk);
+    _outputView->ensureCursorVisible();
+}
+
+void ExternalCommandOutputDialog::terminateProcessTree(bool force_kill)
+{
+    if (_process == nullptr || _process->state() == QProcess::NotRunning) {
+        return;
+    }
+    const qint64 pid = _process->processId();
+#ifdef Q_OS_WIN
+    if (pid > 0) {
+        QStringList args = { QStringLiteral("/T"), QStringLiteral("/PID"), QString::number(pid) };
+        if (force_kill) {
+            args.append(QStringLiteral("/F"));
+        }
+        const int taskkill_rc = QProcess::execute(QStringLiteral("taskkill"), args);
+        if (taskkill_rc == 0) {
+            return;
+        }
+    }
+    if (force_kill) {
+        _process->kill();
+    } else {
+        _process->terminate();
+    }
+#else
+    if (pid > 0 && ::kill(static_cast<pid_t>(-pid), force_kill ? SIGKILL : SIGTERM) == 0) {
+        return;
+    }
+    if (force_kill) {
+        _process->kill();
+    } else {
+        _process->terminate();
+    }
+#endif
+}
+
+void ExternalCommandOutputDialog::stopRunningProcess()
+{
+    if (_process == nullptr || _process->state() == QProcess::NotRunning) {
+        return;
+    }
+    _terminatedByUser = true;
+    // Disconnect before synchronous shutdown so waitForFinished() cannot
+    // invoke lambdas on a closing dialog or tearing-down MainWindow.
+    _process->disconnect(this);
+    terminateProcessTree(/*force_kill=*/false);
+    if (!_process->waitForFinished(kShutdownWaitMs)) {
+        terminateProcessTree(/*force_kill=*/true);
+        _process->waitForFinished(kShutdownWaitMs);
+    }
+}

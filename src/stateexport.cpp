@@ -607,9 +607,30 @@ template <typename ElementT>
     return out_buffer.data();
 }
 
+// Appends an incremental numeric suffix to `base_macro` until the identifier is
+// absent from `used_macros`, trying `preferred_suffix` first so single
+// collisions preserve `<BASE>_<id>` while secondary collisions advance until
+// unique. Inserts and returns the unique identifier.
+[[nodiscard]] QString DeduplicateMacroIdentifier(
+    const QString& base_macro,
+    int preferred_suffix,
+    QSet<QString>& used_macros)
+{
+    QString candidate = base_macro;
+    int suffix = preferred_suffix;
+    while (used_macros.contains(candidate)) {
+        candidate = QStringLiteral("%1_%2").arg(base_macro).arg(suffix);
+        ++suffix;
+    }
+    used_macros.insert(candidate);
+    return candidate;
+}
+
 // Atomically writes 8-bit (.byte, 16 per line) or 16-bit (.word, 8 per line)
 // 6502 assembly data tables via QSaveFile. When `tile_names` is non-null,
 // groups rows by `tile_area` and emits `; Tile N: Name` comments before named tiles.
+// When `material_palette` is non-null, emits deduplicated `MAT_*` constants before
+// the data label.
 template <typename ElementT>
 [[nodiscard]] vchar64::Result<qint64> SaveAsmImpl(
     const QString& filename,
@@ -620,7 +641,8 @@ template <typename ElementT>
     const QString& null_error_message,
     size_t tile_area = 0U,
     const std::vector<QString>* tile_names = nullptr,
-    vchar64::AsmDialect dialect = vchar64::AsmDialect::k64tass)
+    vchar64::AsmDialect dialect = vchar64::AsmDialect::k64tass,
+    const vchar64::MaterialPalette* material_palette = nullptr)
 {
     static_assert(sizeof(ElementT) == 1U || sizeof(ElementT) == 2U);
 
@@ -651,6 +673,25 @@ template <typename ElementT>
     QTextStream out(&save_file);
     out << spec.commentPrefix << "Exported using VChar64 v" << EffectiveAppVersion() << "\n";
     out << spec.commentPrefix << "Total bytes: " << (element_count * sizeof(ElementT)) << "\n";
+    if (material_palette != nullptr) {
+        QSet<QString> used_macros;
+        bool wrote_macro_header = false;
+        for (int material_id = 0; material_id < vchar64::MaterialPalette::kMaterialCount; ++material_id) {
+            const QString base_macro = material_palette->macroIdentifier(material_id);
+            if (base_macro.isEmpty()) {
+                continue;
+            }
+            const QString macro = DeduplicateMacroIdentifier(base_macro, material_id, used_macros);
+            if (!wrote_macro_header) {
+                out << spec.commentPrefix << "Material IDs\n";
+                wrote_macro_header = true;
+            }
+            out << vchar64::FormatAsmHexConst(dialect, macro, static_cast<uint32_t>(material_id), 2) << "\n";
+        }
+        if (wrote_macro_header) {
+            out << "\n";
+        }
+    }
     out << vchar64::FormatAsmLabel(dialect, clean_label) << "\n";
 
     std::array<char, 8> hex_buffer { };
@@ -702,6 +743,8 @@ template <typename ElementT>
 // Atomically writes a standalone ISO C17 source file (`#include <stdint.h>` +
 // one flat `uint8_t` / `uint16_t` array) via QSaveFile. When `tile_names` is
 // non-null, groups rows by `tile_area` and emits sanitized C block comments.
+// When `material_palette` is non-null, emits deduplicated `#define MAT_*`
+// constants before `<LABEL>_COUNT` and the array definition.
 template <typename ElementT>
 [[nodiscard]] vchar64::Result<qint64> SaveCImpl(
     const QString& filename,
@@ -711,7 +754,8 @@ template <typename ElementT>
     const QString& format_tag,
     const QString& empty_error_message,
     size_t tile_area = 0U,
-    const std::vector<QString>* tile_names = nullptr)
+    const std::vector<QString>* tile_names = nullptr,
+    const vchar64::MaterialPalette* material_palette = nullptr)
 {
     static_assert(sizeof(ElementT) == 1U || sizeof(ElementT) == 2U);
 
@@ -739,6 +783,25 @@ template <typename ElementT>
     out << "// Exported using VChar64 v" << EffectiveAppVersion() << "\n";
     out << "// Total bytes: " << (element_count * sizeof(ElementT)) << "\n";
     out << "#include <stdint.h>\n\n";
+    if (material_palette != nullptr) {
+        QSet<QString> used_macros;
+        bool wrote_macro_header = false;
+        for (int material_id = 0; material_id < vchar64::MaterialPalette::kMaterialCount; ++material_id) {
+            const QString base_macro = material_palette->macroIdentifier(material_id);
+            if (base_macro.isEmpty()) {
+                continue;
+            }
+            const QString macro = DeduplicateMacroIdentifier(base_macro, material_id, used_macros);
+            if (!wrote_macro_header) {
+                out << "/* Material IDs */\n";
+                wrote_macro_header = true;
+            }
+            out << "#define " << macro << " " << material_id << "U\n";
+        }
+        if (wrote_macro_header) {
+            out << "\n";
+        }
+    }
     // Emit flat ISO C17 arrays without GNU/Clang `__attribute__` extensions so
     // 6502 C compilers (cc65, oscar64, vbcc, clang-mos) compile directly.
     out << "#define " << macro_prefix << "_COUNT " << element_count << "\n";
@@ -909,25 +972,6 @@ template <typename ElementT>
         | (export_properties.bundleSingleFile ? 0x02U : 0U));
     destination[8] = static_cast<uint8_t>(export_properties.entitySortOrder);
     return payload;
-}
-
-// Appends an incremental numeric suffix to `base_macro` until the identifier is
-// absent from `used_macros`, trying `preferred_suffix` first so single
-// collisions preserve `<BASE>_<id>` while secondary collisions advance until
-// unique. Inserts and returns the unique identifier.
-[[nodiscard]] QString DeduplicateMacroIdentifier(
-    const QString& base_macro,
-    int preferred_suffix,
-    QSet<QString>& used_macros)
-{
-    QString candidate = base_macro;
-    int suffix = preferred_suffix;
-    while (used_macros.contains(candidate)) {
-        candidate = QStringLiteral("%1_%2").arg(base_macro).arg(suffix);
-        ++suffix;
-    }
-    used_macros.insert(candidate);
-    return candidate;
 }
 
 // Packs a map's entity layer and trigger zones into compact binary bytes for
@@ -2526,75 +2570,17 @@ vchar64::Result<qint64> StateExport::saveMaterialsAsm(
     const QString& label,
     vchar64::AsmDialect dialect)
 {
-    if (buffer == nullptr && buffer_size > 0U) {
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::InvalidDimensions,
-            QStringLiteral("Null buffer passed to saveMaterialsAsm"));
-    }
-
-    QSaveFile save_file(filename);
-    if (!save_file.open(QIODevice::WriteOnly)) {
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::FileOpenFailed,
-            QStringLiteral("Failed to open ASM file '%1' for writing: %2")
-                .arg(filename, save_file.errorString()));
-    }
-
-    const QString clean_label = sanitizeCIdentifier(label);
-    const vchar64::AsmDialectSpec& spec = vchar64::GetAsmDialectSpec(dialect);
-    QTextStream out(&save_file);
-    out << spec.commentPrefix << "Exported using VChar64 v" << EffectiveAppVersion() << "\n";
-    out << spec.commentPrefix << "Total bytes: " << buffer_size << "\n";
-
-    QSet<QString> used_macros;
-    bool wrote_macro_header = false;
-    for (int material_id = 0; material_id < vchar64::MaterialPalette::kMaterialCount; ++material_id) {
-        const QString base_macro = material_palette.macroIdentifier(material_id);
-        if (base_macro.isEmpty()) {
-            continue;
-        }
-        const QString macro = DeduplicateMacroIdentifier(base_macro, material_id, used_macros);
-        if (!wrote_macro_header) {
-            out << spec.commentPrefix << "Material IDs\n";
-            wrote_macro_header = true;
-        }
-        out << vchar64::FormatAsmHexConst(dialect, macro, static_cast<uint32_t>(material_id), 2) << "\n";
-    }
-    if (wrote_macro_header) {
-        out << "\n";
-    }
-
-    out << vchar64::FormatAsmLabel(dialect, clean_label) << "\n";
-    std::array<char, 8> hex_buffer { };
-    constexpr size_t kColumns = 16U;
-    for (size_t offset = 0U; offset < buffer_size;) {
-        out << spec.byteDirective;
-        size_t col = 0U;
-        for (; col < kColumns && offset < buffer_size; ++col, ++offset) {
-            if (col != 0U) {
-                out << ",";
-            }
-            out << FormatHexLiteral(false, buffer[offset], hex_buffer);
-        }
-        out << "\t" << spec.commentPrefix << (offset - col) << "\n";
-    }
-    out << vchar64::FormatAsmDecConst(dialect, clean_label.toUpper() + QStringLiteral("_COUNT"), buffer_size) << "\n";
-    out.flush();
-
-    if (out.status() != QTextStream::Ok || save_file.error() != QFileDevice::NoError) {
-        const QString error_message = save_file.errorString();
-        save_file.cancelWriting();
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::FileWriteFailed,
-            QStringLiteral("Stream error while writing ASM file '%1': %2").arg(filename, error_message));
-    }
-    const qint64 bytes_written = save_file.pos();
-    if (!save_file.commit()) {
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::FileCommitFailed,
-            QStringLiteral("Failed to commit ASM file '%1': %2").arg(filename, save_file.errorString()));
-    }
-    return vchar64::Result<qint64>::ok(bytes_written);
+    return SaveAsmImpl<uint8_t>(
+        filename,
+        buffer,
+        buffer_size,
+        label,
+        QStringLiteral("ASM"),
+        QStringLiteral("Null buffer passed to saveMaterialsAsm"),
+        0U,
+        nullptr,
+        dialect,
+        &material_palette);
 }
 
 vchar64::Result<qint64> StateExport::saveMaterialsC(
@@ -2604,73 +2590,16 @@ vchar64::Result<qint64> StateExport::saveMaterialsC(
     const vchar64::MaterialPalette& material_palette,
     const QString& label)
 {
-    if (buffer == nullptr || buffer_size == 0U) {
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::InvalidDimensions,
-            QStringLiteral("Cannot export empty C materials array"));
-    }
-
-    QSaveFile save_file(filename);
-    if (!save_file.open(QIODevice::WriteOnly)) {
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::FileOpenFailed,
-            QStringLiteral("Failed to open C file '%1' for writing: %2")
-                .arg(filename, save_file.errorString()));
-    }
-
-    QTextStream out(&save_file);
-    out << "/* Exported by VChar64 " << VCHAR64_VERSION << " */\n";
-    out << "#include <stdint.h>\n\n";
-
-    QSet<QString> used_macros;
-    bool wrote_macro_header = false;
-    for (int material_id = 0; material_id < vchar64::MaterialPalette::kMaterialCount; ++material_id) {
-        const QString base_macro = material_palette.macroIdentifier(material_id);
-        if (base_macro.isEmpty()) {
-            continue;
-        }
-        const QString macro = DeduplicateMacroIdentifier(base_macro, material_id, used_macros);
-        if (!wrote_macro_header) {
-            out << "/* Material IDs */\n";
-            wrote_macro_header = true;
-        }
-        out << "#define " << macro << " " << material_id << "U\n";
-    }
-    if (wrote_macro_header) {
-        out << "\n";
-    }
-
-    const QString identifier = sanitizeCIdentifier(label);
-    out << "const uint8_t " << identifier << "[" << buffer_size << "] = {\n";
-    constexpr size_t kColumns = 16U;
-    for (size_t offset = 0U; offset < buffer_size; offset += kColumns) {
-        const size_t row_count = std::min(kColumns, buffer_size - offset);
-        out << "    ";
-        for (size_t i = 0U; i < row_count; ++i) {
-            out << "0x" << QString::number(buffer[offset + i], 16).rightJustified(2, QLatin1Char('0'));
-            if (offset + i + 1U < buffer_size) {
-                out << ", ";
-            }
-        }
-        out << "\n";
-    }
-    out << "};\n";
-    out.flush();
-
-    if (out.status() != QTextStream::Ok || save_file.error() != QFileDevice::NoError) {
-        const QString error_message = save_file.errorString();
-        save_file.cancelWriting();
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::FileWriteFailed,
-            QStringLiteral("Stream error while writing C file '%1': %2").arg(filename, error_message));
-    }
-    const qint64 bytes_written = save_file.pos();
-    if (!save_file.commit()) {
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::FileCommitFailed,
-            QStringLiteral("Failed to commit C file '%1': %2").arg(filename, save_file.errorString()));
-    }
-    return vchar64::Result<qint64>::ok(bytes_written);
+    return SaveCImpl<uint8_t>(
+        filename,
+        buffer,
+        buffer_size,
+        label,
+        QStringLiteral("C"),
+        QStringLiteral("Cannot export empty C materials array"),
+        0U,
+        nullptr,
+        &material_palette);
 }
 
 vchar64::Result<qint64> StateExport::savePNG(

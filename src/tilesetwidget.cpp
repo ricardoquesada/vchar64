@@ -47,6 +47,7 @@ limitations under the License.
 #include <QString>
 #include <QWidget>
 
+#include "canvaspainting.h"
 #include "core/documentimagerenderer.h"
 #include "core/indexformat.h"
 #include "core/materialpalette.h"
@@ -670,26 +671,17 @@ void TilesetWidget::paintEvent(QPaintEvent* event)
                     if (char_index < 0) {
                         continue;
                     }
-                    const uint8_t material_id = state->getCharMaterial(char_index);
-                    QColor overlay = material_palette.colorForId(material_id);
-                    if (overlay.alpha() == 0) {
-                        continue;
-                    }
-                    overlay.setAlpha(120);
                     const QRectF char_rect(
                         static_cast<qreal>(base_x + sub_x * 8),
                         static_cast<qreal>(base_y + sub_y * 8),
                         8.0,
                         8.0);
-                    painter.fillRect(char_rect, overlay);
-                    if (draw_labels) {
-                        painter.setPen(QColor(255, 255, 255, 230));
-                        painter.drawText(
-                            char_rect,
-                            Qt::AlignCenter,
-                            QString::number(static_cast<int>(material_id), 16).toUpper());
-                        painter.setPen(Qt::NoPen);
-                    }
+                    vchar64::ui::PaintMaterialVisionCharCell(
+                        painter,
+                        char_rect,
+                        state->getCharMaterial(char_index),
+                        material_palette,
+                        draw_labels);
                 }
             }
         }
@@ -876,17 +868,7 @@ void TilesetWidget::paintFocus(QPainter& painter)
         return;
     }
 
-    QPen focus_pen;
-    focus_pen.setColor({ 149, 195, 244, 255 });
-    focus_pen.setWidthF(3.0);
-    focus_pen.setCosmetic(true);
-    focus_pen.setStyle(Qt::PenStyle::SolidLine);
-    painter.setPen(focus_pen);
-
-    painter.drawLine(kOffset - 1, kOffset - 1, kOffset - 1, _rows * 8 + kOffset);
-    painter.drawLine(_columns * 8 + kOffset, kOffset - 1, _columns * 8 + kOffset, _rows * 8 + kOffset);
-    painter.drawLine(kOffset - 1, kOffset - 1, _columns * 8 + 1, kOffset - 1);
-    painter.drawLine(kOffset - 1, _rows * 8 + kOffset, _columns * 8 + kOffset, _rows * 8 + kOffset);
+    vchar64::ui::PaintGridFocusFrame(painter, _columns, _rows, kOffset);
 }
 
 void TilesetWidget::paintSelectedTile(QPainter& painter)
@@ -900,29 +882,13 @@ void TilesetWidget::paintSelectedTile(QPainter& painter)
     const int tile_width = std::max(1, tile_properties.size.width());
     const int tile_height = std::max(1, tile_properties.size.height());
 
-    QPen selection_pen;
-    selection_pen.setWidthF(2.0);
-    selection_pen.setCosmetic(true);
-    selection_pen.setColor({ 149, 195, 244, 255 });
-    selection_pen.setStyle(Qt::PenStyle::SolidLine);
-    painter.setPen(selection_pen);
-
-    if (_selection.active) {
-        const QRect selection_rect = _selection.normalizedRect(_cursorPos);
-        painter.setBrush(QColor(149, 195, 244, 64));
-        painter.drawRect(
-            selection_rect.x() * 8 * tile_width + kOffset,
-            selection_rect.y() * 8 * tile_height + kOffset,
-            selection_rect.width() * 8 * tile_width,
-            selection_rect.height() * 8 * tile_height);
-    } else {
-        painter.setBrush(QColor(128, 0, 0, 0));
-        painter.drawRect(
-            _cursorPos.x() * 8 * tile_width + kOffset,
-            _cursorPos.y() * 8 * tile_height + kOffset,
-            8 * tile_width,
-            8 * tile_height);
-    }
+    vchar64::ui::PaintGridSelectionMarquee(
+        painter,
+        _selection,
+        _cursorPos,
+        8 * tile_width,
+        8 * tile_height,
+        kOffset);
 }
 
 void TilesetWidget::attachToScrollAreaViewport()

@@ -97,14 +97,6 @@ constexpr unsigned int kMulticolorBit3Flag = 0x08U;
     return bits;
 }
 
-// Packs upper (`VmxHi`) and lower (`VmxLo`) 4-bit C64 colors into one Screen RAM byte.
-[[nodiscard]] constexpr uint8_t PackScreenColor(uint8_t hi_nibble, uint8_t lo_nibble) noexcept
-{
-    return static_cast<uint8_t>(
-        ((static_cast<unsigned int>(hi_nibble) & kColorNibbleMask) << 4U)
-        | (static_cast<unsigned int>(lo_nibble) & kColorNibbleMask));
-}
-
 // Converts an RGB32 pixel to Rec. 601 integer luma (`0..255`), neutralizing LCD subpixel fringes.
 [[nodiscard]] uint8_t ExtractRgb32Luma(QRgb pixel) noexcept
 {
@@ -134,16 +126,6 @@ constexpr unsigned int kMulticolorBit3Flag = 0x08U;
         return base_left + (free_space * 0.5);
     }
     return base_left + (free_space * 0.5);
-}
-
-// Counts differing 2-bit pixel pairs between two packed 64-bit Multicolor glyphs in 4 instructions.
-// Because every differing pair contributes at least `1^2 = 1` to squared pen-index distance, this
-// count is an exact admissible lower bound for `ComputeTwoBppSquaredDistance`.
-[[nodiscard]] double ComputeTwoBppLowerBound(uint64_t bits_a, uint64_t bits_b) noexcept
-{
-    const uint64_t diff = bits_a ^ bits_b;
-    const uint64_t differing_pairs = (diff | (diff >> 1U)) & 0x5555555555555555ULL;
-    return static_cast<double>(std::popcount(differing_pairs));
 }
 
 // Computes exact sum of squared 2-bit pen-index differences across all 32 Multicolor pixel pairs.
@@ -554,7 +536,6 @@ Result<RasterizedFontSet> rasterizeFontGlyphs(
     result.tileHeightChars = tile_height_chars;
     result.cellPixelWidth = cell_pixel_width;
     result.autoTileWidthChars = auto_tile_width_chars;
-    result.resolvedPixelSize = resolved_pixel_size;
     result.glyphs.reserve(static_cast<size_t>(glyph_count));
 
     for (int index = 0; index < glyph_count; ++index) {
@@ -764,7 +745,6 @@ Result<FontImportOutput> convertRasterizedFontToState(
     stats.tileSizeChars = QSize(tile_width, tile_height);
     stats.glyphCount = glyph_count;
     stats.autoTileWidthChars = rasterized.autoTileWidthChars;
-    stats.resolvedPixelSize = rasterized.resolvedPixelSize;
     stats.clippedGlyphCount = rasterized.clippedGlyphCount;
     stats.uniqueCharsBeforeMerge = unique_count;
     stats.charLimit = char_limit;
@@ -832,7 +812,7 @@ Result<FontImportOutput> convertRasterizedFontToState(
                 },
                 survivors,
                 [&](int lhs, int rhs) -> double {
-                    return ComputeTwoBppLowerBound(
+                    return vchar64::ComputeTwoBppLowerBound(
                         packed_bits[static_cast<size_t>(lhs)],
                         packed_bits[static_cast<size_t>(rhs)]);
                 });
@@ -885,8 +865,8 @@ Result<FontImportOutput> convertRasterizedFontToState(
     std::vector<State::ScreenColorMapBuffer> screen_color_maps;
     if (is_bitmap) {
         const uint8_t packed_screen_color = is_bitmap_hires
-            ? PackScreenColor(foreground_color, background_color)
-            : PackScreenColor(multicolor1_color, multicolor2_color);
+            ? State::packScreenColor(foreground_color, background_color)
+            : State::packScreenColor(multicolor1_color, multicolor2_color);
         tile_screen_colors = State::makeDefaultTileScreenColorsBuffer(max_allowed_tiles);
         std::fill_n(tile_screen_colors.begin(), static_cast<size_t>(glyph_count), packed_screen_color);
         screen_color_maps.emplace_back(total_map_cells, packed_screen_color);

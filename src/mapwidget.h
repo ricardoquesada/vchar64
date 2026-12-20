@@ -73,10 +73,8 @@ public:
     [[nodiscard]] bool isMaterialVisionEnabled() const noexcept { return _displayMaterialVision; }
     // Toggles the Entity and Trigger Zone overlay across all map modes.
     void enableDisplayEntities(bool enabled);
-    [[nodiscard]] bool isDisplayEntitiesEnabled() const noexcept { return _displayEntities; }
     // Toggles authentic PAL horizontal chroma bleed and CRT scanline preview.
     void enableCrtPreview(bool enabled);
-    [[nodiscard]] bool isCrtPreviewEnabled() const noexcept { return _displayCrtPreview; }
     // Starts or stops live 50/60 Hz playback of tile and charset pixel-cycling
     // animations.
     void setAnimationPlaying(bool playing);
@@ -89,17 +87,14 @@ public:
 
     // Sets the active multi-tile brush stamp captured from Tileset or Map.
     void setActiveStamp(const vchar64::TileStamp& stamp);
-    [[nodiscard]] const vchar64::TileStamp& activeStamp() const noexcept { return _activeStamp; }
     // Enables or disables Random Stamp mode when painting or filling with a
     // multi-tile stamp.
     void setRandomStampMode(bool enabled);
-    [[nodiscard]] bool isRandomStampMode() const noexcept { return _randomStampMode; }
     // Stores the active stamp (or current selection in Select mode) into Stamp
     // Memory slot 0..8.
     void storeStampSlot(int slotIndex);
     // Recalls Stamp Memory slot 0..8 as the active brush stamp.
     bool recallStampSlot(int slotIndex);
-    [[nodiscard]] const vchar64::StampMemory& stampMemory() const noexcept { return _stampMemory; }
 
     // Selects the active TerrainSet index and 1-based terrain ID used by
     // TERRAIN_MODE.
@@ -162,9 +157,6 @@ signals:
     // Emitted when an in-canvas shortcut (for example, Escape in Text mode)
     // requests switching tools.
     void modeChangeRequested(MapWidget::MapMode mode);
-    // Emitted when the active multi-tile stamp changes (for example, RMB drag
-    // capture or slot recall).
-    void activeStampChanged(const vchar64::TileStamp& stamp);
 
 protected:
     [[nodiscard]] QSizeF contentSize() const override;
@@ -210,6 +202,14 @@ private:
         const State& state,
         const QPoint& origin,
         std::vector<State::MapCellEdit>* outEdits);
+    // Builds a single-cell MapCellEdit from _activeStamp (random pick or
+    // wrapped (deltaX, deltaY) offset), preserving per-cell stamp colors.
+    [[nodiscard]] State::MapCellEdit makeStampCellEdit(
+        const State& state,
+        const QPoint& coord,
+        int deltaX,
+        int deltaY,
+        bool useRandom);
     // Builds a single-cell MapCellEdit using tileIndex and optional stamp or
     // active $D800/Screen colors.
     [[nodiscard]] State::MapCellEdit makeCellEdit(

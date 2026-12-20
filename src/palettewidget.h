@@ -36,8 +36,6 @@ class PaletteWidget : public QWidget {
 public:
     explicit PaletteWidget(QWidget* parent);
 
-    [[nodiscard]] bool isLuminanceOrder() const noexcept { return _luminanceOrder; }
-
 public slots:
     // Binds the palette picker to the currently active MDI State (or nullptr).
     void setActiveState(State* state);

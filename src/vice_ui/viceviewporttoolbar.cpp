@@ -72,7 +72,6 @@ ViceViewportToolbar::~ViceViewportToolbar() = default;
 
 void ViceViewportToolbar::setStage(StageKind stage)
 {
-    _stage = stage;
     const bool is_tileset = (stage == StageKind::kTileset);
     const bool is_map = (stage == StageKind::kMap);
 

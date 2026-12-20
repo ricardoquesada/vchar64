@@ -1133,15 +1133,6 @@ void QuantizeKoalaCell(
     }
 }
 
-// Packs upper (`vmx_hi`) and lower (`vmx_lo`) 4-bit C64 color nibbles into one
-// VIC-II Screen RAM byte.
-[[nodiscard]] uint8_t PackScreenColor(uint8_t vmx_hi, uint8_t vmx_lo) noexcept
-{
-    return static_cast<uint8_t>(
-        ((static_cast<unsigned int>(vmx_hi) & kColorNibbleMask) << 4U)
-        | (static_cast<unsigned int>(vmx_lo) & kColorNibbleMask));
-}
-
 // Computes distances from `pixel` to all 16 C64 palette entries while reusing
 // `cached_pixel_lab` when non-null (otherwise converting to CIELAB at most once).
 [[nodiscard]] std::array<double, kColorCount> ComputePixelPaletteDistances(
@@ -1534,7 +1525,7 @@ void SolveTilePlacements(
     const int tile_area = grid.tile_width * grid.tile_height;
     const int max_foreground = grid.is_text_multicolor ? 8 : kColorCount;
     const uint8_t inactive_screen_color = grid.is_bitmap_hires
-        ? PackScreenColor(grid.alpha_matte_color, grid.alpha_matte_color)
+        ? State::packScreenColor(grid.alpha_matte_color, grid.alpha_matte_color)
         : State::kDefaultScreenColor;
 
     for (int tile_y = 0; tile_y < grid.map_height; ++tile_y) {
@@ -1557,7 +1548,7 @@ void SolveTilePlacements(
                     const std::vector<std::array<double, kColorCount>> distances = BuildPlacementPixelDistances(
                         grid, base_char_x, base_char_y);
                     const BitmapHiResPair pair = SolveBitmapHiResPairFromDists(distances);
-                    placement.screen_color = PackScreenColor(pair.vmx_hi, pair.vmx_lo);
+                    placement.screen_color = State::packScreenColor(pair.vmx_hi, pair.vmx_lo);
                 }
                 placement.foreground = solved_global_fg;
                 continue;
@@ -1572,7 +1563,7 @@ void SolveTilePlacements(
                         grid, base_char_x, base_char_y);
                     const BitmapMulticolorTriplet triplet = SolveBitmapMulticolorTripletFromDists(
                         distances, resolved_bg[0]);
-                    placement.screen_color = PackScreenColor(triplet.vmx_hi, triplet.vmx_lo);
+                    placement.screen_color = State::packScreenColor(triplet.vmx_hi, triplet.vmx_lo);
                     placement.foreground = triplet.cmx_lo;
                 }
                 continue;
@@ -1976,16 +1967,6 @@ void QuantizePlacementsToGlyphs(
     }
 }
 
-// Counts differing 2-bit pixel pairs between two packed 64-bit Multicolor glyphs in
-// 4 instructions. Because every differing pair adds `0.5 * (lhs_err + rhs_err) + 1.0 >= 1.0`,
-// this count is an exact admissible lower bound for `ComputeGlyphPairError` in Multicolor modes.
-[[nodiscard]] double ComputeTwoBppLowerBound(uint64_t bits_a, uint64_t bits_b) noexcept
-{
-    const uint64_t diff = bits_a ^ bits_b;
-    const uint64_t differing_pairs = (diff | (diff >> 1U)) & 0x5555555555555555ULL;
-    return static_cast<double>(std::popcount(differing_pairs));
-}
-
 // Computes symmetric perceptual merge error between two glyphs: Hamming bit distance
 // in Text Hi-Res/ECM, contrast-weighted Hamming in Bitmap Hi-Res, or CIELAB Delta-E^2
 // over 2bpp pixel pairs in Text/Bitmap Multicolor using each glyph's representative colors.
@@ -2117,7 +2098,7 @@ void QuantizePlacementsToGlyphs(
             pair_error,
             out_survivors,
             [&](int lhs, int rhs) -> double {
-                return ComputeTwoBppLowerBound(
+                return vchar64::ComputeTwoBppLowerBound(
                     packed_bits[static_cast<size_t>(lhs)],
                     packed_bits[static_cast<size_t>(rhs)]);
             });
@@ -2363,7 +2344,7 @@ void RenderTilePixelsInto(
         UniqueGlyphEntry blank_entry;
         blank_entry.weight = kReservedBlankWeight;
         if (grid.is_bitmap_hires) {
-            blank_entry.representative_screen_color = PackScreenColor(grid.alpha_matte_color, grid.alpha_matte_color);
+            blank_entry.representative_screen_color = State::packScreenColor(grid.alpha_matte_color, grid.alpha_matte_color);
         }
         glyph_to_id.emplace(0ULL, 0);
         unique_glyphs.push_back(blank_entry);
@@ -2443,7 +2424,7 @@ void RenderTilePixelsInto(
                     }
                 }
                 if (best_hi_count > 0 || best_lo_count > 0) {
-                    unique_entry.representative_screen_color = PackScreenColor(
+                    unique_entry.representative_screen_color = State::packScreenColor(
                         static_cast<uint8_t>(best_hi),
                         static_cast<uint8_t>(best_lo));
                 }
@@ -2532,7 +2513,7 @@ void RenderTilePixelsInto(
     const int max_allowed_tiles = State::maxAllowedTiles(options.characterMode);
     const size_t row_bytes = static_cast<size_t>(tile_area) * sizeof(uint16_t);
     const uint8_t inactive_screen_color = grid.is_bitmap_hires
-        ? PackScreenColor(grid.alpha_matte_color, grid.alpha_matte_color)
+        ? State::packScreenColor(grid.alpha_matte_color, grid.alpha_matte_color)
         : State::kDefaultScreenColor;
 
     State::MapBuffer map_cells(static_cast<size_t>(total_placements), 0U);
@@ -2931,7 +2912,7 @@ void RenderTilePixelsInto(
     uint8_t solved_global_fg = is_text_multicolor
         ? static_cast<uint8_t>(options.manualGlobalForeground & kMulticolorColorMask)
         : static_cast<uint8_t>(options.manualGlobalForeground & kColorNibbleMask);
-    uint8_t solved_global_screen_color = PackScreenColor(resolved_bg[1], resolved_bg[2]);
+    uint8_t solved_global_screen_color = State::packScreenColor(resolved_bg[1], resolved_bg[2]);
 
     if (is_bitmap_hires) {
         if (options.foregroundColorMode == State::FOREGROUND_COLOR_GLOBAL) {
@@ -2943,7 +2924,7 @@ void RenderTilePixelsInto(
                 resolved_bg[1] = global_pair.vmx_hi;
                 resolved_bg[2] = global_pair.vmx_lo;
             }
-            solved_global_screen_color = PackScreenColor(resolved_bg[1], resolved_bg[2]);
+            solved_global_screen_color = State::packScreenColor(resolved_bg[1], resolved_bg[2]);
         }
     } else if (is_bitmap_multicolor) {
         if (options.foregroundColorMode == State::FOREGROUND_COLOR_GLOBAL) {
@@ -2958,7 +2939,7 @@ void RenderTilePixelsInto(
                 resolved_bg[2] = global_triplet.vmx_lo;
                 solved_global_fg = global_triplet.cmx_lo;
             }
-            solved_global_screen_color = PackScreenColor(resolved_bg[1], resolved_bg[2]);
+            solved_global_screen_color = State::packScreenColor(resolved_bg[1], resolved_bg[2]);
         }
     } else if (options.foregroundColorMode == State::FOREGROUND_COLOR_GLOBAL
         && options.registerMode != vchar64::RegisterSelectionMode::kManual) {

@@ -74,7 +74,6 @@ public:
     [[nodiscard]] EditMode editMode() const noexcept;
     // Sets the pixel brush size (`1` for 1x1 pixel, `2` for 2x2 pixel block).
     void setBrushSize(int size);
-    [[nodiscard]] int brushSize() const noexcept { return _brushSize; }
 
 public slots:
     // Rebinds the inspector to `state` (or `nullptr` when all documents close).

@@ -432,17 +432,15 @@ struct ScopedDarkFusionThemeRestore {
     return WriteC64ViceSnapshot(path, *c64_mem, *vic, /*cia2_ora=*/0x03U);
 }
 
-// RAII guard isolating live QSettings VICE snapshot path, snapshot directory,
-// dialog geometry, sidebar visibility, and any test-created VICE rip presets
+// RAII guard isolating live QSettings VICE snapshot directory,
+// dialog geometry, and any test-created VICE rip presets
 // so GUI tests never pollute user preferences.
 class ScopedVicePreferencesGuard {
 public:
     ScopedVicePreferencesGuard()
-        : old_last_snapshot_path_(Preferences::getInstance().getLastViceSnapshotPath())
-        , old_snapshot_dir_(Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Snapshot))
+        : old_snapshot_dir_(Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Snapshot))
         , old_last_dir_(Preferences::getInstance().getLastUsedDirectory())
         , old_vice_dialog_geometry_(Preferences::getInstance().getViceDialogGeometry())
-        , old_vice_sidebar_visible_(Preferences::getInstance().getViceSidebarVisible())
     {
     }
 
@@ -454,9 +452,7 @@ public:
         }
         preferences.setLastDirectory(Preferences::FileDialogKind::Snapshot, old_snapshot_dir_);
         preferences.setLastUsedDirectory(old_last_dir_);
-        preferences.setLastViceSnapshotPath(old_last_snapshot_path_);
         preferences.setViceDialogGeometry(old_vice_dialog_geometry_);
-        preferences.setViceSidebarVisible(old_vice_sidebar_visible_);
     }
 
     ScopedVicePreferencesGuard(const ScopedVicePreferencesGuard&) = delete;
@@ -468,12 +464,115 @@ public:
     }
 
 private:
-    QString old_last_snapshot_path_;
     QString old_snapshot_dir_;
     QString old_last_dir_;
     QByteArray old_vice_dialog_geometry_;
-    bool old_vice_sidebar_visible_ = true;
     QStringList tracked_presets_;
+};
+
+// Minimal deterministic QNetworkReply returning either a fixed HTTPS JSON body
+// or a simulated network error so GUI updater tests exercise
+// AutoUpdater::NetworkWorker without network I/O.
+class StubReleaseReply final : public QNetworkReply {
+public:
+    StubReleaseReply(
+        const QNetworkRequest& request,
+        QByteArray body,
+        QString error_string = QString(),
+        QObject* parent = nullptr)
+        : QNetworkReply(parent)
+        , _body(std::move(body))
+        , _errorString(std::move(error_string))
+    {
+        setRequest(request);
+        setUrl(request.url());
+        setOperation(QNetworkAccessManager::GetOperation);
+        if (_errorString.isEmpty()) {
+            setAttribute(QNetworkRequest::HttpStatusCodeAttribute, 200);
+            setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+        }
+        open(QIODevice::ReadOnly | QIODevice::Unbuffered);
+        QTimer::singleShot(0, this, [this]() {
+            if (_aborted) {
+                return;
+            }
+            if (!_errorString.isEmpty()) {
+                setError(QNetworkReply::UnknownNetworkError, _errorString);
+                setFinished(true);
+                emit errorOccurred(QNetworkReply::UnknownNetworkError);
+                emit finished();
+                return;
+            }
+            emit readyRead();
+            setFinished(true);
+            emit finished();
+        });
+    }
+
+    void abort() override
+    {
+        if (_aborted) {
+            return;
+        }
+        _aborted = true;
+        setError(QNetworkReply::OperationCanceledError, QStringLiteral("Aborted"));
+        setFinished(true);
+        emit finished();
+    }
+
+    [[nodiscard]] bool isSequential() const override { return true; }
+
+    [[nodiscard]] qint64 bytesAvailable() const override
+    {
+        return (_body.size() - _offset) + QNetworkReply::bytesAvailable();
+    }
+
+protected:
+    qint64 readData(char* data, qint64 max_size) override
+    {
+        if (_offset >= _body.size() || max_size <= 0) {
+            return 0;
+        }
+        const qint64 available = _body.size() - _offset;
+        const qint64 to_copy = std::min(available, max_size);
+        std::memcpy(data, _body.constData() + _offset, static_cast<size_t>(to_copy));
+        _offset += to_copy;
+        return to_copy;
+    }
+
+private:
+    QByteArray _body;
+    QString _errorString;
+    qint64 _offset = 0;
+    bool _aborted = false;
+};
+
+class StubReleaseNetworkManager final : public QNetworkAccessManager {
+public:
+    explicit StubReleaseNetworkManager(
+        QByteArray body,
+        QString error_string = QString(),
+        QObject* parent = nullptr)
+        : QNetworkAccessManager(parent)
+        , _body(std::move(body))
+        , _errorString(std::move(error_string))
+    {
+    }
+
+protected:
+    QNetworkReply* createRequest(
+        Operation op,
+        const QNetworkRequest& request,
+        QIODevice* outgoing_data = nullptr) override
+    {
+        Q_UNUSED(op)
+        Q_UNUSED(outgoing_data)
+        return new StubReleaseReply(request, _body, _errorString, this);
+    }
+
+private:
+    QByteArray _body;
+    QString _errorString;
 };
 
 // Minimal parent widget counting mousePressEvent deliveries to verify
@@ -748,7 +847,6 @@ private slots:
     void testEntitiesEndToEnd();
     void testAnimationsKeyMapsProfilesAndViceDialog();
     void testColorRectWidgetEventPropagationAcrossImportDialogs();
-    void testImportImagePreviewWidgetHoverAndWheelScrub();
     void testViceDialogModesColorPreservationPresetsAndCreateNew();
     void testMainWindowViceIncrementalMergeUndoRedo();
     void testViceDialogTab3MapRipperRamboAndFullAssetMerge();
@@ -981,7 +1079,6 @@ void TestGuiWorkflows::testAnimationsKeyMapsProfilesAndViceDialog()
     QCOMPARE(profile_dialog.selectedPlatform(), vchar64::HardwarePlatform::kC64VicII);
 
     ScopedVicePreferencesGuard prefs_guard;
-    Preferences::getInstance().setLastViceSnapshotPath(QString());
 
     QTemporaryDir vsf_dir;
     QVERIFY(vsf_dir.isValid());
@@ -1084,126 +1181,9 @@ void TestGuiWorkflows::testColorRectWidgetEventPropagationAcrossImportDialogs()
     }
 }
 
-void TestGuiWorkflows::testImportImagePreviewWidgetHoverAndWheelScrub()
-{
-    ImportImagePreviewWidget preview;
-    preview.resize(320, 320);
-    QImage sample(160, 160, QImage::Format_ARGB32);
-    sample.fill(Qt::blue);
-    preview.setImage(sample);
-    preview.show();
-    QApplication::processEvents();
-
-    // 1. Default-off safety: wheel events remain unaccepted when scrubbing is off.
-    {
-        QWheelEvent wheel_off(
-            QPointF(160.0, 160.0),
-            QPointF(160.0, 160.0),
-            QPoint(0, 0),
-            QPoint(0, 120),
-            Qt::NoButton,
-            Qt::NoModifier,
-            Qt::NoScrollPhase,
-            false);
-        wheel_off.setAccepted(false);
-        QApplication::sendEvent(&preview, &wheel_off);
-        QVERIFY(!wheel_off.isAccepted());
-    }
-
-    // 2. Hover tracking with _cellPixelSize = 16x16 and deduplication.
-    preview.setCellPixelSize(QSize(16, 16));
-    preview.setHoverTrackingEnabled(true);
-    preview.resize(400, 320);
-    QApplication::processEvents();
-
-    QSignalSpy hover_spy(&preview, &ImportImagePreviewWidget::hoveredCellChanged);
-
-    const auto send_move = [&preview](qreal pos_x, qreal pos_y) {
-        QMouseEvent move_event(
-            QEvent::MouseMove,
-            QPointF(pos_x, pos_y),
-            QPointF(pos_x, pos_y),
-            Qt::NoButton,
-            Qt::NoButton,
-            Qt::NoModifier);
-        QApplication::sendEvent(&preview, &move_event);
-    };
-
-    // targetRect is centered at x in [40, 360], y in [0, 320], pitch = 32x32 screen px.
-    send_move(40.0 + 32.0 * 2.0 + 5.0, 32.0 * 3.0 + 5.0);
-    QCOMPARE(hover_spy.count(), 1);
-    QCOMPARE(hover_spy.last().at(0).toPoint(), QPoint(2, 3));
-
-    // Same cell -> deduplicated (no duplicate signal).
-    send_move(40.0 + 32.0 * 2.0 + 20.0, 32.0 * 3.0 + 20.0);
-    QCOMPARE(hover_spy.count(), 1);
-
-    // Outside targetRect (left letterbox margin) -> QPoint(-1, -1).
-    send_move(10.0, 100.0);
-    QCOMPARE(hover_spy.count(), 2);
-    QCOMPARE(hover_spy.last().at(0).toPoint(), QPoint(-1, -1));
-
-    // Back inside (0, 0), then leaveEvent -> QPoint(-1, -1).
-    send_move(45.0, 5.0);
-    QCOMPARE(hover_spy.last().at(0).toPoint(), QPoint(0, 0));
-    QEvent leave_event(QEvent::Leave);
-    QApplication::sendEvent(&preview, &leave_event);
-    QCOMPARE(hover_spy.last().at(0).toPoint(), QPoint(-1, -1));
-
-    // Back inside (0, 0), then clearImage() -> QPoint(-1, -1).
-    send_move(45.0, 5.0);
-    QCOMPARE(hover_spy.last().at(0).toPoint(), QPoint(0, 0));
-    preview.clearImage();
-    QCOMPARE(hover_spy.last().at(0).toPoint(), QPoint(-1, -1));
-
-    // Restore image, hover (0, 0), then setImage(QImage()) -> QPoint(-1, -1).
-    preview.setImage(sample);
-    send_move(45.0, 5.0);
-    QCOMPARE(hover_spy.last().at(0).toPoint(), QPoint(0, 0));
-    preview.setImage(QImage());
-    QCOMPARE(hover_spy.last().at(0).toPoint(), QPoint(-1, -1));
-
-    // 3. macOS trackpad fractional wheel accumulation & accumulator reset on disable.
-    preview.setImage(sample);
-    preview.setWheelScrubEnabled(true);
-    QSignalSpy wheel_spy(&preview, &ImportImagePreviewWidget::wheelStepped);
-
-    const auto send_wheel = [&preview](int delta_y) -> bool {
-        QWheelEvent wheel_event(
-            QPointF(200.0, 160.0),
-            QPointF(200.0, 160.0),
-            QPoint(0, 0),
-            QPoint(0, delta_y),
-            Qt::NoButton,
-            Qt::NoModifier,
-            Qt::NoScrollPhase,
-            false);
-        wheel_event.setAccepted(false);
-        QApplication::sendEvent(&preview, &wheel_event);
-        return wheel_event.isAccepted();
-    };
-
-    QVERIFY(send_wheel(40));
-    QCOMPARE(wheel_spy.count(), 0);
-    QVERIFY(send_wheel(40));
-    QCOMPARE(wheel_spy.count(), 0);
-    QVERIFY(send_wheel(40));
-    QCOMPARE(wheel_spy.count(), 1);
-    QCOMPARE(wheel_spy.takeFirst().at(0).toInt(), 1);
-
-    // Partial negative delta followed by disable/re-enable resets accumulator.
-    QVERIFY(send_wheel(-60));
-    QCOMPARE(wheel_spy.count(), 0);
-    preview.setWheelScrubEnabled(false);
-    preview.setWheelScrubEnabled(true);
-    QVERIFY(send_wheel(-60));
-    QCOMPARE(wheel_spy.count(), 0);
-}
-
 void TestGuiWorkflows::testViceDialogModesColorPreservationPresetsAndCreateNew()
 {
     ScopedVicePreferencesGuard prefs_guard;
-    Preferences::getInstance().setLastViceSnapshotPath(QString());
 
     MainWindow* const main_window = MainWindow::getInstance();
     QTemporaryDir temp_dir;
@@ -1231,9 +1211,11 @@ void TestGuiWorkflows::testViceDialogModesColorPreservationPresetsAndCreateNew()
         QCOMPARE(stage_stack->currentIndex(), 0);
         QCOMPARE(stage_tabs->currentIndex(), 0);
 
-        // Accept to persist last snapshot directory and path.
+        // Accept to persist last snapshot directory.
         vice_dialog.accept();
-        QCOMPARE(Preferences::getInstance().getLastViceSnapshotPath(), demo_vsf);
+        QCOMPARE(
+            Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Snapshot),
+            QFileInfo(demo_vsf).absolutePath());
     }
 
     // Fresh dialog without preselected_path opens cleanly empty (does not auto-open last .vsf).
@@ -1245,22 +1227,6 @@ void TestGuiWorkflows::testViceDialogModesColorPreservationPresetsAndCreateNew()
         QVERIFY(import_button != nullptr);
         QVERIFY(!import_button->isEnabled());
     }
-
-    // Deleted last-snapshot file causes no crash and leaves empty/invalid state.
-    {
-        const QString transient_vsf = temp_dir.filePath(QStringLiteral("transient.vsf"));
-        QVERIFY(WriteSyntheticViceSnapshot(transient_vsf, false, 0x00U));
-        Preferences::getInstance().setLastViceSnapshotPath(transient_vsf);
-        QVERIFY(QFile::remove(transient_vsf));
-
-        ImportVICEDialog missing_dialog(main_window);
-        QVERIFY(missing_dialog.previewState() == nullptr);
-        QVERIFY(missing_dialog.getFilepath().isEmpty());
-        const QPushButton* const import_button = missing_dialog.findChild<QPushButton*>(QStringLiteral("importButton"));
-        QVERIFY(import_button != nullptr);
-        QVERIFY(!import_button->isEnabled());
-    }
-    Preferences::getInstance().setLastViceSnapshotPath(QString());
 
     // 2. D5 Color Override Preservation (FG Global toggle + swatch override + Reset Colors).
     {
@@ -1848,9 +1814,8 @@ void TestGuiWorkflows::testViceDialogModesColorPreservationPresetsAndCreateNew()
         QCOMPARE(preset_bitmap_screen_spin->maximum(), 0xFC00);
     }
 
-    // 8. Regression (Ponytail #3): Constructor preselected_path bypasses saved lastViceSnapshotPath.
+    // 8. Regression (Ponytail #3): Constructor preselected_path loads directly and rejects missing files.
     {
-        Preferences::getInstance().setLastViceSnapshotPath(bitmap_vsf);
         ImportVICEDialog vice_dialog(main_window, &active_text_state, QStringLiteral("commando"), demo_vsf);
         QCOMPARE(vice_dialog.getFilepath(), demo_vsf);
         QVERIFY(vice_dialog.previewState() != nullptr);
@@ -1902,7 +1867,6 @@ void TestGuiWorkflows::testMainWindowViceIncrementalMergeUndoRedo()
     QVERIFY(vsf_temp_dir.isValid());
     const QString vsf_path = vsf_temp_dir.filePath(QStringLiteral("merge_target.vsf"));
     QVERIFY(WriteDemoViceSnapshot(vsf_path));
-    Preferences::getInstance().setLastViceSnapshotPath(vsf_path);
 
     bool dialog_driven = false;
     bool opened_empty = false;
@@ -1966,7 +1930,6 @@ void TestGuiWorkflows::testMainWindowViceIncrementalMergeUndoRedo()
 void TestGuiWorkflows::testViceDialogTab3MapRipperRamboAndFullAssetMerge()
 {
     ScopedVicePreferencesGuard prefs_guard;
-    Preferences::getInstance().setLastViceSnapshotPath(QString());
 
     const QString rambo_path = QStringLiteral(SOURCE_DIR "/tests/rambo-hiscores.vsf");
     QVERIFY2(QFileInfo::exists(rambo_path), qPrintable(rambo_path));
@@ -2106,17 +2069,12 @@ void TestGuiWorkflows::testViceStudioWidgetsStandalone()
 {
     ScopedVicePreferencesGuard prefs_guard;
 
-    // 1. Preferences persistence for VICE Studio geometry & sidebar visibility.
+    // 1. Preferences persistence for VICE Studio geometry.
     {
         Preferences& preferences = Preferences::getInstance();
         const QByteArray sample_geometry("vchar64_vice_studio_geom_payload");
         preferences.setViceDialogGeometry(sample_geometry);
         QCOMPARE(preferences.getViceDialogGeometry(), sample_geometry);
-
-        preferences.setViceSidebarVisible(false);
-        QCOMPARE(preferences.getViceSidebarVisible(), false);
-        preferences.setViceSidebarVisible(true);
-        QCOMPARE(preferences.getViceSidebarVisible(), true);
     }
 
     // 2. ViceViewportCanvas: Bitmap Multicolor renderedCharsetImage() preserves per-cell colors.
@@ -2394,7 +2352,6 @@ void TestGuiWorkflows::testViceStudioWidgetsStandalone()
         QVERIFY(!TileAtlasCache::canCacheAtlas(over_cap_state, true));
 
         TileAtlasCache over_cap_atlas;
-        canvas.setCustomMapActive(false);
         canvas.setViewMode(ViceViewportCanvas::ViewMode::WorldMap);
         canvas.setSource(&over_cap_state, &over_cap_atlas);
         canvas.setZoomFactor(1.0, std::nullopt);
@@ -2742,9 +2699,7 @@ void TestGuiWorkflows::testViceStudioWidgetsStandalone()
 void TestGuiWorkflows::testViceStudioDiscoveryCanvasCropC128AndAsyncTeardown()
 {
     ScopedVicePreferencesGuard prefs_guard;
-    Preferences::getInstance().setLastViceSnapshotPath(QString());
     Preferences::getInstance().setViceDialogGeometry(QByteArray());
-    Preferences::getInstance().setViceSidebarVisible(true);
 
     const QString rambo_path = QStringLiteral(SOURCE_DIR "/tests/rambo-hiscores.vsf");
     const QString race128_path = QStringLiteral(SOURCE_DIR "/tests/the_race_128_vice3.vsf");
@@ -4139,7 +4094,6 @@ void TestGuiWorkflows::testExportDialogBundleAndEntitiesOverwritePreview()
 void TestGuiWorkflows::testViceDialogStandard1x1MergeInto2x2AndRecipeBounds()
 {
     ScopedVicePreferencesGuard prefs_guard;
-    Preferences::getInstance().setLastViceSnapshotPath(QString());
 
     const QString boulder_dash_path = QStringLiteral(SOURCE_DIR "/tests/boulder_dash-cave1.vsf");
     QVERIFY2(QFileInfo::exists(boulder_dash_path), qPrintable(boulder_dash_path));
@@ -4818,9 +4772,7 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
     // Shot 11: 2-column VICE Snapshot Studio (1280x860, loaded with a live C64 .vsf + active sprites + entities!)
     {
         ScopedVicePreferencesGuard shot_prefs_guard;
-        Preferences::getInstance().setLastViceSnapshotPath(QString());
         Preferences::getInstance().setViceDialogGeometry(QByteArray());
-        Preferences::getInstance().setViceSidebarVisible(true);
 
         QTemporaryDir vsf_temp_dir;
         QVERIFY(vsf_temp_dir.isValid());
@@ -5753,27 +5705,25 @@ void TestGuiWorkflows::testUpdateAndPreferencesDialogsPlainTextHtmlInjectionGuar
     QVERIFY(download_button->toolTip().contains(QStringLiteral("%3Cb%3E")));
     QVERIFY(!download_button->toolTip().contains(QStringLiteral("<b>")));
 
-    // Arm an offline in-progress update state (no network I/O or worker thread)
-    // so PreferencesDialog sets `_manualCheckPending = true` and exercises the
-    // real label-update path inside `onUpdateCheckFailed()`.
+    // Drive PreferencesDialog's real manual update check through AutoUpdater's
+    // background worker with an offline stub network error containing HTML.
     AutoUpdater& updater = AutoUpdater::getInstance();
-    updater.beginStreamingCheck();
+    updater.setNetworkAccessManagerFactory([injected_html](QObject* parent) -> std::unique_ptr<QNetworkAccessManager> {
+        return std::make_unique<StubReleaseNetworkManager>(QByteArray(), injected_html, parent);
+    });
     const auto reset_updater = qScopeGuard([&]() {
-        const QSignalBlocker block_updater(&updater);
-        updater.processReleasePayload(QByteArrayLiteral("{\"draft\":true}"));
+        updater.setNetworkAccessManagerFactory(nullptr);
     });
 
     PreferencesDialog prefs_dialog;
     QLabel* const last_check_label = prefs_dialog.findChild<QLabel*>(QStringLiteral("labelLastCheck"));
-    QVERIFY(last_check_label != nullptr);
+    QPushButton* const check_now_button = prefs_dialog.findChild<QPushButton*>(QStringLiteral("pushButtonCheckNow"));
+    QVERIFY(last_check_label != nullptr && check_now_button != nullptr);
     QCOMPARE(last_check_label->textFormat(), Qt::PlainText);
-    QCOMPARE(last_check_label->text(), QStringLiteral("Checking for updates..."));
 
-    // Invoke the private slot with an HTML-bearing network error string to verify
-    // labelLastCheck updates its text with the raw payload while staying PlainText.
-    QVERIFY(QMetaObject::invokeMethod(&prefs_dialog, "onUpdateCheckFailed", Qt::DirectConnection, Q_ARG(QString, injected_html)));
+    QTest::mouseClick(check_now_button, Qt::LeftButton);
+    QTRY_VERIFY_WITH_TIMEOUT(last_check_label->text().contains(injected_html), 5000);
     QCOMPARE(last_check_label->textFormat(), Qt::PlainText);
-    QVERIFY2(last_check_label->text().contains(injected_html), qPrintable(last_check_label->text()));
 }
 
 void TestGuiWorkflows::testKeyMapAndViceRecipeBoundedFileReads()
@@ -7144,94 +7094,6 @@ void TestGuiWorkflows::testWave3ViceStudioBitmapSliderHoverInspectAndBankSwitch(
     }
 }
 
-namespace {
-
-// Minimal deterministic QNetworkReply returning a fixed HTTPS JSON body so
-// GUI updater tests exercise AutoUpdater::NetworkWorker without network I/O.
-class StubReleaseReply final : public QNetworkReply {
-public:
-    StubReleaseReply(const QNetworkRequest& request, QByteArray body, QObject* parent = nullptr)
-        : QNetworkReply(parent)
-        , _body(std::move(body))
-    {
-        setRequest(request);
-        setUrl(request.url());
-        setOperation(QNetworkAccessManager::GetOperation);
-        setAttribute(QNetworkRequest::HttpStatusCodeAttribute, 200);
-        setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
-        open(QIODevice::ReadOnly | QIODevice::Unbuffered);
-        QTimer::singleShot(0, this, [this]() {
-            if (_aborted) {
-                return;
-            }
-            emit readyRead();
-            setFinished(true);
-            emit finished();
-        });
-    }
-
-    void abort() override
-    {
-        if (_aborted) {
-            return;
-        }
-        _aborted = true;
-        setError(QNetworkReply::OperationCanceledError, QStringLiteral("Aborted"));
-        setFinished(true);
-        emit finished();
-    }
-
-    [[nodiscard]] bool isSequential() const override { return true; }
-
-    [[nodiscard]] qint64 bytesAvailable() const override
-    {
-        return (_body.size() - _offset) + QNetworkReply::bytesAvailable();
-    }
-
-protected:
-    qint64 readData(char* data, qint64 max_size) override
-    {
-        if (_offset >= _body.size() || max_size <= 0) {
-            return 0;
-        }
-        const qint64 available = _body.size() - _offset;
-        const qint64 to_copy = std::min(available, max_size);
-        std::memcpy(data, _body.constData() + _offset, static_cast<size_t>(to_copy));
-        _offset += to_copy;
-        return to_copy;
-    }
-
-private:
-    QByteArray _body;
-    qint64 _offset = 0;
-    bool _aborted = false;
-};
-
-class StubReleaseNetworkManager final : public QNetworkAccessManager {
-public:
-    explicit StubReleaseNetworkManager(QByteArray body, QObject* parent = nullptr)
-        : QNetworkAccessManager(parent)
-        , _body(std::move(body))
-    {
-    }
-
-protected:
-    QNetworkReply* createRequest(
-        Operation op,
-        const QNetworkRequest& request,
-        QIODevice* outgoing_data = nullptr) override
-    {
-        Q_UNUSED(op)
-        Q_UNUSED(outgoing_data)
-        return new StubReleaseReply(request, _body, this);
-    }
-
-private:
-    QByteArray _body;
-};
-
-} // namespace
-
 void TestGuiWorkflows::testPonytailAuditWave4SecurityUiAndDialogCoverage()
 {
     QTemporaryDir temp_dir;
@@ -7312,6 +7174,29 @@ void TestGuiWorkflows::testPonytailAuditWave4SecurityUiAndDialogCoverage()
         terrain_state->getUndoStack()->undo();
         QCOMPARE(terrain_state->getTileIndexFromMap(QPoint(3, 3)), 0);
         QCOMPARE(terrain_state->getTileIndexFromMap(QPoint(10, 10)), 2);
+
+        // Finding 19 drift fix: Shift-line with a colored stamp in PER_CHAR mode
+        // preserves the stamp's per-cell color instead of falling back to global FG.
+        terrain_state->setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+        terrain_state->setPenColorDirect(State::PEN_FOREGROUND, 1U);
+        vchar64::TileStamp colored_stamp;
+        colored_stamp.width = 1;
+        colored_stamp.height = 1;
+        colored_stamp.tiles = { 4U };
+        colored_stamp.colors = { 6U };
+        map_widget.setMode(MapWidget::PAINT_MODE);
+        map_widget.setActiveStamp(colored_stamp);
+        const QPoint line_start_px(5 * 16 + 8, 5 * 16 + 8);
+        const QPoint line_end_px(7 * 16 + 8, 5 * 16 + 8);
+        QTest::mouseClick(&map_widget, Qt::LeftButton, Qt::NoModifier, line_start_px);
+        QTest::keyPress(map_widget.windowHandle(), Qt::Key_Shift, Qt::ShiftModifier);
+        const auto release_shift_line = qScopeGuard([&]() {
+            QTest::keyRelease(map_widget.windowHandle(), Qt::Key_Shift, Qt::NoModifier);
+        });
+        QTest::mouseClick(&map_widget, Qt::LeftButton, Qt::ShiftModifier, line_end_px);
+        QApplication::processEvents();
+        QCOMPARE(terrain_state->getTileIndexFromMap(QPoint(6, 5)), 4);
+        QCOMPARE(terrain_state->getColorFromMap(QPoint(6, 5)), 6);
     }
 
     // ------------------------------------------------------------------------
@@ -7556,7 +7441,7 @@ void TestGuiWorkflows::testPonytailAuditWave4SecurityUiAndDialogCoverage()
             "\"html_url\":\"https://github.com/ricardoquesada/vchar64/releases/tag/v99.0.0\","
             "\"draft\":false,\"prerelease\":false}");
         updater.setNetworkAccessManagerFactory([release_json](QObject* parent) -> std::unique_ptr<QNetworkAccessManager> {
-            return std::make_unique<StubReleaseNetworkManager>(release_json, parent);
+            return std::make_unique<StubReleaseNetworkManager>(release_json, QString(), parent);
         });
         const auto reset_factory = qScopeGuard([&]() {
             updater.setNetworkAccessManagerFactory(nullptr);

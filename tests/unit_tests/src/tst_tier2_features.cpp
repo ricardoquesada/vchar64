@@ -581,23 +581,18 @@ void TestTier2Features::testLuminanceVplAndCrtFilter()
     QCOMPARE(Palette::activePalette(), static_cast<int>(Palette::COLODORE));
     Palette::setActivePalette(Palette::PEPTO);
 
-    // 3. CRT / PAL filter blends horizontal chroma across sharp edge & darkens odd scanlines.
+    // 3. CRT / PAL filter blends horizontal chroma across sharp edge in place.
     QImage sharp(16, 8, QImage::Format_ARGB32);
     for (int y = 0; y < 8; ++y) {
         for (int x = 0; x < 16; ++x) {
             sharp.setPixelColor(x, y, (x < 8) ? QColor(200, 40, 40) : QColor(40, 200, 200));
         }
     }
-    vchar64::CrtFilterOptions crt_options;
-    crt_options.enabled = true;
-    crt_options.palChromaBleed = true;
-    crt_options.scanlines = true;
-    const QImage filtered = vchar64::ApplyCrtPalEffect(sharp, crt_options);
+    QImage filtered = sharp.copy();
+    vchar64::ApplyCrtPalEffectInPlace(filtered);
     QCOMPARE(filtered.size(), sharp.size());
     // Boundary pixel x=7 should shift toward cyan compared to interior x=2.
     QVERIFY(filtered.pixelColor(7, 0).green() > filtered.pixelColor(2, 0).green());
-    // Odd scanline y=1 should be darker than even scanline y=0.
-    QVERIFY(filtered.pixelColor(2, 1).red() < filtered.pixelColor(2, 0).red());
 }
 
 void TestTier2Features::testHeadlessCliEndToEnd()
@@ -984,14 +979,8 @@ void TestTier2Features::testWave3EntityClampCrtNanVplWhitespaceAndCliOutputGuard
         const float neg_inf = -std::numeric_limits<float>::infinity();
 
         for (const float bad_value : { quiet_nan, pos_inf, neg_inf }) {
-            vchar64::CrtFilterOptions options;
-            options.enabled = true;
-            options.palChromaBleed = true;
-            options.scanlines = true;
-            options.chromaBleedWeight = bad_value;
-            options.scanlineStrength = bad_value;
-
-            const QImage filtered = vchar64::ApplyCrtPalEffect(base, options);
+            QImage filtered = base.copy();
+            vchar64::ApplyCrtPalEffectInPlace(filtered, bad_value);
             QCOMPARE(filtered.size(), base.size());
             // Non-finite weights sanitize to 0.0f so the original pixel colors remain intact and valid.
             QCOMPARE(filtered.pixelColor(3, 0), QColor(100, 150, 200));

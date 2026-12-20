@@ -23,7 +23,6 @@ limitations under the License.
 #include <memory>
 
 #include <QByteArray>
-#include <QByteArrayView>
 #include <QMetaType>
 #include <QObject>
 #include <QString>
@@ -93,7 +92,6 @@ public:
     void setNetworkAccessManagerFactory(NetworkAccessManagerFactory factory);
 
     [[nodiscard]] bool isInProgress() const noexcept { return _inProgress; }
-    [[nodiscard]] qsizetype bufferedResponseBytes() const noexcept { return _rawResponse.size(); }
     // Returns the dedicated background network thread once lazily started, or
     // `nullptr` before the first HTTPS request is dispatched.
     [[nodiscard]] const QThread* workerThread() const noexcept { return _workerThread; }
@@ -105,12 +103,6 @@ public:
     // `requestedUrl` (rejects non-HTTPS immediately).
     void checkUpdate(const QUrl& requestedUrl);
 
-    // Resets streaming accumulators for deterministic offline chunk-ingestion
-    // tests.
-    void beginStreamingCheck() noexcept;
-    // Appends `chunk` while enforcing `kMaxResponseBytes`; aborts and returns
-    // `false` on overflow.
-    bool ingestResponseChunk(QByteArrayView chunk);
     // Parses a complete UTF-8 GitHub release JSON payload, validates semantic
     // version and HTTPS release URL, and emits results.
     void processReleasePayload(const QByteArray& utf8Json);
@@ -145,8 +137,6 @@ private:
     QThread* _workerThread = nullptr;
     NetworkWorker* _worker = nullptr;
 
-    QByteArray _rawResponse;
-    bool _oversizeAborted = false;
     bool _inProgress = false;
 };
 

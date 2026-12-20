@@ -387,7 +387,7 @@ void TestTier1Features::testPixelBrushFloodFillReflectSwapPens()
 {
     State state;
     state.setTileProperties(State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 });
-    state.setMulticolorMode(false);
+    state.setCharacterMode(State::CHARACTER_MODE_HIRES);
     state.setTileIndex(0);
     state.tileClear(0);
     state.getUndoStack()->clear();
@@ -468,7 +468,7 @@ void TestTier1Features::testPixelBrushFloodFillReflectSwapPens()
     QCOMPARE(state.getCharsetBuffer()[16U + 0U], static_cast<uint8_t>(0x80U));
 
     // 4. Multicolor 2bpp: Reflect H, Flood Fill, and Swap Pens.
-    state.setMulticolorMode(true);
+    state.setCharacterMode(State::CHARACTER_MODE_MULTICOLOR);
     state.setColorForPen(State::PEN_FOREGROUND, 10); // Bit 3 set -> multicolor char.
     state.tileClear(3);
     // Paint pixel pair 0 (x=0..1, y=0) with PEN_MULTICOLOR1 (bits 01 -> 0x40),

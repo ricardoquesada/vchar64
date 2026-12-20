@@ -157,11 +157,6 @@ void ViceMemoryMapBar::setPageMap(const std::array<vchar64::vice::MemoryRegionKi
     update();
 }
 
-const std::array<vchar64::vice::MemoryRegionKind, 256>& ViceMemoryMapBar::pageMap() const noexcept
-{
-    return _pageMap;
-}
-
 void ViceMemoryMapBar::clearPageMap()
 {
     _pageMap.fill(vchar64::vice::MemoryRegionKind::kEmpty);
@@ -200,11 +195,6 @@ void ViceMemoryMapBar::setPins(const std::vector<MemoryPin>& pins)
     update();
 }
 
-const std::vector<ViceMemoryMapBar::MemoryPin>& ViceMemoryMapBar::pins() const noexcept
-{
-    return _pins;
-}
-
 void ViceMemoryMapBar::setActivePin(PinKind kind)
 {
     if (_activePin == kind) {
@@ -215,11 +205,6 @@ void ViceMemoryMapBar::setActivePin(PinKind kind)
         pin.active = (pin.kind == _activePin);
     }
     update();
-}
-
-ViceMemoryMapBar::PinKind ViceMemoryMapBar::activePin() const noexcept
-{
-    return _activePin;
 }
 
 void ViceMemoryMapBar::setAllowUnaligned(bool allow_unaligned)
@@ -547,7 +532,6 @@ void ViceMemoryMapBar::leaveEvent(QEvent* event)
         setCursor(Qt::ArrowCursor);
     }
     if (had_hover) {
-        emit addressHovered(-1, vchar64::vice::MemoryRegionKind::kEmpty);
         update();
     }
     QWidget::leaveEvent(event);
@@ -804,10 +788,6 @@ void ViceMemoryMapBar::updateHoverState(const QPointF& widget_pos)
         setToolTip(tr("%1 @ %2 — Drag to scrub")
                 .arg(PinDisplayName(*next_pin), FormatHex4(next_pin_address)));
         if (changed) {
-            const int pin_page = static_cast<int>(next_pin_address) / kPageSizeBytes;
-            emit addressHovered(
-                static_cast<int>(next_pin_address),
-                _pageMap[static_cast<size_t>(std::clamp(pin_page, 0, kPageCount - 1))]);
             update();
         }
         return;
@@ -826,7 +806,6 @@ void ViceMemoryMapBar::updateHoverState(const QPointF& widget_pos)
             const std::pair<uint16_t, uint16_t> range = contiguousRangeForPage(next_page);
             setToolTip(tr("%1–%2 — %3")
                     .arg(FormatHex4(range.first), FormatHex4(range.second), regionKindDisplayName(kind)));
-            emit addressHovered(next_page * kPageSizeBytes, kind);
             update();
         }
         return;
@@ -837,7 +816,6 @@ void ViceMemoryMapBar::updateHoverState(const QPointF& widget_pos)
         _hoveredPin.reset();
         setCursor(Qt::ArrowCursor);
         setToolTip(QString());
-        emit addressHovered(-1, vchar64::vice::MemoryRegionKind::kEmpty);
         update();
     }
 }

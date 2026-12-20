@@ -88,7 +88,6 @@ class AddTileCommand;
 class DeleteTileCommand;
 class DetachSharedTileCharsCommand;
 class SetCharacterModeCommand;
-class SetMulticolorModeCommand;
 class SetTilePropertiesCommand;
 class SetExportPropertiesCommand;
 class SetMapSizeCommand;
@@ -159,7 +158,6 @@ class State : public QObject {
     friend class DeleteTileCommand;
     friend class DetachSharedTileCharsCommand;
     friend class SetCharacterModeCommand;
-    friend class SetMulticolorModeCommand;
     friend class SetTilePropertiesCommand;
     friend class SetExportPropertiesCommand;
     friend class SetMapSizeCommand;
@@ -231,6 +229,15 @@ public:
     // Default packed VIC-II Screen RAM byte ((VmxHi << 4) | VmxLo: white 1 on
     // black 0).
     static constexpr uint8_t kDefaultScreenColor = 0x10U;
+
+    // Packs upper (VmxHi) and lower (VmxLo) 4-bit C64 colors into one Screen
+    // RAM byte.
+    [[nodiscard]] static constexpr uint8_t packScreenColor(int vmxHi, int vmxLo) noexcept
+    {
+        return static_cast<uint8_t>(
+            ((static_cast<unsigned int>(vmxHi) & 0x0FU) << 4U)
+            | (static_cast<unsigned int>(vmxLo) & 0x0FU));
+    }
 
     // Maximum tile width in 8x8 characters (32).
     static constexpr int MAX_TILE_WIDTH = 32;
@@ -840,9 +847,6 @@ public:
     [[nodiscard]] CharacterMode characterMode() const noexcept { return _characterMode; }
     // Returns true when Extended Color Mode ($D011 bit 6) is active.
     [[nodiscard]] bool isExtendedColorMode() const noexcept { return _characterMode == CHARACTER_MODE_EXTENDED_COLOR; }
-    // Compatibility wrapper pushing an undoable switch between Multicolor
-    // ($D016 bit 4) and Hi-Res mode.
-    void setMulticolorMode(bool enabled);
     // Returns true strictly when Text Multicolor mode
     // (CHARACTER_MODE_MULTICOLOR) is active.
     [[nodiscard]] bool isMulticolorMode() const noexcept { return _characterMode == CHARACTER_MODE_MULTICOLOR; }
@@ -1861,6 +1865,7 @@ protected:
     void _swapTiles(int tileA, int tileB);
     void _charInsertAt(int charIndex);
     void _charDeleteAt(int charIndex);
+    void _charShiftSlot(int charIndex, bool isInsert);
     void _setMaterialPalette(const vchar64::MaterialPalette& palette);
     void _setTerrainSets(const std::vector<vchar64::TerrainSet>& sets);
     void _setActiveMapSize(const QSize& mapSize);
@@ -1988,6 +1993,15 @@ protected:
         const std::vector<ScreenColorMapBuffer>& screenCols,
         bool singleMapOnly = false,
         const std::vector<vchar64::MapEntityLayer>* restoreEntityLayers = nullptr);
+    void _editMapAxis(
+        bool isRow,
+        int index,
+        bool isInsert,
+        bool singleMapOnly,
+        const std::vector<MapBuffer>* restoreMaps,
+        const std::vector<ColorMapBuffer>* restoreColorMaps,
+        const std::vector<ScreenColorMapBuffer>* restoreScreenMaps,
+        const std::vector<vchar64::MapEntityLayer>* restoreEntityLayers);
 
     CharsetBuffer _charset;
     TileColorsBuffer _tileColors;

@@ -6784,6 +6784,31 @@ void TestViceStudio::testPonytailAuditRecipeAndRipperMapCellCap()
             config);
         QVERIFY(ripped.mapCells.size() <= 65536U);
     }
+
+    // 3. Finding 19 drift fix: ClassifyMemoryPages uses CollectBaselineCodeRanges()
+    //    so a page filled with PETSCII spaces (0x20) is never misclassified as kCode6502.
+    {
+        auto ram = std::make_unique<std::array<uint8_t, 65536>>();
+        ram->fill(0U);
+        std::fill_n(ram->data() + 0x5000, 256, uint8_t { 0x20U });
+        std::array<uint8_t, 1024> color_ram { };
+        color_ram.fill(1U);
+        std::array<uint8_t, 64> vic_regs { };
+        vic_regs[0x11] = 0x1BU;
+        vic_regs[0x18] = 0x14U;
+        const vchar64::Result<std::shared_ptr<const vchar64::vice::ViceSnapshot>> snap
+            = vchar64::vice::ViceSnapshot::fromRawMemory(
+                { *ram },
+                color_ram,
+                vic_regs,
+                0x03U,
+                false,
+                QStringLiteral("PetsciiSpaces"));
+        QVERIFY(snap.isOk());
+        const vchar64::vice::ViceAnalysisResult analysis
+            = vchar64::vice::AnalyzeViceSnapshot(*snap.value(), 0);
+        QVERIFY(analysis.pageMap[0x50] != vchar64::vice::MemoryRegionKind::kCode6502);
+    }
 }
 
 QTEST_GUILESS_MAIN(TestViceStudio)

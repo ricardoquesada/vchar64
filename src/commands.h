@@ -517,16 +517,6 @@ private:
     bool _captured = false;
 };
 
-// Compatibility command toggling Multicolor ($D016 bit 4) while restoring the
-// prior CharacterMode (including Bitmap state) on undo().
-class SetMulticolorModeCommand : public SetCharacterModeCommand {
-public:
-    SetMulticolorModeCommand(
-        State* state,
-        bool multicolorEnabled,
-        QUndoCommand* parent = nullptr);
-};
-
 // Sets the 4-bit C64 color (0..15) for a global pen, a specific tile, or a
 // specific character.
 class SetColorCommand : public QUndoCommand {

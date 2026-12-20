@@ -194,12 +194,12 @@ void TestTier3Features::testHardwareProfilesAndPalettes()
     QVERIFY(atari.usesBit7ColorSelect);
     QCOMPARE(atari.nativePaletteSize, 128);
     QCOMPARE(atari.defaultCharsetSize, 128);
-    QVERIFY(atari.nativeColor(0).isValid());
-    QVERIFY(atari.nativeColor(127).isValid());
+    QVERIFY(atari.previewPalette16[0].isValid());
+    QVERIFY(atari.previewPalette16[15].isValid());
 
     const vchar64::HardwareProfile& ted = vchar64::GetHardwareProfile(vchar64::HardwarePlatform::kC16Plus4Ted);
     QCOMPARE(ted.nativePaletteSize, 121);
-    QVERIFY(ted.nativeColor(120).isValid());
+    QVERIFY(ted.previewPalette16[15].isValid());
 
     const vchar64::HardwareProfile& vdc = vchar64::GetHardwareProfile(vchar64::HardwarePlatform::kC128Vdc);
     QCOMPARE(vdc.defaultScreenChars, QSize(80, 25));
@@ -208,12 +208,6 @@ void TestTier3Features::testHardwareProfilesAndPalettes()
     const vchar64::HardwareProfile& zx = vchar64::GetHardwareProfile(vchar64::HardwarePlatform::kZxSpectrum);
     QCOMPARE(zx.defaultScreenChars, QSize(32, 24));
     QCOMPARE(QString::fromLatin1(zx.cpuFamily), QStringLiteral("Z80"));
-
-    vchar64::HardwarePlatform parsed = vchar64::HardwarePlatform::kC64VicII;
-    QVERIFY(vchar64::ParseHardwarePlatformName(QStringLiteral("atari"), &parsed));
-    QCOMPARE(parsed, vchar64::HardwarePlatform::kAtari8BitAntic);
-    QVERIFY(vchar64::ParseHardwarePlatformName(QStringLiteral("zx"), &parsed));
-    QCOMPARE(parsed, vchar64::HardwarePlatform::kZxSpectrum);
 
     const QByteArray chunk = vchar64::SerializeHardwareProfileChunk(vchar64::HardwarePlatform::kC16Plus4Ted);
     vchar64::HardwarePlatform decoded = vchar64::HardwarePlatform::kC64VicII;

@@ -564,18 +564,6 @@ int FontKerningTable::findTileForCodePoint(char32_t code_point) const noexcept
     return -1;
 }
 
-int FontKerningTable::effectiveAdvancePx(
-    uint16_t left_tile,
-    uint16_t right_tile,
-    int fallback_tile_pixel_width) const noexcept
-{
-    if (!enabled || static_cast<size_t>(left_tile) >= glyphs.size()) {
-        return fallback_tile_pixel_width;
-    }
-    return static_cast<int>(glyphs[static_cast<size_t>(left_tile)].advanceWidth)
-        + static_cast<int>(pairDelta(left_tile, right_tile));
-}
-
 OpticalKerningResult computeOpticalFontKerning(
     const State& state,
     const OpticalKerningOptions& options,
@@ -596,9 +584,7 @@ OpticalKerningResult computeOpticalFontKerning(
     const int active_char_count = state.activeCharCount();
 
     const int base_tracking = std::clamp(options.trackingPx, 0, FontKerningTable::kMaxTrackingPx);
-    const int vertical_clearance = (options.verticalClearancePx >= 0)
-        ? std::clamp(options.verticalClearancePx, 0, tile_pixel_height)
-        : std::clamp(tile_pixel_height / 16, 1, 3);
+    const int vertical_clearance = std::clamp(tile_pixel_height / 16, 1, 3);
     const int min_abs_option = std::max(1, options.minAbsDeltaPx);
 
     result.table.enabled = true;

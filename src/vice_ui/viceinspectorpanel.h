@@ -122,7 +122,6 @@ public:
 
     // Enables or disables the 1-click Undo button on the Detected Scenes bar.
     void setCanUndoAutoApply(bool enabled);
-    [[nodiscard]] bool canUndoAutoApply() const noexcept;
 
     // Remembered parameter helpers used when toggling modes or scrubbing.
     [[nodiscard]] int rememberedCharsetStep() const noexcept;
@@ -141,16 +140,9 @@ public:
     [[nodiscard]] bool isBitmapMulticolorChecked() const noexcept;
 
     // Accessors for candidate lists & state (used by dialog & tests).
-    [[nodiscard]] QListWidget* sceneListWidget() const noexcept;
-    [[nodiscard]] QListWidget* charsetCandidateListWidget() const noexcept;
     [[nodiscard]] QListWidget* tilesetCandidateListWidget() const noexcept;
     [[nodiscard]] QListWidget* mapCandidateListWidget() const noexcept;
-    [[nodiscard]] QListWidget* bitmapCandidateListWidget() const noexcept;
-    [[nodiscard]] const std::vector<vchar64::vice::ViceSceneDiscovery>& sceneDiscoveries() const noexcept;
-    [[nodiscard]] const std::vector<vchar64::vice::CharsetDiscovery>& charsetDiscoveries() const noexcept;
-    [[nodiscard]] const std::vector<vchar64::vice::TilesetDiscovery>& tilesetDiscoveries() const noexcept;
     [[nodiscard]] const std::vector<vchar64::vice::MapDiscovery>& mapDiscoveries() const noexcept;
-    [[nodiscard]] const std::vector<vchar64::vice::BitmapDiscovery>& bitmapDiscoveries() const noexcept;
 
     [[nodiscard]] QSize sizeHint() const override;
 
@@ -232,7 +224,6 @@ private:
     void updateDuplicateHalfCropChip();
     void updateFormulaicControlsUi(uint8_t characterMode);
 
-    ViceViewportToolbar::StageKind _stage = ViceViewportToolbar::StageKind::kCharset;
     uint8_t _cachedCharacterMode = 0U;
     bool _allowUnaligned = false;
     bool _validSnapshot = false;
@@ -240,7 +231,6 @@ private:
     bool _hadNonDefaultTilesAdvanced = false;
 
     vchar64::vice::ActiveVicSummary _activeVic { };
-    bool _hasActiveVic = false;
     bool _isC128 = false;
     int _ramBank = 0;
 
@@ -252,8 +242,6 @@ private:
     std::vector<vchar64::vice::BitmapDiscovery> _bitmaps;
 
     bool _scanning = false;
-    QString _scanningMessage;
-    bool _isPassAMapList = true;
     int _cropCandidateIndex = -1;
 
     // Top pinned Detected Scenes section.

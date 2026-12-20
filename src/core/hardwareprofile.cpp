@@ -25,11 +25,7 @@ limitations under the License.
 
 #include <QByteArray>
 #include <QColor>
-#include <QLatin1StringView>
 #include <QSize>
-#include <QString>
-
-#include "palette.h"
 
 namespace {
 
@@ -165,7 +161,6 @@ constexpr double kPi = 3.14159265358979323846;
 // Constructs the built-in 8-bit hardware profiles in HardwarePlatform enum order.
 [[nodiscard]] std::vector<vchar64::HardwareProfile> BuildProfiles()
 {
-    using vchar64::HardwareAttributeModel;
     using vchar64::HardwarePlatform;
     using vchar64::HardwareProfile;
 
@@ -183,7 +178,6 @@ constexpr double kPi = 3.14159265358979323846;
     c64.nativePaletteSize = 16;
     c64.usesBit7ColorSelect = false;
     c64.supportsMulticolorBit3 = true;
-    c64.attributeModel = HardwareAttributeModel::kVicIIColorRam4Bit;
     c64.previewPalette16 = MakeC64VicIIPalette();
     profiles.push_back(c64);
 
@@ -198,7 +192,6 @@ constexpr double kPi = 3.14159265358979323846;
     atari.nativePaletteSize = 128;
     atari.usesBit7ColorSelect = true;
     atari.supportsMulticolorBit3 = false;
-    atari.attributeModel = HardwareAttributeModel::kAnticBit7Playfield;
     for (int i = 0; i < 16; ++i) {
         atari.previewPalette16[static_cast<size_t>(i)] = ComputeAtariGtiaColor(i * 8 + ((i == 0) ? 0 : 4));
     }
@@ -216,7 +209,6 @@ constexpr double kPi = 3.14159265358979323846;
     ted.nativePaletteSize = 121;
     ted.usesBit7ColorSelect = false;
     ted.supportsMulticolorBit3 = true;
-    ted.attributeModel = HardwareAttributeModel::kTedLumaHueByte;
     ted.previewPalette16[0] = ComputeTedColor(0);
     for (int i = 1; i < 16; ++i) {
         ted.previewPalette16[static_cast<size_t>(i)] = ComputeTedColor(1 + 4 * 15 + (i - 1));
@@ -234,7 +226,6 @@ constexpr double kPi = 3.14159265358979323846;
     vdc.nativePaletteSize = 16;
     vdc.usesBit7ColorSelect = false;
     vdc.supportsMulticolorBit3 = false;
-    vdc.attributeModel = HardwareAttributeModel::kVdcAttributeByte;
     vdc.previewPalette16 = MakeVdcPalette();
     profiles.push_back(vdc);
 
@@ -249,7 +240,6 @@ constexpr double kPi = 3.14159265358979323846;
     zx_spectrum.nativePaletteSize = 16;
     zx_spectrum.usesBit7ColorSelect = false;
     zx_spectrum.supportsMulticolorBit3 = false;
-    zx_spectrum.attributeModel = HardwareAttributeModel::kZxInkPaperBrightByte;
     zx_spectrum.previewPalette16 = MakeZxSpectrumPalette();
     profiles.push_back(zx_spectrum);
 
@@ -259,22 +249,6 @@ constexpr double kPi = 3.14159265358979323846;
 } // namespace
 
 namespace vchar64 {
-
-QColor HardwareProfile::nativeColor(int index) const noexcept
-{
-    switch (platform) {
-    case HardwarePlatform::kC64VicII:
-        return Palette::getColor(index);
-    case HardwarePlatform::kAtari8BitAntic:
-        return ComputeAtariGtiaColor(index);
-    case HardwarePlatform::kC16Plus4Ted:
-        return ComputeTedColor(index);
-    case HardwarePlatform::kC128Vdc:
-    case HardwarePlatform::kZxSpectrum:
-        return previewPalette16[static_cast<size_t>(static_cast<unsigned int>(index) & 0x0FU)];
-    }
-    return Palette::getColor(index);
-}
 
 const HardwareProfile& GetHardwareProfile(HardwarePlatform platform)
 {
@@ -288,39 +262,6 @@ const std::vector<HardwareProfile>& AllHardwareProfiles()
     // Intentionally leaked to avoid non-trivial static destructor order issues at exit.
     static const std::vector<HardwareProfile>* const kProfiles = new std::vector<HardwareProfile>(BuildProfiles());
     return *kProfiles;
-}
-
-bool ParseHardwarePlatformName(const QString& name, HardwarePlatform* out_platform)
-{
-    if (out_platform == nullptr) {
-        return false;
-    }
-    const QString lowered = name.trimmed().toLower();
-    if (lowered == QLatin1StringView("c64") || lowered == QLatin1StringView("vic2")
-        || lowered == QLatin1StringView("vic-ii")) {
-        *out_platform = HardwarePlatform::kC64VicII;
-        return true;
-    }
-    if (lowered == QLatin1StringView("atari") || lowered == QLatin1StringView("atari8")
-        || lowered == QLatin1StringView("antic")) {
-        *out_platform = HardwarePlatform::kAtari8BitAntic;
-        return true;
-    }
-    if (lowered == QLatin1StringView("ted") || lowered == QLatin1StringView("c16")
-        || lowered == QLatin1StringView("plus4")) {
-        *out_platform = HardwarePlatform::kC16Plus4Ted;
-        return true;
-    }
-    if (lowered == QLatin1StringView("vdc") || lowered == QLatin1StringView("c128")) {
-        *out_platform = HardwarePlatform::kC128Vdc;
-        return true;
-    }
-    if (lowered == QLatin1StringView("zx") || lowered == QLatin1StringView("zxspectrum")
-        || lowered == QLatin1StringView("spectrum")) {
-        *out_platform = HardwarePlatform::kZxSpectrum;
-        return true;
-    }
-    return false;
 }
 
 QByteArray SerializeHardwareProfileChunk(HardwarePlatform platform)

@@ -121,13 +121,6 @@ struct FontKerningTable {
     // absent or disabled.
     [[nodiscard]] int findTileForCodePoint(char32_t codePoint) const noexcept;
 
-    // Returns `glyphs[leftTile].advanceWidth + pairDelta(leftTile, rightTile)`,
-    // or `fallbackTilePixelWidth`.
-    [[nodiscard]] int effectiveAdvancePx(
-        uint16_t leftTile,
-        uint16_t rightTile,
-        int fallbackTilePixelWidth) const noexcept;
-
     [[nodiscard]] bool operator==(const FontKerningTable& other) const noexcept = default;
 };
 
@@ -135,9 +128,6 @@ struct FontKerningTable {
 struct OpticalKerningOptions {
     // Target horizontal display-pixel gap in [0..64].
     int trackingPx = 1;
-    // Vertical dilation half-band in rows. Negative values auto-scale to
-    // `clamp(tileH / 16, 1, 3)`.
-    int verticalClearancePx = -1;
     // Suppresses pairs with `|deltaPx| < minAbsDeltaPx` (minimum 2 for
     // Multicolor pairs).
     int minAbsDeltaPx = 1;

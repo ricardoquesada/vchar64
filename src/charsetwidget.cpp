@@ -48,6 +48,7 @@ limitations under the License.
 #include <QtEndian>
 
 #include "bigcharwidget.h"
+#include "canvaspainting.h"
 #include "core/indexformat.h"
 #include "mainwindow.h"
 #include "preferences.h"
@@ -334,53 +335,28 @@ void CharsetWidget::paintEvent(QPaintEvent* event)
         const int count = activeCharCount();
         const bool draw_labels = (_zoomLevel * 8.0) >= 14.0;
         painter.save();
+        painter.setPen(Qt::NoPen);
         QFont label_font = painter.font();
         label_font.setPixelSize(6);
         label_font.setBold(true);
         painter.setFont(label_font);
         for (int char_index = 0; char_index < count; ++char_index) {
-            const uint8_t material_id = state->getCharMaterial(char_index);
-            QColor overlay = material_palette.colorForId(material_id);
-            if (overlay.alpha() == 0) {
-                continue;
-            }
-            overlay.setAlpha(120);
             const QRectF cell_rect(
                 static_cast<qreal>((char_index % kColumns) * 8 + kOffset),
                 static_cast<qreal>((char_index / kColumns) * 8 + kOffset),
                 8.0,
                 8.0);
-            painter.fillRect(cell_rect, overlay);
-            if (draw_labels) {
-                painter.setPen(QColor(255, 255, 255, 230));
-                painter.drawText(
-                    cell_rect,
-                    Qt::AlignCenter,
-                    QString::number(static_cast<int>(material_id), 16).toUpper());
-            }
+            vchar64::ui::PaintMaterialVisionCharCell(
+                painter,
+                cell_rect,
+                state->getCharMaterial(char_index),
+                material_palette,
+                draw_labels);
         }
         painter.restore();
     }
 
-    QPen selection_pen;
-    selection_pen.setColor({ 149, 195, 244, 255 });
-    selection_pen.setWidthF(2.0);
-    selection_pen.setCosmetic(true);
-    selection_pen.setStyle(Qt::PenStyle::SolidLine);
-    painter.setPen(selection_pen);
-
-    if (_selection.active) {
-        const QRect selection_rect = _selection.normalizedRect(_cursorPos);
-        painter.setBrush(QColor(149, 195, 244, 64));
-        painter.drawRect(
-            selection_rect.x() * 8 + kOffset,
-            selection_rect.y() * 8 + kOffset,
-            selection_rect.width() * 8,
-            selection_rect.height() * 8);
-    } else {
-        painter.setBrush(QColor(128, 0, 0, 0));
-        painter.drawRect(_cursorPos.x() * 8 + kOffset, _cursorPos.y() * 8 + kOffset, 8, 8);
-    }
+    vchar64::ui::PaintGridSelectionMarquee(painter, _selection, _cursorPos, 8, 8, kOffset);
 
     paintFocus(painter);
 }
@@ -578,18 +554,7 @@ void CharsetWidget::paintFocus(QPainter& painter)
         return;
     }
 
-    const int rows = rowCount();
-    QPen focus_pen;
-    focus_pen.setColor({ 149, 195, 244, 255 });
-    focus_pen.setWidthF(3.0);
-    focus_pen.setCosmetic(true);
-    focus_pen.setStyle(Qt::PenStyle::SolidLine);
-    painter.setPen(focus_pen);
-
-    painter.drawLine(kOffset - 1, kOffset - 1, kOffset - 1, rows * 8 + kOffset);
-    painter.drawLine(kColumns * 8 + kOffset, kOffset - 1, kColumns * 8 + kOffset, rows * 8 + 1);
-    painter.drawLine(kOffset - 1, kOffset - 1, kColumns * 8 + 1, kOffset - 1);
-    painter.drawLine(kOffset - 1, rows * 8 + kOffset, kColumns * 8 + kOffset, rows * 8 + kOffset);
+    vchar64::ui::PaintGridFocusFrame(painter, kColumns, rowCount(), kOffset);
 }
 
 int CharsetWidget::activeCharCount() const noexcept

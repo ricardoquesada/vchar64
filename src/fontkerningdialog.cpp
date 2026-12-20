@@ -825,7 +825,6 @@ FontKerningDialog::FontKerningDialog(State* state, QWidget* parent)
             // working copy. Canceling the dialog leaves State untouched.
             vchar64::OpticalKerningOptions options;
             options.trackingPx = static_cast<int>(_workingKerning.defaultTrackingPx);
-            options.verticalClearancePx = -1;
             options.minAbsDeltaPx = default_min_delta;
             const vchar64::OpticalKerningResult optical = vchar64::computeOpticalFontKerning(*_state, options);
             _workingKerning = optical.table;
@@ -1002,7 +1001,6 @@ void FontKerningDialog::onAutoCalculateClicked()
 
     vchar64::OpticalKerningOptions options;
     options.trackingPx = ui->spinBoxTracking->value();
-    options.verticalClearancePx = -1;
     options.minAbsDeltaPx = ui->spinBoxMinDelta->value();
 
     const std::vector<char32_t>* const preserved_labels = _preservedLabels.empty() ? nullptr : &_preservedLabels;

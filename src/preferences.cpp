@@ -53,6 +53,71 @@ constexpr QLatin1StringView kLegacyTilesetZoomKey("UI/tilesetZoom");
 constexpr QLatin1StringView kLegacyMapZoomKey("UI/mapZoom");
 constexpr QLatin1StringView kSnapZoomToPixelsKey("UI/snapZoomToPixels");
 constexpr QLatin1StringView kSavedLayoutsGroup("UI/layouts");
+constexpr QLatin1StringView kViceRipPresetsGroup("ViceRipPresets");
+
+// Returns true when `name` is a non-empty flat QSettings key without path
+// separators (`/` or `\`).
+[[nodiscard]] bool IsValidNamedGroupKey(const QString& name)
+{
+    return !name.isEmpty()
+        && !name.contains(QLatin1Char('/'))
+        && !name.contains(QLatin1Char('\\'));
+}
+
+// Lists sorted child keys inside `group` in `settings`.
+[[nodiscard]] QStringList ListNamedGroupKeys(QSettings& settings, QLatin1StringView group)
+{
+    settings.beginGroup(group);
+    QStringList names = settings.childKeys();
+    settings.endGroup();
+    names.sort(Qt::CaseInsensitive);
+    return names;
+}
+
+// Stores `payload` under trimmed `name` inside `group` when the key is valid.
+void SaveNamedGroupBlob(
+    QSettings& settings,
+    QLatin1StringView group,
+    const QString& name,
+    const QByteArray& payload)
+{
+    const QString trimmed_name = name.trimmed();
+    if (!IsValidNamedGroupKey(trimmed_name)) {
+        return;
+    }
+    settings.beginGroup(group);
+    settings.setValue(trimmed_name, payload);
+    settings.endGroup();
+}
+
+// Loads a stored QByteArray blob under `name` inside `group`, or empty if invalid/absent.
+[[nodiscard]] QByteArray GetNamedGroupBlob(
+    QSettings& settings,
+    QLatin1StringView group,
+    const QString& name)
+{
+    if (!IsValidNamedGroupKey(name)) {
+        return { };
+    }
+    settings.beginGroup(group);
+    const QByteArray payload = settings.value(name).toByteArray();
+    settings.endGroup();
+    return payload;
+}
+
+// Removes `name` from `group` when the key is valid.
+void DeleteNamedGroupBlob(
+    QSettings& settings,
+    QLatin1StringView group,
+    const QString& name)
+{
+    if (!IsValidNamedGroupKey(name)) {
+        return;
+    }
+    settings.beginGroup(group);
+    settings.remove(name);
+    settings.endGroup();
+}
 
 // Returns the QSettings key storing the last-used folder for `kind`.
 [[nodiscard]] QString DirectoryKeyForKind(Preferences::FileDialogKind kind)
@@ -381,49 +446,22 @@ bool Preferences::getSnapZoomToPixels() const
 
 QStringList Preferences::getSavedLayoutNames() const
 {
-    _settings.beginGroup(kSavedLayoutsGroup);
-    QStringList names = _settings.childKeys();
-    _settings.endGroup();
-    names.sort(Qt::CaseInsensitive);
-    return names;
+    return ListNamedGroupKeys(_settings, kSavedLayoutsGroup);
 }
 
 void Preferences::saveNamedLayout(const QString& name, const QByteArray& state)
 {
-    const QString trimmed_name = name.trimmed();
-    if (trimmed_name.isEmpty()
-        || trimmed_name.contains(QLatin1Char('/'))
-        || trimmed_name.contains(QLatin1Char('\\'))) {
-        return;
-    }
-    _settings.beginGroup(kSavedLayoutsGroup);
-    _settings.setValue(trimmed_name, state);
-    _settings.endGroup();
+    SaveNamedGroupBlob(_settings, kSavedLayoutsGroup, name, state);
 }
 
 QByteArray Preferences::getNamedLayout(const QString& name) const
 {
-    if (name.isEmpty()
-        || name.contains(QLatin1Char('/'))
-        || name.contains(QLatin1Char('\\'))) {
-        return { };
-    }
-    _settings.beginGroup(kSavedLayoutsGroup);
-    const QByteArray state = _settings.value(name).toByteArray();
-    _settings.endGroup();
-    return state;
+    return GetNamedGroupBlob(_settings, kSavedLayoutsGroup, name);
 }
 
 void Preferences::deleteNamedLayout(const QString& name)
 {
-    if (name.isEmpty()
-        || name.contains(QLatin1Char('/'))
-        || name.contains(QLatin1Char('\\'))) {
-        return;
-    }
-    _settings.beginGroup(kSavedLayoutsGroup);
-    _settings.remove(name);
-    _settings.endGroup();
+    DeleteNamedGroupBlob(_settings, kSavedLayoutsGroup, name);
 }
 
 void Preferences::setPaletteLuminanceOrder(bool enabled)
@@ -508,59 +546,22 @@ bool Preferences::getExternalCommandExportBefore() const
 
 QStringList Preferences::getViceRipPresetNames() const
 {
-    _settings.beginGroup(QLatin1String("ViceRipPresets"));
-    QStringList names = _settings.childKeys();
-    _settings.endGroup();
-    names.sort(Qt::CaseInsensitive);
-    return names;
+    return ListNamedGroupKeys(_settings, kViceRipPresetsGroup);
 }
 
 void Preferences::saveViceRipPreset(const QString& name, const QByteArray& json_payload)
 {
-    const QString trimmed_name = name.trimmed();
-    if (trimmed_name.isEmpty()
-        || trimmed_name.contains(QLatin1Char('/'))
-        || trimmed_name.contains(QLatin1Char('\\'))) {
-        return;
-    }
-    _settings.beginGroup(QLatin1String("ViceRipPresets"));
-    _settings.setValue(trimmed_name, json_payload);
-    _settings.endGroup();
+    SaveNamedGroupBlob(_settings, kViceRipPresetsGroup, name, json_payload);
 }
 
 QByteArray Preferences::getViceRipPreset(const QString& name) const
 {
-    if (name.isEmpty()
-        || name.contains(QLatin1Char('/'))
-        || name.contains(QLatin1Char('\\'))) {
-        return { };
-    }
-    _settings.beginGroup(QLatin1String("ViceRipPresets"));
-    const QByteArray payload = _settings.value(name).toByteArray();
-    _settings.endGroup();
-    return payload;
+    return GetNamedGroupBlob(_settings, kViceRipPresetsGroup, name);
 }
 
 void Preferences::deleteViceRipPreset(const QString& name)
 {
-    if (name.isEmpty()
-        || name.contains(QLatin1Char('/'))
-        || name.contains(QLatin1Char('\\'))) {
-        return;
-    }
-    _settings.beginGroup(QLatin1String("ViceRipPresets"));
-    _settings.remove(name);
-    _settings.endGroup();
-}
-
-void Preferences::setLastViceSnapshotPath(const QString& path)
-{
-    _settings.setValue(QLatin1String("vice/lastSnapshotPath"), path);
-}
-
-QString Preferences::getLastViceSnapshotPath() const
-{
-    return _settings.value(QLatin1String("vice/lastSnapshotPath")).toString();
+    DeleteNamedGroupBlob(_settings, kViceRipPresetsGroup, name);
 }
 
 void Preferences::setViceDialogGeometry(const QByteArray& geometry)
@@ -571,16 +572,6 @@ void Preferences::setViceDialogGeometry(const QByteArray& geometry)
 QByteArray Preferences::getViceDialogGeometry() const
 {
     return _settings.value(QLatin1String("vice/dialogGeometry")).toByteArray();
-}
-
-void Preferences::setViceSidebarVisible(bool visible)
-{
-    _settings.setValue(QLatin1String("vice/sidebarVisible"), visible);
-}
-
-bool Preferences::getViceSidebarVisible() const
-{
-    return _settings.value(QLatin1String("vice/sidebarVisible"), true).toBool();
 }
 
 Preferences::Preferences()

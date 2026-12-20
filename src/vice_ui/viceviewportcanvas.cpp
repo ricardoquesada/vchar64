@@ -43,6 +43,7 @@ limitations under the License.
 #include <QWheelEvent>
 #include <QtGlobal>
 
+#include "canvaspainting.h"
 #include "core/crtfilter.h"
 #include "core/documentimagerenderer.h"
 #include "core/tileatlascache.h"
@@ -68,25 +69,6 @@ constexpr int kMaxCrtRegionDimension = 2048;
 constexpr qreal kMinScanlineZoom = 2.0;
 // Screen-space corner handle dimension (logical px) for the interactive Crop box.
 constexpr qreal kCropHandleSizePx = 7.0;
-
-// Resizes `buffer` only when its pixel dimensions or QImage::Format change.
-// Returns true when `buffer` is valid and ready for writing.
-[[nodiscard]] bool EnsureScratchBuffer(
-    QImage& buffer,
-    int pixel_width,
-    int pixel_height,
-    QImage::Format format)
-{
-    if (pixel_width <= 0 || pixel_height <= 0) {
-        return false;
-    }
-    if (buffer.width() != pixel_width
-        || buffer.height() != pixel_height
-        || buffer.format() != format) {
-        buffer = QImage(pixel_width, pixel_height, format);
-    }
-    return !buffer.isNull();
-}
 
 // Builds and returns a single-pass map from effective character index [0..255]
 // to the lowest tile index referencing it (or -1 if unreferenced), avoiding
@@ -119,25 +101,6 @@ constexpr qreal kCropHandleSizePx = 7.0;
         }
     }
     return first_tile;
-}
-
-// Draws subtle horizontal phosphor scanlines aligned to every C64 raster line
-// inside `[first_pixel_y, last_pixel_y)` across
-// `[dest_left, dest_left + region_width)`.
-void PaintContentScanlines(
-    QPainter& painter,
-    qreal dest_left,
-    qreal region_width,
-    int first_pixel_y,
-    int last_pixel_y)
-{
-    painter.setPen(Qt::NoPen);
-    const QColor scanline_color(0, 0, 0, 56);
-    for (int pixel_y = first_pixel_y; pixel_y < last_pixel_y; ++pixel_y) {
-        painter.fillRect(
-            QRectF(dest_left, static_cast<qreal>(pixel_y) + 0.65, region_width, 0.35),
-            scanline_color);
-    }
 }
 
 } // namespace
@@ -231,11 +194,6 @@ void ViceViewportCanvas::setAddressScrubEnabled(bool enabled)
     }
 }
 
-bool ViceViewportCanvas::isAddressScrubEnabled() const noexcept
-{
-    return _addressScrubEnabled;
-}
-
 void ViceViewportCanvas::setGridVisible(bool visible)
 {
     if (_displayGrid == visible) {
@@ -243,11 +201,6 @@ void ViceViewportCanvas::setGridVisible(bool visible)
     }
     _displayGrid = visible;
     update();
-}
-
-bool ViceViewportCanvas::isGridVisible() const noexcept
-{
-    return _displayGrid;
 }
 
 void ViceViewportCanvas::setCrtPreviewEnabled(bool enabled)
@@ -258,25 +211,6 @@ void ViceViewportCanvas::setCrtPreviewEnabled(bool enabled)
     _displayCrtPreview = enabled;
     _crtCacheValid = false;
     update();
-}
-
-bool ViceViewportCanvas::isCrtPreviewEnabled() const noexcept
-{
-    return _displayCrtPreview;
-}
-
-void ViceViewportCanvas::setCustomMapActive(bool custom_map_active)
-{
-    if (_customMapActive == custom_map_active) {
-        return;
-    }
-    _customMapActive = custom_map_active;
-    update();
-}
-
-bool ViceViewportCanvas::isCustomMapActive() const noexcept
-{
-    return _customMapActive;
 }
 
 void ViceViewportCanvas::setHighlightedCell(std::optional<QPoint> cell, bool scroll_into_view)
@@ -805,7 +739,7 @@ void ViceViewportCanvas::paintCharsetContent(QPainter& painter, const QRectF& ex
             && (_crtScratchBuffer.format() == QImage::Format_ARGB32);
 
         if (!crt_ready) {
-            if (EnsureScratchBuffer(
+            if (vchar64::ui::EnsureCanvasScratchBuffer(
                     _crtScratchBuffer,
                     region_pixel_size.width(),
                     region_pixel_size.height(),
@@ -815,11 +749,7 @@ void ViceViewportCanvas::paintCharsetContent(QPainter& painter, const QRectF& ex
                 crt_painter.drawImage(0, 0, charset_image);
                 crt_painter.end();
 
-                vchar64::CrtFilterOptions crt_options;
-                crt_options.enabled = true;
-                crt_options.palChromaBleed = true;
-                crt_options.scanlines = false;
-                vchar64::ApplyCrtPalEffectInPlace(_crtScratchBuffer, crt_options);
+                vchar64::ApplyCrtPalEffectInPlace(_crtScratchBuffer);
                 _crtCacheKey = crt_key;
                 _crtCacheValid = true;
                 crt_ready = true;
@@ -830,7 +760,7 @@ void ViceViewportCanvas::paintCharsetContent(QPainter& painter, const QRectF& ex
 
         painter.drawImage(content_rect, crt_ready ? _crtScratchBuffer : charset_image);
         if (zoomFactor() >= kMinScanlineZoom) {
-            PaintContentScanlines(painter, 0.0, content_rect.width(), 0, charset_image.height());
+            vchar64::ui::PaintCrtContentScanlines(painter, 0.0, content_rect.width(), 0, charset_image.height());
         }
         return;
     }
@@ -909,12 +839,28 @@ void ViceViewportCanvas::paintGridContent(QPainter& painter, const QRectF& expos
         && crt_region_width > 0 && crt_region_width <= kMaxCrtRegionDimension
         && crt_region_height > 0 && crt_region_height <= kMaxCrtRegionDimension;
 
-    const auto resolve_cell_tile = [this, is_tileset, grid_cols = grid.width(), max_tiles](const QPoint& cell) -> int {
-        if (is_tileset) {
-            const int tile_index = cell.y() * grid_cols + cell.x();
-            return (tile_index >= 0 && tile_index < max_tiles) ? tile_index : -1;
-        }
-        return _state->getTileIndexFromMap(cell);
+    const vchar64::ui::TileGridPaintParams grid_params {
+        _state,
+        _atlasCache,
+        /*animatedTileLut=*/nullptr,
+        is_tileset,
+        grid,
+        start_col,
+        end_col,
+        start_row,
+        end_row,
+        tile_width,
+        tile_height,
+        max_tiles,
+        zoom,
+        width(),
+        height(),
+        use_direct_viewport,
+        use_zoomed_out_sampler,
+        use_micro_thumbnail,
+        use_per_char_colors,
+        background_rgb,
+        background_rgba,
     };
 
     // Allocate _crtScratchBuffer as straight Format_ARGB32 (not premultiplied)
@@ -943,77 +889,13 @@ void ViceViewportCanvas::paintGridContent(QPainter& painter, const QRectF& expos
             && (_crtScratchBuffer.format() == QImage::Format_ARGB32);
 
         if (!crt_ready) {
-            if (EnsureScratchBuffer(_crtScratchBuffer, crt_region_width, crt_region_height, QImage::Format_ARGB32)) {
-                if (is_tileset) {
-                    _crtScratchBuffer.fill(background_rgba);
-                }
-                if (use_direct_viewport) {
-                    for (int row = start_row; row < end_row; ++row) {
-                        for (int col = start_col; col < end_col; ++col) {
-                            const QPoint cell(col, row);
-                            const int tile_index = resolve_cell_tile(cell);
-                            if (tile_index < 0) {
-                                continue;
-                            }
-                            const int forced_foreground = use_per_char_colors ? _state->getColorFromMap(cell) : -1;
-                            const int forced_screen = (use_per_char_colors && _state->isBitmapMode())
-                                ? _state->getScreenColorFromMap(cell)
-                                : -1;
-                            DocumentImageRenderer::drawTileToImage(
-                                *_state,
-                                _crtScratchBuffer,
-                                (col - start_col) * tile_pixel_width,
-                                (row - start_row) * tile_pixel_height,
-                                tile_index,
-                                tile_width,
-                                tile_height,
-                                false,
-                                forced_foreground,
-                                forced_screen);
-                        }
-                    }
-                } else {
-                    QPainter crt_painter(&_crtScratchBuffer);
-                    const QImage& base_atlas = _atlasCache->atlasImage();
-                    std::array<const QImage*, 16> color_atlases { };
-                    for (int row = start_row; row < end_row; ++row) {
-                        for (int col = start_col; col < end_col; ++col) {
-                            const QPoint cell(col, row);
-                            const int tile_index = resolve_cell_tile(cell);
-                            if (tile_index < 0) {
-                                continue;
-                            }
-                            const QImage* atlas = &base_atlas;
-                            if (use_per_char_colors) {
-                                const size_t color_index = static_cast<size_t>(
-                                    static_cast<unsigned int>(_state->getColorFromMap(cell)) & 0x0FU);
-                                if (color_atlases[color_index] == nullptr) {
-                                    color_atlases[color_index] = &_atlasCache->atlasImageForColor(
-                                        *_state,
-                                        static_cast<int>(color_index));
-                                }
-                                atlas = color_atlases[color_index];
-                            }
-                            if (atlas != nullptr && !atlas->isNull()) {
-                                crt_painter.drawImage(
-                                    QRect(
-                                        (col - start_col) * tile_pixel_width,
-                                        (row - start_row) * tile_pixel_height,
-                                        tile_pixel_width,
-                                        tile_pixel_height),
-                                    *atlas,
-                                    _atlasCache->sourceRectForTile(tile_index));
-                            }
-                        }
-                    }
-                    crt_painter.end();
-                }
-
-                vchar64::CrtFilterOptions crt_options;
-                crt_options.enabled = true;
-                crt_options.palChromaBleed = true;
-                crt_options.scanlines = false;
-                vchar64::ApplyCrtPalEffectInPlace(_crtScratchBuffer, crt_options);
+            if (vchar64::ui::EnsureCanvasScratchBuffer(
+                    _crtScratchBuffer,
+                    crt_region_width,
+                    crt_region_height,
+                    QImage::Format_ARGB32)) {
+                vchar64::ui::RenderTileGridToBuffer(grid_params, _crtScratchBuffer);
+                vchar64::ApplyCrtPalEffectInPlace(_crtScratchBuffer);
                 _crtCacheKey = crt_key;
                 _crtCacheValid = true;
                 crt_ready = true;
@@ -1030,7 +912,7 @@ void ViceViewportCanvas::paintGridContent(QPainter& painter, const QRectF& expos
                 _crtScratchBuffer);
 
             if (zoom >= kMinScanlineZoom) {
-                PaintContentScanlines(
+                vchar64::ui::PaintCrtContentScanlines(
                     painter,
                     dest_left,
                     static_cast<qreal>(crt_region_width),
@@ -1041,159 +923,12 @@ void ViceViewportCanvas::paintGridContent(QPainter& painter, const QRectF& expos
         }
     }
 
-    if (use_zoomed_out_sampler) {
-        const int visible_cols = end_col - start_col;
-        const int visible_rows = end_row - start_row;
-        const qreal region_left = static_cast<qreal>(start_col * tile_pixel_width);
-        const qreal region_top = static_cast<qreal>(start_row * tile_pixel_height);
-        const qreal region_width = static_cast<qreal>(visible_cols * tile_pixel_width);
-        const qreal region_height = static_cast<qreal>(visible_rows * tile_pixel_height);
-        const int sample_width = std::clamp(
-            static_cast<int>(std::ceil(region_width * zoom)),
-            1,
-            std::max(1, width()));
-        const int sample_height = std::clamp(
-            static_cast<int>(std::ceil(region_height * zoom)),
-            1,
-            std::max(1, height()));
-
-        if (EnsureScratchBuffer(_zoomedOutScratchBuffer, sample_width, sample_height, QImage::Format_ARGB32_Premultiplied)) {
-            for (int sample_y = 0; sample_y < sample_height; ++sample_y) {
-                const int row = std::clamp(
-                    start_row + ((sample_y * visible_rows) / sample_height),
-                    0,
-                    grid.height() - 1);
-                QRgb* const scanline = static_cast<QRgb*>(
-                    static_cast<void*>(_zoomedOutScratchBuffer.scanLine(sample_y)));
-                for (int sample_x = 0; sample_x < sample_width; ++sample_x) {
-                    const int col = std::clamp(
-                        start_col + ((sample_x * visible_cols) / sample_width),
-                        0,
-                        grid.width() - 1);
-                    const QPoint cell(col, row);
-                    const int tile_index = resolve_cell_tile(cell);
-                    if (tile_index < 0) {
-                        scanline[sample_x] = background_rgb;
-                    } else {
-                        scanline[sample_x] = DocumentImageRenderer::sampleTileCenterPixel(
-                            *_state,
-                            tile_index,
-                            cell,
-                            use_per_char_colors,
-                            background_rgb);
-                    }
-                }
-            }
-            painter.drawImage(
-                QRectF(region_left, region_top, region_width, region_height),
-                _zoomedOutScratchBuffer);
-        }
-        return;
-    }
-
-    if (use_direct_viewport) {
-        QImage& scratch_buffer = use_micro_thumbnail ? _tileMicroScratchBuffer : _tileScratchBuffer;
-        const int scratch_width = use_micro_thumbnail ? tile_width : tile_pixel_width;
-        const int scratch_height = use_micro_thumbnail ? tile_height : tile_pixel_height;
-        if (!EnsureScratchBuffer(scratch_buffer, scratch_width, scratch_height, QImage::Format_ARGB32_Premultiplied)) {
-            return;
-        }
-
-        const bool is_bitmap_mode = _state->isBitmapMode();
-        bool has_cached_cell = false;
-        int cached_tile_index = -1;
-        int cached_forced_foreground = -1;
-        int cached_forced_screen = -1;
-
-        for (int row = start_row; row < end_row; ++row) {
-            const qreal dest_y = static_cast<qreal>(row * tile_pixel_height);
-            for (int col = start_col; col < end_col; ++col) {
-                const QPoint cell(col, row);
-                const int tile_index = resolve_cell_tile(cell);
-                if (tile_index < 0) {
-                    continue;
-                }
-                const int forced_foreground = use_per_char_colors ? _state->getColorFromMap(cell) : -1;
-                const int forced_screen = (use_per_char_colors && is_bitmap_mode)
-                    ? _state->getScreenColorFromMap(cell)
-                    : -1;
-                if (!has_cached_cell
-                    || tile_index != cached_tile_index
-                    || forced_foreground != cached_forced_foreground
-                    || forced_screen != cached_forced_screen) {
-                    if (use_micro_thumbnail) {
-                        DocumentImageRenderer::rasterizeTileMicroThumbnail(
-                            *_state,
-                            scratch_buffer,
-                            tile_index,
-                            tile_width,
-                            tile_height,
-                            forced_foreground,
-                            forced_screen,
-                            background_rgba);
-                    } else {
-                        DocumentImageRenderer::drawTileToImage(
-                            *_state,
-                            scratch_buffer,
-                            0,
-                            0,
-                            tile_index,
-                            tile_width,
-                            tile_height,
-                            false,
-                            forced_foreground,
-                            forced_screen);
-                    }
-                    has_cached_cell = true;
-                    cached_tile_index = tile_index;
-                    cached_forced_foreground = forced_foreground;
-                    cached_forced_screen = forced_screen;
-                }
-                painter.drawImage(
-                    QRectF(
-                        static_cast<qreal>(col * tile_pixel_width),
-                        dest_y,
-                        static_cast<qreal>(tile_pixel_width),
-                        static_cast<qreal>(tile_pixel_height)),
-                    scratch_buffer);
-            }
-        }
-        return;
-    }
-
-    const QImage& base_atlas = _atlasCache->atlasImage();
-    std::array<const QImage*, 16> color_atlases { };
-    for (int row = start_row; row < end_row; ++row) {
-        const qreal dest_y = static_cast<qreal>(row * tile_pixel_height);
-        for (int col = start_col; col < end_col; ++col) {
-            const QPoint cell(col, row);
-            const int tile_index = resolve_cell_tile(cell);
-            if (tile_index < 0) {
-                continue;
-            }
-            const QImage* atlas = &base_atlas;
-            if (use_per_char_colors) {
-                const size_t color_index = static_cast<size_t>(
-                    static_cast<unsigned int>(_state->getColorFromMap(cell)) & 0x0FU);
-                if (color_atlases[color_index] == nullptr) {
-                    color_atlases[color_index] = &_atlasCache->atlasImageForColor(
-                        *_state,
-                        static_cast<int>(color_index));
-                }
-                atlas = color_atlases[color_index];
-            }
-            if (atlas != nullptr && !atlas->isNull()) {
-                painter.drawImage(
-                    QRectF(
-                        static_cast<qreal>(col * tile_pixel_width),
-                        dest_y,
-                        static_cast<qreal>(tile_pixel_width),
-                        static_cast<qreal>(tile_pixel_height)),
-                    *atlas,
-                    _atlasCache->sourceRectForTile(tile_index));
-            }
-        }
-    }
+    const vchar64::ui::TileGridScratchBuffers scratch_buffers {
+        &_zoomedOutScratchBuffer,
+        &_tileScratchBuffer,
+        &_tileMicroScratchBuffer,
+    };
+    vchar64::ui::PaintTileGridNonCrt(painter, grid_params, scratch_buffers);
 }
 
 void ViceViewportCanvas::paintGridLines(

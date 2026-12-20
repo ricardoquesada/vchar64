@@ -147,10 +147,11 @@ public:
             return;
         }
 
-        if (!_qnam) {
-            _qnam = qnam_factory
-                ? qnam_factory(this)
-                : std::make_unique<QNetworkAccessManager>(this);
+        abortActiveReply();
+        if (qnam_factory) {
+            _qnam = qnam_factory(this);
+        } else if (!_qnam) {
+            _qnam = std::make_unique<QNetworkAccessManager>(this);
         }
         if (!_timeoutTimer) {
             _timeoutTimer = std::make_unique<QTimer>(this);
@@ -160,7 +161,6 @@ public:
             });
         }
 
-        abortActiveReply();
         _rawResponse.clear();
         _oversizeAborted = false;
         _timedOut = false;
@@ -441,7 +441,7 @@ void AutoUpdater::checkUpdate(const QUrl& requested_url)
         return;
     }
 
-    beginStreamingCheck();
+    _inProgress = true;
     ensureWorkerStarted();
 
     const QString app_version = _currentVersion.isEmpty()
@@ -456,31 +456,6 @@ void AutoUpdater::checkUpdate(const QUrl& requested_url)
             worker->startRequest(requested_url, app_version, transfer_timeout_ms, qnam_factory);
         },
         Qt::QueuedConnection);
-}
-
-void AutoUpdater::beginStreamingCheck() noexcept
-{
-    _rawResponse.clear();
-    _oversizeAborted = false;
-    _inProgress = true;
-}
-
-bool AutoUpdater::ingestResponseChunk(QByteArrayView chunk)
-{
-    if (chunk.isEmpty()) {
-        return true;
-    }
-
-    if (chunk.size() > (kMaxResponseBytes - _rawResponse.size())) {
-        _oversizeAborted = true;
-        _inProgress = false;
-        _rawResponse.clear();
-        failCheck(tr("Release response exceeded maximum allowed size of 256 KiB."));
-        return false;
-    }
-
-    _rawResponse.append(chunk.data(), chunk.size());
-    return true;
 }
 
 void AutoUpdater::processReleasePayload(const QByteArray& utf8_json)
@@ -691,7 +666,6 @@ void AutoUpdater::handleWorkerResult(const WorkerResult& result)
         return;
     case WorkerResult::Status::kUpToDate:
         _inProgress = false;
-        _rawResponse.clear();
         emit upToDate();
         emit updateCheckFinished();
         return;
@@ -716,7 +690,6 @@ void AutoUpdater::handleWorkerResult(const WorkerResult& result)
 void AutoUpdater::failCheck(const QString& reason)
 {
     _inProgress = false;
-    _rawResponse.clear();
     emit checkFailed(reason);
     emit updateCheckFinished();
 }

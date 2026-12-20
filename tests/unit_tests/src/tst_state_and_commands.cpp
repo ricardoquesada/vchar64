@@ -1225,7 +1225,7 @@ void TestStateAndCommands::testSetColorMulticolorAndForegroundModeCommands()
     QVERIFY(spy_color.count() >= 1);
 
     // Enable multicolor while GLOBAL FG is 3 (< 8): shouldBeDisplayedInMulticolor2(0) remains false.
-    state.setMulticolorMode(true);
+    state.setCharacterMode(State::CHARACTER_MODE_MULTICOLOR);
     QVERIFY(state.isMulticolorMode());
     QVERIFY(!state.shouldBeDisplayedInMulticolor2(0));
 
@@ -1259,7 +1259,7 @@ void TestStateAndCommands::testSetColorMulticolorAndForegroundModeCommands()
     QCOMPARE(state.getColorForPen(State::PEN_BACKGROUND), 1);
 
     // FOREGROUND_COLOR_PER_CHAR undo/redo & shouldBeDisplayedInMulticolor2(int) parity with GLOBAL.
-    state.setMulticolorMode(true);
+    state.setCharacterMode(State::CHARACTER_MODE_MULTICOLOR);
     state.setColorForPen(State::PEN_FOREGROUND, 12); // >= 8
     state.setTileColorDirect(0, 3U); // < 8 (PER_TILE would be Hi-Res)
     QVERIFY(state.shouldBeDisplayedInMulticolor2(0));
@@ -1610,7 +1610,7 @@ void TestStateAndCommands::testActiveDocumentRelayIsolationAndLifecycle()
     doc_a->tilePaint(2, QPoint(0, 0), State::PEN_FOREGROUND, false);
     doc_a->cut(char_cut);
     doc_a->setColorForPen(State::PEN_BACKGROUND, 6);
-    doc_a->setMulticolorMode(true);
+    doc_a->setCharacterMode(State::CHARACTER_MODE_MULTICOLOR);
     doc_a->setTileIndex(7);
     doc_a->mapAdd();
     doc_a->setMapIndex(0);
@@ -1640,7 +1640,7 @@ void TestStateAndCommands::testActiveDocumentRelayIsolationAndLifecycle()
     doc_b->tilePaint(4, QPoint(1, 1), State::PEN_FOREGROUND, false);
     doc_b->cut(char_cut);
     doc_b->setColorForPen(State::PEN_FOREGROUND, 14);
-    doc_b->setMulticolorMode(true);
+    doc_b->setCharacterMode(State::CHARACTER_MODE_MULTICOLOR);
     doc_b->setTileIndex(12);
     doc_b->mapAdd();
     doc_b->setMapIndex(0);
@@ -1965,11 +1965,11 @@ void TestStateAndCommands::testSetCharacterModeAndMulticolorUndoFromEcm()
     QCOMPARE(spy_multicolor.count(), 1);
     QCOMPARE(spy_multicolor.takeFirst().at(0).toBool(), false);
 
-    // SetMulticolorModeCommand undo from ECM must revert to EXTENDED_COLOR (not Hi-Res).
+    // SetCharacterModeCommand undo from ECM must revert to EXTENDED_COLOR (not Hi-Res).
     state.clearUndoStack();
     spy_char_mode.clear();
     spy_multicolor.clear();
-    state.setMulticolorMode(true);
+    state.setCharacterMode(State::CHARACTER_MODE_MULTICOLOR);
     QCOMPARE(state.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
     QCOMPARE(spy_char_mode.count(), 1);
     QCOMPARE(spy_multicolor.count(), 1);
@@ -4790,8 +4790,8 @@ void TestStateAndCommands::testBitmapModeSwitchAnd16BitTileCommandsUndoRedo()
     state.undo();
     QCOMPARE(state.charset()[800U * 8U], uint8_t { 0xAAU });
 
-    // 5. setMulticolorMode(false) from Bitmap mode -> undo() restores full 1000-char Bitmap state losslessly.
-    state.setMulticolorMode(false);
+    // 5. setCharacterMode(CHARACTER_MODE_HIRES) from Bitmap mode -> undo() restores full 1000-char Bitmap state losslessly.
+    state.setCharacterMode(State::CHARACTER_MODE_HIRES);
     QCOMPARE(state.characterMode(), State::CHARACTER_MODE_HIRES);
     QCOMPARE(state.activeCharCount(), 256);
     QVERIFY(state.screenColorMaps().empty());

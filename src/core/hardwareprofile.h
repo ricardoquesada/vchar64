@@ -30,7 +30,6 @@ limitations under the License.
 #include <QByteArray>
 #include <QColor>
 #include <QSize>
-#include <QString>
 
 namespace vchar64 {
 
@@ -48,15 +47,6 @@ enum class HardwarePlatform : uint8_t {
     kZxSpectrum = 4,
 };
 
-// Hardware attribute decoding semantics for a target platform.
-enum class HardwareAttributeModel : uint8_t {
-    kVicIIColorRam4Bit = 0,
-    kAnticBit7Playfield = 1,
-    kTedLumaHueByte = 2,
-    kVdcAttributeByte = 3,
-    kZxInkPaperBrightByte = 4,
-};
-
 // Immutable specification for a retro-computer video chip profile.
 struct HardwareProfile {
     HardwarePlatform platform = HardwarePlatform::kC64VicII;
@@ -72,12 +62,7 @@ struct HardwareProfile {
     bool usesBit7ColorSelect = false;
     // True on VIC-II where Color RAM bit 3 gates 2bpp multicolor per cell.
     bool supportsMulticolorBit3 = true;
-    HardwareAttributeModel attributeModel = HardwareAttributeModel::kVicIIColorRam4Bit;
     std::array<QColor, 16> previewPalette16 { };
-
-    // Resolves a color in the platform's full native hardware palette
-    // (`0..nativePaletteSize - 1`).
-    [[nodiscard]] QColor nativeColor(int index) const noexcept;
 };
 
 // Returns the static `HardwareProfile` descriptor for `platform`.
@@ -85,10 +70,6 @@ struct HardwareProfile {
 
 // Returns all built-in hardware profiles in enum order.
 [[nodiscard]] const std::vector<HardwareProfile>& AllHardwareProfiles();
-
-// Parses a case-insensitive CLI platform name (`c64`, `atari`, `ted`, `c16`,
-// `vdc`, `c128`, or `zx`) into `outPlatform`.
-[[nodiscard]] bool ParseHardwarePlatformName(const QString& name, HardwarePlatform* outPlatform);
 
 // Serializes `platform` into a v6 "HWP0" metadata chunk payload.
 [[nodiscard]] QByteArray SerializeHardwareProfileChunk(HardwarePlatform platform);

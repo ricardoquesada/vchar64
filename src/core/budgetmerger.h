@@ -22,8 +22,10 @@ limitations under the License.
 // and `FontImporter` (1bpp and 2bpp force-fit glyph reduction).
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <numeric>
 #include <type_traits>
@@ -31,6 +33,17 @@ limitations under the License.
 #include <vector>
 
 namespace vchar64 {
+
+// Counts differing 2-bit pixel pairs between two packed 64-bit Multicolor
+// glyphs in 4 instructions. Because every differing pair contributes at least
+// `1.0` to squared pen-index or perceptual Multicolor error, this count is an
+// exact admissible lower bound for 2bpp budget merging.
+[[nodiscard]] inline double ComputeTwoBppLowerBound(uint64_t bits_a, uint64_t bits_b) noexcept
+{
+    const uint64_t diff = bits_a ^ bits_b;
+    const uint64_t differing_pairs = (diff | (diff >> 1U)) & 0x5555555555555555ULL;
+    return static_cast<double>(std::popcount(differing_pairs));
+}
 
 // Default zero-cost lower-bound functor disabling branch-and-bound pruning.
 // Guarantees bit-exact zero-overhead execution for call sites whose

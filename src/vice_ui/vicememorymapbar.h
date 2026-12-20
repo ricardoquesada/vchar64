@@ -80,21 +80,15 @@ public:
 
     // Updates the 256-page semantic classification map ($0000..$FFFF).
     void setPageMap(const std::array<vchar64::vice::MemoryRegionKind, 256>& pageMap);
-    // Returns the active 256-page classification map.
-    [[nodiscard]] const std::array<vchar64::vice::MemoryRegionKind, 256>& pageMap() const noexcept;
     // Resets all 256 pages to MemoryRegionKind::kEmpty.
     void clearPageMap();
 
     // Replaces the displayed set of active asset pins (CS, SR, TL, MP).
     void setPins(const std::vector<MemoryPin>& pins);
-    // Returns the currently configured pins.
-    [[nodiscard]] const std::vector<MemoryPin>& pins() const noexcept;
 
     // Marks kind as the active focused pointer, highlighted with an accent
     // ring.
     void setActivePin(PinKind kind);
-    // Returns the currently active focused pin kind.
-    [[nodiscard]] PinKind activePin() const noexcept;
 
     // Controls whether CS (2 KiB, max $F800) and SR (1 KiB, max $FC00) pin
     // drags snap to VIC-II hardware slot boundaries (false) or 256-byte pages
@@ -137,8 +131,6 @@ signals:
     void pinDragged(ViceMemoryMapBar::PinKind kind, uint16_t address);
     // Emitted on mouse release after dragging a pin badge.
     void pinDragFinished(ViceMemoryMapBar::PinKind kind, uint16_t address);
-    // Emitted when the hovered address changes (-1 on pointer leave).
-    void addressHovered(int address, vchar64::vice::MemoryRegionKind kind);
 
 protected:
     void paintEvent(QPaintEvent* event) override;

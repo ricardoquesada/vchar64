@@ -455,7 +455,6 @@ private slots:
     void testC64PreviewBuildersArbitraryAndFitGuard();
     void testServerPreviewArbitraryTileUpdatedAndCompositionUpdated();
     void testAutoUpdaterOfflineHttpsSchemeEnforcement();
-    void testAutoUpdaterOffline256KiBStreamingCap();
     void testAutoUpdaterGitHubReleaseJsonSanitizationAndSignals();
     void testAutoUpdaterLazyBackgroundWorkerThreadAndSafeTeardown();
     void testClipboardCodecV5BitmapCharset16BitTilesAndScreenColors();
@@ -1341,7 +1340,7 @@ void TestClipboardAndNetwork::testServerPreviewProtoFillEndianPens012AndTileProp
     state.setColorForPen(State::PEN_FOREGROUND, 14);
 
     // (2) Toggle Multicolor ON -> pokes 0xD016 with 0x18.
-    state.setMulticolorMode(true);
+    state.setCharacterMode(State::CHARACTER_MODE_MULTICOLOR);
 
     // (3) Change TileProperties from 1x1 to 7x4 -> 520-byte TYPE_SET_MEM to 0xA5E0.
     state.setTileProperties(State::TileProperties { QSize(7, 4), 1 });
@@ -1789,35 +1788,6 @@ void TestClipboardAndNetwork::testAutoUpdaterOfflineHttpsSchemeEnforcement()
     AutoUpdater& recreated = AutoUpdater::getInstance();
     QCOMPARE(&AutoUpdater::getInstance(), &recreated);
     AutoUpdater::deleteInstance();
-}
-
-void TestClipboardAndNetwork::testAutoUpdaterOffline256KiBStreamingCap()
-{
-    AutoUpdater updater;
-    updater.setCurrentVersion(QStringLiteral("1.0.0"));
-
-    QSignalSpy available_spy(&updater, &AutoUpdater::updateAvailable);
-    QSignalSpy failed_spy(&updater, &AutoUpdater::checkFailed);
-
-    const QByteArray chunk_128_kib(128 * 1024, 'A');
-    const QByteArray chunk_1_byte(1, 'B');
-
-    updater.beginStreamingCheck();
-    QVERIFY(updater.isInProgress());
-
-    // 128 KiB + 128 KiB == 262,144 bytes (exact 256 KiB cap): still accepted.
-    QVERIFY(updater.ingestResponseChunk(chunk_128_kib));
-    QCOMPARE(updater.bufferedResponseBytes(), 128 * 1024);
-    QVERIFY(updater.ingestResponseChunk(chunk_128_kib));
-    QCOMPARE(updater.bufferedResponseBytes(), 256 * 1024);
-    QCOMPARE(failed_spy.count(), 0);
-
-    // + 1 byte == 262,145 bytes (> 256 KiB): immediately aborts, clears buffer, emits checkFailed.
-    QVERIFY(!updater.ingestResponseChunk(chunk_1_byte));
-    QVERIFY(!updater.isInProgress());
-    QCOMPARE(updater.bufferedResponseBytes(), 0);
-    QCOMPARE(failed_spy.count(), 1);
-    QCOMPARE(available_spy.count(), 0);
 }
 
 void TestClipboardAndNetwork::testAutoUpdaterGitHubReleaseJsonSanitizationAndSignals()

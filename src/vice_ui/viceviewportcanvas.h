@@ -93,24 +93,13 @@ public:
 
     // Enables or disables Alt+wheel RAM address scrubbing (default false).
     void setAddressScrubEnabled(bool enabled);
-    // Returns true when Alt+wheel emits addressScrubStepped().
-    [[nodiscard]] bool isAddressScrubEnabled() const noexcept;
 
     // Shows or hides the character/tile grid overlay (suppressed below 4 px
     // screen spacing).
     void setGridVisible(bool visible);
-    // Returns true when the grid overlay is visible.
-    [[nodiscard]] bool isGridVisible() const noexcept;
 
     // Enables or disables content-space PAL chroma-bleed and scanline preview.
     void setCrtPreviewEnabled(bool enabled);
-    // Returns true when content-space PAL/CRT preview is active.
-    [[nodiscard]] bool isCrtPreviewEnabled() const noexcept;
-
-    // Marks whether a custom RAM map is active.
-    void setCustomMapActive(bool customMapActive);
-    // Returns true when a custom RAM map is active.
-    [[nodiscard]] bool isCustomMapActive() const noexcept;
 
     // Highlights a logical (col, row) cell (or clears the highlight),
     // optionally scrolling it into view.
@@ -228,8 +217,6 @@ private:
 
     bool _displayGrid = false;
     bool _displayCrtPreview = false;
-
-    bool _customMapActive = false;
 
     QPoint _lastHoveredCell { -1, -1 };
     std::optional<QPoint> _highlightedCell;

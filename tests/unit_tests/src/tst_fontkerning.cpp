@@ -417,7 +417,7 @@ void TestFontKerning::testFontKerningTableInvariantsAndMutations()
         QCOMPARE(capped.pairs.size(), static_cast<size_t>(vchar64::FontKerningTable::kMaxPairs));
     }
 
-    // 3. pairDelta(), setPairDelta(), kMaxPairs cap, findTileForCodePoint(), effectiveAdvancePx().
+    // 3. pairDelta(), setPairDelta(), kMaxPairs cap, findTileForCodePoint().
     {
         vchar64::FontKerningTable table;
         // Disabled no-ops.
@@ -425,7 +425,6 @@ void TestFontKerning::testFontKerningTableInvariantsAndMutations()
         QVERIFY(table.pairs.empty());
         QCOMPARE(table.pairDelta(0U, 1U), int16_t { 0 });
         QCOMPARE(table.findTileForCodePoint(U'A'), -1);
-        QCOMPARE(table.effectiveAdvancePx(0U, 1U, 16), 16);
 
         table.enabled = true;
         table.glyphs = {
@@ -455,10 +454,6 @@ void TestFontKerning::testFontKerningTableInvariantsAndMutations()
         QCOMPARE(table.findTileForCodePoint(U'V'), 1);
         QCOMPARE(table.findTileForCodePoint(0U), -1);
         QCOMPARE(table.findTileForCodePoint(U'Z'), -1);
-
-        QCOMPARE(table.effectiveAdvancePx(0U, 1U, 16), 4);
-        QCOMPARE(table.effectiveAdvancePx(0U, 2U, 16), 10);
-        QCOMPARE(table.effectiveAdvancePx(9U, 0U, 16), 16);
 
         // kMaxPairs (65,535) cap enforcement on setPairDelta().
         vchar64::FontKerningTable full;
@@ -802,32 +797,13 @@ void TestFontKerning::testOpticalContourAllFiveVicModesAndEdgeCases()
         // Non-overlap vertical guard: '\'' (y=0..5) + '.' (y=26..31) -> zero overlap -> delta == 0 (omitted).
         QCOMPARE(result.table.pairDelta(6U, 7U), int16_t { 0 });
 
-        // Options overrides on the same fixture: explicit verticalClearancePx = 0 vs 3 AND minAbsDeltaPx pruning.
-        vchar64::OpticalKerningOptions clearance0_options;
-        clearance0_options.trackingPx = 2;
-        clearance0_options.verticalClearancePx = 0;
-        const vchar64::OpticalKerningResult clearance0_result = vchar64::computeOpticalFontKerning(state, clearance0_options);
-
-        vchar64::OpticalKerningOptions clearance3_options;
-        clearance3_options.trackingPx = 2;
-        clearance3_options.verticalClearancePx = 3;
-        const vchar64::OpticalKerningResult clearance3_result = vchar64::computeOpticalFontKerning(state, clearance3_options);
-
-        const int16_t delta_clearance0 = clearance0_result.table.pairDelta(0U, 1U);
-        const int16_t delta_clearance3 = clearance3_result.table.pairDelta(0U, 1U);
-        QVERIFY(delta_clearance0 < expected_av_delta);
-        QVERIFY(delta_clearance3 < 0);
-        // Larger vertical clearance produces strictly more conservative (closer to 0) delta on diagonals.
-        QVERIFY(delta_clearance3 > delta_clearance0);
-
         // minAbsDeltaPx pruning check: prunes smaller pairs while keeping larger |delta| pairs.
         vchar64::OpticalKerningOptions prune_options;
         prune_options.trackingPx = 2;
-        prune_options.verticalClearancePx = 3;
-        prune_options.minAbsDeltaPx = std::abs(static_cast<int>(delta_clearance3)) + 1;
+        prune_options.minAbsDeltaPx = std::abs(static_cast<int>(expected_av_delta)) + 1;
         const vchar64::OpticalKerningResult pruned_result = vchar64::computeOpticalFontKerning(state, prune_options);
         QCOMPARE(pruned_result.table.pairDelta(0U, 1U), int16_t { 0 });
-        if (std::abs(static_cast<int>(delta_clearance3)) + 1 <= 11) {
+        if (std::abs(static_cast<int>(expected_av_delta)) + 1 <= 11) {
             QCOMPARE(pruned_result.table.pairDelta(3U, 4U), int16_t { -11 });
         }
 
@@ -1184,7 +1160,6 @@ void TestFontKerning::testOpticalContourAllFiveVicModesAndEdgeCases()
 
         vchar64::OpticalKerningOptions options;
         options.trackingPx = 0;
-        options.verticalClearancePx = 0;
         const vchar64::OpticalKerningResult result_300 = vchar64::computeOpticalFontKerning(state_300, options);
         QCOMPARE(result_300.table.glyphs.size(), size_t { 300U });
         QVERIFY(result_300.pairSearchTruncated);
@@ -1225,15 +1200,15 @@ void TestFontKerning::testOpticalContourAllFiveVicModesAndEdgeCases()
         QVERIFY(!result_256_with_blank.pairSearchTruncated);
 
         // 8c. kMaxPairs = 65,535 truncation determinism:
-        // All 256 tiles produce 65,536 negative pairs; tile 0 has extra y=4 bar (x=2..5) so
-        // pair (0, 0) yields delta = -4 while all other 65,535 pairs yield delta = -5.
-        // Thus (0, 0) MUST be the exact single dropped entry even though it has the lowest index!
+        // All 256 tiles produce 65,536 negative pairs; tile 0 has extra y=6 bar (x=1..6),
+        // two rows clear of the diagonal so (0, j)/(j, 0) stay at delta = -4 while pair (0, 0)
+        // yields delta = -2. Thus (0, 0) MUST be the exact single dropped entry!
         State state_cap;
         State::CharsetBuffer charset_cap = State::makeDefaultCharsetBuffer(256);
         for (int tile_index = 0; tile_index < 256; ++tile_index) {
             WriteCharGlyph(charset_cap, tile_index, kDiagonalGlyph);
         }
-        static constexpr State::CharGlyph kWeakerSelfGlyph { 0x03U, 0x0CU, 0x30U, 0xC0U, 0x3CU, 0x00U, 0x00U, 0x00U };
+        static constexpr State::CharGlyph kWeakerSelfGlyph { 0x03U, 0x0CU, 0x30U, 0xC0U, 0x00U, 0x00U, 0x7EU, 0x00U };
         WriteCharGlyph(charset_cap, 0, kWeakerSelfGlyph);
         const State::TileProperties tile_properties_256 { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 256 };
         QVERIFY(state_cap.assignImportedBuffers(
@@ -1251,8 +1226,8 @@ void TestFontKerning::testOpticalContourAllFiveVicModesAndEdgeCases()
         QVERIFY(capped_result.pairCountTruncated);
         QCOMPARE(capped_result.table.pairs.size(), size_t { 65535U });
         QCOMPARE(capped_result.table.pairDelta(0U, 0U), int16_t { 0 });
-        QCOMPARE(capped_result.table.pairDelta(0U, 1U), int16_t { -5 });
-        QCOMPARE(capped_result.table.pairDelta(255U, 255U), int16_t { -5 });
+        QCOMPARE(capped_result.table.pairDelta(0U, 1U), int16_t { -4 });
+        QCOMPARE(capped_result.table.pairDelta(255U, 255U), int16_t { -4 });
 
         // Verify strictly ascending canonical sort with zero duplicates.
         for (size_t i = 1U; i < capped_result.table.pairs.size(); ++i) {
@@ -1263,10 +1238,10 @@ void TestFontKerning::testOpticalContourAllFiveVicModesAndEdgeCases()
                     && previous_pair.rightTile < current_pair.rightTile));
         }
 
-        // Tie-break check: when all 65,536 pairs tie at delta = -5, highest key (255, 255) is dropped.
+        // Tie-break check: when all 65,536 pairs tie at delta = -4, highest key (255, 255) is dropped.
         QVERIFY(result_256_with_blank.pairCountTruncated);
         QCOMPARE(result_256_with_blank.table.pairs.size(), size_t { 65535U });
-        QCOMPARE(result_256_with_blank.table.pairDelta(0U, 0U), int16_t { -5 });
+        QCOMPARE(result_256_with_blank.table.pairDelta(0U, 0U), int16_t { -4 });
         QCOMPARE(result_256_with_blank.table.pairDelta(255U, 255U), int16_t { 0 });
     }
 }

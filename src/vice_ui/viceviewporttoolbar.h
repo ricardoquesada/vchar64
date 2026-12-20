@@ -77,7 +77,6 @@ private:
     void buildUi();
     void connectSignals();
 
-    StageKind _stage = StageKind::kCharset;
     bool _controlsEnabled = false;
     bool _hasActiveCrop = false;
     int _inspectedTileIndex = -1;

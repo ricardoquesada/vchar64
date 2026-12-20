@@ -1232,22 +1232,6 @@ void SetCharacterModeCommand::redo()
     _state->_setCharacterMode(_new);
 }
 
-SetMulticolorModeCommand::SetMulticolorModeCommand(
-    State* state,
-    bool multicolor_enabled,
-    QUndoCommand* parent)
-    : SetCharacterModeCommand(
-          state,
-          multicolor_enabled ? State::CHARACTER_MODE_MULTICOLOR : State::CHARACTER_MODE_HIRES,
-          parent)
-{
-    if (multicolor_enabled) {
-        setText(QObject::tr("Multicolor enabled"));
-    } else {
-        setText(QObject::tr("Multicolor disabled"));
-    }
-}
-
 SetColorCommand::SetColorCommand(
     State* state,
     int color,

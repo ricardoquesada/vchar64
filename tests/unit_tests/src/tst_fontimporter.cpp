@@ -144,7 +144,6 @@ void StampTwoBppCell(
     font_set.tileHeightChars = tile_height_chars;
     font_set.cellPixelWidth = cell_pixel_width;
     font_set.autoTileWidthChars = tile_width_chars;
-    font_set.resolvedPixelSize = tile_height_chars * 8;
     font_set.glyphs.reserve(static_cast<size_t>(glyph_count));
 
     int placed = 0;
@@ -869,7 +868,6 @@ void TestFontImporter::testHuge32x32TilesSpecimenScrollerMapsAndV6RoundTrip()
     font_set.tileHeightChars = 32;
     font_set.cellPixelWidth = 8;
     font_set.autoTileWidthChars = 32;
-    font_set.resolvedPixelSize = 250;
 
     for (int i = 0; i < 10; ++i) {
         const char32_t code_point = (i == 3) ? U' ' : static_cast<char32_t>(U'A' + static_cast<char32_t>(i));
@@ -1147,7 +1145,6 @@ void TestFontImporter::testOpticalAndTrueTypeKerningAssembly()
         font_set.tileHeightChars = 4;
         font_set.cellPixelWidth = 8;
         font_set.autoTileWidthChars = 4;
-        font_set.resolvedPixelSize = 28;
 
         // Tile 0: ' ' (blank)
         vchar64::RasterizedGlyphBitmap space_glyph = MakeSyntheticRasterizedGlyph(U' ', 4, 4, 8);
@@ -1241,7 +1238,6 @@ void TestFontImporter::testOpticalAndTrueTypeKerningAssembly()
         multicolor_set.tileHeightChars = 4;
         multicolor_set.cellPixelWidth = 4; // 16 multicolor pixels wide (32 display px)
         multicolor_set.autoTileWidthChars = 4;
-        multicolor_set.resolvedPixelSize = 28;
 
         // Tile 0: 'T' in MC coords (mx 1..14 -> display x 2..29, ink = 28 display px; stem mx 6..9).
         vchar64::RasterizedGlyphBitmap glyph_t = MakeSyntheticRasterizedGlyph(U'T', 4, 4, 4);

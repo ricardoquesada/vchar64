@@ -1148,14 +1148,15 @@ void MarkPages(
     }
 }
 
-// Classifies all 256 256-byte pages (`$0000`–`$FFFF`) from baseline byte and
-// 6502 code heuristics overlaid with sprites, maps, tile tables, charsets,
-// bitmaps, and active VIC-II regions.
+// Classifies all 256 256-byte pages (`$0000`–`$FFFF`) from baseline occupancy
+// and `CollectBaselineCodeRanges()` 6502 code ranges overlaid with sprites,
+// maps, tile tables, charsets, bitmaps, and active VIC-II regions.
 [[nodiscard]] std::array<vchar64::vice::MemoryRegionKind, kPageCount> ClassifyMemoryPages(
     const uint8_t* ram_64k,
     int ram_bank,
     const vchar64::vice::ViceAnalysisResult& analysis,
-    const std::array<bool, kCharsetSlotCount>& sprite_slots) noexcept
+    const std::array<bool, kCharsetSlotCount>& sprite_slots,
+    const std::vector<std::pair<int, int>>& code_ranges) noexcept
 {
     std::array<vchar64::vice::MemoryRegionKind, kPageCount> page_map { };
     page_map.fill(vchar64::vice::MemoryRegionKind::kEmpty);
@@ -1163,37 +1164,30 @@ void MarkPages(
         return page_map;
     }
 
-    // 1. Baseline per-page classification: Empty vs Code6502 vs UnknownData.
+    // 1. Baseline per-page classification: Empty vs UnknownData, overlaid with
+    //    CollectBaselineCodeRanges() so PETSCII 0x20 space pages are never
+    //    misclassified as 6502 code.
     for (int page = 0; page < kPageCount; ++page) {
         const uint8_t* const page_data = ram_64k + page * kPageSizeBytes;
         int non_zero_bytes = 0;
-        int code_patterns = 0;
         for (int offset = 0; offset < kPageSizeBytes; ++offset) {
-            const uint8_t byte_value = page_data[offset];
-            if (byte_value != 0U) {
+            if (page_data[offset] != 0U) {
                 ++non_zero_bytes;
-            }
-            if (offset <= kPageSizeBytes - 3) {
-                if ((byte_value == 0xA9U || byte_value == 0xA2U || byte_value == 0xA0U)
-                    && (page_data[offset + 2] == 0x8DU || page_data[offset + 2] == 0x8EU
-                        || page_data[offset + 2] == 0x8CU || page_data[offset + 2] == 0x85U
-                        || page_data[offset + 2] == 0x86U || page_data[offset + 2] == 0x84U)) {
-                    ++code_patterns;
-                } else if (byte_value == 0x20U || byte_value == 0x4CU) {
-                    const uint8_t high_byte = page_data[offset + 2];
-                    if (high_byte >= 0x08U && high_byte <= 0xF8U) {
-                        ++code_patterns;
-                    }
+                if (non_zero_bytes > 4) {
+                    break;
                 }
             }
         }
-        if (non_zero_bytes <= 4) {
-            page_map[static_cast<size_t>(page)] = vchar64::vice::MemoryRegionKind::kEmpty;
-        } else if (code_patterns >= 5) {
-            page_map[static_cast<size_t>(page)] = vchar64::vice::MemoryRegionKind::kCode6502;
-        } else {
-            page_map[static_cast<size_t>(page)] = vchar64::vice::MemoryRegionKind::kUnknownData;
-        }
+        page_map[static_cast<size_t>(page)] = (non_zero_bytes <= 4)
+            ? vchar64::vice::MemoryRegionKind::kEmpty
+            : vchar64::vice::MemoryRegionKind::kUnknownData;
+    }
+    for (const std::pair<int, int>& code_range : code_ranges) {
+        MarkPages(
+            page_map,
+            code_range.first,
+            code_range.second,
+            vchar64::vice::MemoryRegionKind::kCode6502);
     }
 
     // 2. Overlay detected sprite blocks.
@@ -2256,7 +2250,7 @@ ViceAnalysisResult AnalyzeViceSnapshot(
     result.scenes = SynthesizeSceneBundles(snapshot, result);
 
     // Step 7: 256-page classification (`$0000`–`$FFFF`).
-    result.pageMap = ClassifyMemoryPages(ram_64k, result.ramBank, result, charset_detection.sprite_slots);
+    result.pageMap = ClassifyMemoryPages(ram_64k, result.ramBank, result, charset_detection.sprite_slots, code_ranges);
     return result;
 }
 

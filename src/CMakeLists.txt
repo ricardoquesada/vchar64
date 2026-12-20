@@ -68,6 +68,8 @@ set(VCHAR64_CORE_SOURCES
     petscii_roms.qrc
     state.cpp
     state.h
+    state_clipboard.cpp
+    state_transforms.cpp
     stateexport.cpp
     stateexport.h
     stateimport.cpp
@@ -168,12 +170,14 @@ set(VCHAR64_UI_SOURCES
     aboutdialog.cpp aboutdialog.h
     animationeditordialog.cpp animationeditordialog.h
     bigcharwidget.cpp bigcharwidget.h
+    canvaspainting.cpp canvaspainting.h
     charsetwidget.cpp charsetwidget.h
     colorrectwidget.cpp colorrectwidget.h
     entityeditordialog.cpp entityeditordialog.h
     exportdialog.cpp exportdialog.h
     exportimagedialog.cpp exportimagedialog.h
     externalcommand.cpp externalcommand.h
+    externalcommanddialog.cpp externalcommanddialog.h
     fontkerningdialog.cpp fontkerningdialog.h
     hardwareprofiledialog.cpp hardwareprofiledialog.h
     iconfactory.cpp iconfactory.h
@@ -205,6 +209,9 @@ set(VCHAR64_UI_SOURCES
     vchar64application.cpp vchar64application.h
     vice_ui/viceinspectorpanel.cpp vice_ui/viceinspectorpanel.h
     vice_ui/vicememorymapbar.cpp vice_ui/vicememorymapbar.h
+    vice_ui/vicerecipeio.cpp vice_ui/vicerecipeio.h
+    vice_ui/vicescancoordinator.cpp vice_ui/vicescancoordinator.h
+    vice_ui/vicethumbnails.cpp vice_ui/vicethumbnails.h
     vice_ui/viceuicommon.h
     vice_ui/viceviewportcanvas.cpp vice_ui/viceviewportcanvas.h
     vice_ui/viceviewporttoolbar.cpp vice_ui/viceviewporttoolbar.h

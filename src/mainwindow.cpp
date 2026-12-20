@@ -34,10 +34,6 @@ limitations under the License.
 
 #include <algorithm>
 #include <array>
-#ifndef Q_OS_WIN
-#include <csignal>
-#include <unistd.h>
-#endif
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -59,7 +55,6 @@ limitations under the License.
 #include <QDebug>
 #include <QDesktopServices>
 #include <QDialog>
-#include <QDialogButtonBox>
 #include <QDir>
 #include <QDockWidget>
 #include <QDragEnterEvent>
@@ -84,10 +79,8 @@ limitations under the License.
 #include <QPainter>
 #include <QPalette>
 #include <QPixmap>
-#include <QPlainTextEdit>
 #include <QPoint>
 #include <QPointer>
-#include <QProcess>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QRect>
@@ -101,7 +94,6 @@ limitations under the License.
 #include <QString>
 #include <QStringList>
 #include <QTabBar>
-#include <QTextCursor>
 #include <QTimer>
 #include <QToolBar>
 #include <QToolButton>
@@ -131,6 +123,7 @@ limitations under the License.
 #include "exportdialog.h"
 #include "exportimagedialog.h"
 #include "externalcommand.h"
+#include "externalcommanddialog.h"
 #include "fileutils.h"
 #include "fontkerningdialog.h"
 #include "hardwareprofiledialog.h"
@@ -258,210 +251,6 @@ void SetActionTips(QAction* action, const QString& tip)
     }
     return nullptr;
 }
-
-// Non-modal live output dialog that owns an asynchronous `QProcess` for
-// `MainWindow::runExternalCommand()`. Keeps the GUI responsive for long-running
-// builds or emulators (such as VICE) and cleanly terminates/kills the child
-// process only when requested or when closed while still running.
-class ExternalCommandOutputDialog final : public QDialog {
-public:
-    ExternalCommandOutputDialog(
-        const QString& command_label,
-        const QString& expanded_command,
-        const QString& working_directory,
-        MainWindow* main_window)
-        : QDialog(main_window)
-        , _mainWindow(main_window)
-        , _commandLabel(command_label)
-    {
-        setAttribute(Qt::WA_DeleteOnClose, true);
-        setWindowTitle(MainWindow::tr("%1 (Running...)").arg(_commandLabel));
-        resize(640, 360);
-
-        auto* const output_layout = new QVBoxLayout(this);
-        auto* const command_display = new QLabel(QStringLiteral("$ ") + expanded_command, this);
-        command_display->setTextFormat(Qt::PlainText);
-        command_display->setWordWrap(true);
-        command_display->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        output_layout->addWidget(command_display);
-
-        _statusLabel = new QLabel(MainWindow::tr("Running..."), this);
-        output_layout->addWidget(_statusLabel);
-
-        _outputView = new QPlainTextEdit(this);
-        _outputView->setReadOnly(true);
-        _outputView->setMaximumBlockCount(10000);
-        output_layout->addWidget(_outputView, 1);
-
-        auto* const buttons = new QDialogButtonBox(this);
-        _terminateButton = buttons->addButton(MainWindow::tr("Terminate"), QDialogButtonBox::ActionRole);
-        _closeButton = buttons->addButton(QDialogButtonBox::Close);
-        output_layout->addWidget(buttons);
-
-        _process = new QProcess(this);
-        _process->setProcessChannelMode(QProcess::MergedChannels);
-        if (!working_directory.trimmed().isEmpty()) {
-            _process->setWorkingDirectory(working_directory);
-        }
-
-        connect(_process, &QProcess::readyReadStandardOutput, this, [this]() {
-            appendOutput(QString::fromLocal8Bit(_process->readAllStandardOutput()));
-        });
-        connect(_process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
-            if (error != QProcess::FailedToStart) {
-                return;
-            }
-            _terminateButton->setEnabled(false);
-            const QString failure_summary = MainWindow::tr("%1 failed to start").arg(_commandLabel);
-            setWindowTitle(failure_summary);
-            _statusLabel->setText(failure_summary);
-            appendOutput(MainWindow::tr("Failed to start command: %1\n").arg(_process->errorString()));
-            if (_mainWindow != nullptr) {
-                _mainWindow->showMessageOnStatusBar(failure_summary);
-            }
-        });
-        connect(_process, &QProcess::finished, this, [this](int exit_code, QProcess::ExitStatus exit_status) {
-            appendOutput(QString::fromLocal8Bit(_process->readAllStandardOutput()));
-            _terminateButton->setEnabled(false);
-
-            QString summary;
-            if (_terminatedByUser) {
-                summary = MainWindow::tr("%1 terminated").arg(_commandLabel);
-            } else if (exit_status == QProcess::CrashExit) {
-                summary = MainWindow::tr("%1 crashed (exit code %2)").arg(_commandLabel).arg(exit_code);
-            } else {
-                summary = MainWindow::tr("%1 finished (exit code %2)").arg(_commandLabel).arg(exit_code);
-            }
-
-            setWindowTitle(summary);
-            _statusLabel->setText(summary);
-            if (!_hasReceivedOutput) {
-                _outputView->setPlainText(MainWindow::tr("(no output)"));
-            }
-            if (_mainWindow != nullptr) {
-                _mainWindow->showMessageOnStatusBar(summary);
-            }
-        });
-
-        connect(_terminateButton, &QPushButton::clicked, this, [this]() {
-            if (_process == nullptr || _process->state() == QProcess::NotRunning) {
-                return;
-            }
-            _terminatedByUser = true;
-            _terminateButton->setEnabled(false);
-            _statusLabel->setText(MainWindow::tr("Terminating..."));
-            terminateProcessTree(/*force_kill=*/false);
-            QTimer::singleShot(2000, this, [this]() {
-                if (_process != nullptr && _process->state() != QProcess::NotRunning) {
-                    terminateProcessTree(/*force_kill=*/true);
-                }
-            });
-        });
-        connect(_closeButton, &QPushButton::clicked, this, &QWidget::close);
-
-#ifdef Q_OS_WIN
-        _process->setProgram(QStringLiteral("cmd.exe"));
-        _process->setNativeArguments(ExternalCommand::buildWindowsCmdNativeArguments(expanded_command));
-        _process->start();
-#else
-        // Place the shell in its own process group so Terminate / close stops
-        // the entire child tree (e.g., `make` and `x64sc`), not just `/bin/sh`.
-        _process->setChildProcessModifier([]() {
-            static_cast<void>(::setpgid(0, 0));
-        });
-        _process->start(QStringLiteral("/bin/sh"), { QStringLiteral("-c"), expanded_command });
-#endif
-    }
-
-    ~ExternalCommandOutputDialog() override
-    {
-        stopRunningProcess();
-    }
-
-    void reject() override
-    {
-        close();
-    }
-
-protected:
-    void closeEvent(QCloseEvent* event) override
-    {
-        stopRunningProcess();
-        QDialog::closeEvent(event);
-    }
-
-private:
-    void appendOutput(const QString& chunk)
-    {
-        if (chunk.isEmpty()) {
-            return;
-        }
-        _hasReceivedOutput = true;
-        _outputView->moveCursor(QTextCursor::End);
-        _outputView->insertPlainText(chunk);
-        _outputView->ensureCursorVisible();
-    }
-
-    void terminateProcessTree(bool force_kill)
-    {
-        if (_process == nullptr || _process->state() == QProcess::NotRunning) {
-            return;
-        }
-        const qint64 pid = _process->processId();
-#ifdef Q_OS_WIN
-        if (pid > 0) {
-            QStringList args = { QStringLiteral("/T"), QStringLiteral("/PID"), QString::number(pid) };
-            if (force_kill) {
-                args.append(QStringLiteral("/F"));
-            }
-            const int taskkill_rc = QProcess::execute(QStringLiteral("taskkill"), args);
-            if (taskkill_rc == 0) {
-                return;
-            }
-        }
-        if (force_kill) {
-            _process->kill();
-        } else {
-            _process->terminate();
-        }
-#else
-        if (pid > 0 && ::kill(static_cast<pid_t>(-pid), force_kill ? SIGKILL : SIGTERM) == 0) {
-            return;
-        }
-        if (force_kill) {
-            _process->kill();
-        } else {
-            _process->terminate();
-        }
-#endif
-    }
-
-    void stopRunningProcess()
-    {
-        if (_process == nullptr || _process->state() == QProcess::NotRunning) {
-            return;
-        }
-        _terminatedByUser = true;
-        // Disconnect before synchronous shutdown so waitForFinished() cannot
-        // invoke lambdas on a closing dialog or tearing-down MainWindow.
-        _process->disconnect(this);
-        terminateProcessTree(/*force_kill=*/false);
-        if (!_process->waitForFinished(1000)) {
-            terminateProcessTree(/*force_kill=*/true);
-            _process->waitForFinished(1000);
-        }
-    }
-
-    QPointer<MainWindow> _mainWindow;
-    QString _commandLabel;
-    QProcess* _process = nullptr;
-    QLabel* _statusLabel = nullptr;
-    QPlainTextEdit* _outputView = nullptr;
-    QPushButton* _terminateButton = nullptr;
-    QPushButton* _closeButton = nullptr;
-    bool _terminatedByUser = false;
-    bool _hasReceivedOutput = false;
-};
 
 } // namespace
 
@@ -2277,31 +2066,16 @@ void MainWindow::wireActiveDocumentRelay()
     connect(relay, &ActiveDocumentRelay::activeStateChanged, _ui->tileEditorWidget, &BigCharWidget::setActiveState);
     connect(relay, &ActiveDocumentRelay::activeStateChanged, _ui->mapWidget, &MapWidget::setActiveState);
     connect(relay, &ActiveDocumentRelay::activeStateChanged, _ui->paletteWidget, &PaletteWidget::setActiveState);
-    connect(
-        relay,
-        &ActiveDocumentRelay::activeStateChanged,
+    const std::array<ColorRectWidget*, 5> color_rects = {
         _ui->colorRectWidget_0,
-        &ColorRectWidget::setActiveState);
-    connect(
-        relay,
-        &ActiveDocumentRelay::activeStateChanged,
         _ui->colorRectWidget_1,
-        &ColorRectWidget::setActiveState);
-    connect(
-        relay,
-        &ActiveDocumentRelay::activeStateChanged,
         _ui->colorRectWidget_2,
-        &ColorRectWidget::setActiveState);
-    connect(
-        relay,
-        &ActiveDocumentRelay::activeStateChanged,
         _ui->colorRectWidget_3,
-        &ColorRectWidget::setActiveState);
-    connect(
-        relay,
-        &ActiveDocumentRelay::activeStateChanged,
         _ui->colorRectWidget_4,
-        &ColorRectWidget::setActiveState);
+    };
+    for (ColorRectWidget* const color_rect : color_rects) {
+        connect(relay, &ActiveDocumentRelay::activeStateChanged, color_rect, &ColorRectWidget::setActiveState);
+    }
     connect(relay, &ActiveDocumentRelay::activeStateChanged, this, &MainWindow::onActiveStateChanged);
 
     connect(relay, &ActiveDocumentRelay::fileLoaded, this, &MainWindow::refresh);
@@ -2467,9 +2241,7 @@ void MainWindow::wireActiveDocumentRelay()
         &ActiveDocumentRelay::colorPropertiesUpdated,
         _ui->mapWidget,
         &MapWidget::onColorPropertiesUpdated);
-    connect(relay, &ActiveDocumentRelay::colorPropertiesUpdated, this, [this](int) {
-        repaintColorDock();
-    });
+    connect(relay, &ActiveDocumentRelay::colorPropertiesUpdated, this, &MainWindow::repaintColorDock);
 
     connect(relay, &ActiveDocumentRelay::charColorUpdated, this, &MainWindow::onCharColorUpdated);
     connect(
@@ -2495,9 +2267,11 @@ void MainWindow::wireActiveDocumentRelay()
     connect(relay, &ActiveDocumentRelay::animationsUpdated, _ui->mapWidget, &MapWidget::onAnimationsUpdated);
 
     connect(relay, &ActiveDocumentRelay::selectedPenChanged, this, &MainWindow::onColorPropertiesUpdated);
-    connect(relay, &ActiveDocumentRelay::selectedPenChanged, _ui->paletteWidget, [this](int) {
-        _ui->paletteWidget->update();
-    });
+    connect(
+        relay,
+        &ActiveDocumentRelay::selectedPenChanged,
+        _ui->paletteWidget,
+        qOverload<>(&QWidget::update));
 
     connect(
         relay,
@@ -2523,9 +2297,7 @@ void MainWindow::wireActiveDocumentRelay()
         relay,
         &ActiveDocumentRelay::characterModeChanged,
         _ui->paletteWidget,
-        [this](State::CharacterMode) {
-            _ui->paletteWidget->update();
-        });
+        qOverload<>(&QWidget::update));
     connect(
         relay,
         &ActiveDocumentRelay::characterModeChanged,
@@ -2551,24 +2323,12 @@ void MainWindow::wireActiveDocumentRelay()
     connect(relay, &ActiveDocumentRelay::multicolorModeToggled, this, &MainWindow::onMulticolorModeToggled);
 
     connect(relay, &ActiveDocumentRelay::contentsChanged, this, &MainWindow::documentWasModified);
-    connect(relay, &ActiveDocumentRelay::undoIndexChanged, this, [this](int) {
-        documentWasModified();
-    });
-    connect(relay, &ActiveDocumentRelay::undoCleanChanged, this, [this](bool) {
-        documentWasModified();
-    });
-    connect(relay, &ActiveDocumentRelay::canUndoChanged, this, [this](bool) {
-        documentWasModified();
-    });
-    connect(relay, &ActiveDocumentRelay::canRedoChanged, this, [this](bool) {
-        documentWasModified();
-    });
-    connect(relay, &ActiveDocumentRelay::undoTextChanged, this, [this](const QString&) {
-        documentWasModified();
-    });
-    connect(relay, &ActiveDocumentRelay::redoTextChanged, this, [this](const QString&) {
-        documentWasModified();
-    });
+    connect(relay, &ActiveDocumentRelay::undoIndexChanged, this, &MainWindow::documentWasModified);
+    connect(relay, &ActiveDocumentRelay::undoCleanChanged, this, &MainWindow::documentWasModified);
+    connect(relay, &ActiveDocumentRelay::canUndoChanged, this, &MainWindow::documentWasModified);
+    connect(relay, &ActiveDocumentRelay::canRedoChanged, this, &MainWindow::documentWasModified);
+    connect(relay, &ActiveDocumentRelay::undoTextChanged, this, &MainWindow::documentWasModified);
+    connect(relay, &ActiveDocumentRelay::redoTextChanged, this, &MainWindow::documentWasModified);
 }
 
 void MainWindow::setupStatusBar()
@@ -3152,6 +2912,11 @@ void MainWindow::runExternalCommand()
         expanded_command,
         working_directory,
         this);
+    connect(
+        output_dialog,
+        &ExternalCommandOutputDialog::statusSummaryChanged,
+        this,
+        &MainWindow::showMessageOnStatusBar);
     output_dialog->show();
     output_dialog->raise();
     output_dialog->activateWindow();

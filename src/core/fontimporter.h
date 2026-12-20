@@ -131,7 +131,6 @@ struct RasterizedFontSet {
     // 8 for Hi-Res / Bitmap Hi-Res, 4 for Multicolor / Bitmap Multicolor.
     int cellPixelWidth = 8;
     int autoTileWidthChars = 1;
-    int resolvedPixelSize = 8;
     int clippedGlyphCount = 0;
     std::vector<RasterizedGlyphBitmap> glyphs;
     // Native left bearings in pixels (0 for blank glyphs). Populated only for
@@ -152,7 +151,6 @@ struct FontImportStats {
     QSize mapSizeTiles;
     int glyphCount = 0;
     int autoTileWidthChars = 1;
-    int resolvedPixelSize = 8;
     int clippedGlyphCount = 0;
     int uniqueCharsBeforeMerge = 0;
     int finalCharCount = 0;
