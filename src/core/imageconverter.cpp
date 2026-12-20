@@ -577,8 +577,73 @@ struct SampleGrid {
     return qRgb(output_red, output_green, output_blue);
 }
 
-// Composites alpha over `alphaMatteColor` BEFORE scaling so smooth interpolation
-// never bleeds hidden transparent RGB channels (black/magenta halo) into edges.
+// Blends straight-alpha `ARGB32` pixels in place over `(matte_r, matte_g, matte_b)`.
+void CompositeStraightAlphaInPlace(
+    QImage& argb_image,
+    int matte_r,
+    int matte_g,
+    int matte_b,
+    QRgb matte_rgb) noexcept
+{
+    for (int row = 0; row < argb_image.height(); ++row) {
+        QRgb* const line = static_cast<QRgb*>(static_cast<void*>(argb_image.scanLine(row)));
+        for (int col = 0; col < argb_image.width(); ++col) {
+            const QRgb pixel = line[col];
+            const int alpha = qAlpha(pixel);
+            if (alpha == 255) {
+                line[col] = qRgb(qRed(pixel), qGreen(pixel), qBlue(pixel));
+            } else if (alpha == 0) {
+                line[col] = matte_rgb;
+            } else {
+                const int inverse_alpha = 255 - alpha;
+                const int blended_r = ((qRed(pixel) * alpha) + (matte_r * inverse_alpha) + 127) / 255;
+                const int blended_g = ((qGreen(pixel) * alpha) + (matte_g * inverse_alpha) + 127) / 255;
+                const int blended_b = ((qBlue(pixel) * alpha) + (matte_b * inverse_alpha) + 127) / 255;
+                line[col] = qRgb(blended_r, blended_g, blended_b);
+            }
+        }
+    }
+}
+
+// Blends premultiplied-alpha `ARGB32_Premultiplied` pixels into opaque `ARGB32`
+// over `(matte_r, matte_g, matte_b)` without reallocating a full-resolution buffer.
+[[nodiscard]] QImage CompositePremultipliedToOpaqueArgb32(
+    const QImage& premul_image,
+    int matte_r,
+    int matte_g,
+    int matte_b,
+    QRgb matte_rgb)
+{
+    QImage output(premul_image.size(), QImage::Format_ARGB32);
+    if (output.isNull()) {
+        return { };
+    }
+    for (int row = 0; row < premul_image.height(); ++row) {
+        const QRgb* const src_line = static_cast<const QRgb*>(static_cast<const void*>(premul_image.constScanLine(row)));
+        QRgb* const dst_line = static_cast<QRgb*>(static_cast<void*>(output.scanLine(row)));
+        for (int col = 0; col < premul_image.width(); ++col) {
+            const QRgb pixel = src_line[col];
+            const int alpha = qAlpha(pixel);
+            if (alpha == 255) {
+                dst_line[col] = qRgb(qRed(pixel), qGreen(pixel), qBlue(pixel));
+            } else if (alpha == 0) {
+                dst_line[col] = matte_rgb;
+            } else {
+                const int inverse_alpha = 255 - alpha;
+                const int blended_r = std::clamp(qRed(pixel) + ((matte_r * inverse_alpha) + 127) / 255, 0, 255);
+                const int blended_g = std::clamp(qGreen(pixel) + ((matte_g * inverse_alpha) + 127) / 255, 0, 255);
+                const int blended_b = std::clamp(qBlue(pixel) + ((matte_b * inverse_alpha) + 127) / 255, 0, 255);
+                dst_line[col] = qRgb(blended_r, blended_g, blended_b);
+            }
+        }
+    }
+    return output;
+}
+
+// Scales first (in premultiplied alpha when smooth-filtering transparent sources)
+// and composites alpha over `alphaMatteColor` on the bounded target canvas so
+// large transparent inputs never allocate two full-resolution ARGB32 buffers
+// while still preventing hidden transparent RGB halos on smooth edges.
 [[nodiscard]] vchar64::Result<QImage> PrepareAdjustedCanvas(
     const QImage& source,
     const vchar64::ImageConversionOptions& options,
@@ -597,55 +662,23 @@ struct SampleGrid {
     out_geometry = geometry_result.value();
 
     const bool source_has_alpha = source.hasAlphaChannel();
-    const QImage argb = (source.format() == QImage::Format_ARGB32)
-        ? source
-        : source.convertToFormat(QImage::Format_ARGB32);
-    if (argb.isNull()) {
-        return vchar64::Result<QImage>::err(
-            vchar64::ErrorCode::InvalidDimensions,
-            QStringLiteral("Failed to normalize source image to ARGB32"));
-    }
-
     const QColor matte_color = Palette::getColor(static_cast<int>(options.alphaMatteColor & kColorNibbleMask));
     const QRgb matte_rgb = matte_color.rgba();
-
-    QImage composited;
-    if (!source_has_alpha) {
-        composited = argb;
-    } else {
-        const int matte_r = matte_color.red();
-        const int matte_g = matte_color.green();
-        const int matte_b = matte_color.blue();
-        composited = QImage(argb.size(), QImage::Format_ARGB32);
-        if (composited.isNull()) {
-            return vchar64::Result<QImage>::err(
-                vchar64::ErrorCode::InvalidDimensions,
-                QStringLiteral("Failed to allocate composited image buffer"));
-        }
-
-        for (int row = 0; row < argb.height(); ++row) {
-            const QRgb* const src_line = static_cast<const QRgb*>(static_cast<const void*>(argb.constScanLine(row)));
-            QRgb* const dst_line = static_cast<QRgb*>(static_cast<void*>(composited.scanLine(row)));
-            for (int col = 0; col < argb.width(); ++col) {
-                const QRgb pixel = src_line[col];
-                const int alpha = qAlpha(pixel);
-                if (alpha == 255) {
-                    dst_line[col] = qRgb(qRed(pixel), qGreen(pixel), qBlue(pixel));
-                } else if (alpha == 0) {
-                    dst_line[col] = matte_rgb;
-                } else {
-                    const int inverse_alpha = 255 - alpha;
-                    const int blended_r = ((qRed(pixel) * alpha) + (matte_r * inverse_alpha) + 127) / 255;
-                    const int blended_g = ((qGreen(pixel) * alpha) + (matte_g * inverse_alpha) + 127) / 255;
-                    const int blended_b = ((qBlue(pixel) * alpha) + (matte_b * inverse_alpha) + 127) / 255;
-                    dst_line[col] = qRgb(blended_r, blended_g, blended_b);
-                }
-            }
-        }
-    }
+    const int matte_r = matte_color.red();
+    const int matte_g = matte_color.green();
+    const int matte_b = matte_color.blue();
 
     QImage canvas;
     if (options.scaleMode == vchar64::ImageScaleMode::kOriginal) {
+        const QImage argb = (source.format() == QImage::Format_ARGB32)
+            ? source
+            : source.convertToFormat(QImage::Format_ARGB32);
+        if (argb.isNull()) {
+            return vchar64::Result<QImage>::err(
+                vchar64::ErrorCode::InvalidDimensions,
+                QStringLiteral("Failed to normalize source image to ARGB32"));
+        }
+
         canvas = QImage(out_geometry.pixel_width, out_geometry.pixel_height, QImage::Format_ARGB32);
         if (canvas.isNull()) {
             return vchar64::Result<QImage>::err(
@@ -653,25 +686,60 @@ struct SampleGrid {
                 QStringLiteral("Failed to allocate target canvas buffer"));
         }
         canvas.fill(matte_rgb);
-        const int copy_width = std::min(composited.width(), canvas.width());
-        const int copy_height = std::min(composited.height(), canvas.height());
+        const int copy_width = std::min(argb.width(), canvas.width());
+        const int copy_height = std::min(argb.height(), canvas.height());
         for (int row = 0; row < copy_height; ++row) {
-            const QRgb* const src_line = static_cast<const QRgb*>(static_cast<const void*>(composited.constScanLine(row)));
+            const QRgb* const src_line = static_cast<const QRgb*>(static_cast<const void*>(argb.constScanLine(row)));
             QRgb* const dst_line = static_cast<QRgb*>(static_cast<void*>(canvas.scanLine(row)));
-            std::copy_n(src_line, static_cast<size_t>(copy_width), dst_line);
+            if (!source_has_alpha) {
+                std::copy_n(src_line, static_cast<size_t>(copy_width), dst_line);
+            } else {
+                for (int col = 0; col < copy_width; ++col) {
+                    const QRgb pixel = src_line[col];
+                    const int alpha = qAlpha(pixel);
+                    if (alpha == 255) {
+                        dst_line[col] = qRgb(qRed(pixel), qGreen(pixel), qBlue(pixel));
+                    } else if (alpha == 0) {
+                        dst_line[col] = matte_rgb;
+                    } else {
+                        const int inverse_alpha = 255 - alpha;
+                        const int blended_r = ((qRed(pixel) * alpha) + (matte_r * inverse_alpha) + 127) / 255;
+                        const int blended_g = ((qGreen(pixel) * alpha) + (matte_g * inverse_alpha) + 127) / 255;
+                        const int blended_b = ((qBlue(pixel) * alpha) + (matte_b * inverse_alpha) + 127) / 255;
+                        dst_line[col] = qRgb(blended_r, blended_g, blended_b);
+                    }
+                }
+            }
         }
     } else {
         const Qt::TransformationMode mode = options.smoothScaling
             ? Qt::SmoothTransformation
             : Qt::FastTransformation;
-        canvas = composited.scaled(out_geometry.pixel_width, out_geometry.pixel_height, Qt::IgnoreAspectRatio, mode);
-        if (canvas.format() != QImage::Format_ARGB32) {
-            canvas = canvas.convertToFormat(QImage::Format_ARGB32);
+        QImage scaled = source.scaled(out_geometry.pixel_width, out_geometry.pixel_height, Qt::IgnoreAspectRatio, mode);
+        if (scaled.isNull()) {
+            return vchar64::Result<QImage>::err(
+                vchar64::ErrorCode::InvalidDimensions,
+                QStringLiteral("Failed to scale source image to target canvas"));
+        }
+
+        if (!source_has_alpha) {
+            canvas = (scaled.format() == QImage::Format_ARGB32)
+                ? std::move(scaled)
+                : scaled.convertToFormat(QImage::Format_ARGB32);
+        } else if (scaled.format() == QImage::Format_ARGB32_Premultiplied) {
+            canvas = CompositePremultipliedToOpaqueArgb32(scaled, matte_r, matte_g, matte_b, matte_rgb);
+        } else {
+            canvas = (scaled.format() == QImage::Format_ARGB32)
+                ? std::move(scaled)
+                : scaled.convertToFormat(QImage::Format_ARGB32);
+            if (!canvas.isNull()) {
+                CompositeStraightAlphaInPlace(canvas, matte_r, matte_g, matte_b, matte_rgb);
+            }
         }
         if (canvas.isNull()) {
             return vchar64::Result<QImage>::err(
                 vchar64::ErrorCode::InvalidDimensions,
-                QStringLiteral("Failed to scale source image to target canvas"));
+                QStringLiteral("Failed to allocate composited target canvas"));
         }
     }
 

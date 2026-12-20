@@ -283,6 +283,9 @@ public:
     // Upper bound (32 MiB) for a trailing v6 `"ENTY"` entity-layer chunk
     // payload, covering up to 255 maps of max entities and trigger zones.
     static constexpr uint32_t kMaxEntityMetadataChunkBytes = 32U * 1024U * 1024U;
+    // Maximum number of trailing v6 FourCC metadata chunks permitted in a
+    // single `.vchar64proj` file to prevent untrusted chunk-flooding DoS.
+    static constexpr size_t kMaxMetadataChunks = 256U;
 
     // Returns the authoritative maximum payload byte size for trailing v6
     // metadata chunk `fourcc`, enforced symmetrically by both `StateExport` and

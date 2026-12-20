@@ -44,6 +44,26 @@ constexpr int kBitmapScreenCells = 1000;
 constexpr uint16_t kMaxAlignedCharsetAddress = 0xF800U;
 constexpr uint16_t kMaxAlignedScreenAddress = 0xFC00U;
 
+// Clamps `raw_size` to the maximum number of cells that fit inside a single
+// 64 KiB C64 RAM bank (65,536 8-bit cells, 32,768 16-bit LE cells, or 40x25
+// Live Screen RAM) so crafted recipes cannot trigger multi-gigabyte
+// allocations or 16M-cell wraparound reads.
+[[nodiscard]] QSize ClampViceMapSizeToRamCapacity(
+    const QSize& raw_size,
+    bool is_custom_map,
+    bool is_16bit_le) noexcept
+{
+    const int max_width = is_custom_map ? State::kMaxMapDim : 40;
+    const int max_height = is_custom_map ? State::kMaxMapDim : 25;
+    const int clamped_width = std::clamp(raw_size.width(), 1, max_width);
+    const int max_cells = is_custom_map
+        ? (is_16bit_le ? (static_cast<int>(vchar64::vice::kViceRamBankBytes) / 2) : static_cast<int>(vchar64::vice::kViceRamBankBytes))
+        : (40 * 25);
+    const int height_cap = std::max(1, std::min(max_height, max_cells / clamped_width));
+    const int clamped_height = std::clamp(raw_size.height(), 1, height_cap);
+    return QSize(clamped_width, clamped_height);
+}
+
 // Reads one byte from a 64 KiB C64 RAM bank with 16-bit wraparound.
 [[nodiscard]] inline uint8_t ReadRamByte(const uint8_t* ram_64k, uint32_t address) noexcept
 {
@@ -349,12 +369,19 @@ RippedMapData RipMapBuffers(
         return result;
     }
 
-    const int map_width = std::clamp(config.mapSize.width(), 1, State::kMaxMapDim);
-    const int map_height = std::clamp(config.mapSize.height(), 1, State::kMaxMapDim);
+    const bool is_custom_map = (config.mapRamAddress >= 0);
+    const bool has_override = !config.customMapCellsOverride.empty();
+    const QSize effective_map_size = has_override
+        ? QSize(
+              std::clamp(config.mapSize.width(), 1, State::kMaxMapDim),
+              std::clamp(config.mapSize.height(), 1, State::kMaxMapDim))
+        : ClampViceMapSizeToRamCapacity(config.mapSize, is_custom_map, config.map16BitLE);
+    const int map_width = effective_map_size.width();
+    const int map_height = effective_map_size.height();
     const size_t map_cells_count = static_cast<size_t>(map_width) * static_cast<size_t>(map_height);
 
     result.mapSize = QSize(map_width, map_height);
-    if (!config.customMapCellsOverride.empty()
+    if (has_override
         && config.customMapCellsOverride.size() == map_cells_count) {
         result.mapCells = config.customMapCellsOverride;
         const int max_valid_cell = EffectiveMaxTilesForConfig(config);
@@ -380,7 +407,6 @@ RippedMapData RipMapBuffers(
     // Live Screen RAM (mapRamAddress < 0) is always 1-byte row-major VIC-II
     // video matrix memory, so remembered Custom Map Flip-Y / Column-Major or
     // 16-bit LE settings apply strictly when is_custom_map is true.
-    const bool is_custom_map = (config.mapRamAddress >= 0);
     const uint32_t map_base = is_custom_map
         ? static_cast<uint32_t>(config.mapRamAddress)
         : static_cast<uint32_t>(config.screenRamAddress);
@@ -865,15 +891,21 @@ Result<ViceRipRecipe> DeserializeViceRipRecipe(const QJsonObject& json_object)
         config.mapSize = QSize(40, 25);
     } else if (map_source_custom) {
         config.mapRamAddress = std::clamp(json_object.value(QStringLiteral("mapAddr")).toInt(0xE000), 0, 0xFFFF);
-        config.mapSize = QSize(
-            std::clamp(json_object.value(QStringLiteral("mapWidth")).toInt(16), 1, State::kMaxMapDim),
-            std::clamp(json_object.value(QStringLiteral("mapHeight")).toInt(25), 1, State::kMaxMapDim));
+        config.mapSize = ClampViceMapSizeToRamCapacity(
+            QSize(
+                json_object.value(QStringLiteral("mapWidth")).toInt(16),
+                json_object.value(QStringLiteral("mapHeight")).toInt(25)),
+            true,
+            config.map16BitLE);
     } else {
         config.mapRamAddress = -1;
         if (json_object.contains(QStringLiteral("mapWidth")) && json_object.contains(QStringLiteral("mapHeight"))) {
-            config.mapSize = QSize(
-                std::clamp(json_object.value(QStringLiteral("mapWidth")).toInt(40), 1, State::kMaxMapDim),
-                std::clamp(json_object.value(QStringLiteral("mapHeight")).toInt(25), 1, State::kMaxMapDim));
+            config.mapSize = ClampViceMapSizeToRamCapacity(
+                QSize(
+                    json_object.value(QStringLiteral("mapWidth")).toInt(40),
+                    json_object.value(QStringLiteral("mapHeight")).toInt(25)),
+                false,
+                false);
         } else if (config.tilesetMode != ViceTilesetMode::kStandard1x1) {
             config.mapSize = QSize(std::max(1, 40 / tile_width), std::max(1, 25 / tile_height));
         } else {

@@ -3151,7 +3151,16 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
     bool has_staged_key_map_chunk = false;
     vchar64::KeyMapConfig staged_key_map;
     if (v6_has_metadata_chunks) {
+        size_t metadata_chunk_count = 0U;
+        size_t unrecognized_chunk_count = 0U;
         while (!device.atEnd()) {
+            ++metadata_chunk_count;
+            if (metadata_chunk_count > StateImport::kMaxMetadataChunks) {
+                return vchar64::Result<vchar64::ImportReport>::err(
+                    vchar64::ErrorCode::HeaderOutOfBounds,
+                    QStringLiteral("VChar64 v6 metadata chunk count exceeds maximum limit (%1)")
+                        .arg(StateImport::kMaxMetadataChunks));
+            }
             std::array<char, 8> chunk_header { };
             if (!ReadExactBytes(device, chunk_header.data(), 8)) {
                 return vchar64::Result<vchar64::ImportReport>::err(
@@ -3317,9 +3326,16 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                 }
                 has_staged_key_map_chunk = true;
             } else {
-                report.warnings.append(
-                    QStringLiteral("Skipped unrecognized VChar64 v6 metadata chunk."));
+                ++unrecognized_chunk_count;
             }
+        }
+        if (unrecognized_chunk_count == 1U) {
+            report.warnings.append(
+                QStringLiteral("Skipped unrecognized VChar64 v6 metadata chunk."));
+        } else if (unrecognized_chunk_count > 1U) {
+            report.warnings.append(
+                QStringLiteral("Skipped %1 unrecognized VChar64 v6 metadata chunks.")
+                    .arg(unrecognized_chunk_count));
         }
     }
 
