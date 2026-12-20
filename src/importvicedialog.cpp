@@ -129,7 +129,8 @@ constexpr qint64 kMaxRecipeFileBytes = 1024 * 1024;
     return QSize(std::max(1, 40 / tile_width), std::max(1, 25 / tile_height));
 }
 
-// Normalizes Bitmap character modes back to Text modes when leaving Bitmap mode.
+// Normalizes Bitmap character modes back to Text modes when leaving Bitmap mode,
+// and restores Live Screen RAM dimensions whenever Live Screen mode is active.
 void ExitBitmapModeToText(vchar64::vice::ViceRipConfig& config) noexcept
 {
     if (config.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_MULTICOLOR)) {
@@ -138,6 +139,9 @@ void ExitBitmapModeToText(vchar64::vice::ViceRipConfig& config) noexcept
         config.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_HIRES);
     }
     config.pictureRipMode = false;
+    if (config.mapRamAddress < 0) {
+        config.mapSize = LiveScreenMapDimensions(config);
+    }
 }
 
 // Builds default Workbench config matching snapshot hardware state on `ram_bank`.
@@ -1506,15 +1510,22 @@ void ImportVICEDialog::setActiveStage(ViceViewportToolbar::StageKind stage, bool
                 config.pictureRipMode = true;
                 config.tilesetMode = vchar64::vice::ViceTilesetMode::kStandard1x1;
                 config.mapRamAddress = -1;
+                config.mapSize = LiveScreenMapDimensions(config);
                 ClearExtractedTileOverrides(config);
                 config.characterMode = static_cast<uint8_t>(
                     _inspectorPanel->isBitmapMulticolorChecked()
                         ? State::CHARACTER_MODE_BITMAP_MULTICOLOR
                         : State::CHARACTER_MODE_BITMAP_HIRES);
+                {
+                    const QSignalBlocker blocker(_footerTilesetCheck);
+                    _footerTilesetCheck->setChecked(false);
+                }
+                restorePassAMapDiscoveries();
                 applyConfigChange(config);
             }
         } else if (config.pictureRipMode) {
             ExitBitmapModeToText(config);
+            restorePassAMapDiscoveries();
             applyConfigChange(config);
         }
     }
@@ -2940,10 +2951,16 @@ void ImportVICEDialog::onBitmapDiscoveryActivated(const vchar64::vice::BitmapDis
     config.pictureRipMode = true;
     config.tilesetMode = vchar64::vice::ViceTilesetMode::kStandard1x1;
     config.mapRamAddress = -1;
+    config.mapSize = LiveScreenMapDimensions(config);
     config.charsetOrBitmapAddress = discovery.address;
     config.screenRamAddress = discovery.screenRamAddress;
     config.characterMode = static_cast<uint8_t>(
         discovery.suggestedMulticolor ? State::CHARACTER_MODE_BITMAP_MULTICOLOR : State::CHARACTER_MODE_BITMAP_HIRES);
+    {
+        const QSignalBlocker blocker(_footerTilesetCheck);
+        _footerTilesetCheck->setChecked(false);
+    }
+    restorePassAMapDiscoveries();
     setActiveStage(ViceViewportToolbar::StageKind::kBitmap, false);
     applyConfigChange(config);
     commitUndoAutoApplyIfChanged(before);
@@ -2979,6 +2996,7 @@ void ImportVICEDialog::onMemoryMapRegionActivated(
         config.pictureRipMode = true;
         config.tilesetMode = vchar64::vice::ViceTilesetMode::kStandard1x1;
         config.mapRamAddress = -1;
+        config.mapSize = LiveScreenMapDimensions(config);
         config.charsetOrBitmapAddress = address;
         if (!State::isBitmapMode(static_cast<State::CharacterMode>(config.characterMode))) {
             config.characterMode = static_cast<uint8_t>(
@@ -2986,6 +3004,11 @@ void ImportVICEDialog::onMemoryMapRegionActivated(
                     ? State::CHARACTER_MODE_BITMAP_MULTICOLOR
                     : State::CHARACTER_MODE_BITMAP_HIRES);
         }
+        {
+            const QSignalBlocker blocker(_footerTilesetCheck);
+            _footerTilesetCheck->setChecked(false);
+        }
+        restorePassAMapDiscoveries();
         setActiveStage(ViceViewportToolbar::StageKind::kBitmap, false);
         applyConfigChange(config);
         break;

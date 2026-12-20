@@ -25,6 +25,8 @@ limitations under the License.
 
 #include "externalcommand.h"
 
+struct UpdateInfo;
+
 namespace Ui {
 class PreferencesDialog;
 }
@@ -52,7 +54,7 @@ public:
 private slots:
     void onSelectColor();
     void onUpdateNow();
-    void onUpdateAvailable();
+    void onUpdateAvailable(const UpdateInfo& info);
     void onUpdateUpToDate();
     void onUpdateCheckFailed(const QString& reason);
     void onUpdateCheckFinished();

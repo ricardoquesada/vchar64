@@ -145,6 +145,12 @@ struct AnimationSet {
     return (standard == VideoStandard::kNtsc60Hz) ? 17 : 20;
 }
 
+// Resolves the active tile index for a single `animation` at `frameTick`,
+// returning `animation.sourceTile` if `animation.frames` is empty.
+[[nodiscard]] uint16_t ResolveTileAnimation(
+    const TileAnimation& animation,
+    uint64_t frameTick) noexcept;
+
 // Resolves the active tile index for `sourceTile` at `frameTick`, or returns
 // `sourceTile` if unanimated.
 [[nodiscard]] uint16_t ResolveAnimatedTile(

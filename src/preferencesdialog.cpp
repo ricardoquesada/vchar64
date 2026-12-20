@@ -161,10 +161,12 @@ void PreferencesDialog::onUpdateNow()
     updater.checkUpdate();
 }
 
-void PreferencesDialog::onUpdateAvailable()
+void PreferencesDialog::onUpdateAvailable(const UpdateInfo& info)
 {
     ui->pushButtonCheckNow->setEnabled(true);
-    _manualCheckPending = false;
+    if (_manualCheckPending) {
+        ui->labelLastCheck->setText(tr("Update available: v%1").arg(info.version));
+    }
 }
 
 void PreferencesDialog::onUpdateUpToDate()

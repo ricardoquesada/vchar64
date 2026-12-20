@@ -886,14 +886,32 @@ void MapWidget::paintEvent(QPaintEvent* event)
         && crt_region_height > 0 && crt_region_height <= 2048;
 
     const bool has_tile_animations = _animationPlaying && !state->animationSet().tileAnimations.empty();
-    const auto resolve_tile = [state, has_tile_animations, tick = _animFrameTick](int raw_tile) -> int {
-        if (!has_tile_animations || raw_tile < 0) {
+    std::vector<uint16_t> animated_tile_lut;
+    if (has_tile_animations) {
+        const int max_tiles = std::max(1, state->maxTiles());
+        animated_tile_lut.resize(static_cast<size_t>(max_tiles));
+        std::vector<uint8_t> resolved_mask(static_cast<size_t>(max_tiles), 0U);
+        for (int tile_index = 0; tile_index < max_tiles; ++tile_index) {
+            animated_tile_lut[static_cast<size_t>(tile_index)] = static_cast<uint16_t>(tile_index);
+        }
+        for (const vchar64::TileAnimation& animation : state->animationSet().tileAnimations) {
+            if (animation.frames.empty() || static_cast<int>(animation.sourceTile) >= max_tiles) {
+                continue;
+            }
+            const size_t slot = static_cast<size_t>(animation.sourceTile);
+            if (resolved_mask[slot] != 0U) {
+                continue;
+            }
+            resolved_mask[slot] = 1U;
+            animated_tile_lut[slot] = vchar64::ResolveTileAnimation(animation, _animFrameTick);
+        }
+    }
+    const auto resolve_tile = [&animated_tile_lut](int raw_tile) -> int {
+        if (animated_tile_lut.empty() || raw_tile < 0
+            || static_cast<size_t>(raw_tile) >= animated_tile_lut.size()) {
             return raw_tile;
         }
-        return static_cast<int>(vchar64::ResolveAnimatedTile(
-            state->animationSet(),
-            static_cast<uint16_t>(raw_tile),
-            tick));
+        return static_cast<int>(animated_tile_lut[static_cast<size_t>(raw_tile)]);
     };
 
     if (use_crt_path
@@ -1129,7 +1147,8 @@ void MapWidget::paintEvent(QPaintEvent* event)
             start_row,
             end_row,
             tile_width,
-            tile_height);
+            tile_height,
+            animated_tile_lut);
     }
 
     if (_displayGrid) {
@@ -1207,8 +1226,16 @@ void MapWidget::paintEvent(QPaintEvent* event)
         paintMaterialVision(painter, *state, start_col, end_col - 1, start_row, end_row - 1, tile_width, tile_height);
     }
 
-    if (_displayEntities || _mode == ENTITY_MODE) {
-        paintEntitiesAndZones(painter, *state, tile_pixel_width, tile_pixel_height);
+    if ((_displayEntities || _mode == ENTITY_MODE) && start_col < end_col && start_row < end_row) {
+        paintEntitiesAndZones(
+            painter,
+            *state,
+            start_col,
+            end_col,
+            start_row,
+            end_row,
+            tile_pixel_width,
+            tile_pixel_height);
     }
 
     if (_mode == ENTITY_MODE && _draggingZone) {
@@ -1597,8 +1624,7 @@ void MapWidget::mousePressEvent(QMouseEvent* event)
     if (event->button() == Qt::RightButton && _mode == TERRAIN_MODE) {
         _cursorPos = cell;
         _lastPaintedCell = cell;
-        paintTerrainAt(*state, cell, /*erase=*/true, /*mergeable=*/false);
-        _commandMergeable = true;
+        _commandMergeable = paintTerrainAt(*state, cell, /*erase=*/true, /*mergeable=*/false);
         update();
         return;
     }
@@ -1638,8 +1664,7 @@ void MapWidget::mousePressEvent(QMouseEvent* event)
     } else if (event->button() == Qt::LeftButton && _mode == TERRAIN_MODE) {
         _cursorPos = cell;
         _lastPaintedCell = cell;
-        paintTerrainAt(*state, cell, /*erase=*/false, /*mergeable=*/false);
-        _commandMergeable = true;
+        _commandMergeable = paintTerrainAt(*state, cell, /*erase=*/false, /*mergeable=*/false);
     } else if (event->button() == Qt::LeftButton && _mode == FILL_MODE) {
         _cursorPos = cell;
         if (_activeStamp.isMultiTile()) {
@@ -1785,8 +1810,9 @@ void MapWidget::mouseMoveEvent(QMouseEvent* event)
             _cursorPos = cell;
             _lastPaintedCell = cell;
             const bool erase = (event->buttons() & Qt::RightButton) != 0;
-            paintTerrainAt(*state, cell, erase, _commandMergeable);
-            _commandMergeable = true;
+            if (paintTerrainAt(*state, cell, erase, _commandMergeable)) {
+                _commandMergeable = true;
+            }
         }
     } else if (_mode == RECT_MODE && _draggingRect && (event->buttons() & Qt::LeftButton) != 0) {
         if (cell != _rectCurrentCell) {
@@ -2427,7 +2453,7 @@ void MapWidget::paintStampAt(State& state, const QPoint& origin, bool mergeable)
     _lastPaintAnchor = origin;
 }
 
-void MapWidget::paintTerrainAt(State& state, const QPoint& cell, bool erase, bool mergeable)
+bool MapWidget::paintTerrainAt(State& state, const QPoint& cell, bool erase, bool mergeable)
 {
     const std::vector<vchar64::TerrainSet>& sets = state.terrainSets();
     if (sets.empty()) {
@@ -2435,12 +2461,12 @@ void MapWidget::paintTerrainAt(State& state, const QPoint& cell, bool erase, boo
             MainWindow::getInstance()->showMessageOnStatusBar(
                 tr("No Terrain Sets defined — open Map -> Edit Terrain Sets... first."));
         }
-        return;
+        return false;
     }
     const int set_index = std::clamp(_activeTerrainSetIndex, 0, static_cast<int>(sets.size()) - 1);
     const vchar64::TerrainSet& active_set = sets[static_cast<size_t>(set_index)];
     if (!erase && active_set.terrains.empty()) {
-        return;
+        return false;
     }
     if (active_set.tileMasks.empty()) {
         if (!mergeable) {
@@ -2448,7 +2474,7 @@ void MapWidget::paintTerrainAt(State& state, const QPoint& cell, bool erase, boo
                 tr("Terrain Set '%1' has no tagged tiles — open Edit Terrain Sets... to tag tiles first.")
                     .arg(active_set.name));
         }
-        return;
+        return false;
     }
     const uint8_t terrain_id = erase
         ? uint8_t { 0U }
@@ -2466,7 +2492,7 @@ void MapWidget::paintTerrainAt(State& state, const QPoint& cell, bool erase, boo
         terrain_id,
         erase);
     if (updates.empty()) {
-        return;
+        return false;
     }
 
     std::vector<State::MapCellEdit> edits;
@@ -2475,6 +2501,7 @@ void MapWidget::paintTerrainAt(State& state, const QPoint& cell, bool erase, boo
         edits.push_back(makeCellEdit(state, terrain_update.coord, terrain_update.tileIndex));
     }
     state.mapPaintCells(edits, mergeable, erase ? tr("Erase Terrain") : tr("Paint Terrain"));
+    return true;
 }
 
 void MapWidget::drawGhostTile(
@@ -2809,7 +2836,8 @@ void MapWidget::paintCycledCharsetOverlay(
     int start_row,
     int end_row,
     int tile_width,
-    int tile_height)
+    int tile_height,
+    const std::vector<uint16_t>& animated_tile_lut)
 {
     const vchar64::AnimationSet& animations = state.animationSet();
     if (animations.charCycles.empty()) {
@@ -2825,28 +2853,38 @@ void MapWidget::paintCycledCharsetOverlay(
     const int tile_pixel_width = tile_width * 8;
     const int tile_pixel_height = tile_height * 8;
 
-    QHash<int, std::array<uint8_t, 8>> cycled_glyphs;
-    cycled_glyphs.reserve(static_cast<int>(animations.charCycles.size()));
+    std::vector<uint8_t> has_cycled_char(static_cast<size_t>(std::max(1, active_chars)), 0U);
+    std::vector<std::array<uint8_t, 8>> cycled_glyph_lut(static_cast<size_t>(std::max(1, active_chars)));
+    bool any_cycled = false;
     for (const vchar64::CharCycleAnimation& cycle : animations.charCycles) {
         const int raw_char = static_cast<int>(cycle.charIndex);
         if (raw_char < 0 || raw_char >= active_chars) {
             continue;
         }
         const int physical_char = state.effectiveCharIndex(raw_char);
-        if (physical_char < 0) {
+        if (physical_char < 0 || physical_char >= active_chars) {
             continue;
         }
         const size_t offset = static_cast<size_t>(physical_char) * 8U;
         if (offset + 8U > charset.size()) {
             continue;
         }
-        cycled_glyphs.insert(
-            physical_char,
-            vchar64::EvaluateCycledCharGlyph(charset.data() + offset, cycle, _animFrameTick));
+        has_cycled_char[static_cast<size_t>(physical_char)] = 1U;
+        cycled_glyph_lut[static_cast<size_t>(physical_char)] = vchar64::EvaluateCycledCharGlyph(
+            charset.data() + offset,
+            cycle,
+            _animFrameTick);
+        any_cycled = true;
     }
-    if (cycled_glyphs.isEmpty()) {
+    if (!any_cycled) {
         return;
     }
+
+    // Lazily classify each tile once per frame so non-cycled tiles skip the
+    // `tile_width x tile_height` sub-character scan completely.
+    const int max_tiles = std::max(1, state.maxTiles());
+    // 0 = unknown, 1 = no cycled chars, 2 = contains at least one cycled char.
+    std::vector<uint8_t> tile_cycle_state(static_cast<size_t>(max_tiles), 0U);
 
     std::unordered_map<CycledGlyphCacheKey, QImage, CycledGlyphCacheKeyHash> rendered_glyphs;
     for (int row = start_row; row < end_row; ++row) {
@@ -2856,10 +2894,39 @@ void MapWidget::paintCycledCharsetOverlay(
             if (raw_tile < 0) {
                 continue;
             }
-            const int tile_index = static_cast<int>(vchar64::ResolveAnimatedTile(
-                animations,
-                static_cast<uint16_t>(raw_tile),
-                _animFrameTick));
+            const int tile_index = (!animated_tile_lut.empty()
+                                       && static_cast<size_t>(raw_tile) < animated_tile_lut.size())
+                ? static_cast<int>(animated_tile_lut[static_cast<size_t>(raw_tile)])
+                : raw_tile;
+            if (tile_index < 0 || tile_index >= max_tiles) {
+                continue;
+            }
+
+            uint8_t& cached_tile_state = tile_cycle_state[static_cast<size_t>(tile_index)];
+            if (cached_tile_state == 1U) {
+                continue;
+            }
+            if (cached_tile_state == 0U) {
+                bool tile_has_cycled = false;
+                for (int sy = 0; sy < tile_height && !tile_has_cycled; ++sy) {
+                    for (int sx = 0; sx < tile_width; ++sx) {
+                        const int char_index = state.getTileCharIndex(tile_index, sx, sy);
+                        if (char_index < 0 || char_index >= active_chars) {
+                            continue;
+                        }
+                        const int physical_char = state.effectiveCharIndex(char_index);
+                        if (physical_char >= 0 && physical_char < active_chars
+                            && has_cycled_char[static_cast<size_t>(physical_char)] != 0U) {
+                            tile_has_cycled = true;
+                            break;
+                        }
+                    }
+                }
+                cached_tile_state = tile_has_cycled ? 2U : 1U;
+                if (!tile_has_cycled) {
+                    continue;
+                }
+            }
 
             const int tile_key = use_per_tile ? tile_index : -1;
             const int cell_fg = use_per_char ? state.getColorFromMap(cell) : -1;
@@ -2874,8 +2941,8 @@ void MapWidget::paintCycledCharsetOverlay(
                         continue;
                     }
                     const int physical_char = state.effectiveCharIndex(char_index);
-                    const auto cycled_it = cycled_glyphs.constFind(physical_char);
-                    if (cycled_it == cycled_glyphs.constEnd()) {
+                    if (physical_char < 0 || physical_char >= active_chars
+                        || has_cycled_char[static_cast<size_t>(physical_char)] == 0U) {
                         continue;
                     }
 
@@ -2893,7 +2960,7 @@ void MapWidget::paintCycledCharsetOverlay(
                             glyph_image,
                             0,
                             0,
-                            cycled_it.value().data(),
+                            cycled_glyph_lut[static_cast<size_t>(physical_char)].data(),
                             char_index,
                             tile_key,
                             -1,
@@ -2916,6 +2983,10 @@ void MapWidget::paintCycledCharsetOverlay(
 void MapWidget::paintEntitiesAndZones(
     QPainter& painter,
     const State& state,
+    int start_col,
+    int end_col,
+    int start_row,
+    int end_row,
     int tile_pixel_width,
     int tile_pixel_height)
 {
@@ -2927,6 +2998,13 @@ void MapWidget::paintEntitiesAndZones(
     const qreal zoom = zoomFactor();
     const bool draw_labels = (static_cast<qreal>(tile_pixel_width) * zoom) >= 14.0;
 
+    std::array<const vchar64::EntityType*, 256> entity_type_lut { };
+    for (const vchar64::EntityType& entity_type : state.entityTypes()) {
+        if (entity_type_lut[static_cast<size_t>(entity_type.typeId)] == nullptr) {
+            entity_type_lut[static_cast<size_t>(entity_type.typeId)] = &entity_type;
+        }
+    }
+
     painter.save();
     QFont label_font = painter.font();
     label_font.setPixelSize(std::max(5, std::min(8, tile_pixel_height - 2)));
@@ -2935,9 +3013,17 @@ void MapWidget::paintEntitiesAndZones(
 
     // Draw trigger zones beneath point entities so entity badges remain clickable and readable.
     for (const vchar64::MapTriggerZone& zone : layer.zones) {
+        const int zone_left = static_cast<int>(zone.x);
+        const int zone_top = static_cast<int>(zone.y);
+        const int zone_right = zone_left + static_cast<int>(zone.width);
+        const int zone_bottom = zone_top + static_cast<int>(zone.height);
+        if (zone_right <= start_col || zone_left >= end_col
+            || zone_bottom <= start_row || zone_top >= end_row) {
+            continue;
+        }
         const QRectF zone_rect(
-            static_cast<qreal>(static_cast<int>(zone.x) * tile_pixel_width + kOffset),
-            static_cast<qreal>(static_cast<int>(zone.y) * tile_pixel_height + kOffset),
+            static_cast<qreal>(zone_left * tile_pixel_width + kOffset),
+            static_cast<qreal>(zone_top * tile_pixel_height + kOffset),
             static_cast<qreal>(static_cast<int>(zone.width) * tile_pixel_width),
             static_cast<qreal>(static_cast<int>(zone.height) * tile_pixel_height));
         QPen zone_pen(QColor(110, 235, 190, 220));
@@ -2958,19 +3044,23 @@ void MapWidget::paintEntitiesAndZones(
     }
 
     for (const vchar64::MapEntity& entity : layer.entities) {
-        if (static_cast<int>(entity.x) >= _mapSize.width()
-            || static_cast<int>(entity.y) >= _mapSize.height()) {
+        const int entity_x = static_cast<int>(entity.x);
+        const int entity_y = static_cast<int>(entity.y);
+        if (entity_x >= _mapSize.width()
+            || entity_y >= _mapSize.height()
+            || entity_x < start_col || entity_x >= end_col
+            || entity_y < start_row || entity_y >= end_row) {
             continue;
         }
-        const vchar64::EntityType* const entity_type = state.findEntityType(entity.typeId);
+        const vchar64::EntityType* const entity_type = entity_type_lut[static_cast<size_t>(entity.typeId)];
         QColor fill_color = (entity_type != nullptr && entity_type->color.isValid())
             ? entity_type->color
             : vchar64::EntityType::defaultColor(entity.typeId);
         fill_color.setAlpha(205);
 
         const QRectF cell_rect(
-            static_cast<qreal>(static_cast<int>(entity.x) * tile_pixel_width + kOffset) + 0.5,
-            static_cast<qreal>(static_cast<int>(entity.y) * tile_pixel_height + kOffset) + 0.5,
+            static_cast<qreal>(entity_x * tile_pixel_width + kOffset) + 0.5,
+            static_cast<qreal>(entity_y * tile_pixel_height + kOffset) + 0.5,
             static_cast<qreal>(tile_pixel_width) - 1.0,
             static_cast<qreal>(tile_pixel_height) - 1.0);
 

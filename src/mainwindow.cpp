@@ -34,6 +34,10 @@ limitations under the License.
 
 #include <algorithm>
 #include <array>
+#ifndef Q_OS_WIN
+#include <csignal>
+#include <unistd.h>
+#endif
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -276,6 +280,7 @@ public:
 
         auto* const output_layout = new QVBoxLayout(this);
         auto* const command_display = new QLabel(QStringLiteral("$ ") + expanded_command, this);
+        command_display->setTextFormat(Qt::PlainText);
         command_display->setWordWrap(true);
         command_display->setTextInteractionFlags(Qt::TextSelectableByMouse);
         output_layout->addWidget(command_display);
@@ -285,6 +290,7 @@ public:
 
         _outputView = new QPlainTextEdit(this);
         _outputView->setReadOnly(true);
+        _outputView->setMaximumBlockCount(10000);
         output_layout->addWidget(_outputView, 1);
 
         auto* const buttons = new QDialogButtonBox(this);
@@ -344,10 +350,10 @@ public:
             _terminatedByUser = true;
             _terminateButton->setEnabled(false);
             _statusLabel->setText(MainWindow::tr("Terminating..."));
-            _process->terminate();
-            QTimer::singleShot(2000, _process, [process = _process]() {
-                if (process->state() != QProcess::NotRunning) {
-                    process->kill();
+            terminateProcessTree(/*force_kill=*/false);
+            QTimer::singleShot(2000, this, [this]() {
+                if (_process != nullptr && _process->state() != QProcess::NotRunning) {
+                    terminateProcessTree(/*force_kill=*/true);
                 }
             });
         });
@@ -358,6 +364,11 @@ public:
         _process->setNativeArguments(ExternalCommand::buildWindowsCmdNativeArguments(expanded_command));
         _process->start();
 #else
+        // Place the shell in its own process group so Terminate / close stops
+        // the entire child tree (e.g., `make` and `x64sc`), not just `/bin/sh`.
+        _process->setChildProcessModifier([]() {
+            static_cast<void>(::setpgid(0, 0));
+        });
         _process->start(QStringLiteral("/bin/sh"), { QStringLiteral("-c"), expanded_command });
 #endif
     }
@@ -391,6 +402,40 @@ private:
         _outputView->ensureCursorVisible();
     }
 
+    void terminateProcessTree(bool force_kill)
+    {
+        if (_process == nullptr || _process->state() == QProcess::NotRunning) {
+            return;
+        }
+        const qint64 pid = _process->processId();
+#ifdef Q_OS_WIN
+        if (pid > 0) {
+            QStringList args = { QStringLiteral("/T"), QStringLiteral("/PID"), QString::number(pid) };
+            if (force_kill) {
+                args.append(QStringLiteral("/F"));
+            }
+            const int taskkill_rc = QProcess::execute(QStringLiteral("taskkill"), args);
+            if (taskkill_rc == 0) {
+                return;
+            }
+        }
+        if (force_kill) {
+            _process->kill();
+        } else {
+            _process->terminate();
+        }
+#else
+        if (pid > 0 && ::kill(static_cast<pid_t>(-pid), force_kill ? SIGKILL : SIGTERM) == 0) {
+            return;
+        }
+        if (force_kill) {
+            _process->kill();
+        } else {
+            _process->terminate();
+        }
+#endif
+    }
+
     void stopRunningProcess()
     {
         if (_process == nullptr || _process->state() == QProcess::NotRunning) {
@@ -400,9 +445,9 @@ private:
         // Disconnect before synchronous shutdown so waitForFinished() cannot
         // invoke lambdas on a closing dialog or tearing-down MainWindow.
         _process->disconnect(this);
-        _process->terminate();
+        terminateProcessTree(/*force_kill=*/false);
         if (!_process->waitForFinished(1000)) {
-            _process->kill();
+            terminateProcessTree(/*force_kill=*/true);
             _process->waitForFinished(1000);
         }
     }
@@ -915,10 +960,23 @@ void MainWindow::onUpdateAvailable(const UpdateInfo& info)
     Preferences::getInstance().setLastUpdateCheckDate(QDateTime::currentDateTime());
     showMessageOnStatusBar(tr("VChar64 v%1 is available on GitHub").arg(info.version));
 
+    // When an application-modal dialog (such as Preferences) is active, parent
+    // UpdateDialog to it as a modal dialog so the update window remains
+    // interactive instead of opening frozen behind the modal input grab.
+    QWidget* const active_modal = QApplication::activeModalWidget();
+    QWidget* const dialog_parent = (active_modal != nullptr && active_modal != _updateDialog.data())
+        ? active_modal
+        : this;
+    const bool open_modal = (active_modal != nullptr && active_modal != _updateDialog.data());
+
+    if (!_updateDialog.isNull() && _updateDialog->parentWidget() != dialog_parent) {
+        _updateDialog->close();
+        _updateDialog.clear();
+    }
     if (_updateDialog.isNull()) {
-        auto* const dialog = new UpdateDialog(info, this);
+        auto* const dialog = new UpdateDialog(info, dialog_parent);
         dialog->setAttribute(Qt::WA_DeleteOnClose);
-        dialog->setModal(false);
+        dialog->setModal(open_modal);
         _updateDialog = dialog;
     } else {
         _updateDialog->setUpdateInfo(info);
@@ -936,14 +994,15 @@ void MainWindow::onUpdateUpToDate()
         const QString message = tr("You are already using the latest version of VChar64 (v%1).")
                                     .arg(QStringLiteral(VCHAR64_VERSION));
         showMessageOnStatusBar(message);
+        QWidget* const active_modal = QApplication::activeModalWidget();
         auto* const box = new QMessageBox(
             QMessageBox::Information,
             tr("Check for Updates"),
             message,
             QMessageBox::Ok,
-            this);
+            active_modal != nullptr ? active_modal : this);
         box->setAttribute(Qt::WA_DeleteOnClose);
-        box->setModal(false);
+        box->setModal(active_modal != nullptr);
         box->show();
     }
 }
@@ -954,14 +1013,15 @@ void MainWindow::onUpdateCheckFailed(const QString& reason)
     if (_manualUpdateCheckPending) {
         _manualUpdateCheckPending = false;
         showMessageOnStatusBar(tr("Update check failed: %1").arg(reason));
+        QWidget* const active_modal = QApplication::activeModalWidget();
         auto* const box = new QMessageBox(
             QMessageBox::Warning,
             tr("Check for Updates"),
             tr("Could not check GitHub for updates.\n\n%1").arg(reason),
             QMessageBox::Ok,
-            this);
+            active_modal != nullptr ? active_modal : this);
         box->setAttribute(Qt::WA_DeleteOnClose);
-        box->setModal(false);
+        box->setModal(active_modal != nullptr);
         box->show();
     }
 }
@@ -1371,6 +1431,7 @@ void MainWindow::onOpenRecentFileTriggered()
 
 void MainWindow::onSpinBoxValueChanged(int tile_index)
 {
+    commitPendingMetadataEdits();
     State* const state = getState();
     if (state == nullptr) {
         return;
@@ -3015,6 +3076,7 @@ void MainWindow::runConfigureExternalCommandDialog()
 
 void MainWindow::runExternalCommand()
 {
+    commitPendingMetadataEdits();
     Preferences& preferences = Preferences::getInstance();
     if (preferences.getExternalCommandLine().trimmed().isEmpty()) {
         runConfigureExternalCommandDialog();
@@ -4003,6 +4065,12 @@ void MainWindow::commitPendingMetadataEdits()
     }
     if (_spinBoxTileTag != nullptr && _spinBoxTileTag->hasFocus()) {
         _spinBoxTileTag->interpretText();
+    }
+    if (_spinBoxMapX != nullptr && _spinBoxMapX->hasFocus()) {
+        _spinBoxMapX->interpretText();
+    }
+    if (_spinBoxMapY != nullptr && _spinBoxMapY->hasFocus()) {
+        _spinBoxMapY->interpretText();
     }
 }
 
@@ -5180,6 +5248,7 @@ bool MainWindow::on_actionSaveAs_triggered()
 
 void MainWindow::on_actionExport_triggered()
 {
+    commitPendingMetadataEdits();
     State* const state = getState();
     if (state == nullptr) {
         return;
@@ -5655,6 +5724,7 @@ void MainWindow::on_actionClear_Map_triggered()
 
 void MainWindow::on_actionCloneCurrentProject_triggered()
 {
+    commitPendingMetadataEdits();
     const State* const current_state = getState();
     if (current_state == nullptr) {
         return;

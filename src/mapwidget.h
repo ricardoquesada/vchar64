@@ -221,7 +221,8 @@ private:
     // Paints _activeStamp at origin, or a Bresenham line when Shift is held.
     void paintStampAt(State& state, const QPoint& origin, bool mergeable);
     // Applies a Terrain Brush edit (or erases when erase is true) at cell.
-    void paintTerrainAt(State& state, const QPoint& cell, bool erase, bool mergeable);
+    // Returns true only when an undoable map edit was actually pushed.
+    [[nodiscard]] bool paintTerrainAt(State& state, const QPoint& cell, bool erase, bool mergeable);
     // Draws a translucent ghost preview of a single tile at cell.
     void drawGhostTile(
         QPainter& painter,
@@ -271,11 +272,17 @@ private:
         int startRow,
         int endRow,
         int tileWidth,
-        int tileHeight);
-    // Draws 8-bit Entity badges and Trigger Zones.
+        int tileHeight,
+        const std::vector<uint16_t>& animatedTileLut);
+    // Draws 8-bit Entity badges and Trigger Zones overlapping the visible cell
+    // range `[startCol, endCol) x [startRow, endRow)`.
     void paintEntitiesAndZones(
         QPainter& painter,
         const State& state,
+        int startCol,
+        int endCol,
+        int startRow,
+        int endRow,
         int tilePixelWidth,
         int tilePixelHeight);
 
