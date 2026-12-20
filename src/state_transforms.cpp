@@ -161,6 +161,9 @@ bool WriteTilePixelPen(
             }
             continue;
         }
+        if (multicolor_a == multicolor_b) {
+            continue;
+        }
         const size_t base = static_cast<size_t>(physical_char) * 8U;
         for (size_t row = 0U; row < 8U; ++row) {
             const uint8_t src = charset[base + row];

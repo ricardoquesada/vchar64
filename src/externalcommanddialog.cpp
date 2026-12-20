@@ -30,6 +30,7 @@ limitations under the License.
 #include <QPushButton>
 #include <QStringList>
 #include <QTextCursor>
+#include <QThread>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -41,6 +42,10 @@ namespace {
 constexpr int kMaxOutputLogBlocks = 10000;
 constexpr int kGracefulTerminateDelayMs = 2000;
 constexpr int kShutdownWaitMs = 1000;
+#ifndef Q_OS_WIN
+constexpr int kProcessGroupGracePollSteps = 10;
+constexpr int kProcessGroupGracePollStepMs = 20;
+#endif
 
 } // namespace
 
@@ -84,6 +89,12 @@ ExternalCommandOutputDialog::ExternalCommandOutputDialog(
         _process->setWorkingDirectory(working_directory);
     }
 
+    connect(_process, &QProcess::started, this, [this]() {
+        const qint64 pid = _process->processId();
+        if (pid > 0) {
+            _processGroupId = pid;
+        }
+    });
     connect(_process, &QProcess::readyReadStandardOutput, this, [this]() {
         appendOutput(QString::fromLocal8Bit(_process->readAllStandardOutput()));
     });
@@ -122,11 +133,14 @@ ExternalCommandOutputDialog::ExternalCommandOutputDialog(
         if (!_hasReceivedOutput) {
             _outputView->setPlainText(QCoreApplication::translate("MainWindow", "(no output)"));
         }
+        if (!_terminatedByUser) {
+            _processGroupId = 0;
+        }
         emit statusSummaryChanged(summary);
     });
 
     connect(_terminateButton, &QPushButton::clicked, this, [this]() {
-        if (_process == nullptr || _process->state() == QProcess::NotRunning) {
+        if (!isProcessTreeAlive()) {
             return;
         }
         _terminatedByUser = true;
@@ -134,9 +148,10 @@ ExternalCommandOutputDialog::ExternalCommandOutputDialog(
         _statusLabel->setText(QCoreApplication::translate("MainWindow", "Terminating..."));
         terminateProcessTree(/*force_kill=*/false);
         QTimer::singleShot(kGracefulTerminateDelayMs, this, [this]() {
-            if (_process != nullptr && _process->state() != QProcess::NotRunning) {
+            if (isProcessTreeAlive()) {
                 terminateProcessTree(/*force_kill=*/true);
             }
+            _processGroupId = 0;
         });
     });
     connect(_closeButton, &QPushButton::clicked, this, &QWidget::close);
@@ -153,6 +168,10 @@ ExternalCommandOutputDialog::ExternalCommandOutputDialog(
     });
     _process->start(QStringLiteral("/bin/sh"), { QStringLiteral("-c"), expanded_command });
 #endif
+    const qint64 started_pid = _process->processId();
+    if (started_pid > 0) {
+        _processGroupId = started_pid;
+    }
 }
 
 ExternalCommandOutputDialog::~ExternalCommandOutputDialog()
@@ -182,15 +201,28 @@ void ExternalCommandOutputDialog::appendOutput(const QString& chunk)
     _outputView->ensureCursorVisible();
 }
 
+bool ExternalCommandOutputDialog::isProcessTreeAlive() const
+{
+    if (_process != nullptr && _process->state() != QProcess::NotRunning) {
+        return true;
+    }
+#ifndef Q_OS_WIN
+    if (_processGroupId > 0 && ::kill(static_cast<pid_t>(-_processGroupId), 0) == 0) {
+        return true;
+    }
+#endif
+    return false;
+}
+
 void ExternalCommandOutputDialog::terminateProcessTree(bool force_kill)
 {
-    if (_process == nullptr || _process->state() == QProcess::NotRunning) {
-        return;
-    }
-    const qint64 pid = _process->processId();
+    const qint64 live_pid = (_process != nullptr && _process->state() != QProcess::NotRunning)
+        ? _process->processId()
+        : 0;
+    const qint64 target_pid = (_processGroupId > 0) ? _processGroupId : live_pid;
 #ifdef Q_OS_WIN
-    if (pid > 0) {
-        QStringList args = { QStringLiteral("/T"), QStringLiteral("/PID"), QString::number(pid) };
+    if (target_pid > 0) {
+        QStringList args = { QStringLiteral("/T"), QStringLiteral("/PID"), QString::number(target_pid) };
         if (force_kill) {
             args.append(QStringLiteral("/F"));
         }
@@ -199,35 +231,61 @@ void ExternalCommandOutputDialog::terminateProcessTree(bool force_kill)
             return;
         }
     }
-    if (force_kill) {
-        _process->kill();
-    } else {
-        _process->terminate();
+    if (_process != nullptr && _process->state() != QProcess::NotRunning) {
+        if (force_kill) {
+            _process->kill();
+        } else {
+            _process->terminate();
+        }
     }
 #else
-    if (pid > 0 && ::kill(static_cast<pid_t>(-pid), force_kill ? SIGKILL : SIGTERM) == 0) {
+    if (target_pid > 0
+        && ::kill(static_cast<pid_t>(-target_pid), force_kill ? SIGKILL : SIGTERM) == 0) {
         return;
     }
-    if (force_kill) {
-        _process->kill();
-    } else {
-        _process->terminate();
+    if (_process != nullptr && _process->state() != QProcess::NotRunning) {
+        if (force_kill) {
+            _process->kill();
+        } else {
+            _process->terminate();
+        }
     }
 #endif
 }
 
 void ExternalCommandOutputDialog::stopRunningProcess()
 {
-    if (_process == nullptr || _process->state() == QProcess::NotRunning) {
+    if (!isProcessTreeAlive()) {
+        _processGroupId = 0;
         return;
     }
     _terminatedByUser = true;
     // Disconnect before synchronous shutdown so waitForFinished() cannot
     // invoke lambdas on a closing dialog or tearing-down MainWindow.
-    _process->disconnect(this);
-    terminateProcessTree(/*force_kill=*/false);
-    if (!_process->waitForFinished(kShutdownWaitMs)) {
-        terminateProcessTree(/*force_kill=*/true);
-        _process->waitForFinished(kShutdownWaitMs);
+    if (_process != nullptr) {
+        _process->disconnect(this);
     }
+    terminateProcessTree(/*force_kill=*/false);
+    if (_process != nullptr && _process->state() != QProcess::NotRunning) {
+        if (!_process->waitForFinished(kShutdownWaitMs)) {
+            terminateProcessTree(/*force_kill=*/true);
+            _process->waitForFinished(kShutdownWaitMs);
+        }
+    }
+#ifndef Q_OS_WIN
+    // Even after `/bin/sh` exits on SIGTERM, a grandchild that trapped SIGTERM
+    // may remain alive in the process group; escalate to SIGKILL if it lingers.
+    if (_processGroupId > 0 && ::kill(static_cast<pid_t>(-_processGroupId), 0) == 0) {
+        for (int step = 0; step < kProcessGroupGracePollSteps; ++step) {
+            if (::kill(static_cast<pid_t>(-_processGroupId), 0) != 0) {
+                break;
+            }
+            QThread::msleep(kProcessGroupGracePollStepMs);
+        }
+        if (::kill(static_cast<pid_t>(-_processGroupId), 0) == 0) {
+            terminateProcessTree(/*force_kill=*/true);
+        }
+    }
+#endif
+    _processGroupId = 0;
 }

@@ -370,19 +370,22 @@ RippedMapData RipMapBuffers(
     }
 
     const bool is_custom_map = (config.mapRamAddress >= 0);
-    const bool has_override = !config.customMapCellsOverride.empty();
-    const QSize effective_map_size = has_override
-        ? QSize(
-              std::clamp(config.mapSize.width(), 1, State::kMaxMapDim),
-              std::clamp(config.mapSize.height(), 1, State::kMaxMapDim))
+    const QSize raw_clamped(
+        std::clamp(config.mapSize.width(), 1, State::kMaxMapDim),
+        std::clamp(config.mapSize.height(), 1, State::kMaxMapDim));
+    const size_t raw_cells_count = static_cast<size_t>(raw_clamped.width())
+        * static_cast<size_t>(raw_clamped.height());
+    const bool has_valid_override = !config.customMapCellsOverride.empty()
+        && config.customMapCellsOverride.size() == raw_cells_count;
+    const QSize effective_map_size = has_valid_override
+        ? raw_clamped
         : ClampViceMapSizeToRamCapacity(config.mapSize, is_custom_map, config.map16BitLE);
     const int map_width = effective_map_size.width();
     const int map_height = effective_map_size.height();
     const size_t map_cells_count = static_cast<size_t>(map_width) * static_cast<size_t>(map_height);
 
     result.mapSize = QSize(map_width, map_height);
-    if (has_override
-        && config.customMapCellsOverride.size() == map_cells_count) {
+    if (has_valid_override) {
         result.mapCells = config.customMapCellsOverride;
         const int max_valid_cell = EffectiveMaxTilesForConfig(config);
         for (uint16_t& cell : result.mapCells) {

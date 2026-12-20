@@ -2745,33 +2745,109 @@ void TestImageConverter::testComputeTargetCanvasAndIndexedDimensionOverflowGuard
 
 void TestImageConverter::testPonytailAuditAlphaPreScaleNoHaloAndOriginal()
 {
-    // Verify premultiplied-alpha downscale-before-matte works on Indexed8
-    // transparent sources with hidden dark/magenta RGB in both smooth and fast modes.
+    // Verify premultiplied-alpha downscale-before-matte suppresses hidden-RGB
+    // fringes at odd (fractional) seam boundaries AND blends semi-transparent
+    // pixels onto a contrasting matte color on both Indexed8 and ARGB32 sources,
+    // plus verify ImageScaleMode::kOriginal composites straight alpha in place.
+    const QColor matte_color = Palette::getColor(6); // C64 Blue
+    const QColor white_color(255, 255, 255);
+
     QImage indexed(32, 32, QImage::Format_Indexed8);
-    indexed.setColorCount(3);
-    indexed.setColor(0, qRgba(0, 0, 0, 0));
-    indexed.setColor(1, qRgba(255, 0, 255, 0));
-    indexed.setColor(2, qRgba(255, 255, 255, 255));
+    indexed.setColorCount(4);
+    indexed.setColor(0, qRgba(255, 0, 255, 0)); // Transparent magenta (hidden RGB must not bleed)
+    indexed.setColor(1, qRgba(0, 0, 0, 0)); // Transparent black
+    indexed.setColor(2, qRgba(255, 255, 255, 255)); // Opaque white
+    indexed.setColor(3, qRgba(255, 255, 255, 128)); // Half-transparent white
     for (int y = 0; y < 32; ++y) {
         for (int x = 0; x < 32; ++x) {
-            indexed.setPixel(x, y, (x < 16) ? ((y < 16) ? 0 : 1) : 2);
+            // Odd boundary at x == 15 forces destination x == 7 to mix (x=14 transparent, x=15 opaque)
+            // when downscaling 32x32 -> 16x16. Bottom half uses alpha=128 on x < 15.
+            if (x < 15) {
+                indexed.setPixel(x, y, (y < 16) ? ((x < 8) ? 1 : 0) : 3);
+            } else {
+                indexed.setPixel(x, y, 2);
+            }
         }
     }
 
-    for (const bool smooth : { true, false }) {
-        vchar64::ImageConversionOptions options;
-        options.characterMode = State::CHARACTER_MODE_HIRES;
-        options.scaleMode = vchar64::ImageScaleMode::kCustomChars;
-        options.customCharSize = QSize(2, 2);
-        options.smoothScaling = smooth;
-        options.alphaMatteColor = 1U; // White
-        const vchar64::Result<QImage> preview = vchar64::prepareSourcePreviewImage(indexed, options);
-        QVERIFY(preview.isOk());
-        for (int y = 0; y < preview.value().height(); ++y) {
-            for (int x = 0; x < preview.value().width(); ++x) {
-                QCOMPARE(preview.value().pixelColor(x, y), QColor(255, 255, 255));
+    const QImage argb_source = indexed.convertToFormat(QImage::Format_ARGB32);
+    const std::array<QImage, 2> sources = { indexed, argb_source };
+
+    for (const QImage& source : sources) {
+        for (const bool smooth : { true, false }) {
+            vchar64::ImageConversionOptions options;
+            options.characterMode = State::CHARACTER_MODE_HIRES;
+            options.scaleMode = vchar64::ImageScaleMode::kCustomChars;
+            options.customCharSize = QSize(2, 2); // 16x16 output
+            options.smoothScaling = smooth;
+            options.alphaMatteColor = 6U; // Blue matte
+            const vchar64::Result<QImage> preview = vchar64::prepareSourcePreviewImage(source, options);
+            QVERIFY(preview.isOk());
+            QCOMPARE(preview.value().size(), QSize(16, 16));
+
+            // Fully transparent region (top-left) matches matte color exactly.
+            QCOMPARE(preview.value().pixelColor(2, 2), matte_color);
+            // Opaque white region (right) stays pure white.
+            QCOMPARE(preview.value().pixelColor(12, 2), white_color);
+            // Semi-transparent region (bottom-left, alpha=128 white over blue matte)
+            // blends halfway between white and blue (neither pure white nor pure blue).
+            const QColor semi_pixel = preview.value().pixelColor(2, 12);
+            const int expected_r = (255 * 128 + matte_color.red() * 127 + 127) / 255;
+            const int expected_g = (255 * 128 + matte_color.green() * 127 + 127) / 255;
+            const int expected_b = (255 * 128 + matte_color.blue() * 127 + 127) / 255;
+            QVERIFY(std::abs(semi_pixel.red() - expected_r) <= 2);
+            QVERIFY(std::abs(semi_pixel.green() - expected_g) <= 2);
+            QVERIFY(std::abs(semi_pixel.blue() - expected_b) <= 2);
+
+            if (smooth) {
+                // Seam column x == 7 mixes transparent magenta (255,0,255,0) with opaque
+                // white (255,255,255,255) over blue matte. Zero magenta bleed means red
+                // never exceeds green by more than the matte's own (R - G) bias.
+                const QColor seam_pixel = preview.value().pixelColor(7, 2);
+                const int matte_rg_bias = std::max(0, matte_color.red() - matte_color.green());
+                QVERIFY2(
+                    seam_pixel.red() - seam_pixel.green() <= matte_rg_bias + 2,
+                    qPrintable(QStringLiteral("Unexpected magenta halo at seam: (%1,%2,%3)")
+                            .arg(seam_pixel.red())
+                            .arg(seam_pixel.green())
+                            .arg(seam_pixel.blue())));
+                // Confirm seam actually mixed transparent + opaque (0 < alpha < 255).
+                QVERIFY(seam_pixel.red() > matte_color.red() + 20);
+                QVERIFY(seam_pixel.red() < 245);
             }
         }
+    }
+
+    // kOriginal path: composites straight alpha in place without scaling.
+    {
+        QImage original(16, 16, QImage::Format_ARGB32);
+        for (int y = 0; y < 16; ++y) {
+            for (int x = 0; x < 16; ++x) {
+                if (x < 5) {
+                    original.setPixel(x, y, qRgba(255, 0, 255, 0));
+                } else if (x < 10) {
+                    original.setPixel(x, y, qRgba(255, 255, 255, 128));
+                } else {
+                    original.setPixel(x, y, qRgba(255, 255, 255, 255));
+                }
+            }
+        }
+        vchar64::ImageConversionOptions options;
+        options.characterMode = State::CHARACTER_MODE_HIRES;
+        options.scaleMode = vchar64::ImageScaleMode::kOriginal;
+        options.alphaMatteColor = 6U;
+        const vchar64::Result<QImage> preview = vchar64::prepareSourcePreviewImage(original, options);
+        QVERIFY(preview.isOk());
+        QCOMPARE(preview.value().size(), QSize(16, 16));
+        QCOMPARE(preview.value().pixelColor(2, 2), matte_color);
+        QCOMPARE(preview.value().pixelColor(12, 2), white_color);
+        const QColor semi_pixel = preview.value().pixelColor(7, 2);
+        const int expected_r = (255 * 128 + matte_color.red() * 127 + 127) / 255;
+        const int expected_g = (255 * 128 + matte_color.green() * 127 + 127) / 255;
+        const int expected_b = (255 * 128 + matte_color.blue() * 127 + 127) / 255;
+        QVERIFY(std::abs(semi_pixel.red() - expected_r) <= 1);
+        QVERIFY(std::abs(semi_pixel.green() - expected_g) <= 1);
+        QVERIFY(std::abs(semi_pixel.blue() - expected_b) <= 1);
     }
 }
 

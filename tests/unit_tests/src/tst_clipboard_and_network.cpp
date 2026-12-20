@@ -25,6 +25,7 @@ limitations under the License.
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <climits>
 #include <cstddef>
 #include <cstdint>
@@ -4362,10 +4363,24 @@ void TestClipboardAndNetwork::testAutoUpdaterNetworkWorkerResponsesAndLimits()
 
     class StubQnam final : public QNetworkAccessManager {
     public:
-        explicit StubQnam(std::shared_ptr<std::vector<StubResponseSpec>> queue, QObject* parent)
+        StubQnam(
+            std::shared_ptr<std::vector<StubResponseSpec>> queue,
+            std::shared_ptr<std::atomic<int>> live_count,
+            QObject* parent)
             : QNetworkAccessManager(parent)
             , _queue(std::move(queue))
+            , _liveCount(std::move(live_count))
         {
+            if (_liveCount) {
+                _liveCount->fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+
+        ~StubQnam() override
+        {
+            if (_liveCount) {
+                _liveCount->fetch_sub(1, std::memory_order_relaxed);
+            }
         }
 
     protected:
@@ -4384,14 +4399,16 @@ void TestClipboardAndNetwork::testAutoUpdaterNetworkWorkerResponsesAndLimits()
 
     private:
         std::shared_ptr<std::vector<StubResponseSpec>> _queue;
+        std::shared_ptr<std::atomic<int>> _liveCount;
     };
 
     auto queue = std::make_shared<std::vector<StubResponseSpec>>();
+    auto live_stub_qnams = std::make_shared<std::atomic<int>>(0);
     AutoUpdater updater;
     updater.setCurrentVersion(QStringLiteral("1.0.0"));
     updater.setTransferTimeoutMs(80);
-    updater.setNetworkAccessManagerFactory([queue](QObject* parent) {
-        return std::make_unique<StubQnam>(queue, parent);
+    updater.setNetworkAccessManagerFactory([queue, live_stub_qnams](QObject* parent) {
+        return std::make_unique<StubQnam>(queue, live_stub_qnams, parent);
     });
 
     const QUrl api_url(QString::fromLatin1(AutoUpdater::kDefaultReleaseApiUrl), QUrl::StrictMode);
@@ -4496,6 +4513,31 @@ void TestClipboardAndNetwork::testAutoUpdaterNetworkWorkerResponsesAndLimits()
         QVERIFY(finished_spy.wait(2000));
         QCOMPARE(failed_spy.count(), 1);
         QVERIFY(failed_spy.at(0).at(0).toString().contains(QStringLiteral("timed out")));
+    }
+
+    // 7. Clearing the custom QNAM factory destroys the stale StubQnam and restores
+    //    the default QNetworkAccessManager; a factory returning nullptr falls back
+    //    safely instead of dereferencing null.
+    {
+        QCOMPARE(live_stub_qnams->load(std::memory_order_relaxed), 1);
+        const QUrl unreachable_local_url(QStringLiteral("https://127.0.0.1:1/unreachable"), QUrl::StrictMode);
+
+        updater.setNetworkAccessManagerFactory(nullptr);
+        QSignalSpy failed_spy(&updater, &AutoUpdater::checkFailed);
+        QSignalSpy finished_spy(&updater, &AutoUpdater::updateCheckFinished);
+        updater.checkUpdate(unreachable_local_url);
+        QVERIFY(finished_spy.wait(2000));
+        QCOMPARE(failed_spy.count(), 1);
+        QCOMPARE(live_stub_qnams->load(std::memory_order_relaxed), 0);
+
+        updater.setNetworkAccessManagerFactory([](QObject*) -> std::unique_ptr<QNetworkAccessManager> {
+            return nullptr;
+        });
+        QSignalSpy null_failed_spy(&updater, &AutoUpdater::checkFailed);
+        QSignalSpy null_finished_spy(&updater, &AutoUpdater::updateCheckFinished);
+        updater.checkUpdate(unreachable_local_url);
+        QVERIFY(null_finished_spy.wait(2000));
+        QCOMPARE(null_failed_spy.count(), 1);
     }
 }
 

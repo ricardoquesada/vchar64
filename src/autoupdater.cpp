@@ -150,8 +150,13 @@ public:
         abortActiveReply();
         if (qnam_factory) {
             _qnam = qnam_factory(this);
-        } else if (!_qnam) {
+            _usingCustomQnam = (_qnam != nullptr);
+            if (!_qnam) {
+                _qnam = std::make_unique<QNetworkAccessManager>(this);
+            }
+        } else if (!_qnam || _usingCustomQnam) {
             _qnam = std::make_unique<QNetworkAccessManager>(this);
+            _usingCustomQnam = false;
         }
         if (!_timeoutTimer) {
             _timeoutTimer = std::make_unique<QTimer>(this);
@@ -208,6 +213,7 @@ public:
         _rawResponse.clear();
         _timeoutTimer.reset();
         _qnam.reset();
+        _usingCustomQnam = false;
     }
 
 private:
@@ -361,6 +367,7 @@ private:
     QNetworkReply* _reply = nullptr;
     QByteArray _rawResponse;
     bool _oversizeAborted = false;
+    bool _usingCustomQnam = false;
     bool _timedOut = false;
     int _transferTimeoutMs = AutoUpdater::kDefaultTransferTimeoutMs;
 };

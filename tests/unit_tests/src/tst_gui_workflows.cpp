@@ -7101,29 +7101,41 @@ void TestGuiWorkflows::testPonytailAuditWave4SecurityUiAndDialogCoverage()
     const ScopedVicePreferencesGuard vice_guard;
 
     // ------------------------------------------------------------------------
-    // 1. Finding 1: POSIX `$(...)` and backtick command substitutions inside
-    //    double quotes must never break out into shell execution.
+    // 1. Finding 1: POSIX `$(...)`, nested/double-quoted backticks, and `case`
+    //    inside `$(...)` must preserve exact literal values without shell execution.
     // ------------------------------------------------------------------------
     {
-        const QString hostile_project = QStringLiteral("/tmp/$(echo PWNED)/demo.vchar64proj");
-        const std::array<QString, 3> templates = {
-            QStringLiteral("echo \"$(basename %projectfile)\""),
-            QStringLiteral("echo \"$(basename \"%projectfile\")\""),
-            QStringLiteral("echo \"`basename %projectfile`\""),
+        const QString sentinel = temp_dir.filePath(QStringLiteral("pwn_sentinel"));
+        const QString hostile_project = QStringLiteral("/tmp/$(touch %1)/a'b\"c\\d`e/demo.vchar64proj").arg(sentinel);
+        struct ShellCase {
+            QString command_template;
+            QString expected_output;
         };
-        for (const QString& command_template : templates) {
+        const std::array<ShellCase, 7> cases = { {
+            { QStringLiteral("printf '%s' \"$(printf '%s' %projectfile)\""), hostile_project },
+            { QStringLiteral("printf '%s' \"$(printf '%s' \"%projectfile\")\""), hostile_project },
+            { QStringLiteral("printf '%s' \"`printf '%s' %projectfile`\""), hostile_project },
+            { QStringLiteral("printf '%s' \"`printf '%s' \\\"%projectfile\\\"`\""), hostile_project },
+            { QStringLiteral("printf '%s' \"`printf '%s' \\\"prefix-%projectfile-suffix\\\"`\""),
+                QStringLiteral("prefix-") + hostile_project + QStringLiteral("-suffix") },
+            { QStringLiteral("printf '%s' \"`printf '%s' \\\"\\`printf '%s' \\\\\\\"%projectfile\\\\\\\"\\`\\\"`\""),
+                hostile_project },
+            { QStringLiteral("printf '%s' \"$(case a in a) printf '%s' \"%projectfile\" ;; esac)\""),
+                hostile_project },
+        } };
+        for (const ShellCase& test_case : cases) {
             const QString expanded = ExternalCommand::expandMacros(
-                command_template, hostile_project, QString(), QString(), /*quote_paths=*/true);
-            QVERIFY2(!expanded.isEmpty(), qPrintable(command_template));
+                test_case.command_template, hostile_project, QString(), QString(), /*quote_paths=*/true);
+            QVERIFY2(!expanded.isEmpty(), qPrintable(test_case.command_template));
 #ifndef Q_OS_WIN
             QProcess shell;
             shell.start(QStringLiteral("/bin/sh"), { QStringLiteral("-c"), expanded });
             QVERIFY2(shell.waitForFinished(5000), qPrintable(expanded));
             QCOMPARE(shell.exitStatus(), QProcess::NormalExit);
             QCOMPARE(shell.exitCode(), 0);
-            const QString stdout_text = QString::fromUtf8(shell.readAllStandardOutput()).trimmed();
-            QVERIFY2(!stdout_text.contains(QStringLiteral("PWNED")), qPrintable(stdout_text));
-            QCOMPARE(stdout_text, QStringLiteral("demo.vchar64proj"));
+            const QString stdout_text = QString::fromUtf8(shell.readAllStandardOutput());
+            QVERIFY2(!QFile::exists(sentinel), qPrintable(expanded));
+            QCOMPARE(stdout_text, test_case.expected_output);
 #endif
         }
     }
@@ -7263,8 +7275,13 @@ void TestGuiWorkflows::testPonytailAuditWave4SecurityUiAndDialogCoverage()
 
         QCOMPARE(orig_state->getMapSize().width(), 25);
         // Active document is now the newly cloned tab; verify it inherited width 25 and "HeroTile".
-        MapWidget* const map_widget = main_window->findChild<MapWidget*>();
-        QVERIFY(map_widget != nullptr);
+        auto* const relay = main_window->findChild<ActiveDocumentRelay*>();
+        QVERIFY(relay != nullptr);
+        const State* const cloned_state = relay->activeState();
+        QVERIFY(cloned_state != nullptr);
+        QVERIFY(cloned_state != orig_state);
+        QCOMPARE(cloned_state->getMapSize().width(), 25);
+        QCOMPARE(cloned_state->getTileName(0), QStringLiteral("HeroTile"));
         QCOMPARE(map_x_spin->value(), 25);
     }
 
@@ -7336,46 +7353,63 @@ void TestGuiWorkflows::testPonytailAuditWave4SecurityUiAndDialogCoverage()
         QApplication::processEvents();
 
 #ifndef Q_OS_WIN
-        // Spawn a subshell child (`sleep 60`) and verify closing the dialog kills
-        // the entire process group (child PID gone, no orphan left running).
-        const QString pid_file = temp_dir.filePath(QStringLiteral("child_sleep.pid"));
-        prefs.setExternalCommandLine(
-            QStringLiteral("sleep 60 & echo $! > '%1'; wait").arg(pid_file));
+        // Spawn a subshell child (`sleep 60`) and a SIGTERM-trapping grandchild
+        // (`trap '' TERM; sleep 60`), verifying closing the dialog terminates the
+        // entire process group (escalating to SIGKILL when needed) with no orphans.
+        const std::array<QPair<QString, QString>, 2> cleanup_cases = { {
+            { temp_dir.filePath(QStringLiteral("child_sleep.pid")),
+                QStringLiteral("sleep 60 & echo $! > '%1.tmp' && mv '%1.tmp' '%1'; wait") },
+            { temp_dir.filePath(QStringLiteral("child_trap_term.pid")),
+                QStringLiteral("(trap '' TERM; exec sleep 60) & echo $! > '%1.tmp' && mv '%1.tmp' '%1'; wait") },
+        } };
+        for (const auto& [pid_file, cmd_pattern] : cleanup_cases) {
+            prefs.setExternalCommandLine(cmd_pattern.arg(pid_file));
 
-        const QList<QDialog*> before_sleep_dialogs = main_window->findChildren<QDialog*>();
-        run_ext_action->trigger();
-        QApplication::processEvents();
+            const QList<QDialog*> before_sleep_dialogs = main_window->findChildren<QDialog*>();
+            run_ext_action->trigger();
+            QApplication::processEvents();
 
-        QDialog* sleep_dialog = nullptr;
-        for (QDialog* const dlg : main_window->findChildren<QDialog*>()) {
-            if (!before_sleep_dialogs.contains(dlg) && dlg->findChild<QPlainTextEdit*>() != nullptr) {
-                sleep_dialog = dlg;
-                break;
+            QPointer<QDialog> sleep_dialog;
+            for (QDialog* const dlg : main_window->findChildren<QDialog*>()) {
+                if (!before_sleep_dialogs.contains(dlg) && dlg->findChild<QPlainTextEdit*>() != nullptr) {
+                    sleep_dialog = dlg;
+                    break;
+                }
             }
-        }
-        QVERIFY(sleep_dialog != nullptr);
+            QVERIFY(sleep_dialog != nullptr);
 
-        pid_t child_pid = 0;
-        QTRY_VERIFY_WITH_TIMEOUT(([&]() {
-            QFile file(pid_file);
-            if (!file.open(QIODevice::ReadOnly)) {
+            pid_t child_pid = 0;
+            const auto ensure_child_cleanup = qScopeGuard([&]() {
+                if (!sleep_dialog.isNull()) {
+                    sleep_dialog->close();
+                    QApplication::processEvents();
+                }
+                if (child_pid > 0 && ::kill(child_pid, 0) == 0) {
+                    static_cast<void>(::kill(child_pid, SIGKILL));
+                }
+            });
+
+            QTRY_VERIFY_WITH_TIMEOUT(([&]() {
+                QFile file(pid_file);
+                if (!file.open(QIODevice::ReadOnly)) {
+                    return false;
+                }
+                bool ok = false;
+                const qint64 parsed = QString::fromUtf8(file.readAll()).trimmed().toLongLong(&ok);
+                if (ok && parsed > 0) {
+                    child_pid = static_cast<pid_t>(parsed);
+                    return true;
+                }
                 return false;
-            }
-            bool ok = false;
-            const qint64 parsed = QString::fromUtf8(file.readAll()).trimmed().toLongLong(&ok);
-            if (ok && parsed > 0) {
-                child_pid = static_cast<pid_t>(parsed);
-                return true;
-            }
-            return false;
-        })(),
-            5000);
+            })(),
+                5000);
 
-        QCOMPARE(::kill(child_pid, 0), 0);
-        sleep_dialog->close();
-        QApplication::processEvents();
+            QCOMPARE(::kill(child_pid, 0), 0);
+            sleep_dialog->close();
+            QApplication::processEvents();
 
-        QTRY_VERIFY_WITH_TIMEOUT(::kill(child_pid, 0) != 0, 5000);
+            QTRY_VERIFY_WITH_TIMEOUT(::kill(child_pid, 0) != 0, 5000);
+        }
 #endif
     }
 
@@ -7617,12 +7651,19 @@ void TestGuiWorkflows::testPonytailAuditWave4SecurityUiAndDialogCoverage()
             QVERIFY(saw_error_box);
             QCOMPARE(bin_dlg.result(), 0);
 
-            // Valid raw files -> accepts and adopts 40x10 document.
+            // Valid raw files -> accepts and adopts 40x10 document with sentinel bytes.
             edits[0]->setText(raw_charset);
             edits[1]->setText(raw_map);
             QTest::mouseClick(import_btn, Qt::LeftButton);
             QApplication::processEvents();
             QCOMPARE(bin_dlg.result(), static_cast<int>(QDialog::Accepted));
+            auto* const relay = main_window->findChild<ActiveDocumentRelay*>();
+            QVERIFY(relay != nullptr);
+            const State* const imported_state = relay->activeState();
+            QVERIFY(imported_state != nullptr);
+            QCOMPARE(imported_state->getMapSize(), QSize(40, 10));
+            QCOMPARE(imported_state->charset()[0], uint8_t { 0xA5U });
+            QCOMPARE(imported_state->getTileIndexFromMap(QPoint(5, 0)), 7);
         }
 
         // 7e. MainWindow dirty multi-tab closeAllDocuments(): Cancel keeps dirty tabs open;

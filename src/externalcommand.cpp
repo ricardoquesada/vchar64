@@ -180,56 +180,352 @@ void AppendWindowsInsideDoubleQuotes(
     return escaped;
 }
 
-// Tracks nested POSIX quoting and command-substitution (`$(...)` and `` `...` ``)
-// scopes so macro expansion inside `"$(basename %projectfile)"` or
-// `` "`basename %projectfile`" `` uses the inner subshell's quote context
-// instead of breaking out of the outer double quotes.
+// Tracks nested POSIX quoting and `$(...)` command-substitution scopes.
+// Backtick substitutions are unescaped and expanded recursively via
+// `ExpandPosixSegment()` per POSIX 2.6.3 so double-quoted backticks
+// (e.g. `` "`echo \"%projectfile\"`" ``) and nested backticks apply exact
+// per-layer backslash rules.
 struct PosixQuoteFrame {
     enum class Kind {
         kRoot,
         kDollarParen,
-        kBacktick,
     };
 
     Kind kind = Kind::kRoot;
     bool in_double_quote = false;
     bool in_single_quote = false;
     bool just_opened_quote = false;
+    bool at_command_position = true;
     int paren_depth = 0;
+    int case_depth = 0;
 };
 
-// Escapes characters (`\`, `` ` ``, `$`, and `"` when inside an enclosing
-// double-quoted backtick) that POSIX `/bin/sh` strips or interprets during
-// outer backtick command-substitution scanning before executing the inner
-// command.
-[[nodiscard]] QString EscapeForEnclosingBackticks(
-    const QString& inner_snippet,
-    const std::vector<PosixQuoteFrame>& frames)
+constexpr int kMaxBacktickRecursionDepth = 32;
+
+// Returns true when `ch` delimits POSIX shell words at command boundaries.
+[[nodiscard]] bool IsPosixWordBoundary(QChar ch) noexcept
 {
-    QString result = inner_snippet;
-    // Apply escaping from innermost backtick frame outward so each enclosing
-    // backtick layer strips one backslash level and delivers the exact inner
-    // command to the subshell.
-    for (size_t i = frames.size(); i > 0U; --i) {
-        const size_t idx = i - 1U;
-        if (frames[idx].kind != PosixQuoteFrame::Kind::kBacktick) {
+    return ch.isSpace()
+        || ch == QLatin1Char(';')
+        || ch == QLatin1Char('&')
+        || ch == QLatin1Char('|')
+        || ch == QLatin1Char('(')
+        || ch == QLatin1Char(')');
+}
+
+// Returns true when `segment` starting at `pos` matches `keyword` delimited on
+// both sides by POSIX word boundaries (or segment ends).
+[[nodiscard]] bool MatchesPosixKeywordAt(
+    QStringView segment,
+    qsizetype pos,
+    QLatin1StringView keyword) noexcept
+{
+    if (pos > 0 && !IsPosixWordBoundary(segment.at(pos - 1))) {
+        return false;
+    }
+    if (!segment.mid(pos).startsWith(keyword)) {
+        return false;
+    }
+    const qsizetype end_pos = pos + keyword.size();
+    return (end_pos >= segment.size()) || IsPosixWordBoundary(segment.at(end_pos));
+}
+
+// Scans from `open_pos + 1` (just after an opening `` ` ``) to find the index
+// of the matching unescaped closing `` ` ``, skipping `\` + next-char pairs.
+// Returns -1 if no closing backtick is found.
+[[nodiscard]] qsizetype FindClosingBacktick(QStringView segment, qsizetype open_pos) noexcept
+{
+    qsizetype i = open_pos + 1;
+    while (i < segment.size()) {
+        const QChar ch = segment.at(i);
+        if (ch == QLatin1Char('\\') && i + 1 < segment.size()) {
+            i += 2;
             continue;
         }
-        const bool parent_in_double_quote = (idx > 0U) && frames[idx - 1U].in_double_quote;
-        QString wrapped;
-        wrapped.reserve(result.size() + 8);
-        for (const QChar ch : result) {
-            if (ch == QLatin1Char('\\')
-                || ch == QLatin1Char('`')
-                || ch == QLatin1Char('$')
-                || (parent_in_double_quote && ch == QLatin1Char('"'))) {
-                wrapped.append(QLatin1Char('\\'));
-            }
-            wrapped.append(ch);
+        if (ch == QLatin1Char('`')) {
+            return i;
         }
-        result = std::move(wrapped);
+        ++i;
     }
-    return result;
+    return -1;
+}
+
+// Removes one POSIX 2.6.3 backtick quoting layer (`\\`, `` \` ``, `\$`, and
+// `\"` when the backtick is enclosed in double quotes).
+[[nodiscard]] QString UnescapeBacktickBody(QStringView raw_body, bool parent_in_double_quote)
+{
+    QString out;
+    out.reserve(raw_body.size());
+    qsizetype i = 0;
+    while (i < raw_body.size()) {
+        const QChar ch = raw_body.at(i);
+        if (ch == QLatin1Char('\\') && i + 1 < raw_body.size()) {
+            const QChar next = raw_body.at(i + 1);
+            if (next == QLatin1Char('\\')
+                || next == QLatin1Char('`')
+                || next == QLatin1Char('$')
+                || (parent_in_double_quote && next == QLatin1Char('"'))) {
+                out.append(next);
+                i += 2;
+                continue;
+            }
+        }
+        out.append(ch);
+        ++i;
+    }
+    return out;
+}
+
+// Adds one POSIX 2.6.3 backtick quoting layer so the outer shell delivers
+// `inner_command` verbatim to the backtick subshell.
+[[nodiscard]] QString EscapeForBacktick(const QString& inner_command, bool parent_in_double_quote)
+{
+    QString wrapped;
+    wrapped.reserve(inner_command.size() + 8);
+    for (const QChar ch : inner_command) {
+        if (ch == QLatin1Char('\\')
+            || ch == QLatin1Char('`')
+            || ch == QLatin1Char('$')
+            || (parent_in_double_quote && ch == QLatin1Char('"'))) {
+            wrapped.append(QLatin1Char('\\'));
+        }
+        wrapped.append(ch);
+    }
+    return wrapped;
+}
+
+// Expands macros inside a POSIX shell command segment with full quote,
+// `$(...)`, `case...esac`, and recursive backtick-layer tracking.
+[[nodiscard]] QString ExpandPosixSegment(
+    QStringView segment,
+    const std::array<QString, 6>& macro_values,
+    int backtick_depth)
+{
+    const qsizetype length = segment.size();
+    QString expanded;
+    expanded.reserve(length + 32);
+
+    std::vector<PosixQuoteFrame> quote_stack;
+    quote_stack.push_back(PosixQuoteFrame { });
+
+    qsizetype cursor = 0;
+    while (cursor < length) {
+        const QChar current = segment.at(cursor);
+
+        if (current == QLatin1Char('%')) {
+            qsizetype matched_length = 0;
+            size_t matched_index = 0U;
+            const QStringView remaining = segment.mid(cursor);
+            for (size_t i = 0U; i < kMacroTokens.size(); ++i) {
+                if (remaining.startsWith(kMacroTokens[i])) {
+                    matched_length = kMacroTokens[i].size();
+                    matched_index = i;
+                    break;
+                }
+            }
+
+            if (matched_length > 0) {
+                const QString& raw_value = macro_values[matched_index];
+                const qsizetype next_cursor = cursor + matched_length;
+                const bool has_next = (next_cursor < length);
+                PosixQuoteFrame& frame = quote_stack.back();
+                frame.at_command_position = false;
+
+                if (frame.in_single_quote) {
+                    if (frame.just_opened_quote && has_next
+                        && segment.at(next_cursor) == QLatin1Char('\'')) {
+                        expanded.chop(1);
+                        expanded.append(QuoteShellArgument(raw_value));
+                        cursor = next_cursor + 1;
+                        frame.in_single_quote = false;
+                        frame.just_opened_quote = false;
+                    } else {
+                        expanded.append(EscapeInsideSingleQuotes(raw_value));
+                        cursor = next_cursor;
+                        frame.just_opened_quote = false;
+                    }
+                    continue;
+                }
+                if (frame.in_double_quote) {
+                    if (frame.just_opened_quote && has_next
+                        && segment.at(next_cursor) == QLatin1Char('"')) {
+                        expanded.chop(1);
+                        expanded.append(QuoteShellArgument(raw_value));
+                        cursor = next_cursor + 1;
+                        frame.in_double_quote = false;
+                        frame.just_opened_quote = false;
+                        continue;
+                    }
+                    if (frame.just_opened_quote) {
+                        expanded.chop(1);
+                    } else {
+                        expanded.append(QLatin1Char('"'));
+                    }
+                    expanded.append(QuoteShellArgument(raw_value));
+                    if (has_next && segment.at(next_cursor) == QLatin1Char('"')) {
+                        cursor = next_cursor + 1;
+                        frame.in_double_quote = false;
+                        frame.just_opened_quote = false;
+                    } else {
+                        expanded.append(QLatin1Char('"'));
+                        cursor = next_cursor;
+                        frame.just_opened_quote = true;
+                    }
+                    continue;
+                }
+                expanded.append(QuoteShellArgument(raw_value));
+                cursor = next_cursor;
+                frame.just_opened_quote = false;
+                continue;
+            }
+        }
+
+        PosixQuoteFrame& frame = quote_stack.back();
+        if (current == QLatin1Char('\\') && !frame.in_single_quote && cursor + 1 < length) {
+            expanded.append(current);
+            expanded.append(segment.at(cursor + 1));
+            cursor += 2;
+            frame.just_opened_quote = false;
+            frame.at_command_position = false;
+            continue;
+        }
+        if (current == QLatin1Char('$') && !frame.in_single_quote
+            && cursor + 1 < length && segment.at(cursor + 1) == QLatin1Char('(')) {
+            frame.just_opened_quote = false;
+            frame.at_command_position = false;
+            PosixQuoteFrame nested;
+            nested.kind = PosixQuoteFrame::Kind::kDollarParen;
+            quote_stack.push_back(nested);
+            expanded.append(QStringLiteral("$("));
+            cursor += 2;
+            continue;
+        }
+        if (current == QLatin1Char('`') && !frame.in_single_quote && backtick_depth < kMaxBacktickRecursionDepth) {
+            const bool parent_in_double_quote = frame.in_double_quote;
+            frame.just_opened_quote = false;
+            frame.at_command_position = false;
+            const qsizetype close_pos = FindClosingBacktick(segment, cursor);
+            const QStringView raw_inner = (close_pos >= 0)
+                ? segment.mid(cursor + 1, close_pos - cursor - 1)
+                : segment.mid(cursor + 1);
+            const QString inner_unescaped = UnescapeBacktickBody(raw_inner, parent_in_double_quote);
+            const QString inner_expanded = ExpandPosixSegment(inner_unescaped, macro_values, backtick_depth + 1);
+            expanded.append(QLatin1Char('`'));
+            if (inner_expanded == inner_unescaped) {
+                expanded.append(raw_inner);
+            } else {
+                expanded.append(EscapeForBacktick(inner_expanded, parent_in_double_quote));
+            }
+            if (close_pos >= 0) {
+                expanded.append(QLatin1Char('`'));
+                cursor = close_pos + 1;
+            } else {
+                cursor = length;
+            }
+            continue;
+        }
+        if (!frame.in_single_quote && !frame.in_double_quote) {
+            if (frame.at_command_position && MatchesPosixKeywordAt(segment, cursor, QLatin1StringView("case"))) {
+                ++frame.case_depth;
+                frame.just_opened_quote = false;
+                frame.at_command_position = false;
+                expanded.append(QStringLiteral("case"));
+                cursor += 4;
+                continue;
+            }
+            if (frame.case_depth > 0 && frame.at_command_position
+                && MatchesPosixKeywordAt(segment, cursor, QLatin1StringView("esac"))) {
+                --frame.case_depth;
+                frame.just_opened_quote = false;
+                frame.at_command_position = false;
+                expanded.append(QStringLiteral("esac"));
+                cursor += 4;
+                continue;
+            }
+            if (frame.at_command_position) {
+                constexpr std::array<QLatin1StringView, 4> kCommandIntroKeywords = {
+                    QLatin1StringView("then"),
+                    QLatin1StringView("else"),
+                    QLatin1StringView("elif"),
+                    QLatin1StringView("do"),
+                };
+                bool matched_intro = false;
+                for (const QLatin1StringView kw : kCommandIntroKeywords) {
+                    if (MatchesPosixKeywordAt(segment, cursor, kw)) {
+                        expanded.append(kw);
+                        cursor += kw.size();
+                        frame.just_opened_quote = false;
+                        frame.at_command_position = true;
+                        matched_intro = true;
+                        break;
+                    }
+                }
+                if (matched_intro) {
+                    continue;
+                }
+            }
+            if (frame.kind == PosixQuoteFrame::Kind::kDollarParen) {
+                if (current == QLatin1Char('(')) {
+                    ++frame.paren_depth;
+                    frame.just_opened_quote = false;
+                    frame.at_command_position = true;
+                    expanded.append(current);
+                    ++cursor;
+                    continue;
+                }
+                if (current == QLatin1Char(')')) {
+                    if (frame.paren_depth > 0) {
+                        --frame.paren_depth;
+                        frame.just_opened_quote = false;
+                        frame.at_command_position = true;
+                    } else if (frame.case_depth > 0) {
+                        // Case pattern terminator `pattern)` inside `case ... esac`
+                        // does not close the enclosing `$(...)`.
+                        frame.just_opened_quote = false;
+                        frame.at_command_position = true;
+                    } else {
+                        quote_stack.pop_back();
+                        quote_stack.back().just_opened_quote = false;
+                        quote_stack.back().at_command_position = false;
+                    }
+                    expanded.append(current);
+                    ++cursor;
+                    continue;
+                }
+            }
+        }
+        if (current == QLatin1Char('\'') && !frame.in_double_quote) {
+            frame.in_single_quote = !frame.in_single_quote;
+            frame.just_opened_quote = frame.in_single_quote;
+            frame.at_command_position = false;
+            expanded.append(current);
+            ++cursor;
+            continue;
+        }
+        if (current == QLatin1Char('"') && !frame.in_single_quote) {
+            frame.in_double_quote = !frame.in_double_quote;
+            frame.just_opened_quote = frame.in_double_quote;
+            frame.at_command_position = false;
+            expanded.append(current);
+            ++cursor;
+            continue;
+        }
+
+        if (!frame.in_single_quote && !frame.in_double_quote) {
+            if (current == QLatin1Char(';') || current == QLatin1Char('&')
+                || current == QLatin1Char('|') || current == QLatin1Char('\n')
+                || current == QLatin1Char('(') || current == QLatin1Char(')')) {
+                frame.at_command_position = true;
+            } else if (!current.isSpace()) {
+                frame.at_command_position = false;
+            }
+        }
+        frame.just_opened_quote = false;
+        expanded.append(current);
+        ++cursor;
+    }
+
+    return expanded;
 }
 #endif
 
@@ -264,6 +560,12 @@ QString expandMacros(
     };
 
     const QStringView template_view(command_template);
+#ifndef Q_OS_WIN
+    if (shell_quote) {
+        return ExpandPosixSegment(template_view, macro_values, /*backtick_depth=*/0);
+    }
+#endif
+
     const qsizetype length = template_view.size();
 
     QString expanded;
@@ -272,9 +574,6 @@ QString expandMacros(
 #ifdef Q_OS_WIN
     bool in_double_quote = false;
     bool just_opened_quote = false;
-#else
-    std::vector<PosixQuoteFrame> quote_stack;
-    quote_stack.push_back(PosixQuoteFrame { });
 #endif
 
     qsizetype cursor = 0;
@@ -296,20 +595,17 @@ QString expandMacros(
             if (matched_length > 0) {
                 const QString& raw_value = macro_values[matched_index];
                 const qsizetype next_cursor = cursor + matched_length;
-                const bool has_next = (next_cursor < length);
-
                 if (!shell_quote) {
                     expanded.append(raw_value);
                     cursor = next_cursor;
 #ifdef Q_OS_WIN
                     just_opened_quote = false;
-#else
-                    quote_stack.back().just_opened_quote = false;
 #endif
                     continue;
                 }
 
 #ifdef Q_OS_WIN
+                const bool has_next = (next_cursor < length);
                 if (in_double_quote && just_opened_quote && has_next
                     && template_view.at(next_cursor) == QLatin1Char('"')) {
                     expanded.chop(1);
@@ -331,150 +627,22 @@ QString expandMacros(
                 cursor = next_cursor;
                 just_opened_quote = false;
                 continue;
-#else
-                PosixQuoteFrame& frame = quote_stack.back();
-                const auto append_posix_snippet = [&](const QString& snippet) {
-                    expanded.append(EscapeForEnclosingBackticks(snippet, quote_stack));
-                };
-
-                if (frame.in_single_quote) {
-                    if (frame.just_opened_quote && has_next
-                        && template_view.at(next_cursor) == QLatin1Char('\'')) {
-                        expanded.chop(1);
-                        append_posix_snippet(QuoteShellArgument(raw_value));
-                        cursor = next_cursor + 1;
-                        frame.in_single_quote = false;
-                        frame.just_opened_quote = false;
-                    } else {
-                        append_posix_snippet(EscapeInsideSingleQuotes(raw_value));
-                        cursor = next_cursor;
-                        frame.just_opened_quote = false;
-                    }
-                    continue;
-                }
-                if (frame.in_double_quote) {
-                    if (frame.just_opened_quote && has_next
-                        && template_view.at(next_cursor) == QLatin1Char('"')) {
-                        expanded.chop(1);
-                        append_posix_snippet(QuoteShellArgument(raw_value));
-                        cursor = next_cursor + 1;
-                        frame.in_double_quote = false;
-                        frame.just_opened_quote = false;
-                        continue;
-                    }
-                    if (frame.just_opened_quote) {
-                        expanded.chop(1);
-                    } else {
-                        append_posix_snippet(QStringLiteral("\""));
-                    }
-                    append_posix_snippet(QuoteShellArgument(raw_value));
-                    if (has_next && template_view.at(next_cursor) == QLatin1Char('"')) {
-                        cursor = next_cursor + 1;
-                        frame.in_double_quote = false;
-                        frame.just_opened_quote = false;
-                    } else {
-                        append_posix_snippet(QStringLiteral("\""));
-                        cursor = next_cursor;
-                        frame.just_opened_quote = true;
-                    }
-                    continue;
-                }
-                append_posix_snippet(QuoteShellArgument(raw_value));
-                cursor = next_cursor;
-                frame.just_opened_quote = false;
-                continue;
 #endif
             }
         }
 
-        if (shell_quote) {
 #ifdef Q_OS_WIN
-            if (current == QLatin1Char('"')) {
-                in_double_quote = !in_double_quote;
-                just_opened_quote = in_double_quote;
-                expanded.append(current);
-                ++cursor;
-                continue;
-            }
-#else
-            PosixQuoteFrame& frame = quote_stack.back();
-            if (current == QLatin1Char('\\') && !frame.in_single_quote && cursor + 1 < length) {
-                const QChar escaped_next = template_view.at(cursor + 1);
-                expanded.append(current);
-                expanded.append(escaped_next);
-                cursor += 2;
-                frame.just_opened_quote = false;
-                continue;
-            }
-            if (current == QLatin1Char('$') && !frame.in_single_quote
-                && cursor + 1 < length && template_view.at(cursor + 1) == QLatin1Char('(')) {
-                frame.just_opened_quote = false;
-                PosixQuoteFrame nested;
-                nested.kind = PosixQuoteFrame::Kind::kDollarParen;
-                quote_stack.push_back(nested);
-                expanded.append(QStringLiteral("$("));
-                cursor += 2;
-                continue;
-            }
-            if (current == QLatin1Char('`') && !frame.in_single_quote) {
-                if (frame.kind == PosixQuoteFrame::Kind::kBacktick && !frame.in_double_quote) {
-                    quote_stack.pop_back();
-                    quote_stack.back().just_opened_quote = false;
-                } else {
-                    frame.just_opened_quote = false;
-                    PosixQuoteFrame nested;
-                    nested.kind = PosixQuoteFrame::Kind::kBacktick;
-                    quote_stack.push_back(nested);
-                }
-                expanded.append(current);
-                ++cursor;
-                continue;
-            }
-            if (!frame.in_single_quote && !frame.in_double_quote
-                && frame.kind == PosixQuoteFrame::Kind::kDollarParen) {
-                if (current == QLatin1Char('(')) {
-                    ++frame.paren_depth;
-                    frame.just_opened_quote = false;
-                    expanded.append(current);
-                    ++cursor;
-                    continue;
-                }
-                if (current == QLatin1Char(')')) {
-                    if (frame.paren_depth > 0) {
-                        --frame.paren_depth;
-                        frame.just_opened_quote = false;
-                    } else {
-                        quote_stack.pop_back();
-                        quote_stack.back().just_opened_quote = false;
-                    }
-                    expanded.append(current);
-                    ++cursor;
-                    continue;
-                }
-            }
-            if (current == QLatin1Char('\'') && !frame.in_double_quote) {
-                frame.in_single_quote = !frame.in_single_quote;
-                frame.just_opened_quote = frame.in_single_quote;
-                expanded.append(current);
-                ++cursor;
-                continue;
-            }
-            if (current == QLatin1Char('"') && !frame.in_single_quote) {
-                frame.in_double_quote = !frame.in_double_quote;
-                frame.just_opened_quote = frame.in_double_quote;
-                expanded.append(current);
-                ++cursor;
-                continue;
-            }
-#endif
+        if (shell_quote && current == QLatin1Char('"')) {
+            in_double_quote = !in_double_quote;
+            just_opened_quote = in_double_quote;
+            expanded.append(current);
+            ++cursor;
+            continue;
         }
+        just_opened_quote = false;
+#endif
 
         expanded.append(current);
-#ifdef Q_OS_WIN
-        just_opened_quote = false;
-#else
-        quote_stack.back().just_opened_quote = false;
-#endif
         ++cursor;
     }
 

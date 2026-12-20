@@ -52,6 +52,7 @@ protected:
 
 private:
     void appendOutput(const QString& chunk);
+    [[nodiscard]] bool isProcessTreeAlive() const;
     void terminateProcessTree(bool forceKill);
     void stopRunningProcess();
 
@@ -61,6 +62,7 @@ private:
     QPlainTextEdit* _outputView = nullptr;
     QPushButton* _terminateButton = nullptr;
     QPushButton* _closeButton = nullptr;
+    qint64 _processGroupId = 0;
     bool _terminatedByUser = false;
     bool _hasReceivedOutput = false;
 };
