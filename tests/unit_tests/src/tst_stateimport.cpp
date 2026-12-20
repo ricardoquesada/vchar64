@@ -694,6 +694,7 @@ private slots:
     void testRawAndPrgBoundaryAndWarningCases();
     void testVChar64V6EntityChunkOver1MiBRoundTripAndBounds();
     void testWave3V5Formulaic16BitClampV6ChclTextAndMnamTrailing();
+    void testPonytailAuditWave1And2ImportHardening();
 };
 
 void StateImportTest::initTestCase()
@@ -5948,6 +5949,115 @@ void StateImportTest::testWave3V5Formulaic16BitClampV6ChclTextAndMnamTrailing()
         const vchar64::Result<vchar64::ImportReport> result = StateImport::loadVChar64(target, buffer);
         QVERIFY(!result.isOk());
         QCOMPARE(result.error().code, vchar64::ErrorCode::FileReadFailed);
+    }
+}
+
+void StateImportTest::testPonytailAuditWave1And2ImportHardening()
+{
+    // 1. Finding 3: Unknown v6 chunks coalesce into one summary warning, and
+    //    > kMaxMetadataChunks (256) rejects cleanly with HeaderOutOfBounds.
+    {
+        State source;
+        source.mapRename(0, QStringLiteral("Base"));
+        QTemporaryDir temp_dir;
+        QVERIFY(temp_dir.isValid());
+        const QString saved_path = temp_dir.filePath(QStringLiteral("chunks.vchar64proj"));
+        QVERIFY(StateExport::saveVChar64(source, saved_path).isOk());
+
+        QFile saved_file(saved_path);
+        QVERIFY(saved_file.open(QIODevice::ReadOnly));
+        const QByteArray base_bytes = saved_file.readAll();
+
+        QByteArray ten_unknown = base_bytes;
+        for (int i = 0; i < 10; ++i) {
+            ten_unknown.append("XXXX\0\0\0\0", 8);
+        }
+        {
+            QBuffer buf(&ten_unknown);
+            State target;
+            const vchar64::Result<vchar64::ImportReport> result = StateImport::loadVChar64(target, buf);
+            QVERIFY(result.isOk());
+            QCOMPARE(result.value().warnings.size(), 1);
+            QVERIFY(result.value().warnings[0].contains(QStringLiteral("10")));
+        }
+
+        QByteArray flood = base_bytes;
+        for (size_t i = 0U; i <= StateImport::kMaxMetadataChunks; ++i) {
+            flood.append("XXXX\0\0\0\0", 8);
+        }
+        {
+            QBuffer buf(&flood);
+            State target;
+            const vchar64::Result<vchar64::ImportReport> result = StateImport::loadVChar64(target, buf);
+            QVERIFY(!result.isOk());
+            QCOMPARE(result.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
+        }
+    }
+
+    // 2. Finding 9: CTM v4, expanded CTM v5, and v5 8-bit Formulaic 2x2 maps
+    //    clamp out-of-range tile IDs to [0, maxTiles() - 1] with warnings.
+    {
+        QByteArray ctm4 = BuildSyntheticCtm4(
+            /*expanded=*/1U,
+            /*color_mode=*/0U,
+            /*vic_res=*/0U,
+            { 0U, 1U, 2U, 3U },
+            /*num_chars_minus_one=*/255U,
+            /*num_tiles_minus_one=*/63U,
+            /*tile_width=*/2U,
+            /*tile_height=*/2U,
+            /*map_width=*/2U,
+            /*map_height=*/1U,
+            /*first_256_char_fill=*/0x11U,
+            /*excess_char_fill=*/0x00U,
+            /*attribute_fill=*/0x01U,
+            /*map_fill=*/200U);
+        QBuffer buf(&ctm4);
+        QVERIFY(buf.open(QIODevice::ReadOnly));
+        State target;
+        const vchar64::Result<vchar64::ImportReport> result = StateImport::loadCTM(target, buf);
+        QVERIFY2(result.isOk(), qPrintable(result.errorMessage()));
+        QCOMPARE(target.maxTiles(), 64);
+        QCOMPARE(target.map()[0], uint16_t { 63U });
+        QCOMPARE(target.map()[1], uint16_t { 63U });
+        QVERIFY(!result.value().warnings.isEmpty());
+    }
+
+    // 3. Finding 10: DeserializeAnimationChunk rejects trailing garbage and
+    //    invalid enum values, and prunes out-of-range tile/char indices.
+    {
+        vchar64::AnimationSet set;
+        set.tileAnimations.push_back(vchar64::TileAnimation {
+            QStringLiteral("Valid"),
+            2U,
+            { { 2U, 4U }, { 999U, 4U } },
+            false });
+        set.tileAnimations.push_back(vchar64::TileAnimation {
+            QStringLiteral("OobSource"),
+            500U,
+            { { 1U, 4U } },
+            false });
+        set.charCycles.push_back(vchar64::CharCycleAnimation {
+            QStringLiteral("OobChar"),
+            300U,
+            vchar64::CycleDirection::kDown,
+            4U,
+            false });
+        const QByteArray valid_chunk = vchar64::SerializeAnimationChunk(set);
+
+        vchar64::AnimationSet parsed;
+        QVERIFY(vchar64::DeserializeAnimationChunk(valid_chunk, &parsed, 64, 256));
+        QCOMPARE(parsed.tileAnimations.size(), size_t { 1U });
+        QCOMPARE(parsed.tileAnimations[0].frames.size(), size_t { 1U });
+        QVERIFY(parsed.charCycles.empty());
+
+        QByteArray with_trailing = valid_chunk;
+        with_trailing.append('\x00');
+        QVERIFY(!vchar64::DeserializeAnimationChunk(with_trailing, &parsed, 64, 256));
+
+        QByteArray bad_standard = valid_chunk;
+        bad_standard[1] = static_cast<char>(99);
+        QVERIFY(!vchar64::DeserializeAnimationChunk(bad_standard, &parsed, 64, 256));
     }
 }
 

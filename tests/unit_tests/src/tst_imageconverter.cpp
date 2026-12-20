@@ -154,6 +154,7 @@ private slots:
     void testPetsciiBundledRomsMetricsAndCrop();
     void testPetsciiBlankCellsMapToSpaceNotAtSign();
     void testComputeTargetCanvasAndIndexedDimensionOverflowGuards();
+    void testPonytailAuditAlphaPreScaleNoHaloAndOriginal();
 
 private:
     int _savedPalette = Palette::PEPTO;
@@ -2739,6 +2740,38 @@ void TestImageConverter::testComputeTargetCanvasAndIndexedDimensionOverflowGuard
         const vchar64::Result<vchar64::ImageConversionOutput> result = vchar64::convertIndexedToState(indexed, options);
         QVERIFY(!result.isOk());
         QCOMPARE(result.error().code, vchar64::ErrorCode::InvalidDimensions);
+    }
+}
+
+void TestImageConverter::testPonytailAuditAlphaPreScaleNoHaloAndOriginal()
+{
+    // Verify premultiplied-alpha downscale-before-matte works on Indexed8
+    // transparent sources with hidden dark/magenta RGB in both smooth and fast modes.
+    QImage indexed(32, 32, QImage::Format_Indexed8);
+    indexed.setColorCount(3);
+    indexed.setColor(0, qRgba(0, 0, 0, 0));
+    indexed.setColor(1, qRgba(255, 0, 255, 0));
+    indexed.setColor(2, qRgba(255, 255, 255, 255));
+    for (int y = 0; y < 32; ++y) {
+        for (int x = 0; x < 32; ++x) {
+            indexed.setPixel(x, y, (x < 16) ? ((y < 16) ? 0 : 1) : 2);
+        }
+    }
+
+    for (const bool smooth : { true, false }) {
+        vchar64::ImageConversionOptions options;
+        options.characterMode = State::CHARACTER_MODE_HIRES;
+        options.scaleMode = vchar64::ImageScaleMode::kCustomChars;
+        options.customCharSize = QSize(2, 2);
+        options.smoothScaling = smooth;
+        options.alphaMatteColor = 1U; // White
+        const vchar64::Result<QImage> preview = vchar64::prepareSourcePreviewImage(indexed, options);
+        QVERIFY(preview.isOk());
+        for (int y = 0; y < preview.value().height(); ++y) {
+            for (int x = 0; x < preview.value().width(); ++x) {
+                QCOMPARE(preview.value().pixelColor(x, y), QColor(255, 255, 255));
+            }
+        }
     }
 }
 

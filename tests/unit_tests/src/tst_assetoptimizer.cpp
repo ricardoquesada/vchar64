@@ -147,6 +147,7 @@ private slots:
     void testAnimationPreservationRemapAndTerrainSetUndo();
     void testFormulaSheet1x1RemoveUnusedAndDuplicateChars();
     void testDuplicateTilesAndCharsGuardTileAnimationsAndCharCycles();
+    void testPonytailAuditTerrainMaskPreservation();
 
 private:
     int _savedPalette = Palette::PEPTO;
@@ -2527,6 +2528,86 @@ void TestAssetOptimizer::testDuplicateTilesAndCharsGuardTileAnimationsAndCharCyc
         QCOMPARE(state.getTileCharIndex(static_tile, 0, 0), state.getTileCharIndex(anim_tile, 0, 0));
         QCOMPARE(vchar64::ResolveAnimatedTile(state.animationSet(), static_tile, 4ULL), static_tile);
         QCOMPARE(vchar64::ResolveAnimatedTile(state.animationSet(), anim_tile, 4ULL), state.map()[2]);
+    }
+}
+
+void TestAssetOptimizer::testPonytailAuditTerrainMaskPreservation()
+{
+    // 1. Stage 2 (removeDuplicateTiles) must not merge two visually identical
+    //    tiles that carry distinct TerrainSet masks.
+    {
+        State state;
+        State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
+        WriteGlyph(charset, 1, MakeSolidGlyph(0xAAU));
+        WriteGlyph(charset, 2, MakeSolidGlyph(0xAAU));
+        const State::TileProperties props { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 4 };
+        QVERIFY(state.assignImportedBuffers(
+            charset,
+            State::makeDefaultTileColorsBuffer(),
+            QSize(4, 1),
+            { State::MapBuffer { 0U, 1U, 2U, 3U } },
+            { },
+            props,
+            { 0U, 1U, 2U, 2U }));
+
+        vchar64::TerrainSet set;
+        set.name = QStringLiteral("Biomes");
+        set.emptyTile = 0U;
+        set.terrains.push_back(vchar64::TerrainEntry { QStringLiteral("Cave"), QColor(Qt::darkGray) });
+        set.terrains.push_back(vchar64::TerrainEntry { QStringLiteral("Pit"), QColor(Qt::black) });
+        set.tileMasks[1U] = vchar64::TerrainTileMask { 1U, { 1U, 1U, 1U, 1U } };
+        set.tileMasks[2U] = vchar64::TerrainTileMask { 2U, { 2U, 2U, 2U, 2U } };
+        state.setTerrainSetsDirect({ set });
+
+        vchar64::AssetOptimizationOptions options;
+        options.removeDuplicateTiles = true;
+        options.keepIndexZero = true;
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
+        // Tile 3 (untagged duplicate of glyph 2) collapses into nothing (distinct
+        // from tagged Tile 1 & Tile 2), so Tile 1 and Tile 2 stay distinct!
+        QVERIFY(state.map()[1] != state.map()[2]);
+        QCOMPARE(state.terrainSets()[0].tileMasks.at(state.map()[1]).baseTerrain, uint8_t { 1U });
+        QCOMPARE(state.terrainSets()[0].tileMasks.at(state.map()[2]).baseTerrain, uint8_t { 2U });
+        QCOMPARE(stats.duplicateTilesRemoved, 0);
+    }
+
+    // 2. Stage 4 (removeDuplicateChars in 1x1 Formulaic) converts to Arbitrary
+    //    so two identical glyphs with distinct TerrainSet masks share one char
+    //    while preserving both terrain rules.
+    {
+        State state;
+        State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
+        WriteGlyph(charset, 1, MakeSolidGlyph(0x55U));
+        WriteGlyph(charset, 2, MakeSolidGlyph(0x55U));
+        const State::TileProperties props { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 };
+        QVERIFY(state.assignImportedBuffers(
+            charset,
+            State::makeDefaultTileColorsBuffer(),
+            QSize(2, 1),
+            { State::MapBuffer { 1U, 2U } },
+            { },
+            props,
+            { }));
+
+        vchar64::TerrainSet set;
+        set.name = QStringLiteral("Biomes");
+        set.emptyTile = 0U;
+        set.terrains.push_back(vchar64::TerrainEntry { QStringLiteral("Cave"), QColor(Qt::darkGray) });
+        set.terrains.push_back(vchar64::TerrainEntry { QStringLiteral("Pit"), QColor(Qt::black) });
+        set.tileMasks[1U] = vchar64::TerrainTileMask { 1U, { 1U, 1U, 1U, 1U } };
+        set.tileMasks[2U] = vchar64::TerrainTileMask { 2U, { 2U, 2U, 2U, 2U } };
+        state.setTerrainSetsDirect({ set });
+
+        vchar64::AssetOptimizationOptions options;
+        options.removeDuplicateChars = true;
+        options.keepIndexZero = true;
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
+        QVERIFY(stats.changed);
+        QVERIFY(stats.convertedToArbitrary);
+        QVERIFY(state.map()[0] != state.map()[1]);
+        QCOMPARE(state.getTileCharIndex(state.map()[0], 0, 0), state.getTileCharIndex(state.map()[1], 0, 0));
+        QCOMPARE(state.terrainSets()[0].tileMasks.at(state.map()[0]).baseTerrain, uint8_t { 1U });
+        QCOMPARE(state.terrainSets()[0].tileMasks.at(state.map()[1]).baseTerrain, uint8_t { 2U });
     }
 }
 

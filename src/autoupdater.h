@@ -19,6 +19,9 @@ limitations under the License.
 
 // Headless HTTPS release-update checker and manifest sanitizer (`vchar64_net`).
 
+#include <functional>
+#include <memory>
+
 #include <QByteArray>
 #include <QByteArrayView>
 #include <QMetaType>
@@ -26,6 +29,10 @@ limitations under the License.
 #include <QString>
 #include <QThread>
 #include <QUrl>
+
+QT_BEGIN_NAMESPACE
+class QNetworkAccessManager;
+QT_END_NAMESPACE
 
 // Sanitized, HTTPS-validated GitHub release metadata emitted by `AutoUpdater`.
 struct UpdateInfo {
@@ -72,7 +79,18 @@ public:
     AutoUpdater(const AutoUpdater&) = delete;
     AutoUpdater& operator=(const AutoUpdater&) = delete;
 
+    // Factory creating the `QNetworkAccessManager` inside the background
+    // worker thread (overridable by offline tests to exercise `NetworkWorker`
+    // without live internet traffic).
+    using NetworkAccessManagerFactory = std::function<std::unique_ptr<QNetworkAccessManager>(QObject*)>;
+
     void setCurrentVersion(const QString& version);
+    // Overrides the transfer/inactivity timeout in milliseconds (clamped to
+    // >= 1 ms; for deterministic offline timeout tests).
+    void setTransferTimeoutMs(int timeoutMs) noexcept;
+    // Installs a custom `QNetworkAccessManager` factory used on the worker
+    // thread for subsequent requests (must be called before `checkUpdate()`).
+    void setNetworkAccessManagerFactory(NetworkAccessManagerFactory factory);
 
     [[nodiscard]] bool isInProgress() const noexcept { return _inProgress; }
     [[nodiscard]] qsizetype bufferedResponseBytes() const noexcept { return _rawResponse.size(); }
@@ -121,6 +139,8 @@ private:
     static AutoUpdater* _instance;
 
     QString _currentVersion;
+    int _transferTimeoutMs = kDefaultTransferTimeoutMs;
+    NetworkAccessManagerFactory _qnamFactory;
 
     QThread* _workerThread = nullptr;
     NetworkWorker* _worker = nullptr;

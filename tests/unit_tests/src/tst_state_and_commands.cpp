@@ -239,6 +239,7 @@ private slots:
     void testTileTransformAndPaintCommandsDeterministicRedo();
     void testSetColorForPenForCharStorageAndUndoOutsidePerCharDef();
     void testWave3BitmapToTextCleanupNoexceptRelayAndUtilities();
+    void testPonytailAuditWave2StateFixes();
 };
 
 void TestStateAndCommands::initTestCase()
@@ -9704,6 +9705,180 @@ void TestStateAndCommands::testWave3BitmapToTextCleanupNoexceptRelayAndUtilities
         QString huge_error;
         QVERIFY(!Palette::loadVplFile(huge_vpl_path, &huge_error));
         QVERIFY(!huge_error.isEmpty());
+    }
+}
+
+void TestStateAndCommands::testPonytailAuditWave2StateFixes()
+{
+    // 1. Finding 6: ECM charInsertAt / charDeleteAt shift banks 1..3 charColors,
+    //    charMaterials, and 1x1 Formulaic tile metadata across all four banks.
+    {
+        State state;
+        state.setCharacterModeDirect(State::CHARACTER_MODE_EXTENDED_COLOR);
+        QVERIFY(state.setTilePropertiesDirect({ QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 }));
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+
+        // Bank 1 (offset 64), physical char 3 -> logical index 67.
+        state.setColorForPenForChar(State::PEN_FOREGROUND, 5, 67);
+        state.setCharMaterial(67, 9U);
+        state.setColorForPen(State::PEN_FOREGROUND, 11, 67);
+        state.setTileTag(67, 0x42U);
+        state.setTileName(67, QStringLiteral("Bank1Glyph"));
+        vchar64::TerrainSet terrain_set;
+        terrain_set.name = QStringLiteral("EcmTerrain");
+        terrain_set.emptyTile = 67U;
+        terrain_set.terrains.push_back(vchar64::TerrainEntry { QStringLiteral("Floor"), QColor(Qt::green) });
+        terrain_set.tileMasks[67U] = vchar64::TerrainTileMask { 1U, { 1U, 1U, 1U, 1U } };
+        state.setTerrainSetsDirect({ terrain_set });
+        state.clearUndoStack();
+
+        state.charInsertAt(2);
+        QCOMPARE(state.charColors()[68], uint8_t { 5U });
+        QCOMPARE(state.charMaterials()[68], uint8_t { 9U });
+        QCOMPARE(state.tileColors()[68], uint8_t { 11U });
+        QCOMPARE(state.getTileTag(68), uint8_t { 0x42U });
+        QCOMPARE(state.getTileName(68), QStringLiteral("Bank1Glyph"));
+        QCOMPARE(state.terrainSets()[0].emptyTile, uint16_t { 68U });
+        QVERIFY(state.terrainSets()[0].tileMasks.contains(68U));
+
+        state.undo();
+        QCOMPARE(state.charColors()[67], uint8_t { 5U });
+        QCOMPARE(state.charMaterials()[67], uint8_t { 9U });
+        QCOMPARE(state.tileColors()[67], uint8_t { 11U });
+        QCOMPARE(state.getTileTag(67), uint8_t { 0x42U });
+        QCOMPARE(state.getTileName(67), QStringLiteral("Bank1Glyph"));
+        QCOMPARE(state.terrainSets()[0].emptyTile, uint16_t { 67U });
+
+        state.charDeleteAt(2);
+        QCOMPARE(state.charColors()[66], uint8_t { 5U });
+        QCOMPARE(state.charMaterials()[66], uint8_t { 9U });
+        QCOMPARE(state.tileColors()[66], uint8_t { 11U });
+        QCOMPARE(state.getTileTag(66), uint8_t { 0x42U });
+        QCOMPARE(state.getTileName(66), QStringLiteral("Bank1Glyph"));
+        QCOMPARE(state.terrainSets()[0].emptyTile, uint16_t { 66U });
+    }
+
+    // 2. Finding 7: Arbitrary PER_TILE horizontal flip and pen swap use the
+    //    target tile's multicolor flag even when a lower-numbered Hi-Res tile
+    //    shares the same physical character.
+    {
+        State state;
+        state.setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+        QVERIFY(state.setTileTableDirect(
+            { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 2 },
+            { 5U, 5U }));
+        state.setColorForPen(State::PEN_FOREGROUND, 1, 0); // Tile 0: Hi-Res (color < 8)
+        state.setColorForPen(State::PEN_FOREGROUND, 9, 1); // Tile 1: Multicolor (color >= 8)
+
+        State::CharsetBuffer charset = state.charset();
+        std::fill_n(charset.data() + 5U * 8U, 8U, uint8_t { 0U });
+        charset[5U * 8U + 0U] = 0x40U; // 01 00 00 00 (leftmost 2bpp pair = MC1)
+        state.setCharsetBytes(charset.data(), charset.size());
+        state.clearUndoStack();
+
+        // Flipping Tile 1 (Multicolor) reverses 2-bit pairs -> 00 00 00 01 (0x01), NOT 1bpp 0x02.
+        state.tileFlipHorizontally(1);
+        QCOMPARE(state.charset()[5U * 8U + 0U], uint8_t { 0x01U });
+        state.undo();
+        QCOMPARE(state.charset()[5U * 8U + 0U], uint8_t { 0x40U });
+
+        // Swapping MC1 (01) <-> FG (11) on Tile 1 transforms 0x40 -> 0xC0 (NOT ~0x40 = 0xBF).
+        state.tileSwapPens(1, State::PEN_MULTICOLOR1, State::PEN_FOREGROUND);
+        QCOMPARE(state.charset()[5U * 8U + 0U], uint8_t { 0xC0U });
+        state.undo();
+        QCOMPARE(state.charset()[5U * 8U + 0U], uint8_t { 0x40U });
+
+        // No-op swap (MC1 <-> MC2 on Hi-Res Tile 0) must not push a dirty undo command.
+        const int undo_before = state.getUndoStack()->count();
+        state.tileSwapPens(0, State::PEN_MULTICOLOR1, State::PEN_MULTICOLOR2);
+        QCOMPARE(state.getUndoStack()->count(), undo_before);
+    }
+
+    // 3. Finding 8: mapDuplicate() preserves MapColorOverride and MapEntityLayer across undo/redo.
+    {
+        State state;
+        State::MapColorOverride override_colors;
+        override_colors.enabled = true;
+        override_colors.penColors = { 2U, 5U, 8U, 14U, 7U };
+        state.setMapColorOverride(0, override_colors);
+
+        vchar64::MapEntityLayer layer;
+        vchar64::MapEntity enemy;
+        enemy.x = 4U;
+        enemy.y = 6U;
+        enemy.typeId = 1U;
+        layer.entities.push_back(enemy);
+        vchar64::MapTriggerZone zone;
+        zone.x = 2U;
+        zone.y = 3U;
+        zone.width = 5U;
+        zone.height = 4U;
+        zone.tag = 7U;
+        zone.name = QStringLiteral("BossRoom");
+        layer.zones.push_back(zone);
+        state.setMapEntityLayer(0, layer);
+        state.clearUndoStack();
+
+        state.mapDuplicate();
+        QCOMPARE(state.getMapCount(), 2);
+        QCOMPARE(state.getMapIndex(), 1);
+        QCOMPARE(state.mapColorOverride(1), override_colors);
+        QCOMPARE(state.entityLayer(1).entities.size(), size_t { 1U });
+        QCOMPARE(state.entityLayer(1).zones.size(), size_t { 1U });
+        QCOMPARE(state.entityLayer(1).zones[0].name, QStringLiteral("BossRoom"));
+
+        state.undo();
+        QCOMPARE(state.getMapCount(), 1);
+        state.redo();
+        QCOMPARE(state.getMapCount(), 2);
+        QCOMPARE(state.mapColorOverride(1), override_colors);
+        QCOMPARE(state.entityLayer(1).entities.size(), size_t { 1U });
+        QCOMPARE(state.entityLayer(1).zones.size(), size_t { 1U });
+    }
+
+    // 4. Finding 10: Shrinking maxTiles() via setTileProperties() clamps
+    //    _terrainSets and _animationSet, and undo() restores both losslessly.
+    {
+        State state;
+        QVERIFY(state.setTilePropertiesDirect({ QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 200 }));
+
+        vchar64::TerrainSet terrain_set;
+        terrain_set.name = QStringLiteral("Cave");
+        terrain_set.emptyTile = 150U;
+        terrain_set.terrains.push_back(vchar64::TerrainEntry { QStringLiteral("Wall"), QColor(Qt::gray) });
+        terrain_set.tileMasks[10U] = vchar64::TerrainTileMask { 1U, { 1U, 0U, 0U, 0U } };
+        terrain_set.tileMasks[150U] = vchar64::TerrainTileMask { 1U, { 1U, 1U, 1U, 1U } };
+        state.setTerrainSetsDirect({ terrain_set });
+
+        vchar64::AnimationSet animations;
+        animations.tileAnimations.push_back(vchar64::TileAnimation {
+            QStringLiteral("Water"),
+            2U,
+            { { 2U, 4U }, { 150U, 4U } },
+            false });
+        animations.tileAnimations.push_back(vchar64::TileAnimation {
+            QStringLiteral("FarTile"),
+            150U,
+            { { 150U, 4U } },
+            false });
+        state.setAnimationSetDirect(animations);
+        state.clearUndoStack();
+
+        state.setTileProperties({ QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 50 });
+        QCOMPARE(state.maxTiles(), 50);
+        QCOMPARE(state.terrainSets()[0].emptyTile, uint16_t { 0U });
+        QVERIFY(state.terrainSets()[0].tileMasks.contains(10U));
+        QVERIFY(!state.terrainSets()[0].tileMasks.contains(150U));
+        QCOMPARE(state.animationSet().tileAnimations.size(), size_t { 1U });
+        QCOMPARE(state.animationSet().tileAnimations[0].frames.size(), size_t { 1U });
+
+        state.undo();
+        QCOMPARE(state.maxTiles(), 200);
+        QCOMPARE(state.terrainSets()[0].emptyTile, uint16_t { 150U });
+        QVERIFY(state.terrainSets()[0].tileMasks.contains(150U));
+        QCOMPARE(state.animationSet().tileAnimations.size(), size_t { 2U });
+        QCOMPARE(state.animationSet().tileAnimations[0].frames.size(), size_t { 2U });
     }
 }
 

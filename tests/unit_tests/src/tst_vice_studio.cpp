@@ -301,6 +301,7 @@ private slots:
 
     // Wave 3 audit regressions (Downgrade #3: RenderViceMapCandidateThumbnail clamp UB)
     void testRenderViceMapCandidateThumbnailSmallMaxDimensionsAndExtremeAspects();
+    void testPonytailAuditRecipeAndRipperMapCellCap();
 };
 
 void TestViceStudio::initTestCase()
@@ -6738,6 +6739,50 @@ void TestViceStudio::testRenderViceMapCandidateThumbnailSmallMaxDimensionsAndExt
             // Verify non-background pixels actually rendered.
             QVERIFY(thumb.pixel(0, 0) != atlas.backgroundRgb);
         }
+    }
+}
+
+void TestViceStudio::testPonytailAuditRecipeAndRipperMapCellCap()
+{
+    // 1. Crafted 4096x4096 JSON recipe is capped to 65,536 8-bit RAM cells,
+    //    32,768 16-bit LE RAM cells, and 40x25 Live Screen RAM cells.
+    {
+        const QByteArray crafted_8bit = QByteArrayLiteral(
+            "{\"schemaVersion\":2,\"mapSourceCustom\":true,\"mapWidth\":4096,\"mapHeight\":4096}");
+        const vchar64::Result<vchar64::vice::ViceRipRecipe> parsed_8bit
+            = vchar64::vice::DeserializeViceRipRecipeJson(crafted_8bit);
+        QVERIFY(parsed_8bit.isOk());
+        const QSize size_8bit = parsed_8bit.value().config.mapSize;
+        QVERIFY(static_cast<int64_t>(size_8bit.width()) * size_8bit.height() <= 65536LL);
+
+        const QByteArray crafted_16bit = QByteArrayLiteral(
+            "{\"schemaVersion\":2,\"mapSourceCustom\":true,\"map16BitLE\":true,\"mapWidth\":4096,\"mapHeight\":4096}");
+        const vchar64::Result<vchar64::vice::ViceRipRecipe> parsed_16bit
+            = vchar64::vice::DeserializeViceRipRecipeJson(crafted_16bit);
+        QVERIFY(parsed_16bit.isOk());
+        const QSize size_16bit = parsed_16bit.value().config.mapSize;
+        QVERIFY(static_cast<int64_t>(size_16bit.width()) * size_16bit.height() <= 32768LL);
+
+        const QByteArray crafted_live = QByteArrayLiteral(
+            "{\"schemaVersion\":2,\"mapSourceCustom\":false,\"mapWidth\":4096,\"mapHeight\":4096}");
+        const vchar64::Result<vchar64::vice::ViceRipRecipe> parsed_live
+            = vchar64::vice::DeserializeViceRipRecipeJson(crafted_live);
+        QVERIFY(parsed_live.isOk());
+        QCOMPARE(parsed_live.value().config.mapSize, QSize(40, 25));
+    }
+
+    // 2. RipMapBuffers enforces the same cell ceiling directly.
+    {
+        std::array<uint8_t, 65536> ram { };
+        std::array<uint8_t, 1024> color_ram { };
+        vchar64::vice::ViceRipConfig config;
+        config.mapRamAddress = 0x2000;
+        config.mapSize = QSize(4096, 4096);
+        const vchar64::vice::RippedMapData ripped = vchar64::vice::RipMapBuffers(
+            ram.data(),
+            color_ram.data(),
+            config);
+        QVERIFY(ripped.mapCells.size() <= 65536U);
     }
 }
 

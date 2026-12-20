@@ -137,14 +137,20 @@ public:
     }
 
     // Executes an HTTPS GET on the worker thread.
-    void startRequest(const QUrl& requested_url, const QString& app_version)
+    void startRequest(
+        const QUrl& requested_url,
+        const QString& app_version,
+        int transfer_timeout_ms,
+        const AutoUpdater::NetworkAccessManagerFactory& qnam_factory)
     {
         if (_shuttingDown.load(std::memory_order_acquire)) {
             return;
         }
 
         if (!_qnam) {
-            _qnam = std::make_unique<QNetworkAccessManager>(this);
+            _qnam = qnam_factory
+                ? qnam_factory(this)
+                : std::make_unique<QNetworkAccessManager>(this);
         }
         if (!_timeoutTimer) {
             _timeoutTimer = std::make_unique<QTimer>(this);
@@ -158,6 +164,7 @@ public:
         _rawResponse.clear();
         _oversizeAborted = false;
         _timedOut = false;
+        _transferTimeoutMs = std::max(1, transfer_timeout_ms);
 
         QNetworkRequest request(requested_url);
         request.setHeader(
@@ -176,7 +183,7 @@ public:
             QNetworkRequest::CacheLoadControlAttribute,
             QNetworkRequest::AlwaysNetwork);
         request.setMaximumRedirectsAllowed(AutoUpdater::kMaxRedirects);
-        request.setTransferTimeout(AutoUpdater::kDefaultTransferTimeoutMs);
+        request.setTransferTimeout(_transferTimeoutMs);
 
         _reply = _qnam->get(request);
         _reply->setReadBufferSize(static_cast<qint64>(AutoUpdater::kMaxResponseBytes) + 1);
@@ -187,7 +194,7 @@ public:
             onFinished();
         });
 
-        _timeoutTimer->start(AutoUpdater::kDefaultTransferTimeoutMs);
+        _timeoutTimer->start(_transferTimeoutMs);
     }
 
     // Tears down all network objects on the worker thread before thread exit.
@@ -242,7 +249,7 @@ private:
             return;
         }
         if (_timeoutTimer) {
-            _timeoutTimer->start(AutoUpdater::kDefaultTransferTimeoutMs);
+            _timeoutTimer->start(_transferTimeoutMs);
         }
         const qint64 remaining = (static_cast<qint64>(AutoUpdater::kMaxResponseBytes) + 1)
             - static_cast<qint64>(_rawResponse.size());
@@ -355,6 +362,7 @@ private:
     QByteArray _rawResponse;
     bool _oversizeAborted = false;
     bool _timedOut = false;
+    int _transferTimeoutMs = AutoUpdater::kDefaultTransferTimeoutMs;
 };
 
 AutoUpdater* AutoUpdater::_instance = nullptr;
@@ -407,6 +415,16 @@ void AutoUpdater::setCurrentVersion(const QString& version)
     _currentVersion = version.trimmed();
 }
 
+void AutoUpdater::setTransferTimeoutMs(int timeout_ms) noexcept
+{
+    _transferTimeoutMs = std::max(1, timeout_ms);
+}
+
+void AutoUpdater::setNetworkAccessManagerFactory(NetworkAccessManagerFactory factory)
+{
+    _qnamFactory = std::move(factory);
+}
+
 void AutoUpdater::checkUpdate()
 {
     checkUpdate(QUrl(QString::fromLatin1(kDefaultReleaseApiUrl), QUrl::StrictMode));
@@ -429,11 +447,13 @@ void AutoUpdater::checkUpdate(const QUrl& requested_url)
     const QString app_version = _currentVersion.isEmpty()
         ? QStringLiteral(VCHAR64_VERSION)
         : _currentVersion;
+    const int transfer_timeout_ms = _transferTimeoutMs;
+    const NetworkAccessManagerFactory qnam_factory = _qnamFactory;
     NetworkWorker* const worker = _worker;
     QMetaObject::invokeMethod(
         worker,
-        [worker, requested_url, app_version]() {
-            worker->startRequest(requested_url, app_version);
+        [worker, requested_url, app_version, transfer_timeout_ms, qnam_factory]() {
+            worker->startRequest(requested_url, app_version, transfer_timeout_ms, qnam_factory);
         },
         Qt::QueuedConnection);
 }
@@ -676,7 +696,7 @@ void AutoUpdater::handleWorkerResult(const WorkerResult& result)
         emit updateCheckFinished();
         return;
     case WorkerResult::Status::kTimedOut:
-        failCheck(tr("Update check timed out after %1 ms.").arg(kDefaultTransferTimeoutMs));
+        failCheck(tr("Update check timed out after %1 ms.").arg(_transferTimeoutMs));
         return;
     case WorkerResult::Status::kOversize:
         failCheck(tr("Release response exceeded maximum allowed size of 256 KiB."));

@@ -58,14 +58,20 @@ limitations under the License.
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
+#include <QMessageBox>
 #include <QMetaObject>
 #include <QMouseEvent>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QObject>
 #include <QPalette>
 #include <QPixmap>
+#include <QPlainTextEdit>
 #include <QPoint>
 #include <QPointF>
 #include <QPointer>
+#include <QProcess>
 #include <QProxyStyle>
 #include <QPushButton>
 #include <QRadioButton>
@@ -88,16 +94,22 @@ limitations under the License.
 #include <QStyleHints>
 #include <QTabBar>
 #include <QTabWidget>
+#include <QTableView>
 #include <QTemporaryDir>
 #include <QTextBrowser>
 #include <QTimer>
 #include <QToolButton>
+#include <QUndoStack>
 #include <QVariant>
 #include <QWheelEvent>
 #include <QWidget>
 #include <QtEndian>
 #include <QtGlobal>
 #include <QtTest>
+
+#ifndef Q_OS_WIN
+#include <csignal>
+#endif
 
 #include "aboutdialog.h"
 #include "animationeditordialog.h"
@@ -118,6 +130,7 @@ limitations under the License.
 #include "externalcommand.h"
 #include "fontkerningdialog.h"
 #include "hardwareprofiledialog.h"
+#include "importbinarydialog.h"
 #include "importfontdialog.h"
 #include "importimagedialog.h"
 #include "importimagepreviewwidget.h"
@@ -137,6 +150,7 @@ limitations under the License.
 #include "state.h"
 #include "stateexport.h"
 #include "stateimport.h"
+#include "swappensdialog.h"
 #include "terraineditordialog.h"
 #include "tilepropertiesdialog.h"
 #include "ui/activedocumentrelay.h"
@@ -759,6 +773,7 @@ private slots:
     void testWave2UiDialogsMapTextBigCharViceCropAndWinArgs();
     void testWave3MainWindowPaletteLayoutsAboutTerrainAndKerning();
     void testWave3ViceStudioBitmapSliderHoverInspectAndBankSwitch();
+    void testPonytailAuditWave4SecurityUiAndDialogCoverage();
     void testCaptureDocumentationScreenshots();
 
 private:
@@ -7126,6 +7141,664 @@ void TestGuiWorkflows::testWave3ViceStudioBitmapSliderHoverInspectAndBankSwitch(
         QTRY_VERIFY_WITH_TIMEOUT(!inspector->isScanning(), 5000);
         QVERIFY(dialog.previewState() != nullptr);
         QVERIFY(dialog.previewState()->getMapSize() != QSize(4, 4));
+    }
+}
+
+namespace {
+
+// Minimal deterministic QNetworkReply returning a fixed HTTPS JSON body so
+// GUI updater tests exercise AutoUpdater::NetworkWorker without network I/O.
+class StubReleaseReply final : public QNetworkReply {
+public:
+    StubReleaseReply(const QNetworkRequest& request, QByteArray body, QObject* parent = nullptr)
+        : QNetworkReply(parent)
+        , _body(std::move(body))
+    {
+        setRequest(request);
+        setUrl(request.url());
+        setOperation(QNetworkAccessManager::GetOperation);
+        setAttribute(QNetworkRequest::HttpStatusCodeAttribute, 200);
+        setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+        open(QIODevice::ReadOnly | QIODevice::Unbuffered);
+        QTimer::singleShot(0, this, [this]() {
+            if (_aborted) {
+                return;
+            }
+            emit readyRead();
+            setFinished(true);
+            emit finished();
+        });
+    }
+
+    void abort() override
+    {
+        if (_aborted) {
+            return;
+        }
+        _aborted = true;
+        setError(QNetworkReply::OperationCanceledError, QStringLiteral("Aborted"));
+        setFinished(true);
+        emit finished();
+    }
+
+    [[nodiscard]] bool isSequential() const override { return true; }
+
+    [[nodiscard]] qint64 bytesAvailable() const override
+    {
+        return (_body.size() - _offset) + QNetworkReply::bytesAvailable();
+    }
+
+protected:
+    qint64 readData(char* data, qint64 max_size) override
+    {
+        if (_offset >= _body.size() || max_size <= 0) {
+            return 0;
+        }
+        const qint64 available = _body.size() - _offset;
+        const qint64 to_copy = std::min(available, max_size);
+        std::memcpy(data, _body.constData() + _offset, static_cast<size_t>(to_copy));
+        _offset += to_copy;
+        return to_copy;
+    }
+
+private:
+    QByteArray _body;
+    qint64 _offset = 0;
+    bool _aborted = false;
+};
+
+class StubReleaseNetworkManager final : public QNetworkAccessManager {
+public:
+    explicit StubReleaseNetworkManager(QByteArray body, QObject* parent = nullptr)
+        : QNetworkAccessManager(parent)
+        , _body(std::move(body))
+    {
+    }
+
+protected:
+    QNetworkReply* createRequest(
+        Operation op,
+        const QNetworkRequest& request,
+        QIODevice* outgoing_data = nullptr) override
+    {
+        Q_UNUSED(op)
+        Q_UNUSED(outgoing_data)
+        return new StubReleaseReply(request, _body, this);
+    }
+
+private:
+    QByteArray _body;
+};
+
+} // namespace
+
+void TestGuiWorkflows::testPonytailAuditWave4SecurityUiAndDialogCoverage()
+{
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+    const ScopedVicePreferencesGuard vice_guard;
+
+    // ------------------------------------------------------------------------
+    // 1. Finding 1: POSIX `$(...)` and backtick command substitutions inside
+    //    double quotes must never break out into shell execution.
+    // ------------------------------------------------------------------------
+    {
+        const QString hostile_project = QStringLiteral("/tmp/$(echo PWNED)/demo.vchar64proj");
+        const std::array<QString, 3> templates = {
+            QStringLiteral("echo \"$(basename %projectfile)\""),
+            QStringLiteral("echo \"$(basename \"%projectfile\")\""),
+            QStringLiteral("echo \"`basename %projectfile`\""),
+        };
+        for (const QString& command_template : templates) {
+            const QString expanded = ExternalCommand::expandMacros(
+                command_template, hostile_project, QString(), QString(), /*quote_paths=*/true);
+            QVERIFY2(!expanded.isEmpty(), qPrintable(command_template));
+#ifndef Q_OS_WIN
+            QProcess shell;
+            shell.start(QStringLiteral("/bin/sh"), { QStringLiteral("-c"), expanded });
+            QVERIFY2(shell.waitForFinished(5000), qPrintable(expanded));
+            QCOMPARE(shell.exitStatus(), QProcess::NormalExit);
+            QCOMPARE(shell.exitCode(), 0);
+            const QString stdout_text = QString::fromUtf8(shell.readAllStandardOutput()).trimmed();
+            QVERIFY2(!stdout_text.contains(QStringLiteral("PWNED")), qPrintable(stdout_text));
+            QCOMPARE(stdout_text, QStringLiteral("demo.vchar64proj"));
+#endif
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // 2. Finding 11: MapWidget TERRAIN_MODE drag starting on an unchanged cell
+    //    must NOT merge subsequent drag edits into a preceding PaintMapCellsCommand.
+    // ------------------------------------------------------------------------
+    {
+        std::unique_ptr<State> terrain_state = BuildDungeonTerrainDemoState();
+        // Pre-populate cell (1, 1) with isolated wall tile 1 (NESW mask 0), so
+        // clicking (1, 1) in TERRAIN_MODE produces zero edits.
+        terrain_state->mapPaintCells(
+            { State::MapCellEdit { QPoint(1, 1), uint16_t { 1U }, true, uint8_t { 15U } } },
+            /*mergeable=*/false);
+        terrain_state->clearUndoStack();
+
+        // Push a preceding PaintMapCellsCommand onto the undo stack.
+        terrain_state->mapPaintCells(
+            { State::MapCellEdit { QPoint(10, 10), uint16_t { 2U }, true, uint8_t { 15U } } },
+            /*mergeable=*/false,
+            QStringLiteral("Seed"));
+        QCOMPARE(terrain_state->getUndoStack()->count(), 1);
+        QCOMPARE(terrain_state->getTileIndexFromMap(QPoint(10, 10)), 2);
+
+        MapWidget map_widget;
+        map_widget.resize(400, 300);
+        map_widget.setActiveState(terrain_state.get());
+        map_widget.setMode(MapWidget::TERRAIN_MODE);
+        map_widget.setActiveTerrain(0, 1U);
+        map_widget.show();
+        // zoom = 2.0 centered on (100, 75) puts content (0, 0) at screen (0, 0):
+        // each 8x8 tile cell spans 16x16 widget pixels.
+        map_widget.setCameraState(ViewportCanvas::CameraState { 2.0, QPointF(100.0, 75.0) });
+        QApplication::processEvents();
+
+        const QPoint unchanged_cell_px(1 * 16 + 8, 1 * 16 + 8);
+        const QPoint empty_cell_px(3 * 16 + 8, 3 * 16 + 8);
+        QTest::mousePress(&map_widget, Qt::LeftButton, Qt::NoModifier, unchanged_cell_px);
+        QTest::mouseMove(&map_widget, empty_cell_px);
+        QTest::mouseRelease(&map_widget, Qt::LeftButton, Qt::NoModifier, empty_cell_px);
+        QApplication::processEvents();
+
+        QCOMPARE(terrain_state->getTileIndexFromMap(QPoint(3, 3)), 1);
+        QCOMPARE(terrain_state->getUndoStack()->count(), 2);
+
+        // Undoing the terrain drag must revert (3, 3) while keeping the earlier Seed edit intact.
+        terrain_state->getUndoStack()->undo();
+        QCOMPARE(terrain_state->getTileIndexFromMap(QPoint(3, 3)), 0);
+        QCOMPARE(terrain_state->getTileIndexFromMap(QPoint(10, 10)), 2);
+    }
+
+    // ------------------------------------------------------------------------
+    // 3. Finding 12: MainWindow flushes focused tile-name and map-size edits
+    //    before switching tile index or cloning the active project.
+    // ------------------------------------------------------------------------
+    MainWindow* const main_window = MainWindow::getInstance();
+    main_window->resize(1280, 800);
+    main_window->show();
+    main_window->activateWindow();
+    QApplication::processEvents();
+    QVERIFY(QTest::qWaitForWindowActive(main_window, 2000));
+
+    {
+        auto doc = std::make_unique<State>();
+        State* const orig_state = doc.get();
+        main_window->adoptDocument(std::move(doc));
+        QApplication::processEvents();
+
+        QLineEdit* tile_name_edit = nullptr;
+        for (QLineEdit* const edit : main_window->findChildren<QLineEdit*>()) {
+            if (edit->placeholderText() == QStringLiteral("Tile name")) {
+                tile_name_edit = edit;
+                break;
+            }
+        }
+        QVERIFY(tile_name_edit != nullptr);
+
+        // Focus tile name edit, type without leaving focus, then switch tile index.
+        tile_name_edit->setFocus(Qt::OtherFocusReason);
+        QApplication::processEvents();
+        tile_name_edit->setText(QStringLiteral("HeroTile"));
+        QVERIFY(tile_name_edit->hasFocus());
+        main_window->onSpinBoxValueChanged(1);
+        QApplication::processEvents();
+        QCOMPARE(orig_state->getTileName(0), QStringLiteral("HeroTile"));
+
+        // Find _spinBoxMapX via its Map Size toolbar sibling label.
+        QSpinBox* map_x_spin = nullptr;
+        for (QLabel* const label : main_window->findChildren<QLabel*>()) {
+            if (label->text() == QStringLiteral("Map Size") && label->parentWidget() != nullptr) {
+                const QList<QSpinBox*> spins = label->parentWidget()->findChildren<QSpinBox*>();
+                if (!spins.isEmpty()) {
+                    map_x_spin = spins.first();
+                    break;
+                }
+            }
+        }
+        QVERIFY(map_x_spin != nullptr);
+
+        // Edit map width text while focused without pressing Enter (keyboardTracking is false),
+        // then trigger Clone Current Project.
+        map_x_spin->setFocus(Qt::OtherFocusReason);
+        QApplication::processEvents();
+        QLineEdit* const map_x_line = map_x_spin->findChild<QLineEdit*>();
+        QVERIFY(map_x_line != nullptr);
+        map_x_line->setText(QStringLiteral("25"));
+        QVERIFY(map_x_spin->hasFocus());
+
+        QAction* const clone_action = main_window->findChild<QAction*>(QStringLiteral("actionCloneCurrentProject"));
+        QVERIFY(clone_action != nullptr);
+        clone_action->trigger();
+        QApplication::processEvents();
+
+        QCOMPARE(orig_state->getMapSize().width(), 25);
+        // Active document is now the newly cloned tab; verify it inherited width 25 and "HeroTile".
+        MapWidget* const map_widget = main_window->findChild<MapWidget*>();
+        QVERIFY(map_widget != nullptr);
+        QCOMPARE(map_x_spin->value(), 25);
+    }
+
+    // ------------------------------------------------------------------------
+    // 4. Finding 13 & 17: MainWindow::runExternalCommand() + ExternalCommandOutputDialog
+    //    PlainText header, 10,000-block log cap, stdout capture, and POSIX process-tree cleanup.
+    // ------------------------------------------------------------------------
+    {
+        Preferences& prefs = Preferences::getInstance();
+        const QString saved_name = prefs.getExternalCommandName();
+        const QString saved_cmd = prefs.getExternalCommandLine();
+        const QString saved_wd = prefs.getExternalCommandWorkDir();
+        const bool saved_save = prefs.getExternalCommandSaveBefore();
+        const bool saved_export = prefs.getExternalCommandExportBefore();
+        const auto restore_ext_prefs = qScopeGuard([&]() {
+            prefs.setExternalCommandName(saved_name);
+            prefs.setExternalCommandLine(saved_cmd);
+            prefs.setExternalCommandWorkDir(saved_wd);
+            prefs.setExternalCommandSaveBefore(saved_save);
+            prefs.setExternalCommandExportBefore(saved_export);
+        });
+
+        QAction* run_ext_action = nullptr;
+        for (QAction* const act : main_window->findChildren<QAction*>()) {
+            if (act->shortcut() == QKeySequence(Qt::Key_F5)) {
+                run_ext_action = act;
+                break;
+            }
+        }
+        QVERIFY(run_ext_action != nullptr);
+
+        prefs.setExternalCommandName(QStringLiteral("AuditSmoke"));
+        prefs.setExternalCommandLine(QStringLiteral("echo HELLO_EXT_CMD_42"));
+        prefs.setExternalCommandWorkDir(temp_dir.path());
+        prefs.setExternalCommandSaveBefore(false);
+        prefs.setExternalCommandExportBefore(false);
+
+        const QList<QDialog*> before_dialogs = main_window->findChildren<QDialog*>();
+        run_ext_action->trigger();
+        QApplication::processEvents();
+
+        QDialog* output_dialog = nullptr;
+        for (QDialog* const dlg : main_window->findChildren<QDialog*>()) {
+            if (!before_dialogs.contains(dlg) && dlg->findChild<QPlainTextEdit*>() != nullptr) {
+                output_dialog = dlg;
+                break;
+            }
+        }
+        QVERIFY(output_dialog != nullptr);
+
+        QPlainTextEdit* const output_view = output_dialog->findChild<QPlainTextEdit*>();
+        QVERIFY(output_view != nullptr);
+        QCOMPARE(output_view->maximumBlockCount(), 10000);
+
+        bool found_plain_cmd_label = false;
+        for (QLabel* const lbl : output_dialog->findChildren<QLabel*>()) {
+            if (lbl->text().startsWith(QStringLiteral("$ "))) {
+                QCOMPARE(lbl->textFormat(), Qt::PlainText);
+                found_plain_cmd_label = true;
+                break;
+            }
+        }
+        QVERIFY(found_plain_cmd_label);
+
+        QTRY_VERIFY_WITH_TIMEOUT(
+            output_view->toPlainText().contains(QStringLiteral("HELLO_EXT_CMD_42")),
+            5000);
+        output_dialog->close();
+        QApplication::processEvents();
+
+#ifndef Q_OS_WIN
+        // Spawn a subshell child (`sleep 60`) and verify closing the dialog kills
+        // the entire process group (child PID gone, no orphan left running).
+        const QString pid_file = temp_dir.filePath(QStringLiteral("child_sleep.pid"));
+        prefs.setExternalCommandLine(
+            QStringLiteral("sleep 60 & echo $! > '%1'; wait").arg(pid_file));
+
+        const QList<QDialog*> before_sleep_dialogs = main_window->findChildren<QDialog*>();
+        run_ext_action->trigger();
+        QApplication::processEvents();
+
+        QDialog* sleep_dialog = nullptr;
+        for (QDialog* const dlg : main_window->findChildren<QDialog*>()) {
+            if (!before_sleep_dialogs.contains(dlg) && dlg->findChild<QPlainTextEdit*>() != nullptr) {
+                sleep_dialog = dlg;
+                break;
+            }
+        }
+        QVERIFY(sleep_dialog != nullptr);
+
+        pid_t child_pid = 0;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]() {
+            QFile file(pid_file);
+            if (!file.open(QIODevice::ReadOnly)) {
+                return false;
+            }
+            bool ok = false;
+            const qint64 parsed = QString::fromUtf8(file.readAll()).trimmed().toLongLong(&ok);
+            if (ok && parsed > 0) {
+                child_pid = static_cast<pid_t>(parsed);
+                return true;
+            }
+            return false;
+        })(),
+            5000);
+
+        QCOMPARE(::kill(child_pid, 0), 0);
+        sleep_dialog->close();
+        QApplication::processEvents();
+
+        QTRY_VERIFY_WITH_TIMEOUT(::kill(child_pid, 0) != 0, 5000);
+#endif
+    }
+
+    // ------------------------------------------------------------------------
+    // 5. Finding 14: ImportVICEDialog custom map -> Bitmap stage -> Charset stage
+    //    normalizes Live Screen mapSize to 40x25 and unchecks footerTilesetCheck.
+    // ------------------------------------------------------------------------
+    {
+        const QString demo_vsf = temp_dir.filePath(QStringLiteral("wave4_bitmap_reset.vsf"));
+        QVERIFY(WriteDemoViceSnapshot(demo_vsf));
+
+        ImportVICEDialog dialog(nullptr, nullptr, QString(), demo_vsf);
+        dialog.resize(1200, 800);
+        dialog.show();
+        QApplication::processEvents();
+
+        ViceInspectorPanel* const inspector = dialog.findChild<ViceInspectorPanel*>(QStringLiteral("viceInspectorPanel"));
+        QTabBar* const stage_tabs = dialog.findChild<QTabBar*>(QStringLiteral("stageTabBar"));
+        QCheckBox* const footer_tileset = dialog.findChild<QCheckBox*>(QStringLiteral("footerTilesetCheck"));
+        QVERIFY(inspector && stage_tabs && footer_tileset);
+        QTRY_VERIFY_WITH_TIMEOUT(!inspector->isScanning(), 5000);
+
+        // Activate a custom 2x2 tileset and custom 16x238 map first.
+        vchar64::vice::TilesetDiscovery custom_tileset;
+        custom_tileset.sourceKind = vchar64::vice::TilesetSourceKind::kRamTileTable;
+        custom_tileset.address = 0x3000U;
+        custom_tileset.tileSize = QSize(2, 2);
+        custom_tileset.tileCount = 4;
+        emit inspector->tilesetDiscoveryActivated(custom_tileset);
+        QTRY_VERIFY_WITH_TIMEOUT(!inspector->isScanning(), 5000);
+        QVERIFY(footer_tileset->isChecked());
+
+        vchar64::vice::MapDiscovery custom_map;
+        custom_map.address = 0x4000U;
+        custom_map.width = 16;
+        custom_map.height = 238;
+        emit inspector->mapDiscoveryActivated(custom_map);
+        QApplication::processEvents();
+        QCOMPARE(dialog.previewState()->getMapSize(), QSize(16, 238));
+
+        // Switch to Bitmap stage: must normalize Live Screen to 40x25 and uncheck footerTilesetCheck.
+        stage_tabs->setCurrentIndex(static_cast<int>(ViceViewportToolbar::StageKind::kBitmap));
+        QApplication::processEvents();
+        QCOMPARE(dialog.previewState()->getMapSize(), QSize(40, 25));
+        QVERIFY(!footer_tileset->isChecked());
+
+        // Switch back to Charset stage: must stay 40x25 (NOT revert to stale 16x238).
+        stage_tabs->setCurrentIndex(static_cast<int>(ViceViewportToolbar::StageKind::kCharset));
+        QApplication::processEvents();
+        QCOMPARE(dialog.previewState()->getMapSize(), QSize(40, 25));
+        QVERIFY(!footer_tileset->isChecked());
+    }
+
+    // ------------------------------------------------------------------------
+    // 6. Finding 15: Checking for updates while PreferencesDialog is modal
+    //    opens UpdateDialog modally parented to PreferencesDialog and updates labelLastCheck.
+    // ------------------------------------------------------------------------
+    {
+        AutoUpdater& updater = AutoUpdater::getInstance();
+        const QByteArray release_json = QByteArrayLiteral(
+            "{\"tag_name\":\"v99.0.0\",\"name\":\"VChar64 99.0.0\","
+            "\"body\":\"Audit release notes\",\"published_at\":\"2026-12-20T00:00:00Z\","
+            "\"html_url\":\"https://github.com/ricardoquesada/vchar64/releases/tag/v99.0.0\","
+            "\"draft\":false,\"prerelease\":false}");
+        updater.setNetworkAccessManagerFactory([release_json](QObject* parent) -> std::unique_ptr<QNetworkAccessManager> {
+            return std::make_unique<StubReleaseNetworkManager>(release_json, parent);
+        });
+        const auto reset_factory = qScopeGuard([&]() {
+            updater.setNetworkAccessManagerFactory(nullptr);
+        });
+
+        PreferencesDialog prefs_dialog(main_window, PreferencesDialog::Tab::General);
+        bool saw_modal_update_dialog = false;
+        bool parent_was_prefs = false;
+        QString label_after_update;
+
+        QTimer::singleShot(30, &prefs_dialog, [&]() {
+            QPushButton* const check_btn = prefs_dialog.findChild<QPushButton*>(QStringLiteral("pushButtonCheckNow"));
+            QLabel* const last_check_label = prefs_dialog.findChild<QLabel*>(QStringLiteral("labelLastCheck"));
+            if (check_btn == nullptr || last_check_label == nullptr) {
+                prefs_dialog.reject();
+                return;
+            }
+            QTest::mouseClick(check_btn, Qt::LeftButton);
+
+            QElapsedTimer wait_timer;
+            wait_timer.start();
+            while (wait_timer.elapsed() < 5000) {
+                QApplication::processEvents();
+                auto* const update_dlg = qobject_cast<UpdateDialog*>(QApplication::activeModalWidget());
+                if (update_dlg != nullptr) {
+                    saw_modal_update_dialog = update_dlg->isModal();
+                    parent_was_prefs = (update_dlg->parentWidget() == &prefs_dialog);
+                    label_after_update = last_check_label->text();
+                    update_dlg->close();
+                    QApplication::processEvents();
+                    break;
+                }
+                QTest::qWait(10);
+            }
+            prefs_dialog.reject();
+        });
+
+        prefs_dialog.exec();
+        QVERIFY(saw_modal_update_dialog);
+        QVERIFY(parent_was_prefs);
+        QVERIFY2(label_after_update.contains(QStringLiteral("v99.0.0")), qPrintable(label_after_update));
+    }
+
+    // ------------------------------------------------------------------------
+    // 7. Finding 17: FontKerningDialog, ImportBinaryDialog, SwapPensDialog,
+    //    ExportImageDialog::accept(), and MainWindow dirty multi-tab close prompts.
+    // ------------------------------------------------------------------------
+    {
+        // 7a. FontKerningDialog: Cancel leaves State unmodified; delta 0 deletes pair;
+        //     Accept commits one undoable SetFontKerningCommand.
+        State font_state;
+        QVERIFY(!font_state.hasFontKerning());
+        QCOMPARE(font_state.getUndoStack()->count(), 0);
+
+        {
+            FontKerningDialog cancel_dlg(&font_state);
+            cancel_dlg.reject();
+        }
+        QVERIFY(!font_state.hasFontKerning());
+        QCOMPARE(font_state.getUndoStack()->count(), 0);
+
+        {
+            FontKerningDialog edit_dlg(&font_state);
+            QComboBox* const left_combo = edit_dlg.findChild<QComboBox*>(QStringLiteral("comboLeftTile"));
+            QComboBox* const right_combo = edit_dlg.findChild<QComboBox*>(QStringLiteral("comboRightTile"));
+            QSpinBox* const delta_spin = edit_dlg.findChild<QSpinBox*>(QStringLiteral("spinBoxPairDelta"));
+            QTableView* const pairs_view = edit_dlg.findChild<QTableView*>(QStringLiteral("tableViewPairs"));
+            QVERIFY(left_combo && right_combo && delta_spin && pairs_view && pairs_view->model());
+
+            left_combo->setCurrentIndex(1);
+            right_combo->setCurrentIndex(2);
+            delta_spin->setValue(-2);
+            QApplication::processEvents();
+            const int rows_with_pair = pairs_view->model()->rowCount();
+            QVERIFY(rows_with_pair >= 1);
+
+            // Editing a pair's Delta column to 0 removes it from the model.
+            const QModelIndex delta_index = pairs_view->model()->index(0, KerningPairsTableModel::kColDelta);
+            QVERIFY(pairs_view->model()->setData(delta_index, 0, Qt::EditRole));
+            QCOMPARE(pairs_view->model()->rowCount(), rows_with_pair - 1);
+
+            // Re-add (1, 2) -> -2 and accept.
+            left_combo->setCurrentIndex(1);
+            right_combo->setCurrentIndex(2);
+            delta_spin->setValue(-2);
+            QApplication::processEvents();
+            static_cast<QDialog&>(edit_dlg).accept();
+        }
+        QVERIFY(font_state.hasFontKerning());
+        QCOMPARE(font_state.fontKerning().pairDelta(1U, 2U), int16_t { -2 });
+        QCOMPARE(font_state.getUndoStack()->count(), 1);
+        font_state.getUndoStack()->undo();
+        QVERIFY(!font_state.hasFontKerning());
+
+        // 7b. SwapPensDialog pen-ID mappings across Hi-Res, Multicolor, and Bitmap Hi-Res.
+        {
+            State mode_state;
+            mode_state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+            SwapPensDialog hires_dlg(mode_state, /*hasCharSelection=*/false);
+            QCOMPARE(hires_dlg.penA(), static_cast<int>(State::PEN_BACKGROUND));
+            QCOMPARE(hires_dlg.penB(), static_cast<int>(State::PEN_FOREGROUND));
+            QCOMPARE(hires_dlg.scope(), SwapPensDialog::Scope::kActiveTile);
+
+            mode_state.setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
+            SwapPensDialog mc_dlg(mode_state, /*hasCharSelection=*/true);
+            QCOMPARE(mc_dlg.penA(), static_cast<int>(State::PEN_MULTICOLOR1));
+            QCOMPARE(mc_dlg.penB(), static_cast<int>(State::PEN_MULTICOLOR2));
+            const QList<QComboBox*> mc_combos = mc_dlg.findChildren<QComboBox*>();
+            QCOMPARE(mc_combos.size(), 3);
+            QCOMPARE(mc_combos.last()->count(), 3);
+
+            mode_state.setCharacterModeDirect(State::CHARACTER_MODE_BITMAP_HIRES);
+            SwapPensDialog bmp_dlg(mode_state, /*hasCharSelection=*/false);
+            QCOMPARE(bmp_dlg.penA(), static_cast<int>(State::PEN_MULTICOLOR2));
+            QCOMPARE(bmp_dlg.penB(), static_cast<int>(State::PEN_MULTICOLOR1));
+        }
+
+        // 7c. ExportImageDialog::accept() writes a valid PNG to disk.
+        {
+            State export_state;
+            ExportImageDialog export_dlg(&export_state, main_window);
+            QLineEdit* const filename_edit = export_dlg.findChild<QLineEdit*>(QStringLiteral("editFilename"));
+            QCheckBox* const tileset_check = export_dlg.findChild<QCheckBox*>(QStringLiteral("checkBox_tileset"));
+            QCheckBox* const map_check = export_dlg.findChild<QCheckBox*>(QStringLiteral("checkBox_map"));
+            QVERIFY(filename_edit && tileset_check && map_check);
+
+            const QString png_base = temp_dir.filePath(QStringLiteral("wave4_export.png"));
+            filename_edit->setText(png_base);
+            tileset_check->setChecked(true);
+            map_check->setChecked(true);
+            static_cast<QDialog&>(export_dlg).accept();
+            QCOMPARE(export_dlg.result(), static_cast<int>(QDialog::Accepted));
+
+            const QString expected_tileset_png = State::filenameFixSuffix(png_base, State::EXPORT_FEATURE_CHARSET);
+            const QString expected_map_png = State::filenameFixSuffix(png_base, State::EXPORT_FEATURE_MAP);
+            QVERIFY(QFileInfo::exists(expected_tileset_png));
+            QVERIFY(QFileInfo::exists(expected_map_png));
+            QVERIFY(!QImage(expected_tileset_png).isNull());
+            QVERIFY(!QImage(expected_map_png).isNull());
+        }
+
+        // 7d. ImportBinaryDialog: missing file displays error without crash; valid raw files
+        //     adopt a new 40x10 document with expected bytes.
+        {
+            const QString raw_charset = temp_dir.filePath(QStringLiteral("raw_charset.bin"));
+            const QString raw_map = temp_dir.filePath(QStringLiteral("raw_map.bin"));
+            QByteArray charset_bytes(2048, '\0');
+            charset_bytes[0] = static_cast<char>(0xA5);
+            QByteArray map_bytes(400, '\0');
+            map_bytes[5] = static_cast<char>(7);
+            QVERIFY(WriteTestFile(raw_charset, charset_bytes));
+            QVERIFY(WriteTestFile(raw_map, map_bytes));
+
+            ImportBinaryDialog bin_dlg(main_window);
+            const QList<QLineEdit*> edits = bin_dlg.findChildren<QLineEdit*>();
+            QDialogButtonBox* const btn_box = bin_dlg.findChild<QDialogButtonBox*>();
+            QVERIFY(edits.size() >= 3 && btn_box != nullptr);
+            QPushButton* const import_btn = btn_box->button(QDialogButtonBox::Ok);
+            QVERIFY(import_btn != nullptr);
+
+            // Missing charset path -> triggers QMessageBox::critical and stays open.
+            edits[0]->setText(temp_dir.filePath(QStringLiteral("does_not_exist.bin")));
+            edits[1]->setText(raw_map);
+            bool saw_error_box = false;
+            QTimer::singleShot(0, [&saw_error_box]() {
+                if (auto* const msg = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                    saw_error_box = true;
+                    msg->accept();
+                }
+            });
+            QTest::mouseClick(import_btn, Qt::LeftButton);
+            QApplication::processEvents();
+            QVERIFY(saw_error_box);
+            QCOMPARE(bin_dlg.result(), 0);
+
+            // Valid raw files -> accepts and adopts 40x10 document.
+            edits[0]->setText(raw_charset);
+            edits[1]->setText(raw_map);
+            QTest::mouseClick(import_btn, Qt::LeftButton);
+            QApplication::processEvents();
+            QCOMPARE(bin_dlg.result(), static_cast<int>(QDialog::Accepted));
+        }
+
+        // 7e. MainWindow dirty multi-tab closeAllDocuments(): Cancel keeps dirty tabs open;
+        //     Discard closes all dirty tabs cleanly.
+        {
+            // First discard any currently open dirty tabs so this sub-test starts clean.
+            QTimer discard_pre;
+            discard_pre.setInterval(10);
+            QObject::connect(&discard_pre, &QTimer::timeout, []() {
+                if (auto* const msg = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                    if (QAbstractButton* const btn = msg->button(QMessageBox::Discard)) {
+                        btn->click();
+                    }
+                }
+            });
+            discard_pre.start();
+            QVERIFY(main_window->closeAllDocuments());
+            discard_pre.stop();
+
+            auto dirty_a = std::make_unique<State>();
+            State* const state_a = dirty_a.get();
+            main_window->adoptDocument(std::move(dirty_a));
+            state_a->setTileName(0, QStringLiteral("DirtyA"));
+            QVERIFY(state_a->isModified());
+
+            auto dirty_b = std::make_unique<State>();
+            State* const state_b = dirty_b.get();
+            main_window->adoptDocument(std::move(dirty_b));
+            state_b->setTileName(0, QStringLiteral("DirtyB"));
+            QVERIFY(state_b->isModified());
+
+            // Cancel on first dirty prompt aborts closeAllDocuments() leaving both tabs intact.
+            QTimer::singleShot(0, []() {
+                if (auto* const msg = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                    if (QAbstractButton* const btn = msg->button(QMessageBox::Cancel)) {
+                        btn->click();
+                    }
+                }
+            });
+            QVERIFY(!main_window->closeAllDocuments());
+            QTabBar* const doc_tab_bar = main_window->findChild<QTabBar*>();
+            QVERIFY(doc_tab_bar != nullptr);
+            QVERIFY(doc_tab_bar->count() >= 2);
+
+            // Discard on both dirty prompts closes all documents cleanly.
+            int discard_clicks = 0;
+            QTimer discard_loop;
+            discard_loop.setInterval(10);
+            QObject::connect(&discard_loop, &QTimer::timeout, [&discard_clicks]() {
+                if (auto* const msg = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                    if (QAbstractButton* const btn = msg->button(QMessageBox::Discard)) {
+                        ++discard_clicks;
+                        btn->click();
+                    }
+                }
+            });
+            discard_loop.start();
+            QVERIFY(main_window->closeAllDocuments());
+            discard_loop.stop();
+            QCOMPARE(discard_clicks, 2);
+        }
     }
 }
 

@@ -45,6 +45,9 @@ limitations under the License.
 #include <QHostAddress>
 #include <QIODevice>
 #include <QMetaObject>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QPoint>
 #include <QSettings>
 #include <QSignalSpy>
@@ -471,6 +474,7 @@ private slots:
     void testC64PreviewColorRamArbitraryBeyond256TilesBoundsSafety();
     void testServerPreviewDisconnectWhileConnectingEmitsDisconnected();
     void testServerPreviewBytesUpdatedOverflowAndAbortTransportReentrancy();
+    void testAutoUpdaterNetworkWorkerResponsesAndLimits();
 
 private:
     QTemporaryDir temp_settings_dir_;
@@ -4294,6 +4298,234 @@ void TestClipboardAndNetwork::testServerPreviewBytesUpdatedOverflowAndAbortTrans
         // The re-entrant connectPreview() socket must survive and complete its handshake.
         QTRY_VERIFY_WITH_TIMEOUT(harness.preview.isConnected() || harness.preview.isConnecting(), 2000);
         harness.preview.disconnectPreview();
+    }
+}
+
+void TestClipboardAndNetwork::testAutoUpdaterNetworkWorkerResponsesAndLimits()
+{
+    struct StubResponseSpec {
+        int http_status = 200;
+        QNetworkReply::NetworkError error = QNetworkReply::NoError;
+        QString error_string;
+        QUrl final_url;
+        std::vector<std::pair<QByteArray, QByteArray>> headers;
+        std::vector<QByteArray> chunks;
+        bool hang_without_finish = false;
+    };
+
+    class StubReply final : public QNetworkReply {
+    public:
+        StubReply(const QNetworkRequest& req, StubResponseSpec spec, QObject* parent)
+            : QNetworkReply(parent)
+            , _spec(std::move(spec))
+        {
+            setRequest(req);
+            setUrl(_spec.final_url.isValid() ? _spec.final_url : req.url());
+            setOperation(QNetworkAccessManager::GetOperation);
+            setAttribute(QNetworkRequest::HttpStatusCodeAttribute, _spec.http_status);
+            for (const auto& [name, value] : _spec.headers) {
+                setRawHeader(name, value);
+            }
+            if (_spec.error != QNetworkReply::NoError) {
+                setError(_spec.error, _spec.error_string);
+            }
+            open(QIODevice::ReadOnly);
+
+            QMetaObject::invokeMethod(
+                this,
+                [this]() { deliverNextStep(); },
+                Qt::QueuedConnection);
+        }
+
+        void abort() override
+        {
+            if (_aborted) {
+                return;
+            }
+            _aborted = true;
+            setError(QNetworkReply::OperationCanceledError, QStringLiteral("Aborted"));
+            emit finished();
+        }
+
+        qint64 bytesAvailable() const override
+        {
+            return _buffer.size() + QNetworkReply::bytesAvailable();
+        }
+
+    protected:
+        qint64 readData(char* data, qint64 max_size) override
+        {
+            if (_buffer.isEmpty() || max_size <= 0) {
+                return 0;
+            }
+            const qint64 count = std::min<qint64>(max_size, _buffer.size());
+            std::memcpy(data, _buffer.constData(), static_cast<size_t>(count));
+            _buffer.remove(0, static_cast<qsizetype>(count));
+            return count;
+        }
+
+    private:
+        void deliverNextStep()
+        {
+            if (_aborted) {
+                return;
+            }
+            if (_chunkIndex < _spec.chunks.size()) {
+                _buffer.append(_spec.chunks[_chunkIndex++]);
+                emit readyRead();
+                QMetaObject::invokeMethod(
+                    this,
+                    [this]() { deliverNextStep(); },
+                    Qt::QueuedConnection);
+                return;
+            }
+            if (!_spec.hang_without_finish) {
+                emit finished();
+            }
+        }
+
+        StubResponseSpec _spec;
+        QByteArray _buffer;
+        size_t _chunkIndex = 0U;
+        bool _aborted = false;
+    };
+
+    class StubQnam final : public QNetworkAccessManager {
+    public:
+        explicit StubQnam(std::shared_ptr<std::vector<StubResponseSpec>> queue, QObject* parent)
+            : QNetworkAccessManager(parent)
+            , _queue(std::move(queue))
+        {
+        }
+
+    protected:
+        QNetworkReply* createRequest(
+            Operation,
+            const QNetworkRequest& request,
+            QIODevice*) override
+        {
+            StubResponseSpec spec;
+            if (_queue && !_queue->empty()) {
+                spec = std::move(_queue->front());
+                _queue->erase(_queue->begin());
+            }
+            return new StubReply(request, std::move(spec), this);
+        }
+
+    private:
+        std::shared_ptr<std::vector<StubResponseSpec>> _queue;
+    };
+
+    auto queue = std::make_shared<std::vector<StubResponseSpec>>();
+    AutoUpdater updater;
+    updater.setCurrentVersion(QStringLiteral("1.0.0"));
+    updater.setTransferTimeoutMs(80);
+    updater.setNetworkAccessManagerFactory([queue](QObject* parent) {
+        return std::make_unique<StubQnam>(queue, parent);
+    });
+
+    const QUrl api_url(QString::fromLatin1(AutoUpdater::kDefaultReleaseApiUrl), QUrl::StrictMode);
+
+    // 1. Valid 200 JSON payload streamed in two chunks -> updateAvailable.
+    {
+        StubResponseSpec spec;
+        spec.http_status = 200;
+        spec.chunks = {
+            QByteArrayLiteral("{\"tag_name\":\"v1.5.0\",\"name\":\"VChar64 1.5\","),
+            QByteArrayLiteral("\"html_url\":\"https://github.com/ricardoquesada/vchar64/releases/tag/v1.5.0\",\"body\":\"Notes\"}"),
+        };
+        queue->push_back(std::move(spec));
+
+        QSignalSpy available_spy(&updater, &AutoUpdater::updateAvailable);
+        QSignalSpy finished_spy(&updater, &AutoUpdater::updateCheckFinished);
+        updater.checkUpdate(api_url);
+        QVERIFY(finished_spy.wait(2000));
+        QCOMPARE(available_spy.count(), 1);
+        QCOMPARE(available_spy.at(0).at(0).value<UpdateInfo>().version, QStringLiteral("1.5.0"));
+    }
+
+    // 2. Streaming payload exceeding 256 KiB aborts inside NetworkWorker -> checkFailed.
+    {
+        StubResponseSpec spec;
+        spec.http_status = 200;
+        spec.chunks = {
+            QByteArray(128 * 1024, 'A'),
+            QByteArray(128 * 1024, 'B'),
+            QByteArray(1, 'C'),
+        };
+        queue->push_back(std::move(spec));
+
+        QSignalSpy failed_spy(&updater, &AutoUpdater::checkFailed);
+        QSignalSpy finished_spy(&updater, &AutoUpdater::updateCheckFinished);
+        updater.checkUpdate(api_url);
+        QVERIFY(finished_spy.wait(2000));
+        QCOMPARE(failed_spy.count(), 1);
+        QVERIFY(failed_spy.at(0).at(0).toString().contains(QStringLiteral("256 KiB")));
+    }
+
+    // 3. HTTP 404 (no published releases yet) -> upToDate.
+    {
+        StubResponseSpec spec;
+        spec.http_status = 404;
+        spec.error = QNetworkReply::ContentNotFoundError;
+        spec.error_string = QStringLiteral("Not Found");
+        queue->push_back(std::move(spec));
+
+        QSignalSpy up_to_date_spy(&updater, &AutoUpdater::upToDate);
+        QSignalSpy finished_spy(&updater, &AutoUpdater::updateCheckFinished);
+        updater.checkUpdate(api_url);
+        QVERIFY(finished_spy.wait(2000));
+        QCOMPARE(up_to_date_spy.count(), 1);
+    }
+
+    // 4. HTTP 429 and HTTP 403 with X-RateLimit-Remaining: 0 -> rate-limit checkFailed.
+    for (const int status : { 429, 403 }) {
+        StubResponseSpec spec;
+        spec.http_status = status;
+        spec.error = QNetworkReply::ContentAccessDenied;
+        spec.error_string = QStringLiteral("Rate limited");
+        if (status == 403) {
+            spec.headers.emplace_back("X-RateLimit-Remaining", "0");
+        }
+        queue->push_back(std::move(spec));
+
+        QSignalSpy failed_spy(&updater, &AutoUpdater::checkFailed);
+        QSignalSpy finished_spy(&updater, &AutoUpdater::updateCheckFinished);
+        updater.checkUpdate(api_url);
+        QVERIFY(finished_spy.wait(2000));
+        QCOMPARE(failed_spy.count(), 1);
+        QVERIFY(failed_spy.at(0).at(0).toString().contains(QStringLiteral("rate limit"), Qt::CaseInsensitive));
+    }
+
+    // 5. Final URL downgraded to http:// -> non-HTTPS redirect checkFailed.
+    {
+        StubResponseSpec spec;
+        spec.http_status = 200;
+        spec.final_url = QUrl(QStringLiteral("http://insecure.example.com/latest"));
+        spec.chunks = { QByteArrayLiteral("{}") };
+        queue->push_back(std::move(spec));
+
+        QSignalSpy failed_spy(&updater, &AutoUpdater::checkFailed);
+        QSignalSpy finished_spy(&updater, &AutoUpdater::updateCheckFinished);
+        updater.checkUpdate(api_url);
+        QVERIFY(finished_spy.wait(2000));
+        QCOMPARE(failed_spy.count(), 1);
+        QVERIFY(failed_spy.at(0).at(0).toString().contains(QStringLiteral("non-HTTPS")));
+    }
+
+    // 6. Stalled reply triggers NetworkWorker inactivity timeout -> checkFailed.
+    {
+        StubResponseSpec spec;
+        spec.http_status = 200;
+        spec.hang_without_finish = true;
+        queue->push_back(std::move(spec));
+
+        QSignalSpy failed_spy(&updater, &AutoUpdater::checkFailed);
+        QSignalSpy finished_spy(&updater, &AutoUpdater::updateCheckFinished);
+        updater.checkUpdate(api_url);
+        QVERIFY(finished_spy.wait(2000));
+        QCOMPARE(failed_spy.count(), 1);
+        QVERIFY(failed_spy.at(0).at(0).toString().contains(QStringLiteral("timed out")));
     }
 }
 
