@@ -7120,7 +7120,7 @@ void TestGuiWorkflows::testPonytailAuditWave4SecurityUiAndDialogCoverage()
                 QStringLiteral("prefix-") + hostile_project + QStringLiteral("-suffix") },
             { QStringLiteral("printf '%s' \"`printf '%s' \\\"\\`printf '%s' \\\\\\\"%projectfile\\\\\\\"\\`\\\"`\""),
                 hostile_project },
-            { QStringLiteral("printf '%s' \"$(case a in a) printf '%s' \"%projectfile\" ;; esac)\""),
+            { QStringLiteral("printf '%s' \"$(case a in (a) printf '%s' \"%projectfile\" ;; esac)\""),
                 hostile_project },
         } };
         for (const ShellCase& test_case : cases) {
@@ -7138,6 +7138,41 @@ void TestGuiWorkflows::testPonytailAuditWave4SecurityUiAndDialogCoverage()
             QCOMPARE(stdout_text, test_case.expected_output);
 #endif
         }
+
+        // Also verify unbalanced POSIX-2008 `case a in a)` inside `$(...)` keeps the
+        // inner quote frame active without prematurely closing `$(...)`. macOS `/bin/sh`
+        // (GNU Bash 3.2) lacks parser support for unbalanced `a)` inside `$(...)`, so
+        // assert exact expansion unconditionally and run `/bin/sh` only when supported.
+        const QString unbalanced_case_template = QStringLiteral("printf '%s' \"$(case a in a) printf '%s' \"%projectfile\" ;; esac)\"");
+        const QString unbalanced_case_expanded = ExternalCommand::expandMacros(
+            unbalanced_case_template, hostile_project, QString(), QString(), /*quote_paths=*/true);
+#ifndef Q_OS_WIN
+        const QString expected_quoted_hostile = ExternalCommand::expandMacros(
+            QStringLiteral("%projectfile"), hostile_project, QString(), QString(), /*quote_paths=*/true);
+        const QString expected_unbalanced = QStringLiteral("printf '%s' \"$(case a in a) printf '%s' ")
+            + expected_quoted_hostile
+            + QStringLiteral(" ;; esac)\"");
+        QCOMPARE(unbalanced_case_expanded, expected_unbalanced);
+
+        QProcess probe;
+        probe.start(QStringLiteral("/bin/sh"), { QStringLiteral("-c"), QStringLiteral("printf '%s' \"$(case a in a) printf '%s' ok ;; esac)\"") });
+        const bool sh_supports_unbalanced_case_in_cmdsubst = probe.waitForFinished(5000)
+            && probe.exitStatus() == QProcess::NormalExit
+            && probe.exitCode() == 0
+            && probe.readAllStandardOutput() == QByteArrayLiteral("ok")
+            && probe.readAllStandardError().isEmpty();
+        if (sh_supports_unbalanced_case_in_cmdsubst) {
+            QProcess shell;
+            shell.start(QStringLiteral("/bin/sh"), { QStringLiteral("-c"), unbalanced_case_expanded });
+            QVERIFY2(shell.waitForFinished(5000), qPrintable(unbalanced_case_expanded));
+            QCOMPARE(shell.exitStatus(), QProcess::NormalExit);
+            QCOMPARE(shell.exitCode(), 0);
+            QVERIFY2(!QFile::exists(sentinel), qPrintable(unbalanced_case_expanded));
+            QCOMPARE(QString::fromUtf8(shell.readAllStandardOutput()), hostile_project);
+        }
+#else
+        QVERIFY(!unbalanced_case_expanded.isEmpty());
+#endif
     }
 
     // ------------------------------------------------------------------------
