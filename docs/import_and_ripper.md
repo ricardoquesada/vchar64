@@ -18,7 +18,7 @@ VChar64 opens and imports classic Commodore 64 formats, modern bitmap images, an
 | **VICE Snapshot Studio** | `.vsf` (`C64` / `C128`) | `File -> Import VICE Snapshot...` or Drag & Drop | Auto-detecting and ripping or merging charsets, `1×1`–`16×16` tilesets, RAM colors, materials, cropped world maps, and 8 KiB bitmaps across C64 and C128 RAM banks. |
 | **Modern Images & PETSCII** | `.png`, `.bmp`, `.jpg`, `.gif` | `File -> Import Image (PNG/BMP/JPG)...` | Converting hand-drawn pixel art, concept paintings, or photos into C64 Text, Bitmap, or PETSCII screens. |
 | **Koala Painter** | `.koa`, `.kla` | `File -> Import Koala Image...` or Drag & Drop | Editing or repurposing `10,002` / `10,003`-byte C64 multicolor bitmaps. |
-| **TrueType / OpenType Font** | `.ttf`, `.otf` | `File -> Import TTF Font...` | Generating proportional `8×8`..`32×32` game fonts with automatic kerning tables for title screens and RPG dialogue. |
+| **TrueType / OpenType Font** | `.ttf`, `.otf` | `File -> Import TTF Font...` or Drag & Drop | Creates proportional C64 fonts (`8×8` to `256×256 px`) with pixel-aligned or 8-pixel-aligned kerning tables. |
 | **Raw / PRG / Atari Font** | `.raw`, `.bin`, `.prg`, `.64c`, `.fnt` | `File -> Open` or `File -> Import Binary...` | Loading standalone charsets, Atari `.fnt` fonts, or assembling a project from separate charset, map, and color binaries. |
 
 ---
@@ -125,12 +125,14 @@ Select **`File -> Import Image (PNG/BMP/JPG)...`** to convert `.png`, `.bmp`, `.
 
 ## Import TrueType Fonts and Font Kerning
 
-Use the Font Importer and Font Kerning editor when building proportional bitmap fonts for C64 RPG dialogue, intro scrollers, or title screens:
+Open **`File -> Import TTF Font...`** or drop a `.ttf` or `.otf` file onto the main window. The importer converts desktop fonts into C64 charsets, Arbitrary tilesets, initial maps, and proportional kerning tables for RPG dialogue, scrollers, or title screens.
 
-1. Select **`File -> Import TTF Font...`** and pick a system font or load an external `.ttf` or `.otf` file.
-2. Pick a **Characters Preset** (`Uppercase`, `Alphanumeric`, `C64 Screen Codes`, `Printable ASCII`, or `Custom`) and set **Height (chars)** (`1` for `8px`, `2` for `16px`, up to `32`).
-3. Leave **Auto Width** checked to size tiles automatically, choose **Hi-Res** or **Multicolor**, and pick **Optical (Pixel Silhouette)** or **TrueType Native (TTF)** kerning.
-4. Inspect the live glyph grid, character budget (`Chars: 127 / 256`), and **Kerned Preview** banner, then click **Import**.
+### How the Two-Stage Importer Works
+
+`Import TTF Font` runs in two stages so color, threshold, and kerning grid changes update the preview immediately:
+
+1. **Stage 1 — Rasterize and Calibrate**: The importer measures the vertical ink span across your character set so unused leading or descenders do not waste tile height. It aligns all glyphs onto one shared baseline and renders grayscale bitmaps (using 2:1 horizontal averaging in Multicolor modes). VChar64 caches Stage 1 bitmaps up to `64 MiB` so Stage 2 changes do not rasterize the font again.
+2. **Stage 2 — Quantize, Deduplicate, and Kern**: VChar64 converts each `8×8` cell to 1bpp (Hi-Res) or 2bpp (Multicolor) and pins the blank glyph (`$00 × 8`) at character index `0`. It deduplicates identical cells and merges excess cells when you enable **Force fit to char limit**. It then creates a `1:1` Arbitrary tile table, builds the initial map, computes kerning metrics, and enables **Font Kerning** export.
 
 ![TrueType Font Import Dialog](assets/screenshot_import_ttf.png)
 
@@ -138,8 +140,79 @@ Use the Font Importer and Font Kerning editor when building proportional bitmap 
 TrueType Font Importer (`File -> Import TTF Font...`) converting `Arial Bold.ttf` into a `2×2` (`16×16 px`) Hi-Res alphanumeric font with live optical kerning ([`examples/demo_ttf_proportional_font.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_ttf_proportional_font.vchar64proj)).
 ///
 
-5. Open **`Tile -> Font Kerning...`** to test sample phrases live, adjust per-glyph **Left Margin** and **Advance** widths, fine-tune pair **Delta (px)** offsets, or run **Auto-Calculate (Optical)** again.
-6. Export compact kerning and advance tables alongside your charset and tileset (`File -> Export...`) for 6502 or C proportional text renderers.
+### Import TTF Font Options
+
+#### Font Source
+
+| Option | Values / Default | Description |
+| :--- | :--- | :--- |
+| **System Font** | Installed families | Selects an installed font family. VChar64 disables this list when you load an external font file. |
+| **Monospaced only** | Checked *(default)* / Unchecked | Filters **System Font** to fixed-pitch families. VChar64 shows all families if no fixed-pitch fonts exist. |
+| **Load TTF/OTF File...** | `.ttf`, `.otf` | Loads an external font file. Click **Use System Font** to switch back to installed fonts. |
+| **Bold** / **Italic** | Unchecked *(default)* | Applies bold or italic style to the active font. |
+| **Antialias** | Checked *(default)* / Unchecked | Renders grayscale edges before thresholding for smooth 4-shade Multicolor ramps. Uncheck for sharp 1-bit pixel fonts (`NoAntialias`). |
+
+#### Characters
+
+| Option | Values / Default | Description |
+| :--- | :--- | :--- |
+| **Preset** | `Uppercase (Space, A-Z)` *(default)*, `Alphanumeric`, `C64 Screen Codes (0-63)`, `Printable ASCII (32-126)`, `Custom` | Fills **Chars** with a built-in glyph set. **Uppercase** has `27` glyphs (Space at tile `0`), **Alphanumeric** has `47`, **C64 Screen Codes** matches screen codes `0..63`, and **Printable ASCII** has `95` (`0x20..0x7E`). |
+| **Chars** | Ordered Unicode string | Sets the glyph order so tile index `i` maps `1:1` to character `i` (up to `1,024` tiles in Text modes or `4,096` in Bitmap modes). Editing this box switches **Preset** to **Custom**. |
+
+#### Size & Layout
+
+| Option | Values / Default | Description |
+| :--- | :--- | :--- |
+| **Height (chars)** | `1..32` *(default `4` = `32 px`)* | Sets tile height in `8 px` character rows (`8 px` to `256 px`). |
+| **Auto Width** / **Width (chars)** | Checked *(default)* / `1..32` | Computes the narrowest tile width in `8 px` columns that fits the widest glyph plus **Padding** and a `1 px` antialias halo. Uncheck **Auto Width** to set width manually. |
+| **Scale (%)** | `50%..120%` *(default `100%`)* | Scales vertical ink height relative to the usable tile height. Values above `100%` enlarge glyphs and report clipping if ink exceeds tile bounds. |
+| **Padding** | `0..16 px` *(default `1 px`)* | Sets the margin inside each tile and the default tracking gap for optical kerning. |
+| **Alignment** | `Center` *(default)*, `Left`, `Right` | Sets where each glyph sits horizontally inside its tile width. |
+| **Map Layout** | `Specimen Grid` *(default)*, `Single Scroller Row` | **Specimen Grid** wraps tiles into a multi-row grid and pads trailing cells with Space. **Single Scroller Row** places all tiles in one `N×1` row. |
+| **Kerning** | `Optical (Pixel Silhouette)` *(default)*, `TrueType Native (TTF)` | **Optical** reads quantized C64 silhouettes to compute margins, advances, Space width (`35%` of median ink width), and pair deltas (up to `256` non-blank glyphs and `65,535` pairs). **TrueType Native** reads HarfBuzz bearings, advances, and `kern`/`GPOS` pairs with ligatures (`liga`, `clig`) disabled (up to `128` non-blank glyphs). |
+| **Kerning Grid** | `Pixel (Auto: 1px / 2px MC)` *(default)*, `8 px (Bitmap / ORA)`, `8 px (Char-Cell / Text)` | Sets the horizontal alignment step and collision rule for your C64 renderer. |
+
+#### Choosing a Kerning Grid for 6502 Renderers
+
+VChar64 stores proportional placement with three metrics:
+
+```text
+draw_x        = cursor_x - leftMargin
+next_cursor_x = cursor_x + advanceWidth + pairDelta(leftTile, rightTile)
+```
+
+| Kerning Grid | Alignment Step | Collision Rule | Best C64 Renderer |
+| :--- | :--- | :--- | :--- |
+| **Pixel (Auto: 1px / 2px MC)** | `1 px` (Hi-Res) or `2 px` (Multicolor) | Pixel-row silhouette clearance | Pixel-shifted bitmap renderers or pre-shifted scrollers that support arbitrary pixel offsets. |
+| **8 px (Bitmap / ORA)** | Exact multiples of `8 px` (`leftMargin`, `advanceWidth`, Space width, and `deltaPx`) | Pixel-row silhouette clearance | Byte-aligned Bitmap Mode `ORA` blitters. Every glyph draws at `draw_x % 8 == 0` with zero bit-shifting. Overhanging pairs (such as `T`+`o`) tuck by `-8 px` or `-16 px` when pixel rows do not collide. |
+| **8 px (Char-Cell / Text)** | Exact multiples of `8 px` (`leftMargin`, `advanceWidth`, Space width, and `deltaPx`) | Pixel-row clearance plus `8×8` cell non-collision per row (including non-zero ECM banks) | VIC-II `$0400` Screen RAM text-mode renderers that skip blank char `0`. Pairs (such as `T`+`A` or `L`+`T`) tuck by `-8 px` or `-16 px` only when no two non-blank `8×8` cells share a `(col, row)`. |
+
+!!! tip "Use `Left` Alignment with 8-Pixel Kerning Grids"
+    When you select **8 px (Bitmap / ORA)** or **8 px (Char-Cell / Text)**, set **Alignment** to **Left**. Left alignment keeps narrow glyphs (such as `'I'`) inside one `8 px` column instead of two. That gives tighter spacing and uses fewer unique `8×8` characters. In **TrueType Native** mode, both 8 px grids snap native advances and deltas to 8-pixel steps and clamp negative tucks against the active Bitmap or Char-Cell clearance limit.
+
+#### VIC-II Mode & Colors
+
+| Option | Values / Default | Description |
+| :--- | :--- | :--- |
+| **Mode** | `Hi-Res` *(default)*, `Bitmap Hi-Res`, `Multicolor`, `Bitmap Multicolor` | Selects 1bpp (`Hi-Res`) or 2bpp 4-shade (`Multicolor`) output and the char limit (`256` in Text modes, `4,096` in Bitmap modes). TTF import does not support Extended Color Mode (ECM). |
+| **Threshold** | `1..255` *(default `128`)* | Sets the 1bpp cutoff in Hi-Res modes, or biases the three 2bpp shade cutpoints in Multicolor modes. Zero coverage always maps to background (`pen 00`). |
+| **Color Swatches (`BG`, `FG`, `MC1`, `MC2`)** | C64 colors `0..15` (`FG` `0..7` in Text Multicolor) | Click any visible swatch to pick live C64 colors. VChar64 shows `MC1` and `MC2` only in Multicolor modes. |
+| **Force fit to char limit** | Unchecked *(default)* | VChar64 disables **Import** when unique `8×8` cells exceed the mode limit (`256` or `4,096`). Enable this option to merge similar cells down to budget while keeping blank char `0` pinned. |
+
+#### Live Preview, Grid & Stats
+
+- **Live C64 Preview & Grid**: Shows the quantized tile sheet with **Grid** set to **Off**, **Tile Grid**, or **Char Grid (8x8)**.
+- **Kerned Preview**: Type up to `128` characters to inspect live proportional spacing and pair kerning.
+- **Stats & Warnings**: Shows tile size (`WxH chars` and pixels), tile count, unique and merged char counts, and kerning pair counts. It also shows warnings for clipped glyphs or char-limit overflow, plus tips when a font lacks native kern tables or uses non-Left alignment with an 8 px grid.
+
+### Fine-Tuning in the Font Kerning Editor (`Tile -> Font Kerning...`)
+
+Open **`Tile -> Font Kerning...`** on any imported or hand-drawn font project to adjust spacing before export. Click **OK** to commit all edits as one undoable command, or click **Cancel** to discard changes:
+
+- **Interactive Preview Strip**: Type sample text, pick `1x..4x` **Zoom**, toggle **Show Guides**, or enable 60 FPS **Scroll**. Click a seam between two glyphs to select that pair, then press `Left` or `Right` to nudge it. Pixel mode nudges by `±1 px` (`±4 px` with `Shift`), and 8 px modes nudge by `±8 px` (`±16 px` with `Shift`).
+- **Optical Kerning Toolbar**: Set **Tracking (px)** (`0..64`), **Min Delta (px)** (`1..16`), and **Grid** (`Pixel (Auto)`, `8 px (Bitmap)`, or `8 px (Char-Cell)`). Click **Auto-Calculate (Optical)** to recompute metrics while keeping character labels. Selecting an 8 px **Grid** also sets the **Delta (px)** spinbox step to `8 px`.
+- **Glyph Metrics & Kerning Pairs Tables**: Edit **Char**, **Left Margin (px)**, and **Advance (px)** inline, and filter pairs by tile `#`, character, or digram (such as `AV`). Set **Delta (px)** to `0` to delete a pair, or click **Clear Pairs** or **Disable Kerning**.
+- **Exporting Kerning Data**: Export compact kerning tables with your charset and tileset via **`File -> Export As...`** or `vchar64-cli --sections kerning`. See [Export, Assemblers & CLI](export_and_cli.md#exportable-sections).
 
 ![Font Kerning Editor Dialog](assets/screenshot_font_kerning.png)
 
