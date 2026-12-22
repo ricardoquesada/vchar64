@@ -1386,6 +1386,95 @@ void TestFontImporter::testOpticalAndTrueTypeKerningAssembly()
         QVERIFY((state.exportProperties().features & State::EXPORT_FEATURE_KERNING) != 0U);
         QCOMPARE(state.exportProperties().addresses[5], uint16_t { 0x5000U });
     }
+
+    // 5. 8-pixel grid alignment (`kEightPxBitmap` and `kEightPxCharCell`) with both Optical and TrueType Native.
+    {
+        vchar64::RasterizedFontSet font_set;
+        font_set.tileWidthChars = 4;
+        font_set.tileHeightChars = 4;
+        font_set.cellPixelWidth = 8;
+
+        // Tile 0: Space (blank).
+        vchar64::RasterizedGlyphBitmap space_glyph = MakeSyntheticRasterizedGlyph(U' ', 4, 4, 8);
+
+        // Tile 1: 'T' left-aligned (crossbar y=0..3 x=0..21, stem y=4..31 x=8..13).
+        vchar64::RasterizedGlyphBitmap glyph_t = MakeSyntheticRasterizedGlyph(U'T', 4, 4, 8);
+        FillCoverageRect(glyph_t.coverage, 0, 0, 21, 3);
+        FillCoverageRect(glyph_t.coverage, 8, 4, 13, 31);
+
+        // Tile 2: 'A' left-aligned with blank cell (0,0) (apex y=0..7 x=8..15, body y=8..31 x=0..21).
+        vchar64::RasterizedGlyphBitmap glyph_a = MakeSyntheticRasterizedGlyph(U'A', 4, 4, 8);
+        FillCoverageRect(glyph_a.coverage, 8, 0, 15, 7);
+        FillCoverageRect(glyph_a.coverage, 0, 8, 21, 31);
+
+        // Tile 3: 'o' left-aligned starting at y=6..31 x=0..15 (occupies sub_y=0 cell, clears y=0..3 pixels).
+        vchar64::RasterizedGlyphBitmap glyph_o = MakeSyntheticRasterizedGlyph(U'o', 4, 4, 8);
+        FillCoverageRect(glyph_o.coverage, 0, 6, 15, 31);
+
+        font_set.glyphs.push_back(std::move(space_glyph));
+        font_set.glyphs.push_back(std::move(glyph_t));
+        font_set.glyphs.push_back(std::move(glyph_a));
+        font_set.glyphs.push_back(std::move(glyph_o));
+        font_set.nativeLeftBearingsPx = { 0, 0, 0, 0 };
+        font_set.nativeAdvancesPx = { 10, 23, 22, 16 };
+        // Native pairs: ('T','A', -18) should clamp to -8; ('T','o', -10) should be -8 in Bitmap and 0 in Char-Cell;
+        // ('A','T', -5) truncates toward zero to 0; ('o','A', +10) snaps to +8.
+        font_set.nativeKerningPairs = {
+            vchar64::KerningPair { 1U, 2U, -18 },
+            vchar64::KerningPair { 1U, 3U, -10 },
+            vchar64::KerningPair { 2U, 1U, -5 },
+            vchar64::KerningPair { 3U, 2U, 10 },
+        };
+
+        // 5a. Optical + kEightPxCharCell.
+        vchar64::FontImportOptions optical_cell_options;
+        optical_cell_options.characterMode = State::CHARACTER_MODE_HIRES;
+        optical_cell_options.paddingPx = 1;
+        optical_cell_options.kerningAlgorithm = vchar64::FontKerningAlgorithm::kOptical;
+        optical_cell_options.kerningGridAlignment = vchar64::FontKerningGridAlignment::kEightPxCharCell;
+
+        const vchar64::Result<vchar64::FontImportOutput> optical_cell_result = vchar64::convertRasterizedFontToState(font_set, optical_cell_options);
+        QVERIFY2(optical_cell_result.isOk(), qPrintable(optical_cell_result.errorMessage()));
+        const vchar64::FontKerningTable& optical_cell_table = optical_cell_result.value().state->fontKerning();
+        QCOMPARE(optical_cell_table.pairDelta(1U, 2U), int16_t { -8 });
+        QCOMPARE(optical_cell_table.pairDelta(1U, 3U), int16_t { 0 });
+
+        // 5b. TrueType Native + kEightPxBitmap.
+        vchar64::FontImportOptions ttf_bitmap_options;
+        ttf_bitmap_options.characterMode = State::CHARACTER_MODE_HIRES;
+        ttf_bitmap_options.paddingPx = 1;
+        ttf_bitmap_options.kerningAlgorithm = vchar64::FontKerningAlgorithm::kTrueType;
+        ttf_bitmap_options.kerningGridAlignment = vchar64::FontKerningGridAlignment::kEightPxBitmap;
+
+        const vchar64::Result<vchar64::FontImportOutput> ttf_bitmap_result = vchar64::convertRasterizedFontToState(font_set, ttf_bitmap_options);
+        QVERIFY2(ttf_bitmap_result.isOk(), qPrintable(ttf_bitmap_result.errorMessage()));
+        const vchar64::FontKerningTable& ttf_bitmap_table = ttf_bitmap_result.value().state->fontKerning();
+        for (const vchar64::GlyphSpacingMetric& glyph : ttf_bitmap_table.glyphs) {
+            QCOMPARE(static_cast<int>(glyph.leftMargin) % 8, 0);
+            QCOMPARE(static_cast<int>(glyph.advanceWidth) % 8, 0);
+            QVERIFY(glyph.advanceWidth >= 8U);
+        }
+        QCOMPARE(ttf_bitmap_table.pairDelta(1U, 2U), int16_t { -8 });
+        QCOMPARE(ttf_bitmap_table.pairDelta(1U, 3U), int16_t { -8 });
+        QCOMPARE(ttf_bitmap_table.pairDelta(2U, 1U), int16_t { 0 });
+        QCOMPARE(ttf_bitmap_table.pairDelta(3U, 2U), int16_t { 8 });
+
+        // 5c. TrueType Native + kEightPxCharCell: ('T','o') blocked to 0 while ('T','A') keeps -8.
+        vchar64::FontImportOptions ttf_cell_options = ttf_bitmap_options;
+        ttf_cell_options.kerningGridAlignment = vchar64::FontKerningGridAlignment::kEightPxCharCell;
+
+        const vchar64::Result<vchar64::FontImportOutput> ttf_cell_result = vchar64::convertRasterizedFontToState(font_set, ttf_cell_options);
+        QVERIFY2(ttf_cell_result.isOk(), qPrintable(ttf_cell_result.errorMessage()));
+        const vchar64::FontKerningTable& ttf_cell_table = ttf_cell_result.value().state->fontKerning();
+        for (const vchar64::GlyphSpacingMetric& glyph : ttf_cell_table.glyphs) {
+            QCOMPARE(static_cast<int>(glyph.leftMargin) % 8, 0);
+            QCOMPARE(static_cast<int>(glyph.advanceWidth) % 8, 0);
+            QVERIFY(glyph.advanceWidth >= 8U);
+        }
+        QCOMPARE(ttf_cell_table.pairDelta(1U, 2U), int16_t { -8 });
+        QCOMPARE(ttf_cell_table.pairDelta(1U, 3U), int16_t { 0 });
+        QCOMPARE(ttf_cell_table.pairDelta(3U, 2U), int16_t { 8 });
+    }
 }
 
 QTEST_GUILESS_MAIN(TestFontImporter)

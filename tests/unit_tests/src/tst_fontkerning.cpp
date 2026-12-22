@@ -303,6 +303,7 @@ private slots:
     void testVChar64V6KernChunkRoundTripAndHardening();
     void testKerningExportersAllFourLayoutsAndFailFastErrors();
     void testOpticalKerningMixedPerCharDefMulticolorSubCells();
+    void testOpticalKerningEightPxBitmapAndCharCellModes();
     void testMapSampleTextRespectsCustomKeyMaps();
 };
 
@@ -2751,6 +2752,180 @@ void TestFontKerning::testOpticalKerningMixedPerCharDefMulticolorSubCells()
     QCOMPARE(result.table.glyphs.size(), size_t { 1U });
     QCOMPARE(result.table.glyphs[0].leftMargin, int16_t { 7 });
     QCOMPARE(result.table.glyphs[0].advanceWidth, uint16_t { 5U });
+}
+
+void TestFontKerning::testOpticalKerningEightPxBitmapAndCharCellModes()
+{
+    // 1. 4x4 (32x32 px) Hi-Res fixture highlighting the exact differences between
+    //    kEightPxBitmap (pixel-row clearance for ORA blits) and kEightPxCharCell
+    //    (8x8 character-cell non-collision for pure VIC-II Screen RAM text mode).
+    {
+        State state;
+        State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(256);
+        constexpr int kTileCount = 7;
+        constexpr int kTileWidthChars = 4;
+        constexpr int kTileHeightChars = 4;
+        constexpr int kTileArea = kTileWidthChars * kTileHeightChars;
+
+        // Tile 0: 'T' left-aligned: crossbar y=0..3 x=0..21 (cols 0..2), stem y=4..31 x=8..13 (col 1).
+        FillOneBppRect(charset, 0 * kTileArea, kTileWidthChars, 0, 0, 21, 3);
+        FillOneBppRect(charset, 0 * kTileArea, kTileWidthChars, 8, 4, 13, 31);
+
+        // Tile 1: 'A' left-aligned with completely blank cell (col 0, row 0):
+        //   sub_y=0 (y=0..7): apex x=8..15 (col 1 only -> col 0 is BLANK!)
+        //   sub_y=1..3 (y=8..31): body x=0..21 (cols 0..2).
+        //   Cleanly interlocks with 'T' by -8 px in BOTH kEightPxBitmap AND kEightPxCharCell!
+        FillOneBppRect(charset, 1 * kTileArea, kTileWidthChars, 8, 0, 15, 7);
+        FillOneBppRect(charset, 1 * kTileArea, kTileWidthChars, 0, 8, 21, 31);
+
+        // Tile 2: 'o' left-aligned starting at y=6..31, x=0..15 (cols 0..1):
+        //   Pixels at y=6..7 fall inside cell row sub_y=0!
+        //   - kEightPxBitmap: T crossbar (y=0..3, dilated y<=5) does NOT overlap y=6..31 -> tucks -8 px!
+        //   - kEightPxCharCell: both T (col 2) and o (col 0) occupy cell row sub_y=0 -> blocked (0 px)!
+        FillOneBppRect(charset, 2 * kTileArea, kTileWidthChars, 0, 6, 15, 31);
+
+        // Tile 3: 'I' left-aligned narrow glyph x=0..5, y=0..31 -> leftMargin=0, advance=8 (1 char col).
+        FillOneBppRect(charset, 3 * kTileArea, kTileWidthChars, 0, 0, 5, 31);
+
+        // Tile 4: 'i' centered narrow glyph x=13..18, y=0..31 (straddles col 1/2 seam):
+        //   leftMargin snaps down to 8 (skips blank col 0), occupied=18-8+1+1=12 -> advance=16 (2 cols).
+        FillOneBppRect(charset, 4 * kTileArea, kTileWidthChars, 13, 0, 18, 31);
+
+        // Tile 5: ' ' blank Space -> advance snapped to exact multiple of 8 (>= 8).
+
+        // Tile 6: 'L' left-aligned: vertical stem y=0..23 x=0..5 (col 0), bottom foot y=24..31 x=0..21 (cols 0..2).
+        //   Followed by 'T' (crossbar y=0..3, stem y=4..31 x=8..13 -> col 0 blank on sub_y=1..3):
+        //   On sub_y=0..2, L only occupies col 0; on sub_y=3, T only occupies col 1 (col 0 blank) ->
+        //   'L' (advance=24) + 'T' tucks by -8 px (or -16 px if room! Here col 2 of L on sub_y=3 vs col 1 of T -> (2+1-1)*8=16 -> -8 px!).
+        FillOneBppRect(charset, 6 * kTileArea, kTileWidthChars, 0, 0, 5, 23);
+        FillOneBppRect(charset, 6 * kTileArea, kTileWidthChars, 0, 24, 21, 31);
+
+        const State::TileProperties tile_properties {
+            QSize(kTileWidthChars, kTileHeightChars),
+            1,
+            State::TILE_LAYOUT_ARBITRARY,
+            kTileCount
+        };
+        QVERIFY(state.assignImportedBuffers(
+            charset,
+            State::makeDefaultTileColorsBuffer(),
+            QSize(4, 2),
+            { State::MapBuffer(8U, uint16_t { 0U }) },
+            { },
+            tile_properties,
+            BuildContiguousTileTable(kTileCount, kTileWidthChars, kTileHeightChars),
+            State::CHARACTER_MODE_HIRES));
+
+        const std::vector<char32_t> labels = { U'T', U'A', U'o', U'I', U'i', U' ', U'L' };
+
+        // A. kEightPxBitmap mode.
+        vchar64::OpticalKerningOptions bitmap_options;
+        bitmap_options.trackingPx = 1;
+        bitmap_options.gridAlignment = vchar64::FontKerningGridAlignment::kEightPxBitmap;
+        const vchar64::OpticalKerningResult bitmap_result = vchar64::computeOpticalFontKerning(state, bitmap_options, &labels);
+
+        QVERIFY(bitmap_result.table.enabled);
+        for (const vchar64::GlyphSpacingMetric& glyph : bitmap_result.table.glyphs) {
+            QCOMPARE(static_cast<int>(glyph.leftMargin) % 8, 0);
+            QCOMPARE(static_cast<int>(glyph.advanceWidth) % 8, 0);
+            QVERIFY(glyph.advanceWidth >= 8U);
+        }
+        for (const vchar64::KerningPair& pair : bitmap_result.table.pairs) {
+            QCOMPARE(static_cast<int>(pair.deltaPx) % 8, 0);
+            QVERIFY(pair.deltaPx < 0);
+        }
+
+        // Verify per-glyph snapped leftMargins and advances.
+        QCOMPARE(bitmap_result.table.glyphs[0], (vchar64::GlyphSpacingMetric { 0, 24U, U'T' }));
+        QCOMPARE(bitmap_result.table.glyphs[1], (vchar64::GlyphSpacingMetric { 0, 24U, U'A' }));
+        QCOMPARE(bitmap_result.table.glyphs[2], (vchar64::GlyphSpacingMetric { 0, 24U, U'o' }));
+        QCOMPARE(bitmap_result.table.glyphs[3], (vchar64::GlyphSpacingMetric { 0, 8U, U'I' }));
+        QCOMPARE(bitmap_result.table.glyphs[4], (vchar64::GlyphSpacingMetric { 8, 16U, U'i' }));
+        QCOMPARE(bitmap_result.table.glyphs[5].leftMargin, int16_t { 0 });
+        QCOMPARE(bitmap_result.table.glyphs[5].advanceWidth, uint16_t { 8U });
+        QCOMPARE(bitmap_result.table.glyphs[6], (vchar64::GlyphSpacingMetric { 0, 24U, U'L' }));
+
+        // 'T' + 'A' tucks -8 px; 'T' + 'o' tucks -8 px in Bitmap ORA mode; 'L' + 'T' tucks -8 px.
+        QCOMPARE(bitmap_result.table.pairDelta(0U, 1U), int16_t { -8 });
+        QCOMPARE(bitmap_result.table.pairDelta(0U, 2U), int16_t { -8 });
+        QCOMPARE(bitmap_result.table.pairDelta(6U, 0U), int16_t { -8 });
+        // 1-char-wide 'I' (advance=8) never tucks to 0 advance.
+        QCOMPARE(bitmap_result.table.pairDelta(3U, 1U), int16_t { 0 });
+
+        // B. kEightPxCharCell mode.
+        vchar64::OpticalKerningOptions cell_options = bitmap_options;
+        cell_options.gridAlignment = vchar64::FontKerningGridAlignment::kEightPxCharCell;
+        const vchar64::OpticalKerningResult cell_result = vchar64::computeOpticalFontKerning(state, cell_options, &labels);
+
+        QVERIFY(cell_result.table.enabled);
+        for (const vchar64::GlyphSpacingMetric& glyph : cell_result.table.glyphs) {
+            QCOMPARE(static_cast<int>(glyph.leftMargin) % 8, 0);
+            QCOMPARE(static_cast<int>(glyph.advanceWidth) % 8, 0);
+            QVERIFY(glyph.advanceWidth >= 8U);
+        }
+        for (const vchar64::KerningPair& pair : cell_result.table.pairs) {
+            QCOMPARE(static_cast<int>(pair.deltaPx) % 8, 0);
+            QVERIFY(pair.deltaPx < 0);
+        }
+
+        // 'T' + 'A' still cleanly interlocks by -8 px (zero 8x8 cell collisions!).
+        QCOMPARE(cell_result.table.pairDelta(0U, 1U), int16_t { -8 });
+        // 'L' + 'T' still cleanly interlocks by -8 px (zero 8x8 cell collisions!).
+        QCOMPARE(cell_result.table.pairDelta(6U, 0U), int16_t { -8 });
+        // 'T' + 'o' is BLOCKED (0 px) in Char-Cell mode because both occupy cell row sub_y=0!
+        QCOMPARE(cell_result.table.pairDelta(0U, 2U), int16_t { 0 });
+
+        // C. minAbsDeltaPx = 16 filters out -8 px pairs cleanly.
+        vchar64::OpticalKerningOptions strict_options = bitmap_options;
+        strict_options.minAbsDeltaPx = 16;
+        const vchar64::OpticalKerningResult strict_result = vchar64::computeOpticalFontKerning(state, strict_options, &labels);
+        QCOMPARE(strict_result.table.pairDelta(0U, 1U), int16_t { 0 });
+        QCOMPARE(strict_result.table.pairDelta(0U, 2U), int16_t { 0 });
+    }
+
+    // 2. Extended Color Mode (ECM): non-zero background bank in an empty-foreground cell
+    //    must count as an occupied 8x8 cell in kEightPxCharCell so Screen RAM tiles do not clobber it.
+    {
+        State ecm_state;
+        State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(256);
+        // Char 0: blank. Char 1: solid block (0xFF).
+        WriteCharGlyph(charset, 1, State::CharGlyph { 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU });
+
+        // 2x2 Arbitrary ECM tiles:
+        // Tile 0: (0,0)=char 1, (1,0)=char 1, (0,1)=char 1, (1,1)=char 0 (blank, bank 0).
+        // Tile 1: (0,0)=char 64 (blank glyph 0, BUT ECM bank 1!), (1,0)=char 1, (0,1)=char 1, (1,1)=char 1.
+        const std::vector<uint16_t> tile_table = {
+            1U,
+            1U,
+            1U,
+            0U,
+            64U,
+            1U,
+            1U,
+            1U,
+        };
+        const State::TileProperties tile_properties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 2 };
+        QVERIFY(ecm_state.assignImportedBuffers(
+            charset,
+            State::makeDefaultTileColorsBuffer(),
+            QSize(2, 1),
+            { State::MapBuffer { 0U, 1U } },
+            { },
+            tile_properties,
+            tile_table,
+            State::CHARACTER_MODE_EXTENDED_COLOR));
+
+        vchar64::OpticalKerningOptions ecm_cell_options;
+        ecm_cell_options.trackingPx = 0;
+        ecm_cell_options.gridAlignment = vchar64::FontKerningGridAlignment::kEightPxCharCell;
+        const vchar64::OpticalKerningResult ecm_result = vchar64::computeOpticalFontKerning(ecm_state, ecm_cell_options);
+
+        // Because Tile 1's (0,0) has ECM bank 1 (char 64), it occupies col 0 on sub_y=0;
+        // Tile 0 + Tile 1 MUST NOT tuck by -8 px!
+        QCOMPARE(ecm_result.table.glyphs[1].leftMargin, int16_t { 0 });
+        QCOMPARE(ecm_result.table.glyphs[1].advanceWidth, uint16_t { 16U });
+        QCOMPARE(ecm_result.table.pairDelta(0U, 1U), int16_t { 0 });
+    }
 }
 
 void TestFontKerning::testMapSampleTextRespectsCustomKeyMaps()

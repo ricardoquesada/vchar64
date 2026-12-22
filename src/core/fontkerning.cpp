@@ -37,12 +37,32 @@ namespace {
 constexpr char32_t kMaxUnicodeScalar = 0x10FFFFU;
 constexpr char32_t kSurrogateMin = 0xD800U;
 constexpr char32_t kSurrogateMax = 0xDFFFU;
+constexpr int kCharPixelDimension = 8;
 constexpr int kMaxBinaryGlyphCount = 65535;
 constexpr uint8_t kBinaryFlagIndexWidth16 = 0x01U;
 constexpr uint8_t kBinaryFlagMetricWidth16 = 0x02U;
 
-// Holds normalized left and dilated right contours for one non-blank tile
-// inside the bounded optical pair-search pool.
+// Rounds a non-negative pixel distance up to the nearest multiple of 8.
+[[nodiscard]] constexpr int RoundUpToEightPx(int value_px) noexcept
+{
+    if (value_px <= 0) {
+        return 0;
+    }
+    return ((value_px + kCharPixelDimension - 1) / kCharPixelDimension) * kCharPixelDimension;
+}
+
+// Rounds a non-negative pixel distance to the nearest multiple of 8 (ties round up).
+[[nodiscard]] constexpr int RoundNearestEightPx(int value_px) noexcept
+{
+    if (value_px <= 0) {
+        return 0;
+    }
+    return ((value_px + (kCharPixelDimension / 2)) / kCharPixelDimension) * kCharPixelDimension;
+}
+
+// Holds normalized left and dilated right contours (plus optional 8x8 cell
+// row contours for text-mode clearance) for one non-blank tile inside the
+// bounded optical pair-search pool.
 struct OpticalPairGlyph {
     int tile_index = 0;
     bool is_multicolor = false;
@@ -50,6 +70,8 @@ struct OpticalPairGlyph {
     int advance_width = 0;
     std::vector<int> left_col;
     std::vector<int> dilated_right;
+    std::vector<int> cell_left;
+    std::vector<int> cell_right;
 };
 
 // Replaces UTF-16 surrogates and values above U+10FFFF with 0U. Returns a valid
@@ -155,11 +177,14 @@ void WriteUnsignedValue(
     }
 }
 
-// Extracts per-row left and right foreground ink bounds (or -1 for blank rows)
-// across all in-range Arbitrary or Formulaic sub-cells of `tile_index`,
-// resolving ECM bank bits via `effectiveCharIndex()` and per-character-definition
-// multicolor flags when enabled. Returns true when the tile contains ink and
-// writes tight `out_min_x`, `out_max_x`, and `out_tile_has_multicolor`.
+// Extracts per-row left and right foreground ink bounds (and per-char-row 8x8
+// cell occupancy bounds, or -1 for blank rows) across all in-range Arbitrary or
+// Formulaic sub-cells of `tile_index`, resolving ECM bank bits via
+// `effectiveCharIndex()` and per-character-definition multicolor flags when
+// enabled. When `include_ecm_background_cells` is true, non-zero ECM background
+// banks also mark their 8x8 sub-cell occupied so text-mode cell kerning never
+// overwrites visible background tiles. Returns true when the tile contains ink
+// and writes tight `out_min_x`, `out_max_x`, and `out_tile_has_multicolor`.
 [[nodiscard]] bool ExtractTileRowExtents(
     const State& state,
     int tile_index,
@@ -168,21 +193,27 @@ void WriteUnsignedValue(
     int active_char_count,
     bool is_per_char_def,
     bool default_multicolor,
+    bool include_ecm_background_cells,
     std::vector<int>& row_left,
     std::vector<int>& row_right,
+    std::vector<int>& cell_left,
+    std::vector<int>& cell_right,
     int& out_min_x,
     int& out_max_x,
     bool& out_tile_has_multicolor) noexcept
 {
     std::fill(row_left.begin(), row_left.end(), -1);
     std::fill(row_right.begin(), row_right.end(), -1);
+    std::fill(cell_left.begin(), cell_left.end(), -1);
+    std::fill(cell_right.begin(), cell_right.end(), -1);
 
-    int min_x = tile_width_chars * 8;
+    int min_x = tile_width_chars * kCharPixelDimension;
     int max_x = -1;
     out_tile_has_multicolor = is_per_char_def ? false : default_multicolor;
 
     for (int sub_y = 0; sub_y < tile_height_chars; ++sub_y) {
-        const int base_y = sub_y * 8;
+        const int base_y = sub_y * kCharPixelDimension;
+        const size_t cell_row = static_cast<size_t>(sub_y);
         for (int sub_x = 0; sub_x < tile_width_chars; ++sub_x) {
             const int char_index = state.getTileCharIndex(tile_index, sub_x, sub_y);
             if (char_index < 0 || char_index >= active_char_count) {
@@ -194,56 +225,86 @@ void WriteUnsignedValue(
             if (sub_is_multicolor) {
                 out_tile_has_multicolor = true;
             }
-            const int effective_char = state.effectiveCharIndex(char_index);
-            const uint8_t* const glyph_bytes = state.getCharAtIndex(effective_char);
-            if (glyph_bytes == nullptr) {
-                continue;
-            }
 
-            const int base_x = sub_x * 8;
-            for (int local_y = 0; local_y < 8; ++local_y) {
-                const uint8_t row_byte = glyph_bytes[local_y];
-                if (row_byte == 0U) {
+            const int base_x = sub_x * kCharPixelDimension;
+            bool sub_cell_occupied = false;
+
+            if (include_ecm_background_cells
+                && (((static_cast<unsigned int>(char_index) >> 6U) & 0x03U) != 0U)) {
+                sub_cell_occupied = true;
+                const int cell_right_px = base_x + kCharPixelDimension - 1;
+                for (int local_y = 0; local_y < kCharPixelDimension; ++local_y) {
+                    const size_t row_y = static_cast<size_t>(base_y + local_y);
+                    if (row_left[row_y] == -1 || base_x < row_left[row_y]) {
+                        row_left[row_y] = base_x;
+                    }
+                    if (cell_right_px > row_right[row_y]) {
+                        row_right[row_y] = cell_right_px;
+                    }
+                }
+                min_x = std::min(min_x, base_x);
+                max_x = std::max(max_x, cell_right_px);
+            } else {
+                const int effective_char = state.effectiveCharIndex(char_index);
+                const uint8_t* const glyph_bytes = state.getCharAtIndex(effective_char);
+                if (glyph_bytes == nullptr) {
                     continue;
                 }
-                const size_t row_y = static_cast<size_t>(base_y + local_y);
-                if (sub_is_multicolor) {
-                    for (int pair_x = 0; pair_x < 4; ++pair_x) {
-                        const unsigned int pair_bits = (static_cast<unsigned int>(row_byte)
-                                                           >> static_cast<unsigned int>(6 - pair_x * 2))
-                            & 0x03U;
-                        if (pair_bits == 0U) {
-                            continue;
-                        }
-                        const int left_px = base_x + pair_x * 2;
-                        const int right_px = left_px + 1;
-                        if (row_left[row_y] == -1 || left_px < row_left[row_y]) {
-                            row_left[row_y] = left_px;
-                        }
-                        if (right_px > row_right[row_y]) {
-                            row_right[row_y] = right_px;
-                        }
-                        min_x = std::min(min_x, left_px);
-                        max_x = std::max(max_x, right_px);
+
+                for (int local_y = 0; local_y < kCharPixelDimension; ++local_y) {
+                    const uint8_t row_byte = glyph_bytes[local_y];
+                    if (row_byte == 0U) {
+                        continue;
                     }
-                } else {
-                    for (int local_x = 0; local_x < 8; ++local_x) {
-                        const unsigned int bit = (static_cast<unsigned int>(row_byte)
-                                                     >> static_cast<unsigned int>(7 - local_x))
-                            & 0x01U;
-                        if (bit == 0U) {
-                            continue;
+                    sub_cell_occupied = true;
+                    const size_t row_y = static_cast<size_t>(base_y + local_y);
+                    if (sub_is_multicolor) {
+                        for (int pair_x = 0; pair_x < 4; ++pair_x) {
+                            const unsigned int pair_bits = (static_cast<unsigned int>(row_byte)
+                                                               >> static_cast<unsigned int>(6 - pair_x * 2))
+                                & 0x03U;
+                            if (pair_bits == 0U) {
+                                continue;
+                            }
+                            const int left_px = base_x + pair_x * 2;
+                            const int right_px = left_px + 1;
+                            if (row_left[row_y] == -1 || left_px < row_left[row_y]) {
+                                row_left[row_y] = left_px;
+                            }
+                            if (right_px > row_right[row_y]) {
+                                row_right[row_y] = right_px;
+                            }
+                            min_x = std::min(min_x, left_px);
+                            max_x = std::max(max_x, right_px);
                         }
-                        const int pixel_x = base_x + local_x;
-                        if (row_left[row_y] == -1 || pixel_x < row_left[row_y]) {
-                            row_left[row_y] = pixel_x;
+                    } else {
+                        for (int local_x = 0; local_x < kCharPixelDimension; ++local_x) {
+                            const unsigned int bit = (static_cast<unsigned int>(row_byte)
+                                                         >> static_cast<unsigned int>(7 - local_x))
+                                & 0x01U;
+                            if (bit == 0U) {
+                                continue;
+                            }
+                            const int pixel_x = base_x + local_x;
+                            if (row_left[row_y] == -1 || pixel_x < row_left[row_y]) {
+                                row_left[row_y] = pixel_x;
+                            }
+                            if (pixel_x > row_right[row_y]) {
+                                row_right[row_y] = pixel_x;
+                            }
+                            min_x = std::min(min_x, pixel_x);
+                            max_x = std::max(max_x, pixel_x);
                         }
-                        if (pixel_x > row_right[row_y]) {
-                            row_right[row_y] = pixel_x;
-                        }
-                        min_x = std::min(min_x, pixel_x);
-                        max_x = std::max(max_x, pixel_x);
                     }
+                }
+            }
+
+            if (sub_cell_occupied) {
+                if (cell_left[cell_row] == -1 || sub_x < cell_left[cell_row]) {
+                    cell_left[cell_row] = sub_x;
+                }
+                if (sub_x > cell_right[cell_row]) {
+                    cell_right[cell_row] = sub_x;
                 }
             }
         }
@@ -259,18 +320,22 @@ void WriteUnsignedValue(
     return true;
 }
 
-// Normalizes row bounds relative to min_x and dilates the right contour across
-// +/-vertical_clearance rows. Preserves -1 for blank rows and returns the
-// contour profile for pairwise fitting.
+// Normalizes pixel-row bounds relative to `left_margin`, dilates the right
+// contour across +/-vertical_clearance rows, and (when `track_cell_contours` is
+// true) normalizes 8x8 cell bounds relative to `left_margin / 8`. Preserves -1
+// for blank rows and returns the contour profile for pairwise fitting.
 [[nodiscard]] OpticalPairGlyph BuildOpticalPairGlyph(
     int tile_index,
     bool is_multicolor,
-    int min_x,
+    int left_margin,
     int ink_width,
     int advance_width,
     int vertical_clearance,
+    bool track_cell_contours,
     const std::vector<int>& row_left,
-    const std::vector<int>& row_right)
+    const std::vector<int>& row_right,
+    const std::vector<int>& cell_left,
+    const std::vector<int>& cell_right)
 {
     const size_t tile_pixel_height = row_left.size();
     OpticalPairGlyph profile;
@@ -284,10 +349,10 @@ void WriteUnsignedValue(
     std::vector<int> normalized_right(tile_pixel_height, -1);
     for (size_t row = 0U; row < tile_pixel_height; ++row) {
         if (row_left[row] != -1) {
-            profile.left_col[row] = row_left[row] - min_x;
+            profile.left_col[row] = row_left[row] - left_margin;
         }
         if (row_right[row] != -1) {
-            normalized_right[row] = row_right[row] - min_x;
+            normalized_right[row] = row_right[row] - left_margin;
         }
     }
 
@@ -303,6 +368,21 @@ void WriteUnsignedValue(
             }
         }
         profile.dilated_right[static_cast<size_t>(row)] = max_right;
+    }
+
+    if (track_cell_contours) {
+        const size_t tile_cell_height = cell_left.size();
+        const int left_char_col = left_margin / kCharPixelDimension;
+        profile.cell_left.assign(tile_cell_height, -1);
+        profile.cell_right.assign(tile_cell_height, -1);
+        for (size_t cell_row = 0U; cell_row < tile_cell_height; ++cell_row) {
+            if (cell_left[cell_row] != -1) {
+                profile.cell_left[cell_row] = cell_left[cell_row] - left_char_col;
+            }
+            if (cell_right[cell_row] != -1) {
+                profile.cell_right[cell_row] = cell_right[cell_row] - left_char_col;
+            }
+        }
     }
 
     return profile;
@@ -579,13 +659,16 @@ OpticalKerningResult computeOpticalFontKerning(
     const State::TileProperties tile_properties = state.tileProperties();
     const int tile_width_chars = std::max(1, tile_properties.size.width());
     const int tile_height_chars = std::max(1, tile_properties.size.height());
-    const int tile_pixel_width = tile_width_chars * 8;
-    const int tile_pixel_height = tile_height_chars * 8;
+    const int tile_pixel_width = tile_width_chars * kCharPixelDimension;
+    const int tile_pixel_height = tile_height_chars * kCharPixelDimension;
     const int active_char_count = state.activeCharCount();
 
     const int base_tracking = std::clamp(options.trackingPx, 0, FontKerningTable::kMaxTrackingPx);
     const int vertical_clearance = std::clamp(tile_pixel_height / 16, 1, 3);
     const int min_abs_option = std::max(1, options.minAbsDeltaPx);
+    const bool is_eight_px_grid = (options.gridAlignment != FontKerningGridAlignment::kPixel);
+    const bool is_char_cell_grid = (options.gridAlignment == FontKerningGridAlignment::kEightPxCharCell);
+    const bool include_ecm_background_cells = is_char_cell_grid && state.isExtendedColorMode();
 
     result.table.enabled = true;
     result.table.defaultTrackingPx = static_cast<uint8_t>(base_tracking);
@@ -597,7 +680,7 @@ OpticalKerningResult computeOpticalFontKerning(
     nonblank_ink_widths.reserve(static_cast<size_t>(tile_count));
 
     // Skip contour collection when callers need per-glyph ink bounds only (for
-    // example, Stage 2 TrueType Native mode overrides advances and pairs).
+    // example, Stage 2 TrueType Native pixel-aligned mode overrides advances and pairs).
     std::vector<OpticalPairGlyph> pair_glyphs;
     if (options.computePairs) {
         pair_glyphs.reserve(static_cast<size_t>(
@@ -606,6 +689,8 @@ OpticalKerningResult computeOpticalFontKerning(
 
     std::vector<int> row_left(static_cast<size_t>(tile_pixel_height), -1);
     std::vector<int> row_right(static_cast<size_t>(tile_pixel_height), -1);
+    std::vector<int> cell_left(static_cast<size_t>(tile_height_chars), -1);
+    std::vector<int> cell_right(static_cast<size_t>(tile_height_chars), -1);
 
     const bool is_per_char_def = (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF);
 
@@ -629,8 +714,11 @@ OpticalKerningResult computeOpticalFontKerning(
             active_char_count,
             is_per_char_def,
             default_multicolor,
+            include_ecm_background_cells,
             row_left,
             row_right,
+            cell_left,
+            cell_right,
             min_x,
             max_x,
             is_multicolor);
@@ -650,12 +738,24 @@ OpticalKerningResult computeOpticalFontKerning(
         const int tile_tracking = is_multicolor
             ? (base_tracking + (base_tracking & 1))
             : base_tracking;
-        const int advance_width = std::min(
+
+        int left_margin = min_x;
+        int advance_width = std::min(
             FontKerningTable::kMaxAdvancePx,
             ink_width + tile_tracking);
+        if (is_eight_px_grid) {
+            // Snap leftMargin down to skip completely blank leading 8px columns
+            // and round advanceWidth up to a multiple of 8px so every glyph draw
+            // lands on an exact 8-pixel character boundary.
+            left_margin = (min_x / kCharPixelDimension) * kCharPixelDimension;
+            const int occupied_from_margin = (max_x - left_margin + 1) + tile_tracking;
+            advance_width = std::min(
+                FontKerningTable::kMaxAdvancePx,
+                std::max(kCharPixelDimension, RoundUpToEightPx(occupied_from_margin)));
+        }
 
         result.table.glyphs[tile_slot] = GlyphSpacingMetric {
-            ClampLeftMargin(min_x),
+            ClampLeftMargin(left_margin),
             ClampAdvanceWidth(advance_width),
             label
         };
@@ -665,12 +765,15 @@ OpticalKerningResult computeOpticalFontKerning(
                 pair_glyphs.push_back(BuildOpticalPairGlyph(
                     tile_index,
                     is_multicolor,
-                    min_x,
+                    left_margin,
                     ink_width,
                     advance_width,
                     vertical_clearance,
+                    is_char_cell_grid,
                     row_left,
-                    row_right));
+                    row_right,
+                    cell_left,
+                    cell_right));
             } else {
                 result.pairSearchTruncated = true;
             }
@@ -693,11 +796,16 @@ OpticalKerningResult computeOpticalFontKerning(
 
     // Cap min_blank at tile_pixel_width so std::clamp preserves lo <= hi even
     // for 1x1 8-pixel tiles with trackingPx set to 64.
-    const int min_blank = std::min(tile_pixel_width, std::max(2, base_tracking));
+    const int min_blank = is_eight_px_grid
+        ? std::min(tile_pixel_width, std::max(kCharPixelDimension, RoundUpToEightPx(base_tracking)))
+        : std::min(tile_pixel_width, std::max(2, base_tracking));
     const int raw_space = has_any_nonblank
         ? qRound(0.35 * median_ink_width)
         : (tile_pixel_width / 2);
-    const int clamped_space = std::clamp(raw_space, min_blank, tile_pixel_width);
+    const int snapped_space = is_eight_px_grid
+        ? RoundNearestEightPx(raw_space)
+        : raw_space;
+    const int clamped_space = std::clamp(snapped_space, min_blank, tile_pixel_width);
 
     for (int tile_index = 0; tile_index < tile_count; ++tile_index) {
         const size_t tile_slot = static_cast<size_t>(tile_index);
@@ -705,7 +813,7 @@ OpticalKerningResult computeOpticalFontKerning(
             continue;
         }
         int space_advance = clamped_space;
-        if (tile_is_multicolor[tile_slot] && (space_advance & 1) != 0) {
+        if (!is_eight_px_grid && tile_is_multicolor[tile_slot] && (space_advance & 1) != 0) {
             space_advance = std::min(tile_pixel_width, space_advance + 1);
         }
         result.table.glyphs[tile_slot].advanceWidth = ClampAdvanceWidth(space_advance);
@@ -719,15 +827,18 @@ OpticalKerningResult computeOpticalFontKerning(
     std::vector<KerningPair> candidates;
     const size_t pool_size = pair_glyphs.size();
     const size_t row_count = static_cast<size_t>(tile_pixel_height);
+    const size_t cell_row_count = static_cast<size_t>(tile_height_chars);
 
     for (size_t left_pos = 0U; left_pos < pool_size; ++left_pos) {
         const OpticalPairGlyph& left_glyph = pair_glyphs[left_pos];
-        const int max_tuck = (left_glyph.ink_width * 2) / 3;
+        const int max_tuck = is_eight_px_grid
+            ? std::max(kCharPixelDimension, (left_glyph.advance_width * 2) / 3)
+            : ((left_glyph.ink_width * 2) / 3);
 
         for (size_t right_pos = 0U; right_pos < pool_size; ++right_pos) {
             const OpticalPairGlyph& right_glyph = pair_glyphs[right_pos];
             const bool pair_is_multicolor = left_glyph.is_multicolor || right_glyph.is_multicolor;
-            const int step = pair_is_multicolor ? 2 : 1;
+            const int step = is_eight_px_grid ? kCharPixelDimension : (pair_is_multicolor ? 2 : 1);
             const int pair_tracking = pair_is_multicolor
                 ? (base_tracking + (base_tracking & 1))
                 : base_tracking;
@@ -754,6 +865,21 @@ OpticalKerningResult computeOpticalFontKerning(
                 continue;
             }
 
+            // Enforce 8x8 character-cell non-collision for pure Screen RAM text mode.
+            if (is_char_cell_grid) {
+                for (size_t cell_row = 0U; cell_row < cell_row_count; ++cell_row) {
+                    const int left_cell_right = left_glyph.cell_right[cell_row];
+                    const int right_cell_left = right_glyph.cell_left[cell_row];
+                    if (left_cell_right == -1 || right_cell_left == -1) {
+                        continue;
+                    }
+                    const int required_cell_x = (left_cell_right + 1 - right_cell_left) * kCharPixelDimension;
+                    if (required_cell_x > tightest_x) {
+                        tightest_x = required_cell_x;
+                    }
+                }
+            }
+
             const int raw_delta = tightest_x - left_glyph.advance_width;
             const int min_advance = std::max(step, pair_tracking);
             // Cap min_delta at 0 so std::clamp preserves lo <= hi on mixed Hi-Res and
@@ -762,7 +888,8 @@ OpticalKerningResult computeOpticalFontKerning(
                 0,
                 std::max(-max_tuck, min_advance - left_glyph.advance_width));
             int delta = std::clamp(raw_delta, min_delta, 0);
-            // Truncate delta toward zero by step so Multicolor pixels keep safe clearance.
+            // Truncate delta toward zero by step so Multicolor and 8px-aligned grids
+            // only tuck when full grid clearance exists.
             delta = (delta / step) * step;
             delta = static_cast<int>(ClampDeltaPx(delta));
 

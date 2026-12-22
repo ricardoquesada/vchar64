@@ -113,6 +113,8 @@ struct FontImportOptions {
     uint8_t multicolor2Color = 12U;
     // Auto-kerning algorithm for Stage 1 and Stage 2.
     FontKerningAlgorithm kerningAlgorithm = FontKerningAlgorithm::kOptical;
+    // Horizontal grid alignment and collision rule for kerning metrics.
+    FontKerningGridAlignment kerningGridAlignment = FontKerningGridAlignment::kPixel;
 };
 
 // Single rasterized glyph coverage bitmap produced by Stage 1.

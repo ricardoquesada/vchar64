@@ -41,6 +41,19 @@ enum class FontKerningAlgorithm : uint8_t {
     kTrueType = 1,
 };
 
+// Selects horizontal grid quantization and pairwise collision rules for
+// proportional glyph metrics and kerning.
+enum class FontKerningGridAlignment : uint8_t {
+    // Pixel-level spacing: 1 px for Hi-Res/ECM, 2 px for Multicolor.
+    kPixel = 0,
+    // 8-pixel byte/column-aligned spacing with pixel-row silhouette clearance
+    // (zero bit-shifting for byte-aligned Bitmap ORA blits).
+    kEightPxBitmap = 1,
+    // 8-pixel character-column spacing with 8x8 cell non-collision (safe for
+    // pure VIC-II Screen RAM text-mode blits skipping blank cells).
+    kEightPxCharCell = 2,
+};
+
 // Per-tile proportional horizontal spacing metrics in display pixels.
 struct GlyphSpacingMetric {
     // Signed display-pixel offset in [-256..+256]. Placement computes
@@ -129,11 +142,13 @@ struct OpticalKerningOptions {
     // Target horizontal display-pixel gap in [0..64].
     int trackingPx = 1;
     // Suppresses pairs with `|deltaPx| < minAbsDeltaPx` (minimum 2 for
-    // Multicolor pairs).
+    // Multicolor pairs, minimum 8 for 8-pixel aligned modes).
     int minAbsDeltaPx = 1;
     // Computes per-glyph metrics only and skips pairwise silhouette fitting
     // when false.
     bool computePairs = true;
+    // Controls horizontal grid snapping and pairwise collision checks.
+    FontKerningGridAlignment gridAlignment = FontKerningGridAlignment::kPixel;
 };
 
 // Output of `computeOpticalFontKerning()`, including complexity-cap truncation

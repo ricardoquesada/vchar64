@@ -920,12 +920,16 @@ Result<FontImportOutput> convertRasterizedFontToState(
     const size_t glyph_count_size = static_cast<size_t>(glyph_count);
     const bool apply_truetype_override = (options.kerningAlgorithm == FontKerningAlgorithm::kTrueType)
         && (rasterized.nativeAdvancesPx.size() == glyph_count_size);
+    const bool is_eight_px_grid = (options.kerningGridAlignment != FontKerningGridAlignment::kPixel);
 
     OpticalKerningOptions optical_options;
     optical_options.trackingPx = std::clamp(options.paddingPx, 0, FontKerningTable::kMaxTrackingPx);
-    // Skip optical pairwise fitting when TrueType Native overrides advances and
-    // pairs so Stage-2 slider updates compute per-glyph ink bounds only.
-    optical_options.computePairs = !apply_truetype_override;
+    optical_options.gridAlignment = options.kerningGridAlignment;
+    // Skip optical pairwise fitting in TrueType pixel-aligned mode where native
+    // shaping replaces advances and pairs. Keep optical pairs when an 8px grid
+    // alignment is active so native kerning deltas clamp against the selected
+    // Bitmap or Char-Cell collision floor.
+    optical_options.computePairs = !apply_truetype_override || is_eight_px_grid;
     OpticalKerningResult optical_result = computeOpticalFontKerning(*state, optical_options, &code_points);
 
     FontKerningTable kerning_table = std::move(optical_result.table);
@@ -935,38 +939,109 @@ Result<FontImportOutput> convertRasterizedFontToState(
         const std::vector<uint16_t>& committed_tile_table = state->tileTable();
         const size_t tile_area_size = static_cast<size_t>(tile_area);
         const bool has_left_bearings = (rasterized.nativeLeftBearingsPx.size() == glyph_count_size);
-        for (size_t index = 0U; index < glyph_count_size; ++index) {
-            const size_t tile_base = index * tile_area_size;
-            // Check pinned blank glyph slot 0U instead of leftMargin == 0 so non-blank
-            // italic glyphs touching x == 0 still apply 0 - native_left_bearing.
-            bool tile_is_blank = true;
-            for (size_t cell_offset = 0U; cell_offset < tile_area_size; ++cell_offset) {
-                if (committed_tile_table[tile_base + cell_offset] != 0U) {
-                    tile_is_blank = false;
-                    break;
+
+        if (!is_eight_px_grid) {
+            for (size_t index = 0U; index < glyph_count_size; ++index) {
+                const size_t tile_base = index * tile_area_size;
+                // Check pinned blank glyph slot 0U instead of leftMargin == 0 so non-blank
+                // italic glyphs touching x == 0 still apply 0 - native_left_bearing.
+                bool tile_is_blank = true;
+                for (size_t cell_offset = 0U; cell_offset < tile_area_size; ++cell_offset) {
+                    if (committed_tile_table[tile_base + cell_offset] != 0U) {
+                        tile_is_blank = false;
+                        break;
+                    }
+                }
+
+                if (tile_is_blank) {
+                    kerning_table.glyphs[index].leftMargin = 0;
+                } else {
+                    const int optical_ink_min_x = static_cast<int>(kerning_table.glyphs[index].leftMargin);
+                    const int native_left_bearing = has_left_bearings ? rasterized.nativeLeftBearingsPx[index] : 0;
+                    const int clamped_left_margin = std::clamp(
+                        optical_ink_min_x - native_left_bearing,
+                        -tile_pixel_width,
+                        tile_pixel_width);
+                    kerning_table.glyphs[index].leftMargin = static_cast<int16_t>(clamped_left_margin);
+                }
+
+                const int clamped_advance = std::clamp(
+                    rasterized.nativeAdvancesPx[index],
+                    1,
+                    FontKerningTable::kMaxAdvancePx);
+                kerning_table.glyphs[index].advanceWidth = static_cast<uint16_t>(clamped_advance);
+            }
+
+            kerning_table.pairs = rasterized.nativeKerningPairs;
+        } else {
+            // Preserve the optical 8px-aligned table as the collision-safe floor so
+            // every metric stays an exact multiple of 8px and never violates the
+            // active Bitmap or Char-Cell clearance constraint.
+            const FontKerningTable safe_optical_table = kerning_table;
+            std::vector<bool> tile_is_blank(glyph_count_size, true);
+
+            for (size_t index = 0U; index < glyph_count_size; ++index) {
+                const size_t tile_base = index * tile_area_size;
+                for (size_t cell_offset = 0U; cell_offset < tile_area_size; ++cell_offset) {
+                    if (committed_tile_table[tile_base + cell_offset] != 0U) {
+                        tile_is_blank[index] = false;
+                        break;
+                    }
+                }
+
+                const int native_advance = std::max(0, rasterized.nativeAdvancesPx[index]);
+                const int snapped_native_advance = std::clamp(
+                    ((native_advance + 4) / 8) * 8,
+                    8,
+                    FontKerningTable::kMaxAdvancePx);
+
+                if (tile_is_blank[index]) {
+                    kerning_table.glyphs[index].leftMargin = 0;
+                    kerning_table.glyphs[index].advanceWidth = static_cast<uint16_t>(snapped_native_advance);
+                } else {
+                    kerning_table.glyphs[index].leftMargin = safe_optical_table.glyphs[index].leftMargin;
+                    const int safe_advance = static_cast<int>(safe_optical_table.glyphs[index].advanceWidth);
+                    kerning_table.glyphs[index].advanceWidth = static_cast<uint16_t>(
+                        std::max(snapped_native_advance, safe_advance));
                 }
             }
 
-            if (tile_is_blank) {
-                kerning_table.glyphs[index].leftMargin = 0;
-            } else {
-                const int optical_ink_min_x = static_cast<int>(kerning_table.glyphs[index].leftMargin);
-                const int native_left_bearing = has_left_bearings ? rasterized.nativeLeftBearingsPx[index] : 0;
-                const int clamped_left_margin = std::clamp(
-                    optical_ink_min_x - native_left_bearing,
-                    -tile_pixel_width,
-                    tile_pixel_width);
-                kerning_table.glyphs[index].leftMargin = static_cast<int16_t>(clamped_left_margin);
+            std::vector<KerningPair> snapped_pairs;
+            snapped_pairs.reserve(rasterized.nativeKerningPairs.size());
+            for (const KerningPair& pair : rasterized.nativeKerningPairs) {
+                if (static_cast<size_t>(pair.leftTile) >= glyph_count_size
+                    || static_cast<size_t>(pair.rightTile) >= glyph_count_size) {
+                    continue;
+                }
+                int snapped_delta = (static_cast<int>(pair.deltaPx) / 8) * 8;
+                if (snapped_delta == 0) {
+                    continue;
+                }
+                if (snapped_delta < 0) {
+                    if (tile_is_blank[static_cast<size_t>(pair.leftTile)]
+                        || tile_is_blank[static_cast<size_t>(pair.rightTile)]) {
+                        continue;
+                    }
+                    const int safe_optical_advance = static_cast<int>(
+                        safe_optical_table.glyphs[static_cast<size_t>(pair.leftTile)].advanceWidth);
+                    const int safe_optical_delta = static_cast<int>(
+                        safe_optical_table.pairDelta(pair.leftTile, pair.rightTile));
+                    const int safe_min_x = safe_optical_advance + safe_optical_delta;
+                    const int final_advance = static_cast<int>(
+                        kerning_table.glyphs[static_cast<size_t>(pair.leftTile)].advanceWidth);
+                    const int min_safe_delta = std::min(0, safe_min_x - final_advance);
+                    snapped_delta = std::max(snapped_delta, min_safe_delta);
+                }
+                if (snapped_delta != 0) {
+                    snapped_pairs.push_back(KerningPair {
+                        pair.leftTile,
+                        pair.rightTile,
+                        static_cast<int16_t>(snapped_delta) });
+                }
             }
-
-            const int clamped_advance = std::clamp(
-                rasterized.nativeAdvancesPx[index],
-                1,
-                FontKerningTable::kMaxAdvancePx);
-            kerning_table.glyphs[index].advanceWidth = static_cast<uint16_t>(clamped_advance);
+            kerning_table.pairs = std::move(snapped_pairs);
         }
 
-        kerning_table.pairs = rasterized.nativeKerningPairs;
         kerning_table.normalize(glyph_count, tile_pixel_width);
         pair_search_truncated = rasterized.nativePairSearchTruncated;
     }
