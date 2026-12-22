@@ -70,8 +70,7 @@ constexpr int kDefaultWidgetHeight = 84;
 constexpr int kMinWidgetWidth = 240;
 constexpr int kMinWidgetHeight = 64;
 constexpr qreal kMinSeamHitTolerancePx = 24.0;
-constexpr int kNudgeStepNormalPx = 1;
-constexpr int kNudgeStepShiftPx = 4;
+constexpr int kMaxNudgeStepPx = 64;
 
 struct TileHorizontalInkBounds {
     bool has_ink = false;
@@ -318,6 +317,12 @@ void KerningPreviewWidget::setScrolling(bool scrolling)
         _scrollOffsetPx = 0.0;
     }
     update();
+}
+
+void KerningPreviewWidget::setNudgeStep(int normal_step_px, int shift_step_px)
+{
+    _nudgeStepNormalPx = std::clamp(normal_step_px, 1, kMaxNudgeStepPx);
+    _nudgeStepShiftPx = std::clamp(shift_step_px, _nudgeStepNormalPx, kMaxNudgeStepPx);
 }
 
 void KerningPreviewWidget::setSelectedPair(int left_tile, int right_tile)
@@ -598,8 +603,8 @@ void KerningPreviewWidget::keyPressEvent(QKeyEvent* event)
     }
 
     const int step_magnitude = ((event->modifiers() & Qt::ShiftModifier) != 0)
-        ? kNudgeStepShiftPx
-        : kNudgeStepNormalPx;
+        ? _nudgeStepShiftPx
+        : _nudgeStepNormalPx;
     if (event->key() == Qt::Key_Left) {
         emit pairDeltaNudged(
             static_cast<uint16_t>(_selectedLeftTile),

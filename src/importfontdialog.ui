@@ -415,6 +415,35 @@
             </item>
            </widget>
           </item>
+          <item row="6" column="0">
+           <widget class="QLabel" name="labelKerningGrid">
+            <property name="text">
+             <string>Kerning Grid:</string>
+            </property>
+            <property name="buddy">
+             <cstring>comboKerningGrid</cstring>
+            </property>
+           </widget>
+          </item>
+          <item row="6" column="1" colspan="2">
+           <widget class="QComboBox" name="comboKerningGrid">
+            <item>
+             <property name="text">
+              <string>Pixel (Auto: 1px / 2px MC)</string>
+             </property>
+            </item>
+            <item>
+             <property name="text">
+              <string>8 px (Bitmap / ORA)</string>
+             </property>
+            </item>
+            <item>
+             <property name="text">
+              <string>8 px (Char-Cell / Text)</string>
+             </property>
+            </item>
+           </widget>
+          </item>
          </layout>
         </widget>
        </item>
@@ -845,6 +874,7 @@
   <tabstop>comboAlignment</tabstop>
   <tabstop>comboMapLayout</tabstop>
   <tabstop>comboKerningAlgorithm</tabstop>
+  <tabstop>comboKerningGrid</tabstop>
   <tabstop>comboCharacterMode</tabstop>
   <tabstop>sliderThreshold</tabstop>
   <tabstop>checkBoxForceFit</tabstop>

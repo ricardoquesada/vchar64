@@ -142,6 +142,35 @@
       </widget>
      </item>
      <item>
+      <widget class="QLabel" name="labelGridAlignment">
+       <property name="text">
+        <string>Grid:</string>
+       </property>
+       <property name="buddy">
+        <cstring>comboGridAlignment</cstring>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QComboBox" name="comboGridAlignment">
+       <item>
+        <property name="text">
+         <string>Pixel (Auto)</string>
+        </property>
+       </item>
+       <item>
+        <property name="text">
+         <string>8 px (Bitmap)</string>
+        </property>
+       </item>
+       <item>
+        <property name="text">
+         <string>8 px (Char-Cell)</string>
+        </property>
+       </item>
+      </widget>
+     </item>
+     <item>
       <widget class="QPushButton" name="pushButtonAutoCalculate">
        <property name="toolTip">
         <string>Recompute proportional glyph metrics and optical silhouette kerning pairs from current tile pixels while preserving character labels.</string>
@@ -412,6 +441,7 @@
   <tabstop>widgetPreview</tabstop>
   <tabstop>spinBoxTracking</tabstop>
   <tabstop>spinBoxMinDelta</tabstop>
+  <tabstop>comboGridAlignment</tabstop>
   <tabstop>pushButtonAutoCalculate</tabstop>
   <tabstop>pushButtonClearPairs</tabstop>
   <tabstop>pushButtonDisableKerning</tabstop>

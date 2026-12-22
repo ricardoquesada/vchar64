@@ -236,6 +236,19 @@ constexpr int kTileComboMinContentsLength = 10;
     return 1;
 }
 
+// Maps the Grid combo box index onto vchar64::FontKerningGridAlignment.
+[[nodiscard]] vchar64::FontKerningGridAlignment GridAlignmentForIndex(int index) noexcept
+{
+    switch (index) {
+    case 1:
+        return vchar64::FontKerningGridAlignment::kEightPxBitmap;
+    case 2:
+        return vchar64::FontKerningGridAlignment::kEightPxCharCell;
+    default:
+        return vchar64::FontKerningGridAlignment::kPixel;
+    }
+}
+
 } // namespace
 
 // ============================================================================
@@ -809,6 +822,10 @@ FontKerningDialog::FontKerningDialog(State* state, QWidget* parent)
         -vchar64::FontKerningTable::kMaxDeltaPx,
         vchar64::FontKerningTable::kMaxDeltaPx);
     ui->lineEditSampleText->setMaxLength(KerningPreviewWidget::kMaxSampleLength);
+    ui->comboGridAlignment->setToolTip(
+        tr("Horizontal quantization grid used by Auto-Calculate (Optical) and pair nudging. "
+           "8 px (Bitmap) uses pixel-row clearance for byte-aligned ORA blits; "
+           "8 px (Char-Cell) additionally prevents 8x8 Screen RAM cell collisions."));
 
     for (int zoom_level = KerningPreviewWidget::kMinZoom;
         zoom_level <= KerningPreviewWidget::kMaxZoom;
@@ -914,6 +931,7 @@ FontKerningDialog::FontKerningDialog(State* state, QWidget* parent)
     connect(ui->checkBoxShowGuides, &QCheckBox::toggled, this, &FontKerningDialog::onShowGuidesToggled);
     connect(ui->checkBoxScroll, &QCheckBox::toggled, this, &FontKerningDialog::onScrollToggled);
     connect(ui->spinBoxTracking, &QSpinBox::valueChanged, this, &FontKerningDialog::onTrackingValueChanged);
+    connect(ui->comboGridAlignment, &QComboBox::currentIndexChanged, this, &FontKerningDialog::onGridAlignmentChanged);
     connect(ui->pushButtonAutoCalculate, &QPushButton::clicked, this, &FontKerningDialog::onAutoCalculateClicked);
     connect(ui->pushButtonClearPairs, &QPushButton::clicked, this, &FontKerningDialog::onClearPairsClicked);
     connect(ui->pushButtonDisableKerning, &QPushButton::clicked, this, &FontKerningDialog::onDisableKerningClicked);
@@ -991,6 +1009,22 @@ void FontKerningDialog::onTrackingValueChanged(int value)
     updateStatusLabel();
 }
 
+void FontKerningDialog::onGridAlignmentChanged(int index)
+{
+    const bool is_eight_px = (GridAlignmentForIndex(index) != vchar64::FontKerningGridAlignment::kPixel);
+    if (is_eight_px) {
+        ui->spinBoxPairDelta->setSingleStep(kCharPixelDimension);
+        ui->widgetPreview->setNudgeStep(kCharPixelDimension, kCharPixelDimension * 2);
+        ui->widgetPreview->setToolTip(
+            tr("Click between two glyphs to select a pair; press Left/Right (+/-8 px, Shift for +/-16 px) to nudge."));
+    } else {
+        ui->spinBoxPairDelta->setSingleStep(1);
+        ui->widgetPreview->setNudgeStep(1, 4);
+        ui->widgetPreview->setToolTip(
+            tr("Click between two glyphs to select a pair; press Left/Right (Shift for +/-4 px) to nudge."));
+    }
+}
+
 void FontKerningDialog::onAutoCalculateClicked()
 {
     if (_state.isNull()) {
@@ -1002,6 +1036,7 @@ void FontKerningDialog::onAutoCalculateClicked()
     vchar64::OpticalKerningOptions options;
     options.trackingPx = ui->spinBoxTracking->value();
     options.minAbsDeltaPx = ui->spinBoxMinDelta->value();
+    options.gridAlignment = GridAlignmentForIndex(ui->comboGridAlignment->currentIndex());
 
     const std::vector<char32_t>* const preserved_labels = _preservedLabels.empty() ? nullptr : &_preservedLabels;
     const vchar64::OpticalKerningResult optical = vchar64::computeOpticalFontKerning(*_state, options, preserved_labels);
@@ -1407,6 +1442,7 @@ void FontKerningDialog::updateEditingControlsEnabled()
 
     ui->spinBoxTracking->setEnabled(has_state);
     ui->spinBoxMinDelta->setEnabled(has_state);
+    ui->comboGridAlignment->setEnabled(has_state);
     ui->pushButtonAutoCalculate->setEnabled(has_state);
     ui->widgetPreview->setInteractive(enabled);
     if (!enabled) {

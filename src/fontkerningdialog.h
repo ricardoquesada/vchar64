@@ -171,6 +171,7 @@ private slots:
     void onShowGuidesToggled(bool checked);
     void onScrollToggled(bool checked);
     void onTrackingValueChanged(int value);
+    void onGridAlignmentChanged(int index);
     void onAutoCalculateClicked();
     void onClearPairsClicked();
     void onDisableKerningClicked();

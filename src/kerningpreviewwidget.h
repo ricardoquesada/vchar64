@@ -86,6 +86,9 @@ public:
     // Enables or disables visibility-gated 60 FPS horizontal smooth scrolling.
     void setScrolling(bool scrolling);
 
+    // Sets the keyboard nudge step sizes (normal and Shift-modified) in pixels.
+    void setNudgeStep(int normalStepPx, int shiftStepPx);
+
     // Highlights all seams matching `(leftTile, rightTile)` in the preview
     // strip.
     void setSelectedPair(int leftTile, int rightTile);
@@ -149,6 +152,8 @@ private:
     bool _hasSelectedPair = false;
     int _selectedLeftTile = -1;
     int _selectedRightTile = -1;
+    int _nudgeStepNormalPx = 1;
+    int _nudgeStepShiftPx = 4;
 
     int _tileWidthChars = 1;
     int _tileHeightChars = 1;

@@ -148,6 +148,19 @@ private:
         : vchar64::FontKerningAlgorithm::kOptical;
 }
 
+// Maps the Kerning Grid combo box index onto vchar64::FontKerningGridAlignment.
+[[nodiscard]] vchar64::FontKerningGridAlignment KerningGridAlignmentForIndex(int index) noexcept
+{
+    switch (index) {
+    case 1:
+        return vchar64::FontKerningGridAlignment::kEightPxBitmap;
+    case 2:
+        return vchar64::FontKerningGridAlignment::kEightPxCharCell;
+    default:
+        return vchar64::FontKerningGridAlignment::kPixel;
+    }
+}
+
 // Returns a representative kerned preview sample whose characters exist in `preset`.
 [[nodiscard]] QString DefaultKerningSampleForPreset(
     vchar64::FontCharacterPreset preset,
@@ -293,6 +306,10 @@ ImportFontDialog::ImportFontDialog(QWidget* parent)
     ui->comboKerningAlgorithm->setToolTip(
         tr("Optical computes proportional widths and pair deltas from quantized C64 tile silhouettes. "
            "TrueType Native extracts HarfBuzz shaping metrics directly from the font file."));
+    ui->comboKerningGrid->setToolTip(
+        tr("Pixel uses 1 px (Hi-Res) or 2 px (Multicolor) precision. "
+           "8 px (Bitmap / ORA) snaps all glyph offsets, advances, and pair deltas to 8-pixel byte boundaries using pixel-row clearance. "
+           "8 px (Char-Cell / Text) additionally prevents 8x8 character-cell collisions for VIC-II Screen RAM text mode."));
 
     ui->widgetBg->setInteractive(true);
     ui->widgetFg->setInteractive(true);
@@ -310,11 +327,13 @@ ImportFontDialog::ImportFontDialog(QWidget* parent)
         const QSignalBlocker block_chars(ui->lineEditCharacters);
         const QSignalBlocker block_grid(ui->comboGridMode);
         const QSignalBlocker block_kerning(ui->comboKerningAlgorithm);
+        const QSignalBlocker block_kerning_grid(ui->comboKerningGrid);
         const QSignalBlocker block_sample(ui->lineEditKerningSample);
         ui->comboPreset->setCurrentIndex(static_cast<int>(vchar64::FontCharacterPreset::kUppercaseAZ));
         ui->lineEditCharacters->setText(vchar64::fontPresetCharacters(vchar64::FontCharacterPreset::kUppercaseAZ));
         ui->comboGridMode->setCurrentIndex(kGridModeTile);
         ui->comboKerningAlgorithm->setCurrentIndex(0);
+        ui->comboKerningGrid->setCurrentIndex(0);
         const QString initial_sample = DefaultKerningSampleForPreset(
             vchar64::FontCharacterPreset::kUppercaseAZ,
             ui->lineEditCharacters->text());
@@ -494,6 +513,9 @@ void ImportFontDialog::setupConnections()
         runConversionNow();
     });
     connect(ui->comboKerningAlgorithm, &QComboBox::currentIndexChanged, this, [this](int) {
+        runConversionNow();
+    });
+    connect(ui->comboKerningGrid, &QComboBox::currentIndexChanged, this, [this](int) {
         runConversionNow();
     });
 
@@ -823,9 +845,16 @@ void ImportFontDialog::updateStatsDisplay()
     const int char_limit = CharLimitForMode(mode);
     const vchar64::FontKerningAlgorithm kerning_algorithm = KerningAlgorithmForIndex(
         ui->comboKerningAlgorithm->currentIndex());
-    const QString kerning_mode_label = (kerning_algorithm == vchar64::FontKerningAlgorithm::kTrueType)
+    const vchar64::FontKerningGridAlignment kerning_grid = KerningGridAlignmentForIndex(
+        ui->comboKerningGrid->currentIndex());
+    QString kerning_mode_label = (kerning_algorithm == vchar64::FontKerningAlgorithm::kTrueType)
         ? tr("TrueType")
         : tr("Optical");
+    if (kerning_grid == vchar64::FontKerningGridAlignment::kEightPxBitmap) {
+        kerning_mode_label += tr(", 8 px Bitmap");
+    } else if (kerning_grid == vchar64::FontKerningGridAlignment::kEightPxCharCell) {
+        kerning_mode_label += tr(", 8 px Char-Cell");
+    }
 
     if (ui->lineEditCharacters->text().isEmpty()) {
         ui->labelTileStats->setText(tr("Tile: - | 0 tiles"));
@@ -899,6 +928,11 @@ void ImportFontDialog::updateStatsDisplay()
         messages.append(
             tr("%1 glyph(s) clipped at current tile size/scale. Increase Width, reduce Scale, or enable Auto Width.")
                 .arg(stats.clippedGlyphCount));
+    }
+    if (kerning_grid != vchar64::FontKerningGridAlignment::kPixel
+        && AlignmentForIndex(ui->comboAlignment->currentIndex()) != vchar64::FontHorizontalAlignment::kLeft) {
+        messages.append(
+            tr("Info: Using Left alignment with an 8 px kerning grid lets narrow glyphs fit into fewer 8-pixel character columns."));
     }
     if (kerning_algorithm == vchar64::FontKerningAlgorithm::kTrueType && stats.kerningPairCount == 0) {
         messages.append(
@@ -1010,6 +1044,7 @@ vchar64::FontImportOptions ImportFontDialog::buildImportOptions() const
     options.alignment = AlignmentForIndex(ui->comboAlignment->currentIndex());
     options.mapLayout = MapLayoutForIndex(ui->comboMapLayout->currentIndex());
     options.kerningAlgorithm = KerningAlgorithmForIndex(ui->comboKerningAlgorithm->currentIndex());
+    options.kerningGridAlignment = KerningGridAlignmentForIndex(ui->comboKerningGrid->currentIndex());
     options.antialias = ui->checkBoxAntialias->isChecked();
     options.threshold = ui->sliderThreshold->value();
     options.forceFitCharLimit = ui->checkBoxForceFit->isChecked();

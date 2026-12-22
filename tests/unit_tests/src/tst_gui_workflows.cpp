@@ -872,6 +872,7 @@ private slots:
     void testWave3MainWindowPaletteLayoutsAboutTerrainAndKerning();
     void testWave3ViceStudioBitmapSliderHoverInspectAndBankSwitch();
     void testPonytailAuditWave4SecurityUiAndDialogCoverage();
+    void testFontKerningEightPxGridDialogs();
     void testCaptureDocumentationScreenshots();
 
 private:
@@ -7759,6 +7760,92 @@ void TestGuiWorkflows::testPonytailAuditWave4SecurityUiAndDialogCoverage()
             QVERIFY(main_window->closeAllDocuments());
             discard_loop.stop();
             QCOMPARE(discard_clicks, 2);
+        }
+    }
+}
+
+void TestGuiWorkflows::testFontKerningEightPxGridDialogs()
+{
+    // 1. ImportFontDialog: switching Kerning Grid to 8 px produces 8-pixel-aligned metrics
+    //    and shows the Left-alignment tip when Center-aligned.
+    {
+        ImportFontDialog dialog;
+        QComboBox* const alignment_combo = dialog.findChild<QComboBox*>(QStringLiteral("comboAlignment"));
+        QComboBox* const grid_combo = dialog.findChild<QComboBox*>(QStringLiteral("comboKerningGrid"));
+        QPushButton* const import_button = dialog.findChild<QPushButton*>(QStringLiteral("pushButtonImport"));
+        QLabel* const kerning_stats_label = dialog.findChild<QLabel*>(QStringLiteral("labelKerningStats"));
+        QLabel* const warning_label = dialog.findChild<QLabel*>(QStringLiteral("labelWarning"));
+        QVERIFY(alignment_combo && grid_combo && import_button && kerning_stats_label && warning_label);
+
+        grid_combo->setCurrentIndex(2); // 8 px (Char-Cell / Text) with default Center alignment
+        QApplication::processEvents();
+        QTRY_VERIFY_WITH_TIMEOUT(
+            import_button->isEnabled() && kerning_stats_label->text().contains(QStringLiteral("8 px Char-Cell")),
+            5000);
+        QVERIFY(warning_label->text().contains(QStringLiteral("Left alignment")));
+
+        alignment_combo->setCurrentIndex(1); // Left
+        QApplication::processEvents();
+        QVERIFY(!warning_label->text().contains(QStringLiteral("Left alignment")));
+
+        import_button->click();
+        QApplication::processEvents();
+
+        std::unique_ptr<State> imported_state = dialog.takeImportedState();
+        QVERIFY(imported_state != nullptr);
+        QVERIFY(imported_state->hasFontKerning());
+        const vchar64::FontKerningTable& table = imported_state->fontKerning();
+        QVERIFY(!table.glyphs.empty());
+        for (const vchar64::GlyphSpacingMetric& glyph : table.glyphs) {
+            QCOMPARE(static_cast<int>(glyph.leftMargin) % 8, 0);
+            QCOMPARE(static_cast<int>(glyph.advanceWidth) % 8, 0);
+            QVERIFY(glyph.advanceWidth >= 8U);
+        }
+        for (const vchar64::KerningPair& pair : table.pairs) {
+            QCOMPARE(static_cast<int>(pair.deltaPx) % 8, 0);
+        }
+    }
+
+    // 2. FontKerningDialog: Grid combo updates pair spinbox singleStep, preview nudge step,
+    //    and Auto-Calculate produces exact 8-pixel-aligned metrics.
+    {
+        State font_state;
+        FontKerningDialog dialog(&font_state);
+        QComboBox* const grid_combo = dialog.findChild<QComboBox*>(QStringLiteral("comboGridAlignment"));
+        QSpinBox* const delta_spin = dialog.findChild<QSpinBox*>(QStringLiteral("spinBoxPairDelta"));
+        QPushButton* const auto_calc_button = dialog.findChild<QPushButton*>(QStringLiteral("pushButtonAutoCalculate"));
+        KerningPreviewWidget* const preview = dialog.findChild<KerningPreviewWidget*>(QStringLiteral("widgetPreview"));
+        QVERIFY(grid_combo && delta_spin && auto_calc_button && preview);
+
+        QCOMPARE(delta_spin->singleStep(), 1);
+        grid_combo->setCurrentIndex(2); // 8 px (Char-Cell)
+        QApplication::processEvents();
+        QCOMPARE(delta_spin->singleStep(), 8);
+
+        // Verify preview Left/Right arrow nudging emits +/-8 px (Shift +/-16 px).
+        QSignalSpy nudge_spy(preview, &KerningPreviewWidget::pairDeltaNudged);
+        preview->setSelectedPair(1, 2);
+        QTest::keyClick(preview, Qt::Key_Left);
+        QTest::keyClick(preview, Qt::Key_Right, Qt::ShiftModifier);
+        QCOMPARE(nudge_spy.count(), 2);
+        QCOMPARE(nudge_spy.at(0).at(2).toInt(), -8);
+        QCOMPARE(nudge_spy.at(1).at(2).toInt(), 16);
+
+        // Auto-Calculate with 8 px grid and accept -> every committed metric is a multiple of 8.
+        auto_calc_button->click();
+        QApplication::processEvents();
+        static_cast<QDialog&>(dialog).accept();
+
+        QVERIFY(font_state.hasFontKerning());
+        const vchar64::FontKerningTable& committed = font_state.fontKerning();
+        QVERIFY(!committed.glyphs.empty());
+        for (const vchar64::GlyphSpacingMetric& glyph : committed.glyphs) {
+            QCOMPARE(static_cast<int>(glyph.leftMargin) % 8, 0);
+            QCOMPARE(static_cast<int>(glyph.advanceWidth) % 8, 0);
+            QVERIFY(glyph.advanceWidth >= 8U);
+        }
+        for (const vchar64::KerningPair& pair : committed.pairs) {
+            QCOMPARE(static_cast<int>(pair.deltaPx) % 8, 0);
         }
     }
 }
