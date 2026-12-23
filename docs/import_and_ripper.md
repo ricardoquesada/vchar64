@@ -202,14 +202,14 @@ next_cursor_x = cursor_x + advanceWidth + pairDelta(leftTile, rightTile)
 #### Live Preview, Grid & Stats
 
 - **Live C64 Preview & Grid**: Shows the quantized tile sheet with **Grid** set to **Off**, **Tile Grid**, or **Char Grid (8x8)**.
-- **Kerned Preview**: Type up to `128` characters to inspect live proportional spacing and pair kerning.
+- **Kerned Preview**: Type up to `128` characters to inspect live proportional spacing and pair kerning. Enable **8x8 Grid** to overlay an `8×8` pixel character-cell grid aligned to cursor origin (`x = 0`).
 - **Stats & Warnings**: Shows tile size (`WxH chars` and pixels), tile count, unique and merged char counts, and kerning pair counts. It also shows warnings for clipped glyphs or char-limit overflow, plus tips when a font lacks native kern tables or uses non-Left alignment with an 8 px grid.
 
 ### Fine-Tuning in the Font Kerning Editor (`Tile -> Font Kerning...`)
 
 Open **`Tile -> Font Kerning...`** on any imported or hand-drawn font project to adjust spacing before export. Click **OK** to commit all edits as one undoable command, or click **Cancel** to discard changes:
 
-- **Interactive Preview Strip**: Type sample text, pick `1x..4x` **Zoom**, toggle **Show Guides**, or enable 60 FPS **Scroll**. Click a seam between two glyphs to select that pair, then press `Left` or `Right` to nudge it. Pixel mode nudges by `±1 px` (`±4 px` with `Shift`), and 8 px modes nudge by `±8 px` (`±16 px` with `Shift`).
+- **Interactive Preview Strip**: Type sample text, pick `1x..4x` **Zoom**, toggle **8x8 Grid** or **Show Guides**, or enable 60 FPS **Scroll**. Click a seam between two glyphs to select that pair, then press `Left` or `Right` to nudge it. Pixel mode nudges by `±1 px` (`±4 px` with `Shift`), and 8 px modes nudge by `±8 px` (`±16 px` with `Shift`).
 - **Optical Kerning Toolbar**: Set **Tracking (px)** (`0..64`), **Min Delta (px)** (`1..16`), and **Grid** (`Pixel (Auto)`, `8 px (Bitmap)`, or `8 px (Char-Cell)`). Click **Auto-Calculate (Optical)** to recompute metrics while keeping character labels. Selecting an 8 px **Grid** also sets the **Delta (px)** spinbox step to `8 px`.
 - **Glyph Metrics & Kerning Pairs Tables**: Edit **Char**, **Left Margin (px)**, and **Advance (px)** inline, and filter pairs by tile `#`, character, or digram (such as `AV`). Set **Delta (px)** to `0` to delete a pair, or click **Clear Pairs** or **Disable Kerning**.
 - **Exporting Kerning Data**: Export compact kerning tables with your charset and tileset via **`File -> Export As...`** or `vchar64-cli --sections kerning`. See [Export, Assemblers & CLI](export_and_cli.md#exportable-sections).
