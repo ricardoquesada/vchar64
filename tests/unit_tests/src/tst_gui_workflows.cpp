@@ -7772,10 +7772,24 @@ void TestGuiWorkflows::testFontKerningEightPxGridDialogs()
         ImportFontDialog dialog;
         QComboBox* const alignment_combo = dialog.findChild<QComboBox*>(QStringLiteral("comboAlignment"));
         QComboBox* const grid_combo = dialog.findChild<QComboBox*>(QStringLiteral("comboKerningGrid"));
+        QCheckBox* const char_grid_checkbox = dialog.findChild<QCheckBox*>(QStringLiteral("checkBoxKerningGrid"));
+        KerningPreviewWidget* const kerning_preview = dialog.findChild<KerningPreviewWidget*>(QStringLiteral("widgetKerningPreview"));
         QPushButton* const import_button = dialog.findChild<QPushButton*>(QStringLiteral("pushButtonImport"));
         QLabel* const kerning_stats_label = dialog.findChild<QLabel*>(QStringLiteral("labelKerningStats"));
         QLabel* const warning_label = dialog.findChild<QLabel*>(QStringLiteral("labelWarning"));
-        QVERIFY(alignment_combo && grid_combo && import_button && kerning_stats_label && warning_label);
+        QVERIFY(alignment_combo && grid_combo && char_grid_checkbox && kerning_preview
+            && import_button && kerning_stats_label && warning_label);
+
+        QVERIFY(!kerning_preview->showCharGrid());
+        const QImage preview_without_grid = kerning_preview->grab().toImage();
+        char_grid_checkbox->setChecked(true);
+        QApplication::processEvents();
+        QVERIFY(kerning_preview->showCharGrid());
+        const QImage preview_with_grid = kerning_preview->grab().toImage();
+        QVERIFY(preview_with_grid != preview_without_grid);
+        char_grid_checkbox->setChecked(false);
+        QApplication::processEvents();
+        QVERIFY(!kerning_preview->showCharGrid());
 
         grid_combo->setCurrentIndex(2); // 8 px (Char-Cell / Text) with default Center alignment
         QApplication::processEvents();
@@ -7812,10 +7826,19 @@ void TestGuiWorkflows::testFontKerningEightPxGridDialogs()
         State font_state;
         FontKerningDialog dialog(&font_state);
         QComboBox* const grid_combo = dialog.findChild<QComboBox*>(QStringLiteral("comboGridAlignment"));
+        QCheckBox* const char_grid_checkbox = dialog.findChild<QCheckBox*>(QStringLiteral("checkBoxShowCharGrid"));
         QSpinBox* const delta_spin = dialog.findChild<QSpinBox*>(QStringLiteral("spinBoxPairDelta"));
         QPushButton* const auto_calc_button = dialog.findChild<QPushButton*>(QStringLiteral("pushButtonAutoCalculate"));
         KerningPreviewWidget* const preview = dialog.findChild<KerningPreviewWidget*>(QStringLiteral("widgetPreview"));
-        QVERIFY(grid_combo && delta_spin && auto_calc_button && preview);
+        QVERIFY(grid_combo && char_grid_checkbox && delta_spin && auto_calc_button && preview);
+
+        QVERIFY(!preview->showCharGrid());
+        char_grid_checkbox->setChecked(true);
+        QApplication::processEvents();
+        QVERIFY(preview->showCharGrid());
+        char_grid_checkbox->setChecked(false);
+        QApplication::processEvents();
+        QVERIFY(!preview->showCharGrid());
 
         QCOMPARE(delta_spin->singleStep(), 1);
         grid_combo->setCurrentIndex(2); // 8 px (Char-Cell)

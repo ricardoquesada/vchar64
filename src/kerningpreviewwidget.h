@@ -83,6 +83,10 @@ public:
     // `cursor_x + advanceWidth`.
     void setShowGuides(bool show);
 
+    // Toggles an 8x8 pixel character-cell grid aligned to logical `(0, 0)`.
+    void setShowCharGrid(bool show);
+    [[nodiscard]] bool showCharGrid() const noexcept { return _showCharGrid; }
+
     // Enables or disables visibility-gated 60 FPS horizontal smooth scrolling.
     void setScrolling(bool scrolling);
 
@@ -147,6 +151,7 @@ private:
     bool _autoFit = true;
     int _zoom = 2;
     bool _showGuides = false;
+    bool _showCharGrid = false;
     bool _scrolling = false;
 
     bool _hasSelectedPair = false;

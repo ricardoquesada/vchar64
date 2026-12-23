@@ -6,8 +6,8 @@
    <rect>
     <x>0</x>
     <y>0</y>
-    <width>940</width>
-    <height>720</height>
+    <width>980</width>
+    <height>780</height>
    </rect>
   </property>
   <property name="windowTitle">
@@ -659,12 +659,12 @@
          <property name="sizePolicy">
           <sizepolicy hsizetype="Expanding" vsizetype="Expanding">
            <horstretch>1</horstretch>
-           <verstretch>1</verstretch>
+           <verstretch>3</verstretch>
           </sizepolicy>
          </property>
          <property name="minimumSize">
           <size>
-           <width>420</width>
+           <width>440</width>
            <height>260</height>
           </size>
          </property>
@@ -738,26 +738,36 @@
            </property>
           </widget>
          </item>
+         <item>
+          <widget class="QCheckBox" name="checkBoxKerningGrid">
+           <property name="toolTip">
+            <string>Overlay an 8x8 pixel character-cell grid aligned to cursor origin (x = 0) to inspect kerning alignment.</string>
+           </property>
+           <property name="text">
+            <string>8x8 Grid</string>
+           </property>
+          </widget>
+         </item>
         </layout>
        </item>
        <item>
         <widget class="KerningPreviewWidget" name="widgetKerningPreview" native="true">
          <property name="sizePolicy">
-          <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
+          <sizepolicy hsizetype="Expanding" vsizetype="Expanding">
            <horstretch>1</horstretch>
-           <verstretch>0</verstretch>
+           <verstretch>1</verstretch>
           </sizepolicy>
          </property>
          <property name="minimumSize">
           <size>
-           <width>420</width>
-           <height>76</height>
+           <width>440</width>
+           <height>128</height>
           </size>
          </property>
          <property name="maximumSize">
           <size>
            <width>16777215</width>
-           <height>96</height>
+           <height>200</height>
           </size>
          </property>
         </widget>
@@ -880,6 +890,7 @@
   <tabstop>checkBoxForceFit</tabstop>
   <tabstop>comboGridMode</tabstop>
   <tabstop>lineEditKerningSample</tabstop>
+  <tabstop>checkBoxKerningGrid</tabstop>
   <tabstop>pushButtonCancel</tabstop>
   <tabstop>pushButtonImport</tabstop>
  </tabstops>

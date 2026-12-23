@@ -60,6 +60,8 @@ constexpr int kTrailingHorizontalInsetPx = 8;
 constexpr int kOverhangSafetyPadPx = 4;
 constexpr qreal kVerticalMarginPx = 6.0;
 constexpr qreal kMinAutoFitScale = 0.05;
+constexpr qreal kMaxAutoFitScale = 8.0;
+constexpr qreal kMinGridStepScreenPx = 4.0;
 constexpr int kScrollIntervalMs = 16;
 constexpr qreal kScrollStepLogicalPx = 1.0;
 constexpr int kMinScrollGapPx = 32;
@@ -299,6 +301,16 @@ void KerningPreviewWidget::setShowGuides(bool show)
     update();
 }
 
+void KerningPreviewWidget::setShowCharGrid(bool show)
+{
+    if (_showCharGrid == show) {
+        return;
+    }
+
+    _showCharGrid = show;
+    update();
+}
+
 void KerningPreviewWidget::setScrolling(bool scrolling)
 {
     if (_scrolling == scrolling) {
@@ -468,6 +480,36 @@ void KerningPreviewWidget::paintEvent(QPaintEvent* event)
                 true);
 
             painter.drawImage(QRectF(dest_x, layout.originY, scaled_tile_width, scaled_tile_height), _tileScratch);
+        }
+    }
+
+    // Pass 1b: Optional 8x8 pixel character-cell grid aligned to logical (0, 0).
+    if (_showCharGrid) {
+        const qreal cell_step_screen = static_cast<qreal>(kCharPixelDimension) * layout.scale;
+        if (cell_step_screen >= kMinGridStepScreenPx) {
+            const QPen grid_pen(QColor(0, 128, 0), 1.0, Qt::DotLine);
+            painter.setPen(grid_pen);
+
+            const qreal widget_left = 1.0;
+            const qreal widget_right = static_cast<qreal>(width() - 1);
+            const qreal widget_top = 1.0;
+            const qreal widget_bottom = static_cast<qreal>(height() - 1);
+
+            qreal col_offset = std::fmod(layout.firstCopyOriginX - widget_left, cell_step_screen);
+            if (col_offset < 0.0) {
+                col_offset += cell_step_screen;
+            }
+            for (qreal screen_x = widget_left + col_offset; screen_x <= widget_right; screen_x += cell_step_screen) {
+                painter.drawLine(QPointF(screen_x, widget_top), QPointF(screen_x, widget_bottom));
+            }
+
+            qreal row_offset = std::fmod(layout.originY - widget_top, cell_step_screen);
+            if (row_offset < 0.0) {
+                row_offset += cell_step_screen;
+            }
+            for (qreal screen_y = widget_top + row_offset; screen_y <= widget_bottom; screen_y += cell_step_screen) {
+                painter.drawLine(QPointF(widget_left, screen_y), QPointF(widget_right, screen_y));
+            }
         }
     }
 
@@ -744,12 +786,12 @@ KerningPreviewWidget::ViewportLayout KerningPreviewWidget::computeViewportLayout
     if (_autoFit) {
         const qreal scale_y = available_height / static_cast<qreal>(layout.tilePixelHeight);
         if (_scrolling) {
-            layout.scale = std::clamp(scale_y, kMinAutoFitScale, static_cast<qreal>(kMaxZoom));
+            layout.scale = std::clamp(scale_y, kMinAutoFitScale, kMaxAutoFitScale);
         } else {
             const qreal total_logical_width = static_cast<qreal>(
                 _leadingInsetPx + _contentRightPx + kTrailingHorizontalInsetPx);
             const qreal scale_x = available_width / std::max<qreal>(1.0, total_logical_width);
-            layout.scale = std::clamp(std::min(scale_x, scale_y), kMinAutoFitScale, static_cast<qreal>(kMaxZoom));
+            layout.scale = std::clamp(std::min(scale_x, scale_y), kMinAutoFitScale, kMaxAutoFitScale);
         }
     } else {
         layout.scale = static_cast<qreal>(_zoom);

@@ -301,6 +301,7 @@ ImportFontDialog::ImportFontDialog(QWidget* parent)
     ui->widgetKerningPreview->setAutoFit(true);
     ui->widgetKerningPreview->setInteractive(false);
     ui->widgetKerningPreview->setShowGuides(false);
+    ui->widgetKerningPreview->setShowCharGrid(false);
     ui->widgetKerningPreview->setScrolling(false);
     ui->lineEditKerningSample->setMaxLength(KerningPreviewWidget::kMaxSampleLength);
     ui->comboKerningAlgorithm->setToolTip(
@@ -538,6 +539,9 @@ void ImportFontDialog::setupConnections()
     });
     connect(ui->lineEditKerningSample, &QLineEdit::textChanged, this, [this](const QString& text) {
         ui->widgetKerningPreview->setSampleText(text);
+    });
+    connect(ui->checkBoxKerningGrid, &QCheckBox::toggled, this, [this](bool checked) {
+        ui->widgetKerningPreview->setShowCharGrid(checked);
     });
 }
 

@@ -907,6 +907,7 @@ FontKerningDialog::FontKerningDialog(State* state, QWidget* parent)
     ui->widgetPreview->setInteractive(true);
     ui->widgetPreview->setAutoFit(false);
     ui->widgetPreview->setZoom(initial_zoom);
+    ui->widgetPreview->setShowCharGrid(false);
     ui->widgetPreview->setShowGuides(false);
     ui->widgetPreview->setScrolling(false);
     ui->widgetPreview->setState(_state);
@@ -928,6 +929,7 @@ FontKerningDialog::FontKerningDialog(State* state, QWidget* parent)
 
     connect(ui->lineEditSampleText, &QLineEdit::textChanged, this, &FontKerningDialog::onSampleTextChanged);
     connect(ui->comboZoom, &QComboBox::currentIndexChanged, this, &FontKerningDialog::onZoomChanged);
+    connect(ui->checkBoxShowCharGrid, &QCheckBox::toggled, this, &FontKerningDialog::onShowCharGridToggled);
     connect(ui->checkBoxShowGuides, &QCheckBox::toggled, this, &FontKerningDialog::onShowGuidesToggled);
     connect(ui->checkBoxScroll, &QCheckBox::toggled, this, &FontKerningDialog::onScrollToggled);
     connect(ui->spinBoxTracking, &QSpinBox::valueChanged, this, &FontKerningDialog::onTrackingValueChanged);
@@ -986,6 +988,11 @@ void FontKerningDialog::onZoomChanged(int index)
     }
     const int zoom = ui->comboZoom->itemData(index).toInt();
     ui->widgetPreview->setZoom(zoom);
+}
+
+void FontKerningDialog::onShowCharGridToggled(bool checked)
+{
+    ui->widgetPreview->setShowCharGrid(checked);
 }
 
 void FontKerningDialog::onShowGuidesToggled(bool checked)

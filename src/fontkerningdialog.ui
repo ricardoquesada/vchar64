@@ -53,6 +53,16 @@
       <widget class="QComboBox" name="comboZoom"/>
      </item>
      <item>
+      <widget class="QCheckBox" name="checkBoxShowCharGrid">
+       <property name="toolTip">
+        <string>Overlay an 8x8 pixel character-cell grid aligned to cursor origin (x = 0).</string>
+       </property>
+       <property name="text">
+        <string>8x8 Grid</string>
+       </property>
+      </widget>
+     </item>
+     <item>
       <widget class="QCheckBox" name="checkBoxShowGuides">
        <property name="text">
         <string>Show Guides</string>
@@ -436,6 +446,7 @@
  <tabstops>
   <tabstop>lineEditSampleText</tabstop>
   <tabstop>comboZoom</tabstop>
+  <tabstop>checkBoxShowCharGrid</tabstop>
   <tabstop>checkBoxShowGuides</tabstop>
   <tabstop>checkBoxScroll</tabstop>
   <tabstop>widgetPreview</tabstop>

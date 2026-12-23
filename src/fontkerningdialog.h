@@ -168,6 +168,7 @@ public:
 private slots:
     void onSampleTextChanged(const QString& text);
     void onZoomChanged(int index);
+    void onShowCharGridToggled(bool checked);
     void onShowGuidesToggled(bool checked);
     void onScrollToggled(bool checked);
     void onTrackingValueChanged(int value);
