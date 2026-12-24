@@ -3978,6 +3978,64 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
             }
         }
     }
+
+    // 11. Cauldron II Castle (128-Room Gothic Castle, Bitmap Multicolor, 4x4 Arbitrary Metatiles,
+    //     Per-Char Def Color + Screen RAM, 10x5 Metatile Flexi-Grid)
+    {
+        const QString project_path = examples_dir + QStringLiteral("/game_cauldron2_castle.vchar64proj");
+        QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
+        State state;
+        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
+        QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        QCOMPARE(state.getTileProperties().size, QSize(4, 4));
+        QCOMPARE(state.getTileProperties().layoutMode, State::TILE_LAYOUT_ARBITRARY);
+        QCOMPARE(state.activeCharCount(), 936);
+        QCOMPARE(state.maxTiles(), 382);
+        QCOMPARE(state.getMapCount(), 1);
+        QCOMPARE(state.getMapSize(0), QSize(90, 130));
+        QVERIFY(state.flexiGrid().enabled);
+        QCOMPARE(state.flexiGrid().roomSize, QSize(10, 5));
+        QVERIFY(state.flexiGrid().showRoomIndices);
+        QCOMPARE(state.exportProperties().mapExportOrder, vchar64::MapExportOrder::kRoomSliced);
+
+        // Verify Room-Sliced reordering places the Top Spire (row 0, col 4 -> room index 4) at offset 200.
+        const State::MapBuffer& castle_map = state.maps()[0];
+        const std::vector<uint16_t> sliced_map = vchar64::ReorderMapCells(
+            castle_map,
+            state.getMapSize(0),
+            vchar64::MapExportOrder::kRoomSliced,
+            state.flexiGrid().roomSize);
+        QCOMPARE(sliced_map.size(), castle_map.size());
+        constexpr size_t kSpireOffset = 4U * 10U * 5U;
+        for (int row = 0; row < 5; ++row) {
+            for (int col = 0; col < 10; ++col) {
+                const size_t sliced_index = kSpireOffset + static_cast<size_t>(row * 10 + col);
+                const size_t source_index = static_cast<size_t>(row * 90 + (4 * 10) + col);
+                QCOMPARE(sliced_map[sliced_index], castle_map[source_index]);
+            }
+        }
+    }
+
+    // 12. Henry's House (9 Independent 40x22 Maps — Pure Multi-Map without Flexi-Grid)
+    {
+        const QString project_path = examples_dir + QStringLiteral("/game_henrys_house.vchar64proj");
+        QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
+        State state;
+        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
+        QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR);
+        QCOMPARE(state.activeCharCount(), 881);
+        QCOMPARE(state.getMapCount(), 9);
+        QCOMPARE(state.getMapSize(0), QSize(40, 22));
+        QCOMPARE(state.getMapSize(8), QSize(40, 22));
+        QCOMPARE(state.getMapName(0), QStringLiteral("Room 1: Entrance"));
+        QCOMPARE(state.getMapName(1), QStringLiteral("Room 2: Bathroom"));
+        QCOMPARE(state.getMapName(8), QStringLiteral("Hallway Intermission"));
+        QVERIFY(!state.flexiGrid().enabled);
+    }
 }
 
 void TestGuiWorkflows::testExternalCommandsMacroQuotingAndSafety()
