@@ -69,7 +69,7 @@ Check the coverage readout at the bottom:
 
 > `Coverage for "Stone Wall": 16 / 16 patterns tagged (partial sets auto-match nearest neighbor).`
 
-Click **OK** to save your Terrain Sets into the `.vchar64proj` v6 file (`"TRRN"` chunk, undoable with ++ctrl+z++).
+Click **OK** to save your Terrain Sets into the `.vchar64proj` v6 file ([`"TRRN"` chunk](file_format.md#trrn-terrain-sets-autotiling), undoable with ++ctrl+z++).
 
 ![Terrain Editor Dialog](assets/screenshot_terrain_editor.png)
 

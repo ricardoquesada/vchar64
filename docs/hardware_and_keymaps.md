@@ -5,7 +5,7 @@ description: Target Commodore 64 (VIC-II), Atari 8-bit (ANTIC/GTIA), C16/Plus4 (
 
 # Hardware Profiles & Key Maps
 
-VChar64 models classic 8-bit target machines through pluggable **Hardware Profiles** (`"HWP0"` chunk) and customizable **Text Mode Key Maps** (`"KMAP"` chunk).
+VChar64 models classic 8-bit target machines through pluggable **Hardware Profiles** ([`"HWP0"` chunk](file_format.md#hwp0-target-hardware-profile)) and customizable **Text Mode Key Maps** ([`"KMAP"` chunk](file_format.md#kmap-text-mode-key-map)).
 
 ---
 

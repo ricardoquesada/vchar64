@@ -13,7 +13,7 @@ VChar64 opens and imports classic Commodore 64 formats, modern bitmap images, an
 
 | Format | Extensions | How to Open | Best Use Cases |
 | :--- | :--- | :--- | :--- |
-| **VChar64 Project** | `.vchar64proj` | `File -> Open` or Drag & Drop | Full lossless project storage (`v1–v6`) with all metadata chunks. |
+| **VChar64 Project** | `.vchar64proj` | `File -> Open` or Drag & Drop | Full lossless project storage (`v1–v6`) with all metadata chunks ([Format Reference](file_format.md)). |
 | **CharPad / CharPad Pro** | `.ctm` (`v4–v9`) | `File -> Open` or Drag & Drop | Migrating existing CharPad projects while preserving Arbitrary tiles, materials (`CHARMATRS`), tags (`TILETAGS`), and names (`TILENAMES`). |
 | **VICE Snapshot Studio** | `.vsf` (`C64` / `C128`) | `File -> Import VICE Snapshot...` or Drag & Drop | Auto-detecting and ripping or merging charsets, `1×1`–`16×16` tilesets, RAM colors, materials, cropped world maps, and 8 KiB bitmaps across C64 and C128 RAM banks. |
 | **Modern Images & PETSCII** | `.png`, `.bmp`, `.jpg`, `.gif` | `File -> Import Image (PNG/BMP/JPG)...` | Converting hand-drawn pixel art, concept paintings, or photos into C64 Text, Bitmap, or PETSCII screens. |

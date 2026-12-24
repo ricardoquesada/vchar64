@@ -15,7 +15,7 @@ Static pixel grids do not show how Commodore 64 artwork looks in motion or on a 
 
 ## Part 1: Tile and Charset Animations
 
-Open **`Map -> Edit Animations...`** to configure background animations stored in `.vchar64proj` v6 (`"ANIM"` chunk).
+Open **`Map -> Edit Animations...`** to configure background animations stored in `.vchar64proj` v6 ([`"ANIM"` chunk](file_format.md#anim-tile-and-charset-animations)).
 
 ### Use Cases: Tile Sequences vs. Charset Pixel-Cycling
 

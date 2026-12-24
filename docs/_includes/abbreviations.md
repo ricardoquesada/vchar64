@@ -13,3 +13,7 @@
 *[VDC]: MOS 8563 Video Display Controller powering the Commodore 128 80-column RGBI display.
 *[CRT]: Cathode-Ray Tube display with PAL horizontal chroma bleed and raster scanlines.
 *[CLI]: Command-Line Interface (`vchar64-cli`) for headless Makefiles and CI pipelines.
+*[VmxHi]: Video Matrix (Screen RAM) high nybble (bits 7..4): foreground (bit 1) in Bitmap Hi-Res or pixel pair 01 in Bitmap Multicolor.
+*[VmxLo]: Video Matrix (Screen RAM) low nybble (bits 3..0): background (bit 0) in Bitmap Hi-Res or pixel pair 10 in Bitmap Multicolor.
+*[CmxLo]: Color Matrix ($D800 Color RAM) low nybble (bits 3..0): pixel pair 11 color in Bitmap Multicolor (or per-cell foreground in Text modes).
+*[FourCC]: Four-Character Code — a 4-byte ASCII chunk identifier (such as `MNAM`, `ENTY`, or `ANIM`) paired with a 32-bit byte length for forward-compatible binary parsing.

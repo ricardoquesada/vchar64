@@ -84,6 +84,7 @@ nav:
       - Import, VICE Ripper & Fonts: import_and_ripper.md
       - Export, Assemblers & CLI: export_and_cli.md
   - Reference:
+      - Project File Format (.vchar64proj): file_format.md
       - Hardware Profiles & Key Maps: hardware_and_keymaps.md
       - Keyboard Shortcuts: keyboard_shortcuts.md
       - Changelog: changelog.md
