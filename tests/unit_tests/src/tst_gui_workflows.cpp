@@ -3861,6 +3861,123 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
             }
         }
     }
+
+    // 8. H.E.R.O. Caverns (Levels 1-12, ECM Mode, 40x15 Flexi-Grid + Per-Level ECM Palettes)
+    {
+        const QString project_path = examples_dir + QStringLiteral("/game_hero_caverns.vchar64proj");
+        QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
+        State state;
+        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
+        QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_EXTENDED_COLOR);
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR);
+        QCOMPARE(state.getMapCount(), 12);
+        QCOMPARE(state.getMapSize(0), QSize(40, 30));
+        QCOMPARE(state.getMapSize(6), QSize(80, 165));
+        QCOMPARE(state.getMapSize(11), QSize(240, 165));
+        QVERIFY(state.flexiGrid().enabled);
+        QCOMPARE(state.flexiGrid().roomSize, QSize(40, 15));
+        QVERIFY(state.flexiGrid().showRoomIndices);
+        QVERIFY(!state.mapColorOverride(0).enabled);
+        QVERIFY(state.mapColorOverride(1).enabled);
+        QVERIFY(state.mapColorOverride(11).enabled);
+        QCOMPARE(state.exportProperties().mapExportOrder, vchar64::MapExportOrder::kRoomSliced);
+
+        // Verify Room-Sliced reordering places R0 (top-left 40x15 cavern) contiguously first on Level 12.
+        const State::MapBuffer& level12_map = state.maps()[11];
+        const std::vector<uint16_t> sliced_map = vchar64::ReorderMapCells(
+            level12_map,
+            state.getMapSize(11),
+            vchar64::MapExportOrder::kRoomSliced,
+            state.flexiGrid().roomSize);
+        QCOMPARE(sliced_map.size(), level12_map.size());
+        for (int row = 0; row < 15; ++row) {
+            for (int col = 0; col < 40; ++col) {
+                const size_t sliced_index = static_cast<size_t>(row * 40 + col);
+                const size_t source_index = static_cast<size_t>(row * 240 + col);
+                QCOMPARE(sliced_map[sliced_index], level12_map[source_index]);
+            }
+        }
+    }
+
+    // 9. The Sacred Armour of Antiriad (69-Room Bitmap Multicolor World, 32x16 Flexi-Grid)
+    {
+        const QString project_path = examples_dir + QStringLiteral("/game_antiriad_world.vchar64proj");
+        QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
+        State state;
+        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
+        QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR);
+        QCOMPARE(state.activeCharCount(), 639);
+        QCOMPARE(state.getMapCount(), 1);
+        QCOMPARE(state.getMapSize(0), QSize(480, 224));
+        QVERIFY(state.flexiGrid().enabled);
+        QCOMPARE(state.flexiGrid().roomSize, QSize(32, 16));
+        QVERIFY(state.flexiGrid().showRoomIndices);
+        QCOMPARE(state.exportProperties().mapExportOrder, vchar64::MapExportOrder::kRoomSliced);
+
+        // Verify Room-Sliced reordering places R0 (top-left 32x16 room) contiguously first.
+        const State::MapBuffer& world_map = state.maps()[0];
+        const std::vector<uint16_t> sliced_map = vchar64::ReorderMapCells(
+            world_map,
+            state.getMapSize(0),
+            vchar64::MapExportOrder::kRoomSliced,
+            state.flexiGrid().roomSize);
+        QCOMPARE(sliced_map.size(), world_map.size());
+        for (int row = 0; row < 16; ++row) {
+            for (int col = 0; col < 32; ++col) {
+                const size_t sliced_index = static_cast<size_t>(row * 32 + col);
+                const size_t source_index = static_cast<size_t>(row * 480 + col);
+                QCOMPARE(sliced_map[sliced_index], world_map[source_index]);
+            }
+        }
+    }
+
+    // 10. Zorro World (Bitmap Multicolor, 4 Variable-Size Maps, 40x22 Flexi-Grid + Per-Map $D021)
+    {
+        const QString project_path = examples_dir + QStringLiteral("/game_zorro_world.vchar64proj");
+        QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
+        State state;
+        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
+        QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR);
+        QCOMPARE(state.activeCharCount(), 688);
+        QCOMPARE(state.getMapCount(), 4);
+        QCOMPARE(state.getMapSize(0), QSize(360, 88));
+        QCOMPARE(state.getMapSize(1), QSize(40, 22));
+        QCOMPARE(state.getMapSize(2), QSize(280, 22));
+        QCOMPARE(state.getMapSize(3), QSize(40, 22));
+        QVERIFY(state.flexiGrid().enabled);
+        QCOMPARE(state.flexiGrid().roomSize, QSize(40, 22));
+        QVERIFY(state.flexiGrid().showRoomIndices);
+        QVERIFY(!state.mapColorOverride(0).enabled);
+        QVERIFY(state.mapColorOverride(1).enabled);
+        QCOMPARE(state.mapColorOverride(1).penColors[State::PEN_BACKGROUND], uint8_t { 0x0CU });
+        QVERIFY(state.mapColorOverride(2).enabled);
+        QCOMPARE(state.mapColorOverride(2).penColors[State::PEN_BACKGROUND], uint8_t { 0x00U });
+        QVERIFY(state.mapColorOverride(3).enabled);
+        QCOMPARE(state.mapColorOverride(3).penColors[State::PEN_BACKGROUND], uint8_t { 0x00U });
+        QCOMPARE(state.exportProperties().mapExportOrder, vchar64::MapExportOrder::kRoomSliced);
+
+        // Verify Room-Sliced reordering places Start Plaza (row 1, col 0 -> room index 9) at offset 7,920.
+        const State::MapBuffer& pueblo_map = state.maps()[0];
+        const std::vector<uint16_t> sliced_map = vchar64::ReorderMapCells(
+            pueblo_map,
+            state.getMapSize(0),
+            vchar64::MapExportOrder::kRoomSliced,
+            state.flexiGrid().roomSize);
+        QCOMPARE(sliced_map.size(), pueblo_map.size());
+        constexpr size_t kStartPlazaOffset = 9U * 40U * 22U;
+        for (int row = 0; row < 22; ++row) {
+            for (int col = 0; col < 40; ++col) {
+                const size_t sliced_index = kStartPlazaOffset + static_cast<size_t>(row * 40 + col);
+                const size_t source_index = static_cast<size_t>((22 + row) * 360 + col);
+                QCOMPARE(sliced_map[sliced_index], pueblo_map[source_index]);
+            }
+        }
+    }
 }
 
 void TestGuiWorkflows::testExternalCommandsMacroQuotingAndSafety()
@@ -5036,7 +5153,7 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
         MainWindow* const ecm_window = MainWindow::getInstance();
         ecm_window->resize(1340, 860);
         ecm_window->show();
-        const QString ecm_path = QStringLiteral(SOURCE_DIR "/examples/game_hero_ecm.vchar64proj");
+        const QString ecm_path = QStringLiteral(SOURCE_DIR "/examples/game_hero_caverns.vchar64proj");
         QVERIFY2(QFileInfo::exists(ecm_path), qPrintable(ecm_path));
         QVERIFY(ecm_window->openFile(ecm_path));
         State* const ecm_state = ecm_window->findChild<ActiveDocumentRelay*>()->activeState();

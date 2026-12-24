@@ -49,7 +49,7 @@ For `1×1` (`8×8`) single-character work, every tile corresponds directly to on
 ![1x1 Extended Color Mode Charset Editing](assets/screenshot_charset_1x1_ecm.png)
 
 /// caption
-Classic `1×1` (`8×8`) Extended Color Mode (`ECM`) charset editing in [`examples/game_hero_ecm.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_hero_ecm.vchar64proj), showing glyph `#42` in Tile Inspector and all four ECM background banks in the Charset dock.
+Classic `1×1` (`8×8`) Extended Color Mode (`ECM`) charset editing in [`examples/game_hero_caverns.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_hero_caverns.vchar64proj), showing glyph `#42` in Tile Inspector and all four ECM background banks in the Charset dock.
 ///
 
 ---
