@@ -117,6 +117,7 @@ limitations under the License.
 #include "bigcharwidget.h"
 #include "colorrectwidget.h"
 #include "core/animation.h"
+#include "core/asmdialect.h"
 #include "core/entitylayer.h"
 #include "core/hardwareprofile.h"
 #include "core/keymap.h"
@@ -3722,7 +3723,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
 {
     const QString examples_dir = QStringLiteral(SOURCE_DIR "/examples");
 
-    // 1. Commando L1 Complete (Materials, Entities, Trigger Zone, Flexi-Grid, Animations)
+    // 1. Commando L1 Complete (Materials, Entities, Trigger Zone, Animations)
     {
         const QString project_path = examples_dir + QStringLiteral("/demo_commando_l1_complete.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
@@ -3733,7 +3734,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QCOMPARE(state.entityLayer().entities.size(), size_t { 4U });
         QCOMPARE(state.entityLayer().zones.size(), size_t { 1U });
         QVERIFY(state.hasAnimations());
-        QVERIFY(state.flexiGrid().enabled);
+        QVERIFY(!state.flexiGrid().enabled);
         QCOMPARE(state.materialPalette().nameForId(6), QStringLiteral("Bridge"));
     }
 
@@ -3778,6 +3779,87 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
         QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
         QCOMPARE(state.entityLayer().entities.size(), size_t { 3U });
+    }
+
+    // 6. Pitfall II Lost Caverns (8x8 Flexi-Grid rooms + variable-size Multi-Map + Per-Map Palette)
+    {
+        const QString project_path = examples_dir + QStringLiteral("/game_pitfall2_caverns.vchar64proj");
+        QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
+        State state;
+        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
+        QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_GLOBAL);
+        QCOMPARE(state.getMapCount(), 2);
+        QCOMPARE(state.getMapSize(0), QSize(320, 192));
+        QCOMPARE(state.getMapSize(1), QSize(320, 24));
+        QVERIFY(state.flexiGrid().enabled);
+        QCOMPARE(state.flexiGrid().roomSize, QSize(40, 24));
+        QVERIFY(state.flexiGrid().showRoomIndices);
+        QVERIFY(!state.mapColorOverride(0).enabled);
+        QVERIFY(state.mapColorOverride(1).enabled);
+        QCOMPARE(state.mapColorOverride(1).penColors[State::PEN_BACKGROUND], uint8_t { 13U });
+        QCOMPARE(state.mapColorOverride(1).penColors[State::PEN_MULTICOLOR1], uint8_t { 9U });
+        QCOMPARE(state.mapColorOverride(1).penColors[State::PEN_MULTICOLOR2], uint8_t { 5U });
+        QCOMPARE(state.exportProperties().mapExportOrder, vchar64::MapExportOrder::kRoomSliced);
+
+        // Verify Room-Sliced reordering places R0 (top-left 40x24 screen) contiguously first.
+        const State::MapBuffer& world_map = state.maps()[0];
+        const std::vector<uint16_t> sliced_map = vchar64::ReorderMapCells(
+            world_map,
+            state.getMapSize(0),
+            vchar64::MapExportOrder::kRoomSliced,
+            state.flexiGrid().roomSize);
+        QCOMPARE(sliced_map.size(), world_map.size());
+        for (int row = 0; row < 24; ++row) {
+            for (int col = 0; col < 40; ++col) {
+                const size_t sliced_index = static_cast<size_t>(row * 40 + col);
+                const size_t source_index = static_cast<size_t>(row * 320 + col);
+                QCOMPARE(sliced_map[sliced_index], world_map[source_index]);
+            }
+        }
+    }
+
+    // 7. Montezuma's Revenge Pyramid (All 9 Levels, 19x10 Flexi-Grid rooms + Per-Level Palettes)
+    {
+        const QString project_path = examples_dir + QStringLiteral("/game_montezuma_pyramid.vchar64proj");
+        QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
+        State state;
+        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
+        QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR);
+        QCOMPARE(state.getMapCount(), 9);
+        QCOMPARE(state.getMapSize(0), QSize(760, 250));
+        QCOMPARE(state.getMapSize(8), QSize(760, 250));
+        QVERIFY(state.flexiGrid().enabled);
+        QCOMPARE(state.flexiGrid().roomSize, QSize(40, 25));
+        QVERIFY(state.flexiGrid().showRoomIndices);
+        QVERIFY(!state.mapColorOverride(0).enabled);
+        QVERIFY(state.mapColorOverride(1).enabled);
+        QCOMPARE(state.mapColorOverride(1).penColors[State::PEN_MULTICOLOR1], uint8_t { 5U });
+        QCOMPARE(state.mapColorOverride(1).penColors[State::PEN_MULTICOLOR2], uint8_t { 9U });
+        QVERIFY(state.mapColorOverride(8).enabled);
+        QCOMPARE(state.mapColorOverride(8).penColors[State::PEN_MULTICOLOR1], uint8_t { 11U });
+        QCOMPARE(state.mapColorOverride(8).penColors[State::PEN_MULTICOLOR2], uint8_t { 12U });
+        QCOMPARE(state.exportProperties().mapExportOrder, vchar64::MapExportOrder::kRoomSliced);
+
+        // Verify Room-Sliced reordering places Room 1 (floor 0, col 9 -> room index 9) at offset 9,000.
+        const State::MapBuffer& level1_map = state.maps()[0];
+        const std::vector<uint16_t> sliced_map = vchar64::ReorderMapCells(
+            level1_map,
+            state.getMapSize(0),
+            vchar64::MapExportOrder::kRoomSliced,
+            state.flexiGrid().roomSize);
+        QCOMPARE(sliced_map.size(), level1_map.size());
+        constexpr size_t kStartRoomOffset = 9U * 40U * 25U;
+        for (int row = 0; row < 25; ++row) {
+            for (int col = 0; col < 40; ++col) {
+                const size_t sliced_index = kStartRoomOffset + static_cast<size_t>(row * 40 + col);
+                const size_t source_index = static_cast<size_t>(row * 760 + (9 * 40) + col);
+                QCOMPARE(sliced_map[sliced_index], level1_map[source_index]);
+            }
+        }
     }
 }
 
@@ -4643,12 +4725,7 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
     });
     commando_state->setAnimationSetDirect(animations);
 
-    // Enable Flexi-Grid room boundaries and export the complete Commando showcase example.
-    State::FlexiGridConfig flexi_grid;
-    flexi_grid.enabled = true;
-    flexi_grid.roomSize = QSize(10, 6);
-    flexi_grid.showRoomIndices = true;
-    commando_state->setFlexiGridDirect(flexi_grid);
+    // Export the complete Commando showcase example (vertical scroller, without Flexi-Grid).
     SaveDemoExampleIfRequested(*commando_state, QStringLiteral("demo_commando_l1_complete.vchar64proj"));
 
     // Open the saved showcase project via MainWindow::openFile() so the tab displays its real filename.
@@ -4663,7 +4740,10 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
 
     MapWidget* const map_widget = main_window->findChild<MapWidget*>();
     QVERIFY(map_widget != nullptr);
+    State::FlexiGridConfig flexi_grid;
     flexi_grid.enabled = false;
+    flexi_grid.roomSize = QSize(10, 6);
+    flexi_grid.showRoomIndices = true;
     open_commando->setFlexiGridDirect(flexi_grid);
     map_widget->enableDisplayEntities(false);
     map_widget->enableMaterialVision(false);
