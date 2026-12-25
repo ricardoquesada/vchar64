@@ -111,28 +111,28 @@ MapPropertiesDialog::MapPropertiesDialog(State* state, QWidget* parent)
         });
         root_layout->insertWidget(insert_index + 1, color_group);
 
-        // Flexi-Grid room slicing settings.
-        QGroupBox* const flexi_group = new QGroupBox(tr("Flexi-Grid / Room Slicing"), this);
-        QFormLayout* const flexi_form = new QFormLayout(flexi_group);
-        const State::FlexiGridConfig& flexi_grid = state->flexiGrid();
-        _flexiGridCheck = new QCheckBox(tr("Enable Flexi-Grid room overlay"), flexi_group);
-        _flexiGridCheck->setChecked(flexi_grid.enabled);
-        _flexiRoomWSpin = new QSpinBox(flexi_group);
-        _flexiRoomWSpin->setRange(1, State::kMaxMapDim);
-        _flexiRoomWSpin->setValue(flexi_grid.roomSize.width());
-        _flexiRoomHSpin = new QSpinBox(flexi_group);
-        _flexiRoomHSpin->setRange(1, State::kMaxMapDim);
-        _flexiRoomHSpin->setValue(flexi_grid.roomSize.height());
-        _flexiShowIndicesCheck = new QCheckBox(tr("Show room indices (R0, R1, ...)"), flexi_group);
-        _flexiShowIndicesCheck->setChecked(flexi_grid.showRoomIndices);
+        // Room Grid slicing settings.
+        QGroupBox* const room_grid_group = new QGroupBox(tr("Room Grid"), this);
+        QFormLayout* const room_grid_form = new QFormLayout(room_grid_group);
+        const State::RoomGridConfig& room_grid = state->roomGrid();
+        _roomGridCheck = new QCheckBox(tr("Enable room grid overlay"), room_grid_group);
+        _roomGridCheck->setChecked(room_grid.enabled);
+        _roomGridWSpin = new QSpinBox(room_grid_group);
+        _roomGridWSpin->setRange(1, State::kMaxMapDim);
+        _roomGridWSpin->setValue(room_grid.roomSize.width());
+        _roomGridHSpin = new QSpinBox(room_grid_group);
+        _roomGridHSpin->setRange(1, State::kMaxMapDim);
+        _roomGridHSpin->setValue(room_grid.roomSize.height());
+        _roomGridShowIndicesCheck = new QCheckBox(tr("Show room indices (R0, R1, ...)"), room_grid_group);
+        _roomGridShowIndicesCheck->setChecked(room_grid.showRoomIndices);
         QHBoxLayout* const room_row = new QHBoxLayout();
-        room_row->addWidget(_flexiRoomWSpin);
-        room_row->addWidget(new QLabel(QStringLiteral("×"), flexi_group));
-        room_row->addWidget(_flexiRoomHSpin);
-        flexi_form->addRow(_flexiGridCheck);
-        flexi_form->addRow(tr("Room Size (tiles):"), room_row);
-        flexi_form->addRow(_flexiShowIndicesCheck);
-        root_layout->insertWidget(insert_index + 2, flexi_group);
+        room_row->addWidget(_roomGridWSpin);
+        room_row->addWidget(new QLabel(QStringLiteral("×"), room_grid_group));
+        room_row->addWidget(_roomGridHSpin);
+        room_grid_form->addRow(_roomGridCheck);
+        room_grid_form->addRow(tr("Room Size (tiles):"), room_row);
+        room_grid_form->addRow(_roomGridShowIndicesCheck);
+        root_layout->insertWidget(insert_index + 2, room_grid_group);
 
         adjustSize();
     }
@@ -193,18 +193,18 @@ void MapPropertiesDialog::accept()
         color_override_changed = (next_color_override != _state->mapColorOverride());
     }
 
-    bool flexi_grid_changed = false;
-    State::FlexiGridConfig next_flexi_grid = _state->flexiGrid();
-    if (_flexiGridCheck != nullptr) {
-        next_flexi_grid.enabled = _flexiGridCheck->isChecked();
-        next_flexi_grid.roomSize = QSize(
-            std::clamp(_flexiRoomWSpin->value(), 1, State::kMaxMapDim),
-            std::clamp(_flexiRoomHSpin->value(), 1, State::kMaxMapDim));
-        next_flexi_grid.showRoomIndices = _flexiShowIndicesCheck->isChecked();
-        flexi_grid_changed = (next_flexi_grid != _state->flexiGrid());
+    bool room_grid_changed = false;
+    State::RoomGridConfig next_room_grid = _state->roomGrid();
+    if (_roomGridCheck != nullptr) {
+        next_room_grid.enabled = _roomGridCheck->isChecked();
+        next_room_grid.roomSize = QSize(
+            std::clamp(_roomGridWSpin->value(), 1, State::kMaxMapDim),
+            std::clamp(_roomGridHSpin->value(), 1, State::kMaxMapDim));
+        next_room_grid.showRoomIndices = _roomGridShowIndicesCheck->isChecked();
+        room_grid_changed = (next_room_grid != _state->roomGrid());
     }
 
-    if (size_changed || color_override_changed || flexi_grid_changed) {
+    if (size_changed || color_override_changed || room_grid_changed) {
         QUndoStack* const undo_stack = _state->getUndoStack();
         if (undo_stack != nullptr) {
             undo_stack->beginMacro(tr("Map Properties"));
@@ -219,8 +219,8 @@ void MapPropertiesDialog::accept()
         if (color_override_changed) {
             _state->setMapColorOverride(_state->getMapIndex(), next_color_override);
         }
-        if (flexi_grid_changed) {
-            _state->setFlexiGrid(next_flexi_grid);
+        if (room_grid_changed) {
+            _state->setRoomGrid(next_room_grid);
         }
         if (undo_stack != nullptr) {
             undo_stack->endMacro();

@@ -229,7 +229,7 @@ When `(v6_flags & 0x01) != 0`, zero or more IFF-style chunks follow immediately 
 | [`TRRN`](#trrn-terrain-sets-autotiling) | `1` | 4-bit Edge (`NESW`) and Corner (`Wang`) autotiling terrain sets. |
 | [`ENTY`](#enty-entities-and-trigger-zones) | `1` | Project-wide entity types plus per-map placed entities and trigger zones. |
 | [`MCOL`](#mcol-per-map-color-overrides) | `1` | Optional per-map `$D021`–`$D024` / global FG color overrides. |
-| [`FGRD`](#fgrd-flexi-grid-configuration) | `1` | Flexi-Grid room slicing width, height, and overlay flags (`7` bytes). |
+| [`ROOM`](#room-room-grid-configuration) | `1` | Room Grid slicing width, height, and overlay flags (`7` bytes). |
 | [`XOPT`](#xopt-extended-export-options) | `1` | Extended export flags, assembler dialect, map order, RLE, bundle, and entity sort (`9` bytes). |
 | [`ANIM`](#anim-tile-and-charset-animations) | `1` | PAL/NTSC tile frame-sequence animations and charset pixel-cycling animations. |
 | [`HWP0`](#hwp0-target-hardware-profile) | `1` | Target 8-bit hardware profile enum (`2` bytes). |
@@ -403,9 +403,9 @@ Stores optional per-map VIC-II `$D021`–`$D024` and global foreground overrides
 
 ---
 
-### `FGRD` — Flexi-Grid Configuration
+### `ROOM` — Room Grid Configuration
 
-Fixed `7`-byte payload storing room-slicing geometry:
+Fixed `7`-byte payload storing room-slicing geometry (also populated when importing CharPad Pro CTM v9 Flexi-Grid settings):
 
 | Offset | Type | Field | Description |
 | :--- | :--- | :--- | :--- |

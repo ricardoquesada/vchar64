@@ -942,10 +942,10 @@ template <typename ElementT>
     return payload;
 }
 
-// Builds and returns the v6 "FGRD" Flexi-Grid configuration chunk payload.
-[[nodiscard]] QByteArray BuildFlexiGridChunkPayload(const State& state)
+// Builds and returns the v6 "ROOM" Room Grid configuration chunk payload.
+[[nodiscard]] QByteArray BuildRoomGridChunkPayload(const State& state)
 {
-    const State::FlexiGridConfig& config = state.flexiGrid();
+    const State::RoomGridConfig& config = state.roomGrid();
     QByteArray payload(7, '\0');
     uchar* const destination = reinterpret_cast<uchar*>(payload.data());
     destination[0] = 1U;
@@ -1335,7 +1335,7 @@ template <typename BufferT>
     const std::vector<BufferT>& planes,
     const BufferT& active_plane)
 {
-    const QSize room_size = state.flexiGrid().roomSize;
+    const QSize room_size = state.roomGrid().roomSize;
     const auto export_single_plane = [&](
                                          const QString& target_filename,
                                          const BufferT& plane,
@@ -1783,7 +1783,7 @@ template <typename BufferT>
                     state.entityLayer(map_index),
                     state.entityTypes(),
                     state.getMapSize(map_index),
-                    state.flexiGrid().roomSize,
+                    state.roomGrid().roomSize,
                     properties.entitySortOrder);
                 break;
             case State::EXPORT_FORMAT_PRG:
@@ -1792,7 +1792,7 @@ template <typename BufferT>
                     state.entityLayer(map_index),
                     state.entityTypes(),
                     state.getMapSize(map_index),
-                    state.flexiGrid().roomSize,
+                    state.roomGrid().roomSize,
                     properties.entitySortOrder,
                     properties.entitiesAddress);
                 break;
@@ -1802,7 +1802,7 @@ template <typename BufferT>
                     state.entityLayer(map_index),
                     state.entityTypes(),
                     state.getMapSize(map_index),
-                    state.flexiGrid().roomSize,
+                    state.roomGrid().roomSize,
                     properties.entitySortOrder,
                     target_label,
                     properties.asmDialect,
@@ -1814,7 +1814,7 @@ template <typename BufferT>
                     state.entityLayer(map_index),
                     state.entityTypes(),
                     state.getMapSize(map_index),
-                    state.flexiGrid().roomSize,
+                    state.roomGrid().roomSize,
                     properties.entitySortOrder,
                     target_label,
                     emit_type_constants);
@@ -1997,7 +1997,7 @@ vchar64::Result<qint64> StateExport::saveVChar64(
     const bool has_terrain_sets_chunk = state.hasTerrainSets();
     const bool has_entities_chunk = state.hasEntityData();
     const bool has_map_color_overrides_chunk = state.hasMapColorOverrides();
-    const bool has_flexi_grid_chunk = state.hasCustomFlexiGrid();
+    const bool has_room_grid_chunk = state.hasCustomRoomGrid();
     const bool has_export_options_chunk = export_properties.hasExtendedExportOptions();
     const bool has_animations_chunk = state.hasAnimations();
     const bool has_hardware_profile_chunk = state.hasCustomHardwareProfile();
@@ -2012,7 +2012,7 @@ vchar64::Result<qint64> StateExport::saveVChar64(
         || has_terrain_sets_chunk
         || has_entities_chunk
         || has_map_color_overrides_chunk
-        || has_flexi_grid_chunk
+        || has_room_grid_chunk
         || has_export_options_chunk
         || has_animations_chunk
         || has_hardware_profile_chunk
@@ -2265,10 +2265,10 @@ vchar64::Result<qint64> StateExport::saveVChar64(
         write_ok = WriteMetadataChunk(save_file, "MCOL", map_color_overrides_payload, &metadata_chunk_oversized);
         metadata_bytes += 8ULL + static_cast<uint64_t>(map_color_overrides_payload.size());
     }
-    if (write_ok && has_flexi_grid_chunk) {
-        const QByteArray flexi_grid_payload = BuildFlexiGridChunkPayload(state);
-        write_ok = WriteMetadataChunk(save_file, "FGRD", flexi_grid_payload, &metadata_chunk_oversized);
-        metadata_bytes += 8ULL + static_cast<uint64_t>(flexi_grid_payload.size());
+    if (write_ok && has_room_grid_chunk) {
+        const QByteArray room_grid_payload = BuildRoomGridChunkPayload(state);
+        write_ok = WriteMetadataChunk(save_file, "ROOM", room_grid_payload, &metadata_chunk_oversized);
+        metadata_bytes += 8ULL + static_cast<uint64_t>(room_grid_payload.size());
     }
     if (write_ok && has_export_options_chunk) {
         const QByteArray export_options_payload = BuildExtendedExportOptionsChunkPayload(export_properties);

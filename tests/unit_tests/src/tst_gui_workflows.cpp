@@ -3734,7 +3734,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QCOMPARE(state.entityLayer().entities.size(), size_t { 4U });
         QCOMPARE(state.entityLayer().zones.size(), size_t { 1U });
         QVERIFY(state.hasAnimations());
-        QVERIFY(!state.flexiGrid().enabled);
+        QVERIFY(!state.roomGrid().enabled);
         QCOMPARE(state.materialPalette().nameForId(6), QStringLiteral("Bridge"));
     }
 
@@ -3781,7 +3781,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QCOMPARE(state.entityLayer().entities.size(), size_t { 3U });
     }
 
-    // 6. Pitfall II Lost Caverns (8x8 Flexi-Grid rooms + variable-size Multi-Map + Per-Map Palette)
+    // 6. Pitfall II Lost Caverns (8x8 Room Grid rooms + variable-size Multi-Map + Per-Map Palette)
     {
         const QString project_path = examples_dir + QStringLiteral("/game_pitfall2_caverns.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
@@ -3793,9 +3793,9 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QCOMPARE(state.getMapCount(), 2);
         QCOMPARE(state.getMapSize(0), QSize(320, 192));
         QCOMPARE(state.getMapSize(1), QSize(320, 24));
-        QVERIFY(state.flexiGrid().enabled);
-        QCOMPARE(state.flexiGrid().roomSize, QSize(40, 24));
-        QVERIFY(state.flexiGrid().showRoomIndices);
+        QVERIFY(state.roomGrid().enabled);
+        QCOMPARE(state.roomGrid().roomSize, QSize(40, 24));
+        QVERIFY(state.roomGrid().showRoomIndices);
         QVERIFY(!state.mapColorOverride(0).enabled);
         QVERIFY(state.mapColorOverride(1).enabled);
         QCOMPARE(state.mapColorOverride(1).penColors[State::PEN_BACKGROUND], uint8_t { 13U });
@@ -3809,7 +3809,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
             world_map,
             state.getMapSize(0),
             vchar64::MapExportOrder::kRoomSliced,
-            state.flexiGrid().roomSize);
+            state.roomGrid().roomSize);
         QCOMPARE(sliced_map.size(), world_map.size());
         for (int row = 0; row < 24; ++row) {
             for (int col = 0; col < 40; ++col) {
@@ -3820,7 +3820,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         }
     }
 
-    // 7. Montezuma's Revenge Pyramid (All 9 Levels, 19x10 Flexi-Grid rooms + Per-Level Palettes)
+    // 7. Montezuma's Revenge Pyramid (All 9 Levels, 19x10 Room Grid rooms + Per-Level Palettes)
     {
         const QString project_path = examples_dir + QStringLiteral("/game_montezuma_pyramid.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
@@ -3832,9 +3832,9 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QCOMPARE(state.getMapCount(), 9);
         QCOMPARE(state.getMapSize(0), QSize(760, 250));
         QCOMPARE(state.getMapSize(8), QSize(760, 250));
-        QVERIFY(state.flexiGrid().enabled);
-        QCOMPARE(state.flexiGrid().roomSize, QSize(40, 25));
-        QVERIFY(state.flexiGrid().showRoomIndices);
+        QVERIFY(state.roomGrid().enabled);
+        QCOMPARE(state.roomGrid().roomSize, QSize(40, 25));
+        QVERIFY(state.roomGrid().showRoomIndices);
         QVERIFY(!state.mapColorOverride(0).enabled);
         QVERIFY(state.mapColorOverride(1).enabled);
         QCOMPARE(state.mapColorOverride(1).penColors[State::PEN_MULTICOLOR1], uint8_t { 5U });
@@ -3850,7 +3850,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
             level1_map,
             state.getMapSize(0),
             vchar64::MapExportOrder::kRoomSliced,
-            state.flexiGrid().roomSize);
+            state.roomGrid().roomSize);
         QCOMPARE(sliced_map.size(), level1_map.size());
         constexpr size_t kStartRoomOffset = 9U * 40U * 25U;
         for (int row = 0; row < 25; ++row) {
@@ -3862,7 +3862,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         }
     }
 
-    // 8. H.E.R.O. Caverns (Levels 1-12, ECM Mode, 40x15 Flexi-Grid + Per-Level ECM Palettes)
+    // 8. H.E.R.O. Caverns (Levels 1-12, ECM Mode, 40x15 Room Grid + Per-Level ECM Palettes)
     {
         const QString project_path = examples_dir + QStringLiteral("/game_hero_caverns.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
@@ -3875,9 +3875,9 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QCOMPARE(state.getMapSize(0), QSize(40, 30));
         QCOMPARE(state.getMapSize(6), QSize(80, 165));
         QCOMPARE(state.getMapSize(11), QSize(240, 165));
-        QVERIFY(state.flexiGrid().enabled);
-        QCOMPARE(state.flexiGrid().roomSize, QSize(40, 15));
-        QVERIFY(state.flexiGrid().showRoomIndices);
+        QVERIFY(state.roomGrid().enabled);
+        QCOMPARE(state.roomGrid().roomSize, QSize(40, 15));
+        QVERIFY(state.roomGrid().showRoomIndices);
         QVERIFY(!state.mapColorOverride(0).enabled);
         QVERIFY(state.mapColorOverride(1).enabled);
         QVERIFY(state.mapColorOverride(11).enabled);
@@ -3889,7 +3889,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
             level12_map,
             state.getMapSize(11),
             vchar64::MapExportOrder::kRoomSliced,
-            state.flexiGrid().roomSize);
+            state.roomGrid().roomSize);
         QCOMPARE(sliced_map.size(), level12_map.size());
         for (int row = 0; row < 15; ++row) {
             for (int col = 0; col < 40; ++col) {
@@ -3900,7 +3900,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         }
     }
 
-    // 9. The Sacred Armour of Antiriad (69-Room Bitmap Multicolor World, 32x16 Flexi-Grid)
+    // 9. The Sacred Armour of Antiriad (69-Room Bitmap Multicolor World, 32x16 Room Grid)
     {
         const QString project_path = examples_dir + QStringLiteral("/game_antiriad_world.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
@@ -3912,9 +3912,9 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QCOMPARE(state.activeCharCount(), 639);
         QCOMPARE(state.getMapCount(), 1);
         QCOMPARE(state.getMapSize(0), QSize(480, 224));
-        QVERIFY(state.flexiGrid().enabled);
-        QCOMPARE(state.flexiGrid().roomSize, QSize(32, 16));
-        QVERIFY(state.flexiGrid().showRoomIndices);
+        QVERIFY(state.roomGrid().enabled);
+        QCOMPARE(state.roomGrid().roomSize, QSize(32, 16));
+        QVERIFY(state.roomGrid().showRoomIndices);
         QCOMPARE(state.exportProperties().mapExportOrder, vchar64::MapExportOrder::kRoomSliced);
 
         // Verify Room-Sliced reordering places R0 (top-left 32x16 room) contiguously first.
@@ -3923,7 +3923,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
             world_map,
             state.getMapSize(0),
             vchar64::MapExportOrder::kRoomSliced,
-            state.flexiGrid().roomSize);
+            state.roomGrid().roomSize);
         QCOMPARE(sliced_map.size(), world_map.size());
         for (int row = 0; row < 16; ++row) {
             for (int col = 0; col < 32; ++col) {
@@ -3934,7 +3934,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         }
     }
 
-    // 10. Zorro World (Bitmap Multicolor, 4 Variable-Size Maps, 40x22 Flexi-Grid + Per-Map $D021)
+    // 10. Zorro World (Bitmap Multicolor, 4 Variable-Size Maps, 40x22 Room Grid + Per-Map $D021)
     {
         const QString project_path = examples_dir + QStringLiteral("/game_zorro_world.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
@@ -3949,9 +3949,9 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QCOMPARE(state.getMapSize(1), QSize(40, 22));
         QCOMPARE(state.getMapSize(2), QSize(280, 22));
         QCOMPARE(state.getMapSize(3), QSize(40, 22));
-        QVERIFY(state.flexiGrid().enabled);
-        QCOMPARE(state.flexiGrid().roomSize, QSize(40, 22));
-        QVERIFY(state.flexiGrid().showRoomIndices);
+        QVERIFY(state.roomGrid().enabled);
+        QCOMPARE(state.roomGrid().roomSize, QSize(40, 22));
+        QVERIFY(state.roomGrid().showRoomIndices);
         QVERIFY(!state.mapColorOverride(0).enabled);
         QVERIFY(state.mapColorOverride(1).enabled);
         QCOMPARE(state.mapColorOverride(1).penColors[State::PEN_BACKGROUND], uint8_t { 0x0CU });
@@ -3967,7 +3967,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
             pueblo_map,
             state.getMapSize(0),
             vchar64::MapExportOrder::kRoomSliced,
-            state.flexiGrid().roomSize);
+            state.roomGrid().roomSize);
         QCOMPARE(sliced_map.size(), pueblo_map.size());
         constexpr size_t kStartPlazaOffset = 9U * 40U * 22U;
         for (int row = 0; row < 22; ++row) {
@@ -3980,7 +3980,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
     }
 
     // 11. Cauldron II Castle (128-Room Gothic Castle, Bitmap Multicolor, 4x4 Arbitrary Metatiles,
-    //     Per-Char Def Color + Screen RAM, 10x5 Metatile Flexi-Grid)
+    //     Per-Char Def Color + Screen RAM, 10x5 Metatile Room Grid)
     {
         const QString project_path = examples_dir + QStringLiteral("/game_cauldron2_castle.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
@@ -3995,9 +3995,9 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QCOMPARE(state.maxTiles(), 382);
         QCOMPARE(state.getMapCount(), 1);
         QCOMPARE(state.getMapSize(0), QSize(90, 130));
-        QVERIFY(state.flexiGrid().enabled);
-        QCOMPARE(state.flexiGrid().roomSize, QSize(10, 5));
-        QVERIFY(state.flexiGrid().showRoomIndices);
+        QVERIFY(state.roomGrid().enabled);
+        QCOMPARE(state.roomGrid().roomSize, QSize(10, 5));
+        QVERIFY(state.roomGrid().showRoomIndices);
         QCOMPARE(state.exportProperties().mapExportOrder, vchar64::MapExportOrder::kRoomSliced);
 
         // Verify Room-Sliced reordering places the Top Spire (row 0, col 4 -> room index 4) at offset 200.
@@ -4006,7 +4006,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
             castle_map,
             state.getMapSize(0),
             vchar64::MapExportOrder::kRoomSliced,
-            state.flexiGrid().roomSize);
+            state.roomGrid().roomSize);
         QCOMPARE(sliced_map.size(), castle_map.size());
         constexpr size_t kSpireOffset = 4U * 10U * 5U;
         for (int row = 0; row < 5; ++row) {
@@ -4018,7 +4018,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         }
     }
 
-    // 12. Henry's House (9 Independent 40x22 Maps — Pure Multi-Map without Flexi-Grid)
+    // 12. Henry's House (9 Independent 40x22 Maps — Pure Multi-Map without Room Grid)
     {
         const QString project_path = examples_dir + QStringLiteral("/game_henrys_house.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
@@ -4034,11 +4034,11 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QCOMPARE(state.getMapName(0), QStringLiteral("Room 1: Entrance"));
         QCOMPARE(state.getMapName(1), QStringLiteral("Room 2: Bathroom"));
         QCOMPARE(state.getMapName(8), QStringLiteral("Hallway Intermission"));
-        QVERIFY(!state.flexiGrid().enabled);
+        QVERIFY(!state.roomGrid().enabled);
     }
 
     // 13. The Great Giana Sisters (All 39 Stages, Text Multicolor, Per-Char Def $AB00 Colors,
-    //     Variable-Size Multi-Map + Per-Stage MCOL Palettes, No Flexi-Grid)
+    //     Variable-Size Multi-Map + Per-Stage MCOL Palettes, No Room Grid)
     {
         const QString project_path = examples_dir + QStringLiteral("/game_giana_sisters.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
@@ -4064,7 +4064,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QVERIFY(state.mapColorOverride(13).enabled);
         QCOMPARE(state.mapColorOverride(13).penColors[State::PEN_MULTICOLOR1], uint8_t { 0x0EU });
         QCOMPARE(state.mapColorOverride(13).penColors[State::PEN_MULTICOLOR2], uint8_t { 0x04U });
-        QVERIFY(!state.flexiGrid().enabled);
+        QVERIFY(!state.roomGrid().enabled);
     }
 
     // 14. Wonder Boy (4 Per-Level Projects: Pure C64 Character Multicolor, 256 Chars,
@@ -4098,7 +4098,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
             QCOMPARE(state.basePenColor(State::PEN_BACKGROUND), area.bg);
             QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR1), area.mc1);
             QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR2), area.mc2);
-            QVERIFY(!state.flexiGrid().enabled);
+            QVERIFY(!state.roomGrid().enabled);
         }
     }
 
@@ -4126,7 +4126,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         // Verify mid-stage $D022 palette switch inside Stage 01: Carrier 43 ($F0) vs Pacific Islands ($70).
         QCOMPARE(state.getScreenColorFromMap(0, QPoint(10, 340)), uint8_t { 0xF0U });
         QCOMPARE(state.getScreenColorFromMap(0, QPoint(10, 100)), uint8_t { 0x70U });
-        QVERIFY(!state.flexiGrid().enabled);
+        QVERIFY(!state.roomGrid().enabled);
     }
 
     // 16. Commando (3 Per-Level Projects: Pure C64 Character Multicolor, 256 Chars each,
@@ -4158,7 +4158,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
             QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR1), uint8_t { 0x00U });
             QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR2), uint8_t { 0x0CU });
             QCOMPARE(state.basePenColor(State::PEN_FOREGROUND), level.fg);
-            QVERIFY(!state.flexiGrid().enabled);
+            QVERIFY(!state.roomGrid().enabled);
         }
     }
 
@@ -4200,7 +4200,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QCOMPARE(state.mapColorOverride(6).penColors[State::PEN_MULTICOLOR1], uint8_t { 0x09U });
         QCOMPARE(state.mapColorOverride(6).penColors[State::PEN_MULTICOLOR2], uint8_t { 0x0AU });
         QCOMPARE(state.mapColorOverride(6).penColors[State::PEN_FOREGROUND], uint8_t { 0x0DU });
-        QVERIFY(!state.flexiGrid().enabled);
+        QVERIFY(!state.roomGrid().enabled);
     }
 
     // 18. Super Mario Bros. 64 (All 34 Areas: Worlds 1-1..8-4 + All 7 Bonus/Sub-Areas,
@@ -4254,12 +4254,12 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QCOMPARE(state.mapColorOverride(5).penColors[State::PEN_MULTICOLOR1], uint8_t { 0x07U });
         QVERIFY(state.mapColorOverride(8).enabled);
         QCOMPARE(state.mapColorOverride(8).penColors[State::PEN_BACKGROUND], uint8_t { 0x00U });
-        QVERIFY(!state.flexiGrid().enabled);
+        QVERIFY(!state.roomGrid().enabled);
     }
 
     // 19. The Goonies (All 8 Playable Stages + Ending + Title Screen, 40x22,
     //     Native VIC-II Bitmap Multicolor, 2,585 Deduplicated Chars, FOREGROUND_COLOR_GLOBAL
-    //     with Exact $D021=$00 / Screen RAM $26 / Color RAM $01 Palette, No Flexi-Grid)
+    //     with Exact $D021=$00 / Screen RAM $26 / Color RAM $01 Palette, No Room Grid)
     {
         const QString project_path = examples_dir + QStringLiteral("/game_goonies.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
@@ -4285,7 +4285,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR2), uint8_t { 0x06U });
         QCOMPARE(state.basePenColor(State::PEN_FOREGROUND), uint8_t { 0x01U });
         QCOMPARE(state.getScreenColorFromMap(0, QPoint(0, 0)), 0x26);
-        QVERIFY(!state.flexiGrid().enabled);
+        QVERIFY(!state.roomGrid().enabled);
     }
 }
 
@@ -5151,7 +5151,7 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
     });
     commando_state->setAnimationSetDirect(animations);
 
-    // Export the complete Commando showcase example (vertical scroller, without Flexi-Grid).
+    // Export the complete Commando showcase example (vertical scroller, without Room Grid).
     SaveDemoExampleIfRequested(*commando_state, QStringLiteral("demo_commando_l1_complete.vchar64proj"));
 
     // Open the saved showcase project via MainWindow::openFile() so the tab displays its real filename.
@@ -5166,11 +5166,11 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
 
     MapWidget* const map_widget = main_window->findChild<MapWidget*>();
     QVERIFY(map_widget != nullptr);
-    State::FlexiGridConfig flexi_grid;
-    flexi_grid.enabled = false;
-    flexi_grid.roomSize = QSize(10, 6);
-    flexi_grid.showRoomIndices = true;
-    open_commando->setFlexiGridDirect(flexi_grid);
+    State::RoomGridConfig room_grid;
+    room_grid.enabled = false;
+    room_grid.roomSize = QSize(10, 6);
+    room_grid.showRoomIndices = true;
+    open_commando->setRoomGridDirect(room_grid);
     map_widget->enableDisplayEntities(false);
     map_widget->enableMaterialVision(false);
     map_widget->enableCrtPreview(false);
@@ -5205,9 +5205,9 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
         SaveScreenshotIfRequested(&material_dialog, QStringLiteral("screenshot_material_dialog.png"));
     }
 
-    // Shot 4: Entities + Bound C64 Hardware Sprites + Flexi-Grid Rooms on Map
-    flexi_grid.enabled = true;
-    open_commando->setFlexiGridDirect(flexi_grid);
+    // Shot 4: Entities + Bound C64 Hardware Sprites + Room Grid on Map
+    room_grid.enabled = true;
+    open_commando->setRoomGridDirect(room_grid);
     map_widget->enableDisplayEntities(true);
     for (QAction* action : main_window->findChildren<QAction*>()) {
         if (action->text() == QStringLiteral("Entities")) {
@@ -5219,8 +5219,8 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
     SaveScreenshotIfRequested(main_window, QStringLiteral("screenshot_entities_sprites.png"));
 
     // Shot 5: CRT / PAL Chroma Preview
-    flexi_grid.enabled = false;
-    open_commando->setFlexiGridDirect(flexi_grid);
+    room_grid.enabled = false;
+    open_commando->setRoomGridDirect(room_grid);
     map_widget->enableDisplayEntities(false);
     for (QAction* action : main_window->findChildren<QAction*>()) {
         if (action->text() == QStringLiteral("Select")) {
@@ -6841,7 +6841,7 @@ void TestGuiWorkflows::testWave2UiDialogsMapTextBigCharViceCropAndWinArgs()
         QVERIFY(state.getUndoStack()->isClean());
         QCOMPARE(state.mapColorOverride(), before_override);
 
-        // Changing size + enabling color override + enabling Flexi-Grid pushes ONE single undo macro!
+        // Changing size + enabling color override + enabling Room Grid pushes ONE single undo macro!
         {
             MapPropertiesDialog edit_dialog(&state, main_window);
             edit_dialog.show();
@@ -6855,30 +6855,30 @@ void TestGuiWorkflows::testWave2UiDialogsMapTextBigCharViceCropAndWinArgs()
 
             const QList<QCheckBox*> checks = edit_dialog.findChildren<QCheckBox*>();
             QCheckBox* color_override_check = nullptr;
-            QCheckBox* flexi_check = nullptr;
+            QCheckBox* room_grid_check = nullptr;
             for (QCheckBox* const check : checks) {
                 if (check->text().contains(QStringLiteral("$D021"))) {
                     color_override_check = check;
-                } else if (check->text().contains(QStringLiteral("Flexi-Grid"))) {
-                    flexi_check = check;
+                } else if (check->text().contains(QStringLiteral("room grid"), Qt::CaseInsensitive)) {
+                    room_grid_check = check;
                 }
             }
-            QVERIFY(color_override_check != nullptr && flexi_check != nullptr);
+            QVERIFY(color_override_check != nullptr && room_grid_check != nullptr);
             color_override_check->setChecked(true);
-            flexi_check->setChecked(true);
+            room_grid_check->setChecked(true);
             static_cast<QDialog*>(&edit_dialog)->accept();
         }
 
         QCOMPARE(state.getUndoStack()->count(), 1);
         QCOMPARE(state.getMapSize(), QSize(24, 18));
         QVERIFY(state.mapColorOverride().enabled);
-        QVERIFY(state.flexiGrid().enabled);
+        QVERIFY(state.roomGrid().enabled);
 
         // One single undo() reverts all three properties atomically!
         state.undo();
         QCOMPARE(state.getMapSize(), QSize(40, 25));
         QVERIFY(!state.mapColorOverride().enabled);
-        QVERIFY(!state.flexiGrid().enabled);
+        QVERIFY(!state.roomGrid().enabled);
         QVERIFY(state.getUndoStack()->isClean());
     }
 

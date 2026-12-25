@@ -713,7 +713,7 @@ void MapWidget::onMaterialPaletteUpdated()
     }
 }
 
-void MapWidget::onFlexiGridUpdated()
+void MapWidget::onRoomGridUpdated()
 {
     update();
 }
@@ -1022,8 +1022,8 @@ void MapWidget::paintEvent(QPaintEvent* event)
         }
     }
 
-    if (state->flexiGrid().enabled) {
-        paintFlexiGrid(painter, *state, exposed_logical, tile_pixel_width, tile_pixel_height);
+    if (state->roomGrid().enabled) {
+        paintRoomGrid(painter, *state, exposed_logical, tile_pixel_width, tile_pixel_height);
     }
 
     if (_displayMaterialVision && start_col < end_col && start_row < end_row) {
@@ -2519,14 +2519,14 @@ void MapWidget::paintHighlightedCells(
     painter.restore();
 }
 
-void MapWidget::paintFlexiGrid(
+void MapWidget::paintRoomGrid(
     QPainter& painter,
     const State& state,
     const QRectF& exposed_logical,
     int tile_pixel_width,
     int tile_pixel_height)
 {
-    const State::FlexiGridConfig grid = state.flexiGrid();
+    const State::RoomGridConfig grid = state.roomGrid();
     if (!grid.enabled) {
         return;
     }

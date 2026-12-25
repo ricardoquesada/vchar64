@@ -550,7 +550,7 @@ ExportDialog::ExportDialog(State* state, QWidget* parent)
         _mapOrderCombo = new QComboBox(pipeline_group);
         _mapOrderCombo->addItem(tr("Row-Major (Standard)"), static_cast<int>(vchar64::MapExportOrder::kRowMajor));
         _mapOrderCombo->addItem(tr("Column-Major (Horizontal Scroller)"), static_cast<int>(vchar64::MapExportOrder::kColumnMajor));
-        _mapOrderCombo->addItem(tr("Room-Sliced (Flexi-Grid)"), static_cast<int>(vchar64::MapExportOrder::kRoomSliced));
+        _mapOrderCombo->addItem(tr("Room-Sliced (Room Grid)"), static_cast<int>(vchar64::MapExportOrder::kRoomSliced));
         _mapOrderCombo->setCurrentIndex(static_cast<int>(saved.mapExportOrder));
 
         QHBoxLayout* const flags_row = new QHBoxLayout();

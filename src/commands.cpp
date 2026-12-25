@@ -2813,31 +2813,31 @@ void SetMapColorOverrideCommand::redo()
     _state->_setMapColorOverride(_mapIndex, _after);
 }
 
-SetFlexiGridCommand::SetFlexiGridCommand(
+SetRoomGridCommand::SetRoomGridCommand(
     State* state,
-    State::FlexiGridConfig after_config,
+    State::RoomGridConfig after_config,
     QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
     , _after(after_config)
 {
-    setText(QObject::tr("Update Flexi-Grid"));
+    setText(QObject::tr("Update Room Grid"));
 }
 
-void SetFlexiGridCommand::undo()
+void SetRoomGridCommand::undo()
 {
     if (_captured) {
-        _state->_setFlexiGrid(_before);
+        _state->_setRoomGrid(_before);
     }
 }
 
-void SetFlexiGridCommand::redo()
+void SetRoomGridCommand::redo()
 {
     if (!_captured) {
-        _before = _state->flexiGrid();
+        _before = _state->roomGrid();
         _captured = true;
     }
-    _state->_setFlexiGrid(_after);
+    _state->_setRoomGrid(_after);
 }
 
 SetEntityTypesCommand::SetEntityTypesCommand(

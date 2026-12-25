@@ -842,7 +842,7 @@ Do you want to save your changes?</source>
     </message>
     <message>
         <location filename="../src/exportdialog.cpp" line="553"/>
-        <source>Room-Sliced (Flexi-Grid)</source>
+        <source>Room-Sliced (Room Grid)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -5617,12 +5617,12 @@ Do you want to save your changes?</source>
     </message>
     <message>
         <location filename="../src/mappropertiesdialog.cpp" line="114"/>
-        <source>Flexi-Grid / Room Slicing</source>
+        <source>Room Grid</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
         <location filename="../src/mappropertiesdialog.cpp" line="117"/>
-        <source>Enable Flexi-Grid room overlay</source>
+        <source>Enable room grid overlay</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -6618,7 +6618,7 @@ Do you want to save your changes?</source>
     </message>
     <message>
         <location filename="../src/commands.cpp" line="2728"/>
-        <source>Update Flexi-Grid</source>
+        <source>Update Room Grid</source>
         <translation type="unfinished"></translation>
     </message>
     <message>

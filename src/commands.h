@@ -1254,20 +1254,20 @@ private:
     bool _captured = false;
 };
 
-// Atomically replaces State::_flexiGrid and restores _before on undo().
-class SetFlexiGridCommand : public QUndoCommand {
+// Atomically replaces State::_roomGrid and restores _before on undo().
+class SetRoomGridCommand : public QUndoCommand {
 public:
-    SetFlexiGridCommand(
+    SetRoomGridCommand(
         State* state,
-        State::FlexiGridConfig afterConfig,
+        State::RoomGridConfig afterConfig,
         QUndoCommand* parent = nullptr);
     void undo() override;
     void redo() override;
 
 private:
     State* _state;
-    State::FlexiGridConfig _before;
-    State::FlexiGridConfig _after;
+    State::RoomGridConfig _before;
+    State::RoomGridConfig _after;
     bool _captured = false;
 };
 

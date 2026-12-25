@@ -109,7 +109,8 @@ public:
     // `TILENAMES`. CTM v8 and v9 support all five CharPad Pro display modes
     // (`Text_HR`, `Text_MC`, `Text_EC`, `Bitmap_HR`, and `Bitmap_MC`) with up
     // to 4,096 Bitmap cells/tiles, separate `CHARMATRS`, `MTRXCOLRS_*`,
-    // `TILETAGS`, and `TILENAMES` (plus Flexi-Grid settings in v9).
+    // `TILETAGS`, and `TILENAMES` (plus CharPad Pro Flexi-Grid settings mapped
+    // to Room Grid in v9).
     [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadCTM(
         State& state,
         QIODevice& device);
@@ -125,7 +126,7 @@ public:
     // Bitmap modes, 8-bit/16-bit Arbitrary `State::tileTable()`, 8-bit/16-bit
     // LE map cells, optional v6 Screen RAM color planes, and optional trailing
     // v6 FourCC metadata chunks `"MNAM"`, `"KERN"`, `"CHCL"`, `"CHMT"`,
-    // `"TLTG"`, `"TLNM"`, `"MTNM"`, `"TRRN"`, `"ENTY"`, `"MCOL"`, `"FGRD"`,
+    // `"TLTG"`, `"TLNM"`, `"MTNM"`, `"TRRN"`, `"ENTY"`, `"MCOL"`, `"ROOM"`,
     // `"XOPT"`, `"ANIM"`, `"HWP0"`, and `"KMAP"`), and validates `num_maps`
     // (1..255), `color_mode` (0..3), and aggregate `kMaxTotalMapCells` bounds
     // before allocating buffers.

@@ -59,7 +59,7 @@ class TestTier2Features : public QObject {
 private slots:
     void testAsmDialectsMapOrderAndRle();
     void testEntityLayerCommandsAndExports();
-    void testVariableMapsColorOverridesFlexiGridV6RoundTrip();
+    void testVariableMapsColorOverridesRoomGridV6RoundTrip();
     void testSingleFileBundleAndDialectsExport();
     void testPetsciiImageConversion();
     void testLuminanceVplAndCrtFilter();
@@ -295,7 +295,7 @@ void TestTier2Features::testEntityLayerCommandsAndExports()
     QVERIFY(c_text.contains(QStringLiteral("level1_entities_zones")));
 }
 
-void TestTier2Features::testVariableMapsColorOverridesFlexiGridV6RoundTrip()
+void TestTier2Features::testVariableMapsColorOverridesRoomGridV6RoundTrip()
 {
     QTemporaryDir temp_dir;
     QVERIFY(temp_dir.isValid());
@@ -310,7 +310,7 @@ void TestTier2Features::testVariableMapsColorOverridesFlexiGridV6RoundTrip()
         QCOMPARE(static_cast<uint8_t>(raw[5]), uint8_t { 5U });
     }
 
-    // 2. Project with variable per-map sizes, per-map $D021-$D024 override, Flexi-Grid,
+    // 2. Project with variable per-map sizes, per-map $D021-$D024 override, Room Grid,
     //    entities, and extended export options saves as v6 and round-trips completely.
     State source_state;
     source_state.setColorForPen(State::PEN_BACKGROUND, 0);
@@ -359,17 +359,17 @@ void TestTier2Features::testVariableMapsColorOverridesFlexiGridV6RoundTrip()
     QCOMPARE(source_state.mapColorOverride(1).penColors, color_override.penColors);
     QCOMPARE(source_state.getGlobalColorForPen(State::PEN_BACKGROUND), 6);
 
-    // Flexi-Grid config + SetFlexiGridCommand::undo() and redo().
-    State::FlexiGridConfig grid;
+    // Room Grid config + SetRoomGridCommand::undo() and redo().
+    State::RoomGridConfig grid;
     grid.enabled = true;
     grid.roomSize = QSize(10, 5);
     grid.showRoomIndices = true;
-    source_state.setFlexiGrid(grid);
-    QCOMPARE(source_state.flexiGrid(), grid);
+    source_state.setRoomGrid(grid);
+    QCOMPARE(source_state.roomGrid(), grid);
     source_state.undo();
-    QVERIFY(!source_state.hasCustomFlexiGrid());
+    QVERIFY(!source_state.hasCustomRoomGrid());
     source_state.redo();
-    QCOMPARE(source_state.flexiGrid(), grid);
+    QCOMPARE(source_state.roomGrid(), grid);
 
     // Entities & trigger zones on map 1.
     source_state.setEntityTypes(vchar64::MakeDefaultEntityTypes());
@@ -410,7 +410,7 @@ void TestTier2Features::testVariableMapsColorOverridesFlexiGridV6RoundTrip()
     loaded_state.setMapIndex(1);
     QCOMPARE(loaded_state.getGlobalColorForPen(State::PEN_BACKGROUND), 6);
 
-    QCOMPARE(loaded_state.flexiGrid(), grid);
+    QCOMPARE(loaded_state.roomGrid(), grid);
     QCOMPARE(loaded_state.entityTypes(), source_state.entityTypes());
     QCOMPARE(loaded_state.entityLayer(1), layer1);
 

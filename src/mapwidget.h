@@ -139,7 +139,7 @@ public slots:
     void onCharColorUpdated(int charIndex);
     void onCharMaterialUpdated(int charIndex);
     void onMaterialPaletteUpdated();
-    void onFlexiGridUpdated();
+    void onRoomGridUpdated();
     void onEntityLayerUpdated();
     void onAnimationsUpdated();
     void onTileUpdated(int tileIndex);
@@ -254,9 +254,9 @@ private:
         int endRow,
         int tilePixelWidth,
         int tilePixelHeight);
-    // Draws Flexi-Grid room boundaries and optional R0, R1, ... room index
+    // Draws Room Grid boundaries and optional R0, R1, ... room index
     // badges.
-    void paintFlexiGrid(
+    void paintRoomGrid(
         QPainter& painter,
         const State& state,
         const QRectF& exposedLogical,

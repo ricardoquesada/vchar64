@@ -98,7 +98,7 @@ void ActiveDocumentRelay::setActiveState(State* next_state)
     _activeConnections.push_back(
         connect(next_state, &State::terrainSetsUpdated, this, &ActiveDocumentRelay::terrainSetsUpdated));
     _activeConnections.push_back(
-        connect(next_state, &State::flexiGridUpdated, this, &ActiveDocumentRelay::flexiGridUpdated));
+        connect(next_state, &State::roomGridUpdated, this, &ActiveDocumentRelay::roomGridUpdated));
     _activeConnections.push_back(
         connect(next_state, &State::entityLayerUpdated, this, &ActiveDocumentRelay::entityLayerUpdated));
     _activeConnections.push_back(

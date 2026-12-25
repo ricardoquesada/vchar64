@@ -39,7 +39,7 @@ public:
     ~MapPropertiesDialog() override;
 
 private:
-    // Validates map dimensions, per-map $D021-$D024 override, and Flexi-Grid
+    // Validates map dimensions, per-map $D021-$D024 override, and Room Grid
     // settings before accepting.
     void accept() override;
 
@@ -49,10 +49,10 @@ private:
     QCheckBox* _resizeCurrentOnlyCheck = nullptr;
     QCheckBox* _colorOverrideCheck = nullptr;
     std::array<QComboBox*, 4> _overridePenCombos { nullptr, nullptr, nullptr, nullptr };
-    QCheckBox* _flexiGridCheck = nullptr;
-    QSpinBox* _flexiRoomWSpin = nullptr;
-    QSpinBox* _flexiRoomHSpin = nullptr;
-    QCheckBox* _flexiShowIndicesCheck = nullptr;
+    QCheckBox* _roomGridCheck = nullptr;
+    QSpinBox* _roomGridWSpin = nullptr;
+    QSpinBox* _roomGridHSpin = nullptr;
+    QCheckBox* _roomGridShowIndicesCheck = nullptr;
 };
 
 #endif // VCHAR64_MAPPROPERTIESDIALOG_H_

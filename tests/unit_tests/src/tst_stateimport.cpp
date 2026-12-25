@@ -5659,7 +5659,7 @@ void StateImportTest::testCtm678AdversarialRejectionAndStateIsolation()
         QVERIFY2(v7_isolation_error.isEmpty(), qPrintable(v7_isolation_error));
     }
 
-    // 7. State::openFile end-to-end into a reused Bitmap + Flexi-Grid State resets bitmap planes and Flexi-Grid.
+    // 7. State::openFile end-to-end into a reused Bitmap + Room Grid State resets bitmap planes and Room Grid.
     {
         State state;
         SyntheticCtm9Options bitmap_seed;
@@ -5683,7 +5683,7 @@ void StateImportTest::testCtm678AdversarialRejectionAndStateIsolation()
         const vchar64::Result<vchar64::ImportReport> v9_result = StateImport::loadCTM(state, v9_buffer);
         QVERIFY2(v9_result.isOk(), qPrintable(v9_result.errorMessage()));
         QVERIFY(state.isBitmapMode());
-        QVERIFY(state.flexiGrid().enabled);
+        QVERIFY(state.roomGrid().enabled);
 
         QTemporaryDir temp_dir;
         QVERIFY(temp_dir.isValid());
@@ -5706,7 +5706,7 @@ void StateImportTest::testCtm678AdversarialRejectionAndStateIsolation()
         QCOMPARE(state.characterMode(), State::CHARACTER_MODE_EXTENDED_COLOR);
         QVERIFY(!state.isBitmapMode());
         QVERIFY(state.screenColorMaps().empty());
-        QVERIFY(!state.flexiGrid().enabled);
+        QVERIFY(!state.roomGrid().enabled);
         QCOMPARE(state.getUndoStack()->count(), 0);
     }
 }

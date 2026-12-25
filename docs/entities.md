@@ -35,7 +35,7 @@ Entities and Trigger Zones adapt to every classic 8-bit game architecture:
 | :--- | :--- | :--- | :--- |
 | **Horizontal Scroller / Platformer** (*Giana Sisters*, *Turrican*) | `ENT_PLAYER` (`facing`), `ENT_ENEMY` (`patrol_dist`, `speed`), `ENT_COIN` (`value`), `ENT_PLATFORM` (`axis`, `range`). | Checkpoints, boss scroll-lock arenas, instant-death pits, secret bonus warps. | **By X** — stream enemies in as `camera_x` advances right. |
 | **Vertical Shoot-'em-Up** (*Commando*, *1942*, *Uridium*) | `ENT_SOLDIER` (`ai_pattern`, `fire_rate`), `ENT_BUNKER` (`hp`), `ENT_AMMO` (`count`). | Ambush wave triggers (`Archway Ambush`), bridge collapse zones, end-of-stage gate. | **By Y** — activate enemies row-by-row as the screen scrolls. |
-| **Flip-Screen / Metroidvania** (*Montezuma's Revenge*, *Knight Lore*) | `ENT_BAT` (`speed`, `dir`), `ENT_KEY` (`color_id`), `ENT_DOOR` (`dest_map`, `spawn_id`). | Dark room lighting switches, trap floors, exit portals. | **By Room** — groups entities by your **Flexi-Grid** room size (`R0`, `R1`, `R2`…). |
+| **Flip-Screen / Metroidvania** (*Montezuma's Revenge*, *Knight Lore*) | `ENT_BAT` (`speed`, `dir`), `ENT_KEY` (`color_id`), `ENT_DOOR` (`dest_map`, `spawn_id`). | Dark room lighting switches, trap floors, exit portals. | **By Room** — groups entities by your **Room Grid** size (`R0`, `R1`, `R2`…). |
 | **Top-Down RPG / Adventure** (*Ultima*, *Gauntlet*) | `ENT_NPC` (`dialog_id`, `wander`), `ENT_CHEST` (`item_id`, `locked`), `ENT_SPAWNER` (`enemy_type`, `rate`). | Town entrances, shop zones, poison swamp regions, dungeon stairs. | **By Room** or **None**. |
 
 ---
@@ -62,7 +62,7 @@ Entities and Trigger Zones adapt to every classic 8-bit game architecture:
 ![Entities and Trigger Zones on Map](assets/screenshot_entities_sprites.png)
 
 /// caption
-Entity Mode (++n++) in [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj) showing placed entities, the `Archway Ambush` Trigger Zone, and Flexi-Grid rooms.
+Entity Mode (++n++) in [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj) showing placed entities, the `Archway Ambush` Trigger Zone, and Room Grid rooms.
 ///
 
 ### 3. Define Custom Entity Types and Parameters

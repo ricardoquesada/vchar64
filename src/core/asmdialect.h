@@ -49,7 +49,7 @@ enum class MapExportOrder : uint8_t {
     kRowMajor = 0,
     // Top-to-bottom, left-to-right column-major order for horizontal scrollers.
     kColumnMajor = 1,
-    // Grouped sequentially by Flexi-Grid rooms, each serialized row-major.
+    // Grouped sequentially by Room Grid rooms, each serialized row-major.
     kRoomSliced = 2,
 };
 
@@ -87,7 +87,7 @@ struct AsmDialectSpec {
 [[nodiscard]] QString FormatAsmLabel(AsmDialect dialect, const QString& label);
 
 // Reorders a flat row-major map buffer (`mapSize.width() * mapSize.height()`)
-// according to `order` and Flexi-Grid `roomSize`. When `order == kRoomSliced`
+// according to `order` and Room Grid `roomSize`. When `order == kRoomSliced`
 // and `roomSize` is invalid (<= 0), falls back to `kRowMajor`. Edge rooms on
 // non-multiple maps include only the valid remaining cells.
 template <typename CellT>

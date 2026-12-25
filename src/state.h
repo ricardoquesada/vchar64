@@ -193,7 +193,7 @@ class State : public QObject {
     friend class SetTerrainSetsCommand;
     friend class SetActiveMapSizeCommand;
     friend class SetMapColorOverrideCommand;
-    friend class SetFlexiGridCommand;
+    friend class SetRoomGridCommand;
     friend class SetEntityTypesCommand;
     friend class SetMapEntityLayerCommand;
     friend class SetAnimationSetCommand;
@@ -512,9 +512,9 @@ public:
         }
     };
 
-    // Flexi-Grid room slicing configuration for room overlays, room-sliced map
+    // Room Grid slicing configuration for room overlays, room-sliced map
     // export, and entity sorting.
-    struct FlexiGridConfig {
+    struct RoomGridConfig {
         bool enabled = false;
         QSize roomSize { 20, 12 };
         bool showRoomIndices = true;
@@ -524,14 +524,14 @@ public:
             return !enabled && roomSize == QSize(20, 12) && showRoomIndices;
         }
 
-        [[nodiscard]] bool operator==(const FlexiGridConfig& other) const noexcept
+        [[nodiscard]] bool operator==(const RoomGridConfig& other) const noexcept
         {
             return enabled == other.enabled
                 && roomSize == other.roomSize
                 && showRoomIndices == other.showRoomIndices;
         }
 
-        [[nodiscard]] bool operator!=(const FlexiGridConfig& other) const noexcept
+        [[nodiscard]] bool operator!=(const RoomGridConfig& other) const noexcept
         {
             return !(*this == other);
         }
@@ -970,15 +970,15 @@ public:
     // Directly sets map `mapIndex`'s color override without undo or signals
     // (for importers and tests).
     void setMapColorOverrideDirect(int mapIndex, const MapColorOverride& overrideConfig);
-    // Returns the Flexi-Grid room slicing configuration.
-    [[nodiscard]] const FlexiGridConfig& flexiGrid() const noexcept { return _flexiGrid; }
-    // Returns true when the Flexi-Grid configuration differs from defaults.
-    [[nodiscard]] bool hasCustomFlexiGrid() const noexcept { return !_flexiGrid.isDefault(); }
-    // Pushes an undoable command updating the Flexi-Grid room configuration.
-    void setFlexiGrid(const FlexiGridConfig& config);
-    // Directly sets _flexiGrid without undo or signals (for importers and
+    // Returns the Room Grid slicing configuration.
+    [[nodiscard]] const RoomGridConfig& roomGrid() const noexcept { return _roomGrid; }
+    // Returns true when the Room Grid configuration differs from defaults.
+    [[nodiscard]] bool hasCustomRoomGrid() const noexcept { return !_roomGrid.isDefault(); }
+    // Pushes an undoable command updating the Room Grid configuration.
+    void setRoomGrid(const RoomGridConfig& config);
+    // Directly sets _roomGrid without undo or signals (for importers and
     // tests).
-    void setFlexiGridDirect(const FlexiGridConfig& config) noexcept;
+    void setRoomGridDirect(const RoomGridConfig& config) noexcept;
     // Returns all user-defined 8-bit Entity Types (0..255).
     [[nodiscard]] const std::vector<vchar64::EntityType>& entityTypes() const noexcept { return _entityTypes; }
     // Finds an EntityType by `typeId`, or returns nullptr if undefined.
@@ -1714,8 +1714,8 @@ signals:
     void materialPaletteUpdated();
     // Emitted when the project's Terrain Sets change.
     void terrainSetsUpdated();
-    // Emitted when Flexi-Grid room settings change.
-    void flexiGridUpdated();
+    // Emitted when Room Grid settings change.
+    void roomGridUpdated();
     // Emitted when entity types, placed entities, or trigger zones change.
     void entityLayerUpdated();
     // Emitted when tile or charset cycle animations change.
@@ -1883,7 +1883,7 @@ protected:
         const std::vector<ScreenColorMapBuffer>* screenColorMaps,
         const std::vector<vchar64::MapEntityLayer>& entityLayers);
     void _setMapColorOverride(int mapIndex, const MapColorOverride& overrideConfig);
-    void _setFlexiGrid(const FlexiGridConfig& config);
+    void _setRoomGrid(const RoomGridConfig& config);
     void _setEntityTypes(const std::vector<vchar64::EntityType>& types);
     void _setMapEntityLayer(int mapIndex, const vchar64::MapEntityLayer& layer);
     void _setAnimationSet(const vchar64::AnimationSet& animSet);
@@ -2065,7 +2065,7 @@ protected:
     vchar64::FontKerningTable _fontKerning;
     vchar64::MaterialPalette _materialPalette;
     std::vector<vchar64::TerrainSet> _terrainSets;
-    FlexiGridConfig _flexiGrid;
+    RoomGridConfig _roomGrid;
     std::vector<vchar64::EntityType> _entityTypes;
     vchar64::AnimationSet _animationSet;
     vchar64::HardwarePlatform _hardwarePlatform = vchar64::HardwarePlatform::kC64VicII;

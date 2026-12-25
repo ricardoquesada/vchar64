@@ -22,7 +22,7 @@ limitations under the License.
 //   ReadClampedTileColors(), and metadata readers (CTM v4-v7 char_attribs,
 //   CTM v8-v9 CHARMATRS / CTM v6-v9 TILETAGS / TILENAMES, and VChar64 v6
 //   FourCC chunks "MNAM", "KERN", "CHCL", "CHMT", "TLTG", "TLNM", "MTNM",
-//   "TRRN", "ENTY", "MCOL", "FGRD", "XOPT", "ANIM", "HWP0", and "KMAP") store
+//   "TRRN", "ENTY", "MCOL", "ROOM", "XOPT", "ANIM", "HWP0", and "KMAP") store
 //   at most 256 chars (2,048 B) and 1,024 tiles in Text/ECM modes, or up to
 //   4,096 chars (32,768 B) and 4,096 tiles in Bitmap CTM v8-v9 / VChar64 v6
 //   files, and seek() past excess records so subsequent blocks remain
@@ -1025,12 +1025,12 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
     return true;
 }
 
-// Parses and validates a 7-byte v6 "FGRD" Flexi-Grid configuration chunk
+// Parses and validates a 7-byte v6 "ROOM" Room Grid configuration chunk
 // payload into `out_config`. Returns false on invalid version, boolean flags,
 // or room dimensions outside [1..kMaxMapDim].
-[[nodiscard]] bool ParseFlexiGridChunk(
+[[nodiscard]] bool ParseRoomGridChunk(
     const QByteArray& payload,
-    State::FlexiGridConfig* out_config)
+    State::RoomGridConfig* out_config)
 {
     if (out_config == nullptr || payload.size() != 7) {
         return false;
@@ -1652,15 +1652,15 @@ struct StagedCtmBlockData {
     }
     state.setKeyboardMappingDirect(State::KEYBOARD_MAPPING_C64);
     if (header.has_flexi_grid) {
-        const int flexi_grid_width = static_cast<int>(header.flexi_grid_width);
-        const int flexi_grid_height = static_cast<int>(header.flexi_grid_height);
-        if (flexi_grid_width >= 1 && flexi_grid_width <= State::kMaxMapDim
-            && flexi_grid_height >= 1 && flexi_grid_height <= State::kMaxMapDim) {
-            State::FlexiGridConfig flexi_grid_config;
-            flexi_grid_config.enabled = (header.flexi_grid_config & 0x80U) != 0U;
-            flexi_grid_config.roomSize = QSize(flexi_grid_width, flexi_grid_height);
-            flexi_grid_config.showRoomIndices = true;
-            state.setFlexiGridDirect(flexi_grid_config);
+        const int room_width = static_cast<int>(header.flexi_grid_width);
+        const int room_height = static_cast<int>(header.flexi_grid_height);
+        if (room_width >= 1 && room_width <= State::kMaxMapDim
+            && room_height >= 1 && room_height <= State::kMaxMapDim) {
+            State::RoomGridConfig room_grid_config;
+            room_grid_config.enabled = (header.flexi_grid_config & 0x80U) != 0U;
+            room_grid_config.roomSize = QSize(room_width, room_height);
+            room_grid_config.showRoomIndices = true;
+            state.setRoomGridDirect(room_grid_config);
         }
     }
 
@@ -3157,8 +3157,8 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
     std::vector<vchar64::MapEntityLayer> staged_entity_layers;
     bool has_staged_map_color_overrides_chunk = false;
     std::vector<State::MapColorOverride> staged_map_color_overrides;
-    bool has_staged_flexi_grid_chunk = false;
-    State::FlexiGridConfig staged_flexi_grid;
+    bool has_staged_room_grid_chunk = false;
+    State::RoomGridConfig staged_room_grid;
     bool has_staged_export_options_chunk = false;
     ParsedExtendedExportOptionsChunk staged_export_options;
     bool has_staged_animations_chunk = false;
@@ -3305,13 +3305,13 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                         QStringLiteral("Malformed VChar64 v6 MCOL metadata chunk"));
                 }
                 has_staged_map_color_overrides_chunk = true;
-            } else if (std::memcmp(chunk_header.data(), "FGRD", 4) == 0) {
-                if (!ParseFlexiGridChunk(chunk_payload, &staged_flexi_grid)) {
+            } else if (std::memcmp(chunk_header.data(), "ROOM", 4) == 0) {
+                if (!ParseRoomGridChunk(chunk_payload, &staged_room_grid)) {
                     return vchar64::Result<vchar64::ImportReport>::err(
                         vchar64::ErrorCode::FileReadFailed,
-                        QStringLiteral("Malformed VChar64 v6 FGRD metadata chunk"));
+                        QStringLiteral("Malformed VChar64 v6 ROOM metadata chunk"));
                 }
-                has_staged_flexi_grid_chunk = true;
+                has_staged_room_grid_chunk = true;
             } else if (std::memcmp(chunk_header.data(), "XOPT", 4) == 0) {
                 if (!ParseExtendedExportOptionsChunk(chunk_payload, &staged_export_options)) {
                     return vchar64::Result<vchar64::ImportReport>::err(
@@ -3529,8 +3529,8 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
             state.setMapColorOverrideDirect(static_cast<int>(i), staged_map_color_overrides[i]);
         }
     }
-    if (has_staged_flexi_grid_chunk) {
-        state.setFlexiGridDirect(staged_flexi_grid);
+    if (has_staged_room_grid_chunk) {
+        state.setRoomGridDirect(staged_room_grid);
     }
     if (has_staged_entities_chunk) {
         state.setEntityDataDirect(std::move(staged_entity_types), std::move(staged_entity_layers));

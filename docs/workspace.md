@@ -1,6 +1,6 @@
 ---
 icon: material/view-dashboard-outline
-description: Overview of VChar64 docks, VIC-II display modes, multi-tile stamps, shape tools, multi-map workflows, and Flexi-Grid rooms.
+description: Overview of VChar64 docks, VIC-II display modes, multi-tile stamps, shape tools, multi-map workflows, and Room Grid rooms.
 ---
 
 # Workspace, Modes & Map Editing
@@ -100,14 +100,14 @@ Use stamps to reuse multi-tile structures (trees, houses, pillars, arches) or ad
 
 ---
 
-## Multi-Map Levels, Per-Map Palettes, and Flexi-Grid
+## Multi-Map Levels, Per-Map Palettes, and Room Grid
 
 One `.vchar64proj` v6 file holds up to **255 maps** with independent dimensions. For example, one project can hold a `40×25` title screen, a `160×25` scrolling stage, and a `40×50` boss chamber.
 
 - Add, duplicate, rename, delete, or drag-reorder maps from the **Map** menu or by right-clicking map tabs.
 - Open `Map -> Map Properties...` to configure:
     - **Per-Map Color Overrides**: Override `$D021..$D024` and foreground color per map. For example, reuse one tileset as a green forest on Map 1 and a dark lava cave on Map 2.
-    - **Flexi-Grid Room Boundaries**: Show a cyan dashed room grid (for example `40×25` or `16×12` tiles) with optional `R0`, `R1`, `R2` badges. Room-Sliced Map Export and Room-Sorted Entity Export also use this room size.
+    - **Room Grid**: Show a cyan dashed room grid (for example `40×25` or `16×12` tiles) with optional `R0`, `R1`, `R2` badges (also imported automatically from CharPad Pro CTM v9 Flexi-Grid settings). Room-Sliced Map Export and Room-Sorted Entity Export use this room size.
 
 ---
 

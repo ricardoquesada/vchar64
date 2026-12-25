@@ -88,7 +88,7 @@ Write sections in this **exact** order immediately after the 48-byte header:
 | `TLNM` | `uint16 LE num_tiles`, then `num_tiles` × (`uint16 LE len` + ASCII bytes) | Human-readable tile names for Arbitrary tilesets. |
 | `CHCL` | `uint16 LE num_chars`, `num_chars` × (`color & 0x0F`), `uint8 has_scr (0\|1)`, optional `num_chars` × `char_screen_color` | Required for `FOREGROUND_COLOR_PER_CHAR_DEF` (`3`). Set `has_scr = 1` in Bitmap modes. |
 | `MCOL` | `uint8 version=1`, `uint16 LE num_maps`, then `num_maps` × `6` bytes: `(enabled, bg, mc1, mc2, fg, bg3)` | Exact `State::Pen` order: `0=BG, 1=MC1, 2=MC2, 3=FG, 4=BG3`. Set `enabled=0` when identical to base header colors. |
-| `FGRD` | `uint8 version=1`, `uint8 enabled`, `uint16 LE room_w`, `uint16 LE room_h`, `uint8 show_indices` | Only emit for spatially connected multi-room Flexi-Grid worlds. |
+| `ROOM` | `uint8 version=1`, `uint8 enabled`, `uint16 LE room_w`, `uint16 LE room_h`, `uint8 show_indices` | Only emit for spatially connected multi-room Room Grid worlds. |
 
 ## 4. Bitmap Multicolor vs. Text Multicolor Bit-Pairs
 

@@ -32,7 +32,7 @@ I built VChar64 for my own C64 projects. You can send pull requests, report bugs
 
 - **Character and tile tools**: Cut, Copy, Paste (including reference-only paste), Clear, Invert, Flip, Rotate, Shift, Pixel Flood Fill, Symmetry Mirror, and Swap Pens.
 - **Tile system**: Edit tiles from `1×1` to `32×32` characters in Formulaic or Arbitrary Tile Composition layouts (up to `1,024` tiles in Text/ECM or `4,096` in Bitmap).
-- **Multi-map editor**: Store up to `255` named maps per project with independent dimensions, per-map color overrides, and Flexi-Grid rooms. Use multi-tile stamps, Random Stamp mode, Stamp Memory (`1–9`), and 7 Text Mode Key Maps (`.kmp`).
+- **Multi-map editor**: Store up to `255` named maps per project with independent dimensions, per-map color overrides, and Room Grid rooms. Use multi-tile stamps, Random Stamp mode, Stamp Memory (`1–9`), and 7 Text Mode Key Maps (`.kmp`).
 - **Materials and Material Vision (`M`)**: Assign 4-bit collision IDs (`0–15`) per character, edit material names and overlay colors, inspect levels with Material Vision, and export `MAT_*` constants.
 - **Terrains and Autotiling (`A`)**: Define 4-bit Edge (`NESW`) or Corner (`Wang`) terrain sets and paint connected walls, pipes, roads, and coastlines automatically.
 - **Entities and Trigger Zones (`N`)**: Place grid-aligned 8-bit objects (spawns, enemies, pickups, doors) with up to 4 byte parameters. Draw Trigger Zones (`Shift+Drag`) and export sorted tables.

@@ -949,7 +949,7 @@ void State::copyState(const State& other)
     _fontKerning = other._fontKerning;
     _materialPalette = other._materialPalette;
     _terrainSets = other._terrainSets;
-    _flexiGrid = other._flexiGrid;
+    _roomGrid = other._roomGrid;
     _entityTypes = other._entityTypes;
     _animationSet = other._animationSet;
     _hardwarePlatform = other._hardwarePlatform;
@@ -1041,7 +1041,7 @@ void State::reset()
     _fontKerning = { };
     _materialPalette = vchar64::MaterialPalette::makeDefault();
     _terrainSets.clear();
-    _flexiGrid = { };
+    _roomGrid = { };
     _entityTypes.clear();
     _animationSet = { };
     _hardwarePlatform = vchar64::HardwarePlatform::kC64VicII;
@@ -1779,22 +1779,22 @@ void State::setMapColorOverrideDirect(int map_index, const MapColorOverride& ove
     _mapColorOverrides[static_cast<size_t>(map_index)] = normalized;
 }
 
-void State::setFlexiGrid(const FlexiGridConfig& config)
+void State::setRoomGrid(const RoomGridConfig& config)
 {
-    FlexiGridConfig normalized = config;
+    RoomGridConfig normalized = config;
     normalized.roomSize.setWidth(std::clamp(normalized.roomSize.width(), 1, kMaxMapDim));
     normalized.roomSize.setHeight(std::clamp(normalized.roomSize.height(), 1, kMaxMapDim));
-    if (_flexiGrid == normalized) {
+    if (_roomGrid == normalized) {
         return;
     }
-    _undoStack->push(new SetFlexiGridCommand(this, normalized));
+    _undoStack->push(new SetRoomGridCommand(this, normalized));
 }
 
-void State::setFlexiGridDirect(const FlexiGridConfig& config) noexcept
+void State::setRoomGridDirect(const RoomGridConfig& config) noexcept
 {
-    _flexiGrid = config;
-    _flexiGrid.roomSize.setWidth(std::clamp(_flexiGrid.roomSize.width(), 1, kMaxMapDim));
-    _flexiGrid.roomSize.setHeight(std::clamp(_flexiGrid.roomSize.height(), 1, kMaxMapDim));
+    _roomGrid = config;
+    _roomGrid.roomSize.setWidth(std::clamp(_roomGrid.roomSize.width(), 1, kMaxMapDim));
+    _roomGrid.roomSize.setHeight(std::clamp(_roomGrid.roomSize.height(), 1, kMaxMapDim));
 }
 
 const vchar64::EntityType* State::findEntityType(uint8_t type_id) const noexcept
@@ -3318,7 +3318,7 @@ bool State::assignImportedBuffers(
     _fontKerning = { };
     _materialPalette = vchar64::MaterialPalette::makeDefault();
     _terrainSets.clear();
-    _flexiGrid = { };
+    _roomGrid = { };
     _entityTypes.clear();
     _animationSet = { };
     _hardwarePlatform = vchar64::HardwarePlatform::kC64VicII;
@@ -6373,10 +6373,10 @@ void State::_setMapColorOverride(int map_index, const MapColorOverride& override
     emit contentsChanged();
 }
 
-void State::_setFlexiGrid(const FlexiGridConfig& config)
+void State::_setRoomGrid(const RoomGridConfig& config)
 {
-    _flexiGrid = config;
-    emit flexiGridUpdated();
+    _roomGrid = config;
+    emit roomGridUpdated();
     emit contentsChanged();
 }
 

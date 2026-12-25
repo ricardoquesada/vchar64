@@ -98,7 +98,7 @@ Inspect charset editing, TrueType font import, level maps, collision overlays, a
     ![Entities and Trigger Zones on Map](assets/screenshot_entities_sprites.png){ loading=lazy }
 
     /// caption
-    Entity Mode (++n++) showing placed entities, the `Archway Ambush` Trigger Zone, and Flexi-Grid rooms in [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj).
+    Entity Mode (++n++) showing placed entities, the `Archway Ambush` Trigger Zone, and Room Grid rooms in [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj).
     ///
 
 === "CRT / PAL Preview"
@@ -120,7 +120,7 @@ Inspect charset editing, TrueType font import, level maps, collision overlays, a
 | :material-grid: **5 VIC-II Video Modes** | Edit Text Hi-Res, Text Multicolor, Extended Color Mode (`ECM`), Bitmap Hi-Res, and Bitmap Multicolor (up to `4,096` unique `8×8` cells). |
 | :material-layers-triple-outline: **Materials & Material Vision** | Assign 4-bit collision IDs (`0–15`) per character, toggle Material Vision (++m++), and export `MAT_<NAME>` ASM/C constants. |
 | :material-wall: **4-Bit Edge & Corner Terrains** | Tag tiles with 4-bit `NESW` edges or `NW/NE/SW/SE` corners and paint connected walls, rivers, and roads (++a++). |
-| :material-map-marker-radius: **8-Bit Entities, Zones & Rooms** | Define compact 8-bit Entity types (up to 4 byte parameters), draw Trigger Zones (++shift++ + drag), overlay Flexi-Grid rooms, and export sorted tables. |
+| :material-map-marker-radius: **8-Bit Entities, Zones & Rooms** | Define compact 8-bit Entity types (up to 4 byte parameters), draw Trigger Zones (++shift++ + drag), overlay Room Grid boundaries, and export sorted tables. |
 | :material-play-box-multiple: **Tile & Charset Animations** | Build PAL `50 Hz` or NTSC `60 Hz` tile sequences and zero-extra-char charset pixel cycles with live playback (++p++). |
 | :material-memory: **VICE Snapshot Studio** | Auto-detect and rip or merge charsets, `1×1..16×16` tilesets, maps, 1-click scene bundles, custom Color RAM, materials, and `40×25` bitmaps from `.vsf` snapshots. |
 | :material-chip: **Hardware Profiles & Key Maps** | Switch between C64 VIC-II, Atari 8-bit ANTIC/GTIA, C16/Plus4 TED, C128 VDC, and ZX Spectrum, plus 7 Text Mode Key Map presets and `.kmp` files. |
@@ -136,7 +136,7 @@ flowchart LR
     Charset · Tiles · Fonts
     Images · VICE .vsf`"] --> World["`**2. Build Levels**
     Stamps · Terrains (A)
-    Materials (M) · Flexi-Grid`"]
+    Materials (M) · Room Grid`"]
     World --> Actors["`**3. Animate & Populate**
     Animations (P)
     Entities & Zones (N)`"]
@@ -156,9 +156,9 @@ Every example shown in this documentation ships inside the repository's `example
 | Project File | What It Demonstrates | Guide Section |
 | :--- | :--- | :--- |
 | [`font_subchrist_chrome_2x2.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/font_subchrist_chrome_2x2.vchar64proj) | Classic C64 multicolor `2×2` demoscene font and Charset Design workflow. | [Charset Editing](workspace.md#charset-editing-vchar64s-core-workflow) |
-| [`game_hero_caverns.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_hero_caverns.vchar64proj) | Classic `1×1` (`8×8`) Extended Color Mode (`ECM`) charset with 4 background banks across all 12 cavern levels (`40×15` Flexi-Grid). | [Charset Editing](workspace.md#charset-editing-vchar64s-core-workflow) |
+| [`game_hero_caverns.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_hero_caverns.vchar64proj) | Classic `1×1` (`8×8`) Extended Color Mode (`ECM`) charset with 4 background banks across all 12 cavern levels (`40×15` Room Grid). | [Charset Editing](workspace.md#charset-editing-vchar64s-core-workflow) |
 | [`game_commando_l1.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_commando_l1.vchar64proj) | Clean starting Commando Level 1 map (`40×200` multicolor) for the tutorial. | [Guided Tutorial](tutorial.md) |
-| [`demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj) | Complete showcase with Materials, Entities, Trigger Zone, Animations, and Flexi-Grid. | [Materials](materials.md), [Entities](entities.md), [Animations](animations_and_preview.md) |
+| [`demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj) | Complete showcase with Materials, Entities, Trigger Zone, Animations, and Room Grid. | [Materials](materials.md), [Entities](entities.md), [Animations](animations_and_preview.md) |
 | [`demo_dungeon_terrains.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_dungeon_terrains.vchar64proj) | 16-pattern Edge 4-bit (`NESW`) Stone Wall terrain set and autotiled dungeon fortress. | [Terrains & Autotiling](terrains.md) |
 | [`demo_ttf_proportional_font.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_ttf_proportional_font.vchar64proj) | TrueType imported `2×2` Hi-Res alphanumeric font with 383 optical kerning pairs. | [TrueType Fonts & Kerning](import_and_ripper.md#import-truetype-fonts-and-font-kerning) |
 | [`demo_vice_snapshot_rip.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_vice_snapshot_rip.vchar64proj) | Ripped VICE snapshot containing Charset, Screen RAM, and VIC Colors. | [VICE Snapshot Studio](import_and_ripper.md#the-vice-snapshot-importer-vsf) |

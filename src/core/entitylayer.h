@@ -41,7 +41,7 @@ enum class EntitySortOrder : uint8_t {
     kByX = 1,
     // Sorts ascending by `(y, x)` for vertical shooters.
     kByY = 2,
-    // Groups by Flexi-Grid room index `(roomY, roomX)`, then `(x, y)`.
+    // Groups by Room Grid room index `(roomY, roomX)`, then `(x, y)`.
     kByRoom = 3,
 };
 

@@ -2148,9 +2148,9 @@ void MainWindow::wireActiveDocumentRelay()
         [this]() { syncTerrainSelector(getState()); });
     connect(
         relay,
-        &ActiveDocumentRelay::flexiGridUpdated,
+        &ActiveDocumentRelay::roomGridUpdated,
         _ui->mapWidget,
-        &MapWidget::onFlexiGridUpdated);
+        &MapWidget::onRoomGridUpdated);
     connect(
         relay,
         &ActiveDocumentRelay::entityLayerUpdated,

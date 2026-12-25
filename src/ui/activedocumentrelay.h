@@ -79,7 +79,7 @@ signals:
     void tileNameUpdated(int tileIndex);
     void materialPaletteUpdated();
     void terrainSetsUpdated();
-    void flexiGridUpdated();
+    void roomGridUpdated();
     void entityLayerUpdated();
     void animationsUpdated();
     void hardwareProfileUpdated();

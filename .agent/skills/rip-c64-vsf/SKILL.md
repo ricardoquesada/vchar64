@@ -4,7 +4,7 @@ description: >-
   Rips Commodore 64 charsets, tilesets, palettes, and level maps from VICE
   snapshot (.vsf) files into VChar64 v6 .vchar64proj projects and adds
   regression tests. Use when the user asks to extract, rip, or convert C64 game
-  levels, maps, charsets, tilesets, or Flexi-Grid worlds from a .vsf file.
+  levels, maps, charsets, tilesets, or Room Grid worlds from a .vsf file.
   Don't use for non-VICE binary/CTM imports or unrelated C++ feature work.
 ---
 
@@ -95,9 +95,9 @@ Keep the project as close to real C64 hardware as possible:
 | 1 charset (`256` chars) with mid-map `$D022`/`$D023` flip inside one scrolling level | `CHARACTER_MODE_BITMAP_MULTICOLOR` + `FOREGROUND_COLOR_PER_CHAR` (`screen_color_maps` holds `(mc1<<4)\|mc2`) | *1943* (unmodified 256-char `$3000` charset; `$F0` Carrier vs. `$70` Islands) |
 | Connected world with `> 256` unique patched cells across rooms | `CHARACTER_MODE_BITMAP_MULTICOLOR` + `FOREGROUND_COLOR_PER_CHAR_DEF` (`CHCL` with `has_screen_colors=1`) | *Cauldron II* (`936` cells, `382` `4×4` tiles) |
 
-**Flexi-Grid (`FGRD`) Rule:** Enable Flexi-Grid **only** for spatially
+**Room Grid (`ROOM`) Rule:** Enable Room Grid **only** for spatially
 connected multi-room worlds (*Montezuma's Revenge*, *Pitfall II*, *Bruce Lee*,
-*H.E.R.O.*, *Antiriad*, *Zorro*, *Cauldron II*). Keep Flexi-Grid **OFF** for
+*H.E.R.O.*, *Antiriad*, *Zorro*, *Cauldron II*). Keep Room Grid **OFF** for
 discrete screens or scrolling stages (*Henry's House*, *Giana Sisters*,
 *Wonder Boy*, *1943*, *Commando*, *Boulder Dash*, *Super Mario Bros. 64*).
 
@@ -128,7 +128,7 @@ Follow the exact binary layout in
    `tests/unit_tests/src/tst_gui_workflows.cpp` (using `edit_file`, never a
    script) asserting mode, foreground color mode, `activeCharCount()`, tile
    layout/size, `getMapCount()`, map names/sizes, key `MCOL`/palette/screen
-   colors, and `flexiGrid().enabled`.
+   colors, and `roomGrid().enabled`.
 2. Delete **all** temporary scripts, exports, and PNGs in `/tmp/`.
 3. Verify formatting, build, and tests:
 

@@ -59,7 +59,7 @@ Match the exported byte order to your scrolling or room-loading engine:
 
 - **Row-Major (`row-major`, default)**: Left-to-right, top-to-bottom rows. Use for static screens and vertical scrollers (*Commando*, *1942*).
 - **Column-Major (`column-major`)**: Top-to-bottom columns moving left-to-right. Use for horizontal scrollers (*Giana Sisters*, *Sanxion*) so each incoming screen column is one contiguous ROM slice.
-- **Room-Sliced (`room-sliced`)**: Groups cells sequentially by **Flexi-Grid rooms** (from `Map -> Map Properties...`), with each room stored row-major. Use for flip-screen adventures and Metroidvania games.
+- **Room-Sliced (`room-sliced`)**: Groups cells sequentially by **Room Grid** rooms (from `Map -> Map Properties...`), with each room stored row-major. Use for flip-screen adventures and Metroidvania games.
 
 ### 6502-Friendly RLE Compression (`--rle`)
 
