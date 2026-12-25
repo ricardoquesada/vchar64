@@ -4256,6 +4256,37 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QCOMPARE(state.mapColorOverride(8).penColors[State::PEN_BACKGROUND], uint8_t { 0x00U });
         QVERIFY(!state.flexiGrid().enabled);
     }
+
+    // 19. The Goonies (All 8 Playable Stages + Ending + Title Screen, 40x22,
+    //     Native VIC-II Bitmap Multicolor, 2,585 Deduplicated Chars, FOREGROUND_COLOR_GLOBAL
+    //     with Exact $D021=$00 / Screen RAM $26 / Color RAM $01 Palette, No Flexi-Grid)
+    {
+        const QString project_path = examples_dir + QStringLiteral("/game_goonies.vchar64proj");
+        QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
+        State state;
+        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
+        QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_GLOBAL);
+        QCOMPARE(state.activeCharCount(), 2585);
+        QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_FORMULA);
+        QCOMPARE(state.tileProperties().size, QSize(1, 1));
+        QCOMPARE(state.getMapCount(), 10);
+        QCOMPARE(state.getMapSize(0), QSize(40, 22));
+        QCOMPARE(state.getMapSize(9), QSize(40, 22));
+        QCOMPARE(state.getMapName(0), QStringLiteral("Stage 1: The Lighthouse"));
+        QCOMPARE(state.getMapName(1), QStringLiteral("Stage 2: The Pipes"));
+        QCOMPARE(state.getMapName(4), QStringLiteral("Stage 5: Giant Skull"));
+        QCOMPARE(state.getMapName(7), QStringLiteral("Stage 8: Pirate Ship"));
+        QCOMPARE(state.getMapName(8), QStringLiteral("Ending: One of the Goonies"));
+        QCOMPARE(state.getMapName(9), QStringLiteral("Title Screen"));
+        QCOMPARE(state.basePenColor(State::PEN_BACKGROUND), uint8_t { 0x00U });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR1), uint8_t { 0x02U });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR2), uint8_t { 0x06U });
+        QCOMPARE(state.basePenColor(State::PEN_FOREGROUND), uint8_t { 0x01U });
+        QCOMPARE(state.getScreenColorFromMap(0, QPoint(0, 0)), 0x26);
+        QVERIFY(!state.flexiGrid().enabled);
+    }
 }
 
 void TestGuiWorkflows::testExternalCommandsMacroQuotingAndSafety()
