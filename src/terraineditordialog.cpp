@@ -2177,9 +2177,14 @@ void TerrainEditorDialog::rebuildTerrainList(int select_terrain_index)
         QPixmap swatch(12, 12);
         swatch.fill(set->terrains[i].color);
         const int covered = set->coveredPatternCount(static_cast<uint8_t>(i + 1U));
+        const int total_patterns = (set->matchType == vchar64::TerrainMatchType::kCorner4) ? 15 : 16;
         auto* const item = new QListWidgetItem(
             QIcon(swatch),
-            QStringLiteral("%1: %2 (%3/16)").arg(i + 1U).arg(set->terrains[i].name).arg(covered));
+            QStringLiteral("%1: %2 (%3/%4)")
+                .arg(i + 1U)
+                .arg(set->terrains[i].name)
+                .arg(covered)
+                .arg(total_patterns));
         _terrainList->addItem(item);
     }
     if (select_terrain_index >= 0 && select_terrain_index < _terrainList->count()) {
@@ -2234,6 +2239,23 @@ void TerrainEditorDialog::updateCoverageLabel()
     }
     const int covered = set->coveredPatternCount(static_cast<uint8_t>(terrain_id));
     const QString& terrain_name = set->terrains[static_cast<size_t>(terrain_id - 1)].name;
+    if (set->matchType == vchar64::TerrainMatchType::kCorner4) {
+        if (covered >= 15) {
+            _coverageLabel->setText(
+                tr("Coverage for \"%1\": <b>15 / 15</b> + Erase Tile #%2 (complete set!).")
+                    .arg(terrain_name)
+                    .arg(set->emptyTile));
+        } else {
+            const int missing = 15 - covered;
+            _coverageLabel->setText(
+                tr("Coverage for \"%1\": <b>%2 / 15</b> + Erase Tile #%3 (%4 missing — partial sets auto-match nearest neighbor).")
+                    .arg(terrain_name)
+                    .arg(covered)
+                    .arg(set->emptyTile)
+                    .arg(missing));
+        }
+        return;
+    }
     if (covered >= 16) {
         _coverageLabel->setText(
             tr("Coverage for \"%1\": <b>16 / 16</b> (complete set!).").arg(terrain_name));
