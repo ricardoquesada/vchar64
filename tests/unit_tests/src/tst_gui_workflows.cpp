@@ -4202,6 +4202,60 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QCOMPARE(state.mapColorOverride(6).penColors[State::PEN_FOREGROUND], uint8_t { 0x0DU });
         QVERIFY(!state.flexiGrid().enabled);
     }
+
+    // 18. Super Mario Bros. 64 (All 34 Areas: Worlds 1-1..8-4 + All 7 Bonus/Sub-Areas,
+    //     Pure C64 Character Multicolor, 256 Chars, 102 Arbitrary 2x2 Metatiles,
+    //     FOREGROUND_COLOR_PER_CHAR_DEF + Per-Area MCOL Palettes)
+    {
+        const QString project_path = examples_dir + QStringLiteral("/game_super_mario_bros.vchar64proj");
+        QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
+        State state;
+        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
+        QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        QCOMPARE(state.activeCharCount(), 256);
+        QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_ARBITRARY);
+        QCOMPARE(state.tileProperties().size, QSize(2, 2));
+        QCOMPARE(state.maxTiles(), 102);
+        QCOMPARE(state.getMapCount(), 34);
+        QCOMPARE(state.getMapName(0), QStringLiteral("World 1-1"));
+        QCOMPARE(state.getMapSize(0), QSize(223, 13));
+        QCOMPARE(state.getMapName(1), QStringLiteral("World 1-2 (Underground)"));
+        QCOMPARE(state.getMapSize(1), QSize(215, 13));
+        QCOMPARE(state.getMapName(3), QStringLiteral("World 1-4 / 6-4 (Castle)"));
+        QCOMPARE(state.getMapSize(3), QSize(166, 13));
+        QCOMPARE(state.getMapName(5), QStringLiteral("World 2-2 / 7-2 (Underwater)"));
+        QCOMPARE(state.getMapSize(5), QSize(216, 13));
+        QCOMPARE(state.getMapName(8), QStringLiteral("World 3-1 (Night)"));
+        QCOMPARE(state.getMapSize(8), QSize(225, 13));
+        QCOMPARE(state.getMapName(20), QStringLiteral("World 6-3 (Night Snow)"));
+        QCOMPARE(state.getMapSize(20), QSize(193, 13));
+        QCOMPARE(state.getMapName(23), QStringLiteral("World 8-1"));
+        QCOMPARE(state.getMapSize(23), QSize(401, 13));
+        QCOMPARE(state.getMapName(26), QStringLiteral("World 8-4 (Castle)"));
+        QCOMPARE(state.getMapSize(26), QSize(326, 13));
+        QCOMPARE(state.getMapName(31), QStringLiteral("Vine Bonus & Warp Zone (4-2)"));
+        QCOMPARE(state.getMapSize(31), QSize(87, 13));
+        QCOMPARE(state.getMapName(33), QStringLiteral("Underwater Sub-Area (8-4)"));
+        QCOMPARE(state.getMapSize(33), QSize(95, 13));
+        // Base Overworld palette ($0E/$08/$00); verify Underground, Castle, Underwater, and Night MCOL overrides.
+        QVERIFY(!state.mapColorOverride(0).enabled);
+        QCOMPARE(state.basePenColor(State::PEN_BACKGROUND), uint8_t { 0x0EU });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR1), uint8_t { 0x08U });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR2), uint8_t { 0x00U });
+        QVERIFY(state.mapColorOverride(1).enabled);
+        QCOMPARE(state.mapColorOverride(1).penColors[State::PEN_BACKGROUND], uint8_t { 0x00U });
+        QCOMPARE(state.mapColorOverride(1).penColors[State::PEN_MULTICOLOR1], uint8_t { 0x03U });
+        QCOMPARE(state.mapColorOverride(1).penColors[State::PEN_MULTICOLOR2], uint8_t { 0x0BU });
+        QVERIFY(state.mapColorOverride(3).enabled);
+        QCOMPARE(state.mapColorOverride(3).penColors[State::PEN_MULTICOLOR1], uint8_t { 0x0FU });
+        QVERIFY(state.mapColorOverride(5).enabled);
+        QCOMPARE(state.mapColorOverride(5).penColors[State::PEN_MULTICOLOR1], uint8_t { 0x07U });
+        QVERIFY(state.mapColorOverride(8).enabled);
+        QCOMPARE(state.mapColorOverride(8).penColors[State::PEN_BACKGROUND], uint8_t { 0x00U });
+        QVERIFY(!state.flexiGrid().enabled);
+    }
 }
 
 void TestGuiWorkflows::testExternalCommandsMacroQuotingAndSafety()
