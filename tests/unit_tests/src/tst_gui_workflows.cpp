@@ -874,6 +874,7 @@ private slots:
     void testWave3ViceStudioBitmapSliderHoverInspectAndBankSwitch();
     void testPonytailAuditWave4SecurityUiAndDialogCoverage();
     void testFontKerningEightPxGridDialogs();
+    void testTerrainEditorDialogGuidedUxWorkflows();
     void testCaptureDocumentationScreenshots();
 
 private:
@@ -8377,6 +8378,114 @@ void TestGuiWorkflows::testFontKerningEightPxGridDialogs()
             QCOMPARE(static_cast<int>(pair.deltaPx) % 8, 0);
         }
     }
+}
+
+void TestGuiWorkflows::testTerrainEditorDialogGuidedUxWorkflows()
+{
+    State empty_state;
+    TerrainEditorDialog dialog(empty_state);
+    dialog.show();
+    QApplication::processEvents();
+
+    // 1. Cold-start empty state shows the quick-start page and disables Terrain Brush handoff.
+    QStackedWidget* const center_stack = dialog.findChild<QStackedWidget*>();
+    QVERIFY(center_stack != nullptr);
+    QCOMPARE(center_stack->currentIndex(), 1);
+    QVERIFY(!dialog.activateTerrainBrushRequested());
+    QCOMPARE(dialog.selectedTerrainSetIndex(), -1);
+    QCOMPARE(dialog.selectedTerrainId(), uint8_t { 0U });
+
+    auto find_button_containing = [&dialog](const QString& needle) -> QPushButton* {
+        for (QPushButton* const button : dialog.findChildren<QPushButton*>()) {
+            if (button->text().contains(needle)) {
+                return button;
+            }
+        }
+        return nullptr;
+    };
+
+    // 2. Clicking the starter Walls / Roads button creates an Edge 4-bit set and switches to the editor.
+    QPushButton* const start_edge_btn = find_button_containing(QStringLiteral("Create Walls / Roads Set"));
+    QVERIFY(start_edge_btn != nullptr);
+    start_edge_btn->click();
+    QApplication::processEvents();
+
+    QCOMPARE(center_stack->currentIndex(), 0);
+    QCOMPARE(dialog.resultTerrainSets().size(), size_t { 1U });
+    QCOMPARE(dialog.resultTerrainSets()[0].matchType, vchar64::TerrainMatchType::kEdge4);
+    QCOMPARE(dialog.selectedTerrainSetIndex(), 0);
+    QCOMPARE(dialog.selectedTerrainId(), uint8_t { 1U });
+    QVERIFY(dialog.activateTerrainBrushRequested());
+
+    // 3. Auto-Tag 16 populates all 16 Edge patterns, and Clear Tags wipes them cleanly.
+    QPushButton* const auto_tag_btn = find_button_containing(QStringLiteral("Auto-Tag 16"));
+    QPushButton* const clear_tags_btn = find_button_containing(QStringLiteral("Clear Tags"));
+    QVERIFY(auto_tag_btn != nullptr);
+    QVERIFY(clear_tags_btn != nullptr);
+    QVERIFY(auto_tag_btn->isEnabled());
+
+    auto_tag_btn->click();
+    QApplication::processEvents();
+    QCOMPARE(dialog.resultTerrainSets()[0].coveredPatternCount(1U), 16);
+
+    // 4. Live Test Sandbox Sample & Clear execute cleanly without mutating the source State map.
+    const std::vector<uint16_t> map_before = empty_state.map();
+    QPushButton* const sample_btn = find_button_containing(QStringLiteral("Sample"));
+    QPushButton* clear_sandbox_btn = nullptr;
+    for (QPushButton* const button : dialog.findChildren<QPushButton*>()) {
+        if (button->text() == QStringLiteral("Clear")) {
+            clear_sandbox_btn = button;
+            break;
+        }
+    }
+    QVERIFY(sample_btn != nullptr);
+    QVERIFY(clear_sandbox_btn != nullptr);
+    sample_btn->click();
+    QApplication::processEvents();
+    QVERIFY(!dialog.grab().isNull());
+    clear_sandbox_btn->click();
+    QApplication::processEvents();
+    QCOMPARE(empty_state.map(), map_before);
+
+    clear_tags_btn->click();
+    QApplication::processEvents();
+    QCOMPARE(dialog.resultTerrainSets()[0].coveredPatternCount(1U), 0);
+
+    // 5. Zoom slider resizes the tileset canvas while preserving minimumSize() == sizeHint().
+    QScrollArea* const scroll_area = dialog.findChild<QScrollArea*>();
+    QSlider* const zoom_slider = dialog.findChild<QSlider*>();
+    QVERIFY(scroll_area != nullptr);
+    QVERIFY(zoom_slider != nullptr);
+    QWidget* const canvas = scroll_area->widget();
+    QVERIFY(canvas != nullptr);
+    const QSize size_before = canvas->sizeHint();
+    zoom_slider->setValue(80);
+    QApplication::processEvents();
+    QVERIFY(canvas->sizeHint().width() > size_before.width());
+    QCOMPARE(canvas->minimumSize(), canvas->sizeHint());
+
+    // 6. Pick Erase Tile mode updates emptyTile on click and exits Pick mode automatically.
+    QPushButton* const pick_btn = find_button_containing(QStringLiteral("Pick"));
+    QVERIFY(pick_btn != nullptr);
+    pick_btn->click();
+    QApplication::processEvents();
+    QVERIFY(pick_btn->isChecked());
+    // Click tile #1 (column 1, row 0) inside the zoomed canvas.
+    QTest::mouseClick(canvas, Qt::LeftButton, Qt::NoModifier, QPoint(6 + 80 + 4 + 20, 6 + 20));
+    QApplication::processEvents();
+    QVERIFY(!pick_btn->isChecked());
+    QCOMPARE(dialog.resultTerrainSets()[0].emptyTile, uint16_t { 1U });
+
+    // 7. Corner 4-bit set creation + Auto-Tag 16 populates all 15 non-empty Wang patterns.
+    QPushButton* const add_corner_btn = find_button_containing(QStringLiteral("+ Coast (Corner)"));
+    QVERIFY(add_corner_btn != nullptr);
+    add_corner_btn->click();
+    QApplication::processEvents();
+    QCOMPARE(dialog.resultTerrainSets().size(), size_t { 2U });
+    QCOMPARE(dialog.resultTerrainSets()[1].matchType, vchar64::TerrainMatchType::kCorner4);
+    auto_tag_btn->click();
+    QApplication::processEvents();
+    QCOMPARE(dialog.resultTerrainSets()[1].coveredPatternCount(1U), 15);
 }
 
 QTEST_MAIN(TestGuiWorkflows)

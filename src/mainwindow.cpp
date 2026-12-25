@@ -1903,6 +1903,8 @@ void MainWindow::createActions()
     connect(_actionFindCharUsage, &QAction::triggered, this, &MainWindow::findCurrentCharUsage);
     _ui->menuMap->addSeparator();
     _actionEditTerrainSets = _ui->menuMap->addAction(tr("Edit Terrain Sets..."));
+    _actionEditTerrainSets->setIconVisibleInMenu(false);
+    _actionEditTerrainSets->setToolTip(tr("Edit Terrain Sets (Autotiling)..."));
     connect(_actionEditTerrainSets, &QAction::triggered, this, &MainWindow::runTerrainEditorDialog);
     _actionEditEntities = _ui->menuMap->addAction(tr("Edit Entities && Trigger Zones..."));
     connect(_actionEditEntities, &QAction::triggered, this, &MainWindow::runEntityEditorDialog);
@@ -2399,6 +2401,9 @@ void MainWindow::setupTilesetDock()
     _ui->verticalLayout_tileset->addWidget(toolbar);
 
     toolbar->addAction(_ui->actionToggle_TilesetGrid);
+    if (_actionEditTerrainSets != nullptr) {
+        toolbar->addAction(_actionEditTerrainSets);
+    }
     toolbar->addSeparator();
 
     // The tile index spin box lives in the Tileset toolbar (it used to own a
@@ -2646,7 +2651,15 @@ void MainWindow::runTerrainEditorDialog()
     if (dialog.exec() == QDialog::Accepted && isLiveSessionState(target_state)) {
         target_state->setTerrainSets(dialog.resultTerrainSets());
         if (target_state.data() == getState()) {
+            const int chosen_set = dialog.selectedTerrainSetIndex();
+            const uint8_t chosen_terrain = dialog.selectedTerrainId();
+            if (chosen_set >= 0 && chosen_terrain > 0U) {
+                _ui->mapWidget->setActiveTerrain(chosen_set, chosen_terrain);
+            }
             syncTerrainSelector(target_state.data());
+            if (dialog.activateTerrainBrushRequested()) {
+                setMapMode(MapWidget::TERRAIN_MODE);
+            }
         }
     }
 }
@@ -4203,6 +4216,9 @@ void MainWindow::updateMenus()
     _ui->menuTile->setEnabled(has_documents);
     _ui->actionFontKerning->setEnabled(has_documents);
     _ui->menuMap->setEnabled(has_documents);
+    if (_actionEditTerrainSets != nullptr) {
+        _actionEditTerrainSets->setEnabled(has_documents);
+    }
     _ui->menuColors->setEnabled(has_documents);
     _ui->menuTools->setEnabled(has_documents);
 
@@ -4491,6 +4507,9 @@ void MainWindow::applySymbolicIcons()
     }
     if (_actionTerrainMode != nullptr) {
         _actionTerrainMode->setIcon(CreateSymbolicIcon(Glyph::TerrainBrush, current_palette));
+    }
+    if (_actionEditTerrainSets != nullptr) {
+        _actionEditTerrainSets->setIcon(CreateSymbolicIcon(Glyph::TerrainBrush, current_palette));
     }
     if (_actionRandomStamp != nullptr) {
         _actionRandomStamp->setIcon(CreateSymbolicIcon(Glyph::RandomDice, current_palette));
