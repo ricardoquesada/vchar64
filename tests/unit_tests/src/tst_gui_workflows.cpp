@@ -716,73 +716,184 @@ private:
     return false;
 }
 
-// Builds a clean 1x1-tile C64 dungeon wall tileset where tiles 1..16 depict
-// every 4-bit NESW connection pattern (N=1, E=2, S=4, W=8) for autotiling.
+// Builds a clean 2x2-tile C64 Multicolor 2.5D dungeon masonry tileset where
+// Tile 0 is a dark flagstone floor and Tiles 1..16 depict every 4-bit NESW
+// connection pattern (N=1, E=2, S=4, W=8) for Edge 4-bit autotiling.
 [[nodiscard]] std::unique_ptr<State> BuildDungeonTerrainDemoState()
 {
     auto state = std::make_unique<State>();
-    state->setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
-    state->setPenColorDirect(State::PEN_BACKGROUND, 0U); // Black floor
-    state->setPenColorDirect(State::PEN_FOREGROUND, 14U); // Light blue/stone wall
-    state->setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
-
     State::CharsetBuffer charset(static_cast<size_t>(State::CHAR_BUFFER_SIZE), 0U);
 
-    // Tile 0: subtle dotted stone floor.
-    charset[0] = 0x00U;
-    charset[2] = 0x20U;
-    charset[6] = 0x04U;
+    // Writes one multicolor fat pixel (mx in 0..7, my in 0..15) inside 2x2 tile `tile_index`.
+    // Pens: 0=Black (shadows/mortar), 1=Dark Grey (flagstones/shaded bevel),
+    //       2=Medium Grey (stone brick body), 3=White (lit top/left bevel).
+    const auto write_mc_pixel = [&charset](int tile_index, int mx, int my, uint8_t pen_bits) {
+        const int sub_x = mx / 4;
+        const int sub_y = my / 8;
+        const int char_index = tile_index * 4 + (sub_y * 2 + sub_x);
+        const int local_x = mx % 4;
+        const int local_y = my % 8;
+        const unsigned int shift = static_cast<unsigned int>(6 - local_x * 2);
+        uint8_t& byte = charset[static_cast<size_t>(char_index * 8 + local_y)];
+        byte = static_cast<uint8_t>((byte & ~(0x03U << shift)) | ((pen_bits & 0x03U) << shift));
+    };
+
+    // Subtle dark dungeon flagstone pattern shared by Tile 0 and open floor margins
+    // around wall tiles so floor seams match seamlessly across tile boundaries.
+    const auto floor_pen = [](int mx, int my) -> uint8_t {
+        // 4x8 offset flagstones with crisp 1px black mortar seams.
+        const bool h_seam = (my == 0 || my == 8);
+        const int row_offset = (my >= 8) ? 2 : 0;
+        const bool v_seam = (((mx + row_offset) % 4) == 0);
+        if (h_seam || v_seam) {
+            return 0U; // Black mortar between flagstones
+        }
+        // Dark grey stone surface with subtle darker worn edges.
+        if (my == 1 || my == 9 || my == 7 || my == 15) {
+            return 0U;
+        }
+        return 1U; // Dark grey flagstone
+    };
+
+    // Tile 0: Dungeon flagstone floor.
+    for (int my = 0; my < 16; ++my) {
+        for (int mx = 0; mx < 8; ++mx) {
+            write_mc_pixel(0, mx, my, floor_pen(mx, my));
+        }
+    }
 
     // Tiles 1..16 correspond to NESW bitmasks 0..15.
     for (uint8_t mask = 0U; mask < 16U; ++mask) {
-        const size_t tile_index = static_cast<size_t>(mask + 1U);
-        std::array<uint8_t, 8> glyph { };
-        // Core stone pillar in pixels [2..5, 2..5].
-        for (int y = 2; y <= 5; ++y) {
-            glyph[static_cast<size_t>(y)] |= 0x3CU;
-        }
-        if ((mask & 0x01U) != 0U) { // N
-            glyph[0] |= 0x3CU;
-            glyph[1] |= 0x3CU;
-        }
-        if ((mask & 0x02U) != 0U) { // E
-            for (int y = 2; y <= 5; ++y) {
-                glyph[static_cast<size_t>(y)] |= 0x03U;
-            }
-        }
-        if ((mask & 0x04U) != 0U) { // S
-            glyph[6] |= 0x3CU;
-            glyph[7] |= 0x3CU;
-        }
-        if ((mask & 0x08U) != 0U) { // W
-            for (int y = 2; y <= 5; ++y) {
-                glyph[static_cast<size_t>(y)] |= 0xC0U;
-            }
-        }
-        // Carve subtle brick mortar dot inside core so walls read as masonry.
-        glyph[3] = static_cast<uint8_t>(glyph[3] & ~0x10U);
-        glyph[4] = static_cast<uint8_t>(glyph[4] & ~0x08U);
+        const int tile_index = static_cast<int>(mask) + 1;
+        const bool conn_n = (mask & 0x01U) != 0U;
+        const bool conn_e = (mask & 0x02U) != 0U;
+        const bool conn_s = (mask & 0x04U) != 0U;
+        const bool conn_w = (mask & 0x08U) != 0U;
 
-        std::copy_n(glyph.data(), 8U, charset.data() + tile_index * 8U);
+        // Evaluates whether virtual pixel (mx, my) lies inside the raised stone
+        // masonry footprint, extending connected N/E/S/W arms past tile borders
+        // so bevels and drop shadows join seamlessly across adjacent wall tiles.
+        const auto is_wall = [&](int mx, int my) -> bool {
+            const bool in_core_x = (mx >= 1 && mx <= 6);
+            const bool in_core_y = (my >= 2 && my <= 13);
+            if (in_core_x && in_core_y) {
+                return true;
+            }
+            if (conn_n && in_core_x && my < 2) {
+                return true;
+            }
+            if (conn_s && in_core_x && my > 13) {
+                return true;
+            }
+            if (conn_w && in_core_y && mx < 1) {
+                return true;
+            }
+            if (conn_e && in_core_y && mx > 6) {
+                return true;
+            }
+            return false;
+        };
+
+        for (int my = 0; my < 16; ++my) {
+            for (int mx = 0; mx < 8; ++mx) {
+                if (!is_wall(mx, my)) {
+                    // Cast a crisp black outline/shadow immediately adjacent to the wall.
+                    const bool near_wall = is_wall(mx, my - 1)
+                        || is_wall(mx, my - 2)
+                        || is_wall(mx - 1, my)
+                        || is_wall(mx + 1, my)
+                        || is_wall(mx, my + 1);
+                    write_mc_pixel(tile_index, mx, my, near_wall ? 0U : floor_pen(mx, my));
+                    continue;
+                }
+
+                const bool open_n = !is_wall(mx, my - 1);
+                const bool open_s = !is_wall(mx, my + 1);
+                const bool open_s2 = !is_wall(mx, my + 2);
+                const bool open_w = !is_wall(mx - 1, my);
+                const bool open_e = !is_wall(mx + 1, my);
+
+                uint8_t pen = 2U; // Medium grey stone brick cap
+                if (open_s || open_s2) {
+                    // 2.5D shaded southern wall face (2 rows tall for depth).
+                    pen = 1U;
+                    // Subtle vertical stone seam on the shaded wall front.
+                    if ((mx == 3 || mx == 6) && open_s) {
+                        pen = 0U;
+                    }
+                } else if (open_n) {
+                    // Crisp torchlit top bevel edge.
+                    pen = open_e ? 2U : 3U;
+                } else if (open_w) {
+                    // Lit left stone bevel.
+                    pen = 3U;
+                } else if (open_e) {
+                    // Shaded right stone edge.
+                    pen = 1U;
+                } else {
+                    // Interior running-bond stone masonry courses on the top cap.
+                    const bool course_seam = (my == 5 || my == 9 || my == 13);
+                    const int stagger = ((my / 4) % 2 == 0) ? 0 : 2;
+                    const bool brick_joint = ((mx + stagger) % 4 == 0) && (my % 4 != 0);
+                    if (course_seam) {
+                        pen = 1U;
+                    } else if (brick_joint) {
+                        pen = 1U;
+                    } else if ((my == 3 || my == 6 || my == 10) && mx == 2) {
+                        // Subtle chiseled stone highlight speck.
+                        pen = 3U;
+                    }
+                }
+
+                write_mc_pixel(tile_index, mx, my, pen);
+            }
+        }
     }
 
-    State::TileColorsBuffer colors(State::kLegacyTileColorsCount, 15U); // Light grey stone
-    colors[0] = 11U; // Dark grey floor
-    State::MapBuffer map(40U * 25U, 0U);
-    State::ColorMapBuffer color_map(40U * 25U, 15U);
+    constexpr int kMapW = 20;
+    constexpr int kMapH = 12;
+    // Color RAM 9 (8 + 1) enables Multicolor mode with pen 11 = C64 White (1).
+    State::TileColorsBuffer colors(State::kLegacyTileColorsCount, 9U);
+    State::MapBuffer map(static_cast<size_t>(kMapW * kMapH), 0U);
+    State::ColorMapBuffer color_map(static_cast<size_t>(kMapW * kMapH), 9U);
 
     static_cast<void>(state->assignImportedBuffers(
         charset,
         colors,
-        QSize(40, 25),
+        QSize(kMapW, kMapH),
         std::vector<State::MapBuffer> { std::move(map) },
         std::vector<State::ColorMapBuffer> { std::move(color_map) },
-        State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 },
+        State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_FORMULA, 0 },
         { },
-        State::CHARACTER_MODE_HIRES));
-    state->setPenColorDirect(State::PEN_BACKGROUND, 0U);
-    state->setPenColorDirect(State::PEN_FOREGROUND, 15U);
+        State::CHARACTER_MODE_MULTICOLOR));
+    state->setPenColorDirect(State::PEN_BACKGROUND, 0U); // Black (mortar & shadows)
+    state->setPenColorDirect(State::PEN_MULTICOLOR1, 11U); // Dark Grey (flagstones & 2.5D shadow face)
+    state->setPenColorDirect(State::PEN_MULTICOLOR2, 12U); // Medium Grey (dressed stone brick)
+    state->setPenColorDirect(State::PEN_FOREGROUND, 9U); // Multicolor White (lit top/left bevel)
     state->setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+
+    static constexpr std::array<const char*, 17> kDungeonTileNames { {
+        "Stone Floor",
+        "Wall Pillar",
+        "Wall Cap N",
+        "Wall Cap E",
+        "Wall Corner NE",
+        "Wall Cap S",
+        "Wall Vertical",
+        "Wall Corner ES",
+        "Wall T-NES",
+        "Wall Cap W",
+        "Wall Corner WN",
+        "Wall Horizontal",
+        "Wall T-WNE",
+        "Wall Corner SW",
+        "Wall T-SWN",
+        "Wall T-ESW",
+        "Wall Cross",
+    } };
+    for (int tile_index = 0; tile_index < 17; ++tile_index) {
+        state->setTileNameDirect(tile_index, QLatin1String(kDungeonTileNames[static_cast<size_t>(tile_index)]));
+    }
 
     vchar64::TerrainSet wall_set;
     wall_set.name = QStringLiteral("Dungeon Walls");
@@ -799,6 +910,188 @@ private:
         wall_set.tileMasks[static_cast<uint16_t>(mask + 1U)] = tile_mask;
     }
     state->setTerrainSetsDirect({ wall_set });
+    return state;
+}
+
+// Builds a self-contained C64 Multicolor 2x2-tile Corner 4-bit (Wang) coastal
+// island tileset (Tile 0 = Deep Ocean, Tiles 1..15 = all 15 non-empty Wang
+// corners for Water -> Surf -> Sandy Beach -> Island Grass) plus a painted
+// 20x12 archipelago map (40x24 chars).
+std::unique_ptr<State> BuildCoastalTerrainDemoState()
+{
+    auto state = std::make_unique<State>();
+    State::CharsetBuffer charset(static_cast<size_t>(State::CHAR_BUFFER_SIZE), 0U);
+
+    // Rasterize one 2x2 multicolor tile (8x16 fat pixels) into 4 contiguous chars.
+    const auto write_mc_pixel = [&charset](int tile_index, int mx, int my, uint8_t pen_bits) {
+        const int sub_x = mx / 4;
+        const int sub_y = my / 8;
+        const int char_index = tile_index * 4 + (sub_y * 2 + sub_x);
+        const int local_x = mx % 4;
+        const int local_y = my % 8;
+        const unsigned int shift = static_cast<unsigned int>(6 - local_x * 2);
+        uint8_t& byte = charset[static_cast<size_t>(char_index * 8 + local_y)];
+        byte = static_cast<uint8_t>((byte & ~(0x03U << shift)) | ((pen_bits & 0x03U) << shift));
+    };
+
+    // Continuous bilinear corner field ensures pixel-perfect seamless edges
+    // across all 16 Wang combinations (bit0=NW, bit1=NE, bit2=SW, bit3=SE).
+    // Pens: 0=Blue Ocean, 1=Light Blue Surf, 2=Yellow Beach, 3=Green Grass.
+    for (uint8_t mask = 0U; mask < 16U; ++mask) {
+        const double nw = ((mask & 0x01U) != 0U) ? 1.0 : 0.0;
+        const double ne = ((mask & 0x02U) != 0U) ? 1.0 : 0.0;
+        const double sw = ((mask & 0x04U) != 0U) ? 1.0 : 0.0;
+        const double se = ((mask & 0x08U) != 0U) ? 1.0 : 0.0;
+
+        for (int my = 0; my < 16; ++my) {
+            const double v = (static_cast<double>(my) + 0.5) / 16.0;
+            for (int mx = 0; mx < 8; ++mx) {
+                const double u = (static_cast<double>(mx) + 0.5) / 8.0;
+                const double field = nw * (1.0 - u) * (1.0 - v)
+                    + ne * u * (1.0 - v)
+                    + sw * (1.0 - u) * v
+                    + se * u * v;
+
+                uint8_t pen = 0U;
+                if (field >= 0.58) {
+                    pen = 3U; // Green island grass
+                } else if (field >= 0.38) {
+                    pen = 2U; // Golden sandy beach
+                } else if (field >= 0.22) {
+                    pen = 1U; // Light blue surf / shallow water
+                } else {
+                    pen = 0U; // Deep blue ocean
+                    // Subtle interior wave ripples (never touching tile border).
+                    if (field < 0.08
+                        && ((my == 4 && (mx == 1 || mx == 2))
+                            || (my == 11 && (mx == 5 || mx == 6)))) {
+                        pen = 1U;
+                    }
+                }
+                write_mc_pixel(static_cast<int>(mask), mx, my, pen);
+            }
+        }
+    }
+
+    // Add subtle decorative meadow flecks inside full-land Tile #15 (1111)
+    // away from borders so interior grass reads cleanly as C64 pixel art.
+    write_mc_pixel(15, 2, 4, 2U);
+    write_mc_pixel(15, 5, 11, 2U);
+
+    constexpr int kMapW = 20;
+    constexpr int kMapH = 12;
+    // Color RAM 13 (8 + 5) enables Multicolor mode with pen 11 = C64 Green (5).
+    State::TileColorsBuffer colors(State::kLegacyTileColorsCount, 13U);
+    State::MapBuffer map(static_cast<size_t>(kMapW * kMapH), 0U);
+    State::ColorMapBuffer color_map(static_cast<size_t>(kMapW * kMapH), 13U);
+
+    static_cast<void>(state->assignImportedBuffers(
+        charset,
+        colors,
+        QSize(kMapW, kMapH),
+        std::vector<State::MapBuffer> { std::move(map) },
+        std::vector<State::ColorMapBuffer> { std::move(color_map) },
+        State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_FORMULA, 0 },
+        { },
+        State::CHARACTER_MODE_MULTICOLOR));
+    state->setPenColorDirect(State::PEN_BACKGROUND, 6U); // Blue (deep ocean)
+    state->setPenColorDirect(State::PEN_MULTICOLOR1, 14U); // Light Blue (surf)
+    state->setPenColorDirect(State::PEN_MULTICOLOR2, 7U); // Yellow (sandy beach)
+    state->setPenColorDirect(State::PEN_FOREGROUND, 13U); // Multicolor Green (grass)
+    state->setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+
+    static constexpr std::array<const char*, 16> kCoastalTileNames { {
+        "Deep Ocean",
+        "Coast Tip NW",
+        "Coast Tip NE",
+        "North Shore",
+        "Coast Tip SW",
+        "West Shore",
+        "Shoal Diag NE-SW",
+        "Inner Cove SE",
+        "Coast Tip SE",
+        "Shoal Diag NW-SE",
+        "East Shore",
+        "Inner Cove SW",
+        "South Shore",
+        "Inner Cove NE",
+        "Inner Cove NW",
+        "Island Grass",
+    } };
+    for (int tile_index = 0; tile_index < 16; ++tile_index) {
+        state->setTileNameDirect(tile_index, QLatin1String(kCoastalTileNames[static_cast<size_t>(tile_index)]));
+    }
+
+    vchar64::TerrainSet coast_set;
+    coast_set.name = QStringLiteral("Island Coastlines");
+    coast_set.matchType = vchar64::TerrainMatchType::kCorner4;
+    coast_set.emptyTile = 0U;
+    coast_set.terrains.push_back(vchar64::TerrainEntry { QStringLiteral("Island"), QColor(72, 199, 116) });
+    for (uint8_t mask = 1U; mask < 16U; ++mask) {
+        vchar64::TerrainTileMask tile_mask;
+        tile_mask.baseTerrain = 0U;
+        tile_mask.sides[0] = ((mask & 0x01U) != 0U) ? 1U : 0U; // NW
+        tile_mask.sides[1] = ((mask & 0x02U) != 0U) ? 1U : 0U; // NE
+        tile_mask.sides[2] = ((mask & 0x04U) != 0U) ? 1U : 0U; // SW
+        tile_mask.sides[3] = ((mask & 0x08U) != 0U) ? 1U : 0U; // SE
+        coast_set.tileMasks[static_cast<uint16_t>(mask)] = tile_mask;
+    }
+    state->setTerrainSetsDirect({ coast_set });
+
+    // Paint an archipelago using the real Corner 4-bit solver:
+    // - Left/center main island with a sheltered lagoon bay
+    // - Eastern twin-cove island
+    // - Small southern islet
+    const auto paint_land = [&](int x, int y, bool erase = false) {
+        const std::vector<vchar64::TerrainCellUpdate> updates = vchar64::ComputeTerrainPaintUpdates(
+            state->map(),
+            state->getMapSize(),
+            state->maxTiles(),
+            state->terrainSets()[0],
+            QPoint(x, y),
+            erase ? uint8_t { 0U } : uint8_t { 1U },
+            erase);
+        std::vector<State::MapCellEdit> edits;
+        edits.reserve(updates.size());
+        for (const vchar64::TerrainCellUpdate& item : updates) {
+            edits.push_back(State::MapCellEdit { item.coord, item.tileIndex, false, 13U, false, State::kDefaultScreenColor });
+        }
+        if (!edits.empty()) {
+            state->mapPaintCells(edits, false, QStringLiteral("Paint Coast"));
+        }
+    };
+
+    // Main western island (with an open southern bay + northern headland).
+    for (int y = 2; y <= 6; ++y) {
+        for (int x = 2; x <= 7; ++x) {
+            paint_land(x, y);
+        }
+    }
+    paint_land(4, 1);
+    paint_land(5, 1);
+    paint_land(2, 7);
+    paint_land(3, 7);
+    // Carve an inner lagoon pocket inside the main island to showcase concave coves.
+    paint_land(5, 5, true);
+    paint_land(6, 6, true);
+
+    // Eastern island + diagonal reef connection.
+    for (int y = 2; y <= 5; ++y) {
+        for (int x = 13; x <= 16; ++x) {
+            paint_land(x, y);
+        }
+    }
+    paint_land(12, 4);
+    paint_land(15, 6);
+    paint_land(16, 6);
+    paint_land(17, 7);
+
+    // Small southern islet.
+    paint_land(9, 8);
+    paint_land(10, 8);
+    paint_land(10, 9);
+
+    state->clearUndoStack();
     return state;
 }
 
@@ -3739,7 +4032,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QCOMPARE(state.materialPalette().nameForId(6), QStringLiteral("Bridge"));
     }
 
-    // 2. Dungeon Terrains (16-pattern Edge 4-bit Stone Wall + painted fortress)
+    // 2. Dungeon Terrains (16-pattern Edge 4-bit 2x2 Multicolor Stone Wall + painted fortress)
     {
         const QString project_path = examples_dir + QStringLiteral("/demo_dungeon_terrains.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
@@ -3748,6 +4041,24 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
         QVERIFY(state.hasTerrainSets());
         QCOMPARE(state.terrainSets()[0].tileMasks.size(), size_t { 16U });
+        QCOMPARE(state.getTileProperties().size, QSize(2, 2));
+        QVERIFY(state.isMulticolorMode());
+    }
+
+    // 2b. Coastal Terrains (16-tile Corner 4-bit Wang Multicolor 2x2 archipelago)
+    {
+        const QString project_path = examples_dir + QStringLiteral("/demo_coastal_terrains.vchar64proj");
+        QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
+        State state;
+        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
+        QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+        QVERIFY(state.hasTerrainSets());
+        QCOMPARE(state.terrainSets()[0].matchType, vchar64::TerrainMatchType::kCorner4);
+        QCOMPARE(state.terrainSets()[0].emptyTile, uint16_t { 0U });
+        QCOMPARE(state.terrainSets()[0].tileMasks.size(), size_t { 15U });
+        QCOMPARE(state.terrainSets()[0].coveredPatternCount(1U), 15);
+        QCOMPARE(state.getTileProperties().size, QSize(2, 2));
+        QVERIFY(state.isMulticolorMode());
     }
 
     // 3. TrueType Proportional Font + Optical Kerning
@@ -5498,38 +5809,53 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
     std::unique_ptr<State> dungeon_doc = BuildDungeonTerrainDemoState();
     State* const dungeon_state = dungeon_doc.get();
 
-    // Paint a connected fortress outline + cross-corridor using the real Terrain solver!
+    // Paint a multi-room dungeon fortress (outer battlements, entrance gate,
+    // interior chambers, cross-junction, doorways, and flanking stone pillars)
+    // inside the 20x12 2x2-tile map using the real Edge 4-bit Terrain solver.
     const vchar64::TerrainSet& wall_set = dungeon_state->terrainSets()[0];
     const auto paint_wall = [&](int x, int y) {
         const std::vector<vchar64::TerrainCellUpdate> updates = vchar64::ComputeTerrainPaintUpdates(
             dungeon_state->map(), dungeon_state->getMapSize(), dungeon_state->maxTiles(), wall_set, QPoint(x, y), 1U, false);
         std::vector<State::MapCellEdit> edits;
         for (const vchar64::TerrainCellUpdate& update : updates) {
-            edits.push_back(State::MapCellEdit { update.coord, update.tileIndex, false, 15U, false, State::kDefaultScreenColor });
+            edits.push_back(State::MapCellEdit { update.coord, update.tileIndex, false, 9U, false, State::kDefaultScreenColor });
         }
         if (!edits.empty()) {
             dungeon_state->mapPaintCells(edits, false, QStringLiteral("Paint Terrain"));
         }
     };
-    for (int x = 10; x <= 29; ++x) {
-        paint_wall(x, 6);
-        paint_wall(x, 18);
-    }
-    for (int y = 6; y <= 18; ++y) {
-        paint_wall(10, y);
-        paint_wall(29, y);
-    }
-    for (int y = 6; y <= 18; ++y) {
-        if (y != 12) {
-            paint_wall(19, y);
+    // Outer fortress perimeter with southern entrance gate at x=9..10.
+    for (int x = 2; x <= 17; ++x) {
+        paint_wall(x, 1);
+        if (x != 9 && x != 10) {
+            paint_wall(x, 10);
         }
     }
-    for (int x = 19; x <= 29; ++x) {
-        if (x != 24) {
-            paint_wall(x, 12);
+    for (int y = 1; y <= 10; ++y) {
+        paint_wall(2, y);
+        paint_wall(17, y);
+    }
+    // Interior walls creating 4 rooms + 4-way cross at (11, 5) + doorways.
+    for (int y = 1; y <= 10; ++y) {
+        if (y != 3 && y != 8) {
+            paint_wall(11, y);
         }
     }
+    for (int x = 2; x <= 17; ++x) {
+        if (x != 6 && x != 14) {
+            paint_wall(x, 5);
+        }
+    }
+    // Flanking isolated stone pillars in the great hall (west) and vault (east).
+    paint_wall(5, 3);
+    paint_wall(8, 3);
+    paint_wall(5, 8);
+    paint_wall(14, 8);
+    // Short alcove spur to showcase end-caps.
+    paint_wall(7, 8);
+    paint_wall(8, 8);
 
+    dungeon_state->clearUndoStack();
     SaveDemoExampleIfRequested(*dungeon_state, QStringLiteral("demo_dungeon_terrains.vchar64proj"));
 
     const QString dungeon_demo_path = demo_temp_dir.filePath(QStringLiteral("demo_dungeon_terrains.vchar64proj"));
@@ -5541,7 +5867,7 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
     terrain_window->show();
     QVERIFY(terrain_window->openFile(dungeon_demo_path));
     if (State* const terrain_open_state = terrain_window->findChild<ActiveDocumentRelay*>()->activeState()) {
-        terrain_open_state->setTileIndex(15); // 4-way stone wall brick junction in Tile Inspector
+        terrain_open_state->setTileIndex(16); // 4-way stone wall cross junction in Tile Inspector
     }
     QApplication::processEvents();
     for (QAction* action : terrain_window->findChildren<QAction*>()) {
@@ -5552,7 +5878,7 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
     }
     MapWidget* const terrain_map_widget = terrain_window->findChild<MapWidget*>();
     QVERIFY(terrain_map_widget != nullptr);
-    terrain_map_widget->setZoomFactor(2.5, std::nullopt);
+    terrain_map_widget->setZoomFactor(2.0, std::nullopt);
     QApplication::processEvents();
     SaveScreenshotIfRequested(terrain_window, QStringLiteral("screenshot_terrain_painted.png"));
 
@@ -5563,6 +5889,38 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
         terrain_dialog.show();
         QApplication::processEvents();
         SaveScreenshotIfRequested(&terrain_dialog, QStringLiteral("screenshot_terrain_editor.png"));
+    }
+
+    // 13. Corner 4-bit (Wang) Coastal Archipelago demo project.
+    std::unique_ptr<State> coastal_state = BuildCoastalTerrainDemoState();
+    SaveDemoExampleIfRequested(*coastal_state, QStringLiteral("demo_coastal_terrains.vchar64proj"));
+
+    const QString coastal_demo_path = demo_temp_dir.filePath(QStringLiteral("demo_coastal_terrains.vchar64proj"));
+    QVERIFY(coastal_state->saveProject(coastal_demo_path).isOk());
+    QVERIFY(terrain_window->openFile(coastal_demo_path));
+    if (State* const coastal_open_state = terrain_window->findChild<ActiveDocumentRelay*>()->activeState()) {
+        coastal_open_state->setTileIndex(7); // Inner Cove SE in Tile Inspector
+    }
+    QApplication::processEvents();
+    for (QAction* action : terrain_window->findChildren<QAction*>()) {
+        if (action->text() == QStringLiteral("Terrain")) {
+            action->trigger();
+            break;
+        }
+    }
+    MapWidget* const coastal_map_widget = terrain_window->findChild<MapWidget*>();
+    QVERIFY(coastal_map_widget != nullptr);
+    coastal_map_widget->setZoomFactor(2.0, std::nullopt);
+    QApplication::processEvents();
+    SaveScreenshotIfRequested(terrain_window, QStringLiteral("screenshot_coastal_painted.png"));
+
+    {
+        State* const coastal_open_state = terrain_window->findChild<ActiveDocumentRelay*>()->activeState();
+        QVERIFY(coastal_open_state != nullptr);
+        TerrainEditorDialog coastal_dialog(*coastal_open_state, terrain_window);
+        coastal_dialog.show();
+        QApplication::processEvents();
+        SaveScreenshotIfRequested(&coastal_dialog, QStringLiteral("screenshot_coastal_editor.png"));
     }
 }
 
@@ -7710,9 +8068,9 @@ void TestGuiWorkflows::testPonytailAuditWave4SecurityUiAndDialogCoverage()
         map_widget.setMode(MapWidget::TERRAIN_MODE);
         map_widget.setActiveTerrain(0, 1U);
         map_widget.show();
-        // zoom = 2.0 centered on (100, 75) puts content (0, 0) at screen (0, 0):
-        // each 8x8 tile cell spans 16x16 widget pixels.
-        map_widget.setCameraState(ViewportCanvas::CameraState { 2.0, QPointF(100.0, 75.0) });
+        // zoom = 1.0 centered on (200, 150) puts content (0, 0) at screen (0, 0):
+        // each 16x16 (2x2-char) tile cell spans 16x16 widget pixels.
+        map_widget.setCameraState(ViewportCanvas::CameraState { 1.0, QPointF(200.0, 150.0) });
         QApplication::processEvents();
 
         const QPoint unchanged_cell_px(1 * 16 + 8, 1 * 16 + 8);
