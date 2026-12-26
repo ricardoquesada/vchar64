@@ -4599,6 +4599,67 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QCOMPARE(state.getScreenColorFromMap(0, QPoint(0, 0)), 0x26);
         QVERIFY(!state.roomGrid().enabled);
     }
+
+    // 20. Maniac Mansion (SCUMM v0 C64 EasyFlash — 3 Curated Iconic Scrolling Rooms:
+    //     Front of Mansion 160x17, Main Foyer 80x17, Kitchen 80x17; Pure Native VIC-II
+    //     Text Multicolor, Unmodified 256-Char $D800 Charset, Per-Cell Color RAM,
+    //     Authentic $D021/$D022/$D023 Room Palettes, No Room Grid)
+    {
+        struct ManiacRoomExpectation {
+            const char* filename;
+            const char* map_name;
+            QSize map_size;
+            uint8_t bg;
+            uint8_t mc1;
+            uint8_t mc2;
+        };
+        const std::array<ManiacRoomExpectation, 3> maniac_rooms { {
+            {
+                "/game_maniac_mansion_front.vchar64proj",
+                "Front of Mansion",
+                QSize(160, 17),
+                0x00U,
+                0x09U,
+                0x0CU,
+            },
+            {
+                "/game_maniac_mansion_foyer.vchar64proj",
+                "Main Foyer",
+                QSize(80, 17),
+                0x00U,
+                0x09U,
+                0x0AU,
+            },
+            {
+                "/game_maniac_mansion_kitchen.vchar64proj",
+                "Kitchen",
+                QSize(80, 17),
+                0x00U,
+                0x0EU,
+                0x09U,
+            },
+        } };
+
+        for (const ManiacRoomExpectation& room : maniac_rooms) {
+            const QString project_path = examples_dir + QString::fromLatin1(room.filename);
+            QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
+            State state;
+            const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
+            QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+            QCOMPARE(state.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
+            QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR);
+            QCOMPARE(state.activeCharCount(), 256);
+            QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_FORMULA);
+            QCOMPARE(state.tileProperties().size, QSize(1, 1));
+            QCOMPARE(state.getMapCount(), 1);
+            QCOMPARE(state.getMapName(0), QString::fromLatin1(room.map_name));
+            QCOMPARE(state.getMapSize(0), room.map_size);
+            QCOMPARE(state.basePenColor(State::PEN_BACKGROUND), room.bg);
+            QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR1), room.mc1);
+            QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR2), room.mc2);
+            QVERIFY(!state.roomGrid().enabled);
+        }
+    }
 }
 
 void TestGuiWorkflows::testExternalCommandsMacroQuotingAndSafety()
