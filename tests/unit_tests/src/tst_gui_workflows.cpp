@@ -1095,6 +1095,753 @@ std::unique_ptr<State> BuildCoastalTerrainDemoState()
     return state;
 }
 
+// Builds an original, self-contained C64 Multicolor 2x2-tile Top-Down Fortress
+// showcase (`demo_fortress_complete.vchar64proj`): a 4-room 20x12 map (40x24
+// chars) with a 10x6 Room Grid (`R0..R3`), 34 handcrafted tiles (16-pattern
+// 2.5D stone walls, water canal + waterfall, bubbling lava trench, floor
+// spikes, wooden/stone bridges, flickering braziers, locked iron gate, stairs,
+// royal carpet, arcane sigil, and treasure daises), accurate per-character
+// collision Materials, 6 custom Entity Types, 10 placed Entities, 3 Trigger
+// Zones, and PAL 50 Hz tile & charset-cycle Animations.
+[[nodiscard]] std::unique_ptr<State> BuildFortressCompleteDemoState()
+{
+    auto state = std::make_unique<State>();
+    State::CharsetBuffer charset(static_cast<size_t>(State::CHAR_BUFFER_SIZE), 0U);
+    State::TileColorsBuffer tile_colors(State::kLegacyTileColorsCount, 9U);
+
+    // Writes one multicolor fat pixel (mx in 0..7, my in 0..15) inside 2x2 tile `tile_index`.
+    // Shared pens: 0=Black ($D021), 1=Dark Grey ($D022), 2=Medium Grey ($D023).
+    // Pen 3 uses the tile's Color RAM foreground (`tile_colors[tile_index] & 0x07`).
+    const auto write_mc_pixel = [&charset](int tile_index, int mx, int my, uint8_t pen_bits) {
+        const int sub_x = mx / 4;
+        const int sub_y = my / 8;
+        const int char_index = tile_index * 4 + (sub_y * 2 + sub_x);
+        const int local_x = mx % 4;
+        const int local_y = my % 8;
+        const unsigned int shift = static_cast<unsigned int>(6 - local_x * 2);
+        uint8_t& byte = charset[static_cast<size_t>(char_index * 8 + local_y)];
+        byte = static_cast<uint8_t>((byte & ~(0x03U << shift)) | ((pen_bits & 0x03U) << shift));
+    };
+
+    // Subtle dark flagstone floor shared by Tile 0 and open margins around decor.
+    const auto floor_pen = [](int mx, int my) -> uint8_t {
+        const bool h_seam = (my == 0 || my == 8);
+        const int row_offset = (my >= 8) ? 2 : 0;
+        const bool v_seam = (((mx + row_offset) % 4) == 0);
+        if (h_seam || v_seam || my == 1 || my == 9 || my == 7 || my == 15) {
+            return 0U;
+        }
+        return 1U;
+    };
+
+    // Helper to fill a tile with the base flagstone floor before drawing details.
+    const auto fill_floor = [&](int tile_index) {
+        for (int my = 0; my < 16; ++my) {
+            for (int mx = 0; mx < 8; ++mx) {
+                write_mc_pixel(tile_index, mx, my, floor_pen(mx, my));
+            }
+        }
+    };
+
+    // Tile 0: Stone Floor (Color RAM 9 = Multicolor White).
+    fill_floor(0);
+    tile_colors[0] = 9U;
+
+    // Tiles 1..16: 16-pattern NESW 2.5D stone masonry walls (Color RAM 9 = White).
+    for (uint8_t mask = 0U; mask < 16U; ++mask) {
+        const int tile_index = static_cast<int>(mask) + 1;
+        tile_colors[static_cast<size_t>(tile_index)] = 9U;
+        const bool conn_n = (mask & 0x01U) != 0U;
+        const bool conn_e = (mask & 0x02U) != 0U;
+        const bool conn_s = (mask & 0x04U) != 0U;
+        const bool conn_w = (mask & 0x08U) != 0U;
+
+        const auto is_wall = [&](int mx, int my) -> bool {
+            const bool in_core_x = (mx >= 1 && mx <= 6);
+            const bool in_core_y = (my >= 2 && my <= 13);
+            if (in_core_x && in_core_y) {
+                return true;
+            }
+            if (conn_n && in_core_x && my < 2) {
+                return true;
+            }
+            if (conn_s && in_core_x && my > 13) {
+                return true;
+            }
+            if (conn_w && in_core_y && mx < 1) {
+                return true;
+            }
+            if (conn_e && in_core_y && mx > 6) {
+                return true;
+            }
+            return false;
+        };
+
+        for (int my = 0; my < 16; ++my) {
+            for (int mx = 0; mx < 8; ++mx) {
+                if (!is_wall(mx, my)) {
+                    const bool near_wall = is_wall(mx, my - 1)
+                        || is_wall(mx, my - 2)
+                        || is_wall(mx - 1, my)
+                        || is_wall(mx + 1, my)
+                        || is_wall(mx, my + 1);
+                    write_mc_pixel(tile_index, mx, my, near_wall ? 0U : floor_pen(mx, my));
+                    continue;
+                }
+                const bool open_n = !is_wall(mx, my - 1);
+                const bool open_s = !is_wall(mx, my + 1);
+                const bool open_s2 = !is_wall(mx, my + 2);
+                const bool open_w = !is_wall(mx - 1, my);
+                const bool open_e = !is_wall(mx + 1, my);
+
+                uint8_t pen = 2U;
+                if (open_s || open_s2) {
+                    pen = ((mx == 3 || mx == 6) && open_s) ? 0U : 1U;
+                } else if (open_n) {
+                    pen = open_e ? 2U : 3U;
+                } else if (open_w) {
+                    pen = 3U;
+                } else if (open_e) {
+                    pen = 1U;
+                } else {
+                    const bool course_seam = (my == 5 || my == 9 || my == 13);
+                    const int stagger = ((my / 4) % 2 == 0) ? 0 : 2;
+                    const bool brick_joint = ((mx + stagger) % 4 == 0) && (my % 4 != 0);
+                    if (course_seam || brick_joint) {
+                        pen = 1U;
+                    } else if ((my == 3 || my == 6 || my == 10) && mx == 2) {
+                        pen = 3U;
+                    }
+                }
+                write_mc_pixel(tile_index, mx, my, pen);
+            }
+        }
+    }
+
+    // Tile 17: Mossy Flagstone (Color RAM 13 = Multicolor Green).
+    fill_floor(17);
+    tile_colors[17] = 13U;
+    for (const QPoint moss_px : { QPoint(1, 2), QPoint(2, 2), QPoint(1, 3), QPoint(2, 4), QPoint(5, 10), QPoint(6, 10), QPoint(6, 11), QPoint(5, 12) }) {
+        write_mc_pixel(17, moss_px.x(), moss_px.y(), 3U);
+    }
+
+    // Tile 18: Royal Carpet (Color RAM 10 = Multicolor Red).
+    tile_colors[18] = 10U;
+    for (int my = 0; my < 16; ++my) {
+        for (int mx = 0; mx < 8; ++mx) {
+            uint8_t pen = 3U; // Crimson carpet field
+            if (mx == 0 || mx == 7) {
+                pen = 0U; // Recessed border shadow
+            } else if (mx == 1 || mx == 6) {
+                pen = ((my % 2) == 0) ? 2U : 1U; // Woven stone-silver trim
+            } else if (((my == 3 || my == 11) && (mx == 3 || mx == 4))
+                || ((my == 4 || my == 12) && (mx == 2 || mx == 5))
+                || ((my == 7 || my == 15) && (mx == 3 || mx == 4))) {
+                pen = 2U; // Ornamental diamond embroidery
+            }
+            write_mc_pixel(18, mx, my, pen);
+        }
+    }
+
+    // Tile 19: Arcane Sigil (Color RAM 12 = Multicolor Purple) for the Boss Altar.
+    fill_floor(19);
+    tile_colors[19] = 12U;
+    for (int my = 1; my <= 14; ++my) {
+        for (int mx = 1; mx <= 6; ++mx) {
+            const int dx = (mx < 4) ? (3 - mx) : (mx - 4);
+            const int dy = (my < 8) ? (7 - my) : (my - 8);
+            const int dist = dx * 2 + dy;
+            if (dist == 7 || dist == 6) {
+                write_mc_pixel(19, mx, my, 3U); // Glowing purple outer rune ring
+            } else if (dist == 3) {
+                write_mc_pixel(19, mx, my, 3U); // Inner arcane diamond
+            } else if (dist < 6) {
+                write_mc_pixel(19, mx, my, (dist <= 1) ? 2U : 0U); // Dark center well
+            }
+        }
+    }
+
+    // Tiles 20 & 21: Shimmering Water Moat frames A & B (Color RAM 14 = Multicolor Blue).
+    tile_colors[20] = 14U;
+    tile_colors[21] = 14U;
+    for (int frame = 0; frame < 2; ++frame) {
+        const int tile_index = 20 + frame;
+        const int shift_x = frame * 3;
+        const int shift_y = frame * 3;
+        for (int my = 0; my < 16; ++my) {
+            for (int mx = 0; mx < 8; ++mx) {
+                const int wy = (my + shift_y) % 16;
+                const int wx = (mx + shift_x) % 8;
+                uint8_t pen = 3U; // Deep C64 blue water
+                if ((wy == 2 && (wx == 1 || wx == 2))
+                    || (wy == 7 && (wx == 5 || wx == 6))
+                    || (wy == 12 && (wx == 2 || wx == 3))) {
+                    pen = 2U; // Shimmering light crest
+                } else if ((wy == 3 && (wx == 1 || wx == 2 || wx == 3))
+                    || (wy == 8 && (wx == 4 || wx == 5 || wx == 6))
+                    || (wy == 13 && (wx == 1 || wx == 2 || wx == 3))) {
+                    pen = 1U; // Wave trough shadow
+                } else if (wy == 5 && wx == 6) {
+                    pen = 0U; // Deep ripple accent
+                }
+                write_mc_pixel(tile_index, mx, my, pen);
+            }
+        }
+    }
+
+    // Tile 22: Canal Cascade waterfall (Color RAM 11 = Multicolor Cyan).
+    // Top chars (88, 89) tile seamlessly vertically for Downward CharCycleAnimation;
+    // bottom chars (90, 91) form the foaming splash basin.
+    tile_colors[22] = 11U;
+    for (int my = 0; my < 8; ++my) {
+        for (int mx = 0; mx < 8; ++mx) {
+            uint8_t pen = 3U; // Cyan cascade stream
+            if (mx == 0 || mx == 7) {
+                pen = 1U; // Wet stone culvert banks
+            } else if ((mx == 2 && (my == 1 || my == 2 || my == 5))
+                || (mx == 5 && (my == 0 || my == 3 || my == 4 || my == 7))) {
+                pen = 2U; // Bright falling foam streaks
+            } else if ((mx == 3 && (my % 3 == 0)) || (mx == 4 && ((my + 1) % 3 == 0))) {
+                pen = 0U; // Deep water chute contrast
+            }
+            write_mc_pixel(22, mx, my, pen);
+        }
+    }
+    for (int my = 8; my < 16; ++my) {
+        for (int mx = 0; mx < 8; ++mx) {
+            uint8_t pen = 3U;
+            if (my == 8 || my == 9) {
+                pen = ((mx + my) % 2 == 0) ? 2U : 3U; // Frothy splash crown
+            } else if (my == 10 || my == 11) {
+                pen = (mx == 1 || mx == 3 || mx == 5 || mx == 6) ? 2U : 1U;
+            } else if (my >= 13 && (mx == 2 || mx == 5)) {
+                pen = 1U;
+            } else if (mx == 0 || mx == 7) {
+                pen = 0U;
+            }
+            write_mc_pixel(22, mx, my, pen);
+        }
+    }
+
+    // Tiles 23 & 24: Bubbling Lava Pool frames A (Red 10) & B (Yellow 15).
+    tile_colors[23] = 10U;
+    tile_colors[24] = 15U;
+    for (int my = 0; my < 16; ++my) {
+        for (int mx = 0; mx < 8; ++mx) {
+            const bool crust_a = ((mx == 0 || mx == 7) && (my % 4 == 0))
+                || (my == 4 && (mx == 2 || mx == 3))
+                || (my == 11 && (mx == 4 || mx == 5))
+                || (my == 7 && mx == 1);
+            const bool highlight_a = (my == 2 && (mx == 4 || mx == 5))
+                || (my == 9 && (mx == 1 || mx == 2))
+                || (my == 14 && (mx == 5 || mx == 6));
+            write_mc_pixel(23, mx, my, crust_a ? 0U : (highlight_a ? 2U : 3U));
+
+            const bool hot_core_b = ((my >= 5 && my <= 9) && (mx >= 2 && mx <= 5))
+                || ((my == 2 || my == 13) && (mx == 1 || mx == 6));
+            const bool crust_b = (my == 0 || my == 15 || mx == 0 || mx == 7) && ((mx + my) % 2 == 0);
+            write_mc_pixel(24, mx, my, crust_b ? 0U : (hot_core_b ? 3U : 1U));
+        }
+    }
+
+    // Tile 25: Floor Spikes hazard grate (Color RAM 9 = Multicolor White).
+    fill_floor(25);
+    tile_colors[25] = 9U;
+    for (int my = 2; my <= 13; ++my) {
+        for (int mx = 1; mx <= 6; ++mx) {
+            write_mc_pixel(25, mx, my, (mx == 1 || mx == 6 || my == 2 || my == 13) ? 1U : 0U);
+        }
+    }
+    for (const QPoint tip : { QPoint(2, 4), QPoint(5, 4), QPoint(2, 9), QPoint(5, 9) }) {
+        write_mc_pixel(25, tip.x(), tip.y(), 3U); // Gleaming spike tip
+        write_mc_pixel(25, tip.x(), tip.y() + 1, 2U); // Steel shaft
+        write_mc_pixel(25, tip.x(), tip.y() + 2, 1U); // Base shadow
+    }
+
+    // Tile 26: Wood Bridge H (Color RAM 15 = Multicolor Yellow) spanning Water Canal.
+    tile_colors[26] = 15U;
+    for (int my = 0; my < 16; ++my) {
+        for (int mx = 0; mx < 8; ++mx) {
+            uint8_t pen = 0U;
+            if (my == 0 || my == 15) {
+                pen = 0U; // Deep shadow over water
+            } else if (my == 1 || my == 14) {
+                pen = (mx % 2 == 0) ? 2U : 1U; // Timber rail posts
+            } else if (my == 2 || my == 13) {
+                pen = 2U; // Horizontal bridge beam
+            } else {
+                // Vertical planks with iron bolt rivets.
+                const bool plank_seam = (mx == 0 || mx == 4);
+                const bool rivet = ((my == 4 || my == 11) && (mx == 2 || mx == 6));
+                pen = plank_seam ? 1U : (rivet ? 0U : 3U);
+            }
+            write_mc_pixel(26, mx, my, pen);
+        }
+    }
+
+    // Tile 27: Stone Bridge V (Color RAM 9 = Multicolor White) spanning Lava Chasm.
+    tile_colors[27] = 9U;
+    for (int my = 0; my < 16; ++my) {
+        for (int mx = 0; mx < 8; ++mx) {
+            uint8_t pen = 2U;
+            if (mx == 0) {
+                pen = (my % 4 == 0) ? 1U : 3U; // Lit west stone parapet
+            } else if (mx == 7) {
+                pen = (my % 4 == 0) ? 0U : 1U; // Shaded east stone parapet
+            } else if (mx == 1 || mx == 6) {
+                pen = 0U; // Parapet shadow seam
+            } else if (my % 4 == 0) {
+                pen = 1U; // Paving stone joints
+            } else if (my % 4 == 1 && mx == 2) {
+                pen = 3U; // Worn stone specular catch
+            }
+            write_mc_pixel(27, mx, my, pen);
+        }
+    }
+
+    // Tiles 28, 29, 30: Animated Wall Brazier / Torch (Yellow -> Red -> Yellow).
+    tile_colors[28] = 15U;
+    tile_colors[29] = 10U;
+    tile_colors[30] = 15U;
+    for (int frame = 0; frame < 3; ++frame) {
+        const int tile_index = 28 + frame;
+        fill_floor(tile_index);
+        // Iron brazier bowl & pedestal (my 9..14).
+        for (int mx = 2; mx <= 5; ++mx) {
+            write_mc_pixel(tile_index, mx, 9, 2U);
+            write_mc_pixel(tile_index, mx, 10, (mx == 2 || mx == 5) ? 1U : 2U);
+        }
+        for (int mx = 3; mx <= 4; ++mx) {
+            write_mc_pixel(tile_index, mx, 11, 1U);
+            write_mc_pixel(tile_index, mx, 12, 1U);
+        }
+        for (int mx = 2; mx <= 5; ++mx) {
+            write_mc_pixel(tile_index, mx, 13, 2U);
+            write_mc_pixel(tile_index, mx, 14, 0U);
+        }
+        // Black contrast halo around bowl.
+        write_mc_pixel(tile_index, 1, 9, 0U);
+        write_mc_pixel(tile_index, 6, 9, 0U);
+        // Distinct animated flame silhouette per frame.
+        const int lean = (frame == 0) ? -1 : ((frame == 1) ? 1 : 0);
+        const int tip_y = (frame == 2) ? 1 : 2;
+        for (int my = tip_y; my <= 8; ++my) {
+            const int half_w = (my >= 6) ? 2 : ((my >= 4) ? 1 : 0);
+            const int center_x = (my <= 4) ? (3 + lean) : 3;
+            for (int dx = -half_w; dx <= half_w; ++dx) {
+                const int fx = std::clamp(center_x + dx, 1, 6);
+                const bool outer = (std::abs(dx) == half_w && my < 8);
+                write_mc_pixel(tile_index, fx, my, outer ? 2U : 3U);
+            }
+        }
+        if (frame == 2) {
+            write_mc_pixel(tile_index, 2, 1, 2U); // Floating ember spark
+            write_mc_pixel(tile_index, 5, 2, 3U);
+        }
+    }
+
+    // Tile 31: Locked Iron Gate (Color RAM 15 = Multicolor Yellow brass trim).
+    tile_colors[31] = 15U;
+    for (int my = 0; my < 16; ++my) {
+        for (int mx = 0; mx < 8; ++mx) {
+            uint8_t pen = 0U;
+            if (mx == 0 || mx == 7) {
+                pen = (my == 0 || my == 15) ? 1U : 2U; // Stone jambs
+            } else if (my == 1 || my == 2 || my == 13 || my == 14) {
+                pen = (my == 1 || my == 13) ? 2U : 1U; // Upper/lower stone lintels
+            } else if (my == 5 || my == 10) {
+                pen = 3U; // Gold-riveted horizontal portcullis crossbars
+            } else if (mx == 2 || mx == 5) {
+                pen = 3U; // Heavy vertical bars
+            } else if ((mx == 3 || mx == 4) && (my >= 6 && my <= 9)) {
+                pen = (my == 7 && mx == 3) ? 0U : 2U; // Central lockplate + keyhole
+            }
+            write_mc_pixel(31, mx, my, pen);
+        }
+    }
+
+    // Tile 32: Dungeon Stairs (Color RAM 9 = Multicolor White).
+    tile_colors[32] = 9U;
+    for (int my = 0; my < 16; ++my) {
+        for (int mx = 0; mx < 8; ++mx) {
+            uint8_t pen = 0U;
+            if (mx == 0 || mx == 7 || my == 0 || my == 15) {
+                pen = (mx == 0 || my == 0) ? 2U : 1U; // Recessed stairwell coping
+            } else {
+                const int step_row = (my - 1) % 3;
+                if (step_row == 0) {
+                    pen = (my < 10) ? 3U : 2U; // Bright step lip fading deeper down
+                } else if (step_row == 1) {
+                    pen = (my < 11) ? 2U : 1U; // Step tread
+                } else {
+                    pen = 0U; // Step riser shadow
+                }
+            }
+            write_mc_pixel(32, mx, my, pen);
+        }
+    }
+
+    // Tile 33: Stone Dais (Color RAM 15 = Multicolor Yellow gilded border).
+    fill_floor(33);
+    tile_colors[33] = 15U;
+    for (int my = 2; my <= 13; ++my) {
+        for (int mx = 1; mx <= 6; ++mx) {
+            const bool outer = (mx == 1 || mx == 6 || my == 2 || my == 13);
+            const bool trim = (mx == 2 || mx == 5 || my == 3 || my == 12);
+            if (outer) {
+                write_mc_pixel(33, mx, my, (my == 13 || mx == 6) ? 1U : 2U);
+            } else if (trim) {
+                write_mc_pixel(33, mx, my, 3U); // Gilded dais border
+            } else {
+                write_mc_pixel(33, mx, my, 0U); // Dark center cloth
+            }
+        }
+    }
+
+    constexpr int kMapW = 20;
+    constexpr int kMapH = 12;
+    State::MapBuffer map(static_cast<size_t>(kMapW * kMapH), 0U);
+    State::ColorMapBuffer color_map(static_cast<size_t>(kMapW * kMapH), 9U);
+
+    static_cast<void>(state->assignImportedBuffers(
+        charset,
+        tile_colors,
+        QSize(kMapW, kMapH),
+        std::vector<State::MapBuffer> { std::move(map) },
+        std::vector<State::ColorMapBuffer> { std::move(color_map) },
+        State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_FORMULA, 0 },
+        { },
+        State::CHARACTER_MODE_MULTICOLOR));
+    state->setPenColorDirect(State::PEN_BACKGROUND, 0U); // Black
+    state->setPenColorDirect(State::PEN_MULTICOLOR1, 11U); // Dark Grey
+    state->setPenColorDirect(State::PEN_MULTICOLOR2, 12U); // Medium Grey
+    state->setPenColorDirect(State::PEN_FOREGROUND, 9U); // Multicolor White
+    state->setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+
+    // Tile names & semantic tile tags (0=Floor, 1=Wall, 2=Water, 3=Lava, 4=Bridge, 5=Trap, 6=Interactive).
+    static constexpr std::array<const char*, 34> kFortressTileNames { {
+        "Stone Floor",
+        "Wall Pillar",
+        "Wall Cap N",
+        "Wall Cap E",
+        "Wall Corner NE",
+        "Wall Cap S",
+        "Wall Vertical",
+        "Wall Corner ES",
+        "Wall T-NES",
+        "Wall Cap W",
+        "Wall Corner WN",
+        "Wall Horizontal",
+        "Wall T-WNE",
+        "Wall Corner SW",
+        "Wall T-SWN",
+        "Wall T-ESW",
+        "Wall Cross",
+        "Mossy Flagstone",
+        "Royal Carpet",
+        "Arcane Sigil",
+        "Water Moat A",
+        "Water Moat B",
+        "Canal Cascade",
+        "Lava Pool A",
+        "Lava Pool B",
+        "Floor Spikes",
+        "Wood Bridge H",
+        "Stone Bridge V",
+        "Brazier Flame A",
+        "Brazier Flame B",
+        "Brazier Flame C",
+        "Iron Gate",
+        "Dungeon Stairs",
+        "Stone Dais",
+    } };
+    for (int tile_index = 0; tile_index < static_cast<int>(kFortressTileNames.size()); ++tile_index) {
+        state->setTileNameDirect(tile_index, QLatin1String(kFortressTileNames[static_cast<size_t>(tile_index)]));
+    }
+
+    // Configure Material Palette (default 1..5 + custom 6: Bridge and 7: Gate).
+    vchar64::MaterialPalette material_palette = vchar64::MaterialPalette::makeDefault();
+    material_palette.entries[6].name = QStringLiteral("Bridge");
+    material_palette.entries[6].color = QColor(155, 89, 245, 255);
+    material_palette.entries[7].name = QStringLiteral("Gate");
+    material_palette.entries[7].color = QColor(245, 224, 66, 255);
+    state->setMaterialPaletteDirect(material_palette);
+
+    // Assign 100% semantically accurate Materials to all 4 chars of every non-floor tile.
+    const auto set_tile_material = [&](int tile_index, uint8_t material_id, uint8_t tile_tag) {
+        for (int sub = 0; sub < 4; ++sub) {
+            state->setCharMaterialDirect(tile_index * 4 + sub, material_id);
+        }
+        state->setTileTagDirect(tile_index, tile_tag);
+    };
+    for (int wall_tile = 1; wall_tile <= 16; ++wall_tile) {
+        set_tile_material(wall_tile, 1U, 1U); // 1: Solid
+    }
+    set_tile_material(20, 4U, 2U); // Water Moat A -> 4: Water
+    set_tile_material(21, 4U, 2U); // Water Moat B -> 4: Water
+    set_tile_material(22, 4U, 2U); // Canal Cascade -> 4: Water
+    set_tile_material(23, 3U, 3U); // Lava Pool A -> 3: Hazard
+    set_tile_material(24, 3U, 3U); // Lava Pool B -> 3: Hazard
+    set_tile_material(25, 3U, 5U); // Floor Spikes -> 3: Hazard
+    set_tile_material(26, 6U, 4U); // Wood Bridge H -> 6: Bridge
+    set_tile_material(27, 6U, 4U); // Stone Bridge V -> 6: Bridge
+    set_tile_material(28, 1U, 6U); // Brazier Flame A -> 1: Solid
+    set_tile_material(29, 1U, 6U); // Brazier Flame B -> 1: Solid
+    set_tile_material(30, 1U, 6U); // Brazier Flame C -> 1: Solid
+    set_tile_material(31, 7U, 6U); // Iron Gate -> 7: Gate
+    set_tile_material(32, 5U, 6U); // Dungeon Stairs -> 5: Ladder
+
+    // Register the Edge 4-bit Terrain Set so fortress walls remain live-editable.
+    vchar64::TerrainSet wall_set;
+    wall_set.name = QStringLiteral("Fortress Walls");
+    wall_set.matchType = vchar64::TerrainMatchType::kEdge4;
+    wall_set.emptyTile = 0U;
+    wall_set.terrains.push_back(vchar64::TerrainEntry { QStringLiteral("Stone Wall"), QColor(72, 199, 116) });
+    for (uint8_t mask = 0U; mask < 16U; ++mask) {
+        vchar64::TerrainTileMask tile_mask;
+        tile_mask.baseTerrain = 1U;
+        tile_mask.sides[0] = ((mask & 0x01U) != 0U) ? 1U : 0U;
+        tile_mask.sides[1] = ((mask & 0x02U) != 0U) ? 1U : 0U;
+        tile_mask.sides[2] = ((mask & 0x04U) != 0U) ? 1U : 0U;
+        tile_mask.sides[3] = ((mask & 0x08U) != 0U) ? 1U : 0U;
+        wall_set.tileMasks[static_cast<uint16_t>(mask + 1U)] = tile_mask;
+    }
+    state->setTerrainSetsDirect({ wall_set });
+
+    // Paint the 4-room fortress perimeter & interior dividers using the real Edge 4-bit solver.
+    const auto paint_wall = [&](int x, int y) {
+        const std::vector<vchar64::TerrainCellUpdate> updates = vchar64::ComputeTerrainPaintUpdates(
+            state->map(),
+            state->getMapSize(),
+            state->maxTiles(),
+            state->terrainSets()[0],
+            QPoint(x, y),
+            1U,
+            false);
+        std::vector<State::MapCellEdit> edits;
+        edits.reserve(updates.size());
+        for (const vchar64::TerrainCellUpdate& update : updates) {
+            edits.push_back(State::MapCellEdit { update.coord, update.tileIndex, false, 9U, false, State::kDefaultScreenColor });
+        }
+        if (!edits.empty()) {
+            state->mapPaintCells(edits, false, QStringLiteral("Paint Fortress Wall"));
+        }
+    };
+    const auto set_tile = [&](int x, int y, uint16_t tile_index) {
+        const uint8_t color = tile_colors[static_cast<size_t>(tile_index)];
+        state->mapPaintCells(
+            { State::MapCellEdit { QPoint(x, y), tile_index, false, color, false, State::kDefaultScreenColor } },
+            false,
+            QStringLiteral("Paint Fortress Tile"));
+    };
+
+    // Outer perimeter (southern fortress entrance gate at x=4..5, y=11).
+    for (int x = 0; x < kMapW; ++x) {
+        paint_wall(x, 0);
+        if (x != 4 && x != 5) {
+            paint_wall(x, kMapH - 1);
+        }
+    }
+    for (int y = 0; y < kMapH; ++y) {
+        paint_wall(0, y);
+        paint_wall(kMapW - 1, y);
+    }
+    // Interior east-west divider at y=5 (R0<->R2 doorway at x=2; Iron Gate at x=14).
+    for (int x = 1; x < kMapW - 1; ++x) {
+        if (x != 2 && x != 14) {
+            paint_wall(x, 5);
+        }
+    }
+    // Interior north-south divider at x=9 (R2<->R3 doorway at y=9).
+    for (int y = 1; y < kMapH - 1; ++y) {
+        if (y != 9) {
+            paint_wall(9, y);
+        }
+    }
+
+    // Room 0 (NW: Sunken Canal): waterfall, water moat, wooden bridge, torches, key dais.
+    set_tile(1, 1, 17U); // Mossy Flagstone
+    set_tile(7, 4, 17U);
+    set_tile(4, 1, 22U); // Canal Cascade (waterfall!)
+    set_tile(5, 1, 22U);
+    set_tile(4, 2, 20U); // Water Moat A
+    set_tile(5, 2, 20U);
+    set_tile(4, 3, 26U); // Wood Bridge H
+    set_tile(5, 3, 26U);
+    set_tile(4, 4, 20U); // Water Moat A
+    set_tile(5, 4, 20U);
+    set_tile(2, 2, 33U); // Stone Dais (Gold Key)
+    set_tile(8, 1, 28U); // Brazier Flame A
+    set_tile(1, 4, 28U);
+    set_tile(8, 4, 28U);
+
+    // Room 1 (NE: Boss Sanctum): exit stairs, arcane boss altar, carpet, flanking lava, crown dais.
+    set_tile(14, 1, 32U); // Dungeon Stairs (exit)
+    set_tile(14, 2, 18U); // Royal Carpet
+    set_tile(14, 3, 19U); // Arcane Sigil (Boss!)
+    set_tile(14, 4, 18U); // Royal Carpet
+    set_tile(14, 5, 31U); // Locked Iron Gate (between R1 and R3)
+    for (int y = 1; y <= 3; ++y) {
+        set_tile(12, y, 23U); // Flanking Lava Trench
+        set_tile(16, y, 23U);
+    }
+    set_tile(18, 1, 33U); // Stone Dais (Crown)
+    set_tile(11, 1, 28U); // Sanctum Braziers
+    set_tile(11, 4, 28U);
+    set_tile(18, 4, 28U);
+
+    // Room 2 (SW: Entrance Courtyard): mossy corners, floor spikes guarding potion dais, torches.
+    set_tile(1, 6, 17U);
+    set_tile(8, 6, 17U);
+    set_tile(2, 10, 17U);
+    set_tile(7, 10, 17U);
+    set_tile(2, 7, 33U); // Stone Dais (Potion)
+    set_tile(2, 8, 25U); // Floor Spikes
+    set_tile(3, 8, 25U);
+    set_tile(1, 10, 28U); // Entrance Braziers
+    set_tile(8, 10, 28U);
+
+    // Room 3 (SE: Lava Forge): bubbling 2-row lava chasm crossed by vertical stone bridge.
+    set_tile(14, 6, 18U); // Carpet approach to Iron Gate
+    set_tile(11, 6, 28U); // Forge Braziers
+    set_tile(18, 6, 28U);
+    for (int y = 7; y <= 8; ++y) {
+        for (int x = 11; x <= 18; ++x) {
+            set_tile(x, y, (x == 14) ? uint16_t { 27U } : uint16_t { 23U }); // Stone Bridge V over Lava Pool A
+        }
+    }
+    set_tile(18, 9, 17U);
+    set_tile(12, 10, 17U);
+    set_tile(17, 10, 17U);
+    set_tile(11, 10, 28U);
+    set_tile(18, 10, 28U);
+
+    // Enable 10x6 Room Grid (`R0..R3`) aligned cleanly to the 4 fortress chambers.
+    State::RoomGridConfig room_grid;
+    room_grid.enabled = true;
+    room_grid.roomSize = QSize(10, 6);
+    room_grid.showRoomIndices = true;
+    state->setRoomGridDirect(room_grid);
+
+    // Define 6 custom Entity Types with descriptive gameplay parameter names.
+    const std::vector<vchar64::EntityType> entity_types {
+        vchar64::EntityType {
+            0U,
+            QStringLiteral("Player"),
+            QColor(72, 199, 116),
+            2U,
+            { 0U, 10U, 0U, 0U },
+            { QStringLiteral("facing"), QStringLiteral("hp"), QStringLiteral("p2"), QStringLiteral("p3") },
+        },
+        vchar64::EntityType {
+            1U,
+            QStringLiteral("Guard"),
+            QColor(235, 87, 87),
+            3U,
+            { 3U, 1U, 4U, 0U },
+            { QStringLiteral("patrol"), QStringLiteral("speed"), QStringLiteral("hp"), QStringLiteral("p3") },
+        },
+        vchar64::EntityType {
+            2U,
+            QStringLiteral("Item"),
+            QColor(245, 200, 66),
+            2U,
+            { 1U, 10U, 0U, 0U },
+            { QStringLiteral("item_id"), QStringLiteral("value"), QStringLiteral("p2"), QStringLiteral("p3") },
+        },
+        vchar64::EntityType {
+            3U,
+            QStringLiteral("Door"),
+            QColor(86, 204, 242),
+            2U,
+            { 1U, 1U, 0U, 0U },
+            { QStringLiteral("key_id"), QStringLiteral("dest_room"), QStringLiteral("p2"), QStringLiteral("p3") },
+        },
+        vchar64::EntityType {
+            4U,
+            QStringLiteral("Boss"),
+            QColor(214, 93, 245),
+            3U,
+            { 1U, 2U, 20U, 0U },
+            { QStringLiteral("phase"), QStringLiteral("speed"), QStringLiteral("hp"), QStringLiteral("p3") },
+        },
+        vchar64::EntityType {
+            5U,
+            QStringLiteral("Switch"),
+            QColor(242, 153, 74),
+            2U,
+            { 1U, 1U, 0U, 0U },
+            { QStringLiteral("target_id"), QStringLiteral("mode"), QStringLiteral("p2"), QStringLiteral("p3") },
+        },
+    };
+
+    // Place 10 coherent entities across all 4 rooms + 3 aligned Trigger Zones.
+    vchar64::MapEntityLayer entity_layer;
+    entity_layer.entities = {
+        vchar64::MapEntity { 4U, 10U, 0U, { 0U, 10U, 0U, 0U } }, // Player at southern courtyard gate (R2)
+        vchar64::MapEntity { 2U, 7U, 2U, { 2U, 25U, 0U, 0U } }, // Potion on courtyard dais (R2)
+        vchar64::MapEntity { 6U, 8U, 1U, { 3U, 1U, 3U, 0U } }, // Courtyard patrol guard (R2)
+        vchar64::MapEntity { 2U, 2U, 2U, { 1U, 1U, 0U, 0U } }, // Gold Key on canal dais (R0)
+        vchar64::MapEntity { 7U, 3U, 1U, { 2U, 1U, 4U, 0U } }, // Bridge guard (R0)
+        vchar64::MapEntity { 12U, 9U, 1U, { 3U, 2U, 4U, 0U } }, // Forge patrol guard (R3)
+        vchar64::MapEntity { 17U, 6U, 5U, { 1U, 1U, 0U, 0U } }, // Gate lever switch (R3)
+        vchar64::MapEntity { 14U, 5U, 3U, { 1U, 1U, 0U, 0U } }, // Locked Iron Gate door (R1)
+        vchar64::MapEntity { 14U, 3U, 4U, { 1U, 2U, 20U, 0U } }, // Boss on Arcane Sigil (R1)
+        vchar64::MapEntity { 18U, 1U, 2U, { 3U, 100U, 0U, 0U } }, // Crown treasure on sanctum dais (R1)
+    };
+    entity_layer.zones = {
+        vchar64::MapTriggerZone { 3U, 7U, 5U, 3U, 1U, QStringLiteral("Ambush") },
+        vchar64::MapTriggerZone { 11U, 2U, 7U, 3U, 2U, QStringLiteral("Boss Arena") },
+        vchar64::MapTriggerZone { 1U, 1U, 3U, 3U, 3U, QStringLiteral("Key") },
+    };
+    state->setEntityDataDirect(entity_types, std::vector<vchar64::MapEntityLayer> { entity_layer });
+
+    // Configure PAL 50 Hz Tile Frame-Sequence & Charset Pixel-Cycle Animations.
+    vchar64::AnimationSet animations;
+    animations.videoStandard = vchar64::VideoStandard::kPal50Hz;
+    animations.tileAnimations = {
+        vchar64::TileAnimation {
+            QStringLiteral("Torch Flicker"),
+            28U,
+            { { 28U, 8U }, { 29U, 8U }, { 30U, 6U } },
+            true,
+        },
+        vchar64::TileAnimation {
+            QStringLiteral("Water Ripples"),
+            20U,
+            { { 20U, 12U }, { 21U, 12U } },
+            false,
+        },
+        vchar64::TileAnimation {
+            QStringLiteral("Lava Bubble"),
+            23U,
+            { { 23U, 14U }, { 24U, 10U } },
+            true,
+        },
+    };
+    animations.charCycles = {
+        vchar64::CharCycleAnimation {
+            QStringLiteral("Canal Flow L"),
+            88U,
+            vchar64::CycleDirection::kDown,
+            4U,
+            true,
+        },
+        vchar64::CharCycleAnimation {
+            QStringLiteral("Canal Flow R"),
+            89U,
+            vchar64::CycleDirection::kDown,
+            4U,
+            true,
+        },
+    };
+    state->setAnimationSetDirect(animations);
+
+    state->setTileIndex(28); // Brazier Flame A in Tile Inspector on first open
+    state->clearUndoStack();
+    return state;
+}
+
 // Saves a PNG grab of `widget` under `VCHAR64_CAPTURE_SCREENSHOTS_DIR` when
 // that environment variable is set.
 void SaveScreenshotIfRequested(QWidget* widget, const QString& filename)
@@ -4017,19 +4764,33 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
 {
     const QString examples_dir = QStringLiteral(SOURCE_DIR "/examples");
 
-    // 1. Commando L1 Complete (Materials, Entities, Trigger Zone, Animations)
+    // 1. Fortress Complete (2x2 Multicolor 4-room showcase: Materials, Entities, Trigger Zones, Animations, Room Grid)
     {
-        const QString project_path = examples_dir + QStringLiteral("/demo_commando_l1_complete.vchar64proj");
+        const QString project_path = examples_dir + QStringLiteral("/demo_fortress_complete.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
         State state;
         const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
         QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+        QCOMPARE(state.getTileProperties().size, QSize(2, 2));
+        QCOMPARE(state.getMapSize(), QSize(20, 12));
+        QVERIFY(state.isMulticolorMode());
         QVERIFY(state.hasEntityData());
-        QCOMPARE(state.entityLayer().entities.size(), size_t { 4U });
-        QCOMPARE(state.entityLayer().zones.size(), size_t { 1U });
+        QCOMPARE(state.entityTypes().size(), size_t { 6U });
+        QCOMPARE(state.entityLayer().entities.size(), size_t { 10U });
+        QCOMPARE(state.entityLayer().zones.size(), size_t { 3U });
         QVERIFY(state.hasAnimations());
-        QVERIFY(!state.roomGrid().enabled);
+        QCOMPARE(state.animationSet().tileAnimations.size(), size_t { 3U });
+        QCOMPARE(state.animationSet().charCycles.size(), size_t { 2U });
+        QVERIFY(state.hasTerrainSets());
+        QVERIFY(state.roomGrid().enabled);
+        QCOMPARE(state.roomGrid().roomSize, QSize(10, 6));
         QCOMPARE(state.materialPalette().nameForId(6), QStringLiteral("Bridge"));
+        QCOMPARE(state.materialPalette().nameForId(7), QStringLiteral("Gate"));
+        QCOMPARE(state.getCharMaterial(4), uint8_t { 1U }); // Wall Pillar -> Solid
+        QCOMPARE(state.getCharMaterial(20 * 4), uint8_t { 4U }); // Water Moat A -> Water
+        QCOMPARE(state.getCharMaterial(23 * 4), uint8_t { 3U }); // Lava Pool A -> Hazard
+        QCOMPARE(state.getCharMaterial(26 * 4), uint8_t { 6U }); // Wood Bridge H -> Bridge
+        QCOMPARE(state.getCharMaterial(31 * 4), uint8_t { 7U }); // Iron Gate -> Gate
     }
 
     // 2. Dungeon Terrains (16-pattern Edge 4-bit 2x2 Multicolor Stone Wall + painted fortress)
@@ -5458,103 +6219,40 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
     main_window->show();
     QApplication::processEvents();
 
-    // 1. Load real C64 Commando Level 1 example for rich, authentic C64 visuals!
-    const QString commando_path = QStringLiteral(SOURCE_DIR "/examples/game_commando_l1.vchar64proj");
-    QVERIFY2(QFileInfo::exists(commando_path), qPrintable(commando_path));
+    // 1. Build our original 2x2 Multicolor 4-room Fortress showcase (Materials, Entities, Triggers, Animations, Room Grid).
+    std::unique_ptr<State> fortress = BuildFortressCompleteDemoState();
+    State* const fortress_state = fortress.get();
 
-    auto commando = std::make_unique<State>();
-    const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(*commando, commando_path);
-    QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
-    State* const commando_state = commando.get();
-
-    // Populate Materials on Commando's visible terrain chars so Material Vision shines!
-    vchar64::MaterialPalette material_palette = vchar64::MaterialPalette::makeDefault();
-    material_palette.entries[6].name = QStringLiteral("Bridge");
-    material_palette.entries[6].color = QColor(155, 89, 245, 255);
-    material_palette.entries[7].name = QStringLiteral("Bunker");
-    material_palette.entries[7].color = QColor(245, 224, 66, 255);
-    commando_state->setMaterialPaletteDirect(material_palette);
-
-    // Assign realistic collision materials to non-empty characters across the Commando charset.
-    for (int char_index = 1; char_index < commando_state->activeCharCount(); ++char_index) {
-        if (char_index % 11 == 0) {
-            commando_state->setCharMaterialDirect(char_index, 3U); // Hazard
-        } else if (char_index % 7 == 0) {
-            commando_state->setCharMaterialDirect(char_index, 4U); // Water
-        } else if (char_index % 5 == 0) {
-            commando_state->setCharMaterialDirect(char_index, 5U); // Ladder / Cover
-        } else if (char_index % 3 == 0) {
-            commando_state->setCharMaterialDirect(char_index, 1U); // Solid
-        }
-    }
-
-    // Attach entity archetypes right in the visible archway!
-    const std::vector<vchar64::EntityType> entity_types = vchar64::MakeDefaultEntityTypes();
-
-    vchar64::MapEntityLayer entity_layer;
-    // Commando Level 1 centers vertically around rows 92..112 (archway & palm trees).
-    entity_layer.entities.push_back(vchar64::MapEntity { 21U, 102U, entity_types[0].typeId, { 0U, 0U, 0U, 0U } });
-    entity_layer.entities.push_back(vchar64::MapEntity { 12U, 99U, entity_types[1].typeId, { 2U, 1U, 0U, 0U } });
-    entity_layer.entities.push_back(vchar64::MapEntity { 28U, 99U, entity_types[1].typeId, { 1U, 0U, 0U, 0U } });
-    entity_layer.entities.push_back(vchar64::MapEntity { 22U, 96U, entity_types[2].typeId, { 10U, 0U, 0U, 0U } });
-    entity_layer.zones.push_back(vchar64::MapTriggerZone { 14U, 94U, 14U, 8U, 1U, QStringLiteral("Archway Ambush") });
-    commando_state->setEntityDataDirect(entity_types, std::vector<vchar64::MapEntityLayer> { entity_layer });
-
-    // Configure Animations on Commando tiles/chars
-    vchar64::AnimationSet animations;
-    animations.videoStandard = vchar64::VideoStandard::kPal50Hz;
-    animations.tileAnimations.push_back(vchar64::TileAnimation {
-        QStringLiteral("Palm Wind"),
-        1U,
-        { { 1U, 10U }, { 2U, 10U }, { 3U, 10U } },
-        true,
-    });
-    animations.tileAnimations.push_back(vchar64::TileAnimation {
-        QStringLiteral("Water Ripples"),
-        4U,
-        { { 4U, 8U }, { 5U, 8U } },
-        false,
-    });
-    animations.charCycles.push_back(vchar64::CharCycleAnimation {
-        QStringLiteral("River Scroll"),
-        12U,
-        vchar64::CycleDirection::kDown,
-        4U,
-        true,
-    });
-    commando_state->setAnimationSetDirect(animations);
-
-    // Export the complete Commando showcase example (vertical scroller, without Room Grid).
-    SaveDemoExampleIfRequested(*commando_state, QStringLiteral("demo_commando_l1_complete.vchar64proj"));
+    // Export the complete Fortress showcase example (with 10x6 Room Grid enabled).
+    SaveDemoExampleIfRequested(*fortress_state, QStringLiteral("demo_fortress_complete.vchar64proj"));
 
     // Open the saved showcase project via MainWindow::openFile() so the tab displays its real filename.
     QTemporaryDir demo_temp_dir;
     QVERIFY(demo_temp_dir.isValid());
-    const QString commando_demo_path = demo_temp_dir.filePath(QStringLiteral("demo_commando_l1_complete.vchar64proj"));
-    QVERIFY(commando_state->saveProject(commando_demo_path).isOk());
-    QVERIFY(main_window->openFile(commando_demo_path));
+    const QString fortress_demo_path = demo_temp_dir.filePath(QStringLiteral("demo_fortress_complete.vchar64proj"));
+    QVERIFY(fortress_state->saveProject(fortress_demo_path).isOk());
+    QVERIFY(main_window->openFile(fortress_demo_path));
     QApplication::processEvents();
-    State* const open_commando = main_window->findChild<ActiveDocumentRelay*>()->activeState();
-    QVERIFY(open_commando != nullptr);
+    State* const open_fortress = main_window->findChild<ActiveDocumentRelay*>()->activeState();
+    QVERIFY(open_fortress != nullptr);
 
     MapWidget* const map_widget = main_window->findChild<MapWidget*>();
     QVERIFY(map_widget != nullptr);
-    State::RoomGridConfig room_grid;
+    State::RoomGridConfig room_grid = open_fortress->roomGrid();
     room_grid.enabled = false;
-    room_grid.roomSize = QSize(10, 6);
-    room_grid.showRoomIndices = true;
-    open_commando->setRoomGridDirect(room_grid);
+    open_fortress->setRoomGridDirect(room_grid);
+    open_fortress->setTileIndex(28); // Brazier Flame A in Tile Inspector
     map_widget->enableDisplayEntities(false);
     map_widget->enableMaterialVision(false);
     map_widget->enableCrtPreview(false);
     map_widget->setZoomFactor(2.0, std::nullopt);
     QApplication::processEvents();
 
-    // Shot 1: Main Workspace (clean C64 Commando Level 1)
+    // Shot 1: Main Workspace (clean 2x2 Multicolor 4-room Fortress)
     SaveScreenshotIfRequested(main_window, QStringLiteral("screenshot_workspace.png"));
 
     // Shot 2: Material Vision enabled across Map, Tileset, and Charset!
-    open_commando->setCharIndex(3); // Material 1: Solid so Charset toolbar combobox displays "■ 1: Solid"
+    open_fortress->setCharIndex(4); // Tile 1 (Wall Pillar) -> Material 1: Solid so Charset toolbar displays "■ 1: Solid"
     for (QAction* action : main_window->findChildren<QAction*>()) {
         if (action->text() == QStringLiteral("Material Vision")) {
             action->setChecked(true);
@@ -5572,15 +6270,16 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
 
     // Shot 3: Material Palette Dialog
     {
-        MaterialPaletteDialog material_dialog(open_commando->materialPalette(), main_window);
+        MaterialPaletteDialog material_dialog(open_fortress->materialPalette(), main_window);
         material_dialog.show();
         QApplication::processEvents();
         SaveScreenshotIfRequested(&material_dialog, QStringLiteral("screenshot_material_dialog.png"));
     }
 
-    // Shot 4: Entities + Bound C64 Hardware Sprites + Room Grid on Map
+    // Shot 4: Entities + Trigger Zones + 10x6 Room Grid (`R0..R3`) on Map
+    open_fortress->setTileIndex(31); // Iron Gate in Tile Inspector
     room_grid.enabled = true;
-    open_commando->setRoomGridDirect(room_grid);
+    open_fortress->setRoomGridDirect(room_grid);
     map_widget->enableDisplayEntities(true);
     for (QAction* action : main_window->findChildren<QAction*>()) {
         if (action->text() == QStringLiteral("Entities")) {
@@ -5593,30 +6292,38 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
 
     // Shot 5: CRT / PAL Chroma Preview
     room_grid.enabled = false;
-    open_commando->setRoomGridDirect(room_grid);
-    map_widget->enableDisplayEntities(false);
-    for (QAction* action : main_window->findChildren<QAction*>()) {
-        if (action->text() == QStringLiteral("Select")) {
-            action->trigger();
-            break;
-        }
+    open_fortress->setRoomGridDirect(room_grid);
+    open_fortress->setTileIndex(28); // Brazier Flame A in Tile Inspector
+    if (QAction* const select_action = main_window->findChild<QAction*>(QStringLiteral("actionSelect_Mode"))) {
+        select_action->trigger();
     }
+    map_widget->enableDisplayEntities(false);
     map_widget->enableCrtPreview(true);
     QApplication::processEvents();
     SaveScreenshotIfRequested(main_window, QStringLiteral("screenshot_crt_preview.png"));
     map_widget->enableCrtPreview(false);
 
-    // Shot 7: Entity Editor Dialog
+    // Shot 7: Entity Editor Dialog (restore Room Grid so map locator shows R0..R3)
+    room_grid.enabled = true;
+    open_fortress->setRoomGridDirect(room_grid);
     {
-        EntityEditorDialog entity_dialog(open_commando, main_window);
+        EntityEditorDialog entity_dialog(open_fortress, main_window);
         entity_dialog.show();
         QApplication::processEvents();
         SaveScreenshotIfRequested(&entity_dialog, QStringLiteral("screenshot_entity_editor.png"));
+        if (QTabWidget* const entity_tabs = entity_dialog.findChild<QTabWidget*>()) {
+            entity_tabs->setCurrentIndex(1);
+            QApplication::processEvents();
+            SaveScreenshotIfRequested(&entity_dialog, QStringLiteral("screenshot_entity_editor_placed.png"));
+            entity_tabs->setCurrentIndex(2);
+            QApplication::processEvents();
+            SaveScreenshotIfRequested(&entity_dialog, QStringLiteral("screenshot_entity_editor_zones.png"));
+        }
     }
 
     // Shot 8: Animation Editor Dialog
     {
-        AnimationEditorDialog animation_dialog(open_commando, main_window);
+        AnimationEditorDialog animation_dialog(open_fortress, main_window);
         animation_dialog.show();
         QApplication::processEvents();
         SaveScreenshotIfRequested(&animation_dialog, QStringLiteral("screenshot_animation_editor.png"));
@@ -5624,7 +6331,7 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
 
     // Shot 9: Key Map Editor Dialog
     {
-        KeyMapEditorDialog keymap_dialog(open_commando, main_window);
+        KeyMapEditorDialog keymap_dialog(open_fortress, main_window);
         keymap_dialog.show();
         QApplication::processEvents();
         SaveScreenshotIfRequested(&keymap_dialog, QStringLiteral("screenshot_keymap_editor.png"));
@@ -5660,8 +6367,8 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
         QVERIFY(WriteDemoViceSnapshot(vsf_path));
         ImportVICEDialog vice_dialog(
             main_window,
-            open_commando,
-            QStringLiteral("demo_commando_l1_complete.vchar64proj"));
+            open_fortress,
+            QStringLiteral("demo_fortress_complete.vchar64proj"));
         vice_dialog.resize(1280, 860);
         vice_dialog.setFilepath(vsf_path);
         ViceInspectorPanel* const vice_inspector = vice_dialog.findChild<ViceInspectorPanel*>(QStringLiteral("viceInspectorPanel"));
@@ -5678,8 +6385,8 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
             Preferences::getInstance().setViceDialogGeometry(QByteArray());
             ImportVICEDialog bd_dialog(
                 main_window,
-                open_commando,
-                QStringLiteral("demo_commando_l1_complete.vchar64proj"),
+                open_fortress,
+                QStringLiteral("demo_fortress_complete.vchar64proj"),
                 boulder_vsf_path);
             bd_dialog.resize(1280, 860);
             bd_dialog.show();
@@ -5719,8 +6426,8 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
             Preferences::getInstance().setViceDialogGeometry(QByteArray());
             ImportVICEDialog rambo_dialog(
                 main_window,
-                open_commando,
-                QStringLiteral("demo_commando_l1_complete.vchar64proj"),
+                open_fortress,
+                QStringLiteral("demo_fortress_complete.vchar64proj"),
                 rambo_vsf_path);
             rambo_dialog.resize(1280, 860);
             rambo_dialog.show();
@@ -7573,6 +8280,156 @@ void TestGuiWorkflows::testWave2UiDialogsMapTextBigCharViceCropAndWinArgs()
             QTest::keyClick(type_id_spin, Qt::Key_Return);
             QCOMPARE(type_id_spin->value(), 10);
             QCOMPARE(dlg.entityTypes().back().typeId, uint8_t { 10U });
+        }
+
+        // Case E: Upgraded EntityEditorDialog UX — inactive params disabled on Tab 1, live tab
+        // counts, Tab 2 Add/Duplicate/Type ComboBox/Apply Defaults/Filter, and Tab 3 Add/Zone clamping.
+        {
+            std::unique_ptr<State> fortress = BuildFortressCompleteDemoState();
+            EntityEditorDialog dlg(fortress.get(), main_window);
+            dlg.show();
+            QApplication::processEvents();
+
+            QTabWidget* const tabs = dlg.findChild<QTabWidget*>();
+            QVERIFY(tabs != nullptr);
+            QCOMPARE(tabs->tabText(0), QStringLiteral("Entity Types (6)"));
+            QCOMPARE(tabs->tabText(1), QStringLiteral("Placed Entities (10)"));
+            QCOMPARE(tabs->tabText(2), QStringLiteral("Trigger Zones (3)"));
+
+            // Tab 1: Player has paramCount == 2, so Param 0 & 1 edits are enabled while Param 2 & 3 are disabled.
+            QList<QLineEdit*> type_edits;
+            for (QLineEdit* const edit : tabs->widget(0)->findChildren<QLineEdit*>()) {
+                if (qobject_cast<QSpinBox*>(edit->parentWidget()) == nullptr) {
+                    type_edits.push_back(edit);
+                }
+            }
+            QCOMPARE(type_edits.size(), 5); // Name + 4 param names
+            QVERIFY(type_edits[1]->isEnabled());
+            QVERIFY(type_edits[2]->isEnabled());
+            QVERIFY(!type_edits[3]->isEnabled());
+            QVERIFY(!type_edits[4]->isEnabled());
+
+            // Tab 2: Add Entity, Duplicate, switch Type via QComboBox, and Apply Defaults.
+            tabs->setCurrentIndex(1);
+            QApplication::processEvents();
+            auto find_button = [](QWidget* parent, const QString& text) -> QPushButton* {
+                for (QPushButton* const btn : parent->findChildren<QPushButton*>()) {
+                    if (btn->text() == text) {
+                        return btn;
+                    }
+                }
+                return nullptr;
+            };
+            QPushButton* const add_ent_btn = find_button(tabs->widget(1), QStringLiteral("Add Entity"));
+            QPushButton* const dup_ent_btn = find_button(tabs->widget(1), QStringLiteral("Duplicate"));
+            QPushButton* const apply_def_btn = find_button(tabs->widget(1), QStringLiteral("Apply Defaults"));
+            QVERIFY(add_ent_btn != nullptr);
+            QVERIFY(dup_ent_btn != nullptr);
+            QVERIFY(apply_def_btn != nullptr);
+
+            add_ent_btn->click();
+            QCOMPARE(dlg.editedLayer().entities.size(), size_t { 11U });
+            QCOMPARE(tabs->tabText(1), QStringLiteral("Placed Entities (11)"));
+
+            // Switch newly added entity's type to Guard (index 1) via QComboBox and click Apply Defaults.
+            QComboBox* const type_combo = tabs->widget(1)->findChild<QComboBox*>(QStringLiteral("entityTypeCombo"));
+            QComboBox* const filter_combo = tabs->widget(1)->findChild<QComboBox*>(QStringLiteral("entityFilterCombo"));
+            QVERIFY(type_combo != nullptr);
+            QVERIFY(filter_combo != nullptr);
+            type_combo->setCurrentIndex(1); // Guard (defaults: patrol=3, speed=1, hp=4)
+            apply_def_btn->click();
+            QCOMPARE(dlg.editedLayer().entities.back().typeId, uint8_t { 1U });
+            QCOMPARE(dlg.editedLayer().entities.back().params[0], uint8_t { 3U });
+            QCOMPARE(dlg.editedLayer().entities.back().params[2], uint8_t { 4U });
+
+            dup_ent_btn->click();
+            QCOMPARE(dlg.editedLayer().entities.size(), size_t { 12U });
+
+            // Filter by Guard type (index 2 = All + Player + Guard) and verify list shrinks accurately.
+            filter_combo->setCurrentIndex(2);
+            QListWidget* const ent_list = tabs->widget(1)->findChild<QListWidget*>();
+            QVERIFY(ent_list != nullptr);
+            QCOMPARE(ent_list->count(), 5); // 3 original guards + 2 added/duplicated guards
+
+            // Tab 3: Add Zone, Duplicate, and verify map-edge clamping (X + W <= mapWidth).
+            tabs->setCurrentIndex(2);
+            QApplication::processEvents();
+            QPushButton* const add_zone_btn = find_button(tabs->widget(2), QStringLiteral("Add Zone"));
+            QPushButton* const dup_zone_btn = find_button(tabs->widget(2), QStringLiteral("Duplicate"));
+            QVERIFY(add_zone_btn != nullptr);
+            QVERIFY(dup_zone_btn != nullptr);
+
+            add_zone_btn->click();
+            QCOMPARE(dlg.editedLayer().zones.size(), size_t { 4U });
+            QCOMPARE(tabs->tabText(2), QStringLiteral("Trigger Zones (4)"));
+            const QList<QSpinBox*> zone_spins = tabs->widget(2)->findChildren<QSpinBox*>();
+            QCOMPARE(zone_spins.size(), 5); // Tag, X, Y, W, H
+            zone_spins[1]->setValue(18); // X = 18 on 20-wide map
+            zone_spins[3]->setValue(10); // Requested W = 10 -> clamped to 2!
+            QCOMPARE(dlg.editedLayer().zones.back().x, uint16_t { 18U });
+            QCOMPARE(dlg.editedLayer().zones.back().width, uint16_t { 2U });
+
+            dup_zone_btn->click();
+            QCOMPARE(dlg.editedLayer().zones.size(), size_t { 5U });
+
+            // Verify direct mouse interactions on Tab 2 (drag entity, right-click place, double-click add)
+            // and Tab 3 (drag zone body to move, right-drag to redraw).
+            tabs->setCurrentIndex(1);
+            filter_combo->setCurrentIndex(0); // All Types
+            QApplication::processEvents();
+            QWidget* const ent_preview = tabs->widget(1)->findChild<QWidget*>(QStringLiteral("entityMapPreview"));
+            QVERIFY(ent_preview != nullptr);
+            const QRect ent_bounds = ent_preview->rect();
+            const QPoint center_pt = ent_bounds.center();
+            const QPoint target_pt(ent_bounds.center().x() + 24, ent_bounds.center().y() - 12);
+
+            // Right-click moves the currently selected entity (no modifier keys required).
+            const uint16_t orig_x = dlg.editedLayer().entities[0].x;
+            const uint16_t orig_y = dlg.editedLayer().entities[0].y;
+            QListWidget* const entities_list_widget = tabs->widget(1)->findChild<QListWidget*>();
+            QVERIFY(entities_list_widget != nullptr);
+            entities_list_widget->setCurrentRow(0);
+            QApplication::processEvents();
+            QTest::mouseClick(ent_preview, Qt::RightButton, Qt::NoModifier, center_pt);
+            QApplication::processEvents();
+            QVERIFY(dlg.editedLayer().entities[0].x != orig_x || dlg.editedLayer().entities[0].y != orig_y);
+
+            // Left-drag the entity from center_pt to target_pt.
+            const uint16_t before_drag_x = dlg.editedLayer().entities[0].x;
+            const uint16_t before_drag_y = dlg.editedLayer().entities[0].y;
+            QMouseEvent drag_press(QEvent::MouseButtonPress, QPointF(center_pt), QPointF(ent_preview->mapToGlobal(center_pt)), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(ent_preview, &drag_press);
+            QMouseEvent drag_move(QEvent::MouseMove, QPointF(target_pt), QPointF(ent_preview->mapToGlobal(target_pt)), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(ent_preview, &drag_move);
+            QMouseEvent drag_release(QEvent::MouseButtonRelease, QPointF(target_pt), QPointF(ent_preview->mapToGlobal(target_pt)), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(ent_preview, &drag_release);
+            QApplication::processEvents();
+            QVERIFY(dlg.editedLayer().entities[0].x != before_drag_x || dlg.editedLayer().entities[0].y != before_drag_y);
+
+            // Double-click an empty tile (top-left corner inside the map) to add a new entity directly.
+            const QPoint empty_pt(ent_bounds.center().x() - 48, ent_bounds.center().y() - 36);
+            const size_t count_before_dbl = dlg.editedLayer().entities.size();
+            QMouseEvent dbl_click(QEvent::MouseButtonDblClick, QPointF(empty_pt), QPointF(ent_preview->mapToGlobal(empty_pt)), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(ent_preview, &dbl_click);
+            QApplication::processEvents();
+            QCOMPARE(dlg.editedLayer().entities.size(), count_before_dbl + 1U);
+
+            // Tab 3: right-drag redraws the selected zone directly without Shift.
+            tabs->setCurrentIndex(2);
+            QApplication::processEvents();
+            QWidget* const zone_preview = tabs->widget(2)->findChild<QWidget*>(QStringLiteral("zoneMapPreview"));
+            QVERIFY(zone_preview != nullptr);
+            const QPoint z_start(zone_preview->rect().center().x() - 28, zone_preview->rect().center().y() - 16);
+            const QPoint z_end(zone_preview->rect().center().x() + 28, zone_preview->rect().center().y() + 16);
+            QMouseEvent z_press(QEvent::MouseButtonPress, QPointF(z_start), QPointF(zone_preview->mapToGlobal(z_start)), Qt::RightButton, Qt::RightButton, Qt::NoModifier);
+            QApplication::sendEvent(zone_preview, &z_press);
+            QMouseEvent z_move(QEvent::MouseMove, QPointF(z_end), QPointF(zone_preview->mapToGlobal(z_end)), Qt::NoButton, Qt::RightButton, Qt::NoModifier);
+            QApplication::sendEvent(zone_preview, &z_move);
+            QMouseEvent z_release(QEvent::MouseButtonRelease, QPointF(z_end), QPointF(zone_preview->mapToGlobal(z_end)), Qt::RightButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(zone_preview, &z_release);
+            QApplication::processEvents();
+            QVERIFY(dlg.editedLayer().zones.back().width >= 2U);
+            QVERIFY(dlg.editedLayer().zones.back().height >= 2U);
         }
     }
 }

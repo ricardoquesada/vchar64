@@ -68,7 +68,7 @@ Inspect charset editing, TrueType font import, level maps, collision overlays, a
     ![VChar64 Main Workspace](assets/screenshot_workspace.png){ loading=lazy }
 
     /// caption
-    Main workspace editing [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj) with Tile Inspector, Map canvas, Minimap, Tileset, Charset, and Colors dock.
+    Main workspace editing [`examples/demo_fortress_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_complete.vchar64proj) with Tile Inspector, Map canvas, Minimap, Tileset, Charset, and Colors dock.
     ///
 
 === "Materials & Vision"
@@ -78,7 +78,7 @@ Inspect charset editing, TrueType font import, level maps, collision overlays, a
     ![Material Vision Overlay](assets/screenshot_material_vision.png){ loading=lazy }
 
     /// caption
-    Material Vision (++m++) highlighting character collision zones in [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj).
+    Material Vision (++m++) highlighting character collision zones in [`examples/demo_fortress_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_complete.vchar64proj).
     ///
 
 === "Terrains & Autotiling"
@@ -98,7 +98,7 @@ Inspect charset editing, TrueType font import, level maps, collision overlays, a
     ![Entities and Trigger Zones on Map](assets/screenshot_entities_sprites.png){ loading=lazy }
 
     /// caption
-    Entity Mode (++n++) showing placed entities, the `Archway Ambush` Trigger Zone, and Room Grid rooms in [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj).
+    Entity Mode (++n++) showing 10 placed entities, the `Ambush`, `Boss Arena`, and `Key` Trigger Zones, and `10×6` Room Grid rooms (`R0..R3`) in [`examples/demo_fortress_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_complete.vchar64proj).
     ///
 
 === "CRT / PAL Preview"
@@ -108,7 +108,7 @@ Inspect charset editing, TrueType font import, level maps, collision overlays, a
     ![CRT PAL Chroma Preview](assets/screenshot_crt_preview.png){ loading=lazy }
 
     /// caption
-    CRT / PAL Chroma Preview (`View -> CRT / PAL Preview`) active on [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj).
+    CRT / PAL Chroma Preview (`View -> CRT / PAL Preview`) active on [`examples/demo_fortress_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_complete.vchar64proj).
     ///
 
 ---
@@ -157,8 +157,8 @@ Every example shown in this documentation ships inside the repository's `example
 | :--- | :--- | :--- |
 | [`font_subchrist_chrome_2x2.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/font_subchrist_chrome_2x2.vchar64proj) | Classic C64 multicolor `2×2` demoscene font and Charset Design workflow. | [Charset Editing](workspace.md#charset-editing-vchar64s-core-workflow) |
 | [`game_hero_caverns.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_hero_caverns.vchar64proj) | Classic `1×1` (`8×8`) Extended Color Mode (`ECM`) charset with 4 background banks across all 12 cavern levels (`40×15` Room Grid). | [Charset Editing](workspace.md#charset-editing-vchar64s-core-workflow) |
-| [`game_commando_l1.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_commando_l1.vchar64proj) | Clean starting Commando Level 1 map (`40×200` multicolor) for the tutorial. | [Guided Tutorial](tutorial.md) |
-| [`demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj) | Complete showcase with Materials, Entities, Trigger Zone, Animations, and Room Grid. | [Materials](materials.md), [Entities](entities.md), [Animations](animations_and_preview.md) |
+| [`game_commando_l1.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_commando_l1.vchar64proj) | Authentic Commando Level 1 vertical scroller (`40×200` multicolor). | [Workspace](workspace.md) |
+| [`demo_fortress_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_complete.vchar64proj) | Original `2×2` multicolor 4-room fortress showcase with Materials, Entities, Trigger Zones, PAL Animations, and Room Grid. | [Guided Tutorial](tutorial.md), [Materials](materials.md), [Entities](entities.md), [Animations](animations_and_preview.md) |
 | [`demo_dungeon_terrains.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_dungeon_terrains.vchar64proj) | 16-pattern Edge 4-bit (`NESW`) Stone Wall terrain set and autotiled dungeon fortress. | [Terrains & Autotiling](terrains.md) |
 | [`demo_ttf_proportional_font.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_ttf_proportional_font.vchar64proj) | TrueType imported `2×2` Hi-Res alphanumeric font with 383 optical kerning pairs. | [TrueType Fonts & Kerning](import_and_ripper.md#import-truetype-fonts-and-font-kerning) |
 | [`demo_vice_snapshot_rip.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_vice_snapshot_rip.vchar64proj) | Ripped VICE snapshot containing Charset, Screen RAM, and VIC Colors. | [VICE Snapshot Studio](import_and_ripper.md#the-vice-snapshot-importer-vsf) |

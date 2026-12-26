@@ -34,7 +34,7 @@ Entities and Trigger Zones adapt to every classic 8-bit game architecture:
 | Game Genre | Entities (`x, y, typeId, p0..p3`) | Trigger Zones (`x, y, w, h, tag`) | Recommended Export Sort |
 | :--- | :--- | :--- | :--- |
 | **Horizontal Scroller / Platformer** (*Giana Sisters*, *Turrican*) | `ENT_PLAYER` (`facing`), `ENT_ENEMY` (`patrol_dist`, `speed`), `ENT_COIN` (`value`), `ENT_PLATFORM` (`axis`, `range`). | Checkpoints, boss scroll-lock arenas, instant-death pits, secret bonus warps. | **By X** — stream enemies in as `camera_x` advances right. |
-| **Vertical Shoot-'em-Up** (*Commando*, *1942*, *Uridium*) | `ENT_SOLDIER` (`ai_pattern`, `fire_rate`), `ENT_BUNKER` (`hp`), `ENT_AMMO` (`count`). | Ambush wave triggers (`Archway Ambush`), bridge collapse zones, end-of-stage gate. | **By Y** — activate enemies row-by-row as the screen scrolls. |
+| **Vertical Shoot-'em-Up** (*Commando*, *1942*, *Uridium*) | `ENT_SOLDIER` (`ai_pattern`, `fire_rate`), `ENT_BUNKER` (`hp`), `ENT_AMMO` (`count`). | Ambush wave triggers, bridge collapse zones, end-of-stage gate. | **By Y** — activate enemies row-by-row as the screen scrolls. |
 | **Flip-Screen / Metroidvania** (*Montezuma's Revenge*, *Knight Lore*) | `ENT_BAT` (`speed`, `dir`), `ENT_KEY` (`color_id`), `ENT_DOOR` (`dest_map`, `spawn_id`). | Dark room lighting switches, trap floors, exit portals. | **By Room** — groups entities by your **Room Grid** size (`R0`, `R1`, `R2`…). |
 | **Top-Down RPG / Adventure** (*Ultima*, *Gauntlet*) | `ENT_NPC` (`dialog_id`, `wander`), `ENT_CHEST` (`item_id`, `locked`), `ENT_SPAWNER` (`enemy_type`, `rate`). | Town entrances, shop zones, poison swamp regions, dungeon stairs. | **By Room** or **None**. |
 
@@ -56,13 +56,13 @@ Entities and Trigger Zones adapt to every classic 8-bit game architecture:
 - **Replace an Entity**: **Left-click** a cell that already holds an entity to replace it with the active Entity Type and its default parameters.
 - **Draw a Trigger Zone**: Hold ++shift++ and **Left-drag** across any rectangular region. Release the mouse to create the zone.
 - **Delete an Entity or Zone**: **Right-click** an entity to delete it. Right-clicking an empty cell inside a Trigger Zone deletes that zone.
-- **Inspect Under Cursor**: Hover over any placed entity or zone to see its name in the status bar (`Entity: Player | Zone: Archway Ambush`).
+- **Inspect Under Cursor**: Hover over any placed entity or zone to see its name in the status bar (`Entity: Boss | Zone: Boss Arena`).
 - **Toggle Visibility**: Toggle **`View -> Entities & Trigger Zones`** to show or hide the overlay while editing tiles in other modes.
 
 ![Entities and Trigger Zones on Map](assets/screenshot_entities_sprites.png)
 
 /// caption
-Entity Mode (++n++) in [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj) showing placed entities, the `Archway Ambush` Trigger Zone, and Room Grid rooms.
+Entity Mode (++n++) in [`examples/demo_fortress_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_complete.vchar64proj) showing 10 placed entities, the `Ambush`, `Boss Arena`, and `Key` Trigger Zones, and `10×6` Room Grid rooms (`R0..R3`).
 ///
 
 ### 3. Define Custom Entity Types and Parameters
@@ -81,23 +81,24 @@ Define up to `256` reusable entity archetypes (`Type ID 0..255`) shared across a
 ![Entity and Trigger Zone Editor](assets/screenshot_entity_editor.png)
 
 /// caption
-Entity & Trigger Zone Editor configuring Entity Types and `uint8_t` parameters in [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj).
+Entity & Trigger Zone Editor configuring 6 Entity Types (`Player`, `Guard`, `Item`, `Door`, `Boss`, `Switch`) and `uint8_t` parameters in [`examples/demo_fortress_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_complete.vchar64proj).
 ///
 
 #### Tab 2: Placed Entities *(Active Map)*
 
 Fine-tune every entity placed on the current map:
 
-- Select an entity in the list (each row shows `(X, Y)  Name ($ID)`).
-- Edit its exact tile **X**, **Y**, **Type ID**, and per-instance parameter bytes.
-- Active parameter labels show the custom names from Tab 1 (for example, `patrol (p0):`, `speed (p1):`). Unused parameters beyond `paramCount` appear disabled so you know exactly which bytes VChar64 exports.
+- Filter by Entity Type or sort by **Order**, **By X**, **By Y**, or **By Room**.
+- **Drag any entity badge** directly on the **live map preview** to reposition it, **Right-click** any tile to place the selected entity there, or **Double-click** an empty tile to add a new entity at that location.
+- Use **Add Entity**, **Duplicate**, or **Remove** to manage instances directly inside the dialog.
+- Change the entity's **Type** from the color-badged dropdown (click **Apply Defaults** to reset its parameters to the new type's defaults), and fine-tune **X**, **Y**, and per-instance parameter bytes. Unused parameters beyond `paramCount` appear disabled so you know exactly which bytes VChar64 exports.
 
 #### Tab 3: Trigger Zones *(Active Map)*
 
 Edit every Trigger Zone on the current map:
 
-- Rename zones (for example, `BOSS_GATE`, `EXIT_DOOR`).
-- Adjust exact tile coordinates (**X**, **Y**, **Width**, **Height**) and the 8-bit **Tag** (`0..255`).
+- **Drag a zone** on the **live map preview** to move it, **drag its corners or edges** to resize it, or **Right-click / Right-drag** to reposition or redraw it directly (or use **Add Zone**, **Duplicate**, and **Remove**).
+- Rename zones (for example, `Ambush`, `Boss Arena`, `Key`), adjust clamped tile coordinates (**X**, **Y**, **W**, **H**) and the 8-bit **Tag** (`0..255`), and inspect live tile coverage and entity counts inside the zone.
 
 !!! note "Automatic Map Transform Sync"
     Entities and Trigger Zones stay aligned when you edit your map. Cropping, resizing, flipping horizontally or vertically, and scrolling regions (`Map` menu) move or clamp entities and zones automatically. Each map in a multi-map project owns its own independent entity layer.
@@ -121,20 +122,32 @@ Edit every Trigger Zone on the current map:
     ```asm
     ; Entity Type IDs
     ENT_PLAYER = $00
-    ENT_ENEMY = $01
+    ENT_GUARD = $01
     ENT_ITEM = $02
+    ENT_DOOR = $03
+    ENT_BOSS = $04
+    ENT_SWITCH = $05
 
     entities
-    .byte $15, $66, ENT_PLAYER, $00
-    .byte $0c, $63, ENT_ENEMY, $02, $01
-    .byte $1c, $63, ENT_ENEMY, $01, $00
-    .byte $16, $60, ENT_ITEM, $0a
+    .byte $02, $02, ENT_ITEM, $01, $01
+    .byte $07, $03, ENT_GUARD, $02, $01, $04
+    .byte $0e, $03, ENT_BOSS, $01, $02, $14
+    .byte $0e, $05, ENT_DOOR, $01, $01
+    .byte $12, $01, ENT_ITEM, $03, $64
+    .byte $02, $07, ENT_ITEM, $02, $19
+    .byte $04, $0a, ENT_PLAYER, $00, $0a
+    .byte $06, $08, ENT_GUARD, $03, $01, $03
+    .byte $0c, $09, ENT_GUARD, $03, $02, $04
+    .byte $11, $06, ENT_SWITCH, $01, $01
     .byte $ff	; end sentinel
-    ENTITIES_COUNT = 4
+    ENTITIES_COUNT = 10
 
     entities_zones
-    .byte $0e, $5e, $0e, $08, $01	; Archway Ambush
-    ENTITIES_ZONES_COUNT = 1
+    .byte $03, $07, $05, $03, $01	; Ambush
+    .byte $0b, $02, $07, $03, $02	; Boss Arena
+    .byte $01, $01, $03, $03, $03	; Key
+    .byte $ff	; end sentinel
+    ENTITIES_ZONES_COUNT = 3
     ```
 
 === "ISO C17 (cc65 / llvm-mos / oscar64)"
@@ -143,10 +156,13 @@ Edit every Trigger Zone on the current map:
     #include <stdint.h>
 
     #define ENT_PLAYER 0U
-    #define ENT_ENEMY 1U
+    #define ENT_GUARD 1U
     #define ENT_ITEM 2U
+    #define ENT_DOOR 3U
+    #define ENT_BOSS 4U
+    #define ENT_SWITCH 5U
 
-    #define ENTITIES_COUNT 4U
+    #define ENTITIES_COUNT 10U
     typedef struct {
         uint16_t x;
         uint16_t y;
@@ -154,14 +170,20 @@ Edit every Trigger Zone on the current map:
         uint8_t params[4];
     } entities_entry_t;
 
-    const entities_entry_t entities[4] = {
-        { 21U, 102U, ENT_PLAYER, { 0U, 0U, 0U, 0U } },
-        { 12U, 99U, ENT_ENEMY, { 2U, 1U, 0U, 0U } },
-        { 28U, 99U, ENT_ENEMY, { 1U, 0U, 0U, 0U } },
-        { 22U, 96U, ENT_ITEM, { 10U, 0U, 0U, 0U } }
+    const entities_entry_t entities[10] = {
+        { 2U, 2U, ENT_ITEM, { 1U, 1U, 0U, 0U } },
+        { 7U, 3U, ENT_GUARD, { 2U, 1U, 4U, 0U } },
+        { 14U, 3U, ENT_BOSS, { 1U, 2U, 20U, 0U } },
+        { 14U, 5U, ENT_DOOR, { 1U, 1U, 0U, 0U } },
+        { 18U, 1U, ENT_ITEM, { 3U, 100U, 0U, 0U } },
+        { 2U, 7U, ENT_ITEM, { 2U, 25U, 0U, 0U } },
+        { 4U, 10U, ENT_PLAYER, { 0U, 10U, 0U, 0U } },
+        { 6U, 8U, ENT_GUARD, { 3U, 1U, 3U, 0U } },
+        { 12U, 9U, ENT_GUARD, { 3U, 2U, 4U, 0U } },
+        { 17U, 6U, ENT_SWITCH, { 1U, 1U, 0U, 0U } }
     };
 
-    #define ENTITIES_ZONES_COUNT 1U
+    #define ENTITIES_ZONES_COUNT 3U
     typedef struct {
         uint16_t x;
         uint16_t y;
@@ -170,7 +192,9 @@ Edit every Trigger Zone on the current map:
         uint8_t tag;
     } entities_zone_t;
 
-    const entities_zone_t entities_zones[1] = {
-        { 14U, 94U, 14U, 8U, 1U }
+    const entities_zone_t entities_zones[3] = {
+        { 3U, 7U, 5U, 3U, 1U },
+        { 11U, 2U, 7U, 3U, 2U },
+        { 1U, 1U, 3U, 3U, 3U }
     };
     ```

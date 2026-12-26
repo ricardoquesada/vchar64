@@ -46,7 +46,7 @@ To rename materials, change overlay colors, or name slots `6–15`:
 ![Material Definitions Dialog](assets/screenshot_material_dialog.png)
 
 /// caption
-Material Definitions (`Colors -> Edit Material Definitions...`) mapping 4-bit IDs `0–15` to colors, names, and exported `MAT_*` constants in [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj).
+Material Definitions (`Colors -> Edit Material Definitions...`) mapping 4-bit IDs `0–15` to colors, names, and exported `MAT_*` constants in [`examples/demo_fortress_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_complete.vchar64proj).
 ///
 
 ### 2. Assign Materials to Characters
@@ -69,7 +69,7 @@ Press ++m++ (or click the **eye icon** on the Map toolbar, or select `View -> Ma
 ![Material Vision Overlay](assets/screenshot_material_vision.png)
 
 /// caption
-Material Vision (++m++) active across Map, Tileset, and Charset in [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj) with `Material: 1: Solid` selected.
+Material Vision (++m++) active across Map, Tileset, and Charset in [`examples/demo_fortress_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_complete.vchar64proj) with `Material: 1: Solid` selected.
 ///
 
 ---

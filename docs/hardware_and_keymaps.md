@@ -60,7 +60,7 @@ Open **`Map -> Text Mode Key Map...`** to pick one of 7 presets or edit all `128
 ![Text Mode Key Map Editor](assets/screenshot_keymap_editor.png)
 
 /// caption
-Text Mode Key Map Editor (`Map -> Text Mode Key Map...`) open on [`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj) showing presets, live preview, and `.kmp` Import and Export buttons.
+Text Mode Key Map Editor (`Map -> Text Mode Key Map...`) open on [`examples/demo_fortress_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_complete.vchar64proj) showing presets, live preview, and `.kmp` Import and Export buttons.
 ///
 
 ### Create and Share `.kmp` Key Map Files

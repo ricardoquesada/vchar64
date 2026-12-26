@@ -10,7 +10,7 @@ VChar64 organizes graphics editing around five dockable panels and a central mul
 ![VChar64 Main Workspace](assets/screenshot_workspace.png)
 
 /// caption
-Default Map Editing layout with Tile Inspector, Map canvas, Colors dock, Tileset, and Charset ([`examples/demo_commando_l1_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_commando_l1_complete.vchar64proj)).
+Default Map Editing layout with Tile Inspector, Map canvas, Colors dock, Tileset, and Charset ([`examples/demo_fortress_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_complete.vchar64proj)).
 ///
 
 ---
