@@ -117,8 +117,23 @@ One `.vchar64proj` v6 file holds up to **255 maps** with independent dimensions.
 
 ---
 
+## Shared Charset / Tileset Banks (Character Modes)
+
+In Character modes (**Hi-Res**, **Multicolor**, and **Extended Color**), a single `.vchar64proj` project can hold up to **32 independent Charset/Tileset Banks** (`Bank 0` through `Bank 31`). Each bank owns its own name, `256`/`64`-character charset, tileset (including independent Arbitrary tile count, tile colors, tags, and names), per-character colors (`CHCL`), and character materials (`CHMT`).
+
+Banks resolve with the same 3-tier cascade as per-room palettes: **`Room override -> Map bank -> Bank 0`**.
+
+- **Zero clutter for single-bank projects**: The dock Bank bar stays hidden while a project has only `Bank 0`. Create or manage banks anytime via **`Tile -> Charset Banks`** (`Manage Charset Banks...`, `Duplicate Current Bank`, `New Blank Bank`, `Import Charset as Bank...`), **`Map -> Room -> Charset Bank`**, or **`Map -> Map Properties...`**.
+- **Direct-Assign Dock Bar**: Once a project has `> 1` bank, a compact **Bank** bar (`Bank (R14): [combo] [+] [...]`) appears in both the **Charset** and **Tileset** docks. Picking a bank assigns it directly to the active Room (or active Map when Room Grid is off or **Map Default** is selected), with full ++ctrl+z++ undo/redo.
+- **Auto-Follow & Hover Preview**: Clicking a room badge, navigating rooms, or clicking/painting inside another room automatically switches the active room, palette, and charset/tileset bank. Hovering a brush over a different room previews the ghost tile using that room's bank and palette.
+- **Room Badges**: Overridden rooms display `R{N} · B{K}` (for example, `R134 · B5`) on the canvas, and hovering shows the full bank name in the status bar (`Room: R134 · Bank 5 (Deep Sanctum)`).
+- **Bank Manager (`Tile -> Charset Banks -> Manage Charset Banks...`)**: Inspect/edit any bank without changing map/room assignments, duplicate, create blank banks, import `.raw`/`.64c`/`.prg` charsets as new banks, rename, reorder (automatically remapping map, room, terrain, and animation references), or delete unused/in-use banks (undoable).
+- **Example Project**: Open [`examples/game_antiriad_underground_multi_charset_4x4_room_grid.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_antiriad_underground_multi_charset_4x4_room_grid.vchar64proj) to explore a 50-room, 7-bank, 10-palette C64 connected world in native Character Multicolor mode.
+
+---
+
 ## Asset Search and Optimization
 
 - **Select Same Tile** (++s++): Highlights every cell on the active map that matches the selected tile.
 - **Find Current Tile in Map** / **Find Current Char in Tileset & Map** (`Map` menu): Highlights every cell using that tile or glyph before you delete it.
-- **Optimize / Compress** (`Tools -> Optimize / Compress...`): Deletes duplicate or unused tiles and characters, keeps index `0` fixed when requested, preserves animation frames while remapping animations and terrains, and previews exact byte savings before applying.
+- **Optimize / Compress** (`Tools -> Optimize / Compress...`): Deletes duplicate or unused tiles and characters, keeps index `0` fixed when requested, preserves animation frames while remapping animations and terrains, and previews exact byte savings before applying. In multi-bank projects, optimization defaults to the **Active Bank** with an optional **Optimize all charset banks independently** checkbox (never merging tiles or characters across banks).

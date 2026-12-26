@@ -226,15 +226,18 @@ When `(v6_flags & 0x01) != 0`, zero or more IFF-style chunks follow immediately 
 | [`TLTG`](#tltg-tile-tags) | *(none)* | 8-bit per-tile gameplay tags (`0..255`) and export settings. |
 | [`TLNM`](#tlnm-tile-names) | *(none)* | Printable ASCII names for tiles (`<= 32` chars). |
 | [`MTNM`](#mtnm-material-palette-definitions) | `1` | Names and RGBA Material Vision colors for material IDs `0..15`. |
-| [`TRRN`](#trrn-terrain-sets-autotiling) | `1` | 4-bit Edge (`NESW`) and Corner (`Wang`) autotiling terrain sets. |
+| [`TRRN`](#trrn-terrain-sets-autotiling) | `1` or `2` | 4-bit Edge (`NESW`) and Corner (`Wang`) autotiling terrain sets (`v2` adds per-set `bank_index`). |
 | [`ENTY`](#enty-entities-and-trigger-zones) | `1` | Project-wide entity types plus per-map placed entities and trigger zones. |
 | [`MCOL`](#mcol-per-map-color-overrides) | `1` | Optional per-map `$D021`–`$D024` / global FG color overrides. |
 | [`RCOL`](#rcol-per-room-color-overrides) | `1` | Optional per-room `$D021`–`$D024` / global FG color overrides for Room Grid worlds. |
 | [`ROOM`](#room-room-grid-configuration) | `1` | Room Grid slicing width, height, and overlay flags (`7` bytes). |
 | [`XOPT`](#xopt-extended-export-options) | `1` | Extended export flags, assembler dialect, map order, RLE, bundle, and entity sort (`9` bytes). |
-| [`ANIM`](#anim-tile-and-charset-animations) | `1` | PAL/NTSC tile frame-sequence animations and charset pixel-cycling animations. |
+| [`ANIM`](#anim-tile-and-charset-animations) | `1` or `2` | PAL/NTSC tile frame-sequence animations and charset pixel-cycling animations (`v2` adds per-item `bank_index`). |
 | [`HWP0`](#hwp0-target-hardware-profile) | `1` | Target 8-bit hardware profile enum (`2` bytes). |
 | [`KMAP`](#kmap-text-mode-key-map) | `1` | Active Text Mode key map preset and optional 128-byte custom lookup table. |
+| [`BNKS`](#bnks-shared-charset-tileset-banks) | `1` | Bank names (`0..N-1`) and full bank payloads (`1..N-1`) for multi-bank Character Mode projects (max `8 MiB`). |
+| [`MBNK`](#mbnk-per-map-default-bank-indices) | `1` | Per-map default Charset/Tileset bank index (`0..31`) parallel to maps. |
+| [`RBNK`](#rbnk-per-room-bank-overrides) | `1` | Sparse per-room Charset/Tileset bank overrides (`(map_idx, room_id, bank_idx)`). |
 
 ---
 
@@ -338,7 +341,7 @@ Stores up to `32` editor autotiling [Terrain Sets](terrains.md):
 
 | Field | Type | Description |
 | :--- | :--- | :--- |
-| `version` | `u8` | Must be `1`. |
+| `version` | `u8` | `1` (all sets target Bank 0) or `2` (adds `u8 bank_index` after `match_type` in each set). |
 | `set_count` | `u16 LE` | Number of terrain sets (`0..32`). |
 | `sets[set_count]` | repeated | Terrain set records (layout below). |
 
@@ -452,7 +455,7 @@ Stores project-wide [Animations](animations_and_preview.md):
 
 | Field | Type | Description |
 | :--- | :--- | :--- |
-| `version` | `u8` | Must be `1`. |
+| `version` | `u8` | `1` (all items target Bank 0) or `2` (adds `u8 bank_index` after `name` in each tile animation and char-cycle record). |
 | `video_standard` | `u8` | `0` = PAL (`50 Hz`), `1` = NTSC (`60 Hz`). |
 | `tile_anim_count` | `u16 LE` | Number of tile frame animations (`0..256`). |
 | `char_cycle_count` | `u16 LE` | Number of charset pixel-cycle animations (`0..256`). |
@@ -503,6 +506,56 @@ Stores the active [Text Mode Key Map](hardware_and_keymaps.md#part-3-text-mode-k
 | `name_len` | `u8` | Custom table name length (`0..32`). |
 | `custom_name` | `char[name_len]` | Printable ASCII name. |
 | `custom_table` | `u8[128]` | *(Present iff `preset == 6`)* 128-byte lookup table mapping ASCII `0x00..0x7F` to screen/tile codes. |
+
+---
+
+### `BNKS` — Shared Charset / Tileset Banks
+
+Stores up to `32` shared Charset/Tileset banks for Character Mode projects (`Hi-Res`, `Multicolor`, `ECM`; ignored in Bitmap modes). **Bank `0`** always lives in the primary v6 body (and Bank `0`'s `CHCL`/`CHMT`/`TLTG`/`TLNM` chunks), while `"BNKS"` carries all bank names (`0..bank_count - 1`) followed by the full asset payloads for **Banks `1..bank_count - 1`** (max chunk payload `8 MiB`):
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `version` | `u8` | Must be `1`. |
+| `bank_count` | `u8` | Total banks in project (`1..32`). |
+| `names[bank_count]` | repeated | Bank `0..bank_count - 1` names: `u16 LE utf8_len` + `utf8_len` UTF-8 bytes (clamped to `64` chars). |
+| `banks[bank_count - 1]` | repeated | Asset records for Banks `1..bank_count - 1` (layout below). |
+
+Each **Bank `1..N-1`** record contains:
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `char_count` | `u16 LE` | Characters in bank (`1..256`). |
+| `charset` | `u8[char_count * 8]` | Raw `8×8` glyph bitmaps. |
+| `num_tiles` | `u16 LE` | Tile count for this bank (`1..4,096` in Arbitrary mode). |
+| `colors_count` | `u16 LE` | Tile color entries (`num_tiles` in Arbitrary mode; `max(256, num_tiles)` in Formula mode). |
+| `tile_colors` | `u8[colors_count]` | Per-tile `$D800` foreground color (`& 0x0F`). |
+| `tile_table` | *(Arbitrary mode only)* | `u8 tile_table_cell_width` (`1`), followed by `num_tiles * tile_width * tile_height` glyph indices. |
+| `meta_flags` | `u8` | Bit `0`: per-char colors (`CHCL`); Bit `1`: char materials (`CHMT`); Bit `2`: tile tags (`TLTG`); Bit `3`: tile names (`TLNM`). |
+| `optional_meta` | variable | For each set bit in `meta_flags` (in bit order `0..3`): `u16 LE count` followed by `u8[count]` bytes (or `count` length-prefixed `u16 LE + ASCII` strings for tile names). |
+
+---
+
+### `MBNK` — Per-Map Default Bank Indices
+
+Stores the default Charset/Tileset bank index for each map:
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `version` | `u8` | Must be `1`. |
+| `map_count` | `u16 LE` | Number of maps (`num_maps`). |
+| `bank_indices` | `u8[map_count]` | Default bank index (`0 .. bank_count - 1`) per map. |
+
+---
+
+### `RBNK` — Per-Room Bank Overrides
+
+Stores sparse per-room Charset/Tileset bank overrides for Room Grid maps (`Room -> Map -> Bank 0` precedence):
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `version` | `u8` | Must be `1`. |
+| `record_count` | `u32 LE` | Number of room bank override records. |
+| `records[record_count]` | repeated | `5` bytes each: `u16 LE map_index`, `u16 LE room_index`, `u8 bank_index` (`0 .. bank_count - 1`). |
 
 ---
 

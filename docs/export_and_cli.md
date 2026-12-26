@@ -59,7 +59,12 @@ Match the exported byte order to your scrolling or room-loading engine:
 
 - **Row-Major (`row-major`, default)**: Left-to-right, top-to-bottom rows. Use for static screens and vertical scrollers (*Commando*, *1942*).
 - **Column-Major (`column-major`)**: Top-to-bottom columns moving left-to-right. Use for horizontal scrollers (*Giana Sisters*, *Sanxion*) so each incoming screen column is one contiguous ROM slice.
-- **Room-Sliced (`room-sliced`)**: Groups cells sequentially by **Room Grid** rooms (from `Map -> Map Properties...`), with each room stored row-major. When Per-Room Color Overrides (`RCOL`) are defined, ASM and C exports automatically append a `<label>_room_colors` 5-byte-per-room palette table (`BG, MC1, MC2, FG, BG3`). Use for flip-screen adventures and Metroidvania games.
+- **Room-Sliced (`room-sliced`)**: Groups cells sequentially by **Room Grid** rooms (from `Map -> Map Properties...`), with each room stored row-major. When Per-Room Color Overrides (`RCOL`) are defined, ASM and C exports automatically append a `<label>_room_colors` 5-byte-per-room palette table (`BG, MC1, MC2, FG, BG3`). When Per-Room Charset Bank Overrides (`RBNK`) are defined, ASM and C exports automatically append a `<label>_room_banks` 1-byte-per-room bank lookup table. Use for flip-screen adventures and Metroidvania games.
+
+### Multi-Bank Export Behavior
+
+- **Single-bank projects** keep exact existing filenames and labels (`-charset`, `-tiles`, `-colors`, `-charset.png`) with zero changes.
+- **Multi-bank projects** (`> 1` bank) emit per-bank asset files and labels (`-charset_b0`, `-charset_b1`, `-tiles_b0`, `-colors_b0`, `-charset_b0.png`, ...), emit `<label>_room_banks` in Room-Sliced ASM/C exports, and emit `-map_banks` when maps use non-zero default banks.
 
 ### 6502-Friendly RLE Compression (`--rle`)
 
@@ -164,7 +169,7 @@ vchar64-cli <info|export> <project> [options]
 
 | Option | Values | Description |
 | :--- | :--- | :--- |
-| `info <project>` | `--json` | Prints project summary (hardware profile, mode, char/tile/animation/map counts) as text or JSON. |
+| `info <project>` | `--json` | Prints project summary (hardware profile, mode, char/tile/animation/bank/map counts and per-map bank/room overrides) as text or JSON. |
 | `export <project>` | `-o`, `--out <path>` | Output base filename or destination directory (required for `export`). |
 | `-f`, `--format` | `raw`, `prg`, `asm`, `c` | Target export format. |
 | `--dialect` | `64tass`, `kickasm`, `ca65`, `acme`, `dasm` | 6502 assembler syntax for `asm` (default: `64tass`). |
