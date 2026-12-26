@@ -46,7 +46,7 @@ To rename materials, change overlay colors, load genre presets, or bulk-paint ma
 ![Material Editor Dialog](assets/screenshot_material_dialog.png)
 
 /// caption
-Material Editor (`Map -> Edit Materials...`) mapping 4-bit IDs `0–15` to colors, names, live `MAT_*` constants, and an interactive `16×16` Charset Material Painter in [`examples/demo_fortress_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_complete.vchar64proj).
+Material Editor (`Map -> Edit Materials...`) mapping 4-bit IDs `0–15` to colors, names, live `MAT_*` constants, and an interactive `16×16` Charset Material Painter in [`examples/demo_fortress_materials_entities_anims_room_grid.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_materials_entities_anims_room_grid.vchar64proj).
 ///
 
 ### 2. Assign Materials to Characters
@@ -69,7 +69,7 @@ Press ++m++ (or click the **eye icon** on the Map toolbar, or select `View -> Ma
 ![Material Vision Overlay](assets/screenshot_material_vision.png)
 
 /// caption
-Material Vision (++m++) active across Map, Tileset, and Charset in [`examples/demo_fortress_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_complete.vchar64proj) with `Material: 1: Solid` selected.
+Material Vision (++m++) active across Map, Tileset, and Charset in [`examples/demo_fortress_materials_entities_anims_room_grid.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_materials_entities_anims_room_grid.vchar64proj) with `Material: 1: Solid` selected.
 ///
 
 ---

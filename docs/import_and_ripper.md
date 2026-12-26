@@ -38,7 +38,7 @@ Save a snapshot in VICE (`Snapshot -> Save snapshot image...`) and drop the `.vs
 ![VICE Snapshot Studio — Charset Stage](assets/screenshot_vice_ripper.png)
 
 /// caption
-Guided Stage Workbench (`ImportVICEDialog`) on the **Charset** stage showing the single-row top header, unified viewport toolbar, side-by-side Charset and Live Screen canvases, right-hand Context Inspector, and compact Destination Footer ([`examples/demo_vice_snapshot_rip.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_vice_snapshot_rip.vchar64proj)).
+Guided Stage Workbench (`ImportVICEDialog`) on the **Charset** stage showing the single-row top header, unified viewport toolbar, side-by-side Charset and Live Screen canvases, right-hand Context Inspector, and compact Destination Footer ([`examples/demo_vice_rip_sprites_entities.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_vice_rip_sprites_entities.vchar64proj)).
 ///
 
 ### Detected Scenes, Context Inspector, and 64 KiB RAM Map
@@ -137,7 +137,7 @@ Open **`File -> Import TTF Font...`** or drop a `.ttf` or `.otf` file onto the m
 ![TrueType Font Import Dialog](assets/screenshot_import_ttf.png)
 
 /// caption
-TrueType Font Importer (`File -> Import TTF Font...`) converting `Arial Bold.ttf` into a `2×2` (`16×16 px`) Hi-Res alphanumeric font with live optical kerning ([`examples/demo_ttf_proportional_font.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_ttf_proportional_font.vchar64proj)).
+TrueType Font Importer (`File -> Import TTF Font...`) converting `Arial Bold.ttf` into a `2×2` (`16×16 px`) Hi-Res alphanumeric font with live optical kerning ([`examples/demo_ttf_font_kerning_2x2.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_ttf_font_kerning_2x2.vchar64proj)).
 ///
 
 ### Import TTF Font Options
@@ -217,7 +217,7 @@ Open **`Tile -> Font Kerning...`** on any imported or hand-drawn font project to
 ![Font Kerning Editor Dialog](assets/screenshot_font_kerning.png)
 
 /// caption
-Font Kerning Editor (`Tile -> Font Kerning...`) inspecting the 47 glyphs and 383 optical kerning pairs saved inside [`examples/demo_ttf_proportional_font.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_ttf_proportional_font.vchar64proj).
+Font Kerning Editor (`Tile -> Font Kerning...`) inspecting the 47 glyphs and 383 optical kerning pairs saved inside [`examples/demo_ttf_font_kerning_2x2.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_ttf_font_kerning_2x2.vchar64proj).
 ///
 
 ---

@@ -1096,7 +1096,7 @@ std::unique_ptr<State> BuildCoastalTerrainDemoState()
 }
 
 // Builds an original, self-contained C64 Multicolor 2x2-tile Top-Down Fortress
-// showcase (`demo_fortress_complete.vchar64proj`): a 4-room 20x12 map (40x24
+// showcase (`demo_fortress_materials_entities_anims_room_grid.vchar64proj`): a 4-room 20x12 map (40x24
 // chars) with a 10x6 Room Grid (`R0..R3`), 34 handcrafted tiles (16-pattern
 // 2.5D stone walls, water canal + waterfall, bubbling lava trench, floor
 // spikes, wooden/stone bridges, flickering braziers, locked iron gate, stairs,
@@ -2884,7 +2884,7 @@ void TestGuiWorkflows::testMainWindowViceIncrementalMergeUndoRedo()
     main_window->show();
     QApplication::processEvents();
 
-    const QString commando_path = QStringLiteral(SOURCE_DIR "/examples/game_commando_l1.vchar64proj");
+    const QString commando_path = QStringLiteral(SOURCE_DIR "/examples/game_commando_l1_charset.vchar64proj");
     QVERIFY2(QFileInfo::exists(commando_path), qPrintable(commando_path));
     QVERIFY(main_window->openFile(commando_path));
     QApplication::processEvents();
@@ -4766,7 +4766,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
 
     // 1. Fortress Complete (2x2 Multicolor 4-room showcase: Materials, Entities, Trigger Zones, Animations, Room Grid)
     {
-        const QString project_path = examples_dir + QStringLiteral("/demo_fortress_complete.vchar64proj");
+        const QString project_path = examples_dir + QStringLiteral("/demo_fortress_materials_entities_anims_room_grid.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
         State state;
         const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
@@ -4795,7 +4795,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
 
     // 2. Dungeon Terrains (16-pattern Edge 4-bit 2x2 Multicolor Stone Wall + painted fortress)
     {
-        const QString project_path = examples_dir + QStringLiteral("/demo_dungeon_terrains.vchar64proj");
+        const QString project_path = examples_dir + QStringLiteral("/demo_autotiling_edges_dungeon.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
         State state;
         const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
@@ -4808,7 +4808,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
 
     // 2b. Coastal Terrains (16-tile Corner 4-bit Wang Multicolor 2x2 archipelago)
     {
-        const QString project_path = examples_dir + QStringLiteral("/demo_coastal_terrains.vchar64proj");
+        const QString project_path = examples_dir + QStringLiteral("/demo_autotiling_corners_coastal.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
         State state;
         const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
@@ -4824,7 +4824,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
 
     // 3. TrueType Proportional Font + Optical Kerning
     {
-        const QString project_path = examples_dir + QStringLiteral("/demo_ttf_proportional_font.vchar64proj");
+        const QString project_path = examples_dir + QStringLiteral("/demo_ttf_font_kerning_2x2.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
         State state;
         const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
@@ -4835,7 +4835,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
 
     // 4. Atari 8-bit ANTIC Hardware Profile + Key Map
     {
-        const QString project_path = examples_dir + QStringLiteral("/demo_atari_antic_profile.vchar64proj");
+        const QString project_path = examples_dir + QStringLiteral("/demo_atari_profile_keymap.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
         State state;
         const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
@@ -4846,7 +4846,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
 
     // 5. VICE Snapshot Rip (Charset + Screen RAM + Entities)
     {
-        const QString project_path = examples_dir + QStringLiteral("/demo_vice_snapshot_rip.vchar64proj");
+        const QString project_path = examples_dir + QStringLiteral("/demo_vice_rip_sprites_entities.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
         State state;
         const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
@@ -4856,7 +4856,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
 
     // 6. Pitfall II Lost Caverns (8x8 Room Grid rooms + variable-size Multi-Map + Per-Map Palette)
     {
-        const QString project_path = examples_dir + QStringLiteral("/game_pitfall2_caverns.vchar64proj");
+        const QString project_path = examples_dir + QStringLiteral("/game_pitfall2_caverns_charset_multimap_room_grid.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
         State state;
         const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
@@ -4895,7 +4895,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
 
     // 7. Montezuma's Revenge Pyramid (All 9 Levels, 19x10 Room Grid rooms + Per-Level Palettes)
     {
-        const QString project_path = examples_dir + QStringLiteral("/game_montezuma_pyramid.vchar64proj");
+        const QString project_path = examples_dir + QStringLiteral("/game_montezuma_pyramid_charset_multimap_room_grid.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
         State state;
         const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
@@ -4937,7 +4937,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
 
     // 8. H.E.R.O. Caverns (Levels 1-12, ECM Mode, 40x15 Room Grid + Per-Level ECM Palettes)
     {
-        const QString project_path = examples_dir + QStringLiteral("/game_hero_caverns.vchar64proj");
+        const QString project_path = examples_dir + QStringLiteral("/game_hero_caverns_charset_ecm_multimap_room_grid.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
         State state;
         const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
@@ -4975,7 +4975,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
 
     // 9. The Sacred Armour of Antiriad (69-Room Bitmap Multicolor World, 32x16 Room Grid)
     {
-        const QString project_path = examples_dir + QStringLiteral("/game_antiriad_world.vchar64proj");
+        const QString project_path = examples_dir + QStringLiteral("/game_antiriad_world_bitmap_room_grid.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
         State state;
         const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
@@ -5009,7 +5009,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
 
     // 10. Zorro World (Bitmap Multicolor, 4 Variable-Size Maps, 40x22 Room Grid + Per-Map $D021)
     {
-        const QString project_path = examples_dir + QStringLiteral("/game_zorro_world.vchar64proj");
+        const QString project_path = examples_dir + QStringLiteral("/game_zorro_world_bitmap_multimap_room_grid.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
         State state;
         const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
@@ -5055,7 +5055,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
     // 11. Cauldron II Castle (128-Room Gothic Castle, Bitmap Multicolor, 4x4 Arbitrary Metatiles,
     //     Per-Char Def Color + Screen RAM, 10x5 Metatile Room Grid)
     {
-        const QString project_path = examples_dir + QStringLiteral("/game_cauldron2_castle.vchar64proj");
+        const QString project_path = examples_dir + QStringLiteral("/game_cauldron2_castle_bitmap_4x4_room_grid.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
         State state;
         const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
@@ -5093,7 +5093,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
 
     // 12. Henry's House (9 Independent 40x22 Maps — Pure Multi-Map without Room Grid)
     {
-        const QString project_path = examples_dir + QStringLiteral("/game_henrys_house.vchar64proj");
+        const QString project_path = examples_dir + QStringLiteral("/game_henrys_house_bitmap_multimap.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
         State state;
         const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
@@ -5113,7 +5113,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
     // 13. The Great Giana Sisters (All 39 Stages, Text Multicolor, Per-Char Def $AB00 Colors,
     //     Variable-Size Multi-Map + Per-Stage MCOL Palettes, No Room Grid)
     {
-        const QString project_path = examples_dir + QStringLiteral("/game_giana_sisters.vchar64proj");
+        const QString project_path = examples_dir + QStringLiteral("/game_giana_sisters_charset_multimap.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
         State state;
         const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
@@ -5151,10 +5151,10 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
             uint8_t mc2;
         };
         constexpr std::array<WonderBoyAreaExpectation, 4> kAreas { {
-            { "/game_wonderboy_area1.vchar64proj", "Area 1: Forest & Totem Hills", 0x00U, 0x08U, 0x09U },
-            { "/game_wonderboy_area2.vchar64proj", "Area 2: Ocean & Palm Islands", 0x0EU, 0x08U, 0x09U },
-            { "/game_wonderboy_area3.vchar64proj", "Area 3: Cave & Ice Palace", 0x00U, 0x0FU, 0x0CU },
-            { "/game_wonderboy_area4.vchar64proj", "Area 4: Hills, Woods & Castle", 0x0EU, 0x05U, 0x0DU },
+            { "/game_wonderboy_area1_charset.vchar64proj", "Area 1: Forest & Totem Hills", 0x00U, 0x08U, 0x09U },
+            { "/game_wonderboy_area2_charset.vchar64proj", "Area 2: Ocean & Palm Islands", 0x0EU, 0x08U, 0x09U },
+            { "/game_wonderboy_area3_charset.vchar64proj", "Area 3: Cave & Ice Palace", 0x00U, 0x0FU, 0x0CU },
+            { "/game_wonderboy_area4_charset.vchar64proj", "Area 4: Hills, Woods & Castle", 0x0EU, 0x05U, 0x0DU },
         } };
         for (const WonderBoyAreaExpectation& area : kAreas) {
             const QString project_path = examples_dir + QString::fromLatin1(area.filename);
@@ -5178,7 +5178,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
     // 15. 1943: The Battle of Midway (All 16 Vertical-Scrolling Stages, 20x303..480,
     //     Bitmap Multicolor, Per-Map-Cell Color & Screen Color for Carrier $D022=$0F vs Islands $D022=$07)
     {
-        const QString project_path = examples_dir + QStringLiteral("/game_1943.vchar64proj");
+        const QString project_path = examples_dir + QStringLiteral("/game_1943_bitmap_multimap.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
         State state;
         const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
@@ -5211,9 +5211,9 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
             uint8_t fg;
         };
         constexpr std::array<CommandoLevelExpectation, 3> kLevels { {
-            { "/game_commando_l1.vchar64proj", "Commando Level 1", 0x0DU },
-            { "/game_commando_l2.vchar64proj", "Commando Level 2", 0x0EU },
-            { "/game_commando_l3.vchar64proj", "Commando Level 3", 0x0DU },
+            { "/game_commando_l1_charset.vchar64proj", "Commando Level 1", 0x0DU },
+            { "/game_commando_l2_charset.vchar64proj", "Commando Level 2", 0x0EU },
+            { "/game_commando_l3_charset.vchar64proj", "Commando Level 3", 0x0DU },
         } };
         for (const CommandoLevelExpectation& level : kLevels) {
             const QString project_path = examples_dir + QString::fromLatin1(level.filename);
@@ -5238,7 +5238,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
     // 17. Boulder Dash (All 16 Caves A-P 40x22 + 4 Intermissions 20x12, Pure C64 Character Multicolor,
     //     256 Chars, 20 Named 2x2 Arbitrary Metatiles, FOREGROUND_COLOR_GLOBAL + Per-Cave MCOL Palettes)
     {
-        const QString project_path = examples_dir + QStringLiteral("/game_boulder_dash.vchar64proj");
+        const QString project_path = examples_dir + QStringLiteral("/game_boulder_dash_charset_2x2_multimap.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
         State state;
         const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
@@ -5280,7 +5280,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
     //     Pure C64 Character Multicolor, 256 Chars, 102 Arbitrary 2x2 Metatiles,
     //     FOREGROUND_COLOR_PER_CHAR_DEF + Per-Area MCOL Palettes)
     {
-        const QString project_path = examples_dir + QStringLiteral("/game_super_mario_bros.vchar64proj");
+        const QString project_path = examples_dir + QStringLiteral("/game_super_mario_bros_charset_2x2_multimap.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
         State state;
         const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
@@ -5334,7 +5334,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
     //     Native VIC-II Bitmap Multicolor, 2,585 Deduplicated Chars, FOREGROUND_COLOR_GLOBAL
     //     with Exact $D021=$00 / Screen RAM $26 / Color RAM $01 Palette, No Room Grid)
     {
-        const QString project_path = examples_dir + QStringLiteral("/game_goonies.vchar64proj");
+        const QString project_path = examples_dir + QStringLiteral("/game_goonies_bitmap_multimap.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
         State state;
         const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
@@ -5376,7 +5376,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         };
         const std::array<ManiacRoomExpectation, 3> maniac_rooms { {
             {
-                "/game_maniac_mansion_front.vchar64proj",
+                "/game_maniac_mansion_front_charset.vchar64proj",
                 "Front of Mansion",
                 QSize(160, 17),
                 0x00U,
@@ -5384,7 +5384,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
                 0x0CU,
             },
             {
-                "/game_maniac_mansion_foyer.vchar64proj",
+                "/game_maniac_mansion_foyer_charset.vchar64proj",
                 "Main Foyer",
                 QSize(80, 17),
                 0x00U,
@@ -5392,7 +5392,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
                 0x0AU,
             },
             {
-                "/game_maniac_mansion_kitchen.vchar64proj",
+                "/game_maniac_mansion_kitchen_charset.vchar64proj",
                 "Kitchen",
                 QSize(80, 17),
                 0x00U,
@@ -5438,7 +5438,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         };
         constexpr std::array<BubbleBobblePartExpectation, 2> kParts { {
             {
-                "/game_bubble_bobble_part1.vchar64proj",
+                "/game_bubble_bobble_part1_charset_multimap.vchar64proj",
                 "Round 1",
                 "Round 50",
                 0x02U,
@@ -5448,7 +5448,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
                 0x03U,
             },
             {
-                "/game_bubble_bobble_part2.vchar64proj",
+                "/game_bubble_bobble_part2_charset_multimap.vchar64proj",
                 "Round 51",
                 "Round 100 (Super Drunk)",
                 0x02U,
@@ -6288,12 +6288,12 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
     State* const fortress_state = fortress.get();
 
     // Export the complete Fortress showcase example (with 10x6 Room Grid enabled).
-    SaveDemoExampleIfRequested(*fortress_state, QStringLiteral("demo_fortress_complete.vchar64proj"));
+    SaveDemoExampleIfRequested(*fortress_state, QStringLiteral("demo_fortress_materials_entities_anims_room_grid.vchar64proj"));
 
     // Open the saved showcase project via MainWindow::openFile() so the tab displays its real filename.
     QTemporaryDir demo_temp_dir;
     QVERIFY(demo_temp_dir.isValid());
-    const QString fortress_demo_path = demo_temp_dir.filePath(QStringLiteral("demo_fortress_complete.vchar64proj"));
+    const QString fortress_demo_path = demo_temp_dir.filePath(QStringLiteral("demo_fortress_materials_entities_anims_room_grid.vchar64proj"));
     QVERIFY(fortress_state->saveProject(fortress_demo_path).isOk());
     QVERIFY(main_window->openFile(fortress_demo_path));
     QApplication::processEvents();
@@ -6417,7 +6417,7 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
         atari_keymap.preset = vchar64::KeyMapPreset::kAtari8BitInternal;
         atari_keymap.customTable = vchar64::BuildKeyMapPresetTable(atari_keymap.preset);
         atari_state->setKeyMapConfigDirect(atari_keymap);
-        SaveDemoExampleIfRequested(*atari_state, QStringLiteral("demo_atari_antic_profile.vchar64proj"));
+        SaveDemoExampleIfRequested(*atari_state, QStringLiteral("demo_atari_profile_keymap.vchar64proj"));
 
         HardwareProfileDialog hardware_dialog(atari_state.get(), main_window);
         hardware_dialog.show();
@@ -6437,7 +6437,7 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
         ImportVICEDialog vice_dialog(
             main_window,
             open_fortress,
-            QStringLiteral("demo_fortress_complete.vchar64proj"));
+            QStringLiteral("demo_fortress_materials_entities_anims_room_grid.vchar64proj"));
         vice_dialog.resize(1280, 860);
         vice_dialog.setFilepath(vsf_path);
         ViceInspectorPanel* const vice_inspector = vice_dialog.findChild<ViceInspectorPanel*>(QStringLiteral("viceInspectorPanel"));
@@ -6455,7 +6455,7 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
             ImportVICEDialog bd_dialog(
                 main_window,
                 open_fortress,
-                QStringLiteral("demo_fortress_complete.vchar64proj"),
+                QStringLiteral("demo_fortress_materials_entities_anims_room_grid.vchar64proj"),
                 boulder_vsf_path);
             bd_dialog.resize(1280, 860);
             bd_dialog.show();
@@ -6496,7 +6496,7 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
             ImportVICEDialog rambo_dialog(
                 main_window,
                 open_fortress,
-                QStringLiteral("demo_fortress_complete.vchar64proj"),
+                QStringLiteral("demo_fortress_materials_entities_anims_room_grid.vchar64proj"),
                 rambo_vsf_path);
             rambo_dialog.resize(1280, 860);
             rambo_dialog.show();
@@ -6541,7 +6541,7 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
         rip_config.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_CHAR);
         State ripped_state;
         QVERIFY(vchar64::vice::RipFromViceSnapshot(ripped_state, snapshot, rip_config).isOk());
-        SaveDemoExampleIfRequested(ripped_state, QStringLiteral("demo_vice_snapshot_rip.vchar64proj"));
+        SaveDemoExampleIfRequested(ripped_state, QStringLiteral("demo_vice_rip_sprites_entities.vchar64proj"));
     }
 
     // Shot 12 & 13: TrueType Font Import Dialog + Font Kerning Editor + exact imported TTF project!
@@ -6575,7 +6575,7 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
 
         std::unique_ptr<State> ttf_state = font_dialog.takeImportedState();
         QVERIFY(ttf_state != nullptr);
-        SaveDemoExampleIfRequested(*ttf_state, QStringLiteral("demo_ttf_proportional_font.vchar64proj"));
+        SaveDemoExampleIfRequested(*ttf_state, QStringLiteral("demo_ttf_font_kerning_2x2.vchar64proj"));
 
         FontKerningDialog kerning_dialog(ttf_state.get(), main_window);
         kerning_dialog.show();
@@ -6611,7 +6611,7 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
         MainWindow* const ecm_window = MainWindow::getInstance();
         ecm_window->resize(1340, 860);
         ecm_window->show();
-        const QString ecm_path = QStringLiteral(SOURCE_DIR "/examples/game_hero_caverns.vchar64proj");
+        const QString ecm_path = QStringLiteral(SOURCE_DIR "/examples/game_hero_caverns_charset_ecm_multimap_room_grid.vchar64proj");
         QVERIFY2(QFileInfo::exists(ecm_path), qPrintable(ecm_path));
         QVERIFY(ecm_window->openFile(ecm_path));
         State* const ecm_state = ecm_window->findChild<ActiveDocumentRelay*>()->activeState();
@@ -6693,9 +6693,9 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
     paint_wall(8, 8);
 
     dungeon_state->clearUndoStack();
-    SaveDemoExampleIfRequested(*dungeon_state, QStringLiteral("demo_dungeon_terrains.vchar64proj"));
+    SaveDemoExampleIfRequested(*dungeon_state, QStringLiteral("demo_autotiling_edges_dungeon.vchar64proj"));
 
-    const QString dungeon_demo_path = demo_temp_dir.filePath(QStringLiteral("demo_dungeon_terrains.vchar64proj"));
+    const QString dungeon_demo_path = demo_temp_dir.filePath(QStringLiteral("demo_autotiling_edges_dungeon.vchar64proj"));
     QVERIFY(dungeon_state->saveProject(dungeon_demo_path).isOk());
 
     MainWindow::deleteInstance();
@@ -6730,9 +6730,9 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
 
     // 13. Corner 4-bit (Wang) Coastal Archipelago demo project.
     std::unique_ptr<State> coastal_state = BuildCoastalTerrainDemoState();
-    SaveDemoExampleIfRequested(*coastal_state, QStringLiteral("demo_coastal_terrains.vchar64proj"));
+    SaveDemoExampleIfRequested(*coastal_state, QStringLiteral("demo_autotiling_corners_coastal.vchar64proj"));
 
-    const QString coastal_demo_path = demo_temp_dir.filePath(QStringLiteral("demo_coastal_terrains.vchar64proj"));
+    const QString coastal_demo_path = demo_temp_dir.filePath(QStringLiteral("demo_autotiling_corners_coastal.vchar64proj"));
     QVERIFY(coastal_state->saveProject(coastal_demo_path).isOk());
     QVERIFY(terrain_window->openFile(coastal_demo_path));
     if (State* const coastal_open_state = terrain_window->findChild<ActiveDocumentRelay*>()->activeState()) {

@@ -5,7 +5,7 @@ description: Hands-on walkthrough covering Materials, Terrains, Entities, Animat
 
 # Guided Tutorial
 
-This tutorial guides you through VChar64 using [`examples/demo_fortress_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_complete.vchar64proj) (a `20×12` 4-room `2×2` multicolor fortress) and [`examples/demo_dungeon_terrains.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_dungeon_terrains.vchar64proj).
+This tutorial guides you through VChar64 using [`examples/demo_fortress_materials_entities_anims_room_grid.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_materials_entities_anims_room_grid.vchar64proj) (a `20×12` 4-room `2×2` multicolor fortress) and [`examples/demo_autotiling_edges_dungeon.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_autotiling_edges_dungeon.vchar64proj).
 
 ---
 
@@ -13,7 +13,7 @@ This tutorial guides you through VChar64 using [`examples/demo_fortress_complete
 
 1. Start VChar64.
 2. Select `File -> Open` (++ctrl+o++).
-3. Open [`examples/demo_fortress_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_complete.vchar64proj) (a `20×12` Commodore 64 Multicolor `2×2`-tile fortress map).
+3. Open [`examples/demo_fortress_materials_entities_anims_room_grid.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_materials_entities_anims_room_grid.vchar64proj) (a `20×12` Commodore 64 Multicolor `2×2`-tile fortress map).
 4. Inspect the five workspace panels:
     - **Map** (center): Active level canvas with pan, zoom, and corner minimap.
     - **Tile Inspector** (left): Magnified pixel editor for the active tile.
@@ -24,7 +24,7 @@ This tutorial guides you through VChar64 using [`examples/demo_fortress_complete
 ![VChar64 Main Workspace](assets/screenshot_workspace.png)
 
 /// caption
-Four-room `2×2` multicolor fortress open in the default Map Editing layout ([`examples/demo_fortress_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_complete.vchar64proj)).
+Four-room `2×2` multicolor fortress open in the default Map Editing layout ([`examples/demo_fortress_materials_entities_anims_room_grid.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_materials_entities_anims_room_grid.vchar64proj)).
 ///
 
 ---
@@ -42,7 +42,7 @@ In C64 games, collision code indexes a 256-byte table by character screen code (
 ![Material Vision Overlay](assets/screenshot_material_vision.png)
 
 /// caption
-Material Vision (++m++) showing `1: Solid` (red), `3: Hazard` (magenta), `4: Water` (blue), `5: Ladder` (green), `6: Bridge` (purple), and `7: Gate` (gold) in [`examples/demo_fortress_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_complete.vchar64proj).
+Material Vision (++m++) showing `1: Solid` (red), `3: Hazard` (magenta), `4: Water` (blue), `5: Ladder` (green), `6: Bridge` (purple), and `7: Gate` (gold) in [`examples/demo_fortress_materials_entities_anims_room_grid.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_materials_entities_anims_room_grid.vchar64proj).
 ///
 
 Read [Materials & Collision Vision](materials.md) for use cases and ASM/C code examples.
@@ -66,7 +66,7 @@ Terrain Sets let you paint connected walls, pipes, or roads without picking corn
 ![Terrain Editor Dialog](assets/screenshot_terrain_editor.png)
 
 /// caption
-Tagging N, E, S, and W edges in the Terrain Editor to cover all 16 wall patterns in [`examples/demo_dungeon_terrains.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_dungeon_terrains.vchar64proj).
+Tagging N, E, S, and W edges in the Terrain Editor to cover all 16 wall patterns in [`examples/demo_autotiling_edges_dungeon.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_autotiling_edges_dungeon.vchar64proj).
 ///
 
 7. On the Map canvas, select your terrain in the contextual **Terrain:** dropdown.
@@ -75,7 +75,7 @@ Tagging N, E, S, and W edges in the Terrain Editor to cover all 16 wall patterns
 ![Autotiled Dungeon Map](assets/screenshot_terrain_painted.png)
 
 /// caption
-Connected stone rooms painted with Terrain Brush (++a++) in [`examples/demo_dungeon_terrains.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_dungeon_terrains.vchar64proj).
+Connected stone rooms painted with Terrain Brush (++a++) in [`examples/demo_autotiling_edges_dungeon.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_autotiling_edges_dungeon.vchar64proj).
 ///
 
 Read [Terrains & Autotiling](terrains.md) for Edge vs. Corner (`Wang`) use cases and partial-set rules.
@@ -97,7 +97,7 @@ Now place game entities and a Trigger Zone on your map.
 ![Entities and Trigger Zones on Map](assets/screenshot_entities_sprites.png)
 
 /// caption
-Placed Entities, `10×6` Room Grid (`R0..R3`), and Trigger Zones (`Ambush (#1)`, `Boss Arena (#2)`, `Key (#3)`) in [`examples/demo_fortress_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_complete.vchar64proj).
+Placed Entities, `10×6` Room Grid (`R0..R3`), and Trigger Zones (`Ambush (#1)`, `Boss Arena (#2)`, `Key (#3)`) in [`examples/demo_fortress_materials_entities_anims_room_grid.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_materials_entities_anims_room_grid.vchar64proj).
 ///
 
 Read [Entities & Trigger Zones](entities.md) for complete use cases and data formats.

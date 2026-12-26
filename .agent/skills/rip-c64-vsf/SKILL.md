@@ -121,16 +121,26 @@ Write temporary generator scripts strictly in `/tmp/` (never inside the repo).
 Follow the exact binary layout in
 [references/vchar64proj_v6_format.md](./references/vchar64proj_v6_format.md):
 
-1. **Size Budget:** Keep every `.vchar64proj` under **`500 KB`** to pass
+1. **Filename Convention:** Name ripped game projects
+   `examples/game_<title>_<mode>[_<W>x<H>][_multimap][_room_grid].vchar64proj`:
+   - `<mode>`: `charset` (Text Multicolor / Hi-Res), `charset_ecm` (ECM), or
+     `bitmap` (Bitmap Multicolor / Hi-Res).
+   - `[_<W>x<H>]`: include when using multi-char metatiles (`2x2`, `4x4`, etc.).
+   - `[_multimap]`: include when the project contains `> 1` map.
+   - `[_room_grid]`: include when `ROOM` Room Grid is enabled.
+   - Examples: `game_zorro_world_bitmap_multimap_room_grid.vchar64proj`,
+     `game_super_mario_bros_charset_2x2_multimap.vchar64proj`,
+     `game_hero_caverns_charset_ecm_multimap_room_grid.vchar64proj`.
+2. **Size Budget:** Keep every `.vchar64proj` under **`500 KB`** to pass
    `.pre-commit-config.yaml`'s `check-added-large-files` hook.
-2. **CLI Verification:** Run `vchar64-cli` on every generated file:
+3. **CLI Verification:** Run `vchar64-cli` on every generated file:
 
    ```bash
    ./build/src/vchar64-cli info examples/<project>.vchar64proj
    ./build/src/vchar64-cli export --format raw -o /tmp/verify_exp/out examples/<project>.vchar64proj
    ```
 
-3. **Visual Verification (Mandatory):** Render preview PNGs in `/tmp/` **directly
+4. **Visual Verification (Mandatory):** Render preview PNGs in `/tmp/` **directly
    from the saved `.vchar64proj` data** covering start, mid-level transitions,
    and distinct biomes/palettes, and inspect them with `read_file`. Fix any
    miscolored tiles, inverted scroll rows, or palette glitches before moving on.

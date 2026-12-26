@@ -44,7 +44,7 @@ Pick the animation method that matches your C64 RAM budget and visual goal:
 ![Animation Editor Dialog](assets/screenshot_animation_editor.png)
 
 /// caption
-Animation Editor (`Map -> Edit Animations...`) in [`examples/demo_fortress_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_complete.vchar64proj) showing the playback transport, horizontal frame filmstrip, and inline Tileset Picker for PAL 50 Hz `Torch Flicker`, `Water Ripples`, and `Lava Bubble` animations.
+Animation Editor (`Map -> Edit Animations...`) in [`examples/demo_fortress_materials_entities_anims_room_grid.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_materials_entities_anims_room_grid.vchar64proj) showing the playback transport, horizontal frame filmstrip, and inline Tileset Picker for PAL 50 Hz `Torch Flicker`, `Water Ripples`, and `Lava Bubble` animations.
 ///
 
 !!! note "Non-Destructive Playback"
@@ -63,7 +63,7 @@ Commodore 64 pixel artists often use checkerboard dithering to create intermedia
 ![CRT and PAL Preview Filter](assets/screenshot_crt_preview.png)
 
 /// caption
-`View -> CRT / PAL Preview` active on [`examples/demo_fortress_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_complete.vchar64proj), showing PAL horizontal chroma blending and scanlines.
+`View -> CRT / PAL Preview` active on [`examples/demo_fortress_materials_entities_anims_room_grid.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_materials_entities_anims_room_grid.vchar64proj), showing PAL horizontal chroma blending and scanlines.
 ///
 
 ---

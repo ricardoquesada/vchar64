@@ -62,7 +62,7 @@ Entities and Trigger Zones adapt to every classic 8-bit game architecture:
 ![Entities and Trigger Zones on Map](assets/screenshot_entities_sprites.png)
 
 /// caption
-Entity Mode (++n++) in [`examples/demo_fortress_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_complete.vchar64proj) showing 10 placed entities, the `Ambush`, `Boss Arena`, and `Key` Trigger Zones, and `10×6` Room Grid rooms (`R0..R3`).
+Entity Mode (++n++) in [`examples/demo_fortress_materials_entities_anims_room_grid.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_materials_entities_anims_room_grid.vchar64proj) showing 10 placed entities, the `Ambush`, `Boss Arena`, and `Key` Trigger Zones, and `10×6` Room Grid rooms (`R0..R3`).
 ///
 
 ### 3. Define Custom Entity Types and Parameters
@@ -81,7 +81,7 @@ Define up to `256` reusable entity archetypes (`Type ID 0..255`) shared across a
 ![Entity and Trigger Zone Editor](assets/screenshot_entity_editor.png)
 
 /// caption
-Entity & Trigger Zone Editor configuring 6 Entity Types (`Player`, `Guard`, `Item`, `Door`, `Boss`, `Switch`) and `uint8_t` parameters in [`examples/demo_fortress_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_complete.vchar64proj).
+Entity & Trigger Zone Editor configuring 6 Entity Types (`Player`, `Guard`, `Item`, `Door`, `Boss`, `Switch`) and `uint8_t` parameters in [`examples/demo_fortress_materials_entities_anims_room_grid.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_materials_entities_anims_room_grid.vchar64proj).
 ///
 
 #### Tab 2: Placed Entities *(Active Map)*

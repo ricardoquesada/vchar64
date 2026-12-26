@@ -74,7 +74,7 @@ Click **OK** to save your Terrain Sets into the `.vchar64proj` v6 file ([`"TRRN"
 ![Terrain Editor Dialog](assets/screenshot_terrain_editor.png)
 
 /// caption
-Terrain Editor showing the 16-pattern Edge 4-bit `Stone Wall` set in [`examples/demo_dungeon_terrains.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_dungeon_terrains.vchar64proj) with tile index badges (`0..16`) and N, E, S, and W tags.
+Terrain Editor showing the 16-pattern Edge 4-bit `Stone Wall` set in [`examples/demo_autotiling_edges_dungeon.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_autotiling_edges_dungeon.vchar64proj) with tile index badges (`0..16`) and N, E, S, and W tags.
 ///
 
 ### 4. Paint and Delete Live on the Map
@@ -88,7 +88,7 @@ Terrain Editor showing the 16-pattern Edge 4-bit `Stone Wall` set in [`examples/
 ![Autotiled Dungeon Map](assets/screenshot_terrain_painted.png)
 
 /// caption
-Connected stone dungeon painted with Terrain Brush (++a++) in [`examples/demo_dungeon_terrains.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_dungeon_terrains.vchar64proj).
+Connected stone dungeon painted with Terrain Brush (++a++) in [`examples/demo_autotiling_edges_dungeon.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_autotiling_edges_dungeon.vchar64proj).
 ///
 
 ---

@@ -721,7 +721,7 @@ void StateImportTest::testGoldenVChar64ExamplesCorpus()
         QStringLiteral("examples/font_reset07_2x2.vchar64proj"),
         QStringLiteral("examples/font_subchrist_chrome_2x2.vchar64proj"),
         QStringLiteral("examples/font_unknown_2x2.vchar64proj"),
-        QStringLiteral("examples/game_commando_l1.vchar64proj"),
+        QStringLiteral("examples/game_commando_l1_charset.vchar64proj"),
         QStringLiteral("examples/c64_loader/pvm_logo.vchar64proj"),
         QStringLiteral("tests/caren_1x2_v1.vchar64proj"),
     };

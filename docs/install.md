@@ -79,10 +79,10 @@ Pass one or more project files on the command line, or drag files onto the main 
 
 ```bash
 # macOS
-open build/src/vchar64.app --args examples/game_commando_l1.vchar64proj
+open build/src/vchar64.app --args examples/game_commando_l1_charset.vchar64proj
 
 # Linux
-./build/src/vchar64 examples/game_commando_l1.vchar64proj
+./build/src/vchar64 examples/game_commando_l1_charset.vchar64proj
 ```
 
 ---

@@ -10,7 +10,7 @@ VChar64 organizes graphics editing around five dockable panels and a central mul
 ![VChar64 Main Workspace](assets/screenshot_workspace.png)
 
 /// caption
-Default Map Editing layout with Tile Inspector, Map canvas, Colors dock, Tileset, and Charset ([`examples/demo_fortress_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_complete.vchar64proj)).
+Default Map Editing layout with Tile Inspector, Map canvas, Colors dock, Tileset, and Charset ([`examples/demo_fortress_materials_entities_anims_room_grid.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_materials_entities_anims_room_grid.vchar64proj)).
 ///
 
 ---
@@ -49,7 +49,7 @@ For `1×1` (`8×8`) single-character work, every tile corresponds directly to on
 ![1x1 Extended Color Mode Charset Editing](assets/screenshot_charset_1x1_ecm.png)
 
 /// caption
-Classic `1×1` (`8×8`) Extended Color Mode (`ECM`) charset editing in [`examples/game_hero_caverns.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_hero_caverns.vchar64proj), showing glyph `#42` in Tile Inspector and all four ECM background banks in the Charset dock.
+Classic `1×1` (`8×8`) Extended Color Mode (`ECM`) charset editing in [`examples/game_hero_caverns_charset_ecm_multimap_room_grid.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_hero_caverns_charset_ecm_multimap_room_grid.vchar64proj), showing glyph `#42` in Tile Inspector and all four ECM background banks in the Charset dock.
 ///
 
 ---
