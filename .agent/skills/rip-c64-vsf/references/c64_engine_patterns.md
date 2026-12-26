@@ -65,10 +65,17 @@ Lessons extracted from reverse-engineering 17 C64 VICE snapshots for VChar64.
   an intervening `CLC`, which subtle Python integer math will get wrong!).
 
 ### G. When to Skip (Report & Ask the User)
-- **Multi-load disk games** (`JSR $FFD5` with only 1 level in RAM): *Goonies*.
+- **Multi-load disk games** (`JSR $FFD5` with only 1 level in RAM): *Goonies*
+  (from single-load `.vsf`; full rips require the disk/cartridge assets).
 - **Procedural 3D / PRNG-only engines** with no stored maps: *Friday the 13th*
   (runtime trapezoid renderer), *Blue Max* (`128×48` ring buffer `$8000–$97FF`
   fed by a 10-state PRNG `$4AD5`).
+- **Per-room full-screen bitmap slideshows** with no reusable charset or
+  tilemap: *Leisure Suit Larry* C64 EasyFlash port (`CARTEF` holds 43
+  TSCrunch-compressed Koala-style `40×21`/`40×19` multicolor bitmaps totaling
+  `9,562` one-off 8×8 cells across 37 unique rooms). Stop and ask before
+  generating `.vchar64proj` files, since standalone bitmap paintings do not
+  showcase VChar64's charset/tileset/tilemap workflow.
 
 ## 2. VICE `.vsf` Version Differences
 

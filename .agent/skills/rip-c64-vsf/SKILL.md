@@ -36,7 +36,7 @@ disassembler:
 
 ## 2. Run the Feasibility Gate (Stop & Ask When Needed)
 
-Before writing a decoder, check these three architectural gates:
+Before writing a decoder, check these four architectural gates:
 
 1. **Disk Multi-Load (`JSR $FFD5` or external loader):** If only one level
    resides in 64 KB RAM (for example, *Goonies*), stop and report what is
@@ -46,7 +46,14 @@ Before writing a decoder, check these three architectural gates:
    stored level tables (for example, *Friday the 13th*, *Blue Max*), stop,
    report the disassembly evidence, and offer to skip or rip only the charset
    and live screen.
-3. **Separate 256-Char Charset Per Level:** If each level loads its own distinct
+3. **Per-Room Full-Screen Bitmap Slideshow (No Shared Charset/Tileset):** If
+   every room or screen is stored as an independent full-screen VIC-II bitmap
+   (Koala-style painting with hundreds of one-off 8×8 cells per screen and no
+   reusable charset or tilemap, for example *Leisure Suit Larry* C64 EasyFlash
+   port), stop, report the room/bitmap architecture, and ask the user whether
+   to skip — VChar64 examples should showcase reusable charsets, tilesets, and
+   tilemaps rather than standalone bitmap slideshows.
+4. **Separate 256-Char Charset Per Level:** If each level loads its own distinct
    256-char charset (`> 256` unique glyphs combined, as in *Wonder Boy* and
    *Commando*), prefer **one pure native `CHARACTER_MODE_MULTICOLOR`
    `.vchar64proj` per level** over a single combined Bitmap Multicolor project,
