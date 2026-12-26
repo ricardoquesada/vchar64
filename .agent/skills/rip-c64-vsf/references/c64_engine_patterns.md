@@ -26,26 +26,31 @@ Lessons extracted from reverse-engineering 17 C64 VICE snapshots for VChar64.
 ### C. Mid-Stage `$D022` Switch Inside One Scrolling Level
 - **Example:** *1943: The Battle of Midway* (`101`-segment playlist at
   `$1427`, `965×20` Screen RAM `$6900–$B463` + parallel Color RAM at `+$4B64`
-  under `$01 = $E0`). Carrier 43 sets `$D022 = $0F` Light Gray, then 26 sea rows
-  later (`$B1F8`) flips `$D022 = $07` Yellow for tropical islands.
-- **Recipe:** Ask the user before promoting a Character Mode game to Bitmap
-  Multicolor. If approved, use `CHARACTER_MODE_BITMAP_MULTICOLOR` +
-  `FOREGROUND_COLOR_PER_CHAR` with the **unmodified 256-char `$3000` charset**
-  (`map_cell_width = 1`), real per-cell Color RAM (`& 7`), and per-cell
-  `screen_color_maps` (`$F0` on Carrier 43, `$70` on Islands/Airbase 32).
+  under `$01 = $E0`, unmodified 256-char `$3000` charset). Carrier 43 sets
+  `$D022 = $0F` Light Gray, then 26 sea rows later (`$B1F8`) flips
+  `$D022 = $07` Yellow for tropical islands.
+- **Recipe:** Honor the original `CHARACTER_MODE_MULTICOLOR` hardware mode — do
+  not promote to Bitmap Multicolor. Keep the unmodified 256-char `$3000`
+  charset with per-cell Color RAM (`FOREGROUND_COLOR_PER_CHAR`) and `MCOL`
+  per-map palettes (e.g., splitting a `$D022`-flipped section like Carrier 43
+  into its own map if needed).
 - **Vertical Shooter Gotcha:** Upward-flying shooters stream new rows at the
   top of the screen, so map rows in RAM are often stored **south-to-north**
   (bottom-to-top) and must be reversed (`rows.reverse()`) so north is at `y=0`.
 
-### D. Per-Room Dynamic Character Patching
-- **Example:** *Cauldron II* (`128` rooms, `4×4` metatiles; `$B92D/$B9A8 ->
-  $B5A7` runs 57 room patch chains copying glyphs from `$E000–$FFFF` over
-  `$7000–$7FFF`, causing garbled `"ABCD"` tiles if ignored).
-- **Recipe:** Emulate every room's patch chain before extracting tiles. Prefer
-  splitting into pure native `CHARACTER_MODE_MULTICOLOR` (`<= 256` chars)
-  projects when practical (as in *Bubble Bobble* Parts 1–2: `171` and `137`
-  chars); **ask the user before** promoting to
-  `CHARACTER_MODE_BITMAP_MULTICOLOR` + `FOREGROUND_COLOR_PER_CHAR_DEF`.
+### D. Runtime Character Patching vs. Multi-Charset Worlds
+- **Runtime patching within a single charset (allowed):** *Super Mario Bros.
+  64* (`230 <= 256` chars in one native `CHARACTER_MODE_MULTICOLOR` file) and
+  *Bubble Bobble* (split into two native `CHARACTER_MODE_MULTICOLOR` files:
+  `171` and `137` chars). Always stay in native Character Mode (`<= 256` chars).
+- **Multi-charset connected worlds (stop & ask — Gate #4):** Games where
+  different rooms switch `$D018` across multiple distinct charsets (for example,
+  *Bruce Lee*, *Antiriad* `$7000/$7800`, *Cauldron II* `$7000/$7800` + 57 patch
+  chains totaling `936` chars) cannot be faithfully represented in a single
+  native Character Mode file without promoting to Bitmap Multicolor. **Stop,
+  report the multi-charset layout, and ask the user** whether to skip, rip a
+  single-charset room subset in native Character Mode (as done for *Henry's
+  House* Room 1), or split by charset.
 
 ### E. Mixed-Color `2×2` Metatiles Fitting `<= 256` `(Glyph, Color)` Pairs
 - **Example:** *Super Mario Bros. 64* (`34` areas, `102` unique `2×2` metatiles,
@@ -73,12 +78,16 @@ Lessons extracted from reverse-engineering 17 C64 VICE snapshots for VChar64.
 - **Procedural 3D / PRNG-only engines** with no stored maps: *Friday the 13th*
   (runtime trapezoid renderer), *Blue Max* (`128×48` ring buffer `$8000–$97FF`
   fed by a 10-state PRNG `$4AD5`).
+- **Multi-charset worlds** where different rooms switch between multiple
+  distinct charsets (for example, *Bruce Lee*): do not promote to Bitmap
+  Multicolor — stop, report the charset layout, and ask the user whether to
+  skip, rip a single-charset subset in native Character Mode, or split by
+  charset.
 - **Per-room full-screen bitmap slideshows** with no reusable charset or
-  tilemap: *Leisure Suit Larry* C64 EasyFlash port (`CARTEF` holds 43
-  TSCrunch-compressed Koala-style `40×21`/`40×19` multicolor bitmaps totaling
-  `9,562` one-off 8×8 cells across 37 unique rooms). Stop and ask before
-  generating `.vchar64proj` files, since standalone bitmap paintings do not
-  showcase VChar64's charset/tileset/tilemap workflow.
+  tilemap: *Leisure Suit Larry* and *A Pig Quest* C64 EasyFlash ports (hand-drawn
+  Koala-style multicolor bitmaps with thousands of one-off 8×8 cells). Stop and
+  ask before generating `.vchar64proj` files, since standalone bitmap paintings
+  do not showcase VChar64's charset/tileset/tilemap workflow.
 
 ## 2. VICE `.vsf` Version Differences
 

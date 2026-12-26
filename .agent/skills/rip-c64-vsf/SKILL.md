@@ -53,17 +53,24 @@ Before writing a decoder, check these four architectural gates:
    port), stop, report the room/bitmap architecture, and ask the user whether
    to skip — VChar64 examples should showcase reusable charsets, tilesets, and
    tilemaps rather than standalone bitmap slideshows.
-4. **Separate 256-Char Charset Per Level or `> 256` Dynamically Patched Chars:**
-   Always preserve the game's **original C64 hardware graphics mode**
+4. **Multi-Charset Worlds vs. Runtime-Patched Single Charset:**
+   Always honor the game's **original C64 hardware graphics mode**
    (`CHARACTER_MODE_MULTICOLOR`, `CHARACTER_MODE_HI_RES`, `CHARACTER_MODE_ECM`,
-   etc.). **Never automatically promote a Character Mode game to
-   `CHARACTER_MODE_BITMAP_MULTICOLOR`** (whether due to `> 256` unique glyphs
-   across levels/rooms or mid-level `$D022/$D023` switches). First check
-   whether splitting into multiple pure native `CHARACTER_MODE_MULTICOLOR`
-   projects (`<= 256` chars each, as in *Wonder Boy*, *Commando*, and
-   *Bubble Bobble* Parts 1–2) keeps the original hardware format cleanly; if
-   promoting to Bitmap Multicolor is ever under consideration, **stop and ask
-   the user first**.
+   `CHARACTER_MODE_BITMAP_MULTICOLOR`, `CHARACTER_MODE_BITMAP_HIRES`). **Never
+   promote a Character Mode game to `CHARACTER_MODE_BITMAP_MULTICOLOR`.**
+   - **Multiple charsets across rooms in one world** (for example, *Bruce Lee*,
+     where some rooms use one charset and other rooms use a different charset):
+     **stop, report the multi-charset architecture, and ask the user** whether
+     to skip, rip a single-charset subset of rooms in native Character Mode
+     (for example, *Henry's House* Room 1), or split into separate per-charset
+     projects. Do **not** promote to Bitmap Multicolor without explicit user
+     approval.
+   - **Single charset patched at runtime** (for example, *Super Mario Bros. 64*
+     or *Bubble Bobble*): allowed as long as each output `.vchar64proj` stays
+     in the original native Character Mode (`<= 256` chars — splitting into
+     clean native parts if needed, or per-level files as in *Wonder Boy* and
+     *Commando*). If a game cannot stay in its original hardware mode, stop and
+     ask the user before doing anything else.
 
 ## 3. Reverse-Engineer the Engine Pipeline
 
@@ -99,15 +106,18 @@ common C64 engine archetypes):
 
 ## 4. Choose the Most Hardware-Faithful VChar64 Representation
 
-Keep the project in the **exact original C64 hardware graphics mode** whenever
-possible. **Do not promote a Character Mode game to
-`CHARACTER_MODE_BITMAP_MULTICOLOR` without explicitly asking the user first.**
+Always honor the **exact original C64 hardware graphics mode**. Never promote a
+Character Mode game to `CHARACTER_MODE_BITMAP_MULTICOLOR`. When a multi-room
+world switches between multiple charsets across rooms (like *Bruce Lee*), stop
+and ask the user how to proceed (rip a single-charset subset, split by charset,
+or skip).
 
 | Game Architecture | VChar64 Mode & Color Mode | Examples |
 | :--- | :--- | :--- |
-| 1 charset (`<= 256` chars), static or per-map `$D021–$D024` | `CHARACTER_MODE_MULTICOLOR` (or `HI_RES`/`ECM`) + `MCOL` overrides | *Giana Sisters*, *Boulder Dash*, *Commando* L1–L3, *Wonder Boy* Areas 1–4, *Bubble Bobble* Parts 1–2, *H.E.R.O.* |
-| `2×2` metatiles with mixed per-char Color RAM and `<= 256` unique `(glyph, color)` pairs across all levels | `CHARACTER_MODE_MULTICOLOR` + `TILE_LAYOUT_ARBITRARY` (`2×2`) + `FOREGROUND_COLOR_PER_CHAR_DEF` (`CHCL`) + `MCOL` | *Super Mario Bros. 64* (`230` pairs, `102` `2×2` tiles, `34` maps) |
-| Character Mode game with `> 256` patched chars or mid-map `$D022`/`$D023` flip | Prefer splitting into `<= 256`-char pure native `CHARACTER_MODE_MULTICOLOR` files; **ask the user before** promoting to `CHARACTER_MODE_BITMAP_MULTICOLOR` | *Bubble Bobble* Parts 1–2 (split native MC); *1943* & *Cauldron II* (only with explicit user opt-in to Bitmap MC) |
+| Native Character Mode (`1` charset `<= 256` chars, static or runtime-patched per stage, with `$D021–$D024` per map or per room) | `CHARACTER_MODE_MULTICOLOR` (or `HI_RES`/`ECM`) + `MCOL` and/or `RCOL` overrides | *Giana Sisters*, *Boulder Dash*, *Commando* L1–L3, *Wonder Boy* Areas 1–4, *Bubble Bobble* Parts 1–2, *H.E.R.O.*, *Pitfall II* (`RCOL`), *1943* (`MCOL`) |
+| Native Character Mode with `2×2` metatiles, runtime char patches, and `<= 256` unique `(glyph, color)` pairs | `CHARACTER_MODE_MULTICOLOR` + `TILE_LAYOUT_ARBITRARY` (`2×2`) + `FOREGROUND_COLOR_PER_CHAR_DEF` (`CHCL`) + `MCOL` | *Super Mario Bros. 64* (`230` pairs, `102` `2×2` tiles, `34` maps) |
+| Native Bitmap Multicolor (`$D011` `BMM=1`, `$D016` `MCM=1`) with reusable tile/room cells (`<= 4,096` unique 8×8 cells) | `CHARACTER_MODE_BITMAP_MULTICOLOR` + `FOREGROUND_COLOR_PER_CHAR` or `GLOBAL` (+ `RCOL` for per-room `$D021` / registers) | *Zorro* (`RCOL`), *The Goonies* |
+| Multi-charset connected world (different rooms use different charsets, like *Bruce Lee*) | **Stop & Ask (Gate #4)** — offer single-charset subset, per-charset split, or skip; never auto-promote to Bitmap Multicolor | *Bruce Lee*, *Antiriad*, *Cauldron II* |
 
 **Room Grid (`ROOM`) Rule:** Enable Room Grid **only** for spatially
 connected multi-room worlds (*Montezuma's Revenge*, *Pitfall II*, *Bruce Lee*,
