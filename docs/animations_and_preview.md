@@ -33,18 +33,18 @@ Pick the animation method that matches your C64 RAM budget and visual goal:
    - **PAL (50 Hz)**: `20 ms` per video frame (`50` frames = `1` second).
    - **NTSC (60 Hz)**: `~16.67 ms` per video frame (`60` frames = `1` second).
 3. To add a **Tile Frame Animation**:
-   - Click **`Add Animation`**, name it (for example, `Torch Flicker`), and select the **Source Tile** placed on your map.
-   - Add sequence frames (`Tile` and `Frames` duration in video frames), and check **Ping-Pong** for a back-and-forth loop.
+   - Click **`Add`** (or **`Duplicate`**), name it (for example, `Torch Flicker`), and **Right-click** any tile in the **Tileset Picker** to set the **Source Tile** placed on your map.
+   - **Double-click** tiles in the **Tileset Picker** to append frames onto the horizontal **Frame Sequence Filmstrip**, **Left-click** a tile to swap the selected frame, reorder frames with **`◀` / `▶`**, set frame durations (or click **`All`** to apply one duration across every frame), and check **Ping-Pong** for a back-and-forth loop.
 4. To add a **Charset Pixel-Cycle Animation**:
-   - Switch to **Charset Pixel Cycles**, click **`Add Cycle`**, name it (for example, `Canal Flow L`), and select the **Char Index** (`0..255`).
-   - Pick **Direction** (`Down`, `Up`, `Left`, `Right`), set **Frames per Step**, and check **Multicolor (2-bit shift)** on multicolor glyphs.
-5. Click **OK**.
+   - Switch to **Charset Pixel Cycles**, click **`Add Cycle`** (or **Right-click** any glyph in the **Charset Picker**), name it (for example, `Canal Flow L`), and **Left-click** a glyph in the **Charset Picker** to assign its **Character Index** (`0..255`).
+   - Pick **Direction** (`↑ Up`, `↓ Down`, `← Left`, `→ Right`), set **Interval** (`frames`), and check **Multicolor 2-bit horizontal step** when scrolling `Left` or `Right` on multicolor glyphs.
+5. Use **Pause / Play**, **`◀` / `▶`** single-step, and **Speed (`0.5x`, `1x`, `2x`)** beside the **Live Preview** to inspect timing before clicking **OK**.
 6. Press ++p++ (or toggle **`Map -> Play Animations`**) to watch every animated tile and cycling character run on the Map canvas.
 
 ![Animation Editor Dialog](assets/screenshot_animation_editor.png)
 
 /// caption
-Animation Editor (`Map -> Edit Animations...`) in [`examples/demo_fortress_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_complete.vchar64proj) showing PAL 50 Hz `Torch Flicker`, `Water Ripples`, and `Lava Bubble` tile animations plus the `Canal Flow L` and `Canal Flow R` waterfall charset cycles.
+Animation Editor (`Map -> Edit Animations...`) in [`examples/demo_fortress_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_complete.vchar64proj) showing the playback transport, horizontal frame filmstrip, and inline Tileset Picker for PAL 50 Hz `Torch Flicker`, `Water Ripples`, and `Lava Bubble` animations.
 ///
 
 !!! note "Non-Destructive Playback"

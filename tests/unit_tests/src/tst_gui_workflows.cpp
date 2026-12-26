@@ -6268,9 +6268,9 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
         }
     }
 
-    // Shot 3: Material Palette Dialog
+    // Shot 3: Material Editor Dialog (16 definitions + interactive 16x16 Charset Material Painter)
     {
-        MaterialPaletteDialog material_dialog(open_fortress->materialPalette(), main_window);
+        MaterialPaletteDialog material_dialog(open_fortress, main_window);
         material_dialog.show();
         QApplication::processEvents();
         SaveScreenshotIfRequested(&material_dialog, QStringLiteral("screenshot_material_dialog.png"));
@@ -6321,12 +6321,17 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
         }
     }
 
-    // Shot 8: Animation Editor Dialog
+    // Shot 8: Animation Editor Dialog (Tab 1 + optional Tab 2 inspection shot)
     {
         AnimationEditorDialog animation_dialog(open_fortress, main_window);
         animation_dialog.show();
         QApplication::processEvents();
         SaveScreenshotIfRequested(&animation_dialog, QStringLiteral("screenshot_animation_editor.png"));
+        if (QTabWidget* const anim_tabs = animation_dialog.findChild<QTabWidget*>()) {
+            anim_tabs->setCurrentIndex(1);
+            QApplication::processEvents();
+            SaveScreenshotIfRequested(&animation_dialog, QStringLiteral("screenshot_animation_editor_cycles.png"));
+        }
     }
 
     // Shot 9: Key Map Editor Dialog
@@ -8430,6 +8435,125 @@ void TestGuiWorkflows::testWave2UiDialogsMapTextBigCharViceCropAndWinArgs()
             QApplication::processEvents();
             QVERIFY(dlg.editedLayer().zones.back().width >= 2U);
             QVERIFY(dlg.editedLayer().zones.back().height >= 2U);
+        }
+
+        // Case F: Upgraded AnimationEditorDialog UX — tab counts, horizontal filmstrip, frame
+        // reordering, Apply-to-All duration, Tileset Picker click/double-click/right-click,
+        // and Charset Picker + direction-gated multicolor checkbox on Tab 2.
+        {
+            std::unique_ptr<State> fortress = BuildFortressCompleteDemoState();
+            AnimationEditorDialog anim_dlg(fortress.get(), main_window);
+            anim_dlg.show();
+            QApplication::processEvents();
+
+            QTabWidget* const tabs = anim_dlg.findChild<QTabWidget*>();
+            QVERIFY(tabs != nullptr);
+            QCOMPARE(tabs->tabText(0), QStringLiteral("Tile Animations (3)"));
+            QCOMPARE(tabs->tabText(1), QStringLiteral("Charset Pixel Cycles (2)"));
+
+            auto find_button = [](QWidget* parent, const QString& text) -> QPushButton* {
+                for (QPushButton* const btn : parent->findChildren<QPushButton*>()) {
+                    if (btn->text() == text) {
+                        return btn;
+                    }
+                }
+                return nullptr;
+            };
+
+            // Verify horizontal IconMode filmstrip with 3 frames for Torch Flicker (28, 29, 30).
+            QListWidget* const filmstrip = tabs->widget(0)->findChild<QListWidget*>(QStringLiteral("animationFilmstripList"));
+            QVERIFY(filmstrip != nullptr);
+            QCOMPARE(filmstrip->viewMode(), QListView::IconMode);
+            QCOMPARE(filmstrip->count(), 3);
+
+            // Reorder frame 0 right -> frame order becomes (29, 28, 30).
+            filmstrip->setCurrentRow(0);
+            QPushButton* const move_right_btn = find_button(tabs->widget(0), QStringLiteral("▶"));
+            QVERIFY(move_right_btn != nullptr);
+            move_right_btn->click();
+            QCOMPARE(anim_dlg.animationSet().tileAnimations[0].frames[0].tileIndex, uint16_t { 29U });
+            QCOMPARE(anim_dlg.animationSet().tileAnimations[0].frames[1].tileIndex, uint16_t { 28U });
+
+            // Apply Duration to All Frames updates all 3 frames at once.
+            QPushButton* const apply_all_btn = find_button(tabs->widget(0), QStringLiteral("All"));
+            QVERIFY(apply_all_btn != nullptr);
+            const QList<QSpinBox*> tab0_spins = tabs->widget(0)->findChildren<QSpinBox*>();
+            QVERIFY(tab0_spins.size() >= 3); // Source, Tile, Duration
+            tab0_spins.last()->setValue(12);
+            apply_all_btn->click();
+            for (const vchar64::TileAnimationFrame& frame : anim_dlg.animationSet().tileAnimations[0].frames) {
+                QCOMPARE(frame.durationFrames, uint16_t { 12U });
+            }
+
+            // Double-clicking tile #0 in the inline Tileset Picker appends a 4th frame with tile 0,
+            // and right-clicking tile #1 sets Source Tile to 1.
+            QWidget* const tile_picker = tabs->widget(0)->findChild<QWidget*>(QStringLiteral("animationTilePicker"));
+            QVERIFY(tile_picker != nullptr);
+            const QPoint tile0_pos(20, 20);
+            const QPoint tile1_pos(64, 20);
+            QMouseEvent tile_dbl(QEvent::MouseButtonDblClick, QPointF(tile0_pos), QPointF(tile_picker->mapToGlobal(tile0_pos)), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(tile_picker, &tile_dbl);
+            QCOMPARE(anim_dlg.animationSet().tileAnimations[0].frames.size(), size_t { 4U });
+            QCOMPARE(anim_dlg.animationSet().tileAnimations[0].frames.back().tileIndex, uint16_t { 0U });
+            QTest::mouseClick(tile_picker, Qt::RightButton, Qt::NoModifier, tile1_pos);
+            QCOMPARE(anim_dlg.animationSet().tileAnimations[0].sourceTile, uint16_t { 1U });
+
+            // Tab 2: Multicolor 2-bit horizontal checkbox is disabled for Down, enabled for Left,
+            // and clicking char #5 in the inline Charset Picker assigns charIndex == 5.
+            tabs->setCurrentIndex(1);
+            QApplication::processEvents();
+            QCheckBox* const mc_check = tabs->widget(1)->findChild<QCheckBox*>();
+            QVERIFY(mc_check != nullptr);
+            QVERIFY(!mc_check->isEnabled()); // Canal Flow L scrolls Down
+            QPushButton* const left_dir_btn = find_button(tabs->widget(1), QStringLiteral("← Left"));
+            QVERIFY(left_dir_btn != nullptr);
+            left_dir_btn->click();
+            QVERIFY(mc_check->isEnabled());
+            QCOMPARE(anim_dlg.animationSet().charCycles[0].direction, vchar64::CycleDirection::kLeft);
+
+            QWidget* const char_picker = tabs->widget(1)->findChild<QWidget*>(QStringLiteral("animationCharPicker"));
+            QVERIFY(char_picker != nullptr);
+            const QPoint char5_pos(6 + 5 * 31 + 10, 16);
+            QTest::mouseClick(char_picker, Qt::LeftButton, Qt::NoModifier, char5_pos);
+            QCOMPARE(anim_dlg.animationSet().charCycles[0].charIndex, uint16_t { 5U });
+        }
+
+        // Case G: Upgraded MaterialPaletteDialog UX & menu placement — Edit Materials lives in Map menu
+        // (not Colors), Charset Painter left-click paints active material and right-click clears to 0.
+        {
+            QMenu* const map_menu = main_window->findChild<QMenu*>(QStringLiteral("menuMap"));
+            QMenu* const colors_menu = main_window->findChild<QMenu*>(QStringLiteral("menuColors"));
+            QVERIFY(map_menu != nullptr);
+            QVERIFY(colors_menu != nullptr);
+            auto menu_has_action = [](QMenu* menu, const QString& text) -> bool {
+                for (QAction* const act : menu->actions()) {
+                    if (act->text() == text) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            QVERIFY(menu_has_action(map_menu, QStringLiteral("Edit Materials...")));
+            QVERIFY(!menu_has_action(colors_menu, QStringLiteral("Edit Material Definitions...")));
+
+            std::unique_ptr<State> fortress = BuildFortressCompleteDemoState();
+            MaterialPaletteDialog mat_dlg(fortress.get(), main_window);
+            mat_dlg.show();
+            QApplication::processEvents();
+            QVERIFY(!mat_dlg.hasEditedCharMaterials());
+
+            QWidget* const painter = mat_dlg.findChild<QWidget*>(QStringLiteral("materialCharsetPainter"));
+            QVERIFY(painter != nullptr);
+            // Char #0 is Stone Floor (material 0). Left-clicking paints active material 1 (Solid).
+            const QPoint char0_pos(16, 16);
+            QTest::mouseClick(painter, Qt::LeftButton, Qt::NoModifier, char0_pos);
+            QVERIFY(mat_dlg.hasEditedCharMaterials());
+            QCOMPARE(mat_dlg.resultCharMaterials()[0], uint8_t { 1U });
+
+            // Right-clicking char #0 clears it back to 0 (Air).
+            QTest::mouseClick(painter, Qt::RightButton, Qt::NoModifier, char0_pos);
+            QCOMPARE(mat_dlg.resultCharMaterials()[0], uint8_t { 0U });
+            QVERIFY(!mat_dlg.hasEditedCharMaterials());
         }
     }
 }

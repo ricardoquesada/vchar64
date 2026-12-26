@@ -36,7 +36,7 @@ In C64 games, collision code indexes a 256-byte table by character screen code (
 1. Click a solid wall or rock glyph in the **Charset** dock (bottom-right).
 2. In the **Charset** toolbar, open the **Material:** dropdown and select **`1: Solid`** (red swatch).
 3. Select a water or trench glyph and assign **`4: Water`** or **`3: Hazard`**.
-4. Click the `...` button beside **Material:** (or select `Colors -> Edit Material Definitions...`) to rename IDs `0–15` and change overlay colors.
+4. Click the `...` button beside **Material:** (or select `Map -> Edit Materials...`) to rename IDs `0–15`, change overlay colors, or bulk-paint materials across the charset.
 5. Press ++m++ (or click the eye icon on the Map toolbar) to toggle **Material Vision**. Color overlays appear on **Map**, **Tileset**, and **Charset** at once.
 
 ![Material Vision Overlay](assets/screenshot_material_vision.png)

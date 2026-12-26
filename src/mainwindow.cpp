@@ -1902,6 +1902,8 @@ void MainWindow::createActions()
     _actionFindCharUsage = _ui->menuMap->addAction(tr("Find Current Char in Tileset && Map"));
     connect(_actionFindCharUsage, &QAction::triggered, this, &MainWindow::findCurrentCharUsage);
     _ui->menuMap->addSeparator();
+    _actionEditMaterials = _ui->menuMap->addAction(tr("Edit Materials..."));
+    connect(_actionEditMaterials, &QAction::triggered, this, &MainWindow::runMaterialPaletteDialog);
     _actionEditTerrainSets = _ui->menuMap->addAction(tr("Edit Terrain Sets..."));
     _actionEditTerrainSets->setIconVisibleInMenu(false);
     _actionEditTerrainSets->setToolTip(tr("Edit Terrain Sets (Autotiling)..."));
@@ -1963,10 +1965,6 @@ void MainWindow::createActions()
             state->charDeleteAt(state->getCharIndex());
         }
     });
-
-    _ui->menuColors->addSeparator();
-    _actionEditMaterials = _ui->menuColors->addAction(tr("Edit Material Definitions..."));
-    connect(_actionEditMaterials, &QAction::triggered, this, &MainWindow::runMaterialPaletteDialog);
 
     // Colors -> Palette: Luminance order + Custom VICE .vpl import.
     _ui->menuPalette->addSeparator();
@@ -2635,9 +2633,22 @@ void MainWindow::runMaterialPaletteDialog()
     if (!isLiveSessionState(target_state)) {
         return;
     }
-    MaterialPaletteDialog dialog(target_state->materialPalette(), this);
+    MaterialPaletteDialog dialog(target_state.data(), this);
     if (dialog.exec() == QDialog::Accepted && isLiveSessionState(target_state)) {
-        target_state->setMaterialPalette(dialog.resultPalette());
+        const vchar64::MaterialPalette new_palette = dialog.resultPalette();
+        const bool palette_changed = (new_palette != target_state->materialPalette());
+        const bool materials_changed = dialog.hasEditedCharMaterials();
+        if (palette_changed && materials_changed) {
+            QUndoStack* const undo_stack = target_state->getUndoStack();
+            undo_stack->beginMacro(tr("Edit Materials"));
+            target_state->setMaterialPalette(new_palette);
+            target_state->replaceCharMaterials(dialog.resultCharMaterials());
+            undo_stack->endMacro();
+        } else if (palette_changed) {
+            target_state->setMaterialPalette(new_palette);
+        } else if (materials_changed) {
+            target_state->replaceCharMaterials(dialog.resultCharMaterials());
+        }
     }
 }
 

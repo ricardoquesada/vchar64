@@ -35,18 +35,18 @@ Materials attach gameplay physics directly to **character glyphs** (max `256` by
 
 VChar64 provides five defaults (`1: Solid`, `2: Platform`, `3: Hazard`, `4: Water`, `5: Ladder`). ID `0` stays transparent (`Air / None`) so empty background cells stay uncluttered.
 
-To rename materials, change overlay colors, or name slots `6–15`:
+To rename materials, change overlay colors, load genre presets, or bulk-paint materials across your charset:
 
-1. Click the **`...`** button beside the **Material:** dropdown in the **Charset** toolbar (or select `Colors -> Edit Material Definitions...`).
-2. Edit a material's **Name** (up to 32 ASCII characters).
-3. Click its **Color** swatch to choose its Material Vision tint.
-4. Check the **Export Constant** column as it updates live (for example, `"One-Way"` becomes `MAT_ONE_WAY`).
-5. Click **OK** to save your material definitions to the project (undoable with ++ctrl+z++).
+1. Click the **`...`** button beside the **Material:** dropdown in the **Charset** toolbar (or select **`Map -> Edit Materials...`**).
+2. Edit any material's **Name** (`0–15`, up to 32 ASCII characters), click its **Color** swatch to choose a Material Vision tint, or pick a starter set from **Presets** (*Platformer*, *Top-Down RPG / Fortress*, or *Shoot-'em-Up*).
+3. Check the **Export Constant** column as it updates live (for example, `"Bridge"` becomes `MAT_BRIDGE`, with warnings if two IDs collide) alongside each material's live assigned **Chars** count.
+4. Click any material ID (`0..15`) on the left to select it as your brush, then **Left-click or drag** across the **Charset Material Painter** on the right to bulk-paint characters (**Right-click or drag** clears back to `0: Air`). Check **Isolate selected material** to audit all glyphs using that ID.
+5. Click **OK** to save definitions and painted character assignments in one undoable step (++ctrl+z++).
 
-![Material Definitions Dialog](assets/screenshot_material_dialog.png)
+![Material Editor Dialog](assets/screenshot_material_dialog.png)
 
 /// caption
-Material Definitions (`Colors -> Edit Material Definitions...`) mapping 4-bit IDs `0–15` to colors, names, and exported `MAT_*` constants in [`examples/demo_fortress_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_complete.vchar64proj).
+Material Editor (`Map -> Edit Materials...`) mapping 4-bit IDs `0–15` to colors, names, live `MAT_*` constants, and an interactive `16×16` Charset Material Painter in [`examples/demo_fortress_complete.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_complete.vchar64proj).
 ///
 
 ### 2. Assign Materials to Characters
