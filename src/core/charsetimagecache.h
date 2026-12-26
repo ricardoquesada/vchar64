@@ -17,6 +17,7 @@ limitations under the License.
 #ifndef VCHAR64_CORE_CHARSETIMAGECACHE_H_
 #define VCHAR64_CORE_CHARSETIMAGECACHE_H_
 
+#include <array>
 #include <bitset>
 #include <cstdint>
 
@@ -66,9 +67,11 @@ public:
     // update.
     void markTileDirty(const State& state, int tileIndex) noexcept;
 
-    // Returns the glyph sheet for `state`, rebuilding or patching dirty glyphs
-    // if stale. The returned reference remains valid until the next `sync()`.
-    const QImage& sync(const State& state);
+    // Returns the glyph sheet for `state` (optionally using `roomIndex`'s
+    // per-room VIC-II color overrides when `roomIndex >= 0`), rebuilding or
+    // patching dirty glyphs if stale. The returned reference remains valid
+    // until the next `sync()`.
+    const QImage& sync(const State& state, int roomIndex = -1);
 
     // Returns true if the most recent `sync()` performed a full sheet rebuild
     // (intended for testing).
@@ -95,6 +98,7 @@ private:
     int _cachedInterleaved = 0;
     State::TileLayoutMode _cachedLayoutMode = State::TILE_LAYOUT_FORMULA;
     uint64_t _cachedTileTableRevision = 0ULL;
+    std::array<int, State::PEN_MAX> _cachedRegisterColors { -1, -1, -1, -1, -1 };
     std::bitset<State::kMaxBitmapChars> _dirtyChars { };
     bool _allDirty = true;
     bool _lastSyncRebuilt = false;

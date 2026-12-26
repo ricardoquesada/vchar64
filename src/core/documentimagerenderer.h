@@ -36,7 +36,10 @@ public:
     // (`256 x (ceil(activeCharCount() / 32) * 8)` pixels). When
     // `transparentBackground` is true, background pen (`00` / `0`) pixels emit
     // `alpha == 0`.
-    [[nodiscard]] static QImage renderCharset(const State& state, bool transparentBackground = false);
+    [[nodiscard]] static QImage renderCharset(
+        const State& state,
+        bool transparentBackground = false,
+        int roomIndex = -1);
 
     // Renders all active tiles arranged in `max(1, 32 / tw)` columns. When
     // `transparentBackground` is true, background pen pixels emit `alpha == 0`.
@@ -60,7 +63,8 @@ public:
         const State& state,
         QImage& image,
         const std::vector<int>& charIndices,
-        bool transparentBackground = false);
+        bool transparentBackground = false,
+        int roomIndex = -1);
 
     // Rasterizes a single 8x8 character glyph (`charIndex`) into `image` at
     // `(destPixelX, destPixelY)`. Supports `QImage::Format_ARGB32` and
@@ -77,7 +81,8 @@ public:
         int tileIndex,
         bool transparentBackground = false,
         int forcedForegroundColor = -1,
-        int forcedScreenColor = -1);
+        int forcedScreenColor = -1,
+        int roomIndex = -1);
 
     // Rasterizes a caller-supplied 8-byte glyph (`glyphBytes`, such as an
     // evaluated pixel-cycled animation frame) into `target` at `(destX, destY)`

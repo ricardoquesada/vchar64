@@ -81,6 +81,7 @@ signals:
     void terrainSetsUpdated();
     void roomGridUpdated();
     void roomColorOverridesUpdated(int mapIndex);
+    void activeRoomChanged(int roomIndex);
     void entityLayerUpdated();
     void animationsUpdated();
     void hardwareProfileUpdated();

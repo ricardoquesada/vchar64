@@ -520,7 +520,7 @@ int MapWidget::currentRoomIndex() const noexcept
 
 bool MapWidget::selectRoom(int room_index, bool center_viewport)
 {
-    const State* const state = _activeState.data();
+    State* const state = _activeState.data();
     if (state == nullptr) {
         return false;
     }
@@ -537,6 +537,7 @@ bool MapWidget::selectRoom(int room_index, bool center_viewport)
     _cursorPos = room_rect.topLeft();
     _selection.active = true;
     _selection.size = room_rect.size();
+    state->setActiveRoomIndex(room_index);
     reportSelectionSize();
     if (center_viewport) {
         const int tile_pixel_width = std::max(1, _tileSize.width()) * 8;
@@ -1428,6 +1429,12 @@ void MapWidget::mousePressEvent(QMouseEvent* event)
     }
     _draggingContent = true;
     const QPoint cell = *pressed_cell;
+    if (state->activeRoomIndex() >= 0) {
+        const int clicked_room = state->roomIndexForCell(cell);
+        if (clicked_room >= 0) {
+            state->setActiveRoomIndex(clicked_room);
+        }
+    }
 
     if (_mode == ENTITY_MODE) {
         _cursorPos = cell;
@@ -1962,6 +1969,7 @@ void MapWidget::keyPressEvent(QKeyEvent* event)
     if (_cursorPos != old_cursor_pos
         || _selection.active != old_selecting
         || _selection.size != old_selecting_size) {
+        syncActiveRoomFromCursor();
         ensureContentVisible(cellContentRect(_cursorPos));
         reportSelectionSize();
         update();
@@ -2096,6 +2104,18 @@ void MapWidget::applyModeCursor()
     case TEXT_MODE:
         setCursor(Qt::IBeamCursor);
         break;
+    }
+}
+
+void MapWidget::syncActiveRoomFromCursor()
+{
+    State* const state = _activeState.data();
+    if (state == nullptr || state->activeRoomIndex() < 0) {
+        return;
+    }
+    const int room_index = state->roomIndexForCell(_cursorPos);
+    if (room_index >= 0) {
+        state->setActiveRoomIndex(room_index);
     }
 }
 
@@ -2751,12 +2771,21 @@ void MapWidget::paintRoomGrid(
                 const int room_index = room_y * rooms_x + room_x;
                 const State::RoomColorOverride* const room_override = state.roomColorOverride(-1, room_index);
                 const bool has_custom_colors = (room_override != nullptr);
+                const bool is_active_room = (room_index == state.activeRoomIndex());
                 const QRectF badge_rect = RoomBadgeContentRect(
                     room_x, room_y, room_width_px, room_height_px, has_custom_colors);
-                painter.setPen(Qt::NoPen);
-                painter.setBrush(QColor(18, 42, 46, 195));
+                if (is_active_room) {
+                    QPen active_badge_pen(QColor(255, 224, 102, 245));
+                    active_badge_pen.setWidthF(1.5);
+                    active_badge_pen.setCosmetic(true);
+                    painter.setPen(active_badge_pen);
+                    painter.setBrush(QColor(34, 72, 78, 225));
+                } else {
+                    painter.setPen(Qt::NoPen);
+                    painter.setBrush(QColor(18, 42, 46, 195));
+                }
                 painter.drawRoundedRect(badge_rect, 2.0, 2.0);
-                painter.setPen(QColor(150, 245, 235, 245));
+                painter.setPen(is_active_room ? QColor(255, 245, 196, 255) : QColor(150, 245, 235, 245));
                 const QRectF text_rect = has_custom_colors
                     ? QRectF(badge_rect.left() + 1.0, badge_rect.top(), 20.0, badge_rect.height())
                     : badge_rect;

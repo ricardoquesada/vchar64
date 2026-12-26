@@ -446,7 +446,10 @@ void DrawTileToImageForMap(
 
 } // namespace
 
-QImage DocumentImageRenderer::renderCharset(const State& state, bool transparent_background)
+QImage DocumentImageRenderer::renderCharset(
+    const State& state,
+    bool transparent_background,
+    int room_index)
 {
     constexpr int kColumns = 32;
     const int active_chars = std::max(1, state.activeCharCount());
@@ -456,7 +459,7 @@ QImage DocumentImageRenderer::renderCharset(const State& state, bool transparent
     if (image.isNull()) {
         return QImage { };
     }
-    image.fill(ResolveBackgroundRgb(state, transparent_background));
+    image.fill(ResolveBackgroundRgb(state, transparent_background, -1, room_index));
 
     const bool is_per_tile = (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_TILE);
     const bool needs_arbitrary_lookup = is_per_tile && state.isArbitraryTileLayout();
@@ -477,7 +480,17 @@ QImage DocumentImageRenderer::renderCharset(const State& state, bool transparent
         } else if (is_per_tile) {
             tile_index = state.getTileIndexFromCharIndex(char_index);
         }
-        drawCharToImage(state, image, col * 8, row * 8, char_index, tile_index, transparent_background);
+        drawCharToImage(
+            state,
+            image,
+            col * 8,
+            row * 8,
+            char_index,
+            tile_index,
+            transparent_background,
+            -1,
+            -1,
+            room_index);
     }
     return image;
 }
@@ -601,7 +614,8 @@ void DocumentImageRenderer::drawCharsetChars(
     const State& state,
     QImage& image,
     const std::vector<int>& char_indices,
-    bool transparent_background)
+    bool transparent_background,
+    int room_index)
 {
     constexpr int kColumns = 32;
     if (image.isNull() || char_indices.empty()) {
@@ -631,7 +645,17 @@ void DocumentImageRenderer::drawCharsetChars(
         } else if (is_per_tile) {
             tile_index = state.getTileIndexFromCharIndex(char_index);
         }
-        drawCharToImage(state, image, col * 8, row * 8, char_index, tile_index, transparent_background);
+        drawCharToImage(
+            state,
+            image,
+            col * 8,
+            row * 8,
+            char_index,
+            tile_index,
+            transparent_background,
+            -1,
+            -1,
+            room_index);
     }
 }
 
@@ -644,7 +668,8 @@ void DocumentImageRenderer::drawCharToImage(
     int tile_index,
     bool transparent_background,
     int forced_foreground_color,
-    int forced_screen_color)
+    int forced_screen_color,
+    int room_index)
 {
     const ResolvedCharColors colors = ResolveCharColors(
         state,
@@ -652,7 +677,9 @@ void DocumentImageRenderer::drawCharToImage(
         tile_index,
         transparent_background,
         forced_foreground_color,
-        forced_screen_color);
+        forced_screen_color,
+        -1,
+        room_index);
     BlitCharWithResolvedColors(state, image, dest_pixel_x, dest_pixel_y, char_index, colors);
 }
 

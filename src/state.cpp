@@ -1045,6 +1045,7 @@ void State::reset()
     _materialPalette = vchar64::MaterialPalette::makeDefault();
     _terrainSets.clear();
     _roomGrid = { };
+    _activeRoomIndex = -1;
     _entityTypes.clear();
     _animationSet = { };
     _hardwarePlatform = vchar64::HardwarePlatform::kC64VicII;
@@ -1961,6 +1962,110 @@ void State::clearRoomColorOverridesForMap(int map_index)
         }
     }
     _undoStack->endMacro();
+}
+
+int State::activeRoomIndex() const noexcept
+{
+    if (!_roomGrid.enabled || _activeRoomIndex < 0) {
+        return -1;
+    }
+    if (_activeRoomIndex >= roomCountForMap()) {
+        return -1;
+    }
+    return _activeRoomIndex;
+}
+
+void State::setActiveRoomIndex(int room_index)
+{
+    int next_room = -1;
+    if (_roomGrid.enabled && room_index >= 0) {
+        const int count = roomCountForMap();
+        if (count > 0) {
+            next_room = std::clamp(room_index, 0, count - 1);
+        }
+    }
+    if (_activeRoomIndex == next_room) {
+        return;
+    }
+    _activeRoomIndex = next_room;
+    emit activeRoomChanged(_activeRoomIndex);
+}
+
+bool State::isRoomRegisterPen(int pen) const noexcept
+{
+    if (pen < 0 || pen >= PEN_MAX) {
+        return false;
+    }
+    if (pen == PEN_BACKGROUND || pen == PEN_BACKGROUND3) {
+        return true;
+    }
+    if (pen == PEN_FOREGROUND) {
+        return (_foregroundColorMode == FOREGROUND_COLOR_GLOBAL);
+    }
+    // PEN_MULTICOLOR1 / PEN_MULTICOLOR2 are global VIC-II registers ($D022/$D023)
+    // in Text/ECM modes, and global fallback Screen RAM in Bitmap GLOBAL mode.
+    if (isBitmapMode()) {
+        return (_foregroundColorMode == FOREGROUND_COLOR_GLOBAL);
+    }
+    return true;
+}
+
+int State::getDisplayColorForPen(int pen, int tile_index) const noexcept
+{
+    if (pen < 0 || pen >= PEN_MAX) {
+        return 0;
+    }
+    const int active_room = activeRoomIndex();
+    if (active_room >= 0 && isRoomRegisterPen(pen)) {
+        return static_cast<int>(effectivePenColorForRoom(pen, active_room));
+    }
+    return getColorForPen(pen, tile_index);
+}
+
+int State::getDisplayColorForPenForChar(int pen, int char_index) const noexcept
+{
+    if (pen < 0 || pen >= PEN_MAX) {
+        return 0;
+    }
+    const int active_room = activeRoomIndex();
+    if (active_room >= 0 && isRoomRegisterPen(pen)) {
+        return static_cast<int>(effectivePenColorForRoom(pen, active_room));
+    }
+    return getColorForPenForChar(pen, char_index);
+}
+
+bool State::shouldBeDisplayedInMulticolorInActiveRoom(int tile_index) const noexcept
+{
+    if (_characterMode == CHARACTER_MODE_BITMAP_MULTICOLOR) {
+        return true;
+    }
+    if (_characterMode != CHARACTER_MODE_MULTICOLOR) {
+        return false;
+    }
+    if (_foregroundColorMode == FOREGROUND_COLOR_GLOBAL) {
+        const int active_room = activeRoomIndex();
+        if (active_room >= 0) {
+            return effectivePenColorForRoom(PEN_FOREGROUND, active_room) >= 8U;
+        }
+    }
+    return shouldBeDisplayedInMulticolor2(tile_index);
+}
+
+bool State::shouldBeDisplayedInMulticolorForCharInActiveRoom(int char_index) const noexcept
+{
+    if (_characterMode == CHARACTER_MODE_BITMAP_MULTICOLOR) {
+        return true;
+    }
+    if (_characterMode != CHARACTER_MODE_MULTICOLOR) {
+        return false;
+    }
+    if (_foregroundColorMode == FOREGROUND_COLOR_GLOBAL) {
+        const int active_room = activeRoomIndex();
+        if (active_room >= 0) {
+            return effectivePenColorForRoom(PEN_FOREGROUND, active_room) >= 8U;
+        }
+    }
+    return shouldBeDisplayedInMulticolorForChar(char_index);
 }
 
 void State::setRoomGrid(const RoomGridConfig& config)
@@ -3505,6 +3610,7 @@ bool State::assignImportedBuffers(
     _materialPalette = vchar64::MaterialPalette::makeDefault();
     _terrainSets.clear();
     _roomGrid = { };
+    _activeRoomIndex = -1;
     _entityTypes.clear();
     _animationSet = { };
     _hardwarePlatform = vchar64::HardwarePlatform::kC64VicII;
@@ -4857,11 +4963,16 @@ void State::_setMapIndex(int map_index)
     }
 
     _mapIndex = clamped_index;
+    const bool had_active_room = (_activeRoomIndex != -1);
+    _activeRoomIndex = -1;
     if (static_cast<size_t>(_mapIndex) < _mapSizes.size() && _mapSizes[static_cast<size_t>(_mapIndex)].isValid()) {
         _mapSize = _mapSizes[static_cast<size_t>(_mapIndex)];
     }
 
     emit mapIndexUpdated(_mapIndex);
+    if (had_active_room) {
+        emit activeRoomChanged(-1);
+    }
     if (_mapSize != prev_size) {
         emit mapSizeUpdated();
     }
@@ -6613,7 +6724,17 @@ void State::_setRoomColorOverride(int map_index, int room_index, const RoomColor
 void State::_setRoomGrid(const RoomGridConfig& config)
 {
     _roomGrid = config;
+    const int prev_active_room = _activeRoomIndex;
+    if (!_roomGrid.enabled) {
+        _activeRoomIndex = -1;
+    } else if (_activeRoomIndex >= 0) {
+        const int count = roomCountForMap();
+        _activeRoomIndex = (count > 0) ? std::clamp(_activeRoomIndex, 0, count - 1) : -1;
+    }
     emit roomGridUpdated();
+    if (_activeRoomIndex != prev_active_room) {
+        emit activeRoomChanged(_activeRoomIndex);
+    }
     emit contentsChanged();
 }
 

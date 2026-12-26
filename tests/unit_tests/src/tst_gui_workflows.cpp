@@ -118,6 +118,7 @@ limitations under the License.
 #include "colorrectwidget.h"
 #include "core/animation.h"
 #include "core/asmdialect.h"
+#include "core/charsetimagecache.h"
 #include "core/entitylayer.h"
 #include "core/hardwareprofile.h"
 #include "core/keymap.h"
@@ -10147,6 +10148,75 @@ void TestGuiWorkflows::testMapPropertiesPerRoomColorsAndCanvasRendering()
     QApplication::processEvents();
     QCOMPARE(room_edit_spy.count(), 1);
     QCOMPARE(room_edit_spy.at(0).at(0).toInt(), 0);
+
+    // 6. Verify live Colors dock Room Palette scope bar + dock color synchronization +
+    //    zero-modal direct palette editing on active rooms.
+    auto* const room_palette_group = main_window->findChild<QWidget*>(QStringLiteral("roomPaletteGroup"));
+    auto* const room_combo = main_window->findChild<QComboBox*>(QStringLiteral("comboBoxColorRoom"));
+    auto* const room_status_label = main_window->findChild<QLabel*>(QStringLiteral("labelRoomPaletteStatus"));
+    auto* const reset_room_btn = main_window->findChild<QToolButton*>(QStringLiteral("btnResetRoomColors"));
+    QVERIFY(room_palette_group != nullptr && room_palette_group->isVisible());
+    QVERIFY(room_combo != nullptr);
+    QVERIFY(room_status_label != nullptr);
+    QVERIFY(reset_room_btn != nullptr);
+
+    // R0 was activated by clicking its badge above: Colors dock & caches must show R0 (BG=6 Blue).
+    QCOMPARE(state->activeRoomIndex(), 0);
+    QCOMPARE(room_combo->currentIndex(), 1);
+    QCOMPARE(Palette::getColorForPen(state, State::PEN_BACKGROUND), Palette::getColor(6));
+    QVERIFY(reset_room_btn->isEnabled());
+
+    // Render Charset & TileAtlas caches for active room 0 vs Map Default (-1):
+    // Char 0 is 0x00 (pure BG), so pixel (0, 0) must be Blue (6) for R0 and Dark Grey (11) for Map Default.
+    {
+        CharsetImageCache charset_cache;
+        const QImage r0_charset = charset_cache.sync(*state, state->activeRoomIndex());
+        QCOMPARE(r0_charset.pixel(0, 0), Palette::getColor(6).rgba());
+        const QImage default_charset = charset_cache.sync(*state, -1);
+        QCOMPARE(default_charset.pixel(0, 0), Palette::getColor(11).rgba());
+
+        TileAtlasCache tile_cache;
+        tile_cache.sync(*state, state->activeRoomIndex());
+        QCOMPARE(tile_cache.atlasImage().pixel(0, 0), Palette::getColor(6).rgba());
+        tile_cache.sync(*state, -1);
+        QCOMPARE(tile_cache.atlasImage().pixel(0, 0), Palette::getColor(11).rgba());
+    }
+
+    // Live-edit R0's Background directly via applyPaletteColor (no modal dialog!):
+    // R0 changes to Green (5), while Map Default (11) and R1 (11) remain untouched.
+    main_window->applyPaletteColor(State::PEN_BACKGROUND, 5);
+    QApplication::processEvents();
+    QCOMPARE(state->effectivePenColorForRoom(State::PEN_BACKGROUND, 0), uint8_t { 5U });
+    QCOMPARE(state->effectivePenColorForRoom(State::PEN_BACKGROUND, 1), uint8_t { 11U });
+    QCOMPARE(state->getGlobalColorForPen(State::PEN_BACKGROUND), 11);
+    QCOMPARE(Palette::getColorForPen(state, State::PEN_BACKGROUND), Palette::getColor(5));
+
+    // Switch Colors dock combo to R1 (Inherited), then click a BG color -> auto-creates R1 override!
+    room_combo->setCurrentIndex(2); // R1
+    QApplication::processEvents();
+    QCOMPARE(state->activeRoomIndex(), 1);
+    QCOMPARE(Palette::getColorForPen(state, State::PEN_BACKGROUND), Palette::getColor(11));
+    QVERIFY(!reset_room_btn->isEnabled());
+
+    main_window->applyPaletteColor(State::PEN_BACKGROUND, 3); // Cyan
+    QApplication::processEvents();
+    QVERIFY(state->roomColorOverride(-1, 1) != nullptr);
+    QCOMPARE(state->effectivePenColorForRoom(State::PEN_BACKGROUND, 1), uint8_t { 3U });
+    QCOMPARE(state->getGlobalColorForPen(State::PEN_BACKGROUND), 11);
+    QVERIFY(reset_room_btn->isEnabled());
+
+    // Clicking Reset in the Colors dock reverts R1 back to Inherited (BG=11).
+    reset_room_btn->click();
+    QApplication::processEvents();
+    QVERIFY(state->roomColorOverride(-1, 1) == nullptr);
+    QCOMPARE(Palette::getColorForPen(state, State::PEN_BACKGROUND), Palette::getColor(11));
+    QVERIFY(!reset_room_btn->isEnabled());
+
+    // Switching back to Map Default (index 0) deactivates room scope cleanly.
+    room_combo->setCurrentIndex(0);
+    QApplication::processEvents();
+    QCOMPARE(state->activeRoomIndex(), -1);
+    QCOMPARE(Palette::getColorForPen(state, State::PEN_BACKGROUND), Palette::getColor(11));
 }
 
 QTEST_MAIN(TestGuiWorkflows)

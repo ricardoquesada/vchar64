@@ -80,7 +80,7 @@ void CharsetImageCache::markTileDirty(const State& state, int tile_index) noexce
     }
 }
 
-const QImage& CharsetImageCache::sync(const State& state)
+const QImage& CharsetImageCache::sync(const State& state, int room_index)
 {
     const int active_palette = Palette::activePalette();
     const State::CharacterMode char_mode = state.characterMode();
@@ -88,6 +88,13 @@ const QImage& CharsetImageCache::sync(const State& state)
     const int active_chars = std::clamp(state.activeCharCount(), 1, State::kMaxBitmapChars);
     const State::TileProperties tile_properties = state.getTileProperties();
     const uint64_t tile_table_revision = state.tileTableRevision();
+
+    std::array<int, State::PEN_MAX> register_colors { };
+    for (int pen = 0; pen < State::PEN_MAX; ++pen) {
+        register_colors[static_cast<size_t>(pen)] = (room_index >= 0)
+            ? static_cast<int>(state.effectivePenColorForRoom(pen, room_index))
+            : state.getGlobalColorForPen(pen);
+    }
 
     const bool tile_context_affects_charset = (foreground_mode == State::FOREGROUND_COLOR_PER_TILE);
     const bool tile_context_changed = tile_context_affects_charset
@@ -103,6 +110,7 @@ const QImage& CharsetImageCache::sync(const State& state)
         || _cachedCharacterMode != char_mode
         || _cachedFgMode != foreground_mode
         || _cachedActiveCharCount != active_chars
+        || _cachedRegisterColors != register_colors
         || tile_context_changed;
 
     _lastSyncRebuilt = needs_full_rebuild;
@@ -110,7 +118,7 @@ const QImage& CharsetImageCache::sync(const State& state)
         // Reuse the export renderer so the dock and PNG export always agree pixel-for-pixel.
         // Because all VIC-II palette colors are opaque (alpha == 255), reinterpreting straight
         // ARGB32 as premultiplied ARGB32 is bit-identical and avoids an extra full-image copy.
-        _image = DocumentImageRenderer::renderCharset(state, false);
+        _image = DocumentImageRenderer::renderCharset(state, false, room_index);
         if (!_image.isNull() && !_image.reinterpretAsFormat(QImage::Format_ARGB32_Premultiplied)) {
             _image = _image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
         }
@@ -123,6 +131,7 @@ const QImage& CharsetImageCache::sync(const State& state)
         _cachedInterleaved = tile_properties.interleaved;
         _cachedLayoutMode = tile_properties.layoutMode;
         _cachedTileTableRevision = tile_table_revision;
+        _cachedRegisterColors = register_colors;
         _dirtyChars.reset();
         _allDirty = false;
         _lastSyncedCharCount = active_chars;
@@ -167,7 +176,7 @@ const QImage& CharsetImageCache::sync(const State& state)
             dirty_indices.push_back(char_index);
         }
     }
-    DocumentImageRenderer::drawCharsetChars(state, _image, dirty_indices, false);
+    DocumentImageRenderer::drawCharsetChars(state, _image, dirty_indices, false, room_index);
     _dirtyChars.reset();
     _lastSyncedCharCount = static_cast<int>(dirty_indices.size());
     return _image;

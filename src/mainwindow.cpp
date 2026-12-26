@@ -63,6 +63,7 @@ limitations under the License.
 #include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QInputDialog>
@@ -641,6 +642,26 @@ void MainWindow::applyPaletteColor(int pen, int color)
     }
 
     const int masked_color = static_cast<int>(static_cast<unsigned int>(color) & 0x0FU);
+    // When a Room Grid room is active in the Colors dock, clicking a swatch for
+    // a room-register pen directly updates that room's per-room color override
+    // (auto-seeding from inherited colors if needed) with full undo support.
+    const int active_room = state->activeRoomIndex();
+    if (active_room >= 0 && state->isRoomRegisterPen(pen)) {
+        const uint8_t current_room_color = state->effectivePenColorForRoom(pen, active_room);
+        const bool already_overridden = (state->roomColorOverride(-1, active_room) != nullptr);
+        if (already_overridden && static_cast<int>(current_room_color) == masked_color) {
+            return;
+        }
+        State::RoomColorOverride next_override;
+        next_override.enabled = true;
+        for (int p = 0; p < State::PEN_MAX; ++p) {
+            next_override.penColors[static_cast<size_t>(p)] = state->effectivePenColorForRoom(p, active_room);
+        }
+        next_override.penColors[static_cast<size_t>(pen)] = static_cast<uint8_t>(masked_color);
+        state->setRoomColorOverride(state->getMapIndex(), active_room, next_override);
+        return;
+    }
+
     // Only recolor map cells when clicking a per-cell pen swatch while MapWidget
     // is the active editor in selection mode under `One Per Char`.
     const bool is_bitmap_screen_pen = state->isBitmapMode()
@@ -1126,13 +1147,13 @@ void MainWindow::onColorPropertiesUpdated(int pen)
     const int tile_index = state->getTileIndex();
     const int char_index = state->getCharIndex();
     int displayed_color = is_per_char_def
-        ? state->getColorForPenForChar(pen, char_index)
-        : state->getColorForPen(pen, tile_index);
+        ? state->getDisplayColorForPenForChar(pen, char_index)
+        : state->getDisplayColorForPen(pen, tile_index);
     const int raw_color_number = displayed_color;
     const bool text_multicolor_enabled = state->isMulticolorMode()
         && (is_per_char_def
-                ? state->shouldBeDisplayedInMulticolorForChar(char_index)
-                : state->shouldBeDisplayedInMulticolor2(tile_index));
+                ? state->shouldBeDisplayedInMulticolorForCharInActiveRoom(char_index)
+                : state->shouldBeDisplayedInMulticolorInActiveRoom(tile_index));
     if (text_multicolor_enabled && pen == State::PEN_FOREGROUND) {
         displayed_color %= 8;
     }
@@ -1447,6 +1468,7 @@ void MainWindow::createActions()
     for (ColorRectWidget* swatch : color_swatches) {
         connect(swatch, &ColorRectWidget::penClicked, this, &MainWindow::activateRadioButtonIndex);
     }
+    setupColorRoomControls();
 
     _ui->actionPreferences->setMenuRole(QAction::PreferencesRole);
     _ui->actionPreferences->setShortcut(QKeySequence::Preferences);
@@ -2245,7 +2267,7 @@ void MainWindow::wireActiveDocumentRelay()
         relay,
         &ActiveDocumentRelay::roomGridUpdated,
         this,
-        &MainWindow::updateRoomActions);
+        &MainWindow::onActiveRoomContextChanged);
     connect(
         relay,
         &ActiveDocumentRelay::roomColorOverridesUpdated,
@@ -2255,7 +2277,12 @@ void MainWindow::wireActiveDocumentRelay()
         relay,
         &ActiveDocumentRelay::roomColorOverridesUpdated,
         this,
-        [this](int) { updateRoomActions(); });
+        [this](int) { onActiveRoomContextChanged(); });
+    connect(
+        relay,
+        &ActiveDocumentRelay::activeRoomChanged,
+        this,
+        [this](int) { onActiveRoomContextChanged(); });
     connect(
         relay,
         &ActiveDocumentRelay::entityLayerUpdated,
@@ -3901,7 +3928,10 @@ void MainWindow::updateRoomActions()
     const bool has_state = (state != nullptr);
     const bool grid_enabled = has_state && state->roomGrid().enabled;
     const int room_count = grid_enabled ? state->roomCountForMap() : 0;
-    const int current_room = grid_enabled ? _ui->mapWidget->currentRoomIndex() : -1;
+    const int active_room = grid_enabled ? state->activeRoomIndex() : -1;
+    const int current_room = (active_room >= 0)
+        ? active_room
+        : (grid_enabled ? _ui->mapWidget->currentRoomIndex() : -1);
     const bool has_current_room = (current_room >= 0);
     const bool has_multiple_rooms = (room_count > 1);
     const bool current_room_has_override = has_current_room
@@ -3960,6 +3990,215 @@ void MainWindow::updateRoomActions()
                 ? tr("Reset Room R%1 Colors").arg(current_room)
                 : tr("Reset Room Colors"));
     }
+    syncRoomPaletteDockControls();
+}
+
+void MainWindow::setupColorRoomControls()
+{
+    if (_ui == nullptr || _ui->verticalLayout_4 == nullptr) {
+        return;
+    }
+
+    _roomPaletteGroup = new QGroupBox(tr("Room Palette"), _ui->dockWidgetContents_colors);
+    _roomPaletteGroup->setObjectName(QStringLiteral("roomPaletteGroup"));
+    _roomPaletteGroup->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
+    auto* const group_layout = new QVBoxLayout(_roomPaletteGroup);
+    group_layout->setContentsMargins(6, 6, 6, 6);
+    group_layout->setSpacing(4);
+
+    // Row 1: [<] [ Map Default / Room R0 (Custom) v ] [>]
+    auto* const picker_row = new QHBoxLayout();
+    picker_row->setContentsMargins(0, 0, 0, 0);
+    picker_row->setSpacing(3);
+
+    _btnPrevColorRoom = new QToolButton(_roomPaletteGroup);
+    _btnPrevColorRoom->setObjectName(QStringLiteral("btnPrevColorRoom"));
+    _btnPrevColorRoom->setArrowType(Qt::LeftArrow);
+    _btnPrevColorRoom->setFixedSize(22, 22);
+    _btnPrevColorRoom->setToolTip(tr("Previous Room"));
+    connect(_btnPrevColorRoom, &QToolButton::clicked, this, [this]() {
+        navigateRoomBy(-1);
+    });
+
+    _comboBoxColorRoom = new QComboBox(_roomPaletteGroup);
+    _comboBoxColorRoom->setObjectName(QStringLiteral("comboBoxColorRoom"));
+    _comboBoxColorRoom->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    _comboBoxColorRoom->setToolTip(
+        tr("Choose Map Default or a specific Room Grid room to preview and live-edit its VIC-II colors"));
+    connect(
+        _comboBoxColorRoom,
+        QOverload<int>::of(&QComboBox::currentIndexChanged),
+        this,
+        [this](int combo_index) {
+            State* const state = getState();
+            if (state == nullptr || _comboBoxColorRoom == nullptr || combo_index < 0) {
+                return;
+            }
+            const int chosen_room = _comboBoxColorRoom->itemData(combo_index).toInt();
+            if (chosen_room < 0) {
+                state->setActiveRoomIndex(-1);
+                return;
+            }
+            _ui->mapWidget->selectRoom(chosen_room, true);
+        });
+
+    _btnNextColorRoom = new QToolButton(_roomPaletteGroup);
+    _btnNextColorRoom->setObjectName(QStringLiteral("btnNextColorRoom"));
+    _btnNextColorRoom->setArrowType(Qt::RightArrow);
+    _btnNextColorRoom->setFixedSize(22, 22);
+    _btnNextColorRoom->setToolTip(tr("Next Room"));
+    connect(_btnNextColorRoom, &QToolButton::clicked, this, [this]() {
+        navigateRoomBy(+1);
+    });
+
+    picker_row->addWidget(_btnPrevColorRoom);
+    picker_row->addWidget(_comboBoxColorRoom, 1);
+    picker_row->addWidget(_btnNextColorRoom);
+    group_layout->addLayout(picker_row);
+
+    // Row 2: Status + compact Copy / Paste / Reset buttons
+    auto* const action_row = new QHBoxLayout();
+    action_row->setContentsMargins(0, 0, 0, 0);
+    action_row->setSpacing(3);
+
+    _labelRoomPaletteStatus = new QLabel(_roomPaletteGroup);
+    _labelRoomPaletteStatus->setObjectName(QStringLiteral("labelRoomPaletteStatus"));
+    _labelRoomPaletteStatus->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    QFont status_font = _labelRoomPaletteStatus->font();
+    status_font.setPointSize(std::max(8, status_font.pointSize() - 1));
+    _labelRoomPaletteStatus->setFont(status_font);
+
+    const auto make_action_button = [this](const QString& label, const QString& object_name, const QString& tooltip) {
+        auto* const button = new QToolButton(_roomPaletteGroup);
+        button->setObjectName(object_name);
+        button->setText(label);
+        button->setAutoRaise(true);
+        button->setToolTip(tooltip);
+        QFont button_font = button->font();
+        button_font.setPointSize(std::max(8, button_font.pointSize() - 1));
+        button->setFont(button_font);
+        return button;
+    };
+
+    _btnCopyRoomColors = make_action_button(
+        tr("Copy"),
+        QStringLiteral("btnCopyRoomColors"),
+        tr("Copy active room VIC-II colors"));
+    connect(_btnCopyRoomColors, &QToolButton::clicked, this, &MainWindow::copyCurrentRoomColors);
+
+    _btnPasteRoomColors = make_action_button(
+        tr("Paste"),
+        QStringLiteral("btnPasteRoomColors"),
+        tr("Paste copied VIC-II colors onto active room"));
+    connect(_btnPasteRoomColors, &QToolButton::clicked, this, &MainWindow::pasteCurrentRoomColors);
+
+    _btnResetRoomColors = make_action_button(
+        tr("Reset"),
+        QStringLiteral("btnResetRoomColors"),
+        tr("Reset active room colors to Map/Base default"));
+    connect(_btnResetRoomColors, &QToolButton::clicked, this, &MainWindow::resetCurrentRoomColors);
+
+    action_row->addWidget(_labelRoomPaletteStatus, 1);
+    action_row->addWidget(_btnCopyRoomColors);
+    action_row->addWidget(_btnPasteRoomColors);
+    action_row->addWidget(_btnResetRoomColors);
+    group_layout->addLayout(action_row);
+
+    _roomPaletteGroup->setVisible(false);
+    _ui->verticalLayout_4->insertWidget(0, _roomPaletteGroup);
+}
+
+void MainWindow::syncRoomPaletteDockControls()
+{
+    if (_roomPaletteGroup == nullptr || _comboBoxColorRoom == nullptr) {
+        return;
+    }
+    const State* const state = getState();
+    const bool show_room_palette = (state != nullptr) && state->roomGrid().enabled;
+    _roomPaletteGroup->setVisible(show_room_palette);
+    if (!show_room_palette) {
+        return;
+    }
+
+    const int room_count = state->roomCountForMap();
+    const int active_room = state->activeRoomIndex();
+    int custom_count = 0;
+    for (const auto& [room_id, entry] : state->roomColorOverridesForMap()) {
+        (void)room_id;
+        if (entry.enabled) {
+            ++custom_count;
+        }
+    }
+
+    {
+        const QSignalBlocker blocker(_comboBoxColorRoom);
+        _comboBoxColorRoom->clear();
+        const QString default_label = (custom_count > 0)
+            ? tr("Map Default (%1 custom)").arg(custom_count)
+            : tr("Map Default");
+        _comboBoxColorRoom->addItem(default_label, -1);
+        for (int room_index = 0; room_index < room_count; ++room_index) {
+            const bool has_custom = (state->roomColorOverride(-1, room_index) != nullptr);
+            _comboBoxColorRoom->addItem(
+                has_custom
+                    ? tr("Room R%1 (Custom)").arg(room_index)
+                    : tr("Room R%1").arg(room_index),
+                room_index);
+        }
+        const int target_combo_index = (active_room >= 0 && active_room < room_count)
+            ? (active_room + 1)
+            : 0;
+        _comboBoxColorRoom->setCurrentIndex(target_combo_index);
+    }
+
+    const bool has_rooms = (room_count > 0);
+    if (_btnPrevColorRoom != nullptr) {
+        _btnPrevColorRoom->setEnabled(has_rooms);
+    }
+    if (_btnNextColorRoom != nullptr) {
+        _btnNextColorRoom->setEnabled(has_rooms);
+    }
+
+    const bool room_selected = (active_room >= 0);
+    const bool has_custom_override = room_selected
+        && (state->roomColorOverride(-1, active_room) != nullptr);
+    if (_labelRoomPaletteStatus != nullptr) {
+        QFont status_font = _labelRoomPaletteStatus->font();
+        status_font.setBold(has_custom_override);
+        _labelRoomPaletteStatus->setFont(status_font);
+        if (!room_selected) {
+            _labelRoomPaletteStatus->setText(
+                state->mapColorOverride().enabled
+                    ? tr("Per-Map override")
+                    : tr("Base palette"));
+        } else if (has_custom_override) {
+            _labelRoomPaletteStatus->setText(tr("Custom room"));
+        } else {
+            _labelRoomPaletteStatus->setText(tr("Inherited"));
+        }
+    }
+    if (_btnCopyRoomColors != nullptr) {
+        _btnCopyRoomColors->setEnabled(room_selected);
+    }
+    if (_btnPasteRoomColors != nullptr) {
+        _btnPasteRoomColors->setEnabled(room_selected && _copiedRoomColors.has_value());
+    }
+    if (_btnResetRoomColors != nullptr) {
+        _btnResetRoomColors->setEnabled(has_custom_override);
+    }
+}
+
+void MainWindow::onActiveRoomContextChanged()
+{
+    State* const state = getState();
+    const int selected_pen = (state != nullptr) ? state->getSelectedPen() : State::PEN_BACKGROUND;
+    updateRoomActions();
+    onColorPropertiesUpdated(selected_pen);
+    repaintColorDock();
+    _ui->tileEditorWidget->onColorPropertiesUpdated(selected_pen);
+    _ui->tilesetWidget->update();
+    _ui->charsetWidget->update();
+    _ui->mapWidget->update();
 }
 
 void MainWindow::editRoomColors(int room_index)
@@ -4046,8 +4285,13 @@ void MainWindow::navigateRoomBy(int delta)
     if (room_count <= 0) {
         return;
     }
-    const int current_room = std::max(0, _ui->mapWidget->currentRoomIndex());
-    const int next_room = (current_room + delta + room_count) % room_count;
+    const int active_room = state->activeRoomIndex();
+    int next_room = 0;
+    if (active_room < 0) {
+        next_room = (delta >= 0) ? 0 : (room_count - 1);
+    } else {
+        next_room = (active_room + delta + room_count) % room_count;
+    }
     if (_ui->mapWidget->selectRoom(next_room, true)) {
         showMessageOnStatusBar(tr("Room R%1 of %2").arg(next_room).arg(room_count));
         updateRoomActions();
@@ -4060,7 +4304,9 @@ void MainWindow::copyCurrentRoomColors()
     if (state == nullptr || !state->roomGrid().enabled) {
         return;
     }
-    const int room_index = _ui->mapWidget->currentRoomIndex();
+    const int room_index = (state->activeRoomIndex() >= 0)
+        ? state->activeRoomIndex()
+        : _ui->mapWidget->currentRoomIndex();
     if (room_index < 0) {
         return;
     }
@@ -4080,7 +4326,9 @@ void MainWindow::pasteCurrentRoomColors()
     if (state == nullptr || !state->roomGrid().enabled || !_copiedRoomColors.has_value()) {
         return;
     }
-    const int room_index = _ui->mapWidget->currentRoomIndex();
+    const int room_index = (state->activeRoomIndex() >= 0)
+        ? state->activeRoomIndex()
+        : _ui->mapWidget->currentRoomIndex();
     if (room_index < 0) {
         return;
     }
@@ -4095,7 +4343,9 @@ void MainWindow::resetCurrentRoomColors()
     if (state == nullptr || !state->roomGrid().enabled) {
         return;
     }
-    const int room_index = _ui->mapWidget->currentRoomIndex();
+    const int room_index = (state->activeRoomIndex() >= 0)
+        ? state->activeRoomIndex()
+        : _ui->mapWidget->currentRoomIndex();
     if (room_index < 0 || state->roomColorOverride(-1, room_index) == nullptr) {
         return;
     }
@@ -4262,8 +4512,8 @@ bool MainWindow::updatePenControls(State* state)
     const bool is_bitmap_hires = state->isBitmapHiResMode();
     const bool enable_background_and_foreground = !is_bitmap_hires;
     const bool is_displayed_multicolor = is_per_char_def
-        ? state->shouldBeDisplayedInMulticolorForChar(state->getCharIndex())
-        : state->shouldBeDisplayedInMulticolor2(tile_index);
+        ? state->shouldBeDisplayedInMulticolorForCharInActiveRoom(state->getCharIndex())
+        : state->shouldBeDisplayedInMulticolorInActiveRoom(tile_index);
     const bool enable_multicolor_or_ecm_pens = is_displayed_multicolor || is_ecm || is_bitmap_hires;
     const bool show_background3 = !is_bitmap;
 
@@ -5732,7 +5982,9 @@ void MainWindow::on_actionMap_Properties_triggered()
 {
     const QPointer<State> target_state(getState());
     if (isLiveSessionState(target_state)) {
-        const int initial_room = _ui->mapWidget->currentRoomIndex();
+        const int initial_room = (target_state->activeRoomIndex() >= 0)
+            ? target_state->activeRoomIndex()
+            : _ui->mapWidget->currentRoomIndex();
         MapPropertiesDialog dialog(target_state.data(), this, initial_room);
         dialog.exec();
         updateRoomActions();

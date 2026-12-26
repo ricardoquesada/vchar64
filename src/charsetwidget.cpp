@@ -288,7 +288,7 @@ void CharsetWidget::paintEvent(QPaintEvent* event)
     // One blit of the cached glyph sheet replaces per-glyph rasterizations per repaint.
     painter.drawImage(
         QPointF(static_cast<qreal>(kOffset), static_cast<qreal>(kOffset)),
-        _imageCache.sync(*state));
+        _imageCache.sync(*state, state->activeRoomIndex()));
 
     painter.setBrush(QColor(0, 0, 0));
     painter.setPen(Qt::NoPen);

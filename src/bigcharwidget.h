@@ -138,6 +138,7 @@ protected:
     QImage _tileBuffer;
     bool _tileBufferDirty = true;
     int _tileBufferPaletteIndex = -1;
+    int _tileBufferRoomIndex = -1;
 
     bool _draggingContent = false;
     bool _commandMergeable = false;

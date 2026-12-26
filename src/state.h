@@ -1016,6 +1016,28 @@ public:
     // Pushes an undoable macro clearing all per-room color overrides on
     // `mapIndex` (active map when -1).
     void clearRoomColorOverridesForMap(int mapIndex = -1);
+    // Returns the transient Room Grid room currently focused for Colors/Tile/
+    // Tileset/Charset inspection and live editing, or -1 when targeting the
+    // Map/Project default palette.
+    [[nodiscard]] int activeRoomIndex() const noexcept;
+    // Updates the transient active room index (-1 for Map Default, or
+    // 0..roomCountForMap() - 1 when Room Grid is enabled) and emits
+    // `activeRoomChanged()`.
+    void setActiveRoomIndex(int roomIndex);
+    // Returns true when `pen` maps to a global/room VIC-II register rather than
+    // a per-tile, per-char, or per-map-cell color slot under the current mode.
+    [[nodiscard]] bool isRoomRegisterPen(int pen) const noexcept;
+    // Returns the pen color to display in UI docks (Colors, Tile Inspector,
+    // Palette) for `tileIdx`, honoring `activeRoomIndex()` for room-register
+    // pens while leaving Map/Base data untouched.
+    [[nodiscard]] int getDisplayColorForPen(int pen, int tileIdx = -1) const noexcept;
+    // Returns the pen color to display in UI docks for `charIdx` (used in
+    // `FOREGROUND_COLOR_PER_CHAR_DEF`), honoring `activeRoomIndex()`.
+    [[nodiscard]] int getDisplayColorForPenForChar(int pen, int charIdx = -1) const noexcept;
+    // Returns whether `tileIdx` renders as multicolor in the active room context.
+    [[nodiscard]] bool shouldBeDisplayedInMulticolorInActiveRoom(int tileIdx = -1) const noexcept;
+    // Returns whether `charIdx` renders as multicolor in the active room context.
+    [[nodiscard]] bool shouldBeDisplayedInMulticolorForCharInActiveRoom(int charIdx = -1) const noexcept;
     // Returns the Room Grid slicing configuration.
     [[nodiscard]] const RoomGridConfig& roomGrid() const noexcept { return _roomGrid; }
     // Returns true when the Room Grid configuration differs from defaults.
@@ -1764,6 +1786,7 @@ signals:
     void roomGridUpdated();
     // Emitted when per-room color overrides change on `mapIndex` (-1 for bulk).
     void roomColorOverridesUpdated(int mapIndex);
+    void activeRoomChanged(int roomIndex);
     // Emitted when entity types, placed entities, or trigger zones change.
     void entityLayerUpdated();
     // Emitted when tile or charset cycle animations change.
@@ -2120,6 +2143,8 @@ protected:
     vchar64::MaterialPalette _materialPalette;
     std::vector<vchar64::TerrainSet> _terrainSets;
     RoomGridConfig _roomGrid;
+    // Transient UI-only active Room Grid room index (-1 = Map Default palette).
+    int _activeRoomIndex = -1;
     std::vector<vchar64::EntityType> _entityTypes;
     vchar64::AnimationSet _animationSet;
     vchar64::HardwarePlatform _hardwarePlatform = vchar64::HardwarePlatform::kC64VicII;

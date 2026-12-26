@@ -125,8 +125,9 @@ public:
     // Room Grid is disabled or no document is active.
     [[nodiscard]] int currentRoomIndex() const noexcept;
     // Selects the full cell rectangle of Room Grid index `roomIndex` (switching
-    // to SELECT_MODE if needed) and optionally centers the viewport on it.
-    // Returns true when `roomIndex` is valid.
+    // to SELECT_MODE if needed), activates that room's live palette context in
+    // `State`, and optionally centers the viewport on it. Returns true when
+    // `roomIndex` is valid.
     bool selectRoom(int roomIndex, bool centerViewport = false);
 
 public slots:
@@ -194,6 +195,9 @@ private:
     [[nodiscard]] std::optional<int> roomBadgeAt(const QPointF& screenPos) const;
     // Restores the mouse cursor corresponding to the active MapMode.
     void applyModeCursor();
+    // When a room is already active in `State`, updates `activeRoomIndex()` to
+    // follow cursor movement into another room.
+    void syncActiveRoomFromCursor();
     // Emits selectionSizeChanged() if the visible selection size differs from
     // the last report.
     void reportSelectionSize();

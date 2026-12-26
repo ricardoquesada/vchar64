@@ -541,7 +541,8 @@ void TilesetWidget::paintEvent(QPaintEvent* event)
 
     // Sync unconditionally so over-cap states release any previous document's cached
     // atlas in O(1) without allocating before falling back to single-tile blitting.
-    _atlasCache.sync(*state);
+    const int active_room = state->activeRoomIndex();
+    _atlasCache.sync(*state, active_room);
     const bool use_atlas = !_atlasCache.atlasImage().isNull();
 
     painter.scale(_zoomLevel, _zoomLevel);
@@ -597,9 +598,10 @@ void TilesetWidget::paintEvent(QPaintEvent* event)
                 QImage::Format_ARGB32_Premultiplied);
         }
         if (!_tileScratchBuffer.isNull()) {
-            const QRgb background_rgba = Palette::getColor(
-                state->getGlobalColorForPen(State::PEN_BACKGROUND))
-                                             .rgba();
+            const int bg_color_index = (active_room >= 0)
+                ? static_cast<int>(state->effectivePenColorForRoom(State::PEN_BACKGROUND, active_room))
+                : state->getGlobalColorForPen(State::PEN_BACKGROUND);
+            const QRgb background_rgba = Palette::getColor(bg_color_index).rgba();
             for (int tile_index = first_tile; tile_index < last_tile; ++tile_index) {
                 const int col = tile_index % tile_columns;
                 const int row = tile_index / tile_columns;
@@ -612,7 +614,10 @@ void TilesetWidget::paintEvent(QPaintEvent* event)
                     tile_index,
                     tile_width,
                     tile_height,
-                    false);
+                    false,
+                    -1,
+                    -1,
+                    active_room);
                 const QRectF destination_rect(
                     static_cast<qreal>(col * tile_pixel_width + kOffset),
                     static_cast<qreal>(row * tile_pixel_height + kOffset),

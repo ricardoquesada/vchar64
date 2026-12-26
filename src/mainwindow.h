@@ -28,6 +28,7 @@ limitations under the License.
 #include <QDragLeaveEvent>
 #include <QDropEvent>
 #include <QEvent>
+#include <QGroupBox>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -235,6 +236,14 @@ protected:
     // Synchronizes the `Map -> Room` submenu labels, checked toggles, and
     // enabled states with the active document and map cursor room.
     void updateRoomActions();
+    // Builds the compact Room Palette scope bar inside the Colors dock.
+    void setupColorRoomControls();
+    // Refreshes the Colors dock Room Palette selector, status text, and action
+    // buttons for the active document.
+    void syncRoomPaletteDockControls();
+    // Repaints Colors, Tile Inspector, Tileset, Charset, and Map badge
+    // highlights when the active room or per-room overrides change.
+    void onActiveRoomContextChanged();
     // Opens Map Properties focused on Room Grid room `roomIndex` (or the room
     // under the map cursor when `roomIndex < 0`).
     void editRoomColors(int roomIndex = -1);
@@ -528,6 +537,14 @@ private:
     QAction* _actionCopyRoomColors = nullptr;
     QAction* _actionPasteRoomColors = nullptr;
     QAction* _actionResetRoomColors = nullptr;
+    QGroupBox* _roomPaletteGroup = nullptr;
+    QToolButton* _btnPrevColorRoom = nullptr;
+    QComboBox* _comboBoxColorRoom = nullptr;
+    QToolButton* _btnNextColorRoom = nullptr;
+    QLabel* _labelRoomPaletteStatus = nullptr;
+    QToolButton* _btnCopyRoomColors = nullptr;
+    QToolButton* _btnPasteRoomColors = nullptr;
+    QToolButton* _btnResetRoomColors = nullptr;
     std::optional<State::RoomColorOverride> _copiedRoomColors;
     QAction* _actionIncrementalFillMap = nullptr;
     QAction* _actionInsertMapRow = nullptr;

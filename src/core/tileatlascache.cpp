@@ -146,9 +146,9 @@ void TileAtlasCache::clear() noexcept
     _lastSyncedTileCount = 0;
 }
 
-void TileAtlasCache::sync(const State& state)
+void TileAtlasCache::sync(const State& state, int room_index)
 {
-    const AtlasContext current = captureAtlasContext(state);
+    const AtlasContext current = captureAtlasContext(state, room_index);
     const int tile_width = current.tileSize.width();
     const int tile_height = current.tileSize.height();
     const int max_tiles = current.tileCount;
@@ -295,7 +295,7 @@ void TileAtlasCache::sync(const State& state)
             if (!_dirtyTiles.test(static_cast<size_t>(tile_index))) {
                 continue;
             }
-            rasterizeTile(state, _atlas, tile_index, tile_width, tile_height, -1);
+            rasterizeTile(state, _atlas, tile_index, tile_width, tile_height, -1, room_index);
             _dirtyTiles.reset(static_cast<size_t>(tile_index));
             ++synced_count;
         }
@@ -394,13 +394,20 @@ bool TileAtlasCache::isColorLayerInitialized(int color) const noexcept
     return _colorLayers[color_index].initialized;
 }
 
-TileAtlasCache::AtlasContext TileAtlasCache::captureAtlasContext(const State& state) noexcept
+TileAtlasCache::AtlasContext TileAtlasCache::captureAtlasContext(
+    const State& state,
+    int room_index) noexcept
 {
     const State::TileProperties tile_properties = state.getTileProperties();
     const int tile_width = std::clamp(tile_properties.size.width(), 1, State::MAX_TILE_WIDTH);
     const int tile_height = std::clamp(tile_properties.size.height(), 1, State::MAX_TILE_HEIGHT);
     const int active_tile_count = std::clamp(state.maxTiles(), 1, kMaxTiles);
     const int active_char_count = std::clamp(state.activeCharCount(), 1, State::kMaxBitmapChars);
+    const auto resolve_pen = [&](int pen) noexcept -> int {
+        return (room_index >= 0)
+            ? static_cast<int>(state.effectivePenColorForRoom(pen, room_index))
+            : state.getGlobalColorForPen(pen);
+    };
     return AtlasContext {
         &state,
         Palette::activePalette(),
@@ -411,11 +418,11 @@ TileAtlasCache::AtlasContext TileAtlasCache::captureAtlasContext(const State& st
         active_char_count,
         state.characterMode(),
         state.getForegroundColorMode(),
-        state.getGlobalColorForPen(State::PEN_BACKGROUND),
-        state.getGlobalColorForPen(State::PEN_MULTICOLOR1),
-        state.getGlobalColorForPen(State::PEN_MULTICOLOR2),
-        state.getGlobalColorForPen(State::PEN_BACKGROUND3),
-        state.getGlobalColorForPen(State::PEN_FOREGROUND),
+        resolve_pen(State::PEN_BACKGROUND),
+        resolve_pen(State::PEN_MULTICOLOR1),
+        resolve_pen(State::PEN_MULTICOLOR2),
+        resolve_pen(State::PEN_BACKGROUND3),
+        resolve_pen(State::PEN_FOREGROUND),
     };
 }
 
@@ -447,9 +454,9 @@ bool TileAtlasCache::hasGlobalForegroundChanged(
         && (cached.globalFgColor != current.globalFgColor);
 }
 
-bool TileAtlasCache::hasContextChanged(const State& state) const noexcept
+bool TileAtlasCache::hasContextChanged(const State& state, int room_index) const noexcept
 {
-    const AtlasContext current = captureAtlasContext(state);
+    const AtlasContext current = captureAtlasContext(state, room_index);
     return hasSharedContextChanged(_cachedContext, current)
         || hasGlobalForegroundChanged(_cachedContext, current);
 }
@@ -496,7 +503,8 @@ void TileAtlasCache::rasterizeTile(
     int tile_index,
     int tile_width,
     int tile_height,
-    int forced_foreground_color)
+    int forced_foreground_color,
+    int room_index)
 {
     if (target_atlas.isNull()) {
         return;
@@ -513,5 +521,6 @@ void TileAtlasCache::rasterizeTile(
         tile_height,
         false,
         forced_foreground_color,
-        -1);
+        -1,
+        room_index);
 }

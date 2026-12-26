@@ -102,6 +102,8 @@ void ActiveDocumentRelay::setActiveState(State* next_state)
     _activeConnections.push_back(
         connect(next_state, &State::roomColorOverridesUpdated, this, &ActiveDocumentRelay::roomColorOverridesUpdated));
     _activeConnections.push_back(
+        connect(next_state, &State::activeRoomChanged, this, &ActiveDocumentRelay::activeRoomChanged));
+    _activeConnections.push_back(
         connect(next_state, &State::entityLayerUpdated, this, &ActiveDocumentRelay::entityLayerUpdated));
     _activeConnections.push_back(
         connect(next_state, &State::animationsUpdated, this, &ActiveDocumentRelay::animationsUpdated));

@@ -81,10 +81,11 @@ public:
     // char-to-tile index.
     void clear() noexcept;
 
-    // Synchronizes the backing `QImage` atlas against `state`, rasterizing only
-    // dirty tiles. Releases all cached sheets and `_charToTiles` without
-    // allocating when `!canCacheAtlas(state, false)`.
-    void sync(const State& state);
+    // Synchronizes the backing `QImage` atlas against `state` (optionally using
+    // `roomIndex`'s per-room VIC-II color overrides when `roomIndex >= 0`),
+    // rasterizing only dirty tiles. Releases all cached sheets and
+    // `_charToTiles` without allocating when `!canCacheAtlas(state, false)`.
+    void sync(const State& state, int roomIndex = -1);
 
     // Returns the premultiplied ARGB32 sprite sheet from the latest `sync()`,
     // or a null image if over cap.
@@ -154,7 +155,9 @@ private:
         bool initialized = false;
     };
 
-    [[nodiscard]] static AtlasContext captureAtlasContext(const State& state) noexcept;
+    [[nodiscard]] static AtlasContext captureAtlasContext(
+        const State& state,
+        int roomIndex = -1) noexcept;
     [[nodiscard]] static bool hasSharedContextChanged(
         const AtlasContext& cached,
         const AtlasContext& current) noexcept;
@@ -162,7 +165,7 @@ private:
         const AtlasContext& cached,
         const AtlasContext& current) noexcept;
 
-    [[nodiscard]] bool hasContextChanged(const State& state) const noexcept;
+    [[nodiscard]] bool hasContextChanged(const State& state, int roomIndex = -1) const noexcept;
     void rebuildReverseIndex(const State& state);
     void rasterizeTile(
         const State& state,
@@ -170,7 +173,8 @@ private:
         int tileIndex,
         int tileWidth,
         int tileHeight,
-        int forcedForegroundColor = -1);
+        int forcedForegroundColor = -1,
+        int roomIndex = -1);
 
     QImage _atlas;
     // Member empty image returned by `atlasImageForColor()` on over-cap or OOM

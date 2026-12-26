@@ -344,8 +344,11 @@ void BigCharWidget::paintEvent(QPaintEvent* event)
     const qreal total_height = static_cast<qreal>(tile_pixel_height);
 
     const int current_palette = Palette::activePalette();
+    const int active_room = _state->activeRoomIndex();
     if (!_tileBuffer.isNull()) {
-        if (needs_reallocate || _tileBufferDirty || _tileBufferPaletteIndex != current_palette) {
+        if (needs_reallocate || _tileBufferDirty
+            || _tileBufferPaletteIndex != current_palette
+            || _tileBufferRoomIndex != active_room) {
             // Clear to transparent so Formulaic overflow sub-cells (`char_index < 0`)
             // show the ViewportCanvas backdrop cleanly instead of stale pixels.
             _tileBuffer.fill(Qt::transparent);
@@ -357,9 +360,13 @@ void BigCharWidget::paintEvent(QPaintEvent* event)
                 _tileIndex,
                 tile_width,
                 tile_height,
-                false);
+                false,
+                -1,
+                -1,
+                active_room);
             _tileBufferDirty = false;
             _tileBufferPaletteIndex = current_palette;
+            _tileBufferRoomIndex = active_room;
         }
         painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
         painter.drawImage(QRectF(0.0, 0.0, total_width, total_height), _tileBuffer);
