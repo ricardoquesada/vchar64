@@ -18,6 +18,7 @@ limitations under the License.
 #define VCHAR64_MAINWINDOW_H_
 
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include <QCloseEvent>
@@ -231,6 +232,26 @@ protected:
     // Enables or disables map add, duplicate, delete, and navigation actions
     // for the active document.
     void updateMapActions();
+    // Synchronizes the `Map -> Room` submenu labels, checked toggles, and
+    // enabled states with the active document and map cursor room.
+    void updateRoomActions();
+    // Opens Map Properties focused on Room Grid room `roomIndex` (or the room
+    // under the map cursor when `roomIndex < 0`).
+    void editRoomColors(int roomIndex = -1);
+    // Selects the full cell rectangle of the room under the map cursor.
+    void selectCurrentRoom();
+    // Prompts for a room index `R0..R{N-1}` and selects/frames it on the map.
+    void promptGoToRoom();
+    // Advances or steps back by `delta` rooms (wrapping cleanly) and frames it.
+    void navigateRoomBy(int delta);
+    // Copies the current room's 5 effective VIC-II pen colors to the room
+    // palette clipboard.
+    void copyCurrentRoomColors();
+    // Pastes the copied room palette onto the current room via an undoable
+    // command.
+    void pasteCurrentRoomColors();
+    // Clears the current room's custom override so it inherits Map/Base colors.
+    void resetCurrentRoomColors();
     void checkForUpdates();
 
     void updateRecentFiles();
@@ -496,6 +517,18 @@ private:
     QComboBox* _comboBoxEntityType = nullptr;
     QStackedWidget* _mapToolOptionsStack = nullptr;
     QAction* _actionRenameMap = nullptr;
+    QMenu* _menuRoom = nullptr; // `Map -> Room` submenu for Room Grid navigation and per-room colors.
+    QAction* _actionToggleRoomGrid = nullptr;
+    QAction* _actionToggleRoomIndices = nullptr;
+    QAction* _actionEditRoomColors = nullptr;
+    QAction* _actionSelectCurrentRoom = nullptr;
+    QAction* _actionGoToRoom = nullptr;
+    QAction* _actionPreviousRoom = nullptr;
+    QAction* _actionNextRoom = nullptr;
+    QAction* _actionCopyRoomColors = nullptr;
+    QAction* _actionPasteRoomColors = nullptr;
+    QAction* _actionResetRoomColors = nullptr;
+    std::optional<State::RoomColorOverride> _copiedRoomColors;
     QAction* _actionIncrementalFillMap = nullptr;
     QAction* _actionInsertMapRow = nullptr;
     QAction* _actionDeleteMapRow = nullptr;

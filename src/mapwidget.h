@@ -121,6 +121,13 @@ public:
     // top-left of the selection.
     [[nodiscard]] int getCursorPos() const noexcept;
     [[nodiscard]] QPoint getCursorCoord() const noexcept { return _cursorPos; }
+    // Returns the Room Grid index covering the current map cursor, or -1 when
+    // Room Grid is disabled or no document is active.
+    [[nodiscard]] int currentRoomIndex() const noexcept;
+    // Selects the full cell rectangle of Room Grid index `roomIndex` (switching
+    // to SELECT_MODE if needed) and optionally centers the viewport on it.
+    // Returns true when `roomIndex` is valid.
+    bool selectRoom(int roomIndex, bool centerViewport = false);
 
 public slots:
     // Switches the observed State document (or nullptr) and invalidates
@@ -140,6 +147,7 @@ public slots:
     void onCharMaterialUpdated(int charIndex);
     void onMaterialPaletteUpdated();
     void onRoomGridUpdated();
+    void onRoomColorOverridesUpdated(int mapIndex);
     void onEntityLayerUpdated();
     void onAnimationsUpdated();
     void onTileUpdated(int tileIndex);
@@ -157,6 +165,9 @@ signals:
     // Emitted when an in-canvas shortcut (for example, Escape in Text mode)
     // requests switching tools.
     void modeChangeRequested(MapWidget::MapMode mode);
+    // Emitted when the user double-clicks a Room Grid `R{N}` badge on the
+    // canvas to edit that room's VIC-II color override.
+    void roomColorEditRequested(int roomIndex);
 
 protected:
     [[nodiscard]] QSizeF contentSize() const override;
@@ -178,6 +189,11 @@ private:
     [[nodiscard]] QPoint clampedCellAt(const QPointF& pos) const;
     // Returns the content-space (C64 px) rectangle of map cell.
     [[nodiscard]] QRectF cellContentRect(const QPoint& cell) const;
+    // Returns the Room Grid index whose `R{N}` badge contains `screenPos`, or
+    // std::nullopt when Room Grid badges are hidden or `screenPos` misses them.
+    [[nodiscard]] std::optional<int> roomBadgeAt(const QPointF& screenPos) const;
+    // Restores the mouse cursor corresponding to the active MapMode.
+    void applyModeCursor();
     // Emits selectionSizeChanged() if the visible selection size differs from
     // the last report.
     void reportSelectionSize();

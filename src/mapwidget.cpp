@@ -90,17 +90,45 @@ constexpr int64_t kMaxMaterialVisionSubchars = 16384;
 // threshold (or when zoomed out), render a translucent filled rect + border.
 constexpr int64_t kMaxRectPreviewGhostCells = 4096;
 
+// Minimum screen-space room pixel size required to draw clickable `R{N}` badges.
+constexpr qreal kMinRoomBadgeWidthScreenPx = 36.0;
+constexpr qreal kMinRoomBadgeHeightScreenPx = 24.0;
+
+// Returns the content-space (C64 px) rectangle for a Room Grid `R{N}` badge so
+// `paintRoomGrid()` and `roomBadgeAt()` share identical geometry.
+[[nodiscard]] QRectF RoomBadgeContentRect(
+    int room_x,
+    int room_y,
+    qreal room_width_px,
+    qreal room_height_px,
+    bool has_custom_colors) noexcept
+{
+    return QRectF(
+        static_cast<qreal>(room_x) * room_width_px + 2.0,
+        static_cast<qreal>(room_y) * room_height_px + 2.0,
+        has_custom_colors ? 34.0 : 22.0,
+        10.0);
+}
+
 // Formats status-bar text for a map cell, e.g. "x: 12, y: 5 | Tile: 17 ($11)",
-// optionally prefixed with "Screen (sx, sy) | " when the 40x25 Screen Grid is visible,
-// plus Color in Text One Per Char mode or VmxHi/VmxLo(/CmxLo) in Bitmap modes.
+// optionally prefixed with "Room: R37 (Custom) | " when Room Grid is active and
+// "Screen (sx, sy) | " when the 40x25 Screen Grid is visible, plus Color in
+// Text One Per Char mode or VmxHi/VmxLo(/CmxLo) in Bitmap modes.
 [[nodiscard]] QString MapCellStatusMessage(const State& state, const QPoint& cell, bool include_screen_coords)
 {
     QString prefix;
+    const int room_index = state.roomIndexForCell(cell);
+    if (room_index >= 0) {
+        const bool has_custom_colors = (state.roomColorOverride(-1, room_index) != nullptr);
+        prefix += has_custom_colors
+            ? MapWidget::tr("Room: R%1 (Custom) | ").arg(room_index)
+            : MapWidget::tr("Room: R%1 | ").arg(room_index);
+    }
     if (include_screen_coords) {
         const QSize tile_size = state.getTileProperties().size;
         const int char_x = cell.x() * std::max(1, tile_size.width());
         const int char_y = cell.y() * std::max(1, tile_size.height());
-        prefix = MapWidget::tr("Screen (%1, %2) | ").arg(char_x / 40).arg(char_y / 25);
+        prefix += MapWidget::tr("Screen (%1, %2) | ").arg(char_x / 40).arg(char_y / 25);
     }
 
     const int tile_index = state.getTileIndexFromMap(cell);
@@ -344,23 +372,7 @@ void MapWidget::setMode(MapMode mode)
         update();
     }
 
-    switch (_mode) {
-    case PAINT_MODE:
-    case RECT_MODE:
-    case TERRAIN_MODE:
-    case ENTITY_MODE:
-        setCursor(Qt::CrossCursor);
-        break;
-    case FILL_MODE:
-        setCursor(Qt::PointingHandCursor);
-        break;
-    case SELECT_MODE:
-        setCursor(Qt::ArrowCursor);
-        break;
-    case TEXT_MODE:
-        setCursor(Qt::IBeamCursor);
-        break;
-    }
+    applyModeCursor();
     reportSelectionSize();
 }
 
@@ -495,6 +507,49 @@ void MapWidget::getSelectionRange(State::CopyRange* copy_range) const
 int MapWidget::getCursorPos() const noexcept
 {
     return _cursorPos.y() * _mapSize.width() + _cursorPos.x();
+}
+
+int MapWidget::currentRoomIndex() const noexcept
+{
+    const State* const state = _activeState.data();
+    if (state == nullptr) {
+        return -1;
+    }
+    return state->roomIndexForCell(_cursorPos);
+}
+
+bool MapWidget::selectRoom(int room_index, bool center_viewport)
+{
+    const State* const state = _activeState.data();
+    if (state == nullptr) {
+        return false;
+    }
+    const QRect room_rect = state->roomRect(room_index);
+    if (!room_rect.isValid()) {
+        return false;
+    }
+    if (_mode != SELECT_MODE) {
+        emit modeChangeRequested(SELECT_MODE);
+        if (_mode != SELECT_MODE) {
+            setMode(SELECT_MODE);
+        }
+    }
+    _cursorPos = room_rect.topLeft();
+    _selection.active = true;
+    _selection.size = room_rect.size();
+    reportSelectionSize();
+    if (center_viewport) {
+        const int tile_pixel_width = std::max(1, _tileSize.width()) * 8;
+        const int tile_pixel_height = std::max(1, _tileSize.height()) * 8;
+        const QRectF room_content_rect(
+            static_cast<qreal>(room_rect.x() * tile_pixel_width),
+            static_cast<qreal>(room_rect.y() * tile_pixel_height),
+            static_cast<qreal>(room_rect.width() * tile_pixel_width),
+            static_cast<qreal>(room_rect.height() * tile_pixel_height));
+        centerOnContentPoint(room_content_rect.center());
+    }
+    update();
+    return true;
 }
 
 void MapWidget::setActiveState(State* state)
@@ -715,7 +770,16 @@ void MapWidget::onMaterialPaletteUpdated()
 
 void MapWidget::onRoomGridUpdated()
 {
+    _minimapDirty = true;
     update();
+}
+
+void MapWidget::onRoomColorOverridesUpdated(int map_index)
+{
+    if (_activeState != nullptr && (map_index < 0 || map_index == _activeState->getMapIndex())) {
+        _minimapDirty = true;
+        update();
+    }
 }
 
 void MapWidget::onEntityLayerUpdated()
@@ -1341,6 +1405,18 @@ void MapWidget::mousePressEvent(QMouseEvent* event)
         }
     }
 
+    // Left-clicking a visible Room Grid `R{N}` badge selects that room directly
+    // without painting or triggering tools underneath the badge.
+    if (event->button() == Qt::LeftButton) {
+        if (const std::optional<int> badge_room = roomBadgeAt(event->position()); badge_room.has_value()) {
+            _draggingContent = false;
+            _lastPaintedCell = QPoint(-1, -1);
+            _commandMergeable = false;
+            selectRoom(*badge_room, false);
+            return;
+        }
+    }
+
     // Clicks on the desk area around the map (reachable through overscroll) must
     // never paint, fill, or move the cursor to an edge cell.
     const std::optional<QPoint> pressed_cell = cellAt(event->position());
@@ -1497,7 +1573,7 @@ void MapWidget::mousePressEvent(QMouseEvent* event)
 void MapWidget::mouseDoubleClickEvent(QMouseEvent* event)
 {
     State* const state = _activeState.data();
-    if (state == nullptr || _mode != TEXT_MODE || event->button() != Qt::LeftButton) {
+    if (state == nullptr || event->button() != Qt::LeftButton) {
         ViewportCanvas::mouseDoubleClickEvent(event);
         return;
     }
@@ -1508,6 +1584,19 @@ void MapWidget::mouseDoubleClickEvent(QMouseEvent* event)
             event->accept();
             return;
         }
+    }
+
+    // Double-clicking any Room Grid `R{N}` badge opens that room's color editor.
+    if (const std::optional<int> badge_room = roomBadgeAt(event->position()); badge_room.has_value()) {
+        selectRoom(*badge_room, false);
+        emit roomColorEditRequested(*badge_room);
+        event->accept();
+        return;
+    }
+
+    if (_mode != TEXT_MODE) {
+        ViewportCanvas::mouseDoubleClickEvent(event);
+        return;
     }
 
     const std::optional<QPoint> clicked_cell = cellAt(event->position());
@@ -1567,12 +1656,24 @@ void MapWidget::mouseMoveEvent(QMouseEvent* event)
         const bool over_minimap = _displayMinimap
             && !minimap_rect.isEmpty()
             && minimap_rect.contains(event->position());
+        const std::optional<int> hovered_badge = over_minimap ? std::nullopt : roomBadgeAt(event->position());
+        if (hovered_badge.has_value()) {
+            setCursor(Qt::PointingHandCursor);
+        } else {
+            applyModeCursor();
+        }
         const std::optional<QPoint> hovered_cell = over_minimap ? std::nullopt : cellAt(event->position());
         if (hovered_cell != _hoverCell) {
             _hoverCell = hovered_cell;
             update();
         }
-        if (hovered_cell.has_value()) {
+        if (hovered_badge.has_value()) {
+            const bool has_custom = (state->roomColorOverride(-1, *hovered_badge) != nullptr);
+            MainWindow::getInstance()->showMessageOnStatusBar(
+                has_custom
+                    ? tr("Room R%1 (Custom colors) — Click to select room, double-click to edit colors").arg(*hovered_badge)
+                    : tr("Room R%1 — Click to select room, double-click to edit colors").arg(*hovered_badge));
+        } else if (hovered_cell.has_value()) {
             MainWindow::getInstance()->showMessageOnStatusBar(
                 MapCellStatusMessage(*state, *hovered_cell, _displayScreenGrid));
         }
@@ -1694,6 +1795,7 @@ void MapWidget::mouseReleaseEvent(QMouseEvent* event)
 
 void MapWidget::leaveEvent(QEvent* event)
 {
+    applyModeCursor();
     if (_hoverCell.has_value()) {
         _hoverCell.reset();
         update();
@@ -1934,6 +2036,67 @@ QRectF MapWidget::cellContentRect(const QPoint& cell) const
         static_cast<qreal>(cell.y()) * tile_pixel_height,
         tile_pixel_width,
         tile_pixel_height);
+}
+
+std::optional<int> MapWidget::roomBadgeAt(const QPointF& screen_pos) const
+{
+    const State* const state = _activeState.data();
+    if (state == nullptr || !isInsideContent(screen_pos)) {
+        return std::nullopt;
+    }
+    const State::RoomGridConfig grid = state->roomGrid();
+    if (!grid.enabled || !grid.showRoomIndices) {
+        return std::nullopt;
+    }
+    const int tile_pixel_width = std::max(1, _tileSize.width()) * 8;
+    const int tile_pixel_height = std::max(1, _tileSize.height()) * 8;
+    const int room_width_cells = std::max(1, grid.roomSize.width());
+    const int room_height_cells = std::max(1, grid.roomSize.height());
+    const qreal room_width_px = static_cast<qreal>(room_width_cells * tile_pixel_width);
+    const qreal room_height_px = static_cast<qreal>(room_height_cells * tile_pixel_height);
+    const qreal zoom = zoomFactor();
+    if ((room_width_px * zoom) < kMinRoomBadgeWidthScreenPx
+        || (room_height_px * zoom) < kMinRoomBadgeHeightScreenPx) {
+        return std::nullopt;
+    }
+
+    const QPointF content_pos = contentPointAt(screen_pos);
+    const int rooms_x = std::max(1, (_mapSize.width() + room_width_cells - 1) / room_width_cells);
+    const int rooms_y = std::max(1, (_mapSize.height() + room_height_cells - 1) / room_height_cells);
+    const int room_x = static_cast<int>(std::floor(content_pos.x() / room_width_px));
+    const int room_y = static_cast<int>(std::floor(content_pos.y() / room_height_px));
+    if (room_x < 0 || room_x >= rooms_x || room_y < 0 || room_y >= rooms_y) {
+        return std::nullopt;
+    }
+    const int room_index = room_y * rooms_x + room_x;
+    const bool has_custom_colors = (state->roomColorOverride(-1, room_index) != nullptr);
+    const QRectF badge_rect = RoomBadgeContentRect(
+        room_x, room_y, room_width_px, room_height_px, has_custom_colors);
+    if (!badge_rect.contains(content_pos)) {
+        return std::nullopt;
+    }
+    return room_index;
+}
+
+void MapWidget::applyModeCursor()
+{
+    switch (_mode) {
+    case PAINT_MODE:
+    case RECT_MODE:
+    case TERRAIN_MODE:
+    case ENTITY_MODE:
+        setCursor(Qt::CrossCursor);
+        break;
+    case FILL_MODE:
+        setCursor(Qt::PointingHandCursor);
+        break;
+    case SELECT_MODE:
+        setCursor(Qt::ArrowCursor);
+        break;
+    case TEXT_MODE:
+        setCursor(Qt::IBeamCursor);
+        break;
+    }
 }
 
 void MapWidget::reportSelectionSize()
@@ -2569,7 +2732,9 @@ void MapWidget::paintRoomGrid(
         }
     }
 
-    if (grid.showRoomIndices && (room_width_px * zoom) >= 36.0 && (room_height_px * zoom) >= 24.0) {
+    if (grid.showRoomIndices
+        && (room_width_px * zoom) >= kMinRoomBadgeWidthScreenPx
+        && (room_height_px * zoom) >= kMinRoomBadgeHeightScreenPx) {
         const int rooms_x = (_mapSize.width() + room_width_cells - 1) / room_width_cells;
         const int rooms_y = (_mapSize.height() + room_height_cells - 1) / room_height_cells;
         const int start_room_x = std::clamp(static_cast<int>(std::floor(min_x / room_width_px)), 0, rooms_x);
@@ -2584,16 +2749,36 @@ void MapWidget::paintRoomGrid(
         for (int room_y = start_room_y; room_y < end_room_y; ++room_y) {
             for (int room_x = start_room_x; room_x < end_room_x; ++room_x) {
                 const int room_index = room_y * rooms_x + room_x;
-                const QRectF badge_rect(
-                    static_cast<qreal>(room_x) * room_width_px + 2.0,
-                    static_cast<qreal>(room_y) * room_height_px + 2.0,
-                    22.0,
-                    10.0);
+                const State::RoomColorOverride* const room_override = state.roomColorOverride(-1, room_index);
+                const bool has_custom_colors = (room_override != nullptr);
+                const QRectF badge_rect = RoomBadgeContentRect(
+                    room_x, room_y, room_width_px, room_height_px, has_custom_colors);
                 painter.setPen(Qt::NoPen);
-                painter.setBrush(QColor(18, 42, 46, 180));
+                painter.setBrush(QColor(18, 42, 46, 195));
                 painter.drawRoundedRect(badge_rect, 2.0, 2.0);
                 painter.setPen(QColor(150, 245, 235, 245));
-                painter.drawText(badge_rect, Qt::AlignCenter, QStringLiteral("R%1").arg(room_index));
+                const QRectF text_rect = has_custom_colors
+                    ? QRectF(badge_rect.left() + 1.0, badge_rect.top(), 20.0, badge_rect.height())
+                    : badge_rect;
+                painter.drawText(text_rect, Qt::AlignCenter, QStringLiteral("R%1").arg(room_index));
+                if (has_custom_colors) {
+                    const std::array<int, 3> swatch_pens {
+                        State::PEN_BACKGROUND,
+                        State::PEN_MULTICOLOR1,
+                        State::PEN_MULTICOLOR2,
+                    };
+                    for (size_t s = 0U; s < swatch_pens.size(); ++s) {
+                        const QColor swatch = Palette::getColor(
+                            room_override->penColors[static_cast<size_t>(swatch_pens[s])] & 0x0FU);
+                        painter.setBrush(swatch);
+                        painter.setPen(QColor(255, 255, 255, 160));
+                        painter.drawRect(QRectF(
+                            badge_rect.left() + 21.0 + static_cast<qreal>(s) * 4.0,
+                            badge_rect.top() + 3.0,
+                            3.0,
+                            4.0));
+                    }
+                }
             }
         }
     }

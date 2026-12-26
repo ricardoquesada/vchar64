@@ -811,7 +811,8 @@ public:
         const QSize& initialMapSize = QSize(),
         const QString& initialMapName = QString(),
         std::optional<State::MapColorOverride> initialColorOverride = std::nullopt,
-        std::optional<vchar64::MapEntityLayer> initialEntityLayer = std::nullopt);
+        std::optional<vchar64::MapEntityLayer> initialEntityLayer = std::nullopt,
+        std::optional<State::RoomColorMap> initialRoomColorOverrides = std::nullopt);
     void undo() override;
     void redo() override;
 
@@ -826,6 +827,7 @@ private:
     QString _initialMapName;
     std::optional<State::MapColorOverride> _initialColorOverride;
     std::optional<vchar64::MapEntityLayer> _initialEntityLayer;
+    std::optional<State::RoomColorMap> _initialRoomColorOverrides;
     bool _isDuplicate = false;
     bool _captured = false;
 };
@@ -847,6 +849,7 @@ private:
     QString _oldMapName;
     QSize _oldMapSize;
     State::MapColorOverride _oldMapColorOverride;
+    State::RoomColorMap _oldRoomColorOverrides;
     vchar64::MapEntityLayer _oldMapEntityLayer;
     bool _captured = false;
 };
@@ -1251,6 +1254,27 @@ private:
     int _mapIndex = 0;
     State::MapColorOverride _before;
     State::MapColorOverride _after;
+    bool _captured = false;
+};
+
+// Updates a single room's optional VIC-II color register override on a map.
+class SetRoomColorOverrideCommand : public QUndoCommand {
+public:
+    SetRoomColorOverrideCommand(
+        State* state,
+        int mapIndex,
+        int roomIndex,
+        State::RoomColorOverride afterOverride,
+        QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    int _mapIndex = 0;
+    int _roomIndex = 0;
+    State::RoomColorOverride _before;
+    State::RoomColorOverride _after;
     bool _captured = false;
 };
 

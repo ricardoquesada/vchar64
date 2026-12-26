@@ -22,10 +22,12 @@ limitations under the License.
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
+#include <QLabel>
 #include <QPointer>
+#include <QPushButton>
 #include <QSpinBox>
 
-class State;
+#include "state.h"
 
 namespace Ui {
 class MapPropertiesDialog;
@@ -35,12 +37,24 @@ class MapPropertiesDialog : public QDialog {
     Q_OBJECT
 
 public:
-    explicit MapPropertiesDialog(State* state, QWidget* parent = nullptr);
+    explicit MapPropertiesDialog(State* state, QWidget* parent = nullptr, int initialRoomIndex = -1);
     ~MapPropertiesDialog() override;
 
 private:
-    // Validates map dimensions, per-map $D021-$D024 override, and Room Grid
-    // settings before accepting.
+    // Updates `_roomIndexSpin` upper bound and status summary when Room Grid
+    // dimensions or overrides change.
+    void updateRoomRangeAndSummary();
+
+    // Refreshes the per-room color editor controls for the currently selected
+    // room index in `_roomIndexSpin`.
+    void syncRoomColorControls();
+
+    // Captures the current per-room color control values into
+    // `_stagedRoomOverrides`.
+    void commitCurrentRoomControlValues();
+
+    // Validates map dimensions, per-map and per-room VIC-II color overrides,
+    // and Room Grid settings before accepting.
     void accept() override;
 
     Ui::MapPropertiesDialog* ui;
@@ -48,11 +62,18 @@ private:
     QPointer<State> _state;
     QCheckBox* _resizeCurrentOnlyCheck = nullptr;
     QCheckBox* _colorOverrideCheck = nullptr;
-    std::array<QComboBox*, 4> _overridePenCombos { nullptr, nullptr, nullptr, nullptr };
+    std::array<QComboBox*, State::PEN_MAX> _overridePenCombos { nullptr, nullptr, nullptr, nullptr, nullptr };
     QCheckBox* _roomGridCheck = nullptr;
     QSpinBox* _roomGridWSpin = nullptr;
     QSpinBox* _roomGridHSpin = nullptr;
     QCheckBox* _roomGridShowIndicesCheck = nullptr;
+    QSpinBox* _roomIndexSpin = nullptr;
+    QLabel* _roomStatusLabel = nullptr;
+    QCheckBox* _roomColorOverrideCheck = nullptr;
+    std::array<QComboBox*, State::PEN_MAX> _roomPenCombos { nullptr, nullptr, nullptr, nullptr, nullptr };
+    QPushButton* _clearAllRoomColorsButton = nullptr;
+    State::RoomColorMap _stagedRoomOverrides;
+    bool _updatingRoomUi = false;
 };
 
 #endif // VCHAR64_MAPPROPERTIESDIALOG_H_

@@ -942,6 +942,113 @@ template <typename ElementT>
     return payload;
 }
 
+// Builds and returns the v6 "RCOL" sparse per-room VIC-II color overrides chunk
+// payload. Layout: uint8 version=1, uint32 LE count, then count * 10 bytes:
+// uint16 LE map_index, uint16 LE room_index, uint8 enabled, uint8 penColors[5].
+[[nodiscard]] QByteArray BuildRoomColorOverridesChunkPayload(const State& state)
+{
+    const std::vector<State::RoomColorMap>& per_map_overrides = state.roomColorOverrides();
+    uint32_t record_count = 0U;
+    for (const State::RoomColorMap& room_map : per_map_overrides) {
+        for (const auto& [room_id, entry] : room_map) {
+            if (room_id >= 0 && room_id <= 0xFFFF && entry.enabled) {
+                ++record_count;
+            }
+        }
+    }
+
+    QByteArray payload;
+    payload.reserve(5 + static_cast<qsizetype>(record_count) * 10);
+    payload.append(static_cast<char>(1U));
+    std::array<uint8_t, 4> count_bytes { };
+    qToLittleEndian<quint32>(record_count, count_bytes.data());
+    payload.append(reinterpret_cast<const char*>(count_bytes.data()), 4);
+
+    for (size_t map_index = 0U; map_index < per_map_overrides.size(); ++map_index) {
+        for (const auto& [room_id, entry] : per_map_overrides[map_index]) {
+            if (room_id < 0 || room_id > 0xFFFF || !entry.enabled) {
+                continue;
+            }
+            std::array<uint8_t, 4> index_bytes { };
+            qToLittleEndian<quint16>(static_cast<quint16>(map_index), index_bytes.data());
+            qToLittleEndian<quint16>(static_cast<quint16>(room_id), index_bytes.data() + 2);
+            payload.append(reinterpret_cast<const char*>(index_bytes.data()), 4);
+            payload.append(static_cast<char>(1U));
+            for (int pen = 0; pen < State::PEN_MAX; ++pen) {
+                payload.append(static_cast<char>(entry.penColors[static_cast<size_t>(pen)] & 0x0FU));
+            }
+        }
+    }
+    return payload;
+}
+
+// Appends a 5-byte-per-room (BG, MC1, MC2, FG, BG3) palette table to an
+// already-written room-sliced ASM or C map export file when `map_index` has
+// per-room color overrides. Returns an error if the target file cannot be
+// reopened for appending.
+[[nodiscard]] vchar64::Result<void> AppendRoomColorsTableIfNeeded(
+    const State& state,
+    State::ExportFormat format,
+    const QString& target_filename,
+    const QString& base_label,
+    int map_index,
+    vchar64::AsmDialect dialect)
+{
+    if ((format != State::EXPORT_FORMAT_ASM && format != State::EXPORT_FORMAT_C)
+        || !state.roomGrid().enabled
+        || !state.hasRoomColorOverrides(map_index)) {
+        return vchar64::Result<void>::ok();
+    }
+
+    const int room_count = state.roomCountForMap(map_index);
+    if (room_count <= 0) {
+        return vchar64::Result<void>::ok();
+    }
+
+    QFile file(target_filename);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
+        return vchar64::Result<void>::err(
+            vchar64::ErrorCode::FileOpenFailed,
+            target_filename);
+    }
+
+    QTextStream out(&file);
+    const QString table_label = base_label + QStringLiteral("_room_colors");
+    if (format == State::EXPORT_FORMAT_ASM) {
+        const vchar64::AsmDialectSpec& spec = vchar64::GetAsmDialectSpec(dialect);
+        out << "\n"
+            << spec.commentPrefix << "Per-room VIC-II colors: 5 bytes per room (BG, MC1, MC2, FG, BG3)\n";
+        out << vchar64::FormatAsmLabel(dialect, table_label) << "\n";
+        for (int room_index = 0; room_index < room_count; ++room_index) {
+            out << "    " << spec.byteDirective;
+            for (int pen = 0; pen < State::PEN_MAX; ++pen) {
+                if (pen > 0) {
+                    out << ", ";
+                }
+                const uint8_t color = state.effectivePenColorForRoom(pen, room_index, map_index);
+                out << "$" << QStringLiteral("%1").arg(color, 2, 16, QLatin1Char('0'));
+            }
+            out << " " << spec.commentPrefix << "R" << room_index << "\n";
+        }
+    } else {
+        out << "\n/* Per-room VIC-II colors: 5 bytes per room (BG, MC1, MC2, FG, BG3) */\n";
+        out << "const unsigned char " << table_label << "[" << (room_count * State::PEN_MAX) << "] = {\n";
+        for (int room_index = 0; room_index < room_count; ++room_index) {
+            out << "    ";
+            for (int pen = 0; pen < State::PEN_MAX; ++pen) {
+                const uint8_t color = state.effectivePenColorForRoom(pen, room_index, map_index);
+                out << "0x" << QStringLiteral("%1").arg(color, 2, 16, QLatin1Char('0'));
+                if (pen + 1 < State::PEN_MAX || room_index + 1 < room_count) {
+                    out << ", ";
+                }
+            }
+            out << "/* R" << room_index << " */\n";
+        }
+        out << "};\n";
+    }
+    return vchar64::Result<void>::ok();
+}
+
 // Builds and returns the v6 "ROOM" Room Grid configuration chunk payload.
 [[nodiscard]] QByteArray BuildRoomGridChunkPayload(const State& state)
 {
@@ -1421,23 +1528,51 @@ template <typename BufferT>
     const int map_count = static_cast<int>(planes.size());
     const bool current_only = (map_count <= 1)
         || ((properties.features & State::EXPORT_FEATURE_CURRENT_MAP_ONLY) != 0U);
+    const bool emit_room_colors = (suffix == State::EXPORT_FEATURE_MAP)
+        && (properties.mapExportOrder == vchar64::MapExportOrder::kRoomSliced);
     if (current_only) {
-        return export_single_plane(
-            State::filenameFixSuffix(filename, suffix),
+        const QString target_file = State::filenameFixSuffix(filename, suffix);
+        const QString label = QString(base_label);
+        const vchar64::Result<void> status = export_single_plane(
+            target_file,
             active_plane,
             state.getMapSize(),
-            QString(base_label));
+            label);
+        if (!status.isOk() || !emit_room_colors) {
+            return status;
+        }
+        return AppendRoomColorsTableIfNeeded(
+            state,
+            format,
+            target_file,
+            label,
+            state.getMapIndex(),
+            properties.asmDialect);
     }
 
     for (int map_index = 0; map_index < map_count; ++map_index) {
         const BufferT& plane = planes[static_cast<size_t>(map_index)];
+        const QString target_file = State::mapFilenameFixSuffix(filename, map_index, map_count, suffix);
+        const QString label = MapExportLabel(map_index, map_count, base_label);
         const vchar64::Result<void> status = export_single_plane(
-            State::mapFilenameFixSuffix(filename, map_index, map_count, suffix),
+            target_file,
             plane,
             state.getMapSize(map_index),
-            MapExportLabel(map_index, map_count, base_label));
+            label);
         if (!status.isOk()) {
             return status;
+        }
+        if (emit_room_colors) {
+            const vchar64::Result<void> room_colors_status = AppendRoomColorsTableIfNeeded(
+                state,
+                format,
+                target_file,
+                label,
+                map_index,
+                properties.asmDialect);
+            if (!room_colors_status.isOk()) {
+                return room_colors_status;
+            }
         }
     }
     return vchar64::Result<void>::ok();
@@ -1997,6 +2132,7 @@ vchar64::Result<qint64> StateExport::saveVChar64(
     const bool has_terrain_sets_chunk = state.hasTerrainSets();
     const bool has_entities_chunk = state.hasEntityData();
     const bool has_map_color_overrides_chunk = state.hasMapColorOverrides();
+    const bool has_room_color_overrides_chunk = state.hasRoomColorOverrides(-2);
     const bool has_room_grid_chunk = state.hasCustomRoomGrid();
     const bool has_export_options_chunk = export_properties.hasExtendedExportOptions();
     const bool has_animations_chunk = state.hasAnimations();
@@ -2012,6 +2148,7 @@ vchar64::Result<qint64> StateExport::saveVChar64(
         || has_terrain_sets_chunk
         || has_entities_chunk
         || has_map_color_overrides_chunk
+        || has_room_color_overrides_chunk
         || has_room_grid_chunk
         || has_export_options_chunk
         || has_animations_chunk
@@ -2264,6 +2401,11 @@ vchar64::Result<qint64> StateExport::saveVChar64(
         const QByteArray map_color_overrides_payload = BuildMapColorOverridesChunkPayload(state);
         write_ok = WriteMetadataChunk(save_file, "MCOL", map_color_overrides_payload, &metadata_chunk_oversized);
         metadata_bytes += 8ULL + static_cast<uint64_t>(map_color_overrides_payload.size());
+    }
+    if (write_ok && has_room_color_overrides_chunk) {
+        const QByteArray room_color_overrides_payload = BuildRoomColorOverridesChunkPayload(state);
+        write_ok = WriteMetadataChunk(save_file, "RCOL", room_color_overrides_payload, &metadata_chunk_oversized);
+        metadata_bytes += 8ULL + static_cast<uint64_t>(room_color_overrides_payload.size());
     }
     if (write_ok && has_room_grid_chunk) {
         const QByteArray room_grid_payload = BuildRoomGridChunkPayload(state);

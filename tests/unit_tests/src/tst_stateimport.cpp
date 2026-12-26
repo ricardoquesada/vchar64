@@ -51,6 +51,7 @@ limitations under the License.
 #include <QtGlobal>
 #include <QtTest>
 
+#include "core/documentimagerenderer.h"
 #include "core/entitylayer.h"
 #include "core/result.h"
 #include "palette.h"
@@ -695,6 +696,7 @@ private slots:
     void testVChar64V6EntityChunkOver1MiBRoundTripAndBounds();
     void testWave3V5Formulaic16BitClampV6ChclTextAndMnamTrailing();
     void testPonytailAuditWave1And2ImportHardening();
+    void testVChar64V6RoomColorOverridesRoundTripAndRendering();
 };
 
 void StateImportTest::initTestCase()
@@ -6058,6 +6060,128 @@ void StateImportTest::testPonytailAuditWave1And2ImportHardening()
         QByteArray bad_standard = valid_chunk;
         bad_standard[1] = static_cast<char>(99);
         QVERIFY(!vchar64::DeserializeAnimationChunk(bad_standard, &parsed, 64, 256));
+    }
+}
+
+void StateImportTest::testVChar64V6RoomColorOverridesRoundTripAndRendering()
+{
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    // 1. Text Multicolor round-trip + per-room pixel verification in DocumentImageRenderer::renderMap().
+    {
+        State state;
+        state.setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
+        state.setMapSize(QSize(4, 2));
+        state.setPenColorDirect(State::PEN_BACKGROUND, 0U);
+        state.setPenColorDirect(State::PEN_MULTICOLOR1, 2U);
+        state.setPenColorDirect(State::PEN_MULTICOLOR2, 1U);
+        state.setPenColorDirect(State::PEN_FOREGROUND, 9U);
+
+        // Glyph 0: all 00 (BG), Glyph 1: all 01 (MC1).
+        State::CharsetBuffer charset = state.charset();
+        std::fill_n(charset.begin(), 8, uint8_t { 0x00U });
+        std::fill_n(charset.begin() + 8, 8, uint8_t { 0x55U });
+        State::MapBuffer map_cells { 1U, 1U, 1U, 1U, 1U, 1U, 1U, 1U };
+        QVERIFY(state.assignImportedBuffers(
+            charset,
+            state.tileColors(),
+            QSize(4, 2),
+            { map_cells },
+            { State::ColorMapBuffer(8U, State::TILE_COLORS_DEFAULT) },
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 },
+            { },
+            State::CHARACTER_MODE_MULTICOLOR));
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
+        state.setPenColorDirect(State::PEN_BACKGROUND, 0U);
+        state.setPenColorDirect(State::PEN_MULTICOLOR1, 2U);
+        state.setPenColorDirect(State::PEN_MULTICOLOR2, 1U);
+        state.setPenColorDirect(State::PEN_FOREGROUND, 9U);
+
+        State::RoomGridConfig grid;
+        grid.enabled = true;
+        grid.roomSize = QSize(2, 2);
+        state.setRoomGridDirect(grid);
+
+        State::RoomColorOverride r1_ov;
+        r1_ov.enabled = true;
+        r1_ov.penColors = { 6U, 5U, 7U, 13U, 0U };
+        state.setRoomColorOverrideDirect(0, 1, r1_ov);
+
+        const QString file_path = temp_dir.filePath(QStringLiteral("rcol_text_mc.vchar64proj"));
+        QVERIFY(StateExport::saveVChar64(state, file_path).isOk());
+
+        State loaded;
+        const vchar64::Result<vchar64::ImportReport> res = StateImport::loadVChar64(loaded, file_path);
+        QVERIFY2(res.isOk(), qPrintable(res.errorMessage()));
+        QVERIFY(loaded.hasRoomColorOverrides(0));
+        QCOMPARE(loaded.roomColorOverride(0, 0), nullptr);
+        QVERIFY(loaded.roomColorOverride(0, 1) != nullptr);
+        QCOMPARE(loaded.effectivePenColorForRoom(State::PEN_MULTICOLOR1, 0, 0), uint8_t { 2U });
+        QCOMPARE(loaded.effectivePenColorForRoom(State::PEN_MULTICOLOR1, 1, 0), uint8_t { 5U });
+
+        const QImage rendered = DocumentImageRenderer::renderMap(loaded, 0);
+        QCOMPARE(rendered.size(), QSize(32, 16));
+        // Room 0 (x=0..15) renders MC1=Red (2); Room 1 (x=16..31) renders MC1=Green (5).
+        QCOMPARE(rendered.pixel(4, 4), Palette::getColor(2).rgba());
+        QCOMPARE(rendered.pixel(20, 4), Palette::getColor(5).rgba());
+
+        // Malformed RCOL chunk (truncated payload) must fail cleanly.
+        QFile raw(file_path);
+        QVERIFY(raw.open(QIODevice::ReadOnly));
+        QByteArray bytes = raw.readAll();
+        raw.close();
+        const qsizetype rcol_pos = bytes.indexOf("RCOL");
+        QVERIFY(rcol_pos > 48);
+        bytes.truncate(rcol_pos + 12);
+        const QString bad_path = temp_dir.filePath(QStringLiteral("rcol_bad.vchar64proj"));
+        QFile bad_file(bad_path);
+        QVERIFY(bad_file.open(QIODevice::WriteOnly));
+        bad_file.write(bytes);
+        bad_file.close();
+        State bad_loaded;
+        QVERIFY(!StateImport::loadVChar64(bad_loaded, bad_path).isOk());
+    }
+
+    // 2. Bitmap Multicolor per-room $D021 background override round-trip + rendering.
+    {
+        State state;
+        State::CharsetBuffer charset(256U * 8U, 0x00U); // Glyph 0 = pure BG (00)
+        State::MapBuffer map_cells(8U, 0U);
+        QVERIFY(state.assignImportedBuffers(
+            charset,
+            State::TileColorsBuffer(256U, 1U),
+            QSize(4, 2),
+            { map_cells },
+            { State::ColorMapBuffer(8U, 1U) },
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 },
+            { },
+            State::CHARACTER_MODE_BITMAP_MULTICOLOR,
+            State::TileScreenColorsBuffer(256U, 0x26U),
+            { State::ScreenColorMapBuffer(8U, 0x26U) }));
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+        state.setPenColorDirect(State::PEN_BACKGROUND, 15U);
+
+        State::RoomGridConfig grid;
+        grid.enabled = true;
+        grid.roomSize = QSize(2, 2);
+        state.setRoomGridDirect(grid);
+
+        State::RoomColorOverride r1_ov;
+        r1_ov.enabled = true;
+        r1_ov.penColors = { 0U, 2U, 6U, 1U, 0U };
+        state.setRoomColorOverrideDirect(0, 1, r1_ov);
+
+        const QString file_path = temp_dir.filePath(QStringLiteral("rcol_bmp_mc.vchar64proj"));
+        QVERIFY(StateExport::saveVChar64(state, file_path).isOk());
+
+        State loaded;
+        QVERIFY(StateImport::loadVChar64(loaded, file_path).isOk());
+        const QImage rendered = DocumentImageRenderer::renderMap(loaded, 0);
+        // Room 0 uses base BG=15 (Light Gray); Room 1 uses RCOL BG=0 (Black).
+        QCOMPARE(rendered.pixel(4, 4), Palette::getColor(15).rgba());
+        QCOMPARE(rendered.pixel(20, 4), Palette::getColor(0).rgba());
     }
 }
 

@@ -47,6 +47,7 @@ limitations under the License.
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -193,6 +194,7 @@ class State : public QObject {
     friend class SetTerrainSetsCommand;
     friend class SetActiveMapSizeCommand;
     friend class SetMapColorOverrideCommand;
+    friend class SetRoomColorOverrideCommand;
     friend class SetRoomGridCommand;
     friend class SetEntityTypesCommand;
     friend class SetMapEntityLayerCommand;
@@ -496,7 +498,8 @@ public:
         [[nodiscard]] bool operator==(const ExportProperties&) const noexcept = default;
     };
 
-    // Optional per-map VIC-II $D021-$D024 (and global FG) register override.
+    // Optional per-map or per-room VIC-II $D021-$D024 (and global FG) register
+    // override.
     struct MapColorOverride {
         bool enabled = false;
         std::array<uint8_t, PEN_MAX> penColors { 1U, 5U, 7U, 11U, 6U };
@@ -511,6 +514,9 @@ public:
             return !(*this == other);
         }
     };
+
+    using RoomColorOverride = MapColorOverride;
+    using RoomColorMap = std::map<int, RoomColorOverride>;
 
     // Room Grid slicing configuration for room overlays, room-sliced map
     // export, and entity sorting.
@@ -970,6 +976,46 @@ public:
     // Directly sets map `mapIndex`'s color override without undo or signals
     // (for importers and tests).
     void setMapColorOverrideDirect(int mapIndex, const MapColorOverride& overrideConfig);
+    // Returns the number of rooms covering `mapIndex` (active map when -1)
+    // using the current Room Grid dimensions, or 1 when the map is empty.
+    [[nodiscard]] int roomCountForMap(int mapIndex = -1) const noexcept;
+    // Computes the row-major Room Grid index for tile coordinate `cell` on
+    // `mapIndex` (active map when -1), or -1 when Room Grid is disabled or
+    // `cell` is out of bounds.
+    [[nodiscard]] int roomIndexForCell(const QPoint& cell, int mapIndex = -1) const noexcept;
+    // Returns the clipped tile-coordinate rectangle covered by Room Grid index
+    // `roomIndex` on `mapIndex` (active map when -1), or an empty QRect when
+    // Room Grid is disabled or `roomIndex` is out of range.
+    [[nodiscard]] QRect roomRect(int roomIndex, int mapIndex = -1) const noexcept;
+    // Returns a pointer to the active per-room color override for `(mapIndex,
+    // roomIndex)` (active map when `mapIndex < 0`), or nullptr when none is set
+    // or enabled.
+    [[nodiscard]] const RoomColorOverride* roomColorOverride(int mapIndex, int roomIndex) const noexcept;
+    // Returns the sparse room-index-to-override map for `mapIndex` (active map
+    // when -1).
+    [[nodiscard]] const RoomColorMap& roomColorOverridesForMap(int mapIndex = -1) const noexcept;
+    // Returns all per-map room color override tables parallel to maps().
+    [[nodiscard]] const std::vector<RoomColorMap>& roomColorOverrides() const noexcept { return _roomColorOverrides; }
+    // Returns true when any enabled per-room color override exists (`mapIndex
+    // == -2` checks all maps, `-1` checks the active map, `>= 0` checks that
+    // specific map).
+    [[nodiscard]] bool hasRoomColorOverrides(int mapIndex = -1) const noexcept;
+    // Resolves pen `pen` (0..4) for `roomIndex` on `mapIndex` (active map when
+    // -1) using the 3-tier hierarchy: Room override (when Room Grid is enabled
+    // and `roomIndex >= 0`) -> Map override -> Project base pen.
+    [[nodiscard]] uint8_t effectivePenColorForRoom(int pen, int roomIndex, int mapIndex = -1) const noexcept;
+    // Resolves pen `pen` (0..4) for tile coordinate `cell` on `mapIndex`
+    // (active map when -1) using the 3-tier Room -> Map -> Base hierarchy.
+    [[nodiscard]] uint8_t effectivePenColorForCell(int pen, const QPoint& cell, int mapIndex = -1) const noexcept;
+    // Pushes an undoable command updating `(mapIndex, roomIndex)`'s per-room
+    // color override.
+    void setRoomColorOverride(int mapIndex, int roomIndex, const RoomColorOverride& overrideConfig);
+    // Directly sets `(mapIndex, roomIndex)`'s per-room color override without
+    // undo or signals (for importers and tests).
+    void setRoomColorOverrideDirect(int mapIndex, int roomIndex, const RoomColorOverride& overrideConfig);
+    // Pushes an undoable macro clearing all per-room color overrides on
+    // `mapIndex` (active map when -1).
+    void clearRoomColorOverridesForMap(int mapIndex = -1);
     // Returns the Room Grid slicing configuration.
     [[nodiscard]] const RoomGridConfig& roomGrid() const noexcept { return _roomGrid; }
     // Returns true when the Room Grid configuration differs from defaults.
@@ -1716,6 +1762,8 @@ signals:
     void terrainSetsUpdated();
     // Emitted when Room Grid settings change.
     void roomGridUpdated();
+    // Emitted when per-room color overrides change on `mapIndex` (-1 for bulk).
+    void roomColorOverridesUpdated(int mapIndex);
     // Emitted when entity types, placed entities, or trigger zones change.
     void entityLayerUpdated();
     // Emitted when tile or charset cycle animations change.
@@ -1770,7 +1818,8 @@ protected:
         const QString& mapName = QString(),
         const QSize& mapSize = QSize(),
         const MapColorOverride* colorOverride = nullptr,
-        const vchar64::MapEntityLayer* entityLayer = nullptr);
+        const vchar64::MapEntityLayer* entityLayer = nullptr,
+        const RoomColorMap* roomColorOverrides = nullptr);
 
     void _pasteCharsPayload(int dstCharStart, const ClipboardPayload& payload);
     void _pasteTilesPayload(int dstTileIndex, const ClipboardPayload& payload, bool tileRefsOnly = false);
@@ -1883,6 +1932,7 @@ protected:
         const std::vector<ScreenColorMapBuffer>* screenColorMaps,
         const std::vector<vchar64::MapEntityLayer>& entityLayers);
     void _setMapColorOverride(int mapIndex, const MapColorOverride& overrideConfig);
+    void _setRoomColorOverride(int mapIndex, int roomIndex, const RoomColorOverride& overrideConfig);
     void _setRoomGrid(const RoomGridConfig& config);
     void _setEntityTypes(const std::vector<vchar64::EntityType>& types);
     void _setMapEntityLayer(int mapIndex, const vchar64::MapEntityLayer& layer);
@@ -2031,6 +2081,10 @@ protected:
     std::vector<QSize> _mapSizes;
     // Parallel per-map $D021-$D024 overrides.
     std::vector<MapColorOverride> _mapColorOverrides;
+    // Parallel per-map sparse per-room VIC-II color overrides.
+    std::vector<RoomColorMap> _roomColorOverrides;
+    // Empty fallback returned by `roomColorOverridesForMap()` when out of range.
+    const RoomColorMap _emptyRoomColorOverrides { };
     // Parallel per-map entity and trigger zone layers.
     std::vector<vchar64::MapEntityLayer> _mapEntityLayers;
     // Empty fallback returned by `entityLayer()` when out of range (avoids

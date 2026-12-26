@@ -105,7 +105,9 @@ public:
     // Bitmap Hi-Res, and Bitmap Multicolor). When `forcedForegroundColor >= 0`,
     // overrides the 4-bit `$D800` Color RAM nibble; when
     // `forcedScreenColor >= 0`, overrides the packed `(VmxHi << 4) | VmxLo`
-    // Screen RAM byte in Bitmap modes. Used by `TileAtlasCache` and `MapWidget`.
+    // Screen RAM byte in Bitmap modes. When `roomIndex >= 0`, resolves
+    // room-level color overrides before map/base colors. Used by
+    // `TileAtlasCache` and `MapWidget`.
     static void drawTileToImage(
         const State& state,
         QImage& image,
@@ -116,11 +118,12 @@ public:
         int tileHeight,
         bool transparentBackground = false,
         int forcedForegroundColor = -1,
-        int forcedScreenColor = -1);
+        int forcedScreenColor = -1,
+        int roomIndex = -1);
 
     // Samples representative pixel `(4, 4)` of the center sub-character of
     // `tileIndex` at `mapCell` across all five VIC-II modes without allocating
-    // an atlas.
+    // an atlas (respecting per-room color overrides when Room Grid is enabled).
     [[nodiscard]] static QRgb sampleTileCenterPixel(
         const State& state,
         int tileIndex,
@@ -130,7 +133,8 @@ public:
 
     // Rasterizes a 1-pixel-per-sub-character (`tileWidth x tileHeight`)
     // micro-thumbnail into `microBuffer` when each 8x8 character shrinks to
-    // <= 1 screen pixel.
+    // <= 1 screen pixel. When `roomIndex >= 0`, resolves room-level color
+    // overrides before map/base colors.
     static void rasterizeTileMicroThumbnail(
         const State& state,
         QImage& microBuffer,
@@ -139,7 +143,8 @@ public:
         int tileHeight,
         int forcedForegroundColor,
         int forcedScreenColor,
-        QRgb globalBgRgb);
+        QRgb globalBgRgb,
+        int roomIndex = -1);
 };
 
 #endif // VCHAR64_CORE_DOCUMENTIMAGERENDERER_H_

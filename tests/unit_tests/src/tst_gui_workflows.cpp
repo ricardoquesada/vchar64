@@ -1716,12 +1716,24 @@ std::unique_ptr<State> BuildCoastalTerrainDemoState()
     set_tile(11, 10, 28U);
     set_tile(18, 10, 28U);
 
-    // Enable 10x6 Room Grid (`R0..R3`) aligned cleanly to the 4 fortress chambers.
+    // Enable 10x6 Room Grid (`R0..R3`) aligned cleanly to the 4 fortress chambers,
+    // with per-room VIC-II color overrides on R0 (Sunken Canal blue stone) and
+    // R3 (Lava Forge volcanic stone).
     State::RoomGridConfig room_grid;
     room_grid.enabled = true;
     room_grid.roomSize = QSize(10, 6);
     room_grid.showRoomIndices = true;
     state->setRoomGridDirect(room_grid);
+
+    State::RoomColorOverride canal_colors;
+    canal_colors.enabled = true;
+    canal_colors.penColors = { 0U, 6U, 14U, 9U, 0U }; // Blue / Light Blue stonework
+    state->setRoomColorOverrideDirect(0, 0, canal_colors);
+
+    State::RoomColorOverride forge_colors;
+    forge_colors.enabled = true;
+    forge_colors.penColors = { 0U, 9U, 8U, 9U, 0U }; // Volcanic Brown / Orange stonework
+    state->setRoomColorOverrideDirect(0, 3, forge_colors);
 
     // Define 6 custom Entity Types with descriptive gameplay parameter names.
     const std::vector<vchar64::EntityType> entity_types {
@@ -1915,6 +1927,7 @@ private slots:
     void testPonytailAuditWave4SecurityUiAndDialogCoverage();
     void testFontKerningEightPxGridDialogs();
     void testTerrainEditorDialogGuidedUxWorkflows();
+    void testMapPropertiesPerRoomColorsAndCanvasRendering();
     void testCaptureDocumentationScreenshots();
 
 private:
@@ -4784,6 +4797,12 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QVERIFY(state.hasTerrainSets());
         QVERIFY(state.roomGrid().enabled);
         QCOMPARE(state.roomGrid().roomSize, QSize(10, 6));
+        QVERIFY(state.hasRoomColorOverrides(0));
+        QCOMPARE(state.effectivePenColorForRoom(State::PEN_MULTICOLOR1, 0, 0), uint8_t { 6U });
+        QCOMPARE(state.effectivePenColorForRoom(State::PEN_MULTICOLOR2, 0, 0), uint8_t { 14U });
+        QCOMPARE(state.effectivePenColorForRoom(State::PEN_MULTICOLOR1, 1, 0), uint8_t { 11U });
+        QCOMPARE(state.effectivePenColorForRoom(State::PEN_MULTICOLOR1, 3, 0), uint8_t { 9U });
+        QCOMPARE(state.effectivePenColorForRoom(State::PEN_MULTICOLOR2, 3, 0), uint8_t { 8U });
         QCOMPARE(state.materialPalette().nameForId(6), QStringLiteral("Bridge"));
         QCOMPARE(state.materialPalette().nameForId(7), QStringLiteral("Gate"));
         QCOMPARE(state.getCharMaterial(4), uint8_t { 1U }); // Wall Pillar -> Solid
@@ -4854,26 +4873,31 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QCOMPARE(state.entityLayer().entities.size(), size_t { 3U });
     }
 
-    // 6. Pitfall II Lost Caverns (8x8 Room Grid rooms + variable-size Multi-Map + Per-Map Palette)
+    // 6. Pitfall II Lost Caverns (Unified 8x8 Room Grid World + Per-Room Jungle Surface RCOL Palettes)
     {
-        const QString project_path = examples_dir + QStringLiteral("/game_pitfall2_caverns_charset_multimap_room_grid.vchar64proj");
+        const QString project_path = examples_dir + QStringLiteral("/game_pitfall2_caverns_charset_room_grid.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
         State state;
         const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
         QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
         QCOMPARE(state.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
         QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_GLOBAL);
-        QCOMPARE(state.getMapCount(), 2);
+        QCOMPARE(state.getMapCount(), 1);
         QCOMPARE(state.getMapSize(0), QSize(320, 192));
-        QCOMPARE(state.getMapSize(1), QSize(320, 24));
         QVERIFY(state.roomGrid().enabled);
         QCOMPARE(state.roomGrid().roomSize, QSize(40, 24));
         QVERIFY(state.roomGrid().showRoomIndices);
         QVERIFY(!state.mapColorOverride(0).enabled);
-        QVERIFY(state.mapColorOverride(1).enabled);
-        QCOMPARE(state.mapColorOverride(1).penColors[State::PEN_BACKGROUND], uint8_t { 13U });
-        QCOMPARE(state.mapColorOverride(1).penColors[State::PEN_MULTICOLOR1], uint8_t { 9U });
-        QCOMPARE(state.mapColorOverride(1).penColors[State::PEN_MULTICOLOR2], uint8_t { 5U });
+        QVERIFY(state.hasRoomColorOverrides(0));
+        QCOMPARE(state.roomColorOverridesForMap(0).size(), size_t { 8U });
+        // Top surface row (R0..R7) overrides to Jungle Surface palette (13, 9, 5, 8);
+        // underground cavern rooms (R8..R63) inherit base cavern palette (8, 9, 6, 8).
+        QCOMPARE(state.effectivePenColorForRoom(State::PEN_BACKGROUND, 0, 0), uint8_t { 13U });
+        QCOMPARE(state.effectivePenColorForRoom(State::PEN_MULTICOLOR1, 0, 0), uint8_t { 9U });
+        QCOMPARE(state.effectivePenColorForRoom(State::PEN_MULTICOLOR2, 0, 0), uint8_t { 5U });
+        QCOMPARE(state.effectivePenColorForRoom(State::PEN_BACKGROUND, 7, 0), uint8_t { 13U });
+        QCOMPARE(state.effectivePenColorForRoom(State::PEN_BACKGROUND, 8, 0), uint8_t { 8U });
+        QCOMPARE(state.effectivePenColorForRoom(State::PEN_MULTICOLOR2, 8, 0), uint8_t { 6U });
         QCOMPARE(state.exportProperties().mapExportOrder, vchar64::MapExportOrder::kRoomSliced);
 
         // Verify Room-Sliced reordering places R0 (top-left 40x24 screen) contiguously first.
@@ -4973,41 +4997,8 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         }
     }
 
-    // 9. The Sacred Armour of Antiriad (69-Room Bitmap Multicolor World, 32x16 Room Grid)
-    {
-        const QString project_path = examples_dir + QStringLiteral("/game_antiriad_world_bitmap_room_grid.vchar64proj");
-        QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
-        State state;
-        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
-        QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
-        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_BITMAP_MULTICOLOR);
-        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR);
-        QCOMPARE(state.activeCharCount(), 639);
-        QCOMPARE(state.getMapCount(), 1);
-        QCOMPARE(state.getMapSize(0), QSize(480, 224));
-        QVERIFY(state.roomGrid().enabled);
-        QCOMPARE(state.roomGrid().roomSize, QSize(32, 16));
-        QVERIFY(state.roomGrid().showRoomIndices);
-        QCOMPARE(state.exportProperties().mapExportOrder, vchar64::MapExportOrder::kRoomSliced);
-
-        // Verify Room-Sliced reordering places R0 (top-left 32x16 room) contiguously first.
-        const State::MapBuffer& world_map = state.maps()[0];
-        const std::vector<uint16_t> sliced_map = vchar64::ReorderMapCells(
-            world_map,
-            state.getMapSize(0),
-            vchar64::MapExportOrder::kRoomSliced,
-            state.roomGrid().roomSize);
-        QCOMPARE(sliced_map.size(), world_map.size());
-        for (int row = 0; row < 16; ++row) {
-            for (int col = 0; col < 32; ++col) {
-                const size_t sliced_index = static_cast<size_t>(row * 32 + col);
-                const size_t source_index = static_cast<size_t>(row * 480 + col);
-                QCOMPARE(sliced_map[sliced_index], world_map[source_index]);
-            }
-        }
-    }
-
-    // 10. Zorro World (Bitmap Multicolor, 4 Variable-Size Maps, 40x22 Room Grid + Per-Map $D021)
+    // 9. Zorro World (Native Bitmap Multicolor, Unified 9x5 Room Grid World with Per-Room $D021
+    //    RCOL Overrides for Pueblo $0F / Underground Well $0C / Catacombs $00 + Title Screen)
     {
         const QString project_path = examples_dir + QStringLiteral("/game_zorro_world_bitmap_multimap_room_grid.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
@@ -5017,96 +5008,55 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QCOMPARE(state.characterMode(), State::CHARACTER_MODE_BITMAP_MULTICOLOR);
         QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR);
         QCOMPARE(state.activeCharCount(), 688);
-        QCOMPARE(state.getMapCount(), 4);
-        QCOMPARE(state.getMapSize(0), QSize(360, 88));
+        QCOMPARE(state.getMapCount(), 2);
+        QCOMPARE(state.getMapSize(0), QSize(360, 110));
         QCOMPARE(state.getMapSize(1), QSize(40, 22));
-        QCOMPARE(state.getMapSize(2), QSize(280, 22));
-        QCOMPARE(state.getMapSize(3), QSize(40, 22));
         QVERIFY(state.roomGrid().enabled);
         QCOMPARE(state.roomGrid().roomSize, QSize(40, 22));
         QVERIFY(state.roomGrid().showRoomIndices);
         QVERIFY(!state.mapColorOverride(0).enabled);
         QVERIFY(state.mapColorOverride(1).enabled);
-        QCOMPARE(state.mapColorOverride(1).penColors[State::PEN_BACKGROUND], uint8_t { 0x0CU });
-        QVERIFY(state.mapColorOverride(2).enabled);
-        QCOMPARE(state.mapColorOverride(2).penColors[State::PEN_BACKGROUND], uint8_t { 0x00U });
-        QVERIFY(state.mapColorOverride(3).enabled);
-        QCOMPARE(state.mapColorOverride(3).penColors[State::PEN_BACKGROUND], uint8_t { 0x00U });
+        QCOMPARE(state.mapColorOverride(1).penColors[State::PEN_BACKGROUND], uint8_t { 0x00U });
+        QVERIFY(state.hasRoomColorOverrides(0));
+        QCOMPARE(state.effectivePenColorForRoom(State::PEN_BACKGROUND, 9, 0), uint8_t { 0x0FU }); // Pueblo
+        QCOMPARE(state.effectivePenColorForRoom(State::PEN_BACKGROUND, 37, 0), uint8_t { 0x0CU }); // Underground Well
+        QCOMPARE(state.effectivePenColorForRoom(State::PEN_BACKGROUND, 38, 0), uint8_t { 0x00U }); // Catacombs
         QCOMPARE(state.exportProperties().mapExportOrder, vchar64::MapExportOrder::kRoomSliced);
 
         // Verify Room-Sliced reordering places Start Plaza (row 1, col 0 -> room index 9) at offset 7,920.
-        const State::MapBuffer& pueblo_map = state.maps()[0];
+        const State::MapBuffer& world_map = state.maps()[0];
         const std::vector<uint16_t> sliced_map = vchar64::ReorderMapCells(
-            pueblo_map,
+            world_map,
             state.getMapSize(0),
             vchar64::MapExportOrder::kRoomSliced,
             state.roomGrid().roomSize);
-        QCOMPARE(sliced_map.size(), pueblo_map.size());
+        QCOMPARE(sliced_map.size(), world_map.size());
         constexpr size_t kStartPlazaOffset = 9U * 40U * 22U;
         for (int row = 0; row < 22; ++row) {
             for (int col = 0; col < 40; ++col) {
                 const size_t sliced_index = kStartPlazaOffset + static_cast<size_t>(row * 40 + col);
                 const size_t source_index = static_cast<size_t>((22 + row) * 360 + col);
-                QCOMPARE(sliced_map[sliced_index], pueblo_map[source_index]);
+                QCOMPARE(sliced_map[sliced_index], world_map[source_index]);
             }
         }
     }
 
-    // 11. Cauldron II Castle (128-Room Gothic Castle, Bitmap Multicolor, 4x4 Arbitrary Metatiles,
-    //     Per-Char Def Color + Screen RAM, 10x5 Metatile Room Grid)
+    // 10. Henry's House Room 1: Entrance (Pure Native C64 Text Multicolor, 256 Chars, Mixed Hi-Res/MC)
     {
-        const QString project_path = examples_dir + QStringLiteral("/game_cauldron2_castle_bitmap_4x4_room_grid.vchar64proj");
+        const QString project_path = examples_dir + QStringLiteral("/game_henrys_house_entrance_charset.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
         State state;
         const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
         QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
-        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_BITMAP_MULTICOLOR);
-        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR_DEF);
-        QCOMPARE(state.getTileProperties().size, QSize(4, 4));
-        QCOMPARE(state.getTileProperties().layoutMode, State::TILE_LAYOUT_ARBITRARY);
-        QCOMPARE(state.activeCharCount(), 936);
-        QCOMPARE(state.maxTiles(), 382);
-        QCOMPARE(state.getMapCount(), 1);
-        QCOMPARE(state.getMapSize(0), QSize(90, 130));
-        QVERIFY(state.roomGrid().enabled);
-        QCOMPARE(state.roomGrid().roomSize, QSize(10, 5));
-        QVERIFY(state.roomGrid().showRoomIndices);
-        QCOMPARE(state.exportProperties().mapExportOrder, vchar64::MapExportOrder::kRoomSliced);
-
-        // Verify Room-Sliced reordering places the Top Spire (row 0, col 4 -> room index 4) at offset 200.
-        const State::MapBuffer& castle_map = state.maps()[0];
-        const std::vector<uint16_t> sliced_map = vchar64::ReorderMapCells(
-            castle_map,
-            state.getMapSize(0),
-            vchar64::MapExportOrder::kRoomSliced,
-            state.roomGrid().roomSize);
-        QCOMPARE(sliced_map.size(), castle_map.size());
-        constexpr size_t kSpireOffset = 4U * 10U * 5U;
-        for (int row = 0; row < 5; ++row) {
-            for (int col = 0; col < 10; ++col) {
-                const size_t sliced_index = kSpireOffset + static_cast<size_t>(row * 10 + col);
-                const size_t source_index = static_cast<size_t>(row * 90 + (4 * 10) + col);
-                QCOMPARE(sliced_map[sliced_index], castle_map[source_index]);
-            }
-        }
-    }
-
-    // 12. Henry's House (9 Independent 40x22 Maps — Pure Multi-Map without Room Grid)
-    {
-        const QString project_path = examples_dir + QStringLiteral("/game_henrys_house_bitmap_multimap.vchar64proj");
-        QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
-        State state;
-        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
-        QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
-        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
         QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR);
-        QCOMPARE(state.activeCharCount(), 881);
-        QCOMPARE(state.getMapCount(), 9);
+        QCOMPARE(state.activeCharCount(), 256);
+        QCOMPARE(state.getMapCount(), 1);
         QCOMPARE(state.getMapSize(0), QSize(40, 22));
-        QCOMPARE(state.getMapSize(8), QSize(40, 22));
         QCOMPARE(state.getMapName(0), QStringLiteral("Room 1: Entrance"));
-        QCOMPARE(state.getMapName(1), QStringLiteral("Room 2: Bathroom"));
-        QCOMPARE(state.getMapName(8), QStringLiteral("Hallway Intermission"));
+        QCOMPARE(state.basePenColor(State::PEN_BACKGROUND), uint8_t { 0x00U });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR1), uint8_t { 0x0EU });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR2), uint8_t { 0x02U });
         QVERIFY(!state.roomGrid().enabled);
     }
 
@@ -5175,30 +5125,36 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         }
     }
 
-    // 15. 1943: The Battle of Midway (All 16 Vertical-Scrolling Stages, 20x303..480,
-    //     Bitmap Multicolor, Per-Map-Cell Color & Screen Color for Carrier $D022=$0F vs Islands $D022=$07)
+    // 15. 1943: The Battle of Midway (All 16 Vertical-Scrolling Stages + Carrier 43 Deck,
+    //     Pure Native C64 Text Multicolor, Unmodified 256-Char $3000 Charset, Per-Cell Color RAM,
+    //     $D022=$07 Yellow Islands + MCOL $D022=$0F Light Gray Carrier 43)
     {
-        const QString project_path = examples_dir + QStringLiteral("/game_1943_bitmap_multimap.vchar64proj");
+        const QString project_path = examples_dir + QStringLiteral("/game_1943_charset_multimap.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
         State state;
         const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
         QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
-        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
         QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR);
         QCOMPARE(state.activeCharCount(), 256);
-        QCOMPARE(state.getMapCount(), 16);
+        QCOMPARE(state.getMapCount(), 17);
         QCOMPARE(state.getMapSize(0), QSize(20, 389));
         QCOMPARE(state.getMapSize(3), QSize(20, 439));
         QCOMPARE(state.getMapSize(7), QSize(20, 480));
         QCOMPARE(state.getMapSize(15), QSize(20, 384));
+        QCOMPARE(state.getMapSize(16), QSize(20, 81));
         QCOMPARE(state.getMapName(0), QStringLiteral("Stage 01 (Title & Carrier 43)"));
         QCOMPARE(state.getMapName(3), QStringLiteral("Stage 04 (Airbase 32)"));
         QCOMPARE(state.getMapName(7), QStringLiteral("Stage 08 (Airbase 32)"));
         QCOMPARE(state.getMapName(13), QStringLiteral("Stage 14 (Airbase 32)"));
         QCOMPARE(state.getMapName(15), QStringLiteral("Stage 16 (Carrier 43)"));
-        // Verify mid-stage $D022 palette switch inside Stage 01: Carrier 43 ($F0) vs Pacific Islands ($70).
-        QCOMPARE(state.getScreenColorFromMap(0, QPoint(10, 340)), uint8_t { 0xF0U });
-        QCOMPARE(state.getScreenColorFromMap(0, QPoint(10, 100)), uint8_t { 0x70U });
+        QCOMPARE(state.getMapName(16), QStringLiteral("Carrier 43 (Deck)"));
+        QVERIFY(!state.mapColorOverride(0).enabled);
+        QCOMPARE(state.basePenColor(State::PEN_BACKGROUND), uint8_t { 0x0EU });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR1), uint8_t { 0x07U });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR2), uint8_t { 0x00U });
+        QVERIFY(state.mapColorOverride(16).enabled);
+        QCOMPARE(state.mapColorOverride(16).penColors[State::PEN_MULTICOLOR1], uint8_t { 0x0FU });
         QVERIFY(!state.roomGrid().enabled);
     }
 
@@ -8049,16 +8005,8 @@ void TestGuiWorkflows::testWave2UiDialogsMapTextBigCharViceCropAndWinArgs()
             width_spin->setValue(24);
             height_spin->setValue(18);
 
-            const QList<QCheckBox*> checks = edit_dialog.findChildren<QCheckBox*>();
-            QCheckBox* color_override_check = nullptr;
-            QCheckBox* room_grid_check = nullptr;
-            for (QCheckBox* const check : checks) {
-                if (check->text().contains(QStringLiteral("$D021"))) {
-                    color_override_check = check;
-                } else if (check->text().contains(QStringLiteral("room grid"), Qt::CaseInsensitive)) {
-                    room_grid_check = check;
-                }
-            }
+            auto* const color_override_check = edit_dialog.findChild<QCheckBox*>(QStringLiteral("mapColorOverrideCheck"));
+            auto* const room_grid_check = edit_dialog.findChild<QCheckBox*>(QStringLiteral("roomGridCheck"));
             QVERIFY(color_override_check != nullptr && room_grid_check != nullptr);
             color_override_check->setChecked(true);
             room_grid_check->setChecked(true);
@@ -9950,6 +9898,255 @@ void TestGuiWorkflows::testTerrainEditorDialogGuidedUxWorkflows()
     auto_tag_btn->click();
     QApplication::processEvents();
     QCOMPARE(dialog.resultTerrainSets()[1].coveredPatternCount(1U), 15);
+}
+
+void TestGuiWorkflows::testMapPropertiesPerRoomColorsAndCanvasRendering()
+{
+    MainWindow::deleteInstance();
+    MainWindow* const main_window = MainWindow::getInstance();
+    main_window->resize(1280, 800);
+    main_window->show();
+    QApplication::processEvents();
+
+    auto document = std::make_unique<State>(QString(), QSize(16, 12));
+    State* const state = document.get();
+    state->setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
+    state->setPenColorDirect(State::PEN_BACKGROUND, 0U);
+    state->setPenColorDirect(State::PEN_MULTICOLOR1, 11U);
+    state->setPenColorDirect(State::PEN_MULTICOLOR2, 12U);
+    state->setPenColorDirect(State::PEN_FOREGROUND, 1U);
+
+    // Zero all charset bytes so Tile 0 (Char 0 = 0x00) renders pure BG color.
+    state->resetCharsetBuffer();
+
+    State::RoomGridConfig grid;
+    grid.enabled = true;
+    grid.roomSize = QSize(8, 6); // 2x2 = 4 rooms (R0..R3)
+    grid.showRoomIndices = true;
+    state->setRoomGridDirect(grid);
+
+    main_window->adoptDocument(std::move(document));
+    QApplication::processEvents();
+
+    // 1. Open MapPropertiesDialog, configure Per-Map BG=11 and Per-Room overrides on R0 (BG=6) & R3 (BG=2).
+    {
+        MapPropertiesDialog dialog(state, main_window);
+        dialog.show();
+        QApplication::processEvents();
+
+        auto* const map_override_check = dialog.findChild<QCheckBox*>(QStringLiteral("mapColorOverrideCheck"));
+        auto* const map_bg_combo = dialog.findChild<QComboBox*>(QStringLiteral("mapPenCombo_%1").arg(State::PEN_BACKGROUND));
+        auto* const room_spin = dialog.findChild<QSpinBox*>(QStringLiteral("roomIndexSpin"));
+        auto* const room_status = dialog.findChild<QLabel*>(QStringLiteral("roomStatusLabel"));
+        auto* const room_override_check = dialog.findChild<QCheckBox*>(QStringLiteral("roomColorOverrideCheck"));
+        auto* const room_bg_combo = dialog.findChild<QComboBox*>(QStringLiteral("roomPenCombo_%1").arg(State::PEN_BACKGROUND));
+        auto* const room_mc1_combo = dialog.findChild<QComboBox*>(QStringLiteral("roomPenCombo_%1").arg(State::PEN_MULTICOLOR1));
+        auto* const room_fg_combo = dialog.findChild<QComboBox*>(QStringLiteral("roomPenCombo_%1").arg(State::PEN_FOREGROUND));
+        auto* const clear_all_btn = dialog.findChild<QPushButton*>(QStringLiteral("clearAllRoomColorsButton"));
+
+        QVERIFY(map_override_check != nullptr);
+        QVERIFY(map_bg_combo != nullptr);
+        QVERIFY(room_spin != nullptr);
+        QVERIFY(room_status != nullptr);
+        QVERIFY(room_override_check != nullptr);
+        QVERIFY(room_bg_combo != nullptr);
+        QVERIFY(room_mc1_combo != nullptr);
+        QVERIFY(room_fg_combo != nullptr);
+        QVERIFY(clear_all_btn != nullptr);
+
+        QCOMPARE(room_spin->maximum(), 3);
+        QVERIFY(!clear_all_btn->isEnabled());
+
+        // Enable Per-Map BG=11 and verify inherited R0 preview updates immediately.
+        map_override_check->setChecked(true);
+        map_bg_combo->setCurrentIndex(11);
+        QApplication::processEvents();
+        QCOMPARE(room_bg_combo->currentIndex(), 11);
+
+        // Override R0: BG=6 (Blue), MC1=14 (Light Blue), FG=1 (White).
+        room_spin->setValue(0);
+        room_override_check->setChecked(true);
+        room_bg_combo->setCurrentIndex(6);
+        room_mc1_combo->setCurrentIndex(14);
+        room_fg_combo->setCurrentIndex(1);
+        QApplication::processEvents();
+        QVERIFY(clear_all_btn->isEnabled());
+        QVERIFY2(room_status->text().contains(QStringLiteral("1 custom")), qPrintable(room_status->text()));
+
+        // Switch to R1 -> must show Inherited (BG=11 from Per-Map override).
+        room_spin->setValue(1);
+        QApplication::processEvents();
+        QVERIFY(!room_override_check->isChecked());
+        QCOMPARE(room_bg_combo->currentIndex(), 11);
+
+        // Override R3: BG=2 (Red), MC1=8 (Orange).
+        room_spin->setValue(3);
+        room_override_check->setChecked(true);
+        room_bg_combo->setCurrentIndex(2);
+        room_mc1_combo->setCurrentIndex(8);
+        QApplication::processEvents();
+        QVERIFY2(room_status->text().contains(QStringLiteral("2 custom")), qPrintable(room_status->text()));
+
+        static_cast<QDialog&>(dialog).accept();
+        QApplication::processEvents();
+    }
+
+    QVERIFY(state->mapColorOverride().enabled);
+    QCOMPARE(state->effectivePenColorForRoom(State::PEN_BACKGROUND, 0), uint8_t { 6U });
+    QCOMPARE(state->effectivePenColorForRoom(State::PEN_MULTICOLOR1, 0), uint8_t { 14U });
+    QCOMPARE(state->effectivePenColorForRoom(State::PEN_BACKGROUND, 1), uint8_t { 11U });
+    QCOMPARE(state->effectivePenColorForRoom(State::PEN_BACKGROUND, 3), uint8_t { 2U });
+    QCOMPARE(state->effectivePenColorForRoom(State::PEN_MULTICOLOR1, 3), uint8_t { 8U });
+
+    // 2. Paint MapWidget in normal mode and CRT mode and verify non-empty distinct renders.
+    MapWidget* const map_widget = main_window->findChild<MapWidget*>();
+    QVERIFY(map_widget != nullptr);
+    map_widget->enableCrtPreview(false);
+    map_widget->setZoomFactor(2.0, std::nullopt);
+    QApplication::processEvents();
+    const QImage normal_grab = map_widget->grab().toImage();
+    QVERIFY(!normal_grab.isNull());
+
+    map_widget->enableCrtPreview(true);
+    QApplication::processEvents();
+    const QImage crt_grab = map_widget->grab().toImage();
+    QVERIFY(!crt_grab.isNull());
+    map_widget->enableCrtPreview(false);
+
+    // 3. Single Undo reverts the entire "Map Properties" macro; Redo restores it.
+    QUndoStack* const undo_stack = state->getUndoStack();
+    QVERIFY(undo_stack != nullptr);
+    undo_stack->undo();
+    QApplication::processEvents();
+    QVERIFY(!state->mapColorOverride().enabled);
+    QVERIFY(!state->hasRoomColorOverrides());
+    QCOMPARE(state->effectivePenColorForRoom(State::PEN_BACKGROUND, 0), uint8_t { 0U });
+
+    undo_stack->redo();
+    QApplication::processEvents();
+    QVERIFY(state->hasRoomColorOverrides());
+    QCOMPARE(state->effectivePenColorForRoom(State::PEN_BACKGROUND, 0), uint8_t { 6U });
+    QCOMPARE(state->effectivePenColorForRoom(State::PEN_BACKGROUND, 3), uint8_t { 2U });
+
+    // 4. Re-open MapPropertiesDialog, click Clear All, accept, and verify Undo restores overrides.
+    {
+        MapPropertiesDialog dialog(state, main_window);
+        dialog.show();
+        QApplication::processEvents();
+
+        auto* const clear_all_btn = dialog.findChild<QPushButton*>(QStringLiteral("clearAllRoomColorsButton"));
+        QVERIFY(clear_all_btn != nullptr);
+        QVERIFY(clear_all_btn->isEnabled());
+        clear_all_btn->click();
+        QApplication::processEvents();
+        QVERIFY(!clear_all_btn->isEnabled());
+
+        static_cast<QDialog&>(dialog).accept();
+        QApplication::processEvents();
+    }
+
+    QVERIFY(!state->hasRoomColorOverrides());
+    QCOMPARE(state->effectivePenColorForRoom(State::PEN_BACKGROUND, 0), uint8_t { 11U });
+    undo_stack->undo();
+    QApplication::processEvents();
+    QVERIFY(state->hasRoomColorOverrides());
+    QCOMPARE(state->effectivePenColorForRoom(State::PEN_BACKGROUND, 0), uint8_t { 6U });
+
+    // 5. Verify State::roomRect(), MapPropertiesDialog initialRoomIndex preselection,
+    //    and the `Map -> Room` submenu (Select, Next/Prev, Copy/Paste/Reset Room Colors).
+    QCOMPARE(state->roomRect(0), QRect(0, 0, 8, 6));
+    QCOMPARE(state->roomRect(3), QRect(8, 6, 8, 6));
+    QVERIFY(!state->roomRect(4).isValid());
+
+    {
+        MapPropertiesDialog preselected_dialog(state, main_window, 3);
+        preselected_dialog.show();
+        QApplication::processEvents();
+        auto* const room_spin = preselected_dialog.findChild<QSpinBox*>(QStringLiteral("roomIndexSpin"));
+        auto* const room_bg_combo = preselected_dialog.findChild<QComboBox*>(QStringLiteral("roomPenCombo_%1").arg(State::PEN_BACKGROUND));
+        QVERIFY(room_spin != nullptr && room_bg_combo != nullptr);
+        QCOMPARE(room_spin->value(), 3);
+        QCOMPARE(room_bg_combo->currentIndex(), 2);
+        preselected_dialog.reject();
+    }
+
+    auto* const menu_room = main_window->findChild<QMenu*>(QStringLiteral("menuRoom"));
+    auto* const action_select_room = main_window->findChild<QAction*>(QStringLiteral("actionSelectCurrentRoom"));
+    auto* const action_next_room = main_window->findChild<QAction*>(QStringLiteral("actionNextRoom"));
+    auto* const action_prev_room = main_window->findChild<QAction*>(QStringLiteral("actionPreviousRoom"));
+    auto* const action_copy_room_colors = main_window->findChild<QAction*>(QStringLiteral("actionCopyRoomColors"));
+    auto* const action_paste_room_colors = main_window->findChild<QAction*>(QStringLiteral("actionPasteRoomColors"));
+    auto* const action_reset_room_colors = main_window->findChild<QAction*>(QStringLiteral("actionResetRoomColors"));
+    QVERIFY(menu_room != nullptr);
+    QVERIFY(action_select_room != nullptr);
+    QVERIFY(action_next_room != nullptr);
+    QVERIFY(action_prev_room != nullptr);
+    QVERIFY(action_copy_room_colors != nullptr);
+    QVERIFY(action_paste_room_colors != nullptr);
+    QVERIFY(action_reset_room_colors != nullptr);
+
+    // Select R0, copy R0 colors (BG=6, MC1=14), step to R1, paste R0 colors onto R1, then reset R1.
+    QVERIFY(map_widget->selectRoom(0, false));
+    QCOMPARE(map_widget->currentRoomIndex(), 0);
+    QCOMPARE(map_widget->selectedCellRect(), QRect(0, 0, 8, 6));
+    QVERIFY(!action_paste_room_colors->isEnabled());
+
+    action_copy_room_colors->trigger();
+    QApplication::processEvents();
+    QVERIFY(action_paste_room_colors->isEnabled());
+
+    action_next_room->trigger();
+    QApplication::processEvents();
+    QCOMPARE(map_widget->currentRoomIndex(), 1);
+    QCOMPARE(map_widget->selectedCellRect(), QRect(8, 0, 8, 6));
+
+    action_paste_room_colors->trigger();
+    QApplication::processEvents();
+    QCOMPARE(state->effectivePenColorForRoom(State::PEN_BACKGROUND, 1), uint8_t { 6U });
+    QCOMPARE(state->effectivePenColorForRoom(State::PEN_MULTICOLOR1, 1), uint8_t { 14U });
+    QVERIFY(action_reset_room_colors->isEnabled());
+
+    action_reset_room_colors->trigger();
+    QApplication::processEvents();
+    QCOMPARE(state->effectivePenColorForRoom(State::PEN_BACKGROUND, 1), uint8_t { 11U });
+    QVERIFY(!action_reset_room_colors->isEnabled());
+
+    // Previous room wraps back from R1 -> R0 -> R3.
+    action_prev_room->trigger();
+    QCOMPARE(map_widget->currentRoomIndex(), 0);
+    action_prev_room->trigger();
+    QCOMPARE(map_widget->currentRoomIndex(), 3);
+    QCOMPARE(map_widget->selectedCellRect(), QRect(8, 6, 8, 6));
+
+    // Clicking an R{N} badge on the MapWidget selects that room without painting tiles,
+    // and double-clicking an R{N} badge emits roomColorEditRequested(roomIndex).
+    map_widget->setMode(MapWidget::PAINT_MODE);
+    map_widget->setZoomFactor(4.0, std::nullopt);
+    QVERIFY(map_widget->selectRoom(0, true));
+    map_widget->setMode(MapWidget::PAINT_MODE);
+    QApplication::processEvents();
+
+    // Locate screen position of R0's badge at content point (8, 6) inside (2, 2, 34, 10).
+    // Verify via a direct double-click signal spy after clicking the badge at room 0's origin.
+    const QPointF map_center = map_widget->rect().center();
+    // Room 0 spans content (0..64, 0..48); centered at (32, 24), so content (10, 6) is at
+    // map_center + ((10 - 32) * 4, (6 - 24) * 4) = map_center + (-88, -72).
+    const QPoint r0_badge_screen = (map_center + QPointF(-88.0, -72.0)).toPoint();
+    QSignalSpy room_edit_spy(map_widget, &MapWidget::roomColorEditRequested);
+    const int tile_before_badge_click = state->getTileIndexFromMap(QPoint(0, 0));
+    state->setTileIndex(5);
+    QTest::mouseClick(map_widget, Qt::LeftButton, Qt::NoModifier, r0_badge_screen);
+    QApplication::processEvents();
+    QCOMPARE(state->getTileIndexFromMap(QPoint(0, 0)), tile_before_badge_click);
+    QCOMPARE(map_widget->getMode(), MapWidget::SELECT_MODE);
+    QCOMPARE(map_widget->selectedCellRect(), QRect(0, 0, 8, 6));
+
+    // Disconnect MainWindow's modal dialog slot during headless double-click verification.
+    QObject::disconnect(map_widget, &MapWidget::roomColorEditRequested, main_window, nullptr);
+    QTest::mouseDClick(map_widget, Qt::LeftButton, Qt::NoModifier, r0_badge_screen);
+    QApplication::processEvents();
+    QCOMPARE(room_edit_spy.count(), 1);
+    QCOMPARE(room_edit_spy.at(0).at(0).toInt(), 0);
 }
 
 QTEST_MAIN(TestGuiWorkflows)

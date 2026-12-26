@@ -31,6 +31,7 @@ limitations under the License.
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMessageBox>
+#include <QPushButton>
 #include <QSize>
 #include <QSpinBox>
 #include <QString>
@@ -41,19 +42,53 @@ limitations under the License.
 
 namespace {
 
-constexpr std::array<int, 4> kOverridePenIds {
+constexpr std::array<int, State::PEN_MAX> kOverridePenIds {
     State::PEN_BACKGROUND,
     State::PEN_MULTICOLOR1,
     State::PEN_MULTICOLOR2,
+    State::PEN_FOREGROUND,
     State::PEN_BACKGROUND3,
 };
 
+// Populates `combo` with the 16 C64 VIC-II color entries.
+void PopulateColorCombo(QComboBox* combo)
+{
+    for (int color_index = 0; color_index < Palette::kColorCount; ++color_index) {
+        combo->addItem(
+            QStringLiteral("%1 — %2").arg(color_index).arg(Palette::colorName(color_index)),
+            color_index);
+    }
+}
+
+// Returns mode-appropriate labels for the 5 VIC-II pen slots so Bitmap and
+// Character/ECM modes both present clear hardware register names.
+[[nodiscard]] std::array<QString, State::PEN_MAX> BuildPenLabels(const State& state)
+{
+    if (state.isBitmapMode()) {
+        return {
+            MapPropertiesDialog::tr("$D021 (BG 0):"),
+            MapPropertiesDialog::tr("Screen Hi (MC1 / Ink):"),
+            MapPropertiesDialog::tr("Screen Lo (MC2 / Paper):"),
+            MapPropertiesDialog::tr("Color RAM (FG Global):"),
+            MapPropertiesDialog::tr("$D024 (BG 3):"),
+        };
+    }
+    return {
+        MapPropertiesDialog::tr("$D021 (BG 0):"),
+        MapPropertiesDialog::tr("$D022 (MC1 / BG1):"),
+        MapPropertiesDialog::tr("$D023 (MC2 / BG2):"),
+        MapPropertiesDialog::tr("$D800 (FG Global):"),
+        MapPropertiesDialog::tr("$D024 (BG 3 / ECM):"),
+    };
+}
+
 } // namespace
 
-MapPropertiesDialog::MapPropertiesDialog(State* state, QWidget* parent)
+MapPropertiesDialog::MapPropertiesDialog(State* state, QWidget* parent, int initial_room_index)
     : QDialog(parent)
     , ui(new Ui::MapPropertiesDialog)
     , _state(state)
+    , _stagedRoomOverrides(state->roomColorOverridesForMap())
 {
     ui->setupUi(this);
 
@@ -73,27 +108,21 @@ MapPropertiesDialog::MapPropertiesDialog(State* state, QWidget* parent)
         _resizeCurrentOnlyCheck->setVisible(state->getMapCount() > 1);
         root_layout->insertWidget(insert_index, _resizeCurrentOnlyCheck);
 
-        // Per-map $D021-$D024 register overrides.
+        const std::array<QString, State::PEN_MAX> pen_labels = BuildPenLabels(*state);
+
+        // Per-map VIC-II color overrides (BG, MC1, MC2, FG, BG3).
         QGroupBox* const color_group = new QGroupBox(tr("Per-Map VIC-II Color Override"), this);
         QFormLayout* const color_form = new QFormLayout(color_group);
         const State::MapColorOverride& color_override = state->mapColorOverride();
-        _colorOverrideCheck = new QCheckBox(tr("Override $D021–$D024 for this map"), color_group);
+        _colorOverrideCheck = new QCheckBox(tr("Override VIC-II colors for this map"), color_group);
+        _colorOverrideCheck->setObjectName(QStringLiteral("mapColorOverrideCheck"));
         _colorOverrideCheck->setChecked(color_override.enabled);
         color_form->addRow(_colorOverrideCheck);
 
-        const std::array<QString, 4> pen_labels {
-            tr("$D021 (BG 0):"),
-            tr("$D022 (MC1 / BG1):"),
-            tr("$D023 (MC2 / BG2):"),
-            tr("$D024 (BG 3):"),
-        };
         for (size_t i = 0U; i < kOverridePenIds.size(); ++i) {
             QComboBox* const combo = new QComboBox(color_group);
-            for (int color_index = 0; color_index < Palette::kColorCount; ++color_index) {
-                combo->addItem(
-                    QStringLiteral("%1 — %2").arg(color_index).arg(Palette::colorName(color_index)),
-                    color_index);
-            }
+            combo->setObjectName(QStringLiteral("mapPenCombo_%1").arg(kOverridePenIds[i]));
+            PopulateColorCombo(combo);
             const uint8_t current_color = color_override.enabled
                 ? color_override.penColors[static_cast<size_t>(kOverridePenIds[i])]
                 : state->basePenColor(kOverridePenIds[i]);
@@ -101,6 +130,9 @@ MapPropertiesDialog::MapPropertiesDialog(State* state, QWidget* parent)
             combo->setEnabled(color_override.enabled);
             _overridePenCombos[i] = combo;
             color_form->addRow(pen_labels[i], combo);
+            connect(combo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+                syncRoomColorControls();
+            });
         }
         connect(_colorOverrideCheck, &QCheckBox::toggled, this, [this](bool enabled) {
             for (QComboBox* const combo : _overridePenCombos) {
@@ -108,22 +140,27 @@ MapPropertiesDialog::MapPropertiesDialog(State* state, QWidget* parent)
                     combo->setEnabled(enabled);
                 }
             }
+            syncRoomColorControls();
         });
         root_layout->insertWidget(insert_index + 1, color_group);
 
-        // Room Grid slicing settings.
-        QGroupBox* const room_grid_group = new QGroupBox(tr("Room Grid"), this);
+        // Room Grid slicing and Per-Room Color Overrides.
+        QGroupBox* const room_grid_group = new QGroupBox(tr("Room Grid & Per-Room Colors"), this);
         QFormLayout* const room_grid_form = new QFormLayout(room_grid_group);
         const State::RoomGridConfig& room_grid = state->roomGrid();
         _roomGridCheck = new QCheckBox(tr("Enable room grid overlay"), room_grid_group);
+        _roomGridCheck->setObjectName(QStringLiteral("roomGridCheck"));
         _roomGridCheck->setChecked(room_grid.enabled);
         _roomGridWSpin = new QSpinBox(room_grid_group);
+        _roomGridWSpin->setObjectName(QStringLiteral("roomGridWSpin"));
         _roomGridWSpin->setRange(1, State::kMaxMapDim);
         _roomGridWSpin->setValue(room_grid.roomSize.width());
         _roomGridHSpin = new QSpinBox(room_grid_group);
+        _roomGridHSpin->setObjectName(QStringLiteral("roomGridHSpin"));
         _roomGridHSpin->setRange(1, State::kMaxMapDim);
         _roomGridHSpin->setValue(room_grid.roomSize.height());
         _roomGridShowIndicesCheck = new QCheckBox(tr("Show room indices (R0, R1, ...)"), room_grid_group);
+        _roomGridShowIndicesCheck->setObjectName(QStringLiteral("roomGridShowIndicesCheck"));
         _roomGridShowIndicesCheck->setChecked(room_grid.showRoomIndices);
         QHBoxLayout* const room_row = new QHBoxLayout();
         room_row->addWidget(_roomGridWSpin);
@@ -132,6 +169,75 @@ MapPropertiesDialog::MapPropertiesDialog(State* state, QWidget* parent)
         room_grid_form->addRow(_roomGridCheck);
         room_grid_form->addRow(tr("Room Size (tiles):"), room_row);
         room_grid_form->addRow(_roomGridShowIndicesCheck);
+
+        // Per-room color override controls.
+        _roomIndexSpin = new QSpinBox(room_grid_group);
+        _roomIndexSpin->setObjectName(QStringLiteral("roomIndexSpin"));
+        _roomIndexSpin->setPrefix(QStringLiteral("R"));
+        _roomIndexSpin->setMinimum(0);
+        _roomStatusLabel = new QLabel(room_grid_group);
+        _roomStatusLabel->setObjectName(QStringLiteral("roomStatusLabel"));
+        _clearAllRoomColorsButton = new QPushButton(tr("Clear All"), room_grid_group);
+        _clearAllRoomColorsButton->setObjectName(QStringLiteral("clearAllRoomColorsButton"));
+        QHBoxLayout* const room_pick_row = new QHBoxLayout();
+        room_pick_row->addWidget(_roomIndexSpin);
+        room_pick_row->addWidget(_roomStatusLabel, 1);
+        room_pick_row->addWidget(_clearAllRoomColorsButton);
+        room_grid_form->addRow(tr("Room:"), room_pick_row);
+
+        _roomColorOverrideCheck = new QCheckBox(tr("Override VIC-II colors for selected room"), room_grid_group);
+        _roomColorOverrideCheck->setObjectName(QStringLiteral("roomColorOverrideCheck"));
+        room_grid_form->addRow(_roomColorOverrideCheck);
+        for (size_t i = 0U; i < kOverridePenIds.size(); ++i) {
+            QComboBox* const combo = new QComboBox(room_grid_group);
+            combo->setObjectName(QStringLiteral("roomPenCombo_%1").arg(kOverridePenIds[i]));
+            PopulateColorCombo(combo);
+            _roomPenCombos[i] = combo;
+            room_grid_form->addRow(pen_labels[i], combo);
+            connect(combo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+                commitCurrentRoomControlValues();
+            });
+        }
+
+        connect(_roomGridCheck, &QCheckBox::toggled, this, [this](bool) {
+            updateRoomRangeAndSummary();
+            syncRoomColorControls();
+        });
+        connect(_roomGridWSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int) {
+            updateRoomRangeAndSummary();
+            syncRoomColorControls();
+        });
+        connect(_roomGridHSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int) {
+            updateRoomRangeAndSummary();
+            syncRoomColorControls();
+        });
+        connect(ui->spinBox_width, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int) {
+            updateRoomRangeAndSummary();
+        });
+        connect(ui->spinBox_height, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int) {
+            updateRoomRangeAndSummary();
+        });
+        connect(_roomIndexSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int) {
+            syncRoomColorControls();
+        });
+        connect(_roomColorOverrideCheck, &QCheckBox::toggled, this, [this](bool) {
+            commitCurrentRoomControlValues();
+            syncRoomColorControls();
+        });
+        connect(_clearAllRoomColorsButton, &QPushButton::clicked, this, [this]() {
+            _stagedRoomOverrides.clear();
+            updateRoomRangeAndSummary();
+            syncRoomColorControls();
+        });
+
+        updateRoomRangeAndSummary();
+        if (initial_room_index >= 0 && room_grid.enabled) {
+            _roomIndexSpin->setValue(std::clamp(initial_room_index, 0, _roomIndexSpin->maximum()));
+        }
+        syncRoomColorControls();
+        if (initial_room_index >= 0 && room_grid.enabled && _roomColorOverrideCheck != nullptr) {
+            _roomColorOverrideCheck->setFocus();
+        }
         root_layout->insertWidget(insert_index + 2, room_grid_group);
 
         adjustSize();
@@ -141,6 +247,100 @@ MapPropertiesDialog::MapPropertiesDialog(State* state, QWidget* parent)
 MapPropertiesDialog::~MapPropertiesDialog()
 {
     delete ui;
+}
+
+void MapPropertiesDialog::updateRoomRangeAndSummary()
+{
+    if (_roomIndexSpin == nullptr || _roomGridWSpin == nullptr || _roomGridHSpin == nullptr) {
+        return;
+    }
+    const int map_width = std::max(1, ui->spinBox_width->value());
+    const int map_height = std::max(1, ui->spinBox_height->value());
+    const int room_width = std::max(1, _roomGridWSpin->value());
+    const int room_height = std::max(1, _roomGridHSpin->value());
+    const int rooms_x = std::max(1, (map_width + room_width - 1) / room_width);
+    const int rooms_y = std::max(1, (map_height + room_height - 1) / room_height);
+    const int room_count = std::max(1, rooms_x * rooms_y);
+    _roomIndexSpin->setMaximum(room_count - 1);
+
+    const bool grid_enabled = (_roomGridCheck != nullptr) && _roomGridCheck->isChecked();
+    _roomIndexSpin->setEnabled(grid_enabled);
+    if (_roomColorOverrideCheck != nullptr) {
+        _roomColorOverrideCheck->setEnabled(grid_enabled);
+    }
+
+    int custom_count = 0;
+    for (const auto& [room_id, entry] : _stagedRoomOverrides) {
+        (void)room_id;
+        if (entry.enabled) {
+            ++custom_count;
+        }
+    }
+    if (_clearAllRoomColorsButton != nullptr) {
+        _clearAllRoomColorsButton->setEnabled(grid_enabled && custom_count > 0);
+    }
+    if (_roomStatusLabel != nullptr) {
+        const int room_index = _roomIndexSpin->value();
+        const State::RoomColorMap::const_iterator it = _stagedRoomOverrides.find(room_index);
+        const bool current_custom = (it != _stagedRoomOverrides.end() && it->second.enabled);
+        _roomStatusLabel->setText(
+            tr("%1 (%2 custom)")
+                .arg(current_custom ? tr("Custom") : tr("Inherited"))
+                .arg(custom_count));
+    }
+}
+
+void MapPropertiesDialog::syncRoomColorControls()
+{
+    if (_state.isNull() || _roomIndexSpin == nullptr || _roomColorOverrideCheck == nullptr) {
+        return;
+    }
+    _updatingRoomUi = true;
+    const bool grid_enabled = (_roomGridCheck != nullptr) && _roomGridCheck->isChecked();
+    const int room_index = _roomIndexSpin->value();
+    const State::RoomColorMap::const_iterator it = _stagedRoomOverrides.find(room_index);
+    const bool room_enabled = (it != _stagedRoomOverrides.end() && it->second.enabled);
+
+    _roomColorOverrideCheck->setChecked(room_enabled);
+    const bool map_override_enabled = (_colorOverrideCheck != nullptr) && _colorOverrideCheck->isChecked();
+    for (size_t i = 0U; i < kOverridePenIds.size(); ++i) {
+        QComboBox* const combo = _roomPenCombos[i];
+        if (combo == nullptr) {
+            continue;
+        }
+        uint8_t color_value = _state->basePenColor(kOverridePenIds[i]);
+        if (room_enabled) {
+            color_value = it->second.penColors[static_cast<size_t>(kOverridePenIds[i])];
+        } else if (map_override_enabled && _overridePenCombos[i] != nullptr) {
+            color_value = static_cast<uint8_t>(_overridePenCombos[i]->currentIndex() & 0x0F);
+        }
+        combo->setCurrentIndex(static_cast<int>(color_value & 0x0FU));
+        combo->setEnabled(grid_enabled && room_enabled);
+    }
+    _updatingRoomUi = false;
+    updateRoomRangeAndSummary();
+}
+
+void MapPropertiesDialog::commitCurrentRoomControlValues()
+{
+    if (_updatingRoomUi || _roomIndexSpin == nullptr || _roomColorOverrideCheck == nullptr) {
+        return;
+    }
+    const int room_index = _roomIndexSpin->value();
+    if (!_roomColorOverrideCheck->isChecked()) {
+        _stagedRoomOverrides.erase(room_index);
+        updateRoomRangeAndSummary();
+        return;
+    }
+    State::RoomColorOverride entry;
+    entry.enabled = true;
+    for (size_t i = 0U; i < kOverridePenIds.size(); ++i) {
+        if (_roomPenCombos[i] != nullptr) {
+            entry.penColors[static_cast<size_t>(kOverridePenIds[i])] = static_cast<uint8_t>(_roomPenCombos[i]->currentIndex() & 0x0F);
+        }
+    }
+    _stagedRoomOverrides[room_index] = entry;
+    updateRoomRangeAndSummary();
 }
 
 void MapPropertiesDialog::accept()
@@ -185,7 +385,6 @@ void MapPropertiesDialog::accept()
                     next_color_override.penColors[static_cast<size_t>(kOverridePenIds[i])] = static_cast<uint8_t>(_overridePenCombos[i]->currentIndex() & 0x0F);
                 }
             }
-            next_color_override.penColors[State::PEN_FOREGROUND] = _state->basePenColor(State::PEN_FOREGROUND);
         }
         for (uint8_t& pen_color : next_color_override.penColors) {
             pen_color &= 0x0FU;
@@ -204,7 +403,11 @@ void MapPropertiesDialog::accept()
         room_grid_changed = (next_room_grid != _state->roomGrid());
     }
 
-    if (size_changed || color_override_changed || room_grid_changed) {
+    const int active_map = _state->getMapIndex();
+    const State::RoomColorMap existing_room_overrides = _state->roomColorOverridesForMap(active_map);
+    const bool room_colors_changed = (_stagedRoomOverrides != existing_room_overrides);
+
+    if (size_changed || color_override_changed || room_grid_changed || room_colors_changed) {
         QUndoStack* const undo_stack = _state->getUndoStack();
         if (undo_stack != nullptr) {
             undo_stack->beginMacro(tr("Map Properties"));
@@ -217,10 +420,29 @@ void MapPropertiesDialog::accept()
             }
         }
         if (color_override_changed) {
-            _state->setMapColorOverride(_state->getMapIndex(), next_color_override);
+            _state->setMapColorOverride(active_map, next_color_override);
         }
         if (room_grid_changed) {
             _state->setRoomGrid(next_room_grid);
+        }
+        if (room_colors_changed) {
+            // Disable removed room overrides first, then apply added/modified overrides.
+            for (const auto& [room_id, old_entry] : existing_room_overrides) {
+                if (!old_entry.enabled) {
+                    continue;
+                }
+                const State::RoomColorMap::const_iterator next_it = _stagedRoomOverrides.find(room_id);
+                if (next_it == _stagedRoomOverrides.end() || !next_it->second.enabled) {
+                    State::RoomColorOverride disabled = old_entry;
+                    disabled.enabled = false;
+                    _state->setRoomColorOverride(active_map, room_id, disabled);
+                }
+            }
+            for (const auto& [room_id, new_entry] : _stagedRoomOverrides) {
+                if (new_entry.enabled) {
+                    _state->setRoomColorOverride(active_map, room_id, new_entry);
+                }
+            }
         }
         if (undo_stack != nullptr) {
             undo_stack->endMacro();

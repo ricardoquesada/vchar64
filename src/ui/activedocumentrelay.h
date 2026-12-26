@@ -80,6 +80,7 @@ signals:
     void materialPaletteUpdated();
     void terrainSetsUpdated();
     void roomGridUpdated();
+    void roomColorOverridesUpdated(int mapIndex);
     void entityLayerUpdated();
     void animationsUpdated();
     void hardwareProfileUpdated();

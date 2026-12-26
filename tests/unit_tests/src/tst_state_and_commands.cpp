@@ -240,6 +240,7 @@ private slots:
     void testSetColorForPenForCharStorageAndUndoOutsidePerCharDef();
     void testWave3BitmapToTextCleanupNoexceptRelayAndUtilities();
     void testPonytailAuditWave2StateFixes();
+    void testPerRoomColorOverridesUndoAndMapLifecycle();
 };
 
 void TestStateAndCommands::initTestCase()
@@ -9880,6 +9881,84 @@ void TestStateAndCommands::testPonytailAuditWave2StateFixes()
         QCOMPARE(state.animationSet().tileAnimations.size(), size_t { 2U });
         QCOMPARE(state.animationSet().tileAnimations[0].frames.size(), size_t { 2U });
     }
+}
+
+void TestStateAndCommands::testPerRoomColorOverridesUndoAndMapLifecycle()
+{
+    State state;
+    state.setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
+    state.setMapSize(QSize(20, 12));
+    state.setPenColorDirect(State::PEN_BACKGROUND, 0U);
+    state.setPenColorDirect(State::PEN_MULTICOLOR1, 11U);
+    state.setPenColorDirect(State::PEN_MULTICOLOR2, 12U);
+    state.setPenColorDirect(State::PEN_FOREGROUND, 9U);
+    state.setPenColorDirect(State::PEN_BACKGROUND3, 6U);
+
+    State::RoomGridConfig grid;
+    grid.enabled = true;
+    grid.roomSize = QSize(10, 6);
+    grid.showRoomIndices = true;
+    state.setRoomGridDirect(grid);
+    state.clearUndoStack();
+
+    QCOMPARE(state.roomCountForMap(0), 4);
+    QCOMPARE(state.roomIndexForCell(QPoint(0, 0), 0), 0);
+    QCOMPARE(state.roomIndexForCell(QPoint(10, 0), 0), 1);
+    QCOMPARE(state.roomIndexForCell(QPoint(0, 6), 0), 2);
+    QCOMPARE(state.roomIndexForCell(QPoint(19, 11), 0), 3);
+
+    // 3-tier fallback: base pens initially.
+    QCOMPARE(state.effectivePenColorForCell(State::PEN_BACKGROUND, QPoint(15, 9), 0), uint8_t { 0U });
+
+    // Tier 2: per-map override overrides base pens for all rooms without room overrides.
+    State::MapColorOverride map_ov;
+    map_ov.enabled = true;
+    map_ov.penColors = { 6U, 14U, 3U, 13U, 4U };
+    state.setMapColorOverride(0, map_ov);
+    QCOMPARE(state.effectivePenColorForCell(State::PEN_BACKGROUND, QPoint(0, 0), 0), uint8_t { 6U });
+    QCOMPARE(state.effectivePenColorForCell(State::PEN_FOREGROUND, QPoint(15, 9), 0), uint8_t { 13U });
+
+    // Tier 1: per-room override wins for R3 while R0 still inherits map override.
+    State::RoomColorOverride room3_ov;
+    room3_ov.enabled = true;
+    room3_ov.penColors = { 2U, 8U, 7U, 10U, 5U };
+    state.setRoomColorOverride(0, 3, room3_ov);
+    QVERIFY(state.hasRoomColorOverrides(0));
+    QCOMPARE(state.effectivePenColorForCell(State::PEN_BACKGROUND, QPoint(15, 9), 0), uint8_t { 2U });
+    QCOMPARE(state.effectivePenColorForCell(State::PEN_MULTICOLOR1, QPoint(15, 9), 0), uint8_t { 8U });
+    QCOMPARE(state.effectivePenColorForCell(State::PEN_MULTICOLOR2, QPoint(15, 9), 0), uint8_t { 7U });
+    QCOMPARE(state.effectivePenColorForCell(State::PEN_FOREGROUND, QPoint(15, 9), 0), uint8_t { 10U });
+    QCOMPARE(state.effectivePenColorForCell(State::PEN_BACKGROUND3, QPoint(15, 9), 0), uint8_t { 5U });
+    QCOMPARE(state.effectivePenColorForCell(State::PEN_BACKGROUND, QPoint(2, 2), 0), uint8_t { 6U });
+
+    // Undo/redo restores prior room state.
+    state.undo();
+    QVERIFY(!state.hasRoomColorOverrides(0));
+    QCOMPARE(state.effectivePenColorForCell(State::PEN_BACKGROUND, QPoint(15, 9), 0), uint8_t { 6U });
+    state.redo();
+    QVERIFY(state.hasRoomColorOverrides(0));
+    QCOMPARE(state.effectivePenColorForCell(State::PEN_BACKGROUND, QPoint(15, 9), 0), uint8_t { 2U });
+
+    // Duplicate map preserves room overrides, and DeleteMapCommand undo restores them losslessly.
+    state.mapDuplicate();
+    QCOMPARE(state.getMapCount(), 2);
+    QCOMPARE(state.getMapIndex(), 1);
+    QVERIFY(state.hasRoomColorOverrides(1));
+    QCOMPARE(state.effectivePenColorForRoom(State::PEN_BACKGROUND, 3, 1), uint8_t { 2U });
+
+    state.mapDelete();
+    QCOMPARE(state.getMapCount(), 1);
+    state.undo();
+    QCOMPARE(state.getMapCount(), 2);
+    QVERIFY(state.hasRoomColorOverrides(1));
+    QCOMPARE(state.effectivePenColorForRoom(State::PEN_MULTICOLOR2, 3, 1), uint8_t { 7U });
+
+    // Clear all overrides on map 1 and verify undo restores them.
+    state.clearRoomColorOverridesForMap(1);
+    QVERIFY(!state.hasRoomColorOverrides(1));
+    state.undo();
+    QVERIFY(state.hasRoomColorOverrides(1));
 }
 
 QTEST_GUILESS_MAIN(TestStateAndCommands)

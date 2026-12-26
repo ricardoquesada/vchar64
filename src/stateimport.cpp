@@ -1025,6 +1025,51 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
     return true;
 }
 
+// Parses and validates a v6 "RCOL" sparse per-room VIC-II color overrides chunk
+// payload into `out_overrides` (sized to `map_count`). Returns false if the
+// version, record count, map_index, flag byte, or total byte length is invalid.
+[[nodiscard]] bool ParseRoomColorOverridesChunk(
+    const QByteArray& payload,
+    size_t map_count,
+    std::vector<State::RoomColorMap>* out_overrides)
+{
+    if (out_overrides == nullptr || payload.size() < 5) {
+        return false;
+    }
+    const uchar* const data = reinterpret_cast<const uchar*>(payload.constData());
+    if (data[0] != 1U) {
+        return false;
+    }
+    const quint32 count = qFromLittleEndian<quint32>(data + 1);
+    const uint64_t expected_size = 5ULL + static_cast<uint64_t>(count) * 10ULL;
+    if (expected_size != static_cast<uint64_t>(payload.size())) {
+        return false;
+    }
+
+    std::vector<State::RoomColorMap> parsed(map_count);
+    for (quint32 i = 0U; i < count; ++i) {
+        const qsizetype base = 5 + static_cast<qsizetype>(i) * 10;
+        const quint16 map_index = qFromLittleEndian<quint16>(data + base);
+        const quint16 room_index = qFromLittleEndian<quint16>(data + base + 2);
+        const uint8_t enabled = data[base + 4];
+        if (static_cast<size_t>(map_index) >= map_count || enabled > 1U) {
+            return false;
+        }
+        if (enabled == 1U) {
+            State::RoomColorOverride room_override;
+            room_override.enabled = true;
+            for (int pen = 0; pen < State::PEN_MAX; ++pen) {
+                room_override.penColors[static_cast<size_t>(pen)] = static_cast<uint8_t>(data[base + 5 + pen] & 0x0FU);
+            }
+            parsed[static_cast<size_t>(map_index)][static_cast<int>(room_index)] = room_override;
+        } else {
+            parsed[static_cast<size_t>(map_index)].erase(static_cast<int>(room_index));
+        }
+    }
+    *out_overrides = std::move(parsed);
+    return true;
+}
+
 // Parses and validates a 7-byte v6 "ROOM" Room Grid configuration chunk
 // payload into `out_config`. Returns false on invalid version, boolean flags,
 // or room dimensions outside [1..kMaxMapDim].
@@ -3157,6 +3202,8 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
     std::vector<vchar64::MapEntityLayer> staged_entity_layers;
     bool has_staged_map_color_overrides_chunk = false;
     std::vector<State::MapColorOverride> staged_map_color_overrides;
+    bool has_staged_room_color_overrides_chunk = false;
+    std::vector<State::RoomColorMap> staged_room_color_overrides;
     bool has_staged_room_grid_chunk = false;
     State::RoomGridConfig staged_room_grid;
     bool has_staged_export_options_chunk = false;
@@ -3305,6 +3352,16 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                         QStringLiteral("Malformed VChar64 v6 MCOL metadata chunk"));
                 }
                 has_staged_map_color_overrides_chunk = true;
+            } else if (std::memcmp(chunk_header.data(), "RCOL", 4) == 0) {
+                if (!ParseRoomColorOverridesChunk(
+                        chunk_payload,
+                        static_cast<size_t>(num_maps),
+                        &staged_room_color_overrides)) {
+                    return vchar64::Result<vchar64::ImportReport>::err(
+                        vchar64::ErrorCode::FileReadFailed,
+                        QStringLiteral("Malformed VChar64 v6 RCOL metadata chunk"));
+                }
+                has_staged_room_color_overrides_chunk = true;
             } else if (std::memcmp(chunk_header.data(), "ROOM", 4) == 0) {
                 if (!ParseRoomGridChunk(chunk_payload, &staged_room_grid)) {
                     return vchar64::Result<vchar64::ImportReport>::err(
@@ -3527,6 +3584,13 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
     if (has_staged_map_color_overrides_chunk) {
         for (size_t i = 0U; i < staged_map_color_overrides.size(); ++i) {
             state.setMapColorOverrideDirect(static_cast<int>(i), staged_map_color_overrides[i]);
+        }
+    }
+    if (has_staged_room_color_overrides_chunk) {
+        for (size_t map_i = 0U; map_i < staged_room_color_overrides.size(); ++map_i) {
+            for (const auto& [room_id, room_override] : staged_room_color_overrides[map_i]) {
+                state.setRoomColorOverrideDirect(static_cast<int>(map_i), room_id, room_override);
+            }
         }
     }
     if (has_staged_room_grid_chunk) {

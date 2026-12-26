@@ -1767,6 +1767,96 @@ void MainWindow::createActions()
         }
     });
 
+    // `Map -> Room` submenu for Room Grid toggling, room selection/navigation,
+    // and per-room VIC-II color override workflows.
+    _menuRoom = new QMenu(tr("Room"), _ui->menuMap);
+    _menuRoom->setObjectName(QStringLiteral("menuRoom"));
+    connect(_menuRoom, &QMenu::aboutToShow, this, &MainWindow::updateRoomActions);
+
+    _actionToggleRoomGrid = _menuRoom->addAction(tr("Enable Room Grid"));
+    _actionToggleRoomGrid->setObjectName(QStringLiteral("actionToggleRoomGrid"));
+    _actionToggleRoomGrid->setCheckable(true);
+    connect(_actionToggleRoomGrid, &QAction::triggered, this, [this](bool checked) {
+        State* const state = getState();
+        if (state == nullptr) {
+            return;
+        }
+        State::RoomGridConfig next_grid = state->roomGrid();
+        if (next_grid.enabled == checked) {
+            return;
+        }
+        next_grid.enabled = checked;
+        state->setRoomGrid(next_grid);
+        updateRoomActions();
+    });
+
+    _actionToggleRoomIndices = _menuRoom->addAction(tr("Show Room Indices (R0, R1, ...)"));
+    _actionToggleRoomIndices->setObjectName(QStringLiteral("actionToggleRoomIndices"));
+    _actionToggleRoomIndices->setCheckable(true);
+    connect(_actionToggleRoomIndices, &QAction::triggered, this, [this](bool checked) {
+        State* const state = getState();
+        if (state == nullptr) {
+            return;
+        }
+        State::RoomGridConfig next_grid = state->roomGrid();
+        if (next_grid.showRoomIndices == checked) {
+            return;
+        }
+        next_grid.showRoomIndices = checked;
+        state->setRoomGrid(next_grid);
+        updateRoomActions();
+    });
+
+    _menuRoom->addSeparator();
+
+    _actionEditRoomColors = _menuRoom->addAction(tr("Edit Current Room Colors..."));
+    _actionEditRoomColors->setObjectName(QStringLiteral("actionEditRoomColors"));
+    connect(_actionEditRoomColors, &QAction::triggered, this, [this]() {
+        editRoomColors(-1);
+    });
+
+    _actionSelectCurrentRoom = _menuRoom->addAction(tr("Select Current Room"));
+    _actionSelectCurrentRoom->setObjectName(QStringLiteral("actionSelectCurrentRoom"));
+    connect(_actionSelectCurrentRoom, &QAction::triggered, this, &MainWindow::selectCurrentRoom);
+
+    _actionGoToRoom = _menuRoom->addAction(tr("Go to Room..."));
+    _actionGoToRoom->setObjectName(QStringLiteral("actionGoToRoom"));
+    connect(_actionGoToRoom, &QAction::triggered, this, &MainWindow::promptGoToRoom);
+
+    _actionPreviousRoom = _menuRoom->addAction(tr("Previous Room"));
+    _actionPreviousRoom->setObjectName(QStringLiteral("actionPreviousRoom"));
+    connect(_actionPreviousRoom, &QAction::triggered, this, [this]() {
+        navigateRoomBy(-1);
+    });
+
+    _actionNextRoom = _menuRoom->addAction(tr("Next Room"));
+    _actionNextRoom->setObjectName(QStringLiteral("actionNextRoom"));
+    connect(_actionNextRoom, &QAction::triggered, this, [this]() {
+        navigateRoomBy(+1);
+    });
+
+    _menuRoom->addSeparator();
+
+    _actionCopyRoomColors = _menuRoom->addAction(tr("Copy Room Colors"));
+    _actionCopyRoomColors->setObjectName(QStringLiteral("actionCopyRoomColors"));
+    connect(_actionCopyRoomColors, &QAction::triggered, this, &MainWindow::copyCurrentRoomColors);
+
+    _actionPasteRoomColors = _menuRoom->addAction(tr("Paste Room Colors"));
+    _actionPasteRoomColors->setObjectName(QStringLiteral("actionPasteRoomColors"));
+    connect(_actionPasteRoomColors, &QAction::triggered, this, &MainWindow::pasteCurrentRoomColors);
+
+    _actionResetRoomColors = _menuRoom->addAction(tr("Reset Room Colors"));
+    _actionResetRoomColors->setObjectName(QStringLiteral("actionResetRoomColors"));
+    connect(_actionResetRoomColors, &QAction::triggered, this, &MainWindow::resetCurrentRoomColors);
+
+    const QList<QAction*> map_actions_for_room = _ui->menuMap->actions();
+    const qsizetype map_props_index = map_actions_for_room.indexOf(_ui->actionMap_Properties);
+    if (map_props_index >= 0 && map_props_index + 1 < map_actions_for_room.size()) {
+        _ui->menuMap->insertMenu(map_actions_for_room.at(map_props_index + 1), _menuRoom);
+    } else {
+        _ui->menuMap->addMenu(_menuRoom);
+    }
+
     _ui->menuMap->addSeparator();
     _actionIncrementalFillMap = _ui->menuMap->addAction(tr("Incremental Fill Selection"));
     connect(_actionIncrementalFillMap, &QAction::triggered, this, [this]() {
@@ -2151,6 +2241,21 @@ void MainWindow::wireActiveDocumentRelay()
         &ActiveDocumentRelay::roomGridUpdated,
         _ui->mapWidget,
         &MapWidget::onRoomGridUpdated);
+    connect(
+        relay,
+        &ActiveDocumentRelay::roomGridUpdated,
+        this,
+        &MainWindow::updateRoomActions);
+    connect(
+        relay,
+        &ActiveDocumentRelay::roomColorOverridesUpdated,
+        _ui->mapWidget,
+        &MapWidget::onRoomColorOverridesUpdated);
+    connect(
+        relay,
+        &ActiveDocumentRelay::roomColorOverridesUpdated,
+        this,
+        [this](int) { updateRoomActions(); });
     connect(
         relay,
         &ActiveDocumentRelay::entityLayerUpdated,
@@ -3250,6 +3355,7 @@ void MainWindow::setupMapWorkspace()
     toolbar->addAction(_actionTextMode);
     _ui->actionSelect_Mode->setChecked(true);
     connect(_ui->mapWidget, &MapWidget::modeChangeRequested, this, &MainWindow::setMapMode);
+    connect(_ui->mapWidget, &MapWidget::roomColorEditRequested, this, &MainWindow::editRoomColors);
 
     toolbar->addSeparator();
     toolbar->addAction(_ui->actionClear_Map);
@@ -3783,6 +3889,221 @@ void MainWindow::updateMapActions()
     if (_actionDeleteMapColumn != nullptr) {
         _actionDeleteMapColumn->setEnabled(has_state && map_size.width() > 1);
     }
+    updateRoomActions();
+}
+
+void MainWindow::updateRoomActions()
+{
+    if (_menuRoom == nullptr) {
+        return;
+    }
+    const State* const state = getState();
+    const bool has_state = (state != nullptr);
+    const bool grid_enabled = has_state && state->roomGrid().enabled;
+    const int room_count = grid_enabled ? state->roomCountForMap() : 0;
+    const int current_room = grid_enabled ? _ui->mapWidget->currentRoomIndex() : -1;
+    const bool has_current_room = (current_room >= 0);
+    const bool has_multiple_rooms = (room_count > 1);
+    const bool current_room_has_override = has_current_room
+        && (state->roomColorOverride(-1, current_room) != nullptr);
+
+    _menuRoom->setEnabled(has_state);
+    if (_actionToggleRoomGrid != nullptr) {
+        _actionToggleRoomGrid->setEnabled(has_state);
+        _actionToggleRoomGrid->setChecked(grid_enabled);
+    }
+    if (_actionToggleRoomIndices != nullptr) {
+        _actionToggleRoomIndices->setEnabled(grid_enabled);
+        _actionToggleRoomIndices->setChecked(grid_enabled && state->roomGrid().showRoomIndices);
+    }
+    if (_actionEditRoomColors != nullptr) {
+        _actionEditRoomColors->setEnabled(has_current_room);
+        _actionEditRoomColors->setText(
+            has_current_room
+                ? tr("Edit Room R%1 Colors...").arg(current_room)
+                : tr("Edit Current Room Colors..."));
+    }
+    if (_actionSelectCurrentRoom != nullptr) {
+        _actionSelectCurrentRoom->setEnabled(has_current_room);
+        _actionSelectCurrentRoom->setText(
+            has_current_room
+                ? tr("Select Current Room (R%1)").arg(current_room)
+                : tr("Select Current Room"));
+    }
+    if (_actionGoToRoom != nullptr) {
+        _actionGoToRoom->setEnabled(grid_enabled && room_count > 0);
+    }
+    if (_actionPreviousRoom != nullptr) {
+        _actionPreviousRoom->setEnabled(has_multiple_rooms);
+    }
+    if (_actionNextRoom != nullptr) {
+        _actionNextRoom->setEnabled(has_multiple_rooms);
+    }
+    if (_actionCopyRoomColors != nullptr) {
+        _actionCopyRoomColors->setEnabled(has_current_room);
+        _actionCopyRoomColors->setText(
+            has_current_room
+                ? tr("Copy Room R%1 Colors").arg(current_room)
+                : tr("Copy Room Colors"));
+    }
+    if (_actionPasteRoomColors != nullptr) {
+        _actionPasteRoomColors->setEnabled(has_current_room && _copiedRoomColors.has_value());
+        _actionPasteRoomColors->setText(
+            has_current_room
+                ? tr("Paste Colors to Room R%1").arg(current_room)
+                : tr("Paste Room Colors"));
+    }
+    if (_actionResetRoomColors != nullptr) {
+        _actionResetRoomColors->setEnabled(current_room_has_override);
+        _actionResetRoomColors->setText(
+            has_current_room
+                ? tr("Reset Room R%1 Colors").arg(current_room)
+                : tr("Reset Room Colors"));
+    }
+}
+
+void MainWindow::editRoomColors(int room_index)
+{
+    const QPointer<State> target_state(getState());
+    if (!isLiveSessionState(target_state)) {
+        return;
+    }
+    int resolved_room = room_index;
+    if (resolved_room < 0) {
+        resolved_room = _ui->mapWidget->currentRoomIndex();
+    }
+    MapPropertiesDialog dialog(target_state.data(), this, resolved_room);
+    dialog.exec();
+    updateRoomActions();
+}
+
+void MainWindow::selectCurrentRoom()
+{
+    const State* const state = getState();
+    if (state == nullptr || !state->roomGrid().enabled) {
+        return;
+    }
+    const int room_index = _ui->mapWidget->currentRoomIndex();
+    if (room_index < 0) {
+        return;
+    }
+    if (_ui->mapWidget->selectRoom(room_index, false)) {
+        const QRect room_rect = state->roomRect(room_index);
+        showMessageOnStatusBar(
+            tr("Selected Room R%1 (%2×%3 tiles)")
+                .arg(room_index)
+                .arg(room_rect.width())
+                .arg(room_rect.height()));
+    }
+}
+
+void MainWindow::promptGoToRoom()
+{
+    const QPointer<State> target_state(getState());
+    if (!isLiveSessionState(target_state) || !target_state->roomGrid().enabled) {
+        return;
+    }
+    const int room_count = target_state->roomCountForMap();
+    if (room_count <= 0) {
+        return;
+    }
+    QStringList items;
+    items.reserve(room_count);
+    for (int room_index = 0; room_index < room_count; ++room_index) {
+        const bool has_custom = (target_state->roomColorOverride(-1, room_index) != nullptr);
+        items.append(
+            has_custom
+                ? tr("R%1 (Custom colors)").arg(room_index)
+                : tr("R%1").arg(room_index));
+    }
+    const int current_room = std::clamp(_ui->mapWidget->currentRoomIndex(), 0, room_count - 1);
+    bool accepted = false;
+    const QString chosen = QInputDialog::getItem(
+        this,
+        tr("Go to Room"),
+        tr("Select room:"),
+        items,
+        current_room,
+        false,
+        &accepted);
+    if (!accepted || !isLiveSessionState(target_state)) {
+        return;
+    }
+    const int chosen_index = static_cast<int>(items.indexOf(chosen));
+    if (chosen_index >= 0 && _ui->mapWidget->selectRoom(chosen_index, true)) {
+        showMessageOnStatusBar(tr("Jumped to Room R%1").arg(chosen_index));
+        updateRoomActions();
+    }
+}
+
+void MainWindow::navigateRoomBy(int delta)
+{
+    const State* const state = getState();
+    if (state == nullptr || !state->roomGrid().enabled) {
+        return;
+    }
+    const int room_count = state->roomCountForMap();
+    if (room_count <= 0) {
+        return;
+    }
+    const int current_room = std::max(0, _ui->mapWidget->currentRoomIndex());
+    const int next_room = (current_room + delta + room_count) % room_count;
+    if (_ui->mapWidget->selectRoom(next_room, true)) {
+        showMessageOnStatusBar(tr("Room R%1 of %2").arg(next_room).arg(room_count));
+        updateRoomActions();
+    }
+}
+
+void MainWindow::copyCurrentRoomColors()
+{
+    const State* const state = getState();
+    if (state == nullptr || !state->roomGrid().enabled) {
+        return;
+    }
+    const int room_index = _ui->mapWidget->currentRoomIndex();
+    if (room_index < 0) {
+        return;
+    }
+    State::RoomColorOverride copied;
+    copied.enabled = true;
+    for (int pen = 0; pen < State::PEN_MAX; ++pen) {
+        copied.penColors[static_cast<size_t>(pen)] = state->effectivePenColorForRoom(pen, room_index);
+    }
+    _copiedRoomColors = copied;
+    updateRoomActions();
+    showMessageOnStatusBar(tr("Copied Room R%1 colors").arg(room_index));
+}
+
+void MainWindow::pasteCurrentRoomColors()
+{
+    State* const state = getState();
+    if (state == nullptr || !state->roomGrid().enabled || !_copiedRoomColors.has_value()) {
+        return;
+    }
+    const int room_index = _ui->mapWidget->currentRoomIndex();
+    if (room_index < 0) {
+        return;
+    }
+    state->setRoomColorOverride(state->getMapIndex(), room_index, *_copiedRoomColors);
+    updateRoomActions();
+    showMessageOnStatusBar(tr("Pasted colors to Room R%1").arg(room_index));
+}
+
+void MainWindow::resetCurrentRoomColors()
+{
+    State* const state = getState();
+    if (state == nullptr || !state->roomGrid().enabled) {
+        return;
+    }
+    const int room_index = _ui->mapWidget->currentRoomIndex();
+    if (room_index < 0 || state->roomColorOverride(-1, room_index) == nullptr) {
+        return;
+    }
+    State::RoomColorOverride disabled;
+    disabled.enabled = false;
+    state->setRoomColorOverride(state->getMapIndex(), room_index, disabled);
+    updateRoomActions();
+    showMessageOnStatusBar(tr("Reset Room R%1 colors to Map/Base default").arg(room_index));
 }
 
 void MainWindow::checkForUpdates()
@@ -5411,8 +5732,10 @@ void MainWindow::on_actionMap_Properties_triggered()
 {
     const QPointer<State> target_state(getState());
     if (isLiveSessionState(target_state)) {
-        MapPropertiesDialog dialog(target_state.data(), this);
+        const int initial_room = _ui->mapWidget->currentRoomIndex();
+        MapPropertiesDialog dialog(target_state.data(), this, initial_room);
         dialog.exec();
+        updateRoomActions();
     }
 }
 

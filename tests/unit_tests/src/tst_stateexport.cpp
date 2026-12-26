@@ -132,6 +132,7 @@ private slots:
     void testSaveKerningAsmRespectsAsmDialects();
     void testBundledMultiMapEntitiesDeduplicatesConstantsAndSingleUndoStep();
     void testCollidingMaterialAndEntityMacrosAndEmptyMaterialsC();
+    void testRoomSlicedExportEmitsRoomColorsTable();
 };
 
 void TestStateExport::initTestCase()
@@ -2889,6 +2890,58 @@ void TestStateExport::testCollidingMaterialAndEntityMacrosAndEmptyMaterialsC()
     QVERIFY(ent_c.contains(QStringLiteral("#define ENT_SOLID_2 1U")));
     QVERIFY(ent_c.contains(QStringLiteral("#define ENT_SOLID_3 2U")));
     VerifyC17SyntaxWithHostCompiler(FindC17Compiler(), ent_c_path);
+}
+
+void TestStateExport::testRoomSlicedExportEmitsRoomColorsTable()
+{
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    State state;
+    state.setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
+    state.setMapSize(QSize(4, 2));
+    state.setPenColorDirect(State::PEN_BACKGROUND, 0U);
+    state.setPenColorDirect(State::PEN_MULTICOLOR1, 11U);
+    state.setPenColorDirect(State::PEN_MULTICOLOR2, 12U);
+    state.setPenColorDirect(State::PEN_FOREGROUND, 9U);
+    state.setPenColorDirect(State::PEN_BACKGROUND3, 0U);
+
+    State::RoomGridConfig grid;
+    grid.enabled = true;
+    grid.roomSize = QSize(2, 2);
+    state.setRoomGridDirect(grid);
+
+    State::ExportProperties props = state.exportProperties();
+    props.features = State::EXPORT_FEATURE_MAP;
+    props.mapExportOrder = vchar64::MapExportOrder::kRoomSliced;
+    props.asmDialect = vchar64::AsmDialect::k64tass;
+
+    // Without room overrides, no room_colors table is emitted.
+    const QString plain_asm = temp_dir.filePath(QStringLiteral("plain.asm"));
+    QVERIFY(StateExport::exportProjectAssets(state, plain_asm, props, State::EXPORT_FORMAT_ASM).isOk());
+    const QString plain_text = QString::fromUtf8(ReadWholeFile(State::filenameFixSuffix(plain_asm, State::EXPORT_FEATURE_MAP)));
+    QVERIFY(!plain_text.contains(QStringLiteral("map_room_colors")));
+
+    // With R1 overridden, both ASM and C room-sliced exports emit `map_room_colors`.
+    State::RoomColorOverride r1_ov;
+    r1_ov.enabled = true;
+    r1_ov.penColors = { 6U, 14U, 3U, 13U, 0U };
+    state.setRoomColorOverrideDirect(0, 1, r1_ov);
+
+    const QString rcol_asm = temp_dir.filePath(QStringLiteral("rcol.asm"));
+    QVERIFY(StateExport::exportProjectAssets(state, rcol_asm, props, State::EXPORT_FORMAT_ASM).isOk());
+    const QString asm_text = QString::fromUtf8(ReadWholeFile(State::filenameFixSuffix(rcol_asm, State::EXPORT_FEATURE_MAP)));
+    QVERIFY(asm_text.contains(QStringLiteral("map_room_colors")));
+    QVERIFY(asm_text.contains(QStringLiteral(".byte $00, $0b, $0c, $09, $00 ; R0")));
+    QVERIFY(asm_text.contains(QStringLiteral(".byte $06, $0e, $03, $0d, $00 ; R1")));
+
+    const QString rcol_c = temp_dir.filePath(QStringLiteral("rcol.c"));
+    QVERIFY(StateExport::exportProjectAssets(state, rcol_c, props, State::EXPORT_FORMAT_C).isOk());
+    const QString c_map_path = State::filenameFixSuffix(rcol_c, State::EXPORT_FEATURE_MAP);
+    const QString c_text = QString::fromUtf8(ReadWholeFile(c_map_path));
+    QVERIFY(c_text.contains(QStringLiteral("const unsigned char map_room_colors[10]")));
+    VerifyC17SyntaxWithHostCompiler(FindC17Compiler(), c_map_path);
 }
 
 QTEST_GUILESS_MAIN(TestStateExport)

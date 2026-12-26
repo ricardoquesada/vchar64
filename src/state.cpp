@@ -917,6 +917,7 @@ State::State(const QString& filename, const QSize& map_size)
     _mapNames.assign(1U, QString());
     _mapSizes.assign(1U, _mapSize);
     _mapColorOverrides.assign(1U, MapColorOverride { });
+    _roomColorOverrides.assign(1U, RoomColorMap { });
     _mapEntityLayers.assign(1U, vchar64::MapEntityLayer { });
     _mapIndex = 0;
     _maps[0].assign(cell_count, uint16_t { 0x20U });
@@ -993,6 +994,8 @@ void State::copyState(const State& other)
         }
         _mapColorOverrides = other._mapColorOverrides;
         _mapColorOverrides.resize(_maps.size());
+        _roomColorOverrides = other._roomColorOverrides;
+        _roomColorOverrides.resize(_maps.size());
         _mapEntityLayers = other._mapEntityLayers;
         _mapEntityLayers.resize(_maps.size());
         if (other._colorMaps.size() == _maps.size()) {
@@ -1064,6 +1067,7 @@ void State::reset()
     _mapNames.assign(1U, QString());
     _mapSizes.assign(1U, _mapSize);
     _mapColorOverrides.assign(1U, MapColorOverride { });
+    _roomColorOverrides.assign(1U, RoomColorMap { });
     _mapEntityLayers.assign(1U, vchar64::MapEntityLayer { });
     _mapIndex = 0;
     _maps[0].assign(cell_count, uint16_t { 0U });
@@ -1779,6 +1783,186 @@ void State::setMapColorOverrideDirect(int map_index, const MapColorOverride& ove
     _mapColorOverrides[static_cast<size_t>(map_index)] = normalized;
 }
 
+int State::roomCountForMap(int map_index) const noexcept
+{
+    const QSize map_size = getMapSize(map_index);
+    const int room_width = std::max(1, _roomGrid.roomSize.width());
+    const int room_height = std::max(1, _roomGrid.roomSize.height());
+    const int rooms_x = std::max(1, (map_size.width() + room_width - 1) / room_width);
+    const int rooms_y = std::max(1, (map_size.height() + room_height - 1) / room_height);
+    return rooms_x * rooms_y;
+}
+
+int State::roomIndexForCell(const QPoint& cell, int map_index) const noexcept
+{
+    if (!_roomGrid.enabled) {
+        return -1;
+    }
+    const QSize map_size = getMapSize(map_index);
+    if (cell.x() < 0 || cell.y() < 0
+        || cell.x() >= map_size.width() || cell.y() >= map_size.height()) {
+        return -1;
+    }
+    const int room_width = std::max(1, _roomGrid.roomSize.width());
+    const int room_height = std::max(1, _roomGrid.roomSize.height());
+    const int rooms_x = std::max(1, (map_size.width() + room_width - 1) / room_width);
+    return (cell.y() / room_height) * rooms_x + (cell.x() / room_width);
+}
+
+QRect State::roomRect(int room_index, int map_index) const noexcept
+{
+    if (!_roomGrid.enabled || room_index < 0) {
+        return QRect();
+    }
+    const QSize map_size = getMapSize(map_index);
+    if (map_size.width() <= 0 || map_size.height() <= 0) {
+        return QRect();
+    }
+    const int room_width = std::max(1, _roomGrid.roomSize.width());
+    const int room_height = std::max(1, _roomGrid.roomSize.height());
+    const int rooms_x = std::max(1, (map_size.width() + room_width - 1) / room_width);
+    const int rooms_y = std::max(1, (map_size.height() + room_height - 1) / room_height);
+    if (room_index >= rooms_x * rooms_y) {
+        return QRect();
+    }
+    const int room_x = room_index % rooms_x;
+    const int room_y = room_index / rooms_x;
+    const int left = room_x * room_width;
+    const int top = room_y * room_height;
+    const int width = std::min(room_width, map_size.width() - left);
+    const int height = std::min(room_height, map_size.height() - top);
+    if (width <= 0 || height <= 0) {
+        return QRect();
+    }
+    return QRect(left, top, width, height);
+}
+
+const State::RoomColorOverride* State::roomColorOverride(int map_index, int room_index) const noexcept
+{
+    const int resolved = (map_index < 0) ? _mapIndex : map_index;
+    if (room_index < 0 || resolved < 0 || static_cast<size_t>(resolved) >= _roomColorOverrides.size()) {
+        return nullptr;
+    }
+    const RoomColorMap& overrides = _roomColorOverrides[static_cast<size_t>(resolved)];
+    const RoomColorMap::const_iterator it = overrides.find(room_index);
+    if (it == overrides.end() || !it->second.enabled) {
+        return nullptr;
+    }
+    return &it->second;
+}
+
+const State::RoomColorMap& State::roomColorOverridesForMap(int map_index) const noexcept
+{
+    const int resolved = (map_index < 0) ? _mapIndex : map_index;
+    if (resolved < 0 || static_cast<size_t>(resolved) >= _roomColorOverrides.size()) {
+        return _emptyRoomColorOverrides;
+    }
+    return _roomColorOverrides[static_cast<size_t>(resolved)];
+}
+
+bool State::hasRoomColorOverrides(int map_index) const noexcept
+{
+    const auto map_has_enabled = [](const RoomColorMap& room_map) noexcept {
+        for (const auto& [room_id, override_entry] : room_map) {
+            (void)room_id;
+            if (override_entry.enabled) {
+                return true;
+            }
+        }
+        return false;
+    };
+    if (map_index == -2) {
+        return std::any_of(_roomColorOverrides.begin(), _roomColorOverrides.end(), map_has_enabled);
+    }
+    const int resolved = (map_index < 0) ? _mapIndex : map_index;
+    if (resolved < 0 || static_cast<size_t>(resolved) >= _roomColorOverrides.size()) {
+        return false;
+    }
+    return map_has_enabled(_roomColorOverrides[static_cast<size_t>(resolved)]);
+}
+
+uint8_t State::effectivePenColorForRoom(int pen, int room_index, int map_index) const noexcept
+{
+    if (pen < 0 || pen >= PEN_MAX) {
+        return 0U;
+    }
+    const int resolved = (map_index < 0) ? _mapIndex : map_index;
+    if (_roomGrid.enabled && room_index >= 0) {
+        if (const RoomColorOverride* const room_override = roomColorOverride(resolved, room_index);
+            room_override != nullptr) {
+            return static_cast<uint8_t>(room_override->penColors[static_cast<size_t>(pen)] & 0x0FU);
+        }
+    }
+    const MapColorOverride& map_override = mapColorOverride(resolved);
+    if (map_override.enabled) {
+        return static_cast<uint8_t>(map_override.penColors[static_cast<size_t>(pen)] & 0x0FU);
+    }
+    return basePenColor(pen);
+}
+
+uint8_t State::effectivePenColorForCell(int pen, const QPoint& cell, int map_index) const noexcept
+{
+    return effectivePenColorForRoom(pen, roomIndexForCell(cell, map_index), map_index);
+}
+
+void State::setRoomColorOverride(int map_index, int room_index, const RoomColorOverride& override_config)
+{
+    const int resolved = (map_index < 0) ? _mapIndex : map_index;
+    if (resolved < 0 || resolved >= getMapCount() || room_index < 0) {
+        return;
+    }
+    RoomColorOverride normalized = override_config;
+    for (uint8_t& pen_color : normalized.penColors) {
+        pen_color &= 0x0FU;
+    }
+    const RoomColorOverride* const current = roomColorOverride(resolved, room_index);
+    if (!normalized.enabled && current == nullptr) {
+        return;
+    }
+    if (current != nullptr && *current == normalized) {
+        return;
+    }
+    _undoStack->push(new SetRoomColorOverrideCommand(this, resolved, room_index, normalized));
+}
+
+void State::setRoomColorOverrideDirect(int map_index, int room_index, const RoomColorOverride& override_config)
+{
+    if (map_index < 0 || map_index >= getMapCount() || room_index < 0) {
+        return;
+    }
+    if (_roomColorOverrides.size() != _maps.size()) {
+        _roomColorOverrides.resize(_maps.size());
+    }
+    RoomColorMap& room_map = _roomColorOverrides[static_cast<size_t>(map_index)];
+    if (!override_config.enabled) {
+        room_map.erase(room_index);
+        return;
+    }
+    RoomColorOverride normalized = override_config;
+    for (uint8_t& pen_color : normalized.penColors) {
+        pen_color &= 0x0FU;
+    }
+    room_map[room_index] = normalized;
+}
+
+void State::clearRoomColorOverridesForMap(int map_index)
+{
+    const int resolved = (map_index < 0) ? _mapIndex : map_index;
+    if (!hasRoomColorOverrides(resolved)) {
+        return;
+    }
+    const RoomColorMap snapshot = roomColorOverridesForMap(resolved);
+    _undoStack->beginMacro(QObject::tr("Clear Map #%1 Room Color Overrides").arg(resolved + 1));
+    for (const auto& [room_id, entry] : snapshot) {
+        if (entry.enabled) {
+            RoomColorOverride disabled = entry;
+            disabled.enabled = false;
+            _undoStack->push(new SetRoomColorOverrideCommand(this, resolved, room_id, disabled));
+        }
+    }
+    _undoStack->endMacro();
+}
+
 void State::setRoomGrid(const RoomGridConfig& config)
 {
     RoomGridConfig normalized = config;
@@ -2044,7 +2228,8 @@ void State::mapDuplicate()
         _mapSize,
         QString(),
         mapColorOverride(_mapIndex),
-        entityLayer(_mapIndex)));
+        entityLayer(_mapIndex),
+        roomColorOverridesForMap(_mapIndex)));
 }
 
 void State::mapDelete()
@@ -3314,6 +3499,7 @@ bool State::assignImportedBuffers(
     _mapNames.assign(_maps.size(), QString());
     _mapSizes.assign(_maps.size(), _mapSize);
     _mapColorOverrides.assign(_maps.size(), MapColorOverride { });
+    _roomColorOverrides.assign(_maps.size(), RoomColorMap { });
     _mapEntityLayers.assign(_maps.size(), vchar64::MapEntityLayer { });
     _fontKerning = { };
     _materialPalette = vchar64::MaterialPalette::makeDefault();
@@ -3432,6 +3618,7 @@ bool State::assignImportedBuffersVariableMaps(
     _mapSize = _mapSizes[0];
     _mapNames.assign(_maps.size(), QString());
     _mapColorOverrides.assign(_maps.size(), MapColorOverride { });
+    _roomColorOverrides.assign(_maps.size(), RoomColorMap { });
     _mapEntityLayers.assign(_maps.size(), vchar64::MapEntityLayer { });
     _mapIndex = 0;
     return true;
@@ -3479,6 +3666,7 @@ bool State::replaceMaps(
     _mapNames.assign(_maps.size(), QString());
     _mapSizes.assign(_maps.size(), _mapSize);
     _mapColorOverrides.assign(_maps.size(), MapColorOverride { });
+    _roomColorOverrides.assign(_maps.size(), RoomColorMap { });
     _mapEntityLayers.assign(_maps.size(), vchar64::MapEntityLayer { });
     if (isBitmapMode()) {
         _screenColorMaps.assign(_maps.size(), ScreenColorMapBuffer(expected_cells, kDefaultScreenColor));
@@ -4713,6 +4901,9 @@ void State::_mapDelete(int map_index, int next_map_index)
     if (map_index < static_cast<int>(_mapColorOverrides.size())) {
         _mapColorOverrides.erase(_mapColorOverrides.begin() + static_cast<std::ptrdiff_t>(map_index));
     }
+    if (map_index < static_cast<int>(_roomColorOverrides.size())) {
+        _roomColorOverrides.erase(_roomColorOverrides.begin() + static_cast<std::ptrdiff_t>(map_index));
+    }
     if (map_index < static_cast<int>(_mapEntityLayers.size())) {
         _mapEntityLayers.erase(_mapEntityLayers.begin() + static_cast<std::ptrdiff_t>(map_index));
     }
@@ -4763,6 +4954,10 @@ void State::_mapMove(int from_index, int to_index)
         _mapColorOverrides.resize(_maps.size());
     }
     MoveVectorElement(_mapColorOverrides, from_index, to_index);
+    if (_roomColorOverrides.size() != _maps.size()) {
+        _roomColorOverrides.resize(_maps.size());
+    }
+    MoveVectorElement(_roomColorOverrides, from_index, to_index);
     if (_mapEntityLayers.size() != _maps.size()) {
         _mapEntityLayers.resize(_maps.size());
     }
@@ -4808,7 +5003,8 @@ void State::_mapInsert(
     const QString& map_name,
     const QSize& map_size,
     const MapColorOverride* color_override,
-    const vchar64::MapEntityLayer* entity_layer)
+    const vchar64::MapEntityLayer* entity_layer,
+    const RoomColorMap* room_color_overrides)
 {
     const QSize effective_size = (map_size == QSize()) ? _mapSize : map_size;
     if (!canAddMap(effective_size)) {
@@ -4880,6 +5076,24 @@ void State::_mapInsert(
     _mapColorOverrides.insert(
         _mapColorOverrides.begin() + static_cast<std::ptrdiff_t>(clamped_index),
         normalized_override);
+    RoomColorMap normalized_room_overrides;
+    if (room_color_overrides != nullptr) {
+        for (const auto& [room_id, entry] : *room_color_overrides) {
+            if (room_id >= 0 && entry.enabled) {
+                RoomColorOverride clean = entry;
+                for (uint8_t& pen_color : clean.penColors) {
+                    pen_color &= 0x0FU;
+                }
+                normalized_room_overrides[room_id] = clean;
+            }
+        }
+    }
+    if (_roomColorOverrides.size() != static_cast<size_t>(count)) {
+        _roomColorOverrides.resize(static_cast<size_t>(count));
+    }
+    _roomColorOverrides.insert(
+        _roomColorOverrides.begin() + static_cast<std::ptrdiff_t>(clamped_index),
+        std::move(normalized_room_overrides));
     if (_mapEntityLayers.size() != static_cast<size_t>(count)) {
         _mapEntityLayers.resize(static_cast<size_t>(count));
     }
@@ -6342,6 +6556,7 @@ void State::_restoreMapsVariable(
     _mapSizes = map_sizes;
     _mapNames.resize(_maps.size());
     _mapColorOverrides.resize(_maps.size());
+    _roomColorOverrides.resize(_maps.size());
     _mapEntityLayers = entity_layers;
     _mapEntityLayers.resize(_maps.size());
     if (screen_color_maps != nullptr) {
@@ -6370,6 +6585,28 @@ void State::_setMapColorOverride(int map_index, const MapColorOverride& override
             emit colorPropertiesUpdated(pen);
         }
     }
+    emit contentsChanged();
+}
+
+void State::_setRoomColorOverride(int map_index, int room_index, const RoomColorOverride& override_config)
+{
+    if (map_index < 0 || map_index >= getMapCount() || room_index < 0) {
+        return;
+    }
+    if (_roomColorOverrides.size() != _maps.size()) {
+        _roomColorOverrides.resize(_maps.size());
+    }
+    RoomColorMap& room_map = _roomColorOverrides[static_cast<size_t>(map_index)];
+    if (!override_config.enabled) {
+        room_map.erase(room_index);
+    } else {
+        RoomColorOverride normalized = override_config;
+        for (uint8_t& pen_color : normalized.penColors) {
+            pen_color &= 0x0FU;
+        }
+        room_map[room_index] = normalized;
+    }
+    emit roomColorOverridesUpdated(map_index);
     emit contentsChanged();
 }
 

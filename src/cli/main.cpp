@@ -245,6 +245,9 @@ int RunInfoCommand(const State& state, const QString& project_path, bool json_ou
             map_object.insert(QStringLiteral("width"), map_size.width());
             map_object.insert(QStringLiteral("height"), map_size.height());
             map_object.insert(QStringLiteral("colorOverride"), state.mapColorOverride(map_index).enabled);
+            map_object.insert(
+                QStringLiteral("roomColorOverrides"),
+                static_cast<int>(state.roomColorOverridesForMap(map_index).size()));
             map_object.insert(QStringLiteral("entities"), static_cast<int>(state.entityLayer(map_index).entities.size()));
             map_object.insert(QStringLiteral("zones"), static_cast<int>(state.entityLayer(map_index).zones.size()));
             maps_array.append(map_object);
@@ -268,11 +271,16 @@ int RunInfoCommand(const State& state, const QString& project_path, bool json_ou
     for (int map_index = 0; map_index < state.getMapCount(); ++map_index) {
         const QSize map_size = state.getMapSize(map_index);
         const QString name = state.getMapName(map_index);
+        const size_t room_override_count = state.roomColorOverridesForMap(map_index).size();
         std::cout << "  [" << map_index << "] "
                   << (name.isEmpty() ? QStringLiteral("Map %1").arg(map_index + 1).toStdString() : name.toStdString())
                   << " " << map_size.width() << "x" << map_size.height()
                   << " (entities: " << state.entityLayer(map_index).entities.size()
-                  << ", zones: " << state.entityLayer(map_index).zones.size() << ")\n";
+                  << ", zones: " << state.entityLayer(map_index).zones.size();
+        if (room_override_count > 0U) {
+            std::cout << ", room-colors: " << room_override_count;
+        }
+        std::cout << ")\n";
     }
     return 0;
 }

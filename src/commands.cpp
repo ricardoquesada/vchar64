@@ -1968,7 +1968,8 @@ AddMapCommand::AddMapCommand(
     const QSize& initial_map_size,
     const QString& initial_map_name,
     std::optional<State::MapColorOverride> initial_color_override,
-    std::optional<vchar64::MapEntityLayer> initial_entity_layer)
+    std::optional<vchar64::MapEntityLayer> initial_entity_layer,
+    std::optional<State::RoomColorMap> initial_room_color_overrides)
     : QUndoCommand(parent)
     , _state(state)
     , _insertIndex(insert_index)
@@ -1979,6 +1980,7 @@ AddMapCommand::AddMapCommand(
     , _initialMapName(initial_map_name)
     , _initialColorOverride(std::move(initial_color_override))
     , _initialEntityLayer(std::move(initial_entity_layer))
+    , _initialRoomColorOverrides(std::move(initial_room_color_overrides))
     , _isDuplicate(true)
 {
     setText(text);
@@ -2027,7 +2029,8 @@ void AddMapCommand::redo()
         _initialMapName,
         _initialMapSize,
         _initialColorOverride.has_value() ? &(*_initialColorOverride) : nullptr,
-        _initialEntityLayer.has_value() ? &(*_initialEntityLayer) : nullptr);
+        _initialEntityLayer.has_value() ? &(*_initialEntityLayer) : nullptr,
+        _initialRoomColorOverrides.has_value() ? &(*_initialRoomColorOverrides) : nullptr);
 }
 
 DeleteMapCommand::DeleteMapCommand(State* state, QUndoCommand* parent)
@@ -2049,7 +2052,8 @@ void DeleteMapCommand::undo()
             _oldMapName,
             _oldMapSize,
             &_oldMapColorOverride,
-            &_oldMapEntityLayer);
+            &_oldMapEntityLayer,
+            &_oldRoomColorOverrides);
     }
 }
 
@@ -2067,6 +2071,7 @@ void DeleteMapCommand::redo()
         _oldMapName = _state->getMapName(_mapIndex);
         _oldMapSize = _state->getMapSize(_mapIndex);
         _oldMapColorOverride = _state->mapColorOverride(_mapIndex);
+        _oldRoomColorOverrides = _state->roomColorOverridesForMap(_mapIndex);
         _oldMapEntityLayer = _state->entityLayer(_mapIndex);
         if (const State::ScreenColorMapBuffer* const active_screen_map = _state->screenColorMapAt(_mapIndex);
             active_screen_map != nullptr) {
@@ -2811,6 +2816,42 @@ void SetMapColorOverrideCommand::redo()
         _captured = true;
     }
     _state->_setMapColorOverride(_mapIndex, _after);
+}
+
+SetRoomColorOverrideCommand::SetRoomColorOverrideCommand(
+    State* state,
+    int map_index,
+    int room_index,
+    State::RoomColorOverride after_override,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _mapIndex(map_index)
+    , _roomIndex(room_index)
+    , _after(after_override)
+{
+    setText(QObject::tr("Map #%1 Room R%2 Color Override").arg(_mapIndex + 1).arg(_roomIndex));
+}
+
+void SetRoomColorOverrideCommand::undo()
+{
+    if (_captured) {
+        _state->_setRoomColorOverride(_mapIndex, _roomIndex, _before);
+    }
+}
+
+void SetRoomColorOverrideCommand::redo()
+{
+    if (!_captured) {
+        if (const State::RoomColorOverride* const existing = _state->roomColorOverride(_mapIndex, _roomIndex);
+            existing != nullptr) {
+            _before = *existing;
+        } else {
+            _before = State::RoomColorOverride { };
+        }
+        _captured = true;
+    }
+    _state->_setRoomColorOverride(_mapIndex, _roomIndex, _after);
 }
 
 SetRoomGridCommand::SetRoomGridCommand(
