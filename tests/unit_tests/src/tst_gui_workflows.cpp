@@ -5510,6 +5510,39 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         // Bottom Deep Sanctum room (col 4, row 13 -> R134) uses Bank 5 ("Deep Sanctum").
         QCOMPARE(state.effectiveBankForRoom(134, 0), 5);
     }
+
+    // 24. Bruce Lee (1984 Datasoft: All 20 Rooms on a 5x4 Room Grid, Native VIC-II Character
+    //     Multicolor, 1x2 Formulaic Interleaved=128 Tiles, 3 Shared Charset Banks via BNKS +
+    //     RBNK, FOREGROUND_COLOR_PER_CHAR, 16 Per-Room Palettes via RCOL, 40x11 Tile Room Grid)
+    {
+        const QString project_path = examples_dir
+            + QStringLiteral("/game_bruce_lee_world_multi_charset_1x2_room_grid.vchar64proj");
+        QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
+        State state;
+        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
+        QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR);
+        QCOMPARE(state.activeCharCount(), 256);
+        QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_FORMULA);
+        QCOMPARE(state.tileProperties().size, QSize(1, 2));
+        QCOMPARE(state.tileProperties().interleaved, 128);
+        QCOMPARE(state.maxTiles(), 128);
+        QCOMPARE(state.getMapCount(), 1);
+        QCOMPARE(state.getMapSize(0), QSize(200, 44));
+        QCOMPARE(state.bankCount(), 3);
+        QCOMPARE(state.bankName(0), QStringLiteral("Pagoda & Caves"));
+        QCOMPARE(state.bankName(1), QStringLiteral("Fortress Interior"));
+        QCOMPARE(state.bankName(2), QStringLiteral("Wizard's Lair"));
+        QVERIFY(state.roomGrid().enabled);
+        QCOMPARE(state.roomGrid().roomSize, QSize(40, 11));
+        QCOMPARE(static_cast<int>(state.roomBankOverridesForMap(0).size()), 10);
+        QCOMPARE(static_cast<int>(state.roomColorOverridesForMap(0).size()), 16);
+        QCOMPARE(state.effectiveBankForRoom(0, 0), 0);
+        QCOMPARE(state.effectiveBankForRoom(10, 0), 1);
+        QCOMPARE(state.effectiveBankForRoom(18, 0), 2);
+        QCOMPARE(state.effectiveBankForRoom(19, 0), 1);
+    }
 }
 
 void TestGuiWorkflows::testExternalCommandsMacroQuotingAndSafety()
