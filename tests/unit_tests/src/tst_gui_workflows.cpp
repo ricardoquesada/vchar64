@@ -5442,6 +5442,42 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
             QVERIFY(!state.roomGrid().enabled);
         }
     }
+
+    // 22. Lode Runner (1983 Broderbund 17-Level C64 Edition: All 17 Built-In RLE Levels 40x23
+    //     + Title Screen 40x25, Native VIC-II Bitmap Multicolor, 1,244 Deduplicated Chars,
+    //     FOREGROUND_COLOR_PER_CHAR with Exact $D021=$00 / Screen RAM $32 (Levels) & $33/$22 (Title) /
+    //     Color RAM $01, No Room Grid)
+    {
+        const QString project_path = examples_dir + QStringLiteral("/game_lode_runner_bitmap_multimap.vchar64proj");
+        QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
+        State state;
+        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
+        QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR);
+        QCOMPARE(state.activeCharCount(), 1244);
+        QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_FORMULA);
+        QCOMPARE(state.tileProperties().size, QSize(1, 1));
+        QCOMPARE(state.getMapCount(), 18);
+        QCOMPARE(state.getMapName(0), QStringLiteral("Level 1"));
+        QCOMPARE(state.getMapSize(0), QSize(40, 23));
+        QCOMPARE(state.getMapName(9), QStringLiteral("Level 10"));
+        QCOMPARE(state.getMapSize(9), QSize(40, 23));
+        QCOMPARE(state.getMapName(16), QStringLiteral("Level 17"));
+        QCOMPARE(state.getMapSize(16), QSize(40, 23));
+        QCOMPARE(state.getMapName(17), QStringLiteral("Title Screen"));
+        QCOMPARE(state.getMapSize(17), QSize(40, 25));
+        QCOMPARE(state.basePenColor(State::PEN_BACKGROUND), uint8_t { 0x00U });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR1), uint8_t { 0x03U });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR2), uint8_t { 0x02U });
+        QCOMPARE(state.basePenColor(State::PEN_FOREGROUND), uint8_t { 0x01U });
+        QCOMPARE(state.getScreenColorFromMap(0, QPoint(0, 0)), 0x32);
+        QCOMPARE(state.getColorFromMap(0, QPoint(0, 0)), 0x01);
+        QCOMPARE(state.getScreenColorFromMap(17, QPoint(0, 0)), 0x33);
+        QCOMPARE(state.getScreenColorFromMap(17, QPoint(10, 8)), 0x22);
+        QCOMPARE(state.getScreenColorFromMap(17, QPoint(10, 21)), 0x33);
+        QVERIFY(!state.roomGrid().enabled);
+    }
 }
 
 void TestGuiWorkflows::testExternalCommandsMacroQuotingAndSafety()
