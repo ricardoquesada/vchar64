@@ -1,6 +1,6 @@
 ---
 icon: material/file-code-outline
-description: Complete binary file format specification for VChar64 project files (.vchar64proj v6), covering headers, data planes, v5 compatibility, and all 15 trailing FourCC metadata chunks.
+description: Complete binary file format specification for VChar64 project files (.vchar64proj v6), covering headers, data planes, v5 compatibility, and all 16 trailing FourCC metadata chunks.
 ---
 
 # Project File Format (`.vchar64proj` v6)
@@ -229,6 +229,7 @@ When `(v6_flags & 0x01) != 0`, zero or more IFF-style chunks follow immediately 
 | [`TRRN`](#trrn-terrain-sets-autotiling) | `1` | 4-bit Edge (`NESW`) and Corner (`Wang`) autotiling terrain sets. |
 | [`ENTY`](#enty-entities-and-trigger-zones) | `1` | Project-wide entity types plus per-map placed entities and trigger zones. |
 | [`MCOL`](#mcol-per-map-color-overrides) | `1` | Optional per-map `$D021`–`$D024` / global FG color overrides. |
+| [`RCOL`](#rcol-per-room-color-overrides) | `1` | Optional per-room `$D021`–`$D024` / global FG color overrides for Room Grid worlds. |
 | [`ROOM`](#room-room-grid-configuration) | `1` | Room Grid slicing width, height, and overlay flags (`7` bytes). |
 | [`XOPT`](#xopt-extended-export-options) | `1` | Extended export flags, assembler dialect, map order, RLE, bundle, and entity sort (`9` bytes). |
 | [`ANIM`](#anim-tile-and-charset-animations) | `1` | PAL/NTSC tile frame-sequence animations and charset pixel-cycling animations. |
@@ -400,6 +401,18 @@ Stores optional per-map VIC-II `$D021`–`$D024` and global foreground overrides
 | `version` | `u8` | Must be `1`. |
 | `count` | `u16 LE` | Override count (`0..255`, normally `num_maps`). |
 | `overrides[count]` | repeated | `6` bytes each: `u8 enabled` (`0` or `1`), `u8 pen_colors[5]` (`BG0, MC1/BG1, MC2/BG2, FG, BG3`, each `& 0x0F`). |
+
+---
+
+### `RCOL` — Per-Room Color Overrides
+
+Stores sparse per-room VIC-II `$D021`–`$D024` and global foreground overrides for Room Grid worlds (precedence: Room → Map → Base Project):
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `version` | `u8` | Must be `1`. |
+| `entry_count` | `u32 LE` | Number of per-room override entries. |
+| `entries[entry_count]` | repeated | `10` bytes each: `u16 LE map_index`, `u16 LE room_index`, `u8 enabled` (`0` or `1`), `u8 pen_colors[5]` (`BG0, MC1/BG1, MC2/BG2, FG, BG3`, each `& 0x0F`). |
 
 ---
 

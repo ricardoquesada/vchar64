@@ -106,8 +106,12 @@ One `.vchar64proj` v6 file holds up to **255 maps** with independent dimensions.
 
 - Add, duplicate, rename, delete, or drag-reorder maps from the **Map** menu or by right-clicking map tabs.
 - Open `Map -> Map Properties...` to configure:
-    - **Per-Map Color Overrides**: Override `$D021..$D024` and foreground color per map. For example, reuse one tileset as a green forest on Map 1 and a dark lava cave on Map 2.
-    - **Room Grid**: Show a cyan dashed room grid (for example `40×25` or `16×12` tiles) with optional `R0`, `R1`, `R2` badges (also imported automatically from CharPad Pro CTM v9 Flexi-Grid settings). Room-Sliced Map Export and Room-Sorted Entity Export use this room size.
+    - **Per-Map Color Overrides**: Override `$D021..$D024` and global foreground color (or Bitmap Screen Hi/Lo/Color RAM registers) per map. For example, reuse one tileset as a green forest on Map 1 and a dark lava cave on Map 2.
+    - **Room Grid & Per-Room Color Overrides**: Show a cyan dashed room grid (for example `40×25` or `16×12` tiles) with optional `R0`, `R1`, `R2` badges (also imported automatically from CharPad Pro CTM v9 Flexi-Grid settings), and assign custom VIC-II palettes to individual rooms (`R0`, `R1`, ...) across all 5 VIC-II modes (`Room -> Map -> Base` precedence). Room-Sliced Map Export emits a `<label>_room_colors` table automatically when overrides are active.
+- Use the **`Map -> Room`** submenu or click directly on room badges to navigate and style rooms:
+    - **Click** any `R{N}` badge on the map to select that entire room; **double-click** an `R{N}` badge to jump straight into its color override editor.
+    - Use **`Map -> Room`** to toggle the Room Grid / indices, **Select Current Room**, **Go to Room...**, **Previous / Next Room**, **Edit Room Colors...**, and **Copy / Paste / Reset Room Colors** across rooms.
+    - Hover anywhere on a Room Grid map to see `Room: R{N}` (and `(Custom)` when overridden) in the status bar.
 
 ---
 
