@@ -108,9 +108,11 @@ One `.vchar64proj` v6 file holds up to **255 maps** with independent dimensions.
 - Open `Map -> Map Properties...` to configure:
     - **Per-Map Color Overrides**: Override `$D021..$D024` and global foreground color (or Bitmap Screen Hi/Lo/Color RAM registers) per map. For example, reuse one tileset as a green forest on Map 1 and a dark lava cave on Map 2.
     - **Room Grid & Per-Room Color Overrides**: Show a cyan dashed room grid (for example `40×25` or `16×12` tiles) with optional `R0`, `R1`, `R2` badges (also imported automatically from CharPad Pro CTM v9 Flexi-Grid settings), and assign custom VIC-II palettes to individual rooms (`R0`, `R1`, ...) across all 5 VIC-II modes (`Room -> Map -> Base` precedence). Room-Sliced Map Export emits a `<label>_room_colors` table automatically when overrides are active.
-- Use the **`Map -> Room`** submenu or click directly on room badges to navigate and style rooms:
-    - **Click** any `R{N}` badge on the map to select that entire room; **double-click** an `R{N}` badge to jump straight into its color override editor.
-    - Use **`Map -> Room`** to toggle the Room Grid / indices, **Select Current Room**, **Go to Room...**, **Previous / Next Room**, **Edit Room Colors...**, and **Copy / Paste / Reset Room Colors** across rooms.
+- Use the **Room Palette** bar in the **Colors** dock, the **`Map -> Room`** submenu, or canvas room badges to navigate and live-edit rooms:
+    - **Click** any `R{N}` badge on the map (or pick a room in the **Colors** dock **Room Palette** selector) to select that room and immediately switch the **Colors**, **Tile Inspector**, **Tileset**, and **Charset** docks to that room's live VIC-II palette.
+    - While a room is active, click any swatch in the **Colors** dock palette to edit that room's VIC-II colors live (automatically creating a custom override for inherited rooms, with full ++ctrl+z++ undo/redo), or switch back to **Map Default** to edit the shared base palette.
+    - **Double-click** any `R{N}` badge to open **Map Properties** pre-focused on that room.
+    - Use **`Map -> Room`** (or the **Colors** dock **Copy / Paste / Reset** buttons) to toggle the Room Grid / indices, **Select Current Room**, **Go to Room...**, **Previous / Next Room**, and **Copy / Paste / Reset Room Colors** across rooms.
     - Hover anywhere on a Room Grid map to see `Room: R{N}` (and `(Custom)` when overridden) in the status bar.
 
 ---
