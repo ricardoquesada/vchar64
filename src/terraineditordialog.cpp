@@ -1635,6 +1635,7 @@ private:
 TerrainEditorDialog::TerrainEditorDialog(const State& state, QWidget* parent)
     : QDialog(parent)
     , _maxTiles(std::max(1, state.maxTiles()))
+    , _activeBankIndex(state.activeBankIndex())
     , _workingSets(state.terrainSets())
     , _thumbnails(std::make_unique<TerrainTileThumbnails>(state))
 {
@@ -2093,6 +2094,7 @@ void TerrainEditorDialog::addTerrainSet(vchar64::TerrainMatchType match_type)
     }
     setPickEmptyTileMode(false);
     vchar64::TerrainSet new_set;
+    new_set.bankIndex = _activeBankIndex;
     new_set.matchType = match_type;
     new_set.name = (match_type == vchar64::TerrainMatchType::kEdge4)
         ? tr("Walls %1").arg(_workingSets.size() + 1)

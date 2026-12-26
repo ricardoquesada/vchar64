@@ -32,6 +32,7 @@ limitations under the License.
 #include <QLabel>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QSize>
 #include <QSpinBox>
 #include <QString>
@@ -89,6 +90,8 @@ MapPropertiesDialog::MapPropertiesDialog(State* state, QWidget* parent, int init
     , ui(new Ui::MapPropertiesDialog)
     , _state(state)
     , _stagedRoomOverrides(state->roomColorOverridesForMap())
+    , _stagedRoomBankOverrides(state->roomBankOverridesForMap())
+    , _stagedMapBankIndex(state->mapBankIndex())
 {
     ui->setupUi(this);
 
@@ -107,6 +110,40 @@ MapPropertiesDialog::MapPropertiesDialog(State* state, QWidget* parent, int init
         _resizeCurrentOnlyCheck->setChecked(!state->hasUniformMapSizes());
         _resizeCurrentOnlyCheck->setVisible(state->getMapCount() > 1);
         root_layout->insertWidget(insert_index, _resizeCurrentOnlyCheck);
+
+        int next_insert_index = insert_index + 1;
+        if (state->supportsCharsetBanks()) {
+            QGroupBox* const bank_group = new QGroupBox(tr("Map Charset / Tileset Bank"), this);
+            QHBoxLayout* const bank_row = new QHBoxLayout(bank_group);
+            _mapBankCombo = new QComboBox(bank_group);
+            _mapBankCombo->setObjectName(QStringLiteral("mapBankCombo"));
+            _duplicateMapBankButton = new QPushButton(tr("+ Duplicate"), bank_group);
+            _duplicateMapBankButton->setObjectName(QStringLiteral("btnDuplicateMapBank"));
+            _duplicateMapBankButton->setToolTip(
+                tr("Duplicate the selected bank as a new bank for this map"));
+            bank_row->addWidget(_mapBankCombo, 1);
+            bank_row->addWidget(_duplicateMapBankButton);
+            connect(_mapBankCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
+                if (_updatingRoomUi || _mapBankCombo == nullptr || index < 0) {
+                    return;
+                }
+                _stagedMapBankIndex = _mapBankCombo->itemData(index).toInt();
+                populateBankCombos();
+                syncRoomColorControls();
+            });
+            connect(_duplicateMapBankButton, &QPushButton::clicked, this, [this]() {
+                if (_state.isNull() || _state->bankCount() >= State::kMaxCharsetBanks) {
+                    return;
+                }
+                const int created = _state->addCharsetBank(QString(), _stagedMapBankIndex);
+                if (created >= 0) {
+                    _stagedMapBankIndex = created;
+                    populateBankCombos();
+                    syncRoomColorControls();
+                }
+            });
+            root_layout->insertWidget(next_insert_index++, bank_group);
+        }
 
         const std::array<QString, State::PEN_MAX> pen_labels = BuildPenLabels(*state);
 
@@ -142,10 +179,14 @@ MapPropertiesDialog::MapPropertiesDialog(State* state, QWidget* parent, int init
             }
             syncRoomColorControls();
         });
-        root_layout->insertWidget(insert_index + 1, color_group);
+        root_layout->insertWidget(next_insert_index++, color_group);
 
-        // Room Grid slicing and Per-Room Color Overrides.
-        QGroupBox* const room_grid_group = new QGroupBox(tr("Room Grid & Per-Room Colors"), this);
+        // Room Grid slicing, Per-Room Charset Bank, and Per-Room Color Overrides.
+        QGroupBox* const room_grid_group = new QGroupBox(
+            state->supportsCharsetBanks()
+                ? tr("Room Grid, Per-Room Bank & Colors")
+                : tr("Room Grid & Per-Room Colors"),
+            this);
         QFormLayout* const room_grid_form = new QFormLayout(room_grid_group);
         const State::RoomGridConfig& room_grid = state->roomGrid();
         _roomGridCheck = new QCheckBox(tr("Enable room grid overlay"), room_grid_group);
@@ -184,6 +225,57 @@ MapPropertiesDialog::MapPropertiesDialog(State* state, QWidget* parent, int init
         room_pick_row->addWidget(_roomStatusLabel, 1);
         room_pick_row->addWidget(_clearAllRoomColorsButton);
         room_grid_form->addRow(tr("Room:"), room_pick_row);
+
+        if (state->supportsCharsetBanks()) {
+            _roomBankCombo = new QComboBox(room_grid_group);
+            _roomBankCombo->setObjectName(QStringLiteral("roomBankCombo"));
+            _duplicateRoomBankButton = new QPushButton(tr("+ Duplicate"), room_grid_group);
+            _duplicateRoomBankButton->setObjectName(QStringLiteral("btnDuplicateRoomBank"));
+            _duplicateRoomBankButton->setToolTip(
+                tr("Duplicate this room's effective bank and assign it to the selected room"));
+            _clearAllRoomBanksButton = new QPushButton(tr("Clear Banks"), room_grid_group);
+            _clearAllRoomBanksButton->setObjectName(QStringLiteral("btnClearAllRoomBanks"));
+            QHBoxLayout* const room_bank_row = new QHBoxLayout();
+            room_bank_row->addWidget(_roomBankCombo, 1);
+            room_bank_row->addWidget(_duplicateRoomBankButton);
+            room_bank_row->addWidget(_clearAllRoomBanksButton);
+            room_grid_form->addRow(tr("Charset Bank:"), room_bank_row);
+
+            connect(_roomBankCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
+                if (_updatingRoomUi || _roomBankCombo == nullptr || _roomIndexSpin == nullptr || index < 0) {
+                    return;
+                }
+                const int room_index = _roomIndexSpin->value();
+                const int chosen_bank = _roomBankCombo->itemData(index).toInt();
+                if (chosen_bank < 0) {
+                    _stagedRoomBankOverrides.erase(room_index);
+                } else {
+                    _stagedRoomBankOverrides[room_index] = chosen_bank;
+                }
+                updateRoomRangeAndSummary();
+            });
+            connect(_duplicateRoomBankButton, &QPushButton::clicked, this, [this]() {
+                if (_state.isNull() || _roomIndexSpin == nullptr
+                    || _state->bankCount() >= State::kMaxCharsetBanks) {
+                    return;
+                }
+                const int room_index = _roomIndexSpin->value();
+                const State::RoomBankMap::const_iterator it = _stagedRoomBankOverrides.find(room_index);
+                const int source_bank = (it != _stagedRoomBankOverrides.end())
+                    ? it->second
+                    : _stagedMapBankIndex;
+                const int created = _state->addCharsetBank(QString(), source_bank);
+                if (created >= 0) {
+                    _stagedRoomBankOverrides[room_index] = created;
+                    populateBankCombos();
+                    syncRoomColorControls();
+                }
+            });
+            connect(_clearAllRoomBanksButton, &QPushButton::clicked, this, [this]() {
+                _stagedRoomBankOverrides.clear();
+                syncRoomColorControls();
+            });
+        }
 
         _roomColorOverrideCheck = new QCheckBox(tr("Override VIC-II colors for selected room"), room_grid_group);
         _roomColorOverrideCheck->setObjectName(QStringLiteral("roomColorOverrideCheck"));
@@ -230,6 +322,7 @@ MapPropertiesDialog::MapPropertiesDialog(State* state, QWidget* parent, int init
             syncRoomColorControls();
         });
 
+        populateBankCombos();
         updateRoomRangeAndSummary();
         if (initial_room_index >= 0 && room_grid.enabled) {
             _roomIndexSpin->setValue(std::clamp(initial_room_index, 0, _roomIndexSpin->maximum()));
@@ -238,7 +331,7 @@ MapPropertiesDialog::MapPropertiesDialog(State* state, QWidget* parent, int init
         if (initial_room_index >= 0 && room_grid.enabled && _roomColorOverrideCheck != nullptr) {
             _roomColorOverrideCheck->setFocus();
         }
-        root_layout->insertWidget(insert_index + 2, room_grid_group);
+        root_layout->insertWidget(next_insert_index++, room_grid_group);
 
         adjustSize();
     }
@@ -247,6 +340,45 @@ MapPropertiesDialog::MapPropertiesDialog(State* state, QWidget* parent, int init
 MapPropertiesDialog::~MapPropertiesDialog()
 {
     delete ui;
+}
+
+void MapPropertiesDialog::populateBankCombos()
+{
+    if (_state.isNull() || !_state->supportsCharsetBanks()) {
+        return;
+    }
+    const int total_banks = _state->bankCount();
+    _stagedMapBankIndex = std::clamp(_stagedMapBankIndex, 0, total_banks - 1);
+
+    if (_mapBankCombo != nullptr) {
+        const QSignalBlocker blocker(_mapBankCombo);
+        _mapBankCombo->clear();
+        for (int bank_index = 0; bank_index < total_banks; ++bank_index) {
+            const QString custom = _state->rawBankName(bank_index);
+            const QString label = custom.isEmpty()
+                ? tr("Bank %1").arg(bank_index)
+                : tr("Bank %1: %2").arg(bank_index).arg(custom);
+            _mapBankCombo->addItem(label, bank_index);
+        }
+        _mapBankCombo->setCurrentIndex(_stagedMapBankIndex);
+    }
+    if (_duplicateMapBankButton != nullptr) {
+        _duplicateMapBankButton->setEnabled(total_banks < State::kMaxCharsetBanks);
+    }
+    if (_roomBankCombo != nullptr) {
+        const QSignalBlocker blocker(_roomBankCombo);
+        _roomBankCombo->clear();
+        _roomBankCombo->addItem(
+            tr("Inherit Map Default (%1)").arg(_state->bankName(_stagedMapBankIndex)),
+            -1);
+        for (int bank_index = 0; bank_index < total_banks; ++bank_index) {
+            const QString custom = _state->rawBankName(bank_index);
+            const QString label = custom.isEmpty()
+                ? tr("Bank %1").arg(bank_index)
+                : tr("Bank %1: %2").arg(bank_index).arg(custom);
+            _roomBankCombo->addItem(label, bank_index);
+        }
+    }
 }
 
 void MapPropertiesDialog::updateRoomRangeAndSummary()
@@ -278,6 +410,16 @@ void MapPropertiesDialog::updateRoomRangeAndSummary()
     }
     if (_clearAllRoomColorsButton != nullptr) {
         _clearAllRoomColorsButton->setEnabled(grid_enabled && custom_count > 0);
+    }
+    if (_roomBankCombo != nullptr) {
+        _roomBankCombo->setEnabled(grid_enabled);
+    }
+    if (_duplicateRoomBankButton != nullptr) {
+        const bool can_add = !_state.isNull() && (_state->bankCount() < State::kMaxCharsetBanks);
+        _duplicateRoomBankButton->setEnabled(grid_enabled && can_add);
+    }
+    if (_clearAllRoomBanksButton != nullptr) {
+        _clearAllRoomBanksButton->setEnabled(grid_enabled && !_stagedRoomBankOverrides.empty());
     }
     if (_roomStatusLabel != nullptr) {
         const int room_index = _roomIndexSpin->value();
@@ -316,6 +458,16 @@ void MapPropertiesDialog::syncRoomColorControls()
         }
         combo->setCurrentIndex(static_cast<int>(color_value & 0x0FU));
         combo->setEnabled(grid_enabled && room_enabled);
+    }
+    if (_roomBankCombo != nullptr) {
+        const State::RoomBankMap::const_iterator bank_it = _stagedRoomBankOverrides.find(room_index);
+        const int target_combo_index = (bank_it != _stagedRoomBankOverrides.end()
+                                           && bank_it->second >= 0
+                                           && bank_it->second < _state->bankCount())
+            ? (bank_it->second + 1)
+            : 0;
+        _roomBankCombo->setCurrentIndex(target_combo_index);
+        _roomBankCombo->setEnabled(grid_enabled);
     }
     _updatingRoomUi = false;
     updateRoomRangeAndSummary();
@@ -406,8 +558,14 @@ void MapPropertiesDialog::accept()
     const int active_map = _state->getMapIndex();
     const State::RoomColorMap existing_room_overrides = _state->roomColorOverridesForMap(active_map);
     const bool room_colors_changed = (_stagedRoomOverrides != existing_room_overrides);
+    const bool map_bank_changed = _state->supportsCharsetBanks()
+        && (_stagedMapBankIndex != _state->mapBankIndex(active_map));
+    const State::RoomBankMap existing_room_banks = _state->roomBankOverridesForMap(active_map);
+    const bool room_banks_changed = _state->supportsCharsetBanks()
+        && (_stagedRoomBankOverrides != existing_room_banks);
 
-    if (size_changed || color_override_changed || room_grid_changed || room_colors_changed) {
+    if (size_changed || color_override_changed || room_grid_changed || room_colors_changed
+        || map_bank_changed || room_banks_changed) {
         QUndoStack* const undo_stack = _state->getUndoStack();
         if (undo_stack != nullptr) {
             undo_stack->beginMacro(tr("Map Properties"));
@@ -422,8 +580,25 @@ void MapPropertiesDialog::accept()
         if (color_override_changed) {
             _state->setMapColorOverride(active_map, next_color_override);
         }
+        if (map_bank_changed) {
+            _state->setMapBankIndex(active_map, _stagedMapBankIndex);
+        }
         if (room_grid_changed) {
             _state->setRoomGrid(next_room_grid);
+        }
+        if (room_banks_changed) {
+            for (const auto& [room_id, old_bank] : existing_room_banks) {
+                (void)old_bank;
+                if (_stagedRoomBankOverrides.find(room_id) == _stagedRoomBankOverrides.end()) {
+                    _state->setRoomBankOverride(active_map, room_id, -1);
+                }
+            }
+            for (const auto& [room_id, new_bank] : _stagedRoomBankOverrides) {
+                const State::RoomBankMap::const_iterator old_it = existing_room_banks.find(room_id);
+                if (old_it == existing_room_banks.end() || old_it->second != new_bank) {
+                    _state->setRoomBankOverride(active_map, room_id, new_bank);
+                }
+            }
         }
         if (room_colors_changed) {
             // Disable removed room overrides first, then apply added/modified overrides.

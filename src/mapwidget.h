@@ -149,6 +149,8 @@ public slots:
     void onMaterialPaletteUpdated();
     void onRoomGridUpdated();
     void onRoomColorOverridesUpdated(int mapIndex);
+    void onCharsetBanksUpdated();
+    void onActiveBankChanged(int bankIndex);
     void onEntityLayerUpdated();
     void onAnimationsUpdated();
     void onTileUpdated(int tileIndex);
@@ -293,7 +295,7 @@ private:
         int endRow,
         int tileWidth,
         int tileHeight,
-        const std::vector<uint16_t>& animatedTileLut);
+        const std::vector<std::vector<uint16_t>>& animatedTileLutsByBank);
     // Draws 8-bit Entity badges and Trigger Zones overlapping the visible cell
     // range `[startCol, endCol) x [startRow, endRow)`.
     void paintEntitiesAndZones(

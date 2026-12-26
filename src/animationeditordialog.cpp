@@ -1208,6 +1208,7 @@ void AnimationEditorDialog::onAddTileAnim()
         return;
     }
     vchar64::TileAnimation animation;
+    animation.bankIndex = (_state != nullptr) ? _state->activeBankIndex() : 0;
     animation.name = tr("Anim %1").arg(static_cast<int>(_animSet.tileAnimations.size()) + 1);
     animation.sourceTile = 0U;
     animation.frames.push_back(vchar64::TileAnimationFrame { 0U, 8U });
@@ -1927,6 +1928,7 @@ void AnimationEditorDialog::addCycleForChar(uint16_t char_index)
         return;
     }
     vchar64::CharCycleAnimation cycle;
+    cycle.bankIndex = (_state != nullptr) ? _state->activeBankIndex() : 0;
     cycle.name = tr("Cycle %1").arg(static_cast<int>(_animSet.charCycles.size()) + 1);
     cycle.charIndex = char_index;
     cycle.direction = vchar64::CycleDirection::kDown;

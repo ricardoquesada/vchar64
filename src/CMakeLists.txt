@@ -171,6 +171,7 @@ set(VCHAR64_UI_SOURCES
     animationeditordialog.cpp animationeditordialog.h
     bigcharwidget.cpp bigcharwidget.h
     canvaspainting.cpp canvaspainting.h
+    charsetbanksdialog.cpp charsetbanksdialog.h
     charsetwidget.cpp charsetwidget.h
     colorrectwidget.cpp colorrectwidget.h
     entityeditordialog.cpp entityeditordialog.h

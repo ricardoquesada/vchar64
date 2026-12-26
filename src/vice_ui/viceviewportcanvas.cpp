@@ -843,6 +843,7 @@ void ViceViewportCanvas::paintGridContent(QPainter& painter, const QRectF& expos
         _state,
         _atlasCache,
         /*animatedTileLut=*/nullptr,
+        /*animatedTileLutsByBank=*/nullptr,
         is_tileset,
         grid,
         start_col,

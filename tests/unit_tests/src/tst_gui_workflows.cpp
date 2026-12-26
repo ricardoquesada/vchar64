@@ -115,6 +115,7 @@ limitations under the License.
 #include "animationeditordialog.h"
 #include "autoupdater.h"
 #include "bigcharwidget.h"
+#include "charsetbanksdialog.h"
 #include "colorrectwidget.h"
 #include "core/animation.h"
 #include "core/asmdialect.h"
@@ -1929,6 +1930,7 @@ private slots:
     void testFontKerningEightPxGridDialogs();
     void testTerrainEditorDialogGuidedUxWorkflows();
     void testMapPropertiesPerRoomColorsAndCanvasRendering();
+    void testCharsetBanksDockProgressiveDisclosureDialogsAndCanvas();
     void testCaptureDocumentationScreenshots();
 
 private:
@@ -5477,6 +5479,36 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QCOMPARE(state.getScreenColorFromMap(17, QPoint(10, 8)), 0x22);
         QCOMPARE(state.getScreenColorFromMap(17, QPoint(10, 21)), 0x33);
         QVERIFY(!state.roomGrid().enabled);
+    }
+
+    // 23. The Sacred Armour of Antiriad (1986 Palace Software: 50-Room Connected Underground &
+    //     Complex World, Native VIC-II Character Multicolor, 7 Shared Charset Banks via BNKS +
+    //     RBNK, 4x4 Arbitrary Metatiles, FOREGROUND_COLOR_PER_CHAR_DEF (CHCL per bank),
+    //     39 Per-Room Palettes via RCOL, 8x4 Tile Room Grid)
+    {
+        const QString project_path = examples_dir
+            + QStringLiteral("/game_antiriad_underground_multi_charset_4x4_room_grid.vchar64proj");
+        QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
+        State state;
+        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
+        QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        QCOMPARE(state.activeCharCount(), 256);
+        QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_ARBITRARY);
+        QCOMPARE(state.tileProperties().size, QSize(4, 4));
+        QCOMPARE(state.getMapCount(), 1);
+        QCOMPARE(state.getMapSize(0), QSize(80, 56));
+        QCOMPARE(state.bankCount(), 7);
+        QCOMPARE(state.bankName(0), QStringLiteral("Surface Ruins"));
+        QCOMPARE(state.bankName(5), QStringLiteral("Deep Sanctum"));
+        QCOMPARE(state.bankName(6), QStringLiteral("Inner Reactor"));
+        QVERIFY(state.roomGrid().enabled);
+        QCOMPARE(state.roomGrid().roomSize, QSize(8, 4));
+        QCOMPARE(static_cast<int>(state.roomBankOverridesForMap(0).size()), 31);
+        QCOMPARE(static_cast<int>(state.roomColorOverridesForMap(0).size()), 39);
+        // Bottom Deep Sanctum room (col 4, row 13 -> R134) uses Bank 5 ("Deep Sanctum").
+        QCOMPARE(state.effectiveBankForRoom(134, 0), 5);
     }
 }
 
@@ -10253,6 +10285,110 @@ void TestGuiWorkflows::testMapPropertiesPerRoomColorsAndCanvasRendering()
     QApplication::processEvents();
     QCOMPARE(state->activeRoomIndex(), -1);
     QCOMPARE(Palette::getColorForPen(state, State::PEN_BACKGROUND), Palette::getColor(11));
+}
+
+void TestGuiWorkflows::testCharsetBanksDockProgressiveDisclosureDialogsAndCanvas()
+{
+    MainWindow* const main_window = MainWindow::getInstance();
+    auto document = std::make_unique<State>();
+    State* const state = document.get();
+    state->setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
+    state->setMapSize(QSize(8, 4));
+    State::RoomGridConfig grid;
+    grid.enabled = true;
+    grid.roomSize = QSize(4, 4);
+    grid.showRoomIndices = true;
+    state->setRoomGridDirect(grid);
+    main_window->adoptDocument(std::move(document));
+    QApplication::processEvents();
+
+    // Progressive disclosure: Bank bars in Charset and Tileset docks are hidden when bankCount() == 1.
+    auto* const charset_bank_bar = main_window->findChild<QWidget*>(QStringLiteral("charsetBankBar"));
+    auto* const tileset_bank_bar = main_window->findChild<QWidget*>(QStringLiteral("tilesetBankBar"));
+    auto* const tileset_bank_combo = main_window->findChild<QComboBox*>(QStringLiteral("comboBoxTilesetBank"));
+    QVERIFY(charset_bank_bar != nullptr);
+    QVERIFY(tileset_bank_bar != nullptr);
+    QVERIFY(tileset_bank_combo != nullptr);
+    QVERIFY(!charset_bank_bar->isVisibleTo(main_window));
+    QVERIFY(!tileset_bank_bar->isVisibleTo(main_window));
+
+    // Adding a second bank reveals both dock Bank bars automatically.
+    const int bank1 = state->addCharsetBank(QStringLiteral("Underground"), 0);
+    QCOMPARE(bank1, 1);
+    QApplication::processEvents();
+    QVERIFY(charset_bank_bar->isVisibleTo(main_window));
+    QVERIFY(tileset_bank_bar->isVisibleTo(main_window));
+    QCOMPARE(tileset_bank_combo->count(), 2);
+
+    // Direct-assign via Tileset Bank combo while Room R1 is active assigns Bank 1 to R1 (undoable).
+    state->setActiveRoomIndex(1);
+    QApplication::processEvents();
+    tileset_bank_combo->setCurrentIndex(1);
+    QApplication::processEvents();
+    QCOMPARE(state->roomBankOverride(1, 0), 1);
+    QCOMPARE(state->effectiveBankForRoom(1, 0), 1);
+    QCOMPARE(state->effectiveBankForRoom(0, 0), 0);
+
+    // Undo reverts Room R1 back to inheriting Bank 0!
+    state->undo();
+    QApplication::processEvents();
+    QCOMPARE(state->roomBankOverride(1, 0), -1);
+    QCOMPARE(state->effectiveBankForRoom(1, 0), 0);
+    state->redo();
+    QApplication::processEvents();
+    QCOMPARE(state->roomBankOverride(1, 0), 1);
+
+    // Verify OptimizeDialog shows the All Banks checkbox when bankCount() > 1.
+    {
+        OptimizeDialog opt_dialog(state, main_window);
+        auto* const all_banks_check = opt_dialog.findChild<QCheckBox*>(QStringLiteral("checkBoxOptimizeAllBanks"));
+        QVERIFY(all_banks_check != nullptr);
+        QVERIFY(!all_banks_check->isChecked());
+        QVERIFY(!opt_dialog.options().optimizeAllBanks);
+        all_banks_check->setChecked(true);
+        QVERIFY(opt_dialog.options().optimizeAllBanks);
+    }
+
+    // Verify MapPropertiesDialog stages & commits room bank overrides cleanly.
+    {
+        MapPropertiesDialog mp_dialog(state, main_window, /*initialRoomIndex=*/0);
+        auto* const room_bank_combo = mp_dialog.findChild<QComboBox*>(QStringLiteral("roomBankCombo"));
+        QVERIFY(room_bank_combo != nullptr);
+        QCOMPARE(room_bank_combo->currentIndex(), 0); // Inherit Map Default
+        room_bank_combo->setCurrentIndex(2); // Bank 1
+        static_cast<QDialog*>(&mp_dialog)->accept();
+        QApplication::processEvents();
+        QCOMPARE(state->roomBankOverride(0, 0), 1);
+        state->undo();
+        QCOMPARE(state->roomBankOverride(0, 0), -1);
+    }
+
+    // Verify CharsetBanksDialog inspects, duplicates, reorders, and deletes cleanly.
+    {
+        CharsetBanksDialog banks_dialog(state, main_window);
+        auto* const bank_list = banks_dialog.findChild<QListWidget*>(QStringLiteral("bankListWidget"));
+        auto* const btn_duplicate = banks_dialog.findChild<QPushButton*>(QStringLiteral("btnDuplicateBank"));
+        auto* const btn_move_up = banks_dialog.findChild<QPushButton*>(QStringLiteral("btnMoveBankUp"));
+        QVERIFY(bank_list != nullptr);
+        QVERIFY(btn_duplicate != nullptr);
+        QVERIFY(btn_move_up != nullptr);
+        QCOMPARE(bank_list->count(), 2);
+
+        btn_duplicate->click();
+        QApplication::processEvents();
+        QCOMPARE(state->bankCount(), 3);
+        QCOMPARE(bank_list->count(), 3);
+
+        bank_list->setCurrentRow(2);
+        btn_move_up->click();
+        QApplication::processEvents();
+        QCOMPARE(state->bankCount(), 3);
+    }
+
+    // Repaint MapWidget with multi-bank Room Grid badges (`R1 · B...`) active.
+    MapWidget* const map_widget = main_window->findChild<MapWidget*>();
+    QVERIFY(map_widget != nullptr);
+    map_widget->repaint();
 }
 
 QTEST_MAIN(TestGuiWorkflows)

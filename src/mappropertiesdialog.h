@@ -45,9 +45,12 @@ private:
     // dimensions or overrides change.
     void updateRoomRangeAndSummary();
 
-    // Refreshes the per-room color editor controls for the currently selected
-    // room index in `_roomIndexSpin`.
+    // Refreshes the per-room color and bank editor controls for the currently
+    // selected room index in `_roomIndexSpin`.
     void syncRoomColorControls();
+
+    // Repopulates `_mapBankCombo` and `_roomBankCombo` after adding a new bank.
+    void populateBankCombos();
 
     // Captures the current per-room color control values into
     // `_stagedRoomOverrides`.
@@ -72,7 +75,14 @@ private:
     QCheckBox* _roomColorOverrideCheck = nullptr;
     std::array<QComboBox*, State::PEN_MAX> _roomPenCombos { nullptr, nullptr, nullptr, nullptr, nullptr };
     QPushButton* _clearAllRoomColorsButton = nullptr;
+    QComboBox* _mapBankCombo = nullptr;
+    QPushButton* _duplicateMapBankButton = nullptr;
+    QComboBox* _roomBankCombo = nullptr;
+    QPushButton* _duplicateRoomBankButton = nullptr;
+    QPushButton* _clearAllRoomBanksButton = nullptr;
     State::RoomColorMap _stagedRoomOverrides;
+    State::RoomBankMap _stagedRoomBankOverrides;
+    int _stagedMapBankIndex = 0;
     bool _updatingRoomUi = false;
 };
 

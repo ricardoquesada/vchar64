@@ -66,6 +66,20 @@ OptimizeDialog::OptimizeDialog(const State* state, QWidget* parent)
 
     populateSortComboBox();
 
+    if (_state != nullptr && _state->bankCount() > 1) {
+        _checkBoxAllBanks = new QCheckBox(
+            tr("Optimize all %1 charset banks independently (unchecked = active bank only: %2)")
+                .arg(_state->bankCount())
+                .arg(_state->bankName(_state->activeBankIndex())),
+            this);
+        _checkBoxAllBanks->setObjectName(QStringLiteral("checkBoxOptimizeAllBanks"));
+        _checkBoxAllBanks->setChecked(false);
+        _ui->verticalLayout_options->addWidget(_checkBoxAllBanks);
+        connect(_checkBoxAllBanks, &QCheckBox::toggled, this, [this](bool) {
+            updatePreview();
+        });
+    }
+
     connect(_ui->checkBoxRemoveUnusedTiles, &QCheckBox::toggled, this, [this](bool) {
         updatePreview();
     });
@@ -169,6 +183,7 @@ vchar64::AssetOptimizationOptions OptimizeDialog::currentOptions() const
     }
 
     options.tileSortMode = sort_mode;
+    options.optimizeAllBanks = (_checkBoxAllBanks != nullptr) && _checkBoxAllBanks->isChecked();
     return options;
 }
 

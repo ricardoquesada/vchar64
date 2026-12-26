@@ -188,6 +188,15 @@ protected:
     void runKeyMapEditorDialog();
     void runHardwareProfileDialog();
     void runSwapPensDialog();
+    void runCharsetBanksDialog();
+    void duplicateCurrentBankForContext();
+    void createBlankBankForContext();
+    void importCharsetAsBankForContext();
+    void requestCharacterModeChange(State::CharacterMode mode);
+    void onCharsetBanksChanged();
+    void syncCharsetBankControls();
+    void updateCharsetBankActions();
+    void assignBankFromDockSelector(int chosenBank);
     void runLoadVplPaletteDialog();
     void runConfigureExternalCommandDialog();
     void runExternalCommand();
@@ -527,6 +536,23 @@ private:
     QStackedWidget* _mapToolOptionsStack = nullptr;
     QAction* _actionRenameMap = nullptr;
     QMenu* _menuRoom = nullptr; // `Map -> Room` submenu for Room Grid navigation and per-room colors.
+    QMenu* _menuRoomBank = nullptr; // `Map -> Room -> Charset Bank` dynamic submenu.
+    QMenu* _menuCharsetBanks = nullptr; // `Tile -> Charset Banks` submenu.
+    QAction* _actionManageCharsetBanks = nullptr;
+    QAction* _actionDuplicateCharsetBank = nullptr;
+    QAction* _actionNewBlankCharsetBank = nullptr;
+    QAction* _actionImportCharsetBank = nullptr;
+    QWidget* _charsetBankBar = nullptr;
+    QLabel* _labelCharsetBank = nullptr;
+    QComboBox* _comboBoxCharsetBank = nullptr;
+    QToolButton* _btnAddCharsetBank = nullptr;
+    QToolButton* _btnManageCharsetBanks = nullptr;
+    QWidget* _tilesetBankBar = nullptr;
+    QLabel* _labelTilesetBank = nullptr;
+    QComboBox* _comboBoxTilesetBank = nullptr;
+    QToolButton* _btnAddTilesetBank = nullptr;
+    QToolButton* _btnManageTilesetBanks = nullptr;
+    int _lastCopiedMapBank = -1;
     QAction* _actionToggleRoomGrid = nullptr;
     QAction* _actionToggleRoomIndices = nullptr;
     QAction* _actionEditRoomColors = nullptr;

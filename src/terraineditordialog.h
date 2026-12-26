@@ -84,6 +84,7 @@ private:
     [[nodiscard]] int currentTerrainId() const noexcept;
 
     int _maxTiles = 1;
+    int _activeBankIndex = 0;
     std::vector<vchar64::TerrainSet> _workingSets;
     std::unique_ptr<TerrainTileThumbnails> _thumbnails;
 

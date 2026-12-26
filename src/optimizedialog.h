@@ -29,6 +29,7 @@ namespace Ui {
 class OptimizeDialog;
 }
 
+class QCheckBox;
 class State;
 
 // Modal dialog for configuring and live-previewing lossless asset optimization.
@@ -58,6 +59,7 @@ private:
 
     std::unique_ptr<Ui::OptimizeDialog> _ui;
     QPointer<const State> _state; // Non-owning read-only document reference.
+    QCheckBox* _checkBoxAllBanks = nullptr;
     std::optional<vchar64::AssetOptimizationPlan> _cachedPlan;
 };
 

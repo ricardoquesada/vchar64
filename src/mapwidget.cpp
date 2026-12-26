@@ -94,35 +94,56 @@ constexpr int64_t kMaxRectPreviewGhostCells = 4096;
 constexpr qreal kMinRoomBadgeWidthScreenPx = 36.0;
 constexpr qreal kMinRoomBadgeHeightScreenPx = 24.0;
 
-// Returns the content-space (C64 px) rectangle for a Room Grid `R{N}` badge so
-// `paintRoomGrid()` and `roomBadgeAt()` share identical geometry.
+// Returns the content-space (C64 px) rectangle for a Room Grid `R{N}` badge
+// (or `R{N} · B{K}` when overridden) so `paintRoomGrid()` and `roomBadgeAt()`
+// share identical geometry.
 [[nodiscard]] QRectF RoomBadgeContentRect(
     int room_x,
     int room_y,
     qreal room_width_px,
     qreal room_height_px,
-    bool has_custom_colors) noexcept
+    bool has_custom_colors,
+    bool has_custom_bank) noexcept
 {
+    const qreal base_width = has_custom_bank ? 44.0 : 22.0;
+    const qreal swatch_width = has_custom_colors ? 14.0 : 0.0;
     return QRectF(
         static_cast<qreal>(room_x) * room_width_px + 2.0,
         static_cast<qreal>(room_y) * room_height_px + 2.0,
-        has_custom_colors ? 34.0 : 22.0,
+        base_width + swatch_width,
         10.0);
 }
 
+// Formats a concise bank label such as `"Bank 1 (Underground)"` or `"Bank 0"`.
+[[nodiscard]] QString FormatBankLabelForStatus(const State& state, int bank_index)
+{
+    const QString custom_name = state.rawBankName(bank_index);
+    return custom_name.isEmpty()
+        ? MapWidget::tr("Bank %1").arg(bank_index)
+        : MapWidget::tr("Bank %1 (%2)").arg(bank_index).arg(custom_name);
+}
+
 // Formats status-bar text for a map cell, e.g. "x: 12, y: 5 | Tile: 17 ($11)",
-// optionally prefixed with "Room: R37 (Custom) | " when Room Grid is active and
-// "Screen (sx, sy) | " when the 40x25 Screen Grid is visible, plus Color in
-// Text One Per Char mode or VmxHi/VmxLo(/CmxLo) in Bitmap modes.
+// optionally prefixed with "Room: R37 · Bank 1 (Underground) | " when Room Grid
+// or multi-bank mode is active and "Screen (sx, sy) | " when the 40x25 Screen
+// Grid is visible.
 [[nodiscard]] QString MapCellStatusMessage(const State& state, const QPoint& cell, bool include_screen_coords)
 {
     QString prefix;
     const int room_index = state.roomIndexForCell(cell);
+    const bool show_bank = (state.bankCount() > 1);
+    const int cell_bank = show_bank ? state.effectiveBankForCell(cell) : 0;
     if (room_index >= 0) {
         const bool has_custom_colors = (state.roomColorOverride(-1, room_index) != nullptr);
-        prefix += has_custom_colors
-            ? MapWidget::tr("Room: R%1 (Custom) | ").arg(room_index)
-            : MapWidget::tr("Room: R%1 | ").arg(room_index);
+        QString room_part = has_custom_colors
+            ? MapWidget::tr("Room: R%1 (Custom)").arg(room_index)
+            : MapWidget::tr("Room: R%1").arg(room_index);
+        if (show_bank) {
+            room_part += QStringLiteral(" · ") + FormatBankLabelForStatus(state, cell_bank);
+        }
+        prefix += room_part + QStringLiteral(" | ");
+    } else if (show_bank) {
+        prefix += FormatBankLabelForStatus(state, cell_bank) + QStringLiteral(" | ");
     }
     if (include_screen_coords) {
         const QSize tile_size = state.getTileProperties().size;
@@ -133,11 +154,15 @@ constexpr qreal kMinRoomBadgeHeightScreenPx = 24.0;
 
     const int tile_index = state.getTileIndexFromMap(cell);
     QString tile_label = vchar64::formatIndexDecHex(tile_index);
-    const QString tile_name = state.getTileName(tile_index);
+    const QString tile_name = show_bank
+        ? state.getTileNameInBank(cell_bank, tile_index)
+        : state.getTileName(tile_index);
     if (!tile_name.isEmpty()) {
         tile_label += QStringLiteral(" \"%1\"").arg(tile_name);
     }
-    const uint8_t tile_tag = state.getTileTag(tile_index);
+    const uint8_t tile_tag = show_bank
+        ? state.getTileTagInBank(cell_bank, tile_index)
+        : state.getTileTag(tile_index);
     QString tag_suffix = (tile_tag != 0U)
         ? MapWidget::tr(" | Tag: %1").arg(static_cast<int>(tile_tag))
         : QString();
@@ -252,6 +277,8 @@ constexpr qreal kMinRoomBadgeHeightScreenPx = 24.0;
 // Per-frame cache key for rendered 8x8 pixel-cycled character glyphs in
 // `MapWidget::paintCycledCharsetOverlay()`.
 struct CycledGlyphCacheKey {
+    int bank_index = 0;
+    int room_index = -1;
     int char_index = 0;
     int tile_index = -1;
     int cell_fg = -1;
@@ -263,7 +290,9 @@ struct CycledGlyphCacheKey {
 struct CycledGlyphCacheKeyHash {
     [[nodiscard]] size_t operator()(const CycledGlyphCacheKey& key) const noexcept
     {
-        size_t hash_value = static_cast<size_t>(static_cast<uint32_t>(key.char_index));
+        size_t hash_value = static_cast<size_t>(static_cast<uint32_t>(key.bank_index));
+        hash_value = (hash_value * 1315423911U) ^ static_cast<size_t>(static_cast<uint32_t>(key.room_index));
+        hash_value = (hash_value * 1315423911U) ^ static_cast<size_t>(static_cast<uint32_t>(key.char_index));
         hash_value = (hash_value * 1315423911U) ^ static_cast<size_t>(static_cast<uint32_t>(key.tile_index));
         hash_value = (hash_value * 1315423911U) ^ static_cast<size_t>(static_cast<uint32_t>(key.cell_fg));
         hash_value = (hash_value * 1315423911U) ^ static_cast<size_t>(static_cast<uint32_t>(key.cell_screen_color));
@@ -783,6 +812,20 @@ void MapWidget::onRoomColorOverridesUpdated(int map_index)
     }
 }
 
+void MapWidget::onCharsetBanksUpdated()
+{
+    _atlasCache.markAllDirty();
+    _minimapDirty = true;
+    update();
+}
+
+void MapWidget::onActiveBankChanged(int /*bank_index*/)
+{
+    _atlasCache.markAllDirty();
+    _minimapDirty = true;
+    update();
+}
+
 void MapWidget::onEntityLayerUpdated()
 {
     update();
@@ -930,24 +973,32 @@ void MapWidget::paintEvent(QPaintEvent* event)
         && crt_region_height > 0 && crt_region_height <= 2048;
 
     const int max_tiles = std::max(1, state->maxTiles());
+    const int total_banks = std::max(1, state->bankCount());
     const bool has_tile_animations = _animationPlaying && !state->animationSet().tileAnimations.empty();
-    std::vector<uint16_t> animated_tile_lut;
+    std::vector<std::vector<uint16_t>> animated_tile_luts_by_bank;
     if (has_tile_animations) {
-        animated_tile_lut.resize(static_cast<size_t>(max_tiles));
-        std::vector<uint8_t> resolved_mask(static_cast<size_t>(max_tiles), 0U);
-        for (int tile_index = 0; tile_index < max_tiles; ++tile_index) {
-            animated_tile_lut[static_cast<size_t>(tile_index)] = static_cast<uint16_t>(tile_index);
-        }
-        for (const vchar64::TileAnimation& animation : state->animationSet().tileAnimations) {
-            if (animation.frames.empty() || static_cast<int>(animation.sourceTile) >= max_tiles) {
-                continue;
+        animated_tile_luts_by_bank.resize(static_cast<size_t>(total_banks));
+        for (int bank_index = 0; bank_index < total_banks; ++bank_index) {
+            const int bank_max_tiles = std::max(1, state->maxTilesForBank(bank_index));
+            std::vector<uint16_t>& bank_lut = animated_tile_luts_by_bank[static_cast<size_t>(bank_index)];
+            bank_lut.resize(static_cast<size_t>(bank_max_tiles));
+            std::vector<uint8_t> resolved_mask(static_cast<size_t>(bank_max_tiles), 0U);
+            for (int tile_index = 0; tile_index < bank_max_tiles; ++tile_index) {
+                bank_lut[static_cast<size_t>(tile_index)] = static_cast<uint16_t>(tile_index);
             }
-            const size_t slot = static_cast<size_t>(animation.sourceTile);
-            if (resolved_mask[slot] != 0U) {
-                continue;
+            for (const vchar64::TileAnimation& animation : state->animationSet().tileAnimations) {
+                if (animation.bankIndex != bank_index
+                    || animation.frames.empty()
+                    || static_cast<int>(animation.sourceTile) >= bank_max_tiles) {
+                    continue;
+                }
+                const size_t slot = static_cast<size_t>(animation.sourceTile);
+                if (resolved_mask[slot] != 0U) {
+                    continue;
+                }
+                resolved_mask[slot] = 1U;
+                bank_lut[slot] = vchar64::ResolveTileAnimation(animation, _animFrameTick);
             }
-            resolved_mask[slot] = 1U;
-            animated_tile_lut[slot] = vchar64::ResolveTileAnimation(animation, _animFrameTick);
         }
     }
     const QColor background_color = Palette::getColor(
@@ -955,7 +1006,8 @@ void MapWidget::paintEvent(QPaintEvent* event)
     const vchar64::ui::TileGridPaintParams grid_params {
         state,
         &_atlasCache,
-        &animated_tile_lut,
+        /*animatedTileLut=*/nullptr,
+        has_tile_animations ? &animated_tile_luts_by_bank : nullptr,
         /*isTilesetGrid=*/false,
         map_size,
         start_col,
@@ -1017,7 +1069,7 @@ void MapWidget::paintEvent(QPaintEvent* event)
             end_row,
             tile_width,
             tile_height,
-            animated_tile_lut);
+            animated_tile_luts_by_bank);
     }
 
     if (_displayGrid) {
@@ -1429,7 +1481,8 @@ void MapWidget::mousePressEvent(QMouseEvent* event)
     }
     _draggingContent = true;
     const QPoint cell = *pressed_cell;
-    if (state->activeRoomIndex() >= 0) {
+    if (state->roomGrid().enabled
+        && (state->activeRoomIndex() >= 0 || state->hasRoomBankOverrides())) {
         const int clicked_room = state->roomIndexForCell(cell);
         if (clicked_room >= 0) {
             state->setActiveRoomIndex(clicked_room);
@@ -1676,10 +1729,17 @@ void MapWidget::mouseMoveEvent(QMouseEvent* event)
         }
         if (hovered_badge.has_value()) {
             const bool has_custom = (state->roomColorOverride(-1, *hovered_badge) != nullptr);
+            const QString bank_suffix = (state->bankCount() > 1)
+                ? QStringLiteral(" · ") + FormatBankLabelForStatus(*state, state->effectiveBankForRoom(*hovered_badge))
+                : QString();
             MainWindow::getInstance()->showMessageOnStatusBar(
                 has_custom
-                    ? tr("Room R%1 (Custom colors) — Click to select room, double-click to edit colors").arg(*hovered_badge)
-                    : tr("Room R%1 — Click to select room, double-click to edit colors").arg(*hovered_badge));
+                    ? tr("Room R%1%2 (Custom colors) — Click to select room, double-click to edit")
+                          .arg(*hovered_badge)
+                          .arg(bank_suffix)
+                    : tr("Room R%1%2 — Click to select room, double-click to edit")
+                          .arg(*hovered_badge)
+                          .arg(bank_suffix));
         } else if (hovered_cell.has_value()) {
             MainWindow::getInstance()->showMessageOnStatusBar(
                 MapCellStatusMessage(*state, *hovered_cell, _displayScreenGrid));
@@ -1724,8 +1784,15 @@ void MapWidget::mouseMoveEvent(QMouseEvent* event)
         _selection.dragTo(anchor, cell, _mapSize.width(), _mapSize.height());
         reportSelectionSize();
         update();
-    } else if (event->buttons() == Qt::LeftButton && _mode == PAINT_MODE) {
+    } else if (_mode == PAINT_MODE && (event->buttons() == Qt::LeftButton)) {
         if (cell != _lastPaintedCell) {
+            if (state->roomGrid().enabled
+                && (state->activeRoomIndex() >= 0 || state->hasRoomBankOverrides())) {
+                const int drag_room = state->roomIndexForCell(cell);
+                if (drag_room >= 0 && drag_room != state->activeRoomIndex()) {
+                    state->setActiveRoomIndex(drag_room);
+                }
+            }
             _cursorPos = cell;
             _lastPaintedCell = cell;
             paintStampAt(*state, cell, _commandMergeable);
@@ -2078,8 +2145,9 @@ std::optional<int> MapWidget::roomBadgeAt(const QPointF& screen_pos) const
     }
     const int room_index = room_y * rooms_x + room_x;
     const bool has_custom_colors = (state->roomColorOverride(-1, room_index) != nullptr);
+    const bool has_custom_bank = state->hasRoomBankOverride(room_index);
     const QRectF badge_rect = RoomBadgeContentRect(
-        room_x, room_y, room_width_px, room_height_px, has_custom_colors);
+        room_x, room_y, room_width_px, room_height_px, has_custom_colors, has_custom_bank);
     if (!badge_rect.contains(content_pos)) {
         return std::nullopt;
     }
@@ -2486,7 +2554,16 @@ void MapWidget::drawGhostTile(
         static_cast<qreal>(tile_pixel_width),
         static_cast<qreal>(tile_pixel_height));
 
-    if (use_direct_viewport) {
+    const int hovered_room = state.roomIndexForCell(cell);
+    const int hovered_bank = state.effectiveBankForRoom(hovered_room);
+    const bool hovered_has_room_colors = (hovered_room >= 0)
+        && (state.roomColorOverride(-1, hovered_room) != nullptr);
+    const bool force_direct_ghost = use_direct_viewport
+        || (hovered_bank != state.activeBankIndex())
+        || hovered_has_room_colors;
+    const int clamped_tile = std::clamp(tile_index, 0, std::max(0, state.maxTilesForBank(hovered_bank) - 1));
+
+    if (force_direct_ghost) {
         QImage& brush_buffer = use_micro_thumbnail ? _tileMicroScratchBuffer : _tileScratchBuffer;
         const int brush_width = use_micro_thumbnail ? tile_width : tile_pixel_width;
         const int brush_height = use_micro_thumbnail ? tile_height : tile_pixel_height;
@@ -2506,24 +2583,28 @@ void MapWidget::drawGhostTile(
                 DocumentImageRenderer::rasterizeTileMicroThumbnail(
                     state,
                     brush_buffer,
-                    tile_index,
+                    clamped_tile,
                     tile_width,
                     tile_height,
                     brush_foreground,
                     brush_screen,
-                    background_rgba);
+                    background_rgba,
+                    hovered_room,
+                    hovered_bank);
             } else {
                 DocumentImageRenderer::drawTileToImage(
                     state,
                     brush_buffer,
                     0,
                     0,
-                    tile_index,
+                    clamped_tile,
                     tile_width,
                     tile_height,
                     false,
                     brush_foreground,
-                    brush_screen);
+                    brush_screen,
+                    hovered_room,
+                    hovered_bank);
             }
             painter.save();
             painter.setOpacity(0.55);
@@ -2539,7 +2620,7 @@ void MapWidget::drawGhostTile(
         if (brush_atlas != nullptr && !brush_atlas->isNull()) {
             painter.save();
             painter.setOpacity(0.55);
-            painter.drawImage(dest_rect, *brush_atlas, _atlasCache.sourceRectForTile(tile_index));
+            painter.drawImage(dest_rect, *brush_atlas, _atlasCache.sourceRectForTile(clamped_tile));
             painter.restore();
         }
     }
@@ -2616,13 +2697,18 @@ void MapWidget::paintMaterialVision(
                         first_col,
                         last_col);
                     const int sx = static_cast<int>(sub_x_offset % static_cast<int64_t>(tile_width));
-                    const int tile_index = state.getTileIndexFromMap(QPoint(col, row));
-                    const int char_index = state.getTileCharIndex(tile_index, sx, sy);
+                    const QPoint cell(col, row);
+                    const int cell_bank = (state.bankCount() > 1)
+                        ? state.effectiveBankForCell(cell)
+                        : state.activeBankIndex();
+                    const int tile_index = state.getTileIndexFromMap(cell);
+                    const int char_index = state.getTileCharIndexForBank(cell_bank, tile_index, sx, sy);
                     if (char_index < 0) {
                         scanline[sample_x] = 0U;
                         continue;
                     }
-                    const uint8_t material_id = static_cast<uint8_t>(state.getCharMaterial(char_index) & 0x0FU);
+                    const uint8_t material_id = static_cast<uint8_t>(
+                        state.getCharMaterialInBank(cell_bank, char_index) & 0x0FU);
                     scanline[sample_x] = material_premultiplied[material_id];
                 }
             }
@@ -2644,16 +2730,20 @@ void MapWidget::paintMaterialVision(
 
     for (int row = first_row; row <= last_row; ++row) {
         for (int col = first_col; col <= last_col; ++col) {
-            const int tile_index = state.getTileIndexFromMap(QPoint(col, row));
+            const QPoint cell(col, row);
+            const int cell_bank = (state.bankCount() > 1)
+                ? state.effectiveBankForCell(cell)
+                : state.activeBankIndex();
+            const int tile_index = state.getTileIndexFromMap(cell);
             const int base_x = col * tile_pixel_width;
             const int base_y = row * tile_pixel_height;
             for (int sy = 0; sy < tile_height; ++sy) {
                 for (int sx = 0; sx < tile_width; ++sx) {
-                    const int char_index = state.getTileCharIndex(tile_index, sx, sy);
+                    const int char_index = state.getTileCharIndexForBank(cell_bank, tile_index, sx, sy);
                     if (char_index < 0) {
                         continue;
                     }
-                    const uint8_t material_id = state.getCharMaterial(char_index);
+                    const uint8_t material_id = state.getCharMaterialInBank(cell_bank, char_index);
                     const QRectF char_rect(
                         static_cast<qreal>(base_x + sx * 8),
                         static_cast<qreal>(base_y + sy * 8),
@@ -2771,9 +2861,11 @@ void MapWidget::paintRoomGrid(
                 const int room_index = room_y * rooms_x + room_x;
                 const State::RoomColorOverride* const room_override = state.roomColorOverride(-1, room_index);
                 const bool has_custom_colors = (room_override != nullptr);
+                const int room_bank_override = state.roomBankOverride(room_index);
+                const bool has_custom_bank = (room_bank_override >= 0);
                 const bool is_active_room = (room_index == state.activeRoomIndex());
                 const QRectF badge_rect = RoomBadgeContentRect(
-                    room_x, room_y, room_width_px, room_height_px, has_custom_colors);
+                    room_x, room_y, room_width_px, room_height_px, has_custom_colors, has_custom_bank);
                 if (is_active_room) {
                     QPen active_badge_pen(QColor(255, 224, 102, 245));
                     active_badge_pen.setWidthF(1.5);
@@ -2786,11 +2878,18 @@ void MapWidget::paintRoomGrid(
                 }
                 painter.drawRoundedRect(badge_rect, 2.0, 2.0);
                 painter.setPen(is_active_room ? QColor(255, 245, 196, 255) : QColor(150, 245, 235, 245));
-                const QRectF text_rect = has_custom_colors
-                    ? QRectF(badge_rect.left() + 1.0, badge_rect.top(), 20.0, badge_rect.height())
-                    : badge_rect;
-                painter.drawText(text_rect, Qt::AlignCenter, QStringLiteral("R%1").arg(room_index));
+                const QString badge_text = has_custom_bank
+                    ? QStringLiteral("R%1 · B%2").arg(room_index).arg(room_bank_override)
+                    : QStringLiteral("R%1").arg(room_index);
+                const qreal text_width = has_custom_colors ? (badge_rect.width() - 14.0) : badge_rect.width();
+                const QRectF text_rect(
+                    badge_rect.left() + (has_custom_colors ? 1.0 : 0.0),
+                    badge_rect.top(),
+                    text_width,
+                    badge_rect.height());
+                painter.drawText(text_rect, Qt::AlignCenter, badge_text);
                 if (has_custom_colors) {
+                    const qreal swatch_start_x = badge_rect.right() - 13.0;
                     const std::array<int, 3> swatch_pens {
                         State::PEN_BACKGROUND,
                         State::PEN_MULTICOLOR1,
@@ -2802,7 +2901,7 @@ void MapWidget::paintRoomGrid(
                         painter.setBrush(swatch);
                         painter.setPen(QColor(255, 255, 255, 160));
                         painter.drawRect(QRectF(
-                            badge_rect.left() + 21.0 + static_cast<qreal>(s) * 4.0,
+                            swatch_start_x + static_cast<qreal>(s) * 4.0,
                             badge_rect.top() + 3.0,
                             3.0,
                             4.0));
@@ -2823,7 +2922,7 @@ void MapWidget::paintCycledCharsetOverlay(
     int end_row,
     int tile_width,
     int tile_height,
-    const std::vector<uint16_t>& animated_tile_lut)
+    const std::vector<std::vector<uint16_t>>& animated_tile_luts_by_bank)
 {
     const vchar64::AnimationSet& animations = state.animationSet();
     if (animations.charCycles.empty()) {
@@ -2831,7 +2930,7 @@ void MapWidget::paintCycledCharsetOverlay(
     }
 
     const int active_chars = state.activeCharCount();
-    const State::CharsetBuffer& charset = state.charset();
+    const int total_banks = std::max(1, state.bankCount());
     const State::ForegroundColorMode foreground_mode = state.getForegroundColorMode();
     const bool use_per_tile = (foreground_mode == State::FOREGROUND_COLOR_PER_TILE);
     const bool use_per_char = (foreground_mode == State::FOREGROUND_COLOR_PER_CHAR);
@@ -2839,10 +2938,14 @@ void MapWidget::paintCycledCharsetOverlay(
     const int tile_pixel_width = tile_width * 8;
     const int tile_pixel_height = tile_height * 8;
 
-    std::vector<uint8_t> has_cycled_char(static_cast<size_t>(std::max(1, active_chars)), 0U);
-    std::vector<std::array<uint8_t, 8>> cycled_glyph_lut(static_cast<size_t>(std::max(1, active_chars)));
+    std::vector<std::vector<uint8_t>> has_cycled_char_by_bank(static_cast<size_t>(total_banks));
+    std::vector<std::vector<std::array<uint8_t, 8>>> cycled_glyph_by_bank(static_cast<size_t>(total_banks));
+    std::vector<uint8_t> bank_has_any_cycle(static_cast<size_t>(total_banks), 0U);
     bool any_cycled = false;
     for (const vchar64::CharCycleAnimation& cycle : animations.charCycles) {
+        if (cycle.bankIndex < 0 || cycle.bankIndex >= total_banks) {
+            continue;
+        }
         const int raw_char = static_cast<int>(cycle.charIndex);
         if (raw_char < 0 || raw_char >= active_chars) {
             continue;
@@ -2851,43 +2954,69 @@ void MapWidget::paintCycledCharsetOverlay(
         if (physical_char < 0 || physical_char >= active_chars) {
             continue;
         }
+        const State::CharsetBuffer& charset = state.getCharsetBufferForBank(cycle.bankIndex);
         const size_t offset = static_cast<size_t>(physical_char) * 8U;
         if (offset + 8U > charset.size()) {
             continue;
         }
-        has_cycled_char[static_cast<size_t>(physical_char)] = 1U;
-        cycled_glyph_lut[static_cast<size_t>(physical_char)] = vchar64::EvaluateCycledCharGlyph(
+        const size_t bank_slot = static_cast<size_t>(cycle.bankIndex);
+        if (has_cycled_char_by_bank[bank_slot].empty()) {
+            has_cycled_char_by_bank[bank_slot].assign(static_cast<size_t>(std::max(1, active_chars)), 0U);
+            cycled_glyph_by_bank[bank_slot].resize(static_cast<size_t>(std::max(1, active_chars)));
+        }
+        has_cycled_char_by_bank[bank_slot][static_cast<size_t>(physical_char)] = 1U;
+        cycled_glyph_by_bank[bank_slot][static_cast<size_t>(physical_char)] = vchar64::EvaluateCycledCharGlyph(
             charset.data() + offset,
             cycle,
             _animFrameTick);
+        bank_has_any_cycle[bank_slot] = 1U;
         any_cycled = true;
     }
     if (!any_cycled) {
         return;
     }
 
-    // Lazily classify each tile once per frame so non-cycled tiles skip the
-    // `tile_width x tile_height` sub-character scan completely.
-    const int max_tiles = std::max(1, state.maxTiles());
-    // 0 = unknown, 1 = no cycled chars, 2 = contains at least one cycled char.
-    std::vector<uint8_t> tile_cycle_state(static_cast<size_t>(max_tiles), 0U);
+    // Lazily classify each `(bank, tile)` once per frame so non-cycled tiles
+    // skip the `tile_width x tile_height` sub-character scan completely.
+    std::vector<std::vector<uint8_t>> tile_cycle_state_by_bank(static_cast<size_t>(total_banks));
+    for (int bank_index = 0; bank_index < total_banks; ++bank_index) {
+        if (bank_has_any_cycle[static_cast<size_t>(bank_index)] != 0U) {
+            tile_cycle_state_by_bank[static_cast<size_t>(bank_index)].assign(
+                static_cast<size_t>(std::max(1, state.maxTilesForBank(bank_index))),
+                0U);
+        }
+    }
 
     std::unordered_map<CycledGlyphCacheKey, QImage, CycledGlyphCacheKeyHash> rendered_glyphs;
+    const bool has_multi_banks = (total_banks > 1);
+    const int active_bank = state.activeBankIndex();
     for (int row = start_row; row < end_row; ++row) {
         for (int col = start_col; col < end_col; ++col) {
             const QPoint cell(col, row);
+            const int cell_bank = has_multi_banks ? state.effectiveBankForCell(cell) : active_bank;
+            if (cell_bank < 0 || cell_bank >= total_banks
+                || bank_has_any_cycle[static_cast<size_t>(cell_bank)] == 0U) {
+                continue;
+            }
             const int raw_tile = state.getTileIndexFromMap(cell);
             if (raw_tile < 0) {
                 continue;
             }
-            const int tile_index = (!animated_tile_lut.empty()
-                                       && static_cast<size_t>(raw_tile) < animated_tile_lut.size())
-                ? static_cast<int>(animated_tile_lut[static_cast<size_t>(raw_tile)])
-                : raw_tile;
-            if (tile_index < 0 || tile_index >= max_tiles) {
+            int tile_index = raw_tile;
+            if (static_cast<size_t>(cell_bank) < animated_tile_luts_by_bank.size()) {
+                const std::vector<uint16_t>& bank_lut = animated_tile_luts_by_bank[static_cast<size_t>(cell_bank)];
+                if (static_cast<size_t>(raw_tile) < bank_lut.size()) {
+                    tile_index = static_cast<int>(bank_lut[static_cast<size_t>(raw_tile)]);
+                }
+            }
+            const size_t bank_slot = static_cast<size_t>(cell_bank);
+            std::vector<uint8_t>& tile_cycle_state = tile_cycle_state_by_bank[bank_slot];
+            if (tile_index < 0 || static_cast<size_t>(tile_index) >= tile_cycle_state.size()) {
                 continue;
             }
 
+            const std::vector<uint8_t>& has_cycled_char = has_cycled_char_by_bank[bank_slot];
+            const std::vector<std::array<uint8_t, 8>>& cycled_glyph_lut = cycled_glyph_by_bank[bank_slot];
             uint8_t& cached_tile_state = tile_cycle_state[static_cast<size_t>(tile_index)];
             if (cached_tile_state == 1U) {
                 continue;
@@ -2896,7 +3025,7 @@ void MapWidget::paintCycledCharsetOverlay(
                 bool tile_has_cycled = false;
                 for (int sy = 0; sy < tile_height && !tile_has_cycled; ++sy) {
                     for (int sx = 0; sx < tile_width; ++sx) {
-                        const int char_index = state.getTileCharIndex(tile_index, sx, sy);
+                        const int char_index = state.getTileCharIndexForBank(cell_bank, tile_index, sx, sy);
                         if (char_index < 0 || char_index >= active_chars) {
                             continue;
                         }
@@ -2919,10 +3048,11 @@ void MapWidget::paintCycledCharsetOverlay(
             const int cell_screen_color = (use_per_char && is_bitmap)
                 ? state.getScreenColorFromMap(cell)
                 : -1;
+            const int cell_room = state.roomIndexForCell(cell);
 
             for (int sy = 0; sy < tile_height; ++sy) {
                 for (int sx = 0; sx < tile_width; ++sx) {
-                    const int char_index = state.getTileCharIndex(tile_index, sx, sy);
+                    const int char_index = state.getTileCharIndexForBank(cell_bank, tile_index, sx, sy);
                     if (char_index < 0 || char_index >= active_chars) {
                         continue;
                     }
@@ -2933,6 +3063,8 @@ void MapWidget::paintCycledCharsetOverlay(
                     }
 
                     const CycledGlyphCacheKey cache_key {
+                        cell_bank,
+                        cell_room,
                         char_index,
                         tile_key,
                         cell_fg,
@@ -2950,7 +3082,7 @@ void MapWidget::paintCycledCharsetOverlay(
                             char_index,
                             tile_key,
                             -1,
-                            use_per_char ? cell : QPoint(-1, -1));
+                            cell);
                         rendered_it = rendered_glyphs.emplace(cache_key, std::move(glyph_image)).first;
                     }
 

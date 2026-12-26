@@ -51,6 +51,9 @@ struct TileGridPaintParams {
     TileAtlasCache* atlasCache = nullptr;
     // Optional per-frame sourceTile -> resolvedTile lookup (nullptr = identity).
     const std::vector<uint16_t>* animatedTileLut = nullptr;
+    // Optional per-bank sourceTile -> resolvedTile lookup tables for multi-bank
+    // maps (indexed by bank index; takes precedence over animatedTileLut when non-null).
+    const std::vector<std::vector<uint16_t>>* animatedTileLutsByBank = nullptr;
     bool isTilesetGrid = false;
     QSize gridSize;
     int startCol = 0;
