@@ -28,7 +28,8 @@ Lessons extracted from reverse-engineering 17 C64 VICE snapshots for VChar64.
   `$1427`, `965×20` Screen RAM `$6900–$B463` + parallel Color RAM at `+$4B64`
   under `$01 = $E0`). Carrier 43 sets `$D022 = $0F` Light Gray, then 26 sea rows
   later (`$B1F8`) flips `$D022 = $07` Yellow for tropical islands.
-- **Recipe:** Use `CHARACTER_MODE_BITMAP_MULTICOLOR` +
+- **Recipe:** Ask the user before promoting a Character Mode game to Bitmap
+  Multicolor. If approved, use `CHARACTER_MODE_BITMAP_MULTICOLOR` +
   `FOREGROUND_COLOR_PER_CHAR` with the **unmodified 256-char `$3000` charset**
   (`map_cell_width = 1`), real per-cell Color RAM (`& 7`), and per-cell
   `screen_color_maps` (`$F0` on Carrier 43, `$70` on Islands/Airbase 32).
@@ -40,9 +41,11 @@ Lessons extracted from reverse-engineering 17 C64 VICE snapshots for VChar64.
 - **Example:** *Cauldron II* (`128` rooms, `4×4` metatiles; `$B92D/$B9A8 ->
   $B5A7` runs 57 room patch chains copying glyphs from `$E000–$FFFF` over
   `$7000–$7FFF`, causing garbled `"ABCD"` tiles if ignored).
-- **Recipe:** Emulate every room's patch chain before extracting tiles, then
-  deduplicate `(8×8 glyph, colors)` cells into `CHARACTER_MODE_BITMAP_MULTICOLOR`
-  + `FOREGROUND_COLOR_PER_CHAR_DEF`.
+- **Recipe:** Emulate every room's patch chain before extracting tiles. Prefer
+  splitting into pure native `CHARACTER_MODE_MULTICOLOR` (`<= 256` chars)
+  projects when practical (as in *Bubble Bobble* Parts 1–2: `171` and `137`
+  chars); **ask the user before** promoting to
+  `CHARACTER_MODE_BITMAP_MULTICOLOR` + `FOREGROUND_COLOR_PER_CHAR_DEF`.
 
 ### E. Mixed-Color `2×2` Metatiles Fitting `<= 256` `(Glyph, Color)` Pairs
 - **Example:** *Super Mario Bros. 64* (`34` areas, `102` unique `2×2` metatiles,

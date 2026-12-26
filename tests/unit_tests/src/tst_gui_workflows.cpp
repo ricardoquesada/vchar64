@@ -5421,6 +5421,70 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
             QVERIFY(!state.roomGrid().enabled);
         }
     }
+
+    // 21. Bubble Bobble (2 Pure Native C64 Character Multicolor Projects:
+    //     Part 1 Rounds 1-50 & Part 2 Rounds 51-100, 32x25 Playfield, 256 Chars each,
+    //     FOREGROUND_COLOR_GLOBAL ($0D) + Per-Round $FF30 MCOL Palettes, No Room Grid)
+    {
+        struct BubbleBobblePartExpectation {
+            const char* filename;
+            const char* first_map;
+            const char* last_map;
+            uint8_t base_mc1;
+            uint8_t base_mc2;
+            int override_map_index;
+            uint8_t override_mc1;
+            uint8_t override_mc2;
+        };
+        constexpr std::array<BubbleBobblePartExpectation, 2> kParts { {
+            {
+                "/game_bubble_bobble_part1.vchar64proj",
+                "Round 1",
+                "Round 50",
+                0x02U,
+                0x01U,
+                9,
+                0x06U,
+                0x03U,
+            },
+            {
+                "/game_bubble_bobble_part2.vchar64proj",
+                "Round 51",
+                "Round 100 (Super Drunk)",
+                0x02U,
+                0x07U,
+                48,
+                0x08U,
+                0x07U,
+            },
+        } };
+        for (const BubbleBobblePartExpectation& part : kParts) {
+            const QString project_path = examples_dir + QString::fromLatin1(part.filename);
+            QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
+            State state;
+            const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
+            QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+            QCOMPARE(state.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
+            QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_GLOBAL);
+            QCOMPARE(state.activeCharCount(), 256);
+            QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_FORMULA);
+            QCOMPARE(state.tileProperties().size, QSize(1, 1));
+            QCOMPARE(state.getMapCount(), 50);
+            QCOMPARE(state.getMapSize(0), QSize(32, 25));
+            QCOMPARE(state.getMapSize(49), QSize(32, 25));
+            QCOMPARE(state.getMapName(0), QString::fromLatin1(part.first_map));
+            QCOMPARE(state.getMapName(49), QString::fromLatin1(part.last_map));
+            QVERIFY(!state.mapColorOverride(0).enabled);
+            QCOMPARE(state.basePenColor(State::PEN_BACKGROUND), uint8_t { 0x00U });
+            QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR1), part.base_mc1);
+            QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR2), part.base_mc2);
+            QCOMPARE(state.basePenColor(State::PEN_FOREGROUND), uint8_t { 0x0DU });
+            QVERIFY(state.mapColorOverride(part.override_map_index).enabled);
+            QCOMPARE(state.mapColorOverride(part.override_map_index).penColors[State::PEN_MULTICOLOR1], part.override_mc1);
+            QCOMPARE(state.mapColorOverride(part.override_map_index).penColors[State::PEN_MULTICOLOR2], part.override_mc2);
+            QVERIFY(!state.roomGrid().enabled);
+        }
+    }
 }
 
 void TestGuiWorkflows::testExternalCommandsMacroQuotingAndSafety()
