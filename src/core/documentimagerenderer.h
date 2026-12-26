@@ -43,7 +43,10 @@ public:
 
     // Renders all active tiles arranged in `max(1, 32 / tw)` columns. When
     // `transparentBackground` is true, background pen pixels emit `alpha == 0`.
-    [[nodiscard]] static QImage renderTileset(const State& state, bool transparentBackground = false);
+    [[nodiscard]] static QImage renderTileset(
+        const State& state,
+        bool transparentBackground = false,
+        int bankIndex = -1);
 
     // Renders map `mapIndex` at `(mapWidth * tw * 8) x (mapHeight * th * 8)`
     // pixels. When `transparentBackground` is true, background pen pixels emit
@@ -124,7 +127,8 @@ public:
         bool transparentBackground = false,
         int forcedForegroundColor = -1,
         int forcedScreenColor = -1,
-        int roomIndex = -1);
+        int roomIndex = -1,
+        int bankIndex = -1);
 
     // Samples representative pixel `(4, 4)` of the center sub-character of
     // `tileIndex` at `mapCell` across all five VIC-II modes without allocating
@@ -149,7 +153,8 @@ public:
         int forcedForegroundColor,
         int forcedScreenColor,
         QRgb globalBgRgb,
-        int roomIndex = -1);
+        int roomIndex = -1,
+        int bankIndex = -1);
 };
 
 #endif // VCHAR64_CORE_DOCUMENTIMAGERENDERER_H_

@@ -133,6 +133,7 @@ private slots:
     void testBundledMultiMapEntitiesDeduplicatesConstantsAndSingleUndoStep();
     void testCollidingMaterialAndEntityMacrosAndEmptyMaterialsC();
     void testRoomSlicedExportEmitsRoomColorsTable();
+    void testMultiBankExportRawAsmCPngAndRoomBanksTable();
 };
 
 void TestStateExport::initTestCase()
@@ -2942,6 +2943,80 @@ void TestStateExport::testRoomSlicedExportEmitsRoomColorsTable()
     const QString c_text = QString::fromUtf8(ReadWholeFile(c_map_path));
     QVERIFY(c_text.contains(QStringLiteral("const unsigned char map_room_colors[10]")));
     VerifyC17SyntaxWithHostCompiler(FindC17Compiler(), c_map_path);
+}
+
+void TestStateExport::testMultiBankExportRawAsmCPngAndRoomBanksTable()
+{
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    State state;
+    state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+    state.setMapSize(QSize(4, 2));
+    state.setTileProperties(State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 4 });
+
+    State::RoomGridConfig grid;
+    grid.enabled = true;
+    grid.roomSize = QSize(2, 2);
+    state.setRoomGridDirect(grid);
+
+    const int bank1 = state.addCharsetBank(QStringLiteral("Dungeon"), 0, nullptr, 0, 1);
+    QCOMPARE(bank1, 1);
+    {
+        State::CharsetBuffer buf = state.charset();
+        buf[0U] = 0xAAU;
+        state.setCharsetBytes(buf.data(), buf.size());
+    }
+    state.mapAdd();
+    state.setMapBankIndex(1, 1);
+    state.setMapIndex(0);
+
+    State::ExportProperties props = state.exportProperties();
+    props.features = static_cast<uint8_t>(
+        State::EXPORT_FEATURE_CHARSET | State::EXPORT_FEATURE_MAP | State::EXPORT_FEATURE_TILES
+        | State::EXPORT_FEATURE_COLORS);
+    props.mapExportOrder = vchar64::MapExportOrder::kRoomSliced;
+    props.asmDialect = vchar64::AsmDialect::k64tass;
+
+    // Raw multi-bank export writes `_b0` and `_b1` charset/tiles/colors files.
+    const QString raw_base = temp_dir.filePath(QStringLiteral("world.raw"));
+    QVERIFY(StateExport::exportProjectAssets(state, raw_base, props, State::EXPORT_FORMAT_RAW).isOk());
+    QVERIFY(QFileInfo::exists(temp_dir.filePath(QStringLiteral("world-charset_b0.raw"))));
+    QVERIFY(QFileInfo::exists(temp_dir.filePath(QStringLiteral("world-charset_b1.raw"))));
+    QVERIFY(QFileInfo::exists(temp_dir.filePath(QStringLiteral("world-tiles_b0.raw"))));
+    QVERIFY(QFileInfo::exists(temp_dir.filePath(QStringLiteral("world-tiles_b1.raw"))));
+    QVERIFY(QFileInfo::exists(temp_dir.filePath(QStringLiteral("world-colors_b0.raw"))));
+    QVERIFY(QFileInfo::exists(temp_dir.filePath(QStringLiteral("world-colors_b1.raw"))));
+
+    // ASM multi-bank export writes per-bank labels plus `_room_banks` and `_map_banks`.
+    const QString asm_base = temp_dir.filePath(QStringLiteral("world.asm"));
+    QVERIFY(StateExport::exportProjectAssets(state, asm_base, props, State::EXPORT_FORMAT_ASM).isOk());
+    const QString asm_charset_b1 = QString::fromUtf8(ReadWholeFile(temp_dir.filePath(QStringLiteral("world-charset_b1.asm"))));
+    QVERIFY(asm_charset_b1.contains(QStringLiteral("charset_b1")));
+    const QString asm_map0 = QString::fromUtf8(ReadWholeFile(temp_dir.filePath(QStringLiteral("world-map01.asm"))));
+    QVERIFY(asm_map0.contains(QStringLiteral("room_banks")));
+    const QString asm_map_banks = QString::fromUtf8(ReadWholeFile(temp_dir.filePath(QStringLiteral("world-map_banks.asm"))));
+    QVERIFY(asm_map_banks.contains(QStringLiteral("map_banks")));
+
+    // C multi-bank export compiles cleanly under C17.
+    const QString c_base = temp_dir.filePath(QStringLiteral("world.c"));
+    QVERIFY(StateExport::exportProjectAssets(state, c_base, props, State::EXPORT_FORMAT_C).isOk());
+    const QString c_map0_path = temp_dir.filePath(QStringLiteral("world-map01.c"));
+    const QString c_map0 = QString::fromUtf8(ReadWholeFile(c_map0_path));
+    QVERIFY(c_map0.contains(QStringLiteral("room_banks")));
+    const QString c_map_banks_path = temp_dir.filePath(QStringLiteral("world-map_banks.c"));
+    const QString c_map_banks = QString::fromUtf8(ReadWholeFile(c_map_banks_path));
+    QVERIFY(c_map_banks.contains(QStringLiteral("map_banks")));
+    VerifyC17SyntaxWithHostCompiler(FindC17Compiler(), c_map0_path);
+    VerifyC17SyntaxWithHostCompiler(FindC17Compiler(), c_map_banks_path);
+
+    // PNG export writes per-bank tileset sheets `-charset_b0.png` and `-charset_b1.png`.
+    const QString png_base = temp_dir.filePath(QStringLiteral("world.png"));
+    QVERIFY(state.exportPNG(png_base, /*exportTileset=*/true, /*exportMap=*/true, false, false).isOk());
+    QVERIFY(QFileInfo::exists(temp_dir.filePath(QStringLiteral("world-charset_b0.png"))));
+    QVERIFY(QFileInfo::exists(temp_dir.filePath(QStringLiteral("world-charset_b1.png"))));
+    QVERIFY(QFileInfo::exists(temp_dir.filePath(QStringLiteral("world-map.png"))));
 }
 
 QTEST_GUILESS_MAIN(TestStateExport)

@@ -90,6 +90,7 @@ public:
 private:
     QImage _image;
     const State* _cachedState = nullptr;
+    int _cachedBankIndex = -1;
     int _cachedPaletteIndex = -1;
     State::CharacterMode _cachedCharacterMode = State::CHARACTER_MODE_HIRES;
     State::ForegroundColorMode _cachedFgMode = State::FOREGROUND_COLOR_GLOBAL;

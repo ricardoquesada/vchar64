@@ -40,7 +40,8 @@ namespace vchar64 {
 
 namespace {
 
-    constexpr uint8_t kTerrainChunkVersion = 1U;
+    constexpr uint8_t kTerrainChunkVersionV1 = 1U;
+    constexpr uint8_t kTerrainChunkVersionV2 = 2U;
     constexpr size_t kMaxSerializedTileMasks = 4096U;
 
     struct DefaultColorRgb {
@@ -477,9 +478,15 @@ std::vector<TerrainCellUpdate> ComputeTerrainPaintUpdates(
 
 QByteArray SerializeTerrainSetsChunk(const std::vector<TerrainSet>& sets)
 {
+    const bool has_non_zero_bank = std::any_of(
+        sets.begin(),
+        sets.end(),
+        [](const TerrainSet& set) { return set.bankIndex != 0; });
+    const uint8_t chunk_version = has_non_zero_bank ? kTerrainChunkVersionV2 : kTerrainChunkVersionV1;
+
     QByteArray payload;
     payload.reserve(64);
-    payload.append(static_cast<char>(kTerrainChunkVersion));
+    payload.append(static_cast<char>(chunk_version));
 
     const uint16_t set_count = static_cast<uint16_t>(
         std::min<size_t>(sets.size(), static_cast<size_t>(TerrainSet::kMaxTerrainSets)));
@@ -496,6 +503,9 @@ QByteArray SerializeTerrainSetsChunk(const std::vector<TerrainSet>& sets)
         }
 
         payload.append(static_cast<char>(static_cast<uint8_t>(set.matchType)));
+        if (chunk_version >= kTerrainChunkVersionV2) {
+            payload.append(static_cast<char>(static_cast<uint8_t>(std::clamp(set.bankIndex, 0, 255))));
+        }
         AppendUint16Le(payload, set.emptyTile);
 
         const uint8_t terrain_count = static_cast<uint8_t>(
@@ -552,7 +562,7 @@ bool DeserializeTerrainSetsChunk(
     uint8_t version = 0U;
     uint16_t set_count = 0U;
     if (!ReadUint8(payload, offset, &version)
-        || version != kTerrainChunkVersion
+        || (version != kTerrainChunkVersionV1 && version != kTerrainChunkVersionV2)
         || !ReadUint16Le(payload, offset, &set_count)
         || set_count > static_cast<uint16_t>(TerrainSet::kMaxTerrainSets)) {
         return false;
@@ -577,16 +587,19 @@ bool DeserializeTerrainSetsChunk(
         }
 
         uint8_t match_type_raw = 0U;
+        uint8_t bank_index_raw = 0U;
         uint16_t empty_tile = 0U;
         uint8_t terrain_count = 0U;
         if (!ReadUint8(payload, offset, &match_type_raw)
             || match_type_raw > static_cast<uint8_t>(TerrainMatchType::kCorner4)
+            || (version >= kTerrainChunkVersionV2 && !ReadUint8(payload, offset, &bank_index_raw))
             || !ReadUint16Le(payload, offset, &empty_tile)
             || !ReadUint8(payload, offset, &terrain_count)
             || terrain_count > static_cast<uint8_t>(TerrainSet::kMaxTerrainsPerSet)) {
             return false;
         }
         set.matchType = static_cast<TerrainMatchType>(match_type_raw);
+        set.bankIndex = static_cast<int>(bank_index_raw);
         set.emptyTile = (static_cast<int>(empty_tile) < max_tiles) ? empty_tile : uint16_t { 0U };
 
         set.terrains.reserve(terrain_count);

@@ -211,7 +211,7 @@ constexpr size_t kMaxKerningGlyphCount = 65535U;
 {
     const int active_chars = state.activeCharCount();
     const uint16_t count = static_cast<uint16_t>(std::max(1, active_chars));
-    const State::CharColorsBuffer& char_colors = state.charColors();
+    const State::CharColorsBuffer& char_colors = state.getCharColorsForBank(0);
     const State::CharScreenColorsBuffer& char_screen_colors = state.charScreenColors();
     const bool has_screen_colors = state.isBitmapMode() || !char_screen_colors.empty();
 
@@ -254,7 +254,12 @@ constexpr size_t kMaxKerningGlyphCount = 65535U;
     const State::ExportProperties& export_properties)
 {
     const bool export_enabled = (export_properties.features & State::EXPORT_FEATURE_CHAR_MATERIALS) != 0U;
-    const uint16_t count = state.hasNonDefaultCharMaterials()
+    const std::vector<uint8_t>& bank0_materials = state.getCharMaterialsForBank(0);
+    const bool has_non_default = std::any_of(
+        bank0_materials.begin(),
+        bank0_materials.end(),
+        [](uint8_t m) { return (m & State::kMaxCharMaterial) != 0U; });
+    const uint16_t count = has_non_default
         ? static_cast<uint16_t>(state.activeCharCount())
         : uint16_t { 0U };
 
@@ -267,7 +272,7 @@ constexpr size_t kMaxKerningGlyphCount = 65535U;
     qToLittleEndian<quint16>(count, destination + 3);
     for (size_t i = 0U; i < static_cast<size_t>(count); ++i) {
         destination[5U + i] = static_cast<uint8_t>(
-            state.getCharMaterial(static_cast<int>(i)) & State::kMaxCharMaterial);
+            state.getCharMaterialInBank(0, static_cast<int>(i)) & State::kMaxCharMaterial);
     }
 
     return payload;
@@ -282,8 +287,13 @@ constexpr size_t kMaxKerningGlyphCount = 65535U;
     const State::ExportProperties& export_properties)
 {
     const bool export_enabled = (export_properties.features & State::EXPORT_FEATURE_TILE_TAGS) != 0U;
-    const uint16_t count = state.hasNonDefaultTileTags()
-        ? static_cast<uint16_t>(state.maxTiles())
+    const std::vector<uint8_t>& bank0_tags = state.getTileTagsForBank(0);
+    const bool has_non_default = std::any_of(
+        bank0_tags.begin(),
+        bank0_tags.end(),
+        [](uint8_t t) { return t != 0U; });
+    const uint16_t count = has_non_default
+        ? static_cast<uint16_t>(state.maxTilesForBank(0))
         : uint16_t { 0U };
 
     const size_t total_size = 5U + static_cast<size_t>(count);
@@ -294,7 +304,7 @@ constexpr size_t kMaxKerningGlyphCount = 65535U;
     qToLittleEndian<quint16>(export_properties.addresses[7], destination + 1);
     qToLittleEndian<quint16>(count, destination + 3);
     for (size_t i = 0U; i < static_cast<size_t>(count); ++i) {
-        destination[5U + i] = state.getTileTag(static_cast<int>(i));
+        destination[5U + i] = state.getTileTagInBank(0, static_cast<int>(i));
     }
 
     return payload;
@@ -305,7 +315,7 @@ constexpr size_t kMaxKerningGlyphCount = 65535U;
 //   uint16 LE count, count * (uint16 LE byte_length + UTF-8/ASCII bytes).
 [[nodiscard]] QByteArray BuildTileNamesChunkPayload(const State& state)
 {
-    const int tile_count = state.maxTiles();
+    const int tile_count = state.maxTilesForBank(0);
     QByteArray payload;
     payload.reserve(2 + tile_count * 12);
 
@@ -314,7 +324,7 @@ constexpr size_t kMaxKerningGlyphCount = 65535U;
     payload.append(reinterpret_cast<const char*>(count_bytes.data()), 2);
 
     for (int i = 0; i < tile_count; ++i) {
-        const QByteArray utf8 = State::sanitizeTileName(state.getTileName(i)).toUtf8();
+        const QByteArray utf8 = State::sanitizeTileName(state.getTileNameInBank(0, i)).toUtf8();
         const quint16 byte_length = static_cast<quint16>(
             std::min<qsizetype>(utf8.size(), std::numeric_limits<quint16>::max()));
         std::array<uint8_t, 2> length_bytes { };
@@ -1049,6 +1059,246 @@ template <typename ElementT>
     return vchar64::Result<void>::ok();
 }
 
+// Inserts `_b<bank_index>` immediately before the file extension of `path`
+// (or appends it when `path` has no extension).
+[[nodiscard]] QString AppendBankSuffixToPath(const QString& path, int bank_index)
+{
+    const QFileInfo info(path);
+    const QString suffix = QStringLiteral("_b%1").arg(bank_index);
+    const QString ext = info.completeSuffix();
+    if (ext.isEmpty()) {
+        return path + suffix;
+    }
+    const QString dir = info.path();
+    const QString file_name = info.baseName() + suffix + QLatin1Char('.') + ext;
+    return (dir.isEmpty() || dir == QStringLiteral(".")) ? file_name : (dir + QLatin1Char('/') + file_name);
+}
+
+// Builds and returns the v6 "BNKS" multi-bank Charset/Tileset chunk payload.
+[[nodiscard]] QByteArray BuildCharsetBanksChunkPayload(const State& state)
+{
+    const int bank_count = std::clamp(state.bankCount(), 1, State::kMaxCharsetBanks);
+    const bool is_arbitrary = state.isArbitraryTileLayout();
+    const State::TileProperties tile_properties = state.tileProperties();
+    const size_t tile_area = static_cast<size_t>(std::max(1, tile_properties.size.width()))
+        * static_cast<size_t>(std::max(1, tile_properties.size.height()));
+
+    QByteArray payload;
+    payload.append(static_cast<char>(1U));
+    payload.append(static_cast<char>(static_cast<uint8_t>(bank_count)));
+
+    const auto append_u16 = [&](uint16_t value) {
+        std::array<uint8_t, 2> bytes { };
+        qToLittleEndian<quint16>(value, bytes.data());
+        payload.append(reinterpret_cast<const char*>(bytes.data()), 2);
+    };
+
+    for (int b = 0; b < bank_count; ++b) {
+        const QByteArray utf8 = state.rawBankName(b).trimmed().left(State::kMaxBankNameLength).toUtf8();
+        append_u16(static_cast<uint16_t>(std::min<qsizetype>(utf8.size(), 256)));
+        if (!utf8.isEmpty()) {
+            payload.append(utf8.constData(), std::min<qsizetype>(utf8.size(), 256));
+        }
+    }
+
+    const int active_chars = state.activeCharCount();
+    for (int b = 1; b < bank_count; ++b) {
+        const State::CharsetBuffer& charset = state.getCharsetBufferForBank(b);
+        const uint16_t char_count = static_cast<uint16_t>(
+            std::clamp(static_cast<int>(charset.size() / 8U), 1, 256));
+        append_u16(char_count);
+        payload.append(
+            reinterpret_cast<const char*>(charset.data()),
+            static_cast<qsizetype>(char_count) * 8);
+
+        const int num_tiles = std::clamp(state.maxTilesForBank(b), 1, State::kMaxArbitraryTiles);
+        const uint16_t colors_count = is_arbitrary
+            ? static_cast<uint16_t>(num_tiles)
+            : static_cast<uint16_t>(std::max(State::kLegacyTileColorsCount, num_tiles));
+        append_u16(static_cast<uint16_t>(num_tiles));
+        append_u16(colors_count);
+
+        const State::TileColorsBuffer& tile_colors = state.getTileColorsForBank(b);
+        for (size_t i = 0U; i < static_cast<size_t>(colors_count); ++i) {
+            const uint8_t color = (i < tile_colors.size()) ? tile_colors[i] : State::TILE_COLORS_DEFAULT;
+            payload.append(static_cast<char>(color & 0x0FU));
+        }
+
+        if (is_arbitrary) {
+            const uint8_t tt_cell_width = 1U;
+            payload.append(static_cast<char>(tt_cell_width));
+            const std::vector<uint16_t>& tile_table = state.getTileTableForBank(b);
+            const size_t entries = static_cast<size_t>(num_tiles) * tile_area;
+            for (size_t i = 0U; i < entries; ++i) {
+                const uint16_t ch = (i < tile_table.size()) ? tile_table[i] : uint16_t { 0U };
+                payload.append(static_cast<char>(static_cast<uint8_t>(ch & 0xFFU)));
+            }
+        }
+
+        const State::CharColorsBuffer& char_colors = state.getCharColorsForBank(b);
+        const std::vector<uint8_t>& char_materials = state.getCharMaterialsForBank(b);
+        const std::vector<uint8_t>& tile_tags = state.getTileTagsForBank(b);
+        const std::vector<QString>& tile_names = state.getTileNamesForBank(b);
+
+        const bool has_cc = (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF)
+            || std::any_of(char_colors.begin(), char_colors.end(), [](uint8_t c) {
+                   return (c & 0x0FU) != (State::TILE_COLORS_DEFAULT & 0x0FU);
+               });
+        const bool has_cm = std::any_of(char_materials.begin(), char_materials.end(), [](uint8_t m) {
+            return (m & State::kMaxCharMaterial) != 0U;
+        });
+        const bool has_tt = std::any_of(tile_tags.begin(), tile_tags.end(), [](uint8_t t) { return t != 0U; });
+        const bool has_tn = std::any_of(tile_names.begin(), tile_names.end(), [](const QString& s) {
+            return !s.isEmpty();
+        });
+
+        const uint8_t flags = static_cast<uint8_t>(
+            (has_cc ? 0x01U : 0U)
+            | (has_cm ? 0x02U : 0U)
+            | (has_tt ? 0x04U : 0U)
+            | (has_tn ? 0x08U : 0U));
+        payload.append(static_cast<char>(flags));
+
+        if (has_cc) {
+            const uint16_t cc_count = static_cast<uint16_t>(std::min(active_chars, 256));
+            append_u16(cc_count);
+            for (size_t i = 0U; i < static_cast<size_t>(cc_count); ++i) {
+                const uint8_t c = (i < char_colors.size()) ? char_colors[i] : State::TILE_COLORS_DEFAULT;
+                payload.append(static_cast<char>(c & 0x0FU));
+            }
+        }
+        if (has_cm) {
+            const uint16_t cm_count = static_cast<uint16_t>(std::min<size_t>(char_materials.size(), 256U));
+            append_u16(cm_count);
+            for (size_t i = 0U; i < static_cast<size_t>(cm_count); ++i) {
+                payload.append(static_cast<char>(char_materials[i] & State::kMaxCharMaterial));
+            }
+        }
+        if (has_tt) {
+            const uint16_t tt_count = static_cast<uint16_t>(
+                std::min<size_t>(tile_tags.size(), static_cast<size_t>(num_tiles)));
+            append_u16(tt_count);
+            for (size_t i = 0U; i < static_cast<size_t>(tt_count); ++i) {
+                payload.append(static_cast<char>(tile_tags[i]));
+            }
+        }
+        if (has_tn) {
+            const uint16_t tn_count = static_cast<uint16_t>(
+                std::min<size_t>(tile_names.size(), static_cast<size_t>(num_tiles)));
+            append_u16(tn_count);
+            for (size_t i = 0U; i < static_cast<size_t>(tn_count); ++i) {
+                const QByteArray ascii = State::sanitizeTileName(tile_names[i]).toLatin1();
+                append_u16(static_cast<uint16_t>(ascii.size()));
+                if (!ascii.isEmpty()) {
+                    payload.append(ascii);
+                }
+            }
+        }
+    }
+    return payload;
+}
+
+// Builds and returns the v6 "MBNK" per-map default bank indices chunk payload.
+[[nodiscard]] QByteArray BuildMapBanksChunkPayload(const State& state)
+{
+    const int map_count = state.getMapCount();
+    QByteArray payload;
+    payload.reserve(3 + map_count);
+    payload.append(static_cast<char>(1U));
+    std::array<uint8_t, 2> count_bytes { };
+    qToLittleEndian<quint16>(static_cast<quint16>(map_count), count_bytes.data());
+    payload.append(reinterpret_cast<const char*>(count_bytes.data()), 2);
+    for (int i = 0; i < map_count; ++i) {
+        payload.append(static_cast<char>(static_cast<uint8_t>(state.mapBankIndex(i))));
+    }
+    return payload;
+}
+
+// Builds and returns the v6 "RBNK" sparse per-room bank overrides chunk payload.
+[[nodiscard]] QByteArray BuildRoomBanksChunkPayload(const State& state)
+{
+    const int map_count = state.getMapCount();
+    uint32_t record_count = 0U;
+    for (int map_index = 0; map_index < map_count; ++map_index) {
+        for (const auto& [room_id, bank_id] : state.roomBankOverridesForMap(map_index)) {
+            Q_UNUSED(bank_id)
+            if (room_id >= 0 && room_id <= 0xFFFF) {
+                ++record_count;
+            }
+        }
+    }
+    QByteArray payload;
+    payload.reserve(5 + static_cast<qsizetype>(record_count) * 5);
+    payload.append(static_cast<char>(1U));
+    std::array<uint8_t, 4> count_bytes { };
+    qToLittleEndian<quint32>(record_count, count_bytes.data());
+    payload.append(reinterpret_cast<const char*>(count_bytes.data()), 4);
+    for (int map_index = 0; map_index < map_count; ++map_index) {
+        for (const auto& [room_id, bank_id] : state.roomBankOverridesForMap(map_index)) {
+            if (room_id < 0 || room_id > 0xFFFF) {
+                continue;
+            }
+            std::array<uint8_t, 4> index_bytes { };
+            qToLittleEndian<quint16>(static_cast<quint16>(map_index), index_bytes.data());
+            qToLittleEndian<quint16>(static_cast<quint16>(room_id), index_bytes.data() + 2);
+            payload.append(reinterpret_cast<const char*>(index_bytes.data()), 4);
+            payload.append(static_cast<char>(static_cast<uint8_t>(bank_id)));
+        }
+    }
+    return payload;
+}
+
+// Appends a 1-byte-per-room bank index table (`<label>_room_banks`) to a
+// room-sliced ASM or C map export file when `map_index` has room bank overrides
+// or the project uses multiple banks.
+[[nodiscard]] vchar64::Result<void> AppendRoomBanksTableIfNeeded(
+    const State& state,
+    State::ExportFormat format,
+    const QString& target_filename,
+    const QString& base_label,
+    int map_index,
+    vchar64::AsmDialect dialect)
+{
+    if ((format != State::EXPORT_FORMAT_ASM && format != State::EXPORT_FORMAT_C)
+        || !state.roomGrid().enabled
+        || (!state.hasRoomBankOverrides(map_index) && state.bankCount() <= 1)) {
+        return vchar64::Result<void>::ok();
+    }
+    const int room_count = state.roomCountForMap(map_index);
+    if (room_count <= 0) {
+        return vchar64::Result<void>::ok();
+    }
+    QFile file(target_filename);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
+        return vchar64::Result<void>::err(vchar64::ErrorCode::FileOpenFailed, target_filename);
+    }
+    QTextStream out(&file);
+    const QString table_label = base_label + QStringLiteral("_room_banks");
+    if (format == State::EXPORT_FORMAT_ASM) {
+        const vchar64::AsmDialectSpec& spec = vchar64::GetAsmDialectSpec(dialect);
+        out << "\n"
+            << spec.commentPrefix << "Per-room Charset/Tileset bank indices: 1 byte per room\n";
+        out << vchar64::FormatAsmLabel(dialect, table_label) << "\n";
+        for (int room_index = 0; room_index < room_count; ++room_index) {
+            const int bank = state.effectiveBankForRoom(room_index, map_index);
+            out << "    " << spec.byteDirective << "$"
+                << QStringLiteral("%1").arg(bank, 2, 16, QLatin1Char('0'))
+                << " " << spec.commentPrefix << "R" << room_index << " (" << state.bankName(bank) << ")\n";
+        }
+    } else {
+        out << "\n/* Per-room Charset/Tileset bank indices: 1 byte per room */\n";
+        out << "const unsigned char " << table_label << "[" << room_count << "] = {\n";
+        for (int room_index = 0; room_index < room_count; ++room_index) {
+            const int bank = state.effectiveBankForRoom(room_index, map_index);
+            out << "    0x" << QStringLiteral("%1").arg(bank, 2, 16, QLatin1Char('0'))
+                << ((room_index + 1 < room_count) ? "," : "")
+                << " /* R" << room_index << " (" << state.bankName(bank) << ") */\n";
+        }
+        out << "};\n";
+    }
+    return vchar64::Result<void>::ok();
+}
+
 // Builds and returns the v6 "ROOM" Room Grid configuration chunk payload.
 [[nodiscard]] QByteArray BuildRoomGridChunkPayload(const State& state)
 {
@@ -1541,7 +1791,17 @@ template <typename BufferT>
         if (!status.isOk() || !emit_room_colors) {
             return status;
         }
-        return AppendRoomColorsTableIfNeeded(
+        const vchar64::Result<void> room_colors_status = AppendRoomColorsTableIfNeeded(
+            state,
+            format,
+            target_file,
+            label,
+            state.getMapIndex(),
+            properties.asmDialect);
+        if (!room_colors_status.isOk()) {
+            return room_colors_status;
+        }
+        return AppendRoomBanksTableIfNeeded(
             state,
             format,
             target_file,
@@ -1573,6 +1833,16 @@ template <typename BufferT>
             if (!room_colors_status.isOk()) {
                 return room_colors_status;
             }
+            const vchar64::Result<void> room_banks_status = AppendRoomBanksTableIfNeeded(
+                state,
+                format,
+                target_file,
+                label,
+                map_index,
+                properties.asmDialect);
+            if (!room_banks_status.isOk()) {
+                return room_banks_status;
+            }
         }
     }
     return vchar64::Result<void>::ok();
@@ -1591,23 +1861,42 @@ template <typename BufferT>
     bool persist_state_properties,
     bool bundling_active)
 {
+    const int bank_count = state.bankCount();
+    const bool multi_bank = (bank_count > 1);
+    const size_t charset_byte_count = state.exportCharsetByteCount(properties);
+
     if ((properties.features & State::EXPORT_FEATURE_CHARSET) != 0U) {
-        const vchar64::Result<void> status = WriteSection8(
-            format,
-            State::filenameFixSuffix(filename, State::EXPORT_FEATURE_CHARSET),
-            state.charset().data(),
-            state.exportCharsetByteCount(properties),
-            QStringLiteral("charset"),
-            properties.addresses[0],
-            properties.asmDialect);
-        if (!status.isOk()) {
-            return status;
+        const QString base_charset_path = State::filenameFixSuffix(filename, State::EXPORT_FEATURE_CHARSET);
+        for (int b = 0; b < bank_count; ++b) {
+            const QString target_path = multi_bank
+                ? AppendBankSuffixToPath(base_charset_path, b)
+                : base_charset_path;
+            const QString label = multi_bank
+                ? QStringLiteral("charset_b%1").arg(b)
+                : QStringLiteral("charset");
+            const State::CharsetBuffer& bank_charset = state.getCharsetBufferForBank(b);
+            const size_t bytes_to_write = std::min(charset_byte_count, bank_charset.size());
+            const vchar64::Result<void> status = WriteSection8(
+                format,
+                target_path,
+                bank_charset.data(),
+                bytes_to_write,
+                label,
+                properties.addresses[0],
+                properties.asmDialect);
+            if (!status.isOk()) {
+                return status;
+            }
         }
     }
 
     if ((properties.features & State::EXPORT_FEATURE_MAP) != 0U) {
+        int max_tiles_across_banks = state.maxTiles();
+        for (int b = 0; b < bank_count; ++b) {
+            max_tiles_across_banks = std::max(max_tiles_across_banks, state.maxTilesForBank(b));
+        }
         const bool use_16bit_map = (properties.mapWidth == State::MapExportWidth::k16Bit)
-            || (properties.mapWidth == State::MapExportWidth::kAuto && state.maxTiles() > 256);
+            || (properties.mapWidth == State::MapExportWidth::kAuto && max_tiles_across_banks > 256);
         const vchar64::Result<void> status = ExportMapBuffers(
             state,
             format,
@@ -1622,43 +1911,81 @@ template <typename BufferT>
         if (!status.isOk()) {
             return status;
         }
+        if (multi_bank && state.hasNonDefaultMapBanks()
+            && (format == State::EXPORT_FORMAT_ASM || format == State::EXPORT_FORMAT_C)) {
+            std::vector<uint8_t> map_banks;
+            map_banks.reserve(static_cast<size_t>(state.getMapCount()));
+            for (int i = 0; i < state.getMapCount(); ++i) {
+                map_banks.push_back(static_cast<uint8_t>(state.mapBankIndex(i)));
+            }
+            const QString base_map_path = State::filenameFixSuffix(filename, State::EXPORT_FEATURE_MAP);
+            const QFileInfo info(base_map_path);
+            const QString ext = info.completeSuffix();
+            const QString dir = info.path();
+            const QString mb_file = ext.isEmpty()
+                ? (base_map_path + QStringLiteral("_banks"))
+                : (((dir.isEmpty() || dir == QStringLiteral(".")) ? QString() : (dir + QLatin1Char('/')))
+                      + info.baseName() + QStringLiteral("_banks.") + ext);
+            const vchar64::Result<void> mb_status = WriteSection8(
+                format,
+                mb_file,
+                map_banks.data(),
+                map_banks.size(),
+                QStringLiteral("map_banks"),
+                properties.addresses[1],
+                properties.asmDialect);
+            if (!mb_status.isOk()) {
+                return mb_status;
+            }
+        }
     }
 
     if ((properties.features & State::EXPORT_FEATURE_COLORS) != 0U) {
-        vchar64::Result<void> status = vchar64::Result<void>::ok();
-        if (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
-            const size_t char_color_count = static_cast<size_t>(state.activeCharCount());
-            const State::CharColorsBuffer& char_colors = state.charColors();
-            std::vector<uint8_t> char_color_bytes(char_color_count, State::TILE_COLORS_DEFAULT);
-            const size_t copy_count = std::min(char_color_count, char_colors.size());
-            for (size_t i = 0U; i < copy_count; ++i) {
-                char_color_bytes[i] = static_cast<uint8_t>(char_colors[i] & 0x0FU);
+        const QString base_colors_path = State::filenameFixSuffix(filename, State::EXPORT_FEATURE_COLORS);
+        for (int b = 0; b < bank_count; ++b) {
+            const QString target_path = multi_bank
+                ? AppendBankSuffixToPath(base_colors_path, b)
+                : base_colors_path;
+            const QString label = multi_bank
+                ? QStringLiteral("colors_b%1").arg(b)
+                : QStringLiteral("colors");
+            vchar64::Result<void> status = vchar64::Result<void>::ok();
+            if (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
+                const size_t char_color_count = static_cast<size_t>(state.activeCharCount());
+                const State::CharColorsBuffer& char_colors = state.getCharColorsForBank(b);
+                std::vector<uint8_t> char_color_bytes(char_color_count, State::TILE_COLORS_DEFAULT);
+                const size_t copy_count = std::min(char_color_count, char_colors.size());
+                for (size_t i = 0U; i < copy_count; ++i) {
+                    char_color_bytes[i] = static_cast<uint8_t>(char_colors[i] & 0x0FU);
+                }
+                status = WriteSection8(
+                    format,
+                    target_path,
+                    char_color_bytes.data(),
+                    char_color_bytes.size(),
+                    label,
+                    properties.addresses[2],
+                    properties.asmDialect);
+            } else {
+                const State::TileColorsBuffer& tile_colors = state.getTileColorsForBank(b);
+                const size_t tile_color_count = state.isArbitraryTileLayout()
+                    ? static_cast<size_t>(state.maxTilesForBank(b))
+                    : state.exportTileColorsByteCount();
+                std::vector<uint8_t> tile_color_bytes(tile_color_count, State::TILE_COLORS_DEFAULT);
+                const size_t copy_count = std::min(tile_color_count, tile_colors.size());
+                std::copy_n(tile_colors.begin(), copy_count, tile_color_bytes.begin());
+                status = WriteSection8(
+                    format,
+                    target_path,
+                    tile_color_bytes.data(),
+                    tile_color_bytes.size(),
+                    label,
+                    properties.addresses[2],
+                    properties.asmDialect);
             }
-            status = WriteSection8(
-                format,
-                State::filenameFixSuffix(filename, State::EXPORT_FEATURE_COLORS),
-                char_color_bytes.data(),
-                char_color_bytes.size(),
-                QStringLiteral("colors"),
-                properties.addresses[2],
-                properties.asmDialect);
-        } else {
-            const State::TileColorsBuffer& tile_colors = state.tileColors();
-            const size_t tile_color_count = state.exportTileColorsByteCount();
-            std::vector<uint8_t> tile_color_bytes(tile_color_count, State::TILE_COLORS_DEFAULT);
-            const size_t copy_count = std::min(tile_color_count, tile_colors.size());
-            std::copy_n(tile_colors.begin(), copy_count, tile_color_bytes.begin());
-            status = WriteSection8(
-                format,
-                State::filenameFixSuffix(filename, State::EXPORT_FEATURE_COLORS),
-                tile_color_bytes.data(),
-                tile_color_bytes.size(),
-                QStringLiteral("colors"),
-                properties.addresses[2],
-                properties.asmDialect);
-        }
-        if (!status.isOk()) {
-            return status;
+            if (!status.isOk()) {
+                return status;
+            }
         }
     }
 
@@ -1681,102 +2008,112 @@ template <typename BufferT>
 
     if ((properties.features & State::EXPORT_FEATURE_TILES) != 0U) {
         const bool use_16bit_tiles = (state.activeCharCount() > 256);
-        std::vector<uint16_t> tiles_words;
-        if (state.isArbitraryTileLayout()) {
-            tiles_words = state.tileTable();
-        } else {
-            const State::TileProperties tile_properties = state.tileProperties();
-            const int tile_width = std::max(1, tile_properties.size.width());
-            const int tile_height = std::max(1, tile_properties.size.height());
-            const int num_tiles = std::max(1, state.maxTiles());
-            const int active_chars = state.activeCharCount();
-            tiles_words.resize(
-                static_cast<size_t>(num_tiles) * static_cast<size_t>(tile_width) * static_cast<size_t>(tile_height),
-                uint16_t { 0U });
-            size_t destination_index = 0U;
-            for (int tile_index = 0; tile_index < num_tiles; ++tile_index) {
-                for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
-                    for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
-                        const int char_index = state.getTileCharIndex(tile_index, sub_x, sub_y);
-                        tiles_words[destination_index++] = (char_index >= 0 && char_index < active_chars)
-                            ? static_cast<uint16_t>(char_index)
-                            : uint16_t { 0U };
+        const State::TileProperties tile_properties = state.tileProperties();
+        const int tile_width = std::max(1, tile_properties.size.width());
+        const int tile_height = std::max(1, tile_properties.size.height());
+        const size_t tile_area = static_cast<size_t>(tile_width) * static_cast<size_t>(tile_height);
+        const QString base_tiles_path = State::filenameFixSuffix(filename, State::EXPORT_FEATURE_TILES);
+
+        for (int b = 0; b < bank_count; ++b) {
+            std::vector<uint16_t> tiles_words;
+            if (state.isArbitraryTileLayout()) {
+                tiles_words = state.getTileTableForBank(b);
+            } else {
+                const int num_tiles = std::max(1, state.maxTilesForBank(b));
+                const int active_chars = state.activeCharCount();
+                tiles_words.resize(static_cast<size_t>(num_tiles) * tile_area, uint16_t { 0U });
+                size_t destination_index = 0U;
+                for (int tile_index = 0; tile_index < num_tiles; ++tile_index) {
+                    for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
+                        for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
+                            const int char_index = state.getTileCharIndexForBank(b, tile_index, sub_x, sub_y);
+                            tiles_words[destination_index++] = (char_index >= 0 && char_index < active_chars)
+                                ? static_cast<uint16_t>(char_index)
+                                : uint16_t { 0U };
+                        }
                     }
                 }
             }
-        }
 
-        const State::TileProperties tile_properties = state.tileProperties();
-        const size_t tile_area = static_cast<size_t>(std::max(1, tile_properties.size.width()))
-            * static_cast<size_t>(std::max(1, tile_properties.size.height()));
-        const QString tiles_filename = State::filenameFixSuffix(filename, State::EXPORT_FEATURE_TILES);
-        const bool emit_named_comments = state.hasNonDefaultTileNames()
-            && (format == State::EXPORT_FORMAT_ASM || format == State::EXPORT_FORMAT_C);
+            const QString tiles_filename = multi_bank
+                ? AppendBankSuffixToPath(base_tiles_path, b)
+                : base_tiles_path;
+            const QString tiles_label = multi_bank
+                ? QStringLiteral("tiles_b%1").arg(b)
+                : QStringLiteral("tiles");
+            const std::vector<QString>& bank_tile_names = state.getTileNamesForBank(b);
+            const bool has_bank_tile_names = std::any_of(
+                bank_tile_names.begin(),
+                bank_tile_names.end(),
+                [](const QString& s) { return !s.isEmpty(); });
+            const bool emit_named_comments = has_bank_tile_names
+                && (format == State::EXPORT_FORMAT_ASM || format == State::EXPORT_FORMAT_C);
 
-        vchar64::Result<void> status = vchar64::Result<void>::ok();
-        if (use_16bit_tiles) {
-            if (emit_named_comments && format == State::EXPORT_FORMAT_ASM) {
-                status = ToVoidResult(StateExport::saveTilesAsm16(
-                    tiles_filename,
-                    tiles_words.data(),
-                    tiles_words.size(),
-                    tile_area,
-                    state.tileNames(),
-                    QStringLiteral("tiles"),
-                    properties.asmDialect));
-            } else if (emit_named_comments && format == State::EXPORT_FORMAT_C) {
-                status = ToVoidResult(StateExport::saveTilesC16(
-                    tiles_filename,
-                    tiles_words.data(),
-                    tiles_words.size(),
-                    tile_area,
-                    state.tileNames(),
-                    QStringLiteral("tiles")));
+            vchar64::Result<void> status = vchar64::Result<void>::ok();
+            if (use_16bit_tiles) {
+                if (emit_named_comments && format == State::EXPORT_FORMAT_ASM) {
+                    status = ToVoidResult(StateExport::saveTilesAsm16(
+                        tiles_filename,
+                        tiles_words.data(),
+                        tiles_words.size(),
+                        tile_area,
+                        bank_tile_names,
+                        tiles_label,
+                        properties.asmDialect));
+                } else if (emit_named_comments && format == State::EXPORT_FORMAT_C) {
+                    status = ToVoidResult(StateExport::saveTilesC16(
+                        tiles_filename,
+                        tiles_words.data(),
+                        tiles_words.size(),
+                        tile_area,
+                        bank_tile_names,
+                        tiles_label));
+                } else {
+                    status = WriteSection16(
+                        format,
+                        tiles_filename,
+                        tiles_words.data(),
+                        tiles_words.size(),
+                        tiles_label,
+                        properties.addresses[3],
+                        properties.asmDialect);
+                }
             } else {
-                status = WriteSection16(
-                    format,
-                    tiles_filename,
-                    tiles_words.data(),
-                    tiles_words.size(),
-                    QStringLiteral("tiles"),
-                    properties.addresses[3],
-                    properties.asmDialect);
+                std::vector<uint8_t> tiles_bytes(tiles_words.size(), 0U);
+                for (size_t i = 0U; i < tiles_words.size(); ++i) {
+                    tiles_bytes[i] = static_cast<uint8_t>(tiles_words[i] & 0xFFU);
+                }
+                if (emit_named_comments && format == State::EXPORT_FORMAT_ASM) {
+                    status = ToVoidResult(StateExport::saveTilesAsm(
+                        tiles_filename,
+                        tiles_bytes.data(),
+                        tiles_bytes.size(),
+                        tile_area,
+                        bank_tile_names,
+                        tiles_label,
+                        properties.asmDialect));
+                } else if (emit_named_comments && format == State::EXPORT_FORMAT_C) {
+                    status = ToVoidResult(StateExport::saveTilesC(
+                        tiles_filename,
+                        tiles_bytes.data(),
+                        tiles_bytes.size(),
+                        tile_area,
+                        bank_tile_names,
+                        tiles_label));
+                } else {
+                    status = WriteSection8(
+                        format,
+                        tiles_filename,
+                        tiles_bytes.data(),
+                        tiles_bytes.size(),
+                        tiles_label,
+                        properties.addresses[3],
+                        properties.asmDialect);
+                }
             }
-        } else {
-            std::vector<uint8_t> tiles_bytes(tiles_words.size(), 0U);
-            for (size_t i = 0U; i < tiles_words.size(); ++i) {
-                tiles_bytes[i] = static_cast<uint8_t>(tiles_words[i] & 0xFFU);
+            if (!status.isOk()) {
+                return status;
             }
-            if (emit_named_comments && format == State::EXPORT_FORMAT_ASM) {
-                status = ToVoidResult(StateExport::saveTilesAsm(
-                    tiles_filename,
-                    tiles_bytes.data(),
-                    tiles_bytes.size(),
-                    tile_area,
-                    state.tileNames(),
-                    QStringLiteral("tiles"),
-                    properties.asmDialect));
-            } else if (emit_named_comments && format == State::EXPORT_FORMAT_C) {
-                status = ToVoidResult(StateExport::saveTilesC(
-                    tiles_filename,
-                    tiles_bytes.data(),
-                    tiles_bytes.size(),
-                    tile_area,
-                    state.tileNames(),
-                    QStringLiteral("tiles")));
-            } else {
-                status = WriteSection8(
-                    format,
-                    tiles_filename,
-                    tiles_bytes.data(),
-                    tiles_bytes.size(),
-                    QStringLiteral("tiles"),
-                    properties.addresses[3],
-                    properties.asmDialect);
-            }
-        }
-        if (!status.isOk()) {
-            return status;
         }
     }
 
@@ -2067,7 +2404,13 @@ vchar64::Result<qint64> StateExport::saveVChar64(
 
     const State::TileProperties tile_properties = state.tileProperties();
     const bool is_arbitrary = (tile_properties.layoutMode == State::TILE_LAYOUT_ARBITRARY);
-    const int num_tiles = state.maxTiles();
+    // Always serialize Bank 0 into the primary v6 body regardless of which bank
+    // is active in the editor so saved files are canonical and deterministic.
+    const int num_tiles = state.maxTilesForBank(0);
+    int max_tiles_across_banks = num_tiles;
+    for (int b = 1; b < state.bankCount(); ++b) {
+        max_tiles_across_banks = std::max(max_tiles_across_banks, state.maxTilesForBank(b));
+    }
     const int active_chars = state.activeCharCount();
     const int max_allowed_tiles = state.maxAllowedTiles();
     if (tile_properties.size.width() < 1 || tile_properties.size.width() > State::MAX_TILE_WIDTH
@@ -2079,7 +2422,7 @@ vchar64::Result<qint64> StateExport::saveVChar64(
             QStringLiteral("Tile properties or charset size out of exportable VChar64 range"));
     }
 
-    const State::CharsetBuffer& charset_buffer = state.charset();
+    const State::CharsetBuffer& charset_buffer = state.getCharsetBufferForBank(0);
     if (charset_buffer.size() != static_cast<size_t>(active_chars) * 8U) {
         return vchar64::Result<qint64>::err(
             vchar64::ErrorCode::InvalidDimensions,
@@ -2102,7 +2445,7 @@ vchar64::Result<qint64> StateExport::saveVChar64(
         }
     }
 
-    const std::vector<uint16_t>& tile_table = state.tileTable();
+    const std::vector<uint16_t>& tile_table = state.getTileTableForBank(0);
     const size_t expected_table_entries = is_arbitrary
         ? (static_cast<size_t>(num_tiles)
               * static_cast<size_t>(tile_properties.size.width())
@@ -2119,15 +2462,35 @@ vchar64::Result<qint64> StateExport::saveVChar64(
     // Gate "KERN" emission on hasFontKerning() so disabled projects omit the
     // chunk completely and remain byte-identical v5/v6 files.
     const bool has_kerning_chunk = state.hasFontKerning();
+    const State::CharColorsBuffer& bank0_char_colors = state.getCharColorsForBank(0);
+    const bool bank0_has_non_default_cc = std::any_of(
+        bank0_char_colors.begin(),
+        bank0_char_colors.end(),
+        [](uint8_t c) { return (c & 0x0FU) != (State::TILE_COLORS_DEFAULT & 0x0FU); });
     const bool has_char_colors_chunk = (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF)
-        || state.hasNonDefaultCharColors();
-    const bool has_char_materials_chunk = state.hasNonDefaultCharMaterials()
+        || bank0_has_non_default_cc
+        || (state.isBitmapMode() && state.hasNonDefaultCharColors());
+    const std::vector<uint8_t>& bank0_char_materials = state.getCharMaterialsForBank(0);
+    const bool bank0_has_non_default_cm = std::any_of(
+        bank0_char_materials.begin(),
+        bank0_char_materials.end(),
+        [](uint8_t m) { return (m & State::kMaxCharMaterial) != 0U; });
+    const bool has_char_materials_chunk = bank0_has_non_default_cm
         || ((export_properties.features & State::EXPORT_FEATURE_CHAR_MATERIALS) != 0U)
         || (export_properties.addresses[6] != 0x5400U);
-    const bool has_tile_tags_chunk = state.hasNonDefaultTileTags()
+    const std::vector<uint8_t>& bank0_tile_tags = state.getTileTagsForBank(0);
+    const bool bank0_has_non_default_tt = std::any_of(
+        bank0_tile_tags.begin(),
+        bank0_tile_tags.end(),
+        [](uint8_t t) { return t != 0U; });
+    const bool has_tile_tags_chunk = bank0_has_non_default_tt
         || ((export_properties.features & State::EXPORT_FEATURE_TILE_TAGS) != 0U)
         || (export_properties.addresses[7] != 0x5800U);
-    const bool has_tile_names_chunk = state.hasNonDefaultTileNames();
+    const std::vector<QString>& bank0_tile_names = state.getTileNamesForBank(0);
+    const bool has_tile_names_chunk = std::any_of(
+        bank0_tile_names.begin(),
+        bank0_tile_names.end(),
+        [](const QString& s) { return !s.isEmpty(); });
     const bool has_material_palette_chunk = state.hasCustomMaterialPalette();
     const bool has_terrain_sets_chunk = state.hasTerrainSets();
     const bool has_entities_chunk = state.hasEntityData();
@@ -2138,6 +2501,10 @@ vchar64::Result<qint64> StateExport::saveVChar64(
     const bool has_animations_chunk = state.hasAnimations();
     const bool has_hardware_profile_chunk = state.hasCustomHardwareProfile();
     const bool has_key_map_chunk = state.hasCustomKeyMap();
+    const bool has_banks_chunk = state.supportsCharsetBanks()
+        && (state.bankCount() > 1 || state.hasCustomBankNames());
+    const bool has_map_banks_chunk = state.supportsCharsetBanks() && state.hasNonDefaultMapBanks();
+    const bool has_room_banks_chunk = state.supportsCharsetBanks() && state.hasAnyRoomBankOverrides();
     const bool has_metadata_chunks = has_custom_map_names
         || has_kerning_chunk
         || has_char_colors_chunk
@@ -2153,7 +2520,10 @@ vchar64::Result<qint64> StateExport::saveVChar64(
         || has_export_options_chunk
         || has_animations_chunk
         || has_hardware_profile_chunk
-        || has_key_map_chunk;
+        || has_key_map_chunk
+        || has_banks_chunk
+        || has_map_banks_chunk
+        || has_room_banks_chunk;
     const bool needs_v6 = state.isBitmapMode()
         || (tile_properties.layoutMode == State::TILE_LAYOUT_FORMULA_SHEET)
         || active_chars > 256
@@ -2163,7 +2533,7 @@ vchar64::Result<qint64> StateExport::saveVChar64(
         || (export_properties.addresses[4] != 0x4C00U)
         || has_metadata_chunks;
     const uint8_t target_version = needs_v6 ? 6U : 5U;
-    const uint8_t map_cell_width = (num_tiles > 256) ? 2U : 1U;
+    const uint8_t map_cell_width = (max_tiles_across_banks > 256) ? 2U : 1U;
     const uint8_t tile_table_cell_width = (target_version >= 6U && active_chars > 256) ? 2U : 1U;
     const bool has_screen_colors = (target_version >= 6U)
         && (state.isBitmapMode() || !screen_color_maps.empty());
@@ -2230,7 +2600,7 @@ vchar64::Result<qint64> StateExport::saveVChar64(
         ext_header.reserved[4] = v6_flags;
     }
 
-    const State::TileColorsBuffer& tile_colors = state.tileColors();
+    const State::TileColorsBuffer& tile_colors = state.getTileColorsForBank(0);
     std::vector<uint8_t> masked_tile_colors(static_cast<size_t>(colors_count), State::TILE_COLORS_DEFAULT);
     const size_t color_copy_count = std::min(masked_tile_colors.size(), tile_colors.size());
     for (size_t i = 0U; i < color_copy_count; ++i) {
@@ -2431,6 +2801,21 @@ vchar64::Result<qint64> StateExport::saveVChar64(
         const QByteArray key_map_payload = vchar64::SerializeKeyMapChunk(state.keyMapConfig());
         write_ok = WriteMetadataChunk(save_file, "KMAP", key_map_payload, &metadata_chunk_oversized);
         metadata_bytes += 8ULL + static_cast<uint64_t>(key_map_payload.size());
+    }
+    if (write_ok && has_banks_chunk) {
+        const QByteArray banks_payload = BuildCharsetBanksChunkPayload(state);
+        write_ok = WriteMetadataChunk(save_file, "BNKS", banks_payload, &metadata_chunk_oversized);
+        metadata_bytes += 8ULL + static_cast<uint64_t>(banks_payload.size());
+    }
+    if (write_ok && has_map_banks_chunk) {
+        const QByteArray map_banks_payload = BuildMapBanksChunkPayload(state);
+        write_ok = WriteMetadataChunk(save_file, "MBNK", map_banks_payload, &metadata_chunk_oversized);
+        metadata_bytes += 8ULL + static_cast<uint64_t>(map_banks_payload.size());
+    }
+    if (write_ok && has_room_banks_chunk) {
+        const QByteArray room_banks_payload = BuildRoomBanksChunkPayload(state);
+        write_ok = WriteMetadataChunk(save_file, "RBNK", room_banks_payload, &metadata_chunk_oversized);
+        metadata_bytes += 8ULL + static_cast<uint64_t>(room_banks_payload.size());
     }
 
     if (!write_ok) {

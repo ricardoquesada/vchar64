@@ -188,6 +188,16 @@ void CaptureTileBuffer(
     state.copyTileFromIndex(tile_index, out_buffer.data(), static_cast<int>(out_buffer.size()));
 }
 
+// Switches `state`'s active editing bank to `bank_index` before applying or
+// undoing a bank-scoped asset command so the user immediately sees the change.
+void EnsureActiveBank(State* state, int bank_index)
+{
+    if (state != nullptr && state->activeBankIndex() != bank_index
+        && bank_index >= 0 && bank_index < state->bankCount()) {
+        state->setActiveBankIndex(bank_index);
+    }
+}
+
 } // namespace
 
 PaintTileCommand::PaintTileCommand(
@@ -199,6 +209,7 @@ PaintTileCommand::PaintTileCommand(
     QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
+    , _bankIndex(state->activeBankIndex())
     , _tileIndex(tile_index)
     , _pen(pen)
     , _mergeable(mergeable)
@@ -216,6 +227,7 @@ PaintTileCommand::PaintTileCommand(
     QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
+    , _bankIndex(state->activeBankIndex())
     , _tileIndex(tile_index)
     , _pen(pen)
     , _points(positions)
@@ -227,12 +239,14 @@ PaintTileCommand::PaintTileCommand(
 void PaintTileCommand::undo()
 {
     if (_captured && !_buffer.empty()) {
+        EnsureActiveBank(_state, _bankIndex);
         _state->copyTileToIndex(_tileIndex, _buffer.data(), static_cast<int>(_buffer.size()));
     }
 }
 
 void PaintTileCommand::redo()
 {
+    EnsureActiveBank(_state, _bankIndex);
     if (!_captured) {
         if (!_state->isValidTileIndex(_tileIndex)) {
             return;
@@ -258,6 +272,7 @@ bool PaintTileCommand::mergeWith(const QUndoCommand* other)
     const PaintTileCommand* const other_command = dynamic_cast<const PaintTileCommand*>(other);
     if (other_command == nullptr
         || _state != other_command->_state
+        || _bankIndex != other_command->_bankIndex
         || _pen != other_command->_pen
         || _tileIndex != other_command->_tileIndex
         || !other_command->_mergeable) {
@@ -281,6 +296,7 @@ PasteCommand::PasteCommand(
     , _state(state)
     , _offset(offset)
     , _mapIndex(state->getMapIndex())
+    , _bankIndex(state->activeBankIndex())
     , _copyRange(payload.toCopyRange())
     , _tileRefsOnly(tile_refs_only)
 {
@@ -322,10 +338,11 @@ void PasteCommand::undo()
 
     if (_copyRange.type == State::CopyRange::MAP) {
         // Switch back to the edited map before restoring its patch; CHARS and
-        // TILES edits share one charset and must never switch active maps.
+        // TILES edits switch to the affected bank without switching active maps.
         _state->_setMapIndex(_mapIndex);
         _state->restoreMapPatch(_beforeMap);
     } else {
+        EnsureActiveBank(_state, _bankIndex);
         _state->restoreCharsetAndColors(
             _beforeChars.charset,
             _beforeChars.tileColors,
@@ -359,6 +376,7 @@ void PasteCommand::redo()
         return;
     }
 
+    EnsureActiveBank(_state, _bankIndex);
     if (!_captured) {
         _beforeChars.charset = _state->charset();
         _beforeChars.tileColors = _state->tileColors();
@@ -402,6 +420,7 @@ CutCommand::CutCommand(
     , _state(state)
     , _offset(copy_range.offset)
     , _mapIndex(state->getMapIndex())
+    , _bankIndex(state->activeBankIndex())
     , _copyRange(copy_range)
 {
     setText(QObject::tr("Cut %1").arg(CopyBufferTypeLabel(_copyRange.type)));
@@ -415,10 +434,11 @@ void CutCommand::undo()
 
     if (_copyRange.type == State::CopyRange::MAP) {
         // Switch back to the edited map before restoring its patch; CHARS and
-        // TILES edits share one charset and must never switch active maps.
+        // TILES edits switch to the affected bank without switching active maps.
         _state->_setMapIndex(_mapIndex);
         _state->restoreMapPatch(_beforeMap);
     } else {
+        EnsureActiveBank(_state, _bankIndex);
         _state->restoreCharsetAndColors(
             _beforeChars.charset,
             _beforeChars.tileColors,
@@ -460,6 +480,7 @@ void CutCommand::redo()
         return;
     }
 
+    EnsureActiveBank(_state, _bankIndex);
     if (!_captured) {
         _beforeChars.charset = _state->charset();
         _beforeChars.tileColors = _state->tileColors();
@@ -482,6 +503,7 @@ void CutCommand::redo()
 FlipTileHCommand::FlipTileHCommand(State* state, int tile_index, QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
+    , _bankIndex(state->activeBankIndex())
     , _tileIndex(tile_index)
 {
     setText(QObject::tr("Flip Tile Horizontally #%1").arg(_tileIndex));
@@ -490,12 +512,14 @@ FlipTileHCommand::FlipTileHCommand(State* state, int tile_index, QUndoCommand* p
 void FlipTileHCommand::undo()
 {
     if (_captured && !_buffer.empty()) {
+        EnsureActiveBank(_state, _bankIndex);
         _state->copyTileToIndex(_tileIndex, _buffer.data(), static_cast<int>(_buffer.size()));
     }
 }
 
 void FlipTileHCommand::redo()
 {
+    EnsureActiveBank(_state, _bankIndex);
     if (!_captured) {
         if (!_state->isValidTileIndex(_tileIndex) || _state->hasAliasedSubChars(_tileIndex)) {
             return;
@@ -514,6 +538,7 @@ void FlipTileHCommand::redo()
 FlipTileVCommand::FlipTileVCommand(State* state, int tile_index, QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
+    , _bankIndex(state->activeBankIndex())
     , _tileIndex(tile_index)
 {
     setText(QObject::tr("Flip Tile Vertically #%1").arg(_tileIndex));
@@ -521,17 +546,20 @@ FlipTileVCommand::FlipTileVCommand(State* state, int tile_index, QUndoCommand* p
 
 void FlipTileVCommand::undo()
 {
+    EnsureActiveBank(_state, _bankIndex);
     _state->_tileFlipVertically(_tileIndex);
 }
 
 void FlipTileVCommand::redo()
 {
+    EnsureActiveBank(_state, _bankIndex);
     _state->_tileFlipVertically(_tileIndex);
 }
 
 ShiftLeftTileCommand::ShiftLeftTileCommand(State* state, int tile_index, QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
+    , _bankIndex(state->activeBankIndex())
     , _tileIndex(tile_index)
 {
     setText(QObject::tr("Shift Tile Left #%1").arg(_tileIndex));
@@ -540,12 +568,14 @@ ShiftLeftTileCommand::ShiftLeftTileCommand(State* state, int tile_index, QUndoCo
 void ShiftLeftTileCommand::undo()
 {
     if (_captured && !_buffer.empty()) {
+        EnsureActiveBank(_state, _bankIndex);
         _state->copyTileToIndex(_tileIndex, _buffer.data(), static_cast<int>(_buffer.size()));
     }
 }
 
 void ShiftLeftTileCommand::redo()
 {
+    EnsureActiveBank(_state, _bankIndex);
     if (!_captured) {
         if (!_state->isValidTileIndex(_tileIndex) || _state->hasAliasedSubChars(_tileIndex)) {
             return;
@@ -564,6 +594,7 @@ void ShiftLeftTileCommand::redo()
 ShiftRightTileCommand::ShiftRightTileCommand(State* state, int tile_index, QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
+    , _bankIndex(state->activeBankIndex())
     , _tileIndex(tile_index)
 {
     setText(QObject::tr("Shift Tile Right #%1").arg(_tileIndex));
@@ -572,12 +603,14 @@ ShiftRightTileCommand::ShiftRightTileCommand(State* state, int tile_index, QUndo
 void ShiftRightTileCommand::undo()
 {
     if (_captured && !_buffer.empty()) {
+        EnsureActiveBank(_state, _bankIndex);
         _state->copyTileToIndex(_tileIndex, _buffer.data(), static_cast<int>(_buffer.size()));
     }
 }
 
 void ShiftRightTileCommand::redo()
 {
+    EnsureActiveBank(_state, _bankIndex);
     if (!_captured) {
         if (!_state->isValidTileIndex(_tileIndex) || _state->hasAliasedSubChars(_tileIndex)) {
             return;
@@ -596,6 +629,7 @@ void ShiftRightTileCommand::redo()
 ShiftUpTileCommand::ShiftUpTileCommand(State* state, int tile_index, QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
+    , _bankIndex(state->activeBankIndex())
     , _tileIndex(tile_index)
 {
     setText(QObject::tr("Shift Tile Up #%1").arg(_tileIndex));
@@ -603,17 +637,20 @@ ShiftUpTileCommand::ShiftUpTileCommand(State* state, int tile_index, QUndoComman
 
 void ShiftUpTileCommand::undo()
 {
+    EnsureActiveBank(_state, _bankIndex);
     _state->_tileShiftDown(_tileIndex);
 }
 
 void ShiftUpTileCommand::redo()
 {
+    EnsureActiveBank(_state, _bankIndex);
     _state->_tileShiftUp(_tileIndex);
 }
 
 ShiftDownTileCommand::ShiftDownTileCommand(State* state, int tile_index, QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
+    , _bankIndex(state->activeBankIndex())
     , _tileIndex(tile_index)
 {
     setText(QObject::tr("Shift Tile Down #%1").arg(_tileIndex));
@@ -621,17 +658,20 @@ ShiftDownTileCommand::ShiftDownTileCommand(State* state, int tile_index, QUndoCo
 
 void ShiftDownTileCommand::undo()
 {
+    EnsureActiveBank(_state, _bankIndex);
     _state->_tileShiftUp(_tileIndex);
 }
 
 void ShiftDownTileCommand::redo()
 {
+    EnsureActiveBank(_state, _bankIndex);
     _state->_tileShiftDown(_tileIndex);
 }
 
 RotateTileCommand::RotateTileCommand(State* state, int tile_index, QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
+    , _bankIndex(state->activeBankIndex())
     , _tileIndex(tile_index)
 {
     setText(QObject::tr("Rotate Tile #%1").arg(_tileIndex));
@@ -640,12 +680,14 @@ RotateTileCommand::RotateTileCommand(State* state, int tile_index, QUndoCommand*
 void RotateTileCommand::undo()
 {
     if (_captured && !_buffer.empty()) {
+        EnsureActiveBank(_state, _bankIndex);
         _state->copyTileToIndex(_tileIndex, _buffer.data(), static_cast<int>(_buffer.size()));
     }
 }
 
 void RotateTileCommand::redo()
 {
+    EnsureActiveBank(_state, _bankIndex);
     if (!_captured) {
         if (!_state->canRotateTile(_tileIndex)) {
             return;
@@ -664,6 +706,7 @@ void RotateTileCommand::redo()
 InvertTileCommand::InvertTileCommand(State* state, int tile_index, QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
+    , _bankIndex(state->activeBankIndex())
     , _tileIndex(tile_index)
 {
     setText(QObject::tr("Invert Tile #%1").arg(_tileIndex));
@@ -671,17 +714,20 @@ InvertTileCommand::InvertTileCommand(State* state, int tile_index, QUndoCommand*
 
 void InvertTileCommand::undo()
 {
+    EnsureActiveBank(_state, _bankIndex);
     _state->_tileInvert(_tileIndex);
 }
 
 void InvertTileCommand::redo()
 {
+    EnsureActiveBank(_state, _bankIndex);
     _state->_tileInvert(_tileIndex);
 }
 
 ClearTileCommand::ClearTileCommand(State* state, int tile_index, QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
+    , _bankIndex(state->activeBankIndex())
     , _tileIndex(tile_index)
 {
     setText(QObject::tr("Clear Tile #%1").arg(_tileIndex));
@@ -692,6 +738,7 @@ void ClearTileCommand::undo()
     if (!_captured) {
         return;
     }
+    EnsureActiveBank(_state, _bankIndex);
     if (_wasArbitrary) {
         _state->_setTileTableRow(_tileIndex, _oldTileRow);
     } else if (!_buffer.empty()) {
@@ -701,6 +748,7 @@ void ClearTileCommand::undo()
 
 void ClearTileCommand::redo()
 {
+    EnsureActiveBank(_state, _bankIndex);
     if (!_captured && _state->isValidTileIndex(_tileIndex)) {
         _wasArbitrary = _state->isArbitraryTileLayout();
         if (_wasArbitrary) {
@@ -734,6 +782,7 @@ SetTileCharCommand::SetTileCharCommand(
     QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
+    , _bankIndex(state->activeBankIndex())
     , _tileIndex(tile_index)
     , _mergeable(mergeable)
 {
@@ -747,6 +796,7 @@ SetTileCharCommand::SetTileCharCommand(
 
 void SetTileCharCommand::undo()
 {
+    EnsureActiveBank(_state, _bankIndex);
     if (!_captured || !_state->isArbitraryTileLayout() || !_state->isValidTileIndex(_tileIndex)) {
         return;
     }
@@ -774,6 +824,7 @@ void SetTileCharCommand::undo()
 
 void SetTileCharCommand::redo()
 {
+    EnsureActiveBank(_state, _bankIndex);
     if (!_captured) {
         if (!_state->isArbitraryTileLayout()
             || !_state->isValidTileIndex(_tileIndex)
@@ -822,6 +873,7 @@ bool SetTileCharCommand::mergeWith(const QUndoCommand* other)
     const SetTileCharCommand* const other_command = dynamic_cast<const SetTileCharCommand*>(other);
     if (other_command == nullptr
         || _state != other_command->_state
+        || _bankIndex != other_command->_bankIndex
         || _tileIndex != other_command->_tileIndex
         || !other_command->_mergeable
         || !other_command->_captured) {
@@ -838,6 +890,7 @@ bool SetTileCharCommand::mergeWith(const QUndoCommand* other)
 AddTileCommand::AddTileCommand(State* state, QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
+    , _bankIndex(state->activeBankIndex())
 {
     setText(QObject::tr("Add Tile"));
 }
@@ -845,6 +898,7 @@ AddTileCommand::AddTileCommand(State* state, QUndoCommand* parent)
 AddTileCommand::AddTileCommand(State* state, int source_tile_index, QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
+    , _bankIndex(state->activeBankIndex())
     , _sourceTileIndex(source_tile_index)
     , _isDuplicate(true)
 {
@@ -854,6 +908,7 @@ AddTileCommand::AddTileCommand(State* state, int source_tile_index, QUndoCommand
 void AddTileCommand::undo()
 {
     if (_captured) {
+        EnsureActiveBank(_state, _bankIndex);
         _state->_tileRemove(
             _insertIndex,
             _previousTileIndex,
@@ -867,6 +922,7 @@ void AddTileCommand::undo()
 
 void AddTileCommand::redo()
 {
+    EnsureActiveBank(_state, _bankIndex);
     if (!_captured) {
         if (!_state->isArbitraryTileLayout() || _state->maxTiles() >= _state->maxAllowedTiles()) {
             return;
@@ -943,6 +999,7 @@ void AddTileCommand::redo()
 DeleteTileCommand::DeleteTileCommand(State* state, int tile_index, QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
+    , _bankIndex(state->activeBankIndex())
     , _tileIndex(tile_index)
 {
     setText(QObject::tr("Delete Tile #%1").arg(_tileIndex));
@@ -951,6 +1008,7 @@ DeleteTileCommand::DeleteTileCommand(State* state, int tile_index, QUndoCommand*
 void DeleteTileCommand::undo()
 {
     if (_captured) {
+        EnsureActiveBank(_state, _bankIndex);
         _state->_tileInsert(
             _tileIndex,
             _deletedChars,
@@ -969,6 +1027,7 @@ void DeleteTileCommand::undo()
 
 void DeleteTileCommand::redo()
 {
+    EnsureActiveBank(_state, _bankIndex);
     if (!_captured) {
         if (!_state->isArbitraryTileLayout()
             || !_state->isValidTileIndex(_tileIndex)
@@ -1012,6 +1071,7 @@ DetachSharedTileCharsCommand::DetachSharedTileCharsCommand(
     QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
+    , _bankIndex(state->activeBankIndex())
     , _tileIndex(tile_index)
     , _newRow(std::move(new_row))
     , _slots(std::move(slot_patches))
@@ -1024,6 +1084,7 @@ void DetachSharedTileCharsCommand::undo()
     if (!_captured) {
         return;
     }
+    EnsureActiveBank(_state, _bankIndex);
     std::vector<State::DetachSlotUpdate> slot_updates;
     slot_updates.reserve(_slots.size());
     for (const SlotPatch& slot : _slots) {
@@ -1041,6 +1102,7 @@ void DetachSharedTileCharsCommand::undo()
 
 void DetachSharedTileCharsCommand::redo()
 {
+    EnsureActiveBank(_state, _bankIndex);
     if (!_captured) {
         if (!_state->isArbitraryTileLayout() || !_state->isValidTileIndex(_tileIndex)) {
             return;
@@ -1091,6 +1153,7 @@ SetTilePropertiesCommand::SetTilePropertiesCommand(
 void SetTilePropertiesCommand::undo()
 {
     if (_captured) {
+        EnsureActiveBank(_state, _bankIndex);
         _state->_restoreTileProperties(
             _old,
             _oldTileTable,
@@ -1099,13 +1162,15 @@ void SetTilePropertiesCommand::undo()
             &_oldTileTags,
             &_oldTileNames,
             &_oldTerrainSets,
-            &_oldAnimationSet);
+            &_oldAnimationSet,
+            _oldBanks.empty() ? nullptr : &_oldBanks);
     }
 }
 
 void SetTilePropertiesCommand::redo()
 {
     if (!_captured) {
+        _bankIndex = _state->activeBankIndex();
         _old = _state->getTileProperties();
         _oldTileTable = _state->tileTable();
         _oldMaps = _state->maps();
@@ -1114,7 +1179,12 @@ void SetTilePropertiesCommand::redo()
         _oldTileNames = _state->tileNames();
         _oldTerrainSets = _state->terrainSets();
         _oldAnimationSet = _state->animationSet();
+        if (_state->bankCount() > 1) {
+            _oldBanks = _state->captureAllCharsetBanks();
+        }
         _captured = true;
+    } else {
+        EnsureActiveBank(_state, _bankIndex);
     }
     _state->_setTileProperties(_new);
 }
@@ -1198,6 +1268,15 @@ void SetCharacterModeCommand::undo()
             &_oldTileNames,
             &_oldTerrainSets,
             &_oldAnimationSet);
+        if (_oldBanks.size() > 1U) {
+            _state->_restoreAllBanksState(
+                _oldBanks,
+                _oldActiveBankIndex,
+                _oldMapBankIndices,
+                _oldRoomBankOverrides,
+                &_oldTerrainSets,
+                &_oldAnimationSet);
+        }
         return;
     }
     _state->_setCharacterMode(_old);
@@ -1209,6 +1288,15 @@ void SetCharacterModeCommand::redo()
         _old = _state->characterMode();
         _hasBitmapSnapshot = State::isBitmapMode(_old) || State::isBitmapMode(_new);
         if (_hasBitmapSnapshot) {
+            if (_state->bankCount() > 1) {
+                _oldBanks = _state->captureAllCharsetBanks();
+                _oldActiveBankIndex = _state->activeBankIndex();
+                _oldMapBankIndices = _state->mapBankIndices();
+                _oldRoomBankOverrides.clear();
+                for (int i = 0; i < _state->getMapCount(); ++i) {
+                    _oldRoomBankOverrides.push_back(_state->roomBankOverridesForMap(i));
+                }
+            }
             _oldCharset = _state->charset();
             _oldTileColors = _state->tileColors();
             _oldTileScreenColors = _state->tileScreenColors();
@@ -1242,6 +1330,7 @@ SetColorCommand::SetColorCommand(
     : QUndoCommand(parent)
     , _state(state)
     , _mapIndex(state->getMapIndex())
+    , _bankIndex(state->activeBankIndex())
     , _pen(pen)
     , _new(static_cast<int>(static_cast<unsigned int>(color) & 0x0FU))
     , _tileIdx(tile_index)
@@ -1257,6 +1346,9 @@ void SetColorCommand::undo()
     if (_captured) {
         if (_targetsGlobalPen && _state->getMapIndex() != _mapIndex) {
             _state->_setMapIndex(_mapIndex);
+        }
+        if (!_targetsGlobalPen) {
+            EnsureActiveBank(_state, _bankIndex);
         }
         if (_isCharTarget) {
             _state->_setColorForPenForChar(_pen, _old, _tileIdx);
@@ -1283,6 +1375,9 @@ void SetColorCommand::redo()
         }
         if (_targetsGlobalPen && _state->getMapIndex() != _mapIndex) {
             _state->_setMapIndex(_mapIndex);
+        }
+        if (!_targetsGlobalPen) {
+            EnsureActiveBank(_state, _bankIndex);
         }
         // Pin negative default indices on first execution so later undo/redo
         // targets the original tile/char even after the user changes selection.
@@ -1314,6 +1409,8 @@ void SetColorCommand::redo()
         _captured = true;
     } else if (_targetsGlobalPen && _state->getMapIndex() != _mapIndex) {
         _state->_setMapIndex(_mapIndex);
+    } else if (!_targetsGlobalPen) {
+        EnsureActiveBank(_state, _bankIndex);
     }
     if (_isCharTarget) {
         _state->_setColorForPenForChar(_pen, _new, _tileIdx);
@@ -2053,7 +2150,9 @@ void DeleteMapCommand::undo()
             _oldMapSize,
             &_oldMapColorOverride,
             &_oldMapEntityLayer,
-            &_oldRoomColorOverrides);
+            &_oldRoomColorOverrides,
+            _oldMapBankIndex,
+            &_oldRoomBankOverrides);
     }
 }
 
@@ -2064,7 +2163,7 @@ void DeleteMapCommand::redo()
             return;
         }
         // Snapshot the deleted map, color planes, name, dimensions, color override,
-        // and entity layer once so undo() reinserts everything losslessly at _mapIndex.
+        // bank assignment, and entity layer once so undo() reinserts everything losslessly.
         _mapIndex = std::clamp(_mapIndex, 0, _state->getMapCount() - 1);
         _oldMap = _state->mapAt(_mapIndex);
         _oldColorMap = _state->colorMapAt(_mapIndex);
@@ -2072,6 +2171,8 @@ void DeleteMapCommand::redo()
         _oldMapSize = _state->getMapSize(_mapIndex);
         _oldMapColorOverride = _state->mapColorOverride(_mapIndex);
         _oldRoomColorOverrides = _state->roomColorOverridesForMap(_mapIndex);
+        _oldMapBankIndex = _state->mapBankIndex(_mapIndex);
+        _oldRoomBankOverrides = _state->roomBankOverridesForMap(_mapIndex);
         _oldMapEntityLayer = _state->entityLayer(_mapIndex);
         if (const State::ScreenColorMapBuffer* const active_screen_map = _state->screenColorMapAt(_mapIndex);
             active_screen_map != nullptr) {
@@ -2150,16 +2251,24 @@ void OptimizeAssetsCommand::redo()
     // Lazily snapshot `_before` on first execution, then replay immutable `_after`
     // deterministically on initial push and every subsequent `redo()`.
     if (!_captured) {
-        _before.charset = _state->charset();
-        _before.tileColors = _state->tileColors();
-        _before.tileScreenColors = _state->tileScreenColors();
-        _before.charColors = _state->charColors();
-        _before.charScreenColors = _state->charScreenColors();
-        _before.charMaterials = _state->charMaterials();
-        _before.tileTags = _state->tileTags();
-        _before.tileNames = _state->tileNames();
+        _before.optimizeAllBanks = _after.optimizeAllBanks;
+        _before.targetBankIndex = _after.targetBankIndex;
+        _before.activeBankIndex = _state->activeBankIndex();
+        if (_after.optimizeAllBanks) {
+            _before.banks = _state->captureAllCharsetBanks();
+        } else {
+            EnsureActiveBank(_state, _after.targetBankIndex);
+            _before.charset = _state->charset();
+            _before.tileColors = _state->tileColors();
+            _before.tileScreenColors = _state->tileScreenColors();
+            _before.charColors = _state->charColors();
+            _before.charScreenColors = _state->charScreenColors();
+            _before.charMaterials = _state->charMaterials();
+            _before.tileTags = _state->tileTags();
+            _before.tileNames = _state->tileNames();
+            _before.tileTable = _state->tileTable();
+        }
         _before.tileProperties = _state->tileProperties();
-        _before.tileTable = _state->tileTable();
         _before.maps = _state->maps();
         _before.fontKerning = _state->fontKerning();
         _before.animationSet = _state->animationSet();
@@ -2205,6 +2314,7 @@ SetCharMaterialCommand::SetCharMaterialCommand(
     QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
+    , _bankIndex(state->activeBankIndex())
     , _charIndex(char_index)
     , _new(static_cast<uint8_t>(material & State::kMaxCharMaterial))
 {
@@ -2214,12 +2324,14 @@ SetCharMaterialCommand::SetCharMaterialCommand(
 void SetCharMaterialCommand::undo()
 {
     if (_captured) {
+        EnsureActiveBank(_state, _bankIndex);
         _state->_setCharMaterial(_charIndex, _old);
     }
 }
 
 void SetCharMaterialCommand::redo()
 {
+    EnsureActiveBank(_state, _bankIndex);
     if (!_captured) {
         _old = _state->getCharMaterial(_charIndex);
         _captured = true;
@@ -2234,6 +2346,7 @@ SetTileTagCommand::SetTileTagCommand(
     QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
+    , _bankIndex(state->activeBankIndex())
     , _tileIndex(tile_index)
     , _new(tag)
 {
@@ -2243,12 +2356,14 @@ SetTileTagCommand::SetTileTagCommand(
 void SetTileTagCommand::undo()
 {
     if (_captured) {
+        EnsureActiveBank(_state, _bankIndex);
         _state->_setTileTag(_tileIndex, _old);
     }
 }
 
 void SetTileTagCommand::redo()
 {
+    EnsureActiveBank(_state, _bankIndex);
     if (!_captured) {
         _old = _state->getTileTag(_tileIndex);
         _captured = true;
@@ -2263,6 +2378,7 @@ SetTileNameCommand::SetTileNameCommand(
     QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
+    , _bankIndex(state->activeBankIndex())
     , _tileIndex(tile_index)
     , _new(State::sanitizeTileName(name))
 {
@@ -2272,12 +2388,14 @@ SetTileNameCommand::SetTileNameCommand(
 void SetTileNameCommand::undo()
 {
     if (_captured) {
+        EnsureActiveBank(_state, _bankIndex);
         _state->_setTileName(_tileIndex, _old);
     }
 }
 
 void SetTileNameCommand::redo()
 {
+    EnsureActiveBank(_state, _bankIndex);
     if (!_captured) {
         _old = _state->getTileName(_tileIndex);
         _captured = true;
@@ -2293,6 +2411,7 @@ FloodFillTileCommand::FloodFillTileCommand(
     QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
+    , _bankIndex(state->activeBankIndex())
     , _tileIndex(tile_index)
     , _pixelPos(pixel_position)
     , _pen(pen)
@@ -2303,12 +2422,14 @@ FloodFillTileCommand::FloodFillTileCommand(
 void FloodFillTileCommand::undo()
 {
     if (_captured && !_buffer.empty()) {
+        EnsureActiveBank(_state, _bankIndex);
         _state->copyTileToIndex(_tileIndex, _buffer.data(), static_cast<int>(_buffer.size()));
     }
 }
 
 void FloodFillTileCommand::redo()
 {
+    EnsureActiveBank(_state, _bankIndex);
     if (!_captured) {
         if (!_state->isValidTileIndex(_tileIndex)) {
             return;
@@ -2327,6 +2448,7 @@ void FloodFillTileCommand::redo()
 ReflectTileHCommand::ReflectTileHCommand(State* state, int tile_index, QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
+    , _bankIndex(state->activeBankIndex())
     , _tileIndex(tile_index)
 {
     setText(QObject::tr("Reflect Tile H #%1").arg(_tileIndex));
@@ -2335,12 +2457,14 @@ ReflectTileHCommand::ReflectTileHCommand(State* state, int tile_index, QUndoComm
 void ReflectTileHCommand::undo()
 {
     if (_captured && !_buffer.empty()) {
+        EnsureActiveBank(_state, _bankIndex);
         _state->copyTileToIndex(_tileIndex, _buffer.data(), static_cast<int>(_buffer.size()));
     }
 }
 
 void ReflectTileHCommand::redo()
 {
+    EnsureActiveBank(_state, _bankIndex);
     if (!_captured) {
         if (!_state->isValidTileIndex(_tileIndex)) {
             return;
@@ -2359,6 +2483,7 @@ void ReflectTileHCommand::redo()
 ReflectTileVCommand::ReflectTileVCommand(State* state, int tile_index, QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
+    , _bankIndex(state->activeBankIndex())
     , _tileIndex(tile_index)
 {
     setText(QObject::tr("Reflect Tile V #%1").arg(_tileIndex));
@@ -2367,12 +2492,14 @@ ReflectTileVCommand::ReflectTileVCommand(State* state, int tile_index, QUndoComm
 void ReflectTileVCommand::undo()
 {
     if (_captured && !_buffer.empty()) {
+        EnsureActiveBank(_state, _bankIndex);
         _state->copyTileToIndex(_tileIndex, _buffer.data(), static_cast<int>(_buffer.size()));
     }
 }
 
 void ReflectTileVCommand::redo()
 {
+    EnsureActiveBank(_state, _bankIndex);
     if (!_captured && _state->isValidTileIndex(_tileIndex)) {
         CaptureTileBuffer(*_state, _tileIndex, _buffer);
         _captured = true;
@@ -2390,6 +2517,7 @@ SwapPensCommand::SwapPensCommand(
     int source_tile_index)
     : QUndoCommand(parent)
     , _state(state)
+    , _bankIndex(state->activeBankIndex())
     , _charIndices(std::move(char_indices))
     , _penA(pen_a)
     , _penB(pen_b)
@@ -2401,6 +2529,7 @@ SwapPensCommand::SwapPensCommand(
 void SwapPensCommand::undo()
 {
     if (_captured) {
+        EnsureActiveBank(_state, _bankIndex);
         _state->setCharsetBytes(_beforeCharset.data(), _beforeCharset.size());
         emit _state->charsetUpdated();
         emit _state->contentsChanged();
@@ -2409,6 +2538,7 @@ void SwapPensCommand::undo()
 
 void SwapPensCommand::redo()
 {
+    EnsureActiveBank(_state, _bankIndex);
     if (!_captured) {
         _beforeCharset = _state->charset();
         _state->_charsSwapPens(_charIndices, _penA, _penB, _sourceTileIndex);
@@ -2424,6 +2554,7 @@ void SwapPensCommand::redo()
 SwapCharsCommand::SwapCharsCommand(State* state, int char_a, int char_b, QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
+    , _bankIndex(state->activeBankIndex())
     , _charA(char_a)
     , _charB(char_b)
 {
@@ -2439,6 +2570,7 @@ void SwapCharsCommand::undo()
 
 void SwapCharsCommand::redo()
 {
+    EnsureActiveBank(_state, _bankIndex);
     if (!_captured) {
         const State::TileProperties tile_properties = _state->getTileProperties();
         const bool modifies_maps = !_state->isArbitraryTileLayout()
@@ -2453,6 +2585,7 @@ void SwapCharsCommand::redo()
 SwapTilesCommand::SwapTilesCommand(State* state, int tile_a, int tile_b, QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
+    , _bankIndex(state->activeBankIndex())
     , _tileA(tile_a)
     , _tileB(tile_b)
 {
@@ -2468,6 +2601,7 @@ void SwapTilesCommand::undo()
 
 void SwapTilesCommand::redo()
 {
+    EnsureActiveBank(_state, _bankIndex);
     if (!_captured) {
         _before = _state->_captureFullAssetSnapshot();
         _captured = true;
@@ -2482,6 +2616,7 @@ ModifyCharSlotCommand::ModifyCharSlotCommand(
     QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
+    , _bankIndex(state->activeBankIndex())
     , _charIndex(char_index)
     , _isInsert(is_insert)
 {
@@ -2499,6 +2634,7 @@ void ModifyCharSlotCommand::undo()
 
 void ModifyCharSlotCommand::redo()
 {
+    EnsureActiveBank(_state, _bankIndex);
     if (!_captured) {
         const State::TileProperties tile_properties = _state->getTileProperties();
         const bool modifies_maps = !_state->isArbitraryTileLayout()
@@ -3034,6 +3170,7 @@ ReplaceCharsetCommand::ReplaceCharsetCommand(
     QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
+    , _bankIndex(state->activeBankIndex())
     , _after(std::move(after_charset))
 {
     setText(QObject::tr("Replace Charset"));
@@ -3042,12 +3179,14 @@ ReplaceCharsetCommand::ReplaceCharsetCommand(
 void ReplaceCharsetCommand::undo()
 {
     if (_captured) {
+        EnsureActiveBank(_state, _bankIndex);
         _state->_replaceCharset(_before);
     }
 }
 
 void ReplaceCharsetCommand::redo()
 {
+    EnsureActiveBank(_state, _bankIndex);
     if (!_captured) {
         // Lazily capture `_before` once after confirming an exact size match so
         // mismatched buffers never corrupt `_charset`.
@@ -3066,6 +3205,7 @@ ReplaceTilesetCommand::ReplaceTilesetCommand(
     QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
+    , _bankIndex(state->activeBankIndex())
     , _after(std::move(after_snapshot))
 {
     setText(QObject::tr("Replace Tileset"));
@@ -3074,12 +3214,14 @@ ReplaceTilesetCommand::ReplaceTilesetCommand(
 void ReplaceTilesetCommand::undo()
 {
     if (_captured) {
+        EnsureActiveBank(_state, _bankIndex);
         _state->_restoreTilesetSnapshot(_before);
     }
 }
 
 void ReplaceTilesetCommand::redo()
 {
+    EnsureActiveBank(_state, _bankIndex);
     if (!_captured) {
         _before = _state->_captureTilesetSnapshot();
         _captured = true;
@@ -3093,6 +3235,7 @@ ReplaceCharMaterialsCommand::ReplaceCharMaterialsCommand(
     QUndoCommand* parent)
     : QUndoCommand(parent)
     , _state(state)
+    , _bankIndex(state->activeBankIndex())
     , _after(std::move(after_materials))
 {
     setText(QObject::tr("Replace Character Materials"));
@@ -3101,15 +3244,229 @@ ReplaceCharMaterialsCommand::ReplaceCharMaterialsCommand(
 void ReplaceCharMaterialsCommand::undo()
 {
     if (_captured) {
+        EnsureActiveBank(_state, _bankIndex);
         _state->_replaceCharMaterials(_before);
     }
 }
 
 void ReplaceCharMaterialsCommand::redo()
 {
+    EnsureActiveBank(_state, _bankIndex);
     if (!_captured) {
         _before = _state->charMaterials();
         _captured = true;
     }
     _state->_replaceCharMaterials(_after);
+}
+
+AddCharsetBankCommand::AddCharsetBankCommand(
+    State* state,
+    State::CharsetBank bank,
+    int assign_to_map,
+    int assign_to_room,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _bank(std::move(bank))
+    , _assignToMap(assign_to_map)
+    , _assignToRoom(assign_to_room)
+{
+    const QString label = _bank.name.isEmpty()
+        ? QObject::tr("Add Charset Bank")
+        : QObject::tr("Add Charset Bank '%1'").arg(_bank.name);
+    setText(label);
+}
+
+void AddCharsetBankCommand::undo()
+{
+    if (!_captured) {
+        return;
+    }
+    if (_assignToMap >= 0 && _assignToMap < _state->getMapCount()) {
+        if (_assignToRoom >= 0) {
+            _state->_setRoomBankOverride(_assignToMap, _assignToRoom, _previousRoomBank);
+        } else {
+            _state->_setMapBankIndex(_assignToMap, _previousMapBank);
+        }
+    }
+    _state->_removeCharsetBank(_insertIndex, _previousActiveBank);
+}
+
+void AddCharsetBankCommand::redo()
+{
+    if (!_captured) {
+        _insertIndex = _state->bankCount();
+        _previousActiveBank = _state->activeBankIndex();
+        if (_assignToMap >= 0 && _assignToMap < _state->getMapCount()) {
+            _previousMapBank = _state->mapBankIndex(_assignToMap);
+            if (_assignToRoom >= 0) {
+                _previousRoomBank = _state->roomBankOverride(_assignToRoom, _assignToMap);
+            }
+        }
+        _captured = true;
+    }
+    _state->_insertCharsetBank(_insertIndex, _bank, _insertIndex);
+    if (_assignToMap >= 0 && _assignToMap < _state->getMapCount()) {
+        if (_assignToRoom >= 0) {
+            _state->_setRoomBankOverride(_assignToMap, _assignToRoom, _insertIndex);
+        } else {
+            _state->_setMapBankIndex(_assignToMap, _insertIndex);
+        }
+    }
+}
+
+DeleteCharsetBankCommand::DeleteCharsetBankCommand(
+    State* state,
+    int bank_index,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _bankIndex(bank_index)
+{
+    setText(QObject::tr("Delete Charset Bank #%1").arg(_bankIndex));
+}
+
+void DeleteCharsetBankCommand::undo()
+{
+    if (!_captured) {
+        return;
+    }
+    _state->_restoreAllBanksState(
+        _beforeBanks,
+        _beforeActiveBank,
+        _beforeMapBanks,
+        _beforeRoomBanks,
+        &_beforeTerrainSets,
+        &_beforeAnimationSet);
+}
+
+void DeleteCharsetBankCommand::redo()
+{
+    if (!_captured) {
+        _beforeBanks = _state->captureAllCharsetBanks();
+        _beforeActiveBank = _state->activeBankIndex();
+        _beforeMapBanks = _state->mapBankIndices();
+        _beforeRoomBanks.clear();
+        for (int i = 0; i < _state->getMapCount(); ++i) {
+            _beforeRoomBanks.push_back(_state->roomBankOverridesForMap(i));
+        }
+        _beforeTerrainSets = _state->terrainSets();
+        _beforeAnimationSet = _state->animationSet();
+        _captured = true;
+    }
+    _state->_removeCharsetBank(_bankIndex);
+}
+
+RenameCharsetBankCommand::RenameCharsetBankCommand(
+    State* state,
+    int bank_index,
+    QString after_name,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _bankIndex(bank_index)
+    , _after(std::move(after_name))
+{
+    setText(QObject::tr("Rename Charset Bank #%1").arg(_bankIndex));
+}
+
+void RenameCharsetBankCommand::undo()
+{
+    if (_captured) {
+        _state->_renameCharsetBank(_bankIndex, _before);
+    }
+}
+
+void RenameCharsetBankCommand::redo()
+{
+    if (!_captured) {
+        _before = _state->rawBankName(_bankIndex);
+        _captured = true;
+    }
+    _state->_renameCharsetBank(_bankIndex, _after);
+}
+
+MoveCharsetBankCommand::MoveCharsetBankCommand(
+    State* state,
+    int from_index,
+    int to_index,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _fromIndex(from_index)
+    , _toIndex(to_index)
+{
+    setText(QObject::tr("Move Charset Bank #%1 -> #%2").arg(_fromIndex).arg(_toIndex));
+}
+
+void MoveCharsetBankCommand::undo()
+{
+    _state->_moveCharsetBank(_toIndex, _fromIndex);
+}
+
+void MoveCharsetBankCommand::redo()
+{
+    _state->_moveCharsetBank(_fromIndex, _toIndex);
+}
+
+SetMapBankCommand::SetMapBankCommand(
+    State* state,
+    int map_index,
+    int after_bank_index,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _mapIndex(map_index)
+    , _after(after_bank_index)
+{
+    setText(QObject::tr("Set Map #%1 Charset Bank").arg(_mapIndex + 1));
+}
+
+void SetMapBankCommand::undo()
+{
+    if (_captured) {
+        _state->_setMapBankIndex(_mapIndex, _before);
+    }
+}
+
+void SetMapBankCommand::redo()
+{
+    if (!_captured) {
+        _before = _state->mapBankIndex(_mapIndex);
+        _captured = true;
+    }
+    _state->_setMapBankIndex(_mapIndex, _after);
+}
+
+SetRoomBankOverrideCommand::SetRoomBankOverrideCommand(
+    State* state,
+    int map_index,
+    int room_index,
+    int after_bank_index,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _mapIndex(map_index)
+    , _roomIndex(room_index)
+    , _after(after_bank_index)
+{
+    setText((_after < 0)
+            ? QObject::tr("Reset Room R%1 Charset Bank").arg(_roomIndex)
+            : QObject::tr("Set Room R%1 Charset Bank").arg(_roomIndex));
+}
+
+void SetRoomBankOverrideCommand::undo()
+{
+    if (_captured) {
+        _state->_setRoomBankOverride(_mapIndex, _roomIndex, _before);
+    }
+}
+
+void SetRoomBankOverrideCommand::redo()
+{
+    if (!_captured) {
+        _before = _state->roomBankOverride(_roomIndex, _mapIndex);
+        _captured = true;
+    }
+    _state->_setRoomBankOverride(_mapIndex, _roomIndex, _after);
 }

@@ -148,6 +148,7 @@ private slots:
     void testFormulaSheet1x1RemoveUnusedAndDuplicateChars();
     void testDuplicateTilesAndCharsGuardTileAnimationsAndCharCycles();
     void testPonytailAuditTerrainMaskPreservation();
+    void testMultiBankOptimizationActiveOnlyAndAllBanksIsolation();
 
 private:
     int _savedPalette = Palette::PEPTO;
@@ -2609,6 +2610,88 @@ void TestAssetOptimizer::testPonytailAuditTerrainMaskPreservation()
         QCOMPARE(state.terrainSets()[0].tileMasks.at(state.map()[0]).baseTerrain, uint8_t { 1U });
         QCOMPARE(state.terrainSets()[0].tileMasks.at(state.map()[1]).baseTerrain, uint8_t { 2U });
     }
+}
+
+void TestAssetOptimizer::testMultiBankOptimizationActiveOnlyAndAllBanksIsolation()
+{
+    State state;
+    state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
+    state.setMapSize(QSize(4, 1));
+    state.setTileProperties(State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 6 });
+
+    State::RoomGridConfig grid;
+    grid.enabled = true;
+    grid.roomSize = QSize(2, 1);
+    state.setRoomGridDirect(grid);
+
+    // Bank 0: tiles 1 and 2 are identical duplicates (char 1 = 0xAA); tiles 3..5 unused.
+    {
+        State::CharsetBuffer buf = state.charset();
+        std::fill_n(buf.data() + 8U, 8U, uint8_t { 0xAAU });
+        state.setCharsetBytes(buf.data(), buf.size());
+    }
+    state.setTileCharIndex(1, 0, 0, 1);
+    state.setTileCharIndex(2, 0, 0, 1);
+
+    // Bank 1 (assigned to Room 1): tiles 1 and 3 are identical duplicates (char 2 = 0x55); tiles 2,4,5 unused.
+    const int bank1 = state.addCharsetBank(QStringLiteral("Bank1"), -1, nullptr, 0, 1);
+    QCOMPARE(bank1, 1);
+    {
+        State::CharsetBuffer buf = state.charset();
+        std::fill_n(buf.data() + 16U, 8U, uint8_t { 0x55U });
+        state.setCharsetBytes(buf.data(), buf.size());
+    }
+    state.setTileCharIndex(1, 0, 0, 2);
+    state.setTileCharIndex(3, 0, 0, 2);
+
+    // Paint Room 0 (Bank 0) with tiles 1 and 2; Room 1 (Bank 1) with tiles 1 and 3.
+    state.mapPaint(QPoint(0, 0), 1, false);
+    state.mapPaint(QPoint(1, 0), 2, false);
+    state.mapPaint(QPoint(2, 0), 1, false);
+    state.mapPaint(QPoint(3, 0), 3, false);
+
+    const QImage before_render = DocumentImageRenderer::renderMap(state, 0);
+
+    // 1. Active-bank-only optimization on Bank 0 must compress Bank 0 and leave Bank 1 untouched!
+    state.setActiveBankIndex(0);
+    vchar64::AssetOptimizationOptions active_only_opts;
+    active_only_opts.removeUnusedTiles = true;
+    active_only_opts.removeDuplicateTiles = true;
+    active_only_opts.removeUnusedChars = true;
+    active_only_opts.removeDuplicateChars = true;
+    active_only_opts.keepIndexZero = true;
+    active_only_opts.optimizeAllBanks = false;
+
+    const vchar64::AssetOptimizationStats stats_active = state.optimizeAssets(active_only_opts);
+    QVERIFY(stats_active.changed);
+    QCOMPARE(state.maxTilesForBank(0), 2); // tile 0 (index 0) + 1 deduplicated tile
+    QCOMPARE(state.maxTilesForBank(1), 6); // Bank 1 completely untouched!
+    QCOMPARE(state.getTileIndexFromMap(0, QPoint(0, 0)), state.getTileIndexFromMap(0, QPoint(1, 0)));
+    QCOMPARE(state.getTileIndexFromMap(0, QPoint(2, 0)), 1);
+    QCOMPARE(state.getTileIndexFromMap(0, QPoint(3, 0)), 3);
+    QCOMPARE(DocumentImageRenderer::renderMap(state, 0), before_render);
+
+    // Undo restores Bank 0 cleanly.
+    state.undo();
+    QCOMPARE(state.maxTilesForBank(0), 6);
+    QCOMPARE(state.getTileIndexFromMap(0, QPoint(1, 0)), 2);
+
+    // 2. All-banks optimization compresses BOTH Bank 0 and Bank 1 independently!
+    vchar64::AssetOptimizationOptions all_banks_opts = active_only_opts;
+    all_banks_opts.optimizeAllBanks = true;
+    const vchar64::AssetOptimizationStats stats_all = state.optimizeAssets(all_banks_opts);
+    QVERIFY(stats_all.changed);
+    QCOMPARE(state.maxTilesForBank(0), 2);
+    QCOMPARE(state.maxTilesForBank(1), 2);
+    QCOMPARE(state.getTileIndexFromMap(0, QPoint(0, 0)), state.getTileIndexFromMap(0, QPoint(1, 0)));
+    QCOMPARE(state.getTileIndexFromMap(0, QPoint(2, 0)), state.getTileIndexFromMap(0, QPoint(3, 0)));
+    QCOMPARE(DocumentImageRenderer::renderMap(state, 0), before_render);
+
+    state.undo();
+    QCOMPARE(state.maxTilesForBank(0), 6);
+    QCOMPARE(state.maxTilesForBank(1), 6);
+    QCOMPARE(DocumentImageRenderer::renderMap(state, 0), before_render);
 }
 
 QTEST_GUILESS_MAIN(TestAssetOptimizer)

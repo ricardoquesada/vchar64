@@ -69,10 +69,13 @@ struct TileAnimation {
     uint16_t sourceTile = 0U;
     std::vector<TileAnimationFrame> frames;
     bool pingPong = false;
+    // Charset/Tileset bank index (0..31) this animation belongs to.
+    int bankIndex = 0;
 
     [[nodiscard]] bool operator==(const TileAnimation& other) const noexcept
     {
         return name == other.name
+            && bankIndex == other.bankIndex
             && sourceTile == other.sourceTile
             && frames == other.frames
             && pingPong == other.pingPong;
@@ -94,10 +97,13 @@ struct CharCycleAnimation {
     uint16_t intervalFrames = 4U;
     // When true, horizontal shifts rotate 2-bit pixel pairs instead of 1 bit.
     bool multicolor = false;
+    // Charset/Tileset bank index (0..31) this char-cycle belongs to.
+    int bankIndex = 0;
 
     [[nodiscard]] bool operator==(const CharCycleAnimation& other) const noexcept
     {
         return name == other.name
+            && bankIndex == other.bankIndex
             && charIndex == other.charIndex
             && direction == other.direction
             && intervalFrames == other.intervalFrames
@@ -151,12 +157,13 @@ struct AnimationSet {
     const TileAnimation& animation,
     uint64_t frameTick) noexcept;
 
-// Resolves the active tile index for `sourceTile` at `frameTick`, or returns
-// `sourceTile` if unanimated.
+// Resolves the active tile index for `sourceTile` in `bankIndex` at `frameTick`,
+// or returns `sourceTile` if unanimated.
 [[nodiscard]] uint16_t ResolveAnimatedTile(
     const AnimationSet& animSet,
     uint16_t sourceTile,
-    uint64_t frameTick) noexcept;
+    uint64_t frameTick,
+    int bankIndex = 0) noexcept;
 
 // Evaluates a single 8-byte glyph after applying `cycle` at `frameTick`
 // without mutating the source charset.

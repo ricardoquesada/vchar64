@@ -90,6 +90,7 @@ public:
 
 private:
     State* _state;
+    int _bankIndex = 0;
     int _tileIndex;
     int _pen;
     std::vector<uint8_t> _buffer;
@@ -125,6 +126,7 @@ private:
     State* _state;
     int _offset;
     int _mapIndex = 0;
+    int _bankIndex = 0;
     State::CopyRange _copyRange;
     std::vector<uint8_t> _copyBuffer;
     State::MapBuffer _copyMapBuffer;
@@ -166,6 +168,7 @@ private:
     State* _state;
     int _offset = 0;
     int _mapIndex = 0;
+    int _bankIndex = 0;
     State::CopyRange _copyRange;
     CharsetColorSnapshot _beforeChars { };
     MapRegionPatch _beforeMap { };
@@ -187,6 +190,7 @@ public:
 
 private:
     State* _state;
+    int _bankIndex = 0;
     int _tileIndex;
     std::vector<uint8_t> _buffer;
     std::vector<uint8_t> _afterBuffer;
@@ -202,6 +206,7 @@ public:
 
 private:
     State* _state;
+    int _bankIndex = 0;
     int _tileIndex;
 };
 
@@ -220,6 +225,7 @@ public:
 
 private:
     State* _state;
+    int _bankIndex = 0;
     int _tileIndex;
     std::vector<uint8_t> _buffer;
     std::vector<uint8_t> _afterBuffer;
@@ -241,6 +247,7 @@ public:
 
 private:
     State* _state;
+    int _bankIndex = 0;
     int _tileIndex;
     std::vector<uint8_t> _buffer;
     std::vector<uint8_t> _afterBuffer;
@@ -256,6 +263,7 @@ public:
 
 private:
     State* _state;
+    int _bankIndex = 0;
     int _tileIndex;
 };
 
@@ -268,6 +276,7 @@ public:
 
 private:
     State* _state;
+    int _bankIndex = 0;
     int _tileIndex;
 };
 
@@ -284,6 +293,7 @@ public:
 
 private:
     State* _state;
+    int _bankIndex = 0;
     int _tileIndex;
     std::vector<uint8_t> _buffer;
     std::vector<uint8_t> _afterBuffer;
@@ -299,6 +309,7 @@ public:
 
 private:
     State* _state;
+    int _bankIndex = 0;
     int _tileIndex;
 };
 
@@ -312,6 +323,7 @@ public:
 
 private:
     State* _state;
+    int _bankIndex = 0;
     int _tileIndex;
     std::vector<uint8_t> _buffer;
     std::vector<uint16_t> _oldTileRow;
@@ -345,6 +357,7 @@ public:
 
 private:
     State* _state;
+    int _bankIndex = 0;
     int _tileIndex;
     bool _mergeable;
     std::vector<CellPatch> _patches;
@@ -362,6 +375,7 @@ public:
 
 private:
     State* _state;
+    int _bankIndex = 0;
     int _sourceTileIndex = -1;
     int _insertIndex = -1;
     int _previousTileIndex = 0;
@@ -389,6 +403,7 @@ public:
 
 private:
     State* _state;
+    int _bankIndex = 0;
     int _tileIndex;
     int _previousTileIndex = 0;
     std::vector<uint16_t> _deletedChars;
@@ -431,6 +446,7 @@ public:
 
 private:
     State* _state;
+    int _bankIndex = 0;
     int _tileIndex;
     std::vector<uint16_t> _oldRow;
     std::vector<uint16_t> _newRow;
@@ -460,6 +476,8 @@ private:
     std::vector<QString> _oldTileNames;
     std::vector<vchar64::TerrainSet> _oldTerrainSets;
     vchar64::AnimationSet _oldAnimationSet;
+    std::vector<State::CharsetBank> _oldBanks;
+    int _bankIndex = 0;
     bool _captured = false;
 };
 
@@ -514,6 +532,10 @@ private:
     vchar64::AnimationSet _oldAnimationSet;
     int _oldCharIndex = 0;
     int _oldTileIndex = 0;
+    std::vector<State::CharsetBank> _oldBanks;
+    int _oldActiveBankIndex = 0;
+    std::vector<int> _oldMapBankIndices;
+    std::vector<State::RoomBankMap> _oldRoomBankOverrides;
     bool _captured = false;
 };
 
@@ -534,6 +556,7 @@ public:
 private:
     State* _state;
     int _mapIndex = 0;
+    int _bankIndex = 0;
     int _pen;
     int _old = 0;
     int _new;
@@ -850,6 +873,8 @@ private:
     QSize _oldMapSize;
     State::MapColorOverride _oldMapColorOverride;
     State::RoomColorMap _oldRoomColorOverrides;
+    int _oldMapBankIndex = 0;
+    State::RoomBankMap _oldRoomBankOverrides;
     vchar64::MapEntityLayer _oldMapEntityLayer;
     bool _captured = false;
 };
@@ -941,6 +966,7 @@ public:
 
 private:
     State* _state;
+    int _bankIndex = 0;
     int _charIndex = 0;
     uint8_t _old = 0U;
     uint8_t _new = 0U;
@@ -960,6 +986,7 @@ public:
 
 private:
     State* _state;
+    int _bankIndex = 0;
     int _tileIndex = 0;
     uint8_t _old = 0U;
     uint8_t _new = 0U;
@@ -980,6 +1007,7 @@ public:
 
 private:
     State* _state;
+    int _bankIndex = 0;
     int _tileIndex = 0;
     QString _old;
     QString _new;
@@ -1001,6 +1029,7 @@ public:
 
 private:
     State* _state;
+    int _bankIndex = 0;
     int _tileIndex = 0;
     QPoint _pixelPos;
     int _pen = 0;
@@ -1019,6 +1048,7 @@ public:
 
 private:
     State* _state;
+    int _bankIndex = 0;
     int _tileIndex = 0;
     std::vector<uint8_t> _buffer;
     std::vector<uint8_t> _afterBuffer;
@@ -1035,6 +1065,7 @@ public:
 
 private:
     State* _state;
+    int _bankIndex = 0;
     int _tileIndex = 0;
     std::vector<uint8_t> _buffer;
     bool _captured = false;
@@ -1057,6 +1088,7 @@ public:
 
 private:
     State* _state;
+    int _bankIndex = 0;
     std::vector<int> _charIndices;
     int _penA = 0;
     int _penB = 0;
@@ -1075,6 +1107,7 @@ public:
 
 private:
     State* _state;
+    int _bankIndex = 0;
     int _charA = 0;
     int _charB = 0;
     State::FullAssetSnapshot _before;
@@ -1090,6 +1123,7 @@ public:
 
 private:
     State* _state;
+    int _bankIndex = 0;
     int _tileA = 0;
     int _tileB = 0;
     State::FullAssetSnapshot _before;
@@ -1109,6 +1143,7 @@ public:
 
 private:
     State* _state;
+    int _bankIndex = 0;
     int _charIndex = 0;
     bool _isInsert = true;
     State::FullAssetSnapshot _before;
@@ -1387,6 +1422,7 @@ public:
 
 private:
     State* _state;
+    int _bankIndex = 0;
     State::CharsetBuffer _before;
     State::CharsetBuffer _after;
     bool _captured = false;
@@ -1402,6 +1438,7 @@ public:
 
 private:
     State* _state;
+    int _bankIndex = 0;
     State::TilesetSnapshot _before;
     State::TilesetSnapshot _after;
     bool _captured = false;
@@ -1417,8 +1454,131 @@ public:
 
 private:
     State* _state;
+    int _bankIndex = 0;
     std::vector<uint8_t> _before;
     std::vector<uint8_t> _after;
+    bool _captured = false;
+};
+
+// Appends a new Charset/Tileset bank and optionally assigns it to a map or room
+// atomically, restoring the prior bank list and assignment on undo().
+class AddCharsetBankCommand : public QUndoCommand {
+public:
+    AddCharsetBankCommand(
+        State* state,
+        State::CharsetBank bank,
+        int assignToMap = -1,
+        int assignToRoom = -1,
+        QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    State::CharsetBank _bank;
+    int _insertIndex = -1;
+    int _assignToMap = -1;
+    int _assignToRoom = -1;
+    int _previousActiveBank = 0;
+    int _previousMapBank = 0;
+    int _previousRoomBank = -1;
+    bool _captured = false;
+};
+
+// Deletes a Charset/Tileset bank, remapping references to Bank 0 and shifting
+// higher bank indices, with lossless restoration on undo().
+class DeleteCharsetBankCommand : public QUndoCommand {
+public:
+    DeleteCharsetBankCommand(State* state, int bankIndex, QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    int _bankIndex = 0;
+    std::vector<State::CharsetBank> _beforeBanks;
+    int _beforeActiveBank = 0;
+    std::vector<int> _beforeMapBanks;
+    std::vector<State::RoomBankMap> _beforeRoomBanks;
+    std::vector<vchar64::TerrainSet> _beforeTerrainSets;
+    vchar64::AnimationSet _beforeAnimationSet;
+    bool _captured = false;
+};
+
+// Renames a Charset/Tileset bank and restores _before on undo().
+class RenameCharsetBankCommand : public QUndoCommand {
+public:
+    RenameCharsetBankCommand(
+        State* state,
+        int bankIndex,
+        QString afterName,
+        QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    int _bankIndex = 0;
+    QString _before;
+    QString _after;
+    bool _captured = false;
+};
+
+// Reorders a Charset/Tileset bank from `fromIndex` to `toIndex`, remapping all
+// map, room, terrain, and animation references, and reverses on undo().
+class MoveCharsetBankCommand : public QUndoCommand {
+public:
+    MoveCharsetBankCommand(
+        State* state,
+        int fromIndex,
+        int toIndex,
+        QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    int _fromIndex = 0;
+    int _toIndex = 0;
+};
+
+// Sets a map's default Charset/Tileset bank index and restores _before on undo().
+class SetMapBankCommand : public QUndoCommand {
+public:
+    SetMapBankCommand(
+        State* state,
+        int mapIndex,
+        int afterBankIndex,
+        QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    int _mapIndex = 0;
+    int _before = 0;
+    int _after = 0;
+    bool _captured = false;
+};
+
+// Sets or clears (`afterBankIndex < 0`) a Room Grid room's bank override.
+class SetRoomBankOverrideCommand : public QUndoCommand {
+public:
+    SetRoomBankOverrideCommand(
+        State* state,
+        int mapIndex,
+        int roomIndex,
+        int afterBankIndex,
+        QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state;
+    int _mapIndex = 0;
+    int _roomIndex = 0;
+    int _before = -1;
+    int _after = -1;
     bool _captured = false;
 };
 

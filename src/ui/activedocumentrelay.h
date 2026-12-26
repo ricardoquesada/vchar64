@@ -82,6 +82,10 @@ signals:
     void roomGridUpdated();
     void roomColorOverridesUpdated(int mapIndex);
     void activeRoomChanged(int roomIndex);
+    void charsetBanksUpdated();
+    void activeBankChanged(int bankIndex);
+    void mapBankUpdated(int mapIndex);
+    void roomBankOverridesUpdated(int mapIndex);
     void entityLayerUpdated();
     void animationsUpdated();
     void hardwareProfileUpdated();

@@ -146,9 +146,10 @@ void TileAtlasCache::clear() noexcept
     _lastSyncedTileCount = 0;
 }
 
-void TileAtlasCache::sync(const State& state, int room_index)
+void TileAtlasCache::sync(const State& state, int room_index, int bank_index)
 {
-    const AtlasContext current = captureAtlasContext(state, room_index);
+    const AtlasContext current = captureAtlasContext(state, room_index, bank_index);
+    const int resolved_bank = current.bankIndex;
     const int tile_width = current.tileSize.width();
     const int tile_height = current.tileSize.height();
     const int max_tiles = current.tileCount;
@@ -209,7 +210,7 @@ void TileAtlasCache::sync(const State& state, int room_index)
         || shared_context_changed
         || _cachedTileTableRevision != state.tileTableRevision()
         || _charToTiles.empty()) {
-        rebuildReverseIndex(state);
+        rebuildReverseIndex(state, resolved_bank);
     }
 
     // 1. Expand per-tile dirty flags (`markTileDirty()`) across sibling tiles sharing any
@@ -235,7 +236,7 @@ void TileAtlasCache::sync(const State& state, int room_index)
             }
             for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
                 for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
-                    const int raw_char = state.getTileCharIndex(tile_index, sub_x, sub_y);
+                    const int raw_char = state.getTileCharIndexForBank(resolved_bank, tile_index, sub_x, sub_y);
                     if (raw_char >= 0 && raw_char < active_chars) {
                         const int effective_char = state.effectiveCharIndex(raw_char);
                         if (effective_char >= 0 && effective_char < active_chars) {
@@ -295,7 +296,7 @@ void TileAtlasCache::sync(const State& state, int room_index)
             if (!_dirtyTiles.test(static_cast<size_t>(tile_index))) {
                 continue;
             }
-            rasterizeTile(state, _atlas, tile_index, tile_width, tile_height, -1, room_index);
+            rasterizeTile(state, _atlas, tile_index, tile_width, tile_height, -1, room_index, resolved_bank);
             _dirtyTiles.reset(static_cast<size_t>(tile_index));
             ++synced_count;
         }
@@ -396,12 +397,14 @@ bool TileAtlasCache::isColorLayerInitialized(int color) const noexcept
 
 TileAtlasCache::AtlasContext TileAtlasCache::captureAtlasContext(
     const State& state,
-    int room_index) noexcept
+    int room_index,
+    int bank_index) noexcept
 {
+    const int resolved_bank = (bank_index >= 0) ? bank_index : state.activeBankIndex();
     const State::TileProperties tile_properties = state.getTileProperties();
     const int tile_width = std::clamp(tile_properties.size.width(), 1, State::MAX_TILE_WIDTH);
     const int tile_height = std::clamp(tile_properties.size.height(), 1, State::MAX_TILE_HEIGHT);
-    const int active_tile_count = std::clamp(state.maxTiles(), 1, kMaxTiles);
+    const int active_tile_count = std::clamp(state.maxTilesForBank(resolved_bank), 1, kMaxTiles);
     const int active_char_count = std::clamp(state.activeCharCount(), 1, State::kMaxBitmapChars);
     const auto resolve_pen = [&](int pen) noexcept -> int {
         return (room_index >= 0)
@@ -410,6 +413,7 @@ TileAtlasCache::AtlasContext TileAtlasCache::captureAtlasContext(
     };
     return AtlasContext {
         &state,
+        resolved_bank,
         Palette::activePalette(),
         QSize(tile_width, tile_height),
         std::clamp(tile_properties.interleaved, 1, State::kMaxBitmapChars),
@@ -431,6 +435,7 @@ bool TileAtlasCache::hasSharedContextChanged(
     const AtlasContext& current) noexcept
 {
     return (cached.state != current.state)
+        || (cached.bankIndex != current.bankIndex)
         || (cached.paletteIndex != current.paletteIndex)
         || (cached.tileSize != current.tileSize)
         || (cached.interleaved != current.interleaved)
@@ -454,15 +459,16 @@ bool TileAtlasCache::hasGlobalForegroundChanged(
         && (cached.globalFgColor != current.globalFgColor);
 }
 
-bool TileAtlasCache::hasContextChanged(const State& state, int room_index) const noexcept
+bool TileAtlasCache::hasContextChanged(const State& state, int room_index, int bank_index) const noexcept
 {
-    const AtlasContext current = captureAtlasContext(state, room_index);
+    const AtlasContext current = captureAtlasContext(state, room_index, bank_index);
     return hasSharedContextChanged(_cachedContext, current)
         || hasGlobalForegroundChanged(_cachedContext, current);
 }
 
-void TileAtlasCache::rebuildReverseIndex(const State& state)
+void TileAtlasCache::rebuildReverseIndex(const State& state, int bank_index)
 {
+    const int resolved_bank = (bank_index >= 0) ? bank_index : state.activeBankIndex();
     const int active_chars = std::clamp(state.activeCharCount(), 1, State::kMaxBitmapChars);
     _charToTiles.resize(static_cast<size_t>(active_chars));
     for (std::vector<uint16_t>& bucket : _charToTiles) {
@@ -472,13 +478,13 @@ void TileAtlasCache::rebuildReverseIndex(const State& state)
     const State::TileProperties tile_properties = state.getTileProperties();
     const int tile_width = std::clamp(tile_properties.size.width(), 1, State::MAX_TILE_WIDTH);
     const int tile_height = std::clamp(tile_properties.size.height(), 1, State::MAX_TILE_HEIGHT);
-    const int max_tiles = std::clamp(state.maxTiles(), 1, kMaxTiles);
+    const int max_tiles = std::clamp(state.maxTilesForBank(resolved_bank), 1, kMaxTiles);
 
     for (int tile_index = 0; tile_index < max_tiles; ++tile_index) {
         const uint16_t tile_id = static_cast<uint16_t>(tile_index);
         for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
             for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
-                const int raw_char = state.getTileCharIndex(tile_index, sub_x, sub_y);
+                const int raw_char = state.getTileCharIndexForBank(resolved_bank, tile_index, sub_x, sub_y);
                 if (raw_char < 0 || raw_char >= active_chars) {
                     continue;
                 }
@@ -504,7 +510,8 @@ void TileAtlasCache::rasterizeTile(
     int tile_width,
     int tile_height,
     int forced_foreground_color,
-    int room_index)
+    int room_index,
+    int bank_index)
 {
     if (target_atlas.isNull()) {
         return;
@@ -522,5 +529,6 @@ void TileAtlasCache::rasterizeTile(
         false,
         forced_foreground_color,
         -1,
-        room_index);
+        room_index,
+        bank_index);
 }

@@ -57,6 +57,10 @@ struct AssetOptimizationOptions {
     TileSortMode tileSortMode = TileSortMode::kNone;
     // Pins tile/char index 0 as a blank/space sentinel across all stages.
     bool keepIndexZero = true;
+    // When true on multi-bank projects, optimizes every bank independently
+    // (never merging tiles or chars across banks). When false, optimizes only
+    // the active bank.
+    bool optimizeAllBanks = false;
 };
 
 // Before/after asset metrics and conversion flags reported by

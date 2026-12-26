@@ -697,6 +697,7 @@ private slots:
     void testWave3V5Formulaic16BitClampV6ChclTextAndMnamTrailing();
     void testPonytailAuditWave1And2ImportHardening();
     void testVChar64V6RoomColorOverridesRoundTripAndRendering();
+    void testVChar64V6CharsetBanksRoundTripAndMultiBankRendering();
 };
 
 void StateImportTest::initTestCase()
@@ -6183,6 +6184,113 @@ void StateImportTest::testVChar64V6RoomColorOverridesRoundTripAndRendering()
         QCOMPARE(rendered.pixel(4, 4), Palette::getColor(15).rgba());
         QCOMPARE(rendered.pixel(20, 4), Palette::getColor(0).rgba());
     }
+}
+
+void StateImportTest::testVChar64V6CharsetBanksRoundTripAndMultiBankRendering()
+{
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    State state;
+    state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+    state.setPenColorDirect(State::PEN_BACKGROUND, 0U);
+    state.setMapSize(QSize(4, 2));
+    state.setTileProperties(State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 4 });
+
+    State::RoomGridConfig grid;
+    grid.enabled = true;
+    grid.roomSize = QSize(2, 2);
+    state.setRoomGridDirect(grid);
+
+    // Bank 0: char 1 is solid 0xFF, tile 1 -> char 1, color = 1 (White), tag = 7, name = "Sky".
+    {
+        State::CharsetBuffer buf = state.charset();
+        std::fill_n(buf.data() + 8U, 8U, uint8_t { 0xFFU });
+        state.setCharsetBytes(buf.data(), buf.size());
+    }
+    state.setTileCharIndex(1, 0, 0, 1);
+    state.setColorForPen(State::PEN_FOREGROUND, 1U, 1);
+    state.setTileTag(1, 7U);
+    state.setTileName(1, QStringLiteral("Sky"));
+    state.setCharMaterial(1, 3U);
+
+    // Add Bank 1 ("Cave", 10 tiles): char 1 is solid 0xFF, tile 1 -> char 1, color = 2 (Red), tag = 9, name = "Lava".
+    const int bank1 = state.addCharsetBank(QStringLiteral("Cave"), -1, nullptr, 0, 1);
+    QCOMPARE(bank1, 1);
+    state.setTileProperties(State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 10 });
+    {
+        State::CharsetBuffer buf = state.charset();
+        std::fill_n(buf.data() + 8U, 8U, uint8_t { 0xFFU });
+        state.setCharsetBytes(buf.data(), buf.size());
+    }
+    state.setTileCharIndex(1, 0, 0, 1);
+    state.setColorForPen(State::PEN_FOREGROUND, 2U, 1);
+    state.setTileTag(1, 9U);
+    state.setTileName(1, QStringLiteral("Lava"));
+    state.setCharMaterial(1, 5U);
+
+    // Add Bank 2 ("Wide", 300 tiles) on Map 1 to exercise 16-bit map_cell_width promotion.
+    state.mapAdd();
+    const int bank2 = state.addCharsetBank(QStringLiteral("Wide"), -1, nullptr, 1, -1);
+    QCOMPARE(bank2, 2);
+    state.setTileProperties(State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 300 });
+    state.mapPaint(QPoint(0, 0), 280, false);
+
+    // Map 0: place tile 1 in Room 0 (x=0,y=0 -> Bank 0 White) and Room 1 (x=2,y=0 -> Bank 1 Red).
+    state.setMapIndex(0);
+    state.mapPaint(QPoint(0, 0), 1, false);
+    state.mapPaint(QPoint(2, 0), 1, false);
+
+    // Attach bank-scoped terrain & animation on Bank 1.
+    vchar64::TerrainSet terrain;
+    terrain.name = QStringLiteral("CaveTerrain");
+    terrain.bankIndex = 1;
+    terrain.terrains.push_back(vchar64::TerrainEntry { QStringLiteral("Wall"), QColor(Qt::red) });
+    state.setTerrainSetsDirect({ terrain });
+
+    vchar64::AnimationSet anims;
+    anims.tileAnimations.push_back(
+        vchar64::TileAnimation { QStringLiteral("LavaPulse"), 1U, { { 1U, 6U }, { 2U, 6U } }, true, 1 });
+    anims.charCycles.push_back(
+        vchar64::CharCycleAnimation { QStringLiteral("Flow"), 1U, vchar64::CycleDirection::kDown, 4U, false, 1 });
+    state.setAnimationSetDirect(anims);
+
+    // Save while Bank 1 is active to verify Bank 0 is still written to the primary body!
+    state.setActiveBankIndex(1);
+    QCOMPARE(state.activeBankIndex(), 1);
+    const QString path = temp_dir.filePath(QStringLiteral("multi_bank_v6.vchar64proj"));
+    QVERIFY(StateExport::saveVChar64(state, path).isOk());
+
+    State loaded;
+    QVERIFY(StateImport::loadVChar64(loaded, path).isOk());
+    QCOMPARE(loaded.bankCount(), 3);
+    QCOMPARE(loaded.activeBankIndex(), 0);
+    QCOMPARE(loaded.bankName(1), QStringLiteral("Cave"));
+    QCOMPARE(loaded.bankName(2), QStringLiteral("Wide"));
+    QCOMPARE(loaded.maxTilesForBank(0), 4);
+    QCOMPARE(loaded.maxTilesForBank(1), 10);
+    QCOMPARE(loaded.maxTilesForBank(2), 300);
+    QCOMPARE(loaded.roomBankOverride(1, 0), 1);
+    QCOMPARE(loaded.mapBankIndex(1), 2);
+    QCOMPARE(loaded.getTileTagInBank(0, 1), uint8_t { 7U });
+    QCOMPARE(loaded.getTileNameInBank(0, 1), QStringLiteral("Sky"));
+    QCOMPARE(loaded.getCharMaterialInBank(0, 1), uint8_t { 3U });
+    QCOMPARE(loaded.getTileTagInBank(1, 1), uint8_t { 9U });
+    QCOMPARE(loaded.getTileNameInBank(1, 1), QStringLiteral("Lava"));
+    QCOMPARE(loaded.getCharMaterialInBank(1, 1), uint8_t { 5U });
+    QCOMPARE(loaded.getTileIndexFromMap(1, QPoint(0, 0)), 280);
+    QCOMPARE(loaded.terrainSets().size(), size_t { 1U });
+    QCOMPARE(loaded.terrainSets()[0].bankIndex, 1);
+    QCOMPARE(loaded.animationSet().tileAnimations.size(), size_t { 1U });
+    QCOMPARE(loaded.animationSet().tileAnimations[0].bankIndex, 1);
+    QCOMPARE(loaded.animationSet().charCycles.size(), size_t { 1U });
+    QCOMPARE(loaded.animationSet().charCycles[0].bankIndex, 1);
+
+    // Render Map 0: Room 0 (x=4,y=4) must render White (Bank 0) and Room 1 (x=20,y=4) Red (Bank 1)!
+    const QImage rendered = DocumentImageRenderer::renderMap(loaded, 0);
+    QCOMPARE(rendered.pixel(4, 4), Palette::getColor(1).rgba());
+    QCOMPARE(rendered.pixel(20, 4), Palette::getColor(2).rgba());
 }
 
 QTEST_GUILESS_MAIN(StateImportTest)

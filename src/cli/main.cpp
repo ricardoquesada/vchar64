@@ -248,9 +248,24 @@ int RunInfoCommand(const State& state, const QString& project_path, bool json_ou
             map_object.insert(
                 QStringLiteral("roomColorOverrides"),
                 static_cast<int>(state.roomColorOverridesForMap(map_index).size()));
+            map_object.insert(QStringLiteral("bank"), state.mapBankIndex(map_index));
+            map_object.insert(
+                QStringLiteral("roomBankOverrides"),
+                static_cast<int>(state.roomBankOverridesForMap(map_index).size()));
             map_object.insert(QStringLiteral("entities"), static_cast<int>(state.entityLayer(map_index).entities.size()));
             map_object.insert(QStringLiteral("zones"), static_cast<int>(state.entityLayer(map_index).zones.size()));
             maps_array.append(map_object);
+        }
+        if (state.bankCount() > 1 || state.hasCustomBankNames()) {
+            QJsonArray banks_array;
+            for (int b = 0; b < state.bankCount(); ++b) {
+                QJsonObject bank_object;
+                bank_object.insert(QStringLiteral("index"), b);
+                bank_object.insert(QStringLiteral("name"), state.bankName(b));
+                bank_object.insert(QStringLiteral("tiles"), state.maxTilesForBank(b));
+                banks_array.append(bank_object);
+            }
+            json_object.insert(QStringLiteral("banks"), banks_array);
         }
         json_object.insert(QStringLiteral("maps"), maps_array);
         std::cout << QJsonDocument(json_object).toJson(QJsonDocument::Indented).toStdString();
@@ -267,18 +282,32 @@ int RunInfoCommand(const State& state, const QString& project_path, bool json_ou
               << ", " << TileLayoutModeName(state.tileProperties().layoutMode) << ")\n";
     std::cout << "Anims:   " << state.animationSet().tileAnimations.size()
               << " tile, " << state.animationSet().charCycles.size() << " char-cycles\n";
+    if (state.bankCount() > 1 || state.hasCustomBankNames()) {
+        std::cout << "Banks:   " << state.bankCount() << "\n";
+        for (int b = 0; b < state.bankCount(); ++b) {
+            std::cout << "  [" << b << "] " << state.bankName(b).toStdString()
+                      << " (tiles: " << state.maxTilesForBank(b) << ")\n";
+        }
+    }
     std::cout << "Maps:    " << state.getMapCount() << "\n";
     for (int map_index = 0; map_index < state.getMapCount(); ++map_index) {
         const QSize map_size = state.getMapSize(map_index);
         const QString name = state.getMapName(map_index);
         const size_t room_override_count = state.roomColorOverridesForMap(map_index).size();
+        const size_t room_bank_count = state.roomBankOverridesForMap(map_index).size();
         std::cout << "  [" << map_index << "] "
                   << (name.isEmpty() ? QStringLiteral("Map %1").arg(map_index + 1).toStdString() : name.toStdString())
                   << " " << map_size.width() << "x" << map_size.height()
                   << " (entities: " << state.entityLayer(map_index).entities.size()
                   << ", zones: " << state.entityLayer(map_index).zones.size();
+        if (state.bankCount() > 1) {
+            std::cout << ", bank: " << state.mapBankIndex(map_index);
+        }
         if (room_override_count > 0U) {
             std::cout << ", room-colors: " << room_override_count;
+        }
+        if (room_bank_count > 0U) {
+            std::cout << ", room-banks: " << room_bank_count;
         }
         std::cout << ")\n";
     }

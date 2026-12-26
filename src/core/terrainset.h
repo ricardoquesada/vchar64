@@ -119,6 +119,8 @@ struct TerrainSet {
     // Index `i` corresponds to 1-based terrain ID `i + 1` (1..15).
     std::vector<TerrainEntry> terrains;
     std::map<uint16_t, TerrainTileMask> tileMasks;
+    // Charset/Tileset bank index (0..31) this terrain set belongs to.
+    int bankIndex = 0;
 
     // Sanitizes a terrain or set name to printable ASCII (<= 32 chars).
     [[nodiscard]] static QString sanitizeName(const QString& rawName);
@@ -146,6 +148,7 @@ struct TerrainSet {
     {
         return name == other.name
             && matchType == other.matchType
+            && bankIndex == other.bankIndex
             && emptyTile == other.emptyTile
             && terrains == other.terrains
             && tileMasks == other.tileMasks;

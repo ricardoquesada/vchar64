@@ -83,6 +83,7 @@ void CharsetImageCache::markTileDirty(const State& state, int tile_index) noexce
 const QImage& CharsetImageCache::sync(const State& state, int room_index)
 {
     const int active_palette = Palette::activePalette();
+    const int active_bank = state.activeBankIndex();
     const State::CharacterMode char_mode = state.characterMode();
     const State::ForegroundColorMode foreground_mode = state.getForegroundColorMode();
     const int active_chars = std::clamp(state.activeCharCount(), 1, State::kMaxBitmapChars);
@@ -106,6 +107,7 @@ const QImage& CharsetImageCache::sync(const State& state, int room_index)
     const bool needs_full_rebuild = _allDirty
         || _image.isNull()
         || _cachedState != &state
+        || _cachedBankIndex != active_bank
         || _cachedPaletteIndex != active_palette
         || _cachedCharacterMode != char_mode
         || _cachedFgMode != foreground_mode
@@ -123,6 +125,7 @@ const QImage& CharsetImageCache::sync(const State& state, int room_index)
             _image = _image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
         }
         _cachedState = &state;
+        _cachedBankIndex = active_bank;
         _cachedPaletteIndex = active_palette;
         _cachedCharacterMode = char_mode;
         _cachedFgMode = foreground_mode;

@@ -108,7 +108,8 @@ struct ResolvedCharColors {
     int forced_foreground_color,
     int forced_screen_color,
     int map_index = -1,
-    int room_index = -1)
+    int room_index = -1,
+    int bank_index = -1)
 {
     ResolvedCharColors colors;
     const State::ForegroundColorMode fg_mode = state.getForegroundColorMode();
@@ -116,6 +117,8 @@ struct ResolvedCharColors {
         && (forced_foreground_color < 0)
         && (fg_mode == State::FOREGROUND_COLOR_PER_CHAR_DEF);
     const bool is_per_tile = (fg_mode == State::FOREGROUND_COLOR_PER_TILE);
+    const int resolved_bank = (bank_index >= 0) ? bank_index : state.activeBankIndex();
+    const bool use_bank_override = (resolved_bank != state.activeBankIndex()) && state.supportsCharsetBanks();
 
     if (state.isBitmapHiResMode()) {
         int vmx_hi = 0;
@@ -180,11 +183,15 @@ struct ResolvedCharColors {
     const int raw_foreground = (forced_foreground_color >= 0)
         ? static_cast<int>(static_cast<unsigned int>(forced_foreground_color) & 0x0FU)
         : (use_per_char_def
-                  ? state.getColorForPenForChar(State::PEN_FOREGROUND, char_index)
+                  ? (use_bank_override
+                            ? static_cast<int>(state.getColorForCharInBank(resolved_bank, char_index))
+                            : state.getColorForPenForChar(State::PEN_FOREGROUND, char_index))
                   : (is_per_tile
-                            ? state.getColorForPen(State::PEN_FOREGROUND, tile_index)
+                            ? (use_bank_override
+                                      ? static_cast<int>(state.getColorForTileInBank(resolved_bank, tile_index))
+                                      : state.getColorForPen(State::PEN_FOREGROUND, tile_index))
                             : ResolveGlobalPenForRoom(state, State::PEN_FOREGROUND, map_index, room_index)));
-    if (forced_foreground_color >= 0) {
+    if (forced_foreground_color >= 0 || use_bank_override) {
         colors.is_multicolor = state.isMulticolorMode() && (raw_foreground >= 8);
     } else if (use_per_char_def) {
         colors.is_multicolor = state.shouldBeDisplayedInMulticolorForChar(char_index);
@@ -278,7 +285,8 @@ void BlitCharWithResolvedColors(
     int dest_pixel_x,
     int dest_pixel_y,
     int char_index,
-    const ResolvedCharColors& colors)
+    const ResolvedCharColors& colors,
+    int bank_index = -1)
 {
     if (image.isNull() || dest_pixel_x < 0 || dest_pixel_y < 0
         || dest_pixel_x + 8 > image.width() || dest_pixel_y + 8 > image.height()) {
@@ -297,7 +305,7 @@ void BlitCharWithResolvedColors(
         return;
     }
 
-    const State::CharsetBuffer& charset = state.charset();
+    const State::CharsetBuffer& charset = state.getCharsetBufferForBank(bank_index);
     const int physical_char = colors.is_ecm
         ? static_cast<int>(static_cast<unsigned int>(char_index) & 0x3FU)
         : char_index;
@@ -317,7 +325,7 @@ void BlitCharWithResolvedColors(
 }
 
 // Rasterizes all `tile_width x tile_height` sub-characters of `tile_index`
-// using optional per-room and per-map color overrides (active map when < 0).
+// using optional per-room, per-map, and per-bank overrides (active bank when < 0).
 void DrawTileToImageForMap(
     const State& state,
     QImage& image,
@@ -330,7 +338,8 @@ void DrawTileToImageForMap(
     int forced_foreground_color,
     int forced_screen_color,
     int map_index,
-    int room_index = -1)
+    int room_index = -1,
+    int bank_index = -1)
 {
     if (image.isNull()) {
         return;
@@ -348,11 +357,12 @@ void DrawTileToImageForMap(
               forced_foreground_color,
               forced_screen_color,
               map_index,
-              room_index);
+              room_index,
+              bank_index);
 
     for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
         for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
-            const int char_index = state.getTileCharIndex(tile_index, sub_x, sub_y);
+            const int char_index = state.getTileCharIndexForBank(bank_index, tile_index, sub_x, sub_y);
             const ResolvedCharColors colors = use_per_char_def
                 ? ResolveCharColors(
                       state,
@@ -362,7 +372,8 @@ void DrawTileToImageForMap(
                       forced_foreground_color,
                       forced_screen_color,
                       map_index,
-                      room_index)
+                      room_index,
+                      bank_index)
                 : shared_colors;
             BlitCharWithResolvedColors(
                 state,
@@ -370,7 +381,8 @@ void DrawTileToImageForMap(
                 dest_pixel_x + sub_x * 8,
                 dest_pixel_y + sub_y * 8,
                 char_index,
-                colors);
+                colors,
+                bank_index);
         }
     }
 }
@@ -381,14 +393,15 @@ void DrawTileToImageForMap(
     const State& state,
     int char_index,
     const ResolvedCharColors& colors,
-    QRgb overflow_background_rgb)
+    QRgb overflow_background_rgb,
+    int bank_index = -1)
 {
     if (char_index < 0 || char_index >= state.activeCharCount()) {
         return overflow_background_rgb;
     }
 
     const int physical_char = state.effectiveCharIndex(char_index);
-    const State::CharsetBuffer& charset = state.charset();
+    const State::CharsetBuffer& charset = state.getCharsetBufferForBank(bank_index);
     const size_t char_byte_base = static_cast<size_t>(physical_char) * 8U;
     if (physical_char < 0 || char_byte_base + 8U > charset.size()) {
         return overflow_background_rgb;
@@ -495,7 +508,10 @@ QImage DocumentImageRenderer::renderCharset(
     return image;
 }
 
-QImage DocumentImageRenderer::renderTileset(const State& state, bool transparent_background)
+QImage DocumentImageRenderer::renderTileset(
+    const State& state,
+    bool transparent_background,
+    int bank_index)
 {
     constexpr int kBaseCharColumns = 32;
     const State::TileProperties tile_properties = state.getTileProperties();
@@ -503,7 +519,8 @@ QImage DocumentImageRenderer::renderTileset(const State& state, bool transparent
     const int tile_height = std::clamp(tile_properties.size.height(), 1, State::MAX_TILE_HEIGHT);
 
     const int tile_columns = std::max(1, kBaseCharColumns / tile_width);
-    const int max_tiles = std::max(1, state.maxTiles());
+    const int resolved_bank = (bank_index >= 0) ? bank_index : state.activeBankIndex();
+    const int max_tiles = std::max(1, state.maxTilesForBank(resolved_bank));
     const int tile_rows = std::max(1, (max_tiles + tile_columns - 1) / tile_columns);
 
     const uint64_t width_px = static_cast<uint64_t>(tile_columns)
@@ -536,7 +553,11 @@ QImage DocumentImageRenderer::renderTileset(const State& state, bool transparent
             tile_index,
             tile_width,
             tile_height,
-            transparent_background);
+            transparent_background,
+            -1,
+            -1,
+            -1,
+            resolved_bank);
     }
     return image;
 }
@@ -587,6 +608,7 @@ QImage DocumentImageRenderer::renderMap(const State& state, int map_index, bool 
                 ? state.getScreenColorFromMap(clamped_map_index, cell_position)
                 : -1;
             const int room_index = state.roomIndexForCell(cell_position, clamped_map_index);
+            const int bank_index = state.effectiveBankForRoom(room_index, clamped_map_index);
             DrawTileToImageForMap(
                 state,
                 image,
@@ -599,7 +621,8 @@ QImage DocumentImageRenderer::renderMap(const State& state, int map_index, bool 
                 forced_foreground,
                 forced_screen_color,
                 clamped_map_index,
-                room_index);
+                room_index,
+                bank_index);
         }
     }
     return image;
@@ -726,6 +749,9 @@ void DocumentImageRenderer::drawCharGlyphToImage(
     const int room_index = has_map_coord
         ? state.roomIndexForCell(map_coord, effective_map_for_cell)
         : -1;
+    const int bank_index = has_map_coord
+        ? state.effectiveBankForRoom(room_index, effective_map_for_cell)
+        : state.activeBankIndex();
     const ResolvedCharColors colors = ResolveCharColors(
         state,
         char_index,
@@ -734,7 +760,8 @@ void DocumentImageRenderer::drawCharGlyphToImage(
         forced_foreground_color,
         forced_screen_color,
         resolved_map_index,
-        room_index);
+        room_index,
+        bank_index);
     BlitGlyphBytesWithResolvedColors(target, dest_x, dest_y, glyph_bytes, char_index, colors);
 }
 
@@ -749,7 +776,8 @@ void DocumentImageRenderer::drawTileToImage(
     bool transparent_background,
     int forced_foreground_color,
     int forced_screen_color,
-    int room_index)
+    int room_index,
+    int bank_index)
 {
     DrawTileToImageForMap(
         state,
@@ -763,7 +791,8 @@ void DocumentImageRenderer::drawTileToImage(
         forced_foreground_color,
         forced_screen_color,
         /*map_index=*/-1,
-        room_index);
+        room_index,
+        bank_index);
 }
 
 QRgb DocumentImageRenderer::sampleTileCenterPixel(
@@ -774,13 +803,14 @@ QRgb DocumentImageRenderer::sampleTileCenterPixel(
     QRgb global_background_rgb)
 {
     const int room_index = state.roomIndexForCell(map_cell);
+    const int bank_index = state.effectiveBankForRoom(room_index);
     const QRgb resolved_bg_rgb = (room_index >= 0)
         ? Palette::getColor(state.effectivePenColorForRoom(State::PEN_BACKGROUND, room_index)).rgb()
         : global_background_rgb;
     const QSize tile_size = state.getTileProperties().size;
     const int tile_width = std::max(1, tile_size.width());
     const int tile_height = std::max(1, tile_size.height());
-    const int char_index = state.getTileCharIndex(tile_index, tile_width / 2, tile_height / 2);
+    const int char_index = state.getTileCharIndexForBank(bank_index, tile_index, tile_width / 2, tile_height / 2);
     if (char_index < 0 || char_index >= state.activeCharCount()) {
         return resolved_bg_rgb;
     }
@@ -797,8 +827,9 @@ QRgb DocumentImageRenderer::sampleTileCenterPixel(
         forced_foreground_color,
         forced_screen_color,
         /*map_index=*/-1,
-        room_index);
-    return SampleCharCenterPixelWithColors(state, char_index, colors, resolved_bg_rgb);
+        room_index,
+        bank_index);
+    return SampleCharCenterPixelWithColors(state, char_index, colors, resolved_bg_rgb, bank_index);
 }
 
 void DocumentImageRenderer::rasterizeTileMicroThumbnail(
@@ -810,7 +841,8 @@ void DocumentImageRenderer::rasterizeTileMicroThumbnail(
     int forced_foreground_color,
     int forced_screen_color,
     QRgb global_background_rgb,
-    int room_index)
+    int room_index,
+    int bank_index)
 {
     if (micro_buffer.isNull()
         || tile_width <= 0 || tile_height <= 0
@@ -833,12 +865,13 @@ void DocumentImageRenderer::rasterizeTileMicroThumbnail(
               forced_foreground_color,
               forced_screen_color,
               /*map_index=*/-1,
-              room_index);
+              room_index,
+              bank_index);
 
     for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
         QRgb* const scanline = static_cast<QRgb*>(static_cast<void*>(micro_buffer.scanLine(sub_y)));
         for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
-            const int char_index = state.getTileCharIndex(tile_index, sub_x, sub_y);
+            const int char_index = state.getTileCharIndexForBank(bank_index, tile_index, sub_x, sub_y);
             const ResolvedCharColors colors = use_per_char_def
                 ? ResolveCharColors(
                       state,
@@ -848,9 +881,15 @@ void DocumentImageRenderer::rasterizeTileMicroThumbnail(
                       forced_foreground_color,
                       forced_screen_color,
                       /*map_index=*/-1,
-                      room_index)
+                      room_index,
+                      bank_index)
                 : shared_colors;
-            scanline[sub_x] = SampleCharCenterPixelWithColors(state, char_index, colors, resolved_bg_rgb);
+            scanline[sub_x] = SampleCharCenterPixelWithColors(
+                state,
+                char_index,
+                colors,
+                resolved_bg_rgb,
+                bank_index);
         }
     }
 }

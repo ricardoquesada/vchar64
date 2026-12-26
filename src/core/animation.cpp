@@ -30,7 +30,8 @@ limitations under the License.
 
 namespace {
 
-constexpr uint8_t kAnimationChunkVersion = 1U;
+constexpr uint8_t kAnimationChunkVersionV1 = 1U;
+constexpr uint8_t kAnimationChunkVersionV2 = 2U;
 constexpr int kMaxNameLength = 32;
 
 // Returns `byte_value` rotated left by `bit_count` bits (modulo 8).
@@ -105,10 +106,11 @@ uint16_t ResolveTileAnimation(
 uint16_t ResolveAnimatedTile(
     const AnimationSet& animation_set,
     uint16_t source_tile,
-    uint64_t frame_tick) noexcept
+    uint64_t frame_tick,
+    int bank_index) noexcept
 {
     for (const TileAnimation& animation : animation_set.tileAnimations) {
-        if (animation.sourceTile != source_tile || animation.frames.empty()) {
+        if (animation.bankIndex != bank_index || animation.sourceTile != source_tile || animation.frames.empty()) {
             continue;
         }
         return ResolveTileAnimation(animation, frame_tick);
@@ -163,8 +165,18 @@ std::array<uint8_t, 8> EvaluateCycledCharGlyph(
 
 QByteArray SerializeAnimationChunk(const AnimationSet& animation_set)
 {
+    const bool has_non_zero_bank = std::any_of(
+                                       animation_set.tileAnimations.begin(),
+                                       animation_set.tileAnimations.end(),
+                                       [](const TileAnimation& anim) { return anim.bankIndex != 0; })
+        || std::any_of(
+            animation_set.charCycles.begin(),
+            animation_set.charCycles.end(),
+            [](const CharCycleAnimation& cycle) { return cycle.bankIndex != 0; });
+    const uint8_t chunk_version = has_non_zero_bank ? kAnimationChunkVersionV2 : kAnimationChunkVersionV1;
+
     QByteArray payload;
-    payload.append(static_cast<char>(kAnimationChunkVersion));
+    payload.append(static_cast<char>(chunk_version));
     payload.append(static_cast<char>(static_cast<uint8_t>(animation_set.videoStandard)));
 
     const size_t tile_count = std::min(animation_set.tileAnimations.size(), AnimationSet::kMaxTileAnimations);
@@ -178,6 +190,9 @@ QByteArray SerializeAnimationChunk(const AnimationSet& animation_set)
             animation.name, static_cast<size_t>(kMaxNameLength));
         payload.append(static_cast<char>(static_cast<uint8_t>(name.size())));
         payload.append(name);
+        if (chunk_version >= kAnimationChunkVersionV2) {
+            payload.append(static_cast<char>(static_cast<uint8_t>(std::clamp(animation.bankIndex, 0, 255))));
+        }
         AppendUint16Le(payload, animation.sourceTile);
         payload.append(static_cast<char>(animation.pingPong ? 1U : 0U));
         const size_t frame_count = std::min(animation.frames.size(), AnimationSet::kMaxFramesPerAnim);
@@ -194,6 +209,9 @@ QByteArray SerializeAnimationChunk(const AnimationSet& animation_set)
             cycle.name, static_cast<size_t>(kMaxNameLength));
         payload.append(static_cast<char>(static_cast<uint8_t>(name.size())));
         payload.append(name);
+        if (chunk_version >= kAnimationChunkVersionV2) {
+            payload.append(static_cast<char>(static_cast<uint8_t>(std::clamp(cycle.bankIndex, 0, 255))));
+        }
         AppendUint16Le(payload, cycle.charIndex);
         payload.append(static_cast<char>(static_cast<uint8_t>(cycle.direction)));
         AppendUint16Le(payload, std::max<uint16_t>(1U, cycle.intervalFrames));
@@ -218,7 +236,7 @@ bool DeserializeAnimationChunk(
     uint16_t tile_count = 0U;
     uint16_t cycle_count = 0U;
     if (!ReadUint8(payload, offset, &version)
-        || version != kAnimationChunkVersion
+        || (version != kAnimationChunkVersionV1 && version != kAnimationChunkVersionV2)
         || !ReadUint8(payload, offset, &standard_raw)
         || standard_raw > static_cast<uint8_t>(VideoStandard::kNtsc60Hz)
         || !ReadUint16Le(payload, offset, &tile_count)
@@ -252,15 +270,18 @@ bool DeserializeAnimationChunk(
             offset += static_cast<size_t>(name_length);
         }
 
+        uint8_t bank_index_raw = 0U;
         uint8_t ping_pong = 0U;
         uint16_t frame_count = 0U;
-        if (!ReadUint16Le(payload, offset, &animation.sourceTile)
+        if ((version >= kAnimationChunkVersionV2 && !ReadUint8(payload, offset, &bank_index_raw))
+            || !ReadUint16Le(payload, offset, &animation.sourceTile)
             || !ReadUint8(payload, offset, &ping_pong)
             || ping_pong > 1U
             || !ReadUint16Le(payload, offset, &frame_count)
             || frame_count > AnimationSet::kMaxFramesPerAnim) {
             return false;
         }
+        animation.bankIndex = static_cast<int>(bank_index_raw);
         animation.pingPong = (ping_pong != 0U);
         animation.frames.reserve(frame_count);
         for (uint16_t frame_index = 0U; frame_index < frame_count; ++frame_index) {
@@ -298,9 +319,11 @@ bool DeserializeAnimationChunk(
             offset += static_cast<size_t>(name_length);
         }
 
+        uint8_t bank_index_raw = 0U;
         uint8_t direction_raw = 0U;
         uint8_t multicolor_raw = 0U;
-        if (!ReadUint16Le(payload, offset, &cycle.charIndex)
+        if ((version >= kAnimationChunkVersionV2 && !ReadUint8(payload, offset, &bank_index_raw))
+            || !ReadUint16Le(payload, offset, &cycle.charIndex)
             || !ReadUint8(payload, offset, &direction_raw)
             || direction_raw > static_cast<uint8_t>(CycleDirection::kRight)
             || !ReadUint16Le(payload, offset, &cycle.intervalFrames)
@@ -308,6 +331,7 @@ bool DeserializeAnimationChunk(
             || multicolor_raw > 1U) {
             return false;
         }
+        cycle.bankIndex = static_cast<int>(bank_index_raw);
         cycle.direction = static_cast<CycleDirection>(direction_raw);
         cycle.intervalFrames = std::max<uint16_t>(1U, cycle.intervalFrames);
         cycle.multicolor = (multicolor_raw != 0U);

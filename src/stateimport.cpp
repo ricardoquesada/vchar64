@@ -1070,6 +1070,248 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
     return true;
 }
 
+// Parses and validates a v6 "BNKS" multi-bank Charset/Tileset chunk payload.
+// Bank 0's binary buffers come from the primary file body; "BNKS" provides all
+// bank display names (0..bank_count-1) plus complete buffers for banks 1..N-1.
+[[nodiscard]] bool ParseCharsetBanksChunk(
+    const QByteArray& payload,
+    bool is_arbitrary,
+    int tile_width,
+    int tile_height,
+    std::vector<State::CharsetBank>* out_banks)
+{
+    if (out_banks == nullptr || payload.size() < 2) {
+        return false;
+    }
+    const uchar* const data = reinterpret_cast<const uchar*>(payload.constData());
+    const size_t total_size = static_cast<size_t>(payload.size());
+    size_t offset = 0U;
+
+    const auto read_u8 = [&](uint8_t* value) -> bool {
+        if (total_size - offset < 1U) {
+            return false;
+        }
+        *value = data[offset++];
+        return true;
+    };
+    const auto read_u16 = [&](uint16_t* value) -> bool {
+        if (total_size - offset < 2U) {
+            return false;
+        }
+        *value = qFromLittleEndian<quint16>(data + offset);
+        offset += 2U;
+        return true;
+    };
+
+    uint8_t version = 0U;
+    uint8_t bank_count = 0U;
+    if (!read_u8(&version) || version != 1U
+        || !read_u8(&bank_count)
+        || bank_count < 1U
+        || bank_count > static_cast<uint8_t>(State::kMaxCharsetBanks)) {
+        return false;
+    }
+
+    std::vector<State::CharsetBank> parsed(static_cast<size_t>(bank_count));
+    for (size_t b = 0U; b < static_cast<size_t>(bank_count); ++b) {
+        uint16_t name_bytes = 0U;
+        if (!read_u16(&name_bytes)
+            || name_bytes > 256U
+            || total_size - offset < static_cast<size_t>(name_bytes)) {
+            return false;
+        }
+        if (name_bytes > 0U) {
+            parsed[b].name = QString::fromUtf8(
+                payload.constData() + static_cast<qsizetype>(offset),
+                static_cast<qsizetype>(name_bytes))
+                                 .trimmed()
+                                 .left(State::kMaxBankNameLength);
+            offset += static_cast<size_t>(name_bytes);
+        }
+    }
+
+    const size_t tile_area = static_cast<size_t>(std::max(1, tile_width))
+        * static_cast<size_t>(std::max(1, tile_height));
+
+    for (size_t b = 1U; b < static_cast<size_t>(bank_count); ++b) {
+        State::CharsetBank& bank = parsed[b];
+        uint16_t char_count = 0U;
+        if (!read_u16(&char_count)
+            || char_count < 1U
+            || char_count > 256U) {
+            return false;
+        }
+        const size_t charset_bytes = static_cast<size_t>(char_count) * 8U;
+        if (total_size - offset < charset_bytes) {
+            return false;
+        }
+        bank.charset.assign(static_cast<size_t>(State::CHAR_BUFFER_SIZE), uint8_t { 0U });
+        std::copy_n(data + offset, charset_bytes, bank.charset.data());
+        offset += charset_bytes;
+
+        uint16_t tile_count = 0U;
+        uint16_t colors_count = 0U;
+        if (!read_u16(&tile_count)
+            || tile_count < 1U
+            || tile_count > static_cast<uint16_t>(State::kMaxArbitraryTiles)
+            || !read_u16(&colors_count)
+            || colors_count > static_cast<uint16_t>(State::kMaxArbitraryTiles)
+            || total_size - offset < static_cast<size_t>(colors_count)) {
+            return false;
+        }
+        bank.tileCount = static_cast<int>(tile_count);
+        bank.tileColors.assign(static_cast<size_t>(State::kMaxArbitraryTiles), State::TILE_COLORS_DEFAULT);
+        for (size_t i = 0U; i < static_cast<size_t>(colors_count); ++i) {
+            bank.tileColors[i] = static_cast<uint8_t>(data[offset + i] & 0x0FU);
+        }
+        offset += static_cast<size_t>(colors_count);
+        bank.tileScreenColors.assign(static_cast<size_t>(State::kMaxArbitraryTiles), State::kDefaultScreenColor);
+        bank.charColors.assign(256U, State::TILE_COLORS_DEFAULT);
+
+        if (is_arbitrary) {
+            uint8_t tt_cell_width = 0U;
+            if (!read_u8(&tt_cell_width) || (tt_cell_width != 1U && tt_cell_width != 2U)) {
+                return false;
+            }
+            const size_t entries = static_cast<size_t>(tile_count) * tile_area;
+            const size_t table_bytes = entries * static_cast<size_t>(tt_cell_width);
+            if (total_size - offset < table_bytes) {
+                return false;
+            }
+            bank.tileTable.resize(entries);
+            if (tt_cell_width == 1U) {
+                for (size_t i = 0U; i < entries; ++i) {
+                    bank.tileTable[i] = static_cast<uint16_t>(data[offset + i]);
+                }
+            } else {
+                for (size_t i = 0U; i < entries; ++i) {
+                    bank.tileTable[i] = static_cast<uint16_t>(
+                        qFromLittleEndian<quint16>(data + offset + i * 2U) & 0xFFU);
+                }
+            }
+            offset += table_bytes;
+        }
+
+        uint8_t flags = 0U;
+        if (!read_u8(&flags) || (flags & ~0x0FU) != 0U) {
+            return false;
+        }
+        if ((flags & 0x01U) != 0U) {
+            uint16_t cc_count = 0U;
+            if (!read_u16(&cc_count) || cc_count > 256U || total_size - offset < static_cast<size_t>(cc_count)) {
+                return false;
+            }
+            for (size_t i = 0U; i < static_cast<size_t>(cc_count); ++i) {
+                bank.charColors[i] = static_cast<uint8_t>(data[offset + i] & 0x0FU);
+            }
+            offset += static_cast<size_t>(cc_count);
+        }
+        if ((flags & 0x02U) != 0U) {
+            uint16_t cm_count = 0U;
+            if (!read_u16(&cm_count) || cm_count > 256U || total_size - offset < static_cast<size_t>(cm_count)) {
+                return false;
+            }
+            bank.charMaterials.resize(static_cast<size_t>(cm_count));
+            for (size_t i = 0U; i < static_cast<size_t>(cm_count); ++i) {
+                bank.charMaterials[i] = static_cast<uint8_t>(data[offset + i] & State::kMaxCharMaterial);
+            }
+            offset += static_cast<size_t>(cm_count);
+        }
+        if ((flags & 0x04U) != 0U) {
+            uint16_t tag_count = 0U;
+            if (!read_u16(&tag_count)
+                || tag_count > static_cast<uint16_t>(State::kMaxArbitraryTiles)
+                || total_size - offset < static_cast<size_t>(tag_count)) {
+                return false;
+            }
+            bank.tileTags.assign(data + offset, data + offset + static_cast<size_t>(tag_count));
+            offset += static_cast<size_t>(tag_count);
+        }
+        if ((flags & 0x08U) != 0U) {
+            uint16_t tn_count = 0U;
+            if (!read_u16(&tn_count) || tn_count > static_cast<uint16_t>(State::kMaxArbitraryTiles)) {
+                return false;
+            }
+            bank.tileNames.resize(static_cast<size_t>(tn_count));
+            for (size_t i = 0U; i < static_cast<size_t>(tn_count); ++i) {
+                uint16_t len = 0U;
+                if (!read_u16(&len) || len > 128U || total_size - offset < static_cast<size_t>(len)) {
+                    return false;
+                }
+                if (len > 0U) {
+                    bank.tileNames[i] = State::sanitizeTileName(QString::fromLatin1(
+                        payload.constData() + static_cast<qsizetype>(offset),
+                        static_cast<qsizetype>(len)));
+                    offset += static_cast<size_t>(len);
+                }
+            }
+        }
+    }
+
+    if (offset != total_size) {
+        return false;
+    }
+    *out_banks = std::move(parsed);
+    return true;
+}
+
+// Parses and validates a v6 "MBNK" per-map default bank index chunk payload.
+[[nodiscard]] bool ParseMapBanksChunk(
+    const QByteArray& payload,
+    size_t map_count,
+    std::vector<int>* out_map_banks)
+{
+    if (out_map_banks == nullptr || payload.size() < 3) {
+        return false;
+    }
+    const uchar* const data = reinterpret_cast<const uchar*>(payload.constData());
+    if (data[0] != 1U) {
+        return false;
+    }
+    const quint16 count = qFromLittleEndian<quint16>(data + 1);
+    if (static_cast<qsizetype>(3U + static_cast<size_t>(count)) != payload.size()) {
+        return false;
+    }
+    std::vector<int> parsed(map_count, 0);
+    for (size_t i = 0U; i < std::min<size_t>(map_count, static_cast<size_t>(count)); ++i) {
+        parsed[i] = static_cast<int>(data[3U + i]);
+    }
+    *out_map_banks = std::move(parsed);
+    return true;
+}
+
+// Parses and validates a v6 "RBNK" sparse per-room bank overrides chunk payload.
+[[nodiscard]] bool ParseRoomBanksChunk(
+    const QByteArray& payload,
+    size_t map_count,
+    std::vector<State::RoomBankMap>* out_room_banks)
+{
+    if (out_room_banks == nullptr || payload.size() < 5) {
+        return false;
+    }
+    const uchar* const data = reinterpret_cast<const uchar*>(payload.constData());
+    if (data[0] != 1U) {
+        return false;
+    }
+    const quint32 count = qFromLittleEndian<quint32>(data + 1);
+    if (count > 100000U || static_cast<uint64_t>(5ULL + static_cast<uint64_t>(count) * 5ULL) != static_cast<uint64_t>(payload.size())) {
+        return false;
+    }
+    std::vector<State::RoomBankMap> parsed(map_count);
+    for (quint32 i = 0U; i < count; ++i) {
+        const size_t base = 5U + static_cast<size_t>(i) * 5U;
+        const quint16 map_index = qFromLittleEndian<quint16>(data + base);
+        const quint16 room_index = qFromLittleEndian<quint16>(data + base + 2U);
+        const uint8_t bank_index = data[base + 4U];
+        if (static_cast<size_t>(map_index) >= map_count) {
+            return false;
+        }
+        parsed[static_cast<size_t>(map_index)][static_cast<int>(room_index)] = static_cast<int>(bank_index);
+    }
+    *out_room_banks = std::move(parsed);
+    return true;
+}
+
 // Parses and validates a 7-byte v6 "ROOM" Room Grid configuration chunk
 // payload into `out_config`. Returns false on invalid version, boolean flags,
 // or room dimensions outside [1..kMaxMapDim].
@@ -3079,7 +3321,10 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
         staged_maps.clear();
         staged_maps.reserve(static_cast<size_t>(num_maps));
         const bool is_16bit_map = (header.version >= 5U && v5_map_cell_width == 2U);
-        const bool clamp_to_num_tiles = true;
+        // Defer map cell clamping on v6 Character-mode files until trailing
+        // `BNKS`/`MBNK`/`RBNK` chunks are parsed so banks with more Arbitrary
+        // tiles than Bank 0 do not have their cell indices prematurely clamped.
+        const bool clamp_to_num_tiles = (header.version < 6U || is_bitmap_target);
         size_t clamped_map_cells = 0U;
 
         for (uint8_t map_index = 0U; map_index < num_maps; ++map_index) {
@@ -3214,6 +3459,12 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
     vchar64::HardwarePlatform staged_hardware_platform = vchar64::HardwarePlatform::kC64VicII;
     bool has_staged_key_map_chunk = false;
     vchar64::KeyMapConfig staged_key_map;
+    bool has_staged_banks_chunk = false;
+    std::vector<State::CharsetBank> staged_banks;
+    bool has_staged_map_banks_chunk = false;
+    std::vector<int> staged_map_banks;
+    bool has_staged_room_banks_chunk = false;
+    std::vector<State::RoomBankMap> staged_room_banks;
     if (v6_has_metadata_chunks) {
         size_t metadata_chunk_count = 0U;
         size_t unrecognized_chunk_count = 0U;
@@ -3322,9 +3573,12 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                 }
                 has_staged_material_palette_chunk = true;
             } else if (std::memcmp(chunk_header.data(), "TRRN", 4) == 0) {
+                const int terrain_tile_bound = is_bitmap_target
+                    ? v5_num_tiles
+                    : std::max(v5_num_tiles, State::kMaxArbitraryTiles);
                 if (!vchar64::DeserializeTerrainSetsChunk(
                         chunk_payload,
-                        v5_num_tiles,
+                        terrain_tile_bound,
                         &staged_terrain_sets)) {
                     return vchar64::Result<vchar64::ImportReport>::err(
                         vchar64::ErrorCode::FileReadFailed,
@@ -3377,10 +3631,13 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                 }
                 has_staged_export_options_chunk = true;
             } else if (std::memcmp(chunk_header.data(), "ANIM", 4) == 0) {
+                const int anim_tile_bound = is_bitmap_target
+                    ? v5_num_tiles
+                    : std::max(v5_num_tiles, State::kMaxArbitraryTiles);
                 if (!vchar64::DeserializeAnimationChunk(
                         chunk_payload,
                         &staged_animations,
-                        v5_num_tiles,
+                        anim_tile_bound,
                         effective_chars)) {
                     return vchar64::Result<vchar64::ImportReport>::err(
                         vchar64::ErrorCode::FileReadFailed,
@@ -3403,6 +3660,44 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                         QStringLiteral("Malformed VChar64 v6 KMAP metadata chunk"));
                 }
                 has_staged_key_map_chunk = true;
+            } else if (std::memcmp(chunk_header.data(), "BNKS", 4) == 0) {
+                if (!is_bitmap_target) {
+                    if (!ParseCharsetBanksChunk(
+                            chunk_payload,
+                            staged_layout_mode == State::TILE_LAYOUT_ARBITRARY,
+                            tile_width,
+                            tile_height,
+                            &staged_banks)) {
+                        return vchar64::Result<vchar64::ImportReport>::err(
+                            vchar64::ErrorCode::FileReadFailed,
+                            QStringLiteral("Malformed VChar64 v6 BNKS metadata chunk"));
+                    }
+                    has_staged_banks_chunk = true;
+                }
+            } else if (std::memcmp(chunk_header.data(), "MBNK", 4) == 0) {
+                if (!is_bitmap_target) {
+                    if (!ParseMapBanksChunk(
+                            chunk_payload,
+                            static_cast<size_t>(num_maps),
+                            &staged_map_banks)) {
+                        return vchar64::Result<vchar64::ImportReport>::err(
+                            vchar64::ErrorCode::FileReadFailed,
+                            QStringLiteral("Malformed VChar64 v6 MBNK metadata chunk"));
+                    }
+                    has_staged_map_banks_chunk = true;
+                }
+            } else if (std::memcmp(chunk_header.data(), "RBNK", 4) == 0) {
+                if (!is_bitmap_target) {
+                    if (!ParseRoomBanksChunk(
+                            chunk_payload,
+                            static_cast<size_t>(num_maps),
+                            &staged_room_banks)) {
+                        return vchar64::Result<vchar64::ImportReport>::err(
+                            vchar64::ErrorCode::FileReadFailed,
+                            QStringLiteral("Malformed VChar64 v6 RBNK metadata chunk"));
+                    }
+                    has_staged_room_banks_chunk = true;
+                }
             } else {
                 ++unrecognized_chunk_count;
             }
@@ -3491,6 +3786,33 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
         staged_export_properties.rleCompressMap = staged_export_options.rle_compress_map;
         staged_export_properties.bundleSingleFile = staged_export_options.bundle_single_file;
         staged_export_properties.entitySortOrder = staged_export_options.entity_sort_order;
+    }
+
+    // Preserve unclamped map cells when trailing multi-bank chunks are present
+    // because Bank 1..N may have larger Arbitrary tile counts than Bank 0.
+    // For single-bank v6 Character-mode files, apply the deferred clamp now.
+    const bool preserve_multi_bank_maps = !is_bitmap_target
+        && (has_staged_banks_chunk || has_staged_map_banks_chunk || has_staged_room_banks_chunk);
+    std::vector<State::MapBuffer> raw_multi_bank_maps;
+    if (preserve_multi_bank_maps) {
+        raw_multi_bank_maps = staged_maps;
+    } else if (header.version >= 6U && !is_bitmap_target) {
+        size_t deferred_clamped = 0U;
+        for (State::MapBuffer& map_buf : staged_maps) {
+            for (uint16_t& tile_index : map_buf) {
+                if (tile_index >= static_cast<uint16_t>(v5_num_tiles)) {
+                    tile_index = static_cast<uint16_t>(v5_num_tiles - 1);
+                    ++deferred_clamped;
+                }
+            }
+        }
+        if (deferred_clamped > 0U) {
+            report.warnings.append(
+                QStringLiteral("Clamped %1 VChar64 v%2 map cell(s) exceeding tile count %3.")
+                    .arg(deferred_clamped)
+                    .arg(header.version)
+                    .arg(v5_num_tiles));
+        }
     }
 
     const State::TileProperties tile_properties = (header.version >= 5U && staged_layout_mode == State::TILE_LAYOUT_ARBITRARY)
@@ -3607,6 +3929,16 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
     }
     if (has_staged_key_map_chunk) {
         state.setKeyMapConfigDirect(staged_key_map);
+    }
+    if (!is_bitmap_target && (has_staged_banks_chunk || has_staged_map_banks_chunk || has_staged_room_banks_chunk)) {
+        if (staged_banks.empty()) {
+            staged_banks.resize(1U);
+        }
+        state.setCharsetBanksDirect(
+            std::move(staged_banks),
+            std::move(staged_map_banks),
+            std::move(staged_room_banks),
+            raw_multi_bank_maps.empty() ? nullptr : &raw_multi_bank_maps);
     }
 
     report.bytesRead = bytes_consumed;

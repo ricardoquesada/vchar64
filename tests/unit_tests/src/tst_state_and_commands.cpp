@@ -241,6 +241,7 @@ private slots:
     void testWave3BitmapToTextCleanupNoexceptRelayAndUtilities();
     void testPonytailAuditWave2StateFixes();
     void testPerRoomColorOverridesUndoAndMapLifecycle();
+    void testCharsetBanksCascadeUndoBitmapFlattenAndMetadata();
 };
 
 void TestStateAndCommands::initTestCase()
@@ -9959,6 +9960,120 @@ void TestStateAndCommands::testPerRoomColorOverridesUndoAndMapLifecycle()
     QVERIFY(!state.hasRoomColorOverrides(1));
     state.undo();
     QVERIFY(state.hasRoomColorOverrides(1));
+}
+
+void TestStateAndCommands::testCharsetBanksCascadeUndoBitmapFlattenAndMetadata()
+{
+    State state;
+    state.resetCharsetBuffer();
+    state.clearUndoStack();
+    QVERIFY(state.supportsCharsetBanks());
+    QCOMPARE(state.bankCount(), 1);
+    QCOMPARE(state.activeBankIndex(), 0);
+
+    // Paint a distinctive pattern into Bank 0 char 1.
+    state.tilePaint(1, QPoint(0, 0), State::PEN_FOREGROUND, false);
+    const uint8_t bank0_byte0 = state.charset()[8U];
+    QCOMPARE(bank0_byte0, uint8_t { 0x80U });
+
+    // Enable 4x2 Room Grid on a 8x2 map -> 2 rooms (R0: x=0..3, R1: x=4..7).
+    state.setMapSize(QSize(8, 2));
+    State::RoomGridConfig grid;
+    grid.enabled = true;
+    grid.roomSize = QSize(4, 2);
+    state.setRoomGrid(grid);
+
+    // Duplicate Bank 0 -> Bank 1 ("Underground") and assign to Map 0, Room 1 atomically.
+    const int bank1 = state.addCharsetBank(QStringLiteral("Underground"), 0, nullptr, 0, 1);
+    QCOMPARE(bank1, 1);
+    QCOMPARE(state.bankCount(), 2);
+    QCOMPARE(state.bankName(1), QStringLiteral("Underground"));
+    QCOMPARE(state.effectiveBankForRoom(0, 0), 0);
+    QCOMPARE(state.effectiveBankForRoom(1, 0), 1);
+    QCOMPARE(state.effectiveBankForCell(QPoint(1, 0), 0), 0);
+    QCOMPARE(state.effectiveBankForCell(QPoint(5, 0), 0), 1);
+    QCOMPARE(state.activeBankIndex(), 1);
+
+    // Edit Bank 1 char 1 -> Bank 0 char 1 must stay untouched.
+    state.tilePaint(1, QPoint(7, 0), State::PEN_FOREGROUND, false);
+    QCOMPARE(state.getCharsetBufferForBank(1)[8U], uint8_t { 0x81U });
+    QCOMPARE(state.getCharsetBufferForBank(0)[8U], uint8_t { 0x80U });
+
+    // Switch back to Bank 0 and undo -> must auto-switch to Bank 1 and revert the pixel!
+    state.setActiveBankIndex(0);
+    QCOMPARE(state.activeBankIndex(), 0);
+    state.undo();
+    QCOMPARE(state.activeBankIndex(), 1);
+    QCOMPARE(state.getCharsetBufferForBank(1)[8U], uint8_t { 0x80U });
+    state.redo();
+    QCOMPARE(state.activeBankIndex(), 1);
+    QCOMPARE(state.getCharsetBufferForBank(1)[8U], uint8_t { 0x81U });
+
+    // Add a blank Bank 2 ("Castle") and assign Map 1's default to Bank 2.
+    state.mapAdd();
+    QCOMPARE(state.getMapCount(), 2);
+    const int bank2 = state.addCharsetBank(QStringLiteral("Castle"), -1, nullptr, 1, -1);
+    QCOMPARE(bank2, 2);
+    QCOMPARE(state.bankCount(), 3);
+    QCOMPARE(state.mapBankIndex(1), 2);
+    QCOMPARE(state.effectiveBankForRoom(0, 1), 2);
+
+    // Rename Bank 2 and undo/redo.
+    state.renameCharsetBank(2, QStringLiteral("Dungeon"));
+    QCOMPARE(state.bankName(2), QStringLiteral("Dungeon"));
+    state.undo();
+    QCOMPARE(state.bankName(2), QStringLiteral("Castle"));
+    state.redo();
+    QCOMPARE(state.bankName(2), QStringLiteral("Dungeon"));
+
+    // Attach bank-scoped TerrainSet and TileAnimation to Bank 1.
+    vchar64::TerrainSet ts;
+    ts.name = QStringLiteral("CaveWalls");
+    ts.bankIndex = 1;
+    ts.terrains.push_back(vchar64::TerrainEntry { QStringLiteral("Rock"), QColor(Qt::gray) });
+    state.setTerrainSets({ ts });
+    vchar64::AnimationSet anims;
+    anims.tileAnimations.push_back(
+        vchar64::TileAnimation { QStringLiteral("Torch"), 1U, { { 1U, 4U }, { 2U, 4U } }, false, 1 });
+    state.setAnimationSet(anims);
+
+    // Move Bank 1 -> index 2: Room 1 on Map 0, TerrainSet, and Animation must follow to index 2!
+    state.moveCharsetBank(1, 2);
+    QCOMPARE(state.bankName(2), QStringLiteral("Underground"));
+    QCOMPARE(state.bankName(1), QStringLiteral("Dungeon"));
+    QCOMPARE(state.roomBankOverride(1, 0), 2);
+    QCOMPARE(state.mapBankIndex(1), 1);
+    QCOMPARE(state.terrainSets()[0].bankIndex, 2);
+    QCOMPARE(state.animationSet().tileAnimations[0].bankIndex, 2);
+    state.undo();
+    QCOMPARE(state.roomBankOverride(1, 0), 1);
+    QCOMPARE(state.mapBankIndex(1), 2);
+    QCOMPARE(state.terrainSets()[0].bankIndex, 1);
+
+    // Switch Character Mode -> Bitmap Mode flattens extra banks to Bank 0; undo restores all 3 banks!
+    state.setCharacterMode(State::CHARACTER_MODE_BITMAP_HIRES);
+    QVERIFY(!state.supportsCharsetBanks());
+    QCOMPARE(state.bankCount(), 1);
+    QCOMPARE(state.activeBankIndex(), 0);
+    state.undo();
+    QVERIFY(state.supportsCharsetBanks());
+    QCOMPARE(state.bankCount(), 3);
+    QCOMPARE(state.bankName(1), QStringLiteral("Underground"));
+    QCOMPARE(state.roomBankOverride(1, 0), 1);
+    QCOMPARE(state.mapBankIndex(1), 2);
+
+    // Deleting Bank 1 remaps Room 1, TerrainSet, and Animation to Bank 0; undo restores cleanly!
+    QCOMPARE(state.bankReferenceCount(1), 1);
+    state.deleteCharsetBank(1);
+    QCOMPARE(state.bankCount(), 2);
+    QCOMPARE(state.effectiveBankForRoom(1, 0), 0);
+    QCOMPARE(state.mapBankIndex(1), 1); // old Bank 2 shifted to Bank 1
+    QCOMPARE(state.terrainSets()[0].bankIndex, 0);
+    state.undo();
+    QCOMPARE(state.bankCount(), 3);
+    QCOMPARE(state.roomBankOverride(1, 0), 1);
+    QCOMPARE(state.mapBankIndex(1), 2);
+    QCOMPARE(state.terrainSets()[0].bankIndex, 1);
 }
 
 QTEST_GUILESS_MAIN(TestStateAndCommands)
