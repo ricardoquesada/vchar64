@@ -5346,143 +5346,88 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QVERIFY(!state.roomGrid().enabled);
     }
 
-    // 20. Maniac Mansion (SCUMM v0 C64 EasyFlash — All 52 Rooms across 2 Multi-Bank
-    //     Multi-Map Native VIC-II Text Multicolor Projects:
-    //     Mansion 32 rooms/32 banks & Lab/Cutscenes 20 rooms/20 banks;
+    // 20. Maniac Mansion (SCUMM v0 C64 EasyFlash — All 52 Rooms in 1 Unified Multi-Bank
+    //     Multi-Map Native VIC-II Text Multicolor Project: 52 Rooms / 52 Banks,
     //     256-Char $D800 Charset per Bank, Per-Cell Color RAM, Per-Room MCOL Palettes,
-    //     Variable Room Widths (40..200 x 17), No Room Grid)
+    //     Variable Room Widths 40..200 x 17, No Room Grid)
     {
-        struct ManiacCollectionExpectation {
-            const char* filename;
-            int room_count;
-            const char* first_map_name;
-            QSize first_map_size;
-            uint8_t base_bg;
-            uint8_t base_mc1;
-            uint8_t base_mc2;
-            int sample_map_index;
-            const char* sample_map_name;
-            QSize sample_map_size;
-            uint8_t sample_mc1;
-            uint8_t sample_mc2;
-            const char* last_map_name;
-            QSize last_map_size;
-            uint8_t last_mc1;
-            uint8_t last_mc2;
-        };
-        const std::array<ManiacCollectionExpectation, 2> maniac_collections { {
-            {
-                "/game_maniac_mansion_mansion_multi_charset_multimap.vchar64proj",
-                32,
-                "Front of Mansion",
-                QSize(160, 17),
-                0x00U,
-                0x09U,
-                0x0CU,
-                4,
-                "Kitchen",
-                QSize(80, 17),
-                0x0EU,
-                0x09U,
-                "Attic Wiring",
-                QSize(40, 17),
-                0x09U,
-                0x0BU,
-            },
-            {
-                "/game_maniac_mansion_lab_and_cutscenes_multi_charset_multimap.vchar64proj",
-                20,
-                "Secret Lab Entry",
-                QSize(52, 17),
-                0x00U,
-                0x0EU,
-                0x0CU,
-                6,
-                "Title Banner",
-                QSize(200, 17),
-                0x07U,
-                0x04U,
-                "Save and Load Menu",
-                QSize(40, 17),
-                0x0BU,
-                0x0AU,
-            },
-        } };
-
-        for (const ManiacCollectionExpectation& col : maniac_collections) {
-            const QString project_path = examples_dir + QString::fromLatin1(col.filename);
-            QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
-            State state;
-            const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
-            QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
-            QCOMPARE(state.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
-            QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR);
-            QCOMPARE(state.activeCharCount(), 256);
-            QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_FORMULA);
-            QCOMPARE(state.tileProperties().size, QSize(1, 1));
-            QCOMPARE(state.bankCount(), col.room_count);
-            QCOMPARE(state.getMapCount(), col.room_count);
-            for (int i = 0; i < col.room_count; ++i) {
-                QCOMPARE(state.mapBankIndex(i), i);
-                QCOMPARE(state.bankName(i), state.getMapName(i));
-            }
-            QCOMPARE(state.getMapName(0), QString::fromLatin1(col.first_map_name));
-            QCOMPARE(state.getMapSize(0), col.first_map_size);
-            QCOMPARE(state.basePenColor(State::PEN_BACKGROUND), col.base_bg);
-            QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR1), col.base_mc1);
-            QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR2), col.base_mc2);
-
-            QCOMPARE(state.getMapName(col.sample_map_index), QString::fromLatin1(col.sample_map_name));
-            QCOMPARE(state.getMapSize(col.sample_map_index), col.sample_map_size);
-            QVERIFY(state.mapColorOverride(col.sample_map_index).enabled);
-            QCOMPARE(state.mapColorOverride(col.sample_map_index).penColors[State::PEN_MULTICOLOR1], col.sample_mc1);
-            QCOMPARE(state.mapColorOverride(col.sample_map_index).penColors[State::PEN_MULTICOLOR2], col.sample_mc2);
-
-            const int last_index = col.room_count - 1;
-            QCOMPARE(state.getMapName(last_index), QString::fromLatin1(col.last_map_name));
-            QCOMPARE(state.getMapSize(last_index), col.last_map_size);
-            QVERIFY(state.mapColorOverride(last_index).enabled);
-            QCOMPARE(state.mapColorOverride(last_index).penColors[State::PEN_MULTICOLOR1], col.last_mc1);
-            QCOMPARE(state.mapColorOverride(last_index).penColors[State::PEN_MULTICOLOR2], col.last_mc2);
-            QVERIFY(state.getCharsetBufferForBank(0) != state.getCharsetBufferForBank(col.sample_map_index));
-            QVERIFY(!state.roomGrid().enabled);
+        const QString project_path = examples_dir
+            + QStringLiteral("/game_maniac_mansion_multi_charset_multimap.vchar64proj");
+        QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
+        State state;
+        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
+        QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR);
+        QCOMPARE(state.activeCharCount(), 256);
+        QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_FORMULA);
+        QCOMPARE(state.tileProperties().size, QSize(1, 1));
+        QCOMPARE(state.bankCount(), 52);
+        QCOMPARE(state.getMapCount(), 52);
+        for (int i = 0; i < 52; ++i) {
+            QCOMPARE(state.mapBankIndex(i), i);
+            QCOMPARE(state.bankName(i), state.getMapName(i));
         }
+        QCOMPARE(state.getMapName(0), QStringLiteral("Front of Mansion"));
+        QCOMPARE(state.getMapSize(0), QSize(160, 17));
+        QCOMPARE(state.basePenColor(State::PEN_BACKGROUND), uint8_t { 0x00U });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR1), uint8_t { 0x09U });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR2), uint8_t { 0x0CU });
+
+        QCOMPARE(state.getMapName(4), QStringLiteral("Kitchen"));
+        QCOMPARE(state.getMapSize(4), QSize(80, 17));
+        QVERIFY(state.mapColorOverride(4).enabled);
+        QCOMPARE(state.mapColorOverride(4).penColors[State::PEN_MULTICOLOR1], uint8_t { 0x0EU });
+        QCOMPARE(state.mapColorOverride(4).penColors[State::PEN_MULTICOLOR2], uint8_t { 0x09U });
+
+        // Seam across former Part 1 -> Part 2 (Map 32 Secret Lab Entry, Map 38 Title Banner, Map 51 Save Menu)
+        QCOMPARE(state.getMapName(32), QStringLiteral("Secret Lab Entry"));
+        QCOMPARE(state.getMapSize(32), QSize(52, 17));
+        QVERIFY(state.mapColorOverride(32).enabled);
+        QCOMPARE(state.mapColorOverride(32).penColors[State::PEN_MULTICOLOR1], uint8_t { 0x0EU });
+        QCOMPARE(state.mapColorOverride(32).penColors[State::PEN_MULTICOLOR2], uint8_t { 0x0CU });
+
+        QCOMPARE(state.getMapName(38), QStringLiteral("Title Banner"));
+        QCOMPARE(state.getMapSize(38), QSize(200, 17));
+        QVERIFY(state.mapColorOverride(38).enabled);
+        QCOMPARE(state.mapColorOverride(38).penColors[State::PEN_MULTICOLOR1], uint8_t { 0x07U });
+        QCOMPARE(state.mapColorOverride(38).penColors[State::PEN_MULTICOLOR2], uint8_t { 0x04U });
+
+        QCOMPARE(state.getMapName(51), QStringLiteral("Save and Load Menu"));
+        QCOMPARE(state.getMapSize(51), QSize(40, 17));
+        QVERIFY(state.mapColorOverride(51).enabled);
+        QCOMPARE(state.mapColorOverride(51).penColors[State::PEN_MULTICOLOR1], uint8_t { 0x0BU });
+        QCOMPARE(state.mapColorOverride(51).penColors[State::PEN_MULTICOLOR2], uint8_t { 0x0AU });
+        QVERIFY(state.getCharsetBufferForBank(0) != state.getCharsetBufferForBank(32));
+        QVERIFY(!state.roomGrid().enabled);
 
         // Regression: FOREGROUND_COLOR_PER_CHAR multi-bank rendering via
         // TileAtlasCache::atlasImageForColor() must rasterize the active map's
         // bank (Bank 2 Living Room) instead of falling back to Bank 0 (Front of
         // Mansion) when bank_index == -1.
-        {
-            const QString mansion_path = examples_dir
-                + QStringLiteral("/game_maniac_mansion_mansion_multi_charset_multimap.vchar64proj");
-            State state;
-            const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, mansion_path);
-            QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+        TileAtlasCache atlas_cache;
+        atlas_cache.sync(state);
+        const QImage& front_color_layer = atlas_cache.atlasImageForColor(state, 0x0A);
+        QVERIFY(!front_color_layer.isNull());
 
-            TileAtlasCache atlas_cache;
-            atlas_cache.sync(state);
-            const QImage& front_color_layer = atlas_cache.atlasImageForColor(state, 0x0A);
-            QVERIFY(!front_color_layer.isNull());
+        state.setMapIndex(2); // Living Room (Bank 2, MC1=$09, MC2=$0A)
+        QCOMPARE(state.activeBankIndex(), 2);
+        QCOMPARE(state.getCharsetBufferForBank(-1), state.getCharsetBufferForBank(2));
 
-            state.setMapIndex(2); // Living Room (Bank 2, MC1=$09, MC2=$0A)
-            QCOMPARE(state.activeBankIndex(), 2);
-            QCOMPARE(state.getCharsetBufferForBank(-1), state.getCharsetBufferForBank(2));
+        atlas_cache.sync(state);
+        const QImage& living_color_layer = atlas_cache.atlasImageForColor(state, 0x0A);
+        QVERIFY(!living_color_layer.isNull());
 
-            atlas_cache.sync(state);
-            const QImage& living_color_layer = atlas_cache.atlasImageForColor(state, 0x0A);
-            QVERIFY(!living_color_layer.isNull());
-
-            // In Living Room (Bank 2), char 0x05 is vertical pink/brown stripes
-            // (0x99 = bit-pairs 10, 01, 10, 01 => MC2, MC1, MC2, MC1 on every row),
-            // whereas in Bank 0 (Front of Mansion) row 1 of char 0x05 is 0x00 (BG).
-            const QRect tile5_rect = atlas_cache.sourceRectForTile(5);
-            const QRgb mc1_rgb = Palette::getColor(0x09).rgba();
-            const QRgb mc2_rgb = Palette::getColor(0x0A).rgba();
-            QCOMPARE(living_color_layer.pixel(tile5_rect.left() + 0, tile5_rect.top() + 1), mc2_rgb);
-            QCOMPARE(living_color_layer.pixel(tile5_rect.left() + 2, tile5_rect.top() + 1), mc1_rgb);
-            QCOMPARE(living_color_layer.pixel(tile5_rect.left() + 4, tile5_rect.top() + 1), mc2_rgb);
-            QCOMPARE(living_color_layer.pixel(tile5_rect.left() + 6, tile5_rect.top() + 1), mc1_rgb);
-        }
+        // In Living Room (Bank 2), char 0x05 is vertical pink/brown stripes
+        // (0x99 = bit-pairs 10, 01, 10, 01 => MC2, MC1, MC2, MC1 on every row),
+        // whereas in Bank 0 (Front of Mansion) row 1 of char 0x05 is 0x00 (BG).
+        const QRect tile5_rect = atlas_cache.sourceRectForTile(5);
+        const QRgb mc1_rgb = Palette::getColor(0x09).rgba();
+        const QRgb mc2_rgb = Palette::getColor(0x0A).rgba();
+        QCOMPARE(living_color_layer.pixel(tile5_rect.left() + 0, tile5_rect.top() + 1), mc2_rgb);
+        QCOMPARE(living_color_layer.pixel(tile5_rect.left() + 2, tile5_rect.top() + 1), mc1_rgb);
+        QCOMPARE(living_color_layer.pixel(tile5_rect.left() + 4, tile5_rect.top() + 1), mc2_rgb);
+        QCOMPARE(living_color_layer.pixel(tile5_rect.left() + 6, tile5_rect.top() + 1), mc1_rgb);
     }
 
     // 21. Bubble Bobble (Pure Native C64 Character Multicolor Multi-Bank Multi-Map:
@@ -5631,6 +5576,151 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QCOMPARE(state.effectiveBankForRoom(10, 0), 1);
         QCOMPARE(state.effectiveBankForRoom(18, 0), 2);
         QCOMPARE(state.effectiveBankForRoom(19, 0), 1);
+    }
+
+    // 25. Zak McKracken and the Alien Mindbenders (SCUMM v1 C64 EasyFlash — All 56 Graphical
+    //     Rooms in 1 Unified Multi-Bank Multi-Map Native VIC-II Text Multicolor Project:
+    //     56 Rooms / 56 Banks, 256-Char $D800 Charset per Bank, Per-Cell Color RAM,
+    //     Per-Room MCOL Palettes, Variable Widths 40..120 x 16, No Room Grid)
+    {
+        const QString project_path = examples_dir
+            + QStringLiteral("/game_zak_mckracken_multi_charset_multimap.vchar64proj");
+        QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
+        State state;
+        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
+        QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR);
+        QCOMPARE(state.activeCharCount(), 256);
+        QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_FORMULA);
+        QCOMPARE(state.tileProperties().size, QSize(1, 1));
+        QCOMPARE(state.bankCount(), 56);
+        QCOMPARE(state.getMapCount(), 56);
+        for (int i = 0; i < 56; ++i) {
+            QCOMPARE(state.mapBankIndex(i), i);
+            QCOMPARE(state.bankName(i), state.getMapName(i));
+        }
+        QCOMPARE(state.getMapName(0), QStringLiteral("Zak's Bedroom"));
+        QCOMPARE(state.getMapSize(0), QSize(40, 16));
+        QCOMPARE(state.basePenColor(State::PEN_BACKGROUND), uint8_t { 0x00U });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR1), uint8_t { 0x08U });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR2), uint8_t { 0x09U });
+
+        QCOMPARE(state.getMapName(10), QStringLiteral("Biplane (Divine Wind)"));
+        QCOMPARE(state.getMapSize(10), QSize(80, 16));
+        QVERIFY(state.mapColorOverride(10).enabled);
+        QCOMPARE(state.mapColorOverride(10).penColors[State::PEN_MULTICOLOR1], uint8_t { 0x0EU });
+        QCOMPARE(state.mapColorOverride(10).penColors[State::PEN_MULTICOLOR2], uint8_t { 0x02U });
+
+        // Seam across former Earth -> Mars/Cutscenes (Map 31 Mars Surface, Map 47 Lucasfilm, Map 55 Save Menu)
+        QCOMPARE(state.getMapName(31), QStringLiteral("Mars Surface"));
+        QCOMPARE(state.getMapSize(31), QSize(110, 16));
+        QVERIFY(state.mapColorOverride(31).enabled);
+        QCOMPARE(state.mapColorOverride(31).penColors[State::PEN_MULTICOLOR1], uint8_t { 0x08U });
+        QCOMPARE(state.mapColorOverride(31).penColors[State::PEN_MULTICOLOR2], uint8_t { 0x0AU });
+
+        QCOMPARE(state.getMapName(47), QStringLiteral("Lucasfilm & News Desk"));
+        QCOMPARE(state.getMapSize(47), QSize(80, 16));
+        QVERIFY(state.mapColorOverride(47).enabled);
+        QCOMPARE(state.mapColorOverride(47).penColors[State::PEN_MULTICOLOR1], uint8_t { 0x0EU });
+        QCOMPARE(state.mapColorOverride(47).penColors[State::PEN_MULTICOLOR2], uint8_t { 0x06U });
+
+        QCOMPARE(state.getMapName(55), QStringLiteral("Save and Load Menu"));
+        QCOMPARE(state.getMapSize(55), QSize(40, 16));
+        QCOMPARE(state.getCharsetBufferForBank(0) != state.getCharsetBufferForBank(31), true);
+        QVERIFY(!state.roomGrid().enabled);
+    }
+
+    // 26. Cauldron II: The Pumpkin Strikes Back (1986 Palace Software: All 128 Connected
+    //     Castle Rooms on a 9x26 Room Grid, Native VIC-II Text Multicolor, 256 4x4 Arbitrary
+    //     Metatiles from $1700, 11 Exact Lossless Charset Banks via DSATUR Packing of
+    //     $7000/$7800 + $B5A7 Opcode-02 Patch Chains, FOREGROUND_COLOR_PER_CHAR_DEF with
+    //     Per-Bank $1500/$1600 CHCL Colors, 44 RCOL Palettes & 98 RBNK Overrides)
+    {
+        const QString project_path = examples_dir
+            + QStringLiteral("/game_cauldron2_castle_multi_charset_4x4_room_grid.vchar64proj");
+        QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
+        State state;
+        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
+        QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        QCOMPARE(state.activeCharCount(), 256);
+        QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_ARBITRARY);
+        QCOMPARE(state.tileProperties().size, QSize(4, 4));
+        QCOMPARE(state.maxTiles(), 256);
+        QCOMPARE(state.getMapCount(), 1);
+        QCOMPARE(state.getMapName(0), QStringLiteral("Cauldron II Castle"));
+        QCOMPARE(state.getMapSize(0), QSize(90, 130));
+        QCOMPARE(state.bankCount(), 11);
+        QCOMPARE(state.bankName(0), QStringLiteral("Castle Stone #1"));
+        QCOMPARE(state.bankName(5), QStringLiteral("Interior & Forest"));
+        QCOMPARE(state.basePenColor(State::PEN_BACKGROUND), uint8_t { 0x00U });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR1), uint8_t { 0x01U });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR2), uint8_t { 0x0CU });
+        QVERIFY(state.roomGrid().enabled);
+        QCOMPARE(state.roomGrid().roomSize, QSize(10, 5));
+        QCOMPARE(static_cast<int>(state.roomColorOverridesForMap(0).size()), 44);
+        QCOMPARE(static_cast<int>(state.roomBankOverridesForMap(0).size()), 98);
+        // Start room (game Room 56 at grid cell gx=4, gy=14 => room 130): pal=$23, bank 5
+        QCOMPARE(state.effectiveBankForRoom(130, 0), 5);
+        QCOMPARE(state.effectivePenColorForRoom(State::PEN_MULTICOLOR1, 130, 0), uint8_t { 0x02U });
+        QCOMPARE(state.effectivePenColorForRoom(State::PEN_MULTICOLOR2, 130, 0), uint8_t { 0x03U });
+        // Left forest outside moat (game Room 52 at grid cell gx=0, gy=22 => room 198): pal=$58, bank 5
+        QCOMPARE(state.effectiveBankForRoom(198, 0), 5);
+        QCOMPARE(state.effectivePenColorForRoom(State::PEN_MULTICOLOR1, 198, 0), uint8_t { 0x05U });
+        QCOMPARE(state.effectivePenColorForRoom(State::PEN_MULTICOLOR2, 198, 0), uint8_t { 0x08U });
+        QVERIFY(state.getCharsetBufferForBank(0) != state.getCharsetBufferForBank(5));
+        QVERIFY(state.getCharColorsForBank(0) != state.getCharColorsForBank(5));
+    }
+
+    // 27. Impossible Mission (1984 Epyx: All 32 Puzzle Rooms 40x25 + Elevator Corridor 40x15
+    //     + Pocket Computer HUD 40x10 across 4 Shared Charset Banks — $5000 Puzzle Rooms,
+    //     $5000+$375D Music Rooms 18 & 28, $4800 Elevator Corridor, $5800 Pocket Computer HUD;
+    //     Native VIC-II Text Multicolor, FOREGROUND_COLOR_PER_CHAR, Per-Room MCOL Palettes)
+    {
+        const QString project_path = examples_dir
+            + QStringLiteral("/game_impossible_mission_multi_charset_multimap.vchar64proj");
+        QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
+        State state;
+        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
+        QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR);
+        QCOMPARE(state.activeCharCount(), 256);
+        QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_FORMULA);
+        QCOMPARE(state.tileProperties().size, QSize(1, 1));
+        QCOMPARE(state.bankCount(), 4);
+        QCOMPARE(state.bankName(0), QStringLiteral("Puzzle Rooms"));
+        QCOMPARE(state.bankName(1), QStringLiteral("Music Rooms"));
+        QCOMPARE(state.bankName(2), QStringLiteral("Elevator Corridor"));
+        QCOMPARE(state.bankName(3), QStringLiteral("Pocket Computer HUD"));
+        QCOMPARE(state.getMapCount(), 34);
+        QCOMPARE(state.getMapName(0), QStringLiteral("Room 01"));
+        QCOMPARE(state.getMapSize(0), QSize(40, 25));
+        QCOMPARE(state.mapBankIndex(0), 0);
+        QCOMPARE(state.basePenColor(State::PEN_BACKGROUND), uint8_t { 0x07U });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR1), uint8_t { 0x01U });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR2), uint8_t { 0x0AU });
+        // Music Rooms 18 & 28 (indices 17 & 27) use Bank 1 ($5000 + $375D patch)
+        QCOMPARE(state.getMapName(17), QStringLiteral("Room 18 (Music)"));
+        QCOMPARE(state.mapBankIndex(17), 1);
+        QVERIFY(state.mapColorOverride(17).enabled);
+        QCOMPARE(state.mapColorOverride(17).penColors[State::PEN_BACKGROUND], uint8_t { 0x03U });
+        QCOMPARE(state.getMapName(27), QStringLiteral("Room 28 (Music)"));
+        QCOMPARE(state.mapBankIndex(27), 1);
+        // Live Elevator Corridor (40x15, Bank 2) & Pocket Computer HUD (40x10, Bank 3)
+        QCOMPARE(state.getMapName(32), QStringLiteral("Elevator Corridor"));
+        QCOMPARE(state.getMapSize(32), QSize(40, 15));
+        QCOMPARE(state.mapBankIndex(32), 2);
+        QCOMPARE(state.mapColorOverride(32).penColors[State::PEN_BACKGROUND], uint8_t { 0x0CU });
+        QCOMPARE(state.getMapName(33), QStringLiteral("Pocket Computer HUD"));
+        QCOMPARE(state.getMapSize(33), QSize(40, 10));
+        QCOMPARE(state.mapBankIndex(33), 3);
+        QCOMPARE(state.mapColorOverride(33).penColors[State::PEN_BACKGROUND], uint8_t { 0x00U });
+        QVERIFY(state.getCharsetBufferForBank(0) != state.getCharsetBufferForBank(1));
+        QVERIFY(state.getCharsetBufferForBank(2) != state.getCharsetBufferForBank(3));
+        QVERIFY(!state.roomGrid().enabled);
     }
 }
 
