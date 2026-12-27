@@ -5722,6 +5722,44 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QVERIFY(state.getCharsetBufferForBank(2) != state.getCharsetBufferForBank(3));
         QVERIFY(!state.roomGrid().enabled);
     }
+
+    // 25. Rescuing Orc (60-Room 12x5 Metroidvania World: 256-Char Master Charset
+    //     from $6B7E, 86 2x1 Arbitrary Metatiles, FOREGROUND_COLOR_PER_CHAR_DEF
+    //     from $6A7E, Native VIC-II Text Multicolor, 20x22-Tile Room Grid)
+    {
+        const QString project_path = examples_dir
+            + QStringLiteral("/game_rescuing_orc_charset_2x1_room_grid.vchar64proj");
+        QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
+        State state;
+        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
+        QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        QCOMPARE(state.activeCharCount(), 256);
+        QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_ARBITRARY);
+        QCOMPARE(state.tileProperties().size, QSize(2, 1));
+        QCOMPARE(state.maxTiles(), 86);
+        QCOMPARE(state.getMapCount(), 1);
+        QCOMPARE(state.getMapName(0), QStringLiteral("World (12x5 Rooms)"));
+        QCOMPARE(state.getMapSize(0), QSize(240, 110));
+        QCOMPARE(state.basePenColor(State::PEN_BACKGROUND), uint8_t { 0x00U });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR1), uint8_t { 0x01U });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR2), uint8_t { 0x0CU });
+        QCOMPARE(state.basePenColor(State::PEN_FOREGROUND), uint8_t { 0x0FU });
+        // Verify authentic per-char Color RAM attributes ($6A7E) across biomes and props.
+        QCOMPARE(state.charColors()[0x40], uint8_t { 0x0EU });
+        QCOMPARE(state.charColors()[0x62], uint8_t { 0x0DU });
+        QCOMPARE(state.charColors()[0x80], uint8_t { 0x0BU });
+        QCOMPARE(state.charColors()[0xE4], uint8_t { 0x0FU });
+        // Verify tile names (TLNM) and 12x5 Room Grid (20x22 tiles = 40x22 chars per room).
+        QCOMPARE(state.tileNames().size(), size_t { 86 });
+        QCOMPARE(state.tileNames()[0], QStringLiteral("Empty"));
+        QCOMPARE(state.tileNames()[22], QStringLiteral("Forest Grass Top"));
+        QCOMPARE(state.tileNames()[75], QStringLiteral("Torch Sconce"));
+        QVERIFY(state.roomGrid().enabled);
+        QCOMPARE(state.roomGrid().roomSize, QSize(20, 22));
+        QVERIFY(state.roomGrid().showRoomIndices);
+    }
 }
 
 void TestGuiWorkflows::testExternalCommandsMacroQuotingAndSafety()
