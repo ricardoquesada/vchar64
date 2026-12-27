@@ -101,6 +101,7 @@ limitations under the License.
 #include <QTextBrowser>
 #include <QTimer>
 #include <QToolButton>
+#include <QTreeWidget>
 #include <QUndoStack>
 #include <QVariant>
 #include <QWheelEvent>
@@ -153,6 +154,7 @@ limitations under the License.
 #include "preferences.h"
 #include "preferencesdialog.h"
 #include "selectcolordialog.h"
+#include "shortcutsdialog.h"
 #include "state.h"
 #include "stateexport.h"
 #include "stateimport.h"
@@ -2079,6 +2081,7 @@ private slots:
     void testMapPropertiesPerRoomColorsAndCanvasRendering();
     void testCharsetBanksDockProgressiveDisclosureDialogsAndCanvas();
     void testViceDialogMultiCharsetSelectionAndBankMerge();
+    void testHelpMenuLinksAndShortcutsDialog();
     void testCaptureDocumentationScreenshots();
 
 private:
@@ -11149,6 +11152,77 @@ void TestGuiWorkflows::testViceDialogMultiCharsetSelectionAndBankMerge()
         QCOMPARE(merge_target.bankCount(), 1);
         QCOMPARE(merge_target.activeBankIndex(), 0);
     }
+}
+
+void TestGuiWorkflows::testHelpMenuLinksAndShortcutsDialog()
+{
+    MainWindow* const main_window = MainWindow::getInstance();
+    QVERIFY(main_window != nullptr);
+
+    QMenu* const help_menu = main_window->findChild<QMenu*>(QStringLiteral("menuHelp"));
+    QAction* const doc_action = main_window->findChild<QAction*>(QStringLiteral("actionDocumentation"));
+    QAction* const examples_action = main_window->findChild<QAction*>(QStringLiteral("actionExamples"));
+    QAction* const shortcuts_action = main_window->findChild<QAction*>(QStringLiteral("actionKeyboardShortcuts"));
+    QAction* const bug_action = main_window->findChild<QAction*>(QStringLiteral("actionReportBug"));
+    QVERIFY(help_menu && doc_action && examples_action && shortcuts_action && bug_action);
+
+    QCOMPARE(doc_action->toolTip(), QStringLiteral("https://retro.moe/vchar64/"));
+    QCOMPARE(examples_action->toolTip(), QStringLiteral("https://retro.moe/vchar64/examples/"));
+
+    const QList<QAction*> actions = help_menu->actions();
+    const qsizetype doc_idx = actions.indexOf(doc_action);
+    const qsizetype examples_idx = actions.indexOf(examples_action);
+    const qsizetype shortcuts_idx = actions.indexOf(shortcuts_action);
+    const qsizetype bug_idx = actions.indexOf(bug_action);
+    QVERIFY(doc_idx >= 0);
+    QVERIFY(examples_idx == doc_idx + 1);
+    QVERIFY(shortcuts_idx == examples_idx + 1);
+    QVERIFY(bug_idx == shortcuts_idx + 1);
+
+    ShortcutsDialog dialog(main_window);
+    dialog.show();
+    QApplication::processEvents();
+
+    QTreeWidget* const tree = dialog.findChild<QTreeWidget*>();
+    QLineEdit* const filter_edit = dialog.findChild<QLineEdit*>();
+    QVERIFY(tree != nullptr);
+    QVERIFY(filter_edit != nullptr);
+    QCOMPARE(tree->topLevelItemCount(), 6);
+
+    bool found_room_grid = false;
+    bool found_pen_keys = false;
+    bool found_vice_scrub = false;
+    bool found_lowercase = false;
+    for (int cat = 0; cat < tree->topLevelItemCount(); ++cat) {
+        QTreeWidgetItem* const category = tree->topLevelItem(cat);
+        for (int row = 0; row < category->childCount(); ++row) {
+            const QString action_text = category->child(row)->text(0);
+            if (action_text.contains(QStringLiteral("Room Palette & Bank"))) {
+                found_room_grid = true;
+            } else if (action_text.contains(QStringLiteral("Paint Pixel with Pen 1"))) {
+                found_pen_keys = true;
+            } else if (action_text.contains(QStringLiteral("Scrub Active RAM Address"))) {
+                found_vice_scrub = true;
+            } else if (action_text.contains(QStringLiteral("New C64 Lowercase Project"))) {
+                found_lowercase = true;
+            }
+        }
+    }
+    QVERIFY(found_room_grid);
+    QVERIFY(found_pen_keys);
+    QVERIFY(found_vice_scrub);
+    QVERIFY(found_lowercase);
+
+    // Filter narrows visible categories cleanly.
+    filter_edit->setText(QStringLiteral("Room Grid"));
+    QApplication::processEvents();
+    int visible_categories = 0;
+    for (int cat = 0; cat < tree->topLevelItemCount(); ++cat) {
+        if (!tree->topLevelItem(cat)->isHidden()) {
+            ++visible_categories;
+        }
+    }
+    QCOMPARE(visible_categories, 1);
 }
 
 QTEST_MAIN(TestGuiWorkflows)

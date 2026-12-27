@@ -402,6 +402,7 @@ private slots:
     void on_actionUndo_triggered();
     void on_actionRedo_triggered();
     void on_actionDocumentation_triggered();
+    void on_actionExamples_triggered();
     void on_actionNext_Tile_triggered();
     void on_actionPrevious_Tile_triggered();
     void on_actionImportVICESnapshot_triggered();

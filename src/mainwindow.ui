@@ -109,6 +109,7 @@
     <addaction name="actionAbout"/>
     <addaction name="actionAboutQt"/>
     <addaction name="actionDocumentation"/>
+    <addaction name="actionExamples"/>
     <addaction name="actionReportBug"/>
     <addaction name="separator"/>
    </widget>
@@ -1036,6 +1037,11 @@
    </property>
    <property name="text">
     <string>Documentation</string>
+   </property>
+  </action>
+  <action name="actionExamples">
+   <property name="text">
+    <string>Examples</string>
    </property>
   </action>
   <action name="actionNext_Tile">

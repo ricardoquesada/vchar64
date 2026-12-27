@@ -39,6 +39,7 @@ Open a live-filterable copy of this reference anytime inside VChar64 via **`Help
 | **Text Mode** | ++t++ or ++ctrl+shift+t++ |
 | **Toggle Material Vision Overlay** | ++m++ |
 | **Select Same Tile Across Map** | ++s++ |
+| **Clear Cell or Selection** | ++backspace++ / ++delete++ |
 | **Exit Text Mode / Clear Selection or Highlights** | ++esc++ |
 | **Select Word** *(Text Mode)* | Double-click |
 | **Eyedropper / Capture Multi-Tile Stamp** | Right-click / Right-drag |
@@ -48,6 +49,8 @@ Open a live-filterable copy of this reference anytime inside VChar64 via **`Help
 | **Extend Selection** *(Select / Text Mode)* | ++shift++ + Click / ++shift++ + Arrow keys |
 | **Stamp Active Tile** *(Select / Paint Mode)* | ++space++ |
 | **Enter Tile Index** *(Select / Text Mode)* | ++alt++ + Digits |
+| **Select Room Palette & Bank** *(Room Grid)* | Click `R{N}` Badge |
+| **Edit Room Properties** *(Room Grid)* | Double-click `R{N}` Badge |
 | **Next Map** | ++ctrl+shift+page-down++ |
 | **Previous Map** | ++ctrl+shift+page-up++ |
 
@@ -58,8 +61,10 @@ Open a live-filterable copy of this reference anytime inside VChar64 via **`Help
 | Action | Shortcut / Gesture |
 | :--- | :--- |
 | **Paint / Clear Pixel** | Left-click / Right-click |
+| **Paint Pixel with Pen `1–5`** | ++1++ .. ++5++ |
 | **Reference-Corrected Swap Char / Tile** | ++ctrl++ + Click *(in Charset / Tileset)* |
-| **Move Cursor / Toggle Pixel** | Arrow keys / ++space++ |
+| **Move Cursor / Cycle Pixel Pen** | Arrow keys / ++space++ |
+| **Assign Active Char** *(Tile Compose Mode)* | ++space++ / ++enter++ |
 | **Next Tile** | ++ctrl+right++ |
 | **Previous Tile** | ++ctrl+left++ |
 | **Tile Properties** | ++ctrl+t++ |
@@ -87,12 +92,23 @@ Open a live-filterable copy of this reference anytime inside VChar64 via **`Help
 
 ---
 
+## VICE Snapshot Studio
+
+| Action | Shortcut / Gesture |
+| :--- | :--- |
+| **Scrub Active RAM Address** | ++alt++ + Scroll |
+| **Cross-Link Screen Cell to Charset** | Click Screen RAM Cell |
+| **Draw / Clear Non-Destructive Map Crop** | Drag *(Crop Mode)* / Right-click |
+
+---
+
 ## Project, Clipboard & Build Tools
 
 | Action | Shortcut |
 | :--- | :--- |
 | **New Empty Project** | ++ctrl+n++ |
 | **New C64 Uppercase Project** | ++ctrl+shift+n++ |
+| **New C64 Lowercase Project** | ++meta+ctrl+n++ |
 | **Open File or Project** | ++ctrl+o++ |
 | **Save Project** | ++ctrl+s++ |
 | **Save Project As** | ++ctrl+shift+s++ |
@@ -103,3 +119,4 @@ Open a live-filterable copy of this reference anytime inside VChar64 via **`Help
 | **Paste Tile References Only** | ++ctrl+shift+v++ |
 | **Close / Close All** | ++ctrl+w++ / ++ctrl+shift+w++ |
 | **Preferences** | ++ctrl+comma++ *(++cmd+comma++ on macOS)* |
+| **Quit / Exit** | ++ctrl+q++ |

@@ -174,6 +174,7 @@ void ShortcutsDialog::populateShortcuts()
         tr("T / %1").arg(NativeShortcut(QStringLiteral("Ctrl+Shift+T"))));
     AddShortcutRow(map_editing, tr("Toggle Material Vision Overlay"), tr("M"));
     AddShortcutRow(map_editing, tr("Select Same Tile Across Map"), tr("S"));
+    AddShortcutRow(map_editing, tr("Clear Cell or Selection"), tr("Backspace / Delete"));
     AddShortcutRow(map_editing, tr("Exit Text Mode / Clear Selection or Highlights"), tr("Esc"));
     AddShortcutRow(map_editing, tr("Select Word (Text Mode)"), tr("Double-click"));
     AddShortcutRow(map_editing, tr("Eyedropper / Capture Multi-Tile Stamp"), tr("Right-click / Right-drag"));
@@ -183,14 +184,18 @@ void ShortcutsDialog::populateShortcuts()
     AddShortcutRow(map_editing, tr("Extend Selection (Select / Text Mode)"), tr("Shift + Click / Shift + Arrow keys"));
     AddShortcutRow(map_editing, tr("Stamp Active Tile (Select / Paint Mode)"), tr("Space"));
     AddShortcutRow(map_editing, tr("Enter Tile Index (Select / Text Mode)"), tr("Alt + Digits"));
+    AddShortcutRow(map_editing, tr("Select Room Palette & Bank (Room Grid)"), tr("Click R{N} Badge"));
+    AddShortcutRow(map_editing, tr("Edit Room Properties (Room Grid)"), tr("Double-click R{N} Badge"));
     AddShortcutRow(map_editing, tr("Next Map"), NativeShortcut(QStringLiteral("Ctrl+Shift+PgDown")));
     AddShortcutRow(map_editing, tr("Previous Map"), NativeShortcut(QStringLiteral("Ctrl+Shift+PgUp")));
 
     // Tile Inspector & Transforms.
     QTreeWidgetItem* const tile_inspector = AddCategoryItem(_treeWidget, tr("Tile Inspector & Transforms"));
     AddShortcutRow(tile_inspector, tr("Paint / Erase Pixel"), tr("Left-click / Right-click"));
+    AddShortcutRow(tile_inspector, tr("Paint Pixel with Pen 1–5"), tr("1..5"));
     AddShortcutRow(tile_inspector, tr("Reference-Corrected Swap Char / Tile"), tr("%1 + Click (Charset / Tileset)").arg(PrimaryModifierLabel()));
-    AddShortcutRow(tile_inspector, tr("Move Cursor / Toggle Pixel"), tr("Arrow keys / Space"));
+    AddShortcutRow(tile_inspector, tr("Move Cursor / Cycle Pixel Pen"), tr("Arrow keys / Space"));
+    AddShortcutRow(tile_inspector, tr("Assign Active Char (Tile Compose Mode)"), tr("Space / Enter"));
     AddShortcutRow(tile_inspector, tr("Next Tile"), NativeShortcut(QStringLiteral("Ctrl+Right")));
     AddShortcutRow(tile_inspector, tr("Previous Tile"), NativeShortcut(QStringLiteral("Ctrl+Left")));
     AddShortcutRow(tile_inspector, tr("Tile Properties"), NativeShortcut(QStringLiteral("Ctrl+T")));
@@ -217,10 +222,17 @@ void ShortcutsDialog::populateShortcuts()
     AddShortcutRow(colors_modes, tr("Multicolor Mode"), NativeShortcut(QStringLiteral("Ctrl+M")));
     AddShortcutRow(colors_modes, tr("Extended Color Mode"), NativeShortcut(QStringLiteral("Ctrl+Shift+M")));
 
+    // VICE Snapshot Studio.
+    QTreeWidgetItem* const vice_studio = AddCategoryItem(_treeWidget, tr("VICE Snapshot Studio"));
+    AddShortcutRow(vice_studio, tr("Scrub Active RAM Address"), tr("Alt + Scroll"));
+    AddShortcutRow(vice_studio, tr("Cross-Link Screen Cell to Charset"), tr("Click Screen RAM Cell"));
+    AddShortcutRow(vice_studio, tr("Draw / Clear Non-Destructive Map Crop"), tr("Drag (Crop Mode) / Right-click"));
+
     // Project & Clipboard.
     QTreeWidgetItem* const project_edit = AddCategoryItem(_treeWidget, tr("Project & Clipboard"));
     AddShortcutRow(project_edit, tr("New Empty Project"), NativeShortcut(QStringLiteral("Ctrl+N")));
     AddShortcutRow(project_edit, tr("New C64 Uppercase Project"), NativeShortcut(QStringLiteral("Ctrl+Shift+N")));
+    AddShortcutRow(project_edit, tr("New C64 Lowercase Project"), NativeShortcut(QStringLiteral("Meta+Ctrl+N")));
     AddShortcutRow(project_edit, tr("Open File or Project"), NativeShortcut(QStringLiteral("Ctrl+O")));
     AddShortcutRow(project_edit, tr("Save Project"), NativeShortcut(QStringLiteral("Ctrl+S")));
     AddShortcutRow(project_edit, tr("Save Project As"), NativeShortcut(QStringLiteral("Ctrl+Shift+S")));
@@ -238,4 +250,5 @@ void ShortcutsDialog::populateShortcuts()
     AddShortcutRow(project_edit, tr("Close / Close All"),
         tr("%1 / %2").arg(NativeShortcut(QStringLiteral("Ctrl+W")), NativeShortcut(QStringLiteral("Ctrl+Shift+W"))));
     AddShortcutRow(project_edit, tr("Preferences"), NativeStandardShortcut(QKeySequence::Preferences));
+    AddShortcutRow(project_edit, tr("Quit / Exit"), NativeShortcut(QStringLiteral("Ctrl+Q")));
 }

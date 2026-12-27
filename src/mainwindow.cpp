@@ -1499,8 +1499,12 @@ void MainWindow::createActions()
         pasteFromClipboard(true);
     });
 
-    // Help -> Keyboard Shortcuts reference dialog & non-blocking Check for Updates.
+    // Help -> Documentation & Examples tooltips, Keyboard Shortcuts dialog, and Check for Updates.
+    _ui->actionDocumentation->setToolTip(QStringLiteral("https://retro.moe/vchar64/"));
+    _ui->actionExamples->setToolTip(QStringLiteral("https://retro.moe/vchar64/examples/"));
+
     auto* const shortcuts_action = new QAction(tr("Keyboard Shortcuts..."), this);
+    shortcuts_action->setObjectName(QStringLiteral("actionKeyboardShortcuts"));
     _ui->menuHelp->insertAction(_ui->actionReportBug, shortcuts_action);
     connect(shortcuts_action, &QAction::triggered, this, [this]() {
         ShortcutsDialog dialog(this);
@@ -6264,7 +6268,12 @@ void MainWindow::on_actionRedo_triggered()
 
 void MainWindow::on_actionDocumentation_triggered()
 {
-    QDesktopServices::openUrl(QUrl(QStringLiteral("https://github.com/ricardoquesada/vchar64/wiki/Documentation")));
+    QDesktopServices::openUrl(QUrl(QStringLiteral("https://retro.moe/vchar64/")));
+}
+
+void MainWindow::on_actionExamples_triggered()
+{
+    QDesktopServices::openUrl(QUrl(QStringLiteral("https://retro.moe/vchar64/examples/")));
 }
 
 void MainWindow::on_actionNext_Tile_triggered()
