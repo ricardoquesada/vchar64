@@ -305,7 +305,8 @@ void BlitCharWithResolvedColors(
         return;
     }
 
-    const State::CharsetBuffer& charset = state.getCharsetBufferForBank(bank_index);
+    const int resolved_bank = (bank_index >= 0) ? bank_index : state.activeBankIndex();
+    const State::CharsetBuffer& charset = state.getCharsetBufferForBank(resolved_bank);
     const int physical_char = colors.is_ecm
         ? static_cast<int>(static_cast<unsigned int>(char_index) & 0x3FU)
         : char_index;
@@ -345,6 +346,7 @@ void DrawTileToImageForMap(
         return;
     }
 
+    const int resolved_bank = (bank_index >= 0) ? bank_index : state.activeBankIndex();
     const bool use_per_char_def = (forced_foreground_color < 0)
         && (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF);
     const ResolvedCharColors shared_colors = use_per_char_def
@@ -358,11 +360,11 @@ void DrawTileToImageForMap(
               forced_screen_color,
               map_index,
               room_index,
-              bank_index);
+              resolved_bank);
 
     for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
         for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
-            const int char_index = state.getTileCharIndexForBank(bank_index, tile_index, sub_x, sub_y);
+            const int char_index = state.getTileCharIndexForBank(resolved_bank, tile_index, sub_x, sub_y);
             const ResolvedCharColors colors = use_per_char_def
                 ? ResolveCharColors(
                       state,
@@ -373,7 +375,7 @@ void DrawTileToImageForMap(
                       forced_screen_color,
                       map_index,
                       room_index,
-                      bank_index)
+                      resolved_bank)
                 : shared_colors;
             BlitCharWithResolvedColors(
                 state,
@@ -382,7 +384,7 @@ void DrawTileToImageForMap(
                 dest_pixel_y + sub_y * 8,
                 char_index,
                 colors,
-                bank_index);
+                resolved_bank);
         }
     }
 }
@@ -401,7 +403,8 @@ void DrawTileToImageForMap(
     }
 
     const int physical_char = state.effectiveCharIndex(char_index);
-    const State::CharsetBuffer& charset = state.getCharsetBufferForBank(bank_index);
+    const int resolved_bank = (bank_index >= 0) ? bank_index : state.activeBankIndex();
+    const State::CharsetBuffer& charset = state.getCharsetBufferForBank(resolved_bank);
     const size_t char_byte_base = static_cast<size_t>(physical_char) * 8U;
     if (physical_char < 0 || char_byte_base + 8U > charset.size()) {
         return overflow_background_rgb;
@@ -850,6 +853,7 @@ void DocumentImageRenderer::rasterizeTileMicroThumbnail(
         return;
     }
 
+    const int resolved_bank = (bank_index >= 0) ? bank_index : state.activeBankIndex();
     const QRgb resolved_bg_rgb = (room_index >= 0)
         ? Palette::getColor(state.effectivePenColorForRoom(State::PEN_BACKGROUND, room_index)).rgb()
         : global_background_rgb;
@@ -866,12 +870,12 @@ void DocumentImageRenderer::rasterizeTileMicroThumbnail(
               forced_screen_color,
               /*map_index=*/-1,
               room_index,
-              bank_index);
+              resolved_bank);
 
     for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
         QRgb* const scanline = static_cast<QRgb*>(static_cast<void*>(micro_buffer.scanLine(sub_y)));
         for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
-            const int char_index = state.getTileCharIndexForBank(bank_index, tile_index, sub_x, sub_y);
+            const int char_index = state.getTileCharIndexForBank(resolved_bank, tile_index, sub_x, sub_y);
             const ResolvedCharColors colors = use_per_char_def
                 ? ResolveCharColors(
                       state,
@@ -882,14 +886,14 @@ void DocumentImageRenderer::rasterizeTileMicroThumbnail(
                       forced_screen_color,
                       /*map_index=*/-1,
                       room_index,
-                      bank_index)
+                      resolved_bank)
                 : shared_colors;
             scanline[sub_x] = SampleCharCenterPixelWithColors(
                 state,
                 char_index,
                 colors,
                 resolved_bg_rgb,
-                bank_index);
+                resolved_bank);
         }
     }
 }

@@ -361,7 +361,9 @@ const QImage& TileAtlasCache::atlasImageForColor(const State& state, int color)
                 tile_index,
                 tile_width,
                 tile_height,
-                static_cast<int>(color_index));
+                static_cast<int>(color_index),
+                /*room_index=*/-1,
+                _cachedContext.bankIndex);
         }
         layer.dirty_tiles.reset();
     }

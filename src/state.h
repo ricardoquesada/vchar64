@@ -1152,7 +1152,8 @@ public:
     [[nodiscard]] int bankReferenceCount(int bankIndex) const noexcept;
 
     // Bank-indexed O(1) const asset getters for multi-bank rendering, export,
-    // and optimization. Out-of-range `bankIndex` clamps safely to Bank 0.
+    // and optimization. Negative `bankIndex` resolves to `_activeBankIndex`;
+    // out-of-range positive `bankIndex` clamps safely to Bank 0.
     [[nodiscard]] const CharsetBuffer& getCharsetBufferForBank(int bankIndex) const noexcept;
     [[nodiscard]] const TileColorsBuffer& getTileColorsForBank(int bankIndex) const noexcept;
     [[nodiscard]] const CharColorsBuffer& getCharColorsForBank(int bankIndex) const noexcept;

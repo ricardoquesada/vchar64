@@ -702,8 +702,8 @@ void MapWidget::onMapSizeUpdated()
 void MapWidget::onMapIndexUpdated(int map_index)
 {
     Q_UNUSED(map_index)
-    // Reset transient drag/selection state on map switch, but keep _atlasCache
-    // intact because all maps share the same charset, tile size, and colors.
+    // Reset transient drag/selection state on map switch. TileAtlasCache::sync()
+    // automatically invalidates when the active bank or map color override changes.
     _draggingContent = false;
     _capturingStamp = false;
     _draggingRect = false;

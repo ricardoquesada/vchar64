@@ -96,6 +96,16 @@ constexpr std::array<QPoint, 4> kFloodFillNeighbors = {
     QPoint { 0, 1 },
 };
 
+// Resolves a bank selector where negative values denote `active_bank` and
+// out-of-range positive indices fall back safely to Bank 0.
+[[nodiscard]] int ResolveBankIndex(int bank_index, int active_bank, int bank_count) noexcept
+{
+    if (bank_index < 0) {
+        return std::clamp(active_bank, 0, std::max(0, bank_count - 1));
+    }
+    return (bank_index < bank_count) ? bank_index : 0;
+}
+
 // Inserts a single row filled with `fill_value` at `row` in a row-major
 // `width`-column map or color buffer.
 template <typename T>
@@ -2290,7 +2300,7 @@ int State::bankReferenceCount(int bank_index) const noexcept
 
 const State::CharsetBuffer& State::getCharsetBufferForBank(int bank_index) const noexcept
 {
-    const int resolved = (bank_index >= 0 && bank_index < bankCount()) ? bank_index : 0;
+    const int resolved = ResolveBankIndex(bank_index, _activeBankIndex, bankCount());
     if (resolved == _activeBankIndex) {
         return _charset;
     }
@@ -2299,7 +2309,7 @@ const State::CharsetBuffer& State::getCharsetBufferForBank(int bank_index) const
 
 const State::TileColorsBuffer& State::getTileColorsForBank(int bank_index) const noexcept
 {
-    const int resolved = (bank_index >= 0 && bank_index < bankCount()) ? bank_index : 0;
+    const int resolved = ResolveBankIndex(bank_index, _activeBankIndex, bankCount());
     if (resolved == _activeBankIndex) {
         return _tileColors;
     }
@@ -2308,7 +2318,7 @@ const State::TileColorsBuffer& State::getTileColorsForBank(int bank_index) const
 
 const State::CharColorsBuffer& State::getCharColorsForBank(int bank_index) const noexcept
 {
-    const int resolved = (bank_index >= 0 && bank_index < bankCount()) ? bank_index : 0;
+    const int resolved = ResolveBankIndex(bank_index, _activeBankIndex, bankCount());
     if (resolved == _activeBankIndex) {
         return _charColors;
     }
@@ -2317,7 +2327,7 @@ const State::CharColorsBuffer& State::getCharColorsForBank(int bank_index) const
 
 const std::vector<uint8_t>& State::getCharMaterialsForBank(int bank_index) const noexcept
 {
-    const int resolved = (bank_index >= 0 && bank_index < bankCount()) ? bank_index : 0;
+    const int resolved = ResolveBankIndex(bank_index, _activeBankIndex, bankCount());
     if (resolved == _activeBankIndex) {
         return _charMaterials;
     }
@@ -2326,7 +2336,7 @@ const std::vector<uint8_t>& State::getCharMaterialsForBank(int bank_index) const
 
 const std::vector<uint8_t>& State::getTileTagsForBank(int bank_index) const noexcept
 {
-    const int resolved = (bank_index >= 0 && bank_index < bankCount()) ? bank_index : 0;
+    const int resolved = ResolveBankIndex(bank_index, _activeBankIndex, bankCount());
     if (resolved == _activeBankIndex) {
         return _tileTags;
     }
@@ -2335,7 +2345,7 @@ const std::vector<uint8_t>& State::getTileTagsForBank(int bank_index) const noex
 
 const std::vector<QString>& State::getTileNamesForBank(int bank_index) const noexcept
 {
-    const int resolved = (bank_index >= 0 && bank_index < bankCount()) ? bank_index : 0;
+    const int resolved = ResolveBankIndex(bank_index, _activeBankIndex, bankCount());
     if (resolved == _activeBankIndex) {
         return _tileNames;
     }
@@ -2344,7 +2354,7 @@ const std::vector<QString>& State::getTileNamesForBank(int bank_index) const noe
 
 const std::vector<uint16_t>& State::getTileTableForBank(int bank_index) const noexcept
 {
-    const int resolved = (bank_index >= 0 && bank_index < bankCount()) ? bank_index : 0;
+    const int resolved = ResolveBankIndex(bank_index, _activeBankIndex, bankCount());
     if (resolved == _activeBankIndex) {
         return _tileTable;
     }
@@ -2353,7 +2363,7 @@ const std::vector<uint16_t>& State::getTileTableForBank(int bank_index) const no
 
 int State::maxTilesForBank(int bank_index) const noexcept
 {
-    const int resolved = (bank_index >= 0 && bank_index < bankCount()) ? bank_index : 0;
+    const int resolved = ResolveBankIndex(bank_index, _activeBankIndex, bankCount());
     if (!isArbitraryTileLayout()) {
         return maxTiles();
     }
@@ -2365,7 +2375,7 @@ int State::maxTilesForBank(int bank_index) const noexcept
 
 int State::getTileCharIndexForBank(int bank_index, int tile_index, int x, int y) const noexcept
 {
-    const int resolved = (bank_index >= 0 && bank_index < bankCount()) ? bank_index : 0;
+    const int resolved = ResolveBankIndex(bank_index, _activeBankIndex, bankCount());
     if (resolved == _activeBankIndex) {
         return getTileCharIndex(tile_index, x, y);
     }
@@ -2410,7 +2420,7 @@ int State::getColorForCharInBank(int bank_index, int char_index) const noexcept
 
 uint8_t State::getCharMaterialInBank(int bank_index, int char_index) const noexcept
 {
-    const int resolved = (bank_index >= 0 && bank_index < bankCount()) ? bank_index : 0;
+    const int resolved = ResolveBankIndex(bank_index, _activeBankIndex, bankCount());
     if (resolved == _activeBankIndex) {
         return getCharMaterial(char_index);
     }
@@ -2423,7 +2433,7 @@ uint8_t State::getCharMaterialInBank(int bank_index, int char_index) const noexc
 
 uint8_t State::getTileTagInBank(int bank_index, int tile_index) const noexcept
 {
-    const int resolved = (bank_index >= 0 && bank_index < bankCount()) ? bank_index : 0;
+    const int resolved = ResolveBankIndex(bank_index, _activeBankIndex, bankCount());
     if (resolved == _activeBankIndex) {
         return getTileTag(tile_index);
     }
@@ -2436,7 +2446,7 @@ uint8_t State::getTileTagInBank(int bank_index, int tile_index) const noexcept
 
 QString State::getTileNameInBank(int bank_index, int tile_index) const
 {
-    const int resolved = (bank_index >= 0 && bank_index < bankCount()) ? bank_index : 0;
+    const int resolved = ResolveBankIndex(bank_index, _activeBankIndex, bankCount());
     if (resolved == _activeBankIndex) {
         return getTileName(tile_index);
     }
