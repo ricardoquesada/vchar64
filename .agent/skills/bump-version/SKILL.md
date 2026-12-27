@@ -18,16 +18,26 @@ such as `v1.2.0` -> `1.2.0`). `CMakeLists.txt` requires a strict numeric
 `QVersionNumber`. If the user omitted the version or gave a non-numeric format,
 ask for clarification first.
 
-## 2. Update Project Version Files
+## 2. Update Project Version, About Dialog & Copyright Files
 
-Update the version string in the project manifests:
+Update the version string and copyright year in the project files:
 
 - `CMakeLists.txt`:
   - Update `project(vchar64 VERSION x.y.z LANGUAGES CXX)`. This propagates
-    `VCHAR64_VERSION` to the GUI app, `vchar64-cli`, About dialog, Auto Updater,
-    and exported file headers.
+    `VCHAR64_VERSION` to the GUI app, **About** dialog (`src/aboutdialog.cpp`),
+    `vchar64-cli`, Auto Updater, and exported file headers.
+- `src/aboutdialog.cpp` (**About** dialog):
+  - Check that `AboutDialog` displays `VCHAR64_VERSION` (not a hardcoded old
+    version string) and update the copyright year (for example,
+    `Copyright 2015–YYYY`) to match the release year.
+  - Check that links in the About dialog (such as `AUTHORS` and project URL)
+    remain current.
 - `src/res/Info.plist`:
   - Update `CFBundleShortVersionString` and `CFBundleVersion` to `x.y.z`.
+  - Update `CFBundleGetInfoString` and `NSHumanReadableCopyright` to the
+    release year (`Copyright 2015–YYYY Ricardo Quesada`).
+- `mkdocs.yml`:
+  - Update the end year in `copyright:` if the release year changed.
 
 ## 3. Review Recent Changes & Track Feature Lifecycle
 
@@ -121,10 +131,10 @@ Contributor Name:
 
 ## 6. Verify and Notify User
 
-1. Check that `CMakeLists.txt` and `src/res/Info.plist` match the new version
-   and contain no stale previous version strings. (AutoUpdater reads the
-   published GitHub Release directly, so no separate version manifest file is
-   needed.)
+1. Check that `CMakeLists.txt`, `src/aboutdialog.cpp`, `src/res/Info.plist`,
+   and `mkdocs.yml` match the new version and current release year with no
+   stale version or copyright strings. (AutoUpdater reads the published GitHub
+   Release directly, so no separate version manifest file is needed.)
 2. Check that `CHANGELOG` contains no `[FIX]` entries for features introduced
    in this same release cycle, and check `AUTHORS` when external contributors
    exist.
