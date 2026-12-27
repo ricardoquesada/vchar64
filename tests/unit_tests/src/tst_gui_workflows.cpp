@@ -2900,7 +2900,7 @@ void TestGuiWorkflows::testMainWindowViceIncrementalMergeUndoRedo()
     main_window->show();
     QApplication::processEvents();
 
-    const QString commando_path = QStringLiteral(SOURCE_DIR "/examples/game_commando_l1_charset.vchar64proj");
+    const QString commando_path = QStringLiteral(SOURCE_DIR "/examples/game_commando_multi_charset_multimap.vchar64proj");
     QVERIFY2(QFileInfo::exists(commando_path), qPrintable(commando_path));
     QVERIFY(main_window->openFile(commando_path));
     QApplication::processEvents();
@@ -2909,7 +2909,7 @@ void TestGuiWorkflows::testMainWindowViceIncrementalMergeUndoRedo()
     QVERIFY(relay != nullptr);
     State* const active_state = relay->activeState();
     QVERIFY(active_state != nullptr);
-    QCOMPARE(active_state->getMapCount(), 1);
+    QCOMPARE(active_state->getMapCount(), 3);
     QCOMPARE(active_state->getMapSize(), QSize(40, 200));
 
     QTabBar* doc_tab_bar = nullptr;
@@ -2962,11 +2962,11 @@ void TestGuiWorkflows::testMainWindowViceIncrementalMergeUndoRedo()
     QVERIFY(dialog_driven);
     QCOMPARE(relay->activeState(), active_state);
     QCOMPARE(doc_tab_bar->count(), initial_doc_tabs);
-    QCOMPARE(active_state->getMapCount(), 2);
+    QCOMPARE(active_state->getMapCount(), 4);
     QCOMPARE(active_state->getMapSize(0), QSize(40, 200));
-    QCOMPARE(active_state->getMapSize(1), QSize(40, 25));
+    QCOMPARE(active_state->getMapSize(3), QSize(40, 25));
 
-    // Switch between heterogeneous Map 0 (40x200) and Map 1 (40x25) and repaint MapWidget.
+    // Switch between heterogeneous Map 0 (40x200) and appended Map 3 (40x25) and repaint MapWidget.
     MapWidget* const map_widget = main_window->findChild<MapWidget*>();
     QVERIFY(map_widget != nullptr);
     active_state->setMapIndex(0);
@@ -2974,7 +2974,7 @@ void TestGuiWorkflows::testMainWindowViceIncrementalMergeUndoRedo()
     map_widget->repaint();
     QCOMPARE(active_state->getMapSize(), QSize(40, 200));
 
-    active_state->setMapIndex(1);
+    active_state->setMapIndex(3);
     QApplication::processEvents();
     map_widget->repaint();
     QCOMPARE(active_state->getMapSize(), QSize(40, 25));
@@ -2982,7 +2982,7 @@ void TestGuiWorkflows::testMainWindowViceIncrementalMergeUndoRedo()
     // Single undo reverts the entire incremental merge cleanly.
     active_state->undo();
     QApplication::processEvents();
-    QCOMPARE(active_state->getMapCount(), 1);
+    QCOMPARE(active_state->getMapCount(), 3);
     QCOMPARE(active_state->getMapSize(), QSize(40, 200));
 }
 
@@ -5093,39 +5093,52 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QVERIFY(!state.roomGrid().enabled);
     }
 
-    // 14. Wonder Boy (4 Per-Level Projects: Pure C64 Character Multicolor, 256 Chars,
-    //     FOREGROUND_COLOR_PER_CHAR_DEF, Exact $D021/$D022/$D023 Palette per Area, 552x22)
+    // 14. Wonder Boy (Multi-Bank Multi-Map Project: Pure C64 Character Multicolor,
+    //     4 Areas 552x22 across 4 Charset Banks with Per-Bank CHCL Char Colors,
+    //     FOREGROUND_COLOR_PER_CHAR_DEF, Exact $D021/$D022/$D023 MCOL Palette per Area)
     {
         struct WonderBoyAreaExpectation {
-            const char* filename;
             const char* map_name;
             uint8_t bg;
             uint8_t mc1;
             uint8_t mc2;
         };
         constexpr std::array<WonderBoyAreaExpectation, 4> kAreas { {
-            { "/game_wonderboy_area1_charset.vchar64proj", "Area 1: Forest & Totem Hills", 0x00U, 0x08U, 0x09U },
-            { "/game_wonderboy_area2_charset.vchar64proj", "Area 2: Ocean & Palm Islands", 0x0EU, 0x08U, 0x09U },
-            { "/game_wonderboy_area3_charset.vchar64proj", "Area 3: Cave & Ice Palace", 0x00U, 0x0FU, 0x0CU },
-            { "/game_wonderboy_area4_charset.vchar64proj", "Area 4: Hills, Woods & Castle", 0x0EU, 0x05U, 0x0DU },
+            { "Area 1: Forest & Totem Hills", 0x00U, 0x08U, 0x09U },
+            { "Area 2: Ocean & Palm Islands", 0x0EU, 0x08U, 0x09U },
+            { "Area 3: Cave & Ice Palace", 0x00U, 0x0FU, 0x0CU },
+            { "Area 4: Hills, Woods & Castle", 0x0EU, 0x05U, 0x0DU },
         } };
-        for (const WonderBoyAreaExpectation& area : kAreas) {
-            const QString project_path = examples_dir + QString::fromLatin1(area.filename);
-            QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
-            State state;
-            const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
-            QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
-            QCOMPARE(state.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
-            QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR_DEF);
-            QCOMPARE(state.activeCharCount(), 256);
-            QCOMPARE(state.getMapCount(), 1);
-            QCOMPARE(state.getMapSize(0), QSize(552, 22));
-            QCOMPARE(state.getMapName(0), QString::fromLatin1(area.map_name));
-            QCOMPARE(state.basePenColor(State::PEN_BACKGROUND), area.bg);
-            QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR1), area.mc1);
-            QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR2), area.mc2);
-            QVERIFY(!state.roomGrid().enabled);
+        const QString project_path = examples_dir
+            + QStringLiteral("/game_wonderboy_multi_charset_multimap.vchar64proj");
+        QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
+        State state;
+        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
+        QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        QCOMPARE(state.activeCharCount(), 256);
+        QCOMPARE(state.bankCount(), 4);
+        QCOMPARE(state.getMapCount(), 4);
+        QCOMPARE(state.basePenColor(State::PEN_BACKGROUND), kAreas[0].bg);
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR1), kAreas[0].mc1);
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR2), kAreas[0].mc2);
+        QVERIFY(!state.mapColorOverride(0).enabled);
+        for (int i = 0; i < 4; ++i) {
+            const WonderBoyAreaExpectation& area = kAreas[static_cast<size_t>(i)];
+            QCOMPARE(state.getMapSize(i), QSize(552, 22));
+            QCOMPARE(state.getMapName(i), QString::fromLatin1(area.map_name));
+            QCOMPARE(state.mapBankIndex(i), i);
+            QCOMPARE(state.bankName(i), QString::fromLatin1(area.map_name));
+            if (i > 0) {
+                QVERIFY(state.mapColorOverride(i).enabled);
+                QCOMPARE(state.mapColorOverride(i).penColors[State::PEN_BACKGROUND], area.bg);
+                QCOMPARE(state.mapColorOverride(i).penColors[State::PEN_MULTICOLOR1], area.mc1);
+                QCOMPARE(state.mapColorOverride(i).penColors[State::PEN_MULTICOLOR2], area.mc2);
+                QVERIFY(state.getCharsetBufferForBank(0) != state.getCharsetBufferForBank(i));
+            }
         }
+        QVERIFY(!state.roomGrid().enabled);
     }
 
     // 15. 1943: The Battle of Midway (All 16 Vertical-Scrolling Stages + Carrier 43 Deck,
@@ -5161,37 +5174,50 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QVERIFY(!state.roomGrid().enabled);
     }
 
-    // 16. Commando (3 Per-Level Projects: Pure C64 Character Multicolor, 256 Chars each,
-    //     FOREGROUND_COLOR_GLOBAL, Exact $D021/$D022/$D023/$D800 Palette per Level, 40x200)
+    // 16. Commando (Multi-Bank Multi-Map Project: Pure C64 Character Multicolor,
+    //     3 Levels 40x200 across 3 Charset Banks, 256 Chars per Bank,
+    //     FOREGROUND_COLOR_GLOBAL with Level 2 MCOL FG=$0E Override, No Room Grid)
     {
         struct CommandoLevelExpectation {
-            const char* filename;
             const char* map_name;
+            const char* bank_name;
             uint8_t fg;
         };
         constexpr std::array<CommandoLevelExpectation, 3> kLevels { {
-            { "/game_commando_l1_charset.vchar64proj", "Commando Level 1", 0x0DU },
-            { "/game_commando_l2_charset.vchar64proj", "Commando Level 2", 0x0EU },
-            { "/game_commando_l3_charset.vchar64proj", "Commando Level 3", 0x0DU },
+            { "Commando Level 1", "Level 1", 0x0DU },
+            { "Commando Level 2", "Level 2", 0x0EU },
+            { "Commando Level 3", "Level 3", 0x0DU },
         } };
-        for (const CommandoLevelExpectation& level : kLevels) {
-            const QString project_path = examples_dir + QString::fromLatin1(level.filename);
-            QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
-            State state;
-            const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
-            QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
-            QCOMPARE(state.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
-            QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_GLOBAL);
-            QCOMPARE(state.activeCharCount(), 256);
-            QCOMPARE(state.getMapCount(), 1);
-            QCOMPARE(state.getMapSize(0), QSize(40, 200));
-            QCOMPARE(state.getMapName(0), QString::fromLatin1(level.map_name));
-            QCOMPARE(state.basePenColor(State::PEN_BACKGROUND), uint8_t { 0x09U });
-            QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR1), uint8_t { 0x00U });
-            QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR2), uint8_t { 0x0CU });
-            QCOMPARE(state.basePenColor(State::PEN_FOREGROUND), level.fg);
-            QVERIFY(!state.roomGrid().enabled);
+        const QString project_path = examples_dir
+            + QStringLiteral("/game_commando_multi_charset_multimap.vchar64proj");
+        QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
+        State state;
+        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
+        QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_GLOBAL);
+        QCOMPARE(state.activeCharCount(), 256);
+        QCOMPARE(state.bankCount(), 3);
+        QCOMPARE(state.getMapCount(), 3);
+        QCOMPARE(state.basePenColor(State::PEN_BACKGROUND), uint8_t { 0x09U });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR1), uint8_t { 0x00U });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR2), uint8_t { 0x0CU });
+        QCOMPARE(state.basePenColor(State::PEN_FOREGROUND), uint8_t { 0x0DU });
+        QVERIFY(!state.mapColorOverride(0).enabled);
+        QVERIFY(state.mapColorOverride(1).enabled);
+        QCOMPARE(state.mapColorOverride(1).penColors[State::PEN_FOREGROUND], uint8_t { 0x0EU });
+        QVERIFY(!state.mapColorOverride(2).enabled);
+        for (int i = 0; i < 3; ++i) {
+            const CommandoLevelExpectation& level = kLevels[static_cast<size_t>(i)];
+            QCOMPARE(state.getMapSize(i), QSize(40, 200));
+            QCOMPARE(state.getMapName(i), QString::fromLatin1(level.map_name));
+            QCOMPARE(state.mapBankIndex(i), i);
+            QCOMPARE(state.bankName(i), QString::fromLatin1(level.bank_name));
+            if (i > 0) {
+                QVERIFY(state.getCharsetBufferForBank(0) != state.getCharsetBufferForBank(i));
+            }
         }
+        QVERIFY(!state.roomGrid().enabled);
     }
 
     // 17. Boulder Dash (All 16 Caves A-P 40x22 + 4 Intermissions 20x12, Pure C64 Character Multicolor,
@@ -5459,68 +5485,53 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         }
     }
 
-    // 21. Bubble Bobble (2 Pure Native C64 Character Multicolor Projects:
-    //     Part 1 Rounds 1-50 & Part 2 Rounds 51-100, 32x25 Playfield, 256 Chars each,
+    // 21. Bubble Bobble (Pure Native C64 Character Multicolor Multi-Bank Multi-Map:
+    //     All 100 Rounds 32x25 in 1 Project across 2 Charset Banks —
+    //     Bank 0 Rounds 1-50 & Bank 1 Rounds 51-100, 256 Chars per Bank,
     //     FOREGROUND_COLOR_GLOBAL ($0D) + Per-Round $FF30 MCOL Palettes, No Room Grid)
     {
-        struct BubbleBobblePartExpectation {
-            const char* filename;
-            const char* first_map;
-            const char* last_map;
-            uint8_t base_mc1;
-            uint8_t base_mc2;
-            int override_map_index;
-            uint8_t override_mc1;
-            uint8_t override_mc2;
-        };
-        constexpr std::array<BubbleBobblePartExpectation, 2> kParts { {
-            {
-                "/game_bubble_bobble_part1_charset_multimap.vchar64proj",
-                "Round 1",
-                "Round 50",
-                0x02U,
-                0x01U,
-                9,
-                0x06U,
-                0x03U,
-            },
-            {
-                "/game_bubble_bobble_part2_charset_multimap.vchar64proj",
-                "Round 51",
-                "Round 100 (Super Drunk)",
-                0x02U,
-                0x07U,
-                48,
-                0x08U,
-                0x07U,
-            },
-        } };
-        for (const BubbleBobblePartExpectation& part : kParts) {
-            const QString project_path = examples_dir + QString::fromLatin1(part.filename);
-            QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
-            State state;
-            const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
-            QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
-            QCOMPARE(state.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
-            QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_GLOBAL);
-            QCOMPARE(state.activeCharCount(), 256);
-            QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_FORMULA);
-            QCOMPARE(state.tileProperties().size, QSize(1, 1));
-            QCOMPARE(state.getMapCount(), 50);
-            QCOMPARE(state.getMapSize(0), QSize(32, 25));
-            QCOMPARE(state.getMapSize(49), QSize(32, 25));
-            QCOMPARE(state.getMapName(0), QString::fromLatin1(part.first_map));
-            QCOMPARE(state.getMapName(49), QString::fromLatin1(part.last_map));
-            QVERIFY(!state.mapColorOverride(0).enabled);
-            QCOMPARE(state.basePenColor(State::PEN_BACKGROUND), uint8_t { 0x00U });
-            QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR1), part.base_mc1);
-            QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR2), part.base_mc2);
-            QCOMPARE(state.basePenColor(State::PEN_FOREGROUND), uint8_t { 0x0DU });
-            QVERIFY(state.mapColorOverride(part.override_map_index).enabled);
-            QCOMPARE(state.mapColorOverride(part.override_map_index).penColors[State::PEN_MULTICOLOR1], part.override_mc1);
-            QCOMPARE(state.mapColorOverride(part.override_map_index).penColors[State::PEN_MULTICOLOR2], part.override_mc2);
-            QVERIFY(!state.roomGrid().enabled);
+        const QString project_path = examples_dir
+            + QStringLiteral("/game_bubble_bobble_multi_charset_multimap.vchar64proj");
+        QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
+        State state;
+        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
+        QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_GLOBAL);
+        QCOMPARE(state.activeCharCount(), 256);
+        QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_FORMULA);
+        QCOMPARE(state.tileProperties().size, QSize(1, 1));
+        QCOMPARE(state.bankCount(), 2);
+        QCOMPARE(state.bankName(0), QStringLiteral("Rounds 1-50"));
+        QCOMPARE(state.bankName(1), QStringLiteral("Rounds 51-100"));
+        QCOMPARE(state.getMapCount(), 100);
+        for (int i = 0; i < 100; ++i) {
+            QCOMPARE(state.getMapSize(i), QSize(32, 25));
+            QCOMPARE(state.mapBankIndex(i), (i < 50) ? 0 : 1);
         }
+        QCOMPARE(state.getMapName(0), QStringLiteral("Round 1"));
+        QCOMPARE(state.getMapName(49), QStringLiteral("Round 50"));
+        QCOMPARE(state.getMapName(50), QStringLiteral("Round 51"));
+        QCOMPARE(state.getMapName(99), QStringLiteral("Round 100 (Super Drunk)"));
+        QVERIFY(!state.mapColorOverride(0).enabled);
+        QCOMPARE(state.basePenColor(State::PEN_BACKGROUND), uint8_t { 0x00U });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR1), uint8_t { 0x02U });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR2), uint8_t { 0x01U });
+        QCOMPARE(state.basePenColor(State::PEN_FOREGROUND), uint8_t { 0x0DU });
+        // Round 10 (Bank 0) override
+        QVERIFY(state.mapColorOverride(9).enabled);
+        QCOMPARE(state.mapColorOverride(9).penColors[State::PEN_MULTICOLOR1], uint8_t { 0x06U });
+        QCOMPARE(state.mapColorOverride(9).penColors[State::PEN_MULTICOLOR2], uint8_t { 0x03U });
+        // Round 51 (Bank 1, formerly Part 2 base) override
+        QVERIFY(state.mapColorOverride(50).enabled);
+        QCOMPARE(state.mapColorOverride(50).penColors[State::PEN_MULTICOLOR1], uint8_t { 0x02U });
+        QCOMPARE(state.mapColorOverride(50).penColors[State::PEN_MULTICOLOR2], uint8_t { 0x07U });
+        // Round 99 (Bank 1) override
+        QVERIFY(state.mapColorOverride(98).enabled);
+        QCOMPARE(state.mapColorOverride(98).penColors[State::PEN_MULTICOLOR1], uint8_t { 0x08U });
+        QCOMPARE(state.mapColorOverride(98).penColors[State::PEN_MULTICOLOR2], uint8_t { 0x07U });
+        QVERIFY(state.getCharsetBufferForBank(0) != state.getCharsetBufferForBank(1));
+        QVERIFY(!state.roomGrid().enabled);
     }
 
     // 22. Lode Runner (1983 Broderbund 17-Level C64 Edition: All 17 Built-In RLE Levels 40x23

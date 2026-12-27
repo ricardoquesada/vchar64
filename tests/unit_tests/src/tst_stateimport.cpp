@@ -724,7 +724,7 @@ void StateImportTest::testGoldenVChar64ExamplesCorpus()
         QStringLiteral("examples/font_reset07_2x2.vchar64proj"),
         QStringLiteral("examples/font_subchrist_chrome_2x2.vchar64proj"),
         QStringLiteral("examples/font_unknown_2x2.vchar64proj"),
-        QStringLiteral("examples/game_commando_l1_charset.vchar64proj"),
+        QStringLiteral("examples/game_commando_multi_charset_multimap.vchar64proj"),
         QStringLiteral("examples/c64_loader/pvm_logo.vchar64proj"),
         QStringLiteral("tests/caren_1x2_v1.vchar64proj"),
     };
@@ -747,12 +747,12 @@ void StateImportTest::testGoldenVChar64ExamplesCorpus()
         QVERIFY(tile_properties.size.width() >= 1 && tile_properties.size.width() <= State::MAX_TILE_WIDTH);
         QVERIFY(tile_properties.size.height() >= 1 && tile_properties.size.height() <= State::MAX_TILE_HEIGHT);
         QVERIFY(tile_properties.size.width() * tile_properties.size.height() <= 256);
-        QCOMPARE(loaded.getMapCount(), 1);
+        QVERIFY(loaded.getMapCount() >= 1);
         QCOMPARE(loaded.getMapIndex(), 0);
         QCOMPARE(
             loaded.map().size(),
             static_cast<size_t>(loaded.mapSize().width()) * static_cast<size_t>(loaded.mapSize().height()));
-        QCOMPARE(loaded.colorMaps().size(), static_cast<size_t>(1));
+        QCOMPARE(loaded.colorMaps().size(), static_cast<size_t>(loaded.getMapCount()));
         QCOMPARE(loaded.colorMap().size(), loaded.map().size());
         for (const uint8_t color : loaded.colorMap()) {
             QCOMPARE(color, State::TILE_COLORS_DEFAULT);
@@ -773,6 +773,7 @@ void StateImportTest::testGoldenVChar64ExamplesCorpus()
         QVERIFY(reload_result.isOk());
 
         QCOMPARE(reloaded.getMapCount(), loaded.getMapCount());
+        QCOMPARE(reloaded.bankCount(), loaded.bankCount());
         QCOMPARE(reloaded.getMapIndex(), 0);
         QCOMPARE(reloaded.charset(), loaded.charset());
         QCOMPARE(reloaded.tileColors(), loaded.tileColors());
