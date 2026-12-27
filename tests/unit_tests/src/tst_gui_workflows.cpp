@@ -5320,48 +5320,71 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QVERIFY(!state.roomGrid().enabled);
     }
 
-    // 20. Maniac Mansion (SCUMM v0 C64 EasyFlash — 3 Curated Iconic Scrolling Rooms:
-    //     Front of Mansion 160x17, Main Foyer 80x17, Kitchen 80x17; Pure Native VIC-II
-    //     Text Multicolor, Unmodified 256-Char $D800 Charset, Per-Cell Color RAM,
-    //     Authentic $D021/$D022/$D023 Room Palettes, No Room Grid)
+    // 20. Maniac Mansion (SCUMM v0 C64 EasyFlash — All 52 Rooms across 2 Multi-Bank
+    //     Multi-Map Native VIC-II Text Multicolor Projects:
+    //     Mansion 32 rooms/32 banks & Lab/Cutscenes 20 rooms/20 banks;
+    //     256-Char $D800 Charset per Bank, Per-Cell Color RAM, Per-Room MCOL Palettes,
+    //     Variable Room Widths (40..200 x 17), No Room Grid)
     {
-        struct ManiacRoomExpectation {
+        struct ManiacCollectionExpectation {
             const char* filename;
-            const char* map_name;
-            QSize map_size;
-            uint8_t bg;
-            uint8_t mc1;
-            uint8_t mc2;
+            int room_count;
+            const char* first_map_name;
+            QSize first_map_size;
+            uint8_t base_bg;
+            uint8_t base_mc1;
+            uint8_t base_mc2;
+            int sample_map_index;
+            const char* sample_map_name;
+            QSize sample_map_size;
+            uint8_t sample_mc1;
+            uint8_t sample_mc2;
+            const char* last_map_name;
+            QSize last_map_size;
+            uint8_t last_mc1;
+            uint8_t last_mc2;
         };
-        const std::array<ManiacRoomExpectation, 3> maniac_rooms { {
+        const std::array<ManiacCollectionExpectation, 2> maniac_collections { {
             {
-                "/game_maniac_mansion_front_charset.vchar64proj",
+                "/game_maniac_mansion_mansion_multi_charset_multimap.vchar64proj",
+                32,
                 "Front of Mansion",
                 QSize(160, 17),
                 0x00U,
                 0x09U,
                 0x0CU,
-            },
-            {
-                "/game_maniac_mansion_foyer_charset.vchar64proj",
-                "Main Foyer",
-                QSize(80, 17),
-                0x00U,
-                0x09U,
-                0x0AU,
-            },
-            {
-                "/game_maniac_mansion_kitchen_charset.vchar64proj",
+                4,
                 "Kitchen",
                 QSize(80, 17),
-                0x00U,
                 0x0EU,
                 0x09U,
+                "Attic Wiring",
+                QSize(40, 17),
+                0x09U,
+                0x0BU,
+            },
+            {
+                "/game_maniac_mansion_lab_and_cutscenes_multi_charset_multimap.vchar64proj",
+                20,
+                "Secret Lab Entry",
+                QSize(52, 17),
+                0x00U,
+                0x0EU,
+                0x0CU,
+                6,
+                "Title Banner",
+                QSize(200, 17),
+                0x07U,
+                0x04U,
+                "Save and Load Menu",
+                QSize(40, 17),
+                0x0BU,
+                0x0AU,
             },
         } };
 
-        for (const ManiacRoomExpectation& room : maniac_rooms) {
-            const QString project_path = examples_dir + QString::fromLatin1(room.filename);
+        for (const ManiacCollectionExpectation& col : maniac_collections) {
+            const QString project_path = examples_dir + QString::fromLatin1(col.filename);
             QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
             State state;
             const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
@@ -5371,13 +5394,68 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
             QCOMPARE(state.activeCharCount(), 256);
             QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_FORMULA);
             QCOMPARE(state.tileProperties().size, QSize(1, 1));
-            QCOMPARE(state.getMapCount(), 1);
-            QCOMPARE(state.getMapName(0), QString::fromLatin1(room.map_name));
-            QCOMPARE(state.getMapSize(0), room.map_size);
-            QCOMPARE(state.basePenColor(State::PEN_BACKGROUND), room.bg);
-            QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR1), room.mc1);
-            QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR2), room.mc2);
+            QCOMPARE(state.bankCount(), col.room_count);
+            QCOMPARE(state.getMapCount(), col.room_count);
+            for (int i = 0; i < col.room_count; ++i) {
+                QCOMPARE(state.mapBankIndex(i), i);
+                QCOMPARE(state.bankName(i), state.getMapName(i));
+            }
+            QCOMPARE(state.getMapName(0), QString::fromLatin1(col.first_map_name));
+            QCOMPARE(state.getMapSize(0), col.first_map_size);
+            QCOMPARE(state.basePenColor(State::PEN_BACKGROUND), col.base_bg);
+            QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR1), col.base_mc1);
+            QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR2), col.base_mc2);
+
+            QCOMPARE(state.getMapName(col.sample_map_index), QString::fromLatin1(col.sample_map_name));
+            QCOMPARE(state.getMapSize(col.sample_map_index), col.sample_map_size);
+            QVERIFY(state.mapColorOverride(col.sample_map_index).enabled);
+            QCOMPARE(state.mapColorOverride(col.sample_map_index).penColors[State::PEN_MULTICOLOR1], col.sample_mc1);
+            QCOMPARE(state.mapColorOverride(col.sample_map_index).penColors[State::PEN_MULTICOLOR2], col.sample_mc2);
+
+            const int last_index = col.room_count - 1;
+            QCOMPARE(state.getMapName(last_index), QString::fromLatin1(col.last_map_name));
+            QCOMPARE(state.getMapSize(last_index), col.last_map_size);
+            QVERIFY(state.mapColorOverride(last_index).enabled);
+            QCOMPARE(state.mapColorOverride(last_index).penColors[State::PEN_MULTICOLOR1], col.last_mc1);
+            QCOMPARE(state.mapColorOverride(last_index).penColors[State::PEN_MULTICOLOR2], col.last_mc2);
+            QVERIFY(state.getCharsetBufferForBank(0) != state.getCharsetBufferForBank(col.sample_map_index));
             QVERIFY(!state.roomGrid().enabled);
+        }
+
+        // Regression: FOREGROUND_COLOR_PER_CHAR multi-bank rendering via
+        // TileAtlasCache::atlasImageForColor() must rasterize the active map's
+        // bank (Bank 2 Living Room) instead of falling back to Bank 0 (Front of
+        // Mansion) when bank_index == -1.
+        {
+            const QString mansion_path = examples_dir
+                + QStringLiteral("/game_maniac_mansion_mansion_multi_charset_multimap.vchar64proj");
+            State state;
+            const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, mansion_path);
+            QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+
+            TileAtlasCache atlas_cache;
+            atlas_cache.sync(state);
+            const QImage& front_color_layer = atlas_cache.atlasImageForColor(state, 0x0A);
+            QVERIFY(!front_color_layer.isNull());
+
+            state.setMapIndex(2); // Living Room (Bank 2, MC1=$09, MC2=$0A)
+            QCOMPARE(state.activeBankIndex(), 2);
+            QCOMPARE(state.getCharsetBufferForBank(-1), state.getCharsetBufferForBank(2));
+
+            atlas_cache.sync(state);
+            const QImage& living_color_layer = atlas_cache.atlasImageForColor(state, 0x0A);
+            QVERIFY(!living_color_layer.isNull());
+
+            // In Living Room (Bank 2), char 0x05 is vertical pink/brown stripes
+            // (0x99 = bit-pairs 10, 01, 10, 01 => MC2, MC1, MC2, MC1 on every row),
+            // whereas in Bank 0 (Front of Mansion) row 1 of char 0x05 is 0x00 (BG).
+            const QRect tile5_rect = atlas_cache.sourceRectForTile(5);
+            const QRgb mc1_rgb = Palette::getColor(0x09).rgba();
+            const QRgb mc2_rgb = Palette::getColor(0x0A).rgba();
+            QCOMPARE(living_color_layer.pixel(tile5_rect.left() + 0, tile5_rect.top() + 1), mc2_rgb);
+            QCOMPARE(living_color_layer.pixel(tile5_rect.left() + 2, tile5_rect.top() + 1), mc1_rgb);
+            QCOMPARE(living_color_layer.pixel(tile5_rect.left() + 4, tile5_rect.top() + 1), mc2_rgb);
+            QCOMPARE(living_color_layer.pixel(tile5_rect.left() + 6, tile5_rect.top() + 1), mc1_rgb);
         }
     }
 
