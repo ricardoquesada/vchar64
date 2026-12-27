@@ -138,9 +138,13 @@ plugins:
   - search:
       lang: en
       separator: '[\s\-,:!=\[\]()"`/]+|\.(?!\d)|&[lg]t;|(?!\b)(?=[A-Z][a-z])'
+  - social
   - typeset
 
 extra:
+  analytics:
+    provider: google
+    property: G-T0FWX2FS0V
   social:
     - icon: fontawesome/brands/github
       link: https://github.com/ricardoquesada/vchar64
