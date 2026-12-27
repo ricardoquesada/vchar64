@@ -185,6 +185,7 @@ private:
     void applyMapDiscovery(
         const vchar64::vice::MapDiscovery& discovery,
         std::optional<QRect> crop);
+    [[nodiscard]] QString defaultSnapshotAssetPrefix() const;
     [[nodiscard]] vchar64::Result<void> finalizeAcceptedResult();
 
     void onBrowseClicked();
@@ -288,6 +289,7 @@ private:
     QRadioButton* _targetNewProjectRadio = nullptr;
     QRadioButton* _targetCurrentProjectRadio = nullptr;
     QCheckBox* _footerCharsetCheck = nullptr;
+    QComboBox* _charsetMergeModeCombo = nullptr;
     QCheckBox* _footerTilesetCheck = nullptr;
     QCheckBox* _footerMaterialsCheck = nullptr;
     QCheckBox* _footerMapCheck = nullptr;

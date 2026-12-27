@@ -302,6 +302,10 @@ private slots:
     // Wave 3 audit regressions (Downgrade #3: RenderViceMapCandidateThumbnail clamp UB)
     void testRenderViceMapCandidateThumbnailSmallMaxDimensionsAndExtremeAspects();
     void testPonytailAuditRecipeAndRipperMapCellCap();
+
+    // Multi-charset VICE import (Bank-aware Merge + Opt-in Extra Charsets)
+    void testViceRipSessionMultiCharsetNewProjectAndMergePayload();
+    void testApplyViceMergeToStateMultiCharsetBanksAndUndoRedo();
 };
 
 void TestViceStudio::initTestCase()
@@ -6808,6 +6812,399 @@ void TestViceStudio::testPonytailAuditRecipeAndRipperMapCellCap()
         const vchar64::vice::ViceAnalysisResult analysis
             = vchar64::vice::AnalyzeViceSnapshot(*snap.value(), 0);
         QVERIFY(analysis.pageMap[0x50] != vchar64::vice::MemoryRegionKind::kCode6502);
+    }
+}
+
+void TestViceStudio::testViceRipSessionMultiCharsetNewProjectAndMergePayload()
+{
+    std::array<uint8_t, 65536> ram_bank0 { };
+    ram_bank0.fill(0U);
+    std::fill_n(ram_bank0.data() + 0x2000, State::CHAR_BUFFER_SIZE, uint8_t { 0x11U });
+    std::fill_n(ram_bank0.data() + 0x2800, State::CHAR_BUFFER_SIZE, uint8_t { 0x22U });
+    std::fill_n(ram_bank0.data() + 0x3800, State::CHAR_BUFFER_SIZE, uint8_t { 0x33U });
+    // Simple 2x2 tile table at $4000 (16 tiles = 64 bytes).
+    for (int i = 0; i < 64; ++i) {
+        ram_bank0[0x4000U + static_cast<size_t>(i)] = static_cast<uint8_t>((i + 1) & 0xFF);
+    }
+    // Simple materials table at $4200 (256 bytes).
+    for (int i = 0; i < 256; ++i) {
+        ram_bank0[0x4200U + static_cast<size_t>(i)] = static_cast<uint8_t>((i % 5) + 1);
+    }
+
+    std::array<uint8_t, 65536> ram_bank1 { };
+    ram_bank1.fill(0xAAU);
+
+    std::array<uint8_t, 1024> color_ram { };
+    color_ram.fill(1U);
+    std::array<uint8_t, 64> vic_regs { };
+    vic_regs[0x11] = 0x1BU;
+    vic_regs[0x16] = 0x18U;
+    vic_regs[0x18] = 0x1AU; // Screen $0400, Charset $2800 in VIC bank 0.
+    vic_regs[0x21] = 0x00U;
+    vic_regs[0x22] = 0x0BU;
+    vic_regs[0x23] = 0x0CU;
+
+    const vchar64::Result<std::shared_ptr<const vchar64::vice::ViceSnapshot>> snap_res
+        = vchar64::vice::ViceSnapshot::fromRawMemory(
+            { ram_bank0, ram_bank1 },
+            color_ram,
+            vic_regs,
+            /*cia2Ora=*/0x03U,
+            /*isC128=*/true,
+            QStringLiteral("MultiBankC128"));
+    QVERIFY(snap_res.isOk());
+
+    vchar64::vice::ViceRipSession session;
+    session.setSnapshot(snap_res.value());
+
+    vchar64::vice::ViceRipConfig cfg = vchar64::vice::ViceRipSession::makeDefaultConfig(*snap_res.value());
+    cfg.charsetOrBitmapAddress = 0x2800U;
+    cfg.tilesetMode = vchar64::vice::ViceTilesetMode::kTileTable;
+    cfg.tileTableAddress = 0x4000U;
+    cfg.tileSize = QSize(2, 2);
+    cfg.tileCount = 16;
+    cfg.charMaterialsRamAddress = 0x4200;
+    session.setConfig(cfg);
+    QVERIFY(session.syncDirtyStages() != 0U);
+
+    vchar64::ViceMergeSelection full_sel;
+    full_sel.importCharset = true;
+    full_sel.importTileset = true;
+    full_sel.importMaterials = true;
+    full_sel.importMap = true;
+    full_sel.importVicColors = true;
+
+    // 1. Single-charset New Project keeps Bank 0 unnamed ("Bank 0" default).
+    {
+        const vchar64::Result<std::unique_ptr<State>> single = session.buildFinalizedNewProjectState(full_sel);
+        QVERIFY(single.isOk());
+        const State& st = *single.value();
+        QCOMPARE(st.bankCount(), 1);
+        QVERIFY(st.rawBankName(0).isEmpty());
+        QVERIFY(!st.hasCustomBankNames());
+        QCOMPARE(st.bankName(0), QStringLiteral("Bank 0"));
+        QCOMPARE(st.charset()[0], uint8_t { 0x22U });
+    }
+
+    // 2. Multi-charset New Project deduplicates primary, sorts extras ascending,
+    //    names Bank 0..N "$XXXX", and initializes extra banks as charset-only.
+    session.setExtraCharsetAddresses({ 0x3800U, 0x2000U, 0x2800U, 0x2000U });
+    const std::vector<uint16_t> effective = session.effectiveExtraCharsetAddresses();
+    QCOMPARE(effective.size(), size_t { 2U });
+    QCOMPARE(effective[0], uint16_t { 0x2000U });
+    QCOMPARE(effective[1], uint16_t { 0x3800U });
+
+    {
+        const vchar64::Result<std::unique_ptr<State>> multi = session.buildFinalizedNewProjectState(full_sel);
+        QVERIFY(multi.isOk());
+        State& st = *multi.value();
+        QCOMPARE(st.bankCount(), 3);
+        QCOMPARE(st.activeBankIndex(), 0);
+        QCOMPARE(st.rawBankName(0), QStringLiteral("$2800"));
+        QCOMPARE(st.rawBankName(1), QStringLiteral("$2000"));
+        QCOMPARE(st.rawBankName(2), QStringLiteral("$3800"));
+
+        // Bank 0 retains primary charset, arbitrary tileset, and materials.
+        QCOMPARE(st.charset()[0], uint8_t { 0x22U });
+        QCOMPARE(st.getTileProperties().size, QSize(2, 2));
+        QCOMPARE(st.tileTable()[0], uint16_t { 1U });
+        QCOMPARE(st.getCharMaterial(0), uint8_t { 1U });
+
+        // Bank 1 ($2000) and Bank 2 ($3800) have ripped charset bytes only.
+        st.setActiveBankIndex(1);
+        QCOMPARE(st.charset()[0], uint8_t { 0x11U });
+        QCOMPARE(st.tileTable().size(), size_t { 16U * 4U });
+        QCOMPARE(st.tileTable()[0], uint16_t { 0U });
+        QCOMPARE(st.getCharMaterial(0), uint8_t { 0U });
+
+        st.setActiveBankIndex(2);
+        QCOMPARE(st.charset()[0], uint8_t { 0x33U });
+        QCOMPARE(st.tileTable().size(), size_t { 16U * 4U });
+        QCOMPARE(st.tileTable()[0], uint16_t { 0U });
+        QCOMPARE(st.getCharMaterial(0), uint8_t { 0U });
+    }
+
+    // 3. Merge payload carries formatted bank names and respects importCharset.
+    {
+        const vchar64::ViceMergePayload payload = session.buildFinalizedMergePayload(
+            full_sel,
+            QStringLiteral("level2"));
+        QCOMPARE(payload.primaryCharsetBankName, QStringLiteral("level2 $2800"));
+        QCOMPARE(payload.extraCharsetBanks.size(), size_t { 2U });
+        QCOMPARE(payload.extraCharsetBanks[0].name, QStringLiteral("level2 $2000"));
+        QCOMPARE(payload.extraCharsetBanks[0].charset[0], uint8_t { 0x11U });
+        QCOMPARE(payload.extraCharsetBanks[1].name, QStringLiteral("level2 $3800"));
+        QCOMPARE(payload.extraCharsetBanks[1].charset[0], uint8_t { 0x33U });
+
+        vchar64::ViceMergeSelection no_charset_sel = full_sel;
+        no_charset_sel.importCharset = false;
+        const vchar64::ViceMergePayload no_charset_payload = session.buildFinalizedMergePayload(
+            no_charset_sel,
+            QStringLiteral("level2"));
+        QVERIFY(no_charset_payload.extraCharsetBanks.empty());
+    }
+
+    // 4. Bitmap mode suppresses effective extra charsets; RAM bank change clears them.
+    {
+        vchar64::vice::ViceRipConfig bmp_cfg = cfg;
+        bmp_cfg.pictureRipMode = true;
+        bmp_cfg.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_HIRES);
+        session.setConfig(bmp_cfg);
+        QVERIFY(session.syncDirtyStages() != 0U);
+        QVERIFY(session.effectiveExtraCharsetAddresses().empty());
+
+        const vchar64::Result<std::unique_ptr<State>> bmp_state = session.buildFinalizedNewProjectState(full_sel);
+        QVERIFY(bmp_state.isOk());
+        QVERIFY(bmp_state.value()->isBitmapMode());
+        QCOMPARE(bmp_state.value()->bankCount(), 1);
+
+        // Switching back to Text restores stored extras on the same RAM bank.
+        session.setConfig(cfg);
+        QVERIFY(session.syncDirtyStages() != 0U);
+        QCOMPARE(session.effectiveExtraCharsetAddresses().size(), size_t { 2U });
+
+        // Switching C128 RAM bank clears extra charset addresses.
+        vchar64::vice::ViceRipConfig bank1_cfg = cfg;
+        bank1_cfg.ramBank = 1;
+        session.setConfig(bank1_cfg);
+        QVERIFY(session.extraCharsetAddresses().empty());
+        QVERIFY(session.effectiveExtraCharsetAddresses().empty());
+    }
+}
+
+void TestViceStudio::testApplyViceMergeToStateMultiCharsetBanksAndUndoRedo()
+{
+    auto make_filled_charset = [](uint8_t byte_value) {
+        State::CharsetBuffer buf(static_cast<size_t>(State::CHAR_BUFFER_SIZE), byte_value);
+        return buf;
+    };
+
+    // Case A: Add as New Bank + Arbitrary Tileset (different tileCount) + Materials +
+    // New Map Tab + 2 Extra Banks -> Bank 0 & Map 0 stay completely untouched; 1 Undo reverts all.
+    {
+        State target;
+        target.setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
+        const State::CharsetBuffer bank0_charset = make_filled_charset(0xAAU);
+        target.setCharsetBytes(bank0_charset.data(), bank0_charset.size());
+        std::vector<uint16_t> bank0_table(40U * 4U, uint16_t { 3U });
+        QVERIFY(target.setTileTableDirect(
+            State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 40 },
+            bank0_table));
+        std::vector<uint8_t> bank0_materials(256U, uint8_t { 7U });
+        target.setCharMaterialsDirect(bank0_materials.data(), bank0_materials.size());
+        State::MapBuffer map0(20U * 12U, uint16_t { 35U });
+        QVERIFY(target.replaceActiveMapDirect(QSize(20, 12), map0, State::ColorMapBuffer(20U * 12U, uint8_t { 1U })));
+        target.clearUndoStack();
+
+        vchar64::ViceMergePayload payload;
+        payload.characterMode = State::CHARACTER_MODE_MULTICOLOR;
+        payload.charset = make_filled_charset(0xBBU);
+        payload.primaryCharsetBankName = QStringLiteral("lvl2 $2800");
+        payload.extraCharsetBanks.push_back({ QStringLiteral("lvl2 $2000"), make_filled_charset(0xCCU) });
+        payload.extraCharsetBanks.push_back({ QStringLiteral("lvl2 $3800"), make_filled_charset(0xDDU) });
+        payload.tileProperties = State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 16 };
+        payload.tileTable.assign(16U * 4U, uint16_t { 9U });
+        payload.charMaterials.assign(256U, uint8_t { 4U });
+        payload.mapSize = QSize(10, 8);
+        payload.mapCells.assign(80U, uint16_t { 12U });
+        payload.colorCells.assign(80U, uint8_t { 5U });
+        payload.vicBgColors = { 0U, 2U, 3U, 0U };
+
+        vchar64::ViceMergeSelection sel;
+        sel.importCharset = true;
+        sel.charsetMode = vchar64::ViceCharsetMergeMode::kAddNewBank;
+        sel.importTileset = true;
+        sel.importMaterials = true;
+        sel.importMap = true;
+        sel.mapMode = vchar64::ViceMapMergeMode::kAddNewMapTab;
+        sel.newMapName = QStringLiteral("Level 2");
+        sel.importVicColors = true;
+
+        const vchar64::Result<vchar64::ImportReport> merged = vchar64::ApplyViceMergeToState(target, payload, sel);
+        QVERIFY2(merged.isOk(), qPrintable(merged.isOk() ? QString() : merged.error().detail));
+        QCOMPARE(target.undoStack()->count(), 1);
+        QCOMPARE(target.bankCount(), 4);
+        QCOMPARE(target.activeBankIndex(), 1);
+        QCOMPARE(target.getMapCount(), 2);
+        QCOMPARE(target.getMapIndex(), 1);
+        QCOMPARE(target.mapBankIndex(0), 0);
+        QCOMPARE(target.mapBankIndex(1), 1);
+
+        // Bank 1 (new primary bank) got primary charset, 16-tile table, and materials.
+        QCOMPARE(target.rawBankName(1), QStringLiteral("lvl2 $2800"));
+        QCOMPARE(target.charset()[0], uint8_t { 0xBBU });
+        QCOMPARE(target.getTileProperties().tileCount, 16);
+        QCOMPARE(target.tileTable()[0], uint16_t { 9U });
+        QCOMPARE(target.getCharMaterial(0), uint8_t { 4U });
+
+        // Extra banks 2 and 3 got their charsets and names.
+        QCOMPARE(target.rawBankName(2), QStringLiteral("lvl2 $2000"));
+        QCOMPARE(target.rawBankName(3), QStringLiteral("lvl2 $3800"));
+        target.setActiveBankIndex(2);
+        QCOMPARE(target.charset()[0], uint8_t { 0xCCU });
+        QCOMPARE(target.getCharMaterial(0), uint8_t { 0U });
+        target.setActiveBankIndex(3);
+        QCOMPARE(target.charset()[0], uint8_t { 0xDDU });
+
+        // Bank 0 and Map 0 were NOT corrupted or clamped by Bank 1's smaller tileCount.
+        target.setActiveBankIndex(0);
+        QCOMPARE(target.charset()[0], uint8_t { 0xAAU });
+        QCOMPARE(target.getTileProperties().tileCount, 40);
+        QCOMPARE(target.tileTable()[0], uint16_t { 3U });
+        QCOMPARE(target.getCharMaterial(0), uint8_t { 7U });
+        QCOMPARE(target.mapAt(0)[0], uint16_t { 35U });
+
+        // Single Undo reverts all banks, maps, and bindings atomically.
+        target.undo();
+        QCOMPARE(target.bankCount(), 1);
+        QCOMPARE(target.activeBankIndex(), 0);
+        QCOMPARE(target.getMapCount(), 1);
+        QCOMPARE(target.mapBankIndex(0), 0);
+        QCOMPARE(target.charset()[0], uint8_t { 0xAAU });
+        QCOMPARE(target.getTileProperties().tileCount, 40);
+        QCOMPARE(target.mapAt(0)[0], uint16_t { 35U });
+
+        // Redo replays cleanly.
+        target.redo();
+        QCOMPARE(target.bankCount(), 4);
+        QCOMPARE(target.getMapCount(), 2);
+        QCOMPARE(target.mapBankIndex(1), 1);
+        QCOMPARE(target.mapAt(0)[0], uint16_t { 35U });
+    }
+
+    // Case B: Add as New Bank + Replace Active Map binds the active map to the new bank.
+    {
+        State target;
+        target.clearUndoStack();
+
+        vchar64::ViceMergePayload payload;
+        payload.charset = make_filled_charset(0x55U);
+        payload.primaryCharsetBankName = QStringLiteral("snap $2000");
+        payload.tileProperties = target.getTileProperties();
+        payload.mapSize = QSize(40, 25);
+        payload.mapCells.assign(1000U, uint16_t { 42U });
+        payload.colorCells.assign(1000U, uint8_t { 3U });
+
+        vchar64::ViceMergeSelection sel;
+        sel.importCharset = true;
+        sel.charsetMode = vchar64::ViceCharsetMergeMode::kAddNewBank;
+        sel.importMap = true;
+        sel.mapMode = vchar64::ViceMapMergeMode::kReplaceActiveMap;
+
+        const vchar64::Result<vchar64::ImportReport> merged = vchar64::ApplyViceMergeToState(target, payload, sel);
+        QVERIFY(merged.isOk());
+        QCOMPARE(target.bankCount(), 2);
+        QCOMPARE(target.activeBankIndex(), 1);
+        QCOMPARE(target.mapBankIndex(0), 1);
+        QCOMPARE(target.map()[0], uint16_t { 42U });
+
+        target.undo();
+        QCOMPARE(target.bankCount(), 1);
+        QCOMPARE(target.activeBankIndex(), 0);
+        QCOMPARE(target.mapBankIndex(0), 0);
+    }
+
+    // Case C: Replace Active Bank + Extra Banks overwrites Bank 0, appends extras, keeps active Bank 0.
+    {
+        State target;
+        const uint8_t orig_byte = target.charset()[0];
+        target.clearUndoStack();
+
+        vchar64::ViceMergePayload payload;
+        payload.charset = make_filled_charset(0x66U);
+        payload.extraCharsetBanks.push_back({ QStringLiteral("snap $3000"), make_filled_charset(0x77U) });
+        payload.tileProperties = target.getTileProperties();
+
+        vchar64::ViceMergeSelection sel;
+        sel.importCharset = true;
+        sel.charsetMode = vchar64::ViceCharsetMergeMode::kReplaceActiveBank;
+
+        const vchar64::Result<vchar64::ImportReport> merged = vchar64::ApplyViceMergeToState(target, payload, sel);
+        QVERIFY(merged.isOk());
+        QCOMPARE(target.bankCount(), 2);
+        QCOMPARE(target.activeBankIndex(), 0);
+        QCOMPARE(target.charset()[0], uint8_t { 0x66U });
+        QCOMPARE(target.rawBankName(1), QStringLiteral("snap $3000"));
+        target.setActiveBankIndex(1);
+        QCOMPARE(target.charset()[0], uint8_t { 0x77U });
+
+        target.undo();
+        QCOMPARE(target.bankCount(), 1);
+        QCOMPARE(target.activeBankIndex(), 0);
+        QCOMPARE(target.charset()[0], orig_byte);
+    }
+
+    // Case D: Add as New Bank + global layout transition (1x1 Formulaic -> 2x2 Arbitrary)
+    // keeps Bank 0's inactive tileTable materialized and undoable.
+    {
+        State target;
+        target.clearUndoStack();
+
+        vchar64::ViceMergePayload payload;
+        payload.charset = make_filled_charset(0x44U);
+        payload.primaryCharsetBankName = QStringLiteral("arb $2000");
+        payload.tileProperties = State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 12 };
+        payload.tileTable.assign(12U * 4U, uint16_t { 2U });
+
+        vchar64::ViceMergeSelection sel;
+        sel.importCharset = true;
+        sel.charsetMode = vchar64::ViceCharsetMergeMode::kAddNewBank;
+        sel.importTileset = true;
+
+        const vchar64::Result<vchar64::ImportReport> merged = vchar64::ApplyViceMergeToState(target, payload, sel);
+        QVERIFY(merged.isOk());
+        QCOMPARE(target.bankCount(), 2);
+        QVERIFY(target.isArbitraryTileLayout());
+        QCOMPARE(target.getTileProperties().size, QSize(2, 2));
+
+        // Bank 0 must also have a valid materialized 2x2 Arbitrary tile table.
+        target.setActiveBankIndex(0);
+        QCOMPARE(target.tileTable().size(), static_cast<size_t>(target.getTileProperties().tileCount) * 4U);
+
+        target.undo();
+        QCOMPARE(target.bankCount(), 1);
+        QVERIFY(!target.isArbitraryTileLayout());
+        QCOMPARE(target.getTileProperties().size, QSize(1, 1));
+    }
+
+    // Case E: Capacity limit and invalid extra charset buffer size fail atomically.
+    {
+        State full_target;
+        std::vector<State::CharsetBank> max_banks(static_cast<size_t>(State::kMaxCharsetBanks));
+        for (size_t i = 1U; i < max_banks.size(); ++i) {
+            max_banks[i].charset = make_filled_charset(static_cast<uint8_t>(i));
+        }
+        full_target.setCharsetBanksDirect(
+            std::move(max_banks),
+            full_target.mapBankIndices(),
+            std::vector<State::RoomBankMap>(full_target.mapBankIndices().size()));
+        full_target.clearUndoStack();
+        QCOMPARE(full_target.bankCount(), State::kMaxCharsetBanks);
+
+        vchar64::ViceMergePayload payload;
+        payload.charset = make_filled_charset(0x99U);
+        payload.tileProperties = full_target.getTileProperties();
+
+        vchar64::ViceMergeSelection add_sel;
+        add_sel.importCharset = true;
+        add_sel.charsetMode = vchar64::ViceCharsetMergeMode::kAddNewBank;
+
+        QVERIFY(!vchar64::CheckViceMergeBankCapacity(full_target, payload, add_sel).isOk());
+        QVERIFY(!vchar64::ApplyViceMergeToState(full_target, payload, add_sel).isOk());
+        QCOMPARE(full_target.undoStack()->count(), 0);
+        QCOMPARE(full_target.bankCount(), State::kMaxCharsetBanks);
+
+        // Bad extra charset buffer size is rejected before opening undo macro.
+        State small_target;
+        small_target.clearUndoStack();
+        vchar64::ViceMergePayload bad_extra = payload;
+        bad_extra.extraCharsetBanks.push_back({ QStringLiteral("bad"), State::CharsetBuffer(128U, uint8_t { 1U }) });
+        vchar64::ViceMergeSelection replace_sel;
+        replace_sel.importCharset = true;
+        replace_sel.charsetMode = vchar64::ViceCharsetMergeMode::kReplaceActiveBank;
+        QVERIFY(!vchar64::ApplyViceMergeToState(small_target, bad_extra, replace_sel).isOk());
+        QCOMPARE(small_target.undoStack()->count(), 0);
+        QCOMPARE(small_target.bankCount(), 1);
     }
 }
 

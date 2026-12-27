@@ -5270,12 +5270,68 @@ void State::replaceTileset(
         after.foregroundColorMode = *new_foreground_color_mode;
     }
 
-    // Clamp any existing map cells whose tile index exceeds the new tileset bound.
-    for (MapBuffer& map_buffer : after.maps) {
-        for (uint16_t& cell : map_buffer) {
-            if (static_cast<int>(cell) >= new_max_tiles) {
-                cell = 0U;
+    const bool geometry_or_layout_changed = (_tileProperties.size != new_tile_properties.size)
+        || (_tileProperties.interleaved != new_tile_properties.interleaved)
+        || (_tileProperties.layoutMode != new_tile_properties.layoutMode);
+    const int total_banks = bankCount();
+    const bool was_arbitrary = isArbitraryTileLayout();
+
+    // Sync inactive bank tile tables when global tile geometry or layout mode
+    // changes so multi-bank projects never retain stale inactive tile tables.
+    if (geometry_or_layout_changed && total_banks > 1 && after.banks.size() == static_cast<size_t>(total_banks)) {
+        const int original_bank = _activeBankIndex;
+        for (int bank_index = 0; bank_index < total_banks; ++bank_index) {
+            if (bank_index == original_bank) {
+                continue;
             }
+            _switchActiveBankBuffers(bank_index);
+            TileProperties bank_props = new_tile_properties;
+            if (was_arbitrary && new_tile_properties.layoutMode == TILE_LAYOUT_ARBITRARY) {
+                bank_props.tileCount = _tileProperties.tileCount;
+            }
+            CharsetBank& bank_after = after.banks[static_cast<size_t>(bank_index)];
+            bank_after.tileCount = bank_props.tileCount;
+            bank_after.tileTable = vchar64::materializeArbitraryTileTable(*this, bank_props);
+            const int bank_limit = (new_tile_properties.layoutMode == TILE_LAYOUT_ARBITRARY)
+                ? std::clamp(bank_props.tileCount, 1, maxAllowedTiles(_characterMode))
+                : new_max_tiles;
+            if (bank_after.tileTags.size() > static_cast<size_t>(bank_limit)) {
+                bank_after.tileTags.resize(static_cast<size_t>(bank_limit));
+            }
+            if (bank_after.tileNames.size() > static_cast<size_t>(bank_limit)) {
+                bank_after.tileNames.resize(static_cast<size_t>(bank_limit));
+            }
+        }
+        _switchActiveBankBuffers(original_bank);
+    }
+
+    // Clamp existing map cells whose tile index exceeds the updated tileset
+    // bound, scoping strictly to maps/rooms referencing the affected bank(s).
+    if (total_banks <= 1) {
+        for (MapBuffer& map_buffer : after.maps) {
+            for (uint16_t& cell : map_buffer) {
+                if (static_cast<int>(cell) >= new_max_tiles) {
+                    cell = 0U;
+                }
+            }
+        }
+    } else {
+        const int start_bank = geometry_or_layout_changed ? 0 : _activeBankIndex;
+        const int end_bank = geometry_or_layout_changed ? total_banks : (_activeBankIndex + 1);
+        for (int bank_index = start_bank; bank_index < end_bank; ++bank_index) {
+            int bank_limit = new_max_tiles;
+            if (bank_index != _activeBankIndex && new_tile_properties.layoutMode == TILE_LAYOUT_ARBITRARY
+                && static_cast<size_t>(bank_index) < after.banks.size()) {
+                bank_limit = std::clamp(
+                    after.banks[static_cast<size_t>(bank_index)].tileCount,
+                    1,
+                    maxAllowedTiles(_characterMode));
+            }
+            VisitMapCellsForBank(*this, after.maps, bank_index, [bank_limit](uint16_t& cell) {
+                if (static_cast<int>(cell) >= bank_limit) {
+                    cell = 0U;
+                }
+            });
         }
     }
 
@@ -5294,10 +5350,27 @@ void State::replaceTileset(
     if (after.fontKerning.enabled) {
         after.fontKerning.normalize(new_max_tiles, after.tileProperties.size.width() * 8);
     }
-    for (vchar64::TerrainSet& terrain_set : after.terrainSets) {
-        terrain_set.clampTileIndices(new_max_tiles);
+    if (total_banks <= 1) {
+        for (vchar64::TerrainSet& terrain_set : after.terrainSets) {
+            terrain_set.clampTileIndices(new_max_tiles);
+        }
+        static_cast<void>(ClampTileAnimations(after.animationSet, new_max_tiles));
+    } else {
+        const int start_bank = geometry_or_layout_changed ? 0 : _activeBankIndex;
+        const int end_bank = geometry_or_layout_changed ? total_banks : (_activeBankIndex + 1);
+        for (int bank_index = start_bank; bank_index < end_bank; ++bank_index) {
+            int bank_limit = new_max_tiles;
+            if (bank_index != _activeBankIndex && new_tile_properties.layoutMode == TILE_LAYOUT_ARBITRARY
+                && static_cast<size_t>(bank_index) < after.banks.size()) {
+                bank_limit = std::clamp(
+                    after.banks[static_cast<size_t>(bank_index)].tileCount,
+                    1,
+                    maxAllowedTiles(_characterMode));
+            }
+            static_cast<void>(ClampTerrainSetsToMaxTiles(after.terrainSets, bank_limit, bank_index));
+            static_cast<void>(ClampTileAnimations(after.animationSet, bank_limit, bank_index));
+        }
     }
-    static_cast<void>(ClampTileAnimations(after.animationSet, new_max_tiles));
     after.tileIndex = std::clamp(after.tileIndex, 0, std::max(0, new_max_tiles - 1));
 
     const TilesetSnapshot before = _captureTilesetSnapshot();
@@ -5311,7 +5384,8 @@ void State::replaceTileset(
         && before.tileNames == after.tileNames
         && before.fontKerning == after.fontKerning
         && before.terrainSets == after.terrainSets
-        && before.animationSet == after.animationSet) {
+        && before.animationSet == after.animationSet
+        && before.banks == after.banks) {
         return;
     }
 
@@ -8056,6 +8130,9 @@ State::TilesetSnapshot State::_captureTilesetSnapshot() const
     snapshot.terrainSets = _terrainSets;
     snapshot.animationSet = _animationSet;
     snapshot.tileIndex = _tileIndex;
+    if (bankCount() > 1) {
+        snapshot.banks = captureAllCharsetBanks();
+    }
     return snapshot;
 }
 
@@ -8082,7 +8159,10 @@ void State::_restoreTilesetSnapshot(const TilesetSnapshot& snapshot)
         snapshot.maps,
         &snapshot.fontKerning,
         &snapshot.tileTags,
-        &snapshot.tileNames);
+        &snapshot.tileNames,
+        nullptr,
+        nullptr,
+        snapshot.banks.empty() ? nullptr : &snapshot.banks);
 
     const int limit = maxTiles();
     const int clamped_tile = std::clamp(snapshot.tileIndex, 0, std::max(0, limit - 1));

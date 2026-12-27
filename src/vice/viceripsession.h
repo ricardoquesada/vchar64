@@ -83,11 +83,30 @@ public:
     // state.
     [[nodiscard]] static ViceRipConfig makeDefaultConfig(const ViceSnapshot& snapshot) noexcept;
 
+    // Formats a VICE charset bank label as "$XXXX" (or "<prefix> $XXXX" when
+    // `prefix` is non-empty), trimmed and capped to State::kMaxBankNameLength.
+    [[nodiscard]] static QString formatCharsetBankName(
+        uint16_t address,
+        const QString& prefix = QString());
+
     // Binds a new immutable snapshot (or nullptr to reset) and marks kAll
-    // dirty.
+    // dirty. Clears any session-only extra charset addresses.
     void setSnapshot(std::shared_ptr<const ViceSnapshot> snapshot);
     // Returns the currently bound immutable ViceSnapshot (may be null).
     [[nodiscard]] const std::shared_ptr<const ViceSnapshot>& snapshot() const noexcept;
+
+    // Updates session-only extra charset RAM addresses to import as additional
+    // banks alongside the primary charset (sorted ascending and deduplicated;
+    // never persisted in ViceRipRecipe).
+    void setExtraCharsetAddresses(const std::vector<uint16_t>& addresses);
+    // Clears all session-only extra charset RAM addresses.
+    void clearExtraCharsetAddresses() noexcept;
+    // Returns the stored (sorted, deduplicated) extra charset RAM addresses.
+    [[nodiscard]] const std::vector<uint16_t>& extraCharsetAddresses() const noexcept;
+    // Returns the active extra charset RAM addresses that will be imported as
+    // additional banks (empty in pictureRipMode or with no snapshot; excludes
+    // the primary charset address; sorted ascending).
+    [[nodiscard]] std::vector<uint16_t> effectiveExtraCharsetAddresses() const;
 
     // Updates the active rip configuration and marks only affected
     // RipDirtyStage bits.
@@ -156,8 +175,11 @@ public:
     // Builds a finalized ViceMergePayload for "Merge into Current Project"
     // mode. When selection.importMap is true and a valid sub-region
     // mapCropRect is active, slices mapCells and colorCells to the crop region.
+    // `bankNamePrefix` (for example the snapshot filename stem) prefixes newly
+    // created bank labels ("<prefix> $XXXX", falling back to "$XXXX").
     [[nodiscard]] ViceMergePayload buildFinalizedMergePayload(
-        const ViceMergeSelection& selection) const;
+        const ViceMergeSelection& selection,
+        const QString& bankNamePrefix = QString()) const;
 
 private:
     void runFullRebuild(const uint8_t* ram_64k, const std::array<uint8_t, 64>& effective_vic);
@@ -165,6 +187,7 @@ private:
     std::shared_ptr<const ViceSnapshot> _snapshot;
     ViceRipConfig _config { };
     VicePaletteOverrides _paletteOverrides { };
+    std::vector<uint16_t> _extraCharsetAddresses;
 
     uint32_t _dirtyStages = static_cast<uint32_t>(RipDirtyStage::kNone);
     bool _needsFullReset = false;

@@ -140,6 +140,7 @@ public:
     [[nodiscard]] bool isBitmapMulticolorChecked() const noexcept;
 
     // Accessors for candidate lists & state (used by dialog & tests).
+    [[nodiscard]] QListWidget* charsetCandidateListWidget() const noexcept;
     [[nodiscard]] QListWidget* tilesetCandidateListWidget() const noexcept;
     [[nodiscard]] QListWidget* mapCandidateListWidget() const noexcept;
     [[nodiscard]] const std::vector<vchar64::vice::MapDiscovery>& mapDiscoveries() const noexcept;
@@ -151,6 +152,7 @@ signals:
     void sceneActivated(const vchar64::vice::ViceSceneDiscovery& scene);
     void undoAutoApplyRequested();
     void charsetDiscoveryActivated(const vchar64::vice::CharsetDiscovery& discovery);
+    void extraCharsetAddressesChanged(const std::vector<uint16_t>& addresses);
     void paletteClusterActivated(const vchar64::vice::VicRegisterCluster& cluster);
     void tilesetDiscoveryActivated(const vchar64::vice::TilesetDiscovery& discovery);
     void mapDiscoveryActivated(const vchar64::vice::MapDiscovery& discovery);
@@ -217,6 +219,7 @@ private:
 
     void rebuildSceneList();
     void rebuildCharsetList();
+    void syncCharsetListCheckStates();
     void rebuildPaletteList();
     void rebuildTilesetList();
     void rebuildMapList();
@@ -225,6 +228,11 @@ private:
     void updateFormulaicControlsUi(uint8_t characterMode);
 
     uint8_t _cachedCharacterMode = 0U;
+    uint16_t _primaryCharsetAddress = 0x1000U;
+    bool _multiCharsetEnabled = true;
+    std::vector<uint16_t> _extraCharsetAddresses;
+    int _pressedCharsetIndex = -1;
+    Qt::CheckState _pressedCharsetCheckState = Qt::Unchecked;
     bool _allowUnaligned = false;
     bool _validSnapshot = false;
     bool _hadNonDefaultCharsetAdvanced = false;

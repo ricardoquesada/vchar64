@@ -742,6 +742,16 @@ QWidget* ImportVICEDialog::buildDestinationFooter()
     _footerCharsetCheck->setObjectName(QStringLiteral("footerCharsetCheck"));
     _footerCharsetCheck->setChecked(true);
 
+    _charsetMergeModeCombo = new QComboBox(footer_box);
+    _charsetMergeModeCombo->setObjectName(QStringLiteral("charsetMergeModeCombo"));
+    _charsetMergeModeCombo->addItem(
+        tr("Replace Active Bank"),
+        static_cast<int>(vchar64::ViceCharsetMergeMode::kReplaceActiveBank));
+    _charsetMergeModeCombo->addItem(
+        tr("Add as New Bank"),
+        static_cast<int>(vchar64::ViceCharsetMergeMode::kAddNewBank));
+    _charsetMergeModeCombo->setVisible(false);
+
     _footerTilesetCheck = new QCheckBox(tr("Tileset"), footer_box);
     _footerTilesetCheck->setObjectName(QStringLiteral("footerTilesetCheck"));
     _footerTilesetCheck->setChecked(false);
@@ -765,6 +775,7 @@ QWidget* ImportVICEDialog::buildDestinationFooter()
     _footerVicColorsCheck->setChecked(true);
 
     options_row->addWidget(_footerCharsetCheck);
+    options_row->addWidget(_charsetMergeModeCombo);
     options_row->addWidget(_footerTilesetCheck);
     options_row->addWidget(_footerMaterialsCheck);
     options_row->addWidget(_footerMapCheck);
@@ -924,6 +935,14 @@ void ImportVICEDialog::connectCharsetSignals()
         config.screenRamAddress = static_cast<uint16_t>(std::clamp(static_cast<int>(config.screenRamAddress) + delta * step, 0, max_offset));
         _focusedCharsetStagePin = ViceMemoryMapBar::PinKind::kScreenRam;
         applyConfigChange(config);
+    });
+
+    connect(_inspectorPanel, &ViceInspectorPanel::extraCharsetAddressesChanged, this, [this](const std::vector<uint16_t>& addresses) {
+        if (!_validVICEFile) {
+            return;
+        }
+        _session.setExtraCharsetAddresses(addresses);
+        updateFooterSummaryAndButtons();
     });
 
     connect(_inspectorPanel, &ViceInspectorPanel::charsetAddressChanged, this, [this](int address) {
@@ -1299,6 +1318,7 @@ void ImportVICEDialog::connectBitmapAndFooterSignals()
     connect(_targetNewProjectRadio, &QRadioButton::toggled, this, &ImportVICEDialog::onTargetRadioChanged);
     connect(_targetCurrentProjectRadio, &QRadioButton::toggled, this, &ImportVICEDialog::onTargetRadioChanged);
     connect(_footerCharsetCheck, &QCheckBox::toggled, this, &ImportVICEDialog::updateFooterSummaryAndButtons);
+    connect(_charsetMergeModeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &ImportVICEDialog::updateFooterSummaryAndButtons);
     connect(_footerTilesetCheck, &QCheckBox::toggled, this, &ImportVICEDialog::updateFooterSummaryAndButtons);
     connect(_footerMaterialsCheck, &QCheckBox::toggled, this, &ImportVICEDialog::updateFooterSummaryAndButtons);
     connect(_footerMapCheck, &QCheckBox::toggled, this, &ImportVICEDialog::updateFooterSummaryAndButtons);
@@ -1879,19 +1899,36 @@ void ImportVICEDialog::updateFooterSummaryAndButtons()
         ? tr("%1 (cropped from %2x%3)").arg(map_dim_text).arg(full_map_size.width()).arg(full_map_size.height())
         : map_dim_text;
 
-    _footerCharsetCheck->setText(is_bitmap ? tr("Bitmap (1,000)") : tr("Charset"));
+    const std::vector<uint16_t> extra_charsets = _session.effectiveExtraCharsetAddresses();
+    const int total_charsets = is_bitmap ? 1 : (1 + static_cast<int>(extra_charsets.size()));
+    const bool show_charset_merge_mode = is_current_project
+        && !is_bitmap
+        && (_activeState != nullptr && _activeState->supportsCharsetBanks());
+
+    if (is_bitmap) {
+        _footerCharsetCheck->setText(tr("Bitmap (1,000)"));
+    } else if (total_charsets > 1) {
+        _footerCharsetCheck->setText(tr("Charsets (%1)").arg(total_charsets));
+    } else {
+        _footerCharsetCheck->setText(tr("Charset"));
+    }
+    _charsetMergeModeCombo->setVisible(show_charset_merge_mode);
     _footerMapCheck->setText(tr("Map (%1)").arg(map_dim_text));
     _mapMergeModeCombo->setVisible(is_current_project);
 
     vchar64::ViceMergeCompatibility compat;
+    QString bank_capacity_error;
     if (is_current_project && _activeState != nullptr && _validVICEFile && preview_state != nullptr) {
         vchar64::ViceMergeSelection probe;
         probe.importCharset = true;
+        probe.charsetMode = static_cast<vchar64::ViceCharsetMergeMode>(_charsetMergeModeCombo->currentData().toInt());
         probe.importTileset = true;
         probe.importMaterials = true;
         probe.importMap = true;
         probe.importVicColors = true;
-        const vchar64::ViceMergePayload payload = _session.buildFinalizedMergePayload(probe);
+        const vchar64::ViceMergePayload payload = _session.buildFinalizedMergePayload(
+            probe,
+            defaultSnapshotAssetPrefix());
         compat = vchar64::CheckViceMergeCompatibility(*_activeState, payload);
 
         const bool show_tileset_in_merge = is_tile_table
@@ -1908,10 +1945,19 @@ void ImportVICEDialog::updateFooterSummaryAndButtons()
         _footerVicColorsCheck->setEnabled(compat.canMergeVicColors);
         _footerVicColorsCheck->setText(compat.vicColorsBgOnly ? tr("BG ($D021)") : tr("Colors"));
 
+        if (_footerCharsetCheck->isEnabled() && _footerCharsetCheck->isChecked()) {
+            const vchar64::Result<void> capacity = vchar64::CheckViceMergeBankCapacity(*_activeState, payload, probe);
+            if (!capacity.isOk()) {
+                bank_capacity_error = capacity.error().detail;
+            }
+        }
+
         const bool show_incompat = !compat.incompatibilityReason.isEmpty()
             && !(!compat.canMergeMap && map_ok);
         QString footer_notice;
-        if (show_incompat) {
+        if (!bank_capacity_error.isEmpty()) {
+            footer_notice = bank_capacity_error;
+        } else if (show_incompat) {
             footer_notice = compat.incompatibilityReason;
         }
         if (!compat.compatibilityWarning.isEmpty()) {
@@ -1939,6 +1985,8 @@ void ImportVICEDialog::updateFooterSummaryAndButtons()
         _incompatibilityLabel->setVisible(false);
     }
 
+    _charsetMergeModeCombo->setEnabled(
+        show_charset_merge_mode && _footerCharsetCheck->isEnabled() && _footerCharsetCheck->isChecked());
     _mapMergeModeCombo->setEnabled(_footerMapCheck->isEnabled() && _footerMapCheck->isChecked());
     _importBtn->setText(is_current_project ? tr("Import into Project") : tr("Import as New Project"));
 
@@ -1957,7 +2005,13 @@ void ImportVICEDialog::updateFooterSummaryAndButtons()
     QStringList items;
     if (!is_current_project) {
         if (want_charset) {
-            items.append(is_bitmap ? tr("Bitmap") : tr("Charset"));
+            if (is_bitmap) {
+                items.append(tr("Bitmap"));
+            } else if (total_charsets > 1) {
+                items.append(tr("%1 Charset Banks").arg(total_charsets));
+            } else {
+                items.append(tr("Charset"));
+            }
         }
         if (want_tileset) {
             const State::TileProperties tile_properties = preview_state->getTileProperties();
@@ -1982,8 +2036,18 @@ void ImportVICEDialog::updateFooterSummaryAndButtons()
         return;
     }
 
+    const vchar64::ViceCharsetMergeMode charset_mode = static_cast<vchar64::ViceCharsetMergeMode>(_charsetMergeModeCombo->currentData().toInt());
+    const bool adds_primary_bank = want_charset && (charset_mode == vchar64::ViceCharsetMergeMode::kAddNewBank);
     if (want_charset) {
-        items.append(tr("replace Charset"));
+        if (adds_primary_bank) {
+            items.append(total_charsets > 1
+                    ? tr("add %1 Charset Banks").arg(total_charsets)
+                    : tr("add new Charset Bank"));
+        } else if (!extra_charsets.empty()) {
+            items.append(tr("replace Charset + add %1 Bank(s)").arg(extra_charsets.size()));
+        } else {
+            items.append(tr("replace Charset"));
+        }
     }
     if (want_tileset) {
         const State::TileProperties tile_properties = preview_state->getTileProperties();
@@ -1994,14 +2058,25 @@ void ImportVICEDialog::updateFooterSummaryAndButtons()
     }
     if (want_map) {
         const vchar64::ViceMapMergeMode mode = static_cast<vchar64::ViceMapMergeMode>(_mapMergeModeCombo->currentData().toInt());
-        items.append(mode == vchar64::ViceMapMergeMode::kReplaceActiveMap
-                ? tr("replace active map (%1)").arg(plan_map_dim_text)
-                : tr("add %1 map tab").arg(plan_map_dim_text));
+        if (adds_primary_bank) {
+            items.append(mode == vchar64::ViceMapMergeMode::kReplaceActiveMap
+                    ? tr("replace active map (%1, bound to new bank)").arg(plan_map_dim_text)
+                    : tr("add %1 map tab (bound to new bank)").arg(plan_map_dim_text));
+        } else {
+            items.append(mode == vchar64::ViceMapMergeMode::kReplaceActiveMap
+                    ? tr("replace active map (%1)").arg(plan_map_dim_text)
+                    : tr("add %1 map tab").arg(plan_map_dim_text));
+        }
     }
     if (want_vic_colors) {
         items.append(compat.vicColorsBgOnly ? tr("update $D021") : tr("update VIC colors"));
     }
 
+    if (!bank_capacity_error.isEmpty()) {
+        _actionPlanLabel->setText(tr("Plan: %1").arg(bank_capacity_error));
+        _importBtn->setEnabled(false);
+        return;
+    }
     if (items.isEmpty()) {
         _actionPlanLabel->setText(tr("Plan: Select at least one compatible asset to merge."));
         _importBtn->setEnabled(false);
@@ -2376,6 +2451,15 @@ void ImportVICEDialog::applyMapDiscovery(
     commitUndoAutoApplyIfChanged(before);
 }
 
+QString ImportVICEDialog::defaultSnapshotAssetPrefix() const
+{
+    const std::shared_ptr<const vchar64::vice::ViceSnapshot>& snapshot = _session.snapshot();
+    if (snapshot && snapshot->isLiveCapture()) {
+        return tr("VICE Live");
+    }
+    return QFileInfo(_filepath).baseName();
+}
+
 vchar64::Result<void> ImportVICEDialog::finalizeAcceptedResult()
 {
     _finalizedImportedState.reset();
@@ -2388,13 +2472,11 @@ vchar64::Result<void> ImportVICEDialog::finalizeAcceptedResult()
             tr("No synchronized VICE snapshot preview is available to import."));
     }
 
-    const std::shared_ptr<const vchar64::vice::ViceSnapshot>& snapshot = _session.snapshot();
-    const QString default_map_name = (snapshot && snapshot->isLiveCapture())
-        ? tr("VICE Live")
-        : QFileInfo(_filepath).baseName();
+    const QString default_map_name = defaultSnapshotAssetPrefix();
 
     vchar64::ViceMergeSelection selection;
     selection.importCharset = _footerCharsetCheck->isEnabled() && _footerCharsetCheck->isChecked();
+    selection.charsetMode = static_cast<vchar64::ViceCharsetMergeMode>(_charsetMergeModeCombo->currentData().toInt());
     selection.importTileset = _footerTilesetCheck->isEnabled() && _footerTilesetCheck->isChecked();
     selection.importMaterials = _footerMaterialsCheck->isEnabled() && _footerMaterialsCheck->isChecked();
     selection.importMap = _footerMapCheck->isEnabled() && _footerMapCheck->isChecked();
@@ -2417,7 +2499,7 @@ vchar64::Result<void> ImportVICEDialog::finalizeAcceptedResult()
             tr("The target document is no longer open."));
     }
 
-    _finalizedMergePayload = _session.buildFinalizedMergePayload(selection);
+    _finalizedMergePayload = _session.buildFinalizedMergePayload(selection, default_map_name);
     _finalizedMergeSelection = std::move(selection);
     return vchar64::Result<void>::ok();
 }

@@ -84,9 +84,22 @@ private:
     QUndoStack* stack_ = nullptr;
 };
 
+// Returns the total number of new Charset/Tileset banks required by `payload`
+// and `selection`.
+[[nodiscard]] int RequiredNewCharsetBankCount(
+    const vchar64::ViceMergePayload& payload,
+    const vchar64::ViceMergeSelection& selection) noexcept
+{
+    if (!selection.importCharset) {
+        return 0;
+    }
+    const int primary_new = (selection.charsetMode == vchar64::ViceCharsetMergeMode::kAddNewBank) ? 1 : 0;
+    return primary_new + static_cast<int>(payload.extraCharsetBanks.size());
+}
+
 // Validates all selection constraints, mode compatibility, buffer dimensions,
-// and map capacity limits before opening a QUndoStack macro. Returns ok() when
-// the merge can proceed safely, or an error describing the first violation.
+// and map/bank capacity limits before opening a QUndoStack macro. Returns ok()
+// when the merge can proceed safely, or an error describing the first violation.
 [[nodiscard]] vchar64::Result<void> ValidateMergeRequest(
     const State& target,
     const vchar64::ViceMergePayload& payload,
@@ -147,6 +160,24 @@ private:
             QStringLiteral("VICE charset buffer size (%1 bytes) does not match target project charset size (%2 bytes).")
                 .arg(payload.charset.size())
                 .arg(target.charset().size()));
+    }
+
+    if (selection.importCharset) {
+        for (size_t i = 0U; i < payload.extraCharsetBanks.size(); ++i) {
+            const vchar64::ViceExtraCharsetBank& extra = payload.extraCharsetBanks[i];
+            if (extra.charset.size() != target.charset().size()) {
+                return vchar64::Result<void>::err(
+                    vchar64::ErrorCode::InvalidDimensions,
+                    QStringLiteral("Extra VICE charset #%1 buffer size (%2 bytes) does not match target project charset size (%3 bytes).")
+                        .arg(i + 1U)
+                        .arg(extra.charset.size())
+                        .arg(target.charset().size()));
+            }
+        }
+        const vchar64::Result<void> bank_capacity = vchar64::CheckViceMergeBankCapacity(target, payload, selection);
+        if (!bank_capacity.isOk()) {
+            return bank_capacity;
+        }
     }
 
     if (selection.importTileset) {
@@ -542,6 +573,31 @@ ViceMergeCompatibility CheckViceMergeCompatibility(
     return compatibility;
 }
 
+Result<void> CheckViceMergeBankCapacity(
+    const State& target,
+    const ViceMergePayload& payload,
+    const ViceMergeSelection& selection)
+{
+    const int new_banks = RequiredNewCharsetBankCount(payload, selection);
+    if (new_banks <= 0) {
+        return Result<void>::ok();
+    }
+    if (!target.supportsCharsetBanks()) {
+        return Result<void>::err(
+            ErrorCode::UnsupportedFormat,
+            QStringLiteral("Current project mode does not support multiple Charset/Tileset banks."));
+    }
+    if (target.bankCount() + new_banks > State::kMaxCharsetBanks) {
+        return Result<void>::err(
+            ErrorCode::InvalidDimensions,
+            QStringLiteral("Cannot add %1 charset bank(s): project limit of %2 banks would be exceeded (currently %3).")
+                .arg(new_banks)
+                .arg(State::kMaxCharsetBanks)
+                .arg(target.bankCount()));
+    }
+    return Result<void>::ok();
+}
+
 Result<ImportReport> ApplyViceMergeToState(
     State& target,
     const ViceMergePayload& payload,
@@ -560,15 +616,24 @@ Result<ImportReport> ApplyViceMergeToState(
 
     // Pre-check whether any selected section will actually push a QUndoCommand
     // onto target BEFORE opening ScopedUndoMacro, preventing empty Qt 6 undo
-    // entries that dirty clean documents and wipe Redo history. When map_mutates
-    // or tileset_mutates is true, downstream checks defer to execution time
-    // because map/tileset updates change active overrides and destination bounds.
-    const bool charset_mutates = selection.importCharset && (payload.charset != target.charset());
-    const bool tileset_mutates = selection.importTileset && WillTilesetMergeMutate(target, payload);
+    // entries that dirty clean documents and wipe Redo history. When adding a
+    // new bank or mutating tileset/map, downstream checks defer to execution
+    // time because bank/tileset/map updates change active overrides and bounds.
+    const bool adds_primary_bank = selection.importCharset
+        && (selection.charsetMode == ViceCharsetMergeMode::kAddNewBank);
+    const bool adds_extra_banks = selection.importCharset
+        && !payload.extraCharsetBanks.empty();
+    const bool replace_primary_charset = selection.importCharset
+        && !adds_primary_bank
+        && (payload.charset != target.charset());
+    const bool charset_mutates = adds_primary_bank || adds_extra_banks || replace_primary_charset;
+    const bool tileset_mutates = selection.importTileset
+        && (adds_primary_bank || WillTilesetMergeMutate(target, payload));
     const std::vector<uint8_t> normalized_materials = selection.importMaterials
         ? NormalizeCharMaterials(payload.charMaterials, static_cast<size_t>(target.activeCharCount()))
         : std::vector<uint8_t> { };
-    const bool materials_mutates = selection.importMaterials && (normalized_materials != target.charMaterials());
+    const bool materials_mutates = selection.importMaterials
+        && (adds_primary_bank ? !normalized_materials.empty() : (normalized_materials != target.charMaterials()));
     const bool map_mutates = selection.importMap;
     const bool vic_colors_mutates = selection.importVicColors
         && (map_mutates || WillVicColorMergeMutate(target, payload, compatibility));
@@ -584,15 +649,25 @@ Result<ImportReport> ApplyViceMergeToState(
 
     ScopedUndoMacro undo_macro(target.undoStack(), QStringLiteral("Import from VICE Snapshot"));
 
-    // 1. Charset replacement (preserves materials, tile tags/names, terrains, maps, and sprites).
-    if (charset_mutates) {
+    int primary_bank_index = target.activeBankIndex();
+
+    // 1. Primary charset: either add a new bank (becoming active) or replace
+    //    the active bank's glyph bytes while preserving metadata and maps.
+    if (adds_primary_bank) {
+        primary_bank_index = target.addCharsetBank(
+            payload.primaryCharsetBankName,
+            /*duplicateFromBank=*/-1,
+            &payload.charset);
+        report.bytesRead += static_cast<qint64>(payload.charset.size());
+    } else if (replace_primary_charset) {
         target.replaceCharset(payload.charset);
         report.bytesRead += static_cast<qint64>(payload.charset.size());
     }
 
-    // 2. Tileset replacement (runs before map merge so newly imported maps target
-    //    the incoming tile geometry and tile count).
-    if (tileset_mutates) {
+    // 2. Tileset replacement on the active bank (`primary_bank_index`, running
+    //    before map merge so newly imported maps target the incoming tile
+    //    geometry and tile count).
+    if (selection.importTileset && WillTilesetMergeMutate(target, payload)) {
         const State::TileColorsBuffer* tile_colors = (payload.hasExplicitTileOrCharColors && !payload.tileColors.empty())
             ? &payload.tileColors
             : nullptr;
@@ -614,21 +689,42 @@ Result<ImportReport> ApplyViceMergeToState(
         report.bytesRead += static_cast<qint64>(payload.tileTable.size());
     }
 
-    // 3. Character materials replacement (4-bit per-char collision/property tags).
-    if (materials_mutates) {
+    // 3. Character materials replacement (4-bit per-char collision/property tags)
+    //    on `primary_bank_index`.
+    if (selection.importMaterials && normalized_materials != target.charMaterials()) {
         target.replaceCharMaterials(normalized_materials);
         report.bytesRead += static_cast<qint64>(normalized_materials.size());
     }
 
     // 4. Map merge (runs BEFORE VIC colors so newly added tabs update base project pens
-    //    instead of mutating a previous map's MapColorOverride).
+    //    instead of mutating a previous map's MapColorOverride). When a new primary bank
+    //    was created, bind the imported map to `primary_bank_index`.
     if (selection.importMap) {
         ApplyMapMerge(target, payload, selection, report);
+        if (adds_primary_bank && primary_bank_index >= 0) {
+            target.setMapBankIndex(target.getMapIndex(), primary_bank_index);
+        }
     }
 
     // 5. VIC-II background/multicolor registers ($D021..$D024, or $D021 only in Bitmap Multicolor).
     if (selection.importVicColors) {
         ApplyVicColorMerge(target, payload, compatibility);
+    }
+
+    // 6. Additional opt-in charsets appended as clean charset-only banks.
+    //    Runs after tileset updates so extra banks inherit the final global
+    //    tile geometry, then restores active bank focus to `primary_bank_index`.
+    if (adds_extra_banks) {
+        for (const ViceExtraCharsetBank& extra_bank : payload.extraCharsetBanks) {
+            static_cast<void>(target.addCharsetBank(
+                extra_bank.name,
+                /*duplicateFromBank=*/-1,
+                &extra_bank.charset));
+            report.bytesRead += static_cast<qint64>(extra_bank.charset.size());
+        }
+        if (primary_bank_index >= 0 && primary_bank_index < target.bankCount()) {
+            target.setActiveBankIndex(primary_bank_index);
+        }
     }
 
     return Result<ImportReport>::ok(std::move(report));

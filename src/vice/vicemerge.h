@@ -42,6 +42,16 @@ limitations under the License.
 
 namespace vchar64 {
 
+// Strategy for merging a VICE charset into an existing Character-mode project.
+enum class ViceCharsetMergeMode : uint8_t {
+    // Overwrite the active bank's charset bytes while preserving metadata.
+    kReplaceActiveBank = 0,
+    // Create a new Charset/Tileset bank for the ripped primary charset, switch
+    // to it, apply any ripped tileset/materials to it, and bind any imported
+    // map to it.
+    kAddNewBank = 1,
+};
+
 // Strategy for merging a VICE screen map into an existing project.
 enum class ViceMapMergeMode : uint8_t {
     // Append the ripped map as a new map tab and select it.
@@ -50,10 +60,17 @@ enum class ViceMapMergeMode : uint8_t {
     kReplaceActiveMap = 1,
 };
 
+// Additional opt-in charset bank staged alongside the primary ripped charset.
+struct ViceExtraCharsetBank {
+    QString name;
+    State::CharsetBuffer charset;
+};
+
 // User-selected asset subset and merge strategies for ApplyViceMergeToState().
 struct ViceMergeSelection {
-    // Replace target's charset bytes while preserving metadata and maps.
+    // Merge the ripped primary charset (and any extraCharsetBanks) via charsetMode.
     bool importCharset = false;
+    ViceCharsetMergeMode charsetMode = ViceCharsetMergeMode::kReplaceActiveBank;
     // Replace target's tileset composition (TileProperties, _tileTable, and
     // optional tile/char colors).
     bool importTileset = false;
@@ -73,6 +90,10 @@ struct ViceMergeSelection {
 struct ViceMergePayload {
     // 2,048 bytes in Text/ECM modes.
     State::CharsetBuffer charset;
+    // Optional custom bank name used when charsetMode == kAddNewBank.
+    QString primaryCharsetBankName;
+    // Optional additional charsets appended as charset-only banks (Bank N+1..).
+    std::vector<ViceExtraCharsetBank> extraCharsetBanks;
     QSize mapSize { 40, 25 };
     State::MapBuffer mapCells;
     // Optional $D800 4-bit colors parallel to mapCells; empty defaults to
@@ -156,6 +177,14 @@ struct ViceTileMicroAtlas {
 [[nodiscard]] ViceMergeCompatibility CheckViceMergeCompatibility(
     const State& target,
     const ViceMergePayload& payload);
+
+// Validates that target can accommodate any newly created Charset/Tileset banks
+// requested by `selection` and `payload.extraCharsetBanks` without exceeding
+// `State::kMaxCharsetBanks`.
+[[nodiscard]] Result<void> CheckViceMergeBankCapacity(
+    const State& target,
+    const ViceMergePayload& payload,
+    const ViceMergeSelection& selection);
 
 // Pre-validates all bounds, compatibility, and no-op conditions before opening
 // a QUndoStack macro, then executes selected merges atomically.

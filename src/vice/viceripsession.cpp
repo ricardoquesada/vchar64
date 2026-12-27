@@ -210,10 +210,30 @@ ViceRipConfig ViceRipSession::makeDefaultConfig(const ViceSnapshot& snapshot) no
     return default_config;
 }
 
+QString ViceRipSession::formatCharsetBankName(
+    uint16_t address,
+    const QString& prefix)
+{
+    const QString hex_label = QStringLiteral("$%1")
+                                  .arg(static_cast<unsigned int>(address), 4, 16, QLatin1Char('0'))
+                                  .toUpper();
+    const QString trimmed_prefix = prefix.trimmed();
+    if (trimmed_prefix.isEmpty()) {
+        return hex_label;
+    }
+    const int suffix_len = static_cast<int>(hex_label.size()) + 1;
+    const int max_prefix_len = std::max(0, State::kMaxBankNameLength - suffix_len);
+    if (max_prefix_len <= 0) {
+        return hex_label.left(State::kMaxBankNameLength);
+    }
+    return QStringLiteral("%1 %2").arg(trimmed_prefix.left(max_prefix_len).trimmed(), hex_label);
+}
+
 void ViceRipSession::setSnapshot(std::shared_ptr<const ViceSnapshot> snapshot)
 {
     _snapshot = std::move(snapshot);
     _config.mapCropRect.reset();
+    _extraCharsetAddresses.clear();
 
     if (!_snapshot) {
         _previewState.reset();
@@ -232,6 +252,39 @@ void ViceRipSession::setSnapshot(std::shared_ptr<const ViceSnapshot> snapshot)
 const std::shared_ptr<const ViceSnapshot>& ViceRipSession::snapshot() const noexcept
 {
     return _snapshot;
+}
+
+void ViceRipSession::setExtraCharsetAddresses(const std::vector<uint16_t>& addresses)
+{
+    std::vector<uint16_t> normalized = addresses;
+    std::sort(normalized.begin(), normalized.end());
+    normalized.erase(std::unique(normalized.begin(), normalized.end()), normalized.end());
+    _extraCharsetAddresses = std::move(normalized);
+}
+
+void ViceRipSession::clearExtraCharsetAddresses() noexcept
+{
+    _extraCharsetAddresses.clear();
+}
+
+const std::vector<uint16_t>& ViceRipSession::extraCharsetAddresses() const noexcept
+{
+    return _extraCharsetAddresses;
+}
+
+std::vector<uint16_t> ViceRipSession::effectiveExtraCharsetAddresses() const
+{
+    std::vector<uint16_t> effective;
+    if (!_snapshot || _config.pictureRipMode || _extraCharsetAddresses.empty()) {
+        return effective;
+    }
+    effective.reserve(_extraCharsetAddresses.size());
+    for (const uint16_t address : _extraCharsetAddresses) {
+        if (address != _config.charsetOrBitmapAddress) {
+            effective.push_back(address);
+        }
+    }
+    return effective;
 }
 
 void ViceRipSession::setConfig(const ViceRipConfig& incoming_config)
@@ -277,6 +330,9 @@ void ViceRipSession::setConfig(const ViceRipConfig& incoming_config)
 
     // Full atomic rebuild via assignImportedBuffers() on bank change,
     // pictureRipMode toggle, or Text/ECM <-> Bitmap mode transition.
+    if (old_config.ramBank != next_config.ramBank) {
+        _extraCharsetAddresses.clear();
+    }
     if (old_config.ramBank != next_config.ramBank
         || old_config.pictureRipMode != next_config.pictureRipMode
         || State::isBitmapMode(old_effective_mode) != State::isBitmapMode(new_effective_mode)
@@ -706,12 +762,60 @@ Result<std::unique_ptr<State>> ViceRipSession::buildFinalizedNewProjectState(
         }
     }
 
+    if (want_charset && !result_state->isBitmapMode()) {
+        const std::vector<uint16_t> extra_addresses = effectiveExtraCharsetAddresses();
+        const uint8_t* const ram_64k = _snapshot->ramBankData(_config.ramBank);
+        if (!extra_addresses.empty() && ram_64k != nullptr) {
+            const State::TileProperties props = result_state->getTileProperties();
+            const bool is_arbitrary = result_state->isArbitraryTileLayout();
+            const int default_tile_count = is_arbitrary
+                ? std::max(1, props.tileCount)
+                : result_state->maxTiles();
+            const size_t tile_area = static_cast<size_t>(props.size.width())
+                * static_cast<size_t>(props.size.height());
+
+            std::vector<State::CharsetBank> banks;
+            banks.reserve(1U + extra_addresses.size());
+
+            // Bank 0's live buffers remain in `result_state`; `setCharsetBanksDirect()`
+            // adopts its custom name from `banks[0].name`.
+            State::CharsetBank primary_bank;
+            primary_bank.name = formatCharsetBankName(_config.charsetOrBitmapAddress);
+            banks.push_back(std::move(primary_bank));
+
+            ViceRipConfig extra_config = _config;
+            extra_config.pictureRipMode = false;
+            for (const uint16_t extra_address : extra_addresses) {
+                extra_config.charsetOrBitmapAddress = extra_address;
+                State::CharsetBank extra_bank;
+                extra_bank.name = formatCharsetBankName(extra_address);
+                extra_bank.charset = RipCharsetBytes(ram_64k, extra_config);
+                extra_bank.tileColors = result_state->makeDefaultTileColorsBuffer();
+                extra_bank.tileScreenColors = result_state->makeDefaultTileScreenColorsBuffer();
+                extra_bank.charColors = result_state->makeDefaultCharColorsBuffer();
+                extra_bank.tileCount = default_tile_count;
+                if (is_arbitrary) {
+                    extra_bank.tileTable.assign(
+                        static_cast<size_t>(default_tile_count) * tile_area,
+                        uint16_t { 0U });
+                }
+                banks.push_back(std::move(extra_bank));
+            }
+
+            result_state->setCharsetBanksDirect(
+                std::move(banks),
+                result_state->mapBankIndices(),
+                std::vector<State::RoomBankMap>(result_state->mapBankIndices().size()));
+        }
+    }
+
     result_state->setEntityDataDirect({ }, { });
     return Result<std::unique_ptr<State>>::ok(std::move(result_state));
 }
 
 ViceMergePayload ViceRipSession::buildFinalizedMergePayload(
-    const ViceMergeSelection& selection) const
+    const ViceMergeSelection& selection,
+    const QString& bank_name_prefix) const
 {
     ViceMergePayload payload;
     if (!_snapshot || !_previewState) {
@@ -721,6 +825,25 @@ ViceMergePayload ViceRipSession::buildFinalizedMergePayload(
     payload.characterMode = _previewState->characterMode();
     payload.isBitmapSource = _previewState->isBitmapMode();
     payload.charset = _previewState->charset();
+    payload.primaryCharsetBankName = formatCharsetBankName(
+        _config.charsetOrBitmapAddress,
+        bank_name_prefix);
+    if (selection.importCharset && !_config.pictureRipMode) {
+        const std::vector<uint16_t> extra_addresses = effectiveExtraCharsetAddresses();
+        const uint8_t* const ram_64k = _snapshot->ramBankData(_config.ramBank);
+        if (!extra_addresses.empty() && ram_64k != nullptr) {
+            payload.extraCharsetBanks.reserve(extra_addresses.size());
+            ViceRipConfig extra_config = _config;
+            extra_config.pictureRipMode = false;
+            for (const uint16_t extra_address : extra_addresses) {
+                extra_config.charsetOrBitmapAddress = extra_address;
+                ViceExtraCharsetBank extra_bank;
+                extra_bank.name = formatCharsetBankName(extra_address, bank_name_prefix);
+                extra_bank.charset = RipCharsetBytes(ram_64k, extra_config);
+                payload.extraCharsetBanks.push_back(std::move(extra_bank));
+            }
+        }
+    }
     payload.tileProperties = _previewState->getTileProperties();
     payload.tileTable = _previewState->tileTable();
     payload.tileColors = _previewState->tileColors();

@@ -1931,6 +1931,7 @@ private slots:
     void testTerrainEditorDialogGuidedUxWorkflows();
     void testMapPropertiesPerRoomColorsAndCanvasRendering();
     void testCharsetBanksDockProgressiveDisclosureDialogsAndCanvas();
+    void testViceDialogMultiCharsetSelectionAndBankMerge();
     void testCaptureDocumentationScreenshots();
 
 private:
@@ -10639,6 +10640,163 @@ void TestGuiWorkflows::testCharsetBanksDockProgressiveDisclosureDialogsAndCanvas
     MapWidget* const map_widget = main_window->findChild<MapWidget*>();
     QVERIFY(map_widget != nullptr);
     map_widget->repaint();
+}
+
+void TestGuiWorkflows::testViceDialogMultiCharsetSelectionAndBankMerge()
+{
+    ScopedVicePreferencesGuard prefs_guard;
+    Preferences::getInstance().setViceDialogGeometry(QByteArray());
+
+    const QString rambo_path = QStringLiteral(SOURCE_DIR "/tests/rambo-hiscores.vsf");
+    QVERIFY2(QFileInfo::exists(rambo_path), qPrintable(rambo_path));
+
+    // 1. New Project mode: checkbox toggling queues extra detected charsets without
+    //    switching the primary charset, updates footer label/plan, and imports multi-bank State.
+    {
+        ImportVICEDialog vice_dialog(nullptr, nullptr, QString(), rambo_path);
+        vice_dialog.resize(1280, 860);
+        vice_dialog.show();
+        QApplication::processEvents();
+
+        auto* const inspector = vice_dialog.findChild<ViceInspectorPanel*>(QStringLiteral("viceInspectorPanel"));
+        auto* const charset_list = vice_dialog.findChild<QListWidget*>(QStringLiteral("charsetCandidateListWidget"));
+        auto* const charset_addr_spin = vice_dialog.findChild<QSpinBox*>(QStringLiteral("charsetAddrSpin"));
+        auto* const footer_charset_check = vice_dialog.findChild<QCheckBox*>(QStringLiteral("footerCharsetCheck"));
+        auto* const charset_merge_combo = vice_dialog.findChild<QComboBox*>(QStringLiteral("charsetMergeModeCombo"));
+        auto* const plan_label = vice_dialog.findChild<QLabel*>(QStringLiteral("actionPlanLabel"));
+        QVERIFY(inspector && charset_list && charset_addr_spin && footer_charset_check && charset_merge_combo && plan_label);
+
+        QVERIFY(QTest::qWaitFor([inspector, charset_list]() {
+            return !inspector->isScanning() && charset_list->count() >= 2;
+        },
+            10000));
+
+        // Charset merge mode combo is hidden in New Project mode.
+        QVERIFY(!charset_merge_combo->isVisible());
+        QCOMPARE(footer_charset_check->text(), QStringLiteral("Charset"));
+
+        const int initial_primary_addr = charset_addr_spin->value();
+        int primary_row = -1;
+        int extra_row = -1;
+        for (int i = 0; i < charset_list->count(); ++i) {
+            QListWidgetItem* const item = charset_list->item(i);
+            QVERIFY(item != nullptr);
+            if (!(item->flags() & Qt::ItemIsUserCheckable)) {
+                QCOMPARE(item->checkState(), Qt::Checked);
+                if (primary_row < 0) {
+                    primary_row = i;
+                }
+            } else {
+                QCOMPARE(item->checkState(), Qt::Unchecked);
+                if (extra_row < 0) {
+                    extra_row = i;
+                }
+            }
+        }
+        QVERIFY(primary_row >= 0);
+        QVERIFY(extra_row >= 0);
+
+        // Simulate clicking the checkbox on `extra_row` (itemPressed -> checkState toggle -> itemClicked):
+        // must queue the extra charset WITHOUT changing the primary charset address.
+        QListWidgetItem* const extra_item = charset_list->item(extra_row);
+        emit charset_list->itemPressed(extra_item);
+        extra_item->setCheckState(Qt::Checked);
+        emit charset_list->itemClicked(extra_item);
+        QApplication::processEvents();
+
+        QCOMPARE(charset_addr_spin->value(), initial_primary_addr);
+        QCOMPARE(footer_charset_check->text(), QStringLiteral("Charsets (2)"));
+        QVERIFY(plan_label->text().contains(QStringLiteral("2 Charset Banks")));
+
+        vice_dialog.accept();
+        std::unique_ptr<State> imported = vice_dialog.takeImportedState();
+        QVERIFY(imported != nullptr);
+        QCOMPARE(imported->bankCount(), 2);
+        QCOMPARE(imported->activeBankIndex(), 0);
+        QVERIFY(imported->rawBankName(0).startsWith(QLatin1Char('$')));
+        QVERIFY(imported->rawBankName(1).startsWith(QLatin1Char('$')));
+        QVERIFY(imported->rawBankName(0) != imported->rawBankName(1));
+    }
+
+    // 2. Current Project mode: Charset merge combo defaults to Replace Active Bank,
+    //    supports Add as New Bank + extra checked charsets, and merges in 1 Undo step.
+    {
+        State merge_target;
+        merge_target.setCharacterModeDirect(State::CHARACTER_MODE_EXTENDED_COLOR);
+        merge_target.clearUndoStack();
+
+        ImportVICEDialog vice_dialog(
+            nullptr,
+            &merge_target,
+            QStringLiteral("merge_multi_bank_doc"),
+            rambo_path);
+        vice_dialog.resize(1280, 860);
+        vice_dialog.show();
+        QApplication::processEvents();
+
+        auto* const inspector = vice_dialog.findChild<ViceInspectorPanel*>(QStringLiteral("viceInspectorPanel"));
+        auto* const charset_list = vice_dialog.findChild<QListWidget*>(QStringLiteral("charsetCandidateListWidget"));
+        auto* const target_current_radio = vice_dialog.findChild<QRadioButton*>(QStringLiteral("targetCurrentProjectRadio"));
+        auto* const charset_merge_combo = vice_dialog.findChild<QComboBox*>(QStringLiteral("charsetMergeModeCombo"));
+        auto* const plan_label = vice_dialog.findChild<QLabel*>(QStringLiteral("actionPlanLabel"));
+        QVERIFY(inspector && charset_list && target_current_radio && charset_merge_combo && plan_label);
+
+        QVERIFY(QTest::qWaitFor([inspector, charset_list]() {
+            return !inspector->isScanning() && charset_list->count() >= 2;
+        },
+            10000));
+
+        target_current_radio->setChecked(true);
+        QApplication::processEvents();
+
+        QVERIFY(charset_merge_combo->isVisible());
+        QCOMPARE(
+            static_cast<vchar64::ViceCharsetMergeMode>(charset_merge_combo->currentData().toInt()),
+            vchar64::ViceCharsetMergeMode::kReplaceActiveBank);
+
+        // Switch to "Add as New Bank" and check one extra charset row.
+        const int add_bank_idx = charset_merge_combo->findData(
+            static_cast<int>(vchar64::ViceCharsetMergeMode::kAddNewBank));
+        QVERIFY(add_bank_idx >= 0);
+        charset_merge_combo->setCurrentIndex(add_bank_idx);
+
+        int extra_row = -1;
+        for (int i = 0; i < charset_list->count(); ++i) {
+            if (charset_list->item(i)->flags() & Qt::ItemIsUserCheckable) {
+                extra_row = i;
+                break;
+            }
+        }
+        QVERIFY(extra_row >= 0);
+        charset_list->item(extra_row)->setCheckState(Qt::Checked);
+        QApplication::processEvents();
+
+        QVERIFY2(
+            plan_label->text().contains(QStringLiteral("add 2 Charset Banks")),
+            qPrintable(plan_label->text()));
+
+        vice_dialog.accept();
+        const vchar64::ViceMergeSelection selection = vice_dialog.mergeSelection();
+        const vchar64::ViceMergePayload payload = vice_dialog.takeMergePayload();
+        QCOMPARE(selection.charsetMode, vchar64::ViceCharsetMergeMode::kAddNewBank);
+        QCOMPARE(payload.extraCharsetBanks.size(), size_t { 1U });
+        QVERIFY(payload.primaryCharsetBankName.contains(QStringLiteral("rambo-hiscores")));
+        QVERIFY(payload.extraCharsetBanks[0].name.contains(QStringLiteral("rambo-hiscores")));
+
+        const vchar64::Result<vchar64::ImportReport> merged = vchar64::ApplyViceMergeToState(
+            merge_target,
+            payload,
+            selection);
+        QVERIFY2(merged.isOk(), qPrintable(merged.isOk() ? QString() : merged.error().detail));
+        QCOMPARE(merge_target.bankCount(), 3);
+        QCOMPARE(merge_target.activeBankIndex(), 1);
+        QCOMPARE(merge_target.mapBankIndex(merge_target.getMapIndex()), 1);
+        QCOMPARE(merge_target.undoStack()->count(), 1);
+
+        merge_target.undo();
+        QCOMPARE(merge_target.bankCount(), 1);
+        QCOMPARE(merge_target.activeBankIndex(), 0);
+    }
 }
 
 QTEST_MAIN(TestGuiWorkflows)

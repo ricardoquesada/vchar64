@@ -632,6 +632,8 @@ void ViceInspectorPanel::clearAnalysis()
     _tilesets.clear();
     _mapDiscoveries.clear();
     _bitmaps.clear();
+    _extraCharsetAddresses.clear();
+    _pressedCharsetIndex = -1;
     _cropCandidateIndex = -1;
     _scanning = false;
     _scanStatusLabel->clear();
@@ -754,6 +756,11 @@ bool ViceInspectorPanel::isMap16BitChecked() const noexcept
 bool ViceInspectorPanel::isBitmapMulticolorChecked() const noexcept
 {
     return (_bitmapMulticolorRadio != nullptr) && _bitmapMulticolorRadio->isChecked();
+}
+
+QListWidget* ViceInspectorPanel::charsetCandidateListWidget() const noexcept
+{
+    return _charsetListWidget;
 }
 
 QListWidget* ViceInspectorPanel::tilesetCandidateListWidget() const noexcept
@@ -1490,11 +1497,54 @@ void ViceInspectorPanel::connectSignals()
 void ViceInspectorPanel::connectCharsetSignals()
 {
     // Stage 0: Charset & Palette candidates.
-    connect(_charsetListWidget, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
+    connect(_charsetListWidget, &QListWidget::itemPressed, this, [this](QListWidgetItem* item) {
         if (item == nullptr) {
+            _pressedCharsetIndex = -1;
+            return;
+        }
+        _pressedCharsetIndex = item->data(Qt::UserRole).toInt();
+        _pressedCharsetCheckState = item->checkState();
+    });
+    connect(_charsetListWidget, &QListWidget::itemChanged, this, [this](QListWidgetItem* item) {
+        if (item == nullptr || !_multiCharsetEnabled) {
             return;
         }
         const int charset_index = item->data(Qt::UserRole).toInt();
+        if (charset_index < 0 || static_cast<size_t>(charset_index) >= _charsets.size()) {
+            return;
+        }
+        const uint16_t address = _charsets[static_cast<size_t>(charset_index)].address;
+        if (address == _primaryCharsetAddress) {
+            if (item->checkState() != Qt::Checked) {
+                const QSignalBlocker blocker(_charsetListWidget);
+                item->setCheckState(Qt::Checked);
+            }
+            return;
+        }
+
+        const bool checked = (item->checkState() == Qt::Checked);
+        const auto pos = std::lower_bound(_extraCharsetAddresses.begin(), _extraCharsetAddresses.end(), address);
+        const bool already_present = (pos != _extraCharsetAddresses.end() && *pos == address);
+        if (checked && !already_present) {
+            _extraCharsetAddresses.insert(pos, address);
+            emit extraCharsetAddressesChanged(_extraCharsetAddresses);
+        } else if (!checked && already_present) {
+            _extraCharsetAddresses.erase(pos);
+            emit extraCharsetAddressesChanged(_extraCharsetAddresses);
+        }
+    });
+    connect(_charsetListWidget, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
+        if (item == nullptr) {
+            _pressedCharsetIndex = -1;
+            return;
+        }
+        const int charset_index = item->data(Qt::UserRole).toInt();
+        const bool toggled_checkbox = (_pressedCharsetIndex == charset_index)
+            && (item->checkState() != _pressedCharsetCheckState);
+        _pressedCharsetIndex = -1;
+        if (toggled_checkbox) {
+            return;
+        }
         if (charset_index >= 0 && static_cast<size_t>(charset_index) < _charsets.size()) {
             emit charsetDiscoveryActivated(_charsets[static_cast<size_t>(charset_index)]);
         }
@@ -1917,6 +1967,10 @@ void ViceInspectorPanel::syncCharsetControls(vchar64::vice::ViceRipSession& sess
 {
     const vchar64::vice::ViceRipConfig& config = session.config();
     const bool is_bitmap = config.pictureRipMode;
+    _primaryCharsetAddress = config.charsetOrBitmapAddress;
+    _multiCharsetEnabled = !is_bitmap;
+    _extraCharsetAddresses = session.extraCharsetAddresses();
+    syncCharsetListCheckStates();
     const int max_charset = _allowUnaligned ? 0xFFFF : kMaxCharsetOffset;
     const int max_screen = _allowUnaligned ? 0xFFFF : kMaxScreenRamOffset;
     const int clamped_charset = std::clamp(static_cast<int>(config.charsetOrBitmapAddress), 0, max_charset);
@@ -2187,6 +2241,10 @@ void ViceInspectorPanel::syncBitmapControls(vchar64::vice::ViceRipSession& sessi
 {
     const vchar64::vice::ViceRipConfig& config = session.config();
     const bool is_bitmap = config.pictureRipMode;
+    _primaryCharsetAddress = config.charsetOrBitmapAddress;
+    _multiCharsetEnabled = !is_bitmap;
+    _extraCharsetAddresses = session.extraCharsetAddresses();
+    syncCharsetListCheckStates();
     const int max_bitmap = _allowUnaligned ? 0xFFFF : kMaxCharsetOffset;
     const int max_screen = _allowUnaligned ? 0xFFFF : kMaxScreenRamOffset;
     const int clamped_bitmap = std::clamp(static_cast<int>(config.charsetOrBitmapAddress), 0, max_bitmap);
@@ -2276,8 +2334,29 @@ void ViceInspectorPanel::rebuildCharsetList()
     const QSignalBlocker blocker(_charsetListWidget);
     _charsetListWidget->clear();
     for (size_t i = 0U; i < _charsets.size(); ++i) {
-        const vchar64::vice::CharsetDiscovery& charset = _charsets[i];
+        auto* const item = new QListWidgetItem(_charsetListWidget);
+        item->setData(Qt::UserRole, static_cast<int>(i));
+    }
+    syncCharsetListCheckStates();
+    FitListHeight(_charsetListWidget, kCharsetThumbPx + 8, 196);
+}
+
+void ViceInspectorPanel::syncCharsetListCheckStates()
+{
+    const QSignalBlocker blocker(_charsetListWidget);
+    const int count = std::min(_charsetListWidget->count(), static_cast<int>(_charsets.size()));
+    for (int i = 0; i < count; ++i) {
+        QListWidgetItem* const item = _charsetListWidget->item(i);
+        if (item == nullptr) {
+            continue;
+        }
+        const vchar64::vice::CharsetDiscovery& charset = _charsets[static_cast<size_t>(i)];
+        const bool is_primary = _multiCharsetEnabled && (charset.address == _primaryCharsetAddress);
+
         QStringList tags;
+        if (is_primary) {
+            tags.append(tr("Primary"));
+        }
         if (charset.isActiveVic) {
             tags.append(tr("Active"));
         }
@@ -2288,15 +2367,35 @@ void ViceInspectorPanel::rebuildCharsetList()
         if (charset.isHalfCharset) {
             tags.append(tr("128c"));
         }
-        const QString label = QStringLiteral("%1  [%2]").arg(FormatHex4(charset.address), tags.join(QStringLiteral(" · ")));
-        auto* const item = new QListWidgetItem(label, _charsetListWidget);
-        item->setData(Qt::UserRole, static_cast<int>(i));
-        item->setToolTip(tr("Charset @ %1 · Gap %2 · Entropy %3")
-                .arg(FormatHex4(charset.address))
-                .arg(charset.periodicityGap, 0, 'f', 3)
-                .arg(charset.entropy, 0, 'f', 2));
+        item->setText(QStringLiteral("%1  [%2]").arg(FormatHex4(charset.address), tags.join(QStringLiteral(" · "))));
+
+        if (!_multiCharsetEnabled) {
+            item->setFlags(item->flags() & ~Qt::ItemIsUserCheckable);
+            item->setData(Qt::CheckStateRole, QVariant());
+            item->setToolTip(tr("Charset @ %1 · Gap %2 · Entropy %3")
+                    .arg(FormatHex4(charset.address))
+                    .arg(charset.periodicityGap, 0, 'f', 3)
+                    .arg(charset.entropy, 0, 'f', 2));
+        } else if (is_primary) {
+            item->setFlags(item->flags() & ~Qt::ItemIsUserCheckable);
+            item->setCheckState(Qt::Checked);
+            item->setToolTip(tr("Primary charset @ %1 (imported as primary bank) · Gap %2 · Entropy %3")
+                    .arg(FormatHex4(charset.address))
+                    .arg(charset.periodicityGap, 0, 'f', 3)
+                    .arg(charset.entropy, 0, 'f', 2));
+        } else {
+            item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+            const bool is_extra = std::binary_search(
+                _extraCharsetAddresses.cbegin(),
+                _extraCharsetAddresses.cend(),
+                charset.address);
+            item->setCheckState(is_extra ? Qt::Checked : Qt::Unchecked);
+            item->setToolTip(tr("Charset @ %1 · Click row to preview as primary; check box to also import as an extra bank · Gap %2 · Entropy %3")
+                    .arg(FormatHex4(charset.address))
+                    .arg(charset.periodicityGap, 0, 'f', 3)
+                    .arg(charset.entropy, 0, 'f', 2));
+        }
     }
-    FitListHeight(_charsetListWidget, kCharsetThumbPx + 8, 196);
 }
 
 void ViceInspectorPanel::rebuildPaletteList()

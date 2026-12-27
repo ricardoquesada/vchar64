@@ -555,6 +555,8 @@ public:
         std::vector<QString> tileNames;
         std::vector<uint16_t> tileTable;
         int tileCount = 256;
+
+        [[nodiscard]] bool operator==(const CharsetBank&) const = default;
     };
 
     // Room Grid slicing configuration for room overlays, room-sliced map
@@ -722,6 +724,7 @@ public:
         std::vector<vchar64::TerrainSet> terrainSets;
         vchar64::AnimationSet animationSet;
         int tileIndex = 0;
+        std::vector<CharsetBank> banks;
     };
 
     // Atomic pre-/post-optimization snapshot used by OptimizeAssetsCommand.
