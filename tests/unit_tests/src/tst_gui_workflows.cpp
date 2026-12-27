@@ -1918,14 +1918,13 @@ void CaptureExampleThumbnailsIfRequested()
     const QDir examples_out_dir(QDir(QString::fromUtf8(dir_env)).filePath(QStringLiteral("examples")));
     QVERIFY(examples_out_dir.mkpath(QStringLiteral(".")));
 
-    constexpr std::array<ExampleThumbnailSpec, 44> kExampleSpecs { {
+    constexpr std::array<ExampleThumbnailSpec, 43> kExampleSpecs { {
         // Feature Showcases & Demos
         { "examples/demo_fortress_materials_entities_anims_room_grid.vchar64proj", "demo_fortress.png", 0, 0, 0, 0, 0, true },
         { "examples/demo_autotiling_edges_dungeon.vchar64proj", "demo_autotiling_edges_dungeon.png", 0, 0, 0, 0, 0, false },
         { "examples/demo_autotiling_corners_coastal.vchar64proj", "demo_autotiling_corners_coastal.png", 0, 0, 0, 0, 0, false },
         { "examples/demo_ttf_font_kerning_2x2.vchar64proj", "demo_ttf_font_kerning_2x2.png", 0, 0, 0, 0, 0, false },
         { "examples/demo_atari_profile_keymap.vchar64proj", "demo_atari_profile_keymap.png", 0, 0, 0, 0, 0, false },
-        { "examples/demo_vice_rip_sprites_entities.vchar64proj", "demo_vice_rip_sprites_entities.png", 0, 0, 0, 0, 0, false },
         // Connected Room Grid Worlds
         { "examples/game_bruce_lee_world_multi_charset_1x2_room_grid.vchar64proj", "game_bruce_lee.png", 0, 320, 0, 960, 528, true },
         { "examples/game_antiriad_underground_multi_charset_4x4_room_grid.vchar64proj", "game_antiriad.png", 0, 256, 224, 1024, 672, true },
@@ -1959,7 +1958,7 @@ void CaptureExampleThumbnailsIfRequested()
         { "examples/font_boulderdash_1x2.vchar64proj", "font_boulderdash_1x2.png", 0, 0, 0, 0, 0, false },
         { "examples/font_broadway_2x2.vchar64proj", "font_broadway_2x2.png", 0, 0, 0, 0, 0, false },
         { "examples/font_caren_1x2.vchar64proj", "font_caren_1x2.png", 0, 0, 0, 0, 0, false },
-        { "examples/font_comic_sans_8x7.vchar64proj", "font_comic_sans_8x7.png", 0, 0, 0, 280, 192, false },
+        { "examples/font_comic_sans_8x7.vchar64proj", "font_comic_sans_8x7.png", 0, 0, 0, 0, 0, false },
         { "examples/font_cuneiform_2x2.vchar64proj", "font_cuneiform_2x2.png", 0, 0, 0, 0, 0, false },
         { "examples/font_hero_atari_1x1.vchar64proj", "font_hero_atari_1x1.png", 0, 0, 0, 0, 0, false },
         { "examples/font_ianmic02_2x2.vchar64proj", "font_ianmic02_2x2.png", 0, 0, 0, 0, 0, false },
@@ -5017,17 +5016,7 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QCOMPARE(state.keyMapConfig().preset, vchar64::KeyMapPreset::kAtari8BitInternal);
     }
 
-    // 5. VICE Snapshot Rip (Charset + Screen RAM + Entities)
-    {
-        const QString project_path = examples_dir + QStringLiteral("/demo_vice_rip_sprites_entities.vchar64proj");
-        QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
-        State state;
-        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
-        QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
-        QCOMPARE(state.entityLayer().entities.size(), size_t { 3U });
-    }
-
-    // 6. Pitfall II Lost Caverns (Unified 8x8 Room Grid World + Per-Room Jungle Surface RCOL Palettes)
+    // 5. Pitfall II Lost Caverns (Unified 8x8 Room Grid World + Per-Room Jungle Surface RCOL Palettes)
     {
         const QString project_path = examples_dir + QStringLiteral("/game_pitfall2_caverns_charset_room_grid.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
@@ -6899,28 +6888,26 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
         SaveScreenshotIfRequested(&hardware_dialog, QStringLiteral("screenshot_hardware_profile.png"));
     }
 
-    // Shot 11: 2-column VICE Snapshot Studio (1280x860, loaded with a live C64 .vsf + active sprites + entities!)
+    // Shot 11: 2-column VICE Snapshot Studio (1280x860, Charset stage on real tests/commando-level-start.vsf)
     {
         ScopedVicePreferencesGuard shot_prefs_guard;
         Preferences::getInstance().setViceDialogGeometry(QByteArray());
 
-        QTemporaryDir vsf_temp_dir;
-        QVERIFY(vsf_temp_dir.isValid());
-        QVERIFY(QDir(vsf_temp_dir.path()).mkpath(QStringLiteral("vsf")));
-        const QString vsf_path = vsf_temp_dir.filePath(QStringLiteral("vsf/demo_c64.vsf"));
-        QVERIFY(WriteDemoViceSnapshot(vsf_path));
-        ImportVICEDialog vice_dialog(
-            main_window,
-            open_fortress,
-            QStringLiteral("demo_fortress_materials_entities_anims_room_grid.vchar64proj"));
-        vice_dialog.resize(1280, 860);
-        vice_dialog.setFilepath(vsf_path);
-        ViceInspectorPanel* const vice_inspector = vice_dialog.findChild<ViceInspectorPanel*>(QStringLiteral("viceInspectorPanel"));
-        QVERIFY(vice_inspector != nullptr);
-        vice_dialog.show();
-        QTRY_VERIFY_WITH_TIMEOUT(!vice_inspector->isScanning(), 5000);
-        QApplication::processEvents();
-        SaveScreenshotIfRequested(&vice_dialog, QStringLiteral("screenshot_vice_ripper.png"));
+        const QString commando_vsf_path = QStringLiteral(SOURCE_DIR "/tests/commando-level-start.vsf");
+        if (QFileInfo::exists(commando_vsf_path)) {
+            ImportVICEDialog vice_dialog(
+                main_window,
+                open_fortress,
+                QStringLiteral("demo_fortress_materials_entities_anims_room_grid.vchar64proj"),
+                commando_vsf_path);
+            vice_dialog.resize(1280, 860);
+            ViceInspectorPanel* const vice_inspector = vice_dialog.findChild<ViceInspectorPanel*>(QStringLiteral("viceInspectorPanel"));
+            QVERIFY(vice_inspector != nullptr);
+            vice_dialog.show();
+            QTRY_VERIFY_WITH_TIMEOUT(!vice_inspector->isScanning(), 5000);
+            QApplication::processEvents();
+            SaveScreenshotIfRequested(&vice_dialog, QStringLiteral("screenshot_vice_ripper.png"));
+        }
 
         // Shot 11b: Tileset stage on real tests/boulder_dash-cave1.vsf showcasing automatic live-screen
         // 2x2 tileset detection and side-by-side Split Map preview at 1280x860.
@@ -7000,24 +6987,6 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
                 SaveScreenshotIfRequested(&rambo_dialog, QStringLiteral("screenshot_vice_ripper_map.png"));
             }
         }
-
-        // Save the full ripped project (including active VIC sprites + linked entities) as a demo example!
-        const vchar64::Result<std::shared_ptr<const vchar64::vice::ViceSnapshot>> snapshot_result
-            = vchar64::vice::ViceSnapshot::loadFromFile(vsf_path);
-        QVERIFY(snapshot_result.isOk());
-        const vchar64::vice::ViceSnapshot& snapshot = *snapshot_result.value();
-        const vchar64::vice::ViceSnapshotInfo& info = snapshot.info();
-        vchar64::vice::ViceRipConfig rip_config;
-        rip_config.charsetOrBitmapAddress = info.detectedBitmapMode
-            ? info.detectedBitmapAddress
-            : info.detectedCharsetAddress;
-        rip_config.screenRamAddress = info.detectedScreenRamAddress;
-        rip_config.colorRamAddress = -1;
-        rip_config.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_HIRES);
-        rip_config.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_CHAR);
-        State ripped_state;
-        QVERIFY(vchar64::vice::RipFromViceSnapshot(ripped_state, snapshot, rip_config).isOk());
-        SaveDemoExampleIfRequested(ripped_state, QStringLiteral("demo_vice_rip_sprites_entities.vchar64proj"));
     }
 
     // Shot 12 & 13: TrueType Font Import Dialog + Font Kerning Editor + exact imported TTF project!

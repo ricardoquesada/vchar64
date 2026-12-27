@@ -172,7 +172,7 @@ Follow the [Guided Tutorial](tutorial.md) for a 10-minute walkthrough, or read [
 
 ## Example Projects in This Guide
 
-Every example shown in this documentation ships inside the repository's `examples/` folder. Browse all 44 rendered previews on the [Example Projects](examples.md) page, or open any `.vchar64proj` file in VChar64:
+Every example shown in this documentation ships inside the repository's `examples/` folder. Browse all 43 rendered previews on the [Example Projects](examples.md) page, or open any `.vchar64proj` file in VChar64:
 
 | Project File | What It Demonstrates | Guide Section |
 | :--- | :--- | :--- |
@@ -184,7 +184,6 @@ Every example shown in this documentation ships inside the repository's `example
 | [`demo_fortress_materials_entities_anims_room_grid.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_materials_entities_anims_room_grid.vchar64proj) | Original `2×2` multicolor 4-room fortress showcase with Materials, Entities, Trigger Zones, PAL Animations, and Room Grid. | [Guided Tutorial](tutorial.md), [Materials](materials.md), [Entities](entities.md), [Animations](animations_and_preview.md) |
 | [`demo_autotiling_edges_dungeon.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_autotiling_edges_dungeon.vchar64proj) | 16-pattern Edge 4-bit (`NESW`) Stone Wall terrain set and autotiled dungeon fortress. | [Terrains & Autotiling](terrains.md) |
 | [`demo_ttf_font_kerning_2x2.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_ttf_font_kerning_2x2.vchar64proj) | TrueType imported `2×2` Hi-Res alphanumeric font with 383 optical kerning pairs. | [TrueType Fonts & Kerning](import_and_ripper.md#import-truetype-fonts-and-font-kerning) |
-| [`demo_vice_rip_sprites_entities.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_vice_rip_sprites_entities.vchar64proj) | Ripped VICE snapshot containing Charset, Screen RAM, and VIC Colors. | [VICE Snapshot Studio](import_and_ripper.md#the-vice-snapshot-importer-vsf) |
 | [`demo_atari_profile_keymap.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_atari_profile_keymap.vchar64proj) | Atari 8-bit ANTIC/GTIA hardware profile with Atari internal Key Map and `1×1` font. | [Hardware Profiles & Key Maps](hardware_and_keymaps.md) |
 
 ---

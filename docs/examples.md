@@ -16,7 +16,6 @@ Every `.vchar64proj` file below ships inside the repository's [`examples/`](http
 | [Corner Autotiling Coastal](#corner-autotiling-coastal) | Demo | Multicolor · `2×2` · `1` map | 16-pattern Corner 4-bit (`Wang`) Terrain Set | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_autotiling_corners_coastal.vchar64proj) |
 | [TrueType Font & Kerning](#truetype-font-kerning) | Demo | Hi-Res · `2×2` Arbitrary | TTF Import, 383 optical kerning pairs | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_ttf_font_kerning_2x2.vchar64proj) |
 | [Atari 8-Bit Profile & Key Map](#atari-8-bit-profile-key-map) | Demo | Atari ANTIC · `1×1` | Hardware Profile (`atari`), Atari Key Map | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_atari_profile_keymap.vchar64proj) |
-| [VICE Snapshot Rip](#vice-snapshot-rip) | Demo | Hi-Res · `1×1` · `40×25` | VICE `.vsf` rip, 3 Entities | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_vice_rip_sprites_entities.vchar64proj) |
 | [Bruce Lee](#bruce-lee) | Room Grid | Multicolor · `1×2` · `3` banks | `5×4` Room Grid, 16 room palettes, 10 room banks | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_bruce_lee_world_multi_charset_1x2_room_grid.vchar64proj) |
 | [The Sacred Armour of Antiriad](#the-sacred-armour-of-antiriad) | Room Grid | Multicolor · `4×4` Arbitrary · `7` banks | 50-room world, 39 room palettes, 31 room banks | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_antiriad_underground_multi_charset_4x4_room_grid.vchar64proj) |
 | [Cauldron II](#cauldron-ii) | Room Grid | Multicolor · `4×4` Arbitrary · `11` banks | `9×26` Castle Grid, 44 room palettes, 98 room banks | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_cauldron2_castle_multi_charset_4x4_room_grid.vchar64proj) |
@@ -111,19 +110,6 @@ Atari XL/XE `1×1` font configured with the ANTIC/GTIA hardware profile.
 - :material-star-outline: **Features:** [Atari 8-bit Hardware Profile](hardware_and_keymaps.md) (`HWP0`) and Atari 8-bit Internal Text Mode Key Map (`KMAP`).
 
 [:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_atari_profile_keymap.vchar64proj){ .md-button .md-button--primary }
-
-### VICE Snapshot Rip
-
-[![VICE Snapshot Rip thumbnail](assets/examples/demo_vice_rip_sprites_entities.png){ width="520" loading=lazy }](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_vice_rip_sprites_entities.vchar64proj)
-
-/// caption
-Live `40×25` C64 screen ripped from a VICE `.vsf` snapshot with linked entities.
-///
-
-- :material-grid: **Mode:** Text Hi-Res · **Tiles:** `256` (`1×1` Formulaic) · **Map:** `40×25`
-- :material-star-outline: **Features:** [VICE Snapshot Studio](import_and_ripper.md#the-vice-snapshot-importer-vsf) charset, Screen RAM, Color RAM, and `3` imported Entities.
-
-[:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_vice_rip_sprites_entities.vchar64proj){ .md-button .md-button--primary }
 
 ---
 

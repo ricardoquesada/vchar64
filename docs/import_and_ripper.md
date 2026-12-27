@@ -38,7 +38,7 @@ Save a snapshot in VICE (`Snapshot -> Save snapshot image...`) and drop the `.vs
 ![VICE Snapshot Studio — Charset Stage](assets/screenshot_vice_ripper.png)
 
 /// caption
-Guided Stage Workbench (`ImportVICEDialog`) on the **Charset** stage. Shows the top header, viewport toolbar, side-by-side Charset and Live Screen canvases, Context Inspector, and Destination Footer ([`examples/demo_vice_rip_sprites_entities.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_vice_rip_sprites_entities.vchar64proj)).
+Guided Stage Workbench (`ImportVICEDialog`) on the **Charset** stage (`tests/commando-level-start.vsf`). Shows the top header, viewport toolbar, side-by-side Charset and Live Screen canvases, Detected Charsets, Context Inspector, and Destination Footer.
 ///
 
 ### Detected Scenes, Context Inspector, and 64 KiB RAM Map
